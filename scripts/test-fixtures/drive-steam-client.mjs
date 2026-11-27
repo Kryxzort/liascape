@@ -52,6 +52,25 @@ await until(() => !alive(childPid()) && released().includes("user") && released(
 let rel = released();
 out(!alive(childPid()) && rel.includes("user") && rel.includes("pipe"), "the helper released its Steam user + pipe and exited", `pid ${childPid()} alive ${alive(childPid())}, released [${rel}]`);
 
+// a2. a Steam app download during Steam's cooldown: the client's subscribe never reaches steamcommunity.com, so nothing holds
+// it (Helpers/SteamCooldownHold.cs holds only a step the cooldown refuses). The cooldown is tripped by an Author lookup of a
+// profile link (its XML read through SteamGate) that the fake community answers 429 (Retry-After 6 s); the checks after this
+// one start once it has ended.
+{
+  await realFetch(process.env.FAKE + "/__ratelimit?after=6");
+  await fetch(U + "/workshop/author?q=" + encodeURIComponent("https://steamcommunity.com/id/cooldown-trip"));
+  const cool = (await (await fetch(U + "/steam/status")).json()).cooldownMs ?? 0;
+  const r2 = await Promise.race([download("710000010"), ceiling(60000)]);
+  const b2 = r2 ? await r2.json().catch(() => null) : null;
+  const left = (await (await fetch(U + "/steam/status")).json()).cooldownMs ?? 0;
+  const heldSeen = statuses("710000010").filter((s) => /Held|downloads before it/.test(s));
+  out(cool > 0 && left > 0 && r2?.status === 200 && b2?.workshopId === "710000010" && heldSeen.length === 0,
+    "a Steam app download during a cooldown: never held, it finishes through the Steam client while the cooldown is still on",
+    `cooldown ${cool} ms, ${left} ms left after | ${r2?.status} | ${statuses("710000010").join(" | ")}`);
+  await until(async () => ((await (await fetch(U + "/steam/status")).json()).cooldownMs ?? 0) === 0, 15000);
+  await until(() => !alive(childPid()));
+}
+
 // b. Steam refuses (not running / WE not owned) and no sign-in here → the fallback order's last step: the item's page through
 // the Steam to-do, with its note (never a failure while a step is left); Stop ends the download as skipped
 fs.writeFileSync(`${T}/steamlib/fail-init`, "");

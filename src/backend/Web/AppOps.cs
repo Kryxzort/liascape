@@ -242,8 +242,11 @@ public static class AppOps
         {
             if (detail.IsWorkshopAcquire && detail.WorkshopId != null)
             {
-                var ap = new Progress<(double, string)>(t =>
-                    EventBus.Broadcast("download-progress", new { id = sourceId, value = Math.Max(0, t.Item1), status = t.Item2 }));
+                // held for Steam's cooldown (WorkshopDownloader.CooldownHeld): how long is left too, so a page that missed the
+                // steam-cooldown event counts down to the backend's end
+                var ap = new Progress<(double, string)>(t => EventBus.Broadcast("download-progress", t.Item2 == WorkshopDownloader.CooldownHeld
+                    ? new { id = sourceId, value = Math.Max(0, t.Item1), status = t.Item2, cooldownMs = (long?)Math.Ceiling(SteamGate.CooldownRemaining.TotalMilliseconds) }
+                    : new { id = sourceId, value = Math.Max(0, t.Item1), status = t.Item2, cooldownMs = (long?)null }));
                 string dir;
                 if (delivered != null) dir = delivered;
                 else if (oneOff)

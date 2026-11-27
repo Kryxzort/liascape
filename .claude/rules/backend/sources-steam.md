@@ -94,7 +94,8 @@ works (sessions, the one-off and preset-base routes, the favourites cache, the t
   Steam to-do ("Opened in Steam: subscribe there and it downloads here", `WorkshopDownloader.OpenedInSteam`). Nothing
   else stands in (`docs/decisions.md` § "Offer two Workshop download modes, the Steam page the last resort"):
   `subscribe` never uses the Steam client and goes straight to the page signed out; a rate limit is never a reason
-  for the page — it throws, and Undo's re-subscribe sends nothing more and says so (steam-selftest "undo's
+  for the page — a download waits for the cooldown's end in queue order (`src/backend/Helpers/SteamCooldownHold.cs`,
+  `test-steam-signin.sh` § 2 "cooldown hold"), the rest throw, and Undo's re-subscribe sends nothing more and says so (steam-selftest "undo's
   re-subscribe, rate-limited"). The same order serves Downloads (`AcquireViaSubscribeAsync`), Subscribe
   (`SubscribeOnlyAsync`), the unsubscribe drain (`DrainUnsubQueueAsync`: a sign-in Steam turns down mid-drain → the
   rest's pages), Undo's re-subscribe (`ResubscribeAsync`) and a link import. Guard: `test-steam-signin.sh` § 2, § 3 b.,

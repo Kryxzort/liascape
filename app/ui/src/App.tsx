@@ -108,7 +108,7 @@ export default function App() {
 
   // backend push events → targeted store updates
   const onEvent = useCallback((e: LiascapeEvent) => {
-    if (e.type === "download-progress") { s.setDownload(e.payload.id, e.payload.value, e.payload.status); if (e.payload.done) s.bumpWsState(); }
+    if (e.type === "download-progress") { s.setDownload(e.payload.id, e.payload.value, e.payload.status, e.payload.cooldownMs ?? undefined); if (e.payload.done) s.bumpWsState(); }
     // the Browse sidebar's Subscribe: its step while it runs, then the toggle re-reads its state
     else if (e.type === "subscribe-progress") {
       const p = e.payload;

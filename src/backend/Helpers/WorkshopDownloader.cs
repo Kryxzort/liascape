@@ -162,11 +162,7 @@ public static class WorkshopDownloader
         {
             var cookie = await SteamAuthService.GetCookieAsync(settings, ct);
             if (string.IsNullOrWhiteSpace(cookie)) failed = SignInFailure.NotSignedIn;
-            else
-            {
-                progress?.Report((-1, "Subscribing on Steam to fetch it…"));
-                await SubscribeAsync(workshopId, cookie, subscribe: true, ct);
-            }
+            else await HeldSubscribeAsync(workshopId, cookie, progress, "Subscribing on Steam to fetch it…", ct);
         }
         catch (SteamSignInRejectedException) { failed = SignInFailure.SignedOut; }
         catch (InvalidOperationException e) { failed = e.Message; } // Steam rejected it: its own words say what to do
@@ -205,8 +201,8 @@ public static class WorkshopDownloader
     // Steam client; "Subscribe with Steam login": the community endpoint the website's Subscribe button calls, with the
     // sign-in); under "Use the Steam app" the sign-in when one is usable (the user gave it that trust by signing in); then the
     // item's page in the Steam app (steam://url/CommunityFilePage/<id>) through the Steam to-do, where the user clicks
-    // Subscribe: it gives Liascape nothing, so it never exceeds the trust chosen. Nothing else stands in. A rate limit throws
-    // (it's Steam limiting this connection, not a way that can't work). Steam then syncs + auto-updates the item like any
+    // Subscribe: it gives Liascape nothing, so it never exceeds the trust chosen. Nothing else stands in. A rate limit holds the
+    // download until the cooldown ends (HeldSubscribeAsync): it's Steam limiting this connection, not a way that can't work. Steam then syncs + auto-updates the item like any
     // subscription, and the running Steam client downloads it to a workshop/content/431960 dir which we poll for.
     // Guard: test-steam-signin.sh § 2 (the fallback order), § 3 b., d.
     private static async Task<string> AcquireViaSubscribeAsync(
@@ -231,7 +227,7 @@ public static class WorkshopDownloader
         if (SteamAuthService.HasUsableSignIn(settings))
         {
             if (why.Count > 0) Console.WriteLine($"workshop: {workshopId}: {why[0]} — subscribing with the Steam sign-in instead");
-            if (await SignInSubscribeAsync(workshopId, settings, progress, "Subscribing on Steam…", ct) is not { } failed)
+            if (await SignInSubscribeAsync(workshopId, settings, progress, "Subscribing on Steam…", hold: true, ct) is not { } failed)
             {
                 WorkshopUnsubQueue.Unblock(workshopId); // deliberately (re-)subscribing: off pending + blocked
                 return await WaitForSteamCopyAsync(workshopId, settings, progress, ct, null, "Subscribed — waiting for Steam to download…", null);
@@ -260,16 +256,21 @@ public static class WorkshopDownloader
     }
 
     // The sign-in's subscribe: null = Steam took it, else why not (SignInFailure's words, or Steam's own when it turned the
-    // subscribe down). A rate limit and a cancel throw.
+    // subscribe down). A download's (`hold`) waits out a rate limit (HeldSubscribeAsync); the sidebar's Subscribe, which
+    // imports nothing, throws it, as a cancel does.
     private static async Task<string?> SignInSubscribeAsync(string workshopId, AppSettings settings, IProgress<(double, string)>? progress,
-        string status, CancellationToken ct)
+        string status, bool hold, CancellationToken ct)
     {
         try
         {
             var cookie = await SteamAuthService.GetCookieAsync(settings, ct);
             if (string.IsNullOrWhiteSpace(cookie)) return SignInFailure.NotSignedIn;
-            progress?.Report((-1, status));
-            await SubscribeAsync(workshopId, cookie, subscribe: true, ct);
+            if (hold) await HeldSubscribeAsync(workshopId, cookie, progress, status, ct);
+            else
+            {
+                progress?.Report((-1, status));
+                await SubscribeAsync(workshopId, cookie, subscribe: true, ct);
+            }
             return null;
         }
         catch (SteamRateLimitException) { throw; }
@@ -278,6 +279,26 @@ public static class WorkshopDownloader
         catch (InvalidOperationException e) { return e.Message; } // Steam rejected it (SubscribeAsync)
         catch (Exception e) { Console.WriteLine($"workshop: {workshopId}: the sign-in failed ({e.Message})"); return SignInFailure.Unusable; }
     }
+
+    /// A download's status while Steam's cooldown holds it (SteamCooldownHold): the card shows the cooldown's words and
+    /// countdown (app/ui/src/components/DownloadStep.tsx), the event carries `cooldownMs` (Web/AppOps.cs DownloadAsync).
+    public const string CooldownHeld = "Held: Steam is limiting requests from this connection";
+    /// …and once the cooldown is over, while the downloads held before it go first
+    public const string CooldownTurn = "Waiting for the downloads before it…";
+
+    // The sign-in's subscribe of a download: refused for Steam's cooldown, it waits for the end in the downloads' queue and
+    // sends it again then (SteamCooldownHold), never "Download failed: Steam rate-limited the request". A cancel ends the wait.
+    // Guard: scripts/test-steam-signin.sh § 2 "cooldown hold"
+    private static Task HeldSubscribeAsync(string workshopId, string cookie, IProgress<(double, string)>? progress, string status, CancellationToken ct) =>
+        SteamCooldownHold.RunAsync(async () =>
+        {
+            progress?.Report((-1, status));
+            await SubscribeAsync(workshopId, cookie, subscribe: true, ct);
+        }, cooling =>
+        {
+            if (cooling) Console.WriteLine($"workshop: {workshopId}: held — Steam is limiting requests from this connection; it goes again when that ends");
+            progress?.Report((-1, cooling ? CooldownHeld : CooldownTurn));
+        }, ct);
 
     // Waits for Steam's copy of the item: its media in a Workshop root, steady across two polls, then that folder. `todo` = its Steam to-do entry (its Skip / Stop / "Let the Steam app do all
     // N" end the wait; ended here either way); `why` = it waits on the user's click in the Steam app (the timeout says so).
@@ -538,7 +559,7 @@ public static class WorkshopDownloader
         }
         if (SteamAuthService.HasUsableSignIn(settings))
         {
-            if (await SignInSubscribeAsync(workshopId, settings, progress, "Subscribing on Steam…", ct) is not { } failed)
+            if (await SignInSubscribeAsync(workshopId, settings, progress, "Subscribing on Steam…", hold: false, ct) is not { } failed)
             {
                 Console.WriteLine($"workshop: {workshopId}: subscribed with the sign-in (Subscribe, no download)");
                 return new(true, "Subscribed — Steam downloads it by itself");

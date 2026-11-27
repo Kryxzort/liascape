@@ -3,7 +3,7 @@ import { AnimatePresence, motion } from "framer-motion";
 import { CloudCheck, Film, ImagePlay, Image as ImageIcon, Layers, Link2, LoaderCircle, Upload } from "lucide-react";
 import { useStore } from "../store";
 import { api, type FoundItem, type ImportScan, type LinkTarget } from "../api/client";
-import { shortDownloadStatus } from "./downloadStatus";
+import { DownloadStep } from "./DownloadStep";
 import { downloadHint } from "./subscribeMode";
 import { useFadeOff, useMotion, FADE } from "./motion";
 import { magnetRef } from "./magnet";
@@ -294,7 +294,7 @@ function LinkLine({ text, found, importing, failed }: {
               {importing && (
                 <motion.div key="dl" className="imp-link-dl" data-import-link-progress
                   {...fadeOff({ initial: { opacity: 0, y: 4 }, animate: { opacity: 1, y: 0 }, exit: { opacity: 0 }, transition: { duration: 0.16 } })}>
-                  <span className="imp-link-step">{shortDownloadStatus(step)}</span>
+                  <span className="imp-link-step"><DownloadStep status={step} short /></span>
                   <div className={`dl-bar${progress! > 0 ? "" : " indet"}`}><div className="dl-fill" style={progress! > 0 ? { width: `${Math.round(progress! * 100)}%` } : undefined} /></div>
                 </motion.div>
               )}

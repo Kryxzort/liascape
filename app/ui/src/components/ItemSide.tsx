@@ -18,6 +18,8 @@ import { WorkshopIdPill } from "./WorkshopIdPill";
 import { snapFlip, glideFlip, glideY } from "./flipGlide";
 import { BaseRow, CommentsSection, CreatorRow, FavoritePill, PresetsRow, WorkshopStats } from "./WorkshopSocial";
 import { SideCooldownNotice } from "./SteamCooldown";
+import { DownloadStep } from "./DownloadStep";
+import { DOWNLOAD_HELD } from "./downloadStatus";
 import { actionBlocked, isWorkshopItem } from "./subscribeMode";
 import { revealCard } from "../hooks/gridKeys";
 import { SizePill, StatPills } from "./sidePills";
@@ -523,8 +525,9 @@ export function ItemSide({ tab, w, lib, libTargets, hide, clearSel, onRemoved, o
         {lib && presetNote.value && !multi && (
           <PresetNotice item={lib} reason={presetNote.value} closing={presetNote.closing} arrive={!noteAtOpen} />
         )}
-        {/* Steam's cooldown: why the creator, the favourite and the comments wait (they ask again at its end) */}
-        <SideCooldownNotice on={!!social} body={bodyRef} />
+        {/* Steam's cooldown: why the creator, the favourite and the comments wait (they ask again at its end). Not while this
+            item's own download is held for it: the action area's download row says it then, once (components/DownloadStep.tsx) */}
+        <SideCooldownNotice on={!!social && dlStatus !== DOWNLOAD_HELD} body={bodyRef} />
         {/* the action area, one on both tabs. The library's copy: one split button, Play | Unsubscribe (a Workshop item Steam
             keeps subscribed, with auto-import on: components/itemRemoval.ts; its right-click "Unsubscribe without deleting") or
             Play | Delete (its right-click, a Workshop item with auto-import off: "Delete and unsubscribe"); a mixed selection
@@ -535,7 +538,7 @@ export function ItemSide({ tab, w, lib, libTargets, hide, clearSel, onRemoved, o
         <div className="side-cta" data-side-part="cta">
           {downloading ? (
             <div className="side-dl" data-side-download>
-              <span className="shint" data-side-download-status>{progress! > 0 ? `Downloading ${Math.round(progress! * 100)}%` : dlStatus || "Downloading…"}</span>
+              <span className="shint" data-side-download-status>{progress! > 0 ? `Downloading ${Math.round(progress! * 100)}%` : <DownloadStep status={dlStatus} />}</span>
               <div className="dl-bar"><div className="dl-fill" style={{ width: `${Math.round((progress || 0) * 100)}%` }} /></div>
               <button className="btn ghost ico" onClick={() => cancelDownload(w!.pageUrl)}><X size={14} /> Cancel</button>
             </div>

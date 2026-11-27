@@ -25,7 +25,10 @@
 #     "Subscribe with Steam login" → none, the download refused (400 "Sign in to Steam…"), nothing sent; signed in →
 #     subscribe, the test drops Steam's files, the library's own copy, unsubscribed at once (no unsub-progress for the UI),
 #     the lingering folder blocked; an item already subscribed is copied, its subscription untouched; under "Use the Steam
-#     app" with no Steam client, the sign-in's way. Stored "steamcmd" and "steampage" modes (dropped) read as "steamapp".
+#     app" with no Steam client, the sign-in's way. Cooldown hold (Helpers/SteamCooldownHold.cs): Steam's 429 on a
+#     download's subscribe (the fake's /__ratelimit) holds it and the downloads after it (download-progress "Held…" with
+#     cooldownMs, nothing sent), a cancel while held ends it unsent, at the end they go again in queue order and finish.
+#     Stored "steamcmd" and "steampage" modes (dropped) read as "steamapp".
 #     Presets (Web/PresetDownloads.cs; real Workshop ids from scripts/test-fixtures/presets/, Steam's details from a CM
 #     fixture): a preset's download brings its base scene by the route the preset took — through its page only the
 #     preset's page opens and the base is imported once Steam delivers it (a base that never comes: given up, "Needs its
@@ -36,7 +39,8 @@
 #     (scripts/test-fixtures/fake_steamclient.c, built here; driver drive-steam-client.mjs): a real percent between 0 and 1,
 #     "Steam is downloading it…", imported from the folder Steam reported, nothing opened in the Steam app, the helper
 #     released Steam + exited; Steam refusing (no sign-in here) → the item's page through the to-do; a cancel → the helper
-#     releases Steam + exits, nothing imported; "Subscribe with Steam login" signed out opens the page and never starts a
+#     releases Steam + exits, nothing imported; a Steam app download during Steam's cooldown is never held (the client
+#     never reaches steamcommunity.com); "Subscribe with Steam login" signed out opens the page and never starts a
 #     helper. Then the Steam to-do (h.): a bulk download of 3 by the page opens only the first page, a delivered item 1
 #     doesn't advance it, Next opens page 2, Skip page 3 and ends item 2's /download as skipped at once, Stop the rest; a
 #     bulk Delete from source (one page at a time, no page for an item with no Steam folder, Next / Skip); "Let the Steam
@@ -203,7 +207,10 @@ const ws = new WebSocket(U.replace("http", "ws") + "/events?token=" + encodeURIC
 const todo = []; // WS steam-todo payloads
 const unsubEv = []; // WS unsub-progress payloads (the held message at its end)
 const dlErr = {}; // workshop page URL → the download-progress error it ended with
+const dlEv = {}; // workshop page URL → its download-progress payloads
+const until = async (pred, ms) => { for (let i = 0; i < ms / 100; i++) { if (await pred()) return true; await sleep(100); } return !!(await pred()); };
 ws.onmessage = (m) => { const e = JSON.parse(m.data); if (e.type === "download-progress" && e.payload.status) (status[e.payload.id] ??= []).push(e.payload.status);
+  if (e.type === "download-progress") (dlEv[e.payload.id] ??= []).push(e.payload);
   if (e.type === "download-progress" && e.payload.error) dlErr[e.payload.id] = e.payload.error;
   if (e.type === "steam-todo") todo.push(e.payload);
   if (e.type === "unsub-progress") unsubEv.push(e.payload); };
@@ -445,6 +452,46 @@ await setMode("subscribe");
   out(r10.status === 200 && ownCopy(b10, "700000010") && (await subCalls("700000010")).length === 0 && !(unsubState().Blocked ?? []).includes("700000010")
     && (await wsState("700000010"))?.subscribed === true,
     "one-off of a subscribed item (Subscribe with Steam login): its own copy, the subscription untouched", `${r10.status} ${JSON.stringify(b10).slice(0, 160)} | ${(await subCalls("700000010")).join(" ")}`);
+  // cooldown hold (Helpers/SteamCooldownHold.cs): Steam refuses the first download's subscribe (a 429, Retry-After 4 s: the
+  // app-wide cooldown); it and the downloads after it (a one-off among them) stay queued, each card told so with how long is
+  // left, nothing sent meanwhile; one cancelled while held leaves the queue and is never sent; at the end they go again by
+  // themselves, in the order they came, and finish — never "Download failed: Steam rate-limited the request"
+  {
+    const HELD = "Held: Steam is limiting requests from this connection";
+    const [a, b, c, gone] = ["700000020", "700000021", "700000022", "700000023"];
+    const held = (id) => (dlEv[pageUrl(id)] ?? []).find((e) => e.status === HELD);
+    const ended = {};
+    const track = (id, p) => p.then(async (r) => (ended[id] = { status: r.status, body: await r.json().catch(() => null) }), () => (ended[id] = "aborted"));
+    await realFetch(process.env.FAKE + "/__ratelimit?after=4");
+    const t0 = Date.now();
+    const pa = track(a, download(a));
+    const heldA = await until(() => !!held(a) || !!ended[a], 8000);
+    const pb = track(b, download(b));
+    await sleep(150);
+    const pc = track(c, oneOff(c));
+    const ac = new AbortController();
+    const pg = track(gone, download(gone, ac.signal));
+    const heldAll = await until(() => [b, c, gone].every((id) => !!held(id) || !!ended[id]), 5000);
+    const sentWhileHeld = [...(await subCalls(b)), ...(await subCalls(c)), ...(await subCalls(gone))];
+    const ms = held(a)?.cooldownMs;
+    out(heldA && heldAll && [a, b, c, gone].every((id) => !!held(id) && !ended[id]) && sentWhileHeld.length === 0
+      && typeof ms === "number" && ms > 0 && ms <= 4000,
+      "cooldown hold: a download Steam's cooldown refuses (and the ones after it, a one-off too) stays queued — download-progress says it's held with cooldownMs, nothing sent meanwhile",
+      `${JSON.stringify(Object.fromEntries([a, b, c, gone].map((id) => [id, held(id) ?? ended[id] ?? (dlEv[pageUrl(id)] ?? []).map((e) => e.status)])))} | sent ${sentWhileHeld.join(" ")}`);
+    ac.abort(); await pg;
+    out(ended[gone] === "aborted", "…a download cancelled while held ends at once", JSON.stringify(ended[gone]));
+    // the end: each subscribed again by itself, in queue order; Steam's files (the test drops them) finish each
+    const went = await until(async () => (await subCalls(c)).includes("subscribe"), 15000);
+    const order = (await fakeLog()).filter((e) => e.path === "/sharedfiles/subscribe" && [a, b, c].includes(e.form.id)).map((e) => e.form.id);
+    out(went && Date.now() - t0 >= 3500 && JSON.stringify(order) === JSON.stringify([a, a, b, c]),
+      "…at the cooldown's end they go again by themselves, in the order they came (the refused one first)", `${order.join(" ")} after ${Date.now() - t0} ms`);
+    for (const id of [a, b, c]) drop(id);
+    await Promise.race([Promise.all([pa, pb, pc]), sleep(20000)]);
+    out([a, b, c].every((id) => ended[id]?.status === 200 && ended[id].body?.workshopId === id) && [a, b, c].every((id) => !dlErr[pageUrl(id)]),
+      "…and finish into the library, none failed", JSON.stringify(Object.fromEntries([a, b, c].map((id) => [id, ended[id]?.status ?? ended[id] ?? "pending"]))) + ` ${JSON.stringify(ended[a]?.body ?? null).slice(0, 120)}`);
+    await sleep(500);
+    out((await subCalls(gone)).length === 0 && !(await inLib(gone)), "…the cancelled one was never sent to Steam or imported", (await subCalls(gone)).join(" "));
+  }
   fs.writeFileSync(af, authBefore, { mode: 0o600 });
 }
 
@@ -625,7 +672,7 @@ await viaSteam("700000005", "Workshop folder reached through a symlink");
 }
 ws.close();
 EOF
-(cd "$T" && U=$U T=$T ROOT=$ROOT FAKE=$FAKE FAKE_ME=$FAKE_ME FAKE_TOKEN=$FAKE_TOKEN XDG_CONFIG_HOME=$XDG_CONFIG_HOME timeout 240 node drive.mjs) > "$T/drive.log" 2>&1; rc=$?
+(cd "$T" && U=$U T=$T ROOT=$ROOT FAKE=$FAKE FAKE_ME=$FAKE_ME FAKE_TOKEN=$FAKE_TOKEN XDG_CONFIG_HOME=$XDG_CONFIG_HOME timeout 270 node drive.mjs) > "$T/drive.log" 2>&1; rc=$?
 cat "$T/drive.log" | sed 's/^/      /'
 p=$(grep -c '^PASS' "$T/drive.log"); f=$(grep -c '^FAIL' "$T/drive.log")
 PASS=$((PASS + p)); FAIL=$((FAIL + f))
@@ -645,13 +692,13 @@ printf '{"WorkshopDownloadMode":"steamapp","WorkshopFolder":"%s","AutoAddWeWallp
   "$T/ws3/431960" > "$XDG_CONFIG_HOME/liascape/settings.json"
 # no tail (a 0 ms heartbeat): with no window beating, every Steam-client child lets go right after its operation, so the
 # checks below see one connection per operation (how long it is held otherwise: scripts/test-steam-app-hold.sh)
-(cd /tmp && LIASCAPE_TEST_NO_NETWORK=1 LIASCAPE_STEAM_APP_BEAT_MS=0 LIASCAPE_WORKSHOP_POLL_MS=300 LIASCAPE_STEAM_CM_FIXTURE=$T/cm.json LIASCAPE_STEAM_CLIENT_LIB=$T/steamclient.so FAKE_UGC_DIR=$T/steamlib FAKE_UGC_CLIP=$T/clip.mp4 \
+(cd /tmp && LIASCAPE_TEST_NO_NETWORK=1 LIASCAPE_STEAM_APP_BEAT_MS=0 LIASCAPE_WORKSHOP_POLL_MS=300 LIASCAPE_STEAM_CM_FIXTURE=$T/cm.json LIASCAPE_STEAM_COMMUNITY=$FAKE LIASCAPE_STEAM_CLIENT_LIB=$T/steamclient.so FAKE_UGC_DIR=$T/steamlib FAKE_UGC_CLIP=$T/clip.mp4 \
   exec "$DOTNET" "$DLL" serve > "$T/backend3.log" 2>&1) & BP3=$!
 for _ in $(seq 1 300); do [ -s "$XDG_CONFIG_HOME/liascape/serve.port" ] && break; kill -0 $BP3 2>/dev/null || break; sleep 0.1; done
 U3=http://127.0.0.1:$(cat "$XDG_CONFIG_HOME/liascape/serve.port" 2>/dev/null)
 for _ in $(seq 1 50); do curl -sf -m 2 "$U3/health" >/dev/null && break; sleep 0.1; done
 cp "$ROOT/scripts/test-fixtures/drive-steam-client.mjs" "$T/drive3.mjs"
-(cd "$T" && U=$U3 T=$T ROOT=$ROOT XDG_CONFIG_HOME=$XDG_CONFIG_HOME timeout $((420 + 50 * ${FAKE_UGC_OPEN_DELAY_MS:-0} / 1000)) node drive3.mjs) > "$T/drive3.log" 2>&1; rc=$?
+(cd "$T" && U=$U3 T=$T ROOT=$ROOT FAKE=$FAKE XDG_CONFIG_HOME=$XDG_CONFIG_HOME timeout $((420 + 50 * ${FAKE_UGC_OPEN_DELAY_MS:-0} / 1000)) node drive3.mjs) > "$T/drive3.log" 2>&1; rc=$?
 sed 's/^/      /' "$T/drive3.log"
 p=$(grep -c '^PASS' "$T/drive3.log"); f=$(grep -c '^FAIL' "$T/drive3.log")
 PASS=$((PASS + p)); FAIL=$((FAIL + f))

@@ -12,6 +12,12 @@ export function shortDownloadStatus(status: string | undefined): string {
   if (status.startsWith("Steam is finishing")) return "Steam is finishing…";
   if (status.startsWith("Subscribing")) return "Subscribing…";
   if (status.startsWith("Getting its base scene")) return "Getting its base scene…"; // API: PresetDownloads.GettingBase
+  // API: WorkshopDownloader.CooldownTurn — the cooldown is over, the downloads held before it go first
+  if (status.startsWith("Waiting for the downloads before it")) return "Queued…";
   if (status.includes("waiting for Steam")) return "Waiting for Steam…";
   return "Downloading…";
 }
+
+// API: WorkshopDownloader.CooldownHeld — Steam's cooldown holds the download (Helpers/SteamCooldownHold.cs): it stays queued and
+// goes again by itself at the end; its words are the cooldown notice's, counting down (components/DownloadStep.tsx)
+export const DOWNLOAD_HELD = "Held: Steam is limiting requests from this connection";

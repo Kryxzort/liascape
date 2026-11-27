@@ -9,6 +9,7 @@ import {
 } from "../views/localSet";
 import { eventsOpened } from "../api/events";
 import { actionBlocked, isWorkshopItem, subscribeIsDownload } from "../components/subscribeMode";
+import { DOWNLOAD_HELD } from "../components/downloadStatus";
 
 // what the item sidebar's picture shows (SideMedia's preview switch): the gif / webp, a video, the YouTube trailer, or the still
 export type PreviewKind = "gif" | "video" | "youtube" | "image";
@@ -288,7 +289,7 @@ interface State {
   download(source: number, w: Wallpaper, apply: boolean, oneOff?: boolean): Promise<void>;
   redownload(item: LibraryItem): Promise<void>;
   cancelDownload(id: string): void;
-  setDownload(id: string, v: number, status?: string): void;
+  setDownload(id: string, v: number, status?: string, cooldownMs?: number): void;
   stop(): Promise<void>; resetAllSettings(): void;
   addManyToPlaylist(paths: string[]): void; removeManyFromPlaylist(paths: string[]): void;
   setError(e: string): void; dismissError(): void;
@@ -785,14 +786,17 @@ export const useStore = create<State>((set, get) => ({
     }
   },
   cancelDownload(id) { dlCtrls[id]?.abort(); }, // cancel an in-flight download
-  setDownload(id, v, status) {
+  setDownload(id, v, status, cooldownMs) {
     if (!(id in get().downloads)) return; // a late event for a download that already ended (finished / cancelled)
+    // held for Steam's cooldown: the event says how long is left, the one end every notice counts down to (applyCooldown)
+    if (typeof cooldownMs === "number" && cooldownMs > 0) applyCooldown(cooldownMs, "refusal");
     if (status === undefined) { set({ downloads: { ...get().downloads, [id]: v } }); return; }
     const changed = get().downloadStatus[id] !== status;
     set({ downloads: { ...get().downloads, [id]: v }, downloadStatus: { ...get().downloadStatus, [id]: status } });
     // the status bar says it too — a download started from a card has no sidebar showing it; untimed while it waits on
-    // the user (Steam's Subscribe button): the next status / the download's end replaces it
-    if (changed) get().setStatus(status, false);
+    // the user (Steam's Subscribe button): the next status / the download's end replaces it. A held one's countdown is on its
+    // card and sidebar (components/DownloadStep.tsx); the status bar only says it waits
+    if (changed) get().setStatus(status === DOWNLOAD_HELD ? "Download held until Steam's limit ends" : status, false);
   },
   async stop() { await api.stop(); set({ playingPath: null }); get().setStatus("Stopped"); },
   resetAllSettings() {

@@ -2,7 +2,7 @@ import { memo, useEffect, useRef, useState } from "react";
 import { Check, X } from "lucide-react";
 import { thumb, anim, still, CARD_STILL_W, type Wallpaper } from "../api/client";
 import { useStore } from "../store";
-import { shortDownloadStatus } from "./downloadStatus";
+import { DownloadStep } from "./DownloadStep";
 import { actionBlocked, isWorkshopItem, subscribeIsDownload } from "./subscribeMode";
 import { TypeIcon } from "./TypeIcon";
 
@@ -97,7 +97,7 @@ export const Card = memo(function Card({
         )}
         {downloading && (
           <div className="dl-overlay">
-            <span className="dl-label" data-dl-label>{progress! > 0 ? `${Math.round(progress! * 100)}%` : shortDownloadStatus(dlStatus)}</span>
+            <span className="dl-label" data-dl-label>{progress! > 0 ? `${Math.round(progress! * 100)}%` : <DownloadStep status={dlStatus} short />}</span>
             {/* no percent → an indeterminate sweep, so a long wait never looks frozen */}
             <div className={`dl-bar${progress! > 0 ? "" : " indet"}`}><div className="dl-fill" style={progress! > 0 ? { width: `${Math.round(progress! * 100)}%` } : undefined} /></div>
             <button className="dl-x" aria-label="Cancel the download" onClick={(e) => { e.stopPropagation(); onCancel(w); }}><X size={14} /></button>

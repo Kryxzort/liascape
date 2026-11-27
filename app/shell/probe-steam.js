@@ -162,6 +162,10 @@
 //   cool:side[Off]        the item sidebar's notice (the body's notice block, before the action area) rising in as a cooldown starts
 //                         (the action area gliding; Off: a fade); an item opened during it: comments and creator refused with no
 //                         line of their own; the end → it leaves, both asked again. Shots steam-cool-side*.png
+//   cool:dl[Off]          a download the cooldown holds (download-progress {status: held, cooldownMs}): the card's and the sidebar's
+//                         download row's words are the cooldown's, fading in (Off: a fade in place) over the progress look, the
+//                         count going on; the sidebar's notice steps aside; no error modal; the end → "Waiting for Steam…";
+//                         Cancel aborts it. Shots steam-cool-dl*.png
 //   cool:author           the Author field's lookup refused: its error state in the cooldown's short words; asked again at the end.
 //                         Shot steam-cool-author.png
 //   cool:authorStale      a newer list lookup on its way when the cooldown ends: the refused Author lookup doesn't go over it
@@ -3341,6 +3345,81 @@ app.whenReady().then(async () => {
           await coolEnd();
           await setSettings({ glows: true, liveWallpaperBehindAllTabs: false });
         }
+        return v;
+      });
+    }
+
+    // cool:dl[Off] — a download Steam's cooldown holds (the backend's download-progress {status: WorkshopDownloader.CooldownHeld,
+    // cooldownMs}, no steam-cooldown event: the event's cooldownMs alone sets the end): the card and the sidebar's download row
+    // say the cooldown's words, fading in over the step before (Off: a fade in place), inside the progress look (the card's
+    // short words over its bar; the sweep, Off: the still bar); the sidebar's own cooldown notice steps aside (one place says
+    // it); the status bar says it waits, no error modal; the count goes on (4 s → lower); the end → "Waiting for Steam…" until
+    // the backend's next step; Cancel aborts the request. Shots steam-cool-dl*.png
+    const HELD = "Held: Steam is limiting requests from this connection"; // API: WorkshopDownloader.CooldownHeld
+    for (const motion of [true, false]) {
+      await cell(`cool:dl${motion ? "" : "Off"}`, async () => {
+        const v = [];
+        await setSettings({ morphs: motion, glows: true, liveWallpaperBehindAllTabs: false });
+        await js(`window.__st.dl = null; true`);
+        await browseWs();
+        await W({ comments: COMMENTS, signedIn: false });
+        await coolEnd(); await sleep(200);
+        await openSide(0); await sleep(700);
+        const btn = await page(`const b = [...document.querySelectorAll(".side-go")].find((x) => x.textContent.trim() === "Subscribe"); if (!b) return false; b.click(); return true;`);
+        if (!btn) return ["no Subscribe button in the Browse sidebar"];
+        const dl = await waitFor(() => js(`window.__st.dl && window.__st.dl.body`), 2000);
+        if (!dl) return ["no POST /download"];
+        const id = dl.result.pageUrl, CARD = `[data-morph-id=${J("br-" + id)}]`, SIDE_ST = `${SIDE} [data-side-download-status]`;
+        await ev("download-progress", { id, value: 0, status: "Subscribing on Steam…" }); await sleep(300);
+        if (await js(`!!document.querySelector("[data-dl-held]")`)) return ["held words before the download was held"];
+        const smp = js(MO.SAMPLE({ card: `${CARD} [data-dl-held]`, side: `${SIDE_ST} [data-dl-held]` }, 700));
+        await sleep(40);
+        await ev("download-progress", { id, value: 0, status: HELD, cooldownMs: 95_000 });
+        if (motion) { await sleep(90); await shot("cool-dl-in"); }
+        const s = await smp;
+        await sleep(300);
+        const look = () => page(`const c = document.querySelector(${J(CARD)}), bar = c?.querySelector(".dl-bar"), f = bar?.querySelector(".dl-fill"), n = c?.querySelector(".cool-n");
+          return { card: c?.querySelector("[data-dl-label]")?.textContent ?? null, held: !!c?.querySelector("[data-dl-label] [data-dl-held]"),
+            indet: !!bar?.classList.contains("indet"), anim: f ? getComputedStyle(f).animationName : null,
+            nAnim: n ? getComputedStyle(n).animationName + " " + getComputedStyle(n).animationTimingFunction : null,
+            sideN: (() => { const m = document.querySelector(${J(SIDE_ST + " .cool-n")}); return m ? getComputedStyle(m).animationName + " " + getComputedStyle(m).animationTimingFunction : null; })(),
+            side: document.querySelector(${J(SIDE_ST)})?.textContent ?? null, sideNote: !!document.querySelector(${J(SIDE_COOL)}),
+            status: document.querySelector(".status")?.textContent ?? null, modal: !!document.querySelector(".err-modal") };`);
+        const r = await look();
+        console.log(`        held: ${J(r)}`);
+        if (r.card !== "Steam is limiting requests — back in 2 min" || !r.held) v.push(`the card says ${J(r.card)} (want the cooldown's short words, "back in 2 min" from the event's cooldownMs)`);
+        if (r.side !== "Steam is limiting requests from this connection — back in 2 min") v.push(`the sidebar's download row says ${J(r.side)}`);
+        if (!r.indet || r.anim !== (motion ? "dl-indet" : "none")) v.push(`the card's bar: indet ${r.indet}, animation ${r.anim} (want the progress look${motion ? ", sweeping" : ", still"})`);
+        if (r.sideNote) v.push("the sidebar's cooldown notice shows beside the held download's row (want one place)");
+        if (!(r.status ?? "").includes("Download held until Steam's limit ends")) v.push(`the status bar says ${J(r.status)}`);
+        if (r.modal) v.push("an error modal for a held download");
+        if (!motion && !/^nm-in linear$/.test(r.nAnim ?? "")) v.push(`motion off: the card's count's animation is ${J(r.nAnim)} (want the linear fade)`);
+        if (!motion && !/^nm-in linear$/.test(r.sideN ?? "")) v.push(`motion off: the sidebar's count's animation is ${J(r.sideN)} (want the linear fade)`);
+        for (const k of ["card", "side"]) {
+          console.log(`        ${k} in: ${MO.brief(s[k])}`);
+          v.push(...MO.judge(`${motion ? "" : "motion off: "}the ${k}'s held words appearing`, s[k], { appear: true, size: false }));
+        }
+        if (motion) await shot("cool-dl");
+        // the count goes on: a cooldown grown short (the backend's event), counting by the second
+        await ev("steam-cooldown", { cooldownMs: 4_000 }); await sleep(250);
+        const c4 = (await look()).card;
+        await sleep(1300);
+        const c3 = (await look()).card;
+        console.log(`        count: ${J(c4)} → ${J(c3)}`);
+        const sec = (t) => +(/back in (\d+) s$/.exec(t ?? "")?.[1] ?? NaN);
+        if (!(sec(c4) >= 3 && sec(c3) < sec(c4))) v.push(`the count didn't go on: ${J(c4)} → ${J(c3)}`);
+        // the end (before the backend's next step): Steam's turn, never a stale count
+        await coolEnd(); await sleep(300);
+        const e = await look();
+        if (e.card !== "Waiting for Steam…" || e.held) v.push(`after the end the card says ${J(e.card)} (want "Waiting for Steam…")`);
+        // Cancel while it is held (a cooldown on again)
+        await ev("download-progress", { id, value: 0, status: HELD, cooldownMs: 95_000 }); await sleep(300);
+        if (!(await look()).held) v.push("held again: the card doesn't say it — Cancel below proves nothing");
+        await page(`[...document.querySelectorAll("[data-side-download] button")].find((b) => /Cancel/.test(b.textContent))?.click();`); await sleep(400);
+        if (!(await js(`window.__st.dl.aborted`))) v.push("Cancel didn't abort the held download's request");
+        if (await js(`!!document.querySelector(".err-modal")`)) v.push("an error modal after Cancel");
+        await js(`window.__st.dl = null; true`);
+        await coolEnd();
         return v;
       });
     }
