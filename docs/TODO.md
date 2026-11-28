@@ -131,6 +131,11 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        the backlog). Reproduce it in `scripts/test-merge-docs.sh` and make the driver keep a deletion and the new
        items' place.
 
+21. [ ] (owner) Benchmark agent model × effort on one fixed task: Sonnet 5.5 and Opus 5.5, each at medium, high and
+       xhigh, on the same brief (the docs merge driver's rebase bug, from 6122d8b2), each in its own clone with no later
+       history, graded by the hidden `scripts/test-merge-docs.sh` of 79acebbb. Record pass count, wall time, tokens and
+       tool calls per run in a new docs page, agent-bench.md, and set the agent model / effort defaults from it.
+
 ## Ready-to-do backlog (owner, 2026-11-16: next after Queued; each gets a short brainstorm before it starts)
 - [ ] **Packaging**: `scripts/PKGBUILD` (`liascape-git`) builds clean on Arch (`makechrootpkg -c`), `namcap` is clean but
       for accepted warnings, and the package passed an install test as a throwaway user. Left:
