@@ -91,12 +91,22 @@ public static class PreviewBackfill
         if (replan) Kick("card box");
         ClipStore.Wake();
     }
+    // the card box the page last reported: the detached worker gets it on its command line (PreviewWorker.cs), as no page
+    // reports one there
+    internal static (int W, int H)? Box { get { lock (_lock) return _box; } }
+    internal static void SetBox(int w, int h) { lock (_lock) _box = (Math.Clamp(w, 16, 8192), Math.Clamp(h, 16, 8192)); }
 
     // ---- planning: what every library item is missing --------------------------------------------------------------------
     private static int _planning, _again;
-    public static void Kick(string why) => _ = Task.Run(() =>
+    // a plan asked for or running (the detached worker's idle test: PreviewWorker.Run)
+    internal static bool Planning => Volatile.Read(ref _planning) == 1 || Volatile.Read(ref _again) == 1;
+    public static void Kick(string why)
     {
         Interlocked.Exchange(ref _again, 1);
+        _ = Task.Run(() => PlanLoop(why));
+    }
+    private static void PlanLoop(string why)
+    {
         while (true)
         {
             if (Interlocked.Exchange(ref _planning, 1) == 1) return; // the running plan sees _again and goes once more
@@ -105,7 +115,7 @@ public static class PreviewBackfill
             finally { Interlocked.Exchange(ref _planning, 0); }
             if (Volatile.Read(ref _again) == 0) return;
         }
-    });
+    }
 
     private static void Plan(string why)
     {
@@ -307,7 +317,7 @@ public static class PreviewBackfill
         var r = ClipStore.MakeBackfillClip(file, b.W, b.H, q < 0 ? 1 : q, stop.Token);
         if (r == ClipStore.BackfillClip.Stopped)
         {
-            Console.WriteLine($"previews: stopped the clip of {Path.GetFileName(file)} ({(ct.IsCancellationRequested ? "the quality changed" : _held ?? "stopped")})");
+            Console.WriteLine($"previews: stopped the clip of {Path.GetFileName(file)} ({(ct.IsCancellationRequested ? ClipStore.StopReason ?? "the quality changed" : _held ?? "stopped")})");
             return Result.Stopped;
         }
         // Had: a card's own request made it meanwhile, nothing made here

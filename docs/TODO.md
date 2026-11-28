@@ -116,11 +116,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        (`LIASCAPE_TEST_NO_NETWORK`); Electron, ffmpeg and the player in them can still reach the real network and its
        DNS. Run them inside `scripts/test-netns.sh` too (the matrix's private Xvfb, audio server and CDP ports all live
        on loopback), or show that nothing but the guarded backend could look a name up.
-17. [ ] (owner) Previews keep being made after Liascape is quit, so the whole library is ready next time: the
-       pending sweep / backfill carries on in a detached, idle-priority (`nice` / `ionice -c3`) worker that exits when
-       the queue is empty, hands over to the app when it starts again, and never delays `serve`'s 3 s SIGTERM exit
-       (`scripts/test-backend-stop.sh`). Pin it in `scripts/test-preview-backfill.sh` (quit mid-queue, the rest made,
-       a restart takes over without doubled encodes).
 18. [ ] A library card's clip at the wrong width is re-made only when its card scrolls on screen, so "Making previews
        n / N" rises while the Library scrolls and falls 15 s after it stops (each card's own job, dropped once it
        leaves). The idle shrink causes most of it: `clipSource.ts` `needs` keeps the last box any view asked an item's

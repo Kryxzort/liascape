@@ -5,6 +5,12 @@ Choices that ruled out a tempting alternative, so nobody "fixes" them back. Form
 
 ## Backend/API
 
+### Keep making previews after Liascape quits, in a detached worker — 2026-11-29
+The owner wants the whole library ready the next time the app opens. `serve`'s stop hands the queue's rest to one detached
+`previews-worker` at idle priority that exits when it is empty and stops when the app starts again; not stopping the work
+with the app, nor keeping `serve` alive for it (its 3 s stop budget). `.claude/rules/backend/api.md` § Preview backfill,
+`scripts/test-preview-backfill.sh` case 8.
+
 ### Run the agent window in a private compositor, not an output of the session's Hyprland — 2026-11-12
 Removing an output always warps the cursor to another monitor's centre (`cursor:no_warps` doesn't stop it), and an output
 that stays is a workspace the owner's keys can land on. `scripts/agent-window.sh` only reads Hyprland.

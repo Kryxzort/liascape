@@ -11,8 +11,9 @@
 #  3b. a hold nobody renews runs out (the lease): Low, held and never released: the sweep starts on its own.
 #  4. cancel: High, then Low while a High encode runs: it is stopped, the sweep re-targets, every clip ends up Low.
 #  6. the video-loudness pass (normalization turned on) is listed on GET /library/ops while it measures, then dropped.
-#  5. restart: High, the backend stopped mid-sweep; the next start resumes it (only what is left) to the end; a card
-#     waiting for a new item's first clip goes before the sweep's rest.
+#  5. restart: High, the backend stopped mid-sweep (a detached worker carries it on: Web/PreviewWorker.cs); the next
+#     start stops that worker and resumes the sweep (only what is left) to the end; a card waiting for a new item's first
+#     clip goes before the sweep's rest.
 #  7. a card's own first clips (the background queue, no sweep): one clip alone lists no operation; three cards asking at
 #     once list "clips" (phase make) on GET /library/ops, total 3, done counting up, gone once the queue drains.
 #  8. a quality change while the cards' batch runs: the same operation goes on (never ended in between) with the new
@@ -57,7 +58,8 @@ T=$LIASCAPE_SWEEP_T
 DLL=$T/backend/liascape-backend.dll
 BP=""
 stopbe() { [ -n "$BP" ] && { kill "$BP" 2>/dev/null; for _ in $(seq 1 50); do kill -0 "$BP" 2>/dev/null || break; sleep 0.1; done; kill -9 "$BP" 2>/dev/null; }; BP=""; }
-trap 'stopbe; pkill -P $$ 2>/dev/null' EXIT
+# the detached previews worker a quit mid-sweep starts (case 5) is no child of this script: found by this run's own backend copy
+trap 'stopbe; pkill -TERM -f "$T/backend/liascape-backend.dll previews-worker" 2>/dev/null; pkill -P $$ 2>/dev/null' EXIT
 trap 'exit 130' INT TERM HUP
 unset LD_LIBRARY_PATH WAYLAND_DISPLAY DISPLAY HYPRLAND_INSTANCE_SIGNATURE SWAYSOCK LIASCAPE_UI_DIR LIASCAPE_PORT LIASCAPE_PLAYER_SOCKET
 H=$T/home
@@ -204,7 +206,17 @@ stopbe
 left=$(fulls a b c d | grep -o ':[01]' | wc -l)
 if [ "$left" -gt 0 ] && [ "$left" -lt 4 ]; then ok "stopped mid-sweep ($left of 4 left)"; else bad "stopped mid-sweep? $left of 4 left ($(fulls a b c d))"; fi
 start run2
-waitlog "the library follows high: $left" 1 30 || bad "the start-up didn't resume the sweep with the $left left ($(grep 'the library follows' "$LOG"))"
+# the quit handed the rest to a detached worker (Web/PreviewWorker.cs), which the start stops: what it made meanwhile
+# is no longer left (one finishing as the list is taken may still be in it: skipped then, never made twice)
+for _ in $(seq 1 300); do grep -q "the library follows high: " "$LOG" && break; [ "$(fulls a b c d)" = "a:2 b:2 c:2 d:2" ] && break; sleep 0.1; done
+resumed=$(grep -o 'the library follows high: [0-9]*' "$LOG" | head -1 | grep -o '[0-9]*$')
+wmade=$(grep -c "clips: re-made .* high" "$H/.cache/liascape/previews-worker.log" 2>/dev/null)
+if [ -n "$resumed" ] && [ "$resumed" -ge $((left - wmade)) ] && [ "$resumed" -le "$left" ] && [ "$resumed" -gt 0 ]; then
+  ok "the start-up resumed the sweep with what was left ($resumed of $left; the quit's worker made ${wmade:-0})"
+elif [ -z "$resumed" ] && [ "$wmade" -ge "$left" ] && [ "$(fulls a b c d)" = "a:2 b:2 c:2 d:2" ]; then
+  ok "the quit's worker finished the sweep ($wmade of $left): nothing left to resume"
+else bad "the start-up resumed ${resumed:-nothing} of $left (the quit's worker made ${wmade:-0}; $(fulls a b c d))"; fi
+left=${resumed:-0}
 ask e high >/dev/null   # a new card: its first full clip waits in the queue
 for _ in $(seq 1 240); do [ "$(fulls a b c d)" = "a:2 b:2 c:2 d:2" ] && [ "$(fulls e)" = "e:2" ] && break; ask e high >/dev/null; sleep 0.5; done
 check "every clip High after the restart" "$(fulls a b c d)" "a:2 b:2 c:2 d:2"
@@ -310,7 +322,7 @@ OPSP=$!
 # every full-length encode of the queue (-t 300: ClipStore.CAP_SECONDS): its nice and its I/O class
 # (argv[0] ffmpeg: past the nice / ionice wrappers' exec, both already set)
 ( for _ in $(seq 1 6000); do ps -eo pid=,ni=,args= | awk -v cd="$CD" '$3 == "ffmpeg" && / -t 300 / && index($0, cd) { print $1, $2 }' \
-    | while read -r pid ni; do echo "$ni $(ionice -p "$pid" 2>/dev/null | cut -d: -f1)"; done; sleep 0.2; done ) > "$T/nice-seen" &
+    | while read -r pid ni; do io=$(ionice -p "$pid" 2>/dev/null) && echo "$ni ${io%%:*}"; done; sleep 0.2; done ) > "$T/nice-seen" &
 NICEP=$!
 quality high
 seen g   # the page: g on screen, the Library's order, a card's box (the first: the previews ahead of the cards plan clips)

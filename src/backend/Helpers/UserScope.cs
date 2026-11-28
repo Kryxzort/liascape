@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Threading;
 
 namespace Liascape.Helpers;
 
@@ -13,7 +14,8 @@ namespace Liascape.Helpers;
 // manager answers, the child is started through `systemd-run --user --scope`, which moves its own pid into a fresh
 // transient scope and then execs the command, so the pid the caller sees is still the wallpaper process's own (its
 // exit code, its /proc identity). With no manager, no systemd-run or a refused probe the child starts as before, and the
-// reason is logged once.
+// reason is logged once. The detached previews worker (Web/PreviewWorker.cs) leaves the same way, through KnownPrefix:
+// serve's stop has no time for a probe.
 // Guard: scripts/test-backend-stop.sh § "the backend in a systemd unit".
 public static class UserScope
 {
@@ -26,9 +28,17 @@ public static class UserScope
     public static IReadOnlyList<string> Prefix(string prefix, Action<string> log)
     {
         if (!Usable(log)) return [];
-        return ["systemd-run", "--user", "--scope", "--collect", "--quiet", $"--unit={UnitName(prefix)}",
-                $"--description=Liascape {prefix}", "--"];
+        return Args(prefix);
     }
+    private static IReadOnlyList<string> Args(string prefix) =>
+        ["systemd-run", "--user", "--scope", "--collect", "--quiet", $"--unit={UnitName(prefix)}", $"--description=Liascape {prefix}", "--"];
+
+    // The same, only when an earlier Prefix (or Warm) found the manager usable; never probes or waits on a probe running
+    // meanwhile: for a caller with no time to spare (serve's stop handing the previews to a detached worker)
+    public static IReadOnlyList<string> KnownPrefix(string prefix) => Volatile.Read(ref _known) == 1 ? Args(prefix) : [];
+    // decide it now, off the caller's path, so a later KnownPrefix has its answer
+    public static void Warm(Action<string> log) => Usable(log);
+    private static int _known; // 0 not decided, 1 usable, 2 not
 
     // A random suffix, never a pid or a counter: a stale scope of a dead backend's player may still hold an older name,
     // and systemd-run refuses a unit that exists.
@@ -45,6 +55,7 @@ public static class UserScope
             if (_usable is bool known) return known;
             var why = Probe();
             _usable = why == null;
+            Volatile.Write(ref _known, why == null ? 1 : 2);
             log(why == null ? "wallpaper processes start in their own systemd user scope"
                             : $"wallpaper processes start without a systemd scope ({why}): stopping a systemd unit the backend runs in stops them too");
             return _usable.Value;

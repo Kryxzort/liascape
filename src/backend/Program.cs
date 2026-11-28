@@ -43,6 +43,10 @@ sealed class Program
                 // reads the chosen port from ~/.config/liascape/serve.port.
                 Liascape.Web.ServerHost.Run(args.Skip(1).ToArray());
                 return;
+            // hidden: the previews still to make after the app quit, at idle priority (Web/PreviewWorker.cs: serve's stop starts it)
+            case "previews-worker":
+                Environment.Exit(Liascape.Web.PreviewWorker.Run(args.Skip(1).ToArray()));
+                return;
             // hidden: MpvPropertyMap + protocol round-trip against a private headless liascape-player (PASS/FAIL)
             case "player-selftest":
                 Environment.Exit(Liascape.Player.LiascapePlayerSelfTest.Run());

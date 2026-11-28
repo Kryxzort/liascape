@@ -81,6 +81,8 @@ BP=""; WP=""; SP=""; MP=""; MGR=""; CMP=""
 gentle() { [ -n "$1" ] || return 0; kill -TERM "$1" 2>/dev/null; for _ in $(seq 1 50); do kill -0 "$1" 2>/dev/null || return 0; sleep 0.1; done; kill -9 "$1" 2>/dev/null; }
 teardown() {
   gentle "$WP"; gentle "$MP"; gentle "$BP"; gentle "$CMP"
+  # a detached previews worker a stop handed the queue to (Web/PreviewWorker.cs): found by this run's own backend copy
+  for p in $(pgrep -f "$T/backend/liascape-backend.dll previews-worker" 2>/dev/null); do gentle "$p"; done
   [ -n "$MGR" ] && for u in liascape-stop-be1.service liascape-stop-be2.service; do timeout 15 systemctl --user stop "$u" >/dev/null 2>&1; done
   "$B" ctl --timeout-ms 1000 quit >/dev/null 2>&1   # a clean quit ends the supervisor too
   gentle "$SP"

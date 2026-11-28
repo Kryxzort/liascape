@@ -427,6 +427,7 @@ public static class ClipStore
     {
         lock (_lock)
         {
+            if (_stopped) return null;
             var now = DateTime.UtcNow;
             foreach (var k in _jobs.Where(kv => !kv.Value.Shrink && now - kv.Value.Asked > ASK_WINDOW).Select(kv => kv.Key).ToList()) _jobs.Remove(k);
             // the card asked for most recently first: the one the user is looking at now; then the sweep; then the previews of
@@ -448,6 +449,8 @@ public static class ClipStore
 
     private static async Task Work()
     {
+        // one owner of this queue at a time: a worker left running from the last quit lets go first (PreviewWorker.cs)
+        if (!await PreviewWorker.TakeOverAsync()) return;
         while (true)
         {
             await _wake.WaitAsync(TimeSpan.FromSeconds(10));
@@ -530,6 +533,44 @@ public static class ClipStore
     {
         if (_settling || PreviewBackfill.Take() is not { } t) return null;
         return new Job { Path = t.Path, Item = ItemId(t.Video ?? t.Path), Q = _target >= 0 ? _target : 1, Asked = now, Backfill = t };
+    }
+
+    // ---- the queue handed to another process (PreviewWorker.cs: serve's stop, the detached worker's) --------------------
+    private static bool _stopped;
+    internal static string? StopReason;
+    // work a detached worker would carry on after a quit: a quality change not yet followed (settling, or its list), the
+    // previews made ahead of their cards (held or not: the worker waits the hold out too)
+    internal static bool HasQueuedWork()
+    {
+        // a plan asked for (an import a moment before the quit) whose list isn't in yet
+        if (PreviewBackfill.Planning) return true;
+        lock (_lock)
+            return (_settling && _pendingQ >= 0 && _pendingQ != _target) || _todo.Count > 0
+                || _running is { Sweep: true } or { Backfill: not null } || PreviewBackfill.HasWork();
+    }
+    // nothing more starts, and the running encode stops (its half-made file deleted): another process makes it
+    internal static void StopAll(string why)
+    {
+        lock (_lock) { _stopped = true; StopReason = why; _runningCts?.Cancel(); }
+        _wake.Release();
+    }
+    // true once no job runs (StopAll first: no next one starts)
+    internal static bool WaitStopped(TimeSpan max)
+    {
+        var sw = Stopwatch.StartNew();
+        while (true)
+        {
+            lock (_lock) if (_running == null) return true;
+            if (sw.Elapsed >= max) return false;
+            Thread.Sleep(50);
+        }
+    }
+    // nothing queued, running, settling or being planned
+    internal static bool IsIdle()
+    {
+        if (PreviewBackfill.Planning) return false;
+        lock (_lock)
+            return !_settling && _todo.Count == 0 && _running == null && !_jobs.Values.Any(j => !j.Shrink) && !PreviewBackfill.HasWork();
     }
 
     // PreviewBackfill planned (or the page said what is on screen): count it, and start the worker
@@ -620,7 +661,8 @@ public static class ClipStore
     //     the setting names when it reaches them, in the same count (§ the top bar's line).
     //   - the old clip goes GRACE after the new one exists (Superseded); the wallpaper's own file is only ever read.
     //   - a newer change re-targets it: a running encode of another quality is killed, the list is taken again.
-    //   - a restart resumes it: the clips on disk are its state (ResumeSweep reads the setting and settles).
+    //   - a restart resumes it: the clips on disk are its state (ResumeSweep reads the setting and settles). Between a
+    //     quit and the next start a detached worker carries it on (PreviewWorker.cs).
     // Progress: LibraryOps "clips" (the top bar's line, § the background queue as one operation). Guard:
     // scripts/test-clip-sweep.sh; matrix clip:size.
     private static readonly double[] FACTOR = [0.75, 1, 1.5]; // the box factor of each quality: clipSource.ts QUALITY_FACTOR

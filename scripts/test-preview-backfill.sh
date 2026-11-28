@@ -13,6 +13,12 @@
 #  7. "Play GIF previews as videos": off, no gif's clip was made; on (live), every gif's clip instead of its trimmed gif, a
 #     card asking for one gets it at once while the queue is held, the queue's niced; the black lead cut; after a restart
 #     nothing made again and the card gets the same clip; off again (live), the trimmed gifs come back, the clips stay.
+#  8. quit mid-queue (Web/PreviewWorker.cs): serve still exits within 3 s, a detached worker makes the rest at nice 19 and
+#     idle I/O, nothing twice, and exits once its queue is empty. 8b: the app starts again while the worker encodes: the
+#     worker stops at once (its encode killed, nothing half-made left), the app makes the rest, nothing made twice. 8c: a
+#     still and a gif hung past the stop's wait, each kill starting the job's next ffmpeg: nothing the worker started
+#     outlives it. 8d: the lock held by a worker that ignores SIGTERM: the app makes nothing until it is killed (after
+#     10 s, with its process group).
 # Never touches ~/.config/liascape, ~/.cache or the real library; everything it started is stopped on exit.
 #
 # Usage: scripts/test-preview-backfill.sh [--no-build]   LIASCAPE_BACKEND_DLL=<dll>: another backend build (a RED run).
@@ -39,7 +45,7 @@ if [ -z "${LIASCAPE_BACKFILL_T:-}" ]; then
   trap cleanup EXIT
   trap 'exit 130' INT TERM HUP
   export DOTNET LIASCAPE_BACKFILL_T=$T
-  timeout -k 10 600 unshare -rnm bash "$ROOT/scripts/test-netns.sh" "$T" bash "${BASH_SOURCE[0]}"
+  timeout -k 10 900 unshare -rnm bash "$ROOT/scripts/test-netns.sh" "$T" bash "${BASH_SOURCE[0]}"
   exit $?
 fi
 
@@ -47,7 +53,10 @@ T=$LIASCAPE_BACKFILL_T
 DLL=$T/backend/liascape-backend.dll
 BP=""
 stopbe() { [ -n "$BP" ] && { kill "$BP" 2>/dev/null; for _ in $(seq 1 50); do kill -0 "$BP" 2>/dev/null || break; sleep 0.1; done; kill -9 "$BP" 2>/dev/null; }; BP=""; }
-trap 'stopbe; pkill -P $$ 2>/dev/null' EXIT
+# the detached previews worker (case 8) is no child of this script: found by this run's own backend copy
+stopworker() { pkill -TERM -f "$T/backend/liascape-backend.dll previews-worker" 2>/dev/null; }
+FP=""   # case 8d's stuck lock holder (it ignores SIGTERM)
+trap 'stopbe; stopworker; [ -n "$FP" ] && pkill -9 -g "$FP" 2>/dev/null; pkill -P $$ 2>/dev/null' EXIT
 trap 'exit 130' INT TERM HUP
 unset LD_LIBRARY_PATH WAYLAND_DISPLAY DISPLAY HYPRLAND_INSTANCE_SIGNATURE SWAYSOCK LIASCAPE_UI_DIR LIASCAPE_PORT LIASCAPE_PLAYER_SOCKET
 H=$T/home
@@ -221,6 +230,109 @@ check "off again, live: the 8 trimmed gifs made" "$(ls "$PC" | grep -c '_trim\.g
 check "off: nothing missing" "$(missing $ITEMS)" "$NONE"
 check "the gif clips stay (on again shows them at once)" "$(gifclips)" 8
 stopbe
+echo "== 8. quit mid-queue: a detached worker makes the rest at idle priority and exits; the next start takes over, nothing made twice"
+WLOG=$H/.cache/liascape/previews-worker.log
+WPID=$H/.cache/liascape/previews-worker.pid
+wpid() { cut -d' ' -f1 "$WPID" 2>/dev/null; }
+wrunning() { pgrep -f "$T/backend/liascape-backend.dll previews-worker" >/dev/null; }
+clips() { ls "$CD" 2>/dev/null | grep -c '_full\.mp4$'; }
+ms() { date +%s%3N; }
+# SIGTERM → serve's exit, in ms
+quit_ms() { local t0; t0=$(ms); kill -TERM "$BP"; for _ in $(seq 1 100); do kill -0 "$BP" 2>/dev/null || break; sleep 0.05; done; echo $(( $(ms) - t0 )); BP=""; }
+made_for() { cat "$@" 2>/dev/null | grep -o 'clips: made .* for [a-z]*\.mp4 ahead of its card' | grep -o 'for [a-z]*\.mp4' | sort; }
+rm -f "$CD"/*   # every clip to make again ("Not hovered" still reaches the video: case 6)
+start run5; seen a
+waitlog 'ahead of its card' 2 60 || bad "no clips made before the quit"
+( for _ in $(seq 1 2400); do ps -eo pid=,ni=,args= | awk -v cd="$CD" '$3 == "ffmpeg" && / -t 300 / && index($0, cd) { print $1, $2 }' \
+    | while read -r pid ni; do io=$(ionice -p "$pid" 2>/dev/null) && echo "$ni ${io%%:*}"; done; sleep 0.1; done ) > "$T/nice8" & NP=$!
+took=$(quit_ms)
+if [ "$took" -le 3000 ]; then ok "serve exits within 3 s, handing the rest over ($took ms)"; else bad "serve took $took ms to exit (budget 3000)"; fi
+grep -q 'previews: the rest goes on after the quit' "$LOG" && ok "serve handed the queue over" || bad "serve handed nothing over"
+for _ in $(seq 1 100); do wrunning && break; sleep 0.1; done
+wrunning && ok "a detached worker runs after the quit" || bad "no worker after the quit"
+check "its pid file names it" "$(wpid)" "$(pgrep -f "$T/backend/liascape-backend.dll previews-worker" | head -1)"
+for _ in $(seq 1 600); do [ "$(clips)" = 9 ] && break; sleep 0.2; done
+check "the worker made the rest: 9 clips" "$(clips)" 9
+for _ in $(seq 1 100); do wrunning || break; sleep 0.1; done
+wrunning && bad "the worker still runs with its queue empty" || ok "the worker exits once its queue is empty"
+grep -q 'previews-worker: the queue is empty' "$WLOG" && ok "its log says why" || bad "its log: $(tail -3 "$WLOG")"
+check "nothing made twice (serve's and the worker's together)" "$(made_for "$LOG" "$WLOG" | uniq -d | wc -l) $(made_for "$LOG" "$WLOG" | wc -l)" "0 9"
+kill $NP 2>/dev/null; wait $NP 2>/dev/null
+check "the worker's encodes at nice 19, idle I/O" "$(sort -u "$T/nice8" | tr '\n' ' ')" "19 idle "
+check "no pid file left" "$(ls "$WPID" 2>/dev/null | wc -l)" 0
+
+echo "== 8b. the app starts again while the worker encodes: it stops at once, the app makes the rest, nothing twice"
+rm -f "$CD"/*; : > "$WLOG"
+start run6; seen a
+waitlog 'ahead of its card' 1 60 || bad "no clip made before the quit"
+took=$(quit_ms)
+if [ "$took" -le 3000 ]; then ok "serve exits within 3 s ($took ms)"; else bad "serve took $took ms to exit (budget 3000)"; fi
+# the worker has made one and is encoding the next
+for _ in $(seq 1 600); do grep -q 'ahead of its card' "$WLOG" && break; sleep 0.1; done
+for _ in $(seq 1 200); do ps -eo args= | grep -q "[f]fmpeg .*$CD.*_full\.mp4\.tmp" && break; sleep 0.05; done
+wmade=$(grep -c 'ahead of its card' "$WLOG")
+if [ "$wmade" -ge 1 ] && [ "$wmade" -lt 8 ]; then ok "the worker is mid-queue ($wmade made)"; else bad "the worker isn't mid-queue ($wmade made): proved nothing"; fi
+start run7
+for _ in $(seq 1 100); do wrunning || break; sleep 0.1; done
+wrunning && bad "the worker still runs after the app started" || ok "the worker stopped for the app"
+grep -q 'previews-worker: stopped (the app took the queue over)' "$WLOG" && ok "the worker's log says why" || bad "the worker's log: $(tail -3 "$WLOG")"
+waitlog 'previews: took the queue over' 1 10 && ok "the app took the queue over" || bad "the app never took the queue over"
+seen a
+for _ in $(seq 1 600); do [ "$(clips)" = 9 ] && break; sleep 0.2; done
+check "every clip made" "$(clips)" 9
+check "nothing made twice (the first run, the worker, the app)" "$(made_for "$T/run6.log" "$WLOG" "$LOG" | uniq -d | wc -l) $(made_for "$T/run6.log" "$WLOG" "$LOG" | wc -l)" "0 9"
+check "no unfinished encode left" "$(ls "$CD" | grep -c '\.tmp$')" 0
+stopbe
+
+echo "== 8c. the app starts while the worker's still extraction hangs: nothing the worker started outlives it"
+# an ffmpeg whose still and gif calls hang (every still attempt's -frames:v, the trim's blackdetect and palette): the token
+# never reaches them, and each one killed lets the job start its next (the still's fallbacks, then the gif's trim)
+REAL_FFMPEG=$(command -v ffmpeg)
+mkdir -p "$T/slow"; printf '#!/bin/sh\ncase "$*" in *-frames:v*|*blackdetect*|*palettegen*) sleep 61 ;; esac\nexec "%s" "$@"\n' "$REAL_FFMPEG" > "$T/slow/ffmpeg"; chmod +x "$T/slow/ffmpeg"
+rm -f "$PC"/*_still*.jpg "$PC"/*_trim.gif; : > "$WLOG"
+echo "test hold" > "$T/hold"
+OLDPATH=$PATH; export PATH=$T/slow:$PATH
+start run8; seen a
+for _ in $(seq 1 100); do [ "$(missing a)" != "a:" ] && break; sleep 0.2; done
+check "a's still and gif to make" "$(missing a | cut -d: -f2 | tr '+' '\n' | sort | tr '\n' ' ')" "gif still "
+quit_ms >/dev/null
+export PATH=$OLDPATH
+for _ in $(seq 1 100); do wrunning && break; sleep 0.1; done
+WP=$(wpid)
+rm -f "$T/hold"
+for _ in $(seq 1 200); do [ -n "$WP" ] && pgrep -g "$WP" -x sleep >/dev/null && break; sleep 0.1; done
+[ -n "$WP" ] && pgrep -g "$WP" -x sleep >/dev/null && ok "the worker's still extraction hangs" || bad "the worker's still extraction never started: proved nothing"
+start run9
+for _ in $(seq 1 200); do wrunning || break; sleep 0.1; done
+wrunning && bad "the worker still runs after the app started" || ok "the worker stopped for the app"
+check "nothing the worker started outlives it" "$([ -n "$WP" ] && pgrep -g "$WP" | wc -l || echo 'no worker')" 0
+waitlog 'previews: took the queue over' 1 20 && ok "the app took the queue over" || bad "the app never took the queue over"
+seen a
+for _ in $(seq 1 300); do [ "$(missing $ITEMS)" = "$NONE" ] && break; sleep 0.2; done
+check "every still made by the app" "$(missing $ITEMS)" "$NONE"
+stopbe
+[ -n "$WP" ] && pkill -9 -g "$WP" 2>/dev/null
+
+echo "== 8d. the queue's lock held by a worker that ignores SIGTERM: the app makes nothing until it is killed"
+LOCKF=$H/.cache/liascape/previews.lock
+( trap '' TERM; exec setsid flock -x "$LOCKF" sleep 600 ) & FP=$!
+for _ in $(seq 1 50); do pgrep -g "$FP" -x sleep >/dev/null && break; sleep 0.1; done
+pgrep -g "$FP" -x sleep >/dev/null && ok "a stuck worker holds the queue (pid $FP)" || bad "no stuck worker holds the queue: proved nothing"
+echo "$FP $(sed 's/.*) //' "/proc/$FP/stat" | cut -d' ' -f20)" > "$WPID"
+rm -f "$PC"/*_still*.jpg
+start run10; seen a
+waitlog 'previews: took the queue over' 1 30 && ok "the app took the queue over" || bad "the app never took the queue over"
+for _ in $(seq 1 30); do kill -0 "$FP" 2>/dev/null || break; sleep 0.1; done
+kill -0 "$FP" 2>/dev/null && bad "the stuck worker still holds the queue" || ok "the stuck worker was killed"
+check "with every process it started" "$(pgrep -g "$FP" | wc -l)" 0
+for _ in $(seq 1 300); do [ "$(missing $ITEMS)" = "$NONE" ] && break; sleep 0.2; done
+check "every still made" "$(missing $ITEMS)" "$NONE"
+took=$(grep -n 'previews: took the queue over' "$LOG" | head -1 | cut -d: -f1)
+first=$(grep -n 'previews: made' "$LOG" | head -1 | cut -d: -f1)
+if [ -n "$took" ] && [ -n "$first" ] && [ "$first" -gt "$took" ]; then ok "nothing made before the lock was the app's"
+else bad "made before the lock was the app's (first made at line ${first:-none}, took over at ${took:-none})"; fi
+stopbe
+pkill -9 -g "$FP" 2>/dev/null
 
 echo "RESULT pass=$PASS fail=$FAIL"
 [ $FAIL = 0 ]

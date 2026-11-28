@@ -51,6 +51,9 @@ public static class ServerHost
 
     public static void Run(string[] args)
     {
+        // this process owns the preview queue (a CLI run with no backend never does); before the listener starts, since
+        // the first /previews/seen starts the queue's worker, and a worker started unclaimed never runs again
+        PreviewWorker.Claim();
         // The content root is the backend's own folder, never the working directory: the host watches its content root
         // for appsettings changes with a recursive inotify watcher, so an app started from "/" or $HOME (a desktop launch)
         // walked and watched that whole tree at every start. Nothing here reads appsettings or the content root.
@@ -138,6 +141,8 @@ public static class ServerHost
         app.Lifetime.ApplicationStopping.Register(() =>
         {
             var s = SettingsService.Load();
+            // the previews still to make go on in a detached worker (only started here, never waited for)
+            PreviewWorker.HandOff();
             AudioMonitor.Shutdown();
             FolderWatch.Stop(); // no pass starts while the app stops
             SteamClientHold.Shutdown(); // "Playing Wallpaper Engine" ends with the app, not after the linger
@@ -156,6 +161,8 @@ public static class ServerHost
             SceneLoudnessOps.AfterImport("startup");
             LibraryFactsOps.Kick("startup"); // Steam tags, trailers and frame sizes the library doesn't have yet
             PreviewBackfill.Kick("startup"); // every card's previews it doesn't have yet
+            // whether a detached previews worker can get its own systemd scope, known before a stop needs it (PreviewWorker)
+            UserScope.Warm(Console.WriteLine);
             FolderWatch.Start(); // the watched folders: what changed while the app was closed, then live
             // the autostart entry follows the setting and this install's command (an AppImage moved, a new install)
             try { Autostart.Sync(SettingsService.Load()); } catch (Exception e) { Console.WriteLine($"autostart: {e.Message}"); }
