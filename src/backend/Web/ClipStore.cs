@@ -471,7 +471,7 @@ public static class ClipStore
                         _running = null; _runningCts?.Dispose(); _runningCts = null;
                         if (j.Backfill != null) PreviewBackfill.Finished(j.Backfill, j.BackfillResult);
                         else if (j.Sweep) { if (j.Gen == _gen) _swDone++; }
-                        else if (!j.Shrink && !stopped) _ownDone++;
+                        else if (!j.Shrink && !stopped && !BackfillHas(j.Path)) _ownDone++;
                         ReportLocked();
                     }
                 }
@@ -613,7 +613,11 @@ public static class ClipStore
     //   - then the sweep re-makes, on the background queue above (one at a time, nice 19 / idle I/O, behind every stand-in
     //     and every card's own job), each library item whose full clip is another quality: first the items a card asked
     //     about within ASK_WINDOW (a card on screen keeps asking while `pending`, clipSource.ts: that is the UI saying what
-    //     is visible), the latest first; then the rest, the most recently played first.
+    //     is visible), the latest first; then the page's order, as the preview backfill takes it (PreviewBackfill.PageRank:
+    //     the sidebar's item, the cards on screen, the Library's order); then the rest, the most recently played first.
+    //     Every item with a clip is in the list from the start, on screen or not: a card that scrolls past only moves its
+    //     item up, never adds to the count. The items with no clip yet are the preview backfill's, made at the quality
+    //     the setting names when it reaches them, in the same count (§ the top bar's line).
     //   - the old clip goes GRACE after the new one exists (Superseded); the wallpaper's own file is only ever read.
     //   - a newer change re-targets it: a running encode of another quality is killed, the list is taken again.
     //   - a restart resumes it: the clips on disk are its state (ResumeSweep reads the setting and settles).
@@ -697,9 +701,16 @@ public static class ClipStore
         if (_settling || _todo.Count == 0 || _target < 0) return null;
         foreach (var k in _seen.Where(kv => now - kv.Value.Asked > ASK_WINDOW).Select(kv => kv.Key).ToList()) _seen.Remove(k);
         // what a card asked about lately, the latest first: it's on screen
-        int at = 0; DateTime latest = default;
+        int at = -1; DateTime latest = default;
         for (int i = 0; i < _todo.Count; i++)
             if (_seen.TryGetValue(_todo[i].Item, out var s) && s.Asked > latest) { latest = s.Asked; at = i; }
+        // else the page's order: the sidebar's item, the cards on screen, the Library's order; the rest as listed
+        if (at < 0)
+        {
+            int best = int.MaxValue; at = 0;
+            for (int i = 0; i < _todo.Count && best > 0; i++)
+                if (PreviewBackfill.PageRank(_todo[i].Path) is var r && r < best) { best = r; at = i; }
+        }
         var (item, path) = _todo[at];
         _todo.RemoveAt(at);
         int w = _seen.TryGetValue(item, out var seen) ? seen.W : 0;
@@ -781,13 +792,18 @@ public static class ClipStore
     //     on items without a clip: a minute of encoding with no other sign). One clip, for one card, stays silent.
     // Shown from then until the queue drains, counted from the queue's last empty moment: done = what finished, total = done +
     // what is queued or running (a card that left the screen, its job dropped after ASK_WINDOW, takes its clip out).
-    // Guard: scripts/test-clip-sweep.sh (cases 2, 7, 8); --probe probe-libops.js.
+    // A card's own job for a clip the preview backfill holds counts once, there: the backfill makes it (or finds it made)
+    // whether the card stays or not, so a page scrolling past cards with no clip yet never moves the total.
+    // Guard: scripts/test-clip-sweep.sh (cases 2, 7, 8, 10); --probe probe-libops.js.
     private static int _ownDone, _phaseQ = -1;
     private static bool _ownBatch, _sweepShown;
+    // under _lock: the backfill will make this clip (queued there, or making it now)
+    private static bool BackfillHas(string path) =>
+        (_running is { Backfill: { } t } && (t.Video == path || t.Gif == path)) || PreviewBackfill.HoldsClipOf(path);
     private static void ReportLocked()
     {
-        int own = _jobs.Values.Count(j => !j.Shrink), items = own;
-        if (_running is { Shrink: false, Sweep: false, Backfill: null } r) { own++; if (!_jobs.ContainsKey(r.Item)) items++; }
+        int own = _jobs.Values.Count(j => !j.Shrink && !BackfillHas(j.Path)), items = own;
+        if (_running is { Shrink: false, Sweep: false, Backfill: null } r && !BackfillHas(r.Path)) { own++; if (!_jobs.ContainsKey(r.Item)) items++; }
         // the backfill's items count with the cards' own (phase make): left (none while it waits) + the one running
         var (bfLeft, bfDone) = PreviewBackfill.Counts();
         int bf = bfLeft + (_running is { Backfill: not null } ? 1 : 0);

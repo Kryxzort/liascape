@@ -79,6 +79,7 @@ public static class PreviewBackfill
                 foreach (var p in b.Order.Take(100_000)) _rank.TryAdd(p, _rank.Count);
                 SortLocked();
             }
+            PageRankLocked();
             if (b.Box is { W: > 0, H: > 0 } bx)
             {
                 var nb = (Math.Clamp(bx.W, 16, 8192), Math.Clamp(bx.H, 16, 8192));
@@ -204,7 +205,36 @@ public static class PreviewBackfill
         _todo.Clear(); _todo.AddRange(at);
     }
 
+    // ---- the page's order, for the quality sweep (ClipStore.NextSweep) ----------------------------------------------------
+    // The sweep re-makes clips the backfill's way round: the sidebar's item, then the cards on screen, then the Library's
+    // order. Its list names clip sources (a video, or a gif under "Play GIF previews as videos"), the page names play paths
+    // (a video, a scene's folder): both lie in the item's own folder, so they meet there (LibraryStore.Locate). Taken again
+    // whenever the page reports, never per pick. Guard: scripts/test-clip-sweep.sh case 10.
+    private static Dictionary<string, int> _pageRank = new(StringComparer.Ordinal);
+    private static string? ItemDirKey(string path) => LibraryStore.Locate(path) is { } l ? l.Source + "/" + l.Key : null;
+    private static void PageRankLocked()
+    {
+        var r = new Dictionary<string, int>(StringComparer.Ordinal);
+        if (_side != null && ItemDirKey(_side) is { } s) r[s] = 0;
+        foreach (var p in _visible) if (ItemDirKey(p) is { } k) r.TryAdd(k, 1);
+        foreach (var (p, i) in _rank) if (ItemDirKey(p) is { } k) r.TryAdd(k, 2 + i);
+        _pageRank = r;
+    }
+    // where the page puts the item a clip source belongs to: 0 the sidebar's, 1 on screen, 2 + its place in the Library's
+    // order, int.MaxValue when the page doesn't name it
+    internal static int PageRank(string source)
+    {
+        Dictionary<string, int> r; lock (_lock) r = _pageRank;
+        return ItemDirKey(source) is { } k && r.TryGetValue(k, out var v) ? v : int.MaxValue;
+    }
+
     // ---- the worker's side (ClipStore, under its lock: this lock always inside it) ----------------------------------------
+    // a clip this queue will make (planned, and not held): a card's own job for it counts here, once (ClipStore.ReportLocked)
+    internal static bool HoldsClipOf(string source)
+    {
+        lock (_lock)
+            return _held == null && _todo.Any(t => ((t.Kinds & Kind.Clip) != 0 && t.Video == source) || ((t.Kinds & Kind.GifClip) != 0 && t.Gif == source));
+    }
     // the next item, or null (nothing left, or held): the sidebar's, else the first on screen, else the first in order
     internal static Todo? Take()
     {

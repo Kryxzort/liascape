@@ -19,6 +19,10 @@
 #     quality as its phase until the sweep and the cards' clips are done; every clip ends up at the new quality.
 #  9. a choice changed back within the grace (Low → Mid → Low, a longer grace): the Low clip re-made under the name the
 #     Mid sweep doomed outlives that sweep's grace, the item's only clip, still Low.
+# 10. every card follows a change, the ones no card ever asked about too: the clips made ahead of their cards
+#     (Web/PreviewBackfill.cs) and the items still waiting for their first; the card on screen (POST /previews/seen) goes
+#     first though its clip is the least recently played; while the page scrolls past cards with no clip yet (each asks,
+#     then leaves) the total stays the whole library's; every encode of the queue runs at nice 19, idle I/O.
 # Never touches ~/.config/liascape, ~/.cache or the real library; everything it started is stopped on exit.
 #
 # Usage: scripts/test-clip-sweep.sh [--no-build]   LIASCAPE_BACKEND_DLL=<dll>: another backend build (a RED run).
@@ -45,7 +49,7 @@ if [ -z "${LIASCAPE_SWEEP_T:-}" ]; then
   trap cleanup EXIT
   trap 'exit 130' INT TERM HUP
   export DOTNET LIASCAPE_SWEEP_T=$T
-  timeout -k 10 900 unshare -rnm bash "$ROOT/scripts/test-netns.sh" "$T" bash "${BASH_SOURCE[0]}"
+  timeout -k 10 1200 unshare -rnm bash "$ROOT/scripts/test-netns.sh" "$T" bash "${BASH_SOURCE[0]}"
   exit $?
 fi
 
@@ -64,6 +68,8 @@ export DBUS_SESSION_BUS_ADDRESS=unix:path=$T/no-bus LIASCAPE_SECRETS=file DOTNET
 mkdir -p "$T/bin"; printf '#!/bin/sh\nexit 1\n' > "$T/bin/liascape-player"; chmod +x "$T/bin/liascape-player"
 export LIASCAPE_PLAYER_BIN=$T/bin/liascape-player
 export LIASCAPE_CLIP_SETTLE_MS=1000 LIASCAPE_CLIP_GRACE_MS=2000 LIASCAPE_CLIP_RELEASE_MS=500 LIASCAPE_CLIP_HOLD_MS=5000
+# the previews made ahead of their cards (case 10) never wait for this machine's own load: a hold file that never exists
+export LIASCAPE_PREVIEW_HOLD_FILE=$T/no-hold
 PASS=0; FAIL=0
 ok() { echo "PASS  $1"; PASS=$((PASS + 1)); }
 bad() { echo "FAIL  $1"; FAIL=$((FAIL + 1)); }
@@ -282,6 +288,46 @@ waitq "a:0 b:0 c:0 d:0" 180 || true   # the rest of the library back to Low too
 sleep 18   # every grace over: the Mid sweep's and the Low sweep's
 check "after the grace: n's clip still Low" "$(fulls n)" "n:0"
 check "after the grace: one clip file for n, the re-made one" "$(ls "$CD/$(id n)"_*.mp4 2>/dev/null | xargs -rn1 basename | tr '\n' ' ')" "$low0 "
+stopbe
+
+echo "== 10. every card follows a change: the page's card first, the total fixed while it scrolls"
+# p..u: new items no card asks about before the change; their first clips come from the previews made ahead of their
+# cards ("Not hovered" plays the video, the page reports its box), after the change, at its quality
+export LIASCAPE_CLIP_GRACE_MS=2000
+for n in p q r s t u; do mkdir -p "$LIB/imported/$n"; cp "$(P a)" "$(P $n)"; done
+start run5
+EVERY="$ALL n f p q r s t u"
+ORDER=$(for n in $EVERY; do P $n; done | jq -R . | jq -sc .)
+seen() { api -X POST "$U/previews/seen" -d "{\"visible\":[\"$(P "$1")\"],\"side\":null,\"order\":$ORDER,\"box\":{\"w\":400,\"h\":240}}" >/dev/null || bad "POST /previews/seen"; }
+api -X POST "$U/settings" -d '{"previewNotHovered":["video","gif","image"]}' >/dev/null || bad "POST /settings previewNotHovered"
+LOWS="$(for n in $ALL n; do printf '%s:0 ' $n; done)"
+for _ in $(seq 1 360); do [ "$(fulls $ALL n) " = "$LOWS" ] && break; sleep 0.5; done   # case 9's sweep, resumed at the start
+check "before: every clip Low, f and p..u none" "$(fulls $EVERY)" "${LOWS}f:- p:- q:- r:- s:- t:- u:-"
+# g's clip the least recently played: the sweep's own order (the most recently played first) takes it last
+touch -a -d '2020-01-01' "$CD/$(id g)"_*_full.mp4
+( for _ in $(seq 1 6000); do api "$U/library/ops" | jq -c '.ops[] | select(.id == "clips") | [.done, .total, .phase]' 2>/dev/null; sleep 0.05; done ) > "$T/totals-seen" &
+OPSP=$!
+# every full-length encode of the queue (-t 300: ClipStore.CAP_SECONDS): its nice and its I/O class
+# (argv[0] ffmpeg: past the nice / ionice wrappers' exec, both already set)
+( for _ in $(seq 1 6000); do ps -eo pid=,ni=,args= | awk -v cd="$CD" '$3 == "ffmpeg" && / -t 300 / && index($0, cd) { print $1, $2 }' \
+    | while read -r pid ni; do echo "$ni $(ionice -p "$pid" 2>/dev/null | cut -d: -f1)"; done; sleep 0.2; done ) > "$T/nice-seen" &
+NICEP=$!
+quality high
+seen g   # the page: g on screen, the Library's order, a card's box (the first: the previews ahead of the cards plan clips)
+waitlog "clips: re-made" 1 60 || bad "no clip re-made"
+check "the card on screen re-made first" "$(grep 'clips: re-made' "$LOG" | head -1 | grep -o 'for [a-z]*\.mp4')" "for g.mp4"
+# the page scrolls: each card with no clip yet comes on screen, asks (its stand-in, its first full clip), and leaves
+for n in p q r s t u; do seen $n; ask $n high >/dev/null; sleep 0.5; ask $n high >/dev/null; done
+for _ in $(seq 1 600); do [ "$(fulls $EVERY | grep -o ':[^2 ]' | wc -l)" = 0 ] && break; sleep 0.5; done
+check "every clip High, those no card asked about too" "$(fulls $EVERY | grep -o ':[^2 ]' | wc -l)" 0
+waitlog 'library-ops: clips ended' 1 30 || true
+sleep 0.5; kill $OPSP $NICEP 2>/dev/null; wait $OPSP $NICEP 2>/dev/null
+NEVERY=$(echo $EVERY | wc -w)
+check "the total: the whole library once ($NEVERY)" "$(jq -s 'map(.[1]) | max' "$T/totals-seen")" "$NEVERY"
+check "the total never moved once it was the whole library's" \
+  "$(jq -rs --argjson n "$NEVERY" '(map(.[1]) | index($n)) as $i | if $i == null then "never" else .[$i:] | map(.[1] | tostring) | unique | join(" ") end' "$T/totals-seen")" "$NEVERY"
+if [ -s "$T/nice-seen" ]; then check "every queued encode at nice 19, idle I/O" "$(sort -u "$T/nice-seen" | tr '\n' ' ')" "19 idle "
+else bad "no queued encode seen (proved nothing)"; fi
 stopbe
 
 echo "RESULT pass=$PASS fail=$FAIL"
