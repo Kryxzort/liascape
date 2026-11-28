@@ -5,8 +5,8 @@
 //                        does the tab's main action, right click opens the item sidebar")
 //   lib:rightClick       right-click = the sidebar on that card — volume, speed, the actions — nothing applies, no menu; with the
 //                        sidebar open it moves to the card; Escape closes it
-//   lib:reflow           a right-click on a card in a scrolled grid while the sidebar is closed: the docked sidebar re-fits the
-//                        grid's columns, the card stays in view near where it was (real input events)
+//   lib:reflow           a right-click on a card in a scrolled grid while no panel docks (the filter column closed): the docked
+//                        sidebar re-fits the grid's columns, the card stays in view near where it was (real input events)
 //   lib:fourOptions      the sidebar's Open in file manager (stubbed /open), Delete (+ Undo), Delete and unsubscribe (a Workshop item)
 //   lib:play             the picture is the Play control (no icon): a click applies the item, then the green frame — no
 //                        "Playing now" pill — and a Looping chip only while toggle-loop-current is on; no playlist toggle in the head; the head's playlist toggle adds / removes it (the Play / In playlist row is gone)
@@ -357,7 +357,11 @@ app.whenReady().then(async () => {
         idx[key] = { ...(idx[k1key] || {}), title: key, addedAt: new Date(Date.UTC(2020, 0, i)).toISOString() };
       }
       fs.writeFileSync(INDEX, JSON.stringify(idx));
+      // the Library's filter column closed: a fresh profile shows it docked, and whether it is depends on the cells before (an
+      // item sidebar's open remembers it closed), so the cell sets it; the saved state comes back after
+      const fh0 = await js(`localStorage.getItem("liascape.libFilterHidden")`);
       try {
+        await js(`localStorage.setItem("liascape.libFilterHidden", "true"); true`);
         await setSettings({ cardSize: "Large" });
         win.setContentSize(1000, 560); await sleep(300); await loadUi(); await sleep(800);
         await page(`await m.closeAll(); const sc = document.querySelector(".lib-scroll"); sc.scrollTop = (sc.scrollHeight - sc.clientHeight) / 2; await m.sleep(400);`);
@@ -367,7 +371,10 @@ app.whenReady().then(async () => {
             .map((c) => c.querySelector(".lib-title")?.dataset.title).filter((x) => x && x !== cur);
           return vis[vis.length - 1] ?? null;`);
         if (!t) return ["no fully visible card in the scrolled grid"];
-        const b0 = await page(`const sc = document.querySelector(".lib-scroll"); return { r: m.rect(m.card(${JSON.stringify(t)})), top: sc.getBoundingClientRect().top, h: sc.clientHeight, scroll: sc.scrollTop, cols: getComputedStyle(sc).getPropertyValue("--cols") };`);
+        const b0 = await page(`const sc = document.querySelector(".lib-scroll"); return { r: m.rect(m.card(${JSON.stringify(t)})), top: sc.getBoundingClientRect().top, h: sc.clientHeight, scroll: sc.scrollTop, cols: getComputedStyle(sc).getPropertyValue("--cols"),
+          docked: parseFloat(getComputedStyle(sc).marginRight) || 0 };`);
+        // a panel already docked (the filter column) makes the sidebar's open a swap that keeps the grid (probe-filters swap:*)
+        if (b0.docked) return [`a panel was docked beside the grid before the right-click (${b0.docked} px) — the cell proves nothing`];
         await mv(b0.r.x + b0.r.w / 2, b0.r.y + b0.r.h / 2, 300);
         await rightAt(b0.r.x + b0.r.w / 2, b0.r.y + b0.r.h / 2);
         await sleep(700);
@@ -383,6 +390,7 @@ app.whenReady().then(async () => {
         await mv(5, 5); await page(`await m.closeAll();`);
         fs.writeFileSync(INDEX, idx0); for (const d of extra) fs.rmSync(d, { recursive: true, force: true }); // the stack's own temp library
         await setSettings({ cardSize: s0.cardSize });
+        await js(fh0 == null ? `localStorage.removeItem("liascape.libFilterHidden"); true` : `localStorage.setItem("liascape.libFilterHidden", ${JSON.stringify(fh0)}); true`);
         win.setContentSize(1400, 900); await sleep(300); await loadUi();
       }
       return v;

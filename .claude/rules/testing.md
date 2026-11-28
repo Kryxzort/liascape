@@ -96,7 +96,9 @@ Hermetic setup (own HOME, backend, player, audio): `CLAUDE.md` § Hard rules.
 
 ## A red result
 - Re-run only the failed cells, alone, on this tree AND on the previous build before deciding anything: fails on both =
-  older than your change; fails only on yours = yours; passes alone = load flake (the matrix runs 6 shards).
+  older than your change; fails only on yours = yours; passes alone = load flake (the matrix runs 6 shards), or
+  order-dependent: rerun it after the shard's earlier cells (`--jobs 1 --only '<earlier>|<cell>'`). A cell sets up all it
+  relies on (window, settings, panels) and passes alone too (probe-sidebar `lib:reflow`: the filter column it closes).
 - Find the cause before touching a threshold or a timeout. Never skip, delete or disable a failing check to get green.
 - A failure that's real but not yours goes in `docs/TODO.md` with its cell name and cause; a cell whose expectation waits on
   an owner decision goes in `KNOWN` (`app/shell/probe-matrix.js`) with the reason, never silently.
