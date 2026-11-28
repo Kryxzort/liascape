@@ -126,10 +126,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
 19. [ ] Measure the Library's scroll while the clip queue encodes (`scripts/bench-live-ui.mjs` in the agent window, a
        quality sweep running, both profiles): every queued encode runs at nice 19 and idle I/O (pinned in
        `scripts/test-clip-sweep.sh` case 10), but x264 still threads every core. If frames drop, cap its threads.
-20. [ ] `scripts/merge-docs.py` misplaces items on a rebase: a commit that deleted item 16 and added 18 and 19 in its
-       place, replayed over one that added 17 after 16, kept 16, put 18 before it and 19 at the end of the file (after
-       the backlog). Reproduce it in `scripts/test-merge-docs.sh` and make the driver keep a deletion and the new
-       items' place.
 
 21. [ ] (owner) Benchmark agent model × effort on one fixed task: Sonnet 5.5 and Opus 5.5, each at medium, high and
        xhigh, on the same brief (the docs merge driver's rebase bug, from 6122d8b2), each in its own clone with no later
