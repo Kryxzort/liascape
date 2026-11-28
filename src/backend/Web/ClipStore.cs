@@ -30,7 +30,9 @@ namespace Liascape.Web;
 //     clip. Until it exists, a SHORT_SECONDS stand-in plays (made at once on the request); the full clip replaces it.
 //   - re-made for a box wider than the stored clip; a smaller box keeps the bigger clip (the browser downscales it). Shrunk
 //     only when the stored one is 2x wider than needed (3-4x the bytes), only while the app is inactive (`POST
-//     /clip/shrink`), never for a card on screen.
+//     /clip/shrink`), never for a card on screen, and a library item's never below its Library card's width (the card
+//     box the page reports: PreviewBackfill.Box). A bigger card box re-makes the narrower library clips up front, the
+//     preview backfill's way (PreviewBackfill.Missing), never card by card as the grid scrolls.
 //   - always at exactly the quality Settings names, up AND down (a lower one frees its space): a change settles first, then
 //     the sweep re-makes the whole library (§ the library follows "Video preview quality").
 //   - a card's local .gif preview, under "Play GIF previews as videos", is a source like a video: its clips are made, sized,
@@ -137,6 +139,14 @@ public static class ClipStore
     // never wider than the source
     private static int TargetWidth(Src s, int boxW, int boxH)
         => SnapUp(s, Math.Max(boxW, boxH * (double)s.W / s.H));
+    // the clip width a card box of boxW × boxH device px needs at quality q (the box × q's factor, as a card on screen asks:
+    // clipSource.ts)
+    private static int CardWidth(Src s, int boxW, int boxH, int q)
+        => TargetWidth(s, (int)Math.Round(boxW * FACTOR[q]), (int)Math.Round(boxH * FACTOR[q]));
+    // the width the Library's cards need for a library item's clip: the card box the page last reported (POST /previews/seen,
+    // PreviewBackfill.Box) at quality q; 0 for a clip outside the library (Browse's cards: no box known) or no box yet
+    private static int LibraryCardWidth(string path, Src s, int q)
+        => path.StartsWith(LibraryStore.Root.TrimEnd('/') + "/", StringComparison.Ordinal) && PreviewBackfill.Box is { } b ? CardWidth(s, b.W, b.H, q) : 0;
     private static int SnapNear(Src s, double need)
     {
         int b = WIDTHS.OrderBy(x => Math.Abs(Math.Log(x / need))).First();
@@ -218,7 +228,7 @@ public static class ClipStore
         {
             if (full.Q == q)
             {
-                if (full.W < want) Enqueue(path, item, want, q);
+                if (full.W < want) Enqueue(path, item, Math.Max(want, LibraryCardWidth(path, src, q)), q);
                 return new(Stem(full), true, Queued(item), q);
             }
             // another quality than the stored clip's: the sweep re-makes it (after the change settles; this card first while
@@ -234,7 +244,9 @@ public static class ClipStore
             var made = await MakeNow(path, item, stamp, want, q, full: true);
             return new(made == null ? null : Stem(made), made != null, false, made?.Q ?? 0);
         }
-        Enqueue(path, item, want, q);
+        // a library item's first full clip at least its Library card's width, whichever view asked (the playlist bar's small
+        // box would otherwise make one the grid re-makes as soon as its card shows); the stand-in stays the asker's size
+        Enqueue(path, item, Math.Max(want, LibraryCardWidth(path, src, q)), q);
         var stand = Best(mine.Where(c => !c.Full)) ?? await MakeNow(path, item, stamp, want, q, full: false);
         return new(stand == null ? null : Stem(stand), false, Queued(item), stand?.Q ?? 0);
     }
@@ -411,7 +423,9 @@ public static class ClipStore
             var full = Best(ClipsOf(item).Where(c => c.Full && c.Stamp == stamp));
             var src = full == null ? null : Probe(it.Path, stamp);
             if (full == null || src == null) continue;
-            int want = TargetWidth(src, Math.Clamp(it.W, 16, 8192), Math.Clamp(it.H, 16, 8192));
+            // never below what the Library's cards need: the box the page names is the last any view asked for, the
+            // playlist bar's small one included, and a grid clip shrunk to it is re-made card by card as the grid scrolls
+            int want = Math.Max(TargetWidth(src, Math.Clamp(it.W, 16, 8192), Math.Clamp(it.H, 16, 8192)), LibraryCardWidth(it.Path, src, q));
             if (full.W < 2 * want) continue;
             lock (_lock)
             {
@@ -472,7 +486,17 @@ public static class ClipStore
                         // count), or of the cards' own clips (a stopped one doesn't: its card asks again at the new quality)
                         bool stopped = _runningCts?.IsCancellationRequested == true;
                         _running = null; _runningCts?.Dispose(); _runningCts = null;
-                        if (j.Backfill != null) PreviewBackfill.Finished(j.Backfill, j.BackfillResult);
+                        if (j.Backfill != null)
+                        {
+                            PreviewBackfill.Finished(j.Backfill, j.BackfillResult);
+                            // a card that asked for these clips while they were made asked for what was just made: its
+                            // own job would find it there and count once more ("n / N" rising as the grid scrolls). A card
+                            // that needs one wider asks again (it polls while pending). Guard: test-clip-sweep.sh case 11.
+                            if (j.BackfillResult == PreviewBackfill.Result.Done)
+                                foreach (var (k, p) in new[] { (PreviewBackfill.Kind.Clip, j.Backfill.Video), (PreviewBackfill.Kind.GifClip, j.Backfill.Gif) })
+                                    if ((j.Backfill.Kinds & k) != 0 && p != null && _jobs.TryGetValue(ItemId(p), out var own) && !own.Shrink && !own.Sweep)
+                                        _jobs.Remove(own.Item);
+                        }
                         else if (j.Sweep) { if (j.Gen == _gen) _swDone++; }
                         else if (!j.Shrink && !stopped && !BackfillHas(j.Path)) _ownDone++;
                         ReportLocked();
@@ -496,22 +520,27 @@ public static class ClipStore
         {
             // nothing to follow: gone, or made at this quality meanwhile (a card's own job)
             if (stored == null || stored.Q == j.Q) return;
-            // as wide as the cards that asked need, else the stored width carried over to the new quality's factor, to the
-            // nearest of WIDTHS: snapping up would ratchet (Low 320 → Mid 480 → High 960 → Low 480); a card that needs more
-            // asks for it (Info)
-            w = j.W > 0 ? Math.Min(j.W, src.W & ~1) : SnapNear(src, stored.W * FACTOR[j.Q] / FACTOR[stored.Q]);
+            // as wide as the cards that asked need and the Library's cards (their box from the page: every library item's
+            // clip at its card's width up front, never re-made card by card on the next scroll), else the stored width
+            // carried over to the new quality's factor, to the nearest of WIDTHS: snapping up would ratchet (Low 320 → Mid
+            // 480 → High 960 → Low 480); a card that needs more asks for it (Info)
+            int need = Math.Max(j.W, LibraryCardWidth(j.Path, src, j.Q));
+            w = need > 0 ? Math.Min(need, src.W & ~1) : SnapNear(src, stored.W * FACTOR[j.Q] / FACTOR[stored.Q]);
         }
         else
         {
             w = Math.Min(j.W, src.W & ~1);
-            if (j.Shrink ? stored == null || stored.W < 2 * w : stored != null && stored.W >= w && stored.Q >= j.Q) return;
+            if (j.Shrink ? stored == null || stored.W < 2 * w || ShrinkTooNarrow(j, src, w) : stored != null && stored.W >= w && stored.Q >= j.Q) return;
         }
         var name = NameFor(j.Item, stamp, w, j.Q, true);
         var dst = Path.Combine(Dir, name);
         var tmp = dst + ".tmp";
         var t0 = Stopwatch.StartNew();
         // a 5 min clip from a 4K source takes about a minute niced on an idle machine; past this something is wrong
-        if (Encode(Args(j.Path, tmp, CAP_SECONDS, w, j.Q, Lead(j.Path, stamp, true)), tmp, true, TimeSpan.FromMinutes(20), ct))
+        bool encoded = Encode(Args(j.Path, tmp, CAP_SECONDS, w, j.Q, Lead(j.Path, stamp, true)), tmp, true, TimeSpan.FromMinutes(20), ct);
+        // the card box grew while it shrank: the stored clip stays
+        if (encoded && j.Shrink && ShrinkTooNarrow(j, src, w)) { try { File.Delete(tmp); } catch { } return; }
+        if (encoded)
         {
             lock (_doomLock) { _doomed.Remove(name); File.Move(tmp, dst, true); }
             WriteSrc(j.Item, j.Path);
@@ -525,6 +554,15 @@ public static class ClipStore
             if (!ct.IsCancellationRequested) lock (_lock) _failed[j.Sweep ? $"{j.Item}|sweep|{j.Q}" : $"{j.Item}|{j.W}|{j.Q}"] = DateTime.UtcNow;
             else if (j.Sweep) Console.WriteLine($"clips: stopped re-making {Path.GetFileName(j.Path)} at {QUALITY[j.Q].Name}");
         }
+    }
+
+    // a shrink's width below what the Library's cards need now: their box grew since the app went inactive (a window resized
+    // behind others), read again when the shrink starts and before it is published. Guard: test-clip-sweep.sh case 12.
+    private static bool ShrinkTooNarrow(Job j, Src src, int w)
+    {
+        if (w >= LibraryCardWidth(j.Path, src, j.Q)) return false;
+        Console.WriteLine($"clips: kept the clip of {Path.GetFileName(j.Path)}: its card needs more than {w} px now");
+        return true;
     }
 
     // the next item of the preview backfill (null: none, or it waits: PreviewBackfill.RefreshHold), as a job of the quality
@@ -580,13 +618,27 @@ public static class ClipStore
         _wake.Release();
     }
 
-    // every item's full clip as `<item>_<stamp>` (one listing of the folder), and the key of `path`'s current file
-    internal static HashSet<string> FullClipKeys() =>
-        SafeFiles("*_full.mp4").Select(Parse).OfType<Clip>().Select(c => c.Item + "_" + c.Stamp).ToHashSet(StringComparer.Ordinal);
-    internal static string ClipKey(string path) { try { return ItemId(path) + "_" + StampOf(new FileInfo(path)); } catch { return ""; } }
+    // every item's newest full clip as `<item>_<stamp>` → its width and quality (one listing of the folder)
+    internal static Dictionary<string, (int W, int Q)> FullClips() =>
+        SafeFiles("*_full.mp4").Select(Parse).OfType<Clip>().GroupBy(c => c.Item + "_" + c.Stamp)
+            .ToDictionary(g => g.Key, g => Best(g) is { } c ? (c.W, c.Q) : default, StringComparer.Ordinal);
+    // The backfill's test (PreviewBackfill.Missing): `path` has no full clip for its current file, or one of quality q
+    // narrower than a card box of boxW × boxH device px needs at q (the box grew: a wider window, a smaller zoom; a clip
+    // shrunk below it). One of another quality is the sweep's. So every card's re-make is known for the whole library at
+    // once, never found card by card as the grid scrolls. Guard: scripts/test-clip-sweep.sh case 11.
+    internal static bool NeedsCardClip(string path, Dictionary<string, (int W, int Q)> clips, int boxW, int boxH, int q)
+    {
+        FileInfo fi;
+        try { fi = new FileInfo(path); if (!fi.Exists) return false; } catch { return false; }
+        string stamp = StampOf(fi);
+        if (!clips.TryGetValue(ItemId(path) + "_" + stamp, out var c)) return true;
+        if (c.Q != q || Probe(path, stamp) is not { } src) return false;
+        return c.W < CardWidth(src, boxW, boxH, q);
+    }
 
     // The backfill's clip for a card of w × h device pixels (before the quality's factor) at quality q, when the item has no
-    // full clip yet: the same clip a card on screen would get (Info), made on this worker at once (no stand-in first).
+    // full clip yet or a narrower one of q: the same clip a card on screen would get (Info), made on this worker at once (no
+    // stand-in first).
     internal enum BackfillClip { Made, Had, Failed, Stopped }
     internal static BackfillClip MakeBackfillClip(string path, int boxW, int boxH, int q, CancellationToken ct)
     {
@@ -594,10 +646,12 @@ public static class ClipStore
         if (!fi.Exists) return BackfillClip.Had; // gone meanwhile: nothing to make
         Directory.CreateDirectory(Dir);
         string item = ItemId(path), stamp = StampOf(fi);
-        if (ClipsOf(item).Any(c => c.Full && c.Stamp == stamp)) return BackfillClip.Had; // a card's own job made it
+        var had = Best(ClipsOf(item).Where(c => c.Full && c.Stamp == stamp));
         var src = Probe(path, stamp);
-        if (src == null) return BackfillClip.Failed;
-        int w = Math.Min(TargetWidth(src, (int)Math.Round(boxW * FACTOR[q]), (int)Math.Round(boxH * FACTOR[q])), src.W & ~1);
+        if (src == null) return had != null ? BackfillClip.Had : BackfillClip.Failed;
+        int w = CardWidth(src, boxW, boxH, q);
+        // a card's own job made it meanwhile, or it is another quality's (the sweep re-makes it, at the cards' width)
+        if (had != null && (had.Q != q || had.W >= w)) return BackfillClip.Had;
         var name = NameFor(item, stamp, w, q, true);
         var dst = Path.Combine(Dir, name);
         var tmp = dst + ".tmp";
@@ -607,7 +661,14 @@ public static class ClipStore
             try { File.Delete(tmp); } catch { }
             return ct.IsCancellationRequested ? BackfillClip.Stopped : BackfillClip.Failed;
         }
-        if (!Publish(tmp, dst)) return BackfillClip.Had;
+        if (!Publish(tmp, dst))
+        {
+            // the item had this very clip within its grace (shrunk, then its card grew back): it is the item's clip again,
+            // the newest (Best), and the narrower one goes; the file itself stays as it was (a card may still play it)
+            try { File.SetLastWriteTimeUtc(dst, DateTime.UtcNow); } catch { }
+            Superseded(item, name);
+            return BackfillClip.Had;
+        }
         WriteSrc(item, path);
         Console.WriteLine($"clips: made {w} px {QUALITY[q].Name} ({new FileInfo(dst).Length / 1024} KB, {t0.Elapsed.TotalSeconds:0.0} s) for {Path.GetFileName(path)} ahead of its card");
         Superseded(item, name);

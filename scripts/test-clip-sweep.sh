@@ -24,6 +24,13 @@
 #     (Web/PreviewBackfill.cs) and the items still waiting for their first; the card on screen (POST /previews/seen) goes
 #     first though its clip is the least recently played; while the page scrolls past cards with no clip yet (each asks,
 #     then leaves) the total stays the whole library's; every encode of the queue runs at nice 19, idle I/O.
+# 11. the cards' width, known for the whole library from the page's card box (POST /previews/seen): an inactive app's
+#     shrink with the playlist bar's small box keeps every library clip at the cards' width, so scrolling past them after
+#     re-makes nothing; a bigger card box queues every narrower clip at once (the card on screen first), each made once,
+#     the total fixed at their count while the page scrolls past cards asking at the new box; a new item's first full clip
+#     asked for at the playlist bar's box is made at the cards' width.
+# 12. a card box that grows while a clip shrinks drops the shrink; a clip re-made at a width the item had within the
+#     grace (its file still there) becomes the item's clip again.
 # Never touches ~/.config/liascape, ~/.cache or the real library; everything it started is stopped on exit.
 #
 # Usage: scripts/test-clip-sweep.sh [--no-build]   LIASCAPE_BACKEND_DLL=<dll>: another backend build (a RED run).
@@ -98,6 +105,14 @@ cat > "$XDG_CONFIG_HOME/liascape/settings.json" <<EOF
 EOF
 SRC_SUM=$(sha256sum "$LIB"/imported/*/*.mp4 | sha256sum)
 
+# a full-length encode of the queue running now (-t 300: ClipStore.CAP_SECONDS; argv[0] ffmpeg past the nice wrappers)
+encoding() { ps -eo args= | awk -v cd="$CD" '$1 == "ffmpeg" && / -t 300 / && index($0, cd)' | grep -q .; }
+# what can shrink has (one at a time while idle): no encode running and no shrink finished for 4 s, and at least $1
+# shrinks done (at most 180 s)
+waitshrunk() { local last=-1 calm=0 c; for _ in $(seq 1 360); do
+  c=$(grep -c 'clips: shrank' "$LOG")
+  if encoding || [ "$c" != "$last" ]; then calm=0; last=$c; else calm=$((calm + 1)); [ $calm -ge 8 ] && [ "$c" -ge "$1" ] && return 0; fi
+  sleep 0.5; done; return 1; }
 LOG=""
 start() {   # $1 = log name
   LOG=$T/$1.log
@@ -340,6 +355,96 @@ check "the total never moved once it was the whole library's" \
   "$(jq -rs --argjson n "$NEVERY" '(map(.[1]) | index($n)) as $i | if $i == null then "never" else .[$i:] | map(.[1] | tostring) | unique | join(" ") end' "$T/totals-seen")" "$NEVERY"
 if [ -s "$T/nice-seen" ]; then check "every queued encode at nice 19, idle I/O" "$(sort -u "$T/nice-seen" | tr '\n' ' ')" "19 idle "
 else bad "no queued encode seen (proved nothing)"; fi
+stopbe
+
+echo "== 11. the cards' width, known for the whole library: the idle shrink keeps it, a bigger card re-makes it at once"
+# the width (px) of each item's newest full clip, "-" for none
+fullw() { local out=""; for n in "$@"; do
+  local w; w=$(ls -t "$CD/$(id "$n")"_*_full.mp4 2>/dev/null | head -1 | sed -E 's/.*_([0-9]+)_[0-2]_full\.mp4$/\1/'); out+="$n:${w:--} "; done; echo "${out% }"; }
+# the items narrower than $1 px (f's source is 320 px wide: never wider)
+narrower() { for n in $EVERY; do [ "$n" = f ] && continue; w=$(fullw $n | cut -d: -f2); [ "$w" = - ] || [ "$w" -lt "$1" ] && printf '%s ' $n; done; }
+start run6
+# the page: a card box of 400 x 240 device px, at High a clip of 640 px (600 x 360 for a 16:9 source)
+box() { api -X POST "$U/previews/seen" -d "{\"visible\":[\"$(P "$1")\"],\"side\":null,\"order\":$ORDER,\"box\":{\"w\":$2,\"h\":$3}}" >/dev/null || bad "POST /previews/seen"; }
+box a 400 240
+sleep 2
+check "before: every clip at least the cards' 640 px" "$(narrower 640)" ""
+# the app goes inactive with a-d last asked at the playlist bar's box (120 x 68 at High: a 240 px clip), off screen
+SHRINK=$(for n in a b c d; do P $n; done | jq -R '{path: ., w: 120, h: 68, q: "high"}' | jq -sc '{idle: true, items: .}')
+api -X POST "$U/clip/shrink" -d "$SHRINK" >/dev/null || bad "POST /clip/shrink"
+waitshrunk 0 || bad "the shrinks never settled"
+api -X POST "$U/clip/shrink" -d '{"idle":false,"items":[]}' >/dev/null || bad "POST /clip/shrink (back)"
+check "the idle shrink kept the cards' width (a-d at least 640 px)" "$(narrower 640 | grep -oE '\b[abcd]\b' | tr '\n' ' ')" ""
+# back active, the page scrolls past a-d: each card asks for its clip at its box (600 x 360 at High) and leaves
+made0=$(grep -c 'clips: made' "$LOG")
+( for _ in $(seq 1 200); do api "$U/library/ops" | jq -c '.ops[] | select(.id == "clips") | .total' 2>/dev/null; sleep 0.05; done ) > "$T/shrink-totals" &
+OPSP=$!
+for n in a b c d; do box $n 400 240; api "$U/clip?path=$(jq -rn --arg p "$(P $n)" '$p|@uri')&info=1&w=600&h=360&q=high" >/dev/null; sleep 0.5; done
+sleep 6; kill $OPSP 2>/dev/null; wait $OPSP 2>/dev/null
+check "scrolling past a-d re-made nothing" "$(( $(grep -c 'clips: made' "$LOG") - made0 ))" 0
+check "scrolling past a-d listed no clips operation" "$(sort -u "$T/shrink-totals" | tr '\n' ' ')" ""
+
+# a bigger card (640 x 360 device px: a 960 px clip at High): every narrower clip is queued at once, the card on screen
+# first, the total fixed at their count while the page scrolls past cards asking at the new box
+WIDE=$(narrower 960)
+NWIDE=$(echo $WIDE | wc -w)
+if [ "$NWIDE" -lt 3 ]; then bad "only $NWIDE clip(s) narrower than 960 px (proved nothing)"; fi
+first=$(echo $WIDE | awk '{print $NF}')
+( for _ in $(seq 1 12000); do api "$U/library/ops" | jq -c '.ops[] | select(.id == "clips") | [.done, .total, .phase]' 2>/dev/null; sleep 0.05; done ) > "$T/wide-totals" &
+OPSP=$!
+made0=$(grep -c 'clips: made' "$LOG") ended0=$(grep -c 'library-ops: clips ended' "$LOG")
+box "$first" 640 360
+waitlog "clips: made 960 px" 1 120 || bad "nothing re-made for the bigger card"
+check "the card on screen re-made first" "$(grep 'clips: made' "$LOG" | tail -n +$((made0 + 1)) | head -1 | grep -o 'for [a-z]*\.mp4')" "for $first.mp4"
+for n in $(echo $WIDE | awk '{for (i = 1; i < NF && i <= 6; i++) print $i}'); do
+  box $n 640 360; api "$U/clip?path=$(jq -rn --arg p "$(P $n)" '$p|@uri')&info=1&w=960&h=540&q=high" >/dev/null; sleep 0.5
+done
+for _ in $(seq 1 600); do [ -z "$(narrower 960)" ] && break; sleep 0.5; done
+check "every clip at least the bigger card's 960 px" "$(narrower 960)" ""
+waitlog 'library-ops: clips ended' $((ended0 + 1)) 20 || true
+sleep 0.5; kill $OPSP 2>/dev/null; wait $OPSP 2>/dev/null
+check "the total: the narrower clips once ($NWIDE)" "$(jq -s 'map(.[1]) | max' "$T/wide-totals")" "$NWIDE"
+check "the total never moved once it was theirs" \
+  "$(jq -rs --argjson n "$NWIDE" '(map(.[1]) | index($n)) as $i | if $i == null then "never" else .[$i:] | map(.[1] | tostring) | unique | join(" ") end' "$T/wide-totals")" "$NWIDE"
+check "re-made once each" "$(( $(grep -c 'clips: made' "$LOG") - made0 ))" "$NWIDE"
+# a new item first asked for at the playlist bar's small box: its full clip is made at the cards' width (960), not re-made
+# as soon as its card shows. The previews made ahead of their cards wait (the hold file): only the bar's ask makes it.
+echo "held by the test" > "$T/no-hold"
+mkdir -p "$LIB/imported/v"; cp "$(P a)" "$(P v)"
+for _ in $(seq 1 240); do
+  [ "$(fulls v)" = "v:2" ] && break
+  api "$U/clip?path=$(jq -rn --arg p "$(P v)" '$p|@uri')&info=1&w=120&h=68&q=high" >/dev/null; sleep 0.5
+done
+check "the bar's first ask: v's full clip at the cards' width" "$(fullw v)" "v:960"
+rm -f "$T/no-hold"
+stopbe
+
+echo "== 12. a card box that grows while clips shrink, and back to a width the item had within the grace"
+# a long grace: w1's 1280 px clip is still on disk when its card needs 1280 px again
+export LIASCAPE_CLIP_GRACE_MS=60000
+for n in w1 w2; do mkdir -p "$LIB/imported/$n"; cp "$(P a)" "$(P $n)"; done
+echo "held by the test" > "$T/no-hold"   # the previews made ahead of their cards wait while this sets up
+start run7
+big() { api "$U/clip?path=$(jq -rn --arg p "$(P "$1")" '$p|@uri')&info=1&w=1280&h=720&q=high"; }
+for _ in $(seq 1 240); do [ "$(fullw w1 w2)" = "w1:1280 w2:1280" ] && break; big w1 >/dev/null; big w2 >/dev/null; sleep 0.5; done
+check "w1 and w2 at 1280 px (a big card asked)" "$(fullw w1 w2)" "w1:1280 w2:1280"
+box a 400 240   # the cards: 640 px
+shrinkidle() { api -X POST "$U/clip/shrink" -d "$(P "$1" | jq -R '{path: ., w: 120, h: 68, q: "high"}' | jq -sc '{idle: true, items: .}')" >/dev/null || bad "POST /clip/shrink"; }
+shrinkidle w1
+waitshrunk 1 || bad "w1 never shrank"
+api -X POST "$U/clip/shrink" -d '{"idle":false,"items":[]}' >/dev/null
+check "w1 shrank to the cards' 640 px" "$(fullw w1)" "w1:640"
+# w2 shrinks while idle, and the card box grows meanwhile to need 1280 px (852 x 480 at High): the shrink is dropped
+shrinkidle w2
+box a 852 480
+waitshrunk 0 || bad "the shrinks never settled"
+api -X POST "$U/clip/shrink" -d '{"idle":false,"items":[]}' >/dev/null
+check "w2 kept its 1280 px: the card box grew while it shrank" "$(fullw w2)" "w2:1280"
+# the hold ends: w1, on screen, is re-made at 1280 px first, its earlier 1280 px clip still in its grace
+box w1 852 480
+rm -f "$T/no-hold"
+for _ in $(seq 1 180); do [ "$(fullw w1)" = "w1:1280" ] && break; sleep 0.5; done
+check "w1 back at 1280 px (the clip it had within the grace)" "$(fullw w1)" "w1:1280"
 stopbe
 
 echo "RESULT pass=$PASS fail=$FAIL"

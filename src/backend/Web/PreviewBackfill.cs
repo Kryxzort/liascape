@@ -18,8 +18,10 @@ namespace Liascape.Web;
 //   - what: exactly what the card would show with the user's "On hover" / "Not hovered" orders
 //     (app/ui/src/components/mediaAssets.ts usePreviewKinds, ported in Kinds): its still at the card's width (always: every
 //     card shows it), its trimmed gif (when an order reaches the gif before the image), its video preview clip (when "Not
-//     hovered" reaches the video: at the card's box, which the page reports, and "Video preview quality"). Under "Play GIF
-//     previews as videos" a local .gif's clip (ClipStore, at the same box and quality) instead of its trimmed gif: GifClip.
+//     hovered" reaches the video: at the card's box, which the page reports, and "Video preview quality"; one narrower than
+//     a new box needs is re-made, the whole library's at once, so no card re-makes its own as the grid scrolls). Under
+//     "Play GIF previews as videos" a local .gif's clip (ClipStore, at the same box and quality) instead of its trimmed
+//     gif: GifClip.
 //     A change of either order, the quality or that switch plans again at once (Kick from POST /settings).
 //   - where it runs: ClipStore's background worker, one job at a time, behind the cards' own clips, their stand-ins, every
 //     /still or /anim a card waits for (ServerHost.CardWaits) and the quality sweep. Every ffmpeg under `nice -n 19 ionice -c3`.
@@ -82,9 +84,10 @@ public static class PreviewBackfill
             PageRankLocked();
             if (b.Box is { W: > 0, H: > 0 } bx)
             {
-                var nb = (Math.Clamp(bx.W, 16, 8192), Math.Clamp(bx.H, 16, 8192));
-                // the first box makes clips possible; a later one only sizes the clips still to make
-                replan = _box == null;
+                (int W, int H) nb = (Math.Clamp(bx.W, 16, 8192), Math.Clamp(bx.H, 16, 8192));
+                // the first box makes clips possible; a new one may need wider clips than the library holds: every one of them
+                // is planned now, once, rather than re-made card by card as the grid scrolls (Missing)
+                replan = _box != nb;
                 _box = nb;
             }
         }
@@ -98,19 +101,22 @@ public static class PreviewBackfill
 
     // ---- planning: what every library item is missing --------------------------------------------------------------------
     private static int _planning, _again;
+    // the latest reason a plan was asked for: a Kick while a plan runs is answered by the plan after it, under its own reason
+    private static string _why = "";
     // a plan asked for or running (the detached worker's idle test: PreviewWorker.Run)
     internal static bool Planning => Volatile.Read(ref _planning) == 1 || Volatile.Read(ref _again) == 1;
     public static void Kick(string why)
     {
+        Volatile.Write(ref _why, why);
         Interlocked.Exchange(ref _again, 1);
-        _ = Task.Run(() => PlanLoop(why));
+        _ = Task.Run(PlanLoop);
     }
-    private static void PlanLoop(string why)
+    private static void PlanLoop()
     {
         while (true)
         {
             if (Interlocked.Exchange(ref _planning, 1) == 1) return; // the running plan sees _again and goes once more
-            try { while (Interlocked.Exchange(ref _again, 0) == 1) Plan(why); }
+            try { while (Interlocked.Exchange(ref _again, 0) == 1) Plan(Volatile.Read(ref _why)); }
             catch (Exception e) { Console.WriteLine($"previews: planning failed ({e.GetType().Name}: {e.Message})"); }
             finally { Interlocked.Exchange(ref _planning, 0); }
             if (Volatile.Read(ref _again) == 0) return;
@@ -121,12 +127,12 @@ public static class PreviewBackfill
     {
         var s = SettingsService.Load();
         (int W, int H)? box; lock (_lock) box = _box;
-        var clips = ClipStore.FullClipKeys();
+        var clips = ClipStore.FullClips();
         var fails = Failures();
         var list = new List<Todo>();
         foreach (var it in LibraryService.LoadAll())
         {
-            var t = Missing(it, s, box != null, clips, fails, out _);
+            var t = Missing(it, s, box, clips, fails, out _);
             if (t.Kinds != Kind.None) list.Add(t);
         }
         // the preview cache is an LRU of PREVIEW_CACHE_CAP: filling it past 3/4 would evict what this just made (and Browse's
@@ -155,11 +161,15 @@ public static class PreviewBackfill
         try { return new DirectoryInfo(ServerHost.PreviewCacheDir).EnumerateFiles().Sum(f => f.Length); } catch { return 0; }
     }
 
-    // What `it`'s card would show and lacks: components/mediaAssets.ts usePreviewKinds + MotionThumb, kind by kind.
-    // `failed`: what is missing but failed before for this very file.
-    private static Todo Missing(LibraryItem it, AppSettings s, bool boxKnown, HashSet<string> clips, Dictionary<string, string> fails, out Kind failed)
+    // What `it`'s card would show and lacks: components/mediaAssets.ts usePreviewKinds + MotionThumb, kind by kind. A clip
+    // lacks when there is none, or when the one at the setting's quality is narrower than the card box needs
+    // (ClipStore.NeedsCardClip). `failed`: what is missing but failed before for this very file.
+    private static Todo Missing(LibraryItem it, AppSettings s, (int W, int H)? box, Dictionary<string, (int W, int Q)> clips, Dictionary<string, string> fails, out Kind failed)
     {
         failed = Kind.None;
+        int q = ClipStore.ParseQuality(s.VideoPreviewQuality);
+        if (q < 0) q = 1;
+        bool NeedsClip(string file) => box is { } b && ClipStore.NeedsCardClip(file, clips, b.W, b.H, q);
         Kind k = Kind.None;
         string? still = Usable(string.IsNullOrEmpty(it.ThumbnailPath) ? it.AnimatedThumbnailPath : it.ThumbnailPath);
         if (still != null && !File.Exists(ServerHost.LocalStillFile(still, CARD_STILL_W)))
@@ -176,7 +186,7 @@ public static class PreviewBackfill
         if (g != null && s.GifPreviewsAsVideo)
         {
             // its clip, the card's box known (components/MotionThumb.tsx plays it; the gif only until it exists)
-            if (boxKnown && !clips.Contains(ClipStore.ClipKey(g)))
+            if (NeedsClip(g))
             {
                 if (Failed(fails, Kind.GifClip, g)) failed |= Kind.GifClip; else k |= Kind.GifClip;
             }
@@ -186,7 +196,7 @@ public static class PreviewBackfill
             if (Failed(fails, Kind.Gif, g)) failed |= Kind.Gif; else k |= Kind.Gif;
         }
         string? v = idle == "video" ? Usable(video) : null;
-        if (v != null && boxKnown && !clips.Contains(ClipStore.ClipKey(v)))
+        if (v != null && NeedsClip(v))
         {
             if (Failed(fails, Kind.Clip, v)) failed |= Kind.Clip; else k |= Kind.Clip;
         }
@@ -365,8 +375,8 @@ public static class PreviewBackfill
         object? item = null;
         if (path != null && LibraryService.LoadAll().FirstOrDefault(i => i.VideoPath == path) is { } it)
         {
-            bool boxKnown; lock (_lock) boxKnown = _box != null;
-            var t = Missing(it, SettingsService.Load(), boxKnown, ClipStore.FullClipKeys(), Failures(), out var failed);
+            (int W, int H)? box; lock (_lock) box = _box;
+            var t = Missing(it, SettingsService.Load(), box, ClipStore.FullClips(), Failures(), out var failed);
             static List<string> Names(Kind k) => [.. new[] { Kind.Still, Kind.Gif, Kind.Clip, Kind.GifClip }.Where(x => (k & x) != 0).Select(x => x.ToString().ToLowerInvariant())];
             item = new { missing = Names(t.Kinds), failed = Names(failed) };
         }

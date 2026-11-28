@@ -111,13 +111,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        (`LIASCAPE_TEST_NO_NETWORK`); Electron, ffmpeg and the player in them can still reach the real network and its
        DNS. Run them inside `scripts/test-netns.sh` too (the matrix's private Xvfb, audio server and CDP ports all live
        on loopback), or show that nothing but the guarded backend could look a name up.
-18. [ ] A library card's clip at the wrong width is re-made only when its card scrolls on screen, so "Making previews
-       n / N" rises while the Library scrolls and falls 15 s after it stops (each card's own job, dropped once it
-       leaves). The idle shrink causes most of it: `clipSource.ts` `needs` keeps the last box any view asked an item's
-       clip for, the playlist bar's small one included, so an inactive app shrinks the grid's clips to the bar's size
-       (240 px) and the next scroll re-makes them at the card's (480 px), every inactive spell. Shrink to the widest box
-       a view asks for, and queue a card-size change's re-makes for the whole library the way the quality sweep does.
-       Pin it in `scripts/test-clip-sweep.sh` (and probe-libops for the page's side).
 19. [ ] Measure the Library's scroll while the clip queue encodes (`scripts/bench-live-ui.mjs` in the agent window, a
        quality sweep running, both profiles): every queued encode runs at nice 19 and idle I/O (pinned in
        `scripts/test-clip-sweep.sh` case 10), but x264 still threads every core. If frames drop, cap its threads.
