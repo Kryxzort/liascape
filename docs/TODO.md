@@ -123,6 +123,14 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        (240 px) and the next scroll re-makes them at the card's (480 px), every inactive spell. Shrink to the widest box
        a view asks for, and queue a card-size change's re-makes for the whole library the way the quality sweep does.
        Pin it in `scripts/test-clip-sweep.sh` (and probe-libops for the page's side).
+19. [ ] Measure the Library's scroll while the clip queue encodes (`scripts/bench-live-ui.mjs` in the agent window, a
+       quality sweep running, both profiles): every queued encode runs at nice 19 and idle I/O (pinned in
+       `scripts/test-clip-sweep.sh` case 10), but x264 still threads every core. If frames drop, cap its threads.
+20. [ ] `scripts/merge-docs.py` misplaces items on a rebase: a commit that deleted item 16 and added 18 and 19 in its
+       place, replayed over one that added 17 after 16, kept 16, put 18 before it and 19 at the end of the file (after
+       the backlog). Reproduce it in `scripts/test-merge-docs.sh` and make the driver keep a deletion and the new
+       items' place.
+
 ## Ready-to-do backlog (owner, 2026-11-16: next after Queued; each gets a short brainstorm before it starts)
 - [ ] **Packaging**: `scripts/PKGBUILD` (`liascape-git`) builds clean on Arch (`makechrootpkg -c`), `namcap` is clean but
       for accepted warnings, and the package passed an install test as a throwaway user. Left:
@@ -395,12 +403,4 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
         collisionmodel, P24–P27, `controlpointangle0-7`, vortex_v2, the inferred F6 parts (boids, remap shapes, the
         initializers' runtime); a camera object's own `path` / `queuemode`; ITextLayer writes,
         IEffectLayer.transformAttachmentToTexture, .tex flag 64, flag 4's reader (`rad2deg` shader constants).
-
-19. [ ] Measure the Library's scroll while the clip queue encodes (`scripts/bench-live-ui.mjs` in the agent window, a
-       quality sweep running, both profiles): every queued encode runs at nice 19 and idle I/O (pinned in
-       `scripts/test-clip-sweep.sh` case 10), but x264 still threads every core. If frames drop, cap its threads.
-20. [ ] `scripts/merge-docs.py` misplaces items on a rebase: a commit that deleted item 16 and added 18 and 19 in its
-       place, replayed over one that added 17 after 16, kept 16, put 18 before it and 19 at the end of the file (after
-       the backlog). Reproduce it in `scripts/test-merge-docs.sh` and make the driver keep a deletion and the new
-       items' place.
 
