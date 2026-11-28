@@ -279,12 +279,19 @@ app.whenReady().then(async () => {
   // window.__fakeWs(type, payload): an event into the page's own socket, before its scripts run (the preset cells: a
   // settings-changed that only the page sees, a library-synced that makes it read the library). The debugger needs a
   // renderer first (one that never loaded anything has none).
+  // The page reads online, as a desktop with a network does: the stack runs in a network namespace with no route out
+  // (scripts/test-netns.sh), where Chromium's navigator.onLine is false, and offline the sidebar never offers the YouTube
+  // trailer (components/sidePreview.ts useOnline), so every trailer cell would check nothing. window.__setOnline(b) flips
+  // it and fires the browser's own online / offline event (preview:offline).
   await win.loadURL("about:blank");
   if (!win.webContents.debugger.isAttached()) win.webContents.debugger.attach("1.3");
   await win.webContents.debugger.sendCommand("Page.enable");
   await win.webContents.debugger.sendCommand("Page.addScriptToEvaluateOnNewDocument", { source: `(() => { const O = window.WebSocket, socks = [];
     window.WebSocket = class extends O { constructor(...a) { super(...a); socks.push(this); } };
-    window.__fakeWs = (type, payload) => { let n = 0; for (const s of socks) if (s.readyState === 1 && s.onmessage) { s.onmessage({ data: JSON.stringify({ type, payload }) }); n++; } return n; }; })();` });
+    window.__fakeWs = (type, payload) => { let n = 0; for (const s of socks) if (s.readyState === 1 && s.onmessage) { s.onmessage({ data: JSON.stringify({ type, payload }) }); n++; } return n; };
+    let online = true;
+    Object.defineProperty(Navigator.prototype, "onLine", { configurable: true, get: () => online });
+    window.__setOnline = (b) => { online = b; window.dispatchEvent(new Event(b ? "online" : "offline")); }; })();` });
   const results = [];
   const cell = async (name, fn) => {
     if (ONLY && !ONLY.test(name)) return;
@@ -796,6 +803,42 @@ app.whenReady().then(async () => {
         fs.writeFileSync(idx, idx0);
         win.webContents.session.webRequest.onBeforeRequest(null);
         await page(`await m.closeAll();`); await loadUi();
+      }
+      return v;
+    });
+
+    // Offline the switch doesn't offer the trailer (it would open a dead player), and it follows the browser's online /
+    // offline events while the sidebar is open (components/sidePreview.ts useOnline); the local previews stay.
+    await cell("preview:offline", async () => {
+      const v = [];
+      const idx = path.join(path.dirname(SC[0]), "index.json"), idx0 = fs.readFileSync(idx, "utf8");
+      const j = JSON.parse(idx0); j["900000001"].youtubeUrl = "https://www.youtube.com/watch?v=aqz-KE-bpKQ"; fs.writeFileSync(idx, JSON.stringify(j));
+      // the switch's options and the picture's mode (a lone option shows no switch)
+      const look = () => page(`await m.sleep(500); const s = m.side();
+        return { opts: [...s.querySelectorAll("[data-preview-src]")].map((b) => b.dataset.previewSrc), mode: s.querySelector("[data-side-media]")?.dataset.previewMode ?? null };`);
+      const J = JSON.stringify, alone = (o) => (o.length > 1 ? o : []);
+      try {
+        await loadUi();
+        // k1's gif and video are local files: they stay offline
+        await page(`await m.closeAll(); await m.openSide("k1");`);
+        const k1 = await look();
+        if (k1.opts.length < 2) return [`online, k1 offers ${J(k1.opts)}, expected its gif and video: proved nothing`];
+        await page(`await m.closeAll(); await m.openSide("s1");`);
+        const on = await look();
+        if (!on.opts.includes("youtube")) return [`online, s1 offers no trailer (${J(on.opts)}): proved nothing`];
+        await page(`window.__setOnline(false);`);
+        const off = await look(), rest = alone(on.opts.filter((o) => o !== "youtube"));
+        if (off.opts.includes("youtube")) v.push(`offline, s1 still offers the trailer (${J(off.opts)})`);
+        else if (J(off.opts) !== J(rest) || !off.mode || off.mode === "youtube") v.push(`offline, s1 offers ${J(off.opts)} on ${off.mode}, expected ${J(rest)} and a local preview shown`);
+        await page(`await m.closeAll(); await m.openSide("k1");`);
+        const k1Off = await look();
+        if (J(k1Off.opts) !== J(k1.opts) || k1Off.mode !== k1.mode) v.push(`offline, k1 offers ${J(k1Off.opts)} on ${k1Off.mode}, expected ${J(k1.opts)} on ${k1.mode} (its previews are local)`);
+        await page(`await m.closeAll(); await m.openSide("s1"); window.__setOnline(true);`);
+        const back = await look();
+        if (J(back.opts) !== J(on.opts)) v.push(`back online, s1 offers ${J(back.opts)}, expected ${J(on.opts)} again`);
+      } finally {
+        fs.writeFileSync(idx, idx0);
+        await page(`window.__setOnline?.(true); await m.closeAll();`).catch(() => {}); await loadUi();
       }
       return v;
     });

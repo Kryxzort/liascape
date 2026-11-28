@@ -14,6 +14,7 @@ export const rangeFill = (v: number, min: number, max: number): CSSProperties =>
 // session per sidebar (`previewPref`): the next item opens on it when it has it, else on the default.
 // online? — the YouTube trailer is the one preview that needs the network: offline the switch doesn't offer it (it would
 // open a dead player); the gif / video / picture are local files. Follows the browser's online / offline events.
+// Guard: --probe probe-sidebar.js preview:offline
 const subscribeOnline = (cb: () => void) => { window.addEventListener("online", cb); window.addEventListener("offline", cb);
   return () => { window.removeEventListener("online", cb); window.removeEventListener("offline", cb); }; };
 export const useOnline = () => useSyncExternalStore(subscribeOnline, () => navigator.onLine);

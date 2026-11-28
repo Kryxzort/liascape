@@ -217,12 +217,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       `probe-steam ws:comment*` assume a window short enough for the comments to start below the fold (pass at 480 px,
       fail on a taller one: size the window in the cell); `probe-steam steam:sub:keepMenu` fails about one full run in
       two.
-- [ ] probe-sidebar's trailer cells fail on lp-player, alone and in the whole probe: `lib:preview` ("s1 (a scene with a
-      trailer): options []"), `preview:ytLink` ("the stand-in embed never loaded"), `preview:follow` / `preview:hiddenTab`
-      ("the stub trailer never answered"), `look:previewOpen` and `look:strip:*` (a null `.click()` on the YouTube pick).
-      Each writes s1's `youtubeUrl` into `index.json` under the running backend, and s1's sidebar then offers no trailer;
-      the backend's startup facts run had just marked all three scenes "without a trailer". Find whether the backend
-      no longer reads that edit or a facts write drops it, and give the cells a way in that the app honours.
 - [ ] An item trashed outside this page (`POST /library/trash` from another window or client) never reaches an open
       page: `AppOps.Trash` (`src/backend/Web/AppOps.cs`) broadcasts nothing, so the Library keeps the card and the live
       background (`components/WallpaperBg.tsx`) a removed video until the next library read. Broadcast `library-synced`
