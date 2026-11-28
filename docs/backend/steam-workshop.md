@@ -51,7 +51,8 @@ the menu opens through `GET /workshop/one-off`):
   once, no Undo window, no `unsub-progress`: `AddPending(…, quiet: true)` — the top bar's "Unsubscribing" count is for
   the user's own unsubscribes). Signed out: no route.
 
-A subscription the user already had is copied and left alone; Steam's folder of an item that isn't a subscription is
+A subscription the user already had is copied and left alone, and so is one they asked for while the one-off ran (its
+block gone: `LetGoOfOneOff` unsubscribes only a still-blocked id); Steam's folder of an item that isn't a subscription is
 blocked (`WorkshopUnsubQueue.Block`), and `LibraryService.ReconcileDirectDownloads` skips blocked ids. The sign-in
 can't fetch over Steam's content servers: those need a Steam-client logon and the sign-in's tokens are WebBrowser ones.
 

@@ -104,6 +104,14 @@ public static class WorkshopDownloader
     /// (one-off), § 3 j.
     public static void LetGoOfOneOff(string workshopId)
     {
+        // its block is gone: wanted again meanwhile (a Subscribe, a download that subscribes, an Undo all Unblock it) — the
+        // subscription is the user's now and stays, however long the one-off waited (Steam's cooldown can hold it minutes).
+        // Guard: test-steam-signin.sh § 2 "a one-off held while the user subscribes the same item"
+        if (!WorkshopUnsubQueue.SnapshotBlockedSet().Contains(workshopId))
+        {
+            Console.WriteLine($"workshop: {workshopId}: copied without subscribing — subscribed meanwhile, so its subscription stays");
+            return;
+        }
         Console.WriteLine($"workshop: {workshopId}: copied without subscribing — unsubscribing the subscription that fetched it");
         WorkshopUnsubQueue.AddPending([workshopId], quiet: true);
         SteamOps.StartDrain();
@@ -288,17 +296,29 @@ public static class WorkshopDownloader
 
     // The sign-in's subscribe of a download: refused for Steam's cooldown, it waits for the end in the downloads' queue and
     // sends it again then (SteamCooldownHold), never "Download failed: Steam rate-limited the request". A cancel ends the wait.
-    // Guard: scripts/test-steam-signin.sh § 2 "cooldown hold"
-    private static Task HeldSubscribeAsync(string workshopId, string cookie, IProgress<(double, string)>? progress, string status, CancellationToken ct) =>
-        SteamCooldownHold.RunAsync(async () =>
+    // After a wait it reads the sign-in again: one signed out meanwhile → SignInFailure.NotSignedIn (the order's next step),
+    // another account's → that one's cookie; the cookie read before the wait is never sent.
+    // Guard: scripts/test-steam-signin.sh § 2 "cooldown hold", "signed out while held"
+    private static Task HeldSubscribeAsync(string workshopId, string cookie, IProgress<(double, string)>? progress, string status, CancellationToken ct)
+    {
+        bool waited = false;
+        return SteamCooldownHold.RunAsync(async () =>
         {
+            if (waited)
+            {
+                var now = await SteamAuthService.GetCookieAsync(SettingsService.Load(), ct);
+                if (string.IsNullOrWhiteSpace(now)) throw new InvalidOperationException(SignInFailure.NotSignedIn);
+                cookie = now;
+            }
             progress?.Report((-1, status));
             await SubscribeAsync(workshopId, cookie, subscribe: true, ct);
         }, cooling =>
         {
+            waited = true;
             if (cooling) Console.WriteLine($"workshop: {workshopId}: held — Steam is limiting requests from this connection; it goes again when that ends");
             progress?.Report((-1, cooling ? CooldownHeld : CooldownTurn));
         }, ct);
+    }
 
     // Waits for Steam's copy of the item: its media in a Workshop root, steady across two polls, then that folder. `todo` = its Steam to-do entry (its Skip / Stop / "Let the Steam app do all
     // N" end the wait; ended here either way); `why` = it waits on the user's click in the Steam app (the timeout says so).

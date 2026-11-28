@@ -27,7 +27,9 @@
 #     the lingering folder blocked; an item already subscribed is copied, its subscription untouched; under "Use the Steam
 #     app" with no Steam client, the sign-in's way. Cooldown hold (Helpers/SteamCooldownHold.cs): Steam's 429 on a
 #     download's subscribe (the fake's /__ratelimit) holds it and the downloads after it (download-progress "Held…" with
-#     cooldownMs, nothing sent), a cancel while held ends it unsent, at the end they go again in queue order and finish.
+#     cooldownMs, nothing sent), a cancel while held ends it unsent, at the end they go again in queue order and finish; signed
+#     out while held, nothing is sent at the end (the item's page instead); a one-off held while the user subscribes the same
+#     item leaves that subscription alone.
 #     Stored "steamcmd" and "steampage" modes (dropped) read as "steamapp".
 #     Presets (Web/PresetDownloads.cs; real Workshop ids from scripts/test-fixtures/presets/, Steam's details from a CM
 #     fixture): a preset's download brings its base scene by the route the preset took — through its page only the
@@ -492,6 +494,47 @@ await setMode("subscribe");
     await sleep(500);
     out((await subCalls(gone)).length === 0 && !(await inLib(gone)), "…the cancelled one was never sent to Steam or imported", (await subCalls(gone)).join(" "));
   }
+  // signed out while a download is held: at the end it reads the sign-in again, so the cookie it had before the wait (an
+  // account no longer this app's to use) is never sent — the fallback order's next step, the item's page in Steam
+  {
+    const HELD = "Held: Steam is limiting requests from this connection", X = "700000024";
+    const authIn = fs.readFileSync(af, "utf8"), n0 = urls().length;
+    const signIn = (({ SteamId, SteamAccountName, SteamSignInRejected }) => ({ SteamId, SteamAccountName, SteamSignInRejected }))(JSON.parse(fs.readFileSync(sf, "utf8")));
+    await realFetch(process.env.FAKE + "/__ratelimit?after=3");
+    const p = download(X);
+    const heldX = await until(() => (dlEv[pageUrl(X)] ?? []).some((e) => e.status === HELD), 8000);
+    const before = (await subCalls(X)).length;
+    await fetch(U + "/steam/signout", { method: "POST" });
+    const opened = await until(() => urls().slice(n0).some((u) => u.includes(X)), 15000);
+    const after = await subCalls(X);
+    out(heldX && before === 1 && opened && after.length === 1,
+      "cooldown hold, signed out while held: at the end nothing is sent with the sign-in read before the wait — the item's page in Steam",
+      `held ${heldX}, sent ${before} → ${after.join(" ")}, page opened ${opened}`);
+    drop(X); await Promise.race([p, sleep(20000)]);
+    await fetch(U + "/steam-todo/stop", { method: "POST" });
+    // the sign-in as it was (the sign-out cleared the account fields too: without them a refresh token restored later would
+    // be minted against the real login server)
+    fs.writeFileSync(af, authIn, { mode: 0o600 });
+    const s2 = Object.assign(JSON.parse(fs.readFileSync(sf, "utf8")), signIn);
+    fs.writeFileSync(sf + ".t", JSON.stringify(s2)); fs.renameSync(sf + ".t", sf);
+  }
+  // a one-off held while the user subscribes the same item (the sidebar's Subscribe: wanted, though the cooldown refuses
+  // its request): the subscription the one-off then makes is the user's — never unsubscribed after the copy
+  {
+    const HELD = "Held: Steam is limiting requests from this connection", Y = "700000025";
+    await realFetch(process.env.FAKE + "/__ratelimit?after=3");
+    const p = oneOff(Y);
+    const heldY = await until(() => (dlEv[pageUrl(Y)] ?? []).some((e) => e.status === HELD), 8000);
+    const rs = await fetch(U + "/workshop/subscribe", { method: "POST", headers: json, body: JSON.stringify({ workshopId: Y, title: `ws-${Y}` }) });
+    const went = await until(async () => (await subCalls(Y)).filter((c) => c === "subscribe").length >= 2, 15000);
+    drop(Y);
+    const r = await Promise.race([p, sleep(20000).then(() => null)]);
+    await sleep(2000);
+    const calls = await subCalls(Y);
+    out(heldY && went && r?.status === 200 && !calls.includes("unsubscribe") && !(unsubState().Pending ?? []).includes(Y),
+      "cooldown hold, a one-off held while the user subscribes the same item: the subscription stays (never unsubscribed)",
+      `held ${heldY}, subscribe ${rs.status}, one-off ${r?.status} | ${calls.join(" ")} | ${JSON.stringify(unsubState())}`);
+  }
   fs.writeFileSync(af, authBefore, { mode: 0o600 });
 }
 
@@ -672,7 +715,7 @@ await viaSteam("700000005", "Workshop folder reached through a symlink");
 }
 ws.close();
 EOF
-(cd "$T" && U=$U T=$T ROOT=$ROOT FAKE=$FAKE FAKE_ME=$FAKE_ME FAKE_TOKEN=$FAKE_TOKEN XDG_CONFIG_HOME=$XDG_CONFIG_HOME timeout 270 node drive.mjs) > "$T/drive.log" 2>&1; rc=$?
+(cd "$T" && U=$U T=$T ROOT=$ROOT FAKE=$FAKE FAKE_ME=$FAKE_ME FAKE_TOKEN=$FAKE_TOKEN XDG_CONFIG_HOME=$XDG_CONFIG_HOME timeout 300 node drive.mjs) > "$T/drive.log" 2>&1; rc=$?
 cat "$T/drive.log" | sed 's/^/      /'
 p=$(grep -c '^PASS' "$T/drive.log"); f=$(grep -c '^FAIL' "$T/drive.log")
 PASS=$((PASS + p)); FAIL=$((FAIL + f))
