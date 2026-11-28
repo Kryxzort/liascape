@@ -202,12 +202,16 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       limit: only the run's ceiling (5400 s for another probe) ends a hung cell there. Give their loops the heartbeat
       probe-matrix.js writes (`LIASCAPE_MATRIX_CELL_FILE`, `LIASCAPE_MATRIX_RESUME_AFTER`) so `test-ui-matrix.sh` names
       and skips the cell. Guard: a hang test cell per probe in `scripts/test-matrix-watchdog.sh`.
-- [ ] Probe cells out of step with today's app: `probe-sidebar lib:preset:needsBase` / `needsBaseOff` expect a plain
-      Workshop download disabled under "subscribe" while signed out, but since the two download modes (`actionBlocked`)
-      only the one-off is blocked and a signed-out subscribe opens the item's page: update them to the modes' order.
-      `probe-steam ws:comment*` assume a window short enough for the comments to start below the fold (pass at 480 px,
-      fail on a taller one: size the window in the cell); `probe-steam steam:sub:keepMenu` fails about one full run in
-      two.
+- [ ] Probe cells out of step with today's app: `probe-steam ws:comment*` assume a window short enough for the comments
+      to start below the fold (pass at 480 px, fail on a taller one: size the window in the cell); `probe-steam
+      steam:sub:keepMenu` fails about one full run in two.
+- [ ] A preset's "Download it again" (the sidebar's needs-base notice, `BaseNotice` in `components/ItemSide.tsx`) reads
+      its one-off route once when it opens and never again: a download-mode change or a sign-out under the open sidebar
+      keeps the old route, so a one-off read under "Use the Steam app" shows disabled "Sign in to Steam to download without
+      subscribing" after a switch to "Subscribe with Steam login" signed out, where a fresh read gives a plain download
+      (the item's Steam page). Ask again when the mode or the sign-in changes, as the sidebar's Download menu does
+      (`routeKey`). Guard: probe-sidebar `lib:preset:needsBase` (a GET /workshop/one-off after the change; its pp1 check
+      keeps the signed-in route answered after the sign-out, so answer it as the backend would: no route).
 - [ ] An item trashed outside this page (`POST /library/trash` from another window or client) never reaches an open
       page: `AppOps.Trash` (`src/backend/Web/AppOps.cs`) broadcasts nothing, so the Library keeps the card and the live
       background (`components/WallpaperBg.tsx`) a removed video until the next library read. Broadcast `library-synced`

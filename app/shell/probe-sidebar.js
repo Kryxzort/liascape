@@ -95,7 +95,8 @@
 //   lib:preset:needsBase[Off]  the base goes with the preset's sidebar open: the cards grey out (status icon fading in, the
 //                        reason as its tooltip), the notice (the crash notice's block, --warn) rises in (Off: fades); a click
 //                        plays nothing, the status bar says why; "Download it again" = /download of the base, a one-off only
-//                        for the library's own copy with a one-off route, disabled with the reason when the mode can't; the
+//                        for the library's own copy with a one-off route; signed out under "subscribe" a plain one stays on
+//                        and a one-off turns disabled with the reason (the modes' order, actionBlocked); the
 //                        base back → the notice leaves, the cards come back; no-glow, bg-live. Shots side-needsbase-*.png
 //   lib:incomplete[Off]  a Workshop scene whose download Steam left empty (GET /library downloadIncomplete): its card greys with
 //                        "Download incomplete" over the picture (fading in when the page hears of it; Off: opacity only), no
@@ -3011,8 +3012,9 @@ app.whenReady().then(async () => {
     // reason) and pp1's sidebar gets the crash notice's block, in --warn, rising in (off: fading in place): "Needs its base
     // scene, pb" + "Download it again". A click on the greyed card plays nothing and the status bar says why. The button
     // follows the preset and the mode: pp2 (subscribed) a plain download, pp1 (the library's own copy) a one-off while
-    // /workshop/one-off has a route, else plain; a mode that can't download now (signed out under "subscribe", a WS
-    // settings-changed the page alone sees) shows it disabled with the reason, a click sends nothing. A click (one-off) →
+    // /workshop/one-off has a route, else plain. Signed out under "subscribe" (WS settings-changed / steam-status the page
+    // alone sees) the plain download stays on (the Steam page is every mode's last resort) and the one-off, the one action a
+    // mode can't do then, turns disabled with the reason when the sign-out lands, a click sends nothing. A click (one-off) →
     // POST /download of the base's Workshop id (held), the button says it's downloading; the base back (Undo) and the
     // download answered → the notice leaves (fade; off: opacity only) and the cards come back. Hovered, the button glows (none
     // under no-glow); under bg-live the notice keeps its fill. Shots side-needsbase-*.png
@@ -3075,18 +3077,41 @@ app.whenReady().then(async () => {
         await page(`await m.openSide("pp2"); await m.sleep(500);`);
         const k2 = await page(`return m.side().querySelector("[data-preset-get]")?.dataset.presetGet ?? null;`);
         if (k2 !== "download") v.push(`pp2 (subscribed): the button is ${J(k2)}, want a plain download`);
-        // the mode can't download now (signed out under "subscribe"): disabled, the reason under the words, a click sends nothing
-        await js(`window.__fakeWs("settings-changed", { workshopDownloadMode: "subscribe" })`); await sleep(400);
-        const blk = await page(`const n = m.side().querySelector("[data-preset-note]"), b = n?.querySelector("[data-preset-get]");
-          return { off: b?.getAttribute("aria-disabled") ?? null, why: n?.querySelector("[data-preset-why]")?.textContent.trim() ?? null };`);
+        // the modes' order (components/subscribeMode.ts actionBlocked): signed out under "subscribe" a plain download still
+        // goes (to the item's Steam page, every mode's last resort), so pp2's stays on with no reason; the one action off is
+        // the one-off (a page can't make one): pp1's, its route read signed in, turns disabled with the reason when the
+        // sign-out lands under the open sidebar, and a click sends nothing. Both told by WS events the page alone sees.
+        const steam0 = (await http("GET", "/steam/status")).json;
+        const OUT = { signedIn: false, rejected: false, usable: false, accountName: "", daysLeft: null, mode: "subscribe" };
+        const IN = { ...OUT, signedIn: true, usable: true, accountName: "probe-acct", daysLeft: 200 };
+        const btnState = `const n = m.side().querySelector("[data-preset-note]"), b = n?.querySelector("[data-preset-get]");
+          return { kind: b?.dataset.presetGet ?? null, off: b?.getAttribute("aria-disabled") ?? null, dis: b?.disabled ?? null, why: n?.querySelector("[data-preset-why]")?.textContent.trim() ?? null };`;
+        await js(`window.__fakeWs("settings-changed", { workshopDownloadMode: "subscribe" }); window.__fakeWs("steam-status", ${J(OUT)})`); await sleep(400);
+        const plain = await page(btnState);
+        console.log(`        pp2 signed out under "subscribe": ${J(plain)}`);
+        if (plain.kind !== "download" || plain.off || plain.dis || plain.why) v.push(`pp2 signed out under "subscribe": ${J(plain)}, want a plain download, on, no reason (the Steam page takes it)`);
+        await page(`window.__dlHold = true; m.side().querySelector("[data-preset-get]").click(); await m.sleep(300);`);
+        const sent = (await js(`window.__dl.slice()`)).map((d) => ({ id: d.result?.workshopId, oneOff: !!d.oneOff, apply: d.apply }));
+        console.log(`        pp2's click sent ${J(sent)}`);
+        if (J(sent) !== J([{ id: PRE.base, oneOff: false, apply: false }])) v.push(`pp2's click signed out under "subscribe" sent ${J(sent)}, want one plain download of ${PRE.base}, not applied`);
+        // answered: the base's button is free again for pp1 (one download per base)
+        await page(`window.__dlGo?.(); window.__dlGo = null; window.__dl = []; await m.sleep(300);`);
+        const free = await page(btnState);
+        if (free.kind !== "download" || free.off || free.dis) v.push(`pp2's button isn't back on after its download was answered: ${J(free)}`);
+        await js(`window.__fakeWs("steam-status", ${J(IN)})`);
+        await page(`window.__oneOff = { route: "subscribe", missing: null }; await m.closeAll(); await m.openSide("pp1"); await m.sleep(600);`);
+        const ready = await page(btnState);
+        if (ready.kind !== "one-off" || ready.off || ready.dis || ready.why) v.push(`pp1 signed in under "subscribe": ${J(ready)}, want a one-off, on — the sign-out below proved nothing`);
+        await js(`window.__fakeWs("steam-status", ${J(OUT)})`); await sleep(400);
+        const blk = await page(btnState);
         const n2 = await js(`window.__dl.length + window.__reqs.filter(([m, p]) => p === "/download").length`);
         await page(`window.__dlHold = true; m.side().querySelector("[data-preset-get]").click(); await m.sleep(300);`);
         const n3 = await js(`window.__dl.length + window.__reqs.filter(([m, p]) => p === "/download").length`);
-        console.log(`        blocked: ${J(blk)}`);
-        if (blk.off !== "true" || !/^Sign in to Steam/.test(blk.why ?? "")) v.push(`signed out under "subscribe": ${J(blk)}, want disabled with the reason`);
+        console.log(`        pp1 after the sign-out: ${J(blk)}`);        if (blk.kind !== "one-off" || blk.off !== "true" || blk.why !== "Sign in to Steam to download without subscribing")
+          v.push(`pp1's one-off after a sign-out under "subscribe": ${J(blk)}, want disabled with the reason`);
         if (n3 !== n2) v.push("the disabled button sent a download");
         if (mode === "on") await shot("needsbase-blocked");
-        await js(`window.__fakeWs("settings-changed", { workshopDownloadMode: "steamapp" })`); await sleep(300);
+        await js(`window.__fakeWs("steam-status", ${J(steam0)}); window.__fakeWs("settings-changed", { workshopDownloadMode: "steamapp" })`); await sleep(300);
         await page(`window.__oneOff = { route: null, missing: "Steam isn't running" }; await m.closeAll(); await m.openSide("pp1"); await m.sleep(600);`);
         const k1 = await page(`return m.side().querySelector("[data-preset-get]")?.dataset.presetGet ?? null;`);
         if (k1 !== "download") v.push(`pp1 with no one-off route: the button is ${J(k1)}, want a plain download`);
