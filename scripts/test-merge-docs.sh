@@ -126,6 +126,9 @@ drv "the other side's new ending survives this side's appended item" 0 \
 drv "the other side's renumbering onto a number this side added keeps this side's number" 0 \
   "${H}1. [ ] One.\n2. [ ] Two.\n" "${H}1. [ ] One.\n2. [ ] Two.\n3. [ ] Ours.\n" "${H}1. [ ] One.\n3. [ ] Two.\n" \
   "${H}1. [ ] One.\n2. [ ] Two.\n3. [ ] Ours.\n"
+drv "a renumbering put back for a clash puts back the one its old number then clashes with" 0 \
+  "${H}1. [ ] One.\n2. [ ] Two.\n" "${H}1. [ ] One.\n2. [ ] Two.\n3. [ ] Ours.\n" "${H}2. [ ] One.\n3. [ ] Two.\n" \
+  "${H}1. [ ] One.\n2. [ ] Two.\n3. [ ] Ours.\n"
 drv "an item this side only renumbered and the other deleted stays deleted" 0 \
   "${H}1. [ ] Keep.\n2. [ ] Gone.\n" "${H}1. [ ] Keep.\n3. [ ] Gone.\n" "${H}1. [ ] Keep.\n" "${H}1. [ ] Keep.\n"
 drv "the other side's renumbering is taken, with this side's edit" 0 \

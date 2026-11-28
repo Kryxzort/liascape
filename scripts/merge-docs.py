@@ -93,11 +93,19 @@ def renumber_added(final, added, adopted):
     def flush():
         used = {num(b) for k, b in sec if num(b) is not None and k not in added and k not in adopted}
         texts = [b for _, b in sec]
-        for i, (k, b) in enumerate(sec):
-            if k in adopted and num(b) is not None:
-                if num(b) in used:
-                    texts[i] = with_number(b, adopted[k])
-                used.add(num(texts[i]))
+        # A renumbering whose new number is taken goes back to this side's number, which can take another adopted item's
+        # new number in turn: repeat until none clashes. This side's own numbers never clash with each other.
+        took = [i for i, (k, b) in enumerate(sec) if k in adopted and num(b) is not None]
+        back = set()
+        while True:
+            for i in back:
+                texts[i] = with_number(sec[i][1], adopted[sec[i][0]])
+            taken = used | {num(texts[i]) for i in back}
+            clash = [i for i in took if i not in back and num(texts[i]) in taken]
+            if not clash:
+                break
+            back.update(clash)
+        used |= {num(texts[i]) for i in took}
         top = max(used, default=0)
         for i, (k, b) in enumerate(sec):
             n = num(b)
