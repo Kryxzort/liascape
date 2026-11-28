@@ -127,6 +127,10 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        history, graded by the hidden `scripts/test-merge-docs.sh` of 79acebbb. Record pass count, wall time, tokens and
        tool calls per run in a new docs page, agent-bench.md, and set the agent model / effort defaults from it.
 
+22. [ ] `scripts/land-agent.sh` runs no matrix for a change to a probe file alone ("the UI matrix covers nothing this
+       changes", on the `lib:reflow` landing): a changed `app/shell/probe-*.js` should run that probe
+       (`--probe <file>`). Pin it in `scripts/test-land-agent.sh`.
+
 ## Ready-to-do backlog (owner, 2026-11-16: next after Queued; each gets a short brainstorm before it starts)
 - [ ] **Packaging**: `scripts/PKGBUILD` (`liascape-git`) builds clean on Arch (`makechrootpkg -c`), `namcap` is clean but
       for accepted warnings, and the package passed an install test as a throwaway user. Left:
