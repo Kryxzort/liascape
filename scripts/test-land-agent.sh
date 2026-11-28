@@ -3,7 +3,7 @@
 # (its LAND_AGENT_* commands), nothing is pushed (LAND_NO_PUSH). Cases: a dry run moves nothing and runs nothing; a
 # report naming a leftover docs/TODO.md doesn't carry refuses (a queued one, "nothing left" and --ack don't); a real
 # landing over a TODO edit on both sides (the merge driver) with a matrix cell that fails in the full run but passes
-# alone; a cell that fails alone stops it; CodeRabbit findings stop it until --reviewed, which reuses the matrix stamp;
+# alone; a cell that fails alone stops it; a changed probe runs that probe (--probe), its failed cells alone in it; CodeRabbit findings stop it until --reviewed, which reuses the matrix stamp;
 # the rate limit is said and skipped; a code conflict stops with the file named and nothing moved; a docs-only change
 # skips the builds and the matrix; a locked worktree lands but stays.
 #   bash scripts/test-land-agent.sh        LIASCAPE_KEEP_TMP=1 keeps the temp folder (the last line says where)
@@ -32,10 +32,14 @@ S
 cat > "$T/bin/matrix" <<'S'
 #!/usr/bin/env bash
 # a full run fails $MX_CELL; alone (--only) it passes unless MX_ALONE=fail
-echo "matrix $*" >> "$STUB_LOG"
+echo "matrix $*${LIASCAPE_MATRIX_SCREEN:+ [screen $LIASCAPE_MATRIX_SCREEN]}" >> "$STUB_LOG"
 # the real matrix script rejects an empty argument ("unknown arg ")
 for a in "$@"; do [ -n "$a" ] || { echo "    unknown arg $a"; exit 2; }; done
+# a probe (--probe): PASS / FAIL lines and its exit code, no MATRIX line (as the real probes print); a whole run fails
+# $PX_CELL, alone it passes unless PX_ALONE=fail
 case " $* " in
+  *" --probe "*" --only "*) [ "${PX_ALONE:-pass}" = fail ] && { echo "FAIL  $PX_CELL"; exit 1; }; echo "PASS  $PX_CELL"; exit 0 ;;
+  *" --probe "*) echo "PASS  lib:click"; [ -n "${PX_CELL:-}" ] && { echo "FAIL  $PX_CELL"; echo "        - a stub violation"; exit 1; }; exit 0 ;;
   *" --only "*) [ "${MX_ALONE:-pass}" = fail ] && { echo "FAIL $MX_CELL"; echo "MATRIX pass=0 fail=1 error=0 skip=0 setup=0 known=0"; exit 1; }
                 echo "MATRIX pass=1 fail=0 error=0 skip=0 setup=0 known=0"; exit 0 ;;
 esac
@@ -45,12 +49,13 @@ if [ -n "${MX_CELL:-}" ]; then echo "== failures (all shards)"; echo "FAIL $MX_C
 echo "MATRIX pass=10 fail=0 error=0 skip=0 setup=0 known=0"
 S
 chmod +x "$T/bin/coderabbit" "$T/bin/matrix"
+unset LIASCAPE_MATRIX_SCREEN
 export STUB_LOG=$T/steps PATH="$T/bin:$PATH" LAND_NO_PUSH=1 LAND_AGENT_STATE=$T/state
 export LAND_AGENT_UI_CMD='echo ui >> "$STUB_LOG"' LAND_AGENT_BACKEND_CMD='echo backend >> "$STUB_LOG"' \
   LAND_AGENT_RULES_CMD='echo rules >> "$STUB_LOG"' LAND_AGENT_MATRIX_CMD=matrix LAND_AGENT_CODERABBIT=coderabbit
 
 # ---- the throwaway repo: the real landing scripts, a stub check-rules, a TODO, a central UI file and a backend file ----
-R=$T/repo; mkdir -p "$R/scripts" "$R/docs" "$R/app/ui/src/components" "$R/src"
+R=$T/repo; mkdir -p "$R/scripts" "$R/docs" "$R/app/ui/src/components" "$R/app/shell" "$R/src"
 cd "$R" || exit 1
 git init -q -b lp-player
 git config merge.liascape-docs.driver "python3 $ROOT/scripts/merge-docs.py %O %A %B"
@@ -71,6 +76,7 @@ X
 echo 'export const store = 1;' > app/ui/src/store.ts
 echo 'export const Card = 1;' > app/ui/src/components/CardPreview.tsx
 echo 'class X { int a = 1; }' > src/x.cs
+printf '// the sidebar probe (LIASCAPE_MATRIX_SCREEN=1920x1080 for one picture)\n// look:strip: run with LIASCAPE_MATRIX_SCREEN=2560x1440\n' > app/shell/probe-sidebar.js; echo '// the hidden probe' > app/shell/probe-hidden.js
 git add .gitattributes .gitignore docs scripts app src; git commit -qm base
 
 steps() { cat "$T/steps" 2>/dev/null | tr '\n' ' '; }
@@ -174,6 +180,27 @@ MX_MODE=abort land "$G" --skip-review "case 5b"
 CR_MODE=crash land "$G"
 [ $code = 0 ] && grep -q "CodeRabbit didn't finish" <<<"$out" && [ "$(git -C "$R" log -1 --format=%s lp-player)" = "Change the store again" ] \
   && ok "a review that ends without its complete record is said and the landing goes on" || bad "review crash: exit $code: $out"
+
+# ---- 5c. a change to a probe alone runs that probe (--probe), not "nothing"; a deleted probe runs nothing; its failed
+# cells run again alone through the same probe ----
+P=$R/.claude/worktrees/agent-p; mkagent agent-p
+echo '// lib:reflow fixed' >> "$P/app/shell/probe-sidebar.js"; git -C "$P" rm -q app/shell/probe-hidden.js
+commit_in "$P" "Fix The Sidebar Probe's Reflow Cell" app/shell/probe-sidebar.js
+pbase=$(tip)
+land "$P" --skip-review "case 5c" --dry-run
+grep -q 'would run the probe-sidebar.js UI matrix: LIASCAPE_MATRIX_SCREEN=2560x1440 matrix --probe probe-sidebar.js' <<<"$out" && ok "a dry run names the changed probe's run" || bad "probe dry run: $out"
+PX_CELL="lib:reflow" PX_ALONE=fail land "$P" --skip-review "case 5c"
+[ $code = 1 ] && grep -q "fail alone too" <<<"$out" && grep -q "lib:reflow" <<<"$out" && [ "$(tip)" = "$pbase" ] \
+  && ok "a probe cell failing alone stops it, named" || bad "probe fail alone: exit $code: $out"
+grep -q -- '^matrix --probe probe-sidebar.js \[screen 2560x1440\]$' "$T/steps" && ok "a changed probe runs with --probe <file>, on the largest screen its file asks for" \
+  || bad "probe run: $(grep '^matrix' "$T/steps")"
+grep -q -- '--probe probe-sidebar.js .*--only ^lib:reflow\$ \[screen 2560x1440\]' "$T/steps" && ok "its failed cell ran alone in the same probe (--probe, --only anchored)" \
+  || bad "probe rerun args: $(grep -- --only "$T/steps")"
+! grep -q -- 'probe-hidden' "$T/steps" && ok "a deleted probe isn't run" || bad "the deleted probe ran: $(grep probe-hidden "$T/steps")"
+PX_CELL="lib:reflow" land "$P" --skip-review "case 5c"
+[ $code = 0 ] && grep -q "passed alone" <<<"$out" && ! grep -q "covers nothing" <<<"$out" \
+  && [ "$(git -C "$R" log -1 --format=%s lp-player)" = "Fix The Sidebar Probe's Reflow Cell" ] \
+  && ok "a probe cell passing alone is a flake: the probe-only change lands" || bad "probe flake: exit $code: $out"
 
 # ---- 6. a code conflict stops with the file named, nothing moved ----
 C=$R/.claude/worktrees/agent-c; mkagent agent-c

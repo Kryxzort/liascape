@@ -6,9 +6,9 @@
 #      rebased one, so the agent's own queued items count) doesn't carry, matched by the line's rarest words;
 #   3. UI build + lint, backend build, scripts/check-rules.sh (the builds are skipped for a docs-only change);
 #   4. the UI matrix: when scripts/matrix-cells-for.sh says FULL, a passing full run of this very commit (the stamp a
-#      run here leaves, or --matrix-result newer than the head) or a run now; otherwise the --changed cells. Failed
-#      cells run again alone: one that passes alone is a load flake (named, landing goes on), one that fails alone
-#      stops it;
+#      run here leaves, or --matrix-result newer than the head) or a run now; otherwise the --changed cells. Each
+#      other probe the change edits (`matrix-cells-for.sh --probes`) runs too, with --probe <file>. Failed cells run
+#      again alone: one that passes alone is a load flake (named, landing goes on), one that fails alone stops it;
 #   5. the local CodeRabbit review (`coderabbit review --agent --base <branch>`), saved for the lander; findings stop
 #      the landing until they are judged (`--reviewed` reuses the saved review of the same diff); the rate limit or a
 #      missing CLI is said and skipped;
@@ -222,24 +222,38 @@ checks() {
 # The matrix takes the test lock itself but needs the dev shell for dotnet, ffmpeg and the player's native deps.
 matrix_cmd=${LAND_AGENT_MATRIX_CMD:-"$devsh bash scripts/test-ui-matrix.sh"}
 passing() { grep -E '^MATRIX ' "$1" | tail -n 1 | grep -qE ' fail=0 error=0 .*setup=0'; }
+# another probe prints no MATRIX line: its exit code says, with at least one PASS (an --only that matched nothing
+# proved nothing) and no FAIL / ERROR cell
+probe_passing() { grep -qE '^PASS ' "$1" && ! grep -qE '^(FAIL|ERROR) ' "$1"; }
 escape_re() { printf '%s' "$1" | sed 's/[][\\.*+?^${}()|/]/\\&/g'; }
 run_matrix() {  # <label> <args…>: runs it, reruns failed cells alone; 0 = passed (maybe with flakes)
   local label=$1; shift
-  local head log; head=$(git -C "$wt" rev-parse HEAD); log="$state/matrix-$head.log"
-  if [ "$dry" = 1 ]; then say "would run the $label UI matrix: $matrix_cmd $*"; return 0; fi
+  # a probe other than probe-matrix.js (label = its file): its own pass test, cell names and log, the reruns in it
+  local probe="" pass=passing cellre='^(FAIL|ERROR|SETUP) .+ × .+' screen=""
+  case "$label" in probe-*.js|probe.js) probe=$label; pass=probe_passing; cellre='^(FAIL|ERROR) +[^ :]'
+    # the largest private screen the probe's file asks for (probe-sidebar's look:strip:1920x1080 proves nothing on the
+    # default 1400x900), unless the lander set one
+    screen=${LIASCAPE_MATRIX_SCREEN:-$(grep -oE 'LIASCAPE_MATRIX_SCREEN=[0-9]+x[0-9]+' "$wt/app/shell/$probe" 2>/dev/null \
+      | sed 's/.*=//' | awk -Fx '$1 * $2 > a { a = $1 * $2; s = $0 } END { print s }')} ;;
+  esac
+  mx() { (cd "$wt" && if [ -n "$screen" ]; then LIASCAPE_MATRIX_SCREEN=$screen bash -c "$1"; else bash -c "$1"; fi); }
+  local head log; head=$(git -C "$wt" rev-parse HEAD); log="$state/matrix-$head${probe:+-$probe}.log"
+  if [ "$dry" = 1 ]; then say "would run the $label UI matrix: ${screen:+LIASCAPE_MATRIX_SCREEN=$screen }$matrix_cmd $*"; return 0; fi
   say "the $label UI matrix (output: $log) …"
   # printf '%q ' with no arguments prints '' (an empty argument the matrix script rejects): quote only real ones.
   local args=""; [ "$#" -eq 0 ] || args=$(printf '%q ' "$@")
-  local rc=0; (cd "$wt" && bash -c "$matrix_cmd $args") >"$log" 2>&1 || rc=$?
-  if [ "$rc" = 0 ] && passing "$log"; then say "matrix: $(grep -E '^MATRIX ' "$log" | tail -n 1)"; : > "$state/matrix-$head.$label.ok"; return 0; fi
+  local rc=0; mx "$matrix_cmd $args" >"$log" 2>&1 || rc=$?
+  if [ "$rc" = 0 ] && "$pass" "$log"; then
+    say "${probe:-matrix}: $(if [ -n "$probe" ]; then echo "$(grep -cE '^PASS ' "$log") cell(s) passed"; else grep -E '^MATRIX ' "$log" | tail -n 1; fi)"
+    : > "$state/matrix-$head.$label.ok"; return 0; fi
   grep -q '^FAIL real network' "$log" && die "the matrix reached a real server (see $log)"
-  local cells; cells=$(grep -E '^(FAIL|ERROR|SETUP) .+ × .+' "$log" | sed -E 's/^(FAIL|ERROR|SETUP) //' | sort -u || true)
+  local cells; cells=$(grep -E "$cellre" "$log" | grep -v '^FAIL real network' | sed -E 's/^(FAIL|ERROR|SETUP) +//' | sort -u || true)
   [ -n "$cells" ] || { tail -n 20 "$log" | sed 's/^/    /' >&2; die "the matrix failed without naming a cell (exit $rc; $log)"; }
-  say "matrix: $(grep -E '^MATRIX ' "$log" | tail -n 1 || echo "exit $rc") — running the failed cells again, each alone"
+  say "${probe:-matrix}: $(grep -E '^MATRIX ' "$log" | tail -n 1 || echo "exit $rc") — running the failed cells again, each alone"
   local c real="" flaky="" alone
   while IFS= read -r c; do
     alone="$state/matrix-$head-alone.log"
-    if (cd "$wt" && bash -c "$matrix_cmd --no-build --jobs 1 --only $(printf '%q' "^$(escape_re "$c")\$")") >"$alone" 2>&1 && passing "$alone"
+    if mx "$matrix_cmd --no-build --jobs 1 ${probe:+--probe $(printf '%q' "$probe") }--only $(printf '%q' "^$(escape_re "$c")\$")" >"$alone" 2>&1 && "$pass" "$alone"
     then flaky+="    $c"$'\n'; else real+="    $c"$'\n'; fi
   done <<<"$cells"
   [ -z "$flaky" ] || { echo "land-agent: passed alone (load flakes; a full run's 6 shards load the machine):"; printf '%s' "$flaky"; }
@@ -249,10 +263,17 @@ $real"
 }
 matrix() {
   if [ -n "$skip_matrix" ]; then say "no UI matrix (--skip-matrix): $skip_matrix"; return 0; fi
-  local base verdict head; base=$(git -C "$wt" merge-base HEAD "$branch"); head=$(git -C "$wt" rev-parse HEAD)
+  local base verdict probes head; base=$(git -C "$wt" merge-base HEAD "$branch"); head=$(git -C "$wt" rev-parse HEAD)
   verdict=$(bash "$wt/scripts/matrix-cells-for.sh" "$base" 2>/dev/null) || die "scripts/matrix-cells-for.sh failed in $wt"
+  probes=$(bash "$wt/scripts/matrix-cells-for.sh" --probes "$base" 2>/dev/null) || die "scripts/matrix-cells-for.sh --probes failed in $wt"
+  # the probes the change edits: their cells are in no matrix run, the full one included. Guard: scripts/test-land-agent.sh § 5c
+  local p
+  for p in $probes; do
+    if [ -f "$state/matrix-$head.$p.ok" ]; then say "$p already passed on ${head:0:8}"; else run_matrix "$p" --probe "$p"; fi
+  done
   case "$verdict" in
-    NONE) say "the UI matrix covers nothing this changes" ;;
+    NONE) if [ -n "$probes" ]; then say "no matrix cell covers this change beyond its probes"
+          else say "the UI matrix covers nothing this changes"; fi ;;
     FULL)
       if [ -f "$state/matrix-$head.full.ok" ]; then say "a full UI matrix already passed on ${head:0:8}"; return 0; fi
       if [ -n "$matrix_result" ]; then

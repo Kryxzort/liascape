@@ -115,11 +115,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        quality sweep running, both profiles): every queued encode runs at nice 19 and idle I/O (pinned in
        `scripts/test-clip-sweep.sh` case 10), but x264 still threads every core. If frames drop, cap its threads.
 
-
-22. [ ] `scripts/land-agent.sh` runs no matrix for a change to a probe file alone ("the UI matrix covers nothing this
-       changes", on the `lib:reflow` landing): a changed `app/shell/probe-*.js` should run that probe
-       (`--probe <file>`). Pin it in `scripts/test-land-agent.sh`.
-
 ## Ready-to-do backlog (owner, 2026-11-16: next after Queued; each gets a short brainstorm before it starts)
 - [ ] **Packaging**: `scripts/PKGBUILD` (`liascape-git`) builds clean on Arch (`makechrootpkg -c`), `namcap` is clean but
       for accepted warnings, and the package passed an install test as a throwaway user. Left:
@@ -203,6 +198,11 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       alone. The runner now names a hung cell as an ERROR with its last phase and log lines: read that the next time it
       fires. The probe's own waits still have no timeout: `http()` on the backend, `js()` on the page, `ctlClient`'s
       `connect()` (its timeout starts only after the connection).
+- [ ] A change to a file only another probe covers lands with no run of it: `scripts/land-agent.sh` runs a probe only
+      when the probe's own file changed, so `Welcome.tsx`, `Intro.tsx`, the filter column, `ImportDialog.tsx` and the
+      other files `scripts/matrix-cells-for.sh` maps to "nothing in the matrix (--probe …)" get no UI check at all. Make
+      those arms name their probe (and its cells) as data that `--probes` prints, so the landing runs them. Guard: a
+      case in `scripts/test-land-agent.sh`.
 - [ ] The other probes (`--probe probe-sidebar.js`, `probe-steam.js`, …) and the matrix's fuzz steps have no per-cell
       limit: only the run's ceiling (5400 s for another probe) ends a hung cell there. Give their loops the heartbeat
       probe-matrix.js writes (`LIASCAPE_MATRIX_CELL_FILE`, `LIASCAPE_MATRIX_RESUME_AFTER`) so `test-ui-matrix.sh` names

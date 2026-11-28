@@ -3,9 +3,12 @@
 # Prints FULL (run everything), NONE (the matrix covers nothing that changed) or a regex over cell names
 # (`<state> × <control>`, the same as --only); why, per file, goes to stderr.
 #
-# Usage: scripts/matrix-cells-for.sh [<rev>]
+# Usage: scripts/matrix-cells-for.sh [--probes] [<rev>]
 #   no rev: the uncommitted change (staged + unstaged vs HEAD, plus untracked files) — "before I commit";
 #   <rev>:  everything since it (e.g. the commit the last full run passed on).
+#   --probes: instead, the other probes the change edits (app/shell/probe-*.js but probe-matrix.js, one file name a
+#   line, still in the tree), for `--probe <file>`: their cells are no matrix cell, so the verdict alone says NONE for
+#   them (scripts/land-agent.sh runs each).
 #
 # Conservative on purpose: a file this table doesn't know, or one most of the app runs through (PlayerHelper,
 # LiascapePlayerMedia, ServerHost, AppOps, the UI store/API/App, the whole Rust player, the transitions, the
@@ -14,6 +17,7 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cd "$ROOT"
+PROBES=0; [ "${1:-}" = --probes ] && { PROBES=1; shift; }
 REV=${1:-}
 
 if [ -n "$REV" ]; then
@@ -38,8 +42,10 @@ NUM='num:|plTr'
 # that comes and goes, the keybinds (program/ = the states programArmed / programHeld / coverHeld)
 PROG='program|cover|plStart|parked|expert|restart:backend|cli:'
 
-full=0; parts=()
+full=0; parts=(); probes=()
 add() { parts+=("$1"); echo "  $2 → $1" >&2; }
+# another probe's own file: no matrix cell, the probe itself runs it (a deleted one runs nothing)
+probe() { local b=${1#app/shell/}; echo "  $1 → nothing in the matrix (--probe $b)" >&2; [ -f "$1" ] && probes+=("$b"); return 0; }
 for f in $FILES; do
   case "$f" in
     docs/*|.claude/*|*.md|LICENSE*|.gitignore) echo "  $f → nothing (docs)" >&2 ;;
@@ -73,7 +79,7 @@ for f in $FILES; do
     app/ui/src/components/ImportDialog.tsx|app/ui/src/components/ImportButton.tsx|app/ui/src/components/importPick.ts)
       echo "  $f → nothing in the matrix (--probe probe-import.js; the top bar's widths: --probe probe-layout.js resize:)" >&2 ;;
     # first-run help: the Library's welcome, the one-time tips, the empty states that teach — their own probe
-    app/ui/src/components/Welcome.tsx|app/ui/src/components/Tip.tsx|app/ui/src/components/tips.ts|app/shell/probe-firstrun.js)
+    app/ui/src/components/Welcome.tsx|app/ui/src/components/Tip.tsx|app/ui/src/components/tips.ts)
       echo "  $f → nothing in the matrix (--probe probe-firstrun.js)" >&2 ;;
     # an import from a link: its own script section, scraper-selftest's link cases and the probe's import:link: cells
     src/backend/Helpers/LinkImport.cs|src/backend/Web/LinkImportOps.cs)
@@ -150,13 +156,18 @@ for f in $FILES; do
     app/ui/src/hooks/usePresence.ts) add "$CARD|$PL|browse:" "$f (+ --probe probe-presence.js; probe-plbar.js; probe-layout.js tabs:keep, tabs:browse, perf:tabs)" ;;
     # the hidden cards: their file has its own script, the menu, Hide / Undo / Unhide and the Hidden row their probe
     src/backend/Helpers/HiddenItems.cs|scripts/test-hidden.sh) echo "  $f → nothing in the matrix (bash scripts/test-hidden.sh; --probe probe-hidden.js)" >&2 ;;
-    app/shell/probe-cardpreview.js|app/shell/probe-libops.js|app/shell/probe-presence.js|app/shell/probe-hidden.js) echo "  $f → nothing (another probe — run it with --probe)" >&2 ;;
+    # the other probes: their own runs (--probes)
+    app/shell/probe-cardpreview.js|app/shell/probe-libops.js|app/shell/probe-presence.js|app/shell/probe-hidden.js|\
+    app/shell/probe-filters.js|app/shell/probe-sidebar.js|app/shell/probe-plbar.js|app/shell/probe-layout.js|app/shell/probe-preview.js|\
+    app/shell/probe-plmenu.js|app/shell/probe.js|app/shell/probe-health.js|app/shell/probe-expert.js|app/shell/probe-select.js|\
+    app/shell/probe-icons.js|app/shell/probe-steam.js|app/shell/probe-settings.js|app/shell/probe-import.js|app/shell/probe-firstrun.js|\
+    app/shell/probe-recover.js|app/shell/probe-intro.js) probe "$f" ;;
     # the shell itself: no matrix cell loads main.js; probe-recover.js runs it as a child per cell
-    app/shell/main.js|app/shell/renderer-recovery.js|app/shell/probe-recover.js) echo "  $f → nothing in the matrix (--probe probe-recover.js; the page's flags: --probe probe-intro.js)" >&2 ;;
+    app/shell/main.js|app/shell/renderer-recovery.js) echo "  $f → nothing in the matrix (--probe probe-recover.js; the page's flags: --probe probe-intro.js)" >&2 ;;
     # the shell's outside-link rules: the sidebar probe runs them with a recording openExternal
     app/shell/outside-links.js) echo "  $f → nothing in the matrix (--probe probe-sidebar.js --only preview:ytLink)" >&2 ;;
     # the window's opening: only a page the shell opens with ?intro plays it, so no matrix cell sees it
-    app/ui/src/components/Intro.tsx|app/ui/public/logo-lavender.svg|app/ui/public/favicon.svg|app/shell/probe-intro.js) echo "  $f → nothing in the matrix (--probe probe-intro.js)" >&2 ;;
+    app/ui/src/components/Intro.tsx|app/ui/public/logo-lavender.svg|app/ui/public/favicon.svg) echo "  $f → nothing in the matrix (--probe probe-intro.js)" >&2 ;;
     # the motion-off judge the probes share: the matrix's appear:morphs + every probe's motion-off cells
     # the pixel-centre judge for round icon buttons: the probes that call it
     app/shell/pixel-centre.js) echo "  $f → nothing in the matrix (--probe probe-icons.js --only icon:centre, probe-sidebar.js --only look:iconCentre, probe-filters.js --only wf:emblem:centre)" >&2 ;;
@@ -178,8 +189,6 @@ for f in $FILES; do
     # /browse (hooks/filterMorph.ts: gone, listed so its deletion maps here)
     app/ui/src/components/WorkshopFilterColumn.tsx|app/ui/src/components/workshopFilter.ts|app/ui/src/components/SortFilterButton.tsx|app/ui/src/hooks/filterMorph.ts)
       echo "  $f → nothing in the matrix (run LIASCAPE_MATRIX_SCREEN=2560x1440 scripts/test-ui-matrix.sh --probe probe-filters.js; probe-layout.js resize:)" >&2 ;;
-    app/shell/probe-filters.js|app/shell/probe-sidebar.js|app/shell/probe-plbar.js|app/shell/probe-layout.js|app/shell/probe-preview.js|app/shell/probe-plmenu.js|app/shell/probe.js|app/shell/probe-health.js|app/shell/probe-expert.js|app/shell/probe-select.js|app/shell/probe-icons.js|app/shell/probe-steam.js|app/shell/probe-settings.js|app/shell/probe-import.js)
-      echo "  $f → nothing (another probe — run it with --probe)" >&2 ;;
     app/shell/probe-matrix.js)
       # the cells whose definitions the diff touches: each changed line's enclosing top-level statement must
       # be a cell (`C[…] = …`, or a `for` loop defining cells); a helper / the oracle / the runner → FULL
@@ -211,6 +220,7 @@ print("FULL" if "FULL" in out or not out else "|".join(sorted(out)))
   esac
 done
 
-if [ "$full" = 1 ]; then echo FULL
+if [ "$PROBES" = 1 ]; then [ ${#probes[@]} -eq 0 ] || printf '%s\n' "${probes[@]}" | sort -u
+elif [ "$full" = 1 ]; then echo FULL
 elif [ ${#parts[@]} -eq 0 ]; then echo NONE
 else (IFS='|'; echo "× .*(${parts[*]})"); fi

@@ -114,6 +114,9 @@ if [ -n "$CHANGED" ] && [ -z "$SHARD" ]; then
   [ -n "$ONLY" ] && { echo "--changed and --only don't combine"; exit 2; }
   say "== cells for the change (${CHANGED/HEAD/uncommitted}):"
   sel=$(bash "$ROOT/scripts/matrix-cells-for.sh" $([ "$CHANGED" = HEAD ] || echo "$CHANGED")) || exit 2
+  # another probe the change edits has no matrix cell: name its own run (scripts/land-agent.sh runs it)
+  pr=$(bash "$ROOT/scripts/matrix-cells-for.sh" --probes $([ "$CHANGED" = HEAD ] || echo "$CHANGED") 2>/dev/null) || pr=""
+  for p in $pr; do echo "== this change edits $p too: run it with --probe $p"; done
   case "$sel" in
     NONE) echo "== the matrix covers nothing in this change — skipped"; exit 0 ;;
     FULL) say "== → the full matrix" ;;

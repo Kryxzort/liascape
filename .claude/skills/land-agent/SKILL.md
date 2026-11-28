@@ -13,6 +13,8 @@ main checkout (it must have lp-player checked out and no uncommitted tracked cha
   `bash scripts/land-agent.sh <worktree> --report <report file>`. Try `--dry-run` first when unsure what it will do.
 - Exit 0: landed and pushed (`LAND_NO_PUSH=1` skips the push), the worktree and its branch removed (a locked one, its
   agent maybe still running, stays: `scripts/reap-worktrees.sh` takes it later).
+- Besides the matrix's cells, each other probe the branch edits (`app/shell/probe-*.js`) runs whole with `--probe
+  <file>`, on the largest `LIASCAPE_MATRIX_SCREEN` its file names: no matrix run, the full one included, has its cells.
 - Its reviews, matrix logs and stamps stay in `<git common dir>/land-agent/`; a rerun reuses a passing matrix of the
   same head and, with `--reviewed`, the judged review of the same diff.
 
