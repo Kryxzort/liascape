@@ -50,7 +50,9 @@ if [ ! -d "$DIR/.git" ]; then
 fi
 # the commit holds the index whole: anything else changed or staged here would go to the AUR with the package
 [ -z "$(git -C "$DIR" status --porcelain)" ] || die "$DIR has changes of its own (git -C $DIR status): settle them first"
-git -C "$DIR" fetch -q origin 2>/dev/null || true
+# a fetch that fails (offline, the key refused) stages nothing: a commit on what this checkout last saw may not sit on
+# the AUR's latest. Guard: scripts/test-aur-publish.sh
+git -C "$DIR" fetch -q origin || die "couldn't fetch the AUR's latest (git -C $DIR fetch origin): nothing staged"
 # stage on the AUR's latest: one published from another checkout leaves this one behind, and a commit on a stale HEAD
 # would be refused on push. Commits not yet pushed stay.
 if git -C "$DIR" rev-parse -q --verify origin/master >/dev/null; then
