@@ -128,7 +128,7 @@ lands. A burst of 16 creates: loop open share 2–8 ms at cap 2 (uncapped 13–2
 
 `ColorSource` is a 1×1 texture made on the first `update`. `SnapshotSource` copies another source's texture once:
 pausing mpv doesn't freeze a texture (a paused core still presents 2–3 queued frames, ~100 ms). `set_audio_route`
-sends `audio-device`, `audio-delay`, then `aid no` + `aid auto`: a dead audio server takes mpv's AO with it and
+sends `audio-device`, then `aid no` + `aid auto`: a dead audio server takes mpv's AO with it and
 deselects the track, so a device change alone leaves no AO.
 
 ## Render worker (`render_worker.rs`)

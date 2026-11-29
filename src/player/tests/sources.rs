@@ -1074,7 +1074,7 @@ fn unbuildable_af_live_falls_back_with_audio() {
         "the unbuildable value is gone from mpv's af"
     );
     // A re-route rebuilds the whole audio chain: it must come back up.
-    src.set_audio_route(None, 0.0).expect("re-route");
+    src.set_audio_route(None).expect("re-route");
     let (evs, ok) = pump(&gfx, &mut src, wake, Duration::from_secs(5), |_, s| {
         s.requests_in_flight() == 0 && audio_out_up(s)
     });

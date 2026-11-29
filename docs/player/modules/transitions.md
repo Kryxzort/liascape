@@ -56,10 +56,12 @@ host's next `sync`).
 scene) or is absent starts now. A non-shared A gets `loop=false` at `start` (restored on cancel/failure, and
 rewound if it ended because of it).
 
-- **full-live** ends at A's end: start = end − D, where end is the minimum over ticks of
-  `now + (duration − time_pos)/speed` (`time_pos` = the shown frame's pts, mirrored every tick). It aims at the raw
-  minimum: a half-frame "centring" made the handoff land 10–14 ms before A's last frame had its full duration. The
-  handoff now lands 0…one output frame after `Ended` plus one clip frame. A speed change rescales the minimum
+- **full-live** ends at A's end: start = end − D, where end is the minimum of
+  `now + (duration − time_pos)/speed` (`time_pos` = the shown frame's pts, mirrored every tick) over the samples
+  taken as A's last 24 frames appeared (`END_WINDOW`): a video playing straight from its load reads up to ~30 ms
+  early for its first second (`now − time_pos`, measured; cause open, `docs/TODO.md`), and an all-time minimum kept
+  that. It aims at the raw minimum: a half-frame "centring" made the handoff land 10–14 ms before A's last frame had
+  its full duration. The handoff now lands 0…one output frame after `Ended` plus one clip frame. A speed change rescales the minimum
   (`t + (end − t)·s0/s1`) rather than restart from a `time_pos` that may be 100 ms stale (`Position` is
   rate-limited). A start instant missed between two ticks is backdated ≤ one tick; one already past at the first
   evaluation starts at once and A holds its last frame for the difference (`Tr::end_hold`).

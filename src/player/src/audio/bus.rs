@@ -39,6 +39,11 @@
 //! is an async node ([`ASYNC_STREAMS`]) the measurement's two captures each sit one cycle
 //! behind what they watch, so it still reads the loopback's own delay (0 here) and the
 //! [`ASYNC_HOPS`] (producer → bus, playback → sink: one quantum each) are added to it.
+//!
+//! **Compensation**: the bus tells PipeWire what it adds ([`REPORTED_QUANTA`], a
+//! `ProcessLatency` on its sink node), so every stream playing into it — mpv's AO — reads it
+//! in its delay and holds the picture back by it. Never an `audio-delay` for it: mpv cuts a
+//! negative one off the head of the sound at every start, seek and loop wrap.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -104,6 +109,15 @@ pub const ASYNC_STREAMS: &str = "{ node.async = true }";
 /// captures sit one hop later on both sides, so it still reads the loopback's own 0):
 /// producer → bus, and bus playback → sink. Each is one graph quantum.
 pub const ASYNC_HOPS: u32 = 2;
+/// Graph quanta the bus reports to PipeWire as its own processing latency (with the measured
+/// loopback delay as nanoseconds), on top of what PipeWire counts itself. PipeWire counts the
+/// [`ASYNC_HOPS`] once the loopback forwards its playback's latency to its sink, which
+/// module-loopback does only after a latency param of its own changes — this one: before it,
+/// mpv's port reads 1 quantum, after it 2 + this. One more keeps the compensation the player
+/// always had (3 quanta: what mpv read plus a 2-quantum `audio-delay`), measured equal
+/// (sound minus picture +4 ms both ways at 1024 frames, −15 / −16 ms at 64). In quanta, so it
+/// follows a live quantum change. Guard: `tests/api.rs::video_sound_keeps_its_head_at_start_seek_and_wrap`.
+pub const REPORTED_QUANTA: f32 = 1.0;
 
 /// Set [`ASYNC_STREAMS`] as the process's `PIPEWIRE_PROPS` (keeping any keys already there:
 /// ours go first inside the object, so a user's value for the same key wins — the last
@@ -444,6 +458,8 @@ struct NodeRec {
 #[derive(Default)]
 struct Seen {
     nodes: HashMap<u32, NodeRec>,
+    /// A proxy of the bus sink node (the newest), for [`report_latency`].
+    sink_proxy: Option<(u32, pw::node::Node)>,
     /// link id → (output node, input node)
     links: HashMap<u32, (u32, u32)>,
     metadata: Option<(Metadata, MetadataListener)>,
@@ -743,6 +759,42 @@ pub(crate) fn read_capture(
         stream.queue_raw_buffer(b);
         true
     }
+}
+
+/// A `ProcessLatency` pod: `quanta` graph quanta plus `ns` nanoseconds.
+fn process_latency_pod(quanta: f32, ns: i64) -> Vec<u8> {
+    use spa::pod::{Property, PropertyFlags, Value};
+    let prop = |key, value| Property {
+        key,
+        flags: PropertyFlags::empty(),
+        value,
+    };
+    let obj = spa::pod::Object {
+        type_: spa::utils::SpaTypes::ObjectParamProcessLatency.as_raw(),
+        id: spa::param::ParamType::ProcessLatency.as_raw(),
+        properties: vec![
+            prop(spa::sys::SPA_PARAM_PROCESS_LATENCY_quantum, Value::Float(quanta)),
+            prop(spa::sys::SPA_PARAM_PROCESS_LATENCY_rate, Value::Int(0)),
+            prop(spa::sys::SPA_PARAM_PROCESS_LATENCY_ns, Value::Long(ns)),
+        ],
+    };
+    spa::pod::serialize::PodSerializer::serialize(
+        std::io::Cursor::new(Vec::new()),
+        &spa::pod::Value::Object(obj),
+    )
+    .map(|(c, _)| c.into_inner())
+    .unwrap_or_default()
+}
+
+/// Tell PipeWire the bus adds [`REPORTED_QUANTA`] quanta plus `loopback_ns` (see the module
+/// doc's **Compensation**). Errors are the reason it couldn't.
+fn report_latency(seen: &Rc<RefCell<Seen>>, loopback_ns: i64) -> Result<(), String> {
+    let s = seen.borrow();
+    let (_, node) = s.sink_proxy.as_ref().ok_or("no bus sink node to report on")?;
+    let bytes = process_latency_pod(REPORTED_QUANTA, loopback_ns);
+    let pod = spa::pod::Pod::from_bytes(&bytes).ok_or("bad latency pod")?;
+    node.set_param(spa::param::ParamType::ProcessLatency, 0, pod);
+    Ok(())
 }
 
 /// The `EnumFormat` pod for 48 kHz F32 stereo FL/FR.
@@ -1166,6 +1218,9 @@ fn session(
                 let mut s = seen.borrow_mut();
                 s.nodes.remove(&id);
                 s.links.remove(&id);
+                if s.sink_proxy.as_ref().is_some_and(|(i, _)| *i == id) {
+                    s.sink_proxy = None;
+                }
             }
         })
         .register();
@@ -1258,6 +1313,16 @@ fn session(
             (0, 0)
         }
     };
+    let reported = report_latency(&seen, lat_ns).and_then(|()| roundtrip(&ml, &core, &seen));
+    if let Err(e) = &reported {
+        log::event(
+            "audio",
+            Level::Warn,
+            "audio.bus.latency_unreported",
+            None,
+            json!({ "reason": e }),
+        );
+    }
     {
         let s = seen.borrow();
         let pb = s.playback();
@@ -1307,6 +1372,7 @@ fn session(
             "latency_ms": info.latency_ms,
             "latency_samples": info.latency_samples,
             "quantum_ms": info.quantum_ms,
+            "reported_quanta": reported.is_ok().then_some(REPORTED_QUANTA),
             "target": info.target,
             "reconnected": !at_startup,
             "generation": generation,
@@ -1387,6 +1453,13 @@ fn on_global(
                 class: props.get("media.class").unwrap_or("").to_string(),
                 serial: props.get("object.serial").and_then(|s| s.parse().ok()),
             };
+            if rec.name == SINK_NAME
+                && rec.class == "Audio/Sink"
+                && let Some(reg) = reg.upgrade()
+                && let Ok(n) = reg.bind::<pw::node::Node, _>(g)
+            {
+                seen.borrow_mut().sink_proxy = Some((g.id, n));
+            }
             seen.borrow_mut().nodes.insert(g.id, rec);
         }
         ObjectType::Link => {

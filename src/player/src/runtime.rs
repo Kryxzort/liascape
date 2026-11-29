@@ -1821,13 +1821,9 @@ impl Runtime {
         if route == self.bus_route {
             return;
         }
-        let (dev, bias) = if route.0 {
-            (Some(bus.device()), -bus.latency().as_secs_f64())
-        } else {
-            (None, 0.0)
-        };
+        let dev = route.0.then(|| bus.device());
         self.bus_route = route;
-        let ids = self.host.set_audio_route(dev.clone(), bias);
+        let ids = self.host.set_audio_route(dev.clone());
         // The re-route rebuilds each source's audio chain (its output died with the
         // server): invariant #8 — silent until its audio really flows, then 30 ms in, on
         // its own `gain.pause` slot (a player-pause gate, if one is open, owns that slot and
@@ -5683,11 +5679,6 @@ pub fn serve(opts: ServeOpts) -> Result<(), ServeError> {
     }
     if let (Some(bus), Some((true, _))) = (&audio.bus, bus_route) {
         base.insert("audio_device".into(), json!(bus.device()));
-        // Compensate what the bus adds; a source's own `audio_delay` adds to this.
-        base.insert(
-            "audio_delay_bias".into(),
-            json!(-bus.latency().as_secs_f64()),
-        );
     }
     // mpv's GL shader cache under the player's state dir (repeat opens skip the
     // shader compile that otherwise dominates a switch's loop time).

@@ -14,7 +14,7 @@
 //! `docs/player/modules/transitions.md` for the rules (methods' audio,
 //! align, interrupt/cancel/failure, shared A) and `docs/player/invariants.md` #5/#6.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -61,6 +61,14 @@ pub const ALIGN_SLACK: Duration = Duration::from_secs(10);
 pub const AUDIO_SETTLE_TAIL: Duration = Duration::from_millis(15);
 /// Frame interval assumed until one is observed (the clips' 30 fps).
 const DEFAULT_FRAME_S: f64 = 1.0 / 30.0;
+/// How many of the lead A's frame changes its `align: end` estimate keeps (≈ 0.8 s at 30 fps):
+/// enough that the minimum sits within a tick of the true end and a late tick drops out,
+/// short enough that A's first ones age out. `now − time_pos` of a video playing straight
+/// from its load grows by up to ~30 ms over its first second (measured; why is open,
+/// docs/TODO.md), so a minimum over all of A's samples aims the handoff that much early.
+/// Guards: `align_end_follows_a_picture_clock_that_settles_after_start`,
+/// `tests/api.rs::align_end_hands_off_as_a_last_frame_ends`.
+const END_WINDOW: usize = 24;
 /// full-live `align: end` compression (`Transitions::follow_a_end`): a running effect is
 /// finished early only when A's end moved more than this before the effect's end — the
 /// end estimate's own refinements (≤ ½ frame) never retime anything.
@@ -323,10 +331,12 @@ struct Tr {
     /// The effect was compressed (a pending B onset then ramps within the new end).
     compressed: bool,
     // `align: end` tracking of the lead A.
-    /// Earliest estimate of A's iteration end (player-clock seconds): every observation
-    /// `now + (duration − time_pos)/speed` is ≥ the true end (time_pos lags), so the
-    /// minimum is the tightest.
+    /// Earliest estimate of A's iteration end (player-clock seconds): the minimum of
+    /// `end_window`. Every observation `now + (duration − time_pos)/speed` is ≥ the true end
+    /// while A's frames keep their pace (time_pos lags), so the minimum is the tightest.
     end_est: Option<f64>,
+    /// The estimate taken as each of A's last [`END_WINDOW`] frames appeared (see there).
+    end_window: VecDeque<f64>,
     /// A's frame interval in media seconds (smallest positive `time_pos` step seen).
     frame_dt: Option<f64>,
     last_tp: Option<f64>,
@@ -833,6 +843,7 @@ impl Transitions {
             end_hold: None,
             compressed: false,
             end_est: None,
+            end_window: VecDeque::new(),
             frame_dt: None,
             last_tp: None,
             last_speed: None,
@@ -1094,6 +1105,7 @@ impl Transitions {
             if tr.lead.is_some_and(|i| tr.sides[i].a.is_none()) {
                 tr.lead = tr.sides.iter().position(|s| s.a.is_some());
                 tr.end_est = None;
+                tr.end_window.clear();
                 tr.last_tp = None;
                 tr.frame_dt = None;
                 tr.drop_at = None;
@@ -2314,10 +2326,11 @@ impl Transitions {
     }
 }
 
-/// A's iteration end (player-clock s): the minimum over every tick of `now + remaining`
-/// (`Tr::end_est`). `time_pos` is the shown frame's pts, so one sample over-estimates the end
-/// by its offset inside that frame — but the graph mirrors `time_pos` every tick, so the
-/// minimum is taken right after each frame change and sits within a tick of the true end.
+/// A's iteration end (player-clock s): the minimum of `now + remaining` over A's last
+/// [`END_WINDOW`] frame changes (`Tr::end_est`). `time_pos` is the shown frame's pts, so one
+/// sample over-estimates the end by its offset inside that frame — but the graph mirrors
+/// `time_pos` every tick, so each frame's sample is taken right after it appears and the
+/// minimum sits within a tick of the true end.
 /// **Don't subtract half a frame "to centre the error"** on the assumption that the samples
 /// fall anywhere inside a frame: measured against mpv's `Ended` (A's last frame presented) +
 /// one clip frame, a 1 s full-live `align: end` then hands off 10–14 ms *before* A's last
@@ -2351,6 +2364,7 @@ fn track_lead(tr: &mut Tr, g: &Graph, now: Duration) {
     }
     let speed = get_f64(g, &a, "speed").unwrap_or(1.0).max(0.01);
     let paused = get_bool(g, &a, "paused");
+    let new_frame = tr.last_tp != Some(tp);
     if let Some(l) = tr.last_tp
         && tp > l + 1e-4
         && tp - l < 0.25
@@ -2360,7 +2374,7 @@ fn track_lead(tr: &mut Tr, g: &Graph, now: Duration) {
     tr.dropped_now = false;
     if tr.last_tp.is_some_and(|l| tp + 1e-3 < l) {
         // Looped (or seeked back): a new iteration.
-        tr.end_est = None;
+        tr.end_window.clear();
         tr.drop_at = Some(secs(now));
         tr.dropped_now = true;
     }
@@ -2373,19 +2387,28 @@ fn track_lead(tr: &mut Tr, g: &Graph, now: Duration) {
         // under a continuous drag a fresh sample often never arrived between two changes and the
         // effect started late (speed storm).
         let n = secs(now);
-        tr.end_est = tr.end_est.map(|e| n + (e - n).max(0.0) * s0 / speed);
+        for e in tr.end_window.iter_mut() {
+            *e = n + (*e - n).max(0.0) * s0 / speed;
+        }
         tr.align_deadline = None; // Re-derive the fallback from the new speed
     }
     if paused {
-        tr.end_est = None;
+        tr.end_window.clear();
     }
     tr.last_tp = Some(tp);
     tr.last_speed = Some(speed);
-    if paused {
-        return;
+    if !paused {
+        let est = secs(now) + (dur - tp).max(0.0) / speed;
+        // A sample between two frame changes only adds wall time to the one taken as its
+        // frame appeared, so only those count (and anything tighter, after a seek forward).
+        if new_frame || tr.end_est.is_none_or(|e| est < e) {
+            if tr.end_window.len() == END_WINDOW {
+                tr.end_window.pop_front();
+            }
+            tr.end_window.push_back(est);
+        }
     }
-    let est = secs(now) + (dur - tp).max(0.0) / speed;
-    tr.end_est = Some(tr.end_est.map_or(est, |e| e.min(est)));
+    tr.end_est = tr.end_window.iter().copied().reduce(f64::min);
 }
 
 /// Graph-only state-machine tests: synthetic sources (observed props set by hand, events
@@ -3019,6 +3042,47 @@ mod tests {
                 )
                 .is_some_and(|v| v > -0.01),
             "B's ramp-in is complete by A's end"
+        );
+    }
+
+    /// A video playing straight from its load reads early at first: `now − time_pos` grows by
+    /// ~30 ms over its first second with the audio bus's latency reported to PipeWire
+    /// (`audio::bus` § Compensation). Every `now + remaining` sample from then reads A's end
+    /// early, so a minimum over all of them cuts A's last frame short. The estimate must follow
+    /// where the frames land now. The drift's shape here is a model of the measured one.
+    #[test]
+    fn align_end_follows_a_picture_clock_that_settles_after_start() {
+        const FPS: f64 = 30.0;
+        const DUR: f64 = 3.0;
+        const SETTLE_MS: f64 = 30.0;
+        let mut h = H::new(&["V1"]);
+        let a = h.video(&["V1"], DUR, 0.0);
+        let w0 = secs(h.now);
+        // When frame `k` is presented (s after A started): its pts plus the settling lag.
+        let shown_at = |k: f64| k / FPS + SETTLE_MS / 1000.0 * (1.0 - (-(k / FPS) / 0.35).exp());
+        let mut r = req("/b.mkv", "full-live", "end", Some("fade"));
+        r["duration_ms"] = json!(1000);
+        let t = h.start(r);
+        let b = h.b_of(&t);
+        h.observe(&b, "ready", PropValue::Bool(true));
+        h.tick(4, &[(b.clone(), SourceEvent::Ready)]);
+        let last = (DUR * FPS).round() - 1.0;
+        while event_ms(&h, &t, "transition.handoff").is_none() {
+            let w = secs(h.now) - w0;
+            let mut k = 0.0;
+            while k < last && shown_at(k + 1.0) <= w {
+                k += 1.0;
+            }
+            h.observe(&a, "time_pos", PropValue::F64(k / FPS));
+            h.tick(4, &[]);
+            assert!(secs(h.now) < 30.0, "no handoff");
+        }
+        // A's last frame keeps its time: presented at `shown_at(last)`, one frame long.
+        let a_end = (w0 + shown_at(last) + 1.0 / FPS) * 1000.0;
+        let err = event_ms(&h, &t, "transition.handoff").unwrap() - a_end;
+        assert!(
+            (-3.0..=8.0).contains(&err),
+            "handoff {err:+.1} ms vs the end of A's last frame (an all-time minimum: ~−30)"
         );
     }
 

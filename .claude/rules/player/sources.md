@@ -148,7 +148,7 @@ Crate-wide rules (units, graph, never fork) are in `.claude/rules/player/core.md
   texture lazily on the first `update`.
 - Use `SnapshotSource` to hold a still picture: pausing mpv doesn't freeze its texture (queued frames still
   present). Guard `snapshot_copies_frame_and_orientation`.
-- `set_audio_route` re-routes every mpv source with `audio-device`, `audio-delay`, then `aid no` + `aid auto` — an
+- `set_audio_route` re-routes every mpv source with `audio-device`, then `aid no` + `aid auto` — an
   `audio-device` change alone leaves no AO after the server died.
 
 ## Render worker (`src/player/src/sources/render_worker.rs`)

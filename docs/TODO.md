@@ -23,13 +23,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        Never more requests to steamcommunity.com than now (`SteamGate`). Guard: the bench's numbers before / after, a probe
        cell per behaviour added.
 
-13. [ ] A looping video's sound loses one graph quantum (64 samples of exact silence, 1.3 ms at 48 kHz) at every
-       loop wrap: the private sink's recording in `a_scene_workers_crash_never_drops_another_outputs_tone`'s first
-       version (a 10 s clip) had one at 10.16 s and 20.16 s and nowhere else; plain mpv 0.41 (`--loop-file=inf
-       --keep-open=yes`) does the same (65 samples per wrap, 3 s and 4 s 240 fps clips). Judge it on real content
-       (an audible click on a tone; music likely hides it). The owner accepts no gap: make the wrap gapless (and the
-       head `audio_delay_bias` trims) without desyncing A/V, patching libmpv if mpv offers no way.
-
 31. [ ] (owner) Tests cost less where they catch little: (a) by day an agent runs only the probe cells its change touches
        (named with `--only`), never a whole probe, and the whole probes stay the nightly run's; (b) `land-agent.sh` reruns a
        failed cell alone on the same tree before it stops, and lands when the rerun passes, naming the cell in its output
@@ -42,6 +35,22 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
 23. [ ] **Packaging** (first-release blocker): the AUR package `liascape-git` is ready (`scripts/PKGBUILD`,
        `bash scripts/test-aur-publish.sh`). Left:
        - [ ] The AUR upload (`bash scripts/aur-publish.sh --push`): upload with the owner present.
+
+13. [ ] A looping video's sound has a hole at every loop wrap: exact silence of 1–2 graph quanta (2048 samples at
+       PipeWire's default 1024 frames, 64 at 64; `src/player/tests/api.rs`
+       `video_sound_keeps_its_head_at_start_seek_and_wrap` prints them as `holes`). The owner accepts no gap and no
+       A/V desync; patch libmpv if needed (the flake builds the player against nixpkgs' `mpv-unwrapped`). The head
+       the old `audio-delay` compensation trimmed is fixed. Why mpv can't wrap without it (mpv 0.41 log, 4 s clip):
+       the audio decoder reaches EOF 0.2 s early, the AO queue drains, and mpv's pull AO runs dry `delay` (2–3
+       quanta) before that sound is heard; the loop seek comes only once the video's last frame is out (decoder EOF
+       5.158 s, new audio 5.175 s, hole at 5.176 s), so the next pass starts too late whatever the seek costs.
+       Lifting `fill_audio_out_buffers`' "waiting for old audio to play" block for NOFLUSH seeks changed nothing
+       (measured). A fix decodes the next pass before the wrap: an `edl://` timeline of repeats (sample-exact per
+       segment, but a pass whose sound is shorter than its picture needs silence padded to keep A/V locked, and
+       position / duration / Ended / `loop` toggles need remapping in `sources/mpv.rs`), or a libmpv patch that
+       pre-decodes the head of the next pass into the AO queue before the seek (through the same filter chain, the
+       restart then skipping what is queued and counting it in `mpctx->delay`). Pick one before building.
+       Guard: turn `holes` into an assertion.
 
 25. [ ] **The logo in the app** (owner): the window's opening shows it (`components/Intro.tsx`), the app itself nowhere
        else. Show it where a logo belongs: the top bar or sidebar header, an About panel, the welcome / empty-library
@@ -315,6 +324,18 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
 - [ ] Not ported (C6 decode): WE's `g_PointerPositionLast` starts at 0 0, so a freshly loaded scene's first frame sees a
       move from the top-left corner to the cursor; ours places the first position as a jump (fork patch 0106). Single
       frame, likely invisible: check against a WE reference before porting.
+- [ ] Measure A/V sync where it is seen and heard, not on the bus meter: a source's texture changes about a frame
+      before mpv's target time (vo_libmpv draws as soon as a frame is queued; only its flip waits), and the bus
+      compensates 3 quanta (`audio::bus` `REPORTED_QUANTA` on top of PipeWire's 2) while `Bus::latency` names 2.
+      Find the real sound-minus-picture at the screen and the speaker, then fix whichever is off.
+- [ ] A video playing straight from its load runs early against the player's clock at first: `now − time_pos` of the
+      first A in `tests/api.rs::align_end_hands_off_as_a_last_frame_ends` goes 75 → 105 ms over its first second
+      (144 Hz output, 30 fps clip), where the old `audio-delay` compensation went 104 → 90. Its sound against its
+      picture over that second was never measured, so whether it is a start-up A/V offset (up to ~30 ms) or only a
+      clock that settles is open; waiting 500 ms after the bus reports its latency changed nothing. Measure it, and
+      start in step if it is one (a libmpv patch is fine).
+- [ ] `src/player/tests/transition.rs::handoff_no_seam` failed once in a whole-suite run ("B's frame went 18 → 23 over
+      3.7 ms", allowed 2) and passed its retry and 20 of 20 alone: find out whether B really jumps under load.
 - [ ] Desktop pointer on Sway and other compositors: only Hyprland gives a global cursor (`signal/cursor.rs`; Sway's
       IPC has none), so elsewhere a scene sees only the pointer over its own surface.
 - [ ] The scene transport's budget test fails on a busy desktop: `tests/scene.rs::transport_meets_the_spike_budget`

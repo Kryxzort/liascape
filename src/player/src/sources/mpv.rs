@@ -652,10 +652,6 @@ pub struct MpvSource {
     /// The core is idle (VO uninitialised) after that `stop`: freeing the render context
     /// won't wait on the playloop.
     idle_after_stop: bool,
-    /// Seconds ADDED to every `audio_delay` the graph sets before it reaches mpv's
-    /// `audio-delay` (opt `audio_delay_bias`; `serve` passes −bus latency).
-    /// `read("audio_delay")` stays the graph's value.
-    audio_delay_bias: f64,
     /// Armed by `apply("paused", false)` on a source that was paused —
     /// waiting for `audio-pts` to actually move before reporting [`SourceEvent::AudioFlowing`].
     /// `audio-pts` ("Current audio playback position... takes into account the audio
@@ -759,8 +755,6 @@ impl MpvSource {
     /// mpv agree from the start — plus:
     /// - `ao` — mpv audio output, default [`DEFAULT_AO`] (tests pass `"null"`);
     /// - `audio_device` — mpv `audio-device` (the player bus);
-    /// - `audio_delay_bias` — seconds added to every `audio_delay` before it reaches mpv's
-    ///   `audio-delay` (the bus's latency compensation: −`Bus::latency()`);
     /// - `kind` — `"video"` | `"image"`; default inferred from the extension;
     /// - `stepped` — `true`: deterministic stepped mode (mpv stays paused, frames come
     ///   from [`MpvSource::step_seek`] — see the field doc).
@@ -934,21 +928,13 @@ impl MpvSource {
             Some(Value::Bool(b)) => *b,
             Some(other) => return Err(bad_type(format!("stepped must be a bool, got {other}"))),
         };
-        let audio_delay_bias = match opts.get("audio_delay_bias") {
-            None => 0.0,
-            Some(v) => v.as_f64().filter(|f| f.is_finite()).ok_or_else(|| {
-                bad_type(format!(
-                    "audio_delay_bias must be a number of seconds, got {v}"
-                ))
-            })?,
-        };
 
         // Type every remaining opt up front (bad shapes fail before any more mpv work).
         let mut given: BTreeMap<String, PropValue> = BTreeMap::new();
         let mut start: Option<f64> = None;
         for (k, v) in opts {
             match k.as_str() {
-                "ao" | "audio_device" | "audio_delay_bias" | "kind" | "path" | "stepped"
+                "ao" | "audio_device" | "kind" | "path" | "stepped"
                 | "shader_cache_dir" => {}
                 // `SourceHost`'s base opts for scene sources — not an mpv's.
                 "scene_worker" | "scene_crash_dir" | "scene_assets" | "scene_assets_error"
@@ -1064,7 +1050,6 @@ impl MpvSource {
             teardown_at: None,
             teardown: None,
             idle_after_stop: false,
-            audio_delay_bias,
             awaiting_flowing: false,
             flowing_confirmed_at: None,
             pts_observed: false,
@@ -1111,10 +1096,9 @@ impl MpvSource {
     }
 
     /// Live re-route of this source's audio — `device` = mpv
-    /// `audio-device` (`None` = `auto`, mpv's default device: the bus is down), `bias` =
-    /// the new `audio_delay_bias` (−bus latency). mpv reloads its audio output on an
-    /// `audio-device` change; async, like every live apply.
-    pub fn set_audio_route(&mut self, device: Option<&str>, bias: f64) -> Result<(), ApiError> {
+    /// `audio-device` (`None` = `auto`, mpv's default device: the bus is down). mpv reloads
+    /// its audio output on an `audio-device` change; async, like every live apply.
+    pub fn set_audio_route(&mut self, device: Option<&str>) -> Result<(), ApiError> {
         self.prev_value = None;
         self.set("audio_device", "audio-device", device.unwrap_or("auto"))?;
         // A dead server takes mpv's audio output with it, and mpv then *deselects* the
@@ -1131,12 +1115,6 @@ impl MpvSource {
             if !matches!(self.props.get("paused"), Some(PropValue::Bool(true))) {
                 self.arm_audio_flowing();
             }
-        }
-        if (bias - self.audio_delay_bias).abs() > 1e-9 {
-            self.audio_delay_bias = bias;
-            let d = self.props.get("audio_delay").map_or(0.0, num) + bias;
-            self.prev_value = self.props.get("audio_delay").cloned();
-            self.set_f64("audio_delay", "audio-delay", d)?;
         }
         Ok(())
     }
@@ -2629,11 +2607,10 @@ impl Source for MpvSource {
             "preview" | "scene_props" | "scene_dir" | "loudness_seed" | "loudness_key" => Ok(()),
             // `auto` re-inits the AO even after a no-audio start.
             "no_audio" => self.set(prop, "aid", if b { "no" } else { "auto" }),
-            // The graph value is the user's offset; the bus compensation is added to it.
-            "audio_delay" => {
-                let d = num(v) + self.audio_delay_bias;
-                self.set_f64(prop, "audio-delay", d)
-            }
+            // Only the user's offset: the bus's latency reaches mpv through PipeWire
+            // (`audio::bus` § Compensation) — a negative `audio-delay` cuts the head of the
+            // sound at every start, seek and loop wrap.
+            "audio_delay" => self.set_f64(prop, "audio-delay", num(v)),
             other => Err(unsupported(format!(
                 "{other} has no live mapping on a {} source",
                 self.kind

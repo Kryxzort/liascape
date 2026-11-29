@@ -35,7 +35,9 @@ scene specifics in [scenes.md](scenes.md); the backend's rotation contract in
 - Pause a held A at `t0 + ANTICLICK + AUDIO_SETTLE_TAIL`, not `t0 + ANTICLICK`: mpv's gain lags the graph.
 - Record gains for restore with `Animator::live_target_of` (`core.md` § Clocks and animation).
 - Ignore B's `Rejected` events; only `Error` fails B. Ignore A's errors (its texture holds its last frame).
-- `align: end`: aim at the raw end minimum (no half-frame centring); rescale it on a speed change rather than
+- `align: end`: aim at the raw end minimum over A's last `END_WINDOW` frames, never all of them (a fresh start's
+  first samples read early; guard `align_end_follows_a_picture_clock_that_settles_after_start`), with no half-frame
+  centring; rescale it on a speed change rather than
   restart from a stale `time_pos`; `follow_a_end` compresses the remaining effect when A's end moves earlier
   (≥ `COMPRESS_FLOOR` left, never stretched). A lead A that `never_ends` → start now. An A that never reaches
   its end falls back after its remaining time + `ALIGN_SLACK`. Guards:

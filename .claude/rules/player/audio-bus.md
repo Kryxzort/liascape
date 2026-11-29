@@ -36,8 +36,10 @@ probe recipes: `docs/player/debugging.md`.
   with synchronous links a stream deactivating (pause, teardown, worker quit) skips a whole graph cycle. Guards
   `bus_producers_link_asynchronously`, `scene_worker_exit_never_skips_bus_cycles`,
   `mpv_source_teardown_never_skips_bus_cycles`.
-- `Bus::latency()` = the measured loopback latency plus `ASYNC_HOPS` quanta; sources get `audio_delay_bias =
-  −latency` and a source's own `audio_delay` adds to it (`read("audio_delay")` stays the graph value).
+- Compensate the bus's latency by reporting it to PipeWire (`report_latency`: a `ProcessLatency` of
+  `REPORTED_QUANTA` plus the measured loopback delay on the bus sink), never with mpv's `audio-delay`: mpv cuts a
+  negative one off the head of the sound at every start, seek and loop wrap. A source's `audio_delay` is the user's
+  offset only. Guard: `src/player/tests/api.rs` `video_sound_keeps_its_head_at_start_seek_and_wrap`.
 - Recording tests need the private PipeWire with `module-rt` (`src/player/tests/common/pw.rs`): a non-RT data thread
   skips cycles on its own. rtkit refuses bursts the suite itself makes, so a refused daemon or player is started again
   (`common::pw::RT_WAIT`) and a recording test calls `require_rt_graph` before it records. Tests never touch the

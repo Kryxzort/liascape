@@ -72,8 +72,14 @@ module-loopback's own `PW_STREAM_FLAG_ASYNC` marked only the client side; the pr
 
 `Bus::latency()` = the loopback's measured latency (an inaudible −60 dBFS impulse watched at the bus monitor and
 at the playback's output, median of 3; measured 0 samples — the loopback runs in the capture's cycle) plus
-`ASYNC_HOPS` (2) quanta for the async hops: 2.67 ms at a 64-frame quantum. Sources get `audio_delay_bias =
-−latency`, so mpv's A/V sync compensates.
+`ASYNC_HOPS` (2) quanta for the async hops: 2.67 ms at a 64-frame quantum. The bus reports it to PipeWire as
+a `ProcessLatency` on its sink (`REPORTED_QUANTA` quanta plus the loopback's ns), and mpv's AO reads it in its
+stream delay, so mpv holds the picture back by it. PipeWire already counts the two async links once
+module-loopback forwards its playback's latency to its sink, which it does only after a latency param of its own
+changes: mpv's port reads 1 quantum without the report, 2 + `REPORTED_QUANTA` with it. The total (3 quanta) is the
+compensation a `−latency` `audio-delay` used to give on top of PipeWire's 1, measured equal (sound minus picture
++4 ms both ways at 1024 frames). That `audio-delay` made mpv cut 2 quanta off the head of the sound at every
+start, seek and wrap (43 ms at 1024 frames); a reported latency cuts nothing.
 
 ## Meter
 

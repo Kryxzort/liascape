@@ -549,20 +549,16 @@ impl SourceHost {
     }
 
     /// The audio bus went down (`device = None`: mpv's default device)
-    /// or came back (`Some(bus device)`, `bias` = −bus latency) — every source opened from
-    /// now on uses it, and every hosted mpv source is re-routed live. Returns the ids
-    /// re-routed.
-    pub fn set_audio_route(&mut self, device: Option<String>, bias: f64) -> Vec<String> {
+    /// or came back (`Some(bus device)`) — every source opened from now on uses it, and
+    /// every hosted mpv source is re-routed live. Returns the ids re-routed.
+    pub fn set_audio_route(&mut self, device: Option<String>) -> Vec<String> {
         self.route_gen += 1;
         match &device {
             Some(d) => {
                 self.base_opts.insert("audio_device".into(), json!(d));
-                self.base_opts
-                    .insert("audio_delay_bias".into(), json!(bias));
             }
             None => {
                 self.base_opts.remove("audio_device");
-                self.base_opts.remove("audio_delay_bias");
             }
         }
         let mut n = Vec::new();
@@ -577,7 +573,7 @@ impl SourceHost {
                 continue;
             };
             n.push(id.clone());
-            if let Err(e) = m.set_audio_route(device.as_deref(), bias) {
+            if let Err(e) = m.set_audio_route(device.as_deref()) {
                 log::event(
                     "host",
                     Level::Warn,
@@ -816,12 +812,7 @@ impl SourceHost {
                             .get("audio_device")
                             .and_then(Value::as_str)
                             .map(str::to_string);
-                        let bias = self
-                            .base_opts
-                            .get("audio_delay_bias")
-                            .and_then(Value::as_f64)
-                            .unwrap_or(0.0);
-                        let _ = m.set_audio_route(dev.as_deref(), bias);
+                        let _ = m.set_audio_route(dev.as_deref());
                     }
                     log::event(
                         "host",
