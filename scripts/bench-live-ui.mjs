@@ -8,8 +8,9 @@
 // or any other button. Restores the tab (and the Library's scroll position) it started on.
 // Usage: node scripts/bench-live-ui.mjs <idle|plhover|plhover-slow|libscroll|tabs|sidebar|browse> [out-label] [--profile high|typical] [--owner]
 //   prints one JSON line (hz, budgetMs, overBudget = main-thread tasks longer than one frame, over2Frames, main-thread ms by
-//   phase, worst tasks, layouts, the preview <video>s' decode: how many play, frames decoded / dropped, and the renderer +
-//   GPU processes' CPU time as % of one core) + the top JS self-time; writes <label>.trace.json + <label>.cpuprofile in the cwd.
+//   phase, worst tasks, libscroll's time between the scroll's frames on screen (frameMs: median, p95, p99, max, missed),
+//   layouts, the preview <video>s' decode: how many play, frames decoded / dropped, and the renderer + GPU processes' CPU
+//   time as % of one core) + the top JS self-time; writes <label>.trace.json + <label>.cpuprofile in the cwd.
 // Compare runs only at the same refresh rate, build (Vite dev vs packaged) and tab. Rules: .claude/rules/testing.md.
 import fs from "node:fs";
 import { spawnSync } from "node:child_process";
@@ -88,7 +89,12 @@ async function run() {
     const g = await ev(`(() => { const e = document.querySelector(".lib-scroll"); if (!e) return null; const b = e.getBoundingClientRect(); return { x: b.x + b.width / 2, y: b.y + b.height / 2, top: e.scrollTop }; })()`);
     if (!g) throw new Error("no library grid");
     for (const dir of [1, -1]) for (let i = 0; i < 24; i++) { await call("Input.dispatchMouseEvent", { type: "mouseWheel", x: Math.round(g.x), y: Math.round(g.y), deltaX: 0, deltaY: dir * 100 }); await sleep(90); }
-    await sleep(800); await move(2, 2);
+    await sleep(800);
+    // the glide (~1.6 s from a notch) at rest before the scroll position goes back: its frames count in frameMs
+    const top = `document.querySelector(".lib-scroll")?.scrollTop`;
+    for (let i = 0, last = await ev(top), calm = 0; i < 40 && calm < 3; i++) { await sleep(100); const t = await ev(top); calm = t === last ? calm + 1 : 0; last = t; }
+    await ev(`console.timeStamp("bench:glide-end")`); // frameTimes' end, in the trace's own clock
+    await move(2, 2);
     await ev(`(() => { const e = document.querySelector(".lib-scroll"); if (e) e.scrollTop = ${g.top}; })()`);
     await sleep(400);
     return;
@@ -177,8 +183,29 @@ const tfd = fs.openSync(`${label}.trace.json`, "w"); fs.writeSync(tfd, '{"traceE
 for (let i = 0; i < events.length; i += 20000) fs.writeSync(tfd, (i ? "," : "") + events.slice(i, i + 20000).map((e) => JSON.stringify(e)).join(","));
 fs.writeSync(tfd, "]}"); fs.closeSync(tfd); fs.writeFileSync(`${label}.cpuprofile`, JSON.stringify(prof));
 
-const pr = events.filter((e) => e.name === "PipelineReporter" && e.ph === "b" && e.args?.chrome_frame_reporter);
-const states = {}; for (const e of pr) { const s = (e.args.chrome_frame_reporter.state || "?").replace("STATE_", ""); states[s] = (states[s] || 0) + 1; }
+// Chromium's own frame reports (its args' name changed across versions: an unknown one would read as "no frames")
+const report = (e) => e.args?.frame_reporter || e.args?.chrome_frame_reporter;
+const pr = events.filter((e) => e.name === "PipelineReporter" && e.ph === "b" && report(e));
+const states = {}; for (const e of pr) { const s = (report(e).state || "?").replace("STATE_", ""); states[s] = (states[s] || 0) + 1; }
+// "libscroll": the time between two frames on screen that carry a new page state (PRESENTED_ALL: the scroll is the page's own,
+// hooks/useSmoothScroll.ts, so a compositor-only frame shows no step of it), from the first wheel to the run's
+// "bench:glide-end" mark (set once the glide has come to rest, before the scroll position goes back).
+// missed = the display's frames (one budget each) that came and went in between. Chromium's DROPPED counts every
+// BeginFrame instead, which the agent window's compositor sends at twice its refresh.
+const frameTimes = () => {
+  const wheel = events.filter((e) => e.name === "EventDispatch" && /^(mouse)?wheel$/.test(e.args?.data?.type || "")).map((e) => e.ts);
+  const end = events.find((e) => e.name === "TimeStamp" && e.args?.data?.message === "bench:glide-end")?.ts;
+  if (!wheel.length || end == null) return undefined;
+  const from = Math.min(...wheel), to = end, open = new Map(), at = [];
+  for (const e of events.filter((x) => x.name === "PipelineReporter").sort((a, b) => a.ts - b.ts)) {
+    const k = `${e.pid}:${e.id2?.local ?? e.id}`;
+    if (e.ph === "b") open.set(k, report(e)?.state);
+    else if (e.ph === "e" && open.get(k) === "STATE_PRESENTED_ALL") at.push(e.ts);
+  }
+  const on = at.filter((t) => t >= from && t <= to).sort((a, b) => a - b), dt = on.slice(1).map((t, i) => (t - on[i]) / 1000).sort((a, b) => a - b);
+  const q = (f) => dt.length ? +dt[Math.min(dt.length - 1, Math.floor(f * dt.length))].toFixed(1) : null;
+  return { n: dt.length, med: q(0.5), p95: q(0.95), p99: q(0.99), max: q(1), missed: dt.reduce((a, d) => a + Math.max(0, Math.round(d / budget) - 1), 0) };
+};
 const byTid = new Map(); for (const e of events) if (e.name === "UpdateLayoutTree" || e.name === "FunctionCall") byTid.set(`${e.pid}:${e.tid}`, (byTid.get(`${e.pid}:${e.tid}`) || 0) + 1);
 const main = [...byTid.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
 const mainEv = events.filter((e) => `${e.pid}:${e.tid}` === main && e.ph === "X" && e.dur);
@@ -191,7 +218,7 @@ const self = new Map(); const dts = prof.timeDeltas || []; const byNode = new Ma
 (prof.samples || []).forEach((s, i) => cnt.set(s, (cnt.get(s) || 0) + (dts[i] || 0)));
 for (const [nid, us] of cnt) { const f = byNode.get(nid).callFrame; if (["(idle)", "(program)", "(root)", "(garbage collector)"].includes(f.functionName)) continue;
   const k = `${f.functionName || "(anon)"} ${(f.url || "").split("/").slice(-2).join("/").split("?")[0]}:${f.lineNumber + 1}`; self.set(k, (self.get(k) || 0) + us / 1000); }
-console.log(JSON.stringify({ scen, err, ...(browseOut ? { browse: browseOut } : {}), wallS: +wall.toFixed(1), frames: states, mainThreadMs: ms, tasks: tasks.length, profile, displayHz: hz, budgetHz, budgetMs: +budget.toFixed(2), overBudget: tasks.filter((d) => d > budget).length, over2Frames: tasks.filter((d) => d > 2 * budget).length, over16ms: tasks.filter((d) => d > 16).length,
+console.log(JSON.stringify({ scen, err, ...(browseOut ? { browse: browseOut } : {}), wallS: +wall.toFixed(1), frames: states, frameMs: scen === "libscroll" ? frameTimes() : undefined, mainThreadMs: ms, tasks: tasks.length, profile, displayHz: hz, budgetHz, budgetMs: +budget.toFixed(2), overBudget: tasks.filter((d) => d > budget).length, over2Frames: tasks.filter((d) => d > 2 * budget).length, over16ms: tasks.filter((d) => d > 16).length,
   over50ms: tasks.filter((d) => d > 50).length, worstMs: tasks.slice(0, 5).map((d) => +d.toFixed(1)), layouts: lay.length,
   layoutAvgMs: lay.length ? +(lay.reduce((a, e) => a + e.dur, 0) / lay.length / 1000).toFixed(2) : 0,
   videos: { ...vid, decPerS: Math.round(vid.dec / wall) }, cpuPct }));

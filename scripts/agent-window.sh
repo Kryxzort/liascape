@@ -20,7 +20,9 @@
 #   CMonitor::onDisconnect: warpTo(backup monitor centre, force = true), which `cursor:no_warps` doesn't stop).
 # - The Electron shell from this checkout (app/shell) on native Wayland inside that compositor, with its own CDP port,
 #   Chromium profile (private HOME / XDG dirs), no D-Bus (no MPRIS, no keyring) and no audio output.
-# - Vite dev on its own port and cache dir (HMR works; the user's Vite keeps its own dep cache).
+# - Vite dev on its own port and cache dir (HMR works; the user's Vite keeps its own dep cache). LIASCAPE_AGENT_UI=dist
+#   instead loads the shipped bundle (app/ui/dist, `npm run build`) from the backend's own origin, as the packaged app
+#   does: no Vite, React's production build (benches compare like with like: .claude/rules/testing.md).
 # - The backend (a snapshot of src/backend/bin/Debug) and a headless liascape-player (`--ao null`) inside a bubblewrap
 #   sandbox: the whole filesystem read-only except this state dir, with private copies of the user's settings, library
 #   index, playlists and preview caches bound over the user's own liascape dirs (same paths, so every stored path
@@ -44,6 +46,7 @@ S=${LIASCAPE_AGENT_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/liascape-agent-window}
 RUN=$S/run LOG=$S/log H=$S/home
 CPORT=${LIASCAPE_AGENT_CDP_PORT:-9333} VPORT=${LIASCAPE_AGENT_VITE_PORT:-5183} BPORT=${LIASCAPE_AGENT_PORT:-5184}
 SIZE=${LIASCAPE_AGENT_SIZE:-1920x1080} HZ=${LIASCAPE_AGENT_HZ:-144}
+UI=${LIASCAPE_AGENT_UI:-vite} # vite | dist
 # the user's own dirs, where their backend keeps them (.NET: ApplicationData / LocalApplicationData / UserProfile/.cache)
 OCFG=${XDG_CONFIG_HOME:-$HOME/.config}/liascape
 ODATA=${XDG_DATA_HOME:-$HOME/.local/share}/liascape
@@ -318,13 +321,16 @@ for (const s of ["SIGTERM", "SIGINT"]) process.on(s, () => server.close().then((
 
 # ---- commands --------------------------------------------------------------------------------------------------
 up() {
-  for p in "$CPORT" "$VPORT" "$BPORT" "$((BPORT + 1))"; do
+  local ports=("$CPORT" "$BPORT" "$((BPORT + 1))"); [ "$UI" = dist ] || ports+=("$VPORT") # dist starts no Vite
+  for p in "${ports[@]}"; do
     case "$p" in 9222|5173|5174|5175) die "port $p is the user's own app's" ;; esac
     port_busy "$p" && die "port $p is taken (already up? $0 status)"
   done
   [ -z "$(ours)$(role_pid electron)" ] || die "processes of an earlier run are still alive (run: $0 down)"
   for t in gamescope hyprctl bwrap jq node curl python3 "$ELECTRON"; do command -v "$t" >/dev/null || die "missing: $t"; done
   [ -x "$PLAYER" ] || die "no release player at $PLAYER (scripts/dev.sh builds it)"
+  case "$UI" in vite) ;; dist) [ -f "$ROOT/app/ui/dist/index.html" ] || die "no UI build (cd app/ui && npm run build)" ;;
+    *) die "LIASCAPE_AGENT_UI: vite or dist" ;; esac
   [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && [ -n "${WAYLAND_DISPLAY:-}" ] || die "not in the Hyprland session"
   mkdir -p "$RUN"
   snapshot >"$RUN/before.json"
@@ -340,36 +346,43 @@ up() {
   in_sandbox player "$PLAYER" serve --headless --outputs 640x360@30 --redraw-policy content --clock real --ao null
   wait_for 100 env XDG_RUNTIME_DIR="$S/rt" "$PLAYER" ctl --timeout-ms 500 hello >/dev/null 2>&1 \
     || { tail -5 "$LOG/player.log" >&2; false; }
-  # backend: the dev topology (no UI of its own), the agent Vite as its allowed origin, Steam secrets in a private file
-  in_sandbox backend env DOTNET_ROOT="$dr" DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 LIASCAPE_PORT="$BPORT" \
+  # backend: the dev topology (no UI of its own), the agent Vite as its allowed origin, Steam secrets in a private file;
+  # with UI=dist it serves the built UI itself, same-origin
+  local uidir=(); [ "$UI" = dist ] && uidir=(LIASCAPE_UI_DIR="$ROOT/app/ui/dist")
+  in_sandbox backend env DOTNET_ROOT="$dr" DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 LIASCAPE_PORT="$BPORT" "${uidir[@]}" \
     LIASCAPE_SECRETS=file LIASCAPE_DEV_ORIGINS="http://localhost:$VPORT,http://127.0.0.1:$VPORT" \
     LIASCAPE_PLAYER_BIN="$PLAYER" LIASCAPE_SCENE_WORKER_BIN="${PLAYER%/*}/liascape-scene-worker" \
     LIASCAPE_TRANSITIONS_DIR="$ROOT/transitions" "$S/backend/liascape-backend" serve
   wait_for 300 test -s "$H/.config/liascape/serve.port" || { tail -5 "$LOG/backend.log" >&2; false; }
   wait_for 100 curl -sf -m 1 "http://127.0.0.1:$BPORT/health" -o /dev/null
 
+  local page="http://localhost:$VPORT"
+  if [ "$UI" = dist ]; then page="http://127.0.0.1:$BPORT"; else
   (cd "$ROOT/app/ui" && exec env -u LD_LIBRARY_PATH "$MARK" XDG_CONFIG_HOME="$H/.config" \
      setsid node --input-type=module -e "$VITE_JS" "$VPORT" "$S/vite-cache" </dev/null >"$LOG/vite.log" 2>&1) &
   record vite $!
   # ready = Liascape's Vite answers with its marker (app/shell/vite-detect.js), not just anything on the port
   wait_for 300 sh -c 'curl -s -m 1 -o /dev/null -D - "$1" | grep -qi "^x-liascape-vite: 1"' _ "http://localhost:$VPORT/__liascape/token" \
     || { tail -5 "$LOG/vite.log" >&2; false; }
+  fi
 
   step "compositor start"
   compositor_up
   step_done
-  # Electron on the private compositor's Wayland socket (an absolute WAYLAND_DISPLAY): never the session's display
+  # Electron on the private compositor's Wayland socket (an absolute WAYLAND_DISPLAY): never the session's display.
+  # LIASCAPE_VITE names the page's server (main.js's dev mode: it starts no backend of its own) — the backend for UI=dist
   step "window open"
   env -u LD_LIBRARY_PATH -u LIASCAPE_PORT -u LIASCAPE_BACKEND -u LIASCAPE_UI_DIR -u DISPLAY -u HYPRLAND_INSTANCE_SIGNATURE \
     -u PULSE_SERVER "$MARK" HOME="$H" WAYLAND_DISPLAY="$GSOCK" XDG_RUNTIME_DIR="$GS/rt" XDG_SESSION_TYPE=wayland \
     XDG_CONFIG_HOME="$H/.config" XDG_CACHE_HOME="$H/.cache" XDG_DATA_HOME="$H/.local/share" XDG_STATE_HOME="$H/.local/state" \
     DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent LIASCAPE_DEBUG=1 LIASCAPE_CDP_PORT="$CPORT" \
-    LIASCAPE_VITE="http://localhost:$VPORT" LIASCAPE_MUTE=1 LIASCAPE_WINDOW="$SIZE" \
+    LIASCAPE_VITE="$page" LIASCAPE_MUTE=1 LIASCAPE_WINDOW="$SIZE" \
     setsid "$ELECTRON" "$ROOT/app/shell" </dev/null >"$LOG/electron.log" 2>&1 &
   record electron $!
   wait_for 600 cdp_page || { say "no page on CDP :$CPORT"; tail -5 "$LOG/electron.log" >&2; false; }
   step_done
   echo "$CPORT" >"$RUN/cdp.port.tmp" && mv "$RUN/cdp.port.tmp" "$RUN/cdp.port"
+  echo "$UI" >"$RUN/ui"
   trap - EXIT
   watch_stop
   snapshot >"$RUN/up.json"
@@ -425,7 +438,8 @@ status() {
   [ -n "$(role_pid gamescope)" ] && echo "compositor: gamescope headless ${SIZE}@${HZ} (log: $LOG/gamescope.log)"
   if [ -s "$RUN/cdp.port" ]; then
     echo "CDP: http://127.0.0.1:$(cat "$RUN/cdp.port")/json  (node app/shell/cdp.js \"<expr>\")"
-    echo "Vite: http://localhost:$VPORT   backend: 127.0.0.1:$BPORT (media $((BPORT + 1)))   logs: $LOG"
+    if [ "$(cat "$RUN/ui" 2>/dev/null)" = dist ]; then echo -n "UI: the built bundle, from the backend   "; else echo -n "Vite: http://localhost:$VPORT   "; fi
+    echo "backend: 127.0.0.1:$BPORT (media $((BPORT + 1)))   logs: $LOG"
   fi
   [ -n "$any" ]
 }

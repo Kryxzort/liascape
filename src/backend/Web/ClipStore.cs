@@ -277,16 +277,22 @@ public static class ClipStore
     private static string NameFor(string item, string stamp, int w, int q, bool full) => $"{item}_{stamp}_{w}_{q}_{(full ? "full" : "short")}.mp4";
 
     // ---- encoding ---------------------------------------------------------------------------------------------------------
-    // `lead`: the seconds cut from the start (Lead: a gif's fade-from-black)
-    private static List<string> Args(string src, string dst, int seconds, int w, int q, double lead)
+    // `lead`: the seconds cut from the start (Lead: a gif's fade-from-black). `background`: the queue's full clips, on few
+    // threads (2 to decode, 1 to scale, 2 for x264). Left to itself ffmpeg runs one per core in every stage, and nice 19
+    // doesn't keep that off the UI's cores: beside one the Library's scroll showed a new page state every ~49 ms instead of
+    // every ~16 (median: shipped build, 24 cores, 144 Hz; ~269 ms instead of ~75 on bench-live-ui's 4x-slowed CPU); with
+    // these caps ~21 and ~97. They make the queue ~2x slower; 1 thread a stage was 3.8x slower and barely smoother, 4 a
+    // stage or x264 alone capped kept fewer frames. Guard: scripts/test-clip-sweep.sh case 10.
+    private static List<string> Args(string src, string dst, int seconds, int w, int q, double lead, bool background = false)
     {
         var (_, fps, crf, _) = QUALITY[q];
         var ci = CultureInfo.InvariantCulture;
         string[] seek = lead > 0 ? ["-ss", lead.ToString("0.###", ci)] : [];
-        return ["-nostdin", "-hide_banner", "-loglevel", "error", .. seek, "-t", seconds.ToString(ci), "-i", src,
+        string[] decode = background ? ["-filter_threads", "1", "-threads", "2"] : [], encode = background ? ["-threads", "2"] : [];
+        return ["-nostdin", "-hide_banner", "-loglevel", "error", .. seek, .. decode, "-t", seconds.ToString(ci), "-i", src,
             "-map", "0:v:0", "-an", "-sn", "-dn", "-vf", $"scale={w.ToString(ci)}:-2",
             // -fpsmax caps a faster source without padding a slower one with duplicate frames (each one still a decode)
-            "-fpsmax", fps.ToString(ci), "-c:v", "libx264", "-preset", "veryfast", "-crf", crf.ToString(ci),
+            "-fpsmax", fps.ToString(ci), "-c:v", "libx264", "-preset", "veryfast", "-crf", crf.ToString(ci), .. encode,
             // a keyframe every 4 s: a hand-over seeks into the clip mid-play (clipSource.ts), and a seek decodes from the last one
             "-g", (fps * 4).ToString(ci), "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-f", "mp4", dst, "-y"];
     }
@@ -536,8 +542,8 @@ public static class ClipStore
         var dst = Path.Combine(Dir, name);
         var tmp = dst + ".tmp";
         var t0 = Stopwatch.StartNew();
-        // a 5 min clip from a 4K source takes about a minute niced on an idle machine; past this something is wrong
-        bool encoded = Encode(Args(j.Path, tmp, CAP_SECONDS, w, j.Q, Lead(j.Path, stamp, true)), tmp, true, TimeSpan.FromMinutes(20), ct);
+        // a 5 min clip from a 4K source takes a few minutes niced on its few threads (Args); past this something is wrong
+        bool encoded = Encode(Args(j.Path, tmp, CAP_SECONDS, w, j.Q, Lead(j.Path, stamp, true), true), tmp, true, TimeSpan.FromMinutes(20), ct);
         // the card box grew while it shrank: the stored clip stays
         if (encoded && j.Shrink && ShrinkTooNarrow(j, src, w)) { try { File.Delete(tmp); } catch { } return; }
         if (encoded)
@@ -656,7 +662,7 @@ public static class ClipStore
         var dst = Path.Combine(Dir, name);
         var tmp = dst + ".tmp";
         var t0 = Stopwatch.StartNew();
-        if (!Encode(Args(path, tmp, CAP_SECONDS, w, q, Lead(path, stamp, true)), tmp, true, TimeSpan.FromMinutes(20), ct))
+        if (!Encode(Args(path, tmp, CAP_SECONDS, w, q, Lead(path, stamp, true), true), tmp, true, TimeSpan.FromMinutes(20), ct))
         {
             try { File.Delete(tmp); } catch { }
             return ct.IsCancellationRequested ? BackfillClip.Stopped : BackfillClip.Failed;

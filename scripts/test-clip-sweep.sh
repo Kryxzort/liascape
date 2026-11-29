@@ -23,7 +23,8 @@
 # 10. every card follows a change, the ones no card ever asked about too: the clips made ahead of their cards
 #     (Web/PreviewBackfill.cs) and the items still waiting for their first; the card on screen (POST /previews/seen) goes
 #     first though its clip is the least recently played; while the page scrolls past cards with no clip yet (each asks,
-#     then leaves) the total stays the whole library's; every encode of the queue runs at nice 19, idle I/O.
+#     then leaves) the total stays the whole library's; every encode of the queue runs at nice 19, idle I/O, and on few
+#     threads (2 to decode, 1 to scale, 2 for x264): one on every core costs the Library's scroll most of its frames.
 # 11. the cards' width, known for the whole library from the page's card box (POST /previews/seen): an inactive app's
 #     shrink with the playlist bar's small box keeps every library clip at the cards' width, so scrolling past them after
 #     re-makes nothing; a bigger card box queues every narrower clip at once (the card on screen first), each made once,
@@ -335,9 +336,14 @@ touch -a -d '2020-01-01' "$CD/$(id g)"_*_full.mp4
 ( for _ in $(seq 1 6000); do api "$U/library/ops" | jq -c '.ops[] | select(.id == "clips") | [.done, .total, .phase]' 2>/dev/null; sleep 0.05; done ) > "$T/totals-seen" &
 OPSP=$!
 # every full-length encode of the queue (-t 300: ClipStore.CAP_SECONDS): its nice and its I/O class
-# (argv[0] ffmpeg: past the nice / ionice wrappers' exec, both already set)
-( for _ in $(seq 1 6000); do ps -eo pid=,ni=,args= | awk -v cd="$CD" '$3 == "ffmpeg" && / -t 300 / && index($0, cd) { print $1, $2 }' \
-    | while read -r pid ni; do io=$(ionice -p "$pid" 2>/dev/null) && echo "$ni ${io%%:*}"; done; sleep 0.2; done ) > "$T/nice-seen" &
+# (argv[0] ffmpeg: past the nice / ionice wrappers' exec, both already set); caps-seen: its thread options (before its -i
+# the decoder's, after it x264's; "any" = ffmpeg's own choice, every core) and how many threads it runs
+( for _ in $(seq 1 6000); do ps -eo pid=,ni=,nlwp=,args= | awk -v cd="$CD" '$4 == "ffmpeg" && / -t 300 / && index($0, cd) {
+      d = f = x = "any"; in_ = 0
+      for (i = 5; i < NF; i++) { if ($i == "-i") in_ = 1; else if ($i == "-filter_threads") f = $(i + 1); else if ($i == "-threads") { if (in_) x = $(i + 1); else d = $(i + 1) } }
+      print $1, $2, $3, d, f, x }' \
+    | while read -r pid ni n d f x; do echo "$d $f $x" >> "$T/caps-seen"; echo "$n" >> "$T/nlwp-seen"
+        io=$(ionice -p "$pid" 2>/dev/null) && echo "$ni ${io%%:*}"; done; sleep 0.2; done ) > "$T/nice-seen" &
 NICEP=$!
 quality high
 seen g   # the page: g on screen, the Library's order, a card's box (the first: the previews ahead of the cards plan clips)
@@ -355,6 +361,11 @@ check "the total never moved once it was the whole library's" \
   "$(jq -rs --argjson n "$NEVERY" '(map(.[1]) | index($n)) as $i | if $i == null then "never" else .[$i:] | map(.[1] | tostring) | unique | join(" ") end' "$T/totals-seen")" "$NEVERY"
 if [ -s "$T/nice-seen" ]; then check "every queued encode at nice 19, idle I/O" "$(sort -u "$T/nice-seen" | tr '\n' ' ')" "19 idle "
 else bad "no queued encode seen (proved nothing)"; fi
+check "every queued encode's threads: decode, scale, x264" "$(sort -u "$T/caps-seen" 2>/dev/null | tr '\n' ' ')" "2 1 2 "
+# the process itself: the caps and ffmpeg's own few threads (a demuxer, a scheduler, a muxer, …)
+NL=$(sort -n "$T/nlwp-seen" 2>/dev/null | tail -1)
+if [ "${NL:-0}" -lt 2 ]; then bad "no encode's threads seen (proved nothing)"
+elif [ "$NL" -le 16 ]; then ok "no queued encode runs more than 16 threads (most: $NL)"; else bad "a queued encode ran $NL threads (at most 16)"; fi
 stopbe
 
 echo "== 11. the cards' width, known for the whole library: the idle shrink keeps it, a bigger card re-makes it at once"

@@ -100,10 +100,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        (an audible click on a tone; music likely hides it). The owner accepts no gap: make the wrap gapless (and the
        head `audio_delay_bias` trims) without desyncing A/V, patching libmpv if mpv offers no way.
 
-19. [ ] Measure the Library's scroll while the clip queue encodes (`scripts/bench-live-ui.mjs` in the agent window, a
-       quality sweep running, both profiles): every queued encode runs at nice 19 and idle I/O (pinned in
-       `scripts/test-clip-sweep.sh` case 10), but x264 still threads every core. If frames drop, cap its threads.
-
 ## Ready-to-do backlog (owner, 2026-11-16: next after Queued; each gets a short brainstorm before it starts)
 - [ ] **Packaging**: `scripts/PKGBUILD` (`liascape-git`) builds clean on Arch (`makechrootpkg -c`), `namcap` is clean but
       for accepted warnings, and the package passed an install test as a throwaway user. Left:
@@ -186,6 +182,11 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       "until a minute after you leave the Workshop", but the Steam app connection is now held while Liascape's window
       is open and let go about 15 s after it closes (`SteamClientHold`, `docs/decisions.md` § "Hold the Steam app
       connection while the Liascape window is open"). Say that instead (the README's Quirks already do).
+- [ ] The Library's scroll misses most of its frames with nothing else running: wheeling the grid (`node
+      scripts/bench-live-ui.mjs libscroll`, agent window at 144 Hz, ~50 preview clips playing) shows a new page state
+      every ~17 ms on the shipped build (~21 ms on Vite dev) against a 6.9 ms frame, ~80 ms on `--profile typical`
+      against 16.7 ms. Find where each frame goes (the trace's `commit` time is the largest share) and get it to one
+      frame; judge it by `frameMs`.
 - [ ] A matrix cell that hangs: twice a shard's probe sat in one cell (`scene × sceneProp:restart` for 30 min; 90 min
       after `single × pause:appBg`, next in order `single × load:duringRestart`, ignoring SIGTERM), neither reproduced
       alone. The runner now names a hung cell as an ERROR with its last phase and log lines: read that the next time it
