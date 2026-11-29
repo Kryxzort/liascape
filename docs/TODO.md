@@ -69,6 +69,14 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        layer-shell overlay (the player or a small window), not the main Electron window. Brainstorm first: what it lists
        (recent, favourites, the playlist, search) and its look.
 
+28. [ ] (owner) Scene properties that take a file (`scenetexture`, `file`, `directory`, e.g. a scene's "Custom 1:1 Image /
+       GIF") are editable: the sidebar's row gets a picker (the shell's `liascape:pick` in `app/shell/main.js`, with an
+       image filter), a preview and a Reset, set live on the playing scene and kept per item like the others. Today the row
+       says "needs a file picker — not supported yet" (`src/backend/Helpers/SceneProperties.cs`). First find out what the
+       LWE fork does with a set value (`PropertySceneTexture` / `PropertyFile` parse and hold it): a png / jpg / gif / video
+       as a texture, animated or still, and while playing. Replaces decisions.md "Leave file-picker scene properties
+       uneditable".
+
 27. [ ] (owner) **The first release**: the "Before the first release" section's items done (compatibility back on,
        the changelog from commits, `LegacyTakeover.cs` deleted), a version tag, the AppImage published (the AUR upload
        only with the owner present),
@@ -147,14 +155,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        in the real run two of the three failing events were a soundless scene (no worker stream on the bus) with the
        loop ≤ 2.6 ms busy. A drop or slip that still shows on a quiet machine with clean quiet windows is a real coupling outside
        these (the GPU: a worker's EGL context going and coming on the real outputs): chase it then.
-
-28. [ ] (owner) Scene properties that take a file (`scenetexture`, `file`, `directory`, e.g. a scene's "Custom 1:1 Image /
-       GIF") are editable: the sidebar's row gets a picker (the shell's `liascape:pick` in `app/shell/main.js`, with an
-       image filter), a preview and a Reset, set live on the playing scene and kept per item like the others. Today the row
-       says "needs a file picker — not supported yet" (`src/backend/Helpers/SceneProperties.cs`). First find out what the
-       LWE fork does with a set value (`PropertySceneTexture` / `PropertyFile` parse and hold it): a png / jpg / gif / video
-       as a texture, animated or still, and while playing. Replaces decisions.md "Leave file-picker scene properties
-       uneditable". Order against the first release: the owner's call.
 
 ## Ready-to-do backlog (owner, 2026-11-16: next after Queued; each gets a short brainstorm before it starts)
 - [ ] **Multi-monitor management** (per-monitor wallpapers, user-facing; none of it built): UI assignment, per-output
