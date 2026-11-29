@@ -67,6 +67,7 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
          so repeat each side at least three times before judging a change. Candidates: the next page fetched while the
          current one shows, recent queries kept (back / a re-search instant: back asks Steam again today, 0.8–1.8 s to its
          list), "Use the Steam app" mode's queries over the already-held Steam app connection.
+       - Keep the placeholder cards while a page loads (owner): no speed change removes or replaces them.
        - The main thread: 410 stalls ≥ 50 ms (48 s, worst 463 ms) in the owner's 170 min; the bench's Browse run has
          275–500 tasks over one frame.
        Never more requests to steamcommunity.com than now (`SteamGate`). Guard: the bench's numbers before / after, a probe
