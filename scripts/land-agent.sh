@@ -6,7 +6,8 @@
 #      rebased one, so the agent's own queued items count) doesn't carry, matched by the line's rarest words;
 #   3. UI build + lint, backend build, scripts/check-rules.sh (the builds are skipped for a docs-only change);
 #   4. the UI matrix: when scripts/matrix-cells-for.sh says FULL, a passing full run of this very commit (the stamp a
-#      run here leaves, or --matrix-result newer than the head) or a run now; otherwise the --changed cells. Each
+#      run here leaves, or --matrix-result newer than the head) or a run now (none with --skip-matrix); otherwise the
+#      --changed cells. Each
 #      other probe the change edits (`matrix-cells-for.sh --probes`) runs too, with --probe <file>. Failed cells run
 #      again alone: one that passes alone is a load flake (named, landing goes on), one that fails alone stops it;
 #   5. the local CodeRabbit review (`coderabbit review --agent --base <branch>`), saved for the lander; findings stop
@@ -24,7 +25,8 @@
 #     --reviewed            the saved CodeRabbit findings for this diff were judged: land without a new review
 #     --skip-review <why>   no CodeRabbit review
 #     --matrix-result <f>   a full matrix run's output (its MATRIX line with fail=0 error=0 setup=0), newer than the head
-#     --skip-matrix <why>   no matrix run (a machine that runs only per-area probes by day; say what ran instead)
+#     --skip-matrix <why>   no full UI matrix run for a FULL verdict (left to a nightly run; say why); the probes the
+#                           change edits and a verdict's changed cells still run
 #     --keep                land, but leave the worktree and its branch
 #     --branch <name>       the branch to land on (default lp-player)
 #     --dry-run             print the steps and the read-only findings; change nothing
@@ -262,7 +264,6 @@ $real"
   : > "$state/matrix-$head.$label.ok"
 }
 matrix() {
-  if [ -n "$skip_matrix" ]; then say "no UI matrix (--skip-matrix): $skip_matrix"; return 0; fi
   local base verdict probes head; base=$(git -C "$wt" merge-base HEAD "$branch"); head=$(git -C "$wt" rev-parse HEAD)
   verdict=$(bash "$wt/scripts/matrix-cells-for.sh" "$base" 2>/dev/null) || die "scripts/matrix-cells-for.sh failed in $wt"
   probes=$(bash "$wt/scripts/matrix-cells-for.sh" --probes "$base" 2>/dev/null) || die "scripts/matrix-cells-for.sh --probes failed in $wt"
@@ -275,6 +276,9 @@ matrix() {
     NONE) if [ -n "$probes" ]; then say "no matrix cell covers this change beyond its probes"
           else say "the UI matrix covers nothing this changes"; fi ;;
     FULL)
+      # --skip-matrix spares only this run: the edited probes above and a verdict's changed cells are cheap and the
+      # change's own. Guard: scripts/test-land-agent.sh § 5d
+      if [ -n "$skip_matrix" ]; then say "no full UI matrix (--skip-matrix): $skip_matrix"; return 0; fi
       if [ -f "$state/matrix-$head.full.ok" ]; then say "a full UI matrix already passed on ${head:0:8}"; return 0; fi
       if [ -n "$matrix_result" ]; then
         local t; t=$(git -C "$wt" log -1 --format=%ct HEAD)

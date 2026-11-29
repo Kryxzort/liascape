@@ -32,10 +32,11 @@ main checkout (it must have lp-player checked out and no uncommitted tracked cha
 ## 4. A matrix failure
 - Cells that passed alone are listed as load flakes: nothing to do.
 - A cell that fails alone: rerun it on lp-player too (`.claude/rules/testing.md` § A red result). Fails on both → older
-  than the branch: a TODO item with the cell and its cause, then `--skip-matrix '<cell> fails on lp-player too, queued'`.
-  Fails only on the branch → back to the agent with the cell and the log the script named.
-- Where full runs belong to the night, pass `--skip-matrix '<what ran instead>'` by day and run the full matrix before
-  the next merge to main.
+  than the branch: a TODO item with the cell and its cause; a cell of the full run is then passed with `--skip-matrix
+  '<cell> fails on lp-player too, queued'`, but a changed cell or an edited probe's cell runs even so: fix it on lp-player
+  first. Fails only on the branch → back to the agent with the cell and the log the script named.
+- Where full runs belong to the night, pass `--skip-matrix 'nightly run'` by day: it skips only a FULL verdict's run
+  (the probes the change edits and a verdict's changed cells still run); run the full matrix before the next merge to main.
 
 ## 5. Exit 4: CodeRabbit findings
 - Open the saved review. For each finding read the code it points at and decide: real (a bug, a broken rule, a missing

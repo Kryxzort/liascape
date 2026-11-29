@@ -3,7 +3,9 @@
 # (its LAND_AGENT_* commands), nothing is pushed (LAND_NO_PUSH). Cases: a dry run moves nothing and runs nothing; a
 # report naming a leftover docs/TODO.md doesn't carry refuses (a queued one, "nothing left" and --ack don't); a real
 # landing over a TODO edit on both sides (the merge driver) with a matrix cell that fails in the full run but passes
-# alone; a cell that fails alone stops it; a changed probe runs that probe (--probe), its failed cells alone in it; CodeRabbit findings stop it until --reviewed, which reuses the matrix stamp;
+# alone; a cell that fails alone stops it; a changed probe runs that probe (--probe), its failed cells alone in it;
+# --skip-matrix skips only a FULL verdict's run (an edited probe and the changed cells still run); CodeRabbit findings
+# stop it until --reviewed, which reuses the matrix stamp;
 # the rate limit is said and skipped; a code conflict stops with the file named and nothing moved; a docs-only change
 # skips the builds and the matrix; a locked worktree lands but stays.
 #   bash scripts/test-land-agent.sh        LIASCAPE_KEEP_TMP=1 keeps the temp folder (the last line says where)
@@ -221,6 +223,28 @@ PX_WHOLE=PASS land "$Q" --skip-review "case 5c"
 [ -z "$(cd "$R" && echo '// x' > app/shell/probe-lag.js && bash scripts/matrix-cells-for.sh --probes 2>/dev/null)" ] \
   && ok "a diagnostic probe (no PASS / FAIL) isn't selected" || bad "a diagnostic probe was selected"
 rm "$R/app/shell/probe-lag.js"
+
+# ---- 5d. --skip-matrix skips only the full run: an edited probe and a verdict's changed cells still run ----
+S=$R/.claude/worktrees/agent-s; mkagent agent-s
+echo '// lib:strip tightened' >> "$S/app/shell/probe-sidebar.js"; echo 'export const Card = 3;' > "$S/app/ui/src/components/CardPreview.tsx"
+commit_in "$S" "Tighten The Card Preview" app/shell/probe-sidebar.js app/ui/src/components/CardPreview.tsx
+sbase=$(tip)
+land "$S" --skip-review "case 5d" --skip-matrix "nightly run"
+grep -q -- '^matrix --probe probe-sidebar.js \[screen 2560x1440\]$' "$T/steps" && ok "--skip-matrix still runs an edited probe" \
+  || bad "--skip-matrix probe: $(grep '^matrix' "$T/steps")"
+grep -qx -- "matrix --changed $sbase" "$T/steps" && ok "--skip-matrix still runs a verdict's changed cells" \
+  || bad "--skip-matrix changed cells: $(grep '^matrix' "$T/steps")"
+[ $code = 0 ] && [ "$(git -C "$R" log -1 --format=%s lp-player)" = "Tighten The Card Preview" ] && ok "the changed-cells change lands under --skip-matrix" \
+  || bad "--skip-matrix changed: exit $code: $out"
+U=$R/.claude/worktrees/agent-u; mkagent agent-u
+echo 'export const store = 4;' > "$U/app/ui/src/store.ts"; echo '// another cell' >> "$U/app/shell/probe-new.js"
+commit_in "$U" "Change The Store Once More" app/ui/src/store.ts app/shell/probe-new.js
+land "$U" --skip-review "case 5d" --skip-matrix "nightly run"
+[ "$(grep '^matrix' "$T/steps")" = "matrix --probe probe-new.js" ] && grep -q "no full UI matrix (--skip-matrix): nightly run" <<<"$out" \
+  && ok "--skip-matrix skips a FULL verdict's run, said with its reason, the edited probe still run" \
+  || bad "--skip-matrix full: $(grep '^matrix' "$T/steps") / $out"
+[ $code = 0 ] && [ "$(git -C "$R" log -1 --format=%s lp-player)" = "Change The Store Once More" ] && ok "the full-verdict change lands under --skip-matrix" \
+  || bad "--skip-matrix full landing: exit $code: $out"
 
 # ---- 6. a code conflict stops with the file named, nothing moved ----
 C=$R/.claude/worktrees/agent-c; mkagent agent-c
