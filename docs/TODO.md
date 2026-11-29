@@ -326,6 +326,11 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       frame, likely invisible: check against a WE reference before porting.
 - [ ] Desktop pointer on Sway and other compositors: only Hyprland gives a global cursor (`signal/cursor.rs`; Sway's
       IPC has none), so elsewhere a scene sees only the pointer over its own surface.
+- [ ] The scene transport's budget test fails on a busy desktop: `tests/scene.rs::transport_meets_the_spike_budget`
+      measured its trivial scene at 77–116 fps against the 143 fps floor in four runs under the test lock (load average
+      8–10 from the desktop's own player, compositor and Electron; `stale_reuses` 380 of 1308 latches), with no
+      frame bad and worker CPU under 5 %. Find whether the frames are lost in the worker, the transport or the
+      headless compositor's clock, then fix that or judge the floor only when the CPU isn't contended.
 ## Backend structure
 - [ ] One source of truth for the player's command API: the C# adapter's request/result/event types
       (`src/backend/Player/`) are hand-written copies of `src/player/src/api/` shapes; a renamed field only shows up
