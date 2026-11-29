@@ -4,8 +4,8 @@
 #      --no-sandbox only where unprivileged user namespaces are refused (a stub `unshare` says which) or the user asks;
 #   2. the built image in distro trees that have no mpv, FFmpeg or SDL2, only what a desktop has (GL / EGL, Wayland,
 #      PipeWire, PulseAudio, VA-API, fontconfig, GTK): every ELF links (`ldd`), the image's libraries resolve inside it,
-#      and its backend, ffmpeg / ffprobe, liascape-player playing a clip through libmpv, the scene worker and Electron run
-#      (scripts/appimage/smoke.sh, with no network).
+#      and its backend, ffmpeg / ffprobe, liascape-player playing a clip through libmpv, the scene worker, the tray
+#      helper and Electron run (scripts/appimage/smoke.sh, with no network).
 #
 #   bash scripts/test-appimage.sh [--image FILE] [--distros "ubuntu-22.04 ubuntu-24.04 arch"] [--apprun-only]
 #   (default image: liascape-x86_64.AppImage at the repo root). The distro trees are made once (scripts/rootfs.sh, in

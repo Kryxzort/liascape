@@ -112,6 +112,14 @@ if [ -x "$L/liascape-scene-worker" ]; then
 else
   bad "no liascape-scene-worker in the image (scenes would never play)"
 fi
+if [ -x "$L/liascape-tray" ]; then
+  # an unknown flag: its usage exit (2) once it loaded, before any D-Bus; a loader error, any other exit or a signal is not
+  t="$(LD_BIND_NOW=1 "$L/liascape-tray" --smoke 2>&1)"; rc=$?
+  if [ "$rc" = 2 ] && grep -q "usage: liascape-tray" <<<"$t"; then ok "liascape-tray loads (its usage, exit 2)"
+  else bad "liascape-tray (exit $rc): $(tail -3 <<<"$t")"; fi
+else
+  bad "no liascape-tray in the image (\"Show a tray icon\" would show nothing)"
+fi
 # Chromium logs its missing D-Bus before the version: only the version line counts
 e="$("$L/electron/electron" --no-sandbox --version 2>&1)"; v="$(grep -m1 -E '^v[0-9]+\.' <<<"$e")"
 [ -n "$v" ] && ok "Electron runs ($v)" || bad "Electron: $(tail -3 <<<"$e")"

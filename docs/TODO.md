@@ -211,6 +211,10 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       `pw_stream_get_time_n` (0.3.50). Ubuntu 22.04 with PipeWire's own PPA (1.0.7) passes `scripts/test-appimage.sh`.
       Either the player reads the time another way on an older PipeWire (and Debian 12 joins the test's trees) or the
       release notes say 1.0.5.
+- [ ] The AppImage with the tray helper: rebuild it (`bash scripts/test-lock.sh bash scripts/build-appimage.sh`, heavy IO:
+      a night run) and run `scripts/test-appimage.sh` on all three trees. Its smoke check `liascape-tray loads` fails on
+      the image built before the tray landed (no `usr/lib/liascape/liascape-tray`); install.sh stages it, so the new
+      image should carry it.
 
 ## Upstream PRs (once the project is done)
 - [ ] Draft PRs offering the LWE fork's patches upstream (Almamu/linux-wallpaperengine), several small focused ones,
