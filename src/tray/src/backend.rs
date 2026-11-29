@@ -258,10 +258,14 @@ fn wants(event: &str) -> bool {
 
 /// Puts a state (`GET /tray`'s or the CLI's) into the menu; the setting turned off ends the tray (the backend also stops
 /// it: this is the case where a start raced the change)
-/// `unless` is asked as the state goes in, under the tray's own lock: a CLI's answer never replaces a backend's.
+/// `unless` is asked as the state goes in, under the tray's own lock: a CLI's answer never replaces a backend's, and its
+/// "off" never ends a tray a backend connected to meanwhile (that backend's own state decides).
 fn show(handle: &ksni::blocking::Handle<Tray>, json: &str, from: &str, unless: impl Fn() -> bool) -> bool {
     match serde_json::from_str::<State>(json) {
         Ok(st) if !st.show_tray_icon => {
+            if matches!(put(false, unless()), Put::Skip) {
+                return false;
+            }
             eprintln!("liascape-tray: \"Show a tray icon\" is off: exiting");
             handle.shutdown().wait();
             std::process::exit(0);
@@ -277,6 +281,24 @@ fn show(handle: &ksni::blocking::Handle<Tray>, json: &str, from: &str, unless: i
         Err(e) => eprintln!("liascape-tray: {from}: {e}"),
     }
     false
+}
+
+enum Put {
+    Show,
+    Exit,
+    Skip,
+}
+
+/// What a state read does: `superseded` = a newer source (a connected backend) holds the menu.
+/// Guard: a_superseded_answer_never_ends_the_tray
+fn put(show_tray_icon: bool, superseded: bool) -> Put {
+    if superseded {
+        Put::Skip
+    } else if show_tray_icon {
+        Put::Show
+    } else {
+        Put::Exit
+    }
 }
 
 fn refresh(handle: &ksni::blocking::Handle<Tray>, api: &Api) -> bool {
@@ -583,6 +605,15 @@ pub fn worker(rx: Receiver<Cmd>, handle: ksni::blocking::Handle<Tray>, slot: Slo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_superseded_answer_never_ends_the_tray() {
+        // the CLI's "off" read just before a backend connected: the backend's own state decides, not this one
+        assert!(matches!(put(false, true), Put::Skip));
+        assert!(matches!(put(true, true), Put::Skip));
+        assert!(matches!(put(false, false), Put::Exit));
+        assert!(matches!(put(true, false), Put::Show));
+    }
 
     #[test]
     fn a_chunked_answer_reads_whole() {

@@ -342,6 +342,9 @@ else
 fi
 export HOME=$T/home XDG_CONFIG_HOME=$T/home/.config XDG_CACHE_HOME=$T/home/.cache XDG_DATA_HOME=$T/home/.local/share
 export LIASCAPE_SECRETS=file # Helpers/SecretStore.cs: the Steam secrets never reach the session's keyring from a test
+# never the desktop's session bus, whichever auto-mute engine runs: a test backend puts no tray icon in the user's bar
+# (Helpers/TrayHelper.cs) and lia-mpris never reads the machine's players
+export DBUS_SESSION_BUS_ADDRESS=unix:path=$T/no-bus
 # Steam's servers for the library's tag / trailer look-ups and Browse's Workshop pages (Helpers/SteamWorkshopDetails.cs):
 # this file, never Steam — no id keys = no Workshop item has a public listing (probe-filters lib:steamTags adds one);
 # "@query" = the Workshop Browse lists to a page that doesn't stub /browse itself (no preview: /img would go out); its two

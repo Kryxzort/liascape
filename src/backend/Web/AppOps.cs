@@ -372,13 +372,23 @@ public static class AppOps
     public static string? PlayNamedPlaylist(string name)
     {
         if (!PlaylistService.ListNames().Contains(name) || PlaylistService.Load(name) is not { } p) return $"no playlist named \"{name}\"";
-        // what PlayPlaylist refuses, asked first: putting it in the bar also changes a rotation that runs
+        // what PlayPlaylist refuses, asked first: putting it in the bar also changes a rotation that runs.
+        // Guard: scripts/test-tray.sh § play-named
         if (p.VideoPaths.Count == 0) return "Playlist is empty";
         if (p.VideoPaths.All(x => PlayerHelper.UnplayableReason(x) != null)) return PlayerHelper.UnplayableReason(p.VideoPaths[0]);
+        if (PlayerStatus.MissingReason() is string missing) return missing;
+        var s = SettingsService.Load();
+        if (!EffAdvance(s, p.Settings) && EffInterval(s, p.Settings) == 0 && p.VideoPaths.Count > 1)
+            return "Set an interval greater than 0 to use timed playlists";
+        var prev = PlaylistService.LoadCurrentState();
         p.Name = name;
         SavePlaylistState(p);
         EventBus.Broadcast("playlist-changed", new { client = (string?)null });
-        return PlayPlaylist(p.VideoPaths, p.Settings) is { Length: > 0 } why ? why : null;
+        if (PlayPlaylist(p.VideoPaths, p.Settings) is not { Length: > 0 } why) return null;
+        // the player refused it (nothing in it can play now): the bar, and a rotation that runs, get theirs back
+        SavePlaylistState(prev ?? new CustomPlaylist());
+        EventBus.Broadcast("playlist-changed", new { client = (string?)null });
+        return why;
     }
 
     // A single wallpaper, as /apply plays it (the CLI's `liascape apply <path>`): null = it plays, else why not

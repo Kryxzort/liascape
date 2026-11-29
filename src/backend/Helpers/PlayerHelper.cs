@@ -199,14 +199,11 @@ public static class PlayerHelper
     }
 
     // "Play the playlist" turned off (the tray, `liascape stop-playlist`): the rotation ends and what plays stays, now a
-    // single wallpaper, looping (the program may have had its loop off: advance-on-end)
+    // single wallpaper, looping. The player's `destroy` sees to the loop: every program item starts with it on, and the
+    // armed end switch that turned it off is cancelled, which turns it back on (docs/player/modules/programs.md)
     public static void EndRotation()
     {
-        lock (_lock)
-        {
-            LiascapePlayerProgram.End();
-            SendCommand("set_property", "loop-file", "inf");
-        }
+        lock (_lock) LiascapePlayerProgram.End();
     }
 
     public static void Stop()

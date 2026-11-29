@@ -178,6 +178,10 @@ echo "== play-named: a playlist that can't play changes nothing"
 BAR=$(api "$U/playlist/state")
 check "play-named: an empty playlist → 409" "$(api -o /dev/null -w '%{http_code}' -X POST "$U/playlist/play-named" -d '{"name":"Evening"}')" "409"
 check "play-named: …and the playlist bar is as it was" "$(api "$U/playlist/state")" "$BAR"
+# refused only once it would be in the bar (a timed playlist with no interval): the bar and a running rotation keep theirs
+api -o /dev/null -X POST "$U/playlist/save" -d "{\"name\":\"Timed\",\"playlist\":{\"videoPaths\":[\"$T/lib/a.mp4\",\"$T/lib/b.mp4\"],\"settings\":{\"overrideGlobalSettings\":true,\"switchWhenVideoEnds\":false,\"intervalSeconds\":0}}}"
+check "play-named: a timed playlist with no interval → 409" "$(api -o /dev/null -w '%{http_code}' -X POST "$U/playlist/play-named" -d '{"name":"Timed"}')" "409"
+check "play-named: …and the playlist bar is as it was" "$(api "$U/playlist/state")" "$BAR"
 
 echo "== recent: /apply notes what played"
 : > "$T/lib/forest.mp4"; : > "$T/lib/ocean.mp4"
