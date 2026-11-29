@@ -2879,28 +2879,39 @@ app.whenReady().then(async () => {
     // no usable sign-in: the favourites pill says "Favourite on Steam" (its name; the reason as its tooltip) once the state lands,
     // keeping its box (motion off: nothing moves); a click opens the item's page in the Steam app (POST /steam/open-page {watch:
     // "favorite"}: the backend watches its state there) and sends no favourite; the pill stays as it was (Steam's own page takes
-    // the star). Shots steam-ws-fav-steam.png, steam-ws-fav-steam-live.png
+    // the star). Shots steam-ws-fav-steam-asked.png (its state still asked), steam-ws-fav-steam.png, steam-ws-fav-steam-live.png
     for (const motion of [true, false]) {
       await cell(`ws:favoriteSteam${motion ? "" : "Off"}`, async () => {
         const v = [];
         await setSettings({ morphs: motion, glows: true, liveWallpaperBehindAllTabs: false });
         await browseWs();
-        // the state answers 700 ms after it is asked (the sidebar settles 350 ms first): the swap lands well inside the sampling
-        await W({ fav: { signedIn: false, favorited: null }, favDelay: 700 });
+        // the state answers 1.5 s after it is asked (the sidebar settles 350 ms first), past the open's cascade (about 1 s) and well
+        // inside the sampling
+        await W({ fav: { signedIn: false, favorited: null }, favDelay: 1500 });
         const FAV = `${SIDE} [data-ws-fav]`;
         await page(`document.querySelectorAll(".scroll:not(.lib-scroll) .card:not(.skel-card):not([data-leaving]) .thumb-wrap")[0].click();`);
         if (!(await waitFor(() => js(`document.querySelector(${J(FAV)})?.dataset.wsFav === "loading"`), 2000))) return ["the pill never showed while its state was asked — proved nothing"];
-        await sleep(450); // the sidebar's open and its body's fade are over
-        const box0 = await js(`(() => { const e = document.querySelector(${J(FAV)}); return [e.offsetLeft, e.offsetTop, e.offsetWidth, e.offsetHeight]; })()`);
-        const smp = motion ? null : js(MO.SAMPLE({ tile: FAV }, 1100));
-        const fr = motion ? frames("", `(() => { const e = document.querySelector(${J(FAV)}); return [e.offsetLeft, e.offsetTop, e.offsetWidth, e.offsetHeight]; })()`, 1100) : null;
-        const f = motion ? await fr : null, s1 = motion ? null : await smp;
+        // the pill's box as drawn in the window, with its state; never offset*: while the open's cascade translates the hero row
+        // (sideMotion.ts) that row is the pill's offsetParent, so the offsets change origin as it ends and nothing on screen moves
+        const BOX = `(() => { const e = document.querySelector(${J(FAV)}), r = e.getBoundingClientRect(); return [r.x, r.y, r.width, r.height, e.dataset.wsFav]; })()`;
+        // the sidebar's open and its body's cascade are over; the state, still asked, lands inside the sampling
+        if (!(await waitFor(() => js(`!document.querySelector("${SIDE} .side-body.wait") && !document.querySelector(${J(SIDE)}).getAnimations({ subtree: true })
+          .some((a) => a.playState === "running" && a.effect?.getComputedTiming().iterations !== Infinity)`), 2500))) return ["the sidebar never came to rest — proved nothing"];
+        if (motion) await shot("ws-fav-steam-asked");
+        const box0 = await js(BOX);
+        if (box0[4] !== "loading") return [`the state landed before the pill was measured (${box0[4]}) — proved nothing`];
+        // both variants: the box and state per frame against box0 (the landing seen inside the sampling); motion off also: only
+        // opacity changes (motion-off.js)
+        const smp = motion ? null : js(MO.SAMPLE({ tile: FAV }, 2000));
+        const f = await frames("", BOX, 2000), s1 = motion ? null : await smp;
         const t = await page(`const t = document.querySelector(${J(FAV)}); return { state: t.dataset.wsFav, label: t.getAttribute("aria-label"),
           disabled: t.disabled, pressed: t.getAttribute("aria-pressed"), title: t.title };`);
         if (t.state !== "signed-out" || !/^Favourite on Steam/.test(t.label ?? "") || t.disabled || t.pressed !== null || !/Steam app/.test(t.title))
           v.push(`signed out: ${J(t)} (want "Favourite on Steam", enabled, no pressed state, the reason as its tooltip)`);
-        if (motion) { if (f.some((x) => x && x.some((n, k) => Math.abs(n - box0[k]) > 0.75))) v.push(`the pill moved or resized as its state landed: ${J(box0)}`); }
-        else { console.log(`        motion off: the pill ${MO.brief(s1.tile)}`); v.push(...MO.judge("motion off: the pill", s1.tile)); }
+        if (f[0]?.[4] !== "loading" || f.at(-1)?.[4] !== "signed-out") v.push(`the state didn't land inside the sampling (${f[0]?.[4]} → ${f.at(-1)?.[4]}) — proved nothing`);
+        const bad = f.findIndex((x) => !x || x.slice(0, 4).some((n, k) => Math.abs(n - box0[k]) > 0.75));
+        if (bad >= 0) v.push(`the pill moved or resized as its state landed: ${J(box0.slice(0, 4))} → frame ${bad}/${f.length} ${J(f[bad])}`);
+        if (!motion) { console.log(`        motion off: the pill ${MO.brief(s1.tile)}`); v.push(...MO.judge("motion off: the pill", s1.tile)); }
         v.push(...await steamOpenClick(FAV, { watch: "favorite" }, "/workshop/favorite"));
         const t2 = await page(`const t = document.querySelector(${J(FAV)}); return { state: t.dataset.wsFav, pop: !!t.querySelector(".ico-pop") };`);
         if (t2.state !== "signed-out" || t2.pop) v.push(`after the click: ${J(t2)} (want unchanged, no pop)`);

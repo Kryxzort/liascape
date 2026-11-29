@@ -30,12 +30,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        (an audible click on a tone; music likely hides it). The owner accepts no gap: make the wrap gapless (and the
        head `audio_delay_bias` trims) without desyncing A/V, patching libmpv if mpv offers no way.
 
-29. [ ] (blocks landings: a landing now runs every cell of an edited probe, so any change to probe-steam stops on it)
-       probe-steam `ws:favoriteSteam` fails on lp-player's own UI, alone and in the whole probe: "the pill moved or
-       resized as its state landed: [182,0,53,25]" (its `Off` variant passes). probe-icons `icon:centre:filters` failed
-       once in the whole probe ("button.wf-seg.e[Hide Favourites] hover: the glyph is off its chip's centre by (-2.83,
-       -0.47)") and passes alone: a hover read mid-motion; find what an earlier cell leaves.
-
 30. [ ] (owner) Closing the item sidebar puts the card back exactly where it was on screen before it opened (Library and
        Browse, however it closes: the X, Esc, a click, a shortcut). Opening keeps the card's row in place
        (`app/ui/src/hooks/gridKeys.ts` `keepCardInView`, probe-sidebar `lib:reflow`) and then scrolls it whole into view;
@@ -249,6 +243,18 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
 - [ ] Probe cells out of step with today's app: `probe-steam ws:comment*` assume a window short enough for the comments
       to start below the fold (pass at 480 px, fail on a taller one: size the window in the cell); `probe-steam
       steam:sub:keepMenu` fails about one full run in two.
+- [ ] probe-steam cells that failed once each in a whole probe (two runs on one tree, the machine loaded;
+      `steam:modal:error` passes alone): `steam:modal:error` and `steam:modal:confirm` ("ERROR Cannot read properties
+      of null (reading 'click')": what the cell clicks is gone or not there yet; `openPw()` clicks
+      `[data-steam-signin="password"]` without waiting for it), and `look:dlCentre` ("1920x1080: no arrow pixels at
+      rest — proved nothing": the card's download button not shown yet at that size). Make each wait for what it
+      clicks or measures.
+- [ ] probe-icons `icon:centre:libSide` failed in both whole probes of one tree, each time on the Library sidebar's
+      "Open in your default app" chip at 840×700 at rest, its glyph drawn in the close-up: once "a chip shows only
+      when hovered and it isn't its ::before" (no chip pixels between its captures with and without the chip), once
+      "no glyph pixels — proved nothing" (none between those with and without the glyph). Likely a capture taken
+      before the page repainted after `pixel-centre.js` changed its style (it waits 120 ms): check, then wait for a
+      frame drawn after the change.
 - [ ] A preset's "Download it again" (the sidebar's needs-base notice, `BaseNotice` in `components/ItemSide.tsx`) reads
       its one-off route once when it opens and never again: a download-mode change or a sign-out under the open sidebar
       keeps the old route, so a one-off read under "Use the Steam app" shows disabled "Sign in to Steam to download without

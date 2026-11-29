@@ -10,8 +10,9 @@
 //   PXC.tolerance(r, dpr)          → the `tol` the window's device pixel ratio can resolve (below)
 //
 // Three captures of the chip's area: A as shown, B with the glyph hidden (visibility), C with the whole chip hidden. The
-// glyph's box = the pixels where A ≠ B, the chip's box = where B ≠ C (its fill, its edge or ring), both read only inside the
-// chip's layout box and 2 device pixels around it (a change elsewhere — a hover moving off the hidden chip — isn't the chip);
+// glyph's box = the pixels where A ≠ B (less the chip's own edge specks, `speck`), the chip's box = where B ≠ C (its fill,
+// its edge or ring), both read only inside the chip's layout box and 2 device pixels around it (a change elsewhere — a hover
+// moving off the hidden chip — isn't the chip);
 // (dx, dy) = the glyph box's centre minus the chip box's, in css px. Both selectors must match one element each (the first match is used).
 // A fourth capture, as shown again, must match the first (else something moved under the chip meanwhile: the measurement
 // is retried, up to `tries` times, then reported as an error rather than a wrong offset: where it changed, and both
@@ -55,12 +56,14 @@ async function once(win, { chip, glyph, css = "", png = null, pad = 6, glyphThre
     const { width: W, height: H } = A.getSize(), scale = W / rect.width;
     const X0 = Math.max(0, Math.floor((b.x - rect.x) * scale) - 2), X1 = Math.min(W - 1, Math.ceil((b.x + b.w - rect.x) * scale) + 2);
     const Y0 = Math.max(0, Math.floor((b.y - rect.y) * scale) - 2), Y1 = Math.min(H - 1, Math.ceil((b.y + b.h - rect.y) * scale) + 2);
-    const box = (P, Q, t) => {
+    const inside = (x, y) => x >= X0 && x <= X1 && y >= Y0 && y <= Y1;
+    const differs = (P, Q, t) => (x, y) => { const i = (y * W + x) * 4;
+      return inside(x, y) && Math.abs(P[i] - Q[i]) + Math.abs(P[i + 1] - Q[i + 1]) + Math.abs(P[i + 2] - Q[i + 2]) > t; };
+    const box = (P, Q, t, skip = () => false) => {
+      const hit = differs(P, Q, t);
       let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, n = 0;
-      for (let y = Y0; y <= Y1; y++) for (let x = X0; x <= X1; x++) {
-        const i = (y * W + x) * 4, d = Math.abs(P[i] - Q[i]) + Math.abs(P[i + 1] - Q[i + 1]) + Math.abs(P[i + 2] - Q[i + 2]);
-        if (d > t) { n++; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
-      }
+      for (let y = Y0; y <= Y1; y++) for (let x = X0; x <= X1; x++)
+        if (hit(x, y) && !skip(x, y)) { n++; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
       return { n, b: [x0, y0, x1, y1], cx: (x0 + x1 + 1) / 2, cy: (y0 + y1 + 1) / 2 };
     };
     const a = A.toBitmap(), bb = B.toBitmap(), c = C.toBitmap();
@@ -70,7 +73,18 @@ async function once(win, { chip, glyph, css = "", png = null, pad = 6, glyphThre
       const pngs = png ? [A, A2].map((P, i) => { const f = png.replace(/\.png$/, `-moved${i}.png`); fs.writeFileSync(f, P.resize({ width: W * 8, quality: "good" }).toPNG()); return f; }).join(", ") : null;
       return { moved: mv.n, where: mv.b, chipAt: [X0, Y0, X1, Y1], pngs };
     }
-    const g = box(a, bb, glyphThresh), k = box(bb, c, chipThresh);
+    const ink = differs(a, bb, glyphThresh), chipPx = differs(bb, c, chipThresh);
+    const around = (x, y) => [-1, 0, 1].flatMap((dy) => [-1, 0, 1].map((dx) => [x + dx, y + dy]));
+    // a speck of the chip's own edge: hiding the glyph repaints a strip of the chip, and where the strip's end cuts its rounded
+    // edge that edge is antialiased anew (one pixel just over glyphThresh stretched a centred glyph's box to the chip's side).
+    // At most 2 connected pixels on the chip's outline; a glyph that really reaches the edge comes with its strokes
+    const speck = (x, y) => {
+      if (!around(x, y).some(([u, w]) => !chipPx(u, w))) return false;
+      const seen = new Set([`${x},${y}`]), todo = [[x, y]];
+      while (todo.length && seen.size <= 2) for (const [u, w] of around(...todo.pop())) if (ink(u, w) && !seen.has(`${u},${w}`)) { seen.add(`${u},${w}`); todo.push([u, w]); }
+      return seen.size <= 2;
+    };
+    const k = box(bb, c, chipThresh), g = box(a, bb, glyphThresh, k.n ? speck : undefined);
     if (png) fs.writeFileSync(png, A.resize({ width: W * 8, quality: "good" }).toPNG());
     return { dx: (g.cx - k.cx) / scale, dy: (g.cy - k.cy) / scale, glyphPx: g.n, chipPx: k.n, glyph: g.b, box: k.b, css: [b.w, b.h], scale };
   } finally {
