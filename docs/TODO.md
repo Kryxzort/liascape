@@ -324,6 +324,11 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       8–10 from the desktop's own player, compositor and Electron; `stale_reuses` 380 of 1308 latches), with no
       frame bad and worker CPU under 5 %. Find whether the frames are lost in the worker, the transport or the
       headless compositor's clock, then fix that or judge the floor only when the CPU isn't contended.
+- [ ] (owner) Test homes and scratch in RAM: the suites' private HOME / XDG dirs and the UI matrix's scratch go under
+      `/dev/shm` (a switch moves them back to disk), so runs write less to the SSD and don't wait for it to cool. Build
+      trees and downloads stay on disk; each run caps what it may put in RAM, falls back to disk when there is too
+      little free, and removes its own on every exit, a killed run included.
+
 ## Backend structure
 - [ ] One source of truth for the player's command API: the C# adapter's request/result/event types
       (`src/backend/Player/`) are hand-written copies of `src/player/src/api/` shapes; a renamed field only shows up
