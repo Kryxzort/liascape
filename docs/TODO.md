@@ -22,6 +22,11 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
          frames over budget spend and cut it, repeated three times a side.
        Never more requests to steamcommunity.com than now (`SteamGate`). Guard: the bench's numbers before / after, a probe
        cell per behaviour added.
+       - Paging can stall after the typing pause (`app/ui/src/store/index.ts` `loadMore`'s guard uses up the observer's
+         callback, and nothing re-arms it in `views/Browse.tsx` when the query returns to the kept list): re-arm it, with
+         a probe-steam cell.
+       - A source pill clicked within 200 ms of typing can be overwritten by the search timer's kept list (`setSource`
+         leaves `searchTimer` running): clear the timer, with a probe-steam cell.
 
 12. [ ] (owner) Build the sidebar's presets row as look B (owner's pick): three fanned preset thumbnails leading,
        "2 presets made for this scene" (mock-up: the night notes of 2026-11-27); it replaces the built look A.
