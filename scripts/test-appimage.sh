@@ -71,6 +71,22 @@ else ok "the user's LIASCAPE_ELECTRON_NO_SANDBOX=0 wins"; fi
 s="$(start yes LIASCAPE_ELECTRON_NO_SANDBOX=1)"
 grep -q -- "--no-sandbox" <<<"$s" && ok "the user's LIASCAPE_ELECTRON_NO_SANDBOX=1 wins" || bad "LIASCAPE_ELECTRON_NO_SANDBOX=1 was ignored"
 
+echo "== the build's own guards"
+# a toolchain being replaced has no stamp until it is in: an interrupted change of version, then the old version asked for
+# again, must install, not trust the old stamp over a deleted folder
+eval "$(sed -n '/^once() {/,/^}/p; /^done_() {/p' "$ROOT/scripts/appimage/provision.sh")"
+TOOLS="$T/tools"; mkdir -p "$TOOLS"; done_ node 1
+once node 1 && bad "a recorded toolchain is installed again"
+once node 2 || bad "a changed version isn't installed (proved nothing)"
+once node 1 && ok "an interrupted toolchain change leaves no stamp" || bad "an interrupted toolchain change kept the old version's stamp"
+# one build per cache: a second waits (no rootfs, no network: a curl that fails, a rootfs folder of its own)
+mkdir -p "$T/cache" "$T/nonet"; printf '#!/bin/sh\nexit 1\n' > "$T/nonet/curl"; chmod 755 "$T/nonet/curl"
+(exec 8>"$T/cache/.lock"; flock 8
+ LIASCAPE_APPIMAGE_CACHE="$T/cache" LIASCAPE_ROOTFS_DIR="$T/rootfs" PATH="$T/nonet:$PATH" \
+   timeout 3 bash "$ROOT/scripts/build-appimage.sh" 8>&- > "$T/second.log" 2>&1; echo "$?" > "$T/second.rc")
+[ "$(cat "$T/second.rc")" = 124 ] && grep -q "another AppImage build" "$T/second.log" && ok "a second build of one cache waits" \
+  || bad "a second build of one cache didn't wait (exit $(cat "$T/second.rc")): $(tail -2 "$T/second.log")"
+
 if [ "$APPRUN_ONLY" = 0 ]; then
   [ -s "$IMAGE" ] || { bad "no image at $IMAGE (build it: bash scripts/build-appimage.sh)"; exit 1; }
   R="$ROOT/scripts/rootfs.sh"
@@ -111,6 +127,10 @@ if [ "$APPRUN_ONLY" = 0 ]; then
       bash "$R" run "${key[@]}" "$tree" -- bash -c "$inst && echo $want > /.liascape-test-pkgs" "$(echo "$pkgs" | tr -s ' \n' ' ')" \
         || { bad "$d: installing the desktop's packages"; continue; }
     fi
+    # the host's resolver list as it is now, a loopback stub too (a networked run shares the host's network)
+    printf 'nameserver 127.0.0.53\nnameserver 192.0.2.7\n' > "$T/resolv.conf"
+    got="$(LIASCAPE_RESOLV_CONF="$T/resolv.conf" bash "$R" run "$tree" -- cat /etc/resolv.conf 2>&1)"
+    [ "$got" = "$(cat "$T/resolv.conf")" ] && ok "$d: the tree resolves as the host does now" || bad "$d: the tree's resolv.conf is '$got'"
     bash "$R" run --no-net --ro-bind "$IMAGE:/liascape.AppImage" --ro-bind "$ROOT/scripts/appimage/smoke.sh:/smoke.sh" "$tree" \
       -- bash /smoke.sh > "$T/smoke-$d.log" 2>&1
     rc=$?

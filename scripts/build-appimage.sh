@@ -31,6 +31,11 @@ TREE=appimage-build
 IMAGE="$ROOT/liascape-x86_64.AppImage"
 R="$ROOT/scripts/rootfs.sh"
 
+mkdir -p "$C"
+# one build per cache at a time: each deletes and remakes the folders another would be compiling in
+exec 9>"$C/.lock"
+flock -n 9 || { echo "another AppImage build holds $C: waiting"; flock 9; }
+
 bash "$R" fetch ubuntu-22.04
 [ -e "$(bash "$R" path "$TREE")/.rootfs-ready" ] || { echo "==> the build tree ($TREE, from ubuntu-22.04)"; bash "$R" clone ubuntu-22.04 "$TREE"; }
 mkdir -p "$C/opt" "$C/work"

@@ -39,8 +39,10 @@ if [ "$(cat "$stamp" 2>/dev/null)" != "$want" ]; then
 fi
 
 mkdir -p "$TOOLS" "$HOME"
-once() { # once <name> <version>: true when <name> is not yet at <version> (and records it when the caller succeeds)
-  [ "$(cat "$TOOLS/.$1" 2>/dev/null)" != "$2" ]
+once() { # once <name> <version>: true when <name> is not yet at <version> (done_ records it when the caller succeeds)
+  [ "$(cat "$TOOLS/.$1" 2>/dev/null)" != "$2" ] || return 1
+  # what is there is about to be replaced: an interruption must not leave it recorded. Guard: scripts/test-appimage.sh
+  rm -f "$TOOLS/.$1"
 }
 done_() { echo "$2" > "$TOOLS/.$1"; }
 

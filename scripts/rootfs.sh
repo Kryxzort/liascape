@@ -14,6 +14,7 @@
 #   rootfs.sh path <name>                 where <name> lives
 #
 # <distro>: ubuntu-22.04, ubuntu-24.04, arch. Trees live in $LIASCAPE_ROOTFS_DIR (default ~/.cache/liascape/rootfs).
+# LIASCAPE_RESOLV_CONF (default /etc/resolv.conf): the resolver list a tree gets at every run.
 # Root inside is the calling user outside: what CMD writes to a bound folder belongs to them. Inside the chroot /run is the
 # tree's own, so no host daemon socket (nscd, the session bus) is reachable from it.
 set -euo pipefail
@@ -67,9 +68,6 @@ cmd_fetch() {
   esac
   # (Arch's tarball also holds its package list beside the tree)
   if [ "$top" != . ]; then in_ns bash -c 'mv "$1/$2" "$3" && rm -rf "$1"' _ "$tree.part" "$top" "$tree"; else mv "$tree.part" "$tree"; fi
-  # resolving inside: the host's resolver list (a stub on 127.0.0.53 or an nscd socket outside the chroot wouldn't answer)
-  in_ns bash -c 'rm -f "$1/etc/resolv.conf"; grep -E "^nameserver" /etc/resolv.conf | grep -vE " 127\.0\.0\.5[0-9]$" > "$1/etc/resolv.conf" || true
-                 [ -s "$1/etc/resolv.conf" ] || echo "nameserver 1.1.1.1" > "$1/etc/resolv.conf"' _ "$tree"
   case "$d" in
     arch)
       # pacman checks free space against mounts the chroot doesn't have, and needs a mirror and its keys
@@ -143,6 +141,11 @@ cmd_enter() {
   done
   shift
   ip link set lo up 2>/dev/null || true
+  # the host's resolver list as it is now: a kept tree outlives the network it was made on, and a package's own
+  # resolv.conf may link into /run. A loopback stub stays: a networked run shares the host's network. Renamed into place,
+  # as another run may be reading it. Guard: scripts/test-appimage.sh
+  cat "${LIASCAPE_RESOLV_CONF:-/etc/resolv.conf}" > "$t/etc/.resolv.$$"
+  mv -fT "$t/etc/.resolv.$$" "$t/etc/resolv.conf"
   exec chroot "$t" /usr/bin/env -i HOME=/root TERM="${TERM:-dumb}" LANG=C.UTF-8 \
     PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin "$@"
 }
