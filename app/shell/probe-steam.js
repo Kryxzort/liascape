@@ -258,6 +258,10 @@
 //                         Workshop's list back with no /browse; the search again → its list, no /browse; Refresh → one /browse
 //   browse:moreWhileTyping the list's next page landing in the typing pause of a search: no later page asked for the search
 //                         (it isn't the list shown); the search's own list after the pause
+//   browse:moreAfterTyping a search typed and taken back inside the typing pause, the list's next page landing in between or
+//                         still on its way: the next page is asked again without a scroll
+//   browse:pillWhileTyping a source pill clicked inside a search's typing pause: that source's fresh list stays, asked once,
+//                         not a list kept from before
 //   browse:appPresence    "Use the Steam app": the window open, on any tab → POST /steam/app-presence at the interval the
 //                         backend names (no gap across tab switches, no body, nothing on pagehide); another mode: none, and a
 //                         switch to one stops them at once
@@ -478,10 +482,13 @@ const STUB = `(() => {
         window.__moreArm = false;
         return new Promise((go) => { (window.__moreHeld ??= []).push({ page: b.page, go }); }).then(six);
       }
-      // __probe_search_lists (browse:recent): a Workshop search answers a list of its own, q-<search>-1…3
-      if (b.filter && b.query && localStorage.getItem("__probe_search_lists") === "1")
-        return res(b.page > 1 ? [] : [1, 2, 3].map((i) => ({ ...items[i - 1], title: "q-" + b.query + "-" + i, workshopId: String(932000 + i),
-          pageUrl: "https://steamcommunity.com/sharedfiles/filedetails/?id=" + (932000 + i) })));
+      // __probe_search_lists (browse:recent): a Workshop search answers a list of its own, q-<search>-1…3; W.searchNew = ms
+      // (browse:pillWhileTyping): the site's list changed since, q-<search>-new-1…3, answered after that long
+      if (b.filter && b.query && localStorage.getItem("__probe_search_lists") === "1") {
+        const list = b.page > 1 ? [] : [1, 2, 3].map((i) => ({ ...items[i - 1], title: "q-" + b.query + (W.searchNew ? "-new-" : "-") + i, workshopId: String(932000 + i),
+          pageUrl: "https://steamcommunity.com/sharedfiles/filedetails/?id=" + (932000 + i) }));
+        return W.searchNew ? new Promise((r) => setTimeout(r, W.searchNew)).then(() => res(list)) : res(list);
+      }
       const y = Y();
       // y.endless: every later Workshop page holds six more (the list never ends: its placeholders stay)
       if (y?.endless && !b.list && b.page > 1) return res(Array.from({ length: 6 }, (_, i) => ({ ...y.page[0], title: "ws-p" + b.page + "-" + i,
@@ -5406,6 +5413,97 @@ app.whenReady().then(async () => {
         if (t[0] !== "q-rain-1") v.push(`after the pause the grid shows ${J(t.slice(0, 4))} (want the search's list, q-rain-1 first)`);
       } finally {
         await js(`window.__moreArm = false; for (const h of (window.__moreHeld ?? []).splice(0)) h.go(); localStorage.removeItem("__probe_more_hold"); localStorage.removeItem("__probe_search_lists"); true`);
+        await search(""); await sleep(300);
+      }
+      return v;
+    });
+
+    // browse:moreAfterTyping — a letter typed and taken back inside the typing pause leaves the list as it was, paging on: the
+    // next page is asked again by itself, the grid not touched. landed: the held page lands in the pause (the placeholders'
+    // ask is refused there); onItsWay: it is still held when the search is taken back (the list's return drops it)
+    await cell("browse:moreAfterTyping", async () => {
+      const v = [];
+      await js(`localStorage.setItem("__probe_search_lists", "1"); localStorage.setItem("__probe_more_hold", "1"); true`);
+      try {
+        for (const how of ["landed", "onItsWay"]) {
+          await browseWs(SIGNED_OUT);
+          await sleep(500);
+          await js(`window.__moreArm = true; const s = document.querySelector(".scroll.br-scroll"); s.scrollTop = s.scrollHeight; true`);
+          const held = await waitFor(() => js(`window.__moreHeld?.[0]?.page ?? 0`), 3000);
+          if (!held) { v.push(`${how}: the Workshop's next page was never asked after the hold was armed — proved nothing`); continue; }
+          const r = await page(`const i = document.querySelector(".tsearch input.search"), set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+            const type = (q) => { set.call(i, q); i.dispatchEvent(new Event("input", { bubbles: true })); };
+            const t0 = performance.now();
+            type("r");
+            if (${how === "landed"}) for (const h of window.__moreHeld.splice(0)) h.go();
+            await new Promise((r) => setTimeout(r, 100));
+            const landed = !!document.querySelector('.br-scroll [data-title="ws-p${held}-0"]');
+            const n = window.__st.browses.length;
+            type("");
+            const typed = performance.now() - t0;
+            await new Promise((r) => setTimeout(r, 1200));
+            const sc = document.querySelector(".scroll.br-scroll"), b = sc.getBoundingClientRect();
+            return { landed, typed, asked: window.__st.browses.slice(n).map((x) => [x.page, x.query ?? ""]), searched: window.__st.browses.some((x) => x.query),
+              inView: [...sc.querySelectorAll(".skel-card")].some((e) => { const c = e.getBoundingClientRect(); return c.bottom > b.top && c.top < b.bottom; }) };`);
+          console.log(`        moreAfterTyping ${how}: page ${held} held, ${J({ ...r, asked: r.asked.slice(0, 4) })}`);
+          if (r.typed > 190 || r.searched) v.push(`${how}: the search was taken back after ${Math.round(r.typed)} ms (its own read went out: ${r.searched}) — past the pause, proved nothing`);
+          if (r.landed !== (how === "landed")) v.push(`${how}: page ${held} in the grid before the search was taken back: ${r.landed} — proved nothing`);
+          const next = how === "landed" ? held + 1 : held;
+          if (!r.asked.some(([p, q]) => p === next && q === "")) v.push(`${how}: page ${next} was never asked again after the search was taken back (asked ${J(r.asked)}, placeholders in view: ${r.inView}): paging stopped`);
+          if (r.asked.some(([p]) => p === 1)) v.push(`${how}: the list itself was asked again (${J(r.asked)}): it was kept`);
+          await js(`window.__moreArm = false; for (const h of (window.__moreHeld ?? []).splice(0)) h.go(); true`);
+        }
+      } finally {
+        await js(`window.__moreArm = false; for (const h of (window.__moreHeld ?? []).splice(0)) h.go(); localStorage.removeItem("__probe_more_hold"); localStorage.removeItem("__probe_search_lists"); true`);
+        await search(""); await sleep(300);
+      }
+      return v;
+    });
+
+    // browse:pillWhileTyping — a source pill asks its list afresh, also right after typing: the Workshop's "rain" kept from
+    // before; on a web source "rain" typed and the Workshop's pill clicked inside the typing pause: the Workshop's new "rain"
+    // list (slower than the pause) is the one that shows, asked once
+    await cell("browse:pillWhileTyping", async () => {
+      const v = [];
+      const srcs = (await http("GET", "/sources")).json;
+      const wsName = srcs.find((s) => s.supportsTagFilter && s.available)?.name;
+      const web = srcs.find((s) => s.supportsSearch && !s.supportsTagFilter && !s.supportsLocalFilter && s.available)?.name;
+      if (!wsName || !web) return [`no Workshop source (${wsName}) or no web source (${web}) — proved nothing`];
+      const titles = () => js(`[...document.querySelectorAll(".scroll:not(.lib-scroll) .card:not(.skel-card):not([data-leaving]) .lib-title > span")].filter((e) => e.checkVisibility()).map((e) => e.textContent)`);
+      const firstIs = (t) => waitFor(async () => (await titles())[0] === t, 3000);
+      const pill = (name) => page(`const p = [...document.querySelectorAll(".pill-strip > .pill")].find((e) => e.textContent.trim() === ${J(name)}); p?.click(); return !!p;`);
+      await js(`localStorage.setItem("__probe_search_lists", "1"); true`);
+      try {
+        await browseWs(SIGNED_OUT);
+        await search("rain");
+        if (!(await firstIs("q-rain-1"))) return [`the search "rain" never showed its list (${J(await titles())}) — proved nothing`];
+        await search("");
+        if (!(await firstIs("ws-1"))) return [`the Workshop's list never came back (${J(await titles())}) — proved nothing`];
+        // "rain" is kept: typed again it asks nothing
+        const k0 = (await browses()).length;
+        await search("rain"); await firstIs("q-rain-1"); await sleep(400);
+        if ((await browses()).slice(k0).some((b) => b.page === 1)) return [`"rain" again asked the Workshop: its list isn't kept — proved nothing`];
+        await search(""); await firstIs("ws-1");
+        if (!(await pill(web))) return [`no ${web} pill — proved nothing`];
+        await sleep(600);
+        await W({ searchNew: 700 });
+        const n0 = (await browses()).length;
+        const r = await page(`const i = document.querySelector(".tsearch input.search"); if (!i) return null;
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(i, "rain"); i.dispatchEvent(new Event("input", { bubbles: true }));
+          const t0 = performance.now(); await new Promise((r) => setTimeout(r, 60));
+          [...document.querySelectorAll(".pill-strip > .pill")].find((e) => e.textContent.trim() === ${J(wsName)}).click();
+          return { ms: performance.now() - t0 };`);
+        if (!r) return [`no search box on ${web} — proved nothing`];
+        await sleep(1600);
+        const asked = (await browses()).slice(n0).map((b) => [b.source, b.page, b.query ?? "", !!b.filter]);
+        const t = await titles();
+        console.log(`        pillWhileTyping: the pill ${Math.round(r.ms)} ms after typing on ${web}; asked ${J(asked)}; shown ${J(t.slice(0, 3))}`);
+        if (r.ms > 190) v.push(`the pill was clicked ${Math.round(r.ms)} ms after typing — past the pause, proved nothing`);
+        if (asked.filter((a) => a[1] === 1 && a[3] && a[2] === "rain").length !== 1) v.push(`the Workshop's "rain" asked ${J(asked)} (want its first page once)`);
+        if (t[0] !== "q-rain-new-1") v.push(`the Workshop shows ${J(t.slice(0, 3))} (want its fresh list, q-rain-new-1 first): a list kept from before replaced the one its pill asked`);
+      } finally {
+        await W({ searchNew: 0 });
+        await js(`localStorage.removeItem("__probe_search_lists"); true`);
         await search(""); await sleep(300);
       }
       return v;

@@ -178,6 +178,10 @@ export const Browse = memo(function Browse({ onShowInLibrary }: { onShowInLibrar
   // any placeholder near the view asks for the next page, not only the first: a jump past it (End, the scrollbar dragged
   // to the bottom) lands among the later ones, and the first would never come into range. Observing fires an initial
   // callback, so the re-run after a page lands keeps loading while placeholders are STILL in range. Guard: probe-layout tabs:browse
+  // The re-run when the shown list answers what is asked again, and on a list's identity, not its length: a search taken back
+  // brings the kept list back as it was, after an ask loadMore refused in the typing pause or with the page on its way dropped.
+  // Never on `loading`: a page that fails would ask again at once, in a loop. Guard: probe-steam browse:moreAfterTyping
+  const answers = useStore((s) => browseRequestKey(s) === s.browseFor);
   useEffect(() => {
     const sc = scrollRef.current;
     const els = sc ? sc.querySelectorAll(":scope > .grid > .skel-card") : [];
@@ -185,7 +189,7 @@ export const Browse = memo(function Browse({ onShowInLibrary }: { onShowInLibrar
     const io = new IntersectionObserver((e) => { if (e.some((x) => x.isIntersecting)) loadMore(); }, { root: sc, rootMargin: "400px" });
     for (const el of els) io.observe(el);
     return () => io.disconnect();
-  }, [loadMore, hasMore, wallpapers.length]);
+  }, [loadMore, hasMore, wallpapers, answers]);
 
   // the focused item (a search / sort / filter reload may drop it for a moment: the sidebar keeps the last copy it had)
   // (or an item the list doesn't hold, shown on purpose: a preset's base scene, store showBrowseItem)

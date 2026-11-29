@@ -693,6 +693,9 @@ export const useStore = create<State>((set, get) => ({
   // source the user switched to and replaces (or extends) its list, under the new source's pill (seen in the
   // morph probe: MotionBgs' list shown under "Wallpaper Engine (Local)")
   async reload(o) {
+    // every reload reads the search as it is now: a typing pause still running has nothing left to ask, and at its end it would
+    // show a list kept from before over the one a source pill or Refresh asked. Guard: probe-steam browse:pillWhileTyping
+    clearTimeout(searchTimer);
     // a local set is the page's own: no /browse and no placeholders (hasMore false); the shown set follows the store's
     // favourites and library. Guard: probe-steam yours:noScan, yours:big
     // the Hidden row's ✓ the same: Browse shows the source's hidden cards from the store (Browse.tsx). Guard: probe-hidden hide:filter
