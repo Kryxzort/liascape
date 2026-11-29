@@ -31,8 +31,8 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
 
 23. [ ] **Packaging** (first-release blocker): `scripts/PKGBUILD` (`liascape-git`) builds clean on Arch (`makechrootpkg -c`), `namcap` is clean but
        for accepted warnings, and the package passed an install test as a throwaway user. Left:
-       - [ ] Publish `liascape-git` to the AUR (first drop `zlib` from its depends if still nothing links it: `namcap`
-             flags it).
+       - [ ] Make the AUR package ready to upload, never upload it (owner: the AUR upload waits until the owner is
+             present). First drop `zlib` from its depends if still nothing links it (`namcap` flags it).
        - [ ] An AppImage that runs where mpv / FFmpeg aren't installed: `scripts/build-appimage.sh` packs install.sh's
              staged tree and its own Electron but links the build machine's libraries. Build on an old glibc (an Ubuntu
              22.04 container); bundle libmpv and its FFmpeg, libplacebo, libass, SDL2, harfbuzz/freetype, lz4,
@@ -61,7 +61,8 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        (recent, favourites, the playlist, search) and its look.
 
 27. [ ] (owner) **The first release**: the "Before the first release" section's items done (compatibility back on,
-       the changelog from commits, `LegacyTakeover.cs` deleted), a version tag, the AUR package and the AppImage published,
+       the changelog from commits, `LegacyTakeover.cs` deleted), a version tag, the AppImage published (the AUR upload
+       only with the owner present),
        and hyped-up release notes (owner: "write the first release as hyped up") with the README's GIFs. Then straight on
        to the rest of this queue for the next release.
 
