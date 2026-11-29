@@ -4,7 +4,7 @@ import { PRESET_TAG, browseRequestKey, filterOf, hiddenOnSource, presetsOn, useS
 import { Card } from "../components/Card";
 import { NoMatch, WorkshopFilterColumn } from "../components/WorkshopFilterColumn";
 import { facetsOf } from "../components/facets";
-import { WF_GROUPS, knownTags, localMatcher, useFilterPanel } from "../components/workshopFilter";
+import { TYPE_TAGS, knownTags, localMatcher, useFilterPanel, withoutType } from "../components/workshopFilter";
 import { SidePanel, SelectionNote } from "../components/SidePanel";
 import { SIDE_CLOSE_MS, useLinger } from "../hooks/useLinger";
 import { useSideMotion } from "../hooks/useSideMotion";
@@ -23,7 +23,7 @@ import { setBrowseFocusShown } from "../hooks/useBrowseFocusShown";
 import { usePresence } from "../hooks/usePresence";
 // never hijack Ctrl+A / Delete etc. while typing in a field or holding a slider
 import { shortcutsBlocked as typing } from "../hooks/rangeDrag";
-import type { LibraryItem, Wallpaper, WorkshopFilter } from "../api/client";
+import type { LibraryItem, Wallpaper } from "../api/client";
 import { inLibrary, libraryCopy, libraryKeys } from "./libraryMatch";
 import { FAVORITES_TAG, HIDDEN_TAG, LIBRARY_TAG, buildLocalSet, byFavorites, effectiveLocalSort, hideSets, isLocalSet, libraryCards } from "./localSet";
 import { actionBlocked, isWorkshopItem, subscribeIsDownload } from "../components/subscribeMode";
@@ -43,10 +43,6 @@ function sortBrowse(list: Wallpaper[], idx: number): Wallpaper[] {
   }
 }
 
-// a scene's presets list ignores Type, as the Workshop does for it (the backend's WorkshopTags.ForPresets): every item is a preset
-const TYPE_TAGS = new Set(WF_GROUPS.find((g) => g.id === "type")!.subs[0].tags.map((t) => t.tag).concat(PRESET_TAG));
-const withoutType = (f: WorkshopFilter): WorkshopFilter =>
-  ({ ...f, include: f.include.filter((t) => !TYPE_TAGS.has(t)), exclude: f.exclude.filter((t) => !TYPE_TAGS.has(t)) });
 const NO_IDS = new Set<string>();
 const keyOfWallpaper = (w: Wallpaper) => w.pageUrl;
 // the favourites' count check while Browse shows (the backend asks Steam at most every 50 s of these)

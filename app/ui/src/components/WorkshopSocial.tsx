@@ -1,7 +1,8 @@
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type MouseEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type MouseEvent, type ReactNode } from "react";
 import { ChevronRight, ExternalLink, Layers, LoaderCircle, MessageSquare, RotateCcw, Send, SlidersHorizontal, Star, User } from "lucide-react";
-import { api, steamPageUrl, thumb, workshopStub, ApiError, type LibraryItem, type Wallpaper, type WsComment, type WsCounts, type WsCreator, type WsList } from "../api/client";
-import { nextListGen, presetsOn, useStore, WF_DOCK_QUERY } from "../store";
+import { api, cardStill, steamPageUrl, thumb, workshopStub, ApiError, type LibraryItem, type Wallpaper, type WsComment, type WsCounts, type WsCreator, type WsList } from "../api/client";
+import { nextListGen, presetsOn, useStore, WF_DOCK_QUERY, wireFilter } from "../store";
+import { withoutType } from "./workshopFilter";
 import { StatPills } from "./sidePills";
 import { fmtCount } from "./sideFormat";
 import { useMotion } from "./motion";
@@ -34,20 +35,24 @@ function useSettled(key: string) {
   return settled === key;
 }
 
-// A Steam avatar from the media origin (thumb → /img; api/client.ts MEDIA): fades in once loaded, a person glyph until then
-// or when it can't load.
-export function Avatar({ src, size }: { src: string | null | undefined; size: number }) {
+// A picture on its own chip (a Steam avatar, a preset's tile in the Presets row's fan): `url` from the media origin (api/client.ts
+// MEDIA) fades in once loaded, the glyph until then or when there is none or it can't load.
+function PicChip({ url, icon, className, style }: { url: string | null; icon: ReactNode; className: string; style?: CSSProperties }) {
   const [ok, setOk] = useState<string | null>(null);
   const [bad, setBad] = useState<string | null>(null);
-  const show = !!src && bad !== src;
+  const show = !!url && bad !== url;
   return (
-    <span className="ws-avatar" style={{ width: size, height: size }} data-ws-avatar={show && ok === src ? "loaded" : "none"}>
-      <User size={Math.round(size * 0.275) * 2} aria-hidden="true" />
-      {show && <img src={thumb(src)} alt="" draggable={false} className={ok === src ? "on" : undefined}
-        onLoad={() => setOk(src)} onError={() => setBad(src)} />}
+    <span className={className} style={style} data-ws-avatar={show && ok === url ? "loaded" : "none"}>
+      {icon}
+      {show && <img src={url} alt="" draggable={false} className={ok === url ? "on" : undefined}
+        onLoad={() => setOk(url)} onError={() => setBad(url)} />}
     </span>
   );
 }
+export const Avatar = ({ src, size }: { src: string | null | undefined; size: number }) => (
+  <PicChip url={src ? thumb(src) : null} className="ws-avatar" style={{ width: size, height: size }}
+    icon={<User size={Math.round(size * 0.275) * 2} aria-hidden="true" />} />
+);
 
 // A sidebar row that takes the user to other wallpapers (the creator's, a scene's presets, a preset's base): a picture or
 // glyph, a small heading over a name, and a chevron at its end. The whole row is the target: it lifts on hover and the
@@ -55,7 +60,7 @@ export function Avatar({ src, size }: { src: string | null | undefined; size: nu
 // name is selectable text, the way to copy it: a drag that selected some of it isn't a click. One control for all of them
 // (index.css .ws-creator). Guard: probe-steam ws:creator, ws:presets, ws:presetBase
 export function WsListRow({ lead, by, name, label, loading, disabled, rowClass = "ws-list-row", data, onGo }: {
-  lead: ReactNode; by: string; name: string | null; label: string; loading?: boolean; disabled?: boolean;
+  lead: ReactNode; by: string; name: ReactNode; label: string; loading?: boolean; disabled?: boolean;
   rowClass?: string; data: Record<`data-${string}`, string>; onGo: () => void;
 }) {
   const click = (e: MouseEvent<HTMLButtonElement>) => {
@@ -124,18 +129,64 @@ export function CreatorRow({ workshopId, authorId, onListed }: { workshopId: str
   );
 }
 
+type PresetsOf = Awaited<ReturnType<typeof api.workshopPresets>>;
+// per scene, the list's filter and its sort, for the session: what the row read (Steam's client protocol, not the community site)
+const presetsOf = new Map<string, PresetsOf>();
+
+// The row's lead: up to three of the scene's presets as the cards their list shows first (the cards' own pictures: api/client.ts
+// cardStill), fanned on transforms alone; one or two draw one or two, centred, no empty slot. Until they're known (or when
+// Steam couldn't say, or there are none) the presets glyph in an avatar's chip; the tiles fan out of the stack as they arrive
+// and open a little on the row's hover (index.css .ws-fan). Guard: probe-steam ws:presetsFan:*
+function PresetFan({ items }: { items: Wallpaper[] | null }) {
+  const tiles = (items ?? []).slice(0, 3);
+  return (
+    <span className="ws-fan" style={{ "--n": tiles.length } as CSSProperties} aria-hidden="true">
+      <span className={`ws-avatar ws-fan-glyph${tiles.length ? " off" : ""}`}><SlidersHorizontal size={16} /></span>
+      {tiles.map((w, i) => (
+        <PicChip key={w.workshopId ?? w.pageUrl} url={cardStill(w)} className="ws-avatar ws-fan-tile" style={{ "--i": i } as CSSProperties}
+          icon={<SlidersHorizontal size={14} aria-hidden="true" />} />
+      ))}
+    </span>
+  );
+}
+
 // A scene's presets (other people's saved settings of it, each its own Workshop item): a click lists every one made for this
 // scene in Browse (fillListField: the filter column's Presets of field), with the usual card
 // actions, sorts and paging; `onListed` takes the user there from another tab. `scene` (its Browse result) lets its presets'
 // "Uses" row bring its whole card back. Shown only while presets can play (store presetsOn); the caller shows it only for a
-// scene that isn't itself a preset. Guard: probe-steam ws:presets, ws:presetsHidden, ws:presetsEmpty, list:rows
+// scene that isn't itself a preset. Once the sidebar settles it asks how many presets the list would show and its first three
+// (POST /workshop/presets, under the Workshop's filter and the list's sort, kept per scene, filter and sort for the
+// session): "2 presets made for this scene" behind their fan (PresetFan), none → "None made for this scene yet"; a filter
+// that narrows the list (any tag but a type, which a presets list ignores) → "2 presets match your filters", so a filtered
+// count never passes for all there are; Steam unreachable → "Made for this scene". Guard: probe-steam ws:presets,
+// ws:presetsFan:*, ws:presetsHidden, ws:presetsEmpty, list:rows
 export function PresetsRow({ workshopId, title, onListed, scene }: { workshopId: string; title: string | null; onListed?: () => void; scene?: Wallpaper }) {
   const on = useStore((s) => presetsOn(s.settings));
+  const browseFilter = useStore((s) => s.browseFilter);
+  const sort = useStore((s) => s.wsListSort);
+  const filter = useMemo(() => withoutType(wireFilter(browseFilter)), [browseFilter]);
+  const key = JSON.stringify([workshopId, sort, filter.include, filter.exclude, filter.featureMatch, filter.genreMatch]);
+  const settled = useSettled(workshopId);
+  const [read, setRead] = useState<{ key: string; got: PresetsOf | null } | null>(null);
+  useEffect(() => {
+    if (!on || !settled || presetsOf.has(key)) return;
+    let alive = true;
+    api.workshopPresets(workshopId, filter, sort).then((r) => { presetsOf.set(key, r); if (alive) setRead({ key, got: r }); })
+      .catch(() => { if (alive) setRead({ key, got: null }); });
+    return () => { alive = false; };
+  }, [on, settled, key, workshopId, filter, sort]);
   if (!on) return null;
+  const got = presetsOf.get(key) ?? (read?.key === key ? read.got : undefined);
+  const n = got?.total;
+  const narrowed = filter.include.length + filter.exclude.length > 0;
+  // [its start, what a narrow row leaves out (index.css .ws-opt), its end]
+  const words = got === undefined ? null : got === null ? ["Made for this scene", "", ""]
+    : narrowed ? (n === 0 ? ["None match your filters", "", ""] : [String(n), n === 1 ? " preset" : " presets", `${n === 1 ? " matches" : " match"} your filters`])
+    : n === 0 ? ["None made", " for this scene", " yet"] : [String(n), ` preset${n === 1 ? "" : "s"} made`, " for this scene"];
   return (
-    <WsListRow lead={<LeadGlyph icon={<SlidersHorizontal size={16} aria-hidden="true" />} />} by="Presets" name="Made for this scene"
-      label="All the presets made for this scene"
-      data={{ "data-ws-presets": workshopId }}
+    <WsListRow lead={<PresetFan items={got ? got.items : null} />} by="Presets" name={words && <>{words[0]}<span className="ws-opt">{words[1]}</span>{words[2]}</>} loading={got === undefined}
+      label={n && words ? `All the presets: ${words.join("")}` : "All the presets made for this scene"}
+      data={{ "data-ws-presets": workshopId, "data-ws-presets-n": got === undefined ? "loading" : got === null ? "unknown" : String(n), ...(n && n > 99 ? { "data-ws-long": "" } : {}) }}
       onGo={() => { fillListField({ kind: "presets", id: workshopId, name: title, scene: scene ?? null }); onListed?.(); }} />
   );
 }

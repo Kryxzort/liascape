@@ -95,6 +95,12 @@ export const CARD_STILL_W = 640;
 // everything else is a remote URL (→ /img proxy). Avoids blank WE-local thumbnails.
 export const thumb = (u: string, referer?: string) =>
   /^https?:/i.test(u) ? img(u, referer) : media(u);
+// A Browse card's still picture (components/Card.tsx), also the sidebar's Presets row fan (WorkshopSocial.tsx PresetFan): one
+// address, so a picture the row loaded is the card's, from the browser's cache. A remote animated preview's still frame at
+// the card's width (a gif's frame 0 is often black), else the item's own thumbnail; null = the item has no picture.
+export const cardStill = (w: Pick<Wallpaper, "thumbnailUrl" | "animatedThumbnailUrl">): string | null =>
+  w.animatedThumbnailUrl && /^https?:/i.test(w.animatedThumbnailUrl) ? still(w.animatedThumbnailUrl, CARD_STILL_W)
+    : w.thumbnailUrl ? thumb(w.thumbnailUrl) : null;
 
 // API: this page's id on every POST (X-Liascape-Client) — a state broadcast names the client that made the change, so a
 // page ignores the echo of its own save (a resync over a pending playlistBar edit) and follows everyone else's
@@ -488,6 +494,10 @@ export const api = {
   // library folder (null = not in the library); 404 = not a preset
   workshopBase: (id: string) =>
     jget<{ baseId: string; title: string | null; kind: string | null; libraryPath: string | null }>(`/workshop/base?id=${encodeURIComponent(id)}`),
+  // API: a scene's presets for the sidebar's Presets row (WorkshopSocialOps.PresetsOfAsync): how many name it (Steam's total,
+  // under the filter its list takes) and the first three of its list in `sort`; presets off → total 0
+  workshopPresets: (id: string, filter: WorkshopFilter, sort: WsListSort) =>
+    jpost<{ total: number; items: Wallpaper[] }>("/workshop/presets", { id, filter, sort }),
   // "Unsubscribe without deleting": its own route; the library copy is kept (kept = links turned into the library's own copy)
   workshopUnsubscribeKeep: (workshopId: string, title: string) =>
     jpost<{ inLibrary: boolean; kept: number }>("/workshop/unsubscribe-keep", { workshopId, title }),

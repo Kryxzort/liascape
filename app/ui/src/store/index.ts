@@ -15,7 +15,7 @@ import { DOWNLOAD_HELD } from "../components/downloadStatus";
 export type PreviewKind = "gif" | "video" | "youtube" | "image";
 
 // what the backend gets: the filter without the UI-only "@" pseudo-tags (views/localSet.ts LIBRARY_TAG, FAVORITES_TAG)
-const wireFilter = (f: WorkshopFilter): WorkshopFilter =>
+export const wireFilter = (f: WorkshopFilter): WorkshopFilter =>
   ({ ...f, include: f.include.filter((t) => !t.startsWith("@")), exclude: f.exclude.filter((t) => !t.startsWith("@")) });
 // the filter panel docks beside the grid from this width; below it, it floats over the grid. The item sidebar's own breakpoint
 // (index.css `.side-panel`): the two take turns on the right, so a swap between them never changes the grid.

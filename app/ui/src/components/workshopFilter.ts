@@ -87,6 +87,10 @@ export const useActiveTagCount = (scope: FilterScope = "workshop") =>
 // Type's Preset row: Steam's own type tag for a preset (also tagged with its base's type), offered only while presets can play
 // (store presetsOn — off, a ticked one leaves the filter: the store's presetsOn subscription). Unticked, the Workshop lists none.
 // Guard: probe-filters filter:preset:*
+// a scene's presets list ignores Type, as the Workshop does for it (the backend's WorkshopTags.ForPresets): every item is a preset
+export const TYPE_TAGS = new Set(WF_GROUPS.find((g) => g.id === "type")!.subs[0].tags.map((t) => t.tag).concat(PRESET_TAG));
+export const withoutType = (f: WorkshopFilter): WorkshopFilter =>
+  ({ ...f, include: f.include.filter((t) => !TYPE_TAGS.has(t)), exclude: f.exclude.filter((t) => !TYPE_TAGS.has(t)) });
 const TYPE_PRESET: Group = { ...WF_GROUPS.find((g) => g.id === "type")!, subs: [{ tags: ["Video", "Scene", PRESET_TAG].map((x) => t(x)) }] };
 const withPreset = (gs: Group[]) => gs.map((g) => (g.id === "type" ? TYPE_PRESET : g));
 // Yours with only the rows a scope can match

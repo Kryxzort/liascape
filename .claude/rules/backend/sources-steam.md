@@ -60,6 +60,10 @@ works (sessions, the one-off and preset-base routes, the favourites cache, the t
   anonymous session, the filter's other groups with Type = Preset (`WorkshopTags.ForPresets`), 100 a page; keep a
   result only when its own children name the scene. No page fallback (Steam unreachable → the list's error), presets
   not allowed → `[]`. Guard: `test-workshop-social.sh` § 5.
+- The sidebar's Presets row counts that list through its own route, `POST /workshop/presets {id, filter, sort}`
+  (`WorkshopSocialOps.PresetsOfAsync`: one `QueryChildrenPageAsync` of three, Steam's `total` trusted only while every
+  result names the scene), never a `/browse`: that would reset the provider's list, filter and paging under the open
+  Browse page. Guard: `test-workshop-social.sh` § 5 "presets of a scene: the count".
 - Connect the session ahead of a page only on a sign the user is about to ask for one (the Browse tab or a Workshop
   pill hovered or focused: `api.steamWarm` → `POST /steam/warm` → `SteamAnonymous.Warm`); never a blind connect at app
   start. The warm-up never blocks or shows an error, does nothing under `LIASCAPE_STEAM_CM_FIXTURE` /

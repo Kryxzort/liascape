@@ -37,9 +37,11 @@
 #     `steam-cooldown` {cooldownMs: 0} by itself.
 #  5. a scene's presets (/browse `list` kind "presets", QueryFiles' child lookup; the player is a
 #     stub binary that never runs): exactly the presets naming it (a web-based one left out), paged 100 at a time, sorted
-#     as asked; the whole Workshop's default list holds none, Preset ticked holds only presets; a preset's base
-#     (/workshop/base: Steam's one child, its title and kind, the library's folder, one GetDetails per item; 404 / 400);
-#     scene support off → no presets; a legacy settings file's PlayerEngine changes nothing.
+#     as asked; the sidebar's Presets row (/workshop/presets: the count, Steam's total, and the first three, with the
+#     list's sort and the filter's tags; 400); the whole Workshop's default list holds none, Preset ticked holds only
+#     presets; a preset's base (/workshop/base: Steam's one child, its title and kind, the library's folder, one
+#     GetDetails per item; 404 / 400); scene support off → no presets, the row's count 0 with nothing asked; a legacy
+#     settings file's PlayerEngine changes nothing.
 #  6. the shared Workshop details cache (POST /workshop/details, Helpers/WorkshopDetailsCache.cs): the found items in the
 #     asked order with their created time and score, the missing ones in one GetDetails, a second ask sends nothing (an id
 #     Steam has none of remembered for the run, not on disk), kept in $XDG_CACHE_HOME/liascape/workshop/details.json (saves
@@ -930,6 +932,17 @@ r = await browse({ kind: "presets", id: "1003", sort: "toprated" });
 const bl5 = fs.readFileSync(`${T}/backend.log`, "utf8");
 out(r.status === 200 && /QueryFiles children of 1003 query_type=21\b/.test(bl5) && /QueryFiles children of 1003 query_type=0\b/.test(bl5),
   "presets list: last updated / top rated asked of Steam as query_type 21 / 0 (backend log)", J(bl5.match(/QueryFiles children[^\n]*/g)));
+// the sidebar's Presets row (POST /workshop/presets): the count and the first three, as the list it opens shows them
+const pc = async (body) => { const x = await post("/workshop/presets", body); return { status: x.status, total: x.json?.total, ids: (x.json?.items ?? []).map((w) => w.workshopId), all: x.json?.items ?? [], error: x.json?.error }; };
+const pcs = { two: await pc({ id: "1003" }), busy: await pc({ id: "1004" }), none: await pc({ id: "1002" }), top: await pc({ id: "1003", sort: "toprated" }),
+  tagged: await pc({ id: "1003", filter: filter({ include: ["Anime"] }) }), bad: await pc({ id: "x" }) };
+const bl5c = fs.readFileSync(`${T}/backend.log`, "utf8");
+out(pcs.two.status === 200 && pcs.two.total === 2 && J(pcs.two.ids) === J(["2001", "2002"]) && pcs.two.all.every((w) => w.isPreset && w.isScene)
+  && pcs.busy.status === 200 && pcs.busy.total === 150 && pcs.busy.ids.length === 3 && pcs.none.status === 200 && pcs.none.total === 0 && pcs.none.ids.length === 0,
+  "presets of a scene: the count (Steam's total, the web-based one left out) and the first three, each isPreset + isScene", J(pcs));
+out(pcs.top.status === 200 && pcs.top.total === 2 && /QueryFiles children of 1003 query_type=0 page 1 — 2 item\(s\) of 2/.test(bl5c)
+  && pcs.tagged.status === 200 && pcs.tagged.total === 0 && pcs.bad.status === 400,
+  "presets of a scene: the list's sort and the filter's tags asked of Steam (an Anime filter: none); a non-digit id → 400", J({ top: pcs.top, tagged: pcs.tagged, bad: pcs.bad }));
 r = await browse(undefined);
 out(r.status === 200 && r.json.length > 0 && r.json.every((w) => !w.isPreset && !(w.tags ?? []).includes("Preset")), "the whole Workshop's default list: no preset", J(wids(r)));
 r = await browse(undefined, 1, filter({ include: ["Preset"] }));
@@ -952,8 +965,12 @@ const setFile = (p) => fs.writeFileSync(SF, J({ ...JSON.parse(fs.readFileSync(SF
 setFile({ AllowScenes: false });
 r = await browse({ kind: "presets", id: "1003" });
 const rf = await browse(undefined, 1, filter({ include: ["Preset"] }));
+const offAsks = (fs.readFileSync(`${T}/backend.log`, "utf8").match(/QueryFiles children of 1003/g) ?? []).length;
+const rpc = await pc({ id: "1003" });
+const offAsks2 = (fs.readFileSync(`${T}/backend.log`, "utf8").match(/QueryFiles children of 1003/g) ?? []).length;
 setFile({ AllowScenes: true });
 out(r.status === 200 && r.json?.length === 0 && rf.status === 200 && rf.json?.length === 0, "scene support off: no presets list, Preset ticked finds nothing", J([r, rf.json?.length]));
+out(rpc.status === 200 && rpc.total === 0 && rpc.ids.length === 0 && offAsks2 === offAsks, "scene support off: the Presets row's count is 0, Steam not asked", J({ rpc, offAsks, offAsks2 }));
 r = await post("/settings", { PlayerEngine: "legacy" });
 const rl = await browse({ kind: "presets", id: "1003" });
 out(r.status === 200 && rl.status === 200 && J(wids(rl)) === J(["2001", "2002"]), "PlayerEngine legacy (an old settings key, ignored): the presets list as before", J([r.status, wids(rl)]));

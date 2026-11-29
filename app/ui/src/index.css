@@ -1593,8 +1593,11 @@ input[type=range]:focus-visible { outline: none; }
 :root.no-motion .side-panel :is(.ws-c, .ws-steam-comment) { animation: nm-in var(--fade-dur) linear both !important; }
 /* a held download's words and the cooldown's count fade in in place (DownloadStep.tsx, SteamCooldown.tsx). Guard: probe-steam cool:dl, cool:dlOff */
 :root.no-motion .side-panel :is(.dl-held, .cool-n) { animation: nm-in var(--fade-dur) linear !important; }
-:root.no-motion .side-panel :is(.ws-avatar > img, .ws-creator-name) { transition: opacity var(--fade-dur) linear !important; }
+:root.no-motion .side-panel :is(.ws-avatar > img, .ws-creator-name, .ws-fan-glyph) { transition: opacity var(--fade-dur) linear !important; }
 :root.no-motion .side-panel :is(.ws-creator, .ws-creator-go) { transform: none !important; }
+/* the presets fan: its tiles fade in where they rest and never open on hover */
+:root.no-motion .side-panel .ws-fan { --s: 10px !important; --r: 5deg !important; }
+:root.no-motion .side-panel .ws-fan-tile { transition: none !important; animation: nm-in var(--fade-dur) linear backwards !important; }
 :root.no-motion .side-hero > [data-side-row="size"] { animation: nm-in var(--fade-dur) linear !important; }
 :root.no-motion .side-panel .side-body:not(.wait) .side-cta > .side-go.arrive:not(.leaving) { animation: nm-in var(--fade-dur) linear !important; }
 :root.no-motion .side-panel .side-cta > .side-go.leaving { animation: nm-out var(--fade-dur) linear forwards !important; }
@@ -1950,6 +1953,30 @@ button.side-pill.fav-pill[data-ws-fav=loading] svg { opacity: .55; }
 .ws-creator-go > svg { display: block; }
 .ws-creator:hover:not(:disabled) .ws-creator-go { transform: translateX(3px); color: var(--accent); }
 .ws-creator:disabled .ws-creator-go { visibility: hidden; }
+/* the Presets row's lead (WorkshopSocial.tsx PresetFan): up to three preset pictures held like a hand of cards, the first in
+   front on the left, the turns symmetric about the middle and the group centred in a fixed box, so the words never move with
+   the count. --s / --r = the tiles' step and turn: they open a little on the row's hover, and the tiles fan out of the stack as
+   they arrive. Taller than an avatar by 2 px, taken back by the margins: the row keeps its siblings' height (and the words get 3 px more). Transforms and
+   opacity only; its own stacking context. Guard: probe-steam ws:presetsFan:* */
+.ws-fan { position: relative; flex: none; width: 52px; height: 32px; margin: -1px -3px -1px 0; isolation: isolate; --s: 10px; --r: 5deg; }
+.ws-creator:hover:not(:disabled) .ws-fan { --s: 11.5px; --r: 8deg; }
+.ws-avatar.ws-fan-glyph { position: absolute; left: 11px; top: 1px; width: 30px; height: 30px; transition: opacity .2s ease-out; }
+.ws-fan-glyph.off { opacity: 0; }
+.ws-avatar.ws-fan-tile { position: absolute; left: 10px; top: 0; width: 32px; height: 32px; border-radius: 8px;
+  z-index: calc(3 - var(--i)); background: var(--surface0);
+  box-shadow: 0 0 0 1.5px var(--bg-crust), 0 2px 5px color-mix(in srgb, var(--bg-crust) 70%, transparent);
+  --k: calc(var(--i) - (var(--n) - 1) / 2);
+  transform: translateX(calc(var(--k) * var(--s))) rotate(calc(var(--k) * var(--r)));
+  transition: transform var(--spring-soft-dur) var(--spring-soft);
+  animation: ws-fan-out var(--spring-soft-dur) var(--spring-soft) backwards, ws-fan-in .16s ease-out backwards; }
+/* arriving: every tile starts in the middle of the stack, unturned, and springs to its own place */
+@keyframes ws-fan-out { from { transform: translateX(0) rotate(0deg); } }
+@keyframes ws-fan-in { from { opacity: 0; } }
+/* a row too narrow for the whole sentence drops its middle words (the heading over it says "Presets") instead of cutting its
+   end off; a long count needs more room. Guard: probe-steam ws:presetsFan:narrow */
+.ws-list-row { container-type: inline-size; }
+@container (max-width: 306px) { .ws-opt { display: none; } }
+@container (max-width: 324px) { [data-ws-long] .ws-opt { display: none; } }
 /* the size (the library copy's on disk is measured in the background): a late one fades in (ItemSide.tsx) */
 .side-hero > [data-side-row="size"] { animation: side-pill-in .28s ease-out; }
 /* an action-area button arriving with the state it waits on (the Unsubscribe of a subscribed item the library doesn't hold:

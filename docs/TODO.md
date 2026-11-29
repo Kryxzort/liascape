@@ -23,9 +23,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        Never more requests to steamcommunity.com than now (`SteamGate`). Guard: the bench's numbers before / after, a probe
        cell per behaviour added.
 
-12. [ ] (owner) Build the sidebar's presets row as look B (owner's pick): three fanned preset thumbnails leading,
-       "2 presets made for this scene" (mock-up: the night notes of 2026-11-27); it replaces the built look A.
-
 13. [ ] A looping video's sound loses one graph quantum (64 samples of exact silence, 1.3 ms at 48 kHz) at every
        loop wrap: the private sink's recording in `a_scene_workers_crash_never_drops_another_outputs_tone`'s first
        version (a 10 s clip) had one at 10.16 s and 20.16 s and nowhere else; plain mpv 0.41 (`--loop-file=inf
@@ -245,6 +242,10 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       resized as its state landed: [182,0,53,25]" (its `Off` variant passes). probe-icons `icon:centre:filters` failed
       once in the whole probe ("button.wf-seg.e[Hide Favourites] hover: the glyph is off its chip's centre by (-2.83,
       -0.47)") and passes alone: a hover read mid-motion; find what an earlier cell leaves.
+- [ ] probe-steam `cool:more` fails alone on lp-player's own UI and backend (4 of 4: "page 2 asked 0 times during the
+      cooldown", once "no notice when the next page was refused") and can pass after other cells: the fixture's first page
+      is short, so its placeholders ask page 2 before the cell makes it refuse. Make page 2 refuse from before the page
+      loads (or start from a list long enough to keep its placeholders out of range).
 - [ ] probe-filters `search:keep` fails inside the whole probe and passes alone: "840 px, room: after a blur holding
       "k1" it is folded reading "k1" (want open)". An earlier cell leaves something that takes the status slot's room (a
       wallpaper playing, the bar's width); make the cell set up its own state.

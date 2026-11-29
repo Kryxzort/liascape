@@ -940,6 +940,8 @@ public static class ServerHost
         app.MapGet("/workshop/counts", (string? id, HttpContext ctx) => WorkshopSocialOps.CountsAsync(id, ctx.RequestAborted));
         // a Workshop preset's base scene: its id, title and kind from Steam, and its folder when it is in the library
         app.MapGet("/workshop/base", (string? id, HttpContext ctx) => WorkshopSocialOps.BaseAsync(id, ctx.RequestAborted));
+        // a scene's presets for the sidebar's Presets row: how many, and the first few the list it opens shows
+        app.MapPost("/workshop/presets", (PresetsOfReq r, HttpContext ctx) => WorkshopSocialOps.PresetsOfAsync(r.Id, r.Filter, r.Sort, ctx.RequestAborted));
         // many Workshop items' details at once, from the on-disk details cache (Helpers/WorkshopDetailsCache.cs)
         app.MapPost("/workshop/details", (IdsReq r, HttpContext ctx) => WorkshopSocialOps.DetailsBatchAsync(r.Ids, ctx.RequestAborted));
         // the signed-in account's favourites from its per-account cache (Helpers/WorkshopFavorites.cs); sync=open|check loads them
@@ -1233,6 +1235,7 @@ public static class ServerHost
     public record WorkshopIdReq(string? WorkshopId, string? Title = null);
     public record OpenPageReq(string? WorkshopId, string? Watch = null);
     public record IdsReq(List<string>? Ids);
+    public record PresetsOfReq(string? Id, WorkshopFilter? Filter, string? Sort);
     public record HideReq(string? Key, string? Title = null, string? Source = null, System.Text.Json.JsonElement? Card = null);
     public record HiddenReq(string? Scope, List<HideReq>? Hide = null, List<string>? Unhide = null);
     public record FavoriteReq(string? WorkshopId, bool Favorite);

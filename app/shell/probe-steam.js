@@ -206,7 +206,15 @@
 //                         sorts and second page; the field's × back; no-glow + bg-live
 //   ws:presetsHidden      no Presets row on a video's or a preset's sidebar, nor (live) with scene support off; the filter's
 //                         Type group offers Preset only alongside it
-//   ws:presetsEmpty       a scene with no presets: the list says so in the grid
+//   ws:presetsEmpty       a scene with no presets: the row reads "None made for this scene yet", the list says so in the grid
+//   ws:presetsFan:{1,2,3} the row's count in (STUB the answer): "N preset(s) made for this scene" over a fan of up to three of
+//                         their pictures (one per preset, no empty slot, the words where they are for every count), asked once
+//                         with the Workshop's filter and the list's sort; the glyph fades out and the tiles fan out of the stack
+//   ws:presetsFan:noPicture  a preset with no picture or one that won't load: its tile shows the presets glyph
+//   ws:presetsFan:narrow  a narrow sidebar: the words fit (middle words dropped, never cut off), the row as tall as its sibling
+//   ws:presetsFan:filter  a narrowing filter: "N presets match your filters", asked under it; a type ticked changes nothing
+//   ws:presetsFan:hover   the row's hover opens the fan (in-between frames) and its leave closes it; no-glow + bg-live
+//   ws:presetsFan:off     motion off: the tiles fade in where they rest, the glyph fades out, a hover moves nothing
 //   ws:presetBase         a preset's sidebar: "Uses" + its base's title (asked once); a click shows the base's Library card, else
 //                         its Browse card (the list's own, else one of its own), never a Steam page
 //   yours:combos         the filter's Yours rows on the Workshop (STUB __probe_yours: six favourites, the library's four Workshop
@@ -468,6 +476,16 @@ const STUB = `(() => {
         if (y.workshopId && y.workshopId in sub) y = { ...y, subscribed: sub[y.workshopId] };
         if (nosize.includes(x.title)) y = { ...y, diskBytes: null };
         return x.workshopId && off ? { ...y, offWorkshop: off.includes(x.workshopId) } : y; })));
+    }
+    // a scene's presets for the sidebar's Presets row (ws:presetsFan:*): __probe_presets_of = {total, items} answers it, else the
+    // stack's own backend (its fake Steam servers); every ask recorded (st.presetsOf); window.__pofHold = [] holds each answer
+    // until a cell calls its resolver
+    if (p === "/workshop/presets" && m === "POST") {
+      (st.presetsOf ??= []).push(JSON.parse(o.body));
+      const a = localStorage.getItem("__probe_presets_of");
+      const go = () => (a ? res(JSON.parse(a)) : f(u, o));
+      if (window.__pofHold) return new Promise((r) => window.__pofHold.push(() => r(go())));
+      return go();
     }
     if (p === "/browse" && m === "POST") {
       const b = JSON.parse(o.body);
@@ -3677,6 +3695,11 @@ app.whenReady().then(async () => {
           if (p?.by !== "Presets") v.push(`the row's small heading reads ${J(p?.by)} (want "Presets")`);
           const gap = await js(`(() => { const a = document.querySelector(${J(CROW)}).getBoundingClientRect(), b = document.querySelector(${J(PROW)}).getBoundingClientRect(); return +(b.top - a.bottom).toFixed(1); })()`);
           if (Math.abs(gap - 12) > 0.6) v.push(`the Presets row sits ${gap} px under the creator's (want the sidebar's 12)`);
+          // the count from the stack's own backend (POST /workshop/presets over its fake Steam servers): the scene's two, their fan
+          await waitFor(() => js(`document.querySelector(${J(PROW)})?.dataset.wsPresetsN !== "loading"`), 4000);
+          // (the fixture's presets have no picture: each tile shows the presets glyph)
+          const cnt = await js(`(() => { const e = document.querySelector(${J(PROW)}); return { n: e.dataset.wsPresetsN, name: e.querySelector("[data-ws-row-name]")?.textContent, tiles: e.querySelectorAll(".ws-fan-tile").length, glyphs: [...e.querySelectorAll(".ws-fan-tile")].filter((t) => t.querySelector("svg") && !t.querySelector("img")).length }; })()`);
+          if (cnt.n !== "2" || cnt.name !== "2 presets made for this scene" || cnt.tiles !== 2 || cnt.glyphs !== 2) v.push(`the row's count ${J(cnt)} (want "2 presets made for this scene" over two tiles, each with the glyph: no picture)`);
           if (motion) await shot("ws-presets-row");
           // the click fills the column's Presets of field with the scene's name (no pill in the top bar)
           await fillFromRow(v, PROW, "presets", "Fixture Workshop Three", motion, motion ? "ws-presets-field-in" : null);
@@ -3729,6 +3752,247 @@ app.whenReady().then(async () => {
         return v;
       });
     }
+
+    // ---- the Presets row's fan (WorkshopSocial.tsx PresetFan): STUB __probe_presets_of = POST /workshop/presets' answer, its
+    // tiles the stack library's own thumbnails; window.__pofHold holds the answer so a cell sees it arrive ----
+    const FAN = `${PROW} .ws-fan`, TILE = `${FAN} .ws-fan-tile`;
+    const libThumbs = ((await http("GET", "/library")).json ?? []).map((i) => i.thumbnailPath).filter((t) => t);
+    const fanItems = (n) => Array.from({ length: n }, (_, i) => ({ title: "fan-" + i, thumbnailUrl: libThumbs[i % Math.max(1, libThumbs.length)] ?? "",
+      animatedThumbnailUrl: null, pageUrl: "https://steamcommunity.com/sharedfiles/filedetails/?id=" + (950000 + i), workshopId: String(950000 + i),
+      isScene: true, isPreset: true, tags: ["Preset", "Scene"], resolution: null, description: null }));
+    const fanStub = async (total, shown, hold) => js(`localStorage.setItem("__probe_presets_of", ${J(J({ total, items: fanItems(shown) }))});
+      window.__pofHold = ${hold ? "[]" : "null"}; window.__st.presetsOf = []; true`);
+    // (each in its own function: a top-level const would clash with the next call's in the page's global scope)
+    const fanDone = () => js(`(() => { localStorage.removeItem("__probe_presets_of"); const h = window.__pofHold ?? []; window.__pofHold = null; for (const r of h) r(); return true; })()`);
+    // the fan as drawn: each tile's box and turn (degrees, from its computed matrix), its picture loaded and as seen (its opacity,
+    // 0 = no picture drawn), whether it shows the presets glyph instead, the glyph's opacity,
+    // the words' left edge, the row's name, and how much of it the row cuts off (fractions too: scrollWidth rounds one away)
+    const fanLook = () => js(`(() => { const f = document.querySelector(${J(FAN)}); if (!f) return null; const fb = f.getBoundingClientRect();
+      const tiles = [...f.querySelectorAll(".ws-fan-tile")].map((t) => { const r = t.getBoundingClientRect(), m = new DOMMatrix(getComputedStyle(t).transform);
+        const im = t.querySelector("img"), ir = im?.getBoundingClientRect();
+        return { x: +(r.x - fb.x).toFixed(1), r: +(r.right - fb.x).toFixed(1), deg: +(Math.atan2(m.b, m.a) * 180 / Math.PI).toFixed(1), img: t.dataset.wsAvatar,
+          vis: im && ir.width > 0 && ir.height > 0 ? +(+getComputedStyle(im).opacity).toFixed(2) : 0, glyph: !!t.querySelector("svg") && !(im && +getComputedStyle(im).opacity > 0.01) }; });
+      const row = f.closest("[data-ws-presets]");
+      const t0 = f.querySelector(".ws-fan-tile"), z = [...f.querySelectorAll(".ws-fan-tile")].map((t) => +getComputedStyle(t).zIndex);
+      return { front: !!t0 && z.every((x, i) => i === 0 || x < z[i - 1]) && getComputedStyle(f).isolation === "isolate", box: [+fb.width.toFixed(1), +fb.height.toFixed(1)], tiles, glyph: +getComputedStyle(f.querySelector(".ws-fan-glyph")).opacity,
+        text: +(row.querySelector(".ws-creator-text").getBoundingClientRect().x - row.getBoundingClientRect().x).toFixed(1),
+        name: row.querySelector("[data-ws-row-name]")?.textContent ?? null,
+        shown: row.querySelector("[data-ws-row-name]")?.innerText ?? null, cut: ((e) => { if (!e) return null; const g = document.createRange(); g.selectNodeContents(e); return +Math.max(0, g.getBoundingClientRect().width - e.getBoundingClientRect().width).toFixed(2); })(row.querySelector("[data-ws-row-name]")),
+        rowW: +row.getBoundingClientRect().width.toFixed(1), n: row.dataset.wsPresetsN }; })()`);
+    // per frame for `ms`: the last tile's turn and opacity, the glyph's opacity
+    const fanFrames = (ms) => js(`new Promise((res) => { const out = [], t0 = performance.now(); const f = () => { const t = Math.round(performance.now() - t0);
+      const ts = document.querySelectorAll(${J(TILE)}), e = ts[ts.length - 1], g = document.querySelector(${J(FAN + " .ws-fan-glyph")});
+      if (e) { const cs = getComputedStyle(e), m = new DOMMatrix(cs.transform); out.push([t, +(Math.atan2(m.b, m.a) * 180 / Math.PI).toFixed(2), +(+cs.opacity).toFixed(3), g ? +(+getComputedStyle(g).opacity).toFixed(3) : null, +m.e.toFixed(2)]); }
+      else out.push([t, null, null, g ? +(+getComputedStyle(g).opacity).toFixed(3) : null, null]);
+      if (t < ${ms}) requestAnimationFrame(f); else res(out); }; requestAnimationFrame(f); })`);
+    const release = () => js(`(() => { const h = window.__pofHold ?? []; window.__pofHold = []; for (const r of h) r(); return h.length; })()`);
+    const words = (n) => `${n} preset${n === 1 ? "" : "s"} made for this scene`;
+    const fanText = {};
+
+    // ws:presetsFan:{1,2,3} — a scene's Presets row once its count is in: "N preset(s) made for this scene" (singular for 1)
+    // behind a fan of its first presets' pictures (the cards' own: each loads), one tile per preset up to three (no empty
+    // slot), the group inside its box and the words where they are for every count; asked once, under the Workshop's filter
+    // and the list's sort, after the sidebar settled; while it's asked: the glyph and "…". Arriving: the glyph fades out and
+    // the tiles fan out of the stack, their last one's turn passing through in-between frames. Shots steam-ws-presets-fan-*.png
+    for (const [cname, total, shown] of [["1", 1, 1], ["2", 2, 2], ["3", 88, 3]]) {
+      await cell(`ws:presetsFan:${cname}`, async () => {
+        const v = [];
+        try {
+          await presetsOn(); await fanStub(total, shown, true);
+          await openSide(0);
+          if (await sideTitle() !== "Fixture Workshop Three") return [`the first card's sidebar shows ${J(await sideTitle())} — proved nothing`];
+          if (!(await waitFor(() => js(`window.__pofHold?.length > 0`), 3000))) return ["the row never asked for the scene's presets"];
+          const before = await fanLook();
+          if (before?.n !== "loading" || before.tiles.length || before.glyph < 0.95 || before.name !== "…") v.push(`while it's asked: ${J(before)} (want the glyph, "…", no tile)`);
+          const asks = await js(`window.__st.presetsOf`);
+          if (asks.length !== 1 || asks[0].id !== "910000003" || asks[0].sort !== "lastupdated" || !Array.isArray(asks[0].filter?.include)) v.push(`asked ${J(asks)} (want once, for 910000003, the list's sort and the Workshop's filter)`);
+          const fr = fanFrames(900); await sleep(40); await release();
+          if (cname === "3") { await sleep(110); await shot("ws-presets-fan-mid"); }
+          const frames = await fr;
+          await waitFor(async () => (await fanLook())?.tiles.every((t) => t.img === "loaded"), 3000); await sleep(200);
+          const a = await fanLook();
+          console.log(`        ${J(a)}\n        frames ${J(frames.filter((x, i) => i % 3 === 0).slice(0, 18))}`);
+          if (a?.name !== words(total) || a.n !== String(total)) v.push(`the row reads ${J(a?.name)} (${a?.n}) — want ${J(words(total))}`);
+          if (a?.cut !== 0 || a.shown !== words(total)) v.push(`the words don't all show: ${J(a?.shown)}, ${a?.cut} px cut off in a ${a?.rowW} px row`);
+          if (a?.tiles.length !== shown) v.push(`${a?.tiles.length} tiles for ${total} preset(s) (want ${shown})`);
+          if (a?.tiles.some((t) => t.img !== "loaded" || t.vis < 0.99 || t.glyph)) v.push(`a tile's picture didn't load or doesn't show: ${J(a.tiles)}`);
+          if (a && (a.glyph > 0.02)) v.push(`the glyph still shows (${a.glyph}) over the tiles`);
+          if (a && a.tiles.some((t) => t.x < -3 || t.r > a.box[0] + 4)) v.push(`a tile leaves the fan's ${a.box[0]} px box: ${J(a.tiles)}`);
+          if (a && shown > 1 && !a.tiles.every((t, i) => i === 0 || (t.x > a.tiles[i - 1].x && t.deg > a.tiles[i - 1].deg))) v.push(`the tiles don't fan out to the right, each turned more: ${J(a.tiles)}`);
+          // centred and symmetric, as a hand of cards: equal gaps left and right, the first tile's turn the last one's mirrored
+          if (a && Math.abs(a.tiles[0].x - (a.box[0] - a.tiles.at(-1).r)) > 1.5) v.push(`the fan isn't centred in its ${a.box[0]} px box: ${J(a.tiles)}`);
+          if (a && Math.abs(a.tiles[0].deg + a.tiles.at(-1).deg) > 0.2) v.push(`the turns aren't symmetric: ${J(a.tiles.map((t) => t.deg))}`);
+          if (a && !a.front) v.push("the first preset isn't in front of the others");
+          fanText[cname] = a?.text;
+          if (fanText["1"] != null && a?.text !== fanText["1"]) v.push(`the words start at ${a?.text} px (with one preset: ${fanText["1"]} px) — they moved with the count`);
+          // arriving: the glyph fades, the tiles fan out of the stack (the last one's turn in between 0 and its rest)
+          const gMid = frames.filter((x) => x[3] != null && x[3] > 0.05 && x[3] < 0.95).length;
+          if (!gMid) v.push(`the glyph popped out — no in-between frame (${J(frames.map((x) => x[3]).slice(0, 20))})`);
+          const shownFr = frames.filter((x) => x[1] != null);
+          if (!shownFr.length) v.push("no tile in the sampled frames — proved nothing");
+          else if (shown > 1) {
+            const rest = a.tiles.at(-1).deg, mid = shownFr.filter((x) => x[1] > 0.5 && x[1] < rest - 0.5).length;
+            if (Math.abs(shownFr[0][1]) > rest * 0.6) v.push(`the last tile came in already turned ${shownFr[0][1]}° (want it out of the stack, near 0)`);
+            if (mid < 2) v.push(`the last tile's turn jumped to ${rest}° — ${mid} in-between frame(s)`);
+          } else if (!shownFr.some((x) => x[2] > 0.05 && x[2] < 0.95)) v.push("the one tile popped in — no in-between opacity frame");
+          await shot(`ws-presets-fan-${cname}`);
+          // asked once for the session: the sidebar back on it reads no more
+          await openSide(2); await openSide(0); await sleep(500);
+          if ((await js(`window.__st.presetsOf.length`)) !== 1) v.push(`back on the scene, asked again: ${J(await js(`window.__st.presetsOf`))}`);
+        } finally { await fanDone(); await presetsDone(); }
+        return v;
+      });
+    }
+
+    // ws:presetsFan:noPicture — a preset whose picture is missing (no address) or won't load (a file the backend refuses), each
+    // as the fan's front tile: the presets glyph is what's drawn at its centre, instead of a blank chip; the others show theirs
+    await cell("ws:presetsFan:noPicture", async () => {
+      const v = [];
+      try {
+        for (const [kind, url] of [["won't load", "/nonexistent/probe-missing.jpg"], ["has no address", ""]]) {
+          await presetsOn();
+          const [front, ...rest] = fanItems(3);
+          await js(`localStorage.setItem("__probe_presets_of", ${J(J({ total: 3, items: [{ ...front, thumbnailUrl: url }, ...rest] }))}); window.__pofHold = null; true`);
+          await openSide(0);
+          await waitFor(async () => { const a = await fanLook(); return a?.tiles.length === 3 && a.tiles[0].glyph && a.tiles[1].img === "loaded" && a.tiles[2].img === "loaded"; }, 4000); await sleep(400);
+          const a = await fanLook();
+          // what a click at the glyph's centre would land on: the front tile (its own glyph), no other tile over it
+          const at = await js(`(() => { const t = document.querySelector(${J(TILE)}), g = t?.querySelector("svg"); if (!g) return null; const r = g.getBoundingClientRect();
+            const e = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2); return { w: r.width, seen: !!e && t.contains(e) && e.tagName !== "IMG" }; })()`);
+          console.log(`        ${kind}: ${J(a?.tiles)} ${J(at)}`);
+          if (a?.tiles.length !== 3) { v.push(`no fan of three: ${J(a)}`); continue; }
+          if (!a.tiles[0].glyph || a.tiles[0].vis || !at?.seen || !(at.w >= 12)) v.push(`the front picture ${kind}: ${J(a.tiles[0])} ${J(at)} (want the glyph seen, no picture)`);
+          if (a.tiles.slice(1).some((t) => t.img !== "loaded" || t.vis < 0.99 || t.glyph)) v.push(`the other pictures: ${J(a.tiles.slice(1))} (want them shown, no glyph)`);
+          await shot(`ws-presets-fan-nopicture${url ? "" : "-none"}`);
+        }
+      } finally { await fanDone(); await presetsDone(); }
+      return v;
+    });
+
+    // ws:presetsFan:narrow — the row at the narrowest docked sidebar (a 1000 px window) and at the floating one (820 px): its
+    // words fit, middle words dropped, for one, two, a hundred and a thousand presets and none; in the default window the whole
+    // sentence shows up to 99. Never taller than its sibling. Shots steam-ws-presets-fan-narrow-*.png
+    await cell("ws:presetsFan:narrow", async () => {
+      const v = [], seen = {};
+      try {
+        for (const [w, total, short] of [[1400, 99, false], [1400, 123, true], [1000, 1, true], [1000, 12, true], [1000, 1234, true], [1000, 0, true], [820, 12, null], [820, 1234, null]]) {
+          win.setContentSize(w, 900); await sleep(300);
+          await presetsOn(); await fanStub(total, Math.min(3, total), false); await openSide(0);
+          if (!(await waitFor(async () => (await fanLook())?.n === String(total), 4000))) { v.push(`${w} px, ${total}: no count (${J(await fanLook())})`); continue; }
+          await sleep(300);
+          const a = await fanLook(), hs = await js(`[...document.querySelectorAll(".side-panel .ws-creator")].map((e) => e.offsetHeight)`);
+          seen[`${w}/${total}`] = [a.shown, a.rowW, a.cut];
+          const full = total ? words(total) : "None made for this scene yet", brief = total ? `${total} for this scene` : "None made yet";
+          if (a.cut !== 0) v.push(`${w} px, ${total}: "${a.shown}" is cut off by ${a.cut} px in a ${a.rowW} px row`);
+          if (a.name !== full) v.push(`${w} px, ${total}: the row's whole words are ${J(a.name)} (want ${J(full)})`);
+          if (!(short === null ? [full, brief] : [short ? brief : full]).includes(a.shown)) v.push(`${w} px, ${total}: shows ${J(a.shown)} (want ${J(short ? brief : full)})`);
+          if (hs.length < 2 || new Set(hs).size !== 1) v.push(`${w} px, ${total}: the rows' heights: ${J(hs)} (want two or more, the same)`);
+          if (total === 12) await shot(`ws-presets-fan-narrow-${w}`);
+        }
+        console.log(`        ${J(seen)}`);
+      } finally { win.setContentSize(1400, 900); await sleep(300); await fanDone(); await presetsDone(); }
+      return v;
+    });
+
+    // ws:presetsFan:filter — a filter that narrows the list (Anime ✓): the row asks again under it and says the count is the
+    // filter's ("N presets match your filters"), never "made for this scene" / "None made"; a type ticked isn't one (a presets
+    // list ignores it: nothing asked, the words as before)
+    await cell("ws:presetsFan:filter", async () => {
+      const v = [];
+      try {
+        await presetsOn(); await fanStub(3, 3, false); await openSide(0);
+        if (!(await waitFor(async () => (await fanLook())?.n === "3", 4000))) return [`no count: ${J(await fanLook())}`];
+        const key = await js(`Object.keys(localStorage).find((k) => /browseFilter$/.test(k))`);
+        const set = async (include) => {
+          await js(`(() => { const k = ${J(key ?? "liascape.browseFilter")}; localStorage.setItem(k, JSON.stringify({ ...JSON.parse(localStorage.getItem(k) || "{}"), include: ${J(include)}, exclude: [] })); return true; })()`);
+          await browseWs(); await js(`window.__st.presetsOf = []; true`); await openSide(0);
+          await waitFor(async () => /^\d/.test((await fanLook())?.n ?? ""), 4000); await sleep(200);
+          return { name: (await fanLook())?.name, asks: (await js(`window.__st.presetsOf`)).map((x) => x.filter.include) };
+        };
+        const typed = await set(["Scene"]), tagged = await set(["Anime"]);
+        await js(`localStorage.setItem("__probe_presets_of", ${J(J({ total: 0, items: [] }))}); true`);
+        const none = await set(["Anime"]);
+        console.log(`        ${J({ key, typed, tagged, none })}`);
+        if (typed.name !== words(3) || J(typed.asks) !== J([[]])) v.push(`a type ticked: ${J(typed)} (want "${words(3)}", asked without the type)`);
+        if (tagged.name !== "3 presets match your filters" || J(tagged.asks) !== J([["Anime"]])) v.push(`Anime ticked: ${J(tagged)} (want "3 presets match your filters", asked under it)`);
+        if (none.name !== "None match your filters") v.push(`Anime ticked, none: ${J(none)} (want "None match your filters")`);
+        await set([]);
+      } finally { await fanDone(); await presetsDone(); }
+      return v;
+    });
+
+    // ws:presetsFan:hover — the row's hover opens the fan (each tile steps and turns further, through in-between frames, the
+    // group still inside its box) and its leave closes it again; no-glow + bg-live: the hovered row keeps its own fill, no glow.
+    // Shots steam-ws-presets-fan-hover*.png
+    await cell("ws:presetsFan:hover", async () => {
+      const v = [];
+      try {
+        for (const [glows, live] of [[true, false], [false, true]]) {
+          await presetsOn({ glows, live }); await fanStub(12, 3, false);
+          await openSide(0);
+          await waitFor(async () => (await fanLook())?.tiles.length === 3 && (await fanLook()).tiles.every((t) => t.img === "loaded"), 4000); await sleep(700);
+          const rest = await fanLook();
+          if (rest?.tiles.length !== 3) { v.push(`no fan of three: ${J(rest)}`); continue; }
+          const rr = await js(`(() => { const r = document.querySelector(${J(PROW)}).getBoundingClientRect(); return { x: r.x + r.width * 0.6, y: r.y + r.height / 2 }; })()`);
+          const fr = fanFrames(800); await sleep(30); await mvTo(rr.x, rr.y);
+          if (glows) { await sleep(120); await shot("ws-presets-fan-hover-mid"); }
+          const frames = await fr; await sleep(200);
+          const open = await fanLook();
+          console.log(`        ${glows ? "" : "no-glow + bg-live: "}rest ${J(rest.tiles)} → hovered ${J(open?.tiles)}; frames ${J(frames.filter((x, i) => i % 3 === 0).slice(0, 14).map((x) => x[1]))}`);
+          const r0 = rest.tiles[2].deg, r1 = open.tiles[2].deg;
+          if (!(r1 > r0 + 2) || !(open.tiles[2].x > rest.tiles[2].x)) v.push(`hovered, the fan didn't open: last tile ${J(rest.tiles[2])} → ${J(open.tiles[2])}`);
+          const mid = frames.filter((x) => x[1] > r0 + 0.5 && x[1] < r1 - 0.5).length;
+          if (mid < 2) v.push(`the fan opened in ${mid} in-between frame(s) (want a glide)`);
+          if (open.tiles.some((t) => t.x < -4 || t.r > open.box[0] + 6)) v.push(`hovered, a tile leaves the fan's box: ${J(open.tiles)}`);
+          if (open.text !== rest.text) v.push(`hovered, the words moved: ${rest.text} → ${open.text}`);
+          if (open.cut !== 0 || open.shown !== words(12)) v.push(`hovered, the words don't all show: ${J(open.shown)}, ${open.cut} px cut off`);
+          if (glows) await shot("ws-presets-fan-hover");
+          else {
+            const lk = await looks(PROW);
+            if (!/no-glow/.test(lk.html) || !/bg-live/.test(lk.html)) v.push(`the toggles didn't apply: ${lk.html}`);
+            if (/rgba\(0, 0, 0, 0\)|transparent/.test(lk.bg)) v.push(`bg-live: the hovered row has no fill of its own (${lk.bg})`);
+            if ((lk.shadow.match(/rgba?\([^)]*\)/g) ?? []).some((x) => !/rgba\(0, 0, 0/.test(x))) v.push(`no-glow: the hovered row glows (${lk.shadow})`);
+            await shot("ws-presets-fan-hover-live");
+          }
+          await mvTo(3, 3); await sleep(700);
+          const back = await fanLook();
+          if (Math.abs(back.tiles[2].deg - r0) > 0.5) v.push(`left, the fan didn't close: ${back.tiles[2].deg}° (rest ${r0}°)`);
+          await fanDone(); await presetsDone();
+        }
+      } finally { await fanDone(); await presetsDone(); }
+      return v;
+    });
+
+    // ws:presetsFan:off — motion off: the count's arrival fades the glyph out and the tiles in where they rest (only opacity
+    // changes: no fan-out, no turn in between), and a hover leaves the fan as it is
+    await cell("ws:presetsFan:off", async () => {
+      const v = [];
+      try {
+        await presetsOn({ motion: false }); await fanStub(3, 3, true);
+        await openSide(0);
+        if (!(await waitFor(() => js(`window.__pofHold?.length > 0`), 3000))) return ["the row never asked for the scene's presets"];
+        const smp = js(MO.SAMPLE({ tile: TILE + ":last-child", glyph: FAN + " .ws-fan-glyph" }, 700)); await sleep(50);
+        const fr = fanFrames(700); await release();
+        const s = await smp, frames = await fr;
+        await waitFor(async () => (await fanLook())?.tiles.every((t) => t.img === "loaded"), 3000); await sleep(200);
+        const anims = await js(`${MO.OPACITY_ONLY}(document.querySelector(${J(PROW)}))`);
+        console.log(`        tile ${MO.brief(s.tile)}, glyph ${MO.brief(s.glyph)}; turns ${J([...new Set(frames.map((x) => x[1]))])}; animated ${J(anims)}`);
+        v.push(...MO.judge("motion off: the last tile arriving", s.tile, { appear: true }));
+        v.push(...MO.judge("motion off: the glyph leaving", s.glyph.map((f) => (f[1] != null && f[1] < 0.02 ? [f[0], null] : f)), { leave: true }));
+        const turns = [...new Set(frames.filter((x) => x[1] != null).map((x) => x[1]))];
+        if (turns.length !== 1) v.push(`motion off: the last tile turned through ${J(turns)} (want it still at its rest)`);
+        if (anims.length) v.push(`motion off: the row animates ${J(anims)}, not only opacity`);
+        const rest = await fanLook();
+        const rr = await js(`(() => { const r = document.querySelector(${J(PROW)}).getBoundingClientRect(); return { x: r.x + r.width * 0.6, y: r.y + r.height / 2 }; })()`);
+        const hs = js(MO.SAMPLE({ tile: TILE + ":last-child" }, 600)); await sleep(30); await mvTo(rr.x, rr.y);
+        const h = await hs; await sleep(100);
+        v.push(...MO.judge("motion off: the hovered fan", h.tile));
+        const open = await fanLook();
+        if (J(open?.tiles) !== J(rest?.tiles)) v.push(`motion off: the hover moved the fan ${J(rest?.tiles)} → ${J(open?.tiles)}`);
+        await shot("ws-presets-fan-off");
+      } finally { await mvTo(3, 3); await fanDone(); await presetsDone(); }
+      return v;
+    });
 
     // ---- the filter column's list fields (components/WorkshopListFields.tsx): Author and Presets of ----
     // the danger colour as the page draws it (the theme var resolved on an element)
@@ -4038,6 +4302,10 @@ app.whenReady().then(async () => {
         await presetsOn(); await openSide(3);
         if (await sideTitle() !== "ws-lone-scene") return [`the fourth card's sidebar shows ${J(await sideTitle())} — proved nothing`];
         if (!(await waitFor(() => js(`!!document.querySelector(${J(PROW)})`), 2000))) return ["the scene's sidebar has no Presets row"];
+        // the stack's backend counts none: the row says so over its glyph, no tile
+        await waitFor(() => js(`document.querySelector(${J(PROW)})?.dataset.wsPresetsN !== "loading"`), 4000);
+        const cnt = await js(`(() => { const e = document.querySelector(${J(PROW)}); return { n: e.dataset.wsPresetsN, name: e.querySelector("[data-ws-row-name]")?.textContent, tiles: e.querySelectorAll(".ws-fan-tile").length }; })()`);
+        if (cnt.n !== "0" || cnt.name !== "None made for this scene yet" || cnt.tiles) v.push(`the row's count ${J(cnt)} (want "None made for this scene yet", no tile)`);
         await clickRow(PROW);
         const n = await waitFor(() => page(`const e = document.querySelector("[data-ws-list-note]"); return e ? { kind: e.dataset.wsListNote, text: e.textContent.trim() } : null;`), 4000);
         const b = (await browses()).filter((x) => x.list).at(-1);

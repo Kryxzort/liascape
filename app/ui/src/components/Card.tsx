@@ -1,6 +1,6 @@
 import { memo, useEffect, useRef, useState } from "react";
 import { Check, X } from "lucide-react";
-import { thumb, anim, still, CARD_STILL_W, type Wallpaper } from "../api/client";
+import { thumb, anim, cardStill, type Wallpaper } from "../api/client";
 import { useStore } from "../store";
 import { DownloadStep } from "./DownloadStep";
 import { actionBlocked, isWorkshopItem, subscribeIsDownload } from "./subscribeMode";
@@ -42,9 +42,8 @@ export const Card = memo(function Card({
   // A remote workshop preview's STATIC thumbnail is the
   // gif's frame-0, which is often pure black (fade-in loops). So a gif not playing / the gif's loop-gap
   // showed black. For remote animated items use /still (first non-black/white frame); local items
-  // already ship a real extracted thumbnail.
-  const remoteAnim = !!w.animatedThumbnailUrl && /^https?:/i.test(w.animatedThumbnailUrl);
-  const staticSrc = remoteAnim ? still(w.animatedThumbnailUrl!, CARD_STILL_W) : thumb(w.thumbnailUrl);
+  // already ship a real extracted thumbnail (api/client.ts cardStill).
+  const staticSrc = cardStill(w) ?? thumb(w.thumbnailUrl);
   const gifSrc = w.animatedThumbnailUrl ? anim(w.animatedThumbnailUrl) : null;
   const downloading = progress !== undefined;
   const dlStatus = useStore((s) => s.downloadStatus[w.pageUrl]); // PERF: this card's own slice

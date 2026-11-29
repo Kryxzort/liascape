@@ -164,6 +164,32 @@ public static class WorkshopSocialOps
         catch (Exception e) when (e is not OperationCanceledException || !ct.IsCancellationRequested) { return Fail(e); }
     }
 
+    // how many of a scene's presets the sidebar's Presets row shows: its fan of thumbnails
+    const int PresetsShown = 3;
+
+    /// POST /workshop/presets {id, filter, sort} → {total, items}: how many Workshop presets name the scene `id` as their base
+    /// and the first PresetsShown of them, as the presets list the row opens shows them (the same filter, its type replaced by
+    /// Preset: WorkshopTags.ForPresets, and the list's sort), from one QueryFiles on the anonymous session (not the community
+    /// site). Presets can't play (scene support off) → {total: 0, items: []}, nothing asked. 400 = a non-digit id; 502 = Steam
+    /// unreachable. Guard: scripts/test-workshop-social.sh § 5 "presets of a scene: the count"
+    public static async Task<IResult> PresetsOfAsync(string? id, Models.WorkshopFilter? filter, string? sort, CancellationToken ct)
+    {
+        if (!WorkshopSubOps.ValidId(id) || !ulong.TryParse(id, out var scene) || scene == 0) return Results.BadRequest(new { error = "id must be digits" });
+        if (!SettingsService.Load().AllowScenes) return Results.Json(new { total = 0, items = Array.Empty<object>() });
+        var plan = WorkshopTags.ForPresets(filter);
+        if (plan.Empty) return Results.Json(new { total = 0, items = Array.Empty<object>() });
+        try
+        {
+            var got = await SteamWorkshopDetails.QueryChildrenPageAsync(scene, plan, sort == "toprated" ? "toprated" : "lastupdated", 1, PresetsShown,
+                TimeSpan.FromSeconds(10), ct).ConfigureAwait(false) ?? throw new HttpRequestException("Couldn't reach Steam");
+            var byId = new Dictionary<string, Scrapers.SteamWorkshopScraper.PublishedFileDetail>();
+            foreach (var d in got.Items) byId.TryAdd(d.Id, d);
+            var items = Scrapers.SteamWorkshopScraper.MapToResults(got.Items.Select((d) => d.Id).Distinct().ToList(), byId, allowScenes: true, allowPresets: true);
+            return Results.Json(new { total = got.Total, items });
+        }
+        catch (Exception e) when (e is not OperationCanceledException || !ct.IsCancellationRequested) { return Fail(e); }
+    }
+
     /// GET /workshop/creator?id=&owner= → {steamId, name, avatar}; name / avatar null when the profile couldn't be read.
     public static async Task<IResult> CreatorAsync(string? id, string? owner, CancellationToken ct)
     {
