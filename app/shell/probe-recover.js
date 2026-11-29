@@ -12,6 +12,9 @@
 //                   (the count starts over); screenshot <LIASCAPE_OUT>/recover-notice.png
 //   recover:hang    an endless loop in the page + mouse input: the shell logs "unresponsive", ends the renderer when it
 //                   stays so (HANG_KILL_MS) and the page comes back mounted
+//   second:focus    the shell started again while its window is open (the tray's Open Liascape, the launcher): the second one
+//                   leaves by itself within 10 s, exit 0, no window of its own; the first hears of it and keeps its page;
+//                   serve.port and serve.token stay the same files, untouched
 //   notice:look     the notice in the user's theme (a non-default one: its accent on the button, its text colour), the
 //                   button's glow on, none under "Glow effects" off; motion on = a rise (transform + opacity), motion off =
 //                   a short fade on opacity alone (motion-off.js judge, the appear replayed); screenshots
@@ -73,7 +76,7 @@ async function launch(tag) {
     }
     children.delete(child);
   };
-  return { port, pid: child.pid, log: () => text, lines: (re) => text.split("\n").filter((l) => re.test(l)), stop };
+  return { port, pid: child.pid, exited: () => child.exitCode, log: () => text, lines: (re) => text.split("\n").filter((l) => re.test(l)), stop };
 }
 
 // ── CDP: one short session per call; the page target outlives its renderer, its socket doesn't ──────
@@ -253,6 +256,24 @@ app.whenReady().then(async () => {
       await checkBack(c, v, "after the hang");
       if (c.lines(/^renderer: responsive again/).length) v.push("the frozen page reported responsive — proved nothing");
     } finally { s.close(); }
+  }));
+
+  await run("second:focus", withShell("second", async (c, v) => {
+    const files = ["serve.port", "serve.token"].map((f) => path.join(E.XDG_CONFIG_HOME || path.join(E.HOME, ".config"), "liascape", f));
+    const stamp = () => files.map((f) => { try { const s = fs.statSync(f); return `${s.ino}:${s.mtimeMs}`; } catch { return "gone"; } }).join(" ");
+    const before = stamp();
+    if (before.includes("gone")) { v.push(`no serve.port / serve.token to keep (${before}) — proved nothing`); return; }
+    await mark(c);
+    const two = await launch("second-again");
+    try {
+      if (!(await waitFor(() => two.exited() !== null, 10_000))) v.push("the second start was still running after 10 s");
+      else if (two.exited() !== 0) v.push(`the second start ended with ${two.exited()}, want 0`);
+      if (await target(two.port).catch(() => null)) v.push("the second start opened a window of its own");
+    } finally { await two.stop(); }
+    if (!(await waitFor(() => c.lines(/started again, showing this window/).length, 3000))) v.push("the first shell never heard of the second start");
+    const s = await state(c);
+    if (s.mark !== 1 || s.api !== 200) v.push(`the first window's page changed (${JSON.stringify(s)})`);
+    if (stamp() !== before) v.push("the second start touched serve.port / serve.token");
   }));
 
   await run("notice:look", async () => {

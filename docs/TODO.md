@@ -62,13 +62,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
              RUNPATH (no `LD_LIBRARY_PATH` in AppRun); pass `--no-sandbox` only when unprivileged user namespaces are
              off. Test with `ldd` on every ELF in containers without mpv/FFmpeg/SDL2.
 
-24. [ ] **A tray icon** (owner): a StatusNotifierItem with the controls on right-click (play / pause, next, previous,
-       mute and volume, the playlist on/off and which one, recent wallpapers, open Liascape, quit) and left-click opening
-       the app. It must cost next to nothing with the window closed: not Electron's `Tray` (it keeps the 100+ MB main
-       process alive) but a small native helper speaking SNI + dbusmenu, driving the backend's API / `liascape ctl`,
-       idle on D-Bus (it listens for the backend's change events), with a setting to turn it off. Icon may follow the
-       system's light / dark preference. Check how Hyprland bars (waybar, DMS, noctalia) render SNI menus first.
-
 25. [ ] **The logo in the app** (owner): the window's opening shows it (`components/Intro.tsx`), the app itself nowhere
        else. Show it where a logo belongs: the top bar or sidebar header, an About panel, the welcome / empty-library
        screen (`components/Welcome.tsx`). Night is `app/ui/public/favicon.svg`, Lavender `app/icon/liascape-lavender.svg`
@@ -340,6 +333,10 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       the `docs/player/modules/` page or guard test that holds it (`.claude/rules/writing-rules.md` § Code comments).
 
 ## Older backlog
+- [ ] The tray's menu with the app closed follows the wallpaper only when the bar says it is about to open the menu
+      (dbusmenu `AboutToShow`) and after a click in it: in a bar that doesn't say so (noctalia 5 doesn't reliably) it names
+      the wallpaper of the last read while a rotation goes on. Fix: the tray listens to the player's own events too
+      (its socket's `events`), without waking for anything else.
 - [ ] `scripts/test-backend-stop.sh` § libop flakes on its "proved nothing" guard ("libop: an encode runs … got no"):
       the High clip of a 60 s 1080p fixture encodes in ~2 s, and the four `/clip?info=1` calls before the `pgrep` check
       can outlast it. Make the fixtures' encode outlast the requests (longer or larger fixtures, or check after the

@@ -57,14 +57,19 @@ public static class PlayerHelper
         // mark keeps it out of rotations (SkipScene). Guard: matrix crash:scene (the click after the mark)
         if (IsScenePath(videoPath) && PlayerStatus.SceneUnavailableReason(SettingsService.Load()) is string why)
             throw new InvalidOperationException(why);
+        Task<string?>? switched;
         lock (_lock)
         {
             // a single wallpaper replaces a rotation: `destroy prog:main` queued before the switch
             LiascapePlayerProgram.End();
             // I1: a new session plays — unless it's a user next/prev/random keeping the pause
             if (!keepPause) LiascapePlayerMedia.QueueNewSession();
-            return SwitchToFile(videoPath);
+            switched = SwitchToFile(videoPath);
         }
+        // the tray's Recent: noted here too (not only at its transition.started), outside the lock, so a CLI run that
+        // exits right after its switch has noted it
+        RecentWallpapers.Note(videoPath);
+        return switched;
     }
 
     // A playlist's effective rotation: its own when it overrides the global one, else the globals'. The maximum comes
@@ -191,6 +196,17 @@ public static class PlayerHelper
     public static void ApplyRotationLive(int intervalSeconds, bool switchWhenVideoEnds)
     {
         if (LiascapePlayerProgram.IsActive) LiascapePlayerProgram.SetRotation(intervalSeconds, switchWhenVideoEnds);
+    }
+
+    // "Play the playlist" turned off (the tray, `liascape stop-playlist`): the rotation ends and what plays stays, now a
+    // single wallpaper, looping (the program may have had its loop off: advance-on-end)
+    public static void EndRotation()
+    {
+        lock (_lock)
+        {
+            LiascapePlayerProgram.End();
+            SendCommand("set_property", "loop-file", "inf");
+        }
     }
 
     public static void Stop()
@@ -490,7 +506,7 @@ public static class PlayerHelper
     // A program switch committed (`program.current`, its effect started): what every client is told plays. The program
     // measures nothing itself — every unmeasured video of it was kicked when its items were built, so with the app
     // closed only an item never measured before plays raw.
-    public static void OnProgramSwitched(string path) => OnWallpaperChanged?.Invoke(path);
+    public static void OnProgramSwitched(string path) { RecentWallpapers.NoteSoon(path); OnWallpaperChanged?.Invoke(path); }
 
     // Load `paths` (the playlist bar's order; the player shuffles) as the player's program. `from`: "start" | "resume" |
     // "index" (+ `index` into `paths`); null = the playlist's effective start mode (a start: Play, a restore). Returns the

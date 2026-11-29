@@ -211,6 +211,9 @@ public class AppSettings
     // UI: "Start with your desktop": Liascape's own XDG autostart entry running `liascape restore` (Helpers/Autostart.cs),
     // written or removed live by /settings
     public bool StartWithDesktop { get; set; } = false;
+    // UI: "Show a tray icon": liascape-tray, the small helper that puts Liascape's controls in the bar's tray
+    // (Helpers/TrayHelper.cs), started and stopped live by /settings and started by serve
+    public bool ShowTrayIcon { get; set; } = true;
     // UI: the one-time tips the user has dismissed (components/Tip.tsx ids); "Show tips again" in Settings empties it. Nothing
     // here reads it.
     public List<string> SeenTips { get; set; } = [];

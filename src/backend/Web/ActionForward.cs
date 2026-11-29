@@ -15,7 +15,12 @@ namespace Liascape.Web;
 public static class ActionForward
 {
     // true = a backend took it (`code`/`message` = its outcome); false = none answered → run it here
-    public static bool TryForward(string action, out int code, out string? message)
+    public static bool TryForward(string action, out int code, out string? message) =>
+        TryPost("/action", new { name = action }, action, out code, out message);
+
+    // the same for a command with an argument (`liascape apply <path>` → POST /apply, `liascape play-playlist <name>` →
+    // POST /playlist/play-named): `route` and its JSON body
+    public static bool TryPost(string route, object body, string action, out int code, out string? message)
     {
         code = 0; message = null;
         if (ReadPort() is not int port) return false;
@@ -41,7 +46,7 @@ public static class ActionForward
             using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
             // the backend's API token, beside serve.port (.claude/rules/backend/api.md § Security)
             if (ApiSecurity.ReadToken() is string token) http.DefaultRequestHeaders.Add(ApiSecurity.Header, token);
-            var r = http.PostAsJsonAsync($"{url}/action", new { name = action }).GetAwaiter().GetResult();
+            var r = http.PostAsJsonAsync($"{url}{route}", body).GetAwaiter().GetResult();
             if (sw.ElapsedMilliseconds > 1000) // a keybind should feel instant — say where the time went
                 Console.Error.WriteLine($"liascape {action}: slow — /health {healthMs} ms, /action {sw.ElapsedMilliseconds - healthMs} ms (process up {(DateTime.Now - System.Diagnostics.Process.GetCurrentProcess().StartTime).TotalMilliseconds:F0} ms)");
             if (r.IsSuccessStatusCode)

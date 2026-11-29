@@ -14,6 +14,10 @@ export type LiascapeEvent =
   // `liascape toggle-loop-current` toggled "keep playing this one" (the rotation holds what plays)
   // `toggle-pause` ran (AppOps): the wallpaper's own pause, for the in-app background (components/WallpaperBg.tsx)
   | { type: "pause-changed"; payload: { paused: boolean } }
+  // the user's mute changed (toggle-mute, POST /mute): the tray's Mute follows it; the app shows no mute state of its own
+  | { type: "mute-changed"; payload: { muted: boolean } }
+  // something only the tray's menu shows changed (the volume or what the volume keys move, a playlist saved): pages ignore it
+  | { type: "tray-changed"; payload: Record<string, never> }
   | { type: "toggle-loop-current"; payload: { keep: boolean; path: string | null; message: string } }
   // `status`: a Workshop download's step in words ("Subscribing on Steam…", "Click Subscribe in Steam, then it downloads by
   // itself…")

@@ -41,6 +41,8 @@ DLL=$T/backend/liascape-backend.dll
 mkdir -p "$T/home/.config/liascape" "$T/home/.cache" "$T/home/.local/share" "$T/rt" "$T/st"
 export HOME=$T/home XDG_CONFIG_HOME=$T/home/.config XDG_CACHE_HOME=$T/home/.cache XDG_DATA_HOME=$T/home/.local/share
 export LIASCAPE_SECRETS=file # Helpers/SecretStore.cs: the Steam secrets never reach the session's keyring from a test
+# never the desktop's session bus: a test backend puts no tray icon in the user's bar (Helpers/TrayHelper.cs)
+export DBUS_SESSION_BUS_ADDRESS=unix:path=$T/no-bus
 # the player: an `exit 1` stub, so no real liascape-player ever starts here
 mkdir -p "$T/bin"; printf '#!/bin/sh\nexit 1\n' > "$T/bin/liascape-player"; chmod +x "$T/bin/liascape-player"
 export LIASCAPE_PLAYER_BIN=$T/bin/liascape-player

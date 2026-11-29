@@ -67,6 +67,7 @@ prepare() {
     (cd app/ui && npm ci --no-audit --no-fund)
     dotnet restore src/backend -r linux-x64 -p:SelfContained=true
     cargo fetch --locked --manifest-path src/player/Cargo.toml --target "$(rustc -vV | sed -n 's/^host: //p')"
+    cargo fetch --locked --manifest-path src/tray/Cargo.toml --target "$(rustc -vV | sed -n 's/^host: //p')"
     bash scripts/lwe.sh fetch
 }
 

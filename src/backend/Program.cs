@@ -21,6 +21,9 @@ sealed class Program
           toggle-pause | toggle-mute
           volume up | volume down   ±5 (the global volume or the playing wallpaper's — Settings)
           toggle-loop-current       keep playing the current wallpaper (no rotation, it loops) — again: rotate on
+          apply <path>              play one wallpaper of the library
+          play-playlist [<name>]    play the playlist bar, or a saved playlist (into the bar)
+          stop-playlist             end the rotation, keeping what plays
           kill                      stop the wallpaper without asking a running app
           ctl <verb> ['<json>']     the running player's control socket (state, logs, probe, …)
           serve                     the app's backend (the app starts it itself)
@@ -104,6 +107,35 @@ sealed class Program
                 }
                 DrainLiascapePlayerBeforeExit();
                 return;
+            // GET /tray's answer, read from the player itself: the tray's menu while no backend runs (src/tray/)
+            case "tray-state":
+                Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(Liascape.Web.AppOps.TrayState()));
+                return;
+        }
+
+        // A command with one argument (the tray's Recent and Playlists while no backend runs): handed to a running backend's
+        // route like an action, run here only when none answers
+        if (args is ["apply" or "play-playlist", var arg])
+        {
+            bool apply = args[0] == "apply";
+            if (apply && !arg.StartsWith('/')) { Console.Error.WriteLine("liascape apply: give the wallpaper's absolute path"); Environment.ExitCode = 2; return; }
+            int fwdCode; string? fwdSaid;
+            bool sent = apply
+                ? Liascape.Web.ActionForward.TryPost("/apply", new { path = arg }, "apply", out fwdCode, out fwdSaid)
+                : Liascape.Web.ActionForward.TryPost("/playlist/play-named", new { name = arg }, "play-playlist", out fwdCode, out fwdSaid);
+            if (sent)
+            {
+                if (fwdCode != 0 && fwdSaid != null) Console.Error.WriteLine($"liascape {args[0]}: {fwdSaid}");
+                Environment.ExitCode = fwdCode;
+                return;
+            }
+            if ((apply ? Liascape.Web.AppOps.ApplyOne(arg) : Liascape.Web.AppOps.PlayNamedPlaylist(arg)) is string why)
+            {
+                Console.Error.WriteLine($"liascape {args[0]}: {why}");
+                Environment.ExitCode = 1;
+            }
+            DrainLiascapePlayerBeforeExit();
+            return;
         }
 
         // A keybind action: its words joined by `-` (`liascape volume up` = `liascape volume-up`).

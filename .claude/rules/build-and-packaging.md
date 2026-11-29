@@ -52,3 +52,4 @@ is `scripts/liascape` (why a shell script: `docs/decisions.md` § Build & distri
 
 ## Binary resolution (backend)
 - `PlayerStatus.ResolveBinary`: `LIASCAPE_PLAYER_BIN` → next to `liascape-backend` → `<prefix>/libexec/liascape/` → `<prefix>/lib/liascape/` → the repo's release build, then its debug build → `PATH`. A missing player is an error with its reason (`/player-engine` `available:false`, `/apply` refuses with it), never a fallback; it never crashes. Guard: `scripts/test-player-binary.sh`.
+- `TrayHelper.ResolveBinary` finds `liascape-tray` the same way (`LIASCAPE_TRAY_BIN` first; the launcher exports it from libexec); a missing tray is logged (`tray: not started: …`) and nothing else changes. Every install (install.sh, the flake, the PKGBUILD's `cargo fetch`, the AppImage through install.sh) builds `src/tray` with `--locked`.

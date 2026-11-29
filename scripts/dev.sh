@@ -11,6 +11,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"  # physical path: a s
 # (PlayerStatus.ResolveBinary), so no env wiring is needed. set -e aborts loudly if the toolchain is missing.
 echo "==> building liascape-player"
 cargo build --release --manifest-path "$ROOT/src/player/Cargo.toml" >/dev/null
+cargo build --release --manifest-path "$ROOT/src/tray/Cargo.toml" >/dev/null
 
 # The units' definitions live in-tree (scripts/dev/*.service, @ROOT@ = this checkout's physical path):
 # (re)installed on every run, so a change to them reaches the running dev setup.

@@ -501,7 +501,7 @@ public static class LiascapePlayerMedia
             // that loaded in between missed that and read /current while it still said A (or nothing): tell every client
             // again now. B's path comes with the event (no query to time out into a "nothing plays"); Broadcast never
             // blocks, so it goes from this thread, in the events' order. Guard: matrix load:afterApply:wsEarly
-            if (e.TryGetProperty("b", out var b) && Str(b, "path") is { Length: > 0 } bPath) { _lastCur = bPath; PlayerHelper.OnWallpaperChanged?.Invoke(bPath); }
+            if (e.TryGetProperty("b", out var b) && Str(b, "path") is { Length: > 0 } bPath) { _lastCur = bPath; RecentWallpapers.NoteSoon(bPath); PlayerHelper.OnWallpaperChanged?.Invoke(bPath); }
             return;
         }
         Interlocked.Increment(ref _eventOutcomes);

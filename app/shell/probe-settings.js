@@ -18,6 +18,10 @@
 //                     takes its place at once; pictures settings-autostart-in-mid.png, -out-mid.png, -shown-<m>.png
 //   autostart:look    the note's status glyph glows still (none under no-glow, never animates), its Copy glows hovered (none
 //                     under no-glow), bg-live: a see-through fill; pictures settings-autostart-look*.png
+//   tray:toggle       Startup → "Show a tray icon" at Basic, under "Start with your desktop": a whole-row themed checkbox,
+//                     ticked with nothing saved (on by default); a click saves showTrayIcon off, a second on
+//   tray:look         the row's checkbox ticked and hovered: its glow (none under no-glow), bg-live; pictures
+//                     settings-tray-look*.png
 //   preview:monitors  removing a scene monitor saves sceneMonitors without it (the other kept), and the list on screen agrees
 //   hint:transition   the Transition style hint explains only the chosen style; Settings has no Pre-measure scenes row
 //   playtime:maxFloor:<where>  the maximum play time is 0 (off) or at least the minimum, in Settings (global) and the
@@ -585,6 +589,73 @@ app.whenReady().then(async () => {
       return v;
     });
 
+    // ---- "Show a tray icon" (views/Settings.tsx StartupRows, src/backend/Helpers/TrayHelper.cs). The stack's backend has no
+    // session bus (test-ui-matrix.sh), so no tray starts: the row's look and its save are what's checked here; the tray
+    // itself, started and stopped by the setting: scripts/test-tray.sh.
+    const TRAY_ROW = "Show a tray icon";
+    const trayRow = () => js(`const r = window.__x.row(${J(TRAY_ROW)}); if (!r) return null; const c = r.querySelector("input[type=checkbox]"), cs = c && getComputedStyle(c);
+      const rows = [...r.closest(".ssection").querySelectorAll(".srow")].map((x) => window.__x.label(x));
+      return { section: r.closest(".ssection")?.querySelector("h3")?.textContent.trim(), tag: r.tagName, themed: cs ? cs.appearance === "none" && cs.width === "18px" : false,
+        checked: c?.checked, hint: r.querySelector(".shint")?.textContent ?? "", rows }`);
+    const trayClick = async () => { const p = await js(`return await window.__x.show(window.__x.row(${J(TRAY_ROW)}).querySelector(".slabel"))`); await clickAt(p.x, p.y); };
+
+    await cell("tray:toggle — the Startup row at Basic, on by default, a click saves showTrayIcon off and on", async () => {
+      const v = [];
+      try {
+        await setSettings({ SettingsLevel: "basic" });
+        // nothing saved: settings.json without the key reads as on (AppSettings.ShowTrayIcon = true)
+        const sp = path.join(E.XDG_CONFIG_HOME || path.join(E.HOME, ".config"), "liascape", "settings.json");
+        const saved = JSON.parse(fs.readFileSync(sp, "utf8")); delete saved.ShowTrayIcon; fs.writeFileSync(sp, JSON.stringify(saved));
+        await load();
+        const r = await trayRow();
+        if (!r) return [`no "${TRAY_ROW}" row at Basic`];
+        if (r.section !== "Startup") v.push(`the row sits in ${J(r.section)}, want Startup`);
+        if (r.tag !== "LABEL" || !r.themed) v.push(`not a whole-row themed checkbox (${J(r)})`);
+        if (!r.checked) v.push("unticked with nothing saved (on by default)");
+        if (!r.hint) v.push("no hint under the row");
+        const i = r.rows.indexOf(TRAY_ROW);
+        if (i < 1 || r.rows[i - 1] !== AS_ROW) v.push(`not right under "${AS_ROW}": ${J(r.rows)}`);
+        const other = await field("startWithDesktop");
+        await trayClick();
+        if (!(await waitFor(async () => (await field("showTrayIcon")) === false, SAVE_MS))) v.push("a click on the row didn't save showTrayIcon off");
+        if ((await trayRow())?.checked) v.push("still ticked after the click");
+        if ((await field("startWithDesktop")) !== other) v.push("the tray row's click changed Start with your desktop");
+        await trayClick();
+        if (!(await waitFor(async () => (await field("showTrayIcon")) === true, SAVE_MS))) v.push("a second click didn't save it on");
+        if ((await field("startWithDesktop")) !== other) v.push("the tray row changed Start with your desktop");
+      } finally { await setSettings({ ShowTrayIcon: true, SettingsLevel: "standard" }); }
+      return v;
+    });
+
+    await cell("tray:look — the row's checkbox ticked and hovered: its glow (none under no-glow), bg-live; pictures", async () => {
+      const v = [];
+      try {
+        await setSettings({ SettingsLevel: "standard", ShowTrayIcon: true }); await load();
+        if (!(await trayRow())?.checked) return ["the row isn't ticked with the setting on — proved nothing"];
+        const p = await js(`return await window.__x.show(window.__x.row(${J(TRAY_ROW)}).querySelector("input[type=checkbox]"))`);
+        const rect = await js(`const b = window.__x.row(${J(TRAY_ROW)}).closest(".ssection").getBoundingClientRect();
+          return { x: Math.round(b.x), y: Math.max(0, Math.round(b.y)), width: Math.round(b.width), height: Math.round(Math.min(b.height, innerHeight - Math.max(0, b.y))) }`);
+        const box = () => js(`const c = getComputedStyle(window.__x.row(${J(TRAY_ROW)}).querySelector("input[type=checkbox]")); return { bg: c.backgroundColor, shadow: c.boxShadow }`);
+        const lit = (sh) => !!sh && sh !== "none" && sh.split(/,(?![^(]*\))/).some((part) => {
+          const m = /rgba?\(([^)]*)\)/.exec(part); if (!m) return false; const c = m[1].split(",").map(Number); return c.length < 4 || c[3] > 0; });
+        await mv(5, 5, 300);
+        const still = await box();
+        if (/rgba\(0, 0, 0, 0\)|transparent/.test(still.bg)) v.push(`ticked, the box has no fill (${J(still)})`);
+        await shot("tray-look", rect);
+        await mv(p.x, p.y, 400);
+        if (!lit((await box()).shadow)) v.push(`hovered, the box doesn't glow (${J(await box())})`);
+        await shot("tray-look-hover", rect);
+        await js(`document.documentElement.classList.add("no-glow"); return true`); await sleep(300);
+        if (lit((await box()).shadow)) v.push(`no-glow: the box still glows (${J(await box())})`);
+        await shot("tray-look-noglow", rect);
+        await js(`document.documentElement.classList.remove("no-glow"); document.documentElement.classList.add("bg-live"); return true`); await sleep(300);
+        await shot("tray-look-bglive", rect);
+        await js(`document.documentElement.classList.remove("bg-live"); return true`);
+        await mv(5, 5, 200);
+      } finally { await setSettings({ SettingsLevel: "standard" }); }
+      return v;
+    });
+
     await cell("preview:monitors — removing a scene monitor saves sceneMonitors without it", async () => {
       const v = [];
       const names = async () => ((await field("sceneMonitors")) ?? []).map((m) => m.name ?? m.Name);
@@ -1051,7 +1122,7 @@ app.whenReady().then(async () => {
       "Stopped scene shows": "expert", "Keep a scene renderer ready": "advanced",
       "Thumbnail shape": "basic", "Smooth window animations": "basic", "Text shadow": "advanced", "On hover": "advanced",
       "Not hovered": "advanced", "Wallpaper behind every tab": "standard",
-      "Start with your desktop": "basic", "Forget the whole library": "advanced",
+      "Start with your desktop": "basic", "Show a tray icon": "basic", "Forget the whole library": "advanced",
       // neighbours that stay: their sections' other rows keep their own levels
       "Video frame rate cap": "standard", "Hardware decoding": "advanced", "toggle-mute": "standard", "Clear cached files": "basic",
     };
@@ -1101,10 +1172,10 @@ app.whenReady().then(async () => {
           await js(`document.querySelector(".scroll.settings").scrollTop = 0; return true`);
           // Basic: the Video, Startup and Playback sections open for their one Basic row each
           if (lv === "basic") {
-            for (const [t, row] of [["Video", "Fit to screen"], ["Startup", "Start with your desktop"], ["Playback", "Pause behind windows"]]) {
+            for (const [t, row] of [["Video", "Fit to screen"], ["Startup", "Start with your desktop|Show a tray icon"], ["Playback", "Pause behind windows"]]) {
               const s = secs.find((x) => x.title === t);
               if (!s) v.push(`basic: no "${t}" section (its "${row}" row is Basic)`);
-              else if (s.rows !== 1) v.push(`basic: "${t}" shows ${s.rows} rows, want just "${row}"`);
+              else if (s.rows !== row.split("|").length) v.push(`basic: "${t}" shows ${s.rows} rows, want just ${J(row.split("|"))}`);
             }
           }
         }

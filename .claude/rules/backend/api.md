@@ -9,6 +9,8 @@ paths:
   - "src/backend/Web/PreviewBackfill.cs"
   - "src/backend/Helpers/FeatureHealth.cs"
   - "src/backend/Helpers/Autostart.cs"
+  - "src/backend/Helpers/TrayHelper.cs"
+  - "src/tray/**"
   - "src/backend/Program.cs"
   - "src/backend/Web/LinkImportOps.cs"
   - "src/backend/Helpers/LinkImport.cs"
@@ -43,6 +45,8 @@ paths:
 - `/settings` applies the EFFECTIVE value (`override ?? global`) live, through `PlayerHelper.ApplyEffectiveLive`. A new setting must get its live path too.
 - `POST /cache/clear {ids}` deletes only the regular files directly in each named category's folder (`AppOps.CacheCategories`, the folder its writer uses), never a symlink, a subfolder, a folder that is a link or a writer's file in progress (`Busy`); an unknown or empty id list → 400 that deletes nothing. Guard: `scripts/test-cache-clear.sh`.
 - "Start with your desktop" (`Helpers/Autostart.cs` `Sync`: `/settings` on a change, `GET /autostart`, `serve`'s start) writes and removes only `$XDG_CONFIG_HOME/autostart/liascape.desktop`, and removes it only while it carries `X-Liascape-Autostart=true`; a compositor config is only searched, never written, and one that already runs `liascape restore` gets no entry. Ask `systemctl --user` only when the runtime dir has its own manager (`systemd/private`). Guard: `scripts/test-autostart.sh`.
+- "Show a tray icon" (`Helpers/TrayHelper.cs` `Sync`: `/settings` on a change, `serve`'s start) starts `liascape-tray` (`src/tray/`) detached or SIGTERMs it; it outlives the backend like the player, one per user (an flock on `tray.lock`, read through libc: a .NET FileStream's own flock can't open a locked file). Never start it without an explicit `DBUS_SESSION_BUS_ADDRESS` (the fallback is the desktop's bus), and give every test backend a bus of its own or a dead one. Guard: `scripts/test-tray.sh`.
+- `liascape-tray` is an API client like the UI (token, `Host`, `/events`): it re-reads `GET /tray` on the events that change its menu, never on a timer, and with no backend runs the CLI (`liascape <action>`, `apply <path>`, `play-playlist <name>`; its state from `tray-state`, read when the backend goes, the menu opens and after a click) and sleeps in an inotify read until `serve.port` is written. It ends with its session bus. A change only its menu shows broadcasts `tray-changed`. Guard: `scripts/test-tray.sh` (core: no wakeups in 4 s idle).
 - A no-op `/settings` must stay cheap: run library-wide work off the request thread (`KickLoudnessBackfill`). Guard: `scripts/test-settings-latency.sh`.
 - `/next` `/prev` `/random` with nothing playable → 409 `{error}`, never 500.
 - The volume keys move what `VolumeKeyTarget` says (`auto` / `item` / `global`); an item change broadcasts `library-item-changed`, a global one `settings-changed`.

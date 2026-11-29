@@ -206,6 +206,16 @@
         '';
       };
 
+      # 3c) liascape-tray (Rust): the tray icon, a StatusNotifierItem the backend starts (src/tray/, pure Rust: zbus).
+      # Its test runs its own dbus-daemon on a private bus.
+      liascape-tray = pkgs.rustPlatform.buildRustPackage {
+        pname = "liascape-tray";
+        inherit version;
+        src = ./src/tray;
+        cargoLock.lockFile = ./src/tray/Cargo.lock;
+        nativeCheckInputs = [ pkgs.dbus ];
+      };
+
       # 4) Electron shell sources (plain JS; electron comes from nixpkgs (`electron` above), not the bundled
       # prebuilt which can't dlopen its libs on NixOS). Only the runtime files, the same list install.sh stages: the
       # UI matrix's probes and CDP helpers stay in the repo.
@@ -235,6 +245,7 @@
           ln -s ${backend}/bin/liascape-backend $out/libexec/liascape/liascape-backend
           ln -s ${liascape-player}/bin/liascape-player $out/libexec/liascape/liascape-player
           ln -s ${liascape-player}/bin/liascape-scene-worker $out/libexec/liascape/liascape-scene-worker
+          ln -s ${liascape-tray}/bin/liascape-tray $out/libexec/liascape/liascape-tray
 
           # the one command: bare = the app (nixpkgs' electron — the bundled prebuilt can't load its libs
           # here), `liascape <command>` = the backend's CLI, `liascape ctl …` = the player's
@@ -276,6 +287,7 @@
           backend
           lwe-core
           liascape-player
+          liascape-tray
           liascape
           ;
         default = liascape;

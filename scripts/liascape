@@ -6,6 +6,7 @@
 #   <prefix>/libexec/liascape/liascape-backend     the C# backend: serve (the app's API) and the CLI
 #   <prefix>/libexec/liascape/liascape-player      the Rust compositor (`liascape ctl …` talks to it)
 #   <prefix>/libexec/liascape/liascape-scene-worker  one per Wallpaper Engine scene (the player starts them)
+#   <prefix>/libexec/liascape/liascape-tray        the tray icon (the backend starts it: "Show a tray icon")
 #   <prefix>/lib/liascape/{ui,shell,transitions}   the React UI, the Electron shell, the effect catalogue
 #   (Arch's package puts the internal executables in lib/liascape/ itself: its guidelines rule out /usr/libexec)
 #
@@ -32,7 +33,7 @@ export LIASCAPE_TRANSITIONS_DIR="${LIASCAPE_TRANSITIONS_DIR:-$lib/transitions}"
 export LIASCAPE_BACKEND="${LIASCAPE_BACKEND:-$libexec/liascape-backend}"
 # only point at the executables that are there: the backend reports a missing one (and a --no-scenes build's worker
 # plays test scenes only)
-for helper in player:PLAYER scene-worker:SCENE_WORKER; do
+for helper in player:PLAYER scene-worker:SCENE_WORKER tray:TRAY; do
   var="LIASCAPE_${helper#*:}_BIN"
   [ -z "${!var:-}" ] && [ -x "$libexec/liascape-${helper%%:*}" ] && export "$var=$libexec/liascape-${helper%%:*}"
 done

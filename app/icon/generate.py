@@ -1,7 +1,8 @@
 # Generates the app icon: liascape-night.svg (the installed icon; also written to app/ui/public/favicon.svg) and
 # liascape-lavender.svg (the light variant; also written to app/ui/public/logo-lavender.svg: the window's opening on a
 # light theme), plus liascape-night-<N>.png at the hicolor sizes launchers ask for (48, 64, 128, 256, 512;
-# scripts/install-icons.sh installs them, the 256 one is also the AppImage's .DirIcon). The PNGs are committed, so no
+# scripts/install-icons.sh installs them, the 256 one is also the AppImage's .DirIcon) and the tray icon's pixmaps in both
+# variants (src/tray/icons/<variant>-<N>.png). The PNGs are committed, so no
 # build needs an SVG renderer. Writes next to this file. Needs picosvg (pip install picosvg) and rsvg-convert or
 # ImageMagick; on Nix:
 #   nix shell --impure --expr 'with import (builtins.getFlake "nixpkgs") {}; { py = python3.withPackages (p: [ p.picosvg ]); inherit librsvg; }' py librsvg -c python3 app/icon/generate.py
@@ -244,3 +245,10 @@ def png(svg, out, size):
 
 for n in (48, 64, 128, 256, 512):
     png(os.path.join(HERE, "liascape-night.svg"), os.path.join(HERE, f"liascape-night-{n}.png"), n)
+
+# the tray icon's pixmaps (src/tray/icons/, built into liascape-tray): both variants, Lavender while the desktop prefers
+# light, at the sizes bars draw tray icons (16 to 32 px, twice that on HiDPI)
+TRAY = os.path.join(HERE, "..", "..", "src", "tray", "icons")
+for v in ("night", "lavender"):
+    for n in (22, 32, 48, 64):
+        png(os.path.join(HERE, f"liascape-{v}.svg"), os.path.join(TRAY, f"{v}-{n}.png"), n)

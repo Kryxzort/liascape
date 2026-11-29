@@ -20,6 +20,19 @@ const VITE = process.env.LIASCAPE_VITE || "http://localhost:5173";
 // Chromium's profile (the renderer's localStorage, caches) in ~/.config/liascape-shell — productName
 // "Liascape" would otherwise put it in ~/.config/Liascape, beside the backend's own ~/.config/liascape.
 app.setPath("userData", path.join(app.getPath("appData"), "liascape-shell"));
+// One app per user (the lock lives in userData): a second start (the tray's "Open Liascape", the launcher) while the window
+// is open brings that window up and leaves. It must never get further: startBackend deletes the running app's token and port.
+// Guard: probe-recover second:focus
+const firstApp = app.requestSingleInstanceLock();
+if (!firstApp) { console.log("shell: Liascape is already open, showing its window"); app.quit(); }
+app.on("second-instance", () => {
+  const w = BrowserWindow.getAllWindows()[0];
+  if (!w) return; // still opening
+  console.log("shell: started again, showing this window");
+  if (w.isMinimized()) w.restore();
+  w.show();
+  w.focus();
+});
 // LIASCAPE_MUTE=1: no sound reaches any device (the agent window, scripts/agent-window.sh).
 if (process.env.LIASCAPE_MUTE) { app.commandLine.appendSwitch("mute-audio"); app.commandLine.appendSwitch("disable-audio-output"); }
 
@@ -189,6 +202,7 @@ const PAGE_FLAGS = ["intro", DBG].filter(Boolean).join("&");
 if (process.env.LIASCAPE_DEBUG) app.commandLine.appendSwitch("remote-debugging-port", process.env.LIASCAPE_CDP_PORT || "9222");
 
 app.whenReady().then(() => {
+  if (!firstApp) return;
   viteUp((dev) => {
     if (dev) {
       // backend is the systemd dotnet-watch serve (pinned port) — don't spawn our own; just read it.

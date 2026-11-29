@@ -86,11 +86,14 @@ Simple:
 
 Want keybinds? Every action is a command (`liascape next`, `liascape toggle-mute` and so on), and Settings → Keyboard shortcuts lists them all with a Copy button.
 
+Liascape also puts an icon in your bar's tray: right-click it to pause, switch wallpapers, mute or start a playlist, even with the window closed; left-click opens the app.
+Don't want it? Turn off **Show a tray icon** in Settings → Startup.
+
 The rest you'll learn by using Liascape.
 
 ## Install
 
-As with any other application, Liascape depends on 23 packages (and 364 more that npm and Cargo fetch for you while it builds).
+As with any other application, Liascape depends on 23 packages (and 371 more that npm and Cargo fetch for you while it builds).
 
 **You'll need:**
 - A Wayland compositor that supports wlr-layer-shell, such as Hyprland, Sway or KDE Plasma. GNOME doesn't (deserved af, stop using GNOME), so Liascape can't draw a wallpaper there.

@@ -321,6 +321,7 @@ public static class AppOps
             // an auto-mute, the player's or the backend's monitor's, lifts without becoming the user's own mute
             else if (PlayerHelper.IsMuted || PlayerHelper.AutoMutedInPlayer) PlayerHelper.UnmuteAuto();
             else PlayerHelper.SetUserMute(true);
+            MuteChanged();
             return null;
         },
         ["toggle-pause"] = () =>
@@ -344,7 +345,79 @@ public static class AppOps
         ["volume-up"] = () => { VolumeKey(+5); return null; },
         ["volume-down"] = () => { VolumeKey(-5); return null; },
         ["toggle-loop-current"] = () => LoopCurrent(out var said) is string why ? throw new InvalidOperationException(why) : said,
+        // the playlist bar, played as its Play button does; and the rotation ended with what plays kept (the tray's
+        // "Play the playlist", on and off)
+        ["play-playlist"] = () =>
+        {
+            var bar = PlaylistService.LoadCurrentState();
+            if (bar == null || bar.VideoPaths.Count == 0) throw new InvalidOperationException("Playlist is empty");
+            return PlayPlaylist(bar.VideoPaths, bar.Settings) is { Length: > 0 } why ? throw new InvalidOperationException(why) : null;
+        },
+        ["stop-playlist"] = () =>
+        {
+            if (!LiascapePlayerProgram.IsActive) throw new InvalidOperationException("no playlist is playing");
+            var cur = LiascapePlayerProgram.CurrentPath ?? PlayerHelper.QueryCurrentPath();
+            PlayerHelper.EndRotation();
+            if (cur != null) SettingsService.Update(s => s.LastSession = new LastSession { Paths = [cur] });
+            // every page re-reads what plays (/current.timed goes false)
+            EventBus.Broadcast("wallpaper-changed", new { path = cur });
+            return null;
+        },
     };
+
+    // the user's mute changed (toggle-mute, POST /mute): the tray's Mute follows. Guard: scripts/test-tray.sh § mute
+    public static void MuteChanged() => EventBus.Broadcast("mute-changed", new { muted = PlayerHelper.IsMuted });
+
+    // A saved playlist (the tray's Playlists): into the playlist bar, as Load playlist puts it, then played. null = it plays.
+    public static string? PlayNamedPlaylist(string name)
+    {
+        if (!PlaylistService.ListNames().Contains(name) || PlaylistService.Load(name) is not { } p) return $"no playlist named \"{name}\"";
+        // what PlayPlaylist refuses, asked first: putting it in the bar also changes a rotation that runs
+        if (p.VideoPaths.Count == 0) return "Playlist is empty";
+        if (p.VideoPaths.All(x => PlayerHelper.UnplayableReason(x) != null)) return PlayerHelper.UnplayableReason(p.VideoPaths[0]);
+        p.Name = name;
+        SavePlaylistState(p);
+        EventBus.Broadcast("playlist-changed", new { client = (string?)null });
+        return PlayPlaylist(p.VideoPaths, p.Settings) is { Length: > 0 } why ? why : null;
+    }
+
+    // A single wallpaper, as /apply plays it (the CLI's `liascape apply <path>`): null = it plays, else why not
+    public static string? ApplyOne(string path)
+    {
+        try { PlayerHelper.Apply(path); }
+        catch (InvalidOperationException e) { return e.Message; }
+        // only LastSession: saving a whole settings copy loaded before the switch reverted a /settings change made meanwhile
+        SettingsService.Update(x => x.LastSession = new LastSession { Paths = new List<string> { path } });
+        return null;
+    }
+
+    // GET /tray: what liascape-tray's menu shows (src/tray/), read again on every event it doesn't skip. Titles from the
+    // library (a path the library doesn't hold shows its file name). `volume` is what the volume keys move now
+    // (VolumeKeyTarget: the playing item's own, else the global).
+    public static object TrayState()
+    {
+        var s = SettingsService.Load();
+        var lib = LibraryService.LoadAll();
+        var titles = new Dictionary<string, string>();
+        foreach (var i in lib) if (!string.IsNullOrEmpty(i.VideoPath)) titles.TryAdd(i.VideoPath, i.Title);
+        object Item(string p) => new { path = p, title = titles.TryGetValue(p, out var t) && !string.IsNullOrWhiteSpace(t) ? t : Path.GetFileNameWithoutExtension(p.TrimEnd('/')) };
+        var cur = LiascapePlayerMedia.CurrentPathOrLast();
+        var own = cur != null ? LibraryService.ReadVolumeOverride(cur) : null;
+        int volume = cur != null && own is int o && s.VolumeKeyTarget != "global" ? o : s.Volume;
+        bool active = LiascapePlayerProgram.IsActive;
+        var bar = PlaylistService.LoadCurrentState();
+        return new
+        {
+            showTrayIcon = s.ShowTrayIcon,
+            playing = cur == null ? null : Item(cur),
+            paused = cur != null && PlayerHelper.IsPausedNow(),
+            muted = PlayerHelper.IsMuted,
+            volume,
+            playlist = new { active, name = string.IsNullOrEmpty(bar?.Name) ? null : bar!.Name, count = bar?.VideoPaths.Count ?? 0 },
+            playlists = PlaylistService.ListNames(),
+            recent = RecentWallpapers.Load().Where(p => p != cur && (titles.ContainsKey(p) || File.Exists(p) || Directory.Exists(p))).Take(8).Select(Item).ToList(),
+        };
+    }
 
     // every open page hears that nothing plays now
     private static string? StopAndSay()

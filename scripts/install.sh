@@ -24,7 +24,7 @@
 # Layout (scripts/liascape finds everything relative to itself, so a staged tree works wherever it lands):
 #   $PREFIX/bin/liascape                    the one command (bare = the app, `liascape help` = the CLI)
 #   $LIBEXECDIR/liascape/                   liascape-backend (→ lib/liascape/backend/), liascape-player,
-#                                           liascape-scene-worker
+#                                           liascape-scene-worker, liascape-tray
 #   $PREFIX/lib/liascape/                   backend/ ui/ shell/ transitions/ + LWE's core library
 #                                           (+ electron/ when bundled, scripts/electron-bundle.sh)
 #   $PREFIX/share/applications/liascape.desktop
@@ -65,6 +65,7 @@ install.sh --dry-run (PREFIX=$PREFIX${DESTDIR:+, staged under $DESTDIR}$([ "$NO_
   $S_LIBEXEC/liascape-backend -> $(realpath -ms --relative-to="$LIBEXEC" "$LIBDIR/backend/liascape-backend")
   $S_LIBEXEC/liascape-player
   $S_LIBEXEC/liascape-scene-worker$([ "$NO_SCENES" = 1 ] && echo "   (test scenes only)")
+  $S_LIBEXEC/liascape-tray
   $S_LIB/backend/   (dotnet publish, self-contained)
   $S_LIB/ui/  $S_LIB/shell/  $S_LIB/transitions/
 $([ "$NO_SCENES" = 0 ] && echo "  $S_LIB/liblinux-wallpaperengine-core.so*")
@@ -171,6 +172,10 @@ else
 fi
 install -Dm755 "$ROOT/src/player/target/release/liascape-player" "$S_LIBEXEC/liascape-player"
 install -Dm755 "$ROOT/src/player/target/release/liascape-scene-worker" "$S_LIBEXEC/liascape-scene-worker"
+# the tray icon (src/tray/: pure Rust, no native libraries), started by the backend while "Show a tray icon" is on
+echo "==> building liascape-tray (the tray icon) → $LIBEXEC"
+(cd "$ROOT" && cargo build --release --locked --manifest-path src/tray/Cargo.toml)
+install -Dm755 "$ROOT/src/tray/target/release/liascape-tray" "$S_LIBEXEC/liascape-tray"
 
 echo "==> Electron for the GUI"
 # The GUI runs: <electron> <shell-dir>. The system's Electron when there is one (LIASCAPE_ELECTRON, electron45, an

@@ -467,8 +467,11 @@ function autostartNote(st: AutostartStatus | null, on: boolean): AutostartNote |
     return { key: "unknown", tone: "warn", text: "Liascape can't tell whether your session runs autostart entries. If your wallpaper doesn't come back when you log in, add this to your compositor's startup:", line: st.line };
   return null;
 }
+// "Show a tray icon" (showTrayIcon, on unless saved off): the backend starts liascape-tray (src/tray/) or stops it at once
+// (Helpers/TrayHelper.cs). Guard: probe-settings tray:toggle
 function StartupRows({ rootRef }: { rootRef: React.RefObject<HTMLDivElement | null> }) {
   const on = useStore((s) => s.settings?.startWithDesktop === true);
+  const tray = useStore((s) => s.settings?.showTrayIcon !== false);
   const set = useStore((s) => s.setSetting);
   const motion = useMotion();
   const [st, setSt] = useState<AutostartStatus | null>(null);
@@ -527,6 +530,9 @@ function StartupRows({ rootRef }: { rootRef: React.RefObject<HTMLDivElement | nu
           </div>
         </div>
       )}
+      <Row label="Show a tray icon" hint="play, pause and switch wallpapers from your bar's tray, also with the window closed" rk="showTrayIcon">
+        <input type="checkbox" checked={tray} onChange={(e) => set("showTrayIcon", e.target.checked)} />
+      </Row>
     </>
   );
 }

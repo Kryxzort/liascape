@@ -5,6 +5,12 @@ Choices that ruled out a tempting alternative, so nobody "fixes" them back. Form
 
 ## Backend/API
 
+### Draw the tray from a native helper's pixmaps, not Electron's Tray or an icon name — 2026-11-29
+Electron's `Tray` keeps the 100+ MB main process alive with the window closed; `liascape-tray` (Rust, ksni) idles at
+about 6 MB with no wakeups. It sends pixmaps only, no `IconName`: Quickshell's tray (DMS, noctalia) draws a named icon
+from the theme without falling back to the pixmap, waybar falls back; pixmaps work in all three. `src/tray/src/menu.rs`,
+`scripts/test-tray.sh`.
+
 ### Keep making previews after Liascape quits, in a detached worker — 2026-11-29
 The owner wants the whole library ready the next time the app opens. `serve`'s stop hands the queue's rest to one detached
 `previews-worker` at idle priority that exits when it is empty and stops when the app starts again; not stopping the work

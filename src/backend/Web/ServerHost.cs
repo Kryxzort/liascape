@@ -166,6 +166,9 @@ public static class ServerHost
             FolderWatch.Start(); // the watched folders: what changed while the app was closed, then live
             // the autostart entry follows the setting and this install's command (an AppImage moved, a new install)
             try { Autostart.Sync(SettingsService.Load()); } catch (Exception e) { Console.WriteLine($"autostart: {e.Message}"); }
+            // the tray icon (after UserScope.Warm: its own systemd scope is known by now); one already running reconnects
+            // by itself when serve.port is written
+            try { TrayHelper.Sync(SettingsService.Load()); } catch (Exception e) { Console.WriteLine($"tray: {e.Message}"); }
         });
 
         // the preview clips no card can ask for any more (sources gone or changed, replaced variants, unfinished encodes)
@@ -681,6 +684,11 @@ public static class ServerHost
             if (amChanged) AudioMonitor.ReconcileEngine(settingChanged: true);
             // "Start with your desktop": the autostart entry is written or removed now
             if (prev.StartWithDesktop != s.StartWithDesktop) Autostart.Sync(s);
+            // "Show a tray icon": the helper starts or stops now
+            if (prev.ShowTrayIcon != s.ShowTrayIcon) TrayHelper.Sync(s);
+            // the tray's Volume shows what the volume keys move: re-read by the tray on this event (pages keep their own
+            // settings and hear nothing: a settings-changed would echo a dragged slider back to it). Guard: scripts/test-tray.sh § volume
+            if (prev.Volume != s.Volume || prev.VolumeKeyTarget != s.VolumeKeyTarget) EventBus.Broadcast("tray-changed", new { });
             Mark("rest");
             if (psw.ElapsedMilliseconds > 100 || Environment.GetEnvironmentVariable("LIASCAPE_PROFILE_SETTINGS") == "1")
                 Console.WriteLine($"/settings: {psw.ElapsedMilliseconds} ms ({string.Join(", ", phases)})");
@@ -840,10 +848,16 @@ public static class ServerHost
             return Results.Ok();
         });
         app.MapGet("/playlist/names", () => Results.Json(PlaylistService.ListNames()));
-        app.MapPost("/playlist/save", (SavePlaylistReq r) => { PlaylistService.Save(r.Name, r.Playlist); return Results.Ok(); });
+        // tray-changed: the tray's Playlists lists it (no page hears it: they read /playlist/names themselves)
+        app.MapPost("/playlist/save", (SavePlaylistReq r) => { PlaylistService.Save(r.Name, r.Playlist); EventBus.Broadcast("tray-changed", new { }); return Results.Ok(); });
         app.MapPost("/playlist/load", (NameReq r) => Results.Json(PlaylistService.Load(r.Name)));
         app.MapPost("/playlist/play", (PlayReq r) => Results.Json(new { message = AppOps.PlayPlaylist(r.Paths, r.Settings ?? new()) }));
         app.MapPost("/playlist/play-from", (PlayFromReq r) => Results.Json(new { message = AppOps.PlayFrom(r.Paths, r.StartIndex, r.Settings ?? new()) }));
+        // a saved playlist into the bar and played (the tray's Playlists, `liascape play-playlist <name>`): 409 {error} = it didn't
+        app.MapPost("/playlist/play-named", (NameReq r) => AppOps.PlayNamedPlaylist(r.Name) is string err
+            ? Results.Json(new { error = err }, statusCode: 409) : Results.Json(new { ok = true }));
+        // what the tray's menu shows (AppOps.TrayState)
+        app.MapGet("/tray", () => Results.Json(AppOps.TrayState()));
 
         // ---- open externally (file manager / web page) ------------------------------------
         // "Open Page" (xdg-open url) / "Open in File Manager" (reveal → parent dir).
@@ -1011,6 +1025,7 @@ public static class ServerHost
         app.MapPost("/mute", (MuteReq r) =>
         {
             if (r.User) PlayerHelper.SetUserMute(r.Value); else if (r.Value) PlayerHelper.SetMute(true); else PlayerHelper.UnmuteAuto();
+            AppOps.MuteChanged();
             return Results.Ok();
         });
         app.MapGet("/current", () =>
