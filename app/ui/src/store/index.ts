@@ -259,7 +259,7 @@ interface State {
   init(): Promise<void>;
   resync(): Promise<boolean>;
   // browse
-  setSource(i: number): void; setQuery(q: string): void; reload(): Promise<void>; loadMore(): Promise<void>;
+  setSource(i: number): void; setQuery(q: string): void; reload(o?: { recent?: boolean }): Promise<void>; loadMore(): Promise<void>;
   // shows a Workshop list on the Workshop source (switching to it); null = the whole Workshop
   setWsList(l: WsList): void; setWsListSort(s: WsListSort): void;
   setBrowseFilter(p: Partial<WorkshopFilter>): void; isWorkshop(): boolean; setBrowseSort(i: number): void;
@@ -403,6 +403,30 @@ export function browseRequestKey(s: State): string {
   const list = wireList(s);
   return JSON.stringify([s.activeSource, list ? "" : s.query, filter ?? null, list ?? null]);
 }
+// The Browse lists shown lately, so a search's way back (the search box emptied) and a search made again show at once
+// instead of asking Steam again (0.8–1.8 s to its list): each list as it was last shown (its pages, the next page's number,
+// whether more come) by what it answers (`browseRequestKey`, plus scene support: the backend's answer depends on it),
+// RECENT_LISTS of them for RECENT_MS from their first page's answer. Only a search's own reload reads them (setQuery): a
+// refresh, a source pill, a filter, a list or a Yours row asks again as before. The local Wallpaper Engine folder isn't kept:
+// its list changes as downloads land, and it answers from the disk. Guard: probe-steam browse:recent
+const RECENT_LISTS = 8, RECENT_MS = 5 * 60_000;
+type RecentList = { at: number; wallpapers: Wallpaper[]; page: number; hasMore: boolean };
+const recentLists = new Map<string, RecentList>();
+function recentKey(s: State): string | null {
+  const src = s.sources[s.activeSource];
+  return !src || src.supportsLocalFilter ? null : `${browseRequestKey(s)}|${s.settings?.allowScenes ? 1 : 0}`;
+}
+function recentOf(key: string | null): RecentList | null {
+  const r = key ? recentLists.get(key) : undefined;
+  if (!r) return null;
+  if (Date.now() - r.at > RECENT_MS) { recentLists.delete(key!); return null; }
+  return r;
+}
+function keepRecent(key: string | null, r: RecentList) {
+  if (!key) return;
+  recentLists.delete(key); recentLists.set(key, r); // the newest last: the oldest goes first
+  while (recentLists.size > RECENT_LISTS) recentLists.delete(recentLists.keys().next().value!);
+}
 // a local set's list: nothing from /browse, and one key for every set (Browse keys its kept scroll on the set's own view)
 const NO_ITEMS: Wallpaper[] = [];
 const LOCAL_FOR = "local", HIDDEN_FOR = "hidden";
@@ -503,7 +527,12 @@ export const useStore = create<State>((set, get) => ({
     LS.set("activeSource", ws.index); get().reload();
   },
   setWsListSort(v) { set({ wsListSort: v }); LS.set("wsListSort", v); if (get().wsList) get().reload(); },
-  setQuery(q) { set({ query: q }); clearTimeout(searchTimer); searchTimer = setTimeout(() => get().reload(), 200); },
+  // a search kept from lately shows at once (no typing pause to wait for: nothing is asked); any other waits for the pause
+  setQuery(q) {
+    set({ query: q }); clearTimeout(searchTimer);
+    if (recentOf(recentKey(get()))) { void get().reload({ recent: true }); return; }
+    searchTimer = setTimeout(() => get().reload({ recent: true }), 200);
+  },
   isWorkshop() { return !!get().sources[get().activeSource]?.supportsTagFilter; },
   // a web source has a column only while it has a hidden card (or its Hidden row is on, so it can be turned off): until the
   // first Hide its top bar and grid stay as they were. Guard: probe-hidden hide:web
@@ -663,7 +692,7 @@ export const useStore = create<State>((set, get) => ({
   // starts a new one, and a reply from an older one is dropped — else a slow online source's page lands AFTER the
   // source the user switched to and replaces (or extends) its list, under the new source's pill (seen in the
   // morph probe: MotionBgs' list shown under "Wallpaper Engine (Local)")
-  async reload() {
+  async reload(o) {
     // a local set is the page's own: no /browse and no placeholders (hasMore false); the shown set follows the store's
     // favourites and library. Guard: probe-steam yours:noScan, yours:big
     // the Hidden row's ✓ the same: Browse shows the source's hidden cards from the store (Browse.tsx). Guard: probe-hidden hide:filter
@@ -685,14 +714,17 @@ export const useStore = create<State>((set, get) => ({
     const filter = get().isWorkshop() ? wireFilter(get().browseFilter) : undefined;
     const list = wireList(get());
     const query = list ? "" : get().query; // a list has no search
-    const asked = browseRequestKey(get());
+    const asked = browseRequestKey(get()), key = recentKey(get());
     const gen = ++browseGen;
+    const kept = o?.recent ? recentOf(key) : null;
+    if (kept) { set({ loading: false, wallpapers: kept.wallpapers, page: kept.page, hasMore: kept.hasMore, browseFor: asked, wsListNote: null, browseCooled: null }); return; }
     set({ loading: true, page: 1 });
     try {
       const got = await api.browse(activeSource, 1, query || undefined, filter, list);
       if (gen !== browseGen) return;
-      set({ wallpapers: got, browseFor: asked, wsListNote: null, browseCooled: null,
-        hasMore: !!get().sources[activeSource]?.supportsPagination && got.length > 0 });
+      const hasMore = !!get().sources[activeSource]?.supportsPagination && got.length > 0;
+      set({ wallpapers: got, browseFor: asked, wsListNote: null, browseCooled: null, hasMore });
+      keepRecent(key, { at: Date.now(), wallpapers: got, page: 1, hasMore });
     } catch (e) {
       if (gen === browseGen) {
         const text = e instanceof Error ? e.message : String(e);
@@ -713,10 +745,14 @@ export const useStore = create<State>((set, get) => ({
     if (loading || !hasMore || get().localSetOn() || get().hiddenViewOn()) return;
     // the next page the cooldown refused waits for its end (asked then by itself): its placeholders ask nothing meanwhile
     if (get().browseCooled && get().steamCoolUntil) return;
+    // only the shown list's next page: in a search's typing pause or a filter's (its reload still to come) the page asked
+    // would be the new search's, appended to the old list, one more read of Steam for nothing. Guard: probe-steam
+    // browse:moreWhileTyping
+    if (browseRequestKey(get()) !== get().browseFor) return;
     const filter = get().isWorkshop() ? wireFilter(get().browseFilter) : undefined;
     const wl = wireList(get());
     const query = wl ? "" : get().query;
-    const gen = browseGen;
+    const gen = browseGen, key = recentKey(get());
     set({ loading: true });
     try {
       const next = page + 1;
@@ -727,8 +763,12 @@ export const useStore = create<State>((set, get) => ({
       // only fresh items at the bottom, and stop when a page yields nothing new.
       const existing = new Set(wallpapers.map((w) => w.pageUrl));
       const fresh = list.filter((w) => !existing.has(w.pageUrl));
-      if (fresh.length === 0) { set({ page: next, hasMore: false }); return; }
-      set({ wallpapers: [...wallpapers, ...fresh], page: next, hasMore: list.length > 0 });
+      // the kept copy of this list follows its pages (its age stays its first page's)
+      const keep = (r: Omit<RecentList, "at">) => { const k = recentOf(key); if (k && k.wallpapers === wallpapers) keepRecent(key, { ...r, at: k.at }); };
+      if (fresh.length === 0) { set({ page: next, hasMore: false }); keep({ wallpapers, page: next, hasMore: false }); return; }
+      const all = [...wallpapers, ...fresh];
+      set({ wallpapers: all, page: next, hasMore: list.length > 0 });
+      keep({ wallpapers: all, page: next, hasMore: list.length > 0 });
     } catch (e) {
       if (gen !== browseGen) return;
       // Steam's cooldown: its notice, and this page asked again at its end. Guard: probe-steam cool:more

@@ -7,6 +7,8 @@
 // Escape, a source pill and typing in the search box (Browse). Never a left-click on a card (applies it), Enter (plays)
 // or any other button. Restores the tab (and the Library's scroll position) it started on.
 // Usage: node scripts/bench-live-ui.mjs <idle|plhover|plhover-slow|libscroll|tabs|sidebar|browse> [out-label] [--profile high|typical] [--owner]
+//   [--search <words>] (browse: what it searches, "anime" by default; Browse keeps the lists it showed lately, so a run that
+//   repeats the last one's search within minutes times the kept list: give each run its own words)
 //   prints one JSON line (hz, budgetMs, overBudget = main-thread tasks longer than one frame, over2Frames, main-thread ms by
 //   phase, worst tasks, libscroll's time between the scroll's frames on screen (frameMs: median, p95, p99, max, missed),
 //   layouts, the preview <video>s' decode: how many play, frames decoded / dropped, and the renderer + GPU processes' CPU
@@ -27,6 +29,8 @@ const { port, args } = createRequire(import.meta.url)("../app/shell/cdp.js").cdp
 const pi = args.indexOf("--profile");
 const profile = pi >= 0 ? args.splice(pi, 2)[1] : "high";
 if (!["high", "typical"].includes(profile)) { console.error("--profile high|typical"); process.exit(2); }
+const si = args.indexOf("--search");
+const searchWords = si >= 0 ? args.splice(si, 2)[1] : "anime";
 const scen = args[0], label = args[1] || `${scen}-${profile}`;
 const list = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
 const ws = new WebSocket(list.find((x) => x.type === "page").webSocketDebuggerUrl);
@@ -115,12 +119,24 @@ async function run() {
 // "browse": the Workshop's first page, the next page (wheeled to the end of the grid), a search, and back to the unsearched
 // list, each timed from the input to its list and to every picture of the cards on screen (the still, and the gif where "Not
 // hovered" shows it; an error counts as in). The card pictures' requests (/still /anim /img: their time in the browser's
-// queue for a media connection vs the backend's answer) from the Network domain. Typing in the search box is harmless input.
-const net = new Map(), pics = [];
+// queue for a media connection vs the backend's answer) and every list read (/browse: its page, search and time to its answer)
+// from the Network domain. Typing in the search box is harmless input.
+const net = new Map(), pics = [], lists = new Map(), listReads = [];
 async function browseRun() {
   await call("Network.enable");
   ws.addEventListener("message", (e) => {
     const m = JSON.parse(e.data), p = m.params;
+    // the list reads (/browse on the API origin): each one's page, search and time to its answer
+    if (m.method === "Network.requestWillBeSent" && /\/browse(\?|$)/.test(p.request.url) && p.request.method === "POST") {
+      let b = {}; try { b = JSON.parse(p.request.postData || "{}"); } catch { /* no body */ }
+      lists.set(p.requestId, { page: b.page, query: b.query ?? "", t: p.timestamp });
+    } else if (m.method === "Network.responseReceived" && lists.has(p.requestId)) lists.get(p.requestId).status = p.response.status;
+    else if ((m.method === "Network.loadingFinished" || m.method === "Network.loadingFailed") && lists.has(p.requestId)) {
+      // a finished load can still be a refusal (Steam's cooldown: 429): only a 2xx is a list
+      const r = lists.get(p.requestId); lists.delete(p.requestId);
+      listReads.push({ page: r.page, query: r.query, ms: Math.round((p.timestamp - r.t) * 1000), status: r.status ?? null,
+        ok: m.method === "Network.loadingFinished" && r.status >= 200 && r.status < 300 });
+    }
     if (m.method === "Network.requestWillBeSent" && /\/(still|anim|img|clip|media)\?/.test(p.request.url)) net.set(p.requestId, { kind: /\/(still|anim|img|clip|media)\?/.exec(p.request.url)[1], t: p.timestamp, type: p.type,
       u: /[?&]u=([^&]+)/.exec(p.request.url)?.[1]?.slice(-40), prio: p.request.initialPriority });
     else if (m.method === "Network.responseReceived" && net.has(p.requestId)) { const t = p.response.timing; const r = net.get(p.requestId); r.queue = t ? (t.requestTime - r.t) * 1000 + t.sendStart : null; }
@@ -134,16 +150,18 @@ async function browseRun() {
   const shown = `(() => { const sc = document.querySelector(".br-scroll"); if (!sc) return null; const b = sc.getBoundingClientRect();
     const on = [...sc.querySelectorAll(".card:not(.skel-card)")].filter((c) => { const r = c.getBoundingClientRect(); return r.bottom > b.top && r.top < b.bottom; });
     if (!on.length) return null; return on.every((c) => [...c.querySelectorAll("img.thumb")].every((i) => i.complete)) ? on.length : null; })()`;
-  const until = async (expr, ms = 60000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { const v = await ev(expr); if (v) return { v, ms: Date.now() - t0 }; await sleep(50); } return { v: null, ms: null }; };
+  const until = async (expr, ms = 60000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { const v = typeof expr === "function" ? await expr() : await ev(expr); if (v) return { v, ms: Date.now() - t0 }; await sleep(50); } return { v: null, ms: null }; };
   // both times from the input: the next page's own act waits for its cards
   const step = async (act, listExpr) => { const t0 = Date.now(); await act(); const l = await until(listExpr); const listMs = l.v ? Date.now() - t0 : null;
     const s = await until(shown); return { listMs, picturesMs: s.ms == null ? null : Date.now() - t0, onScreen: s.v }; };
   const search = (q) => ev(`(() => { const i = document.querySelector("input.search"); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(i, ${JSON.stringify(q)}); i.dispatchEvent(new Event("input", { bubbles: true })); })()`);
   const out = {};
+  // the first page is its own answer: the pill keeps the list it shows (a run before this one's) until the reply lands
+  const read0 = listReads.length;
   out.first = await step(async () => {
     await leftClickTab("Browse"); await sleep(300);
     await ev(`(() => { const p = [...document.querySelectorAll(".pill")].find((e) => /workshop/i.test(e.textContent)); p?.click(); })()`);
-  }, `${cards} > 0`);
+  }, async () => listReads.slice(read0).some((r) => r.page === 1 && r.ok) && (await ev(`${cards} > 0`)));
   const n0 = await ev(cards);
   out.next = await step(async () => {
     const g = await ev(`(() => { const b = document.querySelector(".br-scroll").getBoundingClientRect(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; })()`);
@@ -153,13 +171,14 @@ async function browseRun() {
   const firstKey = `document.querySelector(".br-scroll .card:not(.skel-card)")?.dataset.key`;
   const newList = (prev) => `(() => { const k = ${firstKey}; return !!k && k !== ${JSON.stringify(prev)}; })()`;
   const first = await ev(firstKey);
-  out.search = await step(() => search("anime"), newList(first));
+  out.search = await step(() => search(searchWords), newList(first));
   const searched = await ev(firstKey);
   out.back = await step(() => search(""), newList(searched));
   await call("Network.disable");
   const med = (a, p = 0.5) => { const s = a.filter((x) => x != null).sort((x, y) => x - y); return s.length ? Math.round(s[Math.min(s.length - 1, Math.floor(p * s.length))]) : null; };
   out.requests = Object.fromEntries(["still", "anim", "img", "clip", "media"].map((k) => { const r = pics.filter((x) => x.kind === k && x.ok);
     return [k, { n: r.length, medMs: med(r.map((x) => x.ms)), p90Ms: med(r.map((x) => x.ms), 0.9), queueMedMs: med(r.map((x) => x.queue)) }]; }));
+  out.lists = listReads;
   browseOut = out;
   fs.writeFileSync(`${label}.requests.json`, JSON.stringify({ steps: out, pics }));
 }
