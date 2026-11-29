@@ -30,6 +30,12 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        (an audible click on a tone; music likely hides it). The owner accepts no gap: make the wrap gapless (and the
        head `audio_delay_bias` trims) without desyncing A/V, patching libmpv if mpv offers no way.
 
+29. [ ] (blocks landings: a landing now runs every cell of an edited probe, so any change to probe-steam stops on it)
+       probe-steam `ws:favoriteSteam` fails on lp-player's own UI, alone and in the whole probe: "the pill moved or
+       resized as its state landed: [182,0,53,25]" (its `Off` variant passes). probe-icons `icon:centre:filters` failed
+       once in the whole probe ("button.wf-seg.e[Hide Favourites] hover: the glyph is off its chip's centre by (-2.83,
+       -0.47)") and passes alone: a hover read mid-motion; find what an earlier cell leaves.
+
 23. [ ] **Packaging** (first-release blocker): `scripts/PKGBUILD` (`liascape-git`) builds clean on Arch (`makechrootpkg -c`), `namcap` is clean but
        for accepted warnings, and the package passed an install test as a throwaway user. Left:
        - [ ] Make the AUR package ready to upload, never upload it (owner: the AUR upload waits until the owner is
@@ -238,10 +244,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       on a trash and an undo. Guard: probe-settings `bg:removed` with the trash posted by the probe.
 - [ ] A first `/library` read that fails leaves the Library blank until a later read (`libraryRead` stays false,
       `store/index.ts`; the welcome and empty states wait on it): show an error with Retry there instead.
-- [ ] probe-steam `ws:favoriteSteam` fails on lp-player's own UI, alone and in the whole probe: "the pill moved or
-      resized as its state landed: [182,0,53,25]" (its `Off` variant passes). probe-icons `icon:centre:filters` failed
-      once in the whole probe ("button.wf-seg.e[Hide Favourites] hover: the glyph is off its chip's centre by (-2.83,
-      -0.47)") and passes alone: a hover read mid-motion; find what an earlier cell leaves.
 - [ ] probe-steam `cool:more` fails alone on lp-player's own UI and backend (4 of 4: "page 2 asked 0 times during the
       cooldown", once "no notice when the next page was refused") and can pass after other cells: the fixture's first page
       is short, so its placeholders ask page 2 before the cell makes it refuse. Make page 2 refuse from before the page
