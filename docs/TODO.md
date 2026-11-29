@@ -36,6 +36,17 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        once in the whole probe ("button.wf-seg.e[Hide Favourites] hover: the glyph is off its chip's centre by (-2.83,
        -0.47)") and passes alone: a hover read mid-motion; find what an earlier cell leaves.
 
+30. [ ] (owner) Closing the item sidebar puts the card back exactly where it was on screen before it opened (Library and
+       Browse, however it closes: the X, Esc, a click, a shortcut). Opening keeps the card's row in place
+       (`app/ui/src/hooks/gridKeys.ts` `keepCardInView`, probe-sidebar `lib:reflow`) and then scrolls it whole into view;
+       closing keeps nothing: the grid re-fits its columns and the scroll stays where the opening left it. Remember the
+       place at the opening (the card and its top in the scroll view) and bring it back as the closed grid lays out,
+       before its first frame paints, so the cards' glide ends there. When the list was scrolled while the sidebar was
+       open, or another card was picked in it, the card it shows keeps the place it has (its top; a card out of view: the
+       list's first visible row). Covered too: the window resized, the filter column toggled, a page loaded or an item
+       removed / the order changed above it, a second open before the first close ends, fast open / close, motion off.
+       Guard: probe-sidebar cells per case on both tabs, the card's box before the opening and after the close within 1 px.
+
 23. [ ] **Packaging** (first-release blocker): `scripts/PKGBUILD` (`liascape-git`) builds clean on Arch (`makechrootpkg -c`), `namcap` is clean but
        for accepted warnings, and the package passed an install test as a throwaway user. Left:
        - [ ] Make the AUR package ready to upload, never upload it (owner: the AUR upload waits until the owner is
