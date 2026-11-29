@@ -3,6 +3,7 @@ paths:
   - "CLAUDE.md"
   - ".claude/**"
   - "docs/**"
+  - "README.md"
 ---
 
 # Writing rules and docs
@@ -15,7 +16,7 @@ Follows Anthropic's guidance: https://code.claude.com/docs/en/memory and https:/
 - Changing how docs are organised (a new kind of doc, a new folder, a new check) starts here: add or edit its line
   under "Where a new fact goes" in the same commit, and teach `scripts/check-rules.sh` to check it when it can.
 - Keep this section meta too: when you add a meta rule, say here how the new rule is itself kept honest.
-- This file only loads for `CLAUDE.md`, `.claude/**` and `docs/**`: a section that must apply while editing code (like
+- This file only loads for `CLAUDE.md`, `.claude/**`, `docs/**` and `README.md`: a section that must apply while editing code (like
   "Code comments") also needs a one-line pointer in `CLAUDE.md`, or it is never read where it matters.
 
 ## Where a new fact goes
@@ -39,6 +40,7 @@ Follows Anthropic's guidance: https://code.claude.com/docs/en/memory and https:/
 - A zero-exception ban → a hook or a permission rule, not prose: hooks in `.claude/settings.json`, their scripts in
   `.claude/hooks/`, quick (well under 2 s) and silent when all is well (`check-rules.sh` checks each named script exists).
 - What a user needs to install, start and use the app → `README.md` (see below); never internals or a change log.
+  The pictures it shows → `docs/readme/`, every frame looked at for personal details before it is committed.
 - One person's own workflow on their machine (where their notes go, their habits) → `CLAUDE.local.md` (gitignored,
   loaded like `CLAUDE.md` for that checkout only); a tracked file never points at anything that exists only locally.
 

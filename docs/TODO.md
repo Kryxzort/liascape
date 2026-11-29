@@ -72,12 +72,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        Never more requests to steamcommunity.com than now (`SteamGate`). Guard: the bench's numbers before / after, a probe
        cell per behaviour added.
 
-7. [ ] (owner) The owner's README replaces the agent-written one: `docs/Meat bag's Readme.md` (untracked) and branch
-       `readme-preview` (8 commits: collapsible install steps per distro, shorter previews, a readable Settings image, a
-       required / optional "You'll need"; `docs/preview/` holds its images, untracked). Bring it up to date with today's
-       app (only liascape-player, the download modes, Start with your desktop, the welcome …), keep the owner's voice and
-       layout, make it `README.md`, delete the branch and the untracked copies.
-
 9. [ ] (owner) Split the biggest files so agents can work in them: `src/player/src/runtime.rs`, `app/ui/src/index.css`
        and `app/shell/probe-matrix.js` into modules / partials by area, no behaviour change (the full player suite and the
        full UI matrix green before and after, the same cell list), and trim comments that only restate the code
@@ -188,6 +182,10 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       AI assistance disclosed. Drafts only: opening them publishes under the owner's name, so the owner approves each.
 
 ## UI
+- [ ] Settings → Getting Workshop wallpapers: the "Use the Steam app" hint says Steam shows you playing Wallpaper Engine
+      "until a minute after you leave the Workshop", but the Steam app connection is now held while Liascape's window
+      is open and let go about 15 s after it closes (`SteamClientHold`, `docs/decisions.md` § "Hold the Steam app
+      connection while the Liascape window is open"). Say that instead (the README's Quirks already do).
 - [ ] A matrix cell that hangs: twice a shard's probe sat in one cell (`scene × sceneProp:restart` for 30 min; 90 min
       after `single × pause:appBg`, next in order `single × load:duringRestart`, ignoring SIGTERM), neither reproduced
       alone. The runner now names a hung cell as an ERROR with its last phase and log lines: read that the next time it
