@@ -106,11 +106,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        --keep-open=yes`) does the same (65 samples per wrap, 3 s and 4 s 240 fps clips). Judge it on real content
        (an audible click on a tone; music likely hides it) and close it if mpv offers a gapless wrap.
 
-15. [ ] The suites without a network namespace (the UI matrix, the adapter IT, the settings suites,
-       `test-steam-signin.sh`, `test-steam-app-hold.sh`) guard only the backend's own connections
-       (`LIASCAPE_TEST_NO_NETWORK`); Electron, ffmpeg and the player in them can still reach the real network and its
-       DNS. Run them inside `scripts/test-netns.sh` too (the matrix's private Xvfb, audio server and CDP ports all live
-       on loopback), or show that nothing but the guarded backend could look a name up.
 19. [ ] Measure the Library's scroll while the clip queue encodes (`scripts/bench-live-ui.mjs` in the agent window, a
        quality sweep running, both profiles): every queued encode runs at nice 19 and idle I/O (pinned in
        `scripts/test-clip-sweep.sh` case 10), but x264 still threads every core. If frames drop, cap its threads.
