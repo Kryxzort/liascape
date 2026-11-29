@@ -5,6 +5,66 @@ Delete an item in the commit that does it (the commit message is the record). Pr
 one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGHT-NOTES.md`. Design of the player: `docs/player/architecture.md`.
 
 ## Queued (in order — the next thing to pick up)
+4. [ ] (owner) Browse feels slow: the rest, now that the card pictures wait on neither the resolver nor each other
+       (`scripts/test-card-pictures.sh`, matrix `browse:gifAfterStill`).
+       - Measure the owner's window again with the CDP recorder: how long a `/still` or `/anim` now waits in the browser's
+         queue for a media connection (it was ~97 % of each one's time) and whether any answer still lands at 5 s.
+       - Browse end to end in the agent window (`node scripts/bench-live-ui.mjs browse`: first page, next page, a search,
+         back): one run to the next varies several-fold with the network (the 35 on-screen cards' pictures in 0.4–8 s),
+         so repeat each side at least three times before judging a change. Candidates: the next page fetched while the
+         current one shows, recent queries kept (back / a re-search instant: back asks Steam again today, 0.8–1.8 s to its
+         list), "Use the Steam app" mode's queries over the already-held Steam app connection.
+       - The main thread: 410 stalls ≥ 50 ms (48 s, worst 463 ms) in the owner's 170 min; the bench's Browse run has
+         275–500 tasks over one frame.
+       Never more requests to steamcommunity.com than now (`SteamGate`). Guard: the bench's numbers before / after, a probe
+       cell per behaviour added.
+
+12. [ ] (owner) Build the sidebar's presets row as look B (owner's pick): three fanned preset thumbnails leading,
+       "2 presets made for this scene" (mock-up: the night notes of 2026-11-27); it replaces the built look A.
+
+13. [ ] A looping video's sound loses one graph quantum (64 samples of exact silence, 1.3 ms at 48 kHz) at every
+       loop wrap: the private sink's recording in `a_scene_workers_crash_never_drops_another_outputs_tone`'s first
+       version (a 10 s clip) had one at 10.16 s and 20.16 s and nowhere else; plain mpv 0.41 (`--loop-file=inf
+       --keep-open=yes`) does the same (65 samples per wrap, 3 s and 4 s 240 fps clips). Judge it on real content
+       (an audible click on a tone; music likely hides it). The owner accepts no gap: make the wrap gapless (and the
+       head `audio_delay_bias` trims) without desyncing A/V, patching libmpv if mpv offers no way.
+
+23. [ ] **Packaging** (first-release blocker): `scripts/PKGBUILD` (`liascape-git`) builds clean on Arch (`makechrootpkg -c`), `namcap` is clean but
+       for accepted warnings, and the package passed an install test as a throwaway user. Left:
+       - [ ] Publish `liascape-git` to the AUR (first drop `zlib` from its depends if still nothing links it: `namcap`
+             flags it).
+       - [ ] An AppImage that runs where mpv / FFmpeg aren't installed: `scripts/build-appimage.sh` packs install.sh's
+             staged tree and its own Electron but links the build machine's libraries. Build on an old glibc (an Ubuntu
+             22.04 container); bundle libmpv and its FFmpeg, libplacebo, libass, SDL2, harfbuzz/freetype, lz4,
+             libxkbcommon and static `ffmpeg`/`ffprobe`; take glibc, GL/EGL/Vulkan (glvnd), libwayland,
+             PipeWire/libpulse, libva, fontconfig and libcuda from the host; give every bundled `.so` an `$ORIGIN`
+             RUNPATH (no `LD_LIBRARY_PATH` in AppRun); pass `--no-sandbox` only when unprivileged user namespaces are
+             off. Test with `ldd` on every ELF in containers without mpv/FFmpeg/SDL2.
+
+24. [ ] **A tray icon** (owner): a StatusNotifierItem with the controls on right-click (play / pause, next, previous,
+       mute and volume, the playlist on/off and which one, recent wallpapers, open Liascape, quit) and left-click opening
+       the app. It must cost next to nothing with the window closed: not Electron's `Tray` (it keeps the 100+ MB main
+       process alive) but a small native helper speaking SNI + dbusmenu, driving the backend's API / `liascape ctl`,
+       idle on D-Bus (it listens for the backend's change events), with a setting to turn it off. Icon may follow the
+       system's light / dark preference. Check how Hyprland bars (waybar, DMS, noctalia) render SNI menus first.
+
+25. [ ] **The logo in the app** (owner): the window's opening shows it (`components/Intro.tsx`), the app itself nowhere
+       else. Show it where a logo belongs: the top bar or sidebar header, an About panel, the welcome / empty-library
+       screen (`components/Welcome.tsx`). Night is `app/ui/public/favicon.svg`, Lavender `app/icon/liascape-lavender.svg`
+       (both from `app/icon/generate.py`); the in-app logo follows the theme once light themes exist (Lavender on light,
+       Night on dark). The installed icon stays Night: launchers cache it and Wayland takes it from the desktop entry.
+
+26. [ ] **Quick switcher** (owner): a keybind (`liascape switcher` for the compositor to bind) opens a stylized popup of
+       wallpapers to switch to, for people who don't run a timer or a playlist. Arrow keys / mouse pick, Enter applies (to
+       the screen it was opened on, or All: the multi-monitor rules), Esc closes; works with the app closed, so a
+       layer-shell overlay (the player or a small window), not the main Electron window. Brainstorm first: what it lists
+       (recent, favourites, the playlist, search) and its look.
+
+27. [ ] (owner) **The first release**: the "Before the first release" section's items done (compatibility back on,
+       the changelog from commits, `LegacyTakeover.cs` deleted), a version tag, the AUR package and the AppImage published,
+       and hyped-up release notes (owner: "write the first release as hyped up") with the README's GIFs. Then straight on
+       to the rest of this queue for the next release.
+
 1. [ ] (owner) Scene wallpapers load faster — the rest (`src/player/tests/onmachine/scene_load.py`, private headless
        player). Plan for the first-ever load's compiles: `docs/superpowers/48-shader-compiles-plan.md`. Done: the worker loads the project beside its EGL setup (`--preload`); the fork's texture upload context
        and the Container's remembered lookups (in the pin since `ff7cf61`); the spare worker (`player.scene_spare`, skips
@@ -19,6 +79,7 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        403, 452 → 455 ms; fastest build 289 / 288, 220 / 222, 269 / 267). Likely the render thread then just waits
        longer for the texture uploads at the first frame (inferred, not measured). Worth retrying only once those stop
        being the build's tail.
+
 2. [ ] (owner) How fast is WE on native Windows: the switches of `docs/player/reports/scene-load-we.md` (done under
        Proton) timed on the owner's Windows install (needs the owner to boot it): from WE's open of B's `project.json`
        to B's first frame and complete picture, cold / after a boot / warm. Include 3426575339, whose video textures
@@ -58,19 +119,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        - Performance against WE as well, in the same harness: per scene, apply → first frame, steady RAM and VRAM, CPU
          and GPU time per frame, ours beside WE's; a gap is a row to fix like a wrong picture (read how WE loads,
          caches and shares textures and shaders where it beats us). Folds in item 1's remaining load work.
-4. [ ] (owner) Browse feels slow: the rest, now that the card pictures wait on neither the resolver nor each other
-       (`scripts/test-card-pictures.sh`, matrix `browse:gifAfterStill`).
-       - Measure the owner's window again with the CDP recorder: how long a `/still` or `/anim` now waits in the browser's
-         queue for a media connection (it was ~97 % of each one's time) and whether any answer still lands at 5 s.
-       - Browse end to end in the agent window (`node scripts/bench-live-ui.mjs browse`: first page, next page, a search,
-         back): one run to the next varies several-fold with the network (the 35 on-screen cards' pictures in 0.4–8 s),
-         so repeat each side at least three times before judging a change. Candidates: the next page fetched while the
-         current one shows, recent queries kept (back / a re-search instant: back asks Steam again today, 0.8–1.8 s to its
-         list), "Use the Steam app" mode's queries over the already-held Steam app connection.
-       - The main thread: 410 stalls ≥ 50 ms (48 s, worst 463 ms) in the owner's 170 min; the bench's Browse run has
-         275–500 tasks over one frame.
-       Never more requests to steamcommunity.com than now (`SteamGate`). Guard: the bench's numbers before / after, a probe
-       cell per behaviour added.
 
 9. [ ] (owner) Split the biggest files so agents can work in them: `src/player/src/runtime.rs`, `app/ui/src/index.css`
        and `app/shell/probe-matrix.js` into modules / partials by area, no behaviour change (the full player suite and the
@@ -90,28 +138,7 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        loop ≤ 2.6 ms busy. A drop or slip that still shows on a quiet machine with clean quiet windows is a real coupling outside
        these (the GPU: a worker's EGL context going and coming on the real outputs): chase it then.
 
-12. [ ] (owner) Build the sidebar's presets row as look B (owner's pick): three fanned preset thumbnails leading,
-       "2 presets made for this scene" (mock-up: the night notes of 2026-11-27); it replaces the built look A.
-
-13. [ ] A looping video's sound loses one graph quantum (64 samples of exact silence, 1.3 ms at 48 kHz) at every
-       loop wrap: the private sink's recording in `a_scene_workers_crash_never_drops_another_outputs_tone`'s first
-       version (a 10 s clip) had one at 10.16 s and 20.16 s and nowhere else; plain mpv 0.41 (`--loop-file=inf
-       --keep-open=yes`) does the same (65 samples per wrap, 3 s and 4 s 240 fps clips). Judge it on real content
-       (an audible click on a tone; music likely hides it). The owner accepts no gap: make the wrap gapless (and the
-       head `audio_delay_bias` trims) without desyncing A/V, patching libmpv if mpv offers no way.
-
 ## Ready-to-do backlog (owner, 2026-11-16: next after Queued; each gets a short brainstorm before it starts)
-- [ ] **Packaging**: `scripts/PKGBUILD` (`liascape-git`) builds clean on Arch (`makechrootpkg -c`), `namcap` is clean but
-      for accepted warnings, and the package passed an install test as a throwaway user. Left:
-      - [ ] Publish `liascape-git` to the AUR (first drop `zlib` from its depends if still nothing links it: `namcap`
-            flags it).
-      - [ ] An AppImage that runs where mpv / FFmpeg aren't installed: `scripts/build-appimage.sh` packs install.sh's
-            staged tree and its own Electron but links the build machine's libraries. Build on an old glibc (an Ubuntu
-            22.04 container); bundle libmpv and its FFmpeg, libplacebo, libass, SDL2, harfbuzz/freetype, lz4,
-            libxkbcommon and static `ffmpeg`/`ffprobe`; take glibc, GL/EGL/Vulkan (glvnd), libwayland,
-            PipeWire/libpulse, libva, fontconfig and libcuda from the host; give every bundled `.so` an `$ORIGIN`
-            RUNPATH (no `LD_LIBRARY_PATH` in AppRun); pass `--no-sandbox` only when unprivileged user namespaces are
-            off. Test with `ldd` on every ELF in containers without mpv/FFmpeg/SDL2.
 - [ ] **Multi-monitor management** (per-monitor wallpapers, user-facing; none of it built): UI assignment, per-output
       rotation, which monitor actions target, `/current` + preview per output, `--restore`, hotplug defaults, and which
       screens are heard (v1 "First screen" / "All screens", later a sound priority list). Design (top-bar screen
@@ -134,22 +161,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       warning by its checkbox, never blocks the grid). Source-only filters sit in a section titled with the source.
       Sort: Newest merges by date; Popular interleaves. Defaults: only sources that need no setup; a keyed source starts
       unchecked and asks for its key in place when checked, never on first launch.
-- [ ] **Quick switcher** (owner): a keybind (`liascape switcher` for the compositor to bind) opens a stylized popup of
-      wallpapers to switch to, for people who don't run a timer or a playlist. Arrow keys / mouse pick, Enter applies (to
-      the screen it was opened on, or All: the multi-monitor rules), Esc closes; works with the app closed, so a
-      layer-shell overlay (the player or a small window), not the main Electron window. Brainstorm first: what it lists
-      (recent, favourites, the playlist, search) and its look.
-- [ ] **The logo in the app** (owner): the window's opening shows it (`components/Intro.tsx`), the app itself nowhere
-      else. Show it where a logo belongs: the top bar or sidebar header, an About panel, the welcome / empty-library
-      screen (`components/Welcome.tsx`). Night is `app/ui/public/favicon.svg`, Lavender `app/icon/liascape-lavender.svg`
-      (both from `app/icon/generate.py`); the in-app logo follows the theme once light themes exist (Lavender on light,
-      Night on dark). The installed icon stays Night: launchers cache it and Wayland takes it from the desktop entry.
-- [ ] **A tray icon** (owner): a StatusNotifierItem with the controls on right-click (play / pause, next, previous,
-      mute and volume, the playlist on/off and which one, recent wallpapers, open Liascape, quit) and left-click opening
-      the app. It must cost next to nothing with the window closed: not Electron's `Tray` (it keeps the 100+ MB main
-      process alive) but a small native helper speaking SNI + dbusmenu, driving the backend's API / `liascape ctl`,
-      idle on D-Bus (it listens for the backend's change events), with a setting to turn it off. Icon may follow the
-      system's light / dark preference. Check how Hyprland bars (waybar, DMS, noctalia) render SNI menus first.
 
 ## On a real desktop session (not hermetic)
 - [ ] The night runs `programs.sh crash` and the 8 h soak (`scenes.sh soak --minutes 480`); `scenes.sh crash` is its
