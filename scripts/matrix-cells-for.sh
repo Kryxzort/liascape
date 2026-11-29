@@ -156,12 +156,6 @@ for f in $FILES; do
     app/ui/src/hooks/usePresence.ts) add "$CARD|$PL|browse:" "$f (+ --probe probe-presence.js; probe-plbar.js; probe-layout.js tabs:keep, tabs:browse, perf:tabs)" ;;
     # the hidden cards: their file has its own script, the menu, Hide / Undo / Unhide and the Hidden row their probe
     src/backend/Helpers/HiddenItems.cs|scripts/test-hidden.sh) echo "  $f → nothing in the matrix (bash scripts/test-hidden.sh; --probe probe-hidden.js)" >&2 ;;
-    # the other probes: their own runs (--probes)
-    app/shell/probe-cardpreview.js|app/shell/probe-libops.js|app/shell/probe-presence.js|app/shell/probe-hidden.js|\
-    app/shell/probe-filters.js|app/shell/probe-sidebar.js|app/shell/probe-plbar.js|app/shell/probe-layout.js|app/shell/probe-preview.js|\
-    app/shell/probe-plmenu.js|app/shell/probe.js|app/shell/probe-health.js|app/shell/probe-expert.js|app/shell/probe-select.js|\
-    app/shell/probe-icons.js|app/shell/probe-steam.js|app/shell/probe-settings.js|app/shell/probe-import.js|app/shell/probe-firstrun.js|\
-    app/shell/probe-recover.js|app/shell/probe-intro.js) probe "$f" ;;
     # the shell itself: no matrix cell loads main.js; probe-recover.js runs it as a child per cell
     app/shell/main.js|app/shell/renderer-recovery.js) echo "  $f → nothing in the matrix (--probe probe-recover.js; the page's flags: --probe probe-intro.js)" >&2 ;;
     # the shell's outside-link rules: the sidebar probe runs them with a recording openExternal
@@ -216,6 +210,11 @@ print("FULL" if "FULL" in out or not out else "|".join(sorted(out)))
     # keybind, every user switch runs through them — the whole matrix (the PROG families alone would miss the plain cells)
     src/player/src/recipes/program/*|src/player/src/signal/*|src/backend/Player/LiascapePlayerProgram.cs)
       full=1; echo "  $f → FULL (the program / the Signals: all rotation runs in them; the $PROG cells above all)" >&2 ;;
+    # the diagnostics print no PASS / FAIL to judge: never run as a probe, unmapped like any other file
+    app/shell/probe.js|app/shell/probe-dbg.js|app/shell/probe-interact.js|app/shell/probe-lag.js|app/shell/probe-lag2.js|app/shell/probe-parity.js|\
+    app/shell/probe-polish.js|app/shell/probe-round2.js) full=1; echo "  $f → FULL (a diagnostic, no cells of its own)" >&2 ;;
+    # the other probes, a new one included: their own runs (--probes)
+    app/shell/probe-*.js) probe "$f" ;;
     *) full=1; echo "  $f → FULL (central or unmapped)" >&2 ;;
   esac
 done

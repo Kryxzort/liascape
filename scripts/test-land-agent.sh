@@ -39,7 +39,8 @@ for a in "$@"; do [ -n "$a" ] || { echo "    unknown arg $a"; exit 2; }; done
 # $PX_CELL, alone it passes unless PX_ALONE=fail
 case " $* " in
   *" --probe "*" --only "*) [ "${PX_ALONE:-pass}" = fail ] && { echo "FAIL  $PX_CELL"; exit 1; }; echo "PASS  $PX_CELL"; exit 0 ;;
-  *" --probe "*) echo "PASS  lib:click"; [ -n "${PX_CELL:-}" ] && { echo "FAIL  $PX_CELL"; echo "        - a stub violation"; exit 1; }; exit 0 ;;
+  *" --probe "*) [ -z "${PX_WHOLE:-}" ] || { echo "PROBE_PREVIEW $PX_WHOLE"; exit 0; }
+                 echo "PASS  lib:click"; [ -n "${PX_CELL:-}" ] && { echo "FAIL  $PX_CELL"; echo "        - a stub violation"; exit 1; }; exit 0 ;;
   *" --only "*) [ "${MX_ALONE:-pass}" = fail ] && { echo "FAIL $MX_CELL"; echo "MATRIX pass=0 fail=1 error=0 skip=0 setup=0 known=0"; exit 1; }
                 echo "MATRIX pass=1 fail=0 error=0 skip=0 setup=0 known=0"; exit 0 ;;
 esac
@@ -201,6 +202,25 @@ PX_CELL="lib:reflow" land "$P" --skip-review "case 5c"
 [ $code = 0 ] && grep -q "passed alone" <<<"$out" && ! grep -q "covers nothing" <<<"$out" \
   && [ "$(git -C "$R" log -1 --format=%s lp-player)" = "Fix The Sidebar Probe's Reflow Cell" ] \
   && ok "a probe cell passing alone is a flake: the probe-only change lands" || bad "probe flake: exit $code: $out"
+
+# a probe the branch adds runs too (the selection lists no names), and one naming no screen runs on the default one
+N=$R/.claude/worktrees/agent-n; mkagent agent-n
+echo '// a new probe' > "$N/app/shell/probe-new.js"; commit_in "$N" "Add A Probe" app/shell/probe-new.js
+land "$N" --skip-review "case 5c"
+[ $code = 0 ] && grep -qx -- 'matrix --probe probe-new.js' "$T/steps" && [ "$(git -C "$R" log -1 --format=%s lp-player)" = "Add A Probe" ] \
+  && ok "a new probe that names no screen runs on the default one and lands" || bad "new probe: exit $code: $out / $(grep '^matrix' "$T/steps")"
+# a probe judged as a whole (probe-preview.js, probe-plmenu.js: PROBE_<NAME> PASS, no cells) lands on that line, stops on FAIL
+Q=$R/.claude/worktrees/agent-q; mkagent agent-q
+echo '// a whole probe' > "$Q/app/shell/probe-preview.js"; commit_in "$Q" "Add A Whole Probe" app/shell/probe-preview.js
+qbase=$(tip)
+PX_WHOLE=FAIL land "$Q" --skip-review "case 5c"
+[ $code = 1 ] && [ "$(tip)" = "$qbase" ] && ok "a whole probe's FAIL line stops it" || bad "whole probe FAIL: exit $code: $out"
+PX_WHOLE=PASS land "$Q" --skip-review "case 5c"
+[ $code = 0 ] && [ "$(git -C "$R" log -1 --format=%s lp-player)" = "Add A Whole Probe" ] && ok "a whole probe's PASS line lands it" || bad "whole probe PASS: exit $code: $out"
+# a diagnostic prints no PASS / FAIL to judge: never run as a probe
+[ -z "$(cd "$R" && echo '// x' > app/shell/probe-lag.js && bash scripts/matrix-cells-for.sh --probes 2>/dev/null)" ] \
+  && ok "a diagnostic probe (no PASS / FAIL) isn't selected" || bad "a diagnostic probe was selected"
+rm "$R/app/shell/probe-lag.js"
 
 # ---- 6. a code conflict stops with the file named, nothing moved ----
 C=$R/.claude/worktrees/agent-c; mkagent agent-c

@@ -223,18 +223,18 @@ checks() {
 matrix_cmd=${LAND_AGENT_MATRIX_CMD:-"$devsh bash scripts/test-ui-matrix.sh"}
 passing() { grep -E '^MATRIX ' "$1" | tail -n 1 | grep -qE ' fail=0 error=0 .*setup=0'; }
 # another probe prints no MATRIX line: its exit code says, with at least one PASS (an --only that matched nothing
-# proved nothing) and no FAIL / ERROR cell
-probe_passing() { grep -qE '^PASS ' "$1" && ! grep -qE '^(FAIL|ERROR) ' "$1"; }
+# proved nothing) and no FAIL / ERROR cell; probe-preview.js and probe-plmenu.js print one PROBE_<NAME> PASS for the whole
+probe_passing() { grep -qE '^(PASS |PROBE_[A-Z]+ PASS)' "$1" && ! grep -qE '^((FAIL|ERROR) |PROBE_[A-Z]+ FAIL)' "$1"; }
 escape_re() { printf '%s' "$1" | sed 's/[][\\.*+?^${}()|/]/\\&/g'; }
 run_matrix() {  # <label> <args…>: runs it, reruns failed cells alone; 0 = passed (maybe with flakes)
   local label=$1; shift
   # a probe other than probe-matrix.js (label = its file): its own pass test, cell names and log, the reruns in it
   local probe="" pass=passing cellre='^(FAIL|ERROR|SETUP) .+ × .+' screen=""
-  case "$label" in probe-*.js|probe.js) probe=$label; pass=probe_passing; cellre='^(FAIL|ERROR) +[^ :]'
+  case "$label" in probe-*.js) probe=$label; pass=probe_passing; cellre='^(FAIL|ERROR) +[^ :]'
     # the largest private screen the probe's file asks for (probe-sidebar's look:strip:1920x1080 proves nothing on the
     # default 1400x900), unless the lander set one
     screen=${LIASCAPE_MATRIX_SCREEN:-$(grep -oE 'LIASCAPE_MATRIX_SCREEN=[0-9]+x[0-9]+' "$wt/app/shell/$probe" 2>/dev/null \
-      | sed 's/.*=//' | awk -Fx '$1 * $2 > a { a = $1 * $2; s = $0 } END { print s }')} ;;
+      | sed 's/.*=//' | awk -Fx '$1 * $2 > a { a = $1 * $2; s = $0 } END { print s }' || true)} ;;
   esac
   mx() { (cd "$wt" && if [ -n "$screen" ]; then LIASCAPE_MATRIX_SCREEN=$screen bash -c "$1"; else bash -c "$1"; fi); }
   local head log; head=$(git -C "$wt" rev-parse HEAD); log="$state/matrix-$head${probe:+-$probe}.log"
@@ -244,7 +244,7 @@ run_matrix() {  # <label> <args…>: runs it, reruns failed cells alone; 0 = pas
   local args=""; [ "$#" -eq 0 ] || args=$(printf '%q ' "$@")
   local rc=0; mx "$matrix_cmd $args" >"$log" 2>&1 || rc=$?
   if [ "$rc" = 0 ] && "$pass" "$log"; then
-    say "${probe:-matrix}: $(if [ -n "$probe" ]; then echo "$(grep -cE '^PASS ' "$log") cell(s) passed"; else grep -E '^MATRIX ' "$log" | tail -n 1; fi)"
+    say "${probe:-matrix}: $(if [ -n "$probe" ]; then echo "$(grep -cE '^(PASS |PROBE_[A-Z]+ PASS)' "$log") cell(s) passed"; else grep -E '^MATRIX ' "$log" | tail -n 1; fi)"
     : > "$state/matrix-$head.$label.ok"; return 0; fi
   grep -q '^FAIL real network' "$log" && die "the matrix reached a real server (see $log)"
   local cells; cells=$(grep -E "$cellre" "$log" | grep -v '^FAIL real network' | sed -E 's/^(FAIL|ERROR|SETUP) +//' | sort -u || true)
