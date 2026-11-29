@@ -1,0 +1,28 @@
+#!/bin/bash
+# The AppImage's entry point (scripts/build-appimage.sh puts it at the image's root): the image's own Electron and its own
+# ffmpeg / ffprobe, then scripts/liascape, which finds everything else relative to itself. No LD_LIBRARY_PATH: every
+# library the image brings sits beside the executables that load it and is found through their $ORIGIN RUNPATH, so
+# nothing the image starts (a browser from "open in your default app", the user's media player) picks them up.
+# Guard: scripts/test-appimage.sh
+HERE="$(dirname "$(readlink -f "$0")")"
+export LIASCAPE_ELECTRON="${LIASCAPE_ELECTRON:-$HERE/usr/lib/liascape/electron/electron}"
+# the backend runs ffmpeg and ffprobe by name; the image's are known to have what it asks of them (x264, loudnorm)
+export PATH="$HERE/usr/lib/liascape/tools${PATH:+:$PATH}"
+
+# Chromium's sandbox needs unprivileged user namespaces: an AppImage can't carry a setuid chrome-sandbox (the image is
+# mounted nosuid), so where the kernel or AppArmor refuses them the window wouldn't open at all. Only there does it run
+# without the sandbox. A user's own LIASCAPE_ELECTRON_NO_SANDBOX (0 or 1) wins.
+userns_ok() {
+  # the switches first: AppArmor's restriction is per program, so `unshare` passing (it may have a profile of its own)
+  # says nothing for an Electron at the image's mount path, which has none
+  [ "$(cat /proc/sys/kernel/unprivileged_userns_clone 2>/dev/null || echo 1)" != 0 ] &&
+    [ "$(cat /proc/sys/user/max_user_namespaces 2>/dev/null || echo 1)" != 0 ] &&
+    [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" = 0 ] || return 1
+  # then what Chromium's namespace sandbox makes: a user namespace with its ids mapped, and a network namespace in it
+  if command -v unshare >/dev/null 2>&1; then unshare -Urn true >/dev/null 2>&1; return; fi
+}
+if [ -z "${LIASCAPE_ELECTRON_NO_SANDBOX:-}" ]; then
+  if userns_ok; then LIASCAPE_ELECTRON_NO_SANDBOX=0; else LIASCAPE_ELECTRON_NO_SANDBOX=1; fi
+  export LIASCAPE_ELECTRON_NO_SANDBOX
+fi
+exec "$HERE/usr/bin/liascape" "$@"

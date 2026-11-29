@@ -1,59 +1,54 @@
 #!/bin/bash
-# liascape-x86_64.AppImage: one file that runs on any glibc distro with nothing installed and no sandbox (a Flatpak's
-# sandbox would cut a wallpaper app off from layer-shell and from starting its own helpers). It holds the tree
-# scripts/install.sh builds (staged as AppDir/usr), Electron from app/shell's lockfile, and an AppRun that points
-# scripts/liascape at that Electron; the launcher finds everything else relative to itself, wherever the image mounts.
+# liascape-x86_64.AppImage: one file that runs on any glibc distro as new as Ubuntu 22.04's (2.35), with no mpv, FFmpeg
+# or SDL2 installed and no sandbox (a Flatpak's would cut a wallpaper app off from layer-shell and from starting its own
+# helpers). It is built inside an Ubuntu 22.04 tree (scripts/rootfs.sh: no root, no container engine): there
+#   1. scripts/appimage/provision.sh   the build's packages and toolchains (Rust, Node, .NET, meson)
+#   2. scripts/appimage/media.sh       libmpv and its FFmpeg, libplacebo, libass, SDL2 … from the pins in
+#                                      scripts/appimage/sources.txt (patches/mpv/*.patch on top, when there are any)
+#   3. scripts/install.sh              the app, staged as AppDir/usr (LIBEXECDIR=/usr/lib: every executable sits beside
+#                                      the libraries it loads), with Electron from app/shell's lockfile
+#   4. scripts/appimage/bundle.sh      the media stack's libraries with an $ORIGIN RUNPATH, ffmpeg / ffprobe, AppRun; packed
+# The host provides glibc, GL / EGL / Vulkan, Wayland, PipeWire (1.0.5 or newer), PulseAudio, VA-API, libdrm, fontconfig,
+# zlib, libcuda, .NET's libstdc++ and Electron's GTK / NSS stack, like any desktop app's.
 #
 # Usage: scripts/build-appimage.sh [--help]
-#   Writes liascape-x86_64.AppImage at the repo root. Needs what install.sh needs, plus npm, and appimagetool on PATH
-#   (else it is fetched once to scripts/appimagetool, which git ignores).
+#   Writes liascape-x86_64.AppImage at the repo root. Needs curl, unshare (util-linux) and subordinate ids for the user
+#   (/etc/subuid). Everything it downloads and builds stays in ~/.cache/liascape/ (rootfs/, appimage/); a second run
+#   rebuilds only what changed. Heavy (FFmpeg, mpv, the LWE core, the player): run it under scripts/test-lock.sh.
+#   LIASCAPE_MPV_SRC=<mpv tree>  build that libmpv instead of the pinned release (a patch in progress)
+# Guard: scripts/test-appimage.sh
 set -euo pipefail
 
 case "${1:-}" in
   "") ;;
-  -h|--help) sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  -h|--help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
   *) echo "build-appimage.sh: unknown option '$1' (see --help)" >&2; exit 2 ;;
 esac
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"  # physical path: a symlinked alias makes MSBuild delete its own outputs
-APPDIR="$ROOT/AppDir"
+C="${LIASCAPE_APPIMAGE_CACHE:-$HOME/.cache/liascape/appimage}"
+TREE=appimage-build
 IMAGE="$ROOT/liascape-x86_64.AppImage"
+R="$ROOT/scripts/rootfs.sh"
 
-echo "==> the install tree, staged as AppDir/usr, with Electron from app/shell's lockfile"
-rm -rf "$APPDIR"
-# the image's own Electron always, whatever the build machine has: it must run where nothing is installed
-DESTDIR="$APPDIR" PREFIX=/usr LIASCAPE_BUNDLE_ELECTRON=1 bash "$ROOT/scripts/install.sh"
-[ -x "$APPDIR/usr/lib/liascape/electron/electron" ] || { echo "ERROR: install.sh bundled no Electron" >&2; exit 1; }
+bash "$R" fetch ubuntu-22.04
+[ -e "$(bash "$R" path "$TREE")/.rootfs-ready" ] || { echo "==> the build tree ($TREE, from ubuntu-22.04)"; bash "$R" clone ubuntu-22.04 "$TREE"; }
+mkdir -p "$C/opt" "$C/work"
 
-echo "==> AppRun, the desktop entry and the icon"
-cat > "$APPDIR/AppRun" <<'APPRUN'
-#!/bin/bash
-# the image's own Electron, unless the user names another; the launcher resolves the rest from its own path
-HERE="$(dirname "$(readlink -f "$0")")"
-export LIASCAPE_ELECTRON="${LIASCAPE_ELECTRON:-$HERE/usr/lib/liascape/electron/electron}"
-exec "$HERE/usr/bin/liascape" "$@"
-APPRUN
-chmod 755 "$APPDIR/AppRun"
-# install.sh's entry and icon, at the image's root where appimagetool looks; Exec is a bare name (an AppImage has no fixed
-# path, and desktop integration tools put the image's own path there)
-sed 's|^Exec=.*|Exec=liascape|' "$APPDIR/usr/share/applications/liascape.desktop" > "$APPDIR/liascape.desktop"
-cp "$APPDIR/usr/share/icons/hicolor/scalable/apps/liascape.svg" "$APPDIR/liascape.svg"
-# .DirIcon (the image's own icon, what file managers show for it) must be a PNG: appimagetool reports an SVG one as an
-# error and says a later release will refuse to build with it. The icon's PNGs are committed beside its SVG
-# (app/icon/generate.py draws them) and install.sh put them in hicolor, so the build needs no SVG renderer.
-cp "$APPDIR/usr/share/icons/hicolor/256x256/apps/liascape.png" "$APPDIR/.DirIcon"
+binds=(--ro-bind "$ROOT:/src" --bind "$C:/cache" --bind "$C/opt:/opt/liascape")
+if [ -n "${LIASCAPE_MPV_SRC:-}" ]; then binds+=(--ro-bind "$(cd "$LIASCAPE_MPV_SRC" && pwd -P):/mpv-src"); fi
+inside() { bash "$R" run "${binds[@]}" "$TREE" -- bash -c "$1"; }
 
-TOOL="$(command -v appimagetool || true)"
-if [ -z "$TOOL" ]; then
-  TOOL="$ROOT/scripts/appimagetool"
-  if [ ! -x "$TOOL" ]; then
-    echo "==> appimagetool (not on PATH): fetching it to scripts/appimagetool"
-    curl -fL --progress-bar -o "$TOOL.part" \
-      https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
-    chmod 755 "$TOOL.part" && mv "$TOOL.part" "$TOOL"
-  fi
-fi
+inside 'bash /src/scripts/appimage/provision.sh'
+inside 'bash /src/scripts/appimage/media.sh'
 
-echo "==> packing"
-ARCH=x86_64 "$TOOL" "$APPDIR" "$IMAGE"
-echo "built $IMAGE"
+echo "==> the repo's files, copied into the build tree (its builds stay there, the repo's own are untouched)"
+# git's ignore rules decide what is a source; what they leave out (node_modules, target/, build/) is the copy's own
+inside 'rsync -a --delete --exclude=/.git --filter=":- .gitignore" /src/ /cache/work/liascape/'
+
+echo "==> install.sh, staged as AppDir/usr"
+inside '. /src/scripts/appimage/env.sh && rm -rf /cache/work/AppDir && cd /cache/work/liascape &&
+        DESTDIR=/cache/work/AppDir PREFIX=/usr LIBEXECDIR=/usr/lib LIASCAPE_BUNDLE_ELECTRON=1 bash scripts/install.sh'
+inside 'bash /src/scripts/appimage/bundle.sh /cache/work/AppDir /cache/work/liascape-x86_64.AppImage'
+cp "$C/work/liascape-x86_64.AppImage" "$IMAGE.part" && mv "$IMAGE.part" "$IMAGE"
+echo "built $IMAGE ($(du -h "$IMAGE" | cut -f1))"

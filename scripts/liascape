@@ -12,7 +12,7 @@
 #
 #   liascape                 open the app (Electron: $LIASCAPE_ELECTRON, else `electron45` on PATH, else
 #                            lib/liascape/electron/electron, the copy install.sh bundles when the system has none, else
-#                            `electron` on PATH)
+#                            `electron` on PATH; with --no-sandbox when LIASCAPE_ELECTRON_NO_SANDBOX=1)
 #   liascape ctl <verb> …    the running player's control socket (state, logs, probe, …)
 #   liascape <command> …     everything else goes to the backend (`liascape help` lists it)
 #
@@ -56,7 +56,11 @@ case "${1-}" in
       done
     fi
     [ -n "$electron" ] || { echo "liascape: no Electron (LIASCAPE_ELECTRON, electron45 on PATH, $lib/electron/electron or electron on PATH); re-run scripts/install.sh to bundle one" >&2; exit 127; }
-    exec "$electron" "$lib/shell" ;;
+    # LIASCAPE_ELECTRON_NO_SANDBOX=1: Chromium without its sandbox, for where unprivileged user namespaces are off and no
+    # setuid helper can stand in (the AppImage's AppRun decides it). Guard: scripts/test-appimage.sh
+    flags=()
+    [ "${LIASCAPE_ELECTRON_NO_SANDBOX:-0}" != 1 ] || flags+=(--no-sandbox)
+    exec "$electron" "${flags[@]}" "$lib/shell" ;;
   ctl)
     shift
     [ -n "${LIASCAPE_PLAYER_BIN:-}" ] || { echo "liascape ctl: no liascape-player in $libexec" >&2; exit 1; }

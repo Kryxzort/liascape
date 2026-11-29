@@ -4,6 +4,12 @@ paths:
   - "scripts/install.sh"
   - "scripts/PKGBUILD"
   - "scripts/build-appimage.sh"
+  - "scripts/appimage/**"
+  - "scripts/test-appimage.sh"
+  - "scripts/rootfs.sh"
+  - "scripts/aur-publish.sh"
+  - "scripts/test-aur-publish.sh"
+  - "scripts/.SRCINFO"
   - "scripts/electron-bundle.sh"
   - "scripts/test-electron-bundle.sh"
   - "scripts/lwe.sh"
@@ -31,6 +37,31 @@ is `scripts/liascape` (why a shell script: `docs/decisions.md` § Build & distri
 - Internal executables go in `<prefix>/libexec/liascape/` (`LIBEXECDIR`; the PKGBUILD's is `/usr/lib`, so `/usr/lib/liascape/`: Arch's guidelines rule out `/usr/libexec`), never on `PATH`; only `bin/liascape` is user-facing. The launcher and the backend look in both.
 - The launcher resolves everything from its own real path (`readlink -f`) and lets an already-set `LIASCAPE_*` win; keep it relocatable (install.sh, AppImage and the flake share it).
 - CLI commands and flags (`liascape help` lists them; `Program.cs` parses them) may change freely before the first release (`CLAUDE.md` § Hard rules).
+
+## The AppImage
+- Build it inside an Ubuntu 22.04 tree (`scripts/build-appimage.sh`; `scripts/rootfs.sh` enters it with `unshare` and
+  `chroot`, no container engine and no root): its glibc is the oldest the image runs on. Every download and build stays
+  in `~/.cache/liascape/` (`rootfs/`, `appimage/`), never in the repo.
+- Bundle the media stack built from the pins in `scripts/appimage/sources.txt` (`scripts/appimage/media.sh`): libmpv,
+  FFmpeg with dav1d, libplacebo, libass with fribidi / harfbuzz / freetype, SDL2, lz4, libdisplay-info, Electron's
+  libxkbcommon, and a static `ffmpeg` / `ffprobe`. Take the rest from the host: glibc, GL / EGL / Vulkan, Wayland,
+  PipeWire (1.0.5 or newer: the image compiles against its headers, the pin in `sources.txt`), PulseAudio, VA-API, libdrm, fontconfig, zlib, libcuda, and .NET's
+  libstdc++ and Electron's GTK / NSS. The image's own C++ (the LWE core needs GCC 13) links libstdc++ statically with
+  its symbols hidden (`scripts/appimage/env.sh`). A new library the player or the LWE core links is built in `media.sh`
+  or added to the host list in `scripts/appimage/smoke.sh`, which fails on any other. Its libmpv has no Lua: an mpv
+  option only a Lua build knows (`ytdl`, `load-*`) is set best-effort (`SCRIPT_TRIMS` in `src/player/src/sources/mpv.rs`).
+- Give every bundled library an `$ORIGIN` RUNPATH beside what loads it (`scripts/appimage/bundle.sh`); never set
+  `LD_LIBRARY_PATH` in `scripts/appimage/AppRun` (it would reach every program the app starts). AppRun puts the image's
+  `ffmpeg` / `ffprobe` first on `PATH` and passes Electron `--no-sandbox` (`LIASCAPE_ELECTRON_NO_SANDBOX=1`, read by
+  the launcher) only where unprivileged user namespaces are refused: an image can't carry a setuid sandbox helper.
+  Guard: `scripts/test-appimage.sh`.
+- A libmpv patch goes in patches/mpv/ as a `.patch` file (applied in order to the pinned release; `LIASCAPE_MPV_SRC=<tree>`
+  builds another tree instead). The PKGBUILD and the flake use the distro's mpv: a patch they need takes its own route.
+
+## The AUR package
+- Regenerate `scripts/.SRCINFO` whenever `scripts/PKGBUILD` changes; `bash scripts/aur-publish.sh --check` compares
+  them (makepkg, or makepkg in an Arch tree). Only the maintainer uploads (`bash scripts/aur-publish.sh --push`); the
+  staged commit always sits on the AUR's latest. Guard: `scripts/test-aur-publish.sh`.
 
 ## Electron
 - The launcher's order: `LIASCAPE_ELECTRON`, then `electron45`, then the copy `install.sh` bundles into `lib/liascape/electron/`, then a plain `electron` on PATH (it may be another major, so one installed after the bundle never takes over). Use the system's where there is one: the PKGBUILD's `electron45` depend (Arch's convention; it sets `LIASCAPE_BUNDLE_ELECTRON=0`), the flake's `electron` binding and the devShell's `LIASCAPE_ELECTRON`. Elsewhere `install.sh` bundles `app/shell`'s lockfile Electron when none of the three is there at install time; `electron45` counts by its name, a plain `electron` only when `electron --version` reports the lockfile's major (another major, or one that fails to run, counts as none, and `--dry-run` says why) (`scripts/electron-bundle.sh`, Guard: `scripts/test-electron-bundle.sh`), and a reinstall replaces or removes it; the AppImage gets the same copy (`LIASCAPE_BUNDLE_ELECTRON=1`). Never bundle where a system Electron exists: the prebuilt can't load its libs on NixOS and adds ~300 MB; NixOS never reaches this path (the flake), and the size lands only where nothing else would run the window.

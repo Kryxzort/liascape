@@ -50,17 +50,16 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        at its top again.
        Guard: probe-sidebar cells per case on both tabs, the card's box before the opening and after the close within 1 px.
 
-23. [ ] **Packaging** (first-release blocker): `scripts/PKGBUILD` (`liascape-git`) builds clean on Arch (`makechrootpkg -c`), `namcap` is clean but
-       for accepted warnings, and the package passed an install test as a throwaway user. Left:
-       - [ ] Make the AUR package ready to upload, never upload it (owner: the AUR upload waits until the owner is
-             present). First drop `zlib` from its depends if still nothing links it (`namcap` flags it).
-       - [ ] An AppImage that runs where mpv / FFmpeg aren't installed: `scripts/build-appimage.sh` packs install.sh's
-             staged tree and its own Electron but links the build machine's libraries. Build on an old glibc (an Ubuntu
-             22.04 container); bundle libmpv and its FFmpeg, libplacebo, libass, SDL2, harfbuzz/freetype, lz4,
-             libxkbcommon and static `ffmpeg`/`ffprobe`; take glibc, GL/EGL/Vulkan (glvnd), libwayland,
-             PipeWire/libpulse, libva, fontconfig and libcuda from the host; give every bundled `.so` an `$ORIGIN`
-             RUNPATH (no `LD_LIBRARY_PATH` in AppRun); pass `--no-sandbox` only when unprivileged user namespaces are
-             off. Test with `ldd` on every ELF in containers without mpv/FFmpeg/SDL2.
+23. [ ] **Packaging** (first-release blocker): the AUR package `liascape-git` is ready (`scripts/PKGBUILD`,
+       `bash scripts/test-aur-publish.sh`) once the scene core builds against Arch's FFmpeg 9.1 again (below). Left:
+       - [ ] The scene core fails to compile on Arch today: FFmpeg 9.1's `libavutil/hwcontext_cuda.h` names `CUarray`
+             and `CUDA_ARRAY3D_DESCRIPTOR`, and the core's `VideoPlayback/GLPlayer.cpp` declares only the two CUDA
+             types FFmpeg 9.0 needed (`CUcontext`, `CUstream`) since no build dependency ships `cuda.h`. Declaring the
+             two (`typedef struct CUarray_st* CUarray;` and the `_v2` descriptor: Width, Height, Depth, Format as int,
+             NumChannels, Flags) in that block builds and installs the package; it needs a commit on the fork branch, a
+             PIN bump (`rev`, `nix_hash`) and `bash scripts/lwe.sh patches`. The flake builds against FFmpeg 9.0.2,
+             so it breaks too at the nixpkgs bump that brings 9.1.
+       - [ ] The AUR upload (`bash scripts/aur-publish.sh --push`): upload with the owner present.
 
 25. [ ] **The logo in the app** (owner): the window's opening shows it (`components/Intro.tsx`), the app itself nowhere
        else. Show it where a logo belongs: the top bar or sidebar header, an About panel, the welcome / empty-library
@@ -206,6 +205,12 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
 - [ ] Delete `src/backend/Helpers/LegacyTakeover.cs` (it stops a session the old mpvpaper / LWE engine left running and
       replays it on the player) and its rule line in `.claude/rules/backend/player-adapter.md` once every install that
       ran the old engine has started a build with liascape-player as the only engine.
+
+- [ ] The AppImage where PipeWire is older than 1.0.5 (Ubuntu 22.04's own 0.3.48, Debian 12's 0.3.65): the README asks
+      for 1.0.5, since liascape-player's audio bus reads a buffer's `time` (1.0.5) and the image's libmpv calls
+      `pw_stream_get_time_n` (0.3.50). Ubuntu 22.04 with PipeWire's own PPA (1.0.7) passes `scripts/test-appimage.sh`.
+      Either the player reads the time another way on an older PipeWire (and Debian 12 joins the test's trees) or the
+      release notes say 1.0.5.
 
 ## Upstream PRs (once the project is done)
 - [ ] Draft PRs offering the LWE fork's patches upstream (Almamu/linux-wallpaperengine), several small focused ones,

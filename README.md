@@ -111,6 +111,23 @@ As with any other application, Liascape depends on 23 packages (and 371 more tha
 If something a feature needs is missing, Settings tells you at the top: what doesn't work and why.
 
 <details>
+<summary><b>Any distro: the AppImage</b></summary>
+
+One file that brings Electron, mpv, FFmpeg and the rest with it. It runs on any distro as new as Ubuntu 22.04, and it
+only needs what a desktop already has: your graphics drivers, PipeWire 1.0.5 or newer, fontconfig and GTK 3 (for the
+window). Downloads come with the first release; until then, build it yourself (no root needed, and the first build
+takes a while since it compiles mpv and FFmpeg):
+
+```bash
+git clone https://github.com/Kryxzort/liascape.git
+cd liascape
+bash scripts/build-appimage.sh
+./liascape-x86_64.AppImage
+```
+
+</details>
+
+<details>
 <summary><b>NixOS and Nix</b></summary>
 
 The flake brings everything with it, Electron and ffmpeg included. You need flakes enabled

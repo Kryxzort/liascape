@@ -77,10 +77,14 @@ const TEARDOWN_MAX: Duration = Duration::from_millis(500);
 /// `auto_profiles` stays out at `auto` without conditional profiles, `osc`/`ytdl_hook` are
 /// already off in libmpv) → 22. Applied best-effort by [`set_optional`]: a libmpv that
 /// predates one of these names still opens (`mpv.options_skipped`, once per process).
-pub(crate) const SCRIPT_TRIMS: [(&str, &str); 10] = [
+pub(crate) const SCRIPT_TRIMS: [(&str, &str); 11] = [
     // No user scripts (`~/.config/mpv/scripts`; `config=no` already keeps the config dir
     // out — explicit, so no default can bring them back).
     ("load-scripts", "no"),
+    // No youtube-dl hook (a URL path never goes out to yt-dlp). A libmpv built without Lua
+    // (the AppImage's) has no hook and no such option: a required `ytdl` made every video
+    // source there fail to open. Guard: scripts/test-appimage.sh
+    ("ytdl", "no"),
     // libmpv's own default already (the on-screen controller script); explicit.
     ("osc", "no"),
     ("load-stats-overlay", "no"),
@@ -802,7 +806,7 @@ impl MpvSource {
         let wake = unsafe { OwnedFd::from_raw_fd(raw_fd) };
         let wake_ctx = raw_fd as usize as *mut c_void;
         let handle = Handle::create().map_err(api_err)?;
-        let fixed: [(&str, &str); 18] = [
+        let fixed: [(&str, &str); 17] = [
             ("vo", "libmpv"),
             ("config", "no"),
             ("terminal", "no"),
@@ -821,7 +825,6 @@ impl MpvSource {
             // Required by the glFenceSync stub (see `stub_fence_sync`).
             ("opengl-pbo", "no"),
             ("osd-level", "0"),
-            ("ytdl", "no"),
             ("input-default-bindings", "no"),
             ("audio-client-name", "liascape-player"),
             // The default `fruit` dither builds its blue-noise matrix on the CPU in
