@@ -67,7 +67,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
          so repeat each side at least three times before judging a change. Candidates: the next page fetched while the
          current one shows, recent queries kept (back / a re-search instant: back asks Steam again today, 0.8–1.8 s to its
          list), "Use the Steam app" mode's queries over the already-held Steam app connection.
-       - Keep the placeholder cards while a page loads (owner): no speed change removes or replaces them.
        - The main thread: 410 stalls ≥ 50 ms (48 s, worst 463 ms) in the owner's 170 min; the bench's Browse run has
          275–500 tasks over one frame.
        Never more requests to steamcommunity.com than now (`SteamGate`). Guard: the bench's numbers before / after, a probe
@@ -91,15 +90,15 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        loop ≤ 2.6 ms busy. A drop or slip that still shows on a quiet machine with clean quiet windows is a real coupling outside
        these (the GPU: a worker's EGL context going and coming on the real outputs): chase it then.
 
-12. [ ] (owner) Pick the sidebar's presets row look: A (built: the creator row's look, "Made for this scene", a
-       sliding chevron), B (three fanned preset thumbnails leading, "2 presets made for this scene") or C (an accent
-       left edge, a tinted glyph and a count pill). Mock-up screenshots: the night notes of 2026-11-27.
+12. [ ] (owner) Build the sidebar's presets row as look B (owner's pick): three fanned preset thumbnails leading,
+       "2 presets made for this scene" (mock-up: the night notes of 2026-11-27); it replaces the built look A.
 
 13. [ ] A looping video's sound loses one graph quantum (64 samples of exact silence, 1.3 ms at 48 kHz) at every
        loop wrap: the private sink's recording in `a_scene_workers_crash_never_drops_another_outputs_tone`'s first
        version (a 10 s clip) had one at 10.16 s and 20.16 s and nowhere else; plain mpv 0.41 (`--loop-file=inf
        --keep-open=yes`) does the same (65 samples per wrap, 3 s and 4 s 240 fps clips). Judge it on real content
-       (an audible click on a tone; music likely hides it) and close it if mpv offers a gapless wrap.
+       (an audible click on a tone; music likely hides it). The owner accepts no gap: make the wrap gapless (and the
+       head `audio_delay_bias` trims) without desyncing A/V, patching libmpv if mpv offers no way.
 
 19. [ ] Measure the Library's scroll while the clip queue encodes (`scripts/bench-live-ui.mjs` in the agent window, a
        quality sweep running, both profiles): every queued encode runs at nice 19 and idle I/O (pinned in

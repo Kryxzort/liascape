@@ -203,27 +203,6 @@ This installs the `liascape` command to `~/.local/bin` with a desktop entry, so 
 `PATH`. If a build package is missing, the script stops and prints the exact line to install it (it doesn't check for
 .NET and Node.js, so install those first). Run it again to update.
 
-## Found a problem?
-
-A scene that won't load or doesn't look like it does in Wallpaper Engine? Open an issue with the "A scene looks wrong"
-form: the Workshop link and a screenshot are all it needs. For anything else, use "Something's broken" or
-"Idea or request".
-
-## Contributing
-
-`CLAUDE.md` lists how to build, run and test each part. The player's design is in
-[`docs/player/architecture.md`](docs/player/architecture.md), and [`docs/decisions.md`](docs/decisions.md) explains
-choices that might look odd.
-
-## License and credits
-
-Liascape is licensed under the [GNU GPL v3.0](LICENSE).
-
-Scenes are drawn by a fork of [linux-wallpaperengine](https://github.com/Almamu/linux-wallpaperengine) (GPL-3.0).
-Liascape's player reuses techniques from [mpvpaper](https://github.com/GhostNaN/mpvpaper) (GPL-3.0), and the
-transitions come from [gl-transitions](https://github.com/gl-transitions/gl-transitions) (MIT).
-[`CREDITS.md`](CREDITS.md) lists what came from where, and [`UPSTREAM.md`](UPSTREAM.md) how each is tracked.
-
-Liascape isn't affiliated with Wallpaper Engine or Valve.
+[contribution, issues and license section not written yet]
 
 This README was written by an Emilia-obsessed meat bag, not a clanker. The same can't be guaranteed for the codebase (^﹏^)
