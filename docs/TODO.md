@@ -51,14 +51,7 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        Guard: probe-sidebar cells per case on both tabs, the card's box before the opening and after the close within 1 px.
 
 23. [ ] **Packaging** (first-release blocker): the AUR package `liascape-git` is ready (`scripts/PKGBUILD`,
-       `bash scripts/test-aur-publish.sh`) once the scene core builds against Arch's FFmpeg 9.1 again (below). Left:
-       - [ ] The scene core fails to compile on Arch today: FFmpeg 9.1's `libavutil/hwcontext_cuda.h` names `CUarray`
-             and `CUDA_ARRAY3D_DESCRIPTOR`, and the core's `VideoPlayback/GLPlayer.cpp` declares only the two CUDA
-             types FFmpeg 9.0 needed (`CUcontext`, `CUstream`) since no build dependency ships `cuda.h`. Declaring the
-             two (`typedef struct CUarray_st* CUarray;` and the `_v2` descriptor: Width, Height, Depth, Format as int,
-             NumChannels, Flags) in that block builds and installs the package; it needs a commit on the fork branch, a
-             PIN bump (`rev`, `nix_hash`) and `bash scripts/lwe.sh patches`. The flake builds against FFmpeg 9.0.2,
-             so it breaks too at the nixpkgs bump that brings 9.1.
+       `bash scripts/test-aur-publish.sh`). Left:
        - [ ] The AUR upload (`bash scripts/aur-publish.sh --push`): upload with the owner present.
 
 25. [ ] **The logo in the app** (owner): the window's opening shows it (`components/Intro.tsx`), the app itself nowhere
