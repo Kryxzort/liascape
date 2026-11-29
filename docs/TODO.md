@@ -45,6 +45,9 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        open, or another card was picked in it, the card it shows keeps the place it has (its top; a card out of view: the
        list's first visible row). Covered too: the window resized, the filter column toggled, a page loaded or an item
        removed / the order changed above it, a second open before the first close ends, fast open / close, motion off.
+       The owner's case, its own cell: the list at its top, the sidebar opened on a card of the 2nd row (it stays the 2nd
+       row, right); closed, the cards fly back with the 1st row scrolled out above, until one scrolls up. The list must end
+       at its top again.
        Guard: probe-sidebar cells per case on both tabs, the card's box before the opening and after the close within 1 px.
 
 23. [ ] **Packaging** (first-release blocker): `scripts/PKGBUILD` (`liascape-git`) builds clean on Arch (`makechrootpkg -c`), `namcap` is clean but
