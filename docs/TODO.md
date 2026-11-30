@@ -22,6 +22,11 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        ("tray: not started: no liascape-tray"), with nothing shown in the app. Build what is missing or older than its
        sources when a landing touches `src/player` or `src/tray`, never restarting a playing player; and the app's status
        says when "Show a tray icon" is on but the helper is missing.
+38. [ ] (owner) Changing the volume from the tray doesn't need the menu reopened per step. A dbusmenu menu is drawn and
+       closed by the bar (noctalia 4 hides it after every `triggered()`; the protocol has no keep-open flag), so: preset
+       levels in the Volume submenu (0 / 25 / 50 / 75 / 100 %, the current one ticked), one pick and done, and SNI `Scroll`
+       over the icon = volume up / down where the bar forwards it.
+       Guard: scripts/test-tray.sh.
 4. [ ] (owner) Browse feels slow: the rest, now that the card pictures wait on neither the resolver nor each other
        (`scripts/test-card-pictures.sh`, matrix `browse:gifAfterStill`), a search's way back and a search made again
        show the list kept from lately (probe-steam `browse:recent`) and the placeholders ask nothing in a search's typing
