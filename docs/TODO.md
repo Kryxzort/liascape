@@ -51,6 +51,15 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        as a texture, animated or still, and while playing. Replaces decisions.md "Leave file-picker scene properties
        uneditable".
 
+33. [ ] (owner) The window's opening waits for a slow backend instead of lifting away at 1.2 s (`HOLD_MAX_MS`,
+       `components/Intro.tsx`): while the first library read is on its way the logo stays as a loading screen and shows
+       that it is waiting (a slow breath or the accent ring repeating, never a spinner), then turns into the first cards
+       as it does now. A read that fails, or none answered after a long bound (the backend down, not slow), lifts the
+       logo onto the Library's error with Retry (the § UI item "A first `/library` read that fails"). Motion off: the
+       logo holds still with a quiet "Loading…" under it after a moment. Input passes through it as now. Guard:
+       probe-intro cells for a 3 s and a 10 s first read (it turns into the cards), a failed read and a dead backend
+       (it lifts onto the error), each with motion on and off.
+
 27. [ ] (owner) **The first release**: the "Before the first release" section's items done (compatibility back on,
        the changelog from commits, `LegacyTakeover.cs` deleted), a version tag, the AppImage published (the AUR upload
        only with the owner present),
