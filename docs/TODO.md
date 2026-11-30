@@ -61,9 +61,10 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        (it lifts onto the error), each with motion on and off.
 
 34. [ ] (owner) The look toggles are checked by one sweep, not a cell per element: a nightly sweep shows every screen and
-       state the probes reach in every theme, with glow on / off and translucency over a bright and a dark live
-       wallpaper, and checks text and controls for a readable contrast (and that nothing a state shows is invisible);
-       it saves a contact sheet per toggle. Motion off joins it: `app/shell/motion-off.js` judges every probe recording
+       state the probes reach in every theme with glow on / off, on the theme's own solid background, and checks text and
+       controls for a readable contrast (and that nothing a state shows is invisible); it saves a contact sheet per
+       toggle. Translucency over a live wallpaper is left out on purpose: some wallpaper will always sit badly behind
+       text, a trade-off of the look, not a fault (owner). Motion off joins it: `app/shell/motion-off.js` judges every probe recording
        made with motion off, not only its own cells. Then the per-element theme / glow / `bg-live` / motion-off cells go,
        except where a feature does something of its own per toggle (the logo's Lavender / Night, the opening's still
        logo); `.claude/rules/ui/design.md`'s checklist says a new element needs no toggle cell unless it does. Guard: the
