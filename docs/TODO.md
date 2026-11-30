@@ -60,15 +60,17 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        probe-intro cells for a 3 s and a 10 s first read (it turns into the cards), a failed read and a dead backend
        (it lifts onto the error), each with motion on and off.
 
-34. [ ] (owner) The look toggles are checked by one sweep, not a cell per element: a nightly sweep shows every screen and
-       state the probes reach in every theme with glow on / off, on the theme's own solid background, and checks text and
-       controls for a readable contrast (and that nothing a state shows is invisible); it saves a contact sheet per
-       toggle. Translucency over a live wallpaper is left out on purpose: some wallpaper will always sit badly behind
-       text, a trade-off of the look, not a fault (owner). Motion off joins it: `app/shell/motion-off.js` judges every probe recording
-       made with motion off, not only its own cells. Then the per-element theme / glow / `bg-live` / motion-off cells go,
-       except where a feature does something of its own per toggle (the logo's Lavender / Night, the opening's still
-       logo); `.claude/rules/ui/design.md`'s checklist says a new element needs no toggle cell unless it does. Guard: the
-       sweep fails on a planted low-contrast label, a glow-only focus ring and a sliding element with motion off.
+34. [ ] (owner) The look toggles are checked once, not a cell per element: (a) a lint rule in `npm run lint` refuses a
+       literal colour (hex, `rgb()`, named) in `app/ui/src` CSS and TSX outside the theme variables, except an
+       allow-list where each entry says why (the black depth shadows, white text over card pictures, …); the 81 literal
+       lines today are sorted into the list or moved onto variables; (b) one glow-off cell per kind of state (focus,
+       selected, playing, hover) shows it without the glow; (c) motion off: `app/shell/motion-off.js` judges every probe
+       recording made with motion off, nightly, not only its own cells. Then the per-element theme / glow / `bg-live` /
+       motion-off cells go, except where a feature does something of its own per toggle (the logo's Lavender / Night,
+       the opening's still logo); `.claude/rules/ui/design.md`'s checklist says a new element needs no toggle cell unless
+       it does. No contrast sweep: translucency makes some wallpaper unreadable behind text by design, and the lint
+       keeps theme colours out of hard-coded hands (owner). Guard: the lint fails on a planted `color: #fff`; the
+       nightly judge fails on a sliding element with motion off.
 
 27. [ ] (owner) **The first release**: the "Before the first release" section's items done (compatibility back on,
        the changelog from commits, `LegacyTakeover.cs` deleted), a version tag, the AppImage published (the AUR upload
