@@ -17,6 +17,11 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        of hundreds (shuffle, program build), switching from a playing playlist, and when the bar itself shows Play took.
        Cut the largest steps; until the wallpaper is up the button answers the press at once. A real scene's load is item 1.
        Closed only once the owner's own case is measured.
+37. [ ] (owner) The dev stack runs current native builds: only `scripts/dev.sh` builds the release player, scene worker and
+       tray, so a login session (`liascape-watch`, `liascape-dev`) kept a days-old player and had no tray binary at all
+       ("tray: not started: no liascape-tray"), with nothing shown in the app. Build what is missing or older than its
+       sources when a landing touches `src/player` or `src/tray`, never restarting a playing player; and the app's status
+       says when "Show a tray icon" is on but the helper is missing.
 4. [ ] (owner) Browse feels slow: the rest, now that the card pictures wait on neither the resolver nor each other
        (`scripts/test-card-pictures.sh`, matrix `browse:gifAfterStill`), a search's way back and a search made again
        show the list kept from lately (probe-steam `browse:recent`) and the placeholders ask nothing in a search's typing
