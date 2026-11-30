@@ -183,13 +183,35 @@ public static class AppOps
         if (r.Name == null) err = r.Reset ? LibraryService.SaveSceneProp(r.Path, null, null) : "name (or reset) required";
         else if (r.Reset) err = LibraryService.SaveSceneProp(r.Path, r.Name, null);
         else if (r.Value is not { } v || v.ValueKind == System.Text.Json.JsonValueKind.Undefined) err = "value required (or reset: true)";
+        else if (SceneProperties.Find(r.Path, r.Name) is { Type: "scenetexture" } tex) err = SetSceneFile(r.Path, tex, v);
         else err = LibraryService.SaveSceneProp(r.Path, r.Name, v);
+        // a picture slot's new pick or reset (or a reset of every property) may leave a pick no item names any more
+        if (err == null && (r.Name == null || SceneProperties.Find(r.Path, r.Name) is { Type: "scenetexture" })) SceneFiles.Sweep();
         if (err == null)
         {
             // re-planned (its loudness configuration), then live
             PlayerHelper.ApplyScenePropsLive(r.Path);
         }
         return err;
+    }
+
+    // A picture slot's value: a path the user picked (anywhere on the PC) is copied into Liascape's own folder first
+    // (`SceneFiles.Take`: why it can't go in the slot otherwise) and that copy is saved; "", the slot's default or a copy
+    // already there are saved as they are. Under `SceneFiles.Gate`, so a sweep never takes the copy before its save.
+    // Guard: scripts/test-presets.sh § 2 picked files
+    private static string? SetSceneFile(string path, SceneProp p, System.Text.Json.JsonElement v)
+    {
+        lock (SceneFiles.Gate)
+        {
+            if (v.ValueKind != System.Text.Json.JsonValueKind.String || v.GetString() is not { } picked || picked.Length == 0
+                || SceneFiles.IsStored(picked) || SceneProperties.SameValue(p, System.Text.Json.Nodes.JsonValue.Create(picked), p.Default))
+                return LibraryService.SaveSceneProp(path, p.Name, v);
+            var (copy, why) = SceneFiles.Take(picked, p.TakesVideo);
+            if (copy == null) return $"{p.Name}: {why}";
+            var err = LibraryService.SaveSceneProp(path, p.Name, System.Text.Json.JsonSerializer.SerializeToElement(copy));
+            if (err != null) { try { Directory.Delete(Path.GetDirectoryName(copy)!, recursive: true); } catch { } }
+            return err;
+        }
     }
 
     // POST /library/scene-props/preview: the drag twin — this value on the item's live source(s), nothing saved.

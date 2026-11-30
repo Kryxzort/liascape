@@ -58,7 +58,7 @@ for f in $FILES; do
     # "Start with your desktop": the entry and the detection have their own script, the Settings row its probe cells
     src/backend/Helpers/Autostart.cs|scripts/test-autostart.sh) echo "  $f → nothing in the matrix (bash scripts/test-autostart.sh; --probe probe-settings.js --only autostart)" >&2 ;;
     # how long "Use the Steam app" holds Steam: the page's word (the Workshop on Browse) and the shell's window-shown signal
-    app/ui/src/hooks/useSteamAppPresence.ts|app/shell/preload.js) echo "  $f → nothing in the matrix (--probe probe-steam.js --only browse:appPresence; bash scripts/test-steam-app-hold.sh)" >&2 ;;
+    app/ui/src/hooks/useSteamAppPresence.ts|app/shell/preload.js) echo "  $f → nothing in the matrix (--probe probe-steam.js --only browse:appPresence; bash scripts/test-steam-app-hold.sh; the picker: --probe probe-sidebar.js --only lib:sceneFile)" >&2 ;;
     # the library's background operations and the top bar's line that shows them: their own script + probe
     src/backend/Web/LibraryOps.cs|app/ui/src/components/LibraryOpsLine.tsx|app/ui/src/components/libraryOps.ts)
       echo "  $f → nothing in the matrix (bash scripts/test-clip-sweep.sh + --probe probe-libops.js)" >&2 ;;
@@ -80,7 +80,7 @@ for f in $FILES; do
     src/backend/Web/ItemFilesWatch.cs)
       echo "  $f → nothing in the matrix (bash scripts/test-item-actions.sh § files changed + --probe probe-sidebar.js --only lib:thumbFollows)" >&2 ;;
     app/ui/src/components/ImportDialog.tsx|app/ui/src/components/ImportButton.tsx|app/ui/src/components/importPick.ts)
-      echo "  $f → nothing in the matrix (--probe probe-import.js; the top bar's widths: --probe probe-layout.js resize:)" >&2 ;;
+      echo "  $f → nothing in the matrix (--probe probe-import.js; the top bar's widths: --probe probe-layout.js resize:; a picture slot's picker: --probe probe-sidebar.js --only lib:sceneFile)" >&2 ;;
     # first-run help: the Library's welcome, the one-time tips, the empty states that teach — their own probe
     app/ui/src/components/Welcome.tsx|app/ui/src/components/Tip.tsx|app/ui/src/components/tips.ts)
       echo "  $f → nothing in the matrix (--probe probe-firstrun.js; its logo: --probe probe-logo.js)" >&2 ;;
@@ -132,7 +132,9 @@ for f in $FILES; do
       add "$SET|$PL|minPlay|maxPlay|global:sceneTiming|playlist:sceneTiming" "$f (+ --probe probe-settings.js playtime:)" ;;
     app/ui/src/components/NumInput.tsx) add "$NUM|$SET" "$f (+ --probe probe-expert.js — the stepper: − / +, hold, wheel, keys, roll, look)" ;;
     # the scene properties editor: its parser/values/conditions and the sidebar section (cells sceneProp:*)
-    src/backend/Helpers/SceneProperties.cs|app/ui/src/components/ScenePropsEditor.tsx|app/ui/src/components/scenePropsCache.ts) add "$SCENE|$MODAL" "$f" ;;
+    src/backend/Helpers/SceneProperties.cs|app/ui/src/components/ScenePropsEditor.tsx|app/ui/src/components/scenePropsCache.ts) add "$SCENE|$MODAL" "$f (+ --probe probe-sidebar.js --only lib:sceneFile)" ;;
+    # a picture slot's picked files (Liascape's own copies): their script section, the self-test and the sidebar's row
+    src/backend/Helpers/SceneFiles.cs) echo "  $f → nothing in the matrix (bash scripts/test-presets.sh § 2 picked files; player-selftest SceneFileAssertions; --probe probe-sidebar.js --only lib:sceneFile)" >&2 ;;
     # the item sidebar (it replaced the card settings modal): the cells that open it + its own probe
     app/ui/src/components/ItemSide.tsx|app/ui/src/components/itemRemoval.ts|app/ui/src/components/SidePanel.tsx|app/ui/src/components/sideMotion.ts|app/ui/src/hooks/useSideMotion.ts|app/ui/src/components/SideTitle.tsx|app/ui/src/components/sidePreview.ts|app/ui/src/components/YouTubeEmbed.tsx|app/ui/src/hooks/useLinger.ts|app/ui/src/hooks/gridKeys.ts|app/ui/src/components/motion.ts|app/ui/src/components/flipGlide.ts)
       add "$MODAL|sceneProp|appear|$KEYS" "$f (+ scripts/test-ui-matrix.sh --probe probe-sidebar.js — the sidebar probe, its lib:clearCrash / preview:open / look:previewOpen / look:iconCentre / side:title*; probe-steam.js side:, steam:sub:, lib:ws:; probe-hidden.js — the same item on both tabs, Hide; probe-layout.js perf:sidebar; probe-filters.js motion:match)" ;;

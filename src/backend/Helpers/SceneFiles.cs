@@ -1,0 +1,201 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+
+namespace Liascape.Helpers;
+
+// The files a user picks for a scene's picture slots (a `scenetexture` property, e.g. "Custom 1:1 Image / GIF"), kept as
+// Liascape's own copies: `scene-files/<pick id>/<the file's own name>` in the data dir. A copy because the sidebar's preview
+// (/media, /still) serves only under the data dir, the item keeps its picture when the original is moved or deleted, and
+// the path the core reads is a file Liascape made and checked. The name keeps its extension: the core picks its decoder
+// by it (RenderContext.cpp `imageFileFormat`, `isVideoFile`). A pick folder no item's override names any more is deleted
+// (`Sweep`). .claude/rules/backend/library.md § Scene properties.
+public static class SceneFiles
+{
+    // what a pick may be: what the core loads into a slot AND the header check (`ApiSecurity.HeadIsMedia`) can tell apart —
+    // the core's .bmp / .tga have no such header, a WebP no decoder in the core
+    public static readonly string[] PictureExtensions = ["png", "jpg", "jpeg", "gif"];
+    public static readonly string[] VideoExtensions = ["mp4", "m4v", "webm", "mkv", "mov"];
+    // the core's own cap on an image file (RenderContext.cpp `imageFileTexture`); a video streams from the file, so its cap
+    // is the link import's (LinkImport.MaxBytes)
+    public const long MaxPictureBytes = 64L << 20;
+    public const long MaxVideoBytes = 4L * 1000 * 1000 * 1000;
+
+    // a pick and the save of its override, or a sweep: one at a time, so a sweep never deletes a pick between its copy and
+    // the save that names it
+    public static readonly object Gate = new();
+
+    internal static string? TestRoot; // player-selftest's own folder: never the user's data dir
+    internal static Action<string>? BeforeCopy; // player-selftest: the source changing between Take's checks and its copy
+    public static string Root => TestRoot ?? Path.Combine(AppDirs.Data, "scene-files");
+
+    public static bool IsVideo(string path) => VideoExtensions.Contains(Ext(path));
+    private static string Ext(string path) => Path.GetExtension(path).TrimStart('.').ToLowerInvariant();
+
+    // A picked file in the store: an absolute path without `..`, exactly `<root>/<pick id>/<name>`, whose real path (links
+    // resolved) is that same kind of file inside the store's real folder and a regular file. What `Coerce` takes for a
+    // scenetexture, so a saved override can only ever name a copy Liascape made.
+    // Guard: player-selftest SceneFileAssertions
+    public static bool IsStored(string? path)
+    {
+        if (string.IsNullOrEmpty(path) || path[0] != '/' || path.Contains('\0') || path.Split('/').Contains("..")) return false;
+        string root = Root.TrimEnd('/') + "/";
+        if (!path.StartsWith(root, StringComparison.Ordinal)) return false;
+        var rest = path[root.Length..].Split('/');
+        if (rest.Length != 2 || rest[0].Length == 0 || rest[1].Length == 0 || rest[1][0] == '.') return false;
+        if (!PictureExtensions.Contains(Ext(path)) && !VideoExtensions.Contains(Ext(path))) return false;
+        if (Web.ApiSecurity.RealPath(Root) is not { } realRoot || Web.ApiSecurity.RealPath(path) is not { } real
+            || real != realRoot.TrimEnd('/') + "/" + string.Join('/', rest)) return false;
+        return Web.ApiSecurity.ReadHead(real, 1) != null; // a regular file (a FIFO or a directory reads as null)
+    }
+
+    // The user's picked file → its copy in the store, or why it can't go in a scene's slot (the row shows the reason). Only
+    // a picture (PNG, JPEG, GIF: an animated GIF plays) or, where the scene takes one (`general.supportsvideo`, as Wallpaper
+    // Engine's own picker), a video; its first bytes that family's; a regular file within the core's size cap. Copied
+    // through a temporary name in its new pick folder, so a half-copied file is never a stored one, and the copy checked
+    // again (its size and first bytes): the file may change between the checks and the copy.
+    // Guard: player-selftest SceneFileAssertions, scripts/test-presets.sh § 2 picked files
+    public static (string? Path, string? Error) Take(string? source, bool takesVideo)
+    {
+        if (string.IsNullOrEmpty(source) || source[0] != '/' || source.Contains('\0')) return (null, "not a file's full path");
+        string ext = Ext(source);
+        bool video = VideoExtensions.Contains(ext);
+        string kinds = "a PNG, JPEG or GIF picture" + (takesVideo ? ", or an MP4, M4V, WebM, MKV or MOV video" : "");
+        if (!video && !PictureExtensions.Contains(ext))
+            return (null, ext == "" ? $"a file without a type: pick {kinds}" : $"{ext.ToUpperInvariant()} files don't load in a scene: pick {kinds}");
+        if (video && !takesVideo) return (null, "this scene takes a picture here, not a video");
+        var head = Web.ApiSecurity.ReadHead(source, 16);
+        if (head == null) return (null, File.Exists(source) || Directory.Exists(source) ? "not a regular file" : "the file isn't there");
+        if (!Web.ApiSecurity.HeadIsMedia(source, picture: !video))
+            return (null, video ? $"not a video: its contents aren't a video file's" : $"not a picture: its contents aren't a PNG, JPEG or GIF");
+        string? TooBig(long n) => !video && n > MaxPictureBytes ? "over 64 MiB: too big for a scene's picture"
+            : video && n > MaxVideoBytes ? "over 4 GB: too big for a scene's video" : null;
+        long size;
+        try { size = new FileInfo(source).Length; } catch { return (null, "the file can't be read"); }
+        if (TooBig(size) is { } big) return (null, big);
+
+        string dir = Path.Combine(Root, Guid.NewGuid().ToString("N")[..12]);
+        string name = SafeName(Path.GetFileName(source), ext);
+        string to = Path.Combine(dir, name), part = Path.Combine(dir, ".part-" + name);
+        string? why;
+        try
+        {
+            Directory.CreateDirectory(dir);
+            BeforeCopy?.Invoke(source);
+            File.Copy(source, part);
+            why = TooBig(new FileInfo(part).Length)
+                ?? (Web.ApiSecurity.HeadIsMedia(part, picture: !video) ? null : "couldn't copy it into Liascape's folder: it changed while it was copied");
+            if (why == null) { File.Move(part, to); return (to, null); }
+        }
+        catch (Exception e) { why = $"couldn't copy it into Liascape's folder: {e.Message}"; }
+        try { Directory.Delete(dir, recursive: true); } catch { }
+        return (null, why);
+    }
+
+    // the file's own name where it can be one here: no control characters, no leading dot, at most 120 characters (the
+    // extension kept, the core decides by it)
+    private static string SafeName(string name, string ext)
+    {
+        bool ok = name.Length is > 0 and <= 120 && name[0] != '.' && !name.Any(char.IsControl) && !name.Contains('/');
+        return ok ? name : "picked." + ext;
+    }
+
+    // Deletes every pick folder that no library item names in its overrides (the index of each source) or in a trashed
+    // item's saved entry (its Undo brings the override back); nothing while a trash or an Undo runs (`Referenced`: the
+    // next sweep goes ahead). Under `Gate`; quick: a pick is a handful of files.
+    // Guard: scripts/test-presets.sh § 2 picked files
+    public static int Sweep()
+    {
+        lock (Gate)
+        {
+            if (!Directory.Exists(Root)) return 0;
+            return Referenced(() => LibraryService.Moves, InIndexes, InTrash) is { } keep ? SweepRoot(Root, keep) : 0;
+        }
+    }
+
+    internal static int SweepRoot(string root, IReadOnlySet<string> keep)
+    {
+        int n = 0;
+        string prefix = root.TrimEnd('/') + "/";
+        foreach (var dir in SafeDirs(root))
+        {
+            if (keep.Any(k => k.StartsWith(dir.TrimEnd('/') + "/", StringComparison.Ordinal))) continue;
+            // a folder in the store is one of ours (`Take`), never a link out of it
+            if (!dir.StartsWith(prefix, StringComparison.Ordinal) || new DirectoryInfo(dir).LinkTarget != null) continue;
+            try { Directory.Delete(dir, recursive: true); n++; } catch { }
+        }
+        return n;
+    }
+
+    // The picks the library names, or null when a trash or an Undo (`LibraryService.Moves`) ran during the reads: the
+    // sweep then deletes nothing. A trash or its Undo moves an item's override between the indexes and the trash in two
+    // steps (`LibraryService.Trash`: the trash's saved entry written, then the index entry dropped; `RestoreBatch`: the
+    // index entry back, then the batch deleted), so it is in one of them at every moment, but one read of each can miss
+    // it when a move lands between the two. Read the indexes, the trash, then the indexes again and a single move is
+    // seen (a trash by the first two reads, an Undo by the last two), even one the counts don't see; several moves can
+    // hide it from every read, and the counts catch those.
+    // Guard: player-selftest SceneFileAssertions (a trash or an Undo after each read; an Undo and a trash again)
+    internal static HashSet<string>? Referenced(Func<(long Started, long Done)> moves, Func<IEnumerable<string>> indexes,
+        Func<IEnumerable<string>> trash)
+    {
+        var before = moves();
+        if (before.Started != before.Done) return null;
+        var keep = new HashSet<string>(indexes(), StringComparer.Ordinal);
+        keep.UnionWith(trash());
+        keep.UnionWith(indexes());
+        return moves().Started == before.Started ? keep : null;
+    }
+
+    private static List<string> InIndexes()
+    {
+        string prefix = Root.TrimEnd('/') + "/";
+        var keep = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var source in LibraryStore.Sources)
+            foreach (var meta in LibraryStore.LoadIndex(source).Values)
+                if (meta.SceneProps != null)
+                    foreach (var v in meta.SceneProps.Values) Strings(v, prefix, keep);
+        return [.. keep];
+    }
+
+    private static List<string> InTrash()
+    {
+        string prefix = Root.TrimEnd('/') + "/";
+        var keep = new HashSet<string>(StringComparer.Ordinal);
+        if (Directory.Exists(LibraryService.TrashPath))
+            foreach (var f in SafeFiles(LibraryService.TrashPath))
+            {
+                try { using var doc = JsonDocument.Parse(File.ReadAllText(f)); Strings(doc.RootElement, prefix, keep); }
+                catch { }
+            }
+        return [.. keep];
+    }
+
+    private static void Strings(JsonElement e, string prefix, HashSet<string> into)
+    {
+        switch (e.ValueKind)
+        {
+            case JsonValueKind.String when e.GetString() is { } s && s.StartsWith(prefix, StringComparison.Ordinal): into.Add(s); break;
+            case JsonValueKind.Object: foreach (var p in e.EnumerateObject()) Strings(p.Value, prefix, into); break;
+            case JsonValueKind.Array: foreach (var x in e.EnumerateArray()) Strings(x, prefix, into); break;
+        }
+    }
+
+    private static IEnumerable<string> SafeDirs(string dir)
+    {
+        try { return Directory.GetDirectories(dir); } catch { return []; }
+    }
+
+    // a trashed item's saved entry: `.trash/<batch>/<source>/<key>.meta.json`
+    private static IEnumerable<string> SafeFiles(string trash)
+    {
+        foreach (var batch in SafeDirs(trash))
+            foreach (var source in SafeDirs(batch))
+            {
+                string[] files;
+                try { files = Directory.GetFiles(source, "*.meta.json"); } catch { continue; }
+                foreach (var f in files) yield return f;
+            }
+    }
+}

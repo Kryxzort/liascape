@@ -43,14 +43,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        recent; typing searches the whole library. Look: a centre carousel of 5–7 large animated previews over a dimmed,
        blurred desktop, the centre one larger with its title under it and a search box below; left / right moves.
 
-28. [ ] (owner) Scene properties that take a file (`scenetexture`, `file`, `directory`, e.g. a scene's "Custom 1:1 Image /
-       GIF") are editable: the sidebar's row gets a picker (the shell's `liascape:pick` in `app/shell/main.js`, with an
-       image filter), a preview and a Reset, set live on the playing scene and kept per item like the others. Today the row
-       says "needs a file picker — not supported yet" (`src/backend/Helpers/SceneProperties.cs`). First find out what the
-       LWE fork does with a set value (`PropertySceneTexture` / `PropertyFile` parse and hold it): a png / jpg / gif / video
-       as a texture, animated or still, and while playing. Replaces decisions.md "Leave file-picker scene properties
-       uneditable".
-
 33. [ ] (owner) The window's opening waits for a slow backend instead of lifting away at 1.2 s (`HOLD_MAX_MS`,
        `components/Intro.tsx`): while the first library read is on its way the logo stays as a loading screen and shows
        that it is waiting (a slow breath or the accent ring repeating, never a spinner), then turns into the first cards
@@ -216,6 +208,10 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
 - [ ] The top bar's row bobs a pixel between tabs: it is as tall as each page's tallest control (Settings' level switch,
       Browse's source pills), so the tabs and the logo beside them sit up to 1.3 px lower on Settings than on the Library.
       Give the row one height on every tab so a tab switch moves nothing, and pin it in probe-logo `logo:topbar:*`.
+- [ ] The item sidebar's "Scene properties" header breaks apart once "Reset all" shows (any property changed) at the
+      sidebar's usual widths (about 364 px, a 1400 px window): the title wraps to two lines and the count "· 2" splits
+      into "·" over "2", "Reset all" wraps too (`ScenePropsEditor.tsx` `.sp-head`). Keep the title and its count on one
+      line (the button gives way, e.g. to its icon). Seen in probe-sidebar's `side-file-*.png` shots.
 - [ ] Settings → Getting Workshop wallpapers: the "Use the Steam app" hint says Steam shows you playing Wallpaper Engine
       "until a minute after you leave the Workshop", but the Steam app connection is now held while Liascape's window
       is open and let go about 15 s after it closes (`SteamClientHold`, `docs/decisions.md` § "Hold the Steam app
@@ -306,6 +302,10 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       setups the built-in triggers/actions can't express (scripting for advanced users is the escape hatch).
 
 ## liascape-player
+- [ ] A picture picked into a scene's picture slot while the scene plays shows in the format the slot's own texture
+      had when the scene opened: a slot whose own texture is single-channel (a mask) reads the picked RGBA picture as
+      one channel until the scene opens again. The LWE core compiles a slot's `TEXnFORMAT` shader combo at the build
+      (`CPass::rebindUserTextures` swaps the texture, not the program); rebuild the pass's program on a format change.
 - [ ] A PipeWire restart can wedge an mpv core for good (about 1 kill in 6 under load): the audio bus reconnects but
       that player's mpv stays stuck (found hardening `i7_bus_reconnects_after_pipewire_restart`). Find why the core
       wedges; then the test can detect it (a `sources {mpv: false}` probe skipping the synchronous mpv reads, an
@@ -386,6 +386,10 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       little free, and removes its own on every exit, a killed run included.
 
 ## Backend structure
+- [ ] Trash drops an item from the library's index even when its saved entry (`.trash/<batch>/<source>/<key>.meta.json`)
+      couldn't be written (a full disk, a read-only folder): its Undo then can't bring the item back, and a picture
+      picked for one of its scene's slots is swept with it (`LibraryService.Trash` ignores the write's error). Keep the
+      index entry until the saved entry is written, and tell the user the trash failed for that item.
 - [ ] One source of truth for the player's command API: the C# adapter's request/result/event types
       (`src/backend/Player/`) are hand-written copies of `src/player/src/api/` shapes; a renamed field only shows up
       when the adapter integration test happens to exercise it. Derive a JSON Schema from the Rust types (`schemars`),

@@ -16,7 +16,10 @@
 #     folder with its merged map and lands under its own path (the stub player answers `scene-loudness`). A bool saved
 #     as 0 / 1 reads as false / true. Preset images and videos: a scenetexture value `files/<name>` goes to the player as
 #     the image's or video's real path inside the preset's own folder (a video made with ffmpeg for WE's own preset file
-#     of 2843309472); a path out of it, a link out, not an image or a video, or a missing file sends nothing.
+#     of 2843309472); a path out of it, a link out, not an image or a video, or a missing file sends nothing. Picked
+#     files: a picture (or, where the scene takes one, a video) the user picks for a slot is copied into Liascape's own
+#     folder and saved as that card's tweak (a preset's image stays its default), sent to the player, replaced (the old
+#     copy deleted), reset; a file that can't load in a scene says why; a trashed card keeps its copy for its Undo.
 #  3. the base trashed: its presets read "Needs its base scene" and the WebSocket says `library-synced`; Undo makes them
 #     playable again (playing them: the adapter IT § presets).
 # Runs in its own network namespace (`unshare -rnm` + `scripts/test-netns.sh`) with a temp HOME + XDG dirs and a private backend whose Steam servers
@@ -401,8 +404,8 @@ F1=$LIB/workshop/3583880694 F2=$LIB/workshop/3520333138
 real() { realpath -e "$1"; }
 check "fixture 3583880694 plays over it" "$(pf "$F1" '[.presetReason, .basePath]')" "[null,\"$IB\"]"
 check "…its image slot's default is its own files/eeeeee.png (real path); the empty one stays empty" \
-  "$(prop "$F1" custom '.default') $(prop "$F1" customtabimage '.default')" "\"$(real "$F1/files/eeeeee.png")\" null"
-check "the base's own slots stay empty" "$(prop "$IB" custom '.default')" null
+  "$(prop "$F1" custom '.default') $(prop "$F1" customtabimage '.default')" "\"$(real "$F1/files/eeeeee.png")\" \"\""
+check "the base's own slots stay empty" "$(prop "$IB" custom '.default')" '""'
 # a preset over the image base for each value that must never reach the core as a file to read
 mkdir -p "$T/elsewhere"; cp "$F1/files/eeeeee.png" "$T/elsewhere/out.png"
 ESC=$LIB/workshop/910000501
@@ -421,9 +424,15 @@ check "the player's map: each preset's own images as real paths, the toggles its
     "$IB $(jq -nc --arg a "$(real "$F2/files/com-resize-unscreen.gif")" --arg b "$(real "$F2/files/4367d2382289f5f8ce92347c4e2417db.gif")" \
          '{custom: $a, custom11pnggif: true, customtab: true, customtabimage: $b}')" \
     "$IB {}" "$IB {\"custom11pnggif\":true}" "$IB {\"custom11pnggif\":true}" | sort | tr '\n' '|')"
-check "a value for an image slot can't be set on the card (no file picker): 400, the preset's image stays" \
-  "$(setp "$F1" custom "\"$T/elsewhere/out.png\"") $(sp workshop 3583880694) $(prop "$F1" custom '.default')" \
-  "400 null \"$(real "$F1/files/eeeeee.png")\""
+SF=$XDG_DATA_HOME/liascape/scene-files
+picked() { jq -r --arg k "$2" --arg n "$3" '.[$k].sceneProps[$n] // "none"' "$LIB/$1/index.json"; }   # source, key, name
+st=$(setp "$F1" custom "\"$T/elsewhere/out.png\""); FP=$(picked workshop 3583880694 custom)
+check "a file picked for the preset's image slot: copied into Liascape's folder as the card's own tweak; the preset's image stays the default" \
+  "$st $(dirname "$(dirname "$FP")") $(basename "$FP") $(cmp -s "$FP" "$T/elsewhere/out.png" && echo same) $(prop "$F1" custom '[.default, .value, .overridden]')" \
+  "200 $SF out.png same $(jq -nc --arg d "$(real "$F1/files/eeeeee.png")" --arg v "$FP" '[$d, $v, true]')"
+check "…reset: back to the preset's image, the copy deleted" \
+  "$(resetp "$F1" custom) $(sp workshop 3583880694) $(prop "$F1" custom '.value') $([ -e "$FP" ] && echo kept || echo gone)" \
+  "200 null \"$(real "$F1/files/eeeeee.png")\" gone"
 
 echo "== 2. preset videos: a video file in an image slot goes to the player as its real path, like an image"
 # fixture 2843309472 (Wallpaper Engine's own preset file) puts `files/All DBZ Toonami Intros [HD].mp4` in its base
@@ -455,6 +464,46 @@ estimate "$FV" "$VESC" "$VGONE"
 check "the player's map: the preset's video as its real path beside its other values; a link out or a missing video sends nothing" \
   "$(grep -F "$VB " "$T/loudness-calls" | cut -d' ' -f2- | jq -c '[.newproperty, .game]' | sort | tr '\n' ' ')" \
   "$(printf '%s\n' "$(jq -nc --arg v "$(real "$VID")" '[$v, "10"]')" '[null,"10"]' '[null,"10"]' | sort | tr '\n' ' ')"
+
+echo "== 2. picked files: a picture the user picks for a scene's slot is copied in, saved per item, sent, replaced, reset"
+# the files a user would pick, anywhere on the PC (never touched: copied)
+PK=$T/picks; mkdir -p "$PK"
+preview "$PK/blue.png"; preview "$PK/blink.gif"; cp "$VID" "$PK/clip.mp4"
+echo "not a picture" > "$PK/notes.png"; printf 'RIFF\x24\0\0\0WEBPVP8 \x18\0\0\0' > "$PK/pic.webp"; mkdir -p "$PK/folder.png"
+st=$(setp "$IB" custom "\"$PK/blue.png\""); P1F=$(picked workshop 3354740764 custom)
+check "a PNG picked for the plain scene's slot → 200, saved as Liascape's own copy (the file's name kept, the same bytes)" \
+  "$st $(dirname "$(dirname "$P1F")") $(basename "$P1F") $(cmp -s "$P1F" "$PK/blue.png" && echo same)" "200 $SF blue.png same"
+check "…the row: the copy as its value, its name and kind, what the picker offers (no video: the scene doesn't take one)" \
+  "$(prop "$IB" custom '[.value, .overridden, .file.name, .file.kind, .file.missing, .accepts]')" \
+  "$(jq -nc --arg v "$P1F" '[$v, true, "blue.png", "picture", false, ["png","jpg","jpeg","gif"]]')"
+: > "$T/loudness-calls"; estimate "$IB"
+check "…the player's map sends the copy's path" "$(sort -u "$T/loudness-calls")" "$IB $(jq -nc --arg v "$P1F" '{custom: $v}')"
+st=$(setp "$IB" custom "\"$PK/blink.gif\""); P2F=$(picked workshop 3354740764 custom)
+check "a GIF picked over it → 200, the new copy saved, the first one deleted" \
+  "$st $(basename "$P2F") $([ -e "$P1F" ] && echo kept || echo gone) $(find "$SF" -type f | wc -l)" "200 blink.gif gone 1"
+for pick in "notes.png|not a picture: its contents aren't a PNG, JPEG or GIF" \
+  "pic.webp|WEBP files don't load in a scene: pick a PNG, JPEG or GIF picture" \
+  "clip.mp4|this scene takes a picture here, not a video" "none.png|the file isn't there" "folder.png|not a regular file"; do
+  st=$(setp "$IB" custom "\"$PK/${pick%%|*}\"")
+  check "picking ${pick%%|*} → 400 with why, the GIF stays, nothing copied" \
+    "$st $(jq -r .error "$T/body") $(picked workshop 3354740764 custom) $(find "$SF" -type f | wc -l)" "400 custom: ${pick#*|} $P2F 1"
+done
+check "a value that isn't a full path → 400 with why" \
+  "$(setp "$IB" custom '"files/blue.png"') $(jq -r .error "$T/body") $(picked workshop 3354740764 custom)" "400 custom: not a file's full path $P2F"
+jq '.general.supportsvideo = true' "$VB/project.json" > "$VB/p.tmp" && mv "$VB/p.tmp" "$VB/project.json"
+st=$(setp "$VB" newproperty "\"$PK/clip.mp4\""); VF=$(picked workshop 2388299037 newproperty)
+check "a video picked for a scene that takes one (general.supportsvideo) → 200, its copy; the picker offers videos too" \
+  "$st $(basename "$VF") $(cmp -s "$VF" "$PK/clip.mp4" && echo same) $(prop "$VB" newproperty '[.file.kind, (.accepts | join(","))]')" \
+  '200 clip.mp4 same ["video","png,jpg,jpeg,gif,mp4,m4v,webm,mkv,mov"]'
+st=$(api -o "$T/body" -w '%{http_code}' -X POST "$U/library/trash" -d "$(jq -nc --argjson i "$(item "$VB")" '{items: [$i]}')")
+resetp "$IB" custom >/dev/null
+: > "$T/loudness-calls"; estimate "$IB"
+check "a trashed item keeps its pick (Undo brings the override back); reset of the other: its copy deleted, the map empty" \
+  "$st $([ -e "$VF" ] && echo kept) $([ -e "$P2F" ] && echo kept || echo gone) $(sp workshop 3354740764) $(sort -u "$T/loudness-calls")" \
+  "200 kept gone null $IB {}"
+check "…Undo: the trashed item's pick is its value again" \
+  "$(api -X POST "$U/library/undo" | jq -c .ok) $(prop "$VB" newproperty '[.value, .file.missing]')" "true $(jq -nc --arg v "$VF" '[$v, false]')"
+check "the picked files themselves are untouched" "$(ls "$PK" | tr '\n' ' ')" "blink.gif blue.png clip.mp4 folder.png notes.png pic.webp "
 stopbe
 
 # ---- 3. the base trashed (no player: the library's side) ----------------------------------------------------------------

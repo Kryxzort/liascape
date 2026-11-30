@@ -943,7 +943,19 @@ public static class LibraryService
     // ---------- trash / delete / restore ----------
     public static string TrashPath => Path.Combine(LibraryStore.Root, ".trash");
 
+    // the trashes and Undos started and finished in this process (SceneFiles.Sweep deletes nothing while one runs)
+    private static long _movesStarted, _movesDone;
+    public static (long Started, long Done) Moves =>
+        (System.Threading.Interlocked.Read(ref _movesStarted), System.Threading.Interlocked.Read(ref _movesDone));
+
     public static void Trash(LibraryItem item, string batchDir)
+    {
+        System.Threading.Interlocked.Increment(ref _movesStarted);
+        try { TrashOne(item, batchDir); }
+        finally { System.Threading.Interlocked.Increment(ref _movesDone); }
+    }
+
+    private static void TrashOne(LibraryItem item, string batchDir)
     {
         var loc = LibraryStore.Locate(item.VideoPath);
         if (loc == null) return;
@@ -951,6 +963,8 @@ public static class LibraryService
         Directory.CreateDirectory(dest);
         // move the item's folder (scene → the folder IS VideoPath; video → its parent); record the index
         // entry so Restore can replay it. Directory.Move on a local/ symlink moves the link, not its target.
+        // The saved entry is written before the index drops it (SceneFiles.Referenced reads the two in an order that
+        // relies on it).
         var assetDir = item.IsScene ? item.VideoPath : Path.GetDirectoryName(item.VideoPath)!;
         LibraryStore.UpdateIndex(loc.Value.Source, idx =>
         {
@@ -1016,6 +1030,13 @@ public static class LibraryService
 
     public static void RestoreBatch(string batchDir)
     {
+        System.Threading.Interlocked.Increment(ref _movesStarted);
+        try { RestoreAll(batchDir); }
+        finally { System.Threading.Interlocked.Increment(ref _movesDone); }
+    }
+
+    private static void RestoreAll(string batchDir)
+    {
         if (!Directory.Exists(batchDir)) return;
         foreach (var sourceDir in Directory.GetDirectories(batchDir))
         {
@@ -1039,6 +1060,7 @@ public static class LibraryService
             if (restored.Count > 0)
                 LibraryStore.UpdateIndex(source, idx => { foreach (var (k, m) in restored) idx[k] = m; return true; });
         }
+        // only once every entry is back in its index (SceneFiles.Referenced relies on that order)
         try { Directory.Delete(batchDir, recursive: true); } catch { }
     }
 

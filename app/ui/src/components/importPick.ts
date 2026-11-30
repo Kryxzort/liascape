@@ -5,10 +5,12 @@ import { useStore } from "../store";
 type Bridge = {
   pickFolder?: () => Promise<string | null>;
   pickFiles?: () => Promise<string[] | null>;
+  pickTexture?: (exts: string[]) => Promise<string | null>;
   pathForFile?: (f: File) => string;
 };
 const bridge = () => (window as unknown as { liascape?: Bridge }).liascape;
 export const hasPicker = () => !!bridge()?.pickFolder;
+export const hasTexturePicker = () => !!bridge()?.pickTexture;
 export const pickFolder = async () => (await bridge()?.pickFolder?.()) ?? null;
 
 // The Library's Import (and Settings' "Add folder", `watch`): a folder from the native picker, then the import dialog on it.
@@ -18,6 +20,8 @@ export async function importFolder(watch = false) {
   const p = await pickFolder();
   if (p) useStore.getState().openImport([p], watch);
 }
+// a scene's picture slot: one file of the types it takes (SceneProp.accepts), else null (cancelled, or no picker)
+export const pickTexture = async (exts: string[]) => (await bridge()?.pickTexture?.(exts)) ?? null;
 // the Import's right-click: wallpaper files (several at once)
 export async function importFiles() {
   const ps = await bridge()?.pickFiles?.();

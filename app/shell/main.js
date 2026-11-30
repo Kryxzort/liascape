@@ -125,16 +125,20 @@ const isAppUrl = (u) => {
 app.on("web-contents-created", (_e, wc) => guardWebContents(wc, { isAppUrl, openExternal: (u) => shell.openExternal(u) }));
 
 // Native folder picker (Settings' folders, the Library's Import) — only for the app's own page. `kind` "files": wallpaper
-// files instead (the Import's right-click), several at once → their paths. Each one opens where the last pick was made:
-// without a defaultPath Electron opens Downloads every time.
+// files instead (the Import's right-click), several at once → their paths; "texture": one file for a scene's picture slot
+// (the sidebar's scene properties), filtered to `exts`, the types the backend says the slot takes (SceneFiles.cs; it checks
+// the file again). Each one opens where the last pick was made: without a defaultPath Electron opens Downloads every time.
 let lastPickDir = null;
 const MEDIA_EXTS = ["mp4", "webm", "mov", "mkv", "avi", "m4v", "gif", "png", "jpg", "jpeg", "webp"];
-ipcMain.handle("liascape:pick", async (e, kind) => {
+ipcMain.handle("liascape:pick", async (e, kind, exts) => {
   if (!isAppUrl(e.senderFrame?.url ?? "")) return null;
-  const files = kind === "files";
+  const files = kind === "files", texture = kind === "texture";
+  const types = texture && Array.isArray(exts) ? exts.filter((x) => typeof x === "string" && /^[a-z0-9]{1,5}$/.test(x)).slice(0, 16) : [];
+  if (texture && !types.length) return null;
   const r = await dialog.showOpenDialog({
-    properties: files ? ["openFile", "multiSelections"] : ["openDirectory"],
+    properties: files ? ["openFile", "multiSelections"] : texture ? ["openFile"] : ["openDirectory"],
     ...(files ? { filters: [{ name: "Wallpapers", extensions: MEDIA_EXTS }] } : {}),
+    ...(texture ? { filters: [{ name: "Pictures and videos a scene can show", extensions: types }] } : {}),
     ...(lastPickDir ? { defaultPath: lastPickDir } : {}),
   });
   if (r.canceled || !r.filePaths.length) return null;

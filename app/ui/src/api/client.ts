@@ -319,7 +319,11 @@ export interface SceneProp {
   editable: boolean; unsupported: string | null; default: unknown; value: unknown; overridden: boolean;
   min: number | null; max: number | null; step: number | null; fraction: boolean; precision: number | null;
   options: { label: string; value: string }[] | null;
+  // a scenetexture (a picture slot): what its value shows — a file (a pick, a preset's own; `path` for the preview), a texture
+  // of the scene's own (`kind` "scene", no file), or null (the slot's own texture); `accepts`: the types its picker offers
+  file?: SceneFile | null; accepts?: string[] | null;
 }
+export interface SceneFile { path: string | null; name: string; kind: "picture" | "video" | "scene"; missing: boolean }
 export interface ScenePropsResp { path: string; props: SceneProp[] }
 export interface CustomPlaylist { videoPaths: string[]; settings: PlaylistSettings; name: string | null; }
 export interface Theme {

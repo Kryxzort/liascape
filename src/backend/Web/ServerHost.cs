@@ -174,6 +174,8 @@ public static class ServerHost
         // the preview clips no card can ask for any more (sources gone or changed, replaced variants, unfinished encodes)
         // then the library's clips follow "Video preview quality" where a sweep was cut short by the last exit
         _ = Task.Run(() => { try { ClipStore.Sweep(); } catch (Exception e) { Console.WriteLine($"clips: sweep failed: {e.Message}"); } ClipStore.ResumeSweep(); });
+        // the files picked for scenes' picture slots that no item names any more (one deleted, a trash emptied)
+        _ = Task.Run(() => { try { SceneFiles.Sweep(); } catch (Exception e) { Console.WriteLine($"scene files: sweep failed: {e.Message}"); } });
 
         // While the app is open, measure any un-measured library audio in the background so loudness
         // normalization is ready before clips play (only when the feature is on).

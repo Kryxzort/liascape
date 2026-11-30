@@ -120,6 +120,13 @@ whole sort client-side.
 
 ## Library
 
+### Copy a picked scene file into Liascape's own folder — 2026-11-30
+A `scenetexture` pick (the sidebar's Browse; it replaced leaving file properties uneditable) is copied into
+`scene-files/` and the override names the copy, not the user's file: `/media` previews only Liascape's folders, the
+picture survives its original moving, and the core only reads a file Liascape checked. `file` / `directory` (web
+wallpapers' only) and `usershortcut` (a Windows app) stay listed with a reason. `.claude/rules/backend/library.md`
+§ Scene properties.
+
 ### Play a preset as its own item over its base scene's folder — 2026-11-20
 Copying the scene into each preset costs hundreds of MB each, goes stale when the base updates and fights the overrides.
 `.claude/rules/backend/library.md` § Presets.
@@ -134,9 +141,6 @@ by ear). ffmpeg's `loudnorm` at playback falls back to dynamic mode for a third 
 ### Set scene normalization once per play — 2026-11-06
 Owner decision: gain moving mid-play is audible, so a playing scene keeps its gain until its first 60 s window lands, then
 once more at most. `.claude/rules/backend/player-adapter.md` § Scenes and loudness.
-
-### Leave file-picker scene properties uneditable — 2026-10-28
-`scenetexture`, `file` and `directory` need a picker and `usershortcut` launches a Windows app: listed with a reason.
 
 ## Settings & state
 

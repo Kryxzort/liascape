@@ -62,6 +62,18 @@ Root `~/.local/share/liascape/library/<source>/<key>/` — every item is its own
   the preset's value → dropped). `PlayerMap` sends the preset's values, never the scene's defaults. Its loudness is its
   own: estimated on the base's folder with that merged map, stored under the preset's path (`SceneLoudnessPlanner.Estimate`).
   Guard: `scripts/test-presets.sh` § 2.
+- A `scenetexture` the user picks (`POST /library/scene-props` with the file's full path; `AppOps.SetSceneFile`) is
+  copied first into `<data>/scene-files/<pick id>/<its name>` (`src/backend/Helpers/SceneFiles.cs` `Take`: a PNG, JPEG
+  or GIF by its header and extension, ≤ 64 MiB; also an MP4 / M4V / WebM / MKV / MOV video when the scene's
+  `general.supportsvideo` is true, `SceneProp.TakesVideo`; the copy checked again), and the override names the copy,
+  never the user's file: `Coerce` takes only `""`, the default or a path `SceneFiles.IsStored` accepts. A pick folder
+  no index entry's or trash `.meta.json`'s override names is deleted (`SceneFiles.Sweep`: after every scenetexture save
+  and reset, and at `serve` start; it reads the indexes, the trash, then the indexes again, so keep `Trash` writing its
+  entry before the index drops it and `RestoreBatch` deleting the batch last, and deletes nothing when a trash or an
+  Undo overlapped its reads: `LibraryService.Moves`); a copy and its save, and a sweep, hold `SceneFiles.Gate`. `file` / `directory` are web wallpapers'
+  (a scene never reads them): listed as unsupported, with that reason. Why: `docs/decisions.md` § "Copy a picked scene
+  file into Liascape's own folder". Guard: player-selftest `SceneFileAssertions`, `scripts/test-presets.sh` § 2 picked
+  files.
 
 ## Presets (Wallpaper Engine's format, from real Workshop items)
 - Recognise a preset by its `project.json`: no `type` key, a `preset` object and a `dependency`; never by `type` (WE
@@ -80,9 +92,10 @@ Root `~/.local/share/liascape/library/<source>/<key>/` — every item is its own
   PNG, JPEG or GIF, or a video (an MP4 where the base has an image slot: WE plays it there, e.g. 2843309472).
   `WithPreset` takes it only as a relative path with no `..` to an image or video file (`ImageExtensions`,
   `VideoExtensions`: the core's lists) whose real path is inside the preset's real folder, and `PlayerMap` sends that
-  absolute path (the core loads it into the slot; its size caps are the core's) and no other file path
-  (`SceneProp.PresetImage`: a scene's own default naming a file is never sent); anything else sends nothing (the base's
-  texture). Guards: player-selftest `PresetImageAssertions`, `scripts/test-presets.sh` § 2 preset images, preset videos.
+  absolute path (the core loads it into the slot; its size caps are the core's) and no other file path but a pick's
+  (§ Scene properties; `SceneProp.PresetImage`: a scene's own default naming a file is never sent); anything else
+  sends nothing (the base's texture). Guards: player-selftest `PresetImageAssertions`, `scripts/test-presets.sh` § 2
+  preset images, preset videos.
 - `preset` also carries WE's own per-wallpaper settings that are not scene properties: `_d0` (`null`), `alignment*`,
   `rate`, `wec_*` (colour correction), and when the base supports them `audioprocessing`, `cameraparallax`, `volume`,
   `wcc_*`. A base property the preset lacks (saved against an older base) keeps the base's value.

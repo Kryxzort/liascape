@@ -1,12 +1,14 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { ChevronDown, RotateCcw, Wand2 } from "lucide-react";
-import { api, type SceneProp, type ScenePropsResp } from "../api/client";
+import { ChevronDown, Image as ImageIcon, Layers, RotateCcw, Wand2 } from "lucide-react";
+import { api, media, still, type SceneProp, type ScenePropsResp } from "../api/client";
 import { useStore } from "../store";
 import { Select } from "./Select";
 import { scenePropsCache as cache } from "./scenePropsCache";
 import { rangeFill } from "./sidePreview";
 import { FADE, useMotion } from "./motion";
+import { FolderFlap } from "./icons";
+import { hasTexturePicker, pickTexture } from "./importPick";
 import { glideFlip, snapFlip, softSpring, type FlipSnap } from "./flipGlide";
 
 // "Scene properties" in the item sidebar (ItemSide): a WE scene's own options (project.json general.properties —
@@ -14,7 +16,8 @@ import { glideFlip, snapFlip, softSpring, type FlipSnap } from "./flipGlide";
 // Same drag contract as the volume/speed sliders (.claude/rules/ui/design.md): every change → the local value at once +
 // a throttled live preview (~90 ms, /library/scene-props/preview — nothing saved) + a debounced persist
 // (250 ms after the last tick, /library/scene-props); a toggle / combo / reset persists at once. The persist's
-// answer is the new list (overridden flags, condition visibility). Unmount flushes pending persists.
+// answer is the new list (overridden flags, condition visibility). Unmount flushes pending persists. A picture slot
+// (scenetexture) takes a file from the shell's picker (`SceneFileView`).
 
 const toHex = (v: unknown) => {
   const c = String(v ?? "1 1 1").trim().split(/\s+/).map(Number);
@@ -45,6 +48,10 @@ export function ScenePropsEditor({ path, preset = false, onReady }: { path: stri
   const [data, setDataRaw] = useState<ScenePropsResp | null>(() => cache.get(path) ?? null);
   const setData = (r: ScenePropsResp) => { cache.set(path, r); setDataRaw(r); };
   const [local, setLocal] = useState<Record<string, unknown>>({});
+  // a picture slot's last refused pick (why, the backend's words) and the slots whose picks are being copied in (each its
+  // own: one slot's answer never ends another's wait). Guard: probe-sidebar lib:sceneFile:busy
+  const [fileErr, setFileErr] = useState<Record<string, string>>({});
+  const [picking, setPicking] = useState<ReadonlySet<string>>(() => new Set());
   // live preview of a drag, at most every 90 ms; one throttle per scene (a pending value goes to the scene it was set on)
   const queuePreview = useMemo(() => throttleByName(90, (name, value) => { api.previewSceneProp(path, name, value).catch(() => {}); }), [path]);
   const persistRef = useRef<Record<string, { tm: number; fn: () => void }>>({});
@@ -111,7 +118,21 @@ export function ScenePropsEditor({ path, preset = false, onReady }: { path: stri
   const reset = (name?: string) => {
     if (name) { const d = persistRef.current[name]; if (d) { clearTimeout(d.tm); delete persistRef.current[name]; } }
     else { for (const d of Object.values(persistRef.current)) clearTimeout(d.tm); persistRef.current = {}; }
+    setFileErr((e) => (name ? omit(e, name) : {}));
     api.resetSceneProp(path, name).then((r) => landed(r, name)).catch(() => {});
+  };
+  // a picture slot: the shell's picker filtered to what the slot takes; the backend copies the file into Liascape's own
+  // folder, saves it and sets it live, or answers why it can't go in a scene (shown in the row, the old value kept). A new
+  // pick clears the last refusal at once: the row says the copy is under way
+  const pickFile = async (p: SceneProp) => {
+    const file = await pickTexture(p.accepts ?? []);
+    if (!file || !alive.current) return;
+    setFileErr((e) => omit(e, p.name));
+    setPicking((s) => new Set(s).add(p.name));
+    api.setSceneProp(path, p.name, file)
+      .then((r) => landed(r, p.name))
+      .catch((e: Error) => { if (alive.current) setFileErr((x) => ({ ...x, [p.name]: refusal(p.name, e.message) })); })
+      .finally(() => { if (alive.current) setPicking((s) => { const n = new Set(s); n.delete(p.name); return n; }); });
   };
 
   const val = (p: SceneProp) => (p.name in local ? local[p.name] : p.value);
@@ -123,6 +144,20 @@ export function ScenePropsEditor({ path, preset = false, onReady }: { path: stri
     if (!p.visible) return null;
     if (p.type === "group") return <div key={p.name} className="sp-group" data-scene-prop={p.name}>{p.label}</div>;
     if (p.type === "text") return <div key={p.name} className="sp-text shint" data-scene-prop={p.name}>{p.label}</div>;
+    if (p.type === "scenetexture" && p.editable) {
+      const video = (p.accepts ?? []).includes("mp4"), can = hasTexturePicker();
+      return (
+        <div key={p.name} className="srow sp-file" data-scene-prop={p.name}>
+          <div className="slabel">{p.label}</div>
+          <div className="sctl">
+            <button className="mini ico" data-scene-file-pick disabled={!can || picking.has(p.name)}
+              title={can ? `Choose a picture${video ? " or a video" : ""} from your PC for this slot` : "Needs Liascape's own window: its file picker"}
+              onClick={() => pickFile(p)}><FolderFlap size={13} /> Browse</button>
+            {resetBtn(p)}
+          </div>
+          <SceneFileView p={p} err={fileErr[p.name]} busy={picking.has(p.name)} />
+        </div>);
+    }
     if (!p.editable) return (
       <div key={p.name} className="srow disabled" data-scene-prop={p.name} title={p.unsupported ?? ""}>
         <div className="slabel">{p.label}<span className="shint">{p.unsupported}</span></div></div>);
@@ -183,6 +218,74 @@ export function ScenePropsEditor({ path, preset = false, onReady }: { path: stri
       </AnimatePresence>
     </motion.section>
   );
+}
+
+const omit = (o: Record<string, string>, k: string) => { if (!(k in o)) return o; const n = { ...o }; delete n[k]; return n; };
+// the backend's "<name>: why" as the row says it: the why, capitalised
+const refusal = (name: string, msg: string) => {
+  const why = msg.startsWith(name + ": ") ? msg.slice(name.length + 2) : msg;
+  return why.charAt(0).toUpperCase() + why.slice(1);
+};
+
+// COOL: a picture slot's preview and what it holds, under its label and buttons: the picked (or the preset's) file — its
+// picture, a GIF playing as the scene plays it (every frame, the raw file), a video's still — and its name; the scene's own
+// texture; nothing (the slot's own); or why the last pick was refused. A box of its own size whatever it holds (nothing
+// below moves), and a change cross-fades in place, on opacity alone with motion on or off (`FADE`), between two drawn
+// pictures (`useDrawn`). PERF: a JPEG, a video and a GIF's still decode to the box (/still at 2× its 44 px); a PNG comes
+// whole (its transparency). A GIF plays over its still only while the window is active: hidden (`visibility`, kept
+// mounted) Chromium paints none of its frames, so a backgrounded window decodes nothing (MotionThumb.tsx's rule).
+// Guard: probe-sidebar lib:sceneFile:pick, lib:sceneFile:swap:<on|off>, lib:sceneFile:refused, lib:sceneFile:video,
+// lib:sceneFile:look (the GIF while inactive)
+function SceneFileView({ p, err, busy }: { p: SceneProp; err?: string; busy: boolean }) {
+  const f = p.file ?? null;
+  const shown = f?.path && !f.missing ? f.path : null;
+  const gif = !!shown && /\.gif$/i.test(shown);
+  const url = !shown ? null : f!.kind === "video" || gif || /\.jpe?g$/i.test(shown) ? still(shown, 88) : media(shown);
+  const kind = f?.kind ?? null;
+  const want = useMemo(() => (url && kind ? { src: url, kind, gif: gif ? media(shown!) : null } : null), [url, kind, gif, shown]);
+  const pic = useDrawn(want);
+  const active = useStore((s) => s.appActive);
+  const text = err ?? (busy ? "Copying it in…" : !f ? "None: the slot's own picture" : f.kind === "scene" ? "The scene's own picture"
+    : f.missing ? `${f.name}: the file is gone` : f.name);
+  const tone = err ? "refused" : busy ? "busy" : f && f.kind !== "scene" && !f.missing ? f.kind : "none";
+  return (
+    <div className="sp-file-view" data-scene-file={tone}>
+      <span className="sp-thumb">
+        <AnimatePresence initial={false}>
+          {pic ? (
+            <motion.span key={pic.src} className="sp-pic" {...FADE}>
+              <img src={pic.src} alt="" draggable={false} data-scene-file-thumb={pic.kind} />
+              {pic.gif && <img src={pic.gif} alt="" draggable={false} data-scene-file-gif style={{ visibility: active ? undefined : "hidden" }} />}
+            </motion.span>)
+            : <motion.span key={f?.kind === "scene" ? "scene" : "none"} className="sp-thumb-none" {...FADE}>
+              {f?.kind === "scene" ? <Layers size={16} /> : <ImageIcon size={16} />}</motion.span>}
+        </AnimatePresence>
+      </span>
+      <span className="sp-file-text">
+        <AnimatePresence initial={false}>
+          <motion.span key={text} className={`sp-file-name ${tone}`} title={text} data-scene-file-text {...FADE}>{text}</motion.span>
+        </AnimatePresence>
+      </span>
+    </div>);
+}
+
+// The newest picture once it has loaded (or failed to), else the one the tile shows: a swap fades in a picture that is
+// already drawn, never an empty box that pops when its bytes arrive (a /still is made on its first ask). None asked = none
+// at once. Guard: probe-sidebar lib:sceneFile:swap:<on|off> (the new picture loaded on its first shown frame)
+type Pic = { src: string; kind: string; gif: string | null };
+function useDrawn(want: Pic | null): Pic | null {
+  const [drawn, setDrawn] = useState(want);
+  const [asked, setAsked] = useState(want);
+  if (want !== asked) { setAsked(want); if (!want) setDrawn(null); }
+  useEffect(() => {
+    if (!want) return;
+    let live = true;
+    const im = new Image();
+    im.onload = im.onerror = () => { if (live) setDrawn(want); };
+    im.src = want.src;
+    return () => { live = false; im.onload = im.onerror = null; };
+  }, [want]);
+  return drawn;
 }
 
 // Coalesce per-name values and send them at most every `ms` (leading edge, then one trailing send with the latest values).

@@ -93,6 +93,22 @@
 //   lib:propsFoldKeep    one remembered fold for every scene: folded on s1 → s2 opens folded, a reload keeps it, opened on s2 → s1 open
 //   lib:propsCount       the header counts the shown properties, following s1's condition live (clock off → · 2); s2's group
 //                        heading, label and condition-hidden slider don't count; read late, the header never moves once shown
+//   lib:sceneFile:pick   a scene's picture slot (s2 rewritten: a scenetexture, a web wallpaper's file row disabled with its
+//                        reason): Browse (disabled with why without the shell's picker) asks the stub picker for the slot's
+//                        types; the pick lands as a copy under scene-files/ and shows (its pixels in the tile, its name, a
+//                        Default), kept across a reload. Shot side-file-pick.png
+//   lib:sceneFile:swap:on|off  a pick over a pick: the tile's pictures and the names cross-fade in place on opacity alone (per
+//                        frame), the new picture loaded from its first shown frame, the tile never empty, the row's height kept
+//   lib:sceneFile:refused  a WebP, a text file named .png, a video in a picture slot: why, in --danger, the saved pick kept
+//   lib:sceneFile:reset  the row's Default: the slot's own picture again, the value "", the copy's folder deleted
+//   lib:sceneFile:video  a scene that takes videos (supportsvideo): the picker asks for the videos' types too, a picked MP4
+//                        lands and its still shows in the tile
+//   lib:sceneFile:look   the tile wears the sidebar tiles' fill and edge, 44 px; a GIF plays over its still only while the
+//                        window is active (its frames in the tile's pixels); a long name clamps to two lines (the row's
+//                        height kept); Browse glows like its Default neighbour, not under no-glow; under bg-live the
+//                        sidebar tiles' dark fill. Shots side-file-*.png
+//   lib:sceneFile:busy   two slots copying at once: each shows "Copying it in…" with Browse disabled until its own answer;
+//                        a retry after a refusal shows the copy, not the refusal. Shot side-file-busy.png
 //   side:titleFold:on|off|reduced  a long title (k3 renamed) is a folded button, two lines tall; real clicks unfold it and fold it
 //                        back (per frame): on, the box morphs, the words ride unstretched, the scroller and the head's line glide;
 //                        off / reduced, sizes change at once and the old title cross-fades into the new. Shots side-title-*.png
@@ -2136,6 +2152,400 @@ app.whenReady().then(async () => {
       } finally { await post("/library/scene-props", { path: SC[0], reset: true }).catch(() => {}); await loadUi(); }
       return v;
     }));
+
+    // ---- a picture slot (ScenePropsEditor.tsx SceneFileView; the backend's copy into its own folder: SceneFiles.cs). s2's
+    // project.json rewritten for these cells: a scenetexture "pic" with nothing set (the slot's own texture) and a web
+    // wallpaper's "page" (type file: no scene reads it, so its row says why). The shell's picker is a stub in the page
+    // (window.liascape.pickTexture, read when the row renders: it records the types it is asked for and answers
+    // window.__pickNext); the picks are real files under OUT/picks, which the backend copies into the stack's data dir.
+    const PICKS = path.join(OUT, "picks");
+    let picks = null;
+    const pickFiles = () => {
+      if (picks) return picks;
+      const { nativeImage } = require("electron");
+      fs.mkdirSync(PICKS, { recursive: true });
+      const solid = (w, h, [r, g, b]) => { const px = Buffer.alloc(w * h * 4); for (let i = 0; i < w * h; i++) px.set([b, g, r, 255], i * 4);
+        return nativeImage.createFromBitmap(px, { width: w, height: h }); };
+      const put = (n, data) => { const p = path.join(PICKS, n); fs.writeFileSync(p, data); return p; };
+      // a 1×1 GIF blinking rgb(30, 200, 60) / rgb(220, 40, 200) every 300 ms, looping (NETSCAPE2.0): a two-colour table,
+      // two frames (a 300 ms graphic control, then one pixel: LZW clear / index 0 or 1 / end)
+      const frame = (i) => [0x21, 0xf9, 4, 0x04, 30, 0, 0, 0, 0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, i ? 0x4c : 0x44, 0x01, 0];
+      const gif = Buffer.from([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 1, 0, 1, 0, 0x80, 0, 0, 30, 200, 60, 220, 40, 200,
+        0x21, 0xff, 11, ...Buffer.from("NETSCAPE2.0"), 3, 1, 0, 0, 0, ...frame(0), ...frame(1), 0x3b]);
+      picks = { red: put("pick-red.png", solid(64, 64, [230, 30, 30]).toPNG()), blue: put("pick-blue.jpg", solid(64, 64, [30, 60, 230]).toJPEG(92)),
+        gif: put("pick-blink.gif", gif), webp: put("pick-photo.webp", Buffer.concat([Buffer.from("RIFF"), Buffer.from([30, 0, 0, 0]), Buffer.from("WEBPVP8 "), Buffer.alloc(22)])),
+        text: put("pick-notes.png", "a text file named like a picture\n"), video: K[0] };
+      return picks;
+    };
+    const FILE_PROPS = { pic: { order: 0, text: "Custom 1:1 Image / GIF", type: "scenetexture", value: "" },
+      page: { order: 1, text: "Page file", type: "file", value: "" } };
+    const withFileProps = async (fn, video = false, props = FILE_PROPS) => {
+      const pj = path.join(SC[1], "project.json"), pj0 = fs.readFileSync(pj, "utf8");
+      const j = JSON.parse(pj0); j.general = { ...(j.general || {}), properties: props, supportsvideo: video };
+      fs.writeFileSync(pj + ".pb", JSON.stringify(j)); fs.renameSync(pj + ".pb", pj);
+      try { await post("/library/scene-props", { path: SC[1], reset: true }); return await fn(); } finally {
+        await post("/library/scene-props", { path: SC[1], reset: true }).catch(() => {});
+        fs.writeFileSync(pj + ".pb", pj0); fs.renameSync(pj + ".pb", pj); await loadUi();
+      }
+    };
+    // a fresh page with the stub picker, s2's sidebar open on its picture slot
+    const openFileRow = async () => {
+      await loadUi();
+      await page(`window.__pickExts = []; window.__pickNext = null;
+        window.liascape = { ...(window.liascape || {}), pickTexture: async (exts) => { window.__pickExts.push(exts); return window.__pickNext; } };
+        await m.closeAll(); await m.openSide("s2");`);
+      await showFileRow();
+    };
+    // the slot's row in the middle of the sidebar's view (it sits below the fold at the matrix's window size)
+    const showFileRow = () => page(`for (let i = 0; i < 60; i++) { const r = m.side()?.querySelector('[data-scene-prop="pic"]');
+      if (r) { r.scrollIntoView({ block: "center" }); await m.sleep(250); return true; } await m.sleep(50); } return false;`);
+    // a slot's row as drawn ("pic" unless named): its Browse, the tile's pictures (loaded or not), the names (two while they
+    // cross-fade), a Default
+    const fileRow = (name = "pic") => page(`const r = m.side()?.querySelector('[data-scene-prop="${name}"]'); if (!r) return null;
+      const b = r.querySelector("[data-scene-file-pick]"), v = r.querySelector("[data-scene-file]"), th = r.querySelector(".sp-thumb");
+      const names = [...r.querySelectorAll("[data-scene-file-text]")], def = [...r.querySelectorAll(".sctl button")].find((x) => x !== b);
+      const c = (e) => { const q = e.getBoundingClientRect(); return { x: q.x + q.width / 2, y: q.y + q.height / 2, w: q.width, h: q.height }; };
+      return { sp: r.classList.contains("sp-file"), pick: b && { dis: b.disabled, title: b.title, label: b.textContent.trim(), ...c(b) },
+        tone: v?.dataset.sceneFile ?? null, texts: names.map((n) => n.textContent), color: names.length ? getComputedStyle(names[names.length - 1]).color : null,
+        imgs: [...r.querySelectorAll("img[data-scene-file-thumb]")].map((i) => ({ src: i.getAttribute("src"), kind: i.dataset.sceneFileThumb, ok: i.complete && i.naturalWidth > 0 })),
+        def: def ? { label: def.textContent.trim(), ...c(def) } : null, thumb: th ? c(th) : null, h: +r.getBoundingClientRect().height.toFixed(1) };`);
+    // the row once settled (one name, at most one picture) and `pred` holds; else the last read, met false
+    const rowUntil = async (pred, ms = 5000, name = "pic") => { let r = null; const t0 = Date.now();
+      while (Date.now() - t0 < ms) { r = await fileRow(name); if (r && r.texts.length === 1 && r.imgs.length <= 1 && pred(r)) return { ...r, met: true }; await sleep(60); }
+      return { ...(r || {}), met: false }; };
+    const savedPic = async () => ((await http("GET", "/library/scene-props?path=" + encodeURIComponent(SC[1]))).json?.props || []).find((p) => p.name === "pic")?.value ?? null;
+    // the mean colour of a w×w square of the window as drawn, centred on (x, y) (on screen: the row is scrolled into view)
+    const meanAt = async (x, y, w = 16) => { const img = await win.webContents.capturePage({ x: Math.round(x - w / 2), y: Math.round(y - w / 2), width: w, height: w });
+      const { width, height } = img.getSize(), bm = img.toBitmap(), s = [0, 0, 0];
+      for (let i = 0; i < width * height; i++) { s[0] += bm[i * 4 + 2]; s[1] += bm[i * 4 + 1]; s[2] += bm[i * 4]; }
+      return s.map((c) => Math.round(c / (width * height))); };
+    const pageColor = (v) => page(`const e = document.createElement("span"); e.style.color = ${JSON.stringify(v)}; document.body.append(e); const c = getComputedStyle(e).color; e.remove(); return c;`);
+
+    // lib:sceneFile:pick — s2's picture slot is a row of its own: the label, a .mini Browse, the tile and "None: the slot's own
+    // picture"; the web wallpaper's file row is disabled with its reason. Without the shell's picker (a plain browser) Browse
+    // is disabled, its tooltip says why. A real click on Browse asks the picker once for the slot's types (a picture slot: no
+    // video's); the pick lands as a copy in Liascape's own folder (the picked file untouched) and the row shows it: its
+    // pixels in the tile, its name, a Default; a reload shows it again (kept per item). Screenshot side-file-pick.png
+    await cell("lib:sceneFile:pick", async () => withFileProps(async () => {
+      const v = [], J = JSON.stringify, P = pickFiles();
+      await loadUi(); await page(`await m.closeAll(); await m.openSide("s2");`); await showFileRow();
+      let r = await rowUntil((x) => !!x.pick);
+      if (!r.met) return [`s2 shows no picture slot row (${J(r)}) — proved nothing`];
+      if (!r.pick.dis || !/file picker/.test(r.pick.title)) v.push(`without the shell's picker Browse should be disabled, why in its tooltip (${J(r.pick)})`);
+      await openFileRow();
+      r = await rowUntil((x) => x.tone === "none" && !!x.pick && !x.pick.dis);
+      console.log(`        nothing set: ${J({ sp: r.sp, pick: r.pick?.label, tone: r.tone, texts: r.texts, def: r.def })}`);
+      if (!r.met) return [...v, `with the stub picker the row isn't an empty slot with an enabled Browse (${J(r)})`];
+      if (!r.sp || r.pick.label !== "Browse") v.push(`the row: ${J({ sp: r.sp, pick: r.pick })}, want a .sp-file row with Browse`);
+      if (r.texts[0] !== "None: the slot's own picture") v.push(`nothing set reads ${J(r.texts[0])}`);
+      if (r.def) v.push(`nothing set, yet a ${J(r.def.label)} button shows`);
+      const web = await page(`const r = m.side().querySelector('[data-scene-prop="page"]'); return r ? { dis: r.classList.contains("disabled"), text: r.textContent.trim(), ctl: !!r.querySelector("button, input") } : null;`);
+      if (!web?.dis || web.ctl || !web.text.includes("a web wallpaper's file — a scene can't read it")) v.push(`the web file row: ${J(web)}, want disabled with its reason and no control`);
+      await page(`window.__pickNext = ${J(P.red)};`);
+      await clickAt(r.pick.x, r.pick.y);
+      r = await rowUntil((x) => x.tone === "picture" && !!x.imgs[0]?.ok);
+      const exts = await page(`return window.__pickExts;`);
+      console.log(`        picked: ${J({ texts: r.texts, imgs: r.imgs, def: r.def?.label })}; the picker asked for ${J(exts)}`);
+      if (J(exts) !== J([["png", "jpg", "jpeg", "gif"]])) v.push(`the picker was asked for ${J(exts)}, want one ask for png / jpg / jpeg / gif`);
+      if (!r.met) return [...v, `the pick never showed (${J(r)})`];
+      if (r.texts[0] !== "pick-red.png") v.push(`the pick's name reads ${J(r.texts[0])}`);
+      if (r.color !== await pageColor("var(--text)")) v.push(`the pick's name is ${r.color}, not the theme's --text`);
+      if (!/Default/.test(r.def?.label ?? "")) v.push(`a pick shows no Default (${J(r.def)})`);
+      await sleep(400);
+      const px = await meanAt(r.thumb.x, r.thumb.y);
+      if (Math.abs(px[0] - 230) > 25 || px[1] > 60 || px[2] > 60) v.push(`the tile shows rgb(${px}), want the picked red`);
+      const val = await savedPic();
+      console.log(`        saved ${J(val)}; the tile rgb(${px})`);
+      if (typeof val !== "string" || !val.includes("/scene-files/") || !val.endsWith("/pick-red.png")) v.push(`saved ${J(val)}, want a copy under scene-files/`);
+      else if (!fs.existsSync(val) || !fs.readFileSync(val).equals(fs.readFileSync(P.red))) v.push(`the copy ${val} doesn't hold the picked file's bytes`);
+      if (!fs.existsSync(P.red)) v.push("the picked file itself is gone");
+      await shot("file-pick");
+      await openFileRow();
+      const back = await rowUntil((x) => x.tone === "picture" && !!x.imgs[0]?.ok);
+      if (!back.met || back.texts[0] !== "pick-red.png") v.push(`after a reload the row shows ${J(back)}`);
+      return v;
+    }));
+
+    // lib:sceneFile:swap:<on|off> — a pick over a pick (a red PNG, then a blue JPEG through a real click on Browse): the tile's
+    // pictures and the names cross-fade in place on opacity alone, motion on or off (in-between frames, nothing moves or
+    // resizes); the new picture is loaded from its first shown frame (no empty box that pops when its bytes arrive) and the
+    // tile is never empty between the two; the row keeps its height and the row below stays put. Screenshot
+    // side-file-swap-<mode>.png, taken mid-swap
+    for (const mode of ["on", "off"]) await cell(`lib:sceneFile:swap:${mode}`, async () => withFileProps(async () => {
+      const v = [], J = JSON.stringify, P = pickFiles();
+      await setMotion(mode === "on");
+      try {
+        await post("/library/scene-props", { path: SC[1], name: "pic", value: P.red });
+        await openFileRow();
+        const r = await rowUntil((x) => x.tone === "picture" && !!x.imgs[0]?.ok);
+        if (!r.met) return [`the first pick never showed (${J(r)}) — proved nothing`];
+        await sleep(300);
+        await page(`window.__pickNext = ${J(P.blue)};`);
+        const row = '.side-panel:not(.closing) [data-scene-prop="pic"]';
+        const samp = js(MO.SAMPLE({ oldImg: `${row} img[src*="pick-red"]`, newImg: `${row} img[src*="pick-blue"]`, oldName: `${row} [data-scene-file-text][title="pick-red.png"]`,
+          newName: `${row} [data-scene-file-text][title="pick-blue.jpg"]`, row, below: '.side-panel:not(.closing) [data-scene-prop="page"]' }, 1500));
+        // every frame: each picture in the tile, its opacity as seen and whether it is loaded
+        const pics = js(`(() => new Promise((res) => { const out = [], t0 = performance.now();
+          const f = () => { const r = document.querySelector(${J(row)});
+            out.push((r ? [...r.querySelectorAll("img[data-scene-file-thumb]")] : []).map((i) => { let op = 1; for (let e = i; e && e.nodeType === 1; e = e.parentElement) op *= +getComputedStyle(e).opacity;
+              return { k: /pick-red/.test(i.src) ? "old" : /pick-blue/.test(i.src) ? "new" : "?", op: +op.toFixed(3), ok: i.complete && i.naturalWidth > 0 }; }));
+            if (performance.now() - t0 < 1500) requestAnimationFrame(f); else res(out); };
+          requestAnimationFrame(f); }))()`);
+        await sleep(80); await clickAt(r.pick.x, r.pick.y);
+        let mid = false;
+        for (let i = 0; i < 150 && !mid; i++) { mid = await page(`const r = document.querySelector(${J(row)}); return r.querySelectorAll("img[data-scene-file-thumb]").length > 1;`); if (!mid) await sleep(10); }
+        await shot(`file-swap-${mode}`);
+        const fr = await samp, pf = await pics;
+        console.log(`        ${mode}: ${Object.entries(fr).map(([k, f]) => `${k} ${MO.brief(f)}`).join("; ")}${mid ? "" : " (the shot missed the swap)"}`);
+        for (const [k, o] of [["oldImg", { leave: true }], ["newImg", { appear: true }], ["oldName", { leave: true }], ["newName", { appear: true }], ["row", {}], ["below", {}]])
+          v.push(...MO.judge(`motion ${mode}: ${k}`, fr[k], o));
+        const unloaded = pf.findIndex((f) => f.some((p) => p.k === "new" && p.op > 0.02 && !p.ok));
+        if (unloaded >= 0) v.push(`motion ${mode}: the new picture showed (opacity ${pf[unloaded].find((p) => p.k === "new").op}) before it was loaded, frame ${unloaded}`);
+        const first = pf.findIndex((f) => f.some((p) => p.k === "new")), lastOld = pf.findLastIndex((f) => f.some((p) => p.k === "old"));
+        const gap = pf.slice(Math.min(first, lastOld), Math.max(first, lastOld) + 1).filter((f) => Math.max(0, ...f.map((p) => p.op)) < 0.3).length;
+        if (first < 0) v.push(`motion ${mode}: the new picture never came — proved nothing`);
+        else if (gap) v.push(`motion ${mode}: the tile was nearly empty for ${gap} frames between the two pictures`);
+        const end = await rowUntil((x) => x.tone === "picture" && x.texts[0] === "pick-blue.jpg" && !!x.imgs[0]?.ok);
+        if (!end.met) v.push(`motion ${mode}: the swap ended on ${J(end)}`);
+        else if (Math.abs(end.h - r.h) > 0.5) v.push(`motion ${mode}: the row went ${r.h} → ${end.h} px`);
+      } finally { await setMotion(true); }
+      return v;
+    }));
+
+    // lib:sceneFile:refused — a pick the slot can't take says why in the row, in the theme's danger colour, and changes
+    // nothing: a WebP (no decoder in the core), a text file named .png (no picture inside), a video in a picture slot; the
+    // saved pick and its picture stay. The next good pick (a GIF) clears it. Screenshot side-file-refused.png
+    await cell("lib:sceneFile:refused", async () => withFileProps(async () => {
+      const v = [], J = JSON.stringify, P = pickFiles();
+      await post("/library/scene-props", { path: SC[1], name: "pic", value: P.red });
+      const kept = await savedPic();
+      await openFileRow();
+      let r = await rowUntil((x) => x.tone === "picture" && !!x.imgs[0]?.ok);
+      if (!r.met || !kept?.includes("/scene-files/")) return [`the first pick never showed (${J(r)}, saved ${J(kept)}) — proved nothing`];
+      const danger = await pageColor("var(--danger)");
+      for (const [file, why] of [[P.webp, "WEBP files don't load in a scene: pick a PNG, JPEG or GIF picture"],
+        [P.text, "Not a picture: its contents aren't a PNG, JPEG or GIF"], [P.video, "This scene takes a picture here, not a video"]]) {
+        const n = path.basename(file);
+        await page(`window.__pickNext = ${J(file)};`);
+        await clickAt(r.pick.x, r.pick.y);
+        const x = await rowUntil((y) => y.tone === "refused" && y.texts[0] !== (r.tone === "refused" ? r.texts[0] : null));
+        console.log(`        ${n}: ${J(x.texts)} in ${x.color}; the tile ${J(x.imgs)}`);
+        if (!x.met) { v.push(`${n}: no refusal shown (${J(x)})`); continue; }
+        if (x.texts[0] !== why) v.push(`${n}: the row reads ${J(x.texts[0])}, want ${J(why)}`);
+        if (x.color !== danger) v.push(`${n}: the reason is ${x.color}, not the theme's --danger ${danger}`);
+        if (x.imgs.length !== 1 || !/pick-red/.test(x.imgs[0].src)) v.push(`${n}: the tile no longer shows the kept pick (${J(x.imgs)})`);
+        const now = await savedPic();
+        if (now !== kept) v.push(`${n}: the saved pick changed to ${J(now)}`);
+        r = x;
+      }
+      await shot("file-refused");
+      await page(`window.__pickNext = ${J(P.gif)};`);
+      await clickAt(r.pick.x, r.pick.y);
+      const g = await rowUntil((y) => y.tone === "picture" && y.texts[0] === "pick-blink.gif" && !!y.imgs[0]?.ok);
+      if (!g.met) v.push(`a good pick after the refusals: ${J(g)}`);
+      return v;
+    }));
+
+    // lib:sceneFile:reset — the row's Default (a real click) gives the slot its own picture back: "None: the slot's own
+    // picture" over the empty tile, no Default, the value "" again, and the copy's folder deleted (no item names it any
+    // more); the picked file untouched. Screenshot side-file-reset.png
+    await cell("lib:sceneFile:reset", async () => withFileProps(async () => {
+      const v = [], J = JSON.stringify, P = pickFiles();
+      await post("/library/scene-props", { path: SC[1], name: "pic", value: P.red });
+      const copy = await savedPic();
+      if (!copy?.includes("/scene-files/") || !fs.existsSync(copy)) return [`the pick didn't land (${J(copy)}) — proved nothing`];
+      await openFileRow();
+      let r = await rowUntil((x) => x.tone === "picture" && !!x.imgs[0]?.ok && !!x.def);
+      if (!r.met) return [`the pick shows no Default (${J(r)}) — proved nothing`];
+      await clickAt(r.def.x, r.def.y);
+      r = await rowUntil((x) => x.tone === "none" && !x.def && !x.imgs.length);
+      console.log(`        after Default: ${J({ tone: r.tone, texts: r.texts, def: r.def, imgs: r.imgs })}`);
+      if (!r.met) v.push(`after Default the row shows ${J(r)}`);
+      else if (r.texts[0] !== "None: the slot's own picture") v.push(`after Default the row reads ${J(r.texts[0])}`);
+      const val = await savedPic();
+      if (val !== "") v.push(`the value after Default is ${J(val)}, want "" (the slot's own)`);
+      for (let i = 0; i < 30 && fs.existsSync(path.dirname(copy)); i++) await sleep(100);
+      if (fs.existsSync(path.dirname(copy))) v.push(`the copy's folder ${path.dirname(copy)} outlived its last use`);
+      if (!fs.existsSync(P.red)) v.push("the reset deleted the picked file itself");
+      await shot("file-reset");
+      return v;
+    }));
+
+    // lib:sceneFile:video — a scene that takes videos in its slots (general.supportsvideo): the picker is asked for the
+    // pictures' and the videos' types and Browse's tooltip offers a video; a picked video (k1's MP4) lands as a copy, its
+    // still in the tile (drawn: the tile no longer looks empty), its name beside it. Screenshot side-file-video.png
+    await cell("lib:sceneFile:video", async () => withFileProps(async () => {
+      const v = [], J = JSON.stringify, P = pickFiles();
+      await openFileRow();
+      let r = await rowUntil((x) => x.tone === "none" && !!x.pick && !x.pick.dis);
+      if (!r.met) return [`no empty picture slot (${J(r)}) — proved nothing`];
+      if (!/or a video/.test(r.pick.title)) v.push(`Browse's tooltip offers no video: ${J(r.pick.title)}`);
+      await sleep(300);
+      const empty = await meanAt(r.thumb.x, r.thumb.y, 30);
+      await page(`window.__pickNext = ${J(P.video)};`);
+      await clickAt(r.pick.x, r.pick.y);
+      r = await rowUntil((x) => x.tone === "video" && !!x.imgs[0]?.ok, 10000);
+      const exts = await page(`return window.__pickExts;`);
+      console.log(`        picked ${path.basename(P.video)}: ${J({ texts: r.texts, imgs: r.imgs })}; the picker asked for ${J(exts)}`);
+      if (J(exts) !== J([["png", "jpg", "jpeg", "gif", "mp4", "m4v", "webm", "mkv", "mov"]])) v.push(`the picker was asked for ${J(exts)}`);
+      if (!r.met) return [...v, `the video never showed (${J(r)})`];
+      if (r.texts[0] !== path.basename(P.video)) v.push(`the video's name reads ${J(r.texts[0])}`);
+      if (r.imgs[0].kind !== "video" || !/\/still\?/.test(r.imgs[0].src)) v.push(`the tile's picture isn't the video's still (${J(r.imgs[0])})`);
+      await sleep(400);
+      const px = await meanAt(r.thumb.x, r.thumb.y, 30);
+      console.log(`        the tile: rgb(${empty}) empty → rgb(${px})`);
+      if (px.every((c, i) => Math.abs(c - empty[i]) < 12)) v.push(`the tile looks as it did empty (rgb ${px} vs ${empty})`);
+      const val = await savedPic();
+      if (typeof val !== "string" || !val.includes("/scene-files/") || !val.endsWith("/" + path.basename(P.video))) v.push(`saved ${J(val)}, want a copy under scene-files/`);
+      await shot("file-video");
+      return v;
+    }, true));
+
+    // lib:sceneFile:look — the row in the app's look: the tile wears the sidebar tiles' fill and edge (.side-tile) and stays a
+    // 44 px square; a picked GIF plays over its still while the window is active and hides while it isn't (blur / focus);
+    // a long name clamps to two lines in the same box (the row keeps its height); Browse is a .mini like its
+    // Default neighbour, glowing on hover as it does and not under no-glow; under bg-live the tile keeps a dark fill of its
+    // own. Screenshots side-file-look.png, -long, -noglow, -bglive
+    await cell("lib:sceneFile:look", async () => withFileProps(async () => {
+      const v = [], J = JSON.stringify, P = pickFiles();
+      const long = path.join(PICKS, "a-picture-with-a-name-long-enough-to-need-a-second-line-in-the-sidebar-row.png");
+      fs.copyFileSync(P.red, long);
+      await post("/library/scene-props", { path: SC[1], name: "pic", value: P.gif });
+      await openFileRow();
+      let r = await rowUntil((x) => x.tone === "picture" && !!x.imgs[0]?.ok && !!x.def);
+      if (!r.met) return [`the pick never showed (${J(r)}) — proved nothing`];
+      const look = () => page(`const s = m.side(), row = s.querySelector('[data-scene-prop="pic"]'), th = row.querySelector(".sp-thumb"), tile = s.querySelector(".side-tile");
+        const name = row.querySelector("[data-scene-file-text]"), box = row.querySelector(".sp-file-text");
+        const c = (e) => e && { bg: getComputedStyle(e).backgroundColor, edge: getComputedStyle(e).borderTopColor, bw: getComputedStyle(e).borderTopWidth };
+        const b = th.getBoundingClientRect(); return { thumb: c(th), tile: c(tile), w: b.width, h: b.height, lines: Math.round(name.getBoundingClientRect().height / parseFloat(getComputedStyle(name).lineHeight)),
+          box: +box.getBoundingClientRect().height.toFixed(1), row: +row.getBoundingClientRect().height.toFixed(1) };`);
+      const a = await look();
+      console.log(`        ${J(a)}`);
+      if (!a.tile) v.push("no .side-tile in s2's sidebar to compare the tile with — proved nothing");
+      else if (a.thumb.bg !== a.tile.bg || a.thumb.edge !== a.tile.edge || a.thumb.bw !== a.tile.bw) v.push(`the tile's fill / edge ${J(a.thumb)} ≠ the sidebar tiles' ${J(a.tile)}`);
+      if (a.w !== 44 || a.h !== 44) v.push(`the tile is ${a.w}×${a.h}, want 44×44`);
+      // a GIF plays over its still while the window is active, hidden (no frame painted or decoded) while it isn't: the
+      // tile's pixels blink between the GIF's two colours while active, and hold its still's (the first frame) while not
+      const gv = () => page(`const g = m.side().querySelector('[data-scene-prop="pic"] img[data-scene-file-gif]'); return g ? { vis: getComputedStyle(g).visibility, ok: g.complete && g.naturalWidth > 0 } : null;`);
+      const frames = async () => { const seen = { green: 0, magenta: 0, other: 0 };
+        for (let i = 0; i < 14; i++) { const [R, G, B] = await meanAt(r.thumb.x, r.thumb.y);
+          seen[G > 140 && R < 110 ? "green" : R > 150 && G < 110 && B > 120 ? "magenta" : "other"]++; await sleep(100); }
+        return seen; };
+      const g1 = await gv(), f1 = await frames();
+      await js(`document.hasFocus = () => false; window.dispatchEvent(new Event("blur")); true`); await sleep(250);
+      const g2 = await gv(), f2 = await frames();
+      await js(`delete document.hasFocus; window.dispatchEvent(new Event("focus")); true`); await sleep(250);
+      const g3 = await gv(), f3 = await frames();
+      console.log(`        the GIF: active ${J(g1)} ${J(f1)}, inactive ${J(g2)} ${J(f2)}, back ${J(g3)} ${J(f3)}`);
+      if (!g1?.ok || g1.vis !== "visible") v.push(`the GIF doesn't play over its still (${J(g1)})`);
+      if (!f1.green || !f1.magenta) v.push(`window active: the tile doesn't play the GIF's frames (${J(f1)} over 1.4 s)`);
+      if (g2?.vis !== "hidden") v.push(`window inactive: the GIF still shows (${J(g2)}), so it decodes its frames`);
+      if (f2.magenta || !f2.green) v.push(`window inactive: the tile doesn't hold the GIF's still (${J(f2)} over 1.4 s)`);
+      if (g3?.vis !== "visible") v.push(`window back: the GIF stays hidden (${J(g3)})`);
+      if (!f3.green || !f3.magenta) v.push(`window back: the tile doesn't play the GIF's frames again (${J(f3)} over 1.4 s)`);
+      // hover: Browse glows as its Default neighbour does; none under no-glow
+      const hover = async (b) => { await mv(b.x, b.y, 350); return page(`const r = m.side().querySelector('[data-scene-prop="pic"]'), b = [...r.querySelectorAll(".sctl button")];
+        const h = b.find((x) => x.matches(":hover")); return h ? { pick: h.hasAttribute("data-scene-file-pick"), shadow: getComputedStyle(h).boxShadow, mini: h.classList.contains("mini") } : null;`); };
+      const hb = await hover(r.pick), hd = await hover(r.def);
+      console.log(`        hovered Browse ${J(hb)}; Default ${J(hd)}`);
+      if (!hb?.pick || !hb.mini) v.push(`the pointer on Browse hovers ${J(hb)} — proved nothing`);
+      else if (!hd || hd.pick) v.push(`the pointer on Default hovers ${J(hd)} — proved nothing`);
+      else {
+        if (!/px [1-9]/.test(hb.shadow) || /rgba\(0, 0, 0, 0\)/.test(hb.shadow)) v.push(`hovered Browse doesn't glow (${hb.shadow})`);
+        if (hb.shadow !== hd.shadow) v.push(`hovered Browse glows ${hb.shadow}, its Default neighbour ${hd.shadow}`);
+      }
+      await page(`document.documentElement.classList.add("no-glow");`);
+      await mv(5, 5, 200); const ng = await hover(r.pick);
+      await shot("file-noglow");
+      await page(`document.documentElement.classList.remove("no-glow");`);
+      if (!ng?.pick) v.push(`no-glow: the pointer on Browse hovers ${J(ng)} — proved nothing`);
+      else if (ng.shadow !== "none" && !/^(rgba\(0, 0, 0, 0\) 0px 0px 0px 0px(, )?)+$/.test(ng.shadow)) v.push(`no-glow: hovered Browse still glows (${ng.shadow})`);
+      await mv(5, 5, 200);
+      await shot("file-look");
+      // a long name: two lines, the same box
+      await page(`window.__pickNext = ${J(long)};`);
+      await clickAt(r.pick.x, r.pick.y);
+      const lr = await rowUntil((x) => x.tone === "picture" && x.texts[0] === path.basename(long) && !!x.imgs[0]?.ok);
+      const b = lr.met ? await look() : null;
+      console.log(`        long name: ${J(b)}`);
+      if (!b) v.push(`the long-named pick never showed (${J(lr)})`);
+      else {
+        if (b.lines !== 2) v.push(`the long name takes ${b.lines} lines, want 2 (clamped)`);
+        if (Math.abs(b.box - a.box) > 0.5 || Math.abs(b.row - a.row) > 0.5) v.push(`a long name changed the row: box ${a.box} → ${b.box}, row ${a.row} → ${b.row}`);
+      }
+      await shot("file-long");
+      // bg-live: the tile keeps a dark fill of its own, the sidebar tiles' (their bg-live material)
+      await setBgLive(true);
+      try {
+        await openFileRow();
+        const br = await rowUntil((x) => x.tone === "picture" && !!x.imgs[0]?.ok);
+        const bl = br.met ? await look() : null;
+        // a computed colour → [r, g, b, a] in 0..1: `color(srgb r g b / a)` (a color-mix) or `rgb(a)(…)`
+        const rgba = (c) => { const s = /color\(srgb ([\d.]+) ([\d.]+) ([\d.]+)(?: \/ ([\d.]+))?\)/.exec(c);
+          if (s) return [+s[1], +s[2], +s[3], s[4] == null ? 1 : +s[4]];
+          const q = /rgba?\(([\d.]+), ([\d.]+), ([\d.]+)(?:, ([\d.]+))?\)/.exec(c);
+          return q ? [q[1] / 255, q[2] / 255, q[3] / 255, q[4] == null ? 1 : +q[4]] : null; };
+        const f = bl && rgba(bl.thumb.bg);
+        console.log(`        bg-live: ${J(bl?.thumb)}; the sidebar tiles ${J(bl?.tile)}`);
+        if (!bl) v.push(`bg-live: the row never showed (${J(br)})`);
+        else if (!f || f[3] < 0.4 || Math.max(f[0], f[1], f[2]) > 0.3) v.push(`bg-live: the tile has no dark fill of its own (${bl.thumb.bg})`);
+        else if (bl.thumb.bg !== bl.tile?.bg || bl.thumb.edge !== bl.tile?.edge) v.push(`bg-live: the tile's fill / edge ${J(bl.thumb)} ≠ the sidebar tiles' ${J(bl.tile)}`);
+        await shot("file-bglive");
+      } finally { await setBgLive(false); }
+      return v;
+    }));
+
+    // lib:sceneFile:busy — a pick being copied in says so in its own row ("Copying it in…", Browse disabled) until its own
+    // answer lands, whatever another slot does meanwhile; a retry after a refusal shows the copy under way, not the old
+    // refusal. Two picture slots, the page's answers held back (the first slot's 1.5 s, the second's 3.5 s): the first
+    // lands while the second still copies. Screenshot side-file-busy.png
+    const TWO_SLOTS = { ...FILE_PROPS, mask: { order: 2, text: "Second picture", type: "scenetexture", value: "" } };
+    await cell("lib:sceneFile:busy", async () => withFileProps(async () => {
+      const v = [], J = JSON.stringify, P = pickFiles();
+      const brief = (x) => J({ tone: x?.tone, texts: x?.texts, dis: x?.pick?.dis });
+      await openFileRow();
+      await page(`m.side().querySelector('[data-scene-prop="mask"]')?.scrollIntoView({ block: "nearest" }); await m.sleep(250);`);
+      let a = await rowUntil((x) => x.tone === "none" && !!x.pick && !x.pick.dis);
+      const b = await rowUntil((x) => x.tone === "none" && !!x.pick && !x.pick.dis, 5000, "mask");
+      if (!a.met || !b.met) return [`two empty picture slots don't show (${J(a)}, ${J(b)}) — proved nothing`];
+      await page(`window.__pickNext = ${J(P.webp)};`);
+      await clickAt(a.pick.x, a.pick.y);
+      a = await rowUntil((x) => x.tone === "refused");
+      if (!a.met) return [`the WebP wasn't refused (${J(a)}) — proved nothing`];
+      await page(`const f0 = window.fetch; window.fetch = (u, o) => { const body = String(o?.body ?? "");
+        const hold = o?.method === "POST" && String(u).endsWith("/library/scene-props") ? (body.includes('"name":"mask"') ? 3500 : body.includes('"name":"pic"') ? 1500 : 0) : 0;
+        return hold ? f0(u, o).then((r) => new Promise((res) => setTimeout(() => res(r), hold))) : f0(u, o); };`);
+      // the retry: the copy under way, not the refusal
+      await page(`window.__pickNext = ${J(P.red)};`);
+      await clickAt(a.pick.x, a.pick.y);
+      const retry = await rowUntil((x) => x.tone !== "refused", 1000);
+      console.log(`        a retry after a refusal: ${brief(retry)}`);
+      if (!retry.met || retry.tone !== "busy" || retry.texts[0] !== "Copying it in…" || !retry.pick.dis)
+        v.push(`a retry after a refusal shows ${brief(retry)}, want "Copying it in…" with Browse disabled`);
+      // the second slot's pick while the first still copies
+      await page(`window.__pickNext = ${J(P.blue)};`);
+      const bAt = (await fileRow("mask"))?.pick ?? b.pick;
+      await clickAt(bAt.x, bAt.y);
+      const tB = Date.now();
+      const b1 = await rowUntil((x) => x.tone === "busy", 1000, "mask"), a1 = await fileRow();
+      console.log(`        both copying: the first ${brief(a1)}, the second ${brief(b1)}`);
+      await shot("file-busy");
+      if (!b1.met || !b1.pick.dis) v.push(`the second slot's pick shows ${brief(b1)}, want "Copying it in…" with Browse disabled`);
+      if (a1?.tone !== "busy" || !a1.pick.dis) v.push(`the second slot's pick made the first (still copying) show ${brief(a1)}`);
+      // the first lands; the second still copies
+      a = await rowUntil((x) => x.tone === "picture", 4000);
+      const b2 = await fileRow("mask"), at = Date.now() - tB;
+      console.log(`        the first landed ${at} ms after the second's pick: the first ${brief(a)}, the second ${brief(b2)}`);
+      if (!a.met) v.push(`the first pick never landed (${brief(a)})`);
+      else if (at > 3000) v.push(`the first pick landed ${at} ms after the second's — the second no longer copied (proved nothing)`);
+      else {
+        if (a.pick.dis) v.push("the first pick landed, its Browse still disabled");
+        if (b2?.tone !== "busy" || !b2.pick.dis || b2.texts.at(-1) !== "Copying it in…") v.push(`the first slot's answer made the second (still copying) show ${brief(b2)}`);
+      }
+      const b3 = await rowUntil((x) => x.tone === "picture" && !!x.imgs[0]?.ok, 6000, "mask");
+      if (!b3.met || b3.pick.dis || b3.texts[0] !== "pick-blue.jpg") v.push(`the second pick ended on ${brief(b3)}`);
+      return v;
+    }, false, TWO_SLOTS));
 
     // the previews' level until the user sets one is the item's effective wallpaper volume (sidePreview.ts previewLevel):
     // k1's own, k2's the global; live while the sidebar's Volume row moves; the trailer is told the same level. Once the

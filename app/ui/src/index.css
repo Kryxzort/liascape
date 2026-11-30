@@ -845,6 +845,21 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
 .sp-num { min-width: 3ch; text-align: right; }
 .sp-color { width: 38px; height: 24px; padding: 0; border: 1px solid var(--surface1); border-radius: 6px; background: none; cursor: pointer; }
 .sp-textin { width: 160px; }
+/* a picture slot (ScenePropsEditor.tsx SceneFileView): the label and its Browse / Default on the first line, then the preview
+   (a 44 px tile in the sidebar tiles' fill and edge) and the file's name, two lines at most, in a box that keeps its size
+   whatever it holds; a refusal in the danger colour. Each swap cross-fades: its layers sit on top of each other.
+   Guard: probe-sidebar lib:sceneFile:look */
+.sp-file-view { display: flex; align-items: center; gap: 10px; flex: 1 0 100%; min-width: 0; }
+.sp-thumb { position: relative; flex: none; box-sizing: border-box; width: 44px; height: 44px; border-radius: 8px; overflow: hidden;
+  background: color-mix(in srgb, var(--bg-crust) 50%, transparent); border: 1px solid var(--surface1); }
+.sp-thumb > *, .sp-pic > img { position: absolute; inset: 0; width: 100%; height: 100%; }
+.sp-pic > img { object-fit: cover; }
+.sp-thumb-none { display: grid; place-items: center; color: var(--subtext); }
+.sp-file-text { display: grid; align-items: center; flex: 1 1 auto; min-width: 0; height: 2.6em; font-size: 12px; line-height: 1.3em; }
+.sp-file-name { grid-area: 1 / 1; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+  overflow-wrap: anywhere; color: var(--subtext); }
+.sp-file-name.picture, .sp-file-name.video { color: var(--text); font-weight: 600; }
+.sp-file-name.refused { color: var(--danger); font-weight: 600; }
 .modal-img.natural { width: 100%; height: auto; aspect-ratio: auto; object-fit: contain; display: block; }
 .modal-body { padding: 18px 20px 20px; max-height: 62vh; overflow-y: auto; }
 .modal-body h2 { margin: 0 0 8px; font-size: 20px; }

@@ -31,6 +31,7 @@ public static class LiascapePlayerSelfTest
             TransitionDurationAssertions(fails);
             FeatureHealthAssertions(fails);
             ScenePropertyAssertions(fails);
+            SceneFileAssertions(fails);
             PresetAssertions(fails);
             PlayLimitAssertions(fails);
             ProgramSpecAssertions(fails);
@@ -692,14 +693,14 @@ public static class LiascapePlayerSelfTest
         Is("lbl", "text", "Info text", false, null);
         Is("grp", "group", "Clock", false, null);
         Is("launch", "usershortcut", "#1", false, null);
-        Is("tex", "scenetexture", "Custom", false, null);
+        Is("tex", "scenetexture", "Custom", true, "\"\"");
         Is("tint", "color", "Tint", true, "\"1 0 0\""); // a 0–255 colour → 0–1
         Is("weird", "hologram", "W", false, null);
         if (P("style")?.Options is not { } so || string.Join("|", so.Select(o => $"{o.Label}={o.Value}")) != "A=1|B=2|C & D=x")
             fails.Add($"combo options {string.Join("|", P("style")?.Options?.Select(o => $"{o.Label}={o.Value}") ?? [])}, want A=1|B=2|C & D=x");
         if (P("bars") is { Fraction: true } || P("opacity") is not { Precision: 3, Step: 0.01 })
             fails.Add("slider fraction/precision/step not parsed");
-        if (P("launch")?.Unsupported == null || P("tex")?.Unsupported == null) fails.Add("usershortcut / scenetexture need an unsupported reason");
+        if (P("launch")?.Unsupported == null || P("tex")?.Unsupported != null) fails.Add("a usershortcut needs an unsupported reason; a scenetexture is editable");
         if (SceneProperties.Parse("{not json").Count != 0 || SceneProperties.Parse("{\"general\":{\"properties\":[1]}}").Count != 0)
             fails.Add("a malformed project.json must parse to no properties, never throw");
 
@@ -807,6 +808,191 @@ public static class LiascapePlayerSelfTest
             }
         }
         Console.WriteLine($"scene properties corpus: {scenes} project.json, {n} properties, {conds} conditions — all parsed");
+    }
+
+    // ---- a file the user picks for a scene's picture slot (SceneFiles: the store, its checks, its sweep; SceneProperties'
+    // scenetexture values) -------------------------------------------------------------------------------------------------
+    private static void SceneFileAssertions(List<string> fails)
+    {
+        var root = Path.Combine("/tmp", "lpst-scenefiles-" + Guid.NewGuid().ToString("N")[..8]);
+        var was = SceneFiles.TestRoot;
+        try
+        {
+            string store = Path.Combine(root, "store"), picks = Path.Combine(root, "picks"), scene = Path.Combine(root, "scene");
+            Directory.CreateDirectory(picks);
+            Directory.CreateDirectory(scene);
+            SceneFiles.TestRoot = store;
+            string P(string n) => Path.Combine(picks, n);
+            byte[] png = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, (byte)'I', (byte)'H', (byte)'D', (byte)'R'];
+            File.WriteAllBytes(P("tint.png"), png);
+            File.WriteAllBytes(P("Blink.GIF"), System.Text.Encoding.ASCII.GetBytes("GIF89a\x02\0\x02\0\x80\0\0;"));
+            File.WriteAllBytes(P("clip.mp4"), [0, 0, 0, 0x18, (byte)'f', (byte)'t', (byte)'y', (byte)'p', (byte)'i', (byte)'s', (byte)'o', (byte)'m', 0, 0, 2, 0]);
+            File.WriteAllText(P("notes.png"), "not a picture at all");
+            File.WriteAllBytes(P("pic.webp"), System.Text.Encoding.ASCII.GetBytes("RIFF\x24\0\0\0WEBPVP8 "));
+            File.WriteAllBytes(P("noext"), png);
+            Directory.CreateDirectory(P("dir.png"));
+            using (var big = File.Create(P("big.png"))) { big.Write(png); big.SetLength(SceneFiles.MaxPictureBytes + 1); }
+
+            void Took(string what, string name, bool video, string? wantError)
+            {
+                var (path, err) = SceneFiles.Take(P(name), video);
+                if (wantError != null) { if (err != wantError) fails.Add($"scene file {what}: {path ?? err}, want \"{wantError}\""); return; }
+                if (err != null || path == null) { fails.Add($"scene file {what}: refused ({err})"); return; }
+                if (Path.GetDirectoryName(Path.GetDirectoryName(path)) != store || Path.GetFileName(path) != name
+                    || !File.ReadAllBytes(path).SequenceEqual(File.ReadAllBytes(P(name))) || !SceneFiles.IsStored(path))
+                    fails.Add($"scene file {what}: {path} isn't the file's own copy in a pick folder of the store");
+            }
+            Took("a PNG", "tint.png", false, null);
+            Took("a GIF (any case)", "Blink.GIF", false, null);
+            Took("a video where the scene takes one", "clip.mp4", true, null);
+            Took("a video where the scene takes a picture", "clip.mp4", false, "this scene takes a picture here, not a video");
+            Took("a WebP", "pic.webp", true,
+                "WEBP files don't load in a scene: pick a PNG, JPEG or GIF picture, or an MP4, M4V, WebM, MKV or MOV video");
+            Took("text named .png", "notes.png", false, "not a picture: its contents aren't a PNG, JPEG or GIF");
+            Took("a folder named .png", "dir.png", false, "not a regular file");
+            Took("a missing file", "none.png", false, "the file isn't there");
+            Took("a file without an extension", "noext", false, "a file without a type: pick a PNG, JPEG or GIF picture");
+            Took("a picture over the core's 64 MiB", "big.png", false, "over 64 MiB: too big for a scene's picture");
+            if (SceneFiles.Take("tint.png", false).Error != "not a file's full path") fails.Add("scene file: a relative path must be refused");
+            // the copy is what counts: a picture that grows past the cap between the checks and the copy is refused too
+            File.WriteAllBytes(P("grows.png"), png);
+            SceneFiles.BeforeCopy = s => { if (s == P("grows.png")) { using var f = File.OpenWrite(s); f.SetLength(SceneFiles.MaxPictureBytes + 1); } };
+            try { Took("a picture that grows past 64 MiB while it is copied", "grows.png", false, "over 64 MiB: too big for a scene's picture"); }
+            finally { SceneFiles.BeforeCopy = null; }
+            if (Directory.GetDirectories(store).Length != 3)
+                fails.Add($"scene files: {Directory.GetDirectories(store).Length} pick folders, want 3 (a refusal leaves nothing behind)");
+
+            // only a copy the store made counts as a picked file
+            var tint = SceneFiles.Take(P("tint.png"), false).Path!;
+            var tintDir = Path.GetDirectoryName(tint)!;
+            File.WriteAllBytes(Path.Combine(tintDir, ".part-tint.png"), png);
+            File.WriteAllBytes(Path.Combine(store, "loose.png"), png);
+            var linkDir = Path.Combine(store, "linkdir00000");
+            Directory.CreateDirectory(linkDir);
+            File.CreateSymbolicLink(Path.Combine(linkDir, "out.png"), P("tint.png"));
+            foreach (var (path, why) in new[]
+            {
+                (P("tint.png"), "a file outside the store"), (Path.Combine(store, "loose.png"), "a file not in a pick folder"),
+                (Path.Combine(linkDir, "out.png"), "a link in the store to a file outside it"),
+                (Path.Combine(tintDir, "..", Path.GetFileName(tintDir), "tint.png"), "a path through .."),
+                (Path.Combine(tintDir, ".part-tint.png"), "a half-copied file"), ("", "an empty value"), ("store/x/tint.png", "a relative path"),
+            })
+                if (SceneFiles.IsStored(path)) fails.Add($"scene file: {why} ({path}) must not count as a picked file");
+
+            // a scenetexture is editable: "" (none: the slot's own texture), the scene's own default, or a picked file
+            const string pj = "{\"type\":\"scene\",\"general\":{\"supportsvideo\":true,\"properties\":{"
+                + "\"pic\":{\"order\":1,\"text\":\"Picture\",\"type\":\"scenetexture\",\"value\":\"\"},"
+                + "\"own\":{\"order\":2,\"text\":\"Own\",\"type\":\"scenetexture\",\"value\":\"materials/own\"},"
+                + "\"abs\":{\"order\":3,\"text\":\"Abs\",\"type\":\"scenetexture\",\"value\":\"/etc/hosts.png\"},"
+                + "\"doc\":{\"order\":4,\"text\":\"Doc\",\"type\":\"file\",\"value\":\"\"},"
+                + "\"dir\":{\"order\":5,\"text\":\"Dir\",\"type\":\"directory\",\"value\":\"\"}}}}";
+            File.WriteAllText(Path.Combine(scene, "project.json"), pj);
+            var props = SceneProperties.Parse(pj);
+            SceneProp Q(string n) => props.First(p => p.Name == n);
+            if (Q("pic") is not { Editable: true, Unsupported: null, TakesVideo: true } pic || pic.Default?.GetValue<string>() != "")
+                fails.Add("a scenetexture: editable, \"\" by default, a video taken where general.supportsvideo is true");
+            if (SceneProperties.Parse(pj.Replace("\"supportsvideo\":true,", "")).First(p => p.Name == "pic").TakesVideo)
+                fails.Add("a scenetexture of a scene without general.supportsvideo takes no video");
+            if (Q("doc").Unsupported != "a web wallpaper's file — a scene can't read it"
+                || Q("dir").Unsupported != "a web wallpaper's folder — a scene can't read it" || Q("doc").Editable || Q("dir").Editable)
+                fails.Add($"file / directory: not editable, with why ({Q("doc").Unsupported} / {Q("dir").Unsupported})");
+            var clip = SceneFiles.Take(P("clip.mp4"), true).Path!;
+            void Co(string n, string json, string? want, List<SceneProp>? over = null)
+            {
+                var p = (over ?? props).First(x => x.Name == n);
+                var (v, err) = SceneProperties.Coerce(p, JsonDocument.Parse(json).RootElement);
+                var got = err != null ? null : v?.GetValue<string>();
+                if (got != want) fails.Add($"Coerce({n}, {json}) = {got ?? "error: " + err}, want {want ?? "an error"}");
+            }
+            string J(string s) => JsonSerializer.Serialize(s);
+            Co("pic", "\"\"", "");
+            Co("pic", J(tint), tint);
+            Co("pic", J(clip), clip);
+            Co("pic", J(P("tint.png")), null);               // the user's own file: only through a pick (its copy)
+            Co("pic", J(Path.Combine(linkDir, "out.png")), null);
+            Co("pic", "5", null);
+            Co("own", "\"materials/own\"", "materials/own"); // its own default round-trips (a reset)
+            Co("own", "\"materials/other\"", null);
+            Co("pic", J(clip), null, SceneProperties.Parse(pj.Replace("\"supportsvideo\":true,", "")));
+            string Map(string? v) => JsonSerializer.Serialize(SceneProperties.PlayerMap(props,
+                v == null ? null : new Dictionary<string, JsonElement> { ["pic"] = JsonDocument.Parse(J(v)).RootElement }));
+            if (Map(tint) != JsonSerializer.Serialize(new Dictionary<string, string> { ["pic"] = tint })) fails.Add($"PlayerMap sends a picked file: {Map(tint)}");
+            if (Map(P("tint.png")) != "{}") fails.Add($"PlayerMap sends a file that isn't a pick: {Map(P("tint.png"))}");
+            if (Map(null) != "{}") fails.Add($"PlayerMap sends a scene's own scenetexture defaults: {Map(null)}");
+            // a reset sends the default, never a scene's own absolute path (the core is told only of files Liascape checked)
+            foreach (var (n, want) in new[] { ("pic", ""), ("own", "materials/own"), ("abs", "") })
+                if (SceneProperties.PlayerDefault(scene, n) as string != want)
+                    fails.Add($"PlayerDefault({n}) = {SceneProperties.PlayerDefault(scene, n)}, want \"{want}\"");
+            // the row: the picked file's name and kind, what the picker offers
+            var rows = JsonSerializer.SerializeToElement(SceneProperties.Describe(scene,
+                new Dictionary<string, JsonElement> { ["pic"] = JsonDocument.Parse(J(tint)).RootElement }));
+            var row = rows.EnumerateArray().First(r => r.GetProperty("name").GetString() == "pic");
+            var file = row.GetProperty("file");
+            if (file.GetProperty("path").GetString() != tint || file.GetProperty("name").GetString() != "tint.png"
+                || file.GetProperty("kind").GetString() != "picture" || file.GetProperty("missing").GetBoolean()
+                || string.Join(",", row.GetProperty("accepts").EnumerateArray().Select(x => x.GetString())) != "png,jpg,jpeg,gif,mp4,m4v,webm,mkv,mov")
+                fails.Add($"Describe's picked file: {row}");
+            var ownRow = rows.EnumerateArray().First(r => r.GetProperty("name").GetString() == "own").GetProperty("file");
+            if (ownRow.GetProperty("kind").GetString() != "scene" || ownRow.GetProperty("path").ValueKind != JsonValueKind.Null)
+                fails.Add($"Describe's scene-own texture: {ownRow}");
+
+            // the sweep keeps what an item names and deletes the rest; a link in the store is never followed
+            var outLink = Path.Combine(store, "outlink00000");
+            Directory.CreateSymbolicLink(outLink, picks);
+            int swept = SceneFiles.SweepRoot(store, new HashSet<string> { tint });
+            var left = Directory.GetFileSystemEntries(store).Select(Path.GetFileName).OrderBy(x => x, StringComparer.Ordinal);
+            var wantLeft = new[] { Path.GetFileName(tintDir), "loose.png", "outlink00000" }.OrderBy(x => x, StringComparer.Ordinal);
+            if (!left.SequenceEqual(wantLeft) || !File.Exists(P("tint.png")) || !File.Exists(tint))
+                fails.Add($"SweepRoot left {string.Join(",", left)} (swept {swept}), want {string.Join(",", wantLeft)} and the picked files untouched");
+
+            // a trash or its Undo landing while the sweep reads keeps the pick: each moves the item's override in two
+            // steps (LibraryService.Trash: the trash's saved entry, then out of the index; RestoreBatch: back in the
+            // index, then the batch deleted), either step after any of the sweep's reads
+            foreach (var undo in new[] { false, true })
+                for (int a = 0; a <= 3; a++)
+                    for (int b = a; b <= 3; b++)
+                    {
+                        bool inIndex = !undo, inTrash = undo;
+                        int reads = 0;
+                        void Moved()
+                        {
+                            reads++;
+                            if (reads == a) { if (undo) inIndex = true; else inTrash = true; }
+                            if (reads == b) { if (undo) inTrash = false; else inIndex = false; }
+                        }
+                        IEnumerable<string> Index() { var r = inIndex ? new[] { tint } : []; Moved(); return r; }
+                        IEnumerable<string> Trash() { var r = inTrash ? new[] { tint } : []; Moved(); return r; }
+                        if (a == 0) { if (undo) inIndex = true; else inTrash = true; }
+                        if (b == 0) { if (undo) inTrash = false; else inIndex = false; }
+                        if (SceneFiles.Referenced(() => (0L, 0L), Index, Trash)?.Contains(tint) != true)
+                            fails.Add($"the sweep loses a pick when {(undo ? "an Undo" : "a trash")} lands after its read {a} (first step) and {b} (second)");
+                    }
+            // more moves than that (an Undo, then a trash again, between the reads) can hide it from every read: a sweep
+            // any trash or Undo overlapped deletes nothing (LibraryService.Moves), nor one that starts during one
+            {
+                bool inIndex = false, inTrash = true;
+                int reads = 0;
+                long started = 0, done = 0;
+                void Moved()
+                {
+                    reads++;
+                    if (reads == 1) { started++; inIndex = true; inTrash = false; done++; }
+                    if (reads == 2) { started++; inTrash = true; inIndex = false; done++; }
+                }
+                IEnumerable<string> Index() { var r = inIndex ? new[] { tint } : []; Moved(); return r; }
+                IEnumerable<string> Trash() { var r = inTrash ? new[] { tint } : []; Moved(); return r; }
+                if (SceneFiles.Referenced(() => (started, done), Index, Trash) is { } kept && !kept.Contains(tint))
+                    fails.Add("the sweep loses a pick when an Undo and then a trash again land between its reads");
+                if (SceneFiles.Referenced(() => (1L, 0L), () => [], () => []) != null)
+                    fails.Add("a sweep that starts while a trash or an Undo runs must delete nothing");
+            }
+        }
+        catch (Exception e) { fails.Add($"scene file assertions threw {e.GetType().Name}: {e.Message}"); }
+        finally
+        {
+            SceneFiles.TestRoot = was;
+            try { Directory.Delete(root, true); } catch { }
+        }
     }
 
     // ---- a preset's values layered over its base scene's properties (pure: WithPreset, PlayerMap over a list) -----------
@@ -928,7 +1114,7 @@ public static class LiascapePlayerSelfTest
                 ("\"\"", "an empty value"), ("5", "a number"), ("\"files\\\\tint.png\"", "a backslash path"),
             })
             {
-                Want(why + " is not sent", Default(json, dir), null);
+                Want(why + " is not sent (the base's own empty value stays)", Default(json, dir), "");
                 Want(why + ": PlayerMap", Map(json, dir), "{}");
             }
             // why each is refused: the adapter logs it beside the preset and slot (`DroppedPresetImages`)
@@ -942,7 +1128,7 @@ public static class LiascapePlayerSelfTest
                 SceneProperties.PresetImage(dir, JsonDocument.Parse(json).RootElement, out var why);
                 Want($"why {json} is refused", why, want);
             }
-            Want("without the preset's folder nothing resolves", Default("\"files/tint.png\"", null), null);
+            Want("without the preset's folder nothing resolves", Default("\"files/tint.png\"", null), "");
             Want("the base's own (empty) value is never sent", JsonSerializer.Serialize(SceneProperties.PlayerMap(scene, null)), "{}");
             // a scene's own default that happens to name an existing file (an absolute path written into a downloaded
             // project.json) is never sent: only an image WithPreset resolved inside a preset's folder goes to the core

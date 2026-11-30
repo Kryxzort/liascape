@@ -20,8 +20,9 @@ namespace Liascape.Helpers;
 // `ToPlayer` of them (a colour as [r, g, b], what `wp_project_property_set_color_by_name` takes).
 //
 // Types (the corpus: 96 SFW scenes, 2070 properties): slider, bool, color, combo, textinput are editable;
-// text (and a missing / "Text" type — HTML labels) and group are labels; scenetexture / file / directory
-// need a file picker and usershortcut is a Windows app launcher — listed as not editable. `condition`
+// text (and a missing / "Text" type — HTML labels) and group are labels; scenetexture takes a file the user picks
+// (`SceneFiles`: a picture, or a video where the scene takes one); file / directory are a web wallpaper's and usershortcut
+// is a Windows app launcher — listed as not editable. `condition`
 // (a JS expression over `<name>.value`) decides visibility, evaluated like WE's JS (loose ==, truthiness).
 //
 // A preset (.claude/rules/backend/library.md § Presets) has its base scene's properties with the preset's values as their
@@ -48,6 +49,9 @@ public sealed record SceneProp
     // a scenetexture whose Default is a preset's own image or video (`WithPreset`: confined to the preset's folder):
     // the only file path PlayerMap ever sends; a scene's own default naming a file is never sent
     [System.Text.Json.Serialization.JsonIgnore] public bool PresetImage { get; init; }
+    // a scenetexture of a scene whose `general.supportsvideo` is true: a picked video plays in it (Wallpaper Engine's own
+    // picker offers videos only there)
+    [System.Text.Json.Serialization.JsonIgnore] public bool TakesVideo { get; init; }
 }
 
 public sealed record SceneComboOption(string Label, string Value);
@@ -124,9 +128,10 @@ public static class SceneProperties
         return list;
     }
 
-    // What the LWE core loads into a slot when a scenetexture is set to a file: an image (stb_image; a GIF's first
-    // frame) or a video (FFmpeg, streamed from the file, looped on the scene's clock, silent as WE's video textures
-    // are). Keep both lists equal to the core's (RenderContext.cpp `imageFileFormat`, `isVideoFile`).
+    // What the LWE core loads into a slot when a scenetexture is set to a file: an image (stb_image; an animated GIF
+    // plays through FFmpeg's GIF demuxer, looped at its frames' delays) or a video (FFmpeg, streamed from the file,
+    // looped on the scene's clock, silent as WE's video textures are). Keep both lists equal to the core's
+    // (RenderContext.cpp `imageFileFormat`, `isVideoFile`).
     private static readonly string[] ImageExtensions = [".png", ".jpg", ".jpeg", ".bmp", ".tga", ".gif"];
     private static readonly string[] VideoExtensions = [".mp4", ".m4v", ".webm", ".mkv", ".mov"];
 
@@ -200,18 +205,19 @@ public static class SceneProperties
         try { root = JsonNode.Parse(json.TrimStart('﻿'), documentOptions: new JsonDocumentOptions { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip }); }
         catch { return []; }
         if (root?["general"]?["properties"] is not JsonObject props) return [];
+        bool video = root["general"]?["supportsvideo"] is JsonNode sv && Truthy(sv);
         var list = new List<(SceneProp P, int Pos)>();
         int pos = 0;
         foreach (var (name, node) in props)
         {
             pos++;
             if (node is not JsonObject o || string.IsNullOrEmpty(name)) continue;
-            try { if (ParseOne(name, o, pos) is { } p) list.Add((p, pos)); } catch { }
+            try { if (ParseOne(name, o, pos, video) is { } p) list.Add((p, pos)); } catch { }
         }
         return list.OrderBy(x => x.P.Order).ThenBy(x => x.Pos).Select(x => x.P).ToList();
     }
 
-    private static SceneProp? ParseOne(string name, JsonObject o, int pos)
+    private static SceneProp? ParseOne(string name, JsonObject o, int pos, bool video)
     {
         string rawType = Str(o["type"]) ?? "";
         string type = rawType.Trim().ToLowerInvariant();
@@ -260,10 +266,14 @@ public static class SceneProperties
                 if (label.Length == 0) return null; // an image-only / empty label: nothing to show (no remote images)
                 return new SceneProp { Name = name, Type = type, Label = label, Order = order, Condition = cond };
             case "scenetexture":
+                // "" = the slot's own texture (what every scene of the corpus has); a name = a texture of the scene's own
+                return new SceneProp { Name = name, Type = type, Label = label, Order = order, Condition = cond, Editable = true,
+                    Default = JsonValue.Create(Str(v) ?? ""), TakesVideo = video };
             case "file":
             case "directory":
+                // a web wallpaper's file or folder (its page reads it); the core hands a scene's script only the string
                 return new SceneProp { Name = name, Type = type, Label = label, Order = order, Condition = cond,
-                    Unsupported = "needs a file picker — not supported yet" };
+                    Unsupported = type == "file" ? "a web wallpaper's file — a scene can't read it" : "a web wallpaper's folder — a scene can't read it" };
             case "usershortcut":
                 return new SceneProp { Name = name, Type = type, Label = label, Order = order, Condition = cond,
                     Unsupported = "a Windows app shortcut — no meaning on Linux" };
@@ -318,6 +328,19 @@ public static class SceneProperties
                 if (v.ValueKind != JsonValueKind.String) return (null, $"{p.Name}: expected text");
                 var t = v.GetString()!;
                 return t.Length > MaxText ? (null, $"{p.Name}: longer than {MaxText} characters") : (JsonValue.Create(t), null);
+            case "scenetexture":
+            {
+                // "" (none: the slot's own texture), its own default (a reset; a preset's image), or a file the user picked:
+                // only ever Liascape's own copy (`SceneFiles.IsStored`) — a path the user names goes through
+                // `SceneFiles.Take` first (AppOps.SetSceneProp), so no override names a file Liascape didn't check.
+                // Guard: player-selftest SceneFileAssertions
+                if (v.ValueKind != JsonValueKind.String) return (null, $"{p.Name}: expected a picked file");
+                var f = v.GetString()!;
+                if (f.Length == 0 || f == Str(p.Default) || f == Str(p.SceneDefault)) return (JsonValue.Create(f), null);
+                if (!SceneFiles.IsStored(f)) return (null, $"{p.Name}: not a file picked for a scene");
+                if (SceneFiles.IsVideo(f) && !p.TakesVideo) return (null, $"{p.Name}: this scene takes a picture here, not a video");
+                return (JsonValue.Create(f), null);
+            }
         }
         return (null, $"{p.Name}: can't be set");
     }
@@ -337,6 +360,7 @@ public static class SceneProperties
         "slider" => Num(v) ?? 0.0,
         "color" => ParseColor(v) is { } c ? c : new double[] { 1, 1, 1 },
         "combo" or "textinput" => Str(v) ?? v?.ToJsonString() ?? "",
+        "scenetexture" => Str(v) ?? "",
         _ => null,
     };
 
@@ -376,12 +400,14 @@ public static class SceneProperties
         var m = new SortedDictionary<string, object?>(StringComparer.Ordinal);
         foreach (var p in props)
         {
-            // a preset's own image or video for a scenetexture slot (its absolute path, `WithPreset`); the scene's own
-            // default is never sent, even one naming a file that exists. The file is checked again here: the cached
-            // merge doesn't see it go
+            // a scenetexture: the card's picked file (`Coerce`: only a copy Liascape made), else a preset's own image or video
+            // (its absolute path, `WithPreset`); the scene's own default is never sent, even one naming a file that exists.
+            // The preset's file is checked again here: the cached merge doesn't see it go
             if (p.Type == "scenetexture")
             {
-                if (p.PresetImage && Str(p.Default) is { } image && File.Exists(image)) m[p.Name] = image;
+                string? tex = p.PresetImage && Str(p.Default) is { } image && File.Exists(image) ? image : null;
+                if (overrides != null && overrides.TryGetValue(p.Name, out var tov) && Coerce(p, tov) is ({ } tc, null)) tex = Str(tc);
+                if (tex != null) m[p.Name] = tex;
                 continue;
             }
             if (!p.Editable) continue;
@@ -393,9 +419,17 @@ public static class SceneProperties
         return m;
     }
 
-    // The player-encoded default of `name` (a reset: LWE has no "reset to default", so the default is sent).
-    public static object? PlayerDefault(string sceneDir, string name) =>
-        Find(sceneDir, name) is { Editable: true } p ? ToPlayer(p, p.Default) : null;
+    // The player-encoded default of `name` (a reset: LWE has no "reset to default", so the default is sent). A
+    // scenetexture's: a preset's own image, else the scene's own texture name, or "" (the slot's own texture) where the
+    // scene's own default is an absolute path: the core is told only of files Liascape checked.
+    // Guard: player-selftest SceneFileAssertions
+    public static object? PlayerDefault(string sceneDir, string name) => Find(sceneDir, name) switch
+    {
+        { Type: "scenetexture" } p => p.PresetImage && Str(p.Default) is { } image && File.Exists(image) ? image
+            : Str(p.Default) is { } d && !d.StartsWith('/') ? d : "",
+        { Editable: true } p => ToPlayer(p, p.Default),
+        _ => null,
+    };
 
     // ---- the payload of GET /library/scene-props ----------------------------------------------------
 
@@ -413,9 +447,22 @@ public static class SceneProperties
                 @default = p.Default, value = p.Editable ? eff[p.Name] : null, overridden,
                 min = p.Min, max = p.Max, step = p.Step, fraction = p.Fraction, precision = p.Precision,
                 options = p.Options,
+                file = p.Type == "scenetexture" ? TextureFile(Str(eff[p.Name])) : null,
+                accepts = p.Type == "scenetexture"
+                    ? (p.TakesVideo ? SceneFiles.PictureExtensions.Concat(SceneFiles.VideoExtensions) : SceneFiles.PictureExtensions).ToArray()
+                    : null,
             };
         }).ToList();
     }
+
+    // What a scenetexture's row shows for its value: a file (a pick, a preset's own: its name, picture or video, whether
+    // it's there) for the preview, a texture of the scene's own (no file to show), or nothing ("": the slot's own texture).
+    private static object? TextureFile(string? v) => v switch
+    {
+        null or "" => null,
+        ['/', ..] => new { path = (string?)v, name = Path.GetFileName(v), kind = SceneFiles.IsVideo(v) ? "video" : "picture", missing = !File.Exists(v) },
+        _ => new { path = (string?)null, name = v, kind = "scene", missing = false },
+    };
 
     // ---- conditions ---------------------------------------------------------------------------------
 

@@ -82,14 +82,35 @@ gaps only ever supersedes; choose gaps by condition.
   frame) and live as `SetProperty` per changed entry, typed by JSON shape (bool, number, `[r,g,b(,a)]` 0–1,
   string). A removed key keeps its value until the scene reopens — LWE has no reset, so the backend sends defaults
   explicitly.
-- **A file in a `scenetexture` slot** (a preset's own image, the fork's `GLPlayer::kFileFormats`): an image file's
-  absolute path (png, jpg, jpeg, bmp, tga, gif: its first frame) is bound at the build, so it goes at open; one that
-  doesn't load, or is over 64 MiB, 16384 px a side or 64 Mpx, keeps the slot's texture. A video file's (mp4, m4v,
-  webm, mkv, mov) plays there, streamed from the file (no byte cap), looped, silent and on the scene clock like a
-  video texture; it opens only as MP4 / QuickTime or Matroska / WebM through the `file` protocol (FFmpeg picks a
+- **A file in a `scenetexture` slot** (a preset's own image, a file the user picked in the sidebar, the fork's
+  `GLPlayer::kFileFormats`). What the core does with the value (`CPass::userTextureName` →
+  `RenderContext::resolveTexture`): `""` keeps the slot's own texture; a relative name is a WE texture looked up in
+  the scene's containers (`materials/<name>.tex`, what a scene's own default names); an absolute path is a file.
+  An image file's (png, jpg, jpeg, bmp, tga, gif) loads through stb; one that doesn't load, or is over 64 MiB,
+  16384 px a side or 64 Mpx, keeps the slot's texture. A GIF of more than one frame (`isAnimatedGif`: its block
+  headers walked, no pixel decoded) plays instead, through FFmpeg's GIF demuxer alone (`GLPlayer::kGifFormats`):
+  looped at its frames' own delays (the loop ends at the last frame's own end, `VideoDecoder m_lastDuration`: a GIF's
+  "frame rate" is its 100 fps time base), silent, on the scene clock, its transparency kept. A video file's (mp4,
+  m4v, webm, mkv, mov) plays there, streamed from the file (no byte cap), looped, silent and on the scene clock like
+  a video texture; it opens only as MP4 / QuickTime or Matroska / WebM through the `file` protocol (FFmpeg picks a
   demuxer by the bytes). One that doesn't open so, or whose header says over 8192 px a side or 7680 × 4320 px, keeps
   the slot's texture, and a frame over those caps as displayed (a stream that grows, a stretching sample aspect) is
   not shown. A video in any pass slot plays while its pass lives.
+- **A slot set live.** Each pass remembers its slots that name a `scenetexture` property (`CPass` `UserTextureSlot`)
+  and listens to those properties: a `SetProperty` raises a flag on the host's thread, and the next render (GL
+  current) resolves the new value and puts its texture where the old one sat in the unit's chain, under anything an
+  effect override or a bind put on top of it, so a pick shows at once, as in WE. `""` or a file that doesn't load
+  gives the unit's own texture back (logged, `missing_asset`). The unit's resolution and texel uniforms follow the new
+  texture, a video or animated GIF starts or stops counting as one the pass plays (`trackVideoTextures`), and a
+  replaced file no pass holds any more leaves the texture cache with its pixels or decoder
+  (`TextureCache::forget`, `RenderContext::forgetFileTexture`: only a host's absolute path). Not followed live: a
+  slot's `TEXnFORMAT` shader combo, compiled at the build from the texture it had then (a slot whose own texture is
+  single-channel reads a picked RGBA picture in that format until the scene opens again). Guards: host_api_test
+  `usertexture_follows_a_live_pick`, `usertexture_plays_an_animated_gif`.
+- **Who sets one.** A Workshop preset's own `files/<name>` (resolved against the preset folder, the backend's
+  `SceneProperties.PresetImage`), or a file the user picked: the backend copies it into
+  `<data>/scene-files/<pick id>/<name>` (`Helpers/SceneFiles.cs`) and sends that copy's path; nothing else names a
+  file. `file` and `directory` properties exist only in web wallpapers' `project.json` (a scene never reads them).
 - **`scene_dir` vs `path`.** A preset has no scene of its own: its source's `path` is the preset's folder and
   `scene_dir` the base scene's (`SceneOpts::load_path`; `""` = `path`). Only the worker's `Start` and
   `--preload`, the synthetic check and the Steam library come from `scene_dir`; everything that names the source —
