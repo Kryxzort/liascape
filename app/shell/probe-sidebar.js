@@ -480,6 +480,8 @@ app.whenReady().then(async () => {
         const other = await pl(`return P.whole().find((x) => x !== ${J(t)}) ?? null;`);
         if (!other) return ["no other whole card in the docked grid — proved nothing"];
         await placeOpen(tk, other); await sleep(900);
+        const mid = await page(`return m.sideTitle();`);
+        if (mid !== other) return [`picking ${other} left the sidebar on "${mid}" — proved nothing for the switch away and back`];
         await placeOpen(tk, t); await sleep(900);
         const now = await page(`return m.sideTitle();`);
         if (now !== t) return [`picking ${t} again left the sidebar on "${now}"`];
