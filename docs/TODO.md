@@ -68,7 +68,8 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        recording made with motion off, nightly, not only its own cells. Then the per-element theme / glow / `bg-live` /
        motion-off cells go, except where a feature does something of its own per toggle (the logo's Lavender / Night,
        the opening's still logo); `.claude/rules/ui/design.md`'s checklist says a new element needs no toggle cell unless
-       it does. No contrast sweep: translucency makes some wallpaper unreadable behind text by design, and the lint
+       it does. (b) and (c) run in the nightly run only, never in a day landing: a failure there becomes a fix item at the
+       top of the morning's queue (they are small fixes; owner). No contrast sweep: translucency makes some wallpaper unreadable behind text by design, and the lint
        keeps theme colours out of hard-coded hands (owner). Guard: the lint fails on a planted `color: #fff`; the
        nightly judge fails on a sliding element with motion off.
 
