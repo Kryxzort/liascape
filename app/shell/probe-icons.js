@@ -26,12 +26,10 @@
 //   icon:status         the item sidebar's crash notice glyph: no motion on hover; a glow under Glow effects, none under no-glow
 //   icon:loops          after hovering every icon host of the Library, the playlist bar and the Browse sidebar + card: no icon
 //                       animation loops except progress (the spinner, the indeterminate bar)
-//   icon:magnet[:off]   the playlist bar's Play leans toward a pointer 14 px off its edge (≤ 3 px), is home when it's far; motion
-//                       off → never leans
+//   icon:magnet         the playlist bar's Play leans toward a pointer 14 px off its edge (≤ 3 px), is home when it's far
 //   icon:playRing       Play's accent ring ripples out once per hover (motion on), none with motion off
-//   icon:act:off / icon:act:reduced   motion off / prefers-reduced-motion: hover / press start no animation and no transition
-//                       frames (download, the close X, sort, the press)
-//   icon:still:off                    motion off: the hover holds, an emblem's tilt and the press squeeze end where they started
+//   icon:still:off      motion off: the hover holds, an emblem's tilt and the press squeeze end where they started (that nothing
+//                       animates or leans on the way, "off" and prefers-reduced-motion: probe-look motionOff:hover, nightly)
 //   icon:centre:<scene> every icon chip on screen (found, not listed: a button, link or *ico* chip ≤ 48 px with one svg and no
 //                       words) has a whole-pixel glyph with equal whole-pixel margins, and its drawn glyph on its drawn chip's
 //                       centre (pixel-centre.js), at rest and hovered, at 1400×900 and 840×700. Scenes: library (top bar, playlist
@@ -134,10 +132,6 @@ async function setMotion(on) {
   await page(`const row = [...document.querySelectorAll(".srow")].find((r) => r.querySelector(".slabel")?.textContent.includes("Smooth window animations"));
     if (!row) throw new Error("no Smooth window animations row");
     const cb = row.querySelector("input[type=checkbox]"); if (cb.checked !== ${on}) cb.click(); await m.sleep(500);`);
-}
-async function reducedMotion(on) {
-  const d = win.webContents.debugger; if (!d.isAttached()) d.attach("1.3");
-  await d.sendCommand("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: on ? "reduce" : "" }] });
 }
 async function browse() { // the Workshop source's (stubbed) items
   await tab("Browse");
@@ -531,7 +525,7 @@ app.whenReady().then(async () => {
     });
 
     // ---- magnet ----
-    const magnet = async (off) => {
+    await cell("icon:magnet", async () => {
       const v = [];
       await lib();
       const host = `document.querySelector(".play-btn")`, r = await centre(host);
@@ -540,15 +534,13 @@ app.whenReady().then(async () => {
       await mv(r.x + r.w / 2 + 14, r.y + 2, 120); await mv(r.x + r.w / 2 + 12, r.y + 3, 500); const near = await tr();
       await mv(r.x - r.w / 2 - 14, r.y, 120); await mv(r.x - r.w / 2 - 12, r.y, 500); const left = await tr();
       await mv(3, 3, 800); const back = await tr();
-      console.log(`        magnet${off ? " (motion off)" : ""}: far ${J(far)}, 12 px right ${J(near)}, 12 px left ${J(left)}, far again ${J(back)}`);
-      if (off) { if ([near, left].some((p) => Math.hypot(...p) > 0.05)) v.push(`motion off: Play still leans (${J(near)} / ${J(left)})`); return v; }
+      console.log(`        magnet: far ${J(far)}, 12 px right ${J(near)}, 12 px left ${J(left)}, far again ${J(back)}`);
       if (!(near[0] > 0.3)) v.push(`Play doesn't lean toward a pointer on its right (${J(near)})`);
       if (!(left[0] < -0.3)) v.push(`Play doesn't lean toward a pointer on its left (${J(left)})`);
       if ([near, left].some((p) => Math.abs(p[0]) > 3.05 || Math.abs(p[1]) > 2.05)) v.push(`Play leans too far (${J(near)} / ${J(left)})`);
       if (Math.hypot(...far) > 0.05 || Math.hypot(...back) > 0.05) v.push(`far away Play isn't home (${J(far)} / ${J(back)})`);
       return v;
-    };
-    await cell("icon:magnet", () => magnet(false));
+    });
 
     // ---- perf: holds and one-shots lay out nothing beyond the icon, force no layout; idle → no frames ----
     // An SVG child's transform re-lays-out that <svg>'s own few objects in Chromium (counted as a Layout), so the guard is
@@ -597,42 +589,6 @@ app.whenReady().then(async () => {
     });
 
     // ---- motion off / reduced ----
-    const off = async (how) => {
-      if (how === "reduced") await reducedMotion(true); else await setMotion(false);
-      const v = [];
-      // download (a one-shot), the close X (a hold), the press — no animation, no transition frames
-      await browseSide();
-      for (const [name, host, part] of [["cloud-download", sideBtn("Subscribe and apply"), ":scope svg.lucide-cloud-download > :nth-child(1)"],
-        ["x", `document.querySelector(".side-panel:not(.closing) [data-side-close]")`, null]]) {
-        const c = await centre(host); await mv(3, 3, 300);
-        const rest = await page(`return m.look(${partExpr(host, part)});`);
-        await page(`window.__smp = m.sample(() => ${partExpr(host, part)}, 40); true`);
-        await mv(c.x, c.y);
-        const s = await js(`window.__smp`), mo = motionOf(s, rest), j = judge(mo.vals, mo.key);
-        const anims = await page(`return ${partExpr(host, "svg")}.getAnimations({ subtree: true }).length;`);
-        if (anims) v.push(`${name}: ${anims} animations started with motion ${how}`);
-        if (mo.key && j.between > 1) v.push(`${name}: ${j.between} in-between frames of ${mo.key} with motion ${how}`);
-      }
-      await lib();
-      const sort = `document.querySelector("[data-sortsplit] .ss-sort")`, sc = await centre(sort); await mv(3, 3, 300);
-      await page(`window.__smp = m.sample(() => ${partExpr(sort, "svg.lucide-arrow-down-wide-narrow > :nth-child(2)")}, 40); true`);
-      await mv(sc.x, sc.y);
-      const ss = (await js(`window.__smp`)).filter(Boolean), sAnims = await page(`return ${partExpr(sort, "svg.lucide-arrow-down-wide-narrow")}.getAnimations({ subtree: true }).length;`);
-      if (sAnims) v.push(`sort: ${sAnims} animations started with motion ${how}`);
-      if (ss.some((x) => Math.abs(x.ty) > 0.05 || Math.abs(x.sx - 1) > 0.005)) v.push(`sort: the arrow moves with motion ${how}`);
-      await mv(3, 3, 200);
-      const host = bar("Save playlist"), c = await centre(host);
-      await mv(c.x, c.y, 800);
-      await page(`window.__smp = m.sample(() => ${partExpr(host, null)}, 20); true`);
-      send({ type: "mouseDown", x: Math.round(c.x), y: Math.round(c.y), button: "left", clickCount: 1 });
-      const s = (await js(`window.__smp`)).filter(Boolean).map((x) => x.sx);
-      send({ type: "mouseUp", x: Math.round(c.x), y: Math.round(c.y), button: "left", clickCount: 1 });
-      await sleep(200); await page(`document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); document.querySelector(".modal-backdrop")?.click();`);
-      if (s.filter((x) => x < 0.995 && x > 0.83).length > 1) v.push(`press: the squeeze eases with motion ${how} (${s.map((x) => x.toFixed(2)).join(" ")})`);
-      if (how === "reduced") await reducedMotion(false); else await setMotion(true);
-      return v;
-    };
-    await cell("icon:act:off", () => off("off"));
     // motion off = icons stay still, not snap: the X's quarter turn, the trash lid, a section emblem's tilt and the press
     // squeeze end where they started. Each is checked first with motion ON (it must move there, or this proved nothing).
     await cell("icon:still:off", async () => {
@@ -669,8 +625,6 @@ app.whenReady().then(async () => {
       } finally { await setMotion(true); }
       return v;
     });
-    await cell("icon:act:reduced", () => off("reduced"));
-    await cell("icon:magnet:off", async () => { await setMotion(false); try { return await magnet(true); } finally { await setMotion(true); } });
 
     // ---- centre: every icon chip's glyph on its chip's centre ----
     // The chips are found, not listed (FIND), so a new one is measured the day it appears; `must` names the ones a scene has

@@ -19,10 +19,15 @@
 # Usage: scripts/test-ui-matrix.sh [--no-build] [--only <regex over cell names>] [--ui-dir <built UI>]
 #                                  [--jobs N] [--probe <app/shell script>]  (default probe-matrix.js;
 #                                  probe-sidebar.js = the item sidebar probe, same hermetic stack)
-#                                  [--changed [<rev>]]
+#                                  [--changed [<rev>]] [--nightly]
 #   --changed: only the cells the change can affect (scripts/matrix-cells-for.sh maps changed files → cells;
 #   no rev = the uncommitted change, <rev> = everything since it). Central files mean the full matrix, docs
 #   and areas the matrix doesn't cover mean none. The landing runs it; the full run is the nightly's and main's gate.
+#   --nightly: the nightly run's checks on top of the cells (.claude/rules/testing.md § What runs when; never --changed,
+#   so a day landing never runs them): every probe's Electron loads app/shell/motion-off-judge.js, which fails the run when
+#   anything moves with motion off in any cell (its lines start `MOTION-OFF`, <out>/motion-off-judge.jsonl), and
+#   probe-look.js runs its cells (the glow-off states, the judge's own check) instead of skipping them. A nightly run
+#   passes it to the full matrix and to every probe: `scripts/test-ui-matrix.sh --nightly [--probe <file>]`.
 #   --ui-dir: drive an already-built UI bundle instead of building this tree's (e.g. an older commit's,
 #   to show a UI-side fix RED)
 #   --jobs N (default 6, env LIASCAPE_MATRIX_JOBS): N complete hermetic stacks in parallel, each running every
@@ -83,12 +88,12 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)  # physical path: a sym
 . "$ROOT/scripts/test-no-network.sh"   # lp_no_lookup: a name that resolves inside fails the run
 if [ "${LIASCAPE_MATRIX_NICE:-0}" = 1 ]; then renice -n 19 -p $$ >/dev/null 2>&1; ionice -c3 -p $$ >/dev/null 2>&1; fi
 BUILD=1; ONLY=""; UIDIR=""; JOBS=${LIASCAPE_MATRIX_JOBS:-6}; SHARD=""; PROBE=""; CHANGED=""
-FUZZ=""; FSEED=""; FRUNS=""; FREPLAY=""; JOBS_SET=""
+FUZZ=""; FSEED=""; FRUNS=""; FREPLAY=""; JOBS_SET=""; NIGHTLY=""
 ARGS=("$@")   # the same run again, inside the network namespace (below)
 say() { [ -n "${LIASCAPE_NETNS:-}" ] || echo "$@"; }   # said once, outside it
 while [ $# -gt 0 ]; do
   case "$1" in --no-build) BUILD=0 ;; --only) ONLY=$2; shift ;; --ui-dir) UIDIR=$(cd "$2" && pwd); shift ;; --probe) PROBE=$2; shift ;;
-    --jobs) JOBS=$2; JOBS_SET=1; shift ;; --shard) SHARD=$2; shift ;;
+    --jobs) JOBS=$2; JOBS_SET=1; shift ;; --shard) SHARD=$2; shift ;; --nightly) NIGHTLY=1 ;;
     --changed) CHANGED=HEAD; if [ $# -gt 1 ] && [ "${2#--}" = "$2" ]; then CHANGED=$2; shift; fi ;;
     --fuzz) FUZZ=$2; shift ;; --seed) FSEED=$2; shift ;; --fuzz-runs) FRUNS=$2; shift ;; --fuzz-replay) FREPLAY=$2; shift ;;
     *) echo "unknown arg $1"; exit 2 ;; esac; shift
@@ -112,6 +117,7 @@ MODE=MATRIX; [ -n "$FUZZ$FREPLAY" ] && MODE=FUZZ
 # or everything since <rev>); FULL when it touches something central, nothing when the matrix covers none of it
 if [ -n "$CHANGED" ] && [ -z "$SHARD" ]; then
   [ -n "$ONLY" ] && { echo "--changed and --only don't combine"; exit 2; }
+  [ -n "$NIGHTLY" ] && { echo "--changed is the landing's run and --nightly the night's: they don't combine"; exit 2; }
   say "== cells for the change (${CHANGED/HEAD/uncommitted}):"
   sel=$(bash "$ROOT/scripts/matrix-cells-for.sh" $([ "$CHANGED" = HEAD ] || echo "$CHANGED")) || exit 2
   # another probe the change edits has no matrix cell: name its own run (scripts/land-agent.sh runs it)
@@ -219,6 +225,12 @@ snapshot_backend() {   # $1 = destination dir → prints the copied DLL's path
   return 1
 }
 
+# the nightly motion-off judge's findings (app/shell/motion-off-judge.js): one line per element and cell
+mo_report() {
+  [ -s "$1" ] || return 0
+  echo "FAIL motion off: $(wc -l <"$1") thing(s) moved with motion off (the nightly judge; each is a fix item for the morning):"
+  jq -r '"     \(.cell): \(.el)\(.pseudo // "") — \(.kind) \(.prop // .name // ((.props // []) | join(",")))\(if .in then " (in \(.in))" else "" end)"' "$1" | sort -u
+}
 # ---------------------------------------------------------------- --jobs N: N shards in parallel
 if [ -z "$SHARD" ] && [ "$JOBS" -gt 1 ]; then
   P=$(mktemp -d /tmp/liascape-mx-XXXXXX)
@@ -256,7 +268,7 @@ if [ -z "$SHARD" ] && [ "$JOBS" -gt 1 ]; then
   [ "$JOBS" -gt "$fit" ] && { echo "== only $(memavail) MiB available: $fit shard(s), not $JOBS"; JOBS=$fit; }
   if [ $MODE = FUZZ ]; then echo "== fuzz: $FRUNS runs × $FUZZ steps, seed $FSEED, $JOBS shards"; else echo "== matrix: $JOBS shards"; fi
   for i in $(seq 0 $((JOBS - 1))); do
-    LIASCAPE_MATRIX_OUT=$OUTROOT/shard-$i LIASCAPE_MATRIX_PARENT=$$ setsid "$SELF" --no-build --ui-dir "$UIDIR" --shard "$i/$JOBS" ${ONLY:+--only "$ONLY"} "${FARGS[@]}" \
+    LIASCAPE_MATRIX_OUT=$OUTROOT/shard-$i LIASCAPE_MATRIX_PARENT=$$ setsid "$SELF" --no-build --ui-dir "$UIDIR" --shard "$i/$JOBS" ${ONLY:+--only "$ONLY"} ${NIGHTLY:+--nightly} "${FARGS[@]}" \
       </dev/null >"$OUTROOT/shard-$i.log" 2>&1 &
     PIDS+=($!)
     sleep 2 # stagger the start-up spikes (ffmpeg clips, the backend's JIT, Electron)
@@ -314,6 +326,8 @@ if [ -z "$SHARD" ] && [ "$JOBS" -gt 1 ]; then
   echo "== failures (all shards)"
   jq -r 'select(.result != "PASS" and .result != "SKIP") | "\(.result) \(.state) × \(.control)" + ((.violations // []) | map("\n        - " + .) | join(""))' "$OUTROOT/cells.jsonl"
   grep -h -A12 '^FAIL real network' "$OUTROOT"/shard-*.log 2>/dev/null | grep -v '^--$'
+  if [ -n "$NIGHTLY" ]; then cat "$OUTROOT"/shard-*/motion-off-judge.jsonl > "$OUTROOT/motion-off-judge.jsonl" 2>/dev/null
+    mo_report "$OUTROOT/motion-off-judge.jsonl"; fi
   crashed=0
   for i in $(seq 0 $((JOBS - 1))); do
     grep -q '^MATRIX ' "$OUTROOT/shard-$i.log" || { crashed=$((crashed + 1)); echo "shard $i/$JOBS ended without a summary:"; tail -n 8 "$OUTROOT/shard-$i.log" | sed 's/^/     /'; }
@@ -625,6 +639,7 @@ start_probe() {   # $1 = the cell to go on after (a hung one), empty = from the 
     LIASCAPE_USER_MUTE="$XDG_CONFIG_HOME/liascape/user_mute.state" LIASCAPE_PULSE="$LIASCAPE_PULSE" \
     LIASCAPE_SCENES="$SCENES_JSON" LIASCAPE_VRAM_FAKE="$T/vram.json" LIASCAPE_BACKEND_PID="$BP" LIASCAPE_BACKEND_PID_FILE="$T/backend2.pid" \
     LIASCAPE_MATRIX_CELL_FILE="$CELLF" LIASCAPE_MATRIX_BASE_SETTINGS="$T/base-settings.json" LIASCAPE_MATRIX_RESUME_AFTER="$1" \
+    LIASCAPE_NIGHTLY="$NIGHTLY" NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }${NIGHTLY:+--require $ROOT/app/shell/motion-off-judge.js}" \
     "$ELECTRON" --ozone-platform=x11 --disable-gpu "${PROBE:-probe-matrix.js}" 2>>"$OUT/electron.stderr") & EP=$!
 }
 # the backend that should be serving now: the probe's own restart (backend2.pid, only one with this stack's HOME) or ours
@@ -703,4 +718,6 @@ if [ -s "$T/refused.txt" ]; then
   sed 's/^/     /' "$T/refused.txt"
   rc=1
 fi
+# the nightly judge: anything that moved with motion off, in any cell (a shard's parent prints them all once)
+if [ -n "$NIGHTLY" ] && [ -s "$OUT/motion-off-judge.jsonl" ]; then [ -n "$SHARD" ] || mo_report "$OUT/motion-off-judge.jsonl"; rc=1; fi
 exit $rc

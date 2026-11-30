@@ -72,7 +72,6 @@
 //                     which closes the panel), cards inside it, no sideways scroll; narrow: the drawer fits the window
 //   wf:noMotion       "Smooth window animations" off → the drawer, its scrim and the docked panel fade in and out in place
 //                     (opacity only, per frame: in-between frames, the boxes still); on → they slide (transform + opacity only)
-//   wf:noGlow         Glow effects off → an included segment and the lit toggle have no glow
 //   wf:liveBg         live wallpaper behind the tabs → the docked column has no fill, its groups carry the darkness; the drawer
 //                     keeps a fill
 //   wf:cardSize:<w>x<h> 1920×1080 / 1100×700: the docked panel — and the item sidebar in its place — changes the column
@@ -1469,22 +1468,6 @@ app.whenReady().then(async () => {
       else if (dk.props.length) v.push(`motion off: the docked panel animates ${dk.props.join(", ")} (opacity only)`);
       v.push(...MO.judge("motion off, docked close", dk.close.col, { leave: true }), ...MO.judge("motion off, docked open", dk.open.col, { appear: true }));
       await setMotion(true);
-      return v;
-    });
-
-    await cell("wf:noGlow", async () => {
-      const v = [];
-      await page(`m.seg("Anime", "inc").click(); await m.sleep(100);`);
-      const bs = () => page(`return [getComputedStyle(m.seg("Anime", "inc")).boxShadow, getComputedStyle(m.tog()).boxShadow];`);
-      const glowless = (x) => x === "none" || /0px 0px 0px 0px/.test(x) || /rgba\(0, 0, 0, 0\)/.test(x);
-      const on = await bs();
-      await setSettings({ glows: false }); await loadUi(); await toWorkshop();
-      const off = await bs();
-      if (on[0] === "none") v.push("glow on: an included segment has no glow");
-      if (on[1] === "none") v.push("glow on: the lit filter toggle has no glow");
-      if (!glowless(off[0])) v.push(`Glow effects off: the included segment still glows (${off[0]})`);
-      if (!glowless(off[1])) v.push(`Glow effects off: the lit filter toggle still glows (${off[1]})`);
-      await setSettings({ glows: true }); await loadUi(); await toWorkshop();
       return v;
     });
 

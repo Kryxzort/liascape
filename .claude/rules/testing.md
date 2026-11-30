@@ -81,6 +81,9 @@ Hermetic setup (own HOME, backend, player, audio): `CLAUDE.md` § Hard rules.
   probe's), or one suite or test: never a whole probe, the full matrix or the full player suite. Those are the nightly run's.
 - The landing (`scripts/land-agent.sh`) runs the rest by day: the `--changed` cells and each probe the branch edits, whole.
   A cell the branch adds or edits has to pass in that run, so make it pass after its neighbours, not only alone.
+- The nightly run passes `--nightly` to every UI-matrix run (the full matrix, each probe): the motion-off judge
+  (`app/shell/motion-off-judge.js`) watches every cell and probe-look's cells run; by day they never do (`--changed`
+  refuses it, a probe run without it skips probe-look). A failure there becomes a fix item at the top of the morning's queue.
 - A nightly run is green only when everything ran: a test skipped for load (`PLAYER INCOMPLETE`, exit 75) or a probe that
   ended early leaves it incomplete for those, and main doesn't move until they have passed.
 

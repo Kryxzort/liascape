@@ -316,7 +316,7 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
    accent (it isn't a state of the card, it's a fact) */
 .badge.inlib { position: absolute; top: 8px; right: 8px; font-size: 10px; font-weight: 800; letter-spacing: .5px;
   padding: 3px 7px; border-radius: 6px; gap: 3px; align-items: center;
-  background: color-mix(in srgb, var(--success) 82%, black); color: #fff; }
+  background: color-mix(in srgb, var(--success) 82%, var(--on-pic-shade)); color: var(--on-pic); }
 /* a card's type (TypeIcon.tsx): a bare glyph in the picture's top-left corner, no pill. Light strokes ringed by a dark
    outline (two tight shadows stacked: one alone left ≈ 1.7:1 over white), then a soft one, so it reads on a white picture and a black one alike: it stands on the picture, not on the theme,
    so it takes the picture's own light-on-dark tokens (--on-pic, --on-pic-shade) in every theme. Glow adds the accent's
@@ -330,7 +330,7 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
 .type-ico > svg { display: block; width: 100%; height: 100%; }
 .res {
   position: absolute; top: 8px; right: 8px; font-size: 10px; font-weight: 700;
-  padding: 3px 6px; border-radius: 6px; background: rgba(0,0,0,.55); color: #fff;
+  padding: 3px 6px; border-radius: 6px; background: color-mix(in srgb, var(--on-pic-shade) 55%, transparent); color: var(--on-pic);
 }
 
 
@@ -586,19 +586,19 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
 /* bottom title bar (#66000000), 2-line clamp, centered white: the Library's and Browse's cards (Card.tsx) alike; inside the
    thumbnail, so a title's length never changes the card's height (its aspect-ratio). Guard: probe-steam look:browseTitles */
 .lib-title { position: absolute; left: 0; right: 0; bottom: 0; height: 44px; padding: 4px 6px;
-  background: rgba(0,0,0,.4); color: #fff; display: flex; align-items: center; justify-content: center;
+  background: color-mix(in srgb, var(--on-pic-shade) 40%, transparent); color: var(--on-pic); display: flex; align-items: center; justify-content: center;
   text-align: center; pointer-events: none; }
 .lib-title span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
   overflow: hidden; font-size: 11px; line-height: 1.25; }
 /* trash (BR, hover-only, above the title bar) */
 .del { position: absolute; right: 6px; bottom: 50px; width: 32px; height: 32px; border-radius: 6px;
-  display: grid; place-items: center; background: none; color: #fff; opacity: 0;
+  display: grid; place-items: center; background: none; color: var(--on-pic); opacity: 0;
   filter: drop-shadow(0 0 3px rgba(0,0,0,.85)); transition: opacity .12s, color .15s, filter .2s; }
 .card.lib:hover .del { opacity: 1; }
 .del:hover { color: var(--danger); filter: drop-shadow(0 0 5px var(--danger)); }
 /* an Unsubscribe that can't happen now (signed out): dim, never the danger glow; a click only says why. Guard: probe-steam side:unsub:signedOut */
 .card.lib:hover .del[aria-disabled="true"] { opacity: .45; }
-.del[aria-disabled="true"]:hover { color: #fff; filter: drop-shadow(0 0 3px rgba(0,0,0,.85)); cursor: default; }
+.del[aria-disabled="true"]:hover { color: var(--on-pic); filter: drop-shadow(0 0 3px rgba(0,0,0,.85)); cursor: default; }
 /* ring/check playlist-toggle — transparent, currentColor accent → accent-hover */
 .pl-toggle { position: absolute; top: 6px; right: 6px; width: 20px; height: 20px; padding: 0;
   display: grid; place-items: center; background: transparent; color: var(--accent); opacity: 0;
@@ -636,21 +636,21 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
 /* one column 72 % of the CARD wide (a column as wide as its widest item makes the bar under a "1%" label ~15 px); the bar
    fills it, a long label wraps inside it */
 .dl-overlay { position: absolute; inset: 0; display: grid; grid-template-columns: 72%; place-content: center; gap: 8px; justify-items: center;
-  background: rgba(0,0,0,.8); color: #fff; font-weight: 700; }
+  background: color-mix(in srgb, var(--on-pic-shade) 80%, transparent); color: var(--on-pic); font-weight: 700; }
 .dl-label { font-size: 12px; font-weight: 600; text-align: center; }
 /* a download Steam's cooldown holds (DownloadStep.tsx): its words cross-fade in over the step before (motion off: the same
    fade, linear); the count inside keeps its own (.cool-n). Guard: probe-steam cool:dl, cool:dlOff */
 .dl-held { animation: nm-in .24s ease-out; }
 :root.no-motion .dl-held { animation: nm-in var(--fade-dur) linear; }
-.dl-bar { width: 100%; height: 4px; border-radius: 2px; background: rgba(255,255,255,.2); overflow: hidden; }
+.dl-bar { width: 100%; height: 4px; border-radius: 2px; background: color-mix(in srgb, var(--on-pic) 20%, transparent); overflow: hidden; }
 .dl-fill { height: 100%; background: var(--accent); box-shadow: var(--glow-sm); transition: width .2s; }
 /* COOL: no percent known (a Steam-app download: phases only) → a short accent segment sweeping across, transform only */
 .dl-bar.indet .dl-fill { width: 34%; animation: dl-indet 1.15s cubic-bezier(.45,0,.55,1) infinite; }
 @keyframes dl-indet { from { transform: translateX(-100%); } to { transform: translateX(300%); } }
 :root.no-motion .dl-bar.indet .dl-fill { animation: none; width: 100%; opacity: .45; }
-.dl-x { position: absolute; top: 4px; right: 4px; width: 26px; height: 26px; border-radius: 6px; color: #fff;
+.dl-x { position: absolute; top: 4px; right: 4px; width: 26px; height: 26px; border-radius: 6px; color: var(--on-pic);
   font-size: 13px; display: grid; place-items: center; }
-.dl-x:hover { background: rgba(255,255,255,.15); }
+.dl-x:hover { background: color-mix(in srgb, var(--on-pic) 15%, transparent); }
 
 /* shimmer skeleton placeholder cards */
 .skel { position: relative; overflow: hidden; background: var(--surface0); }
@@ -810,13 +810,13 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
 .locate-fx.still .lfx-clip > * { animation: nm-in var(--fade-dur) linear; }
 .locate-fx.still .lfx-ring { inset: -13px; border-radius: calc(var(--r, 10px) + 13px); opacity: .65; }
 .pl-remove { position: absolute; top: 4px; right: 4px; width: 28px; height: 28px; border-radius: 999px;
-  background: none; color: #fff; opacity: 0; transition: opacity .12s, color .15s, filter .2s;
+  background: none; color: var(--on-pic); opacity: 0; transition: opacity .12s, color .15s, filter .2s;
   filter: drop-shadow(0 0 3px rgba(0,0,0,.85)); display: grid; place-items: center; }
 .pl-item.hov .pl-remove { opacity: 1; }
 .pl-remove:hover { color: var(--danger); filter: drop-shadow(0 0 5px var(--danger)); }
 /* #99000000 playlist-bar-item title bar */
-.pl-title { position: absolute; left: 0; right: 0; bottom: 0; padding: 3px 5px; background: rgba(0,0,0,.6);
-  color: #fff; font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
+.pl-title { position: absolute; left: 0; right: 0; bottom: 0; padding: 3px 5px; background: color-mix(in srgb, var(--on-pic-shade) 60%, transparent);
+  color: var(--on-pic); font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
 
 /* ---- preview modal ---- */
 /* #B2000000 solid overlay — NO backdrop-filter. A full-viewport blur recomposites over the
@@ -1386,8 +1386,8 @@ input[type=range]:focus-visible { outline: none; }
   border-radius: 12px; overflow: hidden; background: #000; border: 1px solid var(--surface1); box-shadow: var(--glow-sm); }
 .tr-prev-canvas { display: block; width: 100%; height: 100%; object-fit: cover; }
 .tr-prev-cap { position: absolute; left: 0; bottom: 0; padding: 4px 10px; font-size: 12px; font-weight: 700;
-  color: #fff; background: linear-gradient(transparent, rgba(0,0,0,.7)); border-top-right-radius: 8px; }
-.tr-refresh { position: absolute; top: 8px; right: 8px; z-index: 2; background: rgba(0,0,0,.45); color: #fff;
+  color: var(--on-pic); background: linear-gradient(transparent, color-mix(in srgb, var(--on-pic-shade) 70%, transparent)); border-top-right-radius: 8px; }
+.tr-refresh { position: absolute; top: 8px; right: 8px; z-index: 2; background: color-mix(in srgb, var(--on-pic-shade) 45%, transparent); color: var(--on-pic);
   border: 0; border-radius: 8px; padding: 7px; cursor: pointer; display: flex; transition: background .15s; }
 .tr-refresh:hover:not(:disabled) { background: var(--accent); color: var(--accent-fg); box-shadow: var(--glow-sm); }
 /* scrollable list of category sections */

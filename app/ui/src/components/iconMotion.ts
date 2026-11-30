@@ -4,7 +4,8 @@
 // § Icon motion. Held states (the trash lid, the folder flap, X turning, chevrons), the object tilt and the press squeeze
 // are CSS (index.css § icon motion); this file is only the one-shots, which must play to their end even when the pointer
 // leaves half-way (a CSS :hover animation would snap back). WAAPI on transform / opacity only — an SVG child's transform
-// repaints that icon, nothing else. Nothing starts under `:root.no-motion`. Guard: probe-icons icon:act:*, icon:act:off.
+// repaints that icon, nothing else. Nothing starts under `:root.no-motion`. Guard: probe-icons icon:act:*,
+// probe-look motionOff:hover (nightly).
 
 // the springs live once, as CSS custom properties on :root (index.css); read on first use
 type Tokens = { S: string; SS: string; O: string; IN: string };

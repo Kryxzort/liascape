@@ -7,7 +7,7 @@
 // and after a scroll / resize — and never by getBoundingClientRect: a read inside pointermove, right after the hover
 // changed a style, forces a layout there and then. An IntersectionObserver hands the box over with the next frame's own
 // layout instead; until it lands the last box is used. Guard: probe-icons icon:perf.
-// Nothing under `:root.no-motion`. Guard: probe-icons icon:magnet, icon:magnet:off.
+// Nothing under `:root.no-motion`. Guard: probe-icons icon:magnet, probe-look motionOff:hover (nightly).
 
 const REACH = 28;          // px around the box where the pull starts
 const MAX_X = 3, MAX_Y = 2; // the most it leans, px

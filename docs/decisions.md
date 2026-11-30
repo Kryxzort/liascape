@@ -160,6 +160,11 @@ Advance-on-end off: a timer; on: the same value is the minimum and `MaxPlaySecon
 
 ## UI
 
+### Check the look toggles once for the app, nightly, with no contrast sweep — 2026-11-30
+Theme colours by the lint (`app/ui/lint/colours.mjs`), glow off by state kind and motion off by one judge over every cell
+(probe-look, `app/shell/motion-off-judge.js`), not a cell per element; the last two only nightly, a failure a fix item
+for the morning. No contrast sweep: see-through chrome makes some wallpaper unreadable behind text by design.
+
 ### Open the quick switcher as its own small layer-shell client — 2026-11-30
 `liascape switcher` is a native Wayland client built with the player (`liascape-switcher`: its EGL and libmpv), asking
 the CLI for its list. A second Electron window measured 541 ms to its first frame cold and 310–355 ms warm, and has no

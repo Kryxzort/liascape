@@ -47,6 +47,11 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        scene was held at 84 % of the running effect for an hour on an 8 GB card). The now-playing line says why.
        Also `vram.held` logs again on every re-check (200 events in 44 min): once per hold. And agent rigs
        (`agent-window.sh`): `up` refuses while free VRAM is under 2.5 GB, and an idle rig is taken down.
+41. [ ] Glow off: three hovers show only as their glow, so with Glow effects off nothing says the pointer is
+       on them (probe-look `glowOff:hover`, nightly): Settings' sliders (`input[type=range]`: only the thumb's glow),
+       Settings' Mute wallpapers button while it is on (`.side-mute.on`) and Browse's Filters button while a filter is on
+       (`.ss-filter.on`). Give each a hover its neighbours have without a glow (a fill, a border, the thumb's ring).
+
 4. [ ] (owner) Browse feels slow: the rest, now that the card pictures wait on neither the resolver nor each other
        (`scripts/test-card-pictures.sh`, matrix `browse:gifAfterStill`), a search's way back and a search made again
        show the list kept from lately (probe-steam `browse:recent`) and the placeholders ask nothing in a search's typing
@@ -78,19 +83,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        - [ ] The AUR upload (`bash scripts/aur-publish.sh --push`): upload with the owner present; then the README's Arch
          section leads with `paru -S liascape-git`.
 
-34. [ ] (owner) The look toggles are checked once, not a cell per element: (a) a lint rule in `npm run lint` refuses a
-       literal colour (hex, `rgb()`, named) in `app/ui/src` CSS and TSX outside the theme variables, except an
-       allow-list where each entry says why (the black depth shadows, white text over card pictures, …); the 81 literal
-       lines today are sorted into the list or moved onto variables; (b) one glow-off cell per kind of state (focus,
-       selected, playing, hover) shows it without the glow; (c) motion off: `app/shell/motion-off.js` judges every probe
-       recording made with motion off, nightly, not only its own cells. Then the per-element theme / glow / `bg-live` /
-       motion-off cells go, except where a feature does something of its own per toggle (the logo's Lavender / Night,
-       the opening's still logo); `.claude/rules/ui/design.md`'s checklist says a new element needs no toggle cell unless
-       it does. (b) and (c) run in the nightly run only, never in a day landing: a failure there becomes a fix item at the
-       top of the morning's queue (they are small fixes; owner). No contrast sweep: translucency makes some wallpaper unreadable behind text by design, and the lint
-       keeps theme colours out of hard-coded hands (owner). Guard: the lint fails on a planted `color: #fff`; the
-       nightly judge fails on a sliding element with motion off.
-
 27. [ ] (owner) **The first release**, 0.1.0. Ready: the release notes `docs/release/0.1.0.md` (their pictures load from the
        tag), `CHANGELOG.md`, the version 0.1.0 everywhere it is stamped. Left, in order:
        - The quick switcher landed (the notes and `CHANGELOG.md` name it; not in the release: take its lines out), and the two AppImage
@@ -105,6 +97,14 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        - With the owner: the tag `v0.1.0` and its push, the GitHub release with the notes (their first line as its title)
          and `liascape-x86_64.AppImage`, the AUR upload (item 23; the notes' AUR lines need it).
        Then straight on to the rest of this queue for the next release.
+
+42. [ ] (owner) The rest of the per-element look-toggle cells, once a check for the whole app covers them (the colour
+       lint, probe-look's `glowOff:*` / `motionOff:hover` and the nightly motion-off judge took the theme, glow-off and
+       motion-off stillness parts): the `bg-live` cells (probe-filters `wf:liveBg`, probe-sidebar `look:liveBg`, the
+       bg-live lines of the mixed look cells) wait for a once-for-the-app bg-live check (every docked panel and bar fills
+       through `--tr` / `--tr-strong`, text over the wallpaper takes its halo); the motion-off cells that judge an appear,
+       a leave or a swap's fade wait for a judge that can tell what should have faded (a pop moves nothing, so the
+       nightly judge can't see it); the mixed look cells' Latte and no-glow lines can go with them.
 
 1. [ ] (owner) Scene wallpapers load faster — the rest (`src/player/tests/onmachine/scene_load.py`, private headless
        player). Plan for the first-ever load's compiles: `docs/superpowers/48-shader-compiles-plan.md`. Done: the worker loads the project beside its EGL setup (`--preload`); the fork's texture upload context
