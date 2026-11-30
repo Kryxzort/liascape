@@ -31,7 +31,7 @@ const BOOT: Boot | null = (() => {
   return b;
 })();
 const OVERLAY = BOOT ? document.getElementById("intro") : null;
-const ROOT_CLASSES = ["intro-on", "intro-still", "intro-no-glow", "intro-light"];
+const ROOT_CLASSES = ["intro-on", "intro-still", "intro-no-glow"];
 // the overlay leaves the page with the classes that drew it
 function finish() {
   document.getElementById("intro")?.remove();

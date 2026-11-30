@@ -1443,6 +1443,9 @@ input[type=range]:focus-visible { outline: none; }
 :root.no-glow .card.playing::after { display: none; animation: none; } /* the ring stays */
 /* the window's opening: its logo's halo goes in index.html; the tiles keep the card's own depth, no halo */
 :root:is(.no-glow, .intro-no-glow) .intro-card { box-shadow: 0 1px 3px rgba(0, 0, 0, .4); }
+/* the app logo (§ the app logo): the top bar's halo is --glow-sm; the welcome's and About's keep their depth, no halo */
+:root.no-glow .app-logo-welcome { box-shadow: 0 8px 24px -12px rgba(0, 0, 0, .6); }
+:root.no-glow .app-logo-about { box-shadow: 0 6px 18px -10px rgba(0, 0, 0, .6); }
 /* motion off: no loop but the spinner, so the playing card's glow holds at its middle brightness */
 :root.no-motion .card.playing::after { animation: none; opacity: .75; } /* the pulse's middle */
 :root.no-glow .pl-item.playing { box-shadow: 0 0 0 2px var(--success); }
@@ -2318,8 +2321,9 @@ button.wf-field-x:hover { color: var(--text); background: color-mix(in srgb, var
 /* from 761 px up the top bar never wraps (docs/decisions.md § "Filter the Workshop in a column of three-way switches", its
    placement): Browse's source pills scroll sideways in their strip (components/SourcePills.tsx) and give way first, the search
    down to 120 px, the status truncates; below 1280 px the sort folds to its icon, below 1000 px Import / Undo / Stop to theirs
-   (their names in the tooltip), below 860 px the search to its magnifier (hooks/useTopbarCompact.ts, the same widths).
-   Guard: probe-filters split:noWrap:*, search:*, probe-layout resize:* */
+   (their names in the tooltip), below 880 px the search to its magnifier (hooks/useTopbarCompact.ts, the same widths), and
+   below 800 px the logo at its left end goes (the fullest bar, Undo and Stop showing, needs its room).
+   Guard: probe-filters split:noWrap:*, search:*, probe-layout resize:*, probe-logo logo:topbar:* */
 @media (min-width: 761px) {
   .topbar { flex-wrap: nowrap; }
   .topbar > .pills { flex: 0 1 auto; min-width: 0; flex-wrap: nowrap; }
@@ -2345,6 +2349,9 @@ button.wf-field-x:hover { color: var(--text); background: color-mix(in srgb, var
 }
 @media (max-width: 999.98px) {
   .topbar .tb-label { display: none; }
+}
+@media (max-width: 799.98px) {
+  .topbar > .app-logo-topbar { display: none; }
 }
 /* below 760 px the source pills join the top bar's own rows (each wraps on its own, the search fills a row's end)
    instead of a pill block that spans the width */
@@ -2558,3 +2565,21 @@ button.wf-field-x:hover { color: var(--text); background: color-mix(in srgb, var
   animation: nm-in var(--fade-dur) linear both; animation-delay: 0s; }
 :root.no-motion .welcome.leaving { animation: nm-out var(--fade-dur) linear forwards; }
 :root.no-motion .welcome:not(.entering) .ssection { animation: none; }
+
+/* ---- the app logo (components/Logo.tsx): the top bar's left end, the welcome's head, Settings' About ---- */
+/* COOL: the installed icon's own picture (Night, Lavender on a light theme: vite.config.ts introLogos) in a box of whole
+   pixels, so it stays sharp at every scale; its corners are the tile's own (app/icon/generate.py: rx 58 of 256), so its halo
+   follows the tile's edge as the window's opening does. The halo is the accent, gone under no-glow; the larger two keep a
+   depth shadow there and over a live wallpaper. A picture, not a control: no hover, no pointer events. It moves only with
+   its container (the welcome head's rise, a fade with motion off). Guard: --probe probe-logo.js */
+.app-logo { display: block; flex: none; border-radius: 22.66%; background-size: 100% 100%; background-repeat: no-repeat;
+  pointer-events: none; }
+.app-logo-topbar { width: 24px; height: 24px; box-shadow: var(--glow-sm); }
+.app-logo-welcome { width: 64px; height: 64px; margin-bottom: 6px;
+  box-shadow: 0 8px 24px -12px rgba(0, 0, 0, .6), 0 0 40px -10px var(--accent); }
+.app-logo-about { width: 48px; height: 48px; box-shadow: 0 6px 18px -10px rgba(0, 0, 0, .6), 0 0 28px -8px var(--accent); }
+/* About's head: the logo beside the name and the line under it, above the section's rows */
+.about-id { display: flex; align-items: center; gap: 14px; margin: 2px 0 12px; }
+.about-words { display: grid; gap: 3px; }
+.about-name { font-size: 18px; font-weight: 800; color: var(--text); }
+.about-val { color: var(--subtext); }

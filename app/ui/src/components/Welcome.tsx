@@ -5,6 +5,7 @@ import { api } from "../api/client";
 import { Segmented } from "./Segmented";
 import { FolderFlap } from "./icons";
 import { importFolder } from "./importPick";
+import { Logo } from "./Logo";
 
 // The Library's welcome: what shows in the grid's place while the library is empty (views/Library.tsx), with the three ways
 // in. No step-by-step tour: each choice is one card that says what it is and does it. Steam's Workshop: whether Steam is on
@@ -13,7 +14,8 @@ import { importFolder } from "./importPick";
 // Import (the import dialog). Browse: the Browse tab. Settings → Getting started → "Show the welcome" brings it back over a
 // library with wallpapers (store `welcomeOpen`), with a way back to the grid. The cards are Settings' section cards
 // (`.ssection`); their cascade plays only when it comes in by a change (`entering`), never when <Activity> shows the page
-// again. Guard: --probe probe-firstrun.js welcome:*
+// again. Its head carries the app logo (components/Logo.tsx), which comes in with it. Guard: --probe probe-firstrun.js
+// welcome:*, --probe probe-logo.js logo:welcome
 const MODE_HINT: Record<string, string> = {
   steamapp: "The Steam app downloads them and keeps them updated, like Wallpaper Engine does. Steam has to be running.",
   subscribe: "Liascape subscribes with your Steam login, which you sign in to in Settings.",
@@ -52,6 +54,7 @@ export function Welcome({ empty, entering, leaving }: { empty: boolean; entering
   return (
     <div className={`welcome${entering ? " entering" : ""}${leaving ? " leaving" : ""}`} data-welcome={empty ? "empty" : "reopened"}>
       <div className="welcome-head">
+        <Logo where="welcome" />
         <h2>Welcome to Liascape</h2>
         <p className="welcome-sub">{empty ? "Your library is empty. Pick a way to bring in wallpapers." : "Ways to bring in more wallpapers."}</p>
         {!empty && <button type="button" className="btn ghost welcome-back" data-welcome-close onClick={() => showWelcome(false)}>Back to your wallpapers</button>}

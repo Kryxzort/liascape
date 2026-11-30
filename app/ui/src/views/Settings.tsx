@@ -3,7 +3,7 @@ import { flushSync } from "react-dom";
 import {
   X, RotateCcw, SlidersHorizontal, Repeat, VolumeX, Cpu, Palette, AlertTriangle,
   Layers, MonitorSmartphone, Download, Keyboard, Library as LibraryIcon, Wrench, Sparkles, Gauge, Volume2,
-  Film, ImagePlay, Image as ImageIcon, FolderSync, Power, Check,
+  Film, ImagePlay, Image as ImageIcon, FolderSync, Power, Check, Info, ExternalLink,
 } from "lucide-react";
 import { AnimatePresence, motion } from "framer-motion";
 import { useStore, SETTINGS_DEFAULTS } from "../store";
@@ -30,6 +30,8 @@ import { glideFlip, snapFlip, type FlipSnap } from "../components/flipGlide";
 import { importFolder } from "../components/importPick";
 import { type Level, LEVEL_LABEL, LEVEL_OF_KEY, levelOf, rank } from "../settingsLevel";
 import { TIP_IDS } from "../components/tips";
+import { Logo } from "../components/Logo";
+import { APP_VERSION } from "../version";
 
 // Electron preload (app/shell/preload.js) exposes native dialogs; null in a browser → text entry only.
 const bridge = (window as unknown as { liascape?: { pickFolder?: () => Promise<string | null> } }).liascape;
@@ -584,6 +586,33 @@ function GettingStarted() {
   );
 }
 
+// About: the logo, the name, the version the build stamped (src/version.ts), the licence and the repository, last of all
+// sections and at every level. Source code opens the repository's page the way the sidebar's Open page does (store
+// openExternal, the backend's opener). Guard: --probe probe-logo.js logo:about
+const REPO_URL = "https://github.com/Kryxzort/liascape";
+function About() {
+  const openExternal = useStore((s) => s.openExternal);
+  return (
+    <Section title="About" icon={<Info size={15} />} id="about">
+      <div className="about-id">
+        <Logo where="about" />
+        <div className="about-words">
+          <span className="about-name" data-about-name>Liascape</span>
+          <span className="shint">puts videos, GIFs, pictures and Wallpaper Engine scenes on your Wayland desktop.</span>
+        </div>
+      </div>
+      <Row label="Version">
+        <code className="kb">{APP_VERSION}</code>
+        <CopyButton text={`Liascape ${APP_VERSION}`} what="the version" />
+      </Row>
+      <Row label="Licence"><span className="about-val">GNU GPL v3</span></Row>
+      <Row label="Source code">
+        <button type="button" className="btn ghost ico" onClick={() => openExternal({ url: REPO_URL })}><ExternalLink size={14} /> GitHub</button>
+      </Row>
+    </Section>
+  );
+}
+
 export const Settings = memo(function Settings() {
   const { g, set } = useS();
   const previewGlobal = useGlobalPreview();
@@ -986,6 +1015,8 @@ export const Settings = memo(function Settings() {
           </div>
         </Row>
       </Section>
+
+      <About />
     </div>
     </HealthCtx.Provider>
   );

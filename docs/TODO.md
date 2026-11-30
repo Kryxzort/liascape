@@ -35,12 +35,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        `bash scripts/test-aur-publish.sh`). Left:
        - [ ] The AUR upload (`bash scripts/aur-publish.sh --push`): upload with the owner present.
 
-25. [ ] **The logo in the app** (owner): the window's opening shows it (`components/Intro.tsx`), the app itself nowhere
-       else. Show it where a logo belongs: the top bar or sidebar header, an About panel, the welcome / empty-library
-       screen (`components/Welcome.tsx`). Night is `app/ui/public/favicon.svg`, Lavender `app/icon/liascape-lavender.svg`
-       (both from `app/icon/generate.py`); the in-app logo follows the theme once light themes exist (Lavender on light,
-       Night on dark). The installed icon stays Night: launchers cache it and Wayland takes it from the desktop entry.
-
 26. [ ] **Quick switcher** (owner): a keybind (`liascape switcher` for the compositor to bind) opens a stylized popup of
        wallpapers to switch to, for people who don't run a timer or a playlist. Arrow keys / mouse pick, Enter applies (to
        the screen it was opened on, or All: the multi-monitor rules), Esc closes; works with the app closed, so a
@@ -197,6 +191,9 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       AI assistance disclosed. Drafts only: opening them publishes under the owner's name, so the owner approves each.
 
 ## UI
+- [ ] The top bar's row bobs a pixel between tabs: it is as tall as each page's tallest control (Settings' level switch,
+      Browse's source pills), so the tabs and the logo beside them sit up to 1.3 px lower on Settings than on the Library.
+      Give the row one height on every tab so a tab switch moves nothing, and pin it in probe-logo `logo:topbar:*`.
 - [ ] Settings → Getting Workshop wallpapers: the "Use the Steam app" hint says Steam shows you playing Wallpaper Engine
       "until a minute after you leave the Workshop", but the Steam app connection is now held while Liascape's window
       is open and let go about 15 s after it closes (`SteamClientHold`, `docs/decisions.md` § "Hold the Steam app

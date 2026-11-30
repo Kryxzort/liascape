@@ -1,6 +1,7 @@
 import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -35,10 +36,12 @@ function devApiToken(): Plugin {
   };
 }
 
-// The window's opening draws the app logo in the page's first frame (index.html #intro), before any of the app's code: its two
-// pictures (Night, and Lavender on a light theme: :root.intro-light) come inline with the page as CSS data URLs, so no frame
-// waits on an image request or a decode. Read from public/ (app/icon/generate.py writes them) on every build and dev request.
-// The hand-over's tiles (.intro-card-logo, components/Intro.tsx) draw the same picture. Guard: probe-intro intro:firstFrame
+// The app logo's two pictures (Night, and Lavender on a light theme: :root.theme-light, src/themeLight.ts) come inline with the
+// page as CSS data URLs, so no frame waits on an image request or a decode: the window's opening draws the logo in the page's
+// first frame (index.html #intro), before any of the app's code, and the hand-over's tiles (.intro-card-logo,
+// components/Intro.tsx) and every logo in the app (.app-logo, components/Logo.tsx) draw the same picture, each rule naming
+// them all so the page carries each picture once. Read from public/ (app/icon/generate.py writes them) on every build and dev
+// request. Guard: probe-intro intro:firstFrame, --probe probe-logo.js logo:theme
 function introLogos(): Plugin {
   const pic = (f: string) => {
     const svg = readFileSync(fileURLToPath(new URL(`./public/${f}`, import.meta.url)), "utf8").trim();
@@ -47,14 +50,28 @@ function introLogos(): Plugin {
   return {
     name: "liascape-intro-logos",
     transformIndexHtml: () => [{ tag: "style", injectTo: "head",
-      children: `.intro-img,.intro-card-logo{background-image:${pic("favicon.svg")}}`
-        + `:root.intro-light :is(.intro-img,.intro-card-logo){background-image:${pic("logo-lavender.svg")}}` }],
+      children: `.intro-img,.intro-card-logo,.app-logo{background-image:${pic("favicon.svg")}}`
+        + `:root.theme-light :is(.intro-img,.intro-card-logo,.app-logo){background-image:${pic("logo-lavender.svg")}}` }],
   };
+}
+
+// The version Settings' About shows: app/ui/package.json's (the one the flake packages too), and the commit it was built
+// from where the build has a git checkout (install.sh, the AUR package, the dev server; the flake's source has none).
+// Guard: --probe probe-logo.js logo:about
+function appVersion(): string {
+  const pkg = JSON.parse(readFileSync(fileURLToPath(new URL("./package.json", import.meta.url)), "utf8")) as { version: string };
+  let commit = "";
+  try {
+    commit = execFileSync("git", ["rev-parse", "--short=7", "HEAD"], { cwd: fileURLToPath(new URL(".", import.meta.url)),
+      encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  } catch { /* no git, or not a checkout */ }
+  return /^[0-9a-f]{7,}$/.test(commit) ? `${pkg.version} (${commit})` : pkg.version;
 }
 
 export default defineConfig({
   base: "./",
   plugins: [react(), devApiToken(), introLogos()],
+  define: { __LIASCAPE_VERSION__: JSON.stringify(appVersion()) },
   // dev HMR server (systemd liascape-vite). strictPort so Electron's auto-detect URL is stable.
   server: { port: 5173, strictPort: true },
   build: {

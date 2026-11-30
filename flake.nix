@@ -15,7 +15,8 @@
       # fails to evaluate: move all three to a supported one together.
       electron = pkgs.electron_45;
 
-      version = "0.1.0";
+      # one version for the app: the UI's package.json, which Settings' About shows too (app/ui/vite.config.ts appVersion)
+      version = (lib.importJSON ./app/ui/package.json).version;
 
       # Runtime tools the backend shells out to. On NixOS these have no global FHS path, so we bake
       # them onto the wrapper's PATH — this is what makes liascape "just work" without the user

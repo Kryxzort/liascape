@@ -28,6 +28,7 @@ import { BrowseLocate, LocateButton } from "./components/LocateButton";
 import { ImportButton, ImportDrop } from "./components/ImportButton";
 import { webLink } from "./components/importPick";
 import { Intro as IntroView } from "./components/Intro";
+import { Logo } from "./components/Logo";
 // PERF: code-split the bits not on the first paint (Settings is the 3rd tab; Steam/Error/Drain are
 // rarely-shown overlays; DebugHud only matters under LIASCAPE_DEBUG_IPC). Keeps the initial parse
 // small + lets Electron's V8 code cache hit the stable vendor chunk across launches. The item sidebars stay eager (their
@@ -257,6 +258,7 @@ export default function App() {
       {/* live wallpaper behind the UI — Settings always, or every tab when the advanced toggle is on */}
       {(tab === "settings" || bgAllTabs) && <WallpaperBg />}
       <div className="topbar">
+        <Logo where="topbar" />
         <div className="tabs" style={{ "--tab-i": TAB_ORDER.indexOf(picked.tab) } as React.CSSProperties}>
           <span className="tab-pill" aria-hidden />
           {TAB_ORDER.map((t) => (

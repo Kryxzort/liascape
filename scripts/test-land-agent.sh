@@ -286,6 +286,14 @@ PX_WHOLE=PASS land "$Q" --skip-review "case 5c"
 [ -z "$(cd "$R" && echo '// x' > app/shell/probe-lag.js && bash scripts/matrix-cells-for.sh --probes 2>/dev/null)" ] \
   && ok "a diagnostic probe (no PASS / FAIL) isn't selected" || bad "a diagnostic probe was selected"
 rm "$R/app/shell/probe-lag.js"
+# a file another probe guards (the app logo's: probe-logo.js) names that probe for --probes, though the change edits no
+# probe file (its own repo: no commit here moves the landing cases' lp-player)
+M=$T/mcf; mkdir -p "$M/scripts" "$M/app/shell" "$M/app/ui/src"
+cp "$ROOT/scripts/matrix-cells-for.sh" "$M/scripts/"; echo '// logo' > "$M/app/shell/probe-logo.js"; echo 'export {};' > "$M/app/ui/src/themeLight.ts"
+git -C "$M" init -q; git -C "$M" add scripts app; git -C "$M" -c user.name=t -c user.email=t@t.invalid commit -qm base
+echo '// x' >> "$M/app/ui/src/themeLight.ts"
+o=$(cd "$M" && bash scripts/matrix-cells-for.sh --probes 2>/dev/null)
+[ "$o" = probe-logo.js ] && ok "a file its own probe guards (themeLight.ts) selects that probe" || bad "themeLight.ts selected: '$o' (want probe-logo.js)"
 
 # ---- 5d. --skip-matrix skips only the full run: an edited probe and a verdict's changed cells still run ----
 S=$R/.claude/worktrees/agent-s; mkagent agent-s

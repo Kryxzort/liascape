@@ -10,6 +10,7 @@ import {
 import { eventsOpened } from "../api/events";
 import { actionBlocked, isWorkshopItem, subscribeIsDownload } from "../components/subscribeMode";
 import { DOWNLOAD_HELD } from "../components/downloadStatus";
+import { isLightBg } from "../themeLight";
 
 // what the item sidebar's picture shows (SideMedia's preview switch): the gif / webp, a video, the YouTube trailer, or the still
 export type PreviewKind = "gif" | "video" | "youtube" | "image";
@@ -139,6 +140,7 @@ function applyThemeVars(t: Theme) {
   set("--text", t.textColor); set("--subtext", t.subtext); set("--muted", t.muted);
   set("--accent", t.accent); set("--accent-fg", t.accentFg); set("--accent-hover", t.accentHover);
   set("--danger", t.danger); set("--danger-bg", t.dangerBg); set("--success", t.success); set("--warn", t.warn);
+  document.documentElement.classList.toggle("theme-light", isLightBg(t.bgBase));
 }
 
 const DEFAULT_PS: PlaylistSettings = {

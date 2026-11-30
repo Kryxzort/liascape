@@ -46,8 +46,8 @@
 //   split:noWrap:<w>  800 / 960 / 1100 / 1920 px, Library and Workshop: the top bar is one row; the sort shows its label from
 //                     1280 px, below it folds to its icon with the label in its tooltip; panel open and closed. Screenshots
 //                     wf-split-<page>-<w>-<open|closed>.png
-//   search:fold:<w>   800 / 850 / 870 / 1100 px, Library and Workshop: below 860 px the search is a "Search" magnifier button
-//                     (components/TopbarSearch.tsx), from 860 px a field ≥ 120 px; the bar one row. Screenshots
+//   search:fold:<w>   800 / 850 / 870 / 890 / 1100 px, Library and Workshop: below 880 px the search is a "Search" magnifier button
+//                     (components/TopbarSearch.tsx), from 880 px a field ≥ 120 px; the bar one row. Screenshots
 //                     wf-search-fold-<page>-<w>.png
 //   search:worst:<w>  761–1279 px with Undo (a trashed item) and Stop (a wallpaper playing) beside the rest, the search closed
 //                     and opened: one row, nothing out of the window or over another control, a field ≥ 120 px
@@ -985,7 +985,7 @@ app.whenReady().then(async () => {
       });
     }
 
-    // ---- the search field's fold (components/TopbarSearch.tsx): below 860 px a magnifier; a click opens it in place (a morph on
+    // ---- the search field's fold (components/TopbarSearch.tsx): below 880 px a magnifier; a click opens it in place (a morph on
     // transforms: the window over its frame slides open, the controls to its left glide aside, nothing to its right moves);
     // motion off it fades; it folds back on a blur while empty, holding a query it stays open where the bar has room, else
     // folds lit; Escape clears and folds it. The app has no search shortcut: the click is the way in.
@@ -1015,8 +1015,8 @@ app.whenReady().then(async () => {
     const ANIM_PROPS = `[...new Set(document.querySelector(".topbar").getAnimations({ subtree: true }).filter((a) => !(a instanceof CSSTransition))
       .flatMap((a) => (a.effect?.getKeyframes?.() ?? []).flatMap((k) => Object.keys(k).filter((p) => !["offset", "easing", "composite", "computedOffset"].includes(p)))))]`;
 
-    // the tier: folded below 860 px on both pages, a field from 860 px (the bar one row either way)
-    for (const w of [800, 850, 870, 1100]) {
+    // the tier: folded below 880 px on both pages, a field from 880 px (the bar one row either way)
+    for (const w of [800, 850, 870, 890, 1100]) {
       await cell(`search:fold:${w}`, async () => {
         const v = [];
         await resize(w, 700);
@@ -1026,7 +1026,7 @@ app.whenReady().then(async () => {
           if (!s) { v.push(`${pg} ${w} px: no search`); continue; }
           // the window manager-less Xvfb lands a px or so off the asked size: the tier is judged at the page's own width
           if (s.W !== w) console.log(`        ${pg}: the window is ${s.W} px wide (asked ${w})`);
-          if (s.W < 860) {
+          if (s.W < 880) {
             if (!s.folded || s.box.w > 37) v.push(`${pg} ${w} px: the search isn't folded (${s.box.w} px wide)`);
             if (s.label !== "Search" || !s.btnFocusable) v.push(`${pg} ${w} px: the magnifier is "${s.label}", focusable ${s.btnFocusable} (want a "Search" button)`);
             if (s.inputVis !== "hidden") v.push(`${pg} ${w} px: the folded field's input shows (${s.inputVis})`);
@@ -1044,7 +1044,7 @@ app.whenReady().then(async () => {
     // the fullest bar the fold is sized for: Undo (a trashed item) and Stop (a wallpaper playing) beside everything else: one row,
     // nothing out of the window, no control over another, a field ≥ 120 px where it isn't folded — closed and opened
     const lib0 = (await http("GET", "/library")).json ?? [];
-    for (const w of [761, 800, 850, 870, 960, 1100, 1279]) {
+    for (const w of [761, 790, 800, 850, 870, 880, 960, 1100, 1279]) {
       await cell(`search:worst:${w}`, async () => {
         const v = [];
         const vid = lib0.find((i) => !i.isScene && /\.(mp4|webm|mkv)$/i.test(i.videoPath)) ?? lib0[0];

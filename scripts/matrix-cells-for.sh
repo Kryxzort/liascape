@@ -7,8 +7,9 @@
 #   no rev: the uncommitted change (staged + unstaged vs HEAD, plus untracked files) — "before I commit";
 #   <rev>:  everything since it (e.g. the commit the last full run passed on).
 #   --probes: instead, the other probes the change edits (app/shell/probe-*.js but probe-matrix.js, one file name a
-#   line, still in the tree), for `--probe <file>`: their cells are no matrix cell, so the verdict alone says NONE for
-#   them (scripts/land-agent.sh runs each).
+#   line, still in the tree), and the probe that alone guards a changed file (the app logo's files: probe-logo.js), for
+#   `--probe <file>`: their cells are no matrix cell, so the verdict alone says NONE for them (scripts/land-agent.sh
+#   runs each). Guard: scripts/test-land-agent.sh (a file its own probe guards).
 #
 # Conservative on purpose: a file this table doesn't know, or one most of the app runs through (PlayerHelper,
 # LiascapePlayerMedia, ServerHost, AppOps, the UI store/API/App, the whole Rust player, the transitions, the
@@ -82,7 +83,11 @@ for f in $FILES; do
       echo "  $f → nothing in the matrix (--probe probe-import.js; the top bar's widths: --probe probe-layout.js resize:)" >&2 ;;
     # first-run help: the Library's welcome, the one-time tips, the empty states that teach — their own probe
     app/ui/src/components/Welcome.tsx|app/ui/src/components/Tip.tsx|app/ui/src/components/tips.ts)
-      echo "  $f → nothing in the matrix (--probe probe-firstrun.js)" >&2 ;;
+      echo "  $f → nothing in the matrix (--probe probe-firstrun.js; its logo: --probe probe-logo.js)" >&2 ;;
+    # the app logo in the app (the top bar, the welcome, Settings' About), its picture picked by theme, the version About shows
+    app/ui/src/components/Logo.tsx|app/ui/src/themeLight.ts|app/ui/src/version.ts)
+      echo "  $f → nothing in the matrix (--probe probe-logo.js, run with --probes; the top bar's widths: --probe probe-layout.js resize:)" >&2
+      [ -f app/shell/probe-logo.js ] && probes+=(probe-logo.js) ;;
     # an import from a link: its own script section, scraper-selftest's link cases and the probe's import:link: cells
     src/backend/Helpers/LinkImport.cs|src/backend/Web/LinkImportOps.cs)
       echo "  $f → nothing in the matrix (bash scripts/test-item-actions.sh § link; scraper-selftest; --probe probe-import.js --only import:link)" >&2 ;;
@@ -163,7 +168,7 @@ for f in $FILES; do
     # the shell's outside-link rules: the sidebar probe runs them with a recording openExternal
     app/shell/outside-links.js) echo "  $f → nothing in the matrix (--probe probe-sidebar.js --only preview:ytLink)" >&2 ;;
     # the window's opening: only a page the shell opens with ?intro plays it, so no matrix cell sees it
-    app/ui/src/components/Intro.tsx|app/ui/public/logo-lavender.svg|app/ui/public/favicon.svg) echo "  $f → nothing in the matrix (--probe probe-intro.js)" >&2 ;;
+    app/ui/src/components/Intro.tsx|app/ui/public/logo-lavender.svg|app/ui/public/favicon.svg) echo "  $f → nothing in the matrix (--probe probe-intro.js; --probe probe-logo.js)" >&2 ;;
     # the motion-off judge the probes share: the matrix's appear:morphs + every probe's motion-off cells
     # the pixel-centre judge for round icon buttons: the probes that call it
     app/shell/pixel-centre.js) echo "  $f → nothing in the matrix (--probe probe-icons.js --only icon:centre, probe-sidebar.js --only look:iconCentre, probe-filters.js --only wf:emblem:centre)" >&2 ;;

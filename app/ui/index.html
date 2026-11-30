@@ -23,6 +23,14 @@
         if (t && typeof t === "object") { whole = true; for (k in vars) if (typeof t[k] !== "string") whole = false; }
         if (!whole) t = null; // a copy missing colours: the defaults (Guard: probe-intro look:themePartial)
         if (t) for (k in vars) d.style.setProperty(vars[k], t[k]);
+        // every logo's picture (the window's opening, the top bar's, the welcome's, About's): Lavender on a light theme,
+        // Night (the installed icon) on a dark one, from the first frame; the store keeps the class true from then on
+        // (src/themeLight.ts isLightBg, the same test: relative luminance over 0.4)
+        var m = /^#?([0-9a-f]{6})$/i.exec(t ? t.bgBase : "");
+        if (m) {
+          var n = parseInt(m[1], 16), lin = function (c) { c /= 255; return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); };
+          if (0.2126 * lin(n >> 16) + 0.7152 * lin((n >> 8) & 255) + 0.0722 * lin(n & 255) > 0.4) d.classList.add("theme-light");
+        }
         // the opening: only when the shell asks (`?intro`), once per window (Intro.tsx's header)
         var want = false;
         try { want = new URLSearchParams(location.search).has("intro"); } catch (e) { want = false; }
@@ -33,16 +41,9 @@
         if (!want) return;
         var still = kept("introMotion") === "0";
         try { still = still || matchMedia("(prefers-reduced-motion: reduce)").matches; } catch (e) { /* no media queries */ }
-        // the logo's two grounds: Lavender on a light theme (relative luminance over 0.4), Night (the installed icon) on a dark one
-        var m = /^#?([0-9a-f]{6})$/i.exec(t ? t.bgBase : ""), light = false;
-        if (m) {
-          var n = parseInt(m[1], 16), lin = function (c) { c /= 255; return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); };
-          light = 0.2126 * lin(n >> 16) + 0.7152 * lin((n >> 8) & 255) + 0.0722 * lin(n & 255) > 0.4;
-        }
         d.classList.add("intro-on");
         if (still) d.classList.add("intro-still");
         if (kept("introGlow") === "0") d.classList.add("intro-no-glow");
-        if (light) d.classList.add("intro-light");
         // the frame the logo first shows: the opening's hold counts from it
         var boot = (window.__liascapeIntro = { at: 0 });
         requestAnimationFrame(function () { boot.at = performance.now(); });
