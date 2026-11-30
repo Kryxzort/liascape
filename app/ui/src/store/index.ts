@@ -180,6 +180,11 @@ interface State {
   libraryItems: LibraryItem[]; libQuery: string; libSort: number; undoDepth: number;
   // a library read has answered: until then an empty `libraryItems` means "not read yet", never "empty" (the welcome waits)
   libraryRead: boolean;
+  // why the Library can't show yet, in words: its first read was refused, or no read answered within BACKEND_DOWN_MS; null
+  // once one answers. The Library shows it with Retry (`retryLibrary`) and the window's opening leaves onto it
+  // (components/Intro.tsx). Guard: probe-intro intro:failed, intro:dead
+  libraryError: string | null;
+  retryLibrary(): Promise<void>;
   // playlist
   playlist: string[]; playlistSettings: PlaylistSettings; playlistName: string | null; playlistNames: string[];
   // steam / workshop
@@ -467,7 +472,7 @@ export const useStore = create<State>((set, get) => ({
   scenePropsFolded: LS.get<boolean>("scenePropsFolded", false) === true,
   // the docked filter panel closed; remembered
   filterColHidden: LS.get<boolean>("browseFilterHidden", false), libFilterColHidden: LS.get<boolean>("libFilterHidden", false), filterDrawer: null,
-  libraryItems: [], libraryRead: false, libQuery: "", libSort: LS.get("libSort", 5), undoDepth: 0,
+  libraryItems: [], libraryRead: false, libraryError: null, libQuery: "", libSort: LS.get("libSort", 5), undoDepth: 0,
   playlist: [], playlistSettings: DEFAULT_PS, playlistName: null, playlistNames: [],
   steam: null, qrOpen: false, qrPng: null, pwLogin: null, steamTodo: null, libraryOps: [],
   steamCoolUntil: 0, steamCoolEnds: 0, steamCoolLeft: "", browseCooled: null,
@@ -485,6 +490,14 @@ export const useStore = create<State>((set, get) => ({
   // page shows (a failed /library taken as [] would say "Library is empty" for good while a wallpaper plays).
   async init() {
     eventsOpened.then(() => rereadPlaying(set, get));
+    // a library read unanswered by now: the backend is down, not slow, and the Library says so with Retry while this keeps
+    // trying. One that answered while a side read of its pass is still out shows now rather than wait for it.
+    // Guard: probe-intro intro:dead, intro:sideHang
+    setTimeout(() => {
+      if (get().libraryRead || get().libraryError) return;
+      if (libraryAnswer) set({ libraryItems: keepSame(get().libraryItems, libraryAnswer), libraryRead: true });
+      else set({ libraryError: BACKEND_DOWN_WORDS });
+    }, BACKEND_DOWN_MS);
     for (let i = 0; !(await get().resync()); i++) await new Promise((r) => setTimeout(r, Math.min(250 * 2 ** i, 2000)));
     await get().reload();
   },
@@ -864,6 +877,10 @@ export const useStore = create<State>((set, get) => ({
   dismissError() { set({ error: null }); },
 
   // ---- library ----
+  // Retry on the Library's error: everything read again, as at start (a refused read may have been the backend restarting)
+  async retryLibrary() {
+    if (await get().resync()) await get().reload();
+  },
   async loadLibrary() {
     const items = await api.library(), depth = (await api.undoDepth()).depth;
     set({ libraryItems: keepSame(get().libraryItems, items), libraryRead: true, undoDepth: depth });
@@ -1323,6 +1340,22 @@ function savePlaylistDebounced(get: () => State) {
   }, 200);
 }
 
+// How long the first reads may take before the backend counts as down. A slow start answers well inside it (.NET's first
+// run: the JIT, a big library's index read from a cold or spinning disk, a few seconds; the probe holds a read 10 s and
+// still sees the cards). A down backend (crashed, not started, its port refused while init retries) never answers, and
+// past this the window's opening would only be a logo with no way out: the Library shows the error with Retry instead,
+// and init keeps trying meanwhile. Counted from init, so the app's own code loading (seconds under Vite's dev server)
+// doesn't use it up. Guard: probe-intro intro:wait:10s, intro:dead
+const BACKEND_DOWN_MS = 15000;
+// the last library a read answered with, as soon as it answers (readBackend applies it with the rest of its pass)
+let libraryAnswer: LibraryItem[] | null = null;
+const BACKEND_DOWN_WORDS = "Liascape's backend isn't answering, so your library can't be shown.";
+// the backend's own words when it gave some (api/client.ts apiError), else its status
+function libraryFailedWords(e: unknown) {
+  const why = !(e instanceof ApiError) ? "its answer wasn't a library" : e.message.startsWith("/") ? `the backend answered ${e.status}` : e.message;
+  return `Couldn't read your library: ${why.replace(/\.$/, "")}.`;
+}
+
 // One read of everything the store mirrors (resync). A read fails → null → that piece stays as shown. Only the core
 // reads decide "unreachable" (a fetch TypeError — no answer, or cross-origin dev: an answer without CORS headers): a
 // side read that keeps failing (playlist names, undo depth, Steam status) must not keep init retrying forever.
@@ -1330,9 +1363,11 @@ type Setter = (p: Partial<State>) => void;
 async function readBackend(set: Setter, get: () => State): Promise<boolean> {
   let unreachable = false;
   const r = <T,>(p: Promise<T>, core = true) => p.then((v) => ({ v }), (e) => { if (core && e instanceof TypeError) unreachable = true; return null; });
+  let libFailed: unknown = null;
+  const libRead = api.library().then((v) => { libraryAnswer = v; return v; }, (e: unknown) => { libFailed = e; throw e; });
   const curQ = askCurrent(), hGen = hiddenGen;
   const [sources, themes, settings, cur, lib, pstate, names, depth, steam, todo, ops, hidden] = await Promise.all([
-    r(api.sources()), r(api.themes()), r(api.settings()), r(curQ.reply), r(api.library()), r(api.playlistState()),
+    r(api.sources()), r(api.themes()), r(api.settings()), r(curQ.reply), r(libRead), r(api.playlistState()),
     r(api.playlistNames(), false), r(api.undoDepth(), false), r(api.steamStatus(), false), r(api.steamTodo(), false),
     r(api.libraryOps(), false), r(api.hidden(), false),
   ]);
@@ -1356,7 +1391,9 @@ async function readBackend(set: Setter, get: () => State): Promise<boolean> {
     if (theme) { applyThemeVars(theme); p.theme = theme; }
   }
   if (cur) { if (curQ.fresh()) p.playingPath = cur.v?.path ?? null; p.keepCurrent = !!cur.v?.keep; p.scenesBlocked = cur.v?.scenesBlocked ?? null; if (curQ.holdFresh()) p.vramHold = cur.v?.vramHold ?? null; }
-  if (lib) { p.libraryItems = keepSame(st.libraryItems, lib.v); p.libraryRead = true; }
+  if (lib) { p.libraryItems = keepSame(st.libraryItems, lib.v); p.libraryRead = true; p.libraryError = null; }
+  // a live backend refused it: say so at once (no backend at all is init's to retry, until BACKEND_DOWN_MS)
+  else if (!st.libraryRead && libFailed && !(libFailed instanceof TypeError)) p.libraryError = libraryFailedWords(libFailed);
   if (pstate && !playlistBarSavePending) {
     p.playlist = pstate.v?.videoPaths ?? []; p.playlistSettings = pstate.v?.settings ?? DEFAULT_PS; p.playlistName = pstate.v?.name ?? null;
   }

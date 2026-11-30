@@ -55,6 +55,9 @@ export const Library = memo(function Library({ onShowInBrowse }: { onShowInBrows
   const libQuery = useStore((s) => s.libQuery);
   const setLibQuery = useStore((s) => s.setLibQuery);
   const libraryRead = useStore((s) => s.libraryRead);
+  // the first read refused, or none answered in time (store libraryError): why, until a read answers
+  const libraryError = useStore((s) => (s.libraryRead ? null : s.libraryError));
+  const retryLibrary = useStore((s) => s.retryLibrary);
   const welcomeOpen = useStore((s) => s.welcomeOpen);
   const libSort = useStore((s) => s.libSort);
   const playingPath = useStore((s) => s.playingPath);
@@ -174,6 +177,16 @@ export const Library = memo(function Library({ onShowInBrowse }: { onShowInBrows
   const welcome = useLinger(welcomeWanted ? "welcome" : null, WELCOME_OUT_MS, motion);
   const [swap, setSwap] = useState<{ wanted: boolean; entering: "welcome" | "grid" | null }>({ wanted: welcomeWanted, entering: null });
   if (swap.wanted !== welcomeWanted) setSwap({ wanted: welcomeWanted, entering: welcomeWanted ? "welcome" : "grid" });
+  // The first read's error in the grid's place, with Retry (it reads everything again, as at start): never a blank Library.
+  // Once a read answers it leaves over the grid (or the welcome) coming in, as the welcome does. Guard: probe-intro
+  // intro:failed, intro:dead (each also :off)
+  const libErr = useLinger(libraryError && items.length === 0 ? libraryError : null, WELCOME_OUT_MS, motion);
+  const [hadError, setHadError] = useState(false);
+  if (libraryError && !hadError) setHadError(true);
+  if (hadError && libraryRead) {
+    setHadError(false);
+    if (!welcomeWanted) setSwap({ wanted: welcomeWanted, entering: "grid" });
+  }
   useEffect(() => {
     if (!swap.entering) return;
     const t = setTimeout(() => setSwap((x) => ({ ...x, entering: null })), SWAP_IN_MS);
@@ -307,11 +320,12 @@ export const Library = memo(function Library({ onShowInBrowse }: { onShowInBrows
   const sideItem = shown.value ? byPath[shown.value] ?? null : null;
 
   // nothing read yet: an empty page, never the welcome for a library that is only on its way
-  if (!libraryRead && items.length === 0) return null;
+  if (!libraryRead && items.length === 0 && !libErr.value) return null;
 
   return (
     <>
     <div className={`scroll lib-scroll${welcome.value ? " has-welcome" : ""}`} ref={smoothRef} onClick={onBgClick} onPointerDown={welcomeWanted ? undefined : onMarquee}>
+      {libErr.value && <NoMatch kind="libError" text={libErr.value} clear="Retry" onClear={() => void retryLibrary()} leaving={libErr.closing} />}
       {welcome.value && <Welcome empty={items.length === 0} entering={swap.entering === "welcome"} leaving={welcome.closing} />}
       {!welcomeWanted && <>
       <WsSetLoad scope="library" />

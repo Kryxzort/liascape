@@ -160,6 +160,11 @@ Advance-on-end off: a timer; on: the same value is the minimum and `MaxPlaySecon
 
 ## UI
 
+### Hold the window's opening for a slow backend, up to 15 s — 2026-11-30
+The logo waits for the first library read as a loading screen (its ring repeating) and turns into the cards, replacing
+a 1.2 s cap that lifted onto a blank Library. Past `BACKEND_DOWN_MS` (`app/ui/src/store/index.ts`) the backend counts as
+down: the logo lifts onto the Library's error with Retry. Probe-intro intro:wait:*, intro:failed, intro:dead.
+
 ### One sidebar for an item, the same on both tabs — 2026-11-27
 Two copies drifted: `components/ItemSide.tsx` serves both tabs. Right-click opens it, so a card menu at the pointer
 collides (tried, reverted): Hide and Unsubscribe are its actions. Hide only hides, per grid. Probe-hidden `same:*`.

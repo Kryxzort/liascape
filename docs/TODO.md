@@ -43,15 +43,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        recent; typing searches the whole library. Look: a centre carousel of 5–7 large animated previews over a dimmed,
        blurred desktop, the centre one larger with its title under it and a search box below; left / right moves.
 
-33. [ ] (owner) The window's opening waits for a slow backend instead of lifting away at 1.2 s (`HOLD_MAX_MS`,
-       `components/Intro.tsx`): while the first library read is on its way the logo stays as a loading screen and shows
-       that it is waiting (a slow breath or the accent ring repeating, never a spinner), then turns into the first cards
-       as it does now. A read that fails, or none answered after a long bound (the backend down, not slow), lifts the
-       logo onto the Library's error with Retry (the § UI item "A first `/library` read that fails"). Motion off: the
-       logo holds still with a quiet "Loading…" under it after a moment. Input passes through it as now. Guard:
-       probe-intro cells for a 3 s and a 10 s first read (it turns into the cards), a failed read and a dead backend
-       (it lifts onto the error), each with motion on and off.
-
 34. [ ] (owner) The look toggles are checked once, not a cell per element: (a) a lint rule in `npm run lint` refuses a
        literal colour (hex, `rgb()`, named) in `app/ui/src` CSS and TSX outside the theme variables, except an
        allow-list where each entry says why (the black depth shadows, white text over card pictures, …); the 81 literal
@@ -268,8 +259,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       page: `AppOps.Trash` (`src/backend/Web/AppOps.cs`) broadcasts nothing, so the Library keeps the card and the live
       background (`components/WallpaperBg.tsx`) a removed video until the next library read. Broadcast `library-synced`
       on a trash and an undo. Guard: probe-settings `bg:removed` with the trash posted by the probe.
-- [ ] A first `/library` read that fails leaves the Library blank until a later read (`libraryRead` stays false,
-      `store/index.ts`; the welcome and empty states wait on it): show an error with Retry there instead.
 - [ ] probe-filters `search:keep` fails inside the whole probe and passes alone: "840 px, room: after a blur holding
       "k1" it is folded reading "k1" (want open)". An earlier cell leaves something that takes the status slot's room (a
       wallpaper playing, the bar's width); make the cell set up its own state.

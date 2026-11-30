@@ -13,9 +13,8 @@
 //                     deadlines: the overlay never takes a pointer event, the UI shows through (the ground under half) by
 //                     SEE_MS after the logo starts and by USABLE_MS after the page's navigation began, the overlay is gone
 //                     by END_MS after the logo starts. Screenshots intro-plays-{in,mid,open}.png
-//   intro:slowData    the first data in after the old 700 ms hold but within HOLD_MAX_MS of the logo (a stubbed /settings,
-//                     answered SLOW_DATA_MS after the logo's first frame; the 8-screen library): the hand-over plays, not
-//                     the lift
+//   intro:slowData    the first data in a little after a quick start's hold (a stubbed /settings, answered SLOW_DATA_MS
+//                     after the logo's first frame; the 8-screen library): the hand-over plays, not the lift
 //   intro:cards       the hand-over, on a library of 8 screens (a stubbed /library): as the ground dissolves no card of the
 //                     Library shows; the logo splits into one tile per card of its first row (all of them, in its order),
 //                     the tiles together covering the whole logo box; each glides through in-between places, lands on its
@@ -30,8 +29,24 @@
 //   intro:fallback:empty  an empty library (a stubbed /library): no tiles, the logo lifts away (grows, fades) as before
 //   intro:fallback:tab    another page showing when the cover dissolves (Browse, opened by a script's click): no tiles, the
 //                     logo lifts away
-//   intro:fallback:late   the first data not in by HOLD_MAX_MS (a stubbed /settings, answered 2.4 s late): the cover
-//                     dissolves anyway (no earlier than HELD_MS), no tiles, the logo lifts away, within the HOLD_MAX_MS deadlines
+//   intro:wait:3s, intro:wait:10s  a slow backend: the first /library read answered 3 s / 10 s after the logo's first
+//                     frame (the 8-screen library). The logo stays as a loading screen, the cover closed until the data is in;
+//                     past a quick start's hold (Intro.tsx WAIT_CUE_MS) its accent ring ripples off it again and again, the
+//                     same ripple as its first, the logo itself still and no words; then it turns into the cards (the
+//                     hand-over) within the usual deadlines counted from the data. Screenshot intro-wait-<n>s.png (a ripple)
+//   intro:wait:3s:off, intro:wait:10s:off  the same with "Smooth window animations" off: the logo holds still, a quiet
+//                     "Loading…" fades in under it after a moment (opacity alone), no ring; once the data is in, the logo,
+//                     the words and the ground fade out in place onto the cards, which show throughout. Screenshot
+//                     intro-wait-<n>s-off.png
+//   intro:failed, intro:failed:off  the first /library read refused (a stubbed 500 with the backend's words): the cover
+//                     opens at once and the logo lifts away (motion off: fades) onto the Library's error, its words and
+//                     Retry; Retry, the backend answering again, brings the cards. Screenshot intro-failed[-off].png
+//   intro:sideHang    the library read answered at once but a side read of the same first pass (/library/ops) held past the
+//                     store's bound: no "backend isn't answering" error; at the bound the library that came shows, the
+//                     logo turning into its cards
+//   intro:dead, intro:dead:off  the backend down (every request refused, as a closed port): the logo waits with its cue
+//                     until the store's bound (store BACKEND_DOWN_MS), never sooner, then lifts away (fades) onto the
+//                     Library's error with Retry; Retry once it is back up brings the cards. Screenshot intro-dead[-off].png
 //   intro:once        the same window loaded again with `?intro` (a reload: Vite's, the renderer recovery's): nothing plays
 //   intro:click       a Ctrl+click on a card of the second row before it has joined (the 8-screen library): the card is
 //                     selected at once, and the opening plays on to its end (the same hand-over and reading order, the
@@ -48,6 +63,10 @@
 //   look:toggles      Glow effects off + the live wallpaper behind every tab: no accent halo on the logo or the tiles (the
 //                     depth shadows stay), the tiles still hand over, the ground covers the wallpaper and the UI until it
 //                     dissolves; screenshots intro-toggles-{mid,cards}.png
+//   look:waitToggles  Glow effects off + the live wallpaper behind every tab, a 3 s first read: the waiting logo has no
+//                     accent halo, its ring ripples, the ground covers the wallpaper while it waits, then the hand-over; a
+//                     refused read's error in the Library has its words shadowed over the wallpaper. Screenshots
+//                     intro-waitToggles-{mid,error}.png
 //   look:themePartial a kept theme missing colours: the opening plays, in the default theme's colours
 //   look:theme        a light theme (Catppuccin Latte, at the window before): the ground in the theme's colour from its
 //                     first frame (the store's kept theme, applied by index.html), the Lavender logo, the ring in the
@@ -78,11 +97,13 @@ const RISE_BELOW = 10;   // px: a rising card's first shown frame sits this far 
 const OVER_PX = 0.75;    // px: past its place by more than this (the measurement's resolution), it overshot
 const SETTLE_PX = 0.5;   // px: on its place at the end
 const USABLE_MS = 2500;  // from the page's navigation start to the UI showing through: the user's whole wait
-const LATE = { see: 1550, end: 1750 }; // the same two with the cover opening at HOLD_MAX_MS 1200 instead of REVEAL_MS
 const LAND_PX = 3;       // a landed tile on its card's box: subpixel layout and a frame's last spring residue
-const HELD_MS = 1100;    // the cover opening later than this after the logo started: it waited for HOLD_MAX_MS (1200)
-const SLOW_DATA_MS = 1050; // intro:slowData's first data, this long after the logo's first frame: after the old hold (700 ms
-                         // from a logo the app's code drew, about 200 ms after the page's first frame) and within HOLD_MAX_MS
+const SLOW_DATA_MS = 1050; // intro:slowData's first data, this long after the logo's first frame: well past REVEAL_MS
+const WAIT_CUE_MS = 1200; // Intro.tsx WAIT_CUE_MS: the waiting cue (the ring again, or "Loading…") from here on
+const CUE_SLACK_MS = 250; // the cue's start: its timer, a frame, the sampler's own frame
+const RING_CYCLE_MS = 1600; // index.css intro-ring-wait: one ripple per cycle
+const DOWN_MS = 15000;   // store BACKEND_DOWN_MS: from the store's first read (after the logo) to "the backend is down"
+const DOWN_LATE_MS = 3000; // the bound's end after the logo: the app's code loading and its first read (the matrix's stack)
 const FIRST_MS = 280;    // the first drawn frames judged: up to here the cover is closed whatever the data does
 const LOGO_PART = 0.5;   // a screencast frame shows the logo when this share of its middle differs from the ground beside it
 const SHOWN = 0.05;      // a card's opacity as seen above this: shown
@@ -95,12 +116,12 @@ async function http(method, p, body) {
 }
 async function setSettings(patch) { const s0 = (await http("GET", "/settings")).json; await http("POST", "/settings", { ...s0, ...patch }); }
 
-// per animation frame from the document's first script, for 3 s: the overlay's phase, whether the window's centre hits it,
+// per animation frame from the document's first script, for `ms` (3 s unless a cell waits longer): the overlay's phase, whether the window's centre hits it,
 // the ground's colours on its first frame, and for each part its first rendered match as motion-off.js records it ([t, opacity as seen, x, y, w, h] / [t, null]).
 // `t` = ms since the page's navigation began (performance.now's origin). `cards`: per frame, every hand-over tile as
 // [key, opacity as seen, x, y, w, h, its card's box in the same frame [x, y, w, h] | null]. `grid`: per frame, every Library
 // card in the grid's view as [key, opacity as seen (0 when not visible), x, y, w].
-const SAMPLER = `(() => { const S = { root: ".intro", bg: ".intro-bg", logo: ".intro-logo", tile: ".intro-tile", ring: ".intro-ring" };
+const SAMPLER = (ms = 3000) => `(() => { const S = { root: ".intro", bg: ".intro-bg", logo: ".intro-logo", tile: ".intro-tile", ring: ".intro-ring", words: ".intro-wait" };
   const out = { phase: [], hit: [], ui: null, firstBg: null, cards: [], grid: [] }; for (const k in S) out[k] = [];
   const seen = (e) => { let op = 1; for (let x = e; x && x.nodeType === 1; x = x.parentElement) op *= +getComputedStyle(x).opacity; return +op.toFixed(3); };
   const box = (e) => { const r = e.getBoundingClientRect(); return [+r.x.toFixed(1), +r.y.toFixed(1), +r.width.toFixed(1), +r.height.toFixed(1)]; };
@@ -126,7 +147,7 @@ const SAMPLER = `(() => { const S = { root: ".intro", bg: ".intro-bg", logo: ".i
       if (!e) { out[k].push([t, null]); continue; }
       let op = 1; for (let x = e; x && x.nodeType === 1; x = x.parentElement) op *= +getComputedStyle(x).opacity;
       const r = e.getBoundingClientRect(); out[k].push([t, +op.toFixed(3), +r.x.toFixed(1), +r.y.toFixed(1), +r.width.toFixed(1), +r.height.toFixed(1)]); }
-    if (t < 3000) requestAnimationFrame(f); else out.done = true; };
+    if (t < ${ms}) requestAnimationFrame(f); else out.done = true; };
   requestAnimationFrame(f); })();`;
 
 let win = null;
@@ -134,19 +155,25 @@ const js = (code) => win.webContents.executeJavaScript(code);
 async function shot(name) { const img = await win.webContents.capturePage(); fs.writeFileSync(path.join(OUT, `intro-${name}.png`), img.toPNG()); }
 
 // the page's own answers changed before its first request: `empty` / `few` = GET /library answers no items / its first 2, `many`
-// = its items 8 times over (each copy its own path, the same pictures: rows to join and room to scroll), `late` = GET
-// /settings answers 2.4 s late (the first data, read as one, comes in after HOLD_MAX_MS), `slow` = `many` with GET /settings
-// answered SLOW_DATA_MS after the page's first frame (the sampler's)
-const STUB = (kind) => `(() => { const f = window.fetch.bind(window), many = ${J(kind)} === "many" || ${J(kind)} === "slow";
+// = its items 8 times over (each copy its own path, the same pictures: rows to join and room to scroll), `slow` = `many`
+// with GET /settings answered SLOW_DATA_MS after the page's first frame (the sampler's), `wait` = `many` with GET /library
+// answered `ms` after it, `sideHang` = `many` with GET /library/ops (a side read) held 30 s, `failed` = GET /library refused with the backend's words (a 500), `dead` = every request refused
+// as by a closed port (a TypeError, as fetch throws); the last two until the cell sets window.__libUp (the backend back)
+const STUB = (kind, ms = 0) => `(() => { const f = window.fetch.bind(window), many = ["many", "slow", "wait", "sideHang"].includes(${J(kind)});
   window.fetch = async (u, o) => { const p = new URL(String(u?.url ?? u), location.href).pathname, get = !o?.method || o.method === "GET";
+    if (${J(kind)} === "dead" && !window.__libUp) throw new TypeError("Failed to fetch");
+    if (${J(kind)} === "failed" && get && p === "/library" && !window.__libUp)
+      return new Response(JSON.stringify({ error: "the library's index can't be read" }), { status: 500, headers: { "Content-Type": "application/json" } });
+    if (${J(kind)} === "sideHang" && get && p === "/library/ops") { await new Promise((ok) => setTimeout(ok, 30000)); return f(u, o); }
+    if (${J(kind)} === "wait" && get && p === "/library") { const at = (window.__intro?.phase[0]?.[0] ?? 0) + ${ms};
+      await new Promise((ok) => setTimeout(ok, Math.max(0, at - performance.now()))); }
     // the copies have no files: the backend is never asked to make their previews ahead (it would work at files that aren't there
     // through the cells after this one)
     if (many && p === "/previews/seen") return new Response(null, { status: 204 });
-    if (${J(kind)} === "late" && get && p === "/settings") { await new Promise((r) => setTimeout(r, 2400)); return f(u, o); }
     if (${J(kind)} === "slow" && get && p === "/settings") { const r = await f(u, o);
       const at = (window.__intro?.phase[0]?.[0] ?? 0) + ${SLOW_DATA_MS};
       await new Promise((ok) => setTimeout(ok, Math.max(0, at - performance.now()))); return r; }
-    if (${J(kind)} !== "late" && get && p === "/library") { const r = await f(u, o); const all = await r.json();
+    if (${J(kind)} !== "failed" && ${J(kind)} !== "dead" && get && p === "/library") { const r = await f(u, o); const all = await r.json();
       const out = ${J(kind)} === "empty" ? [] : ${J(kind)} === "few" ? all.slice(0, 2)
         : Array.from({ length: 8 }, (_, n) => all.map((it) => (n ? { ...it, videoPath: it.videoPath + ".copy" + n, title: it.title + " " + n } : it))).flat();
       return new Response(JSON.stringify(out), { status: r.status, headers: { "Content-Type": "application/json" } }); }
@@ -156,15 +183,15 @@ const STUB = (kind) => `(() => { const f = window.fetch.bind(window), many = ${J
 // shell's ask to the address. `cast`: the window's frames as Chromium draws them, from the page's first one (a CDP screencast
 // started on the blank page before it; a frame counts once the navigation has committed): an array filled as they come,
 // [{ t (ms, this process's clock), png }]
-async function open({ intro = true, reduced = false, stub = null, cast = false } = {}) {
+async function open({ intro = true, reduced = false, stub = null, stubMs = 0, cast = false, sampleMs = 3000 } = {}) {
   // the new one before the old one goes: with no window left the app would quit
   const old = win;
   win = new BrowserWindow({ show: true, useContentSize: true, width: 1200, height: 800, webPreferences: { backgroundThrottling: false } });
   if (old) { try { old.webContents.debugger.detach(); } catch { /* not attached */ } old.destroy(); }
   await win.loadURL("about:blank"); // a page first: the debugger's Page domain needs a renderer
   const d = win.webContents.debugger; d.attach("1.3"); await d.sendCommand("Page.enable");
-  await d.sendCommand("Page.addScriptToEvaluateOnNewDocument", { source: SAMPLER });
-  if (stub) await d.sendCommand("Page.addScriptToEvaluateOnNewDocument", { source: STUB(stub) });
+  await d.sendCommand("Page.addScriptToEvaluateOnNewDocument", { source: SAMPLER(sampleMs) });
+  if (stub) await d.sendCommand("Page.addScriptToEvaluateOnNewDocument", { source: STUB(stub, stubMs) });
   await d.sendCommand("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: reduced ? "reduce" : "" }] });
   win.focus();
   let frames = null;
@@ -213,7 +240,7 @@ function firstFrames(frames, shot, v) {
 }
 async function until(fn, ms = 6000) { const t0 = Date.now(); while (Date.now() - t0 < ms) { const v = await fn().catch(() => null); if (v) return v; await sleep(15); } return null; }
 const phaseNow = () => js(`document.querySelector(".intro")?.dataset.phase ?? ""`);
-const frames = () => until(() => js(`window.__intro?.done ? window.__intro : null`), 8000);
+const frames = (ms = 3000) => until(() => js(`window.__intro?.done ? window.__intro : null`), ms + 5000);
 
 // ---- reading the samples ----
 const shown = (f) => f && f[1] != null && f[1] > 0.02;
@@ -227,13 +254,13 @@ const timing = (s) => {
   const play = firstPhase(s, "play"), gone = goneAt(s), see = seeAt(s);
   return { play, open: firstPhase(s, "open"), gone, see, ui: s.ui, line: `ui ${s.ui} play ${play} open ${firstPhase(s, "open")} seen ${see} gone ${gone} (ms since navigation)` };
 };
-function deadlines(s, v, { see = SEE_MS, end = s.cards.some(([, a]) => a.length) ? END_CARDS_MS : END_MS } = {}) {
+function deadlines(s, v, { see = SEE_MS, end = s.cards.some(([, a]) => a.length) ? END_CARDS_MS : END_MS, usable = USABLE_MS } = {}) {
   const tm = timing(s);
   const held = s.hit.filter((x) => x[1] === true).length;
   if (held) v.push(`the overlay took the pointer in ${held} frames (it must never hold input)`);
   if (tm.play == null) { v.push(`the logo never started (${tm.line})`); return tm; }
   if (tm.see == null || tm.see - tm.play > see) v.push(`the UI showed through ${tm.see == null ? "never" : `${tm.see - tm.play} ms`} after the logo started (want ≤ ${see})`);
-  if (tm.see != null && tm.see > USABLE_MS) v.push(`the UI showed through only ${tm.see} ms after the navigation (want ≤ ${USABLE_MS})`);
+  if (tm.see != null && tm.see > usable) v.push(`the UI showed through only ${tm.see} ms after the navigation (want ≤ ${usable})`);
   if (tm.gone == null || tm.gone - tm.play > end) v.push(`the overlay was gone ${tm.gone == null ? "never" : `${tm.gone - tm.play} ms`} after the logo started (want ≤ ${end})`);
   return tm;
 }
@@ -264,8 +291,9 @@ const firstRow = () => js(`(() => { const cs = [...document.querySelectorAll(".l
 // lands on its card as drawn in the same frame, fades out over it; then the cards show
 async function handedOver(s, tm, want, v, { onTop = true, motion = true } = {}) {
   const by = tileFrames(s), keys = [...by.keys()];
-  // the cover opened at HOLD_MAX_MS without the first data (the lift, rightly): nothing here can show the hand-over
-  if (!keys.length && tm.open != null && tm.open - tm.play > HELD_MS) v.push(`the cover opened ${tm.open - tm.play} ms after the logo started, at HOLD_MAX_MS: the first data came late (a loaded machine?) — proved nothing`);
+  // the cover opened with no card built under it (the lift, rightly): nothing here can show the hand-over
+  const builtAtOpen = s.grid.find(([t]) => tm.open != null && t >= tm.open)?.[1].length;
+  if (!keys.length && tm.open != null && !builtAtOpen) v.push(`the cover opened ${tm.open - tm.play} ms after the logo started with no card built under it — proved nothing`);
   else if (J(keys) !== J(want)) v.push(`tiles for ${J(keys)} (want one per card of the first row: ${J(want)})`);
   const L = s.logo.filter((f) => tm.open != null && f[0] < tm.open && shown(f)).at(-1);
   if (!L) v.push("no logo box before the hand-over — proved nothing");
@@ -499,8 +527,8 @@ app.whenReady().then(async () => {
         // the first data's arrival, as the page saw it: the frame its first card was in the grid
         const inAt = s.grid.find(([, a]) => a.length)?.[0];
         console.log(`        the first data in ${inAt == null ? "never" : `${inAt - tm.play} ms`} after the logo's first frame`);
-        if (inAt == null || inAt - tm.play < 750 || inAt - tm.play > HELD_MS) return [...v, `the first data came in ${inAt == null ? "never" : `${inAt - tm.play} ms`} after the logo's first frame (want between the old hold and HOLD_MAX_MS: 750–${HELD_MS}) — proved nothing`];
-        if (!s.cards.some(([, a]) => a.length)) v.push(`the logo lifted away though the first data came in within HOLD_MAX_MS (the cover opened ${tm.open == null ? "never" : `${tm.open - tm.play} ms`} after the logo's first frame; want the hand-over)`);
+        if (inAt == null || inAt - tm.play < 750) return [...v, `the first data came in ${inAt == null ? "never" : `${inAt - tm.play} ms`} after the logo's first frame (want ≥ 750: past a quick start's hold) — proved nothing`];
+        if (!s.cards.some(([, a]) => a.length)) v.push(`the logo lifted away though the first data came in (the cover opened ${tm.open == null ? "never" : `${tm.open - tm.play} ms`} after the logo's first frame; want the hand-over)`);
       }
       const row = await firstRow();
       if (!row?.length) return [...v, "no cards in the Library's first row — proved nothing"];
@@ -523,18 +551,15 @@ app.whenReady().then(async () => {
     await cardsCell("intro:slowData", "slow", null, { see: SLOW_DATA_MS + SEE_MS, end: SLOW_DATA_MS + END_CARDS_MS });
 
     // nothing to land on: the lift as before
-    const liftCell = (name, stub, before, budget) => cell(name, async () => {
+    const liftCell = (name, stub, before) => cell(name, async () => {
       await open({ stub });
       if (before && !(await until(async () => (await phaseNow()) === "play"))) return ["the logo never started"];
       if (before) { const r = await before(); if (r) return [r]; }
       const s = await frames(); if (!s) return ["the sampler never finished"];
-      const v = [], tm = deadlines(s, v, budget);
+      const v = [], tm = deadlines(s, v);
       console.log(`        ${tm.line}`);
       if (tm.play == null) return v;
       lifted(s, tm, v);
-      if (budget && !(await until(async () => (await js(`document.querySelectorAll(".lib-scroll .card").length`)) || null, 2500)))
-        v.push("the late data never built the Library — proved nothing");
-      if (budget && tm.open != null && tm.open - tm.play < HELD_MS) v.push(`the cover opened ${tm.open - tm.play} ms after the logo started, before HOLD_MAX_MS (want ≥ ${HELD_MS}: the first data was late) — proved nothing`);
       return v;
     });
     await liftCell("intro:fallback:empty", "empty", async () => {
@@ -549,10 +574,150 @@ app.whenReady().then(async () => {
       if (!on) return "Browse never showed under the logo — proved nothing";
       return (await phaseNow()) === "play" ? null : `the phase was ${await phaseNow()} once Browse showed (want play) — proved nothing`;
     });
-    await liftCell("intro:fallback:late", "late", async () => {
-      await sleep(400);
-      return (await js(`document.querySelectorAll(".lib-scroll .card").length`)) ? "the cards were in before HOLD_MAX_MS — proved nothing" : null;
-    }, LATE);
+
+    // A slow or down backend: the logo waits as a loading screen with its cue, then turns into the cards (a slow first
+    // read) or lifts onto the Library's error with Retry (a refused read, a backend down past the store's bound). `off`:
+    // "Smooth window animations" was off at the window before (the caller set it), so this one plays still.
+    // the ring's ripples between `from` and `to` (ms): each a run of frames it shows in, as [its first frame, frames wider
+    // than 110 % of the logo]
+    const ripples = (s, from, to, restW) => {
+      const out = []; let cur = null;
+      for (const f of s.ring) {
+        if (f[0] < from || f[0] >= to) continue;
+        if (shown(f)) { if (!cur) out.push(cur = [f[0], 0]); if (f[4] > restW * 1.1) cur[1]++; } else cur = null;
+      }
+      return out;
+    };
+    // the cue while the logo waits (up to `upto`, ms since navigation): motion on, the ring again and again past a quick
+    // start's hold and the logo itself still, no words; off, "Loading…" fading in under the still logo after a moment, no ring
+    const cued = (s, tm, upto, off, v) => {
+      const restW = restWidth(s, tm);
+      if (!restW) { v.push("the logo never showed — proved nothing"); return ""; }
+      const cueAt = tm.play + WAIT_CUE_MS;
+      if (off) {
+        const w = s.words.filter((f) => f[0] >= tm.play);
+        const first = w.find(shown)?.[0];
+        if (first == null) v.push(`no "Loading…" under the still logo while it waited ${upto - tm.play} ms`);
+        else if (first < cueAt - 50 || first > cueAt + CUE_SLACK_MS) v.push(`"Loading…" showed ${first - tm.play} ms after the logo (want after a moment: ${WAIT_CUE_MS}–${WAIT_CUE_MS + CUE_SLACK_MS})`);
+        v.push(...MO.judge("the words", w, { appear: true, leave: true }));
+        if (s.ring.some((f) => f[1] != null && f[1] > 0.02)) v.push("the ring showed with motion off");
+        return `words from ${first == null ? "never" : first - tm.play} ms (${MO.brief(w)})`;
+      }
+      const rs = ripples(s, cueAt - 100, upto, restW);
+      const want = Math.max(1, Math.floor((upto - cueAt) / RING_CYCLE_MS));
+      if (rs.length < want) v.push(`the ring rippled ${rs.length} times while the logo waited ${upto - tm.play} ms (want ≥ ${want}: one each ${RING_CYCLE_MS} ms past ${WAIT_CUE_MS})`);
+      else if (rs[0][0] > cueAt + CUE_SLACK_MS) v.push(`the waiting cue started ${rs[0][0] - tm.play} ms after the logo (want ≤ ${WAIT_CUE_MS + CUE_SLACK_MS})`);
+      const flat = rs.filter(([, wide]) => wide < MID);
+      if (flat.length) v.push(`${flat.length} of ${rs.length} ripples never spread past 110 % of the logo in ${MID} frames`);
+      const still = s.tile.filter((f) => f[0] >= tm.play + 700 && f[0] < upto && shown(f));
+      const range = (i) => Math.max(...still.map((f) => f[i])) - Math.min(...still.map((f) => f[i]));
+      if (still.length < MID) v.push(`only ${still.length} frames of the waiting logo — proved nothing`);
+      else { const spread = Math.max(range(2), range(3), range(4), range(5));
+        if (spread > 0.75) v.push(`the logo itself moved while it waited (its box over ${spread.toFixed(1)} px; want it still, the ring alone)`); }
+      if (s.words.some(shown)) v.push("\"Loading…\" showed with motion on (the ring is the cue)");
+      return `${rs.length} ripples at ${J(rs.map(([t]) => t - tm.play))} ms`;
+    };
+    // the first /library read answered `waitMs` after the logo's first frame
+    const waitCell = (name, waitMs, off) => cell(name, async () => {
+      if (off) { await open(); await frames(); }
+      const sampleMs = waitMs + 2500;
+      await open({ stub: "wait", stubMs: waitMs, sampleMs });
+      let anim = null;
+      if (await until(async () => (await phaseNow()) === "play")) {
+        // mid-wait: in a ripple (motion on: the cue's second one), the words in (off)
+        await sleep(WAIT_CUE_MS + (off ? 500 : RING_CYCLE_MS + 150));
+        anim = await props();
+        await shot(`wait-${waitMs / 1000}s${off ? "-off" : ""}`);
+      }
+      const s = await frames(sampleMs); if (!s) return ["the sampler never finished"];
+      const v = [], tm = deadlines(s, v, { see: waitMs + SEE_MS, end: waitMs + (off ? END_MS : END_CARDS_MS), usable: waitMs + USABLE_MS });
+      console.log(`        ${tm.line}`);
+      if (tm.play == null) return v;
+      const inAt = s.grid.find(([, a]) => a.length)?.[0];
+      if (inAt == null || inAt - tm.play < waitMs - 100) return [...v, `the first data came in ${inAt == null ? "never" : `${inAt - tm.play} ms`} after the logo's first frame (want ${waitMs}) — proved nothing`];
+      if (tm.open == null || tm.open < inAt - 20) v.push(`the cover opened ${tm.open == null ? "never" : `${tm.open - tm.play} ms`} after the logo, before the first data (in at ${inAt - tm.play} ms): it must wait for it`);
+      const cue = cued(s, tm, tm.open ?? inAt, off, v);
+      console.log(`        the data in at ${inAt - tm.play} ms; cue: ${cue}; animates ${J(anim)}`);
+      if (off) {
+        const bad = (anim ?? []).filter((p) => p !== "opacity");
+        if (bad.length) v.push(`animates ${bad.join(", ")} with motion off (only opacity)`);
+        const after = (fr) => fr.filter((f) => f[0] >= tm.play - 20);
+        v.push(...MO.judge("the logo", after(s.tile)));
+        v.push(...MO.judge("the logo", after(s.logo), { leave: true }));
+        v.push(...MO.judge("the ground", after(s.bg), { leave: true }));
+        if (s.cards.some(([, x]) => x.length)) v.push("hand-over tiles flew with motion off");
+        const dim = s.grid.filter(([t]) => t >= inAt + 50).flatMap(([t, a]) => a.filter((f) => f[1] < 0.99).map((f) => [t, f[0], f[1]]));
+        if (dim.length) v.push(`cards hidden or joining with motion off (${dim.length} card frames, e.g. ${J(dim[0])})`);
+        return v;
+      }
+      const row = await firstRow();
+      if (!row?.length) return [...v, "no cards in the Library's first row — proved nothing"];
+      await handedOver(s, tm, row, v);
+      joined(s, tm, row, v);
+      return v;
+    });
+    // the first /library read refused (`failed`) or the backend down (`dead`): the logo leaves onto the Library's error with
+    // Retry, and Retry with the backend back brings the cards
+    const errorCell = (name, kind, off) => cell(name, async () => {
+      if (off) { await open(); await frames(); }
+      const dead = kind === "dead", late = dead ? DOWN_MS + DOWN_LATE_MS : 0, sampleMs = late + 3000;
+      await open({ stub: kind, sampleMs });
+      const s = await frames(sampleMs); if (!s) return ["the sampler never finished"];
+      const v = [], tm = deadlines(s, v, dead ? { see: late + SEE_MS, end: late + END_MS, usable: late + USABLE_MS } : {});
+      console.log(`        ${tm.line}`);
+      if (tm.play == null) return v;
+      if (dead) {
+        if (tm.open != null && tm.open - tm.play < DOWN_MS - 100) v.push(`the cover opened ${tm.open - tm.play} ms after the logo with the backend down (want it to wait the store's bound, ${DOWN_MS} ms from its first read)`);
+        console.log(`        cue: ${cued(s, tm, tm.open ?? tm.play + DOWN_MS, off, v)}`);
+      }
+      if (off) {
+        const after = (fr) => fr.filter((f) => f[0] >= tm.play - 20);
+        v.push(...MO.judge("the logo", after(s.tile)));
+        v.push(...MO.judge("the logo", after(s.logo), { leave: true }));
+        v.push(...MO.judge("the ground", after(s.bg), { leave: true }));
+      } else lifted(s, tm, v);
+      // the Library's error under it: its words and Retry, in the grid's place
+      const err = await until(() => js(`(() => { const e = document.querySelector('.app[data-page="library"] .lib-scroll [data-wf-none="libError"]');
+        if (!e || +getComputedStyle(e).opacity < 0.99) return null; const b = e.querySelector("button");
+        return { text: e.querySelector("span")?.textContent ?? "", button: b?.textContent ?? null, cards: document.querySelectorAll(".lib-scroll .card").length }; })()`), 2500);
+      if (!err) return [...v, `no error with Retry in the Library once the logo left (${await js(`document.querySelector(".lib-scroll")?.textContent.slice(0, 120) ?? "no .lib-scroll"`)})`];
+      console.log(`        the error: ${J(err)}`);
+      await shot(`${kind}${off ? "-off" : ""}`);
+      if (err.button !== "Retry") v.push(`the error's button reads ${J(err.button)} (want Retry)`);
+      if (!/library/i.test(err.text)) v.push(`the error's words don't say the library couldn't be read: ${J(err.text)}`);
+      if (!dead && !err.text.includes("the library's index can't be read")) v.push(`the error doesn't carry the backend's own words: ${J(err.text)}`);
+      // the backend back: nothing reads the library again by itself after a refused read (a live backend said no), Retry does
+      await js(`window.__libUp = true`);
+      if (!dead) { await sleep(400); if (await js(`document.querySelectorAll(".lib-scroll .card").length`)) v.push("the cards came without Retry — proved nothing"); }
+      await js(`document.querySelector('.lib-scroll [data-wf-none="libError"] button')?.click()`);
+      const back = await until(() => js(`(() => { const c = document.querySelector(".lib-scroll .grid > .card"); if (!c || document.querySelector('[data-wf-none="libError"]')) return null;
+        let op = 1; for (let x = c; x && x.nodeType === 1; x = x.parentElement) op *= +getComputedStyle(x).opacity;
+        return op >= 0.99 && getComputedStyle(c).visibility === "visible" ? document.querySelectorAll(".lib-scroll .grid > .card").length : null; })()`), 3000);
+      if (!back) v.push(`Retry with the backend back didn't bring the cards (${await js(`document.querySelectorAll(".lib-scroll .card").length`)} cards, the error ${await js(`document.querySelector('[data-wf-none="libError"]') ? "still there" : "gone"`)})`);
+      return v;
+    });
+    await cell("intro:sideHang", async () => {
+      const sampleMs = DOWN_MS + DOWN_LATE_MS + 2500;
+      await open({ stub: "sideHang", sampleMs });
+      const s = await frames(sampleMs); if (!s) return ["the sampler never finished"];
+      const late = DOWN_MS + DOWN_LATE_MS;
+      const v = [], tm = deadlines(s, v, { see: late + SEE_MS, end: late + END_CARDS_MS, usable: late + USABLE_MS });
+      console.log(`        ${tm.line}`);
+      if (tm.play == null) return v;
+      if (tm.open != null && tm.open - tm.play < DOWN_MS - 100) v.push(`the cover opened ${tm.open - tm.play} ms after the logo, before the store's bound, with the side read still held — proved nothing`);
+      const err = await js(`document.querySelector('[data-wf-none="libError"]')?.textContent ?? null`);
+      if (err) v.push(`the Library says ${J(err)} though its read answered (a side read was slow, not the backend down)`);
+      const shownCards = s.grid.at(-1)?.[1].filter((f) => f[1] > 0.99).length ?? 0;
+      if (!shownCards) v.push("no card shown once the bound passed (the library had answered)");
+      const row = await firstRow();
+      if (row?.length && s.cards.some(([, a]) => a.length)) await handedOver(s, tm, row, v);
+      else if (!err) v.push("the logo didn't turn into the cards that had come (no hand-over)");
+      return v;
+    });
+    await waitCell("intro:wait:3s", 3000, false);
+    await waitCell("intro:wait:10s", 10000, false);
+    await errorCell("intro:failed", "failed", false);
+    await errorCell("intro:dead", "dead", false);
 
     // input while the opening plays: it reaches the page at once and the opening plays on to its end
     const inputCell = (name, act) => cell(name, async () => {
@@ -662,6 +827,10 @@ app.whenReady().then(async () => {
     });
     await setSettings({ morphs: false });
     await offCell("intro:off", false);
+    await waitCell("intro:wait:3s:off", 3000, true);
+    await waitCell("intro:wait:10s:off", 10000, true);
+    await errorCell("intro:failed:off", "failed", true);
+    await errorCell("intro:dead:off", "dead", true);
     await setSettings({ morphs: true });
     await offCell("intro:reduced", true);
 
@@ -697,6 +866,47 @@ app.whenReady().then(async () => {
         const tm = timing(s), under = s.bg.filter((f) => tm.play != null && f[0] >= tm.play && (tm.open == null || f[0] < tm.open));
         if (!under.length) v.push("no frames of the logo coming in — proved nothing");
         else if (under.some((f) => f[1] == null || f[1] < 0.95)) v.push(`the UI showed through the ground while the logo came in (${MO.brief(under)})`);
+        return v;
+      } finally { await setSettings({ glows: true, liveWallpaperBehindAllTabs: false }); }
+    });
+
+    await cell("look:waitToggles", async () => {
+      await setSettings({ glows: false, liveWallpaperBehindAllTabs: true });
+      try {
+        // the window before this one learns the toggles (and "Smooth window animations" on)
+        await open(); await frames();
+        const sampleMs = 3000 + 2500;
+        await open({ stub: "wait", stubMs: 3000, sampleMs });
+        let mid = null;
+        if (await until(async () => (await phaseNow()) === "play")) {
+          await sleep(WAIT_CUE_MS + RING_CYCLE_MS + 150);
+          mid = await js(`({ cls: document.documentElement.className, halo: getComputedStyle(document.querySelector(".intro-tile")).boxShadow,
+            ring: +getComputedStyle(document.querySelector(".intro-ring")).opacity, waiting: document.querySelector(".intro")?.classList.contains("waiting") })`);
+          await shot("waitToggles-mid");
+        }
+        const s = await frames(sampleMs); if (!s) return ["the sampler never finished"];
+        const v = [], tm = deadlines(s, v, { see: 3000 + SEE_MS, end: 3000 + END_CARDS_MS, usable: 3000 + USABLE_MS });
+        console.log(`        ${tm.line}; mid-wait ${J(mid)}`);
+        if (!mid) return [...v, "the logo never started"];
+        if (/intro-still/.test(mid.cls)) v.push("it played still (motion off kept from a window before) — proved nothing");
+        if (!mid.waiting) v.push("not waiting 2.9 s into a 3 s read — proved nothing");
+        if ((mid.halo.match(/rgb/g) ?? []).length > 1) v.push(`an accent halo on the waiting logo with Glow effects off (box-shadow ${mid.halo})`);
+        if (tm.play != null) {
+          const restW = restWidth(s, tm), rs = restW ? ripples(s, tm.play + WAIT_CUE_MS - 100, tm.open ?? tm.play + 3000, restW) : [];
+          if (!rs.length) v.push("the ring didn't ripple while the logo waited with Glow effects off and the live wallpaper behind");
+          const under = s.bg.filter((f) => f[0] >= tm.play && tm.open != null && f[0] < tm.open);
+          if (under.some((f) => f[1] == null || f[1] < 0.95)) v.push(`the live wallpaper or the UI showed through the ground while the logo waited (${MO.brief(under)})`);
+          const row = await firstRow();
+          if (row?.length) await handedOver(s, tm, row, v); else v.push("no cards in the first row — proved nothing");
+        }
+        // the Library's error over the live wallpaper: its words shadowed as the page's other words there are
+        await open({ stub: "failed" });
+        const err = await until(() => js(`(() => { const e = document.querySelector('.lib-scroll [data-wf-none="libError"]'); if (!e || +getComputedStyle(e).opacity < 0.99) return null;
+          return { filter: getComputedStyle(e.querySelector("span")).filter, live: document.documentElement.classList.contains("bg-live") }; })()`), 3000);
+        if (!err) return [...v, "no error with Retry in the Library"];
+        await sleep(300); await shot("waitToggles-error");
+        if (!err.live) v.push("no :root.bg-live with the live wallpaper behind every tab");
+        if (!/drop-shadow/.test(err.filter)) v.push(`the error's words have no shadow over the live wallpaper (filter ${err.filter})`);
         return v;
       } finally { await setSettings({ glows: true, liveWallpaperBehindAllTabs: false }); }
     });

@@ -1084,6 +1084,9 @@ input[type=range]:focus-visible { outline: none; }
 
 /* nothing in the list passes the filter (Library.tsx, Browse.tsx) */
 .wf-none { display: grid; justify-items: center; gap: 12px; padding: 12vh 16px; color: var(--muted); animation: side-rise-sm .25s ease-out; }
+/* leaving over what comes in its place (the Library's error once its read answers: views/Library.tsx), as the welcome does */
+.wf-none.leaving { position: absolute; top: var(--gap); left: var(--gap); right: var(--gap); pointer-events: none;
+  animation: welcome-out .26s ease-in forwards; }
 :root.bg-live .wf-none > span { filter: drop-shadow(0 0 3.5px #000); }
 /* ---- the top bar's split button: the filter panel's toggle + the sort (components/SortFilterButton.tsx) ----
    One control of two halves sharing the select's frame: the divider is the left half's own right border (the sort draws no
@@ -1586,7 +1589,7 @@ input[type=range]:focus-visible { outline: none; }
 :root.no-motion :is(.ss-filter, .ss-n) { animation: none !important; transition: none !important; }
 :root.no-motion .wf-col.entering, :root.no-motion .wf-col[data-mode="drawer"], :root.no-motion .wf-scrim, :root.no-motion .wf-none,
 :root.no-motion .wf-col .wf-body, :root.no-motion .wf-col .wf-why, :root.no-motion .wf-col .wf-field-err, :root.no-motion .ss-filter .ss-n.pop { animation: nm-in var(--fade-dur) linear !important; }
-:root.no-motion .wf-col.closing, :root.no-motion .wf-col .wf-why.closing, :root.no-motion .wf-col .wf-field-err.closing, :root.no-motion .ss-filter .ss-n.out { animation: nm-out var(--fade-dur) linear forwards !important; }
+:root.no-motion .wf-none.leaving, :root.no-motion .wf-col.closing, :root.no-motion .wf-col .wf-why.closing, :root.no-motion .wf-col .wf-field-err.closing, :root.no-motion .ss-filter .ss-n.out { animation: nm-out var(--fade-dur) linear forwards !important; }
 :root.no-motion .wf-col .wf-field-ring { animation: wf-field-ring .7s linear both !important; }
 :root.no-motion .wf-scrim.closing { transition: opacity var(--fade-dur) linear !important; }
 /* the item sidebar and its scrim fade in and out; a switch cross-fades the old content (the exit layer) into the new; the
@@ -2518,6 +2521,14 @@ button.wf-field-x:hover { color: var(--text); background: color-mix(in srgb, var
 .intro-card-face > img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .intro-card-logo { position: absolute; opacity: 0; }
 :root.intro-still .intro.open :is(.intro-bg, .intro-logo) { animation: nm-out var(--fade-dur) linear forwards; }
+/* `.waiting`: the first library read still on its way past a quick start's hold (Intro.tsx WAIT_CUE_MS). The ring ripples
+   off the logo again every 1.6 s: index.html's intro-ring, the same stops and ease, in the first .64 s of the cycle, then
+   rests. The logo itself stays still. It runs on through the leave, the logo taking it along. Motion off: no ring; a quiet
+   "Loading…" fades in under the logo (.intro-wait, inside it: it fades out with it). Guard: probe-intro intro:wait:* */
+:root:not(.intro-still) .intro.waiting .intro-ring { animation: intro-ring-wait 1.6s cubic-bezier(.2, .7, .3, 1) infinite; }
+@keyframes intro-ring-wait { 0% { opacity: 0; scale: .96; } 6% { opacity: .8; scale: 1.03; } 40%, 100% { opacity: 0; scale: 1.5; } }
+.intro-wait { position: absolute; top: calc(100% + 18px); left: 0; right: 0; text-align: center; white-space: nowrap;
+  font-size: 13px; color: var(--subtext); animation: nm-in var(--fade-dur) linear both; }
 
 /* ---- first-run help: the one-time tips (components/Tip.tsx) and the Library's welcome (components/Welcome.tsx) ---- */
 /* a tip: the notice look of Settings' "tucked away" note (.help) with a lit bulb and a dismiss chip. In a row (the playlist

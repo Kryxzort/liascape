@@ -9,9 +9,9 @@ import { softSpringCss } from "./flipGlide";
 // logo splits into pieces, one per card of the Library's first row, that glide to those cards and become them while the
 // cover dissolves behind; then the rest of the cards in view rise into place in reading order (row by row, left to right):
 // each comes up from a little below its place, past it and back on the spring as it fades in. The library stays unseen
-// until its cards arrive. Without cards to land on (an empty library, another page showing, the first data not in by
-// HOLD_MAX_MS) the logo lifts away toward the viewer instead and the page shows as it is. Motion off: the logo shows still,
-// holds, and everything fades out on opacity alone. index.css § the window's opening. Guard: probe-intro (every cell).
+// until its cards arrive. Without cards to land on (an empty library, another page showing, the Library's error) the logo
+// lifts away toward the viewer instead and the page shows as it is. Motion off: the logo shows still, holds, and everything
+// fades out on opacity alone. index.css § the window's opening. Guard: probe-intro (every cell).
 //
 // The cover, the logo and its pop are the page's own markup (index.html #intro), drawn before any of the app's JavaScript
 // has loaded: the window's first frame is the logo, in the production build and under Vite's dev server alike (whose
@@ -31,6 +31,7 @@ const BOOT: Boot | null = (() => {
   return b;
 })();
 const OVERLAY = BOOT ? document.getElementById("intro") : null;
+const LOGO = OVERLAY?.querySelector<HTMLElement>(".intro-logo") ?? null;
 const ROOT_CLASSES = ["intro-on", "intro-still", "intro-no-glow"];
 // the overlay leaves the page with the classes that drew it
 function finish() {
@@ -39,16 +40,19 @@ function finish() {
 }
 if (!OVERLAY) finish();
 
-// The cover starts to dissolve REVEAL_MS after the logo first showed (index.html) once the first data is in (the library's
-// cards built under it, never under a moving logo), and HOLD_MAX_MS after it whatever the backend does, but never before
-// the app's code has had DATA_MIN_MS to ask for that data: under Vite's dev server the code alone takes longer than
-// HOLD_MAX_MS to load, and a hold over before the first request could only ever lift. It is gone OUT_MS later (the lift)
-// or once the last card has joined (the hand-over).
+// The cover starts to dissolve REVEAL_MS after the logo first showed (index.html) once the first library read is in (its
+// cards built under it, never under a moving logo), however long that takes: a slow backend keeps the logo as a loading
+// screen, and the cards still arrive as the logo. Past a quick start's hold (WAIT_CUE_MS) the logo shows that it waits: its
+// accent ring ripples off it again and again, the ripple it came in with (index.css .waiting), never a spinner; motion off,
+// a quiet "Loading…" fades in under the still logo. A read the backend refuses, or none answered within the store's bound
+// (store BACKEND_DOWN_MS: the backend down, not slow), ends the wait too, the logo lifting onto the Library's error with
+// Retry (store libraryError). It is gone OUT_MS later (the lift) or once the last card has joined (the hand-over).
+// Guard: probe-intro intro:wait:3s, intro:wait:10s, intro:failed, intro:dead (each also :off)
 // Nothing holds input and nothing ends it early: the overlay and its tiles never take a pointer event, every click, key,
 // wheel and drag reaches the page at once (a card not shown yet is there to be clicked or focused), and the opening plays
 // on to its end meanwhile. Guard: probe-intro intro:plays (the deadlines), intro:slowData, intro:click, intro:key,
 // intro:scroll
-const REVEAL_MS = 320, HOLD_MAX_MS = 1200, DATA_MIN_MS = 600;
+const REVEAL_MS = 320, WAIT_CUE_MS = 1200;
 const OUT_MS = 320, OUT_STILL_MS = FADE_EXIT_MS;
 // the hand-over: each tile glides GLIDE_MS on `--spring-soft`'s curve, the next one a little after it in reading order (all
 // of them within TILE_SPREAD_MS); under its piece of the logo the card's picture fades in (FACE_MS), then the piece fades
@@ -144,12 +148,15 @@ export function Intro() {
   // nothing on screen
   const [still] = useState(() => document.documentElement.classList.contains("intro-still"));
   const ready = useStore((s) => s.settings != null);
+  // the first library read is in, or it won't be for now (the Library shows why)
+  const settled = useStore((s) => s.libraryRead || s.libraryError != null);
+  // waiting past a quick start's hold: the cue shows
+  const [waiting, setWaiting] = useState(false);
   const glows = useStore((s) => s.settings?.glows !== false);
   const motion = useMotion();
-  const logo = useRef<HTMLElement | null>(OVERLAY?.querySelector<HTMLElement>(".intro-logo") ?? null);
-  // the frame the logo first showed (index.html; else the first time the hold is counted): the hold counts from it; and when
-  // the app's code first counted it
-  const started = useRef(0), mounted = useRef(0);
+  const logo = useRef<HTMLElement | null>(LOGO);
+  // the frame the logo first showed (index.html; else the first time the hold is counted): the hold counts from it
+  const started = useRef(0);
   // the hand-over, measured as the cover starts to dissolve; null = the logo lifts away
   const [plan, setPlan] = useState<Plan | null>(null);
 
@@ -163,22 +170,25 @@ export function Intro() {
     } catch { /* storage off: motion and glow next time */ }
   }, [ready, motion, glows]);
 
-  // timers, not animation ends. The cover's opening waits for the first data (`ready`: the settings and the library come in
-  // one store update, so the Library's cards are built in the render that sets it), at most HOLD_MAX_MS from the logo.
+  // timers, not animation ends. The cover's opening waits for the first library read (`settled`: the library comes in one
+  // store update, so the Library's cards are built in the render that sets it); until then the cue starts at WAIT_CUE_MS.
   useEffect(() => {
     if (phase !== "play") return;
     const now = performance.now();
     started.current ||= BOOT?.at || now;
-    mounted.current ||= now;
-    const left = ready ? ms(REVEAL_MS) - (now - started.current)
-      : Math.max(ms(HOLD_MAX_MS) - (now - started.current), ms(DATA_MIN_MS) - (now - mounted.current));
+    if (!settled) {
+      if (waiting) return;
+      const t = setTimeout(() => setWaiting(true), Math.max(0, ms(WAIT_CUE_MS) - (now - started.current)));
+      return () => clearTimeout(t);
+    }
+    const left = ms(REVEAL_MS) - (now - started.current);
     let f = 0;
     const t = setTimeout(() => {
       // the cards as this frame draws them; the plan and the phase land in one render
       f = requestAnimationFrame(() => { setPlan(still ? null : measurePlan(logo.current)); setPhase("open"); });
     }, Math.max(0, left));
     return () => { clearTimeout(t); cancelAnimationFrame(f); };
-  }, [phase, ready, still]);
+  }, [phase, settled, waiting, still]);
   // once open, its end is fixed by what opened (data landing meanwhile doesn't move it); the plan goes with it, and with it
   // the hand-over's listeners
   useEffect(() => {
@@ -196,7 +206,9 @@ export function Intro() {
     OVERLAY.dataset.phase = phase;
     OVERLAY.classList.toggle("open", phase === "open");
     OVERLAY.classList.toggle("cards", !!plan);
-  }, [phase, plan]);
+    // the cue runs on through the leave: the logo takes the ring with it as it goes
+    OVERLAY.classList.toggle("waiting", waiting);
+  }, [phase, plan, waiting]);
 
   // COOL: the tiles fly from the logo to their cards and the rest of the cards rise into place after them. Web Animations, all started
   // before the frame that first draws the tiles: no frame shows a tile on its card un-animated or a card before its turn
@@ -295,13 +307,15 @@ export function Intro() {
     return () => cancelAnimationFrame(f);
   }, [shown]);
 
+  // motion off, the cue is words under the logo: they leave with it
+  const words = waiting && still && shown && LOGO ? createPortal(<span className="intro-wait">Loading…</span>, LOGO) : null;
   // over the logo: as they leave, its pieces are the whole of its picture while the logo itself fades out under them; laid
   // out and animated in the layout effect above
-  if (!plan || !OVERLAY) return null;
-  return createPortal(plan.tiles.map((t) => (
+  if (!plan || !OVERLAY) return words;
+  return <>{words}{createPortal(plan.tiles.map((t) => (
     <div key={t.key} className="intro-card" data-tile={t.i} data-key={t.key}>
       <div className="intro-card-face">{t.thumb && <img src={t.thumb} alt="" draggable={false} />}</div>
       <div className="intro-card-logo" />
     </div>
-  )), OVERLAY);
+  )), OVERLAY)}</>;
 }

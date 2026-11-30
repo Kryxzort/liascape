@@ -199,11 +199,12 @@ export const WorkshopFilterColumn = memo(function WorkshopFilterColumn({ mode, s
 });
 
 // a local filter that leaves nothing of the list: say so where the grid would be, with the way out (`clear` its words; null =
-// nothing to clear, no button). `kind` tells the cases apart: "" a local folder's filter, "set" a Yours row's set (Browse)
-export function NoMatch({ onClear, text = "No wallpapers match these filters.", clear = "Clear filters", kind = "" }:
-  { onClear: () => void; text?: string; clear?: string | null; kind?: string }) {
+// nothing to clear, no button). `kind` tells the cases apart: "" a local folder's filter, "set" a Yours row's set (Browse).
+// `leaving`: it goes over what comes in its place (index.css .wf-none.leaving)
+export function NoMatch({ onClear, text = "No wallpapers match these filters.", clear = "Clear filters", kind = "", leaving = false }:
+  { onClear: () => void; text?: string; clear?: string | null; kind?: string; leaving?: boolean }) {
   return (
-    <div className="wf-none" data-wf-none={kind}>
+    <div className={`wf-none${leaving ? " leaving" : ""}`} data-wf-none={kind}>
       <span>{text}</span>
       {clear && <button type="button" className="btn ghost" onClick={onClear}>{clear}</button>}
     </div>
