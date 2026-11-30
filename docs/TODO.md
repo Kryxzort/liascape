@@ -30,20 +30,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        (an audible click on a tone; music likely hides it). The owner accepts no gap: make the wrap gapless (and the
        head `audio_delay_bias` trims) without desyncing A/V, patching libmpv if mpv offers no way.
 
-30. [ ] (owner) Closing the item sidebar puts the card back exactly where it was on screen before it opened (Library and
-       Browse, however it closes: the X, Esc, a click, a shortcut). Opening keeps the card's row in place
-       (`app/ui/src/hooks/gridKeys.ts` `keepCardInView`, probe-sidebar `lib:reflow`) and then scrolls it whole into view;
-       closing keeps nothing: the grid re-fits its columns and the scroll stays where the opening left it. Remember the
-       place at the opening (the card and its top in the scroll view) and bring it back as the closed grid lays out,
-       before its first frame paints, so the cards' glide ends there. When the list was scrolled while the sidebar was
-       open, or another card was picked in it, the card it shows keeps the place it has (its top; a card out of view: the
-       list's first visible row). Covered too: the window resized, the filter column toggled, a page loaded or an item
-       removed / the order changed above it, a second open before the first close ends, fast open / close, motion off.
-       The owner's case, its own cell: the list at its top, the sidebar opened on a card of the 2nd row (it stays the 2nd
-       row, right); closed, the cards fly back with the 1st row scrolled out above, until one scrolls up. The list must end
-       at its top again.
-       Guard: probe-sidebar cells per case on both tabs, the card's box before the opening and after the close within 1 px.
-
 31. [ ] (owner) Tests cost less where they catch little: (a) by day an agent runs only the probe cells its change touches
        (named with `--only`), never a whole probe, and the whole probes stay the nightly run's; (b) `land-agent.sh` reruns a
        failed cell alone on the same tree before it stops, and lands when the rerun passes, naming the cell in its output

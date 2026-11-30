@@ -7,6 +7,23 @@
 //                        sidebar open it moves to the card; Escape closes it
 //   lib:reflow           a right-click on a card in a scrolled grid while no panel docks (the filter column closed): the docked
 //                        sidebar re-fits the grid's columns, the card stays in view near where it was (real input events)
+//   place:<tab>:<case>   closing the sidebar puts the card back where it was on screen before the opening (hooks/gridKeys.ts
+//                        sidePlace / sideReturn), on the Library (lib) and Browse (br): a scrolled grid of Large cards in a
+//                        1000x560 window, no panel docked before, so the dock drops columns; the card's box before the opening
+//                        and after the close within 1 px (y: its top only), sampled per frame through the close (with motion
+//                        the glide ends there, no correction after it; motion off it is there from the first frame). Cases:
+//                        esc (the list mid-way, its lowest whole card, Escape); top (the list at its top, the 2nd row's last
+//                        card, which stays the 2nd row while open; the X; the list ends at its top again); scrim (an 860 px
+//                        window, the floating sidebar, a partly shown card, a click beside it); scrolled (the wheel while open, the card in view:
+//                        it keeps the top it has); dragged, scrollbar, paged (scrolled by a box selection at the edge,
+//                        by the scrollbar, by PageUp); scrolledAway (until it left the view: the first row showing keeps its top);
+//                        picked (another card picked while open keeps its top); pickedBack (a card the opening scrolled
+//                        whole, another picked, then it again: it keeps the top it has, not the opening's); resize (y); filter (a partly shown card, the filter column opened
+//                        while open, taking the side; y); filterFirst (the filter column docked before, the sidebar took its
+//                        side; y); removed (the list's first item trashed, on Browse hidden, while open; y); order
+//                        (the sort changed to Name Z-A while open; y); page (br: the next page loaded while open, an in-page
+//                        stub paging the folder's list); reopen (a second open before the first close ends); fast (a partly shown card, closed
+//                        80 ms after the opening); tabs (a partly shown card, another tab visited while open); motionOff. Screenshots side-place-<tab>-<case>.png (esc, top: -mid too)
 //   lib:fourOptions      the sidebar's Open in file manager (stubbed /open), Delete (+ Undo), Delete and unsubscribe (a Workshop item)
 //   lib:play             the picture is the Play control (no icon): a click applies the item, then the green frame — no
 //                        "Playing now" pill — and a Looping chip only while toggle-loop-current is on; no playlist toggle in the head; the head's playlist toggle adds / removes it (the Play / In playlist row is gone)
@@ -292,7 +309,18 @@ app.whenReady().then(async () => {
     window.__fakeWs = (type, payload) => { let n = 0; for (const s of socks) if (s.readyState === 1 && s.onmessage) { s.onmessage({ data: JSON.stringify({ type, payload }) }); n++; } return n; };
     let online = true;
     Object.defineProperty(Navigator.prototype, "onLine", { configurable: true, get: () => online });
-    window.__setOnline = (b) => { online = b; window.dispatchEvent(new Event(b ? "online" : "offline")); }; })();` });
+    window.__setOnline = (b) => { online = b; window.dispatchEvent(new Event(b ? "online" : "offline")); };
+    // place:br:page: with localStorage __probe_page set, the local folder's source pages its list: the first 20 on page 1,
+    // the rest on page 2, held until window.__page2Go()
+    if (localStorage.getItem("__probe_page")) { const f0 = window.fetch;
+      const json = (b) => new Response(JSON.stringify(b), { status: 200, headers: { "Content-Type": "application/json" } });
+      window.fetch = (u, o) => { const p = String(u).replace(/^https?:\\/\\/[^/]+/, "").split("?")[0];
+        if (p === "/sources") return f0(u, o).then((r) => r.json()).then((l) => json(l.map((x) => (x.supportsLocalFilter ? { ...x, supportsPagination: true } : x))));
+        if (p === "/browse" && (o?.method || "").toUpperCase() === "POST") { const b = JSON.parse(o.body);
+          if (b.page === 1) return f0(u, o).then((r) => r.json()).then((l) => { window.__page2 = l.slice(20); return json(l.slice(0, 20)); });
+          if (b.page === 2) return new Promise((res) => { window.__page2Go = () => res(json(window.__page2 || [])); });
+          return Promise.resolve(json([])); }
+        return f0(u, o); }; } })();` });
   const results = [];
   const cell = async (name, fn) => {
     if (ONLY && !ONLY.test(name)) return;
@@ -307,6 +335,266 @@ app.whenReady().then(async () => {
     await post("/playlist/state", { videoPaths: K.slice(0, 4), settings: null, name: null });
     await setSettings({ morphs: true, glows: true, settingsLevel: "standard", autoAddWeWallpapersToLibrary: false, volumeKeyTarget: "auto" });
     await loadUi();
+
+    // 48 more items (hard links of k1, "x01".."x48", the oldest) so the grid scrolls: the library holds only 7 and fits any
+    // window; the returned function takes them away again (the stack's own temp library)
+    const moreLibItems = () => {
+      const INDEX = path.join(path.dirname(path.dirname(K[0])), "index.json"), idx0 = fs.readFileSync(INDEX, "utf8");
+      const k1key = path.basename(path.dirname(K[0])), extra = [];
+      const idx = JSON.parse(idx0);
+      for (let i = 1; i <= 48; i++) {
+        const key = `x${String(i).padStart(2, "0")}`, d = path.join(path.dirname(path.dirname(K[0])), key);
+        fs.mkdirSync(d, { recursive: true }); fs.linkSync(K[0], path.join(d, key + path.extname(K[0]))); extra.push(d);
+        idx[key] = { ...(idx[k1key] || {}), title: key, addedAt: new Date(Date.UTC(2020, 0, i)).toISOString() };
+      }
+      fs.writeFileSync(INDEX, JSON.stringify(idx));
+      return () => { fs.writeFileSync(INDEX, idx0); for (const d of extra) fs.rmSync(d, { recursive: true, force: true }); };
+    };
+    // ---- place:<tab>:<case> (header): closing the item sidebar puts the card back where it was before the opening
+    const PLACE_CASES = { lib: ["esc", "top", "scrim", "scrolled", "scrolledAway", "dragged", "scrollbar", "paged", "picked", "pickedBack", "resize", "filter", "filterFirst", "removed", "order", "reopen", "fast", "tabs", "motionOff"],
+      br: ["esc", "top", "scrim", "scrolled", "scrolledAway", "dragged", "scrollbar", "paged", "picked", "pickedBack", "resize", "filter", "filterFirst", "removed", "order", "page", "reopen", "fast", "tabs", "motionOff"] };
+    // its top only: the closed grid's columns can't be the opening's (another window, the filter column docked) or the card's
+    // index changed (an item above gone, another order)
+    const PLACE_Y = new Set(["resize", "filter", "filterFirst", "removed", "order"]);
+    // a card cut by the view's bottom: the opening scrolls it whole, so what the close must undo shows even where the grid keeps
+    // its columns or the opening's own keep still holds the row
+    const PLACE_CUT = new Set(["pickedBack", "tabs", "scrim", "filter", "fast"]);
+    const PLACE_SCROLLS = new Set(["scrolled", "scrolledAway", "dragged", "scrollbar", "paged"]);
+    const pressAt = async (x, y, button = "left") => { send({ type: "mouseDown", x: Math.round(x), y: Math.round(y), button, clickCount: 1 }); await sleep(40);
+      send({ type: "mouseUp", x: Math.round(x), y: Math.round(y), button, clickCount: 1 }); };
+    // one notch of a real wheel: down (the list's content moves up) or up
+    const wheelAt = (x, y, down) => send({ type: "mouseWheel", x: Math.round(x), y: Math.round(y), canScroll: true, deltaX: 0, deltaY: down ? -120 : 120,
+      wheelTicksX: 0, wheelTicksY: down ? -1 : 1, hasPreciseScrollingDeltas: false });
+    // in the page: the tab's scroll box, its cards by title, a card's drawn box, the whole cards in view in order
+    const PLACE_JS = (tk) => `window.__pl = { sel: ${JSON.stringify(tk === "lib" ? ".lib-scroll" : ".br-scroll")},
+      sc() { return document.querySelector(this.sel); },
+      cards() { return [...(this.sc()?.querySelectorAll(":scope > .grid > .card") ?? [])].filter((c) => this.title(c)); },
+      title(c) { return c?.querySelector(".lib-title")?.dataset.title ?? null; },
+      card(t) { return this.cards().find((c) => this.title(c) === t) ?? null; },
+      box(t) { const c = this.card(t); if (!c) return null; const b = c.getBoundingClientRect(); return [+b.x.toFixed(1), +b.y.toFixed(1), +b.width.toFixed(1), +b.height.toFixed(1)]; },
+      view() { const r = this.sc().getBoundingClientRect(); return { top: r.top, bottom: r.top + this.sc().clientHeight }; },
+      // the box without the card's own transform (the focused card's raise, index.css .card.focused): where it rests
+      rest(t) { const b = this.box(t); if (!b) return null; const y = new DOMMatrix(getComputedStyle(this.card(t)).transform).m42; return [b[0], +(b[1] - y).toFixed(1), b[2], b[3]]; },
+      inView(t) { const b = this.box(t), v = this.view(); return !!b && b[1] + b[3] > v.top && b[1] < v.bottom; },
+      whole() { const v = this.view(); return this.cards().filter((c) => { const b = c.getBoundingClientRect(); return b.width > 0 && b.top >= v.top - 0.5 && b.bottom <= v.bottom + 0.5; }).map((c) => this.title(c)); },
+      first() { const v = this.view(); return this.title(this.cards().find((c) => { const b = c.getBoundingClientRect(); return b.width > 0 && b.top >= v.top - 1 && b.top < v.bottom; })); },
+      cols() { return this.sc().style.getPropertyValue("--cols"); },
+    }; true`;
+    // the close, sampled: card t's box every frame (read in a task after the frame, as SIDE_SAMPLE does)
+    const PLACE_SAMPLE = (t, trigger, ms) => `const out = { pre: P.box(${JSON.stringify(t)}), rest: P.rest(${JSON.stringify(t)}), f: [] }; const t0 = performance.now(); ${trigger}
+      await new Promise((res) => { const f = () => { const tt = performance.now() - t0; out.f.push([Math.round(tt), P.box(${JSON.stringify(t)})]);
+        if (tt < ${ms}) requestAnimationFrame(g); else res(); }; const g = () => setTimeout(f, 0); requestAnimationFrame(g); });
+      out.cols = P.cols(); out.scroll = P.sc().scrollTop; out.side = !!document.querySelector(".side-panel"); return out;`;
+    const pl = (code) => page(`const P = window.__pl; ${code}`);
+    const near = (a, b, tol = 1) => !!a && !!b && a.every((x, i) => Math.abs(x - b[i]) <= tol);
+    const fmt = (b) => (b ? `[${b.map((x) => x.toFixed(0)).join(", ")}]` : "none");
+    // a real pointer on the card's picture: a right-click on the Library, a click on Browse (each tab's way to the sidebar);
+    // then off the grid, so no card is read with its hover lift
+    async function placeOpen(tk, t) {
+      const r = await pl(`const c = P.card(${JSON.stringify(t)}); if (!c) return null; const b = c.querySelector(".thumb-wrap").getBoundingClientRect(); return { x: b.x + b.width / 2, y: Math.min(b.y + b.height / 2, (Math.max(b.y, P.view().top) + P.view().bottom) / 2) };`);
+      if (!r) throw new Error(`no card ${t}`);
+      await mv(r.x, r.y, 120);
+      if (tk === "lib") await rightAt(r.x, r.y); else await pressAt(r.x, r.y);
+      await mv(5, 5);
+    }
+    const placeClose = (how) => (how === "x" ? `m.side()?.querySelector("[data-side-close]")?.click();`
+      : how === "scrim" ? `document.querySelector(".side-scrim:not(.closing)")?.click();` : `m.key("Escape");`);
+    const sideKind = (tk) => (tk === "lib" ? "library" : "browse");
+
+    // one case of one tab: its violations
+    async function placeRun(tk, c) {
+      const v = [], J = JSON.stringify, kind = sideKind(tk);
+      win.setContentSize(c === "scrim" ? 860 : 1000, 560); await sleep(500);
+      await page(`await m.closeAll(); await m.sleep(300);`); await mv(5, 5, 100);
+      await js(PLACE_JS(tk));
+      if (c === "filterFirst") await page(`document.querySelector('[data-wf-toggle][data-wf-page=${kind}]')?.click(); await m.sleep(900);`);
+      // the next page's case: its last card at the view's bottom (the placeholders under it ask for the page)
+      await pl(c === "page" ? `P.cards().at(-1)?.scrollIntoView({ block: "end" }); await m.sleep(450); return true;`
+        : `const sc = P.sc(); sc.scrollTop = ${c === "top" ? 0 : `(sc.scrollHeight - sc.clientHeight) * ${c === "paged" ? 0.8 : 0.5}`}; await m.sleep(450); return true;`);
+      // top: the 2nd row's last card of a list at its top; a new order: the whole card nearest the list's middle
+      // (reversed, it stays mid-list, where its old top can be reached); else the lowest whole card
+      const t = await pl(c === "top"
+        ? `const cs = P.cards(), y0 = cs[0].getBoundingClientRect().y, row2 = cs.filter((x) => x.getBoundingClientRect().y > y0 + 4);
+           const y1 = row2[0]?.getBoundingClientRect().y, r = row2.filter((x) => Math.abs(x.getBoundingClientRect().y - y1) < 1); return r.length ? P.title(r[r.length - 1]) : null;`
+        : c === "order"
+        ? `const ts = P.cards().map((x) => P.title(x)), mid = (ts.length - 1) / 2, w = P.whole();
+           return w.sort((a, b) => Math.abs(ts.indexOf(a) - mid) - Math.abs(ts.indexOf(b) - mid))[0] ?? null;`
+        : PLACE_CUT.has(c)
+        ? `const v = P.view(); return P.title(P.cards().find((x) => { const b = x.getBoundingClientRect(); return b.top < v.bottom - 20 && b.bottom > v.bottom + 1; }));`
+        : `const w = P.whole(); return w[w.length - 1] ?? null;`);
+      if (!t) return ["no card to open in the grid — proved nothing"];
+      const b0 = await pl(`return P.box(${J(t)});`);
+      const s0 = await pl(`return { scroll: P.sc().scrollTop, cols: P.cols(), mr: parseFloat(getComputedStyle(P.sc()).marginRight) || 0 };`);
+      if (c === "filterFirst" ? !s0.mr : s0.mr) return [c === "filterFirst" ? "the filter column did not dock — proved nothing" : `a panel was docked beside the grid before the opening (${s0.mr} px) — proved nothing`];
+      let target = t, want = b0, yOnly = PLACE_Y.has(c);
+      await placeOpen(tk, t);
+      if (c === "fast") await sleep(80);
+      else { if (!await page(`return await m.waitSide(${J(kind)});`)) return [`no sidebar after opening ${t}`]; await sleep(400); }
+      const s1 = await pl(`return { scroll: P.sc().scrollTop, cols: P.cols(), box: P.rest(${J(t)}), title: m.sideTitle() };`);
+      if (s1.title !== t) return [`the sidebar shows "${s1.title}", not ${t}`];
+      if (c !== "scrim" && c !== "fast" && c !== "filterFirst" && s1.cols === s0.cols) return [`the docked grid kept ${s0.cols} columns — proved nothing`];
+      if (c === "top") {
+        if (s0.scroll > 0.5) v.push(`the list wasn't at its top before the opening (${s0.scroll})`);
+        if (s1.scroll < 1) return [...v, "the opening left the list at its top (the 1st row in view) — proved nothing for the case"];
+        if (Math.abs(s1.box[1] - b0[1]) > 2) v.push(`the opening moved ${t} off its row (${fmt(b0)} → ${fmt(s1.box)})`);
+      }
+      let trigger = placeClose(c === "top" ? "x" : c === "scrim" ? "scrim" : "esc");
+      const grid = await pl(`const r = P.sc().getBoundingClientRect(); return { x: r.x + 40, y: r.y + r.height / 2 };`);
+      if (PLACE_SCROLLS.has(c)) {
+        await sleep(600); // docked: its scroll box no longer reaches under the panel (index.css [data-docking])
+        const g = await pl(`const r = P.sc().getBoundingClientRect(), sc = P.sc(); return { l: r.x, t: r.y, w: sc.clientWidth, r: r.right, h: sc.clientHeight, thumb: r.y + (sc.scrollTop + sc.clientHeight / 2) / sc.scrollHeight * sc.clientHeight };`);
+        const held = async (x, y, to) => { await mv(x, y, 80); send({ type: "mouseDown", x: Math.round(x), y: Math.round(y), button: "left", clickCount: 1 }); await sleep(60);
+          for (const [tx, ty, ms] of to) { send({ type: "mouseMove", x: Math.round(tx), y: Math.round(ty), button: "left", modifiers: ["leftButtonDown"] }); await sleep(ms); }
+          const [ex, ey] = to[to.length - 1]; send({ type: "mouseUp", x: Math.round(ex), y: Math.round(ey), button: "left", clickCount: 1 }); await sleep(200); };
+        // a box selection held at the list's top edge (it scrolls the list), the scrollbar's thumb, a paging key
+        if (c === "dragged") await held(g.l + 5, g.t + g.h / 2, [[g.l + 60, g.t + 60, 60], [g.l + 90, g.t + 4, 250]]);
+        else if (c === "scrollbar") await held((g.l + g.w + g.r) / 2, g.thumb, [[(g.l + g.w + g.r) / 2, g.thumb - 5, 60], [(g.l + g.w + g.r) / 2, g.thumb - 12, 200]]);
+        else if (c === "paged") { send({ type: "keyDown", keyCode: "PageUp" }); send({ type: "keyUp", keyCode: "PageUp" }); await sleep(500); }
+        // the wheel over the grid's left edge: one notch (down while the list has room below, else up), or up until the card
+        // (the lowest whole one) has left the view below; each notch's glide over before the next, so the list stops where
+        // the first row showing can be kept
+        const wheel = c === "scrolled" || c === "scrolledAway", down = c === "scrolled" && (await pl(`const sc = P.sc(); return sc.scrollTop < sc.scrollHeight - sc.clientHeight - 60;`));
+        for (let i = 0; wheel && i < (c === "scrolled" ? 1 : 16); i++) {
+          await mv(grid.x, grid.y); wheelAt(grid.x, grid.y, down); await sleep(700);
+          if (c === "scrolledAway" && !(await pl(`return P.inView(${J(t)});`))) break;
+        }
+        await mv(5, 5); await sleep(700);
+        const r = await pl(`return { scroll: P.sc().scrollTop, inView: P.inView(${J(t)}), first: P.first() };`);
+        if (Math.abs(r.scroll - s1.scroll) < 2) return [`(at ${J(await pl(`const e = document.elementFromPoint(${(g.l + g.w + g.r) / 2}, ${g.thumb}); return [e?.className, ${J(g)}];`))}) ${c}: the list didn't scroll (${s1.scroll} → ${r.scroll}) — proved nothing`];
+        if (c === "scrolled" && !r.inView) return [`${t} left the view on one notch — proved nothing for the in-view case`];
+        if (c === "scrolledAway" && r.inView) return [`${t} still shows after the wheel — proved nothing for the out-of-view case`];
+        if (!r.inView) target = r.first;
+        want = await pl(`return P.rest(${J(target)});`); yOnly = true;
+      } else if (c === "picked") {
+        const other = await pl(`return P.whole().find((x) => x !== ${J(t)}) ?? null;`);
+        if (!other) return ["no other whole card in the docked grid — proved nothing"];
+        await placeOpen(tk, other); await sleep(900);
+        const now = await page(`return m.sideTitle();`);
+        if (now !== other) return [`picking ${other} left the sidebar on "${now}"`];
+        target = other; want = await pl(`return P.rest(${J(other)});`); yOnly = true;
+      } else if (c === "pickedBack") {
+        // a card cut by the view's bottom: the opening scrolls it whole, so its top now isn't its top from before the opening;
+        // another card picked, then this one again: it keeps the place it has (the switch counts, not who shows at the end)
+        const top1 = await pl(`return P.rest(${J(t)})[1];`);
+        if (Math.abs(top1 - b0[1]) < 2) return [`the opening didn't scroll ${t} whole (top ${b0[1]} → ${top1}) — proved nothing`];
+        const other = await pl(`return P.whole().find((x) => x !== ${J(t)}) ?? null;`);
+        if (!other) return ["no other whole card in the docked grid — proved nothing"];
+        await placeOpen(tk, other); await sleep(900);
+        await placeOpen(tk, t); await sleep(900);
+        const now = await page(`return m.sideTitle();`);
+        if (now !== t) return [`picking ${t} again left the sidebar on "${now}"`];
+        want = await pl(`return P.rest(${J(t)});`); yOnly = true;
+      } else if (c === "tabs") {
+        if (Math.abs(s1.box[1] - b0[1]) < 2) return [`the opening didn't scroll ${t} whole (top ${b0[1]} → ${s1.box[1]}) — proved nothing`];
+        await tab(tk === "lib" ? "Browse" : "Library"); await tab(tk === "lib" ? "Library" : "Browse"); await sleep(900);
+        const now = await page(`return m.sideTitle();`);
+        if (now !== t) return [`the tab visit left the sidebar on "${now}" — proved nothing`];
+      } else if (c === "resize") {
+        win.setContentSize(1120, 620); await sleep(900);
+      } else if (c === "filter") {
+        trigger = `document.querySelector('[data-wf-toggle][data-wf-page=${kind}]')?.click();`;
+      } else if (c === "removed" && tk === "br") {
+        // the first card hidden (the backend's hidden-changed takes it out of the grid)
+        const first = await pl(`const x = P.cards()[0]; return { title: P.title(x), key: x.dataset.key };`);
+        if (first.title === t) return [`no card above ${t} to hide — proved nothing`];
+        const hr = await post("/hidden", { scope: "browse", hide: [{ key: first.key, title: first.title, source: weName }] });
+        if (hr.status !== 200) return [`hiding ${first.title} answered ${hr.status}`];
+        for (let i = 0; i < 40 && (await pl(`return !!P.card(${J(first.title)});`)); i++) await sleep(150);
+        await sleep(900);
+        if (await pl(`return !!P.card(${J(first.title)});`)) return [`${first.title} didn't leave the grid once hidden`];
+      } else if (c === "removed") {
+        // x01, one of the cell's own items, above the card
+        const first = "x01", it = await libItemByTitle(first);
+        if (!it || !(await pl(`const ts = P.cards().map((x) => P.title(x)); return ts.indexOf("x01") >= 0 && ts.indexOf("x01") < ts.indexOf(${J(t)});`)))
+          return [`no x01 above ${t} to remove — proved nothing`];
+        const tr = await post("/library/trash", { items: [it] });
+        if (tr.status !== 200) return [`trashing ${first} answered ${tr.status}`];
+        await js(`window.__fakeWs("library-synced", {})`); // the page re-reads the library, as after its own Delete
+        for (let i = 0; i < 40 && (await pl(`return !!P.card(${J(first)});`)); i++) await sleep(150);
+        await sleep(900);
+        if (await pl(`return !!P.card(${J(first)});`)) return [`${first} didn't leave the grid after its trash`];
+      } else if (c === "order") {
+        const i0 = await pl(`return P.cards().findIndex((x) => P.title(x) === ${J(t)});`);
+        await page(`document.querySelector('[data-sortsplit=${kind}] .ss-sort')?.click(); await m.sleep(250);
+          m.byText(".sel-pop .sel-opt", "Name Z–A")?.click(); await m.sleep(1200);`);
+        const i1 = await pl(`return P.cards().findIndex((x) => P.title(x) === ${J(t)});`);
+        if (i1 === i0 || i1 < 0) return [`the sort didn't move ${t} (index ${i0} → ${i1}) — proved nothing`];
+        const now = await page(`return m.sideTitle();`);
+        if (now !== t) return [`the sort left the sidebar on "${now}"`];
+      } else if (c === "page") {
+        const n0 = await pl(`return P.cards().length;`);
+        if (!(await js(`typeof window.__page2Go === "function"`))) return ["no next page was asked for — proved nothing"];
+        await js(`window.__page2Go(); true`); await sleep(1200);
+        const n1 = await pl(`return P.cards().length;`);
+        if (n1 <= n0) return [`the next page added no cards (${n0} → ${n1}) — proved nothing`];
+      } else if (c === "reopen") {
+        await page(`m.key("Escape");`); await sleep(120);
+        if (!(await js(`!!document.querySelector(".side-panel.closing")`))) return ["the first close had ended before the second opening — proved nothing"];
+        // on the card where it is drawn now, mid-glide: the page's own event (a real pointer would have to chase it)
+        await page(`const th = window.__pl.card(${J(t)})?.querySelector(".thumb-wrap"); ${tk === "lib" ? "m.ctx(th);" : "th?.click();"}`);
+        if (!await page(`return await m.waitSide(${J(kind)});`)) return ["no sidebar after the second opening"];
+        await sleep(400);
+      }
+      const sampling = pl(PLACE_SAMPLE(target, trigger, 900));
+      if (c === "esc" || c === "top") { await sleep(150); await shot(`place-${tk}-${c}-mid`); } // the cards gliding back
+      const o = await sampling;
+      if (c === "filter") { if (await page(`return !!m.side(${J(kind)});`)) v.push("opening the filter column didn't close the sidebar"); }
+      else if (o.side) v.push("a sidebar is still mounted 900 ms after the close");
+      const end = o.f[o.f.length - 1]?.[1] ?? null;
+      if (o.rest && want && yOnly && Math.abs(o.rest[1] - want[1]) > 1) console.log(`        (${target} moved while open after it was read: ${fmt(want)} → ${fmt(o.rest)} at the close)`);
+      console.log(`        ${target}: before ${fmt(want)} (cols ${s0.cols}, scroll ${s0.scroll.toFixed(0)}), open ${fmt(o.pre)} (cols ${s1.cols}, scroll ${s1.scroll.toFixed(0)}), closed ${fmt(end)} (cols ${o.cols}, scroll ${o.scroll.toFixed(0)})`);
+      const ok = yOnly ? !!end && Math.abs(end[1] - want[1]) <= 1 : near(end, want);
+      if (!ok) v.push(`${target} ended at ${fmt(end)}, not where it was ${yOnly ? "(its top) " : ""}${fmt(want)}`);
+      if (c === "filterFirst" && (s1.cols !== s0.cols || o.cols === s0.cols)) v.push(`columns ${s0.cols} → ${s1.cols} → ${o.cols} (want a swap that keeps them, then a re-fit) — proved nothing`);
+      if (c === "top" && o.scroll > 0.5) v.push(`the list didn't end at its top (scrollTop ${o.scroll.toFixed(1)}): the 1st row stays scrolled out above`);
+      // through the close: the glide ends where the card stays (no correction after it); motion off: there at once
+      const fr = o.f.filter((x) => x[1]), d = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+      if (ok && fr.length) {
+        if (c === "motionOff") { const off = fr.filter((x) => d(x[1], end) > 1); if (off.length) v.push(`motion off: ${target} moves through the close (${off.length} frames off its place, from ${off[0][0]} ms)`); }
+        else {
+          const late = fr.filter((x) => x[0] > 650 && d(x[1], end) > 0.5);
+          if (late.length) v.push(`${target} still moved ${late[0][0]} ms after the close (a correction after its glide)`);
+          const dist = o.pre ? d(o.pre, end) : 0;
+          if (dist > 4 && d(fr[0][1], end) < 0.5 * dist) v.push(`${target} jumped most of the way in the close's first frame (${d(o.pre, fr[0][1]).toFixed(0)} of ${dist.toFixed(0)} px)`);
+          // the whole way: no snap between two frames, and once on its way no stop short of its place before going on (a
+          // glide to the wrong place corrected later); the stagger's wait before it starts doesn't count
+          let started = false, still = 0, stalled = null;
+          for (let i = 1; i < fr.length; i++) {
+            const step = d(fr[i][1], fr[i - 1][1]);
+            if (dist > 4 && step > Math.max(48, 0.6 * dist)) v.push(`${target} jumped ${step.toFixed(0)} px between two frames at ${fr[i][0]} ms (of ${dist.toFixed(0)})`);
+            if (step > 0.5) { if (still >= 3 && started && stalled == null) stalled = fr[i][0]; started = true; still = 0; }
+            else if (started && d(fr[i][1], end) > 4) still++;
+            else still = 0;
+          }
+          if (stalled != null) v.push(`${target} stopped short of its place, then moved on at ${stalled} ms (a glide corrected after it)`);
+        }
+      }
+      await shot(`place-${tk}-${c}`);
+      return v;
+    }
+    // the cases of one tab, each a cell; set up only when one of them runs (ONLY)
+    async function placeCells(tk, setup) {
+      const names = PLACE_CASES[tk].map((c) => `place:${tk}:${c}`);
+      if (ONLY && !names.some((n) => ONLY.test(n))) return;
+      const done = await setup();
+      try {
+        for (const c of PLACE_CASES[tk]) {
+          await cell(`place:${tk}:${c}`, async () => {
+            if (c === "motionOff") { await setMotion(false); if (tk === "br") await tab("Browse"); }
+            if (c === "page") await done.paged(true);
+            const sort0 = c === "order" ? await js(`document.querySelector('[data-sortsplit=${sideKind(tk)}] .ss-sort .sel-val')?.textContent ?? null`) : null;
+            try { return await placeRun(tk, c); } finally {
+              await page(`await m.closeAll();`);
+              if (c === "filter" || c === "filterFirst") await page(`if (document.querySelector('.wf-col[data-wf-page=${sideKind(tk)}]:not(.closing)')) document.querySelector('[data-wf-toggle][data-wf-page=${sideKind(tk)}]')?.click(); await m.sleep(500);`);
+              if (sort0) await page(`document.querySelector('[data-sortsplit=${sideKind(tk)}] .ss-sort')?.click(); await m.sleep(250); m.byText(".sel-pop .sel-opt", ${JSON.stringify(sort0)})?.click(); await m.sleep(600);`);
+              if (c === "removed" && tk === "br") { await post("/hidden", { scope: "browse", unhide: Object.keys((await http("GET", "/hidden")).json?.browse ?? {}) }); await sleep(600); }
+              if (c === "page") await done.paged(false);
+              if (c === "motionOff") { await setMotion(true); if (tk === "br") await tab("Browse"); }
+            }
+          });
+        }
+      } finally { await done.end(); }
+    }
 
     await cell("lib:click", async () => {
       await page(`m.thumb("k2").click();`);
@@ -355,16 +643,7 @@ app.whenReady().then(async () => {
     await cell("lib:reflow", async () => {
       const v = [];
       const s0 = await getSettings();
-      // 24 more items (hard links of k1, "x01".."x24") so the grid scrolls: the library holds only 7 and fits any window
-      const INDEX = path.join(path.dirname(path.dirname(K[0])), "index.json"), idx0 = fs.readFileSync(INDEX, "utf8");
-      const k1key = path.basename(path.dirname(K[0])), extra = [];
-      const idx = JSON.parse(idx0);
-      for (let i = 1; i <= 24; i++) {
-        const key = `x${String(i).padStart(2, "0")}`, d = path.join(path.dirname(path.dirname(K[0])), key);
-        fs.mkdirSync(d, { recursive: true }); fs.linkSync(K[0], path.join(d, key + path.extname(K[0]))); extra.push(d);
-        idx[key] = { ...(idx[k1key] || {}), title: key, addedAt: new Date(Date.UTC(2020, 0, i)).toISOString() };
-      }
-      fs.writeFileSync(INDEX, JSON.stringify(idx));
+      const dropItems = moreLibItems();
       // the Library's filter column closed: a fresh profile shows it docked, and whether it is depends on the cells before (an
       // item sidebar's open remembers it closed), so the cell sets it; the saved state comes back after
       const fh0 = await js(`localStorage.getItem("liascape.libFilterHidden")`);
@@ -396,12 +675,28 @@ app.whenReady().then(async () => {
         await shot("lib-reflow");
       } finally {
         await mv(5, 5); await page(`await m.closeAll();`);
-        fs.writeFileSync(INDEX, idx0); for (const d of extra) fs.rmSync(d, { recursive: true, force: true }); // the stack's own temp library
+        dropItems();
         await setSettings({ cardSize: s0.cardSize });
         await js(fh0 == null ? `localStorage.removeItem("liascape.libFilterHidden"); true` : `localStorage.setItem("liascape.libFilterHidden", ${JSON.stringify(fh0)}); true`);
         win.setContentSize(1400, 900); await sleep(300); await loadUi();
       }
       return v;
+    });
+
+    await placeCells("lib", async () => {
+      const s0 = await getSettings(), dropItems = moreLibItems();
+      const fh0 = await js(`localStorage.getItem("liascape.libFilterHidden")`), sort0 = await js(`localStorage.getItem("liascape.libSort")`);
+      await js(`localStorage.setItem("liascape.libFilterHidden", "true"); true`);
+      await setSettings({ cardSize: "Large" });
+      win.setContentSize(1000, 560); await sleep(300); await loadUi(); await sleep(800);
+      return { paged: async () => {}, end: async () => {
+        await mv(5, 5); await page(`await m.closeAll();`);
+        dropItems();
+        await setSettings({ cardSize: s0.cardSize });
+        for (const [k, x] of [["libFilterHidden", fh0], ["libSort", sort0]])
+          await js(x == null ? `localStorage.removeItem("liascape.${k}"); true` : `localStorage.setItem("liascape.${k}", ${JSON.stringify(x)}); true`);
+        win.setContentSize(1400, 900); await sleep(300); await loadUi();
+      } };
     });
 
     await cell("lib:fourOptions", async () => {
@@ -3564,6 +3859,37 @@ app.whenReady().then(async () => {
       for (let i = 0; i < 100 && !got; i++) { got = ((await http("GET", "/library")).json || []).some((x) => x.title === "we1"); if (!got) await sleep(150); }
       return got ? [] : ["a double-click didn't download we1"];
     });
+    // 48 more folder items (hard links of we1's files, "b01".."b48") so Browse's grid scrolls
+    await placeCells("br", async () => {
+      const s0 = await getSettings(), dirs = [], w1 = path.join(we, "9101");
+      for (let i = 1; i <= 48; i++) {
+        const d = path.join(we, String(9200 + i)); fs.mkdirSync(d, { recursive: true }); dirs.push(d);
+        for (const f of ["preview.jpg", "v.mp4"]) fs.linkSync(path.join(w1, f), path.join(d, f));
+        fs.writeFileSync(path.join(d, "project.json"), JSON.stringify({ title: `b${String(i).padStart(2, "0")}`, type: "video", file: "v.mp4", preview: "preview.jpg" }));
+      }
+      const fh0 = await js(`localStorage.getItem("liascape.browseFilterHidden")`);
+      await js(`localStorage.setItem("liascape.browseFilterHidden", "true"); true`);
+      await setSettings({ cardSize: "Large" });
+      win.setContentSize(1000, 560); await sleep(300);
+      const show = async () => {
+        await loadUi(); await tab("Browse");
+        await page(`m.byText(".pill", ${JSON.stringify(weName)})?.click();`);
+        for (let i = 0; i < 100; i++) { if (await page(`return document.querySelectorAll(".br-scroll .card.lib").length >= 20;`)) break; await sleep(150); }
+        await sleep(800);
+      };
+      await show();
+      return {
+        paged: async (on) => { await js(on ? `localStorage.setItem("__probe_page", "1"); true` : `localStorage.removeItem("__probe_page"); true`); await show(); },
+        end: async () => {
+          await mv(5, 5); await page(`await m.closeAll();`);
+          for (const d of dirs) fs.rmSync(d, { recursive: true, force: true });
+          await setSettings({ cardSize: s0.cardSize });
+          await js(fh0 == null ? `localStorage.removeItem("liascape.browseFilterHidden"); true` : `localStorage.setItem("liascape.browseFilterHidden", ${JSON.stringify(fh0)}); true`);
+          win.setContentSize(1400, 900); await sleep(300); await show();
+        },
+      };
+    });
+
     // LIASCAPE_SIDE_SHOTS="1920x1080,1100x700": the look at each size (the Xvfb screen must fit it: LIASCAPE_MATRIX_SCREEN) —
     // the Library sidebar (pointer on its picture), the playing item's, a focused card close-up, the "go to playing" locator
     // mid-effect (grid + bar), the Browse sidebar and a Browse card's download button hovered. Pictures only, no checks.
