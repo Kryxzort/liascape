@@ -3284,24 +3284,27 @@ app.whenReady().then(async () => {
     });
 
     // cool:more — the next page refused for the cooldown: its notice, the cards already shown kept, no more page asked while it
-    // lasts (the placeholders ask nothing); at the end that page is asked once by itself
+    // lasts (the placeholders ask nothing); at the end that page is asked once by itself. The cell starts its own list (a click on
+    // the Workshop's pill) with the refusal already in place, in one step: the first page is short, so its placeholders ask page 2
+    // as soon as it shows, and a list the page opened by itself (the source an earlier cell left) has asked its own by then
     await cell("cool:more", async () => {
       const v = [];
       await setSettings({ morphs: true, glows: true, liveWallpaperBehindAllTabs: false });
       await browseWs();
-      await W({ moreCool: 95_000 });
-      const nb = (await wsBrowses()).length;
+      const { ws } = await srcNames();
+      const nb = await page(`Object.assign(window.__ws ??= {}, { moreCool: 95000 }); const n = (window.__st.browses ?? []).filter((b) => b.filter).length; ${pillClick(ws)} return n;`);
+      const pages = async () => (await wsBrowses()).slice(nb).map((b) => b.page);
+      if (!(await waitFor(() => js(`!!document.querySelector(${J(COOL_NOTE)})`), 4000))) return [`no notice when the next page was refused (pages asked: ${J(await pages())})`];
       await page(`const sc = document.querySelector(".br-scroll"); sc.scrollTop = sc.scrollHeight; return true;`);
-      if (!(await waitFor(() => js(`!!document.querySelector(${J(COOL_NOTE)})`), 4000))) return ["no notice when the next page was refused"];
       await sleep(1500);
-      const p2 = (await wsBrowses()).slice(nb).filter((b) => b.page === 2);
+      const during = await pages();
       const cards = await js(`document.querySelectorAll(".scroll:not(.lib-scroll) .card:not(.skel-card):not([data-leaving])").length`);
-      if (p2.length !== 1) v.push(`page 2 asked ${p2.length} times during the cooldown (want the one refused)`);
+      if (J(during) !== "[1,2]") v.push(`pages asked during the cooldown: ${J(during)} (want the list's 1, then 2, refused, once)`);
       if (cards < 6) v.push(`${cards} cards (want the first page's 6 kept)`);
       await W({ moreCool: 0 });
       await coolEnd(); await sleep(800);
-      const p2b = (await wsBrowses()).slice(nb).filter((b) => b.page === 2);
-      if (p2b.length !== 2) v.push(`page 2 asked ${p2b.length} times in all (want once more at the end)`);
+      const all = await pages();
+      if (J(all) !== "[1,2,2]") v.push(`pages asked in all: ${J(all)} (want page 2 once more at the end)`);
       if (await js(`!!document.querySelector(${J(COOL_NOTE)})`)) v.push("the notice stayed after the end");
       return v;
     });

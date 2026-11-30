@@ -254,7 +254,8 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       when hovered and it isn't its ::before" (no chip pixels between its captures with and without the chip), once
       "no glyph pixels — proved nothing" (none between those with and without the glyph). Likely a capture taken
       before the page repainted after `pixel-centre.js` changed its style (it waits 120 ms): check, then wait for a
-      frame drawn after the change.
+      frame drawn after the change. `icon:centre:library` failed once the same way ("no glyph pixels" on the playlist
+      bar's Playlist settings at 840×700, in one of the two).
 - [ ] A preset's "Download it again" (the sidebar's needs-base notice, `BaseNotice` in `components/ItemSide.tsx`) reads
       its one-off route once when it opens and never again: a download-mode change or a sign-out under the open sidebar
       keeps the old route, so a one-off read under "Use the Steam app" shows disabled "Sign in to Steam to download without
@@ -268,10 +269,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       on a trash and an undo. Guard: probe-settings `bg:removed` with the trash posted by the probe.
 - [ ] A first `/library` read that fails leaves the Library blank until a later read (`libraryRead` stays false,
       `store/index.ts`; the welcome and empty states wait on it): show an error with Retry there instead.
-- [ ] probe-steam `cool:more` fails alone on lp-player's own UI and backend (4 of 4: "page 2 asked 0 times during the
-      cooldown", once "no notice when the next page was refused") and can pass after other cells: the fixture's first page
-      is short, so its placeholders ask page 2 before the cell makes it refuse. Make page 2 refuse from before the page
-      loads (or start from a list long enough to keep its placeholders out of range).
 - [ ] probe-filters `search:keep` fails inside the whole probe and passes alone: "840 px, room: after a blur holding
       "k1" it is folded reading "k1" (want open)". An earlier cell leaves something that takes the status slot's room (a
       wallpaper playing, the bar's width); make the cell set up its own state.
