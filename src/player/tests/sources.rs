@@ -315,6 +315,10 @@ fn decode_passes(
     opts: &[(&str, &str)],
 ) -> Vec<u32> {
     use liascape_player::mpv::{Event, Handle};
+    // ffmpeg has one log per process, and libmpv gives it to one core at a time: a second core's frames would be counted
+    // in the first one's log (`cargo test`, as the flake's check runs, keeps every test in one process; nextest doesn't).
+    static FFMPEG_LOG: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one_core = FFMPEG_LOG.lock().unwrap_or_else(|e| e.into_inner());
     let log = dir.join(format!("mpv-{from}.log"));
     let start = from as f64 * len;
     let (start_opt, end_opt) = (format!("{start:.9}"), format!("{:.9}", start + n as f64 * len - 1e-5));
