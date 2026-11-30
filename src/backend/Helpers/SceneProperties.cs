@@ -407,6 +407,8 @@ public static class SceneProperties
             {
                 string? tex = p.PresetImage && Str(p.Default) is { } image && File.Exists(image) ? image : null;
                 if (overrides != null && overrides.TryGetValue(p.Name, out var tov) && Coerce(p, tov) is ({ } tc, null)) tex = Str(tc);
+                // a preset's slot set back to the scene's own (the scene's word, never checked): a name in the scene, never a path
+                if (tex != null && tex.StartsWith('/') && tex == Str(p.SceneDefault)) tex = "";
                 if (tex != null) m[p.Name] = tex;
                 continue;
             }

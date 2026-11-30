@@ -196,15 +196,16 @@ public static class AppOps
     }
 
     // A picture slot's value: a path the user picked (anywhere on the PC) is copied into Liascape's own folder first
-    // (`SceneFiles.Take`: why it can't go in the slot otherwise) and that copy is saved; "", the slot's default or a copy
-    // already there are saved as they are. Under `SceneFiles.Gate`, so a sweep never takes the copy before its save.
+    // (`SceneFiles.Take`: why it can't go in the slot otherwise) and that copy is saved; "", the slot's default (the scene's
+    // own too, under a preset's) or a copy already there are saved as they are. Under `SceneFiles.Gate`, so a sweep never takes the copy before its save.
     // Guard: scripts/test-presets.sh § 2 picked files
     private static string? SetSceneFile(string path, SceneProp p, System.Text.Json.JsonElement v)
     {
         lock (SceneFiles.Gate)
         {
             if (v.ValueKind != System.Text.Json.JsonValueKind.String || v.GetString() is not { } picked || picked.Length == 0
-                || SceneFiles.IsStored(picked) || SceneProperties.SameValue(p, System.Text.Json.Nodes.JsonValue.Create(picked), p.Default))
+                || SceneFiles.IsStored(picked) || SceneProperties.SameValue(p, System.Text.Json.Nodes.JsonValue.Create(picked), p.Default)
+                || SceneProperties.SameValue(p, System.Text.Json.Nodes.JsonValue.Create(picked), p.SceneDefault))
                 return LibraryService.SaveSceneProp(path, p.Name, v);
             var (copy, why) = SceneFiles.Take(picked, p.TakesVideo);
             if (copy == null) return $"{p.Name}: {why}";

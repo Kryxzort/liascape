@@ -103,8 +103,8 @@ public static class SceneFiles
     }
 
     // Deletes every pick folder that no library item names in its overrides (the index of each source) or in a trashed
-    // item's saved entry (its Undo brings the override back); nothing while a trash or an Undo runs (`Referenced`: the
-    // next sweep goes ahead). Under `Gate`; quick: a pick is a handful of files.
+    // item's saved entry (its Undo brings the override back); nothing while a trash or an Undo runs, or while one of those
+    // can't be read (`Referenced`: the next sweep goes ahead). Under `Gate`; quick: a pick is a handful of files.
     // Guard: scripts/test-presets.sh § 2 picked files
     public static int Sweep()
     {
@@ -135,16 +135,23 @@ public static class SceneFiles
     // index entry back, then the batch deleted), so it is in one of them at every moment, but one read of each can miss
     // it when a move lands between the two. Read the indexes, the trash, then the indexes again and a single move is
     // seen (a trash by the first two reads, an Undo by the last two), even one the counts don't see; several moves can
-    // hide it from every read, and the counts catch those.
-    // Guard: player-selftest SceneFileAssertions (a trash or an Undo after each read; an Undo and a trash again)
+    // hide it from every read, and the counts catch those. A read that fails (an index, a saved entry or the trash's
+    // folders) may have missed any pick: null too.
+    // Guard: player-selftest SceneFileAssertions (a trash or an Undo after each read; an Undo and a trash again; a read that
+    // fails), scripts/test-presets.sh § 2 picked files (an unreadable saved entry and index)
     internal static HashSet<string>? Referenced(Func<(long Started, long Done)> moves, Func<IEnumerable<string>> indexes,
         Func<IEnumerable<string>> trash)
     {
         var before = moves();
         if (before.Started != before.Done) return null;
-        var keep = new HashSet<string>(indexes(), StringComparer.Ordinal);
-        keep.UnionWith(trash());
-        keep.UnionWith(indexes());
+        HashSet<string> keep;
+        try
+        {
+            keep = new HashSet<string>(indexes(), StringComparer.Ordinal);
+            keep.UnionWith(trash());
+            keep.UnionWith(indexes());
+        }
+        catch { return null; }
         return moves().Started == before.Started ? keep : null;
     }
 
@@ -153,7 +160,7 @@ public static class SceneFiles
         string prefix = Root.TrimEnd('/') + "/";
         var keep = new HashSet<string>(StringComparer.Ordinal);
         foreach (var source in LibraryStore.Sources)
-            foreach (var meta in LibraryStore.LoadIndex(source).Values)
+            foreach (var meta in LibraryStore.ReadIndex(source).Values)
                 if (meta.SceneProps != null)
                     foreach (var v in meta.SceneProps.Values) Strings(v, prefix, keep);
         return [.. keep];
@@ -164,10 +171,10 @@ public static class SceneFiles
         string prefix = Root.TrimEnd('/') + "/";
         var keep = new HashSet<string>(StringComparer.Ordinal);
         if (Directory.Exists(LibraryService.TrashPath))
-            foreach (var f in SafeFiles(LibraryService.TrashPath))
+            foreach (var f in SavedEntries(LibraryService.TrashPath))
             {
-                try { using var doc = JsonDocument.Parse(File.ReadAllText(f)); Strings(doc.RootElement, prefix, keep); }
-                catch { }
+                using var doc = JsonDocument.Parse(File.ReadAllText(f));
+                Strings(doc.RootElement, prefix, keep);
             }
         return [.. keep];
     }
@@ -188,14 +195,6 @@ public static class SceneFiles
     }
 
     // a trashed item's saved entry: `.trash/<batch>/<source>/<key>.meta.json`
-    private static IEnumerable<string> SafeFiles(string trash)
-    {
-        foreach (var batch in SafeDirs(trash))
-            foreach (var source in SafeDirs(batch))
-            {
-                string[] files;
-                try { files = Directory.GetFiles(source, "*.meta.json"); } catch { continue; }
-                foreach (var f in files) yield return f;
-            }
-    }
+    private static IEnumerable<string> SavedEntries(string trash) =>
+        Directory.GetDirectories(trash).SelectMany(Directory.GetDirectories).SelectMany(s => Directory.GetFiles(s, "*.meta.json"));
 }

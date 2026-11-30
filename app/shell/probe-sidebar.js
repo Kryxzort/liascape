@@ -2547,6 +2547,38 @@ app.whenReady().then(async () => {
       return v;
     }, false, TWO_SLOTS));
 
+    // lib:sceneFile:reset — a copy under way can't be undone by a reset it would then land over: the slot's Default and
+    // Reset all are disabled until its answer, another slot's Default isn't; both work again after it, and the reset sticks
+    await cell("lib:sceneFile:reset", async () => withFileProps(async () => {
+      const v = [], J = JSON.stringify, P = pickFiles();
+      await openFileRow();
+      let a = await rowUntil((x) => x.tone === "none" && !!x.pick && !x.pick.dis);
+      if (!a.met) return [`an empty picture slot doesn't show (${J(a)}) — proved nothing`];
+      for (const n of ["pic", "mask"]) await post("/library/scene-props", { path: SC[1], name: n, value: P.red });
+      await openFileRow();
+      a = await rowUntil((x) => x.tone === "picture" && !!x.def);
+      const b = await rowUntil((x) => x.tone === "picture" && !!x.def, 5000, "mask");
+      if (!a.met || !b.met) return [`two picked slots don't show (${J(a)}, ${J(b)}) — proved nothing`];
+      // the page's POST answers held 1.5 s after the backend handled them
+      await page(`window.__pickNext = ${J(P.blue)}; const f0 = window.fetch; window.fetch = (u, o) => f0(u, o).then((r) =>
+        o?.method === "POST" && String(u).endsWith("/library/scene-props") && String(o.body).includes('"value"') ? new Promise((res) => setTimeout(() => res(r), 1500)) : r);`);
+      const dis = () => page(`const d = (n) => { const r = m.side().querySelector('[data-scene-prop="' + n + '"]'); return [...r.querySelectorAll(".sctl button")].find((x) => /Default/.test(x.textContent))?.disabled ?? null; };
+        return { pic: d("pic"), mask: d("mask"), all: [...m.side().querySelectorAll(".sp-head button")].find((x) => /Reset all/.test(x.textContent))?.disabled ?? null };`);
+      await clickAt(a.pick.x, a.pick.y);
+      const busy = await rowUntil((x) => x.tone === "busy", 1000), during = await dis();
+      await shot("file-reset");
+      if (!busy.met) return [`the pick never showed as copying (${J(busy)}) — proved nothing`];
+      if (J(during) !== J({ pic: true, mask: false, all: true })) v.push(`while pic copies, disabled: ${J(during)}, want its Default and Reset all, not mask's Default`);
+      const done = await rowUntil((x) => x.tone === "picture" && x.texts[0] === "pick-blue.jpg", 4000), after = await dis();
+      console.log(`        disabled while it copies ${J(during)}, after ${J(after)}`);
+      if (!done.met) return [...v, `the pick never landed (${J(done)})`];
+      if (J(after) !== J({ pic: false, mask: false, all: false })) v.push(`the copy landed, disabled: ${J(after)}, want none`);
+      await clickAt(done.def.x, done.def.y);
+      const back = await rowUntil((x) => x.tone === "none", 3000);
+      if (!back.met || await savedPic()) v.push(`Default after the copy left ${J({ tone: back.tone, saved: await savedPic() })}`);
+      return v;
+    }, false, TWO_SLOTS));
+
     // the previews' level until the user sets one is the item's effective wallpaper volume (sidePreview.ts previewLevel):
     // k1's own, k2's the global; live while the sidebar's Volume row moves; the trailer is told the same level. Once the
     // preview's own slider moves, every item keeps it. (The stack's audio is private.)

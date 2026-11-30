@@ -123,7 +123,8 @@ export function ScenePropsEditor({ path, preset = false, onReady }: { path: stri
   };
   // a picture slot: the shell's picker filtered to what the slot takes; the backend copies the file into Liascape's own
   // folder, saves it and sets it live, or answers why it can't go in a scene (shown in the row, the old value kept). A new
-  // pick clears the last refusal at once: the row says the copy is under way
+  // pick clears the last refusal at once: the row says the copy is under way, and its reset waits for it (the copy's save
+  // would land over it). Guard: probe-sidebar lib:sceneFile:reset
   const pickFile = async (p: SceneProp) => {
     const file = await pickTexture(p.accepts ?? []);
     if (!file || !alive.current) return;
@@ -138,7 +139,7 @@ export function ScenePropsEditor({ path, preset = false, onReady }: { path: stri
   const val = (p: SceneProp) => (p.name in local ? local[p.name] : p.value);
   const anyOverridden = data.props.some((p) => p.overridden);
   const resetBtn = (p: SceneProp) => p.overridden && (
-    <button className="mini ico" title={preset ? "Back to the preset's value" : "Back to the scene's default"} onClick={() => reset(p.name)}><RotateCcw size={13} /> Default</button>);
+    <button className="mini ico" disabled={picking.has(p.name)} title={preset ? "Back to the preset's value" : "Back to the scene's default"} onClick={() => reset(p.name)}><RotateCcw size={13} /> Default</button>);
 
   const row = (p: SceneProp) => {
     if (!p.visible) return null;
@@ -206,7 +207,7 @@ export function ScenePropsEditor({ path, preset = false, onReady }: { path: stri
             <ChevronDown size={15} className="sp-chev" aria-hidden="true" />
           </button>
         </h3>
-        {anyOverridden && <button className="mini ico" onClick={() => reset()}><RotateCcw size={13} /> Reset all</button>}
+        {anyOverridden && <button className="mini ico" disabled={picking.size > 0} onClick={() => reset()}><RotateCcw size={13} /> Reset all</button>}
       </motion.div>
       <AnimatePresence initial={false} mode={motionOn ? "popLayout" : "sync"}>
         {!folded && (

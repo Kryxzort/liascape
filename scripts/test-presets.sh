@@ -496,13 +496,36 @@ check "a video picked for a scene that takes one (general.supportsvideo) → 200
   "$st $(basename "$VF") $(cmp -s "$VF" "$PK/clip.mp4" && echo same) $(prop "$VB" newproperty '[.file.kind, (.accepts | join(","))]')" \
   '200 clip.mp4 same ["video","png,jpg,jpeg,gif,mp4,m4v,webm,mkv,mov"]'
 st=$(api -o "$T/body" -w '%{http_code}' -X POST "$U/library/trash" -d "$(jq -nc --argjson i "$(item "$VB")" '{items: [$i]}')")
+# a saved entry or an index the sweep can't read may name any pick: it deletes nothing until it can
+META=$(find "$LIB/.trash" -name '*.meta.json' | head -1); cp "$META" "$T/meta.keep"; echo '{' > "$META"
+setp "$IB" custom "\"$PK/blue.png\"" >/dev/null; P3F=$(picked workshop 3354740764 custom)
+check "a trashed item's saved entry the sweep can't read: a pick replaced meanwhile deletes nothing" \
+  "$([ -n "$META" ] && echo meta) $([ -e "$VF" ] && echo kept || echo gone) $([ -e "$P2F" ] && echo kept || echo gone)" "meta kept kept"
+cat "$T/meta.keep" > "$META"
+NIX=$LIB/motionbgs/index.json; mkdir -p "${NIX%/*}"; [ -e "$NIX" ] && cp "$NIX" "$T/nix.keep"; echo '{' > "$NIX"
+setp "$IB" custom "\"$PK/blink.gif\"" >/dev/null; P4F=$(picked workshop 3354740764 custom)
+check "another source's index the sweep can't read: the same" \
+  "$([ -e "$VF" ] && echo kept || echo gone) $([ -e "$P2F" ] && echo kept || echo gone) $([ -e "$P3F" ] && echo kept || echo gone)" "kept kept kept"
+rm "$NIX"; [ -e "$T/nix.keep" ] && mv "$T/nix.keep" "$NIX"
 resetp "$IB" custom >/dev/null
+check "…both readable again: the next sweep deletes every pick nothing names" "$(find "$SF" -type f) $([ -e "$P4F" ] && echo kept || echo gone)" "$VF gone"
 : > "$T/loudness-calls"; estimate "$IB"
 check "a trashed item keeps its pick (Undo brings the override back); reset of the other: its copy deleted, the map empty" \
   "$st $([ -e "$VF" ] && echo kept) $([ -e "$P2F" ] && echo kept || echo gone) $(sp workshop 3354740764) $(sort -u "$T/loudness-calls")" \
   "200 kept gone null $IB {}"
 check "…Undo: the trashed item's pick is its value again" \
   "$(api -X POST "$U/library/undo" | jq -c .ok) $(prop "$VB" newproperty '[.value, .file.missing]')" "true $(jq -nc --arg v "$VF" '[$v, false]')"
+# a preset's slot back on the scene's own texture: a name in the scene, not a file to copy
+jq --arg abs "$T/elsewhere/out.png" '.general.properties += {skin: {order: 30, text: "Skin", type: "scenetexture", value: "materials/skin.png"},
+  skin2: {order: 31, text: "Skin 2", type: "scenetexture", value: $abs}}' "$IB/project.json" > "$IB/p.tmp" && mv "$IB/p.tmp" "$IB/project.json"
+OWN=$LIB/workshop/910000506
+mk_preset "$OWN" '"3354740764"' "Own skin" '{"skin":"files/eeeeee.png","skin2":"files/eeeeee.png"}' ""
+mkdir -p "$OWN/files"; cp "$F1/files/eeeeee.png" "$OWN/files/"; OWNF=$(real "$OWN/files/eeeeee.png")
+check "a preset's slots set to the scene's own defaults → 200, saved as they are, nothing copied" \
+  "$(prop "$OWN" skin '.default') $(setp "$OWN" skin '"materials/skin.png"') $(picked workshop 910000506 skin) $(setp "$OWN" skin2 "\"$T/elsewhere/out.png\"") $(picked workshop 910000506 skin2)" \
+  "\"$OWNF\" 200 materials/skin.png 200 $T/elsewhere/out.png"
+: > "$T/loudness-calls"; estimate "$OWN"
+check "…the player's map: the scene's texture by its name, a full path the scene names never" "$(sort -u "$T/loudness-calls")" "$IB {\"skin\":\"materials/skin.png\",\"skin2\":\"\"}"
 check "the picked files themselves are untouched" "$(ls "$PK" | tr '\n' ' ')" "blink.gif blue.png clip.mp4 folder.png notes.png pic.webp "
 stopbe
 

@@ -236,6 +236,11 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
 - [ ] The quick switcher follows "Smooth window animations" but not the desktop's own reduce-motion, which the app's
       window does (`prefers-reduced-motion`): read it (the settings portal, GNOME's `enable-animations`, KDE's
       `AnimationDurationFactor`) and fade instead of moving there too.
+- [ ] The sidebar's scene properties: every answer replaces the whole list (`ScenePropsEditor.tsx` `landed`), so one that
+      lands after a newer one's shows the older values until the next change (two rows changed quickly, a slow copy).
+      Drop an answer older than the newest shown.
+- [ ] A preset's own picture replaced in place (a Workshop update, the same path) keeps its old preview in the sidebar's
+      picture slot: the tile's URL is the path alone (`ScenePropsEditor.tsx` `SceneFileView`). Add the file's time to it.
 - [ ] Settings → Getting Workshop wallpapers: the "Use the Steam app" hint says Steam shows you playing Wallpaper Engine
       "until a minute after you leave the Workshop", but the Steam app connection is now held while Liascape's window
       is open and let go about 15 s after it closes (`SteamClientHold`, `docs/decisions.md` § "Hold the Steam app

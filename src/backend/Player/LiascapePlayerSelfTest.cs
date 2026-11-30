@@ -985,6 +985,10 @@ public static class LiascapePlayerSelfTest
                     fails.Add("the sweep loses a pick when an Undo and then a trash again land between its reads");
                 if (SceneFiles.Referenced(() => (1L, 0L), () => [], () => []) != null)
                     fails.Add("a sweep that starts while a trash or an Undo runs must delete nothing");
+                IEnumerable<string> Unreadable() => throw new IOException("can't read");
+                if (SceneFiles.Referenced(() => (0L, 0L), () => [], Unreadable) != null
+                    || SceneFiles.Referenced(() => (0L, 0L), Unreadable, () => []) != null)
+                    fails.Add("a sweep that can't read an index or the trash must delete nothing");
             }
         }
         catch (Exception e) { fails.Add($"scene file assertions threw {e.GetType().Name}: {e.Message}"); }

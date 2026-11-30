@@ -158,9 +158,13 @@ public static class LibraryStore
     // "follows the global", and a SetMeta then saved that empty index + one entry over everything.
     public static Dictionary<string, LibMeta> LoadIndex(string source)
     {
-        try { return AtomicFile.ReadJson<Dictionary<string, LibMeta>>(IndexPath(source), _json) ?? new(); }
+        try { return ReadIndex(source); }
         catch { return new(); }
     }
+
+    // LoadIndex for a reader that must not take an index it can't read for an empty one (none yet is empty): it throws.
+    public static Dictionary<string, LibMeta> ReadIndex(string source) =>
+        AtomicFile.ReadJson<Dictionary<string, LibMeta>>(IndexPath(source), _json) ?? new();
 
     // Private: every write is a read-modify-write under `_lock` (SetMeta / Remove / UpdateIndex). A caller that
     // LoadIndex-es, works, then SaveIndex-es its copy outside it writes over an override saved meanwhile
