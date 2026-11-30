@@ -50,6 +50,15 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        at its top again.
        Guard: probe-sidebar cells per case on both tabs, the card's box before the opening and after the close within 1 px.
 
+31. [ ] (owner) Tests cost less where they catch little: (a) by day an agent runs only the probe cells its change touches
+       (named with `--only`), never a whole probe, and the whole probes stay the nightly run's; (b) `land-agent.sh` reruns a
+       failed cell alone on the same tree before it stops, and lands when the rerun passes, naming the cell in its output
+       and the landing's report (a cell that fails alone still stops it); (c) a cell or player test that fails once under
+       load in two nightly runs gets its own fix item, or is deleted when it guards nothing a cheaper test doesn't;
+       (d) the player's timing tests (frame pacing, tone drops, `align_end` hand-off, crash isolation) run only when the
+       machine is quiet: they wait on the load average like the lock waits on the SSD's heat, and say they were skipped
+       for load rather than failing. Guard: test-land-agent.sh cases for a cell failing once then passing alone, and
+       failing twice.
 23. [ ] **Packaging** (first-release blocker): the AUR package `liascape-git` is ready (`scripts/PKGBUILD`,
        `bash scripts/test-aur-publish.sh`). Left:
        - [ ] The AUR upload (`bash scripts/aur-publish.sh --push`): upload with the owner present.
