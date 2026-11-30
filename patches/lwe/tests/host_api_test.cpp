@@ -5819,6 +5819,202 @@ static bool usertexture_plays_a_video_file () {
     return true;
 }
 
+// a w×h GIF whose frames are each one solid colour (at most 4), each shown `delayCs` hundredths of a second, looping
+// (one frame: a still GIF): what a user picks for a scene's "Custom image / GIF" slot. Each pixel is a code of its own
+// with a clear code before every two, so the codes stay 3 bits wide and nothing needs compressing
+static std::string solid_gif (int w, int h, const std::vector<std::array<unsigned char, 3>>& frames, int delayCs) {
+    const auto le16 = [] (std::string& out, int v) {
+        out += static_cast<char> (v & 0xff);
+        out += static_cast<char> ((v >> 8) & 0xff);
+    };
+    std::string gif ("GIF89a", 6);
+    le16 (gif, w);
+    le16 (gif, h);
+    gif += std::string ("\x81\x00\x00", 3); // a global table of 4 colours
+    for (size_t i = 0; i < 4; i++) {
+        for (int c = 0; c < 3; c++) {
+            gif += static_cast<char> (i < frames.size () ? frames[i][c] : 0);
+        }
+    }
+    if (frames.size () > 1) {
+        gif += std::string ("\x21\xff\x0bNETSCAPE2.0\x03\x01\x00\x00\x00", 19); // loop forever
+    }
+    for (size_t k = 0; k < frames.size (); k++) {
+        gif += std::string ("\x21\xf9\x04\x04", 4); // a graphic control: keep the frame
+        le16 (gif, delayCs);
+        gif += std::string ("\x00\x00", 2);
+        gif += std::string ("\x2c\x00\x00\x00\x00", 5);
+        le16 (gif, w);
+        le16 (gif, h);
+        gif += std::string ("\x00\x02", 2); // no local table, LZW from 2 bits
+        std::string lzw;
+        uint32_t acc = 0;
+        int bits = 0;
+        const auto put = [&] (int code) {
+            acc |= static_cast<uint32_t> (code) << bits;
+            bits += 3;
+            while (bits >= 8) {
+                lzw += static_cast<char> (acc & 0xff);
+                acc >>= 8;
+                bits -= 8;
+            }
+        };
+        for (int i = 0; i < w * h; i++) {
+            if (i % 2 == 0) {
+                put (4); // clear
+            }
+            put (static_cast<int> (k));
+        }
+        put (5); // end
+        if (bits > 0) {
+            lzw += static_cast<char> (acc & 0xff);
+        }
+        for (size_t at = 0; at < lzw.size (); at += 255) {
+            const size_t n = std::min<size_t> (255, lzw.size () - at);
+            gif += static_cast<char> (n);
+            gif += lzw.substr (at, n);
+        }
+        gif += '\0';
+    }
+    gif += ';';
+    return gif;
+}
+
+// the colour letter of a slot's pixel: W(hite), R, G, B, or ?
+static char colour_letter (const std::array<unsigned char, 4>& px) {
+    const bool r = px[0] > 160, g = px[1] > 160, b = px[2] > 160;
+    return r && g && b ? 'W' : r && !g && !b ? 'R' : !r && g && !b ? 'G' : !r && !g && b ? 'B' : '?';
+}
+
+// a picked GIF plays in its slot as Wallpaper Engine plays it (a scene's "Custom 1:1 Image / GIF", 3354740764): its
+// frames on the scene's clock at their delays, looped, silent; a GIF of one frame is that still picture, and a file
+// named .gif that isn't one keeps the slot's texture. Unpatched: a GIF was decoded as an image, its first frame only
+static bool usertexture_plays_an_animated_gif () {
+    if (!script_tests_can_run ()) {
+        return true;
+    }
+    // the slot's colour letters at each of `times`, letting the decoder catch up at each (as the video slot test does)
+    const auto play = [] (const std::string& content, std::initializer_list<float> times, std::string& seen, std::string& dir) {
+        dir = camera_scene ("\"zoom\":1", b9_object (1, 16),
+            "\"picked\":{\"type\":\"scenetexture\",\"value\":\"\",\"text\":\"t\"}");
+        b9_layer (dir, "uniform sampler2D g_Texture0;\n", "gl_FragColor = vec4(texSample2D(g_Texture0, vec2(0.5, 0.5)).rgb, 1.0);");
+        write_file (dir + "/materials/b9.json", "{\"passes\":[{\"shader\":\"b9\",\"cullmode\":\"nocull\",\"depthtest\":\"disabled\","
+                                                "\"depthwrite\":\"disabled\",\"blending\":\"normal\",\"textures\":[\"util/white\"],"
+                                                "\"usertextures\":[\"picked\"]}]}\n");
+        mkdir ((dir + "/files").c_str (), 0755);
+        const std::string path = dir + "/files/picked.gif";
+        write_file (path, content);
+        ScriptRig rig;
+        rig.dt = 0.0f;
+        rig.loaded = [path] (wp_project* p) { wp_project_property_set_value_by_name (p, "picked", path.c_str ()); };
+        if (!rig.open (dir)) {
+            return false;
+        }
+        for (const float t : times) {
+            rig.dt = t - g_now;
+            rig.step ();
+            rig.dt = 0.0f;
+            for (int i = 0; i < 50; i++) {
+                usleep (10000);
+                rig.step ();
+            }
+            seen += colour_letter (b9_pixel (rig));
+        }
+        return true;
+    };
+    std::string dir, animated, still, broken;
+    const std::array<unsigned char, 3> red { 255, 0, 0 }, blue { 0, 0, 255 }, green { 0, 255, 0 };
+    CHECK (play (solid_gif (8, 4, { red, blue }, 50), { 0.1f, 0.6f, 1.1f }, animated, dir),
+           "load/build of %s with an animated GIF failed", dir.c_str ());
+    CHECK (play (solid_gif (8, 4, { green }, 0), { 0.1f, 0.6f }, still, dir), "load/build of %s with a still GIF failed", dir.c_str ());
+    CHECK (play ("GIF89a but not a picture", { 0.1f }, broken, dir), "load/build of %s with a broken GIF failed", dir.c_str ());
+    printf ("    an animated GIF at 0.1 0.6 1.1 s: %s; a still GIF %s; a broken one %s\n", animated.c_str (), still.c_str (),
+            broken.c_str ());
+    CHECK (animated == "RBR", "the slot doesn't play the GIF's frames, looped (%s, want RBR)", animated.c_str ());
+    CHECK (still == "GG", "a still GIF isn't its picture (%s)", still.c_str ());
+    CHECK (broken == "W", "a broken GIF lost the slot's texture (%s)", broken.c_str ());
+    return true;
+}
+
+// a scenetexture the host sets while the scene plays (the user picks a file, or resets the row) shows in its slot from
+// the next frame, as Wallpaper Engine applies a pick at once: an image, another image, none (the slot's own texture
+// again), a file that doesn't load (the slot's own texture), a video (it plays), an animated GIF (it plays). Unpatched:
+// textures bound only at the build, so the slot kept the texture it was built with until the scene was opened again
+static bool usertexture_follows_a_live_pick () {
+    if (!script_tests_can_run ()) {
+        return true;
+    }
+    const std::string dir = camera_scene ("\"zoom\":1", b9_object (1, 16),
+        "\"picked\":{\"type\":\"scenetexture\",\"value\":\"\",\"text\":\"t\"}");
+    b9_layer (dir, "uniform sampler2D g_Texture0;\n", "gl_FragColor = vec4(texSample2D(g_Texture0, vec2(0.5, 0.5)).rgb, 1.0);");
+    write_file (dir + "/materials/b9.json", "{\"passes\":[{\"shader\":\"b9\",\"cullmode\":\"nocull\",\"depthtest\":\"disabled\","
+                                            "\"depthwrite\":\"disabled\",\"blending\":\"normal\",\"textures\":[\"util/white\"],"
+                                            "\"usertextures\":[\"picked\"]}]}\n");
+    mkdir ((dir + "/files").c_str (), 0755);
+    const std::string files = dir + "/files/";
+    write_file (files + "tint.png", solid_png (6, 4, 200, 40, 10));
+    write_file (files + "leaf.png", solid_png (3, 3, 10, 200, 40));
+    write_file (files + "broken.png", "not an image");
+    write_file (files + "clip.mp4", std::string (kFourColoursMp4, sizeof kFourColoursMp4 - 1));
+    write_file (files + "blink.gif", solid_gif (8, 4, { { 255, 0, 0 }, { 0, 0, 255 } }, 50));
+    ScriptRig rig;
+    CHECK (rig.open (dir), "load/build of %s failed", dir.c_str ());
+    rig.step ();
+    // the property set as the host sets it while the scene plays, then the next frames
+    const auto pick = [&] (const std::string& value, int frames = 1) {
+        const std::string path = value.empty () ? "" : files + value;
+        if (!wp_project_property_set_value_by_name (rig.p, "picked", path.c_str ())) {
+            return std::array<unsigned char, 4> {};
+        }
+        for (int i = 0; i < frames; i++) {
+            rig.step ();
+        }
+        return b9_pixel (rig);
+    };
+    const auto start = b9_pixel (rig);
+    const auto tint = pick ("tint.png");
+    const auto leaf = pick ("leaf.png");
+    const auto none = pick ("");
+    const auto back = pick ("tint.png");
+    const auto missing = pick ("none.png");
+    const auto broken = pick ("broken.png");
+    // a video and a GIF decode on their own threads: a few frames for their first one
+    std::array<unsigned char, 4> video {}, gif {};
+    pick ("clip.mp4");
+    for (int i = 0; i < 50 && colour_letter (video = b9_pixel (rig)) == 'W'; i++) {
+        usleep (10000);
+        rig.step ();
+    }
+    pick ("blink.gif");
+    for (int i = 0; i < 50 && colour_letter (gif = b9_pixel (rig)) == 'W'; i++) {
+        usleep (10000);
+        rig.step ();
+    }
+    const auto after = pick ("leaf.png");
+    printf ("    built with none %c; picked live: tint %d %d %d, leaf %d %d %d, none %c, tint again %d %d %d, a missing file %c, "
+            "not an image %c, a video %c, a GIF %c, leaf after them %d %d %d\n",
+            colour_letter (start), tint[0], tint[1], tint[2], leaf[0], leaf[1], leaf[2], colour_letter (none), back[0], back[1],
+            back[2], colour_letter (missing), colour_letter (broken), colour_letter (video), colour_letter (gif), after[0],
+            after[1], after[2]);
+    CHECK (colour_letter (start) == 'W', "the slot isn't its own white before a pick (%c)", colour_letter (start));
+    CHECK (near (tint[0], 200) && near (tint[1], 40) && near (tint[2], 10), "a live pick didn't reach the slot (%d %d %d)",
+           tint[0], tint[1], tint[2]);
+    CHECK (near (leaf[0], 10) && near (leaf[1], 200) && near (leaf[2], 40), "a second pick didn't replace the first (%d %d %d)",
+           leaf[0], leaf[1], leaf[2]);
+    CHECK (colour_letter (none) == 'W', "none picked isn't the slot's own texture again (%c)", colour_letter (none));
+    CHECK (near (back[0], 200) && near (back[1], 40) && near (back[2], 10), "picking the first image again failed (%d %d %d)",
+           back[0], back[1], back[2]);
+    CHECK (colour_letter (missing) == 'W', "a missing file isn't the slot's own texture (%c)", colour_letter (missing));
+    CHECK (colour_letter (broken) == 'W', "a file that isn't an image isn't the slot's own texture (%c)", colour_letter (broken));
+    CHECK (colour_letter (video) == 'R' || colour_letter (video) == 'G' || colour_letter (video) == 'B',
+           "a live video pick shows none of its frames (%c)", colour_letter (video));
+    CHECK (colour_letter (gif) == 'R' || colour_letter (gif) == 'B', "a live GIF pick shows none of its frames (%c)",
+           colour_letter (gif));
+    CHECK (near (after[0], 10) && near (after[1], 200) && near (after[2], 40), "an image after the video and the GIF (%d %d %d)",
+           after[0], after[1], after[2]);
+    return true;
+}
+
 // IAnimationLayer on a puppet: count, by name and index (the same object), fps / frameCount / name, pause / play /
 // isPlaying, rate, a script on the animation layer's visible sees it as thisObject, createAnimationLayer /
 // destroyAnimationLayer, addEndedCallback fires as a fast loop wraps; the bones: count, index, parent, a local
@@ -8958,6 +9154,8 @@ int main (int argc, char** argv) {
     run ("usertexture_loads_an_image_file", usertexture_loads_an_image_file);
     run ("usertexture_caps_an_image_file", usertexture_caps_an_image_file);
     run ("usertexture_plays_a_video_file", usertexture_plays_a_video_file);
+    run ("usertexture_plays_an_animated_gif", usertexture_plays_an_animated_gif);
+    run ("usertexture_follows_a_live_pick", usertexture_follows_a_live_pick);
     run ("unset_slots_are_not_missing", unset_slots_are_not_missing);
     run ("effect_visible_is_live", effect_visible_is_live);
     run ("clampuvs_clamps_the_composite", clampuvs_clamps_the_composite);

@@ -1,7 +1,7 @@
 From ecce6a2289be9f83997b3b95b13b6e12f9e24f7f Mon Sep 17 00:00:00 2001
 From: Kryxzort <101042137+Kryxzort@users.noreply.github.com>
 Date: Mon, 30 Nov 2026 00:01:12 +0530
-Subject: [PATCH 145/145] video: declare the CUDA types FFmpeg 9.1's
+Subject: [PATCH 145/147] video: declare the CUDA types FFmpeg 9.1's
  hwcontext_cuda.h names
 
 The core stopped compiling against FFmpeg 9.1 (Arch's ffmpeg 2:9.1-2): its libavutil/hwcontext_cuda.h

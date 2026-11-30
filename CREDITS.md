@@ -177,3 +177,5 @@ https://github.com/gl-transitions/gl-transitions — MIT (`transitions/LICENSE.g
 | lwe | `0143-video-a-video-file-in-a-slot-opens-only-as-MP4-Quick.patch` | video: a video file in a slot opens only as MP4, QuickTime, Matroska or WebM | ours | Kryxzort <101042137+Kryxzort@users.noreply.github.com> |
 | lwe | `0144-puppet-a-skeleton-s-explicit-matrices-are-its-rest-p.patch` | puppet: a skeleton's explicit matrices are its rest pose | ours | Kryxzort <101042137+Kryxzort@users.noreply.github.com> |
 | lwe | `0145-video-declare-the-CUDA-types-FFmpeg-9.1-s-hwcontext_.patch` | video: declare the CUDA types FFmpeg 9.1's hwcontext_cuda.h names | ours | Kryxzort <101042137+Kryxzort@users.noreply.github.com> |
+| lwe | `0146-usertexture-play-an-animated-GIF-the-host-sets-as-a-.patch` | usertexture: play an animated GIF the host sets as a slot's picture | ours | Kryxzort <101042137+Kryxzort@users.noreply.github.com> |
+| lwe | `0147-usertexture-a-picture-the-host-sets-while-the-scene-.patch` | usertexture: a picture the host sets while the scene plays shows at once | ours | Kryxzort <101042137+Kryxzort@users.noreply.github.com> |

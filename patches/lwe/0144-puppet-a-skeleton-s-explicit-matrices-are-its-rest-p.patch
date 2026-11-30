@@ -1,7 +1,7 @@
 From 50eca85eb0dd37b95be9817cfe1486ee928a7173 Mon Sep 17 00:00:00 2001
 From: Kryxzort <101042137+Kryxzort@users.noreply.github.com>
 Date: Thu, 26 Nov 2026 20:14:22 +0530
-Subject: [PATCH 144/145] puppet: a skeleton's explicit matrices are its rest
+Subject: [PATCH 144/147] puppet: a skeleton's explicit matrices are its rest
  pose
 
 A puppet whose skeleton (MDLS v2+) carries its flagged block of explicit matrices drew its parts apart under its
