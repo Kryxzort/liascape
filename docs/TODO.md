@@ -36,22 +36,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        `bash scripts/test-aur-publish.sh`). Left:
        - [ ] The AUR upload (`bash scripts/aur-publish.sh --push`): upload with the owner present.
 
-13. [ ] A looping video's sound has a hole at every loop wrap: exact silence of 1–2 graph quanta (2048 samples at
-       PipeWire's default 1024 frames, 64 at 64; `src/player/tests/api.rs`
-       `video_sound_keeps_its_head_at_start_seek_and_wrap` prints them as `holes`). The owner accepts no gap and no
-       A/V desync; patch libmpv if needed (the flake builds the player against nixpkgs' `mpv-unwrapped`). The head
-       the old `audio-delay` compensation trimmed is fixed. Why mpv can't wrap without it (mpv 0.41 log, 4 s clip):
-       the audio decoder reaches EOF 0.2 s early, the AO queue drains, and mpv's pull AO runs dry `delay` (2–3
-       quanta) before that sound is heard; the loop seek comes only once the video's last frame is out (decoder EOF
-       5.158 s, new audio 5.175 s, hole at 5.176 s), so the next pass starts too late whatever the seek costs.
-       Lifting `fill_audio_out_buffers`' "waiting for old audio to play" block for NOFLUSH seeks changed nothing
-       (measured). A fix decodes the next pass before the wrap: an `edl://` timeline of repeats (sample-exact per
-       segment, but a pass whose sound is shorter than its picture needs silence padded to keep A/V locked, and
-       position / duration / Ended / `loop` toggles need remapping in `sources/mpv.rs`), or a libmpv patch that
-       pre-decodes the head of the next pass into the AO queue before the seek (through the same filter chain, the
-       restart then skipping what is queued and counting it in `mpctx->delay`). Pick one before building.
-       Guard: turn `holes` into an assertion.
-
 25. [ ] **The logo in the app** (owner): the window's opening shows it (`components/Intro.tsx`), the app itself nowhere
        else. Show it where a logo belongs: the top bar or sidebar header, an About panel, the welcome / empty-library
        screen (`components/Welcome.tsx`). Night is `app/ui/public/favicon.svg`, Lavender `app/icon/liascape-lavender.svg`
@@ -327,15 +311,42 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
 - [ ] Measure A/V sync where it is seen and heard, not on the bus meter: a source's texture changes about a frame
       before mpv's target time (vo_libmpv draws as soon as a frame is queued; only its flip waits), and the bus
       compensates 3 quanta (`audio::bus` `REPORTED_QUANTA` on top of PipeWire's 2) while `Bus::latency` names 2.
-      Find the real sound-minus-picture at the screen and the speaker, then fix whichever is off.
-- [ ] A video playing straight from its load runs early against the player's clock at first: `now − time_pos` of the
-      first A in `tests/api.rs::align_end_hands_off_as_a_last_frame_ends` goes 75 → 105 ms over its first second
-      (144 Hz output, 30 fps clip), where the old `audio-delay` compensation went 104 → 90. Its sound against its
-      picture over that second was never measured, so whether it is a start-up A/V offset (up to ~30 ms) or only a
-      clock that settles is open; waiting 500 ms after the bus reports its latency changed nothing. Measure it, and
-      start in step if it is one (a libmpv patch is fine).
+      Find the real sound-minus-picture at the screen and the speaker, then fix whichever is off. Read on the texture
+      (`tests/api.rs::a_looping_videos_sound_has_no_gap_and_stays_in_sync`, 30 fps): −11 ms at quantum 1024, −30 ms
+      at 64, so it moves with the quantum too.
+- [ ] A sound stream's first moments after a start or a seek aren't all heard. A start loses a few ms of its head: at
+      quantum 64, 136 starts of an AAC clip (half played plain) lost 0 quanta in 6, 1 in 69, 2 in 43, 3 to 6 in 16, 12
+      and 19 (25 ms) in one each; at 1024, 59 of 60 lost none and one lost a quantum (more on a busy machine). Same in a
+      fresh player and in one whose bus already runs, and no node loses a cycle. In 4 of the 136 the sound then went
+      silent for 0.1 s or more within its first 0.7 s (2 played plain, 1 while the recorder lost cycles). A seek starts
+      one quantum before its target now and then (1 s → 978.7 ms at 1024, 998.7 ms at 64; plain too). Loop wraps keep
+      their heads. Where to look first (not measured yet): whether mpv's stream runs cycles before the bus sink's end
+      of the new link is there (the bus's main loop, not its real-time data loop, sets the link up); then start the
+      stream heard from its first sample.
+- [ ] The other recording tests in `src/player/tests/api.rs` (the `*_never_skips_bus_cycles` ones, the scene sound
+      ones) record through `record_sink`, whose `pw-record` handles every cycle on a SCHED_OTHER main thread: at
+      quantum 64 on a busy machine it records 10–60 cycles less per run (measured), which they count as the player's
+      lost cycles. Move them to `record_sink_rt` and their verdicts to each node's own count (`lost_cycles`), minding
+      rtkit's burst budget (`common::pw::RT_WAIT`).
 - [ ] `src/player/tests/transition.rs::handoff_no_seam` failed once in a whole-suite run ("B's frame went 18 → 23 over
       3.7 ms", allowed 2) and passed its retry and 20 of 20 alone: find out whether B really jumps under load.
+- [ ] `src/player/tests/api.rs::crash_never_touches_other_outputs` failed in two whole-suite runs on a busy machine,
+      each time another way (a frame held 136 ms, then 21.6 frames/s against 30 around a kill; the loop 8.4 ms busy
+      against 5), and passed 10 of 10 alone before and after loops became pass lists: find out whether a killed scene
+      worker really touches the other output under load.
+- [ ] A live `path` change on a video waits for its new file's measurement (`sources::passes`, about 30 ms) with the
+      old file still playing and its picture held, and on a stalled mount for as long as the mount stalls (the
+      measurement's `stat` has no bound); a file replaced between its measurement and mpv's open plays that load with
+      the old file's pass lengths. Stop the old file at once, bound the wait (playing plain past it) and bind the list
+      to the file measured (an open descriptor).
+- [ ] `src/player/tests/api.rs::a_looping_videos_sound_has_no_gap_and_stays_in_sync` needs a quiet machine: in one
+      whole-suite run under CPU pressure every run of one of its variants lost graph cycles in the player's own node
+      (1 and 7, each a quantum of exact silence it can't tell from a gap) or had its captures miss the first white edge
+      or the first after the seek, so it failed both tries; alone it passed 3 of 3 with no run repeated. Let a run that
+      lost cycles still be judged: `pw-profiler` reports every cycle, so exempt only the holes at the cycles it names.
+- [ ] `src/player/tests/api.rs::a_fast_speed_the_decoder_cant_sustain_skips_frames_evenly` failed both tries in a
+      whole-suite run under CPU pressure (13.5 frames/s dropped at 2× while skipping; then 21.6 presents/s, one held
+      590 ms) and passed 3 of 3 alone on the branch and on its base: find out whether the skipping holds under load.
 - [ ] Desktop pointer on Sway and other compositors: only Hyprland gives a global cursor (`signal/cursor.rs`; Sway's
       IPC has none), so elsewhere a scene sees only the pointer over its own surface.
 - [ ] The scene transport's budget test fails on a busy desktop: `tests/scene.rs::transport_meets_the_spike_budget`

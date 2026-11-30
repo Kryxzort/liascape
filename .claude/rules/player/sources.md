@@ -107,6 +107,34 @@ Crate-wide rules (units, graph, never fork) are in `.claude/rules/player/core.md
   Swap a resized target only after a successful render. Reset GL state after every mpv render (libmpv leaves its
   own).
 
+## Looping (`src/player/src/sources/passes.rs`, walkthrough `docs/player/modules/looping.md`)
+- Play a measured video as its pass list (`PassList`), never with mpv's `loop-file` alone: `loop-file` seeks only
+  after the picture is over, a gap of one or two quanta per wrap. Plain stays for stepped mode, stills, images, URLs and
+  what ffprobe can't measure. Guards: `src/player/tests/api.rs` `a_looping_videos_sound_has_no_gap_and_stays_in_sync`,
+  `src/player/tests/sources.rs` `every_pass_decodes_every_frame`, `the_lists_level_steps_lose_no_frame_and_no_sample`.
+- Keep a pass on the picture's grid and `LEAD` before its frames, its length from the tail's packets, never the
+  header's duration (a late-starting stream, codec padding: the picture drifts by the difference every wrap).
+- Fill sound only when more than a frame of a pass has none (`fills`); never put `FILL_AF` on a pass whose sound
+  only misses the grid's rounding. Guard: unit `a_pass_fills_only_a_frame_or_more_of_missing_sound`.
+- Map `loop` to `end` at a pass's end (`push_loop`); a loop that goes off live on a file with sound (never a silent
+  one: nothing is queued) ends with the pass `QUEUED_AHEAD` later reaches, and the passes after the one shown are
+  `extra_passes` (counted down as each shows); a repeated `false` keeps the end it has, muted meanwhile too. Report
+  `time_pos`/`duration` per pass, `time_pos` off the same position and end as `extra_passes` (`pos_shown`), and seek
+  within the current pass (`passes::at`). Guards: `src/player/tests/sources.rs`
+  `a_late_loop_off_plays_one_more_pass_and_says_so`, `a_loop_off_counts_every_pass_its_queued_sound_reaches`,
+  `a_repeated_loop_off_keeps_its_end`, `a_repeated_loop_off_keeps_its_end_once_muted`,
+  `a_loop_off_on_the_last_frame_reads_that_frames_time`.
+- Measure off the loop: alongside `prepare_core` (`passes::prefetch`, waited for ≤ `MEASURE_MAX` and only by a core
+  that was made: a stalled file never holds an `OpenPool` worker), and on a `lia-measure` thread at every load, a
+  cached file's too (its `stat` can hang); at most `MEASURING_MAX` at once (`spawn_measuring`; past it a load plays
+  plain); cache what ffprobe answered by the file's version (`passes::version`: inode and change time too), never
+  an unanswered or failed probe (the next load asks again) or one whose file was replaced meanwhile (that load plays
+  plain). Guards: units `a_replaced_file_is_a_new_version`, `an_unanswered_probe_is_asked_again`,
+  `a_file_replaced_while_measured_is_asked_again`, `measurements_in_flight_are_bounded`,
+  `sources::host` `a_failed_open_waits_for_no_measurement`.
+- Read an MP4 without `advanced_editlist` only with one edit and the same tail (`reads_simply`). Guard: unit
+  `simple_edits_only_for_a_primed_mp4_with_one_edit_and_the_same_tail`.
+
 ## Audio onset (invariant #8, `src/player/src/onset.rs`)
 - Un-pausing arms `AudioFlowing`; confirm on the next `audio-pts` change (observe it only while armed) or by
   `confirm_flowing_by_time` (real time, or picture advancing `NO_AUDIO_MEDIA_ADVANCE` with no audio). Fire at once

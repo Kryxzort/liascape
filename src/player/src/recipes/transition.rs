@@ -64,8 +64,9 @@ const DEFAULT_FRAME_S: f64 = 1.0 / 30.0;
 /// How many of the lead A's frame changes its `align: end` estimate keeps (≈ 0.8 s at 30 fps):
 /// enough that the minimum sits within a tick of the true end and a late tick drops out,
 /// short enough that A's first ones age out. `now − time_pos` of a video playing straight
-/// from its load grows by up to ~30 ms over its first second (measured; why is open,
-/// docs/TODO.md), so a minimum over all of A's samples aims the handoff that much early.
+/// from its load moves while mpv's A/V clock settles (up to ~30 ms over the first second at
+/// an `audio-delay` of exactly 0: `sources::mpv::AUDIO_DELAY_BIAS`), so a minimum over all
+/// of A's samples would aim the handoff that much early.
 /// Guards: `align_end_follows_a_picture_clock_that_settles_after_start`,
 /// `tests/api.rs::align_end_hands_off_as_a_last_frame_ends`.
 const END_WINDOW: usize = 24;
@@ -361,6 +362,13 @@ struct Tr {
     /// When an `align: end` wait gives up on A's end and starts anyway (player clock;
     /// `None` = not computed yet / recompute — after a speed change or a new lead).
     align_deadline: Option<Duration>,
+    /// A's `extra_passes` at the last sample: a loop turned off less than `sources::mpv`
+    /// `QUEUED_AHEAD` before a pass's end ends that many whole passes later (their sound is
+    /// already queued), so A's end moves out when the count goes up.
+    last_extra: Option<i64>,
+    /// The `time_pos` a counted pass began at (its early 0, `sources::mpv` `Passes::shown`), while
+    /// A still reads it: the pass before's last frame still shows, so no end sample is taken.
+    held_tp: Option<f64>,
     /// B reported `loading` past `READY_TIMEOUT` and is being waited for
     /// (`transition.waiting_load` logged once).
     waited_load: bool,
@@ -856,6 +864,8 @@ impl Transitions {
             copies_made: false,
             onset: None,
             align_deadline: None,
+            last_extra: None,
+            held_tp: None,
             waited_load: false,
         };
         // align: end — A's current iteration is its last (unless shared, or it never
@@ -1547,7 +1557,7 @@ impl Transitions {
         let deadline = *tr.align_deadline.get_or_insert_with(|| {
             let speed = get_f64(g, &a, "speed").unwrap_or(1.0).max(0.01);
             let remaining = match (get_f64(g, &a, "duration"), get_f64(g, &a, "time_pos")) {
-                (Some(d), Some(t)) if d > 0.0 => ((d - t).max(0.0) / speed).min(86_400.0),
+                (Some(d), Some(t)) if d > 0.0 => (media_left(g, &a, d, t) / speed).min(86_400.0),
                 _ => 0.0,
             };
             now + Duration::from_secs_f64(remaining) + ALIGN_SLACK
@@ -2351,6 +2361,21 @@ fn frame_s(tr: &Tr, g: &Graph) -> f64 {
     tr.frame_dt.unwrap_or(DEFAULT_FRAME_S) / speed
 }
 
+/// A's media seconds left before it ends, at `time_pos` `tp` of a pass of `dur`: the rest of this pass, and the
+/// whole ones a late loop-off plays after it (`extra_passes`). Guards:
+/// `align_end_counts_the_one_more_pass_of_a_late_loop_off`, `align_end_counts_every_pass_of_a_late_loop_off`.
+fn media_left(g: &Graph, a: &str, dur: f64, tp: f64) -> f64 {
+    (dur - tp).max(0.0) + extra_passes(g, a) as f64 * dur
+}
+
+/// A's `extra_passes` (0 when unknown).
+fn extra_passes(g: &Graph, a: &str) -> i64 {
+    match g.get(&path(a, "extra_passes")) {
+        Ok(PropValue::I64(n)) => n.max(0),
+        _ => 0,
+    }
+}
+
 /// `align: end` bookkeeping for the lead A (see `Tr::end_est`).
 fn track_lead(tr: &mut Tr, g: &Graph, now: Duration) {
     let Some(a) = tr.lead_a().map(str::to_string) else {
@@ -2371,13 +2396,24 @@ fn track_lead(tr: &mut Tr, g: &Graph, now: Duration) {
     {
         tr.frame_dt = Some(tr.frame_dt.map_or(tp - l, |f| f.min(tp - l)));
     }
+    let extra = extra_passes(g, &a);
+    // One of a late loop-off's counted passes begins: the same end as before, now counted from it.
+    let into_last = tr.last_extra.is_some_and(|l| extra < l);
     tr.dropped_now = false;
     if tr.last_tp.is_some_and(|l| tp + 1e-3 < l) {
         // Looped (or seeked back): a new iteration.
-        tr.end_window.clear();
+        if !into_last {
+            tr.end_window.clear();
+        }
         tr.drop_at = Some(secs(now));
         tr.dropped_now = true;
     }
+    if tr.last_extra.is_some_and(|l| extra > l) {
+        // The loop went off late: A's end moved out by whole passes.
+        tr.end_window.clear();
+        tr.align_deadline = None;
+    }
+    tr.last_extra = Some(extra);
     if let Some(s0) = tr.last_speed
         && (s0 - speed).abs() > 1e-9
     {
@@ -2397,8 +2433,17 @@ fn track_lead(tr: &mut Tr, g: &Graph, now: Duration) {
     }
     tr.last_tp = Some(tp);
     tr.last_speed = Some(speed);
-    if !paused {
-        let est = secs(now) + (dur - tp).max(0.0) / speed;
+    // At that drop the old pass's last frame still shows (`time_pos` reads the next pass's 0
+    // a frame early, `sources::mpv` `Passes::shown`), on every sample until the next frame
+    // comes: those samples would aim a frame short. Guard:
+    // `align_end_takes_no_sample_from_a_counted_passes_early_zero`.
+    if into_last && tr.dropped_now {
+        tr.held_tp = Some(tp);
+    } else if tr.held_tp != Some(tp) {
+        tr.held_tp = None;
+    }
+    if !paused && tr.held_tp.is_none() {
+        let est = secs(now) + media_left(g, &a, dur, tp) / speed;
         // A sample between two frame changes only adds wall time to the one taken as its
         // frame appeared, so only those count (and anything tighter, after a seek forward).
         if new_frame || tr.end_est.is_none_or(|e| est < e) {
@@ -2694,6 +2739,143 @@ mod tests {
             h.tick(100, &[]);
         }
         assert!(h.has(&t, "transition.started"), "never fell back");
+    }
+
+    /// A loop turned off less than `sources::mpv` `QUEUED_AHEAD` before a pass's end ends one
+    /// pass later (that pass's sound is already queued), and the source says so
+    /// (`extra_passes` 1): `align: end` counts that pass. A full-live effect ends at A's real end
+    /// (not at the end of the pass it was asked in, which ran it over A's next pass), the
+    /// fallback waits that pass out, and a cut waits for `Ended`.
+    #[test]
+    fn align_end_counts_the_one_more_pass_of_a_late_loop_off() {
+        // Plays A for `ms` from the request's tick on (time_pos every 20 ms, wrapping at 12 s;
+        // `extra_passes` back to 0 once the one more pass shows), returning when `t` started.
+        fn play(h: &mut H, a: &str, t: &CorrId, ms: u64) -> Option<u64> {
+            let mut tp = 11.8;
+            for el in (20..=ms).step_by(20) {
+                tp += 0.02;
+                if tp >= 12.0 {
+                    tp -= 12.0;
+                    h.observe(a, "extra_passes", PropValue::I64(0));
+                }
+                h.observe(a, "time_pos", PropValue::F64(tp));
+                h.tick(20, &[]);
+                if h.has(t, "transition.started") {
+                    return Some(el);
+                }
+            }
+            None
+        }
+        for effect in [Some("fade"), None] {
+            let mut h = H::new(&["V1"]);
+            let a = h.video(&["V1"], 12.0, 11.8); // 0.2 s left of a 12 s pass
+            let t = h.start(req("/b.mkv", "full-live", "end", effect));
+            assert!(!h.bool(&a, "loop"), "End turns A's loop off");
+            h.observe(&a, "extra_passes", PropValue::I64(1));
+            let b = h.b_of(&t);
+            h.observe(&b, "ready", PropValue::Bool(true));
+            h.tick(20, &[(b.clone(), SourceEvent::Ready)]);
+            // A ends 12.2 s after the request.
+            let started = play(&mut h, &a, &t, 12_180);
+            match effect {
+                // The 500 ms effect ends with A: it starts 11.7 s on, within a tick.
+                Some(_) => assert!(
+                    started.is_some_and(|el| (11_660..=11_740).contains(&el)),
+                    "full-live started {started:?} ms after the request, want ~11 700"
+                ),
+                None => {
+                    assert_eq!(started, None, "a cut started before A's end (no fallback either)");
+                    h.tick(20, &[(a.clone(), SourceEvent::Ended)]);
+                    assert!(h.has(&t, "transition.started"), "A ended");
+                }
+            }
+        }
+    }
+
+    /// A clip shorter than `sources::mpv` `QUEUED_AHEAD` has sound queued past more than one of its
+    /// pass ends: a late loop-off ends after every pass that sound reaches, and A counts them down
+    /// (`extra_passes`) as each shows. `align: end` counts them all: a full-live effect ends at A's
+    /// real end, and a cut waits for `Ended`.
+    #[test]
+    fn align_end_counts_every_pass_of_a_late_loop_off() {
+        // A 0.2 s pass, 0.18 s in at the request and ending three passes later: 0.62 s on.
+        fn play(h: &mut H, a: &str, t: &CorrId, ms: u64) -> Option<u64> {
+            let mut left = 3;
+            for el in (20..=ms).step_by(20) {
+                let tp = (180 + el) % 200;
+                if tp == 0 {
+                    left -= 1;
+                    h.observe(a, "extra_passes", PropValue::I64(left));
+                }
+                h.observe(a, "time_pos", PropValue::F64(tp as f64 / 1000.0));
+                h.tick(20, &[]);
+                if h.has(t, "transition.started") {
+                    return Some(el);
+                }
+            }
+            None
+        }
+        for effect in [Some("fade"), None] {
+            let mut h = H::new(&["V1"]);
+            let a = h.video(&["V1"], 0.2, 0.18);
+            let t = h.start(req("/b.mkv", "full-live", "end", effect));
+            assert!(!h.bool(&a, "loop"), "End turns A's loop off");
+            h.observe(&a, "extra_passes", PropValue::I64(3));
+            let b = h.b_of(&t);
+            h.observe(&b, "ready", PropValue::Bool(true));
+            h.tick(20, &[(b.clone(), SourceEvent::Ready)]);
+            let started = play(&mut h, &a, &t, 600);
+            match effect {
+                // The 500 ms effect ends with A: it starts 120 ms on, within a tick or two.
+                Some(_) => assert!(
+                    started.is_some_and(|el| (80..=160).contains(&el)),
+                    "full-live started {started:?} ms after the request, want ~120"
+                ),
+                None => {
+                    assert_eq!(started, None, "a cut started before A's end (no fallback either)");
+                    h.tick(20, &[(a.clone(), SourceEvent::Ended)]);
+                    assert!(h.has(&t, "transition.started"), "A ended");
+                }
+            }
+        }
+    }
+
+    /// As one of a late loop-off's counted passes begins, `time_pos` reads its 0 while the pass
+    /// before's last frame still shows (`sources::mpv` `Passes::shown`: a frame and a half early),
+    /// on every sample until that frame goes: none of them may aim A's end a frame short. Ticks
+    /// every 4 ms, `time_pos` per 30 fps frame, as mpv reports it.
+    #[test]
+    fn align_end_takes_no_sample_from_a_counted_passes_early_zero() {
+        // A 1 s pass at 0.5 s when the request comes, ending a pass later: A's last frame goes
+        // 1.5 s on, so the 500 ms effect starts 1.0 s on.
+        let mut h = H::new(&["V1"]);
+        let a = h.video(&["V1"], 1.0, 0.5);
+        let t = h.start(req("/b.mkv", "full-live", "end", Some("fade")));
+        h.observe(&a, "extra_passes", PropValue::I64(1));
+        let b = h.b_of(&t);
+        h.observe(&b, "ready", PropValue::Bool(true));
+        h.tick(4, &[(b.clone(), SourceEvent::Ready)]);
+        let mut started = None;
+        while started.is_none() && h.now < Duration::from_millis(1_400) {
+            let at = secs(h.now) + 0.004;
+            let frame = ((0.5 + at) * 30.0 + 1e-9).floor() as i64;
+            let (pass, f) = (frame / 30, frame % 30);
+            let (tp, left) = match (pass, f) {
+                (0, 29) => (0.0, 0),
+                (0, f) => (f as f64 / 30.0, 1),
+                (_, f) => (f as f64 / 30.0, 0),
+            };
+            h.observe(&a, "time_pos", PropValue::F64(tp));
+            h.observe(&a, "extra_passes", PropValue::I64(left));
+            h.tick(4, &[]);
+            if h.has(&t, "transition.started") {
+                started = Some(h.now.as_millis());
+            }
+        }
+        assert!(
+            started.is_some_and(|ms| (996..=1_012).contains(&ms)),
+            "full-live started {started:?} ms after the request, want ~1000"
+        );
     }
 
     /// A scene never ends (no duration, no `Ended`) — an `align: end` lead A

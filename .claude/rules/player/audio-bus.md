@@ -39,11 +39,14 @@ probe recipes: `docs/player/debugging.md`.
 - Compensate the bus's latency by reporting it to PipeWire (`report_latency`: a `ProcessLatency` of
   `REPORTED_QUANTA` plus the measured loopback delay on the bus sink), never with mpv's `audio-delay`: mpv cuts a
   negative one off the head of the sound at every start, seek and loop wrap. A source's `audio_delay` is the user's
-  offset only. Guard: `src/player/tests/api.rs` `video_sound_keeps_its_head_at_start_seek_and_wrap`.
+  offset only, sent with `sources::mpv::AUDIO_DELAY_BIAS` (−1 µs: at exactly 0 mpv ran the picture a frame late
+  for its first second). Guard: `src/player/tests/api.rs` `a_looping_videos_sound_has_no_gap_and_stays_in_sync`.
 - Recording tests need the private PipeWire with `module-rt` (`src/player/tests/common/pw.rs`): a non-RT data thread
   skips cycles on its own. rtkit refuses bursts the suite itself makes, so a refused daemon or player is started again
-  (`common::pw::RT_WAIT`) and a recording test calls `require_rt_graph` before it records. Tests never touch the
-  owner's PipeWire.
+  (`common::pw::RT_WAIT`) and a recording test calls `require_rt_graph` before it records. `pw-record` handles its
+  cycles on its main thread, which `module-rt` leaves SCHED_OTHER: at quantum 64 it loses cycles under load
+  (`src/player/tests/api.rs` `record_sink_rt` asks rtkit for it; `lost_cycles` reads each node's count). Tests never
+  touch the owner's PipeWire.
 
 ## Real-time graph threads (`src/player/src/audio/rt.rs`)
 - `module-rt` is `nofail` and rtkit refuses a user's requests past 25 in 20 s, so `RtWatch` (thread `lia-rt`, started by

@@ -76,8 +76,9 @@ at 2×). `FrameSkip` (`sources/frame_skip.rs`) then sets `vd-lavc-skipframe=nonr
 Every `loadfile` is async; its reply carries the playlist entry id and START_FILE/END_FILE carry the entry they
 belong to, so events and observed props are attributed to a load and a superseded load's events are dropped.
 Restart-first happens for paused clips and images, frame-first for most playing videos. `Position` comes from
-`time-pos`, rate-limited to 100 ms. On a looping file `time-pos` drops to 0 while the last frame is still shown;
-frame 0 follows one frame later — the transition recipe anchors loop boundaries on it.
+`time-pos`, rate-limited to 100 ms, per pass of a pass list ([looping.md](looping.md)). On a looping file
+`time-pos` drops to 0 while the last frame is still shown; frame 0 follows one frame later — the transition recipe
+anchors loop boundaries on it.
 
 **Dropped first frame.** vo_libmpv drops a frame the API user didn't render within 200 ms and stops reporting it; a
 paused source, an image or a clip at its end has no next frame, so a loop busy past 200 ms left it never Ready.

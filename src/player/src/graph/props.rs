@@ -431,6 +431,10 @@ pub fn schema_for_kind(kind: NodeKind) -> Vec<(&'static str, PropDef)> {
             ("loading", def(PropType::Bool, true, PropValue::Bool(false))),
             ("duration", def(PropType::F64, true, PropValue::F64(0.0))),
             ("time_pos", def(PropType::F64, true, PropValue::F64(0.0))),
+            // The whole passes a video with sound still plays after the one shown before it ends: a loop
+            // turned off live ends with the pass `sources::mpv::QUEUED_AHEAD` later reaches (that
+            // sound is already queued). `align: end` counts them (`recipes::transition::media_left`).
+            ("extra_passes", def(PropType::I64, true, PropValue::I64(0))),
             ("width", def(PropType::I64, true, PropValue::I64(0))),
             ("height", def(PropType::I64, true, PropValue::I64(0))),
             (

@@ -34,11 +34,13 @@ use crate::worker::spare::{self, Launch, SharedSpare, Spare};
 /// load), and recipes decide what is a still by it. `has_audio`: what mpv actually
 /// resolved — distinct from `no_audio` (our own request) — so a video with literally no
 /// audio track is never mistaken for one that merely has audio disabled.
-const MIRRORED: [&str; 10] = [
+const MIRRORED: [&str; 11] = [
     "kind",
     "ready",
     "duration",
     "time_pos",
+    // A late loop-off's passes after the one shown (`sources::mpv` `QUEUED_AHEAD`).
+    "extra_passes",
     "width",
     "height",
     "paused",
@@ -1144,6 +1146,16 @@ impl SourceHost {
         // the last reference (`PreparedCore::drop` → reaper), as before.
         let weak = Arc::downgrade(&slot);
         let opts = self.base_opts.clone();
+        // A video's passes are measured here too, so its open on the loop finds them
+        // (`passes::measure`; a still never plays as a list).
+        let measure = node
+            .iter()
+            .find(|(n, _)| n == "path")
+            .and_then(|(_, v)| match v {
+                PropValue::Str(p) => Some(p.clone()),
+                _ => None,
+            })
+            .filter(|p| kind != "image" && super::mpv::infer_kind(p) != "image");
         let worker = self.render_worker.clone();
         let interop = worker
             .as_ref()
@@ -1156,6 +1168,10 @@ impl SourceHost {
                 OPENING.fetch_sub(1, Ordering::SeqCst);
                 return;
             };
+            // Measured while the core is made, and waited for no longer than ffprobe may take:
+            // a file on a stalled mount holds its own thread, never this worker (the load
+            // waits for its answer on the loop's side).
+            let measured = measure.as_deref().and_then(|p| super::passes::prefetch(p).ok());
             // The render context is made on the render worker too, not the loop —
             // with the hwdec GL interop when the source will decode in hardware (its init
             // waits on this thread and costs the worker, never the loop).
@@ -1163,6 +1179,7 @@ impl SourceHost {
                 Some(w) => core.attach_render(w, interop),
                 None => Ok(core),
             });
+            let r = once_measured(r, measured);
             *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
             drop(slot);
             OPENING.fetch_sub(1, Ordering::SeqCst);
@@ -1488,9 +1505,19 @@ pub fn demand_for(graph: &Graph, id: &str) -> Vec<OutputDemand> {
         .collect()
 }
 
+/// An async open's result once its file's measurement is in (no longer than ffprobe may take) — for
+/// a core that was made: a failed open has nothing to load and is published at once, so a stalled
+/// file holds neither it nor the opens queued behind it. Guard: `a_failed_open_waits_for_no_measurement`.
+fn once_measured<T, E>(r: Result<T, E>, measured: Option<std::sync::mpsc::Receiver<()>>) -> Result<T, E> {
+    if let (Ok(_), Some(rx)) = (&r, measured) {
+        let _ = rx.recv_timeout(super::passes::MEASURE_MAX);
+    }
+    r
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{OpenPool, PoolJob};
+    use super::{OpenPool, PoolJob, once_measured};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
@@ -1545,6 +1572,25 @@ mod tests {
         for (pos, i) in order.iter().enumerate() {
             assert!(pos.abs_diff(*i) <= 1, "start order {order:?}");
         }
+    }
+
+    /// A core that couldn't be made is published at once: a measurement of its file can't help an open that failed,
+    /// and a stalled one would hold the open worker (and the opens queued behind it). A core that was made waits
+    /// for it.
+    #[test]
+    fn a_failed_open_waits_for_no_measurement() {
+        let (_stalled, rx) = std::sync::mpsc::channel::<()>();
+        let t = Instant::now();
+        assert_eq!(once_measured::<(), _>(Err("no core"), Some(rx)), Err("no core"));
+        assert!(t.elapsed() < Duration::from_millis(500), "a failed open waited {:?}", t.elapsed());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            let _ = tx.send(());
+        });
+        let t = Instant::now();
+        assert_eq!(once_measured::<_, ()>(Ok(1), Some(rx)), Ok(1));
+        assert!(t.elapsed() >= Duration::from_millis(90), "a made core waited only {:?}", t.elapsed());
     }
 
     /// A job that panics doesn't take its worker down: later jobs still run, and the pool

@@ -116,7 +116,7 @@ pub const ASYNC_HOPS: u32 = 2;
 /// mpv's port reads 1 quantum, after it 2 + this. One more keeps the compensation the player
 /// always had (3 quanta: what mpv read plus a 2-quantum `audio-delay`), measured equal
 /// (sound minus picture +4 ms both ways at 1024 frames, −15 / −16 ms at 64). In quanta, so it
-/// follows a live quantum change. Guard: `tests/api.rs::video_sound_keeps_its_head_at_start_seek_and_wrap`.
+/// follows a live quantum change. Guard: `tests/api.rs::a_looping_videos_sound_has_no_gap_and_stays_in_sync`.
 pub const REPORTED_QUANTA: f32 = 1.0;
 
 /// Set [`ASYNC_STREAMS`] as the process's `PIPEWIRE_PROPS` (keeping any keys already there:

@@ -88,7 +88,7 @@ caused it; the backend's event connection completes its waits from them ([adapte
 | dB math, clocks, animation, graph, event log | `.claude/rules/player/core.md` | [graph-properties](modules/graph-properties.md) | unit tests |
 | snapshot, outbox, supervisor, memory | `.claude/rules/player/persistence.md` | [persistence](modules/persistence.md), [runtime](modules/runtime.md) | `src/player/tests/supervise.rs` |
 | EGL, composition, effects, Wayland, frame pacing, capture | `.claude/rules/player/gfx-wayland.md` | [gfx-egl](modules/gfx-egl.md), [composition](modules/composition.md), [wayland](modules/wayland.md) | `src/player/tests/{gfx_basic,compose,effects_all}.rs`, `src/player/tests/onmachine/outputs.sh` |
-| mpv sources, hwdec, render worker, onset | `.claude/rules/player/sources.md` | [sources](modules/sources.md) | `src/player/tests/sources.rs` |
+| mpv sources, hwdec, render worker, onset | `.claude/rules/player/sources.md` | [sources](modules/sources.md), [looping](modules/looping.md) | `src/player/tests/sources.rs` |
 | audio bus, RT threads, meter | `.claude/rules/player/audio-bus.md` | [audio-bus](modules/audio-bus.md) | `src/player/tests/onmachine/bus.sh` |
 | loop, outputs, signals, command API, probes | `.claude/rules/player/runtime-api.md` | [runtime](modules/runtime.md), [signals](modules/signals.md), [command-api](modules/command-api.md) | `src/player/tests/{api,automute}.rs` |
 | transition recipe, programs | `.claude/rules/player/recipes.md` | [transitions](modules/transitions.md), [programs](modules/programs.md) | `src/player/tests/{transition,program}.rs` |

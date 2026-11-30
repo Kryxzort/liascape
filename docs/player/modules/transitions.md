@@ -77,7 +77,13 @@ rewound if it ended because of it).
   first reachable boundary once a drop was seen (before that, the `time_pos` estimate runs ~17 ms ahead).
 - **Bounded:** an A that never reaches its end (errored without `Ended`, stalled, no duration) starts the effect
   after its remaining play time + `ALIGN_SLACK` (10 s), `transition.align_fallback`. An A `Error` counts as ended
-  at once. The wait is on the player clock, so a pause freezes it.
+  at once.
+- **A late loop-off:** a loop turned off in a pass's last half second ends one pass later on a file with sound
+  (more on a clip shorter than that: [looping.md](looping.md)), and A counts the passes after the one shown
+  (`extra_passes`): the end estimate and the fallback count them, its samples restart when the count goes up and
+  carry on across each wrap into a counted pass (those of its early 0, while the pass before's last frame still
+  shows, left out). A full-live effect then ends with the last of them, never over it. The wait is on the
+  player clock, so a pause freezes it.
 
 ## A switch in a pause
 

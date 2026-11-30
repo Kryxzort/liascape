@@ -167,9 +167,9 @@ pub fn read_rgba(gfx: &Gfx, tex: &Tex, x: u32, y: u32) -> [u8; 4] {
     pixel
 }
 
-/// What [`ensure_clip`] generates. Every video is 1920×1080 @ 30 fps, H.264 (`libx264`,
-/// `yuv420p`, tagged BT.709 limited range so mpv decodes with the same matrix ffmpeg
-/// encoded with), in Matroska. Colours are built in `rgb24` first and converted once, so
+/// What [`ensure_clip`] generates. Every video is 1920×1080 @ 30 fps (but [`ClipSpec::Passes`]),
+/// H.264 (`libx264`, `yuv420p`, tagged BT.709 limited range so mpv decodes with the same matrix
+/// ffmpeg encoded with), in Matroska. Colours are built in `rgb24` first and converted once, so
 /// the only colour error is the RGB→YUV→RGB round trip (plus mpv's output dither) —
 /// that's what the ±3 colour tolerances in `tests/sources.rs` account for.
 #[allow(dead_code)] // each integration-test binary compiles this module; not all use every variant
@@ -231,6 +231,25 @@ pub enum ClipSpec {
     /// non-reference one, evenly spaced — the frames `vd-lavc-skipframe=nonref` skips
     /// (`tests/api.rs::a_fast_speed_the_decoder_cant_sustain_skips_frames_evenly`).
     BFrames { w: u32, h: u32, fps: u32, secs: u32 },
+    /// `frames` frames of ffmpeg's `testsrc` at 64×64 and `rate` (an ffmpeg rate: `60`,
+    /// `24000/1001`), in the container `ext` names (`mkv`, `mp4`): a pass list's frames, whose
+    /// stamps round the way each container's do (`tests/sources.rs`
+    /// `every_pass_decodes_every_frame`). With `chirp`, one second of [`chirp`] as mono 48 kHz
+    /// PCM (Matroska): every sample has one place in its pass.
+    Passes {
+        rate: &'static str,
+        frames: u32,
+        ext: &'static str,
+        chirp: bool,
+    },
+}
+
+/// [`ClipSpec::Passes`]'s chirp, sample `i` of its one second: a sweep from 300 Hz up, at
+/// 16000 of 32768 (ffmpeg rounds to the nearest step).
+#[allow(dead_code)]
+pub fn chirp(i: usize) -> i16 {
+    let t = i as f64 / 48_000.0;
+    (16_000.0 * (std::f64::consts::TAU * (300.0 * t + 400.0 * t * t)).sin()).round() as i16
 }
 
 /// [`ClipSpec::Flash`]'s frame index for a decoded pixel, if it is one: grey (channels within
@@ -333,10 +352,10 @@ pub fn ensure_clip(name: &str, spec: ClipSpec) -> std::path::PathBuf {
     let _guard = CLIP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/test-media");
     std::fs::create_dir_all(&dir).expect("create target/test-media");
-    let ext = if matches!(spec, ClipSpec::Image { .. }) {
-        "png"
-    } else {
-        "mkv"
+    let ext = match spec {
+        ClipSpec::Image { .. } => "png",
+        ClipSpec::Passes { ext, .. } => ext,
+        _ => "mkv",
     };
     let out = dir.join(format!("{name}.{ext}"));
     let stamp = dir.join(format!("{name}.spec"));
@@ -551,6 +570,30 @@ pub fn ensure_clip(name: &str, spec: ClipSpec) -> std::path::PathBuf {
                 "-color_range",
                 "tv",
             ]);
+        }
+        ClipSpec::Passes {
+            rate,
+            frames,
+            ext: _,
+            chirp,
+        } => {
+            push(&["-f", "lavfi", "-i", &format!("testsrc=s=64x64:r={rate}")]);
+            if chirp {
+                push(&[
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "aevalsrc=16000/32768*sin(2*PI*(300*t+400*t*t)):s=48000:d=1",
+                    "-map",
+                    "0:v",
+                    "-map",
+                    "1:a",
+                    "-c:a",
+                    "pcm_s16le",
+                ]);
+            }
+            push(&["-vf", TO_YUV, "-frames:v", &frames.to_string()]);
+            push(&video_codec);
         }
         ClipSpec::TestSrc { w, h, fps, secs } => {
             push(&[

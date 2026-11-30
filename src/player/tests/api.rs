@@ -3285,7 +3285,7 @@ fn wayland_serve_args_and_missing_compositor() {
 /// unreachable (an empty `PIPEWIRE_RUNTIME_DIR` and a socket name that doesn't exist) —
 /// `serve` still runs, logs `audio.bus.down {reason}`, the `bus` probe says `down` with a
 /// reason and `connecting: true`, sources open on the default device (mpv `audio-device`
-/// `auto`, `audio-delay` 0), and the meter reports itself unavailable instead of
+/// `auto`, `audio-delay` only its start bias), and the meter reports itself unavailable instead of
 /// passing silently. The first failure isn't final:
 /// the bus keeps retrying with the I7 backoff (`audio.bus.reconnecting` /
 /// `.reconnect_failed`) — `bus_comes_up_when_pipewire_starts_after_the_player` shows it come
@@ -3361,7 +3361,9 @@ fn bus_down_falls_back_to_default_device() {
     let src = &probe["sources"][0];
     assert_eq!(src["id"], json!(id), "{probe}");
     assert_eq!(src["mpv_audio_device"], "auto", "{probe}");
-    assert_eq!(src["mpv_audio_delay"], json!(0.0), "{probe}");
+    // mpv keeps `audio-delay` as a C float.
+    let bias = f64::from(liascape_player::sources::mpv::AUDIO_DELAY_BIAS as f32);
+    assert_eq!(src["mpv_audio_delay"], json!(bias), "{probe}");
 
     // Not final: it retries (first after 0.5 s), still down, still on the default device.
     let evs = wait_for(Duration::from_secs(5), "a reconnect attempt", || {
@@ -9602,9 +9604,9 @@ fn a_scene_workers_crash_never_drops_another_outputs_tone() {
     // Recording from before the video's first sound: `recording_anchor` maps it onto the player's clock.
     let wav = root.join("sink.wav");
     let rec = record_sink(&pw, &wav);
-    // Longer than the test's worst case (every wait at its limit: ~200 s): mpv's loop wrap costs
-    // the bus one quantum or more of exact silence (its own matter, not a worker's: docs/TODO.md),
-    // which would read as a lost cycle inside an event window.
+    // Longer than the test's worst case (every wait at its limit: ~200 s), so no loop wrap falls
+    // inside an event window: a wrap is gapless only when the file was measured in time
+    // (`sources/passes.rs`), and under these burners a measurement can run out and play plain.
     const RED_240S: ClipSpec = ClipSpec::Solid {
         rgb: [255, 0, 0],
         secs: 240.0,
@@ -14245,32 +14247,34 @@ fn spare_worker_goes_while_vram_is_low() {
 /// Seconds of [`head_clip`].
 const HEAD_SECS: f64 = 4.0;
 
-/// A 64×64 clip whose sound is a linear chirp (any 20 ms of it says where in the clip it is) and whose picture is
-/// white for 0.1 s at every half second, and the chirp's samples.
-fn head_clip(fps: u32) -> (PathBuf, Vec<f32>) {
+/// A 64×64 MP4 (H.264, AAC: what nearly every wallpaper is) of [`HEAD_SECS`] whose sound is `sound` s of a linear
+/// chirp (any 20 ms of it says where in the clip it is) and whose picture is white for 0.1 s from 0.2 s and every half
+/// second after, and the chirp's samples. AAC's encoder delay is an edit list mpv honours twice
+/// (`sources::passes::Pass::simple_edits`).
+fn head_clip(fps: u32, sound: f64) -> (PathBuf, Vec<f32>) {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/test-media");
     std::fs::create_dir_all(&dir).unwrap();
-    let out = dir.join(format!("head_chirp_{fps}.mkv"));
+    let out = dir.join(format!("head_chirp_{fps}_{sound}.mp4"));
     if !out.exists() {
-        let tmp = dir.join(format!("head_chirp_{fps}.tmp-{}.mkv", std::process::id()));
+        let tmp = dir.join(format!("head_chirp_{fps}_{sound}.tmp-{}.mp4", std::process::id()));
         let st = Command::new("ffmpeg")
             .args(["-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i"])
             .arg(format!(
                 "color=c=black:s=64x64:r={fps}:d={HEAD_SECS},format=yuv420p,\
-                 geq=lum='if(between(mod(T,1),0.4999,0.5999),235,16)':cb=128:cr=128"
+                 geq=lum='if(between(mod(T,0.5),0.1999,0.2999),235,16)':cb=128:cr=128"
             ))
             .args(["-f", "lavfi", "-i"])
             .arg(format!(
-                "aevalsrc='0.25*sin(2*PI*(300*t+200*t*t))|0.25*sin(2*PI*(300*t+200*t*t))':s=48000:d={HEAD_SECS}"
+                "aevalsrc='0.25*sin(2*PI*(300*t+200*t*t))|0.25*sin(2*PI*(300*t+200*t*t))':s=48000:d={sound}"
             ))
-            .args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "10", "-c:a", "pcm_s16le"])
+            .args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "10", "-c:a", "aac", "-b:a", "256k"])
             .arg(&tmp)
             .status()
             .expect("ffmpeg");
         assert!(st.success());
         std::fs::rename(&tmp, &out).unwrap();
     }
-    let n = (HEAD_SECS * 48_000.0) as usize;
+    let n = (sound * 48_000.0) as usize;
     let chirp = (0..n)
         .map(|i| {
             let t = i as f64 / 48_000.0;
@@ -14299,8 +14303,15 @@ fn chirp_best(rec: &[f32], chirp: &[f32], at: usize, lo: usize, hi: usize, step:
         xy / (e * yy).sqrt().max(1e-9)
     };
     let best = |r: &mut dyn Iterator<Item = usize>| r.map(|k| (corr(k), k)).max_by(|a, b| a.0.total_cmp(&b.0));
-    let (_, k) = best(&mut (lo..hi).step_by(step))?;
-    best(&mut (k.saturating_sub(step).max(lo)..(k + step + 1).min(hi)))
+    let coarse: Vec<(f32, usize)> = (lo..hi).step_by(step).map(|k| (corr(k), k)).collect();
+    let top = coarse.iter().map(|c| c.0).fold(f32::MIN, f32::max);
+    // The chirp a period on reads nearly as well as the right place on the coarse grid at its slow head (0.99675
+    // against 0.99673, measured): every near-best candidate is refined, not only the best.
+    coarse
+        .iter()
+        .filter(|(r, _)| *r >= top - 0.01)
+        .filter_map(|&(_, k)| best(&mut (k.saturating_sub(step).max(lo)..(k + step + 1).min(hi))))
+        .max_by(|a, b| a.0.total_cmp(&b.0))
 }
 
 /// Where in the chirp the 20 ms of `rec` from `at` are, in samples (`None`: no clean match — a wrap or silence in it).
@@ -14314,6 +14325,14 @@ fn chirp_track(rec: &[f32], chirp: &[f32], from: usize, to: usize) -> Vec<(usize
     const STEP: usize = 480;
     let (mut out, mut guess, mut at) = (Vec::new(), None::<usize>, from);
     while at + CHIRP_W <= to.min(rec.len()) {
+        // A window that takes in exact silence (the file's own, before a pass's sound) matches the chirp a period off
+        // (3.3 ms at its 300 Hz head) and still reads clean: it says nothing, and its guess would lead the windows
+        // after it astray.
+        if rec[at..at + CHIRP_W].windows(2).any(|w| w[0] == 0.0 && w[1] == 0.0) {
+            guess = None;
+            at += STEP;
+            continue;
+        }
         let near = guess.and_then(|g| {
             chirp_best(rec, chirp, at, g.saturating_sub(8), g + 9, 1).filter(|(r, _)| *r > 0.98).map(|(_, k)| k)
         });
@@ -14327,24 +14346,155 @@ fn chirp_track(rec: &[f32], chirp: &[f32], from: usize, to: usize) -> Vec<(usize
     out
 }
 
+/// A folder in memory (`/dev/shm`), removed when dropped; `fallback` where there is none.
+struct MemDir(PathBuf, bool);
+
+impl MemDir {
+    fn new(fallback: &Path, name: &str) -> MemDir {
+        let shm = Path::new("/dev/shm");
+        if !shm.is_dir() {
+            return MemDir(fallback.to_path_buf(), false);
+        }
+        let d = shm.join(name);
+        std::fs::create_dir_all(&d).unwrap();
+        MemDir(d, true)
+    }
+}
+
+impl Drop for MemDir {
+    fn drop(&mut self) {
+        if self.1 {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
+/// [`record_sink`] with the recorder's thread real-time. `pw-record` handles every graph cycle on its main thread,
+/// which `module-rt` leaves as it is: at quantum 64 (a cycle every 1.33 ms) a busy machine wakes it late and it records
+/// a cycle less (10–60 in a run, measured), each read as sound cut or the picture moved. rtkit is asked for it as for
+/// the graph's own threads; refused (its burst limit), the recording goes on and [`lost_cycles`] says what it lost.
+fn record_sink_rt(pw: &PrivatePw, wav: &Path) -> std::process::Child {
+    let rec = record_sink(pw, wav);
+    let pid = u64::from(rec.id());
+    const KIT: &str = "org.freedesktop.RealtimeKit1";
+    let asked = zbus::blocking::Connection::system().and_then(|conn| {
+        const PATH: &str = "/org/freedesktop/RealtimeKit1";
+        let props = Some("org.freedesktop.DBus.Properties");
+        let max = conn.call_method(Some(KIT), PATH, props, "Get", &(KIT, "MaxRealtimePriority"))?;
+        let prio = i32::try_from(max.body().deserialize::<zbus::zvariant::OwnedValue>()?).unwrap_or(1).max(1) as u32;
+        conn.call_method(Some(KIT), PATH, Some(KIT), "MakeThreadRealtimeWithPID", &(pid, pid, prio))?;
+        Ok(prio)
+    });
+    println!("pw-record's thread real-time (rtkit): {asked:?}");
+    rec
+}
+
 /// What [`loop_and_seek`] heard.
 struct LoopHeard {
     /// Where in the clip (ms) the sound is at each (re)start of it in the sink's recording, after a run of exact
     /// silence: `(s in the recording, ms)`; the first is the clip's start.
     heads: Vec<(f64, f64)>,
     /// Runs of exact silence (≥ 2 samples: the chirp never has two zero samples in a row) between the first sound and
-    /// the seek: `(s in the recording, samples)` — one per wrap today (docs/TODO.md: the wrap's gap).
+    /// the seek: `(s in the recording, samples)`.
     holes: Vec<(f64, usize)>,
     /// At each loop wrap before the seek, how much of the clip's sound the recording skipped over it:
     /// `(s in the recording, ms)` — 0 when the new pass follows the old one's last sample; a cut tail or head reads
     /// above 0, inserted sound (or silence) below.
     wraps: Vec<(f64, f64)>,
-    /// At each dark → white change of the picture, how far the sound is ahead of it (ms).
-    sync: Vec<f64>,
+    /// At each dark → white change of the picture, how far the sound is ahead of it: `(s in the recording, ms)`,
+    /// `None` where the sound there matched no part of the chirp. Each edge is held to the one the picture should be
+    /// at then (the passes run on from the first sample, and from the seek's target once its sound restarts), so
+    /// sound a whole edge (500 ms) off can't pass for in step.
+    sync: Vec<Edge>,
+    /// When the sound first started (s in the recording).
+    first: f64,
+    /// When the seek was asked for (s in the recording).
+    sought: f64,
+    /// When the sound restarted after it (s in the recording), where one was found.
+    restart: Option<f64>,
+    /// Where in the clip (ms) the sound restarts after the seek: between these two (one sample where the recording has
+    /// silence before it; up to 30 ms apart where it runs straight on); `None` = no restart found.
+    seek_head: Option<(f64, f64)>,
 }
 
-/// [`head_clip`] looping for ~14 s (3 wraps) on a private graph at `quantum`, then sought to 1 s: see [`LoopHeard`].
-fn loop_and_seek(quantum: u32, fps: u32) -> Option<LoopHeard> {
+/// A white edge of the picture, heard: where the recording is at then (s), how far the sound is ahead of the picture
+/// (ms; `None`: it matched no part of the chirp), how far the reading can be off (ms: the captures on either side), and
+/// whether mpv dropped a frame between those captures (the picture moved on by a frame or two: no reading of the sync).
+#[derive(Debug, Clone, Copy)]
+struct Edge {
+    at: f64,
+    off: Option<f64>,
+    slack: f64,
+    dropped: bool,
+}
+
+/// The frames mpv has dropped of source `id` (`frame-drop-count`, the `sources` probe's `frame_skip.vo_drops`): late
+/// ones, on a busy machine. A seek starts it again.
+fn vo_drops(c: &mut Client, id: &str) -> u64 {
+    let p = c.ok("probe", json!({"name": "sources"}));
+    p["sources"]
+        .as_array()
+        .and_then(|a| a.iter().find(|s| s["id"] == id))
+        .and_then(|s| s["frame_skip"]["vo_drops"].as_u64())
+        .unwrap_or(0)
+}
+
+/// Graph cycles each node of the private graph has lost since it started (its `xrun_count`): its thread woke too late,
+/// so mpv's stream played a quantum of exact silence and `pw-record` recorded a quantum less. The scheduler's doing on
+/// a busy machine, which a recording can't tell from sound the player dropped. Only nodes that lost any; asked for
+/// once the measurement is over (`pw-profiler` reports every cycle). `None` = the profiler named no node (or there is
+/// none): not known.
+fn lost_cycles(pw: &PrivatePw) -> LostCycles {
+    let mut p = pw.command("pw-profiler");
+    p.args(["-J", "-n", "3", "-o", "/dev/null"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    let mut p = p.spawn().ok()?;
+    let mut out = p.stdout.take().expect("piped");
+    let read = std::thread::spawn(move || {
+        let mut b = String::new();
+        let _ = std::io::Read::read_to_string(&mut out, &mut b);
+        b
+    });
+    let t = Instant::now();
+    while p.try_wait().ok().flatten().is_none() && t.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let _ = p.kill();
+    let _ = p.wait();
+    let mut lost = std::collections::BTreeMap::<String, u64>::new();
+    for line in read.join().unwrap_or_default().lines() {
+        let entry = line.trim().trim_start_matches('[').trim_end_matches([',', ']']);
+        let Ok(o) = serde_json::from_str::<Value>(entry) else {
+            continue;
+        };
+        if let (Some(name), Some(n)) = (o["name"].as_str(), o["xrun_count"].as_u64()) {
+            let e = lost.entry(name.to_string()).or_default();
+            *e = (*e).max(n);
+        }
+    }
+    (!lost.is_empty()).then(|| lost.into_iter().filter(|(_, n)| *n > 0).collect())
+}
+
+/// What [`lost_cycles`] found.
+type LostCycles = Option<Vec<(String, u64)>>;
+
+/// A sink recording that is stopped and reaped however the test ends (a panic before [`stop_sink_recording`]).
+struct Recorder(Option<std::process::Child>);
+
+impl Drop for Recorder {
+    fn drop(&mut self) {
+        if let Some(mut c) = self.0.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+}
+
+/// [`head_clip`] looping for ~14 s (3 wraps) on a private graph at `quantum`, then sought to 1 s: the graph cycles lost
+/// meanwhile ([`lost_cycles`]), and what it heard or why its recording can't be read.
+fn loop_and_seek(quantum: u32, fps: u32, sound: f64) -> Option<(LostCycles, Result<LoopHeard, Failed>)> {
     let (serial, root, pw) = private_pw()?;
     let st = pw
         .command("pw-metadata")
@@ -14356,42 +14506,53 @@ fn loop_and_seek(quantum: u32, fps: u32) -> Option<LoopHeard> {
     let srv = scene_audio_serve(&pw, root.clone(), serial);
     let mut c = srv.client();
     require_rt_graph(&pw, &mut c);
-    let (clip, chirp) = head_clip(fps);
-    let wav = root.join("sink.wav");
-    let rec = record_sink(&pw, &wav);
+    let (clip, chirp) = head_clip(fps, sound);
+    // The recording and the captures in memory, the captures 3 ms apart: on a disk a write stall, and captures at
+    // full speed, made pw-record miss whole cycles at quantum 64 (half a second of a 9 s run), read as cut sound.
+    let scratch = MemDir::new(&root, &format!("liascape-loop-{}-{quantum}", std::process::id()));
+    let wav = scratch.0.join("sink.wav");
+    let mut rec = Recorder(Some(record_sink_rt(&pw, &wav)));
     let v = create_src(&mut c, json!({"path": s(&clip), "loop": true}));
     show_all(&mut c, &v);
-    let png = root.join("head.png");
+    let png = scratch.0.join("head.png");
     let mut edges = Vec::new();
     let (mut white, mut sought_at) = (false, None);
-    let mut last_dark = f64::NAN;
+    let (mut last_dark, mut dark_drops) = (f64::NAN, 0);
     let started = Instant::now();
     while started.elapsed() < Duration::from_millis(18_000) {
         if sought_at.is_none() && started.elapsed() > Duration::from_millis(14_200) {
             sought_at = Some(bus_now(&mut c));
             c.ok("set", json!({"path": format!("{v}.position"), "value": 1.0}));
         }
+        std::thread::sleep(Duration::from_millis(3));
         let t0 = bus_now(&mut c);
         if c.call("capture", json!({"target": v, "path": s(&png)}))["ok"] != json!(true) {
             std::thread::sleep(Duration::from_millis(5));
             continue;
         }
+        let drops = vo_drops(&mut c, &v);
         let now_white = png_pixel(&png, 32, 32)[0] > 128;
         if now_white && !white && last_dark.is_finite() {
-            edges.push((last_dark + t0) / 2.0);
+            edges.push(((last_dark + t0) / 2.0, (bus_now(&mut c) - last_dark) / 2.0, drops > dark_drops));
         }
         white = now_white;
         if !now_white {
-            last_dark = t0;
+            (last_dark, dark_drops) = (t0, drops);
         }
     }
     let log = c.ok("logs", json!({"min_level": "debug", "limit": 100_000}))["events"]
         .as_array()
         .cloned()
         .unwrap_or_default();
-    let (left, _) = stop_sink_recording(rec, &wav);
-    let anchor = recording_anchor(&mut c, &log, &left).expect("the recording anchored on the player's clock");
-    let seek_at = ((sought_at.expect("sought") - anchor) * 48.0) as usize;
+    let lost = lost_cycles(&pw);
+    let (left, _) = stop_sink_recording(rec.0.take().expect("recording"), &wav);
+    drop(scratch);
+    let Some(anchor) = recording_anchor(&mut c, &log, &left) else {
+        let why = "the recording could not be anchored on the player's clock".to_string();
+        return Some((lost, Err(Failed { why, judged: true })));
+    };
+    let sought = (sought_at.expect("sought") - anchor) / 1000.0;
+    let seek_at = (sought * 48_000.0) as usize;
     let first = left.iter().position(|v| v.abs() > 1e-5).expect("sound");
     let (mut heads, mut holes) = (vec![(first, 0)], Vec::new());
     let mut i = first;
@@ -14412,18 +14573,53 @@ fn loop_and_seek(quantum: u32, fps: u32) -> Option<LoopHeard> {
         }
     }
     const IN: usize = 2400; // 50 ms in: past a short ramp
-    let heads = heads
+    let heads: Vec<(f64, f64)> = heads
         .iter()
         .filter_map(|&(b, _)| {
             let p = chirp_pos(&left, &chirp, b + IN)?;
             Some((b as f64 / 48_000.0, (p as f64 - IN as f64) / 48.0))
         })
         .collect();
+    let first_s = first as f64 / 48_000.0;
+    let seek_head = heads.iter().find(|(t, _)| *t > sought && *t < sought + 0.5).map(|&(_, p)| (p, p));
+    // Where the clip is at its 1 s mark (the seek's target) in the recording: the sound restarts after a run of
+    // silence, or straight on from the old (mpv's restart within one graph cycle) where its chirp jumps, known to
+    // 10 ms.
+    let restart = heads
+        .iter()
+        .map(|h| h.0)
+        .find(|t| *t > sought && *t < sought + 0.5)
+        .map(|t| (t, seek_head))
+        .or_else(|| {
+            let track = chirp_track(&left, &chirp, seek_at.saturating_sub(4800), (seek_at + 24_000).min(left.len()));
+            let w = track.windows(2).find(|w| {
+                let ((a0, p0), (a1, p1)) = (w[0], w[1]);
+                a1 > seek_at && ((p1 as i64 - p0 as i64) - (a1 as i64 - a0 as i64)).abs() > 240
+            })?;
+            let ((a0, _), (a1, p1)) = (w[0], w[1]);
+            let (p1_ms, span) = (p1 as f64 / 48.0, (a1 - a0).saturating_sub(CHIRP_W) as f64 / 48.0);
+            Some(((a1 as f64 / 48.0 - (p1_ms - 1000.0)) / 1000.0, Some((p1_ms - span, p1_ms))))
+        });
+    let (restart, seek_head) = (restart.map(|r| r.0), restart.and_then(|r| r.1));
+    let pass_ms = HEAD_SECS * 1000.0;
+    // Where in the clip the picture is at recording time `t` (ms).
+    let phase = |t: f64| {
+        match restart {
+            Some(r) if t >= r => 1000.0 + (t - r) * 1000.0,
+            _ => (t - first_s) * 1000.0,
+        }
+        .rem_euclid(pass_ms)
+    };
     let sync = edges
         .iter()
-        .filter_map(|t| {
-            let p = chirp_pos(&left, &chirp, ((t - anchor) * 48.0) as usize)? as f64 / 48.0;
-            Some(p - (((p - 500.0) / 1000.0).round() * 1000.0 + 500.0))
+        .map(|&(t, slack, dropped)| {
+            let at = (t - anchor) / 1000.0;
+            let edge = ((phase(at) - 200.0) / 500.0).round() * 500.0 + 200.0;
+            let off = chirp_pos(&left, &chirp, ((t - anchor) * 48.0) as usize).map(|p| {
+                let d = p as f64 / 48.0 - edge;
+                d - (d / pass_ms).round() * pass_ms
+            });
+            Edge { at, off, slack, dropped }
         })
         .collect();
     let n = chirp.len() as i64;
@@ -14437,40 +14633,286 @@ fn loop_and_seek(quantum: u32, fps: u32) -> Option<LoopHeard> {
             (a2 as f64 / 48_000.0, (p2 as i64 - (a2 as i64 - end)) as f64 / 48.0)
         })
         .collect();
-    Some(LoopHeard { heads, holes, wraps, sync })
+    Some((lost, Ok(LoopHeard { heads, holes, wraps, sync, first: first_s, sought, restart, seek_head })))
 }
 
-/// A video's sound keeps its first moments at its start, after a seek and at each loop wrap, in sync with its picture:
-/// the bus reports its latency to PipeWire (`audio::bus` `REPORTED_QUANTA`), so mpv holds the picture back by it. A
-/// negative `audio-delay` for the same compensation made mpv cut that much off the head of every pass (2 quanta:
-/// 43 ms at PipeWire's default 1024-frame quantum, where this runs).
+/// The white edge the picture shows at `at` s.
+fn edge_at(edges: &[Edge], at: f64) -> Option<&Edge> {
+    edges.iter().find(|e| (e.at - at).abs() < 0.1)
+}
+
+/// How far (ms) a reading of the sync may be off the steady one, besides what its captures leave open
+/// ([`Edge::slack`]).
+const EDGE_TOL: f64 = 6.0;
+/// A reading whose captures leave more than this open (ms) is too coarse for a pass's median (the usual one: 6–8).
+const COARSE: f64 = 12.0;
+
+/// The readings taken in `[from, to)` s that are fine enough for a mean.
+fn steady_of(edges: &[Edge], from: f64, to: f64) -> Vec<f64> {
+    edges.iter().filter(|e| (from..to).contains(&e.at) && e.slack <= COARSE).filter_map(|e| e.off).collect()
+}
+
+fn median(v: &[f64]) -> f64 {
+    let mut s = v.to_vec();
+    s.sort_by(f64::total_cmp);
+    match s.len() {
+        0 => f64::NAN,
+        n if n % 2 == 1 => s[n / 2],
+        n => (s[n / 2 - 1] + s[n / 2]) / 2.0,
+    }
+}
+
+/// A looping video wraps with no gap in its sound, nothing cut from it, in sync with its picture — at PipeWire's
+/// default quantum and at a small one. It plays as one long list of its own passes (`sources::passes`): mpv's own loop
+/// seeks only once the picture is over, when the sound device has run dry for its latency (2048 samples of exact
+/// silence at 1024, 64 at 64, and the first picture held as long). The sound keeps its head at the start and after a
+/// seek: the bus reports its latency to PipeWire (`audio::bus` `REPORTED_QUANTA`) instead of a negative `audio-delay`,
+/// which cut that much off every pass, and an AAC's encoder delay is skipped once, not twice. And the picture is in
+/// sync from its first moments: at an `audio-delay` of 0 mpv counted the start as delayed and ran a frame behind for a
+/// second (`sources::mpv::AUDIO_DELAY_BIAS`).
+///
+/// A clip whose sound ends a second before its picture plays that second as silence every pass: the file's own,
+/// told from a hole by its length (the picture's pass less the sound, within 1 ms) and by the wrap check — the
+/// recording runs on by exactly that much from the sound's last sample to the next pass's first.
+///
+/// A graph cycle lost to the scheduler (a node woke too late: mpv's stream plays a quantum of exact silence, or the
+/// recorder records a quantum less and every reading after it moves by as much) looks like what is tested here, and a
+/// busy machine loses some in a debug run; so does a run whose captures were held up until too few edges, or not the
+/// first one or the first after the seek, could be read, and at 64 a start that lost more than one can tell from a cut.
+/// Such a run that failed (or one whose lost cycles aren't known) is run again, up to [`RUNS`] times; any other is
+/// judged as it is.
 #[test]
-fn video_sound_keeps_its_head_at_start_seek_and_wrap() {
-    let Some(heard) = loop_and_seek(1024, 60) else { return };
-    let LoopHeard { heads, holes, wraps, sync } = &heard;
-    println!("sound (re)starts at (s in the recording, clip position ms) {heads:.1?}");
-    println!("exact silence before the seek (s, samples) {holes:.3?}");
-    println!("sound skipped at each wrap (s, ms) {wraps:.2?}");
-    println!("sound minus picture at each white edge, ms {sync:.1?}");
-    let (&(_, start), rest) = heads.split_first().expect("the sound started");
-    assert!(start.abs() < 3.0, "the first pass starts {start:.1} ms into the clip: its head was cut");
-    assert!(
-        rest.iter().any(|(_, p)| (p - 1000.0).abs() < 3.0),
-        "no pass starts where the seek put it (1000 ms): {heads:.1?}"
+fn a_looping_videos_sound_has_no_gap_and_stays_in_sync() {
+    /// Runs of a variant in which the graph lost cycles before it counts as failed.
+    const RUNS: usize = 3;
+    for (quantum, sound) in [(1024, HEAD_SECS), (64, HEAD_SECS), (1024, HEAD_SECS - 1.0)] {
+        for run in 1..=RUNS {
+            let Some((lost, heard)) = loop_and_seek(quantum, 30, sound) else { return };
+            let q = format!("q{quantum}, {sound} s of sound");
+            println!("{q}: graph cycles lost {lost:?}");
+            let judged = heard.and_then(|heard| {
+                println!("{q}: sound (re)starts at (s in the recording, clip position ms) {:.1?}", heard.heads);
+                println!("{q}: exact silence before the seek (s, samples) {:.3?}", heard.holes);
+                println!("{q}: sound skipped at each wrap (s, ms) {:.2?}", heard.wraps);
+                println!("{q}: sought at {:.2} s, its sound back at {:.2?} s", heard.sought, heard.restart);
+                println!("{q}: sound minus picture at each white edge (s, ms, ± ms) {:.1?}", heard.sync);
+                loop_checks(quantum, sound, &heard)
+            });
+            let Err(Failed { why, judged }) = judged else { break };
+            assert!(
+                (lost.as_ref().is_none_or(|l| !l.is_empty()) || !judged) && run < RUNS,
+                "{q}: {why} (graph cycles lost: {lost:?}, run {run} of {RUNS})"
+            );
+            println!(
+                "{q}: run {run} lost graph cycles ({lost:?}) or too many of its readings, which the checks can't tell \
+                 from sound cut or moved: {why}"
+            );
+        }
+    }
+}
+
+/// Why a recording failed [`loop_checks`]; `judged: false` = too few of its readings were fine enough to judge it.
+struct Failed {
+    why: String,
+    judged: bool,
+}
+
+/// A recording [`loop_checks`] passes, made up: in step, its seek asked for just before an edge of the old playback.
+fn made_up_recording() -> LoopHeard {
+    let edge = |at: f64| Edge { at, off: Some(-11.0), slack: 4.0, dropped: false };
+    let (sought, restart) = (14.19, 14.27);
+    let mut sync: Vec<Edge> = (0..29).map(|i| edge(0.2 + 0.5 * f64::from(i))).collect();
+    assert!(sync[28].at > sought && sync[28].at < restart, "an old edge after the request");
+    sync.extend((0..7).map(|i| edge(restart + 0.2 + 0.5 * f64::from(i))));
+    LoopHeard {
+        heads: vec![(0.0, 0.0)],
+        holes: Vec::new(),
+        wraps: vec![(4.0, 0.0), (8.0, 0.0), (12.0, 0.0)],
+        sync,
+        first: 0.0,
+        sought,
+        restart: Some(restart),
+        seek_head: Some((1000.0, 1000.0)),
+    }
+}
+/// The first edge of the new playback in [`made_up_recording`]'s readings.
+const FIRST_NEW: usize = 29;
+
+/// What [`loop_checks`] says of `heard` at `quantum`: why it fails it, and whether that is a verdict.
+fn judge(quantum: u32, heard: &LoopHeard) -> Result<(), (String, bool)> {
+    loop_checks(quantum, HEAD_SECS, heard).map_err(|f| (f.why, f.judged))
+}
+
+/// The edge [`loop_checks`] holds to the steady sync after the seek is the new playback's first: one of the old's shown
+/// between the seek's request and its restart is no reading of it.
+#[test]
+fn the_first_edge_after_a_seek_is_the_new_playbacks() {
+    let mut heard = made_up_recording();
+    assert_eq!(judge(1024, &heard), Ok(()));
+    heard.sync[FIRST_NEW].off = Some(40.0);
+    let (why, judged) = judge(1024, &heard).expect_err("the new playback's first edge 51 ms off");
+    assert!(why.contains("first white edge after the seek") && judged, "{why}");
+}
+
+/// [`loop_checks`] gives no verdict where a run's captures missed what it judges (the first edge, the first after the
+/// seek) or a start lost more than one it can tell from a cut, and one where what it needs was seen.
+#[test]
+fn a_loop_run_missing_a_reading_gets_no_verdict() {
+    let unjudged = |what: &str, quantum: u32, spoil: &dyn Fn(&mut LoopHeard)| {
+        let mut heard = made_up_recording();
+        spoil(&mut heard);
+        match judge(quantum, &heard) {
+            Err((_, false)) => {}
+            other => panic!("{what}: {other:?}"),
+        }
+    };
+    unjudged("the first edge not captured", 1024, &|h| h.sync[0].at = f64::NAN);
+    unjudged("the first edge's frame dropped", 1024, &|h| h.sync[0].dropped = true);
+    unjudged("the first edge after the seek not captured", 1024, &|h| h.sync[FIRST_NEW].at = f64::NAN);
+    unjudged("the first after the seek: its frame dropped", 1024, &|h| h.sync[FIRST_NEW].dropped = true);
+    unjudged("a start 25 ms in at quantum 64", 64, &|h| h.heads[0].1 = 25.0);
+    for (what, quantum, i) in [("at the start", 1024, 0), ("after the seek", 1024, FIRST_NEW)] {
+        let mut heard = made_up_recording();
+        heard.sync[i].off = None;
+        assert!(matches!(judge(quantum, &heard), Err((_, true))), "an edge seen and not heard {what}");
+    }
+    let mut heard = made_up_recording();
+    heard.heads[0].1 = 43.0;
+    assert!(matches!(judge(1024, &heard), Err((_, true))), "a head cut at quantum 1024");
+}
+
+/// What [`a_looping_videos_sound_has_no_gap_and_stays_in_sync`] holds a recording to.
+fn loop_checks(quantum: u32, sound: f64, heard: &LoopHeard) -> Result<(), Failed> {
+    macro_rules! check {
+        ($ok:expr, $($why:tt)+) => {
+            let ok: bool = $ok;
+            if !ok {
+                return Err(Failed { why: format!($($why)+), judged: true });
+            }
+        };
+    }
+    // Too few readings to judge by: the captures were held up (a busy machine).
+    macro_rules! enough {
+        ($ok:expr, $($why:tt)+) => {
+            let ok: bool = $ok;
+            if !ok {
+                return Err(Failed { why: format!($($why)+), judged: false });
+            }
+        };
+    }
+    let LoopHeard { heads, holes, wraps, sync, first, sought, restart, seek_head } = heard;
+    let own = (HEAD_SECS - sound) * 48_000.0;
+    let (owns, holes): (Vec<_>, Vec<_>) = holes
+        .iter()
+        .copied()
+        .partition::<Vec<(f64, usize)>, _>(|(_, n)| own > 0.0 && (*n as f64 - own).abs() <= 48.0);
+    check!(holes.is_empty(), "exact silence in a looping clip's sound (s, samples): {holes:.3?}");
+    check!(own == 0.0 || owns.len() >= 3, "the file's own silence missing from its passes: {owns:.3?}");
+    let Some((&(_, start), rest)) = heads.split_first() else {
+        return Err(Failed { why: "no sound".into(), judged: true });
+    };
+    // A new stream isn't heard from its first quantum: at 1024 it loses one now and then, at 64 as many as a few ms
+    // take (one or two mostly, 25 ms at most over 136 starts, played plain too): docs/TODO.md "A sound stream's first
+    // moments". Anything past that was cut here: at 1024 by a negative `audio-delay` (43 ms), at 64 by an AAC's encoder
+    // delay skipped twice (21 ms, and what a start loses).
+    let quantum_ms = f64::from(quantum) / 48.0;
+    let lost_at_start = if quantum < 1024 {
+        (-3.0..21.0).contains(&start)
+    } else {
+        start.abs() < 3.0 || (start - quantum_ms).abs() < 3.0
+    };
+    // At 64 the two overlap (25 ms lost once in those 136): a cut shows on every run.
+    if quantum < 1024 {
+        enough!(lost_at_start, "the first pass starts {start:.1} ms into the clip: its head was cut");
+    }
+    check!(
+        quantum < 1024 || lost_at_start,
+        "the first pass starts {start:.1} ms into the clip: its head was cut"
     );
+    // The seek's own restart, at its target; a quantum before it now and then (more sound, nothing cut): the
+    // same docs/TODO.md item.
+    let target = |p: f64| (p - 1000.0).abs() < 3.0 || (p - (1000.0 - quantum_ms)).abs() < 3.0;
+    check!(
+        seek_head.is_some_and(|(lo, hi)| target(lo) || target(hi) || (lo..hi).contains(&1000.0)),
+        "the sound after the seek starts at {seek_head:.1?} ms, not where the seek put it (1000): {heads:.1?}"
+    );
+    // After the file's own silence each pass starts at its head.
     let wrap_heads: Vec<f64> = rest.iter().map(|(_, p)| *p).filter(|p| *p < 500.0).collect();
-    assert!(wrap_heads.iter().all(|p| *p < 3.0), "a wrap cut the head of its pass: {wrap_heads:.1?} ms");
-    // Each wrap still inserts a hole (`holes`; docs/TODO.md), but never cuts the clip's sound: what the recording
-    // skips over a wrap is the hole's length below 0, never above.
-    assert!(wraps.len() >= 3, "fewer than 3 wraps found in 14 s of a 4 s loop: the check proved nothing ({wraps:.2?})");
-    assert!(wraps.iter().all(|(_, lost)| *lost < 0.5), "a wrap cuts the clip's sound (s, ms): {wraps:.2?}");
-    // Where the bus's old `audio-delay` compensation put it on this graph (+4 ms; uncompensated: −37 ms). The number
-    // isn't the sync at the speaker: the recording is anchored on the bus meter's clock, and the picture is read
-    // from the source's texture, which changes about a frame before mpv's target time.
-    assert!(sync.len() >= 12, "only {} white edges measured: the check proved nothing", sync.len());
-    let mean = sync.iter().sum::<f64>() / sync.len() as f64;
-    let worst = sync.iter().fold(0.0f64, |m, d| m.max((d - mean).abs()));
-    assert!((mean - 4.0).abs() < 12.0, "sound minus picture {mean:.1} ms, the compensation gave +4: {sync:.1?}");
-    // Every wrap lands in sync too, not only on average: a pass started early or late would show as an outlier.
-    assert!(worst < 15.0, "sound minus picture strays {worst:.1} ms from its mean: {sync:.1?}");
+    check!(wrap_heads.iter().all(|p| p.abs() < 3.0), "a wrap cut the head of its pass: {wrap_heads:.1?} ms");
+    // Over a wrap the recording runs on from the old pass's last sample into the new one's first, past the
+    // file's own silence: nothing cut (above), nothing inserted (below).
+    check!(wraps.len() >= 3, "fewer than 3 wraps in 14 s of a 4 s loop: {wraps:.2?}");
+    let skip = -own / 48.0;
+    check!(
+        wraps.iter().all(|(_, lost)| (lost - skip).abs() < if own > 0.0 { 1.0 } else { 0.5 }),
+        "a wrap cuts or inserts sound (s, ms; the file's silence reads {skip:.1}): {wraps:.2?}"
+    );
+    // In sync on every pass, from the first white edge (0.2 s in) and the first after the seek on. Measured from
+    // the source's texture, which changes about a frame before mpv's target time: the steady value is a frame
+    // below the real offset (and a quantum's latency the bus doesn't report shows too), so it is bounded loosely
+    // and the edges are held to it. A single edge reads only as well as the captures around it are timed (8-15 ms
+    // apart: up to 8 ms off the steady value, measured), so a drift is looked for in each pass's median (a wrap that
+    // moved the picture would move every later pass by as much). A frame mpv dropped moves its edge on by a frame or
+    // two and is no reading. A busy machine also shows a frame late now and then with nothing dropped (one edge 14 ms
+    // off, the next in step: measured): sound and picture apart move every edge after it, so an edge counts as off
+    // with the next one off the same way, but for the first edge and the first after the seek, where a start that
+    // settles over its first second shows.
+    let opening = edge_at(sync, first + 0.2);
+    enough!(opening.is_some_and(|e| !e.dropped), "the first white edge unseen, or its frame dropped: {sync:.1?}");
+    check!(opening.is_some_and(|e| e.off.is_some()), "the first white edge unheard: {sync:.1?}");
+    let readable = |e: &&Edge| e.off.is_some() && !e.dropped;
+    let before: Vec<Edge> = sync.iter().filter(readable).copied().filter(|e| e.at < *sought).collect();
+    enough!(before.len() >= 18, "only {} white edges heard before the seek", before.len());
+    let first_s = before[0].at;
+    let steady = steady_of(&before, first_s + 1.5, *sought);
+    enough!(steady.len() >= 12, "only {} edges read closely enough for the steady sync: {sync:.1?}", steady.len());
+    let steady_ms = median(&steady);
+    check!((-45.0..15.0).contains(&steady_ms), "sound minus picture {steady_ms:.1} ms: {sync:.1?}");
+    let off = |e: &Edge| e.off.map_or(0.0, |d| d - steady_ms);
+    let is_off = |e: &Edge| off(e).abs() > EDGE_TOL + e.slack;
+    let both: Vec<(Edge, Edge)> = before
+        .windows(2)
+        .filter(|w| is_off(&w[0]) && is_off(&w[1]) && off(&w[0]).signum() == off(&w[1]).signum())
+        .map(|w| (w[0], w[1]))
+        .collect();
+    check!(both.is_empty(), "edges off the steady {steady_ms:.1} ms, each with the next: {both:.1?}");
+    check!(!is_off(&before[0]), "the first white edge is off the steady {steady_ms:.1} ms: {:.1?}", before[0]);
+    let drift: Vec<(usize, f64)> = (0..)
+        .map(|k| *first + HEAD_SECS * k as f64)
+        .take_while(|from| from < sought)
+        .enumerate()
+        .filter_map(|(k, from)| {
+            let pass = steady_of(&before, from.max(first_s + 1.5), from + HEAD_SECS);
+            (pass.len() >= 3).then(|| (k, median(&pass) - steady_ms))
+        })
+        .collect();
+    enough!(drift.len() >= 3, "fewer than 3 passes to compare: {drift:.1?}");
+    check!(
+        drift.iter().all(|(_, d)| d.abs() <= 4.0),
+        "a pass's sync moved off the steady {steady_ms:.1} ms (pass, ms): {drift:.1?}"
+    );
+    // After the seek: its first edge, and the rest by their median. The old playback's picture goes on until the seek
+    // is done; the new one's first white edge is the clip's at 1.2 s, 0.2 s after the sound restarts at its 1 s mark.
+    let resumed = restart.map_or(f64::NAN, |r| r + 0.1);
+    let first_new = edge_at(sync, resumed + 0.1);
+    enough!(
+        first_new.is_some_and(|e| !e.dropped),
+        "the first white edge after the seek unseen, or its frame dropped: {sync:.1?}"
+    );
+    check!(first_new.is_some_and(|e| e.off.is_some()), "the first white edge after the seek unheard: {sync:.1?}");
+    let after: Vec<Edge> = sync.iter().filter(readable).copied().filter(|e| e.at > resumed).collect();
+    check!(
+        !is_off(&after[0]),
+        "the first white edge after the seek is off the {steady_ms:.1} ms before it: {:.1?}",
+        after[0]
+    );
+    let rest = steady_of(&after, after[0].at + 0.01, f64::MAX);
+    enough!(rest.len() >= 3, "only {} edges after the seek read closely enough: {after:.1?}", rest.len());
+    let rest_ms = median(&rest);
+    check!(
+        (rest_ms - steady_ms).abs() <= 4.0,
+        "{rest_ms:.1} ms after the seek, {steady_ms:.1} before it ({} edges): {after:.1?}",
+        rest.len()
+    );
+    Ok(())
 }

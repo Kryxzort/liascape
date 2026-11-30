@@ -24,9 +24,14 @@ use common::{ClipSpec, ensure_clip, headless_gl, read_rgba};
 use glow::HasContext;
 use liascape_player::gfx::Gfx;
 use liascape_player::graph::PropValue;
-use liascape_player::sources::mpv::mpv_hwdec;
+use liascape_player::sources::mpv::{AUDIO_DELAY_BIAS, mpv_hwdec};
 use liascape_player::sources::{ColorSource, MpvSource, RenderWorker, Source, SourceEvent};
 use serde_json::{Map, Value, json};
+
+/// What mpv reads back for `v` in an option it keeps as a C `float` (`audio-delay`).
+fn mpv_float(v: f64) -> f64 {
+    f64::from(v as f32)
+}
 
 /// `opts` for `MpvSource::open`, always with `ao: "null"`.
 fn opts(v: Value) -> Map<String, Value> {
@@ -292,6 +297,420 @@ fn frame_exact_seek() {
     // The rest of the frame is mid-grey — proves we read the marker, not a flat frame.
     let rest = read_rgba(&gfx, tex, tex.w / 2, tex.h / 2);
     assert_rgb(rest, [128, 128, 128], 2, "mid-grey background");
+}
+
+/// [`ClipSpec::Passes`]: `frames` frames at `rate` in `ext`'s container, with its chirp or silent.
+fn passes_clip(rate: &'static str, frames: u32, ext: &'static str, chirp: bool) -> std::path::PathBuf {
+    let name = format!("passes_{}_{frames}_{ext}{}", rate.replace('/', "_"), if chirp { "_chirp" } else { "" });
+    ensure_clip(&name, ClipSpec::Passes { rate, frames, ext, chirp })
+}
+
+/// Plays `url` in a bare mpv core as fast as it decodes, from pass `from` (each `len` s long) for `n` passes, with
+/// `opts` on top; how many frames of each of those passes came out (counted off its filter chain's log in `dir`).
+fn decode_passes(
+    dir: &std::path::Path,
+    url: &str,
+    len: f64,
+    (from, n): (u64, usize),
+    opts: &[(&str, &str)],
+) -> Vec<u32> {
+    use liascape_player::mpv::{Event, Handle};
+    let log = dir.join(format!("mpv-{from}.log"));
+    let start = from as f64 * len;
+    let (start_opt, end_opt) = (format!("{start:.9}"), format!("{:.9}", start + n as f64 * len - 1e-5));
+    let mpv = Handle::create().expect("mpv core");
+    let fixed = [
+        ("config", "no"),
+        ("vo", "null"),
+        ("untimed", "yes"),
+        ("framedrop", "no"),
+        ("vf", "lavfi=[showinfo]"),
+        ("log-file", path_str(&log)),
+        ("start", start_opt.as_str()),
+        ("end", end_opt.as_str()),
+    ];
+    for (k, v) in fixed.iter().chain(opts) {
+        mpv.set_option(k, v).unwrap_or_else(|e| panic!("{k}={v}: {e:?}"));
+    }
+    mpv.initialize().expect("mpv initialize");
+    mpv.command(&["loadfile", url]).expect("loadfile");
+    let t0 = Instant::now();
+    loop {
+        match mpv.wait_event(1.0) {
+            Event::EndFile { .. } => break,
+            _ => assert!(t0.elapsed() < Duration::from_secs(60), "{url}: mpv never ended"),
+        }
+    }
+    // mpv flushes its log (and `ao=pcm` its file) when the core goes.
+    drop(mpv);
+    let text = std::fs::read_to_string(&log).expect("mpv's log");
+    std::fs::remove_file(&log).expect("the log's own");
+    let mut per_pass = vec![0u32; n];
+    for t in text.split("pts_time:").skip(1) {
+        let t: f64 = t.split_whitespace().next().unwrap_or("").parse().expect("a pts_time");
+        // A frame's stamp reads a hair before its pass's start where the sums round down.
+        let k = ((t + 1e-3) / len).floor() - from as f64;
+        if (0.0..n as f64).contains(&k) {
+            per_pass[k as usize] += 1;
+        }
+    }
+    per_pass
+}
+
+/// A looping video plays as a list of its own passes (`sources::passes`), and mpv decodes every frame of every pass,
+/// its first and last included. Each pass starts `LEAD` before its first frame: with none mpv drops that frame
+/// wherever the sum of the lengths before it rounds to just after its stamp, in a 60 fps Matroska clip (1 ms stamps)
+/// from the second pass on and in a 23.976 fps MP4 from about the 23rd. The player's own lists, decoded as fast as
+/// mpv can and counted off its filter chain's log: a busy machine only takes longer.
+#[test]
+fn every_pass_decodes_every_frame() {
+    use liascape_player::sources::passes::{PassList, measure};
+    const PASSES: usize = 40;
+    let dir = std::env::temp_dir().join("every-pass");
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    for (rate, frames, ext) in [("60", 120, "mkv"), ("24000/1001", 48, "mp4"), ("30", 60, "mp4")] {
+        let clip = passes_clip(rate, frames, ext, false);
+        let pass = measure(path_str(&clip)).expect("a measured pass");
+        let list = PassList::new(path_str(&clip), &pass).expect("a pass list");
+        let per_pass = decode_passes(&dir, list.url(), pass.len, (0, PASSES), &[("aid", "no")]);
+        let wrong: Vec<(usize, u32)> = per_pass.iter().copied().enumerate().filter(|(_, n)| *n != frames).collect();
+        assert!(
+            wrong.is_empty(),
+            "{rate} fps {ext}: {} of {PASSES} passes decoded other than {frames} frames: {wrong:?}",
+            wrong.len()
+        );
+    }
+}
+
+/// Where the player's list steps from one of its levels to the next (the 128th and the 16,384th wrap: ten minutes
+/// and a day into a 5 s clip), mpv loses no frame and no sample: four passes over each step and over the start, with
+/// a chirp as PCM, so every sample has one place in its pass, and four passes' sound, no more and no less. The counts
+/// aren't exact: a 60 fps clip (passes exactly as long as their sound) reads one sample short, the window ending 10 µs
+/// before the next pass being the likely reason, and a 23.976 fps one (passes 1 ms past it) up to 47 over, of the next
+/// pass's head.
+#[test]
+fn the_lists_level_steps_lose_no_frame_and_no_sample() {
+    use liascape_player::sources::passes::{PassList, measure};
+    const RATE: usize = 48_000;
+    let dir = std::env::temp_dir().join("level-steps");
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let chirp: Vec<i16> = (0..RATE).map(common::chirp).collect();
+    for (rate, frames) in [("60", 60u32), ("24000/1001", 24)] {
+        let clip = passes_clip(rate, frames, "mkv", true);
+        let pass = measure(path_str(&clip)).expect("a measured pass");
+        let list = PassList::new(path_str(&clip), &pass).expect("a pass list");
+        for from in [0, 126, 16_382] {
+            let out = dir.join("out.raw");
+            let per_pass = decode_passes(
+                &dir,
+                list.url(),
+                pass.len,
+                (from, 4),
+                &[("ao", "pcm"), ("ao-pcm-file", path_str(&out)), ("ao-pcm-waveheader", "no")],
+            );
+            assert_eq!(per_pass, [frames; 4], "{rate} fps: frames of the passes from {from} on");
+            let bytes = std::fs::read(&out).expect("mpv's sound");
+            let sound: Vec<i16> = bytes.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)).collect();
+            let off = sound
+                .iter()
+                .enumerate()
+                .position(|(i, s)| (i32::from(*s) - i32::from(chirp[i % RATE])).abs() > 1);
+            assert_eq!(off, None, "{rate} fps: the first sample of the passes from {from} on that isn't the clip's");
+            assert!(
+                (4 * RATE - 2..=4 * RATE + 96).contains(&sound.len()),
+                "{rate} fps: {} samples of four passes from {from} on",
+                sound.len()
+            );
+        }
+    }
+}
+
+/// `sources::mpv` `QUEUED_AHEAD` at speed 1: a loop turned off closer than this to its pass's end ends a pass later.
+const QUEUED_AHEAD: f64 = 0.5;
+/// How clearly a loop-off test's write must fall on its side of [`QUEUED_AHEAD`]: the pass is a little longer than
+/// the clip's second (`sources::passes`), and the source decides from mpv's last reported position.
+const SIDE_MARGIN: f64 = 0.05;
+/// Fresh starts a loop-off test makes when the test thread comes back past the window its write needs (a busy
+/// machine holds it off for a few frames, and the playback runs on): the write would test something else.
+const WINDOW_TRIES: usize = 5;
+
+/// Counts the passes a frame-index clip begins while it is pumped, by its picture: the marker going back more than its
+/// read's ±1 (to the first frame, or near it past frames this thread didn't see). Not by `time_pos`: that follows the
+/// source's own idea of its end (the next pass from a last frame on).
+struct Wraps {
+    last: Option<i32>,
+    seen: usize,
+}
+
+impl Wraps {
+    fn new() -> Self {
+        Wraps { last: None, seen: 0 }
+    }
+
+    /// The marker shown now and the passes begun so far.
+    fn look(&mut self, gfx: &Gfx, s: &MpvSource) -> (i32, usize) {
+        let m = s.texture().map_or(-1, |t| i32::from(read_rgba(gfx, t, 32, 32)[0]));
+        if self.last.is_some_and(|l| m < l - 2) {
+            self.seen += 1;
+        }
+        self.last = Some(m);
+        (m, self.seen)
+    }
+}
+
+/// [`ClipSpec::FrameIndex`]'s 30 frames with a tone as long: a loop-off's extra pass is for a sound already queued.
+fn frame_index_with_sound() -> std::path::PathBuf {
+    ensure_clip("frame_index_audio_30", ClipSpec::FrameIndexWithAudio { frames: 30, tone_hz: 440.0 })
+}
+
+/// The position the source last reported, which `push_loop` decides from.
+fn time_pos(s: &MpvSource) -> f64 {
+    match s.read("time_pos") {
+        Some(PropValue::F64(t)) => t,
+        _ => 0.0,
+    }
+}
+
+/// A loop turned off less than `sources::mpv` `QUEUED_AHEAD` (0.5 s) before its pass's end ends one pass later (that
+/// pass's first sound is already queued and would play after the picture stopped) and says so (`extra_passes` 1)
+/// until that pass shows: `align: end` counts it
+/// (`recipes::transition` `align_end_counts_the_one_more_pass_of_a_late_loop_off`).
+/// Turned off earlier, or with no sound to queue (a silent clip), it ends with its own pass. Each case checks that its
+/// write fell on its own side of `QUEUED_AHEAD` and starts again when it didn't ([`WINDOW_TRIES`]). The end is counted
+/// in the passes the picture begins ([`Wraps`]), not wall time: on a busy machine mpv's playback runs behind the clock.
+/// And where the picture is when `extra_passes` goes to 0 is read off the texture, which this thread draws: drawn too
+/// late, it shows a frame mpv is past (once: frame 26 with nothing dropped, though the source clears the count only
+/// within 1.5 frames of its pass's end), and mpv may drop the ones it is late for (once: frame 25 shown as the pass
+/// ended), so a case whose texture lagged that way starts again too.
+#[test]
+fn a_late_loop_off_plays_one_more_pass_and_says_so() {
+    let Some((_serial, gfx)) = gpu() else { return };
+    let sound = frame_index_with_sound();
+    let silent = ensure_clip("frame_index_30", ClipSpec::FrameIndex { frames: 30 });
+    // (clip, turned off at, a pass more)
+    for (clip, off_at, extra) in [(&sound, 0.3, false), (&sound, 0.8, true), (&silent, 0.8, false)] {
+        let late = off_at > 1.0 - QUEUED_AHEAD;
+        for attempt in 1..=WINDOW_TRIES {
+            let mut src = open_ready(&gfx, path_str(clip), json!({"loop": true}));
+            let wake = Some(src.wake_fd());
+            let (_, ok) = pump(&gfx, &mut src, wake, Duration::from_secs(3), |_, s| time_pos(s) >= off_at);
+            assert!(ok, "never played to {off_at} s");
+            let left = 1.0 - time_pos(&src);
+            let on_its_side =
+                if late { left < QUEUED_AHEAD - SIDE_MARGIN } else { left > QUEUED_AHEAD + SIDE_MARGIN };
+            if !on_its_side {
+                let at = 1.0 - left;
+                assert!(attempt < WINDOW_TRIES, "loop off at {off_at} s came at {at:.2} s {WINDOW_TRIES} times");
+                eprintln!("loop off at {off_at} s came at {at:.2} s: starting again");
+                continue;
+            }
+            let what = format!("{} loop off at {off_at} s", if extra || !late { "a" } else { "a silent" });
+            let drops = |s: &MpvSource| s.frame_skip_state()["vo_drops"].as_u64().unwrap_or(0);
+            let drops_before = drops(&src);
+            src.apply("loop", &PropValue::Bool(false)).expect("loop off");
+            assert_eq!(src.read("extra_passes"), Some(PropValue::I64(i64::from(extra))), "{what}");
+            let mut wraps = Wraps::new();
+            wraps.look(&gfx, &src);
+            // The marker shown, the passes begun, the frames mpv dropped and how many frames the texture was behind
+            // mpv's own position at the look before, when `extra_passes` first read 0.
+            let (mut cleared, mut behind) = (None, 0);
+            let (_, ok) = pump(&gfx, &mut src, wake, Duration::from_secs(6), |evs, s| {
+                let (marker, begun) = wraps.look(&gfx, s);
+                if cleared.is_none() && s.read("extra_passes") == Some(PropValue::I64(0)) {
+                    cleared = Some((marker, begun, drops(s) - drops_before, behind));
+                } else if time_pos(s) > 0.0 {
+                    behind = (time_pos(s) * 30.0).round() as i32 - marker;
+                }
+                ended(evs)
+            });
+            assert!(ok, "{what}: never ended");
+            assert_eq!(wraps.seen, usize::from(extra), "{what}: the passes the picture began before the end");
+            if extra {
+                // Around the wrap: the last frame of A's pass or the first ones of the one more.
+                let (marker, begun, dropped, behind) = cleared.expect("extra_passes never went to 0");
+                let at_the_wrap = (begun == 0 && marker >= 27) || (begun == 1 && marker <= 3);
+                if !at_the_wrap && (dropped > 0 || behind > 2) && attempt < WINDOW_TRIES {
+                    eprintln!(
+                        "{what}: frame {marker} shown ({behind} behind mpv, {dropped} dropped) as extra_passes went \
+                         to 0: starting again"
+                    );
+                    continue;
+                }
+                assert!(
+                    at_the_wrap,
+                    "extra_passes went to 0 on frame {marker} with {begun} passes begun ({dropped} frames dropped, \
+                     {behind} behind mpv), not as the one more began"
+                );
+            }
+            break;
+        }
+    }
+}
+
+/// A clip shorter than `sources::mpv` `QUEUED_AHEAD` has sound queued past more than one of its pass ends: a loop
+/// turned off ends with the last pass that sound reaches, and says how many passes it plays after the one shown
+/// (`extra_passes`) — the passes its picture then begins. `align: end` counts them
+/// (`recipes::transition` `align_end_counts_every_pass_of_a_late_loop_off`). A 0.3 s pass turned off 0.15–0.25 s in:
+/// 0.5 s later is two passes on.
+#[test]
+fn a_loop_off_counts_every_pass_its_queued_sound_reaches() {
+    let Some((_serial, gfx)) = gpu() else { return };
+    let clip = ensure_clip("frame_index_audio_9", ClipSpec::FrameIndexWithAudio { frames: 9, tone_hz: 440.0 });
+    let mut src = open_ready(&gfx, path_str(&clip), json!({"loop": true}));
+    let wake = Some(src.wake_fd());
+    let (_, ok) = pump(&gfx, &mut src, wake, Duration::from_secs(3), |_, s| (0.15..0.25).contains(&time_pos(s)));
+    assert!(ok, "never played to 0.15 s of a pass");
+    src.apply("loop", &PropValue::Bool(false)).expect("loop off");
+    let said = match src.read("extra_passes") {
+        Some(PropValue::I64(n)) => n,
+        other => panic!("extra_passes {other:?}"),
+    };
+    assert_eq!(said, 2, "passes after the one shown");
+    let mut wraps = Wraps::new();
+    wraps.look(&gfx, &src);
+    let (_, ok) = pump(&gfx, &mut src, wake, Duration::from_secs(6), |evs, s| {
+        wraps.look(&gfx, s);
+        ended(evs)
+    });
+    assert!(ok, "never ended");
+    assert_eq!(wraps.seen as i64, said, "the passes the picture began before the end");
+}
+
+/// A loop turned off and then set off again later in the same pass keeps the end it got: the repeat is no new turn-off,
+/// and taken as a late one it would add a pass each time (a writer re-sending its props near a pass's end would never
+/// let the source end). The first write must be an early one and the second must come before the end; a run that
+/// misses either starts again ([`WINDOW_TRIES`]). On a clip with sound: on a silent one a late write adds no pass.
+#[test]
+fn a_repeated_loop_off_keeps_its_end() {
+    let Some((_serial, gfx)) = gpu() else { return };
+    let clip = frame_index_with_sound();
+    for attempt in 1..=WINDOW_TRIES {
+        let again = |why: String| {
+            assert!(attempt < WINDOW_TRIES, "{why} {WINDOW_TRIES} times");
+            eprintln!("{why}: starting again");
+        };
+        let mut src = open_ready(&gfx, path_str(&clip), json!({"loop": true}));
+        let wake = Some(src.wake_fd());
+        let (_, ok) = pump(&gfx, &mut src, wake, Duration::from_secs(3), |_, s| time_pos(s) >= 0.3);
+        assert!(ok, "never played to 0.3 s");
+        let left = 1.0 - time_pos(&src);
+        if left <= QUEUED_AHEAD + SIDE_MARGIN {
+            again(format!("the first loop off came at {:.2} s", 1.0 - left));
+            continue;
+        }
+        src.apply("loop", &PropValue::Bool(false)).expect("loop off");
+        let mut wraps = Wraps::new();
+        wraps.look(&gfx, &src);
+        let (evs, ok) = pump(&gfx, &mut src, wake, Duration::from_secs(3), |evs, s| {
+            wraps.look(&gfx, s);
+            ended(evs) || time_pos(s) >= 0.8
+        });
+        assert!(ok, "never played to 0.8 s");
+        if ended(&evs) {
+            again("the repeated loop off came after the end".into());
+            continue;
+        }
+        src.apply("loop", &PropValue::Bool(false)).expect("loop off again");
+        assert_eq!(src.read("extra_passes"), Some(PropValue::I64(0)), "the repeated loop off added a pass");
+        let (_, ok) = pump(&gfx, &mut src, wake, Duration::from_secs(6), |evs, s| {
+            wraps.look(&gfx, s);
+            ended(evs)
+        });
+        assert!(ok, "never ended");
+        assert_eq!(wraps.seen, 0, "the passes the picture began after the first loop off");
+        return;
+    }
+}
+
+/// Nor does muting it meanwhile move it: a late loop-off's one more pass (its sound was queued) stays when the writer
+/// turns the sound off and sends its `loop: false` again.
+#[test]
+fn a_repeated_loop_off_keeps_its_end_once_muted() {
+    let Some((_serial, gfx)) = gpu() else { return };
+    let clip = frame_index_with_sound();
+    let mut src = open_ready(&gfx, path_str(&clip), json!({"loop": true}));
+    let wake = Some(src.wake_fd());
+    for attempt in 1..=WINDOW_TRIES {
+        // Also not from the last frame on, where the next pass's 0 reads already.
+        let (_, ok) =
+            pump(&gfx, &mut src, wake, Duration::from_secs(3), |_, s| (0.6..0.8).contains(&time_pos(s)));
+        if ok {
+            break;
+        }
+        assert!(attempt < WINDOW_TRIES, "never seen between 0.6 and 0.8 s of a pass");
+    }
+    src.apply("loop", &PropValue::Bool(false)).expect("loop off");
+    assert_eq!(src.read("extra_passes"), Some(PropValue::I64(1)), "a late loop off's one more pass");
+    src.apply("no_audio", &PropValue::Bool(true)).expect("muted");
+    src.apply("loop", &PropValue::Bool(false)).expect("loop off again");
+    assert_eq!(src.read("extra_passes"), Some(PropValue::I64(1)), "the repeated loop off took its pass back");
+}
+
+/// `time_pos` and `extra_passes` always name the same pass, also right after a loop-off: on a pass's last frame a loop
+/// that plays on already reads the next pass's 0, and turned off there (a silent clip: with its own pass) it reads the
+/// last frame's own time. Left at 0 with no pass to come, `align: end` saw a whole pass left while the last frame
+/// showed. Whether the write fell on the last frame shows in how soon the clip ends (a pass later: it starts again).
+#[test]
+fn a_loop_off_on_the_last_frame_reads_that_frames_time() {
+    let Some((_serial, gfx)) = gpu() else { return };
+    let silent = ensure_clip("frame_index_30", ClipSpec::FrameIndex { frames: 30 });
+    for attempt in 1..=WINDOW_TRIES {
+        let mut src = open_ready(&gfx, path_str(&silent), json!({"loop": true}));
+        let wake = Some(src.wake_fd());
+        let mut past_half = false;
+        let (_, ok) = pump(&gfx, &mut src, wake, Duration::from_secs(5), |_, s| {
+            past_half |= time_pos(s) > 0.5;
+            past_half && time_pos(s) == 0.0
+        });
+        assert!(ok, "never read 0 again");
+        src.apply("loop", &PropValue::Bool(false)).expect("loop off");
+        let (t, extra) = (time_pos(&src), src.read("extra_passes"));
+        let off = Instant::now();
+        let (_, ok) = pump(&gfx, &mut src, wake, Duration::from_secs(6), |evs, _| ended(evs));
+        assert!(ok, "never ended");
+        if off.elapsed() > Duration::from_millis(500) {
+            assert!(attempt < WINDOW_TRIES, "the loop off came on the next pass {WINDOW_TRIES} times");
+            eprintln!("the loop off came on the next pass: starting again");
+            continue;
+        }
+        assert_eq!(extra, Some(PropValue::I64(0)));
+        assert!(t > 0.9, "time_pos {t:.3} with the last frame shown and no pass after it");
+        return;
+    }
+}
+
+/// A load mpv couldn't open (its file gone between the measurement and mpv's open) leaves no earlier pass list behind:
+/// mpv runs loads in order, so the current one's end leaves it no use for an earlier one's memory files. A source
+/// that kept failing that way kept every list it had made, three memory files each.
+#[test]
+fn a_failed_load_keeps_no_earlier_pass_list() {
+    let Some((_serial, gfx)) = gpu() else { return };
+    let lists = || {
+        let fds = std::fs::read_dir("/proc/self/fd").expect("the process's descriptors");
+        fds.filter_map(|e| std::fs::read_link(e.ok()?.path()).ok())
+            .filter(|l| l.to_string_lossy().contains("liascape-passes"))
+            .count()
+    };
+    let dir = std::env::temp_dir().join("failed-loads");
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let clip = frame_index_with_sound();
+    let mut src = open_ready(&gfx, path_str(&clip), json!({"loop": true}));
+    let wake = Some(src.wake_fd());
+    let held = lists();
+    assert!(held > 0, "the clip plays as a pass list");
+    for i in 0..4 {
+        let gone = dir.join(format!("gone-{i}.mkv"));
+        std::fs::copy(&clip, &gone).expect("a copy of the clip");
+        src.apply("path", &PropValue::Str(path_str(&gone).into())).expect("path");
+        // Measured while the source isn't pumped: its load reaches mpv only then, once the file is gone.
+        std::thread::sleep(Duration::from_millis(1500));
+        std::fs::remove_file(&gone).expect("the copy removed");
+        let (evs, ok) = pump(&gfx, &mut src, wake, Duration::from_secs(5), |e, _| {
+            e.iter().any(|e| matches!(e, SourceEvent::Error { .. }))
+        });
+        assert!(ok, "load {i} of a file gone didn't fail: {evs:?}");
+    }
+    assert!(lists() <= held, "{} memory files of pass lists after 4 failed loads, {held} before", lists());
 }
 
 /// A source opened where it never moves — paused, at a frame's exact time — reports that time.
@@ -838,7 +1257,8 @@ fn property_map_reaches_mpv() {
     ap(&mut src, "af", PropValue::Str("lavfi=[anull]".into()));
     assert!(s(&src, "af").contains("anull"), "af = {:?}", s(&src, "af"));
     ap(&mut src, "audio_delay", PropValue::F64(0.25));
-    assert_eq!(src.mpv_get_f64("audio-delay"), Some(0.25));
+    let want = mpv_float(0.25 + AUDIO_DELAY_BIAS);
+    assert_eq!(src.mpv_get_f64("audio-delay"), Some(want), "the offset plus the start bias");
     // Every applied value reads back through the Source.
     assert_eq!(src.read("speed"), Some(PropValue::F64(1.5)));
     assert_eq!(src.read("cache"), Some(PropValue::Bool(false)));
@@ -1243,7 +1663,7 @@ fn defaults_applied_at_open_match_mpv() {
     );
     assert_eq!(s("options/aid"), "auto");
     assert_eq!(src.mpv_get_f64("speed"), Some(1.0));
-    assert_eq!(src.mpv_get_f64("audio-delay"), Some(0.0));
+    assert_eq!(src.mpv_get_f64("audio-delay"), Some(mpv_float(AUDIO_DELAY_BIAS)));
     assert_eq!(
         src.mpv_get_f64("demuxer-max-bytes"),
         Some(150.0 * 1048576.0)

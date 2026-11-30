@@ -19,6 +19,7 @@ use glow::HasContext;
 use serde_json::{Map, Value};
 
 use super::frame_skip::{self, FrameSkip};
+use super::passes::{self, Pass, PassList};
 use super::render_worker::{Attached, Frame, RenderWorker, SyncFence};
 use super::{Source, SourceEvent, bad_type, io_error, num, out_of_range, unsupported};
 use crate::gfx::{Fbo, Gfx, GlKeepAlive, Tex};
@@ -67,6 +68,59 @@ const OBS_FRAME_DROPS: u64 = 11;
 const OBS_CONTAINER_FPS: u64 = 12;
 /// The longest a two-phase teardown waits for the core to go idle before freeing anyway.
 const TEARDOWN_MAX: Duration = Duration::from_millis(500);
+
+/// Added to every `audio-delay` mpv gets (`read` keeps the graph value). mpv starts the sound once the picture's
+/// time is no longer before it (`audio_start_ao`); at an offset of 0 rounding leaves the sound's time a hair ahead,
+/// mpv counts the start as delayed and leaves the first frame's time out of its A/V clock (`delaying_audio_start`):
+/// the picture ran a frame late and caught up over a second (30 fps: −50 → −11 ms). A microsecond is no sample at
+/// any rate. Guard: `tests/api.rs` `a_looping_videos_sound_has_no_gap_and_stays_in_sync`.
+pub const AUDIO_DELAY_BIAS: f64 = -1e-6;
+
+/// How far ahead of the picture mpv has a pass list's sound past its end check (`audio-buffer`'s 0.2 s, the device's
+/// buffer, margin), in real seconds. A loop turned off live on a file with sound ends with the pass this much later
+/// reaches — the next one in a pass's last half second, more on a shorter clip: the sound of those passes is already
+/// queued and would play after the picture stopped.
+const QUEUED_AHEAD: f64 = 0.5;
+
+/// The current load's pass list ([`passes`]).
+struct Passes {
+    pass: Pass,
+    list: PassList,
+    /// mpv's latest `time-pos` on the list (`time_pos` is where in its pass that is).
+    raw: f64,
+    /// `loop` off: the pass the list ends after (mpv's `end`); `None` = it plays on.
+    last: Option<u64>,
+}
+
+impl Passes {
+    /// The pass the picture is in.
+    fn current(&self) -> u64 {
+        passes::locate(self.raw, self.pass.len).0
+    }
+
+    /// The pass and the position in it to report, for a picture whose frames last `frame` s: the next pass starts
+    /// while the last frame of one that goes on shows, as mpv's own loop reported it — what `align: end` on a shared
+    /// looping clip counts its boundary from (one frame later; `recipes/transition.rs` `Tr::drop_at`).
+    fn shown(&self, frame: Option<f64>) -> (u64, f64) {
+        let (k, pos) = passes::locate(self.raw, self.pass.len);
+        match frame {
+            Some(f) if self.last != Some(k) && pos + 1.5 * f >= self.pass.len => (k + 1, 0.0),
+            _ => (k, pos),
+        }
+    }
+
+    /// The whole passes the list plays after the one shown before it ends ([`QUEUED_AHEAD`]): graph
+    /// `extra_passes`.
+    fn extra(&self, frame: Option<f64>) -> u64 {
+        self.last.map_or(0, |l| l.saturating_sub(self.shown(frame).0))
+    }
+}
+
+/// A load waiting for its file's measurement ([`passes::measure`] on a thread of its own).
+struct Measuring {
+    path: String,
+    rx: std::sync::mpsc::Receiver<Option<Pass>>,
+}
 
 /// TODO "mpv's built-in Lua scripts per core": what libmpv would otherwise load into every
 /// core at `mpv_initialize`. Each built-in script runs its own Lua VM on its own thread
@@ -718,6 +772,18 @@ pub struct MpvSource {
     container_fps: Option<f64>,
     /// The `vf` last sent to mpv (`None` = none yet) — a push is skipped when unchanged.
     vf_sent: Option<String>,
+    /// The current load plays its file as a list of its passes, so a loop wrap is ordinary playback
+    /// (`docs/player/modules/looping.md`). `None` = the file itself: a still, stepped mode, a file
+    /// ffprobe couldn't measure.
+    passes: Option<Passes>,
+    /// The current load waits for its file's measurement; its `loadfile` goes out with the answer.
+    measuring: Option<Measuring>,
+    /// The lists of superseded loads, until the current load's FILE_LOADED: mpv may still be opening one, and a
+    /// closed memory file's number can be any new descriptor's.
+    retired: Vec<PassList>,
+    /// The `af` and `demuxer-lavf-o` last sent to mpv.
+    af_sent: Option<String>,
+    edits_sent: Option<bool>,
 }
 
 /// The real time required *after* `audio-pts`'s first
@@ -1063,6 +1129,11 @@ impl MpvSource {
             vo_drops: 0,
             loop_renders: 0,
             container_fps: None,
+            passes: None,
+            measuring: None,
+            retired: Vec::new(),
+            af_sent: None,
+            edits_sent: None,
         };
         // The initial gain sum (0 dB unless opts say otherwise) is pushed explicitly so
         // mpv's volume-gain always mirrors `gains`, never its own default.
@@ -1371,27 +1442,27 @@ impl MpvSource {
         );
     }
 
-    /// Load `path` (async `loadfile replace`). Everything per-load resets; the front
-    /// texture is kept until the new file's first frame is shown (`Ready`).
+    /// Load `path` (async `loadfile replace`; a video first waits for
+    /// [`passes::measure`] off the loop). Everything per-load resets; the front texture is
+    /// kept until the new file's first frame is shown (`Ready`).
     fn load(&mut self, path: &str) -> Result<(), ApiError> {
-        // The filter chain this file starts with: no fps cap on a still (`vf_still`: the
-        // `kind` at open, the extension's guess on a `path` change; mpv's image flag corrects
-        // it after the load). Sent before the `loadfile` (mpv runs async requests in order).
-        self.prev_value = None;
-        self.push_vf()?;
-        let id = self.req_id();
-        self.core()
-            .command_async(id, &["loadfile", path, "replace"])
-            .map_err(api_err)?;
-        self.inflight.insert(
-            id,
-            Request {
-                what: format!("loadfile {path}"),
-                kind: ReqKind::Load,
-            },
-        );
-        self.load_req = id;
+        // A fresh id no request carries: an earlier load's replies are superseded from now
+        // on, also while this one waits for its measurement.
+        self.load_req = self.req_id();
         self.want_entry = None;
+        if let Some(old) = self.passes.take() {
+            self.retired.push(old.list);
+        }
+        self.measuring = None;
+        // Plain: stills (nothing to wrap), stepped mode (seeks every frame itself), and
+        // anything but an absolute path (the lists name the file from a memory file's
+        // directory). The rest is measured on a thread, a cached answer too: even its `stat`
+        // can hang on a stalled mount, and the loop never waits on a file.
+        if self.stepped || self.vf_still || !path.starts_with('/') {
+            self.send_load(path, None)?;
+        } else {
+            self.measure(path)?;
+        }
         self.path = path.to_string();
         // The new file's decoder may keep up at this speed: judge it afresh.
         self.container_fps = None;
@@ -1420,6 +1491,178 @@ impl MpvSource {
         // on it (a restored source's fade-in) learns when its audio really flows.
         if !matches!(self.props.get("paused"), Some(PropValue::Bool(true))) {
             self.arm_audio_flowing();
+        }
+        Ok(())
+    }
+
+    /// The `loadfile` of the current load: its passes as a list when there is a `pass`, else the file itself. The
+    /// file's own options go first (mpv runs async requests in order).
+    fn send_load(&mut self, path: &str, pass: Option<Pass>) -> Result<(), ApiError> {
+        // A list that can't be made (no memory file) plays the file plain.
+        self.passes = pass.and_then(|pass| {
+            let list = PassList::new(path, &pass).ok()?;
+            Some(Passes {
+                pass,
+                list,
+                raw: 0.0,
+                last: None,
+            })
+        });
+        // The filter chain this file starts with: no fps cap on a still (`vf_still`: the
+        // `kind` at open, the extension's guess on a `path` change; mpv's image flag corrects
+        // it after the load).
+        self.prev_value = None;
+        self.push_vf()?;
+        self.push_af()?;
+        self.push_loop(false)?;
+        let simple = self.passes.as_ref().is_some_and(|p| p.pass.simple_edits);
+        if self.edits_sent != Some(simple) {
+            // Reverts nothing: `path` is already the new one.
+            self.prev_value = self.props.get("path").cloned();
+            self.set(
+                "path",
+                "demuxer-lavf-o",
+                if simple { "advanced_editlist=0" } else { "" },
+            )?;
+            self.edits_sent = Some(simple);
+        }
+        let url = self
+            .passes
+            .as_ref()
+            .map_or(path, |p| p.list.url())
+            .to_string();
+        let id = self.load_req;
+        self.core()
+            .command_async(id, &["loadfile", &url, "replace"])
+            .map_err(api_err)?;
+        self.inflight.insert(
+            id,
+            Request {
+                what: format!("loadfile {path}"),
+                kind: ReqKind::Load,
+            },
+        );
+        Ok(())
+    }
+
+    /// Measure `path` on a thread of its own; [`Self::take_measure`] loads it with the answer. With too many
+    /// measurements running (files on a stalled mount) it loads plain at once.
+    fn measure(&mut self, path: &str) -> Result<(), ApiError> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        // A copy of the eventfd: the thread may outlive this source.
+        let wake = self.wake.try_clone().ok();
+        let p = path.to_string();
+        let spawned = passes::spawn_measuring(move || {
+            let _ = tx.send(passes::measure(&p));
+            if let Some(w) = wake {
+                unsafe { on_wake(w.as_raw_fd() as usize as *mut c_void) };
+            }
+        });
+        match spawned {
+            Ok(_) => {
+                self.measuring = Some(Measuring {
+                    path: path.to_string(),
+                    rx,
+                });
+                Ok(())
+            }
+            Err(_) => self.send_load(path, None),
+        }
+    }
+
+    /// The measurement a load waits for is in: send its `loadfile` (not once the source is being torn down).
+    fn take_measure(&mut self) {
+        let Some(m) = &self.measuring else {
+            return;
+        };
+        let pass = match m.rx.try_recv() {
+            Ok(pass) => pass,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => None,
+        };
+        let Some(m) = self.measuring.take() else {
+            return;
+        };
+        if self.teardown_at.is_some() || self.dead {
+            return;
+        }
+        if let Err(e) = self.send_load(&m.path, pass) {
+            self.load_error(format!("loadfile failed: {}", e.message));
+        }
+    }
+
+    /// The `af` mpv runs for graph `af` on the current load: [`mpv_af`], after [`passes::FILL_AF`] when the file's
+    /// sound leaves part of a pass open.
+    fn mpv_af_for(&self, af: &str) -> String {
+        match &self.passes {
+            Some(p) if p.pass.fill => format!("{},{}", passes::FILL_AF, mpv_af(af)),
+            _ => mpv_af(af),
+        }
+    }
+
+    /// Send the current load's `af` when it differs from what mpv runs (the fill filter comes and goes with the
+    /// file). A refusal reverts nothing (the graph value stays what was asked for).
+    fn push_af(&mut self) -> Result<(), ApiError> {
+        let user = match self.props.get("af") {
+            Some(PropValue::Str(s)) if self.af_refused.as_ref().is_none_or(|r| r.af != s.trim()) => {
+                s.clone()
+            }
+            _ => String::new(),
+        };
+        let af = self.mpv_af_for(&user);
+        if self.af_sent.as_deref() != Some(af.as_str()) {
+            self.prev_value = self.props.get("af").cloned();
+            self.set("af", "af", &af)?;
+            self.af_sent = Some(af);
+        }
+        self.prev_value = None;
+        Ok(())
+    }
+
+    /// Where in its pass the picture is: `time_pos`, off the same position and end as `extra_passes`, so the two always
+    /// name one pass (a loop-off on a pass's last frame changes both at once).
+    /// Guard: `tests/sources.rs` `a_loop_off_on_the_last_frame_reads_that_frames_time`.
+    fn pos_shown(&self) -> Option<f64> {
+        let t = self.time_pos?;
+        Some(self.passes.as_ref().map_or(t, |p| p.shown(self.frame_s()).1))
+    }
+
+    /// How long a frame of the current file lasts (its container's rate), when known.
+    fn frame_s(&self) -> Option<f64> {
+        self.container_fps.filter(|f| *f > 0.0).map(|f| 1.0 / f)
+    }
+
+    /// mpv's `loop-file` and `end` for graph `loop`. A pass list plays on (`end` none), or ends after the pass the
+    /// picture is in — the one [`QUEUED_AHEAD`] later reaches on a `live` change (at a load or a seek nothing is
+    /// queued yet) of a file with sound to queue.
+    fn push_loop(&mut self, live: bool) -> Result<(), ApiError> {
+        let on = matches!(self.props.get("loop"), Some(PropValue::Bool(true)));
+        let prev = self.prev_value.take().or_else(|| self.props.get("loop").cloned());
+        self.prev_value = prev.clone();
+        self.set("loop", "loop-file", if on { "inf" } else { "no" })?;
+        let speed = self.props.get("speed").map_or(1.0, num).max(0.0);
+        // A silent file has nothing queued past its pass's end: one more pass would only hold a transition's
+        // `align: end` back (always, for a loop under `QUEUED_AHEAD`). Unknown counts as sound.
+        // Guard: `tests/sources.rs` `a_late_loop_off_plays_one_more_pass_and_says_so`.
+        let queues_sound = self.has_audio != Some(false)
+            && !matches!(self.props.get("no_audio"), Some(PropValue::Bool(true)));
+        let ahead = if live && queues_sound { QUEUED_AHEAD * speed } else { 0.0 };
+        // A loop already off keeps its end on a repeated `false`: taken as a late turn-off it would move a pass on
+        // each time, and a writer re-sending its props near a pass's end would never let it end. Muted meanwhile too:
+        // what was queued decided it. Guards: `tests/sources.rs` `a_repeated_loop_off_keeps_its_end`,
+        // `a_repeated_loop_off_keeps_its_end_once_muted`.
+        let last = self.passes.as_ref().filter(|_| !on).map(|p| match p.last {
+            Some(k) if live => k,
+            _ => passes::locate(p.raw + ahead, p.pass.len).0,
+        });
+        let end = match (&self.passes, last) {
+            (Some(p), Some(k)) => format!("{:.9}", passes::end_of(k, p.pass.len)),
+            _ => "none".to_string(),
+        };
+        self.prev_value = prev;
+        self.set("loop", "end", &end)?;
+        if let Some(p) = &mut self.passes {
+            p.last = last;
         }
         Ok(())
     }
@@ -1547,8 +1790,10 @@ impl MpvSource {
         if self.live {
             // A failure of the fallback itself reverts to the graph value (nothing changes).
             self.prev_value = self.props.get("af").cloned();
-            if let Err(e) = self.set("af", "af", &mpv_af("")) {
-                self.last_error_log = Some(format!("af fallback: {}", e.message));
+            let fallback = self.mpv_af_for("");
+            match self.set("af", "af", &fallback) {
+                Ok(()) => self.af_sent = Some(fallback),
+                Err(e) => self.last_error_log = Some(format!("af fallback: {}", e.message)),
             }
             if !matches!(self.props.get("no_audio"), Some(PropValue::Bool(true))) {
                 for v in ["no", "auto"] {
@@ -1752,6 +1997,7 @@ impl MpvSource {
         if self.dead {
             return;
         }
+        self.take_measure();
         loop {
             let ev = self.core().wait_event(0.0);
             match ev {
@@ -1785,6 +2031,8 @@ impl MpvSource {
                     if self.is_current() {
                         self.file_loaded = true;
                         self.loaded_fl = Some(self.fl_seen);
+                        // mpv is past every earlier load (it runs them in order).
+                        self.retired.clear();
                     }
                 }
                 Event::PlaybackRestart => {
@@ -1832,6 +2080,10 @@ impl MpvSource {
                     match reason {
                         EndReason::Eof if current && self.restarted => self.mark_ended(),
                         EndReason::Error if current => {
+                            // mpv is past every earlier load, as at a FILE_LOADED: a source whose loads keep
+                            // failing would keep every list. Guard: `tests/sources.rs`
+                            // `a_failed_load_keeps_no_earlier_pass_list`.
+                            self.retired.clear();
                             self.load_error(error_string(error));
                         }
                         _ => {}
@@ -1921,7 +2173,15 @@ impl MpvSource {
                     _ => None,
                 };
             }
-            (OBS_TIME_POS, PropData::F64(t)) if live => {
+            (OBS_TIME_POS, PropData::F64(raw)) if live => {
+                let frame = self.frame_s();
+                let t = match &mut self.passes {
+                    Some(p) => {
+                        p.raw = raw;
+                        p.shown(frame).1
+                    }
+                    None => raw,
+                };
                 self.time_pos = Some(t);
                 if self.awaiting_flowing && self.flowing_arm_pos.is_none() {
                     self.flowing_arm_pos = Some(t);
@@ -1937,7 +2197,10 @@ impl MpvSource {
                     self.pending.push(SourceEvent::Position(t));
                 }
             }
-            (OBS_DURATION, PropData::F64(d)) if self.is_current() => self.duration = Some(d),
+            // A pass list's own duration is all of its passes'.
+            (OBS_DURATION, PropData::F64(d)) if self.is_current() => {
+                self.duration = Some(self.passes.as_ref().map_or(d, |p| p.pass.len))
+            }
             (OBS_DWIDTH, PropData::I64(w)) => self.dsize.0 = w,
             (OBS_DHEIGHT, PropData::I64(h)) => self.dsize.1 = h,
             (OBS_EOF, PropData::Flag(true)) if live => self.mark_ended(),
@@ -2237,7 +2500,11 @@ impl MpvSource {
         if since.elapsed() < wait {
             return;
         }
-        let pos = self.time_pos.unwrap_or(0.0).max(0.0);
+        let pos = match &self.passes {
+            Some(p) => p.raw,
+            None => self.time_pos.unwrap_or(0.0),
+        }
+        .max(0.0);
         let ts = format!("{pos:.6}");
         let Some(h) = self.handle.as_ref() else {
             return;
@@ -2553,11 +2820,27 @@ impl Source for MpvSource {
                 r
             }
             "speed" => self.set_f64(prop, "speed", num(v)),
-            "loop" => self.set(prop, "loop-file", if b { "inf" } else { "no" }),
+            "loop" => self.push_loop(true),
             "position" => {
                 let t = num(v).to_string();
                 if self.is_current() && self.file_loaded {
-                    self.command(prop, &["seek", &t, "absolute", "exact"])
+                    // On a pass list: the same place in the pass the picture is in — the last one, with the
+                    // loop off (a seek drops everything queued, so its `end` can be that pass's own).
+                    let at = match &self.passes {
+                        Some(p) => passes::at(p.current(), num(v), p.pass.len),
+                        None => num(v),
+                    };
+                    let ends = if self.passes.is_some()
+                        && !matches!(self.props.get("loop"), Some(PropValue::Bool(true)))
+                    {
+                        let prev = self.prev_value.take();
+                        let sent = self.push_loop(false);
+                        self.prev_value = prev;
+                        sent
+                    } else {
+                        Ok(())
+                    };
+                    ends.and_then(|()| self.command(prop, &["seek", &at.to_string(), "absolute", "exact"]))
                 } else {
                     // Not loaded yet: becomes the start time of the pending load.
                     self.set(prop, "start", &t)
@@ -2600,7 +2883,12 @@ impl Source for MpvSource {
                     return Ok(());
                 }
                 self.af_refused = None;
-                self.set(prop, "af", &mpv_af(&s))
+                let af = self.mpv_af_for(&s);
+                let sent = self.set(prop, "af", &af);
+                if sent.is_ok() {
+                    self.af_sent = Some(af);
+                }
+                sent
             }
             // A scene's still image and user properties; stored (a global `set`
             // never fails here).
@@ -2610,7 +2898,7 @@ impl Source for MpvSource {
             // Only the user's offset: the bus's latency reaches mpv through PipeWire
             // (`audio::bus` § Compensation) — a negative `audio-delay` cuts the head of the
             // sound at every start, seek and loop wrap.
-            "audio_delay" => self.set_f64(prop, "audio-delay", num(v)),
+            "audio_delay" => self.set_f64(prop, "audio-delay", num(v) + AUDIO_DELAY_BIAS),
             other => Err(unsupported(format!(
                 "{other} has no live mapping on a {} source",
                 self.kind
@@ -2637,9 +2925,14 @@ impl Source for MpvSource {
             "ready" => Some(PropValue::Bool(self.ready)),
             "duration" if self.kind == "image" => None,
             "duration" => self.duration.map(PropValue::F64),
-            "time_pos" => self.time_pos.map(PropValue::F64),
+            "time_pos" => self.pos_shown().map(PropValue::F64),
+            "extra_passes" => {
+                let frame = self.frame_s();
+                let n = self.passes.as_ref().map_or(0, |p| p.extra(frame));
+                Some(PropValue::I64(i64::try_from(n).unwrap_or(i64::MAX)))
+            }
             "position" => self
-                .time_pos
+                .pos_shown()
                 .map(PropValue::F64)
                 .or_else(|| self.props.get("position").cloned()),
             "width" => self.target_size().map(|(w, _)| PropValue::I64(w as i64)),

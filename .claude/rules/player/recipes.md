@@ -40,7 +40,10 @@ scene specifics in [scenes.md](scenes.md); the backend's rotation contract in
   centring; rescale it on a speed change rather than
   restart from a stale `time_pos`; `follow_a_end` compresses the remaining effect when A's end moves earlier
   (≥ `COMPRESS_FLOOR` left, never stretched). A lead A that `never_ends` → start now. An A that never reaches
-  its end falls back after its remaining time + `ALIGN_SLACK`. Guards:
+  its end falls back after its remaining time + `ALIGN_SLACK`. The estimate and the fallback count a late
+  loop-off's further passes (`extra_passes`, `media_left`; `docs/player/modules/transitions.md` § Align). Guards:
+  `align_end_counts_the_one_more_pass_of_a_late_loop_off`, `align_end_counts_every_pass_of_a_late_loop_off`,
+  `align_end_takes_no_sample_from_a_counted_passes_early_zero`,
   `tests/api.rs::align_end_hands_off_as_a_last_frame_ends`, `align_end_speed_up_mid_effect_hands_off_at_a_end`,
   `align_end_tracks_a_speed_dragged_continuously`, `align_end_compression_keeps_the_hold_and_never_stretches`,
   `anim::compress_to_keeps_value_and_shape`.

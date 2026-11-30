@@ -245,6 +245,14 @@ Its paint cost, and the owner's request; translucency is `--tr` / `--tr-strong`.
 
 ## Player (`liascape-player`)
 
+### Loop a video as a list of its own passes measured from its tail, not with `loop-file` — 2026-11-29
+`loop-file` seeks only once the picture is over: one or two graph quanta of silence per wrap. Ruled out: a libmpv
+patch that decodes across the seek (other distributions' libmpv wouldn't carry it); an EDL of header durations (the
+picture drifts by their error every wrap); filling every pass's missing sound (sub-2 ms gaps add up into holes);
+`advanced_editlist=0` for every file (it moves a file with real edits); ending a loop turned off in a pass's last half
+second with that pass (its next head, already queued, plays after the last frame: `extra_passes`).
+`.claude/rules/player/sources.md` § Looping.
+
 ### Skip only non-reference frames at a fast speed, only once mpv falls behind — 2026-11-26
 Measured at 2× on a 4K120 clip: `framedrop=decoder+vo` gave 42 uneven frames/s, `framedrop=no` drifted from the audio,
 `bidir` breaks P-frames; a speed or frame-rate threshold alone would halve clips the decoder handles.

@@ -1,7 +1,8 @@
 //! Sources (spec §4.2 "Source"): the things that produce the textures the compositor
 //! (`gfx::compose`) draws and the audio streams whose dB gains recipes ramp.
 //!
-//! - [`MpvSource`] (`mpv.rs`) — video and image files through libmpv's render API.
+//! - [`MpvSource`] (`mpv.rs`) — video and image files through libmpv's render API; a video
+//!   plays as a list of its own passes (`passes.rs`), so its loop wrap has no gap.
 //! - [`ColorSource`] (`color.rs`) — a solid colour.
 //! - [`SnapshotSource`] (`snapshot.rs`) — a held still copy of another source's frame
 //!   (what reveal/frozen show for an outgoing side that keeps playing elsewhere).
@@ -21,6 +22,7 @@ pub mod color;
 pub mod frame_skip;
 pub mod host;
 pub mod mpv;
+pub mod passes;
 pub mod reaper;
 pub mod render_worker;
 pub mod scene;
