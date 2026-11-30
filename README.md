@@ -98,11 +98,11 @@ As with any other application, Liascape depends on 23 packages (and 371 more tha
 **You'll need:**
 - A Wayland compositor that supports wlr-layer-shell, such as Hyprland, Sway or KDE Plasma. GNOME doesn't (deserved af, stop using GNOME), so Liascape can't draw a wallpaper there.
 - An x86-64 machine.
+- PipeWire 1.0.5 or newer. Ubuntu 24.04, Debian 13 and current rolling distros have it; Ubuntu 22.04's and Debian 12's own are too old (on 22.04, PipeWire's own PPA works).
 
 **Optional, for the features that use them:**
 - **Wallpaper Engine** (bought on Steam and installed): needed for its scenes and for Workshop downloads. Videos, GIFs, pictures, MoeWalls and DesktopHut work without it.
 - **Steam**: for Workshop downloads. Liascape asks the running Steam app by default; you can sign in to Steam inside Liascape instead (Settings → Getting Workshop wallpapers).
-- **PipeWire**: for auto-mute. Most current distros use it already.
 - **playerctl**: a backup for "Only mute for media players", only used when Liascape can't listen to your audio itself (Settings tells you when).
 - **xdg-utils**: to open a wallpaper in your default app.
 - **libsecret** (`secret-tool`): keeps your Steam sign-in in the system keyring instead of a file only you can read.
@@ -114,7 +114,7 @@ If something a feature needs is missing, Settings tells you at the top: what doe
 <summary><b>Any distro: the AppImage</b></summary>
 
 One file that brings Electron, mpv, FFmpeg and the rest with it. It runs on any distro as new as Ubuntu 22.04, and it
-only needs what a desktop already has: your graphics drivers, PipeWire 1.0.5 or newer, fontconfig and GTK 3 (for the
+only needs what a desktop already has: your graphics drivers, PipeWire, fontconfig and GTK 3 (for the
 window). Downloads come with the first release; until then, build it yourself (no root needed, and the first build
 takes a while since it compiles mpv and FFmpeg):
 

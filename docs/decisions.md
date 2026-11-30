@@ -314,6 +314,12 @@ About 23 µs a tick; stopping it means every start, phase, step and stop path re
 
 ## Build & distribution
 
+### Ask for PipeWire 1.0.5 instead of reading an older one's time another way — 2026-12-01
+The audio bus places every captured sample by its buffer's `time`, which PipeWire has since 1.0.5; the AppImage's libmpv
+needs 0.3.50 on top. Falling back to the time of reading on an older one is a few lines, but it gives up the placement the bus's
+sync and gap-free captures rest on, only for Debian 12 and still not Ubuntu 22.04, and no test hears it. The README and the release
+notes say 1.0.5 (`.claude/rules/build-and-packaging.md` § The AppImage, `scripts/test-appimage.sh`).
+
 ### Make the user command a shell launcher, not the C# binary — 2026-10-28
 The GUI and `liascape ctl` need neither .NET's startup nor its runtime; one script serves install.sh, the AppImage and the
 flake. `scripts/liascape`.

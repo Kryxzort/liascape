@@ -54,7 +54,8 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
 
 23. [ ] **Packaging** (first-release blocker): the AUR package `liascape-git` is ready (`scripts/PKGBUILD`,
        `bash scripts/test-aur-publish.sh`). Left:
-       - [ ] The AUR upload (`bash scripts/aur-publish.sh --push`): upload with the owner present.
+       - [ ] The AUR upload (`bash scripts/aur-publish.sh --push`): upload with the owner present; then the README's Arch
+         section leads with `paru -S liascape-git`.
 
 26. [ ] **Quick switcher** (owner): a keybind (`liascape switcher` for the compositor to bind) opens a stylized popup of
        wallpapers to switch to, for people who don't run a timer or a playlist. Arrow keys / mouse pick, Enter applies (to
@@ -77,11 +78,20 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        keeps theme colours out of hard-coded hands (owner). Guard: the lint fails on a planted `color: #fff`; the
        nightly judge fails on a sliding element with motion off.
 
-27. [ ] (owner) **The first release**: the "Before the first release" section's items done (compatibility back on,
-       the changelog from commits, `LegacyTakeover.cs` deleted), a version tag, the AppImage published (the AUR upload
-       only with the owner present),
-       and hyped-up release notes (owner: "write the first release as hyped up") with the README's GIFs. Then straight on
-       to the rest of this queue for the next release.
+27. [ ] (owner) **The first release**, 0.1.0. Ready: the release notes `docs/release/0.1.0.md` (their pictures load from the
+       tag), `CHANGELOG.md`, the version 0.1.0 everywhere it is stamped. Left, in order:
+       - The quick switcher landed (the notes and `CHANGELOG.md` name it; not in the release: take its lines out), and the two AppImage
+         night rebuilds with `bash scripts/test-appimage.sh`: the tray's and the switcher's ("Before the first release").
+       - What "Before the first release" says of compatibility and `LegacyTakeover.cs`, with the README's AppImage download:
+         prepared as one commit, "Turn Compatibility Back On At The 0.1.0 Tag" (branch `release-0.1.0-at-tag`), to land last.
+       - `bash scripts/changelog.sh 0.1.0`: it dates the section and adds the entries landed since (read the commits it
+         names as having no trailer); commit it.
+       - The owner's wording: the README says "ours don't freeze the current wallpaper on its last frame", which holds for
+         the Full-live transition style only; the default, Reveal, holds the old one's last frame like Wallpaper Engine
+         (`AppSettings.TransitionMethod`). Reword it, or make Full-live the default.
+       - With the owner: the tag `v0.1.0` and its push, the GitHub release with the notes (their first line as its title)
+         and `liascape-x86_64.AppImage`, the AUR upload (item 23; the notes' AUR lines need it).
+       Then straight on to the rest of this queue for the next release.
 
 1. [ ] (owner) Scene wallpapers load faster — the rest (`src/player/tests/onmachine/scene_load.py`, private headless
        player). Plan for the first-ever load's compiles: `docs/superpowers/48-shader-compiles-plan.md`. Done: the worker loads the project beside its EGL setup (`--preload`); the fork's texture upload context
@@ -194,19 +204,9 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
 - [ ] Turn compatibility back on: CLAUDE.md § Hard rules, `.claude/rules/backend/state-files.md` and
       `.claude/rules/build-and-packaging.md` say formats, settings and CLI flags may change freely only while no one
       else runs Liascape. At release: never break a CLI flag or a state-file format again (an old file must load).
-- [ ] Changelog from commits: at the release tag, every commit carries a `Changelog: Added|Changed|Fixed|Removed: <one
-      user-facing sentence>` trailer, or `Changelog: none` for internal work. The commit-msg hook requires it on commits
-      Claude co-wrote; CLAUDE.md's commit rule and the PR template ("What this changes" repeats the commits' lines) say
-      so. `CHANGELOG.md` (Keep a Changelog) is written from `git log <last tag>..HEAD --format='%(trailers:key=Changelog,valueonly)'`.
 - [ ] Delete `src/backend/Helpers/LegacyTakeover.cs` (it stops a session the old mpvpaper / LWE engine left running and
       replays it on the player) and its rule line in `.claude/rules/backend/player-adapter.md` once every install that
       ran the old engine has started a build with liascape-player as the only engine.
-
-- [ ] The AppImage where PipeWire is older than 1.0.5 (Ubuntu 22.04's own 0.3.48, Debian 12's 0.3.65): the README asks
-      for 1.0.5, since liascape-player's audio bus reads a buffer's `time` (1.0.5) and the image's libmpv calls
-      `pw_stream_get_time_n` (0.3.50). Ubuntu 22.04 with PipeWire's own PPA (1.0.7) passes `scripts/test-appimage.sh`.
-      Either the player reads the time another way on an older PipeWire (and Debian 12 joins the test's trees) or the
-      release notes say 1.0.5.
 - [ ] The AppImage with the tray helper: rebuild it (`bash scripts/test-lock.sh bash scripts/build-appimage.sh`, heavy IO:
       a night run) and run `scripts/test-appimage.sh` on all three trees. Its smoke check `liascape-tray loads` fails on
       the image built before the tray landed (no `usr/lib/liascape/liascape-tray`); install.sh stages it, so the new

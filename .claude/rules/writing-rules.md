@@ -42,6 +42,8 @@ Follows Anthropic's guidance: https://code.claude.com/docs/en/memory and https:/
   `.claude/hooks/`, quick (well under 2 s) and silent when all is well (`check-rules.sh` checks each named script exists).
 - What a user needs to install, start and use the app → `README.md` (see below); never internals or a change log.
   The pictures it shows → `docs/readme/`, every frame looked at for personal details before it is committed.
+- What a release gives its users → `CHANGELOG.md`, only through the commits' `Changelog:` lines and `scripts/changelog.sh`
+  (Guard: `scripts/test-changelog.sh`); its announcement → `docs/release/<version>.md`, every claim true of the code at its tag.
 - One person's own workflow on their machine (where their notes go, their habits) → `CLAUDE.local.md` (gitignored,
   loaded like `CLAUDE.md` for that checkout only); a tracked file never points at anything that exists only locally.
 

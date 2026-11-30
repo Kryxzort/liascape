@@ -11,6 +11,8 @@
     <!-- the executable is `liascape-backend` (libexec/liascape/, started by the `liascape` launcher) -->
     <AssemblyName>liascape-backend</AssemblyName>
     <RootNamespace>Liascape</RootNamespace>
+    <!-- the app's one version, app/ui/package.json's; Guard: scripts/test-changelog.sh § this repository -->
+    <Version>0.1.0</Version>
   </PropertyGroup>
 
   <ItemGroup>

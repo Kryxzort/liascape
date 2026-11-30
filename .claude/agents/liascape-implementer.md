@@ -39,7 +39,8 @@ table); they bind you. The session that started you lands your branch with `scri
 - Stage files by name (`.claude/hooks/git-guard.sh` refuses `git stash`, `git add -A` / `.` and `git commit -a`).
 - Title and body as `CLAUDE.md` § Hard rules says, with exactly one attribution line naming your model and the effort
   your brief states (`unknown` when it doesn't), e.g. `Co-Authored-By: Claude Opus 5.5, effort high <noreply@anthropic.com>`;
-  no other Claude line and no session link.
+  no other Claude line and no session link. Beside it in the last paragraph, the commit's `Changelog:` line or lines
+  (`CLAUDE.md` § Hard rules; the commit-msg hook refuses a commit without one).
 - Delete the `docs/TODO.md` item you finished, found by its text (numbers move as other branches land); rewrite a
   partly built one to the part that is left.
 - Queue what is left: every part you didn't do and every real failure you found that isn't yours becomes a

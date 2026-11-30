@@ -25,13 +25,13 @@ body:
     id: setup
     attributes:
       label: Your setup
-      description: Distro, compositor, graphics card. If you know it, the player engine (Settings → Under the hood).
-      placeholder: e.g. Arch, Hyprland, NVIDIA RTX 3070, liascape-player
+      description: Distro, compositor, graphics card, and how you installed Liascape (AppImage, AUR, Nix, source).
+      placeholder: e.g. Arch, Hyprland, NVIDIA RTX 3070, AUR
   - type: input
     id: version
     attributes:
       label: Liascape version
-      description: The commit you built (`git rev-parse --short HEAD` in your clone) or the Nix flake revision.
+      description: Settings → About shows it.
   - type: textarea
     id: logs
     attributes:
