@@ -285,7 +285,8 @@ $named"
   local edited; edited=$(cd "$wt" && python3 -I "$root/scripts/edited-cells.py" "app/shell/${probe:-probe-matrix.js}" "$mxbase" <<<"$cells") || die "scripts/edited-cells.py failed"
   [ -z "$edited" ] || die "the change adds or edits these failed cells: they have to pass in the whole run (see $log):
 $(sed 's/^/    /' <<<"$edited")"
-  # a cell the change edits may leave state behind that fails a later one: they run first in each rerun, which then
+  # a cell the change edits may leave state behind that fails a later one: each rerun selects them too, and a probe runs
+  # what it selects in its own order, so those before the failed cell run before it, as in the whole run, and the rerun
   # fails if they do (testing.md § A red result: order-dependent). Guard: scripts/test-land-agent.sh § 5e
   local before; before=$(cd "$wt" && python3 -I "$root/scripts/edited-cells.py" --patterns "app/shell/${probe:-probe-matrix.js}" "$mxbase") \
     || die "scripts/edited-cells.py failed"; [ -z "$before" ] || before=$(tr '\n' '|' <<<"$before")

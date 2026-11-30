@@ -17,7 +17,8 @@ cmd=(env -u LD_LIBRARY_PATH nix develop "$ROOT" -c cargo nextest run --manifest-
 [ -z "${LIASCAPE_PLAYER_TEST_CMD:-}" ] || cmd=("$LIASCAPE_PLAYER_TEST_CMD")
 export LIASCAPE_LOAD_SKIPS=$T/skips
 "${cmd[@]}" "$@" 2>&1 | tee "$T/nextest.out"; rc=${PIPESTATUS[0]}
-if [ "$nightly" = 1 ]; then bash "$ROOT/scripts/flake-log.sh" nextest nightly "$(git -C "$ROOT" rev-parse --short=12 HEAD)" "$T/nextest.out"; fi
+# one id per run, the head in it: two nightly runs of one head (a day with nothing landed) are two runs to the log
+if [ "$nightly" = 1 ]; then bash "$ROOT/scripts/flake-log.sh" nextest nightly "$(git -C "$ROOT" rev-parse --short=12 HEAD)@$(date +%FT%T)-$$" "$T/nextest.out"; fi
 if [ -s "$T/skips" ]; then
   n=$(wc -l < "$T/skips")
   echo "SKIPPED FOR LOAD: $n timing test(s) never ran (nextest counts them as passed); run them on a quiet machine:"

@@ -216,6 +216,12 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       other files `scripts/matrix-cells-for.sh` maps to "nothing in the matrix (--probe …)" get no UI check at all. Make
       those arms name their probe (and its cells) as data that `--probes` prints, so the landing runs them. Guard: a
       case in `scripts/test-land-agent.sh`.
+- [ ] A cell the change leaves alone that fails in the whole run and passes alone lands as a load flake, though the
+      change may have made an earlier cell of its shard (one the change also left alone) leave state that fails it:
+      `scripts/land-agent.sh` reruns it after the cells the change edits only, so such an order-dependent failure waits
+      for the nightly run. Rerun it after the cells its shard ran before it (the shard's log has them), or at least
+      after the ones the change's other files map to (`scripts/matrix-cells-for.sh`). Guard: a case in
+      `scripts/test-land-agent.sh`.
 - [ ] The other probes (`--probe probe-sidebar.js`, `probe-steam.js`, …) and the matrix's fuzz steps have no per-cell
       limit: only the run's ceiling (5400 s for another probe) ends a hung cell there. Give their loops the heartbeat
       probe-matrix.js writes (`LIASCAPE_MATRIX_CELL_FILE`, `LIASCAPE_MATRIX_RESUME_AFTER`) so `test-ui-matrix.sh` names

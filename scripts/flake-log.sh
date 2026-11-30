@@ -3,7 +3,7 @@
 # about it is a docs/TODO.md item per cell (fix it, or delete it when it guards nothing a cheaper test doesn't), by hand
 # (.claude/rules/testing.md § A red result). Nothing here skips or excuses a test.
 #
-#   bash scripts/flake-log.sh add <source> <run> <suite> <name…>      source: landing | nightly; run: the head tested
+#   bash scripts/flake-log.sh add <source> <run> <suite> <name…>      source: landing | nightly; run: the head tested (a nightly run's adds when it ran)
 #   bash scripts/flake-log.sh nextest <source> <run> <output>         every FLAKY of a `cargo nextest run`'s output
 #   bash scripts/flake-log.sh list                                    each name, how many runs, the last one
 #   FLAKE_LOG=<file>: the log (default <git common dir>/land-agent/flakes.tsv, shared by every worktree, never committed).

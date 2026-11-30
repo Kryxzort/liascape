@@ -52,7 +52,13 @@ case " $* " in
   *" --probe "*" --only "*) case "${PX_ALONE:-pass}" in
       fail) echo "FAIL  $last"; echo "STUB pass=0 fail=1"; exit 1 ;;
       norun) echo "PASS  another:cell"; echo "STUB pass=1 fail=0"; exit 0 ;; esac
-    echo "PASS  $last"; echo "STUB pass=1 fail=0"; exit 0 ;;
+    # each selected cell runs, in the order given; PX_LEAVES=<cell>: that cell, run before, leaves state that fails the rerun one
+    k=0; f=0; ran=""; IFS='|' read -ra sel <<<"$only"
+    for c in "${sel[@]}"; do
+      if [ "$c" = "$last" ] && [ -n "${PX_LEAVES:-}" ] && [[ "|$ran|" = *"|$PX_LEAVES|"* ]]; then echo "FAIL  $c"; f=$((f + 1)); else echo "PASS  $c"; k=$((k + 1)); fi
+      ran+="|$c"
+    done
+    echo "STUB pass=$k fail=$f"; [ $f = 0 ]; exit ;;
   *" --probe "*) [ -z "${PX_WHOLE:-}" ] || { echo "PROBE_PREVIEW $PX_WHOLE"; exit 0; }
     echo "PASS  lib:click"; [ -n "${PX_CELL:-}" ] || { echo "STUB pass=1 fail=0"; exit 0; }
     while IFS= read -r c; do echo "FAIL  $c"; echo "        - a stub violation"; n=$((n + 1)); done <<<"$PX_CELL"
@@ -348,6 +354,12 @@ PX_CELL="a:open" land "$F" --skip-review "case 5e"
   || bad "unedited cell: exit $code: $out"
 grep -qF -- '--only ^(b:other|a:open)$' "$T/steps" && ok "its rerun runs the cells the change edits first (order-dependence)" \
   || bad "rerun order: $(grep -- --only "$T/steps")"
+G=$R/.claude/worktrees/agent-cells2; mkagent agent-cells2
+sed -i 's/check(2);/check(3);/' "$G/app/shell/probe-cells.js"; commit_in "$G" "Tighten The Other Cell Again" app/shell/probe-cells.js
+ebase=$(tip)
+PX_CELL="a:open" PX_LEAVES="b:other" stop "$G"
+stays && grep -q "fail alone too" <<<"$out" && ok "a cell that fails after an edited cell's state, rerun after it, stops it" \
+  || bad "edited cell's state: exit $code: $out"
 H=$R/.claude/worktrees/agent-mxcells; mkagent agent-mxcells
 sed -i 's/go(2);/go(3);/' "$H/app/shell/probe-matrix.js"; commit_in "$H" "Change The Next Cell" app/shell/probe-matrix.js
 ebase=$(tip)

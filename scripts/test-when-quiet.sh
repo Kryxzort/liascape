@@ -46,6 +46,8 @@ load 30; run --nightly
 [ $code = 75 ] && grep -q "SKIPPED FOR LOAD: 1 timing test" <<<"$out" && grep -q "player::api a_timing_test — load 30 .*-E 'test(=a_timing_test)'" <<<"$out" \
   && grep -qx "PLAYER INCOMPLETE skipped-for-load=1" <<<"$out" && ok "a run that skipped for load is incomplete and names the test" || bad "skipping run: exit $code: $out"
 grep -q $'\tnightly\t.*\tliascape-player::api\tcrash_never_touches_other_outputs$' "$FLAKE_LOG" && ok "a nightly run logs its flakes" || bad "flake log: $(cat "$FLAKE_LOG" 2>&1)"
+load 1.0; run --nightly; load 30
+grep -q "has now failed in 2 runs" <<<"$out" && ok "a second nightly run of the same head counts as another run" || bad "same head twice: $out / $(cat "$FLAKE_LOG" 2>&1)"
 STUB_RC=100 run
 [ $code = 100 ] && grep -qxF "PLAYER FAILED (exit 100) skipped-for-load=1" <<<"$out" && ok "a failure stays a failure beside a skip" || bad "failing run: exit $code: $out"
 
