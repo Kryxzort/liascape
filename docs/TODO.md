@@ -45,8 +45,10 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
 26. [ ] **Quick switcher** (owner): a keybind (`liascape switcher` for the compositor to bind) opens a stylized popup of
        wallpapers to switch to, for people who don't run a timer or a playlist. Arrow keys / mouse pick, Enter applies (to
        the screen it was opened on, or All: the multi-monitor rules), Esc closes; works with the app closed, so a
-       layer-shell overlay (the player or a small window), not the main Electron window. Brainstorm first: what it lists
-       (recent, favourites, the playlist, search) and its look.
+       layer-shell overlay (the player or a small window), not the main Electron window. Decided (owner): it lists the
+       current playlist, in its order when sequential and by recent when shuffled; with no playlist, the library by
+       recent; typing searches the whole library. Look: a centre carousel of 5–7 large animated previews over a dimmed,
+       blurred desktop, the centre one larger with its title under it and a search box below; left / right moves.
 
 28. [ ] (owner) Scene properties that take a file (`scenetexture`, `file`, `directory`, e.g. a scene's "Custom 1:1 Image /
        GIF") are editable: the sidebar's row gets a picker (the shell's `liascape:pick` in `app/shell/main.js`, with an
