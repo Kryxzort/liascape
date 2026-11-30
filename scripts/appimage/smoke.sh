@@ -120,6 +120,14 @@ if [ -x "$L/liascape-tray" ]; then
 else
   bad "no liascape-tray in the image (\"Show a tray icon\" would show nothing)"
 fi
+if [ -x "$L/liascape-switcher" ]; then
+  # --help: its text once it loaded, before any Wayland; a loader error, any other exit or a signal is not
+  t="$(LD_BIND_NOW=1 "$L/liascape-switcher" --help 2>&1)"; rc=$?
+  if [ "$rc" = 0 ] && grep -q "liascape switcher" <<<"$t"; then ok "liascape-switcher loads (its --help)"
+  else bad "liascape-switcher (exit $rc): $(tail -3 <<<"$t")"; fi
+else
+  bad "no liascape-switcher in the image (\"liascape switcher\" would do nothing)"
+fi
 # Chromium logs its missing D-Bus before the version: only the version line counts
 e="$("$L/electron/electron" --no-sandbox --version 2>&1)"; v="$(grep -m1 -E '^v[0-9]+\.' <<<"$e")"
 [ -n "$v" ] && ok "Electron runs ($v)" || bad "Electron: $(tail -3 <<<"$e")"

@@ -22,6 +22,7 @@ sealed class Program
           volume up | volume down   ±5 (the global volume or the playing wallpaper's — Settings)
           toggle-loop-current       keep playing the current wallpaper (no rotation, it loops) — again: rotate on
           apply <path>              play one wallpaper of the library
+          switcher                  the quick switcher: pick a wallpaper on screen (bind it to a key)
           play-playlist [<name>]    play the playlist bar, or a saved playlist (into the bar)
           stop-playlist             end the rotation, keeping what plays
           kill                      stop the wallpaper without asking a running app
@@ -111,25 +112,31 @@ sealed class Program
             case "tray-state":
                 Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(Liascape.Web.AppOps.TrayState()));
                 return;
+            // hidden: what the quick switcher lists (Web/SwitcherOps.cs), read here at every open, the app open or closed
+            case "switcher-list":
+                Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(Liascape.Web.SwitcherOps.List(),
+                    new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web)));
+                return;
         }
 
-        // A command with one argument (the tray's Recent and Playlists while no backend runs): handed to a running backend's
-        // route like an action, run here only when none answers
-        if (args is ["apply" or "play-playlist", var arg])
+        // A command with one argument (the tray's Recent and Playlists while no backend runs, the quick switcher's Enter):
+        // handed to a running backend's route like an action, run here only when none answers
+        if (args is ["apply" or "play-playlist" or "switcher-pick", var arg])
         {
-            bool apply = args[0] == "apply";
-            if (apply && !arg.StartsWith('/')) { Console.Error.WriteLine("liascape apply: give the wallpaper's absolute path"); Environment.ExitCode = 2; return; }
-            int fwdCode; string? fwdSaid;
-            bool sent = apply
-                ? Liascape.Web.ActionForward.TryPost("/apply", new { path = arg }, "apply", out fwdCode, out fwdSaid)
-                : Liascape.Web.ActionForward.TryPost("/playlist/play-named", new { name = arg }, "play-playlist", out fwdCode, out fwdSaid);
-            if (sent)
+            var (route, body, run) = args[0] switch
+            {
+                "apply" => ("/apply", (object)new { path = arg }, (Func<string, string?>)Liascape.Web.AppOps.ApplyOne),
+                "switcher-pick" => ("/switcher/pick", new { path = arg }, Liascape.Web.SwitcherOps.Pick),
+                _ => ("/playlist/play-named", new { name = arg }, Liascape.Web.AppOps.PlayNamedPlaylist),
+            };
+            if (args[0] != "play-playlist" && !arg.StartsWith('/')) { Console.Error.WriteLine($"liascape {args[0]}: give the wallpaper's absolute path"); Environment.ExitCode = 2; return; }
+            if (Liascape.Web.ActionForward.TryPost(route, body, args[0], out var fwdCode, out var fwdSaid))
             {
                 if (fwdCode != 0 && fwdSaid != null) Console.Error.WriteLine($"liascape {args[0]}: {fwdSaid}");
                 Environment.ExitCode = fwdCode;
                 return;
             }
-            if ((apply ? Liascape.Web.AppOps.ApplyOne(arg) : Liascape.Web.AppOps.PlayNamedPlaylist(arg)) is string why)
+            if (run(arg) is string why)
             {
                 Console.Error.WriteLine($"liascape {args[0]}: {why}");
                 Environment.ExitCode = 1;

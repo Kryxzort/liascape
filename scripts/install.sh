@@ -24,7 +24,7 @@
 # Layout (scripts/liascape finds everything relative to itself, so a staged tree works wherever it lands):
 #   $PREFIX/bin/liascape                    the one command (bare = the app, `liascape help` = the CLI)
 #   $LIBEXECDIR/liascape/                   liascape-backend (→ lib/liascape/backend/), liascape-player,
-#                                           liascape-scene-worker, liascape-tray
+#                                           liascape-scene-worker, liascape-switcher, liascape-tray
 #   $PREFIX/lib/liascape/                   backend/ ui/ shell/ transitions/ + LWE's core library
 #                                           (+ electron/ when bundled, scripts/electron-bundle.sh)
 #   $PREFIX/share/applications/liascape.desktop
@@ -65,6 +65,7 @@ install.sh --dry-run (PREFIX=$PREFIX${DESTDIR:+, staged under $DESTDIR}$([ "$NO_
   $S_LIBEXEC/liascape-backend -> $(realpath -ms --relative-to="$LIBEXEC" "$LIBDIR/backend/liascape-backend")
   $S_LIBEXEC/liascape-player
   $S_LIBEXEC/liascape-scene-worker$([ "$NO_SCENES" = 1 ] && echo "   (test scenes only)")
+  $S_LIBEXEC/liascape-switcher
   $S_LIBEXEC/liascape-tray
   $S_LIB/backend/   (dotnet publish, self-contained)
   $S_LIB/ui/  $S_LIB/shell/  $S_LIB/transitions/
@@ -96,14 +97,14 @@ MSG
 fi
 
 # liascape-player (Rust) links libmpv, wayland-client/-egl, EGL and PipeWire (its crates find them with pkg-config), links
-# through cc and runs bindgen (needs libclang). Preflight exactly that and fail loudly with a fix, before any
-# build/publish side effect below.
+# through cc and runs bindgen (needs libclang); its quick switcher (liascape-switcher) adds xkbcommon and fontconfig.
+# Preflight exactly that and fail loudly with a fix, before any build/publish side effect below.
 echo "==> checking native build toolchain (liascape-player)"
 missing=""
 command -v cc            >/dev/null 2>&1 || missing="$missing cc"
 command -v pkg-config    >/dev/null 2>&1 || missing="$missing pkg-config"
 if command -v pkg-config >/dev/null 2>&1; then
-  for p in wayland-client wayland-egl egl mpv libpipewire-0.3; do
+  for p in wayland-client wayland-egl egl mpv libpipewire-0.3 xkbcommon fontconfig; do
     pkg-config --exists "$p" 2>/dev/null || missing="$missing ${p}(dev)"
   done
 fi
@@ -115,9 +116,9 @@ if [ -n "$missing" ]; then
   cat >&2 <<MSG
 ERROR: missing native build dependencies:$missing
   liascape-player (the Wayland wallpaper compositor) is built from source — install these and re-run:
-    Arch:   sudo pacman -S base-devel wayland libglvnd mpv pipewire clang
-    Debian: sudo apt install build-essential pkg-config libwayland-dev libegl-dev libmpv-dev libpipewire-0.3-dev libclang-dev
-    Fedora: sudo dnf install gcc pkgconf wayland-devel mesa-libEGL-devel mpv-libs-devel pipewire-devel clang-devel
+    Arch:   sudo pacman -S base-devel wayland libglvnd mpv pipewire clang libxkbcommon fontconfig
+    Debian: sudo apt install build-essential pkg-config libwayland-dev libegl-dev libmpv-dev libpipewire-0.3-dev libclang-dev libxkbcommon-dev libfontconfig-dev
+    Fedora: sudo dnf install gcc pkgconf wayland-devel mesa-libEGL-devel mpv-libs-devel pipewire-devel clang-devel libxkbcommon-devel fontconfig-devel
     NixOS:  use the flake instead — 'nix run github:Kryxzort/liascape' (all deps handled)
 MSG
   exit 1
@@ -172,6 +173,8 @@ else
 fi
 install -Dm755 "$ROOT/src/player/target/release/liascape-player" "$S_LIBEXEC/liascape-player"
 install -Dm755 "$ROOT/src/player/target/release/liascape-scene-worker" "$S_LIBEXEC/liascape-scene-worker"
+# the quick switcher (`liascape switcher`, bound to a key): built with the player, its EGL and libmpv
+install -Dm755 "$ROOT/src/player/target/release/liascape-switcher" "$S_LIBEXEC/liascape-switcher"
 # the tray icon (src/tray/: pure Rust, no native libraries), started by the backend while "Show a tray icon" is on
 echo "==> building liascape-tray (the tray icon) → $LIBEXEC"
 (cd "$ROOT" && cargo build --release --locked --manifest-path src/tray/Cargo.toml)

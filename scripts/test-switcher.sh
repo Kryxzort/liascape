@@ -1,0 +1,402 @@
+#!/usr/bin/env bash
+# Hermetic test of the quick switcher (`liascape switcher`: src/player/src/bin/liascape-switcher/, its list and Enter in
+# src/backend/Web/SwitcherOps.cs):
+#  list:     `liascape-backend switcher-list` with no backend: the library by recent (played newest first, then the newest
+#            added), hidden cards left out; a shuffled playlist bar by recent; a sequential one in its order, rotated to what
+#            plays with the selection on the one after it; a bar item hidden in the Library listed but not searched.
+#  previews: an item's widest preview clip of its current file (another file's clip never), its gif, its still; the clip
+#            store read once per listing, however many videos it lists.
+#  pick:     `switcher-pick <path>` plays it (no backend: here; a backend serving: through its /switcher/pick, which needs
+#            the token and an absolute path); a path it can't play answers why, exit 1.
+#  drive:    the real switcher in a private headless Sway (layer-shell, screencopy, a virtual keyboard and pointer): its
+#            open time (the median of 3, from `liascape switcher` to its first frame with the carousel) under 300 ms;
+#            Right / Left move; typing searches the whole library (a playlist-only item never), Backspace brings the list
+#            back; Esc closes without playing; Enter plays the picked one; a click on a side card centres it, on the centre
+#            card plays it; the wheel (a mouse on another seat come and gone meanwhile); `liascape switcher` again closes
+#            the open one; a theme changed in settings.json while open
+#            shows at once; the screen dimmed, the centre card in the theme's accent, nothing left once closed.
+# Runs in its own network namespace (`unshare -rnm` + `scripts/test-netns.sh --own-uid`), a temp HOME + XDG dirs, a
+# private headless liascape-player (no audio) and a private headless Sway. Never the desktop's compositor or player.
+#
+# Usage: scripts/test-switcher.sh [--no-build]   LIASCAPE_BACKEND_DLL=<dll>: another backend build (a RED run).
+#   LIASCAPE_SWITCHER_SHOTS=<dir>: copy the screenshots there. LIASCAPE_KEEP_TMP=1 keeps the temp folder; a failed run
+#   keeps only its logs and screenshots and prints where (last line).
+# Needs (the dev shell has them): cargo, dotnet (or DOTNET=…), sway, wtype, wlrctl, grim, ffmpeg, unshare + ip, jq, python3,
+# strace.
+# Last line `RESULT pass=N fail=M`, exit 0 = pass.
+set -u
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
+. "$ROOT/scripts/test-tmp.sh"
+if [ -z "${LIASCAPE_SWITCHER_T:-}" ]; then
+  . "$ROOT/scripts/test-lock.sh"
+  BUILD=1; [ "${1:-}" = "--no-build" ] && BUILD=0
+  DOTNET=${DOTNET:-$(command -v dotnet || true)}
+  [ -n "$DOTNET" ] || { echo "dotnet not found — set DOTNET=/path/to/dotnet"; exit 2; }
+  for t in cargo sway wtype wlrctl grim ffmpeg unshare ip jq python3 strace timeout; do command -v $t >/dev/null || { echo "missing: $t (run in the dev shell)"; exit 2; }; done
+  DLL=${LIASCAPE_BACKEND_DLL:-$ROOT/src/backend/bin/Debug/net10.0/liascape-backend.dll}
+  PB=$ROOT/src/player/target/debug
+  if [ $BUILD = 1 ]; then
+    cargo build --quiet --manifest-path "$ROOT/src/player/Cargo.toml" --bin liascape-player --bin liascape-switcher \
+      || { echo "cargo build failed"; exit 2; }
+    if [ -z "${LIASCAPE_BACKEND_DLL:-}" ]; then
+      "$DOTNET" build "$ROOT/src/backend" -nologo -v q 2>&1 | grep -E " error |Build succeeded" | sort -u
+      [ ${PIPESTATUS[0]} = 0 ] || { echo "dotnet build failed"; exit 2; }
+    fi
+  fi
+  [ -f "$DLL" ] || { echo "not built: $DLL (drop --no-build)"; exit 2; }
+  [ -x "$PB/liascape-player" ] || { echo "not built: $PB/liascape-player (drop --no-build)"; exit 2; }
+  T=$(mktemp -d /tmp/liascape-sw-XXXXXX)   # short: unix socket paths must be < 108 bytes
+  mkdir -p "$T/backend" "$T/bin"; cp -a "$(dirname "$DLL")/." "$T/backend/" || { echo "ABORT: can't copy the backend build"; exit 2; }
+  # copies: a rebuild mid-run must not change what is under test (a RED run may have no switcher at all)
+  cp "$PB/liascape-player" "$T/bin/" || { echo "ABORT: can't copy the player"; exit 2; }
+  [ -x "$PB/liascape-switcher" ] && cp "$PB/liascape-switcher" "$T/bin/"
+  cleanup() { rc=$?; trap - EXIT INT TERM HUP; lp_tmp_done "$T" /tmp/liascape-sw- "$rc"; }
+  trap cleanup EXIT
+  trap 'exit 130' INT TERM HUP
+  export DOTNET LIASCAPE_SWITCHER_T=$T
+  timeout -k 10 600 unshare -rnm bash "$ROOT/scripts/test-netns.sh" --own-uid "$T" bash "${BASH_SOURCE[0]}"
+  exit $?
+fi
+
+T=$LIASCAPE_SWITCHER_T
+DLL=$T/backend/liascape-backend.dll
+B=$T/bin/liascape-player
+DOTNET=$(readlink -f "$DOTNET")
+. "$ROOT/scripts/test-no-network.sh"
+lp_netns_entered
+PASS=0; FAIL=0
+ok() { echo "PASS  $1"; PASS=$((PASS + 1)); }
+bad() { echo "FAIL  $1"; FAIL=$((FAIL + 1)); }
+check() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1 — got $2, want $3"; fi; }
+SP=""; BP=""; WP=""; SWP=""
+gentle() { [ -n "$1" ] || return 0; kill -TERM "$1" 2>/dev/null; for _ in $(seq 1 50); do kill -0 "$1" 2>/dev/null || return 0; sleep 0.1; done; kill -9 "$1" 2>/dev/null; }
+teardown() {
+  gentle "$SWP"; gentle "$BP"
+  "$B" ctl --timeout-ms 1000 quit >/dev/null 2>&1
+  gentle "$SP"; gentle "$WP"
+}
+lp_no_lookup "RESULT pass=$PASS fail=1" || exit 1
+# a crash is a failed check here, never a core dump or a crash dialog (0 would still run systemd-coredump)
+ulimit -c 1
+
+unset LD_LIBRARY_PATH WAYLAND_DISPLAY DISPLAY HYPRLAND_INSTANCE_SIGNATURE SWAYSOCK I3SOCK LIASCAPE_UI_DIR LIASCAPE_PORT
+unset LIASCAPE_PLAYER_SOCKET PULSE_SINK PULSE_SOURCE PIPEWIRE_RUNTIME_DIR PIPEWIRE_REMOTE LIASCAPE_PLAYER_AUTOMUTE XDG_CURRENT_DESKTOP
+H=$T/home
+mkdir -p "$H/.config/liascape" "$H/.cache" "$H/.local/share" "$H/rt" "$H/st"; chmod 700 "$H/rt"
+export HOME=$H XDG_CONFIG_HOME=$H/.config XDG_CACHE_HOME=$H/.cache XDG_DATA_HOME=$H/.local/share XDG_RUNTIME_DIR=$H/rt XDG_STATE_HOME=$H/st
+export DBUS_SESSION_BUS_ADDRESS=unix:path=$T/no-bus LIASCAPE_SECRETS=file DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
+export PULSE_SERVER=unix:$H/rt/no-pulse LIASCAPE_PLAYER_BIN=$B LIASCAPE_TRANSITIONS_DIR=$ROOT/transitions
+# only now: the teardown's `ctl quit` must never reach a player through an inherited runtime dir or socket
+trap teardown EXIT
+trap 'exit 130' INT TERM HUP
+# what the launcher runs: the backend build under test, the switcher beside it
+printf '#!/bin/sh\nexec "%s" "%s" "$@"\n' "$DOTNET" "$DLL" > "$T/bin/liascape-backend"; chmod +x "$T/bin/liascape-backend"
+export LIASCAPE_BACKEND=$T/bin/liascape-backend LIASCAPE_SWITCHER_BIN=$T/bin/liascape-switcher LIASCAPE_SWITCHER_TRACE=1
+CLI=$T/bin/liascape-backend
+C=$XDG_CONFIG_HOME/liascape
+D=$XDG_DATA_HOME/liascape
+LIB=$D/library/imported
+CLIPS=$H/.cache/liascape/video_clips
+
+# ---- the library: five videos, each added a day apart; one hidden in the Library
+echo "== fixtures"
+mkdir -p "$LIB" "$CLIPS"
+IDX='{}'; n=0
+for k in aurora beach city desert forest; do
+  n=$((n + 1)); mkdir -p "$LIB/$k"
+  ffmpeg -nostdin -loglevel error -y -f lavfi -i "testsrc2=size=320x180:rate=30" -t 4 -c:v libx264 -preset ultrafast -pix_fmt yuv420p "$LIB/$k/$k.mp4" \
+    || { echo "ABORT: ffmpeg can't make the fixtures"; exit 2; }
+  case $k in aurora) t="Aurora Night";; beach) t="Beach Sunset";; city) t="City Rain";; desert) t="Desert Wind";; forest) t="Rainforest Mist";; esac
+  IDX=$(jq -c --arg k "$k" --arg t "$t" --argjson at $((1700000000 + n * 86400)) '.[$k] = {title: $t, addedAt: $at}' <<< "$IDX")
+done
+printf '%s' "$IDX" > "$LIB/index.json"
+P() { echo "$LIB/$1/$1.mp4"; }
+printf '{"paths":["%s","%s"]}' "$(P city)" "$(P aurora)" > "$D/recent.json"
+printf '{"library":{"%s":{"title":"Beach Sunset","hiddenAt":"2026-01-01T00:00:00Z"}}}' "$(P beach)" > "$D/hidden.json"
+cat > "$C/settings.json" <<EOF
+{"NoAudio":true,"GlobalTransitionEnabled":false,"AutoMute":false,"AutoAddWeWallpapersToLibrary":false,"Theme":"Catppuccin Mocha"}
+EOF
+list() { "$CLI" switcher-list 2>"$T/list.err"; }
+# the list's titles, in order
+titles() { jq -r '[.list[] as $i | .items[$i].title] | join(", ")'; }
+
+echo "== list"
+J=$(list) || bad "list: switcher-list failed: $(tail -2 "$T/list.err")"
+check "list: no playlist → the library by recent (played newest first, then the newest added), the hidden card out" \
+  "$(jq -r .mode <<<"$J"): $(titles <<<"$J")" "library: City Rain, Aurora Night, Rainforest Mist, Desert Wind"
+check "list: …the search covers all of it" "$(jq -r '"\(.library)/\(.items|length)"' <<<"$J")" "4/4"
+check "list: …nothing plays: the selection starts on the first" "$(jq -r '"\(.start) \(.current)"' <<<"$J")" "0 null"
+check "list: …and the app's look comes along" "$(jq -r '"\(.look.theme.accent) glows=\(.look.glows) motion=\(.look.motion)"' <<<"$J")" "#89b4fa glows=true motion=true"
+bar() { jq -nc --argjson o "$1" '{VideoPaths: $ARGS.positional, Settings: {Order: $o}}' --args "${@:2}" > "$C/playlist_state.json"; }
+bar 1 "$(P desert)" "$(P aurora)" "$(P forest)"
+J=$(list)
+check "list: a shuffled playlist → its items by recent" "$(jq -r .mode <<<"$J"): $(titles <<<"$J")" "shuffle: Aurora Night, Desert Wind, Rainforest Mist"
+bar 0 "$(P desert)" "$(P aurora)" "$(P beach)" "$(P forest)"
+J=$(list)
+check "list: a sequential playlist → its own order (nothing plays)" "$(jq -r .mode <<<"$J"): $(titles <<<"$J")" "sequential: Desert Wind, Aurora Night, Beach Sunset, Rainforest Mist"
+check "list: …the card hidden in the Library is in the list, not in what typing searches" \
+  "$(jq -r '[.list[] | select(. >= $j.library)] as $x | "\($x|length) \(.items[$x[0]].title)"' --argjson j "$J" <<<"$J")" "1 Beach Sunset"
+
+echo "== previews"
+stamp() { python3 -I -c 'import os,sys,hashlib; st=os.stat(sys.argv[1]); t=st.st_mtime_ns//100+621355968000000000; print(hashlib.sha256(f"{t}|{st.st_size}".encode()).hexdigest()[:8])' "$1"; }
+item() { python3 -I -c 'import sys,hashlib; print(hashlib.sha256(sys.argv[1].encode()).hexdigest()[:24])' "$1"; }
+A=$(P aurora); IA=$(item "$A"); SA=$(stamp "$A")
+for w in 320 640; do cp "$A" "$CLIPS/${IA}_${SA}_${w}_2_full.mp4"; done
+cp "$A" "$CLIPS/${IA}_00000000_1280_2_full.mp4"   # a clip of an older file at this path: never shown
+ffmpeg -nostdin -loglevel error -y -f lavfi -i "color=c=red:size=64x36" -frames:v 1 "$LIB/aurora/aurora.jpg"
+ffmpeg -nostdin -loglevel error -y -f lavfi -i "color=c=blue:size=64x36:rate=5" -t 1 "$LIB/desert/desert.gif"
+J=$(list)
+pv() { jq -r --arg t "$1" '.items[] | select(.title == $t) | .preview | "\(.clip // "-" | split("/") | last) \(.anim // "-" | split("/") | last) \(.still // "-" | split("/") | last)"' <<<"$J"; }
+check "previews: the widest clip of the item's current file, and its still" "$(pv "Aurora Night")" "${IA}_${SA}_640_2_full.mp4 - aurora.jpg"
+check "previews: no clip yet → its gif" "$(pv "Desert Wind")" "- desert.gif -"
+# the clip store read once a listing: a read a video would cost videos × clips directory entries at every open
+nv=$(jq '[.items[] | select(.scene | not)] | length' <<<"$J")
+strace -f -qq -e trace=openat -o "$T/list.strace" "$CLI" switcher-list >/dev/null 2>&1
+if [ "$nv" -lt 3 ]; then bad "previews: only $nv videos listed: reading the clip store once proves nothing"
+else check "previews: the clip store read once for $nv videos" "$(grep -c 'video_clips", .*O_DIRECTORY' "$T/list.strace")" 1; fi
+# the other cards' pictures, each its own (for the screenshots)
+for f in "city mandelbrot=size=320x180" "forest cellauto=size=320x180:rule=110" "beach smptehdbars=size=320x180"; do
+  ffmpeg -nostdin -loglevel error -y -f lavfi -i "${f#* }" -frames:v 1 "$LIB/${f%% *}/${f%% *}.jpg"
+done
+
+echo "== pick (a private headless player)"
+(cd /tmp && exec "$B" serve --headless --outputs 640x360@60 --clock real --ao null > "$T/player.log" 2>&1) & SP=$!
+for _ in $(seq 1 100); do "$B" ctl --timeout-ms 500 hello >/dev/null 2>&1 && break; sleep 0.1; done
+shown() { "$B" ctl --timeout-ms 1000 get '{"path":"cur:*.path"}' 2>/dev/null | jq -r '.value // empty'; }
+waitshown() { for _ in $(seq 1 100); do [ "$(shown)" = "$1" ] && return 0; sleep 0.1; done; return 1; }
+rm -f "$C/playlist_state.json"
+"$CLI" switcher-pick "$(P desert)" 2>"$T/pick.err"; rc=$?
+check "pick: no backend → it plays here" "$rc $(waitshown "$(P desert)" && echo shown || echo "not shown ($(shown))")" "0 shown"
+"$CLI" switcher-pick "$LIB/nope/nope.mp4" 2>"$T/pick-bad.err"; rc=$?
+check "pick: a path it can't play → exit 1 with why" "$rc $(grep -c '^liascape switcher-pick: .' "$T/pick-bad.err")" "1 1"
+bar 0 "$(P desert)" "$(P aurora)" "$(P beach)" "$(P forest)"
+J=$(list)
+check "list: a sequential playlist while one of it plays → rotated to it" "$(titles <<<"$J")" "Desert Wind, Aurora Night, Beach Sunset, Rainforest Mist"
+check "list: …the selection starts on the next one, what plays marked" "$(jq -r '"\(.start) \(.items[.current].title)"' <<<"$J")" "1 Desert Wind"
+bar 0 "$(P aurora)" "$(P beach)" "$(P desert)" "$(P forest)"
+check "list: …in its order from what plays" "$(list | titles)" "Desert Wind, Rainforest Mist, Aurora Night, Beach Sunset"
+rm -f "$C/playlist_state.json"
+
+(cd /tmp && exec "$DOTNET" "$DLL" serve > "$T/serve.log" 2>&1) & BP=$!
+for _ in $(seq 1 300); do [ -s "$C/serve.port" ] && curl -s -m 1 "http://127.0.0.1:$(cat "$C/serve.port")/health" | grep -q '"ok":true' && break; sleep 0.1; done
+PORT=$(cat "$C/serve.port" 2>/dev/null)
+check "pick: /switcher/pick refuses a request without the token" \
+  "$(curl -s -o /dev/null -w '%{http_code}' -m 5 -X POST -H 'Content-Type: application/json' -d '{"path":"/x"}' "http://127.0.0.1:$PORT/switcher/pick")" 401
+# with the token: a body with no path, or a relative one (which would resolve against serve's own folder), is refused
+# with why, never a 500 or a play
+pickw() { curl -s -w ' %{http_code}' -m 5 -X POST -H 'Content-Type: application/json' \
+  -H "X-Liascape-Token: $(cat "$C/serve.token" 2>/dev/null)" -d "$1" "http://127.0.0.1:$PORT/switcher/pick"; }
+r=$(pickw '{}'); check "pick: /switcher/pick without a path → 409 with why" "${r##* } $(grep -c '"error":"..' <<<"$r")" "409 1"
+rel=$(P aurora); rel=${rel#/tmp/}   # serve runs in /tmp: this names a real wallpaper from there
+if [ "$rel" = "$(P aurora)" ] || [ ! -f "/tmp/$rel" ]; then bad "pick: the library isn't under /tmp: the relative path proves nothing"
+else r=$(pickw "{\"path\":\"$rel\"}"); check "pick: …a relative path → 409 with why" "${r##* } $(grep -c '"error":"..' <<<"$r")" "409 1"; fi
+"$CLI" switcher-pick "$(P city)" 2>"$T/pick-fwd.err"; rc=$?
+check "pick: a backend serving → through it" "$rc $(waitshown "$(P city)" && echo shown || echo "not shown ($(shown))")" "0 shown"
+gentle "$BP"; BP=""
+# the clips again: serve's own sweep may have redone them for its preview quality
+for w in 320 640; do cp "$A" "$CLIPS/${IA}_${SA}_${w}_2_full.mp4"; done
+
+echo "== drive (a private headless Sway)"
+J=$(list)
+T0=$(jq -r '.items[.list[.start]].title' <<<"$J" 2>/dev/null); T1=$(jq -r '.items[.list[.start + 1]].title' <<<"$J" 2>/dev/null)
+P1=$(jq -r '.items[.list[.start + 1]].path' <<<"$J" 2>/dev/null)
+if [ ! -x "$LIASCAPE_SWITCHER_BIN" ]; then
+  bad "drive: no liascape-switcher built"
+elif [ -z "$T1" ] || [ "$T1" = null ] || [ "$T0" = "$T1" ]; then
+  bad "drive: the list has no two cards to move between (\"$T0\", \"$T1\"): driving it would prove nothing"
+else
+  W=1280; HH=720
+  # a desktop with hard edges, so a blur shows
+  ffmpeg -nostdin -loglevel error -y -f lavfi -i "testsrc2=size=${W}x${HH}" -frames:v 1 "$T/desk.png"
+  cat > "$T/sway.cfg" <<EOF
+output * mode --custom ${W}x${HH}@60Hz position 0 0
+output * bg $T/desk.png fill
+default_border none
+seat seat1 fallback false
+xwayland disable
+EOF
+  (export WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1; exec sway --unsupported-gpu -c "$T/sway.cfg" > "$T/sway.log" 2>&1) & WP=$!
+  for _ in $(seq 1 100); do ls "$XDG_RUNTIME_DIR"/wayland-[0-9] >/dev/null 2>&1 && break; sleep 0.05; done
+  export WAYLAND_DISPLAY=$(basename "$(ls "$XDG_RUNTIME_DIR"/wayland-[0-9] 2>/dev/null | head -1)")
+  [ -n "$WAYLAND_DISPLAY" ] || bad "drive: sway didn't start: $(tail -3 "$T/sway.log")"
+  # A keyboard and a pointer that stay: the headless Sway has none, and one that comes and goes with each key (wtype's,
+  # wlrctl's) is gone again before the switcher binds it.
+  (exec wtype -s 3600000) & KP=$!
+  mkfifo "$T/ptr.in" "$T/ptr.out"
+  python3 -I "$ROOT/scripts/test-fixtures/wl-pointer.py" $W $HH < "$T/ptr.in" > "$T/ptr.out" 2>"$T/ptr.log" & PP=$!
+  exec 7>"$T/ptr.in" 8<"$T/ptr.out"
+  read -r -t 5 ready <&8 || ready=""
+  [ "$ready" = ready ] || bad "drive: no virtual pointer: $(cat "$T/ptr.log")"
+  ptr() { echo "$*" >&7; local reply; read -r -t 5 reply <&8; [ "$reply" = ok ]; }
+  ms() { date +%s%3N; }
+  # start the switcher (its trace to $T/sw.N.jsonl, its exit code to …jsonl.rc); $SWT = the ms just before
+  NOPEN=0
+  open() {
+    NOPEN=$((NOPEN + 1)); SWL=$T/sw.$NOPEN.jsonl; SWT=$(ms)
+    (bash "$ROOT/scripts/liascape" switcher 2>"$SWL"; echo $? > "$SWL.rc") & SWP=$!
+  }
+  # its trace's events matching the jq filter $1, one a line
+  evs() { grep -h '^{' "$SWL" 2>/dev/null | jq -c "select($1)" 2>/dev/null; }
+  nev() { evs "$1" | grep -c .; }
+  # wait (at most $3 s) until more than $1 events match $2; print the newest
+  next_ev() { local i; for i in $(seq 1 $(( ${3:-5} * 20 ))); do
+      [ "$(nev "$2")" -gt "$1" ] && { evs "$2" | tail -1; return 0; }; sleep 0.05; done; return 1; }
+  ev() { next_ev 0 "$1" "${2:-5}"; }
+  # run "$2…" and print the event matching $1 it brought
+  after() { local f=$1 n; shift; n=$(nev "$f"); "$@" >/dev/null; next_ev "$n" "$f" 3; }
+  # wait (at most $1 s, default 3) for it to end: "exit <code>" or "still open"
+  gone() { for _ in $(seq 1 $(( ${1:-3} * 20 ))); do [ -s "$SWL.rc" ] && { echo "exit $(cat "$SWL.rc")"; return; }; sleep 0.05; done; echo "still open"; }
+  key() { wtype -k "$1"; }
+  settings() { jq -c "$1" "$C/settings.json" > "$C/settings.json.tmp" && mv "$C/settings.json.tmp" "$C/settings.json"; }
+  shot() { grim -t ppm "$T/$1.ppm" 2>/dev/null; grim "$T/$1.png" 2>/dev/null; [ -n "${LIASCAPE_SWITCHER_SHOTS:-}" ] && mkdir -p "$LIASCAPE_SWITCHER_SHOTS" && cp "$T/$1.png" "$LIASCAPE_SWITCHER_SHOTS/"; }
+  # Measures of a screenshot (a PPM): `ppm px <shot> X Y` → R G B; `ppm row <shot> Y X0 X1` → the row's mean (all
+  # channels) and how sharp it is (its steepest step between neighbours over its range: about 1 at a hard edge, near 0
+  # blurred); `ppm diff <a> <b> Y X0 X1` → the largest difference between two shots' rows.
+  ppm() { python3 -I - "$@" <<'PY'
+import sys
+def load(name):
+    d = open(name, 'rb').read()
+    parts, i = [], 0
+    while len(parts) < 4:
+        while d[i:i+1].isspace(): i += 1
+        j = i
+        while not d[j:j+1].isspace(): j += 1
+        parts.append(d[i:j]); i = j
+    return d[i+1:], int(parts[1])
+def row(name, y, x0, x1):
+    d, w = load(name)
+    return [tuple(d[(y*w+x)*3:(y*w+x)*3+3]) for x in range(x0, x1)]
+op, a = sys.argv[1], sys.argv[2:]
+if op == 'px':
+    print('%d %d %d' % row(a[0], int(a[2]), int(a[1]), int(a[1]) + 1)[0])
+elif op == 'row':
+    r = row(a[0], *map(int, a[1:4]))
+    steps = max(sum(abs(p[c] - q[c]) for c in range(3)) for p, q in zip(r, r[1:]))
+    rng = sum(max(p[c] for p in r) - min(p[c] for p in r) for c in range(3))
+    print('%d %.2f' % (sum(sum(p) for p in r) / len(r) / 3, steps / (rng + 1)))
+elif op == 'diff':
+    ra, rb = row(a[0], *map(int, a[2:5])), row(a[1], *map(int, a[2:5]))
+    print(max(abs(p[c] - q[c]) for p, q in zip(ra, rb) for c in range(3)))
+PY
+  }
+  px() { ppm px "$T/$1.ppm" "$2" "$3"; }
+  # the layout (layout.rs): the centre card 16:9, at most 28 % of the width and 40 % of the height, its middle at 42 %
+  CW=$(python3 -I -c "print(round(min($W*0.28, $HH*0.40*16/9)))"); MID=$(python3 -I -c "print(round($HH*0.42))")
+  TOP=$(python3 -I -c "print(int($MID - round($CW*9/16)/2))")
+  # `near <shot> #rrggbb`: the pixel on the centre card's top edge nearest that colour, and how near (d², 0 = it)
+  near() {
+    local best=999999 at="" y r g b d
+    for y in $(seq $((TOP - 3)) $((TOP + 3))); do
+      read -r r g b <<<"$(px "$1" $((W / 2)) "$y")"
+      d=$(( (r - 16#${2:1:2}) ** 2 + (g - 16#${2:3:2}) ** 2 + (b - 16#${2:5:2}) ** 2 ))
+      [ "$d" -lt "$best" ] && { best=$d; at="$r,$g,$b"; }
+    done
+    echo "$best $at"
+  }
+  # a row of the desktop no card, title or search box covers, across the red bar's edge into the green one
+  RY=620; RX0=100; RX1=330
+  for _ in $(seq 1 60); do shot before; [ "$(px before 8 700)" != "0 0 0" ] && break; sleep 0.1; done
+  read -r mean0 sharp0 <<<"$(ppm row "$T/before.ppm" $RY $RX0 $RX1)"
+
+  # a first open warms the caches (the CLI's and the GPU's); then three measured ones
+  open; ev '.ev == "shown"' 10 >/dev/null || bad "drive: the first open never showed: $(tail -3 "$SWL")"
+  key Escape; [ "$(gone)" = "exit 0" ] || bad "drive: the first open didn't close on Esc"
+  times=()
+  for _ in 1 2 3; do
+    open; l=$(ev '.ev == "shown"' 10)
+    times+=($(( $(jq -r '.wall_ms // 0' <<<"$l" 2>/dev/null || echo 0) - SWT )))
+    key Escape; gone >/dev/null
+  done
+  med=$(printf '%s\n' "${times[@]}" | sort -n | sed -n 2p)
+  echo "      open times (ms, keybind → first frame): ${times[*]}"
+  if [ -n "$med" ] && [ "$med" -gt 0 ] && [ "$med" -lt 300 ]; then ok "drive: it opens in ${med} ms (median of 3; under 300)"
+  else bad "drive: open time ${med:-?} ms (median of ${times[*]}), want under 300"; fi
+  check "drive: …with the desktop copied for the blur" "$(jq -r .capture <<<"$l")" done
+
+  open; ev '.ev == "shown"' 10 >/dev/null
+  check "drive: it opens on the list's start" "$(ev '.ev == "selected"' 2 | jq -r .title)" "$T0"
+  check "drive: Right → the next" "$(after '.ev == "selected"' key Right | jq -r .title)" "$T1"
+  sleep 0.05; shot moving
+  check "drive: Left → back" "$(after '.ev == "selected"' key Left | jq -r .title)" "$T0"
+  sleep 0.7; shot open
+  read -r mean sharp <<<"$(ppm row "$T/open.ppm" $RY $RX0 $RX1)"
+  if [ "$mean" -lt $((mean0 * 6 / 10)) ]; then ok "drive: the desktop behind is dimmed (its mean $mean0 → $mean)"; else bad "drive: not dimmed: its mean $mean0 → $mean"; fi
+  if python3 -I -c "import sys; sys.exit(not ($sharp < 0.2 and $sharp0 > 0.5))"; then ok "drive: …and blurred (its steepest step $sharp0 → $sharp of its range)"
+  else bad "drive: not blurred: its steepest step $sharp0 → $sharp of its range"; fi
+  read -r d rgb <<<"$(near open "#89b4fa")"
+  if [ "$d" -lt 900 ]; then ok "drive: the centre card's edge is the theme's accent ($rgb)"; else bad "drive: the centre card's edge is $rgb, not the accent #89b4fa"; fi
+  wtype rain
+  check "drive: typing searches the whole library, best first" "$(ev '.ev == "query" and .q == "rain"' 3 | jq -r '.titles | join(", ")')" "Rainforest Mist, City Rain"
+  sleep 0.5; shot search
+  wtype -k BackSpace -k BackSpace -k BackSpace -k BackSpace
+  ev '.ev == "query" and .q == ""' 3 >/dev/null
+  check "drive: Backspace to empty → the list again, where it was" "$(evs '.ev == "selected"' | tail -1 | jq -r .title)" "$T0"
+  wtype beach
+  check "drive: a card hidden in the Library is never found" "$(ev '.ev == "query" and .q == "beach"' 3 | jq -r '.titles | length')" 0
+  sleep 0.4; shot nomatch
+  before=$(shown)
+  key Escape
+  check "drive: Esc closes" "$(gone)" "exit 0"
+  check "drive: …without playing anything" "$(nev '.ev == "pick"') $(shown)" "0 $before"
+  sleep 0.1; shot closed
+  check "drive: …and leaves nothing on screen" \
+    "$(ppm diff "$T/before.ppm" "$T/closed.ppm" $RY $RX0 $RX1) $(ppm diff "$T/before.ppm" "$T/closed.ppm" "$MID" 0 $W)" "0 0"
+
+  open; ev '.ev == "shown"' 10 >/dev/null; after '.ev == "selected"' key Right >/dev/null; key Return
+  check "drive: Enter plays the picked one" "$(ev '.ev == "pick"' 3 | jq -r .path) $(gone 15)" "$P1 exit 0"
+  check "drive: …the player shows it" "$(waitshown "$P1" && echo yes || echo "no ($(shown))")" yes
+
+  J=$(list); T1=$(jq -r '.items[.list[.start + 1]].title' <<<"$J"); P1=$(jq -r '.items[.list[.start + 1]].path' <<<"$J")
+  open; ev '.ev == "shown"' 10 >/dev/null; sleep 0.6
+  # the right-hand neighbour where the centre card doesn't cover it, then the centre card
+  ptr move $((W / 2 + CW * 9 / 10)) "$MID"
+  check "drive: a click on a side card brings it to the centre" "$(after '.ev == "selected"' ptr click | jq -r .title)" "$T1"
+  sleep 0.6
+  ptr move $((W / 2)) "$MID"; ptr click
+  check "drive: a click on the centre card plays it" "$(ev '.ev == "pick"' 3 | jq -r .path) $(gone 15)" "$P1 exit 0"
+  check "drive: …the player shows it" "$(waitshown "$P1" && echo yes || echo "no ($(shown))")" yes
+
+  J=$(list); T1=$(jq -r '.items[.list[.start + 1]].title' <<<"$J")
+  open; ev '.ev == "shown"' 10 >/dev/null; sleep 0.5
+  # a mouse on another seat comes and goes (its pointer made and gone at once): this seat's pointer must stay bound
+  python3 -I "$ROOT/scripts/test-fixtures/wl-pointer.py" $W $HH seat1 </dev/null >"$T/ptr2.out" 2>"$T/ptr2.log"
+  [ "$(cat "$T/ptr2.out")" = ready ] || bad "drive: no mouse on a second seat ($(cat "$T/ptr2.log")): the wheel after it proves less"
+  sleep 0.3
+  ptr move $((W / 2)) $((MID + 1))
+  check "drive: the wheel moves along (a mouse on another seat came and went)" \
+    "$(after '.ev == "selected"' ptr wheel 1 | jq -r .title)" "$T1"
+  key Escape; gone >/dev/null
+
+  open; ev '.ev == "shown"' 10 >/dev/null; FIRST=$SWP; SWL1=$SWL
+  bash "$ROOT/scripts/liascape" switcher 2>"$T/sw.again.log"; rc=$?
+  SWP=$FIRST; SWL=$SWL1
+  check "drive: \`liascape switcher\` again closes the open one" "$rc $(gone)" "0 exit 0"
+
+  # the look, live: settings.json written as the app writes it (atomically) while the switcher is open
+  open; ev '.ev == "shown"' 10 >/dev/null; sleep 0.6
+  check "drive: Glows off while open → at once" "$(after '.ev == "look"' settings '.Glows = false' | jq -r .glows)" false
+  sleep 0.4; shot noglow
+  read -r _ _ b1 <<<"$(px open $((W / 2)) $((TOP - 8)))"; read -r _ _ b0 <<<"$(px noglow $((W / 2)) $((TOP - 8)))"
+  if [ $((b1 - b0)) -gt 15 ]; then ok "drive: …the centre card's glow goes (the blue above its edge $b1 → $b0)"
+  else bad "drive: the glow above the centre card: blue $b1 with glows, $b0 without"; fi
+  check "drive: \"Live wallpaper behind all tabs\" while open → at once" \
+    "$(after '.ev == "look"' settings '.LiveWallpaperBehindAllTabs = true' | jq -r .translucent)" true
+  sleep 0.4; shot translucent
+  read -r m0 _ <<<"$(ppm row "$T/noglow.ppm" $RY $RX0 $RX1)"; read -r m1 _ <<<"$(ppm row "$T/translucent.ppm" $RY $RX0 $RX1)"
+  if [ "$m1" -gt $((m0 + 8)) ]; then ok "drive: …the desktop shows through more (its mean $m0 → $m1)"; else bad "drive: translucent: its mean $m0 → $m1"; fi
+  check "drive: another theme and motion off while open → at once" \
+    "$(after '.ev == "look"' settings '.Theme = "Catppuccin Latte" | .Morphs = false | .LiveWallpaperBehindAllTabs = false' | jq -r '"\(.accent) motion=\(.motion)"')" \
+    "$(list | jq -r .look.theme.accent) motion=false"
+  sleep 0.4; shot latte
+  accent=$(list | jq -r .look.theme.accent)
+  read -r d rgb <<<"$(near latte "$accent")"
+  if [ "$d" -lt 900 ]; then ok "drive: …the centre card's edge in its accent ($rgb)"; else bad "drive: the centre card's edge is $rgb after the theme change, not $accent"; fi
+  check "drive: motion off: Right still moves" "$(after '.ev == "selected"' key Right | jq -r .title)" "$T1"
+  sleep 0.05; shot fade
+  key Escape; gone >/dev/null
+  exec 7>&- 8<&-
+  gentle "$PP"; gentle "$KP"
+fi
+
+echo "RESULT pass=$PASS fail=$FAIL"
+[ "$FAIL" = 0 ]

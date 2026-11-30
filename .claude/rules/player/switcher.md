@@ -1,0 +1,53 @@
+---
+paths:
+  - "src/player/src/bin/liascape-switcher/**"
+  - "src/backend/Web/SwitcherOps.cs"
+  - "scripts/test-switcher.sh"
+---
+
+# The quick switcher (`liascape switcher`)
+
+A native layer-shell client built with the player (`src/player/src/bin/liascape-switcher/`), started by the launcher for
+a compositor keybind. Why it is its own small client: `docs/decisions.md` § "Open the quick switcher as its own small
+layer-shell client". Guard for everything below: `scripts/test-switcher.sh`.
+
+## What it shows and does
+- Ask the CLI for everything, never a state file or the API directly: `$LIASCAPE_BACKEND switcher-list` at every open
+  (the list, the search corpus `library`, the look) and `switcher-pick <path>` on Enter (`data.rs`). Both work with the
+  app closed; the pick goes through a running backend when there is one (`ActionForward.TryPost`).
+- Build the list's order in `SwitcherOps.List` only (the owner's rule: the playlist bar in its order, rotated to what
+  plays, or by recent when it shuffles; else the library by recent); the switcher only moves through it and searches
+  the first `library` items (`model.rs`), so a card hidden in the Library or only in the bar is never found. Read the
+  clip store once per listing (`ClipStore.WidestFiles`), never once per video: the list names the whole library.
+- Enter fades it out and gives the keyboard back at once, then waits for the pick: a pick that fails brings it back
+  with the CLI's reason. One switcher at a time (`$XDG_RUNTIME_DIR/liascape-switcher.lock`); running it again closes it.
+- Open the lock without following a link, and without `XDG_RUNTIME_DIR` only in a folder of this user's own that no one
+  else can write to (`main.rs` `private_dir`). Signal the pid the lock names only when the kernel lists it as the
+  lock's holder (`holds_lock`, `/proc/locks`): a crashed switcher's pid can belong to anything since.
+- Read one keyboard and one pointer, each kept with its seat; let one go only when its own seat loses it, then take
+  another seat's (`wl.rs` `lose_input`).
+- Enter applies to every screen until per-screen wallpapers exist (TODO § Multi-monitor management).
+
+## Drawing
+- Draw premultiplied with real alpha onto transparent black: unlike the player's surfaces the compositor blends this one
+  over the desktop. Keep the layer `Overlay`, all edges anchored, exclusive zone −1, keyboard `Exclusive`, no output
+  named (the compositor's focused one), namespace `liascape-switcher`.
+- Copy the desktop once (wlr-screencopy, shm) after the surface's first, fully transparent frame lands on its output,
+  then blur it on the GPU; take every shm format a compositor offers for it (`app.rs` `upload_format`: 24-bit on
+  wlroots' headless outputs, 10-bit on a 10-bit monitor); open on the dim alone when the compositor has no screencopy or
+  the copy takes longer than `CAPTURE_WAIT_MS` (a later copy could hold the switcher's own dim).
+- Follow the app's look from `switcher-list`'s `look`, live (settings.json watched while open): the theme's colours,
+  glow on/off, motion (the carousel's `--spring-soft` glide and staggered rise; off: only `FADE_MS` opacity fades),
+  translucency (the chrome's fills at 65 % and a lighter dim). Timings come from `anim.rs`, the UI's own values.
+- Play previews as the player's sources do (`tiles.rs`): the render API with `sources::mpv::get_proc_address` (its
+  `glFenceSync` stub needs `opengl-pbo=no`), FLIP_Y 0, the render context dropped with GL current before its core, cores
+  closed on `sources::reaper`, a half-opened one too (`tiles.rs` `release`). Open one core per frame, only after the
+  first frame with the carousel, so the open never waits on a shader compile.
+- Map font files (`text.rs` `map`), never read one whole: a fallback face (a 20-40 MB CJK font) loads on the loop the
+  first time a title needs it.
+- Exit through `libc::_exit` after the last frame and never drop the `App` (`main.rs` `run` forgets it): libmpv aborts
+  when a preview's core goes before its render context, and EGL's teardown under running mpv threads crashes.
+
+## Trace
+- `LIASCAPE_SWITCHER_TRACE=1` prints one JSON line per event on stderr (`shown` with `wall_ms`, `selected`, `query`,
+  `pick`, `picked`, `look`, `close`); the test drives and times the switcher by them. Rename one only with the test.

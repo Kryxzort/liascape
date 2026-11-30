@@ -86,6 +86,20 @@ Simple:
 
 Want keybinds? Every action is a command (`liascape next`, `liascape toggle-mute` and so on), and Settings → Keyboard shortcuts lists them all with a Copy button.
 
+### Quick switcher
+
+`liascape switcher` pops up a carousel of your wallpapers over a dimmed, blurred desktop, even with the app closed.
+It lists your playlist (in its order, or by recently played when it shuffles), or your library by recently played when there's no playlist.
+Left / Right, the mouse wheel or a click pick one; typing searches your whole library; Enter (or clicking the centre card) plays it; Esc or a click outside closes it.
+Bind it to a key in your compositor:
+
+- **Hyprland:** in `hyprland.lua`, `hl.bind("SUPER + W", hl.dsp.exec_cmd("liascape switcher"))`, and `hl.layer_rule({ match = { namespace = "^liascape-switcher$" }, no_anim = true })` so it opens without Hyprland's own animation (a version that still reads `hyprland.conf`: `bind = SUPER, W, exec, liascape switcher`, plus a `no_anim` layer rule for the namespace `liascape-switcher`)
+- **Sway:** `bindsym $mod+w exec liascape switcher`
+- **KDE Plasma:** System Settings → Shortcuts → Add New → Command or Script, command `liascape switcher`. The desktop behind is dimmed but not blurred there (KDE doesn't let apps copy the screen this way).
+- **GNOME:** not supported: GNOME has no layer-shell for overlays like this one.
+
+Pressing the key again while it's open closes it.
+
 Liascape also puts an icon in your bar's tray: right-click it to pause, switch wallpapers, mute or start a playlist, scroll over it for the volume, even with the window closed; left-click opens the app.
 Don't want it? Turn off **Show a tray icon** in Settings → Startup.
 
@@ -93,7 +107,7 @@ The rest you'll learn by using Liascape.
 
 ## Install
 
-As with any other application, Liascape depends on 23 packages (and 371 more that npm and Cargo fetch for you while it builds).
+As with any other application, Liascape depends on 24 packages (and 378 more that npm and Cargo fetch for you while it builds).
 
 **You'll need:**
 - A Wayland compositor that supports wlr-layer-shell, such as Hyprland, Sway or KDE Plasma. GNOME doesn't (deserved af, stop using GNOME), so Liascape can't draw a wallpaper there.
@@ -157,8 +171,8 @@ To build it by hand instead, `nix develop` in the cloned repo gives you a shell 
 <summary><b>Arch</b></summary>
 
 ```bash
-sudo pacman -S --needed base-devel rust clang cmake git wayland libglvnd mpv pipewire libpulse sdl2 freetype2 \
-  fontconfig harfbuzz glm lz4 zlib ffmpeg dotnet-sdk aspnet-targeting-pack nodejs npm
+sudo pacman -S --needed base-devel rust clang cmake git wayland libxkbcommon libglvnd mpv pipewire libpulse sdl2 \
+  freetype2 fontconfig harfbuzz glm lz4 zlib ffmpeg dotnet-sdk aspnet-targeting-pack nodejs npm
 paru -S --needed electron45-bin   # or any AUR helper
 ```
 
@@ -179,7 +193,7 @@ Then [build it](#then-build-it).
 sudo apt install build-essential pkg-config cargo rustc libclang-dev libwayland-dev libegl-dev libmpv-dev \
   libpipewire-0.3-dev cmake git libsdl2-dev libfreetype-dev libfontconfig-dev libharfbuzz-dev libglm-dev liblz4-dev \
   zlib1g-dev libavformat-dev libavcodec-dev libswresample-dev libswscale-dev libavutil-dev libgl-dev ffmpeg \
-  pulseaudio-utils dotnet-sdk-10.0 nodejs npm
+  libxkbcommon-dev pulseaudio-utils dotnet-sdk-10.0 nodejs npm
 ```
 
 Liascape needs Rust 1.85 or newer. If your release's `rustc` is older, install Rust with [rustup](https://rustup.rs) instead.
@@ -199,7 +213,7 @@ Then [build it](#then-build-it).
 ```bash
 sudo dnf install gcc gcc-c++ make pkgconf cargo rust clang-devel wayland-devel mesa-libEGL-devel mpv-libs-devel \
   pipewire-devel cmake git SDL2-devel freetype-devel fontconfig-devel harfbuzz-devel glm-devel lz4-devel zlib-devel \
-  ffmpeg-free-devel ffmpeg-free libglvnd-devel pulseaudio-utils dotnet-sdk-10.0 nodejs npm
+  ffmpeg-free-devel ffmpeg-free libglvnd-devel libxkbcommon-devel pulseaudio-utils dotnet-sdk-10.0 nodejs npm
 ```
 
 There's no Electron package here, so the install script brings Liascape's own copy of Electron 45 (about 300 MB), the

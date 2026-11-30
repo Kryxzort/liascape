@@ -860,6 +860,9 @@ public static class ServerHost
             ? Results.Json(new { error = err }, statusCode: 409) : Results.Json(new { ok = true }));
         // what the tray's menu shows (AppOps.TrayState)
         app.MapGet("/tray", () => Results.Json(AppOps.TrayState()));
+        // the quick switcher's Enter (`liascape-backend switcher-pick <path>` hands it here while a backend runs: SwitcherOps.Pick)
+        app.MapPost("/switcher/pick", (PathReq r) => SwitcherOps.Pick(r.Path) is string err
+            ? Results.Json(new { error = err }, statusCode: 409) : Results.Json(new { ok = true }));
 
         // ---- open externally (file manager / web page) ------------------------------------
         // "Open Page" (xdg-open url) / "Open in File Manager" (reveal → parent dir).

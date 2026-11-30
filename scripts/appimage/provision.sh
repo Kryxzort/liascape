@@ -13,7 +13,7 @@ MESON_VERSION=1.9.2
 PKGS="build-essential git curl ca-certificates xz-utils zstd pkg-config nasm ninja-build cmake patchelf
   rsync file python3 python3-pip clang libclang-dev desktop-file-utils
   libwayland-dev libegl-dev libgl-dev libdrm-dev libva-dev libpulse-dev libfontconfig-dev zlib1g-dev libglm-dev
-  libxkbcommon0 hwdata"
+  libxkbcommon0 libxkbcommon-dev hwdata"
 # GCC 13 (the LWE core is C++20 with <format>) from Ubuntu's toolchain PPA; env.sh links its libstdc++ statically, so the
 # image asks no newer libstdc++ of the host than glibc 2.35's distros have
 PPA_KEY=60C317803A41BA51845E371A1E9377A2BA9EF27F

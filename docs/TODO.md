@@ -57,14 +57,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        - [ ] The AUR upload (`bash scripts/aur-publish.sh --push`): upload with the owner present; then the README's Arch
          section leads with `paru -S liascape-git`.
 
-26. [ ] **Quick switcher** (owner): a keybind (`liascape switcher` for the compositor to bind) opens a stylized popup of
-       wallpapers to switch to, for people who don't run a timer or a playlist. Arrow keys / mouse pick, Enter applies (to
-       the screen it was opened on, or All: the multi-monitor rules), Esc closes; works with the app closed, so a
-       layer-shell overlay (the player or a small window), not the main Electron window. Decided (owner): it lists the
-       current playlist, in its order when sequential and by recent when shuffled; with no playlist, the library by
-       recent; typing searches the whole library. Look: a centre carousel of 5–7 large animated previews over a dimmed,
-       blurred desktop, the centre one larger with its title under it and a search box below; left / right moves.
-
 34. [ ] (owner) The look toggles are checked once, not a cell per element: (a) a lint rule in `npm run lint` refuses a
        literal colour (hex, `rgb()`, named) in `app/ui/src` CSS and TSX outside the theme variables, except an
        allow-list where each entry says why (the black depth shadows, white text over card pictures, …); the 81 literal
@@ -172,7 +164,9 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       screens are heard (v1 "First screen" / "All screens", later a sound priority list). Design (top-bar screen
       carousel, follow All, per-screen popover): `docs/superpowers/specs/2026-11-17-multi-monitor-design.md`; plan:
       `docs/superpowers/plans/2026-11-17-multi-monitor-v1.md`. Once outputs differ, a looping A shared on `align:end`
-      must re-anchor its cached boundary (`target_end`) after a speed change at the next wrap.
+      must re-anchor its cached boundary (`target_end`) after a speed change at the next wrap. The quick switcher's
+      Enter then plays on the screen it opened on, by the spec's "Keybinds act on" rule (today: every screen,
+      `SwitcherOps.Pick`).
 - [ ] **Web wallpapers**: WE `web` items via CEF / LWE's `webhelper`, an optional build module, gated on the NVIDIA
       LINEAR-dmabuf external-only risk (`docs/player/architecture.md` § Not built). Once it plays, take Web out of
       `WorkshopTags.Unplayable` and the Browse type filter. The same web player serves Lively's web wallpapers (next).
@@ -191,6 +185,9 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       unchecked and asks for its key in place when checked, never on first launch.
 
 ## On a real desktop session (not hermetic)
+- [ ] The quick switcher (`liascape switcher`) on the owner's Hyprland: it opens on the focused monitor, over a
+      full-screen window, with the desktop blurred, in well under 300 ms; so far measured only in a private headless
+      Sway (`scripts/test-switcher.sh` § drive). Judge its look and motion by eye against the app's.
 - [ ] The night runs `programs.sh crash` and the 8 h soak (`scenes.sh soak --minutes 480`); `scenes.sh crash` is its
       own Queued item. A regression they find is a bug to fix; frozen-onset micro-gaps (2–10 ms) don't count unless the
       owner hears them.
@@ -201,6 +198,9 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       window so far (`scripts/agent-window.sh`), where every start took the cards path before and after.
 
 ## Before the first release
+- [ ] The AppImage with the quick switcher: `scripts/appimage/{provision,bundle,smoke}.sh` carry `liascape-switcher`
+      (libxkbcommon's headers to build it, its `libxkbcommon.so.0` bundled beside it, a `--help` smoke) but no image
+      was built since: run `bash scripts/test-appimage.sh` and fix what it finds.
 - [ ] Turn compatibility back on: CLAUDE.md § Hard rules, `.claude/rules/backend/state-files.md` and
       `.claude/rules/build-and-packaging.md` say formats, settings and CLI flags may change freely only while no one
       else runs Liascape. At release: never break a CLI flag or a state-file format again (an old file must load).
@@ -224,6 +224,18 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       sidebar's usual widths (about 364 px, a 1400 px window): the title wraps to two lines and the count "· 2" splits
       into "·" over "2", "Reset all" wraps too (`ScenePropsEditor.tsx` `.sp-head`). Keep the title and its count on one
       line (the button gives way, e.g. to its icon). Seen in probe-sidebar's `side-file-*.png` shots.
+- [ ] The quick switcher on KDE Plasma dims the desktop behind but can't blur it: KWin has no wlr-screencopy. Copy it
+      through KWin's own screenshot interface (`org.kde.KWin.ScreenShot2`, which asks for the app's desktop entry to
+      name it) or the screenshot portal, then blur it as on wlroots (`src/player/src/bin/liascape-switcher/wl.rs`).
+- [ ] The quick switcher's search takes keys through xkbcommon (dead keys and compose work) but no input method, so a
+      Japanese or Chinese title can't be typed: add `zwp_text_input_v3` (the compositor's IME) to it.
+- [ ] The quick switcher draws titles glyph by glyph without shaping: an Arabic or Hebrew title comes out unjoined and
+      left to right, and scripts that need shaping (Devanagari, Thai) look wrong. Shape each run (`rustybuzz`) in its
+      bidi order (`unicode-bidi`) before rasterizing, and measure the width and the "…" cut from the shaped glyphs
+      (`src/player/src/bin/liascape-switcher/text.rs` `label`).
+- [ ] The quick switcher follows "Smooth window animations" but not the desktop's own reduce-motion, which the app's
+      window does (`prefers-reduced-motion`): read it (the settings portal, GNOME's `enable-animations`, KDE's
+      `AnimationDurationFactor`) and fade instead of moving there too.
 - [ ] Settings → Getting Workshop wallpapers: the "Use the Steam app" hint says Steam shows you playing Wallpaper Engine
       "until a minute after you leave the Workshop", but the Steam app connection is now held while Liascape's window
       is open and let go about 15 s after it closes (`SteamClientHold`, `docs/decisions.md` § "Hold the Steam app

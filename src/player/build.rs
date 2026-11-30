@@ -11,6 +11,7 @@ use std::process::Command;
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     lwe_link();
+    switcher_link();
     let mpv = pkg_config::Config::new()
         .atleast_version("2.0") // client API 2.x (mpv ≥ 0.35): render API + volume-gain
         .probe("mpv")
@@ -39,6 +40,20 @@ fn main() {
 
     let out = PathBuf::from(env::var("OUT_DIR").unwrap()).join("mpv_bindings.rs");
     bindings.write_to_file(&out).expect("write mpv_bindings.rs");
+}
+
+/// `liascape-switcher` alone links fontconfig (its titles' fonts and their fallbacks:
+/// `src/bin/liascape-switcher/text.rs`), found through pkg-config like libmpv; the other binaries never do.
+fn switcher_link() {
+    let fc = pkg_config::Config::new()
+        .cargo_metadata(false)
+        .probe("fontconfig")
+        .expect("pkg-config: fontconfig (fontconfig.pc) not found — need fontconfig dev headers");
+    let bin = "liascape-switcher";
+    for dir in &fc.link_paths {
+        println!("cargo::rustc-link-arg-bin={bin}=-L{}", dir.display());
+    }
+    println!("cargo::rustc-link-arg-bin={bin}=-lfontconfig");
 }
 
 /// Feature `lwe` (default on): only `liascape-scene-worker` links LWE's core — the

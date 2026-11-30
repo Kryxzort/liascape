@@ -160,6 +160,14 @@ Advance-on-end off: a timer; on: the same value is the minimum and `MaxPlaySecon
 
 ## UI
 
+### Open the quick switcher as its own small layer-shell client — 2026-11-30
+`liascape switcher` is a native Wayland client built with the player (`liascape-switcher`: its EGL and libmpv), asking
+the CLI for its list. A second Electron window measured 541 ms to its first frame cold and 310–355 ms warm, and has no
+layer-shell (no overlay over full-screen windows, no exclusive keyboard); drawing it inside the player would add text,
+keyboard and image decoding to its loop and take the wallpaper down with a switcher crash. The native one shows its
+carousel about 210 ms after the key (a private headless Sway; ~150 ms of it the CLI's list, with the window's start
+beside it). `.claude/rules/player/switcher.md`, `scripts/test-switcher.sh` § drive.
+
 ### Hold the window's opening for a slow backend, up to 15 s — 2026-11-30
 The logo waits for the first library read as a loading screen (its ring repeating) and turns into the cards, replacing
 a 1.2 s cap that lifted onto a blank Library. Past `BACKEND_DOWN_MS` (`app/ui/src/store/index.ts`) the backend counts as

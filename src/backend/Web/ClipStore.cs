@@ -83,12 +83,18 @@ public static class ClipStore
 
     private static Clip? Parse(string file)
     {
+        if (NameOnly(file) is not Clip c) return null;
+        DateTime mt; try { mt = File.GetLastWriteTimeUtc(file); } catch { mt = default; }
+        return c with { Mtime = mt };
+    }
+    // what a clip's name says (no stat: its age unknown)
+    private static Clip? NameOnly(string file)
+    {
         var name = Path.GetFileName(file);
         var m = NameRe.Match(name);
         if (!m.Success) return null;
-        DateTime mt; try { mt = File.GetLastWriteTimeUtc(file); } catch { mt = default; }
         return new(name, m.Groups[1].Value, m.Groups[2].Value, int.Parse(m.Groups[3].Value, CultureInfo.InvariantCulture),
-            int.Parse(m.Groups[4].Value, CultureInfo.InvariantCulture), m.Groups[5].Value == "full", mt);
+            int.Parse(m.Groups[4].Value, CultureInfo.InvariantCulture), m.Groups[5].Value == "full", default);
     }
     private static List<Clip> ClipsOf(string item)
     {
@@ -273,6 +279,34 @@ public static class ClipStore
         }).ToList();
     }
     private static Clip? Best(IEnumerable<Clip> cs) => cs.OrderByDescending(c => c.Mtime).FirstOrDefault();
+
+    // For each path, the widest clip this store holds of its current file (a full one before a stand-in of the same
+    // width), or null, all from ONE read of the store: the quick switcher's list (SwitcherOps) names every video of the
+    // library at every open, and a read a video would cost videos × clips directory entries. It plays what is already
+    // made and never asks for one. Guard: scripts/test-switcher.sh § previews
+    public static Func<string, string?> WidestFiles()
+    {
+        Dictionary<string, List<Clip>> byItem;
+        try
+        {
+            byItem = Directory.EnumerateFiles(Dir, "*.mp4").Select(NameOnly).OfType<Clip>()
+                .GroupBy(c => c.Item).ToDictionary(g => g.Key, g => g.ToList());
+        }
+        catch { byItem = new(); }
+        return path =>
+        {
+            try
+            {
+                if (!byItem.TryGetValue(ItemId(path), out var cs)) return null;
+                var fi = new FileInfo(path);
+                if (!fi.Exists) return null;
+                string stamp = StampOf(fi);
+                var c = cs.Where(x => x.Stamp == stamp).OrderByDescending(x => x.W).ThenByDescending(x => x.Full).FirstOrDefault();
+                return c == null ? null : Path.Combine(Dir, c.Name);
+            }
+            catch { return null; }
+        };
+    }
     private static string Stem(Clip c) => Path.GetFileNameWithoutExtension(c.Name);
     private static string NameFor(string item, string stamp, int w, int q, bool full) => $"{item}_{stamp}_{w}_{q}_{(full ? "full" : "short")}.mp4";
 

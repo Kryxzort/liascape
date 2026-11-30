@@ -36,6 +36,7 @@ machine-wide lock (`scripts/test-lock.sh`, `.claude/rules/testing.md` § One hea
 - The AUR package's `.SRCINFO` against its PKGBUILD, and its upload staged on the AUR's latest (a local stand-in, nothing pushed): `bash scripts/test-aur-publish.sh`
 - "Start with your desktop" (which sessions run autostart entries, the entry written / removed, nothing else touched): `bash scripts/test-autostart.sh`
 - The tray icon (its menu and routes on a private bus, idle with no wakeups; started / stopped by the setting, outliving the backend): `bash scripts/test-tray.sh`
+- The quick switcher (its list orders, previews, Enter through a backend or alone; driven in a private headless Sway: keys, clicks, search, open time, the look): `bash scripts/test-switcher.sh`
 - The app icon as Qt launchers draw it (no clip paths; transparent corners) and its hicolor PNGs installed: `bash scripts/test-app-icon.sh`
 - No name lookup leaves a hermetic suite's namespace (nscd's socket hidden; getent and .NET's resolver): `bash scripts/test-hermetic-dns.sh`
 - Rules and docs: `bash scripts/check-rules.sh`
@@ -85,6 +86,7 @@ Path-scoped rules load when you read or edit matching files; open one directly w
 | Rust player: runtime loop, outputs, signals, command API | `.claude/rules/player/runtime-api.md` |
 | Rust player: transition recipe, programs | `.claude/rules/player/recipes.md` |
 | Rust player: scene worker and source; the LWE core; scene sound; GPU / VRAM | `.claude/rules/player/scenes.md`, `scene-lwe.md`, `scene-audio.md`, `scene-gpu.md` |
+| The quick switcher (`liascape switcher`) | `.claude/rules/player/switcher.md` |
 | UI look, motion, controls, performance | `.claude/rules/ui/design.md` |
 | UI store and backend API use | `.claude/rules/ui/state-and-api.md` |
 | Electron shell, probes, UI matrix | `.claude/rules/ui/shell-and-probes.md` |

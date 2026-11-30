@@ -168,7 +168,7 @@ impl<T: Send + 'static> Reaper<T> {
 
 /// Destroy `h` on the reaper thread (started on first use). After [`shutdown`], or if
 /// the thread can't be started, it's destroyed right here instead.
-pub(crate) fn reap(h: Handle) {
+pub fn reap(h: Handle) {
     REAPER.reap(Doomed { _core: h });
 }
 

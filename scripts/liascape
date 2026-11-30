@@ -7,6 +7,7 @@
 #   <prefix>/libexec/liascape/liascape-player      the Rust compositor (`liascape ctl …` talks to it)
 #   <prefix>/libexec/liascape/liascape-scene-worker  one per Wallpaper Engine scene (the player starts them)
 #   <prefix>/libexec/liascape/liascape-tray        the tray icon (the backend starts it: "Show a tray icon")
+#   <prefix>/libexec/liascape/liascape-switcher    the quick switcher (`liascape switcher`, for a keybind)
 #   <prefix>/lib/liascape/{ui,shell,transitions}   the React UI, the Electron shell, the effect catalogue
 #   (Arch's package puts the internal executables in lib/liascape/ itself: its guidelines rule out /usr/libexec)
 #
@@ -14,6 +15,7 @@
 #                            lib/liascape/electron/electron, the copy install.sh bundles when the system has none, else
 #                            `electron` on PATH; with --no-sandbox when LIASCAPE_ELECTRON_NO_SANDBOX=1)
 #   liascape ctl <verb> …    the running player's control socket (state, logs, probe, …)
+#   liascape switcher        the quick switcher: pick a wallpaper on screen (README.md "Quick switcher" binds it)
 #   liascape <command> …     everything else goes to the backend (`liascape help` lists it)
 #
 # Any LIASCAPE_* variable already set wins (dev trees, tests).
@@ -33,7 +35,7 @@ export LIASCAPE_TRANSITIONS_DIR="${LIASCAPE_TRANSITIONS_DIR:-$lib/transitions}"
 export LIASCAPE_BACKEND="${LIASCAPE_BACKEND:-$libexec/liascape-backend}"
 # only point at the executables that are there: the backend reports a missing one (and a --no-scenes build's worker
 # plays test scenes only)
-for helper in player:PLAYER scene-worker:SCENE_WORKER tray:TRAY; do
+for helper in player:PLAYER scene-worker:SCENE_WORKER tray:TRAY switcher:SWITCHER; do
   var="LIASCAPE_${helper#*:}_BIN"
   [ -z "${!var:-}" ] && [ -x "$libexec/liascape-${helper%%:*}" ] && export "$var=$libexec/liascape-${helper%%:*}"
 done
@@ -61,6 +63,10 @@ case "${1-}" in
     flags=()
     [ "${LIASCAPE_ELECTRON_NO_SANDBOX:-0}" != 1 ] || flags+=(--no-sandbox)
     exec "$electron" "${flags[@]}" "$lib/shell" ;;
+  switcher)
+    shift
+    [ -n "${LIASCAPE_SWITCHER_BIN:-}" ] || { echo "liascape switcher: no liascape-switcher in $libexec" >&2; exit 1; }
+    exec "$LIASCAPE_SWITCHER_BIN" "$@" ;;
   ctl)
     shift
     [ -n "${LIASCAPE_PLAYER_BIN:-}" ] || { echo "liascape ctl: no liascape-player in $libexec" >&2; exit 1; }

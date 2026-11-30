@@ -188,6 +188,8 @@
           pkgs.libGL
           pkgs.libxkbcommon
           pkgs.pipewire
+          # liascape-switcher's text: the app's fonts and their fallbacks (src/bin/liascape-switcher/text.rs)
+          pkgs.fontconfig
         ];
         # The dropout detector's tests decode reference audio with ffmpeg (CPU only — they run
         # in the sandbox; the GPU tests SKIP there without an EGL device).
@@ -246,6 +248,7 @@
           ln -s ${backend}/bin/liascape-backend $out/libexec/liascape/liascape-backend
           ln -s ${liascape-player}/bin/liascape-player $out/libexec/liascape/liascape-player
           ln -s ${liascape-player}/bin/liascape-scene-worker $out/libexec/liascape/liascape-scene-worker
+          ln -s ${liascape-player}/bin/liascape-switcher $out/libexec/liascape/liascape-switcher
           ln -s ${liascape-tray}/bin/liascape-tray $out/libexec/liascape/liascape-tray
 
           # the one command: bare = the app (nixpkgs' electron — the bundled prebuilt can't load its libs
@@ -326,6 +329,14 @@
           pkgs.typescript-language-server
           pkgs.typescript
           electron
+          # scripts/test-switcher.sh: a private headless Sway (layer-shell, screencopy, a virtual keyboard and pointer),
+          # keys typed and clicks made into it, its screen read back
+          pkgs.sway
+          pkgs.wtype
+          pkgs.wlrctl
+          pkgs.grim
+          # …and counts what the switcher's listing opens (its clip store read once)
+          pkgs.strace
         ] ++ runtimeTools;
         DOTNET_ROOT = "${pkgs.dotnet-sdk_10}/share/dotnet";
         # the app's Electron for the launcher, scripts/agent-window.sh and the UI matrix (scripts/test-ui-matrix.sh)

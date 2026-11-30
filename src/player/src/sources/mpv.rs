@@ -131,7 +131,7 @@ struct Measuring {
 /// `auto_profiles` stays out at `auto` without conditional profiles, `osc`/`ytdl_hook` are
 /// already off in libmpv) → 22. Applied best-effort by [`set_optional`]: a libmpv that
 /// predates one of these names still opens (`mpv.options_skipped`, once per process).
-pub(crate) const SCRIPT_TRIMS: [(&str, &str); 11] = [
+pub const SCRIPT_TRIMS: [(&str, &str); 11] = [
     // No user scripts (`~/.config/mpv/scripts`; `config=no` already keeps the config dir
     // out — explicit, so no default can bring them back).
     ("load-scripts", "no"),
@@ -162,12 +162,12 @@ pub(crate) const SCRIPT_TRIMS: [(&str, &str); 11] = [
 /// down under the loop → SIGSEGV (`tests/api.rs::losing_the_x_server_never_kills_the_player`).
 /// An empty list = no backend at all. Best-effort like [`SCRIPT_TRIMS`]: an mpv that predates
 /// the clipboard has no such option and nothing to turn off.
-pub(crate) const CLIPBOARD_OFF: [(&str, &str); 1] = [("clipboard-backends", "")];
+pub const CLIPBOARD_OFF: [(&str, &str); 1] = [("clipboard-backends", "")];
 
 /// Set each of `opts` on a core before `mpv_initialize`, skipping any this libmpv rejects
 /// (an unknown name on an older mpv — they are trims, never needed for correctness).
 /// Returns the skipped ones as `"<name>: <mpv error>"`.
-pub(crate) fn set_optional(handle: &Handle, opts: &[(&str, &str)]) -> Vec<String> {
+pub fn set_optional(handle: &Handle, opts: &[(&str, &str)]) -> Vec<String> {
     opts.iter()
         .filter_map(|(k, v)| handle.set_option(k, v).err().map(|e| format!("{k}: {e}")))
         .collect()
@@ -211,7 +211,7 @@ pub fn fence_stub_calls() -> u64 {
 
 /// `get_proc_address` for `mpv_render_context_create`: everything from
 /// `eglGetProcAddress`, except `glFenceSync` → [`stub_fence_sync`].
-pub(crate) unsafe extern "C" fn get_proc_address(
+pub unsafe extern "C" fn get_proc_address(
     _ctx: *mut c_void,
     name: *const c_char,
 ) -> *mut c_void {
@@ -224,7 +224,7 @@ pub(crate) unsafe extern "C" fn get_proc_address(
 /// Wakeup + render-update callback (any mpv thread): bump the eventfd whose number is the
 /// callback context. Only `write(2)` — no mpv calls, no allocation, never blocks
 /// (`EFD_NONBLOCK`; a saturated counter just means "already signalled").
-pub(crate) unsafe extern "C" fn on_wake(ctx: *mut c_void) {
+pub unsafe extern "C" fn on_wake(ctx: *mut c_void) {
     let fd = ctx as usize as RawFd;
     let one: u64 = 1;
     unsafe { libc::write(fd, &one as *const u64 as *const c_void, 8) };
@@ -2572,7 +2572,7 @@ fn reset_gl_state(gfx: &Gfx) {
 }
 
 /// [`reset_gl_state`] on any context (the render worker's own after each render).
-pub(crate) fn reset_gl(gl: &glow::Context) {
+pub fn reset_gl(gl: &glow::Context) {
     unsafe {
         gl.bind_framebuffer(glow::FRAMEBUFFER, None);
         gl.use_program(None);

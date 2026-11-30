@@ -20,6 +20,12 @@ path = "src/main.rs"
 name = "liascape-scene-worker"
 path = "src/bin/liascape-scene-worker/main.rs"
 
+# The quick switcher (`liascape switcher`): its own small layer-shell client
+# (docs/decisions.md § "Open the quick switcher as its own small layer-shell client")
+[[bin]]
+name = "liascape-switcher"
+path = "src/bin/liascape-switcher/main.rs"
+
 [dependencies]
 calloop = "0.14.5"
 glow = "0.18.0"
@@ -31,7 +37,10 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 time = { version = "0.3", features = ["formatting"] }
 wayland-egl = "0.32.11"
-smithay-client-toolkit = { version = "0.21.1", default-features = false, features = ["calloop"] }
+# xkbcommon: the switcher's keyboard (keymaps, repeat, typed text); the player itself takes no keys
+smithay-client-toolkit = { version = "0.21.1", default-features = false, features = ["calloop", "xkbcommon"] }
+# the switcher's text (variable fonts: Inter's weights), rasterized on the CPU
+ab_glyph = { version = "0.2.32", features = ["variable-fonts"] }
 zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
 
 [build-dependencies]

@@ -22,6 +22,7 @@ pkgbase = liascape-git
 	depends = libpipewire
 	depends = libpulse
 	depends = wayland
+	depends = libxkbcommon
 	depends = libglvnd
 	depends = sdl2
 	depends = freetype2

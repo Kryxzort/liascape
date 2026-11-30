@@ -1,0 +1,7 @@
+{"mode":"library","current":1,"start":1,"list":[1,0],"library":2,
+ "items":[{"path":"/a.mp4","title":"A","scene":false,"workshopId":null,"preview":{"clip":"/c.mp4","anim":null,"still":"/a.jpg"}},
+          {"path":"/s","title":"S","scene":true,"workshopId":"123","preview":{"clip":null,"anim":"/s.gif","still":null}}],
+ "look":{"theme":{"name":"T","bgBase":"#000000","bgMantle":"#000000","bgCrust":"#000000","surface0":"#111111",
+   "surface1":"#222222","surface2":"#333333","textColor":"#ffffff","subtext":"#aaaaaa","muted":"#888888",
+   "accent":"#89b4fa","accentFg":"#000000","accentHover":"#99c4ff","danger":"#ff0000","dangerBg":"#330000",
+   "success":"#00ff00","warn":"#ffff00"},"glows":true,"motion":false,"translucent":true}}

@@ -4,7 +4,8 @@
 # Every library the image's executables need from $MEDIA is copied beside them (usr/lib/liascape/, under its soname)
 # with an $ORIGIN RUNPATH, followed through what those libraries need in turn; everything else they link is the host's
 # (glibc, libstdc++, GL / EGL, Wayland, PipeWire, PulseAudio, VA-API, libdrm, fontconfig, zlib). Electron gets the
-# libxkbcommon it links (its own RUNPATH is $ORIGIN). The static ffmpeg / ffprobe go in usr/lib/liascape/tools/.
+# libxkbcommon it links (its own RUNPATH is $ORIGIN), and so does the quick switcher (liascape-switcher's keymaps). The
+# static ffmpeg / ffprobe go in usr/lib/liascape/tools/.
 set -euo pipefail
 . /src/scripts/appimage/env.sh
 A="$1" OUT="$2"
@@ -14,7 +15,7 @@ L="$A/usr/lib/liascape"
 needed() { readelf -d "$1" 2>/dev/null | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p'; }
 
 echo "==> the media stack's libraries, beside the executables"
-queue=("$L/liascape-player" "$L/liascape-scene-worker")
+queue=("$L/liascape-player" "$L/liascape-scene-worker" "$L/liascape-switcher")
 for f in "$L"/liblinux-wallpaperengine-core.so*; do [ -L "$f" ] || queue+=("$f"); done
 own=("${queue[@]}")
 while [ ${#queue[@]} -gt 0 ]; do
@@ -29,6 +30,8 @@ done
 mkdir -p "$L/tools"
 install -m755 "$STATIC/bin/ffmpeg" "$STATIC/bin/ffprobe" "$L/tools/"
 cp -L /usr/lib/x86_64-linux-gnu/libxkbcommon.so.0 "$L/electron/libxkbcommon.so.0"
+cp -L /usr/lib/x86_64-linux-gnu/libxkbcommon.so.0 "$L/libxkbcommon.so.0"; chmod 755 "$L/libxkbcommon.so.0"
+own+=("$L/libxkbcommon.so.0")
 
 echo "==> RUNPATH \$ORIGIN, stripped"
 for f in "${own[@]}"; do
