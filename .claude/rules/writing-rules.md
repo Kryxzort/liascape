@@ -30,7 +30,8 @@ Follows Anthropic's guidance: https://code.claude.com/docs/en/memory and https:/
 - A choice that ruled out a tempting alternative → one entry in `docs/decisions.md` (see below).
 - What happened (incidents, who said what, dates, Task/Phase/R-numbers, measurements of a bug now fixed) → the commit message only. `git log -S` finds it.
 - Work not done yet → `docs/TODO.md`: product work only, agreed-but-unstarted work at the top under "Queued", in order;
-  delete an item in the commit that does it.
+  delete an item in the commit that does it. An owner's "feels slow" or "looks wrong" item goes only once their own case
+  (their kind of content, their window) is measured or they confirm it; what a synthetic measurement left out stays queued.
 - A design spec or implementation plan → `docs/superpowers/`, only while its work is open, and always named by a
   `docs/TODO.md` item for what of it is left (`check-rules.sh` fails a spec no item names). A commit that builds part of it
   rewrites that item to the remaining part; the commit that finishes the work deletes the spec and moves its still-true

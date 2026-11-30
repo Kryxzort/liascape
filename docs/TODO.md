@@ -5,6 +5,18 @@ Delete an item in the commit that does it (the commit message is the record). Pr
 one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGHT-NOTES.md`. Design of the player: `docs/player/architecture.md`.
 
 ## Queued (in order — the next thing to pick up)
+35. [ ] (owner) Keybinds act at once: `liascape volume up` / `down` isn't instant, and every other keybind command gets
+       the same treatment. Measure key → heard / seen change per step on a private backend and player, through the
+       installed and the dev launcher: the launcher's bash, .NET's start, `ActionForward` (a `/health` request, then
+       `/action`, two `HttpClient`s), the action itself (settings lock and write, player queue), the player's volume ramp.
+       Also repeated presses and a held key: none lost, none queued behind a slow one. Then cut the largest steps (a
+       native client over the control socket or the API instead of a .NET process per press is one candidate).
+36. [ ] (owner) The playlist's Play still feels slow: `docs/player/reports/2026-11-25-apply-latency.md` took warm videos
+       from 347 to 138 ms, but with short 1080p clips and synthetic scenes, from the request on. Measure what it left out:
+       the click → POST in the real window (Vite dev and built UI), real scenes and real videos (4K, long GOP), a playlist
+       of hundreds (shuffle, program build), switching from a playing playlist, and when the bar itself shows Play took.
+       Cut the largest steps; until the wallpaper is up the button answers the press at once. A real scene's load is item 1.
+       Closed only once the owner's own case is measured.
 4. [ ] (owner) Browse feels slow: the rest, now that the card pictures wait on neither the resolver nor each other
        (`scripts/test-card-pictures.sh`, matrix `browse:gifAfterStill`), a search's way back and a search made again
        show the list kept from lately (probe-steam `browse:recent`) and the placeholders ask nothing in a search's typing
