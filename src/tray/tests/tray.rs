@@ -636,6 +636,24 @@ fn the_tray_on_a_private_bus() {
     let refused: Vec<_> = backend.requests().into_iter().filter(|r| r.0 == "401").collect();
     assert!(refused.is_empty(), "requests without the token or the right Host: {refused:?}");
 
+    // scrolling over the icon is the volume: a notch is 120 (Qt) or a small step (GTK bars); a touchpad's parts add up to
+    // one notch, a turn drops what was left, and sideways is nothing
+    let scrolls = |d: &[i32], o: &str| -> Vec<String> {
+        let before = backend.requests().len();
+        for d in d {
+            let _: () = it.call("Scroll", &(*d, o)).unwrap();
+        }
+        thread::sleep(Duration::from_millis(700));
+        backend.requests()[before..].iter().filter(|r| r.1 == "/action").map(|r| r.2.clone()).collect()
+    };
+    let (up, down) = (r#"{"name":"volume-up"}"#, r#"{"name":"volume-down"}"#);
+    assert_eq!(scrolls(&[120, 120], "vertical"), [up, up], "two notches up");
+    assert_eq!(scrolls(&[-120], "vertical"), [down], "a notch down");
+    assert_eq!(scrolls(&[1], "vertical"), [up], "a GTK bar's notch");
+    assert_eq!(scrolls(&[40, 40, 40], "vertical"), [up], "a touchpad's parts of a notch");
+    assert_eq!(scrolls(&[100, -100, -20], "vertical"), [down], "a turn drops the rest");
+    assert_eq!(scrolls(&[120, -120], "horizontal"), [] as [&str; 0], "sideways");
+
     // left-click (Activate) and "Open Liascape" start the app
     let _: () = it.call("Activate", &(0i32, 0i32)).unwrap();
     wait_for("Activate starts the launcher", 5, || Env::lines(&env.launched).len() == 1);

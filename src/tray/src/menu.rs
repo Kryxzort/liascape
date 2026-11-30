@@ -73,6 +73,34 @@ pub struct Tray {
     pub can_open: bool,
     pub icons: Icons,
     pub tx: Sender<Cmd>,
+    pub scroll: Scroll,
+}
+
+/// Turns the bars' `Scroll` deltas into whole volume steps. Qt bars send 120 a notch and a touchpad's smaller parts of one;
+/// GTK bars send a notch as a small number.
+#[derive(Debug, Default)]
+pub struct Scroll {
+    rest: i32,
+}
+
+impl Scroll {
+    const NOTCH: i32 = 120;
+    const SMALL: i32 = 5;
+
+    /// whole steps up (+) or down (−)
+    fn steps(&mut self, delta: i32) -> i32 {
+        if delta.abs() <= Self::SMALL {
+            return delta.signum();
+        }
+        if self.rest.signum() * delta.signum() < 0 {
+            self.rest = 0;
+        }
+        // a bar may send any i32; more than a few notches at once is no wheel
+        self.rest += delta.clamp(-5 * Self::NOTCH, 5 * Self::NOTCH);
+        let steps = self.rest / Self::NOTCH;
+        self.rest %= Self::NOTCH;
+        steps
+    }
 }
 
 impl Tray {
@@ -108,6 +136,17 @@ impl ksni::Tray for Tray {
     fn activate(&mut self, _x: i32, _y: i32) {
         if self.can_open {
             self.send(Cmd::Open(ksni::current_xdg_activation_token()));
+        }
+    }
+
+    // over the icon: the volume, which the menu can't step through (the bar closes it after each click)
+    fn scroll(&mut self, delta: i32, orientation: ksni::Orientation) {
+        if orientation != ksni::Orientation::Vertical {
+            return;
+        }
+        let steps = self.scroll.steps(delta);
+        for _ in 0..steps.abs() {
+            self.send(Cmd::Action(if steps > 0 { "volume-up" } else { "volume-down" }));
         }
     }
 

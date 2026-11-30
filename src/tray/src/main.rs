@@ -88,6 +88,7 @@ fn main() {
         can_open: opts.launcher.is_some(),
         icons: icon::Icons::load(),
         tx: tx.clone(),
+        scroll: menu::Scroll::default(),
     };
     // a bar that starts later finds it through the watcher; no watcher at all still leaves the item on the bus
     let handle = match tray.assume_sni_available(true).spawn() {
