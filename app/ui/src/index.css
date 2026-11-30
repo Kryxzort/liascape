@@ -2344,6 +2344,10 @@ button.wf-field-x:hover { color: var(--text); background: color-mix(in srgb, var
   /* the search opened from its fold takes its room from the status slot and the source strip first */
   .topbar:has(.tsearch[data-open]) > .status { min-width: 0; }
   .topbar:has(.tsearch[data-open]) .pill-strip { min-width: 48px; }
+  /* and the logo gives its room up first (its 24 px and the bar's 10 px gap): the tabs take its place, gliding with the
+     search's own FLIP (TopbarSearch.tsx movers), while it fades out where it stands, so a query held there keeps the field
+     open (the status slot keeps its --keep). Guard: probe-filters search:keep, probe-logo logo:searchOpen:* */
+  .topbar:has(.tsearch[data-open]) > .app-logo-topbar { opacity: 0; margin-right: -34px; }
   .ss-sort { min-width: 0; }
   .ss-sort .sel-val { display: none; }
 }
@@ -2574,7 +2578,8 @@ button.wf-field-x:hover { color: var(--text); background: color-mix(in srgb, var
    its container (the welcome head's rise, a fade with motion off). Guard: --probe probe-logo.js */
 .app-logo { display: block; flex: none; border-radius: 22.66%; background-size: 100% 100%; background-repeat: no-repeat;
   pointer-events: none; }
-.app-logo-topbar { width: 24px; height: 24px; box-shadow: var(--glow-sm); }
+.app-logo-topbar { width: 24px; height: 24px; box-shadow: var(--glow-sm); transition: opacity .24s ease; }
+:root.no-motion .app-logo-topbar { transition: opacity var(--fade-dur) linear; }
 .app-logo-welcome { width: 64px; height: 64px; margin-bottom: 6px;
   box-shadow: 0 8px 24px -12px rgba(0, 0, 0, .6), 0 0 40px -10px var(--accent); }
 .app-logo-about { width: 48px; height: 48px; box-shadow: 0 6px 18px -10px rgba(0, 0, 0, .6), 0 0 28px -8px var(--accent); }

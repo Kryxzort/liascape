@@ -14,6 +14,9 @@
 //                       (Catppuccin Mocha) back to Night (the installed icon's), no reload; a reload keeps it
 //   logo:glow           Glow effects on: each logo's halo is the theme's accent; off (no-glow): no accent halo, the depth stays
 //   logo:bgLive         the live wallpaper behind every tab (bg-live): each logo still drawn whole, with its depth shadow
+//   logo:searchOpen:<mode>  on / off, 840 px: the folded search opened gives the logo's room to the bar (the logo fades out
+//                       where it stands, the tabs take its place: glide with motion on), so a query held over a blur keeps the
+//                       field open; folded again (Escape) the logo fades back
 //   logo:motion:<mode>  on / off / reduced: the welcome's logo comes in with its head (rises with motion on; fades in place
 //                       with motion off, motion-off.js), and a tab switch never moves the top bar's logo
 // Screenshots: <LIASCAPE_OUT>/logo-*.png. Exit 1 on any FAIL. LIASCAPE_ONLY = a regex over the cell names.
@@ -375,6 +378,53 @@ app.whenReady().then(async () => {
       } finally { await setSettings({ liveWallpaperBehindAllTabs: false }); }
       return v;
     });
+
+    // the folded search opened where the bar is short of room (840 px): the logo gives the room up, so a query typed there
+    // stays open after a blur (probe-filters search:keep); it fades out in place while the tabs glide over its place (motion
+    // off: it fades, the tabs step), and comes back the same way when the search folds
+    for (const mode of ["on", "off"]) {
+      await cell(`logo:searchOpen:${mode}`, async () => {
+        const v = [];
+        await setSettings({ morphs: mode === "on" });
+        try {
+          await resize(840, 800);
+          await load();
+          if (!(await noMotionIs(mode !== "on"))) return [`:root.no-motion doesn't match motion ${mode} — proved nothing`];
+          if (!(await shown(".topbar .tsearch[data-folded] .ts-btn"))) return ["the search isn't folded at 840 px — proved nothing"];
+          const S = { logo: TOPBAR, tab: ".topbar > .tabs" };
+          const open = await js(`const s = ${SAMPLE(S, 700)}; document.querySelector(".topbar .tsearch .ts-btn").click(); return await s`);
+          console.log(`        open: logo ${brief(open.logo)}, tabs ${brief(open.tab)}`);
+          const xs = (fr) => [...new Set(fr.filter((f) => f[1] != null).map((f) => f[2]))];
+          const end = await js(`const l = document.querySelector(${J(TOPBAR)}).getBoundingClientRect(), t = document.querySelector(".topbar > .tabs").getBoundingClientRect();
+            return { op: +getComputedStyle(document.querySelector(${J(TOPBAR)})).opacity, logoX: l.x, tabX: t.x }`);
+          if (end.op > 0.01) v.push(`the search open at 840 px: the logo still shows (opacity ${end.op})`);
+          if (Math.abs(end.tabX - end.logoX) > 0.5) v.push(`the search open at 840 px: the tabs start at ${end.tabX} (want the logo's place, ${end.logoX}: its room given up)`);
+          if (mode === "on") {
+            if (!open.logo.some((f) => f[1] != null && f[1] > 0.05 && f[1] < 0.95)) v.push("motion on: the logo left without fading");
+            if (xs(open.tab).length < 4) v.push(`motion on: the tabs didn't glide into the logo's place (${J(xs(open.tab).slice(0, 6))})`);
+          } else v.push(...judge(`motion ${mode}: the logo leaving`, open.logo, { leave: true }));
+          await shot(`search-open-${mode}`);
+          // a query held over a blur keeps the field open (the room is there), the logo still away
+          await js(`const i = document.querySelector(".topbar .tsearch input.search"); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(i, "k1");
+            i.dispatchEvent(new Event("input", { bubbles: true })); await new Promise((r) => setTimeout(r, 300)); i.blur(); await new Promise((r) => setTimeout(r, 500)); return true`);
+          // the state and what the user sees: the field drawn open, wide enough to read, holding the query
+          const kept = await js(`const b = document.querySelector(".topbar .tsearch"), i = b.querySelector("input.search"), cs = getComputedStyle(i), r = i.getBoundingClientRect();
+            return { open: b.hasAttribute("data-open"), folded: b.hasAttribute("data-folded"), vis: cs.visibility, op: +cs.opacity, w: r.width, value: i.value }`);
+          if (!kept.open || kept.folded) v.push(`after a blur holding "k1" at 840 px the search ${kept.folded ? "folded" : "closed"} (want open: the logo's room keeps it)`);
+          if (kept.vis !== "visible" || kept.op < 0.99 || kept.w < 100 || kept.value !== "k1")
+            v.push(`after the blur the field isn't shown open: ${J(kept)} (want visible, opaque, ≥ 100 px, reading "k1")`);
+          // Escape clears and folds it: the logo comes back
+          const back = await js(`const s = ${SAMPLE(S, 700)}; const i = document.querySelector(".topbar .tsearch input.search"); i.focus();
+            i.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); return await s`);
+          console.log(`        back: logo ${brief(back.logo)}`);
+          const after = await logoAt(TOPBAR);
+          if (!after || after.op < 0.99) v.push(`the search folded again: the logo ${after ? `shows at opacity ${after.op}` : "is gone"}`);
+          if (mode === "on") { if (!back.logo.some((f) => f[1] != null && f[1] > 0.05 && f[1] < 0.95)) v.push("motion on: the logo came back without fading"); }
+          else v.push(...judge(`motion ${mode}: the logo coming back`, back.logo, { appear: true }));
+        } finally { await setSettings({ morphs: true }); await resize(1400, 900); }
+        return v;
+      });
+    }
 
     for (const mode of ["on", "off", "reduced"]) {
       await cell(`logo:motion:${mode}`, async () => {
