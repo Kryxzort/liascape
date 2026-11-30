@@ -23,15 +23,14 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        Never more requests to steamcommunity.com than now (`SteamGate`). Guard: the bench's numbers before / after, a probe
        cell per behaviour added.
 
-31. [ ] (owner) Tests cost less where they catch little: (a) by day an agent runs only the probe cells its change touches
-       (named with `--only`), never a whole probe, and the whole probes stay the nightly run's; (b) `land-agent.sh` reruns a
-       failed cell alone on the same tree before it stops, and lands when the rerun passes, naming the cell in its output
-       and the landing's report (a cell that fails alone still stops it); (c) a cell or player test that fails once under
-       load in two nightly runs gets its own fix item, or is deleted when it guards nothing a cheaper test doesn't;
-       (d) the player's timing tests (frame pacing, tone drops, `align_end` hand-off, crash isolation) run only when the
-       machine is quiet: they wait on the load average like the lock waits on the SSD's heat, and say they were skipped
-       for load rather than failing. Guard: test-land-agent.sh cases for a cell failing once then passing alone, and
-       failing twice.
+32. [ ] The player's timing tests (`a_fast_speed_the_decoder_cant_sustain_skips_frames_evenly`,
+       `a_scene_workers_crash_never_drops_another_outputs_tone`, `align_end_hands_off_as_a_last_frame_ends`,
+       `crash_never_touches_other_outputs`) wait for a load under a quarter of the cores (`scripts/when-quiet.sh`), but load
+       is a proxy: they pass at load 24 of 24 cores when the load is busy threads alone, and failed at load 7-12 (also
+       alone, under the test lock) when other suites' players, decoders and builds ran beside them. Find which contention
+       breaks them (the GPU, disk IO, memory, the audio graph: `/proc/pressure/*`, `nvidia-smi`, by night for IO), then wait
+       on that measure instead, or make the test judge against its own quiet window like the tone test's.
+
 23. [ ] **Packaging** (first-release blocker): the AUR package `liascape-git` is ready (`scripts/PKGBUILD`,
        `bash scripts/test-aur-publish.sh`). Left:
        - [ ] The AUR upload (`bash scripts/aur-publish.sh --push`): upload with the owner present.

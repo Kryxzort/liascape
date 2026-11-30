@@ -8,8 +8,11 @@
 #   4. the UI matrix: when scripts/matrix-cells-for.sh says FULL, a passing full run of this very commit (the stamp a
 #      run here leaves, or --matrix-result newer than the head) or a run now (none with --skip-matrix); otherwise the
 #      --changed cells. Each
-#      other probe the change edits (`matrix-cells-for.sh --probes`) runs too, with --probe <file>. Failed cells run
-#      again alone: one that passes alone is a load flake (named, landing goes on), one that fails alone stops it;
+#      other probe the change edits (`matrix-cells-for.sh --probes`) runs too, with --probe <file>. A few failed cells run
+#      again, each alone on the same tree (after the cells the change edits, which may leave state behind): all passing alone are load flakes (named here and in the last line, logged by
+#      scripts/flake-log.sh) and the landing goes on. It stops on one that fails, errors or doesn't run alone, on a cell
+#      the change itself adds or edits (scripts/edited-cells.py), on more failed cells than flakes come in, and on a run
+#      that ended before its last cell;
 #   5. the local CodeRabbit review (`coderabbit review --agent --base <branch>`), saved for the lander; findings stop
 #      the landing until they are judged (`--reviewed` reuses the saved review of the same diff); the rate limit or a
 #      missing CLI is said and skipped;
@@ -227,12 +230,34 @@ passing() { grep -E '^MATRIX ' "$1" | tail -n 1 | grep -qE ' fail=0 error=0 .*se
 # another probe prints no MATRIX line: its exit code says, with at least one PASS (an --only that matched nothing
 # proved nothing) and no FAIL / ERROR cell; probe-preview.js and probe-plmenu.js print one PROBE_<NAME> PASS for the whole
 probe_passing() { grep -qE '^(PASS |PROBE_[A-Z]+ PASS)' "$1" && ! grep -qE '^((FAIL|ERROR) |PROBE_[A-Z]+ FAIL)' "$1"; }
+# The most failed cells a run may have and still be judged by reruns: the full runs on record (850 cells) that lost cells to
+# load lost 1 to 4 of them, the one run that was really off lost 28. More is a broken tree or an overloaded machine, and
+# each rerun is a whole stack's start-up. Guard: scripts/test-land-agent.sh § 5e
+MAX_RERUNS=6
+# A failed run whose every cell had its say (else a crash could hide the cells after it): exit 1, a summary whose failures
+# are exactly the named cells, nothing outside a cell (an ERROR line of a probe is its set-up or its timeout).
+run_complete() {  # <log> <exit code> <probe or empty> <number of failed cells>
+  [ "$2" = 1 ] || return 1
+  if [ -n "$3" ]; then
+    grep -qE '^(ERROR|FAIL +(the )?probe( |:))' "$1" && return 1
+    [ "$(grep -E '^[A-Z]+ (pass=[0-9]+ fail=[0-9]+|[0-9]+/[0-9]+ passed)$' "$1" | tail -n 1 \
+      | awk '{ if (sub(/^fail=/, "", $3)) print $3; else { split($2, a, "/"); print a[2] - a[1] } }')" = "$4" ]
+  else
+    grep -q '^ERROR:' "$1" && return 1
+    [ "$(grep -E '^MATRIX ' "$1" | tail -n 1 | sed -nE 's/^MATRIX .*fail=([0-9]+) error=([0-9]+) .*setup=([0-9]+).*/\1 \2 \3/p' | awk '{print $1 + $2 + $3}')" = "$4" ]
+  fi
+}
+# the rerun passed, the cell among its passes (a run that matched no cell, or skipped it, proves nothing)
+alone_passed() {  # <log> <probe or empty> <cell>
+  if [ -n "$2" ]; then probe_passing "$1"; else passing "$1"; fi && sed -nE 's/^PASS +//p' "$1" | grep -qxF -- "$3"
+}
+flakes=""
 escape_re() { printf '%s' "$1" | sed 's/[][\\.*+?^${}()|/]/\\&/g'; }
 run_matrix() {  # <label> <args…>: runs it, reruns failed cells alone; 0 = passed (maybe with flakes)
   local label=$1; shift
   # a probe other than probe-matrix.js (label = its file): its own pass test, cell names and log, the reruns in it
   local probe="" pass=passing cellre='^(FAIL|ERROR|SETUP) .+ × .+' screen=""
-  case "$label" in probe-*.js) probe=$label; pass=probe_passing; cellre='^(FAIL|ERROR) +[^ :]'
+  case "$label" in probe-*.js) probe=$label; pass=probe_passing; cellre='^FAIL +[^ :]'
     # the largest private screen the probe's file asks for (probe-sidebar's look:strip:1920x1080 proves nothing on the
     # default 1400x900), unless the lander set one
     screen=${LIASCAPE_MATRIX_SCREEN:-$(grep -oE 'LIASCAPE_MATRIX_SCREEN=[0-9]+x[0-9]+' "$wt/app/shell/$probe" 2>/dev/null \
@@ -251,20 +276,38 @@ run_matrix() {  # <label> <args…>: runs it, reruns failed cells alone; 0 = pas
   grep -q '^FAIL real network' "$log" && die "the matrix reached a real server (see $log)"
   local cells; cells=$(grep -E "$cellre" "$log" | grep -v '^FAIL real network' | sed -E 's/^(FAIL|ERROR|SETUP) +//' | sort -u || true)
   [ -n "$cells" ] || { tail -n 20 "$log" | sed 's/^/    /' >&2; die "the matrix failed without naming a cell (exit $rc; $log)"; }
-  say "${probe:-matrix}: $(grep -E '^MATRIX ' "$log" | tail -n 1 || echo "exit $rc") — running the failed cells again, each alone"
+  local n; n=$(wc -l <<<"$cells")
+  local named; named=$(sed 's/^/    /' <<<"$cells")
+  run_complete "$log" "$rc" "$probe" "$n" || { tail -n 20 "$log" | sed 's/^/    /' >&2; die "the run ended before its last cell (exit $rc; $log), so no rerun can stand for it; it had failed:
+$named"; }
+  [ "$n" -le "$MAX_RERUNS" ] || die "$n cells failed, more than the $MAX_RERUNS a run loses to load (see $log):
+$named"
+  local edited; edited=$(cd "$wt" && python3 -I "$root/scripts/edited-cells.py" "app/shell/${probe:-probe-matrix.js}" "$mxbase" <<<"$cells") || die "scripts/edited-cells.py failed"
+  [ -z "$edited" ] || die "the change adds or edits these failed cells: they have to pass in the whole run (see $log):
+$(sed 's/^/    /' <<<"$edited")"
+  # a cell the change edits may leave state behind that fails a later one: they run first in each rerun, which then
+  # fails if they do (testing.md § A red result: order-dependent). Guard: scripts/test-land-agent.sh § 5e
+  local before; before=$(cd "$wt" && python3 -I "$root/scripts/edited-cells.py" --patterns "app/shell/${probe:-probe-matrix.js}" "$mxbase") \
+    || die "scripts/edited-cells.py failed"; [ -z "$before" ] || before=$(tr '\n' '|' <<<"$before")
+  say "${probe:-matrix}: $(grep -E '^MATRIX ' "$log" | tail -n 1 || echo "exit $rc") — running the failed cells again, each alone${before:+ after the cells the change edits}"
   local c real="" flaky="" alone
   while IFS= read -r c; do
     alone="$state/matrix-$head-alone.log"
-    if mx "$matrix_cmd --no-build --jobs 1 ${probe:+--probe $(printf '%q' "$probe") }--only $(printf '%q' "^$(escape_re "$c")\$")" >"$alone" 2>&1 && "$pass" "$alone"
-    then flaky+="    $c"$'\n'; else real+="    $c"$'\n'; fi
+    if mx "$matrix_cmd --no-build --jobs 1 ${probe:+--probe $(printf '%q' "$probe") }--only $(printf '%q' "^${before:+(}${before}$(escape_re "$c")${before:+)}\$")" >"$alone" 2>&1 </dev/null && alone_passed "$alone" "$probe" "$c"
+    then flaky+="$c"$'\n'; else real+="    $c"$'\n'; fi
   done <<<"$cells"
-  [ -z "$flaky" ] || { echo "land-agent: passed alone (load flakes; a full run's 6 shards load the machine):"; printf '%s' "$flaky"; }
-  [ -z "$real" ] || die "these cells fail alone too — a real failure (see $log):
+  [ -z "$flaky" ] || { echo "land-agent: passed alone (load flakes; a full run's 6 shards load the machine):"; printf '%s' "$flaky" | sed 's/^/    /'; }
+  [ -z "$real" ] || die "these cells fail alone too (or don't run) — a real failure (see $log):
 $real"
+  while IFS= read -r c; do
+    flakes+="${flakes:+, }${probe:+$probe }$c"
+    FLAKE_LOG="$state/flakes.tsv" bash "$root/scripts/flake-log.sh" add landing "${head:0:12}" "${probe:-probe-matrix.js}" "$c" | sed 's/^/land-agent: /'
+  done < <(printf '%s' "$flaky")
   : > "$state/matrix-$head.$label.ok"
 }
 matrix() {
   local base verdict probes head; base=$(git -C "$wt" merge-base HEAD "$branch"); head=$(git -C "$wt" rev-parse HEAD)
+  mxbase=$base   # what run_matrix compares the cells with
   verdict=$(bash "$wt/scripts/matrix-cells-for.sh" "$base" 2>/dev/null) || die "scripts/matrix-cells-for.sh failed in $wt"
   probes=$(bash "$wt/scripts/matrix-cells-for.sh" --probes "$base" 2>/dev/null) || die "scripts/matrix-cells-for.sh --probes failed in $wt"
   # the probes the change edits: their cells are in no matrix run, the full one included. Guard: scripts/test-land-agent.sh § 5c
@@ -358,4 +401,4 @@ for round in 1 2 3; do
 done
 land
 cleanup
-[ "$dry" = 1 ] && say "dry run: nothing changed" || say "landed $name${ack:+ (leftovers acknowledged: $ack)}"
+[ "$dry" = 1 ] && say "dry run: nothing changed" || say "landed $name${ack:+ (leftovers acknowledged: $ack)}${flakes:+ (load flakes that passed alone: $flakes)}"

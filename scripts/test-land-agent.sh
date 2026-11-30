@@ -3,13 +3,16 @@
 # (its LAND_AGENT_* commands), nothing is pushed (LAND_NO_PUSH). Cases: a dry run moves nothing and runs nothing; a
 # report naming a leftover docs/TODO.md doesn't carry refuses (a queued one, "nothing left" and --ack don't); a real
 # landing over a TODO edit on both sides (the merge driver) with a matrix cell that fails in the full run but passes
-# alone; a cell that fails alone stops it; a changed probe runs that probe (--probe), its failed cells alone in it;
+# alone; a cell that fails alone stops it, so do one that doesn't run alone, one the change edits, a run that died and too
+# many failed cells (what a cell's edit is: scripts/edited-cells.py; the flakes: scripts/flake-log.sh); a changed probe runs that probe (--probe), its failed cells alone in it;
 # --skip-matrix skips only a FULL verdict's run (an edited probe and the changed cells still run); CodeRabbit findings
 # stop it until --reviewed, which reuses the matrix stamp;
 # the rate limit is said and skipped; a code conflict stops with the file named and nothing moved; a docs-only change
 # skips the builds and the matrix; a locked worktree lands but stays.
 #   bash scripts/test-land-agent.sh        LIASCAPE_KEEP_TMP=1 keeps the temp folder (the last line says where)
 set -u
+# no stdin: the matrix stub reads it as a child of the real script might, and the caller's may never end
+exec </dev/null
 ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
 # no test lock: a few seconds of git in a small temp repo, nothing heavy (like scripts/test-merge-docs.sh)
 . "$ROOT/scripts/test-tmp.sh"
@@ -33,22 +36,41 @@ echo "{\"type\":\"complete\",\"status\":\"review_completed\",\"findings\":${CR_F
 S
 cat > "$T/bin/matrix" <<'S'
 #!/usr/bin/env bash
-# a full run fails $MX_CELL; alone (--only) it passes unless MX_ALONE=fail
+# a full run fails $MX_CELL (one a line); alone (--only) each passes unless MX_ALONE=fail (norun: the --only matched nothing;
+# error: no result; MX_ALONE_FAIL: only this one fails)
 echo "matrix $*${LIASCAPE_MATRIX_SCREEN:+ [screen $LIASCAPE_MATRIX_SCREEN]}" >> "$STUB_LOG"
 # the real matrix script rejects an empty argument ("unknown arg ")
 for a in "$@"; do [ -n "$a" ] || { echo "    unknown arg $a"; exit 2; }; done
-# a probe (--probe): PASS / FAIL lines and its exit code, no MATRIX line (as the real probes print); a whole run fails
-# $PX_CELL, alone it passes unless PX_ALONE=fail
+cat >/dev/null   # a child reading the caller's stdin must not eat its list of cells
+only=""; n=0; n1=""; for a in "$@"; do [ -z "$n1" ] || only=$a; n1=""; [ "$a" = --only ] && n1=1; done
+only=$(printf '%s' "$only" | sed -E 's/^\^\(?//; s/\)?\$$//; s/\\//g')   # the cells of an anchored --only: ^(a|b)$
+last=${only##*|}   # the cell being rerun (the cells the change edits come first)
+# a probe (--probe): PASS / FAIL lines, its <NAME> pass=… fail=… line and exit code, no MATRIX line (as the real probes
+# print); a whole run fails $PX_CELL (PX_MODE=died: it ends without its summary; setup: its set-up threw), alone it passes
+# unless PX_ALONE=fail / norun
 case " $* " in
-  *" --probe "*" --only "*) [ "${PX_ALONE:-pass}" = fail ] && { echo "FAIL  $PX_CELL"; exit 1; }; echo "PASS  $PX_CELL"; exit 0 ;;
+  *" --probe "*" --only "*) case "${PX_ALONE:-pass}" in
+      fail) echo "FAIL  $last"; echo "STUB pass=0 fail=1"; exit 1 ;;
+      norun) echo "PASS  another:cell"; echo "STUB pass=1 fail=0"; exit 0 ;; esac
+    echo "PASS  $last"; echo "STUB pass=1 fail=0"; exit 0 ;;
   *" --probe "*) [ -z "${PX_WHOLE:-}" ] || { echo "PROBE_PREVIEW $PX_WHOLE"; exit 0; }
-                 echo "PASS  lib:click"; [ -n "${PX_CELL:-}" ] && { echo "FAIL  $PX_CELL"; echo "        - a stub violation"; exit 1; }; exit 0 ;;
-  *" --only "*) [ "${MX_ALONE:-pass}" = fail ] && { echo "FAIL $MX_CELL"; echo "MATRIX pass=0 fail=1 error=0 skip=0 setup=0 known=0"; exit 1; }
-                echo "MATRIX pass=1 fail=0 error=0 skip=0 setup=0 known=0"; exit 0 ;;
+    echo "PASS  lib:click"; [ -n "${PX_CELL:-}" ] || { echo "STUB pass=1 fail=0"; exit 0; }
+    while IFS= read -r c; do echo "FAIL  $c"; echo "        - a stub violation"; n=$((n + 1)); done <<<"$PX_CELL"
+    case "${PX_MODE:-}" in died) exit 139 ;; setup) echo "ERROR setup: a stub throw"; n=$((n + 1)) ;; killed) exit 1 ;; esac
+    echo "STUB pass=1 fail=$n"; exit 1 ;;
+  *" --only "*) case "${MX_ALONE:-pass}" in
+      fail) echo "FAIL  $last"; echo "MATRIX pass=0 fail=1 error=0 skip=0 setup=0 known=0"; exit 1 ;;
+      error) echo "ERROR $last"; echo "MATRIX pass=0 fail=0 error=1 skip=0 setup=0 known=0"; exit 1 ;;
+      norun) echo "MATRIX pass=0 fail=0 error=0 skip=0 setup=0 known=0"; exit 0 ;; esac
+    [ "${MX_ALONE_FAIL:-}" = "$last" ] && { echo "FAIL  $last"; echo "MATRIX pass=0 fail=1 error=0 skip=0 setup=0 known=0"; exit 1; }
+    echo "PASS  $last"; echo "MATRIX pass=1 fail=0 error=0 skip=0 setup=0 known=0"; exit 0 ;;
 esac
 [ "${MX_MODE:-}" = abort ] && { echo "ABORT: the backend did not start"; exit 1; }
-if [ -n "${MX_CELL:-}" ]; then echo "== failures (all shards)"; echo "FAIL $MX_CELL"; echo "        - a stub violation"
-  echo "MATRIX pass=9 fail=1 error=0 skip=0 setup=0 known=0"; exit 1; fi
+if [ -n "${MX_CELL:-}" ]; then
+  echo "== failures (all shards)"
+  while IFS= read -r c; do echo "FAIL $c"; echo "        - a stub violation"; n=$((n + 1)); done <<<"$MX_CELL"
+  # died: one shard ended without its summary, so its later cells never ran (test-ui-matrix.sh counts it as an error)
+  echo "MATRIX pass=9 fail=$n error=$([ "${MX_MODE:-}" = died ] && echo 1 || echo 0) skip=0 setup=0 known=0"; exit 1; fi
 echo "MATRIX pass=10 fail=0 error=0 skip=0 setup=0 known=0"
 S
 chmod +x "$T/bin/coderabbit" "$T/bin/matrix"
@@ -63,6 +85,7 @@ cd "$R" || exit 1
 git init -q -b lp-player
 git config merge.liascape-docs.driver "python3 $ROOT/scripts/merge-docs.py %O %A %B"
 cp "$ROOT/scripts/land.sh" "$ROOT/scripts/land-agent.sh" "$ROOT/scripts/matrix-cells-for.sh" scripts/
+cp "$ROOT/scripts/edited-cells.py" "$ROOT/scripts/flake-log.sh" scripts/
 printf '#!/usr/bin/env bash\necho "RESULT problems=0"\n' > scripts/check-rules.sh
 printf 'docs/TODO.md merge=liascape-docs\n' > .gitattributes
 printf '.claude/worktrees/\nbuild-out/\n' > .gitignore
@@ -80,6 +103,40 @@ echo 'export const store = 1;' > app/ui/src/store.ts
 echo 'export const Card = 1;' > app/ui/src/components/CardPreview.tsx
 echo 'class X { int a = 1; }' > src/x.cs
 printf '// the sidebar probe (LIASCAPE_MATRIX_SCREEN=1920x1080 for one picture)\n// look:strip: run with LIASCAPE_MATRIX_SCREEN=2560x1440\n' > app/shell/probe-sidebar.js; echo '// the hidden probe' > app/shell/probe-hidden.js
+cat > app/shell/probe-cells.js <<'X'
+const cell = async (name, fn) => {
+  console.log(name, await fn());
+};
+const STUB = `
+  window.answer = 1;
+`;
+const PANEL = "panel";
+const openPanel = async () => {
+  await click(PANEL);
+};
+app.whenReady().then(async () => {
+  await load(STUB);
+  await cell("a:open", async () => {
+    await openPanel();
+  });
+  for (const m of ["on", "off"]) {
+    await cell(`a:motion:${m}`, async () => {
+      check(m);
+    });
+  }
+  await cell("b:other", async () => {
+    check(1);
+  });
+});
+X
+cat > app/shell/probe-matrix.js <<'X'
+C["cardApply"] = { async run(c) {
+  go(1);
+} };
+C["next"] = { async run(c) {
+  go(2);
+} };
+X
 git add .gitattributes .gitignore docs scripts app src; git commit -qm base
 
 steps() { cat "$T/steps" 2>/dev/null | tr '\n' ' '; }
@@ -245,6 +302,81 @@ land "$U" --skip-review "case 5d" --skip-matrix "nightly run"
   || bad "--skip-matrix full: $(grep '^matrix' "$T/steps") / $out"
 [ $code = 0 ] && [ "$(git -C "$R" log -1 --format=%s lp-player)" = "Change The Store Once More" ] && ok "the full-verdict change lands under --skip-matrix" \
   || bad "--skip-matrix full landing: exit $code: $out"
+
+# ---- 5e. a failed cell run again alone: which landings a rerun may stand for ----
+E=$R/.claude/worktrees/agent-flakes; mkagent agent-flakes
+echo 'export const store = 5;' > "$E/app/ui/src/store.ts"; commit_in "$E" "Change The Store For Flakes" app/ui/src/store.ts
+ebase=$(tip); two=$'idle × cardApply\nsingle × next'
+# a case that has to stop: no stamp of an earlier one, and a review finding behind the matrix, so one that passes exits 4
+stop() { rm -f "$T"/state/matrix-*.ok; CR_FINDINGS=1 land "$@"; }
+stays() { [ $code = 1 ] && [ "$(tip)" = "$ebase" ]; }
+MX_CELL=$two MX_ALONE_FAIL="single × next" stop "$E"
+stays && grep -q "fail alone too" <<<"$out" && grep -A9 "fail alone too" <<<"$out" | grep -q "single × next" \
+  && ok "one of two failing alone stops it (each was run)" || bad "two, one fails twice: exit $code: $out"
+MX_CELL="idle × cardApply" MX_ALONE=norun stop "$E"
+stays && ok "a rerun that ran no cell stops it" || bad "rerun ran nothing: exit $code: $out"
+MX_CELL="idle × cardApply" MX_ALONE=error stop "$E"
+stays && ok "a rerun that errors stops it" || bad "rerun errors: exit $code: $out"
+MX_CELL="idle × cardApply" MX_MODE=died stop "$E"
+stays && grep -q "ended before its last cell" <<<"$out" && ! grep -q -- --only "$T/steps" && ok "a shard that died stops it, nothing run again" \
+  || bad "dead shard: exit $code: $out"
+MX_CELL=$(for i in 1 2 3 4 5 6 7; do echo "idle × c$i"; done) stop "$E"
+stays && grep -q "7 cells failed" <<<"$out" && ! grep -q -- --only "$T/steps" && ok "more failed cells than load loses stop it, none run again" \
+  || bad "seven failures: exit $code: $out"
+MX_CELL=$two land "$E" --skip-review "case 5e"
+[ $code = 0 ] && [ "$(git -C "$R" log -1 --format=%s lp-player)" = "Change The Store For Flakes" ] && ok "two cells that fail once and pass alone land" \
+  || bad "two flakes: exit $code: $out"
+tail -n 1 <<<"$out" | grep -q "passed alone: idle × cardApply, single × next" && ok "the landing's last line names them" || bad "last line: $(tail -n 1 <<<"$out")"
+[ "$(grep -c "landing.*probe-matrix.js.*single × next" "$T/state/flakes.tsv" 2>/dev/null)" = 1 ] && ok "the flake log has them" || bad "flake log: $(cat "$T/state/flakes.tsv" 2>&1)"
+
+# the probes: the same, and the cells the change itself edits
+F=$R/.claude/worktrees/agent-cells; mkagent agent-cells
+sed -i 's/check(1);/check(2);/' "$F/app/shell/probe-cells.js"; commit_in "$F" "Tighten The Other Cell" app/shell/probe-cells.js
+ebase=$(tip)
+PX_CELL="b:other" stop "$F"
+stays && grep -q "the change adds or edits" <<<"$out" && grep -q "    b:other" <<<"$out" && ! grep -q -- --only "$T/steps" \
+  && ok "an edited cell that fails in the whole run stops it, however it does alone" || bad "edited cell: exit $code: $out"
+PX_CELL="a:open" PX_ALONE=norun stop "$F"
+stays && ok "a probe rerun that ran another cell stops it" || bad "probe rerun ran another: exit $code: $out"
+for m in died setup killed; do
+  PX_CELL="a:open" PX_MODE=$m stop "$F"
+  stays && grep -q "ended before its last cell" <<<"$out" && ! grep -q -- --only "$T/steps" && ok "a probe that $m before its last cell stops it" \
+    || bad "probe $m: exit $code: $out"
+done
+PX_CELL="a:open" land "$F" --skip-review "case 5e"
+[ $code = 0 ] && [ "$(git -C "$R" log -1 --format=%s lp-player)" = "Tighten The Other Cell" ] && ok "a cell the change leaves alone is still a flake in an edited probe" \
+  || bad "unedited cell: exit $code: $out"
+grep -qF -- '--only ^(b:other|a:open)$' "$T/steps" && ok "its rerun runs the cells the change edits first (order-dependence)" \
+  || bad "rerun order: $(grep -- --only "$T/steps")"
+H=$R/.claude/worktrees/agent-mxcells; mkagent agent-mxcells
+sed -i 's/go(2);/go(3);/' "$H/app/shell/probe-matrix.js"; commit_in "$H" "Change The Next Cell" app/shell/probe-matrix.js
+ebase=$(tip)
+MX_CELL="single × seq:mute+next" stop "$H"
+stays && grep -q "the change adds or edits" <<<"$out" && ok "an edited matrix cell (in a sequence too) has to pass in the whole run" || bad "edited matrix cell: exit $code: $out"
+MX_CELL="idle × cardApply" land "$H" --skip-review "case 5e"
+[ $code = 0 ] && ok "another matrix cell is a flake" || bad "unedited matrix cell: exit $code: $out"
+# what counts as edited, read straight from the diff
+edited() {  # <sed script>: the fixture probe's cells that edit changes
+  git -C "$R" show lp-player:app/shell/probe-cells.js | sed "$1" > "$R/app/shell/probe-cells.js"
+  (cd "$R" && printf '%s\n' a:open a:motion:on b:other b:new | python3 -I "$ROOT/scripts/edited-cells.py" app/shell/probe-cells.js lp-player | tr '\n' ' ')
+  git -C "$R" show lp-player:app/shell/probe-cells.js > "$R/app/shell/probe-cells.js"
+}
+is() { local got; got=$(edited "$2"); [ "$got" = "$3" ] && ok "edited cells: $1" || bad "edited cells: $1: got '$got', want '$3'"; }
+is "a helper's are the cells naming it" 's/click(PANEL)/click("other")/' "a:open "
+is "a constant's are the cells naming a helper that reads it" 's/PANEL = "panel"/PANEL = "other"/' "a:open "
+is "a removed line of a cell" '/check(m);/d' "a:motion:on "
+is "a loop's are the cells in it" 's/\["on", "off"\]/["on"]/' "a:motion:on "
+is "a new one, not its neighbours" 's/^  await cell("b:other"/  await cell("b:new", go);\n&/' "b:new "
+is "set-up no cell names, and a comment, are none's" 's/window.answer = 1/window.answer = 2/; s|^  await load|  // why\n  await load|' ""
+echo 'await cell("z", go);' > "$R/app/shell/probe-z.js"
+[ "$(cd "$R" && echo z | python3 -I "$ROOT/scripts/edited-cells.py" app/shell/probe-z.js lp-player)" = z ] && ok "edited cells: a new probe's are all of them" || bad "edited cells: new probe"
+rm "$R/app/shell/probe-z.js"
+# the flake log sees a second run
+export FLAKE_LOG=$T/fl.tsv; fl() { bash "$ROOT/scripts/flake-log.sh" "$@"; }
+[ -z "$(fl add nightly aaa probe-matrix.js "idle × next")" ] && [ -z "$(fl add nightly aaa probe-matrix.js "idle × next")" ] \
+  && fl add landing bbb probe-matrix.js "idle × next" | grep -q "failed in 2 runs" && fl list | grep -q "^2 run(s).*idle × next.*AGAIN" \
+  && ok "a flake seen in a second run is said, the same run twice isn't" || bad "flake log: $(fl list)"
+unset FLAKE_LOG
 
 # ---- 6. a code conflict stops with the file named, nothing moved ----
 C=$R/.claude/worktrees/agent-c; mkagent agent-c

@@ -30,8 +30,12 @@ main checkout (it must have lp-player checked out and no uncommitted tracked cha
 - Not a leftover (a word match on something done, a note with no product work) → `--ack '<why>'`; the reason is printed.
 
 ## 4. A matrix failure
-- Cells that passed alone are listed as load flakes: nothing to do.
-- A cell that fails alone: rerun it on lp-player too (`.claude/rules/testing.md` § A red result). Fails on both → older
+- Up to 6 failed cells run again, each alone after the cells the change edits. All pass: load flakes, listed, named in the last line (put them in your
+  report) and logged; a `flake-log:` line says one failed in an earlier run too: queue its item (fix or delete) now.
+- "the change adds or edits these failed cells": they have to pass in the whole run. Back to the agent: the cell depends on
+  the ones before it or on timing. "ended before its last cell" or more than 6 failed: no rerun judges that; read the log
+  (a crash, a timeout, an overloaded machine), then run the landing again once the cause is gone.
+- A cell that fails alone (or doesn't run alone): rerun it on lp-player too (`.claude/rules/testing.md` § A red result). Fails on both → older
   than the branch: a TODO item with the cell and its cause; a cell of the full run is then passed with `--skip-matrix
   '<cell> fails on lp-player too, queued'`, but a changed cell or an edited probe's cell runs even so: fix it on lp-player
   first. Fails only on the branch → back to the agent with the cell and the log the script named.

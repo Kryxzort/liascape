@@ -10,8 +10,8 @@ Every command below is hermetic unless marked; run anything over ~30 s in the ba
 machine-wide lock (`scripts/test-lock.sh`, `.claude/rules/testing.md` § One heavy run at a time).
 - Backend build: `dotnet build src/backend`
 - UI build + lint (both clean; keep them clean before every commit): `cd app/ui && npm run build && npm run lint`
-- Player tests: `bash scripts/test-lock.sh env -u LD_LIBRARY_PATH nix develop -c cargo nextest run --manifest-path src/player/Cargo.toml` (one process per test, hung tests killed, flaky ones retried and reported as FLAKY: `src/player/.config/nextest.toml`; this machine's shell carries a stray `LD_LIBRARY_PATH` that breaks native links)
-- UI matrix: `bash scripts/test-ui-matrix.sh --changed` before a commit, the full run before a merge; one area: `--probe probe-<area>.js` (the bare file name, from `app/shell/`) (skill `ui-verify`)
+- Player tests: `bash scripts/test-player.sh` (arguments go to nextest, `-E 'test(=name)'`; `cargo nextest run` in the dev shell under the test lock: one process per test, hung tests killed, flaky ones retried and reported as FLAKY, timing tests wait for a quiet machine or are named as skipped for load, exit 75: `src/player/.config/nextest.toml`; this machine's shell carries a stray `LD_LIBRARY_PATH` that breaks native links)
+- UI matrix: by day only the cells a change touches, named: `bash scripts/test-ui-matrix.sh [--probe probe-<area>.js] --only '<regex>'` (the bare file name, from `app/shell/`); the landing adds the `--changed` cells, the nightly run the full matrix and whole probes, and main moves only after one (skill `ui-verify`)
 - Adapter integration test: `bash scripts/test-liascape-player-adapter.sh [--no-build]`
 - Adapter self-test: `LIASCAPE_PLAYER_BIN=src/player/target/debug/liascape-player dotnet run --project src/backend -- player-selftest`
 - Browse's sources against saved pages, and their downloads into a private library (no network): `dotnet run --project src/backend -- scraper-selftest`
@@ -40,6 +40,7 @@ machine-wide lock (`scripts/test-lock.sh`, `.claude/rules/testing.md` § One hea
 - No name lookup leaves a hermetic suite's namespace (nscd's socket hidden; getent and .NET's resolver): `bash scripts/test-hermetic-dns.sh`
 - Rules and docs: `bash scripts/check-rules.sh`
 - The TODO / decisions merge driver (block-level, no conflict when branches touch different items): `bash scripts/test-merge-docs.sh`
+- The player's timing tests on a busy machine, and the flake log (fake load, a stub nextest): `bash scripts/test-when-quiet.sh`
 - Landing an agent's branch (`scripts/land-agent.sh`, skill `land-agent`: dry run, leftovers refused, flakes, findings, a conflict) and the hooks in `.claude/hooks/`: `bash scripts/test-land-agent.sh`
 - Dev stack (NOT hermetic — the owner's session): `bash scripts/dev.sh` / `bash scripts/dev-stop.sh`
 - Agent window (NOT hermetic — its own headless compositor, sandboxed backend, Vite and CDP port; it never writes to the session's Hyprland; CDP scripts and benches drive it, never the owner's window): `bash scripts/agent-window.sh up|status|down`

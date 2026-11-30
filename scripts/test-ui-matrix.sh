@@ -22,7 +22,7 @@
 #                                  [--changed [<rev>]]
 #   --changed: only the cells the change can affect (scripts/matrix-cells-for.sh maps changed files → cells;
 #   no rev = the uncommitted change, <rev> = everything since it). Central files mean the full matrix, docs
-#   and areas the matrix doesn't cover mean none. Use it before a commit; the full run is the merge gate.
+#   and areas the matrix doesn't cover mean none. The landing runs it; the full run is the nightly's and main's gate.
 #   --ui-dir: drive an already-built UI bundle instead of building this tree's (e.g. an older commit's,
 #   to show a UI-side fix RED)
 #   --jobs N (default 6, env LIASCAPE_MATRIX_JOBS): N complete hermetic stacks in parallel, each running every

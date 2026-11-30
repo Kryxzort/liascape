@@ -21,7 +21,7 @@ you touch before changing a recipe, a source or the runtime.
   model: `docs/player/architecture.md`.
 
 ## Build and test
-- Run the suite as `cd src/player && env -u LD_LIBRARY_PATH nix develop -c cargo test -q`: the shell's stray
+- Run tests with `bash scripts/test-player.sh` (`-E 'test(=name)'` for one), anything else as `env -u LD_LIBRARY_PATH nix develop -c …`: the shell's stray
   `LD_LIBRARY_PATH` breaks native links; never "fix" a link or EGL problem by setting it or
   `__EGL_VENDOR_LIBRARY_DIRS`.
 - Keep `src/player/src/lib.rs` to `pub mod` lines only (plus the one `#[cfg(test)] mod test_tmp;`); put logic in the module.

@@ -5,6 +5,10 @@ paths:
   - "scripts/matrix-cells-for.sh"
   - "app/shell/probe-*.js"
   - "src/player/tests/**"
+  - "src/player/.config/nextest.toml"
+  - "scripts/when-quiet.sh"
+  - "scripts/flake-log.sh"
+  - "scripts/edited-cells.py"
   - "src/backend/Player/LiascapePlayerSelfTest.cs"
   - "src/backend/Web/SteamSelfTest.cs"
   - "src/backend/Scrapers/ScraperSelfTest.cs"
@@ -72,6 +76,14 @@ Hermetic setup (own HOME, backend, player, audio): `CLAUDE.md` § Hard rules.
 - A failed shell run keeps only what a human reads (`*.log`, `*.png`, `*.jsonl`, `*.txt`) under `/tmp/liascape-fail-*` (the
   matrix: `/tmp/liascape-mx-last`) and prints the path on its last line. A run you own and no longer need: delete it.
 
+## What runs when
+- By day an agent runs only the cells its change touches, named (`--only '<cell>|<cell>'`, with `--probe <file>` for a
+  probe's), or one suite or test: never a whole probe, the full matrix or the full player suite. Those are the nightly run's.
+- The landing (`scripts/land-agent.sh`) runs the rest by day: the `--changed` cells and each probe the branch edits, whole.
+  A cell the branch adds or edits has to pass in that run, so make it pass after its neighbours, not only alone.
+- A nightly run is green only when everything ran: a test skipped for load (`PLAYER INCOMPLETE`, exit 75) or a probe that
+  ended early leaves it incomplete for those, and main doesn't move until they have passed.
+
 ## One heavy run at a time
 - Every `scripts/test-*.sh` and `scripts/bench-live-ui.mjs` take the machine's test lock (`scripts/test-lock.sh`): a second
   run waits its turn and says who holds it. Run anything else heavy through it too: `bash scripts/test-lock.sh <command>`
@@ -82,6 +94,9 @@ Hermetic setup (own HOME, backend, player, audio): `CLAUDE.md` § Hard rules.
   a page replaced by hot reload leaves its promises pending forever, and it holds the lock (the wrapper's ceiling is 90 min).
 - A perf or count failure seen while the machine was loaded (`uptime`'s load above the core count) proves nothing: rerun it
   under the lock before reporting it.
+- A player test that judges wall-clock pacing goes in both lists of `src/player/.config/nextest.toml`: it runs last, alone,
+  once the load average is under a quarter of the cores, at least 2 (`scripts/when-quiet.sh`, at most 2 min; its header has the measurement), else it is skipped for load by name. Only a
+  test seen failing for the machine belongs there. Guard: `scripts/test-when-quiet.sh`.
 
 ## liascape-player tests (`src/player/tests/`)
 - Set `RLIMIT_CORE` 1 on every process a test spawns (0 still runs systemd-coredump and pops crash dialogs), and put
@@ -99,6 +114,10 @@ Hermetic setup (own HOME, backend, player, audio): `CLAUDE.md` § Hard rules.
   older than your change; fails only on yours = yours; passes alone = load flake (the matrix runs 6 shards), or
   order-dependent: rerun it after the shard's earlier cells (`--jobs 1 --only '<earlier>|<cell>'`). A cell sets up all it
   relies on (window, settings, panels) and passes alone too (probe-sidebar `lib:reflow`: the filter column it closes).
+- A load flake (failed in a run, passed alone) is logged: `land-agent.sh` and `test-player.sh --nightly` do it, a nightly
+  matrix cell by hand (`bash scripts/flake-log.sh add nightly <head> <probe file> '<cell>'`; `list` shows all). One that
+  fails under load in a second run gets its own `docs/TODO.md` item the same day: fix it, or delete it when it guards
+  nothing a cheaper test doesn't. Never automatic, and nobody deletes one without that item.
 - Find the cause before touching a threshold or a timeout. Never skip, delete or disable a failing check to get green.
 - A failure that's real but not yours goes in `docs/TODO.md` with its cell name and cause; a cell whose expectation waits on
   an owner decision goes in `KNOWN` (`app/shell/probe-matrix.js`) with the reason, never silently.

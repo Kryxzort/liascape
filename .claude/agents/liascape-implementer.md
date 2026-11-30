@@ -18,9 +18,13 @@ table); they bind you. The session that started you lands your branch with `scri
   into the main checkout's `node_modules`.
 
 ## Build and test
-- Native and .NET builds run in the dev shell, heavy runs (player tests, the UI matrix, a hermetic suite, a bench) under
+- Native and .NET builds run in the dev shell, heavy runs (UI matrix cells, a hermetic suite, a bench) under
   the machine's test lock: `bash scripts/test-lock.sh env -u LD_LIBRARY_PATH nix develop -c <command>` (`CLAUDE.md`
   § Verify your work; `.claude/rules/testing.md` § One heavy run at a time).
+- Run only what your change touches: its probe cells by name (`bash scripts/test-ui-matrix.sh --probe <file> --only
+  '<cell>|<cell>'`, matrix cells without `--probe`), its player tests (`bash scripts/test-player.sh -E 'test(=name)'`),
+  its suite. Never a whole probe, the full matrix or the full player suite unless the brief says so: those are the
+  nightly run's, the `--changed` cells the landing's (`.claude/rules/testing.md` § What runs when).
 - Run anything over ~30 s in the background and wait for its exit.
 - Work test-first: show each new check RED on the old code, then GREEN (`.claude/rules/testing.md`).
 - A UI change follows the checklist at the top of `.claude/rules/ui/design.md`, gets a probe cell and is verified with

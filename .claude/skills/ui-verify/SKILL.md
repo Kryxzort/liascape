@@ -9,10 +9,10 @@ Everything runs in the hermetic stack of `scripts/test-ui-matrix.sh` (own HOME, 
 drive the owner's running app. Run long jobs in the background and wait on their exit.
 
 ## 1. Pick the run
-- Before a commit: `bash scripts/test-ui-matrix.sh --changed` (only the cells the change can affect; `scripts/matrix-cells-for.sh` explains the mapping).
-- One area: `bash scripts/test-ui-matrix.sh --probe probe-sidebar.js` (or `probe-layout.js`, `probe-plbar.js`, `probe-filters.js`, `probe-steam.js`, `probe-health.js`, `probe-expert.js`, `probe-plmenu.js`, `probe-preview.js`, `probe-settings.js`, `probe-presence.js`); `--only '<regex>'` narrows to cells.
+- While working and before a commit: only the cells the change touches, named: `--only '<regex>'` (`scripts/matrix-cells-for.sh` prints the matrix cells a change can affect and the probes; pick from them). Never a whole probe by day.
+- A probe's cells: `bash scripts/test-ui-matrix.sh --probe probe-sidebar.js --only 'lib:reflow|preview:'` (or `probe-layout.js`, `probe-plbar.js`, `probe-filters.js`, `probe-steam.js`, `probe-health.js`, `probe-expert.js`, `probe-plmenu.js`, `probe-preview.js`, `probe-settings.js`, `probe-presence.js`).
 - Layout at many sizes: add `LIASCAPE_MATRIX_SCREEN=2560x1440`.
-- Before a merge or a release build: the full run (`--jobs 6` default; `--jobs 2` + `LIASCAPE_MATRIX_NICE=1` while the owner works).
+- The landing runs the `--changed` cells and each edited probe whole. The nightly run, and one before a merge to main or a release build, is the full one, the full matrix and every probe whole (`--jobs 6` default; `--jobs 2` + `LIASCAPE_MATRIX_NICE=1` while the owner works).
 - Last line `MATRIX …`; results and screenshots in `$LIASCAPE_MATRIX_OUT` (default: a dir printed at the end).
 
 ## 2. A new element needs its own cell
