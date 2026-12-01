@@ -30,7 +30,8 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        (`player.vram_low_mode`, beside the modes there now; live, like every setting). With it, a wallpaper that doesn't fit
        gives its place to a light one and comes back when memory allows: a timed playlist goes to its next item that fits; a
        single wallpaper, or a playlist where nothing fits, shows a light stand-in (a picture or a video; which one, and
-       whether the user picks it, is settled in the brainstorm). Composes with manual next / previous, random, advance on
+       whether the user picks it, is settled in the brainstorm). It switches only once memory has stayed low for 10 s, so a
+       short spike doesn't (until then the hold acts as `stop` does now: the last frame, memory freed). Composes with manual next / previous, random, advance on
        end, restore, and a transition already running, which finishes instead of stopping half-way in every mode (a 3.65 GB
        scene was held at 84 % of the running effect for an hour on an 8 GB card). The now-playing line says why.
        Also `vram.held` logs again on every re-check (200 events in 44 min): once per hold. And agent rigs
