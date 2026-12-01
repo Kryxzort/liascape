@@ -26,6 +26,12 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        a dbusmenu menu (noctalia 4 hides it after every `triggered()`; the protocol has no keep-open flag), so the Volume
        submenu offers preset levels (0 / 25 / 50 / 75 / 100 %, the current one ticked), one pick and done. Guard:
        scripts/test-tray.sh.
+39. [ ] The low-VRAM hold freezes a timed playlist mid-transition: a scene that needs more than is free (3.65 GB scene on
+       an 8 GB card) was held at 84 % of the running effect for an hour. Decide and build: the held item's turn in a timed
+       rotation goes to the next item that fits, and a hold never leaves a transition stopped half-way on screen. Also
+       `vram.held` logs again on every re-check (200 events in 44 min): once per hold.
+       Agent rigs (`agent-window.sh`) idle with the owner's card: take them down when their owner waits, and refuse `up`
+       while free VRAM is under 2.5 GB.
 4. [ ] (owner) Browse feels slow: the rest, now that the card pictures wait on neither the resolver nor each other
        (`scripts/test-card-pictures.sh`, matrix `browse:gifAfterStill`), a search's way back and a search made again
        show the list kept from lately (probe-steam `browse:recent`) and the placeholders ask nothing in a search's typing
