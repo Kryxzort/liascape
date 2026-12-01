@@ -25,7 +25,7 @@ drive the owner's running app. Run long jobs in the background and wait on their
 - Check that only transform / opacity / filter animate (`el.getAnimations()`).
 
 ## 4. Look at it
-- Capture mid-animation shots (`win.webContents.capturePage()` during the transition, as the probes' `shot()` helpers do) and OPEN them with the Read tool — at least the start, the middle and the end, plus `no-glow` and `bg-live` variants.
+- Capture mid-animation shots (`win.webContents.capturePage()` during the transition, as the probes' `shot()` helpers do): at least the start, the middle and the end, plus `no-glow` and `bg-live` variants. Open them as one labelled contact sheet, not one Read per shot: `montage <shots> -tile 3x -geometry 640x+4+4 -label '%f' sheet.png` (ImageMagick), then a full-size crop only where the sheet shows something to check. Each image stays in your context for every later call.
 - Look for: hard-coded colours on a theme switch, a glow missing next to glowing neighbours, an element popping in, a white native control, an off-centre icon, text unreadable over the live wallpaper.
 
 ## 5. Report

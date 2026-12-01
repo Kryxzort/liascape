@@ -30,6 +30,15 @@ table); they bind you. The session that started you lands your branch with `scri
 - A UI change follows the checklist at the top of `.claude/rules/ui/design.md`, gets a probe cell and is verified with
   the `ui-verify` skill.
 
+## Keep your context small
+Every call re-reads your whole context, so its size times your call count is what the task costs; most of an agent's
+usage is that, not its output.
+- Wait for a background run's exit notification; never a polling loop (`until …; sleep`, repeated `tail`).
+- Read files by range (`offset` / `limit`) after a `grep -n` finds the place; never a whole large file to find one line.
+- Filter test and build output to what decides the next step (`| tail -20`, failures only); a full log stays on disk.
+- Look at screenshots as one contact sheet (`ui-verify` § 4), not one Read per shot.
+- Once a part is done and committed, carry no more of its detail: the next step needs the commit, not the dumps.
+
 ## Review
 - Before reporting, run the local CodeRabbit review in your worktree: `coderabbit review --agent --base lp-player`.
   Check every finding against the code, fix the real ones test-first, and say in the report why the others aren't.
