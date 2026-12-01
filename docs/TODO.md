@@ -26,12 +26,15 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        a dbusmenu menu (noctalia 4 hides it after every `triggered()`; the protocol has no keep-open flag), so the Volume
        submenu offers preset levels (0 / 25 / 50 / 75 / 100 %, the current one ticked), one pick and done. Guard:
        scripts/test-tray.sh.
-39. [ ] The low-VRAM hold freezes a timed playlist mid-transition: a scene that needs more than is free (3.65 GB scene on
-       an 8 GB card) was held at 84 % of the running effect for an hour. Decide and build: the held item's turn in a timed
-       rotation goes to the next item that fits, and a hold never leaves a transition stopped half-way on screen. Also
-       `vram.held` logs again on every re-check (200 events in 44 min): once per hold.
-       Agent rigs (`agent-window.sh`) idle with the owner's card: take them down when their owner waits, and refuse `up`
-       while free VRAM is under 2.5 GB.
+39. [ ] (owner) Low VRAM can switch to a light wallpaper instead of freezing: one more choice of the low-VRAM setting
+       (`player.vram_low_mode`, beside the modes there now; live, like every setting). With it, a wallpaper that doesn't fit
+       gives its place to a light one and comes back when memory allows: a timed playlist goes to its next item that fits; a
+       single wallpaper, or a playlist where nothing fits, shows a light stand-in (a picture or a video; which one, and
+       whether the user picks it, is settled in the brainstorm). Composes with manual next / previous, random, advance on
+       end, restore, and a transition already running, which finishes instead of stopping half-way in every mode (a 3.65 GB
+       scene was held at 84 % of the running effect for an hour on an 8 GB card). The now-playing line says why.
+       Also `vram.held` logs again on every re-check (200 events in 44 min): once per hold. And agent rigs
+       (`agent-window.sh`): `up` refuses while free VRAM is under 2.5 GB, and an idle rig is taken down.
 4. [ ] (owner) Browse feels slow: the rest, now that the card pictures wait on neither the resolver nor each other
        (`scripts/test-card-pictures.sh`, matrix `browse:gifAfterStill`), a search's way back and a search made again
        show the list kept from lately (probe-steam `browse:recent`) and the placeholders ask nothing in a search's typing
