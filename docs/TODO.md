@@ -33,11 +33,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        scene was held at 84 % of the running effect for an hour on an 8 GB card). The now-playing line says why.
        Also `vram.held` logs again on every re-check (200 events in 44 min): once per hold. And agent rigs
        (`agent-window.sh`): `up` refuses while free VRAM is under 2.5 GB, and an idle rig is taken down.
-43. [ ] Glow off: two hovers show only as their glow, so with Glow effects off nothing says the pointer is on them
-       (probe-look `glowOff:hover`, nightly, red for both): Settings' Mute wallpapers button while it is on
-       (`.side-mute.on`) and Browse's Filters button while its panel is open or a filter is on (`.ss-filter.on`). Give
-       each a hover its neighbours have without a glow (a fill, a border).
-
 45. [ ] probe-filters `search:keep` fails under load and passes alone (twice in the flake log): at 840 px, after a blur
        holding "k1" the search reads folded where it should stay open. Find whether the blur lands before the held query
        is seen (an order the load exposes) and fix it, or delete the cell if a cheaper one guards the same.

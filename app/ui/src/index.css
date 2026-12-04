@@ -1520,6 +1520,7 @@ input[type=range]:focus-visible { outline: none; }
 :root.no-glow .side-chip > svg.lucide { filter: none; }
 :root.no-glow .wf-grp::before, :root.no-glow .wf-seg.e[aria-checked="true"] { box-shadow: none; }
 :root.no-glow :is(.ss-filter, .ss-filter.on, .ss-filter:hover, .ss-n) { box-shadow: none; }
+:root.no-glow .ss-filter.on:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
 :root.no-glow .seg .seg-hl, :root.no-glow .seg:has(.seg-opt.on:hover) .seg-hl { box-shadow: none; }
 :root.no-glow :is(.ord-item:hover, .ord-item.dragging, .ord-mv:hover) { box-shadow: none; }
 
@@ -1790,6 +1791,7 @@ input[type=range]:focus-visible { outline: none; }
 .side-mute:hover { border-color: var(--accent); box-shadow: var(--glow-sm); }
 .side-mute.on { color: var(--accent-fg); background: var(--accent); border-color: var(--accent); }
 :root.no-glow .side-mute:hover { box-shadow: none; }
+:root.no-glow .side-mute.on:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
 /* "open in your own player" (SidePanel.tsx SideOpen): the mute chip's twin in the opposite corner — its size, inset,
    material and hover (keep the two in step: the probe compares them). It shows only while the Video / GIF layer is
    picked, fading with the switch; hidden it takes no pointer. Its glyph is 16 px in the 30 px content box, 7 px each side
