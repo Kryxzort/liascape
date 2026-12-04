@@ -17,6 +17,17 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        of hundreds (shuffle, program build), switching from a playing playlist, and when the bar itself shows Play took.
        Cut the largest steps; until the wallpaper is up the button answers the press at once. A real scene's load is item 1.
        Closed only once the owner's own case is measured.
+40. [ ] Four faults found reviewing the slow-backend opening and the picked scene files:
+       - The Library's Retry does nothing while a read of the pass before it hangs: Retry joins that pass, and no request
+         has a time limit (`store/index.ts` `retryLibrary` / `resync`). Guard: a hung read, then Retry returns and reads again.
+       - A library the backend refused (an HTTP error) shows as "Liascape's backend isn't answering" when another read of
+         the same pass hangs: the error waits for every read (`readBackend` `libFailed`). Guard: a /library 500 with a side
+         read held shows the backend's own words.
+       - Hidden cards show in the Library while a side read hangs: the 15 s fallback (`init`) publishes the cards without
+         the hidden ones, even when /hidden answered. Guard: a hidden card, a side read held past 15 s, the card stays out.
+       - A picked scene file can be deleted while an Undo still needs it when a source's folder can't be read:
+         `LibraryStore.ReadIndex` takes the unreadable index for none (`AtomicFile.ReadJson`'s `File.Exists`). Guard:
+         `scripts/test-presets.sh` § 2 picked files, an unreadable index folder keeps the pick.
 37. [ ] (owner) The dev stack runs current native builds: only `scripts/dev.sh` builds the release player, scene worker and
        tray, so a login session (`liascape-watch`, `liascape-dev`) kept a days-old player and had no tray binary at all
        ("tray: not started: no liascape-tray"), with nothing shown in the app. Build what is missing or older than its
