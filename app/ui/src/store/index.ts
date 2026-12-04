@@ -266,7 +266,8 @@ interface State {
   appActive: boolean;
 
   init(): Promise<void>;
-  resync(): Promise<boolean>;
+  // `fresh`: a new pass, never joining one on its way (Retry: a read of that pass may never answer)
+  resync(fresh?: boolean): Promise<boolean>;
   // browse
   setSource(i: number): void; setQuery(q: string): void; reload(o?: { recent?: boolean }): Promise<void>; loadMore(): Promise<void>;
   // shows a Workshop list on the Workshop source (switching to it); null = the whole Workshop
@@ -523,7 +524,9 @@ export const useStore = create<State>((set, get) => ({
     // Guard: probe-intro intro:dead, intro:sideHang
     setTimeout(() => {
       if (get().libraryRead || get().libraryError) return;
-      if (libraryAnswer) set({ libraryItems: keepSame(get().libraryItems, libraryAnswer), libraryRead: true });
+      // with the hidden cards when /hidden answered too and none changed since. Guard: probe-intro intro:sideHang:hidden
+      if (libraryAnswer) set({ libraryItems: keepSame(get().libraryItems, libraryAnswer), libraryRead: true,
+        ...(hiddenAnswer && hiddenAnswer.gen === hiddenGen ? { hidden: hiddenAnswer.h } : {}) });
       else set({ libraryError: BACKEND_DOWN_WORDS });
     }, BACKEND_DOWN_MS);
     for (let i = 0; !(await get().resync()); i++) await new Promise((r) => setTimeout(r, Math.min(250 * 2 ** i, 2000)));
@@ -533,17 +536,21 @@ export const useStore = create<State>((set, get) => ({
   // (App.tsx: a backend restart or any gap in the push events — what changed meanwhile was never pushed). Each piece
   // is applied only when ITS read succeeded; a failed one keeps what's shown. true = no read failed for want of a
   // backend (an HTTP error from a live one isn't retried). Overlapping calls coalesce into one more pass.
-  async resync() {
-    if (resyncing) { resyncAgain = true; return resyncing; }
-    resyncing = (async () => {
+  // `fresh` starts a pass of its own that later calls join; the pass it replaced applies nothing if it ever answers
+  // (readBackend's passGen). Guard: probe-intro intro:hung
+  async resync(fresh = false) {
+    if (resyncing && !fresh) { resyncAgain = true; return resyncing; }
+    const run = async () => {
       let ok: boolean, gen: number;
-      do { resyncAgain = false; gen = playGen; ok = await readBackend(set, get); } while (resyncAgain);
+      do { resyncAgain = false; gen = playGen; ok = await readBackend(set, get); } while (resyncAgain && resyncing === mine);
       // the event that ends a Play's state may have come while the socket was down; a Play pressed after this pass's
-      // reads began keeps its own (its request may still be out)
-      if (get().playStarting && gen === playGen) playStarting(set, false);
+      // reads began keeps its own (its request may still be out). A replaced pass read nothing it applies: it ends none.
+      if (resyncing === mine && get().playStarting && gen === playGen) playStarting(set, false);
       return ok;
-    })().finally(() => { resyncing = null; });
-    return resyncing;
+    };
+    const mine: Promise<boolean> = run().finally(() => { if (resyncing === mine) resyncing = null; });
+    resyncing = mine;
+    return mine;
   },
 
   // ---- browse ----
@@ -908,9 +915,10 @@ export const useStore = create<State>((set, get) => ({
   dismissError() { set({ error: null }); },
 
   // ---- library ----
-  // Retry on the Library's error: everything read again, as at start (a refused read may have been the backend restarting)
+  // Retry on the Library's error: everything read again, as at start (a refused read may have been the backend restarting),
+  // in a pass of its own: no request has a time limit, so a read of the pass before may never answer. Guard: probe-intro intro:hung
   async retryLibrary() {
-    if (await get().resync()) await get().reload();
+    if (await get().resync(true)) await get().reload();
   },
   async loadLibrary() {
     const items = await api.library(), depth = (await api.undoDepth()).depth;
@@ -1370,8 +1378,12 @@ function savePlaylistDebounced(get: () => State) {
 // and init keeps trying meanwhile. Counted from init, so the app's own code loading (seconds under Vite's dev server)
 // doesn't use it up. Guard: probe-intro intro:wait:10s, intro:dead
 const BACKEND_DOWN_MS = 15000;
-// the last library a read answered with, as soon as it answers (readBackend applies it with the rest of its pass)
+// the last library a read answered with, as soon as it answers (readBackend applies it with the rest of its pass); the
+// hidden cards the same, with the hiddenGen its read started in
 let libraryAnswer: LibraryItem[] | null = null;
+let hiddenAnswer: { h: HiddenState; gen: number } | null = null;
+// grows with every readBackend pass: one a fresh pass (Retry) replaced applies nothing when it answers at last
+let passGen = 0;
 const BACKEND_DOWN_WORDS = "Liascape's backend isn't answering, so your library can't be shown.";
 // the backend's own words when it gave some (api/client.ts apiError), else its status
 function libraryFailedWords(e: unknown) {
@@ -1386,14 +1398,21 @@ type Setter = (p: Partial<State>) => void;
 async function readBackend(set: Setter, get: () => State): Promise<boolean> {
   let unreachable = false;
   const r = <T,>(p: Promise<T>, core = true) => p.then((v) => ({ v }), (e) => { if (core && e instanceof TypeError) unreachable = true; return null; });
-  let libFailed: unknown = null;
-  const libRead = api.library().then((v) => { libraryAnswer = v; return v; }, (e: unknown) => { libFailed = e; throw e; });
+  const gen = ++passGen;
+  // a live backend refused the library: say so at once, not after every read of the pass (another may hang; no backend at
+  // all is init's to retry, until BACKEND_DOWN_MS). Guard: probe-intro intro:sideFail
+  const libRead = api.library().then((v) => { libraryAnswer = v; return v; }, (e: unknown) => {
+    if (gen === passGen && !get().libraryRead && !(e instanceof TypeError)) set({ libraryError: libraryFailedWords(e) });
+    throw e;
+  });
   const curQ = askCurrent(), hGen = hiddenGen;
+  const hiddenRead = api.hidden().then((v) => { hiddenAnswer = { h: { library: v.library ?? {}, browse: v.browse ?? {} }, gen: hGen }; return v; });
   const [sources, themes, settings, cur, lib, pstate, names, depth, steam, todo, ops, hidden] = await Promise.all([
     r(api.sources()), r(api.themes()), r(api.settings()), r(curQ.reply), r(libRead), r(api.playlistState()),
     r(api.playlistNames(), false), r(api.undoDepth(), false), r(api.steamStatus(), false), r(api.steamTodo(), false),
-    r(api.libraryOps(), false), r(api.hidden(), false),
+    r(api.libraryOps(), false), r(hiddenRead, false),
   ]);
+  if (gen !== passGen) return !unreachable; // a fresh pass (Retry) replaced this one: its answers are the ones to show
   const st = get();
   const playingLine = st.status === "" || st.status === buildPlayingStatus(get); // no transient notice showing
   const p: Partial<State> = {};
@@ -1415,8 +1434,6 @@ async function readBackend(set: Setter, get: () => State): Promise<boolean> {
   }
   if (cur) { if (curQ.fresh()) p.playingPath = cur.v?.path ?? null; p.keepCurrent = !!cur.v?.keep; p.scenesBlocked = cur.v?.scenesBlocked ?? null; if (curQ.holdFresh()) p.vramHold = cur.v?.vramHold ?? null; }
   if (lib) { p.libraryItems = keepSame(st.libraryItems, lib.v); p.libraryRead = true; p.libraryError = null; }
-  // a live backend refused it: say so at once (no backend at all is init's to retry, until BACKEND_DOWN_MS)
-  else if (!st.libraryRead && libFailed && !(libFailed instanceof TypeError)) p.libraryError = libraryFailedWords(libFailed);
   if (pstate && !playlistBarSavePending) {
     p.playlist = pstate.v?.videoPaths ?? []; p.playlistSettings = pstate.v?.settings ?? DEFAULT_PS; p.playlistName = pstate.v?.name ?? null;
   }

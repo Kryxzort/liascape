@@ -44,6 +44,13 @@
 //   intro:sideHang    the library read answered at once but a side read of the same first pass (/library/ops) held past the
 //                     store's bound: no "backend isn't answering" error; at the bound the library that came shows, the
 //                     logo turning into its cards
+//   intro:sideFail    GET /library refused (a 500 with the backend's words) while a side read of the same pass (/library/ops)
+//                     is held: the Library shows the backend's own words at once, never "backend isn't answering"; Retry,
+//                     the backend answering again, brings the cards
+//   intro:sideHang:hidden  a hidden Library card, then the same held side read: at the bound the cards that came show
+//                     without the hidden one (/hidden had answered)
+//   intro:hung        every request hangs (an answer that never comes): at the bound the Library's error with Retry; once
+//                     the backend answers again Retry reads afresh and brings the cards, not joining the hung pass
 //   intro:dead, intro:dead:off  the backend down (every request refused, as a closed port): the logo waits with its cue
 //                     until the store's bound (store BACKEND_DOWN_MS), never sooner, then lifts away (fades) onto the
 //                     Library's error with Retry; Retry once it is back up brings the cards. Screenshot intro-dead[-off].png
@@ -158,11 +165,14 @@ async function shot(name) { const img = await win.webContents.capturePage(); fs.
 // = its items 8 times over (each copy its own path, the same pictures: rows to join and room to scroll), `slow` = `many`
 // with GET /settings answered SLOW_DATA_MS after the page's first frame (the sampler's), `wait` = `many` with GET /library
 // answered `ms` after it, `sideHang` = `many` with GET /library/ops (a side read) held 30 s, `failed` = GET /library refused with the backend's words (a 500), `dead` = every request refused
-// as by a closed port (a TypeError, as fetch throws); the last two until the cell sets window.__libUp (the backend back)
+// as by a closed port (a TypeError, as fetch throws), `hung` = every request never answered, `sideFail` = `failed` with GET
+// /library/ops held; the last four until the cell sets window.__libUp (the backend back: a hung request stays hung)
 const STUB = (kind, ms = 0) => `(() => { const f = window.fetch.bind(window), many = ["many", "slow", "wait", "sideHang"].includes(${J(kind)});
   window.fetch = async (u, o) => { const p = new URL(String(u?.url ?? u), location.href).pathname, get = !o?.method || o.method === "GET";
     if (${J(kind)} === "dead" && !window.__libUp) throw new TypeError("Failed to fetch");
-    if (${J(kind)} === "failed" && get && p === "/library" && !window.__libUp)
+    if (${J(kind)} === "hung" && !window.__libUp) return new Promise(() => {});
+    if (${J(kind)} === "sideFail" && get && p === "/library/ops") { while (!window.__libUp) await new Promise((ok) => setTimeout(ok, 50)); return f(u, o); }
+    if ((${J(kind)} === "failed" || ${J(kind)} === "sideFail") && get && p === "/library" && !window.__libUp)
       return new Response(JSON.stringify({ error: "the library's index can't be read" }), { status: 500, headers: { "Content-Type": "application/json" } });
     if (${J(kind)} === "sideHang" && get && p === "/library/ops") { await new Promise((ok) => setTimeout(ok, 30000)); return f(u, o); }
     if (${J(kind)} === "wait" && get && p === "/library") { const at = (window.__intro?.phase[0]?.[0] ?? 0) + ${ms};
@@ -173,7 +183,7 @@ const STUB = (kind, ms = 0) => `(() => { const f = window.fetch.bind(window), ma
     if (${J(kind)} === "slow" && get && p === "/settings") { const r = await f(u, o);
       const at = (window.__intro?.phase[0]?.[0] ?? 0) + ${SLOW_DATA_MS};
       await new Promise((ok) => setTimeout(ok, Math.max(0, at - performance.now()))); return r; }
-    if (${J(kind)} !== "failed" && ${J(kind)} !== "dead" && get && p === "/library") { const r = await f(u, o); const all = await r.json();
+    if (!["failed", "dead", "hung", "sideFail"].includes(${J(kind)}) && get && p === "/library") { const r = await f(u, o); const all = await r.json();
       const out = ${J(kind)} === "empty" ? [] : ${J(kind)} === "few" ? all.slice(0, 2)
         : Array.from({ length: 8 }, (_, n) => all.map((it) => (n ? { ...it, videoPath: it.videoPath + ".copy" + n, title: it.title + " " + n } : it))).flat();
       return new Response(JSON.stringify(out), { status: r.status, headers: { "Content-Type": "application/json" } }); }
@@ -656,11 +666,11 @@ app.whenReady().then(async () => {
       joined(s, tm, row, v);
       return v;
     });
-    // the first /library read refused (`failed`) or the backend down (`dead`): the logo leaves onto the Library's error with
-    // Retry, and Retry with the backend back brings the cards
+    // the first /library read refused (`failed`, `sideFail`) or the backend down (`dead`) or hung (`hung`): the logo leaves
+    // onto the Library's error with Retry, and Retry with the backend back brings the cards
     const errorCell = (name, kind, off) => cell(name, async () => {
       if (off) { await open(); await frames(); }
-      const dead = kind === "dead", late = dead ? DOWN_MS + DOWN_LATE_MS : 0, sampleMs = late + 3000;
+      const dead = kind === "dead" || kind === "hung", late = dead ? DOWN_MS + DOWN_LATE_MS : 0, sampleMs = late + 3000;
       await open({ stub: kind, sampleMs });
       const s = await frames(sampleMs); if (!s) return ["the sampler never finished"];
       const v = [], tm = deadlines(s, v, dead ? { see: late + SEE_MS, end: late + END_MS, usable: late + USABLE_MS } : {});
@@ -686,9 +696,10 @@ app.whenReady().then(async () => {
       if (err.button !== "Retry") v.push(`the error's button reads ${J(err.button)} (want Retry)`);
       if (!/library/i.test(err.text)) v.push(`the error's words don't say the library couldn't be read: ${J(err.text)}`);
       if (!dead && !err.text.includes("the library's index can't be read")) v.push(`the error doesn't carry the backend's own words: ${J(err.text)}`);
-      // the backend back: nothing reads the library again by itself after a refused read (a live backend said no), Retry does
+      // the backend back: nothing reads the library again by itself after a refused read (a live backend said no) or while the
+      // pass before it hangs, Retry does
       await js(`window.__libUp = true`);
-      if (!dead) { await sleep(400); if (await js(`document.querySelectorAll(".lib-scroll .card").length`)) v.push("the cards came without Retry — proved nothing"); }
+      if (kind !== "dead") { await sleep(400); if (await js(`document.querySelectorAll(".lib-scroll .card").length`)) v.push("the cards came without Retry — proved nothing"); }
       await js(`document.querySelector('.lib-scroll [data-wf-none="libError"] button')?.click()`);
       const back = await until(() => js(`(() => { const c = document.querySelector(".lib-scroll .grid > .card"); if (!c || document.querySelector('[data-wf-none="libError"]')) return null;
         let op = 1; for (let x = c; x && x.nodeType === 1; x = x.parentElement) op *= +getComputedStyle(x).opacity;
@@ -713,6 +724,27 @@ app.whenReady().then(async () => {
       if (row?.length && s.cards.some(([, a]) => a.length)) await handedOver(s, tm, row, v);
       else if (!err) v.push("the logo didn't turn into the cards that had come (no hand-over)");
       return v;
+    });
+    await errorCell("intro:sideFail", "sideFail", false);
+    await errorCell("intro:hung", "hung", false);
+    await cell("intro:sideHang:hidden", async () => {
+      const lib = (await http("GET", "/library")).json ?? [], key = lib[0]?.videoPath;
+      if (!key || lib.length < 2) return ["the stack's library has under 2 items — proved nothing"];
+      const hid = await http("POST", "/hidden", { scope: "library", hide: [{ key, title: lib[0].title ?? "" }] });
+      if (hid.status !== 200) return [`couldn't hide a card: ${hid.status} ${J(hid.json)}`];
+      try {
+        await open({ stub: "sideHang", sampleMs: 1000 });
+        const v = [], at = Date.now();
+        const keys = await until(() => js(`(() => { const ks = [...document.querySelectorAll(".lib-scroll .grid > .card[data-key]")].map((e) => e.dataset.key);
+          return ks.length ? ks : null; })()`), DOWN_MS + DOWN_LATE_MS + 3000);
+        if (!keys) return [`no card shown ${Date.now() - at} ms after opening with a side read held`];
+        if (Date.now() - at < DOWN_MS - 2000) v.push(`the cards came ${Date.now() - at} ms after opening, before the store's bound, with the side read held — proved nothing`);
+        if (!keys.includes(lib[1].videoPath)) v.push(`the grid's keys aren't item paths (${J(keys.slice(0, 2))}) — proved nothing`);
+        if (keys.includes(key)) v.push(`the hidden card ${J(key)} shows in the Library (its /hidden read had answered)`);
+        await sleep(400);
+        if (await js(`!!document.querySelector('.lib-scroll .grid > .card[data-key="' + CSS.escape(${J(key)}) + '"]')`)) v.push("the hidden card came into the grid just after");
+        return v;
+      } finally { await http("POST", "/hidden", { scope: "library", unhide: [key] }); }
     });
     await waitCell("intro:wait:3s", 3000, false);
     await waitCell("intro:wait:10s", 10000, false);

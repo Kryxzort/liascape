@@ -138,7 +138,7 @@ public static class SceneFiles
     // hide it from every read, and the counts catch those. A read that fails (an index, a saved entry or the trash's
     // folders) may have missed any pick: null too.
     // Guard: player-selftest SceneFileAssertions (a trash or an Undo after each read; an Undo and a trash again; a read that
-    // fails), scripts/test-presets.sh § 2 picked files (an unreadable saved entry and index)
+    // fails), scripts/test-presets.sh § 2 picked files (an unreadable saved entry, index and index folder)
     internal static HashSet<string>? Referenced(Func<(long Started, long Done)> moves, Func<IEnumerable<string>> indexes,
         Func<IEnumerable<string>> trash)
     {

@@ -19,7 +19,8 @@
 #     of 2843309472); a path out of it, a link out, not an image or a video, or a missing file sends nothing. Picked
 #     files: a picture (or, where the scene takes one, a video) the user picks for a slot is copied into Liascape's own
 #     folder and saved as that card's tweak (a preset's image stays its default), sent to the player, replaced (the old
-#     copy deleted), reset; a file that can't load in a scene says why; a trashed card keeps its copy for its Undo.
+#     copy deleted), reset; a file that can't load in a scene says why; a trashed card keeps its copy for its Undo;
+#     a saved entry, an index or a source's folder the sweep can't read deletes no copy.
 #  3. the base trashed: its presets read "Needs its base scene" and the WebSocket says `library-synced`; Undo makes them
 #     playable again (playing them: the adapter IT § presets).
 # Runs in its own network namespace (`unshare -rnm` + `scripts/test-netns.sh`) with a temp HOME + XDG dirs and a private backend whose Steam servers
@@ -507,6 +508,18 @@ setp "$IB" custom "\"$PK/blink.gif\"" >/dev/null; P4F=$(picked workshop 33547407
 check "another source's index the sweep can't read: the same" \
   "$([ -e "$VF" ] && echo kept || echo gone) $([ -e "$P2F" ] && echo kept || echo gone) $([ -e "$P3F" ] && echo kept || echo gone)" "kept kept kept"
 rm "$NIX"; [ -e "$T/nix.keep" ] && mv "$T/nix.keep" "$NIX"
+# a source's folder the backend can't read at all (its index may name any pick; File.Exists says "none" for it): a folder
+# owned by the real root (the namespace's root reads a 000 folder of its own)
+MB=$LIB/motionbgs; mv "$MB" "$T/mb.keep"; UNR=
+for d in /root /proc/1/fd; do ls "$d" >/dev/null 2>&1 || { UNR=$d; break; }; done
+if [ -n "$UNR" ]; then
+  ln -s "$UNR" "$MB"
+  setp "$IB" custom "\"$PK/blue.png\"" >/dev/null
+  check "a source's index folder the sweep can't read: a pick replaced meanwhile deletes nothing" \
+    "$([ -e "$P2F" ] && echo kept || echo gone) $([ -e "$P3F" ] && echo kept || echo gone)" "kept kept"
+  rm "$MB"
+else bad "no unreadable folder could be made here (proved nothing)"; fi
+mv "$T/mb.keep" "$MB"
 resetp "$IB" custom >/dev/null
 check "…both readable again: the next sweep deletes every pick nothing names" "$(find "$SF" -type f) $([ -e "$P4F" ] && echo kept || echo gone)" "$VF gone"
 : > "$T/loudness-calls"; estimate "$IB"

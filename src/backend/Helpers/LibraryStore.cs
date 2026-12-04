@@ -163,8 +163,17 @@ public static class LibraryStore
     }
 
     // LoadIndex for a reader that must not take an index it can't read for an empty one (none yet is empty): it throws.
-    public static Dictionary<string, LibMeta> ReadIndex(string source) =>
-        AtomicFile.ReadJson<Dictionary<string, LibMeta>>(IndexPath(source), _json) ?? new();
+    // File.Exists (AtomicFile.ReadJson's "none yet") also answers false for a file in a folder it can't reach: only a folder
+    // listed without an index.json in it has none. Guard: scripts/test-presets.sh § 2 picked files (a source's index folder
+    // the sweep can't read)
+    public static Dictionary<string, LibMeta> ReadIndex(string source)
+    {
+        var path = IndexPath(source);
+        if (!File.Exists(path) && Path.GetDirectoryName(path) is { } dir && Directory.Exists(dir)
+            && Directory.GetFiles(dir, Path.GetFileName(path)).Length > 0 && !File.Exists(path))
+            throw new UnauthorizedAccessException($"{path} can't be read");
+        return AtomicFile.ReadJson<Dictionary<string, LibMeta>>(path, _json) ?? new();
+    }
 
     // Private: every write is a read-modify-write under `_lock` (SetMeta / Remove / UpdateIndex). A caller that
     // LoadIndex-es, works, then SaveIndex-es its copy outside it writes over an override saved meanwhile

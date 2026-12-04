@@ -17,17 +17,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        `/action`, two `HttpClient`s), the action itself (settings lock and write, player queue), the player's volume ramp.
        Also repeated presses and a held key: none lost, none queued behind a slow one. Then cut the largest steps (a
        native client over the control socket or the API instead of a .NET process per press is one candidate).
-40. [ ] Four faults found reviewing the slow-backend opening and the picked scene files:
-       - The Library's Retry does nothing while a read of the pass before it hangs: Retry joins that pass, and no request
-         has a time limit (`store/index.ts` `retryLibrary` / `resync`). Guard: a hung read, then Retry returns and reads again.
-       - A library the backend refused (an HTTP error) shows as "Liascape's backend isn't answering" when another read of
-         the same pass hangs: the error waits for every read (`readBackend` `libFailed`). Guard: a /library 500 with a side
-         read held shows the backend's own words.
-       - Hidden cards show in the Library while a side read hangs: the 15 s fallback (`init`) publishes the cards without
-         the hidden ones, even when /hidden answered. Guard: a hidden card, a side read held past 15 s, the card stays out.
-       - A picked scene file can be deleted while an Undo still needs it when a source's folder can't be read:
-         `LibraryStore.ReadIndex` takes the unreadable index for none (`AtomicFile.ReadJson`'s `File.Exists`). Guard:
-         `scripts/test-presets.sh` § 2 picked files, an unreadable index folder keeps the pick.
 36. [ ] (owner) The playlist's Play still feels slow, in your own window: the bar's Play now shows "Starting" within a
        frame of the press, and a Play of a library-sized playlist reaches the player in ~50 ms, not ~3 s. Both were measured
        in a private window over a copy of the library (`node scripts/bench-live-ui.mjs play`: Vite dev and built UI, shuffle,
