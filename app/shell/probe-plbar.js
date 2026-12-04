@@ -463,13 +463,14 @@ app.whenReady().then(async () => {
         glow: c.boxShadow, bg: c.backgroundColor, live: root.contains("bg-live"), noGlow: root.contains("no-glow"), noMotion: root.contains("no-motion") };`);
     const ended = (ms) => until(async () => !(await look()).busy, ms);
     const SELS = { play: ".play-btn .xfade > :first-child", starting: ".play-btn .xfade > :last-child" };
-    // press (a click event), then per frame: [ms, busy, the button's layout width and place, its neighbour's place], and the faces
+    // press (a click event), then per frame: [ms, busy, the button's layout width and place, its neighbour's place], and the faces;
+    // `base` is that layout before the click, so a resize on the very first render after it is seen too
     const press = (ms) => page(`const b = document.querySelector(".play-btn"), n = b.previousElementSibling, frames = [], p = ${SAMPLE(SELS, 900)};
       await new Promise((r) => requestAnimationFrame(r)); await new Promise((r) => requestAnimationFrame(r));
-      const t0 = performance.now(); b.click();
+      const base = [b.offsetWidth, b.offsetLeft, n.offsetLeft]; const t0 = performance.now(); b.click();
       await new Promise((res) => { const f = () => { const t = performance.now() - t0; frames.push([Math.round(t), b.getAttribute("aria-busy") === "true", b.offsetWidth, b.offsetLeft, n.offsetLeft]);
         if (t < ${ms}) requestAnimationFrame(f); else res(); }; requestAnimationFrame(f); });
-      return { frames, faces: await p };`);
+      return { base, frames, faces: await p };`);
 
     await cell("bar:playPress", async () => {
       const v = [];
@@ -487,7 +488,7 @@ app.whenReady().then(async () => {
         if (at < 0) return [...v, "a press shows nothing on the button while its request is out"];
         if (at > 2) v.push(`the press shows on the button only ${at} frames (${r.frames[at][0]} ms) after it`);
         for (const [i, what] of [[2, "the button's width"], [3, "the button's place"], [4, "its neighbour's place"]])
-          if (new Set(r.frames.map((f) => f[i])).size > 1) v.push(`${what} changed while it started: ${[...new Set(r.frames.map((f) => f[i]))]}`);
+          { const seen = new Set([r.base[i - 2], ...r.frames.map((f) => f[i])]); if (seen.size > 1) v.push(`${what} changed while it started: ${[...seen]}`); }
         v.push(...judge("Play", r.faces.play, { leave: true, still: false }), ...judge("Starting", r.faces.starting, { appear: true, still: false, maxMs: 400 }));
         const st = await look();
         await shot("play-starting");

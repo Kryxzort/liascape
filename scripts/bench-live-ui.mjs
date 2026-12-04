@@ -142,6 +142,11 @@ async function playRun() {
     const base = q.get("api") ? "http://127.0.0.1:" + q.get("api") : ""; const r = await fetch(base + ${JSON.stringify(p)}, { method: ${JSON.stringify(body === undefined ? "GET" : "POST")},
     headers: { "Content-Type": "application/json", "X-Liascape-Token": t }, body: ${body === undefined ? "undefined" : JSON.stringify(JSON.stringify(body))} });
     try { return await r.json(); } catch { return null; } })()`);
+  // a setup step that didn't take makes the sample measure something else: stop the run instead
+  const must = async (p, body) => { const r = await ev(`(async () => { const t = sessionStorage.getItem("liascape_token"); const q = new URLSearchParams(location.search);
+    const base = q.get("api") ? "http://127.0.0.1:" + q.get("api") : ""; const r = await fetch(base + ${JSON.stringify(p)}, { method: "POST",
+    headers: { "Content-Type": "application/json", "X-Liascape-Token": t }, body: ${JSON.stringify(JSON.stringify(body))} }); return r.status; })()`);
+    if (!(r >= 200 && r < 300)) throw new Error(`setup ${p} answered ${r}`); };
   const bar = await api("/playlist/state");
   if (!bar?.videoPaths?.length) throw new Error("the playlist is empty");
   if (order) {
@@ -155,7 +160,7 @@ async function playRun() {
   const lib = Object.values((await api("/library")) ?? {}); // an array, or an object keyed by index
   const byPath = new Map(lib.map((i) => [i.videoPath, i]));
   const inBar = new Set(bar.videoPaths);
-  const outside = lib.find((i) => !inBar.has(i.videoPath) && !i.isScene)?.videoPath;
+  const outside = lib.find((i) => !inBar.has(i.videoPath) && !i.isScene && !i.downloadIncomplete)?.videoPath;
   // the page's marks: the press, the click handler, the button's state, the bar's ring, each with the frame that shows it
   await ev(`(() => { if (window.__pb) return; const pb = window.__pb = {}; const btn = () => document.querySelector(".play-btn");
     // the frame that shows a change: the next frame's callback, which runs only once the frame that rendered it was
@@ -173,9 +178,10 @@ async function playRun() {
   if (!btnAt) throw new Error("no Play button");
   for (let r = 0; r < runs; r++) {
     // the state the press starts from
-    if (from === "single") { if (!outside) throw new Error("no video outside the playlist to start from"); await api("/apply", { path: outside }); await sleep(2500); }
-    else if (from === "playlist") { await api("/playlist/play", { paths: bar.videoPaths, settings: bar.settings }); await sleep(2500); await api("/next", {}); await sleep(2500); }
-    else if (from === "cold") { ctl("quit"); await sleep(1500); }
+    if (from === "single") { if (!outside) throw new Error("no video outside the playlist to start from"); await must("/apply", { path: outside }); await sleep(2500); }
+    else if (from === "playlist") { await must("/playlist/play", { paths: bar.videoPaths, settings: bar.settings }); await sleep(2500); await must("/next", {}); await sleep(2500); }
+    else if (from === "cold") { // no answer to quit is fine when the player is already down; one still answering is not cold
+      if (!ctl("quit") && ctl("state")) throw new Error("setup: the player is up and didn't answer quit"); await sleep(1500); }
     await ev(`(() => { const pb = window.__pb; for (const k of Object.keys(pb)) if (k !== "key" && k !== "starting") delete pb[k];
       pb.key = document.querySelector(".pl-item.playing")?.dataset.key ?? null; performance.clearResourceTimings(); })()`);
     const ring0 = await ev(`window.__pb.key`);
@@ -205,7 +211,7 @@ async function playRun() {
     playOut.push({ run: r, from, switched: pb.key !== ring0, down: rel(wall(pb.down)), click: rel(wall(pb.click)), postSent: rel(wall(pb.postStart)),
       postReply: rel(wall(pb.postEnd)), startingShown: rel(wall(pb.startOnFrame)), scheduled: sched ? rel(tw(sched)) : null,
       bReady: ready ? rel(tw(ready)) : null, started: started ? rel(tw(started)) : null, ring: rel(wall(pb.ring)), ringShown: rel(wall(pb.ringFrame)),
-      startingOff: rel(wall(pb.startOff)), items: bar.videoPaths.length, bKind: bItem ? (bItem.isScene ? "scene" : "video") : null, bRes: bItem?.resolution ?? null, breaker });
+      startingOff: rel(wall(pb.startOff)), items: bar.videoPaths.length, bKind: bItem ? (bItem.isScene ? "scene" : /\.(png|jpe?g|webp|bmp)$/i.test(bItem.videoPath) ? "image" : "video") : null, bRes: bItem?.resolution ?? null, breaker });
   }
 }
 
