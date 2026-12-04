@@ -37,7 +37,9 @@
 # settings / library copy from the user's current ones, in place; the preview caches, Chromium profile and Vite cache
 # persist.
 # Ports: LIASCAPE_AGENT_CDP_PORT (9333), LIASCAPE_AGENT_VITE_PORT (5183), LIASCAPE_AGENT_PORT (5184; media +1).
-# The private output: LIASCAPE_AGENT_SIZE (1920x1080), LIASCAPE_AGENT_HZ (144).
+# The private output: LIASCAPE_AGENT_SIZE (1920x1080), LIASCAPE_AGENT_HZ (144). The headless player's outputs:
+# LIASCAPE_AGENT_PLAYER_OUTPUTS (640x360@30; a real monitor's size and rate when a bench times a switch). Another backend
+# build's folder (an older commit's, to bench before and after): LIASCAPE_AGENT_BACKEND.
 # Needs: gamescope, bwrap, hyprctl (read-only), jq, node, python3, electron (LIASCAPE_ELECTRON), curl; the backend built
 # (`dotnet build src/backend`) and the release player (`scripts/dev.sh` builds both).
 set -eEuo pipefail
@@ -220,7 +222,7 @@ compositor_down() {
 
 # ---- private state ---------------------------------------------------------------------------------------------
 snapshot_backend() { # → $S/backend: a copy of the Debug build that the user's `dotnet watch` can't rebuild under it
-  local src=$ROOT/src/backend/bin/Debug/net10.0 dll m0 i
+  local src=${LIASCAPE_AGENT_BACKEND:-$ROOT/src/backend/bin/Debug/net10.0} dll m0 i
   dll=$src/liascape-backend.dll
   [ -f "$dll" ] || die "no backend build in $src (dotnet build src/backend)"
   mkdir -p "$S/backend"
@@ -343,7 +345,7 @@ up() {
   local dr; dr=$(dotnet_root)
 
   # player: headless, small outputs (nothing shows them; the UI only needs a player to talk to), no audio device
-  in_sandbox player "$PLAYER" serve --headless --outputs 640x360@30 --redraw-policy content --clock real --ao null
+  in_sandbox player "$PLAYER" serve --headless --outputs "${LIASCAPE_AGENT_PLAYER_OUTPUTS:-640x360@30}" --redraw-policy content --clock real --ao null
   wait_for 100 env XDG_RUNTIME_DIR="$S/rt" "$PLAYER" ctl --timeout-ms 500 hello >/dev/null 2>&1 \
     || { tail -5 "$LOG/player.log" >&2; false; }
   # backend: the dev topology (no UI of its own), the agent Vite as its allowed origin, Steam secrets in a private file;

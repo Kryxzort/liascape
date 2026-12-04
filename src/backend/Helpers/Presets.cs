@@ -121,7 +121,7 @@ public static class Presets
         LibMeta? m = null; string? selfId = null;
         if (LibraryStore.Locate(presetDir) is { } loc)
         {
-            m = LibraryStore.LoadIndex(loc.Source).GetValueOrDefault(loc.Key);
+            m = LibraryStore.GetMeta(presetDir);
             selfId = m?.WorkshopId ?? (loc.Source is LibraryStore.Workshop or LibraryStore.Local ? loc.Key : null);
         }
         return WithWholeBase(StatusFor(f, selfId, m?.BaseKind, BaseDirOf, KindOf));

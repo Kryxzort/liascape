@@ -173,6 +173,7 @@ public static class LibraryStore
     {
         try { AtomicFile.WriteAllText(IndexPath(source), JsonSerializer.Serialize(idx, _json)); }
         catch { }
+        _scoped?.Remove(source);
         Saved?.Invoke(source);
     }
 
@@ -213,8 +214,30 @@ public static class LibraryStore
     {
         var loc = Locate(mediaPath);
         if (loc == null) return null;
-        return LoadIndex(loc.Value.Source).TryGetValue(loc.Value.Key, out var m) ? m : null;
+        var src = loc.Value.Source;
+        if (_scoped == null) return LoadIndex(src).GetValueOrDefault(loc.Value.Key);
+        if (!_scoped.TryGetValue(src, out var idx))
+        {
+            try { _scoped[src] = idx = ReadIndex(src); }
+            catch { return null; } // a read that failed is never kept: the next item asks again
+        }
+        return idx.GetValueOrDefault(loc.Value.Key);
     }
+
+    // One pass over many items (a playlist's program items: LiascapePlayerProgram.BuildItems) reads each source's index
+    // once: inside a ReadScope every GetMeta on this thread takes the copy the scope read first (its metas are for reading
+    // only), and this thread's own writes drop it. Outside one every read is fresh (other processes write the index).
+    // Parsing the whole index again for every field of every item holds a 300-item Play for seconds before its switch goes out.
+    // Guard: scripts/test-settings-latency.sh § Play of the whole library
+    [ThreadStatic] private static Dictionary<string, Dictionary<string, LibMeta>>? _scoped;
+    public static IDisposable ReadScope()
+    {
+        if (_scoped != null) return NestedScope.Instance; // the outer scope holds the reads
+        _scoped = new(StringComparer.Ordinal);
+        return new OuterScope();
+    }
+    private sealed class OuterScope : IDisposable { public void Dispose() => _scoped = null; }
+    private sealed class NestedScope : IDisposable { public static readonly NestedScope Instance = new(); public void Dispose() { } }
 
     // Read-modify-write the item's index entry under a lock. Creates the entry if missing.
     public static void SetMeta(string mediaPath, Action<LibMeta> mutate)

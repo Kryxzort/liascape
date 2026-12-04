@@ -7,7 +7,7 @@ import {
 import { SortableContext, horizontalListSortingStrategy, useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import {
-  ChevronDown, SlidersHorizontal, Save, Play, X,
+  ChevronDown, SlidersHorizontal, Save, Play, X, LoaderCircle,
 } from "lucide-react";
 import { FolderFlap } from "./icons";
 import { LocateButton } from "./LocateButton";
@@ -130,6 +130,23 @@ function PlItemOverlay({ item }: { item?: LibraryItem }) {
   );
 }
 
+// The bar's Play. The press shows at once: "Starting" with a spinner until the wallpaper is on screen (store startPlay), both
+// faces in one grid cell (.xfade) so nothing beside it moves. PERF: its own component reading its own slice: the state's
+// two changes per Play re-render this button, not the bar and its items. Guard: probe-plbar bar:playPress, bar:playResume
+const PlayButton = memo(function PlayButton({ disabled }: { disabled: boolean }) {
+  const play = useStore((s) => s.playPlaylist);
+  const starting = useStore((s) => s.playStarting);
+  return (
+    <button className={`play-btn ico${starting ? " starting" : ""}`} ref={magnetRef} onClick={() => play()} disabled={disabled}
+      aria-busy={starting || undefined}>
+      <span className="xfade">
+        <span data-off={starting ? "" : undefined} aria-hidden={starting}><Play size={15} /> Play</span>
+        <span data-off={starting ? undefined : ""} aria-hidden={!starting}><LoaderCircle size={15} className="side-sub-spin" /> Starting</span>
+      </span>
+    </button>
+  );
+});
+
 // --playlist-bar-h on :root: the library scroll's bottom margin (index.css .lib-scroll)
 let barH = -1;
 function setBarH(h: number) {
@@ -149,7 +166,6 @@ export function PlaylistBar() {
   const items = useStore((s) => s.libraryItems);
   const playingPath = useStore((s) => s.playingPath);
   const reorder = useStore((s) => s.reorderPlaylist);
-  const play = useStore((s) => s.playPlaylist);
   const pickLib = useStore((s) => s.pickLib);
   const ps = useStore((s) => s.playlistSettings);
   const setPS = useStore((s) => s.setPlaylistSettings);
@@ -248,7 +264,7 @@ export function PlaylistBar() {
         <div className="spacer pl-tip-slot">
           <Tip id="playlists" inline when={playlist.length > 0 && !collapsed}>Play goes through these in turn. Drag one to move it, and the sliders set how long each plays.</Tip>
         </div>
-        <button className="play-btn ico" ref={magnetRef} onClick={() => play()} disabled={playlist.length === 0}><Play size={15} /> Play</button>
+        <PlayButton disabled={playlist.length === 0} />
       </div>
 
       {/* PERF: kept mounted while folded (index.css hides it once the fold has played, hooks/useBarFold.ts): a click

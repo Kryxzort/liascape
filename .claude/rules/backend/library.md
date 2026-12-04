@@ -34,7 +34,9 @@ Root `~/.local/share/liascape/library/<source>/<key>/` — every item is its own
 
 ## The index (`Helpers/LibraryStore.cs`)
 - Every index write is a read-modify-write under the one lock + `FileLock` on `index.json.lock`: `SetMeta`, `Remove`, or `UpdateIndex`. `SaveIndex` is private; never `LoadIndex`, work, and save that copy. Guard: matrix `race:indexLostUpdate`.
-- `LoadIndex` re-reads the file each call (no cache): other processes write it.
+- `LoadIndex` re-reads the file each call (no cache): other processes write it. A pass over many items (a program's items) reads
+  inside `using (LibraryStore.ReadScope())`: one read per index on that thread, its metas for reading only. Guard:
+  `scripts/test-settings-latency.sh` § Play of the whole library.
 - Serialize `WhenWritingNull`: an absent `volume`/`speed` means "use the global". `SaveVolumeOverride`/`SaveSpeedOverride` drop the key when it equals the global.
 - `Locate` refuses a `..` segment.
 

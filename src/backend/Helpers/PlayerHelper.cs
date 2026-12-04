@@ -32,7 +32,25 @@ public static class PlayerHelper
     public static Action<string?>? OnScenesBlockedCb;
     // the low-VRAM hold's message (VramHoldMessage) while it holds, null once it let go
     public static Action<string?>? OnVramHoldCb;
+    // the sink (EventBus: WS `wallpaper-changed`); announce through AnnounceWallpaper, which counts every announcement
     public static Action<string?>? OnWallpaperChanged;
+    private static readonly object _announceLock = new();
+    private static int _announced;
+    // how many wallpaper-changed went out: a late answer checks it to never overwrite a newer announcement
+    public static int WallpaperAnnouncements { get { lock (_announceLock) return _announced; } }
+    public static void AnnounceWallpaper(string? path) => AnnounceWallpaperIf(path, -1);
+    // `since` ≥ 0: only while no announcement went out after WallpaperAnnouncements read `since` (checked and sent under one
+    // lock, so a switch can't announce between them). The sink never blocks (Broadcast queues).
+    public static bool AnnounceWallpaperIf(string? path, int since)
+    {
+        lock (_announceLock)
+        {
+            if (since >= 0 && _announced != since) return false;
+            _announced++;
+            OnWallpaperChanged?.Invoke(path);
+            return true;
+        }
+    }
 
     public static void LoadUserMuteState()
     {
@@ -103,7 +121,7 @@ public static class PlayerHelper
         var cfg = TransitionService.CurrentConfig();
         // with its transition even while paused: the player plays it on the still frames and keeps the pause
         var switched = LiascapePlayerMedia.QueueSwitch(path, settings, cfg.Enabled ? cfg : null); // queued: we may hold _lock
-        OnWallpaperChanged?.Invoke(path);
+        AnnounceWallpaper(path);
         return switched;
     }
 
@@ -503,7 +521,7 @@ public static class PlayerHelper
     // A program switch committed (`program.current`, its effect started): what every client is told plays. The program
     // measures nothing itself — every unmeasured video of it was kicked when its items were built, so with the app
     // closed only an item never measured before plays raw.
-    public static void OnProgramSwitched(string path) { RecentWallpapers.NoteSoon(path); OnWallpaperChanged?.Invoke(path); }
+    public static void OnProgramSwitched(string path) { RecentWallpapers.NoteSoon(path); AnnounceWallpaper(path); }
 
     // Load `paths` (the playlist bar's order; the player shuffles) as the player's program. `from`: "start" | "resume" |
     // "index" (+ `index` into `paths`); null = the playlist's effective start mode (a start: Play, a restore). Returns the

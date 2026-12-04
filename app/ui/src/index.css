@@ -721,6 +721,13 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
 @keyframes play-ring { from { transform: scale(1); opacity: .8; } to { transform: scale(1.18, 1.6); opacity: 0; } }
 :root.no-motion .play-btn::after, :root.no-motion .side-go::after { animation: none; }
 .play-btn:disabled { opacity: .4; box-shadow: none; }
+/* Play pressed, its wallpaper not on screen yet (PlaylistBar PlayButton): "Starting" and the spinner roll in over "Play" and
+   the button holds its hover glow; the faces roll inside the button's own line (clipped above and below, never at the
+   sides: the triangle's launch leaves to the right and springs back in from the left). Guard: probe-plbar bar:playPress */
+.play-btn .xfade { clip-path: inset(0 -24px); }
+.play-btn .xfade > * { gap: 6px; }
+.play-btn.starting { box-shadow: var(--glow); cursor: progress; }
+.play-btn.starting::after { animation: none !important; }
 .playlist-bar-empty { color: var(--muted); font-size: 13px; padding: 6px 0; }
 /* low vertical padding now that the hover glow is a body-portal'd fixed layer (.pl-hover-glow) that
    escapes the row's clip. Side margins cancel .playlist-bar's 12px padding so items sit flush left/right. */

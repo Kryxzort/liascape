@@ -228,6 +228,8 @@ interface State {
   themes: Theme[]; theme: Theme | null; settings: Record<string, unknown> | null; playingPath: string | null;
   // `liascape toggle-loop-current`: the rotation holds what plays (the player's prog:main.keep; /current.keep, WS toggle-loop-current)
   keepCurrent: boolean; setKeepCurrent: (k: boolean) => void;
+  // a Play / play-from pressed and its wallpaper not on screen yet: the bar's Play button shows it at once (PlaylistBar)
+  playStarting: boolean;
   // API: why no scene can play here (/current scenesBlocked, WS scenes-blocked), else null: every scene card greys with it
   scenesBlocked: string | null; setScenesBlocked: (r: string | null) => void;
   // API: liascape-player's low-VRAM hold keeps the wallpapers from playing (/current vramHold, WS vram-hold): what the
@@ -390,6 +392,32 @@ function askCurrent() {
   const ev = playingEvents, ask = ++currentAsks, hold = holdEvents;
   return { reply: api.current(), fresh: () => ev === playingEvents && ask === currentAsks, holdFresh: () => hold === holdEvents };
 }
+// The press shows at once, before anything is asked (the bar's Play turns to "Starting"), and holds until the next
+// `wallpaper-changed`: the player's `program.current` once B is on screen, or the backend's word that the Play switches
+// nothing (Player/LiascapePlayerProgram.cs LoadNow: a resume of what plays, a load that failed). A refusal in the reply ends
+// it; PLAY_HOLD_MS is the backstop for an event that never comes (a scene may load for up to 50 s before the player gives
+// up on it). A Play up in ~0.1 s still shows its state for PLAY_MIN_MS: the faces' roll ends before it turns back.
+// Guard: probe-plbar bar:playPress, bar:playResume
+const PLAY_HOLD_MS = 60_000, PLAY_MIN_MS = 400;
+let playHold: ReturnType<typeof setTimeout> | undefined, playAt = 0, playGen = 0;
+function playStarting(set: (p: Partial<State>) => void, on: boolean) {
+  clearTimeout(playHold);
+  const end = () => set({ playStarting: false });
+  if (on) { playAt = performance.now(); set({ playStarting: true }); playHold = setTimeout(end, PLAY_HOLD_MS); }
+  else if (performance.now() - playAt >= PLAY_MIN_MS) end();
+  else playHold = setTimeout(end, PLAY_MIN_MS - (performance.now() - playAt));
+}
+async function startPlay(get: () => State, set: (p: Partial<State>) => void, post: () => Promise<{ message: string }>) {
+  playStarting(set, true);
+  const seen = playingEvents, gen = ++playGen;
+  const r = await post().catch((e: unknown) => ({ message: e instanceof Error ? e.message : String(e) }));
+  if (r.message) { // refused (or not reached), with why; a newer press keeps its own state
+    if (gen === playGen) playStarting(set, false);
+    get().setStatus(r.message); return;
+  }
+  set({ keepCurrent: false }); // a Play starts the rotation: toggle-loop-current's keep ends (LiascapePlayerProgram.LoadNow)
+  await markPlayingAfterPlay(get, set, seen);
+}
 // After a Play / play-from: the UI never guesses what plays (under Shuffle it's the player's pick, not item 1; under Resume it
 // may be what already plays). The player's `program.current` → `wallpaper-changed` says, when B starts; if none came yet, ask
 // /current for the Play that switches nothing — unless the event lands meanwhile: it is newer than this answer can be.
@@ -482,7 +510,7 @@ export const useStore = create<State>((set, get) => ({
     return get().steamCoolUntil > 0;
   },
   subProgress: {}, wsStateTick: 0,
-  themes: [], theme: null, settings: null, playingPath: null, keepCurrent: false, scenesBlocked: null, vramHold: null, wallpaperPaused: false, status: "", statusPlaying: true, error: null, importAt: null,
+  themes: [], theme: null, settings: null, playingPath: null, keepCurrent: false, playStarting: false, scenesBlocked: null, vramHold: null, wallpaperPaused: false, status: "", statusPlaying: true, error: null, importAt: null,
   libFocus: null, libPick: 0, welcomeOpen: false, nav: null, browseFocus: null, previewPref: { library: null, browse: null }, appActive: true,
 
   // The backend may be unreachable right now: restarting (`dotnet watch` on a source change — whose HMR update re-runs
@@ -508,8 +536,11 @@ export const useStore = create<State>((set, get) => ({
   async resync() {
     if (resyncing) { resyncAgain = true; return resyncing; }
     resyncing = (async () => {
-      let ok: boolean;
-      do { resyncAgain = false; ok = await readBackend(set, get); } while (resyncAgain);
+      let ok: boolean, gen: number;
+      do { resyncAgain = false; gen = playGen; ok = await readBackend(set, get); } while (resyncAgain);
+      // the event that ends a Play's state may have come while the socket was down; a Play pressed after this pass's
+      // reads began keeps its own (its request may still be out)
+      if (get().playStarting && gen === playGen) playStarting(set, false);
       return ok;
     })().finally(() => { resyncing = null; });
     return resyncing;
@@ -950,19 +981,11 @@ export const useStore = create<State>((set, get) => ({
   async playPlaylist() {
     const { playlist, playlistSettings } = get();
     if (playlist.length === 0) { get().setStatus("Playlist is empty"); return; }
-    const seen = playingEvents;
-    const r = await api.playPlaylist(playlist, playlistSettings);
-    if (r.message) { get().setStatus(r.message); return; }   // error/interval messages
-    set({ keepCurrent: false }); // a Play starts the rotation: toggle-loop-current's keep ends (LiascapePlayerProgram.LoadNow)
-    await markPlayingAfterPlay(get, set, seen);
+    await startPlay(get, set, () => api.playPlaylist(playlist, playlistSettings));
   },
   async playFrom(index) {
     const { playlist, playlistSettings } = get();
-    const seen = playingEvents;
-    const r = await api.playFrom(playlist, index, playlistSettings);
-    if (r.message) { get().setStatus(r.message); return; }
-    set({ keepCurrent: false });
-    await markPlayingAfterPlay(get, set, seen);
+    await startPlay(get, set, () => api.playFrom(playlist, index, playlistSettings));
   },
   setPlaylistSettings(p) {
     const ps = { ...get().playlistSettings, ...p };
@@ -1162,7 +1185,7 @@ export const useStore = create<State>((set, get) => ({
     if (playingLine) get().refreshPlayingStatus();
   },
   setWallpaperPaused(p) { if (get().wallpaperPaused !== p) set({ wallpaperPaused: p }); },
-  setPlaying(p) { playingEvents++; set({ playingPath: p }); get().refreshPlayingStatus(); },
+  setPlaying(p) { playingEvents++; if (get().playStarting) playStarting(set, false); set({ playingPath: p }); get().refreshPlayingStatus(); },
   // Transient status message for 5s, then revert to the now-playing line.
   // `hold`: a notice the now-playing line mustn't replace before its 5 s are up (the switch it caused lands right after it)
   setStatus(s, timed = true, hold = false) {

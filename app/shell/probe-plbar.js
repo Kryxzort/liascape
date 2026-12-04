@@ -9,6 +9,10 @@
 //   bar:shape        the items are 112 px tall, as wide as the Thumbnail shape makes them; fully magnified one rises ~12 px
 //                    and the headroom above the items isn't much more than that rise + its clearance
 //   bar:shapes       Square vs Widescreen: the bar is equally tall, a neighbour of the magnified item moves the same
+//   bar:playPress    Play answers the press itself: "Starting" and its spinner show before the request is even answered (held
+//                    back here), until the wallpaper plays; nothing resizes or moves; refused, it ends with the reason said;
+//                    motion off it only fades; glow / no-glow, bg-live
+//   bar:playResume   Play over what it resumes (no switch, no `program.current`): the state still ends, at once
 // The dock cells (bar:gap … bar:sweepCost, bar:shape) run at Thumbnail shape Square, then again as `<cell>:wide` at
 // Widescreen; their magnification thresholds are fractions of the item's measured full magnification.
 // Real input events (webContents.sendInputEvent), not synthetic DOM events: :hover and the wheel listener see them as a user's.
@@ -20,6 +24,7 @@ const path = require("path");
 const E = process.env;
 const U = E.LIASCAPE_URL;
 const { withToken, authHeaders } = require("./api-auth"); // the backend's API token (.claude/rules/backend/api.md § Security)
+const { SAMPLE, judge, brief } = require("./motion-off");
 const K = JSON.parse(E.LIASCAPE_CLIPS);
 const OUT = E.LIASCAPE_OUT;
 const ONLY = E.LIASCAPE_ONLY ? new RegExp(E.LIASCAPE_ONLY) : null;
@@ -427,6 +432,130 @@ app.whenReady().then(async () => {
       if (off(a.push, b.push) > 0.15) v.push(`a neighbour moves ${a.push} px sideways at Square, ${b.push} px at Widescreen (expected within 15 %)`);
       if (off(a.nLift, b.nLift) > 0.15) v.push(`a neighbour lifts ${a.nLift} px at Square, ${b.nLift} px at Widescreen (expected within 15 %)`);
       return v;
+    });
+
+    // the Play button's cells: every playlist setting is sent (POST /playlist/state merges field by field), then a fresh page
+    const PS = (o = {}) => ({ order: 0, overrideGlobalSettings: true, intervalSeconds: 600, switchWhenVideoEnds: false, maxPlaySeconds: 0,
+      separateSceneTiming: true, switchScenesAfterSeconds: 1800, playlistStart: "start_over",
+      transitionEnabled: true, transitionEffectIds: ["fade"], transitionDurationMs: 300, transitionDurationMaxMs: 0, transitionShuffle: false, ...o });
+    const open = async (o) => {
+      await post("/playlist/state", { videoPaths: K, settings: PS(o), name: null });
+      win.setContentSize(1000, 800);
+      await win.loadURL(withToken(U + "/"));
+      for (let i = 0; i < 100; i++) { if (await js(`document.querySelectorAll('.pl-item').length`) >= K.length) break; await sleep(100); }
+      await sleep(600);
+    };
+    // the page reads settings when it loads (a POST /settings from outside sends it no settings-changed)
+    const reload = async () => {
+      await win.loadURL(withToken(U + "/"));
+      for (let i = 0; i < 100; i++) { if (await js(`document.querySelectorAll('.pl-item').length`) >= K.length) break; await sleep(100); }
+      await sleep(600);
+    };
+    const plays = async () => (await http("GET", "/current")).json?.path ?? null;
+    const until = async (f, ms) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (await f()) return Date.now() - t0; await sleep(40); } return null; };
+    // holds Play's request back for `ms`; with a `reply` it is never sent and answers that
+    const hold = (ms, reply = null) => page(`const f = window.__plF = window.__plF || window.fetch;
+      window.fetch = async (u, o) => { if (!String(u).split("?")[0].endsWith("/playlist/play")) return f(u, o);
+        await new Promise((r) => setTimeout(r, ${ms}));
+        return ${reply ? `new Response(${JSON.stringify(JSON.stringify(reply))}, { headers: { "Content-Type": "application/json" } })` : "f(u, o)"}; };`);
+    const look = () => page(`const b = document.querySelector(".play-btn"), f = [...b.querySelectorAll(".xfade > *")].find((e) => !e.hasAttribute("data-off")), c = getComputedStyle(b), root = document.documentElement.classList;
+      return { text: (f ?? b).textContent.trim(), busy: b.getAttribute("aria-busy") === "true", spin: !!b.querySelector(".side-sub-spin")?.getAnimations().some((a) => a.playState === "running"),
+        glow: c.boxShadow, bg: c.backgroundColor, live: root.contains("bg-live"), noGlow: root.contains("no-glow"), noMotion: root.contains("no-motion") };`);
+    const ended = (ms) => until(async () => !(await look()).busy, ms);
+    const SELS = { play: ".play-btn .xfade > :first-child", starting: ".play-btn .xfade > :last-child" };
+    // press (a click event), then per frame: [ms, busy, the button's layout width and place, its neighbour's place], and the faces
+    const press = (ms) => page(`const b = document.querySelector(".play-btn"), n = b.previousElementSibling, frames = [], p = ${SAMPLE(SELS, 900)};
+      await new Promise((r) => requestAnimationFrame(r)); await new Promise((r) => requestAnimationFrame(r));
+      const t0 = performance.now(); b.click();
+      await new Promise((res) => { const f = () => { const t = performance.now() - t0; frames.push([Math.round(t), b.getAttribute("aria-busy") === "true", b.offsetWidth, b.offsetLeft, n.offsetLeft]);
+        if (t < ${ms}) requestAnimationFrame(f); else res(); }; requestAnimationFrame(f); });
+      return { frames, faces: await p };`);
+
+    await cell("bar:playPress", async () => {
+      const v = [];
+      try {
+        await open();
+        await post("/playlist/play-from", { paths: K, startIndex: 1, settings: PS() });
+        if (await until(async () => (await plays()) === K[1], 8000) === null) return ["the second item never played — proved nothing"];
+        await sleep(700);
+        const rest = await look();
+        if (rest.text !== "Play" || rest.busy) v.push(`at rest the button reads ${JSON.stringify(rest)}`);
+        await hold(1500);
+        const r = await press(700);
+        const at = r.frames.findIndex((f) => f[1]);
+        console.log(`        starting after ${at < 0 ? "-" : r.frames[at][0]} ms; Play ${brief(r.faces.play)}; Starting ${brief(r.faces.starting)}`);
+        if (at < 0) return [...v, "a press shows nothing on the button while its request is out"];
+        if (at > 2) v.push(`the press shows on the button only ${at} frames (${r.frames[at][0]} ms) after it`);
+        for (const [i, what] of [[2, "the button's width"], [3, "the button's place"], [4, "its neighbour's place"]])
+          if (new Set(r.frames.map((f) => f[i])).size > 1) v.push(`${what} changed while it started: ${[...new Set(r.frames.map((f) => f[i]))]}`);
+        v.push(...judge("Play", r.faces.play, { leave: true, still: false }), ...judge("Starting", r.faces.starting, { appear: true, still: false, maxMs: 400 }));
+        const st = await look();
+        await shot("play-starting");
+        if (st.text !== "Starting" || !st.busy || !st.spin) v.push(`while its request is out the button reads ${JSON.stringify(st)}`);
+        if (st.glow === "none") v.push("starting, the button has no glow");
+        if ((await plays()) !== K[1]) v.push("the request went out before it was let go — proved nothing");
+        if (await ended(6000) === null) v.push("the wallpaper started and the button still says Starting");
+        if ((await plays()) !== K[0]) v.push(`Play's state ended with ${await plays()} playing, not the first item`);
+        await sleep(600);
+        const back = await look();
+        await shot("play-back");
+        if (back.text !== "Play") v.push(`up, the button reads ${JSON.stringify(back)}`);
+
+        // refused: the reason is said and the state ends, not before the faces' roll does
+        await hold(0, { message: "Too quick" });
+        const q = await press(250);
+        if (!q.frames.at(-1)[1]) v.push("a Play answered at once flickers its state (gone within 250 ms)");
+        if (await ended(2000) === null) v.push("a refused Play stays Starting");
+        if (!(await page(`return document.body.textContent.includes("Too quick");`))) v.push("a refused Play doesn't say why");
+        await sleep(500);
+
+        // Glow effects off: no glow of its own; with a live wallpaper behind the page it keeps its fill
+        await setSettings({ glows: false, liveWallpaperBehindAllTabs: true });
+        await reload();
+        if (await until(async () => { const l = await look(); return l.noGlow && l.live; }, 3000) === null) v.push("no-glow / bg-live never went on — proved nothing");
+        await hold(2000, { message: "x" }); // answered after press()'s 900 ms face sample, so look() reads it still starting
+        await press(500);
+        const ng = await look();
+        await shot("play-noglow-bglive");
+        if (!ng.busy) v.push("no-glow / bg-live: no starting state — proved nothing");
+        if (ng.glow !== "none" && !/^rgba\(0, 0, 0, 0\)/.test(ng.glow)) v.push(`no-glow: the starting button glows (${ng.glow})`);
+        if (ng.bg !== st.bg) v.push(`bg-live: the button's fill is ${ng.bg}, ${st.bg} without`);
+        await ended(4000);
+
+        // Smooth window animations off: the faces only cross-fade, in place; the spinner still turns
+        await setSettings({ glows: true, liveWallpaperBehindAllTabs: false, morphs: false });
+        await reload();
+        if (await until(async () => (await look()).noMotion, 3000) === null) v.push("no-motion never went on — proved nothing");
+        await sleep(500);
+        await hold(1500, { message: "x" });
+        const m = await press(700);
+        const mo = await look();
+        await shot("play-motionoff");
+        console.log(`        motion off: Play ${brief(m.faces.play)}; Starting ${brief(m.faces.starting)}`);
+        v.push(...judge("motion off: Play", m.faces.play, { leave: true }), ...judge("motion off: Starting", m.faces.starting, { appear: true }));
+        if (!mo.spin) v.push("motion off: the spinner stands still");
+        return v;
+      } finally {
+        await setSettings({ glows: true, liveWallpaperBehindAllTabs: false, morphs: true });
+        await page(`if (window.__plF) window.fetch = window.__plF;`); await post("/stop");
+      }
+    });
+
+    await cell("bar:playResume", async () => {
+      const v = [];
+      try {
+        await open({ playlistStart: "resume" });
+        await post("/playlist/play-from", { paths: K, startIndex: 2, settings: PS({ playlistStart: "resume" }) });
+        if (await until(async () => (await plays()) === K[2], 8000) === null) return ["the third item never played — proved nothing"];
+        await sleep(1000);
+        await page(`document.querySelector(".play-btn").click();`);
+        if (await until(async () => (await look()).busy, 400) === null) return ["a press shows nothing on the button"];
+        const ms = await ended(5000), now = await plays();
+        console.log(`        a resume Play's state ended after ${ms} ms`);
+        if (ms === null) v.push("a Play that resumes what plays leaves the button Starting");
+        if (now !== K[2]) v.push(`the Play switched to ${now} — proved nothing`);
+        return v;
+      } finally { await post("/stop"); }
     });
   } catch (e) {
     results.push({ name: "setup", v: [e.message] });

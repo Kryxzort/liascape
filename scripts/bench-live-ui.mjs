@@ -5,8 +5,8 @@
 // layouts, renders); this measures real TIME on real hardware, judged in frames of the display's measured refresh rate.
 // Harmless input only: pointer moves, wheel scrolls, tab clicks, right-click (opens the item sidebar without applying) +
 // Escape, a source pill and typing in the search box (Browse). Never a left-click on a card (applies it), Enter (plays)
-// or any other button. Restores the tab (and the Library's scroll position) it started on.
-// Usage: node scripts/bench-live-ui.mjs <idle|plhover|plhover-slow|libscroll|tabs|sidebar|browse> [out-label] [--profile high|typical] [--owner]
+// or any other button, but for `play` (the agent window only: it presses Play, see playRun). Restores the tab (and the Library's scroll position) it started on.
+// Usage: node scripts/bench-live-ui.mjs <idle|plhover|plhover-slow|libscroll|tabs|sidebar|browse|play> [out-label] [--profile high|typical] [--owner]
 //   [--search <words>] (browse: what it searches, "anime" by default; Browse keeps the lists it showed lately, so a run that
 //   repeats the last one's search within minutes times the kept list: give each run its own words)
 //   prints one JSON line (hz, budgetMs, overBudget = main-thread tasks longer than one frame, over2Frames, main-thread ms by
@@ -113,7 +113,100 @@ async function run() {
     return;
   }
   if (scen === "browse") { await browseRun(); return; }
+  if (scen === "play") { await playRun(); return; }
   throw new Error("unknown scenario " + scen);
+}
+
+// "play" (the agent window only: it changes what plays): the playlist bar's Play pressed with a real click, timed per step
+// on one wall clock: the press → the page's click handler → the POST /playlist/play sent → its reply → the button's
+// starting state on screen → the player's `transition.scheduled` (B created), B's `source.ready` (its first frame), the
+// effect's `transition.started` (B on screen: the player's event log through the window's own socket) → the page's
+// `wallpaper-changed` → the bar's ring on the new item (the frame it shows in). Each run starts from `--from`: `single` (a
+// wallpaper not in the playlist applied, the default), `playlist` (the playlist playing, moved on by one) or `cold` (the
+// player quit). --runs N (5), --order shuffle|sequential (the bar's own when not given). Main-thread time between the marks
+// comes from the trace (`play:*` time stamps).
+const playOut = [];
+async function playRun() {
+  if (port === 9222 || process.argv.includes("--owner")) throw new Error("play changes what plays: the agent window only");
+  const opt = (k, d) => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] : d; };
+  const runs = Number(opt("--runs", 5)), from = opt("--from", "single"), order = opt("--order", null);
+  const root = new URL("..", import.meta.url).pathname;
+  const S = process.env.LIASCAPE_AGENT_DIR || `${process.env.XDG_CACHE_HOME || process.env.HOME + "/.cache"}/liascape-agent-window`;
+  const player = process.env.LIASCAPE_AGENT_PLAYER_BIN || `${root}src/player/target/release/liascape-player`;
+  // the window's own player (its socket in the window's private runtime dir), never the user's: an inherited
+  // LIASCAPE_PLAYER_SOCKET would win over the runtime dir (`--from cold` quits the player it names)
+  const ctlEnv = { ...process.env, XDG_RUNTIME_DIR: `${S}/rt` }; delete ctlEnv.LIASCAPE_PLAYER_SOCKET;
+  const ctl = (verb, a) => { const r = spawnSync(player, ["ctl", "--timeout-ms", "3000", verb, ...(a ? [JSON.stringify(a)] : [])],
+    { env: ctlEnv, encoding: "utf8" }); try { return JSON.parse(r.stdout); } catch { return null; } };
+  const api = (p, body) => ev(`(async () => { const t = sessionStorage.getItem("liascape_token"); const q = new URLSearchParams(location.search);
+    const base = q.get("api") ? "http://127.0.0.1:" + q.get("api") : ""; const r = await fetch(base + ${JSON.stringify(p)}, { method: ${JSON.stringify(body === undefined ? "GET" : "POST")},
+    headers: { "Content-Type": "application/json", "X-Liascape-Token": t }, body: ${body === undefined ? "undefined" : JSON.stringify(JSON.stringify(body))} });
+    try { return await r.json(); } catch { return null; } })()`);
+  const bar = await api("/playlist/state");
+  if (!bar?.videoPaths?.length) throw new Error("the playlist is empty");
+  if (order) {
+    // the page reads the bar's settings when it loads (store readBackend): saved, then the page loaded again
+    bar.settings = { ...bar.settings, order: order === "shuffle" ? 1 : 0 };
+    await api("/playlist/state", bar);
+    await call("Page.reload");
+    for (let i = 0; i < 200 && !(await ev(`!!document.querySelector(".play-btn:not([disabled])") && !!document.querySelector(".pl-item")`)); i++) await sleep(100);
+    await sleep(3000);
+  }
+  const lib = Object.values((await api("/library")) ?? {}); // an array, or an object keyed by index
+  const byPath = new Map(lib.map((i) => [i.videoPath, i]));
+  const inBar = new Set(bar.videoPaths);
+  const outside = lib.find((i) => !inBar.has(i.videoPath) && !i.isScene)?.videoPath;
+  // the page's marks: the press, the click handler, the button's state, the bar's ring, each with the frame that shows it
+  await ev(`(() => { if (window.__pb) return; const pb = window.__pb = {}; const btn = () => document.querySelector(".play-btn");
+    // the frame that shows a change: the next frame's callback, which runs only once the frame that rendered it was
+    // produced (a callback in the same frame runs before its style, layout and paint)
+    const frame = (k) => requestAnimationFrame(() => requestAnimationFrame((t) => { pb[k + "Frame"] = t; }));
+    document.addEventListener("pointerdown", (e) => { if (e.target.closest?.(".play-btn")) { pb.down = e.timeStamp; console.timeStamp("play:down"); } }, true);
+    document.addEventListener("click", (e) => { if (e.target.closest?.(".play-btn")) pb.click = performance.now(); }, true);
+    new MutationObserver(() => { const k = document.querySelector(".pl-item.playing")?.dataset.key ?? null;
+      if (k !== pb.key) { pb.key = k; pb.ring = performance.now(); console.timeStamp("play:ring"); frame("ring"); }
+      const s = !!btn()?.matches(".starting"); if (s !== pb.starting) { pb.starting = s; pb[s ? "startOn" : "startOff"] = performance.now(); if (s) frame("startOn"); } })
+      .observe(document.body, { subtree: true, attributes: true, attributeFilter: ["class"] }); })()`);
+  const origin = await ev("performance.timeOrigin");
+  const wall = (t) => (t == null ? null : origin + t);
+  const btnAt = await ev(`(() => { const b = document.querySelector(".play-btn")?.getBoundingClientRect(); return b && { x: b.x + b.width / 2, y: b.y + b.height / 2 }; })()`);
+  if (!btnAt) throw new Error("no Play button");
+  for (let r = 0; r < runs; r++) {
+    // the state the press starts from
+    if (from === "single") { if (!outside) throw new Error("no video outside the playlist to start from"); await api("/apply", { path: outside }); await sleep(2500); }
+    else if (from === "playlist") { await api("/playlist/play", { paths: bar.videoPaths, settings: bar.settings }); await sleep(2500); await api("/next", {}); await sleep(2500); }
+    else if (from === "cold") { ctl("quit"); await sleep(1500); }
+    await ev(`(() => { const pb = window.__pb; for (const k of Object.keys(pb)) if (k !== "key" && k !== "starting") delete pb[k];
+      pb.key = document.querySelector(".pl-item.playing")?.dataset.key ?? null; performance.clearResourceTimings(); })()`);
+    const ring0 = await ev(`window.__pb.key`);
+    const t0 = Date.now();
+    await move(btnAt.x, btnAt.y);
+    await call("Input.dispatchMouseEvent", { type: "mousePressed", x: btnAt.x, y: btnAt.y, button: "left", clickCount: 1 });
+    await call("Input.dispatchMouseEvent", { type: "mouseReleased", x: btnAt.x, y: btnAt.y, button: "left", clickCount: 1 });
+    // done: the ring moved (a switch), or 15 s (none came)
+    for (let i = 0; i < 300 && (await ev(`window.__pb.ring == null || window.__pb.ringFrame == null`)); i++) await sleep(50);
+    await sleep(300);
+    await ev(`console.timeStamp("play:end")`); // this run's measured span ends: the next run's setup moves the ring too
+    const pb = await ev(`(() => { const e = performance.getEntriesByType("resource").filter((x) => /\\/playlist\\/play(\\?|$)/.test(x.name)).at(-1);
+      return { ...window.__pb, postStart: e?.startTime, postEnd: e?.responseEnd }; })()`);
+    const logs = ctl("logs", { kind_prefix: "transition.", limit: 200 })?.events ?? [];
+    const srcs = ctl("logs", { kind_prefix: "source.ready", limit: 200 })?.events ?? [];
+    const tw = (e) => Date.parse(e.t_wall);
+    const sched = logs.find((e) => e.kind === "transition.scheduled" && tw(e) >= t0);
+    const started = sched && logs.find((e) => e.kind === "transition.started" && e.corr === sched.corr);
+    const bItem = sched ? byPath.get(sched.path) : null;
+    const ready = sched && srcs.find((e) => e.id === sched.to && tw(e) >= tw(sched));
+    const rel = (t) => (t == null ? null : Math.round(t - t0));
+    // the backend's stall breaker (a player that didn't answer within 300 ms: requests fail fast, a Play waits it out) since
+    // the run's setup began: its adapter log's local-time stamps
+    const day = new Date(t0); const at = (hms) => { const [h, m, s] = hms.split(":"); const d = new Date(day); d.setHours(+h, +m, 0, 0); return d.getTime() + Math.round(+s * 1000); };
+    let breaker = 0; try { for (const l of fs.readFileSync(`${S}/home/.cache/liascape/liascape-player-adapter.log`, "utf8").split("\n")) {
+      const m = /^\[liascape-player (\d+:\d+:[\d.]+)\] no reply to/.exec(l); if (m && at(m[1]) >= t0 - 6000 && at(m[1]) <= Date.now()) breaker++; } } catch { /* no log */ }
+    playOut.push({ run: r, from, switched: pb.key !== ring0, down: rel(wall(pb.down)), click: rel(wall(pb.click)), postSent: rel(wall(pb.postStart)),
+      postReply: rel(wall(pb.postEnd)), startingShown: rel(wall(pb.startOnFrame)), scheduled: sched ? rel(tw(sched)) : null,
+      bReady: ready ? rel(tw(ready)) : null, started: started ? rel(tw(started)) : null, ring: rel(wall(pb.ring)), ringShown: rel(wall(pb.ringFrame)),
+      startingOff: rel(wall(pb.startOff)), items: bar.videoPaths.length, bKind: bItem ? (bItem.isScene ? "scene" : "video") : null, bRes: bItem?.resolution ?? null, breaker });
+  }
 }
 
 // "browse": the Workshop's first page, the next page (wheeled to the end of the grid), a search, and back to the unsearched
@@ -237,7 +330,20 @@ const self = new Map(); const dts = prof.timeDeltas || []; const byNode = new Ma
 (prof.samples || []).forEach((s, i) => cnt.set(s, (cnt.get(s) || 0) + (dts[i] || 0)));
 for (const [nid, us] of cnt) { const f = byNode.get(nid).callFrame; if (["(idle)", "(program)", "(root)", "(garbage collector)"].includes(f.functionName)) continue;
   const k = `${f.functionName || "(anon)"} ${(f.url || "").split("/").slice(-2).join("/").split("?")[0]}:${f.lineNumber + 1}`; self.set(k, (self.get(k) || 0) + us / 1000); }
-console.log(JSON.stringify({ scen, err, ...(browseOut ? { browse: browseOut } : {}), wallS: +wall.toFixed(1), frames: states, frameMs: scen === "libscroll" ? frameTimes() : undefined, mainThreadMs: ms, tasks: tasks.length, profile, displayHz: hz, budgetHz, budgetMs: +budget.toFixed(2), overBudget: tasks.filter((d) => d > budget).length, over2Frames: tasks.filter((d) => d > 2 * budget).length, over16ms: tasks.filter((d) => d > 16).length,
+// "play": the main thread's tasks from each press to its ring (the trace's `play:*` time stamps), and the medians per step
+let playRes;
+if (scen === "play") {
+  const stamps = (m) => events.filter((e) => e.name === "TimeStamp" && e.args?.data?.message === m).map((e) => e.ts).sort((a, b) => a - b);
+  const downs = stamps("play:down"), rings = stamps("play:ring"), ends = stamps("play:end");
+  // each press's own ring (before its run's end mark: a run that switched nothing has none), each task cut to that interval
+  const busy = downs.map((d) => { const end = ends.find((x) => x > d) ?? Infinity; const r = rings.find((x) => x > d && x < end); if (r == null) return null;
+    const t = mainEv.filter((e) => e.name === "RunTask" && e.ts + e.dur > d && e.ts < r).map((e) => Math.min(e.ts + e.dur, r) - Math.max(e.ts, d));
+    return { ms: Math.round(t.reduce((a, x) => a + x, 0) / 1000), longest: t.length ? +(Math.max(...t) / 1000).toFixed(1) : 0 }; });
+  playOut.forEach((p, i) => { p.mainBusy = busy[i]?.ms ?? null; p.longestTask = busy[i]?.longest ?? null; });
+  const med = (k) => { const v = playOut.filter((p) => p.switched).map((p) => p[k]).filter((x) => x != null).sort((a, b) => a - b); return v.length ? v[Math.floor(v.length / 2)] : null; };
+  playRes = { runs: playOut, median: Object.fromEntries(["click", "postSent", "postReply", "startingShown", "scheduled", "bReady", "started", "ring", "ringShown", "mainBusy", "longestTask"].map((k) => [k, med(k)])) };
+}
+console.log(JSON.stringify({ scen, err, ...(browseOut ? { browse: browseOut } : {}), ...(playRes ? { play: playRes } : {}), wallS: +wall.toFixed(1), frames: states, frameMs: scen === "libscroll" ? frameTimes() : undefined, mainThreadMs: ms, tasks: tasks.length, profile, displayHz: hz, budgetHz, budgetMs: +budget.toFixed(2), overBudget: tasks.filter((d) => d > budget).length, over2Frames: tasks.filter((d) => d > 2 * budget).length, over16ms: tasks.filter((d) => d > 16).length,
   over50ms: tasks.filter((d) => d > 50).length, worstMs: tasks.slice(0, 5).map((d) => +d.toFixed(1)), layouts: lay.length,
   layoutAvgMs: lay.length ? +(lay.reduce((a, e) => a + e.dur, 0) / lay.length / 1000).toFixed(2) : 0,
   videos: { ...vid, decPerS: Math.round(vid.dec / wall) }, cpuPct }));

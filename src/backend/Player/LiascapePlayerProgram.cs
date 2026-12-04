@@ -82,6 +82,8 @@ public static class LiascapePlayerProgram
         // asked only for a scene item (a video's skip never depends on it): with no player answering it runs
         // `liascape-player scene-check`, ~55 ms in front of a videos-only playlist's load
         var scenesOk = new Lazy<bool>(() => PlayerStatus.ScenesPlayable(s));
+        // each item's fields read its index entry ~4 times: one read of each index for the whole list (LibraryStore.ReadScope)
+        using var reads = LibraryStore.ReadScope();
         // DesiredItem kicks a loudness measure for an unmeasured video (normalization on): the program measures nothing
         return BuildItems(paths, defaults, path => LiascapePlayerMedia.DesiredItem(path, s),
             path => PlayerHelper.IsScenePath(path) ? PlayerHelper.SkippedForRotation(path, scenesOk.Value)
@@ -296,13 +298,29 @@ public static class LiascapePlayerProgram
         }
         return LiascapePlayerMedia.QueueEssential<string?>(() =>
         {
-            try { return LoadNow(spec, from, index, unpause: !keepPause); }
+            bool switching = false;
+            try { return LoadNow(spec, from, index, unpause: !keepPause, out switching); }
             catch (Exception e) { LiascapePlayerClient.Log($"program: loading the rotation threw — {e.Message}"); return e.Message; }
+            finally
+            {
+                // A Play that starts no switch (the same playlist resumed where it plays, nothing playable, a load that
+                // failed) gets no `program.current`: every page is told what plays now instead, so a pressed Play's
+                // "Starting" ends (the UI's store startPlay waits for the next wallpaper-changed). Off the queue's worker,
+                // which must not wait on the player's answer; skipped when anything announced a wallpaper meanwhile (a
+                // program switch, an Apply: it said so itself, and this answer may be older). Guard: probe-plbar bar:playResume
+                if (!switching)
+                {
+                    int since = PlayerHelper.WallpaperAnnouncements;
+                    _ = Task.Run(() => PlayerHelper.AnnounceWallpaperIf(LiascapePlayerMedia.CurrentPathOrLast(), since));
+                }
+            }
         });
     }
 
-    private static string? LoadNow(Spec spec, string from, int index, bool unpause)
+    // `switching`: `program.play` started a switch (its reply names the switch's corr); its `program.current` follows
+    private static string? LoadNow(Spec spec, string from, int index, bool unpause, out bool switching)
     {
+        switching = false;
         var s = SettingsService.Load();
         if (LiascapePlayerMedia.Ready(s) is not { } client)
         {
@@ -339,6 +357,7 @@ public static class LiascapePlayerProgram
             var args = new Dictionary<string, object?> { ["id"] = Id, ["from"] = from };
             if (from == "index") args["index"] = Math.Max(0, index);
             var res = client.Call("program.play", args);
+            switching = Str(res, "corr").Length > 0;
             LiascapePlayerClient.Log($"program: {(exists ? "reloaded" : "loaded")} {spec.Items.Count} items ({spec.Key}, {spec.Mode}, {spec.Order}), play {from}"
                 + (from == "index" ? $" {index}" : "") + $" → {Path.GetFileName(Str(res, "path"))}"
                 + (res.TryGetProperty("resumed", out var r) && r.ValueKind == JsonValueKind.True ? " (resumed)" : ""));
@@ -485,7 +504,7 @@ public static class LiascapePlayerProgram
             Spec? model; int at;
             lock (_lock) { model = _model; at = _paths?.IndexOf(_path ?? "") ?? -1; }
             if (model == null) { LiascapePlayerClient.Log($"program.{verb}: the player has no rotation"); lock (_lock) _exists = false; return; }
-            LoadNow(model, at >= 0 ? "index" : "start", Math.Max(0, at), unpause: false);
+            LoadNow(model, at >= 0 ? "index" : "start", Math.Max(0, at), unpause: false, out _);
             try { client.Call("program." + verb, args); } catch (LiascapePlayerException e2) { LiascapePlayerClient.Log($"program.{verb} failed — {e2}"); }
         }
         catch (LiascapePlayerException e) { LiascapePlayerClient.Log($"program.{verb} failed — {e}"); }
@@ -666,7 +685,7 @@ public static class LiascapePlayerProgram
             int at = path != null ? model.Items.FindIndex(i => SamePath(i.Path, path)) : -1;
             LiascapePlayerClient.Log($"program: liascape-player has no rotation any more (restarted without its snapshot) — loading it again"
                 + (at >= 0 ? $" at {Path.GetFileName(path)}" : " from the start"));
-            LoadNow(model, at >= 0 ? "index" : "start", Math.Max(0, at), unpause: false);
+            LoadNow(model, at >= 0 ? "index" : "start", Math.Max(0, at), unpause: false, out _);
             return;
         }
         int sent = 0;

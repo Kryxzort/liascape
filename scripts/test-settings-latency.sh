@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Hermetic latency check of the Settings page's hot paths on liascape-player, with a library the
 # size of a real one (300 items, every one loudness-measured, NormalizeAudio on): a no-op POST /settings
-# (what every debounced slider save costs) and /preview {global:true} (the slider's live drag preview).
+# (what every debounced slider save costs), /preview {global:true} (the slider's live drag preview), and Play of that
+# whole library as a playlist (the press → the player's switch).
 # A no-op /settings must stay cheap: a loudness backfill that scans the whole library on the request thread,
 # parsing index.json per item, costs ~150–550 ms a save.
 #
@@ -9,7 +10,7 @@
 # player socket), a private `liascape-player serve --headless --clock real --ao null`, its own backend port;
 # never touches another backend, the real library or the real player. Everything is stopped on exit.
 #
-# Usage: scripts/test-settings-latency.sh [--no-build]   (env N = library size, default 300)
+# Usage: scripts/test-settings-latency.sh [--no-build]   (env N = library size, default 300; LIASCAPE_LAT_DLL = another backend build)
 #   LIASCAPE_KEEP_TMP=1 keeps the temp folder; a failed run keeps only its logs / screenshots and prints where (last line).
 # Needs: dotnet (or DOTNET=…), ffmpeg, jq, curl, python3. Last line `RESULT pass=N fail=M`, exit 0 = pass.
 set -u
@@ -23,7 +24,7 @@ DOTNET=${DOTNET:-$(command -v dotnet || true)}
 [ -n "$DOTNET" ] || { echo "dotnet not found — set DOTNET=/path/to/dotnet"; exit 2; }
 for t in ffmpeg jq curl python3; do command -v $t >/dev/null || { echo "missing: $t"; exit 2; }; done
 B=$ROOT/src/player/target/debug/liascape-player
-DLL=$ROOT/src/backend/bin/Debug/net10.0/liascape-backend.dll
+DLL=${LIASCAPE_LAT_DLL:-$ROOT/src/backend/bin/Debug/net10.0/liascape-backend.dll}   # LIASCAPE_LAT_DLL: another build (an older one, for a RED run)
 if [ $BUILD = 1 ]; then
   (cd "$ROOT" && env -u LD_LIBRARY_PATH cargo build -q --manifest-path src/player/Cargo.toml) || { echo "cargo build failed"; exit 2; }
   "$DOTNET" build "$ROOT/src/backend" -nologo -v q 2>&1 | grep -E " error |Build succeeded" | sort -u
@@ -123,6 +124,34 @@ med=$(echo "$ms" | median); echo "     ms:$ms"; sleep 0.3
 [ "$med" -lt 20 ] && ok "/preview global median ${med} ms (< 20)" || bad "/preview global median ${med} ms (want < 20)"
 near "$(ctl get '{"path":"cur:*.gain.user"}' | jq -r .value)" "$(dB 55)" && ok "the last drag value landed ($(dB 55) dB)" || bad "cur gain.user $(ctl get '{"path":"cur:*.gain.user"}' | jq -r .value), want $(dB 55)"
 [ "$(curl -sf -m 5 "$U/settings" | jq .volume)" = 100 ] && ok "no persist (volume still 100)" || bad "a preview persisted volume $(curl -sf -m 5 "$U/settings" | jq .volume)"
+
+echo "== Play of the whole library as a playlist (the bar's Play: shuffle, $N items)"
+# The press → the player's `transition.scheduled` (B created). Building the program's items must read each index once: a
+# read for every field of every item (~4 an item) takes seconds on a real library before the switch is even sent.
+PLAY=$(python3 - "$LIB" "$N" <<'EOF'
+import json, sys
+lib, n = sys.argv[1], int(sys.argv[2])
+print(json.dumps({"paths": [f"{lib}/item{i:03d}/item{i:03d}.mp4" for i in range(n)], "settings": {"order": 1}}))
+EOF
+)
+EV_MS='(.t_wall | ((.[0:19] + "Z") | fromdateiso8601) * 1000 + (.[20:23] | tonumber))'
+# only the Play's own switch: the 6 s clip's rotation arms align:end ones meanwhile
+SCHED='[.events[] | select(.align == "now")]'
+nsched() { ctl logs '{"kind_prefix":"transition.scheduled","limit":10000}' | jq "$SCHED | length"; }
+ms=""; reply=""
+for i in $(seq 0 7); do
+  n0=$(nsched); t0=$(date +%s%3N)
+  r=$(post_ms /playlist/play "$PLAY")
+  for _ in $(seq 1 100); do [ "$(nsched)" -gt "$n0" ] && break; sleep 0.05; done
+  t1=$(ctl logs '{"kind_prefix":"transition.scheduled","limit":10000}' | jq --argjson n "$n0" "[$SCHED | .[\$n:][] | $EV_MS][0] // empty")
+  [ -n "$t1" ] || { bad "Play $i sent no switch"; continue; }
+  [ "$i" = 0 ] && continue   # warm (JIT)
+  ms="$ms $((t1 - t0))"; reply="$reply $r"
+  sleep 1.5   # its effect over: the next Play switches from a settled wallpaper
+done
+med=$(echo "$ms" | median); echo "     press → transition.scheduled ms:$ms (the reply's:$reply)"
+[ -n "$med" ] && [ "$med" -lt 150 ] && ok "a $N-item Play reaches the player in ${med} ms (median, < 150)" \
+  || bad "a $N-item Play reaches the player in ${med:-?} ms (median, want < 150)"
 echo "== no real network"
 rn=$(lp_real_network "$T")
 [ -z "$rn" ] && ok "no call to a real server (none refused, no Steam session)" \

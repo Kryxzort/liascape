@@ -11,12 +11,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        `/action`, two `HttpClient`s), the action itself (settings lock and write, player queue), the player's volume ramp.
        Also repeated presses and a held key: none lost, none queued behind a slow one. Then cut the largest steps (a
        native client over the control socket or the API instead of a .NET process per press is one candidate).
-36. [ ] (owner) The playlist's Play still feels slow: `docs/player/reports/2026-11-25-apply-latency.md` took warm videos
-       from 347 to 138 ms, but with short 1080p clips and synthetic scenes, from the request on. Measure what it left out:
-       the click → POST in the real window (Vite dev and built UI), real scenes and real videos (4K, long GOP), a playlist
-       of hundreds (shuffle, program build), switching from a playing playlist, and when the bar itself shows Play took.
-       Cut the largest steps; until the wallpaper is up the button answers the press at once. A real scene's load is item 1.
-       Closed only once the owner's own case is measured.
 40. [ ] Four faults found reviewing the slow-backend opening and the picked scene files:
        - The Library's Retry does nothing while a read of the pass before it hangs: Retry joins that pass, and no request
          has a time limit (`store/index.ts` `retryLibrary` / `resync`). Guard: a hung read, then Retry returns and reads again.
@@ -28,6 +22,12 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        - A picked scene file can be deleted while an Undo still needs it when a source's folder can't be read:
          `LibraryStore.ReadIndex` takes the unreadable index for none (`AtomicFile.ReadJson`'s `File.Exists`). Guard:
          `scripts/test-presets.sh` § 2 picked files, an unreadable index folder keeps the pick.
+36. [ ] (owner) The playlist's Play still feels slow, in your own window: the bar's Play now shows "Starting" within a
+       frame of the press, and a Play of a library-sized playlist reaches the player in ~50 ms, not ~3 s. Both were measured
+       in a private window over a copy of the library (`node scripts/bench-live-ui.mjs play`: Vite dev and built UI, shuffle,
+       from a single wallpaper and from a playing playlist). Left: the owner's own window, playlist and monitors, and a Play
+       while the player isn't running (the bench's cold runs timed no switch: the player's event log restarts with it). A
+       real scene's load is item 1.
 37. [ ] (owner) The dev stack runs current native builds: only `scripts/dev.sh` builds the release player, scene worker and
        tray, so a login session (`liascape-watch`, `liascape-dev`) kept a days-old player and had no tray binary at all
        ("tray: not started: no liascape-tray"), with nothing shown in the app. Build what is missing or older than its

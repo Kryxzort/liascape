@@ -501,7 +501,7 @@ public static class LiascapePlayerMedia
             // that loaded in between missed that and read /current while it still said A (or nothing): tell every client
             // again now. B's path comes with the event (no query to time out into a "nothing plays"); Broadcast never
             // blocks, so it goes from this thread, in the events' order. Guard: matrix load:afterApply:wsEarly
-            if (e.TryGetProperty("b", out var b) && Str(b, "path") is { Length: > 0 } bPath) { _lastCur = bPath; RecentWallpapers.NoteSoon(bPath); PlayerHelper.OnWallpaperChanged?.Invoke(bPath); }
+            if (e.TryGetProperty("b", out var b) && Str(b, "path") is { Length: > 0 } bPath) { _lastCur = bPath; RecentWallpapers.NoteSoon(bPath); PlayerHelper.AnnounceWallpaper(bPath); }
             return;
         }
         Interlocked.Increment(ref _eventOutcomes);
@@ -510,7 +510,7 @@ public static class LiascapePlayerMedia
         // requested (wallpaper-changed) — the UI marked a wallpaper playing that never showed (matrix apply:broken).
         // Tell them what's really there; off this callback, which must never block on a request.
         if (kind == "transition.failed" && corr == _lastCorr)
-            _ = Task.Run(() => PlayerHelper.OnWallpaperChanged?.Invoke(CurrentPathOrLast()));
+            _ = Task.Run(() => PlayerHelper.AnnounceWallpaper(CurrentPathOrLast()));
     }
 
     // A live outbox fact: stored off the event thread, its `outbox_seq` acked only once that returned.
@@ -756,8 +756,8 @@ public static class LiascapePlayerMedia
     // /current may still name A here. Guard: matrix load:duringRestart
     private static void AnnounceShownAfterRestart()
     {
-        if (PlayerHelper.OnWallpaperChanged is not { } announce || _intent?.Corr != null) return;
-        announce(CurrentPathOrLast());
+        if (PlayerHelper.OnWallpaperChanged == null || _intent?.Corr != null) return;
+        PlayerHelper.AnnounceWallpaper(CurrentPathOrLast());
     }
 
     private static int _reconciles;
