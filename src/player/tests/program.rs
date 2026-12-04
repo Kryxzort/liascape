@@ -3239,3 +3239,59 @@ fn keep_stops_the_timer_and_resets_it_when_lifted() {
     let cur = currents(&c);
     assert_eq!(cur[1]["reason"], "timer");
 }
+
+/// Two programs on two outputs held by low VRAM share one budget for their light stand-ins: with
+/// room for one picture (the 256 MiB guess) but not two, exactly one program switches to its next
+/// item and the other keeps its still until memory allows. Failure it catches: each pick judged
+/// against the whole free memory, both switching and together overshooting it.
+#[test]
+fn low_vram_switch_picks_share_one_budget() {
+    let file = std::env::temp_dir().join(format!(
+        "liascape-program-vramshare-{}.json",
+        std::process::id()
+    ));
+    write_vram(&file, 6000.0, &[]);
+    let probe = format!("fake:{}", file.display());
+    let Some(srv) = Serve::start_clock(
+        &[
+            ("LIASCAPE_PLAYER_VRAM_PROBE", &probe),
+            ("LIASCAPE_PLAYER_VRAM_TIMING", "50,300,600,200,1000,1500"),
+        ],
+        "real",
+    ) else {
+        return;
+    };
+    let mut c = srv.client();
+    c.ok("set", json!({"path": "player.vram_low_mode", "value": "switch"}));
+    c.ok("subscribe", json!({"topics": ["program.", "vram."]}));
+    for (id, out, tag) in [("prog:a", "out:VIRTUAL-1", "sa"), ("prog:b", "out:VIRTUAL-2", "sb")] {
+        let items = [png(&format!("{tag}0"), [255, 0, 0]), png(&format!("{tag}1"), [0, 0, 255])];
+        c.ok(
+            "create",
+            json!({"kind": "program", "id": id, "props": {
+                "items": items.iter().map(|i| json!({"path": i})).collect::<Vec<_>>(),
+                "seed": 1, "outputs": out, "mode": "timer", "interval_ms": 60000}}),
+        );
+        c.ok("program.play", json!({"id": id}));
+    }
+    wait_real(&mut c, Duration::from_secs(5), "both playing", |c| {
+        c.named("program.current").len() >= 2
+    });
+    // The compositor's 700 MiB is split over the two held sources (350 each); 1418 free is 650
+    // over the resume bar and under the 1468 the hold needs to resume. Each program has 300
+    // left after the other's share: one picture (256) fits, a second (256 more) doesn't.
+    let me = c.ok("hello", json!({}))["pid"].as_u64().unwrap();
+    write_vram(&file, 300.0, &[(me, 700.0)]);
+    wait_real(&mut c, Duration::from_secs(5), "the stop", |c| !c.named("vram.stopped").is_empty());
+    write_vram(&file, 1418.0, &[]);
+    wait_real(&mut c, Duration::from_secs(8), "a switch", |c| !c.named("vram.switched").is_empty());
+    wait_real(&mut c, Duration::from_secs(8), "a program on its lighter item", |c| {
+        c.named("program.current").iter().any(|e| e["reason"] == "low_vram")
+    });
+    std::thread::sleep(Duration::from_secs(1));
+    c.ok("state", json!({}));
+    let moved = c.named("program.current").iter().filter(|e| e["reason"] == "low_vram").count();
+    let picked = c.named("vram.switched").iter().filter(|e| !e["to"].is_null()).count();
+    assert_eq!((moved, picked), (1, 1), "one picture's room: one program switches, not both");
+    let _ = std::fs::remove_file(&file);
+}

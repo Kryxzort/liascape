@@ -85,5 +85,14 @@ mkdir -p "$T/s3/run" "$T/s3/log" && : >"$T/s3/run/cdp.port"
 LIASCAPE_AGENT_IDLE_S=1 LIASCAPE_AGENT_IDLE_POLL_S=1 timeout 5 bash -c "$(declare -f aw free_port); CP=$CP PROBE=$PROBE PLAYER=$PLAYER ROOT=$ROOT; aw '$T/s3' idle-watch" >"$T/idle3.log" 2>&1
 [ $? -eq 0 ] && [ ! -s "$T/s3/log/idle-down.log" ] && ok "a rig already down → the watcher ends, nothing to take down" || bad "watcher on a down rig: $(cat "$T/idle3.log")"
 
+echo "== the idle limit off"
+# LIASCAPE_AGENT_IDLE_S=0: a watcher started anyway ends at once (`up`'s own guard needs a real session to reach, so it is not run here) without taking the rig down
+mkdir -p "$T/s5/run" "$T/s5/log" && echo "$CP" >"$T/s5/run/cdp.port"
+kill "$CLI" 2>/dev/null; CLI=""
+LIASCAPE_AGENT_IDLE_S=0 LIASCAPE_AGENT_IDLE_POLL_S=1 timeout 6 bash -c "$(declare -f aw free_port); CP=$CP PROBE=$PROBE PLAYER=$PLAYER ROOT=$ROOT; aw '$T/s5' idle-watch" >"$T/idle5.log" 2>&1
+rc=$?
+if [ "$rc" -eq 0 ] && [ ! -s "$T/s5/log/idle-down.log" ] && [ -s "$T/s5/run/cdp.port" ]; then ok "IDLE_S=0 → the watcher ends at once, the rig is not taken down"
+else bad "IDLE_S=0 watcher: rc $rc, down log: $(cat "$T/s5/log/idle-down.log" 2>/dev/null), said: $(cat "$T/idle5.log")"; fi
+
 echo
 if [ "$fails" -eq 0 ]; then echo "AGENT-WINDOW ok"; else echo "AGENT-WINDOW FAILED ($fails)"; exit 1; fi
