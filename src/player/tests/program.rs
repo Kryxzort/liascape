@@ -2429,12 +2429,14 @@ fn low_vram_switch_goes_to_the_next_item_that_fits() {
     let h = c.ok("hello", json!({}));
     assert_eq!(h["vram_hold"], Value::Null, "{h}");
     assert_eq!((&h["vram_switch"]["from"], &h["vram_switch"]["to"]), (&json!(s1), &json!(a)), "{h}");
-    // The rotation moves on: the note goes.
+    // The rotation moves on: the note goes, with the low-VRAM rule (and so its sampler) off too.
+    c.ok("set", json!({"path": "player.vram_low_mode", "value": "off"}));
     c.ok("program.next", json!({"id": "prog:main"}));
     wait_real(&mut c, Duration::from_secs(5), "the note to end", |c| {
         c.named("vram.switch_ended").iter().any(|e| e["reason"] == "moved_on")
     });
     assert_eq!(c.ok("hello", json!({}))["vram_switch"], Value::Null);
+    c.ok("set", json!({"path": "player.vram_low_mode", "value": "switch"}));
     wait_real(&mut c, Duration::from_secs(5), "B current", |c| {
         c.named("program.current").iter().any(|e| e["path"] == json!(b))
     });
@@ -2459,38 +2461,34 @@ fn low_vram_switch_goes_to_the_next_item_that_fits() {
     let _ = std::fs::remove_file(&file);
 }
 
-/// `switch` mode × a shuffled rotation that advances on end, and a user's previous: the
-/// switch takes the shuffled order's next item that fits (a picture, never the unmeasured
-/// scene) and supersedes the armed end switch; the user's `previous` back to the heavy scene
-/// is theirs to make (it plays: memory is free again) and ends the note.
-#[test]
-fn low_vram_switch_composes_with_shuffle_and_previous() {
-    let file = std::env::temp_dir().join(format!(
-        "liascape-program-vramswitch2-{}.json",
-        std::process::id()
-    ));
+/// A real-clock server whose VRAM sampler reads a fake file (`switch_after` 1 s), `switch` mode on,
+/// a program `prog:main` of [heavy scene, unmeasured scene, picture, picture] with `props`, played
+/// from the heavy scene, which is then held by low VRAM (its worker at 3600 MiB) and freed (1500
+/// free): returns the server, client, the fake file and the items once `switch` mode moved on.
+fn switched_rig(tag: &str, props: Value) -> Option<(Serve, Client, PathBuf, Vec<String>)> {
+    let file = std::env::temp_dir().join(format!("liascape-program-{tag}-{}.json", std::process::id()));
     write_vram(&file, 6000.0, &[]);
     let probe = format!("fake:{}", file.display());
-    let Some(srv) = Serve::start_clock(
+    let srv = Serve::start_clock(
         &[
             ("LIASCAPE_PLAYER_ALLOW_SYNTHETIC_SCENES", "1"),
             ("LIASCAPE_PLAYER_VRAM_PROBE", &probe),
             ("LIASCAPE_PLAYER_VRAM_TIMING", "50,300,600,200,1000,1000"),
         ],
         "real",
-    ) else {
-        return;
-    };
+    )?;
     let mut c = srv.client();
     c.ok("set", json!({"path": "player.vram_low_mode", "value": "switch"}));
-    let s1 = synth_scene("prog-vramswitch2-1", [10, 200, 30]);
-    let s2 = synth_scene("prog-vramswitch2-2", [200, 10, 30]);
-    let a = png("vs2_a", [255, 0, 0]);
-    let b = png("vs2_b", [0, 0, 255]);
+    let items = vec![
+        synth_scene(&format!("prog-{tag}-1"), [10, 200, 30]),
+        synth_scene(&format!("prog-{tag}-2"), [200, 10, 30]),
+        png(&format!("{tag}_a"), [255, 0, 0]),
+        png(&format!("{tag}_b"), [0, 0, 255]),
+    ];
     scene_program(
         &mut c,
-        &[(&s1, true), (&s2, true), (&a, false), (&b, false)],
-        json!({"mode": "on_end", "interval_ms": 60000, "order": "shuffle"}),
+        &[(&items[0], true), (&items[1], true), (&items[2], false), (&items[3], false)],
+        props,
     );
     c.ok("subscribe", json!({"topics": ["vram."]}));
     c.ok("program.play", json!({"id": "prog:main", "from": "index", "index": 0}));
@@ -2500,17 +2498,52 @@ fn low_vram_switch_composes_with_shuffle_and_previous() {
         pid = w["workers"][0]["pid"].as_u64().unwrap_or(0);
         pid != 0
     });
-    assert_eq!(prog(&mut c)["path"], json!(s1), "starts on the heavy scene");
+    assert_eq!(prog(&mut c)["path"], json!(items[0]), "starts on the heavy scene");
     write_vram(&file, 300.0, &[(pid, 3600.0)]);
     wait_real(&mut c, Duration::from_secs(5), "the stop", |c| !c.named("vram.stopped").is_empty());
     write_vram(&file, 1500.0, &[]);
     wait_real(&mut c, Duration::from_secs(8), "the switch", |c| !c.named("vram.switched").is_empty());
-    let sw = c.named("vram.switched")[0].clone();
-    assert!(sw["to"] == json!(a) || sw["to"] == json!(b), "a picture, never the unmeasured scene: {sw}");
-    let to = sw["to"].clone();
     wait_real(&mut c, Duration::from_secs(8), "the hold let go", |c| {
         c.named("vram.released").iter().any(|e| e["reason"] == "switched")
     });
+    Some((srv, c, file, items))
+}
+
+/// `switch` mode's note ends once something that isn't the rotation's plays (the program goes
+/// idle, its cursor still on the lighter item).
+#[test]
+fn low_vram_switch_note_ends_when_something_else_plays() {
+    let Some((_srv, mut c, file, _items)) = switched_rig("vramswitch3", json!({"mode": "timer", "interval_ms": 60000})) else {
+        return;
+    };
+    let to = c.named("vram.switched")[0]["to"].clone();
+    wait_real(&mut c, Duration::from_secs(5), "the picture current", |c| {
+        c.named("program.current").iter().any(|e| e["reason"] == "low_vram" && e["path"] == to)
+    });
+    let other = png("vramswitch3_other", [0, 255, 0]);
+    c.ok("transition", json!({"outputs": "out:*", "to": {"path": other}, "effect_id": null}));
+    wait_real(&mut c, Duration::from_secs(5), "the note to end", |c| {
+        c.named("vram.switch_ended").iter().any(|e| e["reason"] == "moved_on")
+    });
+    assert_eq!(c.ok("hello", json!({}))["vram_switch"], Value::Null);
+    let _ = std::fs::remove_file(&file);
+}
+
+/// `switch` mode × a shuffled rotation that advances on end, and a user's previous: the
+/// switch takes the shuffled order's next item that fits (a picture, never the unmeasured
+/// scene) and supersedes the armed end switch; the user's `previous` back to the heavy scene
+/// is theirs to make (it plays: memory is free again) and ends the note.
+#[test]
+fn low_vram_switch_composes_with_shuffle_and_previous() {
+    let Some((_srv, mut c, file, items)) =
+        switched_rig("vramswitch2", json!({"mode": "on_end", "interval_ms": 60000, "order": "shuffle"}))
+    else {
+        return;
+    };
+    let (s1, a, b) = (&items[0], &items[2], &items[3]);
+    let sw = c.named("vram.switched")[0].clone();
+    assert!(sw["to"] == json!(a) || sw["to"] == json!(b), "a picture, never the unmeasured scene: {sw}");
+    let to = sw["to"].clone();
     wait_real(&mut c, Duration::from_secs(5), "the picture current", |c| {
         c.named("program.current").iter().any(|e| e["reason"] == "low_vram" && e["path"] == to)
     });

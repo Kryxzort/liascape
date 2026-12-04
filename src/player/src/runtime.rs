@@ -1303,6 +1303,8 @@ impl Runtime {
             return;
         }
         self.vram_reopen_kept();
+        // the note follows its rotation whether or not a rule still samples
+        self.vram_note_follow();
         // The reserve follows what changed since the last tick (a cancelled switch's A wanted
         // again) before this tick's sample can release on it; again at the end for this tick's.
         self.vram_follow_hold();
@@ -1328,6 +1330,10 @@ impl Runtime {
             if self.vram.monitor.take().is_some() {
                 self.vram.seen = 0;
                 self.vram.last = None;
+                // a new sampler starts with no pids: hand it ours again, or the reserve can't
+                // count our processes (Guard: `tests/program.rs::low_vram_switch_goes_to_the_next_item_that_fits`,
+                // its rule turned off and on)
+                self.vram.pids.clear();
             }
             self.vram.over_since.clear();
             return;
@@ -1405,7 +1411,6 @@ impl Runtime {
         self.drive_vram_hold(mode);
         self.vram_switch();
         self.vram_follow_hold();
-        self.vram_note_follow();
     }
 
     /// Each running scene worker's VRAM in a sample, kept per scene path as the most seen
@@ -1456,6 +1461,8 @@ impl Runtime {
         let shares = h.shares.clone().unwrap_or_default();
         let base = s.free_mib - crate::vram::resume_mib(s.total_mib);
         let (mut switches, mut not_yet, mut fits_none) = (Vec::new(), false, None);
+        // what the picks so far take: one budget over every program's pick
+        let mut spent = 0.0;
         for id in self.programs.ids() {
             let cur = self.programs.current_src(&id).map(str::to_string);
             let others: f64 = held
@@ -1463,18 +1470,28 @@ impl Runtime {
                 .filter(|x| Some(x.as_str()) != cur.as_deref())
                 .filter_map(|x| shares.get(x))
                 .sum();
-            let room = base - others;
+            let room = base - others - spent;
             let needs = &self.vram.needs;
+            // the planner takes the first item that fits: the last need that fitted is the pick's
+            let picked = std::cell::Cell::new(0.0);
             let fits = |path: &str, scene: bool| {
                 let guess = if scene { VRAM_SCENE_GUESS_MIB } else { VRAM_MEDIA_GUESS_MIB };
-                needs.get(path).copied().unwrap_or(guess) <= room
+                let need = needs.get(path).copied().unwrap_or(guess);
+                let ok = need <= room;
+                if ok {
+                    picked.set(need);
+                }
+                ok
             };
             let cat = &self.cat;
             match self.programs.vram_next(&id, &held, &fits, &|e| cat.defaults(e)) {
                 VramNext::NotYet => not_yet = true,
                 VramNext::NoRotation => {}
                 VramNext::NothingFits(from) => fits_none = Some(from),
-                VramNext::Switch { from, to, acts } => switches.push((id, from, to, acts, room)),
+                VramNext::Switch { from, to, acts } => {
+                    spent += picked.get();
+                    switches.push((id, from, to, acts, room));
+                }
             }
         }
         if not_yet && switches.is_empty() {

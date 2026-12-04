@@ -73,6 +73,14 @@ if ! kill -0 "$W" 2>/dev/null && grep -q "idle for 2 s (no CDP client on :$CP): 
 else bad "idle rig: watcher alive $(kill -0 "$W" 2>/dev/null && echo yes || echo no), said: $(cat "$T/idle.log")"; fi
 for _ in $(seq 50); do [ -s "$T/s2/log/idle-down.log" ] && break; sleep 0.1; done
 grep -q "idle-watch runs down" "$T/s2/log/idle-down.log" 2>/dev/null && ok "…through \`down\`" || bad "no down ran: $(cat "$T/s2/log/idle-down.log" 2>/dev/null)"
+# short CDP calls between two checks (app/shell/cdp.js marks run/used at each): the rig is in use, never idle
+mkdir -p "$T/s4/run" "$T/s4/log" && echo "$CP" >"$T/s4/run/cdp.port"
+LIASCAPE_AGENT_IDLE_S=2 LIASCAPE_AGENT_IDLE_POLL_S=1 aw "$T/s4" idle-watch >"$T/idle4.log" 2>&1 &
+W4=$!
+for _ in $(seq 10); do LIASCAPE_AGENT_DIR="$T/s4" node -e 'require(process.argv[1]).cdpPort([])' "$ROOT/app/shell/cdp.js"; sleep 0.5; done
+if kill -0 "$W4" 2>/dev/null && [ ! -s "$T/s4/log/idle-down.log" ]; then ok "short CDP calls between the checks → the rig stays up"
+else bad "short calls: watcher alive $(kill -0 "$W4" 2>/dev/null && echo yes || echo no), said: $(cat "$T/idle4.log")"; fi
+kill "$W4" 2>/dev/null; wait "$W4" 2>/dev/null
 mkdir -p "$T/s3/run" "$T/s3/log" && : >"$T/s3/run/cdp.port"
 LIASCAPE_AGENT_IDLE_S=1 LIASCAPE_AGENT_IDLE_POLL_S=1 timeout 5 bash -c "$(declare -f aw free_port); CP=$CP PROBE=$PROBE PLAYER=$PLAYER ROOT=$ROOT; aw '$T/s3' idle-watch" >"$T/idle3.log" 2>&1
 [ $? -eq 0 ] && [ ! -s "$T/s3/log/idle-down.log" ] && ok "a rig already down → the watcher ends, nothing to take down" || bad "watcher on a down rig: $(cat "$T/idle3.log")"

@@ -16,6 +16,8 @@ function cdpPort(argv) {
   if (process.env.LIASCAPE_CDP_PORT) return { port: Number(process.env.LIASCAPE_CDP_PORT), args };
   let p = "";
   try { p = fs.readFileSync(agentPortFile(), "utf8").trim(); } catch { /* never up */ }
+  // the rig is in use: its idle watch (scripts/agent-window.sh idle-watch) never takes it down under a short call
+  if (p) try { const u = path.join(path.dirname(agentPortFile()), "used"); fs.closeSync(fs.openSync(u, "a")); const t = new Date(); fs.utimesSync(u, t, t); } catch { /* read-only: no mark */ }
   if (!p) {
     console.error("the agent window isn't up: bash scripts/agent-window.sh up (--owner drives the user's own window)");
     process.exit(2);

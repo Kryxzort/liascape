@@ -9,8 +9,8 @@
 #
 # `up` refuses while the GPU has less than LIASCAPE_AGENT_MIN_FREE_VRAM_MIB (2560) of video memory free, measured by the
 # release player's own probe (`liascape-player health` → vram.free_mib; not measurable = not checked): a rig on a nearly
-# full card pushes the owner's desktop and wallpaper into the low-VRAM hold. A rig no CDP client has been connected to
-# for LIASCAPE_AGENT_IDLE_S seconds (1800; 0 = never) takes itself down (`idle-watch`, started by `up`): an idle rig
+# full card pushes the owner's desktop and wallpaper into the low-VRAM hold. A rig no CDP client has used (a connection,
+# or app/shell/cdp.js's run/used mark) for LIASCAPE_AGENT_IDLE_S seconds (1800; 0 = never) takes itself down (`idle-watch`, started by `up`): an idle rig
 # holds a GPU context, a player and a backend for nothing. Guard: scripts/test-agent-window.sh.
 #
 # What `up` starts, all apart from the user's own app (CDP :9222, Vite :5173, backend :5174, media :5175 are the user's;
@@ -395,8 +395,10 @@ up() {
   step_done
   echo "$CPORT" >"$RUN/cdp.port.tmp" && mv "$RUN/cdp.port.tmp" "$RUN/cdp.port"
   echo "$UI" >"$RUN/ui"
-  (exec env "$MARK" setsid bash "$ROOT/scripts/agent-window.sh" idle-watch </dev/null >>"$LOG/idle.log" 2>&1) &
-  record idle $!
+  if [ "$IDLE_S" -gt 0 ] 2>/dev/null; then
+    (exec env "$MARK" setsid bash "$ROOT/scripts/agent-window.sh" idle-watch </dev/null >>"$LOG/idle.log" 2>&1) &
+    record idle $! || true # gone already: nothing to record, `up` still succeeds
+  fi
   trap - EXIT
   watch_stop
   snapshot >"$RUN/up.json"
@@ -414,9 +416,12 @@ vram_check() {
   [ "$f" -ge "$MIN_VRAM" ] || die "only $f MiB of video memory free, $MIN_VRAM needed: close something on the GPU first (LIASCAPE_AGENT_MIN_FREE_VRAM_MIB)"
 }
 
-# a CDP client connected to the rig's port now (an ESTABLISHED TCP socket with it as the local port)
+# the rig in use: a CDP client connected to its port now (an ESTABLISHED TCP socket with it as the local port), or one
+# that came and went since the last check (app/shell/cdp.js marks run/used at each call; a short call falls between two)
 cdp_in_use() {
-  local hex; hex=$(printf ':%04X' "$CPORT")
+  local hex used; hex=$(printf ':%04X' "$CPORT")
+  used=$(stat -c %Y "$RUN/used" 2>/dev/null || echo 0)
+  [ $(($(date +%s) - used)) -le "$IDLE_POLL" ] && return 0
   awk -v p="$hex" '$2 ~ p"$" && $4 == "01" { found = 1 } END { exit !found }' /proc/net/tcp /proc/net/tcp6 2>/dev/null
 }
 

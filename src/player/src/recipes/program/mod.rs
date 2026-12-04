@@ -1874,7 +1874,7 @@ impl Programs {
     /// `id` shows `path` or a switch to it is on its way (what `switch` mode's note follows).
     pub fn shows_or_brings(&self, id: &str, path: &str) -> bool {
         self.progs.get(id).is_some_and(|p| {
-            p.order.current() == Some(path)
+            (p.started && p.order.current() == Some(path))
                 || p.pending.as_ref().is_some_and(|x| x.step.path == path)
         })
     }
