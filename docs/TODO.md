@@ -52,6 +52,9 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        (`.side-mute.on`) and Browse's Filters button while its panel is open or a filter is on (`.ss-filter.on`). Give
        each a hover its neighbours have without a glow (a fill, a border).
 
+45. [ ] probe-filters `search:keep` fails under load and passes alone (twice in the flake log): at 840 px, after a blur
+       holding "k1" the search reads folded where it should stay open. Find whether the blur lands before the held query
+       is seen (an order the load exposes) and fix it, or delete the cell if a cheaper one guards the same.
 4. [ ] (owner) Browse feels slow: the rest, now that the card pictures wait on neither the resolver nor each other
        (`scripts/test-card-pictures.sh`, matrix `browse:gifAfterStill`), a search's way back and a search made again
        show the list kept from lately (probe-steam `browse:recent`) and the placeholders ask nothing in a search's typing
