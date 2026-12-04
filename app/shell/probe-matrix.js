@@ -1023,6 +1023,72 @@ C["browse:gifAfterStill"] = { states: ["idle"], noSwitch: true, async run(c) {
     if (c.anims > c.asked) v.push(`${c.anims} gifs asked for ${c.asked} stills: cards whose still was never asked (off screen) asked for their gif`);
     return v;
   } };
+// Browse's cards at rest add no compositing layer of their own: every layer is one more paint chunk Chromium's Layerize
+// sorts on each frame a picture lands or a gif steps, which was the largest part of Browse's frames over budget (the hover
+// download button on its own layer per card). Only the hovered card's button may have one. Staged: Wallpaper Engine
+// (Local)'s list is a stubbed page of 24 cards, the pointer off them; the layer tree of the next commit, each layer's element
+// looked up. RED when a card that isn't hovered holds a layer.
+C["browse:cardLayers"] = { states: ["idle"], noSwitch: true, async run(c) {
+    const ws = path.join(path.dirname(path.dirname(path.dirname(path.dirname(K[0])))), "we-layers"), d0 = path.join(ws, "9104");
+    fs.mkdirSync(d0, { recursive: true });
+    fs.copyFileSync(K[0], path.join(d0, "v.mp4"));
+    fs.writeFileSync(path.join(d0, "project.json"), JSON.stringify({ title: "weLayers", type: "video", file: "v.mp4" }));
+    const s0 = await getSettings();
+    const d = win.webContents.debugger;
+    if (!d.isAttached()) d.attach("1.3");
+    try {
+      await post("/settings", { ...s0, workshopFolder: ws, autoAddWeWallpapersToLibrary: false });
+      const srcs = (await http("GET", "/sources")).json || [];
+      c.src = (srcs.find?.((x) => x.index === 3) ?? srcs[3])?.name;
+      const items = Array.from({ length: 24 }, (_, i) => ({ title: `cl-${i + 1}`, thumbnailUrl: `https://thumb.invalid/cl-${i + 1}.jpg`, animatedThumbnailUrl: null,
+        pageUrl: `https://thumb.invalid/page/cl-${i + 1}`, isScene: false, workshopId: null, addedAt: null }));
+      await js(`(() => { const items = ${JSON.stringify(items)}, f = window.__clFetch = window.fetch; window.fetch = (u, o) => {
+        if (String(u).split("?")[0].endsWith("/browse") && o?.method === "POST") { const b = JSON.parse(o.body);
+          if (b.source === 3 && !b.query) return Promise.resolve(new Response(JSON.stringify(b.page > 1 ? [] : items), { status: 200, headers: { "Content-Type": "application/json" } })); }
+        return f(u, o); }; })(); true`);
+      await ui(`m.tab("Browse"); await m.sleep(300); m.click(m.byText(".pill", ${JSON.stringify(c.src)}), "source pill");`);
+      c.listed = await waitFor(() => ui(`return !!m.browseCard("cl-1");`), 8000, 100);
+      win.webContents.sendInputEvent({ type: "mouseMove", x: 2, y: 2 }); // off every card
+      await sleep(1200); // the cards' entrance and their thumbnails' errors settled
+      c.shown = await js(`(() => { const sc = document.querySelector(".br-scroll"), b = sc.getBoundingClientRect();
+        return [...sc.querySelectorAll(".card")].filter((x) => { const r = x.getBoundingClientRect(); return r.bottom > b.top && r.top < b.bottom; }).length; })()`);
+      let tree = null;
+      const onTree = (_e, m, p) => { if (m === "LayerTree.layerTreeDidChange" && p.layers) tree = p.layers; };
+      d.on("message", onTree);
+      await d.sendCommand("DOM.enable"); await d.sendCommand("DOM.getDocument", { depth: 0 });
+      await d.sendCommand("LayerTree.enable");
+      // a still page commits nothing: a change outside the grid makes the next commit (its tree comes with it)
+      const nudge = () => js(`(() => { const s = document.body.style; s.outline = s.outline ? "" : "0px solid transparent"; })()`);
+      for (let i = 0; i < 40 && !tree; i++) { if (i % 5 === 0) await nudge(); await sleep(100); }
+      d.removeListener("message", onTree);
+      c.layers = tree?.length ?? 0; c.inCards = [];
+      const owned = (tree ?? []).filter((l) => l.backendNodeId);
+      const { nodeIds = [] } = await d.sendCommand("DOM.pushNodesByBackendIdsToFrontend", { backendNodeIds: owned.map((l) => l.backendNodeId) })
+        .catch((e) => { c.err = String(e?.message ?? e); return {}; });
+      c.owned = owned.length;
+      for (const nodeId of nodeIds) {
+        if (!nodeId) continue;
+        const o = await d.sendCommand("DOM.resolveNode", { nodeId }).catch((e) => { c.err ??= String(e?.message ?? e); return null; });
+        if (!o?.object?.objectId) continue;
+        const r = await d.sendCommand("Runtime.callFunctionOn", { objectId: o.object.objectId, returnByValue: true,
+          functionDeclaration: `function () { const c = this.closest?.(".br-scroll .card"); return c ? (this.className?.baseVal ?? this.className ?? this.localName) + " in " + (c.querySelector("[data-title]")?.dataset.title ?? "?") : null; }` });
+        if (r.result?.value) c.inCards.push(r.result.value);
+      }
+      await d.sendCommand("LayerTree.disable");
+      console.log(`        cardLayers: ${c.shown} cards on screen, ${c.layers} layers (${c.owned} with an element), ${c.inCards.length} inside cards${c.inCards.length ? ` (${c.inCards.slice(0, 4).join(", ")}…)` : ""}${c.err ? ` [${c.err}]` : ""}`);
+    } finally {
+      if (d.isAttached()) d.detach();
+      await js(`(() => { if (window.__clFetch) { window.fetch = window.__clFetch; delete window.__clFetch; } })(); true`).catch(() => {});
+      await post("/settings", { ...(await getSettings()), workshopFolder: s0.workshopFolder, autoAddWeWallpapersToLibrary: s0.autoAddWeWallpapersToLibrary });
+      await ui(`m.tab("Library"); await m.sleep(400);`);
+    }
+  }, check(c) {
+    if (!c.listed) return [`${c.src}'s stubbed list never showed within 8 s`];
+    if (!(c.shown >= 6)) return [`only ${c.shown} cards on screen (want ≥ 6) — the cell proved nothing`];
+    if (!c.layers) return ["no layer tree came from the page within 4 s — the cell proved nothing"];
+    if (!c.owned || c.err) return [`no layer's element could be looked up (${c.owned} of ${c.layers} name one${c.err ? `: ${c.err}` : ""}) — the cell proved nothing`];
+    return c.inCards.length ? [`${c.inCards.length} compositing layers inside cards no pointer is on (${c.inCards.slice(0, 6).join(", ")}): each is a paint chunk Layerize sorts on every frame a picture lands or a gif steps`] : [];
+  } };
 // a right click on a card or bar item whose hover preview plays (a right-click opens the item's sidebar — no menu):
 // the same <video> keeps playing while the pointer stays on the item, nothing applies; off the item it stops. The card's case
 // right-clicks with the sidebar already open (no grid re-fit under the pointer — opening it from closed re-fits the columns and

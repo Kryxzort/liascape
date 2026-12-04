@@ -35,18 +35,24 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
 4. [ ] (owner) Browse feels slow: the rest, now that the card pictures wait on neither the resolver nor each other
        (`scripts/test-card-pictures.sh`, matrix `browse:gifAfterStill`), a search's way back and a search made again
        show the list kept from lately (probe-steam `browse:recent`) and the placeholders ask nothing in a search's typing
-       pause (`browse:moreWhileTyping`).
+       pause (`browse:moreWhileTyping`) and the cards hold no compositing layer at rest (matrix `browse:cardLayers`).
        - Measure the owner's window again with the CDP recorder: how long a `/still` or `/anim` now waits in the browser's
          queue for a media connection (it was ~97 % of each one's time) and whether any answer still lands at 5 s.
+       - The media origin's queue (agent window, `node scripts/bench-live-ui.mjs browse`): a `/still` the backend answers in
+         70–140 ms median (p90 0.3–1 s) waits in the browser's queue for one of the 6 connections a median 0.65–1.45 s on a
+         fresh list (78–85 % of its time; typical profile 2.1–2.2 s), p90 2–6.5 s; a `/anim` 99 % queue. Three runs of 12
+         had pictures answered past 4.5 s (34, 13 and 56 of ~110–210). The stills asked include cards far below the screen
+         (lazy loading's distance) and their gifs once in. Find what holds the connections ahead of the cards on screen
+         and cut it, or give the media more connections.
        - "Use the Steam app" mode's Workshop pages over the Steam app connection it already holds (ISteamUGC's query
          calls in `SteamClientUgc`'s child session, the fake steamclient taught them). Unmeasured: the agent window has no
          Steam client. The anonymous session answers a warm page in 0.3–1.5 s (`node scripts/bench-live-ui.mjs browse`,
          its `lists`), so it pays off only if the Steam app's answer is faster than that.
-       - The main thread: 410 stalls ≥ 50 ms (48 s, worst 463 ms) in the owner's 170 min. The bench's Browse run has
-         124–225 tasks over a 144 Hz frame, nearly all rendering frames (`ProxyMain::BeginMainFrame`: paint, layerize,
-         the commit wait) as cards mount and their pictures land; its worst are major GCs (60–250 ms, Vite dev's React)
-         and once a 2.5 s layout of 207 dirty objects in a next-page scroll (not seen again in 14 runs). Find what the
-         frames over budget spend and cut it, repeated three times a side.
+       - The main thread: 410 stalls ≥ 50 ms (48 s, worst 463 ms) in the owner's 170 min. In the bench's Browse run (Vite
+         dev) the frames over budget are now 12–106 at 144 Hz and 98–120 at the typical profile's 60 Hz (46 / 30 / 62 over
+         two frames); what they spend: Layerize ~1.1 s and layout ~0.8 s a typical run, React's renders ~1 s, major GCs,
+         and the bench's own polls (`EvaluateScript`, ~0.7 s: its `shown` check reads every card's box every 50 ms, so
+         make it cheaper first). Cut the next largest, three runs a side.
        Never more requests to steamcommunity.com than now (`SteamGate`). Guard: the bench's numbers before / after, a probe
        cell per behaviour added.
 

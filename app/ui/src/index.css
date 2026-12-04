@@ -283,11 +283,12 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
 .dl-btn { position: absolute; right: 6px; bottom: 50px; z-index: 3; width: 36px; height: 36px; padding: 0;
   display: grid; place-items: center; opacity: 0; background: none;
   filter: drop-shadow(0 0 3px rgba(0,0,0,.85));
-  transition: opacity .15s ease, filter .2s, transform .22s cubic-bezier(.2, 1.4, .4, 1), scale var(--press-dur) cubic-bezier(.3, 0, .6, 1);
-  /* its own compositing layer at rest too: the arrow is rasterised at the exact fractional offset, as it is mid-motion,
-     so it doesn't shift by a pixel when the hover's drop starts */
-  will-change: transform; }
-.thumb-wrap:hover .dl-btn, .dl-btn:focus-visible { opacity: 1; }
+  transition: opacity .15s ease, filter .2s, transform .22s cubic-bezier(.2, 1.4, .4, 1), scale var(--press-dur) cubic-bezier(.3, 0, .6, 1); }
+/* its own compositing layer from the moment it starts showing (the card hovered, before the pointer reaches it): the arrow is
+   rasterised at the exact fractional offset, as it is mid-motion, so it doesn't shift by a pixel when the hover's drop starts.
+   PERF: never at rest: a layer per card is a paint chunk Chromium's Layerize sorts on every frame a picture lands or a gif
+   steps, the largest part of Browse's frames over budget. Guard: matrix browse:cardLayers */
+.thumb-wrap:hover .dl-btn, .dl-btn:focus-visible { opacity: 1; will-change: transform; }
 /* COOL: hovered — it lifts + grows, the arrow glows in the accent, an accent bloom opens behind it (a pre-blurred radial layer
    whose opacity fades in — no animated blur), and the arrow drops once into its tray, landing on the spring (icon motion:
    progress is the only thing that loops); pressed, it squeezes */
