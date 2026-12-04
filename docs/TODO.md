@@ -31,7 +31,7 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        short spike doesn't (until then the hold acts as `stop` does now: the last frame, memory freed). Composes with manual next / previous, random, advance on
        end, restore, and a transition already running (which already finishes on the still frames under every hold:
        `tests/api.rs::low_vram_lets_a_running_transition_finish`). The now-playing line says why.
-       Also `vram.held` logs again on every re-check (200 events in 44 min): once per hold. And agent rigs
+       And agent rigs
        (`agent-window.sh`): `up` refuses while free VRAM is under 2.5 GB, and an idle rig is taken down.
 47. [ ] Three faults in the nightly's own checks: the motion-off recorder (`app/shell/motion-off.js`) looks a
        transition's or an animation's effect up with `ev.target.getAnimations()`, which holds no ::before / ::after

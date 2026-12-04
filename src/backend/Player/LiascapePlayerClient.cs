@@ -21,9 +21,10 @@ public sealed class LiascapePlayerException(string code, string message, string 
     public override string ToString() => $"{Code}: {Message} (hint: {Hint})";
 }
 
-// The player's low-VRAM hold (`hello.vram_hold`, `vram.held`): free video memory now and what it waits for (MiB; null
-// before its first sample).
-public sealed record VramHoldInfo(double? FreeMib, double? NeededMib);
+// The player's low-VRAM hold (`hello.vram_hold`, `vram.held` / `vram.waiting`): free video memory now and what it waits
+// for (MiB; null before its first sample); StandIn "still" once `switch` mode found nothing lighter to play. Or, with
+// StandIn "switched", `switch` mode's lighter item playing in From's place (`hello.vram_switch`, `vram.switched`).
+public sealed record VramHoldInfo(double? FreeMib, double? NeededMib, string? StandIn = null, string? From = null);
 
 // The liascape-player Command API client: JSON Lines over the unix socket (docs/player/modules/command-api.md). One persistent request connection (serialized; reconnects after any error/timeout)
 // + one subscribed event connection read on a background thread (reconnects with backoff when the
@@ -188,7 +189,15 @@ public sealed class LiascapePlayerClient
     {
         if (e.ValueKind != JsonValueKind.Object) return null;
         double? Num(string k) => e.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetDouble() : null;
-        return new VramHoldInfo(Num("free_mib"), Num("needed_mib"));
+        string? Str(string k) => e.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+        return new VramHoldInfo(Num("free_mib"), Num("needed_mib"), Str("stand_in"));
+    }
+    // a `vram_switch` object (hello) or a `vram.switched` event naming what plays instead (`to`) → the lighter item's
+    // notice; null when it names none (nothing fitted: the hold's still, said by a `vram.held` of its own)
+    public static VramHoldInfo? VramSwitchOf(JsonElement e)
+    {
+        if (e.ValueKind != JsonValueKind.Object || !e.TryGetProperty("to", out var to) || to.ValueKind != JsonValueKind.String) return null;
+        return new VramHoldInfo(null, null, "switched", e.TryGetProperty("from", out var f) && f.ValueKind == JsonValueKind.String ? f.GetString() : null);
     }
 
     // greets the player again (its capabilities and renderer word): a `scene.renderer_*` fact says they changed
@@ -491,7 +500,8 @@ public sealed class LiascapePlayerClient
                                     ? Prop(rm, "reason") : null);
                             }
                             // its low-VRAM hold as it stands (a backend that connects mid-hold learns it here)
-                            ApplyVramHold(result.TryGetProperty("vram_hold", out var vh) ? VramHoldOf(vh) : null);
+                            ApplyVramHold((result.TryGetProperty("vram_hold", out var vh) ? VramHoldOf(vh) : null)
+                                ?? (result.TryGetProperty("vram_switch", out var vs) ? VramSwitchOf(vs) : null));
                             if (PlayerPid != p)
                             {
                                 bool restarted = PlayerPid != null;
@@ -1017,8 +1027,10 @@ public sealed class LiascapePlayerClient
     // `scene.renderer_` — a scene's worker couldn't load the scene renderer (`_missing`: the install is broken, not the
     // scene, never marked crashed) or one loads it again (`_found`) → LiascapePlayerMedia re-reads the player's word
     // (RendererMissing).
-    // `vram.held` / `vram.released` — the low-VRAM hold took the wallpapers (what it waits for) or let go (VramHold).
-    public static readonly string[] Topics = ["transition.", "player.stopped", "source.retire", "source.broken", "scene.vram_exceeded", "scene.renderer_", "scene.loudness", "scene.fonts", "program.", "source.rejected", "vram.held", "vram.released"];
+    // `vram.held` / `vram.waiting` / `vram.released` — the low-VRAM hold took the wallpapers (what it waits for, once per
+    // hold, then its numbers as they move) or let go; `vram.switched` / `vram.switch_ended` — `switch` mode put a lighter
+    // item in its place, or that item is no longer what plays (VramHold).
+    public static readonly string[] Topics = ["transition.", "player.stopped", "source.retire", "source.broken", "scene.vram_exceeded", "scene.renderer_", "scene.loudness", "scene.fonts", "program.", "source.rejected", "vram.held", "vram.waiting", "vram.released", "vram.switched", "vram.switch_ended"];
     public event Action<string, JsonElement>? Event;
     // An entry of the player's outbox (`source.broken`, `scene.loudness`, `scene.vram_exceeded` — kept
     // while no backend listened), drained on every subscription: (kind, its fields). Raised on the drain's thread, in

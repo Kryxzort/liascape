@@ -126,8 +126,9 @@ no share. So a switch made during a hold plays as soon as the memory there is fi
 replaced sources would have taken back. `stop` clears the hold and starts the rule over.
 
 What the hold keeps from playing and how much free VRAM it waits for (`needed_mib` = the resume bar + the reserve) is
-in `hello.vram_hold` / `state.vram_hold`, the `vram` probe's `hold`, and the events `vram.held` (again whenever the
-sources or `needed_mib` change, or free VRAM moved 32 MiB) and `vram.released {reason: free | no_sample | off | stopped}`. The backend shows it on
+in `hello.vram_hold` / `state.vram_hold`, the `vram` probe's `hold`, and the events `vram.held` (once per hold, again
+only when its sources change), `vram.waiting` (Debug, so subscribers get it and the log doesn't: `needed_mib` changed or
+free VRAM moved 32 MiB) and `vram.released {reason: free | no_sample | off | stopped}`. The backend shows it on
 the now-playing line (WS `vram-hold`, `/current.vramHold`).
 
 ## Worker CPU

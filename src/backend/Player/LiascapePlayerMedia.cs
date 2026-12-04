@@ -443,11 +443,19 @@ public static class LiascapePlayerMedia
             });
             return;
         }
-        if (kind is "vram.held" or "vram.released")
+        if (kind is "vram.held" or "vram.waiting" or "vram.released" or "vram.switched" or "vram.switch_ended")
         {
-            // the player's low-VRAM hold took the wallpapers or let go: the UI says why (VramHoldChanged → OnVramHold);
-            // no source changed which file it shows
-            C.ApplyVramHold(kind == "vram.held" ? LiascapePlayerClient.VramHoldOf(e) : null);
+            // the player's low-VRAM hold took the wallpapers or let go, or `switch` mode played a lighter item in its
+            // place: the UI says why (VramHoldChanged → OnVramHold); no source changed which file it shows (a switch's
+            // own `transition.*` says that). A hold let go for the lighter item keeps that item's notice; a
+            // `vram.switched` that names none is the hold's still, said by its `vram.held`.
+            switch (kind)
+            {
+                case "vram.held" or "vram.waiting": C.ApplyVramHold(LiascapePlayerClient.VramHoldOf(e)); break;
+                case "vram.released" when Str(e, "reason") != "switched": C.ApplyVramHold(null); break;
+                case "vram.switched" when LiascapePlayerClient.VramSwitchOf(e) is { } sw: C.ApplyVramHold(sw); break;
+                case "vram.switch_ended" when C.VramHold?.StandIn == "switched": C.ApplyVramHold(null); break;
+            }
             return;
         }
         if (kind == "source.rejected")

@@ -43,5 +43,7 @@ The worker and the `scene` source: [scenes.md](scenes.md); the backend's setting
   `tests/api.rs::low_vram_apply_while_held_plays_once_memory_allows`, `low_vram_stop_clears_the_hold`,
   `low_vram_replaced_source_drops_its_reserve`.
 - Say what the hold keeps and why: `hello.vram_hold` / `state.vram_hold`, `vram.held {sources, reason, free_mib,
-  needed_mib}` / `vram.released {reason}` → the backend's WS `vram-hold` → the now-playing line. Guards: the low_vram
-  tests above, adapter IT § "the low-VRAM hold is visible", probe-matrix `vram:held`.
+  needed_mib}` once per hold (again only when its sources change), its moving numbers as Debug `vram.waiting` (to
+  subscribers, never the log), `vram.released {reason}` → the backend's WS `vram-hold` → the now-playing line. Guards:
+  the low_vram tests above (`low_vram_stop_clears_the_hold`: one `vram.held`), adapter IT § "the low-VRAM hold is
+  visible", probe-matrix `vram:held`.

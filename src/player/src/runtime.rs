@@ -925,7 +925,7 @@ pub(crate) struct VramHold {
     shares: Option<BTreeMap<String, f64>>,
     /// The reserve last handed to the rule (`LowVram::set_reserve`).
     reserve: Option<f64>,
-    /// What `vram.held` last said ((sources, needed MiB), free MiB): said again when that changes.
+    /// What `vram.held` / `vram.waiting` last said ((sources, needed MiB), free MiB).
     announced: Option<((Vec<String>, i64), f64)>,
     /// Why it lets go (`vram.released`), once released.
     released: Option<String>,
@@ -971,7 +971,7 @@ const VRAM_RESUME_WAIT: Duration = Duration::from_secs(5);
 /// lasts its duration; this only bounds one that can't end).
 const VRAM_EFFECT_WAIT: Duration = Duration::from_secs(10);
 
-/// `vram.held` is said again once free VRAM moved this far (MiB) from what it last said.
+/// `vram.waiting` is said once free VRAM moved this far (MiB) from what was last said.
 const VRAM_HELD_FREE_STEP: f64 = 32.0;
 
 /// Sources the low-VRAM hold reopened lose the end it gave them as a still
@@ -1473,16 +1473,25 @@ impl Runtime {
         let needed = crate::vram::resume_mib(s.total_mib) + self.vram.low.reserve().unwrap_or(0.0);
         let h = self.vram.hold.as_mut().expect("held");
         let key = (held.clone(), needed.round() as i64);
-        // free VRAM drifts every sample: said again only once it moved by `VRAM_HELD_FREE_STEP`
-        let same = h.announced.as_ref().is_some_and(|(k, free)| {
-            *k == key && (free - s.free_mib).abs() < VRAM_HELD_FREE_STEP
+        // Said once per hold (and again when what it holds changes): free VRAM drifts every sample,
+        // so a re-announce on every move would fill the event log through a long hold. Its
+        // moving numbers go to subscribers only (`vram.waiting`, Debug: never the file or the ring),
+        // once needed or free moved by `VRAM_HELD_FREE_STEP`. Guard: `tests/api.rs::low_vram_stop_clears_the_hold`.
+        let first = h.announced.as_ref().is_none_or(|(k, _)| k.0 != key.0);
+        let moved = h.announced.as_ref().is_some_and(|(k, free)| {
+            k.1 != key.1 || (free - s.free_mib).abs() >= VRAM_HELD_FREE_STEP
         });
-        if !same {
+        if first || moved {
             h.announced = Some((key, s.free_mib));
+            let (level, kind) = if first {
+                (Level::Warn, "vram.held")
+            } else {
+                (Level::Debug, "vram.waiting")
+            };
             log::event(
                 "vram",
-                Level::Warn,
-                "vram.held",
+                level,
+                kind,
                 None,
                 json!({
                     "sources": held,

@@ -10984,8 +10984,9 @@ fn vram_serve_slow_settle() -> Option<(Serve, PathBuf)> {
 /// [`vram_serve_slow_settle`] server): the scene's worker used 3600 MiB and the compositor 100
 /// when it engaged; after the stop the compositor uses 60, so the reserve settles at 3640 (the
 /// scene's 3600 + the 40 the compositor freed; another process's VRAM in the sample is never
-/// ours) and 3940 free − 3640 stays low. The hold is announced (`vram.held`, `hello.vram_hold`,
-/// `state.vram_hold`). Returns (video, scene).
+/// ours) and 3940 free − 3640 stays low. The hold is announced once (`vram.held`), its moving
+/// numbers to subscribers only (`vram.waiting`, never the event log), and in `hello.vram_hold` /
+/// `state.vram_hold`. Returns (video, scene).
 fn held_with_big_reserve(
     c: &mut Client,
     file: &Path,
@@ -11014,12 +11015,22 @@ fn held_with_big_reserve(
         "3940 − 3640 is still low: {seen:?}"
     );
     let held = events_named(seen, "vram.held");
-    let last = held.last().unwrap_or_else(|| panic!("no vram.held: {seen:?}"));
+    assert_eq!(held.len(), 1, "vram.held once per hold, though free and needed moved: {held:?}");
+    assert_eq!(held[0]["reason"], json!("low_vram"), "{held:?}");
+    let last = seen
+        .iter()
+        .rev()
+        .find(|e| e["event"] == "vram.held" || e["event"] == "vram.waiting")
+        .unwrap();
     assert_eq!(last["reason"], json!("low_vram"), "{last}");
     assert_eq!(last["free_mib"], json!(3940.0), "{last}");
     assert_eq!(last["needed_mib"], json!(768.0 + 3640.0), "{last}");
     let srcs = last["sources"].as_array().unwrap();
     assert!(srcs.contains(&json!(v)) && srcs.contains(&json!(sc)), "{last}");
+    let logged = c.ok("logs", json!({"kind_prefix": "vram."}))["events"].clone();
+    let logged: Vec<&str> = logged.as_array().unwrap().iter().filter_map(|e| e["kind"].as_str()).collect();
+    assert_eq!(logged.iter().filter(|k| **k == "vram.held").count(), 1, "logged once: {logged:?}");
+    assert!(!logged.contains(&"vram.waiting"), "the moving numbers stay out of the log: {logged:?}");
     for verb in ["hello", "state"] {
         let r = c.ok(verb, json!({}));
         let h = &r["vram_hold"];

@@ -484,12 +484,21 @@ public static class PlayerHelper
     }
 
     // liascape-player's low-VRAM hold, in the words the UI shows while it holds (the now-playing line): the wallpapers
-    // are paused (in `stop` mode their memory freed too, a still shown) because video memory is low, and how much free
-    // memory it waits for. Guard: probe-matrix vram:held.
-    public static string VramHoldMessage(Liascape.Player.VramHoldInfo h) =>
-        h.FreeMib is double f && h.NeededMib is double n
-            ? $"Paused: low video memory — {f:0} MB free, needs {n:0} MB"
-            : "Paused: low video memory";
+    // are paused (in `stop` mode their memory freed too, a still shown; `switch` mode's still once nothing lighter fits)
+    // because video memory is low, and how much free memory it waits for; or `switch` mode's lighter item playing in
+    // another's place, named by its library title. Guards: probe-matrix vram:held, adapter IT § "the low-VRAM hold is
+    // visible".
+    public static string VramHoldMessage(Liascape.Player.VramHoldInfo h)
+    {
+        if (h.StandIn == "switched")
+            return h.From is { Length: > 0 } from
+                ? $"Switched to a lighter wallpaper: low video memory for {LibraryStore.GetMeta(from)?.Title ?? Path.GetFileName(from.TrimEnd('/'))}"
+                : "Switched to a lighter wallpaper: low video memory";
+        var lead = h.StandIn == "still" ? "Showing a still" : "Paused";
+        return h.FreeMib is double f && h.NeededMib is double n
+            ? $"{lead}: low video memory — {f:0} MB free, needs {n:0} MB"
+            : $"{lead}: low video memory";
+    }
 
     // the message while the low-VRAM hold holds, else null
     public static string? VramHoldNow =>
