@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # liascape-dev — `liascape` run from this checkout's dev builds, for the owner's session while the app is being built
 # (Hyprland's startup `restore` and the keybinds call this instead of the installed package, so login runs the same
-# code as `liascape-watch`). Same arguments as `liascape`. Needs the builds `scripts/dev.sh` makes: the backend
-# (src/backend/bin/Debug) and the release player (src/player/target/release).
+# code as `liascape-watch`). Same arguments as `liascape`. Needs the backend build `scripts/dev.sh` makes
+# (src/backend/bin/Debug); the release player and tray (src/*/target/release) it keeps current itself
+# (scripts/dev/native-builds.sh).
 #
 # The Debug backend is framework-dependent: its .NET comes from the devShell, resolved once through `nix develop`
 # (slow) and cached in ~/.cache/liascape/dev-dotnet-root, resolved again when that store path is gone.
@@ -17,6 +18,9 @@ if [ -z "$dr" ] || [ ! -x "$dr/dotnet" ]; then
   printf '%s\n' "$dr" >"$cache"
 fi
 export DOTNET_ROOT="$dr"
+# a player or tray missing or older than its sources is built in the background (this command runs at once, on the
+# build there is; nothing running is touched): login never runs a days-old player or goes without a tray
+bash "$root/scripts/dev/native-builds.sh" --background >/dev/null 2>&1 || true
 rel="$root/src/player/target/release"
 export LIASCAPE_BACKEND="${LIASCAPE_BACKEND:-$root/src/backend/bin/Debug/net10.0/liascape-backend}"
 export LIASCAPE_PLAYER_BIN="${LIASCAPE_PLAYER_BIN:-$rel/liascape-player}"

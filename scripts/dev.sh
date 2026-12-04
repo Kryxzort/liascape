@@ -9,9 +9,10 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"  # physical path: a s
 
 # The dotnet-watch backend runs with WorkingDirectory=repo and finds this build through its repo-relative fallback
 # (PlayerStatus.ResolveBinary), so no env wiring is needed. set -e aborts loudly if the toolchain is missing.
-echo "==> building liascape-player"
-cargo build --release --manifest-path "$ROOT/src/player/Cargo.toml" >/dev/null
-cargo build --release --manifest-path "$ROOT/src/tray/Cargo.toml" >/dev/null
+# The release player and tray: built when missing or older than their sources (`liascape-dev` and every landing that
+# touches them do the same in the background: scripts/dev/native-builds.sh).
+echo "==> building liascape-player and liascape-tray (what is missing or stale)"
+bash "$ROOT/scripts/dev/native-builds.sh"
 
 # The units' definitions live in-tree (scripts/dev/*.service, @ROOT@ = this checkout's physical path):
 # (re)installed on every run, so a change to them reaches the running dev setup.

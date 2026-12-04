@@ -260,6 +260,15 @@ public static class LiascapePlayerSelfTest
         var d = new AppSettings();
         foreach (var (id, want) in new[] { ("auto-mute", false), ("mpris", false), ("scenes", false), ("ffmpeg", true), ("vram", true), ("hwdec-interop", true), ("cover", true), ("audio-bus", true), ("liascape-player", true) })
             if (FeatureHealth.InUse(id, d) != want) fails.Add($"health: InUse({id}) with the defaults = {!want}, want {want}");
+        // "Show a tray icon": the helper found → ok; missing → a warning on its row naming liascape-tray, in use while the
+        // setting is on (the default), out of the summary with it off
+        if (F(all, "tray").ok != true || F(all, "tray").affects.Length != 1 || F(all, "tray").affects[0] != "showTrayIcon")
+            fails.Add($"health: tray with its helper found: ok={F(all, "tray").ok}, affects [{string.Join(",", F(all, "tray").affects)}], want ok and [showTrayIcon]");
+        var noTray = FeatureHealth.Build(new(null, good.RootElement, (true, null), _ => true, TrayMissing: "liascape-tray not found"));
+        if (F(noTray, "tray").ok != false || !(F(noTray, "tray").reason ?? "").Contains("liascape-tray"))
+            fails.Add($"health: no liascape-tray: tray ok={F(noTray, "tray").ok} ({F(noTray, "tray").reason}), want false naming liascape-tray");
+        if (!FeatureHealth.InUse("tray", d) || FeatureHealth.InUse("tray", new AppSettings { ShowTrayIcon = false }))
+            fails.Add("health: InUse(tray) should follow ShowTrayIcon");
     }
 
     // ---- the scene-renderer latch: the running player's word wins over a scene-check that started before it -------

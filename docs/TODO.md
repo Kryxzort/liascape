@@ -23,11 +23,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        from a single wallpaper and from a playing playlist). Left: the owner's own window, playlist and monitors, and a Play
        while the player isn't running (the bench's cold runs timed no switch: the player's event log restarts with it). A
        real scene's load is item 1.
-37. [ ] (owner) The dev stack runs current native builds: only `scripts/dev.sh` builds the release player, scene worker and
-       tray, so a login session (`liascape-watch`, `liascape-dev`) kept a days-old player and had no tray binary at all
-       ("tray: not started: no liascape-tray"), with nothing shown in the app. Build what is missing or older than its
-       sources when a landing touches `src/player` or `src/tray`, never restarting a playing player; and the app's status
-       says when "Show a tray icon" is on but the helper is missing.
 38. [ ] (owner) Changing the volume from the tray's menu doesn't need the menu reopened per step: the bar draws and closes
        a dbusmenu menu (noctalia 4 hides it after every `triggered()`; the protocol has no keep-open flag), so the Volume
        submenu offers preset levels (0 / 25 / 50 / 75 / 100 %, the current one ticked), one pick and done. Guard:

@@ -16,7 +16,8 @@
 #   5. the local CodeRabbit review (`coderabbit review --agent --base <branch>`), saved for the lander; findings stop
 #      the landing until they are judged (`--reviewed` reuses the saved review of the same diff); the rate limit or a
 #      missing CLI is said and skipped;
-#   6. scripts/land.sh (fast-forward, check-rules, push unless LAND_NO_PUSH=1);
+#   6. scripts/land.sh (fast-forward, check-rules, push unless LAND_NO_PUSH=1); a change to src/player or src/tray then
+#      starts the dev stack's native builds in the landed checkout (scripts/dev/native-builds.sh --background);
 #   7. the worktree and its branch removed by `git worktree remove` / `git branch -d`, which refuse to lose work (a
 #      locked worktree, its agent maybe still running, is left for scripts/reap-worktrees.sh).
 # Never stashes, never `add -A` / `commit -a`, never force-pushes; the only files it deletes are the landed worktree's,
@@ -36,7 +37,7 @@
 #   LAND_NO_PUSH=1 is passed on to land.sh. LAND_AGENT_STATE=<dir>: where reviews, matrix logs and stamps go (default
 #   <git common dir>/land-agent). For tests, each step's command (run with `bash -c` in the worktree):
 #   LAND_AGENT_UI_CMD, LAND_AGENT_BACKEND_CMD, LAND_AGENT_RULES_CMD, LAND_AGENT_MATRIX_CMD (the matrix script; its
-#   arguments are appended), LAND_AGENT_CODERABBIT (the CLI).
+#   arguments are appended), LAND_AGENT_CODERABBIT (the CLI), LAND_AGENT_NATIVE_CMD (run in the landed checkout).
 # Exit: 0 landed (or a clean dry run); 1 usage or a failed check; 3 a code conflict; 4 CodeRabbit findings to judge;
 #   5 leftovers docs/TODO.md doesn't carry. Guard: scripts/test-land-agent.sh
 set -euo pipefail
@@ -373,6 +374,20 @@ land() {
   if [ "$dry" = 1 ]; then say "would run: bash scripts/land.sh $wt $branch${LAND_NO_PUSH:+ (LAND_NO_PUSH)}"; return 0; fi
   bash "$root/scripts/land.sh" "$wt" "$branch" || die "scripts/land.sh refused (above)"
 }
+# ---- 6b. the dev stack's native builds -----------------------------------------------------------------------------------
+# A landing that touches src/player or src/tray rebuilds the release player and tray in the checkout it landed in, so
+# the dev stack (`liascape-dev`, the dotnet-watch backend) never runs a days-old player or lacks a tray. In the
+# background: the landing doesn't wait for a release build, and nothing running is stopped or restarted
+# (scripts/dev/native-builds.sh). A failure to start it is said; the landing stands.
+native_cmd=${LAND_AGENT_NATIVE_CMD:-"bash scripts/dev/native-builds.sh --background"}
+native() {  # <the branch's tip before the landing>
+  local from=$1
+  [ "$dry" = 1 ] && from=$(git -C "$wt" merge-base HEAD "$branch")
+  git -C "$root" diff --name-only "$from" "$([ "$dry" = 1 ] && git -C "$wt" rev-parse HEAD || echo "$branch")" -- src/player src/tray | grep -q . || return 0
+  if [ "$dry" = 1 ]; then say "would build the native binaries (src/player, src/tray) in $root: $native_cmd"; return 0; fi
+  say "src/player or src/tray changed: building the native binaries in $root"
+  (cd "$root" && bash -c "$native_cmd") 2>&1 | sed 's/^/    /' || say "the native build didn't start (above): run bash scripts/dev/native-builds.sh in $root"
+}
 cleanup() {
   if [ "$keep" = 1 ]; then say "kept $wt and $br (--keep)"; return 0; fi
   if [ "$dry" = 1 ]; then say "would remove the worktree $wt and the branch $br (git worktree remove; git branch -d)"; return 0; fi
@@ -400,6 +415,8 @@ for round in 1 2 3; do
   rebase
   check_report
 done
+landed_from=$(git -C "$root" rev-parse "$branch")
 land
+native "$landed_from"
 cleanup
 [ "$dry" = 1 ] && say "dry run: nothing changed" || say "landed $name${ack:+ (leftovers acknowledged: $ack)}${flakes:+ (load flakes that passed alone: $flakes)}"

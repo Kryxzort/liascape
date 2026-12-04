@@ -10,7 +10,8 @@
 //      the endpoint reports each one not ok with its reason, every affected row shows the icon (its tooltip = the
 //      reason), the control itself is still there and enabled, and the summary lists them. Auto-mute under liascape-player
 //      is the player's Signal: pactl / parec / playerctl gone must NOT warn it; with the stack's player at
-//      `--ao null` (LIASCAPE_MATRIX_AUTOMUTE=audiomonitor: no audio bus) it warns that auto-mute works only with the app open
+//      `--ao null` (LIASCAPE_MATRIX_AUTOMUTE=audiomonitor: no audio bus) it warns that auto-mute works only with the app open.
+//      LIASCAPE_TRAY_BIN=/nonexistent too: "Show a tray icon" (on) warns that liascape-tray is missing
 //   3. the player's PipeWire audio bus (`audio-bus`): up → ok; the stack's player at `--ao null` (no bus) → ok=false with the
 //      reason (sources on mpv's default device); no player running → not false (unknown). It marks no Settings row — the
 //      summary lists it while it's down. The playlist modal's Transitions field carries the same warning icon as the
@@ -168,7 +169,7 @@ app.whenReady().then(async () => {
       if (!(await waitFor(() => !procAlive(old), 35000, 50))) process.kill(old, "SIGKILL");
     }
     const env = { ...E, LIASCAPE_PORT: new URL(U).port, PATH: bin, LIASCAPE_PLAYER_BIN: path.join(lp, "liascape-player"), LIASCAPE_SCENE_WORKER_BIN: "/nonexistent",
-      LIASCAPE_PLAYER_VRAM_PROBE: "none", LIASCAPE_TRANSITIONS_DIR: cat };
+      LIASCAPE_PLAYER_VRAM_PROBE: "none", LIASCAPE_TRANSITIONS_DIR: cat, LIASCAPE_TRAY_BIN: "/nonexistent" };
     for (const k of ["DISPLAY", "LIASCAPE_URL", "LIASCAPE_CLIPS", "LIASCAPE_OUT", "LIASCAPE_ONLY", "LIASCAPE_SHARD", "LIASCAPE_PLAYER_ALLOW_SYNTHETIC_SCENES"]) delete env[k];
     const log = fs.openSync(E.LIASCAPE_BACKEND_LOG, "a");
     const ch = cp.spawn(E.LIASCAPE_DOTNET, [E.LIASCAPE_DLL, "serve"], { env, stdio: ["ignore", log, log] });
@@ -224,6 +225,27 @@ app.whenReady().then(async () => {
       }
       if (s2.rows["Play scenes"] && !s2.rows["Play scenes"].enabled) v.push("the scene toggle is disabled — it must stay usable");
       if (s2.rows["Volume"]?.warn) v.push(`"Volume" warns: ${s2.rows["Volume"].warn}`);
+      return v;
+    });
+    // "Show a tray icon" on (the default) with no liascape-tray to start: its row warns naming the helper, the toggle
+    // stays, and the summary lists it (a login session that never built the tray said nothing in the app)
+    await cell("missing: tray — Show a tray icon on, no liascape-tray: its row warns and the summary says so", async () => {
+      const v = [];
+      const t = byId(f2, "tray");
+      if (!t) return ["tray missing from the report"];
+      if (t.ok !== false || !/liascape-tray/.test(t.reason || "")) v.push(`tray ${JSON.stringify(t)}, want ok=false naming liascape-tray`);
+      if (t.inUse !== true) v.push(`tray inUse=${t.inUse} with Show a tray icon on`);
+      const r = s2.rows["Show a tray icon"];
+      if (!r) v.push(`no row "Show a tray icon"`);
+      else {
+        if (!r.warn || !/liascape-tray/.test(r.warn)) v.push(`"Show a tray icon" warning ${JSON.stringify(r.warn)}, want one naming liascape-tray`);
+        if (!r.control || !r.enabled) v.push(`"Show a tray icon" lost its toggle (${JSON.stringify(r)})`);
+      }
+      if (!s2.summary?.includes("tray")) v.push(`the summary ${JSON.stringify(s2.summary)} doesn't list the tray`);
+      // for the eye: the row with its warning (ui-verify)
+      await js(`[...document.querySelectorAll(".settings .srow")].find((r) => r.textContent.includes("Show a tray icon"))?.scrollIntoView({ block: "center" });`);
+      await sleep(400);
+      fs.writeFileSync(path.join(OUT, "health-tray.png"), (await win.webContents.capturePage()).toPNG());
       return v;
     });
     // the summary: exactly the broken features that are in use (the stack: transitions on, AllowScenes / AutoMute off,

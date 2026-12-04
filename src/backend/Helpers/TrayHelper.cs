@@ -79,7 +79,7 @@ public static class TrayHelper
     {
         if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DBUS_SESSION_BUS_ADDRESS")))
             return "not started: no DBUS_SESSION_BUS_ADDRESS";
-        if (ResolveBinary() is not string bin) return "not started: no liascape-tray (LIASCAPE_TRAY_BIN, next to the backend, libexec/liascape, or the repo's src/tray build)";
+        if (ResolveBinary() is not string bin) return $"not started: {MissingReason}";
         try
         {
             var psi = new ProcessStartInfo("setsid") { UseShellExecute = false };
@@ -123,6 +123,9 @@ public static class TrayHelper
         }
         catch (Exception e) { return $"not started: {e.Message}"; }
     }
+
+    // why no tray can start when ResolveBinary finds none: the log's line and /health/features' `tray` (FeatureHealth)
+    public const string MissingReason = "liascape-tray not found (LIASCAPE_TRAY_BIN, next to the backend, libexec/liascape, or the repo's src/tray build), so no tray icon shows. Build it with `cargo build --release --manifest-path src/tray/Cargo.toml`, or reinstall Liascape";
 
     // LIASCAPE_TRAY_BIN → next to this executable / the installed layout's libexec/liascape/ / lib/liascape/ → the repo's
     // release, then debug build → PATH (as PlayerStatus.ResolveBinary finds the player)

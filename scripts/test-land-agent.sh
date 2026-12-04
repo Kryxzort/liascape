@@ -421,6 +421,16 @@ land "$D" --skip-review "case 7"
 [ -d "$D" ] && grep -q "is locked" <<<"$out" && [ "$(git -C "$R" log -1 --format=%s lp-player)" = "Reword the TODO" ] && ok "a locked worktree lands and stays" || bad "locked: $out"
 git -C "$R" worktree unlock "$D"
 
+# ---- 7a. a landing that touches src/tray (or src/player) starts the dev stack's native builds in the checkout it
+# landed in, after the fast-forward; one that doesn't (every case above) never does ----
+N=$R/.claude/worktrees/agent-n; mkagent agent-n
+mkdir -p "$N/src/tray/src"; echo 'fn main() {}' > "$N/src/tray/src/main.rs"; commit_in "$N" "Change the tray" src/tray/src/main.rs
+land "$N" --skip-review "case 7a" --dry-run
+grep -q "would build the native binaries" <<<"$out" && ! grep -q '^native$' "$T/steps" && ok "dry run: says it would build the native binaries, builds nothing" || bad "native dry run: $out / $(steps)"
+LAND_AGENT_NATIVE_CMD='echo "native $(git rev-parse --abbrev-ref HEAD) $(git log -1 --format=%s)" >> "$STUB_LOG"' land "$N" --skip-review "case 7a"
+[ $code = 0 ] && grep -qx "native lp-player Change the tray" "$T/steps" && ok "a landing touching src/tray builds the native binaries in the landed checkout" || bad "native: exit $code, steps $(steps): $out"
+grep -q "^native" "$T/steps" && [ "$(grep -n '' "$T/steps" | grep native | cut -d: -f1)" = "$(wc -l < "$T/steps")" ] && ok "the native build comes last, after the fast-forward" || bad "native order: $(steps)"
+
 # ---- 7b. the branch moves during the checks and drops the item a leftover relied on: the second round refuses ----
 printf '\n6. [ ] Shader warmup for the spare scene worker pool.\n' >> "$R/docs/TODO.md"; commit_in "$R" "Queue the warmup" docs/TODO.md
 F=$R/.claude/worktrees/agent-f; mkagent agent-f

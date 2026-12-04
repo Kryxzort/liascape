@@ -28,7 +28,8 @@ public static class FeatureHealth
         (bool ok, string? reason) Scenes,
         Func<string, bool> OnPath,
         bool SessionBus = true,        // a D-Bus session bus is reachable (the Signal's MPRIS check reads it)
-        Autostart.Status? Autostart = null); // "Start with your desktop": whether its entry runs here (null: not reported)
+        Autostart.Status? Autostart = null, // "Start with your desktop": whether its entry runs here (null: not reported)
+        string? TrayMissing = null);   // null = liascape-tray resolves, else why not
 
     public static List<Feature> Report(AppSettings s)
     {
@@ -49,7 +50,8 @@ public static class FeatureHealth
         else scenes = (false, missing);
         Autostart.Status? auto = null;
         try { auto = Autostart.Check(s); } catch (Exception e) { Console.WriteLine($"/health/features: autostart: {e.Message}"); }
-        return Build(new Inputs(missing, ph, scenes, OnPath, SessionBusReachable(), auto))
+        string? trayMissing = TrayHelper.ResolveBinary() == null ? TrayHelper.MissingReason : null;
+        return Build(new Inputs(missing, ph, scenes, OnPath, SessionBusReachable(), auto, trayMissing))
             .Select(f => f with { inUse = InUse(f.id, s) }).ToList();
     }
 
@@ -64,6 +66,7 @@ public static class FeatureHealth
         "auto-mute" => s.AutoMute,
         "mpris" => s.AutoMute && s.AutoMuteOnlyIfMprisActive,
         "autostart" => s.StartWithDesktop,
+        "tray" => s.ShowTrayIcon,
         _ => true, // ffmpeg: imports, thumbnails, durations — always
     };
 
@@ -163,6 +166,9 @@ public static class FeatureHealth
             string? why = ok != false ? null : a.missing ?? $"{a.reason}, so its autostart entry never runs. Add \"{a.line}\" to its config instead";
             f.Add(new("autostart", "Start with your desktop", ok, why, ["startWithDesktop"]));
         }
+        // "Show a tray icon": its helper liascape-tray (TrayHelper) — a build or install without it showed no icon and
+        // said so only in the backend's log. Guard: probe-health "missing: tray"
+        f.Add(new("tray", "Tray icon", i.TrayMissing == null, i.TrayMissing, ["showTrayIcon"]));
         return f;
     }
 }

@@ -44,6 +44,7 @@ machine-wide lock (`scripts/test-lock.sh`, `.claude/rules/testing.md` § One hea
 - The player's timing tests on a busy machine, and the flake log (fake load, a stub nextest): `bash scripts/test-when-quiet.sh`
 - The `Changelog:` trailers, the CHANGELOG.md written from them, one version everywhere (throwaway repositories): `bash scripts/test-changelog.sh`
 - Landing an agent's branch (`scripts/land-agent.sh`, skill `land-agent`: dry run, leftovers refused, flakes, findings, a conflict) and the hooks in `.claude/hooks/`: `bash scripts/test-land-agent.sh`
+- The dev stack's release player and tray built when missing or older than their sources (at `liascape-dev`'s start, after a landing; nothing running touched): `bash scripts/test-dev-native.sh`
 - Dev stack (NOT hermetic — the owner's session): `bash scripts/dev.sh` / `bash scripts/dev-stop.sh`
 - Agent window (NOT hermetic — its own headless compositor, sandboxed backend, Vite and CDP port; it never writes to the session's Hyprland; CDP scripts and benches drive it, never the owner's window): `bash scripts/agent-window.sh up|status|down`
 - Live UI benchmark (NOT hermetic — drives the agent window; `--owner` the owner's): `node scripts/bench-live-ui.mjs <scenario>` — real frame times at the window's measured refresh rate
