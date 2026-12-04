@@ -3,8 +3,8 @@
 // --nightly (LIASCAPE_NIGHTLY) every cell SKIPs. Theme colours are the lint's (app/ui/lint/colours.mjs, `npm run lint`).
 //   glowOff:<kind>  kind = focus | selected | playing | hover. The app is put in that kind of state (focus: the sidebar's
 //                   focused card, then every control Tab reaches; selected: Ctrl-selected cards, Settings' "on" controls, the
-//                   Workshop's filter column with a tag included; playing: the playing card and playlist-bar item; hover: up to
-//                   40 controls a page on the Library, Settings and Browse, each hovered for real). With glows on the state's
+//                   Workshop's filter column with a tag included; playing: the playing card and playlist-bar item; hover: one of
+//                   each kind of control on the Library, Settings and Browse, up to 60 a page, each hovered for real). With glows on the state's
 //                   elements must glow (else "proved nothing"); under :root.no-glow nothing on the page may glow (a coloured,
 //                   blurred box-shadow or drop-shadow on any element or its ::before / ::after: black depth shadows and the
 //                   spread-only rings are no glow), and each state must still show without it (the element differs from the
@@ -16,8 +16,8 @@
 //                   animations, or it proved nothing
 //   judge:planted   the nightly motion-off judge (app/shell/motion-off-judge.js, loaded by --nightly) catches a sliding element
 //                   with motion off, whichever way it slides (a CSS transition, a CSS animation, element.animate(), a script
-//                   writing its transform frame by frame, a loop of anything), and lets a fade, a recolour and anything with
-//                   motion on through
+//                   writing its transform frame by frame, a loop of anything, a picture zooming, a loop left running when
+//                   motion went off), and lets a fade, a recolour, a slide at opacity 0 and anything with motion on through
 // Screenshots: <LIASCAPE_OUT>/look-<kind>-{glow,noglow}.png. Exit 1 on any FAIL. LIASCAPE_ONLY = a regex over the cell names.
 const { app, BrowserWindow } = require("electron");
 const fs = require("fs");
@@ -40,7 +40,9 @@ async function http(method, p, body) {
   return { status: r.status, json };
 }
 const post = (p, b = {}) => http("POST", p, b);
-async function setSettings(patch) { const s0 = (await http("GET", "/settings")).json; await post("/settings", { ...s0, ...patch }); }
+async function setSettings(patch) { const s0 = (await http("GET", "/settings")).json; await wrote("/settings", { ...s0, ...patch }); }
+// a write the backend refused leaves the cells reading stale state
+async function wrote(p, b) { const r = await post(p, b); if (!(r.status >= 200 && r.status < 300)) throw new Error(`${p} answered ${r.status}`); }
 
 let win;
 const js = (code) => win.webContents.executeJavaScript(code);
@@ -94,6 +96,8 @@ const PAGE = String.raw`window.__look = {
       c.outlineStyle + c.outlineColor + c.outlineWidth, strip(c.boxShadow), strip(c.filter), c.transform, c.translate, c.scale, c.textDecorationLine].join("|"); };
     return [one(e, null), one(e, "::before"), one(e, "::after"), ...[...e.querySelectorAll("*")].slice(0, 30).map((x) => one(x, null))].join("\n");
   },
+  // the elements' look at rest under no-glow, kept on them: what a state is compared with (the same element, before it)
+  async rest(els) { this.noGlow(true); await this.sleep(450); for (const e of els) e.__restSig = this.sig(e); this.noGlow(false); await this.sleep(450); },
   noGlow(on) { document.documentElement.classList.toggle("no-glow", on); },
 }; true`;
 const page = (code) => js(`(async () => { const m = window.__look; ${code} })()`);
@@ -125,33 +129,36 @@ async function reducedMotion(on) {
 }
 const SETTLE = 450; // the longest glow / ring transition (index.css: box-shadow .25s, the sidebar tiles' .3s) and a frame
 
-// Under no-glow: does hovering the element change a pixel of it?
+// Under no-glow: does hovering the element change a pixel of it? At rest the pointer is just left of it, so a hover of what
+// holds it (a Settings row's fill) isn't the element's own; read once its one-shots have ended.
 async function hoverShows(el, c) {
-  const b = await page(`m.noGlow(true); const b = ${el}.getBoundingClientRect(); return { x: Math.floor(b.x) - 4, y: Math.floor(b.y) - 4, width: Math.ceil(b.width) + 8, height: Math.ceil(b.height) + 8 };`);
-  const clip = { x: Math.max(0, b.x), y: Math.max(0, b.y), width: b.width, height: b.height };
-  const snap = async () => (await win.webContents.capturePage(clip)).toBitmap();
-  await away(); await sleep(SETTLE); const rest = await snap();
-  send({ type: "mouseMove", x: c.x - 2, y: c.y }); await sleep(40); send({ type: "mouseMove", x: c.x, y: c.y }); await sleep(SETTLE); const hov = await snap();
+  const b = await page(`m.noGlow(true); const b = ${el}.getBoundingClientRect(); return { x: Math.ceil(b.x), y: Math.ceil(b.y), width: Math.floor(b.width), height: Math.floor(b.height) };`);
+  const snap = async (x) => { send({ type: "mouseMove", x: x - 2, y: c.y }); await sleep(40); send({ type: "mouseMove", x, y: c.y }); await sleep(1300); return (await win.webContents.capturePage(b)).toBitmap(); };
+  const rest = await snap(Math.max(2, b.x - 7)), hov = await snap(c.x);
   await page(`m.noGlow(false);`);
+  if (!rest.length || rest.length !== hov.length) throw new Error("no pixels to compare a hover by");
   let n = 0;
-  for (let i = 0; i + 3 < Math.min(rest.length, hov.length); i += 4) if ([0, 1, 2].some((k) => Math.abs(rest[i + k] - hov[i + k]) > 10)) n++;
+  for (let i = 0; i + 3 < rest.length; i += 4) if ([0, 1, 2].some((k) => Math.abs(rest[i + k] - hov[i + k]) > 10)) n++;
   return n >= 12;
 }
 
-// One state, judged: `state` is an expression for its elements (an array), `rest` one for an element of the same kind at rest
-// (or null); with glows on they glow, under no-glow nothing on the page does and each still differs from `rest`.
-async function judgeState(v, what, state, rest, { whole = true } = {}) {
+// One state, judged: `state` is an expression for its elements (an array); with glows on they glow, under no-glow nothing on
+// the page does and each still differs from its own look at rest (`rest` "before": takeRest(…) kept it on the element before
+// the state; an expression: an element of the same kind at rest, where the state can't be taken off; null: not judged here).
+const takeRest = (els) => page(`await m.rest(${els}); return null;`);
+async function judgeState(v, what, state, rest, { whole = true, glows = true } = {}) {
   const r = await page(`const st = (${state}).filter((e) => m.shown(e)); if (!st.length) return { none: true };
     m.noGlow(false); await m.sleep(${SETTLE}); const on = m.glows(st, ${whole});
     m.noGlow(true); await m.sleep(${SETTLE}); const off = m.glows([document.body]);
-    const rs = ${rest ?? "null"}; const shows = rs ? st.map((e) => m.sig(e) !== m.sig(rs)) : null;
+    const before = ${J(rest === "before")}; const rs = ${rest && rest !== "before" ? rest : "null"};
+    const shows = before ? st.map((e) => (e.__restSig == null ? null : m.sig(e) !== e.__restSig)) : rs ? st.map((e) => m.sig(e) !== m.sig(rs)) : ${rest ? "[null]" : "null"};
     m.noGlow(false); await m.sleep(${SETTLE});
     return { n: st.length, on, off, shows, names: st.slice(0, 6).map((e) => m.desc(e)) };`);
   if (r.none) { v.push(`${what}: nothing in that state on the page — proved nothing`); return null; }
   console.log(`        ${what}: ${r.n} (${r.names.join(", ")}); glowing with glows on: ${r.on.length}; under no-glow: ${r.off.length}`);
-  if (!r.on.length) v.push(`${what}: no glow with glows on either — proved nothing (${r.names.join(", ")})`);
+  if (glows && !r.on.length) v.push(`${what}: no glow with glows on either — proved nothing (${r.names.join(", ")})`);
   for (const g of r.off) v.push(`${what}, no-glow: still glows — ${g}`);
-  if (r.shows) r.shows.forEach((s, i) => { if (!s) v.push(`${what}, no-glow: ${r.names[i] ?? "an element"} looks the same as one at rest — the state shows only as a glow`); });
+  if (r.shows) r.shows.forEach((s, i) => { if (s == null) v.push(`${what}: no look at rest to compare ${r.names[i] ?? "an element"} with — proved nothing`); else if (!s) v.push(`${what}, no-glow: ${r.names[i] ?? "an element"} looks the same as one at rest — the state shows only as a glow`); });
   return r;
 }
 
@@ -170,7 +177,7 @@ app.whenReady().then(async () => {
     await away();
   };
   try {
-    await post("/playlist/state", { videoPaths: K, settings: null, name: null });
+    await wrote("/playlist/state", { videoPaths: K, settings: null, name: null });
     await setSettings({ glows: true, morphs: true, liveWallpaperBehindAllTabs: false, isPlaylistBarCollapsed: false, settingsLevel: "expert" });
     await loadUi();
 
@@ -178,8 +185,9 @@ app.whenReady().then(async () => {
       const v = [];
       await tab("Library");
       // the sidebar's focused card (a right-click focuses it and opens the sidebar)
+      await away(); await takeRest(`document.querySelectorAll(".lib-scroll .card")`);
       await click(`document.querySelector(".lib-scroll .card:not(.playing)")`, [], "right"); await sleep(700); await away();
-      await judgeState(v, "the sidebar's focused card", `[...document.querySelectorAll(".lib-scroll .card.focused")]`, `document.querySelector(".lib-scroll .card:not(.focused):not(.selected):not(.playing)")`);
+      await judgeState(v, "the sidebar's focused card", `[...document.querySelectorAll(".lib-scroll .card.focused")]`, "before");
       await shot("focus-glow"); await page(`m.noGlow(true); await m.sleep(${SETTLE});`); await shot("focus-noglow"); await page(`m.noGlow(false);`);
       await key("Escape"); await sleep(400);
       // every control Tab reaches on the Library and in Settings: what glows on focus must not under no-glow, and keeps its ring
@@ -201,52 +209,66 @@ app.whenReady().then(async () => {
       }
       console.log(`        Tab: ${seen} controls focused, ${lit} glowing on focus`);
       if (!seen) v.push("Tab focused nothing — proved nothing");
+      else if (!lit) v.push(`nothing Tab reached glowed with glows on (${seen} focused) — proved nothing`);
       return v;
     });
 
     await cell("glowOff:selected", async () => {
       const v = [];
       await tab("Library"); await page(`window.scrollTo(0, 0);`);
+      await away(); await takeRest(`document.querySelectorAll(".lib-scroll .card")`);
       await click(`document.querySelectorAll(".lib-scroll .card:not(.playing)")[0]`, ["control"]);
       await click(`document.querySelectorAll(".lib-scroll .card:not(.playing)")[1]`, ["control"]); await away();
-      await judgeState(v, "Ctrl-selected cards", `[...document.querySelectorAll(".lib-scroll .card.selected")]`, `document.querySelector(".lib-scroll .card:not(.selected):not(.focused):not(.playing)")`);
+      await judgeState(v, "Ctrl-selected cards", `[...document.querySelectorAll(".lib-scroll .card.selected")]`, "before");
       await shot("selected-glow"); await page(`m.noGlow(true); await m.sleep(${SETTLE});`); await shot("selected-noglow"); await page(`m.noGlow(false);`);
       await key("Escape"); await sleep(300);
       // Settings: the chosen tab's pill, the level picker's highlight, every "on" control
       await tab("Settings");
       await judgeState(v, "Settings' on-states", `[...document.querySelectorAll(".tab-pill, .seg-hl, .settings input:checked, .settings .on, .settings [aria-checked=true], .settings [aria-pressed=true]")]`, null, { whole: false });
+      // (the glows are judged above; here that a ticked box shows at all; a chosen option's fill is its .seg-hl)
+      await judgeState(v, "Settings' ticked boxes", `[...document.querySelectorAll(".settings input[type=checkbox]:checked")]`, `document.querySelector(".settings input[type=checkbox]:not(:checked)")`, { whole: false, glows: false });
       // Browse → the Workshop (the stack's fixture lists it), the filter column open, a tag included: the lit toggle, the segment
       await tab("Browse");
       await page(`const p = [...document.querySelectorAll(".pill")].find((e) => /Workshop/.test(e.textContent) && e.checkVisibility()); p?.click(); await m.sleep(900);
-        const t = document.querySelector("[data-sortsplit] [data-wf-toggle]"); if (t && t.getAttribute("aria-expanded") !== "true") { t.click(); await m.sleep(800); }
-        const s = [...document.querySelectorAll(".wf-col .wf-row [data-seg=inc]")].find((e) => m.shown(e)); s?.click(); await m.sleep(500);`);
+        const t = document.querySelector("[data-sortsplit] [data-wf-toggle]"); if (t?.getAttribute("aria-expanded") === "true") { t.click(); await m.sleep(800); }
+        if (t) await m.rest([t]); if (t && t.getAttribute("aria-expanded") !== "true") { t.click(); await m.sleep(800); }
+        const s = [...document.querySelectorAll(".wf-col .wf-row [data-seg=inc]")].find((e) => m.shown(e)); if (s) await m.rest([s]); s?.click(); await m.sleep(500);`);
       // each on its own: one glowing among the column's dozens of chosen segments proves nothing about these two
-      await judgeState(v, "the Workshop's included tag", `[...document.querySelectorAll(".wf-col .wf-row [data-seg=inc][aria-checked=true]")]`, `document.querySelector(".wf-col .wf-row [data-seg=inc]:not([aria-checked=true])")`, { whole: false });
-      await judgeState(v, "the lit filter toggle", `[...document.querySelectorAll("[data-sortsplit] [data-wf-toggle]")]`, null, { whole: false });
-      await page(`const s = [...document.querySelectorAll(".wf-col .wf-row [data-seg=inc][aria-checked=true]")][0]; if (s) { const n = s.closest(".wf-row")?.querySelector("[data-seg=any], [data-seg=none], [data-seg=neutral]"); n?.click(); }`);
+      await judgeState(v, "the Workshop's included tag", `[...document.querySelectorAll(".wf-col .wf-row [data-seg=inc][aria-checked=true]")]`, "before", { whole: false });
+      await judgeState(v, "the lit filter toggle", `[...document.querySelectorAll("[data-sortsplit] [data-wf-toggle]")]`, "before", { whole: false });
+      // put the Workshop back as it was (the filter is kept: a tag left on lists nothing later cells can open)
+      await page(`for (const s of document.querySelectorAll(".wf-col .wf-row [data-seg=inc][aria-checked=true]")) s.closest(".wf-row")?.querySelector("[data-seg=off]")?.click();
+        await m.sleep(300); const t = document.querySelector("[data-sortsplit] [data-wf-toggle]"); if (t?.getAttribute("aria-expanded") === "true") t.click(); await m.sleep(500);`);
+      if (await page(`return document.querySelectorAll(".wf-col .wf-seg[aria-checked=true]:not([data-seg=off])").length;`)) v.push("set-up: the included tag didn't clear");
       return v;
     });
 
     await cell("glowOff:playing", async () => {
       const v = [];
-      await post("/apply", { path: K[0] });
+      await loadUi(); await tab("Library"); await away();
+      await takeRest(`document.querySelectorAll(".lib-scroll .card:not(.playing), .pl-item:not(.playing)")`);
+      await wrote("/apply", { path: K[0] });
       for (let i = 0; i < 60 && (await http("GET", "/current")).json?.path !== K[0]; i++) await sleep(250);
-      await loadUi(); await tab("Library");
-      await judgeState(v, "the playing card", `[...document.querySelectorAll(".lib-scroll .card.playing")]`, `document.querySelector(".lib-scroll .card:not(.playing):not(.selected):not(.focused)")`);
-      await judgeState(v, "the playing playlist-bar item", `[...document.querySelectorAll(".pl-item.playing")]`, `document.querySelector(".pl-item:not(.playing)")`);
+      for (let i = 0; i < 40 && !(await page(`return !!document.querySelector(".lib-scroll .card.playing") && !!document.querySelector(".pl-item.playing");`)); i++) await sleep(250);
+      await away(); await sleep(SETTLE);
+      await judgeState(v, "the playing card", `[...document.querySelectorAll(".lib-scroll .card.playing")]`, "before");
+      await judgeState(v, "the playing playlist-bar item", `[...document.querySelectorAll(".pl-item.playing")]`, "before");
       await shot("playing-glow"); await page(`m.noGlow(true); await m.sleep(${SETTLE});`); await shot("playing-noglow"); await page(`m.noGlow(false);`);
       return v;
     });
 
     await cell("glowOff:hover", async () => {
       const v = [];
-      let lit = 0, tried = 0;
+      let lit = 0, tried = 0; const names = [];
       for (const t of ["Library", "Settings", "Browse"]) {
         await tab(t); await page(`window.scrollTo(0, 0);`); await away(); await sleep(SETTLE);
-        // up to 40 hover targets spread over the page: what reacts to a pointer
+        // what reacts to a pointer, one of each kind, up to 60 a page
         const n = await page(`const all = [...document.querySelectorAll("button, [role=button], .card, .pill, .pl-item, .srow, .side-tile, .side-sec, .ssection, input[type=checkbox], input[type=range], .seg-opt, a[href]")]
           .filter((e) => m.shown(e) && !e.disabled && !e.closest(".topbar .tabs") && (() => { const b = e.getBoundingClientRect(); return b.width > 4 && b.height > 4 && b.bottom > 0 && b.top < innerHeight && b.right > 0 && b.left < innerWidth; })());
-          const step = Math.max(1, all.length / 40); window.__hov = []; for (let i = 0; i < all.length && window.__hov.length < 40; i += step) window.__hov.push(all[Math.floor(i)]); return window.__hov.length;`);
+          // one of each kind (an "on" / "active" one is a kind of its own: the state decides what a hover shows), in page order
+          const seen = new Set(); window.__hov = [];
+          for (const e of all) { const k = e.tagName + "." + [...e.classList].filter((c) => !/^(focused|selected|playing|hov|open|closing|lit)$/.test(c)).sort().join(".") + "|" + (e.querySelector("svg.lucide")?.getAttribute("class") ?? "");
+            if (seen.has(k) || window.__hov.length >= 60) continue; seen.add(k); window.__hov.push(e); } return window.__hov.length;`);
         for (let i = 0; i < n; i++) {
           const el = `window.__hov[${i}]`;
           const rest = await page(`m.noGlow(true); await m.sleep(60); const s = m.sig(${el}); m.noGlow(false); return s;`);
@@ -254,17 +276,19 @@ app.whenReady().then(async () => {
           send({ type: "mouseMove", x: c.x - 2, y: c.y }); await sleep(40); send({ type: "mouseMove", x: c.x, y: c.y }); await sleep(SETTLE);
           const r = await page(`const e = ${el}; if (!e.matches(":hover")) return null; const hov = [...document.querySelectorAll(".pl-hover-glow")];
             const on = m.glows([e, ...hov]); m.noGlow(true); await m.sleep(${SETTLE});
-            const off = m.glows([e, ...hov, ...document.querySelectorAll(":hover")], false).concat(m.glows([e])); const sig = m.sig(e); m.noGlow(false);
+            const off = m.glows([document.body]); const sig = m.sig(e); m.noGlow(false);
             return { el: m.desc(e), on: on.length, off: [...new Set(off)], sig };`);
           await away(); await sleep(150);
           if (!r) continue;
           tried++; if (r.on) lit++;
+          names.push(`${t}: ${r.el} glows=${r.on} same=${r.sig === rest}`);
           for (const g of r.off) v.push(`${t}: hovered ${r.el}, no-glow: still glows — ${g}`);
           // the same computed style: the pixels decide (a slider's thumb and a native control's own shading are in no style)
           if (r.on && rest != null && r.sig === rest && !(await hoverShows(el, c))) v.push(`${t}: hovered ${r.el}, no-glow: looks the same as at rest — its hover shows only as a glow`);
         }
       }
-      console.log(`        ${tried} controls hovered, ${lit} glowing on hover`);
+      fs.writeFileSync(path.join(OUT, "look-hovered.txt"), names.join("\n") + "\n");
+      console.log(`        ${tried} controls hovered, ${lit} glowing on hover (look-hovered.txt)`);
       if (!lit) v.push(`nothing glowed on hover with glows on (${tried} hovered) — proved nothing`);
       return v;
     });
@@ -272,11 +296,16 @@ app.whenReady().then(async () => {
     // one of every kind of control, hovered with a pointer crossing it in steps (a magnet would lean, a one-shot play, a hold
     // turn), then each button pressed and slid off before the release (the squeeze, and no click); `seen` = what the judge
     // noted meanwhile (with motion off), `ran` = the animations running a moment after each (with motion on)
-    const sweep = async (pages) => {
-      const out = { hovered: [], seen: [], ran: 0 };
+    const sweep = async (pages, off) => {
+      const out = { hovered: [], seen: [], ran: {}, blind: [], shut: [] };
       for (const pg of pages) {
         await loadUi(); await tab(pg.tab); await away(); if (pg.pre) await page(pg.pre);
-        if (pg.side) await click(pg.side, [], "right"); await sleep(700); await away();
+        if (pg.side) {
+          for (let i = 0; i < 100 && !(await page(`return m.shown(${pg.side});`)); i++) await sleep(100); // the list isn't in yet
+          await sleep(300); await click(pg.side, [], "right"); await sleep(700);
+          if (!(await page(`return m.shown(document.querySelector(".side-panel:not(.closing)"));`))) out.shut.push(pg.tab);
+        }
+        await sleep(300); await away();
         const n = await page(`const kind = (e) => e.tagName + "." + [...e.classList].filter((c) => !/^(on|active|hov|focused|selected|playing|open|lit)$/.test(c)).sort().join(".")
             + "|" + (e.querySelector("svg.lucide")?.getAttribute("class") ?? "") + "|" + (e.getAttribute("aria-label") ?? "");
           const seen = new Set(); window.__sw = [];
@@ -285,6 +314,9 @@ app.whenReady().then(async () => {
             const b = e.getBoundingClientRect(); if (b.width < 6 || b.height < 6 || b.bottom < 0 || b.top > innerHeight || b.right < 0 || b.left > innerWidth) continue;
             const k = kind(e); if (seen.has(k)) continue; seen.add(k); window.__sw.push(e); }
           window.__motionOffSeen && (window.__motionOffSeen.length = 0); return window.__sw.length;`);
+        // what ran because of this control: an animation on it, in it or on what holds it (a card's lift)
+        const ran = async (el) => { out.ran[pg.tab] = (out.ran[pg.tab] ?? 0) + (await page(`const e = ${el}; return document.getAnimations().filter((a) => { const t = a.effect?.target; return a.playState === "running" && t && (e.contains(t) || t.contains(e)); }).length;`)); };
+        if (off && !(await page(`return document.documentElement.classList.contains("no-motion") && !!window.__motionOffSeen;`))) { out.blind.push(pg.tab); continue; }
         for (let i = 0; i < n; i++) {
           const el = `window.__sw[${i}]`;
           const g = await page(`const e = ${el}; e.scrollIntoView({ block: "nearest" }); const b = e.getBoundingClientRect(); const y = Math.round(b.y + b.height / 2);
@@ -297,10 +329,10 @@ app.whenReady().then(async () => {
           if (g.press) {
             const x = g.xs[1];
             send({ type: "mouseDown", x, y: g.y, button: "left", clickCount: 1 }); await sleep(150);
-            out.ran += await page(`return document.getAnimations().filter((a) => a.playState === "running").length;`);
+            await ran(el);
             send({ type: "mouseMove", x: 700, y: 3, modifiers: ["leftButtonDown"] }); await sleep(40);
             send({ type: "mouseUp", x: 700, y: 3, button: "left", clickCount: 1 }); await sleep(150);
-          } else out.ran += await page(`return document.getAnimations().filter((a) => a.playState === "running").length;`);
+          } else await ran(el);
           await away(); await sleep(100);
         }
         out.seen.push(...(await page(`return (window.__motionOffSeen ?? []).map((x) => ${J(pg.tab)} + ": " + x.el + " — " + x.kind + " " + (x.prop ?? x.name ?? (x.props ?? []).join(",")));`)));
@@ -315,14 +347,17 @@ app.whenReady().then(async () => {
             for (let i = 0; i < 50 && !document.querySelector(".scroll:not(.lib-scroll) .card:not(.skel-card)"); i++) await m.sleep(100); await m.sleep(400);`,
           side: `document.querySelector(".scroll:not(.lib-scroll) .card:not(.skel-card)")` }];
       try {
-        const on = await sweep(PAGES.slice(0, 1));
-        console.log(`        motion on, the Library: ${on.hovered.length} controls swept, ${on.ran} animations running after them`);
-        if (!on.ran) v.push("motion on: the sweep started no animation either — proved nothing");
+        const on = await sweep(PAGES, false);
+        console.log(`        motion on: ${on.hovered.length} controls swept, animations running on them: ${J(on.ran)}`);
+        for (const p of on.shut) v.push(`motion on, ${p}: its sidebar didn't open — proved nothing there`);
+        for (const p of PAGES) if (!on.ran[p.tab]) v.push(`motion on, ${p.tab}: the sweep started no animation on a control either — proved nothing`);
         for (const mode of ["off", "reduced"]) {
           if (mode === "off") await setSettings({ morphs: false }); else { await setSettings({ morphs: true }); await reducedMotion(true); }
           await loadUi();
           if (!(await page(`return document.documentElement.classList.contains("no-motion");`))) { v.push(`motion ${mode}: no :root.no-motion — proved nothing`); continue; }
-          const r = await sweep(PAGES);
+          const r = await sweep(PAGES, true);
+          for (const p of r.shut) v.push(`motion ${mode}, ${p}: its sidebar didn't open — proved nothing there`);
+          for (const p of r.blind) v.push(`motion ${mode}, ${p}: no :root.no-motion or no judge on the page — proved nothing`);
           fs.writeFileSync(path.join(OUT, `look-swept-${mode}.txt`), r.hovered.join("\n") + "\n");
           console.log(`        motion ${mode}: ${r.hovered.length} controls swept (look-swept-${mode}.txt); the judge saw ${r.seen.length}`);
           if (r.hovered.length < 20) v.push(`motion ${mode}: only ${r.hovered.length} controls swept — proved nothing`);
@@ -347,16 +382,24 @@ app.whenReady().then(async () => {
           const c = mk(""); c.animate([{ transform: "translateY(0)" }, { transform: "translateY(60px)" }], { duration: 300 });
           const d = mk(""); for (let i = 1; i <= 6; i++) { d.style.transform = "translateX(" + i * 10 + "px)"; await new Promise((r) => requestAnimationFrame(r)); }
           const g = mk(""); g.animate([{ opacity: 1 }, { opacity: 0.4 }], { duration: 300, iterations: Infinity });
+          const im = mk(""), pic = document.createElement("img"); pic.src = "data:,"; pic.style.cssText = "width:40px;height:40px;transition:scale .3s linear"; im.append(pic); await m.sleep(50); pic.style.scale = "1.5";
+          const hid = mk("opacity:0; transition: translate .3s linear"); await m.sleep(50); hid.style.translate = "80px";
           const f = mk("transition: opacity .3s linear, background-color .3s linear"); await m.sleep(50); f.style.opacity = "0.3"; f.style.backgroundColor = "var(--danger)";
-          await m.sleep(400); for (const x of [a, b, c, d, f, g]) x.remove(); };
+          await m.sleep(400); for (const x of [a, b, c, d, f, g, im, hid]) x.remove(); };
+        // a loop already running when motion goes off
+        const early = mk(""); early.animate([{ transform: "rotate(0deg)" }, { transform: "rotate(90deg)" }], { duration: 300, iterations: Infinity });
         root.classList.remove("no-motion"); await m.sleep(50); await run(); const on = window.__motionOffPlanted.splice(0);
-        root.classList.add("no-motion"); await m.sleep(50); await run(); const off = window.__motionOffPlanted.splice(0);
+        root.classList.add("no-motion"); await m.sleep(900); const kept = window.__motionOffPlanted.splice(0); early.remove();
+        await run(); const off = window.__motionOffPlanted.splice(0);
         root.classList.toggle("no-motion", had); st.remove();
-        return { on, off };`);
+        return { on, off, kept };`);
       if (!r) return ["no motion-off judge in the page (app/shell/motion-off-judge.js: run with --nightly) — proved nothing"];
       console.log(`        motion on: ${r.on.length} noted; motion off: ${J(r.off.map((x) => x.kind + " " + (x.prop ?? x.name ?? (x.props ?? []).join(","))))}`);
       if (r.on.length) v.push(`motion on: the judge noted ${J(r.on)} — it judges only with motion off`);
       for (const k of ["transition", "animation", "script animation", "script motion", "loop"]) if (!r.off.some((x) => x.kind === k)) v.push(`motion off: a slide by ${k} wasn't caught`);
+      if (!r.off.some((x) => x.kind === "transition" && x.prop === "scale")) v.push("motion off: a picture zoomed by a transition wasn't caught");
+      if (!r.kept.some((x) => x.kind === "loop")) v.push("motion off: a loop already running when motion went off wasn't caught");
+      if (r.off.some((x) => x.prop === "translate")) v.push("motion off: an element at opacity 0 was taken for motion (no one sees it move)");
       const still = r.off.filter((x) => /opacity|background-color/.test(x.prop ?? ""));
       if (still.length) v.push(`motion off: a fade or a recolour was taken for motion: ${J(still)}`);
       return v;

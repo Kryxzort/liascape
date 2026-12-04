@@ -47,10 +47,10 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        scene was held at 84 % of the running effect for an hour on an 8 GB card). The now-playing line says why.
        Also `vram.held` logs again on every re-check (200 events in 44 min): once per hold. And agent rigs
        (`agent-window.sh`): `up` refuses while free VRAM is under 2.5 GB, and an idle rig is taken down.
-41. [ ] Glow off: three hovers show only as their glow, so with Glow effects off nothing says the pointer is
-       on them (probe-look `glowOff:hover`, nightly): Settings' sliders (`input[type=range]`: only the thumb's glow),
-       Settings' Mute wallpapers button while it is on (`.side-mute.on`) and Browse's Filters button while a filter is on
-       (`.ss-filter.on`). Give each a hover its neighbours have without a glow (a fill, a border, the thumb's ring).
+43. [ ] Glow off: two hovers show only as their glow, so with Glow effects off nothing says the pointer is on them
+       (probe-look `glowOff:hover`, nightly, red for both): Settings' Mute wallpapers button while it is on
+       (`.side-mute.on`) and Browse's Filters button while its panel is open or a filter is on (`.ss-filter.on`). Give
+       each a hover its neighbours have without a glow (a fill, a border).
 
 4. [ ] (owner) Browse feels slow: the rest, now that the card pictures wait on neither the resolver nor each other
        (`scripts/test-card-pictures.sh`, matrix `browse:gifAfterStill`), a search's way back and a search made again
@@ -101,10 +101,15 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
 42. [ ] (owner) The rest of the per-element look-toggle cells, once a check for the whole app covers them (the colour
        lint, probe-look's `glowOff:*` / `motionOff:hover` and the nightly motion-off judge took the theme, glow-off and
        motion-off stillness parts): the `bg-live` cells (probe-filters `wf:liveBg`, probe-sidebar `look:liveBg`, the
-       bg-live lines of the mixed look cells) wait for a once-for-the-app bg-live check (every docked panel and bar fills
-       through `--tr` / `--tr-strong`, text over the wallpaper takes its halo); the motion-off cells that judge an appear,
+       bg-live lines of the mixed look cells) wait for a once-for-the-app bg-live check (no docked panel fills
+       itself, its cards fill through `--tr` / `--tr-strong`, text over the wallpaper takes its halo); the motion-off cells that judge an appear,
        a leave or a swap's fade wait for a judge that can tell what should have faded (a pop moves nothing, so the
        nightly judge can't see it); the mixed look cells' Latte and no-glow lines can go with them.
+
+44. [ ] Say the once-for-the-app look checks where a session reads them first: `.claude/agents/liascape-implementer.md`
+       § Build and test (`npm run lint` checks a UI change's colours; it needs no theme, glow-off or motion-off stillness
+       cell of its own) and `CLAUDE.md`'s UI matrix line (the nightly run passes `--nightly`). An agent doesn't edit
+       either file on another agent's word; `.claude/rules/ui/design.md` and `.claude/rules/testing.md` already say it.
 
 1. [ ] (owner) Scene wallpapers load faster — the rest (`src/player/tests/onmachine/scene_load.py`, private headless
        player). Plan for the first-ever load's compiles: `docs/superpowers/48-shader-compiles-plan.md`. Done: the worker loads the project beside its EGL setup (`--preload`); the fork's texture upload context

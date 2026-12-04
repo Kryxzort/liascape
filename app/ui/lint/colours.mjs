@@ -29,7 +29,7 @@ const NAMED = new Set(("aliceblue antiquewhite aqua aquamarine azure beige bisqu
   "palegoldenrod palegreen paleturquoise palevioletred papayawhip peachpuff peru pink plum powderblue purple rebeccapurple red " +
   "rosybrown royalblue saddlebrown salmon seagreen seashell sienna silver skyblue slateblue slategray slategrey snow springgreen " +
   "steelblue tan teal thistle tomato turquoise violet wheat white whitesmoke yellow yellowgreen").split(" "));
-// values that name things, never colours: an animation's or a font's name may happen to be a colour word
+// values that name things (a colour word there is a name; a hex or a rgb() is still a colour): an animation's or a font's name may happen to be a colour word
 const NAMING_PROPS = /^(animation(-name)?|font(-family)?|grid(-area|-template(-areas)?)?|content|transition(-property)?|will-change|counter-\w+|anchor-name|position-anchor|container(-name)?|view-transition-name|list-style(-type)?|quotes)$/;
 // a CSS property a TS / TSX key or JSX attribute names when it holds a colour (named colours are only looked for there:
 // "red" in any other string is a word)
@@ -38,7 +38,7 @@ const COLOUR_KEY = /^(color|background(Color|Image)?|border(Top|Right|Bottom|Lef
 // the literal colours in one value: [{ text, kind }] (kind: hex | fn | named)
 export function literals(value, { named = true } = {}) {
   const out = [];
-  const v = value.replace(/var\(\s*--[\w-]+/g, " ").replace(/url\((?:[^()"']|"[^"]*"|'[^']*')*\)/g, " ");
+  const v = value.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, '""').replace(/var\(\s*--[\w-]+/g, " ").replace(/url\((?:[^()"']|"[^"]*"|'[^']*')*\)/g, " ");
   for (const m of v.matchAll(/#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3,4})(?![\w-])/g)) out.push({ text: m[0], kind: "hex" });
   for (const m of v.matchAll(/(?<![\w-])(rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\(/gi)) {
     // a colour function's whole call, nested parens included
@@ -64,7 +64,7 @@ export function cssDecls(src) {
     else s += src[i];
   }
   const out = [], stack = [];
-  let buf = "", bufLine = 1, line = 1, paren = 0;
+  let buf = "", bufLine = 1, line = 1, paren = 0, quote = "";
   const flush = () => {
     const d = buf.trim(); buf = "";
     if (!d || d.startsWith("@")) return;
@@ -77,6 +77,9 @@ export function cssDecls(src) {
     const ch = s[i];
     if (!buf.trim() && ch.trim()) bufLine = line;
     if (ch === "\n") line++;
+    // a quoted string is one piece: its parens and braces are text
+    if (quote) { buf += ch; if (ch === "\\") buf += s[++i] ?? ""; else if (ch === quote) quote = ""; continue; }
+    if (ch === '"' || ch === "'") { quote = ch; buf += ch; continue; }
     if (ch === "(") paren++;
     else if (ch === ")") paren = Math.max(0, paren - 1);
     if (paren === 0 && ch === "{") { stack.push(buf.trim().replace(/\s+/g, " ")); buf = ""; }
@@ -98,13 +101,25 @@ export function tsStrings(src, file) {
   const sf = ts.createSourceFile(file, src, ts.ScriptTarget.Latest, true, file.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
   const out = [];
   const keyOf = (n) => {
+    // a value picked by a condition is the property's all the same (the condition's own strings aren't)
+    for (let q = n.parent; q; n = q, q = q.parent) {
+      if (ts.isParenthesizedExpression(q) || ts.isAsExpression(q) || ts.isNonNullExpression(q) || ts.isSatisfiesExpression(q)) continue;
+      if (ts.isConditionalExpression(q) && q.condition !== n) continue;
+      if (ts.isBinaryExpression(q) && [ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarBarToken].includes(q.operatorToken.kind)) continue;
+      if (ts.isBinaryExpression(q) && q.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken && q.right === n) continue;
+      break;
+    }
     const p = n.parent;
     if (p && ts.isPropertyAssignment(p) && p.initializer === n) return p.name.getText(sf).replace(/^["']|["']$/g, "");
     if (p && ts.isJsxAttribute(p)) return p.name.getText(sf);
     if (p && ts.isJsxExpression(p) && p.parent && ts.isJsxAttribute(p.parent)) return p.parent.name.getText(sf);
     return null;
   };
+  // a selector's string is no colour (`#add` is an id)
+  const selector = (n) => ts.isCallExpression(n.parent) && n.parent.arguments[0] === n && ts.isPropertyAccessExpression(n.parent.expression)
+    && /^(querySelector(All)?|closest|matches)$/.test(n.parent.expression.name.text);
   const visit = (n) => {
+    if ((ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) && selector(n)) return;
     if (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n) || ts.isTemplateHead(n) || ts.isTemplateMiddle(n) || ts.isTemplateTail(n)) {
       const text = n.text;
       const key = ts.isTemplateMiddle(n) || ts.isTemplateTail(n) ? null : keyOf(ts.isTemplateHead(n) ? n.parent : n);
@@ -132,8 +147,7 @@ export function check(file, src, allowed = ALLOWED, used = new Set()) {
   if (/\.css$/.test(file)) {
     for (const d of cssDecls(src)) {
       if (d.prop.startsWith("--") && isRootBlock(d.sel)) continue;
-      if (NAMING_PROPS.test(d.prop)) continue;
-      for (const lit of literals(d.value)) judge(d.line, d.sel, d.prop, lit, d.value);
+      for (const lit of literals(d.value, { named: !NAMING_PROPS.test(d.prop) })) judge(d.line, d.sel, d.prop, lit, d.value);
     }
   } else {
     for (const s of tsStrings(src, file)) {
@@ -157,6 +171,11 @@ const SELF = [
   ["planted.css", ".x { --c: oklch(from var(--bg-crust) round(l) 0 0); color: currentColor; } :root { --d: oklch(from var(--x) l c h) }", 0],
   ["planted.tsx", "const a = <div style={{ color: \"#fff\" }} />;", 1],
   ["planted.tsx", "const a = <div style={{ color: \"white\", borderColor: `rgba(${1},0,0,.5)` }} />;", 2],
+  ["planted.css", ".x::before { content: \"(\"; color: #fff; }", 1],
+  ["planted.css", ".x { content: \"a { b; c: #fff }\"; color: var(--text); }", 0],
+  ["planted.css", ".x { list-style: linear-gradient(#fff, #000); }", 2],
+  ["planted.tsx", "const a = <path fill={on === \"red\" ? \"red\" : (\"blue\" as string)} stroke={c ?? \"white\"} />;", 3],
+  ["planted.tsx", "document.querySelector(\"#add\"); e.closest(\"#fab, .x\"); const a = <div style={{ color: \"#add\" }} />;", 1],
   ["planted.tsx", "// #fff in a comment\nconst label = \"red\"; const id = \"#root\"; const c = { color: \"var(--text)\" };", 0],
 ];
 function selfTest() {

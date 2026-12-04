@@ -68,13 +68,13 @@ const brief = (fr) => (fr ?? []).map((f) => (f[1] == null ? "-" : f[1].toFixed(2
 const STILL_PROPS = ["opacity", "visibility", "color", "background-color", "border-color", "border-top-color", "border-right-color",
   "border-bottom-color", "border-left-color", "outline-color", "fill", "stroke", "stop-color", "flood-color", "box-shadow", "text-shadow",
   "filter", "caret-color", "accent-color", "text-decoration-color", "column-rule-color", "background-image"];
-// what may move with motion off: the spinner (progress, the one loop: .claude/rules/ui/design.md § Motion off), a picture or
-// a video (its own frames)
-const MAY_MOVE = ".side-sub-spin, .lucide-loader-circle, .lucide-loader-circle *, img, video, canvas";
+// what may move with motion off: progress — the spinner (the one loop: .claude/rules/ui/design.md § Motion off) and a progress
+// bar's fill, which steps to each new value
+const MAY_MOVE = ".side-sub-spin, .lucide-loader-circle, .lucide-loader-circle *, .libops-fill, [role=progressbar], [role=progressbar] *";
 // WATCH: in-page source of the nightly judge's recorder (app/shell/motion-off-judge.js installs it in every page a probe
 // loads). While :root.no-motion is set it notes every animation that moves something: a CSS transition or animation of a
 // property outside STILL_PROPS, a loop of anything (a pulse: no loop but the spinner), a script's element.animate() of one
-// (framer-motion's hardware path), and a script moving an element frame by frame through its inline style (framer's JS
+// (framer-motion's hardware path), a loop that was already running when the class was set, and a script moving an element frame by frame through its inline style (framer's JS
 // path, a hand-rolled FLIP, a magnet): 3+ different transforms / positions on one element within 400 ms, unless a pointer
 // button is held (a drag follows the pointer) or the page just scrolled. Each one goes to the console as
 // `[motion-off] {json}` and into window.__motionOffSeen; an element marked data-motion-off-planted (the judge's own check,
@@ -95,7 +95,13 @@ const WATCH = `(() => { if (window.__motionOffWatch) return; window.__motionOffW
   const mayMove = (e) => !!e?.closest?.(MAY);
   // a background's position or size moves only a picture: with none (a plain fill) nothing is seen to move
   const unseen = (e, ps, p) => /^background-(position|size)/.test(p) && getComputedStyle(e, ps || null).backgroundImage === "none";
-  document.addEventListener("transitionrun", (ev) => { if (!off() || mayMove(ev.target) || !moving([ev.propertyName]).length || unseen(ev.target, ev.pseudoElement, ev.propertyName)) return;
+  // the event comes a frame after the transition began: one begun with motion on that motion off then cancelled (its
+  // transition: none) is gone by now; and an element at opacity 0 that isn't fading in moves where no one sees it
+  const live = (ev) => { const ps = ev.pseudoElement || null, as = ev.target.getAnimations?.() ?? [];
+    const mine = (p) => as.find((a) => a.transitionProperty === p && (a.effect?.pseudoElement ?? null) === ps && a.playState !== "idle");
+    if (!mine(ev.propertyName)) return false;
+    const cs = getComputedStyle(ev.target, ps); return !(+cs.opacity === 0 && !mine("opacity")) && cs.visibility !== "hidden"; };
+  document.addEventListener("transitionrun", (ev) => { if (!off() || mayMove(ev.target) || !moving([ev.propertyName]).length || unseen(ev.target, ev.pseudoElement, ev.propertyName) || !live(ev)) return;
     report({ kind: "transition", prop: ev.propertyName, pseudo: ev.pseudoElement || undefined }, ev.target); }, true);
   document.addEventListener("animationstart", (ev) => { if (!off() || mayMove(ev.target)) return;
     const a = ev.target.getAnimations().find((x) => x.animationName === ev.animationName && (x.effect?.pseudoElement ?? "") === (ev.pseudoElement ?? ""));
@@ -109,6 +115,13 @@ const WATCH = `(() => { if (window.__motionOffWatch) return; window.__motionOffW
       if (props.length && d > 0) report({ kind: "script animation", props, ms: Math.round(d) }, this);
       else if (a.effect?.getComputedTiming?.().iterations === Infinity) report({ kind: "loop", ms: Math.round(d) }, this); } } catch { /* never break the page */ }
     return a; };
+  // motion going off (the page starting with it, the setting switched): a loop still running a moment later was left running
+  // (no start event tells of it); anything that ends is on its way out
+  let wasOff = false;
+  const turned = () => { const o = off(); if (o === wasOff) return; wasOff = o; if (!o) return;
+    setTimeout(() => { if (!off()) return; for (const a of document.getAnimations()) { const e = a.effect?.target; if (a.playState !== "running" || mayMove(e) || a.effect.getComputedTiming().iterations !== Infinity) continue;
+      report({ kind: "loop", name: a.animationName, props: moving(animated(a)), pseudo: a.effect.pseudoElement || undefined }, e); } }, 500); };
+  new MutationObserver(turned).observe(document.documentElement, { attributes: true, attributeFilter: ["class"] }); turned();
   let held = 0, scrolled = 0; const seen = new WeakMap(), told = new WeakSet();
   addEventListener("pointerdown", () => { held++; }, true); addEventListener("pointerup", () => { held = Math.max(0, held - 1); }, true);
   addEventListener("pointercancel", () => { held = 0; }, true); addEventListener("blur", () => { held = 0; });
