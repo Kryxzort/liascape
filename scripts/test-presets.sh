@@ -514,9 +514,15 @@ MB=$LIB/motionbgs; mv "$MB" "$T/mb.keep"; UNR=
 for d in /root /proc/1/fd; do ls "$d" >/dev/null 2>&1 || { UNR=$d; break; }; done
 if [ -n "$UNR" ]; then
   ln -s "$UNR" "$MB"
-  setp "$IB" custom "\"$PK/blue.png\"" >/dev/null
+  code=$(setp "$IB" custom "\"$PK/blue.png\""); PN=$(picked workshop 3354740764 custom)
   check "a source's index folder the sweep can't read: a pick replaced meanwhile deletes nothing" \
-    "$([ -e "$P2F" ] && echo kept || echo gone) $([ -e "$P3F" ] && echo kept || echo gone)" "kept kept"
+    "$code $([ -f "$PN" ] && [ "$PN" != "$P3F" ] && echo new) $([ -e "$P2F" ] && echo kept || echo gone) $([ -e "$P3F" ] && echo kept || echo gone)" "200 new kept kept"
+  rm "$MB"
+  # a folder on the index's way it can't enter (the source's own folder under one): Directory.Exists says "none" too
+  ln -s "$UNR/liascape-unreachable" "$MB"
+  code=$(setp "$IB" custom "\"$PK/blink.gif\""); PN2=$(picked workshop 3354740764 custom)
+  check "a source's folder under one the sweep can't enter: a pick replaced meanwhile deletes nothing" \
+    "$code $([ -f "$PN2" ] && [ "$PN2" != "$PN" ] && echo new) $([ -e "$P2F" ] && echo kept || echo gone) $([ -e "$P3F" ] && echo kept || echo gone) $([ -e "$PN" ] && echo kept || echo gone)" "200 new kept kept kept"
   rm "$MB"
 else bad "no unreadable folder could be made here (proved nothing)"; fi
 mv "$T/mb.keep" "$MB"

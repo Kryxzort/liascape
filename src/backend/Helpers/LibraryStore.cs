@@ -163,16 +163,28 @@ public static class LibraryStore
     }
 
     // LoadIndex for a reader that must not take an index it can't read for an empty one (none yet is empty): it throws.
-    // File.Exists (AtomicFile.ReadJson's "none yet") also answers false for a file in a folder it can't reach: only a folder
-    // listed without an index.json in it has none. Guard: scripts/test-presets.sh § 2 picked files (a source's index folder
-    // the sweep can't read)
+    // File.Exists (AtomicFile.ReadJson's "none yet") and Directory.Exists also answer false for what sits behind a folder
+    // they can't enter: the index is absent only when the nearest folder on its way that can be seen lists no next step.
+    // Guard: scripts/test-presets.sh § 2 picked files (a source's index folder the sweep can't read, a source's folder
+    // under one it can't enter)
     public static Dictionary<string, LibMeta> ReadIndex(string source)
     {
         var path = IndexPath(source);
-        if (!File.Exists(path) && Path.GetDirectoryName(path) is { } dir && Directory.Exists(dir)
-            && Directory.GetFiles(dir, Path.GetFileName(path)).Length > 0 && !File.Exists(path))
-            throw new UnauthorizedAccessException($"{path} can't be read");
+        if (!File.Exists(path)) ThrowIfUnreachable(path);
         return AtomicFile.ReadJson<Dictionary<string, LibMeta>>(path, _json) ?? new();
+    }
+
+    // Listing a folder it can't read throws on its own; one listed with the next step in it that can't be reached throws here.
+    private static void ThrowIfUnreachable(string path)
+    {
+        var child = path;
+        for (var dir = Path.GetDirectoryName(path); dir != null; child = dir, dir = Path.GetDirectoryName(dir))
+        {
+            if (!Directory.Exists(dir)) continue;
+            if (System.Linq.Enumerable.Any(Directory.EnumerateFileSystemEntries(dir, Path.GetFileName(child))))
+                throw new UnauthorizedAccessException($"{path} can't be read");
+            return;
+        }
     }
 
     // Private: every write is a read-modify-write under `_lock` (SetMeta / Remove / UpdateIndex). A caller that
