@@ -1,27 +1,54 @@
 #!/usr/bin/env bash
 # Run one of the player's timing tests once the machine is quiet: nextest's run-wrapper for the tests that judge wall-clock
-# pacing (src/player/.config/nextest.toml lists them). On a busy machine they fail for the machine, so each waits for the
-# 1-minute load average to fall below LIASCAPE_QUIET_LOAD, at most LIASCAPE_QUIET_WAIT seconds. Still busy then:
+# pacing (src/player/.config/nextest.toml lists them). On a busy machine they fail for the machine, so each waits until
+# fewer than LIASCAPE_QUIET_BUSY cores are busy (measured over a LIASCAPE_QUIET_WINDOW-second look at /proc/stat, not the
+# 1-minute load average), at most LIASCAPE_QUIET_WAIT seconds. Still busy then:
 #  - under scripts/test-player.sh (LIASCAPE_LOAD_SKIPS=<file>) the test is skipped for load and recorded there; that run says
 #    so in its summary and isn't a pass. A test whose first try failed is never skipped on its retry: it fails.
 #  - under a bare `cargo nextest run`, which would report a skip as a pass, it runs anyway.
-#   bash scripts/when-quiet.sh <test binary> <args…>      LIASCAPE_LOADAVG=<file>: instead of /proc/loadavg (tests)
+# Others starting work during the run (a build, a player, a decoder in another suite) breaks it as surely, so a run is also
+# measured: the cores busy over its whole length minus what its own processes used. A test that FAILED while that was at
+# or above the quiet bound is recorded as skipped for load (same file, same summary), never as a failure: its timing proves
+# nothing. One that passed passed.
+#   bash scripts/when-quiet.sh <test binary> <args…>
+#   LIASCAPE_PROC_STAT=<file>: instead of /proc/stat (tests)    LIASCAPE_QUIET_BUSY=<cores>    LIASCAPE_QUIET_WINDOW=<s>
 # The wait is well under nextest's slow-timeout (300 s), which counts it.      Guard: scripts/test-when-quiet.sh
-# Quiet = a load under a quarter of the cores (6 on 24), at least 2: an idle desktop's own load is near 1. Measured on 24 cores: all four pass at load 2.7-23.9 when the load
-# is busy threads alone, but failed together at load 7-12 when it was other suites' players, decoders and builds; nothing
-# has failed below 7. The load average is a proxy for that contention, not its measure.
+# Measured on 24 cores, one run per cell, the four tests under load generators of ours with nothing else running:
+#   nothing: all pass (also at a stale 1-minute load of 20-38 left by a burner that had just stopped: the load average lags)
+#   a 4K GPU shader at 100 % GPU utilisation, 1 core: all pass          memory pressure (PSI): never above 0.1 s over a run
+#   6 threads copying 256 MB buffers (memory bandwidth, 6 of 24 cores busy): align_end and crash_never fail, 4 of 5 runs
+#   24 threads of sha256 (cores saturated, little memory traffic): the tone test fails in 3 of 3, align_end 2 of 3
+#   a_fast_speed_… passed in every cell. So what breaks them is other work's CPU and memory-bandwidth use, never the GPU or
+#   memory pressure; the load average is that, late and averaged. The bound is a guess below the 6 measured: docs/TODO.md.
 n=$(nproc 2>/dev/null || echo 8)
-max=${LIASCAPE_QUIET_LOAD:-$(( n / 4 > 2 ? n / 4 : 2 ))} wait=${LIASCAPE_QUIET_WAIT:-120}
+max=${LIASCAPE_QUIET_BUSY:-$(( n / 8 > 2 ? n / 8 : 2 ))} wait=${LIASCAPE_QUIET_WAIT:-120} win=${LIASCAPE_QUIET_WINDOW:-2}
 test="${NEXTEST_BINARY_ID:-?} ${NEXTEST_TEST_NAME:-?}"
-busy() { read -r load _ < "${LIASCAPE_LOADAVG:-/proc/loadavg}" || return 1; awk -v l="$load" -v m="$max" 'BEGIN { exit !(l >= m) }'; }
-while busy; do
-  if [ "$SECONDS" -lt "$wait" ]; then sleep 2; continue; fi
+stat_file=${LIASCAPE_PROC_STAT:-/proc/stat}
+# busy and total jiffies of all cores (iowait counts as idle)
+sample() { awk '/^cpu / { b = $2 + $3 + $4 + $7 + $8 + $9; print b, b + $5 + $6 }' "$stat_file"; }
+# cores busy between two samples, less own CPU seconds: <busy0> <total0> <busy1> <total1> [own]
+cores() { awk -v n="$n" -v own="${5:-0}" -v hz="$(getconf CLK_TCK 2>/dev/null || echo 100)" -v b0="$1" -v t0="$2" -v b1="$3" -v t1="$4" \
+  'BEGIN { c = t1 > t0 ? n * ((b1 - b0) - own * hz) / (t1 - t0) : 0; printf "%.1f", c < 0 ? 0 : c }'; }
+look() { read -r b0 t0 < <(sample); sleep "$win"; read -r b1 t1 < <(sample); cores "$b0" "$t0" "$b1" "$t1"; }
+over() { awk -v c="$1" -v m="$max" 'BEGIN { exit !(c >= m) }'; }
+while busy=$(look); over "$busy"; do
+  if [ "$SECONDS" -lt "$wait" ]; then continue; fi
   if [ "${NEXTEST_ATTEMPT:-1}" -gt 1 ]; then
-    echo "when-quiet: it failed, and the machine (load $load, quiet is below $max) is too busy to run it again" >&2; exit 1
+    echo "when-quiet: it failed, and the machine ($busy cores busy, quiet is below $max) is too busy to run it again" >&2; exit 1
   elif [ -n "${LIASCAPE_LOAD_SKIPS:-}" ]; then
-    printf '%s\tload %s after %s s\n' "$test" "$load" "$SECONDS" >> "$LIASCAPE_LOAD_SKIPS" && exit 0
+    printf '%s\t%s cores busy after %s s\n' "$test" "$busy" "$SECONDS" >> "$LIASCAPE_LOAD_SKIPS" && exit 0
     echo "when-quiet: the machine is busy and the skip couldn't be recorded in $LIASCAPE_LOAD_SKIPS" >&2; exit 1
   fi
-  echo "when-quiet: the machine is busy (load $load, quiet is below $max) after $SECONDS s: running anyway, its timing proves nothing" >&2; break
+  echo "when-quiet: the machine is busy ($busy cores, quiet is below $max) after $SECONDS s: running anyway, its timing proves nothing" >&2; break
 done
-exec "$@"
+read -r rb0 rt0 < <(sample); t_start=$SECONDS
+"$@"; rc=$?
+[ "$rc" = 0 ] && exit 0
+# failed: was it the machine? cores busy over the run, less this run's own processes' CPU (the children it waited for)
+read -r rb1 rt1 < <(sample)
+own=$(times | tail -n 1 | awk '{ for (i = 1; i <= 2; i++) { split($i, a, /[ms]/); s += a[1] * 60 + a[2] } print s }')
+others=$(cores "$rb0" "$rt0" "$rb1" "$rt1" "$own")
+if over "$others" && [ -n "${LIASCAPE_LOAD_SKIPS:-}" ]; then
+  printf '%s\tfailed while others used %s cores over its %s s (quiet is below %s)\n' "$test" "$others" "$((SECONDS - t_start))" "$max" >> "$LIASCAPE_LOAD_SKIPS" && exit 0
+fi
+exit "$rc"

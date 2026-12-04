@@ -20,7 +20,7 @@ slow-timeout = { period = "60s", terminate-after = 5 }
 fail-fast = false
 
 # The timing tests judge wall-clock pacing (frames, the tone, the hand-off at a clip's end), so a busy machine fails them for
-# the machine: they run last, with nothing beside them, each once the load average says quiet (scripts/when-quiet.sh; run the
+# the machine: they run last, with nothing beside them, each once the machine's busy cores say quiet, and one that fails while others used the machine is skipped for load, not failed (scripts/when-quiet.sh; run the
 # suite with scripts/test-player.sh, which names any it had to skip). The same filter twice: overrides and scripts are
 # separate tables. Guard: scripts/test-when-quiet.sh
 [[profile.default.overrides]]

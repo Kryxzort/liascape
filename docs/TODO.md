@@ -56,13 +56,13 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        Never more requests to steamcommunity.com than now (`SteamGate`). Guard: the bench's numbers before / after, a probe
        cell per behaviour added.
 
-32. [ ] The player's timing tests (`a_fast_speed_the_decoder_cant_sustain_skips_frames_evenly`,
-       `a_scene_workers_crash_never_drops_another_outputs_tone`, `align_end_hands_off_as_a_last_frame_ends`,
-       `crash_never_touches_other_outputs`) wait for a load under a quarter of the cores (`scripts/when-quiet.sh`), but load
-       is a proxy: they pass at load 24 of 24 cores when the load is busy threads alone, and failed at load 7-12 (also
-       alone, under the test lock) when other suites' players, decoders and builds ran beside them. Find which contention
-       breaks them (the GPU, disk IO, memory, the audio graph: `/proc/pressure/*`, `nvidia-smi`, by night for IO), then wait
-       on that measure instead, or make the test judge against its own quiet window like the tone test's.
+32. [ ] The player's timing tests wait for, and are judged against, the machine's busy cores (`scripts/when-quiet.sh`: fewer
+       than an eighth of the cores busy, a failure while others used the machine is a skip for load). Measured: the GPU
+       (a 4K shader at 100 % utilisation) and memory pressure break none of the four, 6 memory-bandwidth threads break
+       `align_end_hands_off_as_a_last_frame_ends` and `crash_never_touches_other_outputs`, 24 compute threads the tone
+       test. Left: the bound (3 cores on 24) is a guess below the 6 measured, so run 2-5 threads of each kind (`cpuN`,
+       `memN`: `sha256sum /dev/zero`, a 256 MB buffer copy) beside the three tests, under the test lock, and set the bound
+       where they start to fail; and the same with a disk-IO generator, by night only (the SSD overheats by day).
 
 23. [ ] **Packaging** (first-release blocker): the AUR package `liascape-git` is ready (`scripts/PKGBUILD`,
        `bash scripts/test-aur-publish.sh`). Left:
