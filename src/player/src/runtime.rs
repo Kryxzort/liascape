@@ -51,7 +51,7 @@ use crate::log::{self, CorrId, Level};
 use crate::onset::{self, ONSET_TIMEOUT, Onsets, PendingOnset};
 use crate::probe::dropout::{self, GainHistory, PendingWindows};
 use crate::probe::frames::FrameStats;
-use crate::recipes::program::{ProgramAction, Programs};
+use crate::recipes::program::{ProgramAction, Programs, VramNext};
 use crate::recipes::transition::{ANTICLICK, AUDIO_SETTLE_TAIL, Align};
 use crate::recipes::{TransitionEventKind, Transitions};
 use crate::redraw::{self, Redraw};
@@ -906,6 +906,18 @@ pub(crate) struct VramState {
     pub(crate) last: Option<(Instant, Result<crate::vram::Sample, String>)>,
     /// The pids the sampler was last given.
     pids: Vec<u32>,
+    /// Scene path → the most VRAM its worker was seen using (MiB, ≤ `VRAM_NEEDS_MAX` paths):
+    /// what `switch` mode judges an item's fit by.
+    pub(crate) needs: BTreeMap<String, f64>,
+    /// `switch` mode's lighter item, while its rotation still shows or brings it.
+    pub(crate) note: Option<VramNote>,
+}
+
+/// `switch` mode put `to` in `from`'s place in `program` (`vram.switched`).
+pub(crate) struct VramNote {
+    program: String,
+    from: String,
+    to: String,
 }
 
 pub(crate) struct VramHold {
@@ -929,6 +941,8 @@ pub(crate) struct VramHold {
     announced: Option<((Vec<String>, i64), f64)>,
     /// Why it lets go (`vram.released`), once released.
     released: Option<String>,
+    /// `switch` mode found nothing lighter to play: `still` (the hold's still stays).
+    stand_in: Option<&'static str>,
 }
 
 /// Our own processes' VRAM when the low-VRAM hold engaged (matched by pid: nothing but this
@@ -970,6 +984,14 @@ const VRAM_RESUME_WAIT: Duration = Duration::from_secs(5);
 /// How long `stop` waits for an effect on screen to finish before it frees anyway (an effect
 /// lasts its duration; this only bounds one that can't end).
 const VRAM_EFFECT_WAIT: Duration = Duration::from_secs(10);
+
+/// `switch` mode's guess of what an item no worker was measured for takes (MiB): a scene (82 %
+/// of 96 measured Workshop scenes use at most 1 GiB, `docs/player/modules/scene-gpu-budget.md`),
+/// anything else (a video's decoder and textures, a picture).
+const VRAM_SCENE_GUESS_MIB: f64 = 1024.0;
+const VRAM_MEDIA_GUESS_MIB: f64 = 256.0;
+/// How many scene paths `VramState::needs` remembers.
+const VRAM_NEEDS_MAX: usize = 256;
 
 /// `vram.waiting` is said once free VRAM moved this far (MiB) from what was last said.
 const VRAM_HELD_FREE_STEP: f64 = 32.0;
@@ -1140,6 +1162,7 @@ impl Runtime {
             "vram_shares": self.vram.hold.as_ref().and_then(|h| h.shares.as_ref()).map_or(0, BTreeMap::len),
             "vram_engaged_scenes": self.vram.hold.as_ref().map_or(0, |h| h.engaged.scenes.len()),
             "vram_over_since": self.vram.over_since.len(),
+            "vram_needs": self.vram.needs.len(),
         })
     }
 
@@ -1285,6 +1308,7 @@ impl Runtime {
         self.vram_follow_hold();
         let mode = match self.str_prop("player", "vram_low_mode").as_str() {
             "pause" => "pause",
+            "switch" => "switch",
             "off" => "off",
             _ => "stop",
         };
@@ -1341,6 +1365,7 @@ impl Runtime {
             let action = match &r {
                 Ok(s) => {
                     self.scene_vram_guard(s, limit, &scene_pids, at);
+                    self.note_scene_needs(s, &scene_pids);
                     if mode == "off" {
                         None
                     } else {
@@ -1350,7 +1375,7 @@ impl Runtime {
                             .map(|m| pids.iter().filter_map(|p| m.get(p)).sum::<f64>());
                         self.vram
                             .low
-                            .observe(t, s.total_mib, s.free_mib, ours, mode == "stop")
+                            .observe(t, s.total_mib, s.free_mib, ours, mode != "pause")
                     }
                 }
                 Err(_) => self.vram.low.unavailable(t),
@@ -1378,7 +1403,157 @@ impl Runtime {
             self.vram_release("off", None);
         }
         self.drive_vram_hold(mode);
+        self.vram_switch();
         self.vram_follow_hold();
+        self.vram_note_follow();
+    }
+
+    /// Each running scene worker's VRAM in a sample, kept per scene path as the most seen
+    /// (`VramState::needs`, what `switch` mode judges an item by).
+    fn note_scene_needs(&mut self, s: &crate::vram::Sample, scene_pids: &[(String, u32)]) {
+        let Some(procs) = &s.procs else {
+            return;
+        };
+        for (id, pid) in scene_pids {
+            let (Some(used), path) = (procs.get(pid).copied(), self.str_prop(id, "path")) else {
+                continue;
+            };
+            if path.is_empty() {
+                continue;
+            }
+            if !self.vram.needs.contains_key(&path) && self.vram.needs.len() >= VRAM_NEEDS_MAX {
+                self.vram.needs.pop_first();
+            }
+            let e = self.vram.needs.entry(path).or_insert(0.0);
+            *e = e.max(used);
+        }
+    }
+
+    /// `player.vram_low_mode` `switch`: once the hold has held for `switch_after` (it acts as
+    /// `stop` until then), each rotating program showing a held source goes on to its next item
+    /// that fits — its scene's measured VRAM, else a guess by kind, within the free memory less
+    /// the resume bar and what the other held sources take back (`Programs::vram_next`) — and
+    /// the hold lets go for it (`vram.switched`, then `vram.released {reason: switched}`); with
+    /// none (no rotation, or nothing fits) the hold's still stays (`stand_in: still`) until memory
+    /// allows. Decided once per hold. `docs/decisions.md` § "Switch to the playlist's next item
+    /// that fits, else show a still, when video memory stays low". Guards:
+    /// `tests/program.rs::low_vram_switch_goes_to_the_next_item_that_fits`,
+    /// `tests/api.rs::low_vram_switch_shows_a_still_without_a_rotation`.
+    fn vram_switch(&mut self) {
+        let due = self.vram.hold.as_ref().is_some_and(|h| {
+            h.mode == "switch"
+                && matches!(h.phase, HoldPhase::Held)
+                && h.stand_in.is_none()
+                && h.stopped.is_some()
+                && h.since.elapsed() >= self.vram.timing.switch_after
+        });
+        let s = match (&self.vram.last, due) {
+            (Some((_, Ok(s))), true) => s.clone(),
+            _ => return,
+        };
+        let h = self.vram.hold.as_ref().expect("held");
+        let held: BTreeSet<String> = h.suspended.iter().cloned().collect();
+        let shares = h.shares.clone().unwrap_or_default();
+        let base = s.free_mib - crate::vram::resume_mib(s.total_mib);
+        let (mut switches, mut not_yet, mut fits_none) = (Vec::new(), false, None);
+        for id in self.programs.ids() {
+            let cur = self.programs.current_src(&id).map(str::to_string);
+            let others: f64 = held
+                .iter()
+                .filter(|x| Some(x.as_str()) != cur.as_deref())
+                .filter_map(|x| shares.get(x))
+                .sum();
+            let room = base - others;
+            let needs = &self.vram.needs;
+            let fits = |path: &str, scene: bool| {
+                let guess = if scene { VRAM_SCENE_GUESS_MIB } else { VRAM_MEDIA_GUESS_MIB };
+                needs.get(path).copied().unwrap_or(guess) <= room
+            };
+            let cat = &self.cat;
+            match self.programs.vram_next(&id, &held, &fits, &|e| cat.defaults(e)) {
+                VramNext::NotYet => not_yet = true,
+                VramNext::NoRotation => {}
+                VramNext::NothingFits(from) => fits_none = Some(from),
+                VramNext::Switch { from, to, acts } => switches.push((id, from, to, acts, room)),
+            }
+        }
+        if not_yet && switches.is_empty() {
+            return;
+        }
+        let mut switched = false;
+        for (id, from, to, acts, room) in switches {
+            if self.run_program_actions(acts).is_none() {
+                continue;
+            }
+            log::event(
+                "vram",
+                Level::Warn,
+                "vram.switched",
+                None,
+                json!({ "program": id, "from": from, "to": to, "reason": "low_vram",
+                        "free_mib": s.free_mib, "room_mib": room }),
+            );
+            if !switched {
+                self.vram_note_end("switched_again");
+                self.vram.note = Some(VramNote { program: id, from, to });
+            }
+            switched = true;
+        }
+        if switched {
+            // The lighter item plays on the memory there is now: the switched-off sources are on
+            // their way out (`vram_gone`), never reopened.
+            self.vram
+                .low
+                .release(Instant::now().saturating_duration_since(self.started));
+            self.vram_release("switched", Some(&s));
+            return;
+        }
+        let needed = crate::vram::resume_mib(s.total_mib) + self.vram.low.reserve().unwrap_or(0.0);
+        let h = self.vram.hold.as_mut().expect("held");
+        h.stand_in = Some("still");
+        log::event(
+            "vram",
+            Level::Warn,
+            "vram.switched",
+            None,
+            json!({ "from": fits_none, "to": null, "stand_in": "still", "reason": "low_vram",
+                    "why": if fits_none.is_some() { "nothing_fits" } else { "no_rotation" },
+                    "sources": h.suspended, "free_mib": s.free_mib, "needed_mib": needed }),
+        );
+    }
+
+    /// `switch` mode's note goes once its rotation no longer shows or brings the lighter item.
+    fn vram_note_follow(&mut self) {
+        let gone = self
+            .vram
+            .note
+            .as_ref()
+            .is_some_and(|n| !self.programs.shows_or_brings(&n.program, &n.to));
+        if gone {
+            self.vram_note_end("moved_on");
+        }
+    }
+
+    /// `switch` mode's note ends (`vram.switch_ended {reason}`).
+    fn vram_note_end(&mut self, reason: &str) {
+        let Some(n) = self.vram.note.take() else {
+            return;
+        };
+        log::event(
+            "vram",
+            Level::Info,
+            "vram.switch_ended",
+            None,
+            json!({ "reason": reason, "program": n.program, "from": n.from, "to": n.to }),
+        );
+    }
+
+    /// `switch` mode's lighter item for `hello` / `state` (`vram_switch`): `{program, from, to}`
+    /// while its rotation shows or brings it, else null.
+    pub(crate) fn vram_switch_json(&self) -> Value {
+        self.vram.note.as_ref().map_or(Value::Null, |n| {
+            json!({ "program": n.program, "from": n.from, "to": n.to, "reason": "low_vram" })
+        })
     }
 
     /// What the low-VRAM hold never reopens nor reserves memory for: the sources on their way
@@ -1439,7 +1614,7 @@ impl Runtime {
         };
         let settle = self.vram.timing.settle;
         let h = self.vram.hold.as_ref().expect("held");
-        let held: Vec<String> = if h.mode == "stop" {
+        let held: Vec<String> = if h.mode != "pause" {
             self.host
                 .suspended_ids()
                 .into_iter()
@@ -1497,6 +1672,7 @@ impl Runtime {
                     "sources": held,
                     "reason": "low_vram",
                     "mode": h.mode,
+                    "stand_in": h.stand_in,
                     "free_mib": s.free_mib,
                     "needed_mib": needed,
                     "total_mib": s.total_mib,
@@ -1569,6 +1745,7 @@ impl Runtime {
         };
         json!({
             "reason": "low_vram",
+            "stand_in": h.stand_in,
             "mode": h.mode,
             "phase": h.phase.name(),
             "sources": h.suspended,
@@ -1662,10 +1839,12 @@ impl Runtime {
             }),
         );
         let now = Instant::now();
+        self.vram_note_end("low_again");
         match &mut self.vram.hold {
             // Still holding from a release in progress: back to holding.
             Some(h) => {
                 h.mode = mode;
+                h.stand_in = None;
                 if !matches!(h.phase, HoldPhase::Held) || !h.suspended.is_empty() {
                     h.phase = HoldPhase::Pausing { at: now };
                 }
@@ -1687,6 +1866,7 @@ impl Runtime {
                     reserve: None,
                     announced: None,
                     released: None,
+                    stand_in: None,
                 });
             }
         }
@@ -1726,6 +1906,10 @@ impl Runtime {
         }
         let reopened = self.host.resume_media(&gone);
         forget_held_ends(&mut self.tr, &reopened);
+        // what resumes is what reopened (a source switched off or replaced stays its still)
+        if let Some(h) = self.vram.hold.as_mut().filter(|h| h.mode != "pause") {
+            h.suspended = reopened.clone();
+        }
         if !reopened.is_empty() {
             log::event(
                 "vram",
@@ -1753,15 +1937,20 @@ impl Runtime {
             return;
         };
         if switch {
-            // stop → pause: give the sources back, stay paused; pause → stop: free now.
+            // stop → pause: give the sources back, stay paused; pause → stop: free now; stop ↔
+            // switch: both free, so only the mode changes (and a still found for `switch` goes).
+            let both_free = h.mode != "pause" && mode != "pause";
             h.mode = mode;
+            if mode != "switch" {
+                h.stand_in = None;
+            }
             if mode == "pause" {
                 h.suspended.clear();
                 h.stopped = None;
                 h.shares = None;
                 let reopened = self.host.resume_media(&gone);
                 forget_held_ends(&mut self.tr, &reopened);
-            } else {
+            } else if !both_free {
                 h.phase = HoldPhase::Pausing { at: Instant::now() };
             }
         }
@@ -1771,7 +1960,7 @@ impl Runtime {
             .any(|g| matches!(g, PauseGate::Pausing { .. }));
         match h.phase {
             HoldPhase::Pausing { at } => {
-                if h.mode != "stop" {
+                if h.mode == "pause" {
                     h.phase = HoldPhase::Held;
                 } else if gates_settled
                     && at.elapsed() >= ANTICLICK + AUDIO_SETTLE_TAIL
@@ -4351,6 +4540,7 @@ impl Runtime {
         }
         // Nothing the low-VRAM hold kept can come back now: it goes with the session.
         self.vram_clear("stopped");
+        self.vram_note_end("stopped");
         // The session ends here — whatever comes next plays (the stop ramps above
         // run on the unpaused clock, so they complete either way).
         let _ = self.graph.set(&p("player.paused"), PropValue::Bool(false));
@@ -5826,6 +6016,8 @@ pub fn serve(opts: ServeOpts) -> Result<(), ServeError> {
             timing: crate::vram::Timing::from_env(),
             seen: 0,
             low: crate::vram::LowVram::new(crate::vram::Timing::from_env()),
+            needs: BTreeMap::new(),
+            note: None,
             hold: None,
             over_since: BTreeMap::new(),
             last: None,

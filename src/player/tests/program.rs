@@ -2368,6 +2368,163 @@ fn vram_hold_freezes_the_rotation() {
     let _ = std::fs::remove_file(&file);
 }
 
+/// `player.vram_low_mode` `switch`: the hold acts as `stop` until it held for `switch_after`
+/// (1.5 s here), then a rotating program goes on to its next item that fits the free memory
+/// (less the resume bar): the playing scene's 3600 MiB never comes back, an unmeasured scene is
+/// guessed too big for 732 MiB, a picture fits. The hold lets go (`vram.released {reason:
+/// switched}`) and the picture plays, said by `vram.switched` / `hello.vram_switch` until the
+/// rotation moves on (`vram.switch_ended`). Low again with nothing that fits: the hold's still
+/// stays (`stand_in: still`) until memory allows, then the picture plays on.
+#[test]
+fn low_vram_switch_goes_to_the_next_item_that_fits() {
+    let file = std::env::temp_dir().join(format!(
+        "liascape-program-vramswitch-{}.json",
+        std::process::id()
+    ));
+    write_vram(&file, 6000.0, &[]);
+    let probe = format!("fake:{}", file.display());
+    let Some(srv) = Serve::start_clock(
+        &[
+            ("LIASCAPE_PLAYER_ALLOW_SYNTHETIC_SCENES", "1"),
+            ("LIASCAPE_PLAYER_VRAM_PROBE", &probe),
+            ("LIASCAPE_PLAYER_VRAM_TIMING", "50,300,600,200,1000,1500"),
+        ],
+        "real",
+    ) else {
+        return;
+    };
+    let mut c = srv.client();
+    c.ok("set", json!({"path": "player.vram_low_mode", "value": "switch"}));
+    let s1 = synth_scene("prog-vramswitch-1", [10, 200, 30]);
+    let s2 = synth_scene("prog-vramswitch-2", [200, 10, 30]);
+    let a = png("vs_a", [255, 0, 0]);
+    let b = png("vs_b", [0, 0, 255]);
+    scene_program(
+        &mut c,
+        &[(&s1, true), (&s2, true), (&a, false), (&b, false)],
+        json!({"mode": "timer", "interval_ms": 60000}),
+    );
+    c.ok("subscribe", json!({"topics": ["vram."]}));
+    c.ok("program.play", json!({"id": "prog:main"}));
+    let mut pid = 0;
+    wait_real(&mut c, Duration::from_secs(10), "the scene's worker", |c| {
+        let w = c.ok("probe", json!({"name": "workers"}));
+        pid = w["workers"][0]["pid"].as_u64().unwrap_or(0);
+        pid != 0
+    });
+    let t = Instant::now();
+    write_vram(&file, 300.0, &[(pid, 3600.0)]);
+    wait_real(&mut c, Duration::from_secs(5), "the stop", |c| !c.named("vram.stopped").is_empty());
+    write_vram(&file, 1500.0, &[]);
+    wait_real(&mut c, Duration::from_secs(8), "the switch", |c| !c.named("vram.switched").is_empty());
+    assert!(t.elapsed() >= Duration::from_millis(1700), "not before the hold held for switch_after");
+    let sw = c.named("vram.switched")[0].clone();
+    assert_eq!((&sw["from"], &sw["to"]), (&json!(s1), &json!(a)), "the scene too big, the picture next: {sw}");
+    wait_real(&mut c, Duration::from_secs(5), "the picture current", |c| {
+        c.named("program.current").iter().any(|e| e["reason"] == "low_vram" && e["path"] == json!(a))
+    });
+    wait_real(&mut c, Duration::from_secs(8), "the hold let go", |c| {
+        c.named("vram.released").iter().any(|e| e["reason"] == "switched")
+    });
+    let h = c.ok("hello", json!({}));
+    assert_eq!(h["vram_hold"], Value::Null, "{h}");
+    assert_eq!((&h["vram_switch"]["from"], &h["vram_switch"]["to"]), (&json!(s1), &json!(a)), "{h}");
+    // The rotation moves on: the note goes.
+    c.ok("program.next", json!({"id": "prog:main"}));
+    wait_real(&mut c, Duration::from_secs(5), "the note to end", |c| {
+        c.named("vram.switch_ended").iter().any(|e| e["reason"] == "moved_on")
+    });
+    assert_eq!(c.ok("hello", json!({}))["vram_switch"], Value::Null);
+    wait_real(&mut c, Duration::from_secs(5), "B current", |c| {
+        c.named("program.current").iter().any(|e| e["path"] == json!(b))
+    });
+    // Low again, the compositor holding 400 MiB for B (so 800 free doesn't resume it), with nothing
+    // that fits (800 free: 32 MiB above the resume bar): the still stays.
+    let me = c.ok("hello", json!({}))["pid"].as_u64().unwrap();
+    write_vram(&file, 300.0, &[(me, 400.0)]);
+    wait_real(&mut c, Duration::from_secs(5), "the second stop", |c| c.named("vram.stopped").len() >= 2);
+    write_vram(&file, 800.0, &[]);
+    wait_real(&mut c, Duration::from_secs(8), "the still", |c| c.named("vram.switched").len() >= 2);
+    let still = c.named("vram.switched")[1].clone();
+    assert_eq!(still["to"], Value::Null, "{still}");
+    assert_eq!((&still["stand_in"], &still["why"]), (&json!("still"), &json!("nothing_fits")), "{still}");
+    assert_eq!(c.ok("hello", json!({}))["vram_hold"]["stand_in"], json!("still"));
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(prog(&mut c)["path"], json!(b), "the still is B's, no switch");
+    write_vram(&file, 6000.0, &[]);
+    wait_real(&mut c, Duration::from_secs(10), "the release", |c| {
+        c.named("vram.released").iter().any(|e| e["reason"] == "free")
+    });
+    assert_eq!(prog(&mut c)["path"], json!(b), "B plays on");
+    let _ = std::fs::remove_file(&file);
+}
+
+/// `switch` mode × a shuffled rotation that advances on end, and a user's previous: the
+/// switch takes the shuffled order's next item that fits (a picture, never the unmeasured
+/// scene) and supersedes the armed end switch; the user's `previous` back to the heavy scene
+/// is theirs to make (it plays: memory is free again) and ends the note.
+#[test]
+fn low_vram_switch_composes_with_shuffle_and_previous() {
+    let file = std::env::temp_dir().join(format!(
+        "liascape-program-vramswitch2-{}.json",
+        std::process::id()
+    ));
+    write_vram(&file, 6000.0, &[]);
+    let probe = format!("fake:{}", file.display());
+    let Some(srv) = Serve::start_clock(
+        &[
+            ("LIASCAPE_PLAYER_ALLOW_SYNTHETIC_SCENES", "1"),
+            ("LIASCAPE_PLAYER_VRAM_PROBE", &probe),
+            ("LIASCAPE_PLAYER_VRAM_TIMING", "50,300,600,200,1000,1000"),
+        ],
+        "real",
+    ) else {
+        return;
+    };
+    let mut c = srv.client();
+    c.ok("set", json!({"path": "player.vram_low_mode", "value": "switch"}));
+    let s1 = synth_scene("prog-vramswitch2-1", [10, 200, 30]);
+    let s2 = synth_scene("prog-vramswitch2-2", [200, 10, 30]);
+    let a = png("vs2_a", [255, 0, 0]);
+    let b = png("vs2_b", [0, 0, 255]);
+    scene_program(
+        &mut c,
+        &[(&s1, true), (&s2, true), (&a, false), (&b, false)],
+        json!({"mode": "on_end", "interval_ms": 60000, "order": "shuffle"}),
+    );
+    c.ok("subscribe", json!({"topics": ["vram."]}));
+    c.ok("program.play", json!({"id": "prog:main", "from": "index", "index": 0}));
+    let mut pid = 0;
+    wait_real(&mut c, Duration::from_secs(10), "the scene's worker", |c| {
+        let w = c.ok("probe", json!({"name": "workers"}));
+        pid = w["workers"][0]["pid"].as_u64().unwrap_or(0);
+        pid != 0
+    });
+    assert_eq!(prog(&mut c)["path"], json!(s1), "starts on the heavy scene");
+    write_vram(&file, 300.0, &[(pid, 3600.0)]);
+    wait_real(&mut c, Duration::from_secs(5), "the stop", |c| !c.named("vram.stopped").is_empty());
+    write_vram(&file, 1500.0, &[]);
+    wait_real(&mut c, Duration::from_secs(8), "the switch", |c| !c.named("vram.switched").is_empty());
+    let sw = c.named("vram.switched")[0].clone();
+    assert!(sw["to"] == json!(a) || sw["to"] == json!(b), "a picture, never the unmeasured scene: {sw}");
+    let to = sw["to"].clone();
+    wait_real(&mut c, Duration::from_secs(8), "the hold let go", |c| {
+        c.named("vram.released").iter().any(|e| e["reason"] == "switched")
+    });
+    wait_real(&mut c, Duration::from_secs(5), "the picture current", |c| {
+        c.named("program.current").iter().any(|e| e["reason"] == "low_vram" && e["path"] == to)
+    });
+    write_vram(&file, 6000.0, &[]);
+    c.ok("program.prev", json!({"id": "prog:main"}));
+    wait_real(&mut c, Duration::from_secs(5), "the note to end", |c| {
+        c.named("vram.switch_ended").iter().any(|e| e["reason"] == "moved_on")
+    });
+    wait_real(&mut c, Duration::from_secs(10), "the scene back", |c| {
+        c.named("program.current").iter().any(|e| e["reason"] == "prev" && e["path"] == json!(s1))
+    });
+    let _ = std::fs::remove_file(&file);
+}
+
 /// The cover hold freezes a rotation like a pause — no switch while held, the
 /// countdown and play time stand still, and the switch comes at the remaining time after the
 /// release (stepped; the fake source is `headless.cover`).

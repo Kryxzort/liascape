@@ -268,6 +268,9 @@ pub enum Reason {
     Random,
     Broken,
     Vram,
+    /// `player.vram_low_mode` `switch`: the next item that fits the free video memory
+    /// ([`Programs::vram_next`]).
+    LowVram,
     FailedSkip,
     Items,
 }
@@ -285,10 +288,28 @@ impl Reason {
             Reason::Random => "random",
             Reason::Broken => "broken",
             Reason::Vram => "vram",
+            Reason::LowVram => "low_vram",
             Reason::FailedSkip => "failed_skip",
             Reason::Items => "items",
         }
     }
+}
+
+/// What [`Programs::vram_next`] found for a program.
+#[derive(Debug)]
+pub enum VramNext {
+    /// It can't tell yet: a switch is on its way or its effect runs.
+    NotYet,
+    /// It doesn't rotate (one item, kept, not playing) or shows none of the held sources.
+    NoRotation,
+    /// It rotates, but no other item fits; the path it shows.
+    NothingFits(String),
+    /// It goes on to `to`, leaving `from`.
+    Switch {
+        from: String,
+        to: String,
+        acts: Vec<ProgramAction>,
+    },
 }
 
 /// An action the runtime runs for a program (never a second code path: `Start` goes through
@@ -466,16 +487,18 @@ impl Prog {
     /// sends `kind: scene` with each scene item); skipped and broken ones never play. A failed
     /// mark doesn't count: it is cleared again when every item failed.
     fn refresh_scenes(&mut self) {
-        let kind_of = |it: &ProgramItem| {
-            it.props
-                .get("kind")
-                .or_else(|| self.cfg.defaults.get("kind"))
-                .and_then(Value::as_str)
-                == Some("scene")
-        };
         self.has_scene = self.cfg.items.iter().any(|it| {
-            kind_of(it) && !self.skips.contains(&it.path) && !self.broken.contains(&it.path)
+            self.is_scene(it) && !self.skips.contains(&it.path) && !self.broken.contains(&it.path)
         });
+    }
+
+    /// An item is a scene by its own `kind` prop, else the defaults'.
+    fn is_scene(&self, it: &ProgramItem) -> bool {
+        it.props
+            .get("kind")
+            .or_else(|| self.cfg.defaults.get("kind"))
+            .and_then(Value::as_str)
+            == Some("scene")
     }
 
     fn can_rotate(&self) -> bool {
@@ -1785,6 +1808,75 @@ impl Programs {
             false,
             defaults_of,
         )])
+    }
+
+    /// The low-VRAM hold's way out (`player.vram_low_mode` `switch`, `Runtime::vram_switch`): a
+    /// program that rotates (more than one item, not kept, playing) and shows `held_src` goes on
+    /// to its next playable item that `fits` (path, is a scene) — never the one it shows — as a
+    /// `next` would (`align: now`, its transition), reason `low_vram`; an armed switch is
+    /// superseded. Guard: `tests/program.rs::low_vram_switch_goes_to_the_next_item_that_fits`.
+    pub fn vram_next(
+        &mut self,
+        id: &str,
+        held_src: &BTreeSet<String>,
+        fits: &dyn Fn(&str, bool) -> bool,
+        defaults_of: &dyn Fn(&str) -> Option<Map<String, Value>>,
+    ) -> VramNext {
+        let Some(p) = self.progs.get_mut(id) else {
+            return VramNext::NoRotation;
+        };
+        if p.running.is_some() || p.pending.as_ref().is_some_and(|x| x.align == Align::Now) {
+            return VramNext::NotYet;
+        }
+        if !p.started || p.cfg.keep || !p.can_rotate() {
+            return VramNext::NoRotation;
+        }
+        if !p.cur_src.as_ref().is_some_and(|s| held_src.contains(s)) {
+            return VramNext::NoRotation;
+        }
+        let Some(cur) = p.order.current().map(str::to_string) else {
+            return VramNext::NoRotation;
+        };
+        let scenes: BTreeSet<String> = p
+            .cfg
+            .items
+            .iter()
+            .filter(|it| p.is_scene(it))
+            .map(|it| it.path.clone())
+            .collect();
+        let (skips, broken, failed) = (&p.skips, &p.broken, &p.failed);
+        let skip = |x: &str| {
+            x == cur
+                || skips.contains(x)
+                || broken.contains(x)
+                || failed.contains(x)
+                || !fits(x, scenes.contains(x))
+        };
+        let Some(step) = p.order.plan_next(&skip, &mut p.rng) else {
+            return VramNext::NothingFits(cur);
+        };
+        p.backoff_until = None;
+        p.rearm = None;
+        let to = step.path.clone();
+        let act = p.start(id, step, Reason::LowVram, Align::Now, false, defaults_of);
+        VramNext::Switch {
+            from: cur,
+            to,
+            acts: vec![act],
+        }
+    }
+
+    /// The source showing `id`'s current item.
+    pub fn current_src(&self, id: &str) -> Option<&str> {
+        self.progs.get(id)?.cur_src.as_deref()
+    }
+
+    /// `id` shows `path` or a switch to it is on its way (what `switch` mode's note follows).
+    pub fn shows_or_brings(&self, id: &str, path: &str) -> bool {
+        self.progs.get(id).is_some_and(|p| {
+            p.order.current() == Some(path)
+                || p.pending.as_ref().is_some_and(|x| x.step.path == path)
+        })
     }
 
     /// A verb's reply: the switch it started (`corr`/`path` null = nothing to do).

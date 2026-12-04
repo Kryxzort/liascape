@@ -1318,12 +1318,12 @@ setting '.AllowScenes = true'
 
 echo "== Phase 2 Task 8: scene GPU budget + VRAM settings (live, re-applied onto a fresh player; a fake VRAM probe)"
 # The player measures VRAM through LIASCAPE_PLAYER_VRAM_PROBE=fake:<file> (read at every sample: {total_mib, free_mib,
-# procs: {"<pid>": MiB}}) with short holds (interval 200, enter 600, resume 2000, settle 300, scene hold 600 ms) —
+# procs: {"<pid>": MiB}}) with short holds (interval 200, enter 600, resume 2000, settle 300, scene hold 600, switch 3000 ms) —
 # deterministic, never this machine's GPU. 6000 of 8192 MiB free: the low-VRAM rule never engages here.
 VR=$T/vram.json
 vram_fake() { printf '{"total_mib":8192,"free_mib":6000,"procs":{%s}}' "$1" > "$VR.tmp" && mv "$VR.tmp" "$VR"; }
 vram_fake ""
-VRAM_ENV=(LIASCAPE_PLAYER_VRAM_PROBE=fake:$VR LIASCAPE_PLAYER_VRAM_TIMING=200,600,2000,300,600)
+VRAM_ENV=(LIASCAPE_PLAYER_VRAM_PROBE=fake:$VR LIASCAPE_PLAYER_VRAM_TIMING=200,600,2000,300,600,3000)
 restart_player 8 "${VRAM_ENV[@]}"
 pget() { ctl get "{\"path\":\"player.$1\"}" | jq -r '.value | if type == "number" then (. * 1000 | round / 1000) else . end'; }   # 0.0 → 0
 p_is() { [ "$(pget "$1")" = "$2" ]; }
@@ -1359,7 +1359,7 @@ for m in nothing last_frame; do
   setting ".SceneVramStopShows = \"$m\""
   waitfor $WAIT p_is scene_vram_stop_shows "$m" && [ "$(wpid "$SID")" = "$WP" ] && ok "SceneVramStopShows $m → player.scene_vram_stop_shows $m live, same worker" || bad "SceneVramStopShows $m → $(gpu_props)"
 done
-for m in pause off stop; do
+for m in pause off switch stop; do
   setting ".VramLowMode = \"$m\""
   waitfor $WAIT p_is vram_low_mode "$m" && ok "VramLowMode $m → player.vram_low_mode $m live" || bad "VramLowMode $m → $(gpu_props)"
 done
@@ -1436,6 +1436,19 @@ vram_fake ""
 waitfor 10000 vhold_null && waitfor $WAIT eval 'grep "\"vram-hold\"" "$T/ws-vram.log" | tail -1 | jq -e ".payload.message == null" >/dev/null' \
   && waitfor $WAIT scene_ready "$S1" && ok "…free again → the hold lets go (/current.vramHold and WS vram-hold null), the scene plays on" \
   || bad "after the low VRAM: /current.vramHold \"$(vhold)\", last WS $(grep "vram-hold" "$T/ws-vram.log" | tail -1), s1 ready $(cur ready)"
+# `switch` mode with a single wallpaper: held as `stop`, then (the 3 s switch_after) nothing to switch to → the line says
+# the still stays (`vram.switched {stand_in: still}`), with what it waits for; free again → null
+setting '.VramLowMode = "switch"'
+waitfor $WAIT p_is vram_low_mode switch || bad "VramLowMode switch → $(pget vram_low_mode)"
+WP=$(wpid "$(srcIdForPath "$S1")")
+STILL="Showing a still: low video memory — 3940 MB free, needs 4368 MB"
+vram_at 300 "\"$WP\":3600"
+waitfor 8000 eval '[ -n "$(vhold)" ]' || bad "switch mode: no /current.vramHold under low VRAM (worker $WP)"
+vram_at 3940 ""
+waitfor 10000 eval '[ "$(vhold)" = "$STILL" ]' && ok "switch mode, a single wallpaper → /current.vramHold \"$STILL\"" || bad "switch mode: /current.vramHold \"$(vhold)\", want \"$STILL\""
+vram_fake ""
+waitfor 10000 vhold_null && ok "…free again → null" || bad "switch mode after the low VRAM: /current.vramHold \"$(vhold)\""
+setting '.VramLowMode = "stop"'
 stop_now
 kill "$WSP" 2>/dev/null; WSP=""
 

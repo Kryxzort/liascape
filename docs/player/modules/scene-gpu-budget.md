@@ -93,7 +93,7 @@ only while a rule needs it; the loop reads the newest sample. Test servers run w
 
 ## The low-VRAM rule (`vram::LowVram`, pure) and its hold
 
-`player.vram_low_mode` = `stop` (default) | `pause` | `off`. Low = free < max(512 MiB, 5 % of total) for 3 s →
+`player.vram_low_mode` = `stop` (default) | `switch` | `pause` | `off`. Low = free < max(512 MiB, 5 % of total) for 3 s →
 engage. Free again = free − reserve ≥ low + 256 MiB for 10 s → release; a dip restarts the hold. The
 reserve is what our resumed sources will take back (our processes' VRAM at the engage, matched by pid: the
 compositor, its scene workers, its spare, never another `liascape-player`; or the rise of free VRAM in the 2 s after
@@ -124,6 +124,24 @@ its share at once (`LowVram::set_reserve` re-judges against the newest sample) a
 still until its node goes, and to an `align: end` switch off it, it has ended (forgotten if it is wanted again and reopens). A source created while held waits with
 no share. So a switch made during a hold plays as soon as the memory there is fits it, never held for memory its
 replaced sources would have taken back. `stop` clears the hold and starts the rule over.
+
+### `switch` mode
+
+The hold acts as `stop` until it has held for 10 s (`Timing::switch_after`; a short spike never switches), then
+(`Runtime::vram_switch`, once per hold) each program that rotates (more than one item, not `keep`) and shows a held
+source goes on to its next playable item that fits, as a `next` would (`align: now`, its transition, reason
+`low_vram`). An item fits when its need is at most the free VRAM less the resume bar and the shares of the other held
+sources (those come back with the release). Its need is the most its scene's worker was seen using
+(`VramState::needs`, per path, ≤ 256 paths), else a guess: 1024 MiB for a scene, 256 for anything else. With a
+switch the rule releases at once (`vram.switched {program, from, to, room_mib}`, `vram.released {reason:
+switched}`): the switched-off source is on its way out and never reopens, the new item opens on the memory there
+is; a too-heavy pick engages the hold again and the next pass moves on, the anti-flap doubling the resume hold. The
+note (`hello.vram_switch` / `state.vram_switch`) lasts while the rotation shows or brings that item, then
+`vram.switch_ended {reason: moved_on | low_again | switched_again | stopped}`. With no switch (no rotation, nothing
+fits) the still stays, memory freed, until memory allows: `vram.switched {to: null, stand_in: still, why:
+no_rotation | nothing_fits}`, and the hold's `stand_in` says so. `switch` ↔ `stop` while held only changes the mode.
+Why this stand-in and no setting for it: `docs/decisions.md` § "Switch to the playlist's next item that fits, else
+show a still, when video memory stays low".
 
 What the hold keeps from playing and how much free VRAM it waits for (`needed_mib` = the resume bar + the reserve) is
 in `hello.vram_hold` / `state.vram_hold`, the `vram` probe's `hold`, and the events `vram.held` (once per hold, again

@@ -612,6 +612,22 @@ setting("noAudio", "noAudio", true, `m.setMute(true);`);
 setting("scaleFit", "videoScale", "fit", `await m.select("Fit to screen", "Fit");`);
 setting("fps24", "videoFpsCap", 24, `m.setValue(m.input("Video frame rate cap"), 24, "fps");`);
 setting("hwdecNo", "hwDec", "no", `await m.select("Hardware decoding", "no");`);
+// "When video memory runs low" offers Switch between Stop and Pause: picked, it saves vramLowMode "switch" and the player
+// takes it live (player.vram_low_mode; what it does: tests/program.rs::low_vram_switch_goes_to_the_next_item_that_fits)
+C["set:vramSwitch"] = {
+  async run(c) {
+    await ui(`m.tab("Settings"); await m.sleep(500); m.click(m.row("When video memory runs low")?.querySelector(".sel"), "open"); await m.sleep(300);`);
+    c.opts = await js(`[...document.querySelectorAll(".sel-pop .sel-opt")].map((o) => o.textContent.trim())`);
+    await ui(`m.click(m.byText(".sel-pop .sel-opt", "Switch to a lighter one"), "Switch");`);
+    c.mode = null; await waitFor(async () => (c.mode = await pget("player.vram_low_mode")) === "switch", 5000, 100);
+  },
+  check(c) {
+    const v = [];
+    if (JSON.stringify(c.opts) !== JSON.stringify(["Stop (free memory)", "Switch to a lighter one", "Pause", "Off"])) v.push(`options ${JSON.stringify(c.opts)}`);
+    if (c.after.s.vramLowMode !== "switch") v.push(`settings.vramLowMode = ${JSON.stringify(c.after.s.vramLowMode)}, expected "switch"`);
+    if (c.mode !== "switch") v.push(`player.vram_low_mode ${JSON.stringify(c.mode)}, expected "switch" (live)`);
+    return v;
+  } };
 setting("noCache", "disableCache", true, `m.setCheck(m.input("Disable video cache"), true, "Disable video cache");`);
 setting("demux64", "demuxerMaxMib", 64, `m.setValue(m.input("Read-ahead buffer (MiB)"), 64, "demuxer");`);
 // numeric settings fields type freely and snap on blur (docs/decisions.md § "Let numeric fields be emptied while

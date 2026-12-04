@@ -196,12 +196,14 @@ public class AppSettings
         set => _sceneVramStopShows = value?.ToLowerInvariant() is "last_frame" or "nothing" ? value.ToLowerInvariant() : "last_frame";
     }
     // When the GPU's VRAM runs low (system-wide, every source kind): "stop" (pause + free the sources' GPU memory),
-    // "pause", or "off" → `player.vram_low_mode`. An unknown value reads as the default.
+    // "switch" (as stop, then a timed playlist's next item that fits, else a still: docs/decisions.md § "Switch to the
+    // playlist's next item that fits, else show a still, when video memory stays low"), "pause", or "off" →
+    // `player.vram_low_mode`. An unknown value reads as the default.
     private string _vramLowMode = "stop";
     public string VramLowMode
     {
         get => _vramLowMode;
-        set => _vramLowMode = value is "stop" or "pause" or "off" ? value : "stop";
+        set => _vramLowMode = value is "stop" or "switch" or "pause" or "off" ? value : "stop";
     }
     public bool AutoAddLibraryToPlaylist { get; set; } = false;
     // on by default: Workshop subscriptions live in the library (the Library's Delete of one is Unsubscribe; the Browse

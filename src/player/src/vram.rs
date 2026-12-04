@@ -13,7 +13,7 @@
 //! worker whose own VRAM stays above it for [`Timing::scene_hold`] (2 s — a load's transient
 //! peak isn't a reason); see `SceneSource::stop_for_vram`.
 //!
-//! **The low-VRAM rule ([`LowVram`], `player.vram_low_mode` stop|pause|off, default stop)** —
+//! **The low-VRAM rule ([`LowVram`], `player.vram_low_mode` stop|switch|pause|off, default stop)** —
 //! a pure state machine over samples, thresholds relative to the card:
 //! - **low** = free < [`low_mib`]`(total)` = max([`LOW_FLOOR_MIB`] 512, [`LOW_FRACTION`] 5 % of
 //!   total), held for [`Timing::enter_hold`] (3 s) without a sample at or above it → `Engage`.
@@ -41,7 +41,8 @@
 //! time) and, in `stop` mode, then drops every video/image/scene source's decoder or worker
 //! (`SourceHost::suspend_media` — a still of its last frame stays shown); `Release` reopens them
 //! at their positions, waits for their first frames, then lets go of the pause. `stop` (the verb)
-//! clears the hold at once.
+//! clears the hold at once. `switch` mode holds as `stop` does, and once it held for
+//! [`Timing::switch_after`] (10 s) a rotation goes on to its next item that fits (`Runtime::vram_switch`).
 
 use std::collections::BTreeMap;
 use std::ffi::{CString, c_char, c_int, c_uint, c_void};
@@ -81,7 +82,7 @@ pub fn resume_mib(total_mib: f64) -> f64 {
 }
 
 /// The rule's timing. Production: [`Timing::default`]; tests shorten it with
-/// `LIASCAPE_PLAYER_VRAM_TIMING=<interval_ms>,<enter_ms>,<resume_ms>,<settle_ms>,<scene_hold_ms>`.
+/// `LIASCAPE_PLAYER_VRAM_TIMING=<interval_ms>,<enter_ms>,<resume_ms>,<settle_ms>,<scene_hold_ms>[,<switch_ms>]`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Timing {
     /// Sampling period (a probe may ask for a longer one).
@@ -93,6 +94,8 @@ pub struct Timing {
     pub settle: Duration,
     /// How long a scene must stay over its limit.
     pub scene_hold: Duration,
+    /// How long `switch` mode's hold acts as `stop` before it looks for a lighter item.
+    pub switch_after: Duration,
 }
 
 impl Default for Timing {
@@ -103,6 +106,7 @@ impl Default for Timing {
             resume_hold: Duration::from_secs(10),
             settle: Duration::from_secs(2),
             scene_hold: Duration::from_secs(2),
+            switch_after: Duration::from_secs(10),
         }
     }
 }
@@ -113,7 +117,7 @@ impl Timing {
         let mut t = Timing::default();
         if let Ok(v) = std::env::var("LIASCAPE_PLAYER_VRAM_TIMING") {
             let ms: Vec<u64> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
-            if ms.len() == 5 {
+            if ms.len() == 5 || ms.len() == 6 {
                 let d = Duration::from_millis;
                 t = Timing {
                     interval: d(ms[0]),
@@ -121,6 +125,7 @@ impl Timing {
                     resume_hold: d(ms[2]),
                     settle: d(ms[3]),
                     scene_hold: d(ms[4]),
+                    switch_after: ms.get(5).map_or(t.switch_after, |m| d(*m)),
                 };
             }
         }

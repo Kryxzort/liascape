@@ -42,6 +42,12 @@ The worker and the `scene` source: [scenes.md](scenes.md); the backend's setting
   `low_vram_high_usage_resumes_at_the_resume_bar`, `low_vram_reserve_follows_the_held_sources`,
   `tests/api.rs::low_vram_apply_while_held_plays_once_memory_allows`, `low_vram_stop_clears_the_hold`,
   `low_vram_replaced_source_drops_its_reserve`.
+- `switch` mode holds as `stop` for `Timing::switch_after`, then once per hold a rotating program showing a held
+  source goes on to its next item that fits (`Runtime::vram_switch`, `Programs::vram_next`) and the rule releases
+  for it; else the still stays (`stand_in: still`). Judge fit by `VramState::needs`, else the guesses, never by a
+  user pick (`docs/decisions.md` § "Switch to the playlist's next item that fits, else show a still, when video
+  memory stays low"). Guards: `tests/program.rs::low_vram_switch_goes_to_the_next_item_that_fits`,
+  `tests/api.rs::low_vram_switch_shows_a_still_without_a_rotation`.
 - Say what the hold keeps and why: `hello.vram_hold` / `state.vram_hold`, `vram.held {sources, reason, free_mib,
   needed_mib}` once per hold (again only when its sources change), its moving numbers as Debug `vram.waiting` (to
   subscribers, never the log), `vram.released {reason}` → the backend's WS `vram-hold` → the now-playing line. Guards:

@@ -847,9 +847,11 @@ export const Settings = memo(function Settings() {
       <Section title="GPU & memory" icon={<Gauge size={15} />} lv="standard">
         <Row label="Ease off heavy scenes" hint="if a scene makes your GPU stutter, it runs at a lower frame rate until things calm down. Off, every scene keeps its set frame rate." rk="autoThrottleScenes">
           <input type="checkbox" checked={g("autoThrottleScenes", true)} onChange={(e) => set("autoThrottleScenes", e.target.checked)} /></Row>
-        <Row label="When video memory runs low" hint="when a game grabs the GPU's memory. Stop frees the wallpaper's memory and shows its last frame, Pause only pauses. Both pick up again once there's room." rk="vramLowMode">
+        {/* Switch: docs/decisions.md § "Switch to the playlist's next item that fits, else show a still, when video memory
+            stays low". Guard: matrix set:vramSwitch */}
+        <Row label="When video memory runs low" hint="when a game grabs the GPU's memory. Stop frees the wallpaper's memory and shows its last frame. Switch does too, then after 10 s a playlist moves on to a wallpaper that fits. Pause only pauses. Each picks up again once there's room." rk="vramLowMode">
           <Select value={g("vramLowMode", "stop")} onChange={(v) => set("vramLowMode", v)}
-            options={[{ value: "stop", label: "Stop (free memory)" }, { value: "pause", label: "Pause" }, { value: "off", label: "Off" }]} /></Row>
+            options={[{ value: "stop", label: "Stop (free memory)" }, { value: "switch", label: "Switch to a lighter one" }, { value: "pause", label: "Pause" }, { value: "off", label: "Off" }]} /></Row>
         <Row label="Cap each scene's video memory" hint="stops a scene that uses more video memory than the cap. A playlist moves on. It doesn't count as a crash." rk="limitVramPerScene">
           <input type="checkbox" checked={g("limitVramPerScene", false)} onChange={(e) => set("limitVramPerScene", e.target.checked)} /></Row>
         {g("limitVramPerScene", false) && <Row label="Video memory cap (MiB)" hint="per scene" rk="sceneVramLimitMib">

@@ -36,6 +36,9 @@ and output removal stash the outbox instead of dropping it.
   minimum so a short clip loops until the reaching loop.
 - **Breaks:** an `Error` from the current item → the next playable item at once (`align: now`), reason `vram`
   for a VRAM stop (not marked), else `broken` (marked and passed over).
+- **Low video memory:** under the low-VRAM hold's `switch` mode, the runtime asks `Programs::vram_next` for the
+  next playable item that fits (never the shown one), reason `low_vram`, the one switch a hold starts
+  ([scene-gpu-budget.md](scene-gpu-budget.md) § The low-VRAM rule).
 - **Failures never spin:** `transition.failed` or a refused request → `program.failed {backoff_ms}` on the ladder
   `BACKOFF_MS` (1, 2, 4, 8, 16, 30 s; a handoff resets it), the path marked failed until the items change, then the
   next playable item. Nothing playable → `program.empty` once. When every playable item has failed the marks are

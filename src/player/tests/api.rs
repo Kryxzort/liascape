@@ -11147,7 +11147,8 @@ fn low_vram_replaced_source_drops_its_reserve() {
 
 /// A switch whose effect is on screen when the low-VRAM hold engages finishes its effect on the
 /// still frames instead of stopping half-way, in every mode: `transition.done` comes, B is left
-/// shown and, under `stop`, freed only after the effect ended. Then free again: B plays on.
+/// shown and, under `stop` (and `switch`, which holds as `stop` for its first 10 s), freed only
+/// after the effect ended. Then free again: B plays on.
 #[test]
 fn low_vram_lets_a_running_transition_finish() {
     let Some((srv, file)) = vram_serve() else {
@@ -11159,7 +11160,7 @@ fn low_vram_lets_a_running_transition_finish() {
     let a = create_src(&mut c, json!({"path": s(&clip), "loop": true}));
     show_all(&mut c, &a);
     wait_playing(&mut c, &a, 0.3);
-    for (i, mode) in ["stop", "pause"].into_iter().enumerate() {
+    for (i, mode) in ["stop", "pause", "switch"].into_iter().enumerate() {
         c.ok("set", json!({"path": "player.vram_low_mode", "value": mode}));
         let to = still_item(false, [[0, 0, 255], [0, 255, 0], [255, 0, 0]][i]);
         let r = c.ok(
@@ -11196,6 +11197,49 @@ fn low_vram_lets_a_running_transition_finish() {
         wait_playing(&mut c, &b, 0.3);
         c.drain_events();
     }
+}
+
+/// `switch` mode with no rotation (a single wallpaper per output): the hold acts as `stop`, and
+/// once it held for `switch_after` (1 s here) it finds nothing to switch to, so the still stays
+/// (`vram.switched {to: null, stand_in: still, why: no_rotation}`, `hello.vram_hold.stand_in`)
+/// with its memory freed, until memory allows; then both play on. A mode change to `stop` while
+/// held keeps the sources stopped and drops the stand-in.
+#[test]
+fn low_vram_switch_shows_a_still_without_a_rotation() {
+    let Some((srv, file)) = vram_serve_timed("50,300,600,200,1000,1000", &[]) else {
+        return;
+    };
+    let mut c = srv.client();
+    c.ok("set", json!({"path": "player.vram_low_mode", "value": "switch"}));
+    let (v, sc) = video_and_scene(&mut c, "api-t8-low-switch");
+    c.ok("subscribe", json!({"topics": ["vram."]}));
+    let mut seen = Vec::new();
+    write_vram(&file, 300.0, &[]);
+    let stopped = wait_event(&mut c, &mut seen, "vram.stopped", Duration::from_secs(5));
+    assert!(events_named(&seen, "vram.switched").is_empty(), "not before switch_after: {seen:?}");
+    let ids = stopped["sources"].as_array().unwrap();
+    assert!(ids.contains(&json!(v)) && ids.contains(&json!(sc)), "acts as stop: {stopped}");
+    let sw = wait_event(&mut c, &mut seen, "vram.switched", Duration::from_secs(4));
+    assert_eq!(sw["to"], Value::Null, "{sw}");
+    assert_eq!((&sw["stand_in"], &sw["why"]), (&json!("still"), &json!("no_rotation")), "{sw}");
+    let h = c.ok("hello", json!({}));
+    assert_eq!(h["vram_hold"]["stand_in"], json!("still"), "{h}");
+    assert_eq!(h["vram_switch"], Value::Null, "{h}");
+    let st = c.ok("state", json!({}));
+    assert_eq!(st["graph"]["player"]["vram_low_active"], json!(true), "still held");
+    c.ok("set", json!({"path": "player.vram_low_mode", "value": "stop"}));
+    wait_for(Duration::from_secs(2), "the stand-in to go with the mode", || {
+        c.ok("hello", json!({}))["vram_hold"]["stand_in"].is_null().then_some(())
+    });
+    assert_eq!(vram_probe(&mut c)["hold"]["phase"], json!("held"), "still stopped");
+    seen.extend(c.drain_events());
+    assert_eq!(events_named(&seen, "vram.stopped").len(), 1, "stop ↔ switch frees nothing again");
+    write_vram(&file, 6000.0, &[]);
+    let rel = wait_event(&mut c, &mut seen, "vram.released", Duration::from_secs(8));
+    assert_eq!(rel["reason"], json!("free"), "{rel}");
+    let t = f64_of(&mut c, &format!("{v}.time_pos")).unwrap();
+    wait_moving(&mut c, &v, t);
+    wait_playing(&mut c, &sc, 0.3);
 }
 
 // ---------------------------------------------------------------- transitions × scenes

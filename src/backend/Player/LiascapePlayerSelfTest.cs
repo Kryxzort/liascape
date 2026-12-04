@@ -400,9 +400,22 @@ public static class LiascapePlayerSelfTest
             (new AppSettings { AutoThrottleScenes = false, LimitVramPerScene = true, SceneVramLimitMib = 1536, SceneVramStopShows = "nothing", VramLowMode = "pause" }, "scene_throttle=False scene_vram_limit_mib=1536 scene_vram_stop_shows=nothing vram_low_mode=pause scene_spare=False"),
             (new AppSettings { SceneVramLimitMib = 2048, SceneVramStopShows = "bogus", VramLowMode = "bogus" }, "scene_throttle=True scene_vram_limit_mib=0 scene_vram_stop_shows=last_frame vram_low_mode=stop scene_spare=False"),
             (new AppSettings { LimitVramPerScene = true, SceneVramLimitMib = 1, SceneVramStopShows = "NOTHING", VramLowMode = "off" }, "scene_throttle=True scene_vram_limit_mib=64 scene_vram_stop_shows=nothing vram_low_mode=off scene_spare=False"),
+            (new AppSettings { VramLowMode = "switch" }, "scene_throttle=True scene_vram_limit_mib=0 scene_vram_stop_shows=last_frame vram_low_mode=switch scene_spare=False"),
             (new AppSettings { AllowScenes = true }, "scene_throttle=True scene_vram_limit_mib=0 scene_vram_stop_shows=last_frame vram_low_mode=stop scene_spare=True"),
             (new AppSettings { AllowScenes = true, SceneSpareWorker = false }, "scene_throttle=True scene_vram_limit_mib=0 scene_vram_stop_shows=last_frame vram_low_mode=stop scene_spare=False") })
             if (G(s) != want) fails.Add($"GpuProps → {G(s)}, want {want}");
+        // the low-VRAM hold's words on the now-playing line: paused, `switch` mode's still, its lighter item (`vram.switched`
+        // naming one) by the held item's title, else its file or folder name
+        foreach (var (json, want) in new (string, string)[] {
+                     ("""{"free_mib":3940,"needed_mib":4368}""", "Paused: low video memory — 3940 MB free, needs 4368 MB"),
+                     ("""{"free_mib":800,"needed_mib":4368,"stand_in":"still","to":null}""", "Showing a still: low video memory — 800 MB free, needs 4368 MB"),
+                     ("""{"from":"/nowhere/workshop/123/","to":"/nowhere/a.png"}""", "Switched to a lighter wallpaper: low video memory for 123") })
+        {
+            using var d = JsonDocument.Parse(json);
+            var h = LiascapePlayerClient.VramSwitchOf(d.RootElement) ?? LiascapePlayerClient.VramHoldOf(d.RootElement);
+            var got = h == null ? "null" : PlayerHelper.VramHoldMessage(h);
+            if (got != want) fails.Add($"VramHoldMessage({json}) → {got}, want {want}");
+        }
         // the cap is bounded by the card's VRAM (the player's `health.vram.total_mib`), else by 65536 MiB while it's unknown;
         // the setting keeps the larger value. Guard for Settings' "Video memory cap (MiB)" bound (probe-settings vram:capMax)
         foreach (var (mib, total, want) in new (int, int?, double)[] { (20000, 8192, 8192), (4096, 8192, 4096), (8192, 8192, 8192),

@@ -261,6 +261,9 @@ fn hello(rt: &mut Runtime, _: u64, _: &Value) -> Result<Value, ApiError> {
         // keeps wallpapers from playing (`Runtime::vram_hold_json`), else null: the backend says why
         // (`vram.held` / `vram.released` follow it live)
         "vram_hold": rt.vram_hold_json(),
+        // `{program, from, to, reason}` while `switch` mode's lighter item plays in a held one's
+        // place (`Runtime::vram_switch_json`; `vram.switched` / `vram.switch_ended` live), else null
+        "vram_switch": rt.vram_switch_json(),
         // which optional pieces work here, and why not (crate::health) — the backend's warning icons
         "health": {
             "effects": crate::health::effects_json(rt.cat.dir(), rt.cat.ids().len()),
@@ -303,8 +306,10 @@ fn state(rt: &mut Runtime, _: u64, _: &Value) -> Result<Value, ApiError> {
         "workers": rt.host.workers_info(),
         // The covered Signal's source, each output's cover, the hold.
         "cover": rt.cover_state(),
-        // The low-VRAM hold (`hello.vram_hold`), else null.
+        // The low-VRAM hold (`hello.vram_hold`), else null; `switch` mode's lighter item
+        // (`hello.vram_switch`), else null.
         "vram_hold": rt.vram_hold_json(),
+        "vram_switch": rt.vram_switch_json(),
     }))
 }
 

@@ -223,7 +223,7 @@ pub fn schema_for_kind(kind: NodeKind) -> Vec<(&'static str, PropDef)> {
             (
                 "vram_low_mode",
                 def(
-                    PropType::Enum(&["stop", "pause", "off"]),
+                    PropType::Enum(&["stop", "switch", "pause", "off"]),
                     false,
                     PropValue::Str("stop".to_string()),
                 ),

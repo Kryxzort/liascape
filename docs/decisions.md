@@ -267,6 +267,14 @@ Its paint cost, and the owner's request; translucency is `--tr` / `--tr-strong`.
 
 ## Player (`liascape-player`)
 
+### Switch to the playlist's next item that fits, else show a still, when video memory stays low — 2026-12-05
+`player.vram_low_mode` `switch` picks the stand-in itself, with no setting of its own: a rotating playlist goes on to
+its next item whose known need (a scene's measured VRAM, else an estimate by kind) fits; a single wallpaper, a kept
+item or a playlist where nothing fits shows the held item's last frame, memory freed, as `stop` does. Ruled out: a
+user-picked stand-in (one more setting to explain, and a fixed picture or video may not fit either) and coming back to
+the skipped item once memory allows (a rotation simply reaches it again in turn). `src/player/src/runtime.rs`
+`vram_switch`, `tests/program.rs::low_vram_switch_goes_to_the_next_item_that_fits`.
+
 ### Loop a video as a list of its own passes measured from its tail, not with `loop-file` — 2026-11-29
 `loop-file` seeks only once the picture is over: one or two graph quanta of silence per wrap. Ruled out: a libmpv
 patch that decodes across the seek (other distributions' libmpv wouldn't carry it); an EDL of header durations (the

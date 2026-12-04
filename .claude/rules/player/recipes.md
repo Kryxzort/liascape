@@ -70,7 +70,7 @@ scene specifics in [scenes.md](scenes.md); the backend's rotation contract in
   step, never pre-fetch.
 - Drive play time and countdown from `Runtime::rotation_now` (every pause excised, a still-frame effect's
   too; play time wall-rate, countdown scaled by the current source's `speed`); no rule starts a switch
-  under a hold (user pause, VRAM, cover).
+  under a hold (user pause, VRAM, cover), but the low-VRAM hold's own `switch` mode (`Programs::vram_next`).
   Guards: `tests/program.rs::cover_hold_freezes_a_program`, `live_max_edit_while_paused_waits_for_the_resume`.
 - Arm an `on_end` switch only after the current effect's handoff and never while parked: a request during a
   Running effect would commit it early.
