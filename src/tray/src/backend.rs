@@ -496,6 +496,7 @@ pub struct Opts {
 fn route(cmd: &Cmd) -> Option<(&'static str, String)> {
     Some(match cmd {
         Cmd::Action(n) => ("/action", serde_json::json!({ "name": n }).to_string()),
+        Cmd::VolumeBy(d) => ("/volume", serde_json::json!({ "delta": d }).to_string()),
         Cmd::Apply(p) => ("/apply", serde_json::json!({ "path": p }).to_string()),
         Cmd::PlayNamed(n) => ("/playlist/play-named", serde_json::json!({ "name": n }).to_string()),
         Cmd::Open(_) | Cmd::Refresh | Cmd::Quit => return None,
@@ -505,6 +506,7 @@ fn route(cmd: &Cmd) -> Option<(&'static str, String)> {
 fn cli_words(cmd: &Cmd) -> Vec<String> {
     match cmd {
         Cmd::Action(n) => vec![n.to_string()],
+        Cmd::VolumeBy(d) => vec![if *d > 0 { "volume-up" } else { "volume-down" }.into()],
         Cmd::Apply(p) => vec!["apply".into(), p.clone()],
         Cmd::PlayNamed(n) => vec!["play-playlist".into(), n.clone()],
         Cmd::Refresh => vec!["tray-state".into()],
@@ -587,10 +589,17 @@ pub fn worker(rx: Receiver<Cmd>, handle: ksni::blocking::Handle<Tray>, slot: Slo
                     Err(HttpErr::NotSent(_)) => match &opts.cli {
                         Some(exe) => {
                             let words = cli_words(&cmd);
-                            match Command::new(exe).args(&opts.cli_args).args(&words).stdin(Stdio::null()).status() {
-                                Ok(st) if !st.success() => eprintln!("liascape-tray: `liascape {}` failed ({st})", words.join(" ")),
-                                Ok(_) => {}
-                                Err(e) => eprintln!("liascape-tray: couldn't run the CLI: {e}"),
+                            // the CLI steps by 5: a volume change runs it once per step
+                            let runs = match &cmd {
+                                Cmd::VolumeBy(d) => (d.abs() + 4) / 5,
+                                _ => 1,
+                            };
+                            for _ in 0..runs {
+                                match Command::new(exe).args(&opts.cli_args).args(&words).stdin(Stdio::null()).status() {
+                                    Ok(st) if !st.success() => eprintln!("liascape-tray: `liascape {}` failed ({st})", words.join(" ")),
+                                    Ok(_) => {}
+                                    Err(e) => eprintln!("liascape-tray: couldn't run the CLI: {e}"),
+                                }
                             }
                             cli_state(&handle, &slot, &opts);
                         }

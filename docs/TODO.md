@@ -23,10 +23,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        from a single wallpaper and from a playing playlist). Left: the owner's own window, playlist and monitors, and a Play
        while the player isn't running (the bench's cold runs timed no switch: the player's event log restarts with it). A
        real scene's load is item 1.
-38. [ ] (owner) Changing the volume from the tray's menu doesn't need the menu reopened per step: the bar draws and closes
-       a dbusmenu menu (noctalia 4 hides it after every `triggered()`; the protocol has no keep-open flag), so the Volume
-       submenu offers preset levels (0 / 25 / 50 / 75 / 100 %, the current one ticked), one pick and done. Guard:
-       scripts/test-tray.sh.
 39. [ ] (owner) Low VRAM can switch to a light wallpaper instead of freezing: one more choice of the low-VRAM setting
        (`player.vram_low_mode`, beside the modes there now; live, like every setting). With it, a wallpaper that doesn't fit
        gives its place to a light one and comes back when memory allows: a timed playlist goes to its next item that fits; a

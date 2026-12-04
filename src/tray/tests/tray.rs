@@ -606,20 +606,18 @@ fn the_tray_on_a_private_bus() {
         "the menu: {m:#?}"
     );
     assert!(!find(&m, "Ocean").unwrap().enabled, "the playing line is a label");
-    assert_eq!(labels(find(&m, "Volume").unwrap()), ["80 %", "Volume up", "Volume down"]);
+    assert_eq!(labels(find(&m, "Volume").unwrap()), ["80 %", "0 %", "25 %", "50 %", "75 %", "100 %"]);
     assert_eq!(labels(find(&m, "Playlists").unwrap()), ["Evening", "Morning"]);
     assert_eq!(labels(find(&m, "Recent").unwrap()), ["Forest"]);
     assert_eq!(find(&m, "Mute").unwrap().toggle, Some(0));
     assert_eq!(find(&m, "Play the playlist").unwrap().toggle, Some(0));
 
     // ---- each entry calls its route, with the token
-    let checks: [(&str, &str, &str); 9] = [
+    let checks: [(&str, &str, &str); 7] = [
         ("Pause", "/action", r#"{"name":"toggle-pause"}"#),
         ("Next", "/action", r#"{"name":"next"}"#),
         ("Previous", "/action", r#"{"name":"previous"}"#),
         ("Mute", "/action", r#"{"name":"toggle-mute"}"#),
-        ("Volume up", "/action", r#"{"name":"volume-up"}"#),
-        ("Volume down", "/action", r#"{"name":"volume-down"}"#),
         ("Play the playlist", "/action", r#"{"name":"play-playlist"}"#),
         ("Morning", "/playlist/play-named", r#"{"name":"Morning"}"#),
         ("Forest", "/apply", r#"{"path":"/lib/forest.mp4"}"#),
@@ -631,6 +629,17 @@ fn the_tray_on_a_private_bus() {
         click(&conn, &svc, id);
         wait_for(&format!("{label} → POST {route} {body}"), 5, || {
             backend.requests()[before..].iter().any(|r| r.0 == "POST" && r.1 == route && r.2 == body)
+        });
+    }
+    // a Volume level is one pick: the change from what the menu shows (80 here) to the level
+    for (label, delta) in [("25 %", -55), ("100 %", 20)] {
+        let m = menu(&conn, &svc);
+        let id = find(find(&m, "Volume").unwrap(), label).unwrap().id;
+        let before = backend.requests().len();
+        click(&conn, &svc, id);
+        let body = format!(r#"{{"delta":{delta}}}"#);
+        wait_for(&format!("{label} → POST /volume {body}"), 5, || {
+            backend.requests()[before..].iter().any(|r| r.0 == "POST" && r.1 == "/volume" && r.2 == body)
         });
     }
     let refused: Vec<_> = backend.requests().into_iter().filter(|r| r.0 == "401").collect();

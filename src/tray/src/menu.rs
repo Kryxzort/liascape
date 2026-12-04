@@ -56,6 +56,9 @@ pub struct Playlist {
 pub enum Cmd {
     /// a keybind action (`POST /action {name}`, else `liascape <name>`)
     Action(&'static str),
+    /// a volume change in points (`POST /volume {delta}`, the volume keys' own route: the playing item's volume or the
+    /// global, as Settings says; else `liascape volume up|down`, once per 5)
+    VolumeBy(i32),
     /// one wallpaper (`POST /apply {path}`, else `liascape apply <path>`)
     Apply(String),
     /// a saved playlist (`POST /playlist/play-named {name}`, else `liascape play-playlist <name>`)
@@ -203,7 +206,7 @@ impl ksni::Tray for Tray {
         m.push(
             SubMenu {
                 label: "Volume".into(),
-                submenu: vec![label(format!("{} %", s.volume)), action("Volume up", "volume-up"), action("Volume down", "volume-down")],
+                submenu: volume_levels(s.volume),
                 ..Default::default()
             }
             .into(),
@@ -285,4 +288,31 @@ impl ksni::Tray for Tray {
         m.push(StandardItem { label: "Quit".into(), activate: Box::new(|t: &mut Tray| t.send(Cmd::Quit)), ..Default::default() }.into());
         m
     }
+}
+
+/// The levels the Volume submenu offers: one pick sets one, because a bar closes the menu after every click.
+pub const VOLUME_LEVELS: [i32; 5] = [0, 25, 50, 75, 100];
+
+// The levels as a radio group, the current one ticked; a volume between them (a slider's 42) shows as a label above.
+fn volume_levels(current: i32) -> Vec<MenuItem<Tray>> {
+    let selected = VOLUME_LEVELS.iter().position(|&l| l == current);
+    let mut v = Vec::new();
+    if selected.is_none() {
+        v.push(label(format!("{current} %")));
+    }
+    v.push(
+        RadioGroup {
+            selected: selected.unwrap_or(usize::MAX),
+            select: Box::new(|t: &mut Tray, i| {
+                if let Some(l) = VOLUME_LEVELS.get(i) {
+                    // from what the menu shows now, so a pick lands on the level
+                    let delta = l - t.state.volume;
+                    t.send(Cmd::VolumeBy(delta))
+                }
+            }),
+            options: VOLUME_LEVELS.iter().map(|l| RadioItem { label: format!("{l} %"), ..Default::default() }).collect(),
+        }
+        .into(),
+    );
+    v
 }
