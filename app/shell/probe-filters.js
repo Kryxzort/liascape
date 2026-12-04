@@ -1260,11 +1260,17 @@ app.whenReady().then(async () => {
     await cell("search:keep", async () => {
       const v = [];
       await resize(840, 700);
+      // nothing playing and the now-playing line rebuilt: what an earlier cell left (a playing line, Stop) takes the status
+      // slot's room, and the blur folds the field
+      await post("/stop"); await loadUi();
       await toPage("Library");
       const n0 = await page(`return m.qa(".lib-scroll .card.lib").length;`);
       const q = (lib0.find((i) => !i.isScene)?.title ?? "k1").slice(0, 3);
       await clickAt(".topbar .tsearch .ts-btn"); await sleep(450);
       await typeText(q);
+      // blur only once the status slot has its room (the state onBlur reads), not after a timer
+      await page(`const st = m.q(".topbar > .status"); const keep = () => parseFloat(getComputedStyle(st).getPropertyValue("--keep")) || 0;
+        for (let i = 0; i < 100 && st.getBoundingClientRect().width < keep() - 0.5; i++) await m.sleep(50);`);
       await blurSearch();
       let s = await searchAt();
       const n1 = await page(`return m.qa(".lib-scroll .card.lib").length;`);

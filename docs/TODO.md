@@ -33,9 +33,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        scene was held at 84 % of the running effect for an hour on an 8 GB card). The now-playing line says why.
        Also `vram.held` logs again on every re-check (200 events in 44 min): once per hold. And agent rigs
        (`agent-window.sh`): `up` refuses while free VRAM is under 2.5 GB, and an idle rig is taken down.
-45. [ ] probe-filters `search:keep` fails under load and passes alone (twice in the flake log): at 840 px, after a blur
-       holding "k1" the search reads folded where it should stay open. Find whether the blur lands before the held query
-       is seen (an order the load exposes) and fix it, or delete the cell if a cheaper one guards the same.
 47. [ ] Three faults in the nightly's own checks: the motion-off recorder (`app/shell/motion-off.js`) looks a
        transition's or an animation's effect up with `ev.target.getAnimations()`, which holds no ::before / ::after
        effect, so nothing moving on a pseudo-element is ever reported (needs `{ subtree: true }` matched on
@@ -315,9 +312,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       page: `AppOps.Trash` (`src/backend/Web/AppOps.cs`) broadcasts nothing, so the Library keeps the card and the live
       background (`components/WallpaperBg.tsx`) a removed video until the next library read. Broadcast `library-synced`
       on a trash and an undo. Guard: probe-settings `bg:removed` with the trash posted by the probe.
-- [ ] probe-filters `search:keep` fails inside the whole probe and passes alone: "840 px, room: after a blur holding
-      "k1" it is folded reading "k1" (want open)". An earlier cell leaves something that takes the status slot's room (a
-      wallpaper playing, the bar's width); make the cell set up its own state.
 - [ ] Text that changes in place pops, against design.md's "content changes slide or cross-fade … numbers and bars
       ease" (only `components/SideTitle.tsx` does it). Add two shared primitives in `components/`: a `SwapText` (keyed on
       the value: the old line leaves and the new arrives with a short slide or cross-fade, width morphing on the soft
