@@ -30,7 +30,9 @@ The worker and the `scene` source: [scenes.md](scenes.md); the backend's setting
   that blank as one (`SceneSource::hides_a_picture`). Guards: `tests/api.rs::scene_over_vram_limit_can_show_nothing`,
   `output_added_while_a_vram_stop_shows_nothing_keeps_the_scene`.
 - Compose the low-VRAM hold into the effective pause (never `player.paused`); `stop` mode suspends every media source
-  and resumes each at its position; the reserve keeps freed memory from reading as free. Guards:
+  and resumes each at its position; the reserve keeps freed memory from reading as free. An effect on screen when it
+  engages finishes on the still frames, and `stop` frees after it (≤ `VRAM_EFFECT_WAIT`), never half-way. Guard:
+  `tests/api.rs::low_vram_lets_a_running_transition_finish`. Guards:
   `low_vram_never_flaps_under_light_load`, `low_vram_releases_when_the_probe_dies`,
   `tests/api.rs::low_vram_stop_frees_and_resumes_every_source`, `low_vram_pause_mode_pauses_without_freeing`.
 - Count only this player's own pids in the reserve (compositor, scene workers, spare) and keep it to the held sources

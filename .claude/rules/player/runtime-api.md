@@ -47,7 +47,8 @@ programs in [recipes.md](recipes.md); snapshot and supervisor in [persistence.md
   clock). Guard: `tests/api.rs::cut_while_paused_swaps_at_once`.
 - A transition requested in a user pause with `align: now` plays on still frames (`Tr::still`): thaw only
   the play clock (`Runtime::now`) while `Transitions::plays_on_still_frames` and no rule holds the player;
-  never unpause a source for it. Programs read `Runtime::rotation_now`, frozen through it. Guards:
+  never unpause a source for it. An effect already on screen when the low-VRAM hold engages finishes the same
+  way (`Transitions::effect_on_screen`; Guard: `tests/api.rs::low_vram_lets_a_running_transition_finish`). Programs read `Runtime::rotation_now`, frozen through it. Guards:
   `tests/api.rs::paused_switch_plays_its_effect_on_still_frames`, `paused_switch_waits_out_a_cover_hold`,
   `tests/program.rs::paused_next_plays_its_effect_on_still_frames`.
 - `stop` clears `player.paused` after retiring (a stop ends the session). On `quit`, if an mpv core is

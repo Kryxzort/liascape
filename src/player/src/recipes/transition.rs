@@ -1023,6 +1023,14 @@ impl Transitions {
         self.active.iter().any(|t| t.still)
     }
 
+    /// Some switch's effect is on screen (running or handing off): the low-VRAM hold lets it
+    /// finish on the still frames rather than freeze it half-way (`Runtime::update_player_paused`).
+    pub fn effect_on_screen(&self) -> bool {
+        self.active
+            .iter()
+            .any(|t| matches!(t.phase, Phase::Running | Phase::Handoff))
+    }
+
     /// Drain the event outbox.
     pub fn drain_events(&mut self) -> Vec<TransitionEvent> {
         std::mem::take(&mut self.outbox)

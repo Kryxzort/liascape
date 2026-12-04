@@ -967,6 +967,10 @@ impl HoldPhase {
 /// anyway.
 const VRAM_RESUME_WAIT: Duration = Duration::from_secs(5);
 
+/// How long `stop` waits for an effect on screen to finish before it frees anyway (an effect
+/// lasts its duration; this only bounds one that can't end).
+const VRAM_EFFECT_WAIT: Duration = Duration::from_secs(10);
+
 /// `vram.held` is said again once free VRAM moved this far (MiB) from what it last said.
 const VRAM_HELD_FREE_STEP: f64 = 32.0;
 
@@ -1178,7 +1182,15 @@ impl Runtime {
         // A switch made in a user pause runs its effect on the still frames (no rule
         // holding the player): only the play clock thaws for it, the media stay paused.
         // Guard: `tests/api.rs::paused_switch_plays_its_effect_on_still_frames`.
-        let still_fx = now_paused && !self.held() && self.tr.plays_on_still_frames();
+        // An effect already on screen when the low-VRAM hold engages finishes the same way
+        // (frozen half-way, it stayed so for as long as memory stayed low; `stop` frees only
+        // after it, `drive_vram_hold`). Guard: `tests/api.rs::low_vram_lets_a_running_transition_finish`.
+        let still_fx = now_paused
+            && if self.held() {
+                self.vram.hold.is_some() && !self.cover_held() && self.tr.effect_on_screen()
+            } else {
+                self.tr.plays_on_still_frames()
+            };
         self.play_clock.set_frozen(now_paused && !still_fx, base);
         self.rotation_clock.set_frozen(now_paused, base);
         if now_paused != self.player_paused {
@@ -1752,7 +1764,10 @@ impl Runtime {
             HoldPhase::Pausing { at } => {
                 if h.mode != "stop" {
                     h.phase = HoldPhase::Held;
-                } else if gates_settled && at.elapsed() >= ANTICLICK + AUDIO_SETTLE_TAIL {
+                } else if gates_settled
+                    && at.elapsed() >= ANTICLICK + AUDIO_SETTLE_TAIL
+                    && (!self.tr.effect_on_screen() || at.elapsed() >= VRAM_EFFECT_WAIT)
+                {
                     let ids = self.host.suspend_media(&self.gfx);
                     log::event(
                         "vram",

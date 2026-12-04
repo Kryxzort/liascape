@@ -105,7 +105,9 @@ for `UNAVAILABLE_RELEASE` (30 s) while engaged releases: a dead probe never keep
 `LIASCAPE_PLAYER_VRAM_TIMING=<interval>,<enter>,<resume>,<settle>,<scene_hold>` (ms).
 
 The hold (real clock only) composes into the effective pause, so the pause gates ramp the audio and time freezes,
-while `player.paused` — the user's — is never written. `stop` then, once the gates settled, drops every
+while `player.paused` — the user's — is never written. A switch whose effect is on screen then (running or handing
+off) plays it out on the still frames, as a switch made in a user pause does, so it never stays half-way for as long
+as memory stays low. `stop` then, once the gates settled and that effect ended (≤ 10 s), drops every
 video/image/scene source's decoder or worker through the normal two-phase teardown; each node stays and shows a
 `SnapshotSource` still of its last frame, and media nodes created meanwhile wait unopened. Release reopens each at
 the position it had, effectively paused, its stand-in shown and its `Ready` held back until its first frame; the hold

@@ -29,8 +29,8 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        single wallpaper, or a playlist where nothing fits, shows a light stand-in (a picture or a video; which one, and
        whether the user picks it, is settled in the brainstorm). It switches only once memory has stayed low for 10 s, so a
        short spike doesn't (until then the hold acts as `stop` does now: the last frame, memory freed). Composes with manual next / previous, random, advance on
-       end, restore, and a transition already running, which finishes instead of stopping half-way in every mode (a 3.65 GB
-       scene was held at 84 % of the running effect for an hour on an 8 GB card). The now-playing line says why.
+       end, restore, and a transition already running (which already finishes on the still frames under every hold:
+       `tests/api.rs::low_vram_lets_a_running_transition_finish`). The now-playing line says why.
        Also `vram.held` logs again on every re-check (200 events in 44 min): once per hold. And agent rigs
        (`agent-window.sh`): `up` refuses while free VRAM is under 2.5 GB, and an idle rig is taken down.
 47. [ ] Three faults in the nightly's own checks: the motion-off recorder (`app/shell/motion-off.js`) looks a

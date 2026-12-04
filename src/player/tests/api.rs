@@ -11134,6 +11134,59 @@ fn low_vram_replaced_source_drops_its_reserve() {
     wait_moving(&mut c, &v, t);
 }
 
+/// A switch whose effect is on screen when the low-VRAM hold engages finishes its effect on the
+/// still frames instead of stopping half-way, in every mode: `transition.done` comes, B is left
+/// shown and, under `stop`, freed only after the effect ended. Then free again: B plays on.
+#[test]
+fn low_vram_lets_a_running_transition_finish() {
+    let Some((srv, file)) = vram_serve() else {
+        return;
+    };
+    let mut c = srv.client();
+    c.ok("subscribe", json!({"topics": ["vram.", "transition."]}));
+    let clip = ensure_clip("frame_index_120", ClipSpec::FrameIndex { frames: 120 });
+    let a = create_src(&mut c, json!({"path": s(&clip), "loop": true}));
+    show_all(&mut c, &a);
+    wait_playing(&mut c, &a, 0.3);
+    for (i, mode) in ["stop", "pause"].into_iter().enumerate() {
+        c.ok("set", json!({"path": "player.vram_low_mode", "value": mode}));
+        let to = still_item(false, [[0, 0, 255], [0, 255, 0], [255, 0, 0]][i]);
+        let r = c.ok(
+            "transition",
+            json!({"outputs": "out:*", "to": to, "effect_id": "fade", "duration_ms": 2500}),
+        );
+        let corr = r["corr"].as_str().unwrap().to_string();
+        let b = r["to"].as_str().unwrap().to_string();
+        let progress = |c: &mut Client| {
+            let shown = content(c, "VIRTUAL-1");
+            f64_of(c, &format!("{shown}.progress"))
+        };
+        wait_for(Duration::from_secs(5), "the effect on screen", || {
+            progress(&mut c).filter(|p| *p >= 0.2).map(|_| ())
+        });
+        let mut seen = Vec::new();
+        write_vram(&file, 300.0, &[]);
+        wait_event(&mut c, &mut seen, "vram.low", Duration::from_secs(5));
+        let at = progress(&mut c);
+        let done = wait_event(&mut c, &mut seen, "transition.done", Duration::from_secs(5));
+        assert_eq!(done["corr"], json!(corr), "{mode}: the effect finished from {at:?}");
+        assert_eq!(content(&mut c, "VIRTUAL-1"), b, "{mode}: B is left shown");
+        if mode != "pause" {
+            wait_event(&mut c, &mut seen, "vram.stopped", Duration::from_secs(3));
+            let order: Vec<&str> = seen
+                .iter()
+                .filter_map(|e| e["event"].as_str())
+                .filter(|n| *n == "vram.stopped" || *n == "transition.done")
+                .collect();
+            assert_eq!(order, ["transition.done", "vram.stopped"], "{mode}: freed after the effect");
+        }
+        write_vram(&file, 6000.0, &[]);
+        wait_event(&mut c, &mut seen, "vram.released", Duration::from_secs(8));
+        wait_playing(&mut c, &b, 0.3);
+        c.drain_events();
+    }
+}
+
 // ---------------------------------------------------------------- transitions × scenes
 
 const T9_METHODS: [&str; 3] = ["full-live", "reveal", "frozen"];
