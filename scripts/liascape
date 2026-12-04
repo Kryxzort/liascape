@@ -21,6 +21,50 @@
 # Any LIASCAPE_* variable already set wins (dev trees, tests).
 set -euo pipefail
 
+# A keybind command while the app runs (`liascape next`, `liascape volume up`): handed to its backend from here, over
+# bash's own /dev/tcp, before anything else is looked up and with no .NET process started for it — a press is this script
+# and one loopback request (POST /action, as src/backend/Web/ActionForward.cs sends it). Returns 1 when no backend took it
+# (no serve.port, nothing listening, an answer that isn't a backend's): the backend's CLI then runs the command. Exits once
+# a backend answered, or may have: it may have acted, so never run it a second time. Only the backend's own actions
+# (AppOps.Actions) go: `kill` never asks a running app, and a stuck one must not hold up `restore`.
+# Guard: scripts/test-keybind-forward.sh
+KEYBINDS="toggle-mute toggle-pause stop play toggle-play next previous random volume-up volume-down toggle-loop-current play-playlist stop-playlist"
+forward() {
+  local cfg port="" tok="" name body proto="" status="" mine="" whole="" line text="" t0 t1 ms LC_ALL=C
+  name="$*"; name=${name// /-}   # its words joined by `-`, as the backend names its actions
+  case " $KEYBINDS " in *" $name "*) ;; *) return 1 ;; esac
+  case "${XDG_CONFIG_HOME:-}" in /*) cfg=$XDG_CONFIG_HOME/liascape ;; *) cfg=$HOME/.config/liascape ;; esac
+  { read -r port <"$cfg/serve.port"; } 2>/dev/null || [ -n "$port" ] || return 1
+  [[ $port =~ ^[0-9]{1,5}$ ]] && ((port > 0 && port < 65536)) || return 1
+  { read -r tok <"$cfg/serve.token"; } 2>/dev/null || true
+  body="{\"name\":\"$name\"}"
+  t0=${EPOCHREALTIME:-0}
+  { exec 3<>"/dev/tcp/127.0.0.1/$port"; } 2>/dev/null || return 1   # nothing listens (a crashed backend's port file)
+  trap '' PIPE   # a backend gone mid-request must not end this script before it can say so
+  if ! printf 'POST /action HTTP/1.1\r\nHost: 127.0.0.1:%s\r\nX-Liascape-Token: %s\r\nContent-Type: application/json\r\nAccept: text/plain\r\nContent-Length: %s\r\nConnection: close\r\n\r\n%s' \
+      "$port" "$tok" "${#body}" "$body" >&3 2>/dev/null \
+    || ! read -r -t 30 proto status _ <&3; then
+    echo "liascape $*: the running app didn't answer — not run again here" >&2; exit 1
+  fi
+  [[ $proto == HTTP/* ]] || { exec 3<&-; trap - PIPE; return 1; }   # no backend: something else took its port
+  while IFS= read -r -t 5 line <&3; do
+    line=${line%$'\r'}; [ -n "$line" ] || { whole=1; break; }
+    case "${line,,}" in x-liascape-backend:*) mine=1 ;; esac
+  done
+  IFS= read -r -d '' -t 5 text <&3 || true   # the answer's text, to the close
+  exec 3<&-
+  trap - PIPE
+  [ -n "$whole" ] || { echo "liascape $*: the running app's answer was cut off — not run again here" >&2; exit 1; }
+  t1=${EPOCHREALTIME:-0}; ms=$(((${t1/./} - ${t0/./}) / 1000))
+  ((ms <= 1000)) || echo "liascape $*: slow — /action $ms ms" >&2
+  [ -n "$mine" ] || return 1   # no backend: something else took its port since it crashed
+  case "$status" in
+    2??) [ -z "$text" ] || echo "liascape $*: $text"; exit 0 ;;
+    *) echo "liascape $*: ${text:-the running app answered HTTP $status}" >&2; exit 1 ;;
+  esac
+}
+forward "$@" || true
+
 self="$(readlink -f "${BASH_SOURCE[0]}")"
 prefix="$(cd "$(dirname "$self")/.." && pwd -P)"
 lib="$prefix/lib/liascape"

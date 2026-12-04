@@ -991,14 +991,16 @@ public static class ServerHost
         app.MapPost("/stop", () => { PlayerHelper.Stop(); return Results.Ok(); });
         // `liascape <action>` (keybinds) forwarded by the one-shot CLI process (ActionForward): run here, on
         // this backend's own session state, so the UI hears about it. 409 {error} = couldn't run.
-        app.MapPost("/action", (NameReq r) =>
+        app.MapPost("/action", (NameReq r, HttpRequest req) =>
         {
             var sw = System.Diagnostics.Stopwatch.StartNew();
             var err = AppOps.RunAction(r.Name, out var info);
             if (sw.ElapsedMilliseconds > 500) Console.WriteLine($"/action {r.Name}: {sw.ElapsedMilliseconds} ms");
-            return err is string e
-                ? Results.Json(new { error = e }, statusCode: AppOps.Actions.Contains(r.Name) ? 409 : 400)
-                : Results.Json(new { ok = true, message = info });
+            int status = err is null ? 200 : AppOps.Actions.Contains(r.Name) ? 409 : 400;
+            // scripts/liascape's bash forward asks for the line it prints, with nothing to parse
+            if (req.Headers.Accept.ToString().Contains("text/plain", StringComparison.Ordinal))
+                return Results.Text(err ?? info ?? "", "text/plain; charset=utf-8", statusCode: status);
+            return err is string e ? Results.Json(new { error = e }, statusCode: status) : Results.Json(new { ok = true, message = info });
         });
         // next/prev/random step the library/playlist to pick an item — unplayable scenes (AllowScenes off,
         // the player can't, or crashed and not whitelisted) are skipped (PlayerHelper.IsSkippedPath), but when

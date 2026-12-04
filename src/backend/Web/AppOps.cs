@@ -336,6 +336,7 @@ public static class AppOps
     // say (null = nothing). One that can't happen throws InvalidOperationException with why: next / previous / random or a
     // play when nothing in the library or the session can play (PlayerHelper.IsSkippedPath) — the same 409 as the
     // /next /prev /random routes.
+    // scripts/liascape sends these names itself (its KEYBINDS): a new action goes there too. Guard: scripts/test-keybind-forward.sh
     private static readonly Dictionary<string, Func<string?>> ActionTable = new()
     {
         ["toggle-mute"] = () =>

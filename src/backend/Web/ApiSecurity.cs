@@ -34,6 +34,9 @@ public static class ApiSecurity
 {
     public const string Header = "X-Liascape-Token";
     public const string Query = "token";
+    // On every answer, refusals too: the CLI's keybind forward (ActionForward, scripts/liascape) reads from it that a liascape
+    // backend answered (it may have acted: never run the action again), not something else that took the port since one crashed
+    public const string BackendHeader = "X-Liascape-Backend";
 
     private static string ConfigDir => AppDirs.Config;
     public static string TokenPath => Path.Combine(ConfigDir, "serve.token");
@@ -168,6 +171,7 @@ public static class ApiSecurity
     public static async Task Guard(HttpContext ctx, Func<Task> next, IFileProvider? ui)
     {
         var req = ctx.Request; var res = ctx.Response;
+        res.Headers[BackendHeader] = "1";
         int port = ctx.Connection.LocalPort;
         bool mediaListener = port == MediaPort && MediaPort > 0;
         // DNS rebinding: evil.example resolving to 127.0.0.1 arrives with Host: evil.example:<port>

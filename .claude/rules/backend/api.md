@@ -59,7 +59,7 @@ paths:
 - A transition change reaches an armed switch from `/settings` (`PlayerHelper.RearmAlignedSwitch`, the globals) and from the bar (`AppOps.ApplyToProgram` → `LiascapePlayerProgram.SetTransition`, the playlist's own); what it does to that switch: `.claude/rules/backend/player-adapter.md` § Rotation.
 
 ## CLI forwarding (`Web/ActionForward.cs`)
-- `liascape <action>` goes to a running backend (`serve.port` → `GET /health` → `POST /action` with the token), runs locally only when no backend answers `/health`, and never falls back once the POST was sent.
+- `liascape <action>` is one request a press: `serve.port` → `POST /action` with the token, sent by `scripts/liascape` itself (bash's `/dev/tcp`, before any .NET starts) and by `ActionForward` for the rest (`apply <path>`, a run without the launcher). It runs locally only when no backend took it: nothing listens, or the answer has no `X-Liascape-Backend` (every backend answer carries it, `ApiSecurity.Guard`); once a backend answered, or may have, it never runs again here (a 409 / 500 / a cut or missing answer is reported). The launcher sends only its `KEYBINDS` (= `AppOps.Actions`): `kill` and `restore` never wait on a running app. Never put a `/health` or any other round trip in front of it. Guard: `scripts/test-keybind-forward.sh`.
 
 ## WebSocket events (`Web/EventBus.cs`, `/events`)
 - Serialize sends per socket (concurrent `SendAsync` throws).

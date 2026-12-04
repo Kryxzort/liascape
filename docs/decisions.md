@@ -50,7 +50,9 @@ The UI's origin includes the port; a new one per launch reset every localStorage
 
 ### Forward CLI actions to the running backend — 2026-10-25
 Run in a one-shot process, a switch happened behind the backend's back. Never fall back to running locally once the POST
-was sent: a doubled next skips one, a doubled toggle undoes itself. `Web/ActionForward.cs`.
+was sent: a doubled next skips one, a doubled toggle undoes itself. The launcher's bash sends it (`/dev/tcp`, one request)
+rather than a .NET process with a `/health` check first (~100 ms a press) or a native helper (one more binary in every
+package). `scripts/liascape`, `Web/ActionForward.cs`.
 
 ### Monitor auto-mute per stream with a 10 ms parec latency — 2026-10-20
 `@DEFAULT_MONITOR@` hears our own audio and oscillates; parec's default buffering held the first data ~2 s, 10 ms gets it

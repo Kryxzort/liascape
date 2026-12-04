@@ -11,12 +11,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        (`app/ui/src/index.css`) runs with motion off in probe-import `import:link:off|reduced` and probe-steam
        `steam:todoMotion:off`. Make each jump with motion off (`.claude/rules/ui/design.md` § Motion off); the judge's
        cells are the guard (`--nightly --probe <file> --only '<cell>'`).
-35. [ ] (owner) Keybinds act at once: `liascape volume up` / `down` isn't instant, and every other keybind command gets
-       the same treatment. Measure key → heard / seen change per step on a private backend and player, through the
-       installed and the dev launcher: the launcher's bash, .NET's start, `ActionForward` (a `/health` request, then
-       `/action`, two `HttpClient`s), the action itself (settings lock and write, player queue), the player's volume ramp.
-       Also repeated presses and a held key: none lost, none queued behind a slow one. Then cut the largest steps (a
-       native client over the control socket or the API instead of a .NET process per press is one candidate).
 36. [ ] (owner) The playlist's Play still feels slow, in your own window: the bar's Play now shows "Starting" within a
        frame of the press, and a Play of a library-sized playlist reaches the player in ~50 ms, not ~3 s. Both were measured
        in a private window over a copy of the library (`node scripts/bench-live-ui.mjs play`: Vite dev and built UI, shuffle,
@@ -197,6 +191,12 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       unchecked and asks for its key in place when checked, never on first launch.
 
 ## On a real desktop session (not hermetic)
+- [ ] (owner) Keybinds act at once, the owner's own case: a volume / next / random key bound in the compositor, through
+      `liascape-dev` and the installed `liascape`, timed from the key to the change heard and seen (the compositor's
+      spawn, mpv's audio buffer and PipeWire's, a real library's `next` / `random`), or the owner's word that it is
+      instant. Measured so far on a private backend and a headless player with no audio device: the command answers in
+      4 ms (dev launcher 9 ms) and the player holds the new volume under 1 ms later; one request a press is guarded by
+      `scripts/test-keybind-forward.sh`.
 - [ ] The quick switcher (`liascape switcher`) on the owner's Hyprland: it opens on the focused monitor, over a
       full-screen window, with the desktop blurred, in well under 300 ms; so far measured only in a private headless
       Sway (`scripts/test-switcher.sh` § drive). Judge its look and motion by eye against the app's.

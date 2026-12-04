@@ -10,7 +10,7 @@
 set -euo pipefail
 root="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../.." && pwd -P)"
 cache="${XDG_CACHE_HOME:-$HOME/.cache}/liascape/dev-dotnet-root"
-dr="$(cat "$cache" 2>/dev/null || true)"
+dr=""; { read -r dr <"$cache"; } 2>/dev/null || true   # no process for it: a keybind runs this per press
 if [ -z "$dr" ] || [ ! -x "$dr/dotnet" ]; then
   dr="$(env -u LD_LIBRARY_PATH nix develop "$root" -c bash -c 'echo "${DOTNET_ROOT:-}"' 2>/dev/null | tail -1)"
   [ -x "$dr/dotnet" ] || { echo "liascape-dev: no .NET from the devShell of $root" >&2; exit 1; }
