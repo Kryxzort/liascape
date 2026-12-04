@@ -73,7 +73,17 @@ pub fn vram_json(probe: &str, sample: Result<f64, String>) -> Value {
 /// `vram` from one sample of `p` (blocking: nvidia-smi may be spawned).
 pub fn vram_of(p: &mut dyn crate::vram::Probe) -> Value {
     let name = p.name();
-    vram_json(name, p.sample(&[]).map(|s| s.total_mib))
+    let sample = p.sample(&[]);
+    let free = sample
+        .as_ref()
+        .ok()
+        .filter(|s| s.free_mib.is_finite() && s.free_mib >= 0.0)
+        .map(|s| s.free_mib.floor() as u64);
+    let mut v = vram_json(name, sample.map(|s| s.total_mib));
+    // Free at this sample (whole MiB): `scripts/agent-window.sh` refuses `up` on a nearly full card
+    // through `liascape-player health`; a serve's `hello.health` keeps its start's, stale by then.
+    v["free_mib"] = json!(free);
+    v
 }
 
 /// One sample from the probe `LIASCAPE_PLAYER_VRAM_PROBE` picks.
@@ -225,10 +235,11 @@ mod tests {
         let v = vram_of(&mut crate::vram::FakeProbe(f.clone()));
         assert_eq!(v["ok"], true, "{v}");
         assert_eq!(v["total_mib"], 8192, "rounded to whole MiB: {v}");
+        assert_eq!(v["free_mib"], 6000, "free at the sample (agent-window.sh's check): {v}");
         std::fs::write(&f, "not json").unwrap();
         let bad = vram_of(&mut crate::vram::FakeProbe(f));
         assert_eq!(bad["ok"], false);
-        assert!(bad["total_mib"].is_null(), "{bad}");
+        assert!(bad["total_mib"].is_null() && bad["free_mib"].is_null(), "{bad}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

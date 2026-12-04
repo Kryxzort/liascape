@@ -34,8 +34,7 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
 39. [ ] Low VRAM's "Switch to a lighter one" across a player restart: a hermetic test that a restart while the hold
        holds, and while the lighter wallpaper's notice shows, comes back right (the hold engages again if memory is still
        low; the notice isn't kept over a restart, so the now-playing line drops it). The rest of the mode is built and
-       guarded (`tests/program.rs::low_vram_switch_goes_to_the_next_item_that_fits`). And agent rigs
-       (`agent-window.sh`): `up` refuses while free VRAM is under 2.5 GB, and an idle rig is taken down.
+       guarded (`tests/program.rs::low_vram_switch_goes_to_the_next_item_that_fits`).
 4. [ ] (owner) Browse feels slow: the rest, now that the card pictures wait on neither the resolver nor each other
        (`scripts/test-card-pictures.sh`, matrix `browse:gifAfterStill`), a search's way back and a search made again
        show the list kept from lately (probe-steam `browse:recent`) and the placeholders ask nothing in a search's typing

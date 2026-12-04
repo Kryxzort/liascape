@@ -7,6 +7,12 @@
 #                                         workspaces / windows / focus diffed against the snapshot `up` took
 #   bash scripts/agent-window.sh snapshot print that normalized snapshot (read-only)
 #
+# `up` refuses while the GPU has less than LIASCAPE_AGENT_MIN_FREE_VRAM_MIB (2560) of video memory free, measured by the
+# release player's own probe (`liascape-player health` → vram.free_mib; not measurable = not checked): a rig on a nearly
+# full card pushes the owner's desktop and wallpaper into the low-VRAM hold. A rig no CDP client has been connected to
+# for LIASCAPE_AGENT_IDLE_S seconds (1800; 0 = never) takes itself down (`idle-watch`, started by `up`): an idle rig
+# holds a GPU context, a player and a backend for nothing. Guard: scripts/test-agent-window.sh.
+#
 # What `up` starts, all apart from the user's own app (CDP :9222, Vite :5173, backend :5174, media :5175 are the user's;
 # this script refuses to use them) and apart from the user's Hyprland, which it only ever reads:
 # - A private compositor: gamescope on its headless backend (no window, no DRM output; not session-based, so no seat and
@@ -56,6 +62,9 @@ OCACHE=$HOME/.cache/liascape
 ELECTRON=${LIASCAPE_ELECTRON:-electron}
 PLAYER=${LIASCAPE_AGENT_PLAYER_BIN:-$ROOT/src/player/target/release/liascape-player}
 MARK="LIASCAPE_AGENT_WINDOW=$S" # in every process this starts: how `down` finds them (never by name)
+MIN_VRAM=${LIASCAPE_AGENT_MIN_FREE_VRAM_MIB:-2560}
+IDLE_S=${LIASCAPE_AGENT_IDLE_S:-1800}
+IDLE_POLL=${LIASCAPE_AGENT_IDLE_POLL_S:-30} # seconds between idle checks (tests shorten it)
 
 say() { echo "agent-window: $*" >&2; }
 die() { say "$*"; exit 1; }
@@ -331,6 +340,7 @@ up() {
   [ -z "$(ours)$(role_pid electron)" ] || die "processes of an earlier run are still alive (run: $0 down)"
   for t in gamescope hyprctl bwrap jq node curl python3 "$ELECTRON"; do command -v "$t" >/dev/null || die "missing: $t"; done
   [ -x "$PLAYER" ] || die "no release player at $PLAYER (scripts/dev.sh builds it)"
+  vram_check
   case "$UI" in vite) ;; dist) [ -f "$ROOT/app/ui/dist/index.html" ] || die "no UI build (cd app/ui && npm run build)" ;;
     *) die "LIASCAPE_AGENT_UI: vite or dist" ;; esac
   [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && [ -n "${WAYLAND_DISPLAY:-}" ] || die "not in the Hyprland session"
@@ -385,6 +395,8 @@ up() {
   step_done
   echo "$CPORT" >"$RUN/cdp.port.tmp" && mv "$RUN/cdp.port.tmp" "$RUN/cdp.port"
   echo "$UI" >"$RUN/ui"
+  (exec env "$MARK" setsid bash "$ROOT/scripts/agent-window.sh" idle-watch </dev/null >>"$LOG/idle.log" 2>&1) &
+  record idle $!
   trap - EXIT
   watch_stop
   snapshot >"$RUN/up.json"
@@ -392,6 +404,37 @@ up() {
   if [ -z "$d" ]; then say "the session's monitors, workspaces, windows, focus and cursor monitor: unchanged"
   else say "WARNING: the user's side of the compositor changed during up:"; echo "$d" >&2; fi
   status
+}
+
+# free video memory (MiB, whole) by the player's own probe, empty when it can't measure
+free_vram_mib() { "$PLAYER" health 2>/dev/null | jq -r '.vram.free_mib // empty | floor' 2>/dev/null || true; }
+vram_check() {
+  local f; f=$(free_vram_mib)
+  if [ -z "$f" ]; then say "free video memory not measurable here: not checked"; return 0; fi
+  [ "$f" -ge "$MIN_VRAM" ] || die "only $f MiB of video memory free, $MIN_VRAM needed: close something on the GPU first (LIASCAPE_AGENT_MIN_FREE_VRAM_MIB)"
+}
+
+# a CDP client connected to the rig's port now (an ESTABLISHED TCP socket with it as the local port)
+cdp_in_use() {
+  local hex; hex=$(printf ':%04X' "$CPORT")
+  awk -v p="$hex" '$2 ~ p"$" && $4 == "01" { found = 1 } END { exit !found }' /proc/net/tcp /proc/net/tcp6 2>/dev/null
+}
+
+# `up` starts this in the background: no CDP client for IDLE_S seconds → `down`, detached (it stops every process of
+# the rig, this one included). Ends by itself once the rig is down.
+idle_watch() {
+  [ "$IDLE_S" -gt 0 ] 2>/dev/null || return 0
+  local idle=0
+  while [ -s "$RUN/cdp.port" ]; do
+    sleep "$IDLE_POLL"
+    if cdp_in_use; then idle=0; else idle=$((idle + IDLE_POLL)); fi
+    if [ "$idle" -ge "$IDLE_S" ]; then
+      say "idle for $IDLE_S s (no CDP client on :$CPORT): taking it down"
+      (echo "agent-window: idle-watch runs down"
+       exec env -u LIASCAPE_AGENT_WINDOW LIASCAPE_AGENT_DIR="$S" setsid bash "$ROOT/scripts/agent-window.sh" down) </dev/null >>"$LOG/idle-down.log" 2>&1 &
+      return 0
+    fi
+  done
 }
 
 down_quiet() {
@@ -451,5 +494,6 @@ case "${1:-}" in
   down) down ;;
   status) status ;;
   snapshot) snapshot ;;
+  idle-watch) idle_watch ;;
   *) echo "usage: $0 up|down|status|snapshot" >&2; exit 2 ;;
 esac
