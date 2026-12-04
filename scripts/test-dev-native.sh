@@ -54,6 +54,8 @@ cat > "$R/bin/cargo" <<'X'
 m=""; while [ $# -gt 0 ]; do [ "$1" = --manifest-path ] && m=$2; shift; done
 d=$(dirname "$m"); echo "$(basename "$d")" >> "$STUB_CARGO_LOG"
 [ -n "${STUB_CARGO_SLOW:-}" ] && sleep "$STUB_CARGO_SLOW"
+# a save during the build, once (the marker file goes with it)
+[ -n "${STUB_CARGO_TOUCH:-}" ] && [ -f "$STUB_CARGO_TOUCH.once" ] && { rm -f "$STUB_CARGO_TOUCH.once"; sleep 0.05; touch "$STUB_CARGO_TOUCH"; sleep 0.05; }
 [ -n "${STUB_CARGO_NOOP:-}" ] && exit 0   # cargo finding nothing to rebuild: no binary written
 mkdir -p "$d/target/release"
 case "$(basename "$d")" in
@@ -106,6 +108,27 @@ else
   run
   [ "$first" = "tray " ] && [ -z "$(calls)" ] && [ "$(stat -c %Y.%y "$R/src/tray/target/release/liascape-tray")" = "$before" ] \
     && ok "a change cargo finds nothing to rebuild for: built once, then current, the binary untouched" || bad "no-op build: calls '$(calls)': $out"
+
+  # a source saved during a build (after it started, before cargo wrote the binaries) is built again: by the same
+  # run's second look, else by the next run
+  : > "$STUB_CARGO_LOG"; touch "$R/src/tray/src/main.rs" "$R/src/tray/src/main.rs.once"; sleep 0.05
+  STUB_CARGO_TOUCH="$R/src/tray/src/main.rs" bash "$NB" >/dev/null 2>&1; first=$(calls)
+  run
+  [ "$first$(calls)" = "tray tray " ] && ok "a source saved mid-build counts as newer: it is built again" \
+    || bad "mid-build edit: first '$first', then '$(calls)': $out"
+  rm -f "$R/src/tray/src/main.rs.once"
+
+  # a foreground run (dev.sh) while another build holds the lock waits for it, then checks again and builds what is
+  # still stale, instead of going on with old binaries
+  touch "$R/src/tray/src/main.rs"; sleep 0.05
+  flock "$XDG_RUNTIME_DIR/liascape-native-build.lock" sleep 2 & holder=$!
+  sleep 0.3
+  t0=$(date +%s%N); run; ms=$(( ($(date +%s%N) - t0) / 1000000 ))
+  wait "$holder"
+  [ $code = 0 ] && [ "$ms" -ge 1500 ] && grep -q "waiting for it" <<<"$out" && [ "$(calls)" = "tray " ] \
+    && ok "a foreground run waits for a held build lock (${ms} ms), then builds what is stale" || bad "foreground wait: exit $code after ${ms} ms, calls '$(calls)': $out"
+  run
+  [ -z "$(calls)" ] && ok "after the wait: up to date" || bad "after the wait: calls '$(calls)'"
 
   # ---- dry run ----
   touch "$R/src/player/Cargo.toml"; sleep 0.05

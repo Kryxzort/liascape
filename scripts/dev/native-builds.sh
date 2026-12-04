@@ -12,8 +12,8 @@
 #   bash scripts/dev/native-builds.sh [--dry-run] [--background]
 #     --dry-run      say what would be built, build nothing
 #     --background   check now, then build detached and return at once (log: ~/.cache/liascape/native-build.log)
-#   One build at a time ($XDG_RUNTIME_DIR/liascape-native-build.lock; a second start while one runs leaves it to that
-#   one, which checks again when it is done). The builds run under the machine's test lock (scripts/test-lock.sh).
+#   One build at a time ($XDG_RUNTIME_DIR/liascape-native-build.lock): a background start while one runs leaves it to
+#   that one, which checks again when it is done; a foreground run waits for it, then checks again. The builds run under the machine's test lock (scripts/test-lock.sh).
 #   LIASCAPE_CARGO=<cargo>: the cargo to run (default: `cargo` inside the dev shell, else through `nix develop`).
 # Guard: scripts/test-dev-native.sh
 set -uo pipefail
@@ -43,8 +43,9 @@ why() {
     [ -x "$dir/target/release/$b" ] || { echo "$b missing"; return 0; }
     [ -z "$oldest" ] || [ "$dir/target/release/$b" -ot "$oldest" ] && oldest="$dir/target/release/$b"
   done
-  # a build that found nothing to do (a test file changed) writes no binary: its stamp says the sources were current then
-  [ "$dir/target/release/$STAMP" -nt "$oldest" ] && oldest="$dir/target/release/$STAMP"
+  # the last successful build's start, when there is one: a build that found nothing to do writes no binary, and a
+  # source saved during a build is older than the binaries it wrote but newer than this. Else the oldest binary.
+  [ -e "$dir/target/release/$STAMP" ] && oldest="$dir/target/release/$STAMP"
   newer=$(find "$dir" -path "$dir/target" -prune -o -type f -newer "$oldest" -print -quit 2>/dev/null)
   [ -z "$newer" ] || echo "$(basename "$oldest") older than ${newer#"$root/"}"
 }
@@ -87,10 +88,16 @@ if [ "$bg" = 1 ]; then
   mkdir -p "$(dirname "$log")"
   for c in $todo; do say "building src/$c in the background ($(why "$c")); log: $log"; done
   # detached: its own session, no terminal, stdio to the log; the lock is taken there, not here
-  setsid -f bash "${BASH_SOURCE[0]}" </dev/null >>"$log" 2>&1
+  LIASCAPE_NATIVE_DETACHED=1 setsid -f bash "${BASH_SOURCE[0]}" </dev/null >>"$log" 2>&1
   exit 0
 fi
 exec 9>>"$lock"
-flock -n 9 || { say "another build runs (it checks again when done)"; exit 0; }
+# Detached (--background's child): another build that holds the lock checks again when it is done, so this one leaves
+# it to that one. In the foreground (dev.sh) the caller goes on to run these binaries: wait, then check again.
+if ! flock -n 9; then
+  if [ -n "${LIASCAPE_NATIVE_DETACHED:-}" ]; then say "another build runs (it checks again when done)"; exit 0; fi
+  say "another build runs: waiting for it"
+  flock 9
+fi
 echo "---- $(date -Is)"
 build
