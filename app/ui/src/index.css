@@ -728,6 +728,10 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
 .play-btn .xfade > * { gap: 6px; }
 .play-btn.starting { box-shadow: var(--glow); cursor: progress; }
 .play-btn.starting::after { animation: none !important; }
+/* PERF: the hidden "Starting" face stays mounted (it rolls out, spinner and all): its endless spin, left running, dirties
+   style every frame, so the dock's own read in each frame of a bar sweep forces a recalc. Paused, not `none`: the face
+   rolling out keeps its angle. Guard: probe-plbar bar:sweepCost */
+.play-btn:not(.starting) .side-sub-spin { animation-play-state: paused; }
 .playlist-bar-empty { color: var(--muted); font-size: 13px; padding: 6px 0; }
 /* low vertical padding now that the hover glow is a body-portal'd fixed layer (.pl-hover-glow) that
    escapes the row's clip. Side margins cancel .playlist-bar's 12px padding so items sit flush left/right. */
