@@ -12,8 +12,9 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
 . "$ROOT/scripts/test-tmp.sh"
 T=$(mktemp -d /tmp/liascape-quiet-XXXXXX)
 fail=0; ok() { echo "PASS $1"; }; bad() { echo "FAIL $1"; fail=1; }
-n=$(nproc)
-export LIASCAPE_PROC_STAT=$T/stat LIASCAPE_QUIET_BUSY=6 LIASCAPE_QUIET_WINDOW=0.4 LIASCAPE_QUIET_WAIT=1 LIASCAPE_TEST_LOCK=$T/lock LIASCAPE_TEST_THERMAL=0
+# a fake machine of 24 cores, whatever this one has: the bound (6) and the loads below are counts of its cores
+n=24
+export LIASCAPE_QUIET_CORES=$n LIASCAPE_PROC_STAT=$T/stat LIASCAPE_QUIET_BUSY=6 LIASCAPE_QUIET_WINDOW=0.4 LIASCAPE_QUIET_WAIT=1 LIASCAPE_TEST_LOCK=$T/lock LIASCAPE_TEST_THERMAL=0
 export NEXTEST_BINARY_ID=player::api NEXTEST_TEST_NAME=a_timing_test FLAKE_LOG=$T/flakes.tsv
 unset LIASCAPE_LOAD_SKIPS NEXTEST_ATTEMPT LIASCAPE_TEST_LOCK_HELD
 # the fake machine: every 0.1 s all cores' jiffies advance by 10 each, the busy ones' share counted as user time
@@ -52,6 +53,12 @@ LIASCAPE_LOAD_SKIPS=$T/s during $n 1 0
 [ $code = 0 ] && [ ! -e "$T/s" ] && ok "passed while others used the machine: a pass, nothing recorded" || bad "passed busy: exit $code: $out"
 load 1; during $n 1 7
 [ $code = 7 ] && ok "failed busy under a bare nextest run (no skip list): still a failure" || bad "bare failed busy: exit $code: $out"
+rm -f "$T/s"; NEXTEST_ATTEMPT=2 LIASCAPE_LOAD_SKIPS=$T/s during $n 1 7
+[ $code = 7 ] && [ ! -e "$T/s" ] && ok "a retry that failed while others used the machine: a failure, not skipped" || bad "retry failed busy: exit $code: $out / $(cat "$T/s" 2>&1)"
+# the cores the run used itself (8 real busy loops while the fake machine shows 8 busy) aren't others': a failure
+rm -f "$T/s"; load 1
+out=$(LIASCAPE_LOAD_SKIPS=$T/s bash "$ROOT/scripts/when-quiet.sh" bash -c "echo 8 > $T/cores; for i in 1 2 3 4 5 6 7 8; do timeout 1.5 sh -c 'while :; do :; done' & done; wait; echo 1 > $T/cores; exit 7" 2>&1); code=$?
+[ $code = 7 ] && [ ! -e "$T/s" ] && ok "failed while its own processes used the cores: a failure" || bad "own cores: exit $code: $out / $(cat "$T/s" 2>&1)"
 
 # the runner: a stub nextest that puts one timing test through the wrapper
 cat > "$T/nextest" <<X

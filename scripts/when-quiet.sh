@@ -12,6 +12,7 @@
 # nothing. One that passed passed.
 #   bash scripts/when-quiet.sh <test binary> <args…>
 #   LIASCAPE_PROC_STAT=<file>: instead of /proc/stat (tests)    LIASCAPE_QUIET_BUSY=<cores>    LIASCAPE_QUIET_WINDOW=<s>
+#   LIASCAPE_QUIET_CORES=<n>: the machine's core count (tests, with LIASCAPE_PROC_STAT)
 # The wait is well under nextest's slow-timeout (300 s), which counts it.      Guard: scripts/test-when-quiet.sh
 # Measured on 24 cores, one run per cell, the four tests under load generators of ours with nothing else running:
 #   nothing: all pass (also at a stale 1-minute load of 20-38 left by a burner that had just stopped: the load average lags)
@@ -20,7 +21,8 @@
 #   24 threads of sha256 (cores saturated, little memory traffic): the tone test fails in 3 of 3, align_end 2 of 3
 #   a_fast_speed_… passed in every cell. So what breaks them is other work's CPU and memory-bandwidth use, never the GPU or
 #   memory pressure; the load average is that, late and averaged. The bound is a guess below the 6 measured: docs/TODO.md.
-n=$(nproc 2>/dev/null || echo 8)
+# the cores the "cpu " line of /proc/stat sums: every online one, not nproc's (it counts only those this process may use)
+n=${LIASCAPE_QUIET_CORES:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 8)}
 max=${LIASCAPE_QUIET_BUSY:-$(( n / 8 > 2 ? n / 8 : 2 ))} wait=${LIASCAPE_QUIET_WAIT:-120} win=${LIASCAPE_QUIET_WINDOW:-2}
 test="${NEXTEST_BINARY_ID:-?} ${NEXTEST_TEST_NAME:-?}"
 stat_file=${LIASCAPE_PROC_STAT:-/proc/stat}
@@ -46,9 +48,12 @@ read -r rb0 rt0 < <(sample); t_start=$SECONDS
 [ "$rc" = 0 ] && exit 0
 # failed: was it the machine? cores busy over the run, less this run's own processes' CPU (the children it waited for)
 read -r rb1 rt1 < <(sample)
-own=$(times | tail -n 1 | awk '{ for (i = 1; i <= 2; i++) { split($i, a, /[ms]/); s += a[1] * 60 + a[2] } print s }')
+# `times` in this shell: in a $(…) subshell it reads the subshell's own, always 0
+tf=$(mktemp); times > "$tf"
+own=$(tail -n 1 "$tf" | awk '{ for (i = 1; i <= 2; i++) { split($i, a, /[ms]/); s += a[1] * 60 + a[2] } print s }'); rm -f "$tf"
 others=$(cores "$rb0" "$rt0" "$rb1" "$rt1" "$own")
-if over "$others" && [ -n "${LIASCAPE_LOAD_SKIPS:-}" ]; then
+# a retry's failure is a failure, whatever the machine did: its first try failed too
+if over "$others" && [ -n "${LIASCAPE_LOAD_SKIPS:-}" ] && [ "${NEXTEST_ATTEMPT:-1}" -le 1 ]; then
   printf '%s\tfailed while others used %s cores over its %s s (quiet is below %s)\n' "$test" "$others" "$((SECONDS - t_start))" "$max" >> "$LIASCAPE_LOAD_SKIPS" && exit 0
 fi
 exit "$rc"
