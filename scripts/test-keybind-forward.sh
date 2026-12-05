@@ -137,14 +137,15 @@ for _ in $(seq 1 50); do [ -s "$T/fake.port" ] && break; sleep 0.1; done
 FAKE=$(cat "$T/fake.port")
 
 # press WHO MODE WORDS… — one press through WHO (launcher: scripts/liascape, backend: the backend's own forward) against the
-# fake answering MODE; sets OUT, ERR, RC, REQS (the requests it got, one per line) and LOCAL (yes when it ran here)
+# fake answering MODE; sets OUT, ERR, RC, REQS (the requests it got, one per line) and LOCAL (yes when it ran here once,
+# no when it didn't, else the volume it left: neither assertion passes on it)
 press() {
   local who=$1 mode=$2; shift 2
   reset_settings; : > "$T/requests.log"; : > "$T/started"; echo "$mode" > "$T/mode"; printf '%s\n' "$FAKE" > "$CFG/serve.port"
   if [ "$who" = launcher ]; then "$ROOT/scripts/liascape" "$@" > "$T/out" 2> "$T/err"; RC=$?
   else "$DOTNET" "$DLL" "$@" > "$T/out" 2> "$T/err"; RC=$?; fi
   OUT=$(cat "$T/out"); ERR=$(cat "$T/err"); REQS=$(cat "$T/requests.log")
-  LOCAL=no; [ "$(vol)" = 55 ] && LOCAL=yes
+  case "$(vol)" in 50) LOCAL=no ;; 55) LOCAL=yes ;; *) LOCAL="volume $(vol)" ;; esac
 }
 n_reqs() { [ -z "$REQS" ] && echo 0 || wc -l <<<"$REQS"; }
 
@@ -153,7 +154,7 @@ for who in launcher backend; do
   press $who ok volume up
   if [ "$(n_reqs)" = 1 ] && [ "$REQS" = 'POST /action token=yes {"name":"volume-up"}' ]; then ok "$who: volume up → one POST /action with the token"
   else bad "$who: volume up sent $(n_reqs) request(s): $(tr '\n' '|' <<<"$REQS")"; fi
-  [ $RC = 0 ] && [ $LOCAL = no ] && ok "$who: …exit 0, not run here too" || bad "$who: exit $RC, run here: $LOCAL ($ERR)"
+  [ $RC = 0 ] && [ "$LOCAL" = no ] && ok "$who: …exit 0, not run here too" || bad "$who: exit $RC, run here: $LOCAL ($ERR)"
   press $who ok toggle-loop-current
   [ "$(n_reqs)" = 1 ] && grep -q '"name":"toggle-loop-current"' <<<"$REQS" && [ "$OUT" = "liascape toggle-loop-current: kept — this one loops" ] \
     && ok "$who: toggle-loop-current → one request, its answer printed" \
@@ -169,29 +170,29 @@ for who in launcher backend; do
 
   echo "== $who: the backend's refusals are reported, never run here again"
   press $who 409 volume up
-  [ $RC = 1 ] && [ $LOCAL = no ] && grep -q "liascape volume up: nothing to switch to" <<<"$ERR" && [ "$(n_reqs)" = 1 ] \
+  [ $RC = 1 ] && [ "$LOCAL" = no ] && grep -q "liascape volume up: nothing to switch to" <<<"$ERR" && [ "$(n_reqs)" = 1 ] \
     && ok "$who: 409 → exit 1 with its reason, one request, not run here" || bad "$who: 409 → exit $RC, run here $LOCAL, $(n_reqs) req, err: $ERR"
   press $who 500 volume up
-  [ $RC = 1 ] && [ $LOCAL = no ] && grep -q "it threw" <<<"$ERR" \
+  [ $RC = 1 ] && [ "$LOCAL" = no ] && grep -q "it threw" <<<"$ERR" \
     && ok "$who: 500 → exit 1, not run here (it may have acted)" || bad "$who: 500 → exit $RC, run here $LOCAL, err: $ERR"
   press $who close volume up
-  [ $RC = 1 ] && [ $LOCAL = no ] && [ "$(n_reqs)" = 1 ] \
+  [ $RC = 1 ] && [ "$LOCAL" = no ] && [ "$(n_reqs)" = 1 ] \
     && ok "$who: a connection cut after the request → exit 1, not run here" || bad "$who: cut → exit $RC, run here $LOCAL, $(n_reqs) req, err: $ERR"
   press $who cuthead volume up
-  [ $RC = 1 ] && [ $LOCAL = no ] && ok "$who: an answer cut inside its headers → exit 1, not run here (who answered is unknown)" \
+  [ $RC = 1 ] && [ "$LOCAL" = no ] && ok "$who: an answer cut inside its headers → exit 1, not run here (who answered is unknown)" \
     || bad "$who: cut headers → exit $RC, run here $LOCAL, err: $ERR"
   press $who badbody volume up
-  [ $LOCAL = no ] && [ "$(n_reqs)" = 1 ] && ok "$who: a backend's answer whose body breaks → not run here (it may have acted)" \
+  [ "$LOCAL" = no ] && [ "$(n_reqs)" = 1 ] && ok "$who: a backend's answer whose body breaks → not run here (it may have acted)" \
     || bad "$who: broken body → exit $RC, run here $LOCAL, $(n_reqs) req, err: $ERR"
 
   echo "== $who: no backend answers → run here, once"
   press $who foreign404 volume up
-  [ $RC = 0 ] && [ $LOCAL = yes ] && ok "$who: a port reused by another server (404, no backend header) → run here" \
+  [ $RC = 0 ] && [ "$LOCAL" = yes ] && ok "$who: a port reused by another server (404, no backend header) → run here" \
     || bad "$who: foreign 404 → exit $RC, run here $LOCAL ($(vol)), err: $ERR"
   press $who foreign200 volume up
-  [ $RC = 0 ] && [ $LOCAL = yes ] && ok "$who: …its success is no backend's either → run here" || bad "$who: foreign 200 → exit $RC, run here $LOCAL"
+  [ $RC = 0 ] && [ "$LOCAL" = yes ] && ok "$who: …its success is no backend's either → run here" || bad "$who: foreign 200 → exit $RC, run here $LOCAL"
   press $who nothttp volume up
-  [ $RC = 0 ] && [ $LOCAL = yes ] && ok "$who: a port reused by a service that isn't HTTP → run here" || bad "$who: not HTTP → exit $RC, run here $LOCAL, err: $ERR"
+  [ $RC = 0 ] && [ "$LOCAL" = yes ] && ok "$who: a port reused by a service that isn't HTTP → run here" || bad "$who: not HTTP → exit $RC, run here $LOCAL, err: $ERR"
   # nothing listens: a port no one holds (the fake's, its server stopped for a moment, is the simplest one known free)
   reset_settings; : > "$T/requests.log"
   dead=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
