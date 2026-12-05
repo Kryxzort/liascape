@@ -55,9 +55,10 @@ load 1; during $n 1 7
 [ $code = 7 ] && ok "failed busy under a bare nextest run (no skip list): still a failure" || bad "bare failed busy: exit $code: $out"
 rm -f "$T/s"; NEXTEST_ATTEMPT=2 LIASCAPE_LOAD_SKIPS=$T/s during $n 1 7
 [ $code = 7 ] && [ ! -e "$T/s" ] && ok "a retry that failed while others used the machine: a failure, not skipped" || bad "retry failed busy: exit $code: $out / $(cat "$T/s" 2>&1)"
-# the cores the run used itself (8 real busy loops while the fake machine shows 8 busy) aren't others': a failure
+# the cores the run used itself (8 real busy loops while the fake machine shows 6 busy, the bound: on a machine with
+# fewer cores the loops still use at least as many as it shows) aren't others': a failure
 rm -f "$T/s"; load 1
-out=$(LIASCAPE_LOAD_SKIPS=$T/s bash "$ROOT/scripts/when-quiet.sh" bash -c "echo 8 > $T/cores; for i in 1 2 3 4 5 6 7 8; do timeout 1.5 sh -c 'while :; do :; done' & done; wait; echo 1 > $T/cores; exit 7" 2>&1); code=$?
+out=$(LIASCAPE_LOAD_SKIPS=$T/s bash "$ROOT/scripts/when-quiet.sh" bash -c "echo 6 > $T/cores; for i in 1 2 3 4 5 6 7 8; do timeout 1.5 sh -c 'while :; do :; done' & done; wait; echo 1 > $T/cores; exit 7" 2>&1); code=$?
 [ $code = 7 ] && [ ! -e "$T/s" ] && ok "failed while its own processes used the cores: a failure" || bad "own cores: exit $code: $out / $(cat "$T/s" 2>&1)"
 
 # the runner: a stub nextest that puts one timing test through the wrapper
