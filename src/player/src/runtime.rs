@@ -1409,6 +1409,8 @@ impl Runtime {
             self.vram_release("off", None);
         }
         self.drive_vram_hold(mode);
+        // this sample's shares first: the pick must not see a sample whose shares aren't recorded
+        self.vram_follow_hold();
         self.vram_switch();
         self.vram_follow_hold();
     }

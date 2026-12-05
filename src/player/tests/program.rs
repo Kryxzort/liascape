@@ -3257,6 +3257,15 @@ fn low_vram_switch_waits_for_the_measured_shares() {
     two_held_programs_one_picture_of_room("50,300,600,1500,1000,300");
 }
 
+/// The first sample after the settle is also the one the shares are measured from: with a slow
+/// sampler (1 s) that sample lands more than `switch_after` after the settle, and the pick must
+/// still wait for the shares it yields (the unmeasurable-shares fallback is for shares that
+/// never come).
+#[test]
+fn low_vram_switch_uses_the_shares_of_the_first_sample_after_the_settle() {
+    two_held_programs_one_picture_of_room("1000,300,600,200,1000,300");
+}
+
 fn two_held_programs_one_picture_of_room(timing: &str) {
     let file = std::env::temp_dir().join(format!(
         "liascape-program-vramshare-{}.json",
