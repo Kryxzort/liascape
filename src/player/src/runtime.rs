@@ -1445,12 +1445,24 @@ impl Runtime {
     /// `tests/program.rs::low_vram_switch_goes_to_the_next_item_that_fits`,
     /// `tests/api.rs::low_vram_switch_shows_a_still_without_a_rotation`.
     fn vram_switch(&mut self) {
+        // Judged on a sample from after the stop's memory freed and on the sources' measured
+        // shares of the reserve (`vram_follow_hold` sets them from the first such sample, a tick
+        // after it arrives): a stop that came late (an effect finishing first) must not be judged
+        // on a sample from before it. Shares that stay unmeasurable (no reserve to split) wait
+        // `switch_after` more after the settle, then the pick goes ahead without them.
+        let settle = self.vram.timing.settle;
+        let fresh = |h: &VramHold| {
+            matches!((&h.stopped, &self.vram.last), (Some((at, _)), Some((t, Ok(_)))) if *t >= *at + settle)
+        };
         let due = self.vram.hold.as_ref().is_some_and(|h| {
+            let since = h.since.elapsed();
+            let after_stop = h.stopped.as_ref().map_or(Duration::ZERO, |(at, _)| at.elapsed());
             h.mode == "switch"
                 && matches!(h.phase, HoldPhase::Held)
                 && h.stand_in.is_none()
-                && h.stopped.is_some()
-                && h.since.elapsed() >= self.vram.timing.switch_after
+                && fresh(h)
+                && since >= self.vram.timing.switch_after
+                && (h.shares.is_some() || after_stop >= settle + self.vram.timing.switch_after)
         });
         let s = match (&self.vram.last, due) {
             (Some((_, Ok(s))), true) => s.clone(),

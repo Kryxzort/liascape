@@ -3246,6 +3246,18 @@ fn keep_stops_the_timer_and_resets_it_when_lifted() {
 /// against the whole free memory, both switching and together overshooting it.
 #[test]
 fn low_vram_switch_picks_share_one_budget() {
+    two_held_programs_one_picture_of_room("50,300,600,200,1000,1500");
+}
+
+/// The pick waits for the sources' measured shares of the reserve (`settle` after the stop) even
+/// when `switch_after` passes first: judged on no shares, both programs see the whole room and
+/// both switch.
+#[test]
+fn low_vram_switch_waits_for_the_measured_shares() {
+    two_held_programs_one_picture_of_room("50,300,600,1500,1000,300");
+}
+
+fn two_held_programs_one_picture_of_room(timing: &str) {
     let file = std::env::temp_dir().join(format!(
         "liascape-program-vramshare-{}.json",
         std::process::id()
@@ -3255,7 +3267,7 @@ fn low_vram_switch_picks_share_one_budget() {
     let Some(srv) = Serve::start_clock(
         &[
             ("LIASCAPE_PLAYER_VRAM_PROBE", &probe),
-            ("LIASCAPE_PLAYER_VRAM_TIMING", "50,300,600,200,1000,1500"),
+            ("LIASCAPE_PLAYER_VRAM_TIMING", timing),
         ],
         "real",
     ) else {
@@ -3293,5 +3305,47 @@ fn low_vram_switch_picks_share_one_budget() {
     let moved = c.named("program.current").iter().filter(|e| e["reason"] == "low_vram").count();
     let picked = c.named("vram.switched").iter().filter(|e| !e["to"].is_null()).count();
     assert_eq!((moved, picked), (1, 1), "one picture's room: one program switches, not both");
+    let _ = std::fs::remove_file(&file);
+}
+
+/// A switch whose 2-minute effect is still on screen when the hold stops the sources (after
+/// `stop`'s wait for it) doesn't keep `switch` mode at "not yet" for the whole hold: the program
+/// is no longer in flight, so the pick goes on to the next item that fits.
+#[test]
+fn low_vram_switch_goes_on_past_an_effect_that_cannot_end() {
+    let file = std::env::temp_dir().join(format!(
+        "liascape-program-vramstuck-{}.json",
+        std::process::id()
+    ));
+    write_vram(&file, 6000.0, &[]);
+    let probe = format!("fake:{}", file.display());
+    let Some(srv) = Serve::start_clock(
+        &[
+            ("LIASCAPE_PLAYER_VRAM_PROBE", &probe),
+            ("LIASCAPE_PLAYER_VRAM_TIMING", "50,300,600,200,1000,300"),
+        ],
+        "real",
+    ) else {
+        return;
+    };
+    let mut c = srv.client();
+    c.ok("set", json!({"path": "player.vram_low_mode", "value": "switch"}));
+    c.ok("subscribe", json!({"topics": ["vram.", "transition."]}));
+    let items = pngs("vstuck", 3);
+    let items: Vec<&str> = items.iter().map(String::as_str).collect();
+    program(&mut c, &items, json!({"mode": "timer", "interval_ms": 1000, "transition": fade(120_000)}));
+    verb(&mut c, "play", json!({}));
+    // the play is a cut; the timer's switch after it runs the 2-minute effect
+    wait_real(&mut c, Duration::from_secs(8), "the effect on screen", |c| {
+        c.named("transition.started").len() >= 2
+    });
+    write_vram(&file, 300.0, &[]);
+    wait_real(&mut c, Duration::from_secs(20), "the stop, after its wait for the effect", |c| {
+        !c.named("vram.stopped").is_empty()
+    });
+    write_vram(&file, 1500.0, &[]);
+    wait_real(&mut c, Duration::from_secs(20), "the switch past the stuck effect", |c| {
+        c.named("program.current").iter().any(|e| e["reason"] == "low_vram")
+    });
     let _ = std::fs::remove_file(&file);
 }
