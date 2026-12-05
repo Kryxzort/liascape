@@ -5,6 +5,12 @@ Delete an item in the commit that does it (the commit message is the record). Pr
 one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGHT-NOTES.md`. Design of the player: `docs/player/architecture.md`.
 
 ## Queued (in order — the next thing to pick up)
+46. [ ] Motion off still moves three things (the nightly motion-off judge, first night it ran; each reproduces alone):
+       probe-intro `intro:off`: `.intro-ring` keeps its `intro-ring` scale animation, `.intro-card` and the Library's
+       `.card.lib` fly by `element.animate()` (transform 260 ms, translate 480 ms); `.dl-fill`'s `transition: width .2s`
+       (`app/ui/src/index.css`) runs with motion off in probe-import `import:link:off|reduced` and probe-steam
+       `steam:todoMotion:off`. Make each jump with motion off (`.claude/rules/ui/design.md` § Motion off); the judge's
+       cells are the guard (`--nightly --probe <file> --only '<cell>'`).
 35. [ ] (owner) Keybinds act at once: `liascape volume up` / `down` isn't instant, and every other keybind command gets
        the same treatment. Measure key → heard / seen change per step on a private backend and player, through the
        installed and the dev launcher: the launcher's bash, .NET's start, `ActionForward` (a `/health` request, then
@@ -55,6 +61,14 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
 45. [ ] probe-filters `search:keep` fails under load and passes alone (twice in the flake log): at 840 px, after a blur
        holding "k1" the search reads folded where it should stay open. Find whether the blur lands before the held query
        is seen (an order the load exposes) and fix it, or delete the cell if a cheaper one guards the same.
+47. [ ] Three faults in the nightly's own checks: the motion-off recorder (`app/shell/motion-off.js`) looks a
+       transition's or an animation's effect up with `ev.target.getAnimations()`, which holds no ::before / ::after
+       effect, so nothing moving on a pseudo-element is ever reported (needs `{ subtree: true }` matched on
+       `effect.pseudoElement`; a planted ::after case in probe-look `judge:planted`); `app/shell/motion-off-judge.js`
+       swallows a failed JSONL write, the run's only gate, so the run passes; and `probe-preview.js` is a stand-alone
+       diagnostic (it takes a URL) that `.claude/skills/ui-verify/SKILL.md` lists among the matrix's probes and
+       `scripts/matrix-cells-for.sh` doesn't name: run with `--probe` it dies before its first cell and the run waits
+       out its 90-minute ceiling. List it with the diagnostics, out of the skill's probe list.
 4. [ ] (owner) Browse feels slow: the rest, now that the card pictures wait on neither the resolver nor each other
        (`scripts/test-card-pictures.sh`, matrix `browse:gifAfterStill`), a search's way back and a search made again
        show the list kept from lately (probe-steam `browse:recent`) and the placeholders ask nothing in a search's typing
