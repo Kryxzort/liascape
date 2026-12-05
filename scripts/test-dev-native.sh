@@ -121,12 +121,15 @@ else
   # a foreground run (dev.sh) while another build holds the lock waits for it, then checks again and builds what is
   # still stale, instead of going on with old binaries
   touch "$R/src/tray/src/main.rs"; sleep 0.05
-  flock "$XDG_RUNTIME_DIR/liascape-native-build.lock" sleep 2 & holder=$!
-  sleep 0.3
-  t0=$(date +%s%N); run; ms=$(( ($(date +%s%N) - t0) / 1000000 ))
-  wait "$holder"
-  [ $code = 0 ] && [ "$ms" -ge 1500 ] && grep -q "waiting for it" <<<"$out" && [ "$(calls)" = "tray " ] \
-    && ok "a foreground run waits for a held build lock (${ms} ms), then builds what is stale" || bad "foreground wait: exit $code after ${ms} ms, calls '$(calls)': $out"
+  # the holder keeps the lock until the waiter has said it waits: lock order, not a sleep's length, decides
+  rm -f "$T/held" "$T/release"
+  flock "$XDG_RUNTIME_DIR/liascape-native-build.lock" bash -c 'touch "$1/held"; for _ in $(seq 300); do [ -f "$1/release" ] && exit 0; sleep 0.05; done' _ "$T" & holder=$!
+  for _ in $(seq 200); do [ -f "$T/held" ] && break; sleep 0.05; done
+  ( for _ in $(seq 300); do grep -q "waiting for it" "$T/wait.out" 2>/dev/null && break; sleep 0.05; done; touch "$T/release" ) & releaser=$!
+  : > "$STUB_CARGO_LOG"; bash "$NB" > "$T/wait.out" 2>&1; code=$?; out=$(<"$T/wait.out")
+  wait "$holder" "$releaser"
+  [ $code = 0 ] && grep -q "waiting for it" <<<"$out" && [ "$(calls)" = "tray " ] \
+    && ok "a foreground run waits for a held build lock, then builds what is stale" || bad "foreground wait: exit $code, calls '$(calls)': $out"
   run
   [ -z "$(calls)" ] && ok "after the wait: up to date" || bad "after the wait: calls '$(calls)'"
 
