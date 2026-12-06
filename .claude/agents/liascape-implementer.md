@@ -29,6 +29,8 @@ table); they bind you. The session that started you lands your branch with `scri
 - Work test-first: show each new check RED on the old code, then GREEN (`.claude/rules/testing.md`).
 - A UI change follows the checklist at the top of `.claude/rules/ui/design.md`, gets a probe cell and is verified with
   the `ui-verify` skill.
+- `npm run lint` checks a UI change's colours, and the nightly run checks glow-off and motion-off stillness for the whole
+  app: give it no theme, glow-off or motion-off stillness cell of its own (`.claude/rules/ui/design.md` § Proof).
 
 ## Keep your context small
 Every call re-reads your whole context, so its size times your call count is what the task costs; most of an agent's

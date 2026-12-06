@@ -77,11 +77,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        a leave or a swap's fade wait for a judge that can tell what should have faded (a pop moves nothing, so the
        nightly judge can't see it); the mixed look cells' Latte and no-glow lines can go with them.
 
-44. [ ] Say the once-for-the-app look checks where a session reads them first: `.claude/agents/liascape-implementer.md`
-       § Build and test (`npm run lint` checks a UI change's colours; it needs no theme, glow-off or motion-off stillness
-       cell of its own) and `CLAUDE.md`'s UI matrix line (the nightly run passes `--nightly`). An agent doesn't edit
-       either file on another agent's word; `.claude/rules/ui/design.md` and `.claude/rules/testing.md` already say it.
-
 1. [ ] (owner) Scene wallpapers load faster — the rest (`src/player/tests/onmachine/scene_load.py`, private headless
        player). Plan for the first-ever load's compiles: `docs/superpowers/48-shader-compiles-plan.md`. Done: the worker loads the project beside its EGL setup (`--preload`); the fork's texture upload context
        and the Container's remembered lookups (in the pin since `ff7cf61`); the spare worker (`player.scene_spare`, skips
