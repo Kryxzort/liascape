@@ -170,20 +170,69 @@ public sealed class LiascapePlayerClient
         _ = Task.Run(() => { try { _ = ScenesAvailable; } catch (Exception ex) { Log($"scene word: {ex.Message}"); } finally { Volatile.Write(ref _wordKick, 0); } });
     }
     // The player's low-VRAM hold: how much video memory is free and how much it waits for before the wallpapers play
-    // again, null when nothing is held. Set from every hello's `vram_hold` and live from `vram.held` / `vram.released`
-    // (LiascapePlayerMedia.OnEvent); VramHoldChanged → the UI's notice (PlayerHelper.OnVramHold). Guard: adapter IT
-    // § "the low-VRAM hold is visible".
+    // again, null when nothing is held. Set from a hello's `vram_hold` / `vram_switch` (ApplyHelloVram) and live from
+    // the `vram.*` events (ApplyVramEvent); VramHoldChanged → the UI's notice (PlayerHelper.OnVramHold). Guard: adapter
+    // IT § "the low-VRAM hold is visible".
     public VramHoldInfo? VramHold { get; private set; }
     // raised (on the thread that read the change) when VramHold changes: the handler must not block
     public event Action<VramHoldInfo?>? VramHoldChanged;
     private readonly object _vramLock = new();
-    internal void ApplyVramHold(VramHoldInfo? hold)
+    // live low-VRAM events applied so far: a hello's snapshot is older than any that landed after the hello was asked
+    private long _vramEvents;
+    internal long VramEventsSeen { get { lock (_vramLock) return _vramEvents; } }
+    // fresh hellos asked in a row for snapshots turned down (ApplyHelloVram); reset by one applied
+    private int _vramRechecks;
+    private const int VramRecheckMax = 3;
+    // `live`: an event, always applied (and counted); else a hello asked when VramEventsSeen was `askedAt`. false = a
+    // hello's snapshot turned down that differs from what the events left
+    private bool SetVramHold(Func<VramHoldInfo?, VramHoldInfo?> next, bool live, long askedAt = 0)
     {
+        VramHoldInfo? hold;
         bool changed;
-        lock (_vramLock) { changed = !Equals(hold, VramHold); VramHold = hold; }
+        lock (_vramLock)
+        {
+            if (live) _vramEvents++;
+            else if (_vramEvents != askedAt) return Equals(next(VramHold), VramHold);
+            hold = next(VramHold);
+            changed = !Equals(hold, VramHold);
+            VramHold = hold;
+        }
         if (changed)
             try { VramHoldChanged?.Invoke(hold); } catch (Exception ex) { Log($"vram hold handler threw: {ex.Message}"); }
+        return true;
     }
+    // A hello's `vram_hold` / `vram_switch` (a backend that connects mid-hold, or a restarted player, learns it here),
+    // applied only when no low-VRAM event landed since the hello was asked: the request and the event connections race,
+    // so a hello answered just before `vram.switch_ended` can be read after it, and its snapshot would put the ended
+    // notice back on the now-playing line. A snapshot turned down that differs from what the events left asks again,
+    // off this thread (≤ VramRecheckMax in a row): an event that changes nothing (a `vram.switch_ended` over a hold left
+    // from a reconnect gap's missed `vram.released`) must not keep a stale notice up. Guard: player-selftest
+    // VramHelloRaceAssertions.
+    private void ApplyHelloVram(JsonElement result, long askedAt)
+    {
+        VramHoldInfo? snap = (result.TryGetProperty("vram_hold", out var vh) ? VramHoldOf(vh) : null)
+            ?? (result.TryGetProperty("vram_switch", out var vs) ? VramSwitchOf(vs) : null);
+        if (SetVramHold(_ => snap, live: false, askedAt))
+        {
+            Volatile.Write(ref _vramRechecks, 0);
+            return;
+        }
+        if (Interlocked.Increment(ref _vramRechecks) > VramRecheckMax) return;
+        _ = Task.Run(() => { try { Call("hello", null, 1000); } catch (LiascapePlayerException) { } });
+    }
+    // A live low-VRAM event (`vram.held` / `vram.waiting` / `vram.released` / `vram.switched` / `vram.switch_ended`, from
+    // the event thread) → VramHold. A hold let go for the lighter item (`vram.released {reason: switched}`) keeps that
+    // item's notice; a `vram.switched` that names none is the hold's still (`stand_in`, its numbers). Every one counts as
+    // landed, applied or not (a hello asked before it is older either way).
+    internal void ApplyVramEvent(string kind, JsonElement e) =>
+        SetVramHold(cur => kind switch
+        {
+            "vram.held" or "vram.waiting" => VramHoldOf(e),
+            "vram.released" when Prop(e, "reason") != "switched" => null,
+            "vram.switched" => VramSwitchOf(e) ?? VramHoldOf(e),
+            "vram.switch_ended" when cur?.StandIn == "switched" => null,
+            _ => cur,
+        }, live: true);
     // a `vram_hold` object (hello) or a `vram.held` event's fields → the hold; null when it isn't one
     public static VramHoldInfo? VramHoldOf(JsonElement e)
     {
@@ -455,6 +504,7 @@ public sealed class LiascapePlayerClient
             if (args != null) req["args"] = args;
             var bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(req) + "\n");
             long sentAt = Environment.TickCount64;
+            long vramAskedAt = cmd == "hello" ? VramEventsSeen : 0; // before it leaves (ApplyHelloVram)
             int gen2At = GC.CollectionCount(2);
             try
             {
@@ -499,9 +549,8 @@ public sealed class LiascapePlayerClient
                                 ApplyPlayerWord(result.TryGetProperty("scene_renderer_missing", out var rm) && rm.ValueKind == JsonValueKind.Object
                                     ? Prop(rm, "reason") : null);
                             }
-                            // its low-VRAM hold as it stands (a backend that connects mid-hold learns it here)
-                            ApplyVramHold((result.TryGetProperty("vram_hold", out var vh) ? VramHoldOf(vh) : null)
-                                ?? (result.TryGetProperty("vram_switch", out var vs) ? VramSwitchOf(vs) : null));
+                            // its low-VRAM hold as it stood when it answered, unless an event since says newer
+                            ApplyHelloVram(result, vramAskedAt);
                             if (PlayerPid != p)
                             {
                                 bool restarted = PlayerPid != null;

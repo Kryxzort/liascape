@@ -41,6 +41,7 @@ public static class LiascapePlayerSelfTest
             StartupGraceAssertions(fails);
             StartArgsAssertions(fails);
             RendererLatchAssertions(fails);
+            VramHelloRaceAssertions(fails);
             if (fails.Count == 0) QueueDepthAssertions(fails);
             if (fails.Count == 0) VramCapRaceAssertions(fails);
             if (fails.Count == 0) VramLearnAssertions(fails);
@@ -2010,6 +2011,130 @@ public static class LiascapePlayerSelfTest
             }
         }
         catch (Exception e) { fails.Add($"startup: {e.GetType().Name}: {e.Message}"); }
+        finally { try { Directory.Delete(tmp, true); } catch { } }
+    }
+
+    // ---- a hello's low-VRAM snapshot never undoes a live low-VRAM event (the now-playing line's notice) -----------------
+    // A `hello` answers on the request connection, the `vram.*` events come on the event connection: a hello answered
+    // just before `vram.switch_ended` (or `vram.released`) used to be applied after that event, putting the ended notice
+    // back on the now-playing line until the next event. A fake player here applies the live event (as the event thread
+    // does) after the hello was asked and before its answer, which still carries the older snapshot. And a restarted
+    // player's hello (a new pid, no `vram_switch`: the player keeps no notice over a restart) clears the notice.
+    private sealed class ScriptedPlayer : IDisposable
+    {
+        private readonly Socket _l;
+        public string Path { get; }
+        // the `result` object answered to each command
+        public volatile Func<string, string> Result = _ => "{}";
+        // runs after a request was read, before its answer is sent
+        public volatile Action<string>? BeforeAnswer;
+        public ScriptedPlayer(string path)
+        {
+            Path = path;
+            _l = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+            _l.Bind(new UnixDomainSocketEndPoint(path));
+            _l.Listen(16);
+            new Thread(() =>
+            {
+                while (true)
+                {
+                    Socket c;
+                    try { c = _l.Accept(); } catch { return; }
+                    new Thread(() => Serve(c)) { IsBackground = true }.Start();
+                }
+            }) { IsBackground = true }.Start();
+        }
+        private void Serve(Socket c)
+        {
+            try
+            {
+                using var ns = new NetworkStream(c, ownsSocket: true);
+                using var rd = new StreamReader(ns);
+                string? line;
+                while ((line = rd.ReadLine()) != null)
+                {
+                    using var doc = JsonDocument.Parse(line);
+                    var id = doc.RootElement.GetProperty("id").GetInt64();
+                    var cmd = doc.RootElement.GetProperty("cmd").GetString() ?? "";
+                    BeforeAnswer?.Invoke(cmd);
+                    ns.Write(System.Text.Encoding.UTF8.GetBytes($"{{\"id\":{id},\"ok\":true,\"result\":{Result(cmd)}}}\n"));
+                }
+            }
+            catch { }
+        }
+        public void Dispose() { try { _l.Dispose(); } catch { } try { File.Delete(Path); } catch { } }
+    }
+
+    private static void VramHelloRaceAssertions(List<string> fails)
+    {
+        var tmp = Path.Combine("/tmp", $"lsp-vramrace-{Environment.ProcessId}");
+        Directory.CreateDirectory(tmp);
+        try
+        {
+            using var fake = new ScriptedPlayer(Path.Combine(tmp, "p.sock"));
+            var client = new LiascapePlayerClient(fake.Path) { AutoSpawn = false };
+            int pid = Environment.ProcessId;
+            const string Switched = """{"program":"prog:main","from":"/nowhere/workshop/123/","to":"/nowhere/a.png","reason":"low_vram"}""";
+            const string Held = """{"free_mib":300,"needed_mib":4368,"sources":["src1"]}""";
+            string Hello(string? vram) => $"{{\"pid\":{pid},\"capabilities\":[]{vram}}}";
+            void Live(string kind, string fields)
+            {
+                using var d = JsonDocument.Parse(fields);
+                client.ApplyVramEvent(kind, d.RootElement);
+            }
+            string Now() => client.VramHold is { } h ? $"{h.StandIn ?? "held"} {h.FreeMib}/{h.NeededMib}" : "null";
+            // `before`: the raced hello's (older) answer; `after`: the player's state once the event happened, what any
+            // later hello answers. The snapshot turned down differs from what the events left, so the client asks once
+            // more (a missed event can leave the line wrong: an event that changes nothing still turns a hello down).
+            void HelloRacing(string? before, string? after, string kind, string fields, Func<bool> settled)
+            {
+                int served = 0;
+                fake.Result = cmd => cmd != "hello" ? "{}" : Hello(Interlocked.Increment(ref served) == 1 ? before : after);
+                // the event lands once, after this hello was asked and before its (older) answer
+                int once = 0;
+                fake.BeforeAnswer = cmd => { if (cmd == "hello" && Interlocked.Exchange(ref once, 1) == 0) Live(kind, fields); };
+                client.Call("hello", null, 2000);
+                fake.BeforeAnswer = null;
+                var sw = Stopwatch.StartNew();
+                while ((Volatile.Read(ref served) < 2 || !settled()) && sw.ElapsedMilliseconds < 2000) Thread.Sleep(10);
+                if (Volatile.Read(ref served) < 2) fails.Add($"vram race ({kind}): no fresh hello after the turned-down snapshot ({Now()})");
+            }
+
+            // a hello with nothing racing it: its snapshot is the notice (a backend that connects mid-switch learns it)
+            fake.Result = cmd => cmd == "hello" ? Hello($",\"vram_switch\":{Switched}") : "{}";
+            client.Call("hello", null, 2000);
+            if (client.VramHold?.StandIn != "switched") { fails.Add($"vram race: a hello's vram_switch alone → {Now()}, want the lighter item's notice"); return; }
+            // `vram.switch_ended` after the hello was asked, its answer still naming the lighter item
+            HelloRacing($",\"vram_switch\":{Switched}", null, "vram.switch_ended", """{"reason":"moved_on","program":"prog:main"}""", () => client.VramHold == null);
+            if (client.VramHold != null) fails.Add($"vram race: a hello answered just before vram.switch_ended put the notice back ({Now()}), want null");
+            // the hold: `vram.released` after the hello was asked, its answer still holding
+            fake.Result = cmd => cmd == "hello" ? Hello($",\"vram_hold\":{Held}") : "{}";
+            client.Call("hello", null, 2000);
+            if (client.VramHold?.NeededMib != 4368) { fails.Add($"vram race: a hello's vram_hold alone → {Now()}, want the hold"); return; }
+            HelloRacing($",\"vram_hold\":{Held}", null, "vram.released", """{"reason":"free"}""", () => client.VramHold == null);
+            if (client.VramHold != null) fails.Add($"vram race: a hello answered just before vram.released put the hold back ({Now()}), want null");
+            // …and the other way: a hello answered just before `vram.held` never clears the hold that event set
+            HelloRacing(null, $",\"vram_hold\":{Held}", "vram.held", Held, () => client.VramHold?.NeededMib == 4368);
+            if (client.VramHold?.NeededMib != 4368) fails.Add($"vram race: a hello answered just before vram.held cleared the hold ({Now()}), want it held");
+            // a hold left over from a reconnect gap (its `vram.released` missed), then a `vram.switch_ended` that changes
+            // nothing lands while the reconnect's hello is asked: that hello is turned down, the fresh one clears the line
+            HelloRacing(null, null, "vram.switch_ended", """{"reason":"moved_on","program":"prog:main"}""", () => client.VramHold == null);
+            if (client.VramHold != null) fails.Add($"vram race: a stale hold outlived a turned-down hello ({Now()}), want null");
+            Live("vram.held", Held);
+            // a later hello with nothing racing it is applied again (its snapshot is the truth from then on)
+            fake.Result = cmd => cmd == "hello" ? Hello(null) : "{}";
+            client.Call("hello", null, 2000);
+            if (client.VramHold != null) fails.Add($"vram race: a quiet hello after a raced one → {Now()}, want null (applied)");
+
+            // a player restart while the lighter item's notice shows: the new player's hello names none → the line drops it
+            Live("vram.switched", Switched);
+            if (client.VramHold?.StandIn != "switched") { fails.Add($"vram restart: vram.switched → {Now()}, want the notice"); return; }
+            pid = 0x3FFFFFF0; // a new compositor pid
+            client.Call("hello", null, 2000);
+            if (client.PlayerPid != pid) fails.Add($"vram restart: the restarted player's hello left PlayerPid {client.PlayerPid}");
+            if (client.VramHold != null) fails.Add($"vram restart: the notice outlived a player restart ({Now()}), want null");
+        }
+        catch (Exception e) { fails.Add($"vram race: {e.GetType().Name}: {e.Message}"); }
         finally { try { Directory.Delete(tmp, true); } catch { } }
     }
 

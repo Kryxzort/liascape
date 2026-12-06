@@ -1343,10 +1343,146 @@ fn scene_dir_survives_a_restore() {
 /// The fake VRAM sampler's next reading (`LIASCAPE_PLAYER_VRAM_PROBE=fake:<file>`): an 8 GiB card
 /// with `free` MiB free, written via a rename (a sample never reads half a file).
 fn write_vram(file: &Path, free: f64) {
+    write_vram_procs(file, free, &[]);
+}
+
+/// `write_vram` with per-process use (pid, MiB): what our own processes hold.
+fn write_vram_procs(file: &Path, free: f64, procs: &[(u64, f64)]) {
+    let procs: serde_json::Map<String, Value> =
+        procs.iter().map(|(p, m)| (p.to_string(), json!(m))).collect();
     let tmp = file.with_extension("tmp");
-    std::fs::write(&tmp, json!({"total_mib": 8192, "free_mib": free, "procs": {}}).to_string())
+    std::fs::write(&tmp, json!({"total_mib": 8192, "free_mib": free, "procs": procs}).to_string())
         .unwrap();
     std::fs::rename(&tmp, file).unwrap();
+}
+
+/// `hello` until `pred` holds (≤ `within`), the last answer in the failure.
+fn wait_hello(sup: &Sup, within: Duration, what: &str, pred: impl Fn(&Value) -> bool) -> Value {
+    let t = Instant::now();
+    let mut last = Value::Null;
+    loop {
+        if let Some(h) = sup.hello() {
+            if pred(&h) {
+                return h;
+            }
+            last = h;
+        }
+        assert!(t.elapsed() < within, "{what}: never within {within:?}; last hello {last}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// `logs` until `n` events of `kind` are in the player's ring (≤ 10 s).
+fn wait_log(c: &mut Client, kind: &str, n: usize, what: &str) {
+    let t = Instant::now();
+    while c.logs(kind).len() < n {
+        assert!(t.elapsed() < Duration::from_secs(10), "{what}: no {kind}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The running scene worker's pid (`probe workers`), once it has one.
+fn worker_pid(c: &mut Client) -> u64 {
+    let t = Instant::now();
+    loop {
+        let w = c.ok("probe", json!({"name": "workers"}));
+        if let Some(p) = w["workers"][0]["pid"].as_u64().filter(|p| *p != 0) {
+            return p;
+        }
+        assert!(t.elapsed() < Duration::from_secs(10), "no scene worker: {w}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The low-VRAM rule across a player restart: nothing of it is saved, so the restarted player
+/// judges memory afresh. (a) A crash while the hold holds (`stop` mode), memory still low: the
+/// new player holds again. (b) A crash while `switch` mode's lighter item plays (its note in
+/// `hello.vram_switch`), memory free enough: the new player restores the lighter item and
+/// keeps no note (`vram_switch` null, so the backend's hello on the restart clears the
+/// now-playing line's notice) and no hold.
+#[test]
+fn low_vram_hold_and_switch_note_across_a_restart() {
+    let serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    if !can_run() {
+        return;
+    }
+    let root = new_root();
+    let file = root.join("vram.json");
+    write_vram(&file, 6000.0);
+    let probe = format!("fake:{}", file.display());
+    let mut sup = Sup::spawn_in(
+        root,
+        &[],
+        &[
+            ("LIASCAPE_PLAYER_ALLOW_SYNTHETIC_SCENES", "1"),
+            ("LIASCAPE_PLAYER_VRAM_PROBE", &probe),
+            ("LIASCAPE_PLAYER_VRAM_TIMING", "50,300,600,200,1000,1500"),
+        ],
+        Some(serial),
+        true,
+    );
+    use liascape_player::scene::synthetic::SyntheticSpec;
+    let scene = common::synthetic_scene("sup-vram-restart", &SyntheticSpec::default());
+    let (scene, pic) = (s(&scene).to_string(), s(&common::solid_png("sup_vram_restart", [255, 0, 0])).to_string());
+    let mut c = sup.client();
+    c.ok(
+        "create",
+        json!({"kind": "program", "id": "prog:main", "props": {
+            "items": [{"path": scene, "props": {"kind": "scene"}}, {"path": pic}],
+            "seed": 1, "mode": "timer", "interval_ms": 60000,
+        }}),
+    );
+    c.ok("program.play", json!({"id": "prog:main", "from": "index", "index": 0}));
+    let pid = worker_pid(&mut c);
+    sup.wait_snapshot(SNAPSHOT_WAIT, |sn| {
+        snap_has_path(sn, &scene) && sn["programs"].as_array().is_some_and(|p| !p.is_empty())
+    });
+
+    // (a) held (`stop`, the default), then the crash with memory still low
+    write_vram_procs(&file, 300.0, &[(pid, 3600.0)]);
+    wait_hello(&sup, Duration::from_secs(5), "the hold", |h| !h["vram_hold"].is_null());
+    drop(c);
+    sup.crash(libc::SIGSEGV);
+    let mut c = sup.client();
+    let h = wait_hello(&sup, Duration::from_secs(10), "the hold again after the restart", |h| {
+        !h["vram_hold"].is_null()
+    });
+    assert_eq!(h["pid"].as_u64(), Some(sup.pid as u64), "held by the restarted player: {h}");
+    wait_log(&mut c, "vram.held", 1, "the restarted player saying it holds");
+
+    // free again → it lets go; then `switch` mode puts the picture in the scene's place
+    write_vram(&file, 6000.0);
+    wait_hello(&sup, Duration::from_secs(10), "the release", |h| h["vram_hold"].is_null());
+    c.ok("set", json!({"path": "player.vram_low_mode", "value": "switch"}));
+    let pid = worker_pid(&mut c);
+    write_vram_procs(&file, 300.0, &[(pid, 3600.0)]);
+    // this player's second stop (its first was the hold after the restart)
+    wait_log(&mut c, "vram.stopped", 2, "the stop under low VRAM");
+    write_vram(&file, 1500.0);
+    let h = wait_hello(&sup, Duration::from_secs(10), "the lighter item's note", |h| {
+        h["vram_switch"]["to"] == json!(pic) && h["vram_hold"].is_null()
+    });
+    assert_eq!(h["vram_switch"]["from"], json!(scene), "{h}");
+    sup.wait_snapshot(SNAPSHOT_WAIT, |sn| snap_has_path(sn, &pic) && !snap_has_path(sn, &scene));
+
+    // (b) the crash while the note shows, memory not low (1500 of 8192 free)
+    drop(c);
+    let (h, _) = sup.crash(libc::SIGSEGV);
+    assert_eq!((&h["vram_switch"], &h["vram_hold"]), (&Value::Null, &Value::Null), "no note over a restart: {h}");
+    let mut c = sup.client();
+    // past the enter hold and switch_after: still no hold, no note, the picture plays on
+    std::thread::sleep(Duration::from_millis(2000));
+    let h = sup.hello().expect("hello");
+    assert_eq!((&h["vram_switch"], &h["vram_hold"]), (&Value::Null, &Value::Null), "{h}");
+    assert!(c.logs("vram.").is_empty(), "the restarted player's rule stayed quiet: {:?}", c.logs("vram."));
+    let st = c.state();
+    assert!(
+        ["VIRTUAL-1", "VIRTUAL-2"].iter().all(|o| {
+            let id = content(&st, o);
+            !id.is_empty() && st["graph"][&id]["path"] == json!(pic)
+        }),
+        "the lighter item restored: {st}"
+    );
 }
 
 /// A low-VRAM hold that engages while a restored layer waits for its scene keeps the wait

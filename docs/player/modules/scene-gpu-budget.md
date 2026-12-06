@@ -149,6 +149,11 @@ only when its sources change), `vram.waiting` (Debug, so subscribers get it and 
 free VRAM moved 32 MiB) and `vram.released {reason: free | no_sample | off | stopped}`. The backend shows it on
 the now-playing line (WS `vram-hold`, `/current.vramHold`).
 
+Nothing of the rule is in the snapshot: a restarted player judges memory afresh (it holds again after the enter
+hold if memory is still low) and keeps no `switch` note, so its `hello.vram_switch` is null and the backend's
+hello on the restart clears the notice; the rotation comes back on the lighter item. Guard:
+`tests/supervise.rs::low_vram_hold_and_switch_note_across_a_restart`.
+
 ## Worker CPU
 
 The `workers` probe's `cpu` (the worker's `utime + stime` from `/proc/<pid>/task/*/stat`, threads summed by name,

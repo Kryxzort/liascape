@@ -11,13 +11,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        from a single wallpaper and from a playing playlist). Left: the owner's own window, playlist and monitors, and a Play
        while the player isn't running (the bench's cold runs timed no switch: the player's event log restarts with it). A
        real scene's load is item 1.
-39. [ ] Low VRAM's "Switch to a lighter one" across a player restart: a hermetic test that a restart while the hold
-       holds, and while the lighter wallpaper's notice shows, comes back right (the hold engages again if memory is still
-       low; the notice isn't kept over a restart, so the now-playing line drops it). The rest of the mode is built and
-       guarded (`tests/program.rs::low_vram_switch_goes_to_the_next_item_that_fits`). Also: a `hello` answered just
-       before a `vram.switch_ended` (or `vram.released`) event can put the ended notice back on the now-playing line
-       (`LiascapePlayerClient` applies the hello's `vram_hold` / `vram_switch` snapshot after the live event); apply a
-       hello's snapshot only when no low-VRAM event landed since it was asked.
 4. [ ] (owner) Browse feels slow: the rest, now that the card pictures wait on neither the resolver nor each other
        (`scripts/test-card-pictures.sh`, matrix `browse:gifAfterStill`), a search's way back and a search made again
        show the list kept from lately (probe-steam `browse:recent`) and the placeholders ask nothing in a search's typing
