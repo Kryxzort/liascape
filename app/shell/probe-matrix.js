@@ -1029,7 +1029,7 @@ C["browse:gifAfterStill"] = { states: ["idle"], noSwitch: true, async run(c) {
 // Staged: Card previews → Always animate ("Not hovered": the gif); Wallpaper Engine (Local)'s list is a stubbed page of 200
 // cards with remote animated previews (the backend refuses near.invalid at once: each still is in as an error, the gif
 // asked after it); the cards' boxes against the grid's view at rest, then again two screens further down. RED when a still
-// is asked for a card more than one screen below or above the view, or a gif for a card off screen.
+// is asked for a card more than half a screen below or above the view, or a gif for a card off screen.
 C["browse:nearStills"] = { states: ["idle"], noSwitch: true, async run(c) {
     const ws = path.join(path.dirname(path.dirname(path.dirname(path.dirname(K[0])))), "we-near"), d = path.join(ws, "9105");
     fs.mkdirSync(d, { recursive: true });
@@ -1051,7 +1051,7 @@ C["browse:nearStills"] = { states: ["idle"], noSwitch: true, async run(c) {
       return [...sc.querySelectorAll(".card.lib")].map((x) => { const r = x.getBoundingClientRect(), n = /ns-(\\d+)/.exec(x.dataset.key ?? "")?.[1];
         return n && { n, below: (r.top - b.bottom) / h, above: (b.top - r.bottom) / h }; }).filter(Boolean); })()`);
     const judge = (bx, asked, gifs) => {
-      const far = bx.filter((x) => asked.has(x.n) && (x.below > 1 || x.above > 1)).map((x) => x.n);
+      const far = bx.filter((x) => asked.has(x.n) && (x.below > 0.5 || x.above > 0.5)).map((x) => x.n);
       const off = bx.filter((x) => gifs.has(x.n) && (x.below >= 0 || x.above >= 0)).map((x) => x.n);
       return { asked: asked.size, gifs: gifs.size, far, off, farCards: bx.filter((x) => x.below > 1).length };
     };
