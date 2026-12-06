@@ -179,3 +179,4 @@ https://github.com/gl-transitions/gl-transitions — MIT (`transitions/LICENSE.g
 | lwe | `0145-video-declare-the-CUDA-types-FFmpeg-9.1-s-hwcontext_.patch` | video: declare the CUDA types FFmpeg 9.1's hwcontext_cuda.h names | ours | Kryxzort <101042137+Kryxzort@users.noreply.github.com> |
 | lwe | `0146-usertexture-play-an-animated-GIF-the-host-sets-as-a-.patch` | usertexture: play an animated GIF the host sets as a slot's picture | ours | Kryxzort <101042137+Kryxzort@users.noreply.github.com> |
 | lwe | `0147-usertexture-a-picture-the-host-sets-while-the-scene-.patch` | usertexture: a picture the host sets while the scene plays shows at once | ours | Kryxzort <101042137+Kryxzort@users.noreply.github.com> |
+| lwe | `0148-usertexture-a-picked-picture-reads-in-its-own-format.patch` | usertexture: a picked picture reads in its own format | ours | Kryxzort <101042137+Kryxzort@users.noreply.github.com> |

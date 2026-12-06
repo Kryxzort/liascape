@@ -6015,6 +6015,100 @@ static bool usertexture_follows_a_live_pick () {
     return true;
 }
 
+// a TEXV0005 / TEXB0003 R8 texture (format 9), `w` x `h` of one grey `value`, no interpolation, clamped
+static std::string r8_texture (int w, int h, unsigned char value) {
+    MdlWriter t;
+    t.out = std::string ("TEXV0005", 8) + '\0' + std::string ("TEXI0001", 8) + '\0';
+    t.u32 (9).u32 (1 | 2).u32 (w).u32 (h).u32 (w).u32 (h).u32 (0);
+    t.out += std::string ("TEXB0003", 8) + '\0';
+    t.u32 (1).u32 (0xffffffff);
+    t.u32 (1).u32 (w).u32 (h).u32 (0).u32 (w * h).u32 (w * h);
+    for (int i = 0; i < w * h; i++) {
+        t.u8 (value);
+    }
+    return t.out;
+}
+
+// the GL program names alive in the context's share group (a pass that rebuilds its program makes a new one)
+static std::vector<unsigned int> live_programs () {
+    using IsProgram = unsigned char (*) (unsigned int);
+    const auto isProgram = reinterpret_cast<IsProgram> (eglGetProcAddress ("glIsProgram"));
+    std::vector<unsigned int> names;
+    for (unsigned int name = 1; name < 8192; name++) {
+        if (isProgram (name)) {
+            names.push_back (name);
+        }
+    }
+    return names;
+}
+
+// a picture picked into a `formatcombo` slot while the scene plays reads in its own format: WE defines TEX<n>FORMAT
+// from the texture bound at the slot, so a pick of another format rebuilds the pass's program, and a pick of the
+// same format keeps it. The slot's shader reads an R8 texture as .rrrr (common_fragment.h's FORMAT_R8). A slot whose
+// own texture is an R8 mask (grey 120) takes an RGBA picture (200 40 10), a second one (no new program), none again
+// (the mask) and the first again; a slot whose own texture is RGBA white takes the R8 mask by its asset name, then
+// a picture, then none. Unpatched the combo stayed the build's: the picture read 200 200 200, the mask 120 0 0
+static bool usertexture_follows_a_picks_format () {
+    if (!script_tests_can_run ()) {
+        return true;
+    }
+    const auto run = [] (const std::string& own, const std::vector<std::pair<std::string, std::array<int, 3>>>& picks) {
+        const std::string dir = camera_scene ("\"zoom\":1", b9_object (1, 16),
+            "\"picked\":{\"type\":\"scenetexture\",\"value\":\"\",\"text\":\"t\"}");
+        b9_layer (dir, "uniform sampler2D g_Texture1; // {\"material\":\"mask\",\"formatcombo\":true}\n",
+                  "vec4 c = texSample2D(g_Texture1, vec2(0.5, 0.5));\n#if TEX1FORMAT == 9\n\tc = c.rrrr;\n#endif\n"
+                  "\tgl_FragColor = vec4(c.rgb, 1.0);");
+        write_file (dir + "/materials/b9.json", "{\"passes\":[{\"shader\":\"b9\",\"cullmode\":\"nocull\",\"depthtest\":\"disabled\","
+                                                "\"depthwrite\":\"disabled\",\"blending\":\"normal\",\"textures\":[\"util/white\",\""
+                                                + own + "\"],\"usertextures\":[null,\"picked\"]}]}\n");
+        write_file (dir + "/materials/mask.tex", r8_texture (4, 4, 120));
+        mkdir ((dir + "/files").c_str (), 0755);
+        const std::string files = dir + "/files/";
+        write_file (files + "tint.png", solid_png (6, 4, 200, 40, 10));
+        write_file (files + "leaf.png", solid_png (3, 3, 10, 200, 40));
+        ScriptRig rig;
+        rig.extra = { "materials/mask.tex", "files/tint.png", "files/leaf.png" };
+        CHECK (rig.open (dir), "load/build of %s failed", dir.c_str ());
+        rig.step ();
+        auto px = b9_pixel (rig);
+        printf ("    own %s: %d %d %d", own.c_str (), px[0], px[1], px[2]);
+        const int want = own == "mask" ? 120 : 255;
+        bool ok = near (px[0], want) && near (px[1], want) && near (px[2], want);
+        std::string failed = ok ? "" : "own";
+        std::vector<unsigned int> programs = live_programs ();
+        std::string previous = own;
+        for (const auto& [value, colour] : picks) {
+            // a picture by its file's path, the mask by its asset name, none as ""
+            const std::string path = value.empty () || value == "mask" ? value : files + value;
+            CHECK (wp_project_property_set_value_by_name (rig.p, "picked", path.c_str ()), "setting picked to %s failed",
+                   path.c_str ());
+            rig.step ();
+            px = b9_pixel (rig);
+            const std::vector<unsigned int> now = live_programs ();
+            const bool sameFormat = (previous == "tint.png" || previous == "leaf.png") && (value == "tint.png" || value == "leaf.png");
+            printf (", %s %d %d %d%s", value.empty () ? "none" : value.c_str (), px[0], px[1], px[2],
+                    now == programs ? "" : " (new program)");
+            if (!(near (px[0], colour[0]) && near (px[1], colour[1]) && near (px[2], colour[2]))) {
+                ok = false;
+                failed += " " + (value.empty () ? std::string ("none") : value);
+            }
+            if (sameFormat && now != programs) {
+                ok = false;
+                failed += " " + value + "(rebuilt on a same-format pick)";
+            }
+            programs = now;
+            previous = value.empty () ? own : value;
+        }
+        printf ("\n");
+        CHECK (ok, "a pick didn't read in its own format on the slot whose own texture is %s:%s", own.c_str (), failed.c_str ());
+        return true;
+    };
+    const std::array<int, 3> tint { 200, 40, 10 }, leaf { 10, 200, 40 }, mask { 120, 120, 120 }, white { 255, 255, 255 };
+    const bool fromMask = run ("mask", { { "tint.png", tint }, { "leaf.png", leaf }, { "", mask }, { "tint.png", tint } });
+    const bool fromWhite = run ("util/white", { { "mask", mask }, { "tint.png", tint }, { "", white } });
+    return fromMask && fromWhite;
+}
+
 // IAnimationLayer on a puppet: count, by name and index (the same object), fps / frameCount / name, pause / play /
 // isPlaying, rate, a script on the animation layer's visible sees it as thisObject, createAnimationLayer /
 // destroyAnimationLayer, addEndedCallback fires as a fast loop wraps; the bones: count, index, parent, a local
@@ -9156,6 +9250,7 @@ int main (int argc, char** argv) {
     run ("usertexture_plays_a_video_file", usertexture_plays_a_video_file);
     run ("usertexture_plays_an_animated_gif", usertexture_plays_an_animated_gif);
     run ("usertexture_follows_a_live_pick", usertexture_follows_a_live_pick);
+    run ("usertexture_follows_a_picks_format", usertexture_follows_a_picks_format);
     run ("unset_slots_are_not_missing", unset_slots_are_not_missing);
     run ("effect_visible_is_live", effect_visible_is_live);
     run ("clampuvs_clamps_the_composite", clampuvs_clamps_the_composite);

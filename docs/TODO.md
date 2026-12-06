@@ -325,10 +325,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       setups the built-in triggers/actions can't express (scripting for advanced users is the escape hatch).
 
 ## liascape-player
-- [ ] A picture picked into a scene's picture slot while the scene plays shows in the format the slot's own texture
-      had when the scene opened: a slot whose own texture is single-channel (a mask) reads the picked RGBA picture as
-      one channel until the scene opens again. The LWE core compiles a slot's `TEXnFORMAT` shader combo at the build
-      (`CPass::rebindUserTextures` swaps the texture, not the program); rebuild the pass's program on a format change.
 - [ ] A PipeWire restart can wedge an mpv core for good (about 1 kill in 6 under load): the audio bus reconnects but
       that player's mpv stays stuck (found hardening `i7_bus_reconnects_after_pipewire_restart`). Find why the core
       wedges; then the test can detect it (a `sources {mpv: false}` probe skipping the synchronous mpv reads, an

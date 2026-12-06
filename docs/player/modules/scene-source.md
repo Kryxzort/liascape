@@ -103,10 +103,13 @@ gaps only ever supersedes; choose gaps by condition.
   gives the unit's own texture back (logged, `missing_asset`). The unit's resolution and texel uniforms follow the new
   texture, a video or animated GIF starts or stops counting as one the pass plays (`trackVideoTextures`), and a
   replaced file no pass holds any more leaves the texture cache with its pixels or decoder
-  (`TextureCache::forget`, `RenderContext::forgetFileTexture`: only a host's absolute path). Not followed live: a
-  slot's `TEXnFORMAT` shader combo, compiled at the build from the texture it had then (a slot whose own texture is
-  single-channel reads a picked RGBA picture in that format until the scene opens again). Guards: host_api_test
-  `usertexture_follows_a_live_pick`, `usertexture_plays_an_animated_gif`.
+  (`TextureCache::forget`, `RenderContext::forgetFileTexture`: only a host's absolute path). A slot's
+  `TEXnFORMAT` combo (and its `components` combos) is compiled into the pass's program from the texture bound there,
+  so the pass records each such slot's format at the build (`CPass` `m_compiledFormats`) and a pick of another format
+  (an RGBA picture where a single-channel mask was, or back) builds the program again (`CPass::rebuildProgram`: same
+  attribute locations, every uniform moved to the new program by name, the old one deleted; a failed compile keeps
+  the old program). A pick of the same format keeps the program: only the texture changes. Guards: host_api_test
+  `usertexture_follows_a_live_pick`, `usertexture_follows_a_picks_format`, `usertexture_plays_an_animated_gif`.
 - **Who sets one.** A Workshop preset's own `files/<name>` (resolved against the preset folder, the backend's
   `SceneProperties.PresetImage`), or a file the user picked: the backend copies it into
   `<data>/scene-files/<pick id>/<name>` (`Helpers/SceneFiles.cs`) and sends that copy's path; nothing else names a
