@@ -424,6 +424,25 @@ X
 o=$(python3 -I "$ROOT/scripts/arm-cell-counts.py" --check 20 "$C2" 2>&1); rc=$?
 [ $rc = 1 ] && grep -q 'big: 21 cells of other probes (fy=21)' <<<"$o" && grep -q 'lost: probe-fy.js selects `mystery:${q}`' <<<"$o" \
   && ok "a parenthesised loop is counted, an unlisted one fails the check naming probe and template" || bad "fixture 2 --check: rc=$rc: $o"
+# fail closed: a placeholder that isn't a bound identifier (`${k + 1}`) and a helper naming its cell with two parameters are
+# unresolved, and a probe with any unresolved template can't be selected from at all: an arm naming only its resolved cell
+# fails too, and so does a whole-probe arm, each naming the templates
+C3=$T/count3; mkdir -p "$C3/scripts" "$C3/app/shell"
+cat > "$C3/app/shell/probe-fz.js" <<'X'
+for (const k of [1, 2]) { await cell(`shift:${k + 1}`, async () => {}); }
+async function pair(a, b) { await cell(`pair:${a}:${b}`, async () => {}); }
+await pair("x", "y"); await pair("p", "q");
+for (const m of ["on", "off"]) { await cell(`fine:${m}`, async () => {}); }
+X
+cat > "$C3/scripts/matrix-cells-for.sh" <<'X'
+case "$f" in
+  narrow) runs probe-fz.js 'fine:' ;;
+  whole) runs probe-fz.js ;;
+  esac
+X
+o=$(python3 -I "$ROOT/scripts/arm-cell-counts.py" --check 20 "$C3" 2>&1); rc=$?
+[ $rc = 1 ] && for a in narrow whole; do for t in 'shift:${k + 1}' 'pair:${a}:${b}'; do grep -qF "$a: probe-fz.js selects \`$t\`" <<<"$o" || rc=9; done; done
+[ $rc = 1 ] && ok "an unresolved template fails every arm selecting from its probe, naming it" || bad "fixture 3 --check: rc=$rc: $o"
 o=$(python3 -I "$ROOT/scripts/arm-cell-counts.py" --check 20 "$ROOT" 2>&1) \
   && ok "no arm of matrix-cells-for.sh runs more than 20 cells of other probes, each named cell exists" || bad "arms over the cap: $o"
 

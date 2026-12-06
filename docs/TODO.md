@@ -258,6 +258,10 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       alone. The runner now names a hung cell as an ERROR with its last phase and log lines: read that the next time it
       fires. The probe's own waits still have no timeout: `http()` on the backend, `js()` on the page, `ctlClient`'s
       `connect()` (its timeout starts only after the connection).
+- [ ] The landing's cell counter parses the probes' JS (`scripts/arm-cell-counts.py`: loops, helper arguments, a few
+      object and ternary shapes) to count what each arm of `scripts/matrix-cells-for.sh` makes it run, and fails on any
+      shape it can't read. Count from each probe's own cell list at runtime instead (a `--list` mode that prints the cell
+      names without running them), and drop the counter's parser. Guard: the cap case in `scripts/test-land-agent.sh`.
 - [ ] A cell the change leaves alone that fails in the whole run and passes alone lands as a load flake, though the
       change may have made an earlier cell of its shard (one the change also left alone) leave state that fails it:
       `scripts/land-agent.sh` reruns it after the cells the change edits only, so such an order-dependent failure waits

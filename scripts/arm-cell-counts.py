@@ -4,12 +4,16 @@
 Usage: scripts/arm-cell-counts.py [--check <cap>] [<repo root>]   prints `<cells> <probes> <arm's first file pattern>`, largest
 first; --check prints each arm over the cap and each `runs` regex that matches no cell, and exits 1 on any.
 A cell is a `cell(<name>, …)` call (`run(…)` in probe-recover.js) in app/shell/probe-*.js; its name is what --only matches. A
-name with `${…}` placeholders is every cell its loops make, listed by name: a `cond ? "a" : "b"` two; a
-`for (const x of [..] or ([..]))` the literal array's values (or those of a `const NAME = [..]` it names); a parameter of
-the helper the cell sits in (or `const x = P.key` of it, P naming `const OBJ = { key: "…" }`), the literals its calls pass.
-Placeholders bound by one loop (a `[w, h]` pair) vary together. A `runs` regex counts the concrete names it matches.
-A placeholder whose values the source doesn't list is never guessed: --check fails naming the probe and the template, and
-the arm names explicit cells or this reader learns the pattern.
+name with `${…}` placeholders is every cell its loops make, listed by name. A placeholder is a bare identifier (or its
+`.toLowerCase()` / `.toUpperCase()`) a loop or helper binds, or `cond ? A : B` over string literals and such identifiers
+(the condition is dropped: a superset, so it counts over, never under). A `for (const x of [..] or ([..]))` lists the
+literal array's values (or those of a `const NAME = [..]` it names, `NAME[i]` all of an object's lists, an environment-named
+list none); a parameter of the helper the cell sits in the literals its calls pass (or `const x = P.key` of it, P naming
+`const OBJ = { key: "…" }`). Placeholders bound by one loop (a `[w, h]` pair) vary together. A `runs` regex counts the
+concrete names it matches.
+Anything else fails closed: a placeholder like `${k + 1}` or a call, a helper naming a cell with two parameters, a loop whose
+values the source doesn't list. A probe with any such template can't be selected from (not by a regex, not whole): --check
+fails every arm that selects from it, naming the probe and the template. Never a guessed count or name.
 A `runs <probe>` with no cells counts every cell of the probe; `probe "$f"` arms (the probe itself edited) are left out: the
 landing runs an edited probe whole whatever its size. Guard: scripts/test-land-agent.sh § 5c (the cap)."""
 import itertools, json, os, re, sys
@@ -47,10 +51,34 @@ def literal(text):
     try: return json.loads(t)
     except ValueError: return None
 
+def literal_object(text):
+    """A JS object of arrays as a Python dict, or None."""
+    t = re.sub(r"([{,]\s*)([A-Za-z_]\w*)\s*:", r'\1"\2":', re.sub(r"'([^'\"]*)'", r'"\1"', text))
+    t = re.sub(r",\s*([\]}])", r"\1", t)
+    try: v = json.loads(t)
+    except ValueError: return None
+    return v if isinstance(v, dict) else None
+
 def source_values(text, expr):
     """The values a loop's source expression lists (`[..]`, or a `const NAME = [..]`), or None."""
     expr = expr.strip()
     while expr.startswith("(") and elements_end(expr, 0) == len(expr): expr = expr[1:-1].strip()
+    # a list the environment names (`(E.X || "").split(",").filter(Boolean)`): empty in every run that doesn't set the variable,
+    # and no landing sets it (it asks for screenshots)
+    if re.fullmatch(r'\(E\.\w+ \|\| ""\)\.split\([^)]*\)(?:\.filter\(Boolean\))?', expr): return []
+    # `const NAME = { a: [..], b: [..] }` indexed by something: the values of every list (a superset of the one indexed)
+    m = re.fullmatch(r"([A-Za-z_]\w*)\[[A-Za-z_]\w*\]", expr)
+    if m:
+        d = re.search(r"\b(?:const|let) " + re.escape(m.group(1)) + r" = \{", text)
+        if not d: return None
+        body = text[d.end() - 1:d.end() - 1 + elements_end(text, d.end() - 1)]
+        obj = literal_object(body)
+        if not obj: return None
+        out = []
+        for lst in obj.values():
+            if not isinstance(lst, list): return None
+            out += [x for x in lst if x not in out]
+        return out or None
     m = re.fullmatch(r"(?:Object\.(?:keys|values|entries)\()?([A-Za-z_]\w*)\)?", expr)
     if m and not expr.startswith("["):
         d = re.search(r"\b(?:const|let) " + re.escape(m.group(1)) + r" = (\[)", text)
@@ -134,18 +162,32 @@ def call_values(text, name, params, v, is_function, prop=None):
 def factor(text, lines, at, expr):
     """(key, [assignment, …]) of one placeholder at line `at`: one key is one loop (a [w, h] pair is one), its assignments the
     values it takes; None where the source doesn't list them."""
-    t = re.fullmatch(TERNARY, expr)
-    if t: return ("ternary", at, expr), [{expr: t.group(1)[1:-1]}, {expr: t.group(2)[1:-1]}]
-    v = re.match(r"[A-Za-z_]\w*", expr.strip())
-    if not v: return ("unresolved", expr), None
-    v = want = v.group(0)
+    expr = expr.strip()
+    # `cond ? A : B`, each branch a string literal or a bound identifier: every value either can take (correlation with the
+    # condition is dropped, so the names are a superset: counts over, never under)
+    t = re.fullmatch(r"([^?]+)\?\s*(\"[^\"]*\"|'[^']*'|[A-Za-z_]\w*)\s*:\s*(\"[^\"]*\"|'[^']*'|[A-Za-z_]\w*)", expr)
+    if t:
+        vals = []
+        for br in (t.group(2), t.group(3)):
+            if br[0] in "\"'": got = [br[1:-1]]
+            else:
+                _, assigns = factor(text, lines, at, br)
+                if assigns is None: return ("unresolved", expr), None
+                got = [a[br] for a in assigns if br in a]
+            vals += [x for x in got if x not in vals]
+        return ("ternary", at, expr), [{expr: x} for x in vals]
+    # a bare identifier a loop, helper or alias binds, or its `.toLowerCase()` / `.toUpperCase()`; `k + 1`, other calls and
+    # member accesses are not read
+    m = re.fullmatch(r"([A-Za-z_]\w*)(?:\.(?:toLowerCase|toUpperCase)\(\))?", expr)
+    if not m: return ("unresolved", expr), None
+    v = want = m.group(1)
     prop = None   # `const v = P.prop` makes the helper's parameter P what the placeholder varies with
     for k in range(at, max(at - 700, -1), -1):
         a = re.search(r"\bconst " + re.escape(want) + r" = ([A-Za-z_]\w*)\.([A-Za-z_]\w*);", lines[k])
         if a and prop is None: want, prop = a.group(1), a.group(2)
         f = re.search(r"\bfor \((?:const|let) (.+?) of ", lines[k])
         if f and re.search(r"\b" + re.escape(want) + r"\b", f.group(1)):
-            rest = lines[k][f.end():]
+            rest = lines[k][f.end():] + "\n" + "\n".join(lines[k + 1:k + 8])   # the source may run over a few lines
             depth, end = 1, len(rest)
             for j, c in enumerate(rest):
                 depth += c in "([{"
@@ -174,6 +216,7 @@ def names(probe):
         keys, open_ = {}, False
         for e in re.findall(r"\$\{([^}]*)\}", s):
             k, assigns = factor(text, lines, at, e)
+            if k in keys and k[0] == "fn": assigns = None   # two parameters of one helper: the calls' pairs aren't kept
             if assigns is None:   # a stand-in name, flagged: an arm selecting it fails --check
                 open_ = True
                 v = re.match(r"[A-Za-z_]\w*", e.strip())
@@ -188,7 +231,7 @@ def names(probe):
                 if e in env: return env[e]
                 v = re.match(r"[A-Za-z_]\w*", e.strip())
                 x = env.get(v.group(0), "X") if v else "X"
-                return x.lower() if ".toLowerCase()" in e else x
+                return x.lower() if ".toLowerCase()" in e else x.upper() if ".toUpperCase()" in e else x
             found.add(re.sub(r"\$\{([^}]*)\}", fill, s))
         out.append((sorted(found), s if open_ else None))
     _names[probe] = out
@@ -198,10 +241,10 @@ def count(probe, rx):
     """The cells (site, name) of the probe whose name the regex matches (all of them when rx is None)."""
     return {(i, n) for i, (site, _) in enumerate(names(probe)) for n in site if rx is None or re.search(rx, n)}
 
-def unresolved(probe, rx):
-    """The templates of the probe the regex selects whose loops the source doesn't list (all of them when rx is None)."""
-    return [t for site, t in names(probe) if t and (rx is None or any(re.search(rx, n) for n in site)
-                                                     or re.search(rx, re.sub(r"\$\{[^}]*\}", "", t)))]
+def unresolved(probe):
+    """The templates of the probe whose cells the source doesn't list: a probe with any can't be selected from, whatever the
+    regex (never a proof that it misses them)."""
+    return sorted({t for _, t in names(probe) if t})
 
 def size(probe, cells):
     return len(cells)
@@ -227,7 +270,7 @@ def arm_counts():
             got = count(probe, rx)
             if not got: bad.append(f"{head}: {probe} {rx!r} matches no cell")
             bad.extend(f"{head}: {probe} selects `{t}`, whose values the probe's source doesn't list: name explicit cells, or teach scripts/arm-cell-counts.py"
-                       for t in unresolved(probe, rx) if f"{head}: {probe} selects `{t}`" not in " ".join(bad))
+                       for t in unresolved(probe) if f"{head}: {probe} selects `{t}`" not in " ".join(bad))
             if probe in per and per[probe] is None: continue   # already whole
             per[probe] = None if rx is None else (per.get(probe) or set()) | got
         total = 0; detail = []
