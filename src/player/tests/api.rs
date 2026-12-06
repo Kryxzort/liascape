@@ -14219,7 +14219,7 @@ fn prewarm_builds_scenes_ahead_and_yields_to_an_apply() {
     let nv = std::env::temp_dir().join(format!("liascape-api-pw-nv-{}", std::process::id()));
     let Some(srv) = prewarm_serve(&nv) else { return };
     let mut c = srv.client();
-    c.ok("subscribe", json!({"topics": ["worker.prewarm"]}));
+    c.ok("subscribe", json!({"topics": ["worker."]}));
     let mut spec = synth(Pattern::Solid);
     spec.rgb = [40, 200, 90];
     let a = common::synthetic_scene("pw-a", &spec);
@@ -14274,6 +14274,16 @@ fn prewarm_builds_scenes_ahead_and_yields_to_an_apply() {
     let e = create_scene(&mut c, "pw-e", &synth(Pattern::FrameIndex), json!({}));
     show_all(&mut c, &e);
     until_prewarm(&mut c, &mut seen, "worker.prewarm_stopped", &d, 1);
+    // stopped before the apply's own worker starts, never beside it
+    let at = |seen: &[Value], f: &dyn Fn(&Value) -> bool| seen.iter().position(|v| f(v));
+    wait_for(Duration::from_secs(5), "the apply's worker", || {
+        seen.extend(c.drain_events());
+        at(&seen, &|v| v["event"] == json!("worker.spawned") && v["id"] == json!(e)).map(|_| ())
+    });
+    let stopped = at(&seen, &|v| v["event"] == json!("worker.prewarm_stopped")).unwrap();
+    let spawned =
+        at(&seen, &|v| v["event"] == json!("worker.spawned") && v["id"] == json!(e)).unwrap();
+    assert!(stopped < spawned, "the apply's worker started beside the prewarm: {seen:?}");
     wait_for(Duration::from_secs(3), "the stopped prewarm to go", || {
         (!pid_alive(pid)).then_some(())
     });

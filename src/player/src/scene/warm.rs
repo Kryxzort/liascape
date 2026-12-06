@@ -31,12 +31,12 @@ fn stamp(p: &Path) -> String {
     }
 }
 
-/// What a folder of files is, for a key: how many files, their total size and the newest
-/// modification time, over the whole tree (a file rewritten in place leaves its folder's own
-/// time alone). WE's shaders folder: a few hundred files, about a millisecond. Guard:
-/// `an_edited_shader_is_another_key`.
+/// What a folder of files is, for a key: how many files and a hash of every file's path in it,
+/// size and modification time, sorted (a file rewritten in place leaves its folder's own time
+/// alone, and an older one rewritten leaves the tree's newest time alone). WE's shaders folder: a
+/// few hundred files, about a millisecond. Guard: `an_edited_shader_is_another_key`.
 fn tree_stamp(dir: &Path) -> String {
-    let (mut files, mut bytes, mut newest) = (0u64, 0u64, (0i64, 0i64));
+    let mut files = Vec::new();
     let mut todo = vec![dir.to_path_buf()];
     while let Some(d) = todo.pop() {
         let Ok(rd) = std::fs::read_dir(&d) else { continue };
@@ -45,16 +45,18 @@ fn tree_stamp(dir: &Path) -> String {
             if m.is_dir() {
                 todo.push(e.path());
             } else {
-                files += 1;
-                bytes += m.len();
-                newest = newest.max((m.mtime(), m.mtime_nsec()));
+                let rel = e.path().strip_prefix(dir).map(Path::to_path_buf).unwrap_or_default();
+                let (len, t, ns) = (m.len(), m.mtime(), m.mtime_nsec());
+                files.push(format!("{} {len}:{t}.{ns}", rel.display()));
             }
         }
     }
-    if files == 0 {
+    if files.is_empty() {
         return "-".into();
     }
-    format!("{files}:{bytes}:{}.{}", newest.0, newest.1)
+    files.sort();
+    let hash = crate::scene::loudness_estimate::fnv64(files.join("\n").as_bytes());
+    format!("{}:{hash:016x}", files.len())
 }
 
 /// The key of a load of `dir` with WE's assets `assets`, user `props`, by the core `core`
@@ -240,6 +242,25 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(10));
         std::fs::write(assets.join("shaders/effects/blur.frag"), "b").unwrap();
         assert_ne!(k(&assets), before, "a shader rewritten in place");
+        // an older shader rewritten (same size) while a newer one stays the tree's newest
+        std::fs::write(assets.join("shaders/old.vert"), "x").unwrap();
+        let old = std::fs::File::options()
+            .write(true)
+            .open(assets.join("shaders/old.vert"))
+            .unwrap();
+        old.set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(100))
+            .unwrap();
+        drop(old);
+        let before = k(&assets);
+        std::fs::write(assets.join("shaders/old.vert"), "y").unwrap();
+        let old = std::fs::File::options()
+            .write(true)
+            .open(assets.join("shaders/old.vert"))
+            .unwrap();
+        old.set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(150))
+            .unwrap();
+        drop(old);
+        assert_ne!(k(&assets), before, "an older shader rewritten under a newer one");
         let _ = std::fs::remove_dir_all(&root);
     }
 

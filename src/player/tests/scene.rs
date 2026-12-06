@@ -1986,6 +1986,11 @@ fn prewarm_in(
     if let Some(p) = props {
         cmd.args(["--props", p]);
     }
+    run_prewarm(cmd)
+}
+
+/// Runs a `--prewarm` command: [`prewarm`]'s three answers.
+fn run_prewarm(mut cmd: std::process::Command) -> (bool, serde_json::Value, Duration) {
     use std::io::BufRead;
     let mut child = cmd
         .stdout(std::process::Stdio::piped())
@@ -2019,6 +2024,43 @@ fn prewarm_in(
         std::thread::sleep(Duration::from_millis(5));
     };
     (status.success(), v, t.elapsed())
+}
+
+/// A prewarm of a scene with live video textures ends as cleanly as a worker does
+/// (`real_worker_with_video_textures_ends_cleanly`): exit 0 right after its line, never a signal or
+/// a hang, with the CUDA interop and with the copy modes — its build's scene and context are never
+/// torn down under the decoders' threads before `_exit`. Each run asks for other user properties,
+/// so each is a build (no warm mark).
+#[test]
+fn real_scene_prewarm_with_video_textures_ends_cleanly() {
+    use liascape_player::sources::render_worker::HWDEC_INTEROP_ENV;
+    let _g = gpu_lock();
+    if common::headless_gl().is_none() {
+        return;
+    }
+    if !worker_has_lwe() {
+        println!("SKIP: liascape-scene-worker built without LWE");
+        return;
+    }
+    let Some(scene) = video_scene(2) else {
+        println!("SKIP: no ffmpeg that encodes H.264");
+        return;
+    };
+    let assets = empty_dir("prewarm-video-assets");
+    let mut bad = Vec::new();
+    for interop in ["on", "off"] {
+        for i in 0..4 {
+            let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_liascape-scene-worker"));
+            cmd.arg("--prewarm").arg(&scene).arg("--assets").arg(&assets);
+            cmd.args(["--props", &format!("{{\"run\": \"{interop}-{i}\"}}")]);
+            cmd.env(HWDEC_INTEROP_ENV, interop);
+            let (ok, v, lived) = run_prewarm(cmd);
+            if !ok || v["warm"] != json!(false) || lived >= Duration::from_secs(1) {
+                bad.push((interop, i, ok, v, lived));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "prewarms that didn't build and exit 0 at once:\n{bad:#?}");
 }
 
 /// `--prewarm` (the player's `worker::prewarm`) builds a real scene offscreen and leaves its warm

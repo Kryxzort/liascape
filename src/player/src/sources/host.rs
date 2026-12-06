@@ -710,7 +710,9 @@ impl SourceHost {
     /// F6b: whether [`sync`](Self::sync) has work of its own beyond the graph's changes and
     /// routing — an async open to pick up, or a low-VRAM stop/resume in flight.
     pub fn sync_pending(&self) -> bool {
-        !self.opening.is_empty()
+        // a waiting or running prewarm is started, watched and collected in `sync`
+        self.prewarm.wants_sync(std::time::Instant::now())
+            || !self.opening.is_empty()
             || !self.suspended.is_empty()
             || !self.resuming.is_empty()
             || !self.resume_at.is_empty()
@@ -958,6 +960,11 @@ impl SourceHost {
             if let Some(&t) = self.resume_at.get(&id) {
                 patch_position(&mut node, t);
             }
+            // a hidden prewarm never shares the machine with an open (Guard: `tests/api.rs`
+            // `prewarm_builds_scenes_ahead_and_yields_to_an_apply`)
+            if is_media(&node) {
+                self.prewarm.yield_now("a source opens", std::time::Instant::now());
+            }
             if self.start_async_open(&id, &node) {
                 continue;
             }
@@ -1076,6 +1083,10 @@ impl SourceHost {
         let rev = graph.demand_rev();
         if self.demand_cache.0 != rev {
             self.demand_cache = (rev, BTreeMap::new());
+            // a scene newly shown spawns its worker below: the prewarm goes first
+            if self.sources.values().any(|h| h.src.as_scene().is_some()) {
+                self.prewarm.yield_now("a scene's worker starts", std::time::Instant::now());
+            }
         }
         let cache = &mut self.demand_cache.1;
         cache.retain(|id, _| self.sources.contains_key(id));

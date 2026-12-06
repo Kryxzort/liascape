@@ -44,6 +44,9 @@ pub const KNOWN_MAX: usize = crate::graph::props::PROGRAM_ITEMS_MAX;
 /// What a prewarm leaves free beyond its scene's need: the margin a playing scene keeps.
 pub const VRAM_MARGIN_MIB: f64 = 512.0;
 
+/// How often a waiting prewarm asks the host for a sync of its own ([`Prewarm::wants_sync`]).
+pub const LOOK_EVERY: Duration = Duration::from_millis(250);
+
 /// What the low-VRAM guard says about memory for the next prewarm (`Runtime::prewarm_vram`).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub enum VramGate {
@@ -179,6 +182,8 @@ pub struct Prewarm {
     known: HashSet<String>,
     running: Option<Running>,
     quiet_since: Option<Instant>,
+    /// The last [`maintain`](Self::maintain) ([`wants_sync`](Self::wants_sync)).
+    looked: Option<Instant>,
     why: &'static str,
     /// The memory verdict the last [`maintain`](Self::maintain) had (the probe's `vram`).
     vram: VramGate,
@@ -199,6 +204,7 @@ impl Prewarm {
             known: HashSet::new(),
             running: None,
             quiet_since: None,
+            looked: None,
             why: "nothing to warm",
             vram: VramGate::NoReading,
             stats: Stats::default(),
@@ -216,6 +222,18 @@ impl Prewarm {
         self.running.is_some() || !self.queue.is_empty()
     }
 
+    /// The host's `sync` should run for the pool even if nothing else changed: a prewarm runs
+    /// (its end is collected there), or one waits and the last look is [`LOOK_EVERY`] old (a
+    /// queue that waits long — no memory, no reading — costs a look 4 times a second, not a sync
+    /// every tick).
+    pub fn wants_sync(&self, now: Instant) -> bool {
+        self.running.is_some()
+            || (!self.queue.is_empty()
+                && self
+                    .looked
+                    .is_none_or(|t| now.saturating_duration_since(t) >= LOOK_EVERY))
+    }
+
     pub fn request(&mut self, job: Job) -> bool {
         if self.known.len() >= KNOWN_MAX || !self.known.insert(job.id()) {
             return false;
@@ -229,6 +247,7 @@ impl Prewarm {
     /// reaper thread.
     pub fn maintain(&mut self, want: &Want, now: Instant) {
         self.vram = want.vram;
+        self.looked = Some(now);
         let held = matches!(want.vram, VramGate::Held(_));
         let may = want.launch.is_some() && !held && !want.paused && want.quiet;
         if !want.quiet || held || want.paused {
@@ -425,6 +444,22 @@ impl Prewarm {
             None,
             json!({"path": r.job.path, "pid": pid, "why": why}),
         );
+    }
+
+    /// Something is about to start in the foreground (a source opens, a scene's worker spawns):
+    /// stop a running prewarm first and ask for it again, so the two never share the machine.
+    pub fn yield_now(&mut self, why: &str, now: Instant) {
+        if let Some(mut r) = self.running.take() {
+            if let Ok(Some(status)) = r.child.try_wait() {
+                // it finished meanwhile: its result counts
+                self.ended(r, status, now);
+            } else {
+                self.kill(&r, "worker.prewarm_stopped", why, now);
+                self.stats.stopped += 1;
+                self.queue.push_front(r.job);
+            }
+        }
+        self.quiet_since = None;
     }
 
     /// `(asked for this run, waiting)` — the `loop` probe's bounds.

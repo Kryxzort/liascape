@@ -81,6 +81,7 @@ Walkthroughs: `docs/player/modules/scene-worker.md`, `docs/player/modules/scene-
   a build compiles or where the driver keeps it. Guards: `tests/api.rs::prewarm_builds_scenes_ahead_and_yields_to_an_apply`,
   `prewarm_waits_for_video_memory`, `prewarm_needs_a_vram_reading`, `prewarm_waits_out_a_low_vram_hold`,
   `tests/program.rs::prewarm_waits_out_a_low_vram_switch`, `tests/scene.rs::real_scene_prewarm_marks_the_scene_warm`,
+  `real_scene_prewarm_with_video_textures_ends_cleanly`,
   units `scene::warm` `a_mark_holds_for_its_key_only`, `an_edited_shader_is_another_key`, `worker::prewarm`
   `a_vram_verdict_admits_only_the_job_it_judged`.
 

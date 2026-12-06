@@ -47,7 +47,8 @@ process's run, its build; no build, no apply measured), the pages dropped as for
 --capture also records the worker's VRAM then (`vram_mib`, nvidia-smi's process table): what the loaded scene holds.
 
 Isolation: own XDG_RUNTIME_DIR / STATE / CACHE / CONFIG and socket under --out, no WAYLAND_DISPLAY / DISPLAY,
-PipeWire and Pulse pointed at nothing, LIASCAPE_PLAYER_VRAM_PROBE=none. HOME stays real (WE's assets are found
+PipeWire and Pulse pointed at nothing, LIASCAPE_PLAYER_VRAM_PROBE=none (auto with --prewarmed: a prewarm needs a
+VRAM reading). HOME stays real (WE's assets are found
 through Steam). It kills only the serve it started.
 """
 
@@ -132,7 +133,7 @@ def core_of(worker):
 
 
 class Player:
-    def __init__(self, bindir, priv, outputs):
+    def __init__(self, bindir, priv, outputs, vram_probe="none"):
         self.bin = bindir / "liascape-player"
         self.priv = priv
         for d in ("state", "cache", "config"):
@@ -154,7 +155,7 @@ class Player:
             PIPEWIRE_REMOTE="liascape-scene-load-none",
             PULSE_SERVER=f"unix:{self.run / 'no-pulse'}",
             DBUS_SESSION_BUS_ADDRESS="unix:path=/nonexistent",
-            LIASCAPE_PLAYER_VRAM_PROBE="none",
+            LIASCAPE_PLAYER_VRAM_PROBE=vram_probe,
             LIASCAPE_SCENE_WORKER_BIN=str(bindir / "liascape-scene-worker"),
             WPENGINE_TIMING="1",
         )
@@ -455,7 +456,8 @@ def main():
         priv = out / f"round{r}"
         if priv.exists():
             raise SystemExit(f"{priv} exists: give a fresh --out")
-        p = Player(bindir, priv, a.outputs)
+        # a prewarm starts only on a VRAM reading: the real one for `--prewarmed`
+        p = Player(bindir, priv, a.outputs, vram_probe="auto" if a.prewarmed else "none")
         p.spare(a.spare)
         files = [bindir / "liascape-scene-worker", Path(p.check["assets_dir"])] + ([core] if core else [])
         last = time.monotonic()
