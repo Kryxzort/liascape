@@ -2406,6 +2406,15 @@ button.wf-field-x:hover { color: var(--text); background: color-mix(in srgb, var
    instead of a pill block that spans the width */
 @media (max-width: 760px) {
   .topbar > .pills:not(.level-pills), .pill-strip { display: contents; }
+  /* the bar wraps in whole rows of one height (--row, a whole pixel above the tallest control's, Settings' level switch at
+     34.84 px): every control in it is that tall, so a row is the same height whatever it holds (Undo, Stop, the search,
+     the sort or the source pills) and the bar's height is rows × --row plus its gaps and padding — a tab switch moves
+     neither the tabs nor anything of the first row, and nothing is squashed. The spacer and an empty status slot (its
+     padding alone, 6 px) would only add a row of their own: a status with words takes the free room. Guard: probe-logo logo:topbar:600 / 720 / 750, logo:topbar:720:full */
+  .topbar { --row: 36px; }
+  .topbar > :not(.spacer), .topbar .pill-strip > .pill, .topbar > .pills > .mini { box-sizing: border-box; height: var(--row); }
+  .topbar > .spacer, .topbar > .status[data-status="none"] { display: none; }
+  .topbar > .pills > .pill-strip + .mini { width: var(--row); }
 }
 @media (max-width: 640px) {
   .topbar { padding: 8px 10px; gap: 6px 8px; }
