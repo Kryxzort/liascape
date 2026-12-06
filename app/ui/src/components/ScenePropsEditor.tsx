@@ -44,7 +44,8 @@ let morphT: { layout: { type: "tween"; duration: number; ease: (t: number) => nu
 
 // `onReady` fires once the first answer is in (or the read failed): the sidebar holds its body until then
 // `preset`: a preset card, whose defaults are the preset's own values (SceneProperties.ForItem): Default returns to those
-export function ScenePropsEditor({ path, preset = false, onReady }: { path: string; preset?: boolean; onReady?: () => void }) {
+// `fv`: the item's filesVersion; a change reads the properties again
+export function ScenePropsEditor({ path, preset = false, fv = null, onReady }: { path: string; preset?: boolean; fv?: string | null; onReady?: () => void }) {
   const [data, setDataRaw] = useState<ScenePropsResp | null>(() => cache.get(path) ?? null);
   const setData = (r: ScenePropsResp) => { cache.set(path, r); setDataRaw(r); };
   const [local, setLocal] = useState<Record<string, unknown>>({});
@@ -63,6 +64,18 @@ export function ScenePropsEditor({ path, preset = false, onReady }: { path: stri
   const applied = useRef(0);
   const readyRef = useRef(onReady);
   useEffect(() => { readyRef.current = onReady; });
+  // The item's files changed on disk while its sidebar is open (`fv`, its filesVersion, moves with the backend's
+  // library-item-changed: a Workshop update replaced a preset's picture at the same path): read the properties again, once
+  // per change, so a picture slot's tile carries the new file's stamp. It counts as a request like a save, so an older answer
+  // never lands over a newer one, and it leaves `local` alone: a value still being dragged keeps showing. Guard:
+  // probe-sidebar lib:sceneFile:updated
+  const fvSeen = useRef(fv);
+  useEffect(() => {
+    if (fvSeen.current === fv) return;
+    fvSeen.current = fv;
+    const id = ++issued.current;
+    api.sceneProps(path).then((r) => { if (alive.current && id >= applied.current) { applied.current = id; setData(r); } }).catch(() => {});
+  }, [fv]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // COOL: the fold. One remembered choice for every scene (store scenePropsFolded, localStorage), open until the user folds
   // it. Motion on: the card's box morphs (framer `layout`, on the soft spring), its head rides along unscaled, the rows fade

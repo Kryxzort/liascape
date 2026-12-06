@@ -656,7 +656,7 @@ export function ItemSide({ tab, w, lib, libTargets, hide, clearSel, onRemoved, o
         {lib && <Tip id="itemSettings">{multi ? "These change each selected wallpaper's own. Settings has the ones for all of them."
           : "These are this wallpaper's own. Settings has the ones for all of them."}</Tip>}
         {/* a WE scene's own options (per item — not for a multi-selection: each scene has its own set) */}
-        {lib && sceneProps && <ScenePropsEditor key={p} path={p} preset={!!lib.isPreset} onReady={() => setReady(true)} />}
+        {lib && sceneProps && <ScenePropsEditor key={p} path={p} preset={!!lib.isPreset} fv={lib.filesVersion ?? null} onReady={() => setReady(true)} />}
         {/* a Workshop item's comments, last: read once they scroll into view (the sidebar's open asks Steam for nothing more).
             Guard: probe-steam lib:ws:*, ws:comments */}
         {social && <CommentsSection workshopId={social} authorId={w?.authorId ?? null} />}

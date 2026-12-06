@@ -128,6 +128,14 @@ public static class ItemFilesWatch
                 if (now - t < stable) young = true;
                 parts.Add($"{e.Name}\u0001{(e is FileInfo f ? f.Length : -1)}\u0001{t.Ticks}");
             }
+            // a preset's picture slots (files/): replaced at the same path, they are a change of the item too
+            var slots = Path.Combine(dir, "files");
+            if (Directory.Exists(slots))
+                foreach (var f in new DirectoryInfo(slots).EnumerateFiles())
+                {
+                    if (now - f.LastWriteTimeUtc < stable) young = true;
+                    parts.Add($"files/{f.Name}\u0001{f.Length}\u0001{f.LastWriteTimeUtc.Ticks}");
+                }
             parts.Sort(StringComparer.Ordinal);
             return (string.Join('\u0002', parts), young);
         }

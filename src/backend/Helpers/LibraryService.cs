@@ -665,7 +665,9 @@ public static class LibraryService
             VideoPath = media,
             ThumbnailPath = thumbPath,
             AnimatedThumbnailPath = animPath,
-            FilesVersion = FilesVersionOf(thumbPath, animPath, media),
+            // a preset's own picture slots (files/) too: replaced at the same path, they change its stamp, which tells an open
+            // sidebar to read its properties again. Guard: probe-sidebar lib:sceneFile:updated
+            FilesVersion = FilesVersionOf(new[] { thumbPath, animPath, media }.Concat(preset != null ? SafeFiles(Path.Combine(folder, "files"), "*").Order(StringComparer.Ordinal) : []).ToArray()),
             SourceId = m.SourceUrl ?? m.WorkshopId ?? workshopId,
             IsScene = isScene || m.IsScene,
             WorkshopId = m.WorkshopId ?? workshopId,

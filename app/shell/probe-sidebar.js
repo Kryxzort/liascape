@@ -106,6 +106,8 @@
 //                        frame), the new picture loaded from its first shown frame, the tile never empty, the row's height kept
 //   lib:sceneFile:refused  a WebP, a text file named .png, a video in a picture slot: why, in --danger, the saved pick kept
 //   lib:sceneFile:reset  the row's Default: the slot's own picture again, the value "", the copy's folder deleted
+//   lib:sceneFile:updated  a preset's own picture replaced at its path while its sidebar stays open (a Workshop update): the open editor
+//                        reads its properties again and the tile shows the new picture, no reopen
 //   lib:sceneFile:replaced  the slot's file rewritten at the same path: its new picture shows under a new URL, an unchanged
 //                        file keeps its URL
 //   lib:sceneFile:video  a scene that takes videos (supportsvideo): the picker asks for the videos' types too, a picked MP4
@@ -2500,6 +2502,56 @@ app.whenReady().then(async () => {
       await reopen();
       const c = await settled(() => true);
       if (c?.src !== b?.src) v.push(`an unchanged file's URL changed on a reopen (${J({ was: b?.src, now: c?.src })}): it would download again`);
+      return v;
+    }));
+
+    // lib:sceneFile:updated — a preset's own picture (its files/pic.png, the slot's default) replaced at the same path while its
+    // sidebar stays open, as a Workshop update does: the backend's watcher sees the folder change and sends library-item-changed
+    // {filesVersion}; the open editor reads its properties again and the tile shows the new picture (64×64 → 96×48) with no
+    // reopen and no page reload. Items: ub, a base with a picture slot (a copy of s2), up, its preset. Proved nothing when the
+    // tile never showed the first picture.
+    await cell("lib:sceneFile:updated", async () => withFileProps(async () => {
+      const v = [], J = JSON.stringify, B = "910000021", U = "910000022", WS = path.dirname(SC[0]), dB = path.join(WS, B), dU = path.join(WS, U);
+      const idx = path.join(WS, "index.json"), idx0 = fs.readFileSync(idx, "utf8");
+      const writeIdx = (t) => { fs.writeFileSync(idx + ".up", t); fs.renameSync(idx + ".up", idx); };
+      const s0 = await getSettings();
+      const { nativeImage } = require("electron");
+      const png = (w, h, [r, g, b]) => { const px = Buffer.alloc(w * h * 4); for (let i = 0; i < w * h; i++) px.set([b, g, r, 255], i * 4); return nativeImage.createFromBitmap(px, { width: w, height: h }).toPNG(); };
+      const tile = () => page(`const i = m.side()?.querySelector('[data-scene-prop="pic"] img[data-scene-file-thumb]'); return i ? { src: i.getAttribute("src"), nw: i.naturalWidth, nh: i.naturalHeight, ok: i.complete && i.naturalWidth > 0 } : null;`);
+      try {
+        fs.cpSync(SC[1], dB, { recursive: true });
+        const pj = JSON.parse(fs.readFileSync(path.join(dB, "project.json"), "utf8"));
+        fs.writeFileSync(path.join(dB, "project.json"), JSON.stringify({ ...pj, title: "ub" }));
+        fs.mkdirSync(path.join(dU, "files"), { recursive: true });
+        fs.writeFileSync(path.join(dU, "project.json"), JSON.stringify({ contentrating: "Everyone", dependency: B, preset: { _d0: null, alignment: 0, rate: 100, pic: "files/pic.png" },
+          preview: "preview.png", tags: ["Unspecified"], title: "up", visibility: "public" }));
+        fs.copyFileSync(path.join(SC[1], "preview.png"), path.join(dU, "preview.png"));
+        fs.writeFileSync(path.join(dU, "files", "pic.png"), png(64, 64, [230, 30, 30]));
+        writeIdx(JSON.stringify({ ...JSON.parse(idx0), [B]: { title: "ub", isScene: true, workshopId: B }, [U]: { title: "up", workshopId: U, baseTitle: "ub" } }));
+        await setSettings({ allowScenes: true });
+        await loadUi();
+        for (let i = 0; i < 50 && !(await page(`return !!m.card("up");`)); i++) await sleep(100);
+        await page(`await m.closeAll(); await m.openSide("up");`); await showFileRow();
+        let a = null;
+        for (let i = 0; i < 80; i++) { a = await tile(); if (a?.ok) break; await sleep(100); }
+        if (!(a?.ok && a.nw === 64 && a.nh === 64)) return [`the preset's slot never showed its 64×64 picture (${J(a)}) — proved nothing`];
+        await js(`window.__noReload = 1`);
+        await sleep(1500); // the watcher's first look at the folder (its reference) is behind us
+        fs.writeFileSync(path.join(dU, "files", "pic.png.new"), png(96, 48, [230, 60, 30]));
+        fs.renameSync(path.join(dU, "files", "pic.png.new"), path.join(dU, "files", "pic.png")); // in place: the same path
+        let b = null;
+        for (let i = 0; i < 150; i++) { b = await tile(); if (b?.ok && b.nw === 96) break; await sleep(100); }
+        console.log(`        before ${J({ nw: a.nw, nh: a.nh })}, after ${J(b && { nw: b.nw, nh: b.nh, newUrl: b.src !== a.src })}`);
+        if (await js(`window.__noReload`) !== 1) v.push("the page reloaded (proved nothing)");
+        if (!(await page(`return !!m.side()?.querySelector('[data-scene-prop="pic"]');`))) v.push("the sidebar closed (proved nothing)");
+        if (!(b?.ok && b.nw === 96 && b.nh === 48)) v.push(`the open sidebar still shows the old picture 15 s after its file was replaced: ${J(b && { nw: b.nw, nh: b.nh, newUrl: b.src !== a.src })}, want 96×48`);
+        else if (b.src === a.src) v.push("the picture changed under the same URL");
+      } finally {
+        await page(`await m.closeAll();`).catch(() => {});
+        fs.rmSync(dU, { recursive: true, force: true }); fs.rmSync(dB, { recursive: true, force: true });
+        writeIdx(idx0);
+        await setSettings({ allowScenes: s0.allowScenes ?? false });
+      }
       return v;
     }));
 
