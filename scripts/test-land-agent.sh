@@ -110,6 +110,8 @@ echo 'export const Card = 1;' > app/ui/src/components/CardPreview.tsx
 echo 'class X { int a = 1; }' > src/x.cs
 printf '// the sidebar probe (LIASCAPE_MATRIX_SCREEN=1920x1080 for one picture)\n// look:strip: run with LIASCAPE_MATRIX_SCREEN=2560x1440\n' > app/shell/probe-sidebar.js; echo '// the hidden probe' > app/shell/probe-hidden.js
 echo '// the first-run probe' > app/shell/probe-firstrun.js; echo '// the logo probe' > app/shell/probe-logo.js
+echo '// the layout probe' > app/shell/probe-layout.js; echo '// the playlist bar probe' > app/shell/probe-plbar.js; echo '// the presence probe' > app/shell/probe-presence.js
+echo 'export {};' > app/ui/src/components/PlaylistBar.tsx
 cat > app/shell/probe-cells.js <<'X'
 const cell = async (name, fn) => {
   console.log(name, await fn());
@@ -322,28 +324,69 @@ git -C "$M2" init -q; git -C "$M2" add scripts app src; git -C "$M2" -c user.nam
 probes_of() { (cd "$M2" && bash scripts/matrix-cells-for.sh --probes 2>/dev/null | tr '\t' '~' | tr '\n' ' '); }
 echo '// x' >> "$M2/app/ui/src/components/Welcome.tsx"
 o=$(probes_of)
-[ "$o" = "probe-firstrun.js probe-logo.js " ] && ok "Welcome.tsx selects probe-firstrun.js and probe-logo.js, whole" || bad "Welcome.tsx selected: '$o'"
+[ "$o" = "probe-firstrun.js~welcome:|tip:|motion: probe-logo.js~logo:welcome " ] && ok "Welcome.tsx selects the first-run cells of its own and the logo's welcome cell (--only)" || bad "Welcome.tsx selected: '$o'"
 echo '// x' >> "$M2/src/backend/Web/ItemFilesWatch.cs"
 o=$(probes_of)
-[ "$o" = "probe-firstrun.js probe-logo.js probe-sidebar.js~lib:thumbFollows " ] && ok "an arm that names cells selects only them (--only)" || bad "ItemFilesWatch.cs selected: '$o'"
+[ "$o" = "probe-firstrun.js~welcome:|tip:|motion: probe-logo.js~logo:welcome probe-sidebar.js~lib:thumbFollows " ] && ok "an arm that names cells selects only them (--only)" || bad "ItemFilesWatch.cs selected: '$o'"
 echo '// x' >> "$M2/app/ui/src/components/ImportDialog.tsx"
 o=$(probes_of)
-[ "$o" = "probe-firstrun.js probe-import.js probe-layout.js~resize: probe-logo.js probe-sidebar.js~lib:sceneFile|lib:thumbFollows " ] \
-  && ok "one probe's cells from several arms are joined; a probe wanted whole stays whole" || bad "ImportDialog.tsx selected: '$o'"
+[ "$o" = "probe-firstrun.js~welcome:|tip:|motion: probe-import.js~import:button|import:files|import:drop|import:cancel probe-layout.js~resize: probe-logo.js~logo:welcome probe-sidebar.js~lib:sceneFile:pick|lib:thumbFollows " ] \
+  && ok "one probe's cells from several arms are joined" || bad "ImportDialog.tsx selected: '$o'"
+# a probe one arm wants whole stays whole when another arm names cells of it
+echo '// libops' > "$M2/app/shell/probe-libops.js"; echo 'class L {}' > "$M2/src/backend/Web/LibraryOps.cs"; echo 'class F {}' > "$M2/src/backend/Web/LibraryFactsOps.cs"
+git -C "$M2" add app src; git -C "$M2" -c user.name=t -c user.email=t@t.invalid commit -qm more
+echo '// x' >> "$M2/src/backend/Web/LibraryFactsOps.cs"; o=$(probes_of)
+[ "$o" = "probe-libops.js~libops:combined|libops:single " ] || bad "LibraryFactsOps.cs selected: '$o'"
+echo '// x' >> "$M2/src/backend/Web/LibraryOps.cs"; o=$(probes_of)
+[ "$o" = "probe-libops.js " ] && ok "a probe one arm wants whole stays whole beside another arm's cells" || bad "libops: '$o'"
 # no arm names a diagnostic or the nightly-only probe-look.js: a run of one would pass nothing
 ! grep -qE '^ *runs probe-(dbg|interact|lag2?|parity|polish|preview|round2|look)\.js|; runs probe-(dbg|interact|lag2?|parity|polish|preview|round2|look)\.js|^ *runs probe\.js' "$ROOT/scripts/matrix-cells-for.sh" \
   && ok "no arm names a diagnostic or probe-look.js" || bad "an arm names a diagnostic or probe-look.js"
 
 # the landing runs them: a branch that changes only Welcome.tsx and the item files' watcher runs the first-run and logo
-# probes whole and the sidebar probe's named cell, and no matrix cell
+# probes' named cells and the sidebar probe's named cell, and no matrix cell
 W=$R/.claude/worktrees/agent-w; mkagent agent-w
 mkdir -p "$W/src/backend/Web"; echo 'export {};' > "$W/app/ui/src/components/Welcome.tsx"; echo 'class W {}' > "$W/src/backend/Web/ItemFilesWatch.cs"
 commit_in "$W" "Reword The Welcome Page" app/ui/src/components/Welcome.tsx src/backend/Web/ItemFilesWatch.cs
 land "$W" --skip-review "case 5c: probe-only files"
-[ $code = 0 ] && grep -qx -- 'matrix --probe probe-firstrun.js' "$T/steps" && grep -qx -- 'matrix --probe probe-logo.js' "$T/steps" \
+[ $code = 0 ] && grep -qx -- 'matrix --probe probe-firstrun.js --only welcome:|tip:|motion:' "$T/steps" && grep -qx -- 'matrix --probe probe-logo.js --only logo:welcome' "$T/steps" \
   && grep -qx -- 'matrix --probe probe-sidebar.js --only lib:thumbFollows \[screen 2560x1440\]' "$T/steps" && [ "$(grep -c '^matrix' "$T/steps")" = 3 ] \
-  && ok "a branch changing only files another probe covers runs that probe: whole, or its named cells" \
+  && ok "a branch changing only files another probe covers runs that probe's named cells" \
   || bad "probe-only files: exit $code: $out / $(grep '^matrix' "$T/steps")"
+
+# a file that has matrix cells and also names other probes (Settings.tsx, PlaylistBar.tsx, index.css …) selects both: its cells in
+# the verdict, the other probes in --probes (whole, or the cells its arm names)
+M3=$T/mcf3; mkdir -p "$M3/scripts" "$M3/app/shell" "$M3/app/ui/src/components" "$M3/app/ui/src/views"
+cp "$ROOT/scripts/matrix-cells-for.sh" "$M3/scripts/"
+for f in settings cardpreview layout plbar presence; do echo "// $f" > "$M3/app/shell/probe-$f.js"; done
+echo 'export {};' > "$M3/app/ui/src/views/Settings.tsx"; echo 'export {};' > "$M3/app/ui/src/components/PlaylistBar.tsx"
+git -C "$M3" init -q; git -C "$M3" add scripts app; git -C "$M3" -c user.name=t -c user.email=t@t.invalid commit -qm base
+echo '// x' >> "$M3/app/ui/src/views/Settings.tsx"
+o=$(cd "$M3" && bash scripts/matrix-cells-for.sh --probes 2>/dev/null | tr '\t' '~' | tr '\n' ' '); v=$(cd "$M3" && bash scripts/matrix-cells-for.sh 2>/dev/null)
+[ "$o" = "probe-cardpreview.js~cardpv:present|cardpv:size|cardpv:shape|cardpv:preset probe-settings.js~levels:|hint:transition|loudness:|vram:capMax|preview:monitors " ] && [[ "$v" == "× .*("* ]] \
+  && ok "Settings.tsx selects its matrix cells and its own cells of the card preview and settings probes" || bad "Settings.tsx selected: '$o' / '$v'"
+git -C "$M3" checkout -q -- app
+echo '// x' >> "$M3/app/ui/src/components/PlaylistBar.tsx"
+o=$(cd "$M3" && bash scripts/matrix-cells-for.sh --probes 2>/dev/null | tr '\t' '~' | tr '\n' ' ')
+[ "$o" = "probe-layout.js~scroll:bound|dock:hover|look:plFold|perf:plFold|perf:dockRepaint probe-plbar.js~bar:wheel|bar:gap probe-presence.js~bar:remove " ] \
+  && ok "PlaylistBar.tsx selects the other probes' named cells only" || bad "PlaylistBar.tsx selected: '$o'"
+
+# no arm makes a landing run more than 20 cells of other probes (a whole probe counts all of its cells): by day a change
+# runs its own controls, the rest is the nightly run's. Counted on the repo's real probes (scripts/arm-cell-counts.py: the
+# `cell(name, …)` calls, a templated name twice); also fails a `runs` regex that matches no cell
+o=$(python3 -I "$ROOT/scripts/arm-cell-counts.py" --check 20 "$ROOT" 2>&1) \
+  && ok "no arm of matrix-cells-for.sh runs more than 20 cells of other probes, each named cell exists" || bad "arms over the cap: $o"
+
+# the landing runs both: the --changed cells and each other probe's cells
+G2=$R/.claude/worktrees/agent-g2; mkagent agent-g2
+echo 'export const bar = 2;' > "$G2/app/ui/src/components/PlaylistBar.tsx"; commit_in "$G2" "Reshape The Playlist Bar" app/ui/src/components/PlaylistBar.tsx
+g2base=$(tip)
+land "$G2" --skip-review "case 5c: cells and probes"
+[ $code = 0 ] && grep -q -- "^matrix --changed $g2base" "$T/steps" \
+  && grep -qx -- 'matrix --probe probe-plbar.js --only bar:wheel|bar:gap' "$T/steps" && grep -qx -- 'matrix --probe probe-presence.js --only bar:remove' "$T/steps" \
+  && grep -qx -- 'matrix --probe probe-layout.js --only scroll:bound|dock:hover|look:plFold|perf:plFold|perf:dockRepaint' "$T/steps" && [ "$(grep -c '^matrix' "$T/steps")" = 4 ] \
+  && ok "a branch changing a file with matrix cells and other probes' cells runs both" \
+  || bad "cells and probes: exit $code: $out / $(grep '^matrix' "$T/steps")"
 
 # ---- 5d. --skip-matrix skips only the full run: an edited probe and a verdict's changed cells still run ----
 S=$R/.claude/worktrees/agent-s; mkagent agent-s

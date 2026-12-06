@@ -258,12 +258,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       alone. The runner now names a hung cell as an ERROR with its last phase and log lines: read that the next time it
       fires. The probe's own waits still have no timeout: `http()` on the backend, `js()` on the page, `ctlClient`'s
       `connect()` (its timeout starts only after the connection).
-- [ ] A change to a file that has matrix cells and also another probe's cells lands with only the matrix cells run:
-      the arms of `scripts/matrix-cells-for.sh` that `add` cells and name more probes only in their "(+ --probe …)"
-      text (`Settings.tsx`, `ItemSide.tsx`, `LibraryCard.tsx`, `Card.tsx`, `PlaylistBar.tsx`, `index.css` …) give the
-      landing no run of those probes. Name them as `runs` data like the arms that map to no matrix cell, choosing the
-      cells that stay cheap (a whole `probe-layout.js` or `probe-sidebar.js` is long). Guard: a case in
-      `scripts/test-land-agent.sh`.
 - [ ] A cell the change leaves alone that fails in the whole run and passes alone lands as a load flake, though the
       change may have made an earlier cell of its shard (one the change also left alone) leave state that fails it:
       `scripts/land-agent.sh` reruns it after the cells the change edits only, so such an order-dependent failure waits
