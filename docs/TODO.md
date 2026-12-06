@@ -383,11 +383,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       each time another way (a frame held 136 ms, then 21.6 frames/s against 30 around a kill; the loop 8.4 ms busy
       against 5), and passed 10 of 10 alone before and after loops became pass lists: find out whether a killed scene
       worker really touches the other output under load.
-- [ ] A live `path` change on a video waits for its new file's measurement (`sources::passes`, about 30 ms) with the
-      old file still playing and its picture held, and on a stalled mount for as long as the mount stalls (the
-      measurement's `stat` has no bound); a file replaced between its measurement and mpv's open plays that load with
-      the old file's pass lengths. Stop the old file at once, bound the wait (playing plain past it) and bind the list
-      to the file measured (an open descriptor).
 - [ ] `src/player/tests/api.rs::a_looping_videos_sound_has_no_gap_and_stays_in_sync` needs a quiet machine: in one
       whole-suite run under CPU pressure every run of one of its variants lost graph cycles in the player's own node
       (1 and 7, each a quantum of exact silence it can't tell from a gap) or had its captures miss the first white edge

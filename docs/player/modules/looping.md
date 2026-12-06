@@ -36,6 +36,11 @@ modification and change time), and a probe that didn't answer or failed isn't, n
 meanwhile (that load plays plain): the next load asks again. Every load
 measures on that thread, a cached file too: even a `stat` can hang on a stalled mount. At most `MEASURING_MAX` (16)
 measure at once: past that a load plays plain, so a rotation through a stalled library never piles up threads.
+A load waits for its answer no longer than `MEASURE_WAIT` (`measure_within`): past it the file plays plain and the
+late answer is only cached. A live `path` change stops the old file at once (an async `stop`), so its sound never
+plays on under its held picture while the new file is measured. The measurement opens the file and keeps the
+descriptor (`Measured`); the list names the file through it (`/proc/self/fd/N`), so a file moved over the path
+after its measurement can't play under the measured file's pass lengths: the list plays the file measured.
 
 ## Sound and picture across a wrap
 

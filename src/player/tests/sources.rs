@@ -374,7 +374,7 @@ fn every_pass_decodes_every_frame() {
     std::fs::create_dir_all(&dir).expect("temp dir");
     for (rate, frames, ext) in [("60", 120, "mkv"), ("24000/1001", 48, "mp4"), ("30", 60, "mp4")] {
         let clip = passes_clip(rate, frames, ext, false);
-        let pass = measure(path_str(&clip)).expect("a measured pass");
+        let pass = measure(path_str(&clip)).expect("a measured pass").pass;
         let list = PassList::new(path_str(&clip), &pass).expect("a pass list");
         let per_pass = decode_passes(&dir, list.url(), pass.len, (0, PASSES), &[("aid", "no")]);
         let wrong: Vec<(usize, u32)> = per_pass.iter().copied().enumerate().filter(|(_, n)| *n != frames).collect();
@@ -401,7 +401,7 @@ fn the_lists_level_steps_lose_no_frame_and_no_sample() {
     let chirp: Vec<i16> = (0..RATE).map(common::chirp).collect();
     for (rate, frames) in [("60", 60u32), ("24000/1001", 24)] {
         let clip = passes_clip(rate, frames, "mkv", true);
-        let pass = measure(path_str(&clip)).expect("a measured pass");
+        let pass = measure(path_str(&clip)).expect("a measured pass").pass;
         let list = PassList::new(path_str(&clip), &pass).expect("a pass list");
         for from in [0, 126, 16_382] {
             let out = dir.join("out.raw");
@@ -683,18 +683,14 @@ fn a_loop_off_on_the_last_frame_reads_that_frames_time() {
     }
 }
 
-/// A load mpv couldn't open (its file gone between the measurement and mpv's open) leaves no earlier pass list behind:
-/// mpv runs loads in order, so the current one's end leaves it no use for an earlier one's memory files. A source
-/// that kept failing that way kept every list it had made, three memory files each.
+/// A load mpv couldn't open (its file emptied between the measurement and mpv's open: the list names the file measured,
+/// so a removed one would still play) leaves no earlier pass list behind: mpv runs loads in order, so the current one's
+/// end leaves it no use for an earlier one's memory files. A source that kept failing that way kept every list it had
+/// made, three memory files each.
 #[test]
 fn a_failed_load_keeps_no_earlier_pass_list() {
     let Some((_serial, gfx)) = gpu() else { return };
-    let lists = || {
-        let fds = std::fs::read_dir("/proc/self/fd").expect("the process's descriptors");
-        fds.filter_map(|e| std::fs::read_link(e.ok()?.path()).ok())
-            .filter(|l| l.to_string_lossy().contains("liascape-passes"))
-            .count()
-    };
+    let lists = pass_lists;
     let dir = std::env::temp_dir().join("failed-loads");
     std::fs::create_dir_all(&dir).expect("temp dir");
     let clip = frame_index_with_sound();
@@ -703,18 +699,103 @@ fn a_failed_load_keeps_no_earlier_pass_list() {
     let held = lists();
     assert!(held > 0, "the clip plays as a pass list");
     for i in 0..4 {
-        let gone = dir.join(format!("gone-{i}.mkv"));
-        std::fs::copy(&clip, &gone).expect("a copy of the clip");
-        src.apply("path", &PropValue::Str(path_str(&gone).into())).expect("path");
-        // Measured while the source isn't pumped: its load reaches mpv only then, once the file is gone.
+        let emptied = dir.join(format!("emptied-{i}.mkv"));
+        std::fs::copy(&clip, &emptied).expect("a copy of the clip");
+        src.apply("path", &PropValue::Str(path_str(&emptied).into())).expect("path");
+        // Measured while the source isn't pumped: its load reaches mpv only then, once the file is empty.
         std::thread::sleep(Duration::from_millis(1500));
-        std::fs::remove_file(&gone).expect("the copy removed");
+        std::fs::File::create(&emptied).expect("the copy emptied in place");
         let (evs, ok) = pump(&gfx, &mut src, wake, Duration::from_secs(5), |e, _| {
             e.iter().any(|e| matches!(e, SourceEvent::Error { .. }))
         });
-        assert!(ok, "load {i} of a file gone didn't fail: {evs:?}");
+        assert!(ok, "load {i} of a file emptied didn't fail: {evs:?}");
     }
     assert!(lists() <= held, "{} memory files of pass lists after 4 failed loads, {held} before", lists());
+}
+
+/// The memory files of the pass lists this process holds (`sources::passes::PassList`): none = every load plays plain.
+fn pass_lists() -> usize {
+    let fds = std::fs::read_dir("/proc/self/fd").expect("the process's descriptors");
+    fds.filter_map(|e| std::fs::read_link(e.ok()?.path()).ok())
+        .filter(|l| l.to_string_lossy().contains("liascape-passes"))
+        .count()
+}
+
+/// A `path` change stops the old file at once, while the new one waits for its measurement: playing on, its sound would
+/// go on under its held picture. The new file's measurement is held (`passes::hold_measuring`, a stalled mount's
+/// stand-in) so the wait lasts long enough to be seen.
+#[test]
+fn a_path_change_stops_the_old_file_at_once() {
+    let Some((_serial, gfx)) = gpu() else { return };
+    let red = ensure_clip("solid_red_2s", RED_2S);
+    let blue = ensure_clip("solid_blue_1s", BLUE_1S);
+    let mut src = open_ready(&gfx, path_str(&red), json!({"loop": true}));
+    let wake = Some(src.wake_fd());
+    assert_eq!(src.mpv_get_string("idle-active").as_deref(), Some("no"), "the old file plays");
+    let held = liascape_player::sources::passes::hold_measuring(path_str(&blue));
+    src.apply("path", &PropValue::Str(path_str(&blue).into())).expect("path");
+    // Well inside the wait's bound (`sources::mpv` `MEASURE_WAIT`): the new file isn't loaded yet.
+    let (evs, stopped) = pump(&gfx, &mut src, wake, Duration::from_millis(1000), |_, s| {
+        s.mpv_get_string("idle-active").as_deref() == Some("yes")
+    });
+    drop(held);
+    assert!(stopped, "the old file still played while the new one was measured: {evs:?}");
+    assert!(!ready(&evs), "the new file loaded before its measurement was in: proved nothing");
+}
+
+/// A measurement that doesn't answer (a file on a stalled mount: its `stat` hangs, held here by
+/// `passes::hold_measuring`) holds the new file's load no longer than its bound: past it the file plays plain.
+#[test]
+fn a_stalled_measurement_plays_the_new_file_plain() {
+    let Some((_serial, gfx)) = gpu() else { return };
+    let red = ensure_clip("solid_red_2s", RED_2S);
+    let blue = ensure_clip("solid_blue_1s", BLUE_1S);
+    let mut src = open_ready(&gfx, path_str(&red), json!({"loop": true}));
+    let wake = Some(src.wake_fd());
+    assert!(pass_lists() > 0, "the old file plays as a pass list");
+    let held = liascape_player::sources::passes::hold_measuring(path_str(&blue));
+    src.apply("path", &PropValue::Str(path_str(&blue).into())).expect("path");
+    let (evs, ok) = pump(&gfx, &mut src, wake, Duration::from_secs(8), |e, _| ready(e));
+    let lists = pass_lists();
+    let shown = ok.then(|| centre(&gfx, &src));
+    drop(held);
+    assert!(ok, "the new file never played while its measurement stalled: {evs:?}");
+    assert_rgb(shown.expect("a frame"), [0, 0, 255], 3, "the new file shown");
+    assert_eq!(lists, 0, "the new file plays plain past the bound");
+}
+
+/// A file replaced after its measurement and before mpv opens it never plays with the measured file's pass lengths:
+/// what the source shows and the length it reports belong to one file. Here a 2 s clip is measured, a 1 s one moved
+/// over it while the source isn't pumped, and only then is its load sent.
+#[test]
+fn a_file_swapped_after_its_measurement_keeps_its_own_pass_lengths() {
+    let Some((_serial, gfx)) = gpu() else { return };
+    let dir = std::env::temp_dir().join("swapped-after-measure");
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let (red, blue) = (ensure_clip("solid_red_2s", RED_2S), ensure_clip("solid_blue_1s", BLUE_1S));
+    let ext = |p: &std::path::Path| p.extension().expect("an extension").to_owned();
+    let at = dir.join("clip").with_extension(ext(&red));
+    let next = dir.join("next").with_extension(ext(&blue));
+    std::fs::copy(&red, &at).expect("the 2 s clip");
+    std::fs::copy(&blue, &next).expect("the 1 s clip");
+    let mut src = open_ready(&gfx, path_str(&frame_index_with_sound()), json!({"loop": true}));
+    let wake = Some(src.wake_fd());
+    src.apply("path", &PropValue::Str(path_str(&at).into())).expect("path");
+    // Measured while the source isn't pumped; the other file moved over it before its load reaches mpv.
+    std::thread::sleep(Duration::from_millis(1500));
+    std::fs::rename(&next, &at).expect("the 1 s clip moved over the 2 s one");
+    let (evs, ok) = pump(&gfx, &mut src, wake, Duration::from_secs(5), |e, s| {
+        ready(e) && s.read("duration").is_some()
+    });
+    assert!(ok, "the load never readied with a duration: {evs:?}");
+    assert!(pass_lists() > 0, "the load plays plain: its measurement missed the swap, proved nothing");
+    let duration = match src.read("duration") {
+        Some(PropValue::F64(d)) => d,
+        other => panic!("duration {other:?}"),
+    };
+    let px = centre(&gfx, &src);
+    let (file, len) = if px[2] > px[0] { ("the 1 s clip", 1.0) } else { ("the 2 s clip", 2.0) };
+    assert!((duration - len).abs() < 0.1, "{file} shown ({px:?}) with passes of {duration:.3} s");
 }
 
 /// A source opened where it never moves — paused, at a frame's exact time — reports that time.

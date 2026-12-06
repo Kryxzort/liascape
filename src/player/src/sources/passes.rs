@@ -68,12 +68,71 @@ static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(Mutex::default);
 /// Entries past this are dropped, all at once: a rotation through a whole library keeps no more.
 const CACHE_MAX: usize = 512;
 
+/// Paths whose measurement hangs before it looks at the file, as one on a stalled mount hangs in its `stat`: a stand-in
+/// for the tests, which can't stall a real mount ([`hold_measuring`]).
+static HELD: (Mutex<Vec<String>>, std::sync::Condvar) = (Mutex::new(Vec::new()), std::sync::Condvar::new());
+
+/// Holds every measurement of `path` before it looks at the file until the returned guard drops: what a file on a
+/// stalled mount does, for the tests (`tests/sources.rs` `a_stalled_measurement_plays_the_new_file_plain`).
+pub fn hold_measuring(path: &str) -> MeasureHold {
+    HELD.0.lock().unwrap_or_else(|e| e.into_inner()).push(path.to_string());
+    MeasureHold(path.to_string())
+}
+
+/// [`hold_measuring`]'s hold, released on drop.
+pub struct MeasureHold(String);
+
+impl Drop for MeasureHold {
+    fn drop(&mut self) {
+        let mut held = HELD.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(i) = held.iter().position(|p| *p == self.0) {
+            held.remove(i);
+        }
+        HELD.1.notify_all();
+    }
+}
+
+/// Waits while [`hold_measuring`] holds `path`.
+fn wait_while_held(path: &str) {
+    let mut held = HELD.0.lock().unwrap_or_else(|e| e.into_inner());
+    while held.iter().any(|p| p == path) {
+        held = HELD.1.wait(held).unwrap_or_else(|e| e.into_inner());
+    }
+}
+
 /// What names a version of the file: `None` for anything but a regular file (a URL, a device, a missing one).
 /// Guard: `a_replaced_file_is_a_new_version`.
 fn version(path: &str) -> Option<Version> {
+    version_of(&std::fs::metadata(path).ok()?)
+}
+
+fn version_of(m: &std::fs::Metadata) -> Option<Version> {
     use std::os::unix::fs::MetadataExt;
-    let m = std::fs::metadata(path).ok().filter(|m| m.is_file())?;
+    m.is_file().then_some(())?;
     Some((m.dev(), m.ino(), m.len(), m.modified().ok()?, m.ctime(), m.ctime_nsec()))
+}
+
+/// `path` opened, with the version of the file it opened: `None` for anything but a regular file it can read. Never
+/// waits on a FIFO or a device (`O_NONBLOCK`, which changes nothing for a regular file).
+fn open_version(path: &str) -> Option<(File, Version)> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = File::options()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path)
+        .ok()?;
+    let v = version_of(&file.metadata().ok()?)?;
+    Some((file, v))
+}
+
+/// A measured file's pass, with the file it was measured on held open: its list names the file through this
+/// descriptor ([`PassList::bound`]), so a file moved over the path after the measurement never plays under these
+/// lengths (they'd cut it or hold its last picture at every wrap). Guard: `tests/sources.rs`
+/// `a_file_swapped_after_its_measurement_keeps_its_own_pass_lengths`.
+#[derive(Debug)]
+pub struct Measured {
+    pub pass: Pass,
+    file: File,
 }
 
 /// [`measure`]'s earlier answer for this version of `path`: `Some(None)` = plays plain.
@@ -82,17 +141,18 @@ fn cached(path: &str, v: &Version) -> Option<Option<Pass>> {
     c.get(path).filter(|(at, _)| at == v).map(|(_, p)| *p)
 }
 
-/// The pass of `path`, from the cache or measured now: blocks for a `stat` and as long as ffprobe takes (≤
-/// [`MEASURE_MAX`] each of at most two runs) — never on the loop. `None` = the file plays plain.
-pub fn measure(path: &str) -> Option<Pass> {
+/// The pass of `path`, from the cache or measured now, with the file measured: blocks for an `open` and as long as
+/// ffprobe takes (≤ [`MEASURE_MAX`] each of at most two runs) — never on the loop. `None` = the file plays plain.
+pub fn measure(path: &str) -> Option<Measured> {
     measure_with(path, ffprobe)
 }
 
 /// [`measure`] with `probe` for ffprobe (`probe(path, simple_edits)`).
-fn measure_with(path: &str, probe: impl Fn(&str, bool) -> Option<Probed>) -> Option<Pass> {
-    let v = version(path)?;
+fn measure_with(path: &str, probe: impl Fn(&str, bool) -> Option<Probed>) -> Option<Measured> {
+    wait_while_held(path);
+    let (file, v) = open_version(path)?;
     if let Some(p) = cached(path, &v) {
-        return p;
+        return p.map(|pass| Measured { pass, file });
     }
     // Only what a probe answered is kept: one that didn't (a stalled mount, a busy machine) or failed (an I/O error, a
     // file it can't read) is asked again at the next load. Kept, it would leave the file on the gap of plain playback
@@ -122,7 +182,36 @@ fn measure_with(path: &str, probe: impl Fn(&str, bool) -> Option<Probed>) -> Opt
         }
         c.insert(path.to_string(), (v, pass));
     }
-    pass
+    pass.map(|pass| Measured { pass, file })
+}
+
+/// [`measure`] on a `lia-measure` thread ([`spawn_measuring`]), `done` called with its answer, or with `None` once
+/// `within` passes first: the load waiting for it then plays plain, and the late answer is only cached. A file on a
+/// stalled mount holds the measurement (and its slot) for as long as the mount stalls, never the load. Guard:
+/// `tests/sources.rs` `a_stalled_measurement_plays_the_new_file_plain`.
+pub fn measure_within(
+    path: &str,
+    within: Duration,
+    done: impl FnOnce(Option<Measured>) + Send + 'static,
+) -> std::io::Result<()> {
+    let p = path.to_string();
+    spawn_measuring(move || {
+        let (tx, rx) = mpsc::channel();
+        let measuring = std::thread::Builder::new().name("lia-measure".into()).spawn(move || {
+            let _ = tx.send(measure(&p));
+        });
+        if measuring.is_err() {
+            return done(None);
+        }
+        match rx.recv_timeout(within) {
+            Ok(m) => done(m),
+            Err(_) => {
+                done(None);
+                // Counted as running until it ends: a stalled library's measurements stay bounded.
+                let _ = rx.recv();
+            }
+        }
+    })
 }
 
 /// [`measure`] on a thread of its own ([`spawn_measuring`]), its answer cached: the receiver hears when it is. A
@@ -395,15 +484,26 @@ fn same_timeline(edited: &Value, simple: &Value) -> bool {
     same("video") && same("audio")
 }
 
-/// A file's passes one after the other, for mpv's `loadfile`. Its lists live in memory files: keep it as long as
-/// mpv may still open it.
+/// A file's passes one after the other, for mpv's `loadfile`. Its lists live in memory files (and a [`bound`] one's
+/// file in its descriptor): keep it as long as mpv may still open it.
+///
+/// [`bound`]: PassList::bound
 #[derive(Debug)]
 pub struct PassList {
     url: String,
     _lists: Vec<OwnedFd>,
+    _file: Option<File>,
 }
 
 impl PassList {
+    /// The list of the file measured, named through its descriptor: whatever the path names by the time mpv opens
+    /// it, the passes are the file's own ([`Measured`]).
+    pub fn bound(m: Measured) -> std::io::Result<PassList> {
+        let mut list = PassList::new(&format!("/proc/self/fd/{}", m.file.as_raw_fd()), &m.pass)?;
+        list._file = Some(m.file);
+        Ok(list)
+    }
+
     /// `path` is absolute: mpv looks a relative one up next to the memory file.
     pub fn new(path: &str, pass: &Pass) -> std::io::Result<PassList> {
         let (mut item, mut unit) = (path.to_string(), pass.len);
@@ -419,6 +519,7 @@ impl PassList {
         Ok(PassList {
             url: item,
             _lists: lists,
+            _file: None,
         })
     }
 
@@ -677,14 +778,14 @@ mod tests {
         let (a, b) = (a.to_str().unwrap(), b.to_str().unwrap());
         let read = |_: &str, _: bool| Some((mp4(96_000), String::new()));
         let asked_again = |_: &str, _: bool| -> Option<Probed> { panic!("an answer asked again") };
-        assert_eq!(measure_with(a, |_, _| None), None);
+        assert!(measure_with(a, |_, _| None).is_none());
         let edited_only = |_: &str, simple: bool| if simple { None } else { read(a, false) };
-        let first = measure_with(a, edited_only).expect("a pass once the probe answers");
+        let first = measure_with(a, edited_only).map(|m| m.pass).expect("a pass once the probe answers");
         assert!(!first.simple_edits, "read simply with no simple reading");
-        let pass = measure_with(a, read).expect("a pass");
+        let pass = measure_with(a, read).map(|m| m.pass).expect("a pass");
         assert!(pass.simple_edits, "the simple reading asked again");
-        assert_eq!(measure_with(a, asked_again), Some(pass));
-        assert_eq!(measure_with(b, |_, _| None), None);
+        assert_eq!(measure_with(a, asked_again).map(|m| m.pass), Some(pass));
+        assert!(measure_with(b, |_, _| None).is_none());
         assert!(measure_with(b, read).is_some(), "a failed probe asked again");
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -705,7 +806,7 @@ mod tests {
         });
         let after = measure_with(path, |_, _| Some((mp4(96_000), String::new())));
         std::fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(during, None, "the old file's pass for the new one");
+        assert!(during.is_none(), "the old file's pass for the new one");
         assert!(after.is_some(), "the new file, measured");
     }
 

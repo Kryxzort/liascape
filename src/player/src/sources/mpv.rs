@@ -19,7 +19,7 @@ use glow::HasContext;
 use serde_json::{Map, Value};
 
 use super::frame_skip::{self, FrameSkip};
-use super::passes::{self, Pass, PassList};
+use super::passes::{self, Measured, Pass, PassList};
 use super::render_worker::{Attached, Frame, RenderWorker, SyncFence};
 use super::{Source, SourceEvent, bad_type, io_error, num, out_of_range, unsupported};
 use crate::gfx::{Fbo, Gfx, GlKeepAlive, Tex};
@@ -119,7 +119,7 @@ impl Passes {
 /// A load waiting for its file's measurement ([`passes::measure`] on a thread of its own).
 struct Measuring {
     path: String,
-    rx: std::sync::mpsc::Receiver<Option<Pass>>,
+    rx: std::sync::mpsc::Receiver<Option<Measured>>,
 }
 
 /// What libmpv would otherwise load into every
@@ -781,6 +781,8 @@ pub struct MpvSource {
     /// The lists of superseded loads, until the current load's FILE_LOADED: mpv may still be opening one, and a
     /// closed memory file's number can be any new descriptor's.
     retired: Vec<PassList>,
+    /// A `loadfile` went out on this core: a later load that waits for its measurement stops it first.
+    load_sent: bool,
     /// The `af` and `demuxer-lavf-o` last sent to mpv.
     af_sent: Option<String>,
     edits_sent: Option<bool>,
@@ -804,6 +806,11 @@ const FLOWING_CONFIRM_MARGIN: Duration = Duration::from_millis(40);
 /// ×2 per try up to `REFETCH_MAX`.
 const REFETCH_AFTER: Duration = Duration::from_millis(300);
 const REFETCH_MAX: Duration = Duration::from_millis(2400);
+
+/// How long a load waits for its file's measurement before it plays the file plain: as long as one ffprobe run may
+/// take (`passes::MEASURE_MAX`; measurements take 10–30 ms, 0.2 s for a file that is one long GOP), so only a file
+/// whose `open` hangs on a stalled mount, or a probe that doesn't answer, plays with the gap of plain looping.
+const MEASURE_WAIT: Duration = passes::MEASURE_MAX;
 
 /// Media seconds the picture must have played since an `AudioFlowing` wait was armed, with
 /// `audio-pts` unavailable throughout, before "no audio is playing at all" is believed
@@ -1132,6 +1139,7 @@ impl MpvSource {
             passes: None,
             measuring: None,
             retired: Vec::new(),
+            load_sent: false,
             af_sent: None,
             edits_sent: None,
         };
@@ -1456,11 +1464,17 @@ impl MpvSource {
         self.measuring = None;
         // Plain: stills (nothing to wrap), stepped mode (seeks every frame itself), and
         // anything but an absolute path (the lists name the file from a memory file's
-        // directory). The rest is measured on a thread, a cached answer too: even its `stat`
+        // directory). The rest is measured on a thread, a cached answer too: even its `open`
         // can hang on a stalled mount, and the loop never waits on a file.
         if self.stepped || self.vf_still || !path.starts_with('/') {
             self.send_load(path, None)?;
         } else {
+            // The old file stops now, not when the new one's `loadfile` replaces it: its sound would play on under
+            // its held picture for as long as the measurement takes. Untracked (id 0): a stop that fails leaves it
+            // to that `loadfile`. Guard: `tests/sources.rs` `a_path_change_stops_the_old_file_at_once`.
+            if self.load_sent {
+                let _ = self.core().command_async(0, &["stop"]);
+            }
             self.measure(path)?;
         }
         self.path = path.to_string();
@@ -1495,12 +1509,13 @@ impl MpvSource {
         Ok(())
     }
 
-    /// The `loadfile` of the current load: its passes as a list when there is a `pass`, else the file itself. The
-    /// file's own options go first (mpv runs async requests in order).
-    fn send_load(&mut self, path: &str, pass: Option<Pass>) -> Result<(), ApiError> {
+    /// The `loadfile` of the current load: its passes as a list of the file measured when it was, else the file
+    /// itself. The file's own options go first (mpv runs async requests in order).
+    fn send_load(&mut self, path: &str, measured: Option<Measured>) -> Result<(), ApiError> {
         // A list that can't be made (no memory file) plays the file plain.
-        self.passes = pass.and_then(|pass| {
-            let list = PassList::new(path, &pass).ok()?;
+        self.passes = measured.and_then(|m| {
+            let pass = m.pass;
+            let list = PassList::bound(m).ok()?;
             Some(Passes {
                 pass,
                 list,
@@ -1535,6 +1550,7 @@ impl MpvSource {
         self.core()
             .command_async(id, &["loadfile", &url, "replace"])
             .map_err(api_err)?;
+        self.load_sent = true;
         self.inflight.insert(
             id,
             Request {
@@ -1545,15 +1561,15 @@ impl MpvSource {
         Ok(())
     }
 
-    /// Measure `path` on a thread of its own; [`Self::take_measure`] loads it with the answer. With too many
-    /// measurements running (files on a stalled mount) it loads plain at once.
+    /// Measure `path` on a thread of its own; [`Self::take_measure`] loads it with the answer, or plain once
+    /// [`MEASURE_WAIT`] passes without one. With too many measurements running (files on a stalled mount) it loads
+    /// plain at once.
     fn measure(&mut self, path: &str) -> Result<(), ApiError> {
         let (tx, rx) = std::sync::mpsc::channel();
         // A copy of the eventfd: the thread may outlive this source.
         let wake = self.wake.try_clone().ok();
-        let p = path.to_string();
-        let spawned = passes::spawn_measuring(move || {
-            let _ = tx.send(passes::measure(&p));
+        let spawned = passes::measure_within(path, MEASURE_WAIT, move |measured| {
+            let _ = tx.send(measured);
             if let Some(w) = wake {
                 unsafe { on_wake(w.as_raw_fd() as usize as *mut c_void) };
             }
@@ -1575,8 +1591,8 @@ impl MpvSource {
         let Some(m) = &self.measuring else {
             return;
         };
-        let pass = match m.rx.try_recv() {
-            Ok(pass) => pass,
+        let measured = match m.rx.try_recv() {
+            Ok(measured) => measured,
             Err(std::sync::mpsc::TryRecvError::Empty) => return,
             Err(std::sync::mpsc::TryRecvError::Disconnected) => None,
         };
@@ -1586,7 +1602,7 @@ impl MpvSource {
         if self.teardown_at.is_some() || self.dead {
             return;
         }
-        if let Err(e) = self.send_load(&m.path, pass) {
+        if let Err(e) = self.send_load(&m.path, measured) {
             self.load_error(format!("loadfile failed: {}", e.message));
         }
     }

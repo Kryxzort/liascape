@@ -126,12 +126,17 @@ Crate-wide rules (units, graph, never fork) are in `.claude/rules/player/core.md
   `a_loop_off_on_the_last_frame_reads_that_frames_time`.
 - Measure off the loop: alongside `prepare_core` (`passes::prefetch`, waited for ≤ `MEASURE_MAX` and only by a core
   that was made: a stalled file never holds an `OpenPool` worker), and on a `lia-measure` thread at every load, a
-  cached file's too (its `stat` can hang); at most `MEASURING_MAX` at once (`spawn_measuring`; past it a load plays
+  cached file's too (its `open` can hang); at most `MEASURING_MAX` at once (`spawn_measuring`; past it a load plays
   plain); cache what ffprobe answered by the file's version (`passes::version`: inode and change time too), never
   an unanswered or failed probe (the next load asks again) or one whose file was replaced meanwhile (that load plays
   plain). Guards: units `a_replaced_file_is_a_new_version`, `an_unanswered_probe_is_asked_again`,
   `a_file_replaced_while_measured_is_asked_again`, `measurements_in_flight_are_bounded`,
   `sources::host` `a_failed_open_waits_for_no_measurement`.
+- A load waits for its measurement ≤ `MEASURE_WAIT` (`passes::measure_within`), then plays plain; a live `path` change
+  that waits stops the old file at once (async `stop`). Name the file in a list through the measurement's open
+  descriptor (`PassList::bound`), never by path: a file moved over it before mpv opens it would play under the old
+  lengths. Guards: `src/player/tests/sources.rs` `a_path_change_stops_the_old_file_at_once`,
+  `a_stalled_measurement_plays_the_new_file_plain`, `a_file_swapped_after_its_measurement_keeps_its_own_pass_lengths`.
 - Read an MP4 without `advanced_editlist` only with one edit and the same tail (`reads_simply`). Guard: unit
   `simple_edits_only_for_a_primed_mp4_with_one_edit_and_the_same_tail`.
 
