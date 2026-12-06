@@ -339,6 +339,16 @@ echo '// x' >> "$M2/src/backend/Web/LibraryFactsOps.cs"; o=$(probes_of)
 [ "$o" = "probe-libops.js~libops:combined|libops:single " ] || bad "LibraryFactsOps.cs selected: '$o'"
 echo '// x' >> "$M2/src/backend/Web/LibraryOps.cs"; o=$(probes_of)
 [ "$o" = "probe-libops.js " ] && ok "a probe one arm wants whole stays whole beside another arm's cells" || bad "libops: '$o'"
+# the same with the other direction of a changed pair: ContextMenu.tsx names probe-hidden.js's `same:` cells (and the steam probe's),
+# HiddenItems.cs wants it whole; together the hidden probe is named alone, with no selector, the steam probe keeps its cells
+mkdir -p "$M2/src/backend/Helpers"; echo '// hidden' > "$M2/app/shell/probe-hidden.js"; echo '// steam' > "$M2/app/shell/probe-steam.js"
+echo 'export {};' > "$M2/app/ui/src/components/ContextMenu.tsx"; echo 'class H {}' > "$M2/src/backend/Helpers/HiddenItems.cs"
+git -C "$M2" add app src; git -C "$M2" -c user.name=t -c user.email=t@t.invalid commit -qm hidden
+echo '// x' >> "$M2/app/ui/src/components/ContextMenu.tsx"; o=$(probes_of)
+steamre='probe-steam.js~steam:sub:keepMenu|side:unsub:|side:resub|side:oneOff:menu|steam:subMerge:labels'
+[ "$o" = "probe-hidden.js~same: $steamre " ] || bad "ContextMenu.tsx selected: '$o'"
+echo '// x' >> "$M2/src/backend/Helpers/HiddenItems.cs"; o=$(probes_of)
+[ "$o" = "probe-hidden.js $steamre " ] && ok "a probe wanted whole by one changed file and by cells by another is named whole, the other probes keep their cells" || bad "hidden: '$o'"
 # no arm names a diagnostic or the nightly-only probe-look.js: a run of one would pass nothing
 ! grep -qE '^ *runs probe-(dbg|interact|lag2?|parity|polish|preview|round2|look)\.js|; runs probe-(dbg|interact|lag2?|parity|polish|preview|round2|look)\.js|^ *runs probe\.js' "$ROOT/scripts/matrix-cells-for.sh" \
   && ok "no arm names a diagnostic or probe-look.js" || bad "an arm names a diagnostic or probe-look.js"
