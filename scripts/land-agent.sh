@@ -9,7 +9,7 @@
 #      run here leaves, or --matrix-result newer than the head) or a run now (none with --skip-matrix); otherwise the
 #      --changed cells. Each
 #      other probe the change reaches (`matrix-cells-for.sh --probes`) runs too, with --probe <file>: whole when the
-#      branch edits it or a changed file only that probe guards names no cells (Welcome.tsx: probe-firstrun.js), else
+#      branch edits it or a changed file only that probe guards names no cells (LibraryOps.cs: probe-libops.js), else
 #      only the cells that file names (--only). A few failed cells run
 #      again, each alone on the same tree (after the cells the change edits, which may leave state behind): all passing alone are load flakes (named here and in the last line, logged by
 #      scripts/flake-log.sh) and the landing goes on. It stops on one that fails, errors or doesn't run alone, on a cell
@@ -259,6 +259,27 @@ run_complete() {  # <log> <exit code> <probe or empty> <number of failed cells>
 alone_passed() {  # <log> <probe or empty> <cell>
   if [ -n "$2" ]; then probe_passing "$1"; else passing "$1"; fi && sed -nE 's/^PASS +//p' "$1" | grep -qxF -- "$3"
 }
+# The stamp of a passed run: the head, which run it was (a probe's file, full, changed) and the arguments that picked its cells.
+# One keyed by the head alone would stand for a run of other cells of the same probe (named ones for a whole run, or the reverse).
+# Guard: scripts/test-land-agent.sh § 5c (stamps)
+selkey() { printf '%s' "$*" | sha1sum | cut -c1-10; }
+stamp() {  # <head> <label> <the run's arguments…>
+  local h=$1 l=$2; shift 2; echo "$state/matrix-$h.$l.$(selkey "$@").ok"
+}
+# A probe run of named cells (--only) passed only if every cell the regex names printed its PASS: a probe that exits 0 after
+# its first cell, or skips one, proves nothing for the rest. The names are the probe's own list (arm-cell-counts.py --names).
+selected_ran() {  # <log> <probe> <the run's arguments…>
+  local log=$1 probe=$2 only="" a prev=""; shift 2
+  for a in "$@"; do [ "$prev" != --only ] || only=$a; prev=$a; done
+  [ -n "$only" ] || return 0
+  local names missing="" c
+  names=$(python3 -I "$root/scripts/arm-cell-counts.py" --names "$probe" "$only" "$wt" 2>&1) \
+    || die "can't tell which cells '$only' selects in $probe: $names"
+  while IFS= read -r c; do
+    sed -nE 's/^PASS +//p' "$log" | grep -qxF -- "$c" || missing+="${missing:+, }$c"
+  done <<<"$names"
+  [ -z "$missing" ] || die "$probe exited 0 but printed no PASS for ${missing} (of the cells '$only' selects; $log): a run that stopped early or skipped a cell proves nothing for it"
+}
 flakes=""
 escape_re() { printf '%s' "$1" | sed 's/[][\\.*+?^${}()|/]/\\&/g'; }
 run_matrix() {  # <label> <args…>: runs it, reruns failed cells alone; 0 = passed (maybe with flakes)
@@ -272,15 +293,16 @@ run_matrix() {  # <label> <args…>: runs it, reruns failed cells alone; 0 = pas
       | sed 's/.*=//' | awk -Fx '$1 * $2 > a { a = $1 * $2; s = $0 } END { print s }' || true)} ;;
   esac
   mx() { (cd "$wt" && if [ -n "$screen" ]; then LIASCAPE_MATRIX_SCREEN=$screen bash -c "$1"; else bash -c "$1"; fi); }
-  local head log; head=$(git -C "$wt" rev-parse HEAD); log="$state/matrix-$head${probe:+-$probe}.log"
+  local head log; head=$(git -C "$wt" rev-parse HEAD); log="$state/matrix-$head${probe:+-$probe}-$(selkey "$@").log"
   if [ "$dry" = 1 ]; then say "would run the $label UI matrix: ${screen:+LIASCAPE_MATRIX_SCREEN=$screen }$matrix_cmd $*"; return 0; fi
   say "the $label UI matrix (output: $log) …"
   # printf '%q ' with no arguments prints '' (an empty argument the matrix script rejects): quote only real ones.
   local args=""; [ "$#" -eq 0 ] || args=$(printf '%q ' "$@")
   local rc=0; mx "$matrix_cmd $args" >"$log" 2>&1 || rc=$?
   if [ "$rc" = 0 ] && "$pass" "$log"; then
+    [ -z "$probe" ] || selected_ran "$log" "$probe" "$@"
     say "${probe:-matrix}: $(if [ -n "$probe" ]; then echo "$(grep -cE '^(PASS |PROBE_[A-Z]+ PASS)' "$log") cell(s) passed"; else grep -E '^MATRIX ' "$log" | tail -n 1; fi)"
-    : > "$state/matrix-$head.$label.ok"; return 0; fi
+    : > "$(stamp "$head" "$label" "$@")"; return 0; fi
   grep -q '^FAIL real network' "$log" && die "the matrix reached a real server (see $log)"
   local cells; cells=$(grep -E "$cellre" "$log" | grep -v '^FAIL real network' | sed -E 's/^(FAIL|ERROR|SETUP) +//' | sort -u || true)
   [ -n "$cells" ] || { tail -n 20 "$log" | sed 's/^/    /' >&2; die "the matrix failed without naming a cell (exit $rc; $log)"; }
@@ -312,7 +334,7 @@ $real"
     flakes+="${flakes:+, }${probe:+$probe }$c"
     FLAKE_LOG="$state/flakes.tsv" bash "$root/scripts/flake-log.sh" add landing "${head:0:12}" "${probe:-probe-matrix.js}" "$c" | sed 's/^/land-agent: /'
   done < <(printf '%s' "$flaky")
-  : > "$state/matrix-$head.$label.ok"
+  : > "$(stamp "$head" "$label" "$@")"
 }
 matrix() {
   local base verdict probes head; base=$(git -C "$wt" merge-base HEAD "$branch"); head=$(git -C "$wt" rev-parse HEAD)
@@ -326,7 +348,7 @@ matrix() {
   [ -z "$probes" ] || mapfile -t plist <<<"$probes"
   for line in "${plist[@]}"; do
     p=${line%%$'\t'*}; only=""; [ "$p" = "$line" ] || only=${line#*$'\t'}
-    if [ -f "$state/matrix-$head.$p.ok" ]; then say "$p already passed on ${head:0:8}"
+    if [ -f "$(stamp "$head" "$p" --probe "$p" ${only:+--only "$only"})" ]; then say "$p already passed on ${head:0:8}"
     else run_matrix "$p" --probe "$p" ${only:+--only "$only"}; fi
   done
   case "$verdict" in
@@ -336,7 +358,7 @@ matrix() {
       # --skip-matrix spares only this run: the edited probes above and a verdict's changed cells are cheap and the
       # change's own. Guard: scripts/test-land-agent.sh § 5d
       if [ -n "$skip_matrix" ]; then say "no full UI matrix (--skip-matrix): $skip_matrix"; return 0; fi
-      if [ -f "$state/matrix-$head.full.ok" ]; then say "a full UI matrix already passed on ${head:0:8}"; return 0; fi
+      if [ -f "$(stamp "$head" full)" ]; then say "a full UI matrix already passed on ${head:0:8}"; return 0; fi
       if [ -n "$matrix_result" ]; then
         local t; t=$(git -C "$wt" log -1 --format=%ct HEAD)
         if [ "$(stat -c %Y "$matrix_result")" -gt "$t" ] && passing "$matrix_result"; then
@@ -346,7 +368,7 @@ matrix() {
       say "central files changed: the full UI matrix"
       run_matrix full ;;
     *)
-      if [ -f "$state/matrix-$head.changed.ok" ]; then say "the changed cells already passed on ${head:0:8}"; return 0; fi
+      if [ -f "$(stamp "$head" changed --changed "$base")" ]; then say "the changed cells already passed on ${head:0:8}"; return 0; fi
       run_matrix changed --changed "$base" ;;
   esac
 }

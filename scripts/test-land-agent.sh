@@ -55,6 +55,7 @@ case " $* " in
     # each selected cell runs, in the order given; PX_LEAVES=<cell>: that cell, run before, leaves state that fails the rerun one
     k=0; f=0; ran=""; IFS='|' read -ra sel <<<"$only"
     for c in "${sel[@]}"; do
+      [ -z "${PX_FIRSTONLY:-}" ] || [ "$k" = 0 ] || break
       if [ "$c" = "$last" ] && [ -n "${PX_LEAVES:-}" ] && [[ "|$ran|" = *"|$PX_LEAVES|"* ]]; then echo "FAIL  $c"; f=$((f + 1)); else echo "PASS  $c"; k=$((k + 1)); fi
       ran+="|$c"
     done
@@ -108,9 +109,26 @@ X
 echo 'export const store = 1;' > app/ui/src/store.ts
 echo 'export const Card = 1;' > app/ui/src/components/CardPreview.tsx
 echo 'class X { int a = 1; }' > src/x.cs
-printf '// the sidebar probe (LIASCAPE_MATRIX_SCREEN=1920x1080 for one picture)\n// look:strip: run with LIASCAPE_MATRIX_SCREEN=2560x1440\n' > app/shell/probe-sidebar.js; echo '// the hidden probe' > app/shell/probe-hidden.js
-echo '// the first-run probe' > app/shell/probe-firstrun.js; echo '// the logo probe' > app/shell/probe-logo.js
-echo '// the layout probe' > app/shell/probe-layout.js; echo '// the playlist bar probe' > app/shell/probe-plbar.js; echo '// the presence probe' > app/shell/probe-presence.js
+echo '// the hidden probe' > app/shell/probe-hidden.js
+# the probes the landing's --only runs select from list their cells (app/shell/list-cells.js, which the landing asks which cells a
+# selection names): stubs shaped like the real ones, a cell for each name the arms' regexes pick here
+cp "$ROOT/scripts/arm-cell-counts.py" scripts/; cp "$ROOT/app/shell/list-cells.js" "$ROOT/app/shell/cell-list.js" app/shell/
+stubprobe() {   # $1 = file, $2... = the cell names; stdin = comment lines the file keeps
+  { echo 'const { app } = require("electron");'; echo 'const { listing } = require("./cell-list");'
+    echo 'const cell = async (name, fn) => { if (listing(name)) return; await fn(); };'
+    echo 'app.whenReady().then(async () => {'; shift
+    for n in "$@"; do printf '  await cell("%s", async () => {});\n' "$n"; done
+    echo '  app.exit(0);'; echo '});'; cat; } > "$1"
+}
+stubprobe app/shell/probe-sidebar.js lib:thumbFollows zz:other <<'X'
+// the sidebar probe (LIASCAPE_MATRIX_SCREEN=1920x1080 for one picture)
+// look:strip: run with LIASCAPE_MATRIX_SCREEN=2560x1440
+X
+stubprobe app/shell/probe-firstrun.js welcome: tip:again zz:other </dev/null
+stubprobe app/shell/probe-logo.js logo:welcome zz:other </dev/null
+stubprobe app/shell/probe-layout.js scroll:bound dock:hover look:plFold perf:plFold perf:dockRepaint zz:other </dev/null
+stubprobe app/shell/probe-plbar.js bar:wheel bar:gap </dev/null
+stubprobe app/shell/probe-presence.js bar:remove </dev/null
 echo 'export {};' > app/ui/src/components/PlaylistBar.tsx
 cat > app/shell/probe-cells.js <<'X'
 const cell = async (name, fn) => {
@@ -349,10 +367,6 @@ steamre='probe-steam.js~steam:sub:keepMenu|side:unsub:|side:resub|side:oneOff:me
 [ "$o" = "probe-hidden.js~same: $steamre " ] || bad "ContextMenu.tsx selected: '$o'"
 echo '// x' >> "$M2/src/backend/Helpers/HiddenItems.cs"; o=$(probes_of)
 [ "$o" = "probe-hidden.js $steamre " ] && ok "a probe wanted whole by one changed file and by cells by another is named whole, the other probes keep their cells" || bad "hidden: '$o'"
-# no arm names a diagnostic or the nightly-only probe-look.js: a run of one would pass nothing
-! grep -qE '^ *runs probe-(dbg|interact|lag2?|parity|polish|preview|round2|look)\.js|; runs probe-(dbg|interact|lag2?|parity|polish|preview|round2|look)\.js|^ *runs probe\.js' "$ROOT/scripts/matrix-cells-for.sh" \
-  && ok "no arm names a diagnostic or probe-look.js" || bad "an arm names a diagnostic or probe-look.js"
-
 # the landing runs them: a branch that changes only Welcome.tsx and the item files' watcher runs the first-run and logo
 # probes' named cells and the sidebar probe's named cell, and no matrix cell
 W=$R/.claude/worktrees/agent-w; mkagent agent-w
@@ -388,7 +402,7 @@ o=$(cd "$M3" && bash scripts/matrix-cells-for.sh --probes 2>/dev/null | tr '\t' 
 # First the counter on stub probes shaped like the real ones (an electron `app`, the `cell` function with the listing line, the
 # cells in loops over literal lists): a template counts every value of its loop (3 sizes bound as one pair, 3 modes, a ternary's
 # 2, the 2 calls of the helper it sits in), and a regex is matched against the concrete names
-stubprobe() {   # $1 = file, $2 = the body of its whenReady callback
+bodyprobe() {   # $1 = file, stdin = the body of its whenReady callback
   { cat <<'X'
 const { app } = require("electron");
 const { listing } = require("./cell-list");
@@ -401,7 +415,7 @@ mkcount() {   # $1 = a fixture root: the lister's cell function helper beside it
   mkdir -p "$1/scripts" "$1/app/shell"; cp "$ROOT/app/shell/cell-list.js" "$1/app/shell/"
 }
 C=$T/count; mkcount "$C"
-stubprobe "$C/app/shell/probe-fx.js" <<'X'
+bodyprobe "$C/app/shell/probe-fx.js" <<'X'
 const SIZES = [[800, 600], [1100, 700], [1400, 900]];
 async function hold(name) { await cell(`hold:${name}`, async () => {}); }
 for (const [w, h] of SIZES) { await cell(`resize:a:${w}x${h}`, async () => {}); await cell(`resize:b:${w}x${h}`, async () => {}); }
@@ -423,7 +437,7 @@ o=$(python3 -I "$ROOT/scripts/arm-cell-counts.py" "$C" 2>&1 | awk -F'\t' '{ prin
 o=$(python3 -I "$ROOT/scripts/arm-cell-counts.py" --check 20 "$C" 2>&1) && ok "a helper's literal arguments are its cells' names" || bad "fixture --check: $o"
 # the cap: 21 cells under one regex are over it; a regex that names no cell fails, naming the arm
 C2=$T/count2; mkcount "$C2"
-stubprobe "$C2/app/shell/probe-fy.js" <<'X'
+bodyprobe "$C2/app/shell/probe-fy.js" <<'X'
 for (const k of ([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20])) { await cell(`big:${k}`, async () => {}); }
 await cell("small", async () => {});
 X
@@ -451,7 +465,7 @@ app.whenReady().then(async () => {
   app.exit(results.length ? 1 : 0);
 });
 X
-stubprobe "$C3/app/shell/probe-loops.js" <<'X'
+bodyprobe "$C3/app/shell/probe-loops.js" <<'X'
 const r = await fetch("http://127.0.0.1:1/items");
 for (const it of await r.json()) { await cell(`row:${it.id}`, async () => {}); }
 X
@@ -459,7 +473,7 @@ cat > "$C3/app/shell/probe-hangs.js" <<'X'
 const { app } = require("electron");
 app.whenReady().then(() => { setInterval(() => {}, 1000); });
 X
-stubprobe "$C3/app/shell/probe-fine.js" <<'X'
+bodyprobe "$C3/app/shell/probe-fine.js" <<'X'
 await cell("fine:a", async () => {}); await cell("fine:b", async () => {});
 X
 cat > "$C3/scripts/matrix-cells-for.sh" <<'X'
@@ -475,9 +489,49 @@ o=$(LIASCAPE_LIST_CELLS_TIMEOUT=2 python3 -I "$ROOT/scripts/arm-cell-counts.py" 
 [ $rc = 1 ] && for p in narrow:probe-throws.js whole:probe-loops.js hang:probe-hangs.js gone:probe-nope.js; do grep -q "^${p%%:*}: ${p##*:} can't list its cells" <<<"$o" || rc=9; done
 [ $rc = 1 ] && ! grep -q '^fine:' <<<"$o" && grep -q 'no sources' <<<"$o" && grep -q '"row:' <<<"$o" \
   && ok "a probe that can't list its cells fails every arm selecting from it, naming it and why" || bad "fixture 3 --check: rc=$rc: $o"
+# a `runs` call is read the way the shell reads it: a quoted file name and regex count (a 21-cell selection written with quotes
+# is over the cap), and syntax the counter can't resolve (a variable, a substitution, a third argument) fails closed
+C6=$T/count6; mkcount "$C6"
+bodyprobe "$C6/app/shell/probe-fy.js" <<'X'
+for (const k of ([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20])) { await cell(`big:${k}`, async () => {}); }
+await cell("small", async () => {});
+X
+cat > "$C6/scripts/matrix-cells-for.sh" <<'X'
+case "$f" in
+  q1) add "x" "y"; runs "probe-fy.js" 'big:' ;;
+  q2) runs probe-fy.js "$SEL" ;;
+  q3) runs 'probe-fy.js' small extra ;;
+  q4) runs probe-fy.js "$(echo big:)" ;;
+  q5) runs probe-fy.js small ;;
+  esac
+X
+o=$(python3 -I "$ROOT/scripts/arm-cell-counts.py" --check 20 "$C6" 2>&1); rc=$?
+good=1; [ $rc = 1 ] || good=0; grep -q 'q1: 21 cells of other probes (fy=21)' <<<"$o" || good=0
+for a in q2 q3 q4; do grep -q "^$a: .*can't be read as a .runs. call" <<<"$o" || good=0; done; ! grep -q '^q5' <<<"$o" || good=0
+[ $good = 1 ] && ok "a quoted runs call is counted and one with syntax the counter can't read fails the check, naming the arm" || bad "fixture 6 --check: rc=$rc: $o"
 # without --check the counts still fail where a list is missing, rather than print a short number
 o=$(python3 -I "$ROOT/scripts/arm-cell-counts.py" "$C3" 2>&1 >/dev/null); rc=$?
 [ $rc != 0 ] && grep -q "can't list its cells" <<<"$o" && ok "the counts without --check fail on a probe that can't list" || bad "fixture 3 counts: rc=$rc: $o"
+# no arm names a diagnostic or the nightly-only probe-look.js (a run of one would pass nothing), however the `runs` call is
+# written: after `;` or `&&`, with the file quoted, or as the unhyphenated probe.js
+C7=$T/count7; mkcount "$C7"; bodyprobe "$C7/app/shell/probe-dbg.js" <<'X'
+await cell("dbg:a", async () => {});
+X
+cat > "$C7/scripts/matrix-cells-for.sh" <<'X'
+case "$f" in
+  d1) add "x" "y"; runs probe-dbg.js ;;
+  d2) echo y && runs "probe-look.js" 'a' ;;
+  d3) add x y; runs probe.js ;;
+  d4) true; runs probe-lag2.js x ;;
+  d5) runs 'probe-round2.js' ;;
+  esac
+X
+o=$(python3 -I "$ROOT/scripts/arm-cell-counts.py" --check 20 "$C7" 2>&1); rc=$?
+good=1; [ $rc = 1 ] || good=0; for a in d1 d2 d3 d4 d5; do grep -q "^$a: .* diagnostic or probe-look.js" <<<"$o" || good=0; done
+[ $good = 1 ] && ok "an arm naming a diagnostic or probe-look.js fails the check however its runs call is written" || bad "fixture 7 --check: rc=$rc: $o"
+! grep -qE '^ *runs probe-(dbg|interact|lag2?|parity|polish|preview|round2|look)\.js|; runs probe-(dbg|interact|lag2?|parity|polish|preview|round2|look)\.js' "$ROOT/scripts/matrix-cells-for.sh" \
+  && ok "no arm of the real table names a diagnostic or probe-look.js" || bad "an arm names a diagnostic or probe-look.js"
+
 # the real probes: listed without a display, a backend or a window, each name on one line, in seconds; the arms the landing runs
 # on a PlaylistBar.tsx edit select the cells their regexes name
 t0=$SECONDS
@@ -505,6 +559,30 @@ land "$G2" --skip-review "case 5c: cells and probes"
   && grep -qx -- 'matrix --probe probe-layout.js --only scroll:bound|dock:hover|look:plFold|perf:plFold|perf:dockRepaint' "$T/steps" && [ "$(grep -c '^matrix' "$T/steps")" = 4 ] \
   && ok "a branch changing a file with matrix cells and other probes' cells runs both" \
   || bad "cells and probes: exit $code: $out / $(grep '^matrix' "$T/steps")"
+
+# the stamp of a passed probe run names the cells it was asked for as well as the head: a stamp of a whole run (or of the flat
+# <head>.<probe> name) is no pass of its named cells, and a stamp of the named cells stands for them
+selkey() { printf '%s' "$1" | sha1sum | cut -c1-10; }
+K1=$R/.claude/worktrees/agent-k1; mkagent agent-k1
+echo '// k1' >> "$K1/app/ui/src/components/PlaylistBar.tsx"; commit_in "$K1" "Nudge The Playlist Bar" app/ui/src/components/PlaylistBar.tsx
+k1=$(git -C "$K1" rev-parse HEAD); mkdir -p "$T/state"
+: > "$T/state/matrix-$k1.probe-plbar.js.ok"; : > "$T/state/matrix-$k1.probe-plbar.js.$(selkey '--probe probe-plbar.js').ok"
+land "$K1" --skip-review "case 5c: stamps of another selection"
+[ $code = 0 ] && grep -qx -- 'matrix --probe probe-plbar.js --only bar:wheel|bar:gap' "$T/steps" \
+  && ok "a passed stamp of the whole probe or without its cells doesn't stand for the probe's named cells" || bad "k1: exit $code: $out / $(grep '^matrix' "$T/steps")"
+K2=$R/.claude/worktrees/agent-k2; mkagent agent-k2
+echo '// k2' >> "$K2/app/ui/src/components/PlaylistBar.tsx"; commit_in "$K2" "Settle The Playlist Bar" app/ui/src/components/PlaylistBar.tsx
+k2=$(git -C "$K2" rev-parse HEAD)
+: > "$T/state/matrix-$k2.probe-plbar.js.$(selkey '--probe probe-plbar.js --only bar:wheel|bar:gap').ok"
+land "$K2" --skip-review "case 5c: a stamp of the same selection"
+[ $code = 0 ] && ! grep -q -- '--probe probe-plbar.js' "$T/steps" && grep -qx -- 'matrix --probe probe-presence.js --only bar:remove' "$T/steps" && grep -q 'probe-plbar.js already passed' <<<"$out" \
+  && ok "a passed stamp of the same head and the same cells stands for that probe run" || bad "k2: exit $code: $out / $(grep '^matrix' "$T/steps")"
+# a probe that exits 0 after the first of its selected cells passed no cell after it: each cell the regex names must print its PASS
+K3=$R/.claude/worktrees/agent-k3; mkagent agent-k3
+echo '// k3' >> "$K3/app/ui/src/components/PlaylistBar.tsx"; commit_in "$K3" "Steady The Playlist Bar" app/ui/src/components/PlaylistBar.tsx
+PX_FIRSTONLY=1 land "$K3" --skip-review "case 5c: only the first cell ran"
+[ $code != 0 ] && grep -q 'dock:hover' <<<"$out" && grep -q 'no PASS' <<<"$out" && ! grep -q '^coderabbit' "$T/steps" \
+  && ok "a selected probe run that passed only some of its cells stops the landing, naming the missing ones" || bad "k3: exit $code: $out"
 
 # ---- 5d. --skip-matrix skips only the full run: an edited probe and a verdict's changed cells still run ----
 S=$R/.claude/worktrees/agent-s; mkagent agent-s

@@ -11,7 +11,10 @@
 #   alone guard a changed file or sit beside its matrix cells (`runs <probe> [<cells>]` in the arms below: Welcome.tsx ->
 #   probe-firstrun.js, the filter column -> probe-filters.js, PlaylistBar.tsx -> its cells and probe-plbar.js's ...). An arm
 #   whose text names a long probe (probe-sidebar.js, -steam.js, -layout.js) runs its named cells, not the whole. A line is the file name alone (the whole probe) or `<file><TAB><regex>` (only the
-#   cells it matches, for --only). Their cells are no matrix cell, so the verdict alone says NONE for them. A diagnostic
+#   cells it matches, for --only). Their cells are no matrix cell, so the verdict alone says NONE for them:
+#   the verdict names the matrix's own cells (probe-matrix.js), --probes the other probes', and one changed file can give both
+#   (Settings.tsx and PlaylistBar.tsx select matrix cells and other probes' named cells); the verdict is NONE when no arm adds a
+#   matrix cell and none says FULL: only docs, or files that only other probes guard (--probes lists those), changed. A diagnostic
 #   (probe-preview.js ...) and the nightly probe-look.js are never listed. Guard: scripts/test-land-agent.sh § 5c.
 #
 # Conservative on purpose: a file this table doesn't know, or one most of the app runs through (PlayerHelper,
@@ -147,7 +150,7 @@ for f in $FILES; do
     src/backend/Helpers/SceneFiles.cs) echo "  $f → nothing in the matrix (bash scripts/test-presets.sh § 2 picked files; player-selftest SceneFileAssertions; --probe probe-sidebar.js --only lib:sceneFile)" >&2; runs probe-sidebar.js lib:sceneFile ;;
     # the item sidebar (it replaced the card settings modal): the cells that open it + its own probe
     app/ui/src/components/ItemSide.tsx|app/ui/src/components/itemRemoval.ts|app/ui/src/components/SidePanel.tsx|app/ui/src/components/sideMotion.ts|app/ui/src/hooks/useSideMotion.ts|app/ui/src/components/SideTitle.tsx|app/ui/src/components/sidePreview.ts|app/ui/src/components/YouTubeEmbed.tsx|app/ui/src/hooks/useLinger.ts|app/ui/src/hooks/gridKeys.ts|app/ui/src/components/motion.ts|app/ui/src/components/flipGlide.ts)
-      add "$MODAL|sceneProp|appear|$KEYS" "$f (+ scripts/test-ui-matrix.sh --probe probe-sidebar.js — the sidebar probe, its lib:clearCrash / preview:open / look:previewOpen / look:iconCentre / side:title*; probe-steam.js side:, steam:sub:, lib:ws:; probe-hidden.js — the same item on both tabs, Hide; probe-layout.js perf:sidebar; probe-filters.js motion:match)"; runs probe-sidebar.js 'preview:open|look:previewOpen|side:open:|side:close|side:titleSelect'; runs probe-steam.js 'side:aboutTall|side:browseTitle|side:getHint'; runs probe-layout.js perf:sidebar; runs probe-filters.js motion:match ;;
+      add "$MODAL|sceneProp|appear|$KEYS" "$f (+ scripts/test-ui-matrix.sh --probe probe-sidebar.js — the sidebar probe, its lib:clearCrash / lib:preset:needsBase / preview:open / look:previewOpen / look:iconCentre / side:title*; probe-steam.js side:, steam:sub:, lib:ws:; probe-hidden.js — the same item on both tabs, Hide; probe-layout.js perf:sidebar; probe-filters.js motion:match)"; runs probe-sidebar.js 'preview:open|look:previewOpen|side:open:|side:close|side:titleSelect|lib:preset:needsBase'; runs probe-steam.js 'side:aboutTall|side:browseTitle|side:getHint'; runs probe-layout.js perf:sidebar; runs probe-filters.js motion:match ;;
     app/ui/src/components/PlaylistBar.tsx|app/ui/src/hooks/useSmoothScroll.ts|app/ui/src/hooks/useDockLift.ts|app/ui/src/hooks/useBarFold.ts)
       add "$PL|plStart|plTr|travel:|hoverPreview|global:sceneTiming|playlist:sceneTiming" "$f (+ --probe probe-plbar.js — wheel + gap hover; probe-presence.js bar:remove; probe-layout.js dock:, scroll:, look:plFold, perf:tabs, perf:plFold, perf:dockRepaint)"; runs probe-plbar.js 'bar:wheel|bar:gap'; runs probe-presence.js bar:remove; runs probe-layout.js 'scroll:bound|dock:hover|look:plFold|perf:plFold|perf:dockRepaint' ;;
     # the segmented control: the playlist modal's order / start switches, the sidebar's preview strip (the level picker is in App.tsx)
