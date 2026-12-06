@@ -969,6 +969,10 @@ public static class LibraryService
         // relies on it). A write that fails throws with the index entry kept (and the folder, which moves after): the item
         // stays in the library and the caller says so. Guard: scripts/test-item-actions.sh § trash fails.
         var assetDir = item.IsScene ? item.VideoPath : Path.GetDirectoryName(item.VideoPath)!;
+        // tests only: `LIASCAPE_TEST_TRASH_SLOW=<key>=<ms>` makes that item's trash take that long (a big batch's), so a test can
+        // run another request while a Delete from source is still between its queueing and its end
+        if (Environment.GetEnvironmentVariable("LIASCAPE_TEST_TRASH_SLOW") is { } slow && slow.Split('=') is [var slowKey, var slowMs]
+            && slowKey == loc.Value.Key && int.TryParse(slowMs, out var ms)) System.Threading.Thread.Sleep(ms);
         Exception? writeFailed = null;
         LibraryStore.UpdateIndex(loc.Value.Source, idx =>
         {

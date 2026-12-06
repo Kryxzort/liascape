@@ -11,6 +11,7 @@ import { eventsOpened } from "../api/events";
 import { actionBlocked, isWorkshopItem, subscribeIsDownload } from "../components/subscribeMode";
 import { DOWNLOAD_HELD } from "../components/downloadStatus";
 import { isLightBg } from "../themeLight";
+import { keepFailed } from "./trashKeep";
 
 // what the item sidebar's picture shows (SideMedia's preview switch): the gif / webp, a video, the YouTube trailer, or the still
 export type PreviewKind = "gif" | "video" | "youtube" | "image";
@@ -954,11 +955,17 @@ export const useStore = create<State>((set, get) => ({
   async trashItems(items) {
     if (items.length === 0) return;
     const gone = new Set(items.map((i) => i.videoPath));
-    set({ playlist: get().playlist.filter((p) => !gone.has(p)) });
+    const before = get().playlist;
+    set({ playlist: before.filter((p) => !gone.has(p)) });
     const failed = (await api.trash(items)).failed ?? [];
     await Promise.all([get().loadLibrary(), get().syncPlaylist()]);
     const n = items.length - failed.length;
-    if (failed.length) { get().setStatus(notRemoved(failed), true, true); return; }
+    if (failed.length) {
+      // an item that stayed in the library stays on the bar, even when a save sent meanwhile had it off. Guard: lint/trash-keep.mjs
+      const kept = keepFailed(before, get().playlist, new Set(failed.map((f) => f.videoPath)));
+      if (kept.length !== get().playlist.length) { set({ playlist: kept }); savePlaylistDebounced(get); }
+      get().setStatus(notRemoved(failed), true, true); return;
+    }
     get().setStatus(n > 1 ? `Deleted ${n} wallpapers` : `Deleted: ${items[0].title}`);
   },
   async undo() {
