@@ -411,6 +411,9 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       when the adapter integration test happens to exercise it. Derive a JSON Schema from the Rust types (`schemars`),
       commit it, and add a test that checks it is current and that every C# DTO field exists in it with a matching
       type (or generate the C# types from it). Same idea later for the UI's `api/client.ts` vs the backend's web API.
+- [ ] HTTP(S) proxy support for the shared client, if a user asks: today `HttpClientProvider.Client` ignores
+      `HTTP(S)_PROXY` (`UseProxy = false`) because a local proxy fails the public-address check (the connect would
+      name the proxy's address, not the site's).
 - [ ] Code comments cite closed TODO items by name (`TODO F5`, `TODO F6`, `TODO F7`, `TODO "Reaper trim at shutdown"`,
       `TODO "No explicit cap on concurrent lia-open worker threads"`, `docs/TODO.md "Offline scene loudness →
       integration"`, … in `src/player/src/` and `src/backend/Player/`): rewrite each to say why the code is so, or link
