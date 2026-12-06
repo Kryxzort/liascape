@@ -3,12 +3,13 @@
 
 Usage: scripts/arm-cell-counts.py [--check <cap>] [<repo root>]   prints `<cells> <probes> <arm's first file pattern>`, largest
 first; --check prints each arm over the cap and each `runs` regex that matches no cell, and exits 1 on any.
-A cell is a `cell(<name>, …)` call (`run(…)` in probe-recover.js) in app/shell/probe-*.js; its name is what --only matches. A
-name with `${…}` placeholders is every cell its loops make, listed by name. A placeholder is a bare identifier (or its
+A cell is a `cell(<name>, …)` call (`run(…)` in probe-recover.js) in app/shell/probe-*.js; its name is what --only matches,
+read as string / template literals and bare identifiers joined by `+` (any other first argument leaves the probe unresolved).
+A name with `${…}` placeholders is every cell its loops make, listed by name. A placeholder is a bare identifier (or its
 `.toLowerCase()` / `.toUpperCase()`) a loop or helper binds, or `cond ? A : B` over string literals and such identifiers
 (the condition is dropped: a superset, so it counts over, never under). A `for (const x of [..] or ([..]))` lists the
 literal array's values (or those of a `const NAME = [..]` it names, `NAME[i]` all of an object's lists, an environment-named
-list none); a parameter of the helper the cell sits in the literals its calls pass (or `const x = P.key` of it, P naming
+list none, `Object.keys(OBJ)` the keys of an object literal; `Object.values` / `.entries` are not read); a parameter of the helper the cell sits in the literals its calls pass (or `const x = P.key` of it, P naming
 `const OBJ = { key: "…" }`). Placeholders bound by one loop (a `[w, h]` pair) vary together. A `runs` regex counts the
 concrete names it matches.
 Anything else fails closed: a placeholder like `${k + 1}` or a call, a helper naming a cell with two parameters, a loop whose
@@ -79,7 +80,18 @@ def source_values(text, expr):
             if not isinstance(lst, list): return None
             out += [x for x in lst if x not in out]
         return out or None
-    m = re.fullmatch(r"(?:Object\.(?:keys|values|entries)\()?([A-Za-z_]\w*)\)?", expr)
+    # Object.keys of an object literal: its top-level keys, in order; Object.values / .entries and a computed object are not read
+    ok = re.fullmatch(r"Object\.keys\(([A-Za-z_]\w*)\)", expr)
+    if ok:
+        d = re.search(r"\b(?:const|let) " + re.escape(ok.group(1)) + r" = \{", text)
+        if not d: return None
+        keys = []
+        for part in split_args(text[d.end():]):
+            k = re.match(r"\s*(?:\"([^\"]*)\"|'([^']*)'|([A-Za-z_]\w*))\s*(?::|\(|$)", part)
+            if not k: return None
+            keys.append(next(g for g in k.groups() if g is not None))
+        return keys or None
+    m = re.fullmatch(r"([A-Za-z_]\w*)", expr)
     if m and not expr.startswith("["):
         d = re.search(r"\b(?:const|let) " + re.escape(m.group(1)) + r" = (\[)", text)
         if not d: return None
@@ -209,10 +221,19 @@ def names(probe):
     lines = text.split("\n")
     out = []
     # the function that prints PASS / FAIL for a name: `cell`, or `run` where a probe defines it so (probe-recover.js)
-    fns = "cell|run" if re.search(r"const run = async \(name", text) else "cell"
-    for m in re.finditer(r"\b(?:" + fns + r")\(\s*(?:\"([^\"]*)\"|'([^']*)'|`((?:[^`\\]|\\.)*)`)", text):
-        s = next(g for g in m.groups() if g is not None)
+    # (probe-select.js has both: its `cell` queues, its `run` is only the loop that runs the queue)
+    fns = "run" if re.search(r"const run = async \(name", text) and not re.search(r"\bconst cell = ", text) else "cell"
+    for m in re.finditer(r"(?<![\w.$])" + fns + r"\(\s*", text):
         at = text.count("\n", 0, m.start())
+        if "//" in text[text.rfind("\n", 0, m.start()) + 1:m.start()]: continue   # a mention in a comment
+        # the name: string literals, template literals and bare identifiers joined by `+`; the identifiers are placeholders like
+        # any other (a helper's parameter, a loop's variable). Anything else makes the probe unresolved.
+        arg = (split_args(text[m.end():], 0) or [""])[0].strip()
+        tok = r"\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`|[A-Za-z_]\w*"
+        if not re.fullmatch(f"(?:{tok})(?:\\s*\\+\\s*(?:{tok}))*", arg):
+            out.append(([], f"{fns}({arg[:50]}…)"))
+            continue
+        s = "".join(t[1:-1] if t[0] in "\"'`" else "${" + t + "}" for t in re.findall(tok, arg))
         keys, open_ = {}, False
         for e in re.findall(r"\$\{([^}]*)\}", s):
             k, assigns = factor(text, lines, at, e)

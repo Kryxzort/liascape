@@ -443,6 +443,29 @@ X
 o=$(python3 -I "$ROOT/scripts/arm-cell-counts.py" --check 20 "$C3" 2>&1); rc=$?
 [ $rc = 1 ] && for a in narrow whole; do for t in 'shift:${k + 1}' 'pair:${a}:${b}'; do grep -qF "$a: probe-fz.js selects \`$t\`" <<<"$o" || rc=9; done; done
 [ $rc = 1 ] && ok "an unresolved template fails every arm selecting from its probe, naming it" || bad "fixture 3 --check: rc=$rc: $o"
+# Object.keys of an object literal lists its keys; Object.entries (the index comes first) is not read, and neither is a cell
+# whose name is no literal, identifier or `+` of them: a loop of 21 `cell(label(n), …)` calls can't count as none
+C4=$T/count4; mkdir -p "$C4/scripts" "$C4/app/shell"
+cat > "$C4/app/shell/probe-fk.js" <<'X'
+const OBJ = { a: 1, "b": [2, 3], c() { return 4; } };
+for (const t of Object.keys(OBJ)) { await cell(`key:${t}`, async () => {}); }
+X
+cat > "$C4/app/shell/probe-fw.js" <<'X'
+const SIZES = [10, 20, 30];
+for (const [i, s] of Object.entries(SIZES)) { await cell(`ent:${i}`, async () => {}); }
+for (const n of [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]) { await cell(label(n), async () => {}); }
+X
+cat > "$C4/scripts/matrix-cells-for.sh" <<'X'
+case "$f" in
+  keys) runs probe-fk.js ;;
+  lost) runs probe-fw.js ;;
+  esac
+X
+o=$(python3 -I "$ROOT/scripts/arm-cell-counts.py" "$C4" 2>&1 | awk -F'\t' '{ printf "%s:%s ", $3, $1 }')
+[[ "$o" == *"keys:3"* ]] && ok "Object.keys of an object literal lists its keys" || bad "fixture 4 counts: '$o' (want keys:3)"
+o=$(python3 -I "$ROOT/scripts/arm-cell-counts.py" --check 20 "$C4" 2>&1); rc=$?
+[ $rc = 1 ] && grep -qF 'lost: probe-fw.js selects `ent:${i}`' <<<"$o" && grep -qF 'lost: probe-fw.js selects `cell(label(n)…)`' <<<"$o" \
+  && ok "Object.entries and a cell named by an expression fail the check naming the probe and the template" || bad "fixture 4 --check: rc=$rc: $o"
 o=$(python3 -I "$ROOT/scripts/arm-cell-counts.py" --check 20 "$ROOT" 2>&1) \
   && ok "no arm of matrix-cells-for.sh runs more than 20 cells of other probes, each named cell exists" || bad "arms over the cap: $o"
 
