@@ -41,6 +41,8 @@ late answer is only cached. A live `path` change stops the old file at once (an 
 plays on under its held picture while the new file is measured. The measurement opens the file and keeps the
 descriptor (`Measured`); the list names the file through it (`/proc/self/fd/N`), so a file moved over the path
 after its measurement can't play under the measured file's pass lengths: the list plays the file measured.
+That descriptor lives as long as the list: a file deleted or moved to the trash while it plays keeps its space on
+disk until the source's `path` changes (or the source goes), as mpv's own open file would.
 
 ## Sound and picture across a wrap
 
