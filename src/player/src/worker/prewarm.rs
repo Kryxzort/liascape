@@ -1,0 +1,370 @@
+//! The prewarm (`docs/player/modules/scene-worker.md` § The prewarm): a scene's first-ever load
+//! pays for its shader work (the core's WE text passes, glslang + SPIRV-Cross, the driver's
+//! compile and link: 200–370 ms of a large scene's apply → first frame), and only the first.
+//! So the player builds the scenes it expects to play ahead of time, hidden, one at a time
+//! (`liascape-scene-worker --prewarm`, which exits after the build's first frame): their later
+//! first apply is a warm one.
+//!
+//! **What.** The scene items of the running rotations (`Programs::scene_jobs`) and whatever the
+//! `scene.prewarm` verb asks for, each once per run ([`Prewarm::request`]); a scene whose warm mark
+//! is there (`scene::warm`: a load or a prewarm of it already filled the caches) ends before
+//! any GL work, so asking again after a restart costs a process start.
+//!
+//! **When.** Only while nothing competes, as the spare's refill ([`Want::quiet`]: no scene
+//! loading, no video before its first frame, no async open, no transition in flight) for
+//! [`Timing::settle`], scenes can play here, the low-VRAM hold isn't on and the player isn't
+//! paused (by the user or a hold: a fullscreen game covering the wallpaper). One that runs when
+//! that stops holding is killed at once and asked again first (`worker.prewarm_stopped`): an
+//! apply never shares the machine with a hidden build. Past [`Timing::limit`] it is killed and
+//! counted failed. A failure is never a crash of anything: nothing is restarted or marked.
+
+use std::collections::{HashSet, VecDeque};
+use std::io::Read;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use serde_json::{Map, Value, json};
+
+use super::spare::Launch;
+use crate::log::{self, Level};
+
+/// The most jobs one run asks for (a program's item cap): past it a new one is refused, so the
+/// pool stays bounded (`probe loop` → `bounds`).
+pub const KNOWN_MAX: usize = crate::graph::props::PROGRAM_ITEMS_MAX;
+
+/// `LIASCAPE_PLAYER_PREWARM_TIMING=<settle_ms>,<limit_ms>` (tests).
+pub const TIMING_ENV: &str = "LIASCAPE_PLAYER_PREWARM_TIMING";
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Timing {
+    /// How long nothing must compete before a prewarm starts.
+    pub settle: Duration,
+    /// The longest a prewarm may take (a cold build of the largest scenes takes ~1–3 s).
+    pub limit: Duration,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Timing {
+            settle: Duration::from_secs(2),
+            limit: Duration::from_secs(120),
+        }
+    }
+}
+
+impl Timing {
+    pub fn from_env(v: Option<&str>) -> Timing {
+        let mut t = Timing::default();
+        let Some(v) = v else { return t };
+        let at = |i: usize| {
+            v.split(',')
+                .nth(i)
+                .and_then(|x| x.trim().parse::<u64>().ok())
+                .map(Duration::from_millis)
+        };
+        t.settle = at(0).unwrap_or(t.settle);
+        t.limit = at(1).unwrap_or(t.limit);
+        t
+    }
+}
+
+/// One scene to build: `path` names it (events, the probe), `dir` is the folder the worker
+/// loads (a preset's base scene, as `SceneOpts::load_path`), `props` its user properties (the
+/// `scene_props` an apply sends: combos can follow them).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Job {
+    pub path: String,
+    pub dir: String,
+    pub props: Map<String, Value>,
+}
+
+impl Job {
+    fn id(&self) -> String {
+        format!(
+            "{}\n{}\n{}",
+            self.path,
+            self.dir,
+            Value::Object(self.props.clone())
+        )
+    }
+}
+
+/// What the pool is told each sync.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Want {
+    /// How a scene worker is launched now; `None` = scenes can't play here.
+    pub launch: Option<Launch>,
+    /// WE's assets dir the scene workers get.
+    pub assets: Option<String>,
+    /// Nothing competes (the spare's `Want::quiet`).
+    pub quiet: bool,
+    /// The low-VRAM hold is on.
+    pub suspended: bool,
+    /// The player is paused (the user's pause, or a hold: a fullscreen game covering the
+    /// wallpaper must not meet a hidden scene build).
+    pub paused: bool,
+}
+
+struct Running {
+    child: Child,
+    job: Job,
+    started: Instant,
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+struct Stats {
+    started: u64,
+    built: u64,
+    warm: u64,
+    failed: u64,
+    stopped: u64,
+}
+
+pub struct Prewarm {
+    timing: Timing,
+    queue: VecDeque<Job>,
+    /// Every job asked for this run (queued, running or done): asked once.
+    known: HashSet<String>,
+    running: Option<Running>,
+    quiet_since: Option<Instant>,
+    why: &'static str,
+    stats: Stats,
+}
+
+impl Default for Prewarm {
+    fn default() -> Self {
+        Prewarm::new(Timing::from_env(std::env::var(TIMING_ENV).ok().as_deref()))
+    }
+}
+
+impl Prewarm {
+    pub fn new(timing: Timing) -> Prewarm {
+        Prewarm {
+            timing,
+            queue: VecDeque::new(),
+            known: HashSet::new(),
+            running: None,
+            quiet_since: None,
+            why: "nothing to warm",
+            stats: Stats::default(),
+        }
+    }
+
+    /// Queue `job` unless it was asked for already this run; `true` = queued.
+    pub fn request(&mut self, job: Job) -> bool {
+        if self.known.len() >= KNOWN_MAX || !self.known.insert(job.id()) {
+            return false;
+        }
+        self.queue.push_back(job);
+        true
+    }
+
+    /// Run the pool as the module docs say. Never blocks: a spawn is a `posix_spawn` on this
+    /// (the loop) thread, so the worker's death signal follows the player; a kill goes to the
+    /// reaper thread.
+    pub fn maintain(&mut self, want: &Want, now: Instant) {
+        let may = want.launch.is_some() && !want.suspended && !want.paused && want.quiet;
+        if !want.quiet || want.suspended || want.paused {
+            self.quiet_since = None;
+        } else if self.quiet_since.is_none() {
+            self.quiet_since = Some(now);
+        }
+        if let Some(mut r) = self.running.take() {
+            match r.child.try_wait() {
+                Ok(Some(status)) => self.ended(r, status, now),
+                Ok(None) if !may => {
+                    self.kill(
+                        &r,
+                        "worker.prewarm_stopped",
+                        "something needs the machine",
+                        now,
+                    );
+                    self.stats.stopped += 1;
+                    self.queue.push_front(r.job);
+                }
+                Ok(None) if now.saturating_duration_since(r.started) > self.timing.limit => {
+                    self.kill(&r, "worker.prewarm_failed", "over the time limit", now);
+                    self.stats.failed += 1;
+                }
+                Ok(None) => {
+                    self.running = Some(r);
+                    return;
+                }
+                Err(e) => {
+                    self.stats.failed += 1;
+                    log::event(
+                        "worker",
+                        Level::Warn,
+                        "worker.prewarm_failed",
+                        None,
+                        json!({"path": r.job.path, "error": format!("wait: {e}")}),
+                    );
+                }
+            }
+        }
+        self.why = if want.launch.is_none() {
+            "scenes can't play"
+        } else if want.suspended {
+            "low VRAM"
+        } else if want.paused {
+            "the player is paused"
+        } else if !want.quiet {
+            "waiting for loads and transitions"
+        } else if self.queue.is_empty() {
+            "nothing to warm"
+        } else if self
+            .quiet_since
+            .is_some_and(|t| now.saturating_duration_since(t) < self.timing.settle)
+        {
+            "settling"
+        } else {
+            ""
+        };
+        if self.why.is_empty() {
+            let job = self.queue.pop_front().unwrap();
+            self.spawn(want, job, now);
+        }
+    }
+
+    fn spawn(&mut self, want: &Want, job: Job, now: Instant) {
+        let launch = want.launch.as_ref().unwrap();
+        let mut cmd = Command::new(&launch.bin);
+        cmd.arg("--prewarm")
+            .arg(&job.dir)
+            .arg("--parent-pid")
+            .arg(std::process::id().to_string());
+        if let Some(a) = &want.assets {
+            cmd.arg("--assets").arg(a);
+        }
+        if let Some(s) = crate::scene::assets::steam_root_of_item(std::path::Path::new(&job.dir)) {
+            cmd.arg("--steam").arg(s);
+        }
+        if !job.props.is_empty() {
+            cmd.arg("--props")
+                .arg(Value::Object(job.props.clone()).to_string());
+        }
+        cmd.envs(launch.env.iter().map(|(k, v)| (k, v)))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        match cmd.spawn() {
+            Ok(child) => {
+                self.stats.started += 1;
+                log::event(
+                    "worker",
+                    Level::Info,
+                    "worker.prewarm_started",
+                    None,
+                    json!({"path": job.path, "pid": child.id()}),
+                );
+                self.running = Some(Running {
+                    child,
+                    job,
+                    started: now,
+                });
+            }
+            Err(e) => {
+                self.stats.failed += 1;
+                log::event(
+                    "worker",
+                    Level::Warn,
+                    "worker.prewarm_failed",
+                    None,
+                    json!({"path": job.path, "error": format!("spawn: {e}")}),
+                );
+            }
+        }
+    }
+
+    fn ended(&mut self, mut r: Running, status: std::process::ExitStatus, now: Instant) {
+        let mut out = String::new();
+        if let Some(mut o) = r.child.stdout.take() {
+            let _ = o.read_to_string(&mut out);
+        }
+        let line: Value = out
+            .lines()
+            .rev()
+            .find_map(|l| serde_json::from_str(l).ok())
+            .unwrap_or(Value::Null);
+        let ms = now.saturating_duration_since(r.started).as_secs_f64() * 1e3;
+        if status.success() && line["ok"] == json!(true) {
+            let warm = line["warm"] == json!(true);
+            if warm {
+                self.stats.warm += 1;
+            } else {
+                self.stats.built += 1;
+            }
+            log::event(
+                "worker",
+                Level::Info,
+                "worker.prewarm_done",
+                None,
+                json!({"path": r.job.path, "warm": warm, "ms": ms,
+                              "build_ms": line.get("build_ms")}),
+            );
+        } else {
+            self.stats.failed += 1;
+            let error = line["error"]
+                .as_str()
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("{status}"));
+            log::event(
+                "worker",
+                Level::Warn,
+                "worker.prewarm_failed",
+                None,
+                json!({"path": r.job.path, "error": error}),
+            );
+        }
+    }
+
+    fn kill(&mut self, r: &Running, kind: &str, why: &str, now: Instant) {
+        let pid = r.child.id() as libc::pid_t;
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+        super::reap::hand_off(pid, now);
+        log::event(
+            "worker",
+            Level::Info,
+            kind,
+            None,
+            json!({"path": r.job.path, "pid": pid, "why": why}),
+        );
+    }
+
+    /// `(asked for this run, waiting)` — the `loop` probe's bounds.
+    pub fn lens(&self) -> (usize, usize) {
+        (self.known.len(), self.queue.len())
+    }
+
+    /// The running prewarm's pid.
+    pub fn pid(&self) -> Option<u32> {
+        self.running.as_ref().map(|r| r.child.id())
+    }
+
+    /// The `workers` probe's `prewarm`: `state` `running` (`path`, `pid`) or `idle` (`why`), what
+    /// waits, and the counters.
+    pub fn info(&self, now: Instant) -> Value {
+        let r = self.running.as_ref();
+        json!({
+            "state": if r.is_some() { "running" } else { "idle" },
+            "path": r.map(|r| r.job.path.clone()),
+            "pid": self.pid(),
+            "age_ms": r.map(|r| now.saturating_duration_since(r.started).as_secs_f64() * 1e3),
+            "why": if r.is_some() { "" } else { self.why },
+            "queued": self.queue.iter().map(|j| j.path.clone()).collect::<Vec<_>>(),
+            "started": self.stats.started,
+            "built": self.stats.built,
+            "warm": self.stats.warm,
+            "failed": self.stats.failed,
+            "stopped": self.stats.stopped,
+        })
+    }
+}
+
+impl Drop for Prewarm {
+    fn drop(&mut self) {
+        if let Some(r) = self.running.take() {
+            self.kill(&r, "worker.prewarm_stopped", "player stop", Instant::now());
+        }
+    }
+}

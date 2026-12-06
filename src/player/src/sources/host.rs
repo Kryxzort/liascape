@@ -28,6 +28,7 @@ use crate::graph::props::{self, PropValue};
 use crate::graph::{Graph, NodeKind};
 use crate::log::{self, Level};
 use crate::worker::spare::{self, Launch, SharedSpare, Spare};
+use crate::worker::prewarm::{Job as PrewarmJob, Prewarm, Want as PrewarmWant};
 
 /// Observed values mirrored into the graph after every `update` (`Graph::set_observed`).
 /// `kind` too: an `MpvSource` infers image/video from the file (and corrects it after
@@ -327,7 +328,15 @@ pub struct SourceHost {
     /// [`SPARE_EVERY`] (`sync` runs after every dispatch — each worker frame is one), at once
     /// when an input that reaps changed.
     spare_ran: Option<(std::time::Instant, bool, bool, Option<bool>)>,
+    /// The hidden builds that fill the shader caches ahead of a scene's first apply
+    /// (`worker::prewarm`); looked after with the spare, under the same "nothing competes".
+    prewarm: Prewarm,
+    /// When [`prewarm_rotation`](Self::prewarm_rotation) last read the rotations.
+    prewarm_scanned: Option<std::time::Instant>,
 }
+
+/// How often the rotations' scene items are offered to the prewarm at most.
+const PREWARM_SCAN_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// How often `sync` looks after the spare scene worker at most.
 const SPARE_EVERY: std::time::Duration = std::time::Duration::from_millis(20);
@@ -364,7 +373,41 @@ impl SourceHost {
                 std::env::var(super::scene::HANG_ENV).ok().as_deref(),
             ),
             spare_ran: None,
+            prewarm: Prewarm::default(),
+            prewarm_scanned: None,
         }
+    }
+
+    /// Ask for `job`'s scene to be built ahead (`worker::prewarm`): `true` = queued, `false` =
+    /// asked for already this run.
+    pub fn prewarm_request(&mut self, job: PrewarmJob) -> bool {
+        self.prewarm.request(job)
+    }
+
+    /// Offer the running rotations' scene items (`jobs`: `Programs::scene_jobs`) to the prewarm,
+    /// at most every [`PREWARM_SCAN_EVERY`]: each one it wasn't asked for yet is queued.
+    pub fn prewarm_rotation(&mut self, jobs: impl FnOnce() -> Vec<PrewarmJob>) {
+        let now = std::time::Instant::now();
+        if self
+            .prewarm_scanned
+            .is_some_and(|t| now.saturating_duration_since(t) < PREWARM_SCAN_EVERY)
+        {
+            return;
+        }
+        self.prewarm_scanned = Some(now);
+        for job in jobs() {
+            self.prewarm.request(job);
+        }
+    }
+
+    /// The `workers` probe's `prewarm` entry (`worker::prewarm::Prewarm::info`).
+    pub fn prewarm_info(&self) -> Value {
+        self.prewarm.info(std::time::Instant::now())
+    }
+
+    /// The prewarm's `(asked for this run, waiting)` (the `loop` probe's bounds).
+    pub fn prewarm_lens(&self) -> (usize, usize) {
+        self.prewarm.lens()
     }
 
     /// The spare scene worker's policy inputs from the runtime: `player.scene_spare`,
@@ -422,14 +465,31 @@ impl SourceHost {
                 loading |= m.is_loading();
             }
         }
+        let quiet = self.spare_quiet && !loading && self.opening.is_empty();
+        let launch = launch.filter(|_| playable);
+        self.prewarm.maintain(
+            &PrewarmWant {
+                launch: launch.clone(),
+                assets: self
+                    .base_opts
+                    .get("scene_assets")
+                    .and_then(Value::as_str)
+                    .filter(|a| !a.is_empty())
+                    .map(str::to_string),
+                quiet,
+                suspended: self.suspend_new,
+                paused: self.player_paused,
+            },
+            now,
+        );
         let want = spare::Want {
             enabled: self.spare_enabled,
-            launch: launch.filter(|_| playable),
+            launch,
             hang_timeout: self.spare_hang,
             suspended: self.suspend_new,
             scenes_hosted,
             rotation: self.spare_rotation,
-            quiet: self.spare_quiet && !loading && self.opening.is_empty(),
+            quiet,
         };
         spare::lock(&self.spare).maintain(want, now);
     }

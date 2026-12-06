@@ -1,0 +1,209 @@
+//! Whether a scene's shader work is already in the caches: the warm mark a scene worker leaves
+//! after a load (`docs/player/modules/scene-worker.md` § The prewarm). A first-ever load pays for
+//! the core's WE text passes, glslang + SPIRV-Cross and the driver's compile and link; once one
+//! load did that work both shader caches hold it, and the mark lets a prewarm skip the scene
+//! before it makes a GL context.
+//!
+//! The mark lives beside the core's text cache (`<lwe_dir>/warm/<fnv64 of the key>`, holding the
+//! key itself, so a collision reads as not warm). The key names everything that changes the
+//! shaders a build compiles or where they are kept: the core library (path, size, mtime), the
+//! NVIDIA kernel module's version (a driver update drops NVIDIA's cache), the driver's cache
+//! variables, the scene's files, WE's shaders folder and the user properties (combos can follow
+//! them). What it can't see — someone emptying NVIDIA's cache folder by hand — makes a load
+//! cold once, never wrong. Guards: the unit tests below, `tests/scene.rs`
+//! `real_scene_prewarm_marks_the_scene_warm`.
+
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+
+use serde_json::{Map, Value};
+
+/// The files of a scene folder whose change can change its shaders.
+const SCENE_FILES: [&str; 3] = ["project.json", "scene.pkg", "scene.json"];
+
+/// What a file is, for a key: its size and modification time, or `-` when missing.
+fn stamp(p: &Path) -> String {
+    match std::fs::metadata(p) {
+        Ok(m) => format!("{}:{}.{}", m.len(), m.mtime(), m.mtime_nsec()),
+        Err(_) => "-".into(),
+    }
+}
+
+/// The key of a load of `dir` with WE's assets `assets`, user `props`, by the core `core`
+/// (its library's path; `None` = no core: the synthetic test scenes) under the driver
+/// `driver` ([`driver`]). The environment parts are passed in so a test can vary them.
+pub fn key(
+    dir: &Path,
+    assets: Option<&Path>,
+    props: &Map<String, Value>,
+    core: Option<&Path>,
+    driver: &str,
+    cache_env: &[(&str, Option<String>)],
+) -> String {
+    let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    let mut k = String::from("warm 1\n");
+    match core {
+        Some(c) => k += &format!("core {} {}\n", c.display(), stamp(c)),
+        None => k += "core -\n",
+    }
+    k += &format!("driver {}\n", driver.trim());
+    for (name, v) in cache_env {
+        k += &format!("env {name}={}\n", v.as_deref().unwrap_or("-"));
+    }
+    k += &format!("scene {}\n", dir.display());
+    for f in SCENE_FILES {
+        k += &format!("file {f} {}\n", stamp(&dir.join(f)));
+    }
+    match assets {
+        Some(a) => k += &format!("assets {} {}\n", a.display(), stamp(&a.join("shaders"))),
+        None => k += "assets -\n",
+    }
+    // sorted, so the same properties in another order are the same load
+    let sorted: BTreeMap<&String, &Value> = props.iter().collect();
+    k += &format!(
+        "props {}\n",
+        serde_json::to_string(&sorted).unwrap_or_default()
+    );
+    k
+}
+
+/// The NVIDIA kernel module's version (`/sys/module/nvidia/version`), "" elsewhere.
+pub fn driver() -> String {
+    std::fs::read_to_string("/sys/module/nvidia/version").unwrap_or_default()
+}
+
+/// The driver variables that move or turn off its shader cache, as this process has them.
+pub fn cache_env() -> Vec<(&'static str, Option<String>)> {
+    [
+        crate::gfx::shader_cache::PATH_ENV,
+        crate::gfx::shader_cache::ENABLE_ENV,
+        "MESA_SHADER_CACHE_DIR",
+        "MESA_SHADER_CACHE_DISABLE",
+    ]
+    .into_iter()
+    .map(|n| (n, std::env::var(n).ok()))
+    .collect()
+}
+
+/// Where the mark of `key` lives under the core's text cache `lwe_dir`.
+pub fn mark_path(lwe_dir: &Path, key: &str) -> PathBuf {
+    lwe_dir.join("warm").join(format!(
+        "{:016x}",
+        crate::scene::loudness_estimate::fnv64(key.as_bytes())
+    ))
+}
+
+/// `key`'s mark is there and names this key.
+pub fn is_warm(lwe_dir: &Path, key: &str) -> bool {
+    std::fs::read_to_string(mark_path(lwe_dir, key)).is_ok_and(|k| k == key)
+}
+
+/// Leave `key`'s mark (a temp file renamed over it, so a reader never sees half a key).
+pub fn mark(lwe_dir: &Path, key: &str) -> std::io::Result<()> {
+    let p = mark_path(lwe_dir, key);
+    let parent = p.parent().unwrap_or(lwe_dir);
+    std::fs::create_dir_all(parent)?;
+    let tmp = parent.join(format!(
+        ".{}.{}",
+        std::process::id(),
+        p.file_name().unwrap().to_string_lossy()
+    ));
+    let mut f = std::fs::File::create(&tmp)?;
+    f.write_all(key.as_bytes())?;
+    drop(f);
+    std::fs::rename(&tmp, &p)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("warm-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn props(v: Value) -> Map<String, Value> {
+        v.as_object().unwrap().clone()
+    }
+
+    #[test]
+    fn a_mark_holds_for_its_key_only() {
+        let root = tmp("mark");
+        let scene = root.join("scene");
+        std::fs::create_dir_all(&scene).unwrap();
+        std::fs::write(scene.join("project.json"), "{}").unwrap();
+        let cache = root.join("cache");
+        let env = [("X", None)];
+        let k = key(&scene, None, &Map::new(), None, "595.1\n", &env);
+        assert!(!is_warm(&cache, &k));
+        mark(&cache, &k).unwrap();
+        assert!(is_warm(&cache, &k));
+        // the same properties in another order are the same load
+        let a = key(
+            &scene,
+            None,
+            &props(json!({"a": 1, "b": 2})),
+            None,
+            "595.1",
+            &env,
+        );
+        let b = key(
+            &scene,
+            None,
+            &props(json!({"b": 2, "a": 1})),
+            None,
+            "595.1",
+            &env,
+        );
+        assert_eq!(a, b);
+        // anything that changes what the build compiles, or where the driver keeps it, is
+        // another key
+        for other in [
+            key(&scene, None, &props(json!({"a": 1})), None, "595.1", &env),
+            key(&scene, None, &Map::new(), None, "596.0", &env),
+            key(
+                &scene,
+                None,
+                &Map::new(),
+                None,
+                "595.1",
+                &[("X", Some("/elsewhere".into()))],
+            ),
+            key(&scene, Some(&root), &Map::new(), None, "595.1", &env),
+            key(
+                &scene,
+                None,
+                &Map::new(),
+                Some(&scene.join("project.json")),
+                "595.1",
+                &env,
+            ),
+        ] {
+            assert_ne!(other, k);
+            assert!(!is_warm(&cache, &other), "{other}");
+        }
+        // the scene changed on disk (an update): cold again
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        std::fs::write(scene.join("project.json"), "{\"v\": 2}").unwrap();
+        assert!(!is_warm(
+            &cache,
+            &key(&scene, None, &Map::new(), None, "595.1", &env)
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_mark_naming_another_key_is_not_warm() {
+        let root = tmp("collide");
+        mark(&root, "one").unwrap();
+        std::fs::write(mark_path(&root, "one"), "two").unwrap();
+        assert!(!is_warm(&root, "one"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

@@ -82,6 +82,28 @@ Measured (`scene_load.py --spare`, release, medians): an apply 65–135 ms soone
 reboot; the waiting spare holds ~61 MiB PSS and 3 MiB VRAM. Against real Wallpaper Engine under Proton: 110–180 ms
 sooner warm, 135–265 ms cold ([scene-load-we.md](../reports/scene-load-we.md)).
 
+## The prewarm (`worker/prewarm.rs`)
+
+A scene's first-ever load does all its shader work: the core's text passes and glslang + SPIRV-Cross (kept in the
+core's text cache) and NVIDIA's compile and link (its disk cache). Measured (`scene_load.py --keep-pages
+--cold-caches both,nv,lwe`, release, medians): warm 452 / 375 / 459 ms, first-ever 818 / 711 / 661 for
+3042492564 / 3163060610 / 2388299037; NVIDIA's part 210 / 191 / 98, the core's 136 / 116 / 81. A driver update
+empties NVIDIA's part again.
+
+So `SourceHost` keeps a `Prewarm` beside the spare: each scene item of the running rotations
+(`Programs::scene_jobs`, as the scene it loads, with its `scene_props`) and each `scene.prewarm` is asked for once
+per run, and one at a time a `liascape-scene-worker --prewarm` builds it offscreen (nice 19, the worker's
+low-priority context, the first frame into 1×1) and exits; the scene's first apply is then warm. It starts only
+under the spare's "nothing competes" (2 s of it), with scenes playable, no low-VRAM hold and the player not paused (a
+fullscreen game covering the wallpaper holds it too); one running when that
+stops holding is SIGKILLed and asked again first, one past 120 s is killed and failed. No failure is a crash.
+
+The worker leaves a warm mark (`scene/warm.rs`, `<lwe-shaders>/warm/`) after every load and prewarm, keyed by the
+core library, the NVIDIA module's version, the driver's cache variables, the scene's files, WE's shaders folder and
+the user properties; a prewarm that finds its mark ends before any GL work, so a restart re-asking costs a process
+start. Events `worker.prewarm_started|done|failed|stopped`, the `workers` probe's `prewarm`, `LIASCAPE_PLAYER_PREWARM_TIMING=<settle>,<limit>`
+(ms, tests).
+
 ## The heartbeat
 
 Every `Tick` (answered by any `Frame` with `seq` ≥ it) and `Ping` is recorded; the oldest unanswered one older than

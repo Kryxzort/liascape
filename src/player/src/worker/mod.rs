@@ -19,6 +19,7 @@
 //! mask and default dispositions (the compositor blocks SIGINT/SIGTERM for its signalfd).
 
 pub mod dmabuf;
+pub mod prewarm;
 pub mod proto;
 pub mod renderer;
 pub mod spare;

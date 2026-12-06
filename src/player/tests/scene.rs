@@ -1965,6 +1965,92 @@ fn lwe_cache_guard_child() {
     println!("LWE_CACHE_GUARD_LOADED");
 }
 
+/// `liascape-scene-worker --prewarm <dir>` once (one JSON line).
+fn prewarm(dir: &Path, assets: &Path, props: Option<&str>) -> (bool, serde_json::Value, Duration) {
+    prewarm_in(dir, assets, props, None)
+}
+
+/// [`prewarm`] with `nv` as its NVIDIA shader cache folder (else this process's own).
+fn prewarm_in(
+    dir: &Path,
+    assets: &Path,
+    props: Option<&str>,
+    nv: Option<&Path>,
+) -> (bool, serde_json::Value, Duration) {
+    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_liascape-scene-worker"));
+    cmd.arg("--prewarm").arg(dir).arg("--assets").arg(assets);
+    if let Some(nv) = nv {
+        cmd.env(liascape_player::gfx::shader_cache::PATH_ENV, nv);
+    }
+    if let Some(p) = props {
+        cmd.args(["--props", p]);
+    }
+    let t = std::time::Instant::now();
+    let out = cmd.output().expect("run the worker");
+    let line = String::from_utf8_lossy(&out.stdout);
+    let v = serde_json::from_str(line.trim()).unwrap_or_else(|_| {
+        panic!("no JSON line: {line}{}", String::from_utf8_lossy(&out.stderr))
+    });
+    (out.status.success(), v, t.elapsed())
+}
+
+/// `--prewarm` (the player's `worker::prewarm`) builds a real scene offscreen and leaves its warm
+/// mark (`scene::warm`) beside the core's text cache; asked again it finds the mark and ends
+/// before any GL work (`warm: true`). Other user properties are another build. A scene a
+/// worker loaded is warm too, so a prewarm after it plays has nothing to do.
+#[test]
+fn real_scene_prewarm_marks_the_scene_warm() {
+    let _g = gpu_lock();
+    if common::headless_gl().is_none() {
+        return;
+    }
+    if !worker_has_lwe() {
+        println!("SKIP: liascape-scene-worker built without LWE");
+        return;
+    }
+    let assets = empty_dir("prewarm");
+    // a copy of its own: the suite's text cache is shared by this process's tests
+    let scene = empty_dir("prewarm-scene");
+    for f in std::fs::read_dir(lwe_fixture("min-scene")).unwrap().flatten() {
+        std::fs::copy(f.path(), scene.join(f.file_name())).unwrap();
+    }
+    let (ok, v, _) = prewarm(&scene, &assets, None);
+    assert!(ok, "{v}");
+    assert_eq!(v["warm"], json!(false), "the first is a build: {v}");
+    assert!(v["build_ms"].as_f64().is_some(), "{v}");
+    let (ok, v, _) = prewarm(&scene, &assets, None);
+    assert!(ok, "{v}");
+    assert_eq!(v["warm"], json!(true), "the second finds the mark: {v}");
+    assert!(v.get("build_ms").is_none(), "no build: {v}");
+    let (_, v, _) = prewarm(&scene, &assets, Some(r#"{"x": 1}"#));
+    assert_eq!(v["warm"], json!(false), "other properties are another build: {v}");
+
+    // a load through the real worker leaves the mark too
+    let played = empty_dir("prewarm-played");
+    for f in std::fs::read_dir(lwe_fixture("min-scene")).unwrap().flatten() {
+        std::fs::copy(f.path(), played.join(f.file_name())).unwrap();
+    }
+    let Some(gfx) = common::headless_gl() else { return };
+    let mut src = open_real(&gfx, "prewarm-played", &played, Some(&assets), |_| {});
+    assert!(
+        pump(&gfx, &mut src, Duration::from_secs(10), |s| s.is_ready() || s.error().is_some()),
+        "never ready"
+    );
+    assert!(src.error().is_none(), "{:?}", src.error());
+    drop(src);
+    // under the NVIDIA cache folder that worker had (`open_real`): another folder is another key
+    let nv = common::shader_cache_dir(&crash_dir("prewarm-played"));
+    let (ok, v, _) = prewarm_in(&played, &assets, None, Some(&nv));
+    assert!(ok, "{v}");
+    assert_eq!(v["warm"], json!(true), "a played scene is warm: {v}");
+    let (_, v, _) = prewarm(&played, &assets, None);
+    assert_eq!(
+        v["warm"],
+        json!(false),
+        "another NVIDIA cache folder doesn't hold its programs: {v}"
+    );
+}
+
 /// A scene whose renderer build fails (`fail-scene`: an object with a missing parent — the
 /// same outcome as WE's assets missing) is a fatal error: no restart, no crash record, the
 /// worker idles until stopped and then exits on its own (never a SIGSEGV loop, `docs/player/spikes/lwe-core.md` §4.4).

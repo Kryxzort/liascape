@@ -36,6 +36,14 @@ the first scene as it was before a rotation started the spare.
 --keep-pages leaves the page cache alone (cold then empties only the shader caches, boot is a warm load): no disk
 reads, for a run while someone uses the machine.
 
+--cold-caches both,nv,lwe splits a first-ever load's shader work: each named cold variant empties only its caches
+(`both`: NVIDIA's disk cache and the core's text cache, mode `cold`; `nv`: NVIDIA's only, `cold_nv`; `lwe`: the core's
+only, `cold_lwe`). The first runs where `cold` does, the rest after the warm applies (the other cache full by then).
+
+--prewarmed N adds N `prewarmed` applies after them: both caches emptied as for `cold`, the scene built by the
+player's prewarm (`scene.prewarm`, waited for; its `prewarm` record: the wait, the process's run, its build), the
+pages dropped as for `cold`, then the apply — a first apply of a scene the player built ahead.
+
 --capture also records the worker's VRAM then (`vram_mib`, nvidia-smi's process table): what the loaded scene holds.
 
 Isolation: own XDG_RUNTIME_DIR / STATE / CACHE / CONFIG and socket under --out, no WAYLAND_DISPLAY / DISPLAY,
@@ -58,6 +66,7 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+COLD_MODES = {"both": "cold", "nv": "cold_nv", "lwe": "cold_lwe"}
 CRATE = HERE.parent.parent
 
 
@@ -261,6 +270,25 @@ class Player:
                     rec["lwe_" + t.pop("timing")] = t
         return rec
 
+    def prewarm(self, path, timeout=60.0):
+        """Asks the player to build `path` ahead (`scene.prewarm`) and waits for the build's end: `{prewarm_ms (the
+        ask to its end, the settle wait included), run_ms (the prewarm process), build_ms, warm}` or `{error}`."""
+        for _ in self.sub.lines(0.05):
+            pass
+        t0 = time.monotonic()
+        if not self.ctl.call("scene.prewarm", {"path": str(path)}).get("queued"):
+            return {"error": "asked for already"}
+        while time.monotonic() < t0 + timeout:
+            for t, ev in self.sub.lines(0.2):
+                if ev.get("path") != str(path):
+                    continue
+                if ev.get("event") == "worker.prewarm_done":
+                    return {"prewarm_ms": (t - t0) * 1e3, "run_ms": ev.get("ms"), "build_ms": ev.get("build_ms"),
+                            "warm": ev.get("warm")}
+                if ev.get("event") == "worker.prewarm_failed":
+                    return {"error": ev.get("error")}
+        return {"error": "no end within the timeout"}
+
     def destroy(self, rec):
         self.ctl.call("destroy", {"id": rec["src"]})
         pid = rec.get("pid")
@@ -403,7 +431,14 @@ def main():
                          "disk reads, for a run while the machine is in use")
     ap.add_argument("--first", action="store_true",
                     help="the first scene of a fresh player whose rotation holds it (first, first_boot) instead")
+    ap.add_argument("--prewarmed", type=int, default=0,
+                    help="this many `prewarmed` applies per round and scene (both caches emptied, the player's "
+                         "prewarm run, then the apply)")
+    ap.add_argument("--cold-caches", default="both", type=lambda v: v.split(","),
+                    help="the cold variants, comma-separated: both (cold), nv (cold_nv), lwe (cold_lwe)")
     a = ap.parse_args()
+    if not a.cold_caches or any(c not in COLD_MODES for c in a.cold_caches):
+        raise SystemExit(f"--cold-caches takes {','.join(COLD_MODES)}")
     if any("steamcmd_workshop" in str(Path(s).resolve()) for s in a.scene):
         raise SystemExit("refusing the steamcmd cache: it is never test media")
     bindir = Path(a.bin).resolve()
@@ -427,7 +462,9 @@ def main():
         try:
             for scene in a.scene:
                 scene = Path(scene).resolve()
-                plan = [("cold", True)] + [("warm", False)] * a.warm + [("boot", True)]
+                colds = [(COLD_MODES[c], True) for c in a.cold_caches]
+                plan = colds[:1] + [("warm", False)] * a.warm + colds[1:]
+                plan += [("prewarmed", True)] * a.prewarmed + [("boot", True)]
                 if a.spare:
                     # the spare only comes once a scene played
                     rec = p.apply(scene, a.timeout)
@@ -436,11 +473,13 @@ def main():
                     p.destroy(rec)
                     last = time.monotonic()
                 for mode, cold in plan:
-                    if mode == "cold":
-                        # the first apply ever, in both modes and for every scene: both shader caches empty
-                        for d in (priv / "cache" / "nv", priv / "cache" / "liascape" / "lwe-shaders"):
-                            shutil.rmtree(d, ignore_errors=True)
-                            d.mkdir(parents=True, exist_ok=True)
+                    if mode.startswith("cold") or mode == "prewarmed":
+                        # the first apply ever (or NVIDIA's / the core's part of it), for every scene
+                        caches = {"nv": priv / "cache" / "nv", "lwe": priv / "cache" / "liascape" / "lwe-shaders"}
+                        for name, d in caches.items():
+                            if mode in ("cold", "prewarmed", f"cold_{name}"):
+                                shutil.rmtree(d, ignore_errors=True)
+                                d.mkdir(parents=True, exist_ok=True)
                         if a.spare:
                             # a spare started before the wipe may know the old cache: start one after it
                             p.respawn_spare()
@@ -450,11 +489,18 @@ def main():
                         pid = p.wait_spare()
                         if not pid:
                             print(f"round {r} {scene.name} {mode}: no spare within 20 s", file=sys.stderr)
-                        elif mode == "cold":
+                        elif mode == plan[0][0]:
                             time.sleep(2.0)  # settled: what it holds while it waits
                             mem = spare_memory(pid)
                             records.write(json.dumps({"round": r, "mode": "spare_idle", "scene": scene.name} | mem) + "\n")
                             print(f"round {r} spare idle: {mem}", file=sys.stderr)
+                    pw = None
+                    if mode == "prewarmed":
+                        # the player builds it hidden (its settle wait included), then the pages go as for
+                        # `cold`: the apply is the scene's first, after a prewarm
+                        pw = p.prewarm(scene)
+                        records.write(json.dumps({"round": r, "mode": "prewarm", "scene": scene.name} | pw) + "\n")
+                        print(f"round {r} {scene.name} prewarm: {pw}", file=sys.stderr)
                     if cold and not a.keep_pages:
                         evict(files + [scene])
                     cap = None
@@ -476,7 +522,7 @@ def main():
     recs = [json.loads(l) for l in open(out / "records.jsonl")]
     summary = {}
     for rec in recs:
-        if rec["mode"] in ("prime", "spare_idle"):
+        if rec["mode"] in ("prime", "spare_idle", "prewarm"):
             continue
         key = f"{rec['scene']} {rec['mode']}"
         for k, v in rec["phases"].items():

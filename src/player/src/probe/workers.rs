@@ -17,6 +17,10 @@
 //! not in use, no scene in the rotation, low VRAM, …), enabled, in_use, rotation_scenes (a rotation
 //! holds a scene: true | false, null = no rotation), failures, retry_in_ms, spawned, adopted,
 //! replaced, failed, reaped}` (+ `log_tail` with the arg).
+//! `prewarm`: the hidden builds ahead of a scene's first apply (`worker::prewarm`): `{state:
+//! running | idle, path, pid, age_ms, why (idle: nothing to warm, settling, waiting for loads
+//! and transitions, low VRAM, the player is paused, scenes can't play), queued (paths), started,
+//! built, warm, failed, stopped}`.
 
 use serde_json::{Value, json};
 
@@ -39,6 +43,7 @@ pub fn workers(rt: &mut Runtime, args: &Value) -> Result<Value, ApiError> {
     Ok(json!({
         "workers": workers,
         "spare": rt.host.spare_info(log_tail),
+        "prewarm": rt.host.prewarm_info(),
         "reaping": crate::worker::reap::pending(),
         // Imported frames' EGLImages queued for the `lia-egl-free` thread.
         "images_freeing": crate::gfx::dmabuf::images_pending_free(),

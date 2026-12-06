@@ -736,6 +736,19 @@ pub mod fc {
     }
 }
 
+/// The core library this worker runs (the file `wp_context_create` came from), for the warm mark's
+/// key (`scene::warm`): a new core build compiles other shaders.
+pub fn core_path() -> Option<std::path::PathBuf> {
+    let mut info: libc::Dl_info = unsafe { std::mem::zeroed() };
+    let f = wp_context_create as *const c_void;
+    if unsafe { libc::dladdr(f, &mut info) } == 0 || info.dli_fname.is_null() {
+        return None;
+    }
+    let name = unsafe { std::ffi::CStr::from_ptr(info.dli_fname) };
+    let p = std::path::PathBuf::from(&*name.to_string_lossy());
+    Some(p.canonicalize().unwrap_or(p))
+}
+
 /// `liascape-scene-worker --shader-sweep <request.json> --assets <dir> --out <results.jsonl>`: compiles shaders
 /// through the core's own pipeline (its preprocessing, glslang + SPIRV-Cross, the GL compile and link on an
 /// offscreen context) without rendering — `wp_project_shader_check`, fork patch "core: a shader sweep". The request is

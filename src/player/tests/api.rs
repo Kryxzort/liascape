@@ -14163,6 +14163,163 @@ fn spare_worker_follows_the_scenes_in_the_rotation() {
     assert_eq!(crash_files(&srv), 0);
 }
 
+/// A stepped scene server whose prewarm settles in 100 ms and whose prewarm builds take 1.5 s
+/// (`prewarm_sleep_ms`), long enough for an apply to start beside one. `nv`: its NVIDIA shader
+/// cache folder (part of a warm mark's key: two players that share it share their warm scenes).
+fn prewarm_serve(nv: &Path) -> Option<Serve> {
+    let serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    if !can_run() {
+        return None;
+    }
+    std::fs::create_dir_all(nv).unwrap();
+    Some(Serve::spawn_env(
+        new_root(),
+        &[],
+        &[
+            (liascape_player::gfx::shader_cache::PATH_ENV, nv),
+            ("LIASCAPE_PLAYER_ALLOW_SYNTHETIC_SCENES", Path::new("1")),
+            ("LIASCAPE_PLAYER_PREWARM_TIMING", Path::new("100,20000")),
+            ("LIASCAPE_SCENE_WORKER_TEST", Path::new("prewarm_sleep_ms:1500")),
+        ],
+        Some(serial),
+    ))
+}
+
+/// Step (and wait a little each time) until `name` events for `path` number `n`; every event
+/// received is kept in `seen`.
+fn step_until_prewarm(c: &mut Client, seen: &mut Vec<Value>, name: &str, path: &str, n: usize) {
+    let t = Instant::now();
+    loop {
+        seen.extend(c.drain_events());
+        if seen.iter().filter(|e| e["event"] == name && e["path"] == json!(path)).count() >= n {
+            return;
+        }
+        assert!(t.elapsed() < Duration::from_secs(20), "no {name} ×{n} for {path}: {seen:?}");
+        c.step(16);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// The prewarm (`worker::prewarm`): a rotation's scene items are built ahead of their first
+/// apply, hidden, one at a time and once each (`worker.prewarm_done`, `warm: false`), before any
+/// of them plays; `scene.prewarm` asks for another and refuses one asked for already. A prewarm
+/// running when a scene apply starts is stopped at once (`worker.prewarm_stopped`) and runs again
+/// once the apply is done; while the player is paused none starts. A new player asked for a scene
+/// built before finds its warm mark and ends at once (`warm: true`).
+#[test]
+fn prewarm_builds_scenes_ahead_and_yields_to_an_apply() {
+    // one NVIDIA cache folder for both players below
+    let nv = std::env::temp_dir().join(format!("liascape-api-pw-nv-{}", std::process::id()));
+    let Some(srv) = prewarm_serve(&nv) else { return };
+    let mut c = srv.client();
+    c.ok("subscribe", json!({"topics": ["worker.prewarm"]}));
+    let mut spec = synth(Pattern::Solid);
+    spec.rgb = [40, 200, 90];
+    let a = common::synthetic_scene("pw-a", &spec);
+    let b = common::synthetic_scene("pw-b", &spec);
+    let (a, b) = (s(&a), s(&b));
+    c.ok(
+        "create",
+        json!({"kind": "program", "id": "prog:main",
+               "props": {"items": [
+                   {"path": a, "props": {"kind": "scene"}},
+                   {"path": b, "props": {"kind": "scene", "scene_props": {"x": 1}}}],
+                   "interval_ms": 3_600_000}}),
+    );
+    let mut seen = Vec::new();
+    step_until_prewarm(&mut c, &mut seen, "worker.prewarm_done", &a, 1);
+    step_until_prewarm(&mut c, &mut seen, "worker.prewarm_done", &b, 1);
+    let order: Vec<(String, String)> = seen
+        .iter()
+        .filter(|e| {
+            e["event"] == json!("worker.prewarm_started") || e["event"] == json!("worker.prewarm_done")
+        })
+        .map(|e| {
+            let k = |f: &str| e[f].as_str().unwrap().to_string();
+            (k("event"), k("path"))
+        })
+        .collect();
+    let ev = |k: &str, p: &str| ("worker.prewarm_".to_string() + k, p.to_string());
+    assert_eq!(
+        order,
+        vec![ev("started", &a), ev("done", &a), ev("started", &b), ev("done", &b)],
+        "one at a time, once each"
+    );
+    for e in seen.iter().filter(|e| e["event"] == json!("worker.prewarm_done")) {
+        assert_eq!(e["warm"], json!(false), "built, not found warm: {e}");
+    }
+    let state = c.ok("state", json!({}));
+    let graph = state["graph"].as_object().unwrap();
+    let sources = graph.values().filter(|n| n["kind"] == json!("scene")).count();
+    assert_eq!(sources, 0, "built hidden: no scene source, nothing shown");
+    assert_eq!(c.ok("scene.prewarm", json!({"path": a}))["queued"], json!(false), "asked once");
+
+    // One asked for by the verb, still building when an apply starts: stopped at once…
+    let d = common::synthetic_scene("pw-d", &spec);
+    let d = s(&d);
+    assert_eq!(c.ok("scene.prewarm", json!({"path": d}))["queued"], json!(true));
+    step_until_prewarm(&mut c, &mut seen, "worker.prewarm_started", &d, 1);
+    let pid = seen
+        .iter()
+        .find(|e| e["event"] == json!("worker.prewarm_started") && e["path"] == json!(d))
+        .and_then(|e| e["pid"].as_u64())
+        .unwrap();
+    let e = create_scene(&mut c, "pw-e", &synth(Pattern::FrameIndex), json!({}));
+    show_all(&mut c, &e);
+    step_until_prewarm(&mut c, &mut seen, "worker.prewarm_stopped", &d, 1);
+    wait_for(Duration::from_secs(3), "the stopped prewarm to go", || {
+        (!pid_alive(pid)).then_some(())
+    });
+    step_until_ready(&mut c, &e);
+    // …and built once nothing competes
+    step_until_prewarm(&mut c, &mut seen, "worker.prewarm_done", &d, 1);
+    let started_after_stop = seen
+        .iter()
+        .skip_while(|e| e["event"] != json!("worker.prewarm_stopped"))
+        .filter(|e| e["event"] == json!("worker.prewarm_started") && e["path"] == json!(d))
+        .count();
+    assert_eq!(started_after_stop, 1, "asked again after the apply: {seen:?}");
+
+    // The player paused (the user, or a game covering it): nothing builds until it plays again.
+    c.ok("set", json!({"path": "player.paused", "value": true}));
+    let f = common::synthetic_scene("pw-f", &spec);
+    let f = s(&f);
+    assert_eq!(c.ok("scene.prewarm", json!({"path": f}))["queued"], json!(true));
+    for _ in 0..60 {
+        c.step(16);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    seen.extend(c.drain_events());
+    assert!(
+        !seen
+            .iter()
+            .any(|e| e["event"] == json!("worker.prewarm_started") && e["path"] == json!(f)),
+        "built while paused: {seen:?}"
+    );
+    let pw = c.ok("probe", json!({"name": "workers"}))["prewarm"].clone();
+    assert_eq!(pw["why"], json!("the player is paused"), "{pw}");
+    c.ok("set", json!({"path": "player.paused", "value": false}));
+    step_until_prewarm(&mut c, &mut seen, "worker.prewarm_done", &f, 1);
+
+    let pw = c.ok("probe", json!({"name": "workers"}))["prewarm"].clone();
+    let counts = (pw["built"].clone(), pw["stopped"].clone(), pw["failed"].clone());
+    assert_eq!(counts, (json!(4), json!(1), json!(0)), "{pw}");
+    assert_eq!(crash_files(&srv), 0);
+    drop(c);
+    drop(srv);
+
+    // A new player: the scenes built before are warm (their marks), ended before any work.
+    let srv = prewarm_serve(&nv).unwrap();
+    let mut c = srv.client();
+    c.ok("subscribe", json!({"topics": ["worker.prewarm"]}));
+    let mut seen = Vec::new();
+    assert_eq!(c.ok("scene.prewarm", json!({"path": d}))["queued"], json!(true));
+    step_until_prewarm(&mut c, &mut seen, "worker.prewarm_done", &d, 1);
+    let done = seen.iter().find(|e| e["event"] == json!("worker.prewarm_done")).unwrap();
+    assert_eq!(done["warm"], json!(true), "{done}");
+    assert!(done["ms"].as_f64().unwrap() < 1500.0, "ended before the build's sleep: {done}");
+}
+
 /// A spare's death is nobody's crash: killed again and again it is replaced each time (after a
 /// short backoff), while the playing scene keeps its worker, no restart counted, no crash
 /// record, no `source.broken`. A scene applied while the player is paused takes the spare too.

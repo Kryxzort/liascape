@@ -1567,6 +1567,34 @@ impl Programs {
         self.progs.keys().cloned().collect()
     }
 
+    /// The scene items the running programs can still play (not skipped or broken), in item
+    /// order, as the scenes they load: for the prewarm (`worker::prewarm`), which builds each
+    /// ahead of its first apply. An item's own props win over the program's `defaults`.
+    pub fn scene_jobs(&self) -> Vec<crate::worker::prewarm::Job> {
+        let mut out = Vec::new();
+        for p in self.progs.values() {
+            for it in &p.cfg.items {
+                if !p.is_scene(it) || p.skips.contains(&it.path) || p.broken.contains(&it.path) {
+                    continue;
+                }
+                let get = |k: &str| it.props.get(k).or_else(|| p.cfg.defaults.get(k));
+                let dir = get("scene_dir")
+                    .and_then(Value::as_str)
+                    .filter(|d| !d.is_empty())
+                    .unwrap_or(&it.path);
+                out.push(crate::worker::prewarm::Job {
+                    path: it.path.clone(),
+                    dir: dir.to_string(),
+                    props: get("scene_props")
+                        .and_then(Value::as_object)
+                        .cloned()
+                        .unwrap_or_default(),
+                });
+            }
+        }
+        out
+    }
+
     /// Whether a scene is coming, for the spare scene worker (`worker::spare::Want::rotation`):
     /// `Some(true)` = some program can still play a scene item, `Some(false)` = programs run and
     /// none can, `None` = no program (the player can't tell what comes next).

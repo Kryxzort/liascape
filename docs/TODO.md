@@ -75,10 +75,14 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        nightly judge can't see it); the mixed look cells' Latte and no-glow lines can go with them.
 
 1. [ ] (owner) Scene wallpapers load faster — the rest (`src/player/tests/onmachine/scene_load.py`, private headless
-       player). Plan for the first-ever load's compiles: `docs/superpowers/48-shader-compiles-plan.md`. Done: the worker loads the project beside its EGL setup (`--preload`); the fork's texture upload context
-       and the Container's remembered lookups (in the pin since `ff7cf61`); the spare worker (`player.scene_spare`, skips
-       spawn → `Hello` for every apply after a run's first: warm 65–135 ms, cold 70–215 ms faster). Left: a first-ever
-       load's NVIDIA compiles. 2921510865 (3.6 GB of VRAM) wasn't measured beside a busy desktop. Not worth it (tried):
+       player). Plan: `docs/superpowers/48-shader-compiles-plan.md`. Done: `--preload`, the fork's texture upload
+       context, the spare worker, and the prewarm (a rotation's scenes and `scene.prewarm` built hidden ahead of their
+       first apply). Left, in the plan: (1) the backend asks `scene.prewarm` when a scene downloads or imports, and
+       for the library after a driver or core update; (2) a prewarm never pushes a playing scene over the card's
+       memory (skip what doesn't fit, `scene_vram_limit_mib`; QUESTION for the owner: a compile-only build in the
+       fork, no textures uploaded); (3) the phase timers back as a fork patch; (4) QUESTION for the owner: one program
+       per distinct pair and parallel links in the fork, for a scene applied before its prewarm (NVIDIA's part of a
+       first-ever load is 98–210 ms). 2921510865 (3.6 GB of VRAM) wasn't measured beside a busy desktop. Not worth it (tried):
        caching the units' preprocessing. Since fork patch 0133 it costs 28 ms of 3042492564's build, 21 of 3163060610's,
        9.5 of 2388299037's (`--lwe-smoke` with `WPENGINE_HEALTH=` empty: the smoke's health report skips every shader
        cache read). A shader-cache kind keyed by the unit's text, combos and filled slots, storing each include it read

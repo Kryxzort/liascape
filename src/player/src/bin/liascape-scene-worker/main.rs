@@ -74,6 +74,7 @@ mod lwe;
 mod media;
 #[cfg(feature = "lwe")]
 mod render;
+mod prewarm;
 mod ring;
 mod stretch;
 mod synthetic;
@@ -120,6 +121,9 @@ struct Knobs {
     /// `load_busy_ms:N` (stub): each `Start` is a load N ms on the CPU (another thread), pings
     /// answered meanwhile, then `stub: loaded` is logged — a slow load that makes progress.
     load_busy_ms: u64,
+    /// `prewarm_sleep_ms:N`: a `--prewarm` sleeps N ms before its build (a prewarm still running
+    /// when something needs the machine).
+    prewarm_sleep_ms: u64,
 }
 
 impl Knobs {
@@ -142,6 +146,7 @@ impl Knobs {
                 "first_busy_ms" => k.first_busy_ms = val.parse().unwrap_or(0),
                 "load_stall" => k.load_stall = Some(val.to_string()),
                 "load_busy_ms" => k.load_busy_ms = val.parse().unwrap_or(0),
+                "prewarm_sleep_ms" => k.prewarm_sleep_ms = val.parse().unwrap_or(0),
                 other => warn(&format!("unknown LIASCAPE_SCENE_WORKER_TEST knob {other:?}")),
             }
         }
@@ -170,6 +175,11 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some("--shader-sweep") {
         shader_cache::ensure_from_env(); // as in `run_renderer`: before the GL context
         lwe::shader_sweep(&std::env::args().skip(1).collect::<Vec<_>>());
+    }
+    // the player's prewarm (`worker::prewarm`): one build into the shader caches, then exit
+    if std::env::args().nth(1).as_deref() == Some("--prewarm") {
+        let knobs = Knobs::parse(&std::env::var("LIASCAPE_SCENE_WORKER_TEST").unwrap_or_default());
+        prewarm::run(&std::env::args().skip(1).collect::<Vec<_>>(), &knobs);
     }
     // `liascape-player scene-check` asks what this build can render.
     if std::env::args().nth(1).as_deref() == Some("--features") {
@@ -982,6 +992,9 @@ impl Renderer {
             Ok(sc) => sc,
             Err(e) => return self.fatal(e),
         };
+        // its shader work is cached now: a prewarm of it ends before any GL work. Guard:
+        // tests/scene.rs real_scene_prewarm_marks_the_scene_warm.
+        prewarm::mark_loaded(&dir, assets.as_deref(), &s.properties);
         self.log(format!(
             "lwe: loaded {} in {:.0} ms, built in {:.0} ms ({} ms in all{}): native {}x{}, audio \
              streams {}, audio input {}",

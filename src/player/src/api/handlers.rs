@@ -68,6 +68,11 @@ pub const VERBS: &[(&str, Handler, &str)] = &[
         "a program's random item {id} → {corr, path}",
     ),
     (
+        "scene.prewarm",
+        scene_prewarm,
+        "build a scene ahead of its first apply, hidden, when nothing competes {path, scene_dir?, scene_props?} → {queued}",
+    ),
+    (
         "automute.release",
         automute_release,
         "the user unmutes an auto-mute until the foreign audio ends → {released}",
@@ -787,6 +792,30 @@ fn program_prev(rt: &mut Runtime, _: u64, args: &Value) -> Result<Value, ApiErro
 
 fn program_random(rt: &mut Runtime, _: u64, args: &Value) -> Result<Value, ApiError> {
     program_verb(rt, "random", args)
+}
+
+/// `scene.prewarm {path, scene_dir?, scene_props?}` → `{queued}`: the scene `path` (loaded from
+/// `scene_dir` when given, a preset's base scene, as a scene source's props) is built ahead of
+/// its first apply (`worker::prewarm`); `queued: false` = asked for already this run.
+fn scene_prewarm(rt: &mut Runtime, _: u64, args: &Value) -> Result<Value, ApiError> {
+    let path = arg_str(args, "path")?;
+    if path.is_empty() {
+        return Err(bad_request("`path` must name a scene folder".into()));
+    }
+    let dir = opt_str(args, "scene_dir")?.filter(|d| !d.is_empty()).unwrap_or(path);
+    let props = match args.get("scene_props") {
+        None | Some(Value::Null) => Map::new(),
+        Some(Value::Object(m)) => m.clone(),
+        Some(other) => {
+            return Err(bad_request(format!("args.scene_props must be an object, got {other}")));
+        }
+    };
+    let queued = rt.host.prewarm_request(crate::worker::prewarm::Job {
+        path: path.to_string(),
+        dir: dir.to_string(),
+        props,
+    });
+    Ok(json!({ "queued": queued }))
 }
 
 fn automute_release(rt: &mut Runtime, _: u64, _: &Value) -> Result<Value, ApiError> {

@@ -269,6 +269,13 @@ Its paint cost, and the owner's request; translucency is `--tr` / `--tr-strong`.
 
 ## Player (`liascape-player`)
 
+### Fill the shader caches with a hidden build ahead of a scene's first apply, not program binaries — 2026-12-06
+A scene's first-ever load compiles everything (WE's text passes, glslang + SPIRV-Cross, the driver), 200–370 ms more
+than a warm one; the player builds the rotation's scenes ahead in a `--prewarm` worker that exits after the first
+frame, so both caches hold the work. Ruled out: `glProgramBinary` (no binary before the first compile, NVIDIA's disk
+cache already keeps one per program) and parallel links in the core (a fork-wide change that still pays at the
+apply). `src/player/src/worker/prewarm.rs`, `tests/api.rs::prewarm_builds_scenes_ahead_and_yields_to_an_apply`.
+
 ### Switch to the playlist's next item that fits, else show a still, when video memory stays low — 2026-12-05
 `player.vram_low_mode` `switch` picks the stand-in itself, with no setting of its own: a rotating playlist goes on to
 its next item whose known need (a scene's measured VRAM, else an estimate by kind) fits; a single wallpaper, a kept

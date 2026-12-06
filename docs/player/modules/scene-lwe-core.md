@@ -93,7 +93,9 @@ build (one large scene: 253 programs, 68 distinct). The worker points it at `$XD
 so another core build, a collision or a torn file is a miss that redoes the work. A `unit` key is everything
 `compile` reads (text, combos, defines, the linked unit). While the health report is on, reads are skipped (its
 records come from the work itself). NVIDIA's own disk cache (`gfx/shader_cache.rs`) covers the GL compile. About 8 KB
-an entry; a whole library comes to tens of MB.
+an entry; a whole library comes to tens of MB. The `warm/` folder beside the entries holds the worker's warm marks:
+a scene whose caches its load filled, so the player's prewarm skips it ([scene-worker.md](scene-worker.md) § The
+prewarm).
 
 Without WE's `assets/` only a scene of a clear colour builds (`patches/lwe/tests/fixtures/min-scene`, the hermetic
 real-LWE fixture); anything with an image, particle or effect needs `assets/shaders`. `fail-scene` (an object whose

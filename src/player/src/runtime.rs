@@ -1152,6 +1152,9 @@ impl Runtime {
             "open_queued": crate::sources::host::open_queued(),
             "captures_in_flight": self.capture.in_flight(),
             "dying": self.host.dying(),
+            // the prewarm's jobs asked for this run and waiting (`worker::prewarm::KNOWN_MAX`)
+            "prewarm_known": self.host.prewarm_lens().0,
+            "prewarm_queued": self.host.prewarm_lens().1,
             "transitions": active,
             "graves": graves,
             "ended": ended,
@@ -2424,6 +2427,9 @@ impl Runtime {
             self.tr.bounds().0 == 0,
             self.programs.rotation_scenes(),
         );
+        // The rotations' scenes are built ahead of their first apply (`worker::prewarm`).
+        let programs = &self.programs;
+        self.host.prewarm_rotation(|| programs.scene_jobs());
         self.synced_demand_rev = self.graph.demand_rev();
         self.host
             .sync(&self.gfx, &self.graph, &changes, self.player_paused);
