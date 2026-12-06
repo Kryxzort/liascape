@@ -2367,7 +2367,10 @@ button.wf-field-x:hover { color: var(--text); background: color-mix(in srgb, var
    below 800 px the logo at its left end goes (the fullest bar, Undo and Stop showing, needs its room).
    Guard: probe-filters split:noWrap:*, search:*, probe-layout resize:*, probe-logo logo:topbar:* */
 @media (min-width: 761px) {
-  .topbar { flex-wrap: nowrap; }
+  /* one row height on every tab, a whole pixel above the tallest page's (Settings' level switch, 55.79 px with its padding
+     and border): a tab switch moves neither the tabs nor the logo beside them, which centre on it.
+     Guard: probe-logo logo:topbar:* */
+  .topbar { flex-wrap: nowrap; height: 56px; }
   .topbar > .pills { flex: 0 1 auto; min-width: 0; flex-wrap: nowrap; }
   .pill-strip + .mini { margin-left: 10px; }
 }

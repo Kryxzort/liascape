@@ -4,7 +4,8 @@
 //   logo:topbar:<w>     761 / 790 px: no logo (the fullest bar needs its room), the bar one row.
 //                       800 / 840 / 1100 / 1400 px: the logo is the top bar's first thing, at its left padding, 24 px, centred on the
 //                       tabs, the bar one row; from the page's first frame on and across the three tabs neither it nor the
-//                       tabs move on the page (no layout shift); on each tab it keeps its place beside the tabs
+//                       tabs move on the page (no layout shift); on each tab it keeps its place beside the tabs, and the bar's top
+//                       and height and the tabs' and logo's tops are the same on Library, Browse and Settings (≤ 0.25 px)
 //   logo:welcome        Settings → Welcome page → Show: the welcome's logo above its title, centred on it, 64 px
 //   logo:about          Settings → About (at Basic): the logo, the name, the version (app/ui/package.json's), the licence
 //                       (GPL v3) and Source code, whose button opens the repository's page (POST /open, stubbed here)
@@ -185,12 +186,16 @@ app.whenReady().then(async () => {
         if (Math.abs(at.mid) > 0.5) v.push(`the logo's centre is ${at.mid.toFixed(2)} px off the tabs'`);
         if (at.gap < 4) v.push(`the logo is ${at.gap.toFixed(1)} px from the tabs`);
         if (at.spread > 4) v.push(`the top bar wraps (${at.spread.toFixed(1)} px between its rows' middles)`);
-        // across the tabs: the logo keeps its place beside the tabs (the row's height follows each page's tallest control,
-        // the tabs and the logo centred on it together)
+        // across the tabs: the logo keeps its place beside the tabs, and the row, the tabs and the logo keep their top
+        // and height (one row height on every page)
         const ref = await logoAt(TOPBAR);
         const beside = () => js(`const a = document.querySelector(${J(TOPBAR)}).getBoundingClientRect(), b = document.querySelector(".topbar > .tabs").getBoundingClientRect();
           return { mid: a.y + a.height / 2 - (b.y + b.height / 2), gap: b.x - a.right }`);
         const gap0 = (await beside()).gap;
+        // the row's own box and what sits in it, to the sub-pixel: a tab switch moves none of them
+        const row = () => js(`const tb = document.querySelector(".topbar"), r = tb.getBoundingClientRect(), t = document.querySelector(".topbar > .tabs").getBoundingClientRect(), l = document.querySelector(${J(TOPBAR)}).getBoundingClientRect();
+          return { top: r.top, h: r.height, tabs: t.top, logo: l.top }`);
+        const row0 = await row();
         for (const t of ["Browse", "Settings", "Library"]) {
           await tab(t); await sleep(700);
           const now = await logoAt(TOPBAR);
@@ -199,6 +204,9 @@ app.whenReady().then(async () => {
           if (Math.abs(now.x - ref.x) > 0.01) v.push(`${t}: the logo moved sideways (${ref.x} → ${now.x})`);
           if (Math.abs(b.mid) > 0.5) v.push(`${t}: the logo's centre is ${b.mid.toFixed(2)} px off the tabs'`);
           if (Math.abs(b.gap - gap0) > 0.01) v.push(`${t}: the tabs moved beside the logo (gap ${gap0} → ${b.gap})`);
+          const r = await row();
+          for (const [k, what] of [["top", "the bar's top"], ["h", "the bar's height"], ["tabs", "the tabs' top"], ["logo", "the logo's top"]])
+            if (Math.abs(r[k] - row0[k]) > 0.25) v.push(`${t}: ${what} moved with the tab (${row0[k].toFixed(2)} → ${r[k].toFixed(2)})`);
           await shot(`topbar-${w}-${t.toLowerCase()}`);
         }
         return v;

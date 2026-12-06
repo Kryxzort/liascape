@@ -212,9 +212,9 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       AI assistance disclosed. Drafts only: opening them publishes under the owner's name, so the owner approves each.
 
 ## UI
-- [ ] The top bar's row bobs a pixel between tabs: it is as tall as each page's tallest control (Settings' level switch,
-      Browse's source pills), so the tabs and the logo beside them sit up to 1.3 px lower on Settings than on the Library.
-      Give the row one height on every tab so a tab switch moves nothing, and pin it in probe-logo `logo:topbar:*`.
+- [ ] The top bar still bobs between tabs in a window narrower than 761 px: there it wraps onto rows whose count and
+      height follow each tab's controls, so its height stays automatic (`index.css` `.topbar`; above 761 px it is one
+      fixed row). Keep the tabs and the logo still on a tab switch there too, and pin it in probe-logo `logo:topbar:*`.
 - [ ] The quick switcher on KDE Plasma dims the desktop behind but can't blur it: KWin has no wlr-screencopy. Copy it
       through KWin's own screenshot interface (`org.kde.KWin.ScreenShot2`, which asks for the app's desktop entry to
       name it) or the screenshot portal, then blur it as on wlroots (`src/player/src/bin/liascape-switcher/wl.rs`).
