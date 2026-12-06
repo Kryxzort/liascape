@@ -141,4 +141,68 @@ const WATCH = `(() => { if (window.__motionOffWatch) return; window.__motionOffW
       if (s.length >= 3 && !told.has(e)) { told.add(e); report({ kind: "script motion", values: s.slice(0, 4).map((x) => x.v.replace(/\\|+/g, " ").trim()) }, e); } } })
     .observe(document.documentElement, { subtree: true, attributes: true, attributeFilter: ["style"] });
   true; })()`;
-module.exports = { FADE_MS, SAMPLE, OPACITY_ONLY, judge, brief, STILL_PROPS, MAY_MOVE, WATCH };
+
+// SwapText / EaseNumber (app/ui/src/components/SwapText.tsx, EaseNumber.tsx): SWAP_SAMPLE(sel, ms) is the in-page source of a
+// Promise of one entry per frame for `ms`: [t, text, lineOpacity, lineY, ghost, ghostOpacity, ghostY, width] of the first
+// rendered match of `sel` (the box itself or the element holding it): `text` its textContent (the true value, never both),
+// `ghost` the leaving line (the box's ::before content, "none" at rest), Y the translateY in px, width the box's.
+const SWAP_SAMPLE = (sel, ms = 1100) => `(() => new Promise((res) => { const out = [], t0 = performance.now();
+  const f = () => { const t = Math.round(performance.now() - t0);
+    const r = [...document.querySelectorAll(${JSON.stringify(sel)})].find((x) => x.getClientRects().length);
+    const sw = r && (r.matches(".swaptxt") ? r : r.querySelector(".swaptxt")), ln = sw?.firstElementChild;
+    if (!r) out.push([t, null]);
+    else if (!sw) out.push([t, r.textContent, 1, 0, "none", 0, 0, +r.getBoundingClientRect().width.toFixed(1)]);
+    else { const g = getComputedStyle(sw, "::before"), l = getComputedStyle(ln);
+      const y = (c) => c.transform === "none" ? 0 : +new DOMMatrix(c.transform).m42.toFixed(2);
+      out.push([t, r.textContent, +(+l.opacity).toFixed(3), y(l), g.display === "none" ? "none" : g.content, g.display === "none" ? 0 : +(+g.opacity).toFixed(3), y(g), +sw.getBoundingClientRect().width.toFixed(1)]); }
+    if (t < ${ms}) requestAnimationFrame(f); else res(out); };
+  requestAnimationFrame(f); }))()`;
+// what's wrong with the frames of one text swap from `a` to `b` (the sample started before the change): the text is only ever
+// one of the two, the new line fades in through in-between opacities and the old one out; motion on the new rises in (Y
+// ≠ 0 over ≥ 3 frames), the old leaves upwards (Y < 0) and the width morphs through ≥ 3 widths in between (`morph: false`
+// when the two have the same width); motion off nothing moves (Y 0, only the two widths) and the fades are in FADE_MS
+const judgeSwap = (name, fr, a, b, { motion, morph = true } = {}) => {
+  const v = [], J = JSON.stringify, f = (fr ?? []).filter((x) => x[1] != null);
+  if (!f.length) return [`${name}: never shown — proved nothing`];
+  const bad = f.filter((x) => x[1] !== a && x[1] !== b);
+  if (bad.length) v.push(`${name}: the text read ${J(bad[0][1])}, only ${J(a)} or ${J(b)} is true (${bad.length} frames)`);
+  const k = f.findIndex((x) => x[1] === b);
+  if (k < 0) return [...v, `${name}: never changed to ${J(b)} — proved nothing`];
+  const after = f.slice(k);
+  const mid = (i) => after.filter((x) => x[i] > 0.04 && x[i] < 0.96).length;
+  if (mid(2) < 2) v.push(`${name}: the new words popped in (${mid(2)} in-between opacity frames: ${J(after.slice(0, 3))})`);
+  const gh = after.filter((x) => x[4] !== "none");
+  if (!gh.length || !gh.some((x) => String(x[4]).includes(a))) v.push(`${name}: the old words never showed as the leaving line (${J(after.slice(0, 2))})`);
+  else if (mid(5) < 2) v.push(`${name}: the old words popped out (${mid(5)} in-between opacity frames)`);
+  const widths = [...new Set(after.map((x) => x[7]))];
+  if (motion) {
+    if (after.filter((x) => Math.abs(x[3]) > 0.3).length < 3) v.push(`${name}: the new words never rose in (Y ${J([...new Set(after.map((x) => x[3]))].slice(0, 6))})`);
+    if (!gh.some((x) => x[6] < -0.3)) v.push(`${name}: the old words never left upwards (Y ${J([...new Set(gh.map((x) => x[6]))].slice(0, 6))})`);
+    if (morph && widths.length < 4) v.push(`${name}: the width jumped (${J(widths)}), want a morph through in-between widths`);
+  } else {
+    if (after.some((x) => x[3] !== 0 || x[6] !== 0)) v.push(`${name}: something moved with motion off (Y ${J([...new Set(after.flatMap((x) => [x[3], x[6]]))])})`);
+    if (widths.length > 1 && after.some((x) => x[7] !== after.at(-1)[7])) v.push(`${name}: the width changed over time with motion off (${J(widths)})`);
+    const end = after.findIndex((x) => x[4] === "none" && x[2] >= 0.96), t = end < 0 ? null : after[end][0] - after[0][0];
+    if (t === null || t > 330) v.push(`${name}: the fade took ${t} ms, want ≈ ${FADE_MS}`);
+  }
+  return v;
+};
+// a count's frames (text → number): the in-between numbers it counted through, in order, never past either end
+const judgeCount = (name, fr, from, to, { motion }) => {
+  const v = [], J = JSON.stringify;
+  const n = (fr ?? []).filter((x) => x[1] != null).map((x) => ({ t: x[0], n: +String(x[1]).replace(/[^\d.-]/g, "") }));
+  if (!n.length) return [`${name}: never shown — proved nothing`];
+  const lo = Math.min(from, to), hi = Math.max(from, to);
+  const out = n.filter((x) => x.n < lo || x.n > hi);
+  if (out.length) v.push(`${name}: counted past its ends (${J(out[0])}, ends ${from} → ${to})`);
+  if (n.at(-1).n !== to) v.push(`${name}: ended on ${n.at(-1).n}, want ${to}`);
+  const k = n.findIndex((x) => x.n !== from), seen = [...new Set(n.slice(Math.max(0, k)).map((x) => x.n))];
+  const between = seen.filter((x) => x !== from && x !== to);
+  if (k < 0) return [...v, `${name}: never left ${from} — proved nothing`];
+  const dir = Math.sign(to - from), seq = n.slice(k).map((x) => x.n);
+  if (seq.some((x, i) => i && Math.sign(x - seq[i - 1]) === -dir)) v.push(`${name}: went back on its way (${J([...new Set(seq)])})`);
+  if (motion && Math.abs(to - from) >= 3 && between.length < Math.min(2, Math.abs(to - from) - 1)) v.push(`${name}: counted through ${between.length} numbers between (${J(seen)}), want the ones in between`);
+  if (!motion && between.length) v.push(`${name}: counted through ${J(between)} with motion off, want it to show its end`);
+  return v;
+};
+module.exports = { SWAP_SAMPLE, judgeSwap, judgeCount, FADE_MS, SAMPLE, OPACITY_ONLY, judge, brief, STILL_PROPS, MAY_MOVE, WATCH };

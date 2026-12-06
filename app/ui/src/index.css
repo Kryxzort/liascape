@@ -713,6 +713,13 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
 .playlist-bar[data-fold="in"] > .pl-body { opacity: 0; } /* until its fade starts (hooks/useBarFold.ts: the frame it is sized in) */
 .playlist-bar-label { font-size: 11px; font-weight: 800; letter-spacing: 1px; color: var(--muted); }
 .playlist-bar-count { font-size: 11px; color: var(--subtext); background: color-mix(in srgb, var(--surface0) var(--tr), transparent); padding: 1px 7px; border-radius: 999px; }
+/* COOL: SwapText / EaseNumber (components/SwapText.tsx): the leaving words are the box's ::before, the line's own text stays the
+   true value; the clip trims the sides to the box while it morphs and lets the words rise past its top and bottom */
+.swaptxt { position: relative; display: inline-block; white-space: nowrap; }
+.swaptxt::before { content: attr(data-prev) / ""; display: none; position: absolute; left: 0; top: 0; pointer-events: none; }
+.swaptxt[data-prev]::before { display: block; }
+.swaptxt[data-swap] { clip-path: inset(-0.6em 0 -0.6em 0); }
+.easenum { font-variant-numeric: tabular-nums; }
 .mini { padding: 4px 8px; border-radius: 6px; background: color-mix(in srgb, var(--surface0) var(--tr), transparent); color: var(--subtext);
   display: inline-flex; align-items: center; justify-content: center; gap: 5px;
   transition: color .12s, background .15s, box-shadow .2s; }

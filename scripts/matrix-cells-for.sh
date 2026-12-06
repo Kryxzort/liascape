@@ -152,6 +152,9 @@ for f in $FILES; do
     # copy feedback: Settings' Copy buttons and the Library sidebar's Workshop ID pill
     app/ui/src/components/CopyButton.tsx|app/ui/src/hooks/useCopied.ts)
       echo "  $f → nothing in the matrix (--probe probe-settings.js copy:; probe-icons.js — the ID pill)" >&2; runs probe-settings.js copy:; runs probe-icons.js icon:object ;;
+    # a line of text / a count that changes in place: the cells are in the probes of the areas that use them
+    app/ui/src/components/SwapText.tsx|app/ui/src/components/EaseNumber.tsx)
+      echo "  $f → nothing in the matrix (--probe probe-plbar.js --only text:count; --probe probe-settings.js --only text:swap)" >&2 ;;
     # the controls' right-click menus (Unsubscribe → keep the files, Download → without subscribing) and the menu itself
     app/ui/src/components/ContextMenu.tsx|app/ui/src/components/menuItems.tsx|app/ui/src/components/subscribeMode.ts|app/ui/src/components/wsSubState.ts)
       echo "  $f → nothing in the matrix (--probe probe-steam.js — steam:sub:, steam:subMerge:, side:; --probe probe-hidden.js same:)" >&2; runs probe-steam.js 'steam:sub:keepMenu|side:unsub:|side:resub|side:oneOff:menu|steam:subMerge:labels'; runs probe-hidden.js same: ;;
