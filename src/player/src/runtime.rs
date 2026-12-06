@@ -1586,14 +1586,13 @@ impl Runtime {
         );
     }
 
-    /// `switch` mode's lighter item for `hello` / `state` (`vram_switch`): `{program, from, to}`
-    /// while its rotation shows or brings it, else null.
     /// The low-VRAM guard's verdict on the next prewarm (`worker::prewarm::VramGate`): none
     /// under the hold or its switch; else the newest reading's free VRAM less the guard's
     /// reserve against the next job's need (its scene's most measured VRAM, `VramState::needs`,
-    /// else [`VRAM_SCENE_GUESS_MIB`]). No reading at all (no probe here, the stepped clock, where
-    /// the guard is inert) holds nothing back. Guards: `tests/api.rs`
-    /// `prewarm_waits_for_video_memory`, `tests/program.rs` `prewarm_waits_out_a_low_vram_switch`.
+    /// else [`VRAM_SCENE_GUESS_MIB`]). It fails closed: no reading (no probe here, a failed or
+    /// stale one, the stepped clock, where the guard is inert) starts nothing. Guards:
+    /// `tests/api.rs` `prewarm_waits_for_video_memory`, `prewarm_needs_a_vram_reading`,
+    /// `tests/program.rs` `prewarm_waits_out_a_low_vram_switch`.
     fn prewarm_vram(&self) -> crate::worker::prewarm::VramGate {
         use crate::worker::prewarm::VramGate;
         if self.vram.hold.is_some() {
@@ -1603,7 +1602,7 @@ impl Runtime {
             return VramGate::Held("low VRAM switch");
         }
         if self.stepped() {
-            return VramGate::Unread;
+            return VramGate::NoReading;
         }
         // nothing to judge (a job asked for later is judged at the next sync)
         let Some(path) = self.host.prewarm_front() else {
@@ -1617,7 +1616,7 @@ impl Runtime {
         match &self.vram.last {
             None => VramGate::Waiting,
             Some((at, _)) if at.elapsed() > fresh => VramGate::Waiting,
-            Some((_, Err(_))) => VramGate::Unread,
+            Some((_, Err(_))) => VramGate::NoReading,
             Some((_, Ok(s))) => VramGate::Room {
                 room_mib: s.free_mib - self.vram.low.reserve().unwrap_or(0.0),
                 need_mib: self.vram.needs.get(path).copied().unwrap_or(VRAM_SCENE_GUESS_MIB),
@@ -1625,6 +1624,8 @@ impl Runtime {
         }
     }
 
+    /// `switch` mode's lighter item for `hello` / `state` (`vram_switch`): `{program, from, to}`
+    /// while its rotation shows or brings it, else null.
     pub(crate) fn vram_switch_json(&self) -> Value {
         self.vram.note.as_ref().map_or(Value::Null, |n| {
             json!({ "program": n.program, "from": n.from, "to": n.to, "reason": "low_vram" })

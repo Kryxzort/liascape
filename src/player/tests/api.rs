@@ -14163,21 +14163,29 @@ fn spare_worker_follows_the_scenes_in_the_rotation() {
     assert_eq!(crash_files(&srv), 0);
 }
 
-/// A stepped scene server whose prewarm settles in 100 ms and whose prewarm builds take 1.5 s
-/// (`prewarm_sleep_ms`), long enough for an apply to start beside one. `nv`: its NVIDIA shader
-/// cache folder (part of a warm mark's key: two players that share it share their warm scenes).
+/// A real-clock scene server whose prewarm settles in 100 ms and whose prewarm builds take 1.5 s
+/// (`prewarm_sleep_ms`), long enough for an apply to start beside one. Its VRAM reading is a fake
+/// card with 6000 MiB free (a prewarm needs a reading: no reading, no prewarm). `nv`: its NVIDIA
+/// shader cache folder (part of a warm mark's key: two players that share it share their warm
+/// scenes).
 fn prewarm_serve(nv: &Path) -> Option<Serve> {
     let serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     if !can_run() {
         return None;
     }
     std::fs::create_dir_all(nv).unwrap();
+    let root = new_root();
+    let file = root.join("vram.json");
+    write_vram(&file, 6000.0, &[]);
+    let probe = PathBuf::from(format!("fake:{}", file.display()));
     Some(Serve::spawn_env(
-        new_root(),
-        &[],
+        root,
+        &["--clock", "real"],
         &[
             (liascape_player::gfx::shader_cache::PATH_ENV, nv),
             ("LIASCAPE_PLAYER_ALLOW_SYNTHETIC_SCENES", Path::new("1")),
+            ("LIASCAPE_PLAYER_VRAM_PROBE", &probe),
+            ("LIASCAPE_PLAYER_VRAM_TIMING", Path::new(VRAM_TIMING)),
             ("LIASCAPE_PLAYER_PREWARM_TIMING", Path::new("100,20000")),
             ("LIASCAPE_SCENE_WORKER_TEST", Path::new("prewarm_sleep_ms:1500")),
         ],
@@ -14185,9 +14193,9 @@ fn prewarm_serve(nv: &Path) -> Option<Serve> {
     ))
 }
 
-/// Step (and wait a little each time) until `name` events for `path` number `n`; every event
-/// received is kept in `seen`.
-fn step_until_prewarm(c: &mut Client, seen: &mut Vec<Value>, name: &str, path: &str, n: usize) {
+/// Wait (real clock) until `name` events for `path` number `n`; every event received is kept in
+/// `seen`.
+fn until_prewarm(c: &mut Client, seen: &mut Vec<Value>, name: &str, path: &str, n: usize) {
     let t = Instant::now();
     loop {
         seen.extend(c.drain_events());
@@ -14195,8 +14203,7 @@ fn step_until_prewarm(c: &mut Client, seen: &mut Vec<Value>, name: &str, path: &
             return;
         }
         assert!(t.elapsed() < Duration::from_secs(20), "no {name} ×{n} for {path}: {seen:?}");
-        c.step(16);
-        std::thread::sleep(Duration::from_millis(10));
+        std::thread::sleep(Duration::from_millis(20));
     }
 }
 
@@ -14227,8 +14234,8 @@ fn prewarm_builds_scenes_ahead_and_yields_to_an_apply() {
                    "interval_ms": 3_600_000}}),
     );
     let mut seen = Vec::new();
-    step_until_prewarm(&mut c, &mut seen, "worker.prewarm_done", &a, 1);
-    step_until_prewarm(&mut c, &mut seen, "worker.prewarm_done", &b, 1);
+    until_prewarm(&mut c, &mut seen, "worker.prewarm_done", &a, 1);
+    until_prewarm(&mut c, &mut seen, "worker.prewarm_done", &b, 1);
     let order: Vec<(String, String)> = seen
         .iter()
         .filter(|e| {
@@ -14258,7 +14265,7 @@ fn prewarm_builds_scenes_ahead_and_yields_to_an_apply() {
     let d = common::synthetic_scene("pw-d", &spec);
     let d = s(&d);
     assert_eq!(c.ok("scene.prewarm", json!({"path": d}))["queued"], json!(true));
-    step_until_prewarm(&mut c, &mut seen, "worker.prewarm_started", &d, 1);
+    until_prewarm(&mut c, &mut seen, "worker.prewarm_started", &d, 1);
     let pid = seen
         .iter()
         .find(|e| e["event"] == json!("worker.prewarm_started") && e["path"] == json!(d))
@@ -14266,13 +14273,15 @@ fn prewarm_builds_scenes_ahead_and_yields_to_an_apply() {
         .unwrap();
     let e = create_scene(&mut c, "pw-e", &synth(Pattern::FrameIndex), json!({}));
     show_all(&mut c, &e);
-    step_until_prewarm(&mut c, &mut seen, "worker.prewarm_stopped", &d, 1);
+    until_prewarm(&mut c, &mut seen, "worker.prewarm_stopped", &d, 1);
     wait_for(Duration::from_secs(3), "the stopped prewarm to go", || {
         (!pid_alive(pid)).then_some(())
     });
-    step_until_ready(&mut c, &e);
+    wait_for(Duration::from_secs(10), "the apply's first frame", || {
+        (get(&mut c, &format!("{e}.ready"))["result"]["value"] == json!(true)).then_some(())
+    });
     // …and built once nothing competes
-    step_until_prewarm(&mut c, &mut seen, "worker.prewarm_done", &d, 1);
+    until_prewarm(&mut c, &mut seen, "worker.prewarm_done", &d, 1);
     let started_after_stop = seen
         .iter()
         .skip_while(|e| e["event"] != json!("worker.prewarm_stopped"))
@@ -14285,10 +14294,7 @@ fn prewarm_builds_scenes_ahead_and_yields_to_an_apply() {
     let f = common::synthetic_scene("pw-f", &spec);
     let f = s(&f);
     assert_eq!(c.ok("scene.prewarm", json!({"path": f}))["queued"], json!(true));
-    for _ in 0..60 {
-        c.step(16);
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    std::thread::sleep(Duration::from_millis(1000));
     seen.extend(c.drain_events());
     assert!(
         !seen
@@ -14299,7 +14305,7 @@ fn prewarm_builds_scenes_ahead_and_yields_to_an_apply() {
     let pw = c.ok("probe", json!({"name": "workers"}))["prewarm"].clone();
     assert_eq!(pw["why"], json!("the player is paused"), "{pw}");
     c.ok("set", json!({"path": "player.paused", "value": false}));
-    step_until_prewarm(&mut c, &mut seen, "worker.prewarm_done", &f, 1);
+    until_prewarm(&mut c, &mut seen, "worker.prewarm_done", &f, 1);
 
     let pw = c.ok("probe", json!({"name": "workers"}))["prewarm"].clone();
     let counts = (pw["built"].clone(), pw["stopped"].clone(), pw["failed"].clone());
@@ -14314,10 +14320,58 @@ fn prewarm_builds_scenes_ahead_and_yields_to_an_apply() {
     c.ok("subscribe", json!({"topics": ["worker.prewarm"]}));
     let mut seen = Vec::new();
     assert_eq!(c.ok("scene.prewarm", json!({"path": d}))["queued"], json!(true));
-    step_until_prewarm(&mut c, &mut seen, "worker.prewarm_done", &d, 1);
+    until_prewarm(&mut c, &mut seen, "worker.prewarm_done", &d, 1);
     let done = seen.iter().find(|e| e["event"] == json!("worker.prewarm_done")).unwrap();
     assert_eq!(done["warm"], json!(true), "{done}");
     assert!(done["ms"].as_f64().unwrap() < 1500.0, "ended before the build's sleep: {done}");
+}
+
+/// The prewarm fails closed: with no VRAM reading none starts (`why: no VRAM reading`) — no reader
+/// on the machine (`LIASCAPE_PLAYER_VRAM_PROBE=none`), or a reader with nothing to read (the fake
+/// card's file missing); once a reading comes, it starts.
+#[test]
+fn prewarm_needs_a_vram_reading() {
+    let mut spec = synth(Pattern::Solid);
+    spec.rgb = [40, 200, 90];
+    let why = |c: &mut Client| c.ok("probe", json!({"name": "workers"}))["prewarm"]["why"].clone();
+    {
+        let serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        if !can_run() {
+            return;
+        }
+        let srv = Serve::spawn_env(
+            new_root(),
+            &["--clock", "real"],
+            &[
+                ("LIASCAPE_PLAYER_ALLOW_SYNTHETIC_SCENES", Path::new("1")),
+                ("LIASCAPE_PLAYER_VRAM_PROBE", Path::new("none")),
+                ("LIASCAPE_PLAYER_PREWARM_TIMING", Path::new("100,20000")),
+            ],
+            Some(serial),
+        );
+        let mut c = srv.client();
+        c.ok("subscribe", json!({"topics": ["worker.prewarm"]}));
+        let mut seen = Vec::new();
+        let a = s(&common::synthetic_scene("pwr-a", &spec)).to_string();
+        assert_eq!(c.ok("scene.prewarm", json!({"path": a}))["queued"], json!(true));
+        no_prewarm(&mut c, &mut seen, "worker.prewarm_started", &a, Duration::from_millis(1500));
+        assert_eq!(why(&mut c), json!("no VRAM reading"), "no reader");
+    }
+    let Some((srv, file)) =
+        vram_serve_with(&[("LIASCAPE_PLAYER_PREWARM_TIMING", Path::new("100,20000"))])
+    else {
+        return;
+    };
+    std::fs::remove_file(&file).unwrap();
+    let mut c = srv.client();
+    c.ok("subscribe", json!({"topics": ["worker.prewarm"]}));
+    let mut seen = Vec::new();
+    let b = s(&common::synthetic_scene("pwr-b", &spec)).to_string();
+    assert_eq!(c.ok("scene.prewarm", json!({"path": b}))["queued"], json!(true));
+    no_prewarm(&mut c, &mut seen, "worker.prewarm_started", &b, Duration::from_millis(1500));
+    assert_eq!(why(&mut c), json!("no VRAM reading"), "a reader with nothing to read");
+    write_vram(&file, 6000.0, &[]);
+    wait_prewarm(&mut c, &mut seen, "worker.prewarm_done", &b, Duration::from_secs(10));
 }
 
 /// Wait (real clock, ≤ `limit`) for a `name` event about `path`; everything received is kept.

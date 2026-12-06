@@ -378,7 +378,7 @@ impl SourceHost {
             spare_ran: None,
             prewarm: Prewarm::default(),
             prewarm_scanned: None,
-            prewarm_vram: (VramGate::Unread, None),
+            prewarm_vram: (VramGate::NoReading, None),
         }
     }
 

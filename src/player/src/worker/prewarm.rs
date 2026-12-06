@@ -23,8 +23,9 @@
 //! frame. So one starts only when the low-VRAM guard's newest reading leaves room for it: free
 //! VRAM less the guard's reserve ≥ the scene's need (its most measured VRAM, else the guard's
 //! guess for a scene) + [`VRAM_MARGIN_MIB`] ([`VramGate`], `Runtime::prewarm_vram`). The guard
-//! samples while a prewarm waits; with no reading at all (no probe on this machine, the stepped
-//! clock) nothing holds it back. A job that doesn't fit goes to the back of the queue.
+//! samples while a prewarm waits. It fails closed: with no reading (no probe on this machine, a
+//! reading that failed or went stale, the stepped clock) none starts. A job that doesn't fit goes
+//! to the back of the queue.
 
 use std::collections::{HashSet, VecDeque};
 use std::io::Read;
@@ -46,11 +47,12 @@ pub const VRAM_MARGIN_MIB: f64 = 512.0;
 /// What the low-VRAM guard says about memory for the next prewarm (`Runtime::prewarm_vram`).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub enum VramGate {
-    /// No reading to judge by (no probe on this machine, the stepped clock): nothing holds a
-    /// prewarm back.
+    /// No reading to judge by (no probe on this machine, a failed reading, the stepped clock,
+    /// where the guard is inert): none starts. Guard: `tests/api.rs`
+    /// `prewarm_needs_a_vram_reading`.
     #[default]
-    Unread,
-    /// The guard samples but has no reading yet.
+    NoReading,
+    /// The guard samples but has no fresh reading for the next job yet.
     Waiting,
     /// The low-VRAM hold or its switch is on (`low VRAM hold` / `low VRAM switch`): none starts,
     /// a running one is stopped.
@@ -63,15 +65,14 @@ impl VramGate {
     /// The next job may start.
     pub fn fits(&self) -> bool {
         match *self {
-            VramGate::Unread => true,
             VramGate::Room { room_mib, need_mib } => room_mib >= need_mib + VRAM_MARGIN_MIB,
-            VramGate::Waiting | VramGate::Held(_) => false,
+            VramGate::NoReading | VramGate::Waiting | VramGate::Held(_) => false,
         }
     }
 
     fn to_json(self) -> Value {
         match self {
-            VramGate::Unread => json!("unread"),
+            VramGate::NoReading => json!("no reading"),
             VramGate::Waiting => json!("waiting"),
             VramGate::Held(why) => json!(why),
             VramGate::Room { room_mib, need_mib } => json!({
@@ -199,7 +200,7 @@ impl Prewarm {
             running: None,
             quiet_since: None,
             why: "nothing to warm",
-            vram: VramGate::Unread,
+            vram: VramGate::NoReading,
             stats: Stats::default(),
         }
     }
@@ -283,6 +284,8 @@ impl Prewarm {
             .is_some_and(|t| now.saturating_duration_since(t) < self.timing.settle)
         {
             "settling"
+        } else if want.vram == VramGate::NoReading {
+            "no VRAM reading"
         } else if want.vram == VramGate::Waiting
             // a verdict on another job (the queue moved since it was judged): wait for this one's
             || (matches!(want.vram, VramGate::Room { .. })

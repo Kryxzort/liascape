@@ -100,7 +100,7 @@ holding is SIGKILLed and asked again first, one past 120 s is killed and failed.
 its scene's textures until it exits (right after its line): one starts only when the low-VRAM guard's newest
 reading has free VRAM, less the guard's reserve, of at least the scene's need (the most its worker was measured at,
 else the guard's 1024 MiB guess for a scene) + 512 MiB; the guard samples while a prewarm waits, and a job that
-doesn't fit goes to the back. With no reading at all (no probe, the stepped clock) nothing holds it back.
+doesn't fit goes to the back. No reading (no probe, a stale one, the stepped clock): none starts.
 
 The worker leaves a warm mark (`scene/warm.rs`, `<lwe-shaders>/warm/`) after every load and prewarm, keyed by the
 core library, the NVIDIA module's version, the driver's cache variables, the scene's files, WE's shaders folder and

@@ -76,10 +76,10 @@ Walkthroughs: `docs/player/modules/scene-worker.md`, `docs/player/modules/scene-
   moment an apply, load, transition, pause, hold or switch starts and ask for it again (never let a hidden build share
   the machine with a picture being waited for); its death is never a crash. Start one only when the low-VRAM guard's
   own reading leaves room (`Runtime::prewarm_vram`: free − the guard's reserve ≥ the scene's `VramState::needs`, else
-  `VRAM_SCENE_GUESS_MIB`, + `prewarm::VRAM_MARGIN_MIB`), never from a reader of its own; end the process right after
-  its line. Key the warm mark (`scene::warm::key`) by everything that changes what a build compiles or where the
-  driver keeps it. Guards: `tests/api.rs::prewarm_builds_scenes_ahead_and_yields_to_an_apply`,
-  `prewarm_waits_for_video_memory`, `prewarm_waits_out_a_low_vram_hold`,
+  `VRAM_SCENE_GUESS_MIB`, + `prewarm::VRAM_MARGIN_MIB`; no fresh reading, none starts), never from a reader of its
+  own; end the process right after its line. Key the warm mark (`scene::warm::key`) by everything that changes what
+  a build compiles or where the driver keeps it. Guards: `tests/api.rs::prewarm_builds_scenes_ahead_and_yields_to_an_apply`,
+  `prewarm_waits_for_video_memory`, `prewarm_needs_a_vram_reading`, `prewarm_waits_out_a_low_vram_hold`,
   `tests/program.rs::prewarm_waits_out_a_low_vram_switch`, `tests/scene.rs::real_scene_prewarm_marks_the_scene_warm`,
   units `scene::warm` `a_mark_holds_for_its_key_only`, `an_edited_shader_is_another_key`, `worker::prewarm`
   `a_vram_verdict_admits_only_the_job_it_judged`.

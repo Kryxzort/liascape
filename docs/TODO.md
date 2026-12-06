@@ -93,6 +93,12 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        longer for the texture uploads at the first frame (inferred, not measured). Worth retrying only once those stop
        being the build's tail.
 
+43. [ ] A scene prewarmed for the first time is judged by an estimate from its package (its textures' decoded sizes
+       and the like), not a flat 1 GiB guess, so a 3.6 GB scene is never prewarmed beside a heavy one on a guess. Today
+       a scene's need is the most its worker was measured at once it played, else the low-VRAM guard's 1024 MiB guess
+       for a scene (`Runtime::prewarm_vram`, `VRAM_SCENE_GUESS_MIB`); `switch` mode judges unplayed scenes by the same
+       guess and would use the estimate too.
+
 2. [ ] (owner) How fast is WE on native Windows: the switches of `docs/player/reports/scene-load-we.md` (done under
        Proton) timed on the owner's Windows install (needs the owner to boot it): from WE's open of B's `project.json`
        to B's first frame and complete picture, cold / after a boot / warm. Include 3426575339, whose video textures
