@@ -526,12 +526,17 @@ public static class AppOps
 
     // Delete from source — enqueue the (durable) unsubscribe + soft-delete the entries; the unsubscribe reaches Steam after its
     // Undo window (SteamOps.DrainAfterUndoWindow).
-    public static string DeleteFromSource(List<LibraryItem> items)
+    // `failed` (when given) collects the items that stayed in the library (see Trash); their unsubscribe leaves the queue
+    // again, so Steam never loses a subscription whose item is still here.
+    public static string DeleteFromSource(List<LibraryItem> items, List<LibraryItem>? failed = null)
     {
         var ids = items.Where(i => i.WorkshopId != null).Select(i => i.WorkshopId!).Distinct().ToList();
         foreach (var i in items) if (i.WorkshopId != null) SteamTodo.RememberTitle(i.WorkshopId, i.Title); // its Steam to-do entry's name
         WorkshopUnsubQueue.AddPending(ids, hold: SteamOps.UnsubUndoWindow);
-        var batch = Trash(items);
+        failed ??= [];
+        var batch = Trash(items, failed: failed);
+        var stay = failed.Where(i => i.WorkshopId != null).Select(i => i.WorkshopId!).ToList();
+        if (stay.Count > 0) { WorkshopUnsubQueue.Withdraw(stay); ids = ids.Except(stay).ToList(); }
         if (ids.Count > 0) SteamOps.DrainAfterUndoWindow(ids);
         return batch;
     }
@@ -541,7 +546,9 @@ public static class AppOps
     // be: the incoming side of a switch), playback advances to the next survivor or stops.
     // `undoable` false: a removal the user didn't make (a watched folder's link whose file is gone, Web/FolderWatch.cs): the
     // items are deleted (LibraryService.Delete: a link is unlinked, its target never touched) with no Undo to offer.
-    public static string Trash(List<LibraryItem> items, bool undoable = true)
+    // `failed` (when given) collects the items that couldn't be removed: an item's saved entry in the trash couldn't be written
+    // (LibraryService.Trash), so it stays in the library with its files and the route's answer names it.
+    public static string Trash(List<LibraryItem> items, bool undoable = true, List<LibraryItem>? failed = null)
     {
         if (items.Count == 0) return "";
         string batchDir = Path.Combine(LibraryService.TrashPath, Guid.NewGuid().ToString("N")[..8]);
@@ -551,7 +558,7 @@ public static class AppOps
 
         foreach (var item in items)
         {
-            try { if (undoable) LibraryService.Trash(item, batchDir); else LibraryService.Delete(item); done.Add(item); } catch { }
+            try { if (undoable) LibraryService.Trash(item, batchDir); else LibraryService.Delete(item); done.Add(item); } catch { failed?.Add(item); }
         }
         if (done.Count == 0) return batchDir;
         // their preview clips live as long as they are in the library (an undo makes them again)

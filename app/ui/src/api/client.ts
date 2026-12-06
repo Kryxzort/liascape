@@ -397,7 +397,8 @@ export const api = {
   sceneLoudnessEstimate: (force: boolean, paths?: string[]) => jpost<{ queued: number }>("/library/scene-loudness/estimate", { force, paths }),
   sceneLoudnessCancel: () => jpost<{ cancelled: boolean }>("/library/scene-loudness/cancel"),
   sceneLoudnessStatus: () => jget<SceneLoudnessStatus>("/library/scene-loudness/status"),
-  trash: (items: LibraryItem[]) => jpost<{ batch: string }>("/library/trash", { items }),
+  // API: `failed` = the items that stayed in the library (their saved entry in the trash could not be written: a full disk)
+  trash: (items: LibraryItem[]) => jpost<{ batch: string; failed?: { videoPath: string; title: string }[] }>("/library/trash", { items }),
   // API: ok false + `message` = too late (a Delete from source's unsubscribe is reaching Steam right now): nothing changed and
   // the batch stays, so Undo again once it's done brings it back and subscribes it again (AppOps.Undo)
   // `kind` "hide": the Undo showed a Hide's cards again (nothing came back into the library)
@@ -460,7 +461,7 @@ export const api = {
   steamLoginCancel: () => jpost("/steam/login/cancel"),
   // API: the unsubscribe reaches Steam after `unsubscribeInMs` (the backend's Undo window, SteamOps.UnsubUndoWindow); an Undo
   // before then keeps the subscription untouched
-  deleteFromSource: (items: LibraryItem[]) => jpost<{ batch: string; unsubscribeInMs?: number }>("/workshop/delete-from-source", { items }),
+  deleteFromSource: (items: LibraryItem[]) => jpost<{ batch: string; unsubscribeInMs?: number; failed?: { videoPath: string; title: string }[] }>("/workshop/delete-from-source", { items }),
   workshopQueue: () => jget<{ pending: string[]; hasPending: boolean }>("/workshop/queue"),
   // API: "Open on Steam" → the Steam CLIENT (steam://url/CommunityFilePage/<id>, its own route — /open is http(s) only);
   // ok:false = the Steam app couldn't be opened → the caller falls back to the https page (openOnSteam below)

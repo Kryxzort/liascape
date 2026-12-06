@@ -410,10 +410,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       little free, and removes its own on every exit, a killed run included.
 
 ## Backend structure
-- [ ] Trash drops an item from the library's index even when its saved entry (`.trash/<batch>/<source>/<key>.meta.json`)
-      couldn't be written (a full disk, a read-only folder): its Undo then can't bring the item back, and a picture
-      picked for one of its scene's slots is swept with it (`LibraryService.Trash` ignores the write's error). Keep the
-      index entry until the saved entry is written, and tell the user the trash failed for that item.
 - [ ] One source of truth for the player's command API: the C# adapter's request/result/event types
       (`src/backend/Player/`) are hand-written copies of `src/player/src/api/` shapes; a renamed field only shows up
       when the adapter integration test happens to exercise it. Derive a JSON Schema from the Rust types (`schemars`),

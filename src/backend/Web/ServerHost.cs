@@ -790,7 +790,15 @@ public static class ServerHost
         app.MapGet("/library/scene-loudness/status", () => Results.Json(SceneLoudnessOps.Status()));
 
         // ---- trash / undo (soft delete) ---------------------------------------------------
-        app.MapPost("/library/trash", (TrashReq r) => { FolderImportOps.Forget(r.Items); return Results.Json(new { batch = AppOps.Trash(r.Items) }); });
+        // → {batch, failed: [{videoPath, title}]}: an item whose saved entry in the trash couldn't be written (a full disk, a
+        // read-only folder) stays in the library with its files, named in `failed`. Guard: scripts/test-item-actions.sh § trash fails
+        app.MapPost("/library/trash", (TrashReq r) =>
+        {
+            FolderImportOps.Forget(r.Items); // reads each item's index entry, so before the trash drops it
+            var failed = new List<LibraryItem>();
+            var batch = AppOps.Trash(r.Items, failed: failed);
+            return Results.Json(new { batch, failed = failed.Select(i => new { videoPath = i.VideoPath, title = i.Title }) });
+        });
         app.MapPost("/library/undo", () => { var u = AppOps.Undo(); return Results.Json(new { ok = u.Ok, count = u.Count, title = u.Title, message = u.Message, kind = u.Kind }); });
         // ---- hidden cards (a card's right-click → Hide; the Hidden filter row's Unhide): Helpers/HiddenItems.cs ----------
         // GET → {library, browse}; POST {scope, hide: [{key, title, source?, card?}], unhide: [key]} → the new state, also
@@ -916,9 +924,17 @@ public static class ServerHost
         static IResult? Refused(WorkshopDownloader.WorkshopAction a) => WorkshopDownloader.Blocked(SettingsService.Load(), a) is { } why
             ? Results.Json(new { error = why }, statusCode: 400) : null;
         static IResult? NoUnsubscribe() => Refused(WorkshopDownloader.WorkshopAction.Unsubscribe);
+        // → {batch, unsubscribeInMs, failed}: `failed` as /library/trash's (those items stay, and stay subscribed)
+        static IResult DeletedFromSource(List<LibraryItem> items)
+        {
+            var failed = new List<LibraryItem>();
+            var batch = AppOps.DeleteFromSource(items, failed);
+            return Results.Json(new { batch, unsubscribeInMs = (int)SteamOps.UnsubUndoWindow.TotalMilliseconds,
+                failed = failed.Select(i => new { videoPath = i.VideoPath, title = i.Title }) });
+        }
         app.MapPost("/workshop/delete-from-source", (TrashReq r) =>
             (r.Items.Any(i => i.WorkshopId != null) ? NoUnsubscribe() : null)
-            ?? Results.Json(new { batch = AppOps.DeleteFromSource(r.Items), unsubscribeInMs = (int)SteamOps.UnsubUndoWindow.TotalMilliseconds }));
+            ?? DeletedFromSource(r.Items));
         app.MapPost("/workshop/drain", () => { SteamOps.DrainNow(); return Results.Ok(); });
         // "Open on Steam" → the item's page in the Steam CLIENT, not the browser — its
         // own route, never /open (http(s) only): a digits-only id becomes steam://url/CommunityFilePage/<id>, nothing else.
