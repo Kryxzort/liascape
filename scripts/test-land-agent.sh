@@ -466,6 +466,24 @@ o=$(python3 -I "$ROOT/scripts/arm-cell-counts.py" "$C4" 2>&1 | awk -F'\t' '{ pri
 o=$(python3 -I "$ROOT/scripts/arm-cell-counts.py" --check 20 "$C4" 2>&1); rc=$?
 [ $rc = 1 ] && grep -qF 'lost: probe-fw.js selects `ent:${i}`' <<<"$o" && grep -qF 'lost: probe-fw.js selects `cell(label(n)…)`' <<<"$o" \
   && ok "Object.entries and a cell named by an expression fail the check naming the probe and the template" || bad "fixture 4 --check: rc=$rc: $o"
+# a call written `cell ("x", …)` is still a cell; a loop over a `const` the probe declares twice is ambiguous, not the first one
+C5=$T/count5; mkdir -p "$C5/scripts" "$C5/app/shell"
+printf 'await cell ("sp:x", async () => {});\nawait cell\t("sp:y", async () => {});\n' > "$C5/app/shell/probe-fa.js"
+cat > "$C5/app/shell/probe-fb.js" <<'X'
+{ const LIST = [1, 2]; }
+{ const LIST = [3, 4, 5]; for (const x of LIST) { await cell(`dup:${x}`, async () => {}); } }
+X
+cat > "$C5/scripts/matrix-cells-for.sh" <<'X'
+case "$f" in
+  spaced) runs probe-fa.js ;;
+  twice) runs probe-fb.js ;;
+  esac
+X
+o=$(python3 -I "$ROOT/scripts/arm-cell-counts.py" "$C5" 2>&1 | awk -F'\t' '$3 == "spaced" { print $1 }')
+[ "$o" = 2 ] && ok "a cell call with space before its parenthesis is counted" || bad "fixture 5 spaced: '$o' (want 2)"
+o=$(python3 -I "$ROOT/scripts/arm-cell-counts.py" --check 20 "$C5" 2>&1); rc=$?
+[ $rc = 1 ] && grep -qF 'twice: probe-fb.js selects `dup:${x}`' <<<"$o" && ! grep -q 'spaced' <<<"$o" \
+  && ok "a loop over a const declared twice fails the check naming the template" || bad "fixture 5 --check: rc=$rc: $o"
 o=$(python3 -I "$ROOT/scripts/arm-cell-counts.py" --check 20 "$ROOT" 2>&1) \
   && ok "no arm of matrix-cells-for.sh runs more than 20 cells of other probes, each named cell exists" || bad "arms over the cap: $o"
 

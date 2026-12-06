@@ -52,6 +52,12 @@ def literal(text):
     try: return json.loads(t)
     except ValueError: return None
 
+def declaration(text, name, tail):
+    """The match of `const NAME = <tail>`, or None where NAME isn't declared that way or is declared more than once in the
+    probe (which one a loop means is then unknown: ambiguous, never picked)."""
+    if len(re.findall(r"\b(?:const|let|var)\s+" + re.escape(name) + r"\s*=", text)) != 1: return None
+    return re.search(r"\b(?:const|let|var)\s+" + re.escape(name) + r"\s*=\s*" + tail, text)
+
 def literal_object(text):
     """A JS object of arrays as a Python dict, or None."""
     t = re.sub(r"([{,]\s*)([A-Za-z_]\w*)\s*:", r'\1"\2":', re.sub(r"'([^'\"]*)'", r'"\1"', text))
@@ -70,7 +76,7 @@ def source_values(text, expr):
     # `const NAME = { a: [..], b: [..] }` indexed by something: the values of every list (a superset of the one indexed)
     m = re.fullmatch(r"([A-Za-z_]\w*)\[[A-Za-z_]\w*\]", expr)
     if m:
-        d = re.search(r"\b(?:const|let) " + re.escape(m.group(1)) + r" = \{", text)
+        d = declaration(text, m.group(1), r"\{")
         if not d: return None
         body = text[d.end() - 1:d.end() - 1 + elements_end(text, d.end() - 1)]
         obj = literal_object(body)
@@ -83,7 +89,7 @@ def source_values(text, expr):
     # Object.keys of an object literal: its top-level keys, in order; Object.values / .entries and a computed object are not read
     ok = re.fullmatch(r"Object\.keys\(([A-Za-z_]\w*)\)", expr)
     if ok:
-        d = re.search(r"\b(?:const|let) " + re.escape(ok.group(1)) + r" = \{", text)
+        d = declaration(text, ok.group(1), r"\{")
         if not d: return None
         keys = []
         for part in split_args(text[d.end():]):
@@ -93,7 +99,7 @@ def source_values(text, expr):
         return keys or None
     m = re.fullmatch(r"([A-Za-z_]\w*)", expr)
     if m and not expr.startswith("["):
-        d = re.search(r"\b(?:const|let) " + re.escape(m.group(1)) + r" = (\[)", text)
+        d = declaration(text, m.group(1), r"(\[)")
         if not d: return None
         expr = text[d.start(1):d.start(1) + elements_end(text, d.start(1))]
     if not expr.startswith("["): return None
@@ -146,7 +152,7 @@ def split_args(text, upto=None):
 
 def prop_of(text, ident, prop):
     """The string `prop: "…"` among the first properties of the object literal `const ident = { … }`, or None."""
-    d = re.search(r"\bconst " + re.escape(ident) + r" = \{", text)
+    d = declaration(text, ident, r"\{")
     m = d and re.search(r"\b" + re.escape(prop) + r": \"([^\"$]*)\"", text[d.end():d.end() + 200])
     return m.group(1) if m else None
 
@@ -156,7 +162,7 @@ def call_values(text, name, params, v, is_function, prop=None):
     names_ = [re.split(r"[=\s]", x.strip())[0] for x in split_args(params)]
     if v not in names_: return None
     idx, out = names_.index(v), []
-    for m in re.finditer(r"\b" + re.escape(name) + r"\(", text):
+    for m in re.finditer(r"\b" + re.escape(name) + r"\s*\(", text):
         if is_function and text[max(0, m.start() - 9):m.start()] == "function ": continue
         if "//" in text[text.rfind("\n", 0, m.start()) + 1:m.start()]: continue   # a mention in a comment
         args = split_args(text[m.end():], idx)
@@ -223,7 +229,7 @@ def names(probe):
     # the function that prints PASS / FAIL for a name: `cell`, or `run` where a probe defines it so (probe-recover.js)
     # (probe-select.js has both: its `cell` queues, its `run` is only the loop that runs the queue)
     fns = "run" if re.search(r"const run = async \(name", text) and not re.search(r"\bconst cell = ", text) else "cell"
-    for m in re.finditer(r"(?<![\w.$])" + fns + r"\(\s*", text):
+    for m in re.finditer(r"(?<![\w.$])" + fns + r"\s*\(\s*", text):
         at = text.count("\n", 0, m.start())
         if "//" in text[text.rfind("\n", 0, m.start()) + 1:m.start()]: continue   # a mention in a comment
         # the name: string literals, template literals and bare identifiers joined by `+`; the identifiers are placeholders like
