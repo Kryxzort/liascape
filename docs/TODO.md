@@ -146,6 +146,8 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        in the real run two of the three failing events were a soundless scene (no worker stream on the bus) with the
        loop ≤ 2.6 ms busy. A drop or slip that still shows on a quiet machine with clean quiet windows is a real coupling outside
        these (the GPU: a worker's EGL context going and coming on the real outputs): chase it then.
+49. [ ] The Library's sort by Type groups presets with scenes (`Library.tsx` sorts on `isScene`): give presets their
+       own group, matching the Type filter's Preset row (`facetsOf` in `components/facets.ts`).
 
 ## Ready-to-do backlog (owner, 2026-11-16: next after Queued; each gets a short brainstorm before it starts)
 - [ ] **Multi-monitor management** (per-monitor wallpapers, user-facing; none of it built): UI assignment, per-output
