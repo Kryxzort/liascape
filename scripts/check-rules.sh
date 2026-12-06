@@ -205,7 +205,7 @@ if os.path.isfile("docs/TODO.md"):
         try: text = open(f, encoding="utf-8", errors="replace").read()
         except OSError: continue
         # join a comment's wrapped lines (`//`, `///`, `//!`, `#`) so a quoted name split over two lines matches
-        flat = re.sub(r"\n[ \t]*(?://[/!]?|#)[ \t]?", " ", text)
+        flat = re.sub(r"\n[ \t]*(?://[/!]?|#)[ \t]?", " ", text).replace("`", "")
         for m in CITE_NAME.finditer(flat):
             name = _norm(m.group(1)).split("…")[0].rstrip(" .:,")
             if name and name not in todo_norm:
