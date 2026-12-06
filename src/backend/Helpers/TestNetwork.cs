@@ -28,7 +28,7 @@ public static class TestNetwork
         throw new HttpRequestException($"refused by LIASCAPE_TEST_NO_NETWORK: {what}");
     }
 
-    // The shared HttpClient's connect: plain sockets, after Check (null without the guard = the handler's default connect).
+    // A plain-socket connect after Check (null without the guard = a handler's default connect): steam-selftest's own client.
     public static Func<SocketsHttpConnectionContext, CancellationToken, ValueTask<Stream>>? ConnectCallback =>
         NoNetwork ? Connect : null;
 

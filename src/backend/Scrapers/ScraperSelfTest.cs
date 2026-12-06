@@ -195,6 +195,7 @@ public static class ScraperSelfTest
 
         await LocalFolder(Path.Combine(dir, "wallpaper-engine"), tmp, got);
         await Downloads(tmp, got);
+        await SharedClientPublicOnly(got);
         await ChildProcesses(tmp, got);
     }
 
@@ -572,6 +573,104 @@ public static class ScraperSelfTest
             };
         }
         server.Stop();
+    }
+
+    // The shared HttpClient (the scrapers' pages, the sites' downloads, steamcommunity.com) reaches public addresses only,
+    // checked at every connect: with the tests' loopback switch off (neither LIASCAPE_TEST_NO_NETWORK nor
+    // LIASCAPE_TEST_MEDIA_LOOPBACK) a request to this machine or the LAN, a name that resolves there, or a redirect to
+    // one is refused before any connection; with it on, the fakes this suite and the others point it at work.
+    // Guard: scraper-selftest "shared client: …" cases.
+    private static async Task SharedClientPublicOnly(JsonObject got)
+    {
+        int Port()
+        {
+            using var l = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+            l.Start();
+            return ((System.Net.IPEndPoint)l.LocalEndpoint).Port;
+        }
+        // a connection kept from an allowed request is reused without a connect, so each refused one asks a port nothing asked before
+        int port = Port(), target = Port(), flipPort = Port(), offPort = Port(), flipTarget = Port();
+        using var server = new System.Net.HttpListener();
+        server.Prefixes.Add($"http://127.0.0.1:{port}/");
+        server.Prefixes.Add($"http://127.0.0.1:{target}/");
+        server.Prefixes.Add($"http://127.0.0.1:{flipPort}/");
+        server.Prefixes.Add($"http://127.0.0.1:{offPort}/");
+        server.Prefixes.Add($"http://127.0.0.1:{flipTarget}/");
+        server.Start();
+        var served = new List<string>();
+        _ = Task.Run(async () =>
+        {
+            while (server.IsListening)
+            {
+                System.Net.HttpListenerContext c;
+                try { c = await server.GetContextAsync(); } catch { return; }
+                int on = c.Request.Url!.Port;
+                lock (served) served.Add(on == target || on == flipTarget ? "target" : on == flipPort ? "start" : "site");
+                if (c.Request.Url!.AbsolutePath == "/redirect" || on == flipPort)
+                {
+                    // the start of a redirect puts the switch back off: its second connect (another port) is the one judged
+                    if (on == flipPort) Environment.SetEnvironmentVariable("LIASCAPE_TEST_NO_NETWORK", null);
+                    c.Response.StatusCode = 302;
+                    c.Response.RedirectLocation = $"http://127.0.0.1:{(on == flipPort ? flipTarget : target)}/inside";
+                }
+                else
+                {
+                    var bytes = System.Text.Encoding.UTF8.GetBytes("ok");
+                    c.Response.ContentLength64 = bytes.Length;
+                    await c.Response.OutputStream.WriteAsync(bytes);
+                }
+                c.Response.Close();
+            }
+        });
+
+        async Task<string> Get(string url)
+        {
+            try
+            {
+                using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                using var r = await HttpClientProvider.Client.GetAsync(url, stop.Token);
+                return $"{(int)r.StatusCode} {await r.Content.ReadAsStringAsync()}".Trim();
+            }
+            catch (OperationCanceledException) { return "error: no answer in 5 s"; }
+            catch (System.Net.Http.HttpRequestException e) { return e.Message.Contains("not a public address") ? "refused: not a public address" : "error: " + e.Message; }
+        }
+        JsonNode Served()
+        {
+            lock (served) { var o = new JsonArray(served.Select((x) => (JsonNode?)JsonValue.Create(x)).ToArray()); served.Clear(); return o; }
+        }
+
+        string? noNet = Environment.GetEnvironmentVariable("LIASCAPE_TEST_NO_NETWORK"), media = Environment.GetEnvironmentVariable("LIASCAPE_TEST_MEDIA_LOOPBACK");
+        try
+        {
+            // switch on: the fakes work, a redirect to a second fake included
+            got["shared client: switch on, a loopback fake answers"] = await Get($"http://127.0.0.1:{port}/page");
+            got["shared client: switch on, a redirect to a second fake is followed"] = await Get($"http://127.0.0.1:{port}/redirect");
+            Served();
+
+            // switch off: this machine, the LAN, link-local (cloud metadata), a name that resolves to loopback
+            Environment.SetEnvironmentVariable("LIASCAPE_TEST_NO_NETWORK", null);
+            Environment.SetEnvironmentVariable("LIASCAPE_TEST_MEDIA_LOOPBACK", null);
+            foreach (var (name, url) in new[]
+            {
+                ("loopback", $"http://127.0.0.1:{offPort}/page"), ("a name resolving to loopback", $"http://localhost:{port}/page"),
+                ("IPv6 loopback", $"http://[::1]:{port}/page"), ("a private address", "http://10.0.0.1:8080/"),
+                ("the LAN", "http://192.168.1.1/"), ("link-local (cloud metadata)", "http://169.254.169.254/latest/meta-data/"),
+            })
+                got[$"shared client: switch off, {name} is refused"] = await Get(url);
+            got["shared client: switch off, nothing reached a server"] = Served();
+
+            // a redirect from a site to this machine: the first hop is let through by the switch (a public host can't be had
+            // without a network), which the server puts back off before the client's second connect, to another port
+            Environment.SetEnvironmentVariable("LIASCAPE_TEST_NO_NETWORK", "1");
+            got["shared client: a redirect to this machine is refused"] = await Get($"http://127.0.0.1:{flipPort}/start");
+            got["shared client: a refused redirect reached no second server"] = Served();
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("LIASCAPE_TEST_NO_NETWORK", noNet);
+            Environment.SetEnvironmentVariable("LIASCAPE_TEST_MEDIA_LOOPBACK", media);
+            server.Stop();
+        }
     }
 
     // Progress<T> posts to the thread pool; a download's last report must be in before the case reads it

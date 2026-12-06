@@ -36,6 +36,8 @@ for the list: lists never use the page fallback and no Browse query runs signed 
   before it is made and logs `test-network: REFUSED <call>`: the shared `HttpClientProvider` connect,
   `ApiSecurity.PublicOnlyHttp`, `SteamAnonymous`' session and the sign-in's `SteamClient`s. Every test backend outside
   a network namespace runs with it and fails the run on a refusal (`scripts/test-no-network.sh`).
+  The same switch lets the shared client connect to loopback, where the fakes listen; with it off (every normal run)
+  that client reaches public addresses only (`ApiSecurity.ConnectPublic`).
 - `LIASCAPE_STEAM_COMMUNITY` / `LIASCAPE_STEAM_API` point at `scripts/test-fixtures/fake-steam-community.mjs`, which
   also takes the sign-in's subscribe / unsubscribe (`WorkshopDownloader.SubscribeAsync`).
 

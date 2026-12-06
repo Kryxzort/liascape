@@ -400,21 +400,27 @@ public static class ApiSecurity
     {
         UseProxy = false,
         AllowAutoRedirect = redirects,
-        ConnectCallback = async (ctx, ct) =>
-        {
-            Liascape.Helpers.TestNetwork.Check($"fetch {ctx.InitialRequestMessage.RequestUri}", ctx.DnsEndPoint.Host);
-            var addrs = await ResolvePublic(ctx.DnsEndPoint.Host, ct, loopbackToo)
-                ?? throw new HttpRequestException($"refused: {ctx.DnsEndPoint.Host} is not a public address");
-            Exception? last = null;
-            foreach (var a in addrs)
-            {
-                var s = new Socket(a.AddressFamily, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
-                try { await s.ConnectAsync(new IPEndPoint(a, ctx.DnsEndPoint.Port), ct); return new NetworkStream(s, ownsSocket: true); }
-                catch (Exception e) { s.Dispose(); last = e; }
-            }
-            throw last ?? new HttpRequestException("no address");
-        },
+        ConnectCallback = (ctx, ct) => ConnectPublic(ctx, ct, loopbackToo, $"fetch {ctx.InitialRequestMessage.RequestUri}"),
     }) { Timeout = timeout };
+
+    // A handler's connect that reaches public addresses only (loopback too when `loopbackToo`): every address the host
+    // resolves to must pass, and the socket is opened to one of those same addresses, so a redirect or a rebinding answer
+    // to this machine or the LAN is refused here, whatever the caller checked before. `what` names the call in a test's
+    // refusal line (TestNetwork.Check).
+    public static async ValueTask<Stream> ConnectPublic(SocketsHttpConnectionContext ctx, CancellationToken ct, bool loopbackToo, string what)
+    {
+        Liascape.Helpers.TestNetwork.Check(what, ctx.DnsEndPoint.Host);
+        var addrs = await ResolvePublic(ctx.DnsEndPoint.Host, ct, loopbackToo)
+            ?? throw new HttpRequestException($"refused: {ctx.DnsEndPoint.Host} is not a public address");
+        Exception? last = null;
+        foreach (var a in addrs)
+        {
+            var s = new Socket(a.AddressFamily, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+            try { await s.ConnectAsync(new IPEndPoint(a, ctx.DnsEndPoint.Port), ct); return new NetworkStream(s, ownsSocket: true); }
+            catch (Exception e) { s.Dispose(); last = e; }
+        }
+        throw last ?? new HttpRequestException("no address");
+    }
 
     // hermetic tests only (LIASCAPE_TEST_MEDIA_LOOPBACK=1): /img and the remote /anim and /still may reach this machine's
     // loopback too, where a test's fake image server listens (scripts/test-card-pictures.sh); never the LAN

@@ -1953,5 +1953,18 @@
       "supportsSearch": true,
       "supportsSorting": true
     }
-  ]
+  ],
+  "shared client: a redirect to this machine is refused": "refused: not a public address",
+  "shared client: a refused redirect reached no second server": [
+    "start"
+  ],
+  "shared client: switch off, IPv6 loopback is refused": "refused: not a public address",
+  "shared client: switch off, a name resolving to loopback is refused": "refused: not a public address",
+  "shared client: switch off, a private address is refused": "refused: not a public address",
+  "shared client: switch off, link-local (cloud metadata) is refused": "refused: not a public address",
+  "shared client: switch off, loopback is refused": "refused: not a public address",
+  "shared client: switch off, nothing reached a server": [],
+  "shared client: switch off, the LAN is refused": "refused: not a public address",
+  "shared client: switch on, a loopback fake answers": "200 ok",
+  "shared client: switch on, a redirect to a second fake is followed": "200 ok"
 }

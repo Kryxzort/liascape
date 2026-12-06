@@ -27,7 +27,7 @@ works (sessions, the one-off and preset-base routes, the favourites cache, the t
 `docs/backend/steam-workshop.md`. Why behind the choices: `docs/decisions.md` § Steam & sources.
 
 ## Scrapers (HTTP + HtmlAgilityPack)
-- Fetch a site's page through `SitePage.GetAsync` (`src/backend/Scrapers/SitePage.cs`): the Firefox User-Agent from `HttpClientProvider` and its one shared `HttpClient`, never one per request.
+- Fetch a site's page through `SitePage.GetAsync` (`src/backend/Scrapers/SitePage.cs`): the Firefox User-Agent from `HttpClientProvider` and its one shared `HttpClient`, never one per request. It connects to public addresses only (a redirect to this machine or the LAN fails), so a test's fake server needs `LIASCAPE_TEST_NO_NETWORK=1` or `LIASCAPE_TEST_MEDIA_LOOPBACK=1` (`.claude/rules/backend/api.md` § Security).
 - `GetAttributeValue` returns `""`, not null: test with `string.IsNullOrEmpty` (or `SitePage.Attr`), not `??` chains.
 - Pin every parser with a fixture: each site's pages in `scripts/test-fixtures/scrapers/<site>/`, trimmed to the elements the parser reads (never a whole page), and what each source asks for and returns in `expected.json`. A site that changed its markup: capture its page again, trim it the same way and fix the parser until `scraper-selftest` passes; `--write` only to pin a deliberate change, after reading the diff. Guard: `scraper-selftest`.
 - Keep the web sources' page addresses as they are (motionbgs' `www.` included, though the site redirects it): a downloaded item's source id is its page address, which de-duplicates it.

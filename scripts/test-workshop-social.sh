@@ -164,10 +164,11 @@ export FAKE=http://127.0.0.1:$(cat "$T/fake.port")
 mkdir -p "$T/bin"; printf '#!/bin/sh\nexit 1\n' > "$T/bin/liascape-player"; chmod +x "$T/bin/liascape-player"
 export LIASCAPE_PLAYER_BIN=$T/bin/liascape-player
 printf '{"NoAudio":true,"AllowScenes":true,"AutoAddWeWallpapersToLibrary":false}\n' > "$XDG_CONFIG_HOME/liascape/settings.json"
+# the shared HttpClient reaches public addresses only; the fake listens on loopback (LIASCAPE_TEST_MEDIA_LOOPBACK, ApiSecurity)
 # the backend's log is appended to across a restart (§ 6 counts its GetDetails lines over both runs)
 start_backend() {
   rm -f "$XDG_CONFIG_HOME/liascape/serve.port"
-  (cd /tmp && LIASCAPE_STEAM_COMMUNITY=$FAKE LIASCAPE_STEAM_API=$FAKE exec "$DOTNET" "$DLL" serve >> "$T/backend.log" 2>&1) & BP=$!
+  (cd /tmp && LIASCAPE_TEST_MEDIA_LOOPBACK=1 LIASCAPE_STEAM_COMMUNITY=$FAKE LIASCAPE_STEAM_API=$FAKE exec "$DOTNET" "$DLL" serve >> "$T/backend.log" 2>&1) & BP=$!
   for _ in $(seq 1 300); do [ -s "$XDG_CONFIG_HOME/liascape/serve.port" ] && break; kill -0 $BP 2>/dev/null || break; sleep 0.1; done
   [ -s "$XDG_CONFIG_HOME/liascape/serve.port" ] || { echo "FAIL  backend didn't start"; tail -15 "$T/backend.log"; exit 1; }
   export U=http://127.0.0.1:$(cat "$XDG_CONFIG_HOME/liascape/serve.port")
