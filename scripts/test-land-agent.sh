@@ -455,6 +455,12 @@ LAND_AGENT_UI_CMD="echo ui >> \"\$STUB_LOG\"; bash $T/move.sh" land "$F" --repor
 [ $code = 5 ] && grep -q "moved during the checks" <<<"$out" && grep -q "shader warmup" <<<"$out" && [ "$(git -C "$R" log -1 --format=%s lp-player)" = "Drop the warmup" ] \
   && ok "a leftover whose item the moving branch dropped is refused on the next round" || bad "moved branch: exit $code: $out"
 
+# ---- 7c. the default backend build starts no build server (one left holding the caller's fds, e.g. a flock, blocks later landings) ----
+dflt=$(grep -m1 '^backend_cmd=' "$ROOT/scripts/land-agent.sh")
+grep -q 'dotnet build src/backend' <<<"$dflt" && grep -q 'UseSharedCompilation=false' <<<"$dflt" && grep -q 'nodeReuse:false' <<<"$dflt" \
+  && grep -q 'DOTNET_CLI_USE_MSBUILD_SERVER=0' <<<"$dflt" \
+  && ok "the default backend build uses no shared compiler, no node reuse, no MSBuild server" || bad "default backend build may leave a build server: $dflt"
+
 # ---- 8. safety: no stash, add -A, commit -a, force push, rm -rf in the script ----
 grep -nE 'git[^|;&]* (stash|add +(-A|--all|\.)( |$)|commit +-a|push[^|;&]*(-f|--force))|rm -rf' "$ROOT/scripts/land-agent.sh" \
   && bad "a forbidden command in land-agent.sh" || ok "no stash / add -A / commit -a / force push / rm -rf in land-agent.sh"
