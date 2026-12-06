@@ -20,9 +20,6 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 
-/// The files of a scene folder whose change can change its shaders.
-const SCENE_FILES: [&str; 3] = ["project.json", "scene.pkg", "scene.json"];
-
 /// What a file is, for a key: its size and modification time, or `-` when missing.
 fn stamp(p: &Path) -> String {
     match std::fs::metadata(p) {
@@ -80,10 +77,10 @@ pub fn key(
     for (name, v) in cache_env {
         k += &format!("env {name}={}\n", v.as_deref().unwrap_or("-"));
     }
-    k += &format!("scene {}\n", dir.display());
-    for f in SCENE_FILES {
-        k += &format!("file {f} {}\n", stamp(&dir.join(f)));
-    }
+    // every file of the scene's folder: `project.json`, `scene.pkg`, and what a scene keeps
+    // loose (its own shaders, materials, effects) — Guard:
+    // `an_edited_loose_scene_shader_is_another_key`
+    k += &format!("scene {} {}\n", dir.display(), tree_stamp(&dir));
     match assets {
         Some(a) => k += &format!("assets {} {}\n", a.display(), tree_stamp(&a.join("shaders"))),
         None => k += "assets -\n",
@@ -284,6 +281,23 @@ mod tests {
         assert!(!is_warm(&root, "v1") && !is_warm(&root, "v2"));
         assert!(mark_built(&root, "v1", "v1").unwrap());
         assert!(is_warm(&root, "v1"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A scene's own loose shader (outside `scene.pkg`) rewritten: another key.
+    #[test]
+    fn an_edited_loose_scene_shader_is_another_key() {
+        let root = tmp("loose");
+        let scene = root.join("scene");
+        std::fs::create_dir_all(scene.join("shaders")).unwrap();
+        std::fs::write(scene.join("project.json"), "{}").unwrap();
+        std::fs::write(scene.join("shaders/own.frag"), "a").unwrap();
+        let k = || key(&scene, None, &Map::new(), None, "", &[]);
+        let before = k();
+        assert_eq!(k(), before, "nothing changed");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        std::fs::write(scene.join("shaders/own.frag"), "b").unwrap();
+        assert_ne!(k(), before, "the scene's own shader rewritten");
         let _ = std::fs::remove_dir_all(&root);
     }
 

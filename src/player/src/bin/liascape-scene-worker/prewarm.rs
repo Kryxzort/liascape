@@ -144,7 +144,12 @@ fn build(
             elog!("prewarm: property {name}: {e}");
         }
     })?;
-    Ok(json!({"ok": true, "warm": false, "load_ms": scene.load_ms, "build_ms": scene.build_ms}))
+    let (load_ms, build_ms) = (scene.load_ms, scene.build_ms);
+    let v = json!({"ok": true, "warm": false, "load_ms": load_ms, "build_ms": build_ms});
+    // kept until `_exit`, as the worker's own quit does: never torn down under its video threads
+    std::mem::forget(scene);
+    std::mem::forget(gfx);
+    Ok(v)
 }
 
 #[cfg(not(feature = "lwe"))]

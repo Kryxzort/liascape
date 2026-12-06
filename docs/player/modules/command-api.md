@@ -37,7 +37,8 @@ object (exit 1, also for no player, bad JSON args or no reply within the timeout
   queue up to `STEP_QUEUE_MAX`, then `busy`.
 - `outbox.read`/`outbox.ack` and the `program.*` verbs: [persistence.md](persistence.md), [programs.md](programs.md).
 - `scene.prewarm {path, scene_dir?, scene_props?}` → `{queued}` asks the player to build a scene ahead of its
-  first apply ([scene-worker.md](scene-worker.md) § The prewarm); `queued: false` = asked for already this run.
+  first apply ([scene-worker.md](scene-worker.md) § The prewarm); `queued: false` = asked for already this run;
+  `busy` once a run took its 10,000 (`prewarm::KNOWN_MAX`).
   `liascape ctl scene.prewarm '{"path": "<scene folder>"}'`, then `worker.prewarm_done` / the `workers` probe's
   `prewarm`.
 - `headless.*` verbs fake outputs, the pointer and the cover source for tests.

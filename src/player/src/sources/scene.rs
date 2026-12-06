@@ -2287,6 +2287,16 @@ impl SceneSource {
         self.broken.as_deref()
     }
 
+    /// Its worker is coming up: started or restarting (a crash's recovery included), no frame
+    /// from it yet. The host's prewarm counts it as foreground work.
+    pub fn worker_coming_up(&self) -> bool {
+        self.host
+            .as_ref()
+            .is_some_and(|h| {
+                matches!(h.state(), WorkerState::Starting | WorkerState::Restarting { .. })
+            })
+    }
+
     pub fn pid(&self) -> Option<u32> {
         self.host.as_ref().and_then(WorkerHost::pid)
     }

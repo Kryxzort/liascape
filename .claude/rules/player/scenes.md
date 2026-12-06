@@ -73,8 +73,8 @@ Walkthroughs: `docs/player/modules/scene-worker.md`, `docs/player/modules/scene-
   `tests/supervise.rs` `spare_*`.
 - Run ≤ 1 prewarm (`worker::prewarm`, scene-worker.md § The prewarm) and only under the spare's "nothing competes",
   with neither the low-VRAM hold nor its switch on and the player not paused (a covering game holds it); kill it the
-  moment an apply, load, transition, pause, hold or switch starts and ask for it again (never let a hidden build share
-  the machine with a picture being waited for); its death is never a crash. Start one only when the low-VRAM guard's
+  moment an apply, load, crash restart, transition, pause, hold or switch starts and ask for it again (never let a
+  hidden build share the machine with a picture being waited for); its death is never a crash (`reap::hand_off_killed`). Start one only when the low-VRAM guard's
   own reading leaves room (`Runtime::prewarm_vram`: free − the guard's reserve ≥ the scene's `VramState::needs`, else
   `VRAM_SCENE_GUESS_MIB`, + `prewarm::VRAM_MARGIN_MIB`; no fresh reading, none starts), never from a reader of its
   own; end the process right after its line. Key the warm mark (`scene::warm::key`) by everything that changes what
@@ -84,7 +84,9 @@ Walkthroughs: `docs/player/modules/scene-worker.md`, `docs/player/modules/scene-
   `real_scene_prewarm_with_video_textures_ends_cleanly`,
   units `scene::warm` `a_mark_holds_for_its_key_only`, `an_edited_shader_is_another_key`, `worker::prewarm`
   `a_vram_verdict_admits_only_the_job_it_judged`, `the_next_prewarm_waits_for_a_stopped_one_to_go`, `scene::warm`
-  `only_the_version_built_is_marked`, `tests/api.rs::a_prewarm_over_its_time_limit_fails_with_the_reason`.
+  `only_the_version_built_is_marked`, `an_edited_loose_scene_shader_is_another_key`, `worker::prewarm`
+  `a_full_pool_says_so_apart_from_a_repeat`, `a_stopped_prewarm_is_no_crash`,
+  `tests/api.rs::a_prewarm_over_its_time_limit_fails_with_the_reason`, `a_crash_restart_stops_a_running_prewarm`.
 
 ## Frame transport (`gfx/dmabuf.rs`, `worker/dmabuf.rs`, `sources/scene.rs`)
 - Latch only the newest frame whose acquire fence already polls readable; release older queued frames

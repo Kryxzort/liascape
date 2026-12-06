@@ -796,7 +796,9 @@ fn program_random(rt: &mut Runtime, _: u64, args: &Value) -> Result<Value, ApiEr
 
 /// `scene.prewarm {path, scene_dir?, scene_props?}` → `{queued}`: the scene `path` (loaded from
 /// `scene_dir` when given, a preset's base scene, as a scene source's props) is built ahead of
-/// its first apply (`worker::prewarm`); `queued: false` = asked for already this run.
+/// its first apply (`worker::prewarm`); `queued: false` = asked for already this run; `busy` =
+/// the run's `prewarm::KNOWN_MAX` jobs were taken. Guard:
+/// `a_full_pool_says_so_apart_from_a_repeat`.
 fn scene_prewarm(rt: &mut Runtime, _: u64, args: &Value) -> Result<Value, ApiError> {
     let path = arg_str(args, "path")?;
     if path.is_empty() {
@@ -810,12 +812,23 @@ fn scene_prewarm(rt: &mut Runtime, _: u64, args: &Value) -> Result<Value, ApiErr
             return Err(bad_request(format!("args.scene_props must be an object, got {other}")));
         }
     };
-    let queued = rt.host.prewarm_request(crate::worker::prewarm::Job {
+    use crate::worker::prewarm::Asked;
+    let asked = rt.host.prewarm_request(crate::worker::prewarm::Job {
         path: path.to_string(),
         dir: dir.to_string(),
         props,
     });
-    Ok(json!({ "queued": queued }))
+    if asked == Asked::Full {
+        return Err(ApiError {
+            code: "busy",
+            message: format!(
+                "the prewarm took {} scenes this run: no more",
+                crate::worker::prewarm::KNOWN_MAX
+            ),
+            hint: "restart the player to ask for more; a scene applied plays without it".into(),
+        });
+    }
+    Ok(json!({ "queued": asked == Asked::Queued }))
 }
 
 fn automute_release(rt: &mut Runtime, _: u64, _: &Value) -> Result<Value, ApiError> {

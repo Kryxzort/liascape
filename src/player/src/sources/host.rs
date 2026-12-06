@@ -384,7 +384,7 @@ impl SourceHost {
 
     /// Ask for `job`'s scene to be built ahead (`worker::prewarm`): `true` = queued, `false` =
     /// asked for already this run.
-    pub fn prewarm_request(&mut self, job: PrewarmJob) -> bool {
+    pub fn prewarm_request(&mut self, job: PrewarmJob) -> crate::worker::prewarm::Asked {
         self.prewarm.request(job)
     }
 
@@ -471,7 +471,9 @@ impl SourceHost {
         for h in self.sources.values() {
             if let Some(s) = h.src.as_scene() {
                 scenes_hosted = true;
-                loading |= s.loading();
+                // a crash's restart too (its source stays loaded): Guard `tests/api.rs`
+                // `a_crash_restart_stops_a_running_prewarm`
+                loading |= s.loading() || s.worker_coming_up();
             } else if let Some(m) = h.src.as_mpv() {
                 // a video still on its way to its first frame (a restore's, a switch's B):
                 // a hidden start's EGL setup would share the CPU and driver with that decode

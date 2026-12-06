@@ -14369,6 +14369,45 @@ fn prewarm_builds_scenes_ahead_and_yields_to_an_apply() {
     assert_eq!((&done["warm"], &done["build_ms"]), (&json!(true), &Value::Null), "{done}");
 }
 
+/// A playing scene whose worker crashes and restarts while a prewarm builds: the restart's load
+/// is foreground work, so the prewarm is stopped (and asked for again), never left beside it.
+#[test]
+fn a_crash_restart_stops_a_running_prewarm() {
+    let nv = std::env::temp_dir().join(format!("liascape-api-pwc-nv-{}", std::process::id()));
+    let Some(srv) = prewarm_serve(&nv) else { return };
+    let mut c = srv.client();
+    c.ok("subscribe", json!({"topics": ["worker."]}));
+    let crashing = SyntheticSpec {
+        crash_after_ms: Some(1000),
+        ..synth(Pattern::Solid)
+    };
+    let e = create_scene(&mut c, "pwc-e", &crashing, json!({}));
+    show_all(&mut c, &e);
+    wait_for(Duration::from_secs(10), "the scene's first frame", || {
+        (get(&mut c, &format!("{e}.ready"))["result"]["value"] == json!(true)).then_some(())
+    });
+    let d = s(&common::synthetic_scene("pwc-d", &synth(Pattern::Solid))).to_string();
+    assert_eq!(c.ok("scene.prewarm", json!({"path": d}))["queued"], json!(true));
+    let mut seen = Vec::new();
+    // the build takes 1.5 s (`prewarm_sleep_ms`): the crash comes while it runs
+    wait_prewarm(&mut c, &mut seen, "worker.prewarm_started", &d, Duration::from_secs(5));
+    wait_for(Duration::from_secs(5), "the scene's restart", || {
+        seen.extend(c.drain_events());
+        seen.iter()
+            .any(|v| v["event"] == json!("worker.restart") && v["id"] == json!(e))
+            .then_some(())
+    });
+    let three = Duration::from_secs(3);
+    let stopped = wait_prewarm(&mut c, &mut seen, "worker.prewarm_stopped", &d, three);
+    let restart = seen.iter().position(|v| v["event"] == json!("worker.restart")).unwrap();
+    let at = seen.iter().position(|v| *v == stopped).unwrap();
+    let done = seen
+        .iter()
+        .position(|v| v["event"] == json!("worker.prewarm_done") && v["path"] == json!(d));
+    assert!(done.is_none_or(|i| i > at), "built on through the restart: {seen:?}");
+    assert!(at > restart, "{seen:?}");
+}
+
 /// A prewarm past its time limit is killed and failed, the reason in the event's `error` (as
 /// every failure says it; `why` is a stop's).
 #[test]

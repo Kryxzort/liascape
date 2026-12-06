@@ -1668,11 +1668,17 @@ pub mod reap {
 
     /// Reap `pid` once it exits; SIGKILL it at `kill_at` if it hasn't.
     pub fn hand_off(pid: libc::pid_t, kill_at: Instant) {
+        push(pid, kill_at, false);
+    }
+
+    /// Queue `pid` for the reaper thread (started if it isn't running); `killed` = SIGKILLed
+    /// already.
+    fn push(pid: libc::pid_t, kill_at: Instant, killed: bool) {
         let mut s = lock();
         s.dying.push(Dying {
             pid,
             kill_at,
-            killed: false,
+            killed,
         });
         if !s.running {
             let spawned = std::thread::Builder::new()
@@ -1687,6 +1693,12 @@ pub mod reap {
                 }
             }
         }
+    }
+
+    /// [`hand_off`] of `pid` the caller SIGKILLed itself: its death by that signal is ours,
+    /// never a crash (`Ended::killed`).
+    pub fn hand_off_killed(pid: libc::pid_t, now: Instant) {
+        push(pid, now, true);
     }
 
     /// Workers stopped but not reaped yet (probes).

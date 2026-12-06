@@ -507,10 +507,11 @@ def main():
                         records.write(json.dumps({"round": r, "mode": "prewarm", "scene": scene.name} | pw) + "\n")
                         print(f"round {r} {scene.name} prewarm: {pw}", file=sys.stderr)
                         if "error" in pw or pw.get("warm"):
-                            # no build happened: the apply is a first-ever one (both caches were emptied), so
-                            # it counts as `cold` — and it refills the caches `boot` relies on
-                            print(f"round {r} {scene.name}: no prewarm, measured as cold", file=sys.stderr)
-                            mode = "cold"
+                            # no full prewarm: a timed-out one may have left part of its work in the caches, so
+                            # the apply is neither cold nor prewarmed: kept out of the summary, done anyway
+                            # to refill the caches `boot` relies on
+                            print(f"round {r} {scene.name}: no prewarm, apply not counted", file=sys.stderr)
+                            mode = "prewarm_failed"
                     if cold and not a.keep_pages:
                         evict(files + [scene])
                     cap = None
@@ -532,7 +533,7 @@ def main():
     recs = [json.loads(l) for l in open(out / "records.jsonl")]
     summary = {}
     for rec in recs:
-        if rec["mode"] in ("prime", "spare_idle", "prewarm"):
+        if rec["mode"] in ("prime", "spare_idle", "prewarm", "prewarm_failed"):
             continue
         key = f"{rec['scene']} {rec['mode']}"
         for k, v in rec["phases"].items():

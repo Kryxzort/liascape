@@ -141,6 +141,16 @@ impl Job {
     }
 }
 
+/// What became of a [`Prewarm::request`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Asked {
+    Queued,
+    /// Asked for already this run.
+    Already,
+    /// [`KNOWN_MAX`] jobs were asked for this run: no more.
+    Full,
+}
+
 /// What the pool is told each sync.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Want {
@@ -238,12 +248,17 @@ impl Prewarm {
                     .is_none_or(|t| now.saturating_duration_since(t) >= LOOK_EVERY))
     }
 
-    pub fn request(&mut self, job: Job) -> bool {
-        if self.known.len() >= KNOWN_MAX || !self.known.insert(job.id()) {
-            return false;
+    pub fn request(&mut self, job: Job) -> Asked {
+        let id = job.id();
+        if self.known.contains(&id) {
+            return Asked::Already;
         }
+        if self.known.len() >= KNOWN_MAX {
+            return Asked::Full;
+        }
+        self.known.insert(id);
         self.queue.push_back(job);
-        true
+        Asked::Queued
     }
 
     /// Run the pool as the module docs say. Never blocks: a spawn is a `posix_spawn` on this
@@ -453,7 +468,8 @@ impl Prewarm {
     fn kill(&mut self, r: &Running, kind: &str, reason: &str, now: Instant) {
         let pid = r.child.id() as libc::pid_t;
         unsafe { libc::kill(pid, libc::SIGKILL) };
-        super::reap::hand_off(pid, now);
+        // ours: its SIGKILL is never read as a crash (Guard: `a_stopped_prewarm_is_no_crash`)
+        super::reap::hand_off_killed(pid, now);
         self.stopping = Some(pid as u32);
         let field = if kind == "worker.prewarm_failed" { "error" } else { "why" };
         log::event(
@@ -554,6 +570,40 @@ mod tests {
     /// A verdict judged for one job never admits another: the queue moved since (a job ended, a
     /// short one went to the back), so the front waits for its own. A missing worker binary makes
     /// every start a counted failure, so `failed` counts the starts tried.
+    /// A pool that took [`KNOWN_MAX`] jobs says it is full, apart from a repeat of one it has.
+    #[test]
+    fn a_full_pool_says_so_apart_from_a_repeat() {
+        let mut p = Prewarm::new(Timing::default());
+        for i in 0..KNOWN_MAX {
+            assert_eq!(p.request(job(&format!("/{i}"))), Asked::Queued);
+        }
+        assert_eq!(p.request(job("/0")), Asked::Already);
+        assert_eq!(p.request(job("/new")), Asked::Full, "a new scene refused as a repeat");
+    }
+
+    /// A prewarm the pool kills is reaped as killed, never as a crash (`worker.exit_crash`).
+    #[test]
+    fn a_stopped_prewarm_is_no_crash() {
+        let mut p = Prewarm::new(Timing::default());
+        let child = Command::new("sleep").arg("30").spawn().unwrap();
+        let pid = child.id() as libc::pid_t;
+        p.running = Some(Running {
+            child,
+            job: job("/a"),
+            started: Instant::now(),
+        });
+        p.yield_now("a test", Instant::now());
+        let t = Instant::now();
+        let end = loop {
+            if let Some(e) = super::super::reap::ended(pid) {
+                break e;
+            }
+            assert!(t.elapsed() < Duration::from_secs(5), "never reaped");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert!(!end.crashed(), "a stopped prewarm reaped as a crash: {end:?}");
+    }
+
     #[test]
     fn a_vram_verdict_admits_only_the_job_it_judged() {
         let mut p = Prewarm::new(Timing {
