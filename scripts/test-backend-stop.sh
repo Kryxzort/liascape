@@ -238,7 +238,27 @@ took=$(stop_ms); judge "media" "$took"
 gentle "$MP"; MP=""
 
 echo "== the clip sweep encoding"
-start libop
+# The sweep's full clips (-t 300, ClipStore.CAP_SECONDS) go through a stand-in ffmpeg that reads the source in real time
+# (-re): a 60 s fixture's encode then takes a minute however fast this machine is, so one is running when the check below
+# looks, however long the four requests took (a free machine finishes a High clip of the fixture in ~2 s). Stand-ins
+# (-t 10) stay as they are: the requests wait for those.
+mkdir -p "$T/slowenc"
+REAL_FFMPEG=$(command -v ffmpeg)
+cat > "$T/slowenc/ffmpeg" <<EOS
+#!/usr/bin/env bash
+args=(); full=0; prev=""
+for a in "\$@"; do
+  [ "\$prev" = -t ] && [ "\$a" = 300 ] && full=1
+  prev=\$a
+done
+for a in "\$@"; do
+  [ "\$a" = -i ] && [ \$full = 1 ] && args+=(-re)
+  args+=("\$a")
+done
+exec "$REAL_FFMPEG" "\${args[@]}"
+EOS
+chmod +x "$T/slowenc/ffmpeg"
+PATH="$T/slowenc:$PATH" start libop
 for n in a b c d; do api "$U/clip?path=$(jq -rn --arg p "$LIB/imported/$n/$n.mp4" '$p|@uri')&info=1&w=300&h=300&q=high" >/dev/null; done
 for _ in $(seq 1 100); do pgrep -f "ffmpeg .*$T/" >/dev/null && break; sleep 0.1; done
 check "libop: an encode runs (else this proved nothing)" "$(pgrep -f "ffmpeg .*$T/" >/dev/null && echo yes || echo no)" yes
