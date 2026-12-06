@@ -41,13 +41,10 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        Never more requests to steamcommunity.com than now (`SteamGate`). Guard: the bench's numbers before / after, a probe
        cell per behaviour added.
 
-32. [ ] The player's timing tests wait for, and are judged against, the machine's busy cores (`scripts/when-quiet.sh`: fewer
-       than an eighth of the cores busy, a failure while others used the machine is a skip for load). Measured: the GPU
-       (a 4K shader at 100 % utilisation) and memory pressure break none of the four, 6 memory-bandwidth threads break
-       `align_end_hands_off_as_a_last_frame_ends` and `crash_never_touches_other_outputs`, 24 compute threads the tone
-       test. Left: the bound (3 cores on 24) is a guess below the 6 measured, so run 2-5 threads of each kind (`cpuN`,
-       `memN`: `sha256sum /dev/zero`, a 256 MB buffer copy) beside the three tests, under the test lock, and set the bound
-       where they start to fail; and the same with a disk-IO generator, by night only (the SSD overheats by day).
+32. [ ] (night) The player's timing tests wait for a quiet machine (`scripts/when-quiet.sh`: fewer than a quarter of the
+       cores busy, set from CPU and memory-bandwidth load measured beside them; its header has the table). Left: the same
+       beside a disk-IO generator (2, 3, 4, 5 writers, under the test lock, by night only: the SSD overheats by day), and
+       lower the bound if writes break the three tests below it.
 
 23. [ ] **Packaging** (first-release blocker): the AUR package `liascape-git` is ready (`scripts/PKGBUILD`,
        `bash scripts/test-aur-publish.sh`). Left:

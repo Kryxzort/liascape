@@ -39,6 +39,12 @@ load 6; LIASCAPE_LOAD_SKIPS=$T/s wq
   || bad "busy: exit $code: $out / $(cat "$T/s" 2>&1)"
 rm -f "$T/s"; NEXTEST_ATTEMPT=2 LIASCAPE_LOAD_SKIPS=$T/s wq
 [ $code = 1 ] && [ ! -e "$T/s" ] && ok "a failed first try is never skipped on its retry" || bad "retry: exit $code: $out"
+# the default bound, set from the measurement in when-quiet.sh's header: a quarter of the cores, 6 of these 24
+rm -f "$T/s"; load 5; out=$(env -u LIASCAPE_QUIET_BUSY LIASCAPE_LOAD_SKIPS=$T/s bash "$ROOT/scripts/when-quiet.sh" bash -c 'echo ran; exit 7' 2>&1); code=$?
+[ $code = 7 ] && grep -qx ran <<<"$out" && [ ! -e "$T/s" ] && ok "the default bound: 5 of 24 cores busy is quiet" || bad "default bound, 5 busy: exit $code: $out"
+rm -f "$T/s"; load 6; out=$(env -u LIASCAPE_QUIET_BUSY LIASCAPE_LOAD_SKIPS=$T/s bash "$ROOT/scripts/when-quiet.sh" bash -c 'echo ran; exit 7' 2>&1); code=$?
+[ $code = 0 ] && ! grep -qx ran <<<"$out" && grep -q $'\t6.0 cores busy after ' "$T/s" && ok "the default bound: 6 of 24 cores busy is busy" \
+  || bad "default bound, 6 busy: exit $code: $out / $(cat "$T/s" 2>&1)"
 wq
 [ $code = 7 ] && grep -q "running anyway" <<<"$out" && ok "without the runner (a skip would read as a pass) it runs anyway" || bad "bare: exit $code: $out"
 # a run during which others take the machine: the gate saw it quiet

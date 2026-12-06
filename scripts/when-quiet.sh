@@ -20,10 +20,19 @@
 #   6 threads copying 256 MB buffers (memory bandwidth, 6 of 24 cores busy): align_end and crash_never fail, 4 of 5 runs
 #   24 threads of sha256 (cores saturated, little memory traffic): the tone test fails in 3 of 3, align_end 2 of 3
 #   a_fast_speed_… passed in every cell. So what breaks them is other work's CPU and memory-bandwidth use, never the GPU or
-#   memory pressure; the load average is that, late and averaged. The bound is a guess below the 6 measured: docs/TODO.md.
+#   memory pressure; the load average is that, late and averaged.
+# The bound, from a second series: the three other tests beside N threads of one kind, one process each at normal
+# priority, beside a desktop that kept 1.3-2.5 cores busy itself; failed runs of runs:
+#   cpuN (sha256sum /dev/zero): 2, 3, 4, 5 threads 0 of 5 each; 8, 12, 24 threads 0 of 3 each
+#   memN (a 256 MB buffer copy, ~38 GB/s each): 2, 3, 5 threads 0 of 5; 4 threads the tone test 1 of 5 (two bus cycles,
+#   once); 6 threads 0 of 8; 7 threads 0 of 3; 8 threads align_end 3 of 3; 12 threads align_end and crash_never 3 of 3
+# Failures start at 6 memory threads in the first series and 8 in the second, which the gate reads as ~8 and ~10 cores
+# busy with the desktop's own; a quarter of the cores (6 of 24) holds back at 4 such threads beside that desktop, two
+# below the first failure. What runs out is memory bandwidth, not cores, so elsewhere the quarter is a proportion, not a
+# measurement. Disk IO beside them is unmeasured: docs/TODO.md.
 # the cores the "cpu " line of /proc/stat sums: every online one, not nproc's (it counts only those this process may use)
 n=${LIASCAPE_QUIET_CORES:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 8)}
-max=${LIASCAPE_QUIET_BUSY:-$(( n / 8 > 2 ? n / 8 : 2 ))} wait=${LIASCAPE_QUIET_WAIT:-120} win=${LIASCAPE_QUIET_WINDOW:-2}
+max=${LIASCAPE_QUIET_BUSY:-$(( n / 4 > 2 ? n / 4 : 2 ))} wait=${LIASCAPE_QUIET_WAIT:-120} win=${LIASCAPE_QUIET_WINDOW:-2}
 test="${NEXTEST_BINARY_ID:-?} ${NEXTEST_TEST_NAME:-?}"
 stat_file=${LIASCAPE_PROC_STAT:-/proc/stat}
 # busy and total jiffies of all cores (iowait counts as idle)

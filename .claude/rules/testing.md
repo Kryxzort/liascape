@@ -98,7 +98,7 @@ Hermetic setup (own HOME, backend, player, audio): `CLAUDE.md` § Hard rules.
 - A perf or count failure seen while the machine was loaded (`uptime`'s load above the core count) proves nothing: rerun it
   under the lock before reporting it.
 - A player test that judges wall-clock pacing goes in both lists of `src/player/.config/nextest.toml`: it runs last, alone,
-  once fewer than an eighth of the cores (at least 2) are busy (`scripts/when-quiet.sh`, measured from `/proc/stat`, never the lagging
+  once fewer than a quarter of the cores (at least 2) are busy (`scripts/when-quiet.sh`, measured from `/proc/stat`, never the lagging
   load average; at most 2 min; its header has the measurement), else it is skipped for load by name; one that fails while
   others used the machine during its run is skipped the same way. Only a test seen failing for the machine belongs there.
   Guard: `scripts/test-when-quiet.sh`.
