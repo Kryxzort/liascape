@@ -427,10 +427,11 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       wallpaper), which would read the CLI each time a window covers it. Tell a user's pause apart from a cover-hold (the
       event's reason, or a topic of its own) and follow the user's. Guard: `scripts/test-tray.sh` (a player-side pause
       moves the menu; a cover-hold makes no read).
-- [ ] `scripts/test-backend-stop.sh` § libop flakes on its "proved nothing" guard ("libop: an encode runs … got no"):
-      the High clip of a 60 s 1080p fixture encodes in ~2 s, and the four `/clip?info=1` calls before the `pgrep` check
-      can outlast it. Make the fixtures' encode outlast the requests (longer or larger fixtures, or check after the
-      first request), not a longer wait.
+- [ ] An encode may outlive the backend: `scripts/test-backend-stop.sh` § libop's "no encode outlived the backend"
+      got 1 twice when the stop came late (the guard's look delayed 12–40 s). Suspect: the detached `previews-worker`
+      the stop hands the queue to (`PreviewWorker.HandOff`) starts an ffmpeg after the backend exits. Confirm, and if so
+      make a handed-off queue start nothing after the stop (or pin what it may still run). Guard: that libop check with
+      a late stop.
 - [ ] Scene A's sound warbles during a transition (owner, not always): when the outgoing A is a scene, the transition
       sometimes plays "loud quiet loud quiet", "like audio in reverse or some ghost". Not reproduced in 39 recorded
       transitions on a private PipeWire (quantum 64, every method and mode, A at 0.8–1.25×, the compositor SIGSTOPped
