@@ -699,7 +699,7 @@ app.whenReady().then(async () => {
               for (const c of await js(FIND)) {
                 if (seen.has(c.name)) continue; // one of each kind (every card's own copy is the same chip)
                 seen.add(c.name);
-                let restBare = false;
+                let restBare = false, restWhy = "";
                 for (const hov of [false, true]) {
                   await mv(hov ? c.x : p.x, hov ? c.y : p.y, hov ? 450 : 350);
                   // the hover's one-shots landed and its tilt held (a loop — a spinner — left running)
@@ -713,7 +713,7 @@ app.whenReady().then(async () => {
                   centreRows.push({ scene, size: tag, name: c.name, st, png, dx: r.dx, dy: r.dy, tol, bare, resampled, error: r.error, glyph: r.glyph, box: r.box, lay: L });
                   console.log(`        ${tag} ${c.name} ${st}: ${r.error ?? (bare ? "a bare glyph (no chip drawn behind it): nothing to centre on"
                     : `(${r.dx.toFixed(2)}, ${r.dy.toFixed(2)}) css px (±${tol.toFixed(2)}${resampled ? ", resampled" : ""}), glyph ${J(r.glyph)} in ${J(r.box)}`)}`);
-                  if (bare) { if (!hov) restBare = true; continue; }
+                  if (bare) { if (!hov) { restBare = true; restWhy = PXC.why(r); } continue; }
                   // the layout once per chip: at rest, or — a chip that only shows when hovered — its ::before box
                   const lay = !hov ? L : restBare ? c.pse : null;
                   if (lay) {
@@ -721,7 +721,7 @@ app.whenReady().then(async () => {
                     console.log(`          layout: ${what} ${f(lay.cw)}×${f(lay.ch)}, glyph ${f(lay.gw)}×${f(lay.gh)}, margins ${f(lay.l)} | ${f(lay.r)}, ${f(lay.t)} / ${f(lay.b)}`);
                     if (!whole(lay.gw, dpr) || !whole(lay.gh, dpr) || !whole(lay.l, dpr) || !whole(lay.t, dpr) || Math.abs(lay.l - lay.r) > 0.01 || Math.abs(lay.t - lay.b) > 0.01)
                       v.push(`${tag} ${c.name}: glyph ${f(lay.gw)}×${f(lay.gh)} with margins ${f(lay.l)} | ${f(lay.r)}, ${f(lay.t)} / ${f(lay.b)} in its ${f(lay.cw)}×${f(lay.ch)} ${what} — want a whole-pixel glyph with equal whole-pixel margins`);
-                  } else if (hov && restBare) v.push(`${tag} ${c.name}: a chip shows only when hovered and it isn't its ::before — its layout can't be judged`);
+                  } else if (hov && restBare) v.push(`${tag} ${c.name}: a chip shows only when hovered and it isn't its ::before — its layout can't be judged (at rest: ${restWhy})`);
                   v.push(...PXC.judge(`${tag} ${c.name} ${st}`, r, tol));
                   judged.add(c.name);
                 }

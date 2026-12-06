@@ -45,6 +45,11 @@ async function once(win, { chip, glyph, css = "", png = null, pad = 6, glyphThre
     const b = await wc.executeJavaScript(`(() => { const e = document.querySelector(${J(chip)}); if (!e || !e.querySelector(${J(el)}) && !document.querySelector(${J(el)})) return null;
       const r = e.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; })()`);
     if (!b) return { error: `no ${chip} / ${glyph}` };
+    const state = await wc.executeJavaScript(`(() => { const e = document.querySelector(${J(chip)}), cs = getComputedStyle(e), r = e.getBoundingClientRect();
+      const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+      let op = 1; for (let x = e; x; x = x.parentElement) op *= +getComputedStyle(x).opacity;
+      return { opacity: +op.toFixed(3), visibility: cs.visibility, hit: !!hit && (e.contains(hit) || hit.contains(e)),
+        running: document.getAnimations().filter((a) => a.effect?.target && (a.effect.target.contains(e) || e.contains(a.effect.target))).map((a) => a.transitionProperty ?? a.animationName ?? "anim") }; })()`);
     const rect = { x: Math.max(0, Math.floor(b.x) - pad), y: Math.max(0, Math.floor(b.y) - pad), width: Math.ceil(b.w) + 2 * pad + 1, height: Math.ceil(b.h) + 2 * pad + 1 };
     const A = await wc.capturePage(rect);
     await setCss(`${css}\n${glyph} { visibility: hidden !important; }`); await sleep(120);
@@ -86,16 +91,19 @@ async function once(win, { chip, glyph, css = "", png = null, pad = 6, glyphThre
     };
     const k = box(bb, c, chipThresh), g = box(a, bb, glyphThresh, k.n ? speck : undefined);
     if (png) fs.writeFileSync(png, A.resize({ width: W * 8, quality: "good" }).toPNG());
-    return { dx: (g.cx - k.cx) / scale, dy: (g.cy - k.cy) / scale, glyphPx: g.n, chipPx: k.n, glyph: g.b, box: k.b, css: [b.w, b.h], scale };
+    return { dx: (g.cx - k.cx) / scale, dy: (g.cy - k.cy) / scale, glyphPx: g.n, chipPx: k.n, glyph: g.b, box: k.b, css: [b.w, b.h], scale, state };
   } finally {
     await wc.executeJavaScript(`document.getElementById(${J(STYLE)})?.remove(); true`).catch(() => {});
   }
 }
 
+// what the page showed when the chip was measured: a chip still fading or sliding, or covered, draws nothing to judge
+const why = (r) => r.state ? `opacity ${r.state.opacity}, ${r.state.visibility}, ${r.state.hit ? "reachable" : "covered"}, running: ${JSON.stringify(r.state.running)}` : "no page state";
+
 function judge(name, r, tol = 0.5) {
   if (!r || r.error) return [`${name}: ${r?.error ?? "not measured"}`];
-  if (!r.glyphPx) return [`${name}: no glyph pixels — proved nothing`];
-  if (!r.chipPx) return [`${name}: the chip draws nothing to centre in — proved nothing`];
+  if (!r.glyphPx) return [`${name}: no glyph pixels — proved nothing (${why(r)})`];
+  if (!r.chipPx) return [`${name}: the chip draws nothing to centre in — proved nothing (${why(r)})`];
   if (Math.abs(r.dx) > tol || Math.abs(r.dy) > tol)
     return [`${name}: the glyph is off its chip's centre by (${r.dx.toFixed(2)}, ${r.dy.toFixed(2)}) css px (glyph ${JSON.stringify(r.glyph)}, chip ${JSON.stringify(r.box)})`];
   return [];
@@ -115,4 +123,4 @@ function tolerance(r, dpr) {
   return base + (lost * 0.5) / dpr;
 }
 
-module.exports = { measure, judge, tolerance };
+module.exports = { measure, judge, tolerance, why };

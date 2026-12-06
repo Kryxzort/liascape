@@ -292,10 +292,14 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
 - [ ] probe-icons `icon:centre:libSide` failed in both whole probes of one tree, each time on the Library sidebar's
       "Open in your default app" chip at 840×700 at rest, its glyph drawn in the close-up: once "a chip shows only
       when hovered and it isn't its ::before" (no chip pixels between its captures with and without the chip), once
-      "no glyph pixels — proved nothing" (none between those with and without the glyph). Likely a capture taken
-      before the page repainted after `pixel-centre.js` changed its style (it waits 120 ms): check, then wait for a
-      frame drawn after the change. `icon:centre:library` failed once the same way ("no glyph pixels" on the playlist
-      bar's Playlist settings at 840×700, in one of the two).
+      "no glyph pixels — proved nothing" (none between those with and without the glyph); `icon:centre:library` failed
+      once the same way ("no glyph pixels" on the playlist bar's Playlist settings at 840×700). NOT the 120 ms wait in
+      `pixel-centre.js`: with every wait cut to 0 and with 36 busy loops beside the run, `icon:centre` (all seven
+      scenes) stayed green (`capturePage` draws a fresh frame itself). Not reproduced running the cells alone
+      (5 runs); only the whole probe has failed, so look at what the cells before it leave on the page (a sidebar
+      still open, a setting, a running preview). The failure messages now carry the chip's page state when it was
+      measured (opacity through its ancestors, covered or not, the animations running on it): the next failure names
+      the cause; fix that, then delete this item.
 - [ ] Text that changes in place pops, against design.md's "content changes slide or cross-fade … numbers and bars
       ease" (only `components/SideTitle.tsx` does it). Add two shared primitives in `components/`: a `SwapText` (keyed on
       the value: the old line leaves and the new arrives with a short slide or cross-fade, width morphing on the soft
