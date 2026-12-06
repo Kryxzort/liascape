@@ -247,14 +247,15 @@ const refusal = (name: string, msg: string) => {
 // whole (its transparency). A GIF plays over its still only while the window is active: hidden (`visibility`, kept
 // mounted) Chromium paints none of its frames, so a backgrounded window decodes nothing (MotionThumb.tsx's rule).
 // Guard: probe-sidebar lib:sceneFile:pick, lib:sceneFile:swap:<on|off>, lib:sceneFile:refused, lib:sceneFile:video,
-// lib:sceneFile:look (the GIF while inactive)
+// lib:sceneFile:look (the GIF while inactive), lib:sceneFile:replaced (a file replaced at its path: its `version` in the URL)
 function SceneFileView({ p, err, busy }: { p: SceneProp; err?: string; busy: boolean }) {
   const f = p.file ?? null;
   const shown = f?.path && !f.missing ? f.path : null;
   const gif = !!shown && /\.gif$/i.test(shown);
-  const url = !shown ? null : f!.kind === "video" || gif || /\.jpe?g$/i.test(shown) ? still(shown, 88) : media(shown);
+  const fv = f?.version ?? null;
+  const url = !shown ? null : f!.kind === "video" || gif || /\.jpe?g$/i.test(shown) ? still(shown, 88, fv) : media(shown, fv);
   const kind = f?.kind ?? null;
-  const want = useMemo(() => (url && kind ? { src: url, kind, gif: gif ? media(shown!) : null } : null), [url, kind, gif, shown]);
+  const want = useMemo(() => (url && kind ? { src: url, kind, gif: gif ? media(shown!, fv) : null } : null), [url, kind, gif, shown, fv]);
   const pic = useDrawn(want);
   const active = useStore((s) => s.appActive);
   const text = err ?? (busy ? "Copying it in…" : !f ? "None: the slot's own picture" : f.kind === "scene" ? "The scene's own picture"

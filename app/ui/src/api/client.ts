@@ -323,7 +323,9 @@ export interface SceneProp {
   // of the scene's own (`kind` "scene", no file), or null (the slot's own texture); `accepts`: the types its picker offers
   file?: SceneFile | null; accepts?: string[] | null;
 }
-export interface SceneFile { path: string | null; name: string; kind: "picture" | "video" | "scene"; missing: boolean }
+export interface SceneFile { path: string | null; name: string; kind: "picture" | "video" | "scene"; missing: boolean;
+  // the file's stamp (LibraryService.FilesVersionOf): its preview's URL carries it, so a file replaced at the same path shows its new picture
+  version?: string | null }
 export interface ScenePropsResp { path: string; props: SceneProp[] }
 interface CustomPlaylist { videoPaths: string[]; settings: PlaylistSettings; name: string | null; }
 export interface Theme {

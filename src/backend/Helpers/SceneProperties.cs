@@ -458,12 +458,14 @@ public static class SceneProperties
     }
 
     // What a scenetexture's row shows for its value: a file (a pick, a preset's own: its name, picture or video, whether
-    // it's there) for the preview, a texture of the scene's own (no file to show), or nothing ("": the slot's own texture).
+    // it's there, and its `version` stamp, LibraryService.FilesVersionOf, which the preview's URL carries so a file replaced at
+    // the same path, as a Workshop update does, shows its new picture) for the preview, a texture of the scene's own (no file
+    // to show), or nothing ("": the slot's own texture). Guard: --probe probe-sidebar.js lib:sceneFile:replaced
     private static object? TextureFile(string? v) => v switch
     {
         null or "" => null,
-        ['/', ..] => new { path = (string?)v, name = Path.GetFileName(v), kind = SceneFiles.IsVideo(v) ? "video" : "picture", missing = !File.Exists(v) },
-        _ => new { path = (string?)null, name = v, kind = "scene", missing = false },
+        ['/', ..] => new { path = (string?)v, name = Path.GetFileName(v), kind = SceneFiles.IsVideo(v) ? "video" : "picture", missing = !File.Exists(v), version = (string?)LibraryService.FilesVersionOf(v) },
+        _ => new { path = (string?)null, name = v, kind = "scene", missing = false, version = (string?)null },
     };
 
     // ---- conditions ---------------------------------------------------------------------------------

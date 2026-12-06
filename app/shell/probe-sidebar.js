@@ -106,6 +106,8 @@
 //                        frame), the new picture loaded from its first shown frame, the tile never empty, the row's height kept
 //   lib:sceneFile:refused  a WebP, a text file named .png, a video in a picture slot: why, in --danger, the saved pick kept
 //   lib:sceneFile:reset  the row's Default: the slot's own picture again, the value "", the copy's folder deleted
+//   lib:sceneFile:replaced  the slot's file rewritten at the same path: its new picture shows under a new URL, an unchanged
+//                        file keeps its URL
 //   lib:sceneFile:video  a scene that takes videos (supportsvideo): the picker asks for the videos' types too, a picked MP4
 //                        lands and its still shows in the tile
 //   lib:sceneFile:look   the tile wears the sidebar tiles' fill and edge, 44 px; a GIF plays over its still only while the
@@ -2466,6 +2468,38 @@ app.whenReady().then(async () => {
       if (fs.existsSync(path.dirname(copy))) v.push(`the copy's folder ${path.dirname(copy)} outlived its last use`);
       if (!fs.existsSync(P.red)) v.push("the reset deleted the picked file itself");
       await shot("file-reset");
+      return v;
+    }));
+
+    // lib:sceneFile:replaced — the slot's file rewritten in place (the same path, as a Workshop update does) shows its new
+    // picture: the tile's URL carries the file's stamp (the answer's file.version), so the window's image cache never keeps
+    // the old one. A 64×64 red PNG is replaced by a 96×48 blue one; the sidebar is closed and opened again (no page reload),
+    // the tile must be the new picture under a new URL; a third open of the unchanged file keeps the URL (no re-download).
+    await cell("lib:sceneFile:replaced", async () => withFileProps(async () => {
+      const v = [], J = JSON.stringify, P = pickFiles();
+      await post("/library/scene-props", { path: SC[1], name: "pic", value: P.red });
+      const copy = await savedPic();
+      if (!copy?.includes("/scene-files/") || !fs.existsSync(copy)) return [`the pick didn't land (${J(copy)}) — proved nothing`];
+      const tile = () => page(`const i = m.side()?.querySelector('[data-scene-prop="pic"] img[data-scene-file-thumb]'); return i ? { src: i.getAttribute("src"), nw: i.naturalWidth, nh: i.naturalHeight, ok: i.complete && i.naturalWidth > 0 } : null;`);
+      const settled = async (pred) => { let t = null; for (let i = 0; i < 80; i++) { t = await tile(); if (t?.ok && pred(t)) break; await sleep(100); } return t; };
+      const reopen = async () => { await page(`await m.closeAll(); await m.openSide("s2");`); await showFileRow(); };
+      await openFileRow();
+      const a = await settled((t) => t.nw === 64);
+      if (!(a?.ok && a.nw === 64 && a.nh === 64)) return [`the pick's tile never showed its 64×64 picture (${J(a)}) — proved nothing`];
+      await js(`window.__noReload = 1`);
+      const { nativeImage } = require("electron");
+      const px = Buffer.alloc(96 * 48 * 4); for (let i = 0; i < 96 * 48; i++) px.set([230, 60, 30, 255], i * 4); // BGRA: blue
+      fs.writeFileSync(copy + ".new", nativeImage.createFromBitmap(px, { width: 96, height: 48 }).toPNG());
+      fs.renameSync(copy + ".new", copy); // in place: the same path
+      await reopen();
+      const b = await settled((t) => t.nw === 96);
+      console.log(`        before ${J({ nw: a.nw, nh: a.nh })}, after ${J(b && { nw: b.nw, nh: b.nh, newUrl: b.src !== a.src })}`);
+      if (await js(`window.__noReload`) !== 1) v.push("the page reloaded (proved nothing)");
+      if (!(b?.ok && b.nw === 96 && b.nh === 48)) v.push(`the slot still shows the old picture after the file was replaced: ${J(b && { nw: b.nw, nh: b.nh, newUrl: b.src !== a.src })}, want 96×48`);
+      else if (b.src === a.src) v.push("the picture changed under the same URL");
+      await reopen();
+      const c = await settled(() => true);
+      if (c?.src !== b?.src) v.push(`an unchanged file's URL changed on a reopen (${J({ was: b?.src, now: c?.src })}): it would download again`);
       return v;
     }));
 
