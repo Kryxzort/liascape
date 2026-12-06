@@ -262,9 +262,11 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       limit: only the run's ceiling (5400 s for another probe) ends a hung cell there. Give their loops the heartbeat
       probe-matrix.js writes (`LIASCAPE_MATRIX_CELL_FILE`, `LIASCAPE_MATRIX_RESUME_AFTER`) so `test-ui-matrix.sh` names
       and skips the cell. Guard: a hang test cell per probe in `scripts/test-matrix-watchdog.sh`.
-- [ ] Probe cells out of step with today's app: `probe-steam ws:comment*` assume a window short enough for the comments
-      to start below the fold (pass at 480 px, fail on a taller one: size the window in the cell); `probe-steam
-      steam:sub:keepMenu` fails about one full run in two.
+- [ ] probe-steam `steam:sub:keepMenu` was reported failing about one full-probe run in two; it passed 8 of 8 alone,
+      6 of 6 with its four neighbours, 6 of 6 under 32 CPU burners and 4 of 4 with every cell before it (22 cells), so
+      no cause is known. Next time it fails in a nightly run, keep that run's failing line (which check) and the load
+      beside it, then fix that check; a frame-count check (`between(ws, 1)`, the fade-out `ops`) is the first suspect
+      on a loaded machine. (`ws:comment*` already size the window to 480 px themselves and pass at 1400x900 and 1920x1080.)
 - [ ] probe-steam cells that failed once each in a whole probe (two runs on one tree, the machine loaded;
       `steam:modal:error` passes alone): `steam:modal:error` and `steam:modal:confirm` ("ERROR Cannot read properties
       of null (reading 'click')": what the cell clicks is gone or not there yet; `openPw()` clicks
