@@ -401,10 +401,29 @@ case "$f" in
   b) runs probe-fx.js resize: ;;
   c) runs probe-fx.js 'resize:a:1100x700|plain' ;;
   d) runs probe-fx.js 'mode:|hold:' ;;
+  e) runs probe-fx.js '^hold:x$' ;;
   esac
 X
 o=$(python3 -I "$ROOT/scripts/arm-cell-counts.py" "$C" 2>&1 | awk -F'\t' '{ printf "%s:%s ", $3, $1 }')
-[ "$o" = "a:14 b:6 d:5 c:2 " ] && ok "the arm counter counts every cell a template's loops make" || bad "arm counter on the fixture: '$o' (want a:14 b:6 d:5 c:2)"
+[ "$o" = "a:14 b:6 d:5 c:2 e:1 " ] && ok "the arm counter counts every cell a template's loops make" || bad "arm counter on the fixture: '$o' (want a:14 b:6 d:5 c:2 e:1)"
+# a helper called with literals names its cells by them (`^hold:x$` exists), so --check finds the fixture's arms clean
+o=$(python3 -I "$ROOT/scripts/arm-cell-counts.py" --check 20 "$C" 2>&1) && ok "a helper's literal arguments are its cells' names" || bad "fixture --check: $o"
+# a parenthesised 21-value loop counts its 21 cells (over the cap); a loop the source doesn't list is no guess but a failure
+# naming the probe and the template
+C2=$T/count2; mkdir -p "$C2/scripts" "$C2/app/shell"
+cat > "$C2/app/shell/probe-fy.js" <<'X'
+for (const k of ([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20])) { await cell(`big:${k}`, async () => {}); }
+for (const q of makeList()) { await cell(`mystery:${q}`, async () => {}); }
+X
+cat > "$C2/scripts/matrix-cells-for.sh" <<'X'
+case "$f" in
+  big) runs probe-fy.js 'big:' ;;
+  lost) runs probe-fy.js 'mystery:' ;;
+  esac
+X
+o=$(python3 -I "$ROOT/scripts/arm-cell-counts.py" --check 20 "$C2" 2>&1); rc=$?
+[ $rc = 1 ] && grep -q 'big: 21 cells of other probes (fy=21)' <<<"$o" && grep -q 'lost: probe-fy.js selects `mystery:${q}`' <<<"$o" \
+  && ok "a parenthesised loop is counted, an unlisted one fails the check naming probe and template" || bad "fixture 2 --check: rc=$rc: $o"
 o=$(python3 -I "$ROOT/scripts/arm-cell-counts.py" --check 20 "$ROOT" 2>&1) \
   && ok "no arm of matrix-cells-for.sh runs more than 20 cells of other probes, each named cell exists" || bad "arms over the cap: $o"
 

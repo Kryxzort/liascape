@@ -5,15 +5,15 @@ Usage: scripts/arm-cell-counts.py [--check <cap>] [<repo root>]   prints `<cells
 first; --check prints each arm over the cap and each `runs` regex that matches no cell, and exits 1 on any.
 A cell is a `cell(<name>, …)` call (`run(…)` in probe-recover.js) in app/shell/probe-*.js; its name is what --only matches. A
 name with `${…}` placeholders is every cell its loops make, listed by name: a `cond ? "a" : "b"` two; a
-`for (const x of [..])` the literal array's values (or those of a `const NAME = [..]` it names); a parameter of the helper
-the cell sits in, as many as there are calls to that helper; anything else UNKNOWN stand-ins (a bound, never fewer than
-the loop makes in the probes read so far). Placeholders bound by one loop (a `[w, h]` pair) vary together. A `runs` regex
-counts the concrete names it matches.
+`for (const x of [..] or ([..]))` the literal array's values (or those of a `const NAME = [..]` it names); a parameter of
+the helper the cell sits in (or `const x = P.key` of it, P naming `const OBJ = { key: "…" }`), the literals its calls pass.
+Placeholders bound by one loop (a `[w, h]` pair) vary together. A `runs` regex counts the concrete names it matches.
+A placeholder whose values the source doesn't list is never guessed: --check fails naming the probe and the template, and
+the arm names explicit cells or this reader learns the pattern.
 A `runs <probe>` with no cells counts every cell of the probe; `probe "$f"` arms (the probe itself edited) are left out: the
 landing runs an edited probe whole whatever its size. Guard: scripts/test-land-agent.sh § 5c (the cap)."""
 import itertools, json, os, re, sys
 
-UNKNOWN = 4   # a placeholder whose values the probe's source doesn't list: a bound, never a count
 args = sys.argv[1:]
 cap = None
 if args[:1] == ["--check"]: cap = int(args[1]); args = args[2:]
@@ -50,6 +50,7 @@ def literal(text):
 def source_values(text, expr):
     """The values a loop's source expression lists (`[..]`, or a `const NAME = [..]`), or None."""
     expr = expr.strip()
+    while expr.startswith("(") and elements_end(expr, 0) == len(expr): expr = expr[1:-1].strip()
     m = re.fullmatch(r"(?:Object\.(?:keys|values|entries)\()?([A-Za-z_]\w*)\)?", expr)
     if m and not expr.startswith("["):
         d = re.search(r"\b(?:const|let) " + re.escape(m.group(1)) + r" = (\[)", text)
@@ -81,19 +82,69 @@ def bind(header, value):
     vals = value if header.strip().startswith("[") and isinstance(value, list) else [value]
     return {k: (str(x).lower() if isinstance(x, bool) else str(x)) for k, x in zip(vs, vals)}
 
+def split_args(text, upto=None):
+    """The top-level comma-separated parts of an argument list, the first `upto + 1` of them (all when None): reading stops
+    there, so a regex literal or comment later in the call can't unbalance it."""
+    parts, depth, quote, cur, j = [], 0, None, "", 0
+    while j < len(text):
+        c = text[j]
+        if quote:
+            cur += c
+            if c == "\\": cur += text[j + 1:j + 2]; j += 1
+            elif c == quote: quote = None
+        elif c in "\"'`": quote = c; cur += c
+        elif c in "([{": depth += 1; cur += c
+        elif c in ")]}":
+            if depth == 0: break
+            depth -= 1; cur += c
+        elif c == "," and depth == 0:
+            parts.append(cur); cur = ""
+            if upto is not None and len(parts) > upto: return parts
+        else: cur += c
+        j += 1
+    return parts + ([cur] if cur.strip() else [])
+
+def prop_of(text, ident, prop):
+    """The string `prop: "…"` among the first properties of the object literal `const ident = { … }`, or None."""
+    d = re.search(r"\bconst " + re.escape(ident) + r" = \{", text)
+    m = d and re.search(r"\b" + re.escape(prop) + r": \"([^\"$]*)\"", text[d.end():d.end() + 200])
+    return m.group(1) if m else None
+
+def call_values(text, name, params, v, is_function, prop=None):
+    """The literal values the calls of a helper pass for its parameter `v` (the `prop` of the object a call names, when set),
+    or None where a call passes anything else."""
+    names_ = [re.split(r"[=\s]", x.strip())[0] for x in split_args(params)]
+    if v not in names_: return None
+    idx, out = names_.index(v), []
+    for m in re.finditer(r"\b" + re.escape(name) + r"\(", text):
+        if is_function and text[max(0, m.start() - 9):m.start()] == "function ": continue
+        if "//" in text[text.rfind("\n", 0, m.start()) + 1:m.start()]: continue   # a mention in a comment
+        args = split_args(text[m.end():], idx)
+        arg = args[idx].strip() if idx < len(args) else ""
+        if prop:
+            got = prop_of(text, arg, prop) if re.fullmatch(r"[A-Za-z_]\w*", arg) else None
+            if got is None: return None
+            out.append(got)
+            continue
+        lit = re.fullmatch(r"\"([^\"$]*)\"|'([^'$]*)'|`([^`$]*)`|(-?\d+(?:\.\d+)?)", arg)
+        if not lit: return None
+        out.append(next(g for g in lit.groups() if g is not None))
+    return out or None
+
 def factor(text, lines, at, expr):
     """(key, [assignment, …]) of one placeholder at line `at`: one key is one loop (a [w, h] pair is one), its assignments the
-    values it takes (`X0`, `X1` … where the source doesn't list them: UNKNOWN of them)."""
-    if re.fullmatch(TERNARY, expr):
-        t = re.fullmatch(TERNARY, expr)
-        return ("ternary", at, expr), [{expr: t.group(1)[1:-1]}, {expr: t.group(2)[1:-1]}]
+    values it takes; None where the source doesn't list them."""
+    t = re.fullmatch(TERNARY, expr)
+    if t: return ("ternary", at, expr), [{expr: t.group(1)[1:-1]}, {expr: t.group(2)[1:-1]}]
     v = re.match(r"[A-Za-z_]\w*", expr.strip())
-    unknown = lambda name, n=UNKNOWN: [{name: f"X{i}"} for i in range(n)]
-    if not v: return ("unknown", expr), unknown(expr)
-    v = v.group(0)
+    if not v: return ("unresolved", expr), None
+    v = want = v.group(0)
+    prop = None   # `const v = P.prop` makes the helper's parameter P what the placeholder varies with
     for k in range(at, max(at - 700, -1), -1):
+        a = re.search(r"\bconst " + re.escape(want) + r" = ([A-Za-z_]\w*)\.([A-Za-z_]\w*);", lines[k])
+        if a and prop is None: want, prop = a.group(1), a.group(2)
         f = re.search(r"\bfor \((?:const|let) (.+?) of ", lines[k])
-        if f and re.search(r"\b" + re.escape(v) + r"\b", f.group(1)):
+        if f and re.search(r"\b" + re.escape(want) + r"\b", f.group(1)):
             rest = lines[k][f.end():]
             depth, end = 1, len(rest)
             for j, c in enumerate(rest):
@@ -101,14 +152,13 @@ def factor(text, lines, at, expr):
                 depth -= c in ")]}"
                 if depth == 0: end = j; break
             vals = source_values(text, rest[:end])
-            if vals is None: return ("for", k), unknown(v)
-            return ("for", k), [bind(f.group(1), x) for x in vals]
+            return ("for", k), None if vals is None else [bind(f.group(1), x) for x in vals]
         d = re.search(r"\bfunction (\w+)\(([^)]*)\)|\bconst (\w+) = (?:async )?\(([^)]*)\) =>", lines[k])
-        if d and re.search(r"\b" + re.escape(v) + r"\b", d.group(2) or d.group(4) or ""):
+        if d and re.search(r"\b" + re.escape(want) + r"\b", d.group(2) or d.group(4) or ""):
             name = d.group(1) or d.group(3)
-            calls = len(re.findall(r"\b" + re.escape(name) + r"\(", text)) - (1 if d.group(1) else 0)
-            return ("fn", name), unknown(v, max(calls, 1))
-    return ("unknown", v), unknown(v)
+            vals = call_values(text, name, d.group(2) or d.group(4), want, bool(d.group(1)), prop)
+            return ("fn", name), None if vals is None else [{v: x} for x in vals]
+    return ("unresolved", v), None
 
 def names(probe):
     """The concrete cell names of each cell call site of the probe (a template's loops expanded)."""
@@ -121,9 +171,13 @@ def names(probe):
     for m in re.finditer(r"\b(?:" + fns + r")\(\s*(?:\"([^\"]*)\"|'([^']*)'|`((?:[^`\\]|\\.)*)`)", text):
         s = next(g for g in m.groups() if g is not None)
         at = text.count("\n", 0, m.start())
-        keys = {}
+        keys, open_ = {}, False
         for e in re.findall(r"\$\{([^}]*)\}", s):
             k, assigns = factor(text, lines, at, e)
+            if assigns is None:   # a stand-in name, flagged: an arm selecting it fails --check
+                open_ = True
+                v = re.match(r"[A-Za-z_]\w*", e.strip())
+                assigns = [{v.group(0) if v else e: "X"}]
             keys[k] = assigns
         found = set()
         for combo in itertools.product(*keys.values()):
@@ -136,13 +190,18 @@ def names(probe):
                 x = env.get(v.group(0), "X") if v else "X"
                 return x.lower() if ".toLowerCase()" in e else x
             found.add(re.sub(r"\$\{([^}]*)\}", fill, s))
-        out.append(sorted(found))
+        out.append((sorted(found), s if open_ else None))
     _names[probe] = out
     return out
 
 def count(probe, rx):
     """The cells (site, name) of the probe whose name the regex matches (all of them when rx is None)."""
-    return {(i, n) for i, site in enumerate(names(probe)) for n in site if rx is None or re.search(rx, n)}
+    return {(i, n) for i, (site, _) in enumerate(names(probe)) for n in site if rx is None or re.search(rx, n)}
+
+def unresolved(probe, rx):
+    """The templates of the probe the regex selects whose loops the source doesn't list (all of them when rx is None)."""
+    return [t for site, t in names(probe) if t and (rx is None or any(re.search(rx, n) for n in site)
+                                                     or re.search(rx, re.sub(r"\$\{[^}]*\}", "", t)))]
 
 def size(probe, cells):
     return len(cells)
@@ -167,6 +226,8 @@ def arm_counts():
             rx = rx.strip("'") if rx else None
             got = count(probe, rx)
             if not got: bad.append(f"{head}: {probe} {rx!r} matches no cell")
+            bad.extend(f"{head}: {probe} selects `{t}`, whose values the probe's source doesn't list: name explicit cells, or teach scripts/arm-cell-counts.py"
+                       for t in unresolved(probe, rx) if f"{head}: {probe} selects `{t}`" not in " ".join(bad))
             if probe in per and per[probe] is None: continue   # already whole
             per[probe] = None if rx is None else (per.get(probe) or set()) | got
         total = 0; detail = []
