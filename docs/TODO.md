@@ -5,12 +5,6 @@ Delete an item in the commit that does it (the commit message is the record). Pr
 one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGHT-NOTES.md`. Design of the player: `docs/player/architecture.md`.
 
 ## Queued (in order — the next thing to pick up)
-46. [ ] Motion off still moves three things (the nightly motion-off judge, first night it ran; each reproduces alone):
-       probe-intro `intro:off`: `.intro-ring` keeps its `intro-ring` scale animation, `.intro-card` and the Library's
-       `.card.lib` fly by `element.animate()` (transform 260 ms, translate 480 ms); `.dl-fill`'s `transition: width .2s`
-       (`app/ui/src/index.css`) runs with motion off in probe-import `import:link:off|reduced` and probe-steam
-       `steam:todoMotion:off`. Make each jump with motion off (`.claude/rules/ui/design.md` § Motion off); the judge's
-       cells are the guard (`--nightly --probe <file> --only '<cell>'`).
 36. [ ] (owner) The playlist's Play still feels slow, in your own window: the bar's Play now shows "Starting" within a
        frame of the press, and a Play of a library-sized playlist reaches the player in ~50 ms, not ~3 s. Both were measured
        in a private window over a copy of the library (`node scripts/bench-live-ui.mjs play`: Vite dev and built UI, shuffle,

@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useStore } from "../store";
-import { FADE_EXIT_MS, reducedMotion, useMotion } from "./motion";
+import { FADE_EXIT_MS, FADE_MS, reducedMotion, useMotion } from "./motion";
 import { softSpringCss } from "./flipGlide";
 
 // COOL: the window's opening. The app logo shows at the window's centre from the window's first frame and pops in on the soft
@@ -144,21 +144,26 @@ type Phase = "play" | "open" | "gone";
 
 export function Intro() {
   const [phase, setPhase] = useState<Phase>(OVERLAY ? "play" : "gone");
-  // the look is fixed for the whole sequence (index.html chose it for the first frame): a setting landing mid-way changes
-  // nothing on screen
-  const [still] = useState(() => document.documentElement.classList.contains("intro-still"));
+  // the look is fixed for the whole sequence (index.html chose it for the first frame) with one exception: motion going off
+  // mid-way (the saved settings arriving with "Smooth window animations" off in a window whose kept copy said on) stills it
+  // at once, the ring, the tiles and the cards' rise stopping where they are: with motion off nothing moves, whatever began
+  // the sequence. Guard: probe-intro intro:off (the window before it learns the setting, under the nightly judge)
+  const [stillAtStart] = useState(() => document.documentElement.classList.contains("intro-still"));
+  const motion = useMotion();
+  const still = stillAtStart || !motion;
   const ready = useStore((s) => s.settings != null);
   // the first library read is in, or it won't be for now (the Library shows why)
   const settled = useStore((s) => s.libraryRead || s.libraryError != null);
   // waiting past a quick start's hold: the cue shows
   const [waiting, setWaiting] = useState(false);
   const glows = useStore((s) => s.settings?.glows !== false);
-  const motion = useMotion();
   const logo = useRef<HTMLElement | null>(LOGO);
   // the frame the logo first showed (index.html; else the first time the hold is counted): the hold counts from it
   const started = useRef(0);
   // the hand-over, measured as the cover starts to dissolve; null = the logo lifts away
-  const [plan, setPlan] = useState<Plan | null>(null);
+  const [measured, setPlan] = useState<Plan | null>(null);
+  // motion going off with the hand-over under way drops it: its tiles and cards stop and the cover just fades
+  const plan = still ? null : measured;
 
   // "Smooth window animations" (not while the OS asks for reduced motion: that answer is read live) and "Glow effects" for
   // the next window's opening, once the saved settings are in
@@ -197,6 +202,9 @@ export function Intro() {
     const t = setTimeout(() => { setPhase("gone"); setPlan(null); }, ms(out));
     return () => clearTimeout(t);
   }, [phase, still, plan]);
+
+  // index.html's stylesheet stills the logo, its pop and its ring on this class
+  useLayoutEffect(() => { if (still && OVERLAY) document.documentElement.classList.add("intro-still"); }, [still]);
 
   // the overlay's state on the element index.html drew, in the frame that renders it (the tiles' animations start in the
   // same frame, below); gone = it leaves the page
@@ -290,6 +298,11 @@ export function Intro() {
     return () => {
       removeEventListener("scroll", follow, opts); removeEventListener("resize", follow, opts); ro.disconnect(); cancelAnimationFrame(f);
       for (const a of scrolls) a.cancel();
+      // the sequence ended early (motion went off): the tiles and the cards' rise stop, and a card not yet shown fades in from
+      // where it was (cancelling its hidden start would show it in one frame)
+      const unshown = [...tiles.map((t) => t.card), ...rest].map((el) => [el, +getComputedStyle(el).opacity] as const).filter(([, o]) => o < 1);
+      for (const a of anims) a.cancel();
+      for (const [el, o] of unshown) el.animate([{ opacity: o }, { opacity: 1 }], { duration: FADE_MS, easing: "linear" });
     };
   }, [plan]);
 
