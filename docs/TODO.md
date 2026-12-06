@@ -420,10 +420,11 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       name the proxy's address, not the site's).
 
 ## Older backlog
-- [ ] The tray's menu with the app closed follows the wallpaper only when the bar says it is about to open the menu
-      (dbusmenu `AboutToShow`) and after a click in it: in a bar that doesn't say so (noctalia 5 doesn't reliably) it names
-      the wallpaper of the last read while a rotation goes on. Fix: the tray listens to the player's own events too
-      (its socket's `events`), without waking for anything else.
+- [ ] The tray's menu with the app closed misses a pause or resume made in the player until a click or a menu open: it
+      follows only the player's wallpaper events, because `player.paused` also fires on a cover-hold (a window over the
+      wallpaper), which would read the CLI each time a window covers it. Tell a user's pause apart from a cover-hold (the
+      event's reason, or a topic of its own) and follow the user's. Guard: `scripts/test-tray.sh` (a player-side pause
+      moves the menu; a cover-hold makes no read).
 - [ ] `scripts/test-backend-stop.sh` § libop flakes on its "proved nothing" guard ("libop: an encode runs … got no"):
       the High clip of a 60 s 1080p fixture encodes in ~2 s, and the four `/clip?info=1` calls before the `pgrep` check
       can outlast it. Make the fixtures' encode outlast the requests (longer or larger fixtures, or check after the

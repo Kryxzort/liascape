@@ -4,13 +4,16 @@
 //! it registers an SNI item (no icon name, the Night pixmaps); the menu holds the entries; each entry calls its backend
 //! route with the token; a backend event updates the menu and a noisy one doesn't; it idles (no context switch over 4 s);
 //! the portal's light preference swaps in Lavender; with the backend gone the entries run the CLI and the tray reconnects
-//! when serve.port is written again; a second tray exits; the setting turned off ends it; Quit ends it;
+//! when serve.port is written again; with no backend the player's own events (a stub player on the socket the player
+//! would bind) move the menu with no menu opening and no click, a player that appears later or restarts is found again,
+//! and the tray still sleeps; a second tray exits; the setting turned off ends it; Quit ends it;
 //! it registers again with a restarted bar; a dead session bus ends it.
 //! Run by scripts/test-tray.sh (and plain `cargo test`).
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -266,6 +269,87 @@ fn serve(mut conn: TcpStream, port: u16, state: Arc<Mutex<String>>, seen: Seen, 
         );
     } else {
         let _ = conn.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}");
+    }
+}
+
+// ---- the stub player -------------------------------------------------------------------------------------------------
+
+// What the player's command socket does for a subscriber (src/player/src/api/): one `subscribe {topics}` request, one
+// reply, then the events whose kind starts with one of the topics, a JSON line each.
+struct Player {
+    path: PathBuf,
+    topics: Arc<Mutex<Vec<Vec<String>>>>, // every subscribe request seen
+    socks: Arc<Mutex<Vec<(UnixStream, Vec<String>)>>>,
+    stop: Arc<AtomicBool>,
+    accept: Option<thread::JoinHandle<()>>,
+}
+
+impl Player {
+    fn start(path: &Path) -> Player {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let _ = std::fs::remove_file(path);
+        let listener = UnixListener::bind(path).unwrap();
+        let topics: Arc<Mutex<Vec<Vec<String>>>> = Default::default();
+        let socks: Arc<Mutex<Vec<(UnixStream, Vec<String>)>>> = Default::default();
+        let stop = Arc::new(AtomicBool::new(false));
+        let (tp, sk, sp) = (topics.clone(), socks.clone(), stop.clone());
+        let accept = thread::spawn(move || {
+            for conn in listener.incoming() {
+                if sp.load(Ordering::SeqCst) {
+                    break;
+                }
+                let Ok(mut conn) = conn else { continue };
+                let (tp, sk) = (tp.clone(), sk.clone());
+                thread::spawn(move || {
+                    let mut rd = BufReader::new(conn.try_clone().unwrap());
+                    let mut line = String::new();
+                    if rd.read_line(&mut line).unwrap_or(0) == 0 {
+                        return;
+                    }
+                    let req: serde_json::Value = serde_json::from_str(&line).unwrap();
+                    assert_eq!(req["cmd"], "subscribe", "the tray asked the player for {req}");
+                    let topics: Vec<String> =
+                        req["args"]["topics"].as_array().unwrap().iter().map(|t| t.as_str().unwrap().to_string()).collect();
+                    let _ = writeln!(conn, r#"{{"id":{},"ok":true,"result":{{"topics":{}}}}}"#, req["id"], serde_json::json!(topics));
+                    tp.lock().unwrap().push(topics.clone());
+                    sk.lock().unwrap().push((conn, topics));
+                    // a client that goes away is dropped on the next push (a write fails)
+                    let mut sink = String::new();
+                    while rd.read_line(&mut sink).unwrap_or(0) > 0 {
+                        sink.clear();
+                    }
+                });
+            }
+        });
+        Player { path: path.to_path_buf(), topics, socks, stop, accept: Some(accept) }
+    }
+
+    // an event as the player's tap sends it, to the subscribers whose topics it matches (`all`: to every one, as a
+    // player that sent more than was asked for would)
+    fn push(&self, kind: &str, all: bool) {
+        let line = format!("{{\"event\":\"{kind}\",\"corr\":\"c1\",\"t_mono_ms\":1,\"comp\":\"runtime\",\"level\":\"info\"}}\n");
+        for (s, topics) in self.socks.lock().unwrap().iter_mut() {
+            if all || topics.iter().any(|t| kind.starts_with(t.as_str())) {
+                let _ = s.write_all(line.as_bytes());
+            }
+        }
+    }
+
+    fn subscribers(&self) -> usize {
+        self.topics.lock().unwrap().len()
+    }
+
+    // the player exiting: its clients see the end of the stream, its socket file goes
+    fn shutdown(mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        for (s, _) in self.socks.lock().unwrap().drain(..) {
+            let _ = s.shutdown(Shutdown::Both);
+        }
+        let _ = UnixStream::connect(&self.path);
+        if let Some(t) = self.accept.take() {
+            let _ = t.join();
+        }
+        let _ = std::fs::remove_file(&self.path);
     }
 }
 
@@ -740,6 +824,55 @@ fn the_tray_on_a_private_bus() {
     let idle = woke(&w0, &wakeups(pid));
     assert_eq!(idle.0, 0, "with no backend the tray woke up by itself: {:?}", idle.1);
     assert_eq!(asked("first tray-state"), n, "with no backend the tray polled the CLI");
+
+    // ---- with no backend the player's own events move the menu: no menu opening, no click (a bar that never says
+    // AboutToShow). The player appears after the tray started; the tray asks only for wallpaper changes
+    let socket = env.dir.join("run/liascape/liascape-player.sock");
+    let player = Player::start(&socket);
+    wait_for("the tray subscribes to the player that appeared", 5, || player.subscribers() == 1);
+    assert_eq!(
+        player.topics.lock().unwrap()[0],
+        ["transition.started", "transition.failed", "transition.cancelled", "player.stopped"],
+        "the tray asked the player for more than the wallpaper changing"
+    );
+    std::fs::write(&cli_state, state("Dawn", false, false, true, ("/lib/ocean.mp4", "Ocean"), true)).unwrap();
+    let n = asked("first tray-state");
+    player.push("transition.started", false);
+    wait_for("a player's wallpaper change reaches the menu with no AboutToShow", 5, || playing("Dawn"));
+    // a burst of one switch's events is one read; what the tray never asked for (sent anyway) is none
+    std::fs::write(&cli_state, state("Dawn2", false, false, true, ("/lib/ocean.mp4", "Ocean"), true)).unwrap();
+    for _ in 0..3 {
+        player.push("transition.cancelled", false);
+        player.push("transition.started", false);
+    }
+    wait_for("a burst of the player's events", 5, || playing("Dawn2"));
+    thread::sleep(Duration::from_millis(600));
+    assert_eq!(asked("first tray-state"), n + 2, "a burst of events made more than one read of the CLI");
+    std::fs::write(&cli_state, state("Noise", false, false, true, ("/lib/ocean.mp4", "Ocean"), true)).unwrap();
+    for kind in ["source.position", "transition.scheduled", "player.paused"] {
+        player.push(kind, true);
+    }
+    thread::sleep(Duration::from_millis(600));
+    assert_eq!(asked("first tray-state"), n + 2, "an event that is no wallpaper change made the tray read the CLI");
+    assert!(playing("Dawn2"));
+    // asleep while the player says nothing
+    let w0 = wakeups(pid);
+    thread::sleep(Duration::from_secs(3));
+    let idle = woke(&w0, &wakeups(pid));
+    assert_eq!(idle.0, 0, "connected to the player the tray woke up by itself: {:?}", idle.1);
+    // the player restarts: the tray finds the new one, and while none runs it sleeps (no retry loop)
+    player.shutdown();
+    // it tries the dead socket again a few times (1.5 s in all) before it sleeps
+    thread::sleep(Duration::from_secs(2));
+    let w0 = wakeups(pid);
+    thread::sleep(Duration::from_secs(3));
+    let idle = woke(&w0, &wakeups(pid));
+    assert_eq!(idle.0, 0, "with the player gone the tray woke up by itself: {:?}", idle.1);
+    let player = Player::start(&socket);
+    wait_for("the tray subscribes to the restarted player", 5, || player.subscribers() == 1);
+    std::fs::write(&cli_state, state("Dawn3", false, false, true, ("/lib/ocean.mp4", "Ocean"), true)).unwrap();
+    player.push("player.stopped", false);
+    wait_for("the restarted player's event reaches the menu", 5, || playing("Dawn3"));
     std::fs::write(&cli_state, state("Night", false, false, true, ("/lib/ocean.mp4", "Ocean"), true)).unwrap();
     click(&conn, &svc, find(&menu(&conn, &svc), "Next").unwrap().id);
     wait_for("Next with no backend → the CLI", 5, || Env::lines(&env.cli).iter().any(|l| l == "first next"));
@@ -767,6 +900,13 @@ fn the_tray_on_a_private_bus() {
     wait_for("the event's read", 5, || failed(&back, "FAIL"));
     back.set_state(&state("Rain", false, false, false, ("/lib/ocean.mp4", "Ocean"), true));
     wait_for("a failed read is made again", 5, || playing("Rain"));
+    // a connected backend keeps the menu right itself: the player's events don't run the CLI beside it
+    let n = asked("first tray-state");
+    std::fs::write(&cli_state, state("Ignored", false, false, true, ("/lib/ocean.mp4", "Ocean"), true)).unwrap();
+    player.push("transition.started", false);
+    thread::sleep(Duration::from_millis(700));
+    assert_eq!(asked("first tray-state"), n, "with a backend connected a player event ran the CLI");
+    assert!(playing("Rain"));
 
     // ---- one tray at a time
     let mut second = env.spawn();
