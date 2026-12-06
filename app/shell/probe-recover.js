@@ -178,7 +178,9 @@ const LOOK = `(() => { const b = document.getElementById("reload"), g = document
 
 app.whenReady().then(async () => {
   const results = [];
+  const { listing } = require("./cell-list");
   const run = async (name, fn) => {
+    if (listing(name)) return;
     if (ONLY && !ONLY.test(name)) return;
     await cellGate();
     let v;

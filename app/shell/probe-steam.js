@@ -611,7 +611,9 @@ app.whenReady().then(async () => {
   await win.webContents.debugger.sendCommand("Page.addScriptToEvaluateOnNewDocument", { source: STUB });
   console.log("== stub installed");
   const results = [];
+  const { listing } = require("./cell-list");
   const cell = async (name, fn) => {
+    if (listing(name)) return;
     if (ONLY && !ONLY.test(name)) return;
     await cellGate();
     let v;

@@ -142,7 +142,9 @@ function clipFacts(stem) {
 const move = async (x, y) => { send({ type: "mouseMove", x: x - 3, y }); await sleep(40); send({ type: "mouseMove", x, y }); };
 
 const results = [];
+const { listing } = require("./cell-list");
 const cell = async (name, fn) => {
+  if (listing(name)) return;
   if (ONLY && !ONLY.test(name)) return;
   await cellGate();
   let v;

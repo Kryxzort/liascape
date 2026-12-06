@@ -439,7 +439,9 @@ async function wheelRun(sel, evs, dur = 2200) {
 app.whenReady().then(async () => {
   win = new BrowserWindow({ show: true, useContentSize: true, width: 1400, height: 900, webPreferences: { backgroundThrottling: false } });
   const results = [];
+  const { listing } = require("./cell-list");
   const cell = async (name, fn) => {
+    if (listing(name)) return;
     if (ONLY && !ONLY.test(name)) return;
     await cellGate();
     let v;

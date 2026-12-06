@@ -448,7 +448,8 @@ app.whenReady().then(async () => {
   win = new BrowserWindow({ show: true, useContentSize: true, width: 1400, height: 900, webPreferences: { backgroundThrottling: false } });
   const results = [];
   const queue = [];
-  const cell = (name, fn) => queue.push([name, fn]);
+  const { listing } = require("./cell-list");
+  const cell = (name, fn) => { if (!listing(name)) queue.push([name, fn]); };
   const run = async (name, fn) => {
     if (ONLY && !ONLY.test(name)) return;
     await cellGate();

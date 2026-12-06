@@ -78,7 +78,9 @@ async function loadSettings() {
 
 const EXPERT_ROW = "When no monitor shows the wallpaper";
 const results = [];
+const { listing } = require("./cell-list");
 const cell = async (name, fn) => {
+  if (listing(name)) return;
   if (ONLY && !ONLY.test(name)) return;
   await cellGate();
   let v;

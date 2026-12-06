@@ -202,7 +202,9 @@ async function toWorkshop() {
 app.whenReady().then(async () => {
   win = new BrowserWindow({ show: true, useContentSize: true, width: 1000, height: 800, webPreferences: { backgroundThrottling: false } });
   const results = [];
+  const { listing } = require("./cell-list");
   const cell = async (name, fn) => {
+    if (listing(name)) return;
     if (ONLY && !ONLY.test(name)) return;
     await cellGate();
     let v;
@@ -249,7 +251,7 @@ app.whenReady().then(async () => {
         console.log(`        deleted card ${MO.brief(r.out.t)}; animated: ${r.props.join(", ") || "nothing"}`);
         return [...v, ...propsOk(r.props, on)];
       });
-      if (!undoable || sfx === ":reduced") return undoable;
+      if (!(undoable || listing.on()) || sfx === ":reduced") return undoable;
       await cell(`lib:undo${sfx}`, async () => {
         const { t, n } = undoable;
         await page(`await m.until(() => document.querySelector('button[aria-label="Undo"]'));`);

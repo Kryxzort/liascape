@@ -167,7 +167,9 @@ app.whenReady().then(async () => {
   win = new BrowserWindow({ show: true, useContentSize: true, width: 1400, height: 900, webPreferences: { backgroundThrottling: false } });
   win.focus();
   const results = [];
+  const { listing } = require("./cell-list");
   const cell = async (name, fn) => {
+    if (listing(name)) return;
     if (ONLY && !ONLY.test(name)) return;
     if (!NIGHTLY) { console.log(`SKIP  ${name} — nightly only (scripts/test-ui-matrix.sh --nightly)`); return; }
     await cellGate();

@@ -32,5 +32,6 @@ paths:
 - The matrix window is SHOWN on the private Xvfb and focused: a hidden BrowserWindow renders no frames (rAF never fires — exits never finish, `appActive` stays false). Drags that need real hit-testing go through `webContents.sendInputEvent`.
 - Find items by `data-*` attributes and labels (`data-title`, `m.row(label)`), never by a tooltip; a renamed label updates the probes.
 - A new control gets a cell; a new family must be mapped in `scripts/matrix-cells-for.sh` (unknown files mean FULL).
+- A probe's cell function starts with `if (listing(name)) return;` (`const { listing } = require("./cell-list")`): the landing's counter lists a probe's cells with `node app/shell/list-cells.js <probe>` (its setup against stubs, no display or backend, a few seconds; `scripts/arm-cell-counts.py`). A cell named only after an earlier cell found something asks `listing.on()`; a probe whose setup or loop needs the running stack's answers fails the listing, and so every arm selecting from it. Guard: `scripts/test-land-agent.sh` § 5c.
 - `--ui-dir <older build>` drives an older bundle (show a fix RED first: `.claude/rules/testing.md`).
 - How to verify a visual change (screenshots, per-frame samples): the `ui-verify` skill.

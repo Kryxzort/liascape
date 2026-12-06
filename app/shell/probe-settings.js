@@ -252,7 +252,9 @@ function judgeSwap(name, fr, mode, { onIdx = 1, back = true, steady = true } = {
 const brief = (fr, i) => fr.map((f) => (f.faces?.[i] ? f.faces[i].o.toFixed(2) : "-")).filter((x, k, a) => k === 0 || x !== a[k - 1]).slice(0, 14).join(" ");
 
 const results = [];
+const { listing } = require("./cell-list");
 const cell = async (name, fn) => {
+  if (listing(name)) return;
   if (ONLY && !ONLY.test(name)) return;
   await cellGate();
   let v;

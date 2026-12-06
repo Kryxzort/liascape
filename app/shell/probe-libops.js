@@ -187,7 +187,9 @@ async function sweep(q, pics) {
 
 const results = [];
 const ONLY = E.LIASCAPE_ONLY ? new RegExp(E.LIASCAPE_ONLY) : null;
+const { listing } = require("./cell-list");
 const cell = async (name, fn) => {
+  if (listing(name)) return;
   if (ONLY && !ONLY.test(name)) return;
   await cellGate();
   let v;

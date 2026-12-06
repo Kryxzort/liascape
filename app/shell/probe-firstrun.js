@@ -118,7 +118,9 @@ app.whenReady().then(async () => {
   win.focus();
   win.webContents.debugger.on("message", onDebuggerMessage);
   const results = [];
+  const { listing } = require("./cell-list");
   const cell = async (name, fn) => {
+    if (listing(name)) return;
     if (ONLY && !ONLY.test(name)) return;
     await cellGate();
     let v;

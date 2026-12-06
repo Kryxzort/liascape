@@ -382,12 +382,26 @@ o=$(cd "$M3" && bash scripts/matrix-cells-for.sh --probes 2>/dev/null | tr '\t' 
   && ok "PlaylistBar.tsx selects the other probes' named cells only" || bad "PlaylistBar.tsx selected: '$o'"
 
 # no arm makes a landing run more than 20 cells of other probes (a whole probe counts all of its cells): by day a change
-# runs its own controls, the rest is the nightly run's. Counted on the repo's real probes (scripts/arm-cell-counts.py: every
-# cell a `cell(name, …)` call makes, a templated name once per value its loop lists); also fails a `runs` regex that matches no cell.
-# First the counter on a fixture: a template counts every value of its loop (3 sizes bound as one pair, 3 modes, a ternary's 2,
-# the 2 calls of the helper it sits in), and a regex is matched against the concrete names
-C=$T/count; mkdir -p "$C/scripts" "$C/app/shell"
-cat > "$C/app/shell/probe-fx.js" <<'X'
+# runs its own controls, the rest is the nightly run's. Counted from each probe's own cell list (scripts/arm-cell-counts.py runs
+# app/shell/list-cells.js on it: the probe's setup against stubs, each cell function returning its name instead of running);
+# also fails a `runs` regex that matches no cell, and a probe that can't list its cells (never a guessed count).
+# First the counter on stub probes shaped like the real ones (an electron `app`, the `cell` function with the listing line, the
+# cells in loops over literal lists): a template counts every value of its loop (3 sizes bound as one pair, 3 modes, a ternary's
+# 2, the 2 calls of the helper it sits in), and a regex is matched against the concrete names
+stubprobe() {   # $1 = file, $2 = the body of its whenReady callback
+  { cat <<'X'
+const { app } = require("electron");
+const { listing } = require("./cell-list");
+const cell = async (name, fn) => { if (listing(name)) return; await fn(); };
+app.whenReady().then(async () => {
+X
+    cat; echo "  app.exit(0);"; echo "});"; } > "$1"
+}
+mkcount() {   # $1 = a fixture root: the lister's cell function helper beside its probes
+  mkdir -p "$1/scripts" "$1/app/shell"; cp "$ROOT/app/shell/cell-list.js" "$1/app/shell/"
+}
+C=$T/count; mkcount "$C"
+stubprobe "$C/app/shell/probe-fx.js" <<'X'
 const SIZES = [[800, 600], [1100, 700], [1400, 900]];
 async function hold(name) { await cell(`hold:${name}`, async () => {}); }
 for (const [w, h] of SIZES) { await cell(`resize:a:${w}x${h}`, async () => {}); await cell(`resize:b:${w}x${h}`, async () => {}); }
@@ -405,85 +419,79 @@ case "$f" in
   esac
 X
 o=$(python3 -I "$ROOT/scripts/arm-cell-counts.py" "$C" 2>&1 | awk -F'\t' '{ printf "%s:%s ", $3, $1 }')
-[ "$o" = "a:14 b:6 d:5 c:2 e:1 " ] && ok "the arm counter counts every cell a template's loops make" || bad "arm counter on the fixture: '$o' (want a:14 b:6 d:5 c:2 e:1)"
-# a helper called with literals names its cells by them (`^hold:x$` exists), so --check finds the fixture's arms clean
+[ "$o" = "a:14 b:6 d:5 c:2 e:1 " ] && ok "the arm counter counts every cell a probe's own list names" || bad "arm counter on the fixture: '$o' (want a:14 b:6 d:5 c:2 e:1)"
 o=$(python3 -I "$ROOT/scripts/arm-cell-counts.py" --check 20 "$C" 2>&1) && ok "a helper's literal arguments are its cells' names" || bad "fixture --check: $o"
-# a parenthesised 21-value loop counts its 21 cells (over the cap); a loop the source doesn't list is no guess but a failure
-# naming the probe and the template
-C2=$T/count2; mkdir -p "$C2/scripts" "$C2/app/shell"
-cat > "$C2/app/shell/probe-fy.js" <<'X'
+# the cap: 21 cells under one regex are over it; a regex that names no cell fails, naming the arm
+C2=$T/count2; mkcount "$C2"
+stubprobe "$C2/app/shell/probe-fy.js" <<'X'
 for (const k of ([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20])) { await cell(`big:${k}`, async () => {}); }
-for (const q of makeList()) { await cell(`mystery:${q}`, async () => {}); }
+await cell("small", async () => {});
 X
 cat > "$C2/scripts/matrix-cells-for.sh" <<'X'
 case "$f" in
   big) runs probe-fy.js 'big:' ;;
-  lost) runs probe-fy.js 'mystery:' ;;
+  none) runs probe-fy.js 'nomatch:' ;;
+  ok) runs probe-fy.js small ;;
   esac
 X
 o=$(python3 -I "$ROOT/scripts/arm-cell-counts.py" --check 20 "$C2" 2>&1); rc=$?
-[ $rc = 1 ] && grep -q 'big: 21 cells of other probes (fy=21)' <<<"$o" && grep -q 'lost: probe-fy.js selects `mystery:${q}`' <<<"$o" \
-  && ok "a parenthesised loop is counted, an unlisted one fails the check naming probe and template" || bad "fixture 2 --check: rc=$rc: $o"
-# fail closed: a placeholder that isn't a bound identifier (`${k + 1}`) and a helper naming its cell with two parameters are
-# unresolved, and a probe with any unresolved template can't be selected from at all: an arm naming only its resolved cell
-# fails too, and so does a whole-probe arm, each naming the templates
-C3=$T/count3; mkdir -p "$C3/scripts" "$C3/app/shell"
-cat > "$C3/app/shell/probe-fz.js" <<'X'
-for (const k of [1, 2]) { await cell(`shift:${k + 1}`, async () => {}); }
-async function pair(a, b) { await cell(`pair:${a}:${b}`, async () => {}); }
-await pair("x", "y"); await pair("p", "q");
-for (const m of ["on", "off"]) { await cell(`fine:${m}`, async () => {}); }
+[ $rc = 1 ] && grep -q 'big: 21 cells of other probes (fy=21)' <<<"$o" && grep -q "none: probe-fy.js 'nomatch:' matches no cell" <<<"$o" && ! grep -q '^ok:' <<<"$o" \
+  && ok "an arm over the cap and a regex matching no cell fail the check, naming the arm" || bad "fixture 2 --check: rc=$rc: $o"
+# fail closed: a probe whose setup fails, one that makes cells in a loop over what only a running stack answers (listed once, not
+# as often as they run), one that never ends and a file that isn't there can't list: every arm selecting from them fails naming the
+# probe, and the whole-probe arm too; one probe listing fine beside them stays clean
+C3=$T/count3; mkcount "$C3"
+cat > "$C3/app/shell/probe-throws.js" <<'X'
+const { app } = require("electron");
+const { listing } = require("./cell-list");
+const cell = async (name, fn) => { if (listing(name)) return; await fn(); };
+const results = [];
+app.whenReady().then(async () => {
+  try { throw new Error("no sources"); await cell("late", async () => {}); } catch (e) { results.push({ name: "setup", v: [e.message] }); console.log(`ERROR setup: ${e.message}`); }
+  app.exit(results.length ? 1 : 0);
+});
+X
+stubprobe "$C3/app/shell/probe-loops.js" <<'X'
+const r = await fetch("http://127.0.0.1:1/items");
+for (const it of await r.json()) { await cell(`row:${it.id}`, async () => {}); }
+X
+cat > "$C3/app/shell/probe-hangs.js" <<'X'
+const { app } = require("electron");
+app.whenReady().then(() => { setInterval(() => {}, 1000); });
+X
+stubprobe "$C3/app/shell/probe-fine.js" <<'X'
+await cell("fine:a", async () => {}); await cell("fine:b", async () => {});
 X
 cat > "$C3/scripts/matrix-cells-for.sh" <<'X'
 case "$f" in
-  narrow) runs probe-fz.js 'fine:' ;;
-  whole) runs probe-fz.js ;;
+  narrow) runs probe-throws.js 'late' ;;
+  whole) runs probe-loops.js ;;
+  hang) runs probe-hangs.js ;;
+  gone) runs probe-nope.js ;;
+  fine) runs probe-fine.js ;;
   esac
 X
-o=$(python3 -I "$ROOT/scripts/arm-cell-counts.py" --check 20 "$C3" 2>&1); rc=$?
-[ $rc = 1 ] && for a in narrow whole; do for t in 'shift:${k + 1}' 'pair:${a}:${b}'; do grep -qF "$a: probe-fz.js selects \`$t\`" <<<"$o" || rc=9; done; done
-[ $rc = 1 ] && ok "an unresolved template fails every arm selecting from its probe, naming it" || bad "fixture 3 --check: rc=$rc: $o"
-# Object.keys of an object literal lists its keys; Object.entries (the index comes first) is not read, and neither is a cell
-# whose name is no literal, identifier or `+` of them: a loop of 21 `cell(label(n), …)` calls can't count as none
-C4=$T/count4; mkdir -p "$C4/scripts" "$C4/app/shell"
-cat > "$C4/app/shell/probe-fk.js" <<'X'
-const OBJ = { a: 1, "b": [2, 3], c() { return 4; } };
-for (const t of Object.keys(OBJ)) { await cell(`key:${t}`, async () => {}); }
-X
-cat > "$C4/app/shell/probe-fw.js" <<'X'
-const SIZES = [10, 20, 30];
-for (const [i, s] of Object.entries(SIZES)) { await cell(`ent:${i}`, async () => {}); }
-for (const n of [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]) { await cell(label(n), async () => {}); }
-X
-cat > "$C4/scripts/matrix-cells-for.sh" <<'X'
+o=$(LIASCAPE_LIST_CELLS_TIMEOUT=2 python3 -I "$ROOT/scripts/arm-cell-counts.py" --check 20 "$C3" 2>&1); rc=$?
+[ $rc = 1 ] && for p in narrow:probe-throws.js whole:probe-loops.js hang:probe-hangs.js gone:probe-nope.js; do grep -q "^${p%%:*}: ${p##*:} can't list its cells" <<<"$o" || rc=9; done
+[ $rc = 1 ] && ! grep -q '^fine:' <<<"$o" && grep -q 'no sources' <<<"$o" && grep -q '"row:' <<<"$o" \
+  && ok "a probe that can't list its cells fails every arm selecting from it, naming it and why" || bad "fixture 3 --check: rc=$rc: $o"
+# without --check the counts still fail where a list is missing, rather than print a short number
+o=$(python3 -I "$ROOT/scripts/arm-cell-counts.py" "$C3" 2>&1 >/dev/null); rc=$?
+[ $rc != 0 ] && grep -q "can't list its cells" <<<"$o" && ok "the counts without --check fail on a probe that can't list" || bad "fixture 3 counts: rc=$rc: $o"
+# the real probes: listed without a display, a backend or a window, each name on one line, in seconds; the arms the landing runs
+# on a PlaylistBar.tsx edit select the cells their regexes name
+t0=$SECONDS
+o=$(cd "$ROOT/app/shell" && env -u DISPLAY node list-cells.js probe-plbar.js 2>&1); rc=$?
+[ $rc = 0 ] && node -e 'const l = JSON.parse(process.argv[1]); process.exit(l.includes("bar:wheel") && l.includes("bar:gap") && l.length > 5 ? 0 : 1)' "$o" && [ $((SECONDS - t0)) -lt 20 ] \
+  && ok "list-cells.js lists the real probe-plbar.js's cells (bar:wheel, bar:gap) with no display" || bad "list-cells.js on probe-plbar.js: rc=$rc: ${o:0:300}"
+M4=$T/count4; mkcount "$M4"; cp "$ROOT"/app/shell/*.js "$M4/app/shell/"
+cat > "$M4/scripts/matrix-cells-for.sh" <<'X'
 case "$f" in
-  keys) runs probe-fk.js ;;
-  lost) runs probe-fw.js ;;
+  bar) runs probe-layout.js 'scroll:bound|dock:hover|look:plFold|perf:plFold|perf:dockRepaint'; runs probe-plbar.js 'bar:wheel|bar:gap'; runs probe-presence.js 'bar:remove' ;;
   esac
 X
-o=$(python3 -I "$ROOT/scripts/arm-cell-counts.py" "$C4" 2>&1 | awk -F'\t' '{ printf "%s:%s ", $3, $1 }')
-[[ "$o" == *"keys:3"* ]] && ok "Object.keys of an object literal lists its keys" || bad "fixture 4 counts: '$o' (want keys:3)"
-o=$(python3 -I "$ROOT/scripts/arm-cell-counts.py" --check 20 "$C4" 2>&1); rc=$?
-[ $rc = 1 ] && grep -qF 'lost: probe-fw.js selects `ent:${i}`' <<<"$o" && grep -qF 'lost: probe-fw.js selects `cell(label(n)…)`' <<<"$o" \
-  && ok "Object.entries and a cell named by an expression fail the check naming the probe and the template" || bad "fixture 4 --check: rc=$rc: $o"
-# a call written `cell ("x", …)` is still a cell; a loop over a `const` the probe declares twice is ambiguous, not the first one
-C5=$T/count5; mkdir -p "$C5/scripts" "$C5/app/shell"
-printf 'await cell ("sp:x", async () => {});\nawait cell\t("sp:y", async () => {});\n' > "$C5/app/shell/probe-fa.js"
-cat > "$C5/app/shell/probe-fb.js" <<'X'
-{ const LIST = [1, 2]; }
-{ const LIST = [3, 4, 5]; for (const x of LIST) { await cell(`dup:${x}`, async () => {}); } }
-X
-cat > "$C5/scripts/matrix-cells-for.sh" <<'X'
-case "$f" in
-  spaced) runs probe-fa.js ;;
-  twice) runs probe-fb.js ;;
-  esac
-X
-o=$(python3 -I "$ROOT/scripts/arm-cell-counts.py" "$C5" 2>&1 | awk -F'\t' '$3 == "spaced" { print $1 }')
-[ "$o" = 2 ] && ok "a cell call with space before its parenthesis is counted" || bad "fixture 5 spaced: '$o' (want 2)"
-o=$(python3 -I "$ROOT/scripts/arm-cell-counts.py" --check 20 "$C5" 2>&1); rc=$?
-[ $rc = 1 ] && grep -qF 'twice: probe-fb.js selects `dup:${x}`' <<<"$o" && ! grep -q 'spaced' <<<"$o" \
-  && ok "a loop over a const declared twice fails the check naming the template" || bad "fixture 5 --check: rc=$rc: $o"
+o=$(python3 -I "$ROOT/scripts/arm-cell-counts.py" "$M4" 2>&1 | awk -F'\t' '{ printf "%s %s", $1, $2 }')
+[ "$o" = "14 layout=8 plbar=4 presence=2" ] && ok "the PlaylistBar.tsx arm counts the real probes' lists: 8 + 4 + 2" || bad "PlaylistBar.tsx arm on the real probes: '$o' (want 14 layout=8 plbar=4 presence=2)"
 o=$(python3 -I "$ROOT/scripts/arm-cell-counts.py" --check 20 "$ROOT" 2>&1) \
   && ok "no arm of matrix-cells-for.sh runs more than 20 cells of other probes, each named cell exists" || bad "arms over the cap: $o"
 
