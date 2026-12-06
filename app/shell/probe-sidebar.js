@@ -93,6 +93,8 @@
 //   lib:propsFoldKeep    one remembered fold for every scene: folded on s1 → s2 opens folded, a reload keeps it, opened on s2 → s1 open
 //   lib:propsCount       the header counts the shown properties, following s1's condition live (clock off → · 2); s2's group
 //                        heading, label and condition-hidden slider don't count; read late, the header never moves once shown
+//   lib:propsStale       s1's Scene properties: an answer older than the newest shown is dropped (the first change's answer held
+//                        1.5 s behind the second's: the checkbox keeps the second's value, the count and the saved file agree)
 //   lib:sceneFile:pick   a scene's picture slot (s2 rewritten: a scenetexture, a web wallpaper's file row disabled with its
 //                        reason): Browse (disabled with why without the shell's picker) asks the stub picker for the slot's
 //                        types; the pick lands as a copy under scene-files/ and shows (its pixels in the tile, its name, a
@@ -2152,6 +2154,43 @@ app.whenReady().then(async () => {
       } finally { await post("/library/scene-props", { path: SC[0], reset: true }).catch(() => {}); await loadUi(); }
       return v;
     }));
+
+    // lib:propsStale — every answer replaces the editor's whole list, so an older one landing after a newer one's would show
+    // the older values until the next change. s1's clock checkbox clicked twice (off, on), the first change's answer held 1.5 s
+    // behind the second's: once both have landed the checkbox, the count ("· 3") and the saved value are the second's
+    await cell("lib:propsStale", async () => {
+      const v = [], J = JSON.stringify;
+      try {
+        await post("/library/scene-props", { path: SC[0], reset: true });
+        await page(`localStorage.removeItem("${FOLD_KEY}");`); await loadUi();
+        await page(`await m.closeAll(); await m.openSide("s1");`);
+        await waitProps("s1"); await sleep(500);
+        // POSTs that set a value, the first one's answer held (the backend handles both at once, in order)
+        await page(`window.__sets = 0; const f0 = window.fetch; window.fetch = (u, o) => {
+          const hold = o?.method === "POST" && String(u).endsWith("/library/scene-props") && String(o.body).includes('"value"') && ++window.__sets === 1;
+          return hold ? f0(u, o).then((r) => new Promise((res) => setTimeout(() => res(r), 1500))) : f0(u, o); };`);
+        const clock = () => page(`const r = m.side().querySelector('[data-scene-prop="clock"] input[type=checkbox]'); if (!r) return null; r.scrollIntoView({ block: "nearest" }); await m.sleep(150); return { ...m.rect(r), on: r.checked };`);
+        const c1 = await clock(); if (!c1) return ["s1 has no clock checkbox — proved nothing"];
+        await clickAt(c1.x + c1.w / 2, c1.y + c1.h / 2);
+        await sleep(300);
+        const c2 = await clock();
+        if (!c2 || c2.on === c1.on) return [`the first click didn't change the checkbox (${J(c2)}) — proved nothing`];
+        await clickAt(c2.x + c2.w / 2, c2.y + c2.h / 2);
+        await sleep(300);
+        const sets = await page(`return window.__sets;`);
+        if (sets !== 2) return [`${sets} saves went out, want 2 — proved nothing`];
+        const early = await clock();
+        await sleep(2200);
+        const late = await clock(), h = await foldHead();
+        const saved = (await http("GET", "/library/scene-props?path=" + encodeURIComponent(SC[0]))).json?.props?.find((x) => x.name === "clock")?.value;
+        console.log(`        clock: start ${c1.on}, after the first ${c2.on}, after the second ${early?.on}; both answers landed: shown ${late?.on}, saved ${J(saved)}, count ${J(h?.count)}`);
+        if (early?.on !== c1.on) v.push(`after the second click the checkbox reads ${early?.on}, want ${c1.on} (proved nothing)`);
+        if (late?.on !== c1.on) v.push(`the older answer landed last and the checkbox shows ${late?.on}, want the newest value ${c1.on}`);
+        if (saved !== c1.on) v.push(`the saved clock is ${J(saved)}, want ${c1.on} (proved nothing)`);
+        if (h?.count !== "· 3") v.push(`the count reads ${J(h?.count)}, want "· 3"`);
+      } finally { await post("/library/scene-props", { path: SC[0], reset: true }).catch(() => {}); await loadUi(); }
+      return v;
+    });
 
     // ---- a picture slot (ScenePropsEditor.tsx SceneFileView; the backend's copy into its own folder: SceneFiles.cs). s2's
     // project.json rewritten for these cells: a scenetexture "pic" with nothing set (the slot's own texture) and a web

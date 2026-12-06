@@ -56,6 +56,11 @@ export function ScenePropsEditor({ path, preset = false, onReady }: { path: stri
   const queuePreview = useMemo(() => throttleByName(90, (name, value) => { api.previewSceneProp(path, name, value).catch(() => {}); }), [path]);
   const persistRef = useRef<Record<string, { tm: number; fn: () => void }>>({});
   const alive = useRef(true);
+  // every save / reset answers with the whole list: the newest request issued whose answer has landed. An answer from an
+  // older request than that one is behind it (the backend handled it first) and would show stale values until the next
+  // change. Guard: probe-sidebar lib:propsStale
+  const issued = useRef(0);
+  const applied = useRef(0);
   const readyRef = useRef(onReady);
   useEffect(() => { readyRef.current = onReady; });
 
@@ -97,14 +102,16 @@ export function ScenePropsEditor({ path, preset = false, onReady }: { path: stri
 
   if (!data || data.props.length === 0) return null;
 
-  const landed = (r: ScenePropsResp, name?: string) => {
+  const nextRequest = () => ++issued.current;
+  const landed = (r: ScenePropsResp, name: string | undefined, id: number) => {
     if (!alive.current) return;
-    setData(r);
+    const stale = id < applied.current;
+    if (!stale) { applied.current = id; setData(r); }
     // a value the user is still dragging keeps its local copy; a landed one shows what was saved
     if (name != null && !persistRef.current[name]) setLocal((l) => { const n = { ...l }; delete n[name]; return n; });
-    if (name == null) setLocal({});
+    if (name == null && !stale) setLocal({});
   };
-  const persist = (name: string, value: unknown) => api.setSceneProp(path, name, value).then((r) => landed(r, name)).catch(() => {});
+  const persist = (name: string, value: unknown) => { const id = nextRequest(); return api.setSceneProp(path, name, value).then((r) => landed(r, name, id)).catch(() => {}); };
   const queuePersist = (name: string, value: unknown) => {
     const d = persistRef.current[name];
     if (d) clearTimeout(d.tm);
@@ -119,7 +126,8 @@ export function ScenePropsEditor({ path, preset = false, onReady }: { path: stri
     if (name) { const d = persistRef.current[name]; if (d) { clearTimeout(d.tm); delete persistRef.current[name]; } }
     else { for (const d of Object.values(persistRef.current)) clearTimeout(d.tm); persistRef.current = {}; }
     setFileErr((e) => (name ? omit(e, name) : {}));
-    api.resetSceneProp(path, name).then((r) => landed(r, name)).catch(() => {});
+    const id = nextRequest();
+    api.resetSceneProp(path, name).then((r) => landed(r, name, id)).catch(() => {});
   };
   // a picture slot: the shell's picker filtered to what the slot takes; the backend copies the file into Liascape's own
   // folder, saves it and sets it live, or answers why it can't go in a scene (shown in the row, the old value kept). A new
@@ -130,8 +138,9 @@ export function ScenePropsEditor({ path, preset = false, onReady }: { path: stri
     if (!file || !alive.current) return;
     setFileErr((e) => omit(e, p.name));
     setPicking((s) => new Set(s).add(p.name));
+    const id = nextRequest();
     api.setSceneProp(path, p.name, file)
-      .then((r) => landed(r, p.name))
+      .then((r) => landed(r, p.name, id))
       .catch((e: Error) => { if (alive.current) setFileErr((x) => ({ ...x, [p.name]: refusal(p.name, e.message) })); })
       .finally(() => { if (alive.current) setPicking((s) => { const n = new Set(s); n.delete(p.name); return n; }); });
   };
