@@ -94,7 +94,7 @@
 //   lib:propsCount       the header counts the shown properties, following s1's condition live (clock off → · 2); s2's group
 //                        heading, label and condition-hidden slider don't count; read late, the header never moves once shown
 //   lib:propsStale       s1's Scene properties: an answer older than the newest shown is dropped (the first change's answer held
-//                        1.5 s behind the second's: the checkbox keeps the second's value, the count and the saved file agree)
+//                        until the second's has landed: the checkbox keeps the second's value, the count and the saved file agree)
 //   lib:propsHead        once a property is changed ("Reset all" shows) at the usual sidebar width (1400 px window, ~364 px), the
 //                        head keeps "Scene properties" and its count each on one line, in the box, the button an icon with its
 //                        name as tooltip and label; a wide head keeps the word. Shot side-props-head.png
@@ -2159,8 +2159,8 @@ app.whenReady().then(async () => {
     }));
 
     // lib:propsStale — every answer replaces the editor's whole list, so an older one landing after a newer one's would show
-    // the older values until the next change. s1's clock checkbox clicked twice (off, on), the first change's answer held 1.5 s
-    // behind the second's: once both have landed the checkbox, the count ("· 3") and the saved value are the second's
+    // the older values until the next change. s1's clock checkbox clicked twice (off, on), the first change's answer held until
+    // the second's has landed: once both have landed the checkbox, the count ("· 3") and the saved value are the second's
     await cell("lib:propsStale", async () => {
       const v = [], J = JSON.stringify;
       try {
@@ -2168,10 +2168,15 @@ app.whenReady().then(async () => {
         await page(`localStorage.removeItem("${FOLD_KEY}");`); await loadUi();
         await page(`await m.closeAll(); await m.openSide("s1");`);
         await waitProps("s1"); await sleep(500);
-        // POSTs that set a value, the first one's answer held (the backend handles both at once, in order)
-        await page(`window.__sets = 0; const f0 = window.fetch; window.fetch = (u, o) => {
-          const hold = o?.method === "POST" && String(u).endsWith("/library/scene-props") && String(o.body).includes('"value"') && ++window.__sets === 1;
-          return hold ? f0(u, o).then((r) => new Promise((res) => setTimeout(() => res(r), 1500))) : f0(u, o); };`);
+        // POSTs that set a value: the first one's answer is held until the second's has reached the editor, then released;
+        // `__done` counts the answers handed to the editor, so the check waits for both rather than a fixed time
+        await page(`window.__sets = 0; window.__done = 0; let second; const secondIn = new Promise((r) => { second = r; });
+          const f0 = window.fetch; window.fetch = (u, o) => {
+          if (!(o?.method === "POST" && String(u).endsWith("/library/scene-props") && String(o.body).includes('"value"'))) return f0(u, o);
+          const n = ++window.__sets, got = f0(u, o);
+          const out = n === 1 ? got.then((r) => secondIn.then(() => new Promise((res) => setTimeout(() => res(r), 300)))) : got;
+          out.then(() => { window.__done++; if (n === 2) setTimeout(second, 0); }, () => { window.__done++; });
+          return out; };`);
         const clock = () => page(`const r = m.side().querySelector('[data-scene-prop="clock"] input[type=checkbox]'); if (!r) return null; r.scrollIntoView({ block: "nearest" }); await m.sleep(150); return { ...m.rect(r), on: r.checked };`);
         const c1 = await clock(); if (!c1) return ["s1 has no clock checkbox — proved nothing"];
         await clickAt(c1.x + c1.w / 2, c1.y + c1.h / 2);
@@ -2183,7 +2188,10 @@ app.whenReady().then(async () => {
         const sets = await page(`return window.__sets;`);
         if (sets !== 2) return [`${sets} saves went out, want 2 — proved nothing`];
         const early = await clock();
-        await sleep(2200);
+        let both = false;
+        for (let i = 0; i < 300 && !both; i++) { both = await page(`return window.__done === 2;`); if (!both) await sleep(50); }
+        if (!both) return [`${await page(`return window.__done;`)} of 2 answers came back in 15 s — proved nothing`];
+        await sleep(300); // the editor's handler runs after the answer's promise settles
         const late = await clock(), h = await foldHead();
         const saved = (await http("GET", "/library/scene-props?path=" + encodeURIComponent(SC[0]))).json?.props?.find((x) => x.name === "clock")?.value;
         console.log(`        clock: start ${c1.on}, after the first ${c2.on}, after the second ${early?.on}; both answers landed: shown ${late?.on}, saved ${J(saved)}, count ${J(h?.count)}`);
