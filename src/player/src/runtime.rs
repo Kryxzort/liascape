@@ -1605,13 +1605,18 @@ impl Runtime {
         if self.stepped() {
             return VramGate::Unread;
         }
+        // nothing to judge (a job asked for later is judged at the next sync)
         let Some(path) = self.host.prewarm_front() else {
-            return VramGate::Unread;
+            return VramGate::Waiting;
         };
         // The sampler's interval (`vram::INTERVAL`, 1 s) is under the prewarm's settle (2 s of
-        // nothing loading): the reading judged was taken after the last load came up.
+        // nothing loading): the reading judged was taken after the last load came up. One older
+        // than a few intervals (a loop stall, a sampler that stopped and starts again) is no
+        // reading: another program may have taken the memory since.
+        let fresh = self.vram.timing.interval * 3;
         match &self.vram.last {
             None => VramGate::Waiting,
+            Some((at, _)) if at.elapsed() > fresh => VramGate::Waiting,
             Some((_, Err(_))) => VramGate::Unread,
             Some((_, Ok(s))) => VramGate::Room {
                 room_mib: s.free_mib - self.vram.low.reserve().unwrap_or(0.0),
@@ -2467,7 +2472,8 @@ impl Runtime {
         let programs = &self.programs;
         self.host.prewarm_rotation(|| programs.scene_jobs());
         let gate = self.prewarm_vram();
-        self.host.set_prewarm_vram(gate);
+        let judged = self.host.prewarm_front().map(str::to_string);
+        self.host.set_prewarm_vram(gate, judged);
         self.synced_demand_rev = self.graph.demand_rev();
         self.host
             .sync(&self.gfx, &self.graph, &changes, self.player_paused);

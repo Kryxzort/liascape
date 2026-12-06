@@ -40,9 +40,9 @@ reads, for a run while someone uses the machine.
 (`both`: NVIDIA's disk cache and the core's text cache, mode `cold`; `nv`: NVIDIA's only, `cold_nv`; `lwe`: the core's
 only, `cold_lwe`). The first runs where `cold` does, the rest after the warm applies (the other cache full by then).
 
---prewarmed N adds N `prewarmed` applies after them: both caches emptied as for `cold`, the scene built by the
-player's prewarm (`scene.prewarm`, waited for; its `prewarm` record: the wait, the process's run, its build), the
-pages dropped as for `cold`, then the apply — a first apply of a scene the player built ahead.
+--prewarmed adds one `prewarmed` apply after them (a player asks for a scene once per run): both caches emptied as
+for `cold`, the scene built by the player's prewarm (`scene.prewarm`, waited for; its `prewarm` record: the wait, the
+process's run, its build; no build, no apply measured), the pages dropped as for `cold`, then the apply.
 
 --capture also records the worker's VRAM then (`vram_mib`, nvidia-smi's process table): what the loaded scene holds.
 
@@ -431,9 +431,9 @@ def main():
                          "disk reads, for a run while the machine is in use")
     ap.add_argument("--first", action="store_true",
                     help="the first scene of a fresh player whose rotation holds it (first, first_boot) instead")
-    ap.add_argument("--prewarmed", type=int, default=0,
-                    help="this many `prewarmed` applies per round and scene (both caches emptied, the player's "
-                         "prewarm run, then the apply)")
+    ap.add_argument("--prewarmed", action="store_true",
+                    help="one `prewarmed` apply per round and scene after the warm ones (both caches emptied, the "
+                         "player's prewarm run, then the apply; a player asks for a scene once per run)")
     ap.add_argument("--cold-caches", default="both", type=lambda v: v.split(","),
                     help="the cold variants, comma-separated: both (cold), nv (cold_nv), lwe (cold_lwe)")
     a = ap.parse_args()
@@ -494,13 +494,17 @@ def main():
                             mem = spare_memory(pid)
                             records.write(json.dumps({"round": r, "mode": "spare_idle", "scene": scene.name} | mem) + "\n")
                             print(f"round {r} spare idle: {mem}", file=sys.stderr)
-                    pw = None
                     if mode == "prewarmed":
                         # the player builds it hidden (its settle wait included), then the pages go as for
                         # `cold`: the apply is the scene's first, after a prewarm
                         pw = p.prewarm(scene)
                         records.write(json.dumps({"round": r, "mode": "prewarm", "scene": scene.name} | pw) + "\n")
                         print(f"round {r} {scene.name} prewarm: {pw}", file=sys.stderr)
+                        if "error" in pw or pw.get("warm"):
+                            # no build happened (failed, or found warm): the apply would be a cold or warm
+                            # one, not a prewarmed first apply
+                            print(f"round {r} {scene.name}: no prewarmed apply measured", file=sys.stderr)
+                            continue
                     if cold and not a.keep_pages:
                         evict(files + [scene])
                     cap = None

@@ -31,6 +31,32 @@ fn stamp(p: &Path) -> String {
     }
 }
 
+/// What a folder of files is, for a key: how many files, their total size and the newest
+/// modification time, over the whole tree (a file rewritten in place leaves its folder's own
+/// time alone). WE's shaders folder: a few hundred files, about a millisecond. Guard:
+/// `an_edited_shader_is_another_key`.
+fn tree_stamp(dir: &Path) -> String {
+    let (mut files, mut bytes, mut newest) = (0u64, 0u64, (0i64, 0i64));
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        for e in rd.flatten() {
+            let Ok(m) = e.metadata() else { continue };
+            if m.is_dir() {
+                todo.push(e.path());
+            } else {
+                files += 1;
+                bytes += m.len();
+                newest = newest.max((m.mtime(), m.mtime_nsec()));
+            }
+        }
+    }
+    if files == 0 {
+        return "-".into();
+    }
+    format!("{files}:{bytes}:{}.{}", newest.0, newest.1)
+}
+
 /// The key of a load of `dir` with WE's assets `assets`, user `props`, by the core `core`
 /// (its library's path; `None` = no core: the synthetic test scenes) under the driver
 /// `driver` ([`driver`]). The environment parts are passed in so a test can vary them.
@@ -57,7 +83,7 @@ pub fn key(
         k += &format!("file {f} {}\n", stamp(&dir.join(f)));
     }
     match assets {
-        Some(a) => k += &format!("assets {} {}\n", a.display(), stamp(&a.join("shaders"))),
+        Some(a) => k += &format!("assets {} {}\n", a.display(), tree_stamp(&a.join("shaders"))),
         None => k += "assets -\n",
     }
     // sorted, so the same properties in another order are the same load
@@ -195,6 +221,25 @@ mod tests {
             &cache,
             &key(&scene, None, &Map::new(), None, "595.1", &env)
         ));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A WE update that rewrites one shader in place leaves its folder's own time alone: the key
+    /// still moves. Nothing changed: the same key.
+    #[test]
+    fn an_edited_shader_is_another_key() {
+        let root = tmp("shaders");
+        let scene = root.join("scene");
+        let assets = root.join("assets");
+        std::fs::create_dir_all(&scene).unwrap();
+        std::fs::create_dir_all(assets.join("shaders/effects")).unwrap();
+        std::fs::write(assets.join("shaders/effects/blur.frag"), "a").unwrap();
+        let k = |assets: &Path| key(&scene, Some(assets), &Map::new(), None, "", &[]);
+        let before = k(&assets);
+        assert_eq!(k(&assets), before, "nothing changed");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        std::fs::write(assets.join("shaders/effects/blur.frag"), "b").unwrap();
+        assert_ne!(k(&assets), before, "a shader rewritten in place");
         let _ = std::fs::remove_dir_all(&root);
     }
 

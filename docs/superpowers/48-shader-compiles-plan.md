@@ -15,7 +15,7 @@ player paths are under `src/player/`.
 | 3163060610 | 375 | 711 | +191 | +116 |
 | 2388299037 | 459 | 661 | +98 | +81 |
 
-A prewarmed first apply (`--prewarmed 1`) is as fast as a warm one: 426 / 340 / 433 against first-ever 828 / 705 /
+A prewarmed first apply (`--prewarmed`) is as fast as a warm one: 426 / 340 / 433 against first-ever 828 / 705 /
 682. The prewarm itself runs 0.73–0.97 s per scene, at nice 19 on a low-priority context.
 
 ## 1. The prewarm's other triggers (player and backend, no fork change)

@@ -335,7 +335,7 @@ pub struct SourceHost {
     prewarm_scanned: Option<std::time::Instant>,
     /// The low-VRAM guard's verdict on the next prewarm (the runtime's, each sync:
     /// [`set_prewarm_vram`](Self::set_prewarm_vram)).
-    prewarm_vram: VramGate,
+    prewarm_vram: (VramGate, Option<String>),
 }
 
 /// How often the rotations' scene items are offered to the prewarm at most.
@@ -378,7 +378,7 @@ impl SourceHost {
             spare_ran: None,
             prewarm: Prewarm::default(),
             prewarm_scanned: None,
-            prewarm_vram: VramGate::Unread,
+            prewarm_vram: (VramGate::Unread, None),
         }
     }
 
@@ -416,8 +416,9 @@ impl SourceHost {
 
     /// The low-VRAM guard's verdict on the next prewarm (`Runtime::prewarm_vram`), applied at
     /// the next [`sync`](Self::sync).
-    pub fn set_prewarm_vram(&mut self, v: VramGate) {
-        self.prewarm_vram = v;
+    /// `judged`: the job the verdict is about (the front when the runtime judged it).
+    pub fn set_prewarm_vram(&mut self, v: VramGate, judged: Option<String>) {
+        self.prewarm_vram = (v, judged);
     }
 
     /// The `workers` probe's `prewarm` entry (`worker::prewarm::Prewarm::info`).
@@ -454,19 +455,11 @@ impl SourceHost {
         spare::lock(&self.spare).info(std::time::Instant::now(), log_tail)
     }
 
-    /// Keep the spare as its policy says (`worker::spare` module docs). Scenes can play when a
-    /// worker binary resolves and WE's assets do (or the synthetic test scenes are allowed).
-    fn maintain_spare(&mut self) {
-        let now = std::time::Instant::now();
-        if self.spare_ran.is_some_and(|(t, on, sus, rot)| {
-            on == self.spare_enabled
-                && sus == self.suspend_new
-                && rot == self.spare_rotation
-                && now.saturating_duration_since(t) < SPARE_EVERY
-        }) {
-            return;
-        }
-        self.spare_ran = Some((now, self.spare_enabled, self.suspend_new, self.spare_rotation));
+    /// How a scene worker launches here (`None` = scenes can't play: no worker binary, or
+    /// neither WE's assets nor the synthetic test scenes), whether a scene source is hosted, and
+    /// whether nothing competes with a hidden start: no transition (`spare_quiet`), no scene
+    /// loading, no video before its first frame, no async open.
+    fn scan_for_starts(&mut self) -> (Option<Launch>, bool, bool) {
         let launch = self
             .spare_launch
             .get_or_insert_with(|| super::scene::launch_for(&self.base_opts))
@@ -481,31 +474,52 @@ impl SourceHost {
                 loading |= s.loading();
             } else if let Some(m) = h.src.as_mpv() {
                 // a video still on its way to its first frame (a restore's, a switch's B):
-                // the spare's EGL setup would share the CPU and driver with that decode
+                // a hidden start's EGL setup would share the CPU and driver with that decode
                 loading |= m.is_loading();
             }
         }
         let quiet = self.spare_quiet && !loading && self.opening.is_empty();
-        let launch = launch.filter(|_| playable);
-        self.prewarm.maintain(
-            &PrewarmWant {
-                launch: launch.clone(),
-                assets: self
-                    .base_opts
-                    .get("scene_assets")
-                    .and_then(Value::as_str)
-                    .filter(|a| !a.is_empty())
-                    .map(str::to_string),
-                quiet,
-                vram: if self.suspend_new {
-                    VramGate::Held("low VRAM hold")
-                } else {
-                    self.prewarm_vram
-                },
-                paused: self.player_paused,
+        (launch.filter(|_| playable), scenes_hosted, quiet)
+    }
+
+    /// The prewarm, every sync (unthrottled, unlike the spare: a running one is stopped the
+    /// moment an apply, load, transition, pause, hold or switch starts; `try_wait` is cheap).
+    fn maintain_prewarm(&mut self) {
+        let (launch, _, quiet) = self.scan_for_starts();
+        let want = PrewarmWant {
+            launch,
+            assets: self
+                .base_opts
+                .get("scene_assets")
+                .and_then(Value::as_str)
+                .filter(|a| !a.is_empty())
+                .map(str::to_string),
+            quiet,
+            vram: if self.suspend_new {
+                VramGate::Held("low VRAM hold")
+            } else {
+                self.prewarm_vram.0
             },
-            now,
-        );
+            vram_for: self.prewarm_vram.1.clone(),
+            paused: self.player_paused,
+        };
+        self.prewarm.maintain(&want, std::time::Instant::now());
+    }
+
+    /// Keep the spare as its policy says (`worker::spare` module docs). Scenes can play when a
+    /// worker binary resolves and WE's assets do (or the synthetic test scenes are allowed).
+    fn maintain_spare(&mut self) {
+        let now = std::time::Instant::now();
+        if self.spare_ran.is_some_and(|(t, on, sus, rot)| {
+            on == self.spare_enabled
+                && sus == self.suspend_new
+                && rot == self.spare_rotation
+                && now.saturating_duration_since(t) < SPARE_EVERY
+        }) {
+            return;
+        }
+        self.spare_ran = Some((now, self.spare_enabled, self.suspend_new, self.spare_rotation));
+        let (launch, scenes_hosted, quiet) = self.scan_for_starts();
         let want = spare::Want {
             enabled: self.spare_enabled,
             launch,
@@ -1075,6 +1089,7 @@ impl SourceHost {
             }
         }
         // After the scenes' spawns, so one that just took the spare is counted as in use.
+        self.maintain_prewarm();
         self.maintain_spare();
     }
 

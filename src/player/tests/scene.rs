@@ -1991,10 +1991,19 @@ fn prewarm_in(
         .stdout(std::process::Stdio::piped())
         .spawn()
         .expect("run the worker");
-    let mut line = String::new();
-    std::io::BufReader::new(child.stdout.take().unwrap())
-        .read_line(&mut line)
-        .unwrap();
+    // its line, read on a thread: a worker stuck in its setup or build is killed, not waited for
+    let out = child.stdout.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let _ = std::io::BufReader::new(out).read_line(&mut line);
+        let _ = tx.send(line);
+    });
+    let Ok(line) = rx.recv_timeout(Duration::from_secs(30)) else {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("no line within 30 s: killed");
+    };
     let t = std::time::Instant::now();
     let v = serde_json::from_str(line.trim())
         .unwrap_or_else(|_| panic!("no JSON line: {line:?} (its stderr is above)"));

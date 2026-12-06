@@ -81,7 +81,8 @@ Walkthroughs: `docs/player/modules/scene-worker.md`, `docs/player/modules/scene-
   driver keeps it. Guards: `tests/api.rs::prewarm_builds_scenes_ahead_and_yields_to_an_apply`,
   `prewarm_waits_for_video_memory`, `prewarm_waits_out_a_low_vram_hold`,
   `tests/program.rs::prewarm_waits_out_a_low_vram_switch`, `tests/scene.rs::real_scene_prewarm_marks_the_scene_warm`,
-  unit `scene::warm` `a_mark_holds_for_its_key_only`.
+  units `scene::warm` `a_mark_holds_for_its_key_only`, `an_edited_shader_is_another_key`, `worker::prewarm`
+  `a_vram_verdict_admits_only_the_job_it_judged`.
 
 ## Frame transport (`gfx/dmabuf.rs`, `worker/dmabuf.rs`, `sources/scene.rs`)
 - Latch only the newest frame whose acquire fence already polls readable; release older queued frames

@@ -148,6 +148,9 @@ pub struct Want {
     pub quiet: bool,
     /// Memory for the next job (the low-VRAM guard's reading, its hold and switch).
     pub vram: VramGate,
+    /// The job [`VramGate::Room`] judged (the queue's front then): a verdict on another job
+    /// never admits this one.
+    pub vram_for: Option<String>,
     /// The player is paused (the user's pause, or a hold: a fullscreen game covering the
     /// wallpaper must not meet a hidden scene build).
     pub paused: bool,
@@ -280,7 +283,11 @@ impl Prewarm {
             .is_some_and(|t| now.saturating_duration_since(t) < self.timing.settle)
         {
             "settling"
-        } else if want.vram == VramGate::Waiting {
+        } else if want.vram == VramGate::Waiting
+            // a verdict on another job (the queue moved since it was judged): wait for this one's
+            || (matches!(want.vram, VramGate::Room { .. })
+                && want.vram_for.as_deref() != self.front())
+        {
             "waiting for a VRAM reading"
         } else if !want.vram.fits() {
             // the guard judged the front job: a lighter one behind it may fit at the next sync
@@ -348,10 +355,25 @@ impl Prewarm {
     }
 
     fn ended(&mut self, mut r: Running, status: std::process::ExitStatus, now: Instant) {
-        let mut out = String::new();
+        // The line is in the pipe before the process ended; read what is there without waiting
+        // for EOF, which a helper holding the pipe's other end would put off (never block the
+        // loop).
+        let mut bytes = Vec::new();
         if let Some(mut o) = r.child.stdout.take() {
-            let _ = o.read_to_string(&mut out);
+            use std::os::fd::AsRawFd;
+            let fd = o.as_raw_fd();
+            unsafe {
+                libc::fcntl(fd, libc::F_SETFL, libc::fcntl(fd, libc::F_GETFL) | libc::O_NONBLOCK)
+            };
+            let mut buf = [0u8; 4096];
+            while bytes.len() < 1 << 16 {
+                match o.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => bytes.extend_from_slice(&buf[..n]),
+                }
+            }
         }
+        let out = String::from_utf8_lossy(&bytes);
         let line: Value = out
             .lines()
             .rev()
@@ -438,5 +460,54 @@ impl Drop for Prewarm {
         if let Some(r) = self.running.take() {
             self.kill(&r, "worker.prewarm_stopped", "player stop", Instant::now());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn job(path: &str) -> Job {
+        Job {
+            path: path.into(),
+            dir: path.into(),
+            props: Map::new(),
+        }
+    }
+
+    /// A verdict judged for one job never admits another: the queue moved since (a job ended, a
+    /// short one went to the back), so the front waits for its own. A missing worker binary makes
+    /// every start a counted failure, so `failed` counts the starts tried.
+    #[test]
+    fn a_vram_verdict_admits_only_the_job_it_judged() {
+        let mut p = Prewarm::new(Timing {
+            settle: Duration::ZERO,
+            limit: Duration::from_secs(60),
+        });
+        p.request(job("/a"));
+        p.request(job("/b"));
+        let mut want = Want {
+            launch: Some(Launch {
+                bin: "/nonexistent/liascape-scene-worker".into(),
+                args: Vec::new(),
+                env: Vec::new(),
+            }),
+            assets: None,
+            quiet: true,
+            vram: VramGate::Room {
+                room_mib: 2000.0,
+                need_mib: 128.0,
+            },
+            vram_for: Some("/b".into()),
+            paused: false,
+        };
+        let now = Instant::now();
+        p.maintain(&want, now);
+        assert_eq!((p.stats.started, p.stats.failed), (0, 0), "/b's verdict started /a");
+        assert_eq!(p.info(now)["why"], json!("waiting for a VRAM reading"));
+        want.vram_for = Some("/a".into());
+        p.maintain(&want, now);
+        assert_eq!(p.stats.failed, 1, "its own verdict starts it");
+        assert_eq!(p.front(), Some("/b"));
     }
 }
