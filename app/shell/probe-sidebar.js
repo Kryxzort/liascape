@@ -226,6 +226,8 @@ const libItem = async (p) => ((await http("GET", "/library")).json || []).find((
 const libItemByTitle = async (t) => ((await http("GET", "/library")).json || []).find((i) => i.title === t);
 
 let win;
+// a failed cell's last actions, console, failed requests, screenshot and DOM go to <LIASCAPE_OUT>/failures/<cell>/ (failure-recorder.js)
+const rec = require("./failure-recorder").create({ out: process.env.LIASCAPE_OUT });
 const js = (code) => win.webContents.executeJavaScript(code);
 const PAGE = `window.__sb = {
   sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
@@ -320,6 +322,7 @@ async function wallOf(title) {
 
 app.whenReady().then(async () => {
   win = new BrowserWindow({ show: true, useContentSize: true, width: 1400, height: 900, webPreferences: { backgroundThrottling: false } });
+  rec.attach(win);
   // window.__fakeWs(type, payload): an event into the page's own socket, before its scripts run (the preset cells: a
   // settings-changed that only the page sees, a library-synced that makes it read the library). The debugger needs a
   // renderer first (one that never loaded anything has none).
@@ -354,7 +357,10 @@ app.whenReady().then(async () => {
     if (ONLY && !ONLY.test(name)) return;
     await cellGate();
     let v;
+    rec.begin(name);
     try { v = await fn(); } catch (e) { v = [`ERROR ${e.message}`]; }
+    if (v.length) await rec.save(v).catch(() => {});
+    rec.end();
     results.push({ name, v });
     console.log(`${v.length ? "FAIL" : "PASS"}  ${name}`);
     for (const x of v) console.log(`        - ${x}`);

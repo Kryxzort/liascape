@@ -130,6 +130,8 @@ const field = async (k) => ((await http("GET", "/settings")).json ?? {})[k];
 const setSettings = (patch) => http("POST", "/settings", patch); // a partial body merges
 
 let win;
+// a failed cell's last actions, console, failed requests, screenshot and DOM go to <LIASCAPE_OUT>/failures/<cell>/ (failure-recorder.js)
+const rec = require("./failure-recorder").create({ out: process.env.LIASCAPE_OUT });
 const js = (code) => win.webContents.executeJavaScript(`(async () => { ${code} })()`);
 const send = (e) => win.webContents.sendInputEvent(e);
 const mv = async (x, y, ms = 0) => { send({ type: "mouseMove", x: Math.round(x), y: Math.round(y) }); if (ms) await sleep(ms); };
@@ -258,7 +260,10 @@ const cell = async (name, fn) => {
   if (ONLY && !ONLY.test(name)) return;
   await cellGate();
   let v;
+  rec.begin(name);
   try { v = await fn(); } catch (e) { v = [`ERROR ${e.message}`]; }
+  if (v.length) await rec.save(v).catch(() => {});
+  rec.end();
   results.push({ name, v });
   console.log(`${v.length ? "FAIL" : "PASS"}  ${name}`);
   for (const x of v) console.log(`        - ${x}`);
@@ -321,6 +326,7 @@ app.whenReady().then(async () => {
   // line's "Empty" no longer matches the disk. No cell here looks at a card's picture, so the page never asks for one.
   session.defaultSession.webRequest.onBeforeRequest({ urls: ["*://127.0.0.1/still*", "*://127.0.0.1/anim*", "*://127.0.0.1/clip*"] }, (d, cb) => cb({ cancel: true }));
   win = new BrowserWindow({ show: true, width: 1400, height: 900, webPreferences: { backgroundThrottling: false } });
+  rec.attach(win);
   win.focus();
   try {
     await setSettings({ SettingsLevel: "standard", Morphs: true, Glows: true });

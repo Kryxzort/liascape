@@ -297,10 +297,10 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       status lines and counts, the playlist bar's now-playing, sidebar facts on an item switch, setting values, button
       labels that change state; never text being typed or selected. Guard: a probe cell per primitive (per-frame
       in-between states) plus one per converted area.
-- [ ] A failure recorder for the UI matrix: when a cell fails, `app/shell/cdp.js` saves the last ~20 actions (clicks,
-      typing, waits, with timings), the console and failed network requests since the cell began, a screenshot and the
-      DOM, next to the cell's log. Cheaper than porting the probes to Playwright for the part of its trace viewer that
-      matters; new probes may still use Playwright over CDP if it proves itself.
+- [ ] The UI matrix's failure recorder (`app/shell/failure-recorder.js`) covers probe-matrix.js's cells and the cells of
+      probe-sidebar / -settings / -expert / -libops / -cardpreview; hook it into the other probes' cell runners
+      (probe-steam, -filters, -layout, -plbar, -health, -hidden, -icons, -import, -intro, -look, -presence, -select,
+      -firstrun, -logo, -recover) and into a fuzz run's failing step.
 - [ ] UI matrix fuzz: `playlistBarDrag:lastToSecond` fails "a switch was requested" (a playlist-bar drag of the last
       item to second asks the player to switch). Replay: `scripts/test-ui-matrix.sh --fuzz-replay 'pending:seq:itemSpdDrag+next:shown,itemVolReset:other,seq:plTrEffect+next,itemVolDrag:other,seq3:playlistBarRemove+trashUndo+next,playlistBarVol:off,seq5:playlistBarDrag+next+pause+resume+next,playlistBarDrag:lastToSecond'`.
       Find whether the drag really switches (a product bug) or the cell misreads a switch an earlier step queued.

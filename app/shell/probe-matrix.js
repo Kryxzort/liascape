@@ -21,6 +21,8 @@ const U = E.LIASCAPE_URL;
 const { withToken, authHeaders } = require("./api-auth"); // the backend's API token (.claude/rules/backend/api.md § Security)
 const MO = require("./motion-off"); // motion off: only opacity changes, nothing moves, appear / leave fade
 const { thermalGate } = require("./thermal-gate"); // new cells wait while the system SSD is hot (test-ui-matrix.sh)
+// a failed cell's last actions, console, failed requests, screenshot and DOM, saved to <LIASCAPE_OUT>/failures/<cell>/ (failure-recorder.js)
+const rec = require("./failure-recorder").create({ out: E.LIASCAPE_OUT });
 const K = JSON.parse(E.LIASCAPE_CLIPS); // library videoPaths of k1..k4 (k4 is the short one)
 const OUT = E.LIASCAPE_OUT;
 const ONLY = E.LIASCAPE_ONLY ? new RegExp(E.LIASCAPE_ONLY) : null;
@@ -31,7 +33,7 @@ const SHARD = E.LIASCAPE_SHARD ? E.LIASCAPE_SHARD.split("/").map(Number) : null;
 // synthetic WE scene items (test-ui-matrix.sh seeds them, titled s1..s3): s1 red + 440 Hz, s2 blue + 660 Hz, s3 crashes
 const SC = JSON.parse(E.LIASCAPE_SCENES || "[]");
 const TITLE = (p) => (K.indexOf(p) >= 0 ? `k${K.indexOf(p) + 1}` : SC.indexOf(p) >= 0 ? `s${SC.indexOf(p) + 1}` : String(p));
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const sleep = rec.fn("sleep", (ms) => new Promise((r) => setTimeout(r, ms)), (ms) => `${ms} ms`);
 // (test-ui-matrix.sh runs it on a private Xvfb: --ozone-platform=x11 --disable-gpu)
 app.setPath("userData", path.join(OUT, "electron-user-data"));
 
@@ -66,6 +68,7 @@ function ctlClient() {
   return { call };
 }
 const ctl = ctlClient();
+rec.wrap(ctl, "call", "ctl", (cmd, args) => `${cmd} ${args === undefined ? "" : JSON.stringify(args).slice(0, 120)}`);
 const events = [];
 function subscribe() {
   const s = net.createConnection(E.LIASCAPE_PLAYER_SOCKET);
@@ -83,7 +86,8 @@ function subscribe() {
 }
 
 // ---------------------------------------------------------------- backend HTTP (never printed: /settings holds tokens)
-async function http(method, p, body) {
+const http = rec.fn("http", httpRaw, (method, p) => `${method} ${p}`);
+async function httpRaw(method, p, body) {
   const r = await fetch(U + p, { method, headers: authHeaders({ "Content-Type": "application/json" }), body: body === undefined ? undefined : JSON.stringify(body) });
   let json = null; try { json = await r.json(); } catch { /* empty */ }
   return { status: r.status, json };
@@ -298,7 +302,8 @@ function logsSince(at) {
 }
 
 // ---------------------------------------------------------------- waits
-async function waitFor(pred, ms = 8000, step = 100) {
+const waitFor = rec.group("waitFor", waitForRaw, (pred, ms) => `${String(pred).replace(/\s+/g, " ").slice(0, 160)} (≤ ${ms ?? 8000} ms)`);
+async function waitForRaw(pred, ms = 8000, step = 100) {
   const end = Date.now() + ms;
   while (Date.now() < end) { try { if (await pred()) return true; } catch { /* retry */ } await sleep(step); }
   return false;
@@ -4946,6 +4951,24 @@ if (E.LIASCAPE_MATRIX_TEST_HANG === "1") {
   C["mx:passB"] = { states: ["idle"], noSwitch: true, async run() {} };
 }
 
+// The failure recorder (failure-recorder.js) proven on a cell that fails on purpose: 25 waits (more than the ring keeps),
+// a console error, a page request the backend answers 404 (its address carries the API token), a tab click, then a failed
+// check. Present only with LIASCAPE_MATRIX_TEST_FAIL=1; mx:recPass is its passing neighbour (it must leave no files).
+// Guard: scripts/test-failure-recorder.sh
+if (E.LIASCAPE_MATRIX_TEST_FAIL === "1") {
+  C["mx:recFail"] = { states: ["idle"], noSwitch: true, async run() {
+      await js("window.__recFirst = 1");
+      for (let i = 0; i < 25; i++) await sleep(3);
+      await js(`console.error("recorder marker: the page complained")`);
+      await js(`fetch("/no-such-recorder-path?token=" + sessionStorage.liascape_token).then((r) => r.status)`);
+      await ui(`m.tab("Settings"); await m.sleep(100);`);
+      // the screenshot shows what the page renders: the API token must be in none of its text or fields
+      c.tokenShown = await js(`(() => { const t = sessionStorage.liascape_token; if (!t) return "the page has no token to look for";
+        return (document.body.innerText + " " + [...document.querySelectorAll("input,textarea")].map((e) => e.value).join(" ")).includes(t); })()`);
+    }, check: (c) => ["deliberate failure of the recorder's guard cell", ...(c.tokenShown === false ? [] : [`TOKEN VISIBLE in the page: ${c.tokenShown}`])] };
+  C["mx:recPass"] = { states: ["idle"], noSwitch: true, async run() { await js("window.__recPass = 1"); } };
+}
+
 // Cells whose expectation waits on an owner decision: reported as KNOWN (with the reason), not FAIL.
 const KNOWN = [];
 
@@ -5066,6 +5089,8 @@ async function afterControl(c, K_, ctlName, { t0, h0, lap, logAt, fuzz = false }
   // the sidebar shows none of them; any other status from them is still a failure
   const noSuchItem = /\/workshop\/(comments|creator|counts)\?/;
   for (const r of httpLog.slice(h0)) if (r.status >= 400 && r.status !== 409 && !asset.test(r.url) && !(r.status === 404 && noSuchItem.test(r.url))) v.push(`HTTP ${r.status} ${r.method} ${r.url.replace(U, "")}`);
+  // the page as the cell left it, before the checks below bring it back to the Library
+  if (v.length) await rec.capture();
   if (c.exp.settled && !c.noOutput) {
     const p = await ui(`await m.toLibrary(); return m.playing();`).catch(() => null);
     const cur = c.after.cur?.path ? TITLE(c.after.cur.path) : null;
@@ -5343,7 +5368,7 @@ async function fuzzMain() {
 
 app.whenReady().then(async () => {
   const wr0 = session.defaultSession.webRequest;
-  wr0.onCompleted({ urls: ["<all_urls>"] }, (d) => { httpLog.push({ url: d.url, method: d.method, status: d.statusCode, t: Date.now() }); for (const f of httpDone) f(d); });
+  wr0.onCompleted({ urls: ["<all_urls>"] }, (d) => { rec.noteHttp(d); httpLog.push({ url: d.url, method: d.method, status: d.statusCode, t: Date.now() }); for (const f of httpDone) f(d); });
   wr0.onCompleted = () => { throw new Error("webRequest.onCompleted would replace the run's httpLog: add a function to httpDone instead"); };
   // SHOWN (on the private Xvfb — nothing reaches the session's display) and focused, like the real app: a
   // hidden window renders no frames — requestAnimationFrame never fires, so framer-motion/WAAPI animations
@@ -5351,6 +5376,7 @@ app.whenReady().then(async () => {
   // rAF-aligned: they coalesced and the drop saw a stale target) and gifs/the live bg stayed paused (unfocused)
   win = new BrowserWindow({ show: !E.LIASCAPE_MATRIX_HIDDEN, x: 0, y: 0, width: 1400, height: 900, useContentSize: true, webPreferences: { backgroundThrottling: false } });
   win.focus();
+  rec.attach(win, { ownHttp: false }); // httpLog above is the one onCompleted listener
   subscribe();
   // the baseline every cell's reset() restores: read once per run and kept beside the stack, so an Electron the runner
   // started again after a hung cell restores the run's baseline, not whatever the hung cell left set
@@ -5385,8 +5411,12 @@ app.whenReady().then(async () => {
     await thermalGate(E.LIASCAPE_MATRIX_THERMAL_HOLD, SHARD ? SHARD[0] : 0);
     let r; const t0 = Date.now();
     heartbeat(name, "start");
+    rec.begin(name);
     try { r = await runCell(st, k); } catch (e) { r = { state: st, control: k, result: "ERROR", violations: [String(e && e.stack || e)] }; }
     r.ms = Date.now() - t0;
+    // a passing cell writes nothing; a failed one leaves what it did and saw beside its log
+    if (r.result === "FAIL" || r.result === "ERROR" || r.result === "SETUP") { const d = await rec.save(r.violations).catch(() => null); if (d) r.failure = path.relative(OUT, d); }
+    rec.end();
     // written at once: a later cell's hang ends this Electron with a KILL
     results.push(r); fs.appendFileSync(cellsFile, JSON.stringify(r) + "\n");
     cellDone();

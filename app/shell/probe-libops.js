@@ -72,6 +72,8 @@ async function waitFor(pred, ms = 8000, step = 100) {
 }
 
 let win;
+// a failed cell's last actions, console, failed requests, screenshot and DOM go to <LIASCAPE_OUT>/failures/<cell>/ (failure-recorder.js)
+const rec = require("./failure-recorder").create({ out: process.env.LIASCAPE_OUT });
 const js = (code) => win.webContents.executeJavaScript(`(async () => { ${code} })()`);
 const shot = async (name) => fs.writeFileSync(path.join(OUT, `libops-${name}.png`), (await win.webContents.capturePage({ x: 0, y: 0, width: 1400, height: 180 })).toPNG());
 const J = JSON.stringify;
@@ -193,7 +195,10 @@ const cell = async (name, fn) => {
   if (ONLY && !ONLY.test(name)) return;
   await cellGate();
   let v;
+  rec.begin(name);
   try { v = await fn(); } catch (e) { v = [`ERROR ${e.message}`]; }
+  if (v.length) await rec.save(v).catch(() => {});
+  rec.end();
   results.push({ name, v });
   console.log(`${v.length ? "FAIL" : "PASS"}  ${name}`);
   for (const x of v) console.log(`        - ${x}`);
@@ -201,6 +206,7 @@ const cell = async (name, fn) => {
 
 app.whenReady().then(async () => {
   win = new BrowserWindow({ show: true, width: 1400, height: 900, webPreferences: { backgroundThrottling: false } });
+  rec.attach(win);
   win.focus();
   try {
     // the debugger needs a renderer: a window that never loaded anything has none

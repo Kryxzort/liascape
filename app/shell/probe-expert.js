@@ -41,6 +41,8 @@ async function waitFor(pred, ms = 8000, step = 100) {
 }
 
 let win;
+// a failed cell's last actions, console, failed requests, screenshot and DOM go to <LIASCAPE_OUT>/failures/<cell>/ (failure-recorder.js)
+const rec = require("./failure-recorder").create({ out: process.env.LIASCAPE_OUT });
 const js = (code) => win.webContents.executeJavaScript(`(async () => { ${code} })()`);
 const settings = async () => (await http("GET", "/settings")).json ?? {};
 // never prints a /settings response: only the single non-secret fields asked for
@@ -84,7 +86,10 @@ const cell = async (name, fn) => {
   if (ONLY && !ONLY.test(name)) return;
   await cellGate();
   let v;
+  rec.begin(name);
   try { v = await fn(); } catch (e) { v = [`ERROR ${e.message}`]; }
+  if (v.length) await rec.save(v).catch(() => {});
+  rec.end();
   results.push({ name, v });
   console.log(`${v.length ? "FAIL" : "PASS"}  ${name}`);
   for (const x of v) console.log(`        - ${x}`);
@@ -92,6 +97,7 @@ const cell = async (name, fn) => {
 
 app.whenReady().then(async () => {
   win = new BrowserWindow({ show: true, width: 1400, height: 900, webPreferences: { backgroundThrottling: false } });
+  rec.attach(win);
   try {
     // a known start: the default level, the expert value at its default, the start choice at its default
     await http("POST", "/settings", { SettingsLevel: "standard", RotateWhileParked: true, GlobalPlaylistStart: "start_over", PauseWhenCovered: "maximized" });
