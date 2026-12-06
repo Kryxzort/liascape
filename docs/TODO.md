@@ -414,13 +414,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       covered or not, the animations running on it). When the nightly run (or any whole run) fails it, keep the page
       state the failure prints AND that shard's cell order (the cells that ran before it in the same Electron, from the
       shard's cells log), then fix the cause and delete this item.
-- [ ] Text that changes in place pops, against design.md's "content changes slide or cross-fade … numbers and bars
-      ease" (only `components/SideTitle.tsx` does it). Add two shared primitives in `components/`: a `SwapText` (keyed on
-      the value: the old line leaves and the new arrives with a short slide or cross-fade, width morphing on the soft
-      spring; `no-motion` = a cross-fade) and an `EaseNumber` (counts roll or ease; `no-motion` = instant). Then convert
-      status lines and counts, the playlist bar's now-playing, sidebar facts on an item switch, setting values, button
-      labels that change state; never text being typed or selected. Guard: a probe cell per primitive (per-frame
-      in-between states) plus one per converted area.
 - [ ] The UI matrix's failure recorder (`app/shell/failure-recorder.js`) covers probe-matrix.js's cells and the cells of
       probe-sidebar / -settings / -expert / -libops / -cardpreview; hook it into the other probes' cell runners
       (probe-steam, -filters, -layout, -plbar, -health, -hidden, -icons, -import, -intro, -look, -presence, -select,
@@ -430,6 +423,16 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       item (the app assigns none today; the unplug / replug and per-monitor scene frame rate cells are in).
 - [ ] (owner) Auto-mute "Only mute for media players": a player Paused while its sound still plays — unmute after the
       delay (today, pinned by `autoMute:mpris:statusFlip`) or stay muted until the sound stops? Change the cell with the answer.
+- [ ] Text that changes in place still pops in most places, against design.md's "content changes slide or cross-fade …
+      numbers and bars ease". Built: `components/SwapText.tsx` (a line keyed on what it says: the old words leave, the
+      new rise in, the width morphs on the soft spring; `no-motion` = a cross-fade) and `components/EaseNumber.tsx` (a step
+      of one rolls, a jump counts through its numbers; `no-motion` = a cross-fade / its end), used by the playlist bar's
+      count and Settings' Volume hint (probe-plbar `text:count:*`, probe-settings `text:swap:*`). Left to convert, one
+      probe cell per area: the Browse selection toolbar ("N selected", "Download N" / "Subscribe N"), the sidebar's
+      "applies to N selected" note and a Workshop item's favourite count, the sidebar's download line ("Downloading 42%"
+      and its step words; a progress number eases between ticks rather than rolling), the watched folders' "N wallpapers,
+      M left out" line, setting values and button labels that change state. Never text being typed or selected, nor a
+      number the user's hand drags (that one follows it).
 - [ ] The macro feature = the rules system: triggers → actions with exceptions, run inside the player (research in
       `docs/superpowers/specs/2026-10-29-rules-recon.md`). "A game is running" is one of its first triggers, not a
       separate setting: detection notes and the cases to compose with in

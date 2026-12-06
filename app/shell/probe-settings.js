@@ -1,6 +1,9 @@
 // Settings rows probe — `scripts/test-ui-matrix.sh --probe probe-settings.js` (the matrix's hermetic stack: private backend
 // + headless liascape-player + this tree's UI; its HOME is the stack's, so the cache fixtures below never touch a real one).
 //   rename:autoMute   Sound → the auto-mute switch is the row "Mute when other apps play audio" under the "Auto-mute" heading (no "Mute when other audio plays"), it saves autoMute
+//   text:swap:<m>     the Volume row's hint (components/SwapText.tsx) swaps "70%" and "muted" in place: motion on the old words leave
+//                     upwards through in-between opacities while the new rise in and the width morphs; off / reduced a cross-fade,
+//                     nothing moves; the text is only ever the true one; a level change alone is instant; picture settings-text-swap-mid.png
 //   copy:feedback     Keyboard shortcuts' Copy turns into a green "Copied" and settles back to "Copy" (hooks/useCopied.ts, the
 //                     sidebar pill's timing): the two faces roll (motion on) or only cross-fade (motion off, prefers-reduced-motion),
 //                     the button keeps its width and the command beside it never moves
@@ -1726,6 +1729,47 @@ app.whenReady().then(async () => {
           await shot(`mute-motion-${mode}`, await muteRect());
           return v;
         } finally { await reducedMotion(false); await mv(5, 5); await setSettings({ NoAudio: false, Morphs: true }); }
+      });
+    }
+
+    // SwapText on the Volume row's hint ("70%" ↔ "muted"): a change of what the line says swaps (motion on: the old words leave
+    // upwards, the new rise in, the box morphs its width; off / reduced: a cross-fade, nothing moves); the same kind of line
+    // (the level the slider's hand or a key sets) changes in place at once
+    for (const mode of ["on", "off", "reduced"]) {
+      await cell(`text:swap:${mode} — the Volume hint swaps "70%" and "muted" in place (motion ${mode}); a level change alone is instant`, async () => {
+        await setSettings({ SettingsLevel: "standard", Morphs: mode !== "off", NoAudio: false, Volume: 70 }); await reducedMotion(mode === "reduced"); await load();
+        try {
+          const HINT = ".settings .srow:has([data-wall-mute]) .swaptxt";
+          if ((await js(`return document.documentElement.classList.contains("no-motion")`)) !== (mode !== "on")) return [`:root.no-motion doesn't follow motion ${mode} — proved nothing`];
+          const v = [], motion = mode === "on";
+          const hint = () => js(`return document.querySelector(${J(HINT)})?.textContent ?? null`);
+          const seen = (fr) => fr.map((f) => f[1]).filter((x, i, a) => x != null && x !== a[i - 1]).join(" > ");
+          const p = await muteAt(); if (!p) return ["no [data-wall-mute] button"];
+          if ((await hint()) !== "70%") return [`the Volume hint reads ${J(await hint())}, want "70%" — proved nothing`];
+          const swap = async (shotAs) => {
+            const fr = js(`return await ${MO.SWAP_SAMPLE(HINT, 1100)}`);
+            await sleep(200); await clickAt(p.x, p.y);
+            if (shotAs) { await sleep(110); await shot(shotAs, await muteRect()); }
+            return fr;
+          };
+          const to = await swap(motion ? "text-swap-mid" : null);
+          v.push(...MO.judgeSwap(`${mode}: 70% → muted`, to, "70%", "muted", { motion }));
+          console.log(`        to muted: ${seen(to)}; new line opacity ${MO.brief(to.map((f) => [f[0], f[2]]))}; widths ${J([...new Set(to.map((f) => f[7]))].slice(0, 8))}`);
+          if (await js(`return document.querySelector(${J(HINT)})?.dataset.prev ?? null`) !== null) v.push("the leaving line is still there after the swap");
+          const back = await swap();
+          v.push(...MO.judgeSwap(`${mode}: muted → 70%`, back, "muted", "70%", { motion }));
+          // the level alone: no ghost, no animation, the number follows at once
+          await sleep(500);
+          const lvl = js(`return await ${MO.SWAP_SAMPLE(HINT, 500)}`);
+          await sleep(150);
+          await js(`const r = window.__x.row("Volume").querySelector("input[type=range]"); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(r, "40");
+            r.dispatchEvent(new Event("input", { bubbles: true })); return true`); // the slider's own change, as a hand makes it
+          const fr = await lvl;
+          if (!fr.some((f) => f[1] === "40%")) v.push(`the level never reached the hint (${seen(fr)}) — proved nothing`);
+          const ghost = fr.filter((f) => f[1] != null && (f[4] !== "none" || f[2] < 0.99 || f[3] !== 0));
+          if (ghost.length) v.push(`a level change alone animated in ${ghost.length} frames (${J(ghost[0])}), want it at once`);
+          return v;
+        } finally { await reducedMotion(false); await mv(5, 5); await setSettings({ NoAudio: false, Volume: 100, Morphs: true }); }
       });
     }
 

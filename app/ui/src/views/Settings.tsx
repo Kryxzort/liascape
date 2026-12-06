@@ -31,6 +31,7 @@ import { importFolder } from "../components/importPick";
 import { type Level, LEVEL_LABEL, LEVEL_OF_KEY, levelOf, rank } from "../settingsLevel";
 import { TIP_IDS } from "../components/tips";
 import { Logo } from "../components/Logo";
+import { SwapText } from "../components/SwapText";
 import { APP_VERSION } from "../version";
 
 // Electron preload (app/shell/preload.js) exposes native dialogs; null in a browser → text entry only.
@@ -356,7 +357,7 @@ function WatchedFolders() {
 // feature warnings (WarnIcon) the row shows, when it has no `rk`. `lv` = the Settings level the row shows from
 // (default: its key's in LEVEL_OF_KEY, else Basic); above the current level it renders nothing (its value is untouched).
 function Row({ label, hint, disabled, liveChip, rk, wk, def, deviated, deviatedTitle, onReset, lv, children }: {
-  label: string; hint?: string; disabled?: boolean;
+  label: string; hint?: React.ReactNode; disabled?: boolean;
   // a disabled row that holds a mute chip dims its name and other controls but not the chip (the way back, index.css `.live-chip`)
   liveChip?: boolean;
   rk?: string; wk?: string; def?: unknown; deviated?: boolean; deviatedTitle?: string; onReset?: () => void; lv?: Level; children: React.ReactNode;
@@ -803,7 +804,7 @@ export const Settings = memo(function Settings() {
         {/* the mute chip is the way back from muted: the row dims around it (`liveChip`), and it follows the Volume row's level */}
         {/* the reset puts the sound back as well as the level: one click from muted or any level to sound at 100 %, so
             it shows while either is off */}
-        <Row label="Volume" hint={mute ? "muted" : `${g("volume", 100)}%`} disabled={mute} liveChip rk="volume"
+        <Row label="Volume" hint={<SwapText value={mute ? "muted" : `${g("volume", 100)}%`} by={mute ? "muted" : "level"} />} disabled={mute} liveChip rk="volume"
           deviated={mute || g("volume", 100) !== SETTINGS_DEFAULTS.volume}
           onReset={() => { set("volume", SETTINGS_DEFAULTS.volume); set("noAudio", false); }}>
           <input type="range" min={0} max={100} value={g("volume", 100)} disabled={mute} onChange={(e) => { set("volume", +e.target.value); previewGlobal({ volume: +e.target.value }); }} />
