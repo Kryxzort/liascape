@@ -66,7 +66,8 @@
 #     base; a preset fetched by its page whose download or Subscribe was handed to "Let the Steam app do all 1" brings its
 #     base through the client too (no page for it). A Delete from source of two items where one's trash entry can't be saved
 #     (a 250-byte folder name): that item is named in `failed`, stays in the library and stays subscribed (nothing sent for
-#     it), the other is trashed and unsubscribed (§ 2, with the presets).
+#     it), the other is trashed and unsubscribed (§ 2, with the presets), also when the trash is slow (8 s) and another
+#     unsubscribe's drain runs meanwhile (LIASCAPE_TEST_TRASH_SLOW).
 #  Where the sign-in's secrets live (Helpers/SecretStore.cs; never plaintext in settings.json): § 1 also
 #     checks settings.json never holds a token, the 0600 steam-auth.json fallback (no session bus here), sign-out, and the
 #     keyring path against a STUB secret-tool (the value on stdin, never argv; a refused lookup → signed out, not asked
@@ -189,7 +190,7 @@ for _ in $(seq 1 50); do [ -s "$T/fake.port" ] && break; sleep 0.1; done
 [ -s "$T/fake.port" ] || { bad "the fake community server didn't start"; cat "$T/fake.log"; exit 1; }
 FAKE=http://127.0.0.1:$(cat "$T/fake.port")
 # LIASCAPE_WORKSHOP_WAIT_MS: a preset's base that never arrives is given up after 10 s, not 10 min
-(cd /tmp && LIASCAPE_TEST_NO_NETWORK=1 LIASCAPE_WORKSHOP_POLL_MS=300 LIASCAPE_WORKSHOP_WAIT_MS=10000 LIASCAPE_STEAM_CM_FIXTURE=$T/cm.json LIASCAPE_STEAM_COMMUNITY=$FAKE exec "$DOTNET" "$DLL" serve > "$T/backend.log" 2>&1) & BP=$!
+(cd /tmp && LIASCAPE_TEST_TRASH_SLOW="$(printf 'k%.0s' $(seq 1 250))=8000" LIASCAPE_TEST_NO_NETWORK=1 LIASCAPE_WORKSHOP_POLL_MS=300 LIASCAPE_WORKSHOP_WAIT_MS=10000 LIASCAPE_STEAM_CM_FIXTURE=$T/cm.json LIASCAPE_STEAM_COMMUNITY=$FAKE exec "$DOTNET" "$DLL" serve > "$T/backend.log" 2>&1) & BP=$!
 for _ in $(seq 1 300); do [ -s "$XDG_CONFIG_HOME/liascape/serve.port" ] && break; kill -0 $BP 2>/dev/null || break; sleep 0.1; done
 [ -s "$XDG_CONFIG_HOME/liascape/serve.port" ] || { wait $BP; echo "backend rc=$?"; BP=""; bad "backend didn't start"; tail -15 "$T/backend.log"; exit 1; }
 U=http://127.0.0.1:$(cat "$XDG_CONFIG_HOME/liascape/serve.port")
@@ -725,7 +726,13 @@ await viaSteam("700000005", "Workshop folder reached through a symlink");
     idx["dfs-ok"] = { title: "dfs-ok", workshopId: GONE }; idx[longKey] = { title: "dfs-long", workshopId: KEEP };
     fs.writeFileSync(`${idxFile}.tmp`, JSON.stringify(idx)); fs.renameSync(`${idxFile}.tmp`, idxFile);
     const both = [await item(GONE), await item(KEEP)];
-    const rF = await fetch(U + "/workshop/delete-from-source", { method: "POST", headers: json, body: JSON.stringify({ items: both }) });
+    // the failing item's trash takes 8 s (LIASCAPE_TEST_TRASH_SLOW, a big batch's): longer than the Undo window, and meanwhile
+    // another unsubscribe starts a drain, which sends every queued id past its hold. The long item's must not be one of them.
+    const pF = fetch(U + "/workshop/delete-from-source", { method: "POST", headers: json, body: JSON.stringify({ items: both }) });
+    await sleep(6500);
+    await fetch(U + "/workshop/unsubscribe-keep", { method: "POST", headers: json, body: JSON.stringify({ workshopId: "960000003" }) });
+    const midDrain = await until(async () => (await subCalls("960000003")).includes("unsubscribe"), 5000);
+    const rF = await pF;
     const bF = await rF.json().catch(() => null);
     out(both.every(Boolean) && rF.status === 200 && JSON.stringify((bF?.failed ?? []).map((f) => f.title)) === '["dfs-long"]' && !!(await item(KEEP)) && !(await item(GONE)),
       "Delete from source of two items, one whose trash entry can't be saved: the answer names it in `failed`, it stays in the library, the other is trashed",
@@ -735,9 +742,9 @@ await viaSteam("700000005", "Workshop folder reached through a symlink");
     await sleep(1000);
     const uq = JSON.parse(fs.readFileSync(`${process.env.XDG_CONFIG_HOME}/liascape/workshop_unsub.json`, "utf8"));
     const queued = [...(uq.Pending ?? []), ...(uq.Blocked ?? [])];
-    out(sentF && (await subCalls(KEEP)).length === 0 && !queued.includes(KEEP),
-      "…its subscription is kept: no unsubscribe sent for it, its id in neither queue list, while the other's unsubscribe is sent",
-      `other: ${(await subCalls(GONE)).join(" ")} | kept: ${(await subCalls(KEEP)).join(" ")} | queue ${JSON.stringify(queued)}`);
+    out(midDrain && sentF && (await subCalls(KEEP)).length === 0 && !queued.includes(KEEP),
+      "…its subscription is kept, even when another drain ran while the batch was still being trashed: no unsubscribe sent for it, its id in neither queue list, while the other's unsubscribe is sent",
+      `drain meanwhile ${midDrain} | other:${(await subCalls(GONE)).join(" ")} | kept: ${(await subCalls(KEEP)).join(" ")} | queue ${JSON.stringify(queued)}`);
   }
   fs.writeFileSync(af, authBefore, { mode: 0o600 });
 }

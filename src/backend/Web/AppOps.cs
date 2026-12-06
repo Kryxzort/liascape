@@ -532,14 +532,20 @@ public static class AppOps
     {
         var ids = items.Where(i => i.WorkshopId != null).Select(i => i.WorkshopId!).Distinct().ToList();
         foreach (var i in items) if (i.WorkshopId != null) SteamTodo.RememberTitle(i.WorkshopId, i.Title); // its Steam to-do entry's name
-        WorkshopUnsubQueue.AddPending(ids, hold: SteamOps.UnsubUndoWindow);
+        // queued (and kept out of auto-import) before the trash starts, held for as long as a trash may take: a drain another
+        // request starts meanwhile never finds them due, so an item that stays can still be taken back out untouched. Its Undo
+        // window starts once the trash is done (DrainAfterUndoWindow). Guard: scripts/test-steam-signin.sh § 2 (presets)
+        WorkshopUnsubQueue.AddPending(ids, hold: TrashHold);
         failed ??= [];
-        var batch = Trash(items, failed: failed);
-        var stay = failed.Where(i => i.WorkshopId != null).Select(i => i.WorkshopId!).ToList();
-        if (stay.Count > 0) { WorkshopUnsubQueue.Withdraw(stay); ids = ids.Except(stay).ToList(); }
-        if (ids.Count > 0) SteamOps.DrainAfterUndoWindow(ids);
-        return batch;
+        try { return Trash(items, failed: failed); }
+        finally
+        {
+            var stay = failed.Where(i => i.WorkshopId != null).Select(i => i.WorkshopId!).ToList();
+            if (stay.Count > 0) { WorkshopUnsubQueue.Withdraw(stay); ids = ids.Except(stay).ToList(); }
+            if (ids.Count > 0) SteamOps.DrainAfterUndoWindow(ids);
+        }
     }
+    private static readonly TimeSpan TrashHold = TimeSpan.FromMinutes(30);
 
     // Soft-delete to trash. The items leave the playlist too (an undo puts them back where they were) —
     // live, so a running rotation never plays a trashed file — and when one was on screen (or about to

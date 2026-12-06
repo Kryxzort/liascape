@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "lint": "node lint/colours.mjs && eslint . && knip",
+    "lint": "node lint/colours.mjs && node lint/trash-keep.mjs && eslint . && knip",
     "knip": "knip",
     "preview": "vite preview"
   },
