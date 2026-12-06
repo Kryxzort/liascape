@@ -1965,7 +1965,8 @@ fn lwe_cache_guard_child() {
     println!("LWE_CACHE_GUARD_LOADED");
 }
 
-/// `liascape-scene-worker --prewarm <dir>` once (one JSON line).
+/// `liascape-scene-worker --prewarm <dir>` once: whether it exited 0, its JSON line, and how long
+/// the process lived on after printing it.
 fn prewarm(dir: &Path, assets: &Path, props: Option<&str>) -> (bool, serde_json::Value, Duration) {
     prewarm_in(dir, assets, props, None)
 }
@@ -1985,19 +1986,37 @@ fn prewarm_in(
     if let Some(p) = props {
         cmd.args(["--props", p]);
     }
+    use std::io::BufRead;
+    let mut child = cmd
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("run the worker");
+    let mut line = String::new();
+    std::io::BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
     let t = std::time::Instant::now();
-    let out = cmd.output().expect("run the worker");
-    let line = String::from_utf8_lossy(&out.stdout);
-    let v = serde_json::from_str(line.trim()).unwrap_or_else(|_| {
-        panic!("no JSON line: {line}{}", String::from_utf8_lossy(&out.stderr))
-    });
-    (out.status.success(), v, t.elapsed())
+    let v = serde_json::from_str(line.trim())
+        .unwrap_or_else(|_| panic!("no JSON line: {line:?} (its stderr is above)"));
+    // how long the process outlived its line: its scene and GPU memory go only with it
+    let status = loop {
+        if let Some(st) = child.try_wait().unwrap() {
+            break st;
+        }
+        if t.elapsed() > Duration::from_secs(5) {
+            let _ = child.kill();
+            break child.wait().unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    (status.success(), v, t.elapsed())
 }
 
 /// `--prewarm` (the player's `worker::prewarm`) builds a real scene offscreen and leaves its warm
-/// mark (`scene::warm`) beside the core's text cache; asked again it finds the mark and ends
-/// before any GL work (`warm: true`). Other user properties are another build. A scene a
-/// worker loaded is warm too, so a prewarm after it plays has nothing to do.
+/// mark (`scene::warm`) beside the core's text cache, and its process exits right after its line
+/// (the scene and its GPU memory go with it); asked again it finds the mark and ends before any
+/// GL work (`warm: true`). Other user properties are another build. A scene a worker loaded is
+/// warm too, so a prewarm after it plays has nothing to do.
 #[test]
 fn real_scene_prewarm_marks_the_scene_warm() {
     let _g = gpu_lock();
@@ -2014,10 +2033,12 @@ fn real_scene_prewarm_marks_the_scene_warm() {
     for f in std::fs::read_dir(lwe_fixture("min-scene")).unwrap().flatten() {
         std::fs::copy(f.path(), scene.join(f.file_name())).unwrap();
     }
-    let (ok, v, _) = prewarm(&scene, &assets, None);
+    let (ok, v, lived) = prewarm(&scene, &assets, None);
     assert!(ok, "{v}");
     assert_eq!(v["warm"], json!(false), "the first is a build: {v}");
     assert!(v["build_ms"].as_f64().is_some(), "{v}");
+    // the build's scene, context and GPU memory go with the process, right after its line
+    assert!(lived < Duration::from_secs(1), "lived on {lived:?} after its line");
     let (ok, v, _) = prewarm(&scene, &assets, None);
     assert!(ok, "{v}");
     assert_eq!(v["warm"], json!(true), "the second finds the mark: {v}");

@@ -1328,7 +1328,11 @@ impl Runtime {
                 sc.set_vram_blank(blank);
             }
         }
-        let need = mode != "off" || (limit > 0.0 && !scenes.is_empty()) || self.vram.hold.is_some();
+        // a prewarm waiting or running is judged by the guard's reading (`prewarm_vram`)
+        let need = mode != "off"
+            || (limit > 0.0 && !scenes.is_empty())
+            || self.vram.hold.is_some()
+            || self.host.prewarm_pending();
         if !need {
             if self.vram.monitor.take().is_some() {
                 self.vram.seen = 0;
@@ -1584,6 +1588,38 @@ impl Runtime {
 
     /// `switch` mode's lighter item for `hello` / `state` (`vram_switch`): `{program, from, to}`
     /// while its rotation shows or brings it, else null.
+    /// The low-VRAM guard's verdict on the next prewarm (`worker::prewarm::VramGate`): none
+    /// under the hold or its switch; else the newest reading's free VRAM less the guard's
+    /// reserve against the next job's need (its scene's most measured VRAM, `VramState::needs`,
+    /// else [`VRAM_SCENE_GUESS_MIB`]). No reading at all (no probe here, the stepped clock, where
+    /// the guard is inert) holds nothing back. Guards: `tests/api.rs`
+    /// `prewarm_waits_for_video_memory`, `tests/program.rs` `prewarm_waits_out_a_low_vram_switch`.
+    fn prewarm_vram(&self) -> crate::worker::prewarm::VramGate {
+        use crate::worker::prewarm::VramGate;
+        if self.vram.hold.is_some() {
+            return VramGate::Held("low VRAM hold");
+        }
+        if self.vram.note.is_some() {
+            return VramGate::Held("low VRAM switch");
+        }
+        if self.stepped() {
+            return VramGate::Unread;
+        }
+        let Some(path) = self.host.prewarm_front() else {
+            return VramGate::Unread;
+        };
+        // The sampler's interval (`vram::INTERVAL`, 1 s) is under the prewarm's settle (2 s of
+        // nothing loading): the reading judged was taken after the last load came up.
+        match &self.vram.last {
+            None => VramGate::Waiting,
+            Some((_, Err(_))) => VramGate::Unread,
+            Some((_, Ok(s))) => VramGate::Room {
+                room_mib: s.free_mib - self.vram.low.reserve().unwrap_or(0.0),
+                need_mib: self.vram.needs.get(path).copied().unwrap_or(VRAM_SCENE_GUESS_MIB),
+            },
+        }
+    }
+
     pub(crate) fn vram_switch_json(&self) -> Value {
         self.vram.note.as_ref().map_or(Value::Null, |n| {
             json!({ "program": n.program, "from": n.from, "to": n.to, "reason": "low_vram" })
@@ -2430,6 +2466,8 @@ impl Runtime {
         // The rotations' scenes are built ahead of their first apply (`worker::prewarm`).
         let programs = &self.programs;
         self.host.prewarm_rotation(|| programs.scene_jobs());
+        let gate = self.prewarm_vram();
+        self.host.set_prewarm_vram(gate);
         self.synced_demand_rev = self.graph.demand_rev();
         self.host
             .sync(&self.gfx, &self.graph, &changes, self.player_paused);

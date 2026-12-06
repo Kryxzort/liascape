@@ -94,9 +94,13 @@ So `SourceHost` keeps a `Prewarm` beside the spare: each scene item of the runni
 (`Programs::scene_jobs`, as the scene it loads, with its `scene_props`) and each `scene.prewarm` is asked for once
 per run, and one at a time a `liascape-scene-worker --prewarm` builds it offscreen (nice 19, the worker's
 low-priority context, the first frame into 1×1) and exits; the scene's first apply is then warm. It starts only
-under the spare's "nothing competes" (2 s of it), with scenes playable, no low-VRAM hold and the player not paused (a
-fullscreen game covering the wallpaper holds it too); one running when that
-stops holding is SIGKILLed and asked again first, one past 120 s is killed and failed. No failure is a crash.
+under the spare's "nothing competes" (2 s of it), with scenes playable, neither the low-VRAM hold nor its switch on,
+and the player not paused (a covering fullscreen game holds it too); one running when that stops
+holding is SIGKILLed and asked again first, one past 120 s is killed and failed. No failure is a crash. A build holds
+its scene's textures until it exits (right after its line): one starts only when the low-VRAM guard's newest
+reading has free VRAM, less the guard's reserve, of at least the scene's need (the most its worker was measured at,
+else the guard's 1024 MiB guess for a scene) + 512 MiB; the guard samples while a prewarm waits, and a job that
+doesn't fit goes to the back. With no reading at all (no probe, the stepped clock) nothing holds it back.
 
 The worker leaves a warm mark (`scene/warm.rs`, `<lwe-shaders>/warm/`) after every load and prewarm, keyed by the
 core library, the NVIDIA module's version, the driver's cache variables, the scene's files, WE's shaders folder and

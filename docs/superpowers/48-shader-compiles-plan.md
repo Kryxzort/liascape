@@ -27,14 +27,13 @@ A prewarmed first apply (`--prewarmed 1`) is as fast as a warm one: 426 / 340 / 
   mark's key holds the NVIDIA module version and the core library); the rest of the library only when played or
   asked for. The backend could ask for the library's scenes, most played first, at idle.
 
-## 2. The prewarm's memory (player; a fork question)
+## 2. A prewarm with no textures (a fork question)
 
-A prewarm holds the scene's whole build, textures included, for under a second: 2921510865 held 3.6 GB playing.
-It doesn't run under the low-VRAM hold, but nothing stops one beside a playing heavy scene.
-- Player side: skip a job whose known need (`VramState::needs`, else the guesses) doesn't fit the free memory, and
-  kill one over `scene_vram_limit_mib` as for a real scene.
-- Fork side (QUESTION for the owner, the fork is theirs): a compile-only build — textures' headers read for their
-  formats (`TEX0FORMAT`, `CPass::shaderFormatOf`), no pixel decode or upload — would need no VRAM at all.
+A prewarm holds the scene's whole build, textures included, for under a second (2921510865 held 3.6 GB playing),
+so it waits for free VRAM of the scene's need + 512 MiB (scene-worker.md § The prewarm), and a heavy scene beside a
+playing one may wait long. QUESTION for the owner (the fork is theirs): a compile-only build — textures' headers
+read for their formats (`TEX0FORMAT`, `CPass::shaderFormatOf`), no pixel decode or upload — would need almost no
+VRAM and could run beside anything.
 
 ## 3. Phase timers (fork patch)
 
@@ -65,6 +64,6 @@ program, `docs/decisions.md` § Fill the shader caches with a hidden build ahead
 
 ## Done when
 
-- 1 and 2 are built (the backend asks at download; a prewarm never pushes a playing scene over the card's memory);
+- 1 is built (the backend asks at download);
 - the owner has answered 2's and 4's fork questions, and what they chose is built and measured;
 - then this file is deleted and its still-true facts moved to `scene-worker.md` / `scene-lwe-core.md`.

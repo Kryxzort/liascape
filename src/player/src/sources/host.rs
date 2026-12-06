@@ -28,7 +28,7 @@ use crate::graph::props::{self, PropValue};
 use crate::graph::{Graph, NodeKind};
 use crate::log::{self, Level};
 use crate::worker::spare::{self, Launch, SharedSpare, Spare};
-use crate::worker::prewarm::{Job as PrewarmJob, Prewarm, Want as PrewarmWant};
+use crate::worker::prewarm::{Job as PrewarmJob, Prewarm, VramGate, Want as PrewarmWant};
 
 /// Observed values mirrored into the graph after every `update` (`Graph::set_observed`).
 /// `kind` too: an `MpvSource` infers image/video from the file (and corrects it after
@@ -333,6 +333,9 @@ pub struct SourceHost {
     prewarm: Prewarm,
     /// When [`prewarm_rotation`](Self::prewarm_rotation) last read the rotations.
     prewarm_scanned: Option<std::time::Instant>,
+    /// The low-VRAM guard's verdict on the next prewarm (the runtime's, each sync:
+    /// [`set_prewarm_vram`](Self::set_prewarm_vram)).
+    prewarm_vram: VramGate,
 }
 
 /// How often the rotations' scene items are offered to the prewarm at most.
@@ -375,6 +378,7 @@ impl SourceHost {
             spare_ran: None,
             prewarm: Prewarm::default(),
             prewarm_scanned: None,
+            prewarm_vram: VramGate::Unread,
         }
     }
 
@@ -398,6 +402,22 @@ impl SourceHost {
         for job in jobs() {
             self.prewarm.request(job);
         }
+    }
+
+    /// The path of the prewarm that starts next (its need is what the VRAM verdict judges).
+    pub fn prewarm_front(&self) -> Option<&str> {
+        self.prewarm.front()
+    }
+
+    /// A prewarm waits or runs (the low-VRAM guard samples for it).
+    pub fn prewarm_pending(&self) -> bool {
+        self.prewarm.pending()
+    }
+
+    /// The low-VRAM guard's verdict on the next prewarm (`Runtime::prewarm_vram`), applied at
+    /// the next [`sync`](Self::sync).
+    pub fn set_prewarm_vram(&mut self, v: VramGate) {
+        self.prewarm_vram = v;
     }
 
     /// The `workers` probe's `prewarm` entry (`worker::prewarm::Prewarm::info`).
@@ -477,7 +497,11 @@ impl SourceHost {
                     .filter(|a| !a.is_empty())
                     .map(str::to_string),
                 quiet,
-                suspended: self.suspend_new,
+                vram: if self.suspend_new {
+                    VramGate::Held("low VRAM hold")
+                } else {
+                    self.prewarm_vram
+                },
                 paused: self.player_paused,
             },
             now,

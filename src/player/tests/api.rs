@@ -14320,6 +14320,151 @@ fn prewarm_builds_scenes_ahead_and_yields_to_an_apply() {
     assert!(done["ms"].as_f64().unwrap() < 1500.0, "ended before the build's sleep: {done}");
 }
 
+/// Wait (real clock, ≤ `limit`) for a `name` event about `path`; everything received is kept.
+fn wait_prewarm(
+    c: &mut Client,
+    seen: &mut Vec<Value>,
+    name: &str,
+    path: &str,
+    limit: Duration,
+) -> Value {
+    let t = Instant::now();
+    loop {
+        seen.extend(c.drain_events());
+        if let Some(e) = seen.iter().find(|e| e["event"] == name && e["path"] == json!(path)) {
+            return e.clone();
+        }
+        assert!(t.elapsed() < limit, "no {name} for {path} within {limit:?}: {seen:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// No `name` event about `path` arrives for `d` (real clock).
+fn no_prewarm(c: &mut Client, seen: &mut Vec<Value>, name: &str, path: &str, d: Duration) {
+    std::thread::sleep(d);
+    seen.extend(c.drain_events());
+    assert!(
+        !seen.iter().any(|e| e["event"] == name && e["path"] == json!(path)),
+        "{name} for {path}: {seen:?}"
+    );
+}
+
+/// The prewarm's memory bound (`Runtime::prewarm_vram`): one starts only when the low-VRAM
+/// guard's reading leaves free VRAM, less its reserve, of at least the scene's need + 512 MiB —
+/// the guess for a scene never measured (1024 MiB: 1500 free is too little, 1600 enough), the
+/// most a played scene's worker was measured at (3000 MiB: 3400 too little, 3600 enough). A
+/// finished prewarm keeps nothing: its process is gone and the pool holds no pid.
+#[test]
+fn prewarm_waits_for_video_memory() {
+    let Some((srv, file)) = vram_serve_with(&[
+        ("LIASCAPE_PLAYER_PREWARM_TIMING", Path::new("100,20000")),
+    ]) else {
+        return;
+    };
+    let mut c = srv.client();
+    c.ok("subscribe", json!({"topics": ["worker.prewarm", "vram."]}));
+    let mut seen = Vec::new();
+    let mut spec = synth(Pattern::Solid);
+    spec.rgb = [40, 200, 90];
+    let prewarm_of = |c: &mut Client| c.ok("probe", json!({"name": "workers"}))["prewarm"].clone();
+
+    // never measured: the guess
+    write_vram(&file, 1500.0, &[]);
+    let a = s(&common::synthetic_scene("pwv-a", &spec)).to_string();
+    assert_eq!(c.ok("scene.prewarm", json!({"path": a}))["queued"], json!(true));
+    no_prewarm(&mut c, &mut seen, "worker.prewarm_started", &a, Duration::from_millis(1500));
+    let pw = prewarm_of(&mut c);
+    assert_eq!(pw["why"], json!("not enough video memory"), "{pw}");
+    let vram = (&pw["vram"]["room_mib"], &pw["vram"]["need_mib"]);
+    assert_eq!(vram, (&json!(1500.0), &json!(1024.0)), "{pw}");
+    write_vram(&file, 1600.0, &[]);
+    let five = Duration::from_secs(5);
+    let started = wait_prewarm(&mut c, &mut seen, "worker.prewarm_started", &a, five);
+    wait_prewarm(&mut c, &mut seen, "worker.prewarm_done", &a, Duration::from_secs(10));
+    // nothing kept: the process is gone and the pool holds no pid
+    let pid = started["pid"].as_u64().unwrap();
+    wait_for(Duration::from_secs(2), "the prewarm's process to go", || {
+        (!pid_alive(pid)).then_some(())
+    });
+    assert!(!Path::new(&format!("/proc/{pid}")).exists(), "reaped, not a zombie");
+    let pw = prewarm_of(&mut c);
+    assert_eq!((&pw["state"], &pw["pid"]), (&json!("idle"), &Value::Null), "{pw}");
+
+    // measured: a scene that played, its worker seen at 3000 MiB
+    write_vram(&file, 6000.0, &[]);
+    let b_dir = common::synthetic_scene("pwv-b", &spec);
+    let b = s(&b_dir);
+    let sb = c.ok("create", json!({"kind": "source", "props": {"kind": "scene", "path": b}}))["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    show_all(&mut c, &sb);
+    wait_playing(&mut c, &sb, 0.5);
+    let wpid = worker_of(&mut c, &sb)["pid"].as_u64().unwrap();
+    write_vram(&file, 6000.0, &[(wpid, 3000.0)]);
+    wait_for(Duration::from_secs(3), "the scene's VRAM to be measured", || {
+        let v = vram_probe(&mut c);
+        let scenes = v["scenes"].as_array().cloned().unwrap_or_default();
+        scenes
+            .iter()
+            .any(|w| w["id"] == json!(sb) && w["used_mib"] == json!(3000.0))
+            .then_some(())
+    });
+    c.ok("destroy", json!({"id": sb}));
+    write_vram(&file, 3400.0, &[]);
+    // asked once the guard read it: a prewarm is judged by the guard's newest reading
+    wait_for(Duration::from_secs(3), "the guard to read 3400 MiB free", || {
+        (vram_probe(&mut c)["sample"]["free_mib"] == json!(3400.0)).then_some(())
+    });
+    assert_eq!(c.ok("scene.prewarm", json!({"path": b}))["queued"], json!(true));
+    no_prewarm(&mut c, &mut seen, "worker.prewarm_started", &b, Duration::from_millis(1500));
+    let pw = prewarm_of(&mut c);
+    assert_eq!(pw["vram"]["need_mib"], json!(3000.0), "its measured need: {pw}");
+    write_vram(&file, 3600.0, &[]);
+    wait_prewarm(&mut c, &mut seen, "worker.prewarm_done", &b, Duration::from_secs(10));
+}
+
+/// Under the low-VRAM hold (`pause` mode here) a prewarm building when it engages is stopped and
+/// none starts while it holds (`why: low VRAM hold`); once it lets go the prewarm runs again.
+#[test]
+fn prewarm_waits_out_a_low_vram_hold() {
+    // builds take 1.5 s (`prewarm_sleep_ms`): long enough for the hold to meet one
+    let Some((srv, file)) = vram_serve_with(&[
+        ("LIASCAPE_PLAYER_PREWARM_TIMING", Path::new("100,20000")),
+        ("LIASCAPE_SCENE_WORKER_TEST", Path::new("prewarm_sleep_ms:1500")),
+    ]) else {
+        return;
+    };
+    let mut c = srv.client();
+    c.ok("subscribe", json!({"topics": ["worker.prewarm", "vram."]}));
+    let mut seen = Vec::new();
+    let mut spec = synth(Pattern::Solid);
+    spec.rgb = [40, 200, 90];
+    let prewarm_of = |c: &mut Client| c.ok("probe", json!({"name": "workers"}))["prewarm"].clone();
+    c.ok("set", json!({"path": "player.vram_low_mode", "value": "pause"}));
+    let (_v, _sc) = video_and_scene(&mut c, "pwv-hold");
+    let d = s(&common::synthetic_scene("pwv-d", &spec)).to_string();
+    assert_eq!(c.ok("scene.prewarm", json!({"path": d}))["queued"], json!(true));
+    wait_prewarm(&mut c, &mut seen, "worker.prewarm_started", &d, Duration::from_secs(5));
+    write_vram(&file, 300.0, &[]);
+    wait_event(&mut c, &mut seen, "vram.held", Duration::from_secs(5));
+    wait_prewarm(&mut c, &mut seen, "worker.prewarm_stopped", &d, Duration::from_secs(3));
+    std::thread::sleep(Duration::from_millis(1500));
+    seen.extend(c.drain_events());
+    let starts = |seen: &[Value]| {
+        seen.iter()
+            .filter(|e| e["event"] == json!("worker.prewarm_started") && e["path"] == json!(d))
+            .count()
+    };
+    assert_eq!(starts(&seen), 1, "none starts under the hold: {seen:?}");
+    let pw = prewarm_of(&mut c);
+    assert_eq!(pw["why"], json!("low VRAM hold"), "{pw}");
+    write_vram(&file, 6000.0, &[]);
+    wait_event(&mut c, &mut seen, "vram.released", Duration::from_secs(8));
+    wait_prewarm(&mut c, &mut seen, "worker.prewarm_done", &d, Duration::from_secs(10));
+    assert_eq!(starts(&seen), 2, "asked again once the hold let go");
+}
+
 /// A spare's death is nobody's crash: killed again and again it is replaced each time (after a
 /// short backoff), while the playing scene keeps its worker, no restart counted, no crash
 /// record, no `source.broken`. A scene applied while the player is paused takes the spare too.

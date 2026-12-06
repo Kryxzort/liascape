@@ -2474,6 +2474,8 @@ fn switched_rig(tag: &str, props: Value) -> Option<(Serve, Client, PathBuf, Vec<
             ("LIASCAPE_PLAYER_ALLOW_SYNTHETIC_SCENES", "1"),
             ("LIASCAPE_PLAYER_VRAM_PROBE", &probe),
             ("LIASCAPE_PLAYER_VRAM_TIMING", "50,300,600,200,1000,1000"),
+            // the prewarm settles in 100 ms (`prewarm_waits_out_a_low_vram_switch`)
+            ("LIASCAPE_PLAYER_PREWARM_TIMING", "100,20000"),
         ],
         "real",
     )?;
@@ -2507,6 +2509,41 @@ fn switched_rig(tag: &str, props: Value) -> Option<(Serve, Client, PathBuf, Vec<
         c.named("vram.released").iter().any(|e| e["reason"] == "switched")
     });
     Some((srv, c, file, items))
+}
+
+/// The prewarm (`worker::prewarm`) never builds while `switch` mode's lighter item plays in a
+/// held scene's place (`hello.vram_switch`), even with memory free again (`why: low VRAM
+/// switch`); once the rotation moves on and the note ends, it builds.
+#[test]
+fn prewarm_waits_out_a_low_vram_switch() {
+    let Some((_srv, mut c, file, _items)) =
+        switched_rig("pwswitch", json!({"mode": "timer", "interval_ms": 60000}))
+    else {
+        return;
+    };
+    c.ok("subscribe", json!({"topics": ["worker.prewarm"]}));
+    assert!(!c.ok("hello", json!({}))["vram_switch"].is_null(), "the switch's note is on");
+    write_vram(&file, 6000.0, &[]);
+    let d = synth_scene("prog-pwswitch-d", [90, 90, 200]);
+    assert_eq!(c.ok("scene.prewarm", json!({"path": d}))["queued"], json!(true));
+    // subscribed only now: every start seen is one during the switch (the rotation's own scenes
+    // are queued too, the 100 ms settle long past)
+    for _ in 0..30 {
+        std::thread::sleep(Duration::from_millis(50));
+        c.ok("state", json!({}));
+    }
+    let started = c.named("worker.prewarm_started");
+    assert!(started.is_empty(), "built during the switch: {started:?}");
+    let pw = c.ok("probe", json!({"name": "workers"}))["prewarm"].clone();
+    assert_eq!(pw["why"], json!("low VRAM switch"), "{pw}");
+    c.ok("program.next", json!({"id": "prog:main"}));
+    wait_real(&mut c, Duration::from_secs(5), "the note to end", |c| {
+        !c.named("vram.switch_ended").is_empty()
+    });
+    wait_real(&mut c, Duration::from_secs(10), "the prewarm once the switch ended", |c| {
+        c.named("worker.prewarm_done").iter().any(|e| e["path"] == json!(d))
+    });
+    let _ = std::fs::remove_file(&file);
 }
 
 /// `switch` mode's note ends once something that isn't the rotation's plays (the program goes

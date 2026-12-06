@@ -12,11 +12,19 @@
 //!
 //! **When.** Only while nothing competes, as the spare's refill ([`Want::quiet`]: no scene
 //! loading, no video before its first frame, no async open, no transition in flight) for
-//! [`Timing::settle`], scenes can play here, the low-VRAM hold isn't on and the player isn't
-//! paused (by the user or a hold: a fullscreen game covering the wallpaper). One that runs when
-//! that stops holding is killed at once and asked again first (`worker.prewarm_stopped`): an
-//! apply never shares the machine with a hidden build. Past [`Timing::limit`] it is killed and
-//! counted failed. A failure is never a crash of anything: nothing is restarted or marked.
+//! [`Timing::settle`], scenes can play here, neither the low-VRAM hold nor its switch is on and
+//! the player isn't paused (by the user or a hold: a fullscreen game covering the wallpaper).
+//! One that runs when that stops holding is killed at once and asked again first
+//! (`worker.prewarm_stopped`): an apply never shares the machine with a hidden build. Past
+//! [`Timing::limit`] it is killed and counted failed. A failure is never a crash of anything:
+//! nothing is restarted or marked.
+//!
+//! **Memory.** A build holds its scene's textures until the process exits, right after its first
+//! frame. So one starts only when the low-VRAM guard's newest reading leaves room for it: free
+//! VRAM less the guard's reserve ≥ the scene's need (its most measured VRAM, else the guard's
+//! guess for a scene) + [`VRAM_MARGIN_MIB`] ([`VramGate`], `Runtime::prewarm_vram`). The guard
+//! samples while a prewarm waits; with no reading at all (no probe on this machine, the stepped
+//! clock) nothing holds it back. A job that doesn't fit goes to the back of the queue.
 
 use std::collections::{HashSet, VecDeque};
 use std::io::Read;
@@ -31,6 +39,46 @@ use crate::log::{self, Level};
 /// The most jobs one run asks for (a program's item cap): past it a new one is refused, so the
 /// pool stays bounded (`probe loop` → `bounds`).
 pub const KNOWN_MAX: usize = crate::graph::props::PROGRAM_ITEMS_MAX;
+
+/// What a prewarm leaves free beyond its scene's need: the margin a playing scene keeps.
+pub const VRAM_MARGIN_MIB: f64 = 512.0;
+
+/// What the low-VRAM guard says about memory for the next prewarm (`Runtime::prewarm_vram`).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub enum VramGate {
+    /// No reading to judge by (no probe on this machine, the stepped clock): nothing holds a
+    /// prewarm back.
+    #[default]
+    Unread,
+    /// The guard samples but has no reading yet.
+    Waiting,
+    /// The low-VRAM hold or its switch is on (`low VRAM hold` / `low VRAM switch`): none starts,
+    /// a running one is stopped.
+    Held(&'static str),
+    /// Free VRAM less the guard's reserve, and the next job's need (MiB).
+    Room { room_mib: f64, need_mib: f64 },
+}
+
+impl VramGate {
+    /// The next job may start.
+    pub fn fits(&self) -> bool {
+        match *self {
+            VramGate::Unread => true,
+            VramGate::Room { room_mib, need_mib } => room_mib >= need_mib + VRAM_MARGIN_MIB,
+            VramGate::Waiting | VramGate::Held(_) => false,
+        }
+    }
+
+    fn to_json(self) -> Value {
+        match self {
+            VramGate::Unread => json!("unread"),
+            VramGate::Waiting => json!("waiting"),
+            VramGate::Held(why) => json!(why),
+            VramGate::Room { room_mib, need_mib } => json!({
+                "room_mib": room_mib, "need_mib": need_mib, "margin_mib": VRAM_MARGIN_MIB}),
+        }
+    }
+}
 
 /// `LIASCAPE_PLAYER_PREWARM_TIMING=<settle_ms>,<limit_ms>` (tests).
 pub const TIMING_ENV: &str = "LIASCAPE_PLAYER_PREWARM_TIMING";
@@ -98,8 +146,8 @@ pub struct Want {
     pub assets: Option<String>,
     /// Nothing competes (the spare's `Want::quiet`).
     pub quiet: bool,
-    /// The low-VRAM hold is on.
-    pub suspended: bool,
+    /// Memory for the next job (the low-VRAM guard's reading, its hold and switch).
+    pub vram: VramGate,
     /// The player is paused (the user's pause, or a hold: a fullscreen game covering the
     /// wallpaper must not meet a hidden scene build).
     pub paused: bool,
@@ -128,6 +176,8 @@ pub struct Prewarm {
     running: Option<Running>,
     quiet_since: Option<Instant>,
     why: &'static str,
+    /// The memory verdict the last [`maintain`](Self::maintain) had (the probe's `vram`).
+    vram: VramGate,
     stats: Stats,
 }
 
@@ -146,11 +196,22 @@ impl Prewarm {
             running: None,
             quiet_since: None,
             why: "nothing to warm",
+            vram: VramGate::Unread,
             stats: Stats::default(),
         }
     }
 
     /// Queue `job` unless it was asked for already this run; `true` = queued.
+    /// The path of the job that starts next: its need is what [`VramGate::Room`] judges.
+    pub fn front(&self) -> Option<&str> {
+        self.queue.front().map(|j| j.path.as_str())
+    }
+
+    /// A prewarm waits or runs: the low-VRAM guard samples for it.
+    pub fn pending(&self) -> bool {
+        self.running.is_some() || !self.queue.is_empty()
+    }
+
     pub fn request(&mut self, job: Job) -> bool {
         if self.known.len() >= KNOWN_MAX || !self.known.insert(job.id()) {
             return false;
@@ -163,8 +224,10 @@ impl Prewarm {
     /// (the loop) thread, so the worker's death signal follows the player; a kill goes to the
     /// reaper thread.
     pub fn maintain(&mut self, want: &Want, now: Instant) {
-        let may = want.launch.is_some() && !want.suspended && !want.paused && want.quiet;
-        if !want.quiet || want.suspended || want.paused {
+        self.vram = want.vram;
+        let held = matches!(want.vram, VramGate::Held(_));
+        let may = want.launch.is_some() && !held && !want.paused && want.quiet;
+        if !want.quiet || held || want.paused {
             self.quiet_since = None;
         } else if self.quiet_since.is_none() {
             self.quiet_since = Some(now);
@@ -204,8 +267,8 @@ impl Prewarm {
         }
         self.why = if want.launch.is_none() {
             "scenes can't play"
-        } else if want.suspended {
-            "low VRAM"
+        } else if let VramGate::Held(why) = want.vram {
+            why
         } else if want.paused {
             "the player is paused"
         } else if !want.quiet {
@@ -217,6 +280,14 @@ impl Prewarm {
             .is_some_and(|t| now.saturating_duration_since(t) < self.timing.settle)
         {
             "settling"
+        } else if want.vram == VramGate::Waiting {
+            "waiting for a VRAM reading"
+        } else if !want.vram.fits() {
+            // the guard judged the front job: a lighter one behind it may fit at the next sync
+            if let Some(j) = self.queue.pop_front() {
+                self.queue.push_back(j);
+            }
+            "not enough video memory"
         } else {
             ""
         };
@@ -351,6 +422,7 @@ impl Prewarm {
             "pid": self.pid(),
             "age_ms": r.map(|r| now.saturating_duration_since(r.started).as_secs_f64() * 1e3),
             "why": if r.is_some() { "" } else { self.why },
+            "vram": self.vram.to_json(),
             "queued": self.queue.iter().map(|j| j.path.clone()).collect::<Vec<_>>(),
             "started": self.stats.started,
             "built": self.stats.built,

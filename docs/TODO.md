@@ -78,9 +78,9 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        player). Plan: `docs/superpowers/48-shader-compiles-plan.md`. Done: `--preload`, the fork's texture upload
        context, the spare worker, and the prewarm (a rotation's scenes and `scene.prewarm` built hidden ahead of their
        first apply). Left, in the plan: (1) the backend asks `scene.prewarm` when a scene downloads or imports, and
-       for the library after a driver or core update; (2) a prewarm never pushes a playing scene over the card's
-       memory (skip what doesn't fit, `scene_vram_limit_mib`; QUESTION for the owner: a compile-only build in the
-       fork, no textures uploaded); (3) the phase timers back as a fork patch; (4) QUESTION for the owner: one program
+       for the library after a driver or core update; (2) QUESTION for the owner: a compile-only build in the fork, no
+       textures uploaded, so a prewarm needs almost no video memory and need not wait for room (it waits for the
+       scene's need + 512 MiB now); (3) the phase timers back as a fork patch; (4) QUESTION for the owner: one program
        per distinct pair and parallel links in the fork, for a scene applied before its prewarm (NVIDIA's part of a
        first-ever load is 98–210 ms). 2921510865 (3.6 GB of VRAM) wasn't measured beside a busy desktop. Not worth it (tried):
        caching the units' preprocessing. Since fork patch 0133 it costs 28 ms of 3042492564's build, 21 of 3163060610's,
