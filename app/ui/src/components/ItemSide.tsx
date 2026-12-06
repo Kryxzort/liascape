@@ -710,12 +710,14 @@ function BaseNotice({ item, reason, closing, arrive }: { item: LibraryItem; reas
   const baseId = reason === NEEDS_BASE ? item.baseWorkshopId ?? null : null;
   const ownCopy = item.subscribed === false;
   const [route, setRoute] = useState<OneOffRoute | null>(null);
+  // the route follows the download mode and the sign-in, as the Download menu's does: either changing asks again
+  const routeKey = useStore((s) => `${String(s.settings?.workshopDownloadMode)}|${s.steam?.usable ?? (s.steam?.signedIn && !s.steam?.rejected)}`);
   useEffect(() => {
     if (!baseId || !ownCopy) return;
     let alive = true;
     api.workshopOneOff().then((r) => { if (alive) setRoute(r); }).catch(() => { if (alive) setRoute({ route: null, missing: null }); });
     return () => { alive = false; };
-  }, [baseId, ownCopy]);
+  }, [baseId, ownCopy, routeKey]);
   const oneOff = ownCopy && !!route?.route;
   const ws = useStore((s) => s.sources.find((x) => x.supportsTagFilter && x.available)?.index ?? null);
   const blocked = useStore((s) => (baseId ? actionBlocked(s.settings, s.steam, oneOff ? "oneOff" : "download") : null));

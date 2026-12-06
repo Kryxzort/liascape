@@ -300,13 +300,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       before the page repainted after `pixel-centre.js` changed its style (it waits 120 ms): check, then wait for a
       frame drawn after the change. `icon:centre:library` failed once the same way ("no glyph pixels" on the playlist
       bar's Playlist settings at 840×700, in one of the two).
-- [ ] A preset's "Download it again" (the sidebar's needs-base notice, `BaseNotice` in `components/ItemSide.tsx`) reads
-      its one-off route once when it opens and never again: a download-mode change or a sign-out under the open sidebar
-      keeps the old route, so a one-off read under "Use the Steam app" shows disabled "Sign in to Steam to download without
-      subscribing" after a switch to "Subscribe with Steam login" signed out, where a fresh read gives a plain download
-      (the item's Steam page). Ask again when the mode or the sign-in changes, as the sidebar's Download menu does
-      (`routeKey`). Guard: probe-sidebar `lib:preset:needsBase` (a GET /workshop/one-off after the change; its pp1 check
-      keeps the signed-in route answered after the sign-out, so answer it as the backend would: no route).
 - [ ] Text that changes in place pops, against design.md's "content changes slide or cross-fade … numbers and bars
       ease" (only `components/SideTitle.tsx` does it). Add two shared primitives in `components/`: a `SwapText` (keyed on
       the value: the old line leaves and the new arrives with a short slide or cross-fade, width morphing on the soft

@@ -4034,6 +4034,16 @@ app.whenReady().then(async () => {
           v.push(`pp1's one-off after a sign-out under "subscribe": ${J(blk)}, want disabled with the reason`);
         if (n3 !== n2) v.push("the disabled button sent a download");
         if (mode === "on") await shot("needsbase-blocked");
+        // the open notice asks for its route again when the mode or the sign-in changes (the sidebar's Download menu does the same):
+        // the mode goes to "steamapp" and Steam signs in then out under the open sidebar, the backend now answering no route.
+        // Guard: probe-sidebar lib:preset:needsBase
+        const ooff = `window.__reqs.filter(([m, p]) => m === "GET" && p === "/workshop/one-off").length`;
+        const o0 = await js(ooff);
+        await js(`window.__oneOff = { route: null, missing: null }; window.__fakeWs("settings-changed", { workshopDownloadMode: "steamapp" }); window.__fakeWs("steam-status", ${J(OUT)})`); await sleep(500);
+        const o1 = await js(ooff), after = await page(btnState);
+        console.log(`        pp1 after a mode change and sign-out: ${J(after)}, one-off reads ${o0} -> ${o1}`);
+        if (o1 <= o0) v.push(`the open notice read /workshop/one-off ${o1 - o0} more times after a mode change and sign-out, want a fresh read`);
+        if (after.kind !== "download" || after.off || after.dis || after.why) v.push(`pp1 after a mode change and sign-out (no route): ${J(after)}, want a plain download, on`);
         await js(`window.__fakeWs("steam-status", ${J(steam0)}); window.__fakeWs("settings-changed", { workshopDownloadMode: "steamapp" })`); await sleep(300);
         await page(`window.__oneOff = { route: null, missing: "Steam isn't running" }; await m.closeAll(); await m.openSide("pp1"); await m.sleep(600);`);
         const k1 = await page(`return m.side().querySelector("[data-preset-get]")?.dataset.presetGet ?? null;`);
