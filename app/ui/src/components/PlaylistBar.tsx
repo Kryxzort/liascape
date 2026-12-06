@@ -28,6 +28,7 @@ import { useMotion } from "./motion";
 import { usePresence } from "../hooks/usePresence";
 import { revealCard } from "../hooks/gridKeys";
 import { Tip } from "./Tip";
+import { EaseNumber } from "./EaseNumber";
 
 // The hovered item is the ROW's state (the hover must survive the gaps between playlist items):
 // entering an item hovers it, the 10 px gaps between items keep the last one, and leaving the row (or the empty space past
@@ -249,7 +250,7 @@ export function PlaylistBar() {
         <button className={`mini pl-fold${collapsed ? " folded" : ""}`} aria-label={collapsed ? "Expand" : "Collapse"} aria-expanded={!collapsed}
           onClick={() => { hv.set(null); setSetting("isPlaylistBarCollapsed", !collapsed); }}><ChevronDown size={16} className="pl-chev" /></button>
         <span className="playlist-bar-label">PLAYLIST</span>
-        <span className="playlist-bar-count">{playlist.length}</span>
+        <EaseNumber className="playlist-bar-count" value={playlist.length} />
         <button className="mini ico" title="Playlist settings" onClick={() => setShowSettings(true)}><SlidersHorizontal size={15} /></button>
         <button className="mini ico" title="Save playlist" onClick={() => setShowSave(true)}><Save size={15} /></button>
         <button className="mini ico" title="Load playlist" onClick={() => setShowLoad(true)}><FolderFlap size={15} /></button>

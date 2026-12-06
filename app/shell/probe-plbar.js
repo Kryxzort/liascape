@@ -16,6 +16,10 @@
 //   bar:playCold     Play while the player isn't running (the backend starts it again): the bar shows the playlist's item
 //                    when it plays, and "Starting" holds until then, never ending on the restarted player's word about
 //                    what it brought back
+//   text:count:<m>   the bar's count (components/EaseNumber.tsx) changes in place, never pops: a step of one rolls (the old number
+//                    leaves upwards, the new rises in, in-between opacities; motion off: only a cross-fade, nothing moves), a
+//                    jump of four counts through the numbers between without passing either end and the text is only ever the
+//                    true number (motion on, motion off, prefers-reduced-motion); picture plbar-text-count-on.png
 // The dock cells (bar:gap … bar:sweepCost, bar:shape) run at Thumbnail shape Square, then again as `<cell>:wide` at
 // Widescreen; their magnification thresholds are fractions of the item's measured full magnification.
 // Real input events (webContents.sendInputEvent), not synthetic DOM events: :hover and the wheel listener see them as a user's.
@@ -29,7 +33,7 @@ const path = require("path");
 const E = process.env;
 const U = E.LIASCAPE_URL;
 const { withToken, authHeaders } = require("./api-auth"); // the backend's API token (.claude/rules/backend/api.md § Security)
-const { SAMPLE, judge, brief } = require("./motion-off");
+const { SAMPLE, judge, brief, SWAP_SAMPLE, judgeSwap, judgeCount } = require("./motion-off");
 const K = JSON.parse(E.LIASCAPE_CLIPS);
 const OUT = E.LIASCAPE_OUT;
 const ONLY = require("./cell-filter")(E); // --only, and on a parallel stack its share of the cells (cell-filter.js)
@@ -601,6 +605,46 @@ app.whenReady().then(async () => {
         return v;
       } finally { await post("/stop"); }
     });
+    // EaseNumber on the bar's count: a step of one rolls, a jump counts through the numbers between; the playlist is changed
+    // from outside (the backend's playlist-changed event), as another window or the CLI would
+    for (const mode of ["on", "off", "reduced"]) {
+      await cell(`text:count:${mode} — the playlist bar's count rolls and counts in place (motion ${mode}), never a pop`, async () => {
+        const v = [], J = JSON.stringify, CNT = ".playlist-bar-count";
+        const emu = async (on) => { const d = win.webContents.debugger; if (!d.isAttached()) d.attach("1.3");
+          await d.sendCommand("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: on ? "reduce" : "" }] }); };
+        const count = () => page(`return document.querySelector(${J(CNT)})?.textContent ?? null`);
+        const set = (n) => post("/playlist/state", { videoPaths: K.slice(0, n), settings: null, name: null });
+        const seen = (fr) => fr.map((f) => f[1]).filter((x, i, a) => x != null && x !== a[i - 1]).join(" ");
+        const change = async (n, shotAs) => {
+          const fr = page(`return await ${SWAP_SAMPLE(CNT, 1200)}`);
+          await sleep(200); await set(n);
+          if (shotAs) { await sleep(110); await shot(shotAs); }
+          return fr;
+        };
+        try {
+          await setSettings({ morphs: mode !== "off" }); await emu(mode === "reduced");
+          await win.loadURL(withToken(U + "/"));
+          for (let i = 0; i < 100 && (await count()) !== String(K.length); i++) await sleep(100);
+          // the first count (0 → n on load) has settled: the box holds its own words again
+          for (let i = 0; i < 50 && !(await page(`return !!document.querySelector(${J(CNT + " .swaptxt")})`)); i++) await sleep(100);
+          await sleep(700);
+          if ((await count()) !== String(K.length)) return [`the bar's count reads ${J(await count())}, want ${K.length} — proved nothing`];
+          if ((await page(`return document.documentElement.classList.contains("no-motion")`)) !== (mode !== "on")) return [":root.no-motion doesn't follow the setting — proved nothing"];
+          const motion = mode === "on", n = K.length;
+          const roll = await change(n - 1, motion ? `text-count-${mode}` : null);
+          v.push(...judgeSwap(`${mode}: ${n} → ${n - 1}`, roll, String(n), String(n - 1), { motion, morph: false }));
+          console.log(`        roll: ${seen(roll)}; new line opacity ${brief(roll.map((f) => [f[0], f[2]]))}`);
+          const down = await change(0);
+          v.push(...judgeCount(`${mode}: ${n - 1} → 0`, down, n - 1, 0, { motion }));
+          console.log(`        down: ${seen(down)}`);
+          const up = await change(n);
+          v.push(...judgeCount(`${mode}: 0 → ${n}`, up, 0, n, { motion }));
+          console.log(`        up: ${seen(up)}`);
+          if ((await count()) !== String(n)) v.push(`at the end the count reads ${J(await count())}, want ${n}`);
+          return v;
+        } finally { await emu(false); await setSettings({ morphs: true }); await post("/playlist/state", { videoPaths: K, settings: null, name: null }); }
+      });
+    }
   } catch (e) {
     results.push({ name: "setup", v: [e.message] });
     console.log(`ERROR setup: ${e.message}`);
