@@ -301,10 +301,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       (the item's Steam page). Ask again when the mode or the sign-in changes, as the sidebar's Download menu does
       (`routeKey`). Guard: probe-sidebar `lib:preset:needsBase` (a GET /workshop/one-off after the change; its pp1 check
       keeps the signed-in route answered after the sign-out, so answer it as the backend would: no route).
-- [ ] An item trashed outside this page (`POST /library/trash` from another window or client) never reaches an open
-      page: `AppOps.Trash` (`src/backend/Web/AppOps.cs`) broadcasts nothing, so the Library keeps the card and the live
-      background (`components/WallpaperBg.tsx`) a removed video until the next library read. Broadcast `library-synced`
-      on a trash and an undo. Guard: probe-settings `bg:removed` with the trash posted by the probe.
 - [ ] Text that changes in place pops, against design.md's "content changes slide or cross-fade … numbers and bars
       ease" (only `components/SideTitle.tsx` does it). Add two shared primitives in `components/`: a `SwapText` (keyed on
       the value: the old line leaves and the new arrives with a short slide or cross-fade, width morphing on the soft

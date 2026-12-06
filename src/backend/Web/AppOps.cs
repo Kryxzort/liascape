@@ -568,7 +568,10 @@ public static class AppOps
         if (playing != null) StopOrAdvanceAfterDelete(playing, del, pl, off);
         else if (pl != null && removed.Count > 0)
             SavePlaylistState(new CustomPlaylist { VideoPaths = pl.VideoPaths.Where(p => !del.Contains(p)).ToList(), Settings = pl.Settings, Name = pl.Name });
-        if (off.Count > 0) EventBus.Broadcast("library-synced", new { count = 0 }); // the Library greys them out
+        // every open page re-reads the library (the Library drops the cards, the live background a removed video, a base's
+        // presets grey out), the one that trashed too: its own read comes back equal (`keepSame`), so nothing flickers.
+        // Guard: probe-settings bg:removedOutside
+        EventBus.Broadcast("library-synced", new { count = 0 });
         return batchDir;
     }
 
@@ -718,12 +721,11 @@ public static class AppOps
             if (!paths.SequenceEqual(pl.VideoPaths))
                 SavePlaylistState(new CustomPlaylist { VideoPaths = paths, Settings = pl.Settings, Name = pl.Name });
         }
-        // a base scene back: its presets play again (the rotation's `skip` flags, the Library's greyed cards)
-        if (PresetsOf(batch.Items).Count > 0)
-        {
-            LiascapePlayerProgram.PushItems();
-            EventBus.Broadcast("library-synced", new { count = 0 });
-        }
+        // a base scene back: its presets play again (the rotation's `skip` flags)
+        if (PresetsOf(batch.Items).Count > 0) LiascapePlayerProgram.PushItems();
+        // the cards come back in every open page (the one that undid too: its own read comes back equal).
+        // Guard: probe-settings bg:removedOutside
+        EventBus.Broadcast("library-synced", new { count = 0 });
         // undoing a "Delete from Source" un-queues the unsubscribe (a no-op for a plain delete), like the old app — and one
         // Steam already carried out is undone too: subscribed again (else the item comes back while Steam deletes its folder)
         var resub = new List<string>();

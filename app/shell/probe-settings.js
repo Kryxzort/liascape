@@ -43,6 +43,8 @@
 //   bg:removed        the background behind every tab, a played video deleted in the Library (Ctrl-click, Delete): the
 //                     background leaves it for another library video (on screen, a frame decoded), and with every video
 //                     deleted it goes dark (no video); Undo puts the library back
+//   bg:removedOutside the same video trashed by a POST /library/trash the page didn't make (another window, a client): the open
+//                     Library drops its card and the background leaves the video; the POST /library/undo brings the card back
 //   bg:fileGone       the playing video's file deleted under it: a fresh load shows another library video, not the
 //                     vanished file's error
 //   vram:stopShows    "Stopped scene shows" (Expert) sits right under the video memory cap and only while the
@@ -1752,6 +1754,41 @@ app.whenReady().then(async () => {
           // a library left without its videos breaks whatever runs after: an error, never a quiet PASS
           if (r.status !== 200 || !back) throw new Error(`cleanup: Undo (${r.status}) didn't bring back every deleted video (${J(undo)})`);
         }
+      }
+    });
+
+    await cell("bg:removedOutside — a trash posted outside the page reaches the open Library and the background; its undo brings the card back", async () => {
+      const v = [];
+      const box = {};
+      let undo = false;
+      const card = (t) => js(`return !![...document.querySelectorAll(".lib-title")].find((x) => x.dataset.title === ${J(t)})`);
+      try {
+        await setSettings({ LiveWallpaperBehindAllTabs: true });
+        const { mine, why } = await playCopy("bg-removed-outside", box);
+        if (why) return [why];
+        await js(`await window.__x.tab("Library"); return true`);
+        if (!(await waitFor(() => card("bg-removed-outside"), 10000))) return ["the copy has no Library card before the trash — proved nothing"];
+        const it = (await libVids()).find((i) => i.videoPath === mine.videoPath);
+        const others = (await libVids()).map((i) => i.videoPath).filter((p) => p !== mine.videoPath);
+        if (!it || !others.length) return ["no other library video to move the background to — proved nothing"];
+        // the page is not told by its own request: the probe posts it, as another window would
+        const r = await http("POST", "/library/trash", { items: [it] });
+        if (r.status !== 200) return [`POST /library/trash answered ${r.status} — proved nothing`];
+        undo = true;
+        if (!(await waitFor(async () => !(await card("bg-removed-outside")), 10000))) v.push("the open Library still shows the trashed card");
+        if (!(await waitFor(async () => { const b = await bgNow(); return others.includes(b?.path) && showing(b, b.path); }, 10000))) {
+          const b = await bgNow();
+          v.push(b?.path === mine.videoPath ? `the background still shows the trashed video (${J(b)})` : `the background isn't on another library video (${J(b)})`);
+        }
+        const u = await http("POST", "/library/undo");
+        undo = false;
+        if (u.status !== 200 || !u.json?.ok) return [...v, `POST /library/undo answered ${u.status} ${J(u.json)} — proved nothing`];
+        if (!(await waitFor(() => card("bg-removed-outside"), 10000))) v.push("after the undo the open Library doesn't show the card again");
+        return v;
+      } finally {
+        await setSettings({ LiveWallpaperBehindAllTabs: false });
+        if (undo) await http("POST", "/library/undo");
+        await dropCopy(box.mine);
       }
     });
 
