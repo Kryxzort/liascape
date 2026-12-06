@@ -2,13 +2,15 @@
 //! web API and its `/events` WebSocket. The backend starts it while "Show a tray icon" is on (Helpers/TrayHelper.cs) and
 //! stops it when the setting goes off; it outlives the window and the backend, and with no backend its menu runs the CLI.
 //! Idle it sleeps: the D-Bus thread in a read, the events thread in a socket read (or an inotify read with no backend),
-//! the worker in a channel receive. Nothing wakes it on a timer.
+//! the player thread in a socket read (or an inotify read with no player), the worker in a channel receive. Nothing wakes
+//! it on a timer.
 //!
 //! liascape-tray [--launcher <the app's launcher>] [--cli <exe> [--cli-arg <arg>]...]
 
 mod backend;
 mod icon;
 mod menu;
+mod player;
 mod portal;
 
 use std::ffi::CString;
@@ -101,8 +103,13 @@ fn main() {
     portal::follow(handle.clone());
     let slot: backend::Slot = Arc::new(Mutex::new(None));
     {
-        let (handle, slot) = (handle.clone(), slot.clone());
+        let (handle, slot, tx) = (handle.clone(), slot.clone(), tx.clone());
         thread::Builder::new().name("events".into()).spawn(move || backend::events(handle, slot, tx)).expect("a thread");
+    }
+    // the player's own events move the menu while no backend does (only the CLI's read can use them)
+    if opts.cli.is_some() {
+        let slot = slot.clone();
+        thread::Builder::new().name("player".into()).spawn(move || player::listen(slot, tx)).expect("a thread");
     }
     backend::worker(rx, handle, slot, opts);
 }

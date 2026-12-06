@@ -13,7 +13,7 @@ use std::ffi::CString;
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -377,22 +377,21 @@ fn session(handle: &ksni::blocking::Handle<Tray>, api: &Api, mut ws: Ws) -> End 
 
 // ---- waiting for a backend: inotify on the config dir ---------------------------------------------------------------
 
-struct Watch {
+/// An inotify watch of one directory for files appearing in it (created or renamed in, or written and closed)
+pub struct Watch {
     fd: i32,
 }
 
 impl Watch {
-    fn new() -> Option<Watch> {
-        let dir = config_dir();
-        let _ = std::fs::create_dir_all(&dir);
+    /// `mask`: which `IN_*` events count
+    pub fn new(dir: &Path, mask: u32) -> Option<Watch> {
         let path = CString::new(dir.as_os_str().as_encoded_bytes()).ok()?;
         // SAFETY: plain syscalls on a descriptor this struct owns
         let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) };
         if fd < 0 {
             return None;
         }
-        // serve.port is written by a rename (AtomicFile) or in place
-        let wd = unsafe { libc::inotify_add_watch(fd, path.as_ptr(), libc::IN_MOVED_TO | libc::IN_CLOSE_WRITE) };
+        let wd = unsafe { libc::inotify_add_watch(fd, path.as_ptr(), mask) };
         if wd < 0 {
             unsafe { libc::close(fd) };
             return None;
@@ -400,8 +399,8 @@ impl Watch {
         Some(Watch { fd })
     }
 
-    /// Whether serve.port was written: `block` sleeps until it is, else only what already happened is read
-    fn port_written(&self, block: bool) -> bool {
+    /// Whether `file` was written: `block` sleeps until it is, else only what already happened is read
+    pub fn written(&self, file: &[u8], block: bool) -> bool {
         let mut seen = false;
         loop {
             let mut pfd = libc::pollfd { fd: self.fd, events: libc::POLLIN, revents: 0 };
@@ -427,7 +426,7 @@ impl Watch {
                 let ev: libc::inotify_event = unsafe { std::ptr::read_unaligned(buf.as_ptr().add(at).cast()) };
                 let name = &buf[at + header..at + header + ev.len as usize];
                 let name = name.split(|b| *b == 0).next().unwrap_or(&[]);
-                if name == b"serve.port" {
+                if name == file {
                     seen = true;
                 }
                 at += header + ev.len as usize;
@@ -438,14 +437,16 @@ impl Watch {
 
 /// The event loop (never returns): connected → events; not → asleep until serve.port is written
 pub fn events(handle: ksni::blocking::Handle<Tray>, slot: Slot, tx: Sender<Cmd>) -> ! {
-    let watch = Watch::new();
+    // serve.port is written by a rename (AtomicFile) or in place
+    let _ = std::fs::create_dir_all(config_dir());
+    let watch = Watch::new(&config_dir(), libc::IN_MOVED_TO | libc::IN_CLOSE_WRITE);
     if watch.is_none() {
         eprintln!("liascape-tray: can't watch {} for the backend: it won't reconnect by itself", config_dir().display());
     }
     let mut failures = 0;
     loop {
         if let Some(w) = &watch {
-            w.port_written(false);
+            w.written(b"serve.port", false);
         }
         if let Some(api) = read_api() {
             match Ws::connect(&api) {
@@ -478,7 +479,7 @@ pub fn events(handle: ksni::blocking::Handle<Tray>, slot: Slot, tx: Sender<Cmd>)
         let _ = tx.send(Cmd::Refresh);
         match &watch {
             Some(w) => {
-                w.port_written(true);
+                w.written(b"serve.port", true);
             }
             None => thread::park(),
         }

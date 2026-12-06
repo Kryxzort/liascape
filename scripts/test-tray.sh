@@ -4,7 +4,9 @@
 #           (src/tray/tests/tray.rs): it registers an SNI item (pixmaps only, no icon name; not ItemIsMenu), the menu holds
 #           the entries, each entry calls its backend route, an event re-reads the menu (a download's progress doesn't), it
 #           sleeps while nothing changes (no context switch in 4 s), Lavender on a light preference, the CLI with no
-#           backend, a reconnect when serve.port is written again, one tray per user, the setting off and Quit end it.
+#           backend, the player's own events (a stub on its socket) moving that menu with no AboutToShow and no click (asleep
+#           connected to it and with it gone, found again when it restarts), a reconnect when serve.port is
+#           written again, one tray per user, the setting off and Quit end it.
 #  backend: a real `serve` on its own private bus: it starts the tray (the setting on by default), POST /settings off
 #           stops it within 3 s and on starts it again, the tray outlives the backend's stop and reconnects to the next
 #           one (never a second tray), a serve started with the setting off stops a tray left running; GET /tray needs the
