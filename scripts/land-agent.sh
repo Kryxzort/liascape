@@ -14,8 +14,9 @@
 #      the change itself adds or edits (scripts/edited-cells.py), on more failed cells than flakes come in, and on a run
 #      that ended before its last cell;
 #   5. the local CodeRabbit review (`coderabbit review --agent --base <branch>`), saved for the lander; findings stop
-#      the landing until they are judged (`--reviewed` reuses the saved review of the same diff); the rate limit or a
-#      missing CLI is said and skipped;
+#      the landing until they are judged (`--reviewed` reuses the saved review of the same diff); no completed review
+#      (its rate limit, a missing or failing CLI, a review without its closing record) refuses with nothing landed: wait
+#      for the limit (`coderabbit usage`) and run again, or `--skip-review <why>` where that is allowed;
 #   6. scripts/land.sh (fast-forward, check-rules, push unless LAND_NO_PUSH=1); a change to src/player or src/tray then
 #      starts the dev stack's native builds in the landed checkout (scripts/dev/native-builds.sh --background);
 #   7. the worktree and its branch removed by `git worktree remove` / `git branch -d`, which refuse to lose work (a
@@ -27,7 +28,8 @@
 #     --report <file>       the agent's report, checked for leftovers docs/TODO.md doesn't carry
 #     --ack <reason>        land despite those leftovers (the reason is printed for the night notes)
 #     --reviewed            the saved CodeRabbit findings for this diff were judged: land without a new review
-#     --skip-review <why>   no CodeRabbit review
+#     --skip-review <why>   land with no CodeRabbit review, the reason printed: for a nightly run or the owner, when the
+#                           review can't be had (exit 6); never to save the time of one
 #     --matrix-result <f>   a full matrix run's output (its MATRIX line with fail=0 error=0 setup=0), newer than the head
 #     --skip-matrix <why>   no full UI matrix run for a FULL verdict (left to a nightly run; say why); the probes the
 #                           change edits and a verdict's changed cells still run
@@ -39,9 +41,10 @@
 #   LAND_AGENT_UI_CMD, LAND_AGENT_BACKEND_CMD, LAND_AGENT_RULES_CMD, LAND_AGENT_MATRIX_CMD (the matrix script; its
 #   arguments are appended), LAND_AGENT_CODERABBIT (the CLI), LAND_AGENT_NATIVE_CMD (run in the landed checkout).
 # Exit: 0 landed (or a clean dry run); 1 usage or a failed check; 3 a code conflict; 4 CodeRabbit findings to judge;
-#   5 leftovers docs/TODO.md doesn't carry. Guard: scripts/test-land-agent.sh
+#   5 leftovers docs/TODO.md doesn't carry; 6 no completed CodeRabbit review (rate limit, CLI missing or failing).
+#   Guard: scripts/test-land-agent.sh
 set -euo pipefail
-usage() { sed -n '/^#   bash scripts\/land-agent.sh/,/^#   5 leftovers/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 1; }
+usage() { sed -n '/^#   bash scripts\/land-agent.sh/,/^#   Guard: scripts/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 1; }
 say() { echo "land-agent: $*"; }
 die() { echo "land-agent: $*" >&2; exit "${2:-1}"; }
 
@@ -341,6 +344,9 @@ matrix() {
 
 # ---- 5. CodeRabbit ----------------------------------------------------------------------------------------------------
 cr=${LAND_AGENT_CODERABBIT:-coderabbit}
+# No completed review lands nothing: an unreviewed branch is what the review is there to stop. The ways out: run again
+# once the CLI works (the limit frees hourly), or --skip-review <why> for a nightly run or the owner.
+norev() { die "$1: no review, so nothing is landed — run again when it works, or --skip-review '<why>' where allowed" 6; }
 review() {
   if [ -n "$skip_review" ]; then say "no CodeRabbit review (--skip-review): $skip_review"; return 0; fi
   # keyed by the agent's diff, not the head: a rebase onto a moved branch keeps a judged review valid
@@ -349,21 +355,24 @@ review() {
   out="$state/$name-coderabbit-${id:-empty}.jsonl"
   if [ "$dry" = 1 ]; then say "would run: $cr review --agent --base $branch (in $wt) → $out"; return 0; fi
   if [ "$reviewed" = 1 ]; then
-    [ -f "$out" ] || die "--reviewed, but no saved review of this diff ($out): it changed since — review again (or --skip-review <why>)"
+    { [ -f "$out" ] && grep -q '"type":"complete"' "$out"; } \
+      || die "--reviewed, but no saved completed review of this diff ($out): it changed since or never finished — review again (or --skip-review <why>)"
     say "CodeRabbit's findings in $out were judged (--reviewed)"; return 0
   fi
-  if ! command -v "${cr%% *}" >/dev/null 2>&1; then say "no CodeRabbit CLI ($cr): no review — judge the diff yourself"; return 0; fi
+  if ! command -v "${cr%% *}" >/dev/null 2>&1; then norev "no CodeRabbit CLI ($cr)"; fi
   say "CodeRabbit review … (→ $out)"
   local rc=0; (cd "$wt" && bash -c "$cr review --agent --base $(printf '%q' "$branch")") >"$out" 2>&1 || rc=$?
   # the CLI's refusal: {"type":"error","errorType":"rate_limit","message":"Rate limit exceeded",…} and exit 1 (only that
   # record: a finding's text may well mention a rate limit)
   if grep -qE '^\{"type":"error","errorType":"rate_limit"' "$out"; then
-    say "CodeRabbit refused (its rate limit): no review this time — landing goes on; review later or judge the diff yourself"
-    mv -f "$out" "$state/$name-coderabbit-refused.txt"; return 0
+    mv -f "$out" "$state/$name-coderabbit-refused.txt"
+    norev "CodeRabbit refused (its rate limit; 'coderabbit usage' says when it frees)"
   fi
   local n; n=$(grep -o '"type":"complete"[^}]*"findings":[0-9]*' "$out" | grep -o '[0-9]*$' | tail -n 1 || true)
   if [ "$rc" != 0 ] || [ -z "$n" ]; then
-    say "CodeRabbit didn't finish (exit $rc; $out): no review — landing goes on"; return 0
+    # moved aside: a partial review must never pass for a saved one under --reviewed
+    mv -f "$out" "$state/$name-coderabbit-failed.txt"
+    norev "CodeRabbit didn't finish (exit $rc; output in $state/$name-coderabbit-failed.txt)"
   fi
   if [ "$n" = 0 ]; then say "CodeRabbit: no findings"; return 0; fi
   die "CodeRabbit: $n finding(s) in $out — judge each against the code, fix the real ones in $wt (test-first), then run this again (--reviewed if nothing changed)" 4

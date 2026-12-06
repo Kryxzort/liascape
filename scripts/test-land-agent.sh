@@ -7,7 +7,7 @@
 # many failed cells (what a cell's edit is: scripts/edited-cells.py; the flakes: scripts/flake-log.sh); a changed probe runs that probe (--probe), its failed cells alone in it;
 # --skip-matrix skips only a FULL verdict's run (an edited probe and the changed cells still run); CodeRabbit findings
 # stop it until --reviewed, which reuses the matrix stamp;
-# the rate limit is said and skipped; a code conflict stops with the file named and nothing moved; a docs-only change
+# no completed review (the rate limit, a missing or crashed CLI) refuses with exit 6 and --skip-review <why> lands; a code conflict stops with the file named and nothing moved; a docs-only change
 # skips the builds and the matrix; a locked worktree lands but stays.
 #   bash scripts/test-land-agent.sh        LIASCAPE_KEEP_TMP=1 keeps the temp folder (the last line says where)
 set -u
@@ -228,24 +228,33 @@ todo=$(git -C "$R" show lp-player:docs/TODO.md)
   && ok "the TODO edits on both sides merged" || bad "TODO after landing: $todo"
 [ ! -e "$A" ] && ! git -C "$R" rev-parse -q --verify refs/heads/worktree-agent-a >/dev/null && ok "the worktree (with its ignored build output) and its branch are gone" || bad "worktree or branch left"
 
-# ---- 5. the rate limit is said and skipped; a matrix verdict naming cells runs --changed ----
+# ---- 5. no completed review refuses (exit 6); a matrix verdict naming cells runs --changed ----
 B=$R/.claude/worktrees/agent-b; mkagent agent-b
 echo 'export const Card = 2;' > "$B/app/ui/src/components/CardPreview.tsx"; commit_in "$B" "Change the card preview" app/ui/src/components/CardPreview.tsx
 bbase=$(tip)
 CR_MODE=limit land "$B"
-[ $code = 0 ] && grep -q "rate limit" <<<"$out" && ok "a rate-limited review is said and the landing goes on" || bad "rate limit: exit $code: $out"
+[ $code = 6 ] && grep -q "rate limit" <<<"$out" && grep -q -- "--skip-review" <<<"$out" && [ "$(tip)" = "$bbase" ] \
+  && ok "a rate-limited review refuses (exit 6) with the way out named, and lp-player doesn't move" || bad "rate limit: exit $code, tip $(tip): $out"
 grep -q -- "^matrix --changed $bbase" "$T/steps" && ok "a cell verdict runs the --changed cells from the base" || bad "changed run: $(grep '^matrix' "$T/steps")"
-[ "$(git -C "$R" log -1 --format=%s lp-player)" = "Change the card preview" ] && ok "B landed" || bad "B not landed"
+LAND_AGENT_CODERABBIT=no-such-coderabbit land "$B"
+[ $code = 6 ] && [ "$(tip)" = "$bbase" ] && ok "a missing CodeRabbit CLI refuses too (exit 6)" || bad "no CLI: exit $code, tip $(tip): $out"
+land "$B" --skip-review "case 5: the limit is spent"
+[ $code = 0 ] && grep -q "the limit is spent" <<<"$out" && [ "$(git -C "$R" log -1 --format=%s lp-player)" = "Change the card preview" ] \
+  && ok "--skip-review <why> lands it and prints the reason" || bad "B not landed: exit $code: $out"
 
-# ---- 5b. a matrix that fails naming no cell stops with its log; a review that never completes is said, landing goes on
+# ---- 5b. a matrix that fails naming no cell stops with its log; a review that never completes refuses, nothing lands
 G=$R/.claude/worktrees/agent-g; mkagent agent-g
 echo 'export const store = 3;' > "$G/app/ui/src/store.ts"; commit_in "$G" "Change the store again" app/ui/src/store.ts
 gbase=$(tip)
 MX_MODE=abort land "$G" --skip-review "case 5b"
 [ $code = 1 ] && grep -q "failed without naming a cell" <<<"$out" && [ "$(tip)" = "$gbase" ] && ok "a matrix failing without a cell stops it, its log named" || bad "matrix abort: exit $code: $out"
 CR_MODE=crash land "$G"
-[ $code = 0 ] && grep -q "CodeRabbit didn't finish" <<<"$out" && [ "$(git -C "$R" log -1 --format=%s lp-player)" = "Change the store again" ] \
-  && ok "a review that ends without its complete record is said and the landing goes on" || bad "review crash: exit $code: $out"
+[ $code = 6 ] && grep -q "CodeRabbit didn't finish" <<<"$out" && [ "$(tip)" = "$gbase" ] \
+  && ok "a review that ends without its complete record refuses (exit 6), nothing lands" || bad "review crash: exit $code: $out"
+land "$G" --reviewed
+[ $code != 0 ] && [ "$(tip)" = "$gbase" ] && ok "--reviewed doesn't accept the partial output of a crashed review" || bad "--reviewed after a crash: exit $code, tip $(tip): $out"
+land "$G" --skip-review "case 5b: crashed CLI"
+[ $code = 0 ] && [ "$(git -C "$R" log -1 --format=%s lp-player)" = "Change the store again" ] && ok "--skip-review lands after a crashed review" || bad "G not landed: exit $code: $out"
 
 # ---- 5c. a change to a probe alone runs that probe (--probe), not "nothing"; a deleted probe runs nothing; its failed
 # cells run again alone through the same probe ----

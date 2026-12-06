@@ -46,8 +46,15 @@ main checkout (it must have lp-player checked out and no uncommitted tracked cha
 - Open the saved review. For each finding read the code it points at and decide: real (a bug, a broken rule, a missing
   guard) or not (a misread, a style wish against the repo's rules). Never apply one unread.
 - Real ones: fix test-first in the worktree (or send them to the agent), commit, run again; the new diff gets a new
-  review, or `--skip-review '<why>'` when the hourly limit is spent. None real: run again with `--reviewed`.
-- A review refused for the limit doesn't stop the landing: review the diff yourself or run CodeRabbit on lp-player later.
+  review (exit 6 when the limit is spent: § 5b). None real: run again with `--reviewed`.
+
+## 5b. Exit 6: no completed review
+- The rate limit, a missing or failing CLI, a review without its closing record: nothing landed, lp-player unmoved. The
+  script never lands an unreviewed branch on its own.
+- Wait for the limit (`coderabbit usage` says when it frees; 3 reviews per repo per rolling hour) and run again; the
+  matrix stamp of the same head is reused. A CLI that fails for another reason (not signed in): fix that, run again.
+- `--skip-review '<why>'` only where it is allowed: a nightly run, or the owner said so. The reason is printed; give it
+  in the report. Never to save the wait by day.
 
 ## 6. After landing
 - Tell the owner what landed (short hash and title), the flakes, every `--ack` reason and the findings judged not real.
