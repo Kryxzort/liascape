@@ -9463,6 +9463,95 @@ fn mpv_source_teardown_never_skips_bus_cycles() {
     assert_no_lost_cycles(&mut c, &left, &runs, leaving, SWITCHES);
 }
 
+/// The silences a recording's tone has where it is cut (`(start s, ms)`): runs of exact zeros of 16 samples or more,
+/// shorter than 3 s, with sound on both sides — and how far the sound jumps into each (the last sample's level: a cut
+/// mid-wave is a click).
+fn tone_gaps(left: &[f32]) -> Vec<(f64, f64, f32)> {
+    let sound = |r: std::ops::Range<usize>| left[r].iter().any(|v| *v != 0.0);
+    let mut gaps = Vec::new();
+    let mut i = 200;
+    while i + 200 < left.len() {
+        if left[i] != 0.0 {
+            i += 1;
+            continue;
+        }
+        let mut e = i;
+        while e < left.len() && left[e] == 0.0 {
+            e += 1;
+        }
+        if (16..144_000).contains(&(e - i)) && e + 200 < left.len() && sound(i - 200..i) && sound(e..e + 200) {
+            gaps.push((i as f64 / 48_000.0, (e - i) as f64 / 48.0, left[i - 1].abs()));
+        }
+        i = e;
+    }
+    gaps
+}
+
+/// A live `path` change to a video measured first (its pass list) sounds no worse than a plain load of the same
+/// files: the old file stops while the new one is measured (`sources::mpv` `load`), and that may not cost a longer
+/// silence than mpv's own `loadfile` replacing one file with the other, nor a harder cut. The same looping tone clips,
+/// changed by path on one shown source, recorded at the sink: first by their paths (measured), then as `file://` URLs
+/// (anything but an absolute path plays plain).
+#[test]
+fn a_measured_path_change_sounds_no_worse_than_a_plain_one() {
+    let Some((serial, root, pw)) = private_pw() else {
+        return;
+    };
+    let srv = scene_audio_serve(&pw, root.clone(), serial);
+    let mut c = srv.client();
+    require_rt_graph(&pw, &mut c);
+    let red = s(&ensure_clip("tr_red_10s", RED_10S)).to_string();
+    let blue = s(&ensure_clip("tr_blue_10s", BLUE_10S)).to_string();
+    let id = create_src(&mut c, json!({"path": red, "loop": true}));
+    show_all(&mut c, &id);
+    wait_for(Duration::from_secs(5), "the first tone on the bus", || {
+        (bus_db(&mut c, 200.0) > -26.0).then_some(())
+    });
+    let readies = |c: &mut Client| {
+        c.ok("logs", json!({"kind_prefix": "source.ready", "min_level": "debug", "limit": 10000}))["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["kind"] == json!("source.ready") && e["id"] == json!(id))
+            .count()
+    };
+    const CHANGES: usize = 8;
+    let mut heard = Vec::new();
+    for (mode, form) in [("measured", ""), ("plain", "file://")] {
+        let wav = root.join(format!("sink-{mode}.wav"));
+        let rec = record_sink(&pw, &wav);
+        std::thread::sleep(Duration::from_millis(500));
+        for i in 0..CHANGES {
+            let to = format!("{form}{}", if i % 2 == 0 { &blue } else { &red });
+            let before = readies(&mut c);
+            c.ok("set", json!({"path": format!("{id}.path"), "value": to}));
+            wait_for(Duration::from_secs(10), "the new file ready", || (readies(&mut c) > before).then_some(()));
+            std::thread::sleep(Duration::from_millis(700));
+        }
+        let (left, _) = stop_sink_recording(rec, &wav);
+        let gaps = tone_gaps(&left);
+        let mut ms: Vec<f64> = gaps.iter().map(|g| g.1).collect();
+        ms.sort_by(f64::total_cmp);
+        let jump = gaps.iter().map(|g| g.2).fold(0.0, f32::max);
+        println!("{mode}: {} gaps in {CHANGES} path changes, ms {ms:.1?}, largest jump into one {jump:.3}", gaps.len());
+        heard.push((mode, gaps.len(), ms, jump));
+    }
+    let median = |ms: &[f64]| ms.get(ms.len() / 2).copied().unwrap_or(0.0);
+    let (_, m_n, m_ms, m_jump) = &heard[0];
+    let (_, p_n, p_ms, p_jump) = &heard[1];
+    assert!(*p_n >= CHANGES / 2, "the plain loads left {p_n} gaps in {CHANGES} changes: proved nothing");
+    assert!(m_n <= &CHANGES, "{m_n} gaps in {CHANGES} measured path changes: more than one each");
+    // A graph quantum (1024 frames, 21 ms) of slack each way: when a stream starts within its cycle.
+    assert!(
+        median(m_ms) <= median(p_ms) + 21.4,
+        "a measured path change is silent longer than a plain one: median {:.1} ms vs {:.1} ms ({m_ms:.1?} vs \
+         {p_ms:.1?})",
+        median(m_ms),
+        median(p_ms)
+    );
+    assert!(*m_jump <= p_jump.max(0.11), "a measured path change cuts harder: {m_jump:.3} vs {p_jump:.3}");
+}
+
 /// The invariant behind the two recordings above, read off the graph: every stream that
 /// plays into the bus (a scene worker's, an mpv source's) is an ASYNC node, so its link into
 /// the bus is `link.async` — the bus never waits for it inside a cycle, and its leaving can't
