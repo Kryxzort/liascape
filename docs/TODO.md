@@ -243,6 +243,10 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       alone. The runner now names a hung cell as an ERROR with its last phase and log lines: read that the next time it
       fires. The probe's own waits still have no timeout: `http()` on the backend, `js()` on the page, `ctlClient`'s
       `connect()` (its timeout starts only after the connection).
+- [ ] A landing leaves the .NET build server running: `scripts/land-agent.sh`'s backend build starts VBCSCompiler, which
+      outlives the landing and inherits its caller's open files (a landing lock held through `flock` stayed held for every
+      later landing). Build with `-p:UseSharedCompilation=false` there (or shut the build server down at exit), so no
+      build server outlives a landing. Guard: `scripts/test-land-agent.sh`, no VBCSCompiler left after a landing.
 - [ ] A change to a file only another probe covers lands with no run of it: `scripts/land-agent.sh` runs a probe only
       when the probe's own file changed, so `Welcome.tsx`, `Intro.tsx`, the filter column, `ImportDialog.tsx` and the
       other files `scripts/matrix-cells-for.sh` maps to "nothing in the matrix (--probe …)" get no UI check at all. Make
