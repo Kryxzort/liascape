@@ -18,6 +18,7 @@ main checkout (it must have lp-player checked out and no uncommitted tracked cha
   So does each probe that alone guards a file the branch changes (`Welcome.tsx` → probe-firstrun.js, the filter column
   → probe-filters.js …): the `runs <probe> [<cells>]` calls in `scripts/matrix-cells-for.sh`, printed by `--probes`;
   whole when the arm names no cells, else `--only <cells>`. Diagnostics and probe-look.js are never selected.
+- After the rebase it runs `npm ci` in `app/ui` / `app/shell` when that lock changed or `node_modules` is missing, so the lint sees the rebased packages.
 - Its reviews, matrix logs and stamps stay in `<git common dir>/land-agent/`; a rerun reuses a passing matrix of the
   same head and, with `--reviewed`, the judged review of the same diff.
 

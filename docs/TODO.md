@@ -164,10 +164,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        these (the GPU: a worker's EGL context going and coming on the real outputs): chase it then.
 49. [ ] The Library's sort by Type groups presets with scenes (`Library.tsx` sorts on `isScene`): give presets their
        own group, matching the Type filter's Preset row (`facetsOf` in `components/facets.ts`).
-50. [ ] `scripts/land-agent.sh` lints an agent's worktree with the packages it installed before the rebase: once
-       `app/ui/package-lock.json` gains a tool the lint runs (Knip), every older worktree's landing fails "knip: command
-       not found". After the rebase, run `npm ci` in `app/ui` and `app/shell` when their lock files changed. Guard: a
-       case in `scripts/test-land-agent.sh`.
 52. [ ] A video's live path change to a file measured first (`sources::mpv` `load`, its pass list) once came out
        silent 1.4 ms past its bound: `tests/api.rs::a_measured_path_change_sounds_no_worse_than_a_plain_one` allows the
        measured change's median gap one graph quantum (21.4 ms) over a plain load's. Find what added the rest (the old

@@ -752,6 +752,26 @@ grep -q 'dotnet build src/backend' <<<"$dflt" && grep -q 'UseSharedCompilation=f
   && grep -q 'DOTNET_CLI_USE_MSBUILD_SERVER=0' <<<"$dflt" \
   && ok "the default backend build uses no shared compiler, no node reuse, no MSBuild server" || bad "default backend build may leave a build server: $dflt"
 
+# ---- 7d. a rebase that changes app/ui/package-lock.json runs npm ci in app/ui before the UI build; an unchanged lock (with
+# its node_modules there) runs nothing; a missing node_modules runs it too ----
+export LAND_AGENT_NPM_CMD='echo "npm ${PWD##*/}" >> "$STUB_LOG"'
+echo '{"v":1}' > "$R/app/ui/package-lock.json"; commit_in "$R" "Lock the UI packages" app/ui/package-lock.json
+L1=$R/.claude/worktrees/agent-l1; mkagent agent-l1; mkdir -p "$L1/app/ui/node_modules"
+echo 'class L1 {}' > "$L1/src/l1.cs"; commit_in "$L1" "Add L1" src/l1.cs
+echo '{"v":2}' > "$R/app/ui/package-lock.json"; commit_in "$R" "Bump the UI packages" app/ui/package-lock.json
+land "$L1" --skip-review "case 7d"
+[ $code = 0 ] && [ "$(steps | sed 's/matrix.*//')" = "npm ui ui backend rules " ] \
+  && ok "a rebase that changed the UI's lock runs npm ci in app/ui before the UI build" || bad "lock changed: exit $code, steps $(steps): $out"
+L2=$R/.claude/worktrees/agent-l2; mkagent agent-l2; mkdir -p "$L2/app/ui/node_modules"
+echo 'class L2 {}' > "$L2/src/l2.cs"; commit_in "$L2" "Add L2" src/l2.cs
+land "$L2" --skip-review "case 7d"
+[ $code = 0 ] && ! grep -q '^npm' "$T/steps" && ok "an unchanged lock with node_modules runs no npm" || bad "lock unchanged: exit $code, steps $(steps): $out"
+L3=$R/.claude/worktrees/agent-l3; mkagent agent-l3
+echo 'class L3 {}' > "$L3/src/l3.cs"; commit_in "$L3" "Add L3" src/l3.cs
+land "$L3" --skip-review "case 7d"
+[ "$(steps | sed 's/matrix.*//')" = "npm ui ui backend rules " ] && ok "a missing node_modules runs npm ci" || bad "no node_modules: exit $code, steps $(steps): $out"
+unset LAND_AGENT_NPM_CMD
+
 # ---- 8. safety: no stash, add -A, commit -a, force push, rm -rf in the script ----
 grep -nE 'git[^|;&]* (stash|add +(-A|--all|\.)( |$)|commit +-a|push[^|;&]*(-f|--force))|rm -rf' "$ROOT/scripts/land-agent.sh" \
   && bad "a forbidden command in land-agent.sh" || ok "no stash / add -A / commit -a / force push / rm -rf in land-agent.sh"

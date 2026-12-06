@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Land a finished agent's worktree on lp-player with the checks a lander would otherwise run by hand, in order:
 #   1. rebase onto the branch (the docs merge driver settles docs/TODO.md and docs/decisions.md; a code conflict stops
-#      here with the files named and nothing moved: it goes back to the agent);
+#      here with the files named and nothing moved: it goes back to the agent), then npm ci in app/ui and app/shell where the
+#      rebase changed the lock or node_modules is missing;
 #   2. with --report: refuse while the agent's report names a part left undone or a follow-up that docs/TODO.md (the
 #      rebased one, so the agent's own queued items count) doesn't carry, matched by the line's rarest words;
 #   3. UI build + lint, backend build, scripts/check-rules.sh (the builds are skipped for a docs-only change);
@@ -41,7 +42,8 @@
 #   LAND_NO_PUSH=1 is passed on to land.sh. LAND_AGENT_STATE=<dir>: where reviews, matrix logs and stamps go (default
 #   <git common dir>/land-agent). For tests, each step's command (run with `bash -c` in the worktree):
 #   LAND_AGENT_UI_CMD, LAND_AGENT_BACKEND_CMD, LAND_AGENT_RULES_CMD, LAND_AGENT_MATRIX_CMD (the matrix script; its
-#   arguments are appended), LAND_AGENT_CODERABBIT (the CLI), LAND_AGENT_NATIVE_CMD (run in the landed checkout).
+#   arguments are appended), LAND_AGENT_CODERABBIT (the CLI), LAND_AGENT_NATIVE_CMD (run in the landed checkout), LAND_AGENT_NPM_CMD (npm ci, run in app/ui or app/shell after
+#   a rebase that changed that lock or where node_modules is missing).
 # Exit: 0 landed (or a clean dry run); 1 usage or a failed check; 3 a code conflict; 4 CodeRabbit findings to judge;
 #   5 leftovers docs/TODO.md doesn't carry; 6 no completed CodeRabbit review (rate limit, CLI missing or failing).
 #   Guard: scripts/test-land-agent.sh
@@ -106,6 +108,7 @@ fi
 # ---- 1. rebase -------------------------------------------------------------------------------------------------------
 rebase() {
   if [ "$dry" = 1 ]; then say "would rebase $br onto $branch ($(git -C "$root" rev-parse --short "$branch"))"; return; fi
+  local before; before=$(git -C "$wt" rev-parse HEAD)
   if ! git -C "$wt" rebase -q "$branch" >"$state/$name-rebase.log" 2>&1; then
     local files; files=$(git -C "$wt" diff --name-only --diff-filter=U 2>/dev/null || true)
     git -C "$wt" rebase --abort 2>/dev/null || true
@@ -114,6 +117,19 @@ $(printf '%s\n' "$files" | sed 's/^/    /')
 nothing moved (git's output: $state/$name-rebase.log): hand the conflict back to the agent (rebase $wt onto $branch and resolve it there), then run this again" 3
   fi
   say "rebased onto $branch ($(git -C "$root" rev-parse --short "$branch")): $(git -C "$wt" rev-list --count "$branch..HEAD") commit(s) to land"
+  install_packages "$before"
+}
+# The worktree's own node_modules predate the rebase: npm ci in app/ui and app/shell when the rebase changed that lock or
+# node_modules is missing, else nothing (the UI build + lint would otherwise run against stale packages).
+# Guard: scripts/test-land-agent.sh § 7d
+install_packages() {  # <head before the rebase>
+  local d
+  for d in app/ui app/shell; do
+    [ -f "$wt/$d/package-lock.json" ] || continue
+    if [ ! -e "$wt/$d/node_modules" ] || ! git -C "$wt" diff --quiet "$1" HEAD -- "$d/package-lock.json"; then
+      run_in_wt "npm ci in $d" "cd $d && $npm_cmd"
+    fi
+  done
 }
 
 # ---- 2. the report's leftovers -----------------------------------------------------------------------------------------
@@ -220,7 +236,8 @@ docs_only() {
   done < <(git -C "$wt" diff --name-only "$(git -C "$wt" merge-base HEAD "$branch")" HEAD)
 }
 if command -v nix >/dev/null 2>&1 && [ -f "$root/flake.nix" ]; then devsh="env -u LD_LIBRARY_PATH nix develop -c"; else devsh=""; fi
-ui_cmd=${LAND_AGENT_UI_CMD:-"bash scripts/test-lock.sh $devsh bash -c 'cd app/ui && { [ -e node_modules ] || npm ci --no-audit --no-fund; } && npm run build && npm run lint'"}
+npm_cmd=${LAND_AGENT_NPM_CMD:-"bash scripts/test-lock.sh $devsh npm ci --no-audit --no-fund"}
+ui_cmd=${LAND_AGENT_UI_CMD:-"bash scripts/test-lock.sh $devsh bash -c 'cd app/ui && npm run build && npm run lint'"}
 # No build server: VBCSCompiler / an MSBuild node outlive the build and keep the caller's open fds (a `flock` around the
 # landing), so the next landing waits on a lock nothing uses. Guard: scripts/test-land-agent.sh § 7c
 backend_cmd=${LAND_AGENT_BACKEND_CMD:-"DOTNET_CLI_USE_MSBUILD_SERVER=0 bash scripts/test-lock.sh $devsh dotnet build src/backend -p:UseSharedCompilation=false -nodeReuse:false"}
