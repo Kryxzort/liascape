@@ -2278,11 +2278,23 @@ app.whenReady().then(async () => {
           if (J(got) !== J(steps[i + 1])) v.push(`${steps[i].map((x) => x.join(":")).join(" + ")} → ${J(got)} (want ${J(steps[i + 1])})`);
           if (i === 0) await shot("lib-preset-scene");
         }
+        // the Type sort: Video, Scene, Preset in the filter's row order, the presets one group apart from the scenes
+        await libClear(); // the last step left Preset excluded
+        const kind = (t) => t === "lp-preset" ? 2 : SCENES.includes(t) ? 1 : 0;
+        // Videos first: Video, Scene, Preset; Scenes first: Scene, Preset, Video (a preset beside its scenes both ways)
+        const RANKS = { "Videos first": [0, 1, 2], "Scenes first": [2, 0, 1] };
+        for (const [sort, name] of [["2", "Videos first"], ["3", "Scenes first"]]) {
+          await page(`localStorage.setItem("liascape.libSort", ${J(sort)}); true`);
+          await loadUi(); await tab("Library"); await sleep(600);
+          const order = await page(`return m.qa(".lib-scroll .card .lib-title[data-title]").map((e) => e.dataset.title);`);
+          const ks = order.map((t) => RANKS[name][kind(t)]);
+          if (!order.includes("lp-preset") || ks.some((k, j) => j && k < ks[j - 1])) v.push(`${name}: ${J(order.map((t) => [t, kind(t)]))} (want the groups ${name === "Videos first" ? "Video, Scene, Preset" : "Scene, Preset, Video"})`);
+        }
         await libClear();
       } finally {
         await setSettings({ workshopFolder: s0.workshopFolder, allowScenes: s0.allowScenes });
         for (const it of items) await post("/library/delete", it); // only the links go; the later cells count the stack's items
-        await page(`localStorage.removeItem("liascape.libFilter"); true`);
+        await page(`localStorage.removeItem("liascape.libFilter"); localStorage.removeItem("liascape.libSort"); true`);
         await loadUi(); await tab("Library"); await sleep(300);
       }
       return v;

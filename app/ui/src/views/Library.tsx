@@ -33,6 +33,14 @@ const WELCOME_OUT_MS = 260;
 // how long the side coming in by a welcome / grid swap keeps its `entering` class (its animation's length and a little)
 const SWAP_IN_MS = 700;
 
+// The Type sort's groups, in the Type filter's row order (Video, Scene, Preset): the same facets the filter reads, so a preset
+// is its own group, apart from its base's scenes. An image has neither facet and sorts with the videos.
+// Guard: probe-filters lib:preset
+function typeRank(x: LibraryItem): number {
+  const f = facetsOf(x, keyOfItem(x));
+  return f.has("preset") ? 2 : f.has("scene") ? 1 : 0;
+}
+
 // library sort options.
 function sortItems(items: LibraryItem[], idx: number): LibraryItem[] {
   const a = [...items];
@@ -40,8 +48,9 @@ function sortItems(items: LibraryItem[], idx: number): LibraryItem[] {
   switch (idx) {
     case 0: return a.sort((x, y) => t(x).localeCompare(t(y)));
     case 1: return a.sort((x, y) => t(y).localeCompare(t(x)));
-    case 2: return a.sort((x, y) => Number(x.isScene) - Number(y.isScene));
-    case 3: return a.sort((x, y) => Number(y.isScene) - Number(x.isScene));
+    case 2: return a.sort((x, y) => typeRank(x) - typeRank(y));
+    // scenes first keeps a preset beside its scenes: Scene, Preset, Video
+    case 3: return a.sort((x, y) => (typeRank(x) + 2) % 3 - ((typeRank(y) + 2) % 3));
     case 4: return a.sort((x, y) => +new Date(y.addedAt) - +new Date(x.addedAt));
     default: return a.sort((x, y) => +new Date(x.addedAt) - +new Date(y.addedAt));
   }

@@ -162,8 +162,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        in the real run two of the three failing events were a soundless scene (no worker stream on the bus) with the
        loop ≤ 2.6 ms busy. A drop or slip that still shows on a quiet machine with clean quiet windows is a real coupling outside
        these (the GPU: a worker's EGL context going and coming on the real outputs): chase it then.
-49. [ ] The Library's sort by Type groups presets with scenes (`Library.tsx` sorts on `isScene`): give presets their
-       own group, matching the Type filter's Preset row (`facetsOf` in `components/facets.ts`).
 52. [ ] A video's live path change to a file measured first (`sources::mpv` `load`, its pass list) once came out
        silent 1.4 ms past its bound: `tests/api.rs::a_measured_path_change_sounds_no_worse_than_a_plain_one` allows the
        measured change's median gap one graph quantum (21.4 ms) over a plain load's. Find what added the rest (the old
