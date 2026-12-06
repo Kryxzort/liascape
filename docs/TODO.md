@@ -249,10 +249,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
 - [ ] The quick switcher follows "Smooth window animations" but not the desktop's own reduce-motion, which the app's
       window does (`prefers-reduced-motion`): read it (the settings portal, GNOME's `enable-animations`, KDE's
       `AnimationDurationFactor`) and fade instead of moving there too.
-- [ ] Settings → Getting Workshop wallpapers: the "Use the Steam app" hint says Steam shows you playing Wallpaper Engine
-      "until a minute after you leave the Workshop", but the Steam app connection is now held while Liascape's window
-      is open and let go about 15 s after it closes (`SteamClientHold`, `docs/decisions.md` § "Hold the Steam app
-      connection while the Liascape window is open"). Say that instead (the README's Quirks already do).
 - [ ] The Library's scroll misses most of its frames with nothing else running: wheeling the grid (`node
       scripts/bench-live-ui.mjs libscroll`, agent window at 144 Hz, ~50 preview clips playing) shows a new page state
       every ~17 ms on the shipped build (~21 ms on Vite dev) against a 6.9 ms frame, ~80 ms on `--profile typical`

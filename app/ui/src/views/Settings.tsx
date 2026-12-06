@@ -938,7 +938,7 @@ export const Settings = memo(function Settings() {
         {/* two ways, one radio group; what the chosen one can't do falls back to the sign-in (under "Use the Steam app", when
             one is usable) and last to the wallpaper's Steam page (docs/decisions.md § "Offer two Workshop download modes, the
             Steam page the last resort"). Guard: probe-steam steam:row:steamApp */}
-        <Row label="Use the Steam app" hint="like Wallpaper Engine does it, with a live progress bar. Needs Wallpaper Engine. Steam shows you playing it from your first download until a minute after you leave the Workshop." wk="workshopDownloadMode">
+        <Row label="Use the Steam app" hint="like Wallpaper Engine does it, with a live progress bar. Needs Wallpaper Engine. Steam shows you playing it while Liascape's window is open, and for a few seconds after you close it." wk="workshopDownloadMode">
           <input type="radio" data-wsmode="steamapp" checked={mode === "steamapp"} onChange={() => set("workshopDownloadMode", "steamapp")} /></Row>
         <Row label="Subscribe with Steam login" hint="another way to subscribe from the app, but you log in to Steam here">
           <input type="radio" data-wsmode="subscribe" checked={mode === "subscribe"} onChange={() => set("workshopDownloadMode", "subscribe")} /></Row>
