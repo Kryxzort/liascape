@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { ChevronDown } from "lucide-react";
 import { NumInput } from "./NumInput";
 
-export interface ComboOpt { value: number; label: string }
+interface ComboOpt { value: number; label: string }
 
 // Editable number + preset dropdown (a combobox): type any value in the field, OR click the caret to
 // pick a preset that fills the field in. Themed popover matching Select (native dropdowns can't be

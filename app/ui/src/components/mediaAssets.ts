@@ -20,7 +20,7 @@ export function previewVideo(item: LibraryItem): string | null {
 // is never reached ("image" first = nothing plays). The backend keeps each list to the three kinds once each
 // (Models/AppSettings.cs PreviewOrder). Guard: matrix appear:previewOrder, probe-cardpreview cardpv:order.
 export type ThumbKind = "video" | "gif" | "image";
-export const THUMB_KINDS: ThumbKind[] = ["video", "gif", "image"];
+const THUMB_KINDS: ThumbKind[] = ["video", "gif", "image"];
 export const DEFAULT_ON_HOVER: ThumbKind[] = ["gif", "video", "image"];
 export const DEFAULT_NOT_HOVERED: ThumbKind[] = ["image", "gif", "video"];
 
@@ -69,7 +69,7 @@ export function usePreviewKinds(item: LibraryItem | undefined): { hoverKind: Thu
 
 // Basic's "Card previews": a few named pairs of orders. A pair matches a preset when both lists reach the same kinds in the
 // same order (what follows "image" never shows); otherwise it reads "Custom".
-export type PreviewPreset = { value: string; label: string; hint: string; hover: ThumbKind[]; idle: ThumbKind[] };
+type PreviewPreset = { value: string; label: string; hint: string; hover: ThumbKind[]; idle: ThumbKind[] };
 export const PREVIEW_PRESETS: PreviewPreset[] = [
   { value: "still", label: "Never animate", hint: "every card shows its still image, hovered or not.",
     hover: ["image", "gif", "video"], idle: ["image", "gif", "video"] },

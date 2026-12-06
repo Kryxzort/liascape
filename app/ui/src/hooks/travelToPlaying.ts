@@ -67,7 +67,7 @@ function clipAncestors(el: HTMLElement): HTMLElement[] {
   }
   return out;
 }
-export function visibleBox(el: HTMLElement, ancestors = clipAncestors(el), self = false): Box {
+function visibleBox(el: HTMLElement, ancestors = clipAncestors(el), self = false): Box {
   let b: Box = { l: 0, t: 0, r: window.innerWidth, b: window.innerHeight };
   const cut = (q: DOMRect) => { b = { l: Math.max(b.l, q.left), t: Math.max(b.t, q.top), r: Math.min(b.r, q.right), b: Math.min(b.b, q.bottom) }; };
   for (const a of self ? [el, ...ancestors] : ancestors) cut(a.getBoundingClientRect());
@@ -83,7 +83,7 @@ export function visibleBox(el: HTMLElement, ancestors = clipAncestors(el), self 
 }
 
 // `tone` = the spotlight's colour: "playing" (the playing green) or "focus" (the accent, for the selected card — Browse's).
-export type LocateTone = "playing" | "focus";
+type LocateTone = "playing" | "focus";
 export function glideTo(sc: HTMLElement | null, selector: string, axis: "x" | "y", smooth: boolean, tone: LocateTone = "playing"): boolean {
   const target = sc?.querySelector<HTMLElement>(selector);
   if (!sc || !target) return false;
@@ -144,8 +144,8 @@ export function glideTo(sc: HTMLElement | null, selector: string, axis: "x" | "y
 // `reveal()` on arrival adds the glow, edge and rings and starts the 1.5 s clock, the dim holding then fading with them.
 // `cancel()` (the user wheels / presses mid-glide) fades the dim straight out.
 let fxCleanup: (() => void) | null = null;
-export const LOCATE_FX_MS = 1500, LOCATE_STATIC_MS = 1200, LOCATE_OUT_MS = 160;
-export function locateFx(el: HTMLElement, motion: boolean, tone: LocateTone = "playing"): { reveal: () => void; cancel: () => void } {
+const LOCATE_FX_MS = 1500, LOCATE_STATIC_MS = 1200, LOCATE_OUT_MS = 160;
+function locateFx(el: HTMLElement, motion: boolean, tone: LocateTone = "playing"): { reveal: () => void; cancel: () => void } {
   fxCleanup?.();
   const fx = document.createElement("div");
   const toneCls = tone === "focus" ? "lfx-focus" : "";

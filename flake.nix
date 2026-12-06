@@ -83,7 +83,7 @@
         pname = "liascape-ui";
         inherit version;
         src = ./app/ui;
-        npmDepsHash = "sha256-n97YiBhYsRkMihoXKJ6O8rl+9L7JL7/xf7QgPWQ4+/I=";
+        npmDepsHash = "sha256-uURo0vuuvzv5cMW8xvZImZLvQUhY4sET72bA/4l79Cw=";
         npmBuildScript = "build";
         installPhase = ''
           runHook preInstall

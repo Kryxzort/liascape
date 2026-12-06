@@ -58,7 +58,7 @@ export const DOWNLOAD_INCOMPLETE = "Download incomplete";
 export const redownloadAction = (i: Pick<LibraryItem, "copiedSceneDir" | "videoPath" | "isScene">) =>
   (i.isScene ? !!i.copiedSceneDir : /\/library\/workshop\//.test(i.videoPath)) ? "oneOff" as const : "download" as const;
 // the status bar's "Can't play X: it needs its base scene" (a reason starts with a capital: it is also the card's tooltip)
-export const cantPlay = (title: string, why: string) =>
+const cantPlay = (title: string, why: string) =>
   `Can't play ${title}: ${/^Needs /.test(why) ? "it n" + why.slice(1) : why[0].toLowerCase() + why.slice(1)}`;
 const DEFAULT_FILTER: WorkshopFilter = { sort: "trend", trendDays: 7, include: [], exclude: [], featureMatch: "all", genreMatch: "any" };
 
@@ -76,8 +76,8 @@ export type TagState = "inc" | "exc" | null;
 // "web": a web source (no tags of its own), whose column holds only the Hidden row: offered once a card of it is hidden
 // (browseScope). Guard: probe-hidden hide:web
 export type FilterScope = "workshop" | "weLocal" | "library" | "web";
-export const FILTER_KEY: Record<FilterScope, string> = { workshop: "browseFilter", weLocal: "weLocalFilter", library: "libFilter", web: "webFilter" };
-export function loadBrowseFilter(key = FILTER_KEY.workshop): WorkshopFilter {
+const FILTER_KEY: Record<FilterScope, string> = { workshop: "browseFilter", weLocal: "weLocalFilter", library: "libFilter", web: "webFilter" };
+function loadBrowseFilter(key = FILTER_KEY.workshop): WorkshopFilter {
   const raw = LS.get<Partial<WorkshopFilter> | null>(key, null);
   if (!raw || typeof raw !== "object") return { ...DEFAULT_FILTER };
   const strs = (a: unknown) => (Array.isArray(a) ? a.filter((x): x is string => typeof x === "string" && x !== "") : []);

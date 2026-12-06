@@ -4,7 +4,7 @@ import { type LibraryItem } from "../api/client";
 import { PlaylistToggle } from "./PlaylistToggle";
 import { MotionThumb } from "./MotionThumb";
 import { usePreviewKinds } from "./mediaAssets";
-import { useAutoplayVideo } from "./autoplay";
+import { useOnScreen } from "./autoplay";
 import { useSeenCard } from "./previewQueue";
 import { TypeIcon } from "./TypeIcon";
 
@@ -33,7 +33,7 @@ export const LibraryCard = memo(function LibraryCard({
   const { hoverKind, idleKind } = usePreviewKinds(item);
   // unhovered showing its video: on screen it plays a clip of it (components/autoplay.ts)
   const wrapRef = useRef<HTMLDivElement>(null);
-  const autoVideo = useAutoplayVideo(wrapRef, idleKind === "video");
+  const autoVideo = useOnScreen(wrapRef, idleKind === "video");
   // on screen: its previews are made first if the backend still lacks them (components/previewQueue.ts)
   useSeenCard(wrapRef, item.videoPath);
   // COOL: a preset or scene greys out and its status icon fades in when it stops being playable, and back (CSS transitions on a state

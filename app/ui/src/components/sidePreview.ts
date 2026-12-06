@@ -19,7 +19,7 @@ const subscribeOnline = (cb: () => void) => { window.addEventListener("online", 
   return () => { window.removeEventListener("online", cb); window.removeEventListener("offline", cb); }; };
 export const useOnline = () => useSyncExternalStore(subscribeOnline, () => navigator.onLine);
 
-export type PreviewAvail = { gif: boolean; video: boolean; youtube: boolean };
+type PreviewAvail = { gif: boolean; video: boolean; youtube: boolean };
 export function usePreview(side: "library" | "browse", a: PreviewAvail) {
   const pref = useStore((s) => s.previewPref[side]);
   const setPref = useStore((s) => s.setPreviewPref);

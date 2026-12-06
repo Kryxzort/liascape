@@ -42,7 +42,7 @@ export function SideHeadTools({ children }: { children: ReactNode }) {
 // laid over the new one (after it in the DOM: a lookup finds the live content first), `inert`, its head tools withheld, for
 // SIDE_SLIDE_MS. Neither known → the old quick re-stagger. Motion off → the same exit layer, cross-fading (FADE_EXIT_MS)
 // whatever the direction (index.css :root.no-motion .side-exit). Guard: probe-sidebar lib:slide, motion:off
-export const SIDE_SLIDE_MS = 300;
+const SIDE_SLIDE_MS = 300;
 type Dir = "right" | "left" | "down" | "up";
 type Shown = { id: string; order: number; card?: string; node: ReactNode };
 type Exit = Shown & { dir: Dir | null };

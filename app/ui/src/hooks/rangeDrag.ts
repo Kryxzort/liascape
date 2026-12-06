@@ -14,9 +14,6 @@ let keyed = false;
 const isRange = (t: EventTarget | null): t is HTMLInputElement =>
   t instanceof HTMLInputElement && t.type === "range";
 
-/** a pointer drag on a slider is in progress (shortcut handlers bail while it is) */
-export const rangeDragActive = () => dragging !== null;
-
 /** don't hijack keys while typing in a field or holding a slider */
 export function shortcutsBlocked(): boolean {
   if (dragging) return true;

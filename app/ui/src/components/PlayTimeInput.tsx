@@ -5,7 +5,7 @@ import { NumInput } from "./NumInput";
 // (Settings → Rotation and the playlist modal). A thin wrapper over the shared `NumInput` (docs/decisions.md § "Let
 // numeric fields be emptied while focused": free typing while focused — empty, partial, out of range — a complete in-range number commits live, blur /
 // Enter clamps and saves), one per unit; the total is clamped to `max` (99:59:59, the backend's own clamp).
-export const MAX_PLAY_SECONDS = 359999;
+const MAX_PLAY_SECONDS = 359999;
 
 export function PlayTimeInput({ value, onChange, disabled, label, zeroText, min = 0, orZero, max = MAX_PLAY_SECONDS }: {
   value: number; onChange: (v: number) => void; disabled?: boolean;

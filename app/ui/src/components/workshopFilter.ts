@@ -54,11 +54,11 @@ export const WF_GROUPS: Group[] = [
     "Media Integration", "Puppet Warp", "Video Texture"].map((x) => t(x)) }] },
 ];
 
-export const SORTS: [string, string][] = [
+const SORTS: [string, string][] = [
   ["trend", "Most Popular"], ["mostrecent", "Most Recent"], ["lastupdated", "Recently Updated"],
   ["totaluniquesubscribers", "Most Subscribed"], ["toprated", "Top Rated"],
 ];
-export const PERIODS: [number, string][] = [[1, "Today"], [7, "Week"], [30, "Month"], [90, "3 Months"], [180, "6 Months"], [365, "Year"]];
+const PERIODS: [number, string][] = [[1, "Today"], [7, "Week"], [30, "Month"], [90, "3 Months"], [180, "6 Months"], [365, "Year"]];
 // the Workshop's sort menu is one list: "Most Popular" once per period ("Most Popular · Week", value "trend:7"), then the
 // other sorts — the period isn't a second control (docs/decisions.md § "Filter the Workshop in a column of three-way switches")
 export const WS_SORT_OPTIONS = [
@@ -70,10 +70,9 @@ export const WS_LIST_SORTS = [{ value: "lastupdated", label: "Recently Updated" 
 export const wsSortValue = (f: WorkshopFilter) => (f.sort === "trend" ? `trend:${f.trendDays}` : f.sort);
 export const wsSortPatch = (v: string): Partial<WorkshopFilter> => (v.startsWith("trend:") ? { sort: "trend", trendDays: +v.slice(6) } : { sort: v });
 
-export { WF_DOCK_QUERY };
-export const WF_CLOSE_MS = SIDE_CLOSE_MS; // the panel's exit slide: the item sidebar's (index.css `side-out`, components/sideMotion.ts)
+const WF_CLOSE_MS = SIDE_CLOSE_MS; // the panel's exit slide: the item sidebar's (index.css `side-out`, components/sideMotion.ts)
 const subscribeDock = (cb: () => void) => { const q = matchMedia(WF_DOCK_QUERY); q.addEventListener("change", cb); return () => q.removeEventListener("change", cb); };
-export const useFilterDocked = () => useSyncExternalStore(subscribeDock, () => matchMedia(WF_DOCK_QUERY).matches);
+const useFilterDocked = () => useSyncExternalStore(subscribeDock, () => matchMedia(WF_DOCK_QUERY).matches);
 
 // how many tags are on (include + exclude), and the Workshop's list (the column's Author / Presets of field) — the split
 // button's count, so a list shows on the top bar while the column is closed. Guard: probe-steam list:author:id, list:rows

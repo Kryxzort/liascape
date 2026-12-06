@@ -9,7 +9,7 @@ Users type one command, `liascape` (`scripts/liascape`): bare = the app, `liasca
 Every command below is hermetic unless marked; run anything over ~30 s in the background. Heavy runs queue on one
 machine-wide lock (`scripts/test-lock.sh`, `.claude/rules/testing.md` § One heavy run at a time).
 - Backend build: `dotnet build src/backend`
-- UI build + lint (both clean; keep them clean before every commit): `cd app/ui && npm run build && npm run lint`
+- UI build + lint (both clean; keep them clean before every commit; lint includes Knip's dead-export check, `bash scripts/test-dead-exports.sh` guards it): `cd app/ui && npm run build && npm run lint`
 - Player tests: `bash scripts/test-player.sh` (arguments go to nextest, `-E 'test(=name)'`; `cargo nextest run` in the dev shell under the test lock: one process per test, hung tests killed, flaky ones retried and reported as FLAKY, timing tests wait for a quiet machine or are named as skipped for load, exit 75: `src/player/.config/nextest.toml`; this machine's shell carries a stray `LD_LIBRARY_PATH` that breaks native links)
 - UI matrix: by day only the cells a change touches, named: `bash scripts/test-ui-matrix.sh [--probe probe-<area>.js] --only '<regex>'` (the bare file name, from `app/shell/`); the landing adds the `--changed` cells, the nightly run the full matrix and whole probes with `--nightly`, and main moves only after one (skill `ui-verify`)
 - Adapter integration test: `bash scripts/test-liascape-player-adapter.sh [--no-build]`

@@ -59,7 +59,7 @@ export const Avatar = ({ src, size }: { src: string | null | undefined; size: nu
 // chevron slides toward where it goes; no other icon (the row already says where a click goes, its aria-label in words). The
 // name is selectable text, the way to copy it: a drag that selected some of it isn't a click. One control for all of them
 // (index.css .ws-creator). Guard: probe-steam ws:creator, ws:presets, ws:presetBase
-export function WsListRow({ lead, by, name, label, loading, disabled, rowClass = "ws-list-row", data, onGo }: {
+function WsListRow({ lead, by, name, label, loading, disabled, rowClass = "ws-list-row", data, onGo }: {
   lead: ReactNode; by: string; name: ReactNode; label: string; loading?: boolean; disabled?: boolean;
   rowClass?: string; data: Record<`data-${string}`, string>; onGo: () => void;
 }) {

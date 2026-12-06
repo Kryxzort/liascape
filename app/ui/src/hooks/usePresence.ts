@@ -24,7 +24,7 @@ import { softSpringCss } from "../components/flipGlide";
 // neighbours take their new places at once (docs/decisions.md § "Fade, never move, with motion off").
 // Guard: probe-presence lib:trash, lib:undo, lib:filter, bar:remove, browse:filter (and their :off / :reduced cells)
 
-export const LEAVE_MS = 220;
+const LEAVE_MS = 220;
 // a leaving card shrinks to this and a joining one grows from it
 const LEAVE_SCALE = 0.88;
 // exits accelerate and never bounce; a join is the exit's curve run backwards (the time-reverse of the leave's bezier)

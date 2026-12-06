@@ -14,7 +14,7 @@ const norm = (p: string) => p.replace(/\/+$/, "");
 
 // the library's presets that play one of `items` now (their base folder is that item's), leaving out presets that go too
 // API: a preset's basePath is the folder it plays (Helpers/Presets.cs BaseDirOf), the same path as its base item's videoPath
-export function presetsUsing(items: LibraryItem[], library: LibraryItem[]): LibraryItem[] {
+function presetsUsing(items: LibraryItem[], library: LibraryItem[]): LibraryItem[] {
   const gone = new Set(items.map((i) => norm(i.videoPath)));
   const bases = new Set(items.filter((i) => i.isScene && !i.isPreset).map((i) => norm(i.videoPath)));
   if (!bases.size) return [];

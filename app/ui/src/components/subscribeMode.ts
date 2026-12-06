@@ -37,7 +37,7 @@ export const isWorkshopItem = (w: Pick<Wallpaper, "workshopId" | "pageUrl">) => 
 // shows the reason, disabled, up front: "Download without subscribing" (its menu's note, GET /workshop/one-off), and the
 // other actions' controls (Download, Subscribe, Unsubscribe) keep the same wiring.
 // Guard: probe-steam side:oneOff:modes, side:blocked:download
-export type WorkshopAction = "download" | "subscribe" | "unsubscribe" | "oneOff";
+type WorkshopAction = "download" | "subscribe" | "unsubscribe" | "oneOff";
 export function actionBlocked(settings: Record<string, unknown> | null | undefined, steam: SteamState, a: WorkshopAction): string | null {
   if (a === "oneOff" && settings?.workshopDownloadMode === "subscribe" && !signInUsable(steam)) return "Sign in to Steam to download without subscribing";
   return null;

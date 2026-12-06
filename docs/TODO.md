@@ -298,10 +298,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       status lines and counts, the playlist bar's now-playing, sidebar facts on an item switch, setting values, button
       labels that change state; never text being typed or selected. Guard: a probe cell per primitive (per-frame
       in-between states) plus one per converted area.
-- [ ] Make Knip (`npx knip@5` in `app/ui`) a check: 23 unused exports when last counted (e.g. `SIDE_SLIDE_MS`,
-      `useFilterDocked`, `presetsUsing`, `locateFx`). Per export: drop `export` when only its own file uses it, delete it
-      when nothing does (a probe reading it through the page counts as a use). Then add Knip as a devDependency with a
-      `knip.json` and a `scripts/check-*` hook so new dead exports fail.
 - [ ] A failure recorder for the UI matrix: when a cell fails, `app/shell/cdp.js` saves the last ~20 actions (clicks,
       typing, waits, with timings), the console and failed network requests since the cell began, a screenshot and the
       DOM, next to the cell's log. Cheaper than porting the probes to Playwright for the part of its trace viewer that

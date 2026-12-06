@@ -10,7 +10,7 @@ import type { CSSProperties, KeyboardEvent, ReactNode } from "react";
 //          its container
 //   strip: the flat strip fused to the top edge of the sidebar's picture (components/SidePanel.tsx `SideMedia`)
 // Guard: probe-layout seg:glide, seg:jump, seg:keys; probe-sidebar look:strip.
-export type SegOption<T extends string | number> = { value: T; label: ReactNode; icon?: ReactNode; attrs?: Record<`data-${string}`, string> };
+type SegOption<T extends string | number> = { value: T; label: ReactNode; icon?: ReactNode; attrs?: Record<`data-${string}`, string> };
 
 export function Segmented<T extends string | number>({ options, value, onChange, label, variant = "row", fill, disabled, className, attrs }: {
   options: SegOption<T>[]; value: T; onChange: (v: T) => void; label: string;

@@ -9,7 +9,7 @@ export const API = port ? `http://127.0.0.1:${port}` : "";
 // (.claude/rules/backend/api.md § Security; docs/decisions.md § "Serve media from a second listener"). A page whose API
 // port is unknown keeps media on the API's own origin, which still serves them. Guard: matrix browse:mediaPool.
 const apiPort = Number(port || location.port);
-export const MEDIA = Number.isInteger(apiPort) && apiPort > 0 && apiPort < 65535 ? `http://127.0.0.1:${apiPort + 1}` : API;
+const MEDIA = Number.isInteger(apiPort) && apiPort > 0 && apiPort < 65535 ? `http://127.0.0.1:${apiPort + 1}` : API;
 
 // API: the backend's token (.claude/rules/backend/api.md § Security — every request but the static UI and /health needs it).
 // The shell (app/shell/main.js) opens the window with ?token=<~/.config/liascape/serve.token>; browser dev: append
@@ -28,7 +28,7 @@ export const authHeaders = (h: Record<string, string> = {}): Record<string, stri
 export const withToken = (url: string) => (TOKEN ? `${url}${url.includes("?") ? "&" : "?"}token=${encodeURIComponent(TOKEN)}` : url);
 
 // route remote thumbs/gifs through the proxy (UA + Referer + CORS); local files via /media
-export const img = (u: string, referer?: string) =>
+const img = (u: string, referer?: string) =>
   withToken(`${MEDIA}/img?u=${encodeURIComponent(u)}${referer ? `&r=${encodeURIComponent(referer)}` : ""}`);
 // API: `fv` — a library item's filesVersion (LibraryService.FilesVersionOf: its files' size + write time). A file rewritten at
 // the same path (Steam downloading it again, a Redownload) gets a new URL, so the window's image cache never keeps the old
@@ -192,7 +192,7 @@ export type WsListSort = "lastupdated" | "toprated";
 // takes it out of Steam's HTML — and is only ever rendered as text.
 export type WsCreator = { steamId: string; name: string | null; avatar: string | null };
 export type WsComment = { id: string; author: string; authorId: string | null; avatar: string | null; time: number; text: string };
-export type WsComments = { signedIn: boolean; owner: string; total: number; start: number; comments: WsComment[] };
+type WsComments = { signedIn: boolean; owner: string; total: number; start: number; comments: WsComment[] };
 export type WsCounts = { subscriptions: number; favorites: number };
 export interface Source {
   index: number; name: string; supportsSearch: boolean; supportsPagination: boolean;
@@ -227,7 +227,7 @@ export interface Wallpaper {
 // favourites that have details, in the list's order; `version` grows with every change, `loading` = the first load's progress
 // (total null = not known yet), `error` = why the last load or check stopped. Signed out: signedIn false and nothing else.
 export type FavoritesState = { signedIn: boolean; version: number; loading: { done: number; total: number | null } | null; error: string | null; items: Wallpaper[] };
-export interface Detail {
+interface Detail {
   title: string; previewUrl: string; downloadUrl: string;
   referrer: string | null; isScene: boolean; workshopId: string | null; isWorkshopAcquire: boolean;
   resolution: string | null; ageRating: string | null; youtubeUrl: string | null; pageUrl: string | null;
@@ -293,7 +293,7 @@ export interface LinkTarget { kind: "workshop" | "site" | "direct"; id: string; 
   media: "video" | "gif" | "image" | "scene" | "preset" | null; inLibrary: boolean }
 // AppSettings.WatchedFolders (backend-owned: POST /settings never changes it)
 export interface WatchedFolder { path: string; copy: boolean; skip: string[] }
-export interface SceneLoudnessStatus { running: boolean; done: number; total: number; current: string | null; failed: { path: string; error: string }[] }
+interface SceneLoudnessStatus { running: boolean; done: number; total: number; current: string | null; failed: { path: string; error: string }[] }
 export interface PlaylistSettings {
   order: 0 | 1; overrideGlobalSettings: boolean; intervalSeconds: number;
   // the rotation: switchWhenVideoEnds off → intervalSeconds is a timer; on → it is the minimum play time and
@@ -325,7 +325,7 @@ export interface SceneProp {
 }
 export interface SceneFile { path: string | null; name: string; kind: "picture" | "video" | "scene"; missing: boolean }
 export interface ScenePropsResp { path: string; props: SceneProp[] }
-export interface CustomPlaylist { videoPaths: string[]; settings: PlaylistSettings; name: string | null; }
+interface CustomPlaylist { videoPaths: string[]; settings: PlaylistSettings; name: string | null; }
 export interface Theme {
   name: string; bgBase: string; bgMantle: string; bgCrust: string;
   surface0: string; surface1: string; surface2: string; textColor: string; subtext: string;

@@ -63,7 +63,7 @@ const CRASH_OUT_MS = 220;
 // what glides into the room they leave: the body's blocks and the Playback section's rows
 const CRASH_FLIP = ":scope > *, .side-sec[data-sec=\"playback\"] > *";
 
-export type SideHide = { hidden: boolean; n: number; onHide: () => void; onUnhide: () => void };
+type SideHide = { hidden: boolean; n: number; onHide: () => void; onUnhide: () => void };
 
 // THE item sidebar's content, one for the Library and Browse (components/SidePanel.tsx is the shell; docs/decisions.md § "One
 // sidebar for an item, the same on both tabs"): the same item shows the same parts, in the same order, with the same actions,

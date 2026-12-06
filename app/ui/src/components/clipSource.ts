@@ -9,7 +9,7 @@ import { useStore } from "../store";
 // until the full-length one exists, a narrower one while a wider one is made. While something better is coming the card
 // asks again every POLL_MS and hands over to it mid-play (components/PreviewPlayer.tsx). Off screen a card asks nothing,
 // so nothing is made for it. Guard: matrix clip:size, clip:shortToFull.
-export const QUALITY_FACTOR: Record<ClipQuality, number> = { low: 0.75, mid: 1, high: 1.5 };
+const QUALITY_FACTOR: Record<ClipQuality, number> = { low: 0.75, mid: 1, high: 1.5 };
 // the names Settings shows ("Video preview quality" and the card preview's caption)
 export const QUALITY_LABEL: Record<ClipQuality, string> = { low: "Low", mid: "Mid", high: "High" };
 const QUALITY_RANK: Record<ClipQuality, number> = { low: 0, mid: 1, high: 2 };

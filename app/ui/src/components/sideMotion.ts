@@ -15,7 +15,7 @@ const FILL_IN = "cubic-bezier(.55, 0, .45, 1)"; // thin while the cards glide ou
 const FILL_OUT = "cubic-bezier(.3, 0, .2, 1)";
 const FILL_OUT_MS = 200;
 // the slide out (hooks/useLinger.ts SIDE_CLOSE_MS keeps the panel mounted a little longer; index.css side-out matches it)
-export const SLIDE_OUT_MS = 260;
+const SLIDE_OUT_MS = 260;
 const EDGE_STAGGER_MS = 70; // the card farthest from the panel starts this much after the nearest
 // the content's cascade: its first block starts at CASCADE_AT of the slide's visual duration (the spring's 460 ms, not its
 // settle), each block travels TRAVEL × its base offset (head 32 px, picture 40 px, body 48 px), 25 / 27 ms apart

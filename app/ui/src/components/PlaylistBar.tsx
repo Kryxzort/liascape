@@ -19,7 +19,7 @@ import { LoadPlaylistModal } from "./LoadPlaylistModal";
 import { PlaylistSettingsModal } from "./PlaylistSettingsModal";
 import { MotionThumb } from "./MotionThumb";
 import { usePreviewKinds } from "./mediaAssets";
-import { useAutoplayVideo } from "./autoplay";
+import { useOnScreen } from "./autoplay";
 import { useTravelToPlaying, glideTo } from "../hooks/travelToPlaying";
 import { useSmoothScroll } from "../hooks/useSmoothScroll";
 import { useDockLift, dockOwnsFrame } from "../hooks/useDockLift";
@@ -96,7 +96,7 @@ const PlItem = memo(function PlItem({ path, item, index, playing, hv }:
   // what it shows hovered and not (Settings → "On hover" / "Not hovered"; nothing plays by itself while the window is
   // inactive, mediaAssets.ts useIdleOrder); unhovered showing its video, in view it plays a clip of it (components/autoplay.ts)
   const { hoverKind, idleKind } = usePreviewKinds(item);
-  const autoVideo = useAutoplayVideo(boxRef, !isDragging && idleKind === "video");
+  const autoVideo = useOnScreen(boxRef, !isDragging && idleKind === "video");
   // while dragging, the visible copy is the DragOverlay (portal'd above all UI); hide the in-place
   // source but keep it mounted so the sortable still reserves its gap.
   const style = { transform: CSS.Transform.toString(transform), transition, opacity: isDragging ? 0 : 1 };

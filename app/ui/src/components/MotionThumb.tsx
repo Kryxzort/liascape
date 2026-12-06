@@ -4,7 +4,7 @@ import { useStore } from "../store";
 import { firstPreview, hasGifAsset, previewVideo, useGifVideo, useIdleOrderActive, type ThumbKind } from "./mediaAssets";
 import { PreviewPlayer } from "./PreviewPlayer";
 import { useBoxSize, useClipSrc } from "./clipSource";
-import { useAutoplayVideo } from "./autoplay";
+import { useOnScreen } from "./autoplay";
 
 // PERF: a gif <img> that leaves the document makes its gif restart: once no <img> of it is left, the next garbage
 // collection drops the image, and the next <img> fetches it again and plays it from frame 0. So a gif stays mounted once
@@ -40,7 +40,7 @@ function keepHidden(drop: () => void): () => void {
 // animated layer (and Chromium decodes none of its frames).
 // `hover`: the pointer is on it. `hoverKind` / `idleKind`: what it shows hovered and not (Settings → "On hover" / "Not
 // hovered", components/mediaAssets.ts usePreviewKinds). `autoVideo`: unhovered it shows its video and is on screen
-// (useAutoplayVideo). Guard: matrix appear:previewOrder, probe-cardpreview cardpv:order.
+// (useOnScreen). Guard: matrix appear:previewOrder, probe-cardpreview cardpv:order.
 export function MotionThumb({ item, hover, hoverKind, idleKind, autoVideo = false }:
   { item: LibraryItem; hover: boolean; hoverKind: ThumbKind; idleKind: ThumbKind; autoVideo?: boolean }) {
   const anim = item.animatedThumbnailPath;
@@ -65,7 +65,7 @@ export function MotionThumb({ item, hover, hoverKind, idleKind, autoVideo = fals
   const idleOrder = useIdleOrderActive();
   const idleOn = firstPreview(idleOrder, { video: !!vid && !item.isScene, gif });
   const gvWant = !!gifVid && (hover ? hoverKind === "gif" || (hoverKind === "video" && idleOn === "gif") : idleOn === "gif");
-  const gvSeen = useAutoplayVideo(boxRef, gvWant);
+  const gvSeen = useOnScreen(boxRef, gvWant);
   const [gvShown, setGvShown] = useState(false);
   // a card the inactive window didn't show playing stays as it is (its still) until the window is back
   const gvOn = gvWant && gvSeen && (active || gvShown);

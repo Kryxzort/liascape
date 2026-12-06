@@ -34,7 +34,3 @@ export function useOnScreen(ref: RefObject<Element | null>, want: boolean): bool
   }, [want, ref]);
   return want && visible;
 }
-
-// true while this element should play its video preview. `want`: unhovered, the item shows its video and nothing else
-// already plays it (not being dragged).
-export const useAutoplayVideo = useOnScreen;

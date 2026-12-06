@@ -20,7 +20,7 @@ export const FADE = {
   initial: { opacity: 0 }, animate: { opacity: 1 }, exit: { opacity: 0 },
   transition: { duration: FADE_MS / 1000, ease: "linear" as const },
 };
-export const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
+const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
 export const reducedMotion = () => typeof matchMedia === "function" && matchMedia(REDUCED_MOTION_QUERY).matches;
 // the toggle AND the OS preference — read outside React; components use useMotion()
 export const motionOn = (settings: { morphs?: unknown } | null | undefined) => settings?.morphs !== false && !reducedMotion();
@@ -43,7 +43,7 @@ export function useFadeOff() {
 // `data-morph-id`; the sidebar reads, when an item gets focused, what that card has loaded: the picture's aspect (its box
 // is sized right from the first frame — no jump when the image loads) and where its hover video was (the sidebar's video
 // starts there).
-export type MorphSource = { aspect: number | null; videoTime: number | null };
+type MorphSource = { aspect: number | null; videoTime: number | null };
 export function sourceEl(morphId: string | null): HTMLElement | null {
   if (!morphId) return null;
   return document.querySelector<HTMLElement>(`[data-morph-id="${CSS.escape(morphId)}"]`);

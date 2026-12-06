@@ -2,7 +2,7 @@
 import { createContext, useEffect, useMemo, useState } from "react";
 import { api, type FeatureHealth } from "../api/client";
 
-export type Warn = { label: string; reason: string };
+type Warn = { label: string; reason: string };
 export const HealthCtx = createContext<Map<string, Warn[]>>(new Map());
 
 export function healthWarnings(features: FeatureHealth[]): Map<string, Warn[]> {

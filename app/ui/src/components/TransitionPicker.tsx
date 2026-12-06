@@ -8,7 +8,7 @@ import { preview, type Source } from "./transitionPreview";
 import { NumInput } from "./NumInput";
 
 // API: the backend's bounds (TransitionService.PickDuration) — 0 = a cut, the old floor was 50 ms
-export const TRANSITION_MIN_MS = 0, TRANSITION_MAX_MS = 10000;
+const TRANSITION_MIN_MS = 0, TRANSITION_MAX_MS = 10000;
 
 // The transition config slice this picker edits (lives on PlaylistSettings or the global AppSettings).
 export interface TransitionValue {
