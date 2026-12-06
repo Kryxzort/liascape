@@ -798,6 +798,58 @@ fn a_file_swapped_after_its_measurement_keeps_its_own_pass_lengths() {
     assert!((duration - len).abs() < 0.1, "{file} shown ({px:?}) with passes of {duration:.3} s");
 }
 
+/// A live `path` change to a WebM (VP9 and Opus) plays it as its pass list, whose innermost level names the file by
+/// its descriptor (`/proc/self/fd/N`, no extension: the demuxer goes by content): its picture shows and moves, and its
+/// sound flows.
+#[test]
+fn a_path_change_to_a_webm_plays_it_through_its_descriptor() {
+    let Some((_serial, gfx)) = gpu() else { return };
+    let red = ensure_clip("solid_red_2s", RED_2S);
+    let webm = ensure_clip("webm_green_2s", ClipSpec::Webm { rgb: [0, 255, 0], secs: 2.0, tone_hz: 440.0 });
+    let mut src = open_ready(&gfx, path_str(&red), json!({"loop": true}));
+    let wake = Some(src.wake_fd());
+    src.apply("path", &PropValue::Str(path_str(&webm).into())).expect("path");
+    let (evs, ok) = pump(&gfx, &mut src, wake, Duration::from_secs(5), |e, _| {
+        ready(e) && has(e, &SourceEvent::AudioFlowing)
+    });
+    assert!(ok, "the WebM never readied with its sound flowing: {evs:?}");
+    assert!(pass_lists() > 0, "the WebM plays plain, not through its descriptor: proved nothing");
+    assert_rgb(centre(&gfx, &src), [0, 255, 0], 8, "the WebM's picture");
+    assert_eq!(src.mpv_get_string("audio-codec-name").as_deref(), Some("opus"), "its sound track");
+    let (pos, pts) = (time_pos(&src), src.mpv_get_f64("audio-pts").unwrap_or(0.0));
+    pump(&gfx, &mut src, wake, Duration::from_millis(600), |_, _| false);
+    let (pos2, pts2) = (time_pos(&src), src.mpv_get_f64("audio-pts").unwrap_or(0.0));
+    assert!((pos2 - pos).rem_euclid(2.0) > 0.2, "the picture stood still: time_pos {pos:.3} → {pos2:.3}");
+    assert!(pts2 - pts > 0.2 || pts2 < pts, "the sound stood still: audio-pts {pts:.3} → {pts2:.3}");
+}
+
+/// A live `path` change to an animated GIF plays its frames (a GIF never plays as a pass list: `passes::pass_of`).
+#[test]
+fn a_path_change_to_a_gif_plays_its_frames() {
+    let Some((_serial, gfx)) = gpu() else { return };
+    let red = ensure_clip("solid_red_2s", RED_2S);
+    let gif = ensure_clip("gif_red_blue_20", ClipSpec::Gif { frames: 20 });
+    let mut src = open_ready(&gfx, path_str(&red), json!({"loop": true}));
+    let wake = Some(src.wake_fd());
+    src.apply("path", &PropValue::Str(path_str(&gif).into())).expect("path");
+    let (evs, ok) = pump(&gfx, &mut src, wake, Duration::from_secs(5), |e, _| ready(e));
+    assert!(ok, "the GIF never readied: {evs:?}");
+    assert_eq!(src.kind(), "video", "an animated GIF is a video");
+    // Red, then blue, then red…: each change of colour is a frame of the GIF shown.
+    let mut last = None;
+    let mut changes = 0;
+    pump(&gfx, &mut src, wake, Duration::from_millis(1500), |_, s| {
+        let px = centre(&gfx, s);
+        let c = if px[0] > 200 && px[2] < 55 { Some('r') } else if px[2] > 200 && px[0] < 55 { Some('b') } else { None };
+        if c.is_some() && c != last {
+            changes += usize::from(last.is_some());
+            last = c;
+        }
+        false
+    });
+    assert!(changes >= 4, "{changes} changes of frame in 1.5 s of a 10 fps GIF");
+}
+
 /// A source opened where it never moves — paused, at a frame's exact time — reports that time.
 /// mpv's only `time-pos` change (the start's seek target) arrives before the load's
 /// PLAYBACK_RESTART, and the frame it lands on has the same time, so no later change follows:

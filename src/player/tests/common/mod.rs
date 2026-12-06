@@ -242,6 +242,12 @@ pub enum ClipSpec {
         ext: &'static str,
         chirp: bool,
     },
+    /// A solid colour for `secs` as WebM: VP9 (320×240, 30 fps, BT.709 limited range, tagged) and a stereo 48 kHz
+    /// Opus sine at `tone_hz`, −20 dBFS.
+    Webm { rgb: [u8; 3], secs: f64, tone_hz: f64 },
+    /// An animated GIF (64×64, 10 fps) of `frames` frames alternating pure red and pure blue, colours its palette
+    /// holds exactly.
+    Gif { frames: u32 },
 }
 
 /// [`ClipSpec::Passes`]'s chirp, sample `i` of its one second: a sweep from 300 Hz up, at
@@ -355,6 +361,8 @@ pub fn ensure_clip(name: &str, spec: ClipSpec) -> std::path::PathBuf {
     let ext = match spec {
         ClipSpec::Image { .. } => "png",
         ClipSpec::Passes { ext, .. } => ext,
+        ClipSpec::Webm { .. } => "webm",
+        ClipSpec::Gif { .. } => "gif",
         _ => "mkv",
     };
     let out = dir.join(format!("{name}.{ext}"));
@@ -594,6 +602,55 @@ pub fn ensure_clip(name: &str, spec: ClipSpec) -> std::path::PathBuf {
             }
             push(&["-vf", TO_YUV, "-frames:v", &frames.to_string()]);
             push(&video_codec);
+        }
+        ClipSpec::Webm { rgb, secs, tone_hz } => {
+            let ch = format!("0.1*sin(2*PI*{tone_hz}*t)");
+            push(&[
+                "-f",
+                "lavfi",
+                "-i",
+                &format!("color=c={}:s=320x240:r=30:d={secs}", hex(rgb)),
+                "-f",
+                "lavfi",
+                "-i",
+                &format!("aevalsrc={ch}|{ch}:s=48000:d={secs}"),
+                "-vf",
+                &format!("format=rgb24,{TO_YUV}"),
+                "-c:v",
+                "libvpx-vp9",
+                "-deadline",
+                "realtime",
+                "-cpu-used",
+                "8",
+                "-crf",
+                "10",
+                "-b:v",
+                "0",
+                "-colorspace",
+                "bt709",
+                "-color_primaries",
+                "bt709",
+                "-color_trc",
+                "bt709",
+                "-color_range",
+                "tv",
+                "-c:a",
+                "libopus",
+            ]);
+        }
+        ClipSpec::Gif { frames } => {
+            push(&[
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=black:s=64x64:r=10",
+                "-vf",
+                "format=rgb24,geq=r='255*mod(N\\,2)':g=0:b='255*(1-mod(N\\,2))'",
+                "-frames:v",
+                &frames.to_string(),
+                "-loop",
+                "0",
+            ]);
         }
         ClipSpec::TestSrc { w, h, fps, secs } => {
             push(&[
