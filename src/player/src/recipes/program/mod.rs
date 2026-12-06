@@ -1486,7 +1486,7 @@ impl Programs {
         if plan.resumed
             && let Some(pd) = p.pending.as_mut()
         {
-            // the saved countdown re-timed to the interval it plays under now (TODO F6)
+            // the saved countdown re-timed to the interval it plays under now
             let basis = stored.as_ref().and_then(|s| s.countdown_ms);
             let remaining = plan
                 .remaining_ms

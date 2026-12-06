@@ -5,7 +5,7 @@
 //! and logs any straggler. After each batch of destroyed cores it runs
 //! `mem::trim_after_reap` (`malloc_trim(0)`, the allocator policy's second half)
 //! — never once shutdown has started, and a straggler is a core not destroyed yet, never a
-//! trim still running (TODO "Reaper trim at shutdown").
+//! trim still running.
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -106,7 +106,7 @@ impl<T: Send + 'static> Reaper<T> {
                         );
                         next = rx.try_recv().ok();
                     }
-                    // TODO "Reaper trim at shutdown": once shutdown has started the process
+                    // Once shutdown has started the process
                     // is exiting — giving pages back is pointless, and `quit`'s bounded wait
                     // would cover the trim too.
                     if !self.shut_down.load(Ordering::SeqCst) {
@@ -237,7 +237,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(400));
     }
 
-    /// TODO "Reaper trim at shutdown": a batch that finishes once shutdown has started
+    /// A batch that finishes once shutdown has started
     /// isn't trimmed — the process is exiting, and the wait would cover the trim too (RED
     /// before: 200 ms destroy + 400 ms trim waited, 1 trim).
     #[test]

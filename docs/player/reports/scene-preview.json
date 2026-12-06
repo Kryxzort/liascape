@@ -96,7 +96,7 @@
     360
    ],
    "class": "known",
-   "note": "a 3D (perspective) scene: TODO \"LWE: 3D / perspective scenes\"; ours shows its script UI, the preview its clock.",
+   "note": "a 3D (perspective) scene: docs/TODO.md \"Scene compatibility leftovers\" (3D, not ported); ours shows its script UI, the preview its clock.",
    "rank": 2
   },
   {

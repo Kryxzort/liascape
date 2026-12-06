@@ -122,7 +122,7 @@ struct Measuring {
     rx: std::sync::mpsc::Receiver<Option<Pass>>,
 }
 
-/// TODO "mpv's built-in Lua scripts per core": what libmpv would otherwise load into every
+/// What libmpv would otherwise load into every
 /// core at `mpv_initialize`. Each built-in script runs its own Lua VM on its own thread
 /// (`lua/<name>`) and observes properties / registers bindings for an OSD, a console and
 /// menus no one can open on a wallpaper (no input ever reaches a core). Measured (hermetic
@@ -758,7 +758,7 @@ pub struct MpvSource {
     /// `ONSET_TIMEOUT` and log a warning, forever, since `kind == "video" && !no_audio`
     /// alone can't tell "disabled" apart from "never had one". Reset to `None` on every new load (`StartFile`); set from `on_prop`.
     has_audio: Option<bool>,
-    /// Whether the current load is a still (TODO "An fps cap stalls a still image"): the
+    /// Whether the current load is a still (an fps cap stalls one; `tests/sources.rs`): the
     /// `kind` at open, `infer_kind` of a new `path`, then mpv's `current-tracks/video/image`
     /// flag. `fps_cap` maps to no `vf` on a still
     /// ([`MpvSource::want_vf`]).
@@ -1397,8 +1397,8 @@ impl MpvSource {
     /// long it lasts — the next frame's timestamp or a timed EOF; a still shown with
     /// `image-display-duration=inf` has neither, so its one frame went in and the chain
     /// reported EOF with no frame out (mpv's `vf` log: `filter input EOF` → `filter output
-    /// EOF`): nothing to render, never `Ready`, a switch to it stuck in `waiting_ready` (TODO
-    /// "An fps cap stalls a still image"). A still has no frame rate to cap anyway.
+    /// EOF`): nothing to render, never `Ready`, a switch to it stuck in `waiting_ready` (guard
+    /// `tests/sources.rs` `fps_cap_never_stalls_an_image`). A still has no frame rate to cap anyway.
     fn want_vf(&self) -> String {
         let n = self.props.get("fps_cap").map_or(0.0, num);
         if n > 0.0 && !self.vf_still {
@@ -3043,7 +3043,7 @@ mod tests {
     use super::{SCRIPT_TRIMS, mpv_af, mpv_hwdec, set_optional};
     use crate::mpv::Handle;
 
-    /// TODO "mpv's built-in Lua scripts per core": the trims are best-effort — a name this
+    /// The built-in Lua trims are best-effort — a name this
     /// libmpv doesn't know (an older mpv lacks some `load-*`) is skipped and reported, the
     /// rest still land and the core still initializes (no GL, no file: a bare core).
     #[test]

@@ -3066,7 +3066,7 @@ mod tests {
                  {unavoidable:.0} ms of it unavoidable)"
             );
             // …and a start pushed into the past is made up: the effect is compressed to A's
-            // end (TODO "speed-up inside the last D"), at worst COMPRESS_FLOOR after the start
+            // end (see docs/player/modules/transitions.md), at worst COMPRESS_FLOOR after the start
             let handoff_ms = run_to_handoff(&mut h, &t, &a, &mut pos, speed, &mut since_obs);
             let end_err = handoff_ms - a_end_ms;
             let floor_late = (start_ms + ms(COMPRESS_FLOOR) - a_end_ms).max(0.0);
@@ -3168,8 +3168,8 @@ mod tests {
         (t, b)
     }
 
-    /// TODO "A speed-up inside the last D of an `align:end` wait / a global speed change
-    /// mid-effect": A sped up 4× half a second into a 2 s full-live effect (its end moves
+    /// A speed-up inside the last D of an `align:end` wait / a global speed change
+    /// mid-effect: A sped up 4× half a second into a 2 s full-live effect (its end moves
     /// from +1.5 s to +0.375 s) — the effect's REMAINING progress and both gain ramps are
     /// compressed to A's new end, continuously (no jump in `progress` or A's gain). RED
     /// before: the handoff came at t0 + 2 s, 1.11 s after A ended (A frozen on its last

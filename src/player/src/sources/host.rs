@@ -130,7 +130,7 @@ pub fn opening_pending() -> usize {
     OPENING.load(Ordering::SeqCst)
 }
 
-/// TODO "No explicit cap on concurrent `lia-open` worker threads": at most this many mpv
+/// At most this many mpv
 /// cores are made at once; the rest of a burst waits in submission order — before, a burst
 /// spun up one thread per create (16 at once, measured). Measured (release, hermetic
 /// headless, a burst of 16 paused 1080p creates, 3 rounds per cap): every core made and
@@ -1534,7 +1534,7 @@ mod tests {
         }
     }
 
-    /// TODO "No explicit cap on concurrent `lia-open` worker threads": a burst of 20 jobs
+    /// A burst of 20 jobs
     /// (each 5 ms) never runs more than `cap` at once, starts them in submission order,
     /// loses none, and leaves no worker behind once the queue is empty.
     #[test]

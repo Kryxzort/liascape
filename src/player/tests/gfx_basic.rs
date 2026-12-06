@@ -157,7 +157,7 @@ fn two_gfx_on_one_display_survive_each_others_drop() {
     assert_eq!(read_rgba(&a, &tex, 1, 1), [0, 255, 0, 255]);
 }
 
-/// TODO "`LIASCAPE_REQUIRE_GPU` test mode": the same GPU test, re-run as a child of this binary
+/// `LIASCAPE_REQUIRE_GPU`: the same GPU test, re-run as a child of this binary
 /// with every EGL vendor hidden (`__EGL_VENDOR_LIBRARY_FILENAMES` naming no file — glvnd
 /// then has no driver, so `Gfx::new_offscreen` fails as on a GPU-less machine): without
 /// `LIASCAPE_REQUIRE_GPU` it passes with a `SKIP` line (the sandbox case), with

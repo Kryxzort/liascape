@@ -3035,7 +3035,7 @@ fn play_after_stop_resumes_its_point() {
     assert!(c.get("prog:main.played_ms").as_f64().unwrap() >= played);
 }
 
-/// TODO F6: a resume point carries the countdown of the settings it was saved under. Played
+/// A resume point carries the countdown of the settings it was saved under. Played
 /// again under other ones (the UI matrix's next cell loads the bar playlist with a 600 s timer
 /// after one that ran it under "switch when video ends" with minimum 0, or an 8 s timer), its
 /// remaining must be re-timed to the current interval — never the stale 0 (a switch at the

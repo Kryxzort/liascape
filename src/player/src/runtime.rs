@@ -371,7 +371,7 @@ pub(crate) struct SnapState {
     timer: Option<RegistrationToken>,
 }
 
-/// Per-stretch scheduler accounting on (TODO F5) — off by default (it costs four syscalls
+/// Per-stretch scheduler accounting on (docs/player/modules/runtime.md) — off by default (it costs four syscalls
 /// per loop stretch; F6b counts the loop's syscalls per worker frame), turned on for the
 /// process by `probe loop {"account": true}`.
 static ACCOUNT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -442,11 +442,11 @@ fn thread_usage() -> Usage {
 }
 
 thread_local! {
-    /// TODO F5: this thread's time asleep inside [`driver_call`]s so far (accounting on).
+    /// This thread's time asleep inside [`driver_call`]s so far (accounting on).
     static DRIVER_BLOCKED: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
 }
 
-/// Run one GPU driver call whose sleeps are the driver's, not ours (TODO F5 (2)): with
+/// Run one GPU driver call whose sleeps are the driver's, not ours: with
 /// accounting on, the time the calling thread spent asleep in it (wall − CPU − runnable
 /// wait) is added to the running stretch's `driver_blocked`, which the `loop` probe's
 /// `max_busy_self_ms` leaves out. **Only** for calls the driver can block in for reasons
@@ -474,7 +474,7 @@ pub(crate) fn driver_call<R>(f: impl FnOnce() -> R) -> R {
 /// The start of one synchronous loop stretch: the wall clock, plus (with [`accounting`]) the
 /// loop thread's scheduler counters, so the `loop` probe can tell the loop's own time —
 /// working or blocked in a call — from the thread sitting runnable while another process
-/// has its core (a loaded machine): TODO F5.
+/// has its core (a loaded machine).
 #[derive(Clone, Copy)]
 pub(crate) struct Stretch {
     wall: Instant,
@@ -527,7 +527,7 @@ pub(crate) struct Spent {
     pub waited: Duration,
     pub preempted: u64,
     pub blocked: u64,
-    /// Asleep inside [`driver_call`]s (the GPU driver's global lock, TODO F5 (2)).
+    /// Asleep inside [`driver_call`]s (the GPU driver's global lock).
     pub driver: Duration,
     /// Both ends were read with accounting on (else only `wall` is known).
     pub accounted: bool,
@@ -587,12 +587,12 @@ pub(crate) struct LoopStats {
     /// Longest stretch of synchronous loop work (a tick, a step, the post-dispatch
     /// source sync/update, one client's requests) since the last `probe loop {"reset": true}`.
     pub max_busy_ms: f64,
-    /// TODO F5, with accounting on (`probe loop {"account": true}`; else 0 / `null`): the
+    /// With accounting on (`probe loop {"account": true}`; else 0 / `null`): the
     /// longest stretch's **own** time (wall minus the time the loop thread sat runnable
     /// without a core — work plus blocking calls, what an idle machine would see) and its
     /// CPU time, since the last reset.
     pub max_busy_own_ms: f64,
-    /// TODO F5 (2): the longest stretch's own time without its sleeps inside driver calls
+    /// The longest stretch's own time without its sleeps inside driver calls
     /// ([`driver_call`]: NVIDIA's global resource-manager lock), and that stretch.
     pub max_busy_self_ms: f64,
     pub max_busy_self_at: Value,

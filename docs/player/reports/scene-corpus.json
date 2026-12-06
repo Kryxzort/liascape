@@ -3971,7 +3971,7 @@
    },
    "cause": "a 3D (perspective) scene — LWE next-v2 parses only 2D orthographic scenes",
    "note": "LWE logs `Projection must have a width. Contents: null`: `general.orthogonalprojection` is null and the scene has a perspective `camera {eye, center, up}`. Same for 3477054430 and 3509243656. Upstream `main` (checked 2026-10-28, `38a5d60`) has nothing for it either.",
-   "todo": "Phase 6 — docs/TODO.md \"LWE: 3D / perspective scenes\""
+   "todo": "docs/TODO.md \"Scene compatibility leftovers\" (3D, not ported)"
   },
   {
    "id": "3289734539",
@@ -5416,7 +5416,7 @@
    },
    "cause": "a 3D (perspective) scene — LWE next-v2 parses only 2D orthographic scenes",
    "note": "`Projection must have a width. Contents: null`; `orthogonalprojection` null, a perspective camera.",
-   "todo": "Phase 6 — docs/TODO.md \"LWE: 3D / perspective scenes\""
+   "todo": "docs/TODO.md \"Scene compatibility leftovers\" (3D, not ported)"
   },
   {
    "id": "3478602089",
@@ -5773,7 +5773,7 @@
    },
    "cause": "a 3D (perspective) scene — LWE next-v2 parses only 2D orthographic scenes",
    "note": "`Projection must have a width. Contents: null`; `orthogonalprojection` null, a perspective camera.",
-   "todo": "Phase 6 — docs/TODO.md \"LWE: 3D / perspective scenes\""
+   "todo": "docs/TODO.md \"Scene compatibility leftovers\" (3D, not ported)"
   },
   {
    "id": "3516106265",

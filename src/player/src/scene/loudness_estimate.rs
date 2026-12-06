@@ -1119,7 +1119,7 @@ pub struct Opts {
 }
 
 /// The default weight of an estimated seed: a sixth of the live window — live play outweighs
-/// it 5:1 by the first report (docs/TODO.md "Offline scene loudness → integration").
+/// it 5:1 by the first report (docs/player/modules/scene-loudness.md).
 pub const DEFAULT_SEED_S: f64 = 10.0;
 
 impl Default for Opts {

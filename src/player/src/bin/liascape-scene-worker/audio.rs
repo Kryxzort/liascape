@@ -276,7 +276,7 @@ impl Control {
     /// into B's ramp-in; full-live: 30 of 30, B at full level). Disconnecting an active stream
     /// still cost one cycle in 18 of 60; deactivating first leaves 2–8 single cycles in 60
     /// (full-live / reveal; frozen 0 of 121), at the deactivation itself — a PipeWire graph
-    /// change seen through the in-process loopback (TODO F7).
+    /// change seen through the in-process loopback.
     pub fn quit(&self, max: Duration) {
         self.quitting.store(true, Ordering::SeqCst);
         let end = Instant::now() + max;

@@ -1070,7 +1070,7 @@ public sealed class LiascapePlayerClient
     // the index, normalization applied live). Once per scene play at most.
     // `program.` — the player's rotation (LiascapePlayerProgram's mirror; `program.current` → the UI)
     // `source.rejected` — a value the player's source refused (rare; e.g. an `af` mpv couldn't build: it plays
-    // without it, TODO "A rejected `af` silences the video") → logged here, so the backend's log says why.
+    // without it) → logged here, so the backend's log says why.
     // `scene.fonts` — at each scene load, the system fonts its text shows with another family (→ LiascapePlayerMedia
     // .OnSceneFonts: kept in the index for the item sidebar).
     // `scene.renderer_` — a scene's worker couldn't load the scene renderer (`_missing`: the install is broken, not the

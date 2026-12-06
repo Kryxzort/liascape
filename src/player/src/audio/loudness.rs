@@ -485,8 +485,8 @@ impl Learner {
 /// backend's seed for the oldest: what it lost is at most a report's unreported rest).
 pub const BOOK_IDLE_KEEP: usize = 64;
 
-/// Every scene path's measurement in this player, shared by the sources playing it (TODO "A
-/// reopen right after a stop can seed with the previous report"). The backend seeds a new
+/// Every scene path's measurement in this player, shared by the sources playing it (a reopen right after a
+/// stop can seed with the previous report). The backend seeds a new
 /// source from its index (`loudness_seed`), which can lag the player: the end-of-play report of
 /// a source retired just before (stored off the backend's event thread) — or a rest too short
 /// to report at all — isn't in it yet. The player holds the measurement itself, so:
@@ -974,7 +974,7 @@ mod tests {
         assert_eq!(cap_s(Some("0")), 1800.0);
     }
 
-    /// The book (TODO "A reopen right after a stop can seed with the previous report"): a
+    /// The book: a
     /// reopen continues what the path's last source measured — its end report, and a rest too
     /// short to report — whatever older seed the backend's index still has; the up-to-date seed
     /// is the same measurement, never added again; a longer seed (another lineage) is adopted.

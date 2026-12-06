@@ -418,10 +418,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
 - [ ] HTTP(S) proxy support for the shared client, if a user asks: today `HttpClientProvider.Client` ignores
       `HTTP(S)_PROXY` (`UseProxy = false`) because a local proxy fails the public-address check (the connect would
       name the proxy's address, not the site's).
-- [ ] Code comments cite closed TODO items by name (`TODO F5`, `TODO F6`, `TODO F7`, `TODO "Reaper trim at shutdown"`,
-      `TODO "No explicit cap on concurrent lia-open worker threads"`, `docs/TODO.md "Offline scene loudness →
-      integration"`, … in `src/player/src/` and `src/backend/Player/`): rewrite each to say why the code is so, or link
-      the `docs/player/modules/` page or guard test that holds it (`.claude/rules/writing-rules.md` § Code comments).
 
 ## Older backlog
 - [ ] The tray's menu with the app closed follows the wallpaper only when the bar says it is about to open the menu

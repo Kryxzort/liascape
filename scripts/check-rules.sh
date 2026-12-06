@@ -188,6 +188,33 @@ for p, where in sorted(dead.items(), key=lambda kv: (-len(kv[1]), kv[0])):
     bad(p, f"dead citation: {len(where)}× in {len(files)} file(s): {', '.join(files[:6])}{' …' if len(files) > 6 else ''}")
 print(f"dead citations: {len(dead)} missing path(s), {sum(len(w) for w in dead.values())} citation(s)")
 
+# Code comments that cite a TODO item by name (`TODO "…"`, `docs/TODO.md "…"`) or by code (`TODO F5`) name an item that
+# is still in docs/TODO.md: a closed item's citation says nothing a reader can follow (say why the code is so, or link
+# its docs/player/modules page or guard test). Scans code outside docs/; comment line breaks and backticks don't matter.
+if os.path.isfile("docs/TODO.md"):
+    def _norm(s): return re.sub(r"\s+", " ", s.replace("`", "").replace('\\"', '"')).strip()
+    todo_norm = _norm(open("docs/TODO.md", encoding="utf-8").read())
+    CITE_NAME = re.compile(r'TODO(?:\.md)?\s+"((?:[^"\\]|\\.)+)"')
+    CITE_CODE = re.compile(r"\bTODO\s+(F\d+)\b")
+    CODE_EXT = (".rs", ".cs", ".ts", ".tsx", ".js", ".mjs", ".sh", ".py", ".json", ".nix")
+    stale = 0
+    for f in sorted(set(listed)):
+        if (not f or f.startswith("docs/") or f.startswith(".claude/") or not f.endswith(CODE_EXT)
+                or f == "scripts/check-rules.sh" or f.startswith("scripts/test-")
+                or any(("/" + f).find("/" + d) >= 0 for d in SKIP_DIRS) or not os.path.isfile(f)): continue
+        try: text = open(f, encoding="utf-8", errors="replace").read()
+        except OSError: continue
+        # join a comment's wrapped lines (`//`, `///`, `//!`, `#`) so a quoted name split over two lines matches
+        flat = re.sub(r"\n[ \t]*(?://[/!]?|#)[ \t]?", " ", text)
+        for m in CITE_NAME.finditer(flat):
+            name = _norm(m.group(1)).split("…")[0].rstrip(" .:,")
+            if name and name not in todo_norm:
+                stale += 1; bad(f, f'cites the TODO item "{name[:60]}", which is not in docs/TODO.md (a closed item: say why the code is so, or link its module page or guard test)')
+        for m in CITE_CODE.finditer(flat):
+            if not re.search(r"\b" + m.group(1) + r"\b", todo_norm):
+                stale += 1; bad(f, f"cites TODO {m.group(1)}, which is not in docs/TODO.md (a closed item: say why the code is so, or link its module page or guard test)")
+    print(f"TODO citations in code: {stale} stale")
+
 # Guards: a `Guard: probe-<area> <cell>` comment names a cell that exists in app/shell/probe-<area>.js (a templated cell
 # like `icon:centre:<scene>` counts when its fixed parts are there), and a `Guard: scripts/<suite>.sh …` names a script
 # that exists. A guard that names nothing pins nothing, and a reader trusting it skips the check it thinks exists.

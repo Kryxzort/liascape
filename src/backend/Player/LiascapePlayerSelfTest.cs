@@ -572,7 +572,7 @@ public static class LiascapePlayerSelfTest
         var sceneOnly = new LibMeta { LoudnessI = -20, LoudnessTP = -10 };
         if (sceneOnly.LoudnessLRA != null) fails.Add("a scene measurement must not look like a video's (LRA set)");
 
-        // Per audio configuration (MergeSceneEstimate; docs/TODO.md "Offline scene loudness → integration"): the first
+        // Per audio configuration (MergeSceneEstimate): the first
         // estimate hands an un-keyed measurement to its fingerprint; a new configuration jumps to its own value (its
         // estimate, never-played) and seeds from the estimate; its first live report takes over (0.5 LU rule vs the
         // estimate); toggled back, the first configuration's measurement applies again; an estimate never displaces a

@@ -235,7 +235,7 @@ Cannot load libcuda.so.1
 
 - **Likely cause:** a 3D (perspective) scene — LWE next-v2 parses only 2D orthographic scenes
 - **Diagnosis:** LWE logs `Projection must have a width. Contents: null`: `general.orthogonalprojection` is null and the scene has a perspective `camera {eye, center, up}`. Same for 3477054430 and 3509243656. Upstream `main` (checked 2026-10-28, `38a5d60`) has nothing for it either.
-- **Follow-up:** Phase 6 — docs/TODO.md "LWE: 3D / perspective scenes"
+- **Follow-up:** docs/TODO.md "Scene compatibility leftovers" (3D, not ported)
 - **Error:** `load failed: /mnt/Games/Steam/SteamLibrary/steamapps/workshop/content/431960/3276522107 (a truncated scene.pkg or an unsupported project)`
 
 ```text
@@ -249,7 +249,7 @@ liascape-scene-worker: load failed: /mnt/Games/Steam/SteamLibrary/steamapps/work
 
 - **Likely cause:** a 3D (perspective) scene — LWE next-v2 parses only 2D orthographic scenes
 - **Diagnosis:** `Projection must have a width. Contents: null`; `orthogonalprojection` null, a perspective camera.
-- **Follow-up:** Phase 6 — docs/TODO.md "LWE: 3D / perspective scenes"
+- **Follow-up:** docs/TODO.md "Scene compatibility leftovers" (3D, not ported)
 - **Error:** `load failed: /mnt/Games/Steam/SteamLibrary/steamapps/workshop/content/431960/3477054430 (a truncated scene.pkg or an unsupported project)`
 
 ```text
@@ -263,7 +263,7 @@ liascape-scene-worker: load failed: /mnt/Games/Steam/SteamLibrary/steamapps/work
 
 - **Likely cause:** a 3D (perspective) scene — LWE next-v2 parses only 2D orthographic scenes
 - **Diagnosis:** `Projection must have a width. Contents: null`; `orthogonalprojection` null, a perspective camera.
-- **Follow-up:** Phase 6 — docs/TODO.md "LWE: 3D / perspective scenes"
+- **Follow-up:** docs/TODO.md "Scene compatibility leftovers" (3D, not ported)
 - **Error:** `load failed: /mnt/Games/Steam/SteamLibrary/steamapps/workshop/content/431960/3509243656 (a truncated scene.pkg or an unsupported project)`
 
 ```text

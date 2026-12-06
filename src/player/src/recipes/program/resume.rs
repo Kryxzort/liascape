@@ -32,7 +32,7 @@ pub struct ResumePoint {
     pub remaining_ms: u64,
     /// The interval `remaining_ms` counted down from (the timer's `interval_ms` when saved);
     /// `None` = no countdown ran (`on_end`, or a point saved before this field). A resume
-    /// re-times it to the interval it plays under ([`resumed_remaining`], TODO F6).
+    /// re-times it to the interval it plays under ([`resumed_remaining`]).
     #[serde(default)]
     pub countdown_ms: Option<u64>,
     pub last_effect: Option<String>,
@@ -42,7 +42,7 @@ pub struct ResumePoint {
 /// The countdown a resumed item starts with under a timer of `interval_ms`: the saved
 /// `remaining_ms` re-timed from the interval it counted down from (`countdown_ms`) the way a
 /// live interval edit is (`rule::retime_remaining`: the elapsed time kept, an interval
-/// already used up → a full one); no countdown ran (`None`) → a full interval. TODO F6: the
+/// already used up → a full one); no countdown ran (`None`) → a full interval. The
 /// raw saved value made a playlist saved under "switch when video ends" (remaining 0) or a
 /// short timer switch at once when played again under a 600 s one.
 pub fn resumed_remaining(countdown_ms: Option<u64>, remaining_ms: u64, interval_ms: u64) -> u64 {

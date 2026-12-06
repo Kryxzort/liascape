@@ -326,14 +326,14 @@ fn loop_stats(rt: &mut Runtime, args: &Value) -> Result<Value, ApiError> {
         "max_tick_ms_recent": s.last_ticks.iter().copied().fold(0.0, f64::max),
         "last_phases": s.last_phases,
         "max_busy_ms": s.max_busy_ms,
-        // TODO F5: what the longest wall-clock stretch was; with accounting on
+        // What the longest wall-clock stretch was; with accounting on
         // (`args: {"account": true}`, for the process), the longest stretch's own time (wall
         // minus the time the loop thread sat runnable without a core) and the most CPU time.
         "max_busy_at": s.max_busy_at,
         "accounting": crate::runtime::accounting(),
         "max_busy_own_ms": s.max_busy_own_ms,
         "max_busy_own_at": s.max_busy_own_at,
-        // TODO F5 (2): the same without the sleeps inside driver calls (NVIDIA's global
+        // The same without the sleeps inside driver calls (NVIDIA's global
         // resource-manager lock in a dmabuf import, `runtime::driver_call`).
         "max_busy_self_ms": s.max_busy_self_ms,
         "max_busy_self_at": s.max_busy_self_at,

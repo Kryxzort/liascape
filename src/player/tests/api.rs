@@ -987,8 +987,8 @@ fn stepped_align_end_reveal() {
     c.step_until_event(100, 30, "transition.done", &corr);
 }
 
-/// TODO "a speed-up inside the last D of an `align:end` wait / a global speed change
-/// mid-effect", real libmpv on the virtual clock: a 1.5 s full-live fade aligned to the end
+/// A speed-up inside the last D of an `align:end` wait / a global speed change
+/// mid-effect, real libmpv on the virtual clock: a 1.5 s full-live fade aligned to the end
 /// of a 3 s A, A sped up 4× (`srcs:*.speed`, the backend's global path) 300 ms into the
 /// effect — the effect is compressed and hands off at A's new end. Failure it catches: a
 /// handoff at the requested 1.5 s, ~0.9 s after A ended (A frozen on its last frame meanwhile).
@@ -2785,7 +2785,7 @@ fn pipelined_step_then_capture() {
     );
 }
 
-/// `capture` never stalls the loop (TODO "`ctl capture` still encodes on the loop"): the loop
+/// `capture` never stalls the loop: the loop
 /// only starts the GPU readback into a pixel-pack buffer; the PNG encode and the write run on
 /// `lia-capture` straight from the mapped buffer, the reply comes once the file is complete,
 /// and a request pipelined behind the capture is answered after it (per-client FIFO, like
@@ -4544,8 +4544,7 @@ fn switch_loop_busy(c: &mut Client) -> (Vec<f64>, Vec<f64>) {
 /// `liascape_player::sources::host::MAX_OPEN_WORKERS` (black-box: spelled out).
 const OPEN_WORKERS_CAP: u64 = 2;
 
-/// TODO "No explicit cap on concurrent `lia-open` worker threads": a burst
-/// of creates starts at most [`OPEN_WORKERS_CAP`] core-making workers at once, the rest
+/// A burst of creates starts at most [`OPEN_WORKERS_CAP`] core-making workers at once, the rest
 /// wait in order and none is lost; a node destroyed while queued never opens (its job is
 /// skipped — no core made), a prop changed while queued still reaches the source it opens
 /// (opened from the node's CURRENT props); quit with a burst still queued stays bounded and
@@ -6887,14 +6886,14 @@ fn stepped_scene_is_deterministic() {
 /// the loop; the worker is gone soon after the destroy.
 ///
 /// The bound is on each loop stretch's **own** time (`max_busy_own_ms`: wall minus the time the
-/// loop thread sat runnable without a core — work plus any blocking call), not its wall time
-/// (TODO F5): under the parallel suite the longest wall stretch was the loop descheduled
+/// loop thread sat runnable without a core — work plus any blocking call), not its wall time:
+/// under the parallel suite the longest wall stretch was the loop descheduled
 /// mid-stretch (3.4 ms wall = 0.75 ms own + 2.7 ms waiting for a core, the stretch being this
 /// test's own `probe`), which no code on the loop can fix. A real stall — CPU on the loop or a
 /// blocking call — still counts in full (RED with a 5 ms spin or a 5 ms sleep injected into a
 /// scene's teardown).
 ///
-/// TODO F5 (2): it is `max_busy_self_ms` — own time minus the sleeps inside a dmabuf import
+/// It is `max_busy_self_ms` — own time minus the sleeps inside a dmabuf import
 /// (`runtime::driver_call`), and nothing else. Off-CPU stacks of the loop thread showed every
 /// remaining blocked stretch asleep in NVIDIA's kernel driver on its global resource-manager
 /// lock (`rmapiLockAcquire` → `rwsem_down_*_slowpath`), taken by every process using the GPU:
@@ -6933,7 +6932,7 @@ fn scene_create_and_destroy_never_stall_the_loop() {
     };
     let (own_create, create) = busy(&c.ok("probe", json!({"name": "loop", "args": {"reset": true}})));
     // The test's own `workers` probe (a large reply: 1.5–2 ms of CPU, 2.8 ms with its client
-    // stretch under a shared machine — TODO F5) stays out of the destroy window: reset after it.
+    // stretch under a shared machine) stays out of the destroy window: reset after it.
     let pid = worker_of(&mut c, &id)["pid"].as_u64().unwrap();
     c.ok("probe", json!({"name": "loop", "args": {"reset": true}}));
     c.ok("set", json!({"path": "lay:*:main.content", "value": ""}));
@@ -10046,7 +10045,7 @@ fn assert_no_lost_cycles(
     );
 }
 
-/// TODO F4 (`docs/player/reports/phase3.md` § 1): with `--debug` the dropout detector's own
+/// With `--debug` (`docs/player/reports/phase3.md` § 1) the dropout detector's own
 /// analyses punched whole graph cycles of exact silence into the bus (161 in 460 s, each
 /// right after an analysis; 0 without it). A looping tone on the bus, the detector re-run on
 /// one switch again and again, the private sink recorded throughout: no run of exact silence.
@@ -10405,8 +10404,8 @@ struct GateRates {
 
 impl GateRates {
     /// Output `out` presented what its gate lets through: `gate` presents/s, or every frame the
-    /// scene delivered when that is fewer — the baseline measured in the same window (TODO F5:
-    /// on a loaded machine the worker misses ticks; the gate can't present frames that never
+    /// scene delivered when that is fewer — the baseline measured in the same window (on a loaded
+    /// machine the worker misses ticks; the gate can't present frames that never
     /// came). A gate that isn't applied (or applied late) still reads as the other rate.
     fn check(&self, out: &str, presents: f64, gate: f64, tol: f64) {
         let want = gate.min(self.latched);
@@ -10491,8 +10490,8 @@ fn scene_fps_change_is_live_same_pid() {
         });
     };
     // Each window: the scene ticks at `rate` (its fastest output's), and each output presents
-    // what its gate lets through of the frames the scene latched in that window (TODO F5:
-    // under the parallel suite the worker loses frames — VIRTUAL-2 at 60 once fell outside
+    // what its gate lets through of the frames the scene latched in that window (under the
+    // parallel suite the worker loses frames — VIRTUAL-2 at 60 once fell outside
     // 60 ± 3 on the absolute bound; a gate not applied live still reads as the other rate).
     let window = |c: &mut Client, label: &str, rate: f64, g1: f64, g2: f64| {
         let r = gate_rates(c, &id, Duration::from_secs(2));
@@ -11692,7 +11691,7 @@ fn scene_loudness_accumulates_over_two_plays() {
     c.ok("destroy", json!({"id": b}));
 }
 
-/// TODO "A reopen right after a stop can seed with the previous report": the backend reads a
+/// A reopen right after a stop can seed with the previous report: the backend reads a
 /// new source's `loudness_seed` from its index, which may not hold the retired source's
 /// end-of-play report yet (stored off its event thread). The player continues ITS OWN
 /// measurement of that path whenever it holds more than the seed: a stop → reopen seeded with
@@ -11918,7 +11917,7 @@ fn scene_path_changes_and_folder_spellings_share_one_measurement() {
 }
 
 /// A live `loudness_key` change (the backend re-planned the scene's sound for new `scene_props`
-/// — integration design, docs/TODO.md "Offline scene loudness → integration"): the source
+/// — see docs/player/modules/scene-loudness.md): the source
 /// leaves the old configuration's measurement (its rest reported with the OLD key), joins the
 /// new one's and drops the segments of the next 0.5 s (the stream still carries the old mix) —
 /// two configurations never share a histogram; toggled back, the old key continues its own

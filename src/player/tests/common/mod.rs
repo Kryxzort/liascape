@@ -12,7 +12,7 @@ use std::process::Command;
 use glow::HasContext;
 use liascape_player::gfx::{Gfx, Tex, shader_cache};
 
-/// `LIASCAPE_REQUIRE_GPU` (TODO "`LIASCAPE_REQUIRE_GPU` test mode"): set (any value but empty or `0`)
+/// `LIASCAPE_REQUIRE_GPU`: set (any value but empty or `0`)
 /// for a run that is *supposed* to have a GPU — a missing GPU-test precondition (no EGL
 /// device, no `transitions/` catalogue) then fails the test loudly instead of printing
 /// `SKIP` and passing. Unset (the default, e.g. the sandboxed `nix build` check phase), they

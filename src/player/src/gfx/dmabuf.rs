@@ -115,14 +115,14 @@ unsafe impl Send for DoomedImage {}
 /// How many images were handed to the `lia-egl-free` thread and not destroyed yet.
 static IMAGES_PENDING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-/// TODO F5 (2): destroy an imported dmabuf's `EGLImage` on one background thread
+/// Destroy an imported dmabuf's `EGLImage` on one background thread
 /// (`lia-egl-free`, started on first use, lives as long as the process), never on the
 /// caller's. On NVIDIA `eglDestroyImage` of an import frees and unmaps the buffer's memory
 /// through the kernel driver's resource manager, whose calls all take one **global** lock
 /// (`rmapiLockAcquire`, an rwsem shared by every process on the GPU): while another process
 /// allocates or frees (a game starting, another player's context going away) the destroy
 /// sleeps on that lock, 0.2–1 ms per image, a dying scene's ring three to six images —
-/// measured as off-CPU stacks of the loop thread (`perf` on `sched_switch`, TODO F5). The
+/// measured as off-CPU stacks of the loop thread (`perf` on `sched_switch`). The
 /// texture itself is deleted on its own context first (cheap: the image still holds the
 /// memory), so the free happens here. No context is needed. A thread that can't be started
 /// leaves the destroy on the caller (the old behaviour). A destroy never races an

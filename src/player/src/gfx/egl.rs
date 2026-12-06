@@ -224,7 +224,7 @@ fn display_lifecycle() -> std::sync::MutexGuard<'static, ()> {
 /// Bumped by every `eglTerminate` (under [`DISPLAY_LIFECYCLE`]): an object of a display
 /// handed to another thread with the epoch of that moment is still the display's own while
 /// the epoch is unchanged — a terminate freed it, and a re-initialised display may reuse its
-/// handle (TODO F5: `dmabuf::free_image_off_thread`).
+/// handle (`dmabuf::free_image_off_thread`).
 static DISPLAY_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 pub(crate) fn display_epoch() -> u64 {
