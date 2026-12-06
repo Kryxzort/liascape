@@ -71,10 +71,10 @@ for f in $FILES; do
       echo "  $f → nothing in the matrix (bash scripts/test-clip-sweep.sh + --probe probe-libops.js)" >&2; runs probe-libops.js ;;
     # the top bar's status slot: its words (a status message, the background work, the hint)
     app/ui/src/components/TopbarStatus.tsx)
-      echo "  $f → nothing in the matrix (--probe probe-libops.js libops:status / libops:combined / libops:single; LIASCAPE_MATRIX_SCREEN=2560x1440 … --probe probe-layout.js resize:)" >&2; runs probe-libops.js 'libops:status|libops:combined|libops:single'; runs probe-layout.js resize: ;;
+      echo "  $f → nothing in the matrix (--probe probe-libops.js libops:status / libops:combined / libops:single; LIASCAPE_MATRIX_SCREEN=2560x1440 … --probe probe-layout.js resize:)" >&2; runs probe-libops.js 'libops:status|libops:combined|libops:single'; runs probe-layout.js 'resize:library:800x600|resize:library:1400x900' ;;
     # the top bar's search field and the widths its controls fold at: the matrix's Browse cells type into the search
     app/ui/src/components/TopbarSearch.tsx|app/ui/src/hooks/useTopbarCompact.ts)
-      add "browse:" "$f (+ LIASCAPE_MATRIX_SCREEN=2560x1440 … --probe probe-filters.js search: split:; --probe probe-layout.js resize:)"; runs probe-filters.js search:; runs probe-layout.js resize: ;;
+      add "browse:" "$f (+ LIASCAPE_MATRIX_SCREEN=2560x1440 … --probe probe-filters.js search: split:; --probe probe-layout.js resize:)"; runs probe-filters.js 'search:open|search:keep|search:escape|search:off|search:look|search:fold:800|search:fold:1100'; runs probe-layout.js 'resize:library:800x600|resize:library:1400x900' ;;
     # the library's Steam tags / trailers / frame sizes: the filter column's data
     src/backend/Web/LibraryFactsOps.cs) echo "  $f → nothing in the matrix (bash scripts/test-library-facts.sh + --probe probe-filters.js --only '^lib:'; the size on disk: --probe probe-steam.js --only lib:ws:size; its progress: --probe probe-libops.js)" >&2; runs probe-filters.js '^lib:'; runs probe-steam.js lib:ws:size; runs probe-libops.js 'libops:combined|libops:single' ;;
     # the shell's dev-server detection: the matrix loads a built UI through LIASCAPE_VITE, which skips it
@@ -91,13 +91,13 @@ for f in $FILES; do
     src/backend/Web/ItemFilesWatch.cs)
       echo "  $f → nothing in the matrix (bash scripts/test-item-actions.sh § files changed + --probe probe-sidebar.js --only lib:thumbFollows)" >&2; runs probe-sidebar.js lib:thumbFollows ;;
     app/ui/src/components/ImportDialog.tsx|app/ui/src/components/ImportButton.tsx|app/ui/src/components/importPick.ts)
-      echo "  $f → nothing in the matrix (--probe probe-import.js; the top bar's widths: --probe probe-layout.js resize:; a picture slot's picker: --probe probe-sidebar.js --only lib:sceneFile)" >&2; runs probe-import.js 'import:button|import:files|import:drop|import:cancel'; runs probe-layout.js resize:; runs probe-sidebar.js lib:sceneFile:pick ;;
+      echo "  $f → nothing in the matrix (--probe probe-import.js; the top bar's widths: --probe probe-layout.js resize:; a picture slot's picker: --probe probe-sidebar.js --only lib:sceneFile)" >&2; runs probe-import.js 'import:button|import:files|import:drop|import:cancel'; runs probe-layout.js 'resize:library:800x600|resize:library:1400x900'; runs probe-sidebar.js lib:sceneFile:pick ;;
     # first-run help: the Library's welcome, the one-time tips, the empty states that teach — their own probe
     app/ui/src/components/Welcome.tsx|app/ui/src/components/Tip.tsx|app/ui/src/components/tips.ts)
-      echo "  $f → nothing in the matrix (--probe probe-firstrun.js; its logo: --probe probe-logo.js)" >&2; runs probe-firstrun.js 'welcome:|tip:|motion:'; runs probe-logo.js logo:welcome ;;
+      echo "  $f → nothing in the matrix (--probe probe-firstrun.js; its logo: --probe probe-logo.js)" >&2; runs probe-firstrun.js 'welcome:|tip:again'; runs probe-logo.js logo:welcome ;;
     # the app logo in the app (the top bar, the welcome, Settings' About), its picture picked by theme, the version About shows
     app/ui/src/components/Logo.tsx|app/ui/src/themeLight.ts|app/ui/src/version.ts)
-      echo "  $f → nothing in the matrix (--probe probe-logo.js; the top bar's widths: --probe probe-layout.js resize:)" >&2; runs probe-logo.js; runs probe-layout.js resize: ;;
+      echo "  $f → nothing in the matrix (--probe probe-logo.js; the top bar's widths: --probe probe-layout.js resize:)" >&2; runs probe-logo.js 'logo:topbar|logo:about|logo:welcome|logo:theme|logo:glow|logo:bgLive|logo:crisp'; runs probe-layout.js 'resize:library:800x600|resize:library:1400x900' ;;
     # an import from a link: its own script section, scraper-selftest's link cases and the probe's import:link: cells
     src/backend/Helpers/LinkImport.cs|src/backend/Web/LinkImportOps.cs)
       echo "  $f → nothing in the matrix (bash scripts/test-item-actions.sh § link; scraper-selftest; --probe probe-import.js --only import:link)" >&2; runs probe-import.js import:link ;;
@@ -131,7 +131,7 @@ for f in $FILES; do
     # the item sidebars' creator / favourite / comments / counts and number pills, the Workshop's list pills and the shared
     # Workshop ID pill
     app/ui/src/components/WorkshopSocial.tsx|app/ui/src/components/WorkshopIdPill.tsx|app/ui/src/components/SourcePills.tsx|app/ui/src/components/sidePills.tsx|app/ui/src/components/sideFormat.ts)
-      add "browse:" "$f (+ --probe probe-steam.js — ws:, lib:ws:, side:copyIdPill, side:idPill:still; probe-settings.js copy:sidebarPill; probe-filters.js split:noWrap)"; runs probe-steam.js 'ws:comments|ws:counts|ws:creator|ws:favorite$|side:copyIdPill|side:idPill:still'; runs probe-settings.js copy:sidebarPill; runs probe-filters.js split:noWrap ;;
+      add "browse:" "$f (+ --probe probe-steam.js — ws:, lib:ws:, side:copyIdPill, side:idPill:still; probe-settings.js copy:sidebarPill; probe-filters.js split:noWrap)"; runs probe-steam.js 'ws:comments$|ws:counts|ws:creator$|ws:favorite$|side:copyIdPill|side:idPill:still'; runs probe-settings.js copy:sidebarPill; runs probe-filters.js split:noWrap ;;
     # Steam's cooldown notice (Browse's grid, the item sidebar, the Author field, a held download's step) and the reads that
     # wait for its end
     app/ui/src/components/SteamCooldown.tsx|app/ui/src/hooks/useAfterCooldown.ts|app/ui/src/components/DownloadStep.tsx|app/ui/src/components/downloadStatus.ts)
@@ -156,7 +156,7 @@ for f in $FILES; do
     app/ui/src/components/Playlist*|app/ui/src/components/PlaylistToggle.tsx) add "$PL|plStart|plTr|travel:|global:sceneTiming|playlist:sceneTiming" "$f" ;;
     # the health warning icon (Settings rows + the playlist modal's Transitions field): drawn only — the modal cells must still open
     app/ui/src/components/FeatureWarn.tsx) add "plTr|plStart|$NUM" "$f" ;;
-    app/ui/src/components/LibraryCard.tsx|app/ui/src/views/Library.tsx|app/ui/src/components/MotionThumb.tsx|app/ui/src/hooks/useResetOnLeave.ts) add "$CARD|$KEYS|travel:|appear|clip:" "$f (+ --probe probe-presence.js lib:; probe-select.js — box selection; probe-layout.js tabs:keep, perf:tabs; probe-sidebar.js lib:type:icon; probe-steam.js — lib:yours:)"; runs probe-presence.js lib:; runs probe-select.js 'plainClick|modClick|shift'; runs probe-layout.js 'tabs:keep|perf:tabs'; runs probe-sidebar.js lib:type:icon ;;
+    app/ui/src/components/LibraryCard.tsx|app/ui/src/views/Library.tsx|app/ui/src/components/MotionThumb.tsx|app/ui/src/hooks/useResetOnLeave.ts) add "$CARD|$KEYS|travel:|appear|clip:" "$f (+ --probe probe-presence.js lib:; probe-select.js — box selection; probe-layout.js tabs:keep, perf:tabs; probe-sidebar.js lib:type:icon; probe-steam.js — lib:yours:)"; runs probe-presence.js 'lib:trash|lib:undo'; runs probe-select.js plainClick; runs probe-layout.js 'tabs:keep|perf:tabs'; runs probe-sidebar.js lib:type:icon ;;
     # the SCENE / PRESET tag on both tabs' cards and sidebars
     app/ui/src/components/TypeIcon.tsx) add "$CARD|browse:" "$f (+ --probe probe-sidebar.js lib:type:icon; --probe probe-filters.js filter:type:icon; --probe probe-icons.js)"; runs probe-sidebar.js lib:type:icon; runs probe-filters.js filter:type:icon; runs probe-icons.js icon:centre: ;;
     app/shell/type-icon.js) echo "  $f → nothing in the matrix (--probe probe-sidebar.js --only lib:type:icon, probe-filters.js --only filter:type:icon)" >&2; runs probe-sidebar.js lib:type:icon; runs probe-filters.js filter:type:icon ;;
@@ -172,7 +172,7 @@ for f in $FILES; do
     # Settings' live card preview: the real cards on the Settings tab (the cells that toggle the card settings there)
     app/ui/src/components/CardPreview.tsx) add "appear|clip:|$CARD" "$f (+ LIASCAPE_MATRIX_SCREEN=1920x1080 scripts/test-ui-matrix.sh --probe probe-cardpreview.js)"; runs probe-cardpreview.js ;;
     # cards leaving and joining the Library / Browse grids and the playlist bar (hooks/usePresence.ts)
-    app/ui/src/hooks/usePresence.ts) add "$CARD|$PL|browse:" "$f (+ --probe probe-presence.js; probe-plbar.js; probe-layout.js tabs:keep, tabs:browse, perf:tabs)"; runs probe-presence.js; runs probe-plbar.js bar:leave; runs probe-layout.js 'tabs:keep|tabs:browse' ;;
+    app/ui/src/hooks/usePresence.ts) add "$CARD|$PL|browse:" "$f (+ --probe probe-presence.js; probe-plbar.js; probe-layout.js tabs:keep, tabs:browse, perf:tabs)"; runs probe-presence.js 'lib:trash|bar:remove|browse:filter'; runs probe-plbar.js bar:leave; runs probe-layout.js 'tabs:keep|tabs:browse' ;;
     # the hidden cards: their file has its own script, the menu, Hide / Undo / Unhide and the Hidden row their probe
     src/backend/Helpers/HiddenItems.cs|scripts/test-hidden.sh) echo "  $f → nothing in the matrix (bash scripts/test-hidden.sh; --probe probe-hidden.js)" >&2; runs probe-hidden.js ;;
     # the shell itself: no matrix cell loads main.js; probe-recover.js runs it as a child per cell
@@ -192,20 +192,20 @@ for f in $FILES; do
     app/ui/src/hooks/travelToPlaying.ts|app/ui/src/components/LocateButton.tsx)
       add "travel:" "$f (+ --probe probe-layout.js --only browse:locate — Browse's; probe-sidebar.js look:locator)"; runs probe-layout.js browse:locate; runs probe-sidebar.js look:locator ;;
     # box selection in the Library / Browse grids: the selection cells + its own probe
-    app/ui/src/hooks/useMarquee.ts) add "$CARD|browse:" "$f (+ LIASCAPE_MATRIX_SCREEN=1920x1080 scripts/test-ui-matrix.sh --probe probe-select.js)"; runs probe-select.js 'box|autoscroll|ctrlDrag|tiny|perf:drag' ;;
+    app/ui/src/hooks/useMarquee.ts) add "$CARD|browse:" "$f (+ LIASCAPE_MATRIX_SCREEN=1920x1080 scripts/test-ui-matrix.sh --probe probe-select.js)"; runs probe-select.js 'box|autoscroll|perf:drag' ;;
     # the grids' column fit and the cards' stable handlers (a tab switch, a sidebar focus)
     app/ui/src/hooks/useGridFit.ts|app/ui/src/hooks/useStableFn.ts)
-      add "$CARD|$KEYS|browse:" "$f (+ --probe probe-layout.js — perf:tabs, perf:sidebar, resize:)"; runs probe-layout.js 'perf:tabs|perf:sidebar|resize:' ;;
+      add "$CARD|$KEYS|browse:" "$f (+ --probe probe-layout.js — perf:tabs, perf:sidebar, resize:)"; runs probe-layout.js 'perf:tabs|perf:sidebar|resize:library:800x600|resize:library:1400x900' ;;
     app/ui/src/index.css) add "$CARD|$PL|$MODAL|appear|$KEYS" "$f (+ LIASCAPE_MATRIX_SCREEN=2560x1440 … --probe probe-layout.js — sizes, tab slide, dock hover, perf:skeleton; --probe probe-icons.js — icon motion, icon:centre:* — every icon chip centred)"; runs probe-layout.js 'tabs:slide|dock:hover|perf:skeleton'; runs probe-icons.js icon:centre: ;;
     # the icon motion vocabulary: one-shots on every icon button, the magnet on the primary actions, the two-part icons
     app/ui/src/components/iconMotion.ts|app/ui/src/components/magnet.ts|app/ui/src/components/icons.ts)
-      add "$CARD|$PL|$MODAL|appear" "$f (+ --probe probe-icons.js — every role; probe-layout.js perf:idle)"; runs probe-icons.js 'icon:act|icon:hold|icon:loops|icon:magnet|icon:press|icon:status|icon:toggle|icon:playRing'; runs probe-layout.js perf:idle ;;
+      add "$CARD|$PL|$MODAL|appear" "$f (+ --probe probe-icons.js — every role; probe-layout.js perf:idle)"; runs probe-icons.js 'icon:hold|icon:loops|icon:magnet|icon:press|icon:status|icon:toggle|icon:playRing'; runs probe-layout.js perf:idle ;;
     app/ui/src/components/Card.tsx|app/ui/src/components/nearScreen.ts|app/ui/src/views/Browse.tsx|app/ui/src/components/WsSetLoad.tsx|app/ui/src/views/localSet.ts|app/ui/src/components/facets.ts|app/ui/src/hooks/useKeptScroll.ts|app/ui/src/hooks/useBrowseFocusShown.ts)
       add "browse:" "$f (+ scripts/test-ui-matrix.sh --probe probe-presence.js browse:filter; --probe probe-sidebar.js — the sidebar probe; --probe probe-steam.js — side:oneOff:, steam:subMerge:, yours:; --probe probe-filters.js — the Workshop filter column, filter:type:icon; --probe probe-select.js — box selection; --probe probe-layout.js — tabs:browse, perf:tabs)"; runs probe-presence.js browse:filter; runs probe-sidebar.js browse:; runs probe-steam.js 'side:oneOff:|steam:subMerge:'; runs probe-filters.js filter:type:icon; runs probe-layout.js tabs:browse ;;
     # the filter panel and the top bar's split button: not in the matrix (Browse needs the network) — its own probe stubs
     # /browse (hooks/filterMorph.ts: gone, listed so its deletion maps here)
     app/ui/src/components/WorkshopFilterColumn.tsx|app/ui/src/components/workshopFilter.ts|app/ui/src/components/SortFilterButton.tsx|app/ui/src/hooks/filterMorph.ts)
-      echo "  $f → nothing in the matrix (run LIASCAPE_MATRIX_SCREEN=2560x1440 scripts/test-ui-matrix.sh --probe probe-filters.js; probe-layout.js resize:)" >&2; runs probe-filters.js 'wf:collapse|wf:cycle|wf:drawer|wf:clearAll|wf:segments|wf:match|wf:post|wf:workshopOnly|wf:rightClick|split:'; runs probe-layout.js resize: ;;
+      echo "  $f → nothing in the matrix (run LIASCAPE_MATRIX_SCREEN=2560x1440 scripts/test-ui-matrix.sh --probe probe-filters.js; probe-layout.js resize:)" >&2; runs probe-filters.js 'wf:collapse|wf:cycle|wf:drawer|wf:clearAll|wf:segments|wf:match|wf:post|wf:workshopOnly|wf:rightClick|split:toggle|split:present'; runs probe-layout.js 'resize:library:800x600|resize:library:1400x900' ;;
     app/shell/probe-matrix.js)
       # the cells whose definitions the diff touches: each changed line's enclosing top-level statement must
       # be a cell (`C[…] = …`, or a `for` loop defining cells); a helper / the oracle / the runner → FULL

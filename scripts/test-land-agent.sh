@@ -311,7 +311,7 @@ cp "$ROOT/scripts/matrix-cells-for.sh" "$M/scripts/"; echo '// logo' > "$M/app/s
 git -C "$M" init -q; git -C "$M" add scripts app; git -C "$M" -c user.name=t -c user.email=t@t.invalid commit -qm base
 echo '// x' >> "$M/app/ui/src/themeLight.ts"
 o=$(cd "$M" && bash scripts/matrix-cells-for.sh --probes 2>/dev/null)
-[ "$o" = probe-logo.js ] && ok "a file its own probe guards (themeLight.ts) selects that probe" || bad "themeLight.ts selected: '$o' (want probe-logo.js)"
+[ "$o" = "$(printf 'probe-logo.js\tlogo:topbar|logo:about|logo:welcome|logo:theme|logo:glow|logo:bgLive|logo:crisp')" ] && ok "a file its own probe guards (themeLight.ts) selects that probe's cells" || bad "themeLight.ts selected: '$o' (want the logo cells)"
 
 # a file only another probe covers (Welcome.tsx, ImportDialog.tsx, the item files' watcher …) selects that probe: whole when
 # its arm names no cells, else only the named ones (<file><TAB><regex>, the cells of every arm joined); the diagnostics never
@@ -324,13 +324,13 @@ git -C "$M2" init -q; git -C "$M2" add scripts app src; git -C "$M2" -c user.nam
 probes_of() { (cd "$M2" && bash scripts/matrix-cells-for.sh --probes 2>/dev/null | tr '\t' '~' | tr '\n' ' '); }
 echo '// x' >> "$M2/app/ui/src/components/Welcome.tsx"
 o=$(probes_of)
-[ "$o" = "probe-firstrun.js~welcome:|tip:|motion: probe-logo.js~logo:welcome " ] && ok "Welcome.tsx selects the first-run cells of its own and the logo's welcome cell (--only)" || bad "Welcome.tsx selected: '$o'"
+[ "$o" = "probe-firstrun.js~welcome:|tip:again probe-logo.js~logo:welcome " ] && ok "Welcome.tsx selects the first-run cells of its own and the logo's welcome cell (--only)" || bad "Welcome.tsx selected: '$o'"
 echo '// x' >> "$M2/src/backend/Web/ItemFilesWatch.cs"
 o=$(probes_of)
-[ "$o" = "probe-firstrun.js~welcome:|tip:|motion: probe-logo.js~logo:welcome probe-sidebar.js~lib:thumbFollows " ] && ok "an arm that names cells selects only them (--only)" || bad "ItemFilesWatch.cs selected: '$o'"
+[ "$o" = "probe-firstrun.js~welcome:|tip:again probe-logo.js~logo:welcome probe-sidebar.js~lib:thumbFollows " ] && ok "an arm that names cells selects only them (--only)" || bad "ItemFilesWatch.cs selected: '$o'"
 echo '// x' >> "$M2/app/ui/src/components/ImportDialog.tsx"
 o=$(probes_of)
-[ "$o" = "probe-firstrun.js~welcome:|tip:|motion: probe-import.js~import:button|import:files|import:drop|import:cancel probe-layout.js~resize: probe-logo.js~logo:welcome probe-sidebar.js~lib:sceneFile:pick|lib:thumbFollows " ] \
+[ "$o" = "probe-firstrun.js~welcome:|tip:again probe-import.js~import:button|import:files|import:drop|import:cancel probe-layout.js~resize:library:800x600|resize:library:1400x900 probe-logo.js~logo:welcome probe-sidebar.js~lib:sceneFile:pick|lib:thumbFollows " ] \
   && ok "one probe's cells from several arms are joined" || bad "ImportDialog.tsx selected: '$o'"
 # a probe one arm wants whole stays whole when another arm names cells of it
 echo '// libops' > "$M2/app/shell/probe-libops.js"; echo 'class L {}' > "$M2/src/backend/Web/LibraryOps.cs"; echo 'class F {}' > "$M2/src/backend/Web/LibraryFactsOps.cs"
@@ -359,7 +359,7 @@ W=$R/.claude/worktrees/agent-w; mkagent agent-w
 mkdir -p "$W/src/backend/Web"; echo 'export {};' > "$W/app/ui/src/components/Welcome.tsx"; echo 'class W {}' > "$W/src/backend/Web/ItemFilesWatch.cs"
 commit_in "$W" "Reword The Welcome Page" app/ui/src/components/Welcome.tsx src/backend/Web/ItemFilesWatch.cs
 land "$W" --skip-review "case 5c: probe-only files"
-[ $code = 0 ] && grep -qx -- 'matrix --probe probe-firstrun.js --only welcome:|tip:|motion:' "$T/steps" && grep -qx -- 'matrix --probe probe-logo.js --only logo:welcome' "$T/steps" \
+[ $code = 0 ] && grep -qx -- 'matrix --probe probe-firstrun.js --only welcome:|tip:again' "$T/steps" && grep -qx -- 'matrix --probe probe-logo.js --only logo:welcome' "$T/steps" \
   && grep -qx -- 'matrix --probe probe-sidebar.js --only lib:thumbFollows \[screen 2560x1440\]' "$T/steps" && [ "$(grep -c '^matrix' "$T/steps")" = 3 ] \
   && ok "a branch changing only files another probe covers runs that probe's named cells" \
   || bad "probe-only files: exit $code: $out / $(grep '^matrix' "$T/steps")"
@@ -382,8 +382,29 @@ o=$(cd "$M3" && bash scripts/matrix-cells-for.sh --probes 2>/dev/null | tr '\t' 
   && ok "PlaylistBar.tsx selects the other probes' named cells only" || bad "PlaylistBar.tsx selected: '$o'"
 
 # no arm makes a landing run more than 20 cells of other probes (a whole probe counts all of its cells): by day a change
-# runs its own controls, the rest is the nightly run's. Counted on the repo's real probes (scripts/arm-cell-counts.py: the
-# `cell(name, …)` calls, a templated name twice); also fails a `runs` regex that matches no cell
+# runs its own controls, the rest is the nightly run's. Counted on the repo's real probes (scripts/arm-cell-counts.py: every
+# cell a `cell(name, …)` call makes, a templated name once per value its loop lists); also fails a `runs` regex that matches no cell.
+# First the counter on a fixture: a template counts every value of its loop (3 sizes bound as one pair, 3 modes, a ternary's 2,
+# the 2 calls of the helper it sits in), and a regex is matched against the concrete names
+C=$T/count; mkdir -p "$C/scripts" "$C/app/shell"
+cat > "$C/app/shell/probe-fx.js" <<'X'
+const SIZES = [[800, 600], [1100, 700], [1400, 900]];
+async function hold(name) { await cell(`hold:${name}`, async () => {}); }
+for (const [w, h] of SIZES) { await cell(`resize:a:${w}x${h}`, async () => {}); await cell(`resize:b:${w}x${h}`, async () => {}); }
+for (const mode of ["on", "off", "reduced"]) { await cell(`mode:${mode}`, async () => {}); }
+for (const motion of [true, false]) { await cell(`pair${motion ? "" : "Off"}`, async () => {}); }
+await hold("x"); await hold("y"); await cell("plain", async () => {});
+X
+cat > "$C/scripts/matrix-cells-for.sh" <<'X'
+case "$f" in
+  a) runs probe-fx.js ;;
+  b) runs probe-fx.js resize: ;;
+  c) runs probe-fx.js 'resize:a:1100x700|plain' ;;
+  d) runs probe-fx.js 'mode:|hold:' ;;
+  esac
+X
+o=$(python3 -I "$ROOT/scripts/arm-cell-counts.py" "$C" 2>&1 | awk -F'\t' '{ printf "%s:%s ", $3, $1 }')
+[ "$o" = "a:14 b:6 d:5 c:2 " ] && ok "the arm counter counts every cell a template's loops make" || bad "arm counter on the fixture: '$o' (want a:14 b:6 d:5 c:2)"
 o=$(python3 -I "$ROOT/scripts/arm-cell-counts.py" --check 20 "$ROOT" 2>&1) \
   && ok "no arm of matrix-cells-for.sh runs more than 20 cells of other probes, each named cell exists" || bad "arms over the cap: $o"
 
