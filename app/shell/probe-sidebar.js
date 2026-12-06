@@ -95,6 +95,9 @@
 //                        heading, label and condition-hidden slider don't count; read late, the header never moves once shown
 //   lib:propsStale       s1's Scene properties: an answer older than the newest shown is dropped (the first change's answer held
 //                        1.5 s behind the second's: the checkbox keeps the second's value, the count and the saved file agree)
+//   lib:propsHead        once a property is changed ("Reset all" shows) at the usual sidebar width (1400 px window, ~364 px), the
+//                        head keeps "Scene properties" and its count each on one line, in the box, the button an icon with its
+//                        name as tooltip and label; a wide head keeps the word. Shot side-props-head.png
 //   lib:sceneFile:pick   a scene's picture slot (s2 rewritten: a scenetexture, a web wallpaper's file row disabled with its
 //                        reason): Browse (disabled with why without the shell's picker) asks the stub picker for the slot's
 //                        types; the pick lands as a copy under scene-files/ and shows (its pixels in the tile, its name, a
@@ -2189,6 +2192,54 @@ app.whenReady().then(async () => {
         if (saved !== c1.on) v.push(`the saved clock is ${J(saved)}, want ${c1.on} (proved nothing)`);
         if (h?.count !== "· 3") v.push(`the count reads ${J(h?.count)}, want "· 3"`);
       } finally { await post("/library/scene-props", { path: SC[0], reset: true }).catch(() => {}); await loadUi(); }
+      return v;
+    });
+
+    // lib:propsHead — a changed property shows "Reset all" in the head; at the usual sidebar width (1400 px window, about 364 px)
+    // the title and its count stay each on one line, inside the head, and the button gives way to its icon (its name its
+    // tooltip and label); a head wide enough (a 2000 px window, a 400 px sidebar) keeps the word. Shot side-props-head.png
+    await cell("lib:propsHead", async () => {
+      const v = [], J = JSON.stringify;
+      const read = () => page(`const s = m.side().querySelector("[data-scene-props]"), head = s.querySelector(".sp-head"), fold = head.querySelector("[data-scene-props-head]"),
+          btn = [...head.querySelectorAll("button")].find((b) => b !== fold), cnt = head.querySelector("[data-scene-props-count]");
+        const lines = (el) => { const r = document.createRange(); r.selectNodeContents(el); return new Set([...r.getClientRects()].filter((x) => x.width > 0.5).map((x) => Math.round(x.top))).size; };
+        const tn = fold.querySelector(".sp-name") ?? [...fold.childNodes].find((n) => n.nodeType === 3 && /Scene/.test(n.textContent)), tr = document.createRange(); if (tn) tr.selectNodeContents(tn);
+        const h = head.getBoundingClientRect(), b = btn?.getBoundingClientRect(), c = cnt.getBoundingClientRect();
+        const word = btn && [...btn.querySelectorAll("span")].find((x) => /Reset all/.test(x.textContent));
+        return { sidebar: Math.round(m.side().getBoundingClientRect().width), head: Math.round(h.width), titleLines: tn ? new Set([...tr.getClientRects()].map((x) => Math.round(x.top))).size : -1, cut: !!tn && tn.scrollWidth > tn.clientWidth,
+          countLines: lines(cnt), countH: Math.round(c.height), btnH: b && Math.round(b.height), btnW: b && Math.round(b.width),
+          btnIn: !!b && b.left >= h.left - 0.5 && b.right <= h.right + 0.5, countIn: c.right <= h.right + 0.5, over: head.scrollWidth - head.clientWidth,
+          word: !!word && getComputedStyle(word).display !== "none" && word.getBoundingClientRect().width > 4, label: btn?.getAttribute("aria-label") ?? null, title: btn?.title ?? null,
+          text: fold.textContent.replace(/\\s+/g, " ").trim() };`);
+      try {
+        await post("/library/scene-props", { path: SC[0], reset: true });
+        await page(`localStorage.removeItem("${FOLD_KEY}");`); await loadUi();
+        await page(`await m.closeAll(); await m.openSide("s1");`);
+        await waitProps("s1"); await sleep(500);
+        const clk = await page(`const r = m.side().querySelector('[data-scene-prop="clock"] input[type=checkbox]'); if (!r) return null; r.scrollIntoView({ block: "nearest" }); await m.sleep(150); return m.rect(r);`);
+        if (!clk) return ["s1 has no clock checkbox — proved nothing"];
+        await clickAt(clk.x + clk.w / 2, clk.y + clk.h / 2);
+        let r = null; for (let i = 0; i < 30; i++) { r = await read(); if (r.btnW) break; await sleep(100); }
+        if (!r?.btnW) return [`Reset all never showed after a change (${J(r)}) — proved nothing`];
+        await sleep(600); r = await read();
+        console.log(`        1400 px: ${J(r)}`);
+        await shot("props-head");
+        if (r.sidebar < 340 || r.sidebar > 390) v.push(`the sidebar is ${r.sidebar} px wide, not the usual ~364 (proved nothing)`);
+        if (r.titleLines !== 1) v.push(`the title "Scene properties" takes ${r.titleLines} lines, want 1`);
+        if (r.cut) v.push("the title is cut short at 1400 px, want it whole");
+        if (r.countLines !== 1 || r.countH > 24) v.push(`the count is split over ${r.countLines} lines (${r.countH} px high), want one`);
+        if (r.btnH > 32) v.push(`the Reset all button is ${r.btnH} px high (its text wraps), want one line`);
+        if (!r.btnIn || !r.countIn || r.over > 0) v.push(`the head overflows: button in ${r.btnIn}, count in ${r.countIn}, ${r.over} px over`);
+        if (r.word) v.push(`Reset all still shows its word at ${r.head} px: want the icon only`);
+        if (r.label !== "Reset all" || r.title !== "Reset all") v.push(`the icon button's label is ${J(r.label)} and its tooltip ${J(r.title)}, want "Reset all" for both`);
+        // a wide head keeps the word
+        win.setContentSize(2000, 900); await sleep(500);
+        const w = await read();
+        console.log(`        2000 px: ${J(w)}`);
+        if (!w.word) v.push(`the head ${w.head} px wide shows Reset all without its word`);
+        if (w.cut) v.push(`wide: the title is cut short at ${w.head} px, want it whole beside the word`);
+        if (w.titleLines !== 1 || w.countLines !== 1 || w.btnH > 32) v.push(`wide: title ${w.titleLines}, count ${w.countLines} lines, button ${w.btnH} px high, want one line each`);
+      } finally { win.setContentSize(1400, 900); await sleep(300); await post("/library/scene-props", { path: SC[0], reset: true }).catch(() => {}); await loadUi(); }
       return v;
     });
 

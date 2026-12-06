@@ -852,7 +852,15 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
 .yt-stage { position: absolute; inset: 0; z-index: 4; display: grid; place-items: center; background: #000; border-radius: 14px; overflow: hidden; }
 .yt-frame { width: 100%; aspect-ratio: 16 / 9; max-height: 100%; border: 0; display: block; }
 /* the Library sidebar's "Scene properties" (components/ScenePropsEditor.tsx) */
-.sp-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
+.sp-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; container-type: inline-size; }
+/* the head never breaks apart: the title and its count stay on one line (the name gives way with an ellipsis, the count
+   never), and "Reset all" is an icon until the head has room for its word (the usual 364 px sidebar has not: ~277 px of head).
+   The word folds in and out on its width and opacity; with motion off only the opacity fades. Guard: probe-sidebar lib:propsHead */
+.sp-head .sp-reset { flex: none; gap: 0; white-space: nowrap; }
+.sp-reset-word { display: inline-block; overflow: hidden; max-width: 6em; margin-left: 5px; opacity: 1;
+  transition: max-width var(--spring-soft-dur) var(--spring-soft), margin-left var(--spring-soft-dur) var(--spring-soft), opacity .2s; }
+@container (max-width: 326px) { .sp-reset-word { max-width: 0; margin-left: 0; opacity: 0; } }
+:root.no-motion .sp-reset-word { transition: opacity var(--fade-dur) linear; }
 .sp-group { font-size: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--accent); margin: 12px 0 2px; }
 .sp-text { margin: 6px 0; white-space: pre-line; overflow-wrap: anywhere; }
 .sp-num { min-width: 3ch; text-align: right; }
@@ -2098,7 +2106,8 @@ button.side-pill.fav-pill[data-ws-fav=loading] svg { opacity: .55; }
 .sp-title { flex: 1 1 auto; min-width: 0; }
 .sp-fold { display: flex; align-items: center; gap: 9px; flex: 1 1 auto; min-width: 0; padding: 0; margin: 0; border: 0; border-radius: 8px;
   background: none; color: inherit; font: inherit; letter-spacing: inherit; text-transform: inherit; text-align: left; cursor: pointer; }
-.sp-count { margin-left: -3px; color: var(--subtext); font-weight: 700; font-variant-numeric: tabular-nums; }
+.sp-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sp-count { flex: none; margin-left: -3px; white-space: nowrap; color: var(--subtext); font-weight: 700; font-variant-numeric: tabular-nums; }
 .sp-chev { flex: none; color: var(--subtext); transition: transform var(--spring-soft-dur) var(--spring-soft), scale var(--spring-dur) var(--spring), color .15s, filter .2s; }
 .sp-fold:hover .sp-chev { color: var(--accent); filter: drop-shadow(0 0 4px var(--accent)); }
 .sp-fold[aria-expanded="false"] .sp-chev { transform: rotate(-90deg); }

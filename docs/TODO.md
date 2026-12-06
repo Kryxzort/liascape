@@ -218,10 +218,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
 - [ ] The top bar's row bobs a pixel between tabs: it is as tall as each page's tallest control (Settings' level switch,
       Browse's source pills), so the tabs and the logo beside them sit up to 1.3 px lower on Settings than on the Library.
       Give the row one height on every tab so a tab switch moves nothing, and pin it in probe-logo `logo:topbar:*`.
-- [ ] The item sidebar's "Scene properties" header breaks apart once "Reset all" shows (any property changed) at the
-      sidebar's usual widths (about 364 px, a 1400 px window): the title wraps to two lines and the count "· 2" splits
-      into "·" over "2", "Reset all" wraps too (`ScenePropsEditor.tsx` `.sp-head`). Keep the title and its count on one
-      line (the button gives way, e.g. to its icon). Seen in probe-sidebar's `side-file-*.png` shots.
 - [ ] The quick switcher on KDE Plasma dims the desktop behind but can't blur it: KWin has no wlr-screencopy. Copy it
       through KWin's own screenshot interface (`org.kde.KWin.ScreenShot2`, which asks for the app's desktop entry to
       name it) or the screenshot portal, then blur it as on wlroots (`src/player/src/bin/liascape-switcher/wl.rs`).

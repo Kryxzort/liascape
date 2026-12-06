@@ -211,12 +211,14 @@ export function ScenePropsEditor({ path, preset = false, onReady }: { path: stri
         <h3 className="side-sec-title sp-title">
           <button type="button" className="sp-fold" data-scene-props-head aria-expanded={!folded} aria-controls={folded ? undefined : bodyId}
             onClick={toggle}>
-            <span className="side-sec-ico"><Wand2 size={15} /></span>Scene properties{" "}
+            <span className="side-sec-ico"><Wand2 size={15} /></span><span className="sp-name">Scene properties</span>{" "}
             <span className="sp-count" data-scene-props-count={n}>· {n}</span>
             <ChevronDown size={15} className="sp-chev" aria-hidden="true" />
           </button>
         </h3>
-        {anyOverridden && <button className="mini ico" disabled={picking.size > 0} onClick={() => reset()}><RotateCcw size={13} /> Reset all</button>}
+        {anyOverridden && (
+          <button className="mini ico sp-reset" aria-label="Reset all" title="Reset all" disabled={picking.size > 0} onClick={() => reset()}>
+            <RotateCcw size={13} /><span className="sp-reset-word">Reset all</span></button>)}
       </motion.div>
       <AnimatePresence initial={false} mode={motionOn ? "popLayout" : "sync"}>
         {!folded && (
