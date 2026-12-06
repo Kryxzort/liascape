@@ -148,6 +148,10 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        these (the GPU: a worker's EGL context going and coming on the real outputs): chase it then.
 49. [ ] The Library's sort by Type groups presets with scenes (`Library.tsx` sorts on `isScene`): give presets their
        own group, matching the Type filter's Preset row (`facetsOf` in `components/facets.ts`).
+50. [ ] `scripts/land-agent.sh` lints an agent's worktree with the packages it installed before the rebase: once
+       `app/ui/package-lock.json` gains a tool the lint runs (Knip), every older worktree's landing fails "knip: command
+       not found". After the rebase, run `npm ci` in `app/ui` and `app/shell` when their lock files changed. Guard: a
+       case in `scripts/test-land-agent.sh`.
 
 ## Ready-to-do backlog (owner, 2026-11-16: next after Queued; each gets a short brainstorm before it starts)
 - [ ] **Multi-monitor management** (per-monitor wallpapers, user-facing; none of it built): UI assignment, per-output
