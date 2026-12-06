@@ -5,6 +5,8 @@ import { useStore } from "../store";
 import { DownloadStep } from "./DownloadStep";
 import { actionBlocked, isWorkshopItem, subscribeIsDownload } from "./subscribeMode";
 import { TypeIcon } from "./TypeIcon";
+import { useNearScreen } from "./nearScreen";
+import { useOnScreen } from "./autoplay";
 
 // USER-RULED: Browse card mirrors the Library card — the card IS the thumbnail with a 2-line centered
 // title overlay. Interactions (docs/decisions.md § "Left click does the tab's main action, right click opens the item
@@ -35,10 +37,20 @@ export const Card = memo(function Card({
   // browse:gifAfterStill, scripts/test-card-pictures.sh
   const [stillIn, setStillIn] = useState(false);
   const stillRef = useRef<HTMLImageElement>(null);
-  useEffect(() => { if (stillRef.current?.complete) setStillIn(true); }, []);
-  // keep the gif mounted once activated → re-hover never restarts it (just unhides the live frame)
+  // PERF: the still is asked for only while the card is near the grid's view (components/nearScreen.ts: on screen or within
+  // half a screen of it), not at Chromium's lazy-loading distance, and a still not in when its card leaves that band is
+  // dropped (its src removed aborts the request, as at unmount below): the stills far below the screen, and those of cards a
+  // fast scroll only passed, held the media origin's connections ahead of the cards on screen. A still that is in stays.
+  // Guard: matrix browse:nearStills
+  const near = useNearScreen(stillRef, ".br-scroll");
+  const askStill = near || stillIn;
+  useEffect(() => { const i = stillRef.current; if (askStill && i?.getAttribute("src") && i.complete) setStillIn(true); }, [askStill]);
+  // keep the gif mounted once activated → re-hover never restarts it (just unhides the live frame). PERF: and only once its
+  // card is on screen: every gif of a card whose still came in, asked at once, queued ahead of the stills on screen.
+  // Guard: matrix browse:nearStills
   const [mounted, setMounted] = useState(false);
-  useEffect(() => { if (active && stillIn) setMounted(true); }, [active, stillIn]);
+  const seen = useOnScreen(stillRef, active && stillIn && !mounted);
+  useEffect(() => { if (seen) setMounted(true); }, [seen]);
   // A remote workshop preview's STATIC thumbnail is the
   // gif's frame-0, which is often pure black (fade-in loops). So a gif not playing / the gif's loop-gap
   // showed black. For remote animated items use /still (first non-black/white frame); local items
@@ -64,7 +76,7 @@ export const Card = memo(function Card({
         onMouseDown={(e) => { if (e.button === 1) e.preventDefault(); }} // stop middle-click autoscroll
         onAuxClick={(e) => { if (e.button === 1) { e.preventDefault(); onMiddle(w); } }}
        >
-        <img ref={stillRef} className="thumb" src={staticSrc} loading="lazy" decoding="async" alt=""
+        <img ref={stillRef} className="thumb" src={askStill ? staticSrc : undefined} loading="lazy" decoding="async" alt=""
           onLoad={() => setStillIn(true)} onError={() => setStillIn(true)} />
         {gifSrc && mounted && (
           // backgroundImage = the static frame → the gif's loop-gap shows the thumbnail, not black flicker

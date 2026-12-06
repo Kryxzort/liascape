@@ -1023,6 +1023,81 @@ C["browse:gifAfterStill"] = { states: ["idle"], noSwitch: true, async run(c) {
     if (c.anims > c.asked) v.push(`${c.anims} gifs asked for ${c.asked} stills: cards whose still was never asked (off screen) asked for their gif`);
     return v;
   } };
+// Browse's cards ask the media origin for nothing far from the screen: a still only for a card within half a screen of the
+// view, a gif only for a card on screen. Chromium's own lazy loading reaches 1250-4000 px below the screen, and every gif
+// of a card whose still came in was asked at once: those held the origin's 6 connections ahead of the cards on screen.
+// Staged: Card previews → Always animate ("Not hovered": the gif); Wallpaper Engine (Local)'s list is a stubbed page of 200
+// cards with remote animated previews (the backend refuses near.invalid at once: each still is in as an error, the gif
+// asked after it); the cards' boxes against the grid's view at rest, then again two screens further down. RED when a still
+// is asked for a card more than one screen below or above the view, or a gif for a card off screen.
+C["browse:nearStills"] = { states: ["idle"], noSwitch: true, async run(c) {
+    const ws = path.join(path.dirname(path.dirname(path.dirname(path.dirname(K[0])))), "we-near"), d = path.join(ws, "9105");
+    fs.mkdirSync(d, { recursive: true });
+    fs.copyFileSync(K[0], path.join(d, "v.mp4"));
+    fs.writeFileSync(path.join(d, "project.json"), JSON.stringify({ title: "weNear", type: "video", file: "v.mp4" }));
+    const s0 = await getSettings();
+    const wr = session.defaultSession.webRequest, filter = { urls: ["<all_urls>"] };
+    const cardOf = (u) => { const m = /[?&]u=([^&]+)/.exec(u); return m ? /ns-(\d+)\.gif/.exec(decodeURIComponent(m[1]))?.[1] ?? null : null; };
+    const stills = new Set(), anims = new Set();
+    wr.onBeforeRequest(filter, (q, cb) => {
+      const n = cardOf(q.url);
+      if (n && /\/still\?/.test(q.url)) stills.add(n);
+      if (n && /\/anim\?/.test(q.url)) anims.add(n);
+      cb({});
+    });
+    // each card's box against the grid's view, in screens: `top` / `bottom` of the card below the view's bottom (> 0) or
+    // above its top (< 0)
+    const boxes = () => js(`(() => { const sc = document.querySelector(".br-scroll"), b = sc.getBoundingClientRect(), h = b.height;
+      return [...sc.querySelectorAll(".card.lib")].map((x) => { const r = x.getBoundingClientRect(), n = /ns-(\\d+)/.exec(x.dataset.key ?? "")?.[1];
+        return n && { n, below: (r.top - b.bottom) / h, above: (b.top - r.bottom) / h }; }).filter(Boolean); })()`);
+    const judge = (bx, asked, gifs) => {
+      const far = bx.filter((x) => asked.has(x.n) && (x.below > 1 || x.above > 1)).map((x) => x.n);
+      const off = bx.filter((x) => gifs.has(x.n) && (x.below >= 0 || x.above >= 0)).map((x) => x.n);
+      return { asked: asked.size, gifs: gifs.size, far, off, farCards: bx.filter((x) => x.below > 1).length };
+    };
+    try {
+      await post("/settings", { ...s0, workshopFolder: ws, autoAddWeWallpapersToLibrary: false });
+      await ui(`m.tab("Settings"); await m.sleep(400); await m.select("Card previews", "Always animate"); await m.sleep(300);`);
+      c.gifIdle = await waitFor(async () => (await getSettings()).previewNotHovered?.[0] === "gif", 4000, 100);
+      const srcs = (await http("GET", "/sources")).json || [];
+      c.src = (srcs.find?.((x) => x.index === 3) ?? srcs[3])?.name;
+      const items = Array.from({ length: 200 }, (_, i) => ({ title: `ns-${i + 1}`, thumbnailUrl: `https://near.invalid/ns-${i + 1}.gif`,
+        animatedThumbnailUrl: `https://near.invalid/ns-${i + 1}.gif`, pageUrl: `https://near.invalid/page/ns-${i + 1}`, isScene: false, workshopId: null, addedAt: null }));
+      await js(`(() => { const items = ${JSON.stringify(items)}, f = window.__nsFetch = window.fetch; window.fetch = (u, o) => {
+        if (String(u).split("?")[0].endsWith("/browse") && o?.method === "POST") { const b = JSON.parse(o.body);
+          if (b.source === 3 && !b.query) return Promise.resolve(new Response(JSON.stringify(b.page > 1 ? [] : items), { status: 200, headers: { "Content-Type": "application/json" } })); }
+        return f(u, o); }; })(); true`);
+      await ui(`m.tab("Browse"); await m.sleep(300); m.click(m.byText(".pill", ${JSON.stringify(c.src)}), "source pill");`);
+      c.listed = await waitFor(() => ui(`return !!m.browseCard("ns-1");`), 8000, 100);
+      await sleep(2000); // every still the cards ask for at rest, and the gifs after them
+      c.rest = judge(await boxes(), stills, anims);
+      const s1 = new Set(stills), a1 = new Set(anims);
+      await js(`(() => { const sc = document.querySelector(".br-scroll"); sc.scrollTop += 2 * sc.clientHeight; })(); true`);
+      await sleep(2000);
+      c.scrolled = judge(await boxes(), new Set([...stills].filter((n) => !s1.has(n))), new Set([...anims].filter((n) => !a1.has(n))));
+      console.log(`        nearStills: at rest ${c.rest.asked} stills / ${c.rest.gifs} gifs (${c.rest.far.length} far, ${c.rest.off.length} gifs off screen; ${c.rest.farCards} cards a screen below); scrolled ${c.scrolled.asked} / ${c.scrolled.gifs} more (${c.scrolled.far.length} far, ${c.scrolled.off.length} off)`);
+    } finally {
+      wr.onBeforeRequest(filter, null);
+      await js(`(() => { const sc = document.querySelector(".br-scroll"); if (sc) sc.scrollTop = 0; if (window.__nsFetch) { window.fetch = window.__nsFetch; delete window.__nsFetch; } })(); true`).catch(() => {});
+      await ui(`m.tab("Settings"); await m.sleep(400); await m.select("Card previews", "Animate on hover"); await m.sleep(300);`).catch(() => {});
+      await post("/settings", { ...(await getSettings()), workshopFolder: s0.workshopFolder, autoAddWeWallpapersToLibrary: s0.autoAddWeWallpapersToLibrary,
+        previewOnHover: s0.previewOnHover, previewNotHovered: s0.previewNotHovered });
+      await ui(`m.tab("Library"); await m.sleep(400);`);
+    }
+  }, check(c) {
+    if (!c.gifIdle) return ["choosing Card previews → Always animate wasn't saved (\"Not hovered\" starts with the gif) — the cell proved nothing"];
+    if (!c.listed) return [`${c.src}'s stubbed list never showed within 8 s`];
+    if (!(c.rest.farCards >= 20)) return [`only ${c.rest.farCards} cards more than a screen below the view (want ≥ 20) — the cell proved nothing`];
+    if (!(c.rest.asked >= 6 && c.rest.gifs >= 6)) return [`at rest only ${c.rest.asked} stills and ${c.rest.gifs} gifs asked (want ≥ 6 each) — the cell proved nothing`];
+    const v = [];
+    for (const [k, r] of [["at rest", c.rest], ["two screens down", c.scrolled]]) {
+      if (r.far.length) v.push(`${k}: ${r.far.length} of ${r.asked} stills asked for cards more than a screen from the view (cards ${r.far.slice(0, 8).join(", ")}…): they hold the media origin's 6 connections ahead of the cards on screen`);
+      if (r.off.length) v.push(`${k}: ${r.off.length} of ${r.gifs} gifs asked for cards off screen (cards ${r.off.slice(0, 8).join(", ")}…)`);
+    }
+    // the cards already asked for at rest ask nothing new down there: only a clean rest makes the scroll's count a test
+    if (!v.length && !(c.scrolled.asked >= 6 && c.scrolled.gifs >= 6)) return [`after the scroll only ${c.scrolled.asked} stills and ${c.scrolled.gifs} gifs asked (want ≥ 6 each) — the cell proved nothing`];
+    return v;
+  } };
 // Browse's cards at rest add no compositing layer of their own: every layer is one more paint chunk Chromium's Layerize
 // sorts on each frame a picture lands or a gif steps, which was the largest part of Browse's frames over budget (the hover
 // download button on its own layer per card). Only the hovered card's button may have one. Staged: Wallpaper Engine

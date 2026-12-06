@@ -22,9 +22,9 @@ function unobserve(el: Element) {
   io?.unobserve(el);
 }
 
-// true while this element should play its video preview. `want`: unhovered, the item shows its video and nothing else
-// already plays it (not being dragged).
-export function useAutoplayVideo(ref: RefObject<Element | null>, want: boolean): boolean {
+// true while `want` holds and the element is on screen (the same shared observer; a Browse card's gif waits for it,
+// components/Card.tsx)
+export function useOnScreen(ref: RefObject<Element | null>, want: boolean): boolean {
   const [visible, setVisible] = useState(false);
   useEffect(() => {
     const el = ref.current;
@@ -34,3 +34,7 @@ export function useAutoplayVideo(ref: RefObject<Element | null>, want: boolean):
   }, [want, ref]);
   return want && visible;
 }
+
+// true while this element should play its video preview. `want`: unhovered, the item shows its video and nothing else
+// already plays it (not being dragged).
+export const useAutoplayVideo = useOnScreen;
