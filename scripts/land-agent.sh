@@ -8,7 +8,9 @@
 #   4. the UI matrix: when scripts/matrix-cells-for.sh says FULL, a passing full run of this very commit (the stamp a
 #      run here leaves, or --matrix-result newer than the head) or a run now (none with --skip-matrix); otherwise the
 #      --changed cells. Each
-#      other probe the change edits (`matrix-cells-for.sh --probes`) runs too, with --probe <file>. A few failed cells run
+#      other probe the change reaches (`matrix-cells-for.sh --probes`) runs too, with --probe <file>: whole when the
+#      branch edits it or a changed file only that probe guards names no cells (Welcome.tsx: probe-firstrun.js), else
+#      only the cells that file names (--only). A few failed cells run
 #      again, each alone on the same tree (after the cells the change edits, which may leave state behind): all passing alone are load flakes (named here and in the last line, logged by
 #      scripts/flake-log.sh) and the landing goes on. It stops on one that fails, errors or doesn't run alone, on a cell
 #      the change itself adds or edits (scripts/edited-cells.py), on more failed cells than flakes come in, and on a run
@@ -32,7 +34,7 @@
 #                           review can't be had (exit 6); never to save the time of one
 #     --matrix-result <f>   a full matrix run's output (its MATRIX line with fail=0 error=0 setup=0), newer than the head
 #     --skip-matrix <why>   no full UI matrix run for a FULL verdict (left to a nightly run; say why); the probes the
-#                           change edits and a verdict's changed cells still run
+#                           change reaches and a verdict's changed cells still run
 #     --keep                land, but leave the worktree and its branch
 #     --branch <name>       the branch to land on (default lp-player)
 #     --dry-run             print the steps and the read-only findings; change nothing
@@ -317,10 +319,15 @@ matrix() {
   mxbase=$base   # what run_matrix compares the cells with
   verdict=$(bash "$wt/scripts/matrix-cells-for.sh" "$base" 2>/dev/null) || die "scripts/matrix-cells-for.sh failed in $wt"
   probes=$(bash "$wt/scripts/matrix-cells-for.sh" --probes "$base" 2>/dev/null) || die "scripts/matrix-cells-for.sh --probes failed in $wt"
-  # the probes the change edits: their cells are in no matrix run, the full one included. Guard: scripts/test-land-agent.sh § 5c
-  local p
-  for p in $probes; do
-    if [ -f "$state/matrix-$head.$p.ok" ]; then say "$p already passed on ${head:0:8}"; else run_matrix "$p" --probe "$p"; fi
+  # the probes the change reaches: their cells are in no matrix run, the full one included. A line is a probe's file name
+  # (the whole probe: one the branch edits, or a changed file only it guards) or <file><TAB><cells> (the cells the changed
+  # files map to: --only). Guard: scripts/test-land-agent.sh § 5c
+  local p only line plist=()
+  [ -z "$probes" ] || mapfile -t plist <<<"$probes"
+  for line in "${plist[@]}"; do
+    p=${line%%$'\t'*}; only=""; [ "$p" = "$line" ] || only=${line#*$'\t'}
+    if [ -f "$state/matrix-$head.$p.ok" ]; then say "$p already passed on ${head:0:8}"
+    else run_matrix "$p" --probe "$p" ${only:+--only "$only"}; fi
   done
   case "$verdict" in
     NONE) if [ -n "$probes" ]; then say "no matrix cell covers this change beyond its probes"

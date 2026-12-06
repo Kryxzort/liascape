@@ -6,10 +6,12 @@
 # Usage: scripts/matrix-cells-for.sh [--probes] [<rev>]
 #   no rev: the uncommitted change (staged + unstaged vs HEAD, plus untracked files) — "before I commit";
 #   <rev>:  everything since it (e.g. the commit the last full run passed on).
-#   --probes: instead, the other probes the change edits (app/shell/probe-*.js but probe-matrix.js, one file name a
-#   line, still in the tree), and the probe that alone guards a changed file (the app logo's files: probe-logo.js), for
-#   `--probe <file>`: their cells are no matrix cell, so the verdict alone says NONE for them (scripts/land-agent.sh
-#   runs each). Guard: scripts/test-land-agent.sh (a file its own probe guards).
+#   --probes: instead, the other probes the change reaches, a line each, for `--probe <file>` (scripts/land-agent.sh
+#   runs each): the ones it edits (app/shell/probe-*.js but probe-matrix.js, still in the tree), whole, and the ones that
+#   alone guard a changed file (`runs <probe> [<cells>]` in the arms below: Welcome.tsx -> probe-firstrun.js, the filter
+#   column -> probe-filters.js ...). A line is the file name alone (the whole probe) or `<file><TAB><regex>` (only the
+#   cells it matches, for --only). Their cells are no matrix cell, so the verdict alone says NONE for them. A diagnostic
+#   (probe-preview.js ...) and the nightly probe-look.js are never listed. Guard: scripts/test-land-agent.sh § 5c.
 #
 # Conservative on purpose: a file this table doesn't know, or one most of the app runs through (PlayerHelper,
 # LiascapePlayerMedia, ServerHost, AppOps, the UI store/API/App, the whole Rust player, the transitions, the
@@ -47,6 +49,10 @@ full=0; parts=(); probes=()
 add() { parts+=("$1"); echo "  $2 → $1" >&2; }
 # another probe's own file: no matrix cell, the probe itself runs it (a deleted one runs nothing)
 probe() { local b=${1#app/shell/}; echo "  $1 → nothing in the matrix (--probe $b)" >&2; [ -f "$1" ] && probes+=("$b"); return 0; }
+# a file only another probe guards: that probe, whole, or with `--only <cells>` when the arm names cells (a name that
+# matches none fails the landing: a run that passed no cell proves nothing). Never for a diagnostic or probe-look.js
+# (nothing to judge by day). Guard: scripts/test-land-agent.sh § 5c
+runs() { [ -f "app/shell/$1" ] && probes+=("$1${2:+$'\t'$2}"); return 0; }
 for f in $FILES; do
   case "$f" in
     docs/*|.claude/*|*.md|LICENSE*|.gitignore) echo "  $f → nothing (docs)" >&2 ;;
@@ -54,47 +60,46 @@ for f in $FILES; do
     scripts/test-workshop-social.sh|scripts/test-fixtures/fake-steam-community.mjs|scripts/test-library-facts.sh|scripts/test-clip-sweep.sh|scripts/test-preview-backfill.sh|scripts/test-item-actions.sh|scripts/test-cache-clear.sh|scripts/test-backend-stop.sh|scripts/test-presets.sh|\
     scripts/test-steam-signin.sh|scripts/test-fixtures/drive-steam-client.mjs|scripts/test-fixtures/fake_steamclient.c|src/backend/Web/SteamSelfTest.cs|scripts/test-steam-app-hold.sh) echo "  $f → nothing (its own script — run it)" >&2 ;;
     # the tray icon: its own script, the Settings row its probe cells
-    src/tray/*|src/backend/Helpers/TrayHelper.cs|src/backend/Helpers/RecentWallpapers.cs|scripts/test-tray.sh) echo "  $f → nothing in the matrix (bash scripts/test-tray.sh; --probe probe-settings.js --only tray)" >&2 ;;
+    src/tray/*|src/backend/Helpers/TrayHelper.cs|src/backend/Helpers/RecentWallpapers.cs|scripts/test-tray.sh) echo "  $f → nothing in the matrix (bash scripts/test-tray.sh; --probe probe-settings.js --only tray)" >&2; runs probe-settings.js tray ;;
     # "Start with your desktop": the entry and the detection have their own script, the Settings row its probe cells
-    src/backend/Helpers/Autostart.cs|scripts/test-autostart.sh) echo "  $f → nothing in the matrix (bash scripts/test-autostart.sh; --probe probe-settings.js --only autostart)" >&2 ;;
+    src/backend/Helpers/Autostart.cs|scripts/test-autostart.sh) echo "  $f → nothing in the matrix (bash scripts/test-autostart.sh; --probe probe-settings.js --only autostart)" >&2; runs probe-settings.js autostart ;;
     # how long "Use the Steam app" holds Steam: the page's word (the Workshop on Browse) and the shell's window-shown signal
-    app/ui/src/hooks/useSteamAppPresence.ts|app/shell/preload.js) echo "  $f → nothing in the matrix (--probe probe-steam.js --only browse:appPresence; bash scripts/test-steam-app-hold.sh; the picker: --probe probe-sidebar.js --only lib:sceneFile)" >&2 ;;
+    app/ui/src/hooks/useSteamAppPresence.ts|app/shell/preload.js) echo "  $f → nothing in the matrix (--probe probe-steam.js --only browse:appPresence; bash scripts/test-steam-app-hold.sh; the picker: --probe probe-sidebar.js --only lib:sceneFile)" >&2; runs probe-steam.js browse:appPresence; runs probe-sidebar.js lib:sceneFile ;;
     # the library's background operations and the top bar's line that shows them: their own script + probe
     src/backend/Web/LibraryOps.cs|app/ui/src/components/LibraryOpsLine.tsx|app/ui/src/components/libraryOps.ts)
-      echo "  $f → nothing in the matrix (bash scripts/test-clip-sweep.sh + --probe probe-libops.js)" >&2 ;;
+      echo "  $f → nothing in the matrix (bash scripts/test-clip-sweep.sh + --probe probe-libops.js)" >&2; runs probe-libops.js ;;
     # the top bar's status slot: its words (a status message, the background work, the hint)
     app/ui/src/components/TopbarStatus.tsx)
-      echo "  $f → nothing in the matrix (--probe probe-libops.js libops:status / libops:combined / libops:single; LIASCAPE_MATRIX_SCREEN=2560x1440 … --probe probe-layout.js resize:)" >&2 ;;
+      echo "  $f → nothing in the matrix (--probe probe-libops.js libops:status / libops:combined / libops:single; LIASCAPE_MATRIX_SCREEN=2560x1440 … --probe probe-layout.js resize:)" >&2; runs probe-libops.js 'libops:status|libops:combined|libops:single'; runs probe-layout.js resize: ;;
     # the top bar's search field and the widths its controls fold at: the matrix's Browse cells type into the search
     app/ui/src/components/TopbarSearch.tsx|app/ui/src/hooks/useTopbarCompact.ts)
       add "browse:" "$f (+ LIASCAPE_MATRIX_SCREEN=2560x1440 … --probe probe-filters.js search: split:; --probe probe-layout.js resize:)" ;;
     # the library's Steam tags / trailers / frame sizes: the filter column's data
-    src/backend/Web/LibraryFactsOps.cs) echo "  $f → nothing in the matrix (bash scripts/test-library-facts.sh + --probe probe-filters.js --only '^lib:'; the size on disk: --probe probe-steam.js --only lib:ws:size; its progress: --probe probe-libops.js)" >&2 ;;
+    src/backend/Web/LibraryFactsOps.cs) echo "  $f → nothing in the matrix (bash scripts/test-library-facts.sh + --probe probe-filters.js --only '^lib:'; the size on disk: --probe probe-steam.js --only lib:ws:size; its progress: --probe probe-libops.js)" >&2; runs probe-filters.js '^lib:'; runs probe-steam.js lib:ws:size; runs probe-libops.js ;;
     # the shell's dev-server detection: the matrix loads a built UI through LIASCAPE_VITE, which skips it
     app/shell/vite-detect.js|scripts/test-vite-detect.sh) echo "  $f → nothing in the matrix (bash scripts/test-vite-detect.sh)" >&2 ;;
     # the dev stack's native builds: their own script
     scripts/dev/native-builds.sh|scripts/dev/liascape-dev|scripts/dev.sh|scripts/test-dev-native.sh) echo "  $f → nothing in the matrix (bash scripts/test-dev-native.sh)" >&2 ;;
     # feature health: the player self-test's table and its own probe
-    src/backend/Helpers/FeatureHealth.cs) echo "  $f → nothing in the matrix (player-selftest FeatureHealthAssertions; --probe probe-health.js)" >&2 ;;
+    src/backend/Helpers/FeatureHealth.cs) echo "  $f → nothing in the matrix (player-selftest FeatureHealthAssertions; --probe probe-health.js)" >&2; runs probe-health.js ;;
     scripts/agent-window.sh|scripts/bench-live-ui.mjs|app/shell/cdp.js|app/shell/drive.js) echo "  $f → nothing (the agent window and its drivers — run: bash scripts/agent-window.sh up)" >&2 ;;
     # folder import and watched folders: their own script + probe (the matrix imports single files through /library/import)
     src/backend/Helpers/FolderScanner.cs|src/backend/Web/FolderImportOps.cs|src/backend/Web/FolderWatch.cs|src/backend/Models/WatchedFolder.cs|scripts/test-folder-import.sh)
-      echo "  $f → nothing in the matrix (bash scripts/test-folder-import.sh + --probe probe-import.js)" >&2 ;;
+      echo "  $f → nothing in the matrix (bash scripts/test-folder-import.sh + --probe probe-import.js)" >&2; runs probe-import.js ;;
     # a Workshop item's files changed in place (its own watcher pass on FolderWatch's watchers)
     src/backend/Web/ItemFilesWatch.cs)
-      echo "  $f → nothing in the matrix (bash scripts/test-item-actions.sh § files changed + --probe probe-sidebar.js --only lib:thumbFollows)" >&2 ;;
+      echo "  $f → nothing in the matrix (bash scripts/test-item-actions.sh § files changed + --probe probe-sidebar.js --only lib:thumbFollows)" >&2; runs probe-sidebar.js lib:thumbFollows ;;
     app/ui/src/components/ImportDialog.tsx|app/ui/src/components/ImportButton.tsx|app/ui/src/components/importPick.ts)
-      echo "  $f → nothing in the matrix (--probe probe-import.js; the top bar's widths: --probe probe-layout.js resize:; a picture slot's picker: --probe probe-sidebar.js --only lib:sceneFile)" >&2 ;;
+      echo "  $f → nothing in the matrix (--probe probe-import.js; the top bar's widths: --probe probe-layout.js resize:; a picture slot's picker: --probe probe-sidebar.js --only lib:sceneFile)" >&2; runs probe-import.js; runs probe-layout.js resize:; runs probe-sidebar.js lib:sceneFile ;;
     # first-run help: the Library's welcome, the one-time tips, the empty states that teach — their own probe
     app/ui/src/components/Welcome.tsx|app/ui/src/components/Tip.tsx|app/ui/src/components/tips.ts)
-      echo "  $f → nothing in the matrix (--probe probe-firstrun.js; its logo: --probe probe-logo.js)" >&2 ;;
+      echo "  $f → nothing in the matrix (--probe probe-firstrun.js; its logo: --probe probe-logo.js)" >&2; runs probe-firstrun.js; runs probe-logo.js ;;
     # the app logo in the app (the top bar, the welcome, Settings' About), its picture picked by theme, the version About shows
     app/ui/src/components/Logo.tsx|app/ui/src/themeLight.ts|app/ui/src/version.ts)
-      echo "  $f → nothing in the matrix (--probe probe-logo.js, run with --probes; the top bar's widths: --probe probe-layout.js resize:)" >&2
-      [ -f app/shell/probe-logo.js ] && probes+=(probe-logo.js) ;;
+      echo "  $f → nothing in the matrix (--probe probe-logo.js; the top bar's widths: --probe probe-layout.js resize:)" >&2; runs probe-logo.js; runs probe-layout.js resize: ;;
     # an import from a link: its own script section, scraper-selftest's link cases and the probe's import:link: cells
     src/backend/Helpers/LinkImport.cs|src/backend/Web/LinkImportOps.cs)
-      echo "  $f → nothing in the matrix (bash scripts/test-item-actions.sh § link; scraper-selftest; --probe probe-import.js --only import:link)" >&2 ;;
+      echo "  $f → nothing in the matrix (bash scripts/test-item-actions.sh § link; scraper-selftest; --probe probe-import.js --only import:link)" >&2; runs probe-import.js import:link ;;
     src/backend/Helpers/LibraryStore.cs|src/backend/Helpers/LibraryService.cs|src/backend/Helpers/Presets.cs) add "$LIB" "$f" ;;
     src/backend/Helpers/PlaylistService.cs|src/backend/Models/CustomPlaylist*.cs) add "$PL" "$f" ;;
     src/backend/Helpers/SettingsService.cs|src/backend/Models/AppSettings.cs) add "$SET|cover|plStart|parked|expert" "$f" ;;
@@ -118,10 +123,10 @@ for f in $FILES; do
     app/ui/src/components/MuteButton.tsx) add "$SET|$MODAL|noAudio" "$f (+ --probe probe-settings.js — mute:; --probe probe-sidebar.js — preview:volume, preview:volumeLook)" ;;
     # copy feedback: Settings' Copy buttons and the Library sidebar's Workshop ID pill
     app/ui/src/components/CopyButton.tsx|app/ui/src/hooks/useCopied.ts)
-      echo "  $f → nothing in the matrix (--probe probe-settings.js copy:; probe-icons.js — the ID pill)" >&2 ;;
+      echo "  $f → nothing in the matrix (--probe probe-settings.js copy:; probe-icons.js — the ID pill)" >&2; runs probe-settings.js copy:; runs probe-icons.js icon:object ;;
     # the controls' right-click menus (Unsubscribe → keep the files, Download → without subscribing) and the menu itself
     app/ui/src/components/ContextMenu.tsx|app/ui/src/components/menuItems.tsx|app/ui/src/components/subscribeMode.ts|app/ui/src/components/wsSubState.ts)
-      echo "  $f → nothing in the matrix (--probe probe-steam.js — steam:sub:, steam:subMerge:, side:; --probe probe-hidden.js same:)" >&2 ;;
+      echo "  $f → nothing in the matrix (--probe probe-steam.js — steam:sub:, steam:subMerge:, side:; --probe probe-hidden.js same:)" >&2; runs probe-steam.js 'steam:sub:|steam:subMerge:|side:'; runs probe-hidden.js same: ;;
     # the item sidebars' creator / favourite / comments / counts and number pills, the Workshop's list pills and the shared
     # Workshop ID pill
     app/ui/src/components/WorkshopSocial.tsx|app/ui/src/components/WorkshopIdPill.tsx|app/ui/src/components/SourcePills.tsx|app/ui/src/components/sidePills.tsx|app/ui/src/components/sideFormat.ts)
@@ -138,7 +143,7 @@ for f in $FILES; do
     # the scene properties editor: its parser/values/conditions and the sidebar section (cells sceneProp:*)
     src/backend/Helpers/SceneProperties.cs|app/ui/src/components/ScenePropsEditor.tsx|app/ui/src/components/scenePropsCache.ts) add "$SCENE|$MODAL" "$f (+ --probe probe-sidebar.js --only lib:sceneFile)" ;;
     # a picture slot's picked files (Liascape's own copies): their script section, the self-test and the sidebar's row
-    src/backend/Helpers/SceneFiles.cs) echo "  $f → nothing in the matrix (bash scripts/test-presets.sh § 2 picked files; player-selftest SceneFileAssertions; --probe probe-sidebar.js --only lib:sceneFile)" >&2 ;;
+    src/backend/Helpers/SceneFiles.cs) echo "  $f → nothing in the matrix (bash scripts/test-presets.sh § 2 picked files; player-selftest SceneFileAssertions; --probe probe-sidebar.js --only lib:sceneFile)" >&2; runs probe-sidebar.js lib:sceneFile ;;
     # the item sidebar (it replaced the card settings modal): the cells that open it + its own probe
     app/ui/src/components/ItemSide.tsx|app/ui/src/components/itemRemoval.ts|app/ui/src/components/SidePanel.tsx|app/ui/src/components/sideMotion.ts|app/ui/src/hooks/useSideMotion.ts|app/ui/src/components/SideTitle.tsx|app/ui/src/components/sidePreview.ts|app/ui/src/components/YouTubeEmbed.tsx|app/ui/src/hooks/useLinger.ts|app/ui/src/hooks/gridKeys.ts|app/ui/src/components/motion.ts|app/ui/src/components/flipGlide.ts)
       add "$MODAL|sceneProp|appear|$KEYS" "$f (+ scripts/test-ui-matrix.sh --probe probe-sidebar.js — the sidebar probe, its lib:clearCrash / preview:open / look:previewOpen / look:iconCentre / side:title*; probe-steam.js side:, steam:sub:, lib:ws:; probe-hidden.js — the same item on both tabs, Hide; probe-layout.js perf:sidebar; probe-filters.js motion:match)" ;;
@@ -153,7 +158,7 @@ for f in $FILES; do
     app/ui/src/components/LibraryCard.tsx|app/ui/src/views/Library.tsx|app/ui/src/components/MotionThumb.tsx|app/ui/src/hooks/useResetOnLeave.ts) add "$CARD|$KEYS|travel:|appear|clip:" "$f (+ --probe probe-presence.js lib:; probe-select.js — box selection; probe-layout.js tabs:keep, perf:tabs; probe-sidebar.js lib:type:icon; probe-steam.js — lib:yours:)" ;;
     # the SCENE / PRESET tag on both tabs' cards and sidebars
     app/ui/src/components/TypeIcon.tsx) add "$CARD|browse:" "$f (+ --probe probe-sidebar.js lib:type:icon; --probe probe-filters.js filter:type:icon; --probe probe-icons.js)" ;;
-    app/shell/type-icon.js) echo "  $f → nothing in the matrix (--probe probe-sidebar.js --only lib:type:icon, probe-filters.js --only filter:type:icon)" >&2 ;;
+    app/shell/type-icon.js) echo "  $f → nothing in the matrix (--probe probe-sidebar.js --only lib:type:icon, probe-filters.js --only filter:type:icon)" >&2; runs probe-sidebar.js lib:type:icon; runs probe-filters.js filter:type:icon ;;
     # a scene that presets play: the question before it goes (the Library's and the Browse sidebar's deletes / unsubscribes)
     app/ui/src/components/baseConfirm.ts|app/ui/src/components/BaseSceneConfirm.tsx) add "$CARD|$KEYS" "$f (+ --probe probe-sidebar.js — lib:baseDelete*, lib:preset:*)" ;;
     # what a card shows hovered and not ("On hover" / "Not hovered"), the list control that orders them, the on-screen gating
@@ -168,16 +173,16 @@ for f in $FILES; do
     # cards leaving and joining the Library / Browse grids and the playlist bar (hooks/usePresence.ts)
     app/ui/src/hooks/usePresence.ts) add "$CARD|$PL|browse:" "$f (+ --probe probe-presence.js; probe-plbar.js; probe-layout.js tabs:keep, tabs:browse, perf:tabs)" ;;
     # the hidden cards: their file has its own script, the menu, Hide / Undo / Unhide and the Hidden row their probe
-    src/backend/Helpers/HiddenItems.cs|scripts/test-hidden.sh) echo "  $f → nothing in the matrix (bash scripts/test-hidden.sh; --probe probe-hidden.js)" >&2 ;;
+    src/backend/Helpers/HiddenItems.cs|scripts/test-hidden.sh) echo "  $f → nothing in the matrix (bash scripts/test-hidden.sh; --probe probe-hidden.js)" >&2; runs probe-hidden.js ;;
     # the shell itself: no matrix cell loads main.js; probe-recover.js runs it as a child per cell
-    app/shell/main.js|app/shell/renderer-recovery.js) echo "  $f → nothing in the matrix (--probe probe-recover.js; the page's flags: --probe probe-intro.js)" >&2 ;;
+    app/shell/main.js|app/shell/renderer-recovery.js) echo "  $f → nothing in the matrix (--probe probe-recover.js; the page's flags: --probe probe-intro.js)" >&2; runs probe-recover.js; runs probe-intro.js ;;
     # the shell's outside-link rules: the sidebar probe runs them with a recording openExternal
-    app/shell/outside-links.js) echo "  $f → nothing in the matrix (--probe probe-sidebar.js --only preview:ytLink)" >&2 ;;
+    app/shell/outside-links.js) echo "  $f → nothing in the matrix (--probe probe-sidebar.js --only preview:ytLink)" >&2; runs probe-sidebar.js preview:ytLink ;;
     # the window's opening: only a page the shell opens with ?intro plays it, so no matrix cell sees it
-    app/ui/src/components/Intro.tsx|app/ui/public/logo-lavender.svg|app/ui/public/favicon.svg) echo "  $f → nothing in the matrix (--probe probe-intro.js; --probe probe-logo.js)" >&2 ;;
+    app/ui/src/components/Intro.tsx|app/ui/public/logo-lavender.svg|app/ui/public/favicon.svg) echo "  $f → nothing in the matrix (--probe probe-intro.js; --probe probe-logo.js)" >&2; runs probe-intro.js; runs probe-logo.js ;;
     # the motion-off judge the probes share: the matrix's appear:morphs + every probe's motion-off cells
     # the pixel-centre judge for round icon buttons: the probes that call it
-    app/shell/pixel-centre.js) echo "  $f → nothing in the matrix (--probe probe-icons.js --only icon:centre, probe-sidebar.js --only look:iconCentre, probe-filters.js --only wf:emblem:centre)" >&2 ;;
+    app/shell/pixel-centre.js) echo "  $f → nothing in the matrix (--probe probe-icons.js --only icon:centre, probe-sidebar.js --only look:iconCentre, probe-filters.js --only wf:emblem:centre)" >&2; runs probe-icons.js icon:centre; runs probe-sidebar.js look:iconCentre; runs probe-filters.js wf:emblem:centre ;;
     app/shell/motion-off.js) add "appear:morphs" "$f (+ --probe probe-sidebar.js motion:, probe-filters.js, probe-layout.js, probe-select.js, probe-steam.js, probe-expert.js, probe-cardpreview.js — their motion-off cells; its WATCH: --nightly --probe probe-look.js --only 'judge:|motionOff:')" ;;
     # the nightly motion-off judge: loaded only by --nightly, which a landing never passes
     app/shell/motion-off-judge.js|scripts/test-motion-off-judge.sh) echo "  $f → nothing by day (bash scripts/test-motion-off-judge.sh; --nightly --probe probe-look.js --only 'judge:|motionOff:')" >&2 ;;
@@ -199,7 +204,7 @@ for f in $FILES; do
     # the filter panel and the top bar's split button: not in the matrix (Browse needs the network) — its own probe stubs
     # /browse (hooks/filterMorph.ts: gone, listed so its deletion maps here)
     app/ui/src/components/WorkshopFilterColumn.tsx|app/ui/src/components/workshopFilter.ts|app/ui/src/components/SortFilterButton.tsx|app/ui/src/hooks/filterMorph.ts)
-      echo "  $f → nothing in the matrix (run LIASCAPE_MATRIX_SCREEN=2560x1440 scripts/test-ui-matrix.sh --probe probe-filters.js; probe-layout.js resize:)" >&2 ;;
+      echo "  $f → nothing in the matrix (run LIASCAPE_MATRIX_SCREEN=2560x1440 scripts/test-ui-matrix.sh --probe probe-filters.js; probe-layout.js resize:)" >&2; runs probe-filters.js; runs probe-layout.js resize: ;;
     app/shell/probe-matrix.js)
       # the cells whose definitions the diff touches: each changed line's enclosing top-level statement must
       # be a cell (`C[…] = …`, or a `for` loop defining cells); a helper / the oracle / the runner → FULL
@@ -238,7 +243,14 @@ print("FULL" if "FULL" in out or not out else "|".join(sorted(out)))
   esac
 done
 
-if [ "$PROBES" = 1 ]; then [ ${#probes[@]} -eq 0 ] || printf '%s\n' "${probes[@]}" | sort -u
+if [ "$PROBES" = 1 ]; then
+  # one line per probe: its file name alone (whole), or <file><TAB><regex of its cells>; a probe wanted whole by any
+  # arm (or edited) runs whole, else the cells its arms name, joined
+  [ ${#probes[@]} -eq 0 ] || printf '%s\n' "${probes[@]}" | awk -F'\t' '
+    !($1 in seen) { seen[$1] = 1; order[++n] = $1 }
+    $2 == "" { whole[$1] = 1; next }
+    !(($1 SUBSEP $2) in dup) { dup[$1, $2] = 1; re[$1] = re[$1] (re[$1] == "" ? "" : "|") $2 }
+    END { for (i = 1; i <= n; i++) { p = order[i]; if (whole[p] || re[p] == "") print p; else print p "\t" re[p] } }' | sort
 elif [ "$full" = 1 ]; then echo FULL
 elif [ ${#parts[@]} -eq 0 ]; then echo NONE
 else (IFS='|'; echo "× .*(${parts[*]})"); fi

@@ -109,6 +109,7 @@ echo 'export const store = 1;' > app/ui/src/store.ts
 echo 'export const Card = 1;' > app/ui/src/components/CardPreview.tsx
 echo 'class X { int a = 1; }' > src/x.cs
 printf '// the sidebar probe (LIASCAPE_MATRIX_SCREEN=1920x1080 for one picture)\n// look:strip: run with LIASCAPE_MATRIX_SCREEN=2560x1440\n' > app/shell/probe-sidebar.js; echo '// the hidden probe' > app/shell/probe-hidden.js
+echo '// the first-run probe' > app/shell/probe-firstrun.js; echo '// the logo probe' > app/shell/probe-logo.js
 cat > app/shell/probe-cells.js <<'X'
 const cell = async (name, fn) => {
   console.log(name, await fn());
@@ -309,6 +310,40 @@ git -C "$M" init -q; git -C "$M" add scripts app; git -C "$M" -c user.name=t -c 
 echo '// x' >> "$M/app/ui/src/themeLight.ts"
 o=$(cd "$M" && bash scripts/matrix-cells-for.sh --probes 2>/dev/null)
 [ "$o" = probe-logo.js ] && ok "a file its own probe guards (themeLight.ts) selects that probe" || bad "themeLight.ts selected: '$o' (want probe-logo.js)"
+
+# a file only another probe covers (Welcome.tsx, ImportDialog.tsx, the item files' watcher …) selects that probe: whole when
+# its arm names no cells, else only the named ones (<file><TAB><regex>, the cells of every arm joined); the diagnostics never
+M2=$T/mcf2; mkdir -p "$M2/scripts" "$M2/app/shell" "$M2/app/ui/src/components" "$M2/src/backend/Web"
+cp "$ROOT/scripts/matrix-cells-for.sh" "$M2/scripts/"
+for f in firstrun logo import layout sidebar preview look; do echo "// $f" > "$M2/app/shell/probe-$f.js"; done
+echo 'export {};' > "$M2/app/ui/src/components/Welcome.tsx"; echo 'export {};' > "$M2/app/ui/src/components/ImportDialog.tsx"
+echo 'class W {}' > "$M2/src/backend/Web/ItemFilesWatch.cs"
+git -C "$M2" init -q; git -C "$M2" add scripts app src; git -C "$M2" -c user.name=t -c user.email=t@t.invalid commit -qm base
+probes_of() { (cd "$M2" && bash scripts/matrix-cells-for.sh --probes 2>/dev/null | tr '\t' '~' | tr '\n' ' '); }
+echo '// x' >> "$M2/app/ui/src/components/Welcome.tsx"
+o=$(probes_of)
+[ "$o" = "probe-firstrun.js probe-logo.js " ] && ok "Welcome.tsx selects probe-firstrun.js and probe-logo.js, whole" || bad "Welcome.tsx selected: '$o'"
+echo '// x' >> "$M2/src/backend/Web/ItemFilesWatch.cs"
+o=$(probes_of)
+[ "$o" = "probe-firstrun.js probe-logo.js probe-sidebar.js~lib:thumbFollows " ] && ok "an arm that names cells selects only them (--only)" || bad "ItemFilesWatch.cs selected: '$o'"
+echo '// x' >> "$M2/app/ui/src/components/ImportDialog.tsx"
+o=$(probes_of)
+[ "$o" = "probe-firstrun.js probe-import.js probe-layout.js~resize: probe-logo.js probe-sidebar.js~lib:sceneFile|lib:thumbFollows " ] \
+  && ok "one probe's cells from several arms are joined; a probe wanted whole stays whole" || bad "ImportDialog.tsx selected: '$o'"
+# no arm names a diagnostic or the nightly-only probe-look.js: a run of one would pass nothing
+! grep -qE '^ *runs probe-(dbg|interact|lag2?|parity|polish|preview|round2|look)\.js|; runs probe-(dbg|interact|lag2?|parity|polish|preview|round2|look)\.js|^ *runs probe\.js' "$ROOT/scripts/matrix-cells-for.sh" \
+  && ok "no arm names a diagnostic or probe-look.js" || bad "an arm names a diagnostic or probe-look.js"
+
+# the landing runs them: a branch that changes only Welcome.tsx and the item files' watcher runs the first-run and logo
+# probes whole and the sidebar probe's named cell, and no matrix cell
+W=$R/.claude/worktrees/agent-w; mkagent agent-w
+mkdir -p "$W/src/backend/Web"; echo 'export {};' > "$W/app/ui/src/components/Welcome.tsx"; echo 'class W {}' > "$W/src/backend/Web/ItemFilesWatch.cs"
+commit_in "$W" "Reword The Welcome Page" app/ui/src/components/Welcome.tsx src/backend/Web/ItemFilesWatch.cs
+land "$W" --skip-review "case 5c: probe-only files"
+[ $code = 0 ] && grep -qx -- 'matrix --probe probe-firstrun.js' "$T/steps" && grep -qx -- 'matrix --probe probe-logo.js' "$T/steps" \
+  && grep -qx -- 'matrix --probe probe-sidebar.js --only lib:thumbFollows \[screen 2560x1440\]' "$T/steps" && [ "$(grep -c '^matrix' "$T/steps")" = 3 ] \
+  && ok "a branch changing only files another probe covers runs that probe: whole, or its named cells" \
+  || bad "probe-only files: exit $code: $out / $(grep '^matrix' "$T/steps")"
 
 # ---- 5d. --skip-matrix skips only the full run: an edited probe and a verdict's changed cells still run ----
 S=$R/.claude/worktrees/agent-s; mkagent agent-s
