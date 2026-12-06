@@ -964,16 +964,25 @@ public static class LibraryService
         // move the item's folder (scene → the folder IS VideoPath; video → its parent); record the index
         // entry so Restore can replay it. Directory.Move on a local/ symlink moves the link, not its target.
         // The saved entry is written before the index drops it (SceneFiles.Referenced reads the two in an order that
-        // relies on it).
+        // relies on it). A write that fails throws with the index entry kept (and the folder, which moves after): the item
+        // stays in the library and the caller says so. Guard: scripts/test-item-actions.sh § trash fails.
         var assetDir = item.IsScene ? item.VideoPath : Path.GetDirectoryName(item.VideoPath)!;
+        Exception? writeFailed = null;
         LibraryStore.UpdateIndex(loc.Value.Source, idx =>
         {
             if (!idx.TryGetValue(loc.Value.Key, out var meta)) return false;
-            try { File.WriteAllText(Path.Combine(dest, loc.Value.Key + ".meta.json"),
-                JsonSerializer.Serialize(new TrashedEntry(loc.Value.Source, loc.Value.Key, item.IsScene, meta))); } catch { }
+            var entry = Path.Combine(dest, loc.Value.Key + ".meta.json");
+            try { File.WriteAllText(entry, JsonSerializer.Serialize(new TrashedEntry(loc.Value.Source, loc.Value.Key, item.IsScene, meta))); }
+            catch (Exception e)
+            {
+                writeFailed = e;
+                try { File.Delete(entry); } catch { }   // a cut-short file must not stand for the item
+                return false;
+            }
             idx.Remove(loc.Value.Key);
             return true;
         });
+        if (writeFailed != null) throw new IOException($"couldn't save {loc.Value.Key}'s entry in the trash: {writeFailed.Message}", writeFailed);
         if (Directory.Exists(assetDir)) { try { Directory.Move(assetDir, Path.Combine(dest, loc.Value.Key)); } catch { } }
     }
 

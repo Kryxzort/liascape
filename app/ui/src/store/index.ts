@@ -114,6 +114,10 @@ function unsubStatus(what: string, n: number, removed: boolean): string {
   return `Unsubscribing from ${what}${removed ? `. Undo brings ${n === 1 ? "it" : "them"} back.` : ""}`;
 }
 const wallpapers = (n: number) => (n === 1 ? "1 wallpaper" : `${n} wallpapers`);
+// API: a removal's `failed` = the items that stayed in the library (their saved entry in the trash couldn't be written)
+function notRemoved(failed: { title: string }[]): string {
+  return `Couldn't delete ${failed.length === 1 ? failed[0].title : wallpapers(failed.length)}: Liascape couldn't save ${failed.length === 1 ? "it" : "them"} to the trash (is the disk full?), so ${failed.length === 1 ? "it stays" : "they stay"} in your library.`;
+}
 
 function keepSame(prev: LibraryItem[], next: LibraryItem[]): LibraryItem[] {
   const old = new Map(prev.map((i) => [i.videoPath, i]));
@@ -951,9 +955,10 @@ export const useStore = create<State>((set, get) => ({
     if (items.length === 0) return;
     const gone = new Set(items.map((i) => i.videoPath));
     set({ playlist: get().playlist.filter((p) => !gone.has(p)) });
-    await api.trash(items);
+    const failed = (await api.trash(items)).failed ?? [];
     await Promise.all([get().loadLibrary(), get().syncPlaylist()]);
-    const n = items.length;
+    const n = items.length - failed.length;
+    if (failed.length) { get().setStatus(notRemoved(failed), true, true); return; }
     get().setStatus(n > 1 ? `Deleted ${n} wallpapers` : `Deleted: ${items[0].title}`);
   },
   async undo() {
@@ -1080,7 +1085,9 @@ export const useStore = create<State>((set, get) => ({
   // the unsubscribe waits out the backend's Undo window (no drain from here: the backend starts it, the window closed or not)
   async deleteFromSource(items) {
     if (items.length === 0) return;
-    await api.deleteFromSource(items); await get().loadLibrary();
+    const failed = (await api.deleteFromSource(items)).failed ?? [];
+    await get().loadLibrary();
+    if (failed.length) { get().setStatus(notRemoved(failed), true, true); return; }
     get().setStatus(unsubStatus(items.length === 1 ? items[0].title : wallpapers(items.length), items.length, true));
   },
   setQrPng(png) { set({ qrPng: png }); },

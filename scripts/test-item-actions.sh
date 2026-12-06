@@ -38,6 +38,10 @@
 #         read of the library, and a preset of it its reason gone; a whole one's preview.gif rewritten → a new `filesVersion`
 #         alone. /still answers a URL carrying `fv` as it answers one without, the new picture.
 #         Web/ItemFilesWatch.cs, LibraryService.FilesVersionOf.
+#  trash fails: POST /library/trash of two items where one's saved entry in the trash can't be written (its name is 250
+#         bytes, so `<key>.meta.json` is over the file-name limit): the other is trashed, the failed one stays in /library and
+#         its index entry with its fields and files, nothing of it in the batch, the answer names it in `failed`; Undo
+#         restores the first alone. LibraryService.Trash, AppOps.Trash.
 # Runs in its own network namespace (`unshare -rnm` + `scripts/test-netns.sh`), a temp HOME + XDG dirs and a private backend whose player is an
 # `exit 1` stub (nothing plays).
 # Never touches ~/.config/liascape or the real library; everything it started is stopped on exit.
@@ -137,6 +141,12 @@ if [ -n "$FAKECC" ] && "$FAKECC" -shared -fPIC -O1 -o "$T/steamclient.so" "$ROOT
   : > "$WE/fail-init"
   export LIASCAPE_STEAM_CLIENT_LIB=$T/steamclient.so FAKE_UGC_DIR=$WE LIASCAPE_STEAM_APP_LINGER_MS=0
 fi
+# § trash fails: two items to trash together. The second's folder name is 250 bytes: fine as a folder, but its saved entry in
+# the trash, `<key>.meta.json`, would be 260 — over a file name's 255, so that one write fails (ENAMETOOLONG) like a full disk's
+TRK=$(printf 'k%.0s' $(seq 1 250))
+mkdir -p "$LIB/imported/trok" "$LIB/imported/$TRK"
+cp "$LIB/imported/v1/v1.mp4" "$LIB/imported/trok/trok.mp4"; cp "$LIB/imported/v1/v1.mp4" "$LIB/imported/$TRK/$TRK.mp4"
+jq -c --arg k "$TRK" '. + {"trok": {"title": "trok", "volume": 31}, ($k): {"title": "trlong", "volume": 32}}' "$LIB/imported/index.json" > "$T/impidx" && mv "$T/impidx" "$LIB/imported/index.json"
 vid "$OUT/o.mp4"
 ln -s "$OUT/o.mp4" "$LIB/imported/bad/escape.mp4"
 printf '[Desktop Entry]\nType=Application\nName=x\nExec=touch %s/pwned\n' "$T" > "$LIB/imported/bad/desk.mp4"
@@ -539,6 +549,24 @@ api -o "$T/still1.jpg" -w '%{http_code}' "$U/still?u=$WQ&w=64&fv=$WV1" > "$T/cod
 api -o "$T/still2.jpg" "$U/still?u=$WQ&w=64"
 check "/still with fv: answered as without it, the new picture" \
   "$(cat "$T/code") $(cmp -s "$T/still1.jpg" "$T/still2.jpg" && echo same) $(cmp -s "$T/still0.jpg" "$T/still1.jpg" || echo changed)" "200 same changed"
+
+echo "== trash fails: an item whose saved entry can't be written stays in the library"
+OKP=$(item trok | jq -r .videoPath); LONGP=$(item trlong | jq -r .videoPath)
+check "both are in the library" "$([ -n "$OKP" ] && [ "$OKP" != null ] && [ "$LONGP" != null ] && echo yes)" yes
+check "POST /library/trash of both → 200, the batch, the long one named in failed" \
+  "$(postc /library/trash "$(jq -nc --argjson a "$(item trok)" --argjson b "$(item trlong)" '{items: [$a, $b]}')") $(jq -c '[.failed[] | [.title, (.videoPath | endswith("/'"$TRK.mp4"'"))]]' "$T/body")" \
+  '200 [["trlong",true]]'
+BATCH=$(jq -r .batch "$T/body")
+check "…the one that could be saved is trashed: gone from /library and its index, its folder and entry in the batch" \
+  "$(item trok) $(jq -c 'has("trok")' "$LIB/imported/index.json") $([ -d "$LIB/imported/trok" ] && echo left) $([ -f "$BATCH/imported/trok.meta.json" ] && [ -d "$BATCH/imported/trok" ] && echo kept)" \
+  "null false  kept"
+check "…the other stays in /library with its index entry (fields as they were) and its files" \
+  "$(item trlong | jq -c '[.title, .volumeOverride]') $(jq -c --arg k "$TRK" '.[$k] | [.title, .volume]' "$LIB/imported/index.json") $([ -f "$LIB/imported/$TRK/$TRK.mp4" ] && echo files)" \
+  '["trlong",32] ["trlong",32] files'
+check "…nothing of it in the batch: no saved entry (not even a cut-short one), no folder" \
+  "$(find "$BATCH" -name "$TRK*" | wc -l)" 0
+check "Undo restores the one trashed, and nothing else changes" \
+  "$(postc /library/undo '{}') $(jq -c '[.ok, .count]' "$T/body") $(item trok | jq -c .volumeOverride) $(item trlong | jq -c .volumeOverride)" "200 [true,1] 31 32"
 
 kill "$FP" 2>/dev/null
 stopbe
