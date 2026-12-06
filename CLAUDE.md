@@ -33,7 +33,7 @@ machine-wide lock (`scripts/test-lock.sh`, `.claude/rules/testing.md` § One hea
 - The shell's dev mode only on Liascape's own Vite, never another server on its port: `bash scripts/test-vite-detect.sh`
 - The nightly motion-off judge fails the run when it can't write a finding down (a stand-in electron, no display): `bash scripts/test-motion-off-judge.sh`
 - The UI matrix's per-cell limit, whole-run ceiling and lock release (a cell that never answers; SIGTERM / SIGKILL of a run): `bash scripts/test-matrix-watchdog.sh [--no-build]`
-- Liascape's own Electron where the system has none (install.sh's decision, the bundled copy, the launcher's order): `bash scripts/test-electron-bundle.sh`
+- Liascape's own Electron where the system has none (install.sh's decision, the bundled copy, the launcher's order): `bash scripts/test-electron-bundle.sh`; `scripts/lwe.sh --nix` keeping the caller's `LIASCAPE_LWE_CORE_DIR` (a stub `nix`): `bash scripts/test-lwe-sh.sh`
 - The AppImage (AppRun; every ELF linking and a clip played through libmpv in distros with no mpv, FFmpeg or SDL2): `bash scripts/build-appimage.sh` (heavy, under the test lock), then `bash scripts/test-appimage.sh` (`--apprun-only` without an image)
 - The AUR package's `.SRCINFO` against its PKGBUILD, and its upload staged on the AUR's latest (a local stand-in, nothing pushed): `bash scripts/test-aur-publish.sh`
 - "Start with your desktop" (which sessions run autostart entries, the entry written / removed, nothing else touched): `bash scripts/test-autostart.sh`

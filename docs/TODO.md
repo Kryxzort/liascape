@@ -431,9 +431,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       the High clip of a 60 s 1080p fixture encodes in ~2 s, and the four `/clip?info=1` calls before the `pgrep` check
       can outlast it. Make the fixtures' encode outlast the requests (longer or larger fixtures, or check after the
       first request), not a longer wait.
-- [ ] `scripts/lwe.sh --nix` loses the caller's `LIASCAPE_LWE_CORE_DIR`: the devShell sets it to the store core, so
-      `build` tries to install into the read-only store. Workaround: `nix develop -c env LIASCAPE_LWE_CORE_DIR=<dir>
-      bash scripts/lwe.sh build …`. Fix: carry the caller's value (or the `build/lwe-core` default) across the re-exec.
 - [ ] Scene A's sound warbles during a transition (owner, not always): when the outgoing A is a scene, the transition
       sometimes plays "loud quiet loud quiet", "like audio in reverse or some ghost". Not reproduced in 39 recorded
       transitions on a private PipeWire (quantum 64, every method and mode, A at 0.8–1.25×, the compositor SIGSTOPped
