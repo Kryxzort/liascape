@@ -184,6 +184,9 @@ pub struct Prewarm {
     quiet_since: Option<Instant>,
     /// The last [`maintain`](Self::maintain) ([`wants_sync`](Self::wants_sync)).
     looked: Option<Instant>,
+    /// A prewarm killed but maybe not gone yet (a driver wait can outlast a SIGKILL): the next
+    /// one waits for it, so two builds never hold the card at once. Foreground work never waits.
+    stopping: Option<u32>,
     why: &'static str,
     /// The memory verdict the last [`maintain`](Self::maintain) had (the probe's `vram`).
     vram: VramGate,
@@ -205,6 +208,7 @@ impl Prewarm {
             running: None,
             quiet_since: None,
             looked: None,
+            stopping: None,
             why: "nothing to warm",
             vram: VramGate::NoReading,
             stats: Stats::default(),
@@ -296,6 +300,8 @@ impl Prewarm {
             "the player is paused"
         } else if !want.quiet {
             "waiting for loads and transitions"
+        } else if self.stopping.take_if(|pid| gone(*pid)).is_none() && self.stopping.is_some() {
+            "waiting for the stopped prewarm to go"
         } else if self.queue.is_empty() {
             "nothing to warm"
         } else if self
@@ -381,17 +387,23 @@ impl Prewarm {
         // for EOF, which a helper holding the pipe's other end would put off (never block the
         // loop).
         let mut bytes = Vec::new();
+        let mut unread = None;
         if let Some(mut o) = r.child.stdout.take() {
             use std::os::fd::AsRawFd;
             let fd = o.as_raw_fd();
-            unsafe {
-                libc::fcntl(fd, libc::F_SETFL, libc::fcntl(fd, libc::F_GETFL) | libc::O_NONBLOCK)
-            };
-            let mut buf = [0u8; 4096];
-            while bytes.len() < 1 << 16 {
-                match o.read(&mut buf) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => bytes.extend_from_slice(&buf[..n]),
+            let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+            // a pipe that can't be made nonblocking is never read (a read could wait for EOF)
+            let set = || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) };
+            if flags < 0 || set() < 0 {
+                let e = std::io::Error::last_os_error();
+                unread = Some(format!("can't read its result: {e}"));
+            } else {
+                let mut buf = [0u8; 4096];
+                while bytes.len() < 1 << 16 {
+                    match o.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => bytes.extend_from_slice(&buf[..n]),
+                    }
                 }
             }
         }
@@ -402,7 +414,7 @@ impl Prewarm {
             .find_map(|l| serde_json::from_str(l).ok())
             .unwrap_or(Value::Null);
         let ms = now.saturating_duration_since(r.started).as_secs_f64() * 1e3;
-        if status.success() && line["ok"] == json!(true) {
+        if unread.is_none() && status.success() && line["ok"] == json!(true) {
             let warm = line["warm"] == json!(true);
             if warm {
                 self.stats.warm += 1;
@@ -419,10 +431,12 @@ impl Prewarm {
             );
         } else {
             self.stats.failed += 1;
-            let error = line["error"]
-                .as_str()
-                .map(str::to_string)
-                .unwrap_or_else(|| format!("{status}"));
+            let error = unread.unwrap_or_else(|| {
+                line["error"]
+                    .as_str()
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("{status}"))
+            });
             log::event(
                 "worker",
                 Level::Warn,
@@ -433,16 +447,21 @@ impl Prewarm {
         }
     }
 
-    fn kill(&mut self, r: &Running, kind: &str, why: &str, now: Instant) {
+    /// SIGKILL `r` (reaped by the reaper thread) and say so: a stop (`worker.prewarm_stopped`,
+    /// `why`) or a failure (`worker.prewarm_failed`, `error`, as every failure says it). The next
+    /// prewarm waits until it is gone ([`Prewarm::stopping`]).
+    fn kill(&mut self, r: &Running, kind: &str, reason: &str, now: Instant) {
         let pid = r.child.id() as libc::pid_t;
         unsafe { libc::kill(pid, libc::SIGKILL) };
         super::reap::hand_off(pid, now);
+        self.stopping = Some(pid as u32);
+        let field = if kind == "worker.prewarm_failed" { "error" } else { "why" };
         log::event(
             "worker",
             Level::Info,
             kind,
             None,
-            json!({"path": r.job.path, "pid": pid, "why": why}),
+            json!({"path": r.job.path, "pid": pid, field: reason}),
         );
     }
 
@@ -460,6 +479,13 @@ impl Prewarm {
             }
         }
         self.quiet_since = None;
+    }
+
+    /// Nothing waits or runs (the host skips [`maintain`](Self::maintain) then): forget when
+    /// things went quiet, so a job asked for later settles from its own first look.
+    pub fn rest(&mut self) {
+        self.quiet_since = None;
+        self.why = "nothing to warm";
     }
 
     /// `(asked for this run, waiting)` — the `loop` probe's bounds.
@@ -490,6 +516,18 @@ impl Prewarm {
             "failed": self.stats.failed,
             "stopped": self.stats.stopped,
         })
+    }
+}
+
+/// A process is gone: no longer in `/proc`, or a zombie (its memory is freed at exit, the
+/// reaper only collects its status). Guard: `the_next_prewarm_waits_for_a_stopped_one_to_go`.
+fn gone(pid: u32) -> bool {
+    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Err(_) => true,
+        Ok(stat) => stat
+            .rsplit_once(") ")
+            .and_then(|(_, rest)| rest.split_whitespace().next())
+            .is_none_or(|state| state == "Z" || state == "X"),
     }
 }
 
@@ -547,5 +585,41 @@ mod tests {
         p.maintain(&want, now);
         assert_eq!(p.stats.failed, 1, "its own verdict starts it");
         assert_eq!(p.front(), Some("/b"));
+    }
+
+    /// A stopped prewarm still alive (a driver wait outlasting its SIGKILL; here a process that
+    /// simply lives on) holds the slot: the next one waits until it is gone.
+    #[test]
+    fn the_next_prewarm_waits_for_a_stopped_one_to_go() {
+        let mut p = Prewarm::new(Timing {
+            settle: Duration::ZERO,
+            limit: Duration::from_secs(60),
+        });
+        p.request(job("/a"));
+        let want = Want {
+            launch: Some(Launch {
+                bin: "/nonexistent/liascape-scene-worker".into(),
+                args: Vec::new(),
+                env: Vec::new(),
+            }),
+            assets: None,
+            quiet: true,
+            vram: VramGate::Room {
+                room_mib: 2000.0,
+                need_mib: 128.0,
+            },
+            vram_for: Some("/a".into()),
+            paused: false,
+        };
+        let mut lingering = Command::new("sleep").arg("30").spawn().unwrap();
+        p.stopping = Some(lingering.id());
+        let now = Instant::now();
+        p.maintain(&want, now);
+        assert_eq!(p.stats.failed, 0, "started beside a stopped one still alive");
+        assert_eq!(p.info(now)["why"], json!("waiting for the stopped prewarm to go"));
+        lingering.kill().unwrap();
+        lingering.wait().unwrap();
+        p.maintain(&want, now);
+        assert_eq!(p.stats.failed, 1, "once it is gone the next starts");
     }
 }

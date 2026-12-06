@@ -128,6 +128,17 @@ pub fn is_warm(lwe_dir: &Path, key: &str) -> bool {
     std::fs::read_to_string(mark_path(lwe_dir, key)).is_ok_and(|k| k == key)
 }
 
+/// After a build: mark `built` (the key taken before it) only if the scene still has that key
+/// (`now`, taken after it) — a scene whose files changed meanwhile was built as its old version,
+/// and a mark naming the new one would let a prewarm skip work nobody did. `Ok(true)` = marked.
+/// Guard: `only_the_version_built_is_marked`.
+pub fn mark_built(lwe_dir: &Path, built: &str, now: &str) -> std::io::Result<bool> {
+    if built != now {
+        return Ok(false);
+    }
+    mark(lwe_dir, built).map(|()| true)
+}
+
 /// Leave `key`'s mark (a temp file renamed over it, so a reader never sees half a key).
 pub fn mark(lwe_dir: &Path, key: &str) -> std::io::Result<()> {
     let p = mark_path(lwe_dir, key);
@@ -261,6 +272,18 @@ mod tests {
             .unwrap();
         drop(old);
         assert_ne!(k(&assets), before, "an older shader rewritten under a newer one");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A scene whose files changed while it was built is not marked: the mark would name the
+    /// new version, which nothing built. Unchanged: marked.
+    #[test]
+    fn only_the_version_built_is_marked() {
+        let root = tmp("built");
+        assert!(!mark_built(&root, "v1", "v2").unwrap(), "changed during the build");
+        assert!(!is_warm(&root, "v1") && !is_warm(&root, "v2"));
+        assert!(mark_built(&root, "v1", "v1").unwrap());
+        assert!(is_warm(&root, "v1"));
         let _ = std::fs::remove_dir_all(&root);
     }
 

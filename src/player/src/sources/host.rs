@@ -485,6 +485,12 @@ impl SourceHost {
     /// The prewarm, every sync (unthrottled, unlike the spare: a running one is stopped the
     /// moment an apply, load, transition, pause, hold or switch starts; `try_wait` is cheap).
     fn maintain_prewarm(&mut self) {
+        if !self.prewarm.pending() {
+            // nothing asked for: no scan of the sources (each sync); a job asked for later
+            // settles from its own first look
+            self.prewarm.rest();
+            return;
+        }
         let (launch, _, quiet) = self.scan_for_starts();
         let want = PrewarmWant {
             launch,
@@ -1011,6 +1017,12 @@ impl SourceHost {
                     || (player_paused && !self.pause_exclusions.contains(id)),
             ));
             let apply_v = effective.as_ref().unwrap_or(v);
+            // a new `path` / `scene_dir` loads at once (a scene's new worker spawns in `apply`):
+            // the prewarm goes first (Guard: `tests/api.rs`
+            // `prewarm_builds_scenes_ahead_and_yields_to_an_apply`)
+            if prop == "path" || prop == "scene_dir" {
+                self.prewarm.yield_now("a source loads", std::time::Instant::now());
+            }
             h.mirrored = UNMIRRORED;
             if let Err(e) = h.src.apply(prop, apply_v) {
                 let reason = format!("apply {prop}: {e}");
@@ -1083,10 +1095,6 @@ impl SourceHost {
         let rev = graph.demand_rev();
         if self.demand_cache.0 != rev {
             self.demand_cache = (rev, BTreeMap::new());
-            // a scene newly shown spawns its worker below: the prewarm goes first
-            if self.sources.values().any(|h| h.src.as_scene().is_some()) {
-                self.prewarm.yield_now("a scene's worker starts", std::time::Instant::now());
-            }
         }
         let cache = &mut self.demand_cache.1;
         cache.retain(|id, _| self.sources.contains_key(id));
@@ -1096,6 +1104,12 @@ impl SourceHost {
                     self.demand_computes += 1;
                     demand_for(graph, id)
                 });
+                // a worker about to spawn (a scene newly shown, a restart left without one): the
+                // prewarm goes first (Guard: `tests/api.rs`
+                // `prewarm_builds_scenes_ahead_and_yields_to_an_apply`)
+                if s.spawns_on(d) {
+                    self.prewarm.yield_now("a scene's worker starts", std::time::Instant::now());
+                }
                 s.set_demand(d);
             }
         }

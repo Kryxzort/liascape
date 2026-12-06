@@ -33,10 +33,11 @@ pub fn key(dir: &Path, assets: Option<&Path>, props: &Map<String, Value>) -> Str
 }
 
 /// After a scene's load: its shader work is in the caches now, so a prewarm of it has nothing
-/// to do. Never fails the load.
-pub fn mark_loaded(dir: &Path, assets: Option<&Path>, props: &Map<String, Value>) {
+/// to do — if the scene is still the version built (`built`: its key taken before the load;
+/// `scene::warm::mark_built`). Never fails the load.
+pub fn mark_loaded(built: &str, dir: &Path, assets: Option<&Path>, props: &Map<String, Value>) {
     if let Some(d) = shader_cache::lwe_dir_from_env()
-        && let Err(e) = warm::mark(&d, &key(dir, assets, props))
+        && let Err(e) = warm::mark_built(&d, built, &key(dir, assets, props))
     {
         elog!("prewarm: can't leave the warm mark: {e}");
     }
@@ -101,8 +102,10 @@ pub fn run(args: &[String], knobs: &super::Knobs) -> ! {
     };
     match r {
         Ok(v) => {
+            // `key` was taken before the build: a scene changed meanwhile isn't marked
+            let now = self::key(&dir, assets.as_deref(), &props);
             if let Some(c) = &cache
-                && let Err(e) = warm::mark(c, &key)
+                && let Err(e) = warm::mark_built(c, &key, &now)
             {
                 elog!("prewarm: can't leave the warm mark: {e}");
             }

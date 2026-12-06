@@ -14169,6 +14169,12 @@ fn spare_worker_follows_the_scenes_in_the_rotation() {
 /// shader cache folder (part of a warm mark's key: two players that share it share their warm
 /// scenes).
 fn prewarm_serve(nv: &Path) -> Option<Serve> {
+    prewarm_serve_timed(nv, "100,20000")
+}
+
+/// [`prewarm_serve`] with the prewarm's `timing` (`LIASCAPE_PLAYER_PREWARM_TIMING`: settle and
+/// limit, ms).
+fn prewarm_serve_timed(nv: &Path, timing: &str) -> Option<Serve> {
     let serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     if !can_run() {
         return None;
@@ -14186,7 +14192,7 @@ fn prewarm_serve(nv: &Path) -> Option<Serve> {
             ("LIASCAPE_PLAYER_ALLOW_SYNTHETIC_SCENES", Path::new("1")),
             ("LIASCAPE_PLAYER_VRAM_PROBE", &probe),
             ("LIASCAPE_PLAYER_VRAM_TIMING", Path::new(VRAM_TIMING)),
-            ("LIASCAPE_PLAYER_PREWARM_TIMING", Path::new("100,20000")),
+            ("LIASCAPE_PLAYER_PREWARM_TIMING", Path::new(timing)),
             ("LIASCAPE_SCENE_WORKER_TEST", Path::new("prewarm_sleep_ms:1500")),
         ],
         Some(serial),
@@ -14317,9 +14323,36 @@ fn prewarm_builds_scenes_ahead_and_yields_to_an_apply() {
     c.ok("set", json!({"path": "player.paused", "value": false}));
     until_prewarm(&mut c, &mut seen, "worker.prewarm_done", &f, 1);
 
+    // A shown scene's path changes (a new worker for it, no routing change): the prewarm goes
+    // first.
+    let g = s(&common::synthetic_scene("pw-g", &spec)).to_string();
+    assert_eq!(c.ok("scene.prewarm", json!({"path": g}))["queued"], json!(true));
+    until_prewarm(&mut c, &mut seen, "worker.prewarm_started", &g, 1);
+    let spawns = |seen: &[Value]| {
+        seen.iter()
+            .enumerate()
+            .filter(|(_, v)| v["event"] == json!("worker.spawned") && v["id"] == json!(e))
+            .map(|(i, _)| i)
+            .collect::<Vec<_>>()
+    };
+    let before = spawns(&seen).len();
+    let other = common::synthetic_scene("pw-e2", &synth(Pattern::FrameIndex));
+    c.ok("set", json!({"path": format!("{e}.path"), "value": s(&other)}));
+    until_prewarm(&mut c, &mut seen, "worker.prewarm_stopped", &g, 1);
+    wait_for(Duration::from_secs(5), "the new path's worker", || {
+        seen.extend(c.drain_events());
+        (spawns(&seen).len() > before).then_some(())
+    });
+    let stopped = seen
+        .iter()
+        .position(|v| v["event"] == json!("worker.prewarm_stopped") && v["path"] == json!(g))
+        .unwrap();
+    assert!(stopped < spawns(&seen)[before], "the new worker started beside the prewarm: {seen:?}");
+    until_prewarm(&mut c, &mut seen, "worker.prewarm_done", &g, 1);
+
     let pw = c.ok("probe", json!({"name": "workers"}))["prewarm"].clone();
     let counts = (pw["built"].clone(), pw["stopped"].clone(), pw["failed"].clone());
-    assert_eq!(counts, (json!(4), json!(1), json!(0)), "{pw}");
+    assert_eq!(counts, (json!(5), json!(2), json!(0)), "{pw}");
     assert_eq!(crash_files(&srv), 0);
     drop(c);
     drop(srv);
@@ -14332,8 +14365,27 @@ fn prewarm_builds_scenes_ahead_and_yields_to_an_apply() {
     assert_eq!(c.ok("scene.prewarm", json!({"path": d}))["queued"], json!(true));
     until_prewarm(&mut c, &mut seen, "worker.prewarm_done", &d, 1);
     let done = seen.iter().find(|e| e["event"] == json!("worker.prewarm_done")).unwrap();
-    assert_eq!(done["warm"], json!(true), "{done}");
-    assert!(done["ms"].as_f64().unwrap() < 1500.0, "ended before the build's sleep: {done}");
+    // the worker's own word that it found the mark (no build: no `build_ms`)
+    assert_eq!((&done["warm"], &done["build_ms"]), (&json!(true), &Value::Null), "{done}");
+}
+
+/// A prewarm past its time limit is killed and failed, the reason in the event's `error` (as
+/// every failure says it; `why` is a stop's).
+#[test]
+fn a_prewarm_over_its_time_limit_fails_with_the_reason() {
+    let nv = std::env::temp_dir().join(format!("liascape-api-pwl-nv-{}", std::process::id()));
+    // builds take 1.5 s (`prewarm_sleep_ms`), the limit is 500 ms
+    let Some(srv) = prewarm_serve_timed(&nv, "100,500") else { return };
+    let mut c = srv.client();
+    c.ok("subscribe", json!({"topics": ["worker.prewarm"]}));
+    let mut spec = synth(Pattern::Solid);
+    spec.rgb = [40, 200, 90];
+    let a = s(&common::synthetic_scene("pwl-a", &spec)).to_string();
+    assert_eq!(c.ok("scene.prewarm", json!({"path": a}))["queued"], json!(true));
+    let mut seen = Vec::new();
+    let ten = Duration::from_secs(10);
+    let failed = wait_prewarm(&mut c, &mut seen, "worker.prewarm_failed", &a, ten);
+    assert_eq!(failed["error"], json!("over the time limit"), "{failed}");
 }
 
 /// The prewarm fails closed: with no VRAM reading none starts (`why: no VRAM reading`) — no reader

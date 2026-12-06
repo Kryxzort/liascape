@@ -281,6 +281,9 @@ class Player:
             return {"error": "asked for already"}
         while time.monotonic() < t0 + timeout:
             for t, ev in self.sub.lines(0.2):
+                if t > t0 + timeout:
+                    # events that keep coming never stretch the deadline
+                    break
                 if ev.get("path") != str(path):
                     continue
                 if ev.get("event") == "worker.prewarm_done":
@@ -467,8 +470,9 @@ def main():
                 colds = [(COLD_MODES[c], True) for c in a.cold_caches]
                 plan = colds[:1] + [("warm", False)] * a.warm + colds[1:]
                 plan += [("prewarmed", True)] * a.prewarmed + [("boot", True)]
-                if a.spare:
-                    # the spare only comes once a scene played
+                if a.spare or plan[0][0] != "cold":
+                    # the spare only comes once a scene played; a partial cold variant first (`cold_nv`)
+                    # needs the other cache full, which only an earlier apply fills
                     rec = p.apply(scene, a.timeout)
                     rec.update(round=r, mode="prime", phases=phases(rec))
                     records.write(json.dumps(rec) + "\n")
@@ -503,10 +507,10 @@ def main():
                         records.write(json.dumps({"round": r, "mode": "prewarm", "scene": scene.name} | pw) + "\n")
                         print(f"round {r} {scene.name} prewarm: {pw}", file=sys.stderr)
                         if "error" in pw or pw.get("warm"):
-                            # no build happened (failed, or found warm): the apply would be a cold or warm
-                            # one, not a prewarmed first apply
-                            print(f"round {r} {scene.name}: no prewarmed apply measured", file=sys.stderr)
-                            continue
+                            # no build happened: the apply is a first-ever one (both caches were emptied), so
+                            # it counts as `cold` — and it refills the caches `boot` relies on
+                            print(f"round {r} {scene.name}: no prewarm, measured as cold", file=sys.stderr)
+                            mode = "cold"
                     if cold and not a.keep_pages:
                         evict(files + [scene])
                     cap = None

@@ -934,6 +934,15 @@ impl SceneSource {
     /// and the old frame stays until the first new one latched), ticks at the highest
     /// [`scene_rate`]. The first call naming an output spawns the worker. No output (all
     /// unplugged — parked) changes nothing.
+    /// [`set_demand`](Self::set_demand) with `outs` would spawn a worker now (a first demand, a
+    /// new `path`, a restart left without one): the host's prewarm stops first.
+    pub fn spawns_on(&self, outs: &[OutputDemand]) -> bool {
+        demand_of(outs).is_some()
+            && self.host.is_none()
+            && self.error.is_none()
+            && self.broken.is_none()
+    }
+
     pub fn set_demand(&mut self, outs: &[OutputDemand]) {
         let Some((max, hz)) = demand_of(outs) else {
             return;

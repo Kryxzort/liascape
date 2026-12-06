@@ -940,6 +940,9 @@ impl Renderer {
         let dir = std::path::PathBuf::from(&s.path);
         let assets = s.assets_dir.as_ref().map(std::path::PathBuf::from);
         let steam = s.steam_dir.as_ref().map(std::path::PathBuf::from);
+        // what this load builds, for the warm mark after it (a scene changed meanwhile isn't
+        // marked)
+        let built = prewarm::key(&dir, assets.as_deref(), &s.properties);
         let (video_hwdec, note) = video_hwdec(&self.gfx);
         if let Some(note) = note {
             self.log(note);
@@ -994,7 +997,7 @@ impl Renderer {
         };
         // its shader work is cached now: a prewarm of it ends before any GL work. Guard:
         // tests/scene.rs real_scene_prewarm_marks_the_scene_warm.
-        prewarm::mark_loaded(&dir, assets.as_deref(), &s.properties);
+        prewarm::mark_loaded(&built, &dir, assets.as_deref(), &s.properties);
         self.log(format!(
             "lwe: loaded {} in {:.0} ms, built in {:.0} ms ({} ms in all{}): native {}x{}, audio \
              streams {}, audio input {}",

@@ -2010,9 +2010,8 @@ fn run_prewarm(mut cmd: std::process::Command) -> (bool, serde_json::Value, Dura
         panic!("no line within 30 s: killed");
     };
     let t = std::time::Instant::now();
-    let v = serde_json::from_str(line.trim())
-        .unwrap_or_else(|_| panic!("no JSON line: {line:?} (its stderr is above)"));
-    // how long the process outlived its line: its scene and GPU memory go only with it
+    // how long the process outlived its line: its scene and GPU memory go only with it (waited
+    // for, killed if need be, before its line is judged: a bad line never leaves it running)
     let status = loop {
         if let Some(st) = child.try_wait().unwrap() {
             break st;
@@ -2023,7 +2022,10 @@ fn run_prewarm(mut cmd: std::process::Command) -> (bool, serde_json::Value, Dura
         }
         std::thread::sleep(Duration::from_millis(5));
     };
-    (status.success(), v, t.elapsed())
+    let lived = t.elapsed();
+    let v = serde_json::from_str(line.trim())
+        .unwrap_or_else(|_| panic!("no JSON line: {line:?} (its stderr is above)"));
+    (status.success(), v, lived)
 }
 
 /// A prewarm of a scene with live video textures ends as cleanly as a worker does
