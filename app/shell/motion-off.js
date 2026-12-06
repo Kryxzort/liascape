@@ -97,14 +97,21 @@ const WATCH = `(() => { if (window.__motionOffWatch) return; window.__motionOffW
   const unseen = (e, ps, p) => /^background-(position|size)/.test(p) && getComputedStyle(e, ps || null).backgroundImage === "none";
   // the event comes a frame after the transition began: one begun with motion on that motion off then cancelled (its
   // transition: none) is gone by now; and an element at opacity 0 that isn't fading in moves where no one sees it
-  const live = (ev) => { const ps = ev.pseudoElement || null, as = ev.target.getAnimations?.() ?? [];
+  // an element's own animations, its ::before / ::after ones too: el.getAnimations() holds none of a pseudo-element's, only
+  // { subtree: true } does, and it brings the descendants' along
+  const ownAnims = (el) => (el.getAnimations?.({ subtree: true }) ?? []).filter((x) => x.effect?.target === el);
+  const live = (ev) => { const ps = ev.pseudoElement || null, as = ownAnims(ev.target);
     const mine = (p) => as.find((a) => a.transitionProperty === p && (a.effect?.pseudoElement ?? null) === ps && a.playState !== "idle");
     if (!mine(ev.propertyName)) return false;
-    const cs = getComputedStyle(ev.target, ps); return !(+cs.opacity === 0 && !mine("opacity")) && cs.visibility !== "hidden"; };
+    const cs = getComputedStyle(ev.target, ps);
+    // opacity isn't inherited: a pseudo-element can read 1 under a host at 0, so the host's own fade counts as well
+    const host = ps ? getComputedStyle(ev.target) : null;
+    const hostHidden = host && +host.opacity === 0 && !as.some((a) => a.transitionProperty === "opacity" && !a.effect?.pseudoElement && a.playState !== "idle");
+    return !(+cs.opacity === 0 && !mine("opacity")) && !hostHidden && cs.visibility !== "hidden"; };
   document.addEventListener("transitionrun", (ev) => { if (!off() || mayMove(ev.target) || !moving([ev.propertyName]).length || unseen(ev.target, ev.pseudoElement, ev.propertyName) || !live(ev)) return;
     report({ kind: "transition", prop: ev.propertyName, pseudo: ev.pseudoElement || undefined }, ev.target); }, true);
   document.addEventListener("animationstart", (ev) => { if (!off() || mayMove(ev.target)) return;
-    const a = ev.target.getAnimations().find((x) => x.animationName === ev.animationName && (x.effect?.pseudoElement ?? "") === (ev.pseudoElement ?? ""));
+    const a = ownAnims(ev.target).find((x) => x.animationName === ev.animationName && (x.effect?.pseudoElement ?? "") === (ev.pseudoElement ?? ""));
     const props = moving(animated(a));
     if (props.length) report({ kind: "animation", name: ev.animationName, props, pseudo: ev.pseudoElement || undefined }, ev.target);
     else if (a?.effect?.getComputedTiming?.().iterations === Infinity) report({ kind: "loop", name: ev.animationName, pseudo: ev.pseudoElement || undefined }, ev.target); }, true);

@@ -229,7 +229,7 @@ checks() {
 matrix_cmd=${LAND_AGENT_MATRIX_CMD:-"$devsh bash scripts/test-ui-matrix.sh"}
 passing() { grep -E '^MATRIX ' "$1" | tail -n 1 | grep -qE ' fail=0 error=0 .*setup=0'; }
 # another probe prints no MATRIX line: its exit code says, with at least one PASS (an --only that matched nothing
-# proved nothing) and no FAIL / ERROR cell; probe-preview.js and probe-plmenu.js print one PROBE_<NAME> PASS for the whole
+# proved nothing) and no FAIL / ERROR cell; probe-plmenu.js prints one PROBE_<NAME> PASS for the whole
 probe_passing() { grep -qE '^(PASS |PROBE_[A-Z]+ PASS)' "$1" && ! grep -qE '^((FAIL|ERROR) |PROBE_[A-Z]+ FAIL)' "$1"; }
 # The most failed cells a run may have and still be judged by reruns: the full runs on record (850 cells) that lost cells to
 # load lost 1 to 4 of them, the one run that was really off lost 28. More is a broken tree or an overloaded machine, and

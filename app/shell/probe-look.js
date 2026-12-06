@@ -17,7 +17,7 @@
 //   judge:planted   the nightly motion-off judge (app/shell/motion-off-judge.js, loaded by --nightly) catches a sliding element
 //                   with motion off, whichever way it slides (a CSS transition, a CSS animation, element.animate(), a script
 //                   writing its transform frame by frame, a loop of anything, a picture zooming, a loop left running when
-//                   motion went off), and lets a fade, a recolour, a slide at opacity 0 and anything with motion on through
+//                   motion went off, a transition or an animation on an ::after), and lets a fade, a recolour, a slide at opacity 0 and anything with motion on through
 // Screenshots: <LIASCAPE_OUT>/look-<kind>-{glow,noglow}.png. Exit 1 on any FAIL. LIASCAPE_ONLY = a regex over the cell names.
 const { app, BrowserWindow } = require("electron");
 const fs = require("fs");
@@ -375,7 +375,7 @@ app.whenReady().then(async () => {
       const r = await page(`if (!window.__motionOffWatch) return null; window.__motionOffPlanted.length = 0;
         const root = document.documentElement, had = root.classList.contains("no-motion");
         const mk = (css) => { const d = document.createElement("div"); d.dataset.motionOffPlanted = "1"; d.style.cssText = "position:fixed;left:10px;top:10px;width:40px;height:40px;background:var(--accent);" + css; document.body.append(d); return d; };
-        const st = document.createElement("style"); st.textContent = "@keyframes mo-planted { from { transform: translateX(0) } to { transform: translateX(80px) } }"; document.head.append(st);
+        const st = document.createElement("style"); st.textContent = "@keyframes mo-planted { from { transform: translateX(0) } to { transform: translateX(80px) } } .mo-pseudo::after { content: ''; position: absolute; left: 0; top: 0; width: 10px; height: 10px; background: var(--danger); transition: transform .3s linear } .mo-pseudo.go::after { transform: translateX(60px) } .mo-pseudo-hid::after { content: ''; position: absolute; left: 0; top: 0; width: 10px; height: 10px; background: var(--danger); transition: translate .3s linear } .mo-pseudo-hid.go::after { translate: 60px } .mo-pseudo-anim::after { content: ''; position: absolute; left: 0; top: 0; width: 10px; height: 10px; background: var(--danger); animation: mo-planted .3s linear }"; document.head.append(st);
         const run = async () => {
           const a = mk("transition: transform .3s linear"); await m.sleep(50); a.style.transform = "translateX(80px)";
           const b = mk(""); await m.sleep(20); b.style.animation = "mo-planted .3s linear";
@@ -385,7 +385,10 @@ app.whenReady().then(async () => {
           const im = mk(""), pic = document.createElement("img"); pic.src = "data:,"; pic.style.cssText = "width:40px;height:40px;transition:scale .3s linear"; im.append(pic); await m.sleep(50); pic.style.scale = "1.5";
           const hid = mk("opacity:0; transition: translate .3s linear"); await m.sleep(50); hid.style.translate = "80px";
           const f = mk("transition: opacity .3s linear, background-color .3s linear"); await m.sleep(50); f.style.opacity = "0.3"; f.style.backgroundColor = "var(--danger)";
-          await m.sleep(400); for (const x of [a, b, c, d, f, g, im, hid]) x.remove(); };
+          const pt = mk(""); pt.className = "mo-pseudo"; await m.sleep(50); pt.classList.add("go");
+          const ph = mk("opacity:0"); ph.className = "mo-pseudo-hid"; await m.sleep(50); ph.classList.add("go");
+          const pa = mk(""); await m.sleep(20); pa.className = "mo-pseudo-anim";
+          await m.sleep(400); for (const x of [a, b, c, d, f, g, im, hid, pt, ph, pa]) x.remove(); };
         // a loop already running when motion goes off
         const early = mk(""); early.animate([{ transform: "rotate(0deg)" }, { transform: "rotate(90deg)" }], { duration: 300, iterations: Infinity });
         root.classList.remove("no-motion"); await m.sleep(50); await run(); const on = window.__motionOffPlanted.splice(0);
@@ -398,6 +401,8 @@ app.whenReady().then(async () => {
       if (r.on.length) v.push(`motion on: the judge noted ${J(r.on)} — it judges only with motion off`);
       for (const k of ["transition", "animation", "script animation", "script motion", "loop"]) if (!r.off.some((x) => x.kind === k)) v.push(`motion off: a slide by ${k} wasn't caught`);
       if (!r.off.some((x) => x.kind === "transition" && x.prop === "scale")) v.push("motion off: a picture zoomed by a transition wasn't caught");
+      if (!r.off.some((x) => x.kind === "transition" && x.prop === "transform" && x.pseudo === "::after")) v.push("motion off: a slide of an ::after by a transition wasn't caught");
+      if (!r.off.some((x) => x.kind === "animation" && x.pseudo === "::after")) v.push("motion off: a slide of an ::after by an animation wasn't caught");
       if (!r.kept.some((x) => x.kind === "loop")) v.push("motion off: a loop already running when motion went off wasn't caught");
       if (r.off.some((x) => x.prop === "translate")) v.push("motion off: an element at opacity 0 was taken for motion (no one sees it move)");
       const still = r.off.filter((x) => /opacity|background-color/.test(x.prop ?? ""));

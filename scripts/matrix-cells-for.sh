@@ -180,7 +180,7 @@ for f in $FILES; do
     app/shell/pixel-centre.js) echo "  $f → nothing in the matrix (--probe probe-icons.js --only icon:centre, probe-sidebar.js --only look:iconCentre, probe-filters.js --only wf:emblem:centre)" >&2 ;;
     app/shell/motion-off.js) add "appear:morphs" "$f (+ --probe probe-sidebar.js motion:, probe-filters.js, probe-layout.js, probe-select.js, probe-steam.js, probe-expert.js, probe-cardpreview.js — their motion-off cells; its WATCH: --nightly --probe probe-look.js --only 'judge:|motionOff:')" ;;
     # the nightly motion-off judge: loaded only by --nightly, which a landing never passes
-    app/shell/motion-off-judge.js) echo "  $f → nothing by day (--nightly --probe probe-look.js --only 'judge:|motionOff:')" >&2 ;;
+    app/shell/motion-off-judge.js|scripts/test-motion-off-judge.sh) echo "  $f → nothing by day (bash scripts/test-motion-off-judge.sh; --nightly --probe probe-look.js --only 'judge:|motionOff:')" >&2 ;;
     # the colour lint: npm run lint runs it, no probe
     app/ui/lint/*) echo "  $f → nothing (cd app/ui && npm run lint)" >&2 ;;
     app/ui/src/hooks/travelToPlaying.ts|app/ui/src/components/LocateButton.tsx)
@@ -229,7 +229,7 @@ print("FULL" if "FULL" in out or not out else "|".join(sorted(out)))
       full=1; echo "  $f → FULL (the program / the Signals: all rotation runs in them; the $PROG cells above all)" >&2 ;;
     # the diagnostics print no PASS / FAIL to judge: never run as a probe, unmapped like any other file
     app/shell/probe.js|app/shell/probe-dbg.js|app/shell/probe-interact.js|app/shell/probe-lag.js|app/shell/probe-lag2.js|app/shell/probe-parity.js|\
-    app/shell/probe-polish.js|app/shell/probe-round2.js) full=1; echo "  $f → FULL (a diagnostic, no cells of its own)" >&2 ;;
+    app/shell/probe-polish.js|app/shell/probe-preview.js|app/shell/probe-round2.js) full=1; echo "  $f → FULL (a diagnostic, no cells of its own)" >&2 ;;
     # nightly only: by day every cell of it SKIPs, so a landing's run of it would pass nothing
     app/shell/probe-look.js) echo "  $f → nothing by day (--nightly --probe probe-look.js)" >&2 ;;
     # the other probes, a new one included: their own runs (--probes)

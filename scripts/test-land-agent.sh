@@ -274,9 +274,9 @@ echo '// a new probe' > "$N/app/shell/probe-new.js"; commit_in "$N" "Add A Probe
 land "$N" --skip-review "case 5c"
 [ $code = 0 ] && grep -qx -- 'matrix --probe probe-new.js' "$T/steps" && [ "$(git -C "$R" log -1 --format=%s lp-player)" = "Add A Probe" ] \
   && ok "a new probe that names no screen runs on the default one and lands" || bad "new probe: exit $code: $out / $(grep '^matrix' "$T/steps")"
-# a probe judged as a whole (probe-preview.js, probe-plmenu.js: PROBE_<NAME> PASS, no cells) lands on that line, stops on FAIL
+# a probe judged as a whole (probe-plmenu.js: PROBE_<NAME> PASS, no cells) lands on that line, stops on FAIL
 Q=$R/.claude/worktrees/agent-q; mkagent agent-q
-echo '// a whole probe' > "$Q/app/shell/probe-preview.js"; commit_in "$Q" "Add A Whole Probe" app/shell/probe-preview.js
+echo '// a whole probe' > "$Q/app/shell/probe-plmenu.js"; commit_in "$Q" "Add A Whole Probe" app/shell/probe-plmenu.js
 qbase=$(tip)
 PX_WHOLE=FAIL land "$Q" --skip-review "case 5c"
 [ $code = 1 ] && [ "$(tip)" = "$qbase" ] && ok "a whole probe's FAIL line stops it" || bad "whole probe FAIL: exit $code: $out"

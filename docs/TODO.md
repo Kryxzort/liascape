@@ -17,14 +17,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        from a single wallpaper and from a playing playlist). Left: the owner's own window, playlist and monitors, and a Play
        while the player isn't running (the bench's cold runs timed no switch: the player's event log restarts with it). A
        real scene's load is item 1.
-47. [ ] Three faults in the nightly's own checks: the motion-off recorder (`app/shell/motion-off.js`) looks a
-       transition's or an animation's effect up with `ev.target.getAnimations()`, which holds no ::before / ::after
-       effect, so nothing moving on a pseudo-element is ever reported (needs `{ subtree: true }` matched on
-       `effect.pseudoElement`; a planted ::after case in probe-look `judge:planted`); `app/shell/motion-off-judge.js`
-       swallows a failed JSONL write, the run's only gate, so the run passes; and `probe-preview.js` is a stand-alone
-       diagnostic (it takes a URL) that `.claude/skills/ui-verify/SKILL.md` lists among the matrix's probes and
-       `scripts/matrix-cells-for.sh` doesn't name: run with `--probe` it dies before its first cell and the run waits
-       out its 90-minute ceiling. List it with the diagnostics, out of the skill's probe list.
 39. [ ] Low VRAM's "Switch to a lighter one" across a player restart: a hermetic test that a restart while the hold
        holds, and while the lighter wallpaper's notice shows, comes back right (the hold engages again if memory is still
        low; the notice isn't kept over a restart, so the now-playing line drops it). The rest of the mode is built and
