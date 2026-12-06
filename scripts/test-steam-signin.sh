@@ -64,7 +64,9 @@
 #     (k.) presets through the client (the fake installs $FAKE_UGC_DIR/template-<id>/): the preset then its base subscribed, a
 #     one-off's both DownloadItem'd, a Subscribe of a preset subscribes its base, a Delete from source of the preset keeps the
 #     base; a preset fetched by its page whose download or Subscribe was handed to "Let the Steam app do all 1" brings its
-#     base through the client too (no page for it).
+#     base through the client too (no page for it). A Delete from source of two items where one's trash entry can't be saved
+#     (a 250-byte folder name): that item is named in `failed`, stays in the library and stays subscribed (nothing sent for
+#     it), the other is trashed and unsubscribed (§ 2, with the presets).
 #  Where the sign-in's secrets live (Helpers/SecretStore.cs; never plaintext in settings.json): § 1 also
 #     checks settings.json never holds a token, the 0600 steam-auth.json fallback (no session bus here), sign-out, and the
 #     keyring path against a STUB secret-tool (the value on stdin, never argv; a refused lookup → signed out, not asked
@@ -711,6 +713,32 @@ await viaSteam("700000005", "Workshop folder reached through a symlink");
   await sleep(1000);
   out(rU.status === 200 && unsubP && !(await subCalls("3419466417")).includes("unsubscribe") && !!(await item("3419466417")),
     "unsubscribing a preset (Unsubscribe = Delete from source): its base stays subscribed and in the library", `${(await subCalls("3420428971")).join(" ")} / base ${(await subCalls("3419466417")).join(" ")}`);
+  // a Delete from source whose trash fails for one item (its saved entry in the trash can't be written: the 250-byte folder name
+  // makes `<key>.meta.json` longer than a file name may be) keeps that item, and keeps it subscribed: its unsubscribe leaves the
+  // queue (AppOps.DeleteFromSource's Withdraw), so the drain sends only the sibling's. Guard: this test
+  {
+    const KEEP = "960000002", GONE = "960000001", longKey = "k".repeat(250);
+    const impDir = `${process.env.XDG_DATA_HOME}/liascape/library/imported`;
+    for (const key of ["dfs-ok", longKey]) { fs.mkdirSync(`${impDir}/${key}`, { recursive: true }); fs.copyFileSync(`${T}/clip.mp4`, `${impDir}/${key}/${key}.mp4`); }
+    const idxFile = `${impDir}/index.json`;
+    const idx = fs.existsSync(idxFile) ? JSON.parse(fs.readFileSync(idxFile, "utf8")) : {};
+    idx["dfs-ok"] = { title: "dfs-ok", workshopId: GONE }; idx[longKey] = { title: "dfs-long", workshopId: KEEP };
+    fs.writeFileSync(`${idxFile}.tmp`, JSON.stringify(idx)); fs.renameSync(`${idxFile}.tmp`, idxFile);
+    const both = [await item(GONE), await item(KEEP)];
+    const rF = await fetch(U + "/workshop/delete-from-source", { method: "POST", headers: json, body: JSON.stringify({ items: both }) });
+    const bF = await rF.json().catch(() => null);
+    out(both.every(Boolean) && rF.status === 200 && JSON.stringify((bF?.failed ?? []).map((f) => f.title)) === '["dfs-long"]' && !!(await item(KEEP)) && !(await item(GONE)),
+      "Delete from source of two items, one whose trash entry can't be saved: the answer names it in `failed`, it stays in the library, the other is trashed",
+      `${rF.status} ${JSON.stringify(bF?.failed)} | kept ${!!(await item(KEEP))} other trashed ${!(await item(GONE))}`);
+    await fetch(U + "/workshop/drain", { method: "POST" });
+    const sentF = await until(async () => (await subCalls(GONE)).includes("unsubscribe"), 15000);
+    await sleep(1000);
+    const uq = JSON.parse(fs.readFileSync(`${process.env.XDG_CONFIG_HOME}/liascape/workshop_unsub.json`, "utf8"));
+    const queued = [...(uq.Pending ?? []), ...(uq.Blocked ?? [])];
+    out(sentF && (await subCalls(KEEP)).length === 0 && !queued.includes(KEEP),
+      "…its subscription is kept: no unsubscribe sent for it, its id in neither queue list, while the other's unsubscribe is sent",
+      `other: ${(await subCalls(GONE)).join(" ")} | kept: ${(await subCalls(KEEP)).join(" ")} | queue ${JSON.stringify(queued)}`);
+  }
   fs.writeFileSync(af, authBefore, { mode: 0o600 });
 }
 ws.close();
