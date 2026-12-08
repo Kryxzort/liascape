@@ -36,7 +36,8 @@
 #  files changed: Steam rewrites a linked Workshop item's folder in place (its play path unchanged). An empty one made whole
 #         lists as whole and every open page hears `library-item-changed {downloadIncomplete: false, filesVersion}` without a
 #         read of the library, and a preset of it its reason gone; a whole one's preview.gif rewritten → a new `filesVersion`
-#         alone. /still answers a URL carrying `fv` as it answers one without, the new picture.
+#         alone, and so does one whose files/ can't be listed. /still answers a URL carrying `fv` as it answers one
+#         without, the new picture.
 #         Web/ItemFilesWatch.cs, LibraryService.FilesVersionOf.
 #  trash fails: POST /library/trash of two items where one's saved entry in the trash can't be written (its name is 250
 #         bytes, so `<key>.meta.json` is over the file-name limit): the other is trashed, the failed one stays in /library and
@@ -122,11 +123,15 @@ mkdir -p "$WE/920000001"; vid "$WE/920000001/v.mp4"; ln -s "$WE/920000001" "$LIB
 # § incomplete: what an interrupted Steam download leaves — a scene's files all 0 bytes, a video's file 0 bytes (both Steam's
 # folders, linked), the library's own copy of an empty scene; Steam's client is the fake one, failing to start until the
 # Steam-client part (fail-init)
-for id in 940000001 940000002 940000005 940000006; do mkdir -p "$WE/$id"; ln -s "$WE/$id" "$LIB/local/$id"; done
+for id in 940000001 940000002 940000005 940000006 940000008; do mkdir -p "$WE/$id"; ln -s "$WE/$id" "$LIB/local/$id"; done
 # § files changed: an empty scene Steam will make whole in place, and a whole one whose preview it will rewrite
 : > "$WE/940000005/project.json"; : > "$WE/940000005/scene.pkg"; : > "$WE/940000005/preview.gif"
 printf '{"type":"scene","file":"scene.json","title":"whole scene"}' > "$WE/940000006/project.json"; head -c 16 /dev/zero > "$WE/940000006/scene.pkg"
 ffmpeg -nostdin -loglevel error -y -f lavfi -i "color=c=red:s=32x32:rate=4:duration=1" "$WE/940000006/preview.gif"
+# …and a whole one whose files/ can't be listed (a link to host init's fds, unreadable even to the namespace's root)
+printf '{"type":"scene","file":"scene.json","title":"unlisted files scene"}' > "$WE/940000008/project.json"; head -c 16 /dev/zero > "$WE/940000008/scene.pkg"
+ffmpeg -nostdin -loglevel error -y -f lavfi -i "color=c=red:s=32x32:rate=4:duration=1" "$WE/940000008/preview.gif"
+ln -s /proc/1/fd "$WE/940000008/files"
 mkdir -p "$LIB/workshop/940000007"   # a preset of the scene Steam will make whole
 printf '{"dependency":"940000005","preset":{"rate":100},"preview":"preview.jpg","tags":["Unspecified"],"title":"preset of refetched","visibility":"public"}' > "$LIB/workshop/940000007/project.json"
 : > "$WE/940000001/project.json"; : > "$WE/940000001/scene.pkg"; : > "$WE/940000001/preview.gif"
@@ -134,7 +139,7 @@ printf '{"type":"video","file":"v.mp4","title":"ev"}' > "$WE/940000002/project.j
 mkdir -p "$LIB/workshop/940000003"; : > "$LIB/workshop/940000003/project.json"; : > "$LIB/workshop/940000003/scene.pkg"
 mkdir -p "$LIB/workshop/940000004"   # a preset of the empty scene (Wallpaper Engine's format): whole itself, its base not
 printf '{"dependency":"940000001","preset":{"rate":100},"preview":"preview.jpg","tags":["Unspecified"],"title":"preset of empty","visibility":"public"}' > "$LIB/workshop/940000004/project.json"
-printf '{"940000001":{"title":"empty scene","isScene":true,"workshopId":"940000001"},"940000002":{"title":"empty video","workshopId":"940000002"},"940000005":{"title":"refetched scene","isScene":true,"workshopId":"940000005"},"940000006":{"title":"whole scene","isScene":true,"workshopId":"940000006"}}' > "$LIB/local/index.json"
+printf '{"940000001":{"title":"empty scene","isScene":true,"workshopId":"940000001"},"940000002":{"title":"empty video","workshopId":"940000002"},"940000005":{"title":"refetched scene","isScene":true,"workshopId":"940000005"},"940000006":{"title":"whole scene","isScene":true,"workshopId":"940000006"},"940000008":{"title":"unlisted files scene","isScene":true,"workshopId":"940000008"}}' > "$LIB/local/index.json"
 jq -c '. + {"940000003":{"title":"empty copy","isScene":true,"workshopId":"940000003"},"940000004":{"title":"preset of empty","workshopId":"940000004"},"940000007":{"title":"preset of refetched","workshopId":"940000007"}}' "$LIB/workshop/index.json" > "$T/wsidx" && mv "$T/wsidx" "$LIB/workshop/index.json"
 FAKECC=${CC:-$(command -v cc || command -v gcc || true)}
 if [ -n "$FAKECC" ] && "$FAKECC" -shared -fPIC -O1 -o "$T/steamclient.so" "$ROOT/scripts/test-fixtures/fake_steamclient.c"; then
@@ -535,14 +540,20 @@ printf '{"type":"scene","file":"scene.json","title":"refetched scene"}' > "$WE/9
 head -c 16 /dev/zero > "$WE/940000005/scene.pkg"; cp "$WGIF" "$WE/940000005/preview.gif"
 # …and the whole one's preview another picture, at the same path
 ffmpeg -nostdin -loglevel error -y -f lavfi -i "color=c=blue:s=48x48:rate=4:duration=1" "$WGIF"
+# …and the one with an unreadable files/ its preview too
+US=$(item "unlisted files scene" | jq -r .videoPath); UV0=$(item "unlisted files scene" | jq -r .filesVersion)
+ffmpeg -nostdin -loglevel error -y -f lavfi -i "color=c=blue:s=48x48:rate=4:duration=1" "$WE/940000008/preview.gif"
 evt() { jq -c --arg p "$1" 'select(.type == "library-item-changed" and .payload.path == $p) | .payload' "$T/events.jsonl" 2>/dev/null | tail -1; }
-got=""; for _ in $(seq 1 100); do got=$(evt "$RS"); [ -n "$got" ] && [ -n "$(evt "$WS")" ] && [ -n "$(evt "$PR")" ] && break; sleep 0.1; done
+got=""; for _ in $(seq 1 100); do got=$(evt "$RS"); [ -n "$got" ] && [ -n "$(evt "$WS")" ] && [ -n "$(evt "$PR")" ] && [ -n "$(evt "$US")" ] && break; sleep 0.1; done
 RV1=$(item "refetched scene" | jq -r .filesVersion); WV1=$(item "whole scene" | jq -r .filesVersion)
 check "the made-whole one: /library says whole, a new files version" "$(item "refetched scene" | jq -c .downloadIncomplete) $([ "$RV1" != "$RV0" ] && echo new)" "false new"
 check "…every page told without a library read: library-item-changed {downloadIncomplete:false, filesVersion}" \
   "$(jq -c '[.downloadIncomplete, .filesVersion]' <<< "${got:-null}")" "[false,\"$RV1\"]"
 check "the rewritten preview: a new files version, every page told that alone" \
   "$([ "$WV1" != "$WV0" ] && echo new) $(evt "$WS" | jq -c 'del(.path)')" "new {\"filesVersion\":\"$WV1\"}"
+UV1=$(evt "$US" | jq -r '.filesVersion // empty')
+check "an unreadable files/: the item's other files still told, its rewritten preview a new files version" \
+  "$([ -n "$UV0" ] && [ -n "$UV1" ] && [ "$UV1" != "$UV0" ] && echo told)" "told"
 check "the preset of the made-whole one: /library and every page say it plays" \
   "$(item "preset of refetched" | jq -c .presetReason) $(evt "$PR" | jq -c 'del(.path)')" 'null {"presetReason":null}'
 api -o "$T/still1.jpg" -w '%{http_code}' "$U/still?u=$WQ&w=64&fv=$WV1" > "$T/code"
