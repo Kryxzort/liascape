@@ -167,6 +167,12 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        measured change's median gap one graph quantum (21.4 ms) over a plain load's. Find what added the rest (the old
        file's stop landing a quantum late, the measured file's stream starting a cycle after its first audio, the
        recording at the sink) and fix that; never widen the bound.
+53. [ ] A landing's UI check takes over an hour when a change edits many probes: `scripts/land-agent.sh` runs each
+       edited probe whole, one after another, each on one stack with its cells in sequence. Shard a probe's cells over
+       `--jobs N` hermetic stacks as the matrix does (`scripts/test-ui-matrix.sh --probe`), and run every cell a landing
+       needs (the `--changed` cells, each changed file's probe cells from `scripts/matrix-cells-for.sh`, an edited probe's
+       changed and new cells) in one parallel run at `--jobs 4`; whole probes only in the nightly run. Keep the failed
+       cells' reruns alone. Guard: `scripts/test-land-agent.sh`, `scripts/test-matrix-watchdog.sh`.
 
 ## Ready-to-do backlog (owner, 2026-11-16: next after Queued; each gets a short brainstorm before it starts)
 - [ ] **Multi-monitor management** (per-monitor wallpapers, user-facing; none of it built): UI assignment, per-output
