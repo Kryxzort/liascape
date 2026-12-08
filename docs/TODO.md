@@ -5,6 +5,12 @@ Delete an item in the commit that does it (the commit message is the record). Pr
 one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGHT-NOTES.md`. Design of the player: `docs/player/architecture.md`.
 
 ## Queued (in order — the next thing to pick up)
+51. [ ] probe-sidebar `place:br:pickedBack` fails in whole runs of probe-sidebar since the cells "Refresh An Open
+       Sidebar's Picture Slot When Its Files Change" added (3 of 4 whole runs, 2560x1440: "picking b24 left the sidebar
+       on "b34" — proved nothing", b33 moving while the sidebar is open), and passes alone: it depends on a cell before it
+       or on timing. Fix it, or delete it if a cheaper cell guards the same. It blocks the landing of the probe-selection
+       stack with the failure recorder (its head "Install Packages After The Landing Rebase"), which edits every probe,
+       so each of their cells must pass whole.
 36. [ ] (owner) The playlist's Play still feels slow, in your own window: the bar's Play now shows "Starting" within a
        frame of the press, and a Play of a library-sized playlist reaches the player in ~50 ms, not ~3 s. Both were measured
        in a private window over a copy of the library (`node scripts/bench-live-ui.mjs play`: Vite dev and built UI, shuffle,
