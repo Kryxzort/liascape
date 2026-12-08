@@ -11,7 +11,7 @@ import { eventsOpened } from "../api/events";
 import { actionBlocked, isWorkshopItem, subscribeIsDownload } from "../components/subscribeMode";
 import { DOWNLOAD_HELD } from "../components/downloadStatus";
 import { isLightBg } from "../themeLight";
-import { keepFailed } from "./trashKeep";
+import { afterFailedTrash } from "./trashKeep";
 
 // what the item sidebar's picture shows (SideMedia's preview switch): the gif / webp, a video, the YouTube trailer, or the still
 export type PreviewKind = "gif" | "video" | "youtube" | "image";
@@ -955,15 +955,15 @@ export const useStore = create<State>((set, get) => ({
   async trashItems(items) {
     if (items.length === 0) return;
     const gone = new Set(items.map((i) => i.videoPath));
-    const before = get().playlist;
+    const before = get().playlist, gen = barGen;
     set({ playlist: before.filter((p) => !gone.has(p)) });
     const failed = (await api.trash(items)).failed ?? [];
     await Promise.all([get().loadLibrary(), get().syncPlaylist()]);
     const n = items.length - failed.length;
     if (failed.length) {
       // an item that stayed in the library stays on the bar, even when a save sent meanwhile had it off. Guard: lint/trash-keep.mjs
-      const kept = keepFailed(before, get().playlist, new Set(failed.map((f) => f.videoPath)));
-      if (kept.length !== get().playlist.length) { set({ playlist: kept }); savePlaylistDebounced(get); }
+      const r = afterFailedTrash(before, get().playlist, new Set(failed.map((f) => f.videoPath)), gen === barGen);
+      if (r.save) { set({ playlist: r.bar }); savePlaylistDebounced(get); }
       get().setStatus(notRemoved(failed), true, true); return;
     }
     get().setStatus(n > 1 ? `Deleted ${n} wallpapers` : `Deleted: ${items[0].title}`);
@@ -1021,6 +1021,7 @@ export const useStore = create<State>((set, get) => ({
   async loadNamedPlaylist(name) {
     const p = await api.loadPlaylist(name);
     if (p) {
+      barGen++;
       set({ playlist: p.videoPaths, playlistSettings: p.settings, playlistName: name }); savePlaylistDebounced(get);
       get().setStatus(`Loaded playlist "${name}" (${p.videoPaths.length} wallpapers)`);
     }
@@ -1376,6 +1377,10 @@ function playingLineOf(st: State): string {
   return parts.join(" • ");
 }
 
+// Counts the times another playlist replaced the bar (a load): a delete that started on one bar puts its failed items back
+// only into that bar (trashItems)
+let barGen = 0;
+
 function savePlaylistDebounced(get: () => State) {
   clearTimeout(stateTimer); playlistBarSavePending = true;
   stateTimer = setTimeout(() => {
@@ -1449,6 +1454,7 @@ async function readBackend(set: Setter, get: () => State): Promise<boolean> {
   if (cur) { if (curQ.fresh()) p.playingPath = cur.v?.path ?? null; p.keepCurrent = !!cur.v?.keep; p.scenesBlocked = cur.v?.scenesBlocked ?? null; if (curQ.holdFresh()) p.vramHold = cur.v?.vramHold ?? null; }
   if (lib) { p.libraryItems = keepSame(st.libraryItems, lib.v); p.libraryRead = true; p.libraryError = null; }
   if (pstate && !playlistBarSavePending) {
+    if ((pstate.v?.name ?? null) !== st.playlistName) barGen++; // another playlist loaded elsewhere
     p.playlist = pstate.v?.videoPaths ?? []; p.playlistSettings = pstate.v?.settings ?? DEFAULT_PS; p.playlistName = pstate.v?.name ?? null;
   }
   if (names) p.playlistNames = names.v;

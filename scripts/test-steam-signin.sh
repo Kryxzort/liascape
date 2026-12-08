@@ -728,10 +728,16 @@ await viaSteam("700000005", "Workshop folder reached through a symlink");
     const both = [await item(GONE), await item(KEEP)];
     // the failing item's trash takes 8 s (LIASCAPE_TEST_TRASH_SLOW, a big batch's): longer than the Undo window, and meanwhile
     // another unsubscribe starts a drain, which sends every queued id past its hold. The long item's must not be one of them.
-    const pF = fetch(U + "/workshop/delete-from-source", { method: "POST", headers: json, body: JSON.stringify({ items: both }) });
+    // An explicit drain (POST /workshop/drain, which skips every Undo window) runs meanwhile too: the trash's own hold is
+    // not an Undo window and stays. Each drain must be seen while the trash still runs, or the check proved nothing.
+    let trashDone = false;
+    const pF = fetch(U + "/workshop/delete-from-source", { method: "POST", headers: json, body: JSON.stringify({ items: both }) })
+      .finally(() => { trashDone = true; });
     await sleep(6500);
     await fetch(U + "/workshop/unsubscribe-keep", { method: "POST", headers: json, body: JSON.stringify({ workshopId: "960000003" }) });
-    const midDrain = await until(async () => (await subCalls("960000003")).includes("unsubscribe"), 5000);
+    await fetch(U + "/workshop/drain", { method: "POST" });
+    const midDrain = await until(async () => (await subCalls("960000003")).includes("unsubscribe"), 5000) && !trashDone;
+    if (!midDrain) out(false, "…a drain while the batch is still being trashed (proved nothing: it came after the trash)", `trash done ${trashDone}`);
     const rF = await pF;
     const bF = await rF.json().catch(() => null);
     out(both.every(Boolean) && rF.status === 200 && JSON.stringify((bF?.failed ?? []).map((f) => f.title)) === '["dfs-long"]' && !!(await item(KEEP)) && !(await item(GONE)),

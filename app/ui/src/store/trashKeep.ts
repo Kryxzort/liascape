@@ -17,3 +17,14 @@ export function keepFailed(before: readonly string[], current: readonly string[]
   });
   return out;
 }
+
+// What the store does after a delete some of whose items stayed: the bar to show and whether to save it. Saved whenever an
+// item failed, even when `current` already holds it: a playlist save sent meanwhile (without it) may land after that read,
+// and the next save is what corrects the saved bar. `sameBar` false (another playlist loaded into the bar while the trash
+// ran): nothing goes back, or the item would join that playlist and be saved under its name.
+export function afterFailedTrash(
+  before: readonly string[], current: readonly string[], failed: ReadonlySet<string>, sameBar: boolean,
+): { bar: string[]; save: boolean } {
+  if (!sameBar || failed.size === 0) return { bar: [...current], save: false };
+  return { bar: keepFailed(before, current, failed), save: true };
+}

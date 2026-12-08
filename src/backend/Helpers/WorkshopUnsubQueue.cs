@@ -33,23 +33,38 @@ public static class WorkshopUnsubQueue
 
     private static State Load()
     {
+        var s = new State();
         try
         {
             if (File.Exists(FilePath))
-                return JsonSerializer.Deserialize<State>(File.ReadAllText(FilePath)) ?? new State();
+                s = JsonSerializer.Deserialize<State>(File.ReadAllText(FilePath)) ?? s;
         }
         catch { }
-        return new State();
+        // withdrawn here though the file couldn't say so yet (Withdraw): out of both lists for every reader, and out of the
+        // file with the next save that works
+        if (_withdrawn.Count > 0) { s.Pending.RemoveAll(_withdrawn.Contains); s.Blocked.RemoveAll(_withdrawn.Contains); }
+        return s;
     }
 
-    private static void Save(State s)
+    // The ids a Withdraw took out while their save failed (a full disk). In memory, so a drain of this run never sends what
+    // the caller was told stays subscribed; cleared by the next save that works, which writes them out (its state came
+    // from Load). Guard: steam-selftest "a Withdraw whose save fails"
+    private static readonly HashSet<string> _withdrawn = new(StringComparer.Ordinal);
+
+    // false = not written (a full disk, a read-only config folder)
+    private static bool Save(State s)
     {
         try
         {
+            // tests only: `LIASCAPE_TEST_UNSUB_SAVE_FAIL=1` fails every write, as a full disk would (root in a test's user
+            // namespace writes through any file mode). Guard: steam-selftest "a Withdraw whose save fails"
+            if (Environment.GetEnvironmentVariable("LIASCAPE_TEST_UNSUB_SAVE_FAIL") == "1") throw new IOException("test: no space");
             Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
             AtomicFile.WriteAllText(FilePath, JsonSerializer.Serialize(s));
+            _withdrawn.Clear();
+            return true;
         }
-        catch { }
+        catch { return false; }
     }
 
     // Enqueue for unsubscribe AND block from AutoImport immediately — the block is durable from the
@@ -61,10 +76,13 @@ public static class WorkshopUnsubQueue
     // (SteamOps.StartDrain, WorkshopDownloader.DrainUnsubQueueAsync). An id queued again as the user's own is no longer quiet.
     //
     // `hold`: its Undo window, set in the same step: a drain running meanwhile (another item's) never finds it pending and due.
-    public static void AddPending(IEnumerable<string> ids, bool quiet = false, TimeSpan? hold = null)
+    // `active`: queued by an operation still running (a Delete from source's trash), set in the same step: no drain finds it
+    // due or claims it, an explicit one (ReleaseHolds) included, until EndActive.
+    public static void AddPending(IEnumerable<string> ids, bool quiet = false, TimeSpan? hold = null, bool active = false)
     {
         lock (_gate)
         {
+            foreach (var id in ids) _withdrawn.Remove(id);
             var s = Load();
             bool changed = false;
             var until = DateTime.UtcNow + (hold ?? TimeSpan.Zero);
@@ -73,6 +91,7 @@ public static class WorkshopUnsubQueue
                 if (string.IsNullOrWhiteSpace(id)) continue;
                 if (quiet) _quiet.Add(id); else _quiet.Remove(id);
                 if (hold != null) _holdUntil[id] = until;
+                if (active) _active.Add(id);
                 if (!s.Pending.Contains(id)) { s.Pending.Add(id); changed = true; }
                 if (!s.Blocked.Contains(id)) { s.Blocked.Add(id); changed = true; }
             }
@@ -99,8 +118,18 @@ public static class WorkshopUnsubQueue
         lock (_gate) return new HashSet<string>(_quiet, StringComparer.Ordinal);
     }
 
-    // an explicit drain (SteamOps.DrainNow) doesn't wait out the window
+    // an explicit drain (SteamOps.DrainNow) doesn't wait out the window; an operation still running (`_active`) holds on
     public static void ReleaseHolds() { lock (_gate) _holdUntil.Clear(); }
+
+    // The ids an operation still running queued (AddPending `active`): never due, never claimed, whatever the Undo windows.
+    // In memory only, like the holds. Guard: test-steam-signin.sh § 2 "…its subscription is kept, even when another drain ran"
+    private static readonly HashSet<string> _active = new(StringComparer.Ordinal);
+
+    // the operation ended: its ids are ordinary pending ones again (the caller sets their Undo window first)
+    public static void EndActive(IEnumerable<string> ids)
+    {
+        lock (_gate) foreach (var id in ids) _active.Remove(id);
+    }
 
     // the pending ids a drain may send now: past their Undo window
     public static List<string> SnapshotDue()
@@ -108,7 +137,7 @@ public static class WorkshopUnsubQueue
         lock (_gate)
         {
             var now = DateTime.UtcNow;
-            return Load().Pending.Where(id => !_holdUntil.TryGetValue(id, out var t) || t <= now).ToList();
+            return Load().Pending.Where(id => !_active.Contains(id) && (!_holdUntil.TryGetValue(id, out var t) || t <= now)).ToList();
         }
     }
 
@@ -131,7 +160,7 @@ public static class WorkshopUnsubQueue
             var got = new List<string>();
             foreach (var id in ids.Distinct(StringComparer.Ordinal))
             {
-                if (!pending.Contains(id) || _sending.Contains(id)) continue;
+                if (!pending.Contains(id) || _sending.Contains(id) || _active.Contains(id)) continue;
                 if (dueOnly && _holdUntil.TryGetValue(id, out var t) && t > now) continue;
                 _sending.Add(id); got.Add(id);
             }
@@ -165,9 +194,11 @@ public static class WorkshopUnsubQueue
                 if (s.Blocked.Contains(id) && !s.Pending.Contains(id)) done.Add(id);
                 _holdUntil.Remove(id);
                 _quiet.Remove(id);
+                _active.Remove(id);
                 changed |= s.Pending.Remove(id) | s.Blocked.Remove(id);
             }
-            if (changed) Save(s);
+            // not written: kept out of every reader until a save works (Load), so this run never sends it
+            if (changed && !Save(s)) foreach (var id in list) _withdrawn.Add(id);
             return new([], done);
         }
     }
@@ -199,6 +230,7 @@ public static class WorkshopUnsubQueue
             bool done = s.Blocked.Contains(id) && !s.Pending.Contains(id);
             _holdUntil.Remove(id);
             _quiet.Remove(id);
+            _active.Remove(id);
             if (s.Pending.Remove(id) | s.Blocked.Remove(id)) Save(s);
             return done;
         }
@@ -210,6 +242,7 @@ public static class WorkshopUnsubQueue
     {
         lock (_gate)
         {
+            _withdrawn.Remove(id);
             var s = Load();
             if (s.Blocked.Contains(id)) return false;
             s.Blocked.Add(id);

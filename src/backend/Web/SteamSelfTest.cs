@@ -762,6 +762,25 @@ public static class SteamSelfTest
         bool Blocked(string id) => WorkshopUnsubQueue.SnapshotBlockedSet().Contains(id);
         Todo();
 
+        // a Withdraw whose save fails (a full disk): the id still waits in the file, but no drain may send it, and the next
+        // save that works drops it there too (AppOps.DeleteFromSource answers such an item as kept)
+        {
+            const string W = "800000077";
+            string unsubFile = Path.Combine(AppDirs.Config, "workshop_unsub.json");
+            WorkshopUnsubQueue.AddPending([W]);
+            Environment.SetEnvironmentVariable("LIASCAPE_TEST_UNSUB_SAVE_FAIL", "1");
+            try { WorkshopUnsubQueue.Withdraw([W]); }
+            finally { Environment.SetEnvironmentVariable("LIASCAPE_TEST_UNSUB_SAVE_FAIL", null); }
+            Check(File.ReadAllText(unsubFile).Contains(W), "a Withdraw whose save fails: its id still in the file (else this proved nothing)");
+            var claimed = WorkshopUnsubQueue.Claim([W], dueOnly: false);
+            WorkshopUnsubQueue.Release(claimed);
+            Check(!WorkshopUnsubQueue.SnapshotDue().Contains(W) && claimed.Count == 0 && !Pending(W),
+                $"…no drain finds it pending or claims it (claimed: {string.Join(" ", claimed)})");
+            WorkshopUnsubQueue.Block("800000078"); // the next write that works
+            Check(!File.ReadAllText(unsubFile).Contains(W), "…the next save that works drops it from the file");
+            WorkshopUnsubQueue.DropBlock("800000078");
+        }
+
         await UnsubKeptThroughSignOut(Urls, Pending);
         File.Delete(rec); // the checks below count pages from here
 
