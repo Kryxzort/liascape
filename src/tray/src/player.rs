@@ -50,13 +50,33 @@ fn wanted(line: &str) -> bool {
     v.get("event").and_then(|e| e.as_str()).is_some_and(|k| TOPICS.iter().any(|t| k.starts_with(t)))
 }
 
+/// Is this line the player's answer to the tray's `subscribe` (id 1)?
+fn acked(line: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(line).is_ok_and(|v| v.get("id").and_then(|i| i.as_u64()) == Some(1))
+}
+
+/// A state read, unless a connected backend's own events keep the menu right (its read is the better one)
+fn refresh(slot: &Slot, tx: &Sender<Cmd>) {
+    if slot.lock().unwrap().is_none() {
+        let _ = tx.send(Cmd::Refresh);
+    }
+}
+
 /// One connection's life: subscribed, asleep in a read, a settled burst asks for a state read. Ends with the player.
+/// The subscription's answer counts as an event (a switch before it took was never heard), and so does the end: a
+/// player gone inside a burst's settle, or with no event at all, has changed what plays.
 fn session(stream: UnixStream, slot: &Slot, tx: &Sender<Cmd>) {
+    session_events(&stream, slot, tx);
+    refresh(slot, tx);
+}
+
+fn session_events(stream: &UnixStream, slot: &Slot, tx: &Sender<Cmd>) {
     let sub = serde_json::json!({ "id": 1, "cmd": "subscribe", "args": { "topics": TOPICS } });
-    if writeln!(&stream, "{sub}").is_err() {
+    let mut w = stream;
+    if writeln!(w, "{sub}").is_err() {
         return;
     }
-    let mut rd = BufReader::new(&stream);
+    let mut rd = BufReader::new(stream);
     let mut line = String::new();
     // since when events wait to be read, and when the latest came
     let mut dirty: Option<(Instant, Instant)> = None;
@@ -72,7 +92,7 @@ fn session(stream: UnixStream, slot: &Slot, tx: &Sender<Cmd>) {
         match rd.read_line(&mut line) {
             Ok(0) => return,
             Ok(_) => {
-                if wanted(&line) {
+                if wanted(&line) || acked(&line) {
                     let now = Instant::now();
                     dirty = Some((dirty.map_or(now, |d| d.0), now));
                 }
@@ -85,10 +105,7 @@ fn session(stream: UnixStream, slot: &Slot, tx: &Sender<Cmd>) {
             && (last.elapsed() >= SETTLE || first.elapsed() >= SETTLE_MAX)
         {
             dirty = None;
-            // a connected backend's own events keep the menu right (and its read is the better one)
-            if slot.lock().unwrap().is_none() {
-                let _ = tx.send(Cmd::Refresh);
-            }
+            refresh(slot, tx);
         }
     }
 }
@@ -148,5 +165,12 @@ mod tests {
         assert!(!wanted(r#"{"event":"source.position"}"#));
         assert!(!wanted(r#"{"id":1,"ok":true,"result":{"topics":[]}}"#));
         assert!(!wanted("not json"));
+    }
+
+    #[test]
+    fn the_subscription_answer_is_acked() {
+        assert!(acked(r#"{"id":1,"ok":true,"result":{"topics":[]}}"#));
+        assert!(!acked(r#"{"event":"transition.started"}"#));
+        assert!(!acked(r#"{"id":2,"ok":true}"#));
     }
 }

@@ -311,8 +311,9 @@ impl Player {
                     let topics: Vec<String> =
                         req["args"]["topics"].as_array().unwrap().iter().map(|t| t.as_str().unwrap().to_string()).collect();
                     let _ = writeln!(conn, r#"{{"id":{},"ok":true,"result":{{"topics":{}}}}}"#, req["id"], serde_json::json!(topics));
-                    tp.lock().unwrap().push(topics.clone());
-                    sk.lock().unwrap().push((conn, topics));
+                    // the socket first: `subscribers()` counts topics, and a test that saw one pushes to the sockets
+                    sk.lock().unwrap().push((conn, topics.clone()));
+                    tp.lock().unwrap().push(topics);
                     // a client that goes away is dropped on the next push (a write fails)
                     let mut sink = String::new();
                     while rd.read_line(&mut sink).unwrap_or(0) > 0 {
@@ -828,8 +829,12 @@ fn the_tray_on_a_private_bus() {
     // ---- with no backend the player's own events move the menu: no menu opening, no click (a bar that never says
     // AboutToShow). The player appears after the tray started; the tray asks only for wallpaper changes
     let socket = env.dir.join("run/liascape/liascape-player.sock");
+    // what played before the subscription took (a switch the tray had no ears for yet) is read once it took
+    std::fs::write(&cli_state, state("Early", false, false, true, ("/lib/ocean.mp4", "Ocean"), true)).unwrap();
     let player = Player::start(&socket);
     wait_for("the tray subscribes to the player that appeared", 5, || player.subscribers() == 1);
+    wait_for("the state is read once the subscription took", 5, || playing("Early"));
+    thread::sleep(Duration::from_millis(300));
     assert_eq!(
         player.topics.lock().unwrap()[0],
         ["transition.started", "transition.failed", "transition.cancelled", "player.stopped"],
@@ -860,8 +865,12 @@ fn the_tray_on_a_private_bus() {
     thread::sleep(Duration::from_secs(3));
     let idle = woke(&w0, &wakeups(pid));
     assert_eq!(idle.0, 0, "connected to the player the tray woke up by itself: {:?}", idle.1);
+    // the player stops and its socket closes inside the settle: the pending read is made all the same
+    std::fs::write(&cli_state, state("Gone", false, false, true, ("/lib/ocean.mp4", "Ocean"), true)).unwrap();
+    player.push("player.stopped", false);
     // the player restarts: the tray finds the new one, and while none runs it sleeps (no retry loop)
     player.shutdown();
+    wait_for("a player gone inside the settle still moves the menu", 5, || playing("Gone"));
     // it tries the dead socket again a few times (1.5 s in all) before it sleeps
     thread::sleep(Duration::from_secs(2));
     let w0 = wakeups(pid);
