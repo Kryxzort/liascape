@@ -2288,6 +2288,9 @@ app.whenReady().then(async () => {
           await loadUi(); await tab("Library"); await sleep(600);
           const order = await page(`return m.qa(".lib-scroll .card .lib-title[data-title]").map((e) => e.dataset.title);`);
           const ks = order.map((t) => RANKS[name][kind(t)]);
+          // each group shown, or an order of fewer groups (a reload that lost some) passes with nothing to compare
+          const shown = [0, 1, 2].filter((k) => order.some((t) => kind(t) === k)).length;
+          if (shown < 3) v.push(`${name}: only ${J(order)} shown, not a video, a scene and the preset — proved nothing`);
           if (!order.includes("lp-preset") || ks.some((k, j) => j && k < ks[j - 1])) v.push(`${name}: ${J(order.map((t) => [t, kind(t)]))} (want the groups ${name === "Videos first" ? "Video, Scene, Preset" : "Scene, Preset, Video"})`);
         }
         await libClear();
