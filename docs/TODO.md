@@ -168,6 +168,11 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        `app/ui/package-lock.json` gains a tool the lint runs (Knip), every older worktree's landing fails "knip: command
        not found". After the rebase, run `npm ci` in `app/ui` and `app/shell` when their lock files changed. Guard: a
        case in `scripts/test-land-agent.sh`.
+52. [ ] A video's live path change to a file measured first (`sources::mpv` `load`, its pass list) once came out
+       silent 1.4 ms past its bound: `tests/api.rs::a_measured_path_change_sounds_no_worse_than_a_plain_one` allows the
+       measured change's median gap one graph quantum (21.4 ms) over a plain load's. Find what added the rest (the old
+       file's stop landing a quantum late, the measured file's stream starting a cycle after its first audio, the
+       recording at the sink) and fix that; never widen the bound.
 
 ## Ready-to-do backlog (owner, 2026-11-16: next after Queued; each gets a short brainstorm before it starts)
 - [ ] **Multi-monitor management** (per-monitor wallpapers, user-facing; none of it built): UI assignment, per-output
