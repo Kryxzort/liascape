@@ -32,6 +32,10 @@
 # handoff_no_seam (B's frame marker per tick, 1 ± 1 frames a 30 fps interval): 0 of 31 failed alone, 0 of 20 beside 8 memory
 # threads, 16 of 20 beside 16, 10 of 20 beside 24 (0 of 40 beside 12 / 24 sha256 threads). The jumps (up to 7 frames in 3-10 ms of
 # wall time) fell in every phase of the effect (2 of 26 failed runs first broke at the handoff): B's texture is read late on a starved box, never a seam.
+# a_fast_speed_… (2× with the decoder skipping: mpv's VO drops <= 3/s, played 1.8-2.2×, presents >= 45/s, p95 <= 1.6 p50): 0 of 8 failed
+# alone, 0 of 6 beside 8 memory threads, 0 of 12 beside 12 / 24 sha256 threads; beside 16 memory threads 6 of 8 failed, beside 24 4 of 6. Skipping held
+# in all of them (played 1.97-2.03×, 46-61 presents/s, the slowest present 57 ms, never a held frame): what the load takes is the few VO drops
+# a second (1.3-3.3/s in a quarter of the windows, once 15.8/s) and p95 up to 2.3× p50, never the pacing.
 # Failures start at 6 memory threads in the first series and 8 in the second, which the gate reads as ~8 and ~10 cores
 # busy with the desktop's own; a quarter of the cores (6 of 24) holds back at 4 such threads beside that desktop, two
 # below the first failure. What runs out is memory bandwidth, not cores, so elsewhere the quarter is a proportion, not a

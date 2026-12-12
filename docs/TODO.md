@@ -365,9 +365,10 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       also outlast the cycles named by a few (mpv's stream refilling after it), which stays a gap. Only stops of the
       whole player for 40 ms (`SIGSTOP`) show it, where every variant can fail all 3 runs (a stop mid-pass is excused);
       no run under CPU load shows it yet: hold those checks to the profiler's cycles too if a loaded run ever fails them.
-- [ ] `src/player/tests/api.rs::a_fast_speed_the_decoder_cant_sustain_skips_frames_evenly` failed both tries in a
-      whole-suite run under CPU pressure (13.5 frames/s dropped at 2× while skipping; then 21.6 presents/s, one held
-      590 ms) and passed 3 of 3 alone on the branch and on its base: find out whether the skipping holds under load.
+- [ ] `src/player/tests/api.rs::a_fast_speed_the_decoder_cant_sustain_skips_frames_evenly` held one frame 590 ms once,
+      in a whole-suite run (21.6 presents/s), and that hold isn't reproduced: beside CPU burners and memory-bandwidth load
+      (`scripts/when-quiet.sh`'s header) the skipping and the pacing held, only the VO drop bound failed. The nightly full
+      suite watches for it; investigate the next sighting from that run's log (what else ran, which frame was held).
 - [ ] Desktop pointer on Sway and other compositors: only Hyprland gives a global cursor (`signal/cursor.rs`; Sway's
       IPC has none), so elsewhere a scene sees only the pointer over its own surface.
 
