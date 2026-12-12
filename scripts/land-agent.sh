@@ -16,7 +16,9 @@
 #   5. the local CodeRabbit review (`coderabbit review --agent --base <branch>`), saved for the lander; findings stop
 #      the landing until they are judged (`--reviewed` reuses the saved review of the same diff); no completed review
 #      (its rate limit, a missing or failing CLI, a review without its closing record) refuses with nothing landed: wait
-#      for the limit (`coderabbit usage`) and run again, or `--skip-review <why>` where that is allowed;
+#      for the limit (`coderabbit usage`) and run again, or `--skip-review <why>` where that is allowed. With
+#      --pr-review <N> a complete CodeRabbit review of GitHub PR N, of this very change, stands for the local one and is
+#      judged the same way (scripts/land-agent-pr-review.py: stale, partial, skipped or rate-limited refuses with exit 6);
 #   6. scripts/land.sh (fast-forward, check-rules, push unless LAND_NO_PUSH=1); a change to src/player or src/tray then
 #      starts the dev stack's native builds in the landed checkout (scripts/dev/native-builds.sh --background);
 #   7. the worktree and its branch removed by `git worktree remove` / `git branch -d`, which refuse to lose work (a
@@ -30,6 +32,8 @@
 #     --reviewed            the saved CodeRabbit findings for this diff were judged: land without a new review
 #     --skip-review <why>   land with no CodeRabbit review, the reason printed: for a nightly run or the owner, when the
 #                           review can't be had (exit 6); never to save the time of one
+#     --pr-review <N>       the review is CodeRabbit's on GitHub PR N (gh), when the local CLI's limit is spent: its head
+#                           or diff must be this branch's, its review complete; saved and judged like a local one
 #     --matrix-result <f>   a full matrix run's output (its MATRIX line with fail=0 error=0 setup=0), newer than the head
 #     --skip-matrix <why>   no full UI matrix run for a FULL verdict (left to a nightly run; say why); the probes the
 #                           change edits and a verdict's changed cells still run
@@ -48,13 +52,14 @@ usage() { sed -n '/^#   bash scripts\/land-agent.sh/,/^#   Guard: scripts/p' "${
 say() { echo "land-agent: $*"; }
 die() { echo "land-agent: $*" >&2; exit "${2:-1}"; }
 
-wt="" report="" ack="" reviewed=0 skip_review="" matrix_result="" skip_matrix="" keep=0 branch=lp-player dry=0
+wt="" report="" ack="" reviewed=0 skip_review="" pr_review="" matrix_result="" skip_matrix="" keep=0 branch=lp-player dry=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --report) report=${2:?--report needs a file}; shift ;;
     --ack) ack=${2:?--ack needs a reason}; shift ;;
     --reviewed) reviewed=1 ;;
     --skip-review) skip_review=${2:?--skip-review needs a reason}; shift ;;
+    --pr-review) pr_review=${2:?--pr-review needs a PR number}; shift ;;
     --matrix-result) matrix_result=${2:?--matrix-result needs a file}; shift ;;
     --skip-matrix) skip_matrix=${2:?--skip-matrix needs a reason}; shift ;;
     --keep) keep=1 ;;
@@ -67,6 +72,9 @@ while [ $# -gt 0 ]; do
   shift
 done
 [ -n "$wt" ] || usage
+# a PR's review stands in for the local one, never for none: both together would say the branch was and wasn't reviewed
+[ -z "$pr_review" ] || [ -z "$skip_review" ] || die "--pr-review and --skip-review together: --pr-review is a review, --skip-review none"
+[ -z "$pr_review" ] || [[ "$pr_review" =~ ^[1-9][0-9]*$ ]] || die "--pr-review needs a PR number, not $pr_review"
 [ -z "$report" ] || [ -r "$report" ] || die "can't read the report $report"
 [ -z "$matrix_result" ] || [ -r "$matrix_result" ] || die "can't read the matrix result $matrix_result"
 
@@ -353,12 +361,18 @@ review() {
   local id out
   id=$(git -C "$wt" diff "$(git -C "$wt" merge-base HEAD "$branch")" HEAD | git -C "$wt" patch-id --stable | cut -c1-12)
   out="$state/$name-coderabbit-${id:-empty}.jsonl"
-  if [ "$dry" = 1 ]; then say "would run: $cr review --agent --base $branch (in $wt) → $out"; return 0; fi
+  if [ "$dry" = 1 ]; then
+    if [ -n "$pr_review" ]; then say "would read PR #$pr_review's CodeRabbit review through gh (in $wt) → $out"
+    else say "would run: $cr review --agent --base $branch (in $wt) → $out"; fi
+    return 0
+  fi
   if [ "$reviewed" = 1 ]; then
     { [ -f "$out" ] && grep -q '"type":"complete"' "$out"; } \
       || die "--reviewed, but no saved completed review of this diff ($out): it changed since or never finished — review again (or --skip-review <why>)"
-    say "CodeRabbit's findings in $out were judged (--reviewed)"; return 0
+    local from; from=$(grep -o '"type":"complete".*"source":"github_pr","pr":[0-9]*' "$out" | grep -o '[0-9]*$' | tail -n 1 || true)
+    say "CodeRabbit's findings in $out${from:+ (its review of PR #$from)} were judged (--reviewed)"; return 0
   fi
+  if [ -n "$pr_review" ]; then pr_review_step "$out"; return 0; fi
   if ! command -v "${cr%% *}" >/dev/null 2>&1; then norev "no CodeRabbit CLI ($cr)"; fi
   say "CodeRabbit review … (→ $out)"
   local rc=0; (cd "$wt" && bash -c "$cr review --agent --base $(printf '%q' "$branch")") >"$out" 2>&1 || rc=$?
@@ -376,6 +390,19 @@ review() {
   fi
   if [ "$n" = 0 ]; then say "CodeRabbit: no findings"; return 0; fi
   die "CodeRabbit: $n finding(s) in $out — judge each against the code, fix the real ones in $wt (test-first), then run this again (--reviewed if nothing changed)" 4
+}
+
+# A complete CodeRabbit review of GitHub PR N, of this very change, saved where a local one goes and judged like it.
+# Guard: scripts/test-land-agent.sh § 7c
+pr_review_step() {  # <out>
+  say "CodeRabbit's review of PR #$pr_review … (→ $1)"
+  local rc=0 msg; msg=$(python3 -I "$root/scripts/land-agent-pr-review.py" "$wt" "$branch" "$pr_review" "$1" 2>&1) || rc=$?
+  case "$rc" in
+    0) say "$msg"; say "CodeRabbit (PR #$pr_review): no findings" ;;
+    4) say "$msg"; die "CodeRabbit (PR #$pr_review): $(grep -o '"findings":[0-9]*' "$1" | tail -n 1 | cut -d: -f2) finding(s) in $1 — judge each against the code, fix the real ones in $wt (test-first), then run this again (--reviewed if nothing changed)" 4 ;;
+    *) die "$msg
+no usable review of PR #$pr_review, so nothing is landed — run again once CodeRabbit's review of this change is complete on the PR, or without --pr-review once the local CLI's limit frees" 6 ;;
+  esac
 }
 
 # ---- 6. land, 7. remove ------------------------------------------------------------------------------------------------

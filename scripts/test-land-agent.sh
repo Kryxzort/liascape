@@ -8,7 +8,10 @@
 # --skip-matrix skips only a FULL verdict's run (an edited probe and the changed cells still run); CodeRabbit findings
 # stop it until --reviewed, which reuses the matrix stamp;
 # no completed review (the rate limit, a missing or crashed CLI) refuses with exit 6 and --skip-review <why> lands; a code conflict stops with the file named and nothing moved; a docs-only change
-# skips the builds and the matrix; a locked worktree lands but stays.
+# skips the builds and the matrix; a locked worktree lands but stays; --pr-review <N> (a stub gh, no network) takes a
+# complete CodeRabbit review of a GitHub PR for the local one (findings stop it until --reviewed), and refuses a stale PR
+# (an equal diff after a rebase stands) and one pushed to while it is read, a review in progress, skipped, rate-limited, half posted, of another commit or of
+# the last push only, a missing summary, gh failing, and --skip-review beside it.
 #   bash scripts/test-land-agent.sh        LIASCAPE_KEEP_TMP=1 keeps the temp folder (the last line says where)
 set -u
 # no stdin: the matrix stub reads it as a child of the real script might, and the caller's may never end
@@ -91,7 +94,7 @@ cd "$R" || exit 1
 git init -q -b lp-player
 git config merge.liascape-docs.driver "python3 $ROOT/scripts/merge-docs.py %O %A %B"
 cp "$ROOT/scripts/land.sh" "$ROOT/scripts/land-agent.sh" "$ROOT/scripts/matrix-cells-for.sh" scripts/
-cp "$ROOT/scripts/edited-cells.py" "$ROOT/scripts/flake-log.sh" scripts/
+cp "$ROOT/scripts/edited-cells.py" "$ROOT/scripts/flake-log.sh" "$ROOT/scripts/land-agent-pr-review.py" scripts/
 printf '#!/usr/bin/env bash\necho "RESULT problems=0"\n' > scripts/check-rules.sh
 printf 'docs/TODO.md merge=liascape-docs\n' > .gitattributes
 printf '.claude/worktrees/\nbuild-out/\n' > .gitignore
@@ -471,6 +474,150 @@ S
 LAND_AGENT_UI_CMD="echo ui >> \"\$STUB_LOG\"; bash $T/move.sh" land "$F" --report "$T/report-f.md" --skip-review "case 7b"
 [ $code = 5 ] && grep -q "moved during the checks" <<<"$out" && grep -q "shader warmup" <<<"$out" && [ "$(git -C "$R" log -1 --format=%s lp-player)" = "Drop the warmup" ] \
   && ok "a leftover whose item the moving branch dropped is refused on the next round" || bad "moved branch: exit $code: $out"
+
+# ---- 7c. --pr-review <N>: a GitHub PR's CodeRabbit review stands for the local one, judged like it ----
+# A stub gh answers from fixture files ($GH_FIX: the PR, its reviews, its issue comments, its inline comments, its diff)
+# for PR $GH_PR only; GH_FAIL=1 fails every call. No network: nothing reaches GitHub.
+cat > "$T/bin/gh" <<'S'
+#!/usr/bin/env bash
+echo "gh $*" >> "$STUB_LOG"
+[ -z "${GH_FAIL:-}" ] || { echo "HTTP 502: Bad Gateway (https://api.github.com/graphql)" >&2; exit 1; }
+case "$*" in *"pulls/$GH_PR"*|*"issues/$GH_PR/"*) ;; *) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;; esac
+case "$*" in
+  *"application/vnd.github.v3.diff"*) cat "$GH_FIX/pr.diff" ;;
+  *"/pulls/$GH_PR/reviews"*) cat "$GH_FIX/reviews.json" ;;
+  *"/issues/$GH_PR/comments"*) cat "$GH_FIX/comments.json" ;;
+  *"/pulls/$GH_PR/comments"*) cat "$GH_FIX/review-comments.json" ;;
+  *"/pulls/$GH_PR"*) if [ -n "${GH_MOVED:-}" ] && [ -e "$GH_FIX/read" ]; then sed "s/\"sha\": \"[0-9a-f]*\", \"ref\": \"agent/\"sha\": \"$GH_MOVED\", \"ref\": \"agent/" "$GH_FIX/pull.json"
+                      else : > "$GH_FIX/read"; cat "$GH_FIX/pull.json"; fi ;;
+  *) echo "gh stub: unexpected $*" >&2; exit 1 ;;
+esac
+S
+chmod +x "$T/bin/gh"
+export GH_PR=17 GH_FIX=$T/ghfix
+# ghfix <worktree> <PR head> <PR base> <mode> [<the diff's from> <to>]: writes CodeRabbit's answers the way GitHub gives
+# them (the markers its summary and review carry). Modes: clean (a complete review, no finding), findings (one inline
+# comment, one in the review body), inprogress, skipped, ratelimited, nosummary, oldreview (the review is of another
+# commit), partial (batch 1 of 2 posted), incremental (the review covers only the last push)
+ghfix() {
+  local wt=$1 head=$2 base=$3 mode=$4
+  mkdir -p "$GH_FIX"
+  if [ -n "${5:-}" ]; then git -C "$wt" diff "$5" "$6" > "$GH_FIX/pr.diff"; else git -C "$wt" diff "$base" "$head" > "$GH_FIX/pr.diff"; fi
+  python3 - "$GH_FIX" "$head" "$base" "$mode" <<'P'
+import json, sys
+d, head, base, mode = sys.argv[1:]
+bot = {"login": "coderabbitai[bot]"}
+json.dump({"number": 17, "head": {"sha": head, "ref": "agent/x"}, "base": {"sha": base, "ref": "lp-player"},
+           "html_url": "https://github.invalid/pull/17"}, open(f"{d}/pull.json", "w"))
+summary = ("<!-- coderabbit-ai-generated:v1 -->\n\n<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n"
+           # the walkthrough is CodeRabbit's prose about the change: a change to this very flow names a refusal's words
+           '<!-- walkthrough_start -->\n## Walkthrough\nIt refuses a summary saying "Review skipped", "Review limit reached" or "Currently processing", '
+           "and its `<!-- This is an auto-generated comment: review in progress by coderabbit.ai -->` block.\n<!-- walkthrough_end -->\n"
+           f'<!-- change_assessment_commit:"{head}" -->\n<!-- tips_start -->\n<!-- tips_end -->\n')
+blocks = {
+  "inprogress": "<!-- This is an auto-generated comment: review in progress by coderabbit.ai -->\n> [!NOTE]\n> Currently processing new changes in this PR.\n<!-- end of auto-generated comment: review in progress by coderabbit.ai -->\n",
+  "skipped": "<!-- This is an auto-generated comment: skip review by coderabbit.ai -->\n> [!IMPORTANT]\n> Review skipped\n<!-- end of auto-generated comment: skip review by coderabbit.ai -->\n",
+  "ratelimited": "<!-- This is an auto-generated comment: rate limited by coderabbit.ai -->\n> [!WARNING]\n> ## Review limit reached\n<!-- end of auto-generated comment: rate limited by coderabbit.ai -->\n",
+}
+comments = [{"id": 1, "user": {"login": "someone"}, "body": "@coderabbitai review", "updated_at": "2026-12-01T00:00:00Z"}]
+if mode != "nosummary":
+    comments.append({"id": 2, "user": bot, "updated_at": "2026-12-01T00:05:00Z",
+                     "body": summary.replace("<!-- walkthrough_start -->", blocks.get(mode, "") + "<!-- walkthrough_start -->")})
+json.dump(comments, open(f"{d}/comments.json", "w"))
+status = "<!-- This is an auto-generated comment by CodeRabbit for review status -->\n"
+def body(inline, extra, batch="1/1"):
+    s = "<!-- coderabbit-ai-generated:v1 -->\n\n<!-- actionable-findings-layout:v1 -->\n\n"
+    s += "".join(f"<!-- actionable-inline:{i:064x} -->\n" for i in range(inline))
+    if extra:
+        s += ('### Additional findings (1)\n<details>\n<summary><sub><img alt="Minor" src="x"></sub> <strong>The stub ceiling '
+              'misses a hung shard.</strong></summary>\n<div><code>src/stub.cs</code>, lines <code>303</code></div>\n'
+              '<div>The stub body of the finding.</div>\n<!-- ai-agent-prompt:start -->\nfix it\n<!-- ai-agent-prompt:end -->\n'
+              '<!-- cr-comment:v1:982cc13df4c3fffa3b24a962 -->\n</details>\n')
+    start = "1" * 40 if mode == "incremental" else base
+    s += f"<details><summary>Commits</summary>\nReviewing files that changed from the base of the PR and between {start} and {head}.\n</details>\n"
+    return s + status + f"<!-- coderabbit-review-publication v1 publication=p1 attempt=a1 batch={batch} -->\n"
+reviews, inline = [], []
+if mode not in ("inprogress",):
+    commit = "2" * 40 if mode == "oldreview" else head
+    n = 1 if mode == "findings" else 0
+    reviews.append({"id": 900, "user": bot, "state": "COMMENTED", "commit_id": commit, "submitted_at": "2026-12-01T00:04:00Z",
+                    "body": body(n, mode == "findings", "1/2" if mode == "partial" else "1/1")})
+    if mode == "findings":
+        inline.append({"id": 50, "pull_request_review_id": 900, "user": bot, "commit_id": head, "original_commit_id": head,
+                       "path": "src/stub.cs", "line": 11, "in_reply_to_id": None, "html_url": "https://github.invalid/c/50",
+                       "body": '<!-- coderabbit-ai-generated:v1 -->\n\n**<img alt="Major" src="x"> Major** · **Functional Correctness**\n\n'
+                               "**Take the lock before the stub.**\n\nThe inline stub finding.\n"})
+    # a reply in a thread is no finding
+    inline.append({"id": 51, "pull_request_review_id": 901, "user": bot, "commit_id": head, "path": "src/stub.cs", "line": 2,
+                   "in_reply_to_id": 7, "body": "Thanks, resolved."})
+json.dump(reviews, open(f"{d}/reviews.json", "w"))
+json.dump(inline, open(f"{d}/review-comments.json", "w"))
+P
+}
+prland() { land "$@" --pr-review 17; }
+cr_ran() { grep -q '^coderabbit' "$T/steps"; }
+
+# a complete review with no findings lands, the PR named, no local review run
+K1=$R/.claude/worktrees/agent-pr1; mkagent agent-pr1
+echo 'class P1 {}' > "$K1/src/p1.cs"; commit_in "$K1" "Add P1" src/p1.cs
+ghfix "$K1" "$(git -C "$K1" rev-parse HEAD)" "$(tip)" clean
+prland "$K1"
+[ $code = 0 ] && grep -q "PR #17" <<<"$out" && [ "$(git -C "$R" log -1 --format=%s lp-player)" = "Add P1" ] && ! cr_ran && grep -q '^gh ' "$T/steps" \
+  && ok "--pr-review: a complete PR review with no findings lands, PR #17 named, no local review" || bad "--pr-review clean: exit $code, steps $(steps): $out"
+grep -q '"pr": *17' "$T"/state/agent-pr1-coderabbit-*.jsonl 2>/dev/null && grep -q '"type": *"complete"' "$T"/state/agent-pr1-coderabbit-*.jsonl \
+  && ok "--pr-review: the PR review is saved like a local one, its PR number in it" || bad "--pr-review saved: $(cat "$T"/state/agent-pr1-coderabbit-*.jsonl 2>&1)"
+
+# findings stop it (exit 4) until judged; --reviewed then lands without asking GitHub again
+K2=$R/.claude/worktrees/agent-pr2; mkagent agent-pr2
+echo 'class P2 {}' > "$K2/src/p2.cs"; commit_in "$K2" "Add P2" src/p2.cs
+ghfix "$K2" "$(git -C "$K2" rev-parse HEAD)" "$(tip)" findings
+k2base=$(tip); prland "$K2"
+sv=$(cat "$T"/state/agent-pr2-coderabbit-*.jsonl 2>/dev/null)
+[ $code = 4 ] && grep -q "2 finding(s)" <<<"$out" && grep -q "PR #17" <<<"$out" && [ "$(tip)" = "$k2base" ] \
+  && ok "--pr-review: the PR review's findings stop it (exit 4), nothing landed" || bad "--pr-review findings: exit $code: $out"
+grep -q "The inline stub finding" <<<"$sv" && grep -q "The stub body of the finding" <<<"$sv" && ! grep -q "Thanks, resolved" <<<"$sv" \
+  && grep -q '"findings": *2' <<<"$sv" && ok "--pr-review: the inline and the review body's findings are saved, a thread reply isn't" || bad "--pr-review saved findings: $sv"
+land "$K2" --reviewed
+[ $code = 0 ] && [ "$(git -C "$R" log -1 --format=%s lp-player)" = "Add P2" ] && ! grep -q '^gh ' "$T/steps" && ! cr_ran && grep -q "PR #17" <<<"$out" \
+  && ok "--pr-review: --reviewed then lands on the saved PR review" || bad "--pr-review --reviewed: exit $code, steps $(steps): $out"
+
+# the PR's head isn't the branch's and its diff differs: stale; an equal diff after lp-player moved (a rebase) stands
+K3=$R/.claude/worktrees/agent-pr3; mkagent agent-pr3
+echo 'class P3 {}' > "$K3/src/p3.cs"; commit_in "$K3" "Add P3" src/p3.cs
+k3head=$(git -C "$K3" rev-parse HEAD); k3base=$(tip)
+echo 'class Elsewhere {}' > "$R/src/elsewhere.cs"; commit_in "$R" "Add Elsewhere" src/elsewhere.cs
+k3tip=$(tip)
+ghfix "$K3" "$k3head" "$k3base" clean "$k3base" "$k3base~1"   # a diff that isn't the branch's
+prland "$K3"
+[ $code = 6 ] && grep -qi "stale" <<<"$out" && grep -q "${k3head:0:8}" <<<"$out" && grep -q "diff" <<<"$out" && [ "$(tip)" = "$k3tip" ] \
+  && ok "--pr-review: a PR whose head and diff aren't the branch's refuses as stale, saying which" || bad "--pr-review stale: exit $code: $out"
+ghfix "$K3" "$k3head" "$k3base" clean
+rm -f "$GH_FIX/read"; GH_MOVED=$(printf '3%.0s' {1..40}) prland "$K3"
+[ $code = 6 ] && grep -q "moved" <<<"$out" && [ "$(tip)" = "$k3tip" ] && ok "--pr-review: a push to the PR between its reads refuses (the diff compared may not be the head's)" \
+  || bad "--pr-review moved PR: exit $code: $out"
+prland "$K3"
+[ $code = 0 ] && grep -q "diff" <<<"$out" && [ "$(git -C "$R" log -1 --format=%s lp-player)" = "Add P3" ] \
+  && ok "--pr-review: the PR's head before the rebase stands when its diff equals the rebased branch's" || bad "--pr-review equal diff: exit $code: $out"
+
+# a review in progress, skipped, rate-limited, of another commit, half posted or of the last push only, and no summary
+K5=$R/.claude/worktrees/agent-pr5; mkagent agent-pr5
+echo 'class P5 {}' > "$K5/src/p5.cs"; commit_in "$K5" "Add P5" src/p5.cs
+k5head=$(git -C "$K5" rev-parse HEAD); k5base=$(tip)
+for m in "inprogress:in progress" "skipped:skipped" "ratelimited:rate limit" "nosummary:summary" "oldreview:no CodeRabbit review of" \
+         "partial:batch" "incremental:full review"; do
+  ghfix "$K5" "$k5head" "$k5base" "${m%%:*}"
+  prland "$K5"
+  [ $code = 6 ] && grep -qi "${m#*:}" <<<"$out" && [ "$(tip)" = "$k5base" ] && ! ls "$T"/state/agent-pr5-coderabbit-*.jsonl >/dev/null 2>&1 && ! cr_ran \
+    && ok "--pr-review: ${m%%:*} refuses (exit 6, '${m#*:}'), nothing saved or landed" || bad "--pr-review ${m%%:*}: exit $code: $out"
+done
+ghfix "$K5" "$k5head" "$k5base" clean
+GH_FAIL=1 prland "$K5"
+[ $code = 6 ] && grep -q "gh" <<<"$out" && grep -q "502" <<<"$out" && [ "$(tip)" = "$k5base" ] && ok "--pr-review: gh failing refuses (exit 6), its error shown" || bad "--pr-review gh fail: exit $code: $out"
+land "$K5" --skip-review "the owner" --pr-review 17
+[ $code = 1 ] && grep -q -- "--pr-review and --skip-review together" <<<"$out" && [ -z "$(steps)" ] \
+  && ok "--pr-review with --skip-review is refused before anything runs" || bad "--pr-review + --skip-review: exit $code: $out"
+land "$K5" --pr-review 17 --dry-run
+[ $code = 0 ] && grep -q "would read PR #17" <<<"$out" && ! grep -q '^gh ' "$T/steps" && ok "--pr-review dry run: says it, asks GitHub nothing" || bad "--pr-review dry run: $out"
 
 # ---- 8. safety: no stash, add -A, commit -a, force push, rm -rf in the script ----
 grep -nE 'git[^|;&]* (stash|add +(-A|--all|\.)( |$)|commit +-a|push[^|;&]*(-f|--force))|rm -rf' "$ROOT/scripts/land-agent.sh" \
