@@ -29,6 +29,9 @@
 #   cpuN (sha256sum /dev/zero): 2, 3, 4, 5 threads 0 of 5 each; 8, 12, 24 threads 0 of 3 each
 #   memN (a 256 MB buffer copy, ~38 GB/s each): 2, 3, 5 threads 0 of 5; 4 threads the tone test 1 of 5 (two bus cycles,
 #   once); 6 threads 0 of 8; 7 threads 0 of 3; 8 threads align_end 3 of 3; 12 threads align_end and crash_never 3 of 3
+# handoff_no_seam (B's frame marker per tick, 1 ± 1 frames a 30 fps interval): 0 of 31 failed alone, 0 of 20 beside 8 memory
+# threads, 16 of 20 beside 16, 10 of 20 beside 24 (0 of 40 beside 12 / 24 sha256 threads). The jumps (up to 7 frames in 3-10 ms of
+# wall time) fell in every phase of the effect (2 of 26 failed runs first broke at the handoff): B's texture is read late on a starved box, never a seam.
 # Failures start at 6 memory threads in the first series and 8 in the second, which the gate reads as ~8 and ~10 cores
 # busy with the desktop's own; a quarter of the cores (6 of 24) holds back at 4 such threads beside that desktop, two
 # below the first failure. What runs out is memory bandwidth, not cores, so elsewhere the quarter is a proportion, not a

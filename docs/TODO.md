@@ -351,8 +351,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       (sound 0 to one refresh ahead) and the sink. Measure on a Wayland session with `wp_presentation` feedback and
       a real sink's reported latency; if the sound leads by more than half a frame, draw the picture that much ahead
       (`video-timing-offset`, 0 now).
-- [ ] `src/player/tests/transition.rs::handoff_no_seam` failed once in a whole-suite run ("B's frame went 18 → 23 over
-      3.7 ms", allowed 2) and passed its retry and 20 of 20 alone: find out whether B really jumps under load.
 - [ ] `src/player/tests/api.rs::crash_never_touches_other_outputs` failed in two whole-suite runs on a busy machine,
       each time another way (a frame held 136 ms, then 21.6 frames/s against 30 around a kill; the loop 8.4 ms busy
       against 5), and passed 10 of 10 alone before and after loops became pass lists: find out whether a killed scene

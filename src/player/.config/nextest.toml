@@ -30,6 +30,7 @@ test(=a_fast_speed_the_decoder_cant_sustain_skips_frames_evenly)
 | test(=a_scene_workers_crash_never_drops_another_outputs_tone)
 | test(=align_end_hands_off_as_a_last_frame_ends)
 | test(=crash_never_touches_other_outputs)
+| test(=handoff_no_seam)
 '''
 threads-required = "num-test-threads"
 priority = -100
@@ -41,6 +42,7 @@ test(=a_fast_speed_the_decoder_cant_sustain_skips_frames_evenly)
 | test(=a_scene_workers_crash_never_drops_another_outputs_tone)
 | test(=align_end_hands_off_as_a_last_frame_ends)
 | test(=crash_never_touches_other_outputs)
+| test(=handoff_no_seam)
 '''
 run-wrapper = "when-quiet"
 
