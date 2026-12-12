@@ -27,6 +27,14 @@ layer-shell client". Guard for everything below: `scripts/test-switcher.sh`.
 - List what Ctrl+Tab steps through in `SwitcherOps.List`'s `playlists`: that list first, then each saved playlist A to
   Z in its own order (the bar's own saved one not again). Enter on a saved playlist's card names it
   (`switcher-pick <path> <name>`): it goes into the bar and plays from the card (`AppOps.PlayNamedPlaylist`'s `from`).
+- Keep the view, the grid's tab, the playlist and what each key does in `model.rs` (pure, unit-tested): Down from the
+  strip opens the fullscreen grid of the same playlist on the same card; there the arrows move both ways, Up from the
+  top row or Esc goes back to the strip (Esc again closes), Down on the last row wraps to the top; Tab / Shift+Tab
+  switch Playlist and Library (by recent, the playlist's cards marked); Ctrl+Tab / Ctrl+Shift+Tab step through
+  `playlists`, round, in both views. A switch keeps the card where the new list has it. Typing in the Playlist tab
+  finds only its own cards; the strip and the Library tab search the library. A held Up stops at the top row and a
+  held Esc never closes after closing the grid. Text from outside the keys (an input method's commit) goes through
+  `App::typed`, as a key's.
 - Enter fades it out and gives the keyboard back at once, then waits for the pick: a pick that fails brings it back
   with the CLI's reason. One switcher at a time (`$XDG_RUNTIME_DIR/liascape-switcher.lock`); running it again closes it.
 - Open the lock without following a link, and without `XDG_RUNTIME_DIR` only in a folder of this user's own that no one
@@ -45,7 +53,9 @@ layer-shell client". Guard for everything below: `scripts/test-switcher.sh`.
   wlroots' headless outputs, 10-bit on a 10-bit monitor); open on the dim alone when the compositor has no screencopy or
   the copy takes longer than `CAPTURE_WAIT_MS` (a later copy could hold the switcher's own dim).
 - Follow the app's look from `switcher-list`'s `look`, live (settings.json watched while open): the theme's colours,
-  glow on/off, motion (the carousel's `--spring-soft` glide and staggered rise; off: only `FADE_MS` opacity fades),
+  glow on/off, motion (the carousel's `--spring-soft` glide and staggered rise, the grid's rise staggered from the
+  picked card, its row scroll and the tabs' underline gliding, the search box gliding between the strip and the grid;
+  off: only `FADE_MS` opacity fades),
   or the desktop's reduce-motion (`desktop_motion.rs`: the settings portal's `enable-animations`, else KDE's
   `AnimationDurationFactor` 0, the user's `kdeglobals` over the `XDG_CONFIG_DIRS` ones; read once at start off the loop,
   bounded to 250 ms, no answer = motion),
@@ -54,6 +64,12 @@ layer-shell client". Guard for everything below: `scripts/test-switcher.sh`.
   `glFenceSync` stub needs `opengl-pbo=no`), FLIP_Y 0, the render context dropped with GL current before its core, cores
   closed on `sources::reaper`, a half-opened one too (`tiles.rs` `release`). Open one core per frame, only after the
   first frame with the carousel, so the open never waits on a shader compile.
+- Show the grid's cards from their stills (`stills.rs`: a JPEG or PNG decoded and scaled to cover the card on two
+  worker threads, uploaded as a plain texture, all of them under `BUDGET_BYTES`), never a core per card: only the
+  picked card plays live (`tiles.rs`), and once the grid is in the strip's other cores close, one a frame
+  (`Tiles::close_unwanted`). Ask only for the cards in view and the rows beside them, the picked card's first; lay
+  out at most `NEW_TITLES` new card titles a frame (`src/player/src/bin/liascape-switcher/app/grid.rs`), so the
+  grid shows within a frame of Down.
 - Map font files (`text.rs` `map`), never read one whole: a fallback face (a 20-40 MB CJK font) loads on the loop the
   first time a title needs it.
 - Shape every title before it is drawn (`text.rs` `shape_line`): bidi runs from `unicode-bidi` in visual order, each
@@ -66,4 +82,6 @@ layer-shell client". Guard for everything below: `scripts/test-switcher.sh`.
 
 ## Trace
 - `LIASCAPE_SWITCHER_TRACE=1` prints one JSON line per event on stderr (`shown` with `wall_ms`, `selected`, `query`,
-  `pick`, `picked`, `look`, `close`); the test drives and times the switcher by them. Rename one only with the test.
+  `view` (the view, tab, playlist, columns, titles, marks), `grid_shown` with `wall_ms`, `frame` (with its `cores`
+  and `stills`), `pick`, `picked`, `look`, `close`); the test drives and times the switcher by them. Rename one only
+  with the test.

@@ -28,8 +28,8 @@ use smithay_client_toolkit as sctk;
 
 use crate::anim::{self, Spring, ease_out, progress, spring_soft_at};
 use crate::data::{self, Listing, Look};
-use crate::layout::{Geo, REACH};
-use crate::model::Model;
+use crate::layout::{Geo, REACH, Rect};
+use crate::model::{Model, Step, Tab, View};
 use crate::render::{Card, Renderer, Texture, delete_texture, hex, pm, texture, texture_of};
 use crate::stills::Stills;
 use crate::text::{self, Fonts, Weight};
@@ -83,6 +83,24 @@ struct LabelTex {
     text_w: f32,
 }
 
+/// Where a label is kept: a fixed place (the header, the picked title, the query) or a grid card's title, one per
+/// item (the grid shows dozens at once).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Slot {
+    Fixed(&'static str),
+    Card(usize),
+}
+
+impl From<&'static str> for Slot {
+    fn from(s: &'static str) -> Slot {
+        Slot::Fixed(s)
+    }
+}
+
+const ICON: Slot = Slot::Fixed("icon");
+
+mod grid;
+
 pub struct App {
     pub conn: Connection,
     pub qh: QueueHandle<App>,
@@ -111,14 +129,13 @@ pub struct App {
     pub dirty: bool,
 
     pub model: Option<Model>,
-    pub mode: String,
     pub look: Option<Look>,
     /// The desktop asks for less motion (`desktop_motion`; None until read): fades, as with "Smooth window animations"
     /// off.
     pub reduce_motion: Option<bool>,
     pub list_err: Option<String>,
     pub fonts: Option<Fonts>,
-    labels: HashMap<&'static str, LabelTex>,
+    labels: HashMap<Slot, LabelTex>,
     pub tiles: Tiles,
     /// The grid's still pictures (no core per card).
     stills: Stills,
@@ -136,6 +153,16 @@ pub struct App {
     stepped_at: f64,
     /// What the strip showed before the swap (its cards, where it stood, the picked one): it fades out under the new.
     swap_from: Option<(Vec<usize>, f32, usize)>,
+    /// When the strip and the grid last traded places (ms).
+    view_at: Option<f64>,
+    /// The grid's scroll, in rows (glides with motion on).
+    grid_y: Spring,
+    /// The tabs' underline: 0 under the playlist's tab, 1 under the Library's.
+    tab_x: Spring,
+    /// The grid's first frame since it opened has been traced (`grid_shown`).
+    grid_traced: bool,
+    /// The tabs as last drawn, for a click.
+    tab_rects: [Option<Rect>; 2],
     last_frame: Option<f64>,
     /// The loop's work on the previews' frames since the last frame (ms): the trace's `frame` counts it with the frame's own.
     tiles_ms: f64,
@@ -208,7 +235,6 @@ impl App {
             frame_pending: false,
             dirty: true,
             model: None,
-            mode: String::new(),
             look: None,
             reduce_motion: None,
             list_err: None,
@@ -225,6 +251,11 @@ impl App {
             swap_at: None,
             stepped_at: f64::NEG_INFINITY,
             swap_from: None,
+            view_at: None,
+            grid_y: Spring::soft(0.0),
+            tab_x: Spring::soft(0.0),
+            grid_traced: true,
+            tab_rects: [None; 2],
             last_frame: None,
             tiles_ms: 0.0,
             hover: None,
@@ -268,7 +299,6 @@ impl App {
     pub fn msg(&mut self, m: Msg) {
         match m {
             Msg::Listing(Ok(l)) => {
-                self.mode = l.mode.clone();
                 self.look = Some(l.look.clone());
                 let m = Model::new(l);
                 self.pos.snap(m.sel as f64);
@@ -412,9 +442,25 @@ impl App {
         self.opened_at.is_some_and(|t| now - t < open_len)
             || self.closing_at.is_some()
             || !self.pos.settled()
+            || !self.grid_y.settled()
+            || !self.tab_x.settled()
+            || self.view_at.is_some_and(|t| now - t < anim::VIEW_MS + 6.0 * anim::STAGGER_MS + 300.0)
             || self.swap_at.is_some_and(|t| now - t < anim::SWAP_MS.max(anim::FADE_MS))
             || self.more_tiles
             || matches!(&self.capture, Capture::Done { at, .. } if now - at < fade)
+    }
+
+    /// How far the grid has come in: 0 the strip alone, 1 the grid alone; between, the two trade places (eased in
+    /// `VIEW_MS` with motion on, a linear `FADE_MS` cross-fade off).
+    fn grid_amount(&self, now: f64) -> f32 {
+        let Some(m) = &self.model else { return 0.0 };
+        let motion = self.motion();
+        let p = self
+            .view_at
+            .map(|t| progress(now, t, if motion { anim::VIEW_MS } else { anim::FADE_MS }))
+            .unwrap_or(1.0);
+        let p = (if motion { ease_out(p) } else { p }) as f32;
+        if m.view == View::Grid { p } else { 1.0 - p }
     }
 
     // ------------------------------------------------------------------ input
@@ -427,6 +473,9 @@ impl App {
             return;
         }
         let ctrl = self.mods.ctrl;
+        // Shift+Tab arrives as ISO_Left_Tab, Ctrl+Shift+Tab too on most keymaps
+        let back = self.mods.shift || ev.keysym == Keysym::ISO_Left_Tab;
+        let cols = self.geo().grid().cols;
         let Some(m) = &mut self.model else {
             if ev.keysym == Keysym::Escape {
                 self.close();
@@ -434,13 +483,47 @@ impl App {
             return;
         };
         let before = (m.shown.clone(), m.sel, m.query.clone());
+        let place = (m.view, m.tab, m.pl);
+        let grid = m.view == View::Grid;
+        // Guard for every path below: scripts/test-switcher.sh § drive "the grid: …"
         match ev.keysym {
+            // a held Esc never closes the switcher after it closed the grid
+            Keysym::Escape if repeat => return,
+            Keysym::Escape if grid => {
+                m.close_grid();
+            }
             Keysym::Escape => return self.close(),
             Keysym::Return | Keysym::KP_Enter if !repeat => return self.pick(),
-            Keysym::Left | Keysym::KP_Left | Keysym::ISO_Left_Tab | Keysym::Up => {
+            Keysym::Tab | Keysym::ISO_Left_Tab if ctrl => {
+                m.next_playlist(if back { -1 } else { 1 });
+            }
+            Keysym::Tab | Keysym::ISO_Left_Tab if grid => {
+                m.next_tab();
+            }
+            Keysym::Left | Keysym::KP_Left if grid => {
+                m.grid_move(-1, 0, cols);
+            }
+            Keysym::Right | Keysym::KP_Right if grid => {
+                m.grid_move(1, 0, cols);
+            }
+            // a held Up stops at the top row: only a press goes back to the strip
+            Keysym::Up | Keysym::KP_Up if grid => {
+                if m.grid_move(0, -1, cols) == Step::ToStrip && !repeat {
+                    m.close_grid();
+                }
+            }
+            Keysym::Down | Keysym::KP_Down if grid => {
+                m.grid_move(0, 1, cols);
+            }
+            Keysym::Down | Keysym::KP_Down => {
+                if !repeat {
+                    m.open_grid();
+                }
+            }
+            Keysym::Left | Keysym::KP_Left | Keysym::ISO_Left_Tab => {
                 m.move_by(-1);
             }
-            Keysym::Right | Keysym::KP_Right | Keysym::Tab | Keysym::Down => {
+            Keysym::Right | Keysym::KP_Right | Keysym::Tab => {
                 m.move_by(1);
             }
             Keysym::Home if m.query.is_empty() => {
@@ -468,14 +551,67 @@ impl App {
                 }
             }
         }
-        self.after_model_change(before);
+        self.after_change(place, before);
     }
 
-    /// Glide (or, with motion off, fade) to the new selection; a new set of cards fades in.
+    /// Text for the search from outside the keyboard's own keys (an input method's commit goes here): typed in
+    /// whatever view shows, as a key's text is.
+    #[allow(dead_code)] // the hook an input method (zwp_text_input_v3) calls
+    pub fn typed(&mut self, text: &str) {
+        let Some(m) = &mut self.model else { return };
+        let before = (m.shown.clone(), m.sel, m.query.clone());
+        let place = (m.view, m.tab, m.pl);
+        m.type_text(text);
+        self.after_change(place, before);
+    }
+
+    /// After a key or a click: the strip and the grid trade places when the view changed, else the cards glide or
+    /// swap ([`Self::after_model_change`]); a new view, tab or playlist is traced (`view`).
+    fn after_change(&mut self, place: (View, Tab, usize), before: (Vec<usize>, usize, String)) {
+        let Some((view, tab, pl, sel)) = self.model.as_ref().map(|m| (m.view, m.tab, m.pl, m.sel)) else {
+            return;
+        };
+        let tab_at = if tab == Tab::Library { 1.0 } else { 0.0 };
+        if view != place.0 {
+            let now = self.now();
+            self.view_at = Some(now);
+            self.swap_at = None;
+            self.swap_from = None;
+            self.hover = None;
+            self.error = None;
+            self.pos.snap(sel as f64);
+            let g = self.geo().grid();
+            self.grid_y.snap(g.follow(sel, 0.0) as f64);
+            self.tab_x.snap(tab_at);
+            self.grid_traced = view != View::Grid;
+            self.stepped_at = now;
+            self.trace_selection();
+            self.dirty = true;
+        } else {
+            if self.motion() {
+                self.tab_x.target = tab_at;
+            } else {
+                self.tab_x.snap(tab_at);
+            }
+            self.after_model_change(before);
+        }
+        if (view, tab, pl) != place {
+            self.trace_view();
+            self.dirty = true;
+        }
+    }
+
+    /// Glide (or, with motion off, fade) to the new selection; a new set of cards fades in. In the grid the scroll
+    /// follows the picked row the same way.
     fn after_model_change(&mut self, before: (Vec<usize>, usize, String)) {
         let Some(m) = &self.model else { return };
         let now = self.now();
-        let from = (before.0.clone(), self.pos.x as f32, before.1);
+        let grid = m.view == View::Grid;
+        let from = (
+            before.0.clone(),
+            if grid { self.grid_y.x as f32 } else { self.pos.x as f32 },
+            before.1,
+        );
         if m.query != before.2 {
             self.trace(
                 "query",
@@ -484,13 +620,27 @@ impl App {
             // the search box's text, at least
             self.dirty = true;
         }
+        let g = self.geo().grid();
         if m.shown != before.0 {
             self.pos.snap(m.sel as f64);
+            self.grid_y.snap(g.follow(m.sel, 0.0) as f64);
             self.swap_at = Some(now);
             self.swap_from = Some(from);
             self.error = None;
         } else if m.sel != before.1 {
-            if self.motion() {
+            if grid {
+                // the strip stands where it comes back to; the grid scrolls only when the picked row would leave it
+                self.pos.snap(m.sel as f64);
+                let to = g.follow(m.sel, self.grid_y.target as f32) as f64;
+                if self.motion() {
+                    self.grid_y.target = to;
+                } else if to != self.grid_y.target {
+                    // motion off: no glide; the grid cross-fades to where it now stands
+                    self.grid_y.snap(to);
+                    self.swap_at = Some(now);
+                    self.swap_from = Some(from);
+                }
+            } else if self.motion() {
                 self.pos.target = m.sel as f64;
             } else {
                 // motion off: no glide; the strip cross-fades to where it now stands
@@ -510,9 +660,28 @@ impl App {
         if let Some(m) = &self.model {
             self.trace(
                 "selected",
-                json!({ "index": m.sel, "title": m.picked().map(|i| i.title.clone()), "mode": self.mode }),
+                json!({
+                    "index": m.sel, "title": m.picked().map(|i| i.title.clone()),
+                    "mode": m.playlists[m.pl].mode, "view": view_name(m.view),
+                }),
             );
         }
+    }
+
+    /// Where the switcher is now: the view, the grid's tab, the playlist, the grid's columns, what it lists and which
+    /// of those the Library tab marks as the playlist's.
+    fn trace_view(&self) {
+        let Some(m) = &self.model else { return };
+        let titles: Vec<&str> = m.shown.iter().map(|&i| m.items[i].title.as_str()).collect();
+        let marked: Vec<usize> = (0..m.shown.len()).filter(|&k| m.in_playlist(m.shown[k])).collect();
+        self.trace(
+            "view",
+            json!({
+                "view": view_name(m.view),
+                "tab": if m.tab == Tab::Library { "library" } else { "playlist" },
+                "playlist": m.playlist_label(), "cols": self.geo().grid().cols, "titles": titles, "marked": marked,
+            }),
+        );
     }
 
     /// Enter: play the picked one. The switcher fades away and gives the keyboard back at once; if it can't play,
@@ -563,22 +732,45 @@ impl App {
     fn card_at(&self, x: f64, y: f64) -> Option<usize> {
         let m = self.model.as_ref()?;
         let s = self.scale.max(1) as f64;
-        self.geo()
-            .hit(self.pos.x as f32, m.shown.len(), (x * s) as f32, (y * s) as f32)
+        let (px, py) = ((x * s) as f32, (y * s) as f32);
+        match m.view {
+            View::Strip => self.geo().hit(self.pos.x as f32, m.shown.len(), px, py),
+            View::Grid => self.geo().grid().hit(self.grid_y.x as f32, m.shown.len(), px, py),
+        }
     }
 
-    /// A left click: the centre card plays, a side one comes to the centre, the search box keeps it open, anywhere
-    /// else closes.
+    /// A left click: the centre card (the grid's picked one) plays, another comes to the centre (is picked), the search
+    /// box keeps it open, a grid tab switches to it; anywhere else the strip closes (the grid stays).
     pub fn click(&mut self, x: f64, y: f64) {
         if self.closing_at.is_some() || self.opened_at.is_none() {
             return;
         }
         let s = self.scale.max(1) as f64;
-        if self.geo().search().contains((x * s) as f32, (y * s) as f32) {
+        let (px, py) = ((x * s) as f32, (y * s) as f32);
+        let Some(view) = self.model.as_ref().map(|m| m.view) else {
+            return self.close();
+        };
+        let g = self.geo();
+        let search = if view == View::Grid { g.grid_search() } else { g.search() };
+        if search.contains(px, py) {
             return;
         }
+        if view == View::Grid
+            && let Some(k) = self.tab_rects.iter().position(|r| r.is_some_and(|r| r.contains(px, py)))
+        {
+            let Some(m) = &mut self.model else { return };
+            let before = (m.shown.clone(), m.sel, m.query.clone());
+            let place = (m.view, m.tab, m.pl);
+            if (k == 1) != (m.tab == Tab::Library) {
+                m.next_tab();
+            }
+            return self.after_change(place, before);
+        }
         let Some(i) = self.card_at(x, y) else {
-            return self.close();
+            if view == View::Strip {
+                self.close();
+            }
+            return;
         };
         let Some(m) = &mut self.model else { return };
         if i == m.sel {
@@ -589,8 +781,8 @@ impl App {
         self.after_model_change(before);
     }
 
-    /// The wheel (either axis): one card a notch (a high-resolution wheel's fractions add up to it) or 40 px of a
-    /// touchpad's scroll.
+    /// The wheel (either axis): one card a notch in the strip, one row in the grid (a high-resolution wheel's fractions
+    /// add up to it), or 40 px of a touchpad's scroll.
     pub fn scroll(&mut self, notches: f64, px: f64) {
         if self.closing_at.is_some() {
             return;
@@ -601,9 +793,10 @@ impl App {
             return;
         }
         self.wheel -= d;
+        let cols = self.geo().grid().cols as i64;
         let Some(m) = &mut self.model else { return };
         let before = (m.shown.clone(), m.sel, m.query.clone());
-        m.move_by(d as i64);
+        m.move_by(d as i64 * if m.view == View::Grid { cols } else { 1 });
         self.after_model_change(before);
     }
 
@@ -612,10 +805,10 @@ impl App {
     /// A label for `slot`, rasterized again only when its text, size or width limit changes.
     #[allow(clippy::too_many_arguments)]
     fn label<'a>(
-        labels: &'a mut HashMap<&'static str, LabelTex>,
+        labels: &'a mut HashMap<Slot, LabelTex>,
         fonts: &mut Option<Fonts>,
         gl: &glow::Context,
-        slot: &'static str,
+        slot: impl Into<Slot>,
         text: &str,
         px: f32,
         weight: Weight,
@@ -623,6 +816,7 @@ impl App {
         shadow: f32,
     ) -> Option<&'a LabelTex> {
         let fonts = fonts.as_mut()?;
+        let slot = slot.into();
         let key = (
             text.to_string(),
             (px * 100.0) as u32,
@@ -630,8 +824,8 @@ impl App {
             max_w as u32,
             (shadow * 100.0) as u32,
         );
-        if labels.get(slot).is_none_or(|l| l.key != key) {
-            if let Some(old) = labels.remove(slot) {
+        if labels.get(&slot).is_none_or(|l| l.key != key) {
+            if let Some(old) = labels.remove(&slot) {
                 delete_texture(gl, old.tex);
             }
             let l = text::label(fonts, text, px, weight, max_w, shadow);
@@ -647,7 +841,7 @@ impl App {
                 },
             );
         }
-        labels.get(slot)
+        labels.get(&slot)
     }
 
     pub fn draw(&mut self) {
@@ -672,16 +866,22 @@ impl App {
         let gl = &self.gfx.gl;
         self.r.begin_window(gl, bw, bh);
         self.dirty = false;
-        if self.motion() {
-            self.pos.step(dt);
-        } else {
-            let t = self.pos.target;
-            self.pos.snap(t);
+        for spring in [&mut self.pos, &mut self.grid_y, &mut self.tab_x] {
+            if motion_on(self.reduce_motion, self.look.as_ref()) {
+                spring.step(dt);
+            } else {
+                let t = spring.target;
+                spring.snap(t);
+            }
         }
 
         let motion = self.motion();
         let entrance = self.entrance_motion();
         let showing = self.opened_at.is_some();
+        // how far the grid has come in (0: the strip alone, 1: the grid alone)
+        let grid_in = self.grid_amount(now);
+        let strip_in = 1.0 - grid_in;
+        let mut grid_focus = None;
         if showing && let Some(look) = self.look.clone() {
             let t = &look.theme;
             let opened = self.opened_at.unwrap_or(now);
@@ -731,10 +931,12 @@ impl App {
                 self.swap_from = None;
             }
             let mut wanted = Vec::new();
-            if let Some(m) = &self.model {
+            if let Some(m) = &self.model
+                && strip_in > 0.0
+            {
                 // a swap draws the strip it replaces first, fading out, then the new one over it, fading in
                 let mut passes = Vec::with_capacity(2);
-                if let Some((shown, pos, sel)) = &self.swap_from {
+                if let Some((shown, pos, sel)) = self.swap_from.as_ref().filter(|_| m.view == View::Strip) {
                     passes.push((shown.as_slice(), *pos, *sel, 1.0 - swap, false));
                 }
                 passes.push((m.shown.as_slice(), self.pos.x as f32, m.sel, swap, true));
@@ -768,7 +970,8 @@ impl App {
                             (0.0, vis)
                         };
                         let mut r = slot.rect;
-                        r.y += rise;
+                        // the grid coming in: the strip sinks away under it (motion on), fading
+                        r.y += rise + if motion { grid_in * 24.0 * s } else { 0.0 };
                         let centre = d.abs() < 0.5;
                         let hovered = current && self.hover == Some(i) && !centre;
                         let tile = self.tiles.get(item);
@@ -804,7 +1007,7 @@ impl App {
                             shadow_a: 0.45,
                             shadow_r: 26.0 * s,
                             shadow_y: 10.0 * s,
-                            opacity: card_a * slot.alpha * pass_a,
+                            opacity: card_a * slot.alpha * pass_a * strip_in,
                         };
                         self.r.card(gl, &card, tex.map(|t| &t.tex));
                         if current && place <= REACH + 1.0 {
@@ -814,6 +1017,8 @@ impl App {
                 }
                 wanted.sort_by(|a, b| a.0.total_cmp(&b.0));
 
+                // the strip's words fade with it as the grid comes in
+                let svis = vis * strip_in;
                 // over the strip: where the list comes from
                 let header = if !m.query.is_empty() {
                     match m.shown.len() {
@@ -822,10 +1027,10 @@ impl App {
                         k => format!("Library · {k} matches"),
                     }
                 } else {
-                    match self.mode.as_str() {
-                        "sequential" => "Playlist".to_string(),
-                        "shuffle" => "Playlist · shuffled".to_string(),
-                        _ => "Library".to_string(),
+                    match m.playlists[m.pl].mode.as_str() {
+                        "library" => "Library".to_string(),
+                        "shuffle" => format!("{} · shuffled", m.playlist_label()),
+                        _ => m.playlist_label(),
                     }
                 };
                 let centre_top = g.mid_y() - ch * 0.5;
@@ -846,8 +1051,8 @@ impl App {
                         &l.tex,
                         x,
                         centre_top - 30.0 * s - l.h * 0.5,
-                        pm(subtext, vis),
-                        pm(shadow_c, 0.9 * vis),
+                        pm(subtext, svis),
+                        pm(shadow_c, 0.9 * svis),
                     );
                 }
 
@@ -862,10 +1067,10 @@ impl App {
                             .and_then(|(shown, _, sel)| shown.get(*sel).copied())
                     };
                     if let Some(i) = old.filter(|&i| i != now_i && swap < 1.0) {
-                        titles.push((i, vis * (1.0 - swap), "title0", "meta0"));
+                        titles.push((i, svis * (1.0 - swap), "title0", "meta0"));
                     }
                     let fade_in = if motion || old == Some(now_i) { 1.0 } else { swap };
-                    titles.push((now_i, vis * fade_in, "title", "meta"));
+                    titles.push((now_i, svis * fade_in, "title", "meta"));
                     for (i, title_a, title_slot, meta_slot) in titles {
                         let it = &m.items[i];
                         let mut y = g.title_top();
@@ -945,14 +1150,21 @@ impl App {
                             &l.tex,
                             (g.w - l.text_w) * 0.5 - l.pad,
                             g.mid_y() - l.h * 0.5,
-                            pm(subtext, vis),
-                            pm(shadow_c, vis),
+                            pm(subtext, svis),
+                            pm(shadow_c, svis),
                         );
                     }
                 }
+            }
 
-                // the search box: always where typing goes
-                let b = g.search();
+            // the grid, over the strip as it comes in
+            if grid_in > 0.0 {
+                grid_focus = self.draw_grid(&look, now, vis, grid_in);
+            }
+            let gl = &self.gfx.gl;
+            if let Some(m) = &self.model {
+                // the search box: always where typing goes, under the strip or atop the grid
+                let (b, vis) = search_place(g, grid_in, motion, vis);
                 let focus_glow = look.glows;
                 let boxc = Card {
                     border_w: 1.5 * s,
@@ -980,7 +1192,7 @@ impl App {
                 let tx = b.x + 16.0 * s + icon + 10.0 * s;
                 let room = b.x + b.w - 16.0 * s - tx;
                 let (q, qc) = if m.query.is_empty() {
-                    ("Search library…".to_string(), muted)
+                    (search_hint(m), muted)
                 } else {
                     (m.query.clone(), text_c)
                 };
@@ -1058,15 +1270,26 @@ impl App {
                 }
             }
 
-            // the previews, nearest first: one core opens a frame
-            let want: Vec<(usize, Vec<String>)> = wanted
+            // the previews, nearest first: one core opens a frame; the grid plays its picked card alone, and once the
+            // strip has gone its other cores close, one a frame
+            let mut want: Vec<(usize, Vec<String>)> = wanted
                 .iter()
                 .filter_map(|&(_, item)| self.model.as_ref().map(|m| (item, m.items[item].preview.order())))
                 .collect();
+            if let Some(item) = grid_focus.filter(|i| !want.iter().any(|w| w.0 == *i))
+                && let Some(m) = &self.model
+            {
+                want.insert(0, (item, m.items[item].preview.order()));
+            }
             if self.shown_logged {
                 let t = self.now();
-                let resting = now - self.stepped_at >= anim::SCROLL_REST_MS && (self.pos.x - self.pos.target).abs() < 0.5;
+                let resting = now - self.stepped_at >= anim::SCROLL_REST_MS
+                    && (self.pos.x - self.pos.target).abs() < 0.5
+                    && (self.grid_y.x - self.grid_y.target).abs() < 0.5;
                 self.tiles.want(gl, &want, resting);
+                if grid_in >= 1.0 && self.tiles.close_unwanted(gl) {
+                    self.dirty = true;
+                }
                 want_ms = self.now() - t;
             }
             self.more_tiles = want.iter().any(|(i, f)| !f.is_empty() && self.tiles.get(*i).is_none());
@@ -1079,28 +1302,34 @@ impl App {
         let surface = self.layer.wl_surface().clone();
         surface.frame(&self.qh, FrameCallbackData(surface.clone()));
         surface.set_buffer_scale(self.scale.max(1));
-        match win.swap(&self.gfx) {
-            Ok(()) => self.frame_pending = true,
-            Err(e) => eprintln!("liascape-switcher: {e}"),
+        if let Some(win) = &self.win {
+            match win.swap(&self.gfx) {
+                Ok(()) => self.frame_pending = true,
+                Err(e) => eprintln!("liascape-switcher: {e}"),
+            }
         }
         // how long the loop worked for this frame (its drawing and the previews' since the last), and the wait since
         // the last: the fast-scroll bound reads them (Guard: scripts/test-switcher.sh § drive "a fast scroll")
         let r1 = |v: f64| (v * 10.0).round() / 10.0;
         self.trace(
             "frame",
-            json!({ "work_ms": r1(self.now() - now + self.tiles_ms), "tiles_ms": r1(self.tiles_ms + want_ms), "gap_ms": gap.map(r1) }),
+            json!({
+                "work_ms": r1(self.now() - now + self.tiles_ms), "tiles_ms": r1(self.tiles_ms + want_ms), "gap_ms": gap.map(r1),
+                "cores": self.tiles.count(), "stills": self.stills.count(),
+            }),
         );
         self.tiles_ms = 0.0;
+        // the grid's first frame: how long Down took to show it (Guard: scripts/test-switcher.sh § drive "the grid opens")
+        if showing && grid_in > 0.0 && !self.grid_traced {
+            self.grid_traced = true;
+            self.trace("grid_shown", json!({ "wall_ms": wall_ms() }));
+        }
         if showing && !self.shown_logged {
             self.shown_logged = true;
-            let wall = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_millis() as u64)
-                .unwrap_or(0);
             let items = self.model.as_ref().map(|m| m.shown.len());
             self.trace(
                 "shown",
-                json!({ "wall_ms": wall, "capture": self.capture_name(), "items": items }),
+                json!({ "wall_ms": wall_ms(), "capture": self.capture_name(), "items": items }),
             );
             self.dirty = true; // the previews start opening on the next frame
         }
@@ -1117,19 +1346,19 @@ impl App {
     }
 
     fn icon<'a>(
-        labels: &'a mut HashMap<&'static str, LabelTex>,
+        labels: &'a mut HashMap<Slot, LabelTex>,
         gl: &glow::Context,
         size: u32,
     ) -> Option<&'a LabelTex> {
         let key = (String::new(), size, Weight::Regular, 0, 0);
-        if labels.get("icon").is_none_or(|l| l.key != key) {
-            if let Some(old) = labels.remove("icon") {
+        if labels.get(&ICON).is_none_or(|l| l.key != key) {
+            if let Some(old) = labels.remove(&ICON) {
                 delete_texture(gl, old.tex);
             }
             let l = text::search_icon(size);
             let tex = texture(gl, l.w, l.h, glow::RG8, glow::RG, Some(&l.data));
             labels.insert(
-                "icon",
+                ICON,
                 LabelTex {
                     key,
                     tex,
@@ -1139,7 +1368,7 @@ impl App {
                 },
             );
         }
-        labels.get("icon")
+        labels.get(&ICON)
     }
 
     /// The copied desktop is in: upload it and blur it.
@@ -1200,6 +1429,52 @@ pub fn upload_format(f: wl_shm::Format) -> Option<(usize, u32, u32)> {
         F::Xbgr2101010 | F::Abgr2101010 => (4, glow::RGBA, glow::UNSIGNED_INT_2_10_10_10_REV),
         _ => return None,
     })
+}
+
+/// The wall clock in ms, for the trace's open times (compared with the test's own clock).
+fn wall_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn view_name(v: View) -> &'static str {
+    match v {
+        View::Strip => "strip",
+        View::Grid => "grid",
+    }
+}
+
+/// The search box's place and fade `grid_in` of the way to the grid: with motion on it glides from under the strip to
+/// the grid's top (one box, one caret); off, it fades out at one place and in at the other.
+fn search_place(g: Geo, grid_in: f32, motion: bool, vis: f32) -> (Rect, f32) {
+    let (a, b) = (g.search(), g.grid_search());
+    if motion {
+        let mix = |x: f32, y: f32| (x + (y - x) * grid_in).round();
+        (
+            Rect {
+                x: mix(a.x, b.x),
+                y: mix(a.y, b.y),
+                w: mix(a.w, b.w),
+                h: mix(a.h, b.h),
+            },
+            vis,
+        )
+    } else if grid_in < 0.5 {
+        (a, vis * (1.0 - 2.0 * grid_in))
+    } else {
+        (b, vis * (2.0 * grid_in - 1.0))
+    }
+}
+
+/// The empty search box's words: what typing searches there.
+fn search_hint(m: &Model) -> String {
+    if m.view == View::Grid && m.tab == Tab::Playlist {
+        format!("Search {}…", m.playlist_label())
+    } else {
+        "Search library…".to_string()
+    }
 }
 
 fn is_picture(path: &str) -> bool {

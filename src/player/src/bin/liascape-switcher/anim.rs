@@ -11,6 +11,9 @@ pub const OPEN_MS: f64 = 260.0;
 pub const CLOSE_MS: f64 = 160.0;
 /// Each card further from the centre starts its rise this much later.
 pub const STAGGER_MS: f64 = 28.0;
+/// The strip and the grid trading places (motion on: the strip sinks away as the grid's cards rise in, staggered from
+/// the picked one; off: a `FADE_MS` cross-fade).
+pub const VIEW_MS: f64 = 240.0;
 /// A preview's first frame fades in over this (motion on; `FADE_MS` off).
 pub const PREVIEW_FADE_MS: f64 = 180.0;
 /// The carousel's content changing under a search: the old strip fades out as the new fades in.

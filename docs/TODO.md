@@ -15,18 +15,10 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
          the loop's frame in the debug build (`scripts/test-switcher.sh` § drive, the fast-scroll trace), so the strip
          drops a frame or two as it lands. Create and initialize each libmpv core off the loop and only make its render
          context there (`src/player/src/bin/liascape-switcher/tiles.rs` `open`).
-       - Then a grid (owner decisions, in this order):
-         1. Down from the strip opens a fullscreen grid of the current playlist in timeline order, the current one
-            focused. The arrows move in two directions, Enter plays, typing searches. Up from the top row, or Esc, goes
-            back to the strip; Esc again closes.
-         2. Tab switches the grid between Playlist and Library: two labels at the top, the current one lit; Shift+Tab
-            goes back. Library is sorted by recent and marks the cards that are in the playlist.
-         3. Down on the last row wraps to the top.
-         4. Ctrl+Tab switches between playlists, in the strip and the grid alike; Ctrl+Shift+Tab goes back.
-         It opens as fast as the strip (under 300 ms) and loads the grid lazily. Only the focused card plays live; the
-         others show their stills or short preview clips as the Library does, within a VRAM bound. It follows
-         reduce-motion, the theme, the title shaping and the input method. Every key path is guarded in
-         `scripts/test-switcher.sh`; `.claude/rules/player/switcher.md` is updated in the same commits.
+       - The grid shows only a plain card where an item has no JPEG or PNG still (only a GIF, a WebP or a clip): show
+         a first frame of it there, as the Library does, within the grid's VRAM bound.
+       - Typing through an input method (Japanese, Chinese, Korean) reaches the grid's search box too once that work
+         lands: its commits through `App::typed`, its candidate window at the box wherever it is drawn.
 36. [ ] (owner) The playlist's Play still feels slow, in your own window: the bar's Play now shows "Starting" within a
        frame of the press, and a Play of a library-sized playlist reaches the player in ~50 ms, not ~3 s. Both were measured
        in a private window over a copy of the library (`node scripts/bench-live-ui.mjs play`: Vite dev and built UI, shuffle,

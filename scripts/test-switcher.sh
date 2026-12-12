@@ -18,8 +18,14 @@
 #            card plays it; the wheel (a mouse on another seat come and gone meanwhile); `liascape switcher` again closes
 #            the open one; a theme changed in settings.json while open
 #            shows at once; the screen dimmed, the centre card in the theme's accent, nothing left once closed; a fast
-#            scroll (30 steps 20 ms apart over 40 previews): while it moves each frame's work under a 60 Hz frame, none two
-#            frames apart.
+#            scroll (30 steps 20 ms apart over 40 previews): while it moves each frame's work under a 60 Hz frame, none
+#            two frames apart; the grid: Down opens the playlist in its order on the strip's card, its first frame under 300 ms from the
+#            key; Right / Down / Up move, Down on the last row wraps to the top, Up from the top row goes back to the
+#            strip; typing finds the playlist's own cards; a click picks a card; Tab shows the library by recent with
+#            the playlist's cards marked, Shift+Tab goes back; Ctrl+Tab / Ctrl+Shift+Tab step through the playlists (in
+#            the strip too, where Enter then plays that saved playlist from its card); at rest one core plays (the
+#            picked card's), the others show their stills; Esc goes back to the strip, Esc again closes; motion off it
+#            still opens (a mid-fade screenshot to judge).
 # Runs in its own network namespace (`unshare -rnm` + `scripts/test-netns.sh --own-uid`), a temp HOME + XDG dirs, a
 # private headless liascape-player (no audio) and a private headless Sway. Never the desktop's compositor or player.
 #
@@ -497,6 +503,90 @@ PY
     ok "drive: a fast scroll: each frame's work under a 60 Hz frame (max ${wmax} ms), none two frames apart"
   else bad "drive: a fast scroll: a frame's work up to ${wmax} ms (previews ${tmax}), $slow frames over two 60 Hz frames apart"; fi
   key Escape; gone >/dev/null
+
+  # The grid (Down from the strip): a bar of ten of the many cards (sequential, nothing of it playing), the saved
+  # playlists of § list besides (Alpha, Beta, Mine); every many card with a still of its own. The look most people
+  # see (the dark theme, glow on) for its screenshots: the light theme and glow off are § drive's above.
+  settings '.Theme = "Catppuccin Mocha" | .Glows = true'
+  for c in 0:red 1:green 2:blue 3:yellow; do
+    ffmpeg -nostdin -loglevel error -y -f lavfi -i "color=c=${c#*:}:size=320x180" -frames:v 1 "$T/still${c%%:*}.jpg"
+  done
+  for k in $(seq 1 40); do n=$(printf 'many%02d' "$k"); cp "$T/still$((k % 4)).jpg" "$LIB/$n/$n.jpg"; done
+  bar 0 $(for k in $(seq 1 10); do P "$(printf 'many%02d' "$k")"; done)
+  ten=$(for k in $(seq 1 10); do printf 'Many %02d,' "$k"; done); ten=${ten%,}
+  many() { printf 'Many %02d' "$1"; }
+  sel() { evs '.ev == "selected"' | tail -1 | jq -r .title; }
+  open; ev '.ev == "shown"' 10 >/dev/null; sleep 0.5
+  t0=$(ms); key Down
+  v=$(ev '.ev == "view"' 3); gs=$(ev '.ev == "grid_shown"' 3)
+  check "drive: the grid: Down opens the playlist in its order, on the strip's card" \
+    "$(jq -r '"\(.view) \(.tab) \(.titles | join(","))"' <<<"$v") / $(sel)" "grid playlist $ten / Many 01"
+  gms=$(( $(jq -r '.wall_ms // 0' <<<"$gs" 2>/dev/null || echo 0) - t0 ))
+  if [ "$gms" -gt 0 ] && [ "$gms" -lt 300 ]; then ok "drive: the grid opens in ${gms} ms (under 300)"
+  else bad "drive: the grid took ${gms} ms from Down to its first frame, want under 300"; fi
+  NC=$(jq -r '.cols // 0' <<<"$v")
+  if [ "$NC" -lt 2 ] || [ "$NC" -ge 10 ]; then bad "drive: the grid has $NC columns for ten cards: its two directions prove nothing"; fi
+  sleep 0.6; shot grid
+  check "drive: the grid: Right → the next card" "$(after '.ev == "selected"' key Right | jq -r .title)" "Many 02"
+  check "drive: …Down → a row down" "$(after '.ev == "selected"' key Down | jq -r .title)" "$(many $((2 + NC)))"
+  check "drive: …Up → a row up" "$(after '.ev == "selected"' key Up | jq -r .title)" "Many 02"
+  # down to the last row (a shorter one: its last card), then once more: the top row, the same column
+  at=1; for _ in $(seq 1 $((9 / NC))); do after '.ev == "selected"' key Down >/dev/null; at=$(( at + NC > 9 ? 9 : at + NC )); done
+  check "drive: …Down to the last row" "$(sel)" "$(many $((at + 1)))"
+  check "drive: …Down on the last row wraps to the top" "$(after '.ev == "selected"' key Down | jq -r .title)" "$(many $((at % NC + 1)))"
+  check "drive: …Up from the top row → the strip, on the grid's card" \
+    "$(after '.ev == "view"' key Up | jq -r .view) $(sel)" "strip $(many $((at % NC + 1)))"
+  after '.ev == "view"' key Down >/dev/null
+  wtype many
+  # (the library holds 40 "Many" cards: only the playlist's ten are found, in the library's order)
+  check "drive: the grid: typing searches the playlist's own cards" \
+    "$(ev '.ev == "query" and .q == "many"' 3 | jq -r '.titles | sort | join(",")')" "$ten"
+  wtype -k BackSpace -k BackSpace -k BackSpace -k BackSpace; ev '.ev == "query" and .q == ""' 3 >/dev/null
+  # the first row's third card (Many 02 is picked), from the layout (layout.rs Grid: 48 px sides, 22 px gaps, 16:9,
+  # the cards from y 144)
+  read -r gx gy <<<"$(python3 -I -c "
+import math; w, c = $W, $NC; cw = math.floor((w - 96 - 22 * (c - 1)) / c); left = round((w - (c * cw + (c - 1) * 22)) / 2)
+print(int(left + 2 * (cw + 22) + cw / 2), int(144 + round(cw * 9 / 16) / 2))")"
+  ptr move "$gx" "$gy"
+  check "drive: the grid: a click on a card picks it" "$(after '.ev == "selected"' ptr click | jq -r .title)" "Many 03"
+  libtitles=$(list | jq -r '[.items[:.library][].title] | join(",")')
+  v=$(after '.ev == "view"' key Tab)
+  check "drive: the grid: Tab → the Library by recent" "$(jq -r '"\(.tab) \(.titles | join(","))"' <<<"$v")" "library $libtitles"
+  check "drive: …the playlist's cards marked" "$(jq -r '[.marked[] as $k | .titles[$k]] | sort | join(",")' <<<"$v")" "$ten"
+  sleep 0.6; shot grid-library
+  check "drive: …Shift+Tab → the playlist again" "$(after '.ev == "view"' wtype -M shift -k Tab -m shift | jq -r .tab)" playlist
+  check "drive: the grid: Ctrl+Tab → the next playlist, in its order" \
+    "$(after '.ev == "view"' wtype -M ctrl -k Tab -m ctrl | jq -r '"\(.view) \(.playlist): \(.titles | join(","))"')" \
+    "grid Alpha: City Rain,Beach Sunset,Aurora Night"
+  check "drive: …Ctrl+Shift+Tab → back" "$(after '.ev == "view"' wtype -M ctrl -M shift -k Tab -m shift -m ctrl | jq -r .playlist)" Playlist
+  # at rest: the picked card's preview is the one core left open (the strip's close one a frame), the rest stills
+  sleep 1.5
+  check "drive: the grid: only the picked card plays live, the others show their stills" \
+    "$(evs '.ev == "frame"' | tail -1 | jq -r '"cores=\(.cores) stills=\(.stills > 4)"')" "cores=1 stills=true"
+  check "drive: the grid: Esc → the strip" "$(after '.ev == "view"' key Escape | jq -r .view) $(gone 1)" "strip still open"
+  key Escape
+  check "drive: …Esc again closes" "$(gone)" "exit 0"
+
+  # motion off: the grid fades in, nothing moves (screenshot grid-fade, mid-fade, to judge by eye)
+  settings '.Morphs = false'
+  open; ev '.ev == "shown"' 10 >/dev/null; sleep 0.4
+  key Down; sleep 0.05; shot grid-fade
+  check "drive: motion off: Down still opens the grid" "$(ev '.ev == "view"' 3 | jq -r .view)" grid
+  key Escape; key Escape; gone >/dev/null
+  settings '.Morphs = true'
+
+  # Ctrl+Tab in the strip, then Enter: that saved playlist into the bar, playing from the strip's card
+  PA=$(list | jq -r '(.playlists[] | select(.name == "Alpha")) as $p | .items[$p.list[$p.start]].path')
+  open; ev '.ev == "shown"' 10 >/dev/null; sleep 0.3
+  check "drive: the strip: Ctrl+Tab → the next playlist" "$(after '.ev == "view"' wtype -M ctrl -k Tab -m ctrl | jq -r '"\(.view) \(.playlist)"')" "strip Alpha"
+  check "drive: …Ctrl+Shift+Tab → back" \
+    "$(after '.ev == "view"' wtype -M ctrl -M shift -k Tab -m shift -m ctrl | jq -r '"\(.view) \(.playlist)"')" "strip Playlist"
+  after '.ev == "view"' wtype -M ctrl -k Tab -m ctrl >/dev/null
+  key Return
+  check "drive: …Enter plays that playlist from its card" "$(ev '.ev == "pick"' 3 | jq -r '"\(.playlist) \(.path)"') $(gone 15)" "Alpha $PA exit 0"
+  check "drive: …the bar is that playlist, the player shows the card" \
+    "$(jq -r .Name "$C/playlist_state.json" 2>/dev/null) $(waitshown "$PA" && echo yes || echo "no ($(shown))")" "Alpha yes"
+  "$CLI" stop-playlist >/dev/null 2>&1
   exec 7>&- 8<&-
   gentle "$PP"; gentle "$KP"
 fi

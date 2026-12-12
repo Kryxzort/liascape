@@ -71,7 +71,7 @@ impl Stills {
         self.done.get(&item)
     }
 
-    pub fn len(&self) -> usize {
+    pub fn count(&self) -> usize {
         self.done.len()
     }
 
@@ -305,8 +305,8 @@ fn cover(src: &[u8], sw: usize, sh: usize, w: usize, h: usize) -> Vec<u8> {
             for sy in ya..yb {
                 for sx in xa..xb {
                     let p = (sy * sw + sx) * 3;
-                    for c in 0..3 {
-                        sum[c] += src[p + c] as u32;
+                    for (c, v) in sum.iter_mut().enumerate() {
+                        *v += src[p + c] as u32;
                     }
                 }
             }

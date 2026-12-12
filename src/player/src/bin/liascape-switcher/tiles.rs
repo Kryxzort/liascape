@@ -65,6 +65,22 @@ impl Tiles {
         self.tiles.iter().find(|t| t.item == item)
     }
 
+    /// The cores open (the trace's `cores`: the grid keeps one).
+    pub fn count(&self) -> usize {
+        self.tiles.len()
+    }
+
+    /// Close one core the last `want` didn't name (the grid plays only its picked card live; one a frame, as they open,
+    /// so leaving the strip never closes a dozen render contexts in one frame). Whether one closed.
+    pub fn close_unwanted(&mut self, gl: &glow::Context) -> bool {
+        let Some(at) = self.tiles.iter().position(|t| t.used != self.tick) else {
+            return false;
+        };
+        let t = self.tiles.swap_remove(at);
+        close(gl, t);
+        true
+    }
+
     /// Cards are drawn from textures this size (px; the centre card's): a change re-renders each one's frame.
     pub fn set_size(&mut self, gl: &glow::Context, w: u32, h: u32) {
         let (w, h) = (w.max(16), h.max(9));
