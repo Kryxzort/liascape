@@ -28,6 +28,7 @@ import { Tip } from "./Tip";
 import { magnetRef } from "./magnet";
 import { useRemoval } from "./itemRemoval";
 import { useWsSubState } from "./wsSubState";
+import { SwapText } from "./SwapText";
 
 const VIDEO_RE = /\.(mp4|webm|mov|mkv|avi)$/i;
 // how long an asked "Download without subscribing" route stays good when nothing it hangs on changed here (a settings change in
@@ -567,7 +568,7 @@ export function ItemSide({ tab, w, lib, libTargets, hide, clearSel, onRemoved, o
                   aria-disabled={subOff || ownBtn.value.prog || ownBtn.closing ? true : undefined} title={subOff ?? "Steam keeps it up to date"}
                   onClick={subOff || ownBtn.value.prog || ownBtn.closing ? undefined : () => void subscribe(ownBtn.value!.id, ownBtn.value!.title)}>
                   {ownBtn.value.prog ? <LoaderCircle size={15} className="side-sub-spin" /> : <CloudDownload size={15} />}
-                  {ownBtn.value.prog ? "Subscribing…" : "Subscribe"}</button>
+                  <SwapText value={ownBtn.value.prog ? "Subscribing…" : "Subscribe"} /></button>
               )}
             </>
           ) : w && (
@@ -581,7 +582,7 @@ export function ItemSide({ tab, w, lib, libTargets, hide, clearSel, onRemoved, o
                   aria-disabled={unsubOff || busy || steamUnsub.value.pending || steamUnsub.closing ? true : undefined}
                   title={unsubOff ?? "Steam removes its files"} onClick={unsubOnly}>
                   {steamUnsub.value.pending ? <LoaderCircle size={15} className="side-sub-spin" /> : <CloudOff size={15} />}
-                  {steamUnsub.value.pending ? "Unsubscribing…" : "Unsubscribe"}</button>
+                  <SwapText value={steamUnsub.value.pending ? "Unsubscribing…" : "Unsubscribe"} /></button>
               )}
             </>
           )}

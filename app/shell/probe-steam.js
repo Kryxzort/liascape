@@ -1261,9 +1261,12 @@ app.whenReady().then(async () => {
       await clickSel(`[data-unsubscribe-steam]`); await sleep(300);
       let got = (await calls()).slice(n0);
       if (got.length !== 1 || got[0].p !== "/workshop/unsubscribe" || got[0].body?.workshopId !== "930000") v.push(`Unsubscribe posted ${J(got)}`);
+      const swapP = page(`return await ${MO.SWAP_SAMPLE("[data-unsubscribe-steam]", 1100)}`); await sleep(30);
       await setWs("930000", { subscribed: false, pending: "unsubscribe", inLibrary: false, onDisk: true }); await bump(); await sleep(500);
       s = await sub();
       if (s?.tile !== "Unsubscribing…" || s.off !== "true") v.push(`pending unsubscribe: ${J(s)}`);
+      // the label's words swap in place (components/SwapText.tsx)
+      v.push(...MO.judgeSwap("Unsubscribe → Unsubscribing…", await swapP, "Unsubscribe", "Unsubscribing…", { motion: !(await js(`document.documentElement.classList.contains("no-motion")`)) }));
       // Open on Steam → POST /steam/open-page; the browser only when the Steam app couldn't be opened
       await page(`window.__opened = []; window.open = (u) => { window.__opened.push(String(u)); return null; }; window.__replies = { ...(window.__replies || {}), "/steam/open-page": { body: { ok: true } } };`);
       n0 = (await calls()).length;
@@ -2473,12 +2476,15 @@ app.whenReady().then(async () => {
       if (c !== "Subscribe") { v.push(`s2's Subscribe: ${J(c)}`); return false; }
       if (motionOn) await shot("resub");
       const n0 = (await calls()).length;
+      // the label's words swap in place (components/SwapText.tsx): sampled per frame from before the click, judged below
+      const swapP = page(`return await ${MO.SWAP_SAMPLE(`${SIDE} [data-side-subscribe]`, 1100)}`); await sleep(30);
       await page(`document.querySelector("${SIDE} [data-side-subscribe]")?.click();`); await sleep(400);
       // the sidebar's own community reads (counts, creator, favourite state, asked once it settles) may land meanwhile: they
       // read, they never act
       const got = (await calls()).slice(n0).filter((c) => !/^\/workshop\/(counts|creator|comments)$/.test(c.p) && !(c.p === "/workshop/favorite" && c.m === "GET"));
       if (got.length !== 1 || got[0].p !== "/workshop/subscribe" || got[0].body?.workshopId !== "900000002" || got[0].body?.title !== "s2") v.push(`Subscribe posted ${J(got)}`);
       if ((await subTile()) !== "Subscribing…") v.push(`while subscribing: ${J(await subTile())}`);
+      v.push(...MO.judgeSwap(`${motionOn ? "motion on" : "motion off"}: Subscribe → Subscribing…`, await swapP, "Subscribe", "Subscribing…", { motion: motionOn }));
       // Steam delivers: subscribed, the library re-read (the backend's library-synced)
       await libSub({ "900000001": true, "900000002": true, "900000003": false });
       return true;
