@@ -269,9 +269,10 @@ if [ -z "$SHARD" ] && [ "$JOBS" -gt 1 ]; then
   # a hot system SSD: 2 stacks, each started and each cell begun only while the drive allows (scripts/test-lock.sh)
   fit=$(lt_thermal_jobs "$JOBS"); [ "$fit" -lt "$JOBS" ] && { echo "== the system SSD is at $(( $(lt_nvme_temp) / 1000 )) °C: $fit shard(s), not $JOBS"; JOBS=$fit; }
   HOLD=$OUTROOT/thermal.hold; export LIASCAPE_MATRIX_THERMAL_HOLD=$HOLD
+  mem_ok() { [ "$(memavail)" -ge "$MINFREE" ]; }   # the floor below, while a shard's start waits for the drive too
   if [ $MODE = FUZZ ]; then echo "== fuzz: $FRUNS runs × $FUZZ steps, seed $FSEED, $JOBS shards"; else echo "== matrix: $JOBS shards"; fi
   for i in $(seq 0 $((JOBS - 1))); do
-    lt_thermal_slot "$HOLD" "$JOBS" "$i"
+    lt_thermal_slot "$HOLD" "$JOBS" "$i" mem_ok || { echo "ABORT: only $(memavail) MiB available (floor $MINFREE) — stopping every shard"; exit 3; }
     LIASCAPE_MATRIX_OUT=$OUTROOT/shard-$i LIASCAPE_MATRIX_PARENT=$$ setsid "$SELF" --no-build --ui-dir "$UIDIR" --shard "$i/$JOBS" ${ONLY:+--only "$ONLY"} ${NIGHTLY:+--nightly} "${FARGS[@]}" \
       </dev/null >"$OUTROOT/shard-$i.log" 2>&1 &
     PIDS+=($!)

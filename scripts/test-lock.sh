@@ -104,10 +104,13 @@ lt_thermal_held() {
   held=${total:-0}; [ -n "$open" ] && held=$(( held + $(date +%s) - open ))
   echo "$held"
 }
-# lt_thermal_slot <file> <stacks> <i>: stack i starts once the gate lets more than i stacks start cells
+# lt_thermal_slot <file> <stacks> <i> [<check …>]: stack i starts once the gate lets more than i stacks start cells; the
+# run's own safety check (the matrix's memory floor) runs at every poll meanwhile, and its failure is the slot's, at once
 lt_thermal_slot() {
   local f=$1 n=$2 i=$3 a
+  shift 3
   while lt_thermal_gate "$f" "$n"; [ -e "$f" ] && read -r a _ < "$f" 2>/dev/null && [ "$i" -ge "$a" ]; do
+    [ $# = 0 ] || "$@" || return
     sleep "${LIASCAPE_TEST_THERMAL_POLL:-5}"
   done
 }

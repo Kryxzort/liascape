@@ -8,7 +8,9 @@
 #   bash scripts/test-lock-thermal.sh        LIASCAPE_KEEP_TMP=1 keeps the temp folder (the last line says where)
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
-# no test lock: a few seconds of shell and node, nothing heavy; the lock under test is a private file
+# the machine's test lock, with its check of the real drive, before anything below points at the fake drive: its timing
+# checks need a quiet machine too. The lock under test is a private file (LIASCAPE_TEST_LOCK below, HELD unset).
+. "$ROOT/scripts/test-lock.sh"
 . "$ROOT/scripts/test-tmp.sh"
 T=$(mktemp -d /tmp/liascape-thermal-XXXXXX)
 trap 'rc=$?; trap - EXIT; kill $(jobs -p) 2>/dev/null; lp_tmp_done "$T" /tmp/liascape-thermal- "$rc"' EXIT
@@ -122,6 +124,19 @@ t1=$(ms); lib lt_thermal_slot "$T/h2" 6 1 >/dev/null 2>&1; r1=$?; d1=$(( $(ms) -
 ( sleep 3; heat 70000 ) & t1=$(ms); lib lt_thermal_slot "$T/h2" 6 2 >/dev/null 2>&1; r2=$?; d2=$(( $(ms) - t1 ))
 [ $r1 = 0 ] && [ $r2 = 0 ] && [ "$d1" -lt 2000 ] && [ "$d2" -ge 2900 ] && [ "$d2" -lt 10000 ] && ok "over RESUME a third shard starts only once the drive is cool, the second at once" \
   || bad "shard slots: slot 1 after $d1 ms (exit $r1), slot 2 after $d2 ms (exit $r2; 124 = never started)"
+# a held shard start keeps the run's safety checks going: the check given to the slot (the matrix's memory floor) runs at
+# every poll, and the slot gives up with its failure at once, the drive still hot, so the run aborts and cleans up
+rm -f "$T/h5" "$T/h5.held"; heat 80000; echo "MemAvailable: 8388608 kB" > "$T/meminfo"
+( sleep 1; echo "MemAvailable: 1048576 kB" > "$T/meminfo" ) &
+t1=$(ms); lib lt_thermal_slot "$T/h5" 6 2 bash -c '[ "$(awk "/^MemAvailable:/ { print int(\$2 / 1024) }" "$1")" -ge 3072 ]' _ "$T/meminfo" >/dev/null 2>&1
+r5=$?; d5=$(( $(ms) - t1 ))
+[ $r5 = 1 ] && [ "$d5" -ge 900 ] && [ "$d5" -lt 5000 ] && [ -e "$T/h5" ] \
+  && ok "a shard start held by a warm drive still runs the memory floor: below it, the slot fails at once ($d5 ms)" \
+  || bad "memory floor while a shard start is held: exit $r5 after $d5 ms (124 = it never ran the check)"
+grep -qE '^ *lt_thermal_slot "\$HOLD" "\$JOBS" "\$i" mem_ok \|\| \{ .*ABORT: only .*exit 3; \}' "$ROOT/scripts/test-ui-matrix.sh" \
+  && ok "test-ui-matrix.sh gives each shard start's wait its memory floor and aborts the run on it" \
+  || bad "test-ui-matrix.sh's shard start wait doesn't run the memory floor (lt_thermal_slot … mem_ok || { … ABORT … exit 3; })"
+heat 70000
 
 # ---- a lock holder never gives up on a hot drive: it waits, saying the temperature, and runs once it is cool
 heat 90000
