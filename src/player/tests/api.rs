@@ -15074,8 +15074,10 @@ struct LoopHeard {
     /// silence: `(s in the recording, ms)`; the first is the clip's start.
     heads: Vec<(f64, f64)>,
     /// Runs of exact silence (≥ 2 samples: the chirp never has two zero samples in a row) between the first sound and
-    /// the seek: `(s in the recording, samples)`.
+    /// the seek: `(s in the recording, samples)`, but those lost graph cycles explain ([`explained_holes`]).
     holes: Vec<(f64, usize)>,
+    /// The runs of exact silence lost graph cycles explain, and the nodes that lost them.
+    excused: Vec<((f64, usize), Vec<String>)>,
     /// At each loop wrap before the seek, how much of the clip's sound the recording skipped over it:
     /// `(s in the recording, ms)` — 0 when the new pass follows the old one's last sample; a cut tail or head reads
     /// above 0, inserted sound (or silence) below.
@@ -15170,6 +15172,262 @@ fn recorder_note(lost: &LostCycles) -> String {
 /// What [`lost_cycles`] found.
 type LostCycles = Option<Vec<(String, u64)>>;
 
+/// A graph cycle a node of the private graph lost: which node, when the cycle started (`CLOCK_MONOTONIC` ns) and how
+/// long it was (frames).
+#[derive(Debug, Clone, PartialEq)]
+struct LostCycle {
+    node: String,
+    at_ns: u64,
+    frames: u64,
+}
+
+/// `pw-profiler -J`'s per-cycle records read into the cycles each node lost in the sink's graph. A cycle's records come
+/// as `info`, then `clock` (its start, `nsec`, and length, `duration`), then its driver's and each follower's; only
+/// cycles the sink drives count (another driver's graph never plays into the recording). A node's `xrun_count` counts
+/// every cycle it has lost since it joined, so a rise between two of its records is a loss in the later cycle, and a
+/// node first seen with some lost them as it joined. Losses before the first cycle read belong to no measurement. The
+/// server numbers each driver's records (`info`'s `count`) and drops some when its queue is full: a rise read after
+/// such a gap happened at no known cycle, so it is only counted (`untimed`).
+#[derive(Default)]
+struct CycleScan {
+    cycles: u64,
+    seq: Option<u64>,
+    seqs: std::collections::HashMap<u64, u64>,
+    after_gap: bool,
+    of_sink: bool,
+    at_ns: u64,
+    frames: u64,
+    counts: std::collections::HashMap<u64, u64>,
+    lost: Vec<LostCycle>,
+    untimed: u64,
+}
+
+/// The private graph's driver, the sink the recording captures.
+const SINK: &str = "hermetic-sink";
+
+impl CycleScan {
+    fn line(&mut self, line: &str) {
+        let num = |key: &str| {
+            let k = format!("\"{key}\": ");
+            let rest = &line[line.find(&k)? + k.len()..];
+            rest[..rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len())].parse::<u64>().ok()
+        };
+        let text = |key: &str| {
+            let k = format!("\"{key}\": \"");
+            let rest = &line[line.find(&k)? + k.len()..];
+            Some(&rest[..rest.find('"')?])
+        };
+        let kind = text("type");
+        match kind {
+            Some("info") => {
+                self.seq = num("count");
+                self.cycles += 1;
+            }
+            Some("clock") => {
+                self.at_ns = num("nsec").unwrap_or(self.at_ns);
+                self.frames = num("duration").unwrap_or(self.frames);
+            }
+            _ => {}
+        }
+        if !matches!(kind, Some("driver" | "follower")) {
+            return;
+        }
+        let (Some(id), Some(name), Some(n)) = (num("id"), text("name"), num("xrun_count")) else {
+            return;
+        };
+        if kind == Some("driver") {
+            let last = self.seq.and_then(|s| self.seqs.insert(id, s));
+            self.after_gap = matches!((last, self.seq), (Some(a), Some(b)) if b != a + 1);
+            self.of_sink = name == SINK;
+        }
+        // A lower count is another node under a reused id.
+        let before = self.counts.insert(id, n).filter(|b| *b <= n).unwrap_or(0);
+        if self.cycles <= 1 || !self.of_sink {
+            return;
+        }
+        if self.after_gap {
+            self.untimed += n - before;
+            return;
+        }
+        for _ in before..n {
+            self.lost.push(LostCycle { node: name.to_string(), at_ns: self.at_ns, frames: self.frames });
+        }
+    }
+}
+
+/// `pw-profiler -J` read for a whole measurement ([`CycleScan`]): it reports every graph cycle, each node's lost ones
+/// with the cycle's time, where [`lost_cycles`] has only each node's count.
+struct CycleLog(Option<(std::process::Child, std::thread::JoinHandle<CycleScan>)>);
+
+fn log_cycles(pw: &PrivatePw) -> CycleLog {
+    let mut p = pw.command("pw-profiler");
+    p.args(["-J", "-o", "/dev/null"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    let Ok(mut p) = p.spawn() else {
+        return CycleLog(None);
+    };
+    let out = p.stdout.take().expect("piped");
+    let read = std::thread::spawn(move || {
+        let mut scan = CycleScan::default();
+        for line in BufReader::new(out).lines() {
+            let Ok(line) = line else { break };
+            scan.line(&line);
+        }
+        scan
+    });
+    CycleLog(Some((p, read)))
+}
+
+impl CycleLog {
+    /// Stops the profiler: what it read ([`CycleScan`]), `None` where it read no cycle (not known).
+    fn stop(mut self) -> Option<CycleScan> {
+        let (mut p, read) = self.0.take()?;
+        unsafe { libc::kill(p.id() as i32, libc::SIGINT) };
+        let t = Instant::now();
+        while p.try_wait().ok().flatten().is_none() && t.elapsed() < Duration::from_secs(3) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let _ = p.kill();
+        let _ = p.wait();
+        let scan = read.join().ok()?;
+        (scan.cycles > 0).then_some(scan)
+    }
+}
+
+impl Drop for CycleLog {
+    fn drop(&mut self) {
+        if let Some((mut p, _)) = self.0.take() {
+            let _ = p.kill();
+            let _ = p.wait();
+        }
+    }
+}
+
+/// `CLOCK_MONOTONIC` now (ns): the clock of the graph's cycle times.
+fn mono_ns() -> f64 {
+    let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
+    ts.tv_sec as f64 * 1e9 + ts.tv_nsec as f64
+}
+
+/// `CLOCK_MONOTONIC` (ns) at the player's `t_mono_ms` zero: the `bus` probe's `now_ms` read between two readings of
+/// the clock, the closest pair of five.
+fn mono_zero_ns(c: &mut Client) -> f64 {
+    (0..5)
+        .map(|_| {
+            let a = mono_ns();
+            let t = bus_now(c);
+            let b = mono_ns();
+            (b - a, (a + b) / 2.0 - t * 1e6)
+        })
+        .min_by(|x, y| x.0.total_cmp(&y.0))
+        .expect("five readings")
+        .1
+}
+
+/// The node `pw-record` plays as in the graph.
+const RECORDER: &str = "pw-record";
+
+/// Whether a node's lost cycle leaves the sink a quantum of exact silence: the player's bus, its playback stream, mpv's
+/// streams into it and the driver do; the capture streams (the recorder, the bus meter) take the sound off the graph
+/// and play nothing into it.
+fn plays_silence(node: &str) -> bool {
+    node != RECORDER && node != liascape_player::audio::bus::METER_NAME
+}
+
+/// The graph cycles `lost` names for the nodes `of` keeps, each once: `(start ns, length ns, frames, nodes)`, in time
+/// order. A node's count that jumped by n lost the n cycles up to the one it was read in; several nodes losing one
+/// cycle lose it once.
+fn lost_positions<'a>(lost: &'a [LostCycle], of: &dyn Fn(&str) -> bool) -> Vec<(f64, f64, u64, Vec<&'a str>)> {
+    let mut times = std::collections::BTreeMap::<(&str, u64), (u64, u64)>::new();
+    for c in lost.iter().filter(|c| of(&c.node)) {
+        times.entry((c.node.as_str(), c.at_ns)).or_insert((c.frames, 0)).1 += 1;
+    }
+    let mut each: Vec<(f64, f64, u64, &str)> = Vec::new();
+    for ((node, at), (frames, n)) in times {
+        let q = frames as f64 * 1e9 / 48_000.0;
+        each.extend((0..n).map(|k| (at as f64 - k as f64 * q, q, frames, node)));
+    }
+    each.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut cycles: Vec<(f64, f64, u64, Vec<&str>)> = Vec::new();
+    for (at, q, frames, node) in each {
+        match cycles.last_mut() {
+            Some(last) if at - last.0 < q / 2.0 => {
+                if !last.3.contains(&node) {
+                    last.3.push(node);
+                }
+            }
+            _ => cycles.push((at, q, frames, vec![node])),
+        }
+    }
+    cycles
+}
+
+/// The runs of exact silence in a recording that lost cycles explain: `(run, the nodes whose cycles explain it)`, and
+/// the runs none does. The recorder that loses a cycle records a cycle less, which explains no run but puts every
+/// later sample a cycle early on the recording's clock (`at_ns`: s in the recording to `CLOCK_MONOTONIC` ns, anchored
+/// at `anchored_s`), so a run is moved on by each of the recorder's losses between the anchor and it. A run is
+/// explained by an unbroken stretch of cycles lost by nodes whose loss plays silence ([`plays_silence`]), starting
+/// from three cycles before it to two after its end (the sink and the recorder are a cycle or two behind), that lasts
+/// as long as it does, two samples over at most (a zero at either edge of the tone); a lost cycle explains one run,
+/// the earliest it can. Anything longer, losses with good cycles between them, or no loss at all stays a gap.
+type Explained = (Vec<((f64, usize), Vec<String>)>, Vec<(f64, usize)>);
+fn explained_holes(
+    holes: &[(f64, usize)],
+    lost: &[LostCycle],
+    at_ns: &dyn Fn(f64) -> f64,
+    anchored_s: f64,
+) -> Explained {
+    const SLACK_NS: f64 = 3e6;
+    let cycles = lost_positions(lost, &plays_silence);
+    let recorder: Vec<(f64, f64)> = lost_positions(lost, &|n| n == RECORDER)
+        .into_iter()
+        .filter(|c| c.0 >= at_ns(anchored_s))
+        .map(|c| (c.0, c.1))
+        .collect();
+    let mut used = vec![false; cycles.len()];
+    let (mut excused, mut gaps) = (Vec::new(), Vec::new());
+    for &hole in holes {
+        let mut t = at_ns(hole.0);
+        for &(at, q) in &recorder {
+            if at < t {
+                t += q;
+            }
+        }
+        let end = t + hole.1 as f64 * 1e9 / 48_000.0;
+        // The earliest unbroken stretch that covers it, and no more of it than that: the cycles after may be the next
+        // run's.
+        let (mut frames, mut took) = (0, Vec::<usize>::new());
+        for i in 0..cycles.len() {
+            let (at, q, n, _) = cycles[i];
+            if used[i] || !(t - 3.0 * q - SLACK_NS..=end + 2.0 * q + SLACK_NS).contains(&at) {
+                continue;
+            }
+            if took.last().is_some_and(|&p| at > cycles[p].0 + cycles[p].1 * 1.5) {
+                (frames, took) = (0, Vec::new());
+            }
+            frames += n;
+            took.push(i);
+            if frames + 2 >= hole.1 as u64 {
+                break;
+            }
+        }
+        if took.is_empty() || frames + 2 < hole.1 as u64 {
+            gaps.push(hole);
+            continue;
+        }
+        let mut nodes = std::collections::BTreeSet::new();
+        for &i in &took {
+            used[i] = true;
+            nodes.extend(cycles[i].3.iter().map(|n| n.to_string()));
+        }
+        excused.push((hole, nodes.into_iter().collect()));
+    }
+    (excused, gaps)
+}
+
 /// A sink recording that is stopped and reaped however the test ends (a panic before [`stop_sink_recording`]).
 struct Recorder(Option<std::process::Child>);
 
@@ -15201,6 +15459,7 @@ fn loop_and_seek(quantum: u32, fps: u32, sound: f64) -> Option<(LostCycles, Resu
     // full speed, made pw-record miss whole cycles at quantum 64 (half a second of a 9 s run), read as cut sound.
     let scratch = MemDir::new(&root, &format!("liascape-loop-{}-{quantum}", std::process::id()));
     let wav = scratch.0.join("sink.wav");
+    let cycles = log_cycles(&pw);
     let mut rec = Recorder(Some(record_sink_rt(&pw, &wav)));
     let v = create_src(&mut c, json!({"path": s(&clip), "loop": true}));
     show_all(&mut c, &v);
@@ -15235,6 +15494,8 @@ fn loop_and_seek(quantum: u32, fps: u32, sound: f64) -> Option<(LostCycles, Resu
         .cloned()
         .unwrap_or_default();
     let lost = lost_cycles(&pw);
+    let named = cycles.stop();
+    let zero_ns = mono_zero_ns(&mut c);
     let (left, _) = stop_sink_recording(rec.0.take().expect("recording"), &wav);
     drop(scratch);
     let Some(anchor) = recording_anchor(&mut c, &log, &left) else {
@@ -15270,6 +15531,25 @@ fn loop_and_seek(quantum: u32, fps: u32, sound: f64) -> Option<(LostCycles, Resu
             Some((b as f64 / 48_000.0, (p as f64 - IN as f64) / 48.0))
         })
         .collect();
+    let at_ns = |s: f64| zero_ns + (anchor + s * 1000.0) * 1e6;
+    let (excused, holes) = match named.as_ref().map(|scan| (&scan.lost, scan.untimed)) {
+        Some((named, untimed)) => {
+            let mut nodes: Vec<&str> = named.iter().map(|l| l.node.as_str()).collect();
+            let mut at: Vec<f64> = named.iter().map(|l| (l.at_ns as f64 - at_ns(0.0)) / 1e9).collect();
+            nodes.sort_unstable();
+            nodes.dedup();
+            at.dedup();
+            println!(
+                "graph cycles the profiler named lost by {nodes:?}, at (s in the recording) {at:.3?}; {untimed} more \
+                 lost where it dropped records (no time)"
+            );
+            explained_holes(&holes, named, &at_ns, first as f64 / 48_000.0)
+        }
+        None => {
+            println!("the profiler read no graph cycle: no run of exact silence is excused");
+            (Vec::new(), holes)
+        }
+    };
     let first_s = first as f64 / 48_000.0;
     let seek_head = heads.iter().find(|(t, _)| *t > sought && *t < sought + 0.5).map(|&(_, p)| (p, p));
     // Where the clip is at its 1 s mark (the seek's target) in the recording: the sound restarts after a run of
@@ -15323,7 +15603,7 @@ fn loop_and_seek(quantum: u32, fps: u32, sound: f64) -> Option<(LostCycles, Resu
             (a2 as f64 / 48_000.0, (p2 as i64 - (a2 as i64 - end)) as f64 / 48.0)
         })
         .collect();
-    Some((lost, Ok(LoopHeard { heads, holes, wraps, sync, first: first_s, sought, restart, seek_head })))
+    Some((lost, Ok(LoopHeard { heads, holes, excused, wraps, sync, first: first_s, sought, restart, seek_head })))
 }
 
 /// The white edge the picture shows at `at` s.
@@ -15369,8 +15649,10 @@ fn median(v: &[f64]) -> f64 {
 /// recorder records a quantum less and every reading after it moves by as much) looks like what is tested here, and a
 /// busy machine loses some in a debug run; so does a run whose captures were held up until too few edges, or not the
 /// first one or the first after the seek, could be read, and at 64 a start that lost more than one can tell from a cut.
-/// Such a run that failed (or one whose lost cycles aren't known) is run again, up to [`RUNS`] times; any other is
-/// judged as it is.
+/// A run of exact silence at a cycle the profiler names lost, as long as that cycle, is no gap ([`explained_holes`]);
+/// the rest of that run is judged. A run that failed otherwise with cycles lost (or whose lost cycles aren't known) is
+/// run again, up to [`RUNS`] times; any other is judged as it is. Guard of the excuse:
+/// `only_a_hole_at_a_cycle_the_profiler_names_is_excused`.
 #[test]
 fn a_looping_videos_sound_has_no_gap_and_stays_in_sync() {
     /// Runs of a variant in which the graph lost cycles before it counts as failed.
@@ -15383,6 +15665,7 @@ fn a_looping_videos_sound_has_no_gap_and_stays_in_sync() {
             let judged = heard.and_then(|heard| {
                 println!("{q}: sound (re)starts at (s in the recording, clip position ms) {:.1?}", heard.heads);
                 println!("{q}: exact silence before the seek (s, samples) {:.3?}", heard.holes);
+                println!("{q}: of it, graph cycles lost explain (s, samples; nodes) {:.3?}", heard.excused);
                 println!("{q}: sound skipped at each wrap (s, ms) {:.2?}", heard.wraps);
                 println!("{q}: sought at {:.2} s, its sound back at {:.2?} s", heard.sought, heard.restart);
                 println!("{q}: sound minus picture at each white edge (s, ms, ± ms) {:.1?}", heard.sync);
@@ -15417,6 +15700,7 @@ fn made_up_recording() -> LoopHeard {
     LoopHeard {
         heads: vec![(0.0, 0.0)],
         holes: Vec::new(),
+        excused: Vec::new(),
         wraps: vec![(4.0, 0.0), (8.0, 0.0), (12.0, 0.0)],
         sync,
         first: 0.0,
@@ -15427,6 +15711,160 @@ fn made_up_recording() -> LoopHeard {
 }
 /// The first edge of the new playback in [`made_up_recording`]'s readings.
 const FIRST_NEW: usize = 29;
+
+/// A run of exact silence is excused only where the profiler names an unbroken stretch of cycles lost over it in the
+/// sink's graph, by nodes whose loss plays silence, and only as long as those cycles (one cycle once, however many
+/// nodes lost it): a gap anywhere else, longer, over losses with good cycles between them, at a loss of the meter or
+/// the recorder or of another driver's graph is still a gap, and a loss read after records the server dropped has no
+/// time to excuse anything.
+#[test]
+fn only_a_hole_at_a_cycle_the_profiler_names_is_excused() {
+    const S: u64 = 1_000_000_000;
+    const BUS: &str = "liascape-player-bus";
+    const METER: &str = liascape_player::audio::bus::METER_NAME;
+    let at = |n: u64, q: u64| 100 * S + n * q * S / 48_000;
+    // The profiler's records of cycle `n` at quantum `q`, numbered `seq`, driven by `driver`; each follower's
+    // `(id, name, xrun_count)`.
+    let records = |n: u64, q: u64, seq: u64, driver: (u64, &str), followers: Vec<(u64, &str, u64)>| {
+        let mut r = vec![
+            format!("[{{ \"type\": \"info\", \"count\": {seq}, \"cpu_load0\": 0.1, \"cpu_load1\": 0.1, \"cpu_load2\": 0.1 }},"),
+            format!(
+                "{{ \"type\": \"clock\", \"flags\": 0, \"id\": {}, \"name\": \"{}\", \"nsec\": {}, \
+                 \"rate\": \"1/48000\", \"position\": {}, \"duration\": {q}, \"delay\": 0, \"diff\": 1.0, \
+                 \"next_nsec\": {}, \"transport\": \"stopped\", \"cycle\": {n}, \"xrun\": 0 }},",
+                driver.0,
+                driver.1,
+                at(n, q),
+                n * q,
+                at(n + 1, q)
+            ),
+            format!(
+                "{{ \"type\": \"driver\", \"id\": {}, \"name\": \"{}\", \"prev\": 1, \"signal\": 2, \"awake\": 3, \
+                 \"finish\": 4, \"status\": \"finished\", \"latency\": \"{q}/48000\", \"xrun_count\": 0, \
+                 \"pending\": 0, \"required\": 0 }},",
+                driver.0,
+                driver.1
+            ),
+        ];
+        for (id, name, xruns) in followers {
+            r.push(format!(
+                "{{ \"type\": \"follower\", \"id\": {id}, \"name\": \"{name}\", \"prev\": 1, \"signal\": 2, \
+                 \"awake\": 3, \"finish\": 4, \"status\": \"finished\", \"latency\": \"{q}/48000\", \
+                 \"xrun_count\": {xruns}, \"async\": false, \"pending\": 0, \"required\": 1 }}]"
+            ));
+        }
+        r
+    };
+    // The sink's cycles 1..`cycles` at quantum `q`, none for those in `dropped`.
+    let scan = |q: u64,
+                cycles: u64,
+                dropped: std::ops::Range<u64>,
+                followers: &dyn Fn(u64) -> Vec<(u64, &'static str, u64)>| {
+        let mut scan = CycleScan::default();
+        for n in (1..cycles).filter(|n| !dropped.contains(n)) {
+            for l in records(n, q, n, (30, SINK), followers(n)) {
+                scan.line(&l);
+            }
+        }
+        scan
+    };
+    // At 1024 the bus and its meter have lost 3 before the measurement and lose one in cycle 10 (the same one), the
+    // recorder one in cycle 200.
+    let lost = scan(1024, 300, 0..0, &|n| {
+        let bus = if n < 10 { 3 } else { 4 };
+        vec![(41, BUS, bus), (42, METER, bus), (52, RECORDER, u64::from(n >= 200))]
+    })
+    .lost;
+    let cycle = |node: &str, n: u64| LostCycle { node: node.into(), at_ns: at(n, 1024), frames: 1024 };
+    assert_eq!(
+        lost,
+        vec![cycle(BUS, 10), cycle(METER, 10), cycle(RECORDER, 200)],
+        "the cycles each node lost, those before the first cycle read left out"
+    );
+    // The recording starts at cycle 0 and is anchored there: s in it ↦ CLOCK_MONOTONIC ns.
+    let map = |s: f64| at(0, 0) as f64 + s * 1e9;
+    let explained = |holes: &[(f64, usize)], lost: &[LostCycle]| explained_holes(holes, lost, &map, 0.0);
+    let s_of = |n: u64, q: u64| (at(n, q) - at(0, 0)) as f64 / 1e9;
+    let at_loss = (s_of(10, 1024) + 0.012, 1024);
+    let (excused, gaps) = explained(&[at_loss], &lost);
+    assert_eq!(excused, vec![(at_loss, vec![BUS.to_string()])], "the hole at the bus's lost cycle");
+    assert!(gaps.is_empty());
+    for (what, hole) in [
+        ("a gap 2 s from any lost cycle", (s_of(10, 1024) + 2.0, 1024)),
+        ("a gap two cycles long at one cycle two nodes lost", (s_of(10, 1024) + 0.012, 2048)),
+        ("a gap 200 ms after the lost cycle", (s_of(10, 1024) + 0.2, 1024)),
+        ("a gap at the recorder's lost cycle (it records a cycle less, no silence)", (s_of(200, 1024) + 0.012, 1024)),
+    ] {
+        let (excused, gaps) = explained(&[hole], &lost);
+        assert!(excused.is_empty() && gaps == vec![hole], "{what}: excused {excused:?}");
+    }
+    let second = (s_of(10, 1024) + 0.03, 1024);
+    let (excused, gaps) = explained(&[at_loss, second], &lost);
+    assert_eq!((excused.len(), gaps), (1, vec![second]), "a second hole at the same lost cycle");
+    // The meter alone loses cycle 10: it takes the sound off the bus and leaves the sink playing.
+    let lost = scan(1024, 300, 0..0, &|n| vec![(41, BUS, 0), (42, METER, u64::from(n >= 10))]).lost;
+    assert_eq!(explained(&[at_loss], &lost).1, vec![at_loss], "a gap at a cycle only the meter lost");
+    // The recorder's count jumps by 3 in cycle 22 (it lost 20–22), the bus loses cycle 100: the recording runs 3 cycles
+    // early from cycle 22 on.
+    let lost = scan(1024, 300, 0..0, &|n| {
+        vec![(41, BUS, u64::from(n >= 100)), (52, RECORDER, 3 * u64::from(n >= 22))]
+    })
+    .lost;
+    let early = (s_of(100 - 3, 1024) + 0.012, 1024);
+    assert_eq!(explained(&[early], &lost).0.len(), 1, "a hole the recorder's losses moved early");
+    let unmoved = (s_of(100, 1024) + 0.012, 1024);
+    assert_eq!(explained(&[unmoved], &lost).1, vec![unmoved], "a hole 3 cycles after the bus's loss, really");
+    // A recorder loss just after a run starts moves it no further: the bus lost cycle 97, the run starts 10 ms before
+    // cycle 100, in which the recorder loses one.
+    let lost = scan(1024, 300, 0..0, &|n| {
+        vec![(41, BUS, u64::from(n >= 97)), (52, RECORDER, u64::from(n >= 100))]
+    })
+    .lost;
+    let before = (s_of(100, 1024) - 0.01, 1024);
+    assert_eq!(explained(&[before], &lost).0.len(), 1, "a run the recorder lost a cycle in after it started");
+    // At 64 a stall of the player loses 36 cycles in a row (cycles 500–535): one hole as long, and no longer.
+    let lost = scan(64, 1000, 0..0, &|n| vec![(41, BUS, n.clamp(499, 535) - 499)]).lost;
+    assert_eq!(lost.len(), 36);
+    let stall = (s_of(500, 64) + 0.002, 36 * 64);
+    assert_eq!(explained(&[stall], &lost).0.len(), 1, "a hole as long as the cycles lost over it");
+    let longer = (stall.0, 36 * 64 + 200);
+    assert_eq!(explained(&[longer], &lost).1, vec![longer], "a hole longer than the cycles lost over it");
+    // The same stall heard as two runs, 34 cycles and then 2 just after: the first leaves the last two to the second.
+    let (first, then) = ((stall.0, 34 * 64), (s_of(534, 64) + 0.002, 2 * 64));
+    let (excused, gaps) = explained(&[first, then], &lost);
+    assert_eq!((excused.len(), gaps), (2, vec![]), "a stall heard as two runs");
+    // Two cycles lost with four good ones between them (500, 505) explain no hole two cycles long.
+    let lost = scan(64, 1000, 0..0, &|n| vec![(41, BUS, u64::from(n >= 500) + u64::from(n >= 505))]).lost;
+    let two = (s_of(500, 64) + 0.002, 2 * 64);
+    assert_eq!(explained(&[two], &lost).1, vec![two], "a hole over two losses with good cycles between");
+    // The bus loses cycle 500 and mpv's stream jumps by 2 in 501 (500 and 501): two cycles, not three.
+    let lost = scan(64, 1000, 0..0, &|n| {
+        vec![(41, BUS, u64::from(n >= 500)), (43, "liascape-player", 2 * u64::from(n >= 501))]
+    })
+    .lost;
+    let three = (s_of(500, 64) + 0.002, 3 * 64);
+    assert_eq!(explained(&[three], &lost).1, vec![three], "a hole three cycles long over two cycles lost");
+    assert_eq!(explained(&[two], &lost).0.len(), 1, "a hole two cycles long over the same two");
+    // The bus's count rises over records the server dropped (cycles 500–509): no time, so no excuse.
+    let scanned = scan(64, 1000, 500..510, &|n| vec![(41, BUS, u64::from(n >= 505))]);
+    assert_eq!((scanned.lost.len(), scanned.untimed), (0, 1), "a loss read after a gap in the records");
+    // Another driver's graph, numbered on its own, interleaved with the sink's: its losses never count, and its
+    // numbering is no gap in the sink's.
+    let mut scan2 = CycleScan::default();
+    for n in 1..300 {
+        for l in records(n, 1024, n, (30, SINK), vec![(41, BUS, u64::from(n >= 100))]) {
+            scan2.line(&l);
+        }
+        for l in records(n, 1024, 1000 + n, (31, "Dummy-Driver"), vec![(60, "elsewhere", u64::from(n >= 50))]) {
+            scan2.line(&l);
+        }
+    }
+    assert_eq!(
+        (scan2.lost, scan2.untimed),
+        (vec![LostCycle { node: BUS.into(), at_ns: at(100, 1024), frames: 1024 }], 0),
+        "another driver's graph"
+    );
+}
 
 /// What [`loop_checks`] says of `heard` at `quantum`: why it fails it, and whether that is a verdict.
 fn judge(quantum: u32, heard: &LoopHeard) -> Result<(), (String, bool)> {
@@ -15490,7 +15928,7 @@ fn loop_checks(quantum: u32, sound: f64, heard: &LoopHeard) -> Result<(), Failed
             }
         };
     }
-    let LoopHeard { heads, holes, wraps, sync, first, sought, restart, seek_head } = heard;
+    let LoopHeard { heads, holes, excused: _, wraps, sync, first, sought, restart, seek_head } = heard;
     let own = (HEAD_SECS - sound) * 48_000.0;
     let (owns, holes): (Vec<_>, Vec<_>) = holes
         .iter()

@@ -379,11 +379,16 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       each time another way (a frame held 136 ms, then 21.6 frames/s against 30 around a kill; the loop 8.4 ms busy
       against 5), and passed 10 of 10 alone before and after loops became pass lists: find out whether a killed scene
       worker really touches the other output under load.
-- [ ] `src/player/tests/api.rs::a_looping_videos_sound_has_no_gap_and_stays_in_sync` needs a quiet machine: in one
-      whole-suite run under CPU pressure every run of one of its variants lost graph cycles in the player's own node
-      (1 and 7, each a quantum of exact silence it can't tell from a gap) or had its captures miss the first white edge
-      or the first after the seek, so it failed both tries; alone it passed 3 of 3 with no run repeated. Let a run that
-      lost cycles still be judged: `pw-profiler` reports every cycle, so exempt only the holes at the cycles it names.
+- [ ] `src/player/tests/api.rs::a_looping_videos_sound_has_no_gap_and_stays_in_sync` failed its first try beside 72
+      CPU busy loops with no graph cycle lost: "fewer than 3 wraps in 14 s of a 4 s loop", the wrap at about 3.2 s
+      not found in the recording (q1024, 4 s of sound; the later two read 0 ms) — passed on the retry. Find whether
+      the sound at that wrap was really changed or the chirp tracker (`chirp_track`) lost it, and fix that.
+- [ ] The same test excuses a run of exact silence only where the profiler names the cycles lost over it
+      (`explained_holes`); cycles lost on a loop wrap or beside the file's own second of silence (the run then merges
+      with it) still fail the wrap or own-silence check, and that run is tried again; at quantum 64 a stall's run can
+      also outlast the cycles named by a few (mpv's stream refilling after it), which stays a gap. Seen only with the
+      whole player stopped for 40 ms (`SIGSTOP`, every variant then failed all 3 runs), never yet under CPU load: hold
+      those checks to the profiler's cycles too if a loaded run is ever seen failing them.
 - [ ] `src/player/tests/api.rs::a_fast_speed_the_decoder_cant_sustain_skips_frames_evenly` failed both tries in a
       whole-suite run under CPU pressure (13.5 frames/s dropped at 2× while skipping; then 21.6 presents/s, one held
       590 ms) and passed 3 of 3 alone on the branch and on its base: find out whether the skipping holds under load.
