@@ -41,7 +41,7 @@ pub enum PropValue {
 /// One item of a program (`prog:<name>.items`): a file, the `Source` create props
 /// where it differs from the program's `defaults` (B's props = `defaults` with these merged
 /// over them, shallowly), and whether the rotation passes it over.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ProgramItem {
     pub path: String,
