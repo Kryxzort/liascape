@@ -68,6 +68,7 @@ main checkout (it must have lp-player checked out and no uncommitted tracked cha
 ## 5b. Exit 6: no completed review
 - The rate limit, a missing or failing CLI, a review without its closing record: nothing landed, lp-player unmoved. The
   script never lands an unreviewed branch on its own.
+- Before any build the script reads `coderabbit usage --agent`: no free review slot stops it at once (exit 6, "nothing built"); an unreadable answer goes on.
 - Wait for the limit (`coderabbit usage` says when it frees; 3 reviews per repo per rolling hour) and run again; the
   matrix stamp of the same head is reused. A CLI that fails for another reason (not signed in): fix that, run again.
 - A branch put up as a GitHub PR because the limit was spent: once CodeRabbit's review there is complete, `--pr-review <N>`

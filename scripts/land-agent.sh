@@ -28,6 +28,8 @@
 #      for the limit (`coderabbit usage`) and run again, or `--skip-review <why>` where that is allowed. With
 #      --pr-review <N> a complete CodeRabbit review of GitHub PR N, of this very change, stands for the local one and is
 #      judged the same way (scripts/land-agent-pr-review.py: stale, partial, skipped or rate-limited refuses with exit 6);
+#      when a local review will be needed, `coderabbit usage --agent` (its includedReviews.remaining, a rolling hour) is
+#      read before the builds: no slot free stops at once with exit 6 and nothing built; an unreadable answer goes on;
 #   6. scripts/land.sh (fast-forward, check-rules, push unless LAND_NO_PUSH=1); a change to src/player or src/tray then
 #      starts the dev stack's native builds in the landed checkout (scripts/dev/native-builds.sh --background);
 #   7. the worktree and its branch removed by `git worktree remove` / `git branch -d`, which refuse to lose work (a
@@ -533,6 +535,25 @@ cr=${LAND_AGENT_CODERABBIT:-coderabbit}
 # No completed review lands nothing: an unreviewed branch is what the review is there to stop. The ways out: run again
 # once the CLI works (the limit frees hourly), or --skip-review <why> for a nightly run or the owner.
 norev() { die "$1: no review, so nothing is landed — run again when it works, or --skip-review '<why>' where allowed" 6; }
+# Stop before the builds when the CLI says no review slot is free: they would be heat for nothing. The signal is the CLI's
+# own `usage --agent` record (includedReviews: remaining of limit in a rolling window, nextAvailableInMs); anything else
+# (no CLI, an error, output that isn't that record) goes on and lets the real review decide.
+slot_check() {
+  [ "$dry" != 1 ] && [ -z "$skip_review" ] && [ -z "$pr_review" ] && [ "$reviewed" != 1 ] || return 0
+  command -v "${cr%% *}" >/dev/null 2>&1 || return 0
+  local out wait
+  out=$(bash -c "$cr usage --agent" 2>/dev/null) || return 0
+  wait=$(printf '%s\n' "$out" | python3 -c '
+import json, sys
+for l in sys.stdin:
+    try: r = json.loads(l)["includedReviews"]
+    except Exception: continue
+    if r.get("state") == "available" and r.get("remaining") == 0:
+        print(max(1, -(-int(r.get("nextAvailableInMs") or 0) // 60000))); break
+' 2>/dev/null) || return 0
+  [ -n "$wait" ] || return 0
+  die "no CodeRabbit slot free (0 reviews left in its rolling hour; the next frees in about $wait min); nothing built — run again then, or use --pr-review / --skip-review <why>" 6
+}
 review() {
   if [ -n "$skip_review" ]; then say "no CodeRabbit review (--skip-review): $skip_review"; return 0; fi
   # keyed by the agent's diff, not the head: a rebase onto a moved branch keeps a judged review valid
@@ -631,6 +652,7 @@ cleanup() {
 
 rebase
 check_report
+slot_check
 for round in 1 2 3; do
   base_at=$(git -C "$root" rev-parse "$branch")
   checks

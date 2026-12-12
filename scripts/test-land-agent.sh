@@ -36,6 +36,16 @@ export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 mkdir -p "$T/bin"
 cat > "$T/bin/coderabbit" <<'S'
 #!/usr/bin/env bash
+if [ "${1:-}" = usage ]; then   # the slot check: CR_SLOT=full|free|garbage|error
+  echo "usage-check" >> "$STUB_LOG"
+  case "${CR_SLOT:-garbage}" in
+    full) echo '{"type":"status","phase":"usage","includedReviews":{"state":"available","limit":3,"remaining":0,"nextAvailableInMs":1174328,"rollingWindowMs":3600000}}' ;;
+    free) echo '{"type":"status","phase":"usage","includedReviews":{"state":"available","limit":3,"remaining":2,"nextAvailableInMs":0,"rollingWindowMs":3600000}}' ;;
+    error) echo "Error: not signed in"; exit 1 ;;
+    *) echo "not json at all" ;;
+  esac
+  exit 0
+fi
 echo "coderabbit $*" >> "$STUB_LOG"
 [ "${CR_MODE:-}" = limit ] && { echo '{"type":"error","errorType":"rate_limit","message":"Rate limit exceeded","recoverable":true,"metadata":{"waitTime":"6 minutes"}}'; echo 'Error: An unexpected error occurred.'; exit 1; }
 [ "${CR_MODE:-}" = crash ] && { echo '{"type":"review_context","reviewType":"all"}'; echo "Error: not signed in"; exit 1; }
@@ -1167,6 +1177,27 @@ land "$K5" --skip-review "the owner" --pr-review 17
   && ok "--pr-review with --skip-review is refused before anything runs" || bad "--pr-review + --skip-review: exit $code: $out"
 land "$K5" --pr-review 17 --dry-run
 [ $code = 0 ] && grep -q "would read PR #17" <<<"$out" && ! grep -q '^gh ' "$T/steps" && ok "--pr-review dry run: says it, asks GitHub nothing" || bad "--pr-review dry run: $out"
+
+# ---- 7d. no free review slot stops before the builds ----
+S1=$R/.claude/worktrees/agent-s1; mkagent agent-s1
+echo 'export const Card = 5;' > "$S1/app/ui/src/components/CardPreview.tsx"; commit_in "$S1" "Change the card preview for the slot" app/ui/src/components/CardPreview.tsx
+s1base=$(tip)
+CR_SLOT=full land "$S1" --skip-matrix "case 7d"
+[ $code = 6 ] && grep -q "no CodeRabbit slot free" <<<"$out" && grep -q "nothing built" <<<"$out" && [ "$(tip)" = "$s1base" ] \
+  && ! grep -qE '^(ui|backend|rules|matrix|coderabbit)' "$T/steps" && ok "a full review slot refuses (exit 6) before any build, rules or review step" || bad "full slot: exit $code, steps $(steps): $out"
+for m in "--reviewed" "--pr-review 17" "--skip-review x"; do
+  CR_SLOT=full land "$S1" $m --skip-matrix "case 7d"
+  ! grep -q "slot free" <<<"$out" && ! grep -q '^usage-check' "$T/steps" && ok "a full slot isn't asked about under $m" || bad "$m: exit $code: $out"
+done
+S2=$R/.claude/worktrees/agent-s2; mkagent agent-s2
+echo 'export const Card = 6;' > "$S2/app/ui/src/components/CardPreview.tsx"; commit_in "$S2" "Change the card preview once more" app/ui/src/components/CardPreview.tsx
+for m in garbage error; do
+  CR_SLOT=$m land "$S2" --skip-matrix "case 7d" --dry-run
+  [ $code = 0 ] && ! grep -q "slot free" <<<"$out" && ok "an unreadable or failing usage ($m) doesn't block" || bad "slot $m: exit $code: $out"
+done
+CR_SLOT=free land "$S2" --skip-matrix "case 7d"
+[ $code = 0 ] && grep -q '^usage-check' "$T/steps" && grep -q '^ui' "$T/steps" && grep -q '^coderabbit review' "$T/steps" \
+  && ok "a free slot runs the builds and the review as before" || bad "free slot: exit $code, steps $(steps): $out"
 
 # ---- 8. safety: no stash, add -A, commit -a, force push, rm -rf in the script ----
 grep -nE 'git[^|;&]* (stash|add +(-A|--all|\.)( |$)|commit +-a|push[^|;&]*(-f|--force))|rm -rf' "$ROOT/scripts/land-agent.sh" \
