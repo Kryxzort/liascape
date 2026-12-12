@@ -45,8 +45,11 @@ probe recipes: `docs/player/debugging.md`.
   skips cycles on its own. rtkit refuses bursts the suite itself makes, so a refused daemon or player is started again
   (`common::pw::RT_WAIT`) and a recording test calls `require_rt_graph` before it records. `pw-record` handles its
   cycles on its main thread, which `module-rt` leaves SCHED_OTHER: at quantum 64 it loses cycles under load
-  (`src/player/tests/api.rs` `record_sink_rt` asks rtkit for it; `lost_cycles` reads each node's count). Tests never
-  touch the owner's PipeWire.
+  (`src/player/tests/api.rs` `record_sink_rt` asks rtkit for it, again within `RT_WAIT` when the burst budget is spent;
+  `lost_cycles` reads each node's count, taken before the recorder stops). A recording test's verdict stays on its
+  runs of exact silence; a failure names the cycles the recorder itself lost (`recorder_note`), which carry no times and
+  so excuse no run: such a measurement is contaminated and is run again.
+  Tests never touch the owner's PipeWire.
 
 ## Real-time graph threads (`src/player/src/audio/rt.rs`)
 - `module-rt` is `nofail` and rtkit refuses a user's requests past 25 in 20 s, so `RtWatch` (thread `lia-rt`, started by
