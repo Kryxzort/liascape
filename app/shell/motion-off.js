@@ -143,24 +143,26 @@ const WATCH = `(() => { if (window.__motionOffWatch) return; window.__motionOffW
   true; })()`;
 
 // SwapText / EaseNumber (app/ui/src/components/SwapText.tsx, EaseNumber.tsx): SWAP_SAMPLE(sel, ms) is the in-page source of a
-// Promise of one entry per frame for `ms`: [t, text, lineOpacity, lineY, ghost, ghostOpacity, ghostY, width] of the first
+// Promise of one entry per frame for `ms`: [t, text, lineOpacity, lineY, ghost, ghostOpacity, ghostY, width, edge] of the first
 // rendered match of `sel` (the box itself or the element holding it): `text` its textContent (the true value, never both),
-// `ghost` the leaving line (the box's ::before content, "none" at rest), Y the translateY in px, width the box's.
+// `ghost` the leaving line (the box's ::before content, "none" at rest), Y the translateY in px, `width` the box's layout width,
+// `edge` how far the box's visible edge is inside its layout edge in px (the box scales on X while it morphs; 0 at rest).
 const SWAP_SAMPLE = (sel, ms = 1100) => `(() => new Promise((res) => { const out = [], t0 = performance.now();
   const f = () => { const t = Math.round(performance.now() - t0);
     const r = [...document.querySelectorAll(${JSON.stringify(sel)})].find((x) => x.getClientRects().length);
     const sw = r && (r.matches(".swaptxt") ? r : r.querySelector(".swaptxt")), ln = sw?.firstElementChild;
     if (!r) out.push([t, null]);
-    else if (!sw) out.push([t, r.textContent, 1, 0, "none", 0, 0, +r.getBoundingClientRect().width.toFixed(1)]);
+    else if (!sw) out.push([t, r.textContent, 1, 0, "none", 0, 0, +r.getBoundingClientRect().width.toFixed(1), 0]);
     else { const g = getComputedStyle(sw, "::before"), l = getComputedStyle(ln);
-      const y = (c) => c.transform === "none" ? 0 : +new DOMMatrix(c.transform).m42.toFixed(2);
-      out.push([t, r.textContent, +(+l.opacity).toFixed(3), y(l), g.display === "none" ? "none" : g.content, g.display === "none" ? 0 : +(+g.opacity).toFixed(3), y(g), +sw.getBoundingClientRect().width.toFixed(1)]); }
+      const y = (c) => c.transform === "none" ? 0 : +new DOMMatrix(c.transform).m42.toFixed(2), sx = getComputedStyle(sw).transform === "none" ? 1 : new DOMMatrix(getComputedStyle(sw).transform).a;
+      out.push([t, r.textContent, +(+l.opacity).toFixed(3), y(l), g.display === "none" ? "none" : g.content, g.display === "none" ? 0 : +(+g.opacity).toFixed(3), y(g), +(sw.getBoundingClientRect().width / sx).toFixed(1), +(sw.getBoundingClientRect().width / sx * (1 - sx)).toFixed(2)]); }
     if (t < ${ms}) requestAnimationFrame(f); else res(out); };
   requestAnimationFrame(f); }))()`;
 // what's wrong with the frames of one text swap from `a` to `b` (the sample started before the change): the text is only ever
 // one of the two, the new line fades in through in-between opacities and the old one out; motion on the new rises in (Y
-// ≠ 0 over ≥ 3 frames), the old leaves upwards (Y < 0) and the width morphs through ≥ 3 widths in between (`morph: false`
-// when the two have the same width); motion off nothing moves (Y 0, only the two widths) and the fades are in FADE_MS
+// ≠ 0 over ≥ 3 frames), the old leaves upwards (Y < 0) and the visible edge glides through ≥ 3 insets in between
+// (`morph: false` when the two have the same width); the box's LAYOUT width takes its new value in the first frame and never
+// changes again (no layout per frame, either mode); motion off nothing moves (Y 0, no clip) and the fades are in FADE_MS
 const judgeSwap = (name, fr, a, b, { motion, morph = true } = {}) => {
   const v = [], J = JSON.stringify, f = (fr ?? []).filter((x) => x[1] != null);
   if (!f.length) return [`${name}: never shown — proved nothing`];
@@ -174,14 +176,15 @@ const judgeSwap = (name, fr, a, b, { motion, morph = true } = {}) => {
   const gh = after.filter((x) => x[4] !== "none");
   if (!gh.length || !gh.some((x) => String(x[4]).includes(a))) v.push(`${name}: the old words never showed as the leaving line (${J(after.slice(0, 2))})`);
   else if (mid(5) < 2) v.push(`${name}: the old words popped out (${mid(5)} in-between opacity frames)`);
-  const widths = [...new Set(after.map((x) => x[7]))];
+  const widths = [...new Set(after.map((x) => x[7]))], edges = [...new Set(after.map((x) => x[8]))];
+  if (widths.length > 1) v.push(`${name}: the box's layout width changed over ${widths.length} values after the swap (${J(widths.slice(0, 6))}), want it at its end value from the first frame`);
   if (motion) {
     if (after.filter((x) => Math.abs(x[3]) > 0.3).length < 3) v.push(`${name}: the new words never rose in (Y ${J([...new Set(after.map((x) => x[3]))].slice(0, 6))})`);
     if (!gh.some((x) => x[6] < -0.3)) v.push(`${name}: the old words never left upwards (Y ${J([...new Set(gh.map((x) => x[6]))].slice(0, 6))})`);
-    if (morph && widths.length < 4) v.push(`${name}: the width jumped (${J(widths)}), want a morph through in-between widths`);
+    if (morph && edges.length < 4) v.push(`${name}: the edge jumped (${J(edges)}), want it to glide through in-between insets`);
   } else {
     if (after.some((x) => x[3] !== 0 || x[6] !== 0)) v.push(`${name}: something moved with motion off (Y ${J([...new Set(after.flatMap((x) => [x[3], x[6]]))])})`);
-    if (widths.length > 1 && after.some((x) => x[7] !== after.at(-1)[7])) v.push(`${name}: the width changed over time with motion off (${J(widths)})`);
+    if (edges.some((x) => x !== 0)) v.push(`${name}: the edge was clipped with motion off (${J(edges)})`);
     const end = after.findIndex((x) => x[4] === "none" && x[2] >= 0.96), t = end < 0 ? null : after[end][0] - after[0][0];
     if (t === null || t > 330) v.push(`${name}: the fade took ${t} ms, want ≈ ${FADE_MS}`);
   }

@@ -1739,13 +1739,27 @@ app.whenReady().then(async () => {
       await cell(`text:swap:${mode} — the Volume hint swaps "70%" and "muted" in place (motion ${mode}); a level change alone is instant`, async () => {
         await setSettings({ SettingsLevel: "standard", Morphs: mode !== "off", NoAudio: false, Volume: 70 }); await reducedMotion(mode === "reduced"); await load();
         try {
-          const HINT = ".settings .srow:has([data-wall-mute]) .swaptxt";
+          const HINT = ".settings .srow:has([data-wall-mute]) .shint"; // the hint, whatever it is drawn with
           if ((await js(`return document.documentElement.classList.contains("no-motion")`)) !== (mode !== "on")) return [`:root.no-motion doesn't follow motion ${mode} — proved nothing`];
           const v = [], motion = mode === "on";
           const hint = () => js(`return document.querySelector(${J(HINT)})?.textContent ?? null`);
           const seen = (fr) => fr.map((f) => f[1]).filter((x, i, a) => x != null && x !== a[i - 1]).join(" > ");
           const p = await muteAt(); if (!p) return ["no [data-wall-mute] button"];
           if ((await hint()) !== "70%") return [`the Volume hint reads ${J(await hint())}, want "70%" — proved nothing`];
+          // the page's layouts WHILE the swap's morph runs (CDP Performance LayoutCount over a 150 ms window starting 330 ms after the
+          // click: the click's own restyling, the row dimming, is over by then; the morph runs to ~500 ms), less the same window idle,
+          // counted while the page only waits for frames (a pass that reads geometry per frame would force the layouts it counts).
+          // Everything the swap animates is transform / scale / opacity: none a frame (an animated width costs one a frame)
+          const d = win.webContents.debugger; await d.sendCommand("Performance.enable");
+          const layouts = async () => (await d.sendCommand("Performance.getMetrics")).metrics.find((m) => m.name === "LayoutCount").value;
+          const WAIT = `return await new Promise((res) => { const t0 = performance.now(); const f = () => performance.now() - t0 < 1100 ? requestAnimationFrame(f) : res(1); requestAnimationFrame(f); })`;
+          const l0 = await layouts(); await sleep(150); const idle = (await layouts()) - l0;
+          const wait = js(WAIT); await clickAt(p.x, p.y); await sleep(330);
+          const l1 = await layouts(); await sleep(150); const cost = (await layouts()) - l1 - idle; await wait;
+          console.log(`        layouts while the swap morphs (150 ms window): ${cost + idle} (idle ${idle})`);
+          if (cost > 1) v.push(`${mode}: ${cost} layouts while the swap morphs (150 ms), want at most 1: not one a frame`);
+          if (!(await waitFor(async () => (await hint()) === "muted", 2000))) return [...v, "the click never muted — proved nothing"];
+          await clickAt(p.x, p.y); await waitFor(async () => (await hint()) === "70%", 2000); await sleep(800);
           const swap = async (shotAs) => {
             const fr = js(`return await ${MO.SWAP_SAMPLE(HINT, 1100)}`);
             await sleep(200); await clickAt(p.x, p.y);
@@ -1754,8 +1768,8 @@ app.whenReady().then(async () => {
           };
           const to = await swap(motion ? "text-swap-mid" : null);
           v.push(...MO.judgeSwap(`${mode}: 70% → muted`, to, "70%", "muted", { motion }));
-          console.log(`        to muted: ${seen(to)}; new line opacity ${MO.brief(to.map((f) => [f[0], f[2]]))}; widths ${J([...new Set(to.map((f) => f[7]))].slice(0, 8))}`);
-          if (await js(`return document.querySelector(${J(HINT)})?.dataset.prev ?? null`) !== null) v.push("the leaving line is still there after the swap");
+          console.log(`        to muted: ${seen(to)}; new line opacity ${MO.brief(to.map((f) => [f[0], f[2]]))}; edge ${J([...new Set(to.map((f) => f[8]))].slice(0, 8))}`);
+          if (await js(`return document.querySelector(${J(HINT)})?.querySelector(".swaptxt")?.dataset.prev ?? null`) !== null) v.push("the leaving line is still there after the swap");
           const back = await swap();
           v.push(...MO.judgeSwap(`${mode}: muted → 70%`, back, "muted", "70%", { motion }));
           // the level alone: no ghost, no animation, the number follows at once
