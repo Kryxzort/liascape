@@ -1,0 +1,224 @@
+#!/usr/bin/env python3
+"""A GitHub PR's CodeRabbit review as scripts/land-agent.sh's review of an agent's branch (its --pr-review <N>).
+
+    python3 -I scripts/land-agent-pr-review.py <worktree> <branch> <PR number> <out.jsonl>
+
+The local CLI allows 3 reviews per repo per rolling hour; a branch that hits the limit goes up as a PR and CodeRabbit
+reviews it there. That review counts only when it is complete and of this very change, so it is judged like a local one:
+  - fresh: the PR's head is the worktree's HEAD (after land-agent's rebase), or the PR's diff (GitHub's) has the same
+    `git patch-id --stable` as the branch's diff against <branch>; else stale, saying which;
+  - complete: CodeRabbit's summary comment (`auto-generated comment: summarize by coderabbit.ai`) exists, holds its
+    walkthrough (`walkthrough_start`) and names the PR's head (`change_assessment_commit:"<sha>"` or
+    `"sourceCommitId":"<sha>"`), and carries no block saying the review is in progress, skipped, rate limited or paused
+    (its `auto-generated comment: <kind> by coderabbit.ai` markers, and the words "Review skipped", "Review limit reached",
+    "Currently processing", outside its walkthrough and other `<x>_start` … `<x>_end` prose); a CodeRabbit review object exists for the head commit, with its review-status record
+    (`auto-generated comment by CodeRabbit for review status`) and every batch of its publication
+    (`coderabbit-review-publication … batch=<i>/<n>`); and it covers the whole PR: its "between <from> and <head>" starts
+    at the PR's base (or a commit <branch> holds), not at an earlier push (an incremental review: ask `@coderabbitai full
+    review`);
+  - its findings: CodeRabbit's inline comments of that review (not replies in a thread) and the findings in the review's
+    own body (each closed by `<!-- cr-comment:v1:… -->`); fewer inline comments than the body's `actionable-inline:`
+    markers (or its "Actionable comments posted: N") is a review not fully read, refused.
+The PR's head is read again last: a push while the answers were read refuses.
+Saved in land-agent's local-review format (`{"type":"finding",…}` lines, then `{"type":"complete",…,"findings":N}`), with
+the PR number in each record, so `--reviewed` judges it the same way. Nothing is saved on a refusal.
+Exit: 0 no findings, 4 findings (both saved); 6 refused (the reason on stderr); 1 usage.
+Guard: scripts/test-land-agent.sh § 7c
+"""
+import json, os, re, subprocess, sys
+
+if len(sys.argv) != 5 or not sys.argv[3].isdigit():
+    print(__doc__.split("\n\n")[1], file=sys.stderr); sys.exit(1)
+wt, branch, pr, out = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
+BOTS = {"coderabbitai[bot]", "coderabbitai"}
+BAD_KIND = re.compile(r"(?i)progress|skip|rate.?limit|paused|review failed|error")
+BAD_TEXT = re.compile(r"(?i)review skipped|review limit reached|currently processing|reviews? paused")
+
+
+def refuse(msg):
+    print(f"PR #{pr}: {msg}", file=sys.stderr); sys.exit(6)
+
+
+def run(cmd, what, stdin=None):
+    try:
+        p = subprocess.run(cmd, cwd=wt, input=stdin, capture_output=True, text=True, timeout=180)
+    except FileNotFoundError:
+        refuse(f"no {cmd[0]} on PATH ({what})")
+    except subprocess.TimeoutExpired:
+        refuse(f"{cmd[0]} didn't answer in 180 s ({what})")
+    return p
+
+
+def gh(*args):
+    p = run(["gh", *args], f"reading {args[-1]}")
+    if p.returncode != 0:
+        err = [ln for ln in p.stderr.splitlines() if ln.strip() and not ln.startswith(("hint:", "  "))]
+        refuse(f"gh failed (exit {p.returncode}) reading {args[-1]}: {err[-1] if err else '(no message)'}")
+    return p.stdout
+
+
+def ghjson(path, paginate=False):
+    raw = gh("api", *(["--paginate"] if paginate else []), path).strip()
+    # --paginate prints one JSON value per page, back to back
+    dec, i, vals = json.JSONDecoder(), 0, []
+    try:
+        while i < len(raw):
+            v, i = dec.raw_decode(raw, i)
+            vals.append(v)
+            while i < len(raw) and raw[i].isspace(): i += 1
+    except ValueError:
+        refuse(f"gh's answer for {path} isn't JSON")
+    if not paginate:
+        return vals[0] if vals else {}
+    return [x for v in vals for x in (v if isinstance(v, list) else [v])]
+
+
+def git(*args, stdin=None):
+    return run(["git", *args], "git", stdin)
+
+
+def patch_id(diff):
+    return (git("patch-id", "--stable", stdin=diff).stdout.split() or [""])[0]
+
+
+def text(html):  # a comment's words, without its HTML, its hidden markers and its fix-it prompt for agents
+    s = re.sub(r"(?s)<!-- ai-agent-prompt:start -->.*?<!-- ai-agent-prompt:end -->", "", html)
+    s = re.sub(r"(?s)<!--.*?-->|<[^>]+>", "", s)
+    return re.sub(r"\n{3,}", "\n\n", s).strip()
+
+
+SEV = r"(Critical|Major|Minor|Trivial|Nitpick|Info)"
+
+
+def severity(html):  # a badge's alt text, else the bold word an inline comment opens with
+    m = re.search(rf'alt="{SEV}"', html) or re.search(rf"\*\*\s*{SEV}\s*\*\*", text(html)[:300])
+    return m.group(1).lower() if m else "unknown"
+
+
+repo = "repos/{owner}/{repo}"
+pull = ghjson(f"{repo}/pulls/{pr}")
+prhead, prbase = (pull.get("head") or {}).get("sha", ""), (pull.get("base") or {}).get("sha", "")
+if not re.fullmatch(r"[0-9a-f]{40}", prhead):
+    refuse("gh gave no head commit for it")
+head = git("rev-parse", "HEAD").stdout.strip()
+mb = git("merge-base", "HEAD", branch).stdout.strip()
+mine = patch_id(git("diff", mb, "HEAD").stdout)
+
+# ---- fresh: the head, else the same diff ----
+if prhead == head:
+    fresh = f"its head is this branch's head {head[:8]}"
+else:
+    theirs = patch_id(gh("api", "-H", "Accept: application/vnd.github.v3.diff", f"{repo}/pulls/{pr}"))
+    if not mine or theirs != mine:
+        refuse(f"stale: its head {prhead[:8]} isn't this branch's head {head[:8]} (after the rebase onto {branch}), and its diff "
+               f"(patch-id {theirs[:12] or 'none'}) isn't the branch's diff against {branch} (patch-id {mine[:12] or 'none'}): "
+               f"push the branch to the PR and wait for CodeRabbit's review of it, or review it locally")
+    fresh = f"its head {prhead[:8]} isn't this branch's {head[:8]}, but its diff equals the rebased branch's (patch-id {mine[:12]})"
+
+# ---- the summary comment: there, finished, of the head ----
+comments = [c for c in ghjson(f"{repo}/issues/{pr}/comments", True) if (c.get("user") or {}).get("login") in BOTS]
+summaries = sorted((c for c in comments if "auto-generated comment: summarize by coderabbit.ai" in (c.get("body") or "")),
+                   key=lambda c: c.get("updated_at") or c.get("created_at") or "")
+if not summaries:
+    refuse("no CodeRabbit summary / walkthrough comment on it (the review hasn't run, or is still running)")
+summary = summaries[-1]["body"]
+# its status blocks only: the walkthrough and the other `<x>_start` … `<x>_end` sections are CodeRabbit's prose about the
+# change, and a change to this very flow names a refusal's words there
+status = re.sub(r"(?s)<!-- (\w+)_start -->.*?<!-- \1_end -->", "", summary)
+for kind in re.findall(r"auto-generated comment: ([^>]*?) by coderabbit\.ai", status):
+    if BAD_KIND.search(kind):
+        state = next((w for k, w in (("progress", "still in progress"), ("skip", "skipped"), ("rate", "rate limited"),
+                                     ("pause", "paused")) if k in kind.lower()), "failed")
+        refuse(f"CodeRabbit's review is {state} (its summary's '{kind}' block): wait for a complete review of {prhead[:8]}")
+bad = BAD_TEXT.search(status)
+if bad:
+    refuse(f"CodeRabbit's summary says {bad.group(0)!r}: wait for a complete review of {prhead[:8]}")
+
+# ---- the review object of the head, all of it posted ----
+reviews = [r for r in ghjson(f"{repo}/pulls/{pr}/reviews", True) if (r.get("user") or {}).get("login") in BOTS]
+mine_reviews = [r for r in reviews if r.get("commit_id") == prhead and r.get("state") != "PENDING"]
+if not mine_reviews:
+    last = sorted(reviews, key=lambda r: r.get("submitted_at") or "")
+    refuse(f"no CodeRabbit review of its head {prhead[:8]}"
+           + (f" (the latest is of {last[-1].get('commit_id', '?')[:8]})" if last else " (none at all yet)")
+           + ": wait for it, or ask `@coderabbitai review` on the PR")
+if "walkthrough_start" not in summary:
+    refuse("CodeRabbit's summary comment has no walkthrough yet (still running)")
+if f'change_assessment_commit:"{prhead}"' not in summary and f'"sourceCommitId":"{prhead}"' not in summary:
+    refuse(f"CodeRabbit's summary isn't of its head {prhead[:8]} (it was written for an earlier push): wait for it to catch up")
+PUB = re.compile(r"coderabbit-review-publication v1 publication=(\S+) attempt=\S+ batch=(\d+)/(\d+)")
+groups = {}
+for r in mine_reviews:
+    m = PUB.search(r.get("body") or "")
+    key, b, n = (m.group(1), int(m.group(2)), int(m.group(3))) if m else (f"review-{r.get('id')}", 1, 1)
+    groups.setdefault(key, {"n": n, "batches": set(), "reviews": []})
+    g = groups[key]; g["batches"].add(b); g["reviews"].append(r); g["n"] = max(g["n"], n)
+STATUS = "auto-generated comment by CodeRabbit for review status"
+done = [g for g in groups.values() if g["batches"] >= set(range(1, g["n"] + 1))
+        and any(STATUS in (r.get("body") or "") for r in g["reviews"])]
+if not done:
+    g = max(groups.values(), key=lambda g: max(r.get("submitted_at") or "" for r in g["reviews"]))
+    have = ", ".join(f"batch={b}/{g['n']}" for b in sorted(g["batches"]))
+    refuse(f"CodeRabbit's review of {prhead[:8]} is only partly posted ({have}"
+           + ("" if any(STATUS in (r.get("body") or "") for r in g["reviews"]) else ", no review-status record")
+           + "): wait for the rest")
+g = max(done, key=lambda g: max(r.get("submitted_at") or "" for r in g["reviews"]))
+rv = sorted(g["reviews"], key=lambda r: r.get("submitted_at") or "")
+bodies = "\n".join(r.get("body") or "" for r in rv)
+
+# ---- the whole PR, not the last push only ----
+rng = re.search(r"between ([0-9a-f]{7,40}) and ([0-9a-f]{7,40})", bodies)
+if not rng:
+    refuse(f"CodeRabbit's review of {prhead[:8]} says no commit range (\"between <from> and <to>\"): can't tell it covers the whole PR")
+frm, to = rng.groups()
+if not prhead.startswith(to):
+    refuse(f"CodeRabbit's review covers up to {to[:8]}, not the head {prhead[:8]}")
+whole = prbase.startswith(frm) or (git("cat-file", "-e", f"{frm}^{{commit}}").returncode == 0
+                                   and git("merge-base", "--is-ancestor", frm, branch).returncode == 0)
+if not whole:
+    refuse(f"CodeRabbit's review covers only {frm[:8]}..{to[:8]}, a later push, not the whole PR: "
+           f"ask `@coderabbitai full review` on the PR and run this again once it is posted")
+
+# ---- the findings ----
+ids = {r.get("id") for r in rv}
+inline = [c for c in ghjson(f"{repo}/pulls/{pr}/comments", True)
+          if (c.get("user") or {}).get("login") in BOTS and c.get("pull_request_review_id") in ids and not c.get("in_reply_to_id")]
+named = len(set(re.findall(r"actionable-inline:([0-9a-f]+)", bodies)))
+posted = max([int(n) for n in re.findall(r"Actionable comments posted: (\d+)", bodies)] or [0])
+found = []
+for c in inline:
+    found.append({"type": "finding", "source": "github_pr", "pr": pr, "severity": severity(c.get("body") or ""),
+                  "file": c.get("path"), "line": c.get("line") or c.get("original_line"), "comment": text(c.get("body") or ""),
+                  "url": c.get("html_url")})
+for r in rv:
+    b = r.get("body") or ""
+    start = 0
+    for m in re.finditer(r"<!-- (?:actionable-findings-layout:v1|actionable-inline:[0-9a-f]+) -->", b):
+        start = m.end()
+    for m in re.finditer(r"<!-- cr-comment:v1:([0-9a-f]+) -->", b):
+        chunk = b[start:m.start()]; start = m.end()
+        f = re.search(r"<code>([^<]+)</code>, lines? <code>", chunk) or re.search(r"<code>([^<]+)</code>", chunk); ln = re.search(r"lines? <code>(\d+)", chunk)
+        found.append({"type": "finding", "source": "github_pr", "pr": pr, "severity": severity(chunk),
+                      "file": f.group(1) if f else None, "line": int(ln.group(1)) if ln else None, "comment": text(chunk),
+                      "url": r.get("html_url"), "id": m.group(1)})
+if len(inline) < named or len(found) < posted:
+    refuse(f"CodeRabbit's review of {prhead[:8]} names {max(named, posted)} actionable comment(s), but only {len(inline)} inline "
+           f"and {len(found) - len(inline)} in its body were read: run again")
+
+# every answer above is judged against the head read first: a push to the PR since then may have given the diff, the
+# summary or the comments of another commit, so the head is read again last
+now = (ghjson(f"{repo}/pulls/{pr}").get("head") or {}).get("sha", "")
+if now != prhead:
+    refuse(f"its head moved from {prhead[:8]} to {now[:8] or '(none)'} while it was read: run again once CodeRabbit has reviewed the new head")
+
+url = pull.get("html_url") or ""
+rec = [{"type": "review_context", "source": "github_pr", "pr": pr, "url": url, "commit": prhead, "fresh": fresh,
+        "reviews": sorted(ids), "range": f"{frm}..{to}"}] + found
+rec.append({"type": "complete", "status": "review_completed", "findings": len(found), "source": "github_pr", "pr": pr,
+            "commit": prhead})
+tmp = out + ".tmp"
+with open(tmp, "w", encoding="utf-8") as fh:
+    fh.write("".join(json.dumps(x, ensure_ascii=False, separators=(",", ":")) + "\n" for x in rec))
+os.replace(tmp, out)
+print(f"PR #{pr}{' ' + url if url else ''}: CodeRabbit's review of {prhead[:8]} ({fresh}): {len(found)} finding(s)")
+sys.exit(4 if found else 0)
