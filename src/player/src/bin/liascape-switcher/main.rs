@@ -12,6 +12,7 @@ mod desktop_motion;
 mod layout;
 mod model;
 mod render;
+mod stills;
 #[cfg(test)]
 #[path = "../../test_tmp.rs"]
 mod test_tmp;

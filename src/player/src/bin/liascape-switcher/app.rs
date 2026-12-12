@@ -31,6 +31,7 @@ use crate::data::{self, Listing, Look};
 use crate::layout::{Geo, REACH};
 use crate::model::Model;
 use crate::render::{Card, Renderer, Texture, delete_texture, hex, pm, texture, texture_of};
+use crate::stills::Stills;
 use crate::text::{self, Fonts, Weight};
 use crate::tiles::Tiles;
 
@@ -43,6 +44,12 @@ pub enum Msg {
     Picked(Result<(), String>),
     /// The desktop's reduce-motion, read at the start.
     ReduceMotion(bool),
+    /// A grid card's still, decoded at `size` (RGBA8), or why not (`stills.rs`).
+    Still {
+        item: usize,
+        size: (u32, u32),
+        px: Result<Vec<u8>, String>,
+    },
 }
 
 /// The desktop behind, captured once (wlr-screencopy) and blurred.
@@ -113,6 +120,8 @@ pub struct App {
     pub fonts: Option<Fonts>,
     labels: HashMap<&'static str, LabelTex>,
     pub tiles: Tiles,
+    /// The grid's still pictures (no core per card).
+    stills: Stills,
     pub tiles_woken: bool,
     more_tiles: bool,
 
@@ -206,6 +215,7 @@ impl App {
             fonts: None,
             labels: HashMap::new(),
             tiles,
+            stills: Stills::new(tx.clone()),
             tiles_woken: false,
             more_tiles: false,
             pos: Spring::soft(0.0),
@@ -270,6 +280,15 @@ impl App {
                 self.list_err = Some(e);
             }
             Msg::ReduceMotion(r) => self.reduce_motion = Some(r),
+            Msg::Still { item, size, px } => {
+                if let Some(win) = &self.win {
+                    let _ = win.make_current(&self.gfx);
+                }
+                let now = self.now();
+                if !self.stills.arrived(&self.gfx.gl, item, size, px, now) {
+                    return;
+                }
+            }
             Msg::Fonts(Ok(f)) => self.fonts = Some(f),
             Msg::Fonts(Err(e)) => eprintln!("liascape-switcher: no text: {e}"),
             Msg::Look(l) => {
