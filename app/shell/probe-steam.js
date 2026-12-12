@@ -576,6 +576,12 @@ const modal = () => page(`const m = document.querySelector("[data-steam-pw-modal
     submit: m.querySelector("[data-steam-pw-submit]")?.textContent.trim() ?? null, titles: m.querySelectorAll("[title]").length };`);
 const calls = () => js(`window.__st.calls`);
 async function waitFor(fn, ms = 3000) { const t0 = Date.now(); let v; while (Date.now() - t0 < ms) { v = await fn(); if (v) return v; await sleep(60); } return v; }
+// click what a cell drives only once it is in the page (a loaded machine renders it late); never a bare querySelector(...).click(),
+// whose failure ("reading 'click'" of null) names nothing. A selector that never appears fails the cell by name.
+async function clickSel(sel, ms = 4000) {
+  if (!(await waitFor(() => js(`!!document.querySelector(${J(sel)})`), ms))) throw new Error(`${sel} never appeared in ${ms} ms, so it couldn't be clicked`);
+  await page(`document.querySelector(${J(sel)})?.click();`);
+}
 
 // the password must be nowhere but the one /steam/login body
 async function leakCheck(v, logins = 1) { // logins = how many sign-ins the cell submitted (each one /steam/login body)
@@ -596,8 +602,10 @@ async function leakCheck(v, logins = 1) { // logins = how many sign-ins the cell
 
 async function openPw() {
   await tab("Settings");
-  await page(`document.querySelector('[data-steam-signin="password"]').click();`);
-  return (await waitFor(async () => { const m = await modal(); return m && m.focus === "username" ? m : null; }, 2000)) || modal();
+  await clickSel(`[data-steam-signin="password"]`);
+  const m = (await waitFor(async () => { const m = await modal(); return m && m.focus === "username" ? m : null; }, 2000)) || await modal();
+  if (!m) throw new Error("the password sign-in modal never opened");
+  return m;
 }
 async function credentials(user = "probe-user") { await type(user); await key("Tab"); await type(PASSWORD); await key("Enter"); await sleep(250); }
 
@@ -689,7 +697,7 @@ app.whenReady().then(async () => {
       if (radios.map((r) => r.m).join() !== "steamapp,subscribe" || radios.some((r) => r.type !== "radio"))
         v.push(`the modes: ${J(radios)} (expected two radios steamapp, subscribe)`);
       if (await page(`return [...document.querySelectorAll(".settings .srow")].some((r) => /Open in the Steam app/.test(r.textContent));`)) v.push("an \"Open in the Steam app\" row still shows");
-      await page(`document.querySelector('[data-wsmode="steamapp"]').click();`); await sleep(900); // the debounced save
+      await clickSel(`[data-wsmode="steamapp"]`); await sleep(900); // the debounced save
       const saved = (await http("GET", "/settings")).json?.workshopDownloadMode;
       if (saved !== "steamapp") v.push(`a click saved workshopDownloadMode = ${saved}`);
       const after = await page(`return { checked: document.querySelector('[data-wsmode="steamapp"]').checked,
@@ -699,7 +707,7 @@ app.whenReady().then(async () => {
       if (!after.note) v.push("no note under Use the Steam app naming its fallbacks");
       if (!/Not signed in\. Signed in, your Steam login takes over when the Steam app can't\./.test(after.steamRow ?? "")) v.push(`the Steam row under Use the Steam app, signed out: ${J(after.steamRow)}`);
       // back to "Subscribe with Steam login": saved, the sign-in row back
-      await page(`document.querySelector('[data-wsmode="subscribe"]').click();`); await sleep(900);
+      await clickSel(`[data-wsmode="subscribe"]`); await sleep(900);
       const saved2 = (await http("GET", "/settings")).json?.workshopDownloadMode;
       if (saved2 !== "subscribe") v.push(`the Subscribe with Steam login click saved ${saved2}`);
       const row2 = await page(`return document.querySelector("[data-steam-state]")?.closest(".srow")?.textContent ?? null;`);
@@ -837,7 +845,7 @@ app.whenReady().then(async () => {
       const m = await waitFor(async () => { const x = await modal(); return x?.step === "device" ? x : null; });
       if (!m || !/authenticator/i.test(m.text) || !/STEAM GUARD CODE/.test(m.text)) v.push(`device step: ${J(m && m.text)}`);
       await shot("modal-device");
-      await page(`document.querySelector("[data-steam-pw-modal] .btn.ghost").click();`); await sleep(400);
+      await clickSel(`[data-steam-pw-modal] .btn.ghost`); await sleep(400);
       if (!(await waitFor(async () => !(await modal()), 2000))) v.push("Cancel didn't close it");
       if (!(await calls()).some((x) => x.p === "/steam/login/cancel")) v.push("Cancel on a code step sent no /steam/login/cancel");
       await leakCheck(v);
@@ -857,8 +865,9 @@ app.whenReady().then(async () => {
     });
     await cell("steam:modal:error", async () => {
       const v = []; await load(SIGNED_OUT); await openPw(); await credentials("err-user");
-      await ev("steam-login-error", { message: "Wrong account name or password.", rateLimited: false }); await sleep(300);
-      let m = await modal(); console.log(`        ${J(m && { step: m.step, err: m.err, user: m.user, focus: m.focus })}`);
+      await ev("steam-login-error", { message: "Wrong account name or password.", rateLimited: false });
+      // the error shows, then focus returns to the password field: wait for both, not a fixed gap
+      let m = (await waitFor(async () => { const x = await modal(); return x?.err && x.focus === "password" ? x : null; }, 3000)) || await modal(); console.log(`        ${J(m && { step: m.step, err: m.err, user: m.user, focus: m.focus })}`);
       if (m?.step !== "credentials" || m.err !== "Wrong account name or password." || m.errRole !== "alert") v.push(`after the error: ${J(m)}`);
       if (m?.user !== "err-user") v.push(`the account name wasn't kept (${m?.user})`);
       if (m?.pwVal !== "") v.push("the password field isn't empty after the error");
@@ -867,8 +876,8 @@ app.whenReady().then(async () => {
       // a refused start (Steam's rate limit hold): its words inline, and nothing retries
       await js(`window.__replies = { "/steam/login": { status: 400, body: { error: "Steam is limiting sign-in attempts from this connection — try again after 17:05." } } }; true`);
       const n0 = (await calls()).filter((x) => x.p === "/steam/login").length;
-      await type(PASSWORD); await key("Enter"); await sleep(400);
-      m = await modal();
+      await type(PASSWORD); await key("Enter");
+      m = (await waitFor(async () => { const x = await modal(); return /limiting/.test(x?.err ?? "") ? x : null; }, 3000)) || await modal();
       if (!/limiting/.test(m?.err ?? "")) v.push(`the refused start: ${m?.err}`);
       if (/Signing in/.test(m?.submit ?? "")) v.push("still 'Signing in…' after the refusal");
       await sleep(1500);
@@ -876,7 +885,7 @@ app.whenReady().then(async () => {
       if (n1 !== n0 + 1) v.push(`/steam/login sent ${n1 - n0} times for one click`);
       await js(`window.__replies = {}; true`);
       await shot("modal-ratelimit");
-      await page(`document.querySelector("[data-steam-pw-modal] .btn.ghost").click();`); await sleep(300);
+      await clickSel(`[data-steam-pw-modal] .btn.ghost`); await sleep(300);
       await leakCheck(v, 2); // the first try + the refused one
       return v;
     });
@@ -895,7 +904,7 @@ app.whenReady().then(async () => {
       // reopened: fresh, empty
       const m = await openPw();
       if (m?.step !== "credentials" || m?.pwVal !== "" || m?.err) v.push(`reopened: ${J(m)}`);
-      await page(`document.querySelector("[data-steam-pw-modal] .btn.ghost").click();`); await sleep(300);
+      await clickSel(`[data-steam-pw-modal] .btn.ghost`); await sleep(300);
       await leakCheck(v);
       return v;
     });
@@ -961,12 +970,19 @@ app.whenReady().then(async () => {
       // several window sizes (cards, and so the button's position, land on fractional pixels at some sizes; a small window
       // can hide it)
       const sizes = (E.LIASCAPE_DLC_SIZES || "1000x800,1920x1080,1600x900").split(",").map((x) => x.split("x").map(Number));
+      // the card's button as the page shows it: laid out and drawn (it and its ancestors visible and not at opacity 0, its .15 s hover fade done), not merely in the DOM
+      const btnShown = () => page(`const b = ${btnSel}; if (!b) return false; const r = b.getBoundingClientRect(); return r.width > 0 && r.height > 0 && b.checkVisibility({ opacityProperty: true, visibilityProperty: true, contentVisibilityAuto: true }) && b.getAnimations().every((a) => a.playState !== "running");`);
       for (const [W0, H0] of sizes) {
         win.setContentSize(W0, H0); await sleep(900);
+        if (!(await waitFor(() => page(`return document.querySelectorAll(".scroll:not(.lib-scroll) .card:not(.skel-card):not([data-leaving]) .dl-btn").length > 0;`), 4000))) { v.push(`${W0}x${H0}: no card with a download button after the resize`); continue; }
         const t2 = await page(`const t = document.querySelector(".scroll:not(.lib-scroll) .card:not(.skel-card):not([data-leaving]) .thumb-wrap"); t.scrollIntoView({ block: "center" });
           const r = t.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height };`);
         Object.assign(tw, t2); await sleep(300);
-        mv(tw.x + 12, tw.y + 12); // on the card, off the button: the button shows (opacity 1), not hovered
+        // on the card, off the button: the button shows (opacity 1), not hovered. A resize can leave the pointer where it was, so the
+        // hover isn't re-evaluated: nudge it a pixel each try until the button is shown at this size
+        let nudge = 0;
+        const shown = await waitFor(async () => { mv(tw.x + 12 + (nudge++ % 2), tw.y + 12); await sleep(120); return btnShown(); }, 4000);
+        if (!shown) { v.push(`${W0}x${H0}: the card's download button never showed (hover, opacity 1) within 4 s — proved nothing`); continue; }
         const rest = await measure(`${W0}x${H0}-rest`, "");
         const b0 = await page(`const e = ${btnSel}; if (!e) return null; const r = e.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 };`);
         if (!b0) { v.push(`${W0}x${H0}: no download button`); continue; }
@@ -992,7 +1008,7 @@ app.whenReady().then(async () => {
       await tab("Browse");
       await page(`[...document.querySelectorAll(".pill")].find((e) => e.textContent.trim() === ${J(ws)})?.click();`);
       await waitFor(() => page(`return document.querySelectorAll(".scroll:not(.lib-scroll) .card:not(.skel-card):not([data-leaving])").length > 0;`), 4000);
-      await page(`document.querySelector(".scroll:not(.lib-scroll) .card:not(.skel-card):not([data-leaving]) .thumb-wrap").click();`); await sleep(700);
+      await clickSel(`.scroll:not(.lib-scroll) .card:not(.skel-card):not([data-leaving]) .thumb-wrap`); await sleep(700);
       const btn = await page(`const b = [...document.querySelectorAll(".side-go")].find((x) => x.textContent.trim() === "Subscribe"); if (!b) return false; b.click(); return true;`);
       if (!btn) return ["no Subscribe button in the Browse sidebar"];
       const dl = await waitFor(() => js(`window.__st.dl && window.__st.dl.body`), 2000);
@@ -1073,15 +1089,15 @@ app.whenReady().then(async () => {
       // each button → its endpoint, once
       for (const k of ["next", "reopen", "skip", "stop", "use-steam-app"]) {
         const n0 = (await calls()).length;
-        await page(`document.querySelector('[data-steam-todo] [data-st="${k}"]').click();`); await sleep(250);
+        await clickSel(`[data-steam-todo] [data-st="${k}"]`); await sleep(250);
         const got = (await calls()).slice(n0).map((c) => c.p);
         if (J(got) !== J([`/steam-todo/${k}`])) v.push(`${k} → ${J(got)} (expected one POST /steam-todo/${k})`);
       }
       // the fold: a pill with the step, back again
-      await page(`document.querySelector("[data-steam-todo] .st-fold").click();`); await sleep(300);
+      await clickSel(`[data-steam-todo] .st-fold`); await sleep(300);
       const folded = await page(`const p = document.querySelector("[data-steam-todo]"); return { folded: p.classList.contains("folded"), step: p.querySelector("[data-st-step]")?.textContent, btns: p.querySelectorAll("[data-st]").length };`);
       if (!folded.folded || folded.step !== "Subscribe in Steam · 2 of 5" || folded.btns) v.push(`folded: ${J(folded)}`);
-      await page(`document.querySelector("[data-steam-todo] .st-fold").click();`); await sleep(300);
+      await clickSel(`[data-steam-todo] .st-fold`); await sleep(300);
       // the last one: "Done", no Steam-app line; an unsubscribe entry says so; a message shows
       await ev("steam-todo", { ...STEP, action: "unsubscribe", index: 5, total: 5, remaining: 1, message: "The Steam app couldn't be reached — Steam isn't running." }); await sleep(400);
       const last = await page(`const p = document.querySelector("[data-steam-todo]"); return { step: p?.querySelector("[data-st-step]")?.textContent,
@@ -1152,11 +1168,11 @@ app.whenReady().then(async () => {
         if (motion && (nF < 3 || nU < 3)) v.push(`the fold popped (${nF} / ${nU} in-between frames)`);
         if (!motion && (nF > 1 || nU > 1)) v.push(`no-motion: the fold animated (${nF} / ${nU})`);
         // the chevron turns (one icon, rotated) — 180° folded
-        await page(`document.querySelector("[data-steam-todo] .st-fold").click();`); await sleep(motion ? 600 : 100);
+        await clickSel(`[data-steam-todo] .st-fold`); await sleep(motion ? 600 : 100);
         const chev = await page(`const c = document.querySelector("[data-steam-todo] .st-chev"); return { n: document.querySelectorAll("[data-steam-todo] .st-fold svg").length, a: new DOMMatrix(getComputedStyle(c).transform).a, tr: getComputedStyle(c).transitionDuration };`);
         if (chev.n !== 1 || !(chev.a < -0.99)) v.push(`the folded chevron: ${J(chev)} (one icon turned 180°)`);
         if (motion && chev.tr === "0s") v.push("the chevron has no transition");
-        await page(`document.querySelector("[data-steam-todo] .st-fold").click();`); await sleep(700);
+        await clickSel(`[data-steam-todo] .st-fold`); await sleep(700);
         // (c) a new current entry: the content slides in (transform)
         const sEntry = await smp({ old: '[data-st-entry="930001"]', now: '[data-st-entry="930002"]' }, 600);
         const slide = await (motion
@@ -1214,7 +1230,7 @@ app.whenReady().then(async () => {
       if (!s || J(s.cta) !== J(["Download and apply", "Download"]) || s.tile !== "Unsubscribe" || s.off || s.card || !/arrive/.test(s.row ?? "")) v.push(`subscribed: ${J(s)}`);
       await shot("sub-workshop");
       let n0 = (await calls()).length;
-      await page(`document.querySelector("[data-unsubscribe-steam]").click();`); await sleep(300);
+      await clickSel(`[data-unsubscribe-steam]`); await sleep(300);
       let got = (await calls()).slice(n0);
       if (got.length !== 1 || got[0].p !== "/workshop/unsubscribe" || got[0].body?.workshopId !== "930000") v.push(`Unsubscribe posted ${J(got)}`);
       await setWs("930000", { subscribed: false, pending: "unsubscribe", inLibrary: false, onDisk: true }); await bump(); await sleep(500);
@@ -1223,12 +1239,12 @@ app.whenReady().then(async () => {
       // Open on Steam → POST /steam/open-page; the browser only when the Steam app couldn't be opened
       await page(`window.__opened = []; window.open = (u) => { window.__opened.push(String(u)); return null; }; window.__replies = { ...(window.__replies || {}), "/steam/open-page": { body: { ok: true } } };`);
       n0 = (await calls()).length;
-      await page(`document.querySelector("[data-open-steam]").click();`); await sleep(400);
+      await clickSel(`[data-open-steam]`); await sleep(400);
       got = (await calls()).slice(n0);
       let opened = await js(`window.__opened`);
       if (got.length !== 1 || got[0].p !== "/steam/open-page" || got[0].body?.workshopId !== "930000" || opened.length) v.push(`Open on Steam (ok): ${J(got)}, browser ${J(opened)}`);
       await page(`window.__replies["/steam/open-page"] = { body: { ok: false } };`);
-      await page(`document.querySelector("[data-open-steam]").click();`); await sleep(400);
+      await clickSel(`[data-open-steam]`); await sleep(400);
       opened = await js(`window.__opened`);
       if (J(opened) !== J(["https://steamcommunity.com/sharedfiles/filedetails/?id=930000"])) v.push(`Open on Steam (ok:false) → the browser got ${J(opened)}`);
       if (await page(`return !!document.querySelector('.side-panel a[href*="steamcommunity.com"]');`)) v.push("a plain steamcommunity.com link is still in the sidebar");
@@ -2845,7 +2861,7 @@ app.whenReady().then(async () => {
         }
         // Steam refusing: back to on (the state before), the reason as the pill's tooltip
         await W({ favFail: true });
-        await page(`document.querySelector(${J(FAV)}).click();`); await sleep(500);
+        await clickSel(FAV); await sleep(500);
         const t2 = await page(`const t = document.querySelector(${J(FAV)}); return { state: t.dataset.wsFav, title: t.title, count: t.querySelector("[data-fav-count]")?.textContent ?? null };`);
         if (t2.state !== "on" || !/turned that down/.test(t2.title) || t2.count !== "57") v.push(`a refused unfavourite: ${J(t2)} (want back on, 57, with the reason)`);
         if (motion) {
@@ -2872,7 +2888,7 @@ app.whenReady().then(async () => {
       const v = [];
       await page(`window.__opened = []; window.open = (u) => { window.__opened.push(String(u)); return null; }; window.__replies = { ...(window.__replies || {}), "/steam/open-page": { body: { ok: true } } };`);
       const nNot = (await wsCalls(notTo)).filter((c) => c.m === "POST" || c.body).length, nOpen = (await wsCalls("/steam/open-page")).length;
-      await page(`document.querySelector(${J(sel)}).click();`); await sleep(400);
+      await clickSel(sel); await sleep(400);
       const opens = (await wsCalls("/steam/open-page")).slice(nOpen);
       if (opens.length !== 1 || J(opens[0].body) !== J({ workshopId: "930000", ...want })) v.push(`the click sent ${J(opens)} (want one POST /steam/open-page ${J({ workshopId: "930000", ...want })})`);
       if ((await wsCalls(notTo)).filter((c) => c.m === "POST" || c.body).length !== nNot) v.push(`the click sent a POST ${notTo}`);
@@ -3031,7 +3047,7 @@ app.whenReady().then(async () => {
           const s1 = await smp; console.log(`        motion off: comment in ${MO.brief(s1.c)}`);
           v.push(...MO.judge("motion off: a comment appearing", s1.c, { appear: true, size: false }));
         }
-        await page(`document.querySelector("${SEC} [data-ws-more]").click();`); await sleep(500);
+        await clickSel(`${SEC} [data-ws-more]`); await sleep(500);
         const r2 = await page(`return document.querySelectorAll("${SEC} .ws-c").length;`);
         const c2 = (await wsCalls("/workshop/comments")).at(-1);
         if (r2 !== 20 || c2?.start !== 10) v.push(`Show older: ${r2} shown, asked start ${c2?.start}`);
@@ -3049,7 +3065,7 @@ app.whenReady().then(async () => {
           await browseWs(); await W({ comFail: true }); await openSide(0); await scrollSideTo(SEC);
           if (!(await waitFor(() => js(`!!document.querySelector("${SEC} [data-ws-error]")`), 3000))) v.push("a failed read shows no quiet line");
           await W({ comFail: false, comments: COMMENTS });
-          await page(`document.querySelector("${SEC} .ws-retry").click();`); await sleep(500);
+          await clickSel(`${SEC} .ws-retry`); await sleep(500);
           if ((await js(`document.querySelectorAll("${SEC} .ws-c").length`)) !== 10) v.push("Retry didn't read the comments");
         }
         return v;
@@ -3597,7 +3613,7 @@ app.whenReady().then(async () => {
       if (!(await waitFor(() => js(`!!document.querySelector("${SEC} textarea")`), 3000))) return ["signed in: no comment box"];
       await page(`document.querySelector("${SEC} textarea").focus();`);
       await type("Lovely <3\nsecond line");
-      await page(`document.querySelector("${SEC} [data-ws-post-btn]").click();`);
+      await clickSel(`${SEC} [data-ws-post-btn]`);
       await sleep(100); await shot("ws-comment-post");
       await sleep(500);
       const p = (await wsCalls("/workshop/comment")).at(-1);
@@ -3607,7 +3623,7 @@ app.whenReady().then(async () => {
       if (r.first !== "Lovely <3\nsecond line" || !r.fresh || r.box !== "" || r.count !== "5") v.push(`after posting: ${J(r)}`);
       await W({ postFail: true });
       await page(`document.querySelector("${SEC} textarea").focus();`); await type("again");
-      await page(`document.querySelector("${SEC} [data-ws-post-btn]").click();`); await sleep(400);
+      await clickSel(`${SEC} [data-ws-post-btn]`); await sleep(400);
       const e = await js(`document.querySelector("${SEC} [data-ws-post-error]")?.textContent ?? null`);
       if (!/too fast/.test(e ?? "")) v.push(`a refused post shows ${J(e)}`);
       return v;
@@ -3639,7 +3655,7 @@ app.whenReady().then(async () => {
       await openSide(0);
       const ROW = `${SIDE} [data-ws-creator]`;
       if (!(await waitFor(() => js(`document.querySelector(${J(ROW)})?.dataset.wsCreator === "known"`), 3000))) return [...v, "the creator row never showed the creator"];
-      await page(`document.querySelector(${J(ROW)}).click();`); await sleep(800);
+      await clickSel(ROW); await sleep(800);
       if ((await lastList())?.kind !== "creator") return [...v, `the row's click asked ${J(await lastList())} — proved nothing`];
       const s2 = await strip();
       console.log(`        a creator's list (the row): ${J(s2)}`);
@@ -4241,7 +4257,7 @@ app.whenReady().then(async () => {
         win.setContentSize(820, 900); await sleep(700);
         await openSide(0);
         if (!(await waitFor(() => js(`document.querySelector(${J(ROW)})?.dataset.wsCreator === "known"`), 3000))) return [...v, "narrow: the creator row never showed"];
-        await page(`document.querySelector(${J(ROW)}).click();`); await sleep(800);
+        await clickSel(ROW); await sleep(800);
         const st = await page(`return { drawer: !!document.querySelector('.wf-col:not(.closing)[data-mode="drawer"]'), side: !!document.querySelector("${SIDE}") };`);
         console.log(`        narrow: ${J(st)}, count ${J(await splitCount())}, list ${J(await lastList())}`);
         if ((await lastList())?.kind !== "creator") v.push(`narrow: the row asked ${J(await lastList())}`);
@@ -4654,7 +4670,7 @@ app.whenReady().then(async () => {
         const at = async (t) => (await shown()).indexOf(t);
         await openSide(await at("ws-a"));
         if (!(await waitFor(() => js(`document.querySelector("${SIDE} [data-ws-creator]")?.dataset.wsCreator === "known"`), 3000))) return ["ws-a's sidebar has no creator row"];
-        await page(`document.querySelector("${SIDE} [data-ws-creator]").click();`);
+        await clickSel(`${SIDE} [data-ws-creator]`);
         const list = T("ws-a", "Aurora", "ws-b");
         if (J(sorted(await shownAs(list))) !== J(sorted(list))) return [`the creator's list shows ${J(await shown())} — proved nothing`];
         const searchIn = () => js(`!!document.querySelector(".tsearch input.search")`);
@@ -4684,7 +4700,7 @@ app.whenReady().then(async () => {
         await clearField("creator"); await sleep(700);
         await openSide(await at("Base Scene"));
         if (!(await waitFor(() => js(`!!document.querySelector("${SIDE} [data-ws-presets]")`), 3000))) return [...v, "Base Scene's sidebar has no Presets row"];
-        await page(`document.querySelector("${SIDE} [data-ws-presets]").click();`);
+        await clickSel(`${SIDE} [data-ws-presets]`);
         const pl = T("ws-preset-x", "Dune");
         if (J(sorted(await shownAs(pl))) !== J(sorted(pl))) return [...v, `the presets list shows ${J(await shown())} — proved nothing`];
         await setRow("@favorites", "inc");
@@ -5061,7 +5077,7 @@ app.whenReady().then(async () => {
         if (!(await waitFor(() => js(`document.querySelector(${J(FAV)})?.dataset.wsFav === "on"`), 3000))) return ["Aurora's favourite tile never read as on"];
         await js(`window.__noReload = true; true`);
         const b0 = (await browses()).length;
-        await page(`document.querySelector(${J(FAV)}).click();`); await sleep(300);
+        await clickSel(FAV); await sleep(300);
         const posts = (await calls()).filter((c) => c.p === "/workshop/favorite" && c.m === "POST");
         if (posts.at(-1)?.body?.favorite !== false) v.push(`the unstar posted ${J(posts.at(-1)?.body)}`);
         const five = SIX.filter((t) => t !== "Aurora");
@@ -5071,7 +5087,7 @@ app.whenReady().then(async () => {
         console.log(`        unstarred: ${J(g1)}`);
         if (J(sorted(g1)) !== J(five)) v.push(`unstarred: ${J(sorted(g1))} (want Aurora gone)`);
         if (!(await js(`!!document.querySelector(${J(FAV)})`))) return [...v, "the sidebar closed with its card: no star to click again"];
-        await page(`document.querySelector(${J(FAV)}).click();`); await sleep(300);
+        await clickSel(FAV); await sleep(300);
         const posts2 = (await calls()).filter((c) => c.p === "/workshop/favorite" && c.m === "POST");
         if (posts2.at(-1)?.body?.favorite !== true) v.push(`the star posted ${J(posts2.at(-1)?.body)}`);
         await js(`window.__favs = { answer: ${J(fv(3, favs))} }; true`);
@@ -5214,7 +5230,7 @@ app.whenReady().then(async () => {
         await setRow("@favorites", "off");
         await openSide((await shown()).indexOf("ws-a"));
         if (!(await waitFor(() => js(`document.querySelector("${SIDE} [data-ws-creator]")?.dataset.wsCreator === "known"`), 3000))) return [...v, "ws-a's sidebar has no creator row"];
-        await page(`document.querySelector("${SIDE} [data-ws-creator]").click();`);
+        await clickSel(`${SIDE} [data-ws-creator]`);
         await shownAs(T("ws-a", "Aurora", "ws-b"));
         await waitFor(() => js(`document.querySelectorAll(".scroll:not(.lib-scroll) .skel-card").length === 0`), 3000);
         await setRow("@favorites", "inc");
@@ -5234,7 +5250,7 @@ app.whenReady().then(async () => {
         await yoursOn(yData({ preset: true }), { scenes: true });
         await openSide((await shown()).indexOf("Base Scene"));
         if (!(await waitFor(() => js(`!!document.querySelector("${SIDE} [data-ws-presets]")`), 3000))) return [...v, "Base Scene's sidebar has no Presets row"];
-        await page(`document.querySelector("${SIDE} [data-ws-presets]").click();`);
+        await clickSel(`${SIDE} [data-ws-presets]`);
         if (J(sorted(await shownAs(T("ws-preset-x", "Dune")))) !== J(T("Dune", "ws-preset-x"))) return [...v, `the presets list shows ${J(await shown())} — proved nothing`];
         await waitFor(() => js(`document.querySelectorAll(".scroll:not(.lib-scroll) .skel-card").length === 0`), 3000);
         await setRow("@favorites", "inc");
@@ -6185,7 +6201,7 @@ app.whenReady().then(async () => {
         const name = await js(`document.querySelector("${ROW} [data-ws-row-name]")?.textContent`);
         if (name !== "Probe Creator") v.push(`the row says ${J(name)}`);
         const nb = (await browses()).length;
-        await page(`document.querySelector(${J(ROW)}).click();`); await sleep(900);
+        await clickSel(ROW); await sleep(900);
         const b = (await browses()).slice(nb).at(-1);
         const st = await page(`return { tab: document.querySelector(".tab.active")?.textContent.trim() ?? null, page: document.querySelector(".app")?.dataset.page ?? null };`);
         const af = await field("creator");
@@ -6206,7 +6222,7 @@ app.whenReady().then(async () => {
         if (!(await openLibWs("s1"))) return ["no sidebar for s1 — proved nothing"];
         const FAV = `${SIDE} [data-ws-fav]`;
         if (!(await waitFor(() => js(`document.querySelector(${J(FAV)})?.dataset.wsFav === "off"`), 3000))) return ["the favourite tile never read its state"];
-        await page(`document.querySelector(${J(FAV)}).click();`); await sleep(500);
+        await clickSel(FAV); await sleep(500);
         const post = (await wsCalls("/workshop/favorite")).filter((c) => c.m === "POST");
         if (post.length !== 1 || post[0].body.workshopId !== "900000001" || post[0].body.favorite !== true) v.push(`POSTs: ${J(post)}`);
         const t = await js(`document.querySelector(${J(FAV)})?.dataset.wsFav`);
@@ -6237,7 +6253,7 @@ app.whenReady().then(async () => {
         const r = await page(`const s = document.querySelector(${J(SEC)}); return { n: s.querySelectorAll(".ws-c").length, count: s.querySelector("[data-ws-count]")?.textContent, box: !!s.querySelector("textarea") };`);
         if (r.n !== 10 || r.count !== "23" || !r.box) v.push(`shown: ${J(r)} (want 10 of 23, a comment box)`);
         await page(`document.querySelector("${SEC} textarea").focus();`); await type("from the library");
-        await page(`document.querySelector("${SEC} [data-ws-post-btn]").click();`); await sleep(600);
+        await clickSel(`${SEC} [data-ws-post-btn]`); await sleep(600);
         const p = (await wsCalls("/workshop/comment")).at(-1);
         if (p?.body?.text !== "from the library" || p?.body?.workshopId !== "900000001") v.push(`the POST: ${J(p)}`);
         const first = await js(`document.querySelector("${SEC} .ws-c [data-ws-text]")?.textContent ?? null`);

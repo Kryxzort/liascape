@@ -266,12 +266,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       no cause is known. Next time it fails in a nightly run, keep that run's failing line (which check) and the load
       beside it, then fix that check; a frame-count check (`between(ws, 1)`, the fade-out `ops`) is the first suspect
       on a loaded machine. (`ws:comment*` already size the window to 480 px themselves and pass at 1400x900 and 1920x1080.)
-- [ ] probe-steam cells that failed once each in a whole probe (two runs on one tree, the machine loaded;
-      `steam:modal:error` passes alone): `steam:modal:error` and `steam:modal:confirm` ("ERROR Cannot read properties
-      of null (reading 'click')": what the cell clicks is gone or not there yet; `openPw()` clicks
-      `[data-steam-signin="password"]` without waiting for it), and `look:dlCentre` ("1920x1080: no arrow pixels at
-      rest — proved nothing": the card's download button not shown yet at that size). Make each wait for what it
-      clicks or measures.
 - [ ] probe-icons `icon:centre:libSide` failed in both whole probes of one tree, each time on the Library sidebar's
       "Open in your default app" chip at 840×700 at rest, its glyph drawn in the close-up: once "a chip shows only
       when hovered and it isn't its ::before" (no chip pixels between its captures with and without the chip), once
