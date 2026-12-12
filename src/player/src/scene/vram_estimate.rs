@@ -3,7 +3,8 @@
 //! low-VRAM guard judges an unplayed scene by it — the prewarm's start, `switch` mode's next item —
 //! until the worker was measured (`Runtime::prewarm_vram`, `Runtime::vram_switch`). No GPU and no
 //! image decode: the TEX headers say each texture's mip sizes and format, `scene.json` each layer's
-//! size, so a read is the package's entry table and a few hundred bytes per texture.
+//! size, so a read is the package's entry table, a few hundred bytes per texture and each
+//! `autosize` puppet's MDL.
 //!
 //! What the worker holds, after LWE's own allocations: every texture once (an encoded PNG / JPEG
 //! mip decodes to RGBA8, a raw one is uploaded as stored, DXT included; a video texture is one
@@ -11,8 +12,10 @@
 //! the scene's format (`CImage`: half float when `bloom` and `hdr` are both literally true), a text
 //! layer's own target, each effect's declared FBOs at the layer's size over their `scale`, the
 //! scene-size targets (the scene, its copies, the export ring) and a fixed base (context, LWE's
-//! own textures). The weights are a least-squares fit to 96 measured Workshop scenes (each alone at
-//! 1920×1080, the worker's NVML peak): the doc's section says how close it comes.
+//! own textures). A puppet layer with `autosize` counts its composites and FBOs at the canvas its
+//! posed mesh grows to ([`super::puppet_canvas`]), which can dwarf the rest of the scene. The
+//! weights are a least-absolute-error fit to 96 measured Workshop scenes (each alone at 1920×1080,
+//! the worker's NVML peak): the doc's section says how close it comes.
 //!
 //! [`Estimator`] keeps the reads off the loop (`lia-vram-est`) and caches each scene by its
 //! files' sizes and mtimes. Guards: the unit tests below, `tests/api.rs`
@@ -34,13 +37,13 @@ use super::pkg::Pkg;
 const MIB: f64 = 1024.0 * 1024.0;
 
 /// The fitted weights (see the module doc): MiB of base, and a factor per byte counted.
-pub const BASE_MIB: f64 = 80.0;
-pub const TEXTURE_FACTOR: f64 = 1.15;
-pub const VIDEO_FACTOR: f64 = 7.0;
-pub const COMPOSITE_FACTOR: f64 = 1.4;
-pub const TEXT_FACTOR: f64 = 5.0;
-pub const EFFECT_FBO_FACTOR: f64 = 1.0;
-pub const SCENE_FACTOR: f64 = 3.3;
+pub const BASE_MIB: f64 = 60.0;
+pub const TEXTURE_FACTOR: f64 = 1.05;
+pub const VIDEO_FACTOR: f64 = 7.25;
+pub const COMPOSITE_FACTOR: f64 = 1.35;
+pub const TEXT_FACTOR: f64 = 4.5;
+pub const EFFECT_FBO_FACTOR: f64 = 2.0;
+pub const SCENE_FACTOR: f64 = 3.1;
 
 /// A scene's size when `scene.json` names none (WE's default canvas).
 const DEFAULT_SCENE: (f64, f64) = (1920.0, 1080.0);
@@ -395,7 +398,18 @@ pub fn parts(dir: &Path) -> io::Result<Parts> {
                 dims.get(&tex.to_ascii_lowercase()).copied()
             })
             .unwrap_or((sw, sh));
-        let (w, h) = (size.0.max(1.0), size.1.max(1.0));
+        let (mut w, mut h) = (size.0.max(1.0), size.1.max(1.0));
+        // a puppet with `autosize` grows its canvas to hold its posed mesh, and its composites
+        // and effect FBOs take that size (`CImage`'s setup)
+        let autosize = model.as_ref().and_then(|m| m.get("autosize")) == Some(&Value::Bool(true));
+        let puppet = model
+            .as_ref()
+            .and_then(|m| m.get("puppet")?.as_str())
+            .filter(|_| autosize)
+            .and_then(|f| files.read(f));
+        if let Some(mdl) = puppet {
+            (w, h) = super::puppet_canvas::canvas(&mdl, (w, h));
+        }
         p.composites_mib += 2.0 * w * h * bpp / MIB;
         if text {
             p.text_mib += w * h * 4.0 / MIB;
@@ -996,6 +1010,67 @@ mod tests {
         let scene = json!({"general": {"bloom": {"user": "b", "value": true}, "hdr": true}});
         std::fs::write(d.join("scene.json"), scene.to_string()).unwrap();
         assert_eq!(parts(&d).unwrap().scene_mib, 1920.0 * 1080.0 * 4.0 / MIB);
+    }
+
+    #[test]
+    fn a_puppet_layer_counts_its_targets_at_its_grown_canvas() {
+        use super::super::puppet_canvas::build_mdl;
+        // a quad of ±50 × ±25 on one bone that an animation moves 100 to the right: LWE's canvas
+        // for a 100 × 50 layer with `autosize` is 300 × 50
+        let v = |x: f32, y: f32| ([x, y, 0.0], [0, 0, 0, 0], [1.0, 0.0, 0.0, 0.0]);
+        let quad = [
+            v(-50.0, -25.0),
+            v(50.0, -25.0),
+            v(50.0, 25.0),
+            v(-50.0, -25.0),
+            v(50.0, 25.0),
+            v(-50.0, 25.0),
+        ];
+        let id = [
+            1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+        ];
+        let key = |x: f32| [x, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+        let mdl = build_mdl(
+            &quad,
+            &[(-1, id, None)],
+            &[(30.0, vec![(0, vec![key(0.0), key(100.0), key(0.0)])])],
+        );
+        let d = tmp("puppet");
+        let scene = json!({"general": {"orthogonalprojection": {"width": 2048, "height": 1024}},
+        "objects": [
+            {"image": "models/p.json", "size": "100 50",
+             "effects": [{"file": "effects/half/effect.json"}]},
+            // the same puppet without `autosize`: drawn at its editor size
+            {"image": "models/q.json", "size": "100 50"},
+        ]});
+        let files: Vec<(&str, Vec<u8>)> = vec![
+            ("scene.json", scene.to_string().into_bytes()),
+            (
+                "models/p.json",
+                br#"{"autosize": true, "material": "materials/p.json", "puppet": "models/p.mdl"}"#
+                    .to_vec(),
+            ),
+            (
+                "models/q.json",
+                br#"{"material": "materials/p.json", "puppet": "models/p.mdl"}"#.to_vec(),
+            ),
+            ("models/p.mdl", mdl),
+            (
+                "effects/half/effect.json",
+                br#"{"fbos": [{"name": "h", "scale": 2}]}"#.to_vec(),
+            ),
+        ];
+        let refs: Vec<(&str, &[u8])> = files.iter().map(|(n, b)| (*n, b.as_slice())).collect();
+        std::fs::write(
+            d.join("scene.pkg"),
+            super::super::pkg::build("PKGV0021", &refs),
+        )
+        .unwrap();
+        let p = parts(&d).unwrap();
+        let px = |w: f64, h: f64| w * h * 4.0 / MIB;
+        let want = 2.0 * (px(300.0, 50.0) + px(100.0, 50.0));
+        assert!((p.composites_mib - want).abs() < 1e-9, "{p:?}");
+        assert!((p.effect_fbos_mib - px(150.0, 25.0)).abs() < 1e-9, "{p:?}");
     }
 
     #[test]

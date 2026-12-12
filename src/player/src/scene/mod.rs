@@ -4,7 +4,8 @@
 //! ([`pointer`]), the worker GPU budget ([`budget`]), the `scene.pkg` reader
 //! ([`pkg`]), the offline loudness estimate ([`loudness_estimate`]), which font families a
 //! scene's text asks fontconfig for ([`fonts`]), whether its shader work is cached
-//! ([`warm`]) and what its worker will use of video memory ([`vram_estimate`]). No GPU.
+//! ([`warm`]) and what its worker will use of video memory ([`vram_estimate`], with a puppet
+//! layer's grown canvas: [`puppet_canvas`]). No GPU.
 
 pub mod assets;
 pub mod budget;
@@ -12,6 +13,7 @@ pub mod fonts;
 pub mod loudness_estimate;
 pub mod pkg;
 pub mod pointer;
+pub mod puppet_canvas;
 pub mod synthetic;
 pub mod vram_estimate;
 pub mod warm;

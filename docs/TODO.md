@@ -192,11 +192,13 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        thread then waits longer for the texture decodes at the first frame (the perf above). Worth retrying only once
        those stop being the build's tail.
 
-43. [ ] A scene with puppet (skeleton-animated) layers gets a video-memory estimate near what it uses: today the
-       estimate from its package (`scene::vram_estimate`) counts a layer's targets at its editor size, but a puppet's
-       canvas grows to hold its posed mesh, so 3233141951 (puppets, 3832 MiB measured) is estimated at 1603 MiB and
-       could be prewarmed beside a heavy scene. Count the grown canvases (or measure what LWE allocates for them) and
-       refit the weights against the measured list in `docs/player/modules/scene-gpu-budget.md`.
+65. [ ] A scene with particle systems gets a video-memory estimate near what it uses: the estimate from its package
+       (`scene::vram_estimate`) counts a particle system's textures but nothing else of it, and the scenes it now
+       underestimates most all have particles: 2883756643 (6 systems) 1050 MiB for 1651 measured, 3174556087 (9)
+       532 for 745, 2511663284 (7) 546 for 723. Find what LWE allocates per particle system (instance buffers, its
+       own targets) from the scene's files and refit against the measured list in
+       `docs/player/modules/scene-gpu-budget.md`. The other scene under three quarters, 3426575339 (two image layers,
+       video textures, 242 for 356), says a video texture's decoder surfaces are undercounted too.
 
 2. [ ] (owner) How fast is WE on native Windows: the switches of `docs/player/reports/scene-load-we.md` (done under
        Proton) timed on the owner's Windows install (needs the owner to boot it): from WE's open of B's `project.json`

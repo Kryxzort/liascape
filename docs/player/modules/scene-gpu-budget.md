@@ -83,15 +83,21 @@ Workshop id and MiB, highest first:
 
 ### What a scene will use before it plays (`scene/vram_estimate.rs`)
 
-A scene no worker was measured for is judged by an estimate from its files: each TEX texture once at
-its decoded size (an encoded mip as RGBA8, a raw one as stored), a video texture's frame, two composite
+A scene no worker was measured for is judged by an estimate from its files: each TEX texture once at its
+decoded size (an encoded mip as RGBA8, a raw one as stored), a video texture's frame, two composite
 targets per image layer at its size in the scene's format, a text layer's target, each effect's FBOs,
-the scene-size targets, plus a base; weights fitted to the 96 scenes above. Against them: mean error
-87 MiB (the flat 1 GiB guess: 637), 80 within 25 %, 4 under three quarters of their use
-(3233141951: 1603 for 3832, its puppets' canvases grow past their layers; 2883756643: 1042 for
-1651); 2921510865 4106 for 3642, 3509243656 3122 for 3047. A read is the package's table and a few
-hundred bytes per texture, on `lia-vram-est`, cached by the files' sizes and mtimes;
-`liascape-player scene-vram-estimate <dir>` prints one with its parts.
+the scene-size targets, plus a base; weights fitted to the 96 scenes above. A puppet layer with
+`autosize` counts its composites and FBOs at the canvas LWE grows it to (`scene/puppet_canvas.rs`, LWE's
+`CImage::puppetCanvasSize`: the mesh skinned in the rest pose and at every key of every animation, the
+canvas symmetric about the layer's centre). That can be far from its editor size: 3233141951's dragon is
+a 4096 × 2296 layer on a 14972 × 12734 canvas (727 MiB a target), its sword 3683 × 1047 on 13554 × 5248;
+only the animations' poses grow them, so the MDL's bounds and rest pose alone don't tell. Against the
+96: mean error 59 MiB (the flat 1 GiB guess: 637), 89 within 25 %, 3 under three quarters of their use:
+two with particle systems, which aren't counted (2883756643: 1050 for 1651, 3174556087: 532 for 745),
+and 3426575339's video textures (242 for 356); 3233141951 4231 for 3832, 2921510865 3882 for 3642. A
+read is the package's table, a few hundred bytes per texture and each `autosize` puppet's MDL, on
+`lia-vram-est`, cached by the files' sizes and mtimes; `liascape-player scene-vram-estimate <dir>`
+prints one with its parts.
 
 ## Measuring VRAM (`vram.rs`)
 

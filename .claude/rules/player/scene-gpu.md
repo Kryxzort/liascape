@@ -2,6 +2,7 @@
 paths:
   - "src/player/src/scene/budget.rs"
   - "src/player/src/scene/vram_estimate.rs"
+  - "src/player/src/scene/puppet_canvas.rs"
   - "src/player/src/vram.rs"
   - "src/player/src/redraw.rs"
   - "src/player/src/probe/vram.rs"
@@ -51,11 +52,13 @@ The worker and the `scene` source: [scenes.md](scenes.md); the backend's setting
   `low_vram_switch_judges_an_unplayed_scene_by_its_estimate`,
   `tests/api.rs::low_vram_switch_shows_a_still_without_a_rotation`.
 - Judge a scene no worker was measured for by its package's estimate (`scene::vram_estimate`: textures at their
-  decoded size, layer composites, text targets, effect FBOs, the canvas; weights fitted to measured scenes,
-  `docs/player/modules/scene-gpu-budget.md` § What a scene will use before it plays), never a flat guess while one
-  can be read: read it on `lia-vram-est`, never the loop, cached by the files' sizes and mtimes; a prewarm waits
-  while it is read; no package to read keeps the guess. Refit the weights when LWE's allocations change. Guards:
-  units in `scene::vram_estimate`, `tests/api.rs::prewarm_judges_an_unplayed_scene_by_its_estimate`.
+  decoded size, layer composites, text targets, effect FBOs, the canvas; an `autosize` puppet's targets at the canvas
+  its posed mesh grows to, `scene::puppet_canvas`, as LWE's `CImage::puppetCanvasSize`; weights fitted to measured
+  scenes, `docs/player/modules/scene-gpu-budget.md` § What a scene will use before it plays), never a flat guess while
+  one can be read: read it on `lia-vram-est`, never the loop, cached by the files' sizes and mtimes; a prewarm waits
+  while it is read; no package to read keeps the guess. Refit the weights when LWE's allocations change. Guards: units
+  in `scene::vram_estimate` and `scene::puppet_canvas`,
+  `tests/api.rs::prewarm_judges_an_unplayed_scene_by_its_estimate`.
 - Say what the hold keeps and why: `hello.vram_hold` / `state.vram_hold`, `vram.held {sources, reason, free_mib,
   needed_mib}` once per hold (again only when its sources change), its moving numbers as Debug `vram.waiting` (to
   subscribers, never the log), `vram.released {reason}` → the backend's WS `vram-hold` → the now-playing line. Guards:
