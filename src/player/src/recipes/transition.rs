@@ -80,7 +80,9 @@ const COMPRESS_MIN_GAIN: Duration = Duration::from_millis(10);
 const COMPRESS_FLOOR: Duration = Duration::from_millis(100);
 
 /// Which sides hold their frame during the effect (spec §10).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "kebab-case")]
 pub enum Method {
     /// Both play; equal-power crossfade.
@@ -93,7 +95,9 @@ pub enum Method {
 }
 
 /// When the effect runs relative to A.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum Align {
     /// As soon as B is ready.
@@ -111,7 +115,7 @@ fn origin_api() -> String {
 }
 
 /// One transition request (the command API's `transition` verb).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct TransitionReq {
     /// Output alias (`out:*`, `out:DP-1`, …).
     pub outputs: String,
@@ -131,11 +135,12 @@ pub struct TransitionReq {
     /// Who asked: `"api"` — a client's `transition` (the verb always sets it) — or
     /// `"program:<id>"`, a program's switch. Reported in `transition.scheduled`.
     #[serde(default = "origin_api")]
+    #[schemars(skip)]
     pub origin: String,
 }
 
 /// Where a transition is in its life (module doc diagram).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Phase {
     Scheduled,
@@ -164,7 +169,7 @@ impl Phase {
 /// `"loop"`) and `duration`, so the dropout detector can map window time to FILE time at
 /// this source's own speed and wrap a looping decode at this `duration` instead of
 /// treating every window-crossing-EOF as silence.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, schemars::JsonSchema)]
 pub struct AudioSourceSnapshot {
     pub id: String,
     pub path: String,
@@ -177,7 +182,7 @@ pub struct AudioSourceSnapshot {
 
 /// One outbox entry: written to the event log too, forwarded to API subscribers by
 /// the runtime. Serializes flat: `{"corr", "at_ms", "event": "transition.…", …fields}`.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, schemars::JsonSchema)]
 pub struct TransitionEvent {
     pub corr: CorrId,
     /// The player clock when it happened.
@@ -186,7 +191,7 @@ pub struct TransitionEvent {
     pub kind: TransitionEventKind,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, schemars::JsonSchema)]
 #[serde(tag = "event")]
 pub enum TransitionEventKind {
     #[serde(rename = "transition.scheduled")]
@@ -250,7 +255,7 @@ impl TransitionEventKind {
 }
 
 /// A live transition, for `state`/probes/tests.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct TransitionStatus {
     pub corr: CorrId,
     pub phase: Phase,

@@ -416,11 +416,12 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       little free, and removes its own on every exit, a killed run included.
 
 ## Backend structure
-- [ ] One source of truth for the player's command API: the C# adapter's request/result/event types
-      (`src/backend/Player/`) are hand-written copies of `src/player/src/api/` shapes; a renamed field only shows up
-      when the adapter integration test happens to exercise it. Derive a JSON Schema from the Rust types (`schemars`),
-      commit it, and add a test that checks it is current and that every C# DTO field exists in it with a matching
-      type (or generate the C# types from it). Same idea later for the UI's `api/client.ts` vs the backend's web API.
+- [ ] One source of truth for the player's command API, the rest: build the parts still only declared in
+      `src/player/src/api/schema.rs` from their structs where they are made, so a rename on the player's side changes
+      the schema (and fails `scripts/test-player-api-schema.sh`) too: the events the backend subscribes to other than `transition.*` (`source.broken`, `source.rejected`,
+      `scene.*`, `vram.*`, `program.*`), `hello`/`state`'s `vram_hold`, `vram_switch`, `health.vram` and
+      `scene_renderer_missing`, the outbox entries, `logs`' records, the `snapshot` probe and `scene-check`'s line.
+      Same idea later for the UI's `api/client.ts` against the backend's web API.
 - [ ] HTTP(S) proxy support for the shared client, if a user asks: today `HttpClientProvider.Client` ignores
       `HTTP(S)_PROXY` (`UseProxy = false`) because a local proxy fails the public-address check (the connect would
       name the proxy's address, not the site's).

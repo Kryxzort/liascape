@@ -93,7 +93,7 @@ pub const BACKOFF_MS: [u64; 6] = [1000, 2000, 4000, 8000, 16000, 30000];
 pub const PARKED_MIN_PLAY_MS: f64 = 1000.0;
 
 /// What a program is doing (`prog:<id>.phase`, `state.programs[].phase`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ProgPhase {
     /// Nothing played yet (or what plays isn't one of its items): waits for a verb.
@@ -131,7 +131,7 @@ impl ProgPhase {
 
 /// One program as `state.programs[]` reports it (the `programs` probe adds each item's
 /// flags).
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct ProgramStatus {
     pub id: String,
     pub phase: ProgPhase,
@@ -162,6 +162,26 @@ pub struct ProgramStatus {
     pub broken: Vec<String>,
     /// `keep`: the rotation holds the current item (it loops).
     pub keep: bool,
+}
+
+/// What `program.play` / `next` / `prev` / `random` reply.
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProgramVerbResult {
+    /// The switch's transition corr; null = nothing to do (or it kept playing).
+    pub corr: Option<String>,
+    /// The item it switches to (or keeps playing), else null.
+    pub path: Option<String>,
+    /// Its place in `items` (−1 = none).
+    pub index: i64,
+    /// It plays on from the playlist's saved resume point (or never stopped).
+    pub resumed: bool,
+}
+
+impl ProgramVerbResult {
+    pub fn to_json(&self) -> Value {
+        serde_json::to_value(self).unwrap_or(Value::Null)
+    }
 }
 
 /// A program's configuration, read from its node's settable props.
@@ -1451,7 +1471,15 @@ impl Programs {
                 let index = path.as_deref().map(|x| p.index_of(x)).unwrap_or(-1);
                 return Ok((
                     Vec::new(),
-                    Some(json!({ "corr": null, "path": path, "index": index, "resumed": true })),
+                    Some(
+                        ProgramVerbResult {
+                            corr: None,
+                            path,
+                            index,
+                            resumed: true,
+                        }
+                        .to_json(),
+                    ),
                 ));
             }
             if same_playing {
@@ -1919,12 +1947,13 @@ impl Programs {
                 .get(id)
                 .and_then(|p| p.pending.as_ref())
                 .is_some_and(|x| x.resume.is_some());
-        json!({
-            "corr": started.as_ref().map(|(c, _)| c.0.clone()),
-            "path": started.map(|(_, p)| p),
-            "index": index,
-            "resumed": resumed,
-        })
+        ProgramVerbResult {
+            corr: started.as_ref().map(|(c, _)| c.0.clone()),
+            path: started.map(|(_, p)| p),
+            index,
+            resumed,
+        }
+        .to_json()
     }
 
     /// The runtime started the switch a [`ProgramAction::Start`] asked for. `parked_b`: it

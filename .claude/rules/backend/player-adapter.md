@@ -3,6 +3,8 @@ paths:
   - "src/backend/Player/**"
   - "src/backend/Helpers/PlayerHelper.cs"
   - "scripts/test-liascape-player-adapter.sh"
+  - "scripts/test-player-api-schema.sh"
+  - "scripts/check-player-api-schema.py"
 ---
 
 # liascape-player adapter (C# side) and rotation
@@ -11,6 +13,12 @@ paths:
 primitives (apply, next / previous / random, stop, restore, pause, mute, volume, live settings) are requests to it,
 and `Player/PlayerStatus.cs` says where its binary is and why nothing or no scene can play. How the adapter works
 (client, queue, upgrade, resolver, scenes, outbox): `docs/player/adapter.md`.
+
+## The wire: the player's schema
+- Read and send only what the player's API schema (`src/player/src/api/schema.rs`, committed as JSON under `docs/player/`)
+  describes, with the type it gives: a field the adapter reads that the player doesn't send, a key a verb doesn't take
+  or a property its node kind lacks fails `scripts/test-player-api-schema.sh`. A field the schema lacks gets added to
+  the player's type first, never to the checker's `NOT_PLAYER_JSON` unless it isn't the player's JSON at all.
 
 ## Threading: nothing waits on the player under `PlayerHelper._lock`
 - Queue every mutation through `LiascapePlayerMedia` (one ordered worker): switches, stops, property sets, resolver passes. Never call the player synchronously inside `_lock` except the quick queries (`LiascapePlayerClient.QuickMs`, 300 ms).

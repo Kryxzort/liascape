@@ -5,6 +5,12 @@ Covers `src/player/src/api/` (`proto.rs`, `server.rs`, `handlers.rs`), `src/play
 and `.claude/rules/player/core.md` § Event log. The verbs, their args and errors are in `handlers.rs`; probes are
 listed by `ctl probe '{"name":"list"}'`.
 
+The shapes on the wire are Rust types in `api/schema.rs`: the replies (each handler serializes its struct), the args
+(held to the keys each handler reads by a unit test), the graph properties (from `graph::props`), the transition events
+(the recipe's own type) and, declared beside producers that still build JSON by hand, the other events the backend
+subscribes to. The JSON Schema derived from them is committed as docs/player/api.schema.json and kept current by
+`tests/api_schema.rs`; the backend's adapter is checked against it by `scripts/test-player-api-schema.sh`.
+
 ## Wire format
 
 JSON Lines over the unix socket ([runtime.md](runtime.md) § Paths):

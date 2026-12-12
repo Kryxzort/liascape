@@ -1,0 +1,3851 @@
+{
+  "$defs": {
+    "AddOutputArgs": {
+      "description": "`headless.add_output`.",
+      "properties": {
+        "height": {
+          "format": "double",
+          "type": "number"
+        },
+        "hz": {
+          "description": "Default 60.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "width": {
+          "format": "double",
+          "type": "number"
+        },
+        "x": {
+          "description": "Its desktop position; default right of the others.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "y": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "width",
+        "height"
+      ],
+      "type": "object"
+    },
+    "Align": {
+      "description": "When the effect runs relative to A.",
+      "oneOf": [
+        {
+          "const": "now",
+          "description": "As soon as B is ready.",
+          "type": "string"
+        },
+        {
+          "const": "end",
+          "description": "At A's end: full-live *ends* there, reveal/frozen/cut *start* there.",
+          "type": "string"
+        }
+      ]
+    },
+    "AnimUnitName": {
+      "description": "`animate`'s units.",
+      "oneOf": [
+        {
+          "const": "scalar",
+          "description": "`from` / `to` in the property's own unit (dB for gains).",
+          "type": "string"
+        },
+        {
+          "const": "gain_linear",
+          "description": "`from` / `to` linear amplitude, emitted as dB (gain slots only).",
+          "type": "string"
+        }
+      ]
+    },
+    "AnimateArgs": {
+      "description": "`animate`.",
+      "properties": {
+        "curve": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CurveName"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "duration_ms": {
+          "description": "0–3 600 000.",
+          "format": "double",
+          "type": "number"
+        },
+        "from": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "path": {
+          "type": "string"
+        },
+        "to": {
+          "format": "double",
+          "type": "number"
+        },
+        "unit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AnimUnitName"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "path",
+        "to",
+        "duration_ms"
+      ],
+      "type": "object"
+    },
+    "AnimateResult": {
+      "additionalProperties": false,
+      "description": "`animate`.",
+      "properties": {
+        "corr": {
+          "type": "string"
+        },
+        "targets": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "corr",
+        "targets"
+      ],
+      "type": "object"
+    },
+    "ApiErrorShape": {
+      "additionalProperties": false,
+      "description": "What failed, with which inputs, and what to do next.",
+      "properties": {
+        "code": {
+          "description": "`bad_request`, `no_such_verb`, `no_such_node`, `no_such_prop`, `read_only`, `bad_type`,\n`out_of_range`, `ambiguous`, `unsupported`, `busy`, `timeout`, …",
+          "type": "string"
+        },
+        "hint": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message",
+        "hint"
+      ],
+      "type": "object"
+    },
+    "AudioSourceSnapshot": {
+      "description": "A source's identity + playback position at some instant: what the dropout\ndetector (`probe::dropout`) needs to decode the matching stretch of the file\nand weight it by the recorded gain schedule. `position` is the observed `time_pos`\n(seconds); `path` is the graph `path` — both read straight off the graph, never a\nsynchronous mpv call. Also carries `speed`, `loop_` (wire name\n`\"loop\"`) and `duration`, so the dropout detector can map window time to FILE time at\nthis source's own speed and wrap a looping decode at this `duration` instead of\ntreating every window-crossing-EOF as silence.",
+      "properties": {
+        "duration": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "loop": {
+          "type": "boolean"
+        },
+        "path": {
+          "type": "string"
+        },
+        "position": {
+          "format": "double",
+          "type": "number"
+        },
+        "speed": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "id",
+        "path",
+        "position",
+        "speed",
+        "loop",
+        "duration"
+      ],
+      "type": "object"
+    },
+    "AutomuteReleaseResult": {
+      "additionalProperties": false,
+      "description": "`automute.release`.",
+      "properties": {
+        "released": {
+          "description": "false = nothing was auto-muted.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "released"
+      ],
+      "type": "object"
+    },
+    "CaptureArgs": {
+      "description": "`capture`.",
+      "properties": {
+        "path": {
+          "description": "An absolute PNG path.",
+          "type": "string"
+        },
+        "target": {
+          "description": "An output, its main layer, or a source.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "target",
+        "path"
+      ],
+      "type": "object"
+    },
+    "CaptureResult": {
+      "additionalProperties": false,
+      "description": "`capture`.",
+      "properties": {
+        "height": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "type": "string"
+        },
+        "width": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "path",
+        "width",
+        "height"
+      ],
+      "type": "object"
+    },
+    "CorrArgs": {
+      "description": "`cancel`.",
+      "properties": {
+        "corr": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "corr"
+      ],
+      "type": "object"
+    },
+    "CorrId": {
+      "description": "Correlation id tying together every event of one operation (a transition, a source\nload, a worker restart). Serializes as a plain JSON string.",
+      "type": "string"
+    },
+    "CoverArgs": {
+      "description": "`headless.cover`.",
+      "properties": {
+        "app_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "output": {
+          "description": "An output, or `*`.",
+          "type": "string"
+        },
+        "pid": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/CoverStateName"
+        }
+      },
+      "required": [
+        "output",
+        "state"
+      ],
+      "type": "object"
+    },
+    "CoverStateName": {
+      "description": "`headless.cover`'s states.",
+      "enum": [
+        "none",
+        "maximized",
+        "fullscreen"
+      ],
+      "type": "string"
+    },
+    "CreateArgs": {
+      "description": "`create`.",
+      "properties": {
+        "id": {
+          "description": "Generated when absent; never contains `.` or `*`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/CreateKind"
+        },
+        "props": {
+          "additionalProperties": true,
+          "description": "Typed as `props.<kind>`.",
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    },
+    "CreateKind": {
+      "description": "The node kinds `create` makes.",
+      "enum": [
+        "source",
+        "layer",
+        "effect",
+        "program"
+      ],
+      "type": "string"
+    },
+    "CurveName": {
+      "description": "`animate`'s curves.",
+      "enum": [
+        "linear",
+        "smoothstep",
+        "equal_power_out",
+        "equal_power_in",
+        "step"
+      ],
+      "type": "string"
+    },
+    "DestroyResult": {
+      "additionalProperties": false,
+      "description": "`destroy`.",
+      "properties": {
+        "ramp_ms": {
+          "description": "How long until the source is gone (an audible one ramps out first); 0 = gone now.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "ramp_ms"
+      ],
+      "type": "object"
+    },
+    "EffectsResult": {
+      "additionalProperties": false,
+      "description": "`effects`.",
+      "properties": {
+        "ids": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "ids"
+      ],
+      "type": "object"
+    },
+    "Empty": {
+      "additionalProperties": false,
+      "description": "`{}`.",
+      "type": "object"
+    },
+    "ErrReplyLine": {
+      "additionalProperties": false,
+      "description": "An error reply line.",
+      "properties": {
+        "error": {
+          "$ref": "#/$defs/ApiErrorShape"
+        },
+        "id": {
+          "description": "null when the line couldn't be parsed far enough to read one."
+        },
+        "ok": {
+          "description": "Always `false`.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "ok",
+        "error"
+      ],
+      "type": "object"
+    },
+    "EventLine": {
+      "description": "An event line on a `subscribe`d connection: an event-log record with `kind` renamed to\n`event`, its fields (`events.<kind>`) beside these.",
+      "properties": {
+        "comp": {
+          "type": "string"
+        },
+        "corr": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "event": {
+          "type": "string"
+        },
+        "level": {
+          "type": "string"
+        },
+        "outbox_seq": {
+          "description": "Set on a fact also kept in the outbox (`outbox.read`): ack it once stored.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "t_mono_ms": {
+          "description": "The process monotonic clock.",
+          "format": "double",
+          "type": "number"
+        },
+        "t_wall": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "event",
+        "corr",
+        "t_mono_ms",
+        "t_wall",
+        "comp",
+        "level"
+      ],
+      "type": "object"
+    },
+    "GetResult": {
+      "additionalProperties": false,
+      "description": "`get`.",
+      "properties": {
+        "value": {
+          "description": "Typed as `props.<kind>.properties.<prop>`."
+        }
+      },
+      "required": [
+        "value"
+      ],
+      "type": "object"
+    },
+    "GraphNode": {
+      "anyOf": [
+        {
+          "properties": {
+            "automute": {
+              "type": "boolean"
+            },
+            "automute_active": {
+              "readOnly": true,
+              "type": "boolean"
+            },
+            "automute_delay_ms": {
+              "maximum": 600000.0,
+              "minimum": 0.0,
+              "type": "number"
+            },
+            "automute_min_level_db": {
+              "maximum": 0.0,
+              "minimum": -120.0,
+              "type": "number"
+            },
+            "automute_only_if_mpris": {
+              "type": "boolean"
+            },
+            "autounmute_delay_ms": {
+              "maximum": 600000.0,
+              "minimum": 0.0,
+              "type": "number"
+            },
+            "cover_hold_active": {
+              "readOnly": true,
+              "type": "boolean"
+            },
+            "debug": {
+              "type": "boolean"
+            },
+            "kind": {
+              "const": "player"
+            },
+            "pause_when_covered": {
+              "enum": [
+                "off",
+                "fullscreen",
+                "maximized"
+              ],
+              "type": "string"
+            },
+            "paused": {
+              "type": "boolean"
+            },
+            "pid": {
+              "readOnly": true,
+              "type": "integer"
+            },
+            "scene_assets": {
+              "type": "string"
+            },
+            "scene_assets_resolved": {
+              "readOnly": true,
+              "type": "string"
+            },
+            "scene_spare": {
+              "type": "boolean"
+            },
+            "scene_throttle": {
+              "type": "boolean"
+            },
+            "scene_vram_limit_mib": {
+              "maximum": 1048576.0,
+              "minimum": 0.0,
+              "type": "number"
+            },
+            "scene_vram_stop_shows": {
+              "enum": [
+                "last_frame",
+                "nothing"
+              ],
+              "type": "string"
+            },
+            "version": {
+              "readOnly": true,
+              "type": "string"
+            },
+            "vram_low_active": {
+              "readOnly": true,
+              "type": "boolean"
+            },
+            "vram_low_mode": {
+              "enum": [
+                "stop",
+                "switch",
+                "pause",
+                "off"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "title": "player",
+          "type": "object"
+        },
+        {
+          "properties": {
+            "covered": {
+              "enum": [
+                "none",
+                "maximized",
+                "fullscreen",
+                "unavailable"
+              ],
+              "readOnly": true,
+              "type": "string"
+            },
+            "covered_by": {
+              "readOnly": true,
+              "type": "object"
+            },
+            "height": {
+              "readOnly": true,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "output"
+            },
+            "layer": {
+              "enum": [
+                "background",
+                "bottom",
+                "top",
+                "overlay"
+              ],
+              "type": "string"
+            },
+            "name": {
+              "readOnly": true,
+              "type": "string"
+            },
+            "paused": {
+              "type": "boolean"
+            },
+            "pointer": {
+              "items": {
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "readOnly": true,
+              "type": "array"
+            },
+            "refresh_hz": {
+              "readOnly": true,
+              "type": "integer"
+            },
+            "scene_fps": {
+              "maximum": 480.0,
+              "minimum": 0.0,
+              "type": "number"
+            },
+            "width": {
+              "readOnly": true,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "title": "output",
+          "type": "object"
+        },
+        {
+          "properties": {
+            "content": {
+              "type": "string"
+            },
+            "fit": {
+              "enum": [
+                "fill",
+                "fit",
+                "stretch",
+                "crop"
+              ],
+              "type": "string"
+            },
+            "kind": {
+              "const": "layer"
+            },
+            "opacity": {
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "type": "number"
+            },
+            "output": {
+              "type": "string"
+            },
+            "viewport": {
+              "items": {
+                "type": "number"
+              },
+              "maxItems": 4,
+              "minItems": 4,
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "title": "layer",
+          "type": "object"
+        },
+        {
+          "properties": {
+            "af": {
+              "type": "string"
+            },
+            "audio_delay": {
+              "type": "number"
+            },
+            "broken": {
+              "readOnly": true,
+              "type": "boolean"
+            },
+            "cache": {
+              "type": "boolean"
+            },
+            "color": {
+              "items": {
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": "array"
+            },
+            "demuxer_back_mib": {
+              "type": "number"
+            },
+            "demuxer_max_mib": {
+              "type": "number"
+            },
+            "duration": {
+              "readOnly": true,
+              "type": "number"
+            },
+            "extra_passes": {
+              "readOnly": true,
+              "type": "integer"
+            },
+            "fps_cap": {
+              "type": "number"
+            },
+            "gain": {
+              "additionalProperties": {
+                "type": "number"
+              },
+              "type": "object"
+            },
+            "gain_effective_db": {
+              "type": "number"
+            },
+            "has_audio": {
+              "readOnly": true,
+              "type": "boolean"
+            },
+            "height": {
+              "readOnly": true,
+              "type": "integer"
+            },
+            "hwdec": {
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "video",
+                "image",
+                "color",
+                "snapshot",
+                "scene"
+              ],
+              "type": "string"
+            },
+            "loading": {
+              "readOnly": true,
+              "type": "boolean"
+            },
+            "loop": {
+              "type": "boolean"
+            },
+            "loudness_key": {
+              "type": "string"
+            },
+            "loudness_seed": {
+              "type": "object"
+            },
+            "no_audio": {
+              "type": "boolean"
+            },
+            "of": {
+              "readOnly": true,
+              "type": "string"
+            },
+            "path": {
+              "type": "string"
+            },
+            "paused": {
+              "type": "boolean"
+            },
+            "position": {
+              "type": "number"
+            },
+            "preview": {
+              "type": "string"
+            },
+            "ready": {
+              "readOnly": true,
+              "type": "boolean"
+            },
+            "scene_dir": {
+              "type": "string"
+            },
+            "scene_props": {
+              "type": "object"
+            },
+            "speed": {
+              "maximum": 4.0,
+              "minimum": 0.1,
+              "type": "number"
+            },
+            "time_pos": {
+              "readOnly": true,
+              "type": "number"
+            },
+            "width": {
+              "readOnly": true,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "title": "source",
+          "type": "object"
+        },
+        {
+          "properties": {
+            "effect_id": {
+              "type": "string"
+            },
+            "from": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "effect"
+            },
+            "params": {
+              "type": "object"
+            },
+            "progress": {
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "type": "number"
+            },
+            "to": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "title": "effect",
+          "type": "object"
+        },
+        {
+          "properties": {
+            "defaults": {
+              "type": "object"
+            },
+            "index": {
+              "readOnly": true,
+              "type": "integer"
+            },
+            "interval_ms": {
+              "maximum": 359999000.0,
+              "minimum": 0.0,
+              "type": "number"
+            },
+            "items": {
+              "items": {
+                "$ref": "#/$defs/ProgramItem"
+              },
+              "maxItems": 10000,
+              "type": "array"
+            },
+            "keep": {
+              "type": "boolean"
+            },
+            "key": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "program"
+            },
+            "max_ms": {
+              "maximum": 359999000.0,
+              "minimum": 0.0,
+              "type": "number"
+            },
+            "mode": {
+              "enum": [
+                "timer",
+                "on_end"
+              ],
+              "type": "string"
+            },
+            "next_path": {
+              "readOnly": true,
+              "type": "string"
+            },
+            "order": {
+              "enum": [
+                "sequential",
+                "shuffle"
+              ],
+              "type": "string"
+            },
+            "outputs": {
+              "readOnly": true,
+              "type": "string"
+            },
+            "path": {
+              "readOnly": true,
+              "type": "string"
+            },
+            "phase": {
+              "readOnly": true,
+              "type": "string"
+            },
+            "played_ms": {
+              "readOnly": true,
+              "type": "number"
+            },
+            "remaining_ms": {
+              "readOnly": true,
+              "type": "number"
+            },
+            "scenes_after_ms": {
+              "maximum": 359999000.0,
+              "minimum": 1000.0,
+              "type": "number"
+            },
+            "seed": {
+              "type": "integer"
+            },
+            "separate_scenes": {
+              "type": "boolean"
+            },
+            "start_mode": {
+              "enum": [
+                "start_over",
+                "resume"
+              ],
+              "type": "string"
+            },
+            "transition": {
+              "type": "object"
+            },
+            "while_parked": {
+              "enum": [
+                "rotate",
+                "hold"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "title": "program",
+          "type": "object"
+        }
+      ]
+    },
+    "HelloHealth": {
+      "additionalProperties": false,
+      "description": "`hello.health`: each piece's `{ok, reason, …}` (`ok` null = no answer yet).",
+      "properties": {
+        "automute": true,
+        "bus": true,
+        "cover": true,
+        "effects": true,
+        "hwdec_interop": true,
+        "realtime": true,
+        "scenes": true,
+        "vram": {
+          "$ref": "#/$defs/VramHealth"
+        }
+      },
+      "required": [
+        "effects",
+        "vram",
+        "hwdec_interop",
+        "scenes",
+        "cover",
+        "automute",
+        "bus",
+        "realtime"
+      ],
+      "type": "object"
+    },
+    "HelloResult": {
+      "additionalProperties": false,
+      "description": "`hello`.",
+      "properties": {
+        "backend": {
+          "description": "`wayland` | `headless`.",
+          "type": "string"
+        },
+        "capabilities": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "clock": {
+          "description": "`real` | `stepped`.",
+          "type": "string"
+        },
+        "health": {
+          "$ref": "#/$defs/HelloHealth",
+          "description": "Which optional pieces work here, and why not."
+        },
+        "pid": {
+          "description": "This compositor (the supervisor's child when supervised).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "protocol": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "restart": {
+          "additionalProperties": true,
+          "description": "The crash this child replaced (`supervisor.restart`'s fields), else null.",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "scene_renderer_missing": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RendererMissing"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "While a worker couldn't load the scene renderer (no `scene` capability then), else null."
+        },
+        "supervisor_pid": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "verbs": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "version": {
+          "type": "string"
+        },
+        "vram_hold": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VramHold"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "While the low-VRAM hold keeps wallpapers from playing, else null."
+        },
+        "vram_switch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VramSwitch"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "While `switch` mode's lighter item plays in a held one's place, else null."
+        }
+      },
+      "required": [
+        "version",
+        "pid",
+        "protocol",
+        "capabilities",
+        "clock",
+        "backend",
+        "verbs",
+        "supervisor_pid",
+        "restart",
+        "scene_renderer_missing",
+        "vram_hold",
+        "vram_switch",
+        "health"
+      ],
+      "type": "object"
+    },
+    "IdArgs": {
+      "description": "`destroy`.",
+      "properties": {
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "IdResult": {
+      "additionalProperties": false,
+      "description": "`create`, `headless.add_output`.",
+      "properties": {
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "LevelName": {
+      "description": "`logs`' levels.",
+      "enum": [
+        "error",
+        "warn",
+        "info",
+        "debug",
+        "trace"
+      ],
+      "type": "string"
+    },
+    "LogRecord": {
+      "description": "One `logs` record: the event-log line, its fields beside these.",
+      "properties": {
+        "comp": {
+          "type": "string"
+        },
+        "corr": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "type": "string"
+        },
+        "level": {
+          "type": "string"
+        },
+        "t_mono_ms": {
+          "format": "double",
+          "type": "number"
+        },
+        "t_wall": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "t_mono_ms",
+        "t_wall",
+        "comp",
+        "level",
+        "kind",
+        "corr"
+      ],
+      "type": "object"
+    },
+    "LogsArgs": {
+      "description": "`logs`.",
+      "properties": {
+        "comp": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "corr": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind_prefix": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "limit": {
+          "description": "1–10 000 (default 200).",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "min_level": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LevelName"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "LogsResult": {
+      "additionalProperties": false,
+      "description": "`logs`.",
+      "properties": {
+        "events": {
+          "items": {
+            "$ref": "#/$defs/LogRecord"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "events"
+      ],
+      "type": "object"
+    },
+    "Method": {
+      "description": "Which sides hold their frame during the effect (spec §10).",
+      "oneOf": [
+        {
+          "const": "full-live",
+          "description": "Both play; equal-power crossfade.",
+          "type": "string"
+        },
+        {
+          "const": "reveal",
+          "description": "A holds (silent), B plays with its gain rising sin(x·π/2) over the effect.",
+          "type": "string"
+        },
+        {
+          "const": "frozen",
+          "description": "A holds, B holds its first frame; silent through the effect; B starts at the end.",
+          "type": "string"
+        }
+      ]
+    },
+    "NameArgs": {
+      "description": "`headless.remove_output`.",
+      "properties": {
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "NoArgs": {
+      "description": "No arguments.",
+      "type": "object"
+    },
+    "OkReplyLine": {
+      "additionalProperties": false,
+      "description": "A success reply line.",
+      "properties": {
+        "id": true,
+        "ok": {
+          "description": "Always `true`.",
+          "type": "boolean"
+        },
+        "result": {
+          "description": "The verb's result (`verbs.<verb>.result`)."
+        }
+      },
+      "required": [
+        "id",
+        "ok",
+        "result"
+      ],
+      "type": "object"
+    },
+    "OutboxAckArgs": {
+      "description": "`outbox.ack`.",
+      "properties": {
+        "seq": {
+          "description": "Everything ≤ it is stored by the backend.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "seq"
+      ],
+      "type": "object"
+    },
+    "OutboxEntry": {
+      "description": "One `outbox.read` entry: a fact kept for the backend.",
+      "properties": {
+        "fields": {
+          "additionalProperties": true,
+          "description": "The event's fields, as the live event carried them.",
+          "type": "object"
+        },
+        "kind": {
+          "description": "The event kind (`events.<kind>`).",
+          "type": "string"
+        },
+        "seq": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "t_wall": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "seq",
+        "t_wall",
+        "kind",
+        "fields"
+      ],
+      "type": "object"
+    },
+    "OutboxReadArgs": {
+      "description": "`outbox.read`.",
+      "properties": {
+        "after": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "limit": {
+          "description": "1–2000 (default 500).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "OutboxReadResult": {
+      "additionalProperties": false,
+      "description": "`outbox.read`.",
+      "properties": {
+        "dropped_before": {
+          "description": "Entries before this seq were dropped by the bound, else null.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "events": {
+          "description": "Oldest first.",
+          "items": {
+            "$ref": "#/$defs/OutboxEntry"
+          },
+          "type": "array"
+        },
+        "last_seq": {
+          "description": "The newest seq ever appended (0 = none).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "events",
+        "last_seq",
+        "dropped_before"
+      ],
+      "type": "object"
+    },
+    "OutputState": {
+      "additionalProperties": false,
+      "description": "One `state.outputs[]`.",
+      "properties": {
+        "height": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "hz": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        },
+        "pending": {
+          "description": "The restored source its layer shows at its `Ready`, else null.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "refresh_mhz": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "width": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "name",
+        "width",
+        "height",
+        "hz",
+        "refresh_mhz",
+        "pending"
+      ],
+      "type": "object"
+    },
+    "PathArgs": {
+      "description": "`get`.",
+      "properties": {
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
+    "Phase": {
+      "description": "Where a transition is in its life (module doc diagram).",
+      "enum": [
+        "scheduled",
+        "waiting_ready",
+        "waiting_start",
+        "running",
+        "handoff",
+        "done"
+      ],
+      "type": "string"
+    },
+    "PointerArgs": {
+      "description": "`headless.pointer`.",
+      "properties": {
+        "buttons": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "entered": {
+          "description": "The pointer came onto the output here.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "output": {
+          "type": "string"
+        },
+        "x": {
+          "format": "double",
+          "type": "number"
+        },
+        "y": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "output",
+        "x",
+        "y"
+      ],
+      "type": "object"
+    },
+    "PrewarmArgs": {
+      "description": "`scene.prewarm`.",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "scene_dir": {
+          "description": "The folder to build from (a preset's base scene); default `path`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scene_props": {
+          "additionalProperties": true,
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
+    "PrewarmResult": {
+      "additionalProperties": false,
+      "description": "`scene.prewarm`.",
+      "properties": {
+        "queued": {
+          "description": "false = asked for already this run.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "queued"
+      ],
+      "type": "object"
+    },
+    "ProbeArgs": {
+      "description": "`probe`.",
+      "properties": {
+        "args": {
+          "additionalProperties": true,
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "`list` names every probe.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "ProgPhase": {
+      "description": "What a program is doing (`prog:<id>.phase`, `state.programs[].phase`).",
+      "oneOf": [
+        {
+          "enum": [
+            "playing"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "idle",
+          "description": "Nothing played yet (or what plays isn't one of its items): waits for a verb.",
+          "type": "string"
+        },
+        {
+          "const": "holding",
+          "description": "A video held below its minimum play time (the request goes in during the loop that\nreaches it).",
+          "type": "string"
+        },
+        {
+          "const": "armed",
+          "description": "An end-of-video switch is requested (`align: end`) and waits for A's end.",
+          "type": "string"
+        },
+        {
+          "const": "switching",
+          "description": "A switch is requested and not started yet.",
+          "type": "string"
+        },
+        {
+          "const": "backoff",
+          "description": "Failed switches in a row: waiting out the backoff.",
+          "type": "string"
+        },
+        {
+          "const": "parked",
+          "description": "No output exists: the program's item is parked.",
+          "type": "string"
+        },
+        {
+          "const": "empty",
+          "description": "Nothing playable.",
+          "type": "string"
+        }
+      ]
+    },
+    "ProgramCurrentEvent": {
+      "description": "`program.current`: what a program plays now.",
+      "properties": {
+        "corr": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "from": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "index": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "path": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "resumed": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "index",
+        "path",
+        "from",
+        "reason",
+        "corr",
+        "resumed"
+      ],
+      "type": "object"
+    },
+    "ProgramFailedEvent": {
+      "description": "`program.failed`: an item failed; the program backs off and skips it.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "path",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "ProgramIdEvent": {
+      "description": "`program.created` / `program.destroyed` / `program.empty`.",
+      "properties": {
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "ProgramItem": {
+      "additionalProperties": false,
+      "description": "One item of a program (`prog:<name>.items`): a file, the `Source` create props\nwhere it differs from the program's `defaults` (B's props = `defaults` with these merged\nover them, shallowly), and whether the rotation passes it over.",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "props": {
+          "additionalProperties": true,
+          "default": {},
+          "type": "object"
+        },
+        "skip": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path",
+        "props",
+        "skip"
+      ],
+      "type": "object"
+    },
+    "ProgramPlayArgs": {
+      "description": "`program.play`.",
+      "properties": {
+        "from": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StartFromName"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "index": {
+          "description": "With `from: index`.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "ProgramStatus": {
+      "description": "One program as `state.programs[]` reports it (the `programs` probe adds each item's\nflags).",
+      "properties": {
+        "armed_align": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Align"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "backoff_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "broken": {
+          "description": "Items marked broken (a broken scene): passed over from then on.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "can_prev": {
+          "description": "Whether `program.prev` would switch (the history reaches back — counting a switch still on its way,\nwhere the verb goes on from): `false` = previous is a no-op and must not lift a user pause.",
+          "type": "boolean"
+        },
+        "corr": {
+          "description": "That switch's transition corr.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "failures": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "history": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "history_index": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "type": "string"
+        },
+        "index": {
+          "description": "Its place in `items` (−1 = none).",
+          "format": "int64",
+          "type": "integer"
+        },
+        "items": {
+          "description": "How many items.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "keep": {
+          "description": "`keep`: the rotation holds the current item (it loops).",
+          "type": "boolean"
+        },
+        "last_effect": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "next": {
+          "description": "The switch requested (armed or in flight): its path.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "order": {
+          "description": "The play order (a shuffle cycle's order when shuffled).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "path": {
+          "description": "What plays (its item path), `null` before the first play.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "phase": {
+          "$ref": "#/$defs/ProgPhase"
+        },
+        "played_ms": {
+          "format": "double",
+          "type": "number"
+        },
+        "remaining_ms": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "id",
+        "phase",
+        "path",
+        "index",
+        "next",
+        "corr",
+        "armed_align",
+        "items",
+        "order",
+        "history",
+        "history_index",
+        "can_prev",
+        "played_ms",
+        "remaining_ms",
+        "backoff_ms",
+        "failures",
+        "last_effect",
+        "broken",
+        "keep"
+      ],
+      "type": "object"
+    },
+    "ProgramStepArgs": {
+      "description": "`program.next` / `program.prev` / `program.random`.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "index": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "ProgramVerbResult": {
+      "additionalProperties": false,
+      "description": "What `program.play` / `next` / `prev` / `random` reply.",
+      "properties": {
+        "corr": {
+          "description": "The switch's transition corr; null = nothing to do (or it kept playing).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "index": {
+          "description": "Its place in `items` (−1 = none).",
+          "format": "int64",
+          "type": "integer"
+        },
+        "path": {
+          "description": "The item it switches to (or keeps playing), else null.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "resumed": {
+          "description": "It plays on from the playlist's saved resume point (or never stopped).",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "corr",
+        "path",
+        "index",
+        "resumed"
+      ],
+      "type": "object"
+    },
+    "RendererMissing": {
+      "description": "`hello.scene_renderer_missing` (`worker::renderer::missing_json`).",
+      "properties": {
+        "detail": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "reason",
+        "detail"
+      ],
+      "type": "object"
+    },
+    "RequestLine": {
+      "description": "A request line.",
+      "properties": {
+        "args": {
+          "additionalProperties": true,
+          "description": "Absent or null = `{}`.",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "cmd": {
+          "type": "string"
+        },
+        "id": {
+          "description": "Any JSON value; echoed back verbatim in the reply."
+        }
+      },
+      "required": [
+        "id",
+        "cmd"
+      ],
+      "type": "object"
+    },
+    "SceneCheckOutput": {
+      "description": "`liascape-player scene-check`'s stdout line.",
+      "properties": {
+        "assets_dir": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "renderer_missing": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RendererMissing"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "As `hello.scene_renderer_missing`."
+        }
+      },
+      "required": [
+        "ok",
+        "reason",
+        "assets_dir",
+        "renderer_missing"
+      ],
+      "type": "object"
+    },
+    "SceneFontsEvent": {
+      "description": "`scene.fonts`: which of a loaded scene's fonts this machine shows with stand-ins.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "stand_ins": {
+          "items": {
+            "$ref": "#/$defs/StandIn"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "path",
+        "stand_ins"
+      ],
+      "type": "object"
+    },
+    "SceneLoudnessEvent": {
+      "description": "`scene.loudness`: a scene's loudness for one audio configuration (an outbox fact).",
+      "properties": {
+        "complete": {
+          "type": "boolean"
+        },
+        "id": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        },
+        "lufs": {
+          "format": "double",
+          "type": "number"
+        },
+        "path": {
+          "type": "string"
+        },
+        "peak_dbfs": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "seconds": {
+          "format": "double",
+          "type": "number"
+        },
+        "state": {
+          "additionalProperties": true,
+          "description": "Seeds the next play's measurement.",
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "path",
+        "key",
+        "lufs",
+        "peak_dbfs",
+        "seconds",
+        "complete",
+        "state"
+      ],
+      "type": "object"
+    },
+    "SceneRendererFoundEvent": {
+      "description": "`scene.renderer_found`: a worker (or the probe's) loads the renderer again.",
+      "properties": {
+        "via": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "via"
+      ],
+      "type": "object"
+    },
+    "SceneRendererMissingEvent": {
+      "description": "`scene.renderer_missing`: a worker couldn't load the scene renderer (an outbox fact when it\nmarks the renderer missing). `id` / `path` name the scene it was for, if any.",
+      "properties": {
+        "detail": {
+          "type": "string"
+        },
+        "id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "reason",
+        "detail"
+      ],
+      "type": "object"
+    },
+    "SceneVramExceededEvent": {
+      "description": "`scene.vram_exceeded`: the VRAM guard stopped a scene's worker (an outbox fact).",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "limit_mib": {
+          "format": "double",
+          "type": "number"
+        },
+        "path": {
+          "type": "string"
+        },
+        "used_mib": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "id",
+        "path",
+        "used_mib",
+        "limit_mib"
+      ],
+      "type": "object"
+    },
+    "SetArgs": {
+      "description": "`set`.",
+      "properties": {
+        "path": {
+          "description": "`<node or alias>.<prop>` (`srcs:*.gain.user`, `player.paused`).",
+          "type": "string"
+        },
+        "value": {
+          "description": "Typed as `props.<kind>.properties.<prop>`."
+        }
+      },
+      "required": [
+        "path",
+        "value"
+      ],
+      "type": "object"
+    },
+    "SetResult": {
+      "additionalProperties": false,
+      "description": "`set`.",
+      "properties": {
+        "targets": {
+          "description": "Every node the path resolved to (`[]`: a broadcast alias matching nothing now).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "targets"
+      ],
+      "type": "object"
+    },
+    "SnapshotProbe": {
+      "description": "`probe {name: \"snapshot\"}` (`probe::snapshot`).",
+      "properties": {
+        "last_write_ms": {
+          "description": "How long the last write took.",
+          "format": "double",
+          "type": "number"
+        },
+        "path": {
+          "type": "string"
+        },
+        "since_last_write_ms": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "path",
+        "last_write_ms",
+        "since_last_write_ms"
+      ],
+      "type": "object"
+    },
+    "SourceBrokenEvent": {
+      "description": "`source.broken`: a scene's worker crashed past its restart budget (an outbox fact).",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "record": {
+          "description": "The crash record's file.",
+          "type": "string"
+        },
+        "restarts": true,
+        "scene_id": true,
+        "shows": {
+          "description": "`last_frame` | `preview` | `nothing`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "path",
+        "scene_id",
+        "reason",
+        "restarts",
+        "record",
+        "shows"
+      ],
+      "type": "object"
+    },
+    "SourceRejectedEvent": {
+      "description": "`source.rejected`: a value a source refused (it keeps playing).",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "prop": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "prop",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "StandIn": {
+      "description": "A system font the scene asks for that this machine shows with another family.",
+      "properties": {
+        "font": {
+          "description": "The family the scene asks for (\"Consolas\").",
+          "type": "string"
+        },
+        "shown": {
+          "description": "The family fontconfig matched and the text is drawn with (\"Cascadia Mono\").",
+          "type": "string"
+        }
+      },
+      "required": [
+        "font",
+        "shown"
+      ],
+      "type": "object"
+    },
+    "StartFromName": {
+      "description": "`program.play`'s start points.",
+      "enum": [
+        "start",
+        "resume",
+        "index"
+      ],
+      "type": "string"
+    },
+    "StateClock": {
+      "additionalProperties": false,
+      "description": "`state.clock`.",
+      "properties": {
+        "mode": {
+          "type": "string"
+        },
+        "now_ms": {
+          "description": "The player clock (pause-excised).",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "mode",
+        "now_ms"
+      ],
+      "type": "object"
+    },
+    "StateResult": {
+      "additionalProperties": false,
+      "description": "`state`.",
+      "properties": {
+        "backend": {
+          "type": "string"
+        },
+        "clock": {
+          "$ref": "#/$defs/StateClock"
+        },
+        "cover": {
+          "description": "The covered Signal's source, each output's cover, the hold."
+        },
+        "graph": {
+          "additionalProperties": {
+            "$ref": "#/$defs/GraphNode"
+          },
+          "description": "Every node by id ([`GraphNode`]).",
+          "type": "object"
+        },
+        "outputs": {
+          "items": {
+            "$ref": "#/$defs/OutputState"
+          },
+          "type": "array"
+        },
+        "parked": {
+          "description": "The wallpaper parked while no output is left, else null.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "programs": {
+          "items": {
+            "$ref": "#/$defs/ProgramStatus"
+          },
+          "type": "array"
+        },
+        "sources": {
+          "description": "Every live source id.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "transitions": {
+          "items": {
+            "$ref": "#/$defs/TransitionStatus"
+          },
+          "type": "array"
+        },
+        "vram_hold": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VramHold"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "vram_switch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VramSwitch"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "workers": {
+          "description": "Every scene source's worker (the `workers` probe's entries).",
+          "items": true,
+          "type": "array"
+        }
+      },
+      "required": [
+        "graph",
+        "transitions",
+        "programs",
+        "clock",
+        "outputs",
+        "backend",
+        "sources",
+        "parked",
+        "workers",
+        "cover",
+        "vram_hold",
+        "vram_switch"
+      ],
+      "type": "object"
+    },
+    "StepArgs": {
+      "description": "`step`.",
+      "properties": {
+        "ms": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "ms"
+      ],
+      "type": "object"
+    },
+    "StopResult": {
+      "additionalProperties": false,
+      "description": "`stop`.",
+      "properties": {
+        "stopping": {
+          "description": "The sources being retired.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "stopping"
+      ],
+      "type": "object"
+    },
+    "SubscribeArgs": {
+      "description": "`subscribe`.",
+      "properties": {
+        "topics": {
+          "description": "Kind prefixes (`transition.`, `scene.renderer_`).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "topics"
+      ],
+      "type": "object"
+    },
+    "SubscribeResult": {
+      "additionalProperties": false,
+      "description": "`subscribe`.",
+      "properties": {
+        "topics": {
+          "description": "Every topic this connection now gets.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "topics"
+      ],
+      "type": "object"
+    },
+    "TransitionEvent": {
+      "description": "One outbox entry: written to the event log too, forwarded to API subscribers by\nthe runtime. Serializes flat: `{\"corr\", \"at_ms\", \"event\": \"transition.…\", …fields}`.",
+      "oneOf": [
+        {
+          "properties": {
+            "align": {
+              "$ref": "#/$defs/Align"
+            },
+            "duration_ms": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "effect_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "event": {
+              "const": "transition.scheduled",
+              "type": "string"
+            },
+            "method": {
+              "$ref": "#/$defs/Method"
+            },
+            "origin": {
+              "description": "[`TransitionReq::origin`].",
+              "type": "string"
+            },
+            "outputs": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "path": {
+              "type": "string"
+            },
+            "still": {
+              "description": "Requested in a user pause: the effect plays on the still frames\n([`Transitions::plays_on_still_frames`]).",
+              "type": "boolean"
+            },
+            "to": {
+              "description": "B's source node id.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "event",
+            "outputs",
+            "to",
+            "path",
+            "method",
+            "align",
+            "effect_id",
+            "duration_ms",
+            "origin",
+            "still"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "a": {
+              "description": "For the dropout detector: every distinct outgoing A (one per\n`Side`, in request order — not shared/held distinction, the recipe's own A id\nregardless of whether a snapshot is fronting it), each with its graph `path`\nand observed `time_pos` (seconds) at this instant.",
+              "items": {
+                "$ref": "#/$defs/AudioSourceSnapshot"
+              },
+              "type": "array"
+            },
+            "b": {
+              "$ref": "#/$defs/AudioSourceSnapshot",
+              "description": "B, the same shape."
+            },
+            "effect_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "event": {
+              "const": "transition.started",
+              "type": "string"
+            },
+            "method": {
+              "$ref": "#/$defs/Method"
+            },
+            "start_ms": {
+              "description": "The effect's own start instant (= `at_ms`, except `align: end` full-live may\nstart up to one tick in the past so `progress` reaches 1 exactly at A's end).",
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "event",
+            "method",
+            "effect_id",
+            "start_ms",
+            "a",
+            "b"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "B is the layers' content now; A's removal is scheduled. `committed`: cut short by\na newer request (invariant #6) rather than reaching its end.",
+          "properties": {
+            "committed": {
+              "type": "boolean"
+            },
+            "event": {
+              "const": "transition.handoff",
+              "type": "string"
+            },
+            "from": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "to": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "event",
+            "to",
+            "from",
+            "committed"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "event": {
+              "const": "transition.done",
+              "type": "string"
+            },
+            "to": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "event",
+            "to"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "event": {
+              "const": "transition.cancelled",
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "event",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "event": {
+              "const": "transition.failed",
+              "type": "string"
+            },
+            "path": {
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "event",
+            "path",
+            "reason"
+          ],
+          "type": "object"
+        }
+      ],
+      "properties": {
+        "at_ms": {
+          "description": "The player clock when it happened.",
+          "format": "double",
+          "type": "number"
+        },
+        "corr": {
+          "$ref": "#/$defs/CorrId"
+        }
+      },
+      "required": [
+        "corr",
+        "at_ms"
+      ],
+      "type": "object"
+    },
+    "TransitionReq": {
+      "description": "One transition request (the command API's `transition` verb).",
+      "properties": {
+        "align": {
+          "$ref": "#/$defs/Align",
+          "default": "now"
+        },
+        "duration_ms": {
+          "default": 0,
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "effect_id": {
+          "default": null,
+          "description": "A catalogue effect id; `None` = a cut (30 ms ramp down A, swap, 30 ms ramp up B).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "method": {
+          "$ref": "#/$defs/Method",
+          "default": "full-live"
+        },
+        "outputs": {
+          "description": "Output alias (`out:*`, `out:DP-1`, …).",
+          "type": "string"
+        },
+        "params": {
+          "additionalProperties": true,
+          "default": {},
+          "type": "object"
+        },
+        "to": {
+          "additionalProperties": true,
+          "description": "B's `Source` create props, incl. `path` (or `kind: \"color\"` + `color`).",
+          "type": "object"
+        }
+      },
+      "required": [
+        "outputs",
+        "to"
+      ],
+      "type": "object"
+    },
+    "TransitionResult": {
+      "additionalProperties": false,
+      "description": "`transition`.",
+      "properties": {
+        "corr": {
+          "type": "string"
+        },
+        "parked": {
+          "description": "Present (true) when no output was left: B replaced the parked wallpaper.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "to": {
+          "description": "B's source id.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "corr",
+        "to"
+      ],
+      "type": "object"
+    },
+    "TransitionStatus": {
+      "description": "A live transition, for `state`/probes/tests.",
+      "properties": {
+        "align": {
+          "$ref": "#/$defs/Align",
+          "description": "`end`: waits for A's end — before Running, A is what shows (the snapshot saves A)."
+        },
+        "corr": {
+          "$ref": "#/$defs/CorrId"
+        },
+        "from": {
+          "description": "The outgoing sources (one per distinct A).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "held": {
+          "description": "Sources this transition keeps paused on purpose: a pending B, held A's, a frozen\nB, snapshots, and its graves (released A's / ramped-out B's not destroyed yet).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "method": {
+          "$ref": "#/$defs/Method"
+        },
+        "outputs": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "phase": {
+          "$ref": "#/$defs/Phase"
+        },
+        "still": {
+          "description": "Requested in a user pause: plays on the still frames.",
+          "type": "boolean"
+        },
+        "to": {
+          "description": "B.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "corr",
+        "phase",
+        "method",
+        "align",
+        "outputs",
+        "to",
+        "from",
+        "held",
+        "still"
+      ],
+      "type": "object"
+    },
+    "VramHealth": {
+      "description": "`hello.health.vram` (`crate::health::vram_json`).",
+      "properties": {
+        "free_mib": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "ok": {
+          "description": "null while the check still runs.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "pending": {
+          "description": "Only while the check still runs.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "probe": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "total_mib": {
+          "description": "The card's total VRAM in whole MiB; null without a measurement.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "ok",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "VramHeldEvent": {
+      "description": "`vram.held` (and `vram.waiting`, its moving numbers): the low-VRAM hold took the wallpapers.",
+      "properties": {
+        "free_mib": {
+          "format": "double",
+          "type": "number"
+        },
+        "mode": {
+          "type": "string"
+        },
+        "needed_mib": {
+          "format": "double",
+          "type": "number"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "sources": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "stand_in": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "total_mib": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "sources",
+        "reason",
+        "mode",
+        "stand_in",
+        "free_mib",
+        "needed_mib",
+        "total_mib"
+      ],
+      "type": "object"
+    },
+    "VramHold": {
+      "description": "`hello.vram_hold` / `state.vram_hold` (`Runtime::vram_hold_json`).",
+      "properties": {
+        "free_mib": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "mode": {
+          "type": "string"
+        },
+        "needed_mib": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "phase": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "since_ms": {
+          "format": "double",
+          "type": "number"
+        },
+        "sources": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "stand_in": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "reason",
+        "stand_in",
+        "mode",
+        "phase",
+        "sources",
+        "free_mib",
+        "needed_mib",
+        "since_ms"
+      ],
+      "type": "object"
+    },
+    "VramReleasedEvent": {
+      "description": "`vram.released`: the hold let go.",
+      "properties": {
+        "reason": {
+          "description": "`switched` when `switch` mode's lighter item took over.",
+          "type": "string"
+        },
+        "sources": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "reason",
+        "sources"
+      ],
+      "type": "object"
+    },
+    "VramSwitch": {
+      "description": "`hello.vram_switch` / `state.vram_switch` (`Runtime::vram_switch_json`).",
+      "properties": {
+        "from": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "program": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "to": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "program",
+        "from",
+        "to",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "VramSwitchEndedEvent": {
+      "description": "`vram.switch_ended`.",
+      "properties": {
+        "from": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "program": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "to": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "reason",
+        "program",
+        "from",
+        "to"
+      ],
+      "type": "object"
+    },
+    "VramSwitchedEvent": {
+      "description": "`vram.switched`: `switch` mode plays a lighter item in a held one's place (or, with none,\nkeeps the hold's still: `stand_in`).",
+      "properties": {
+        "free_mib": {
+          "format": "double",
+          "type": "number"
+        },
+        "from": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "needed_mib": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "program": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        },
+        "stand_in": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "to": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "from",
+        "to",
+        "reason",
+        "free_mib"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "cli": {
+    "scene-check": {
+      "$ref": "#/$defs/SceneCheckOutput"
+    }
+  },
+  "description": "JSON Lines over the player's unix socket (docs/player/modules/command-api.md). Generated from src/player/src/api/schema.rs by src/player/tests/api_schema.rs (LIASCAPE_WRITE_API_SCHEMA=1); never edit by hand. Protocol 1.",
+  "envelope": {
+    "event": {
+      "$ref": "#/$defs/EventLine"
+    },
+    "reply_error": {
+      "$ref": "#/$defs/ErrReplyLine"
+    },
+    "reply_ok": {
+      "$ref": "#/$defs/OkReplyLine"
+    },
+    "request": {
+      "$ref": "#/$defs/RequestLine"
+    }
+  },
+  "events": {
+    "program.created": {
+      "$ref": "#/$defs/ProgramIdEvent"
+    },
+    "program.current": {
+      "$ref": "#/$defs/ProgramCurrentEvent"
+    },
+    "program.destroyed": {
+      "$ref": "#/$defs/ProgramIdEvent"
+    },
+    "program.empty": {
+      "$ref": "#/$defs/ProgramIdEvent"
+    },
+    "program.failed": {
+      "$ref": "#/$defs/ProgramFailedEvent"
+    },
+    "scene.fonts": {
+      "$ref": "#/$defs/SceneFontsEvent"
+    },
+    "scene.loudness": {
+      "$ref": "#/$defs/SceneLoudnessEvent"
+    },
+    "scene.renderer_found": {
+      "$ref": "#/$defs/SceneRendererFoundEvent"
+    },
+    "scene.renderer_missing": {
+      "$ref": "#/$defs/SceneRendererMissingEvent"
+    },
+    "scene.vram_exceeded": {
+      "$ref": "#/$defs/SceneVramExceededEvent"
+    },
+    "source.broken": {
+      "$ref": "#/$defs/SourceBrokenEvent"
+    },
+    "source.rejected": {
+      "$ref": "#/$defs/SourceRejectedEvent"
+    },
+    "transition.*": {
+      "$ref": "#/$defs/TransitionEvent"
+    },
+    "vram.held": {
+      "$ref": "#/$defs/VramHeldEvent"
+    },
+    "vram.released": {
+      "$ref": "#/$defs/VramReleasedEvent"
+    },
+    "vram.switch_ended": {
+      "$ref": "#/$defs/VramSwitchEndedEvent"
+    },
+    "vram.switched": {
+      "$ref": "#/$defs/VramSwitchedEvent"
+    },
+    "vram.waiting": {
+      "$ref": "#/$defs/VramHeldEvent"
+    }
+  },
+  "outbox_entry": {
+    "$ref": "#/$defs/OutboxEntry"
+  },
+  "probes": {
+    "snapshot": {
+      "$ref": "#/$defs/SnapshotProbe"
+    }
+  },
+  "props": {
+    "effect": {
+      "properties": {
+        "effect_id": {
+          "type": "string"
+        },
+        "from": {
+          "type": "string"
+        },
+        "params": {
+          "type": "object"
+        },
+        "progress": {
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "to": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "layer": {
+      "properties": {
+        "content": {
+          "type": "string"
+        },
+        "fit": {
+          "enum": [
+            "fill",
+            "fit",
+            "stretch",
+            "crop"
+          ],
+          "type": "string"
+        },
+        "opacity": {
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "output": {
+          "type": "string"
+        },
+        "viewport": {
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "output": {
+      "properties": {
+        "covered": {
+          "enum": [
+            "none",
+            "maximized",
+            "fullscreen",
+            "unavailable"
+          ],
+          "readOnly": true,
+          "type": "string"
+        },
+        "covered_by": {
+          "readOnly": true,
+          "type": "object"
+        },
+        "height": {
+          "readOnly": true,
+          "type": "integer"
+        },
+        "layer": {
+          "enum": [
+            "background",
+            "bottom",
+            "top",
+            "overlay"
+          ],
+          "type": "string"
+        },
+        "name": {
+          "readOnly": true,
+          "type": "string"
+        },
+        "paused": {
+          "type": "boolean"
+        },
+        "pointer": {
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "readOnly": true,
+          "type": "array"
+        },
+        "refresh_hz": {
+          "readOnly": true,
+          "type": "integer"
+        },
+        "scene_fps": {
+          "maximum": 480.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "width": {
+          "readOnly": true,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "player": {
+      "properties": {
+        "automute": {
+          "type": "boolean"
+        },
+        "automute_active": {
+          "readOnly": true,
+          "type": "boolean"
+        },
+        "automute_delay_ms": {
+          "maximum": 600000.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "automute_min_level_db": {
+          "maximum": 0.0,
+          "minimum": -120.0,
+          "type": "number"
+        },
+        "automute_only_if_mpris": {
+          "type": "boolean"
+        },
+        "autounmute_delay_ms": {
+          "maximum": 600000.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "cover_hold_active": {
+          "readOnly": true,
+          "type": "boolean"
+        },
+        "debug": {
+          "type": "boolean"
+        },
+        "pause_when_covered": {
+          "enum": [
+            "off",
+            "fullscreen",
+            "maximized"
+          ],
+          "type": "string"
+        },
+        "paused": {
+          "type": "boolean"
+        },
+        "pid": {
+          "readOnly": true,
+          "type": "integer"
+        },
+        "scene_assets": {
+          "type": "string"
+        },
+        "scene_assets_resolved": {
+          "readOnly": true,
+          "type": "string"
+        },
+        "scene_spare": {
+          "type": "boolean"
+        },
+        "scene_throttle": {
+          "type": "boolean"
+        },
+        "scene_vram_limit_mib": {
+          "maximum": 1048576.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "scene_vram_stop_shows": {
+          "enum": [
+            "last_frame",
+            "nothing"
+          ],
+          "type": "string"
+        },
+        "version": {
+          "readOnly": true,
+          "type": "string"
+        },
+        "vram_low_active": {
+          "readOnly": true,
+          "type": "boolean"
+        },
+        "vram_low_mode": {
+          "enum": [
+            "stop",
+            "switch",
+            "pause",
+            "off"
+          ],
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "program": {
+      "properties": {
+        "defaults": {
+          "type": "object"
+        },
+        "index": {
+          "readOnly": true,
+          "type": "integer"
+        },
+        "interval_ms": {
+          "maximum": 359999000.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/$defs/ProgramItem"
+          },
+          "maxItems": 10000,
+          "type": "array"
+        },
+        "keep": {
+          "type": "boolean"
+        },
+        "key": {
+          "type": "string"
+        },
+        "max_ms": {
+          "maximum": 359999000.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "mode": {
+          "enum": [
+            "timer",
+            "on_end"
+          ],
+          "type": "string"
+        },
+        "next_path": {
+          "readOnly": true,
+          "type": "string"
+        },
+        "order": {
+          "enum": [
+            "sequential",
+            "shuffle"
+          ],
+          "type": "string"
+        },
+        "outputs": {
+          "readOnly": true,
+          "type": "string"
+        },
+        "path": {
+          "readOnly": true,
+          "type": "string"
+        },
+        "phase": {
+          "readOnly": true,
+          "type": "string"
+        },
+        "played_ms": {
+          "readOnly": true,
+          "type": "number"
+        },
+        "remaining_ms": {
+          "readOnly": true,
+          "type": "number"
+        },
+        "scenes_after_ms": {
+          "maximum": 359999000.0,
+          "minimum": 1000.0,
+          "type": "number"
+        },
+        "seed": {
+          "type": "integer"
+        },
+        "separate_scenes": {
+          "type": "boolean"
+        },
+        "start_mode": {
+          "enum": [
+            "start_over",
+            "resume"
+          ],
+          "type": "string"
+        },
+        "transition": {
+          "type": "object"
+        },
+        "while_parked": {
+          "enum": [
+            "rotate",
+            "hold"
+          ],
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "source": {
+      "properties": {
+        "af": {
+          "type": "string"
+        },
+        "audio_delay": {
+          "type": "number"
+        },
+        "broken": {
+          "readOnly": true,
+          "type": "boolean"
+        },
+        "cache": {
+          "type": "boolean"
+        },
+        "color": {
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "demuxer_back_mib": {
+          "type": "number"
+        },
+        "demuxer_max_mib": {
+          "type": "number"
+        },
+        "duration": {
+          "readOnly": true,
+          "type": "number"
+        },
+        "extra_passes": {
+          "readOnly": true,
+          "type": "integer"
+        },
+        "fps_cap": {
+          "type": "number"
+        },
+        "gain.anticlick": {
+          "type": "number"
+        },
+        "gain.automute": {
+          "type": "number"
+        },
+        "gain.mute": {
+          "type": "number"
+        },
+        "gain.normalize": {
+          "type": "number"
+        },
+        "gain.override": {
+          "type": "number"
+        },
+        "gain.pause": {
+          "type": "number"
+        },
+        "gain.user": {
+          "type": "number"
+        },
+        "gain.xfade": {
+          "type": "number"
+        },
+        "has_audio": {
+          "readOnly": true,
+          "type": "boolean"
+        },
+        "height": {
+          "readOnly": true,
+          "type": "integer"
+        },
+        "hwdec": {
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "video",
+            "image",
+            "color",
+            "snapshot",
+            "scene"
+          ],
+          "type": "string"
+        },
+        "loading": {
+          "readOnly": true,
+          "type": "boolean"
+        },
+        "loop": {
+          "type": "boolean"
+        },
+        "loudness_key": {
+          "type": "string"
+        },
+        "loudness_seed": {
+          "type": "object"
+        },
+        "no_audio": {
+          "type": "boolean"
+        },
+        "of": {
+          "readOnly": true,
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "paused": {
+          "type": "boolean"
+        },
+        "position": {
+          "type": "number"
+        },
+        "preview": {
+          "type": "string"
+        },
+        "ready": {
+          "readOnly": true,
+          "type": "boolean"
+        },
+        "scene_dir": {
+          "type": "string"
+        },
+        "scene_props": {
+          "type": "object"
+        },
+        "speed": {
+          "maximum": 4.0,
+          "minimum": 0.1,
+          "type": "number"
+        },
+        "time_pos": {
+          "readOnly": true,
+          "type": "number"
+        },
+        "width": {
+          "readOnly": true,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "protocol": 1,
+  "title": "liascape-player command API",
+  "verbs": {
+    "animate": {
+      "args": {
+        "$ref": "#/$defs/AnimateArgs"
+      },
+      "result": {
+        "$ref": "#/$defs/AnimateResult"
+      }
+    },
+    "automute.release": {
+      "args": {
+        "$ref": "#/$defs/NoArgs"
+      },
+      "result": {
+        "$ref": "#/$defs/AutomuteReleaseResult"
+      }
+    },
+    "cancel": {
+      "args": {
+        "$ref": "#/$defs/CorrArgs"
+      },
+      "result": {
+        "$ref": "#/$defs/Empty"
+      }
+    },
+    "capture": {
+      "args": {
+        "$ref": "#/$defs/CaptureArgs"
+      },
+      "result": {
+        "$ref": "#/$defs/CaptureResult"
+      }
+    },
+    "create": {
+      "args": {
+        "$ref": "#/$defs/CreateArgs"
+      },
+      "result": {
+        "$ref": "#/$defs/IdResult"
+      }
+    },
+    "destroy": {
+      "args": {
+        "$ref": "#/$defs/IdArgs"
+      },
+      "result": {
+        "$ref": "#/$defs/DestroyResult"
+      }
+    },
+    "effects": {
+      "args": {
+        "$ref": "#/$defs/NoArgs"
+      },
+      "result": {
+        "$ref": "#/$defs/EffectsResult"
+      }
+    },
+    "get": {
+      "args": {
+        "$ref": "#/$defs/PathArgs"
+      },
+      "result": {
+        "$ref": "#/$defs/GetResult"
+      }
+    },
+    "headless.add_output": {
+      "args": {
+        "$ref": "#/$defs/AddOutputArgs"
+      },
+      "result": {
+        "$ref": "#/$defs/IdResult"
+      }
+    },
+    "headless.cover": {
+      "args": {
+        "$ref": "#/$defs/CoverArgs"
+      },
+      "result": {
+        "$ref": "#/$defs/Empty"
+      }
+    },
+    "headless.pointer": {
+      "args": {
+        "$ref": "#/$defs/PointerArgs"
+      },
+      "result": true
+    },
+    "headless.remove_output": {
+      "args": {
+        "$ref": "#/$defs/NameArgs"
+      },
+      "result": {
+        "$ref": "#/$defs/Empty"
+      }
+    },
+    "hello": {
+      "args": {
+        "$ref": "#/$defs/NoArgs"
+      },
+      "result": {
+        "$ref": "#/$defs/HelloResult"
+      }
+    },
+    "logs": {
+      "args": {
+        "$ref": "#/$defs/LogsArgs"
+      },
+      "result": {
+        "$ref": "#/$defs/LogsResult"
+      }
+    },
+    "outbox.ack": {
+      "args": {
+        "$ref": "#/$defs/OutboxAckArgs"
+      },
+      "result": {
+        "$ref": "#/$defs/Empty"
+      }
+    },
+    "outbox.read": {
+      "args": {
+        "$ref": "#/$defs/OutboxReadArgs"
+      },
+      "result": {
+        "$ref": "#/$defs/OutboxReadResult"
+      }
+    },
+    "probe": {
+      "args": {
+        "$ref": "#/$defs/ProbeArgs"
+      },
+      "result": true
+    },
+    "program.next": {
+      "args": {
+        "$ref": "#/$defs/ProgramStepArgs"
+      },
+      "result": {
+        "$ref": "#/$defs/ProgramVerbResult"
+      }
+    },
+    "program.play": {
+      "args": {
+        "$ref": "#/$defs/ProgramPlayArgs"
+      },
+      "result": {
+        "$ref": "#/$defs/ProgramVerbResult"
+      }
+    },
+    "program.prev": {
+      "args": {
+        "$ref": "#/$defs/ProgramStepArgs"
+      },
+      "result": {
+        "$ref": "#/$defs/ProgramVerbResult"
+      }
+    },
+    "program.random": {
+      "args": {
+        "$ref": "#/$defs/ProgramStepArgs"
+      },
+      "result": {
+        "$ref": "#/$defs/ProgramVerbResult"
+      }
+    },
+    "quit": {
+      "args": {
+        "$ref": "#/$defs/NoArgs"
+      },
+      "result": {
+        "$ref": "#/$defs/Empty"
+      }
+    },
+    "scene.prewarm": {
+      "args": {
+        "$ref": "#/$defs/PrewarmArgs"
+      },
+      "result": {
+        "$ref": "#/$defs/PrewarmResult"
+      }
+    },
+    "set": {
+      "args": {
+        "$ref": "#/$defs/SetArgs"
+      },
+      "result": {
+        "$ref": "#/$defs/SetResult"
+      }
+    },
+    "state": {
+      "args": {
+        "$ref": "#/$defs/NoArgs"
+      },
+      "result": {
+        "$ref": "#/$defs/StateResult"
+      }
+    },
+    "step": {
+      "args": {
+        "$ref": "#/$defs/StepArgs"
+      },
+      "result": true
+    },
+    "stop": {
+      "args": {
+        "$ref": "#/$defs/NoArgs"
+      },
+      "result": {
+        "$ref": "#/$defs/StopResult"
+      }
+    },
+    "subscribe": {
+      "args": {
+        "$ref": "#/$defs/SubscribeArgs"
+      },
+      "result": {
+        "$ref": "#/$defs/SubscribeResult"
+      }
+    },
+    "transition": {
+      "args": {
+        "$ref": "#/$defs/TransitionReq"
+      },
+      "result": {
+        "$ref": "#/$defs/TransitionResult"
+      }
+    }
+  }
+}
