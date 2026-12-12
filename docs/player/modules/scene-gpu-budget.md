@@ -56,25 +56,25 @@ seam probe doesn't count the deliberate blank (`note_composed`).
 ### What scenes use
 
 The `vram` probe's `scenes[].used_mib` (NVML, the worker's own process) for 96 Workshop scenes, each alone on a
-private headless player at 1920×1080, the highest of 8 one-second samples after Ready (a scene's samples lie within 3 %
-of each other). Median 517 MiB, p90 1503, p95 2103, max 3832; ≤ 1 GiB: 79 (82 %), ≤ 1.5 GiB: 87 (91 %), ≤ 2 GiB: 90
-(94 %). At 3840×2160 the ten scenes between 1.2 and 2.3 GiB used 26–67 MiB more (the bigger export ring), none
+private headless player at 1920×1080, the highest of 8 one-second samples after Ready (within 3 % of each
+other). Median 547 MiB, p90 1456, p95 2209, max 3832; ≤ 1 GiB: 77 (80 %), ≤ 1.5 GiB: 88 (92 %), ≤ 2 GiB: 90 (94 %).
+At 3840×2160 the ten scenes between 1.2 and 2.3 GiB used 26–67 MiB more (the bigger export ring), none
 crossing 2 GiB that hadn't already. Hence the backend's default cap of 2 GiB (`AppSettings.SceneVramLimitMib`).
 Workshop id and MiB, highest first:
 
 ```
-3233141951 3832, 2921510865 3642, 3509243656 3047, 3042865984 2209, 3326873240 2103, 3516174947 2075
-3414858021 1693, 2883756643 1651, 3243449890 1631, 3219908811 1503, 3163060610 1456, 2388299037 1451
-3363252053 1429, 3042492564 1181, 3419466417 1078, 3463520581 1045, 3479521040 1025, 3046119914 1013
-3022080536 861, 3104056709 846, 3276522107 842, 1864677589 836, 2932157836 806, 1195626192 799
-2325974975 797, 3366535880 796, 3184155462 782, 3489263099 775, 3013489778 773, 2064316482 748
-3174556087 745, 3289734539 732, 2511663284 723, 3490034653 695, 2890767643 670, 2375914945 661
-3319542538 615, 2542468435 610, 3445973124 601, 3432876246 600, 3395587987 592, 2679248947 589
-3089687436 582, 2134765860 564, 3028473503 537, 2561227934 530, 3516106265 524, 3556794116 524
-3480481965 509, 2815800031 488, 1556245028 478, 3749550751 468, 3413117423 468, 2886313155 466
-3354740764 464, 2694785040 440, 3019192537 432, 2672425887 387, 2288455459 382, 3422383300 365
-3426575339 356, 1264170639 322, 2469881470 319, 3029971128 316, 2828233985 311, 2371103399 308
-3134525336 302, 3432999904 301, 3309103316 282, 2189783622 280, 2290002190 272, 3023509773 272
+3233141951 3832, 2921510865 3642, 3509243656 3047, 3326873240 2501, 3042865984 2209, 3516174947 2075
+3243449890 1794, 3414858021 1693, 3219908811 1503, 3163060610 1456, 2388299037 1451, 3363252053 1429
+2883756643 1377, 3042492564 1181, 3046119914 1179, 3419466417 1078, 3463520581 1045, 3432876246 1033
+3479521040 1025, 3022080536 861, 3104056709 846, 3276522107 842, 1864677589 836, 2932157836 806
+1195626192 799, 2325974975 797, 3366535880 796, 3089687436 788, 3184155462 782, 3489263099 775
+3013489778 773, 2064316482 748, 3556794116 747, 3174556087 745, 3028473503 744, 3289734539 732
+2511663284 723, 3413117423 706, 3490034653 695, 2890767643 670, 2375914945 661, 2886313155 620
+3319542538 615, 2542468435 610, 3445973124 601, 3395587987 592, 2679248947 589, 2134765860 564
+2561227934 530, 3516106265 524, 3480481965 509, 2815800031 488, 1556245028 478, 3749550751 468
+3432999904 465, 3354740764 464, 3426575339 446, 2694785040 440, 3019192537 432, 2672425887 387
+2288455459 382, 3422383300 365, 1264170639 322, 2469881470 319, 3029971128 316, 2828233985 311
+2371103399 308, 3134525336 302, 3309103316 282, 2189783622 280, 2290002190 272, 3023509773 272
 3291729669 266, 2683776412 264, 1160682576 244, 2951169110 227, 2783122117 214, 3422085307 196
 1797172968 191, 3477054430 184, 2905264428 180, 1934084447 172, 3291745179 154, 1155728109 136
 1174926427 128, 1726902114 125, 1884904087 121, 2182433068 120, 3387433141 106, 2219762084 106
@@ -83,21 +83,19 @@ Workshop id and MiB, highest first:
 
 ### What a scene will use before it plays (`scene/vram_estimate.rs`)
 
-A scene no worker was measured for is judged by an estimate from its files: each TEX texture once at its
-decoded size (an encoded mip as RGBA8, a raw one as stored), a video texture's frame, two composite
-targets per image layer at its size in the scene's format, a text layer's target, each effect's FBOs,
-the scene-size targets, plus a base; weights fitted to the 96 scenes above. A puppet layer with
-`autosize` counts its composites and FBOs at the canvas LWE grows it to (`scene/puppet_canvas.rs`, LWE's
-`CImage::puppetCanvasSize`: the mesh skinned in the rest pose and at every key of every animation, the
-canvas symmetric about the layer's centre). That can be far from its editor size: 3233141951's dragon is
-a 4096 × 2296 layer on a 14972 × 12734 canvas (727 MiB a target), its sword 3683 × 1047 on 13554 × 5248;
-only the animations' poses grow them, so the MDL's bounds and rest pose alone don't tell. Against the
-96: mean error 59 MiB (the flat 1 GiB guess: 637), 89 within 25 %, 3 under three quarters of their use:
-two with particle systems, which aren't counted (2883756643: 1050 for 1651, 3174556087: 532 for 745),
-and 3426575339's video textures (242 for 356); 3233141951 4231 for 3832, 2921510865 3882 for 3642. A
-read is the package's table, a few hundred bytes per texture and each `autosize` puppet's MDL, on
-`lia-vram-est`, cached by the files' sizes and mtimes; `liascape-player scene-vram-estimate <dir>`
-prints one with its parts.
+A scene no worker was measured for is judged by an estimate from its files: each TEX texture once at its decoded
+size (an encoded mip as RGBA8, a raw one as stored), two composite targets per image layer at its size in the
+scene's format, a text layer's target, each effect's FBOs, each particle system's buffers (`maxcount` × its
+`count` override, children included) and a REFRACT system's copy of the scene target, the scene-size targets, a
+base; per video texture its frame and a decoder, and once the device a scene's videos share (NVIDIA's primary CUDA
+context, ~150 MiB). Weights fitted on NVIDIA to the 96 above. A puppet layer with `autosize` counts its composites
+and FBOs at the canvas LWE grows it to (`scene/puppet_canvas.rs`, LWE's `CImage::puppetCanvasSize`: the mesh
+skinned in the rest pose and at every key of every animation). That can be far from its editor size: 3233141951's
+dragon is a 4096 × 2296 layer on a 14972 × 12734 canvas (727 MiB a target); only the animations' poses grow them,
+so the MDL's bounds and rest pose alone don't tell. Against the 96: mean error 46 MiB (the flat 1 GiB guess: 624),
+92 within 25 %, none under three quarters; 2883756643 (8 videos) 1375 for 1377, 3174556087 (7 REFRACT systems at
+4K) 745 for 745, 3233141951 4091 for 3832. Read (TEX headers, each `autosize` puppet's MDL) on `lia-vram-est`,
+cached by the files' sizes and mtimes; `liascape-player scene-vram-estimate <dir>` prints one with its parts.
 
 ## Measuring VRAM (`vram.rs`)
 

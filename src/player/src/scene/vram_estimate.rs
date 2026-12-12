@@ -10,9 +10,10 @@
 //! mip decodes to RGBA8, a raw one is uploaded as stored, DXT included; a video texture is one
 //! RGBA8 frame plus its decoder's surfaces), two composite targets per image layer at its size in
 //! the scene's format (`CImage`: half float when `bloom` and `hdr` are both literally true), a text
-//! layer's own target, each effect's declared FBOs at the layer's size over their `scale`, the
-//! scene-size targets (the scene, its copies, the export ring) and a fixed base (context, LWE's
-//! own textures). A puppet layer with `autosize` counts its composites and FBOs at the canvas its
+//! layer's own target, each effect's declared FBOs at the layer's size over their `scale`, each
+//! particle system's buffers and a REFRACT system's copy of the scene ([`particles_of`]), each
+//! video texture's decoder, the scene-size targets (the scene, its copies, the export ring) and a
+//! fixed base (context, LWE's own textures). A puppet layer with `autosize` counts its composites and FBOs at the canvas its
 //! posed mesh grows to ([`super::puppet_canvas`]), which can dwarf the rest of the scene. The
 //! weights are a least-absolute-error fit to 96 measured Workshop scenes (each alone at 1920×1080,
 //! the worker's NVML peak): the doc's section says how close it comes.
@@ -38,12 +39,17 @@ const MIB: f64 = 1024.0 * 1024.0;
 
 /// The fitted weights (see the module doc): MiB of base, and a factor per byte counted.
 pub const BASE_MIB: f64 = 60.0;
-pub const TEXTURE_FACTOR: f64 = 1.05;
-pub const VIDEO_FACTOR: f64 = 7.25;
-pub const COMPOSITE_FACTOR: f64 = 1.35;
-pub const TEXT_FACTOR: f64 = 4.5;
-pub const EFFECT_FBO_FACTOR: f64 = 2.0;
-pub const SCENE_FACTOR: f64 = 3.1;
+pub const TEXTURE_FACTOR: f64 = 1.0;
+pub const VIDEO_FACTOR: f64 = 8.25;
+pub const COMPOSITE_FACTOR: f64 = 1.3;
+pub const TEXT_FACTOR: f64 = 4.85;
+pub const EFFECT_FBO_FACTOR: f64 = 1.7;
+pub const SCENE_FACTOR: f64 = 3.35;
+pub const PARTICLE_FACTOR: f64 = 1.0;
+/// MiB per video texture's decoder, and once for the device a scene's videos share (the GPU's
+/// primary CUDA context on NVIDIA, where the weights were fitted).
+pub const VIDEO_EACH_MIB: f64 = 20.0;
+pub const VIDEO_DEVICE_MIB: f64 = 150.0;
 
 /// A scene's size when `scene.json` names none (WE's default canvas).
 const DEFAULT_SCENE: (f64, f64) = (1920.0, 1080.0);
@@ -51,6 +57,8 @@ const DEFAULT_SCENE: (f64, f64) = (1920.0, 1080.0);
 const MAX_IMAGES: u32 = 4096;
 const MAX_MIPS: u32 = 32;
 const MAX_LOOSE_FILES: usize = 20_000;
+/// How deep LWE parses a particle system's children (`ObjectParser::parseParticleChild`).
+const MAX_CHILD_DEPTH: u32 = 4;
 /// LWE's `FIF_MP4` (FreeImage's WEBP slot) and `TextureFlags_Video`.
 const FIF_MP4: i32 = 35;
 const FLAG_VIDEO: u32 = 32;
@@ -205,6 +213,11 @@ pub struct Parts {
     pub text_mib: f64,
     pub effect_fbos_mib: f64,
     pub scene_mib: f64,
+    /// Every particle system's vertex and index buffers and each REFRACT system's copy of its
+    /// target ([`particles_of`]).
+    pub particles_mib: f64,
+    /// Video textures: each starts a decoder whose surfaces its frame size doesn't tell.
+    pub videos: u32,
 }
 
 impl Parts {
@@ -217,6 +230,13 @@ impl Parts {
             + TEXT_FACTOR * self.text_mib
             + EFFECT_FBO_FACTOR * self.effect_fbos_mib
             + SCENE_FACTOR * self.scene_mib
+            + PARTICLE_FACTOR * self.particles_mib
+            + VIDEO_EACH_MIB * f64::from(self.videos)
+            + if self.videos > 0 {
+                VIDEO_DEVICE_MIB
+            } else {
+                0.0
+            }
     }
 }
 
@@ -323,6 +343,86 @@ fn size_of(v: Option<&Value>) -> Option<(f64, f64)> {
     }
 }
 
+/// A number (or a user property's `{"value": n}`; `true` is 1).
+fn num_of(v: Option<&Value>) -> Option<f64> {
+    let v = v?;
+    let v = v.get("value").unwrap_or(v);
+    v.as_f64()
+        .or_else(|| v.as_bool().map(f64::from))
+        .filter(|x| x.is_finite())
+}
+
+/// Bytes of the particle system in `file` and of its child systems, as LWE's `CParticle` holds
+/// them: each drawn system's vertex and index buffers for its pool (`maxcount` × the object's
+/// `count` override, LWE's 1000 when that is 0), a sprite 4 vertices of 17 floats and 6 indices, a
+/// rope (n − 1) × (subdivision + 1) pieces of 4 vertices of 26 floats and 6 indices; and with a
+/// REFRACT material a copy of the target it draws into (`target` bytes: the scene's, in its
+/// format). Each child entry is a system of its own (its file's `maxcount`, the parent's
+/// override), an event entry's renderer drawing up to its `maxcount` instances' sprites at once;
+/// LWE parses children `MAX_CHILD_DEPTH` deep, which cuts a cycle. A file or material LWE can't
+/// read builds nothing.
+fn particles_of(
+    files: &Files,
+    file: &str,
+    count: f64,
+    instances: f64,
+    depth: u32,
+    target: f64,
+) -> f64 {
+    const SPRITE: f64 = (4 * 17 * 4 + 6 * 4) as f64;
+    const ROPE_PIECE: f64 = (4 * 26 * 4 + 6 * 4) as f64;
+    let Some(system) = files.json(file) else {
+        return 0.0;
+    };
+    let Some(material) = system
+        .get("material")
+        .and_then(Value::as_str)
+        .and_then(|m| files.json(m))
+    else {
+        return 0.0;
+    };
+    // `as` saturates: a negative pool is 0, a huge one stays finite
+    let pool = (num_of(system.get("maxcount")).unwrap_or(0.0) * count) as u32;
+    let pool = if pool == 0 { 1000.0 } else { f64::from(pool) };
+    let renderer = system.get("renderers").and_then(|r| r.get(0));
+    let kind = renderer.and_then(|r| r.get("name")).and_then(Value::as_str);
+    let rope = matches!(kind, Some("rope" | "ropetrail"));
+    let one = if rope {
+        let default = if kind == Some("rope") { 4.0 } else { 1.0 };
+        let sub = renderer.and_then(|r| num_of(r.get("subdivision")));
+        let pieces = sub.unwrap_or(default).max(0.0).trunc() + 1.0;
+        (pool - 1.0).max(1.0) * pieces * ROPE_PIECE
+    } else {
+        // an event entry's sprites from every instance go through one renderer's buffers
+        instances * pool * SPRITE
+    };
+    let combos = material
+        .get("passes")
+        .and_then(|p| p.get(0))
+        .and_then(|p| p.get("combos"));
+    let refract = num_of(combos.and_then(|c| c.get("REFRACT"))).is_some_and(|r| r != 0.0);
+    let mut bytes = one + if refract { target } else { 0.0 };
+    if depth < MAX_CHILD_DEPTH {
+        let children = system.get("children").and_then(Value::as_array);
+        for c in children.into_iter().flatten() {
+            let Some(name) = c.get("name").and_then(Value::as_str) else {
+                continue;
+            };
+            let event = c
+                .get("type")
+                .and_then(Value::as_str)
+                .is_some_and(|t| t.starts_with("event"));
+            let instances = if event {
+                num_of(c.get("maxcount")).unwrap_or(10.0).max(1.0).trunc()
+            } else {
+                1.0
+            };
+            bytes += particles_of(files, name, count, instances, depth + 1, target);
+        }
+    }
+    bytes
+}
+
 /// The scene file `project.json` names (`scene.json` when it names none).
 fn scene_file(dir: &Path) -> String {
     read_file(&dir.join("project.json"))
@@ -350,6 +450,7 @@ pub fn parts(dir: &Path) -> io::Result<Parts> {
     for (name, t) in files.textures()? {
         p.textures_mib += t.bytes as f64 / MIB;
         p.video_mib += t.video_bytes as f64 / MIB;
+        p.videos += u32::from(t.video_bytes > 0);
         dims.insert(texture_key(&name), (t.width as f64, t.height as f64));
     }
     let general = scene.get("general");
@@ -374,6 +475,12 @@ pub fn parts(dir: &Path) -> io::Result<Parts> {
     for o in objects.into_iter().flatten() {
         let image = o.get("image").and_then(Value::as_str);
         let text = o.get("text").is_some_and(|t| !t.is_null());
+        if let Some(particle) = o.get("particle").and_then(Value::as_str) {
+            let count = num_of(o.get("instanceoverride").and_then(|i| i.get("count")));
+            let target = sw * sh * bpp;
+            p.particles_mib +=
+                particles_of(&files, particle, count.unwrap_or(1.0), 1.0, 0, target) / MIB;
+        }
         if image.is_none() && !text {
             continue;
         }
@@ -878,7 +985,7 @@ mod tests {
                 {"image": "models/full.json"},
                 // a text layer: its size, and its own target
                 {"text": {"value": "hi"}, "size": {"value": "200 100"}},
-                // neither image nor text: nothing
+                // a particle system whose file isn't there: nothing
                 {"particle": "particles/p.json"},
             ]
         })
@@ -938,6 +1045,8 @@ mod tests {
             text_mib: px(200.0, 100.0),
             effect_fbos_mib: px(250.0, 125.0) + px(1000.0, 500.0),
             scene_mib: px(2048.0, 1024.0),
+            particles_mib: 0.0,
+            videos: 1,
         }
     }
 
@@ -949,8 +1058,10 @@ mod tests {
             a.text_mib - b.text_mib,
             a.effect_fbos_mib - b.effect_fbos_mib,
             a.scene_mib - b.scene_mib,
+            a.particles_mib - b.particles_mib,
         ];
         assert!(d.iter().all(|x| x.abs() < 1e-9), "{a:?} vs {b:?}");
+        assert_eq!(a.videos, b.videos, "{a:?} vs {b:?}");
     }
 
     #[test]
@@ -976,8 +1087,15 @@ mod tests {
             + COMPOSITE_FACTOR * p.composites_mib
             + TEXT_FACTOR * p.text_mib
             + EFFECT_FBO_FACTOR * p.effect_fbos_mib
-            + SCENE_FACTOR * p.scene_mib;
+            + SCENE_FACTOR * p.scene_mib
+            + PARTICLE_FACTOR * p.particles_mib
+            // one video: its decoder and the device it opens
+            + VIDEO_EACH_MIB
+            + VIDEO_DEVICE_MIB;
         assert_eq!(need_mib(&d).unwrap(), want);
+        // a second video shares the device
+        let two = Parts { videos: 2, ..p };
+        assert!((two.need_mib() - p.need_mib() - VIDEO_EACH_MIB).abs() < 1e-9);
     }
 
     #[test]
@@ -1071,6 +1189,115 @@ mod tests {
         let want = 2.0 * (px(300.0, 50.0) + px(100.0, 50.0));
         assert!((p.composites_mib - want).abs() < 1e-9, "{p:?}");
         assert!((p.effect_fbos_mib - px(150.0, 25.0)).abs() < 1e-9, "{p:?}");
+    }
+
+    fn write_all(d: &Path, files: &[(&str, String)]) {
+        for (n, b) in files {
+            std::fs::create_dir_all(d.join(n).parent().unwrap()).unwrap();
+            std::fs::write(d.join(n), b).unwrap();
+        }
+    }
+
+    /// One sprite's share of a system's buffers: 4 vertices of 17 floats, 6 indices.
+    const SPRITE: f64 = 4.0 * 17.0 * 4.0 + 6.0 * 4.0;
+
+    #[test]
+    fn a_particle_system_counts_its_buffers_refract_copy_and_children() {
+        // LWE's `CParticle`: maxcount × the count override sprites, a rope's (n − 1) × pieces of 4
+        // vertices (26 floats) and 6 indices; a REFRACT material copies the scene's
+        // target; each child entry is a system of its own, its own file's maxcount and the
+        // parent's override
+        let d = tmp("particles");
+        let mut scene = json!({"general": {"orthogonalprojection": {"width": 2000, "height": 1000}},
+        "objects": [
+            {"particle": "particles/rain.json", "instanceoverride": {"id": 9, "count": 0.5}},
+            // no file, no material: LWE builds neither
+            {"particle": "particles/gone.json"},
+            {"particle": "particles/bare.json"},
+        ]});
+        write_all(
+            &d,
+            &[
+                ("scene.json", scene.to_string()),
+                (
+                    "particles/rain.json",
+                    json!({"maxcount": 2000, "material": "materials/rain.json",
+                        "renderers": [{"name": "sprite"}],
+                        "children": [{"name": "particles/splash.json", "type": "eventdeath",
+                            "maxcount": 50},
+                            {"name": "particles/spark.json", "type": "eventspawn", "maxcount": 5}]})
+                    .to_string(),
+                ),
+                // an event child of sprites: one renderer draws every instance's particles
+                (
+                    "particles/spark.json",
+                    json!({"maxcount": 20, "material": "materials/splash.json"}).to_string(),
+                ),
+                (
+                    "materials/rain.json",
+                    json!({"passes": [{"combos": {"REFRACT": 1}}]}).to_string(),
+                ),
+                // maxcount 0 (× 0.5 still 0) takes LWE's 1000
+                (
+                    "particles/splash.json",
+                    json!({"maxcount": {"user": "n", "value": 0},
+                        "material": "materials/splash.json",
+                        "renderers": [{"name": "rope", "subdivision": 3}]})
+                    .to_string(),
+                ),
+                (
+                    "materials/splash.json",
+                    json!({"passes": [{"combos": {"REFRACT": 0}}]}).to_string(),
+                ),
+                ("particles/bare.json", json!({"maxcount": 100}).to_string()),
+            ],
+        );
+        let rain = 1000.0 * SPRITE + 2000.0 * 1000.0 * 4.0;
+        // a rope's pieces per segment: subdivision + 1; one instance drawn at a time
+        let splash = 999.0 * 4.0 * (4.0 * 26.0 * 4.0 + 6.0 * 4.0) + 5.0 * 10.0 * SPRITE;
+        let p = parts(&d).unwrap();
+        assert!(
+            (p.particles_mib - (rain + splash) / MIB).abs() < 1e-9,
+            "{p:?}"
+        );
+        // an HDR scene's copy is half float, as its target
+        scene["general"]["bloom"] = json!(true);
+        scene["general"]["hdr"] = json!(true);
+        write_all(&d, &[("scene.json", scene.to_string())]);
+        let p = parts(&d).unwrap();
+        let rain = rain + 2000.0 * 1000.0 * 4.0;
+        assert!(
+            (p.particles_mib - (rain + splash) / MIB).abs() < 1e-9,
+            "{p:?}"
+        );
+    }
+
+    #[test]
+    fn a_child_system_that_names_itself_stops_at_lwe_s_depth() {
+        // LWE cuts a cycle of children at depth 4: the system and four generations below it
+        let d = tmp("particle-cycle");
+        write_all(
+            &d,
+            &[
+                (
+                    "scene.json",
+                    json!({"objects": [{"particle": "particles/loop.json"}]}).to_string(),
+                ),
+                (
+                    "particles/loop.json",
+                    json!({"maxcount": 10, "material": "materials/m.json",
+                        "children": [{"name": "particles/loop.json"}, {"name": "particles/loop.json"}]})
+                    .to_string(),
+                ),
+                ("materials/m.json", r#"{"passes": [{}]}"#.to_string()),
+            ],
+        );
+        // 1 + 2 + 4 + 8 + 16 systems
+        let p = parts(&d).unwrap();
+        assert!(
+            (p.particles_mib - 31.0 * 10.0 * SPRITE / MIB).abs() < 1e-9,
+            "{p:?}"
+        );
     }
 
     #[test]

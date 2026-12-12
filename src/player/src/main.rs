@@ -253,6 +253,7 @@ fn scene_vram_estimate(args: &[String]) -> ExitCode {
                     "textures_mib": p.textures_mib, "video_mib": p.video_mib,
                     "composites_mib": p.composites_mib, "text_mib": p.text_mib,
                     "effect_fbos_mib": p.effect_fbos_mib, "scene_mib": p.scene_mib,
+                    "particles_mib": p.particles_mib, "videos": p.videos,
                 },
             }),
             Err(e) => {
