@@ -5,7 +5,7 @@ import {
   Layers, MonitorSmartphone, Download, Keyboard, Library as LibraryIcon, Wrench, Sparkles, Gauge, Volume2,
   Film, ImagePlay, Image as ImageIcon, FolderSync, Power, Check, Info, ExternalLink,
 } from "lucide-react";
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, LayoutGroupContext, motion } from "framer-motion";
 import { useStore, SETTINGS_DEFAULTS } from "../store";
 import { api, type AutostartStatus, type FeatureHealth, type ClipQuality, type WatchedFolder } from "../api/client";
 import { useSmoothScroll } from "../hooks/useSmoothScroll";
@@ -220,6 +220,12 @@ function CrashMarks() {
 const ROW_GLIDE = { duration: 0.2 };
 // the card's height on the rows' own clock: framer's default tween curve (easeInOut) at ROW_GLIDE's duration
 const CARD_GLIDE: KeyframeAnimationOptions = { duration: ROW_GLIDE.duration * 1000, easing: "cubic-bezier(0.42, 0, 0.58, 1)" };
+// COOL: the rows and "Add folder" sit outside the app's layout group. Its group dirties every layout node in the app whenever
+// one unmounts, and a leaving row is only out of the flow until popLayout's style goes, a moment before its unmount: the
+// others measured the page with the row back in it and glided again from there when it left (the button dropped back to its
+// old place and rose a second time while the list shrank). Each of them animates on its own `layoutDependency`, which is all
+// the glide needs. Guard: probe-import import:settings
+const NO_LAYOUT_GROUP = {};
 function WatchedFolders() {
   const folders = useStore((s) => (s.settings?.watchedFolders as WatchedFolder[] | undefined) ?? []);
   const items = useStore((s) => s.libraryItems);
@@ -291,28 +297,30 @@ function WatchedFolders() {
   return (
     <Section title="Watched folders" icon={<FolderSync size={15} />} bare boxRef={boxRef}>
       <Help>New or changed files in these folders come into your library by themselves, and removed ones leave it.</Help>
-      <AnimatePresence key={`rows|${layoutOn}`} initial={false} mode={layoutOn ? "popLayout" : "sync"}>
-        {folders.map((w) => {
-          const c = counts.get(w.path) ?? 0;
-          return (
-            <motion.div key={w.path} className="srow watched-row" data-watched={w.path} layout={layoutOn ? "position" : false} layoutDependency={dep}
-              {...fadeOff({ initial: { opacity: 0, y: -6 }, animate: { opacity: 1, y: 0 }, exit: { opacity: 0, y: -6 }, transition: ROW_GLIDE })}>
-              <div className="slabel">
-                <span className="slabel-row watched-path" title={w.path}>{w.path}</span>
-                <span className="shint">{c === 1 ? "1 wallpaper" : `${c} wallpapers`}{w.skip.length ? `, ${w.skip.length} left out` : ""}</span>
-              </div>
-              <div className="sctl">
-                <label className="inline watched-copy"><input type="checkbox" checked={w.copy} data-watched-copy
-                  onChange={(e) => edit(w.path, { copy: e.target.checked })} /> Copy files instead of linking</label>
-                <button className="mini ico" aria-label="Stop watching" title="Stop watching (its wallpapers stay)" data-watched-remove
-                  onClick={() => edit(w.path, { remove: true })}><X size={14} /></button>
-              </div>
-            </motion.div>
-          );
-        })}
-      </AnimatePresence>
-      <motion.button key={`add|${layoutOn}`} className="btn ghost ico watched-add" layout={layoutOn ? "position" : false} layoutDependency={dep} transition={ROW_GLIDE} data-watched-add
-        onClick={() => { void importFolder(true); }}><FolderFlap size={14} /> Add folder</motion.button>
+      <LayoutGroupContext.Provider value={NO_LAYOUT_GROUP}>
+        <AnimatePresence key={`rows|${layoutOn}`} initial={false} mode={layoutOn ? "popLayout" : "sync"}>
+          {folders.map((w) => {
+            const c = counts.get(w.path) ?? 0;
+            return (
+              <motion.div key={w.path} className="srow watched-row" data-watched={w.path} layout={layoutOn ? "position" : false} layoutDependency={dep}
+                {...fadeOff({ initial: { opacity: 0, y: -6 }, animate: { opacity: 1, y: 0 }, exit: { opacity: 0, y: -6 }, transition: ROW_GLIDE })}>
+                <div className="slabel">
+                  <span className="slabel-row watched-path" title={w.path}>{w.path}</span>
+                  <span className="shint">{c === 1 ? "1 wallpaper" : `${c} wallpapers`}{w.skip.length ? `, ${w.skip.length} left out` : ""}</span>
+                </div>
+                <div className="sctl">
+                  <label className="inline watched-copy"><input type="checkbox" checked={w.copy} data-watched-copy
+                    onChange={(e) => edit(w.path, { copy: e.target.checked })} /> Copy files instead of linking</label>
+                  <button className="mini ico" aria-label="Stop watching" title="Stop watching (its wallpapers stay)" data-watched-remove
+                    onClick={() => edit(w.path, { remove: true })}><X size={14} /></button>
+                </div>
+              </motion.div>
+            );
+          })}
+        </AnimatePresence>
+        <motion.button key={`add|${layoutOn}`} className="btn ghost ico watched-add" layout={layoutOn ? "position" : false} layoutDependency={dep} transition={ROW_GLIDE} data-watched-add
+          onClick={() => { void importFolder(true); }}><FolderFlap size={14} /> Add folder</motion.button>
+      </LayoutGroupContext.Provider>
     </Section>
   );
 }

@@ -434,6 +434,13 @@ app.whenReady().then(async () => {
         const y1 = ys[ys.length - 1], dn = y1 > y0;
         return { y0, y1, moved: Math.abs(y1 - y0) > 10, mid: ys.filter((y) => y > Math.min(y0, y1) + 1 && y < Math.max(y0, y1) - 1).length,
           back: ys.some((y, i) => (dn ? -1 : 1) * (y - (i ? ys[i - 1] : y0)) > 1), ys: ys.filter((y, i) => !i || y !== ys[i - 1]).slice(0, 16).join(" ") }; };
+      // a second folder stays watched, so the removed row's leaving is the list shrinking, not emptying: its unmount used to
+      // dirty every layout node in the app's group, "Add folder" included, which then glided again from a stale position
+      const dKeep = tree("wk");
+      if ((await http("POST", "/library/watched", { path: dKeep })).status !== 200) v.push("couldn't watch a second folder through the API");
+      await waitFor(() => js(`return !!document.querySelector('[data-watched="${dKeep}"]')`), 8000);
+      await sleep(1500); // its import settles and the list is at rest
+      await js(`document.querySelector("[data-watched-add]").scrollIntoView({ block: "center" }); return true`); await sleep(600);
       const fr = await remove(d, "on");
       const fades = fr.row.filter((f) => f[1] != null && f[1] > 0.02 && f[1] < 0.95).length;
       if (!fades) v.push(`the row popped out (${brief(fr.row)})`);
@@ -450,6 +457,9 @@ app.whenReady().then(async () => {
       else if (nx.mid < 3) v.push(`motion on: the section below jumped up instead of gliding (${nx.mid} in-between frames, y ${nx.y0} → ${nx.ys})`);
       else if (nx.back) v.push(`motion on: the section below went back down on its way up (y ${nx.y0} → ${nx.ys})`);
       if (!(await waitFor(async () => !((await http("GET", "/settings")).json?.watchedFolders ?? []).some((w) => w.path === d), 8000))) v.push("remove didn't stop the watching");
+      await http("POST", "/library/watched", { path: dKeep, remove: true });
+      await waitFor(() => js(`return !document.querySelector('[data-watched="${dKeep}"]')`), 8000);
+      await sleep(900); // its row has left
       // an add (the backend's settings-changed, as the import dialog's Import brings it): the card grows through in-between
       // frames, the section below glides down with it, "Add folder" never clipped by the card on its way down
       const d3 = tree("wn");

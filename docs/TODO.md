@@ -50,16 +50,16 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
          playlist would then reopen its item instead of keeping its position); the render worker's extra lanes started in
          the background.
        - A real scene's load is item 1.
-55. [ ] probe-import `import:settings` failed once in a whole run of probe-import (the probe-selection stack's landing,
-       2 jobs, SSD near 80 °C): motion on, "Add folder" went back down on its way up (y 423.6 → … 372.1, then 423.6
-       again) and ran past the card's bottom edge in 7 frames, as if its entrance restarted mid-rise. It passed 4 of 4
-       alone, twice on the stack's head and twice on lp-player. Find whether a re-render remounts the button (the
-       watched-folder list's refresh) or the cell samples during the dialog's own entrance; fix whichever it is.
 56. [ ] probe-intro's logo timing cells `look:theme`, `look:waitToggles` and `intro:reduced` failed together in one
        whole run of probe-intro (the probe-selection stack's landing, 2 jobs, SSD 77-82 °C): the UI showed through
        986 ms after the logo started (want <= 600), 4075 ms (want <= 3600), and never before the sampling ended. All
        three passed 4 of 4 alone, twice on the stack's head and twice on lp-player. Find what in a whole run delays the
        logo's hand-off (an earlier cell's backend or page still busy, or the bounds too tight for 2 jobs) and fix it.
+57. [ ] The other popLayout lists (the Steam to-do panel's rows, the scene properties editor) sit in the app's layout group
+       like the watched-folder rows did: a row's unmount dirties every layout node, which measures the page with the row
+       still in it and glides again from there (the "Add folder" button dropped back and rose twice while a folder left;
+       fixed there by taking the rows and the button out of the group). Check whether a row that leaves lets another
+       row or button of those lists glide twice, with a second row left in the list, and give them the same fix.
 4. [ ] (owner) Browse feels slow: the rest, now that the card pictures wait on neither the resolver nor each other
        (`scripts/test-card-pictures.sh`, matrix `browse:gifAfterStill`), a search's way back and a search made again
        show the list kept from lately (probe-steam `browse:recent`) and the placeholders ask nothing in a search's typing
