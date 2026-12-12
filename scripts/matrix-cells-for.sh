@@ -223,7 +223,7 @@ for f in $FILES; do
     # the grids' column fit and the cards' stable handlers (a tab switch, a sidebar focus)
     app/ui/src/hooks/useGridFit.ts|app/ui/src/hooks/useStableFn.ts)
       add "$CARD|$KEYS|browse:" "$f (+ --probe probe-layout.js — perf:tabs, perf:sidebar, resize:)"; runs probe-layout.js 'perf:tabs|perf:sidebar|resize:library:800x600|resize:library:1400x900' ;;
-    app/ui/src/index.css) add "$CARD|$PL|$MODAL|appear|$KEYS" "$f (+ LIASCAPE_MATRIX_SCREEN=2560x1440 … --probe probe-layout.js — sizes, tab slide, dock hover, perf:skeleton; --probe probe-icons.js — icon motion, icon:centre:* — every icon chip centred)"; runs probe-layout.js 'tabs:slide|dock:hover|perf:skeleton'; runs probe-icons.js icon:centre: ;;
+    app/ui/src/index.css) add "$CARD|$PL|$MODAL|appear|$KEYS" "$f (+ LIASCAPE_MATRIX_SCREEN=2560x1440 … --probe probe-layout.js — sizes, tab slide, dock hover, perf:skeleton, perf:gridScroll; --probe probe-icons.js — icon motion, icon:centre:* — every icon chip centred)"; runs probe-layout.js 'tabs:slide|dock:hover|perf:skeleton|perf:gridScroll'; runs probe-icons.js icon:centre: ;;
     # the icon motion vocabulary: one-shots on every icon button, the magnet on the primary actions, the two-part icons
     app/ui/src/components/iconMotion.ts|app/ui/src/components/magnet.ts|app/ui/src/components/icons.ts)
       add "$CARD|$PL|$MODAL|appear" "$f (+ --probe probe-icons.js — every role; probe-layout.js perf:idle)"; runs probe-icons.js 'icon:hold|icon:loops|icon:magnet|icon:press|icon:status|icon:toggle|icon:playRing'; runs probe-layout.js perf:idle ;;
