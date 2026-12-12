@@ -118,6 +118,9 @@ pub struct App {
 
     pos: Spring,
     pub opened_at: Option<f64>,
+    /// Motion as it was when the open began: a preference arriving mid-entrance applies to later motion only, so the
+    /// cards never jump from a fade into a rise.
+    pub entrance_motion: Option<bool>,
     closing_at: Option<f64>,
     swap_at: Option<f64>,
     /// What the strip showed before the swap (its cards, where it stood, the picked one): it fades out under the new.
@@ -203,6 +206,7 @@ impl App {
             more_tiles: false,
             pos: Spring::soft(0.0),
             opened_at: None,
+            entrance_motion: None,
             closing_at: None,
             swap_at: None,
             swap_from: None,
@@ -234,6 +238,11 @@ impl App {
         fields["ev"] = json!(ev);
         fields["ms"] = json!((self.now() * 10.0).round() / 10.0);
         eprintln!("{fields}");
+    }
+
+    /// The open's own motion: what it was when it began, else the live value.
+    fn entrance_motion(&self) -> bool {
+        entrance_motion(self.entrance_motion, self.motion())
     }
 
     fn motion(&self) -> bool {
@@ -279,6 +288,7 @@ impl App {
                 self.error = Some(e);
                 self.closing_at = None;
                 self.opened_at = Some(self.now());
+                self.entrance_motion = Some(self.motion());
                 self.layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
                 self.layer.wl_surface().set_input_region(None);
             }
@@ -338,6 +348,7 @@ impl App {
                     }
                 }
                 self.opened_at = Some(now);
+                self.entrance_motion = Some(self.motion());
                 self.dirty = true;
             }
         }
@@ -366,7 +377,7 @@ impl App {
 
     fn animating(&self, now: f64) -> bool {
         let motion = self.motion();
-        let open_len = if motion {
+        let open_len = if self.entrance_motion() {
             anim::OPEN_MS + 6.0 * anim::STAGGER_MS + 300.0
         } else {
             anim::FADE_MS
@@ -638,16 +649,17 @@ impl App {
         }
 
         let motion = self.motion();
+        let entrance = self.entrance_motion();
         let showing = self.opened_at.is_some();
         if showing && let Some(look) = self.look.clone() {
             let t = &look.theme;
             let opened = self.opened_at.unwrap_or(now);
-            let open_p = progress(now, opened, if motion { anim::OPEN_MS } else { anim::FADE_MS });
+            let open_p = progress(now, opened, if entrance { anim::OPEN_MS } else { anim::FADE_MS });
             let close_p = self
                 .closing_at
                 .map(|c| 1.0 - progress(now, c, if motion { anim::CLOSE_MS } else { anim::FADE_MS }))
                 .unwrap_or(1.0);
-            let vis = (if motion { ease_out(open_p) } else { open_p } * close_p) as f32;
+            let vis = (if entrance { ease_out(open_p) } else { open_p } * close_p) as f32;
             let s = g.s;
 
             // the desktop, blurred, under the theme's darkest colour
@@ -713,7 +725,7 @@ impl App {
                         let item = shown[i];
                         let place = (i as f32 - sel as f32).abs();
                         // the open: each card rises into place, the outer ones a little later
-                        let (rise, card_a) = if motion {
+                        let (rise, card_a) = if entrance {
                             let t = ((now - opened) - anim::STAGGER_MS * place.min(4.0) as f64) / 1000.0;
                             let k = if t <= 0.0 { 0.0 } else { spring_soft_at(t) as f32 };
                             let a = ease_out(
@@ -1165,9 +1177,25 @@ pub fn motion_on(reduce: Option<bool>, look: Option<&Look>) -> bool {
     reduce == Some(false) && look.is_none_or(|l| l.motion)
 }
 
+/// The entrance keeps the motion it began with; before it began, the live value.
+pub fn entrance_motion(latched: Option<bool>, live: bool) -> bool {
+    latched.unwrap_or(live)
+}
+
 #[cfg(test)]
 mod motion_tests {
     use super::*;
+
+    #[test]
+    fn a_preference_arriving_mid_fade_leaves_the_entrance_a_fade() {
+        // opens before the answer: fade; the answer "animations on" lands after the first visible frame
+        let latched = Some(motion_on(None, None));
+        assert!(!entrance_motion(latched, motion_on(Some(false), None)));
+        // later motion (the glide, the close) follows the live value
+        assert!(motion_on(Some(false), None));
+        // opened with the answer in: it keeps moving
+        assert!(entrance_motion(Some(motion_on(Some(false), None)), motion_on(Some(true), None)));
+    }
 
     #[test]
     fn motion_waits_for_the_desktop_and_follows_it() {

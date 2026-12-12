@@ -16,11 +16,22 @@ pub fn start(done: impl FnOnce(bool) + Send + 'static) {
 }
 
 fn reduced(bus: Option<&str>) -> bool {
-    let from_portal = bus.and_then(|a| portal_animations(a, WAIT));
-    match from_portal {
-        Some(on) => !on,
-        None => kde_factor_zero(),
-    }
+    reduced_within(bus.map(str::to_string), kde_factor_zero, WAIT)
+}
+
+/// The portal, then `fallback` (the KDE file) when it gave no answer, the two together bounded by `wait`: a stalled
+/// home filesystem under the file read answers "no preference" (false) on time, it never leaves the caller waiting.
+fn reduced_within(bus: Option<String>, fallback: fn() -> bool, wait: Duration) -> bool {
+    let started = std::time::Instant::now();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let from_portal = bus.and_then(|a| portal_animations(&a, wait));
+        let _ = tx.send(match from_portal {
+            Some(on) => !on,
+            None => fallback(),
+        });
+    });
+    rx.recv_timeout(wait.saturating_sub(started.elapsed())).unwrap_or(false)
 }
 
 /// The portal's `enable-animations` on the bus at `address`: None when nothing answers within `wait`.
@@ -177,6 +188,19 @@ mod tests {
         });
         assert!(t.elapsed() < Duration::from_millis(20), "start blocked {:?}", t.elapsed());
         rx.recv_timeout(WAIT + Duration::from_millis(500)).expect("answers within the bound");
+    }
+
+    #[test]
+    fn a_stalled_fallback_still_answers_within_the_bound() {
+        fn stalls() -> bool {
+            std::thread::sleep(Duration::from_secs(3));
+            true
+        }
+        let t = Instant::now();
+        assert!(!reduced_within(None, stalls, WAIT));
+        assert!(t.elapsed() < WAIT + Duration::from_millis(60), "waited {:?}", t.elapsed());
+        // a fallback that answers in time is kept
+        assert!(reduced_within(None, || true, WAIT));
     }
 
     #[test]
