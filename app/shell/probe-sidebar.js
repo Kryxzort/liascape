@@ -423,9 +423,14 @@ app.whenReady().then(async () => {
     const pl = (code) => page(`const P = window.__pl; ${code}`);
     const near = (a, b, tol = 1) => !!a && !!b && a.every((x, i) => Math.abs(x - b[i]) <= tol);
     const fmt = (b) => (b ? `[${b.map((x) => x.toFixed(0)).join(", ")}]` : "none");
+    // the grid's own glide over (the dock's FLIP of every card, components/sideMotion.ts playGrid): waitSide waits for the panel
+    // only, and on a slow renderer the cards still glide after a fixed sleep, so a point or a whole card read then is where a
+    // card passes, not where it rests (a click meant for one card's picture lands on its download tray)
+    const gridRest = () => pl(`await m.settled(P.sc()); return true;`);
     // a real pointer on the card's picture: a right-click on the Library, a click on Browse (each tab's way to the sidebar);
     // then off the grid, so no card is read with its hover lift
     async function placeOpen(tk, t) {
+      await gridRest();
       const r = await pl(`const c = P.card(${JSON.stringify(t)}); if (!c) return null; const b = c.querySelector(".thumb-wrap").getBoundingClientRect(); return { x: b.x + b.width / 2, y: Math.min(b.y + b.height / 2, (Math.max(b.y, P.view().top) + P.view().bottom) / 2) };`);
       if (!r) throw new Error(`no card ${t}`);
       await mv(r.x, r.y, 120);
@@ -446,6 +451,7 @@ app.whenReady().then(async () => {
       // the next page's case: its last card at the view's bottom (the placeholders under it ask for the page)
       await pl(c === "page" ? `P.cards().at(-1)?.scrollIntoView({ block: "end" }); await m.sleep(450); return true;`
         : `const sc = P.sc(); sc.scrollTop = ${c === "top" ? 0 : `(sc.scrollHeight - sc.clientHeight) * ${c === "paged" ? 0.8 : 0.5}`}; await m.sleep(450); return true;`);
+      await gridRest(); // the previous case's close glides its cards back: where it starts is where they rest
       // top: the 2nd row's last card of a list at its top; a new order: the whole card nearest the list's middle
       // (reversed, it stays mid-list, where its old top can be reached); else the lowest whole card
       const t = await pl(c === "top"
@@ -501,6 +507,7 @@ app.whenReady().then(async () => {
         if (!r.inView) target = r.first;
         want = await pl(`return P.rest(${J(target)});`); yOnly = true;
       } else if (c === "picked") {
+        await gridRest();
         const other = await pl(`return P.whole().find((x) => x !== ${J(t)}) ?? null;`);
         if (!other) return ["no other whole card in the docked grid — proved nothing"];
         await placeOpen(tk, other); await sleep(900);
@@ -510,6 +517,7 @@ app.whenReady().then(async () => {
       } else if (c === "pickedBack") {
         // a card cut by the view's bottom: the opening scrolls it whole, so its top now isn't its top from before the opening;
         // another card picked, then this one again: it keeps the place it has (the switch counts, not who shows at the end)
+        await gridRest();
         const top1 = await pl(`return P.rest(${J(t)})[1];`);
         if (Math.abs(top1 - b0[1]) < 2) return [`the opening didn't scroll ${t} whole (top ${b0[1]} → ${top1}) — proved nothing`];
         const other = await pl(`return P.whole().find((x) => x !== ${J(t)}) ?? null;`);
