@@ -25,7 +25,7 @@ public static class SwitcherOps
     //   - else the library: the ones played lately to the left of what plays, the latest nearest, the rest by newest added
     //     to the right.
     // `start` is what plays: the switcher opens on it. `items` is the whole library besides, by recent (typing searches
-    // its first `library`), the list's indexes into it.
+    // its first `library`), the list's indexes into it, then any playlist item the library doesn't list.
     // Guard: scripts/test-switcher.sh § list ("…what the nexts play, in order")
     public static object List()
     {
@@ -125,6 +125,26 @@ public static class SwitcherOps
             }
         }
         var list = order.Select(IndexOf).ToList();
+        // What Ctrl+Tab steps through: the list above first (the bar, named by what it was saved as, or the library),
+        // then each saved playlist A to Z in its own order, opening on what plays when it holds it. The bar's own saved
+        // playlist isn't listed twice: the bar is it, as it plays now. One with nothing playable is left out.
+        // Guard: scripts/test-switcher.sh § list "the saved playlists after the bar"
+        var playlists = new List<object> { new { name = barPaths.Count > 0 ? bar!.Name : null, mode, list, start } };
+        foreach (var name in PlaylistService.ListNames())
+        {
+            if (barPaths.Count > 0 && name == bar!.Name) continue;
+            if (PlaylistService.Load(name) is not { } saved) continue;
+            var paths = saved.VideoPaths.Where(p => !string.IsNullOrEmpty(p) && Playable(p, PlayerHelper.IsScenePath(p), s))
+                .Distinct().ToList();
+            if (paths.Count == 0) continue;
+            playlists.Add(new
+            {
+                name,
+                mode = saved.Settings.Order == PlaylistOrder.Shuffle ? "shuffle" : "sequential",
+                list = paths.Select(IndexOf).ToList(),
+                start = Math.Max(0, cur != null ? paths.IndexOf(cur) : 0),
+            });
+        }
         var theme = ThemeService.Find(s.Theme) ?? ThemeService.Default;
         return new
         {
@@ -132,6 +152,7 @@ public static class SwitcherOps
             current = cur != null && index.TryGetValue(cur, out var ci) ? ci : (int?)null,
             start,
             list,
+            playlists,
             items,
             // how many of `items` typing searches: the library by recent; any after it are the bar's alone
             library = shown.Count,
@@ -151,12 +172,18 @@ public static class SwitcherOps
     // player would only fail to load it later, with the switcher already closed (Guard: scripts/test-switcher.sh § pick).
     // A request with no path, or a relative one (it would name a file in serve's own folder), plays nothing (Guard: the
     // same § "/switcher/pick without a path", "…a relative path").
-    public static string? Pick(string? path)
+    // `playlist`: the saved playlist the switcher showed it in (Ctrl+Tab): that playlist goes into the bar and plays from it,
+    // as the tray's Playlists plays one (Guard: the same § pick "…in a saved playlist"). The bar's own name, or none, is the
+    // pick above, while the bar holds the card; a card the named bar doesn't hold goes to the saved playlist too, which
+    // refuses it rather than playing it alone (Guard: the same § "…a card that isn't in that playlist").
+    public static string? Pick(string? path, string? playlist = null)
     {
         if (string.IsNullOrEmpty(path) || !Path.IsPathRooted(path)) return "Give the wallpaper's absolute path.";
         if (!File.Exists(path) && !Directory.Exists(path))
             return $"\"{Path.GetFileName(path.TrimEnd('/'))}\" isn't there any more: it was moved or deleted.";
         var bar = PlaylistService.LoadCurrentState();
+        if (!string.IsNullOrEmpty(playlist) && (playlist != bar?.Name || !bar.VideoPaths.Contains(path)))
+            return AppOps.PlayNamedPlaylist(playlist, from: path);
         int at = bar?.VideoPaths.IndexOf(path) ?? -1;
         if (at >= 0 && LiascapePlayerProgram.IsActive)
             return AppOps.PlayFrom(bar!.VideoPaths, at, bar.Settings) is { Length: > 0 } why ? why : null;

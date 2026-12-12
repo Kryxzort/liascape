@@ -874,7 +874,7 @@ public static class ServerHost
         // what the tray's menu shows (AppOps.TrayState)
         app.MapGet("/tray", () => Results.Json(AppOps.TrayState()));
         // the quick switcher's Enter (`liascape-backend switcher-pick <path>` hands it here while a backend runs: SwitcherOps.Pick)
-        app.MapPost("/switcher/pick", (PathReq r) => SwitcherOps.Pick(r.Path) is string err
+        app.MapPost("/switcher/pick", (SwitcherPickReq r) => SwitcherOps.Pick(r.Path, r.Playlist) is string err
             ? Results.Json(new { error = err }, statusCode: 409) : Results.Json(new { ok = true }));
 
         // ---- open externally (file manager / web page) ------------------------------------
@@ -1266,6 +1266,8 @@ public static class ServerHost
     public record BrowseReq(int Source, int Page, string? Query, WorkshopFilter? Filter, WorkshopList? List = null);
     public record DetailReq(int Source, WallpaperResult Result);
     public record PathReq(string Path);
+    // the quick switcher's Enter, with the saved playlist it was picked in, if any (SwitcherOps.Pick)
+    public record SwitcherPickReq(string? Path, string? Playlist);
     public record OverrideReq(string Path, int? IntValue, double? DoubleValue);
     // Paths = the item(s) being edited (the per-wallpaper modal); none = whatever is playing.
     public record PreviewReq(int? Volume, double? Speed, List<string>? Paths = null, bool? Global = null);

@@ -13,8 +13,9 @@ layer-shell client". Guard for everything below: `scripts/test-switcher.sh`.
 
 ## What it shows and does
 - Ask the CLI for everything, never a state file or the API directly: `$LIASCAPE_BACKEND switcher-list` at every open
-  (the list, the search corpus `library`, the look) and `switcher-pick <path>` on Enter (`data.rs`). Both work with the
-  app closed; the pick goes through a running backend when there is one (`ActionForward.TryPost`).
+  (the list, the search corpus `library`, the playlists, the look) and `switcher-pick <path> [<playlist>]` on Enter
+  (`data.rs`). Both work with the app closed; the pick goes through a running backend when there is one
+  (`ActionForward.TryPost`).
 - Build the list's order in `SwitcherOps.List` only, and open on what plays (`start`); the switcher only moves through
   it and searches the first `library` items (`model.rs`), so a card hidden in the Library or only in the bar is never
   found. The owner's rule: what played to the left of what plays, the latest nearest; what plays next to the right.
@@ -23,6 +24,9 @@ layer-shell client". Guard for everything below: `scripts/test-switcher.sh`.
   beside it. With no rotation, the bar's order (sequential) or the ones played lately left of the rest (shuffled); with
   no bar, the library, its rest by newest added to the right. Read the
   clip store once per listing (`ClipStore.WidestFiles`), never once per video: the list names the whole library.
+- List what Ctrl+Tab steps through in `SwitcherOps.List`'s `playlists`: that list first, then each saved playlist A to
+  Z in its own order (the bar's own saved one not again). Enter on a saved playlist's card names it
+  (`switcher-pick <path> <name>`): it goes into the bar and plays from the card (`AppOps.PlayNamedPlaylist`'s `from`).
 - Enter fades it out and gives the keyboard back at once, then waits for the pick: a pick that fails brings it back
   with the CLI's reason. One switcher at a time (`$XDG_RUNTIME_DIR/liascape-switcher.lock`); running it again closes it.
 - Open the lock without following a link, and without `XDG_RUNTIME_DIR` only in a folder of this user's own that no one

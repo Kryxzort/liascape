@@ -5,11 +5,12 @@
 #            added), hidden cards left out; a playlist bar with no rotation in its order (sequential) or the ones played
 #            lately first (shuffled); a sequential and a shuffled rotation: it opens on what plays, what played to its left
 #            in the order it played, to its right what the nexts then play, in order; a bar item hidden in the Library
-#            listed but not searched.
+#            listed but not searched; the saved playlists after the bar, A to Z (what Ctrl+Tab steps through).
 #  previews: an item's widest preview clip of its current file (another file's clip never), its gif, its still; the clip
 #            store read once per listing, however many videos it lists.
 #  pick:     `switcher-pick <path>` plays it (no backend: here; a backend serving: through its /switcher/pick, which needs
-#            the token and an absolute path); a path it can't play answers why, exit 1.
+#            the token and an absolute path); a path it can't play answers why, exit 1; `switcher-pick <path> <playlist>`
+#            puts that saved playlist into the bar and plays it from the path (one it doesn't hold: why, exit 1).
 #  drive:    the real switcher in a private headless Sway (layer-shell, screencopy, a virtual keyboard and pointer): its
 #            open time (the median of 3, from `liascape switcher` to its first frame with the carousel) under 300 ms;
 #            Right / Left move; typing searches the whole library (a playlist-only item never), Backspace brings the list
@@ -139,6 +140,17 @@ check "list: a shuffled playlist, no rotation → the one played lately to the l
 bar 0 "$(P desert)" "$(P aurora)" "$(P beach)" "$(P forest)"
 J=$(list)
 check "list: a sequential playlist → its own order (nothing plays)" "$(jq -r .mode <<<"$J"): $(titles <<<"$J")" "sequential: Desert Wind, Aurora Night, Beach Sunset, Rainforest Mist"
+# the playlists Ctrl+Tab steps through: the bar first (named by what it was saved as), then each saved one A to Z in its
+# own order; the bar's own saved playlist isn't listed again
+saved() { mkdir -p "$D/playlists"; jq -nc --arg n "$1" '{Name: $n, VideoPaths: $ARGS.positional, Settings: {Order: 0}}' --args "${@:2}" > "$D/playlists/$1.json"; }
+saved Beta "$(P forest)" "$(P desert)"
+saved Alpha "$(P city)" "$(P beach)" "$(P aurora)"
+saved Mine "$(P desert)"
+jq -c '.Name = "Mine"' "$C/playlist_state.json" > "$C/p.tmp" && mv "$C/p.tmp" "$C/playlist_state.json"
+J=$(list)
+check "list: the saved playlists after the bar, A to Z, each in its own order (the bar's own once)" \
+  "$(jq -r '[.playlists[] | "\(.name // "-"): \([.list[] as $i | $J.items[$i].title] | join("+"))"] | join("; ")' --argjson J "$J" <<<"$J")" \
+  "Mine: Desert Wind+Aurora Night+Beach Sunset+Rainforest Mist; Alpha: City Rain+Beach Sunset+Aurora Night; Beta: Rainforest Mist+Desert Wind"
 check "list: …the card hidden in the Library is in the list, not in what typing searches" \
   "$(jq -r '[.list[] | select(. >= $j.library)] as $x | "\($x|length) \(.items[$x[0]].title)"' --argjson j "$J" <<<"$J")" "1 Beach Sunset"
 
@@ -174,6 +186,16 @@ rm -f "$C/playlist_state.json"
 check "pick: no backend → it plays here" "$rc $(waitshown "$(P desert)" && echo shown || echo "not shown ($(shown))")" "0 shown"
 "$CLI" switcher-pick "$LIB/nope/nope.mp4" 2>"$T/pick-bad.err"; rc=$?
 check "pick: a path it can't play → exit 1 with why" "$rc $(grep -c '^liascape switcher-pick: .' "$T/pick-bad.err")" "1 1"
+# Enter on a card of a saved playlist (Ctrl+Tab): that playlist into the bar, playing from the card
+"$CLI" switcher-pick "$(P city)" Alpha 2>"$T/pick-pl.err"; rc=$?
+check "pick: …in a saved playlist → that playlist into the bar, playing from it" \
+  "$rc $(jq -r '"\(.Name) \(.VideoPaths | length)"' "$C/playlist_state.json" 2>/dev/null) $(waitshown "$(P city)" && echo shown || echo "not shown ($(shown))")" \
+  "0 Alpha 3 shown"
+"$CLI" switcher-pick "$(P forest)" Alpha 2>"$T/pick-pl-bad.err"; rc=$?
+check "pick: …a card that isn't in that playlist → exit 1 with why" "$rc $(grep -c '^liascape switcher-pick: .' "$T/pick-pl-bad.err")" "1 1"
+# what plays again as the checks below expect it: Desert Wind alone, no rotation
+"$CLI" stop-playlist >/dev/null 2>&1; rm -f "$C/playlist_state.json"
+"$CLI" switcher-pick "$(P desert)" 2>/dev/null; waitshown "$(P desert)" || bad "pick: Desert Wind didn't play again after the saved playlist"
 bar 0 "$(P desert)" "$(P aurora)" "$(P beach)" "$(P forest)"
 J=$(list)
 check "list: a sequential playlist while one of it plays, no rotation → its own order" "$(titles <<<"$J")" "Desert Wind, Aurora Night, Beach Sunset, Rainforest Mist"

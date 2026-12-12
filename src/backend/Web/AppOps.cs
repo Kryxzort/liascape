@@ -393,9 +393,12 @@ public static class AppOps
     public static void MuteChanged() => EventBus.Broadcast("mute-changed", new { muted = PlayerHelper.IsMuted });
 
     // A saved playlist (the tray's Playlists): into the playlist bar, as Load playlist puts it, then played. null = it plays.
-    public static string? PlayNamedPlaylist(string name)
+    // `from`: the item it plays from (the quick switcher's Enter on a saved playlist's card), else its own start.
+    public static string? PlayNamedPlaylist(string name, string? from = null)
     {
         if (!PlaylistService.ListNames().Contains(name) || PlaylistService.Load(name) is not { } p) return $"no playlist named \"{name}\"";
+        int at = from == null ? -1 : p.VideoPaths.IndexOf(from);
+        if (from != null && at < 0) return $"\"{System.IO.Path.GetFileName(from.TrimEnd('/'))}\" isn't in the playlist \"{name}\" any more.";
         // what PlayPlaylist refuses, asked first: putting it in the bar also changes a rotation that runs.
         // Guard: scripts/test-tray.sh § play-named
         if (p.VideoPaths.Count == 0) return "Playlist is empty";
@@ -408,7 +411,7 @@ public static class AppOps
         p.Name = name;
         SavePlaylistState(p);
         EventBus.Broadcast("playlist-changed", new { client = (string?)null });
-        if (PlayPlaylist(p.VideoPaths, p.Settings) is not { Length: > 0 } why) return null;
+        if ((at >= 0 ? PlayFrom(p.VideoPaths, at, p.Settings) : PlayPlaylist(p.VideoPaths, p.Settings)) is not { Length: > 0 } why) return null;
         // the player refused it (nothing in it can play now): the bar, and a rotation that runs, get theirs back
         SavePlaylistState(prev ?? new CustomPlaylist());
         EventBus.Broadcast("playlist-changed", new { client = (string?)null });
