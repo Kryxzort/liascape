@@ -93,9 +93,10 @@ Hermetic setup (own HOME, backend, player, audio): `CLAUDE.md` § Hard rules.
   (`cargo test`, the on-machine batteries). Never work around it: overlapping runs make every count and timing meaningless.
 - The lock also keeps the system SSD cool through a whole run (the hottest NVMe sensor; thresholds and timings:
   `scripts/test-lock.sh`'s header): a run waits while it is over 85 °C until it is under 78 °C, however long that takes;
-  over 78 °C a new holder waits a cool-down gap after the last one and a UI matrix runs at most 2 stacks; the matrix
-  holds new cells mid-run the same way (`app/shell/thermal-gate.js`). Never check the temperature yourself or set
-  `LIASCAPE_TEST_THERMAL=0` to skip it. Guard: `scripts/test-lock-thermal.sh`.
+  over 78 °C a new holder waits a cool-down gap after the last one and a UI matrix runs at most 2 stacks; every probe
+  holds new cells mid-run the same way (`app/shell/thermal-gate.js`: a new probe's cell runner awaits `cellGate()` after
+  its `--only` filter), and `scripts/test-player.sh` runs nextest in batches with the gate between them (its header).
+  Never check the temperature yourself or set `LIASCAPE_TEST_THERMAL=0` to skip it. Guard: `scripts/test-lock-thermal.sh`.
 - Give every one-off script you run under the lock (a CDP driver, a bench) its own overall timeout that exits the process:
   a page replaced by hot reload leaves its promises pending forever, and it holds the lock (the wrapper's ceiling is 90 min).
 - A perf or count failure seen while the machine was loaded (`uptime`'s load above the core count) proves nothing: rerun it

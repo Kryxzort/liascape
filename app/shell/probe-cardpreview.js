@@ -29,6 +29,7 @@
 //   cardpv:noOverflow  1920 px: beside the rows, pinned while they scroll; 960 px: above them; never wider than the page
 // Pictures: cardpv-1920.png, cardpv-960.png (+ -hover, -16x9, -noglow) in $LIASCAPE_OUT. Exit 1 on any FAIL.
 const { app, BrowserWindow } = require("electron");
+const { cellGate } = require("./thermal-gate"); // each cell waits while the system SSD is hot (test-ui-matrix.sh). Guard: scripts/test-lock-thermal.sh
 const fs = require("fs");
 const path = require("path");
 
@@ -140,6 +141,7 @@ const move = async (x, y) => { send({ type: "mouseMove", x: x - 3, y }); await s
 
 const results = [];
 const cell = async (name, fn) => {
+  await cellGate();
   let v;
   try { v = await fn(); } catch (e) { v = [`ERROR ${e.message}`]; }
   results.push({ name, v });

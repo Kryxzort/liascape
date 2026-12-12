@@ -348,8 +348,9 @@ fi
 
 T=$(mktemp -d /tmp/liascape-mx-XXXXXX)   # short: a unix socket path must be < 108 bytes
 RUN_T0=$(date +%s)   # the whole-run ceiling counts from here (a single stack; --jobs: the parent's T0)
-# the cell gate's file (a hot system SSD holds new cells): a shard's is its parent's; only probe-matrix waits on one
-HOLD=${LIASCAPE_MATRIX_THERMAL_HOLD:-$T/thermal.hold}; [ -n "$PROBE" ] && [ "$PROBE" != probe-matrix.js ] && HOLD=""
+# the cell gate's file (a hot system SSD holds new cells): a shard's is its parent's; every probe waits on it before each
+# cell (app/shell/thermal-gate.js: probe-matrix with its shard's number, the others, one stack, in their cell runners)
+HOLD=${LIASCAPE_MATRIX_THERMAL_HOLD:-$T/thermal.hold}
 if [ -z "${LIASCAPE_MATRIX_SNAPPED:-}" ]; then
   DLL=$(snapshot_backend "$T/backend") || { echo "ABORT: no complete backend build to snapshot"; exit 2; }
 fi

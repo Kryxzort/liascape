@@ -6,6 +6,15 @@
 #     --nightly: the tests that failed and passed on their retry go into the flake log (scripts/flake-log.sh)
 # Summary line: PLAYER ok | PLAYER INCOMPLETE … | PLAYER FAILED …. Exit: 0 all ran and passed, 75 passed but some were skipped
 # for load, else nextest's. LIASCAPE_PLAYER_TEST_CMD: the command instead of nextest (tests). Guard: scripts/test-when-quiet.sh
+# The system SSD's gate (scripts/test-lock.sh lt_thermal_wait) sits between tests too, not only at the lock: nextest's
+# slow-timeout counts everything inside a test's process, a run-wrapper's wait included (300 s, then the test is killed as
+# hung), and it can't pause scheduling without stopping the tests already running. So the suite runs as a build
+# (`--no-run`), then LIASCAPE_PLAYER_BATCHES (default 6) nextest runs of `--partition count:k/N` (each test binary's tests
+# split N ways: together every selected test, once), the gate before each. Each batch is a whole nextest run with the
+# profile's retries, FLAKY lines, serial group and timing tests (last and alone in their batch); a failing batch doesn't
+# stop the later ones (fail-fast is off), a build or setup error does; every batch empty is nextest's exit 4. One nextest
+# run instead: a --partition / --no-run of the caller's, LIASCAPE_PLAYER_BATCHES=1, or LIASCAPE_TEST_THERMAL=0.
+# Guard: scripts/test-lock-thermal.sh
 set -u
 . "$(dirname "${BASH_SOURCE[0]}")/test-lock.sh" # one heavy test run at a time on this machine
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
@@ -16,7 +25,35 @@ nightly=0; [ "${1:-}" = --nightly ] && { nightly=1; shift; }
 cmd=(env -u LD_LIBRARY_PATH nix develop "$ROOT" -c cargo nextest run --manifest-path "$ROOT/src/player/Cargo.toml")
 [ -z "${LIASCAPE_PLAYER_TEST_CMD:-}" ] || cmd=("$LIASCAPE_PLAYER_TEST_CMD")
 export LIASCAPE_LOAD_SKIPS=$T/skips
-"${cmd[@]}" "$@" 2>&1 | tee "$T/nextest.out"; rc=${PIPESTATUS[0]}
+batches=${LIASCAPE_PLAYER_BATCHES:-6}
+case $batches in ''|*[!0-9]*) batches=0 ;; *) batches=$((10#$batches)) ;; esac   # 03 is 3: compared as text below
+[ "$batches" -gt 0 ] || { echo "LIASCAPE_PLAYER_BATCHES wants a positive number"; exit 2; }
+[ "${LIASCAPE_TEST_THERMAL:-1}" = 0 ] && batches=1
+for a in "$@"; do case $a in --) break ;; --partition|--partition=*|--no-run) batches=1 ;; esac; done
+: > "$T/nextest.out"
+if [ "$batches" = 1 ]; then
+  "${cmd[@]}" "$@" 2>&1 | tee -a "$T/nextest.out"; rc=${PIPESTATUS[0]}
+else
+  # the build: nextest refuses --no-run beside some run-only arguments (--max-fail), and then batch 1 builds instead
+  "${cmd[@]}" --no-run "$@" 2>&1 | tee -a "$T/nextest.out"; rc=${PIPESTATUS[0]}
+  [ "$rc" = 2 ] && rc=0
+  empty=0 k=0
+  while [ "$rc" = 0 ] || [ "$rc" = 100 ]; do
+    k=$((k + 1)); [ "$k" -le "$batches" ] || break
+    lt_thermal_wait "the player suite's batch $k of $batches"
+    echo "== player tests, batch $k of $batches"
+    # an empty batch is no error of the run's: nextest's own "no tests to run" lines go, the run's last line says it
+    "${cmd[@]}" --partition "count:$k/$batches" "$@" 2>&1 | sed -u '/^error: no tests to run$/d; /^(hint: use `--no-tests` to customize)$/d' \
+      | tee -a "$T/nextest.out"; b=${PIPESTATUS[0]}
+    case $b in
+      0) ;;
+      4) empty=$((empty + 1)); echo "== batch $k of $batches: none of the selected tests fell in it" ;;
+      100) [ "$rc" = 0 ] && rc=100 ;;   # tests failed: the later batches still run, as in one run
+      *) rc=$b ;;                       # a build or setup error: the next batch would fail the same way
+    esac
+  done
+  [ "$rc" = 0 ] && [ "$empty" = "$batches" ] && { echo "error: no tests to run (none matched the filters given)"; rc=4; }
+fi
 # one id per run, the head in it: two nightly runs of one head (a day with nothing landed) are two runs to the log
 if [ "$nightly" = 1 ]; then bash "$ROOT/scripts/flake-log.sh" nextest nightly "$(git -C "$ROOT" rev-parse --short=12 HEAD)@$(date +%FT%T)-$$" "$T/nextest.out"; fi
 if [ -s "$T/skips" ]; then

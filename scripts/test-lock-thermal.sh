@@ -4,7 +4,8 @@
 # the drive is over PAUSE and lets them go once it is under RESUME, a cell already running finishing; while it is over
 # RESUME only 2 stacks start cells and a run starts at most 2; a lock holder waits for a hot drive however long it
 # takes, saying the temperature as it goes; a new holder waits a cool-down gap after the previous one ended while the
-# drive is warm; LIASCAPE_TEST_THERMAL=0 turns all of it off. And the matrix's wiring of each of these.
+# drive is warm; LIASCAPE_TEST_THERMAL=0 turns all of it off. And the matrix's wiring of each of these, every probe's
+# cell runner waiting at the gate, and the player suite's batches with the gate between them (a stub nextest).
 #   bash scripts/test-lock-thermal.sh        LIASCAPE_KEEP_TMP=1 keeps the temp folder (the last line says where)
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
@@ -185,6 +186,111 @@ aw='^ *await thermalGate\(E\.LIASCAPE_MATRIX_THERMAL_HOLD, SHARD \? SHARD\[0\] :
 [ "$(grep -B3 'heartbeat(name, "start")' "$P" | grep -cE "$aw")" = 1 ] && [ "$(grep -B3 'await fuzzRun(p)' "$P" | grep -cE "$aw")" = 1 ] \
   && [ "$(grep -cE 'thermalGate\(' "$P")" = "$(grep -cE "$aw" "$P")" ] \
   && ok "probe-matrix.js waits at the gate before each cell and each fuzz run" || bad "probe-matrix.js doesn't wait at the thermal gate before a cell / fuzz run"
+
+# ---- the other probes (`--probe probe-<area>.js`, one stack): each cell runner waits at the same gate (cellGate) after
+# its --only filter, before the cell; the matrix keeps the gate file for every probe, not only probe-matrix
+H6=$T/h6; echo "0 1 1" > "$H6"
+# event-driven: the gate must still be pending 300 ms after it started (it read the held file), and only then does the
+# hold go; it then lets go within a bound. No gate file: it goes at once
+cat > "$T/cg.js" <<'JS'
+let done = false; const t0 = Date.now();
+require(process.argv[2]).cellGate(20).then(() => { done = true; console.log(`go ${Date.now()}`); });
+setTimeout(() => console.log(done ? "early" : "pending"), 300);
+JS
+LIASCAPE_MATRIX_THERMAL_HOLD=$H6 timeout -k 2 20 node "$T/cg.js" "$ROOT/app/shell/thermal-gate.js" > "$T/cg.out" 2>&1 & cg=$!
+for _ in $(seq 1 200); do grep -qE '^(pending|early)$' "$T/cg.out" && break; sleep 0.05; done
+t1=$(ms); rm -f "$H6"; reap $cg 10; r6=$?
+g6=$(awk '$1 == "go" { print $2 }' "$T/cg.out")
+t2=$(ms); env -u LIASCAPE_MATRIX_THERMAL_HOLD timeout -k 2 20 node "$T/cg.js" "$ROOT/app/shell/thermal-gate.js" > "$T/cg0.out" 2>&1; r7=$?
+g7=$(awk '$1 == "go" { print $2 }' "$T/cg0.out")
+[ $r6 = 0 ] && grep -qx pending "$T/cg.out" && [ -n "$g6" ] && [ "$g6" -ge "$t1" ] && [ $((g6 - t1)) -lt 2000 ] \
+  && [ $r7 = 0 ] && grep -qx early "$T/cg0.out" && [ -n "$g7" ] && [ $((g7 - t2)) -lt 5000 ] \
+  && ok "a probe's cell waits while the gate holds its stack and goes once it lets go; outside a matrix run at once" \
+  || bad "cellGate: held (exit $r6, released at $t1: $(tr '\n' ' ' < "$T/cg.out")), no gate file (exit $r7: $(tr '\n' ' ' < "$T/cg0.out"))"
+# every cell runner of every other probe (a probe that records cells: `results.push({ name, v })`): the gate awaited on
+# the line before the runner's `let v;`, after its --only filter and nightly skip, before the cell
+runners=0 gated=0 ungated=""
+for f in "$ROOT"/app/shell/probe-*.js; do
+  [ "$f" != "$P" ] && grep -qF 'results.push({ name, v })' "$f" || continue
+  n=$(grep -cE '^ *let v;$' "$f")
+  g=$(grep -B1 -E '^ *let v;$' "$f" | grep -cE '^ *await cellGate\(\);$')
+  runners=$((runners + 1)); gated=$((gated + g))
+  { [ "$n" -ge 1 ] && [ "$g" = "$n" ] && grep -qE '^const \{ cellGate \} = require\("\./thermal-gate"\);' "$f"; } || ungated="$ungated ${f##*/}"
+done
+[ "$runners" -ge 20 ] && [ -z "$ungated" ] && ok "each of the other $runners probes waits at the gate before each cell" \
+  || bad "probes whose cell runner doesn't await cellGate() just before its cell:$ungated ($runners probes)"
+grep -qE '^HOLD=.*PROBE' "$M" && bad "test-ui-matrix.sh keeps no gate file for a probe other than probe-matrix" \
+  || { grep -qE '^HOLD=\$\{LIASCAPE_MATRIX_THERMAL_HOLD:-\$T/thermal\.hold\}' "$M" && ok "test-ui-matrix.sh keeps the cell gate's file for every probe" \
+       || bad "test-ui-matrix.sh's single-stack gate file is gone"; }
+
+# ---- the player suite (scripts/test-player.sh, a stub nextest): nextest's slow-timeout counts all of a test's process, a
+# wait in a run-wrapper too, so the suite runs in batches (a build, then --partition count:k/N) and the drive's gate sits
+# between them, outside every test; each batch keeps nextest's retries and FLAKY lines, the run's exit is the suite's
+cat > "$T/nextest" <<'X'
+#!/usr/bin/env bash
+k=single prev=""; for a in "$@"; do case $prev/$a in --partition/count:*) k=${a#count:}; k=${k%%/*} ;; esac; [ "$a" = --no-run ] && k=build; prev=$a; done
+echo "$(date +%s%3N) $k $*" >> "$STUB_DIR/calls"
+rc=0; [ -r "$STUB_DIR/act.$k" ] && . "$STUB_DIR/act.$k"
+echo "     Summary [   0.100s] stub $k"
+exit $rc
+X
+chmod +x "$T/nextest"
+player() {  # a test-player.sh run with the stub, under the outer lock; 30 s at most
+  rm -f "$T/st/calls"; mkdir -p "$T/st"
+  out=$(LIASCAPE_TEST_LOCK_HELD=1 LIASCAPE_PLAYER_TEST_CMD=$T/nextest STUB_DIR=$T/st timeout -k 2 30 bash "$ROOT/scripts/test-player.sh" "$@" 2>&1); code=$?
+}
+calls() { awk '{ $1 = ""; print substr($0, 2) }' "$T/st/calls" 2>/dev/null | paste -sd '|'; }
+rm -rf "$T/st"; mkdir -p "$T/st"; heat 50000
+LIASCAPE_PLAYER_BATCHES=3 player -E 'test(=x)' -- --exact
+[ $code = 0 ] && [ "$(calls)" = "build --no-run -E test(=x) -- --exact|1 --partition count:1/3 -E test(=x) -- --exact|2 --partition count:2/3 -E test(=x) -- --exact|3 --partition count:3/3 -E test(=x) -- --exact" ] \
+  && [ "$(tail -n 1 <<<"$out")" = "PLAYER ok" ] && ok "the player suite: a build, then 3 batches, the arguments given after the partition" \
+  || bad "player batches: exit $code, calls $(calls): $out"
+# hot after the build and after batch 2: batch 1 and batch 3 wait until the drive is under RESUME, the cool-down
+# happening outside every test process; this shell cools the drive 1.5 s after it saw the heat
+echo 'heat() { echo "$1" > "$HEAT_FILE.new"; mv -f "$HEAT_FILE.new" "$HEAT_FILE"; }; heat 90000; : > "$STUB_DIR/hot.build"' > "$T/st/act.build"
+echo 'heat() { echo "$1" > "$HEAT_FILE.new"; mv -f "$HEAT_FILE.new" "$HEAT_FILE"; }; heat 90000; : > "$STUB_DIR/hot.2"' > "$T/st/act.2"
+cool_after() { local i; for i in $(seq 1 400); do [ -e "$T/st/hot.$1" ] && break; sleep 0.05; done; sleep 1.5; ms > "$T/st/cooled.$1"; heat 70000; }
+( cool_after build; cool_after 2 ) &
+LIASCAPE_PLAYER_BATCHES=3 HEAT_FILE=$T/hw/nvme0/hwmon0/temp2_input player
+at() { awk -v k="$1" '$2 == k { print $1; exit }' "$T/st/calls"; }
+c1=$(cat "$T/st/cooled.build" 2>/dev/null || echo 0) c2=$(cat "$T/st/cooled.2" 2>/dev/null || echo 0)
+if [ $code = 0 ] && [ -n "$(at 3)" ] && [ "$(at 1)" -ge "$c1" ] && [ "$(at 3)" -ge "$c2" ] && [ $(( $(at 1) - c1 )) -lt 3000 ] && [ $(( $(at 3) - c2 )) -lt 3000 ] \
+   && [ $(( c1 - $(at build) )) -ge 1400 ] && grep -q "at 90 °C — the player suite's batch 1 of 3 waits" <<<"$out" && grep -q "batch 3 of 3 waits" <<<"$out"; then
+  ok "a hot drive holds the player suite's next batch (after the build, between batches) until it is under RESUME"
+else bad "player gate: exit $code, build $(at build) cooled $c1 batch1 $(at 1), batch2 $(at 2) cooled $c2 batch3 $(at 3): $out"; fi
+rm -f "$T/st"/act.* "$T/st"/hot.*; heat 50000
+# results: a failing batch fails the run and the later ones still run (fail-fast is off); a build that fails stops it;
+# every batch empty is nextest's "no tests" (4), some empty is a pass; a timing test skipped for load in any batch
+echo 'echo "        FAIL [   0.200s] liascape-player::api a_test"; rc=100' > "$T/st/act.2"; echo 'rc=4' > "$T/st/act.3"
+LIASCAPE_PLAYER_BATCHES=3 player
+[ $code = 100 ] && [ "$(at 3)" != "" ] && [ "$(tail -n 1 <<<"$out")" = "PLAYER FAILED (exit 100)" ] && ok "a failing batch fails the run with nextest's exit, the later batches still run" \
+  || bad "a failing batch: exit $code, calls $(calls): $out"
+rm -f "$T/st"/act.*; echo 'rc=101' > "$T/st/act.build"
+LIASCAPE_PLAYER_BATCHES=3 player
+[ $code = 101 ] && [ "$(calls)" = "build --no-run" ] && ok "a build that fails stops the run with its exit, no batch runs" || bad "failed build: exit $code, calls $(calls): $out"
+rm -f "$T/st"/act.*; for k in 1 2 3; do printf '%s\n' 'echo "error: no tests to run"; echo "(hint: use \`--no-tests\` to customize)"; rc=4' > "$T/st/act.$k"; done
+LIASCAPE_PLAYER_BATCHES=3 player; e4=$code o4=$out
+rm -f "$T/st/act.2"; LIASCAPE_PLAYER_BATCHES=3 player; e0=$code
+[ $e4 = 4 ] && grep -q "^error: no tests to run (none matched" <<<"$o4" && [ $e0 = 0 ] && ! grep -qE '^error: no tests to run$|--no-tests. to customize' <<<"$out" \
+  && ok "every batch empty is nextest's no-tests exit (4), said once; some empty is a pass, nextest's no-tests error hidden" \
+  || bad "empty batches: all $e4 ($o4), some $e0: $out"
+rm -f "$T/st"/act.*; printf '%s\n' 'printf "x a_timing_test\tbusy\n" >> "$LIASCAPE_LOAD_SKIPS"' > "$T/st/act.2"
+LIASCAPE_PLAYER_BATCHES=3 player
+[ $code = 75 ] && grep -q "SKIPPED FOR LOAD: 1 timing test" <<<"$out" && ok "a timing test skipped for load in one batch leaves the run incomplete (75)" || bad "skip in a batch: exit $code: $out"
+rm -f "$T/st"/act.*
+# one nextest run, as before: a partition of the caller's own, one batch, or the SSD guard off
+LIASCAPE_PLAYER_BATCHES=3 player --partition hash:1/2; p1=$(calls)
+LIASCAPE_PLAYER_BATCHES=1 player -E 'test(=x)'; p2=$(calls)
+LIASCAPE_TEST_THERMAL=0 LIASCAPE_PLAYER_BATCHES=3 player; p3=$(calls)
+[ "$p1" = "single --partition hash:1/2" ] && [ "$p2" = "single -E test(=x)" ] && [ "$p3" = single ] \
+  && ok "the caller's own --partition, LIASCAPE_PLAYER_BATCHES=1 and LIASCAPE_TEST_THERMAL=0 run one nextest, unbatched" \
+  || bad "unbatched: own partition $p1, one batch $p2, thermal off $p3"
+# a zero-padded count is the number it says (03 = 3 batches, all three empty = no tests); 00 is refused like 0
+for k in 1 2 3; do echo 'rc=4' > "$T/st/act.$k"; done
+LIASCAPE_PLAYER_BATCHES=03 player; z3=$code zc=$(calls)
+rm -f "$T/st"/act.*; LIASCAPE_PLAYER_BATCHES=00 player; z0=$code z0c=$(calls)
+[ "$z3" = 4 ] && [ "$zc" = "build --no-run|1 --partition count:1/3|2 --partition count:2/3|3 --partition count:3/3" ] && [ "$z0" = 2 ] && [ -z "$z0c" ] \
+  && ok "LIASCAPE_PLAYER_BATCHES=03 runs 3 batches, 00 is refused" || bad "zero-padded batches: 03 exit $z3 ($zc), 00 exit $z0 ($z0c)"
 
 [ $fail = 0 ] && echo "RESULT ok" || echo "RESULT failed"
 exit $fail

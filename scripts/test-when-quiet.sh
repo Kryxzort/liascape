@@ -75,7 +75,8 @@ echo "   FLAKY 2/2 [  12.676s] (1/1) liascape-player::api crash_never_touches_ot
 echo "     Summary [  24.942s] 1 test run: 1 passed (1 flaky), 184 skipped"
 exit \${STUB_RC:-0}
 X
-chmod +x "$T/nextest"; export LIASCAPE_PLAYER_TEST_CMD=$T/nextest
+# one nextest run: the batches test-player.sh splits a run into have their own cases (scripts/test-lock-thermal.sh)
+chmod +x "$T/nextest"; export LIASCAPE_PLAYER_TEST_CMD=$T/nextest LIASCAPE_PLAYER_BATCHES=1
 run() { out=$(bash "$ROOT/scripts/test-player.sh" "$@" 2>&1); code=$?; }
 load 1; run
 [ $code = 0 ] && [ "$(tail -n 1 <<<"$out")" = "PLAYER ok" ] && [ ! -e "$FLAKE_LOG" ] && ok "a quiet run is a pass, nothing logged by day" || bad "quiet run: exit $code: $out"

@@ -22,6 +22,7 @@
 // LIASCAPE_RECOVER_MAIN=<another main.js> runs that shell instead (a copy of the pre-fix one shows the cells RED).
 // Exit 1 on any FAIL. LIASCAPE_ONLY = a regex over the cell names.
 const { app } = require("electron");
+const { cellGate } = require("./thermal-gate"); // each cell waits while the system SSD is hot (test-ui-matrix.sh). Guard: scripts/test-lock-thermal.sh
 const cp = require("child_process");
 const fs = require("fs");
 const net = require("net");
@@ -179,6 +180,7 @@ app.whenReady().then(async () => {
   const results = [];
   const run = async (name, fn) => {
     if (ONLY && !ONLY.test(name)) return;
+    await cellGate();
     let v;
     try { v = await fn(); } catch (e) { v = [`ERROR ${e.message}`]; }
     results.push({ name, v });

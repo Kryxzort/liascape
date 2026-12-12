@@ -15,6 +15,7 @@
 //      bg-live, Latte); pictures stepper-*.png (1920×1080 when the screen fits: LIASCAPE_MATRIX_SCREEN=1920x1080)
 // Exit 1 on any FAIL.
 const { app, BrowserWindow } = require("electron");
+const { cellGate } = require("./thermal-gate"); // each cell waits while the system SSD is hot (test-ui-matrix.sh). Guard: scripts/test-lock-thermal.sh
 const fs = require("fs");
 const path = require("path");
 
@@ -77,6 +78,7 @@ async function loadSettings() {
 const EXPERT_ROW = "When no monitor shows the wallpaper";
 const results = [];
 const cell = async (name, fn) => {
+  await cellGate();
   let v;
   try { v = await fn(); } catch (e) { v = [`ERROR ${e.message}`]; }
   results.push({ name, v });

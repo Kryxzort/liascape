@@ -18,6 +18,7 @@
 // Motion on, every animation is opacity / translate / scale. Screenshots: <LIASCAPE_OUT>/presence-<cell>-{mid,end}.png.
 // Exit 1 on any FAIL. LIASCAPE_ONLY = a regex over the cell names.
 const { app, BrowserWindow } = require("electron");
+const { cellGate } = require("./thermal-gate"); // each cell waits while the system SSD is hot (test-ui-matrix.sh). Guard: scripts/test-lock-thermal.sh
 const fs = require("fs");
 const path = require("path");
 
@@ -203,6 +204,7 @@ app.whenReady().then(async () => {
   const results = [];
   const cell = async (name, fn) => {
     if (ONLY && !ONLY.test(name)) return;
+    await cellGate();
     let v;
     try { v = await fn(); } catch (e) { v = [`ERROR ${e.message}`]; }
     results.push({ name, v });

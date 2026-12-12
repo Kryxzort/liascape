@@ -20,6 +20,7 @@
 //                   motion went off, a transition or an animation on an ::after), and lets a fade, a recolour, a slide at opacity 0 and anything with motion on through
 // Screenshots: <LIASCAPE_OUT>/look-<kind>-{glow,noglow}.png. Exit 1 on any FAIL. LIASCAPE_ONLY = a regex over the cell names.
 const { app, BrowserWindow } = require("electron");
+const { cellGate } = require("./thermal-gate"); // each cell waits while the system SSD is hot (test-ui-matrix.sh). Guard: scripts/test-lock-thermal.sh
 const fs = require("fs");
 const path = require("path");
 
@@ -169,6 +170,7 @@ app.whenReady().then(async () => {
   const cell = async (name, fn) => {
     if (ONLY && !ONLY.test(name)) return;
     if (!NIGHTLY) { console.log(`SKIP  ${name} — nightly only (scripts/test-ui-matrix.sh --nightly)`); return; }
+    await cellGate();
     let v;
     try { v = await fn(); } catch (e) { v = [`ERROR ${e.message}`]; }
     results.push({ name, v });
