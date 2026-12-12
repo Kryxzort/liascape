@@ -234,9 +234,10 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       AI assistance disclosed. Drafts only: opening them publishes under the owner's name, so the owner approves each.
 
 ## UI
-- [ ] The top bar still bobs between tabs in a window narrower than 761 px: there it wraps onto rows whose count and
-      height follow each tab's controls, so its height stays automatic (`index.css` `.topbar`; above 761 px it is one
-      fixed row). Keep the tabs and the logo still on a tab switch there too, and pin it in probe-logo `logo:topbar:*`.
+- [ ] The top bar's height jumps in a window narrower than 761 px when its status gains or loses words: the bar wraps in
+      fixed rows (`index.css` `.topbar` `--row`) and an empty status is hidden, so the status adds or removes a whole row
+      at once. Animate that row in and out (the bar's height morphing on the soft spring; `no-motion` = a fade), and
+      pin it in probe-logo `logo:topbar:*`.
 - [ ] The quick switcher on KDE Plasma dims the desktop behind but can't blur it: KWin has no wlr-screencopy. Copy it
       through KWin's own screenshot interface (`org.kde.KWin.ScreenShot2`, which asks for the app's desktop entry to
       name it) or the screenshot portal, then blur it as on wlroots (`src/player/src/bin/liascape-switcher/wl.rs`).
@@ -263,10 +264,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       alone. The runner now names a hung cell as an ERROR with its last phase and log lines: read that the next time it
       fires. The probe's own waits still have no timeout: `http()` on the backend, `js()` on the page, `ctlClient`'s
       `connect()` (its timeout starts only after the connection).
-- [ ] A landing leaves the .NET build server running: `scripts/land-agent.sh`'s backend build starts VBCSCompiler, which
-      outlives the landing and inherits its caller's open files (a landing lock held through `flock` stayed held for every
-      later landing). Build with `-p:UseSharedCompilation=false` there (or shut the build server down at exit), so no
-      build server outlives a landing. Guard: `scripts/test-land-agent.sh`, no VBCSCompiler left after a landing.
 - [ ] A change to a file only another probe covers lands with no run of it: `scripts/land-agent.sh` runs a probe only
       when the probe's own file changed, so `Welcome.tsx`, `Intro.tsx`, the filter column, `ImportDialog.tsx` and the
       other files `scripts/matrix-cells-for.sh` maps to "nothing in the matrix (--probe …)" get no UI check at all. Make
@@ -431,13 +428,11 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       wallpaper), which would read the CLI each time a window covers it. Tell a user's pause apart from a cover-hold (the
       event's reason, or a topic of its own) and follow the user's. Guard: `scripts/test-tray.sh` (a player-side pause
       moves the menu; a cover-hold makes no read).
-- [ ] `scripts/test-backend-stop.sh` § libop flakes on its "proved nothing" guard ("libop: an encode runs … got no"):
-      the High clip of a 60 s 1080p fixture encodes in ~2 s, and the four `/clip?info=1` calls before the `pgrep` check
-      can outlast it. Make the fixtures' encode outlast the requests (longer or larger fixtures, or check after the
-      first request), not a longer wait.
-- [ ] `scripts/lwe.sh --nix` loses the caller's `LIASCAPE_LWE_CORE_DIR`: the devShell sets it to the store core, so
-      `build` tries to install into the read-only store. Workaround: `nix develop -c env LIASCAPE_LWE_CORE_DIR=<dir>
-      bash scripts/lwe.sh build …`. Fix: carry the caller's value (or the `build/lwe-core` default) across the re-exec.
+- [ ] An encode may outlive the backend: `scripts/test-backend-stop.sh` § libop's "no encode outlived the backend"
+      got 1 twice when the stop came late (the guard's look delayed 12–40 s). Suspect: the detached `previews-worker`
+      the stop hands the queue to (`PreviewWorker.HandOff`) starts an ffmpeg after the backend exits. Confirm, and if so
+      make a handed-off queue start nothing after the stop (or pin what it may still run). Guard: that libop check with
+      a late stop.
 - [ ] Scene A's sound warbles during a transition (owner, not always): when the outgoing A is a scene, the transition
       sometimes plays "loud quiet loud quiet", "like audio in reverse or some ghost". Not reproduced in 39 recorded
       transitions on a private PipeWire (quantum 64, every method and mode, A at 0.8–1.25×, the compositor SIGSTOPped

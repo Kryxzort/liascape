@@ -2,6 +2,10 @@
 // (app/ui/src/components/Logo.tsx) in its three places, the top bar's left end, the Library's welcome
 // (components/Welcome.tsx) and Settings' About section (views/Settings.tsx).
 //   logo:topbar:<w>     761 / 790 px: no logo (the fullest bar needs its room), the bar one row.
+//                       600 / 720 / 750 px: below 761 px the bar wraps in whole rows of one height (--row, 36 px): every control in
+//                       it is that tall, the tabs' top and height and the bar's top are the same on Library, Browse and Settings
+//                       (≤ 0.25 px), the bar's height is rows × row + its gaps and padding on every tab, nothing runs past its edge
+//   logo:topbar:720:full  720 px with Undo (a trashed item) and Stop (a wallpaper playing) shown: the same on the three tabs
 //                       800 / 840 / 1100 / 1400 px: the logo is the top bar's first thing, at its left padding, 24 px, centred on the
 //                       tabs, the bar one row; from the page's first frame on and across the three tabs neither it nor the
 //                       tabs move on the page (no layout shift); on each tab it keeps its place beside the tabs, and the bar's top
@@ -47,6 +51,43 @@ async function http(method, p, body) {
     return { status: r.status, json };
   } catch (e) { return { status: 0, json: null, error: e.message }; }
 }
+// the wrapped top bar (below 761 px) as rows: its flow items (the pills and the refresh chip sit in the bar's own rows), their
+// heights, how many rows they make and the height those rows add up to
+const BAR = `const tb = document.querySelector(".topbar"), r = tb.getBoundingClientRect(), cs = getComputedStyle(tb), t = tb.querySelector(":scope > .tabs").getBoundingClientRect();
+  const kids = [...tb.querySelectorAll(":scope > *, :scope .pill-strip > .pill, :scope > .pills > .mini")].filter((e) => e.getClientRects().length && getComputedStyle(e).position !== "absolute" && getComputedStyle(e).display !== "contents");
+  const tops = []; for (const e of kids) { const y = e.getBoundingClientRect().top; if (!tops.some((x) => Math.abs(x - y) < 1)) tops.push(y); }
+  const row = t.height, rows = tops.length, pad = parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom) + parseFloat(cs.borderBottomWidth);
+  return { W: innerWidth, top: r.top, h: r.height, tabs: t.top, tabsH: t.height, rows, rowVar: parseFloat(cs.getPropertyValue("--row")),
+    want: pad + rows * row + (rows - 1) * parseFloat(cs.rowGap),
+    off: kids.filter((e) => Math.abs(e.getBoundingClientRect().height - row) > 0.25).map((e) => e.className.toString().split(" ")[0] + ":" + e.getBoundingClientRect().height.toFixed(1)),
+    clipped: tb.scrollWidth > tb.clientWidth }`;
+// one wrapped bar over the three tabs: the first row (the tabs) and the bar's top never move, every row is one height, the bar is
+// its rows tall, and two tabs with as many rows are as tall. `need`: controls (selectors in the bar) that must be drawn on every
+// tab, else the bar measured is not the fullest one and the cell proved nothing (BAR leaves out what has no box)
+async function narrowBar(at, v, need = []) {
+  const seen = {};
+  let ref = null;
+  for (const t of ["Library", "Browse", "Settings", "Library"]) {
+    if (!(await tab(t))) { v.push(`no ${t} tab`); continue; }
+    await sleep(700);
+    for (const sel of need) {
+      if (!(await isDrawn(sel))) v.push(`${t}: ${sel} is not drawn in the bar — proved nothing`);
+    }
+    const r = await js(BAR);
+    console.log(`        ${at} ${t}: ${J(r)}`);
+    seen[t] = r; ref ??= r;
+    if (r.clipped) v.push(`${t}: the bar's content runs past its edge`);
+    // the row's height on its own, not only as measured: rows of one wrong height would otherwise agree with each other
+    if (!(Math.abs(r.tabsH - r.rowVar) <= 0.25)) v.push(`${t}: a row is ${r.tabsH.toFixed(2)} px, want the bar's --row (${r.rowVar})`);
+    if (r.off.length) v.push(`${t}: not every control is one row tall (${r.off.join(", ")} against ${r.tabsH.toFixed(2)})`);
+    if (Math.abs(r.h - r.want) > 0.5) v.push(`${t}: the bar is ${r.h.toFixed(2)} px tall, ${r.rows} rows make ${r.want.toFixed(2)}`);
+    for (const [k, what] of [["top", "the bar's top"], ["tabs", "the tabs' top (the first row's height)"], ["tabsH", "the tabs' height (a row's)"]])
+      if (Math.abs(r[k] - ref[k]) > 0.25) v.push(`${t}: ${what} moved with the tab (${ref[k].toFixed(2)} → ${r[k].toFixed(2)})`);
+    for (const o of Object.values(seen)) if (o !== r && o.rows === r.rows && Math.abs(o.h - r.h) > 0.25) v.push(`${t}: ${r.rows} rows are ${r.h.toFixed(2)} px here, ${o.h.toFixed(2)} on another tab`);
+    await shot(`topbar-${at.replace(/\W+/g, "-")}-${t.toLowerCase()}`);
+  }
+  return Object.values(seen);
+}
 async function waitFor(pred, ms = 8000, step = 100) {
   const end = Date.now() + ms;
   while (Date.now() < end) { try { if (await pred()) return true; } catch { /* retry */ } await sleep(step); }
@@ -73,6 +114,8 @@ async function closeUp(name, sel, pad = 12) {
   const r = await within(dbg().sendCommand("Page.captureScreenshot", { format: "png", clip: { x, y, width: b.w + 2 * pad, height: b.h + 2 * pad, scale: 1 } }), 10000, "close-up");
   fs.writeFileSync(path.join(OUT, `logo-${name}.png`), Buffer.from(r.data, "base64"));
 }
+// painted: it has a box and isn't visibility:hidden (display:none leaves no box)
+const isDrawn = (sel) => js(`const e = document.querySelector(${J(sel)}); return !!e && e.getClientRects().length > 0 && getComputedStyle(e).visibility === "visible"`);
 const shown = (sel) => js(`const e = document.querySelector(${J(sel)}); return !!e && e.getClientRects().length > 0`);
 const click = (sel) => js(`const e = document.querySelector(${J(sel)}); if (!e) return false; e.click(); return true`);
 const tab = (name) => js(`const t = [...document.querySelectorAll(".tab")].find((x) => x.textContent.trim() === ${J(name)}); t?.click(); return !!t`);
@@ -209,6 +252,20 @@ app.whenReady().then(async () => {
             if (Math.abs(r[k] - row0[k]) > 0.25) v.push(`${t}: ${what} moved with the tab (${row0[k].toFixed(2)} → ${r[k].toFixed(2)})`);
           await shot(`topbar-${w}-${t.toLowerCase()}`);
         }
+        return v;
+      });
+    }
+    // below 761 px the bar wraps in rows of one height (the logo is gone below 800 px): a tab switch moves neither the tabs nor
+    // the bar's top, and the bar is as tall as its rows. 750 px: Settings' level switch still fits beside the tabs
+    for (const w of [600, 720, 750]) {
+      await cell(`logo:topbar:${w}`, async () => {
+        const v = [];
+        await resize(w, 800);
+        await load();
+        const r0 = await js(BAR);
+        if (Math.abs(r0.W - w) > 3) return [`the window is ${r0.W} px wide (asked ${w}) — proved nothing`];
+        const all = await narrowBar(`${w} px`, v);
+        if (!all.some((r) => r.rows > 1)) v.push(`the bar never wrapped at ${w} px — proved nothing`);
         return v;
       });
     }
@@ -459,6 +516,25 @@ app.whenReady().then(async () => {
     }
     await reducedMotion(false);
     await setSettings({ morphs: true });
+
+    // the fullest bar: Undo and Stop beside the rest. Last: it trashes an item of the stack's library
+    await cell("logo:topbar:720:full", async () => {
+      const v = [];
+      const lib = (await http("GET", "/library")).json ?? [];
+      const vid = lib.find((i) => !i.isScene && /\.(mp4|webm|mkv)$/i.test(i.videoPath)) ?? lib[0];
+      const gone = lib.find((i) => i !== vid && i.videoPath !== vid?.videoPath);
+      if (!vid || !gone) return ["the stack's library has fewer than two items — proved nothing"];
+      // the undo depth is read on load; Stop follows the backend's wallpaper-changed, so the apply comes with the page open
+      await http("POST", "/library/trash", { items: [gone] });
+      await resize(720, 800);
+      await load();
+      await http("POST", "/apply", { path: vid.videoPath });
+      if (!(await waitFor(async () => (await isDrawn(".topbar [aria-label=Stop]")) && (await isDrawn(".topbar [aria-label=Undo]")), 8000, 200)))
+        return ["Undo and Stop never showed in the top bar — proved nothing"];
+      const all = await narrowBar("720 px Undo + Stop", v, [".topbar [aria-label=Stop]", ".topbar [aria-label=Undo]"]);
+      if (!all.some((r) => r.rows > 1)) v.push("the bar never wrapped — proved nothing");
+      return v;
+    });
   } catch (e) {
     console.log(`FAIL  probe: ${e.stack}`);
     results.push({ name: "probe", v: [e.message] });

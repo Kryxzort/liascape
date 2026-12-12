@@ -219,7 +219,9 @@ docs_only() {
 }
 if command -v nix >/dev/null 2>&1 && [ -f "$root/flake.nix" ]; then devsh="env -u LD_LIBRARY_PATH nix develop -c"; else devsh=""; fi
 ui_cmd=${LAND_AGENT_UI_CMD:-"bash scripts/test-lock.sh $devsh bash -c 'cd app/ui && { [ -e node_modules ] || npm ci --no-audit --no-fund; } && npm run build && npm run lint'"}
-backend_cmd=${LAND_AGENT_BACKEND_CMD:-"bash scripts/test-lock.sh $devsh dotnet build src/backend"}
+# No build server: VBCSCompiler / an MSBuild node outlive the build and keep the caller's open fds (a `flock` around the
+# landing), so the next landing waits on a lock nothing uses. Guard: scripts/test-land-agent.sh § 7c
+backend_cmd=${LAND_AGENT_BACKEND_CMD:-"DOTNET_CLI_USE_MSBUILD_SERVER=0 bash scripts/test-lock.sh $devsh dotnet build src/backend -p:UseSharedCompilation=false -nodeReuse:false"}
 rules_cmd=${LAND_AGENT_RULES_CMD:-"bash scripts/check-rules.sh"}
 checks() {
   if docs_only; then say "docs-only change: no builds"

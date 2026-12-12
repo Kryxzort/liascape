@@ -25,16 +25,24 @@
 # LIASCAPE_LWE_CORE_DIR (install dir of `build`; default <repo>/build/lwe-core).
 #
 # `--nix` first: run inside this repo's flake devShell (cmake + every dep), minus the stray
-# LD_LIBRARY_PATH some shells carry (it breaks native links — .claude/rules/player/core.md).
+# LD_LIBRARY_PATH some shells carry (it breaks native links — .claude/rules/player/core.md). A
+# LIASCAPE_LWE_CORE_DIR the caller sets survives it; unset, the devShell's own value (the read-only store core) stands.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 if [ "${1:-}" = "--nix" ]; then
     shift
     if [ -z "${LWE_IN_NIX_DEVELOP:-}" ]; then
-        exec env -u LD_LIBRARY_PATH LWE_IN_NIX_DEVELOP=1 nix develop "$ROOT" -c bash "$0" "$@"
+        # The devShell sets LIASCAPE_LWE_CORE_DIR to the read-only store core, which would make `build` install
+        # into the store: carry the caller's own value (empty when unset, so the devShell's stands) across the
+        # re-exec in LWE_CALLER_CORE_DIR. Guard: scripts/test-lwe-sh.sh.
+        exec env -u LD_LIBRARY_PATH LWE_IN_NIX_DEVELOP=1 \
+            LWE_CALLER_CORE_DIR="${LIASCAPE_LWE_CORE_DIR:-}" \
+            nix develop "$ROOT" -c bash "$0" "$@"
     fi
 fi
+# the re-exec'd copy has no --nix left: it restores the caller's value over the devShell's
+[ -z "${LWE_CALLER_CORE_DIR:-}" ] || export LIASCAPE_LWE_CORE_DIR="$LWE_CALLER_CORE_DIR"
 PIN="$ROOT/third_party/lwe/PIN"
 PATCH_DIR="$ROOT/patches/lwe"
 
