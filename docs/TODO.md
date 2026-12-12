@@ -379,11 +379,12 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       their heads. Where to look first (not measured yet): whether mpv's stream runs cycles before the bus sink's end
       of the new link is there (the bus's main loop, not its real-time data loop, sets the link up); then start the
       stream heard from its first sample.
-- [ ] The other recording tests in `src/player/tests/api.rs` (the `*_never_skips_bus_cycles` ones, the scene sound
-      ones) record through `record_sink`, whose `pw-record` handles every cycle on a SCHED_OTHER main thread: at
-      quantum 64 on a busy machine it records 10–60 cycles less per run (measured), which they count as the player's
-      lost cycles. Move them to `record_sink_rt` and their verdicts to each node's own count (`lost_cycles`), minding
-      rtkit's burst budget (`common::pw::RT_WAIT`).
+- [ ] The recording tests in `src/player/tests/api.rs` (the `*_never_skips_bus_cycles` ones, the dropout and scene-crash
+      ones) record through `record_sink_rt` now, but their verdicts still count the runs of exact silence the recording
+      shows, and a cycle the recorder itself lost can't be told from the player's. `lost_cycles` (each node's own
+      `xrun_count`) has no times, so it can't excuse or blame one run, and it drops every node that has left the graph
+      (the mpv and scene nodes torn down at each switch, where the race is). Base the verdicts on it: read it before
+      and after the recording and compare per node, or find a source with times (the profiler's per-cycle records).
 - [ ] `src/player/tests/transition.rs::handoff_no_seam` failed once in a whole-suite run ("B's frame went 18 → 23 over
       3.7 ms", allowed 2) and passed its retry and 20 of 20 alone: find out whether B really jumps under load.
 - [ ] `src/player/tests/api.rs::crash_never_touches_other_outputs` failed in two whole-suite runs on a busy machine,

@@ -9363,7 +9363,7 @@ fn scene_worker_exit_never_skips_bus_cycles() {
     let mut c = srv.client();
     require_rt_graph(&pw, &mut c);
     let wav = root.join("sink.wav");
-    let rec = record_sink(&pw, &wav);
+    let rec = record_sink_rt(&pw, &wav);
     std::thread::sleep(Duration::from_millis(500));
     let s1 = common::synthetic_scene("api-exit-s1", &tone_scene(660.0));
     let s2 = common::synthetic_scene("api-exit-s2", &tone_scene(550.0));
@@ -9377,6 +9377,7 @@ fn scene_worker_exit_never_skips_bus_cycles() {
         let to = if i % 2 == 0 { &s2 } else { &s1 };
         switch_and_wait(&mut c, json!({"kind": "scene", "path": s(to)}));
     }
+    let lost = lost_cycles(&pw);
     let (left, runs) = stop_sink_recording(rec, &wav);
     let audible = left.iter().filter(|v| v.abs() > 0.01).count();
     println!(
@@ -9387,7 +9388,7 @@ fn scene_worker_exit_never_skips_bus_cycles() {
     assert!(audible > 48_000, "the recording holds the tones");
     // A worker's stream leaves 1.5–6 ms after its `Quit` (the race, profiled).
     let leaving = Leaving { kind: "worker.stopped", window: (-2.0, 40.0) };
-    assert_no_lost_cycles(&mut c, &left, &runs, leaving, SWITCHES);
+    assert_no_lost_cycles(&mut c, &left, &runs, leaving, SWITCHES, &lost);
 }
 
 /// One full-live fade to `to` (300 ms), waited for `transition.done`, then 600 ms for A's
@@ -9433,7 +9434,7 @@ fn mpv_source_teardown_never_skips_bus_cycles() {
     let red = s(&ensure_clip("tr_red_10s", RED_10S)).to_string();
     let blue = s(&ensure_clip("tr_blue_10s", BLUE_10S)).to_string();
     let wav = root.join("sink.wav");
-    let rec = record_sink(&pw, &wav);
+    let rec = record_sink_rt(&pw, &wav);
     let prof = profile_pw(&pw);
     std::thread::sleep(Duration::from_millis(500));
     let a = create_src(&mut c, json!({"path": red, "loop": true}));
@@ -9446,6 +9447,7 @@ fn mpv_source_teardown_never_skips_bus_cycles() {
         let to = if i % 2 == 0 { &blue } else { &red };
         switch_and_wait(&mut c, json!({"path": to, "loop": true}));
     }
+    let lost = lost_cycles(&pw);
     let (left, runs) = stop_sink_recording(rec, &wav);
     end_profile(&pw, prof, &mut c, &wav);
     let audible = left.iter().filter(|v| v.abs() > 0.01).count();
@@ -9460,7 +9462,7 @@ fn mpv_source_teardown_never_skips_bus_cycles() {
     // before A's `source.teardown` (A's AO deactivating as A is held, then stopped), none
     // after it. A run outside that is plain lateness: counted, not the race.
     let leaving = Leaving { kind: "source.teardown", window: (-55.0, 5.0) };
-    assert_no_lost_cycles(&mut c, &left, &runs, leaving, SWITCHES);
+    assert_no_lost_cycles(&mut c, &left, &runs, leaving, SWITCHES, &lost);
 }
 
 /// The invariant behind the two recordings above, read off the graph: every stream that
@@ -9602,7 +9604,7 @@ fn a_scene_workers_crash_never_drops_another_outputs_tone() {
     let burners = Burners::start(load);
     // Recording from before the video's first sound: `recording_anchor` maps it onto the player's clock.
     let wav = root.join("sink.wav");
-    let rec = record_sink(&pw, &wav);
+    let rec = record_sink_rt(&pw, &wav);
     // Longer than the test's worst case (every wait at its limit: ~200 s), so no loop wrap falls
     // inside an event window: a wrap is gapless only when the file was measured in time
     // (`sources/passes.rs`), and under these burners a measurement can run out and play plain.
@@ -9683,6 +9685,7 @@ fn a_scene_workers_crash_never_drops_another_outputs_tone() {
         }
     }
     std::thread::sleep(Duration::from_millis(300));
+    let lost = lost_cycles(&pw);
     let (left, runs) = stop_sink_recording(rec, &wav);
     drop(burners);
     let log = c.ok("logs", json!({"min_level": "debug", "limit": 100_000}))["events"]
@@ -9697,7 +9700,7 @@ fn a_scene_workers_crash_never_drops_another_outputs_tone() {
         .filter(|(_, t)| events.iter().any(|e| *t >= e.1 - 20.0 && *t <= e.2 + 200.0))
         .collect();
     println!(
-        "sink: {:.1} s recorded, exact-silence runs {runs:?}; inside an event: {at_events:?}",
+        "sink: {:.1} s recorded, exact-silence runs {runs:?}; inside an event: {at_events:?}; graph cycles lost {lost:?}",
         left.len() as f64 / 48_000.0
     );
     assert!(
@@ -9715,7 +9718,11 @@ fn a_scene_workers_crash_never_drops_another_outputs_tone() {
             "{name}: VIRTUAL-1's tone dropped {drops} 10 ms bins as VIRTUAL-2's worker went"
         );
     }
-    assert!(at_events.is_empty(), "bus cycles lost while a worker died or hung: {at_events:?}");
+    assert!(
+        at_events.is_empty(),
+        "bus cycles lost while a worker died or hung: {at_events:?} {}",
+        recorder_note(&lost)
+    );
 }
 
 /// A full-live `align: end` effect
@@ -10023,25 +10030,31 @@ fn classify_runs(
 
 /// The recording tests' verdict on their runs: none at a leaving stream (the race), and no
 /// more than one in ten switches anywhere (plain lateness in a loaded debug run is tolerated
-/// to that extent and printed; a release build on a quiet machine has none).
+/// to that extent and printed; a release build on a quiet machine has none). `lost` ([`lost_cycles`],
+/// read while the recorder still ran) is printed and named in a failure: its counts carry no times, so they
+/// can't excuse any one run.
 fn assert_no_lost_cycles(
     c: &mut Client,
     left: &[f32],
     runs: &[(f64, usize)],
     leaving: Leaving,
     switches: usize,
+    lost: &LostCycles,
 ) {
+    println!("graph cycles lost {lost:?}");
     let classified = classify_runs(c, left, runs, &leaving);
     let at_leaving: Vec<_> = classified.iter().filter(|(_, _, l)| *l).map(|(r, n, _)| (*r, n.clone())).collect();
     assert!(
         at_leaving.is_empty(),
-        "graph cycles lost as a stream left the bus (the deactivation race): {at_leaving:?}"
+        "graph cycles lost as a stream left the bus (the deactivation race): {at_leaving:?} {}",
+        recorder_note(lost)
     );
     assert!(
         runs.len() <= switches / 10,
         "{} runs of exact silence in {switches} switches, none at a leaving stream — a loaded \
-         run, or a new cause: {runs:?}",
-        runs.len()
+         run, or a new cause: {runs:?} {}",
+        runs.len(),
+        recorder_note(lost)
     );
 }
 
@@ -10077,7 +10090,7 @@ fn dropout_analysis_never_skips_bus_cycles() {
     });
     std::thread::sleep(Duration::from_millis(800));
     let wav = root.join("sink.wav");
-    let rec = record_sink(&pw, &wav);
+    let rec = record_sink_rt(&pw, &wav);
     std::thread::sleep(Duration::from_millis(500));
     let t0 = now_ms(&mut c);
     const ANALYSES: usize = 12;
@@ -10092,11 +10105,12 @@ fn dropout_analysis_never_skips_bus_cycles() {
         std::thread::sleep(Duration::from_millis(150));
     }
     std::thread::sleep(Duration::from_millis(300));
+    let lost = lost_cycles(&pw);
     let (left, runs) = stop_sink_recording(rec, &wav);
     let audible = left.iter().filter(|v| v.abs() > 0.01).count();
     println!(
         "F4: {ANALYSES} analyses (done at {done_at:?} s after t0), {:.1} s recorded ({:.1} s \
-         audible): exact-silence runs {runs:?}",
+         audible): exact-silence runs {runs:?}; graph cycles lost {lost:?}",
         left.len() as f64 / 48_000.0,
         audible as f64 / 48_000.0
     );
@@ -10108,8 +10122,9 @@ fn dropout_analysis_never_skips_bus_cycles() {
     assert!(
         runs.len() <= ANALYSES / 4,
         "the analyses skipped graph cycles at the sink: {runs:?} ({} runs in {ANALYSES} \
-         analyses — a fork per decode loses several per analysis)",
-        runs.len()
+         analyses — a fork per decode loses several per analysis) {}",
+        runs.len(),
+        recorder_note(&lost)
     );
 }
 
@@ -14941,14 +14956,25 @@ fn record_sink_rt(pw: &PrivatePw, wav: &Path) -> std::process::Child {
     let rec = record_sink(pw, wav);
     let pid = u64::from(rec.id());
     const KIT: &str = "org.freedesktop.RealtimeKit1";
-    let asked = zbus::blocking::Connection::system().and_then(|conn| {
-        const PATH: &str = "/org/freedesktop/RealtimeKit1";
-        let props = Some("org.freedesktop.DBus.Properties");
-        let max = conn.call_method(Some(KIT), PATH, props, "Get", &(KIT, "MaxRealtimePriority"))?;
-        let prio = i32::try_from(max.body().deserialize::<zbus::zvariant::OwnedValue>()?).unwrap_or(1).max(1) as u32;
-        conn.call_method(Some(KIT), PATH, Some(KIT), "MakeThreadRealtimeWithPID", &(pid, pid, prio))?;
-        Ok(prio)
-    });
+    let ask = || {
+        zbus::blocking::Connection::system().and_then(|conn| {
+            const PATH: &str = "/org/freedesktop/RealtimeKit1";
+            let props = Some("org.freedesktop.DBus.Properties");
+            let max = conn.call_method(Some(KIT), PATH, props, "Get", &(KIT, "MaxRealtimePriority"))?;
+            let prio = i32::try_from(max.body().deserialize::<zbus::zvariant::OwnedValue>()?).unwrap_or(1).max(1) as u32;
+            conn.call_method(Some(KIT), PATH, Some(KIT), "MakeThreadRealtimeWithPID", &(pid, pid, prio))?;
+            Ok(prio)
+        })
+    };
+    // A test that has just started its daemon and player (every graph client asks rtkit once) can find rtkit's burst
+    // budget spent; the window frees up by itself, so ask again for as long as the graph threads are given.
+    let t = Instant::now();
+    let mut asked = ask();
+    while asked.is_err() && common::pw::rtkit_running() && t.elapsed() < common::pw::RT_WAIT {
+        println!("pw-record's thread real-time (rtkit) refused ({asked:?}) {:.1} s in: asking again", t.elapsed().as_secs_f64());
+        std::thread::sleep(Duration::from_secs(2));
+        asked = ask();
+    }
     println!("pw-record's thread real-time (rtkit): {asked:?}");
     rec
 }
@@ -15039,6 +15065,17 @@ fn lost_cycles(pw: &PrivatePw) -> LostCycles {
         }
     }
     (!lost.is_empty()).then(|| lost.into_iter().filter(|(_, n)| *n > 0).collect())
+}
+
+/// For a failure's message: the cycles the recording's own node (`pw-record`) lost in `lost`. Its counts carry no times,
+/// so they can't tell which run is its own: where it lost any, the measurement is contaminated and the run is redone.
+fn recorder_note(lost: &LostCycles) -> String {
+    let n: u64 = lost.iter().flatten().filter(|(name, _)| name.contains("record")).map(|(_, n)| n).sum();
+    match lost {
+        Some(_) if n > 0 => format!("(the recorder lost {n} cycles of its own: the recording is contaminated, run it again)"),
+        Some(_) => "(the recorder lost none)".to_string(),
+        None => "(the graph's lost cycles are not known)".to_string(),
+    }
 }
 
 /// What [`lost_cycles`] found.
