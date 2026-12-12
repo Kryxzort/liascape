@@ -1007,6 +1007,26 @@ mod tests {
         assert!(parts(&d).is_err());
     }
 
+    /// A file replaced whole (temp + rename): the estimator, asking again all the time here, must
+    /// never meet it half-written (a real read then is corrected at the next refresh).
+    fn put(path: &Path, bytes: &[u8]) {
+        let tmp = path.with_extension("tmp-put");
+        std::fs::write(&tmp, bytes).unwrap();
+        std::fs::rename(&tmp, path).unwrap();
+    }
+
+    /// Asks until the answer is `want` (≤ 5 s); returns the last answer.
+    fn wait_for(e: &mut Estimator, dir: &str, want: Need) -> Need {
+        let t = Instant::now();
+        loop {
+            let now = e.need(dir, Instant::now());
+            if now == want || t.elapsed() > Duration::from_secs(5) {
+                return now;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     fn wait_known(e: &mut Estimator, dir: &str) -> Need {
         let t = Instant::now();
         loop {
@@ -1025,7 +1045,7 @@ mod tests {
         let ds = d.to_string_lossy().into_owned();
         let write = |w: u32| {
             let s = json!({"general": {"orthogonalprojection": {"width": w, "height": 1000}}});
-            std::fs::write(d.join("scene.json"), s.to_string()).unwrap();
+            put(&d.join("scene.json"), s.to_string().as_bytes());
         };
         write(1000);
         let mut e = Estimator::new(Duration::ZERO);
@@ -1045,13 +1065,9 @@ mod tests {
         assert_eq!(e.computed(), 1, "unchanged files are not read again");
         // the scene changes (another size and mtime): read again
         write(30000);
-        let t = Instant::now();
-        let mut now = e.need(&ds, Instant::now());
-        while now == first && t.elapsed() < Duration::from_secs(5) {
-            std::thread::sleep(Duration::from_millis(10));
-            now = e.need(&ds, Instant::now());
-        }
-        assert_eq!(now, Need::Known(need_mib(&d).unwrap()));
+        let want = Need::Known(need_mib(&d).unwrap());
+        assert_ne!(want, first, "the change changes the estimate");
+        assert_eq!(wait_for(&mut e, &ds, want), want);
         assert!(e.computed() >= 2);
         // no scene: none to give
         let none = tmp("cache-none").to_string_lossy().into_owned();
@@ -1122,14 +1138,10 @@ mod tests {
         let ds = d.to_string_lossy().into_owned();
         let mut e = Estimator::new(Duration::ZERO);
         let first = wait_known(&mut e, &ds);
-        std::fs::write(d.join("materials/a.tex"), tex(4096)).unwrap();
-        let t = Instant::now();
-        let mut now = e.need(&ds, Instant::now());
-        while now == first && t.elapsed() < Duration::from_secs(3) {
-            std::thread::sleep(Duration::from_millis(10));
-            now = e.need(&ds, Instant::now());
-        }
-        assert_eq!(now, Need::Known(need_mib(&d).unwrap()), "was {first:?}");
+        put(&d.join("materials/a.tex"), &tex(4096));
+        let want = Need::Known(need_mib(&d).unwrap());
+        assert_ne!(want, first, "the change changes the estimate");
+        assert_eq!(wait_for(&mut e, &ds, want), want);
     }
 
     #[test]
