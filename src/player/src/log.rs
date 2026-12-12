@@ -53,7 +53,7 @@ pub enum Level {
 
 /// Correlation id tying together every event of one operation (a transition, a source
 /// load, a worker restart). Serializes as a plain JSON string.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct CorrId(pub String);
 
 /// Filter for `recent()`: all `Some`/non-default fields must match.

@@ -10,6 +10,11 @@ use std::time::Duration;
 use serde_json::{Map, Value, json};
 
 use super::proto::{self, arg_f64, arg_str, bad_request, opt_f64, opt_str};
+use super::schema::{
+    AnimateResult, AutomuteReleaseResult, DestroyResult, EffectsResult, Empty, GetResult,
+    HelloHealth, HelloResult, IdResult, LogsResult, OutboxReadResult, OutputState, PrewarmResult,
+    SetResult, StateClock, StateResult, StopResult, SubscribeResult, TransitionResult,
+};
 use crate::anim::{AnimUnit, Animation, Curve, PropPath};
 use crate::graph::{ApiError, NodeKind, PropType, PropValue, props};
 use crate::headless::OutputInfo;
@@ -20,6 +25,11 @@ use crate::runtime::Runtime;
 use crate::units::{GainSlot, db_to_lin};
 
 type Handler = fn(&mut Runtime, u64, &Value) -> Result<Value, ApiError>;
+
+/// A reply built from its `api::schema` type, so the schema describes exactly what is sent.
+fn reply<T: serde::Serialize>(r: T) -> Result<Value, ApiError> {
+    Ok(serde_json::to_value(r).unwrap_or(Value::Null))
+}
 
 /// Every verb: name, handler, one-line summary (`hello` lists them).
 pub const VERBS: &[(&str, Handler, &str)] = &[
@@ -199,10 +209,18 @@ fn outbox_read(_: &mut Runtime, _: u64, args: &Value) -> Result<Value, ApiError>
     }
     let limit = (limit as usize).min(crate::outbox::OUTBOX_MAX);
     let Some(o) = crate::outbox::global() else {
-        return Ok(json!({"events": [], "last_seq": 0, "dropped_before": null}));
+        return reply(OutboxReadResult {
+            events: Vec::new(),
+            last_seq: 0,
+            dropped_before: None,
+        });
     };
     let p = o.read(after, limit);
-    Ok(json!({"events": p.events, "last_seq": p.last_seq, "dropped_before": p.dropped_before}))
+    reply(OutboxReadResult {
+        events: p.events,
+        last_seq: p.last_seq,
+        dropped_before: p.dropped_before,
+    })
 }
 
 /// `outbox.ack {seq}` → `{}`: everything ≤ seq is stored by the backend.
@@ -211,7 +229,7 @@ fn outbox_ack(_: &mut Runtime, _: u64, args: &Value) -> Result<Value, ApiError> 
     if let Some(o) = crate::outbox::global() {
         o.ack(seq);
     }
-    Ok(json!({}))
+    reply(Empty {})
 }
 
 fn hello(rt: &mut Runtime, _: u64, _: &Value) -> Result<Value, ApiError> {
@@ -248,78 +266,85 @@ fn hello(rt: &mut Runtime, _: u64, _: &Value) -> Result<Value, ApiError> {
         let w = rt.host.render_worker();
         crate::health::hwdec_json(w.is_some(), w.and_then(|w| w.hwdec_interop()))
     };
-    Ok(json!({
-        "version": env!("CARGO_PKG_VERSION"),
-        "pid": std::process::id(),
-        "protocol": 1,
-        "capabilities": caps,
-        "clock": rt.clock_name(),
-        "backend": rt.backend.kind(),
-        "verbs": verb_names(),
+    reply(HelloResult {
+        version: env!("CARGO_PKG_VERSION"),
+        pid: std::process::id(),
+        protocol: super::schema::PROTOCOL,
+        capabilities: caps,
+        clock: rt.clock_name(),
+        backend: rt.backend.kind(),
+        verbs: verb_names(),
         // `pid` is this compositor (the supervisor's child when supervised).
-        "supervisor_pid": rt.supervised.as_ref().map(|s| s.pid),
-        "restart": rt.restart_event,
+        supervisor_pid: rt.supervised.as_ref().map(|s| s.pid),
+        restart: rt.restart_event.clone(),
         // `{reason, detail}` while a worker couldn't load the scene renderer (`worker::renderer`; no
         // `scene` capability then), else null: the backend greys every scene with the reason
-        "scene_renderer_missing": crate::worker::renderer::missing_json(),
+        scene_renderer_missing: crate::worker::renderer::missing_json(),
         // `{reason, mode, phase, sources, free_mib, needed_mib, since_ms}` while the low-VRAM hold
         // keeps wallpapers from playing (`Runtime::vram_hold_json`), else null: the backend says why
         // (`vram.held` / `vram.released` follow it live)
-        "vram_hold": rt.vram_hold_json(),
+        vram_hold: rt.vram_hold_json(),
         // `{program, from, to, reason}` while `switch` mode's lighter item plays in a held one's
         // place (`Runtime::vram_switch_json`; `vram.switched` / `vram.switch_ended` live), else null
-        "vram_switch": rt.vram_switch_json(),
+        vram_switch: rt.vram_switch_json(),
         // which optional pieces work here, and why not (crate::health) — the backend's warning icons
-        "health": {
-            "effects": crate::health::effects_json(rt.cat.dir(), rt.cat.ids().len()),
-            "vram": crate::health::vram_cached(),
-            "hwdec_interop": hwdec,
-            "scenes": crate::health::scenes_json(rt.scenes_available()),
-            "cover": rt.cover.health(),
-            "automute": crate::health::automute_json(rt.automute.env, rt.automute_capable()),
-            "bus": crate::health::bus_json(
+        health: HelloHealth {
+            effects: crate::health::effects_json(rt.cat.dir(), rt.cat.ids().len()),
+            vram: crate::health::vram_cached(),
+            hwdec_interop: hwdec,
+            scenes: crate::health::scenes_json(rt.scenes_available()),
+            cover: rt.cover.health(),
+            automute: crate::health::automute_json(rt.automute.env, rt.automute_capable()),
+            bus: crate::health::bus_json(
                 rt.audio.down_reason.as_deref(),
                 rt.audio.bus.as_ref().map(|b| b.info()).as_ref(),
             ),
-            "realtime": crate::health::realtime_json(rt.audio.rt_info().as_ref()),
+            realtime: crate::health::realtime_json(rt.audio.rt_info().as_ref()),
         },
-    }))
+    })
 }
 
 fn state(rt: &mut Runtime, _: u64, _: &Value) -> Result<Value, ApiError> {
-    let outputs: Vec<Value> = rt
+    let outputs: Vec<OutputState> = rt
         .backend
         .outputs()
-        .iter()
-        .map(|o| {
+        .into_iter()
+        .map(|o| OutputState {
             // `pending`: the restored source its layer shows at its `Ready` (else null).
-            json!({"name": o.name, "width": o.width, "height": o.height, "hz": o.hz,
-                   "refresh_mhz": o.refresh_mhz, "pending": rt.pending_on(&o.name)})
+            pending: rt.pending_on(&o.name).map(str::to_string),
+            name: o.name,
+            width: o.width,
+            height: o.height,
+            hz: o.hz,
+            refresh_mhz: o.refresh_mhz,
         })
         .collect();
-    Ok(json!({
-        "graph": rt.graph.snapshot(),
-        "transitions": rt.tr.status(),
+    reply(StateResult {
+        graph: rt.graph.snapshot(),
+        transitions: rt.tr.status(),
         // Every program (`recipes::program`)
-        "programs": rt.programs.status(),
-        "clock": {"mode": rt.clock_name(), "now_ms": rt.now().as_secs_f64() * 1000.0},
-        "outputs": outputs,
-        "backend": rt.backend.kind(),
-        "sources": rt.host.ids(),
-        "parked": rt.parked.as_ref().map(|p| p.id.clone()),
+        programs: rt.programs.status(),
+        clock: StateClock {
+            mode: rt.clock_name(),
+            now_ms: rt.now().as_secs_f64() * 1000.0,
+        },
+        outputs,
+        backend: rt.backend.kind(),
+        sources: rt.host.ids(),
+        parked: rt.parked.as_ref().map(|p| p.id.clone()),
         // Every scene source's worker (the `workers` probe's entries).
-        "workers": rt.host.workers_info(),
+        workers: rt.host.workers_info(),
         // The covered Signal's source, each output's cover, the hold.
-        "cover": rt.cover_state(),
+        cover: rt.cover_state(),
         // The low-VRAM hold (`hello.vram_hold`), else null; `switch` mode's lighter item
         // (`hello.vram_switch`), else null.
-        "vram_hold": rt.vram_hold_json(),
-        "vram_switch": rt.vram_switch_json(),
-    }))
+        vram_hold: rt.vram_hold_json(),
+        vram_switch: rt.vram_switch_json(),
+    })
 }
 
 fn effects(rt: &mut Runtime, _: u64, _: &Value) -> Result<Value, ApiError> {
-    Ok(json!({ "ids": rt.cat.ids() }))
+    reply(EffectsResult { ids: rt.cat.ids() })
 }
 
 fn logs(_: &mut Runtime, _: u64, args: &Value) -> Result<Value, ApiError> {
@@ -340,7 +365,9 @@ fn logs(_: &mut Runtime, _: u64, args: &Value) -> Result<Value, ApiError> {
     let limit = opt_f64(args, "limit")?
         .unwrap_or(200.0)
         .clamp(1.0, 10_000.0) as usize;
-    Ok(json!({ "events": log::recent(&filter, limit) }))
+    reply(LogsResult {
+        events: log::recent(&filter, limit),
+    })
 }
 
 fn probe(rt: &mut Runtime, _: u64, args: &Value) -> Result<Value, ApiError> {
@@ -371,7 +398,7 @@ fn subscribe(rt: &mut Runtime, client: u64, args: &Value) -> Result<Value, ApiEr
     }
     let subs = c.subs.clone();
     rt.tap.set_topics(rt.server.topics());
-    Ok(json!({ "topics": subs }))
+    reply(SubscribeResult { topics: subs })
 }
 
 // ---------------------------------------------------------------- graph verbs
@@ -434,7 +461,7 @@ fn create(rt: &mut Runtime, _: u64, args: &Value) -> Result<Value, ApiError> {
         let acts = rt.programs.configure(&id, &mut rt.graph);
         rt.run_program_actions(acts);
     }
-    Ok(json!({ "id": id }))
+    reply(IdResult { id })
 }
 
 /// For every way an effect id gets in (`transition`, `create`, `set`): a non-empty
@@ -478,7 +505,9 @@ fn destroy(rt: &mut Runtime, _: u64, args: &Value) -> Result<Value, ApiError> {
     // A source is ramped out first if it can be heard (core invariant); `ramp_ms` says
     // how long until it's gone (0 = gone now).
     let ramp = rt.retire(id);
-    Ok(json!({ "ramp_ms": ramp.as_secs_f64() * 1000.0 }))
+    reply(DestroyResult {
+        ramp_ms: ramp.as_secs_f64() * 1000.0,
+    })
 }
 
 /// The node kind a broadcast alias addresses — `srcs:*`, `cur:*`, `out:*`, `lay:*:main`,
@@ -518,7 +547,9 @@ fn set(rt: &mut Runtime, _: u64, args: &Value) -> Result<Value, ApiError> {
         && rt.graph.resolve(node_ref).is_empty()
     {
         crate::graph::Graph::typed_for_set(kind, prop, value)?;
-        return Ok(json!({ "targets": [] }));
+        return reply(SetResult {
+            targets: Vec::new(),
+        });
     }
     let targets = rt.graph.set_json(&PropPath(path.to_string()), value)?;
     // A layer given content (or emptied) stops waiting for a restored source.
@@ -537,13 +568,13 @@ fn set(rt: &mut Runtime, _: u64, args: &Value) -> Result<Value, ApiError> {
             rt.run_program_actions(acts);
         }
     }
-    Ok(json!({ "targets": targets }))
+    reply(SetResult { targets })
 }
 
 fn get(rt: &mut Runtime, _: u64, args: &Value) -> Result<Value, ApiError> {
     let path = arg_str(args, "path")?;
     let v = rt.graph.get(&PropPath(path.to_string()))?;
-    Ok(json!({ "value": v.to_json() }))
+    reply(GetResult { value: v.to_json() })
 }
 
 fn parse_curve(s: &str) -> Result<Curve, ApiError> {
@@ -610,7 +641,10 @@ fn animate(rt: &mut Runtime, _: u64, args: &Value) -> Result<Value, ApiError> {
             });
         }
         crate::graph::Graph::typed_for_set(kind, prop, &json!(to))?;
-        return Ok(json!({ "corr": log::new_corr("an"), "targets": [] }));
+        return reply(AnimateResult {
+            corr: log::new_corr("an").0,
+            targets: Vec::new(),
+        });
     }
     if targets.is_empty() {
         return Err(ApiError {
@@ -688,7 +722,10 @@ fn animate(rt: &mut Runtime, _: u64, args: &Value) -> Result<Value, ApiError> {
         Some(corr.clone()),
         json!({ "path": path, "targets": targets, "to": to, "duration_ms": dur }),
     );
-    Ok(json!({ "corr": corr, "targets": targets }))
+    reply(AnimateResult {
+        corr: corr.0,
+        targets,
+    })
 }
 
 // ---------------------------------------------------------------- recipes
@@ -708,7 +745,11 @@ fn transition(rt: &mut Runtime, _: u64, args: &Value) -> Result<Value, ApiError>
     // wallpaper (`Runtime::transition_parked`); never refused, so a rotation can't spin.
     if req.outputs.starts_with("out:") && rt.graph.ids_of(NodeKind::Output).is_empty() {
         let (corr, to) = rt.transition_parked(req)?;
-        return Ok(json!({ "corr": corr, "to": to, "parked": true }));
+        return reply(TransitionResult {
+            corr: corr.0,
+            to: Some(to),
+            parked: Some(true),
+        });
     }
     // Over layers that may still wait for a restored source (`Runtime::start_switch`).
     let (outputs, end) = (req.outputs.clone(), req.align == Align::End);
@@ -724,7 +765,11 @@ fn transition(rt: &mut Runtime, _: u64, args: &Value) -> Result<Value, ApiError>
         .into_iter()
         .find(|s| s.corr == corr)
         .map(|s| s.to);
-    Ok(json!({ "corr": corr, "to": to }))
+    reply(TransitionResult {
+        corr: corr.0,
+        to,
+        parked: None,
+    })
 }
 
 fn cancel(rt: &mut Runtime, _: u64, args: &Value) -> Result<Value, ApiError> {
@@ -733,7 +778,7 @@ fn cancel(rt: &mut Runtime, _: u64, args: &Value) -> Result<Value, ApiError> {
     rt.tr.cancel(&corr, &mut rt.graph, &mut rt.anim, now)?;
     rt.stash_tr_events();
     rt.refresh_srcs();
-    Ok(json!({}))
+    reply(Empty {})
 }
 
 // ---------------------------------------------------------------- programs
@@ -828,11 +873,15 @@ fn scene_prewarm(rt: &mut Runtime, _: u64, args: &Value) -> Result<Value, ApiErr
             hint: "restart the player to ask for more; a scene applied plays without it".into(),
         });
     }
-    Ok(json!({ "queued": asked == Asked::Queued }))
+    reply(PrewarmResult {
+        queued: asked == Asked::Queued,
+    })
 }
 
 fn automute_release(rt: &mut Runtime, _: u64, _: &Value) -> Result<Value, ApiError> {
-    Ok(json!({ "released": rt.automute_release() }))
+    reply(AutomuteReleaseResult {
+        released: rt.automute_release(),
+    })
 }
 
 // ---------------------------------------------------------------- capture
@@ -914,12 +963,12 @@ fn capture_placeholder(_: &mut Runtime, _: u64, _: &Value) -> Result<Value, ApiE
 fn stop(rt: &mut Runtime, _: u64, _: &Value) -> Result<Value, ApiError> {
     let instant = rt.stepped();
     let ids = rt.stop_all(instant);
-    Ok(json!({ "stopping": ids }))
+    reply(StopResult { stopping: ids })
 }
 
 fn quit(rt: &mut Runtime, _: u64, _: &Value) -> Result<Value, ApiError> {
     rt.begin_quit("quit");
-    Ok(json!({}))
+    reply(Empty {})
 }
 
 fn step_placeholder(_: &mut Runtime, _: u64, _: &Value) -> Result<Value, ApiError> {
@@ -967,7 +1016,9 @@ fn add_output(rt: &mut Runtime, _: u64, args: &Value) -> Result<Value, ApiError>
         h.set_position(&name, pos.0.unwrap_or(0.0), pos.1.unwrap_or(0.0))?;
     }
     rt.apply_output_changes();
-    Ok(json!({ "id": format!("out:{name}") }))
+    reply(IdResult {
+        id: format!("out:{name}"),
+    })
 }
 
 fn remove_output(rt: &mut Runtime, _: u64, args: &Value) -> Result<Value, ApiError> {
@@ -978,7 +1029,7 @@ fn remove_output(rt: &mut Runtime, _: u64, args: &Value) -> Result<Value, ApiErr
         .ok_or_else(headless_err)?
         .remove(gfx, &name)?;
     rt.apply_output_changes();
-    Ok(json!({}))
+    reply(Empty {})
 }
 
 /// A virtual pointer over a headless output (what the Wayland backend's
@@ -1008,5 +1059,5 @@ fn headless_cover(rt: &mut Runtime, _: u64, args: &Value) -> Result<Value, ApiEr
         .as_headless_mut()
         .ok_or_else(headless_err)?
         .set_cover(&name, &state, app_id, pid)?;
-    Ok(json!({}))
+    reply(Empty {})
 }

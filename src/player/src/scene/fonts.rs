@@ -129,7 +129,7 @@ pub fn requested(scene: &Value) -> Vec<String> {
 }
 
 /// A system font the scene asks for that this machine shows with another family.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct StandIn {
     /// The family the scene asks for ("Consolas").
     pub font: String,

@@ -109,6 +109,10 @@ programs in [recipes.md](recipes.md); snapshot and supervisor in [persistence.md
   `tests/automute.rs::automute_spawns_no_processes`.
 
 ## Command API (`src/player/src/api/`, `src/player/src/ctl.rs`)
+- Build a verb's reply from its `api::schema` struct (`handlers.rs` `reply`), never a `json!` beside it; a new verb gets
+  its args and result there and a row in `handler_args_match_the_schema`. A changed reply, event, arg or property
+  regenerates the committed schema (`LIASCAPE_WRITE_API_SCHEMA=1`) and runs `scripts/test-player-api-schema.sh`.
+  Guard: `src/player/tests/api_schema.rs::api_schema_is_current`.
 - Every error reply carries a `hint` saying what to do next.
 - Flush the event tap before every reply: events a command causes arrive before its reply.
 - A `set`/`animate` on a broadcast alias (`srcs:*`) matching nothing is still type-checked and succeeds with `targets: []` — only an unknown connector or concrete id is `no_such_node`.
