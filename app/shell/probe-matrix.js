@@ -22,7 +22,9 @@ const { withToken, authHeaders } = require("./api-auth"); // the backend's API t
 const MO = require("./motion-off"); // motion off: only opacity changes, nothing moves, appear / leave fade
 const { thermalGate } = require("./thermal-gate"); // new cells wait while the system SSD is hot (test-ui-matrix.sh)
 // a failed cell's last actions, console, failed requests, screenshot and DOM, saved to <LIASCAPE_OUT>/failures/<cell>/ (failure-recorder.js)
-const rec = require("./failure-recorder").create({ out: E.LIASCAPE_OUT });
+const { create: createRecorder, redact } = require("./failure-recorder");
+require("./failure-recorder").redactConsole(); // the run log carries no API token (a failed request's address has one)
+const rec = createRecorder({ out: E.LIASCAPE_OUT });
 const K = JSON.parse(E.LIASCAPE_CLIPS); // library videoPaths of k1..k4 (k4 is the short one)
 const OUT = E.LIASCAPE_OUT;
 const ONLY = E.LIASCAPE_ONLY ? new RegExp(E.LIASCAPE_ONLY) : null;
@@ -4972,7 +4974,7 @@ if (E.LIASCAPE_MATRIX_TEST_HANG === "1") {
 // check. Present only with LIASCAPE_MATRIX_TEST_FAIL=1; mx:recPass is its passing neighbour (it must leave no files).
 // Guard: scripts/test-failure-recorder.sh
 if (E.LIASCAPE_MATRIX_TEST_FAIL === "1") {
-  C["mx:recFail"] = { states: ["idle"], noSwitch: true, async run() {
+  C["mx:recFail"] = { states: ["idle"], noSwitch: true, async run(c) {
       await js("window.__recFirst = 1");
       for (let i = 0; i < 25; i++) await sleep(3);
       await js(`console.error("recorder marker: the page complained")`);
@@ -5387,7 +5389,8 @@ async function fuzzMain() {
 
 app.whenReady().then(async () => {
   const wr0 = session.defaultSession.webRequest;
-  wr0.onCompleted({ urls: ["<all_urls>"] }, (d) => { rec.noteHttp(d); httpLog.push({ url: d.url, method: d.method, status: d.statusCode, t: Date.now() }); for (const f of httpDone) f(d); });
+  wr0.onCompleted({ urls: ["<all_urls>"] }, (d) => { rec.noteHttp(d); httpLog.push({ url: redact(d.url), // the API token rides in some addresses; httpLog feeds cells.jsonl and the run log
+     method: d.method, status: d.statusCode, t: Date.now() }); for (const f of httpDone) f(d); });
   wr0.onCompleted = () => { throw new Error("webRequest.onCompleted would replace the run's httpLog: add a function to httpDone instead"); };
   // SHOWN (on the private Xvfb — nothing reaches the session's display) and focused, like the real app: a
   // hidden window renders no frames — requestAnimationFrame never fires, so framer-motion/WAAPI animations

@@ -229,6 +229,7 @@ const libItemByTitle = async (t) => ((await http("GET", "/library")).json || [])
 
 let win;
 // a failed cell's last actions, console, failed requests, screenshot and DOM go to <LIASCAPE_OUT>/failures/<cell>/ (failure-recorder.js)
+require("./failure-recorder").redactConsole(); // the log carries no API token (a tile's address has one)
 const rec = require("./failure-recorder").create({ out: process.env.LIASCAPE_OUT });
 const js = (code) => win.webContents.executeJavaScript(code);
 const PAGE = `window.__sb = {

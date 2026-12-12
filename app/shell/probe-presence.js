@@ -203,12 +203,16 @@ app.whenReady().then(async () => {
   win = new BrowserWindow({ show: true, useContentSize: true, width: 1000, height: 800, webPreferences: { backgroundThrottling: false } });
   const results = [];
   const { listing } = require("./cell-list");
-  const cell = async (name, fn) => {
+  // `prereqOf`: the cell whose setup this one is (lib:trash's deletion is what lib:undo undoes). Selecting only that one runs this
+  // too, and it speaks only if it fails: else the selection would run no cell and pass. Guard: --probe probe-presence.js lib:undo
+  const cell = async (name, fn, { prereqOf } = {}) => {
     if (listing(name)) return;
-    if (ONLY && !ONLY.test(name)) return;
+    const selected = !ONLY || ONLY.test(name);
+    if (!selected && !(prereqOf && ONLY.test(prereqOf))) return;
     await cellGate();
     let v;
     try { v = await fn(); } catch (e) { v = [`ERROR ${e.message}`]; }
+    if (!selected && !v.length) return;
     results.push({ name, v });
     console.log(`${v.length ? "FAIL" : "PASS"}  ${name}`);
     for (const x of v) console.log(`        - ${x}`);
@@ -250,7 +254,7 @@ app.whenReady().then(async () => {
           : [...MO.judge("the deleted card", r.out.t, { leave: true }), ...jump("the next card", r.out.n, at)];
         console.log(`        deleted card ${MO.brief(r.out.t)}; animated: ${r.props.join(", ") || "nothing"}`);
         return [...v, ...propsOk(r.props, on)];
-      });
+      }, { prereqOf: `lib:undo${sfx}` });
       if (!(undoable || listing.on()) || sfx === ":reduced") return undoable;
       await cell(`lib:undo${sfx}`, async () => {
         const { t, n } = undoable;

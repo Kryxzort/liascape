@@ -325,6 +325,9 @@ stamp() {  # <head> <label> <the run's arguments…>
 }
 # A probe run of named cells (--only) passed only if every cell the regex names printed its PASS: a probe that exits 0 after
 # its first cell, or skips one, proves nothing for the rest. The names are the probe's own list (arm-cell-counts.py --names).
+# $ran_exempt (one cell a line): cells that failed in this run and passed run again alone, so the log has no PASS for them.
+# Guard: scripts/test-land-agent.sh § 5c (a failed cell beside a cell that never ran)
+ran_exempt=""
 selected_ran() {  # <log> <probe> <the run's arguments…>
   local log=$1 probe=$2 only="" a prev=""; shift 2
   for a in "$@"; do [ "$prev" != --only ] || only=$a; prev=$a; done
@@ -333,6 +336,7 @@ selected_ran() {  # <log> <probe> <the run's arguments…>
   names=$(python3 -I "$root/scripts/arm-cell-counts.py" --names "$probe" "$only" "$wt" 2>&1) \
     || die "can't tell which cells '$only' selects in $probe: $names"
   while IFS= read -r c; do
+    [ -z "$ran_exempt" ] || ! grep -qxF -- "$c" <<<"$ran_exempt" || continue
     sed -nE 's/^PASS +//p' "$log" | grep -qxF -- "$c" || missing+="${missing:+, }$c"
   done <<<"$names"
   [ -z "$missing" ] || die "$probe exited 0 but printed no PASS for ${missing} (of the cells '$only' selects; $log): a run that stopped early or skipped a cell proves nothing for it"
@@ -398,6 +402,8 @@ $real"
     flakes+="${flakes:+, }${probe:+$probe }$c"
     FLAKE_LOG="$state/flakes.tsv" bash "$root/scripts/flake-log.sh" add landing "${head:0:12}" "${probe:-probe-matrix.js}" "$c" | sed 's/^/land-agent: /'
   done < <(printf '%s' "$flaky")
+  # the cells that failed passed alone; every other selected cell must have printed its PASS in the run, as on the direct path
+  if [ -n "$probe" ]; then ran_exempt=$flaky; selected_ran "$log" "$probe" "$@"; ran_exempt=""; fi
   : > "$(stamp "$head" "$label" "$@")"
 }
 # A sweep: the branch edits set-up every cell of a probe names (a helper or constant they share; a line of the cell

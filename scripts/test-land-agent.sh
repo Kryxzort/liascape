@@ -101,15 +101,25 @@ case " $* " in
     # each selected cell runs, in the order given; PX_LEAVES=<cell>: that cell, run before, leaves state that fails the rerun one
     k=0; f=0; ran=""; IFS='|' read -ra sel <<<"$only"
     for c in "${sel[@]}"; do
+      # PX_FAILFIRST: a selection of several cells fails its first and never runs its last (no PASS, no FAIL); alone each passes
+      if [ -n "${PX_FAILFIRST:-}" ] && [ "${#sel[@]}" -gt 1 ]; then
+        [ "$c" != "${sel[-1]}" ] || continue
+        [ "$k$f" != 00 ] || { echo "FAIL  $c"; f=$((f + 1)); continue; }
+      fi
       [ -z "${PX_FIRSTONLY:-}" ] || [ "$k" = 0 ] || break
       if [ "$c" = "$last" ] && [ -n "${PX_LEAVES:-}" ] && [[ "|$ran|" = *"|$PX_LEAVES|"* ]]; then echo "FAIL  $c"; f=$((f + 1)); else echo "PASS  $c"; k=$((k + 1)); fi
       ran+="|$c"
     done
     echo "STUB pass=$k fail=$f"; [ $f = 0 ]; exit ;;
   # a plan's probe entry (PX_SEL = its --only, `-` every cell; PX_NOCELL: the --only matched no cell; PX_FIRSTONLY: it
-  # exits after its first cell)
+  # exits after its first cell; PX_FAILFIRST: a selection of several cells fails its first and never runs its last)
   *" --probe "*) [ -z "${PX_WHOLE:-}" ] || { echo "PROBE_PREVIEW $PX_WHOLE"; exit 0; }
     [ -z "${PX_NOCELL:-}" ] || { echo "STUB pass=0 fail=0"; exit 0; }
+    if [ -n "${PX_FAILFIRST:-}" ] && [ "${PX_SEL:--}" != - ]; then
+      IFS='|' read -ra sel <<<"$(printf '%s' "$PX_SEL" | sed -E 's/^\^\(?//; s/\)?\$$//; s/\\//g')"
+      if [ "${#sel[@]}" -gt 1 ]; then echo "FAIL  ${sel[0]}"; echo "        - a stub violation"
+        for c in "${sel[@]:1:${#sel[@]}-2}"; do echo "PASS  $c"; done; echo "STUB pass=$((${#sel[@]} - 2)) fail=1"; exit 1; fi
+    fi
     # an anchored --only (a sweep's first and last cells: ^(first|last)$, ^name$ for one) names those cells
     k=0; if [ "${PX_SEL:--}" = - ]; then echo "PASS  lib:click"; k=1; else IFS='|' read -ra sel <<<"$(printf '%s' "$PX_SEL" | sed -E 's/^\^\(?//; s/\)?\$$//; s/\\//g')"
       for c in "${sel[@]}"; do [ -z "${PX_FIRSTONLY:-}" ] || [ "$k" = 0 ] || break
@@ -186,7 +196,11 @@ stubprobe app/shell/probe-presence.js bar:remove </dev/null
 echo 'export {};' > app/ui/src/components/PlaylistBar.tsx
 echo '// the outside-link rules (probe-sidebar preview:ytLink)' > app/shell/outside-links.js
 cat > app/shell/probe-cells.js <<'X'
+const { app } = require("electron");
+const { listing } = require("./cell-list");
+const load = async () => {}, click = async () => {}, check = () => {};
 const cell = async (name, fn) => {
+  if (listing(name)) return;
   console.log(name, await fn());
 };
 const STUB = `
@@ -215,6 +229,7 @@ app.whenReady().then(async () => {
     };
     run();
   });
+  app.exit(0);
 });
 X
 cat > app/shell/probe-matrix.js <<'X'
@@ -690,6 +705,15 @@ land "$U" --skip-review "case 5d" --skip-matrix "nightly run"
   || bad "--skip-matrix full: $(grep '^matrix\|^entry' "$T/steps") / $out"
 [ $code = 0 ] && [ "$(git -C "$R" log -1 --format=%s lp-player)" = "Change The Store Once More" ] && ok "the full-verdict change lands under --skip-matrix" \
   || bad "--skip-matrix full landing: exit $code: $out"
+
+# a failed cell passes alone, but another cell the probe was asked for never ran: the rerun of the failed one stands for it only
+K4=$R/.claude/worktrees/agent-k4; mkagent agent-k4
+echo '// k4' >> "$K4/app/ui/src/components/PlaylistBar.tsx"; commit_in "$K4" "Calm The Playlist Bar" app/ui/src/components/PlaylistBar.tsx
+k4base=$(tip)
+rm -f "$T"/state/matrix-*.ok
+PX_FAILFIRST=1 land "$K4" --skip-review "case 5c: a failed cell and a cell that never ran"
+[ $code != 0 ] && grep -q 'no PASS for' <<<"$out" && grep -q 'perf:dockRepaint' <<<"$out" && [ "$(tip)" = "$k4base" ] && ! grep -q '^coderabbit' "$T/steps" \
+  && ok "a failed cell that passes alone doesn't stand for a selected cell that printed no PASS" || bad "k4: exit $code: $out"
 
 # ---- 5e. a failed cell run again alone: which landings a rerun may stand for ----
 E=$R/.claude/worktrees/agent-flakes; mkagent agent-flakes

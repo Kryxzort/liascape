@@ -107,4 +107,12 @@ function create({ out, max = 20, now = Date.now } = {}) {
   }
   return { fn, group, wrap, attach, noteHttp, begin, end, capture, save, dir, slug };
 }
-module.exports = { create, redact, slug };
+// A probe prints what the page showed (an <img>'s address carries the token): its console lines go through `redact` too, so a
+// run's log and the cells.jsonl hold none. Guard: scripts/test-failure-recorder.sh
+function redactConsole(c = console) {
+  for (const k of ["log", "info", "warn", "error"]) {
+    const was = c[k].bind(c);
+    c[k] = (...a) => was(...a.map((x) => (typeof x === "string" ? redact(x) : x)));
+  }
+}
+module.exports = { create, redact, redactConsole, slug };

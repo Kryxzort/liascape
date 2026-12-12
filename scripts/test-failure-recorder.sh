@@ -56,8 +56,19 @@ head -c 8 "$F/screen.png" 2>/dev/null | od -An -c | grep -q "P   N   G"; check "
 grep -q "<html" "$F/dom.html" 2>/dev/null && grep -q 'class="app"' "$F/dom.html"; check "dom.html is the page's document" $?
 leaked=$(grep -raoE '.{0,30}token=[A-Za-z0-9_-]{8,}' "$F" 2>/dev/null | grep -v 'token=REDACTED$'); check "the API token is in no saved file" "$([ -z "$leaked" ] && echo 0 || echo 1)" "$(echo "$leaked" | head -3 | cut -c1-200)"
 grep -rqa "token=REDACTED" "$F/network.json"; check "network.json shows the address with the token blanked" $?
+jq -e 'select(.control == "mx:recFail") | .result == "FAIL"' "$OUT/cells.jsonl" >/dev/null 2>&1; check "the guard cell reached its deliberate check (FAIL, not ERROR)" $?
+leaked=$(grep -raoE '.{0,30}token=[A-Za-z0-9_-]{8,}' "$OUT/cells.jsonl" "$T/run.log" 2>/dev/null | grep -v 'token=REDACTED$'); check "the API token is in neither cells.jsonl nor the run's log" "$([ -z "$leaked" ] && echo 0 || echo 1)" "$(echo "$leaked" | head -3 | sed -E 's/token=[A-Za-z0-9_-]+/token=…/' | cut -c1-200)"
 jq -e 'select(.control == "mx:recFail") | .violations | any(test("TOKEN VISIBLE")) | not' "$OUT/cells.jsonl" >/dev/null 2>&1; check "the page shows no API token, so screen.png cannot" $?
 jq -e 'select(.control == "mx:recFail") | .failure == "failures/idle_mx_recFail"' "$OUT/cells.jsonl" >/dev/null 2>&1; check "cells.jsonl names the failure's folder" $?
+
+# a probe's own diagnostic lines (probe-sidebar prints the address of the tile a pick shows, which carries the token) leave it out of
+# the run's log too: one sidebar cell that prints one, its whole log scanned
+OUT2=$T/out2
+env -u LIASCAPE_TEST_LOCK_HELD LIASCAPE_TEST_LOCK="$T/lock" LIASCAPE_MATRIX_OUT="$OUT2" \
+  bash "$ROOT/scripts/test-ui-matrix.sh" --no-build --ui-dir "$T/ui" --jobs 1 --probe probe-sidebar.js --only '^lib:sceneFile:pick$' >"$T/run2.log" 2>&1
+grep -q '^PASS  lib:sceneFile:pick$' "$T/run2.log"; check "the sidebar probe's pick cell ran and passed" $?
+grep -q 'picked: .*img' "$T/run2.log"; check "its log carries the diagnostic line with the tile's address" $?
+leaked=$(grep -aoE '.{0,30}token=[A-Za-z0-9_-]{8,}' "$T/run2.log" 2>/dev/null | grep -v 'token=REDACTED$'); check "the API token is in no line of the probe's run log" "$([ -z "$leaked" ] && echo 0 || echo 1)" "$(echo "$leaked" | head -2 | sed -E 's/token=[A-Za-z0-9_-]+/token=…/' | cut -c1-200)"
 
 echo "RESULT pass=$pass fail=$fail"
 [ "$fail" = 0 ]
