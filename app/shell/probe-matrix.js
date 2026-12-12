@@ -1425,6 +1425,8 @@ for (const [name, fromIdx, toIdx] of [["lastToSecond", -1, 1], ["firstToEnd", 0,
   const plan = (c) => { const s = c.before.ps?.videoPaths || []; const f = fromIdx < 0 ? s.length + fromIdx : fromIdx, t = toIdx < 0 ? s.length + toIdx : toIdx; return { s, f, t, want: moved(s, f, t) }; };
   C[`playlistBarDrag:${name}`] = { states: PL_STATES, async run(c) {
       const { s, f, t, want } = plan(c); c.want = want;
+      // one item to drag onto itself is a click (it plays that item), not a drag: the fuzz reaches this after removals leave 2 items
+      if (f === t) return c.skip = `${name} needs the two items apart (${s.length} in the playlist: the drag is a click, which plays that item)`;
       await playlistBarDrag(TITLE(s[f]), TITLE(s[t]));
       c.uiPlaylistBar = await playlistBarTitles();
     }, check(c) {
