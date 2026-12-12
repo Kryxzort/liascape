@@ -50,6 +50,11 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
          playlist would then reopen its item instead of keeping its position); the render worker's extra lanes started in
          the background.
        - A real scene's load is item 1.
+55. [ ] probe-import `import:settings` failed once in a whole run of probe-import (the probe-selection stack's landing,
+       2 jobs, SSD near 80 °C): motion on, "Add folder" went back down on its way up (y 423.6 → … 372.1, then 423.6
+       again) and ran past the card's bottom edge in 7 frames, as if its entrance restarted mid-rise. It passed 4 of 4
+       alone, twice on the stack's head and twice on lp-player. Find whether a re-render remounts the button (the
+       watched-folder list's refresh) or the cell samples during the dialog's own entrance; fix whichever it is.
 4. [ ] (owner) Browse feels slow: the rest, now that the card pictures wait on neither the resolver nor each other
        (`scripts/test-card-pictures.sh`, matrix `browse:gifAfterStill`), a search's way back and a search made again
        show the list kept from lately (probe-steam `browse:recent`) and the placeholders ask nothing in a search's typing
