@@ -51,6 +51,9 @@ const MAX_LOOSE_FILES: usize = 20_000;
 /// LWE's `FIF_MP4` (FreeImage's WEBP slot) and `TextureFlags_Video`.
 const FIF_MP4: i32 = 35;
 const FLAG_VIDEO: u32 = 32;
+/// A folder whose read panics: the panic recovery's test.
+#[cfg(test)]
+const PANICS: &str = "vram-est-panics";
 
 /// One texture's video memory as LWE uploads it.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -171,7 +174,15 @@ pub fn tex_size(r: &mut (impl Read + Seek), len: u64) -> io::Result<TexSize> {
                 return Err(bad("mip data runs past the texture"));
             }
             r.seek(SeekFrom::Start(at + stored))?;
-            bytes += if fif != -1 { w * h * 4 } else { uncompressed };
+            // a corrupt header can name sizes no card holds: an error, never an overflow
+            let mip = if fif != -1 {
+                w.checked_mul(h).and_then(|p| p.checked_mul(4))
+            } else {
+                Some(uncompressed)
+            };
+            bytes = mip
+                .and_then(|m| bytes.checked_add(m))
+                .ok_or_else(|| bad("mip sizes overflow"))?;
         }
     }
     Ok(TexSize {
@@ -217,7 +228,7 @@ impl Files {
         match self {
             Files::Pkg(p) => p.find(name).and_then(|e| p.read(e).ok()),
             Files::Loose(dir) => {
-                std::fs::read(dir.join(name.trim_start_matches("./").trim_start_matches('/'))).ok()
+                read_file(&dir.join(name.trim_start_matches("./").trim_start_matches('/')))
             }
         }
     }
@@ -255,7 +266,9 @@ impl Files {
                         let Ok(m) = e.metadata() else { continue };
                         if m.is_dir() {
                             todo.push(path);
-                        } else if is_tex(&path.to_string_lossy()) {
+                        } else if is_tex(&path.to_string_lossy())
+                            && std::fs::metadata(&path).is_ok_and(|m| m.is_file())
+                        {
                             let Ok(file) = File::open(&path) else {
                                 continue;
                             };
@@ -274,7 +287,17 @@ impl Files {
 }
 
 fn is_tex(name: &str) -> bool {
-    name.len() > 4 && name[name.len() - 4..].eq_ignore_ascii_case(".tex")
+    let b = name.as_bytes();
+    b.len() > 4 && b[b.len() - 4..].eq_ignore_ascii_case(b".tex")
+}
+
+/// A regular file's bytes (through a symlink); never opens a fifo or a device, whose read could
+/// block the thread for good.
+fn read_file(path: &Path) -> Option<Vec<u8>> {
+    std::fs::metadata(path)
+        .ok()
+        .filter(|m| m.is_file())
+        .and_then(|_| std::fs::read(path).ok())
 }
 
 /// A texture's name as a material names it: under `materials/`, without `.tex`, lower case.
@@ -299,8 +322,7 @@ fn size_of(v: Option<&Value>) -> Option<(f64, f64)> {
 
 /// The scene file `project.json` names (`scene.json` when it names none).
 fn scene_file(dir: &Path) -> String {
-    std::fs::read(dir.join("project.json"))
-        .ok()
+    read_file(&dir.join("project.json"))
         .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
         .and_then(|p| p.get("file").and_then(Value::as_str).map(str::to_string))
         .filter(|f| !f.is_empty())
@@ -335,6 +357,7 @@ pub fn parts(dir: &Path) -> io::Result<Parts> {
             let h = o.get("height")?.as_f64()?;
             Some((w, h))
         })
+        .filter(|(w, h)| w.is_finite() && h.is_finite() && *w > 0.0 && *h > 0.0)
         .unwrap_or(DEFAULT_SCENE);
     // LWE's HDR gate (`WallpaperParser`, `CScene`): both literally true
     let literal = |k: &str| general.and_then(|g| g.get(k)) == Some(&Value::Bool(true));
@@ -405,8 +428,8 @@ pub fn need_mib(dir: &Path) -> io::Result<f64> {
     Ok(parts(dir)?.need_mib())
 }
 
-/// Each file's (size, mtime in ns), `None` when missing.
-type Stamp = Vec<Option<(u64, i128)>>;
+/// A packaged scene's files' (size, mtime in ns), `None` when missing; a loose scene's whole tree.
+type Stamp = String;
 
 /// What an estimate is keyed by: the size and mtime of each file it reads first.
 fn stamp(dir: &Path) -> Stamp {
@@ -419,8 +442,12 @@ fn stamp(dir: &Path) -> Stamp {
         };
         Some((m.len(), ns))
     };
+    if !dir.join("scene.pkg").is_file() {
+        // a loose scene: any texture or layer file may change
+        return super::warm::tree_stamp(dir);
+    }
     let scene = scene_file(dir);
-    vec![of("project.json"), of("scene.pkg"), of(&scene)]
+    format!("{:?}", [of("project.json"), of("scene.pkg"), of(&scene)])
 }
 
 /// An estimate as the loop sees it.
@@ -443,6 +470,9 @@ pub const ESTIMATES_MAX: usize = 256;
 /// A known estimate is asked again this often: the thread answers from its cache unless the
 /// scene's files changed (a Workshop update).
 pub const REFRESH: Duration = Duration::from_secs(60);
+/// `LIASCAPE_PLAYER_TEST_VRAM_ESTIMATE_MS=<ms>`: every read takes this much longer (tests: an estimate
+/// still being read when the guard judges).
+pub const DELAY_ENV: &str = "LIASCAPE_PLAYER_TEST_VRAM_ESTIMATE_MS";
 
 /// The estimates, computed on the `lia-vram-est` thread (started at the first ask, ended when this
 /// drops) so no package read runs on the loop. [`need`](Self::need) never blocks: it answers what
@@ -502,13 +532,32 @@ impl Estimator {
             .name("lia-vram-est".into())
             .spawn(move || {
                 let mut cache: HashMap<PathBuf, (Stamp, Need)> = HashMap::new();
+                let delay = std::env::var(DELAY_ENV)
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .map(Duration::from_millis);
                 while let Ok(dir) = asks.recv() {
                     let st = stamp(&dir);
                     let need = match cache.get(&dir) {
                         Some((s, n)) if *s == st => *n,
                         _ => {
                             computed.fetch_add(1, Ordering::Relaxed);
-                            let n = need_mib(&dir).map_or(Need::Unknown, Need::Known);
+                            if let Some(d) = delay {
+                                std::thread::sleep(d);
+                            }
+                            // a read that panics (a file no check foresaw) answers none and the
+                            // thread goes on: a dead one would leave every ask pending
+                            let read = std::panic::catch_unwind(|| {
+                                #[cfg(test)]
+                                if dir.to_string_lossy().ends_with(PANICS) {
+                                    panic!("a read that panics (test)");
+                                }
+                                need_mib(&dir)
+                            });
+                            let n = match read {
+                                Ok(Ok(n)) => Need::Known(n),
+                                Ok(Err(_)) | Err(_) => Need::Unknown,
+                            };
                             if cache.len() >= 4 * ESTIMATES_MAX {
                                 cache.clear();
                             }
@@ -536,9 +585,26 @@ impl Estimator {
 
     fn drain(&mut self) {
         let Some(rx) = &self.answers else { return };
-        while let Ok((dir, need)) = rx.try_recv() {
-            if let Some(e) = self.known.get_mut(dir.to_string_lossy().as_ref()) {
-                e.need = need;
+        loop {
+            match rx.try_recv() {
+                Ok((dir, need)) => {
+                    if let Some(e) = self.known.get_mut(dir.to_string_lossy().as_ref()) {
+                        e.need = need;
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => return,
+                Err(mpsc::TryRecvError::Disconnected) => return self.lost_thread(),
+            }
+        }
+    }
+
+    /// The thread is gone: what it was asked answers none (the guess), the next ask starts another.
+    fn lost_thread(&mut self) {
+        self.ask = None;
+        self.answers = None;
+        for e in self.known.values_mut() {
+            if e.need == Need::Pending {
+                e.need = Need::Unknown;
             }
         }
     }
@@ -579,8 +645,13 @@ impl Estimator {
                 self.known.remove(dir);
                 return Need::Unknown;
             }
-            if let Some(tx) = &self.ask {
-                let _ = tx.send(PathBuf::from(dir));
+            let sent = self
+                .ask
+                .as_ref()
+                .is_some_and(|tx| tx.send(PathBuf::from(dir)).is_ok());
+            if !sent {
+                self.lost_thread();
+                return Need::Unknown;
             }
         }
         need
@@ -996,5 +1067,79 @@ mod tests {
             e.need(&format!("/nonexistent/scene-{i}"), now);
         }
         assert_eq!(e.len(), ESTIMATES_MAX);
+    }
+
+    #[test]
+    fn an_impossible_mip_size_is_an_error_not_an_overflow() {
+        let t = build_tex(
+            "TEXB0003",
+            0,
+            0,
+            (64, 64),
+            13,
+            false,
+            &[vec![(1 << 31, 1 << 31, 1, 0)]],
+        );
+        assert!(tex_size(&mut Cursor::new(&t), t.len() as u64).is_err());
+    }
+
+    #[test]
+    fn a_nonpositive_canvas_takes_the_default() {
+        let d = tmp("canvas");
+        let scene = json!({"general": {"orthogonalprojection": {"width": -4096, "height": 4096}}});
+        std::fs::write(d.join("scene.json"), scene.to_string()).unwrap();
+        let p = parts(&d).unwrap();
+        assert_eq!(p.scene_mib, 1920.0 * 1080.0 * 4.0 / MIB);
+        assert!(p.need_mib() >= BASE_MIB);
+    }
+
+    #[test]
+    fn a_loose_scene_skips_other_files_whatever_their_names() {
+        let d = tmp("names");
+        std::fs::write(d.join("scene.json"), "{}").unwrap();
+        std::fs::write(d.join("你好"), b"x").unwrap();
+        // a fifo named like a texture: opening it would block the read for good
+        let fifo = std::ffi::CString::new(d.join("wait.tex").to_string_lossy().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        let (tx, rx) = mpsc::channel();
+        let dd = d.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(parts(&dd).map(|p| p.textures_mib));
+        });
+        let got = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the read never ended");
+        assert_eq!(got.unwrap(), 0.0);
+    }
+
+    #[test]
+    fn a_loose_scenes_changed_texture_is_read_again() {
+        let d = tmp("loose-change");
+        std::fs::write(d.join("scene.json"), "{}").unwrap();
+        std::fs::create_dir_all(d.join("materials")).unwrap();
+        let tex = |w: u32| build_tex("TEXB0003", 0, 0, (w, w), 13, false, &[vec![(w, w, 1, 0)]]);
+        std::fs::write(d.join("materials/a.tex"), tex(64)).unwrap();
+        let ds = d.to_string_lossy().into_owned();
+        let mut e = Estimator::new(Duration::ZERO);
+        let first = wait_known(&mut e, &ds);
+        std::fs::write(d.join("materials/a.tex"), tex(4096)).unwrap();
+        let t = Instant::now();
+        let mut now = e.need(&ds, Instant::now());
+        while now == first && t.elapsed() < Duration::from_secs(3) {
+            std::thread::sleep(Duration::from_millis(10));
+            now = e.need(&ds, Instant::now());
+        }
+        assert_eq!(now, Need::Known(need_mib(&d).unwrap()), "was {first:?}");
+    }
+
+    #[test]
+    fn a_read_that_panics_answers_none_and_the_next_still_reads() {
+        let bad = tmp(PANICS).to_string_lossy().into_owned();
+        let good = tmp("after-panic");
+        std::fs::write(good.join("scene.json"), "{}").unwrap();
+        let mut e = Estimator::new(REFRESH);
+        assert_eq!(wait_known(&mut e, &bad), Need::Unknown);
+        let good = good.to_string_lossy().into_owned();
+        assert!(matches!(wait_known(&mut e, &good), Need::Known(_)));
     }
 }

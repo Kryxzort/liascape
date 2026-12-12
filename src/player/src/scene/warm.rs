@@ -32,7 +32,7 @@ fn stamp(p: &Path) -> String {
 /// size and modification time, sorted (a file rewritten in place leaves its folder's own time
 /// alone, and an older one rewritten leaves the tree's newest time alone). WE's shaders folder: a
 /// few hundred files, about a millisecond. Guard: `an_edited_shader_is_another_key`.
-fn tree_stamp(dir: &Path) -> String {
+pub(crate) fn tree_stamp(dir: &Path) -> String {
     let mut files = Vec::new();
     let mut todo = vec![dir.to_path_buf()];
     while let Some(d) = todo.pop() {

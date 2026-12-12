@@ -336,6 +336,11 @@ impl Prewarm {
         self.queue.front().map(|j| j.path.as_str())
     }
 
+    /// What a VRAM verdict on the job that starts next is for ([`Want::vram_for`]).
+    pub fn front_key(&self) -> Option<String> {
+        self.queue.front().map(|j| format!("{}\n{}", j.path, j.dir))
+    }
+
     /// The job that starts next as (path, the folder its worker loads: what its estimate reads).
     pub fn front_job(&self) -> Option<(&str, &str)> {
         self.queue.front().map(|j| (j.path.as_str(), j.dir.as_str()))
@@ -441,7 +446,7 @@ impl Prewarm {
         } else if want.vram == VramGate::Waiting
             // a verdict on another job (the queue moved since it was judged): wait for this one's
             || (matches!(want.vram, VramGate::Room { .. })
-                && want.vram_for.as_deref() != self.front())
+                && want.vram_for != self.front_key())
         {
             "waiting for a VRAM reading"
         } else if !want.vram.fits() {
@@ -737,7 +742,7 @@ mod tests {
                 need_mib: 128.0,
                 need_by: "guess",
             },
-            vram_for: Some("/b".into()),
+            vram_for: Some("/b\n/b".into()),
             paused: false,
             battery: false,
         };
@@ -745,7 +750,7 @@ mod tests {
         p.maintain(&want, now);
         assert_eq!((p.stats.started, p.stats.failed), (0, 0), "/b's verdict started /a");
         assert_eq!(p.info(now)["why"], json!("waiting for a VRAM reading"));
-        want.vram_for = Some("/a".into());
+        want.vram_for = Some("/a\n/a".into());
         p.maintain(&want, now);
         assert_eq!(p.stats.failed, 1, "its own verdict starts it");
         assert_eq!(p.front(), Some("/b"));
@@ -773,7 +778,7 @@ mod tests {
                 need_mib: 128.0,
                 need_by: "guess",
             },
-            vram_for: Some("/a".into()),
+            vram_for: Some("/a\n/a".into()),
             paused: false,
             battery: true,
         };
@@ -797,7 +802,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         want.battery = false;
-        want.vram_for = Some("/b".into());
+        want.vram_for = Some("/b\n/b".into());
         p.maintain(&want, now);
         assert_eq!(p.stats.failed, 1, "on mains the queue goes on");
     }
@@ -899,6 +904,48 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
+    /// Two jobs of one path that load other folders (a preset's base scene and the scene) need
+    /// their own verdicts: their estimates read their folders.
+    #[test]
+    fn a_verdict_on_one_folder_never_admits_another_of_the_same_path() {
+        let mut p = Prewarm::new(Timing {
+            settle: Duration::ZERO,
+            limit: Duration::from_secs(60),
+        });
+        let mut heavy = job("/p");
+        heavy.dir = "/heavy".into();
+        let mut light = job("/p");
+        light.dir = "/light".into();
+        // judged while the light one was the front, the heavy one is the front now
+        let mut judged = Prewarm::new(Timing::default());
+        judged.request(light.clone());
+        let judged = judged.front_key();
+        p.request(heavy);
+        p.request(light);
+        let want = Want {
+            launch: Some(Launch {
+                bin: "/nonexistent/liascape-scene-worker".into(),
+                args: Vec::new(),
+                env: Vec::new(),
+            }),
+            assets: None,
+            quiet: true,
+            vram: VramGate::Room {
+                room_mib: 2000.0,
+                need_mib: 128.0,
+                need_by: "estimate",
+            },
+            vram_for: judged,
+            paused: false,
+            battery: false,
+        };
+        let now = Instant::now();
+        p.maintain(&want, now);
+        let (started, failed) = (p.stats.started, p.stats.failed);
+        assert_eq!((started, failed), (0, 0), "the light one's verdict started the heavy one");
+        assert_eq!(p.info(now)["why"], json!("waiting for a VRAM reading"));
+    }
+
     /// A stopped prewarm still alive (a driver wait outlasting its SIGKILL; here a process that
     /// simply lives on) holds the slot: the next one waits until it is gone.
     #[test]
@@ -921,7 +968,7 @@ mod tests {
                 need_mib: 128.0,
                 need_by: "guess",
             },
-            vram_for: Some("/a".into()),
+            vram_for: Some("/a\n/a".into()),
             paused: false,
             battery: false,
         };

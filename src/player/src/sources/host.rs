@@ -409,9 +409,9 @@ impl SourceHost {
         }
     }
 
-    /// The path of the prewarm that starts next (its need is what the VRAM verdict judges).
-    pub fn prewarm_front(&self) -> Option<&str> {
-        self.prewarm.front()
+    /// What a VRAM verdict on the next prewarm is for ([`Self::set_prewarm_vram`]'s `judged`).
+    pub fn prewarm_front_key(&self) -> Option<String> {
+        self.prewarm.front_key()
     }
 
     /// The next prewarm's (path, folder its worker loads).

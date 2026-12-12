@@ -2468,30 +2468,43 @@ fn low_vram_switch_goes_to_the_next_item_that_fits() {
 /// in the 732 MiB there is.
 #[test]
 fn low_vram_switch_judges_an_unplayed_scene_by_its_estimate() {
+    switch_by_estimate("vramswitch-est", None);
+}
+
+/// An estimate still being read when the switch is due (every read 2 s here, the first one the
+/// played scene's, from the start; `switch_after` 1 s) is waited for, never judged by the guess
+/// in its place: the switch is made once per hold.
+#[test]
+fn low_vram_switch_waits_for_an_estimate_being_read() {
+    switch_by_estimate("vramswitch-slow", Some("2000"));
+}
+
+fn switch_by_estimate(tag: &str, delay_ms: Option<&str>) {
     let file = std::env::temp_dir().join(format!(
-        "liascape-program-vramswitch-est-{}.json",
+        "liascape-program-{tag}-{}.json",
         std::process::id()
     ));
     write_vram(&file, 6000.0, &[]);
     let probe = format!("fake:{}", file.display());
-    let Some(srv) = Serve::start_clock(
-        &[
-            ("LIASCAPE_PLAYER_ALLOW_SYNTHETIC_SCENES", "1"),
-            ("LIASCAPE_PLAYER_VRAM_PROBE", &probe),
-            ("LIASCAPE_PLAYER_VRAM_TIMING", "50,300,600,200,1000,1500"),
-        ],
-        "real",
-    ) else {
+    let mut env = vec![
+        ("LIASCAPE_PLAYER_ALLOW_SYNTHETIC_SCENES", "1"),
+        ("LIASCAPE_PLAYER_VRAM_PROBE", probe.as_str()),
+        ("LIASCAPE_PLAYER_VRAM_TIMING", "50,300,600,200,1000,1500"),
+    ];
+    if let Some(ms) = delay_ms {
+        env.push(("LIASCAPE_PLAYER_TEST_VRAM_ESTIMATE_MS", ms));
+    }
+    let Some(srv) = Serve::start_clock(&env, "real") else {
         return;
     };
     let mut c = srv.client();
     c.ok("set", json!({"path": "player.vram_low_mode", "value": "switch"}));
-    let s1 = synth_scene("prog-vramswitch-est-1", [10, 200, 30]);
-    let s2 = synth_scene("prog-vramswitch-est-2", [200, 10, 30]);
+    let s1 = synth_scene(&format!("prog-{tag}-1"), [10, 200, 30]);
+    let s2 = synth_scene(&format!("prog-{tag}-2"), [200, 10, 30]);
     let need = common::give_estimated_package(std::path::Path::new(&s2), (640, 360), &[(640, 360)]);
     assert!(need < 700.0, "the fixture is lighter than the guess: {need}");
-    let a = png("vse_a", [255, 0, 0]);
-    let b = png("vse_b", [0, 0, 255]);
+    let a = png(&format!("{tag}_a"), [255, 0, 0]);
+    let b = png(&format!("{tag}_b"), [0, 0, 255]);
     scene_program(
         &mut c,
         &[(&s1, true), (&s2, true), (&a, false), (&b, false)],
@@ -2508,7 +2521,7 @@ fn low_vram_switch_judges_an_unplayed_scene_by_its_estimate() {
     write_vram(&file, 300.0, &[(pid, 3600.0)]);
     wait_real(&mut c, Duration::from_secs(5), "the stop", |c| !c.named("vram.stopped").is_empty());
     write_vram(&file, 1500.0, &[]);
-    wait_real(&mut c, Duration::from_secs(8), "the switch", |c| !c.named("vram.switched").is_empty());
+    wait_real(&mut c, Duration::from_secs(12), "the switch", |c| !c.named("vram.switched").is_empty());
     let sw = c.named("vram.switched")[0].clone();
     assert_eq!((&sw["from"], &sw["to"]), (&json!(s1), &json!(s2)), "the light scene fits: {sw}");
     assert!(sw["room_mib"].as_f64().unwrap() >= need, "{sw}");

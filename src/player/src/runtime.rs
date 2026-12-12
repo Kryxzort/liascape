@@ -998,6 +998,8 @@ const VRAM_EFFECT_WAIT: Duration = Duration::from_secs(10);
 /// most 1 GiB, `docs/player/modules/scene-gpu-budget.md`), anything else (a video's decoder and
 /// textures, a picture).
 const VRAM_SCENE_GUESS_MIB: f64 = 1024.0;
+/// How long past `switch_after` `switch` mode waits for a scene's estimate still being read.
+const VRAM_ESTIMATE_WAIT: Duration = Duration::from_secs(5);
 const VRAM_MEDIA_GUESS_MIB: f64 = 256.0;
 /// How many scene paths `VramState::needs` remembers.
 const VRAM_NEEDS_MAX: usize = 256;
@@ -1473,6 +1475,7 @@ impl Runtime {
     /// that fits, else show a still, when video memory stays low". Guards:
     /// `tests/program.rs::low_vram_switch_goes_to_the_next_item_that_fits`,
     /// `low_vram_switch_judges_an_unplayed_scene_by_its_estimate`,
+    /// `low_vram_switch_waits_for_an_estimate_being_read`,
     /// `tests/api.rs::low_vram_switch_shows_a_still_without_a_rotation`.
     fn vram_switch(&mut self) {
         // The rotations' unmeasured scenes' estimates are asked for once a hold is in `switch`
@@ -1480,7 +1483,7 @@ impl Runtime {
         let ask = self.vram.hold.as_mut().filter(|h| h.mode == "switch" && !h.estimates_asked);
         if let Some(h) = ask {
             h.estimates_asked = true;
-            self.rotation_estimates();
+            let _ = self.rotation_estimates();
         }
         // Judged on a sample from after the stop's memory freed and on the sources' measured
         // shares of the reserve (`vram_follow_hold` sets them from the first such sample, a tick
@@ -1505,8 +1508,14 @@ impl Runtime {
             (Some((_, Ok(s))), true) => s.clone(),
             _ => return,
         };
-        let estimates = self.rotation_estimates();
+        let (estimates, pending) = self.rotation_estimates();
         let h = self.vram.hold.as_ref().expect("held");
+        // The switch is made once per hold: one still being read (milliseconds, normally) is
+        // waited for, never judged by the guess in its place; a read that hangs, only so long.
+        let late = h.since.elapsed().saturating_sub(self.vram.timing.switch_after);
+        if pending && late < VRAM_ESTIMATE_WAIT {
+            return;
+        }
         let held: BTreeSet<String> = h.suspended.iter().cloned().collect();
         let shares = h.shares.clone().unwrap_or_default();
         let base = s.free_mib - crate::vram::resume_mib(s.total_mib);
@@ -1617,16 +1626,21 @@ impl Runtime {
     }
 
     /// The running rotations' scene items no worker was measured for, by path → their packages'
-    /// estimates known so far (the rest are asked for: `Runtime::item_need`).
-    fn rotation_estimates(&mut self) -> BTreeMap<String, f64> {
-        let mut out = BTreeMap::new();
+    /// estimates known so far (the rest are asked for: `Runtime::item_need`), and whether one is
+    /// still being read.
+    fn rotation_estimates(&mut self) -> (BTreeMap<String, f64>, bool) {
+        use crate::scene::vram_estimate::Need;
+        let (mut out, mut pending) = (BTreeMap::new(), false);
         for job in self.programs.scene_jobs() {
-            let (_, estimate) = self.item_need(&job.path, Some(&job.dir));
-            if let crate::scene::vram_estimate::Need::Known(n) = estimate {
-                out.insert(job.path, n);
+            match self.item_need(&job.path, Some(&job.dir)).1 {
+                Need::Known(n) => {
+                    out.insert(job.path, n);
+                }
+                Need::Pending => pending = true,
+                Need::Unknown => {}
             }
         }
-        out
+        (out, pending)
     }
 
     /// A scene item's need as the guard knows it before the guess: its most measured VRAM
@@ -2549,7 +2563,7 @@ impl Runtime {
         let programs = &self.programs;
         self.host.prewarm_rotation(|| programs.scene_jobs());
         let gate = self.prewarm_vram();
-        let judged = self.host.prewarm_front().map(str::to_string);
+        let judged = self.host.prewarm_front_key();
         self.host.set_prewarm_vram(gate, judged);
         self.synced_demand_rev = self.graph.demand_rev();
         self.host
