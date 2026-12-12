@@ -15,6 +15,10 @@ pub const STAGGER_MS: f64 = 28.0;
 pub const PREVIEW_FADE_MS: f64 = 180.0;
 /// The carousel's content changing under a search: the old strip fades out as the new fades in.
 pub const SWAP_MS: f64 = 160.0;
+/// No preview opens until the strip has been this long without a step and is within half a card of its place: a core's
+/// open and its first frame (its shaders compiled) take tens of ms on the loop, and a fast scroll would pay one a frame
+/// for cards it only passes. Guard: scripts/test-switcher.sh § drive "a fast scroll"
+pub const SCROLL_REST_MS: f64 = 120.0;
 
 /// A damped spring toward `target` (unit mass).
 #[derive(Debug, Clone, Copy)]

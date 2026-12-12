@@ -85,13 +85,17 @@ impl Tiles {
     }
 
     /// Open a core for the first of `wanted` (items, nearest first) that has none, keeping `KEEP` at most (those
-    /// longest out of `wanted` close first). At most one opens per call: the caller calls it once a frame.
-    pub fn want(&mut self, gl: &glow::Context, wanted: &[(usize, Vec<String>)]) {
+    /// longest out of `wanted` close first). At most one opens per call: the caller calls it once a frame. `may_open`
+    /// false (the strip still moving, `anim::SCROLL_REST_MS`) only keeps the wanted ones from closing.
+    pub fn want(&mut self, gl: &glow::Context, wanted: &[(usize, Vec<String>)], may_open: bool) {
         self.tick += 1;
         for (item, _) in wanted {
             if let Some(t) = self.tiles.iter_mut().find(|t| t.item == *item) {
                 t.used = self.tick;
             }
+        }
+        if !may_open {
+            return;
         }
         let Some((item, files)) = wanted.iter().find(|(i, f)| !f.is_empty() && self.get(*i).is_none()) else {
             return;

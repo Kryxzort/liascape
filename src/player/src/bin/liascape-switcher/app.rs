@@ -123,9 +123,13 @@ pub struct App {
     pub entrance_motion: Option<bool>,
     closing_at: Option<f64>,
     swap_at: Option<f64>,
+    /// When the selection last moved (ms): previews wait for the strip to rest (`anim::SCROLL_REST_MS`).
+    stepped_at: f64,
     /// What the strip showed before the swap (its cards, where it stood, the picked one): it fades out under the new.
     swap_from: Option<(Vec<usize>, f32, usize)>,
     last_frame: Option<f64>,
+    /// The loop's work on the previews' frames since the last frame (ms): the trace's `frame` counts it with the frame's own.
+    tiles_ms: f64,
     hover: Option<usize>,
     pub ptr: Option<(f64, f64)>,
     wheel: f64,
@@ -209,8 +213,10 @@ impl App {
             entrance_motion: None,
             closing_at: None,
             swap_at: None,
+            stepped_at: f64::NEG_INFINITY,
             swap_from: None,
             last_frame: None,
+            tiles_ms: 0.0,
             hover: None,
             ptr: None,
             wheel: 0.0,
@@ -331,6 +337,7 @@ impl App {
             if self.tiles.pump(&self.gfx.gl, now) {
                 self.dirty = true;
             }
+            self.tiles_ms += self.now() - now;
         }
         if self.opened_at.is_none() && self.configured && (self.model.is_some() || self.list_err.is_some()) {
             let ready = match &self.capture {
@@ -475,6 +482,7 @@ impl App {
         } else {
             return;
         }
+        self.stepped_at = now;
         self.trace_selection();
         self.dirty = true;
     }
@@ -627,6 +635,8 @@ impl App {
             return;
         }
         let now = self.now();
+        let gap = self.last_frame.map(|t| now - t);
+        let mut want_ms = 0.0;
         let dt = self
             .last_frame
             .map(|t| ((now - t) / 1000.0).clamp(0.0, 0.1))
@@ -1033,7 +1043,10 @@ impl App {
                 .filter_map(|&(_, item)| self.model.as_ref().map(|m| (item, m.items[item].preview.order())))
                 .collect();
             if self.shown_logged {
-                self.tiles.want(gl, &want);
+                let t = self.now();
+                let resting = now - self.stepped_at >= anim::SCROLL_REST_MS && (self.pos.x - self.pos.target).abs() < 0.5;
+                self.tiles.want(gl, &want, resting);
+                want_ms = self.now() - t;
             }
             self.more_tiles = want.iter().any(|(i, f)| !f.is_empty() && self.tiles.get(*i).is_none());
         } else if showing {
@@ -1049,6 +1062,14 @@ impl App {
             Ok(()) => self.frame_pending = true,
             Err(e) => eprintln!("liascape-switcher: {e}"),
         }
+        // how long the loop worked for this frame (its drawing and the previews' since the last), and the wait since
+        // the last: the fast-scroll bound reads them (Guard: scripts/test-switcher.sh § drive "a fast scroll")
+        let r1 = |v: f64| (v * 10.0).round() / 10.0;
+        self.trace(
+            "frame",
+            json!({ "work_ms": r1(self.now() - now + self.tiles_ms), "tiles_ms": r1(self.tiles_ms + want_ms), "gap_ms": gap.map(r1) }),
+        );
+        self.tiles_ms = 0.0;
         if showing && !self.shown_logged {
             self.shown_logged = true;
             let wall = std::time::SystemTime::now()

@@ -16,7 +16,9 @@
 #            back; Esc closes without playing; Enter plays the picked one; a click on a side card centres it, on the centre
 #            card plays it; the wheel (a mouse on another seat come and gone meanwhile); `liascape switcher` again closes
 #            the open one; a theme changed in settings.json while open
-#            shows at once; the screen dimmed, the centre card in the theme's accent, nothing left once closed.
+#            shows at once; the screen dimmed, the centre card in the theme's accent, nothing left once closed; a fast
+#            scroll (30 steps 20 ms apart over 40 previews): while it moves each frame's work under a 60 Hz frame, none two
+#            frames apart.
 # Runs in its own network namespace (`unshare -rnm` + `scripts/test-netns.sh --own-uid`), a temp HOME + XDG dirs, a
 # private headless liascape-player (no audio) and a private headless Sway. Never the desktop's compositor or player.
 #
@@ -436,6 +438,42 @@ PY
   if [ "$d" -lt 900 ]; then ok "drive: …the centre card's edge in its accent ($rgb)"; else bad "drive: the centre card's edge is $rgb after the theme change, not $accent"; fi
   check "drive: motion off: $KF still moves" "$(after '.ev == "selected"' key $KF | jq -r .title)" "$T1"
   sleep 0.05; shot fade
+  key Escape; gone >/dev/null
+
+  # A fast scroll: a library of 40 more videos, each with its preview clip, and 30 steps a key repeat's pace apart.
+  # While it scrolls (to 100 ms after the last step, before the strip rests: anim.rs SCROLL_REST_MS) each frame's own
+  # work on the loop (drawing, the previews' frames, a preview opened) stays under a 60 Hz frame and no frame waits
+  # two: a step must never cost a preview's open on the loop. The previews open once it rests.
+  python3 -I - "$LIB" "$CLIPS" "$(P city)" <<'PY'
+import hashlib, json, os, shutil, sys
+lib, clips, src = sys.argv[1:4]
+idx = json.load(open(os.path.join(lib, 'index.json')))
+for k in range(1, 41):
+    name = 'many%02d' % k
+    d = os.path.join(lib, name); os.makedirs(d, exist_ok=True)
+    f = os.path.join(d, name + '.mp4'); shutil.copyfile(src, f)
+    st = os.stat(f)
+    stamp = hashlib.sha256(f"{st.st_mtime_ns // 100 + 621355968000000000}|{st.st_size}".encode()).hexdigest()[:8]
+    item = hashlib.sha256(f.encode()).hexdigest()[:24]
+    shutil.copyfile(src, os.path.join(clips, f"{item}_{stamp}_640_2_full.mp4"))
+    idx[name] = {'title': 'Many %02d' % k, 'addedAt': 1800000000 + k}
+open(os.path.join(lib, 'index.json'), 'w').write(json.dumps(idx))
+PY
+  settings '.Morphs = true'
+  open; ev '.ev == "shown"' 10 >/dev/null; sleep 1.5
+  s0=$(evs '.ev == "selected"' | tail -1 | jq -r .index)
+  n0=$(nev '.ev == "frame"')
+  wtype -d 20 $(for _ in $(seq 1 30); do printf -- '-k Right '; done)
+  sleep 0.8
+  s1=$(evs '.ev == "selected"' | tail -1 | jq -r .index); tl=$(evs '.ev == "selected"' | tail -1 | jq -r .ms)
+  evs '.ev == "frame"' | tail -n +$((n0 + 1)) | jq -c --argjson tl "$tl" 'select(.ms <= $tl + 100)' > "$T/scroll-frames.jsonl"
+  read -r nf wmax wp95 tmax slow <<<"$(jq -s -r '[.[].work_ms] as $w | ($w | sort) as $s
+    | "\(length) \($s[-1] // 0) \($s[(length * 0.95 | floor)] // 0) \([.[].tiles_ms] | max // 0) \([.[].gap_ms | select(. != null and . > 34)] | length)"' "$T/scroll-frames.jsonl")"
+  echo "      fast scroll: $((s1 - s0)) steps, $nf frames, work max ${wmax} ms (p95 ${wp95}, previews ${tmax}), $slow frames over two 60 Hz frames apart"
+  if [ $((s1 - s0)) -lt 20 ] || [ "$nf" -lt 20 ]; then bad "drive: a fast scroll moved $((s1 - s0)) cards in $nf frames: it proves nothing"
+  elif python3 -I -c "import sys; sys.exit(not ($wmax < 16.7 and $slow == 0))"; then
+    ok "drive: a fast scroll: each frame's work under a 60 Hz frame (max ${wmax} ms), none two frames apart"
+  else bad "drive: a fast scroll: a frame's work up to ${wmax} ms (previews ${tmax}), $slow frames over two 60 Hz frames apart"; fi
   key Escape; gone >/dev/null
   exec 7>&- 8<&-
   gentle "$PP"; gentle "$KP"

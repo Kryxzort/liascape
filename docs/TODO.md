@@ -11,7 +11,10 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        Check every other probe that reads cell-filter.js the same way, e.g. each one's whole parallel run in the
        nightly against one stack, and give the ones that build on earlier cells the marker or their own set-up.
 54. [ ] (owner) The quick switcher (`liascape switcher`), as used from a keybind on the desktop:
-       - Very fast scrolling is a bit laggy.
+       - A preview still opens on the loop once a scroll rests (and at the open): one a frame, each up to ~38 ms of
+         the loop's frame in the debug build (`scripts/test-switcher.sh` § drive, the fast-scroll trace), so the strip
+         drops a frame or two as it lands. Create and initialize each libmpv core off the loop and only make its render
+         context there (`src/player/src/bin/liascape-switcher/tiles.rs` `open`).
        - Then a grid (owner decisions, in this order):
          1. Down from the strip opens a fullscreen grid of the current playlist in timeline order, the current one
             focused. The arrows move in two directions, Enter plays, typing searches. Up from the top row, or Esc, goes
