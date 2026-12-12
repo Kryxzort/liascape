@@ -415,9 +415,12 @@ app.whenReady().then(async () => {
       first() { const v = this.view(); return this.title(this.cards().find((c) => { const b = c.getBoundingClientRect(); return b.width > 0 && b.top >= v.top - 1 && b.top < v.bottom; })); },
       cols() { return this.sc().style.getPropertyValue("--cols"); },
     }; true`;
-    // the close, sampled: card t's box every frame (read in a task after the frame, as SIDE_SAMPLE does)
+    // the close, sampled: card t's box every frame (read in a task after the frame, as SIDE_SAMPLE does), and whether the
+    // close's glide (components/sideMotion.ts playGrid: a script animation on the card, its stagger's wait included) still
+    // runs on it then
     const PLACE_SAMPLE = (t, trigger, ms) => `const out = { pre: P.box(${JSON.stringify(t)}), rest: P.rest(${JSON.stringify(t)}), f: [] }; const t0 = performance.now(); ${trigger}
-      await new Promise((res) => { const f = () => { const tt = performance.now() - t0; out.f.push([Math.round(tt), P.box(${JSON.stringify(t)})]);
+      const gliding = () => !!P.card(${JSON.stringify(t)})?.getAnimations().some((a) => a.constructor === Animation && a.playState === "running");
+      await new Promise((res) => { const f = () => { const tt = performance.now() - t0; out.f.push([Math.round(tt), P.box(${JSON.stringify(t)}), gliding()]);
         if (tt < ${ms}) requestAnimationFrame(g); else res(); }; const g = () => setTimeout(f, 0); requestAnimationFrame(g); });
       out.cols = P.cols(); out.scroll = P.sc().scrollTop; out.side = !!document.querySelector(".side-panel"); return out;`;
     const pl = (code) => page(`const P = window.__pl; ${code}`);
@@ -597,8 +600,14 @@ app.whenReady().then(async () => {
       if (ok && fr.length) {
         if (c === "motionOff") { const off = fr.filter((x) => d(x[1], end) > 1); if (off.length) v.push(`motion off: ${target} moves through the close (${off.length} frames off its place, from ${off[0][0]} ms)`); }
         else {
-          const late = fr.filter((x) => x[0] > 650 && d(x[1], end) > 0.5);
-          if (late.length) v.push(`${target} still moved ${late[0][0]} ms after the close (a correction after its glide)`);
+          // after its glide: from the first frame its glide no longer runs (a second glide later is a correction too), or past
+          // 650 ms when none ran. Not a fixed time alone: the glide starts in the close's first laid-out frame, which a renderer
+          // slowed by a long run draws late, and the spring (index.css --side-slide) is still up to 0.5 % short of or past its
+          // place until its last 12 ms
+          const g0 = fr.findIndex((x) => x[2]), g1 = g0 < 0 ? -1 : fr.findIndex((x, i) => i > g0 && !x[2]);
+          if (g0 >= 0 && g1 < 0) v.push(`${target} still glided ${fr[fr.length - 1][0]} ms after the close (from ${fr[g0][0]} ms)`);
+          const late = fr.filter((x, i) => (g0 < 0 ? x[0] > 650 : g1 >= 0 && i >= g1) && d(x[1], end) > 0.5);
+          if (late.length) v.push(`${target} still moved ${late[0][0]} ms after the close (a correction after its glide${g0 < 0 ? "" : `, ${fr[g0][0]}–${fr[g1][0]} ms`})`);
           const dist = o.pre ? d(o.pre, end) : 0;
           if (dist > 4 && d(fr[0][1], end) < 0.5 * dist) v.push(`${target} jumped most of the way in the close's first frame (${d(o.pre, fr[0][1]).toFixed(0)} of ${dist.toFixed(0)} px)`);
           // the whole way: no snap between two frames, and once on its way no stop short of its place before going on (a

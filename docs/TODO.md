@@ -10,11 +10,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        `wf:workshopOnly` opens) and failed 8 cells in a landing; it now runs on one stack (`// shards: one stack`).
        Check every other probe that reads cell-filter.js the same way, e.g. each one's whole parallel run in the
        nightly against one stack, and give the ones that build on earlier cells the marker or their own set-up.
-54. [ ] probe-sidebar `place:lib:filterFirst` fails in 2 of 3 whole runs of probe-sidebar at 2560x1440, the same numbers
-       each time: "x29 still moved 652 ms after the close (a correction after its glide)", x34 having moved while open
-       ([852, 229] → [421, 365]); seen on the probe-selection stack's head with and without the fix for `place:br:pickedBack`.
-       Find whether the Library's close really corrects a card after its glide when the filter column had docked first
-       (an app fix in hooks/gridKeys.ts sideReturn or components/sideMotion.ts), or the cell reads a glide still going.
 36. [ ] (owner) The playlist's Play still feels slow, in your own window: the bar's Play now shows "Starting" within a
        frame of the press, and a Play of a library-sized playlist reaches the player in ~50 ms, not ~3 s. Both were measured
        in a private window over a copy of the library (`node scripts/bench-live-ui.mjs play`: Vite dev and built UI, shuffle,
