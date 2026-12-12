@@ -42,7 +42,7 @@ echo 'fn main() {}' > "$R/src/player/src/main.rs"; echo 'fn main() {}' > "$R/src
 printf '[package]\nname = "liascape-player"\n' > "$R/src/player/Cargo.toml"
 echo 'fn main() {}' > "$R/src/tray/src/main.rs"; printf '[package]\nname = "liascape-tray"\n' > "$R/src/tray/Cargo.toml"
 # what `liascape-dev` execs: a stub that says it ran
-printf '#!/usr/bin/env bash\necho "liascape $*" >> "%s/liascape.log"\n' "$T" > "$R/scripts/liascape"; chmod +x "$R/scripts/liascape"
+printf '#!/usr/bin/env bash\necho "liascape $*" >> "%s/liascape.log"\necho "switcher=${LIASCAPE_SWITCHER_BIN:-} tray=${LIASCAPE_TRAY_BIN:-}" >> "%s/liascape.env"\n' "$T" "$T" > "$R/scripts/liascape"; chmod +x "$R/scripts/liascape"
 # its .NET from the devShell, cached: a fake one so no `nix develop` runs
 mkdir -p "$T/dotnet" "$XDG_CACHE_HOME/liascape"; printf '#!/bin/sh\n' > "$T/dotnet/dotnet"; chmod +x "$T/dotnet/dotnet"
 echo "$T/dotnet" > "$XDG_CACHE_HOME/liascape/dev-dotnet-root"
@@ -163,6 +163,9 @@ else
   : > "$STUB_CARGO_LOG"
   bash "$R/scripts/dev/liascape-dev" next >/dev/null 2>&1
   wait_quiet
+  # the helpers the dev builds make are the ones `liascape switcher` and the backend's tray start (the player's own way)
+  [ "$(tail -1 "$T/liascape.env")" = "switcher=$R/src/player/target/release/liascape-switcher tray=$R/src/tray/target/release/liascape-tray" ] \
+    && ok "liascape-dev: LIASCAPE_SWITCHER_BIN / LIASCAPE_TRAY_BIN name the release builds" || bad "liascape-dev env: '$(tail -1 "$T/liascape.env")'"
   [ -z "$(calls)" ] && ok "liascape-dev: up to date starts no build" || bad "liascape-dev up to date: calls '$(calls)'"
 fi
 
