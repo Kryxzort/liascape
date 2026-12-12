@@ -36,6 +36,12 @@
 # alone, 0 of 6 beside 8 memory threads, 0 of 12 beside 12 / 24 sha256 threads; beside 16 memory threads 6 of 8 failed, beside 24 4 of 6. Skipping held
 # in all of them (played 1.97-2.03×, 46-61 presents/s, the slowest present 57 ms, never a held frame): what the load takes is the few VO drops
 # a second (1.3-3.3/s in a quarter of the windows, once 15.8/s) and p95 up to 2.3× p50, never the pacing.
+# crash_never_touches_other_outputs, with and without the kills (the same windows, the kill left out), failed runs of runs:
+#   alone 0 of 10 / 0 of 10; 24 sha256 threads 0 of 10 / 0 of 10; 4 memory threads 1 of 15 / 0 of 15; 8 threads 4 of 30 / 1 of 30;
+#   16 threads 9 of 10 / 10 of 10; 24 threads 10 of 10 / 10 of 10. From 16 threads on, the frames VIRTUAL-1 held (60-99 ms against
+#   a 33 ms frame, fps down to 28) are the same with no kill, so load alone does it, never a kill touching the other output.
+#   The kill's own cost is the loop's longest tick: restarting the worker spawns it on the loop, +1-1.5 ms (median 3.4 against
+#   2.2 beside 8 threads, 1.4 against 1.15 alone), so the 5 ms bound is what all 5 kill failures up to 8 threads broke (5.1-15.5 ms; the frames held).
 # Failures start at 6 memory threads in the first series and 8 in the second, which the gate reads as ~8 and ~10 cores
 # busy with the desktop's own; a quarter of the cores (6 of 24) holds back at 4 such threads beside that desktop, two
 # below the first failure. What runs out is memory bandwidth, not cores, so elsewhere the quarter is a proportion, not a

@@ -351,10 +351,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       (sound 0 to one refresh ahead) and the sink. Measure on a Wayland session with `wp_presentation` feedback and
       a real sink's reported latency; if the sound leads by more than half a frame, draw the picture that much ahead
       (`video-timing-offset`, 0 now).
-- [ ] `src/player/tests/api.rs::crash_never_touches_other_outputs` failed in two whole-suite runs on a busy machine,
-      each time another way (a frame held 136 ms, then 21.6 frames/s against 30 around a kill; the loop 8.4 ms busy
-      against 5), and passed 10 of 10 alone before and after loops became pass lists: find out whether a killed scene
-      worker really touches the other output under load.
 - [ ] `src/player/tests/api.rs::a_looping_videos_sound_has_no_gap_and_stays_in_sync` can fail a first try beside 72
       CPU busy loops with no graph cycle lost: "fewer than 3 wraps in 14 s of a 4 s loop", the wrap at about 3.2 s
       not found in the recording (q1024, 4 s of sound; the later two read 0 ms); the retry passes. Find whether
@@ -369,6 +365,10 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       in a whole-suite run (21.6 presents/s), and that hold isn't reproduced: beside CPU burners and memory-bandwidth load
       (`scripts/when-quiet.sh`'s header) the skipping and the pacing held, only the VO drop bound failed. The nightly full
       suite watches for it; investigate the next sighting from that run's log (what else ran, which frame was held).
+- [ ] A killed scene worker's restart is spawned on the player's loop and lengthens that tick by about 1-1.5 ms
+      (`tests/api.rs::crash_never_touches_other_outputs`, measured with and without the kill: median longest tick 3.4
+      against 2.2 ms beside 8 memory-bandwidth threads), so under memory load the kill pushed the loop past its 5 ms
+      bound in 5 of 45 runs (5.1-15.5 ms) and never without it. Spawn the restart off the loop.
 - [ ] Desktop pointer on Sway and other compositors: only Hyprland gives a global cursor (`signal/cursor.rs`; Sway's
       IPC has none), so elsewhere a scene sees only the pointer over its own surface.
 
