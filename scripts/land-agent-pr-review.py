@@ -11,14 +11,17 @@ reviews it there. That review counts only when it is complete and of this very c
     walkthrough (`walkthrough_start`) and names the PR's head (`change_assessment_commit:"<sha>"` or
     `"sourceCommitId":"<sha>"`), and carries no block saying the review is in progress, skipped, rate limited or paused
     (its `auto-generated comment: <kind> by coderabbit.ai` markers, and the words "Review skipped", "Review limit reached",
-    "Currently processing", outside its walkthrough and other `<x>_start` … `<x>_end` prose); a CodeRabbit review object exists for the head commit, with its review-status record
-    (`auto-generated comment by CodeRabbit for review status`) and every batch of its publication
-    (`coderabbit-review-publication … batch=<i>/<n>`); and it covers the whole PR: its "between <from> and <head>" starts
-    at the PR's base (or a commit <branch> holds), not at an earlier push (an incremental review: ask `@coderabbitai full
-    review`);
+    "Currently processing", outside its walkthrough and other `<x>_start` … `<x>_end` prose); a CodeRabbit review object
+    exists for the head commit, with its review-status record (`auto-generated comment by CodeRabbit for review status`)
+    and every batch of its publication (`coderabbit-review-publication v1 … batch=<i>/<n>`: a review without that record,
+    or one this script can't read, is refused, since only it says the review is all posted); and it covers all the
+    landing brings: its "between <from> and <head>" starts at a commit <branch> holds (with the PR's diff proven equal,
+    also at the PR's base), never at an earlier push or at the base of a PR stacked on another agent commit, the heads
+    matching or not (ask `@coderabbitai full review` on a PR based on <branch>);
   - its findings: CodeRabbit's inline comments of that review (not replies in a thread) and the findings in the review's
     own body (each closed by `<!-- cr-comment:v1:… -->`); fewer inline comments than the body's `actionable-inline:`
-    markers (or its "Actionable comments posted: N") is a review not fully read, refused.
+    markers (or its "Actionable comments posted: N", which counts inline comments only) is a review not fully read,
+    refused.
 The PR's head is read again last: a push while the answers were read refuses.
 Saved in land-agent's local-review format (`{"type":"finding",…}` lines, then `{"type":"complete",…,"findings":N}`), with
 the PR number in each record, so `--reviewed` judges it the same way. Nothing is saved on a refusal.
@@ -150,7 +153,12 @@ PUB = re.compile(r"coderabbit-review-publication v1 publication=(\S+) attempt=\S
 groups = {}
 for r in mine_reviews:
     m = PUB.search(r.get("body") or "")
-    key, b, n = (m.group(1), int(m.group(2)), int(m.group(3))) if m else (f"review-{r.get('id')}", 1, 1)
+    # no record (or one in a shape not read here) proves nothing about the batches, and a guess of 1/1 could pass a
+    # review whose findings are still being posted. Guard: scripts/test-land-agent.sh § 7c nopub
+    if not m or not 1 <= int(m.group(2)) <= int(m.group(3)):
+        refuse(f"CodeRabbit's review {r.get('id')} of {prhead[:8]} carries no publication record this script reads "
+               f"(`coderabbit-review-publication v1 publication=… attempt=… batch=<i>/<n>`): can't tell it is all posted")
+    key, b, n = m.group(1), int(m.group(2)), int(m.group(3))
     groups.setdefault(key, {"n": n, "batches": set(), "reviews": []})
     g = groups[key]; g["batches"].add(b); g["reviews"].append(r); g["n"] = max(g["n"], n)
 STATUS = "auto-generated comment by CodeRabbit for review status"
@@ -173,11 +181,16 @@ if not rng:
 frm, to = rng.groups()
 if not prhead.startswith(to):
     refuse(f"CodeRabbit's review covers up to {to[:8]}, not the head {prhead[:8]}")
-whole = prbase.startswith(frm) or (git("cat-file", "-e", f"{frm}^{{commit}}").returncode == 0
-                                   and git("merge-base", "--is-ancestor", frm, branch).returncode == 0)
-if not whole:
-    refuse(f"CodeRabbit's review covers only {frm[:8]}..{to[:8]}, a later push, not the whole PR: "
-           f"ask `@coderabbitai full review` on the PR and run this again once it is posted")
+# The landing brings every commit of HEAD that <branch> lacks; a range from a commit <branch> holds covers them all. A
+# matching head proves nothing about the range: a PR stacked on a branch with the agent's first commit has the same head
+# and a review that never saw that commit. The PR's base stands in only when its diff was proven equal to the landing's.
+# Guard: scripts/test-land-agent.sh § 7c (incremental, stacked)
+held = (git("cat-file", "-e", f"{frm}^{{commit}}").returncode == 0
+        and git("merge-base", "--is-ancestor", frm, branch).returncode == 0)
+if not (held or (prhead != head and prbase.startswith(frm))):
+    refuse(f"CodeRabbit's review covers only {frm[:8]}..{to[:8]}, not all this landing brings (its changes since {mb[:8]} on "
+           f"{branch}): a review of a later push, or of a PR stacked on another branch. Ask `@coderabbitai full review` on a PR "
+           f"based on {branch} and run this again once it is posted")
 
 # ---- the findings ----
 ids = {r.get("id") for r in rv}
@@ -201,9 +214,10 @@ for r in rv:
         found.append({"type": "finding", "source": "github_pr", "pr": pr, "severity": severity(chunk),
                       "file": f.group(1) if f else None, "line": int(ln.group(1)) if ln else None, "comment": text(chunk),
                       "url": r.get("html_url"), "id": m.group(1)})
-if len(inline) < named or len(found) < posted:
-    refuse(f"CodeRabbit's review of {prhead[:8]} names {max(named, posted)} actionable comment(s), but only {len(inline)} inline "
-           f"and {len(found) - len(inline)} in its body were read: run again")
+# both counts name inline comments: the body's own findings never make up for a missing one. Guard: § 7c posted
+if len(inline) < max(named, posted):
+    refuse(f"CodeRabbit's review of {prhead[:8]} names {max(named, posted)} inline actionable comment(s), but only {len(inline)} "
+           f"were read: run again")
 
 # every answer above is judged against the head read first: a push to the PR since then may have given the diff, the
 # summary or the comments of another commit, so the head is read again last

@@ -1057,13 +1057,14 @@ export GH_PR=17 GH_FIX=$T/ghfix
 # ghfix <worktree> <PR head> <PR base> <mode> [<the diff's from> <to>]: writes CodeRabbit's answers the way GitHub gives
 # them (the markers its summary and review carry). Modes: clean (a complete review, no finding), findings (one inline
 # comment, one in the review body), inprogress, skipped, ratelimited, nosummary, oldreview (the review is of another
-# commit), partial (batch 1 of 2 posted), incremental (the review covers only the last push)
+# commit), partial (batch 1 of 2 posted), nopub (no publication record), posted (its body says 2 inline comments were
+# posted, one is there). GH_FROM=<sha>: where the review's commit range starts (default the PR base)
 ghfix() {
   local wt=$1 head=$2 base=$3 mode=$4
   mkdir -p "$GH_FIX"
   if [ -n "${5:-}" ]; then git -C "$wt" diff "$5" "$6" > "$GH_FIX/pr.diff"; else git -C "$wt" diff "$base" "$head" > "$GH_FIX/pr.diff"; fi
   python3 - "$GH_FIX" "$head" "$base" "$mode" <<'P'
-import json, sys
+import json, os, sys
 d, head, base, mode = sys.argv[1:]
 bot = {"login": "coderabbitai[bot]"}
 json.dump({"number": 17, "head": {"sha": head, "ref": "agent/x"}, "base": {"sha": base, "ref": "lp-player"},
@@ -1092,16 +1093,18 @@ def body(inline, extra, batch="1/1"):
               'misses a hung shard.</strong></summary>\n<div><code>src/stub.cs</code>, lines <code>303</code></div>\n'
               '<div>The stub body of the finding.</div>\n<!-- ai-agent-prompt:start -->\nfix it\n<!-- ai-agent-prompt:end -->\n'
               '<!-- cr-comment:v1:982cc13df4c3fffa3b24a962 -->\n</details>\n')
-    start = "1" * 40 if mode == "incremental" else base
+    if mode == "posted":
+        s += "**Actionable comments posted: 2**\n"
+    start = os.environ.get("GH_FROM") or base
     s += f"<details><summary>Commits</summary>\nReviewing files that changed from the base of the PR and between {start} and {head}.\n</details>\n"
-    return s + status + f"<!-- coderabbit-review-publication v1 publication=p1 attempt=a1 batch={batch} -->\n"
+    return s + status + ("" if mode == "nopub" else f"<!-- coderabbit-review-publication v1 publication=p1 attempt=a1 batch={batch} -->\n")
 reviews, inline = [], []
 if mode not in ("inprogress",):
     commit = "2" * 40 if mode == "oldreview" else head
-    n = 1 if mode == "findings" else 0
+    n = 1 if mode in ("findings", "posted") else 0
     reviews.append({"id": 900, "user": bot, "state": "COMMENTED", "commit_id": commit, "submitted_at": "2026-12-01T00:04:00Z",
-                    "body": body(n, mode == "findings", "1/2" if mode == "partial" else "1/1")})
-    if mode == "findings":
+                    "body": body(n, mode in ("findings", "posted"), "1/2" if mode == "partial" else "1/1")})
+    if mode in ("findings", "posted"):
         inline.append({"id": 50, "pull_request_review_id": 900, "user": bot, "commit_id": head, "original_commit_id": head,
                        "path": "src/stub.cs", "line": 11, "in_reply_to_id": None, "html_url": "https://github.invalid/c/50",
                        "body": '<!-- coderabbit-ai-generated:v1 -->\n\n**<img alt="Major" src="x"> Major** · **Functional Correctness**\n\n'
@@ -1158,12 +1161,13 @@ prland "$K3"
 [ $code = 0 ] && grep -q "diff" <<<"$out" && [ "$(git -C "$R" log -1 --format=%s lp-player)" = "Add P3" ] \
   && ok "--pr-review: the PR's head before the rebase stands when its diff equals the rebased branch's" || bad "--pr-review equal diff: exit $code: $out"
 
-# a review in progress, skipped, rate-limited, of another commit, half posted or of the last push only, and no summary
+# a review in progress, skipped, rate-limited, of another commit, half posted, with no publication record we read or
+# fewer inline comments than it says it posted (its body's findings don't make up for them), and no summary
 K5=$R/.claude/worktrees/agent-pr5; mkagent agent-pr5
 echo 'class P5 {}' > "$K5/src/p5.cs"; commit_in "$K5" "Add P5" src/p5.cs
 k5head=$(git -C "$K5" rev-parse HEAD); k5base=$(tip)
 for m in "inprogress:in progress" "skipped:skipped" "ratelimited:rate limit" "nosummary:summary" "oldreview:no CodeRabbit review of" \
-         "partial:batch" "incremental:full review"; do
+         "partial:batch" "posted:names 2 inline" "nopub:publication record"; do
   ghfix "$K5" "$k5head" "$k5base" "${m%%:*}"
   prland "$K5"
   [ $code = 6 ] && grep -qi "${m#*:}" <<<"$out" && [ "$(tip)" = "$k5base" ] && ! ls "$T"/state/agent-pr5-coderabbit-*.jsonl >/dev/null 2>&1 && ! cr_ran \
@@ -1177,6 +1181,25 @@ land "$K5" --skip-review "the owner" --pr-review 17
   && ok "--pr-review with --skip-review is refused before anything runs" || bad "--pr-review + --skip-review: exit $code: $out"
 land "$K5" --pr-review 17 --dry-run
 [ $code = 0 ] && grep -q "would read PR #17" <<<"$out" && ! grep -q '^gh ' "$T/steps" && ok "--pr-review dry run: says it, asks GitHub nothing" || bad "--pr-review dry run: $out"
+
+# the review's range has to hold all the landing brings, the heads matching or not: one starting at the agent's first
+# commit (a review of the last push only, or a PR stacked on a branch holding that commit) leaves that commit unreviewed
+K6=$R/.claude/worktrees/agent-pr6; mkagent agent-pr6
+echo 'class P6a {}' > "$K6/src/p6a.cs"; commit_in "$K6" "Add P6a" src/p6a.cs; k6first=$(git -C "$K6" rev-parse HEAD)
+echo 'class P6b {}' > "$K6/src/p6b.cs"; commit_in "$K6" "Add P6b" src/p6b.cs; k6head=$(git -C "$K6" rev-parse HEAD); k6base=$(tip)
+GH_FROM=$k6first ghfix "$K6" "$k6head" "$k6base" clean
+prland "$K6"
+[ $code = 6 ] && grep -q "full review" <<<"$out" && grep -q "${k6first:0:8}\.\.${k6head:0:8}" <<<"$out" && [ "$(tip)" = "$k6base" ] \
+  && ! ls "$T"/state/agent-pr6-coderabbit-*.jsonl >/dev/null 2>&1 && ok "--pr-review: a review of the last push only refuses (exit 6), nothing saved" \
+  || bad "--pr-review incremental: exit $code: $out"
+ghfix "$K6" "$k6head" "$k6first" clean   # the PR's base is the agent's first commit: its head is the branch's all the same
+prland "$K6"
+[ $code = 6 ] && grep -q "full review" <<<"$out" && grep -q "${k6first:0:8}\.\.${k6head:0:8}" <<<"$out" && [ "$(tip)" = "$k6base" ] \
+  && ! ls "$T"/state/agent-pr6-coderabbit-*.jsonl >/dev/null 2>&1 && ok "--pr-review: a stacked PR with the branch's head refuses (exit 6): its base's commit went unreviewed" \
+  || bad "--pr-review stacked: exit $code: $out"
+ghfix "$K6" "$k6head" "$k6base" clean
+prland "$K6"
+[ $code = 0 ] && [ "$(git -C "$R" log -1 --format=%s lp-player)" = "Add P6b" ] && ok "--pr-review: a review of both commits from the base lands" || bad "--pr-review whole: exit $code: $out"
 
 # ---- 7d. no free review slot stops before the builds ----
 S1=$R/.claude/worktrees/agent-s1; mkagent agent-s1
