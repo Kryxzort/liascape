@@ -66,6 +66,9 @@ the floor; a new element is designed to delight within the toggles and the frame
 - Browse is built on each visit and comes back as it was left: its list lives in the store (no request on the way back), its offset in `app/ui/src/hooks/useKeptScroll.ts`, restored in a ResizeObserver's first callback (from the first frame, nothing forced) and only onto the same view; another source, search, filter or sort starts at the top (`browseFor`, the request the shown list answers). Guard: probe-layout `tabs:browse`.
 - The playlist bar's row stays mounted while folded and the fold is a transform/opacity slide (`app/ui/src/hooks/useBarFold.ts`); never `{!collapsed && …}` a list (the click unmounted ~300 items in one task). Guard: probe-layout `perf:plFold`, `look:plFold`.
 - Never measure layout in a mount effect (it forces the new page's layout inside the click): size from a ResizeObserver callback, or read on the user's next input. Guard: probe-layout `perf:tabs`.
+- A grid's scroller (`.lib-scroll`, `.br-scroll`) is composited (`will-change: scroll-position`): a transparent scroller at
+  device scale 1 isn't otherwise (Chromium keeps LCD text for it), so each glide frame repainted the grid and laid out every
+  preview's layer again (Layerize). Guard: probe-layout `perf:gridScroll`, `perf:gridScroll:browse`.
 - No compositing layer per card at rest (`will-change` on a card's part only while its card is hovered, as `.dl-btn`): each
   is a paint chunk Layerize sorts on every frame a picture lands or a gif steps. Guard: matrix `browse:cardLayers`.
 - Animate transform / opacity / filter only. Glow is a static shadow toggled by state (pulse via opacity on a composited layer); never animate a blur radius. No `backdrop-filter: blur`.

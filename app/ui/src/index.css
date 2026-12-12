@@ -237,6 +237,12 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
 /* end the scroll ABOVE the playlist bar (margin, not padding) so no cards render behind the translucent playlistBar
    — it then shows the fixed wallpaper video directly as its translucent bg, not the grid scrolling under. */
 .lib-scroll { margin-bottom: var(--playlist-bar-h, 60px); padding-bottom: 16px; }
+/* PERF: the grids scroll on the compositor. A transparent scroller at device scale 1 isn't composited unless asked (Chromium
+   keeps LCD text for it), so every frame of the glide (hooks/useSmoothScroll.ts) repainted the grid and laid all its
+   compositor layers out again (each playing preview is one, and so is the card content painted over it): more than a
+   144 Hz frame on a Library of playing previews. Composited, a frame moves the painted grid. Card text over a preview is
+   composited (grey-antialiased) either way. Guard: probe-layout perf:gridScroll, perf:gridScroll:browse */
+.lib-scroll, .br-scroll { will-change: scroll-position; }
 /* --cols is set per scroll container by useGridFit (derived from window size + target count + aspect)
    so visible count stays ~constant on resize while cards keep --thumb-aspect. */
 /* positioned: a card leaving is pinned inside it where it was while it fades out (hooks/usePresence.ts) */
