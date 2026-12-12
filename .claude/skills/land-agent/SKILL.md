@@ -53,6 +53,10 @@ main checkout (it must have lp-player checked out and no uncommitted tracked cha
   script never lands an unreviewed branch on its own.
 - Wait for the limit (`coderabbit usage` says when it frees; 3 reviews per repo per rolling hour) and run again; the
   matrix stamp of the same head is reused. A CLI that fails for another reason (not signed in): fix that, run again.
+- A branch put up as a GitHub PR because the limit was spent: once CodeRabbit's review there is complete, `--pr-review <N>`
+  takes it as the landing's review (saved and judged like a local one: findings exit 4, then `--reviewed`). A stale PR
+  (neither its head nor its diff is the rebased branch's), a review in progress, skipped, rate-limited, half posted or of
+  the last push only (ask `@coderabbitai full review`) refuses with exit 6 and the reason; cite the PR number it prints.
 - `--skip-review '<why>'` only where it is allowed: a nightly run, or the owner said so. The reason is printed; give it
   in the report. Never to save the wait by day.
 
