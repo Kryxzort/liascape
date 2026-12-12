@@ -1,4 +1,5 @@
 {"mode":"library","current":1,"start":1,"list":[1,0],"library":2,
+ "playlists":[{"name":null,"mode":"library","list":[1,0],"start":1},{"name":"Night","mode":"shuffle","list":[0],"start":0}],
  "items":[{"path":"/a.mp4","title":"A","scene":false,"workshopId":null,"preview":{"clip":"/c.mp4","anim":null,"still":"/a.jpg"}},
           {"path":"/s","title":"S","scene":true,"workshopId":"123","preview":{"clip":null,"anim":"/s.gif","still":null}}],
  "look":{"theme":{"name":"T","bgBase":"#000000","bgMantle":"#000000","bgCrust":"#000000","surface0":"#111111",

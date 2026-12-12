@@ -108,6 +108,128 @@ impl Geo {
     }
 }
 
+/// The grid (Down from the strip): its two tabs and the search box at the top, then the cards in rows, 16:9 with the
+/// title under each, as many columns as fit cards about 270 CSS px wide (2 to 8), scrolled by whole rows.
+#[derive(Debug, Clone, Copy)]
+pub struct Grid {
+    pub cols: usize,
+    pub card_w: f32,
+    pub card_h: f32,
+    /// The first column's left edge.
+    pub left: f32,
+    /// The cards' area: the first row's top unscrolled, and where the area ends.
+    pub top: f32,
+    pub bottom: f32,
+    pub gap: f32,
+    /// The title's room under each card.
+    pub label_h: f32,
+}
+
+impl Grid {
+    fn pitch_x(&self) -> f32 {
+        self.card_w + self.gap
+    }
+
+    pub fn pitch_y(&self) -> f32 {
+        self.card_h + self.label_h + self.gap
+    }
+
+    /// The rows the area shows whole (at least one).
+    pub fn rows_in_view(&self) -> usize {
+        ((self.bottom - self.top + self.gap) / self.pitch_y()).floor().max(1.0) as usize
+    }
+
+    /// Card `i`'s picture with the grid scrolled `scroll` rows down.
+    pub fn card(&self, i: usize, scroll: f32) -> Rect {
+        let (row, col) = (i / self.cols, i % self.cols);
+        Rect {
+            x: self.left + col as f32 * self.pitch_x(),
+            y: (self.top + (row as f32 - scroll) * self.pitch_y()).round(),
+            w: self.card_w,
+            h: self.card_h,
+        }
+    }
+
+    /// The scroll (rows) that shows `sel`'s row whole, from `scroll`: unchanged while it shows, else just enough.
+    /// Guard: tests::the_grid_scrolls_just_enough_to_show_the_picked_row
+    pub fn follow(&self, sel: usize, scroll: f32) -> f32 {
+        let row = (sel / self.cols) as f32;
+        let last_top = row - (self.rows_in_view() as f32 - 1.0);
+        if row < scroll {
+            row
+        } else if scroll < last_top {
+            last_top
+        } else {
+            scroll
+        }
+    }
+
+    /// A card's fade at the area's top and bottom edges: whole inside it, gone half a row past it (the row beyond
+    /// shows there, a sign that more follows).
+    pub fn edge_alpha(&self, r: &Rect) -> f32 {
+        let fade = self.pitch_y() * 0.5;
+        let over_top = (self.top - r.y).max(0.0);
+        let over_bottom = (r.y + r.h + self.label_h - self.bottom).max(0.0);
+        (1.0 - over_top / fade).clamp(0.0, 1.0) * (1.0 - over_bottom / fade).clamp(0.0, 1.0)
+    }
+
+    /// The cards a scroll draws (some only partly): whole rows from the one above the area to the one below it.
+    pub fn visible(&self, scroll: f32, n: usize) -> std::ops::Range<usize> {
+        let first = (scroll - 1.0).floor().max(0.0) as usize;
+        let last = (scroll + self.rows_in_view() as f32 + 1.0).ceil() as usize;
+        (first * self.cols).min(n)..((last + 1) * self.cols).min(n)
+    }
+
+    /// The card under (`px`, `py`), its title included, where it shows at all.
+    pub fn hit(&self, scroll: f32, n: usize, px: f32, py: f32) -> Option<usize> {
+        self.visible(scroll, n).find(|&i| {
+            let r = self.card(i, scroll);
+            self.edge_alpha(&r) > 0.5
+                && Rect {
+                    h: r.h + self.label_h,
+                    ..r
+                }
+                .contains(px, py)
+        })
+    }
+}
+
+impl Geo {
+    /// The grid's tabs: their row's middle.
+    pub fn tabs_y(&self) -> f32 {
+        (40.0 * self.s).round()
+    }
+
+    /// The grid's search box: under the tabs, the strip's size.
+    pub fn grid_search(&self) -> Rect {
+        let b = self.search();
+        Rect {
+            y: (72.0 * self.s).round(),
+            ..b
+        }
+    }
+
+    pub fn grid(&self) -> Grid {
+        let s = self.s;
+        let gap = (22.0 * s).round();
+        let avail = self.w - 2.0 * (48.0 * s).round();
+        let cols = ((avail + gap) / (270.0 * s + gap)).floor().clamp(2.0, 8.0) as usize;
+        let card_w = ((avail - gap * (cols as f32 - 1.0)) / cols as f32).floor().max(16.0);
+        let used = cols as f32 * card_w + (cols as f32 - 1.0) * gap;
+        let b = self.grid_search();
+        Grid {
+            cols,
+            card_w,
+            card_h: (card_w * 9.0 / 16.0).round(),
+            left: ((self.w - used) * 0.5).round(),
+            top: (b.y + b.h + 28.0 * s).round(),
+            bottom: self.h - (20.0 * s).round(),
+            gap,
+            label_h: (30.0 * s).round(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -155,5 +277,56 @@ mod tests {
         assert_eq!(G.hit(4.0, 10, G.w * 0.5, 5.0), None);
         // no card past the list's end
         assert_eq!(G.hit(9.0, 10, r.x + r.w - 2.0, r.y + r.h * 0.5), None);
+    }
+
+    #[test]
+    fn the_grid_fills_the_width_in_columns_of_16_9_cards_under_its_search_box() {
+        let g = G.grid();
+        assert_eq!(g.cols, 6);
+        assert!((g.card_h - g.card_w * 9.0 / 16.0).abs() <= 0.5);
+        let last = g.card(g.cols - 1, 0.0);
+        assert!(g.left >= 48.0 && last.x + last.w <= G.w - 48.0, "{g:?}");
+        assert!((g.left - (G.w - last.x - last.w)).abs() <= 1.0, "centred");
+        let b = G.grid_search();
+        assert!(b.y > G.tabs_y() && g.top > b.y + b.h, "tabs, then search, then cards");
+        assert_eq!(g.rows_in_view(), 4);
+        let small = Geo {
+            w: 1280.0,
+            h: 720.0,
+            s: 1.0,
+        };
+        assert_eq!(small.grid().cols, 4);
+        let tiny = Geo {
+            w: 400.0,
+            h: 300.0,
+            s: 1.0,
+        };
+        assert_eq!((tiny.grid().cols, tiny.grid().rows_in_view()), (2, 1), "at least two columns, one row");
+    }
+
+    #[test]
+    fn the_grid_scrolls_just_enough_to_show_the_picked_row() {
+        let g = G.grid(); // 6 columns, 4 rows in view
+        assert_eq!(g.follow(0, 0.0), 0.0);
+        assert_eq!(g.follow(3 * 6, 0.0), 0.0, "the fourth row shows");
+        assert_eq!(g.follow(4 * 6, 0.0), 1.0, "the fifth: one row down");
+        assert_eq!(g.follow(6, 3.0), 1.0, "back up: that row at the top");
+        assert_eq!(g.follow(4 * 6 + 5, 2.0), 2.0, "already in view: unchanged");
+    }
+
+    #[test]
+    fn a_click_in_the_grid_finds_the_card_or_its_title() {
+        let g = G.grid();
+        let r = g.card(7, 0.0); // the second row's second card
+        assert_eq!(g.hit(0.0, 20, r.x + r.w * 0.5, r.y + r.h * 0.5), Some(7));
+        assert_eq!(g.hit(0.0, 20, r.x + r.w * 0.5, r.y + r.h + g.label_h * 0.5), Some(7), "its title");
+        assert_eq!(g.hit(0.0, 20, r.x - g.gap * 0.5, r.y + r.h * 0.5), None, "between cards");
+        assert_eq!(g.hit(0.0, 7, r.x + r.w * 0.5, r.y + r.h * 0.5), None, "past the list's end");
+        // scrolled a row down: the first row is above the area, gone
+        let above = g.card(0, 1.0);
+        assert_eq!(g.edge_alpha(&above), 0.0);
+        assert_eq!(g.hit(1.0, 20, above.x + 5.0, above.y + above.h - 5.0), None);
+        assert_eq!(g.edge_alpha(&g.card(7, 1.0)), 1.0);
+        assert_eq!(g.visible(0.0, 100), 0..36, "the rows in view and one past");
     }
 }

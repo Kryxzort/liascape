@@ -502,10 +502,12 @@ impl App {
         if self.picking {
             return;
         }
-        let Some(path) = self.model.as_ref().and_then(|m| m.picked()).map(|i| i.path.clone()) else {
+        let Some(m) = self.model.as_ref() else { return };
+        let Some(path) = m.picked().map(|i| i.path.clone()) else {
             return;
         };
-        self.trace("pick", json!({ "path": path }));
+        let playlist = m.pick_playlist().map(str::to_string);
+        self.trace("pick", json!({ "path": path, "playlist": playlist }));
         self.picking = true;
         self.error = None;
         self.closing_at = Some(self.now());
@@ -515,7 +517,7 @@ impl App {
         }
         let tx = self.tx.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(Msg::Picked(data::pick(&path)));
+            let _ = tx.send(Msg::Picked(data::pick(&path, playlist.as_deref())));
         });
         self.dirty = true;
     }

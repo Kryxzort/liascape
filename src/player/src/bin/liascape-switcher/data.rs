@@ -67,6 +67,20 @@ pub struct Look {
     pub translucent: bool,
 }
 
+/// One of what Ctrl+Tab steps through: the bar (or the library) first, then each saved playlist.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Playlist {
+    /// What it was saved as (none: an unsaved bar, or the library).
+    pub name: Option<String>,
+    /// `sequential` | `shuffle` | `library`
+    pub mode: String,
+    /// Its cards in its order (the bar's: played ones to the left of what plays), indexes into `items`.
+    pub list: Vec<usize>,
+    /// Where it opens in `list`.
+    pub start: usize,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Listing {
@@ -82,6 +96,9 @@ pub struct Listing {
     pub items: Vec<Item>,
     #[serde(default)]
     pub library: Option<usize>,
+    /// What Ctrl+Tab steps through, the list above first (`SwitcherOps.List`).
+    #[serde(default)]
+    pub playlists: Vec<Playlist>,
     pub look: Look,
 }
 
@@ -147,15 +164,19 @@ pub fn fetch() -> Result<Listing, String> {
 
 pub fn parse(json: &str) -> Result<Listing, String> {
     let l: Listing = serde_json::from_str(json).map_err(|e| format!("switcher-list answered something else: {e}"))?;
-    if let Some(bad) = l.list.iter().chain(l.current.iter()).find(|&&i| i >= l.items.len()) {
+    let named = l.playlists.iter().flat_map(|p| p.list.iter());
+    if let Some(bad) = l.list.iter().chain(l.current.iter()).chain(named).find(|&&i| i >= l.items.len()) {
         return Err(format!("switcher-list names item {bad} of {}", l.items.len()));
     }
     Ok(l)
 }
 
-/// Enter: plays `path` (or why not, in the CLI's own words).
-pub fn pick(path: &str) -> Result<(), String> {
-    let (ok, _, err) = run(&["switcher-pick", path], Duration::from_secs(30))?;
+/// Enter: plays `path`, from the saved `playlist` it was picked in when one is named (or why not, in the CLI's own
+/// words).
+pub fn pick(path: &str, playlist: Option<&str>) -> Result<(), String> {
+    let mut args = vec!["switcher-pick", path];
+    args.extend(playlist);
+    let (ok, _, err) = run(&args, Duration::from_secs(30))?;
     if ok {
         return Ok(());
     }
@@ -188,5 +209,15 @@ mod tests {
     fn a_listing_naming_a_missing_item_is_refused() {
         let bad = SAMPLE.replace(r#""list":[1,0]"#, r#""list":[1,2]"#);
         assert!(parse(&bad).unwrap_err().contains("item 2 of 2"));
+        let bad = SAMPLE.replace(r#""list":[0],"start":0"#, r#""list":[3],"start":0"#);
+        assert!(parse(&bad).unwrap_err().contains("item 3 of 2"), "a saved playlist's too");
+    }
+
+    #[test]
+    fn the_playlists_parse_the_bar_first() {
+        let l = parse(SAMPLE).unwrap();
+        let names: Vec<_> = l.playlists.iter().map(|p| p.name.as_deref()).collect();
+        assert_eq!(names, vec![None, Some("Night")]);
+        assert_eq!(l.playlists[1].list, vec![0]);
     }
 }

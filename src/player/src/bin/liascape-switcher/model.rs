@@ -1,17 +1,53 @@
-//! The switcher's state, apart from drawing: what the carousel lists, which item is picked, the search.
-//! Pure, so its rules are unit-tested here.
+//! The switcher's state, apart from drawing: which view shows (the strip, or the grid with its Playlist and Library
+//! tabs), which playlist (Ctrl+Tab), what it lists, which item is picked, the search. Pure, so its rules are
+//! unit-tested here.
 
-use crate::data::{Item, Listing};
+use std::collections::HashSet;
+
+use crate::data::{Item, Listing, Playlist};
+
+/// The strip (the carousel it opens on) or the fullscreen grid (Down from the strip).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum View {
+    Strip,
+    Grid,
+}
+
+/// The grid's two lists (Tab): the playlist in its timeline order, or the whole library by recent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tab {
+    Playlist,
+    Library,
+}
+
+/// What an arrow did in the grid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    Moved,
+    Stayed,
+    /// Up from the top row: back to the strip.
+    ToStrip,
+}
 
 pub struct Model {
     pub items: Vec<Item>,
     /// How many of `items` typing searches (the library by recent).
     library: usize,
-    /// The list as the backend made it (the playlist or the library, played ones to the left of what plays).
+    /// What Ctrl+Tab steps through, the one the switcher opened on first.
+    pub playlists: Vec<Playlist>,
+    /// The playlist the strip and the grid's Playlist tab show (an index into `playlists`).
+    pub pl: usize,
+    pub view: View,
+    pub tab: Tab,
+    /// The items of `playlists[pl]`: the Library tab marks them, the Playlist tab's search keeps to them.
+    marks: HashSet<usize>,
+    /// What the view lists without a search (the playlist, or the library in the grid's Library tab).
     base: Vec<usize>,
     /// The selection in `base`, kept while a search shows instead.
     base_sel: usize,
-    /// What the carousel shows now: `base`, or the search's matches.
+    /// Where the strip stood when the grid opened: it comes back there when the grid's card isn't in the strip.
+    strip_sel: usize,
+    /// What the view shows now: `base`, or the search's matches.
     pub shown: Vec<usize>,
     /// The picked one, an index into `shown`.
     pub sel: usize,
@@ -23,22 +59,65 @@ pub struct Model {
 impl Model {
     pub fn new(l: Listing) -> Model {
         let library = l.library.unwrap_or(l.items.len()).min(l.items.len());
-        let sel = l.start.min(l.list.len().saturating_sub(1));
-        Model {
+        let mut playlists = l.playlists;
+        if playlists.is_empty() {
+            playlists.push(Playlist {
+                name: None,
+                mode: l.mode,
+                list: l.list,
+                start: l.start,
+            });
+        }
+        let start = playlists[0].start;
+        let mut m = Model {
             items: l.items,
             library,
-            shown: l.list.clone(),
-            base: l.list,
-            base_sel: sel,
-            sel,
+            playlists,
+            pl: 0,
+            view: View::Strip,
+            tab: Tab::Playlist,
+            marks: HashSet::new(),
+            base: Vec::new(),
+            base_sel: 0,
+            strip_sel: 0,
+            shown: Vec::new(),
+            sel: 0,
             query: String::new(),
             current: l.current,
-        }
+        };
+        m.rebuild(None, start);
+        m
     }
 
-    /// The picked item, if the carousel shows any.
+    /// The picked item, if the view shows any.
     pub fn picked(&self) -> Option<&Item> {
         self.shown.get(self.sel).map(|&i| &self.items[i])
+    }
+
+    /// The saved playlist Enter plays the picked one from: only a saved playlist's own card, picked in the strip or the
+    /// Playlist tab (the bar's, and the Library tab's, play as they always did: `SwitcherOps.Pick`).
+    pub fn pick_playlist(&self) -> Option<&str> {
+        let item = *self.shown.get(self.sel)?;
+        if self.pl == 0 || (self.view == View::Grid && self.tab == Tab::Library) || !self.marks.contains(&item) {
+            return None;
+        }
+        self.playlists[self.pl].name.as_deref()
+    }
+
+    /// Whether `item` is in the playlist shown (the Library tab marks it).
+    pub fn in_playlist(&self, item: usize) -> bool {
+        self.marks.contains(&item)
+    }
+
+    /// The playlist's name for its tab and the strip's header: what it was saved as, else "Playlist" (the bar) or
+    /// "Recent" (no bar: the library, played ones first).
+    pub fn playlist_label(&self) -> String {
+        let p = &self.playlists[self.pl];
+        match (&p.name, p.mode.as_str()) {
+            (Some(n), _) => n.clone(),
+            (None, "library") => "Recent".to_string(),
+            (None, _) => "Playlist".to_string(),
+        }
     }
 
     /// Move the selection by `d` (clamped at both ends): whether it moved.
@@ -61,6 +140,126 @@ impl Model {
         true
     }
 
+    /// An arrow in the grid of `cols` columns: left / right along the reading order (clamped at the ends), up / down a
+    /// row; Up from the top row goes back to the strip, Down on the last row wraps to the top (a shorter last row:
+    /// Down from above its end lands on its last card).
+    /// Guard: tests::the_grid_moves_in_two_directions_and_wraps_from_the_last_row_to_the_top
+    pub fn grid_move(&mut self, dx: i64, dy: i64, cols: usize) -> Step {
+        let cols = cols.max(1);
+        if dy < 0 && self.sel < cols {
+            return Step::ToStrip;
+        }
+        let n = self.shown.len();
+        if n == 0 {
+            return Step::Stayed;
+        }
+        let to = if dy > 0 {
+            if self.sel / cols == (n - 1) / cols {
+                self.sel % cols
+            } else {
+                (self.sel + cols).min(n - 1)
+            }
+        } else if dy < 0 {
+            self.sel - cols
+        } else {
+            (self.sel as i64 + dx).clamp(0, n as i64 - 1) as usize
+        };
+        if self.select(to) { Step::Moved } else { Step::Stayed }
+    }
+
+    /// Down from the strip: the grid of the same playlist on its Playlist tab, the same card picked. Whether it opened.
+    pub fn open_grid(&mut self) -> bool {
+        if self.view == View::Grid {
+            return false;
+        }
+        let keep = self.picked_index();
+        self.strip_sel = self.base_sel;
+        self.view = View::Grid;
+        self.tab = Tab::Playlist;
+        self.rebuild(keep, self.strip_sel);
+        true
+    }
+
+    /// Up from the grid's top row, or Esc: the strip again, on the grid's card when the strip has it, else where it
+    /// stood. Whether it closed.
+    pub fn close_grid(&mut self) -> bool {
+        if self.view == View::Strip {
+            return false;
+        }
+        let keep = self.picked_index();
+        self.view = View::Strip;
+        self.tab = Tab::Playlist;
+        self.rebuild(keep, self.strip_sel);
+        true
+    }
+
+    /// Tab / Shift+Tab in the grid: the other tab (two, so both ways reach it), the same card picked when the new list
+    /// has it, else what plays (the library) or the playlist's start. Whether it switched.
+    pub fn next_tab(&mut self) -> bool {
+        if self.view != View::Grid {
+            return false;
+        }
+        let keep = self.picked_index();
+        let (tab, fallback) = match self.tab {
+            Tab::Playlist => (Tab::Library, self.current.filter(|&c| c < self.library).unwrap_or(0)),
+            Tab::Library => (Tab::Playlist, self.playlists[self.pl].start),
+        };
+        self.tab = tab;
+        self.rebuild(keep, fallback);
+        true
+    }
+
+    /// Ctrl+Tab (`d` 1) / Ctrl+Shift+Tab (−1), in the strip and the grid alike: the next playlist, round, opening on its
+    /// start; the Library tab keeps its list and card, only its marks follow. Whether it switched.
+    pub fn next_playlist(&mut self, d: i64) -> bool {
+        let n = self.playlists.len() as i64;
+        if n < 2 {
+            return false;
+        }
+        self.pl = (self.pl as i64 + d).rem_euclid(n) as usize;
+        if self.view == View::Grid && self.tab == Tab::Library {
+            let keep = self.picked_index();
+            self.rebuild(keep, self.base_sel);
+        } else {
+            self.rebuild(None, self.playlists[self.pl].start);
+        }
+        true
+    }
+
+    fn picked_index(&self) -> Option<usize> {
+        self.shown.get(self.sel).copied()
+    }
+
+    /// The list the view shows, and the selection in it: `keep` (an item) where the new list has it, else `fallback`
+    /// (a place in the new list; the search's best match while one shows).
+    fn rebuild(&mut self, keep: Option<usize>, fallback: usize) {
+        self.marks = self.playlists[self.pl].list.iter().copied().collect();
+        self.base = if self.view == View::Grid && self.tab == Tab::Library {
+            (0..self.library).collect()
+        } else {
+            self.playlists[self.pl].list.clone()
+        };
+        let found = |list: &[usize]| keep.and_then(|k| list.iter().position(|&i| i == k));
+        self.base_sel = found(self.base.as_slice()).unwrap_or(fallback).min(self.base.len().saturating_sub(1));
+        if self.query.trim().is_empty() {
+            self.shown = self.base.clone();
+            self.sel = self.base_sel;
+        } else {
+            self.shown = self.matches(&self.query);
+            self.sel = found(self.shown.as_slice()).unwrap_or(0).min(self.shown.len().saturating_sub(1));
+        }
+    }
+
+    /// What the query finds here: the library's matches (`search`), only the playlist's own in the grid's Playlist tab.
+    fn matches(&self, q: &str) -> Vec<usize> {
+        let found = search(&self.items[..self.library], q);
+        if self.view == View::Grid && self.tab == Tab::Playlist {
+            found.into_iter().filter(|i| self.marks.contains(i)).collect()
+        } else {
+            found
+        }
+    }
+
     /// Replace the query: the matches show from the best one, and an emptied query brings the list back where it was.
     /// Whether the query changed.
     pub fn set_query(&mut self, q: &str) -> bool {
@@ -71,7 +270,7 @@ impl Model {
         let (shown, sel) = if q.trim().is_empty() {
             (self.base.clone(), self.base_sel)
         } else {
-            (search(&self.items[..self.library], q), 0)
+            (self.matches(q), 0)
         };
         self.shown = shown;
         self.sel = sel.min(self.shown.len().saturating_sub(1));
@@ -192,7 +391,29 @@ mod tests {
         l.start = start;
         l.library = Some(library);
         l.current = None;
+        l.playlists = Vec::new();
         Model::new(l)
+    }
+
+    /// `n` items "t0".."t{n-1}", the first `library` of them the library; `lists`: (name, list, start) per playlist.
+    fn model_pl(n: usize, library: usize, lists: &[(Option<&str>, &[usize], usize)]) -> Model {
+        let titles: Vec<String> = (0..n).map(|i| format!("t{i}")).collect();
+        let mut m = model(&titles.iter().map(String::as_str).collect::<Vec<_>>(), lists[0].1, lists[0].2, library);
+        m.playlists = lists
+            .iter()
+            .map(|&(name, list, start)| Playlist {
+                name: name.map(Into::into),
+                mode: "sequential".into(),
+                list: list.to_vec(),
+                start,
+            })
+            .collect();
+        m.rebuild(None, lists[0].2);
+        m
+    }
+
+    fn titles(m: &Model) -> Vec<&str> {
+        m.shown.iter().map(|&i| m.items[i].title.as_str()).collect()
     }
 
     #[test]
@@ -262,5 +483,154 @@ mod tests {
         let mut m = model(&[], &[], 0, 0);
         assert!(m.picked().is_none());
         assert!(!m.move_by(1));
+    }
+
+    #[test]
+    fn down_opens_the_grid_on_the_same_card_and_up_from_the_top_row_goes_back() {
+        let mut m = model_pl(10, 10, &[(None, &[4, 5, 6, 7, 8, 9], 2)]);
+        assert_eq!(m.picked().unwrap().title, "t6", "the strip opens on the playlist's start");
+        m.move_by(1);
+        assert!(m.open_grid());
+        assert_eq!((m.view, m.tab), (View::Grid, Tab::Playlist));
+        assert_eq!(titles(&m), vec!["t4", "t5", "t6", "t7", "t8", "t9"], "the playlist in its own order");
+        assert_eq!(m.picked().unwrap().title, "t7", "the strip's card");
+        assert!(!m.open_grid(), "already open");
+        assert_eq!(m.grid_move(0, 1, 4), Step::Moved);
+        assert_eq!(m.picked().unwrap().title, "t9", "a shorter last row: its last card");
+        assert_eq!(m.grid_move(0, -1, 4), Step::Moved);
+        assert_eq!(m.picked().unwrap().title, "t5");
+        assert_eq!(m.grid_move(0, -1, 4), Step::ToStrip, "Up from the top row");
+        assert!(m.close_grid());
+        assert_eq!(m.view, View::Strip);
+        assert_eq!(m.picked().unwrap().title, "t5", "the strip on the grid's card");
+        assert!(!m.close_grid(), "already the strip");
+    }
+
+    #[test]
+    fn the_grid_moves_in_two_directions_and_wraps_from_the_last_row_to_the_top() {
+        let list: Vec<usize> = (0..10).collect();
+        let mut m = model_pl(10, 10, &[(None, &list, 0)]);
+        m.open_grid();
+        // 4 columns: rows 0-3, 4-7, 8-9
+        assert_eq!(m.grid_move(1, 0, 4), Step::Moved);
+        assert_eq!(m.sel, 1);
+        assert_eq!(m.grid_move(-5, 0, 4), Step::Moved, "left clamps at the first");
+        assert_eq!(m.sel, 0);
+        assert_eq!(m.grid_move(-1, 0, 4), Step::Stayed);
+        m.select(3);
+        assert_eq!(m.grid_move(1, 0, 4), Step::Moved, "right goes on to the next row's first");
+        assert_eq!(m.sel, 4);
+        assert_eq!(m.grid_move(0, 1, 4), Step::Moved);
+        assert_eq!(m.sel, 8);
+        assert_eq!(m.grid_move(0, 1, 4), Step::Moved, "Down on the last row wraps to the top");
+        assert_eq!(m.sel, 0);
+        m.select(9);
+        assert_eq!(m.grid_move(0, 1, 4), Step::Moved);
+        assert_eq!(m.sel, 1, "the same column");
+        assert_eq!(m.grid_move(9, 0, 4), Step::Moved, "right clamps at the last");
+        assert_eq!(m.sel, 9);
+        // one short row: Down stays, Up goes back to the strip
+        let mut m = model_pl(3, 3, &[(None, &[0, 1, 2], 1)]);
+        m.open_grid();
+        assert_eq!(m.grid_move(0, 1, 4), Step::Stayed);
+        assert_eq!(m.grid_move(0, -1, 4), Step::ToStrip);
+    }
+
+    #[test]
+    fn an_empty_grid_still_goes_back_up() {
+        let mut m = model_pl(0, 0, &[(None, &[], 0)]);
+        m.open_grid();
+        assert_eq!(m.grid_move(0, 1, 4), Step::Stayed);
+        assert_eq!(m.grid_move(1, 0, 4), Step::Stayed);
+        assert_eq!(m.grid_move(0, -1, 4), Step::ToStrip);
+    }
+
+    #[test]
+    fn tab_shows_the_library_by_recent_and_marks_the_playlist_and_back() {
+        // the library is items 0-5 by recent; item 6 is only in the playlist (hidden in the Library)
+        let mut m = model_pl(7, 6, &[(None, &[6, 3, 1], 1)]);
+        m.current = Some(2);
+        assert!(!m.next_tab(), "the strip has no tabs");
+        m.open_grid();
+        assert!(m.next_tab());
+        assert_eq!(m.tab, Tab::Library);
+        assert_eq!(titles(&m), vec!["t0", "t1", "t2", "t3", "t4", "t5"]);
+        assert_eq!(m.picked().unwrap().title, "t3", "the same card");
+        let marked: Vec<usize> = m.shown.iter().copied().filter(|&i| m.in_playlist(i)).collect();
+        assert_eq!(marked, vec![1, 3], "the playlist's cards are marked");
+        assert!(m.next_tab());
+        assert_eq!(m.tab, Tab::Playlist);
+        assert_eq!(m.picked().unwrap().title, "t3");
+        // a card the playlist doesn't hold: back on the playlist's start; the library's falls back on what plays
+        m.select(0);
+        assert_eq!(m.picked().unwrap().title, "t6");
+        m.next_tab();
+        assert_eq!(m.picked().unwrap().title, "t2", "t6 isn't in the library: what plays");
+        m.select(4);
+        m.next_tab();
+        assert_eq!(m.picked().unwrap().title, "t3", "t4 isn't in the playlist: its start");
+    }
+
+    #[test]
+    fn ctrl_tab_steps_through_the_playlists_round_in_the_strip_and_the_grid() {
+        let mut m = model_pl(
+            6,
+            6,
+            &[(Some("Bar"), &[0, 1, 2], 2), (Some("Alpha"), &[3, 4], 1), (Some("Beta"), &[5], 0)],
+        );
+        assert_eq!(m.playlist_label(), "Bar");
+        assert!(m.next_playlist(1));
+        assert_eq!((m.pl, titles(&m)), (1, vec!["t3", "t4"]));
+        assert_eq!(m.picked().unwrap().title, "t4", "its start");
+        assert!(m.next_playlist(1));
+        assert!(m.next_playlist(1));
+        assert_eq!(m.pl, 0, "round");
+        assert!(m.next_playlist(-1));
+        assert_eq!(m.playlist_label(), "Beta", "Ctrl+Shift+Tab goes back");
+        m.open_grid();
+        assert!(m.next_playlist(1));
+        assert_eq!((m.view, titles(&m)), (View::Grid, vec!["t0", "t1", "t2"]));
+        // the Library tab keeps its list and its card; the marks follow the playlist
+        m.next_tab();
+        m.select(4);
+        assert!(m.next_playlist(1));
+        assert_eq!((m.tab, m.sel), (Tab::Library, 4));
+        assert!(m.in_playlist(4) && !m.in_playlist(0));
+        // one playlist: nothing to step to
+        let mut one = model_pl(2, 2, &[(None, &[0, 1], 0)]);
+        assert!(!one.next_playlist(1));
+    }
+
+    #[test]
+    fn typing_in_the_playlist_tab_finds_its_own_cards_and_the_library_tab_all() {
+        let mut m = model_pl(6, 6, &[(None, &[1, 4], 0)]);
+        m.items[1].title = "Rain city".into();
+        m.items[2].title = "Rainforest".into();
+        m.items[4].title = "Night rain".into();
+        m.type_text("rain");
+        assert_eq!(titles(&m), vec!["Rain city", "Rainforest", "Night rain"], "the strip searches the library");
+        m.open_grid();
+        assert_eq!(titles(&m), vec!["Rain city", "Night rain"], "the Playlist tab: the playlist's own");
+        m.grid_move(1, 0, 4);
+        m.next_tab();
+        assert_eq!(titles(&m), vec!["Rain city", "Rainforest", "Night rain"], "the Library tab: all");
+        assert_eq!(m.picked().unwrap().title, "Night rain", "the same card");
+        m.set_query("");
+        assert_eq!(m.shown, vec![0, 1, 2, 3, 4, 5], "the library again");
+    }
+
+    #[test]
+    fn enter_names_a_saved_playlist_only_from_its_own_cards() {
+        let mut m = model_pl(4, 4, &[(Some("Bar"), &[0, 1], 0), (Some("Alpha"), &[2, 3], 0)]);
+        assert_eq!(m.pick_playlist(), None, "the bar's card: the bar's own pick");
+        m.next_playlist(1);
+        assert_eq!(m.pick_playlist(), Some("Alpha"));
+        m.type_text("t0");
+        assert_eq!(m.pick_playlist(), None, "a search in the strip finds the library's card, not Alpha's");
+        m.set_query("");
+        m.open_grid();
+        assert_eq!(m.pick_playlist(), Some("Alpha"), "the Playlist tab");
+        m.next_tab();
+        assert_eq!(m.pick_playlist(), None, "the Library tab plays the card alone");
     }
 }
