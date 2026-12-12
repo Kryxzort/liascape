@@ -1321,6 +1321,25 @@ ndflt=$(grep -m1 '^npm_cmd=' "$ROOT/scripts/land-agent.sh")
 nout=$(cd "$NW/app/ui" && wt=$NW devsh="" && unset LAND_AGENT_NPM_CMD && eval "$ndflt" && bash -c "${npm_cmd/npm ci/true npm ci}" 2>&1)
 grep -q '^locked: true npm ci' <<<"$nout" && ok "the default npm ci finds the lock wrapper from inside app/ui" || bad "default npm ci from app/ui: $nout"
 
+# ---- 7f. an `npm ci` that fails after the rebase leaves node_modules: the next attempt (rebase done, lock unchanged) installs again ----
+export LAND_AGENT_NPM_CMD="echo \"npm \${PWD##*/}\" >> \"\$STUB_LOG\"; [ ! -e $T/npm-fails ]"
+echo '{"v":3}' > "$R/app/ui/package-lock.json"; commit_in "$R" "Bump the UI packages again" app/ui/package-lock.json
+L5=$R/.claude/worktrees/agent-l5; mkagent agent-l5; mkdir -p "$L5/app/ui/node_modules"
+echo 'class L5 {}' > "$L5/src/l5.cs"; commit_in "$L5" "Add L5" src/l5.cs
+echo '{"v":4}' > "$R/app/ui/package-lock.json"; commit_in "$R" "Bump the UI packages a third time" app/ui/package-lock.json
+: > "$T/npm-fails"
+land "$L5" --skip-review "case 7f: the install fails"
+[ $code != 0 ] && [ "$(steps)" = "npm ui " ] && ok "an npm ci that fails stops the landing before the checks" || bad "failing npm: exit $code, steps $(steps): $out"
+rm -f "$T/npm-fails"
+land "$L5" --skip-review "case 7f: the second attempt"
+[ $code = 0 ] && [ "$(steps | sed 's/matrix.*//')" = "npm ui ui backend rules " ] \
+  && ok "the attempt after a failed npm ci installs again, though the rebase is done and the lock unchanged" || bad "second attempt: exit $code, steps $(steps): $out"
+L6=$R/.claude/worktrees/agent-l6; mkagent agent-l6; mkdir -p "$L6/app/ui/node_modules"
+echo 'class L6 {}' > "$L6/src/l6.cs"; commit_in "$L6" "Add L6" src/l6.cs
+land "$L6" --skip-review "case 7f: nothing pending"
+[ $code = 0 ] && ! grep -q '^npm' "$T/steps" && ok "an install that succeeded leaves nothing pending: the next worktree's unchanged lock runs no npm" || bad "after success: exit $code, steps $(steps): $out"
+unset LAND_AGENT_NPM_CMD
+
 # ---- 8. safety: no stash, add -A, commit -a, force push, rm -rf in the script ----
 grep -nE 'git[^|;&]* (stash|add +(-A|--all|\.)( |$)|commit +-a|push[^|;&]*(-f|--force))|rm -rf' "$ROOT/scripts/land-agent.sh" \
   && bad "a forbidden command in land-agent.sh" || ok "no stash / add -A / commit -a / force push / rm -rf in land-agent.sh"

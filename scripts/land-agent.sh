@@ -158,14 +158,19 @@ nothing moved (git's output: $state/$name-rebase.log): hand the conflict back to
   install_packages "$before"
 }
 # The worktree's own node_modules predate the rebase: npm ci in app/ui and app/shell when the rebase changed that lock or
-# node_modules is missing, else nothing (the UI build + lint would otherwise run against stale packages).
-# Guard: scripts/test-land-agent.sh § 7e
+# node_modules is missing, else nothing (the UI build + lint would otherwise run against stale packages). A marker in the state
+# dir (per worktree and package) stands from before the install until it succeeds: a failed `npm ci` can leave node_modules
+# behind, and the next attempt sees the rebase done and the lock unchanged, so it would check against stale packages.
+# Guard: scripts/test-land-agent.sh § 7e, 7f
 install_packages() {  # <head before the rebase>
-  local d
+  local d pending
   for d in app/ui app/shell; do
     [ -f "$wt/$d/package-lock.json" ] || continue
-    if [ ! -e "$wt/$d/node_modules" ] || ! git -C "$wt" diff --quiet "$1" HEAD -- "$d/package-lock.json"; then
+    pending="$state/$name-npm-pending-${d//\//-}"
+    if [ -e "$pending" ] || [ ! -e "$wt/$d/node_modules" ] || ! git -C "$wt" diff --quiet "$1" HEAD -- "$d/package-lock.json"; then
+      if [ "$dry" != 1 ]; then mkdir -p "$state"; : > "$pending"; fi
       run_in_wt "npm ci in $d" "cd $d && $npm_cmd"
+      rm -f "$pending"
     fi
   done
 }
