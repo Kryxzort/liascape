@@ -10,6 +10,27 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        `wf:workshopOnly` opens) and failed 8 cells in a landing; it now runs on one stack (`// shards: one stack`).
        Check every other probe that reads cell-filter.js the same way, e.g. each one's whole parallel run in the
        nightly against one stack, and give the ones that build on earlier cells the marker or their own set-up.
+54. [ ] (owner) The quick switcher (`liascape switcher`), as used from a keybind on the desktop:
+       - On open it focuses the wallpaper that played before, not the one playing now (or the next one).
+       - The wallpapers already played should sit to the left of the current one and those still to play to the right;
+         today everything is to the right.
+       - Very fast scrolling is a bit laggy.
+       - A shuffled playlist lists in its real shuffle order, not by recent: the history to the left of what plays, the
+         rotation's own upcoming order to the right (a sequential one keeps its bar order around what plays).
+       - The rotation keeps a fixed upcoming order that the switcher reads and Next follows, so the switcher's right-hand
+         side is exactly what successive Nexts play (a test pins it), never a view guessed beside it.
+       - Then a grid, built after the order and focus above land (owner decisions, in this order):
+         1. Down from the strip opens a fullscreen grid of the current playlist in timeline order, the current one
+            focused. The arrows move in two directions, Enter plays, typing searches. Up from the top row, or Esc, goes
+            back to the strip; Esc again closes.
+         2. Tab switches the grid between Playlist and Library: two labels at the top, the current one lit; Shift+Tab
+            goes back. Library is sorted by recent and marks the cards that are in the playlist.
+         3. Down on the last row wraps to the top.
+         4. Ctrl+Tab switches between playlists, in the strip and the grid alike; Ctrl+Shift+Tab goes back.
+         It opens as fast as the strip (under 300 ms) and loads the grid lazily. Only the focused card plays live; the
+         others show their stills or short preview clips as the Library does, within a VRAM bound. It follows
+         reduce-motion, the theme, the title shaping and the input method. Every key path is guarded in
+         `scripts/test-switcher.sh`; `.claude/rules/player/switcher.md` is updated in the same commits.
 36. [ ] (owner) The playlist's Play still feels slow, in your own window: the bar's Play now shows "Starting" within a
        frame of the press, and a Play of a library-sized playlist reaches the player in ~50 ms, not ~3 s. Both were measured
        in a private window over a copy of the library (`node scripts/bench-live-ui.mjs play`: Vite dev and built UI, shuffle,
