@@ -12,6 +12,8 @@ use sctk::output::OutputState;
 use sctk::reexports::client::protocol::{wl_keyboard::WlKeyboard, wl_pointer::WlPointer, wl_seat::WlSeat, wl_shm};
 use sctk::reexports::client::{Connection, QueueHandle};
 use sctk::reexports::protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::WpCursorShapeDeviceV1;
+use sctk::reexports::protocols::wp::text_input::zv3::client::zwp_text_input_manager_v3::ZwpTextInputManagerV3;
+use sctk::reexports::protocols::wp::text_input::zv3::client::zwp_text_input_v3::ChangeCause;
 use sctk::reexports::protocols_wlr::screencopy::v1::client::{
     zwlr_screencopy_frame_v1::ZwlrScreencopyFrameV1, zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1,
 };
@@ -28,6 +30,7 @@ use smithay_client_toolkit as sctk;
 
 use crate::anim::{self, Spring, ease_out, progress, spring_soft_at};
 use crate::data::{self, Listing, Look};
+use crate::ime::Ime;
 use crate::layout::{Geo, REACH, Rect, hit_drawn};
 use crate::model::{Model, Step, Tab, View};
 use crate::render::{Card, Renderer, Texture, delete_texture, hex, pm, texture, texture_of};
@@ -127,6 +130,10 @@ pub struct App {
     pub shm: Option<Shm>,
     pub screencopy: Option<ZwlrScreencopyManagerV1>,
     pub cursor_shape: Option<CursorShapeManager>,
+    /// The input method, when the compositor offers one (`ime.rs`).
+    pub ime: Option<Ime>,
+    /// Where the search box's caret was drawn last (`x, y, w, h` in buffer px): the IME's candidate window follows it.
+    pub caret: Option<[f32; 4]>,
     /// The keyboard and the pointer it reads, each with the seat it came from.
     pub keyboard: Option<(WlKeyboard, WlSeat)>,
     pub pointers: Vec<(WlPointer, Option<WpCursorShapeDeviceV1>, WlSeat)>,
@@ -161,7 +168,7 @@ pub struct App {
     /// Motion as it was when the open began: a preference arriving mid-entrance applies to later motion only, so the
     /// cards never jump from a fade into a rise.
     pub entrance_motion: Option<bool>,
-    closing_at: Option<f64>,
+    pub closing_at: Option<f64>,
     swap_at: Option<f64>,
     /// When the selection last moved (ms): previews wait for the strip to rest (`anim::SCROLL_REST_MS`).
     stepped_at: f64,
@@ -233,6 +240,7 @@ impl App {
         shm: Option<Shm>,
         screencopy: Option<ZwlrScreencopyManagerV1>,
         cursor_shape: Option<CursorShapeManager>,
+        text_input: Option<ZwpTextInputManagerV3>,
         gfx: Gfx,
         r: Renderer,
         tiles: Tiles,
@@ -256,6 +264,8 @@ impl App {
             shm,
             screencopy,
             cursor_shape,
+            ime: text_input.map(Ime::new),
+            caret: None,
             keyboard: None,
             pointers: Vec::new(),
             mods: Modifiers::default(),
@@ -321,7 +331,7 @@ impl App {
     }
 
     /// One line of JSON on stderr for the tests (`LIASCAPE_SWITCHER_TRACE=1`).
-    fn trace(&self, ev: &str, mut fields: serde_json::Value) {
+    pub fn trace(&self, ev: &str, mut fields: serde_json::Value) {
         if !self.trace {
             return;
         }
@@ -500,6 +510,7 @@ impl App {
         if self.dirty && !self.frame_pending {
             self.draw();
         }
+        self.ime_flush();
         None
     }
 
@@ -650,15 +661,18 @@ impl App {
         self.after_change(place, before);
     }
 
-    /// Text for the search from outside the keyboard's own keys (an input method's commit goes here): typed in
-    /// whatever view shows, as a key's text is.
-    #[allow(dead_code)] // the hook an input method (zwp_text_input_v3) calls
-    pub fn typed(&mut self, text: &str) {
-        let Some(m) = &mut self.model else { return };
+    /// An input method's batch: `delete_before` bytes of the query before its end, then `text`, typed in whatever view
+    /// shows, as a key's text is. Whether the search changed.
+    pub fn edit_search(&mut self, delete_before: usize, text: &str) -> bool {
+        let Some(m) = &mut self.model else { return false };
         let before = (m.shown.clone(), m.sel, m.query.clone());
         let place = (m.view, m.tab, m.pl);
-        m.type_text(text);
-        self.after_change(place, before);
+        let cut = delete_before > 0 && m.delete_before(delete_before);
+        let typed = !text.is_empty() && m.type_text(text);
+        if cut || typed {
+            self.after_change(place, before);
+        }
+        cut || typed
     }
 
     /// After a key or a click: the strip and the grid trade places when the view changed, else the cards glide or
@@ -725,6 +739,10 @@ impl App {
             );
             // the search box's text, at least
             self.dirty = true;
+            if let Some(i) = &mut self.ime {
+                // a key did it; the IME's own batch (`ime_done`) says otherwise after this returns
+                i.dirty = Some(ChangeCause::Other);
+            }
         }
         let g = self.geo().grid();
         if m.shown != before.0 {
@@ -830,7 +848,7 @@ impl App {
         self.dirty = true;
     }
 
-    fn geo(&self) -> Geo {
+    pub fn geo(&self) -> Geo {
         let s = self.scale.max(1) as f32;
         Geo {
             w: self.logical.0 as f32 * s,
@@ -1364,27 +1382,94 @@ impl App {
                 }
                 let tx = b.x + 16.0 * s + icon + 10.0 * s;
                 let room = b.x + b.w - 16.0 * s - tx;
+                // what an input method is composing: at the caret, underlined, not yet in the search
+                let pre = self
+                    .ime
+                    .as_ref()
+                    .and_then(|i| i.state.preedit.as_ref())
+                    .map(|p| (p.text.clone(), p.cursor));
                 let (q, qc) = if m.query.is_empty() {
                     (search_hint(m), muted)
                 } else {
                     (m.query.clone(), text_c)
                 };
                 let mut caret_x = tx;
-                if let Some(l) = Self::label(
-                    &mut self.labels,
-                    &mut self.fonts,
-                    gl,
-                    "query",
-                    &q,
-                    15.0 * s,
-                    Weight::Regular,
-                    room,
-                    0.0,
-                ) {
+                // the placeholder gives way to what is being composed
+                if (!m.query.is_empty() || pre.is_none())
+                    && let Some(l) = Self::label(
+                        &mut self.labels,
+                        &mut self.fonts,
+                        gl,
+                        "query",
+                        &q,
+                        15.0 * s,
+                        Weight::Regular,
+                        room,
+                        0.0,
+                    )
+                {
                     self.r
                         .label(gl, &l.tex, tx - l.pad, b.y + (b.h - l.h) * 0.5, pm(qc, vis), [0.0; 4]);
                     if !m.query.is_empty() {
                         caret_x = tx + l.text_w + 1.0 * s;
+                    }
+                }
+                let mut show_caret = true;
+                if let Some((text, cursor)) = &pre {
+                    let left = room - (caret_x - tx);
+                    let drawn = if left > 8.0 * s
+                        && let Some(l) = Self::label(
+                            &mut self.labels,
+                            &mut self.fonts,
+                            gl,
+                            "preedit",
+                            text,
+                            15.0 * s,
+                            Weight::Regular,
+                            left,
+                            0.0,
+                        ) {
+                        self.r.label(
+                            gl,
+                            &l.tex,
+                            caret_x - l.pad,
+                            b.y + (b.h - l.h) * 0.5,
+                            pm(text_c, vis),
+                            [0.0; 4],
+                        );
+                        let line = Card::plain(
+                            caret_x.round(),
+                            (b.y + b.h * 0.72).round(),
+                            l.text_w.ceil(),
+                            (1.5 * s).round().max(1.0),
+                            0.0,
+                            pm(text_c, vis * 0.9),
+                        );
+                        self.r.card(gl, &line, None);
+                        Some(l.text_w)
+                    } else {
+                        None
+                    };
+                    if let Some(w) = drawn {
+                        // the IME's own caret inside what it composes (hidden when it says so)
+                        let at = match cursor {
+                            Some((c, _)) if *c > 0 && *c < text.len() => Self::label(
+                                &mut self.labels,
+                                &mut self.fonts,
+                                gl,
+                                "preedit-head",
+                                &text[..*c],
+                                15.0 * s,
+                                Weight::Regular,
+                                left,
+                                0.0,
+                            )
+                            .map_or(w, |l| l.text_w),
+                            Some((0, _)) => 0.0,
+                            _ => w,
+                        };
+                        show_caret = cursor.is_some();
+                        caret_x += at;
                     }
                 }
                 let caret = Card::plain(
@@ -1395,7 +1480,10 @@ impl App {
                     0.0,
                     pm(accent, vis),
                 );
-                self.r.card(gl, &caret, None);
+                if show_caret {
+                    self.r.card(gl, &caret, None);
+                }
+                self.caret = Some([caret.x, caret.y, caret.w, caret.h]);
 
                 if let Some(e) = &self.error
                     && let Some(l) = Self::label(

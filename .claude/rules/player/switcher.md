@@ -46,6 +46,12 @@ layer-shell client". Guard for everything below: `scripts/test-switcher.sh`.
   lock's holder (`holds_lock`, `/proc/locks`): a crashed switcher's pid can belong to anything since.
 - Read one keyboard and one pointer, each kept with its seat; let one go only when its own seat loses it, then take
   another seat's (`wl.rs` `lose_input`).
+- Type through the compositor's input method too (`ime.rs`, `zwp_text_input_v3`, bound only when offered; without it
+  the switcher is what it was): enable it on the seat's `enter` (content type, the caret's rectangle, the search text as
+  the surrounding text), tell it each change of the text with its cause, and apply an IME batch only at `done`: delete,
+  then insert the commit, then show the new preedit (drawn underlined at the caret, never in `query` until committed).
+  The IME grabs the keyboard in the compositor, so a key it takes never reaches the xkbcommon path; filter none here.
+  Guard: `scripts/test-switcher.sh` § drive "an input method", `ime.rs` tests.
 - Enter applies to every screen until per-screen wallpapers exist (TODO § Multi-monitor management).
 
 ## Drawing

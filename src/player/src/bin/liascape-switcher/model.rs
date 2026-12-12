@@ -297,6 +297,17 @@ impl Model {
         self.set_query(&q)
     }
 
+    /// An input method's `delete_surrounding_text`: `bytes` of the query before its end (the caret is always there).
+    /// A count that lands inside a character cuts less, never part of one.
+    pub fn delete_before(&mut self, bytes: usize) -> bool {
+        let mut cut = self.query.len().saturating_sub(bytes);
+        while !self.query.is_char_boundary(cut) {
+            cut += 1;
+        }
+        let q = self.query[..cut].to_string();
+        self.set_query(&q)
+    }
+
     pub fn backspace(&mut self) -> bool {
         let mut q = self.query.clone();
         q.pop();
@@ -370,6 +381,20 @@ mod tests {
         assert_eq!(m.query, "rain\u{3000}");
         m.delete_word();
         assert_eq!(m.query, "");
+    }
+
+    #[test]
+    fn an_input_method_deletes_whole_characters_before_the_end() {
+        let mut m = model(&["a"], &[0], 0, 1);
+        m.set_query("a日本");
+        // "本" is three bytes: a count that ends inside it cuts none of it
+        assert!(!m.delete_before(2));
+        assert_eq!(m.query, "a日本");
+        assert!(m.delete_before(3));
+        assert_eq!(m.query, "a日");
+        assert!(m.delete_before(100), "more than there is empties it");
+        assert_eq!(m.query, "");
+        assert!(!m.delete_before(1));
     }
 
     #[test]

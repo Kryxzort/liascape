@@ -167,7 +167,10 @@ impl App {
                 handle,
                 Box::new(|app: &mut App, _, ev: KeyEvent| app.key(&ev, true)),
             ) {
-                Ok(k) => self.keyboard = Some((k, seat.clone())),
+                Ok(k) => {
+                    self.keyboard = Some((k, seat.clone()));
+                    self.ime_attach(qh, seat);
+                }
                 Err(e) => eprintln!("liascape-switcher: no keyboard: {e}"),
             }
         }
@@ -198,6 +201,8 @@ impl App {
             && let Some((k, _)) = self.keyboard.take()
         {
             k.release();
+            // its text input follows that seat's focus, so it goes with it
+            self.ime_detach();
         }
         if cap == Capability::Pointer {
             for (p, shape, _) in self.pointers.drain(..) {

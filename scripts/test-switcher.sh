@@ -34,7 +34,11 @@
 #            pixels, a still smaller than its card giving way to the video's frame; the highlight glides to the card moved
 #            to (motion off: at once), a row the screen's edge cuts scrolled into by a fraction of a row, the grid's frame
 #            times printed; the background changed live while open: Dim (the desktop sharp, half dimmed), Blur's
-#            strength, Wallpaper (the player's own picture, nothing of the desktop), motion off too.
+#            strength, Wallpaper (the player's own picture, nothing of the desktop), motion off too; an input method
+#            (scripts/test-fixtures/wl-input-method.py, a zwp_input_method_v2 client the Sway relays the text
+#            input to): turned on for the search box, its preedit drawn underlined at the caret and not yet searched, its
+#            commit "日本" finding a Japanese title, its delete_surrounding_text, the search text sent back, plain keys
+#            still typing beside it, the same in the grid (drawn in its search box), turned off on close.
 # Runs in its own network namespace (`unshare -rnm` + `scripts/test-netns.sh --own-uid`), a temp HOME + XDG dirs, a
 # private headless liascape-player (no audio) and a private headless Sway. Never the desktop's compositor or player.
 #
@@ -529,6 +533,66 @@ PY
   check "drive: motion off: $KF still moves" "$(after '.ev == "selected"' key $KF | jq -r .title)" "$T1"
   sleep 0.05; shot fade
   key Escape; gone >/dev/null
+
+  # an input method (zwp_text_input_v3): the fixture is the IME (zwp_input_method_v2) the headless Sway relays to
+  jq -c '.forest.title = "日本の森"' "$LIB/index.json" > "$LIB/index.json.tmp" && mv "$LIB/index.json.tmp" "$LIB/index.json"
+  mkfifo "$T/im.in" "$T/im.out"
+  python3 -I "$ROOT/scripts/test-fixtures/wl-input-method.py" < "$T/im.in" > "$T/im.out" 2>"$T/im.log" & IMP=$!
+  exec 5>"$T/im.in" 6<"$T/im.out"
+  read -r -t 5 ready <&6 || ready=""
+  [ "$ready" = ready ] || bad "drive: no input method: $(cat "$T/im.log")"
+  imc() { echo "$*" >&5; local reply; read -r -t 8 reply <&6; echo "$reply"; }
+  open; ev '.ev == "shown"' 10 >/dev/null; sleep 0.5
+  check "drive: an input method is turned on for the search box" "$(imc wait-active)" ok
+  shot im-none
+  check "drive: a preedit is traced with the IME's cursor" \
+    "$(after '.ev == "preedit"' imc preedit 3 3 にほん | jq -c '[.text, .cursor]')" '["にほん",[3,3]]'
+  check "drive: …and is not in the search yet" "$(nev '.ev == "query"')" 0
+  sleep 0.4; shot im-preedit
+  # the underline under what is composed: the search box's row at 72 % of its height, from the text's left edge
+  SY=$(python3 -I -c "print(int($MID + round($CW * 9 / 16) / 2 + 18 + 66 + 0.5))")
+  UY=$(python3 -I -c "print(int($SY + 44 * 0.72 + 0.5))")
+  ud=0
+  for y in $((UY - 1)) "$UY" $((UY + 1)); do
+    d=$(ppm diff "$T/im-none.ppm" "$T/im-preedit.ppm" "$y" 466 470); [ "$d" -gt "$ud" ] && ud=$d
+  done
+  if [ "$ud" -gt 60 ]; then ok "drive: …and drawn at the caret, underlined (the underline's rows differ by $ud)"
+  else bad "drive: the preedit isn't drawn under the search box's text (largest difference $ud, want over 60)"; fi
+  check "drive: the IME's commit goes into the search and finds the title" \
+    "$(after '.ev == "query" and .q == "日本"' imc commit 日本 | jq -r '.titles | join(", ")')" "日本の森"
+  sleep 0.2
+  check "drive: …the composition ends with it" "$(evs '.ev == "preedit"' | tail -1 | jq -r .text)" ""
+  check "drive: …and the IME is told the search text" "$(imc wait-text 日本)" ok
+  check "drive: delete_surrounding_text cuts the search text (one character: three bytes)" \
+    "$(after '.ev == "query" and .q == "日"' imc delete 3 0 | jq -r '.titles | join(", ")')" "日本の森"
+  check "drive: keys the IME doesn't take still type (xkbcommon alongside it)" \
+    "$(after '.ev == "query" and .q == "日x"' wtype x | jq -r .q)" "日x"
+  check "drive: …and the IME is told that text too" "$(imc wait-text 日x)" ok
+  imc delete 100 0 >/dev/null
+  check "drive: more than there is empties the search → the list again" "$(ev '.ev == "query" and .q == ""' 3 | jq -r '.titles | length')" 4
+  # the same in the grid (the same list, its box atop the cards): the preedit and the commit are drawn in that box
+  after '.ev == "view"' key Down >/dev/null; ev '.ev == "grid_shown"' 3 >/dev/null; sleep 0.6; shot im-grid-none
+  check "drive: the grid is up for the input method" "$(evs '.ev == "view"' | tail -1 | jq -r .view)" grid
+  # the most two shots differ on the rows of the grid's search box (layout.rs `grid_search`), where its text starts
+  gbox() { local y d most=0; for y in $(seq 84 3 108); do
+      d=$(ppm diff "$T/$1.ppm" "$T/$2.ppm" "$y" 466 500); [ "$d" -gt "$most" ] && most=$d; done; echo "$most"; }
+  check "drive: the grid: an input method's preedit is traced" \
+    "$(after '.ev == "preedit"' imc preedit 3 3 にほん | jq -r .text)" にほん
+  sleep 0.4; shot im-grid-preedit; gd=$(gbox im-grid-none im-grid-preedit)
+  if [ "$gd" -gt 60 ]; then ok "drive: …and drawn in the grid's search box (its rows differ by $gd)"
+  else bad "drive: the preedit isn't drawn in the grid's search box (largest difference $gd, want over 60)"; fi
+  check "drive: the grid: the IME's commit searches its cards and stays in the grid" \
+    "$(after '.ev == "query" and .q == "日本"' imc commit 日本 | jq -r '.titles | join(", ")') / $(evs '.ev == "view"' | tail -1 | jq -r .view)" "日本の森 / grid"
+  sleep 0.4; shot im-grid-commit; gd=$(gbox im-grid-none im-grid-commit)
+  if [ "$gd" -gt 60 ]; then ok "drive: …the committed text drawn there (its rows differ by $gd)"
+  else bad "drive: the committed text isn't drawn in the grid's search box (largest difference $gd, want over 60)"; fi
+  check "drive: …and the IME is told that text" "$(imc wait-text 日本)" ok
+  after '.ev == "query" and .q == ""' imc delete 100 0 >/dev/null
+  after '.ev == "view"' key Escape >/dev/null
+  key Escape; gone >/dev/null
+  check "drive: closing turns the IME off" "$(imc wait-inactive)" ok
+  exec 5>&- 6<&-
+  gentle "$IMP"
 
   # A fast scroll: a library of 40 more videos, each with its preview clip, and 30 steps a key repeat's pace apart.
   # While it scrolls (to 100 ms after the last step, before the strip rests: anim.rs SCROLL_REST_MS) each frame's own

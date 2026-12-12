@@ -91,7 +91,7 @@ Want keybinds? Every action is a command (`liascape next`, `liascape toggle-mute
 `liascape switcher` pops up a carousel of your wallpapers over a dimmed, blurred desktop, even with the app closed.
 Settings → Look & feel → Quick switcher background picks what shows behind it instead: the desktop blurred (how strongly), the desktop dimmed (how much), or the playing wallpaper on its own.
 It opens on the wallpaper playing now, with your playlist around it in its play order: what already played to the left, what plays next to the right, in the order it will (shuffled too). With no playlist it lists your library, the recently played ones to the left.
-Left / Right, the mouse wheel or a click pick one; typing searches your whole library; Enter (or clicking the centre card) plays it; Esc or a click outside closes it.
+Left / Right, the mouse wheel or a click pick one; typing searches your whole library (with your input method too: Japanese, Chinese and Korean titles work where the compositor offers one); Enter (or clicking the centre card) plays it; Esc or a click outside closes it.
 Down opens a fullscreen grid of the playlist, where the arrows move both ways; Tab switches it to your whole library (the playlist's cards marked) and back, and Up from the top row or Esc returns to the carousel.
 Ctrl+Tab steps through your saved playlists in the carousel and the grid alike; Enter on a saved playlist's card plays that playlist from it.
 Bind it to a key in your compositor:

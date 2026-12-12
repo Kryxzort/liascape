@@ -13,9 +13,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        and probe-steam (cells that set up through shared helpers, e.g. `side:oneOff:modes`, `browse:warm`,
        `browse:recent`). Run each of their cells alone in a nightly (`--only '<cell>'`), and give one that fails alone
        but passes after its neighbours its own set-up, or the probe `// shards: one stack`.
-54. [ ] (owner) The quick switcher (`liascape switcher`), as used from a keybind on the desktop:
-       - Typing through an input method (Japanese, Chinese, Korean) reaches the grid's search box too once that work
-         lands: its commits through `App::typed`, its candidate window at the box wherever it is drawn.
 60. [ ] The review's minor findings on the quick switcher grid, the test homes in RAM and the quiet-disk gate (each
        checked, none blocking; fix the real ones test-first, say why for the rest):
        - Switcher (`src/player/src/bin/liascape-switcher/`): stills are prefetched for a row past the visible ones (kept:
@@ -359,8 +356,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
 - [ ] The quick switcher on KDE Plasma dims the desktop behind but can't blur it: KWin has no wlr-screencopy. Copy it
       through KWin's own screenshot interface (`org.kde.KWin.ScreenShot2`, which asks for the app's desktop entry to
       name it) or the screenshot portal, then blur it as on wlroots (`src/player/src/bin/liascape-switcher/wl.rs`).
-- [ ] The quick switcher's search takes keys through xkbcommon (dead keys and compose work) but no input method, so a
-      Japanese or Chinese title can't be typed: add `zwp_text_input_v3` (the compositor's IME) to it.
 - [ ] `scripts/test-switcher.sh` § pick fails "the library isn't under /tmp: the relative path proves nothing" on every
       run: its temp root is in `/dev/shm` now (`scripts/test-tmp.sh`), so the check that a relative path sent to
       `/switcher/pick` is refused never runs. Name a real wallpaper relative to the folder `serve` runs in instead (run
@@ -373,6 +368,10 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       dearer; content-visibility's own observer takes ~4.5 ms of each ordinary ~12 ms frame (computed twice a frame over
       every card and every playlist bar item, the bar's off-screen items about half of it); and a glide between half a
       screen and a screen a second stays under the hold and mounts and drops previews (and hovers) as rows pass.
+- [ ] The quick switcher's search shows what an input method composes underlined at the caret, but not the IME's own
+      highlighted part (the preedit's cursor range, which Chinese and Japanese IMEs use to mark the clause being
+      converted): draw that range inverted (`src/player/src/bin/liascape-switcher/ime.rs`). Its candidate list is the
+      IME's or the compositor's own popup: `zwp_text_input_v3` never sends the candidates to the app.
 - [ ] A matrix cell that hangs: twice a shard's probe sat in one cell (`scene × sceneProp:restart` for 30 min; 90 min
       after `single × pause:appBg`, next in order `single × load:duringRestart`, ignoring SIGTERM), neither reproduced
       alone. The runner now names a hung cell as an ERROR with its last phase and log lines: read that the next time it

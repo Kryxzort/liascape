@@ -9,6 +9,7 @@ mod anim;
 mod app;
 mod data;
 mod desktop_motion;
+mod ime;
 mod layout;
 mod model;
 mod render;
@@ -293,6 +294,7 @@ fn run(t0: Instant) -> Result<i32, String> {
     let shm = Shm::bind(&globals, &qh).ok();
     let screencopy = globals.bind(&qh, 1..=3, wl::CopyManager).ok();
     let cursor_shape = CursorShapeManager::bind(&globals, &qh).ok();
+    let text_input = globals.bind(&qh, 1..=1, ime::ImeManager).ok();
 
     let surface = compositor.create_surface(&qh);
     let layer = layer_shell.create_layer_surface(&qh, surface, Layer::Overlay, Some(NAMESPACE), None);
@@ -322,6 +324,7 @@ fn run(t0: Instant) -> Result<i32, String> {
         shm,
         screencopy,
         cursor_shape,
+        text_input,
         gfx,
         r,
         tiles,
