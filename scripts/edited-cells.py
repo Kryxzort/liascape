@@ -7,8 +7,10 @@
 scripts/land-agent.sh asks: a cell the change wrote has to pass in the whole run, never only alone. Read by indentation
 from the diff's lines on both sides. A cell's lines are the cell's; a helper's or a constant's are every cell's whose text
 names it, or names a helper that does (transitively); a loop's or a wrapper's line is every cell's inside it; a state's (probe-matrix.js STATES) every cell's in that
-state. Set-up no cell names (the page stub, the runner) edits no cell: what it breaks fails alone too. Comments and blank
-lines are nothing.  Guard: scripts/test-land-agent.sh § 5e
+state. Set-up no cell names (the page stub) edits no cell: what it breaks fails alone too, and so does the runner every cell
+goes through (`const cell = async (name, fn) => { … }`, its lines and what only it names): a line in it is nothing. (A helper
+of that name declared inside a cell is the cell's.) Comments and
+blank lines are nothing.  Guard: scripts/test-land-agent.sh § 5e
 """
 import re, subprocess, sys
 
@@ -22,6 +24,7 @@ diff = subprocess.run(["git", "diff", "-U0", base, "--", path], capture_output=T
 word = "cell" if any(re.match(r"\s*const cell\b", ln) for ln in new + old) else "run"   # what this probe calls its runner
 CELL = re.compile(rf"""(?<![\w.])(?:{word}|\w+Cell)\(\s*(?:(["'`])((?:\\.|(?!\1).)*)\1|[A-Za-z_]\w*\s*,)""")
 CTL = re.compile(r"""^\s*(?:for \(.*\) \{?\s*|if \(.*\) )?C\[(?:(["'`])((?:\\.|(?!\1).)*)\1|\w+)\]\s*=""")
+RUNNER = re.compile(r"\s*const (?:cell|run)\b")           # the probe's shared runner, scaffolding around every cell
 DECL = re.compile(r"^\s*(?:async\s+)?(?:const|let|function\*?|class)\s+(\w+)")
 LOOP = re.compile(r"^\s*(?:for|while|if|else|\}\s*else)\b")
 
@@ -73,7 +76,7 @@ def classify(lines, changed):
     users = {}
     for j, ln in enumerate(lines):
         m = DECL.match(ln)
-        if m and j not in in_cells:
+        if m and j not in in_cells and not RUNNER.match(ln):
             for w in words(j) - {m.group(1)}: users.setdefault(w, set()).add(m.group(1))
     closure = {}
     def named(name):  # it and every declaration naming it, transitively: a constant a helper reads, the helper a cell calls
@@ -89,6 +92,7 @@ def classify(lines, changed):
         s = lines[i].strip()
         if not s or s.startswith(("//", "/*", "* ", "*/")): continue
         up = chain(lines, i)
+        if any(RUNNER.match(lines[j]) and j not in in_cells for j in up): continue        # a line of the cell runner
         hit = next((c for c in (cells_on(lines[j]) for j in reversed(up)) if c), None)   # the outermost cell
         if hit: yield from hit; continue
         d = next((j for j in reversed(up) if DECL.match(lines[j])), None)                # the outermost declaration

@@ -133,6 +133,12 @@ app.whenReady().then(async () => {
   await cell("b:other", async () => {
     check(1);
   });
+  await cell("c:local", async () => {
+    const run = () => {
+      check(5);
+    };
+    run();
+  });
 });
 X
 cat > app/shell/probe-matrix.js <<'X'
@@ -384,10 +390,17 @@ MX_CELL="single × seq:mute+next" stop "$H"
 stays && grep -q "the change adds or edits" <<<"$out" && ok "an edited matrix cell (in a sequence too) has to pass in the whole run" || bad "edited matrix cell: exit $code: $out"
 MX_CELL="idle × cardApply" land "$H" --skip-review "case 5e"
 [ $code = 0 ] && ok "another matrix cell is a flake" || bad "unedited matrix cell: exit $code: $out"
+# a line added to the cell runner (a probe's shared wrapper) edits no cell: a failed cell of it is rerun alone, a flake when it passes
+W=$R/.claude/worktrees/agent-wrapper; mkagent agent-wrapper
+sed -i 's/^  console.log(name, await fn());/  if (listing(name)) return;\n&/' "$W/app/shell/probe-cells.js"; commit_in "$W" "Let A Probe List Its Cells" app/shell/probe-cells.js
+ebase=$(tip)
+PX_CELL="b:other" land "$W" --skip-review "case 5e"
+[ $code = 0 ] && ok "a failed cell of a probe whose runner alone changed is rerun alone and lands as a flake" || bad "runner edit: exit $code: $out"
+grep -q "the change adds or edits" <<<"$out" && bad "runner edit: named b:other as edited: $out"
 # what counts as edited, read straight from the diff
 edited() {  # <sed script>: the fixture probe's cells that edit changes
   git -C "$R" show lp-player:app/shell/probe-cells.js | sed "$1" > "$R/app/shell/probe-cells.js"
-  (cd "$R" && printf '%s\n' a:open a:motion:on b:other b:new | python3 -I "$ROOT/scripts/edited-cells.py" app/shell/probe-cells.js lp-player | tr '\n' ' ')
+  (cd "$R" && printf '%s\n' a:open a:motion:on b:other b:new c:local | python3 -I "$ROOT/scripts/edited-cells.py" app/shell/probe-cells.js lp-player | tr '\n' ' ')
   git -C "$R" show lp-player:app/shell/probe-cells.js > "$R/app/shell/probe-cells.js"
 }
 is() { local got; got=$(edited "$2"); [ "$got" = "$3" ] && ok "edited cells: $1" || bad "edited cells: $1: got '$got', want '$3'"; }
@@ -395,6 +408,10 @@ is "a helper's are the cells naming it" 's/click(PANEL)/click("other")/' "a:open
 is "a constant's are the cells naming a helper that reads it" 's/PANEL = "panel"/PANEL = "other"/' "a:open "
 is "a removed line of a cell" '/check(m);/d' "a:motion:on "
 is "a loop's are the cells in it" 's/\["on", "off"\]/["on"]/' "a:motion:on "
+is "a line added in the cell runner is none's" 's/^  console.log(name, await fn());/  if (listing(name)) return;\n&/' ""
+is "a line changed in the cell runner is none's" 's/console.log(name, await fn());/console.log(name, await fn(), 1);/' ""
+is "a line of a helper named run inside a cell is that cell's" 's/check(5);/check(6);/' "c:local "
+is "a renamed one" 's/"b:other"/"b:renamed"/' "b:other "
 is "a new one, not its neighbours" 's/^  await cell("b:other"/  await cell("b:new", go);\n&/' "b:new "
 is "set-up no cell names, and a comment, are none's" 's/window.answer = 1/window.answer = 2/; s|^  await load|  // why\n  await load|' ""
 echo 'await cell("z", go);' > "$R/app/shell/probe-z.js"
