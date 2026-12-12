@@ -300,7 +300,7 @@ const { withToken, authHeaders } = require("./api-auth"); // the backend's API t
 const MO = require("./motion-off"); // motion off: only opacity changes, nothing moves, appear / leave fade
 const PXC = require("./pixel-centre"); // a glyph centred in its own drawn box, in pixels
 const OUT = E.LIASCAPE_OUT;
-const ONLY = E.LIASCAPE_ONLY ? new RegExp(E.LIASCAPE_ONLY) : null;
+const ONLY = require("./cell-filter")(E); // --only, and on a parallel stack its share of the cells (cell-filter.js)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const J = JSON.stringify;
 const PASSWORD = "Pr0be-pa55-Zq9!xK";

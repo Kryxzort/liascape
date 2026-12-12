@@ -74,7 +74,8 @@ async function thermalGate(file, stack, pollMs = 500) {
   return Date.now() - t0;
 }
 
-// a one-stack probe's cell runner: resolves once the gate lets it start its next cell
-const cellGate = (pollMs) => thermalGate(process.env.LIASCAPE_MATRIX_THERMAL_HOLD, 0, pollMs);
+// a probe's cell runner: resolves once the gate lets it start its next cell (its stack's number in a parallel run, from
+// LIASCAPE_MATRIX_STACK; a single stack's 0)
+const cellGate = (pollMs) => thermalGate(process.env.LIASCAPE_MATRIX_THERMAL_HOLD, +(process.env.LIASCAPE_MATRIX_STACK || 0), pollMs);
 
 module.exports = { thermalGate, cellGate };

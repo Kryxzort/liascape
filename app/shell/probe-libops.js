@@ -188,7 +188,7 @@ async function sweep(q, pics) {
 }
 
 const results = [];
-const ONLY = E.LIASCAPE_ONLY ? new RegExp(E.LIASCAPE_ONLY) : null;
+const ONLY = require("./cell-filter")(E); // --only, and on a parallel stack its share of the cells (cell-filter.js)
 const { listing } = require("./cell-list");
 const cell = async (name, fn) => {
   if (listing(name)) return;

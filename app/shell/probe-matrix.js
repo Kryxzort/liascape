@@ -5348,7 +5348,7 @@ async function fuzzMain() {
   const plan = replay ? [{ run: 0, replay }] : [...Array(runs).keys()].filter((r) => !SHARD || r % SHARD[1] === SHARD[0]).map((run) => ({ run, seed, steps }));
   const results = [];
   for (const p of plan) {
-    await thermalGate(E.LIASCAPE_MATRIX_THERMAL_HOLD, SHARD ? SHARD[0] : 0);
+    await thermalGate(E.LIASCAPE_MATRIX_THERMAL_HOLD, E.LIASCAPE_MATRIX_STACK ? +E.LIASCAPE_MATRIX_STACK : SHARD ? SHARD[0] : 0);
     let r; const t0 = Date.now();
     try { r = await fuzzRun(p); } catch (e) { r = { seed: p.seed, run: p.run, result: "ERROR", sequence: [], steps: [], violations: [String((e && e.stack) || e)] }; }
     r.ms = Date.now() - t0;
@@ -5408,7 +5408,7 @@ app.whenReady().then(async () => {
   for (const [st, k] of list.slice(from)) {
     const name = `${st} × ${k}`;
     // before the heartbeat: the per-cell limit doesn't count a wait for the drive to cool
-    await thermalGate(E.LIASCAPE_MATRIX_THERMAL_HOLD, SHARD ? SHARD[0] : 0);
+    await thermalGate(E.LIASCAPE_MATRIX_THERMAL_HOLD, E.LIASCAPE_MATRIX_STACK ? +E.LIASCAPE_MATRIX_STACK : SHARD ? SHARD[0] : 0);
     let r; const t0 = Date.now();
     heartbeat(name, "start");
     rec.begin(name);

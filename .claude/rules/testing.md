@@ -121,9 +121,10 @@ Hermetic setup (own HOME, backend, player, audio): `CLAUDE.md` § Hard rules.
 
 ## A red result
 - Re-run only the failed cells, alone, on this tree AND on the previous build before deciding anything: fails on both =
-  older than your change; fails only on yours = yours; passes alone = load flake (the matrix runs 6 shards), or
-  order-dependent: rerun it after the shard's earlier cells (`--jobs 1 --only '<earlier>|<cell>'`). A cell sets up all it
-  relies on (window, settings, panels) and passes alone too (probe-sidebar `lib:reflow`: the filter column it closes).
+  older than your change; fails only on yours = yours; passes alone = load flake (a run spreads its cells over parallel
+  stacks), or order-dependent: rerun it after its stack's earlier cells (`--jobs 1 --only '<earlier>|<cell>'`). A cell sets
+  up all it relies on (window, settings, panels) and passes alone too (probe-sidebar `lib:reflow`: the filter column it
+  closes): a probe's cells land on stacks by name, so any of them may run after any subset of the ones before it.
 - A load flake (failed in a run, passed alone) is logged: `land-agent.sh` and `test-player.sh --nightly` do it, a nightly
   matrix cell by hand (`bash scripts/flake-log.sh add nightly <head> <probe file> '<cell>'`; `list` shows all). One that
   fails under load in a second run gets its own `docs/TODO.md` item the same day: fix it, or delete it when it guards

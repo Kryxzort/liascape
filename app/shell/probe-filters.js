@@ -139,7 +139,7 @@ const TI = require("./type-icon"); // a card's type icon and the sidebar's type 
 const PXC = require("./pixel-centre"); // a chip's glyph centred as drawn, in pixels
 const NF = "await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));"; // in-page: two frames pass
 const OUT = E.LIASCAPE_OUT;
-const ONLY = E.LIASCAPE_ONLY ? new RegExp(E.LIASCAPE_ONLY) : null;
+const ONLY = require("./cell-filter")(E); // --only, and on a parallel stack its share of the cells (cell-filter.js)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const J = JSON.stringify;
 app.setPath("userData", path.join(OUT, "electron-user-data"));

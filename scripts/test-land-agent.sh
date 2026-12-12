@@ -698,6 +698,40 @@ export FLAKE_LOG=$T/fl.tsv; fl() { bash "$ROOT/scripts/flake-log.sh" "$@"; }
   && ok "a flake seen in a second run is said, the same run twice isn't" || bad "flake log: $(fl list)"
 unset FLAKE_LOG
 
+# ---- 5f. how a probe's cells go over the run's stacks: each cell on exactly one (app/shell/cell-filter.js, by name,
+# --only still applied), and never more stacks than an --only has alternatives (scripts/test-ui-matrix.sh) ----
+o=$(node -e '
+  const f = require(process.argv[1]), names = Array.from({ length: 60 }, (_, i) => `c${i}:x`), seen = new Map();
+  for (let i = 0; i < 4; i++) { const t = f({ LIASCAPE_SHARD: `${i}/4`, LIASCAPE_ONLY: "^c[0-4]" });
+    for (const n of names) if (t.test(n)) seen.set(n, (seen.get(n) || 0) + 1); }
+  const want = names.filter((n) => /^c[0-4]/.test(n));
+  const all = f({ LIASCAPE_SHARD: "0/1" }) === null && f({}) === null;
+  console.log(want.every((n) => seen.get(n) === 1) && seen.size === want.length && all ? "ok" : JSON.stringify([...seen]));
+' "$ROOT/app/shell/cell-filter.js" 2>&1)
+[ "$o" = ok ] && ok "cell-filter.js: the shards split the --only's cells, each on one stack; one shard is every cell" || bad "cell-filter.js: $o"
+eval "$(sed -n '/^alternatives() {/,/print n }'"'"'; }/p' "$ROOT/scripts/test-ui-matrix.sh")"
+[ "$(alternatives 'a|b:c|d' 2>/dev/null)" = 3 ] && [ "$(alternatives '^(a|b)$' 2>/dev/null)" = 1 ] && [ "$(alternatives 'a\|b|[|]' 2>/dev/null)" = 2 ] \
+  && ok "test-ui-matrix.sh counts an --only's alternatives (groups, escapes and classes are one)" \
+  || bad "alternatives: $(alternatives 'a|b:c|d' 2>&1) $(alternatives '^(a|b)$' 2>&1) $(alternatives 'a\|b|[|]' 2>&1)"
+# every probe that picks its cells by --only takes them through cell-filter.js (or says it can't shard), so --probe <file>
+# --jobs N spreads its cells over N stacks: one building its own regex from LIASCAPE_ONLY would run every shard's cells on
+# each stack
+o=$(cd "$ROOT/app/shell" && for f in probe-*.js; do
+  [ "$f" = probe-matrix.js ] && continue
+  if grep -q 'new RegExp(E.LIASCAPE_ONLY)' "$f"; then echo "$f"
+  elif grep -q 'ONLY.test(' "$f" && ! grep -q 'require("./cell-filter")' "$f" && ! grep -q '^// shards: one stack' "$f"; then echo "$f"; fi
+done)
+[ -z "$o" ] && ok "every probe that picks cells by --only takes them through cell-filter.js" || bad "probes with their own cell regex: $(tr '\n' ' ' <<<"$o")"
+# by day a run takes 4 stacks (the SSD that holds / overheats under a sustained 6), the nightly 6; the env or --jobs wins
+eval "$(sed -n '/^default_jobs() {/,/^}/p' "$ROOT/scripts/test-ui-matrix.sh")"
+o="$(NIGHTLY="" LIASCAPE_MATRIX_JOBS="" default_jobs 2>&1) $(NIGHTLY=1 LIASCAPE_MATRIX_JOBS="" default_jobs 2>&1) $(NIGHTLY=1 LIASCAPE_MATRIX_JOBS=2 default_jobs 2>&1)"
+[ "$o" = "4 6 2" ] && ok "test-ui-matrix.sh takes 4 stacks by day, 6 with --nightly, LIASCAPE_MATRIX_JOBS over both" || bad "default jobs (day nightly env): '$o'"
+JOBS=4; eval "$(sed -n '/^shards_for() {/,/^}/p' "$ROOT/scripts/test-ui-matrix.sh")"
+[ "$(shards_for probe-settings.js "" 2>/dev/null)" = 4 ] && [ "$(shards_for probe-settings.js 'tray|autostart' 2>/dev/null)" = 2 ] \
+  && [ "$(shards_for probe-expert.js "" 2>/dev/null)" = 1 ] && [ "$(shards_for probe-matrix.js "" 2>/dev/null)" = 4 ] \
+  && ok "test-ui-matrix.sh --probe spreads a probe's cells over --jobs stacks (no more than its --only names; one for a probe with no filter)" \
+  || bad "shards_for: settings $(shards_for probe-settings.js "" 2>&1) / $(shards_for probe-settings.js 'tray|autostart' 2>&1), expert $(shards_for probe-expert.js "" 2>&1)"
+
 # ---- 6. a code conflict stops with the file named, nothing moved ----
 C=$R/.claude/worktrees/agent-c; mkagent agent-c
 echo 'class X { int a = 3; }' > "$C/src/x.cs"; commit_in "$C" "Set a to 3" src/x.cs

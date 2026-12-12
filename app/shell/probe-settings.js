@@ -104,7 +104,7 @@ const { withToken, authHeaders } = require("./api-auth"); // the backend's API t
 const MO = require("./motion-off");
 const net = require("net");
 const OUT = E.LIASCAPE_OUT;
-const ONLY = E.LIASCAPE_ONLY ? new RegExp(E.LIASCAPE_ONLY) : null;
+const ONLY = require("./cell-filter")(E); // --only, and on a parallel stack its share of the cells (cell-filter.js)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const J = JSON.stringify;
 app.setPath("userData", path.join(OUT, "electron-user-data"));

@@ -19,7 +19,7 @@
 # Usage: scripts/test-ui-matrix.sh [--no-build] [--only <regex over cell names>] [--ui-dir <built UI>]
 #                                  [--jobs N] [--probe <app/shell script>]  (default probe-matrix.js;
 #                                  probe-sidebar.js = the item sidebar probe, same hermetic stack)
-#                                  [--changed [<rev>]] [--nightly]
+#                                  [--changed [<rev>]] [--nightly] [--plan <file>]
 #   --changed: only the cells the change can affect (scripts/matrix-cells-for.sh maps changed files → cells;
 #   no rev = the uncommitted change, <rev> = everything since it). Central files mean the full matrix, docs
 #   and areas the matrix doesn't cover mean none. The landing runs it; the full run is the nightly's and main's gate.
@@ -30,10 +30,18 @@
 #   passes it to the full matrix and to every probe: `scripts/test-ui-matrix.sh --nightly [--probe <file>]`.
 #   --ui-dir: drive an already-built UI bundle instead of building this tree's (e.g. an older commit's,
 #   to show a UI-side fix RED)
-#   --jobs N (default 6, env LIASCAPE_MATRIX_JOBS): N complete hermetic stacks in parallel, each running every
+#   --jobs N (default 4, 6 with --nightly; env LIASCAPE_MATRIX_JOBS): N complete hermetic stacks in parallel, each running every
 #   N-th cell (`--shard i/N`, internal); builds once, merges <out>/cells.jsonl (each shard keeps its own
 #   dir <out>/shard-i/ + log <out>/shard-i.log), prints the combined MATRIX line. --jobs 1 = one stack,
-#   the cells in order (the original single run). A probe other than probe-matrix.js always runs alone.
+#   the cells in order (the original single run). Another probe's cells shard the same way, by name (app/shell/cell-filter.js;
+#   within a stack in the probe's order), over at most as many stacks as an --only has alternatives (`a|b|c` = 3); one that
+#   doesn't read cell-filter.js, or says `// shards: one stack`, runs on one. The combined result lines and the probe's
+#   <NAME> pass= fail= line print at the end.
+#   --plan <file>: one run of several probes' cells, every stack through a pool of --jobs N (scripts/land-agent.sh's
+#   landing run): a line per entry, `<probe file> <screen WxH or -> <--only regex or ->` (`-` = the run's screen /
+#   every cell; probe-matrix.js = the matrix's cells), each entry sharded as above, one build for all. Each entry's
+#   verdict prints as its own run would, between `=== RESULT <probe>` and `=== END <probe> rc=<n>`; the last line is
+#   `PLAN entries=N failed=M`.
 #   Each stack is a debug liascape-player + a backend + a software-rendered Electron (~0.8 GB). Measured on the
 #   24-core / 31 GB dev box (~530 cells, 56 min of cell time): 4 → 14.5 min, 6 → 10 min (clean), 8 → 8.3 min
 #   but 13 cells timed out entering their state (all passed alone). 4+ stacks make the desktop laggy:
@@ -88,12 +96,12 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)  # physical path: a sym
 . "$ROOT/scripts/test-tmp.sh"   # lp_tmp_done: the temp folder goes on exit; LIASCAPE_KEEP_TMP=1 keeps it
 . "$ROOT/scripts/test-no-network.sh"   # lp_no_lookup: a name that resolves inside fails the run
 if [ "${LIASCAPE_MATRIX_NICE:-0}" = 1 ]; then renice -n 19 -p $$ >/dev/null 2>&1; ionice -c3 -p $$ >/dev/null 2>&1; fi
-BUILD=1; ONLY=""; UIDIR=""; JOBS=${LIASCAPE_MATRIX_JOBS:-6}; SHARD=""; PROBE=""; CHANGED=""
+BUILD=1; ONLY=""; UIDIR=""; JOBS=""; SHARD=""; PROBE=""; CHANGED=""; PLAN=""
 FUZZ=""; FSEED=""; FRUNS=""; FREPLAY=""; JOBS_SET=""; NIGHTLY=""
 ARGS=("$@")   # the same run again, inside the network namespace (below)
 say() { [ -n "${LIASCAPE_NETNS:-}" ] || echo "$@"; }   # said once, outside it
 while [ $# -gt 0 ]; do
-  case "$1" in --no-build) BUILD=0 ;; --only) ONLY=$2; shift ;; --ui-dir) UIDIR=$(cd "$2" && pwd); shift ;; --probe) PROBE=$2; shift ;;
+  case "$1" in --no-build) BUILD=0 ;; --only) ONLY=$2; shift ;; --ui-dir) UIDIR=$(cd "$2" && pwd); shift ;; --probe) PROBE=$2; shift ;; --plan) PLAN=$2; shift ;;
     --jobs) JOBS=$2; JOBS_SET=1; shift ;; --shard) SHARD=$2; shift ;; --nightly) NIGHTLY=1 ;;
     --changed) CHANGED=HEAD; if [ $# -gt 1 ] && [ "${2#--}" = "$2" ]; then CHANGED=$2; shift; fi ;;
     --fuzz) FUZZ=$2; shift ;; --seed) FSEED=$2; shift ;; --fuzz-runs) FRUNS=$2; shift ;; --fuzz-replay) FREPLAY=$2; shift ;;
@@ -105,6 +113,12 @@ if [ -n "$SHARD" ] && { [ -z "${LIASCAPE_MATRIX_PARENT:-}" ] || [ -z "${LIASCAPE
   echo "--shard is internal: --jobs N starts each shard and keeps its thermal gate and ceiling"; exit 2
 fi
 [ -n "${LIASCAPE_NETNS:-}" ] && BUILD=0   # built outside, before the namespace
+# by day 4 stacks: the SSD that holds / overheats under a sustained 6 (the test lock waits for it to cool between runs);
+# the nightly run, the machine to itself, 6. Guard: scripts/test-land-agent.sh § 5f
+default_jobs() {
+  if [ -n "${LIASCAPE_MATRIX_JOBS:-}" ]; then echo "$LIASCAPE_MATRIX_JOBS"; elif [ -n "$NIGHTLY" ]; then echo 6; else echo 4; fi
+}
+[ -n "$JOBS_SET" ] || JOBS=$(default_jobs)
 num() { case "$1" in ''|*[!0-9]*) return 1 ;; esac; }
 if [ -n "$FUZZ$FREPLAY" ]; then
   [ -n "$ONLY$CHANGED$PROBE" ] && { echo "--fuzz / --fuzz-replay don't combine with --only / --changed / --probe"; exit 2; }
@@ -136,7 +150,37 @@ if [ -n "$CHANGED" ] && [ -z "$SHARD" ]; then
   esac
 fi
 case "$JOBS" in ''|*[!0-9]*|0) echo "--jobs wants a positive number"; exit 2 ;; esac
-[ -n "$PROBE" ] && [ "$PROBE" != probe-matrix.js ] && JOBS=1
+# How many stacks an entry's cells go over: a probe shards by its cells' names (app/shell/cell-filter.js), so only one that
+# reads it and doesn't say `// shards: one stack` (its cells need each other's order); never more stacks than an --only
+# names alternatives (`a|b` = 2). probe-matrix.js shards by position in its own list (LIASCAPE_SHARD).
+alternatives() { printf '%s' "$1" | awk '{ d = 0; n = 1; esc = 0; cls = 0
+  for (i = 1; i <= length($0); i++) { c = substr($0, i, 1)
+    if (esc) { esc = 0; continue } if (c == "\\") { esc = 1; continue }
+    if (cls) { if (c == "]") cls = 0; continue } if (c == "[") { cls = 1; continue }
+    if (c == "(") d++; else if (c == ")") d--; else if (c == "|" && d == 0) n++ } print n }'; }
+shards_for() {  # <probe> <--only or empty>
+  [ "$1" = probe-matrix.js ] && { echo "$JOBS"; return; }
+  local f=$ROOT/app/shell/$1 a
+  if ! grep -q 'require("./cell-filter")' "$f" 2>/dev/null || grep -q '^// shards: one stack' "$f"; then echo 1; return; fi
+  [ -n "$2" ] || { echo "$JOBS"; return; }
+  a=$(alternatives "$2"); echo $(( a < JOBS ? a : JOBS ))
+}
+E_PROBE=(); E_SCREEN=(); E_ONLY=(); E_SHARDS=()
+if [ -n "$PLAN" ] && [ -z "$SHARD" ]; then
+  [ -n "$ONLY$CHANGED$PROBE$FUZZ$FREPLAY" ] && { echo "--plan doesn't combine with --only / --changed / --probe / --fuzz"; exit 2; }
+  [ -r "$PLAN" ] || { echo "can't read the plan $PLAN"; exit 2; }
+  PLAN=$(cd "$(dirname "$PLAN")" && pwd -P)/$(basename "$PLAN")   # read again inside the namespace, from another cwd
+  while read -r pr sc on; do
+    case "$pr" in ''|'#'*) continue ;; esac
+    [ "$pr" = probe-matrix.js ] || [ -f "$ROOT/app/shell/$pr" ] || { echo "the plan names no probe of app/shell: $pr"; exit 2; }
+    [ "$sc" = - ] && sc=""; [ "$on" = - ] && on=""
+    E_PROBE+=("$pr"); E_SCREEN+=("$sc"); E_ONLY+=("$on"); E_SHARDS+=("$(shards_for "$pr" "$on")")
+  done < "$PLAN"
+  [ ${#E_PROBE[@]} -gt 0 ] || { echo "the plan $PLAN names no entry"; exit 2; }
+elif [ -z "$SHARD" ]; then
+  [ -n "$PROBE" ] && [ "$PROBE" != probe-matrix.js ] && JOBS=$(shards_for "$PROBE" "$ONLY")
+  E_PROBE=("${PROBE:-probe-matrix.js}"); E_SCREEN=("${LIASCAPE_MATRIX_SCREEN:-}"); E_ONLY=("$ONLY"); E_SHARDS=("$JOBS")
+fi
 CELL_LIMIT=${LIASCAPE_MATRIX_CELL_LIMIT:-240}; MAX_HANGS=${LIASCAPE_MATRIX_MAX_HANGS:-3}
 num "$CELL_LIMIT" && [ "$CELL_LIMIT" -gt 0 ] || { echo "LIASCAPE_MATRIX_CELL_LIMIT wants a positive number of seconds"; exit 2; }
 num "$MAX_HANGS" || { echo "LIASCAPE_MATRIX_MAX_HANGS wants a number"; exit 2; }
@@ -237,8 +281,12 @@ mo_report() {
   echo "FAIL motion off: $(wc -l <"$1") thing(s) moved with motion off (the nightly judge; each is a fix item for the morning):"
   jq -r '"     \(.cell): \(.el)\(.pseudo // "") — \(.kind) \(.prop // .name // ((.props // []) | join(",")))\(if .in then " (in \(.in))" else "" end)"' "$1" | sort -u
 }
-# ---------------------------------------------------------------- --jobs N: N shards in parallel
-if [ -z "$SHARD" ] && [ "$JOBS" -gt 1 ]; then
+# ---------------------------------------------------------------- --jobs N / --plan: units on parallel stacks
+# A unit is one complete hermetic stack running one entry's cells, or its `--shard i/k` of them (internal). Without --plan
+# the one entry's units all start at once (--jobs N: N shards); with it every entry's units go through a pool of N stacks
+# in the plan's order. One UI build and one backend snapshot for all; each unit keeps its dir <out>/shard-<n>/ and log
+# <out>/shard-<n>.log.
+if [ -z "$SHARD" ] && { [ "$JOBS" -gt 1 ] || [ -n "$PLAN" ]; }; then
   P=$(mktemp -d /tmp/liascape-mx-XXXXXX)
   OUTROOT=${LIASCAPE_MATRIX_OUT:-$P/out}
   mkdir -p "$OUTROOT"
@@ -251,10 +299,10 @@ if [ -z "$SHARD" ] && [ "$JOBS" -gt 1 ]; then
   pcleanup() {
     rc=$?; kept=""
     trap - EXIT INT TERM HUP
-    # each shard runs in its own session (setsid): its whole tree — Electron, Xvfb, backend, player — goes
+    # each unit runs in its own session (setsid): its whole tree — Electron, Xvfb, backend, player — goes
     for pid in "${PIDS[@]}"; do kill -0 "$pid" 2>/dev/null && kill -TERM -- "-$pid" 2>/dev/null; done
     for pid in "${PIDS[@]}"; do for _ in $(seq 1 100); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done; kill -KILL -- "-$pid" 2>/dev/null; done
-    # a passing run leaves nothing; a failed one keeps its results (screens, cells.jsonl, shard logs) in /tmp/liascape-mx-last
+    # a passing run leaves nothing; a failed one keeps its results (screens, cells.jsonl, unit logs) in /tmp/liascape-mx-last
     if [ -z "${LIASCAPE_MATRIX_OUT:-}" ] && [ -d "$OUTROOT" ] && [ "$rc" != 0 ] && [ -z "${LIASCAPE_KEEP_TMP:-}" ]; then
       rm -rf -- /tmp/liascape-mx-last
       cp -r "$OUTROOT" /tmp/liascape-mx-last && kept=/tmp/liascape-mx-last
@@ -264,74 +312,120 @@ if [ -z "$SHARD" ] && [ "$JOBS" -gt 1 ]; then
   }
   trap pcleanup EXIT
   trap 'exit 130' INT TERM HUP
-  # one snapshot for every shard (they inherit LIASCAPE_MATRIX_DLL and skip their own)
+  # one snapshot for every unit (they inherit LIASCAPE_MATRIX_DLL and skip their own)
   DLL=$(snapshot_backend "$P/backend") || { echo "ABORT: no complete backend build to snapshot ($(dirname "$DLL"))"; exit 2; }
   export LIASCAPE_MATRIX_DLL=$DLL LIASCAPE_MATRIX_SNAPPED=1
   T0=$(date +%s)
   MINFREE=${LIASCAPE_MATRIX_MIN_FREE_MB:-3072}
   memavail() { awk '/^MemAvailable:/ { print int($2 / 1024) }' /proc/meminfo; }
   fit=$(( ($(memavail) - MINFREE) / 1024 )); [ "$fit" -lt 1 ] && fit=1
-  [ "$JOBS" -gt "$fit" ] && { echo "== only $(memavail) MiB available: $fit shard(s), not $JOBS"; JOBS=$fit; }
+  POOL=$JOBS
+  if [ -z "$PLAN" ]; then
+    [ "$JOBS" -gt "$fit" ] && { echo "== only $(memavail) MiB available: $fit shard(s), not $JOBS"; JOBS=$fit; }
+  elif [ "$POOL" -gt "$fit" ]; then echo "== only $(memavail) MiB available: $fit stack(s) at a time, not $JOBS"; POOL=$fit; fi
   # a hot system SSD: 2 stacks, each started and each cell begun only while the drive allows (scripts/test-lock.sh)
-  fit=$(lt_thermal_jobs "$JOBS"); [ "$fit" -lt "$JOBS" ] && { echo "== the system SSD is at $(( $(lt_nvme_temp) / 1000 )) °C: $fit shard(s), not $JOBS"; JOBS=$fit; }
+  if [ -z "$PLAN" ]; then
+    fit=$(lt_thermal_jobs "$JOBS"); [ "$fit" -lt "$JOBS" ] && { echo "== the system SSD is at $(( $(lt_nvme_temp) / 1000 )) °C: $fit shard(s), not $JOBS"; JOBS=$fit; }
+    POOL=$JOBS; E_SHARDS[0]=$JOBS
+  else
+    fit=$(lt_thermal_jobs "$POOL"); [ "$fit" -lt "$POOL" ] && { echo "== the system SSD is at $(( $(lt_nvme_temp) / 1000 )) °C: $fit stack(s) at a time, not $POOL"; POOL=$fit; }
+  fi
   HOLD=$OUTROOT/thermal.hold; export LIASCAPE_MATRIX_THERMAL_HOLD=$HOLD
-  mem_ok() { [ "$(memavail)" -ge "$MINFREE" ]; }   # the floor below, while a shard's start waits for the drive too
-  # the largest shard's cell count once every shard started and still running has said (cells.total), else empty
+  mem_ok() { [ "$(memavail)" -ge "$MINFREE" ]; }   # the floor below, while a unit's start waits for the drive too
+  UE=(); US=()
+  for e in "${!E_PROBE[@]}"; do for s in $(seq 0 $(( E_SHARDS[e] - 1 ))); do UE+=("$e"); US+=("$s/${E_SHARDS[e]}"); done; done
+  NU=${#UE[@]}
+  if [ $MODE = FUZZ ]; then echo "== fuzz: $FRUNS runs × $FUZZ steps, seed $FSEED, $JOBS shards"
+  elif [ -z "$PLAN" ]; then echo "== matrix: $JOBS shards${PROBE:+ of $PROBE}"
+  else
+    echo "== plan: $NU stack(s), $POOL at a time"
+    for n in $(seq 0 $((NU - 1))); do e=${UE[$n]}
+      echo "   [$n] ${E_PROBE[$e]} ${US[$n]}${E_SCREEN[$e]:+ on ${E_SCREEN[$e]}}${E_ONLY[$e]:+ --only '${E_ONLY[$e]}'}"; done
+  fi
+  # the largest probe-matrix shard's cell count once every unit still running has said (cells.total), else empty
   slice_max() {
-    local i m=0 c
-    for i in "${!PIDS[@]}"; do
-      if c=$(cat "$OUTROOT/shard-$i/cells.total" 2>/dev/null) && num "$c"; then [ "$c" -gt "$m" ] && m=$c
-      elif kill -0 "${PIDS[$i]}" 2>/dev/null; then return 0; fi
+    local n m=0 c
+    for n in "${!PIDS[@]}"; do
+      if c=$(cat "$OUTROOT/shard-$n/cells.total" 2>/dev/null) && num "$c"; then [ "$c" -gt "$m" ] && m=$c
+      elif kill -0 "${PIDS[$n]}" 2>/dev/null; then return 0; fi
     done
     echo "$m"
   }
-  # the whole run's ceiling, shard by shard: run_limit s from that shard's own origin (when its start began to wait, so
-  # the earlier shards' held starts aren't charged to it) plus what it waited for the drive (its start's slot, written
-  # below, and its cells' gate: <shard dir>/thermal.waited); a shard running, a hung one too, gains nothing while the
-  # drive holds the others. Exits the run (4) once one passes it. Guard: scripts/test-lock-thermal.sh § the per-shard
-  # ceiling
+  # the whole run's ceiling, unit by unit: run_limit s from that unit's own origin (when its start began to wait, so the
+  # earlier units' held starts aren't charged to it) plus what it waited for the drive (its start's slot, written below,
+  # and its cells' gate: <unit dir>/thermal.waited); a unit running, a hung one too, gains nothing while the drive holds
+  # the others. A plan's units each get LIASCAPE_MATRIX_RUN_LIMIT (5400 s, the lock wrapper's cap). Exits the run (4)
+  # once one passes it. Guard: scripts/test-lock-thermal.sh § the per-shard ceiling
   ORIGIN=()
   ceiling() {
-    local lim i w; lim=$(run_limit "$(slice_max)")
-    lt_thermal_publish "$OUTROOT"/shard-*/thermal.waited   # the wrapper's ceiling grows by the most-held shard's waits
-    for i in "${!PIDS[@]}"; do
-      w=$OUTROOT/shard-$i/thermal.waited
-      kill -0 "${PIDS[$i]}" 2>/dev/null && lt_past_ceiling "${ORIGIN[$i]}" "$lim" "$w" || continue
-      echo "ERROR: the run passed its ceiling of $lim s on shard $i, past the $(( $(lt_thermal_waited "$w") / 1000 )) s it waited for the drive (LIASCAPE_MATRIX_RUN_LIMIT overrides it) — stopping every shard"; exit 4
+    local lim n w
+    if [ -n "$PLAN" ]; then lim=${LIASCAPE_MATRIX_RUN_LIMIT:-5400}; else lim=$(run_limit "$(slice_max)"); fi
+    lt_thermal_publish "$OUTROOT"/shard-*/thermal.waited   # the wrapper's ceiling grows by the most-held unit's waits
+    for n in "${!PIDS[@]}"; do
+      w=$OUTROOT/shard-$n/thermal.waited
+      kill -0 "${PIDS[$n]}" 2>/dev/null && lt_past_ceiling "${ORIGIN[$n]}" "$lim" "$w" || continue
+      echo "ERROR: the run passed its ceiling of $lim s on stack $n, past the $(( $(lt_thermal_waited "$w") / 1000 )) s it waited for the drive (LIASCAPE_MATRIX_RUN_LIMIT overrides it) — stopping every stack"; exit 4
     done
   }
-  # a shard's start held by a warm drive keeps the memory floor and the running shards' ceiling checked
-  start_ok() { mem_ok && ceiling; }
-  if [ $MODE = FUZZ ]; then echo "== fuzz: $FRUNS runs × $FUZZ steps, seed $FSEED, $JOBS shards"; else echo "== matrix: $JOBS shards"; fi
-  for i in $(seq 0 $((JOBS - 1))); do
-    s0=$(date +%s%3N)
+  # a unit's start held by a warm drive keeps the memory floor and the running units' ceiling checked, their output shown
+  start_ok() {
+    mem_ok || { echo "ABORT: only $(memavail) MiB available (floor $MINFREE) — stopping every stack"; exit 3; }
+    ceiling; flush
+  }
+  # a unit takes the lowest of the POOL stack numbers no running unit holds: the drive's gate (lt_thermal_slot, the cells'
+  # thermal-gate.js through LIASCAPE_MATRIX_STACK) lets the first <allowed> of them start cells
+  SLOT=()
+  free_slot() {
+    local s n used
+    for s in $(seq 0 $((POOL - 1))); do
+      used=""
+      for n in "${!PIDS[@]}"; do [ -z "${URC[$n]:-}" ] && [ "${SLOT[$n]}" = "$s" ] && used=1; done
+      [ -n "$used" ] || { echo "$s"; return; }
+    done
+    echo 0
+  }
+  start_unit() {
+    local n=$1 e=${UE[$1]} s0 slot
+    local pr=${E_PROBE[$e]}; [ "$pr" = probe-matrix.js ] && pr=""   # --fuzz takes no --probe
+    slot=$(free_slot); s0=$(date +%s%3N)
     # its start's wait open while it lasts (this shell's), so the wrapper's ceiling grows by it meanwhile
-    mkdir -p "$OUTROOT/shard-$i"; echo "0 $s0 $BASHPID" > "$OUTROOT/shard-$i/thermal.waited"
-    lt_thermal_slot "$HOLD" "$JOBS" "$i" start_ok || { echo "ABORT: only $(memavail) MiB available (floor $MINFREE) — stopping every shard"; exit 3; }
-    echo "$(( $(date +%s%3N) - s0 ))" > "$OUTROOT/shard-$i/thermal.waited"; ORIGIN[$i]=$s0
-    LIASCAPE_MATRIX_OUT=$OUTROOT/shard-$i LIASCAPE_MATRIX_PARENT=$$ setsid "$SELF" --no-build --ui-dir "$UIDIR" --shard "$i/$JOBS" ${ONLY:+--only "$ONLY"} ${NIGHTLY:+--nightly} "${FARGS[@]}" \
-      </dev/null >"$OUTROOT/shard-$i.log" 2>&1 &
-    PIDS+=($!)
-    sleep 2 # stagger the start-up spikes (ffmpeg clips, the backend's JIT, Electron)
-  done
-  # live: every shard's lines as they land, prefixed with its number
-  SEEN=(); for i in $(seq 0 $((JOBS - 1))); do SEEN[$i]=0; done
+    mkdir -p "$OUTROOT/shard-$n"; echo "0 $s0 $BASHPID" > "$OUTROOT/shard-$n/thermal.waited"
+    lt_thermal_slot "$HOLD" "$POOL" "$slot" start_ok
+    echo "$(( $(date +%s%3N) - s0 ))" > "$OUTROOT/shard-$n/thermal.waited"; ORIGIN[$n]=$s0; SLOT[$n]=$slot
+    LIASCAPE_MATRIX_OUT=$OUTROOT/shard-$n LIASCAPE_MATRIX_PARENT=$$ LIASCAPE_MATRIX_STACK=$slot LIASCAPE_MATRIX_SCREEN=${E_SCREEN[$e]:-${LIASCAPE_MATRIX_SCREEN:-}} \
+      setsid "$SELF" --no-build --ui-dir "$UIDIR" ${pr:+--probe "$pr"} --shard "${US[$n]}" ${E_ONLY[$e]:+--only "${E_ONLY[$e]}"} \
+      ${NIGHTLY:+--nightly} "${FARGS[@]}" </dev/null >"$OUTROOT/shard-$n.log" 2>&1 &
+    PIDS[$n]=$!
+  }
+  # live: every unit's lines as they land, prefixed with its number
+  SEEN=(); for n in $(seq 0 $((NU - 1))); do SEEN[$n]=0; done
   flush() {
-    for i in $(seq 0 $((JOBS - 1))); do
-      local n; n=$(wc -l <"$OUTROOT/shard-$i.log" 2>/dev/null || echo 0)
-      [ "$n" -gt "${SEEN[$i]}" ] && sed -n "$((SEEN[$i] + 1)),${n}p" "$OUTROOT/shard-$i.log" | sed "s|^|[$i] |"
-      SEEN[$i]=$n
+    for n in "${!PIDS[@]}"; do
+      local k; k=$(wc -l <"$OUTROOT/shard-$n.log" 2>/dev/null || echo 0)
+      [ "$k" -gt "${SEEN[$n]}" ] && sed -n "$((SEEN[$n] + 1)),${k}p" "$OUTROOT/shard-$n.log" | sed "s|^|[$n] |"
+      SEEN[$n]=$k
     done
   }
+  URC=(); next=0
   while :; do
-    alive=0; for pid in "${PIDS[@]}"; do kill -0 "$pid" 2>/dev/null && alive=1; done
-    if [ "$(memavail)" -lt "$MINFREE" ]; then echo "ABORT: only $(memavail) MiB available (floor $MINFREE) — stopping every shard"; exit 3; fi
-    flush; [ $alive = 0 ] && break
-    lt_thermal_gate "$HOLD" "$JOBS"
+    running=0
+    for n in "${!PIDS[@]}"; do
+      [ -n "${URC[$n]:-}" ] && continue
+      if kill -0 "${PIDS[$n]}" 2>/dev/null; then running=$((running + 1)); else wait "${PIDS[$n]}"; URC[$n]=$?; fi
+    done
+    if ! mem_ok; then echo "ABORT: only $(memavail) MiB available (floor $MINFREE) — stopping every stack"; exit 3; fi
+    while [ "$running" -lt "$POOL" ] && [ "$next" -lt "$NU" ]; do
+      start_unit "$next"; next=$((next + 1)); running=$((running + 1))
+      sleep 2 # stagger the start-up spikes (ffmpeg clips, the backend's JIT, Electron)
+    done
+    flush; [ "$running" = 0 ] && [ "$next" -ge "$NU" ] && break
+    lt_thermal_gate "$HOLD" "$POOL"
     ceiling
     sleep 3
   done
-  rcs=""; for i in $(seq 0 $((JOBS - 1))); do wait "${PIDS[$i]}"; rcs="$rcs $?"; done
+  flush
+  rcs=""; for n in $(seq 0 $((NU - 1))); do rcs="$rcs ${URC[$n]}"; done
+  done_in() { echo "== done in $(( ($(date +%s) - T0) / 60 ))m$(( ($(date +%s) - T0) % 60 ))s ($NU stack(s), exit codes:$rcs)"; }
   if [ $MODE = FUZZ ]; then
     cat "$OUTROOT"/shard-*/fuzz.jsonl >"$OUTROOT/fuzz.jsonl" 2>/dev/null
     echo "== fuzz failures (all shards; seed $FSEED)"
@@ -341,32 +435,74 @@ if [ -z "$SHARD" ] && [ "$JOBS" -gt 1 ]; then
         + ((($f.violations // .violations) // []) | map("\n        - " + .) | join(""))
         + (if .replay then "\n        replay: scripts/test-ui-matrix.sh --fuzz-replay \($q)\(.replay)\($q)" else "" end)' "$OUTROOT/fuzz.jsonl"
     crashed=0
-    for i in $(seq 0 $((JOBS - 1))); do
-      grep -q '^FUZZ ' "$OUTROOT/shard-$i.log" || { crashed=$((crashed + 1)); echo "shard $i/$JOBS ended without a summary:"; tail -n 8 "$OUTROOT/shard-$i.log" | sed 's/^/     /'; }
+    for n in $(seq 0 $((NU - 1))); do
+      grep -q '^FUZZ ' "$OUTROOT/shard-$n.log" || { crashed=$((crashed + 1)); echo "shard ${US[$n]} ended without a summary:"; tail -n 8 "$OUTROOT/shard-$n.log" | sed 's/^/     /'; }
     done
-    n() { jq -s --arg r "$1" 'map(select(.result == $r)) | length' "$OUTROOT/fuzz.jsonl"; }
-    echo "== done in $(( ($(date +%s) - T0) / 60 ))m$(( ($(date +%s) - T0) % 60 ))s ($JOBS shards, exit codes:$rcs)"
-    pass=$(n PASS); fail=$(n FAIL); err=$(n ERROR); setup=$(n SETUP)
+    f() { jq -s --arg r "$1" 'map(select(.result == $r)) | length' "$OUTROOT/fuzz.jsonl"; }
+    done_in
+    pass=$(f PASS); fail=$(f FAIL); err=$(f ERROR); setup=$(f SETUP)
     steps=$(jq -s 'map(.steps | length) | add // 0' "$OUTROOT/fuzz.jsonl")
     echo "FUZZ runs=$((pass + fail + err + setup)) pass=$pass fail=$fail error=$((err + crashed)) setup=$setup steps=$steps seed=$FSEED"
     [ $((fail + err + setup + crashed)) = 0 ] && [ -z "$(echo $rcs | tr -d ' 0')" ]
     exit $?
   fi
-  cat "$OUTROOT"/shard-*/cells.jsonl >"$OUTROOT/cells.jsonl" 2>/dev/null
-  echo "== failures (all shards)"
-  jq -r 'select(.result != "PASS" and .result != "SKIP") | "\(.result) \(.state) × \(.control)" + ((.violations // []) | map("\n        - " + .) | join(""))' "$OUTROOT/cells.jsonl"
-  grep -h -A12 '^FAIL real network' "$OUTROOT"/shard-*.log 2>/dev/null | grep -v '^--$'
-  if [ -n "$NIGHTLY" ]; then cat "$OUTROOT"/shard-*/motion-off-judge.jsonl > "$OUTROOT/motion-off-judge.jsonl" 2>/dev/null
-    mo_report "$OUTROOT/motion-off-judge.jsonl"; fi
-  crashed=0
-  for i in $(seq 0 $((JOBS - 1))); do
-    grep -q '^MATRIX ' "$OUTROOT/shard-$i.log" || { crashed=$((crashed + 1)); echo "shard $i/$JOBS ended without a summary:"; tail -n 8 "$OUTROOT/shard-$i.log" | sed 's/^/     /'; }
+  units_of() { local n; for n in $(seq 0 $((NU - 1))); do [ "${UE[$n]}" = "$1" ] && echo "$n"; done; }
+  # an entry's verdict, printed as a single run of it would (the matrix's MATRIX line, a probe's PASS / FAIL lines and its
+  # <NAME> pass= fail= line): scripts/land-agent.sh judges each entry of a plan like a run of its own. 0 = it passed.
+  summarize() {  # <entry>
+    local e=$1 us n crashed=0 urcs="" mo; us=$(units_of "$e")
+    for n in $us; do urcs="$urcs ${URC[$n]}"; done
+    mo=$OUTROOT/motion-off-judge-$e.jsonl
+    if [ -n "$NIGHTLY" ]; then for n in $us; do cat "$OUTROOT/shard-$n/motion-off-judge.jsonl" 2>/dev/null; done > "$mo"; fi
+    if [ "${E_PROBE[$e]}" = probe-matrix.js ]; then
+      local cj=$OUTROOT/cells.jsonl; [ -z "$PLAN" ] || cj=$OUTROOT/cells-$e.jsonl
+      for n in $us; do cat "$OUTROOT/shard-$n/cells.jsonl" 2>/dev/null; done >"$cj"
+      echo "== failures (all shards)"
+      jq -r 'select(.result != "PASS" and .result != "SKIP") | "\(.result) \(.state) × \(.control)" + ((.violations // []) | map("\n        - " + .) | join(""))' "$cj"
+      for n in $us; do grep -h -A12 '^FAIL real network' "$OUTROOT/shard-$n.log" 2>/dev/null | grep -v '^--$'; done
+      [ -z "$NIGHTLY" ] || mo_report "$mo"
+      for n in $us; do
+        grep -q '^MATRIX ' "$OUTROOT/shard-$n.log" || { crashed=$((crashed + 1)); echo "shard ${US[$n]} ended without a summary:"; tail -n 8 "$OUTROOT/shard-$n.log" | sed 's/^/     /'; }
+      done
+      c() { jq -s --arg r "$1" 'map(select(.result == $r)) | length' "$cj"; }
+      done_in
+      local pass fail err skip setup known
+      pass=$(c PASS); fail=$(c FAIL); err=$(c ERROR); skip=$(c SKIP); setup=$(c SETUP); known=$(c KNOWN)
+      echo "MATRIX pass=$pass fail=$fail error=$((err + crashed)) skip=$skip setup=$setup known=$known"
+      [ $((fail + err + setup + crashed)) = 0 ] && [ -z "$(echo $urcs | tr -d ' 0')" ]
+      return
+    fi
+    # another probe: each unit's result lines (a cell's line and the indented ones under it), then one summary line
+    local res=$OUTROOT/results-$e.txt name="" sum=0
+    echo "== results (all shards${PLAN:+ of ${E_PROBE[$e]}})"
+    for n in $us; do
+      awk '/^(PASS|FAIL|ERROR|SKIP|KNOWN)( |:|$)|^PROBE_[A-Z]+ / { on = 1; print; next } on && /^[ \t]/ { print; next } { on = 0 }' "$OUTROOT/shard-$n.log"
+    done | tee "$res"
+    for n in $us; do
+      if grep -qE '^[A-Z]+ (pass=[0-9]+ fail=[0-9]+|[0-9]+/[0-9]+ passed)' "$OUTROOT/shard-$n.log"; then
+        sum=1; [ -n "$name" ] || name=$(grep -oE '^[A-Z]+ (pass=[0-9]|[0-9]+/[0-9]+ passed)' "$OUTROOT/shard-$n.log" | tail -n 1 | cut -d' ' -f1)
+      elif ! grep -qE '^PROBE_[A-Z]+ (PASS|FAIL|SKIP)' "$OUTROOT/shard-$n.log"; then
+        crashed=$((crashed + 1)); echo "ERROR: shard ${US[$n]} of ${E_PROBE[$e]} ended without a summary (exit ${URC[$n]}):"; tail -n 8 "$OUTROOT/shard-$n.log" | sed 's/^/     /'
+      fi
+    done
+    [ -z "$NIGHTLY" ] || mo_report "$mo"
+    local pass fail; pass=$(grep -cE '^PASS ' "$res"); fail=$(grep -E '^FAIL +[^ :]' "$res" | grep -vc '^FAIL real network')
+    done_in
+    [ "$sum" = 0 ] || echo "$name pass=$pass fail=$fail"
+    [ $((fail + crashed)) = 0 ] && [ -z "$(echo $urcs | tr -d ' 0')" ] && ! grep -qE '^(ERROR|FAIL real network)' "$res" \
+      && ! { [ -n "$NIGHTLY" ] && [ -s "$mo" ]; }
+  }
+  if [ -z "$PLAN" ]; then summarize 0; exit $?; fi
+  # a plan: each entry between its markers (scripts/land-agent.sh cuts them apart), then the run's own line
+  bad=0
+  for e in "${!E_PROBE[@]}"; do
+    echo "=== RESULT ${E_PROBE[$e]}"
+    summarize "$e"; erc=$?
+    echo "=== END ${E_PROBE[$e]} rc=$erc"
+    [ "$erc" = 0 ] || bad=$((bad + 1))
   done
-  n() { jq -s --arg r "$1" 'map(select(.result == $r)) | length' "$OUTROOT/cells.jsonl"; }
-  echo "== done in $(( ($(date +%s) - T0) / 60 ))m$(( ($(date +%s) - T0) % 60 ))s ($JOBS shards, exit codes:$rcs)"
-  pass=$(n PASS); fail=$(n FAIL); err=$(n ERROR); skip=$(n SKIP); setup=$(n SETUP); known=$(n KNOWN)
-  echo "MATRIX pass=$pass fail=$fail error=$((err + crashed)) skip=$skip setup=$setup known=$known"
-  [ $((fail + err + setup + crashed)) = 0 ] && [ -z "$(echo $rcs | tr -d ' 0')" ]
+  echo "PLAN entries=${#E_PROBE[@]} failed=$bad"
+  [ "$bad" = 0 ]
   exit $?
 fi
 

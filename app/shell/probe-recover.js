@@ -34,7 +34,7 @@ const { HANG_KILL_MS } = require("./renderer-recovery");
 const E = process.env;
 const U = E.LIASCAPE_URL;
 const OUT = E.LIASCAPE_OUT;
-const ONLY = E.LIASCAPE_ONLY ? new RegExp(E.LIASCAPE_ONLY) : null;
+const ONLY = require("./cell-filter")(E); // --only, and on a parallel stack its share of the cells (cell-filter.js)
 const MAIN = E.LIASCAPE_RECOVER_MAIN || path.join(__dirname, "main.js");
 const ELECTRON = E.ELECTRON || process.execPath;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
