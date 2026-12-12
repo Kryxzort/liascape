@@ -79,7 +79,10 @@ Hermetic setup (own HOME, backend, player, audio): `CLAUDE.md` § Hard rules.
 ## What runs when
 - By day an agent runs only the cells its change touches, named (`--only '<cell>|<cell>'`, with `--probe <file>` for a
   probe's), or one suite or test: never a whole probe, the full matrix or the full player suite. Those are the nightly run's.
-- The landing (`scripts/land-agent.sh`) runs the rest by day: the `--changed` cells, each probe the branch edits, whole, and the probes (or their named cells) that alone guard a file it changes.
+- The landing (`scripts/land-agent.sh`) runs the rest by day, in one run over 4 parallel stacks (`test-ui-matrix.sh --plan`):
+  the `--changed` cells and the other probes' cells `scripts/matrix-cells-for.sh --probes` names (the ones each changed
+  file's arm names, all of a probe that alone guards a file whose arm names none, the ones an edited probe adds or edits);
+  an edit to a probe never runs it whole.
   A cell the branch adds or edits has to pass in that run, so make it pass after its neighbours, not only alone.
 - The nightly run passes `--nightly` to every UI-matrix run (the full matrix, each probe): the motion-off judge
   (`app/shell/motion-off-judge.js`) watches every cell and probe-look's cells run; by day they never do (`--changed`

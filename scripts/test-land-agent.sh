@@ -4,8 +4,10 @@
 # report naming a leftover docs/TODO.md doesn't carry refuses (a queued one, "nothing left" and --ack don't); a real
 # landing over a TODO edit on both sides (the merge driver) with a matrix cell that fails in the full run but passes
 # alone; a cell that fails alone stops it, so do one that doesn't run alone, one the change edits, a run that died and too
-# many failed cells (what a cell's edit is: scripts/edited-cells.py; the flakes: scripts/flake-log.sh); a changed probe runs that probe (--probe), its failed cells alone in it;
-# --skip-matrix skips only a FULL verdict's run (an edited probe and the changed cells still run); CodeRabbit findings
+# many failed cells (what a cell's edit is: scripts/edited-cells.py; the flakes: scripts/flake-log.sh); a changed probe runs
+# only the cells it adds or edits, with the changed files' probe cells and the matrix's, in one parallel run (--plan, 4
+# stacks), its failed cells alone in it; how a probe's cells spread over the stacks (cell-filter.js, every probe through it);
+# --skip-matrix skips only a FULL verdict's run (an edited probe's cells and the changed cells still run); CodeRabbit findings
 # stop it until --reviewed, which reuses the matrix stamp;
 # no completed review (the rate limit, a missing or crashed CLI) refuses with exit 6 and --skip-review <why> lands; a code conflict stops with the file named and nothing moved; a docs-only change
 # skips the builds and the matrix; a locked worktree lands but stays.
@@ -38,10 +40,23 @@ cat > "$T/bin/matrix" <<'S'
 #!/usr/bin/env bash
 # a full run fails $MX_CELL (one a line); alone (--only) each passes unless MX_ALONE=fail (norun: the --only matched nothing;
 # error: no result; MX_ALONE_FAIL: only this one fails)
-echo "matrix $*${LIASCAPE_MATRIX_SCREEN:+ [screen $LIASCAPE_MATRIX_SCREEN]}" >> "$STUB_LOG"
+[ -n "${STUB_INNER:-}" ] || echo "matrix $*${LIASCAPE_MATRIX_SCREEN:+ [screen $LIASCAPE_MATRIX_SCREEN]}" >> "$STUB_LOG"
 # the real matrix script rejects an empty argument ("unknown arg ")
 for a in "$@"; do [ -n "$a" ] || { echo "    unknown arg $a"; exit 2; }; done
-cat >/dev/null   # a child reading the caller's stdin must not eat its list of cells
+[ -n "${STUB_INNER:-}" ] || cat >/dev/null   # a child reading the caller's stdin must not eat its list of cells
+# --plan <file> (land-agent's one run): each entry logged (`entry <probe> <screen> <--only>`) and run as a run of its own (a
+# probe entry: PASS for each cell its --only names, FAIL for $PX_CELL's), its verdict between the markers
+plan=""; n1=""; for a in "$@"; do [ -z "$n1" ] || plan=$a; n1=""; [ "$a" = --plan ] && n1=1; done
+if [ -n "$plan" ]; then
+  bad=0
+  while read -r pr sc on; do
+    echo "entry $pr $sc $on" >> "$STUB_LOG"
+    echo "=== RESULT $pr"
+    if [ "$pr" = probe-matrix.js ]; then STUB_INNER=1 "$0"; else STUB_INNER=1 PX_SEL=$on "$0" --probe "$pr"; fi </dev/null
+    r=$?; echo "=== END $pr rc=$r"; [ $r = 0 ] || bad=1
+  done < "$plan"
+  echo "PLAN failed=$bad"; exit "${STUB_PLAN_RC:-$bad}"   # STUB_PLAN_RC: the run fails outside every entry
+fi
 only=""; n=0; n1=""; for a in "$@"; do [ -z "$n1" ] || only=$a; n1=""; [ "$a" = --only ] && n1=1; done
 only=$(printf '%s' "$only" | sed -E 's/^\^\(?//; s/\)?\$$//; s/\\//g')   # the cells of an anchored --only: ^(a|b)$
 last=${only##*|}   # the cell being rerun (the cells the change edits come first)
@@ -60,11 +75,17 @@ case " $* " in
       ran+="|$c"
     done
     echo "STUB pass=$k fail=$f"; [ $f = 0 ]; exit ;;
+  # a plan's probe entry (PX_SEL = its --only, `-` every cell; PX_NOCELL: the --only matched no cell; PX_FIRSTONLY: it
+  # exits after its first cell)
   *" --probe "*) [ -z "${PX_WHOLE:-}" ] || { echo "PROBE_PREVIEW $PX_WHOLE"; exit 0; }
-    echo "PASS  lib:click"; [ -n "${PX_CELL:-}" ] || { echo "STUB pass=1 fail=0"; exit 0; }
+    [ -z "${PX_NOCELL:-}" ] || { echo "STUB pass=0 fail=0"; exit 0; }
+    k=0; if [ "${PX_SEL:--}" = - ]; then echo "PASS  lib:click"; k=1; else IFS='|' read -ra sel <<<"$PX_SEL"
+      for c in "${sel[@]}"; do [ -z "${PX_FIRSTONLY:-}" ] || [ "$k" = 0 ] || break
+        grep -qxF -- "$c" <<<"${PX_CELL:-}" || { echo "PASS  $c"; k=$((k + 1)); }; done; fi
+    [ -n "${PX_CELL:-}" ] || { echo "STUB pass=$k fail=0"; exit 0; }
     while IFS= read -r c; do echo "FAIL  $c"; echo "        - a stub violation"; n=$((n + 1)); done <<<"$PX_CELL"
     case "${PX_MODE:-}" in died) exit 139 ;; setup) echo "ERROR setup: a stub throw"; n=$((n + 1)) ;; killed) exit 1 ;; esac
-    echo "STUB pass=1 fail=$n"; exit 1 ;;
+    echo "STUB pass=$k fail=$n"; exit 1 ;;
   *" --only "*) case "${MX_ALONE:-pass}" in
       fail) echo "FAIL  $last"; echo "MATRIX pass=0 fail=1 error=0 skip=0 setup=0 known=0"; exit 1 ;;
       error) echo "ERROR $last"; echo "MATRIX pass=0 fail=0 error=1 skip=0 setup=0 known=0"; exit 1 ;;
@@ -120,7 +141,7 @@ stubprobe() {   # $1 = file, $2... = the cell names; stdin = comment lines the f
     for n in "$@"; do printf '  await cell("%s", async () => {});\n' "$n"; done
     echo '  app.exit(0);'; echo '});'; cat; } > "$1"
 }
-stubprobe app/shell/probe-sidebar.js lib:thumbFollows zz:other <<'X'
+stubprobe app/shell/probe-sidebar.js lib:thumbFollows lib:reflow lib:strip preview:ytLink zz:other <<'X'
 // the sidebar probe (LIASCAPE_MATRIX_SCREEN=1920x1080 for one picture)
 // look:strip: run with LIASCAPE_MATRIX_SCREEN=2560x1440
 X
@@ -130,6 +151,7 @@ stubprobe app/shell/probe-layout.js scroll:bound dock:hover look:plFold perf:plF
 stubprobe app/shell/probe-plbar.js bar:wheel bar:gap </dev/null
 stubprobe app/shell/probe-presence.js bar:remove </dev/null
 echo 'export {};' > app/ui/src/components/PlaylistBar.tsx
+echo '// the outside-link rules (probe-sidebar preview:ytLink)' > app/shell/outside-links.js
 cat > app/shell/probe-cells.js <<'X'
 const cell = async (name, fn) => {
   console.log(name, await fn());
@@ -203,7 +225,7 @@ base=$(tip); ahead=$(git -C "$A" rev-parse HEAD)
 # ---- 1. dry run ----
 land "$A" --dry-run
 [ $code = 0 ] && ok "dry run exits 0" || bad "dry run exit $code: $out"
-grep -q 'would rebase' <<<"$out" && grep -q 'would run the full UI matrix' <<<"$out" && grep -q 'would run: coderabbit review --agent --base lp-player' <<<"$out" \
+grep -q 'would rebase' <<<"$out" && grep -q 'central files changed: the full UI matrix' <<<"$out" && grep -qx '    probe-matrix.js - -' <<<"$out" && grep -q 'would run: coderabbit review --agent --base lp-player' <<<"$out" \
   && grep -q 'would run: bash scripts/land.sh' <<<"$out" && grep -q 'would remove the worktree' <<<"$out" && ok "dry run prints every step" || bad "dry run steps: $out"
 [ "$(tip)" = "$base" ] && [ "$(git -C "$A" rev-parse HEAD)" = "$ahead" ] && [ -d "$A" ] && [ -z "$(steps)" ] && [ ! -e "$T/state" ] \
   && ok "dry run moved nothing and ran nothing" || bad "dry run changed something (steps: $(steps))"
@@ -262,7 +284,7 @@ bbase=$(tip)
 CR_MODE=limit land "$B"
 [ $code = 6 ] && grep -q "rate limit" <<<"$out" && grep -q -- "--skip-review" <<<"$out" && [ "$(tip)" = "$bbase" ] \
   && ok "a rate-limited review refuses (exit 6) with the way out named, and lp-player doesn't move" || bad "rate limit: exit $code, tip $(tip): $out"
-grep -q -- "^matrix --changed $bbase" "$T/steps" && ok "a cell verdict runs the --changed cells from the base" || bad "changed run: $(grep '^matrix' "$T/steps")"
+grep -qF -- 'entry probe-matrix.js - × .*(appear|clip:|card' "$T/steps" && ok "a cell verdict runs the change's cells (the plan's matrix entry)" || bad "changed run: $(grep '^matrix\|^entry' "$T/steps")"
 LAND_AGENT_CODERABBIT=no-such-coderabbit land "$B"
 [ $code = 6 ] && [ "$(tip)" = "$bbase" ] && ok "a missing CodeRabbit CLI refuses too (exit 6)" || bad "no CLI: exit $code, tip $(tip): $out"
 land "$B" --skip-review "case 5: the limit is spent"
@@ -283,41 +305,65 @@ land "$G" --reviewed
 land "$G" --skip-review "case 5b: crashed CLI"
 [ $code = 0 ] && [ "$(git -C "$R" log -1 --format=%s lp-player)" = "Change the store again" ] && ok "--skip-review lands after a crashed review" || bad "G not landed: exit $code: $out"
 
-# ---- 5c. a change to a probe alone runs that probe (--probe), not "nothing"; a deleted probe runs nothing; its failed
-# cells run again alone through the same probe ----
+# ---- 5c. a change to a probe runs the cells it adds or edits, with the cells a changed file's arm names in that probe,
+# all in ONE run with the matrix's (--plan), never the probe whole; a deleted probe runs nothing; a failed cell runs
+# again alone through the same probe ----
 P=$R/.claude/worktrees/agent-p; mkagent agent-p
-echo '// lib:reflow fixed' >> "$P/app/shell/probe-sidebar.js"; git -C "$P" rm -q app/shell/probe-hidden.js
-commit_in "$P" "Fix The Sidebar Probe's Reflow Cell" app/shell/probe-sidebar.js
+sed -i 's/cell("lib:reflow", async () => {});/cell("lib:reflow", async () => { check(2); });/' "$P/app/shell/probe-sidebar.js"
+echo '// x' >> "$P/app/shell/outside-links.js"; git -C "$P" rm -q app/shell/probe-hidden.js
+commit_in "$P" "Fix The Sidebar Probe's Reflow Cell" app/shell/probe-sidebar.js app/shell/outside-links.js
 pbase=$(tip)
 land "$P" --skip-review "case 5c" --dry-run
-grep -q 'would run the probe-sidebar.js UI matrix: LIASCAPE_MATRIX_SCREEN=2560x1440 matrix --probe probe-sidebar.js' <<<"$out" && ok "a dry run names the changed probe's run" || bad "probe dry run: $out"
-PX_CELL="lib:reflow" PX_ALONE=fail land "$P" --skip-review "case 5c"
-[ $code = 1 ] && grep -q "fail alone too" <<<"$out" && grep -q "lib:reflow" <<<"$out" && [ "$(tip)" = "$pbase" ] \
+grep -qF 'would run one UI run of these cells, 4 stacks at a time' <<<"$out" && grep -qxF '    probe-sidebar.js 2560x1440 preview:ytLink|lib:reflow' <<<"$out" \
+  && ok "a dry run names the run's probe cells (the edited one, the changed file's) on the probe's largest screen" || bad "probe dry run: $out"
+PX_CELL="preview:ytLink" PX_ALONE=fail land "$P" --skip-review "case 5c"
+[ $code = 1 ] && grep -q "fail alone too" <<<"$out" && grep -q "preview:ytLink" <<<"$out" && [ "$(tip)" = "$pbase" ] \
   && ok "a probe cell failing alone stops it, named" || bad "probe fail alone: exit $code: $out"
-grep -q -- '^matrix --probe probe-sidebar.js \[screen 2560x1440\]$' "$T/steps" && ok "a changed probe runs with --probe <file>, on the largest screen its file asks for" \
-  || bad "probe run: $(grep '^matrix' "$T/steps")"
-grep -q -- '--probe probe-sidebar.js .*--only ^lib:reflow\$ \[screen 2560x1440\]' "$T/steps" && ok "its failed cell ran alone in the same probe (--probe, --only anchored)" \
+[ "$(grep -c -- '--plan' "$T/steps")" = 1 ] && grep -qxF -- 'entry probe-sidebar.js 2560x1440 preview:ytLink|lib:reflow' "$T/steps" \
+  && ok "an edited probe runs only its selected cells, in one run (--plan --jobs 4)" || bad "probe run: $(grep '^matrix\|^entry' "$T/steps")"
+! grep -qE -- '^matrix --probe probe-sidebar.js( \[screen [0-9x]+\])?$|^entry probe-sidebar.js [^ ]+ -$' "$T/steps" \
+  && ok "no whole-probe run of the edited probe" || bad "a whole-probe run: $(grep '^matrix\|^entry' "$T/steps")"
+grep -q -- '^matrix --jobs 4 --plan ' "$T/steps" && ok "the day's run takes 4 stacks" || bad "jobs: $(grep '^matrix' "$T/steps")"
+grep -qF -- '--probe probe-sidebar.js --only ^(lib:reflow|preview:ytLink)$ [screen 2560x1440]' "$T/steps" \
+  && ok "its failed cell ran alone in the same probe, after the cell the change edits (--probe, --only anchored)" \
   || bad "probe rerun args: $(grep -- --only "$T/steps")"
 ! grep -q -- 'probe-hidden' "$T/steps" && ok "a deleted probe isn't run" || bad "the deleted probe ran: $(grep probe-hidden "$T/steps")"
-PX_CELL="lib:reflow" land "$P" --skip-review "case 5c"
-[ $code = 0 ] && grep -q "passed alone" <<<"$out" && ! grep -q "covers nothing" <<<"$out" \
+PX_CELL="preview:ytLink" land "$P" --skip-review "case 5c" --jobs 2
+[ $code = 0 ] && grep -q "passed alone" <<<"$out" && ! grep -q "covers nothing" <<<"$out" && grep -q -- '^matrix --jobs 2 --plan ' "$T/steps" \
   && [ "$(git -C "$R" log -1 --format=%s lp-player)" = "Fix The Sidebar Probe's Reflow Cell" ] \
-  && ok "a probe cell passing alone is a flake: the probe-only change lands" || bad "probe flake: exit $code: $out"
+  && ok "a probe cell passing alone is a flake: the probe-only change lands (--jobs 2 taken)" || bad "probe flake: exit $code: $out"
 
-# a probe the branch adds runs too (the selection lists no names), and one naming no screen runs on the default one
+# a probe the branch adds runs every cell (all of them are new), and one naming no screen runs on the default one
 N=$R/.claude/worktrees/agent-n; mkagent agent-n
 echo '// a new probe' > "$N/app/shell/probe-new.js"; commit_in "$N" "Add A Probe" app/shell/probe-new.js
 land "$N" --skip-review "case 5c"
-[ $code = 0 ] && grep -qx -- 'matrix --probe probe-new.js' "$T/steps" && [ "$(git -C "$R" log -1 --format=%s lp-player)" = "Add A Probe" ] \
-  && ok "a new probe that names no screen runs on the default one and lands" || bad "new probe: exit $code: $out / $(grep '^matrix' "$T/steps")"
+[ $code = 0 ] && grep -qx -- 'entry probe-new.js - -' "$T/steps" && [ "$(git -C "$R" log -1 --format=%s lp-player)" = "Add A Probe" ] \
+  && ok "a new probe that names no screen runs whole on the default one and lands" || bad "new probe: exit $code: $out / $(grep '^matrix\|^entry' "$T/steps")"
 # a probe judged as a whole (probe-plmenu.js: PROBE_<NAME> PASS, no cells) lands on that line, stops on FAIL
 Q=$R/.claude/worktrees/agent-q; mkagent agent-q
-echo '// a whole probe' > "$Q/app/shell/probe-plmenu.js"; commit_in "$Q" "Add A Whole Probe" app/shell/probe-plmenu.js
+printf '// a whole probe\nconsole.log(ok ? "PROBE_PLMENU PASS" : "PROBE_PLMENU FAIL");\n' > "$Q/app/shell/probe-plmenu.js"; commit_in "$Q" "Add A Whole Probe" app/shell/probe-plmenu.js
 qbase=$(tip)
 PX_WHOLE=FAIL land "$Q" --skip-review "case 5c"
 [ $code = 1 ] && [ "$(tip)" = "$qbase" ] && ok "a whole probe's FAIL line stops it" || bad "whole probe FAIL: exit $code: $out"
 PX_WHOLE=PASS land "$Q" --skip-review "case 5c"
 [ $code = 0 ] && [ "$(git -C "$R" log -1 --format=%s lp-player)" = "Add A Whole Probe" ] && ok "a whole probe's PASS line lands it" || bad "whole probe PASS: exit $code: $out"
+# an edit to a probe with no cell function (its one PROBE_<NAME> line is its one cell) runs it
+Q2=$R/.claude/worktrees/agent-q2; mkagent agent-q2
+echo 'console.log("checked");' >> "$Q2/app/shell/probe-plmenu.js"; commit_in "$Q2" "Check More In The Whole Probe" app/shell/probe-plmenu.js
+PX_WHOLE=PASS land "$Q2" --skip-review "case 5c"
+[ $code = 0 ] && grep -qx -- 'entry probe-plmenu.js - -' "$T/steps" && ok "an edit to a probe judged as a whole runs it" || bad "edited whole probe: exit $code: $(grep '^matrix\|^entry' "$T/steps") / $out"
+# a probe entry whose cells matched none passed nothing; a run that fails outside its entries is no pass either
+Z=$R/.claude/worktrees/agent-z; mkagent agent-z
+sed -i 's/check(2);/check(3);/' "$Z/app/shell/probe-sidebar.js"; commit_in "$Z" "Tune The Reflow Cell" app/shell/probe-sidebar.js
+zbase=$(tip)
+PX_NOCELL=1 land "$Z" --skip-review "case 5c"
+[ $code = 1 ] && grep -qE "matched none|no PASS for lib:reflow" <<<"$out" && [ "$(tip)" = "$zbase" ] \
+  && ok "a probe entry that ran no cell stops it (proved nothing)" || bad "no cell ran: exit $code: $out"
+STUB_PLAN_RC=1 land "$Z" --skip-review "case 5c"
+[ $code = 1 ] && grep -q "failed outside" <<<"$out" && [ "$(tip)" = "$zbase" ] \
+  && ok "a UI run that fails with every entry passing stops it" || bad "run failed outside its entries: exit $code: $out"
+land "$Z" --skip-review "case 5c"
+[ $code = 0 ] && [ "$(git -C "$R" log -1 --format=%s lp-player)" = "Tune The Reflow Cell" ] && ok "the same change lands on a clean run" || bad "Z: exit $code: $out"
 # a diagnostic prints no PASS / FAIL to judge: never run as a probe
 [ -z "$(cd "$R" && echo '// x' > app/shell/probe-lag.js && bash scripts/matrix-cells-for.sh --probes 2>/dev/null)" ] \
   && ok "a diagnostic probe (no PASS / FAIL) isn't selected" || bad "a diagnostic probe was selected"
@@ -373,10 +419,10 @@ W=$R/.claude/worktrees/agent-w; mkagent agent-w
 mkdir -p "$W/src/backend/Web"; echo 'export {};' > "$W/app/ui/src/components/Welcome.tsx"; echo 'class W {}' > "$W/src/backend/Web/ItemFilesWatch.cs"
 commit_in "$W" "Reword The Welcome Page" app/ui/src/components/Welcome.tsx src/backend/Web/ItemFilesWatch.cs
 land "$W" --skip-review "case 5c: probe-only files"
-[ $code = 0 ] && grep -qx -- 'matrix --probe probe-firstrun.js --only welcome:|tip:again' "$T/steps" && grep -qx -- 'matrix --probe probe-logo.js --only logo:welcome' "$T/steps" \
-  && grep -qx -- 'matrix --probe probe-sidebar.js --only lib:thumbFollows \[screen 2560x1440\]' "$T/steps" && [ "$(grep -c '^matrix' "$T/steps")" = 3 ] \
-  && ok "a branch changing only files another probe covers runs that probe's named cells" \
-  || bad "probe-only files: exit $code: $out / $(grep '^matrix' "$T/steps")"
+[ $code = 0 ] && grep -qx -- 'entry probe-firstrun.js - welcome:|tip:again' "$T/steps" && grep -qx -- 'entry probe-logo.js - logo:welcome' "$T/steps" \
+  && grep -qx -- 'entry probe-sidebar.js 2560x1440 lib:thumbFollows' "$T/steps" && [ "$(grep -c '^entry' "$T/steps")" = 3 ] && [ "$(grep -c '^matrix' "$T/steps")" = 1 ] \
+  && ok "a branch changing only files another probe covers runs that probe's named cells, all in one run" \
+  || bad "probe-only files: exit $code: $out / $(grep '^matrix\|^entry' "$T/steps")"
 
 # a file that has matrix cells and also names other probes (Settings.tsx, PlaylistBar.tsx, index.css …) selects both: its cells in
 # the verdict, the other probes in --probes (whole, or the cells its arm names)
@@ -554,11 +600,11 @@ G2=$R/.claude/worktrees/agent-g2; mkagent agent-g2
 echo 'export const bar = 2;' > "$G2/app/ui/src/components/PlaylistBar.tsx"; commit_in "$G2" "Reshape The Playlist Bar" app/ui/src/components/PlaylistBar.tsx
 g2base=$(tip)
 land "$G2" --skip-review "case 5c: cells and probes"
-[ $code = 0 ] && grep -q -- "^matrix --changed $g2base" "$T/steps" \
-  && grep -qx -- 'matrix --probe probe-plbar.js --only bar:wheel|bar:gap' "$T/steps" && grep -qx -- 'matrix --probe probe-presence.js --only bar:remove' "$T/steps" \
-  && grep -qx -- 'matrix --probe probe-layout.js --only scroll:bound|dock:hover|look:plFold|perf:plFold|perf:dockRepaint' "$T/steps" && [ "$(grep -c '^matrix' "$T/steps")" = 4 ] \
-  && ok "a branch changing a file with matrix cells and other probes' cells runs both" \
-  || bad "cells and probes: exit $code: $out / $(grep '^matrix' "$T/steps")"
+[ $code = 0 ] && grep -q -- '^entry probe-matrix.js - × ' "$T/steps" \
+  && grep -qx -- 'entry probe-plbar.js - bar:wheel|bar:gap' "$T/steps" && grep -qx -- 'entry probe-presence.js - bar:remove' "$T/steps" \
+  && grep -qx -- 'entry probe-layout.js - scroll:bound|dock:hover|look:plFold|perf:plFold|perf:dockRepaint' "$T/steps" && [ "$(grep -c '^entry' "$T/steps")" = 4 ] \
+  && [ "$(grep -c '^matrix' "$T/steps")" = 1 ] && ok "a branch changing a file with matrix cells and other probes' cells runs both, in one run" \
+  || bad "cells and probes: exit $code: $out / $(grep '^matrix\|^entry' "$T/steps")"
 
 # the stamp of a passed probe run names the cells it was asked for as well as the head: a stamp of a whole run (or of the flat
 # <head>.<probe> name) is no pass of its named cells, and a stamp of the named cells stands for them
@@ -568,15 +614,15 @@ echo '// k1' >> "$K1/app/ui/src/components/PlaylistBar.tsx"; commit_in "$K1" "Nu
 k1=$(git -C "$K1" rev-parse HEAD); mkdir -p "$T/state"
 : > "$T/state/matrix-$k1.probe-plbar.js.ok"; : > "$T/state/matrix-$k1.probe-plbar.js.$(selkey '--probe probe-plbar.js').ok"
 land "$K1" --skip-review "case 5c: stamps of another selection"
-[ $code = 0 ] && grep -qx -- 'matrix --probe probe-plbar.js --only bar:wheel|bar:gap' "$T/steps" \
-  && ok "a passed stamp of the whole probe or without its cells doesn't stand for the probe's named cells" || bad "k1: exit $code: $out / $(grep '^matrix' "$T/steps")"
+[ $code = 0 ] && grep -qx -- 'entry probe-plbar.js - bar:wheel|bar:gap' "$T/steps" \
+  && ok "a passed stamp of the whole probe or without its cells doesn't stand for the probe's named cells" || bad "k1: exit $code: $out / $(grep '^matrix\|^entry' "$T/steps")"
 K2=$R/.claude/worktrees/agent-k2; mkagent agent-k2
 echo '// k2' >> "$K2/app/ui/src/components/PlaylistBar.tsx"; commit_in "$K2" "Settle The Playlist Bar" app/ui/src/components/PlaylistBar.tsx
 k2=$(git -C "$K2" rev-parse HEAD)
 : > "$T/state/matrix-$k2.probe-plbar.js.$(selkey '--probe probe-plbar.js --only bar:wheel|bar:gap').ok"
 land "$K2" --skip-review "case 5c: a stamp of the same selection"
-[ $code = 0 ] && ! grep -q -- '--probe probe-plbar.js' "$T/steps" && grep -qx -- 'matrix --probe probe-presence.js --only bar:remove' "$T/steps" && grep -q 'probe-plbar.js already passed' <<<"$out" \
-  && ok "a passed stamp of the same head and the same cells stands for that probe run" || bad "k2: exit $code: $out / $(grep '^matrix' "$T/steps")"
+[ $code = 0 ] && ! grep -q -- 'probe-plbar.js' "$T/steps" && grep -qx -- 'entry probe-presence.js - bar:remove' "$T/steps" && grep -q 'probe-plbar.js already passed' <<<"$out" \
+  && ok "a passed stamp of the same head and the same cells stands for that probe run" || bad "k2: exit $code: $out / $(grep '^matrix\|^entry' "$T/steps")"
 # a probe that exits 0 after the first of its selected cells passed no cell after it: each cell the regex names must print its PASS
 K3=$R/.claude/worktrees/agent-k3; mkagent agent-k3
 echo '// k3' >> "$K3/app/ui/src/components/PlaylistBar.tsx"; commit_in "$K3" "Steady The Playlist Bar" app/ui/src/components/PlaylistBar.tsx
@@ -584,25 +630,25 @@ PX_FIRSTONLY=1 land "$K3" --skip-review "case 5c: only the first cell ran"
 [ $code != 0 ] && grep -q 'dock:hover' <<<"$out" && grep -q 'no PASS' <<<"$out" && ! grep -q '^coderabbit' "$T/steps" \
   && ok "a selected probe run that passed only some of its cells stops the landing, naming the missing ones" || bad "k3: exit $code: $out"
 
-# ---- 5d. --skip-matrix skips only the full run: an edited probe and a verdict's changed cells still run ----
+# ---- 5d. --skip-matrix skips only the full run: an edited probe's cells and a verdict's changed cells still run ----
 S=$R/.claude/worktrees/agent-s; mkagent agent-s
-echo '// lib:strip tightened' >> "$S/app/shell/probe-sidebar.js"; echo 'export const Card = 3;' > "$S/app/ui/src/components/CardPreview.tsx"
+sed -i 's/cell("lib:strip", async () => {});/cell("lib:strip", async () => { check(2); });/' "$S/app/shell/probe-sidebar.js"
+echo 'export const Card = 3;' > "$S/app/ui/src/components/CardPreview.tsx"
 commit_in "$S" "Tighten The Card Preview" app/shell/probe-sidebar.js app/ui/src/components/CardPreview.tsx
-sbase=$(tip)
 land "$S" --skip-review "case 5d" --skip-matrix "nightly run"
-grep -q -- '^matrix --probe probe-sidebar.js \[screen 2560x1440\]$' "$T/steps" && ok "--skip-matrix still runs an edited probe" \
-  || bad "--skip-matrix probe: $(grep '^matrix' "$T/steps")"
-grep -qx -- "matrix --changed $sbase" "$T/steps" && ok "--skip-matrix still runs a verdict's changed cells" \
-  || bad "--skip-matrix changed cells: $(grep '^matrix' "$T/steps")"
+grep -qxF -- 'entry probe-sidebar.js 2560x1440 lib:strip' "$T/steps" && ok "--skip-matrix still runs an edited probe's cells" \
+  || bad "--skip-matrix probe: $(grep '^matrix\|^entry' "$T/steps")"
+grep -qF -- 'entry probe-matrix.js - × .*(appear|clip:|card' "$T/steps" && [ "$(grep -c -- '--plan' "$T/steps")" = 1 ] \
+  && ok "--skip-matrix still runs a verdict's changed cells, in the same run" || bad "--skip-matrix changed cells: $(grep '^matrix\|^entry' "$T/steps")"
 [ $code = 0 ] && [ "$(git -C "$R" log -1 --format=%s lp-player)" = "Tighten The Card Preview" ] && ok "the changed-cells change lands under --skip-matrix" \
   || bad "--skip-matrix changed: exit $code: $out"
 U=$R/.claude/worktrees/agent-u; mkagent agent-u
 echo 'export const store = 4;' > "$U/app/ui/src/store.ts"; echo '// another cell' >> "$U/app/shell/probe-new.js"
 commit_in "$U" "Change The Store Once More" app/ui/src/store.ts app/shell/probe-new.js
 land "$U" --skip-review "case 5d" --skip-matrix "nightly run"
-[ "$(grep '^matrix' "$T/steps")" = "matrix --probe probe-new.js" ] && grep -q "no full UI matrix (--skip-matrix): nightly run" <<<"$out" \
-  && ok "--skip-matrix skips a FULL verdict's run, said with its reason, the edited probe still run" \
-  || bad "--skip-matrix full: $(grep '^matrix' "$T/steps") / $out"
+[ -z "$(grep '^matrix\|^entry' "$T/steps")" ] && grep -q "no full UI matrix (--skip-matrix): nightly run" <<<"$out" \
+  && ok "--skip-matrix skips a FULL verdict's run, said with its reason; a probe edit no cell holds runs nothing" \
+  || bad "--skip-matrix full: $(grep '^matrix\|^entry' "$T/steps") / $out"
 [ $code = 0 ] && [ "$(git -C "$R" log -1 --format=%s lp-player)" = "Change The Store Once More" ] && ok "the full-verdict change lands under --skip-matrix" \
   || bad "--skip-matrix full landing: exit $code: $out"
 
@@ -731,6 +777,26 @@ JOBS=4; eval "$(sed -n '/^shards_for() {/,/^}/p' "$ROOT/scripts/test-ui-matrix.s
   && [ "$(shards_for probe-expert.js "" 2>/dev/null)" = 1 ] && [ "$(shards_for probe-matrix.js "" 2>/dev/null)" = 4 ] \
   && ok "test-ui-matrix.sh --probe spreads a probe's cells over --jobs stacks (no more than its --only names; one for a probe with no filter)" \
   || bad "shards_for: settings $(shards_for probe-settings.js "" 2>&1) / $(shards_for probe-settings.js 'tray|autostart' 2>&1), expert $(shards_for probe-expert.js "" 2>&1)"
+# test-ui-matrix.sh --changed names the other probes' runs by the cells the landing runs (every cell where the line is a file
+# name alone), never a whole edited probe
+M5=$T/mcf5; mkdir -p "$M5/scripts" "$M5/app/shell" "$M5/app/ui/src/components"
+cp "$ROOT/scripts/matrix-cells-for.sh" "$ROOT/scripts/edited-cells.py" "$M5/scripts/"
+for f in probe-sidebar.js probe-filters.js probe-libops.js; do echo '// a probe' > "$M5/app/shell/$f"; done
+cat > "$M5/app/shell/probe-select.js" <<'X'
+const cell = async (name, fn) => { await fn(); };
+await cell("box:a", async () => { check(1); });
+await cell("box:b", async () => { check(1); });
+X
+for f in app/shell/type-icon.js app/ui/src/components/LibraryOpsLine.tsx; do echo '// x' > "$M5/$f"; done
+git -C "$M5" init -q; git -C "$M5" add scripts app; git -C "$M5" -c user.name=t -c user.email=t@t.invalid commit -qm base
+for f in app/shell/type-icon.js app/ui/src/components/LibraryOpsLine.tsx; do echo '// y' >> "$M5/$f"; done
+sed -i '2s/check(1);/check(2);/' "$M5/app/shell/probe-select.js"
+o=$(eval "$(sed -n '/^probe_hints() {/,/^}/p' "$ROOT/scripts/test-ui-matrix.sh")"; cd "$M5" && ROOT=$M5 probe_hints "" 2>&1 | sort)
+[ "$o" = "== this change needs cells of probe-filters.js too: --probe probe-filters.js --only 'filter:type:icon'
+== this change needs cells of probe-select.js too: --probe probe-select.js --only 'box:a'
+== this change needs cells of probe-sidebar.js too: --probe probe-sidebar.js --only 'lib:type:icon'
+== this change needs every cell of probe-libops.js: --probe probe-libops.js" ] \
+  && ok "test-ui-matrix.sh --changed names the probe cells the landing runs (an edited probe's edited cells, an arm's, every cell)" || bad "--changed probe hints: '$o'"
 
 # ---- 6. a code conflict stops with the file named, nothing moved ----
 C=$R/.claude/worktrees/agent-c; mkagent agent-c

@@ -13,7 +13,7 @@ A probe's cells are what `node app/shell/list-cells.js <probe>` prints: the conc
 the probe's own code (its setup against stubs, each cell function returning its name instead of running its body: see that file
 and app/shell/cell-list.js), so a loop, a helper or a ternary needs no reading here. A `runs` regex counts the names it matches;
 a `runs <probe>` with no regex counts every cell of the probe; `probe "$f"` arms (the probe itself edited) are left out: the
-landing runs an edited probe whole whatever its size.
+landing runs an edited probe's added and edited cells, as many as the change has.
 Fails closed: a probe that can't list (its setup fails, it makes cells in a loop over what only a running stack answers, it
 never ends, the file is missing, `node` is not on the PATH) fails every arm that selects from it, naming the probe and why, with
 or without --check. Never a guessed count. Guard: scripts/test-land-agent.sh § 5c (the cap)."""

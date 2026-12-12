@@ -6,11 +6,14 @@
 # Usage: scripts/matrix-cells-for.sh [--probes] [<rev>]
 #   no rev: the uncommitted change (staged + unstaged vs HEAD, plus untracked files) — "before I commit";
 #   <rev>:  everything since it (e.g. the commit the last full run passed on).
-#   --probes: instead, the other probes the change reaches, a line each, for `--probe <file>` (scripts/land-agent.sh
-#   runs each): the ones it edits (app/shell/probe-*.js but probe-matrix.js, still in the tree), whole, and the ones that
-#   alone guard a changed file or sit beside its matrix cells (`runs <probe> [<cells>]` in the arms below: Welcome.tsx ->
-#   probe-firstrun.js, the filter column -> probe-filters.js, PlaylistBar.tsx -> its cells and probe-plbar.js's ...). An arm
-#   whose text names a long probe (probe-sidebar.js, -steam.js, -layout.js) runs its named cells, not the whole. A line is the file name alone (the whole probe) or `<file><TAB><regex>` (only the
+#   --probes: instead, the other probes' cells the change needs, a line a probe (scripts/land-agent.sh runs them all with
+#   the matrix's in one parallel run, test-ui-matrix.sh --plan): an edited probe's (app/shell/probe-*.js but probe-matrix.js,
+#   still in the tree) added and edited cells (scripts/edited-cells.py --patterns: none when it edits only set-up no cell
+#   names, every cell of a new probe), never the whole of a probe it edits (whole probes are the nightly run's), and the cells
+#   of the ones that alone guard a changed file or sit beside its matrix cells (`runs <probe> [<cells>]` in the arms below:
+#   Welcome.tsx -> probe-firstrun.js, the filter column -> probe-filters.js, PlaylistBar.tsx -> its cells and probe-plbar.js's
+#   ...). An arm whose text names a long probe (probe-sidebar.js, -steam.js, -layout.js) runs its named cells, not the whole.
+#   A line is the file name alone (every cell: a new probe, or an arm that names none) or `<file><TAB><regex>` (only the
 #   cells it matches, for --only). Their cells are no matrix cell, so the verdict alone says NONE for them:
 #   the verdict names the matrix's own cells (probe-matrix.js), --probes the other probes', and one changed file can give both
 #   (Settings.tsx and PlaylistBar.tsx select matrix cells and other probes' named cells); the verdict is NONE when no arm adds a
@@ -51,8 +54,17 @@ PROG='program|cover|plStart|parked|expert|restart:backend|cli:'
 
 full=0; parts=(); probes=()
 add() { parts+=("$1"); echo "  $2 → $1" >&2; }
-# another probe's own file: no matrix cell, the probe itself runs it (a deleted one runs nothing)
-probe() { local b=${1#app/shell/}; echo "  $1 → nothing in the matrix (--probe $b)" >&2; [ -f "$1" ] && probes+=("$b"); return 0; }
+# another probe's own file: no matrix cell, the probe runs its added and edited cells (scripts/edited-cells.py; every cell of
+# a new probe, none for an edit only set-up no cell names makes, nothing for a deleted one). A probe with no cell function,
+# judged by its one PROBE_<NAME> line (probe-plmenu.js), is one cell: an edit runs it. Guard: scripts/test-land-agent.sh § 5c
+probe() {
+  local b=${1#app/shell/} pat; echo "  $1 → nothing in the matrix (--probe $b: its added and edited cells)" >&2
+  [ -f "$1" ] || return 0
+  if grep -q 'PROBE_[A-Z]* ' "$1" && ! grep -qE '^\s*(const|let|async function|function) (cell|run)\b' "$1"; then probes+=("$b"); return 0; fi
+  pat=$(python3 -I "$ROOT/scripts/edited-cells.py" --patterns "$1" "${REV:-HEAD}") || { echo "scripts/edited-cells.py failed on $1" >&2; exit 2; }
+  if grep -qx '\.\*' <<<"$pat"; then probes+=("$b"); elif [ -n "$pat" ]; then probes+=("$b"$'\t'"$(paste -sd'|' <<<"$pat")"); fi
+  return 0
+}
 # a file only another probe guards: that probe, whole, or with `--only <cells>` when the arm names cells (a name that
 # matches none fails the landing: a run that passed no cell proves nothing). Never for a diagnostic or probe-look.js
 # (nothing to judge by day). Guard: scripts/test-land-agent.sh § 5c
@@ -241,15 +253,15 @@ print("FULL" if "FULL" in out or not out else "|".join(sorted(out)))
     app/shell/probe-polish.js|app/shell/probe-preview.js|app/shell/probe-round2.js) full=1; echo "  $f → FULL (a diagnostic, no cells of its own)" >&2 ;;
     # nightly only: by day every cell of it SKIPs, so a landing's run of it would pass nothing
     app/shell/probe-look.js) echo "  $f → nothing by day (--nightly --probe probe-look.js)" >&2 ;;
-    # the other probes, a new one included: their own runs (--probes)
+    # the other probes, a new one included: their added and edited cells (--probes)
     app/shell/probe-*.js) probe "$f" ;;
     *) full=1; echo "  $f → FULL (central or unmapped)" >&2 ;;
   esac
 done
 
 if [ "$PROBES" = 1 ]; then
-  # one line per probe: its file name alone (whole), or <file><TAB><regex of its cells>; a probe wanted whole by any
-  # arm (or edited) runs whole, else the cells its arms name, joined
+  # one line per probe: its file name alone (every cell), or <file><TAB><regex of its cells>; a probe wanted whole by any
+  # arm (or new) runs every cell, else the cells its arms and its edits name, joined
   [ ${#probes[@]} -eq 0 ] || printf '%s\n' "${probes[@]}" | awk -F'\t' '
     !($1 in seen) { seen[$1] = 1; order[++n] = $1 }
     $2 == "" { whole[$1] = 1; next }

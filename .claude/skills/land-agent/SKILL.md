@@ -13,11 +13,12 @@ main checkout (it must have lp-player checked out and no uncommitted tracked cha
   `bash scripts/land-agent.sh <worktree> --report <report file>`. Try `--dry-run` first when unsure what it will do.
 - Exit 0: landed and pushed (`LAND_NO_PUSH=1` skips the push), the worktree and its branch removed (a locked one, its
   agent maybe still running, stays: `scripts/reap-worktrees.sh` takes it later).
-- Besides the matrix's cells, each other probe the branch edits (`app/shell/probe-*.js`) runs whole with `--probe
-  <file>`, on the largest `LIASCAPE_MATRIX_SCREEN` its file names: no matrix run, the full one included, has its cells.
-  So does each probe that alone guards a file the branch changes (`Welcome.tsx` → probe-firstrun.js, the filter column
-  → probe-filters.js …): the `runs <probe> [<cells>]` calls in `scripts/matrix-cells-for.sh`, printed by `--probes`;
-  whole when the arm names no cells, else `--only <cells>`. Diagnostics and probe-look.js are never selected.
+- The UI check is one run over 4 parallel stacks (`--jobs <n>` to change it): the matrix's cells and the other probes'
+  cells the change reaches (`scripts/matrix-cells-for.sh --probes`), each probe on the largest `LIASCAPE_MATRIX_SCREEN`
+  its file names: an edited probe's (`app/shell/probe-*.js`) added and edited cells, all of a new one, never the whole of
+  one it edits (that is the nightly run's); and the cells of each probe that alone guards a file the branch changes
+  (`Welcome.tsx` → probe-firstrun.js, the filter column → probe-filters.js …): the `runs <probe> [<cells>]` calls in
+  `scripts/matrix-cells-for.sh`, every cell when the arm names none. Diagnostics and probe-look.js are never selected.
 - After the rebase it runs `npm ci` in `app/ui` / `app/shell` when that lock changed or `node_modules` is missing, so the lint sees the rebased packages.
 - Its reviews, matrix logs and stamps stay in `<git common dir>/land-agent/`; a rerun reuses a passing matrix of the
   same head and, with `--reviewed`, the judged review of the same diff.
@@ -44,7 +45,7 @@ main checkout (it must have lp-player checked out and no uncommitted tracked cha
   '<cell> fails on lp-player too, queued'`, but a changed cell or an edited probe's cell runs even so: fix it on lp-player
   first. Fails only on the branch → back to the agent with the cell and the log the script named.
 - Where full runs belong to the night, pass `--skip-matrix 'nightly run'` by day: it skips only a FULL verdict's run
-  (the probes the change reaches and a verdict's changed cells still run); run the full matrix before the next merge to main.
+  (the probe cells the change reaches and a verdict's changed cells still run); run the full matrix before the next merge to main.
 
 ## 5. Exit 4: CodeRabbit findings
 - Open the saved review. For each finding read the code it points at and decide: real (a bug, a broken rule, a missing
