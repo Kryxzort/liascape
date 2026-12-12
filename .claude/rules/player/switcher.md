@@ -45,6 +45,11 @@ layer-shell client". Guard for everything below: `scripts/test-switcher.sh`.
   first frame with the carousel, so the open never waits on a shader compile.
 - Map font files (`text.rs` `map`), never read one whole: a fallback face (a 20-40 MB CJK font) loads on the loop the
   first time a title needs it.
+- Shape every title before it is drawn (`text.rs` `shape_line`): bidi runs from `unicode-bidi` in visual order, each
+  split into stretches of one face and shaped by `rustybuzz`; measure the width and cut the "…" from the shaped glyphs
+  (`fit_line`: the ellipsis is shaped with the kept prefix, the cut falls on a cluster start), never from per-character
+  advances. A face is given to the shaper only when a title needs it (`Chain::shaper`), so a fallback face stays mapped,
+  not read.
 - Exit through `libc::_exit` after the last frame and never drop the `App` (`main.rs` `run` forgets it): libmpv aborts
   when a preview's core goes before its render context, and EGL's teardown under running mpv threads crashes.
 
