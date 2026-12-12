@@ -81,7 +81,8 @@ Walkthroughs: `docs/player/modules/scene-worker.md`, `docs/player/modules/scene-
   moment an apply, load, crash restart, transition, pause, hold, switch or battery starts and ask for it again (never let a
   hidden build share the machine with a picture being waited for); its death is never a crash (`reap::hand_off_killed`). Start one only when the low-VRAM guard's
   own reading leaves room (`Runtime::prewarm_vram`: free − the guard's reserve ≥ the scene's `VramState::needs`, else
-  `VRAM_SCENE_GUESS_MIB`, + `prewarm::VRAM_MARGIN_MIB`; no fresh reading, none starts), never from a reader of its
+  its package's estimate, `scene-gpu.md`, else `VRAM_SCENE_GUESS_MIB`, + `prewarm::VRAM_MARGIN_MIB`; no fresh
+  reading, none starts), never from a reader of its
   own; end the process right after its line. Key the warm mark (`scene::warm::key`) by everything that changes what
   a build compiles or where the driver keeps it. Guards: `tests/api.rs::prewarm_builds_scenes_ahead_and_yields_to_an_apply`,
   `prewarm_waits_for_video_memory`, `prewarm_needs_a_vram_reading`, `prewarm_waits_out_a_low_vram_hold`,

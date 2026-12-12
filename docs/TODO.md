@@ -192,11 +192,11 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        thread then waits longer for the texture decodes at the first frame (the perf above). Worth retrying only once
        those stop being the build's tail.
 
-43. [ ] A scene prewarmed for the first time is judged by an estimate from its package (its textures' decoded sizes
-       and the like), not a flat 1 GiB guess, so a 3.6 GB scene is never prewarmed beside a heavy one on a guess. Today
-       a scene's need is the most its worker was measured at once it played, else the low-VRAM guard's 1024 MiB guess
-       for a scene (`Runtime::prewarm_vram`, `VRAM_SCENE_GUESS_MIB`); `switch` mode judges unplayed scenes by the same
-       guess and would use the estimate too.
+43. [ ] A scene with puppet (skeleton-animated) layers gets a video-memory estimate near what it uses: today the
+       estimate from its package (`scene::vram_estimate`) counts a layer's targets at its editor size, but a puppet's
+       canvas grows to hold its posed mesh, so 3233141951 (puppets, 3832 MiB measured) is estimated at 1603 MiB and
+       could be prewarmed beside a heavy scene. Count the grown canvases (or measure what LWE allocates for them) and
+       refit the weights against the measured list in `docs/player/modules/scene-gpu-budget.md`.
 
 2. [ ] (owner) How fast is WE on native Windows: the switches of `docs/player/reports/scene-load-we.md` (done under
        Proton) timed on the owner's Windows install (needs the owner to boot it): from WE's open of B's `project.json`

@@ -2462,6 +2462,62 @@ fn low_vram_switch_goes_to_the_next_item_that_fits() {
     let _ = std::fs::remove_file(&file);
 }
 
+/// `switch` mode judges a scene never played by its package's estimate (`scene::vram_estimate`),
+/// not the 1024 MiB guess: the same rotation as `low_vram_switch_goes_to_the_next_item_that_fits`,
+/// its second scene now a light package, so that scene — not the picture after it — is what fits
+/// in the 732 MiB there is.
+#[test]
+fn low_vram_switch_judges_an_unplayed_scene_by_its_estimate() {
+    let file = std::env::temp_dir().join(format!(
+        "liascape-program-vramswitch-est-{}.json",
+        std::process::id()
+    ));
+    write_vram(&file, 6000.0, &[]);
+    let probe = format!("fake:{}", file.display());
+    let Some(srv) = Serve::start_clock(
+        &[
+            ("LIASCAPE_PLAYER_ALLOW_SYNTHETIC_SCENES", "1"),
+            ("LIASCAPE_PLAYER_VRAM_PROBE", &probe),
+            ("LIASCAPE_PLAYER_VRAM_TIMING", "50,300,600,200,1000,1500"),
+        ],
+        "real",
+    ) else {
+        return;
+    };
+    let mut c = srv.client();
+    c.ok("set", json!({"path": "player.vram_low_mode", "value": "switch"}));
+    let s1 = synth_scene("prog-vramswitch-est-1", [10, 200, 30]);
+    let s2 = synth_scene("prog-vramswitch-est-2", [200, 10, 30]);
+    let need = common::give_estimated_package(std::path::Path::new(&s2), (640, 360), &[(640, 360)]);
+    assert!(need < 700.0, "the fixture is lighter than the guess: {need}");
+    let a = png("vse_a", [255, 0, 0]);
+    let b = png("vse_b", [0, 0, 255]);
+    scene_program(
+        &mut c,
+        &[(&s1, true), (&s2, true), (&a, false), (&b, false)],
+        json!({"mode": "timer", "interval_ms": 60000}),
+    );
+    c.ok("subscribe", json!({"topics": ["vram."]}));
+    c.ok("program.play", json!({"id": "prog:main"}));
+    let mut pid = 0;
+    wait_real(&mut c, Duration::from_secs(10), "the scene's worker", |c| {
+        let w = c.ok("probe", json!({"name": "workers"}));
+        pid = w["workers"][0]["pid"].as_u64().unwrap_or(0);
+        pid != 0
+    });
+    write_vram(&file, 300.0, &[(pid, 3600.0)]);
+    wait_real(&mut c, Duration::from_secs(5), "the stop", |c| !c.named("vram.stopped").is_empty());
+    write_vram(&file, 1500.0, &[]);
+    wait_real(&mut c, Duration::from_secs(8), "the switch", |c| !c.named("vram.switched").is_empty());
+    let sw = c.named("vram.switched")[0].clone();
+    assert_eq!((&sw["from"], &sw["to"]), (&json!(s1), &json!(s2)), "the light scene fits: {sw}");
+    assert!(sw["room_mib"].as_f64().unwrap() >= need, "{sw}");
+    wait_real(&mut c, Duration::from_secs(5), "the light scene current", |c| {
+        c.named("program.current").iter().any(|e| e["reason"] == "low_vram" && e["path"] == json!(s2))
+    });
+    let _ = std::fs::remove_file(&file);
+}
+
 /// A real-clock server whose VRAM sampler reads a fake file (`switch_after` 1 s), `switch` mode on,
 /// a program `prog:main` of [heavy scene, unmeasured scene, picture, picture] with `props`, played
 /// from the heavy scene, which is then held by low VRAM (its worker at 3600 MiB) and freed (1500

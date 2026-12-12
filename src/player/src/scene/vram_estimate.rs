@@ -1,0 +1,1000 @@
+//! What a Wallpaper Engine scene's worker will use of video memory, estimated from its files
+//! before it ever plays (`docs/player/modules/scene-gpu-budget.md` § What a scene will use): the
+//! low-VRAM guard judges an unplayed scene by it — the prewarm's start, `switch` mode's next item —
+//! until the worker was measured (`Runtime::prewarm_vram`, `Runtime::vram_switch`). No GPU and no
+//! image decode: the TEX headers say each texture's mip sizes and format, `scene.json` each layer's
+//! size, so a read is the package's entry table and a few hundred bytes per texture.
+//!
+//! What the worker holds, after LWE's own allocations: every texture once (an encoded PNG / JPEG
+//! mip decodes to RGBA8, a raw one is uploaded as stored, DXT included; a video texture is one
+//! RGBA8 frame plus its decoder's surfaces), two composite targets per image layer at its size in
+//! the scene's format (`CImage`: half float when `bloom` and `hdr` are both literally true), a text
+//! layer's own target, each effect's declared FBOs at the layer's size over their `scale`, the
+//! scene-size targets (the scene, its copies, the export ring) and a fixed base (context, LWE's
+//! own textures). The weights are a least-squares fit to 96 measured Workshop scenes (each alone at
+//! 1920×1080, the worker's NVML peak): the doc's section says how close it comes.
+//!
+//! [`Estimator`] keeps the reads off the loop (`lia-vram-est`) and caches each scene by its
+//! files' sizes and mtimes. Guards: the unit tests below, `tests/api.rs`
+//! `prewarm_judges_an_unplayed_scene_by_its_estimate`, `tests/program.rs`
+//! `low_vram_switch_judges_an_unplayed_scene_by_its_estimate`.
+
+use std::collections::{BTreeMap, HashMap};
+use std::fs::File;
+use std::io::{self, BufReader, Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+
+use super::pkg::Pkg;
+
+const MIB: f64 = 1024.0 * 1024.0;
+
+/// The fitted weights (see the module doc): MiB of base, and a factor per byte counted.
+pub const BASE_MIB: f64 = 80.0;
+pub const TEXTURE_FACTOR: f64 = 1.15;
+pub const VIDEO_FACTOR: f64 = 7.0;
+pub const COMPOSITE_FACTOR: f64 = 1.4;
+pub const TEXT_FACTOR: f64 = 5.0;
+pub const EFFECT_FBO_FACTOR: f64 = 1.0;
+pub const SCENE_FACTOR: f64 = 3.3;
+
+/// A scene's size when `scene.json` names none (WE's default canvas).
+const DEFAULT_SCENE: (f64, f64) = (1920.0, 1080.0);
+/// Bounds against a corrupt file: images and mips per texture, textures in a loose folder.
+const MAX_IMAGES: u32 = 4096;
+const MAX_MIPS: u32 = 32;
+const MAX_LOOSE_FILES: usize = 20_000;
+/// LWE's `FIF_MP4` (FreeImage's WEBP slot) and `TextureFlags_Video`.
+const FIF_MP4: i32 = 35;
+const FLAG_VIDEO: u32 = 32;
+
+/// One texture's video memory as LWE uploads it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TexSize {
+    /// Bytes on the GPU over every image and mip (0 for a video texture).
+    pub bytes: u64,
+    /// A video texture: one RGBA8 frame of `width × height` (its TEX's texture size).
+    pub video_bytes: u64,
+    /// The image's size (what a layer without its own `size` is drawn at).
+    pub width: u32,
+    pub height: u32,
+}
+
+fn bad(msg: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, msg.into())
+}
+
+fn u32_of(r: &mut impl Read) -> io::Result<u32> {
+    let mut b = [0u8; 4];
+    r.read_exact(&mut b)?;
+    Ok(u32::from_le_bytes(b))
+}
+
+fn magic_of(r: &mut impl Read) -> io::Result<[u8; 9]> {
+    let mut b = [0u8; 9];
+    r.read_exact(&mut b)?;
+    Ok(b)
+}
+
+fn skip_cstring(r: &mut impl Read) -> io::Result<()> {
+    let mut b = [0u8; 1];
+    for _ in 0..(1 << 20) {
+        r.read_exact(&mut b)?;
+        if b[0] == 0 {
+            return Ok(());
+        }
+    }
+    Err(bad("unterminated mip json"))
+}
+
+/// The video memory of the TEX file at `r`'s position, `len` bytes long: its headers read, each
+/// mip's data skipped (LWE's `TextureParser`). Bytes per mip: an encoded image (`freeImageFormat`
+/// set) decodes to RGBA8, `width × height × 4`; a raw one is uploaded as stored (its uncompressed
+/// size: DXT stays compressed on the GPU).
+pub fn tex_size(r: &mut (impl Read + Seek), len: u64) -> io::Result<TexSize> {
+    let start = r.stream_position()?;
+    let end = start + len;
+    if &magic_of(r)?[..8] != b"TEXV0005" {
+        return Err(bad("not a TEXV0005 texture"));
+    }
+    if &magic_of(r)?[..8] != b"TEXI0001" {
+        return Err(bad("not a TEXI0001 texture"));
+    }
+    let _format = u32_of(r)?;
+    let flags = u32_of(r)?;
+    let (tex_w, tex_h) = (u32_of(r)?, u32_of(r)?);
+    let (width, height) = (u32_of(r)?, u32_of(r)?);
+    let _ = u32_of(r)?;
+    let container = magic_of(r)?;
+    let images = u32_of(r)?;
+    let mut fif = -1i32;
+    let mut mp4 = false;
+    // which mip layout: TEXB0004 only for a video (LWE reads any other TEXB0004 as TEXB0003)
+    let mut v4 = false;
+    let sized = match &container[..8] {
+        b"TEXB0004" => {
+            fif = u32_of(r)? as i32;
+            mp4 = u32_of(r)? == 1;
+            if fif == -1 && mp4 {
+                fif = FIF_MP4;
+            }
+            v4 = fif == FIF_MP4;
+            true
+        }
+        b"TEXB0003" => {
+            fif = u32_of(r)? as i32;
+            true
+        }
+        b"TEXB0002" => true,
+        b"TEXB0001" => false,
+        _ => return Err(bad("unknown texture container")),
+    };
+    if mp4 || fif == FIF_MP4 || flags & FLAG_VIDEO != 0 {
+        return Ok(TexSize {
+            bytes: 0,
+            video_bytes: tex_w as u64 * tex_h as u64 * 4,
+            width,
+            height,
+        });
+    }
+    if images > MAX_IMAGES {
+        return Err(bad(format!("{images} images")));
+    }
+    let mut bytes = 0u64;
+    for _ in 0..images {
+        let mips = u32_of(r)?;
+        if mips > MAX_MIPS {
+            return Err(bad(format!("{mips} mips")));
+        }
+        for _ in 0..mips {
+            if v4 {
+                let _ = (u32_of(r)?, u32_of(r)?);
+                skip_cstring(r)?;
+                let _ = u32_of(r)?;
+            }
+            let (w, h) = (u32_of(r)? as u64, u32_of(r)? as u64);
+            let (compressed, mut uncompressed) = if sized {
+                (u32_of(r)?, u32_of(r)? as u64)
+            } else {
+                (0, 0)
+            };
+            let stored = u32_of(r)? as u64;
+            if compressed == 0 {
+                uncompressed = stored;
+            }
+            let at = r.stream_position()?;
+            if at + stored > end {
+                return Err(bad("mip data runs past the texture"));
+            }
+            r.seek(SeekFrom::Start(at + stored))?;
+            bytes += if fif != -1 { w * h * 4 } else { uncompressed };
+        }
+    }
+    Ok(TexSize {
+        bytes,
+        video_bytes: 0,
+        width,
+        height,
+    })
+}
+
+/// What an estimate counted, in MiB before the weights (the `scene-vram-estimate` CLI prints it).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Parts {
+    pub textures_mib: f64,
+    pub video_mib: f64,
+    pub composites_mib: f64,
+    pub text_mib: f64,
+    pub effect_fbos_mib: f64,
+    pub scene_mib: f64,
+}
+
+impl Parts {
+    /// The worker's expected peak (MiB): the weighted parts plus the base.
+    pub fn need_mib(&self) -> f64 {
+        BASE_MIB
+            + TEXTURE_FACTOR * self.textures_mib
+            + VIDEO_FACTOR * self.video_mib
+            + COMPOSITE_FACTOR * self.composites_mib
+            + TEXT_FACTOR * self.text_mib
+            + EFFECT_FBO_FACTOR * self.effect_fbos_mib
+            + SCENE_FACTOR * self.scene_mib
+    }
+}
+
+/// A scene's files: its `scene.pkg`, else the loose folder.
+enum Files {
+    Pkg(Pkg),
+    Loose(PathBuf),
+}
+
+impl Files {
+    fn read(&self, name: &str) -> Option<Vec<u8>> {
+        match self {
+            Files::Pkg(p) => p.find(name).and_then(|e| p.read(e).ok()),
+            Files::Loose(dir) => {
+                std::fs::read(dir.join(name.trim_start_matches("./").trim_start_matches('/'))).ok()
+            }
+        }
+    }
+
+    fn json(&self, name: &str) -> Option<Value> {
+        serde_json::from_slice(&self.read(name)?).ok()
+    }
+
+    /// Every `.tex` file: (name inside the scene, its size).
+    fn textures(&self) -> io::Result<Vec<(String, TexSize)>> {
+        let mut out = Vec::new();
+        match self {
+            Files::Pkg(p) => {
+                let mut f = BufReader::new(File::open(&p.path)?);
+                for e in p.entries.iter().filter(|e| is_tex(&e.name)) {
+                    f.seek(SeekFrom::Start(e.offset))?;
+                    if let Ok(t) = tex_size(&mut f, e.len) {
+                        out.push((e.name.clone(), t));
+                    }
+                }
+            }
+            Files::Loose(dir) => {
+                let mut todo = vec![dir.clone()];
+                let mut seen = 0usize;
+                while let Some(d) = todo.pop() {
+                    let Ok(rd) = std::fs::read_dir(&d) else {
+                        continue;
+                    };
+                    for e in rd.flatten() {
+                        seen += 1;
+                        if seen > MAX_LOOSE_FILES {
+                            return Ok(out);
+                        }
+                        let path = e.path();
+                        let Ok(m) = e.metadata() else { continue };
+                        if m.is_dir() {
+                            todo.push(path);
+                        } else if is_tex(&path.to_string_lossy()) {
+                            let Ok(file) = File::open(&path) else {
+                                continue;
+                            };
+                            let mut f = BufReader::new(file);
+                            if let Ok(t) = tex_size(&mut f, m.len()) {
+                                let rel = path.strip_prefix(dir).unwrap_or(&path);
+                                out.push((rel.to_string_lossy().into_owned(), t));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+}
+
+fn is_tex(name: &str) -> bool {
+    name.len() > 4 && name[name.len() - 4..].eq_ignore_ascii_case(".tex")
+}
+
+/// A texture's name as a material names it: under `materials/`, without `.tex`, lower case.
+fn texture_key(name: &str) -> String {
+    let n = name.to_ascii_lowercase();
+    let n = n.strip_prefix("materials/").unwrap_or(&n);
+    n.strip_suffix(".tex").unwrap_or(n).to_string()
+}
+
+/// `"w h"` (or a user property's `{"value": "w h"}`) as a size.
+fn size_of(v: Option<&Value>) -> Option<(f64, f64)> {
+    let v = v?;
+    let s = v
+        .as_str()
+        .or_else(|| v.get("value").and_then(Value::as_str))?;
+    let mut it = s.split_whitespace().map(|x| x.parse::<f64>().ok());
+    match (it.next().flatten(), it.next().flatten()) {
+        (Some(w), Some(h)) if w.is_finite() && h.is_finite() => Some((w, h)),
+        _ => None,
+    }
+}
+
+/// The scene file `project.json` names (`scene.json` when it names none).
+fn scene_file(dir: &Path) -> String {
+    std::fs::read(dir.join("project.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .and_then(|p| p.get("file").and_then(Value::as_str).map(str::to_string))
+        .filter(|f| !f.is_empty())
+        .unwrap_or_else(|| "scene.json".into())
+}
+
+/// The estimate's parts for the scene in `dir` (its `scene.pkg`, else its loose files). An error:
+/// no scene file to read (not a WE scene, a corrupt package).
+pub fn parts(dir: &Path) -> io::Result<Parts> {
+    let pkg_path = dir.join("scene.pkg");
+    let files = if pkg_path.is_file() {
+        Files::Pkg(Pkg::open(&pkg_path)?)
+    } else {
+        Files::Loose(dir.to_path_buf())
+    };
+    let name = scene_file(dir);
+    let scene = files
+        .json(&name)
+        .ok_or_else(|| bad(format!("no readable {name}")))?;
+    let mut p = Parts::default();
+    let mut dims: HashMap<String, (f64, f64)> = HashMap::new();
+    for (name, t) in files.textures()? {
+        p.textures_mib += t.bytes as f64 / MIB;
+        p.video_mib += t.video_bytes as f64 / MIB;
+        dims.insert(texture_key(&name), (t.width as f64, t.height as f64));
+    }
+    let general = scene.get("general");
+    let (sw, sh) = general
+        .and_then(|g| g.get("orthogonalprojection"))
+        .and_then(|o| {
+            let w = o.get("width")?.as_f64()?;
+            let h = o.get("height")?.as_f64()?;
+            Some((w, h))
+        })
+        .unwrap_or(DEFAULT_SCENE);
+    // LWE's HDR gate (`WallpaperParser`, `CScene`): both literally true
+    let literal = |k: &str| general.and_then(|g| g.get(k)) == Some(&Value::Bool(true));
+    let bpp = if literal("bloom") && literal("hdr") {
+        8.0
+    } else {
+        4.0
+    };
+    p.scene_mib = sw * sh * bpp / MIB;
+    let objects = scene.get("objects").and_then(Value::as_array);
+    for o in objects.into_iter().flatten() {
+        let image = o.get("image").and_then(Value::as_str);
+        let text = o.get("text").is_some_and(|t| !t.is_null());
+        if image.is_none() && !text {
+            continue;
+        }
+        let model = image.and_then(|m| files.json(m));
+        let size = size_of(o.get("size"))
+            .or_else(|| {
+                let m = model.as_ref()?;
+                if m.get("fullscreen") == Some(&Value::Bool(true)) {
+                    return Some((sw, sh));
+                }
+                let (w, h) = (m.get("width")?.as_f64()?, m.get("height")?.as_f64()?);
+                Some((w, h))
+            })
+            .or_else(|| {
+                let mat = files.json(model.as_ref()?.get("material")?.as_str()?)?;
+                let tex = mat
+                    .get("passes")?
+                    .get(0)?
+                    .get("textures")?
+                    .get(0)?
+                    .as_str()?;
+                dims.get(&tex.to_ascii_lowercase()).copied()
+            })
+            .unwrap_or((sw, sh));
+        let (w, h) = (size.0.max(1.0), size.1.max(1.0));
+        p.composites_mib += 2.0 * w * h * bpp / MIB;
+        if text {
+            p.text_mib += w * h * 4.0 / MIB;
+        }
+        let effects = o.get("effects").and_then(Value::as_array);
+        for e in effects.into_iter().flatten() {
+            let Some(effect) = e
+                .get("file")
+                .and_then(Value::as_str)
+                .and_then(|f| files.json(f))
+            else {
+                continue;
+            };
+            let fbos = effect.get("fbos").and_then(Value::as_array);
+            for fbo in fbos.into_iter().flatten() {
+                let scale = fbo
+                    .get("scale")
+                    .and_then(Value::as_f64)
+                    .filter(|s| *s > 0.0);
+                let scale = scale.unwrap_or(1.0);
+                p.effect_fbos_mib += (w / scale) * (h / scale) * bpp / MIB;
+            }
+        }
+    }
+    Ok(p)
+}
+
+/// The scene in `dir`'s estimated need (MiB): [`parts`]' [`Parts::need_mib`].
+pub fn need_mib(dir: &Path) -> io::Result<f64> {
+    Ok(parts(dir)?.need_mib())
+}
+
+/// Each file's (size, mtime in ns), `None` when missing.
+type Stamp = Vec<Option<(u64, i128)>>;
+
+/// What an estimate is keyed by: the size and mtime of each file it reads first.
+fn stamp(dir: &Path) -> Stamp {
+    let of = |name: &str| {
+        let m = std::fs::metadata(dir.join(name)).ok()?;
+        let t = m.modified().ok()?;
+        let ns = match t.duration_since(std::time::UNIX_EPOCH) {
+            Ok(d) => d.as_nanos() as i128,
+            Err(e) => -(e.duration().as_nanos() as i128),
+        };
+        Some((m.len(), ns))
+    };
+    let scene = scene_file(dir);
+    vec![of("project.json"), of("scene.pkg"), of(&scene)]
+}
+
+/// An estimate as the loop sees it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Need {
+    Known(f64),
+    /// Asked, not answered yet.
+    Pending,
+    /// None to give: no scene file read (a synthetic test scene, a corrupt package).
+    Unknown,
+}
+
+struct Entry {
+    need: Need,
+    asked: Instant,
+}
+
+/// How many scene folders the loop's side remembers (as `Runtime`'s measured needs).
+pub const ESTIMATES_MAX: usize = 256;
+/// A known estimate is asked again this often: the thread answers from its cache unless the
+/// scene's files changed (a Workshop update).
+pub const REFRESH: Duration = Duration::from_secs(60);
+
+/// The estimates, computed on the `lia-vram-est` thread (started at the first ask, ended when this
+/// drops) so no package read runs on the loop. [`need`](Self::need) never blocks: it answers what
+/// is known and asks for the rest.
+pub struct Estimator {
+    refresh: Duration,
+    ask: Option<mpsc::Sender<PathBuf>>,
+    answers: Option<mpsc::Receiver<(PathBuf, Need)>>,
+    known: BTreeMap<String, Entry>,
+    computed: Arc<AtomicUsize>,
+    failed_to_start: bool,
+}
+
+impl Default for Estimator {
+    fn default() -> Self {
+        Estimator::new(REFRESH)
+    }
+}
+
+impl Estimator {
+    pub fn new(refresh: Duration) -> Estimator {
+        Estimator {
+            refresh,
+            ask: None,
+            answers: None,
+            known: BTreeMap::new(),
+            computed: Arc::new(AtomicUsize::new(0)),
+            failed_to_start: false,
+        }
+    }
+
+    /// Scene folders remembered (`probe loop` → `bounds`).
+    pub fn len(&self) -> usize {
+        self.known.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.known.is_empty()
+    }
+
+    /// Package reads done (a cached answer is none): tests.
+    pub fn computed(&self) -> usize {
+        self.computed.load(Ordering::Relaxed)
+    }
+
+    fn start(&mut self) -> bool {
+        if self.ask.is_some() {
+            return true;
+        }
+        if self.failed_to_start {
+            return false;
+        }
+        let (ask, asks) = mpsc::channel::<PathBuf>();
+        let (answer, answers) = mpsc::channel();
+        let computed = self.computed.clone();
+        let spawned = std::thread::Builder::new()
+            .name("lia-vram-est".into())
+            .spawn(move || {
+                let mut cache: HashMap<PathBuf, (Stamp, Need)> = HashMap::new();
+                while let Ok(dir) = asks.recv() {
+                    let st = stamp(&dir);
+                    let need = match cache.get(&dir) {
+                        Some((s, n)) if *s == st => *n,
+                        _ => {
+                            computed.fetch_add(1, Ordering::Relaxed);
+                            let n = need_mib(&dir).map_or(Need::Unknown, Need::Known);
+                            if cache.len() >= 4 * ESTIMATES_MAX {
+                                cache.clear();
+                            }
+                            cache.insert(dir.clone(), (st, n));
+                            n
+                        }
+                    };
+                    if answer.send((dir, need)).is_err() {
+                        return;
+                    }
+                }
+            });
+        match spawned {
+            Ok(_) => {
+                self.ask = Some(ask);
+                self.answers = Some(answers);
+                true
+            }
+            Err(_) => {
+                self.failed_to_start = true;
+                false
+            }
+        }
+    }
+
+    fn drain(&mut self) {
+        let Some(rx) = &self.answers else { return };
+        while let Ok((dir, need)) = rx.try_recv() {
+            if let Some(e) = self.known.get_mut(dir.to_string_lossy().as_ref()) {
+                e.need = need;
+            }
+        }
+    }
+
+    /// The scene folder `dir`'s estimate: known (a known one is asked again every
+    /// [`REFRESH`], answering the old value meanwhile), else asked for now.
+    pub fn need(&mut self, dir: &str, now: Instant) -> Need {
+        self.drain();
+        if dir.is_empty() {
+            return Need::Unknown;
+        }
+        let refresh = self.refresh;
+        let (need, ask) = match self.known.get_mut(dir) {
+            Some(e) => {
+                let due =
+                    e.need != Need::Pending && now.saturating_duration_since(e.asked) >= refresh;
+                if due {
+                    e.asked = now;
+                }
+                (e.need, due)
+            }
+            None => {
+                if self.known.len() >= ESTIMATES_MAX {
+                    self.known.pop_first();
+                }
+                self.known.insert(
+                    dir.to_string(),
+                    Entry {
+                        need: Need::Pending,
+                        asked: now,
+                    },
+                );
+                (Need::Pending, true)
+            }
+        };
+        if ask {
+            if !self.start() {
+                self.known.remove(dir);
+                return Need::Unknown;
+            }
+            if let Some(tx) = &self.ask {
+                let _ = tx.send(PathBuf::from(dir));
+            }
+        }
+        need
+    }
+}
+
+/// A TEX file (test fixtures and the estimate's own tests): `container` `TEXB0001…4`, `fif` the
+/// encoded image format (-1 raw), each image's mips as (width, height, stored bytes, uncompressed
+/// bytes — 0 = not LZ4-compressed). The mip data is zeros.
+pub fn build_tex(
+    container: &str,
+    format: u32,
+    flags: u32,
+    size: (u32, u32),
+    fif: i32,
+    mp4: bool,
+    images: &[Vec<(u32, u32, u32, u32)>],
+) -> Vec<u8> {
+    let mut b = Vec::new();
+    let magic = |b: &mut Vec<u8>, m: &str| {
+        b.extend_from_slice(m.as_bytes());
+        b.push(0);
+    };
+    let u = |b: &mut Vec<u8>, v: u32| b.extend_from_slice(&v.to_le_bytes());
+    magic(&mut b, "TEXV0005");
+    magic(&mut b, "TEXI0001");
+    u(&mut b, format);
+    u(&mut b, flags);
+    u(&mut b, size.0.next_power_of_two());
+    u(&mut b, size.1.next_power_of_two());
+    u(&mut b, size.0);
+    u(&mut b, size.1);
+    u(&mut b, 0);
+    magic(&mut b, container);
+    u(&mut b, images.len() as u32);
+    let v4 = container == "TEXB0004" && (fif == FIF_MP4 || (fif == -1 && mp4));
+    match container {
+        "TEXB0004" => {
+            u(&mut b, fif as u32);
+            u(&mut b, mp4 as u32);
+        }
+        "TEXB0003" => u(&mut b, fif as u32),
+        _ => {}
+    }
+    for mips in images {
+        u(&mut b, mips.len() as u32);
+        for &(w, h, stored, uncompressed) in mips {
+            if v4 {
+                u(&mut b, 0);
+                u(&mut b, 0);
+                b.extend_from_slice(b"{}\0");
+                u(&mut b, 0);
+            }
+            u(&mut b, w);
+            u(&mut b, h);
+            if container != "TEXB0001" {
+                u(&mut b, (uncompressed != 0) as u32);
+                u(&mut b, uncompressed);
+            }
+            u(&mut b, stored);
+            b.extend(std::iter::repeat_n(0u8, stored as usize));
+        }
+    }
+    b
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::io::Cursor;
+
+    fn size(b: &[u8]) -> TexSize {
+        tex_size(&mut Cursor::new(b), b.len() as u64).unwrap()
+    }
+
+    #[test]
+    fn an_encoded_texture_counts_each_mip_decoded_to_rgba8() {
+        // a PNG (FreeImage 13) with three mips, stored far smaller than decoded
+        let t = build_tex(
+            "TEXB0003",
+            0,
+            2,
+            (2100, 2100),
+            13,
+            false,
+            &[vec![
+                (2100, 2100, 300, 0),
+                (1050, 1050, 100, 0),
+                (525, 525, 50, 0),
+            ]],
+        );
+        let s = size(&t);
+        assert_eq!(s.bytes, 4 * (2100 * 2100 + 1050 * 1050 + 525 * 525));
+        assert_eq!((s.video_bytes, s.width, s.height), (0, 2100, 2100));
+    }
+
+    #[test]
+    fn a_raw_texture_counts_what_it_uploads() {
+        // DXT5 (format 4): stored bytes are the GPU's; an LZ4 mip counts its uncompressed size
+        let t = build_tex(
+            "TEXB0002",
+            4,
+            0,
+            (1024, 1024),
+            -1,
+            false,
+            &[vec![
+                (1024, 1024, 4096, 1024 * 1024),
+                (512, 512, 512 * 512, 0),
+            ]],
+        );
+        assert_eq!(size(&t).bytes, 1024 * 1024 + 512 * 512);
+        // TEXB0001 has no compression fields: the stored size
+        let t = build_tex(
+            "TEXB0001",
+            0,
+            0,
+            (64, 64),
+            -1,
+            false,
+            &[vec![(64, 64, 64 * 64 * 4, 0)]],
+        );
+        assert_eq!(size(&t).bytes, 64 * 64 * 4);
+        // two images (a sprite sheet's frames) both count
+        let t = build_tex(
+            "TEXB0003",
+            9,
+            0,
+            (100, 100),
+            -1,
+            false,
+            &[vec![(100, 100, 10_000, 0)], vec![(100, 100, 10_000, 0)]],
+        );
+        assert_eq!(size(&t).bytes, 20_000);
+    }
+
+    #[test]
+    fn a_texb0004_picture_reads_as_texb0003_and_a_video_as_one_frame() {
+        let t = build_tex(
+            "TEXB0004",
+            0,
+            0,
+            (800, 600),
+            2,
+            false,
+            &[vec![(800, 600, 1000, 0)]],
+        );
+        assert_eq!(size(&t).bytes, 800 * 600 * 4);
+        let v = build_tex(
+            "TEXB0004",
+            0,
+            0,
+            (1920, 1080),
+            -1,
+            true,
+            &[vec![(1920, 1080, 5000, 0)]],
+        );
+        let s = size(&v);
+        assert_eq!(
+            (s.bytes, s.video_bytes),
+            (0, 2048 * 2048 * 4),
+            "the TEX's texture size"
+        );
+        // the video flag alone
+        let v = build_tex(
+            "TEXB0003",
+            0,
+            32,
+            (640, 360),
+            -1,
+            false,
+            &[vec![(640, 360, 100, 0)]],
+        );
+        assert_eq!(size(&v).video_bytes, 1024 * 512 * 4);
+    }
+
+    #[test]
+    fn a_damaged_texture_is_an_error() {
+        let t = build_tex(
+            "TEXB0003",
+            0,
+            0,
+            (64, 64),
+            13,
+            false,
+            &[vec![(64, 64, 100, 0)]],
+        );
+        assert!(tex_size(&mut Cursor::new(&t[..t.len() - 1]), t.len() as u64 - 1).is_err());
+        assert!(tex_size(&mut Cursor::new(b"TEXV0004\0garbage"), 16).is_err());
+    }
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("vram-est-{name}"));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn scene_json() -> Value {
+        json!({
+            "general": {"orthogonalprojection": {"width": 2048, "height": 1024}},
+            "objects": [
+                // its own size
+                {"image": "models/a.json", "size": "1000.0 500.0",
+                 "effects": [{"file": "effects/blur/effect.json"}, {"file": "effects/none/effect.json"}]},
+                // no size: its material's texture's
+                {"image": "models/b.json"},
+                // a full-screen layer: the scene's
+                {"image": "models/full.json"},
+                // a text layer: its size, and its own target
+                {"text": {"value": "hi"}, "size": {"value": "200 100"}},
+                // neither image nor text: nothing
+                {"particle": "particles/p.json"},
+            ]
+        })
+    }
+
+    fn entries() -> Vec<(&'static str, Vec<u8>)> {
+        let png = build_tex(
+            "TEXB0003",
+            0,
+            2,
+            (300, 200),
+            13,
+            false,
+            &[vec![(300, 200, 10, 0)]],
+        );
+        let video = build_tex(
+            "TEXB0004",
+            0,
+            0,
+            (512, 512),
+            -1,
+            true,
+            &[vec![(512, 512, 10, 0)]],
+        );
+        vec![
+            ("scene.json", serde_json::to_vec(&scene_json()).unwrap()),
+            (
+                "models/a.json",
+                br#"{"material": "materials/a.json"}"#.to_vec(),
+            ),
+            (
+                "models/b.json",
+                br#"{"material": "materials/b.json"}"#.to_vec(),
+            ),
+            (
+                "materials/b.json",
+                br#"{"passes": [{"textures": ["B"]}]}"#.to_vec(),
+            ),
+            ("models/full.json", br#"{"fullscreen": true}"#.to_vec()),
+            (
+                "effects/blur/effect.json",
+                br#"{"fbos": [{"name": "q1", "scale": 4}, {"name": "f"}]}"#.to_vec(),
+            ),
+            ("materials/b.tex", png),
+            ("materials/v.tex", video),
+        ]
+    }
+
+    /// The parts `entries()` gives: 2048×1024 LDR scene.
+    fn expected() -> Parts {
+        let px = |w: f64, h: f64| w * h * 4.0 / MIB;
+        Parts {
+            textures_mib: px(300.0, 200.0),
+            video_mib: px(512.0, 512.0),
+            composites_mib: 2.0
+                * (px(1000.0, 500.0) + px(300.0, 200.0) + px(2048.0, 1024.0) + px(200.0, 100.0)),
+            text_mib: px(200.0, 100.0),
+            effect_fbos_mib: px(250.0, 125.0) + px(1000.0, 500.0),
+            scene_mib: px(2048.0, 1024.0),
+        }
+    }
+
+    fn close(a: Parts, b: Parts) {
+        let d = [
+            a.textures_mib - b.textures_mib,
+            a.video_mib - b.video_mib,
+            a.composites_mib - b.composites_mib,
+            a.text_mib - b.text_mib,
+            a.effect_fbos_mib - b.effect_fbos_mib,
+            a.scene_mib - b.scene_mib,
+        ];
+        assert!(d.iter().all(|x| x.abs() < 1e-9), "{a:?} vs {b:?}");
+    }
+
+    #[test]
+    fn a_packaged_scene_counts_its_textures_layers_effects_and_canvas() {
+        let d = tmp("pkg");
+        let e = entries();
+        let refs: Vec<(&str, &[u8])> = e.iter().map(|(n, b)| (*n, b.as_slice())).collect();
+        std::fs::write(
+            d.join("scene.pkg"),
+            super::super::pkg::build("PKGV0021", &refs),
+        )
+        .unwrap();
+        std::fs::write(
+            d.join("project.json"),
+            br#"{"file": "scene.json", "type": "scene"}"#,
+        )
+        .unwrap();
+        let p = parts(&d).unwrap();
+        close(p, expected());
+        let want = BASE_MIB
+            + TEXTURE_FACTOR * p.textures_mib
+            + VIDEO_FACTOR * p.video_mib
+            + COMPOSITE_FACTOR * p.composites_mib
+            + TEXT_FACTOR * p.text_mib
+            + EFFECT_FBO_FACTOR * p.effect_fbos_mib
+            + SCENE_FACTOR * p.scene_mib;
+        assert_eq!(need_mib(&d).unwrap(), want);
+    }
+
+    #[test]
+    fn a_loose_scene_reads_the_same_from_its_folder() {
+        let d = tmp("loose");
+        for (n, b) in entries() {
+            let n = if n == "scene.json" {
+                "my scene.json"
+            } else {
+                n
+            };
+            std::fs::create_dir_all(d.join(n).parent().unwrap()).unwrap();
+            std::fs::write(d.join(n), b).unwrap();
+        }
+        std::fs::write(d.join("project.json"), br#"{"file": "my scene.json"}"#).unwrap();
+        close(parts(&d).unwrap(), expected());
+    }
+
+    #[test]
+    fn an_hdr_scene_counts_half_float_targets() {
+        let d = tmp("hdr");
+        let scene = json!({"general": {"bloom": true, "hdr": true,
+            "orthogonalprojection": {"width": 1000, "height": 1000}},
+            "objects": [{"image": "models/x.json", "size": "100 100"}]});
+        std::fs::write(d.join("scene.json"), scene.to_string()).unwrap();
+        let p = parts(&d).unwrap();
+        assert_eq!(p.scene_mib, 1000.0 * 1000.0 * 8.0 / MIB);
+        assert_eq!(p.composites_mib, 2.0 * 100.0 * 100.0 * 8.0 / MIB);
+        // a user property's bloom isn't literally true: LDR
+        let scene = json!({"general": {"bloom": {"user": "b", "value": true}, "hdr": true}});
+        std::fs::write(d.join("scene.json"), scene.to_string()).unwrap();
+        assert_eq!(parts(&d).unwrap().scene_mib, 1920.0 * 1080.0 * 4.0 / MIB);
+    }
+
+    #[test]
+    fn no_scene_file_is_no_estimate() {
+        let d = tmp("none");
+        assert!(parts(&d).is_err());
+        // the synthetic test scenes' placeholder package
+        std::fs::write(d.join("scene.pkg"), [0u8; 16]).unwrap();
+        assert!(parts(&d).is_err());
+    }
+
+    fn wait_known(e: &mut Estimator, dir: &str) -> Need {
+        let t = Instant::now();
+        loop {
+            match e.need(dir, Instant::now()) {
+                Need::Pending if t.elapsed() < Duration::from_secs(5) => {
+                    std::thread::sleep(Duration::from_millis(5))
+                }
+                n => return n,
+            }
+        }
+    }
+
+    #[test]
+    fn the_estimator_answers_off_the_caller_and_rereads_only_changed_files() {
+        let d = tmp("cache");
+        let ds = d.to_string_lossy().into_owned();
+        let write = |w: u32| {
+            let s = json!({"general": {"orthogonalprojection": {"width": w, "height": 1000}}});
+            std::fs::write(d.join("scene.json"), s.to_string()).unwrap();
+        };
+        write(1000);
+        let mut e = Estimator::new(Duration::ZERO);
+        assert_eq!(
+            e.need(&ds, Instant::now()),
+            Need::Pending,
+            "asked, never read on the caller"
+        );
+        let first = wait_known(&mut e, &ds);
+        assert_eq!(first, Need::Known(need_mib(&d).unwrap()));
+        assert_eq!(e.computed(), 1);
+        // asked again (refresh 0): the same files answer from the thread's cache
+        for _ in 0..3 {
+            e.need(&ds, Instant::now());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(e.computed(), 1, "unchanged files are not read again");
+        // the scene changes (another size and mtime): read again
+        write(30000);
+        let t = Instant::now();
+        let mut now = e.need(&ds, Instant::now());
+        while now == first && t.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(10));
+            now = e.need(&ds, Instant::now());
+        }
+        assert_eq!(now, Need::Known(need_mib(&d).unwrap()));
+        assert!(e.computed() >= 2);
+        // no scene: none to give
+        let none = tmp("cache-none").to_string_lossy().into_owned();
+        assert_eq!(wait_known(&mut e, &none), Need::Unknown);
+        assert_eq!(e.need("", Instant::now()), Need::Unknown);
+    }
+
+    #[test]
+    fn the_estimator_remembers_a_bounded_number_of_scenes() {
+        let mut e = Estimator::new(REFRESH);
+        let now = Instant::now();
+        for i in 0..ESTIMATES_MAX + 10 {
+            e.need(&format!("/nonexistent/scene-{i}"), now);
+        }
+        assert_eq!(e.len(), ESTIMATES_MAX);
+    }
+}

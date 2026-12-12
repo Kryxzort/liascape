@@ -207,6 +207,7 @@ fn main() -> ExitCode {
         Some("ctl") => liascape_player::ctl::main(&args[1..]),
         Some("scene-check") => scene_check(&args[1..]),
         Some("scene-loudness") => scene_loudness(&args[1..]),
+        Some("scene-vram-estimate") => scene_vram_estimate(&args[1..]),
         Some("health") => {
             // `hello.health` for when no player runs (no render worker here: no hwdec interop);
             // the backend's capability report (/health/features) reads it, exit 0
@@ -225,11 +226,43 @@ fn main() -> ExitCode {
                 "usage: liascape-player --version | liascape-player serve [--headless …] | liascape-player ctl \
                  <verb> ['<json args>'] | liascape-player scene-check [--assets <dir>] | liascape-player \
                  scene-loudness <scene dir> [--assets <dir>] [--props '<json>'] [--model lwe|we] \
-                 [--seed-seconds S] [--horizon S] [--cache <dir>|--no-cache] | liascape-player health"
+                 [--seed-seconds S] [--horizon S] [--cache <dir>|--no-cache] | liascape-player \
+                 scene-vram-estimate <scene dir>… | liascape-player health"
             );
             ExitCode::from(2)
         }
     }
+}
+
+/// `liascape-player scene-vram-estimate <scene dir>…` — what each scene's worker will use of video
+/// memory, estimated from its files (`scene::vram_estimate`): one JSON line per folder, `{path,
+/// need_mib, parts}` or `{path, error}`. Exit 0, 1 = some folder had no estimate, 2 = usage.
+fn scene_vram_estimate(args: &[String]) -> ExitCode {
+    use liascape_player::scene::vram_estimate;
+    if args.is_empty() || args.iter().any(|a| a.starts_with('-')) {
+        eprintln!("usage: liascape-player scene-vram-estimate <scene dir>…");
+        return ExitCode::from(2);
+    }
+    let mut code = ExitCode::SUCCESS;
+    for dir in args {
+        let line = match vram_estimate::parts(std::path::Path::new(dir)) {
+            Ok(p) => serde_json::json!({
+                "path": dir,
+                "need_mib": p.need_mib().round(),
+                "parts": {
+                    "textures_mib": p.textures_mib, "video_mib": p.video_mib,
+                    "composites_mib": p.composites_mib, "text_mib": p.text_mib,
+                    "effect_fbos_mib": p.effect_fbos_mib, "scene_mib": p.scene_mib,
+                },
+            }),
+            Err(e) => {
+                code = ExitCode::from(1);
+                serde_json::json!({"path": dir, "error": e.to_string()})
+            }
+        };
+        println!("{line}");
+    }
+    code
 }
 
 /// `liascape-player scene-loudness <scene dir> [--assets <dir>] [--props '<json>'] [--model lwe|we]

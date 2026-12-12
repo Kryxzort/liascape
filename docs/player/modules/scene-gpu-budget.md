@@ -81,6 +81,18 @@ Workshop id and MiB, highest first:
 3478602089 103, 2638125030 102, 2679885269 101, 3593587273 81, 2047150134 65, 3461192631 47
 ```
 
+### What a scene will use before it plays (`scene/vram_estimate.rs`)
+
+A scene no worker was measured for is judged by an estimate from its files: each TEX texture once at
+its decoded size (an encoded mip as RGBA8, a raw one as stored), a video texture's frame, two composite
+targets per image layer at its size in the scene's format, a text layer's target, each effect's FBOs,
+the scene-size targets, plus a base; weights fitted to the 96 scenes above. Against them: mean error
+87 MiB (the flat 1 GiB guess: 637), 80 within 25 %, 4 under three quarters of their use
+(3233141951: 1603 for 3832, its puppets' canvases grow past their layers; 2883756643: 1042 for
+1651); 2921510865 4106 for 3642, 3509243656 3122 for 3047. A read is the package's table and a few
+hundred bytes per texture, on `lia-vram-est`, cached by the files' sizes and mtimes;
+`liascape-player scene-vram-estimate <dir>` prints one with its parts.
+
 ## Measuring VRAM (`vram.rs`)
 
 `LIASCAPE_PLAYER_VRAM_PROBE`: `auto` (default: the first that works of) NVML (`libnvidia-ml.so.1` dlopened by soname,
@@ -135,7 +147,8 @@ The hold acts as `stop` until it has held for 10 s (`Timing::switch_after`; a sh
 source goes on to its next playable item that fits, as a `next` would (`align: now`, its transition, reason
 `low_vram`). An item fits when its need is at most the free VRAM less the resume bar and the shares of the other held
 sources (those come back with the release). Its need is the most its scene's worker was seen using
-(`VramState::needs`, per path, ≤ 256 paths), else a guess: 1024 MiB for a scene, 256 for anything else. With a
+(`VramState::needs`, per path, ≤ 256 paths), else a scene's estimate (above, asked for from the hold's
+start), else a guess: 1024 MiB for a scene, 256 for anything else. With a
 switch the rule releases at once (`vram.switched {program, from, to, room_mib}`, `vram.released {reason:
 switched}`): the switched-off source is on its way out and never reopens, the new item opens on the memory there
 is; a too-heavy pick engages the hold again and the next pass moves on, the anti-flap doubling the resume hold. The

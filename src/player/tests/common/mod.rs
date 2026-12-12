@@ -356,6 +356,28 @@ pub fn synthetic_scene(
     dir
 }
 
+/// Gives the scene folder `dir` (a [`synthetic_scene`]: its worker never reads the package) a real
+/// `scene.pkg` whose `scene.json` has a `canvas`-sized scene and one image layer per `layers`
+/// size, so the low-VRAM guard has an estimate for it (`scene::vram_estimate`); returns that
+/// estimate (MiB).
+#[allow(dead_code)] // not every test target uses every helper
+pub fn give_estimated_package(dir: &std::path::Path, canvas: (u32, u32), layers: &[(u32, u32)]) -> f64 {
+    use liascape_player::scene::{pkg, vram_estimate};
+    let objects: Vec<serde_json::Value> = layers
+        .iter()
+        .map(|(w, h)| serde_json::json!({"image": "models/layer.json", "size": format!("{w} {h}")}))
+        .collect();
+    let scene = serde_json::json!({
+        "general": {"orthogonalprojection": {"width": canvas.0, "height": canvas.1}},
+        "objects": objects,
+    });
+    let bytes = serde_json::to_vec(&scene).unwrap();
+    let tmp = dir.join(format!(".scene.pkg.tmp-{}", std::process::id()));
+    std::fs::write(&tmp, pkg::build("PKGV0021", &[("scene.json", &bytes)])).unwrap();
+    std::fs::rename(&tmp, dir.join("scene.pkg")).unwrap();
+    vram_estimate::need_mib(dir).expect("the package's estimate")
+}
+
 /// A solid `rgb` 8×8 PNG at `<crate>/target/test-media/<name>.png` (a scene's `preview`
 /// image in the crash-policy tests); written via a temp name + rename.
 #[allow(dead_code)] // not every test target uses every helper

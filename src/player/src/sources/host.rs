@@ -414,6 +414,11 @@ impl SourceHost {
         self.prewarm.front()
     }
 
+    /// The next prewarm's (path, folder its worker loads).
+    pub fn prewarm_front_job(&self) -> Option<(&str, &str)> {
+        self.prewarm.front_job()
+    }
+
     /// A prewarm waits or runs (the low-VRAM guard samples for it).
     pub fn prewarm_pending(&self) -> bool {
         self.prewarm.pending()

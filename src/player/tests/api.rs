@@ -15064,6 +15064,55 @@ fn prewarm_waits_for_video_memory() {
     wait_prewarm(&mut c, &mut seen, "worker.prewarm_done", &b, Duration::from_secs(10));
 }
 
+/// A scene never played is judged by its package's estimate (`scene::vram_estimate`), not the
+/// 1024 MiB guess for a scene: a heavy one (its layers and canvas well over 1 GiB) waits at 1600 MiB
+/// free, which the guess would let through, until its estimate + 512 MiB is free; a light one
+/// starts at 1000 MiB free, which the guess would hold back. A package with no estimate (the other
+/// synthetic scenes' placeholder) keeps the guess (`prewarm_waits_for_video_memory`).
+#[test]
+fn prewarm_judges_an_unplayed_scene_by_its_estimate() {
+    let Some((srv, file)) = vram_serve_with(&[
+        ("LIASCAPE_PLAYER_PREWARM_TIMING", Path::new("100,20000")),
+    ]) else {
+        return;
+    };
+    let mut c = srv.client();
+    c.ok("subscribe", json!({"topics": ["worker.prewarm", "vram."]}));
+    let mut seen = Vec::new();
+    let mut spec = synth(Pattern::Solid);
+    spec.rgb = [200, 40, 90];
+    let prewarm_of = |c: &mut Client| c.ok("probe", json!({"name": "workers"}))["prewarm"].clone();
+
+    let heavy_dir = common::synthetic_scene("pwe-heavy", &spec);
+    let heavy_need = common::give_estimated_package(&heavy_dir, (4096, 4096), &[(4096, 4096); 6]);
+    assert!(heavy_need > 1600.0 - 512.0 + 50.0, "the fixture is heavier than the guess: {heavy_need}");
+    let heavy = s(&heavy_dir).to_string();
+    write_vram(&file, 1600.0, &[]);
+    wait_for(Duration::from_secs(3), "the guard to read 1600 MiB free", || {
+        (vram_probe(&mut c)["sample"]["free_mib"] == json!(1600.0)).then_some(())
+    });
+    assert_eq!(c.ok("scene.prewarm", json!({"path": heavy}))["queued"], json!(true));
+    no_prewarm(&mut c, &mut seen, "worker.prewarm_started", &heavy, Duration::from_millis(1500));
+    let pw = prewarm_of(&mut c);
+    assert_eq!(pw["why"], json!("not enough video memory"), "{pw}");
+    let shown = pw["vram"]["need_mib"].as_f64().unwrap_or(0.0);
+    assert!((shown - heavy_need).abs() < 0.5, "the estimate ({heavy_need}), not the guess: {pw}");
+    assert_eq!(pw["vram"]["need_by"], json!("estimate"), "{pw}");
+    write_vram(&file, heavy_need + 512.0 + 100.0, &[]);
+    wait_prewarm(&mut c, &mut seen, "worker.prewarm_done", &heavy, Duration::from_secs(10));
+
+    let light_dir = common::synthetic_scene("pwe-light", &spec);
+    let light_need = common::give_estimated_package(&light_dir, (640, 360), &[(640, 360)]);
+    assert!(light_need + 512.0 < 1000.0, "the fixture is lighter than the guess: {light_need}");
+    let light = s(&light_dir).to_string();
+    write_vram(&file, 1000.0, &[]);
+    wait_for(Duration::from_secs(3), "the guard to read 1000 MiB free", || {
+        (vram_probe(&mut c)["sample"]["free_mib"] == json!(1000.0)).then_some(())
+    });
+    assert_eq!(c.ok("scene.prewarm", json!({"path": light}))["queued"], json!(true));
+    wait_prewarm(&mut c, &mut seen, "worker.prewarm_done", &light, Duration::from_secs(10));
+}
+
 /// Under the low-VRAM hold (`pause` mode here) a prewarm building when it engages is stopped and
 /// none starts while it holds (`why: low VRAM hold`); once it lets go the prewarm runs again.
 #[test]

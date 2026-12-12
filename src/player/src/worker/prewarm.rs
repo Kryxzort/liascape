@@ -63,15 +63,22 @@ pub enum VramGate {
     /// The low-VRAM hold or its switch is on (`low VRAM hold` / `low VRAM switch`): none starts,
     /// a running one is stopped.
     Held(&'static str),
-    /// Free VRAM less the guard's reserve, and the next job's need (MiB).
-    Room { room_mib: f64, need_mib: f64 },
+    /// Free VRAM less the guard's reserve, and the next job's need (MiB) and where it comes from
+    /// (`measured`, `estimate` from its package, `guess`).
+    Room {
+        room_mib: f64,
+        need_mib: f64,
+        need_by: &'static str,
+    },
 }
 
 impl VramGate {
     /// The next job may start.
     pub fn fits(&self) -> bool {
         match *self {
-            VramGate::Room { room_mib, need_mib } => room_mib >= need_mib + VRAM_MARGIN_MIB,
+            VramGate::Room {
+                room_mib, need_mib, ..
+            } => room_mib >= need_mib + VRAM_MARGIN_MIB,
             VramGate::NoReading | VramGate::Waiting | VramGate::Held(_) => false,
         }
     }
@@ -81,8 +88,13 @@ impl VramGate {
             VramGate::NoReading => json!("no reading"),
             VramGate::Waiting => json!("waiting"),
             VramGate::Held(why) => json!(why),
-            VramGate::Room { room_mib, need_mib } => json!({
-                "room_mib": room_mib, "need_mib": need_mib, "margin_mib": VRAM_MARGIN_MIB}),
+            VramGate::Room {
+                room_mib,
+                need_mib,
+                need_by,
+            } => json!({
+                "room_mib": room_mib, "need_mib": need_mib, "need_by": need_by,
+                "margin_mib": VRAM_MARGIN_MIB}),
         }
     }
 }
@@ -322,6 +334,11 @@ impl Prewarm {
     /// The path of the job that starts next: its need is what [`VramGate::Room`] judges.
     pub fn front(&self) -> Option<&str> {
         self.queue.front().map(|j| j.path.as_str())
+    }
+
+    /// The job that starts next as (path, the folder its worker loads: what its estimate reads).
+    pub fn front_job(&self) -> Option<(&str, &str)> {
+        self.queue.front().map(|j| (j.path.as_str(), j.dir.as_str()))
     }
 
     /// A prewarm waits or runs: the low-VRAM guard samples for it.
@@ -718,6 +735,7 @@ mod tests {
             vram: VramGate::Room {
                 room_mib: 2000.0,
                 need_mib: 128.0,
+                need_by: "guess",
             },
             vram_for: Some("/b".into()),
             paused: false,
@@ -753,6 +771,7 @@ mod tests {
             vram: VramGate::Room {
                 room_mib: 2000.0,
                 need_mib: 128.0,
+                need_by: "guess",
             },
             vram_for: Some("/a".into()),
             paused: false,
@@ -900,6 +919,7 @@ mod tests {
             vram: VramGate::Room {
                 room_mib: 2000.0,
                 need_mib: 128.0,
+                need_by: "guess",
             },
             vram_for: Some("/a".into()),
             paused: false,

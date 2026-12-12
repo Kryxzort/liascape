@@ -3,8 +3,8 @@
 //! ([`synthetic`]), WE's assets dir ([`assets`]), the pointer → scene mapping
 //! ([`pointer`]), the worker GPU budget ([`budget`]), the `scene.pkg` reader
 //! ([`pkg`]), the offline loudness estimate ([`loudness_estimate`]), which font families a
-//! scene's text asks fontconfig for ([`fonts`]) and whether its shader work is cached
-//! ([`warm`]). No GPU.
+//! scene's text asks fontconfig for ([`fonts`]), whether its shader work is cached
+//! ([`warm`]) and what its worker will use of video memory ([`vram_estimate`]). No GPU.
 
 pub mod assets;
 pub mod budget;
@@ -13,6 +13,7 @@ pub mod loudness_estimate;
 pub mod pkg;
 pub mod pointer;
 pub mod synthetic;
+pub mod vram_estimate;
 pub mod warm;
 
 /// Longest edge a scene's ring is ever exported at (same cap as `MpvSource`'s targets).
