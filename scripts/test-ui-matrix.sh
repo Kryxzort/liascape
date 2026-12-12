@@ -266,8 +266,12 @@ if [ -z "$SHARD" ] && [ "$JOBS" -gt 1 ]; then
   memavail() { awk '/^MemAvailable:/ { print int($2 / 1024) }' /proc/meminfo; }
   fit=$(( ($(memavail) - MINFREE) / 1024 )); [ "$fit" -lt 1 ] && fit=1
   [ "$JOBS" -gt "$fit" ] && { echo "== only $(memavail) MiB available: $fit shard(s), not $JOBS"; JOBS=$fit; }
+  # a hot system SSD: 2 stacks, each started and each cell begun only while the drive allows (scripts/test-lock.sh)
+  fit=$(lt_thermal_jobs "$JOBS"); [ "$fit" -lt "$JOBS" ] && { echo "== the system SSD is at $(( $(lt_nvme_temp) / 1000 )) °C: $fit shard(s), not $JOBS"; JOBS=$fit; }
+  HOLD=$OUTROOT/thermal.hold; export LIASCAPE_MATRIX_THERMAL_HOLD=$HOLD
   if [ $MODE = FUZZ ]; then echo "== fuzz: $FRUNS runs × $FUZZ steps, seed $FSEED, $JOBS shards"; else echo "== matrix: $JOBS shards"; fi
   for i in $(seq 0 $((JOBS - 1))); do
+    lt_thermal_slot "$HOLD" "$JOBS" "$i"
     LIASCAPE_MATRIX_OUT=$OUTROOT/shard-$i LIASCAPE_MATRIX_PARENT=$$ setsid "$SELF" --no-build --ui-dir "$UIDIR" --shard "$i/$JOBS" ${ONLY:+--only "$ONLY"} ${NIGHTLY:+--nightly} "${FARGS[@]}" \
       </dev/null >"$OUTROOT/shard-$i.log" 2>&1 &
     PIDS+=($!)
@@ -295,7 +299,8 @@ if [ -z "$SHARD" ] && [ "$JOBS" -gt 1 ]; then
     alive=0; for pid in "${PIDS[@]}"; do kill -0 "$pid" 2>/dev/null && alive=1; done
     if [ "$(memavail)" -lt "$MINFREE" ]; then echo "ABORT: only $(memavail) MiB available (floor $MINFREE) — stopping every shard"; exit 3; fi
     flush; [ $alive = 0 ] && break
-    lim=$(run_limit "$(slice_max)")
+    lt_thermal_gate "$HOLD" "$JOBS"
+    lim=$(run_limit "$(slice_max)"); [ "$lim" -gt 0 ] && lim=$(( lim + $(lt_thermal_held "$HOLD") ))
     if [ "$lim" -gt 0 ] && [ $(( $(date +%s) - T0 )) -ge "$lim" ]; then
       echo "ERROR: the run passed its ceiling of $lim s (LIASCAPE_MATRIX_RUN_LIMIT overrides it) — stopping every shard"; exit 4
     fi
@@ -342,6 +347,8 @@ fi
 
 T=$(mktemp -d /tmp/liascape-mx-XXXXXX)   # short: a unix socket path must be < 108 bytes
 RUN_T0=$(date +%s)   # the whole-run ceiling counts from here (a single stack; --jobs: the parent's T0)
+# the cell gate's file (a hot system SSD holds new cells): a shard's is its parent's; only probe-matrix waits on one
+HOLD=${LIASCAPE_MATRIX_THERMAL_HOLD:-$T/thermal.hold}; [ -n "$PROBE" ] && [ "$PROBE" != probe-matrix.js ] && HOLD=""
 if [ -z "${LIASCAPE_MATRIX_SNAPPED:-}" ]; then
   DLL=$(snapshot_backend "$T/backend") || { echo "ABORT: no complete backend build to snapshot"; exit 2; }
 fi
@@ -456,7 +463,7 @@ trap '[ -e "$T/ceiling" ] && exit 4; exit 130' INT TERM HUP
 if [ -z "$SHARD" ]; then
   ( trap '' INT HUP
     while kill -0 $$ 2>/dev/null; do
-      lim=$(run_limit "$(cat "$OUT/cells.total" 2>/dev/null)")
+      lim=$(run_limit "$(cat "$OUT/cells.total" 2>/dev/null)"); [ "$lim" -gt 0 ] && lim=$(( lim + $(lt_thermal_held "$HOLD") ))
       if [ ! -e "$T/ceiling" ] && [ "$lim" -gt 0 ] && [ $(( $(date +%s) - RUN_T0 )) -ge "$lim" ]; then
         echo "ERROR: the run passed its ceiling of $lim s (LIASCAPE_MATRIX_RUN_LIMIT overrides it)"; : > "$T/ceiling"; kill -TERM $$
       fi
@@ -639,7 +646,7 @@ start_probe() {   # $1 = the cell to go on after (a hung one), empty = from the 
     LIASCAPE_USER_MUTE="$XDG_CONFIG_HOME/liascape/user_mute.state" LIASCAPE_PULSE="$LIASCAPE_PULSE" \
     LIASCAPE_SCENES="$SCENES_JSON" LIASCAPE_VRAM_FAKE="$T/vram.json" LIASCAPE_BACKEND_PID="$BP" LIASCAPE_BACKEND_PID_FILE="$T/backend2.pid" \
     LIASCAPE_MATRIX_CELL_FILE="$CELLF" LIASCAPE_MATRIX_BASE_SETTINGS="$T/base-settings.json" LIASCAPE_MATRIX_RESUME_AFTER="$1" \
-    LIASCAPE_NIGHTLY="$NIGHTLY" NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }${NIGHTLY:+--require \"$ROOT/app/shell/motion-off-judge.js\"}" \
+    LIASCAPE_MATRIX_THERMAL_HOLD="$HOLD" LIASCAPE_NIGHTLY="$NIGHTLY" NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }${NIGHTLY:+--require \"$ROOT/app/shell/motion-off-judge.js\"}" \
     "$ELECTRON" --ozone-platform=x11 --disable-gpu "${PROBE:-probe-matrix.js}" 2>>"$OUT/electron.stderr") & EP=$!
 }
 # the backend that should be serving now: the probe's own restart (backend2.pid, only one with this stack's HOME) or ours
@@ -681,6 +688,7 @@ RESUME=""; hangs=0; rc=""
 while [ -z "$rc" ]; do
   start_probe "$RESUME"; RESUME=""
   while alive "$EP"; do
+    [ -n "$SHARD" ] || [ -z "$HOLD" ] || lt_thermal_gate "$HOLD" 1   # a shard's gate is its parent's
     # a shard whose parent is gone (killed outright: its cleanup never ran) stops, or it would play on with no one waiting
     if [ -n "${LIASCAPE_MATRIX_PARENT:-}" ] && ! kill -0 "$LIASCAPE_MATRIX_PARENT" 2>/dev/null; then echo "ERROR: the run that started this shard is gone"; exit 1; fi
     if [ -s "$CELLF" ] && IFS=$'\t' read -r c0 cph cname 2>/dev/null < "$CELLF" && num "$c0" \
