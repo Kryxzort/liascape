@@ -4,7 +4,7 @@
 preedit / commit / delete back, which is what a real IME (fcitx5, ibus) does; this one speaks the protocol on the wire
 (no Wayland library needed) and types what a line on stdin says. It grabs no keyboard: keys reach the client as they are.
 
-Usage: wl-input-method.py          (the compositor's first seat)
+Usage: wl-input-method.py          (the first seat with a keyboard)
 Prints `ready` once it holds the seat's input method. Reads lines on stdin, each answered with one line:
   wait-active [SECONDS]      wait for a text input to be enabled on the seat       -> ok | timeout
   wait-inactive [SECONDS]    wait for it to be disabled again                      -> ok | timeout
@@ -116,9 +116,21 @@ def main():
     name = found.get("zwp_input_method_manager_v2")
     if name is None or not seats:
         sys.exit("wl-input-method: the compositor has no zwp_input_method_manager_v2 or no seat")
-    manager, seat, im = wl.new_id(), wl.new_id(), wl.new_id()
+    # The seat that has the keyboard: the compositor relays a text input only to the input method of the seat its
+    # focused keyboard belongs to, and a headless Sway's virtual keyboard may sit on any of its seats.
+    ids, caps = [], {}
+    for g in seats:
+        ids.append(wl.new_id())
+        wl.send(registry, 0, g, "wl_seat", 1, ids[-1])
+
+    def on_seat(obj, op, body):
+        if obj in ids and op == 0:  # wl_seat.capabilities
+            caps[obj] = struct.unpack_from("<I", body)[0]
+
+    wl.roundtrip(on_seat)
+    seat = next((i for i in ids if caps.get(i, 0) & 2), ids[0])  # 2 = keyboard
+    manager, im = wl.new_id(), wl.new_id()
     wl.send(registry, 0, name, "zwp_input_method_manager_v2", 1, manager)
-    wl.send(registry, 0, seats[0], "wl_seat", 1, seat)
     wl.send(manager, 0, seat, im)  # get_input_method
     st = State()
     st.im = im
@@ -129,6 +141,9 @@ def main():
         wl.roundtrip(st.on_event)
 
     def commit():
+        # The compositor drops a commit whose serial isn't the number of `done`s it has sent: the client's own updates
+        # (the caret moving under a preedit) send more, so take in what is waiting first.
+        pump()
         wl.send(im, 3, st.serial)  # commit
         pump()
 
