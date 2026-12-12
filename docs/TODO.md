@@ -301,9 +301,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       probe-sidebar / -settings / -expert / -libops / -cardpreview; hook it into the other probes' cell runners
       (probe-steam, -filters, -layout, -plbar, -health, -hidden, -icons, -import, -intro, -look, -presence, -select,
       -firstrun, -logo, -recover) and into a fuzz run's failing step.
-- [ ] UI matrix fuzz: `playlistBarDrag:lastToSecond` fails "a switch was requested" (a playlist-bar drag of the last
-      item to second asks the player to switch). Replay: `scripts/test-ui-matrix.sh --fuzz-replay 'pending:seq:itemSpdDrag+next:shown,itemVolReset:other,seq:plTrEffect+next,itemVolDrag:other,seq3:playlistBarRemove+trashUndo+next,playlistBarVol:off,seq5:playlistBarDrag+next+pause+resume+next,playlistBarDrag:lastToSecond'`.
-      Find whether the drag really switches (a product bug) or the cell misreads a switch an earlier step queued.
 - [ ] The UI × player-state matrix doesn't cover yet: auto-mute's "Only mute for media players" (needs a private
       dbus-daemon + a fake MPRIS player), Settings → Clear settings and Debug mode, a shuffle with advance-on-end (12
       plays of ≥ 10 s clips is too slow for a cell), deleting a saved playlist (no UI for it), per-monitor content.
