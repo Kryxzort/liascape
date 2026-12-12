@@ -144,6 +144,25 @@ impl Order {
         (&self.history, self.hist_idx)
     }
 
+    /// What successive nexts play, in order, until the cycle ends (where a shuffle reshuffles and a sequential order
+    /// wraps) or an item would come a second time (a history walked back across a cycle): the history walked back, then
+    /// the rest of the cycle, skipped items passed over as [`Order::plan_next`] passes them. The quick switcher lists
+    /// these to the right of what plays, so each must be the item that many nexts play, never a guess.
+    /// Guard: `tests::upcoming_is_what_successive_nexts_play`
+    pub fn upcoming(&self, skip: &dyn Fn(&str) -> bool) -> Vec<String> {
+        // a set, not `out.contains`: `state` asks this every time, and a playlist can be the whole library
+        let mut seen: std::collections::HashSet<&str> = self.current().into_iter().collect();
+        let ahead = self.history.iter().skip(self.hist_idx + 1).chain(self.items.iter().skip(self.idx + 1));
+        let mut out: Vec<String> = Vec::new();
+        for p in ahead.filter(|p| !skip(p)) {
+            if !seen.insert(p.as_str()) {
+                break;
+            }
+            out.push(p.clone());
+        }
+        out
+    }
+
     fn state(&self) -> OrderState {
         OrderState {
             items: None,
@@ -431,6 +450,47 @@ mod tests {
         sh.commit(s2.clone());
         assert_eq!(sh.current(), Some(s2.path.as_str()));
         assert_eq!(sh.items()[sh.index()], s2.path);
+    }
+
+    #[test]
+    fn upcoming_is_what_successive_nexts_play() {
+        let skip_c = |p: &str| p == "c";
+        // (order, nexts before, backs before, skip): a fresh shuffle, mid-cycle, after a back, with a skipped item, sequential
+        type Skip<'a> = &'a dyn Fn(&str) -> bool;
+        let cases: [(bool, usize, usize, Skip); 6] = [
+            (true, 0, 0, &none),
+            (true, 2, 0, &none),
+            (true, 3, 2, &none),
+            (true, 1, 0, &skip_c),
+            (false, 1, 0, &none),
+            (true, 9, 6, &none), // a history walked back across a cycle's end
+        ];
+        for (k, (shuffle, nexts, backs, skip)) in cases.into_iter().enumerate() {
+            let mut rng = Rng::new(11 + k as u64);
+            let mut o = Order::new(v(&["a", "b", "c", "d", "e", "f"]), 0, shuffle);
+            for _ in 0..nexts {
+                let s = o.plan_next(skip, &mut rng).unwrap();
+                o.commit(s);
+            }
+            for _ in 0..backs {
+                let s = o.plan_back().unwrap();
+                o.commit(s);
+            }
+            let want = o.upcoming(skip);
+            assert!(!want.is_empty(), "case {k}: nothing upcoming proves nothing");
+            let got: Vec<String> = (0..want.len())
+                .map(|_| {
+                    let s = o.plan_next(skip, &mut rng).unwrap();
+                    let p = s.path.clone();
+                    o.commit(s);
+                    p
+                })
+                .collect();
+            assert_eq!(got, want, "case {k}");
+        }
+        // a fresh shuffle lists the whole rest of its cycle
+        let o = Order::new(v(&["a", "b", "c", "d"]), 0, true);
+        assert_eq!(o.upcoming(&none), v(&["b", "c", "d"]));
     }
 
     #[test]

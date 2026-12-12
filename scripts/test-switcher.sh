@@ -2,8 +2,10 @@
 # Hermetic test of the quick switcher (`liascape switcher`: src/player/src/bin/liascape-switcher/, its list and Enter in
 # src/backend/Web/SwitcherOps.cs):
 #  list:     `liascape-backend switcher-list` with no backend: the library by recent (played newest first, then the newest
-#            added), hidden cards left out; a shuffled playlist bar by recent; a sequential one in its order, rotated to what
-#            plays with the selection on the one after it; a bar item hidden in the Library listed but not searched.
+#            added), hidden cards left out; a playlist bar with no rotation in its order (sequential) or the ones played
+#            lately first (shuffled); a sequential and a shuffled rotation: it opens on what plays, what played to its left
+#            in the order it played, to its right what the nexts then play, in order; a bar item hidden in the Library
+#            listed but not searched.
 #  previews: an item's widest preview clip of its current file (another file's clip never), its gif, its still; the clip
 #            store read once per listing, however many videos it lists.
 #  pick:     `switcher-pick <path>` plays it (no backend: here; a backend serving: through its /switcher/pick, which needs
@@ -130,7 +132,8 @@ check "list: …and the app's look comes along" "$(jq -r '"\(.look.theme.accent)
 bar() { jq -nc --argjson o "$1" '{VideoPaths: $ARGS.positional, Settings: {Order: $o}}' --args "${@:2}" > "$C/playlist_state.json"; }
 bar 1 "$(P desert)" "$(P aurora)" "$(P forest)"
 J=$(list)
-check "list: a shuffled playlist → its items by recent" "$(jq -r .mode <<<"$J"): $(titles <<<"$J")" "shuffle: Aurora Night, Desert Wind, Rainforest Mist"
+check "list: a shuffled playlist, no rotation → the one played lately to the left, the rest in the bar's order" \
+  "$(jq -r .mode <<<"$J"): $(titles <<<"$J") start=$(jq -r .start <<<"$J")" "shuffle: Aurora Night, Desert Wind, Rainforest Mist start=1"
 bar 0 "$(P desert)" "$(P aurora)" "$(P beach)" "$(P forest)"
 J=$(list)
 check "list: a sequential playlist → its own order (nothing plays)" "$(jq -r .mode <<<"$J"): $(titles <<<"$J")" "sequential: Desert Wind, Aurora Night, Beach Sunset, Rainforest Mist"
@@ -171,10 +174,43 @@ check "pick: no backend → it plays here" "$rc $(waitshown "$(P desert)" && ech
 check "pick: a path it can't play → exit 1 with why" "$rc $(grep -c '^liascape switcher-pick: .' "$T/pick-bad.err")" "1 1"
 bar 0 "$(P desert)" "$(P aurora)" "$(P beach)" "$(P forest)"
 J=$(list)
-check "list: a sequential playlist while one of it plays → rotated to it" "$(titles <<<"$J")" "Desert Wind, Aurora Night, Beach Sunset, Rainforest Mist"
-check "list: …the selection starts on the next one, what plays marked" "$(jq -r '"\(.start) \(.items[.current].title)"' <<<"$J")" "1 Desert Wind"
+check "list: a sequential playlist while one of it plays, no rotation → its own order" "$(titles <<<"$J")" "Desert Wind, Aurora Night, Beach Sunset, Rainforest Mist"
+check "list: …the selection starts on what plays" "$(jq -r '"\(.start) \(.items[.list[.start]].title) \(.items[.current].title)"' <<<"$J")" "0 Desert Wind Desert Wind"
 bar 0 "$(P aurora)" "$(P beach)" "$(P desert)" "$(P forest)"
-check "list: …in its order from what plays" "$(list | titles)" "Desert Wind, Rainforest Mist, Aurora Night, Beach Sunset"
+J=$(list)
+check "list: …the ones before it to the left, the ones after it to the right" \
+  "$(titles <<<"$J") start=$(jq -r .start <<<"$J")" "Aurora Night, Beach Sunset, Desert Wind, Rainforest Mist start=2"
+
+# A rotation running: the list follows the player's own play order. Every switch here is a user's next (a timer of an
+# hour never fires), each one a cut.
+settings_rot() { jq -c '.GlobalSwitchWhenVideoEnds = false | .GlobalIntervalSeconds = 3600' "$C/settings.json" > "$C/s.tmp" && mv "$C/s.tmp" "$C/settings.json"; }
+settings_rot
+# a next, and what it put on screen (empty when nothing new showed within 10 s)
+nextshown() {
+  local was; was=$(shown)
+  "$CLI" next >/dev/null 2>"$T/next.err" || { echo "next failed: $(tail -1 "$T/next.err")"; return; }
+  for _ in $(seq 1 100); do local now; now=$(shown); [ -n "$now" ] && [ "$now" != "$was" ] && { echo "$now"; return; }; sleep 0.1; done
+}
+paths() { jq -r "[$1 as \$i | .items[\$i].path] | join(\" \")"; }
+for o in 1 0; do
+  name=$([ $o = 1 ] && echo shuffled || echo sequential)
+  bar $o "$(P desert)" "$(P aurora)" "$(P city)" "$(P forest)" "$(P beach)"
+  "$CLI" play-playlist >/dev/null 2>"$T/play.err" || bad "list: a $name rotation: play-playlist failed: $(tail -1 "$T/play.err")"
+  # the rotation's first item on screen (the one before may be of this bar too)
+  progpath() { "$B" ctl --timeout-ms 1000 get '{"path":"prog:main.path"}' 2>/dev/null | jq -r '.value // empty'; }
+  for _ in $(seq 1 100); do pp=$(progpath); [ -n "$pp" ] && [ "$pp" = "$(shown)" ] && break; sleep 0.1; done
+  played="$(shown)"; p=$(nextshown); played="$played $p"; cur=$(nextshown)
+  J=$(list)
+  check "list: a $name rotation → it opens on what plays" "$(jq -r '.items[.list[.start]].path' <<<"$J")" "$cur"
+  check "list: …what played to the left, in the order it played" "$(paths '.list[:.start][]' <<<"$J")" "$played"
+  right=$(paths '.list[.start + 1:][]' <<<"$J")
+  if [ -z "$right" ]; then bad "list: a $name rotation lists nothing to the right: its next order proves nothing"
+  else
+    nexts=""; for _ in $right; do nexts="$nexts $(nextshown)"; done
+    check "list: …to the right, what the nexts play, in order" "${nexts# }" "$right"
+  fi
+  "$CLI" stop-playlist >/dev/null 2>&1
+done
 rm -f "$C/playlist_state.json"
 
 (cd /tmp && exec "$DOTNET" "$DLL" serve > "$T/serve.log" 2>&1) & BP=$!
@@ -197,9 +233,16 @@ gentle "$BP"; BP=""
 for w in 320 640; do cp "$A" "$CLIPS/${IA}_${SA}_${w}_2_full.mp4"; done
 
 echo "== drive (a private headless Sway)"
-J=$(list)
-T0=$(jq -r '.items[.list[.start]].title' <<<"$J" 2>/dev/null); T1=$(jq -r '.items[.list[.start + 1]].title' <<<"$J" 2>/dev/null)
-P1=$(jq -r '.items[.list[.start + 1]].path' <<<"$J" 2>/dev/null)
+# the card next to the one it opens on (what plays): the right-hand one, else the left-hand one when what plays is the
+# list's last; its title ($T1) and path ($P1), the key that reaches it ($KF), the one back ($KB), its side ($D, ±1)
+nb() {
+  J=$(list); local n; n=$(jq '.list | length' <<<"$J" 2>/dev/null || echo 0)
+  if [ "$(jq '.start + 1' <<<"$J")" -lt "$n" ]; then D=1; KF=Right; KB=Left; else D=-1; KF=Left; KB=Right; fi
+  T0=$(jq -r '.items[.list[.start]].title' <<<"$J" 2>/dev/null); T1=""; P1=""
+  [ "$n" -ge 2 ] || return 0
+  T1=$(jq -r --argjson d $D '.items[.list[.start + $d]].title' <<<"$J"); P1=$(jq -r --argjson d $D '.items[.list[.start + $d]].path' <<<"$J")
+}
+nb
 if [ ! -x "$LIASCAPE_SWITCHER_BIN" ]; then
   bad "drive: no liascape-switcher built"
 elif [ -z "$T1" ] || [ "$T1" = null ] || [ "$T0" = "$T1" ]; then
@@ -314,10 +357,10 @@ PY
   check "drive: …with the desktop copied for the blur" "$(jq -r .capture <<<"$l")" done
 
   open; ev '.ev == "shown"' 10 >/dev/null
-  check "drive: it opens on the list's start" "$(ev '.ev == "selected"' 2 | jq -r .title)" "$T0"
-  check "drive: Right → the next" "$(after '.ev == "selected"' key Right | jq -r .title)" "$T1"
+  check "drive: it opens on what plays (the list's start)" "$(ev '.ev == "selected"' 2 | jq -r .title)" "$T0"
+  check "drive: $KF → the one beside it" "$(after '.ev == "selected"' key $KF | jq -r .title)" "$T1"
   sleep 0.05; shot moving
-  check "drive: Left → back" "$(after '.ev == "selected"' key Left | jq -r .title)" "$T0"
+  check "drive: $KB → back" "$(after '.ev == "selected"' key $KB | jq -r .title)" "$T0"
   sleep 0.7; shot open
   read -r mean sharp <<<"$(ppm row "$T/open.ppm" $RY $RX0 $RX1)"
   if [ "$mean" -lt $((mean0 * 6 / 10)) ]; then ok "drive: the desktop behind is dimmed (its mean $mean0 → $mean)"; else bad "drive: not dimmed: its mean $mean0 → $mean"; fi
@@ -342,21 +385,21 @@ PY
   check "drive: …and leaves nothing on screen" \
     "$(ppm diff "$T/before.ppm" "$T/closed.ppm" $RY $RX0 $RX1) $(ppm diff "$T/before.ppm" "$T/closed.ppm" "$MID" 0 $W)" "0 0"
 
-  open; ev '.ev == "shown"' 10 >/dev/null; after '.ev == "selected"' key Right >/dev/null; key Return
+  open; ev '.ev == "shown"' 10 >/dev/null; after '.ev == "selected"' key $KF >/dev/null; key Return
   check "drive: Enter plays the picked one" "$(ev '.ev == "pick"' 3 | jq -r .path) $(gone 15)" "$P1 exit 0"
   check "drive: …the player shows it" "$(waitshown "$P1" && echo yes || echo "no ($(shown))")" yes
 
-  J=$(list); T1=$(jq -r '.items[.list[.start + 1]].title' <<<"$J"); P1=$(jq -r '.items[.list[.start + 1]].path' <<<"$J")
+  nb
   open; ev '.ev == "shown"' 10 >/dev/null; sleep 0.6
-  # the right-hand neighbour where the centre card doesn't cover it, then the centre card
-  ptr move $((W / 2 + CW * 9 / 10)) "$MID"
+  # the neighbour where the centre card doesn't cover it, then the centre card
+  ptr move $((W / 2 + D * CW * 9 / 10)) "$MID"
   check "drive: a click on a side card brings it to the centre" "$(after '.ev == "selected"' ptr click | jq -r .title)" "$T1"
   sleep 0.6
   ptr move $((W / 2)) "$MID"; ptr click
   check "drive: a click on the centre card plays it" "$(ev '.ev == "pick"' 3 | jq -r .path) $(gone 15)" "$P1 exit 0"
   check "drive: …the player shows it" "$(waitshown "$P1" && echo yes || echo "no ($(shown))")" yes
 
-  J=$(list); T1=$(jq -r '.items[.list[.start + 1]].title' <<<"$J")
+  nb
   open; ev '.ev == "shown"' 10 >/dev/null; sleep 0.5
   # a mouse on another seat comes and goes (its pointer made and gone at once): this seat's pointer must stay bound
   python3 -I "$ROOT/scripts/test-fixtures/wl-pointer.py" $W $HH seat1 </dev/null >"$T/ptr2.out" 2>"$T/ptr2.log"
@@ -364,7 +407,7 @@ PY
   sleep 0.3
   ptr move $((W / 2)) $((MID + 1))
   check "drive: the wheel moves along (a mouse on another seat came and went)" \
-    "$(after '.ev == "selected"' ptr wheel 1 | jq -r .title)" "$T1"
+    "$(after '.ev == "selected"' ptr wheel $D | jq -r .title)" "$T1"
   key Escape; gone >/dev/null
 
   open; ev '.ev == "shown"' 10 >/dev/null; FIRST=$SWP; SWL1=$SWL
@@ -391,7 +434,7 @@ PY
   accent=$(list | jq -r .look.theme.accent)
   read -r d rgb <<<"$(near latte "$accent")"
   if [ "$d" -lt 900 ]; then ok "drive: …the centre card's edge in its accent ($rgb)"; else bad "drive: the centre card's edge is $rgb after the theme change, not $accent"; fi
-  check "drive: motion off: Right still moves" "$(after '.ev == "selected"' key Right | jq -r .title)" "$T1"
+  check "drive: motion off: $KF still moves" "$(after '.ev == "selected"' key $KF | jq -r .title)" "$T1"
   sleep 0.05; shot fade
   key Escape; gone >/dev/null
   exec 7>&- 8<&-

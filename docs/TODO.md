@@ -11,15 +11,8 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        Check every other probe that reads cell-filter.js the same way, e.g. each one's whole parallel run in the
        nightly against one stack, and give the ones that build on earlier cells the marker or their own set-up.
 54. [ ] (owner) The quick switcher (`liascape switcher`), as used from a keybind on the desktop:
-       - On open it focuses the wallpaper that played before, not the one playing now (or the next one).
-       - The wallpapers already played should sit to the left of the current one and those still to play to the right;
-         today everything is to the right.
        - Very fast scrolling is a bit laggy.
-       - A shuffled playlist lists in its real shuffle order, not by recent: the history to the left of what plays, the
-         rotation's own upcoming order to the right (a sequential one keeps its bar order around what plays).
-       - The rotation keeps a fixed upcoming order that the switcher reads and Next follows, so the switcher's right-hand
-         side is exactly what successive Nexts play (a test pins it), never a view guessed beside it.
-       - Then a grid, built after the order and focus above land (owner decisions, in this order):
+       - Then a grid (owner decisions, in this order):
          1. Down from the strip opens a fullscreen grid of the current playlist in timeline order, the current one
             focused. The arrows move in two directions, Enter plays, typing searches. Up from the top row, or Esc, goes
             back to the strip; Esc again closes.

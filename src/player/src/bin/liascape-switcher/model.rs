@@ -7,7 +7,7 @@ pub struct Model {
     pub items: Vec<Item>,
     /// How many of `items` typing searches (the library by recent).
     library: usize,
-    /// The list as the backend made it (the playlist, or the library by recent).
+    /// The list as the backend made it (the playlist or the library, played ones to the left of what plays).
     base: Vec<usize>,
     /// The selection in `base`, kept while a search shows instead.
     base_sel: usize,

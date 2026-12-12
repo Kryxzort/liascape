@@ -49,7 +49,10 @@ and output removal stash the outbox instead of dropping it.
   armed takes the armed B; a verb while the program's own `now` request hasn't started goes on from that step
   (`Order::plan_after`: ten `next`s in a burst land ten items on); during a Running effect the recipe commits B
   and `next` goes past it. `prev` at the session's first item → `{corr: null}`; `state.programs[].can_prev` tells
-  the backend beforehand, so its "previous" leaves a user pause alone.
+  the backend beforehand, so its "previous" leaves a user pause alone. `state.programs[].upcoming` lists what
+  successive `next`s play from here (`Order::upcoming`: a history walked back, then the rest of the cycle, skipped
+  items passed over; it ends where the cycle reshuffles or wraps, or an item would come twice): the quick switcher's
+  right-hand side, so it is what Next follows by construction.
 - **Live edits** diff the old configuration against the new: `interval_ms` retimes the countdown; under `on_end` a
   new minimum or `transition` cancels an armed switch and re-arms it to the same B next tick; `on_end → timer`
   starts a full countdown; `items`/`order` reorder keeping the current item (history `[current]`, clocks kept) and

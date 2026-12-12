@@ -150,6 +150,9 @@ pub struct ProgramStatus {
     pub order: Vec<String>,
     pub history: Vec<String>,
     pub history_index: usize,
+    /// What successive nexts play from here, in order, to the cycle's end ([`Order::upcoming`]): the quick switcher's
+    /// right-hand side.
+    pub upcoming: Vec<String>,
     /// Whether `program.prev` would switch (the history reaches back — counting a switch still on its way,
     /// where the verb goes on from): `false` = previous is a no-op and must not lift a user pause.
     pub can_prev: bool,
@@ -835,6 +838,7 @@ impl Prog {
             order: self.order.items().to_vec(),
             history: history.to_vec(),
             history_index: hi,
+            upcoming: self.order.upcoming(&|p| self.skipped(p)),
             can_prev: match self.pending.as_ref().filter(|x| x.align == Align::Now) {
                 Some(prev) => self.order.plan_after(&prev.step, |o| o.plan_back()).is_some(),
                 None => self.order.plan_back().is_some(),

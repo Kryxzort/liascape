@@ -15,9 +15,13 @@ layer-shell client". Guard for everything below: `scripts/test-switcher.sh`.
 - Ask the CLI for everything, never a state file or the API directly: `$LIASCAPE_BACKEND switcher-list` at every open
   (the list, the search corpus `library`, the look) and `switcher-pick <path>` on Enter (`data.rs`). Both work with the
   app closed; the pick goes through a running backend when there is one (`ActionForward.TryPost`).
-- Build the list's order in `SwitcherOps.List` only (the owner's rule: the playlist bar in its order, rotated to what
-  plays, or by recent when it shuffles; else the library by recent); the switcher only moves through it and searches
-  the first `library` items (`model.rs`), so a card hidden in the Library or only in the bar is never found. Read the
+- Build the list's order in `SwitcherOps.List` only, and open on what plays (`start`); the switcher only moves through
+  it and searches the first `library` items (`model.rs`), so a card hidden in the Library or only in the bar is never
+  found. The owner's rule: what played to the left of what plays, the latest nearest; what plays next to the right.
+  A playlist bar with a rotation running follows the player's own order, sequential or shuffled: the right side is the
+  program's `upcoming` (`Order::upcoming`: what successive nexts play, to the cycle's end), never an order guessed
+  beside it. With no rotation, the bar's order (sequential) or the ones played lately left of the rest (shuffled); with
+  no bar, the library, its rest by newest added to the right. Read the
   clip store once per listing (`ClipStore.WidestFiles`), never once per video: the list names the whole library.
 - Enter fades it out and gives the keyboard back at once, then waits for the pick: a pick that fails brings it back
   with the CLI's reason. One switcher at a time (`$XDG_RUNTIME_DIR/liascape-switcher.lock`); running it again closes it.

@@ -52,8 +52,9 @@ const HELP: &str = "liascape switcher: pick a wallpaper on screen (bind it to a 
   Enter (or clicking the centre card) plays it; Esc or a click outside closes.
   Run it again while it is open to close it.
 
-It lists the current playlist (in its order, or by recent when shuffled), else your
-library by recent. Keybinds: see README.md \"Quick switcher\".";
+It opens on what plays: the current playlist in its play order (what played to the left,
+what plays next to the right), else your library (recently played to the left).
+Keybinds: see README.md \"Quick switcher\".";
 
 fn main() {
     let t0 = Instant::now();

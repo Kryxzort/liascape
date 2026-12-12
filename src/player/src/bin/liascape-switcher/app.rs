@@ -793,8 +793,8 @@ impl App {
                 } else {
                     match self.mode.as_str() {
                         "sequential" => "Playlist".to_string(),
-                        "shuffle" => "Playlist · shuffled, by recent".to_string(),
-                        _ => "Library · by recent".to_string(),
+                        "shuffle" => "Playlist · shuffled".to_string(),
+                        _ => "Library".to_string(),
                     }
                 };
                 let centre_top = g.mid_y() - ch * 0.5;

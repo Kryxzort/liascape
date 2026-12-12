@@ -18,12 +18,15 @@ public static class SwitcherOps
     public sealed record Item(string Path, string Title, bool Scene, string? WorkshopId, Preview Preview);
 
     // What the list shows (docs/decisions.md § "Open the quick switcher as its own small layer-shell client"):
-    //   - the playlist bar holds items: them, in the bar's order when it is sequential, rotated so what plays comes first;
-    //     by recent when it shuffles (the recently played ones newest first, then the rest in the bar's order);
-    //   - else the library by recent (the recently played ones newest first, then the newest added).
-    // `start` is the item after what plays, as Alt+Tab starts: open and Enter is "the next one" (sequential) or "the one
-    // before" (by recent). `items` is the whole library besides (typing searches its first `library`), the list's
-    // indexes into it.
+    //   - the playlist bar holds items: them in the rotation's own play order (the player's, sequential or shuffled): what
+    //     played to the left of what plays, the latest nearest, and what the coming nexts play to the right, in the order
+    //     they play it (`upcoming`, to the cycle's end); with no rotation running, the bar's order (sequential) or the
+    //     ones played lately to the left and the rest in the bar's order (shuffled);
+    //   - else the library: the ones played lately to the left of what plays, the latest nearest, the rest by newest added
+    //     to the right.
+    // `start` is what plays: the switcher opens on it. `items` is the whole library besides, by recent (typing searches
+    // its first `library`), the list's indexes into it.
+    // Guard: scripts/test-switcher.sh § list ("…what the nexts play, in order")
     public static object List()
     {
         var s = SettingsService.Load();
@@ -66,25 +69,62 @@ public static class SwitcherOps
             .Distinct().ToList();
         string mode;
         List<string> order;
-        if (barPaths.Count > 0 && bar!.Settings.Order == PlaylistOrder.Shuffle)
+        int start = 0;
+        if (barPaths.Count > 0)
         {
-            mode = "shuffle";
-            order = barPaths.Select((p, i) => (p, i)).OrderBy(x => rank.TryGetValue(x.p, out var r) ? r : int.MaxValue).ThenBy(x => x.i)
-                .Select(x => x.p).ToList();
-        }
-        else if (barPaths.Count > 0)
-        {
-            mode = "sequential";
-            int at = cur != null ? barPaths.IndexOf(cur) : -1;
-            order = at <= 0 ? barPaths : [.. barPaths.Skip(at), .. barPaths.Take(at)];
+            mode = bar!.Settings.Order == PlaylistOrder.Shuffle ? "shuffle" : "sequential";
+            var inBar = barPaths.ToHashSet();
+            if (LiascapePlayerProgram.CurrentPlayOrder() is { } po && inBar.Contains(po.Path))
+            {
+                // the rotation's own order: what played to the left (the latest nearest), what the nexts play to the right
+                var right = po.Upcoming.Where(inBar.Contains).Distinct().Where(p => p != po.Path).ToList();
+                var placed = new HashSet<string>(right) { po.Path };
+                var left = new List<string>(); // nearest first
+                foreach (var p in Enumerable.Reverse(po.Played))
+                    if (inBar.Contains(p) && placed.Add(p)) left.Add(p);
+                // the rest (neither played lately nor still to come this cycle, or skipped): farther left, the cycle's order
+                // walked back from what plays, then any the cycle doesn't hold
+                var cycle = po.Cycle.Where(inBar.Contains).ToList();
+                int at = Math.Max(0, cycle.IndexOf(po.Path));
+                for (int k = 1; k <= cycle.Count; k++)
+                {
+                    var p = cycle[((at - k) % cycle.Count + cycle.Count) % cycle.Count];
+                    if (placed.Add(p)) left.Add(p);
+                }
+                foreach (var p in barPaths)
+                    if (placed.Add(p)) left.Add(p);
+                left.Reverse();
+                order = [.. left, po.Path, .. right];
+                start = left.Count;
+            }
+            else if (mode == "shuffle")
+            {
+                // no rotation to ask: the ones played lately to the left (the latest nearest), the rest in the bar's order
+                var left = barPaths.Where(p => p != cur && rank.ContainsKey(p)).OrderByDescending(p => rank[p]).ToList();
+                List<string> playing = cur != null && inBar.Contains(cur) ? [cur] : [];
+                order = [.. left, .. playing, .. barPaths.Where(p => p != cur && !rank.ContainsKey(p))];
+                start = Math.Min(left.Count, order.Count - 1);
+            }
+            else
+            {
+                // no rotation to ask: the bar's own order, what plays where it is
+                order = barPaths;
+                start = Math.Max(0, cur != null ? barPaths.IndexOf(cur) : 0);
+            }
         }
         else
         {
             mode = "library";
             order = shown.Select(i => i.VideoPath).ToList();
+            if (cur != null && order.Count > 0 && order[0] == cur)
+            {
+                // the ones played lately to the left (the latest nearest), the rest of the library to the right
+                int played = shown.TakeWhile(i => rank.ContainsKey(i.VideoPath)).Count();
+                order = [.. order.Take(played).Skip(1).Reverse(), cur, .. order.Skip(played)];
+                start = played - 1;
+            }
         }
         var list = order.Select(IndexOf).ToList();
-        int start = list.Count > 1 && cur != null && order[0] == cur ? 1 : 0;
         var theme = ThemeService.Find(s.Theme) ?? ThemeService.Default;
         return new
         {

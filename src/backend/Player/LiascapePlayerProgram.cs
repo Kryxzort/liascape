@@ -453,6 +453,33 @@ public static class LiascapePlayerProgram
         return false;
     }
 
+    // The running rotation's play order as the player keeps it (`state.programs[]`): what plays, the history before it
+    // (oldest first) and what successive nexts play to the cycle's end (`upcoming`, the player's `Order::upcoming`).
+    // null with no rotation, no player or no answer. Read by the quick switcher's list (SwitcherOps.List).
+    public sealed record PlayOrder(string Path, List<string> Played, List<string> Upcoming, List<string> Cycle);
+    public static PlayOrder? CurrentPlayOrder()
+    {
+        var client = C;
+        if (!client.SocketExists) return null;
+        try
+        {
+            var st = client.Call("state", null, LiascapePlayerClient.QuickMs);
+            if (!st.TryGetProperty("programs", out var progs) || progs.ValueKind != JsonValueKind.Array) return null;
+            foreach (var pr in progs.EnumerateArray())
+            {
+                if (Str(pr, "id") != Id || Str(pr, "path") is not { Length: > 0 } path) continue;
+                List<string> Paths(string name) => pr.TryGetProperty(name, out var a) && a.ValueKind == JsonValueKind.Array
+                    ? [.. a.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString()!)]
+                    : [];
+                var history = Paths("history");
+                int hi = pr.TryGetProperty("history_index", out var h) && h.TryGetInt32(out var hv) ? hv : history.Count - 1;
+                return new PlayOrder(path, [.. history.Take(Math.Clamp(hi, 0, history.Count))], Paths("upcoming"), Paths("order"));
+            }
+        }
+        catch (LiascapePlayerException) { }
+        return null;
+    }
+
     // ---- keep ("keep playing this one" — `liascape toggle-loop-current`) -----------------------------------------------
     // The program's `keep` prop: no rotation away from the current item (it loops) until lifted. It lives in the player
     // (program.json — a player restart keeps it; a backend restart never touches it: Props/Reapply don't carry it); a
