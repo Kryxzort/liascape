@@ -20,6 +20,7 @@ const E = process.env;
 const U = E.LIASCAPE_URL;
 const { withToken, authHeaders } = require("./api-auth"); // the backend's API token (.claude/rules/backend/api.md § Security)
 const MO = require("./motion-off"); // motion off: only opacity changes, nothing moves, appear / leave fade
+const { thermalGate } = require("./thermal-gate"); // new cells wait while the system SSD is hot (test-ui-matrix.sh)
 const K = JSON.parse(E.LIASCAPE_CLIPS); // library videoPaths of k1..k4 (k4 is the short one)
 const OUT = E.LIASCAPE_OUT;
 const ONLY = E.LIASCAPE_ONLY ? new RegExp(E.LIASCAPE_ONLY) : null;
@@ -5293,6 +5294,7 @@ async function fuzzMain() {
   const plan = replay ? [{ run: 0, replay }] : [...Array(runs).keys()].filter((r) => !SHARD || r % SHARD[1] === SHARD[0]).map((run) => ({ run, seed, steps }));
   const results = [];
   for (const p of plan) {
+    await thermalGate(E.LIASCAPE_MATRIX_THERMAL_HOLD, SHARD ? SHARD[0] : 0);
     let r; const t0 = Date.now();
     try { r = await fuzzRun(p); } catch (e) { r = { seed: p.seed, run: p.run, result: "ERROR", sequence: [], steps: [], violations: [String((e && e.stack) || e)] }; }
     r.ms = Date.now() - t0;
@@ -5350,6 +5352,8 @@ app.whenReady().then(async () => {
   } else fs.writeFileSync(cellsFile, "");
   for (const [st, k] of list.slice(from)) {
     const name = `${st} × ${k}`;
+    // before the heartbeat: the per-cell limit doesn't count a wait for the drive to cool
+    await thermalGate(E.LIASCAPE_MATRIX_THERMAL_HOLD, SHARD ? SHARD[0] : 0);
     let r; const t0 = Date.now();
     heartbeat(name, "start");
     try { r = await runCell(st, k); } catch (e) { r = { state: st, control: k, result: "ERROR", violations: [String(e && e.stack || e)] }; }

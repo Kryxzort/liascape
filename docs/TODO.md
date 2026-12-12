@@ -168,6 +168,12 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        `app/ui/package-lock.json` gains a tool the lint runs (Knip), every older worktree's landing fails "knip: command
        not found". After the rebase, run `npm ci` in `app/ui` and `app/shell` when their lock files changed. Guard: a
        case in `scripts/test-land-agent.sh`.
+52. [ ] The test lock keeps the system SSD cool through the rest of the long runs: the UI matrix's probe-matrix cells
+       and fuzz runs wait at the drive's gate (`app/shell/thermal-gate.js`), but the other probes' cells (`--probe
+       probe-<area>.js`, whole probes in a landing) and the player suite (`scripts/test-player.sh`, one nextest batch) are
+       checked only when they take the lock. Give each probe's cell loop the same gate; for nextest find a point between
+       tests that nextest's slow-timeout doesn't count (a wait inside a test's process would be killed as a hang).
+       Guard: cases in `scripts/test-lock-thermal.sh`.
 
 ## Ready-to-do backlog (owner, 2026-11-16: next after Queued; each gets a short brainstorm before it starts)
 - [ ] **Multi-monitor management** (per-monitor wallpapers, user-facing; none of it built): UI assignment, per-output
