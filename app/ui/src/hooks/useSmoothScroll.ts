@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, type RefCallback, type RefObject } from "react";
 import { useMotion } from "../components/motion";
+import { glideSpeed, scrollingFast } from "../components/fastScroll";
 
 // Smooth wheel scrolling: wheel adds velocity; a rAF loop eases the offset with friction decay →
 // momentum scrolling (the native Electron scroll is instant). Skips inputs/sliders so spinners keep
@@ -65,7 +66,8 @@ function bind(el: HTMLElement, axis: "y" | "x", motionOn: () => boolean): () => 
     const dt = last ? Math.min(t - last, 64) : 16;
     last = t;
     velocity *= Math.pow(FRICTION, dt / 16);
-    if (Math.abs(velocity) < STOP) { animating = false; velocity = 0; return; }
+    if (Math.abs(velocity) < STOP) { animating = false; velocity = 0; glideSpeed(el, 0); return; }
+    glideSpeed(el, Math.abs(velocity) / 16); // a fast glide holds its cards still (components/fastScroll.ts)
     if (stale) measure();
     const cur = axis === "x" ? el.scrollLeft : el.scrollTop;
     const n = Math.min(max, Math.max(0, cur + velocity * (dt / 16)));
@@ -73,7 +75,7 @@ function bind(el: HTMLElement, axis: "y" | "x", motionOn: () => boolean): () => 
     if (axis === "x") el.scrollLeft = n; else el.scrollTop = n;
     requestAnimationFrame(frame);
   };
-  const halt = () => { animating = false; velocity = 0; };
+  const halt = () => { animating = false; velocity = 0; glideSpeed(el, 0); };
 
   const onWheel = (e: WheelEvent) => {
     if (e.ctrlKey) return; // zoom / pinch: not a scroll
@@ -92,8 +94,26 @@ function bind(el: HTMLElement, axis: "y" | "x", motionOn: () => boolean): () => 
     if (!animating) { animating = true; last = 0; requestAnimationFrame(frame); }
   };
 
+  // a press during a fast glide stops it and does nothing else: the cards don't take the pointer meanwhile
+  // (components/fastScroll.ts), so the press and its click would reach the list's background (a marquee, the selection
+  // cleared). Guard: probe-layout perf:glideHold
+  let swallowClick = false;
+  const onDown = (e: PointerEvent) => {
+    swallowClick = false;
+    if (!scrollingFast(el)) return;
+    halt();
+    swallowClick = true;
+    e.preventDefault(); e.stopPropagation();
+  };
+  const onClick = (e: MouseEvent) => { if (swallowClick) { swallowClick = false; e.preventDefault(); e.stopPropagation(); } };
+
   el.addEventListener("wheel", onWheel, { passive: false });
-  return () => { halt(); ro.disconnect(); el.removeEventListener("wheel", onWheel); };
+  el.addEventListener("pointerdown", onDown, true);
+  el.addEventListener("click", onClick, true);
+  return () => {
+    halt(); ro.disconnect();
+    el.removeEventListener("wheel", onWheel); el.removeEventListener("pointerdown", onDown, true); el.removeEventListener("click", onClick, true);
+  };
 }
 
 // Returns the ref to put on the scroll element (it also fills `ref`, for the caller's other hooks). It binds whenever

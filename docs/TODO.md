@@ -282,14 +282,20 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
 - [ ] `scripts/test-switcher.sh` § pick fails "the library isn't under /tmp: the relative path proves nothing" on every
       run: its temp root is in `/dev/shm` now (`scripts/test-tmp.sh`), so the check that a relative path sent to
       `/switcher/pick` is refused never runs. Name a real wallpaper relative to the folder `serve` runs in instead.
-- [ ] The Library's scroll still misses frames in bursts: wheeling the grid (`node scripts/bench-live-ui.mjs libscroll`,
-      agent window at 144 Hz, ~45 preview clips playing, shipped build) now shows a new page state every 6.9 ms (one
-      frame) at the median, but its p95 is 21–28 ms, and `--profile typical` takes ~60 ms a frame against 16.7 ms. In
-      about a quarter of the glide's frames Chromium lays out all ~200 compositor layers again (Layerize, ~10 ms; on
-      typical ~13 ms): each preview video is a layer, the card content over it another, the playlist bar's items one
-      each; it runs whenever cards come into content-visibility range (~21 layout objects each) or a preview mounts.
-      The page's IntersectionObservers cost ~2 ms more each frame (a shared observer for the cards' two watchers
-      measured no gain). Get the p95 and the typical profile to a frame.
+- [ ] The Library's scroll still misses frames on a slower PC: a fast wheel glide now holds the cards still
+      (`app/ui/src/components/fastScroll.ts`: no preview mounts or drops, no hover, the on-screen watchers paused), which
+      cut Chromium's full re-layout of the ~200 compositor layers (Layerize) from ~300 to ~125 per `libscroll` glide
+      (p95 at 147 Hz 17–21 → 10.4 ms). `--profile typical` still takes ~28 ms a frame at the median and ~95 ms at p95
+      against 16.7 ms, with ~90–100 Layerizes over 3 ms per glide. What is left in a fast glide: cards entering
+      content-visibility range (each a new paint chunk: a full Layerize, ~2–6 per quarter second), the
+      content-visibility observer's intersections each frame, and the hover's own cost once the glide slows.
+- [ ] Hovering a Library or Browse card lays out every compositor layer again on each frame of its glow's fade: `.card`
+      transitions `box-shadow` (a blur radius growing, against `.claude/rules/ui/design.md` § Performance), which changes
+      the card's painted bounds every frame (~29 full Layerizes per hover at 144 Hz, 3–8 ms each with previews playing).
+      Fade a static glow on opacity instead, with the same look.
+- [ ] A touchpad's scroll (native, not the wheel glide) still mounts and drops preview videos as cards pass, and
+      hovers them: hold the cards still while it scrolls fast too (`fastScroll.ts` reads only the glide's own speed; a
+      native scroll needs a speed measured without a layout read in its scroll event).
 - [ ] A matrix cell that hangs: twice a shard's probe sat in one cell (`scene × sceneProp:restart` for 30 min; 90 min
       after `single × pause:appBg`, next in order `single × load:duringRestart`, ignoring SIGTERM), neither reproduced
       alone. The runner now names a hung cell as an ERROR with its last phase and log lines: read that the next time it

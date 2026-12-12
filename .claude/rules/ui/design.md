@@ -69,6 +69,10 @@ the floor; a new element is designed to delight within the toggles and the frame
 - A grid's scroller (`.lib-scroll`, `.br-scroll`) is composited (`will-change: scroll-position`): a transparent scroller at
   device scale 1 isn't otherwise (Chromium keeps LCD text for it), so each glide frame repainted the grid and laid out every
   preview's layer again (Layerize). Guard: probe-layout `perf:gridScroll`, `perf:gridScroll:browse`.
+- A fast wheel glide holds a grid's cards still (`app/ui/src/components/fastScroll.ts`, from ~a screen a second until it
+  slows to half that): no preview starts or stops (the on-screen observers of `autoplay.ts` and `previewQueue.ts` pause) and
+  no card takes the pointer (`.glide-fast`). Each video mounted or dropped and each hover's glow laid every compositor layer
+  out again. Guard: probe-layout `perf:glideHold`.
 - No compositing layer per card at rest (`will-change` on a card's part only while its card is hovered, as `.dl-btn`): each
   is a paint chunk Layerize sorts on every frame a picture lands or a gif steps. Guard: matrix `browse:cardLayers`.
 - Animate transform / opacity / filter only. Glow is a static shadow toggled by state (pulse via opacity on a composited layer); never animate a blur radius. No `backdrop-filter: blur`.
@@ -92,7 +96,7 @@ the floor; a new element is designed to delight within the toggles and the frame
 - A Settings row whose only control is a checkbox/radio is a `<label>` (click anywhere ticks it).
 - A missing dependency shows a `WarnIcon` on its row (`components/FeatureWarn.tsx`); the control stays usable.
 - The password field in `components/SteamPasswordModal.tsx` is uncontrolled: read once on submit, emptied, never in React state or the store.
-- Smooth wheel scrolling: every `.scroll` container and the playlist bar row takes the ref `useSmoothScroll(ref, axis)` returns (it fills `ref` too, and binds whenever the element appears); notched wheels glide, touchpads and motion off scroll natively. Never set `scrollbar-width` / `scrollbar-color` (Chromium then ignores `::-webkit-scrollbar`).
+- Smooth wheel scrolling: every `.scroll` container and the playlist bar row takes the ref `useSmoothScroll(ref, axis)` returns (it fills `ref` too, and binds whenever the element appears); notched wheels glide, touchpads and motion off scroll natively. A press during a fast glide stops it and reaches nothing else (its cards are out of hit testing then, so it would land on the grid's background: a marquee, the selection cleared; `app/ui/src/components/fastScroll.ts`). Never set `scrollbar-width` / `scrollbar-color` (Chromium then ignores `::-webkit-scrollbar`).
 - Settings levels: a row's level comes from `LEVEL_OF_KEY` in `src/settingsLevel.ts` (or `Row`'s `lv`); hidden settings stay saved and live. Tests find rows by label (`m.row(label)`), so a rename updates `app/shell/probe-*.js` too.
 
 ## Settings words (names and hints)

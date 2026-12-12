@@ -92,6 +92,9 @@
 //   perf:gridScroll[:browse] the Library's (Browse's) grid scrolls on the compositor: its scroller is composited
 //                         (OverflowScrolling, Chromium's own reason) while a wheel notch glides it; prints the reasons, the
 //                         frames the glide moved and the grid's repaints
+//   perf:glideHold        while a fast wheel glide moves the Library (autoplaying previews, the pointer resting on a card) no
+//                         preview <video> mounts or drops and no card takes the pointer; a press stops the glide and reaches
+//                         nothing; once it slows every card on screen plays (components/fastScroll.ts)
 //   grid:boot[:wide]      booted straight into a Square (1:1) / widescreen (16:9) Library (its items and the settings arrive
 //                         after mount): the column fit binds (the grid has a fitted --cols, a resize refits it) and the first
 //                         column count painted with cards is the final one (no stylesheet default, no other aspect's fit first)
@@ -2163,6 +2166,83 @@ app.whenReady().then(async () => {
         });
       });
     }
+
+    // A fast wheel glide holds the Library's cards still (components/fastScroll.ts): while it moves the grid faster than about
+    // a screen a second no preview <video> mounts or drops and no card takes the pointer resting over the grid, and a press
+    // stops the glide without reaching the grid; once it slows, the cards on screen play. Each video mounted or dropped and
+    // each hover's glow made Chromium lay out every compositor layer again (Layerize): the bursts of missed frames.
+    await cell("perf:glideHold", async () => {
+      const v = [];
+      await perfSetup();
+      await setSettings({ previewNotHovered: ["gif", "video", "image"], liveWallpaperBehindAllTabs: false });
+      await win.loadURL(withToken(U + "/")); // the open page doesn't see a /settings POST
+      for (let i = 0; i < 100; i++) { if (await js(`document.querySelectorAll('.lib-scroll .card.lib').length`) >= PERF_N) break; await sleep(100); }
+      await js(PAGE);
+      await resize(1400, 900);
+      await tab("Library");
+      const VIDS = `(() => { const sc = document.querySelector(".lib-scroll"), r = sc.getBoundingClientRect();
+        const on = [...sc.querySelectorAll(".card.lib")].filter((c) => { const b = c.getBoundingClientRect(); return b.top >= r.top && b.bottom <= r.bottom; });
+        return { on: on.length, video: on.filter((c) => c.querySelector("video")).length }; })()`;
+      // the pointer on the card nearest the grid's middle (its column's centre: the rows pass under it as the grid glides)
+      const at = await js(`(() => { const sc = document.querySelector(".lib-scroll"); sc.scrollTop = 0; const b = sc.getBoundingClientRect();
+        const mx = b.x + b.width / 2, my = b.y + b.height / 2; let best = null, d = Infinity;
+        for (const c of sc.querySelectorAll(".card.lib")) { const r = c.getBoundingClientRect(); const dd = Math.hypot(r.x + r.width / 2 - mx, r.y + r.height / 2 - my); if (dd < d) { d = dd; best = r; } }
+        return { x: Math.round(best.x + best.width / 2), y: Math.round(best.y + best.height / 2), room: sc.scrollHeight - sc.clientHeight }; })()`);
+      let before = null;
+      for (let w = 0; w < 80; w++) { before = await js(VIDS); if (before.on && before.video === before.on) break; await sleep(100); }
+      if (!before.video) return [`no card on screen plays its preview before the glide (${JSON.stringify(before)}) — proved nothing`];
+      win.webContents.sendInputEvent({ type: "mouseMove", x: at.x, y: at.y }); await sleep(400);
+      const hovered = await js(`!!document.querySelector(".lib-scroll .thumb-wrap:hover")`);
+      await js(`(() => { const sc = document.querySelector(".lib-scroll"); const g = window.__gh = { s: [], m: [], o: [], clicks: 0 }; let last = null;
+        // the card the pointer rests on when the glide starts: its own hover preview hands back to its clip once the glide
+        // takes the pointer away (meant), so its <video>s aren't counted
+        const h0 = sc.querySelector(".thumb-wrap:hover");
+        const tick = () => { if (window.__gh !== g) return; g.s.push([performance.now(), sc.scrollTop]); requestAnimationFrame(tick); }; requestAnimationFrame(tick);
+        g.mo = new MutationObserver((rs) => { const t = performance.now(); for (const r of rs) { if (h0?.contains(r.target)) continue; for (const n of r.addedNodes) if (n.nodeName === "VIDEO") g.m.push([t, 1]); for (const n of r.removedNodes) if (n.nodeName === "VIDEO") g.m.push([t, -1]); } });
+        g.mo.observe(sc, { childList: true, subtree: true });
+        sc.addEventListener("mouseover", (e) => { const w = e.target.closest?.(".thumb-wrap"); if (w && w !== last) { last = w; g.o.push(performance.now()); } }, true);
+        addEventListener("click", () => { if (window.__gh === g) g.clicks++; }); })()`);
+      const notches = async (n) => { for (let i = 0; i < n; i++) { win.webContents.sendInputEvent({ type: "mouseWheel", x: at.x, y: at.y, canScroll: true, deltaX: 0, deltaY: -120, wheelTicksX: 0, wheelTicksY: -1, hasPreciseScrollingDeltas: false }); await sleep(30); } };
+      await notches(10);
+      await sleep(3000);
+      // a second fast glide, pressed mid-way: it stops there and the press reaches nothing
+      await notches(8);
+      await sleep(350);
+      const pressAt = await js(`performance.now()`);
+      win.webContents.sendInputEvent({ type: "mouseDown", x: at.x, y: at.y, button: "left", clickCount: 1 });
+      await sleep(60);
+      win.webContents.sendInputEvent({ type: "mouseUp", x: at.x, y: at.y, button: "left", clickCount: 1 });
+      await sleep(600);
+      const g = await js(`(() => { const g = window.__gh; g.mo.disconnect(); window.__gh = null; return { s: g.s, m: g.m, o: g.o, clicks: g.clicks }; })()`);
+      let after = null;
+      for (let w = 0; w < 80; w++) { after = await js(VIDS); if (after.on && after.video === after.on) break; await sleep(100); }
+      win.webContents.sendInputEvent({ type: "mouseMove", x: 2, y: 2 });
+      await js(`document.querySelector(".lib-scroll").scrollTop = 0`);
+      // the stretches the grid moved faster than FAST (px per ms over the last WIN ms: a frame the page missed doesn't cut
+      // one short; the glide holds from 1 and lets go below 0.5), each less its first LAG ms (an intersection seen just
+      // before the glide got fast is told a frame later)
+      const FAST = 1.5, LAG = 120, WIN = 40;
+      const runs = []; let cur = null;
+      for (let i = 1, j = 0; i < g.s.length; i++) {
+        const [t, y] = g.s[i];
+        while (j < i - 1 && t - g.s[j + 1][0] >= WIN) j++;
+        const [t0, y0] = g.s[j], [tp, yp] = g.s[i - 1];
+        if (t < pressAt && t > t0 && Math.abs(y - y0) / (t - t0) >= FAST) { if (!cur) runs.push(cur = { from: tp, to: t, px: 0 }); cur.to = t; cur.px += Math.abs(y - yp); } else cur = null;
+      }
+      const inFast = (t) => runs.some((r) => t >= r.from + LAG && t <= r.to);
+      const fastMs = runs.reduce((a, r) => a + Math.max(0, r.to - r.from - LAG), 0), fastPx = runs.reduce((a, r) => a + r.px, 0);
+      const mounts = g.m.filter(([t]) => inFast(t)), overs = g.o.filter(inFast);
+      const yPress = g.s.filter(([t]) => t <= pressAt + 100).at(-1)?.[1], moved = g.s.filter(([t]) => t > pressAt + 100).map(([, y]) => y).filter((y) => y !== yPress);
+      console.log(`        ${runs.length} fast stretches, ${fastMs.toFixed(0)} ms, ${fastPx.toFixed(0)} px (room ${at.room}); in them ${mounts.filter(([, d]) => d > 0).length} videos mounted, ${mounts.filter(([, d]) => d < 0).length} dropped, ${overs.length} cards hovered; all through ${g.m.length} video changes, ${g.o.length} hovers; the press: ${moved.length} frames moved after it, ${g.clicks} clicks reached the page; on screen before ${JSON.stringify(before)}, after ${JSON.stringify(after)}`);
+      if (fastMs < 300 || fastPx < 600) return [`the glide moved fast for ${fastMs.toFixed(0)} ms, ${fastPx.toFixed(0)} px (≥ 300 ms and 600 px needed) — proved nothing`];
+      if (!hovered) v.push("the pointer wasn't over a card before the glide — the hover check proved nothing");
+      if (mounts.length) v.push(`${mounts.length} preview videos mounted or dropped while the glide moved fast (none: they wait until it slows)`);
+      if (overs.length) v.push(`${overs.length} cards took the resting pointer while the glide moved fast (none until it slows)`);
+      if (moved.length) v.push(`a press during the fast glide didn't stop it: ${moved.length} frames moved after it`);
+      if (g.clicks) v.push(`a press during the fast glide reached the page (${g.clicks} clicks): it only stops the glide`);
+      if (after.video < after.on) v.push(`after the glide only ${after.video} of the ${after.on} cards on screen play their preview`);
+      return v;
+    });
 
     // ---- the grid's column fit (hooks/useGridFit.ts) ----
     for (const [name, aspect] of [["grid:boot", "1:1"], ["grid:boot:wide", "16:9"]]) await cell(name, async () => {

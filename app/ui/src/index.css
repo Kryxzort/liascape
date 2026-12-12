@@ -243,6 +243,8 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
    144 Hz frame on a Library of playing previews. Composited, a frame moves the painted grid. Card text over a preview is
    composited (grey-antialiased) either way. Guard: probe-layout perf:gridScroll, perf:gridScroll:browse */
 .lib-scroll, .br-scroll { will-change: scroll-position; }
+/* PERF: no card a fast glide moves takes the pointer until it slows (components/fastScroll.ts) */
+:is(.lib-scroll, .br-scroll).glide-fast > * { pointer-events: none; }
 /* --cols is set per scroll container by useGridFit (derived from window size + target count + aspect)
    so visible count stays ~constant on resize while cards keep --thumb-aspect. */
 /* positioned: a card leaving is pinned inside it where it was while it fades out (hooks/usePresence.ts) */

@@ -1,5 +1,6 @@
 import { useEffect, type RefObject } from "react";
 import { previewsSeen, type PreviewsSeen } from "../api/client";
+import { holdWhileFast, scrollingFast } from "./fastScroll";
 
 // What the backend needs to make every library card's previews ahead of the card (Web/PreviewBackfill.cs): which cards are on
 // screen now (they go first), the item open in the sidebar (before them), the Library's order (the rest follow it) and a
@@ -36,9 +37,13 @@ function send() {
   });
 }
 
-// PERF: one observer for every card; its entries carry their boxes, so nothing here reads layout
+// PERF: one observer for every card; its entries carry their boxes, so nothing here reads layout. It stops watching while a
+// wheel glide moves a list fast (a scroll sends only once it stops anyway) and watches every card again once it slows
+// (components/fastScroll.ts)
 function observer(): IntersectionObserver {
-  return io ??= new IntersectionObserver((es) => {
+  if (io) return io;
+  holdWhileFast({ start: () => io!.disconnect(), end: () => { for (const el of pathOf.keys()) io!.observe(el); } });
+  return io = new IntersectionObserver((es) => {
     let moved = false;
     for (const e of es) {
       const p = pathOf.get(e.target);
@@ -61,7 +66,8 @@ export function useSeenCard(ref: RefObject<Element | null>, path: string) {
     const el = ref.current;
     if (!el) return;
     pathOf.set(el, path);
-    observer().observe(el);
+    const o = observer();
+    if (!scrollingFast()) o.observe(el);
     return () => {
       io?.unobserve(el);
       pathOf.delete(el);
