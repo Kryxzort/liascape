@@ -253,10 +253,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       name it) or the screenshot portal, then blur it as on wlroots (`src/player/src/bin/liascape-switcher/wl.rs`).
 - [ ] The quick switcher's search takes keys through xkbcommon (dead keys and compose work) but no input method, so a
       Japanese or Chinese title can't be typed: add `zwp_text_input_v3` (the compositor's IME) to it.
-- [ ] The quick switcher draws titles glyph by glyph without shaping: an Arabic or Hebrew title comes out unjoined and
-      left to right, and scripts that need shaping (Devanagari, Thai) look wrong. Shape each run (`rustybuzz`) in its
-      bidi order (`unicode-bidi`) before rasterizing, and measure the width and the "…" cut from the shaped glyphs
-      (`src/player/src/bin/liascape-switcher/text.rs` `label`).
 - [ ] The Library's scroll misses most of its frames with nothing else running: wheeling the grid (`node
       scripts/bench-live-ui.mjs libscroll`, agent window at 144 Hz, ~50 preview clips playing) shows a new page state
       every ~17 ms on the shipped build (~21 ms on Vite dev) against a 6.9 ms frame, ~80 ms on `--profile typical`

@@ -1,13 +1,18 @@
 //! The switcher's words: the fonts the app's own text uses (`Inter, system-ui, sans-serif`, as
 //! `app/ui/src/index.css` asks for them), found through fontconfig like any desktop app, with fontconfig's own
-//! fallbacks for what Inter lacks (a Japanese or Chinese title). Each label is rasterized on the CPU (ab_glyph) into
-//! a coverage bitmap plus its blurred copy: the drop shadow that keeps text over a picture readable (the UI's
+//! fallbacks for what Inter lacks (a Japanese or Chinese title). A title is split into bidi runs (`unicode-bidi`),
+//! each run into stretches of one face, and each stretch shaped (`rustybuzz`) before it is rasterized on the CPU
+//! (ab_glyph) into a coverage bitmap plus its blurred copy: the drop shadow that keeps text over a picture readable (the UI's
 //! `filter: drop-shadow(0 0 3.5px #000)` over the live wallpaper).
 
 use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 
+use std::ops::Range;
+
 use ab_glyph::{Font, FontRef, GlyphId, PxScale, ScaleFont, VariableFont, point};
+use rustybuzz as hb;
+use unicode_bidi::BidiInfo;
 
 #[repr(C)]
 struct FcFontSet {
@@ -67,10 +72,19 @@ struct Candidate {
     charset: *const c_void,
 }
 
+/// A face the rasterizer reads and, once a title needs shaping, the shaper's view of the same mapped bytes.
+struct Loaded {
+    font: FontRef<'static>,
+    data: &'static [u8],
+    /// `None` until first asked for; then `Some(None)` when rustybuzz can't read the face. Built lazily so loading a
+    /// 20-40 MB fallback face stays the few pages `map` promises.
+    shaper: Option<Option<hb::Face<'static>>>,
+}
+
 struct Chain {
     weight: Weight,
     cands: Vec<Candidate>,
-    loaded: HashMap<usize, Option<FontRef<'static>>>,
+    loaded: HashMap<usize, Option<Loaded>>,
 }
 
 /// Every font chain the labels use, one per weight, its faces loaded as they are first needed.
@@ -158,7 +172,7 @@ impl Fonts {
 }
 
 impl Chain {
-    fn face(&mut self, i: usize) -> Option<&FontRef<'static>> {
+    fn loaded(&mut self, i: usize) -> Option<&mut Loaded> {
         let weight = self.weight.css();
         let cand = self.cands.get(i)?;
         self.loaded
@@ -171,16 +185,48 @@ impl Chain {
                 };
                 // a variable font (Inter's own): its weight axis; a static one ignores it
                 f.set_variation(b"wght", weight);
+                Some(Loaded {
+                    font: f,
+                    data,
+                    shaper: None,
+                })
+            })
+            .as_mut()
+    }
+
+    fn face(&mut self, i: usize) -> Option<&FontRef<'static>> {
+        self.loaded(i).map(|l| &l.font)
+    }
+
+    /// The shaper's view of face `i`, on the same weight axis as the rasterizer's.
+    fn shaper(&mut self, i: usize) -> Option<&hb::Face<'static>> {
+        let weight = self.weight.css();
+        let index = self.cands.get(i)?.index;
+        let l = self.loaded(i)?;
+        l.shaper
+            .get_or_insert_with(|| {
+                let mut f = hb::Face::from_slice(l.data, index)?;
+                f.set_variations(&[hb::Variation {
+                    tag: hb::ttf_parser::Tag::from_bytes(b"wght"),
+                    value: weight,
+                }]);
                 Some(f)
             })
             .as_ref()
     }
 
+    /// Font units to pixels for face `i` at a CSS font size of `px`.
+    fn unit_px(&mut self, i: usize, px: f32) -> f32 {
+        px / self.face(i).and_then(|f| f.units_per_em()).unwrap_or(1000.0)
+    }
+
+    fn covers(&mut self, i: usize, c: char) -> bool {
+        self.face(i).is_some_and(|f| f.glyph_id(c) != GlyphId(0))
+    }
+
     /// Which face draws `c`: the first in fontconfig's order that has it, else none.
     fn face_for(&mut self, c: char) -> Option<usize> {
-        if let Some(f) = self.face(0)
-            && f.glyph_id(c) != GlyphId(0)
-        {
+        if self.covers(0, c) {
             return Some(0);
         }
         for i in 1..self.cands.len() {
@@ -188,14 +234,213 @@ impl Chain {
             if self.cands[i].charset.is_null() || unsafe { FcCharSetHasChar(self.cands[i].charset, c as u32) } == 0 {
                 continue;
             }
-            if let Some(f) = self.face(i)
-                && f.glyph_id(c) != GlyphId(0)
-            {
+            if self.covers(i, c) {
                 return Some(i);
             }
         }
         None
     }
+}
+
+/// A glyph placed on the line, in pixels: its face, id, advance and offsets from the pen (y up).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Placed {
+    face: usize,
+    id: u16,
+    adv: f32,
+    dx: f32,
+    dy: f32,
+}
+
+/// A shaped line, glyphs in visual order left to right.
+struct Line {
+    glyphs: Vec<Placed>,
+    /// Where every cluster starts, as a byte offset into the text that was shaped (any order).
+    clusters: Vec<usize>,
+}
+
+impl Line {
+    fn width(&self) -> f32 {
+        self.glyphs.iter().map(|g| g.adv).sum()
+    }
+}
+
+/// The text's bidi runs in visual order, each with whether it runs right to left (unicode-bidi's own paragraph
+/// direction from the first strong character, as a browser's `dir=auto`).
+fn bidi_runs(text: &str) -> Vec<(Range<usize>, bool)> {
+    let info = BidiInfo::new(text, None);
+    let mut out = Vec::new();
+    for para in &info.paragraphs {
+        let (levels, runs) = info.visual_runs(para, para.range.clone());
+        for run in runs {
+            let rtl = levels[run.start].is_rtl();
+            out.push((run, rtl));
+        }
+    }
+    out
+}
+
+/// Characters no font draws but that steer shaping (joiners, bidi marks, variation selectors): they stay in the
+/// stretch they are in, the shaper hides them.
+fn ignorable(c: char) -> bool {
+    matches!(c,
+        '\u{AD}' | '\u{34F}' | '\u{61C}' | '\u{180B}'..='\u{180F}' | '\u{200B}'..='\u{200F}'
+        | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}'
+        | '\u{E0100}'..='\u{E01EF}')
+}
+
+/// Characters that take the face of the stretch they follow when it has them, so a space or a hyphen inside a title
+/// doesn't cut one script's word into pieces shaped apart.
+fn sticky(c: char) -> bool {
+    c.is_whitespace() || c.is_ascii_punctuation() || c == '\u{25CC}'
+}
+
+/// Split `range` of `text` into stretches drawn by one face, in logical order. A character no font has is left out
+/// (and ends its stretch: it is never drawn as a box).
+fn face_runs(chain: &mut Chain, text: &str, range: Range<usize>) -> Vec<(usize, Range<usize>)> {
+    let mut out: Vec<(usize, Range<usize>)> = Vec::new();
+    let mut open = false; // whether the last stretch still touches the next character
+    for (i, c) in text[range.clone()].char_indices() {
+        let at = range.start + i;
+        let cur = out.last().map(|r| r.0).filter(|_| open);
+        let face = if ignorable(c) {
+            cur
+        } else if sticky(c) && cur.is_some_and(|f| chain.covers(f, c)) {
+            cur
+        } else {
+            chain.face_for(c)
+        };
+        let Some(face) = face else {
+            open = false;
+            continue;
+        };
+        match out.last_mut() {
+            Some(last) if open && last.0 == face => last.1.end = at + c.len_utf8(),
+            _ => out.push((face, at..at + c.len_utf8())),
+        }
+        open = true;
+    }
+    out
+}
+
+/// Shape one stretch of a single face and direction: glyphs in visual order (left to right), and the byte offset
+/// (into `seg`) each glyph's cluster starts at.
+fn shape_stretch(chain: &mut Chain, face: usize, seg: &str, rtl: bool, px: f32) -> (Vec<Placed>, Vec<usize>) {
+    let k = chain.unit_px(face, px);
+    let mut glyphs = Vec::new();
+    let mut clusters = Vec::new();
+    if let Some(shaper) = chain.shaper(face) {
+        let mut buf = hb::UnicodeBuffer::new();
+        buf.push_str(seg);
+        // the direction first: guessing only fills in what is not set
+        buf.set_direction(if rtl {
+            hb::Direction::RightToLeft
+        } else {
+            hb::Direction::LeftToRight
+        });
+        buf.guess_segment_properties();
+        let out = hb::shape(shaper, &[], buf);
+        for (info, pos) in out.glyph_infos().iter().zip(out.glyph_positions()) {
+            clusters.push(info.cluster as usize);
+            // glyph 0 is the font's box for what it lacks: draw nothing
+            if info.glyph_id != 0 {
+                glyphs.push(Placed {
+                    face,
+                    id: info.glyph_id as u16,
+                    adv: pos.x_advance as f32 * k,
+                    dx: pos.x_offset as f32 * k,
+                    dy: pos.y_offset as f32 * k,
+                });
+            }
+        }
+        return (glyphs, clusters);
+    }
+    // a face rustybuzz can't read: one glyph a character, as before shaping existed
+    let Some(f) = chain.face(face) else {
+        return (glyphs, clusters);
+    };
+    let s = f.as_scaled(PxScale::from(px * f.height_unscaled() / f.units_per_em().unwrap_or(1000.0)));
+    for (i, c) in seg.char_indices() {
+        let id = f.glyph_id(c);
+        clusters.push(i);
+        glyphs.push(Placed {
+            face,
+            id: id.0,
+            adv: s.h_advance(id),
+            dx: 0.0,
+            dy: 0.0,
+        });
+    }
+    if rtl {
+        glyphs.reverse();
+    }
+    (glyphs, clusters)
+}
+
+/// Shape `text` as one line at `px`: bidi runs in visual order, in each its face stretches, each shaped.
+fn shape_line(chain: &mut Chain, text: &str, px: f32) -> Line {
+    let mut line = Line {
+        glyphs: Vec::new(),
+        clusters: Vec::new(),
+    };
+    for (run, rtl) in bidi_runs(text) {
+        let mut stretches = face_runs(chain, text, run);
+        if rtl {
+            stretches.reverse(); // logical order -> left to right
+        }
+        for (face, range) in stretches {
+            let (g, c) = shape_stretch(chain, face, &text[range.clone()], rtl, px);
+            line.glyphs.extend(g);
+            line.clusters.extend(c.into_iter().map(|c| range.start + c));
+        }
+    }
+    line
+}
+
+/// The byte offsets of `text` a cut may fall at: where a cluster starts, never inside one (0 and the end excluded).
+fn cut_points(clusters: &[usize], len: usize) -> Vec<usize> {
+    let mut v: Vec<usize> = clusters.iter().copied().filter(|&c| c > 0 && c < len).collect();
+    v.sort_unstable();
+    v.dedup();
+    v
+}
+
+/// The largest of `points` (ascending) at which `fits` holds, or 0 when none does; `fits` is taken to hold up to
+/// some point and fail after it (a longer prefix is never narrower).
+fn largest_fitting(points: &[usize], mut fits: impl FnMut(usize) -> bool) -> usize {
+    let (mut lo, mut hi) = (0, points.len()); // points[..lo] fit, points[hi..] don't
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        if fits(points[mid]) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    if lo == 0 { 0 } else { points[lo - 1] }
+}
+
+/// `text` shaped as one line, cut with "…" when wider than `max_w`: the longest prefix, ending at a cluster start and
+/// without trailing spaces, whose shaped width with the "…" fits (the ellipsis is shaped with the prefix, so a joined
+/// script's last letter takes the form it has before it). Also how many bytes of `text` are kept.
+fn fit_line(chain: &mut Chain, text: &str, px: f32, max_w: f32) -> (Line, usize) {
+    let full = shape_line(chain, text, px);
+    if full.width() <= max_w || max_w <= 0.0 {
+        return (full, text.len());
+    }
+    let cut = |chain: &mut Chain, k: usize| -> (Line, usize) {
+        let kept = text[..k].trim_end();
+        let line = shape_line(chain, &format!("{kept}…"), px);
+        (line, kept.len())
+    };
+    let mut points = cut_points(&full.clusters, text.len());
+    points.retain(|&k| text.is_char_boundary(k));
+    let k = largest_fitting(&points, |k| {
+        let (l, _) = cut(chain, k);
+        l.width() <= max_w
+    });
+    let (line, kept) = cut(chain, k);
+    (line, kept)
 }
 
 /// A font file mapped read-only for the rest of the process, as FreeType maps fonts: a face then costs the pages its
@@ -243,7 +488,8 @@ pub struct Label {
 }
 
 /// Lay `text` out on one line at `px` (CSS px × the output's scale), cut with "…" past `max_w`, and rasterize it with a
-/// shadow blurred by `shadow` px (0 = none).
+/// shadow blurred by `shadow` px (0 = none). Each run is shaped in its bidi order (`shape_line`), so Arabic joins,
+/// Hebrew runs right to left and Indic clusters form; the width and the cut come from the shaped advances.
 pub fn label(fonts: &mut Fonts, text: &str, px: f32, weight: Weight, max_w: f32, shadow: f32) -> Label {
     let chain = fonts.chain(weight);
     let Some(primary) = chain.face(0) else {
@@ -261,51 +507,9 @@ pub fn label(fonts: &mut Fonts, text: &str, px: f32, weight: Weight, max_w: f32,
         let s = primary.as_scaled(PxScale::from(em_to_scale(primary)));
         (s.ascent(), s.descent())
     };
-    // (face, glyph, advance) for every char that some font draws
-    let mut glyphs: Vec<(usize, GlyphId, f32)> = Vec::new();
-    for c in text.chars().filter(|c| !c.is_control()) {
-        let Some(fi) = chain.face_for(c) else { continue };
-        let f = chain.face(fi).expect("loaded by face_for");
-        let s = f.as_scaled(PxScale::from(em_to_scale(f)));
-        let id = f.glyph_id(c);
-        glyphs.push((fi, id, s.h_advance(id)));
-    }
-    let width = |g: &[(usize, GlyphId, f32)], chain: &mut Chain| -> f32 {
-        let mut w = 0.0;
-        for (i, &(fi, id, adv)) in g.iter().enumerate() {
-            w += adv;
-            if let Some(&(fj, next, _)) = g.get(i + 1)
-                && fj == fi
-                && let Some(f) = chain.face(fi)
-            {
-                w += f.as_scaled(PxScale::from(em_to_scale(f))).kern(id, next);
-            }
-        }
-        w
-    };
-    let mut text_w = width(&glyphs, chain);
-    if text_w > max_w && max_w > 0.0 {
-        let ell = chain.face_for('…').map(|fi| {
-            let f = chain.face(fi).unwrap();
-            let id = f.glyph_id('…');
-            (fi, id, f.as_scaled(PxScale::from(em_to_scale(f))).h_advance(id))
-        });
-        let ell_w = ell.map(|e| e.2).unwrap_or(0.0);
-        while !glyphs.is_empty() && width(&glyphs, chain) + ell_w > max_w {
-            glyphs.pop();
-        }
-        // no space before the ellipsis
-        while glyphs
-            .last()
-            .is_some_and(|&(fi, id, _)| chain.face(fi).is_some_and(|f| f.glyph_id(' ') == id))
-        {
-            glyphs.pop();
-        }
-        if let Some(e) = ell {
-            glyphs.push(e);
-        }
-        text_w = width(&glyphs, chain);
-    }
+    let clean: String = text.chars().filter(|c| !c.is_control()).collect();
+    let (line, _) = fit_line(chain, &clean, px, max_w);
+    let text_w = line.width();
     let pad = if shadow > 0.0 {
         (shadow * 2.5).ceil() as u32 + 1
     } else {
@@ -316,11 +520,11 @@ pub fn label(fonts: &mut Fonts, text: &str, px: f32, weight: Weight, max_w: f32,
     let mut cov = vec![0u8; (w * h) as usize];
     let baseline = pad as f32 + ascent;
     let mut x = pad as f32;
-    for (i, &(fi, id, adv)) in glyphs.iter().enumerate() {
-        let f = chain.face(fi).expect("loaded");
+    for g in &line.glyphs {
+        let f = chain.face(g.face).expect("loaded");
         let scale = PxScale::from(em_to_scale(f));
-        let g = id.with_scale_and_position(scale, point(x, baseline));
-        if let Some(o) = f.outline_glyph(g) {
+        let at = point(x + g.dx, baseline - g.dy);
+        if let Some(o) = f.outline_glyph(GlyphId(g.id).with_scale_and_position(scale, at)) {
             let b = o.px_bounds();
             o.draw(|gx, gy, c| {
                 let (px_, py) = (b.min.x as i32 + gx as i32, b.min.y as i32 + gy as i32);
@@ -330,12 +534,7 @@ pub fn label(fonts: &mut Fonts, text: &str, px: f32, weight: Weight, max_w: f32,
                 }
             });
         }
-        x += adv;
-        if let Some(&(fj, next, _)) = glyphs.get(i + 1)
-            && fj == fi
-        {
-            x += f.as_scaled(scale).kern(id, next);
-        }
+        x += g.adv;
     }
     let shadow_map = if shadow > 0.0 {
         blur(&cov, w as usize, h as usize, shadow)
@@ -463,6 +662,226 @@ mod tests {
             return;
         }
         eprintln!("SKIP: no fallback face of 256 KiB or more that loads here");
+    }
+
+    /// The fonts of this machine when some face covers every character of `sample`; else a SKIP line and none.
+    fn fonts_for(sample: &str) -> Option<Fonts> {
+        let Ok(mut fonts) = Fonts::load() else {
+            eprintln!("SKIP: fontconfig names no font here");
+            return None;
+        };
+        let chain = fonts.chain(Weight::Regular);
+        if let Some(c) = sample.chars().find(|&c| chain.face_for(c).is_none()) {
+            eprintln!("SKIP: no font here has U+{:04X}", c as u32);
+            return None;
+        }
+        Some(fonts)
+    }
+
+    /// (face, glyph id) of `c` as a plain cmap lookup, no shaping.
+    fn cmap(chain: &mut Chain, c: char) -> (usize, u16) {
+        let fi = chain.face_for(c).expect("covered");
+        (fi, chain.face(fi).unwrap().glyph_id(c).0)
+    }
+
+    fn ids(line: &Line) -> Vec<(usize, u16)> {
+        line.glyphs.iter().map(|g| (g.face, g.id)).collect()
+    }
+
+    #[test]
+    fn bidi_runs_come_out_in_visual_order() {
+        assert_eq!(bidi_runs("abc"), vec![(0..3, false)]);
+        assert_eq!(bidi_runs("שלום"), vec![(0..8, true)]);
+        // a left to right paragraph with a Hebrew word: three runs, left to right as they read
+        assert_eq!(
+            bidi_runs("abc שלום def"),
+            vec![(0..4, false), (4..12, true), (12..16, false)]
+        );
+        // a right to left paragraph (its first strong character is Hebrew) with a Latin word at its end: the Latin
+        // run is drawn to the left of the Hebrew one
+        assert_eq!(bidi_runs("שלום abc"), vec![(9..12, false), (0..9, true)]);
+        assert!(bidi_runs("").is_empty());
+    }
+
+    #[test]
+    fn a_cut_falls_only_on_a_cluster_start() {
+        // glyph clusters as the shaper reports them: a ligature of two characters (4 bytes) shares one start
+        assert_eq!(cut_points(&[4, 0, 0, 8, 4], 12), vec![4, 8]);
+        assert_eq!(cut_points(&[0, 12, 3], 12), vec![3], "neither end is a cut");
+        assert!(cut_points(&[], 5).is_empty());
+    }
+
+    #[test]
+    fn the_largest_cut_that_fits_is_found() {
+        let points = [2, 5, 9, 14, 20];
+        for limit in 0..25 {
+            let got = largest_fitting(&points, |k| k <= limit);
+            let want = points.iter().copied().filter(|&k| k <= limit).max().unwrap_or(0);
+            assert_eq!(got, want, "limit {limit}");
+        }
+        assert_eq!(largest_fitting(&[], |_| true), 0);
+    }
+
+    #[test]
+    fn joiners_and_spaces_stay_in_their_stretch() {
+        assert!(ignorable('\u{200D}') && ignorable('\u{200C}') && ignorable('\u{200F}') && ignorable('\u{FE0F}'));
+        assert!(!ignorable('a') && !ignorable('ل'));
+        assert!(sticky(' ') && sticky('-') && !sticky('a') && !sticky('ل'));
+    }
+
+    #[test]
+    fn arabic_letters_join_and_ligate() {
+        let Some(mut fonts) = fonts_for("لاسلام") else { return };
+        let chain = fonts.chain(Weight::Regular);
+        // lam + alef is one ligature glyph in every Arabic font, never two letters side by side
+        let lam_alef = shape_line(chain, "لا", 32.0);
+        assert_eq!(lam_alef.glyphs.len(), 1, "one ligature glyph: {:?}", lam_alef.glyphs);
+        // the letters of a word take their joined forms: other glyphs than the isolated ones a cmap lookup gives,
+        // and right to left (the first letter is the rightmost glyph)
+        let word = shape_line(chain, "سلام", 32.0);
+        let isolated: Vec<_> = "سلام".chars().rev().map(|c| cmap(chain, c)).collect();
+        assert_ne!(ids(&word), isolated, "joined forms, not the isolated ones");
+        assert_ne!(word.glyphs.last().unwrap().id, isolated.last().unwrap().1, "the first letter takes its initial form");
+    }
+
+    #[test]
+    fn hebrew_is_laid_right_to_left() {
+        let Some(mut fonts) = fonts_for("אבג") else { return };
+        let chain = fonts.chain(Weight::Regular);
+        let line = shape_line(chain, "אבג", 32.0);
+        let want: Vec<_> = "גבא".chars().map(|c| cmap(chain, c)).collect();
+        assert_eq!(ids(&line), want, "the first letter is the rightmost glyph");
+        assert!(line.glyphs.iter().all(|g| g.adv > 0.0));
+    }
+
+    #[test]
+    fn a_mixed_title_follows_the_bidi_order() {
+        let Some(mut fonts) = fonts_for("abc אבג def") else { return };
+        let chain = fonts.chain(Weight::Regular);
+        let line = shape_line(chain, "abc אבג def", 32.0);
+        let want: Vec<_> = "abc גבא def".chars().map(|c| cmap(chain, c)).collect();
+        assert_eq!(ids(&line), want);
+        // and a right to left paragraph: the Latin word at its end sits on the left
+        let Some(_) = fonts_for("אבג abc") else { return };
+        let line = shape_line(chain, "אבג abc", 32.0);
+        let mut want: Vec<_> = "abc גבא".chars().map(|c| cmap(chain, c)).collect();
+        // the space between them belongs to the Hebrew run (the right to left paragraph's), so it takes that run's
+        // face when it has a space, which keeps the run's stretch whole
+        let hebrew = want[4].0;
+        if chain.covers(hebrew, ' ') {
+            want[3] = (hebrew, chain.face(hebrew).unwrap().glyph_id(' ').0);
+        }
+        assert_eq!(ids(&line), want);
+    }
+
+    #[test]
+    fn a_right_to_left_title_puts_its_first_word_on_the_right_and_its_ellipsis_on_the_left() {
+        for title in ["שלום עולם יפה ונהדר מאוד", "السلام عليكم ورحمة الله وبركاته"] {
+            let Some(mut fonts) = fonts_for(&format!("{title}…")) else { continue };
+            let chain = fonts.chain(Weight::Regular);
+            let px = 20.0;
+            let words: Vec<&str> = title.split(' ').collect();
+            let full = ids(&shape_line(chain, title, px));
+            let first = ids(&shape_line(chain, words[0], px));
+            let last = ids(&shape_line(chain, words[words.len() - 1], px));
+            // the line, left to right, starts with the last word and ends with the first
+            assert_eq!(full[..last.len()], last[..], "{title}: the last word is on the left");
+            assert_eq!(full[full.len() - first.len()..], first[..], "{title}: the first word is on the right");
+            // cut: the first words stay on the right and the ellipsis is the leftmost glyph
+            let max_w = shape_line(chain, title, px).width() * 0.6;
+            let (cut, kept) = fit_line(chain, title, px, max_w);
+            let cut = ids(&cut);
+            assert!(kept < title.len());
+            assert_eq!(cut[0], cmap(chain, '…'), "{title}: the ellipsis is the leftmost glyph");
+            assert_eq!(cut[cut.len() - first.len()..], first[..], "{title}: the first word is still on the right");
+        }
+    }
+
+    #[test]
+    fn clusters_are_byte_offsets_of_the_shaped_text() {
+        let Some(mut fonts) = fonts_for("אבג") else { return };
+        let chain = fonts.chain(Weight::Regular);
+        let line = shape_line(chain, "אבג", 32.0);
+        let mut c = line.clusters.clone();
+        c.sort_unstable();
+        assert_eq!(c, vec![0, 2, 4], "each letter is two bytes");
+    }
+
+    #[test]
+    fn the_label_is_as_wide_as_its_shaped_advances() {
+        let Some(mut fonts) = fonts_for("لا سلام abc אבג") else { return };
+        let title = "لا سلام abc אבג";
+        let want = shape_line(fonts.chain(Weight::Regular), title, 20.0).width();
+        let l = label(&mut fonts, title, 20.0, Weight::Regular, f32::MAX, 0.0);
+        assert!((l.text_w - want).abs() < 1e-3, "{} vs {want}", l.text_w);
+        assert!(l.w as f32 >= want, "the bitmap holds the whole line");
+    }
+
+    /// Cut `title` at several widths and check what the cut promises: it fits, ends in the ellipsis, keeps no space
+    /// before it, is the longest that fits, and falls on a cluster start (`step` is the bytes a cluster must be a
+    /// multiple of, 1 for none).
+    fn check_cuts(title: &str, step: usize) {
+        let mut fonts = fonts_for(&format!("{title}…")).expect("checked by the caller");
+        let chain = fonts.chain(Weight::Regular);
+        let px = 20.0;
+        let full = shape_line(chain, title, px);
+        let points = cut_points(&full.clusters, title.len());
+        let ell = cmap(chain, '…');
+        for tenth in 2..10 {
+            let max_w = full.width() * tenth as f32 / 10.0;
+            let (line, kept) = fit_line(chain, title, px, max_w);
+            assert!(line.width() <= max_w + 1e-3, "{title}: {} > {max_w}", line.width());
+            assert!(kept < title.len(), "{title}: cut at {tenth}/10");
+            assert!(kept % step == 0, "{title}: cut at byte {kept} splits a cluster");
+            assert!(kept == 0 || points.contains(&kept), "{title}: byte {kept} is not a cluster start");
+            assert_eq!(&title[..kept], title[..kept].trim_end(),"{title}: a space before the ellipsis");
+            let got = ids(&line);
+            assert!(
+                got.first() == Some(&ell) || got.last() == Some(&ell),
+                "{title}: the ellipsis is at the line's end edge"
+            );
+            // the longest cut: the next cluster start doesn't fit
+            if let Some(&next) = points.iter().find(|&&p| p > kept) {
+                let longer = shape_line(chain, &format!("{}…", title[..next].trim_end()), px);
+                assert!(
+                    longer.width() > max_w || title[..next].trim_end().len() == kept,
+                    "{title}: byte {next} would fit in {max_w}"
+                );
+            }
+        }
+        // wide enough: nothing is cut
+        let (line, kept) = fit_line(chain, title, px, full.width() + 1.0);
+        assert_eq!((kept, line.glyphs.len()), (title.len(), full.glyphs.len()));
+    }
+
+    #[test]
+    fn a_latin_title_is_cut_with_an_ellipsis() {
+        let t = "Hello wonderful world of wallpapers";
+        if fonts_for(t).is_some() {
+            check_cuts(t, 1);
+        }
+    }
+
+    #[test]
+    fn an_arabic_cut_never_splits_a_ligature() {
+        // every pair is a lam-alef ligature: a cut between its letters would split a cluster of 4 bytes
+        let t = "لالالالالالالالا";
+        if fonts_for(&format!("{t}…")).is_some() {
+            check_cuts(t, 4);
+        }
+        let t = "السلام عليكم ورحمة الله وبركاته";
+        if fonts_for(&format!("{t}…")).is_some() {
+            check_cuts(t, 1);
+        }
+    }
+
+    #[test]
+    fn indic_and_thai_titles_are_cut_between_clusters() {
+        for t in ["क्षत्रिय क्षत्रिय क्षत्रिय", "ที่นี่คือบ้านของฉันที่นี่"] {
+            if fonts_for(&format!("{t}…")).is_some() {
+                check_cuts(t, 1);
+            }
+        }
     }
 
     #[test]
