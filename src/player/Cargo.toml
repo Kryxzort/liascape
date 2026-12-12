@@ -41,6 +41,9 @@ wayland-egl = "0.32.11"
 smithay-client-toolkit = { version = "0.21.1", default-features = false, features = ["calloop", "xkbcommon"] }
 # the switcher's text (variable fonts: Inter's weights), rasterized on the CPU
 ab_glyph = { version = "0.2.32", features = ["variable-fonts"] }
+# shaping (joined Arabic, Indic clusters, GPOS kerning) of the runs unicode-bidi orders; both pure Rust
+rustybuzz = "0.20"
+unicode-bidi = "0.3"
 zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
 
 [build-dependencies]

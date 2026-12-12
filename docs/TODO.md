@@ -242,10 +242,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       name it) or the screenshot portal, then blur it as on wlroots (`src/player/src/bin/liascape-switcher/wl.rs`).
 - [ ] The quick switcher's search takes keys through xkbcommon (dead keys and compose work) but no input method, so a
       Japanese or Chinese title can't be typed: add `zwp_text_input_v3` (the compositor's IME) to it.
-- [ ] The quick switcher draws titles glyph by glyph without shaping: an Arabic or Hebrew title comes out unjoined and
-      left to right, and scripts that need shaping (Devanagari, Thai) look wrong. Shape each run (`rustybuzz`) in its
-      bidi order (`unicode-bidi`) before rasterizing, and measure the width and the "…" cut from the shaped glyphs
-      (`src/player/src/bin/liascape-switcher/text.rs` `label`).
 - [ ] The quick switcher follows "Smooth window animations" but not the desktop's own reduce-motion, which the app's
       window does (`prefers-reduced-motion`): read it (the settings portal, GNOME's `enable-animations`, KDE's
       `AnimationDurationFactor`) and fade instead of moving there too.
