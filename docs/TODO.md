@@ -55,6 +55,11 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        again) and ran past the card's bottom edge in 7 frames, as if its entrance restarted mid-rise. It passed 4 of 4
        alone, twice on the stack's head and twice on lp-player. Find whether a re-render remounts the button (the
        watched-folder list's refresh) or the cell samples during the dialog's own entrance; fix whichever it is.
+56. [ ] probe-intro's logo timing cells `look:theme`, `look:waitToggles` and `intro:reduced` failed together in one
+       whole run of probe-intro (the probe-selection stack's landing, 2 jobs, SSD 77-82 °C): the UI showed through
+       986 ms after the logo started (want <= 600), 4075 ms (want <= 3600), and never before the sampling ended. All
+       three passed 4 of 4 alone, twice on the stack's head and twice on lp-player. Find what in a whole run delays the
+       logo's hand-off (an earlier cell's backend or page still busy, or the bounds too tight for 2 jobs) and fix it.
 4. [ ] (owner) Browse feels slow: the rest, now that the card pictures wait on neither the resolver nor each other
        (`scripts/test-card-pictures.sh`, matrix `browse:gifAfterStill`), a search's way back and a search made again
        show the list kept from lately (probe-steam `browse:recent`) and the placeholders ask nothing in a search's typing
