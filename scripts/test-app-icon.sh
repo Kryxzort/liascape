@@ -16,8 +16,8 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 . "$ROOT/scripts/test-lock.sh"
 command -v python3 >/dev/null || { echo "missing: python3"; exit 2; }
 
-T=$(mktemp -d /tmp/liascape-icon-XXXXXX)
-cleanup() { rc=$?; trap - EXIT INT TERM HUP; lp_tmp_done "$T" /tmp/liascape-icon- "$rc"; }
+T=$(lp_tmp_make liascape-icon)
+cleanup() { rc=$?; trap - EXIT INT TERM HUP; lp_tmp_done "$T" liascape-icon- "$rc"; }
 trap cleanup EXIT INT TERM HUP
 
 bash "$ROOT/scripts/install-icons.sh" "$T/share/icons" > "$T/install.log" 2>&1 || { echo "install-icons.sh failed:"; cat "$T/install.log"; }

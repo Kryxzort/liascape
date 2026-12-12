@@ -19,11 +19,11 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
 # no test lock of the machine: a stub cargo in a temp checkout, nothing heavy (the script under test takes the lock
 # file below, a private one)
 . "$ROOT/scripts/test-tmp.sh"
-T=$(mktemp -d /tmp/liascape-devnative-XXXXXX)
+T=$(lp_tmp_make liascape-devnative)
 cleanup() {
   rc=$?; trap - EXIT INT TERM HUP
   [ -n "${PLAYER_PID:-}" ] && kill "$PLAYER_PID" 2>/dev/null
-  lp_tmp_done "$T" /tmp/liascape-devnative- "$rc"
+  lp_tmp_done "$T" liascape-devnative- "$rc"
 }
 trap cleanup EXIT INT TERM HUP
 fail=0; ok() { echo "PASS $1"; }; bad() { echo "FAIL $1"; fail=1; }

@@ -84,12 +84,12 @@ snapshot_backend() {   # $1 = destination dir → prints the copied DLL's path
 # (the backend, the player, mpv, ffmpeg, PipeWire) reaches no real network and looks no name up, under the backend's own
 # LIASCAPE_TEST_NO_NETWORK guard. exec'd in place: this pid keeps the test lock.
 if [ -z "${LIASCAPE_NETNS:-}" ]; then
-  NSD=$(mktemp -d /tmp/liascape-ns-XXXXXX)
+  NSD=$(lp_tmp_make liascape-ns)
   LIASCAPE_NETNS=$NSD exec unshare -rnm bash "$ROOT/scripts/test-netns.sh" --own-uid "$NSD" bash "${BASH_SOURCE[0]}" "$@"
 fi
 lp_netns_entered
 lp_no_lookup "RESULT pass=0 fail=1" || exit 1
-T=$(mktemp -d /tmp/liascape-it-XXXXXX)   # short: a unix socket path must be < 108 bytes
+T=$(lp_tmp_make liascape-it)   # short: a unix socket path must be < 108 bytes
 DLL=$(snapshot_backend "$T/backend") || { echo "ABORT: no complete backend build to snapshot"; exit 2; }
 mkdir -p "$T/home/.config/liascape" "$T/home/.cache" "$T/home/.local/share" "$T/rt" "$T/st" "$T/bin"
 # the backend's player binary: a link to this build, replaced by a copy to stand in for a rebuild (upgrade test)
@@ -143,7 +143,7 @@ cleanup() {
   # Fallback: kill the SUPERVISOR (never a bare compositor pid — that would just make it restart again).
   [ -n "$SP" ] && { for _ in $(seq 1 30); do kill -0 "$SP" 2>/dev/null || break; sleep 0.1; done; kill -9 "$SP" 2>/dev/null; }
   for p in $PWP; do kill -9 "$p" 2>/dev/null; done   # the auto-mute section's private audio daemons
-  lp_tmp_done "$T" /tmp/liascape-it- "$rc"
+  lp_tmp_done "$T" liascape-it- "$rc"
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM HUP

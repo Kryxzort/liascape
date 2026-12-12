@@ -20,8 +20,8 @@ if [ -z "${LIASCAPE_HDNS_T:-}" ]; then
   DOTNET=${DOTNET:-$(command -v dotnet || true)}
   [ -n "$DOTNET" ] || { echo "dotnet not found — set DOTNET=/path/to/dotnet"; exit 2; }
   for t in unshare ip getent timeout; do command -v $t >/dev/null || { echo "missing: $t"; exit 2; }; done
-  T=$(mktemp -d /tmp/liascape-hdns-XXXXXX)
-  cleanup() { rc=$?; trap - EXIT INT TERM HUP; lp_tmp_done "$T" /tmp/liascape-hdns- "$rc"; }
+  T=$(lp_tmp_make --disk liascape-hdns)   # on disk: it builds a .NET probe in it
+  cleanup() { rc=$?; trap - EXIT INT TERM HUP; lp_tmp_done "$T" liascape-hdns- "$rc"; }
   trap cleanup EXIT
   trap 'exit 130' INT TERM HUP
   # the .NET probe, built here (the namespace has no network for a restore)

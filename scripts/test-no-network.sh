@@ -20,8 +20,9 @@ lp_real_network() {
 #   lp_no_lookup "<the suite's last line on a failure>" || exit 1
 # lp_no_lookup ends the suite at once when a name still resolves inside it (it isn't in the namespace, or the namespace
 # lets lookups out): nothing such a run finds would count.
-lp_netns_entered() {
-  case "${LIASCAPE_NETNS:-}" in /tmp/liascape-ns-*) rm -rf -- "$LIASCAPE_NETNS" ;; esac
+lp_netns_entered() {   # (made by lp_tmp_make: in RAM or on disk, with its registry entry)
+  [ -n "${LIASCAPE_NETNS:-}" ] && declare -F lp_tmp_done >/dev/null && LIASCAPE_KEEP_TMP= lp_tmp_done "$LIASCAPE_NETNS" liascape-ns- 0
+  return 0
 }
 # Only getent's own "not found" (exit 2, nothing printed) counts: a lookup that timed out, or a getent that failed some
 # other way, never showed that the name has no answer.

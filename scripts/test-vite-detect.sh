@@ -14,8 +14,8 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 . "$ROOT/scripts/test-tmp.sh"
 . "$ROOT/scripts/test-lock.sh" # one heavy test run at a time on this machine
 [ -d "$ROOT/app/ui/node_modules/vite" ] || { echo "missing app/ui/node_modules (cd app/ui && npm ci)"; exit 2; }
-T=$(mktemp -d /dev/shm/liascape-vitedetect-XXXXXX)
-trap 'rc=$?; trap - EXIT INT TERM HUP; lp_tmp_done "$T" /dev/shm/liascape-vitedetect- "$rc"' EXIT INT TERM HUP
+T=$(lp_tmp_make liascape-vitedetect)
+trap 'rc=$?; trap - EXIT INT TERM HUP; lp_tmp_done "$T" liascape-vitedetect- "$rc"' EXIT INT TERM HUP
 mkdir -p "$T/config/liascape"
 
 cd "$ROOT/app/ui" && XDG_CONFIG_HOME="$T/config" LP_ROOT="$ROOT" LP_T="$T" timeout 120 node --input-type=module - <<'EOF'

@@ -28,7 +28,7 @@ if [ "${1:-}" != "--no-build" ] && [ -z "${LIASCAPE_PLAYER_BIN:-}" ]; then
     || { echo "cargo build failed"; exit 2; }
 fi
 for b in liascape-player liascape-scene-worker; do [ -x "$PB/$b" ] || { echo "not built: $PB/$b"; exit 2; }; done
-T=$(mktemp -d /tmp/liascape-vb-XXXXXX)   # short: unix socket paths must be < 108 bytes
+T=$(lp_tmp_make liascape-vb)   # short: unix socket paths must be < 108 bytes
 mkdir -p "$T/bin" "$T/home" "$T/run" "$T/state" "$T/scene"; chmod 700 "$T/run"
 # copies: a rebuild mid-run must not change what is under test
 cp "$PB/liascape-player" "$PB/liascape-scene-worker" "$T/bin/" || { echo "ABORT: can't copy the player"; exit 2; }

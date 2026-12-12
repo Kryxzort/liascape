@@ -40,7 +40,7 @@ if [ -z "${LIASCAPE_STOP_T:-}" ]; then
     [ ${PIPESTATUS[0]} = 0 ] || { echo "dotnet build failed"; exit 2; }
   fi
   [ -f "$DLL" ] || { echo "not built: $DLL (drop --no-build)"; exit 2; }
-  T=$(mktemp -d /tmp/liascape-stop-XXXXXX)   # short: a unix socket path must be < 108 bytes
+  T=$(lp_tmp_make liascape-stop)   # short: a unix socket path must be < 108 bytes
   mkdir -p "$T/backend" "$T/bin"; cp -a "$(dirname "$DLL")/." "$T/backend/" || { echo "ABORT: can't copy the backend build"; exit 2; }
   # a copy: a rebuild of the tree's player mid-run must not change the one under test
   cp "$PB" "$T/bin/liascape-player" || { echo "ABORT: can't copy the player"; exit 2; }
@@ -59,7 +59,7 @@ if [ -z "${LIASCAPE_STOP_T:-}" ]; then
       for _ in $(seq 1 20); do [ -z "$(cg_procs)" ] && break; sleep 0.1; done
       find "$CG" -depth -type d -exec rmdir {} \; 2>/dev/null
     fi
-    lp_tmp_done "$T" /tmp/liascape-stop- "$rc"
+    lp_tmp_done "$T" liascape-stop- "$rc"
   }
   trap cleanup EXIT
   trap 'exit 130' INT TERM HUP

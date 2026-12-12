@@ -50,9 +50,9 @@ if [ -z "${LIASCAPE_PB_T:-}" ]; then
     fi
   fi
   [ -x "$B" ] && [ -f "$DLL" ] || { echo "not built: $B / $DLL (drop --no-build)"; exit 2; }
-  T=$(mktemp -d /tmp/liascape-pb-XXXXXX)
+  T=$(lp_tmp_make liascape-pb)
   mkdir -p "$T/backend"; cp -a "$(dirname "$DLL")/." "$T/backend/" || { echo "ABORT: can't copy the backend build"; exit 2; }
-  cleanup() { rc=$?; trap - EXIT INT TERM HUP; lp_tmp_done "$T" /tmp/liascape-pb- "$rc"; }
+  cleanup() { rc=$?; trap - EXIT INT TERM HUP; lp_tmp_done "$T" liascape-pb- "$rc"; }
   trap cleanup EXIT
   trap 'exit 130' INT TERM HUP
   export DOTNET LIASCAPE_PB_T=$T LIASCAPE_PB_BIN=$B

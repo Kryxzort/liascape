@@ -12,8 +12,8 @@
 set -u
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 . "$ROOT/scripts/test-tmp.sh"
-T=$(mktemp -d /tmp/liascape-lwesh-XXXXXX)
-trap 'rc=$?; trap - EXIT INT TERM HUP; lp_tmp_done "$T" /tmp/liascape-lwesh- "$rc"' EXIT INT TERM HUP
+T=$(lp_tmp_make liascape-lwesh)
+trap 'rc=$?; trap - EXIT INT TERM HUP; lp_tmp_done "$T" liascape-lwesh- "$rc"' EXIT INT TERM HUP
 REPO="$T/repo"
 mkdir -p "$REPO/scripts" "$REPO/third_party/lwe" "$T/bin"
 cp "$ROOT/scripts/lwe.sh" "$REPO/scripts/"

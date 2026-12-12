@@ -12,8 +12,8 @@
 set -u
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 . "$ROOT/scripts/test-tmp.sh"
-T=$(mktemp -d /tmp/liascape-changelog-XXXXXX)
-cleanup() { rc=$?; trap - EXIT INT TERM HUP; lp_tmp_done "$T" /tmp/liascape-changelog- "$rc"; }
+T=$(lp_tmp_make liascape-changelog)
+cleanup() { rc=$?; trap - EXIT INT TERM HUP; lp_tmp_done "$T" liascape-changelog- "$rc"; }
 trap cleanup EXIT
 trap 'exit 130' INT TERM HUP
 PASS=0; FAIL=0

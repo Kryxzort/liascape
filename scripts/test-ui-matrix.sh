@@ -268,7 +268,7 @@ fi
 # this pid keeps the test lock and stays the parent its shards watch (LIASCAPE_MATRIX_PARENT). Guard: the lp_no_lookup
 # line below.
 if [ -z "${LIASCAPE_NETNS:-}" ]; then
-  NSD=$(mktemp -d /tmp/liascape-ns-XXXXXX)
+  NSD=$(lp_tmp_make liascape-ns)
   LIASCAPE_NETNS=$NSD exec unshare -rnm bash "$ROOT/scripts/test-netns.sh" --own-uid "$NSD" bash "$SELF" "${ARGS[@]}"
 fi
 lp_netns_entered
@@ -304,7 +304,7 @@ mo_report() {
 # in the plan's order. One UI build and one backend snapshot for all; each unit keeps its dir <out>/shard-<n>/ and log
 # <out>/shard-<n>.log.
 if [ -z "$SHARD" ] && { [ "$JOBS" -gt 1 ] || [ -n "$PLAN" ]; }; then
-  P=$(mktemp -d /tmp/liascape-mx-XXXXXX)
+  P=$(lp_tmp_make liascape-mx)
   OUTROOT=${LIASCAPE_MATRIX_OUT:-$P/out}
   mkdir -p "$OUTROOT"
   if [ -z "$UIDIR" ]; then
@@ -324,7 +324,7 @@ if [ -z "$SHARD" ] && { [ "$JOBS" -gt 1 ] || [ -n "$PLAN" ]; }; then
       rm -rf -- /tmp/liascape-mx-last
       cp -r "$OUTROOT" /tmp/liascape-mx-last && kept=/tmp/liascape-mx-last
     fi
-    lp_tmp_done "$P" /tmp/liascape-mx- 0
+    lp_tmp_done "$P" liascape-mx- 0
     [ -n "$kept" ] && echo "results kept in $kept"
   }
   trap pcleanup EXIT
@@ -568,7 +568,7 @@ if [ -z "$SHARD" ] && { [ "$JOBS" -gt 1 ] || [ -n "$PLAN" ]; }; then
   exit $?
 fi
 
-T=$(mktemp -d /tmp/liascape-mx-XXXXXX)   # short: a unix socket path must be < 108 bytes
+T=$(lp_tmp_make liascape-mx)   # short: a unix socket path must be < 108 bytes
 RUN_T0=$(date +%s%3N)   # the whole-run ceiling counts from here (a single stack; --jobs: the parent's T0)
 # the cell gate's file (a hot system SSD holds new cells): a shard's is its parent's; every probe waits on it before each
 # cell (app/shell/thermal-gate.js: probe-matrix with its shard's number, the others, one stack, in their cell runners)
@@ -671,13 +671,13 @@ cleanup() {
     if [ "$rc" != 0 ] && [ -z "${LIASCAPE_KEEP_TMP:-}" ] && [ -d "$OUT" ]; then
       rm -rf -- /tmp/liascape-mx-last
       cp -r "$OUT" /tmp/liascape-mx-last
-      lp_tmp_done "$T" /tmp/liascape-mx- "$rc" /tmp/liascape-mx-last/tmp-logs ./out
+      lp_tmp_done "$T" liascape-mx- "$rc" /tmp/liascape-mx-last/tmp-logs ./out
       echo "results kept in /tmp/liascape-mx-last"
     else
-      lp_tmp_done "$T" /tmp/liascape-mx- "$rc"
+      lp_tmp_done "$T" liascape-mx- "$rc"
     fi
   else
-    lp_tmp_done "$T" /tmp/liascape-mx- "$rc" "$OUT/tmp-logs"
+    lp_tmp_done "$T" liascape-mx- "$rc" "$OUT/tmp-logs"
   fi
 }
 trap cleanup EXIT

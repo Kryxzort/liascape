@@ -66,13 +66,21 @@ Hermetic setup (own HOME, backend, player, audio): `CLAUDE.md` § Hard rules.
   its own pid (the test lock's helper and the shards watch it); then `lp_netns_entered` and `lp_no_lookup`
   (`scripts/test-no-network.sh`) as its first check.
 
-## Temp folders: a test leaves nothing in /tmp
-- A test's temp root is removed when the run ends, pass, fail or interrupt: shell tests source `scripts/test-tmp.sh` and
-  call `lp_tmp_done "$T" <the mktemp prefix> "$rc"` from the EXIT trap (`rc=$?` first); Rust suites get a per-process root
-  from `src/player/src/test_tmp.rs` (`TMPDIR` moved into it before `main`, removed at exit; a new suite that makes temp
-  files `mod`-includes it like `tests/common`). Never `trash` a temp folder: on `/tmp` it moves into `/tmp/.Trash-<uid>`
-  on the same disk and frees nothing. Never a glob over `/tmp`; remove only the folder your own script made.
-- `LIASCAPE_KEEP_TMP=1` keeps everything and the last line says where (the one switch, in every script's usage header).
+## Temp folders: in RAM, and a test leaves nothing behind
+- A shell test makes its temp root with `T=$(lp_tmp_make liascape-<name>)` (`scripts/test-tmp.sh`, sourced first; never a
+  bare `mktemp -d /tmp/…`) and calls `lp_tmp_done "$T" liascape-<name>- "$rc"` from the EXIT trap (`rc=$?` first). Rust
+  suites get a per-process root from `src/player/src/test_tmp.rs` (`TMPDIR` moved into it before `main`, removed at exit; a
+  new suite that makes temp files `mod`-includes it like `tests/common`); `scripts/test-player.sh` points `TMPDIR` into its
+  own root. Never `trash` a temp folder: on `/tmp` it moves into `/tmp/.Trash-<uid>` on the same disk and frees nothing.
+  Never a glob over `/tmp`; remove only the folder your own script made.
+- That root is in `/dev/shm`, not on the system SSD (test IO heated it to 92 °C and froze the desktop):
+  `LIASCAPE_TEST_SCRATCH=disk` moves a run to `/tmp`; a run puts at most `LIASCAPE_TEST_SCRATCH_CAP_MB` in RAM (default a
+  quarter of MemAvailable, at most 4096 MB), goes to disk when `/dev/shm` has less free or is noexec, and is stopped
+  (SIGTERM) past it. Build trees, downloads and installs stay on disk: `lp_tmp_make --disk …` (the AppImage's distro
+  trees, an npm ci, a .NET probe build).
+- Every exit removes it, a SIGKILL included: a guard beside the run removes a dead run's folders, and the next run reaps
+  those of a run killed with its guard (a registry with each run's pid and start time). Guard: `scripts/test-scratch.sh`.
+- `LIASCAPE_KEEP_TMP=1` keeps everything, on disk, and the last line says where (in every script's usage header).
 - A failed shell run keeps only what a human reads (`*.log`, `*.png`, `*.jsonl`, `*.txt`) under `/tmp/liascape-fail-*` (the
   matrix: `/tmp/liascape-mx-last`) and prints the path on its last line. A run you own and no longer need: delete it.
 

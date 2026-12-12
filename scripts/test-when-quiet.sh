@@ -10,7 +10,7 @@ set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
 # no test lock: a few seconds of shell, nothing heavy; the suite under test takes it, on a private file
 . "$ROOT/scripts/test-tmp.sh"
-T=$(mktemp -d /tmp/liascape-quiet-XXXXXX)
+T=$(lp_tmp_make liascape-quiet)
 fail=0; ok() { echo "PASS $1"; }; bad() { echo "FAIL $1"; fail=1; }
 # a fake machine of 24 cores, whatever this one has: the bound (6) and the loads below are counts of its cores
 n=24
@@ -23,7 +23,7 @@ echo 0 > "$T/cores"
     read -r c < "$T/cores"; b=$((b + c * 10)); t=$((t + n * 10))
     echo "cpu  $b 0 0 $((t - b)) 0 0 0 0 0 0" > "$T/stat.new"; mv "$T/stat.new" "$T/stat"; sleep 0.1
   done ) & ticker=$!
-trap 'rc=$?; trap - EXIT; kill $ticker 2>/dev/null; lp_tmp_done "$T" /tmp/liascape-quiet- "$rc"' EXIT
+trap 'rc=$?; trap - EXIT; kill $ticker 2>/dev/null; lp_tmp_done "$T" liascape-quiet- "$rc"' EXIT
 load() { echo "$1" > "$T/cores"; }
 wq() { out=$(bash "$ROOT/scripts/when-quiet.sh" bash -c 'echo ran; exit 7' 2>&1); code=$?; }
 

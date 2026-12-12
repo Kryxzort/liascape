@@ -19,10 +19,14 @@ set -u
 . "$(dirname "${BASH_SOURCE[0]}")/test-lock.sh" # one heavy test run at a time on this machine
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 . "$ROOT/scripts/test-tmp.sh"
-T=$(mktemp -d /tmp/liascape-player-run-XXXXXX)
-trap 'rc=$?; trap - EXIT; lp_tmp_done "$T" /tmp/liascape-player-run- "$([ "$rc" = 75 ] && echo 0 || echo "$rc")"' EXIT
+T=$(lp_tmp_make liascape-pr)   # short: the tests' unix sockets live under it (< 108 bytes)
+trap 'rc=$?; trap - EXIT; lp_tmp_done "$T" liascape-pr- "$([ "$rc" = 75 ] && echo 0 || echo "$rc")"' EXIT
+# the tests' own temp roots (src/player/src/test_tmp.rs: <TMPDIR>/lpt-<pid>, their HOMEs, sockets, snapshots) go in it
+# too: in RAM with the run's scratch, and gone with it when a killed test leaves its root behind. Set again inside the dev
+# shell, whose own TMPDIR (a nix-shell.* folder) would add 17 bytes to every socket path.
+export TMPDIR=$T
 nightly=0; [ "${1:-}" = --nightly ] && { nightly=1; shift; }
-cmd=(env -u LD_LIBRARY_PATH nix develop "$ROOT" -c cargo nextest run --manifest-path "$ROOT/src/player/Cargo.toml")
+cmd=(env -u LD_LIBRARY_PATH nix develop "$ROOT" -c env TMPDIR="$T" cargo nextest run --manifest-path "$ROOT/src/player/Cargo.toml")
 [ -z "${LIASCAPE_PLAYER_TEST_CMD:-}" ] || cmd=("$LIASCAPE_PLAYER_TEST_CMD")
 export LIASCAPE_LOAD_SKIPS=$T/skips
 batches=${LIASCAPE_PLAYER_BATCHES:-6}

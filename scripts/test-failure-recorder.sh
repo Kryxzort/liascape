@@ -11,7 +11,7 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 . "$ROOT/scripts/test-tmp.sh"
 . "$ROOT/scripts/test-lock.sh" # one heavy test run at a time on this machine
 BUILD=1; [ "${1:-}" = --no-build ] && BUILD=0
-T=$(mktemp -d /tmp/liascape-mxrec-XXXXXX)
+T=$(lp_tmp_make liascape-mxrec)
 cleanup() { rc=$?; trap - EXIT INT TERM HUP; lp_tmp_done "$T" /tmp/liascape-mxrec- "$rc"; }
 trap cleanup EXIT
 trap 'exit 130' INT TERM HUP

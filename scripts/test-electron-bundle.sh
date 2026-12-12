@@ -27,8 +27,8 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 . "$ROOT/scripts/test-lock.sh"
 for t in node npm timeout; do command -v $t >/dev/null || { echo "missing: $t"; exit 2; }; done
 
-T=$(mktemp -d /tmp/liascape-eb-XXXXXX)
-cleanup() { rc=$?; trap - EXIT INT TERM HUP; lp_tmp_done "$T" /tmp/liascape-eb- "$rc"; }
+T=$(lp_tmp_make --disk liascape-eb)
+cleanup() { rc=$?; trap - EXIT INT TERM HUP; lp_tmp_done "$T" liascape-eb- "$rc"; }
 trap cleanup EXIT INT TERM HUP
 
 PASS=0; FAIL=0

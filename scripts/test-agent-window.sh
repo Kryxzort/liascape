@@ -10,9 +10,9 @@ set -uo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 . "$ROOT/scripts/test-tmp.sh"
 . "$ROOT/scripts/test-lock.sh"
-T=$(mktemp -d /tmp/liascape-aw-XXXXXX)
+T=$(lp_tmp_make liascape-aw)
 fails=0
-trap 'rc=$?; [ -n "${SRV:-}" ] && kill "$SRV" 2>/dev/null; [ -n "${CLI:-}" ] && kill "$CLI" 2>/dev/null; trap - EXIT; lp_tmp_done "$T" /tmp/liascape-aw- "$rc"' EXIT INT TERM HUP
+trap 'rc=$?; [ -n "${SRV:-}" ] && kill "$SRV" 2>/dev/null; [ -n "${CLI:-}" ] && kill "$CLI" 2>/dev/null; trap - EXIT; lp_tmp_done "$T" liascape-aw- "$rc"' EXIT INT TERM HUP
 ok() { echo "  ok   $*"; }
 bad() { echo "  FAIL $*"; fails=$((fails + 1)); }
 

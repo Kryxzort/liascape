@@ -12,8 +12,8 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 . "$ROOT/scripts/test-tmp.sh"
 . "$ROOT/scripts/test-lock.sh" # one heavy test run at a time on this machine
 [ -x "$ROOT/app/ui/node_modules/.bin/knip" ] || { echo "missing app/ui/node_modules (cd app/ui && npm ci)"; exit 2; }
-T=$(mktemp -d /tmp/liascape-deadexports-XXXXXX)
-trap 'rc=$?; trap - EXIT INT TERM HUP; lp_tmp_done "$T" /tmp/liascape-deadexports- "$rc"' EXIT INT TERM HUP
+T=$(lp_tmp_make liascape-deadexports)
+trap 'rc=$?; trap - EXIT INT TERM HUP; lp_tmp_done "$T" liascape-deadexports- "$rc"' EXIT INT TERM HUP
 U="$T/ui"; mkdir -p "$U"
 for f in src lint knip.json package.json tsconfig.json tsconfig.app.json tsconfig.node.json vite.config.ts index.html eslint.config.js; do
   cp -r "$ROOT/app/ui/$f" "$U/"

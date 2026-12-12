@@ -46,9 +46,9 @@ if [ -z "${LIASCAPE_PRESETS_T:-}" ]; then
     [ ${PIPESTATUS[0]} = 0 ] || { echo "dotnet build failed"; exit 2; }
   fi
   [ -f "$DLL" ] || { echo "not built: $DLL (drop --no-build)"; exit 2; }
-  T=$(mktemp -d /tmp/liascape-presets-XXXXXX)
+  T=$(lp_tmp_make liascape-presets)
   mkdir -p "$T/backend"; cp -a "$(dirname "$DLL")/." "$T/backend/" || { echo "ABORT: can't copy the backend build"; exit 2; }
-  cleanup() { rc=$?; trap - EXIT INT TERM HUP; lp_tmp_done "$T" /tmp/liascape-presets- "$rc"; }
+  cleanup() { rc=$?; trap - EXIT INT TERM HUP; lp_tmp_done "$T" liascape-presets- "$rc"; }
   trap cleanup EXIT
   trap 'exit 130' INT TERM HUP
   export DOTNET LIASCAPE_PRESETS_T=$T LIASCAPE_PRESETS_FIXTURES=$ROOT/scripts/test-fixtures/presets

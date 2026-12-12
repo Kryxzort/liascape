@@ -105,12 +105,12 @@ fi
 # (the backend, the player, mpv, ffmpeg, the fake Steam servers on loopback) reaches no real network and looks no name up, under the backend's own
 # LIASCAPE_TEST_NO_NETWORK guard. exec'd in place: this pid keeps the test lock.
 if [ -z "${LIASCAPE_NETNS:-}" ]; then
-  NSD=$(mktemp -d /tmp/liascape-ns-XXXXXX)
+  NSD=$(lp_tmp_make liascape-ns)
   LIASCAPE_NETNS=$NSD exec unshare -rnm bash "$ROOT/scripts/test-netns.sh" --own-uid "$NSD" bash "${BASH_SOURCE[0]}" "$@"
 fi
 lp_netns_entered
 lp_no_lookup "RESULT pass=0 fail=1" || exit 1
-T=$(mktemp -d /tmp/liascape-steam-XXXXXX)
+T=$(lp_tmp_make liascape-steam)
 mkdir -p "$T/backend"; cp -a "$(dirname "$DLL")/." "$T/backend/" || { echo "ABORT: can't copy the backend build"; exit 2; }
 DLL=$T/backend/liascape-backend.dll
 BP=""; BP3=""; FP=""
@@ -119,7 +119,7 @@ cleanup() {
   rc=$?
   trap - EXIT INT TERM HUP
   stopbe "$BP"; stopbe "$BP3"; stopbe "$FP"
-  lp_tmp_done "$T" /tmp/liascape-steam- "$rc"
+  lp_tmp_done "$T" liascape-steam- "$rc"
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM HUP

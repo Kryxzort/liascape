@@ -40,7 +40,7 @@ machine-wide lock (`scripts/test-lock.sh`, `.claude/rules/testing.md` § One hea
 - The tray icon (its menu and routes on a private bus, idle with no wakeups; started / stopped by the setting, outliving the backend): `bash scripts/test-tray.sh`
 - The quick switcher (its list orders, previews, Enter through a backend or alone; driven in a private headless Sway: keys, clicks, search, open time, the look): `bash scripts/test-switcher.sh`
 - The app icon as Qt launchers draw it (no clip paths; transparent corners) and its hicolor PNGs installed: `bash scripts/test-app-icon.sh`
-- No name lookup leaves a hermetic suite's namespace (nscd's socket hidden; getent and .NET's resolver): `bash scripts/test-hermetic-dns.sh`
+- No name lookup leaves a hermetic suite's namespace (nscd's socket hidden; getent and .NET's resolver): `bash scripts/test-hermetic-dns.sh`; its scratch in RAM (the disk switch, short `/dev/shm`, the cap, removed on exit, SIGTERM / SIGINT / SIGKILL): `bash scripts/test-scratch.sh`
 - Rules and docs: `bash scripts/check-rules.sh`
 - The TODO / decisions merge driver (block-level, no conflict when branches touch different items): `bash scripts/test-merge-docs.sh`
 - The player's timing tests on a busy machine, and the flake log (fake load, a stub nextest): `bash scripts/test-when-quiet.sh`; the test lock's SSD guard (a fake hwmon tree: cells held mid-run in every probe, the player suite's batches, the 2-stack cap, the cool-down gap, no give-up): `bash scripts/test-lock-thermal.sh`

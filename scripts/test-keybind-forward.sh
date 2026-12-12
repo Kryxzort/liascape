@@ -35,12 +35,12 @@ fi
 # Everything from here on runs in its own network namespace (scripts/test-netns.sh, as this user): what the suite starts
 # reaches no real network and looks no name up. exec'd in place: this pid keeps the test lock.
 if [ -z "${LIASCAPE_NETNS:-}" ]; then
-  NSD=$(mktemp -d /tmp/liascape-ns-XXXXXX)
+  NSD=$(lp_tmp_make liascape-ns)
   LIASCAPE_NETNS=$NSD exec unshare -rnm bash "$ROOT/scripts/test-netns.sh" --own-uid "$NSD" bash "${BASH_SOURCE[0]}" "$@"
 fi
 lp_netns_entered
 lp_no_lookup "RESULT pass=0 fail=1" || exit 1
-T=$(mktemp -d /tmp/liascape-kf-XXXXXX)
+T=$(lp_tmp_make liascape-kf)
 mkdir -p "$T/backend"; cp -a "$(dirname "$DLL")/." "$T/backend/" || { echo "ABORT: can't copy the backend build"; exit 2; }
 DLL=$T/backend/liascape-backend.dll
 mkdir -p "$T/home/.config/liascape" "$T/home/.cache" "$T/home/.local/share" "$T/rt" "$T/st" "$T/bin"
@@ -64,7 +64,7 @@ cleanup() {
   trap - EXIT INT TERM HUP
   for p in $FP $BP; do kill "$p" 2>/dev/null; done
   for p in $FP $BP; do for _ in $(seq 1 30); do kill -0 "$p" 2>/dev/null || break; sleep 0.1; done; kill -9 "$p" 2>/dev/null; done
-  lp_tmp_done "$T" /tmp/liascape-kf- "$rc"
+  lp_tmp_done "$T" liascape-kf- "$rc"
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM HUP

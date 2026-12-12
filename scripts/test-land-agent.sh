@@ -22,8 +22,8 @@ exec </dev/null
 ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
 # no test lock: a few seconds of git in a small temp repo, nothing heavy (like scripts/test-merge-docs.sh)
 . "$ROOT/scripts/test-tmp.sh"
-T=$(mktemp -d /tmp/liascape-landagent-XXXXXX)
-cleanup() { rc=$?; trap - EXIT INT TERM HUP; lp_tmp_done "$T" /tmp/liascape-landagent- "$rc"; }
+T=$(lp_tmp_make liascape-landagent)
+cleanup() { rc=$?; trap - EXIT INT TERM HUP; lp_tmp_done "$T" liascape-landagent- "$rc"; }
 trap cleanup EXIT INT TERM HUP
 fail=0; ok() { echo "PASS $1"; }; bad() { echo "FAIL $1"; fail=1; }
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t.invalid

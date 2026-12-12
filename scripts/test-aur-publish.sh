@@ -14,8 +14,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 . "$ROOT/scripts/test-lock.sh"
 . "$ROOT/scripts/test-tmp.sh"
 
-T="$(mktemp -d /tmp/liascape-aur-XXXXXX)"
-cleanup() { rc=$?; trap - EXIT INT TERM HUP; lp_tmp_done "$T" /tmp/liascape-aur- "$rc"; }
+T="$(lp_tmp_make liascape-aur)"
+cleanup() { rc=$?; trap - EXIT INT TERM HUP; lp_tmp_done "$T" liascape-aur- "$rc"; }
 trap cleanup EXIT INT TERM HUP
 fails=0
 ok() { echo "ok   $*"; }

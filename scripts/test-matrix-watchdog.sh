@@ -23,7 +23,7 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 BUILD=1; [ "${1:-}" = --no-build ] && { BUILD=0; shift; }
 CASES=" ${*:-hang ceiling term kill budget} "
 want() { [[ "$CASES" = *" $1 "* ]]; }
-T=$(mktemp -d /tmp/liascape-mxwd-XXXXXX)
+T=$(lp_tmp_make liascape-mxwd)
 RUNPID=""
 # a case's run still going (it failed a check by not ending): TERM, KILL after 12 s, then everything any case's stacks
 # started (they carry LIASCAPE_MATRIX_OUT under $T) — the runner under test may be what doesn't stop
@@ -41,7 +41,7 @@ stop_run() {
 cleanup() {
   rc=$?; trap - EXIT INT TERM HUP
   stop_run
-  lp_tmp_done "$T" /tmp/liascape-mxwd- "$rc"
+  lp_tmp_done "$T" liascape-mxwd- "$rc"
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM HUP

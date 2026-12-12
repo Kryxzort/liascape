@@ -359,10 +359,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       590 ms) and passed 3 of 3 alone on the branch and on its base: find out whether the skipping holds under load.
 - [ ] Desktop pointer on Sway and other compositors: only Hyprland gives a global cursor (`signal/cursor.rs`; Sway's
       IPC has none), so elsewhere a scene sees only the pointer over its own surface.
-- [ ] (owner) Test homes and scratch in RAM: the suites' private HOME / XDG dirs and the UI matrix's scratch go under
-      `/dev/shm` (a switch moves them back to disk), so runs write less to the SSD and don't wait for it to cool. Build
-      trees and downloads stay on disk; each run caps what it may put in RAM, falls back to disk when there is too
-      little free, and removes its own on every exit, a killed run included.
 
 ## Backend structure
 - [ ] One source of truth for the player's command API: the C# adapter's request/result/event types

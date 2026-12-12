@@ -41,11 +41,11 @@ if [ -z "${LIASCAPE_TRAY_T:-}" ]; then
   fi
   [ -f "$DLL" ] || { echo "not built: $DLL (drop --no-build)"; exit 2; }
   [ -x "$TB" ] || { echo "not built: $TB (drop --no-build)"; exit 2; }
-  T=$(mktemp -d /tmp/liascape-tray-XXXXXX)
+  T=$(lp_tmp_make liascape-tray)
   mkdir -p "$T/backend" "$T/bin"; cp -a "$(dirname "$DLL")/." "$T/backend/" || { echo "ABORT: can't copy the backend build"; exit 2; }
   # a copy: a rebuild mid-run must not change the tray under test
   cp "$TB" "$T/bin/liascape-tray" || { echo "ABORT: can't copy the tray"; exit 2; }
-  cleanup() { rc=$?; trap - EXIT INT TERM HUP; lp_tmp_done "$T" /tmp/liascape-tray- "$rc"; }
+  cleanup() { rc=$?; trap - EXIT INT TERM HUP; lp_tmp_done "$T" liascape-tray- "$rc"; }
   trap cleanup EXIT
   trap 'exit 130' INT TERM HUP
   export DOTNET LIASCAPE_TRAY_T=$T

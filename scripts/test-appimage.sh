@@ -29,8 +29,8 @@ done
 . "$ROOT/scripts/test-lock.sh"
 . "$ROOT/scripts/test-tmp.sh"
 
-T="$(mktemp -d /tmp/liascape-appimage-XXXXXX)"
-cleanup() { rc=$?; trap - EXIT INT TERM HUP; lp_tmp_done "$T" /tmp/liascape-appimage- "$rc"; }
+T="$(lp_tmp_make --disk liascape-appimage)"
+cleanup() { rc=$?; trap - EXIT INT TERM HUP; lp_tmp_done "$T" liascape-appimage- "$rc"; }
 trap cleanup EXIT INT TERM HUP
 fails=0
 ok() { echo "ok   $*"; }

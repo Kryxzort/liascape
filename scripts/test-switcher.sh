@@ -45,12 +45,12 @@ if [ -z "${LIASCAPE_SWITCHER_T:-}" ]; then
   fi
   [ -f "$DLL" ] || { echo "not built: $DLL (drop --no-build)"; exit 2; }
   [ -x "$PB/liascape-player" ] || { echo "not built: $PB/liascape-player (drop --no-build)"; exit 2; }
-  T=$(mktemp -d /tmp/liascape-sw-XXXXXX)   # short: unix socket paths must be < 108 bytes
+  T=$(lp_tmp_make liascape-sw)   # short: unix socket paths must be < 108 bytes
   mkdir -p "$T/backend" "$T/bin"; cp -a "$(dirname "$DLL")/." "$T/backend/" || { echo "ABORT: can't copy the backend build"; exit 2; }
   # copies: a rebuild mid-run must not change what is under test (a RED run may have no switcher at all)
   cp "$PB/liascape-player" "$T/bin/" || { echo "ABORT: can't copy the player"; exit 2; }
   [ -x "$PB/liascape-switcher" ] && cp "$PB/liascape-switcher" "$T/bin/"
-  cleanup() { rc=$?; trap - EXIT INT TERM HUP; lp_tmp_done "$T" /tmp/liascape-sw- "$rc"; }
+  cleanup() { rc=$?; trap - EXIT INT TERM HUP; lp_tmp_done "$T" liascape-sw- "$rc"; }
   trap cleanup EXIT
   trap 'exit 130' INT TERM HUP
   export DOTNET LIASCAPE_SWITCHER_T=$T

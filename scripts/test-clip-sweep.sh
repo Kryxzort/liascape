@@ -52,9 +52,9 @@ if [ -z "${LIASCAPE_SWEEP_T:-}" ]; then
     [ ${PIPESTATUS[0]} = 0 ] || { echo "dotnet build failed"; exit 2; }
   fi
   [ -f "$DLL" ] || { echo "not built: $DLL (drop --no-build)"; exit 2; }
-  T=$(mktemp -d /tmp/liascape-sweep-XXXXXX)
+  T=$(lp_tmp_make liascape-sweep)
   mkdir -p "$T/backend"; cp -a "$(dirname "$DLL")/." "$T/backend/" || { echo "ABORT: can't copy the backend build"; exit 2; }
-  cleanup() { rc=$?; trap - EXIT INT TERM HUP; lp_tmp_done "$T" /tmp/liascape-sweep- "$rc"; }
+  cleanup() { rc=$?; trap - EXIT INT TERM HUP; lp_tmp_done "$T" liascape-sweep- "$rc"; }
   trap cleanup EXIT
   trap 'exit 130' INT TERM HUP
   export DOTNET LIASCAPE_SWEEP_T=$T

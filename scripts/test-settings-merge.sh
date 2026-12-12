@@ -54,12 +54,12 @@ fi
 # (the backend, the player, mpv, ffmpeg) reaches no real network and looks no name up, under the backend's own
 # LIASCAPE_TEST_NO_NETWORK guard. exec'd in place: this pid keeps the test lock.
 if [ -z "${LIASCAPE_NETNS:-}" ]; then
-  NSD=$(mktemp -d /tmp/liascape-ns-XXXXXX)
+  NSD=$(lp_tmp_make liascape-ns)
   LIASCAPE_NETNS=$NSD exec unshare -rnm bash "$ROOT/scripts/test-netns.sh" --own-uid "$NSD" bash "${BASH_SOURCE[0]}" "$@"
 fi
 lp_netns_entered
 lp_no_lookup "RESULT pass=0 fail=1" || exit 1
-T=$(mktemp -d /tmp/liascape-sm-XXXXXX)   # short: a unix socket path must be < 108 bytes
+T=$(lp_tmp_make liascape-sm)   # short: a unix socket path must be < 108 bytes
 # run the backend from a private copy of its build (a `dotnet watch` on this tree may rebuild bin/Debug
 # mid-test — see test-liascape-player-adapter.sh's snapshot_backend)
 mkdir -p "$T/backend"; cp -a "$(dirname "$DLL")/." "$T/backend/" || { echo "ABORT: can't copy the backend build"; exit 2; }
@@ -84,7 +84,7 @@ cleanup() {
   [ -n "$BP" ] && { kill "$BP" 2>/dev/null; for _ in $(seq 1 30); do kill -0 "$BP" 2>/dev/null || break; sleep 0.1; done; kill -9 "$BP" 2>/dev/null; }
   "$B" ctl --timeout-ms 1000 quit >/dev/null 2>&1   # clean child exit → the supervisor exits too
   [ -n "$SP" ] && { for _ in $(seq 1 30); do kill -0 "$SP" 2>/dev/null || break; sleep 0.1; done; kill -9 "$SP" 2>/dev/null; }
-  lp_tmp_done "$T" /tmp/liascape-sm- "$rc"
+  lp_tmp_done "$T" liascape-sm- "$rc"
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM HUP

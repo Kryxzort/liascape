@@ -15,8 +15,8 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
 # checks need a quiet machine too. The lock under test is a private file (LIASCAPE_TEST_LOCK below, HELD unset).
 . "$ROOT/scripts/test-lock.sh"
 . "$ROOT/scripts/test-tmp.sh"
-T=$(mktemp -d /tmp/liascape-thermal-XXXXXX)
-trap 'rc=$?; trap - EXIT; kill $(jobs -p) 2>/dev/null; lp_tmp_done "$T" /tmp/liascape-thermal- "$rc"' EXIT
+T=$(lp_tmp_make liascape-thermal)
+trap 'rc=$?; trap - EXIT; kill $(jobs -p) 2>/dev/null; lp_tmp_done "$T" liascape-thermal- "$rc"' EXIT
 fail=0; ok() { echo "PASS $1"; }; bad() { echo "FAIL $1"; fail=1; }
 command -v node >/dev/null || { echo "FAIL node isn't on PATH (the matrix's cell gate is JavaScript)"; exit 1; }
 
