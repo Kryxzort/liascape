@@ -41,6 +41,8 @@ pub enum Msg {
     /// The look again: settings.json changed while open.
     Look(Look),
     Picked(Result<(), String>),
+    /// The desktop's reduce-motion, read at the start.
+    ReduceMotion(bool),
 }
 
 /// The desktop behind, captured once (wlr-screencopy) and blurred.
@@ -104,6 +106,9 @@ pub struct App {
     pub model: Option<Model>,
     pub mode: String,
     pub look: Option<Look>,
+    /// The desktop asks for less motion (`desktop_motion`; None until read): fades, as with "Smooth window animations"
+    /// off.
+    pub reduce_motion: Option<bool>,
     pub list_err: Option<String>,
     pub fonts: Option<Fonts>,
     labels: HashMap<&'static str, LabelTex>,
@@ -189,6 +194,7 @@ impl App {
             model: None,
             mode: String::new(),
             look: None,
+            reduce_motion: None,
             list_err: None,
             fonts: None,
             labels: HashMap::new(),
@@ -231,7 +237,7 @@ impl App {
     }
 
     fn motion(&self) -> bool {
-        self.look.as_ref().is_none_or(|l| l.motion)
+        motion_on(self.reduce_motion, self.look.as_ref())
     }
 
     pub fn msg(&mut self, m: Msg) {
@@ -248,6 +254,7 @@ impl App {
                 eprintln!("liascape-switcher: {e}");
                 self.list_err = Some(e);
             }
+            Msg::ReduceMotion(r) => self.reduce_motion = Some(r),
             Msg::Fonts(Ok(f)) => self.fonts = Some(f),
             Msg::Fonts(Err(e)) => eprintln!("liascape-switcher: no text: {e}"),
             Msg::Look(l) => {
@@ -1150,4 +1157,22 @@ fn is_picture(path: &str) -> bool {
         ext.as_str(),
         "png" | "jpg" | "jpeg" | "webp" | "bmp" | "gif" | "avif" | "jxl" | "tif" | "tiff"
     )
+}
+
+/// Motion (the glide and rise) only once the desktop's preference is known to allow it: until it is read the entrance
+/// fades, so a late "reduce" never follows a rise that already started.
+pub fn motion_on(reduce: Option<bool>, look: Option<&Look>) -> bool {
+    reduce == Some(false) && look.is_none_or(|l| l.motion)
+}
+
+#[cfg(test)]
+mod motion_tests {
+    use super::*;
+
+    #[test]
+    fn motion_waits_for_the_desktop_and_follows_it() {
+        assert!(!motion_on(None, None), "unresolved: fade");
+        assert!(!motion_on(Some(true), None), "reduce: fade");
+        assert!(motion_on(Some(false), None));
+    }
 }

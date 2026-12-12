@@ -257,9 +257,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       left to right, and scripts that need shaping (Devanagari, Thai) look wrong. Shape each run (`rustybuzz`) in its
       bidi order (`unicode-bidi`) before rasterizing, and measure the width and the "…" cut from the shaped glyphs
       (`src/player/src/bin/liascape-switcher/text.rs` `label`).
-- [ ] The quick switcher follows "Smooth window animations" but not the desktop's own reduce-motion, which the app's
-      window does (`prefers-reduced-motion`): read it (the settings portal, GNOME's `enable-animations`, KDE's
-      `AnimationDurationFactor`) and fade instead of moving there too.
 - [ ] The Library's scroll misses most of its frames with nothing else running: wheeling the grid (`node
       scripts/bench-live-ui.mjs libscroll`, agent window at 144 Hz, ~50 preview clips playing) shows a new page state
       every ~17 ms on the shipped build (~21 ms on Vite dev) against a 6.9 ms frame, ~80 ms on `--profile typical`

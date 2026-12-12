@@ -8,6 +8,7 @@
 mod anim;
 mod app;
 mod data;
+mod desktop_motion;
 mod layout;
 mod model;
 mod render;
@@ -266,6 +267,10 @@ fn run(t0: Instant) -> Result<i32, String> {
         let list_tx = tx.clone();
         std::thread::spawn(move || {
             let _ = list_tx.send(Msg::Listing(data::fetch()));
+        });
+        let motion_tx = tx.clone();
+        desktop_motion::start(move |r| {
+            let _ = motion_tx.send(Msg::ReduceMotion(r));
         });
         let fonts_tx = tx.clone();
         std::thread::spawn(move || {
