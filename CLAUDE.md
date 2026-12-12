@@ -43,7 +43,7 @@ machine-wide lock (`scripts/test-lock.sh`, `.claude/rules/testing.md` § One hea
 - No name lookup leaves a hermetic suite's namespace (nscd's socket hidden; getent and .NET's resolver): `bash scripts/test-hermetic-dns.sh`
 - Rules and docs: `bash scripts/check-rules.sh`
 - The TODO / decisions merge driver (block-level, no conflict when branches touch different items): `bash scripts/test-merge-docs.sh`
-- The player's timing tests on a busy machine, and the flake log (fake load, a stub nextest): `bash scripts/test-when-quiet.sh`
+- The player's timing tests on a busy machine, and the flake log (fake load, a stub nextest): `bash scripts/test-when-quiet.sh`; the test lock's SSD guard (a fake hwmon tree: cells held mid-run, the 2-stack cap, the cool-down gap, no give-up): `bash scripts/test-lock-thermal.sh`
 - The `Changelog:` trailers, the CHANGELOG.md written from them, one version everywhere (throwaway repositories): `bash scripts/test-changelog.sh`
 - Landing an agent's branch (`scripts/land-agent.sh`, skill `land-agent`: dry run, leftovers refused, flakes, findings, a conflict) and the hooks in `.claude/hooks/`: `bash scripts/test-land-agent.sh`
 - The dev stack's release player and tray built when missing or older than their sources (at `liascape-dev`'s start, after a landing; nothing running touched): `bash scripts/test-dev-native.sh`

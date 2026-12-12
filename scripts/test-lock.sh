@@ -10,35 +10,117 @@
 # LIASCAPE_TEST_LOCK_HELD=1 in the environment = an outer run holds it already (a suite that calls another one).
 # LIASCAPE_TEST_LOCK=<path> overrides the lock file (default: $XDG_RUNTIME_DIR/liascape-tests.lock).
 # LIASCAPE_TEST_LOCK_MAX=<seconds>: the wrapped command's ceiling (default 5400; 0 = none).
-# LIASCAPE_TEST_THERMAL_PAUSE / _RESUME=<milli-°C> (default 88000 / 80000; LIASCAPE_TEST_THERMAL=0 = off): once the lock
-# is taken, a run waits while the hottest NVMe sensor is above PAUSE until it is below RESUME, at most 15 min. A drive
-# that throttles turns IO-heavy runs into minutes-long stalls of the whole desktop; waiting here means no run has to
-# remember to check. A hot drive's controller sensor can idle in the mid-70s, so a PAUSE much lower than the default
-# would hold runs forever.
+# The system SSD (LIASCAPE_TEST_THERMAL=0 = off): a drive that throttles turns IO-heavy runs into minutes-long stalls of the
+# whole desktop, and this machine's froze it at 92 °C on its controller sensor while the composite one read ~25 °C lower,
+# so the hottest of every NVMe sensor counts (LIASCAPE_TEST_NVME_HWMON_GLOB, default /sys/class/nvme/nvme*/hwmon*/temp*_input).
+# LIASCAPE_TEST_THERMAL_PAUSE / _RESUME=<milli-°C> (default 85000 / 78000): that sensor idles at 69-75 (the mid-70s on a
+# hot day) and climbed 7 °C in 30 s of IO, so PAUSE leaves the cells already running when it trips room below 92, and
+# RESUME sits above the idle: much lower and a run would wait forever. Waiting here means no run has to remember to check.
+# - Once the lock is taken a run waits while the drive is over PAUSE, until it is under RESUME, however long that takes,
+#   saying the temperature every LIASCAPE_TEST_THERMAL_SAY s (default 180; polled every LIASCAPE_TEST_THERMAL_POLL s, 5).
+# - While it is over RESUME a new holder first waits LIASCAPE_TEST_THERMAL_GAP s (default 120) after the previous one
+#   ended: queued runs back to back never give the drive a moment to cool.
+# - A run that starts stacks and cells of its own (scripts/test-ui-matrix.sh) asks again before each: lt_thermal_jobs caps
+#   its stacks at 2 while the drive is over RESUME, lt_thermal_slot holds a stack's start, and lt_thermal_gate (called
+#   every few seconds) keeps a file saying how many stacks may start a cell now (app/shell/thermal-gate.js waits on it):
+#   none over PAUSE until the drive is under RESUME, 2 over RESUME, all below; a cell already running finishes.
+# Guard: scripts/test-lock-thermal.sh
 #
 # The lock is held by a small helper beside the run, never by the run's own shell: an open lock fd is inherited by every
 # child, and a child that outlives the run (dotnet's VBCSCompiler build server, a backend) would hold the lock for
 # minutes with nothing behind it. The helper watches the run's pid and lets go within half a second of it exiting.
 
-# the hottest NVMe temperature in milli-°C (every temp*_input of every nvme hwmon), empty without one
-__lt_nvme_temp() {
-  local t m=
-  for t in /sys/class/nvme/nvme*/hwmon*/temp*_input; do
-    [ -r "$t" ] || continue; t=$(cat "$t" 2>/dev/null) || continue
-    [ -z "$m" ] || [ "$t" -gt "$m" ] && m=$t
+# the hottest NVMe temperature in milli-°C (every sensor of every drive), empty without one; `read`, not cat: a matrix
+# run asks every few seconds
+lt_nvme_temp() {
+  local f v m=
+  for f in ${LIASCAPE_TEST_NVME_HWMON_GLOB:-/sys/class/nvme/nvme*/hwmon*/temp*_input}; do
+    [ -r "$f" ] && read -r v < "$f" 2>/dev/null || continue
+    case $v in ''|*[!0-9]*) continue ;; esac
+    if [ -z "$m" ] || [ "$v" -gt "$m" ]; then m=$v; fi
   done
   echo "$m"
 }
-__lt_thermal() {
-  [ "${LIASCAPE_TEST_THERMAL:-1}" = 0 ] && return 0
-  local pause=${LIASCAPE_TEST_THERMAL_PAUSE:-88000} resume=${LIASCAPE_TEST_THERMAL_RESUME:-80000} t t0=$SECONDS
-  t=$(__lt_nvme_temp); [ -n "$t" ] && [ "$t" -gt "$pause" ] || return 0
-  echo "test-lock: an NVMe drive is at $((t / 1000)) °C — waiting for it to cool below $((resume / 1000)) °C" >&2
-  while t=$(__lt_nvme_temp); [ -n "$t" ] && [ "$t" -ge "$resume" ]; do
-    [ $((SECONDS - t0)) -ge 900 ] && { echo "test-lock: still $((t / 1000)) °C after 15 min — running anyway" >&2; return 0; }
-    sleep 5
+__lt_off() { [ "${LIASCAPE_TEST_THERMAL:-1}" = 0 ]; }
+__lt_pause() { echo "${LIASCAPE_TEST_THERMAL_PAUSE:-85000}"; }
+__lt_resume() { echo "${LIASCAPE_TEST_THERMAL_RESUME:-78000}"; }
+# true while the drive is over RESUME
+lt_thermal_warm() { local t; __lt_off && return 1; t=$(lt_nvme_temp); [ -n "$t" ] && [ "$t" -ge "$(__lt_resume)" ]; }
+# lt_thermal_wait [who]: over PAUSE, wait until under RESUME; never gives up
+lt_thermal_wait() {
+  __lt_off && return 0
+  local pause resume t t0=$SECONDS said=$SECONDS
+  pause=$(__lt_pause); resume=$(__lt_resume)
+  t=$(lt_nvme_temp); [ -n "$t" ] && [ "$t" -gt "$pause" ] || return 0
+  echo "test-lock: an NVMe drive is at $((t / 1000)) °C — ${1:-the run} waits for it to cool below $((resume / 1000)) °C" >&2
+  while t=$(lt_nvme_temp); [ -n "$t" ] && [ "$t" -ge "$resume" ]; do
+    if [ $((SECONDS - said)) -ge "${LIASCAPE_TEST_THERMAL_SAY:-180}" ]; then
+      echo "test-lock: still $((t / 1000)) °C after $((SECONDS - t0)) s — waiting" >&2; said=$SECONDS
+    fi
+    sleep "${LIASCAPE_TEST_THERMAL_POLL:-5}"
   done
-  echo "test-lock: cooled to $((t / 1000)) °C after $((SECONDS - t0)) s" >&2
+  echo "test-lock: cooled to $((${t:-0} / 1000)) °C after $((SECONDS - t0)) s" >&2
+}
+# lt_thermal_jobs <n>: how many stacks a run may start now (at most 2 while the drive is over RESUME)
+lt_thermal_jobs() { if [ "$1" -gt 2 ] && lt_thermal_warm; then echo 2; else echo "$1"; fi; }
+# __lt_put <file> <line>: the whole line or nothing to a reader in another process (a probe, a ceiling watcher); the temp
+# name is the writer's own
+__lt_put() { printf '%s\n' "$2" > "$1.$BASHPID.new" && mv -f "$1.$BASHPID.new" "$1"; }
+# lt_thermal_gate <file> <stacks>: while the drive holds some of a run's stacks back the file says "<how many may start a
+# cell> <held since> <said at>" (epoch s; a probe reads it); gone when it holds none. <file>.held says "<seconds of the
+# holds that ended> [<since when the open one runs>]" in one line, so a reader sees a release whole (lt_thermal_held).
+# One writer per file: the run's own loop (test-ui-matrix.sh calls this and lt_thermal_slot from one shell, in turn).
+lt_thermal_gate() {
+  local f=$1 n=$2 t="" now allow prev="" since="" said="" resume total=0 open=""
+  [ -e "$f" ] && read -r prev since said < "$f" 2>/dev/null
+  [ -e "$f.held" ] && read -r total open < "$f.held" 2>/dev/null
+  resume=$(__lt_resume)
+  if __lt_off || ! t=$(lt_nvme_temp) || [ -z "$t" ]; then allow=$n
+  elif [ "$t" -gt "$(__lt_pause)" ] || { [ "$prev" = 0 ] && [ "$t" -ge "$resume" ]; }; then allow=0
+  elif [ "$t" -ge "$resume" ]; then allow=2
+  else allow=$n; fi
+  [ "$allow" -gt "$n" ] && allow=$n
+  now=$(date +%s)
+  if [ "$allow" -ge "$n" ]; then
+    [ -e "$f" ] || return 0
+    __lt_put "$f.held" "$(( ${total:-0} + now - ${open:-${since:-$now}} ))"; rm -f "$f"
+    echo "test-lock: the system SSD cooled to $((${t:-0} / 1000)) °C: every stack starts cells again (held $((now - ${since:-$now})) s)"
+    return 0
+  fi
+  if [ "$allow" != "$prev" ]; then
+    echo "test-lock: the system SSD is at $((t / 1000)) °C — new cells wait (stacks that may start one: $allow of $n; all under $((resume / 1000)) °C)"
+    [ -n "$since" ] || { since=$now; __lt_put "$f.held" "${total:-0} $now"; }
+    said=$now
+  elif [ $((now - said)) -ge "${LIASCAPE_TEST_THERMAL_SAY:-180}" ]; then
+    echo "test-lock: still $((t / 1000)) °C — new cells have waited $((now - since)) s"; said=$now
+  else return 0; fi
+  __lt_put "$f" "$allow $since $said"
+}
+# lt_thermal_held <file>: the seconds lt_thermal_gate has held cells back so far (a run's ceiling grows by them); one
+# read of one file, never a count half-way through a release. Guard: scripts/test-lock-thermal.sh
+lt_thermal_held() {
+  local total=0 open="" held
+  [ -e "$1.held" ] && read -r total open < "$1.held" 2>/dev/null
+  held=${total:-0}; [ -n "$open" ] && held=$(( held + $(date +%s) - open ))
+  echo "$held"
+}
+# lt_thermal_slot <file> <stacks> <i>: stack i starts once the gate lets more than i stacks start cells
+lt_thermal_slot() {
+  local f=$1 n=$2 i=$3 a
+  while lt_thermal_gate "$f" "$n"; [ -e "$f" ] && read -r a _ < "$f" 2>/dev/null && [ "$i" -ge "$a" ]; do
+    sleep "${LIASCAPE_TEST_THERMAL_POLL:-5}"
+  done
+}
+# while the drive is over RESUME: GAP after the previous holder ended (<lock>.end in epoch ms, written by its helper)
+__lt_cooldown() {
+  local end left
+  lt_thermal_warm || return 0
+  end=$(cat "$1.end" 2>/dev/null) || return 0
+  case $end in ''|*[!0-9]*) return 0 ;; esac
+  left=$(( end + ${LIASCAPE_TEST_THERMAL_GAP:-120} * 1000 - $(date +%s%3N) ))
+  [ "$left" -gt 0 ] || return 0
+  echo "test-lock: the system SSD is at $(( $(lt_nvme_temp) / 1000 )) °C — a $(( (left + 999) / 1000 )) s cool-down after the last run" >&2
+  sleep "$((left / 1000)).$(printf '%03d' $((left % 1000)))"
 }
 
 __lt_lock() {
@@ -46,7 +128,7 @@ __lt_lock() {
   local f=${LIASCAPE_TEST_LOCK:-${XDG_RUNTIME_DIR:-/tmp}/liascape-tests.lock} run=$$ ready
   ready=$(mktemp -u "${TMPDIR:-/tmp}/liascape-lock.XXXXXX")
   ( exec 9>>"$f"; flock 9 || exit 1; : >"$ready"
-    while kill -0 "$run" 2>/dev/null; do sleep 0.5; done ) </dev/null >/dev/null 2>&1 &
+    while kill -0 "$run" 2>/dev/null; do sleep 0.5; done; date +%s%3N >"$f.end" ) </dev/null >/dev/null 2>&1 &
   local helper=$!
   disown 2>/dev/null || true
   local t0=$SECONDS said=""
@@ -60,7 +142,8 @@ __lt_lock() {
   rm -f "$ready"
   [ -n "$said" ] && echo "test-lock: got it after $((SECONDS - t0)) s" >&2
   echo "pid $run since $(date +%T): ${__lt_what:-$0}" >"$f.who"
-  __lt_thermal
+  __lt_cooldown "$f"
+  lt_thermal_wait
   export LIASCAPE_TEST_LOCK_HELD=1 LIASCAPE_TEST_LOCK="$f"
 }
 

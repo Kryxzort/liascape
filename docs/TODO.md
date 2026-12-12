@@ -173,6 +173,12 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        measured change's median gap one graph quantum (21.4 ms) over a plain load's. Find what added the rest (the old
        file's stop landing a quantum late, the measured file's stream starting a cycle after its first audio, the
        recording at the sink) and fix that; never widen the bound.
+53. [ ] The test lock keeps the system SSD cool through the rest of the long runs: the UI matrix's probe-matrix cells
+       and fuzz runs wait at the drive's gate (`app/shell/thermal-gate.js`), but the other probes' cells (`--probe
+       probe-<area>.js`, whole probes in a landing) and the player suite (`scripts/test-player.sh`, one nextest batch) are
+       checked only when they take the lock. Give each probe's cell loop the same gate; for nextest find a point between
+       tests that nextest's slow-timeout doesn't count (a wait inside a test's process would be killed as a hang).
+       Guard: cases in `scripts/test-lock-thermal.sh`.
 
 ## Ready-to-do backlog (owner, 2026-11-16: next after Queued; each gets a short brainstorm before it starts)
 - [ ] **Multi-monitor management** (per-monitor wallpapers, user-facing; none of it built): UI assignment, per-output
