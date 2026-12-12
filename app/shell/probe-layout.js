@@ -89,6 +89,9 @@
 //   perf:dockRepaint      on a heavy Library (long playlist, autoplaying video thumbnails, live wallpaper, a playing card) a
 //                         dock sweep doesn't repaint the whole playlist bar every frame, and its items stack exactly as they
 //                         magnify; prints the layer tree (element + Chromium's compositing reasons) and what repainted most
+//   perf:gridScroll[:browse] the Library's (Browse's) grid scrolls on the compositor: its scroller is composited
+//                         (OverflowScrolling, Chromium's own reason) while a wheel notch glides it; prints the reasons, the
+//                         frames the glide moved and the grid's repaints
 //   grid:boot[:wide]      booted straight into a Square (1:1) / widescreen (16:9) Library (its items and the settings arrive
 //                         after mount): the column fit binds (the grid has a fitted --cols, a resize refits it) and the first
 //                         column count painted with cards is the final one (no stylesheet default, no other aspect's fit first)
@@ -2110,6 +2113,52 @@ app.whenReady().then(async () => {
       win.webContents.sendInputEvent({ type: "mouseMove", x: 2, y: 2 });
       return v;
     });
+
+    // A grid's glide moves its painted cards on the compositor: the scroller is composited (Chromium's OverflowScrolling), so
+    // a frame of the glide changes a scroll offset instead of repainting the grid and laying every card's compositor layers
+    // out again (Layerize: on a Library of playing previews, most of each ~17 ms frame on a 144 Hz screen). A transparent
+    // scroller at device scale 1 isn't composited unless asked (Chromium keeps LCD text for it): index.css `.lib-scroll`.
+    for (const [name, t, sel] of [["perf:gridScroll", "Library", ".lib-scroll"], ["perf:gridScroll:browse", "Browse", ".br-scroll"]]) {
+      await cell(name, async () => {
+        if (t === "Library") await perfSetup();
+        return (t === "Browse" ? browseStub : (fn) => fn())(async () => {
+          const v = [];
+          await tab(t);
+          for (let w = 0; w < 4000 && !(await js(`!!document.querySelector(${JSON.stringify(`${sel} .grid`)})`)); w += 100) await sleep(100);
+          await sleep(500);
+          const d = dbg();
+          await d.sendCommand("DOM.enable"); await d.sendCommand("DOM.getDocument", { depth: 0 });
+          const node = async (expr) => (await d.sendCommand("DOM.describeNode", { objectId: (await d.sendCommand("Runtime.evaluate", { expression: expr })).result.objectId })).node.backendNodeId;
+          const scroller = await node(`document.querySelector(${JSON.stringify(sel)})`);
+          const grid = await node(`document.querySelector(${JSON.stringify(`${sel} .grid`)})`);
+          let tree = null;
+          const onTree = (_e, m, p) => { if (m === "LayerTree.layerTreeDidChange" && p.layers) tree = p.layers; };
+          d.on("message", onTree);
+          await d.sendCommand("LayerTree.enable");
+          for (let i = 0; i < 40 && !tree; i++) { if (i % 10 === 9) win.webContents.invalidate(); await sleep(100); }
+          d.removeListener("message", onTree);
+          const why = new Set();
+          for (const l of (tree ?? []).filter((x) => x.backendNodeId === scroller))
+            for (const r of (await d.sendCommand("LayerTree.compositingReasons", { layerId: l.layerId }).catch(() => ({}))).compositingReasonIds ?? []) why.add(r);
+          await d.sendCommand("LayerTree.disable");
+          // a glide from one wheel notch under a trace (the cell's vacuous-pass guard: it moved), with how often the grid repainted
+          const evs = []; let done;
+          const onMsg = (_e, m, p) => { if (m === "Tracing.dataCollected") evs.push(...p.value); else if (m === "Tracing.tracingComplete") done(); };
+          d.on("message", onMsg);
+          await d.sendCommand("Tracing.start", { traceConfig: { includedCategories: ["devtools.timeline"] }, transferMode: "ReportEvents" });
+          const r = await wheelRun(sel, [{ deltaX: 0, deltaY: -120, wheelTicksX: 0, wheelTicksY: -1, hasPreciseScrollingDeltas: false }], 1200);
+          const complete = new Promise((res) => { done = res; });
+          await d.sendCommand("Tracing.end"); await complete; d.removeListener("message", onMsg);
+          await js(`document.querySelector(${JSON.stringify(sel)}).scrollTop = 0`);
+          const gridPaints = evs.filter((e) => e.name === "Paint" && e.args?.data?.nodeId === grid).length;
+          console.log(`        ${sel}: ${tree?.length ?? 0} layers, the scroller's compositing reasons [${[...why].join(", ")}]; the glide moved ${r.moves} frames, the grid repainted ${gridPaints}×`);
+          if (!tree) return ["no layer tree came — proved nothing"];
+          if (r.room < 600 || r.moves < 10) return [`${sel} moved ${r.moves} frames (room ${r.room} px) — proved nothing`];
+          if (!why.has("OverflowScrolling")) v.push(`${sel} doesn't scroll on the compositor (its layers' reasons: ${[...why].join(", ") || "none"})`);
+          return v;
+        });
+      });
+    }
 
     // ---- the grid's column fit (hooks/useGridFit.ts) ----
     for (const [name, aspect] of [["grid:boot", "1:1"], ["grid:boot:wide", "16:9"]]) await cell(name, async () => {

@@ -253,11 +253,14 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       "until a minute after you leave the Workshop", but the Steam app connection is now held while Liascape's window
       is open and let go about 15 s after it closes (`SteamClientHold`, `docs/decisions.md` § "Hold the Steam app
       connection while the Liascape window is open"). Say that instead (the README's Quirks already do).
-- [ ] The Library's scroll misses most of its frames with nothing else running: wheeling the grid (`node
-      scripts/bench-live-ui.mjs libscroll`, agent window at 144 Hz, ~50 preview clips playing) shows a new page state
-      every ~17 ms on the shipped build (~21 ms on Vite dev) against a 6.9 ms frame, ~80 ms on `--profile typical`
-      against 16.7 ms. Find where each frame goes (the trace's `commit` time is the largest share) and get it to one
-      frame; judge it by `frameMs`.
+- [ ] The Library's scroll still misses frames in bursts: wheeling the grid (`node scripts/bench-live-ui.mjs libscroll`,
+      agent window at 144 Hz, ~45 preview clips playing, shipped build) now shows a new page state every 6.9 ms (one
+      frame) at the median, but its p95 is 21–28 ms, and `--profile typical` takes ~60 ms a frame against 16.7 ms. In
+      about a quarter of the glide's frames Chromium lays out all ~200 compositor layers again (Layerize, ~10 ms; on
+      typical ~13 ms): each preview video is a layer, the card content over it another, the playlist bar's items one
+      each; it runs whenever cards come into content-visibility range (~21 layout objects each) or a preview mounts.
+      The page's IntersectionObservers cost ~2 ms more each frame (a shared observer for the cards' two watchers
+      measured no gain). Get the p95 and the typical profile to a frame.
 - [ ] A matrix cell that hangs: twice a shard's probe sat in one cell (`scene × sceneProp:restart` for 30 min; 90 min
       after `single × pause:appBg`, next in order `single × load:duringRestart`, ignoring SIGTERM), neither reproduced
       alone. The runner now names a hung cell as an ERROR with its last phase and log lines: read that the next time it
