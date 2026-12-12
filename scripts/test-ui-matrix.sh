@@ -79,6 +79,8 @@
 # audio (no `--ao null`). audiomonitor = the backend's AudioMonitor (what runs while the player has no `automute`
 # capability): a private PulseAudio, the player at `--ao null` (no bus). Without pipewire / wireplumber / pipewire-pulse the
 # default falls back to audiomonitor (printed).
+# Under the Signal the player alone also gets a private session bus (a dbus-daemon of the stack, LIASCAPE_MPRIS_BUS for the probe): the
+# `autoMute:mpris:` cells ("Only mute for media players") own a fake MPRIS player there (app/shell/fake-mpris.js); they SKIP without dbus-daemon.
 # LIASCAPE_MATRIX_SCREEN=<w>x<h> (default 1400x900): the private Xvfb's screen size (a probe that measures at the owner's 1080p).
 # A cell that never ends must not hold the machine's test lock (a wedged probe Electron can ignore
 # SIGTERM). LIASCAPE_MATRIX_CELL_LIMIT=<s> (default 240: the slowest cell seen took 62 s, a passing one 28 s): a probe-matrix
@@ -728,7 +730,7 @@ EOF
 # Missing pulseaudio/pactl/paplay/parec → the auto-mute cells SKIP.
 mkdir -p "$T/home/.config/pulse"; printf 'autospawn = no\n' >"$T/home/.config/pulse/client.conf"
 PULSEAUDIO=${PULSEAUDIO:-$(command -v pulseaudio || ls /nix/store/*-pulseaudio-*/bin/pulseaudio 2>/dev/null | head -1)}
-LIASCAPE_PULSE=0
+LIASCAPE_PULSE=0; MXBUS=""
 AMX=${LIASCAPE_MATRIX_AUTOMUTE:-signal}
 case "$AMX" in signal|audiomonitor) ;; *) echo "LIASCAPE_MATRIX_AUTOMUTE: signal | audiomonitor"; exit 2 ;; esac
 if [ "$AMX" = signal ] && ! { command -v pipewire && command -v wireplumber && command -v pipewire-pulse && command -v paplay; } >/dev/null; then
@@ -738,7 +740,8 @@ export LIASCAPE_MATRIX_AUTOMUTE=$AMX
 if [ "$AMX" = signal ]; then
   # The auto-mute cells with the player's Signal as the engine (`--only autoMute`): it hears PipeWire
   # streams only, so here the stack's audio is a private PipeWire + WirePlumber + pipewire-pulse (no device, no D-Bus; the
-  # same null sink name, so the probe's paplay is unchanged). No session bus: lia-mpris never reads the machine's players.
+  # same null sink name, so the probe's paplay is unchanged). The session bus is none for everything but the player: it gets a private
+  # dbus-daemon (below) the mpris cells' fake player lives on, so lia-mpris never reads the machine's players.
   unset LIASCAPE_PLAYER_AUTOMUTE; export DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent
   unset PIPEWIRE_RUNTIME_DIR PIPEWIRE_REMOTE
   PW=$T/pw; mkdir -p "$PW/cfg/wireplumber/wireplumber.conf.d" "$PW/state"
@@ -769,6 +772,30 @@ PWEOF
   pw_daemon "$PW/pipewire-pulse.log" pipewire-pulse
   for _ in $(seq 1 50); do [ -S "$XDG_RUNTIME_DIR/pulse/native" ] && break; sleep 0.1; done
   [ -S "$XDG_RUNTIME_DIR/pulse/native" ] && LIASCAPE_PULSE=1 || echo "(no private pipewire-pulse — the auto-mute cells skip)"
+  # A private SESSION bus for the player alone (start_player): "Only mute for media players" reads the MPRIS players on it, and
+  # the probe's fake one (app/shell/fake-mpris.js) owns a name there. The backend, the probe's Electron and everything else
+  # keep the dead address above: an Electron on this bus could own an MPRIS name itself, and every tone the probe plays is its
+  # child. No service activation, no policy but "allow". Without dbus-daemon the mpris cells skip.
+  if command -v dbus-daemon >/dev/null; then
+    mkdir -p "$T/bus"
+    cat > "$T/bus.conf" <<BUSEOF
+<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <type>session</type>
+  <listen>unix:dir=$T/bus</listen>
+  <auth>EXTERNAL</auth>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/>
+    <allow eavesdrop="true"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+BUSEOF
+    (exec dbus-daemon --config-file="$T/bus.conf" --nofork --print-address=1 > "$T/bus.addr" 2> "$T/bus.log") & PA="$PA $!"
+    for _ in $(seq 1 50); do [ -s "$T/bus.addr" ] && break; sleep 0.1; done
+    case "$(head -1 "$T/bus.addr" 2>/dev/null)" in unix:path=*) MXBUS=$(head -1 "$T/bus.addr") ;; *) echo "(no private session bus — the mpris cells skip)"; head -3 "$T/bus.log" ;; esac
+  else echo "(no dbus-daemon — the mpris cells skip)"; fi
 elif [ -n "$PULSEAUDIO" ] && [ -x "$PULSEAUDIO" ] && command -v pactl >/dev/null && command -v paplay >/dev/null && command -v parec >/dev/null; then
   (unset DBUS_SESSION_BUS_ADDRESS; exec "$PULSEAUDIO" -n --daemonize=no --exit-idle-time=-1 --use-pid-file=no --disable-shm=yes \
      -L "module-native-protocol-unix auth-anonymous=1" -L "module-null-sink sink_name=mx_null" >"$T/pulse.log" 2>&1) & PA=$!
@@ -805,7 +832,7 @@ SCENES_JSON=$(printf '%s\n' "${SCENES[@]}" | jq -R . | jq -sc .)
 AO=(--ao null); [ "$AMX" = signal ] && AO=()
 player_up() { "$B" ctl --timeout-ms 500 hello >/dev/null 2>&1; }
 start_player() {
-  (cd /tmp && exec "$B" serve --headless --outputs 640x360@60,320x180@60 --clock real "${AO[@]}" >> "$T/serve.log" 2>&1) & SP=$!
+  (cd /tmp && exec env ${MXBUS:+DBUS_SESSION_BUS_ADDRESS="$MXBUS"} "$B" serve --headless --outputs 640x360@60,320x180@60 --clock real "${AO[@]}" >> "$T/serve.log" 2>&1) & SP=$!
   for _ in $(seq 1 50); do player_up && return 0; sleep 0.1; done
   return 1
 }
@@ -874,7 +901,7 @@ start_probe() {   # $1 = the cell to go on after (a hung one), empty = from the 
     LIASCAPE_CLIPS="$CLIPS" LIASCAPE_OUT="$OUT" LIASCAPE_DOTNET="$DOTNET" LIASCAPE_DLL="$DLL" LIASCAPE_ONLY="$ONLY" LIASCAPE_SHARD="$SHARD" \
     LIASCAPE_FUZZ_STEPS="$FUZZ" LIASCAPE_FUZZ_SEED="$FSEED" LIASCAPE_FUZZ_RUNS="$FRUNS" LIASCAPE_FUZZ_REPLAY="$FREPLAY" \
     LIASCAPE_ADAPTER_LOG="$XDG_CACHE_HOME/liascape/liascape-player-adapter.log" LIASCAPE_BACKEND_LOG="$T/backend.log" \
-    LIASCAPE_USER_MUTE="$XDG_CONFIG_HOME/liascape/user_mute.state" LIASCAPE_PULSE="$LIASCAPE_PULSE" \
+    LIASCAPE_USER_MUTE="$XDG_CONFIG_HOME/liascape/user_mute.state" LIASCAPE_PULSE="$LIASCAPE_PULSE" LIASCAPE_MPRIS_BUS="${MXBUS:-}" \
     LIASCAPE_SCENES="$SCENES_JSON" LIASCAPE_VRAM_FAKE="$T/vram.json" LIASCAPE_BACKEND_PID="$BP" LIASCAPE_BACKEND_PID_FILE="$T/backend2.pid" \
     LIASCAPE_MATRIX_CELL_FILE="$CELLF" LIASCAPE_MATRIX_BASE_SETTINGS="$T/base-settings.json" LIASCAPE_MATRIX_RESUME_AFTER="$1" \
     LIASCAPE_MATRIX_THERMAL_HOLD="$HOLD" LIASCAPE_MATRIX_THERMAL_WAITED="$WAITED" LIASCAPE_NIGHTLY="$NIGHTLY" NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }${NIGHTLY:+--require \"$ROOT/app/shell/motion-off-judge.js\"}" \

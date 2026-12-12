@@ -122,6 +122,8 @@ for f in $FILES; do
     src/backend/Helpers/PlaylistService.cs|src/backend/Models/CustomPlaylist*.cs) add "$PL" "$f" ;;
     src/backend/Helpers/SettingsService.cs|src/backend/Models/AppSettings.cs) add "$SET|cover|plStart|parked|expert" "$f" ;;
     src/backend/Helpers/AudioMonitor.cs) add "$AUTOMUTE" "$f" ;;
+    # the "Only mute for media players" cells and the fake MPRIS player they use
+    app/shell/matrix-mpris-cells.js|app/shell/fake-mpris.js) add "autoMute:mpris:" "$f" ;;
     src/backend/Helpers/AtomicFile.cs) add "race:|$LIB|$PL|$SET" "$f" ;;
     src/backend/Helpers/ImportService.cs) add "cardApply" "$f (the matrix imports its clips with it)" ;;
     # a preset's base fetched with it, by the preset's own mode and action: its own scripts

@@ -3195,6 +3195,8 @@ C["autoMute:mpvStream"] = { states: ["single"], async run(c) {
   }, check(c) { const m = c.samples.filter(({ st }) => sourcesOf(st).some(([, n]) => amLevel(n) < -1));
     return [...amReadyCheck(c), ...(m.length ? [] : [`a stream named mpv never auto-muted (${AM_SIGNAL ? "the Signal" : "AudioMonitor"})`]),
       ...(c.unmuted ? [] : ["the stream named mpv ended but the wallpaper stayed muted > 5 s"])]; } };
+// "Only mute for media players": a fake MPRIS player on the player's private session bus (app/shell/matrix-mpris-cells.js)
+for (const [n, cell] of Object.entries(require("./matrix-mpris-cells")({ ctl, waitFor, sleep, ui, tone, tones, stopTones, sampler, muteNow, sourcesOf, amLevel, amReady, amSkip, amReadyCheck, settingsTab, AM_SIGNAL }))) C[`autoMute:mpris:${n}`] = cell;
 C["seq:autoMute+threshold+tone+thresholdBack"] = { states: ["single"], async run(c) {
     if (amSkip(c)) return;
     await ui(settingsTab(`m.setCheck(m.input("Mute when other apps play audio"), true, "auto-mute"); await m.sleep(400); m.setValue(m.input("Ignore sounds below (dB)"), -6, "min level"); await m.sleep(400);`));

@@ -324,9 +324,11 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       probe-sidebar / -settings / -expert / -libops / -cardpreview; hook it into the other probes' cell runners
       (probe-steam, -filters, -layout, -plbar, -health, -hidden, -icons, -import, -intro, -look, -presence, -select,
       -firstrun, -logo, -recover) and into a fuzz run's failing step.
-- [ ] The UI × player-state matrix doesn't cover yet: auto-mute's "Only mute for media players" (needs a private
-      dbus-daemon + a fake MPRIS player), Settings → Clear settings and Debug mode, a shuffle with advance-on-end (12
-      plays of ≥ 10 s clips is too slow for a cell), deleting a saved playlist (no UI for it), per-monitor content.
+- [ ] The UI × player-state matrix doesn't cover yet: Settings → Clear settings and Debug mode, a shuffle with
+      advance-on-end (12 plays of ≥ 10 s clips is too slow for a cell), deleting a saved playlist (no UI for it),
+      per-monitor content.
+- [ ] (owner) Auto-mute "Only mute for media players": a player Paused while its sound still plays — unmute after the
+      delay (today, pinned by `autoMute:mpris:statusFlip`) or stay muted until the sound stops? Change the cell with the answer.
 - [ ] The macro feature = the rules system: triggers → actions with exceptions, run inside the player (research in
       `docs/superpowers/specs/2026-10-29-rules-recon.md`). "A game is running" is one of its first triggers, not a
       separate setting: detection notes and the cases to compose with in
