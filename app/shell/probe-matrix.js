@@ -3733,6 +3733,9 @@ C["settings:sceneFps"] = { states: ["scene"], async run(c) {
 // what each monitor shows and keeps: an output unplugged over a switch, the per-monitor frame rate (app/shell/matrix-monitor-cells.js)
 for (const [n, cell] of Object.entries(require("./matrix-monitor-cells")({ ctl, ui, post, sleep, waitFor, screen, pget, samePid, SC, TITLE }))) C[`monitor:${n}`] = cell;
 
+// Settings → Reset all settings, on a playing video (app/shell/matrix-reset-cells.js)
+for (const [n, cell] of Object.entries(require("./matrix-reset-cells")({ ui, post, sleep, getSettings }))) C[`settings:${n}`] = cell;
+
 // the GPU / VRAM group (liascape-player): each control → its player prop, live, the scene on the same worker
 for (const [name, prop, want, drive, saved] of [
   ["autoThrottleScenes", "player.scene_throttle", false, `${settingsRow("Ease off heavy scenes")} m.setCheck(m.input("Ease off heavy scenes"), false, "auto-throttle");`, (s) => s.autoThrottleScenes === false],
@@ -5181,6 +5184,7 @@ const FUZZ_RULES = [
   [/^apply:broken$/, { exclude: "a switch that FAILS on purpose (expectFail): its transition.failed would fail every later step" }],
   [/[sS]cene|^vram:|^settings:vram|^next:[sv]→/, { exclude: "the scene controls: scene support on + their own scene fixtures (a crashing scene, the fake VRAM probe, a backend restart)" }],
   [/autoMute/, { exclude: "synthetic streams on the private audio server + Auto-Mute's delays outlive a step" }],
+  [/^settings:resetAll$/, { exclude: "puts every setting back to its default: the later steps' expectations (volume, speed, the level) can't follow" }],
   [/^monitor:/, { exclude: "unplugs outputs and sets a monitor's rate: their own fixtures" }],
   [/^shuffle:/, { exclude: "their own idle / playlist4 fixtures (a 4-item playlist, 12-switch chains)" }],
   [/^set:normalizeFresh$/, { exclude: "forgets every measurement in the index file + a 30 s backfill" }],

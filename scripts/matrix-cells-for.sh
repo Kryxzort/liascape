@@ -126,6 +126,8 @@ for f in $FILES; do
     app/shell/matrix-mpris-cells.js|app/shell/fake-mpris.js) add "autoMute:mpris:" "$f" ;;
     # the shuffle + advance-on-end cell and the short clips it plays
     app/shell/matrix-order-cells.js) add "shuffle:advanceOnEnd" "$f" ;;
+    # Settings → Reset all settings on a playing video
+    app/shell/matrix-reset-cells.js) add "settings:resetAll" "$f" ;;
     # what each monitor shows and keeps: an output unplugged over a switch, the per-monitor frame rate
     app/shell/matrix-monitor-cells.js) add "monitor:" "$f" ;;
     src/backend/Helpers/AtomicFile.cs) add "race:|$LIB|$PL|$SET" "$f" ;;
