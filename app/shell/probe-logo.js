@@ -76,6 +76,13 @@ async function narrowBar(at, v, need = []) {
     for (const sel of [".topbar > .tabs", ...need]) {
       if (!(await isDrawn(sel))) v.push(`${t}: ${sel} is not drawn in the bar — proved nothing`);
     }
+    // every tab control itself, not only its container: a hidden or clipped one is clicked all the same
+    for (const name of ["Library", "Browse", "Settings"]) {
+      if (!(await tabSeen(name))) v.push(`${t}: the ${name} tab is not drawn and visible in the bar — proved nothing`);
+    }
+    for (const sel of need) {
+      if (!(await seenIn(sel))) v.push(`${t}: ${sel} has no visible area in the bar — proved nothing`);
+    }
     const r = await js(BAR);
     console.log(`        ${at} ${t}: ${J(r)}`);
     seen[t] = r; ref ??= r;
@@ -122,6 +129,22 @@ async function closeUp(name, sel, pad = 12) {
 const isDrawn = (sel) => js(`const e = document.querySelector(${J(sel)}); if (!e || !e.getClientRects().length || getComputedStyle(e).visibility !== "visible") return false;
   for (let x = e; x && x.nodeType === 1; x = x.parentElement) if (+getComputedStyle(x).opacity === 0) return false; // invisible through itself or an ancestor
   return true`);
+// visible area: its box intersected with every ancestor that clips (overflow not visible) is not empty
+const SEEN = `const seen = (e) => {
+  if (!e || !e.getClientRects().length || getComputedStyle(e).visibility !== "visible") return false;
+  let r = e.getBoundingClientRect(), l = r.left, t = r.top, rr = r.right, b = r.bottom;
+  for (let a = e.parentElement; a; a = a.parentElement) {
+    const c = getComputedStyle(a);
+    if (+c.opacity === 0) return false;
+    if (c.overflowX === "visible" && c.overflowY === "visible") continue;
+    const q = a.getBoundingClientRect();
+    if (c.overflowX !== "visible") { l = Math.max(l, q.left); rr = Math.min(rr, q.right); }
+    if (c.overflowY !== "visible") { t = Math.max(t, q.top); b = Math.min(b, q.bottom); }
+  }
+  return rr - l > 0.5 && b - t > 0.5;
+};`;
+const seenIn = (sel) => js(`${SEEN} return seen(document.querySelector(${J(sel)}))`);
+const tabSeen = (name) => js(`${SEEN} return seen([...document.querySelectorAll(".topbar .tab")].find((x) => x.textContent.trim() === ${J(name)}))`);
 const shown = (sel) => js(`const e = document.querySelector(${J(sel)}); return !!e && e.getClientRects().length > 0`);
 const click = (sel) => js(`const e = document.querySelector(${J(sel)}); if (!e) return false; e.click(); return true`);
 const tab = (name) => js(`const t = [...document.querySelectorAll(".tab")].find((x) => x.textContent.trim() === ${J(name)}); t?.click(); return !!t`);
