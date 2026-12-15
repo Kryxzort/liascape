@@ -611,11 +611,27 @@ unsafe extern "C" {
 }
 
 /// The loaded loopback; destroying it removes the sink + playback.
-struct Module(*mut c_void);
+///
+/// After a core error the module unloads itself (module-loopback's own core listener schedules
+/// its destroy) and the context's teardown frees what's left, so destroying it here too is a
+/// double free: "double free or corruption", or a SIGSEGV in `pw_impl_module_destroy` when
+/// PipeWire died during a session's setup. Every way out of a session drops this, so the check
+/// lives here. Guard: `tests/api.rs::pipewire_dying_while_the_bus_waits_for_wireplumber_never_crashes`.
+struct Module {
+    raw: *mut c_void,
+    seen: Rc<RefCell<Seen>>,
+}
 
 impl Drop for Module {
     fn drop(&mut self) {
-        unsafe { pw_impl_module_destroy(self.0) };
+        // Unreadable state: leaking the module beats freeing it twice.
+        let lost = self
+            .seen
+            .try_borrow()
+            .map_or(true, |s| s.core_error.is_some());
+        if !lost {
+            unsafe { pw_impl_module_destroy(self.raw) };
+        }
     }
 }
 
@@ -1243,7 +1259,10 @@ fn session(
             std::io::Error::last_os_error()
         ));
     }
-    let module = Module(module);
+    let module = Module {
+        raw: module,
+        seen: seen.clone(),
+    };
 
     if shared.route.load(Ordering::SeqCst) & 1 == 0 {
         // Truthful meanwhile (`bus` probe): connected, but nothing links the loopback until
@@ -1403,14 +1422,11 @@ fn session(
             }
         }
         if let Some(e) = seen.borrow().core_error.clone() {
-            // Everything on this connection is dead — re-create the bus. The loopback
-            // module unloads itself on a core error (module-loopback's own core listener
-            // schedules its destroy), so destroying it here too is a double free
-            // (measured: "double free or corruption" on a PipeWire kill) — leave it to
-            // the context's teardown below.
+            // Everything on this connection is dead — re-create the bus. The module unloads
+            // itself on a core error: its drop leaves it (`Module`).
             shared.set_down();
             w.meter = None;
-            std::mem::forget(module);
+            drop(module);
             return Ok(End::Lost(format!("PipeWire connection error: {e}")));
         }
         w.step(&seen);

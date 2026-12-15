@@ -24,12 +24,19 @@ probe recipes: `docs/player/debugging.md`.
   (EasyEffects) or a manual move: report `audio.bus.moved` / `overridden` and wait for the next default change.
 - Set `state.restore-props = false` and `state.restore-target = false` on every bus stream, and never set
   `application.id` on the context — WirePlumber would save our retargets as user choices.
-- On a core error don't destroy the loopback module (it unloads itself; destroying it double-frees). Sources go to
-  mpv's default device via `Bus::route()` and come back with their ramp-in held on `gain.pause`.
+- On a core error don't destroy the loopback module (it unloads itself; destroying it double-frees): `Module`'s drop
+  checks, on every way out of a session. Sources go to mpv's default device via `Bus::route()` and come back with
+  their ramp-in held on `gain.pause`.
+- Keep `mpv::pw_loop_stop` exported from the player binary (`build.rs` `--export-dynamic-symbol`, `keep()` from
+  `Handle::create`): without it a PipeWire restart can freeze an mpv core for good in libpipewire's thread-loop stop.
+  Why an override: `docs/decisions.md` § Override pw_thread_loop_stop to wake a racing loop. A test polling across a
+  PipeWire restart asks `probe sources {mpv: false}`.
 - `Runtime::shutdown` destroys every source before `Audio::close`, so nothing moves to the default sink on exit.
 - Guards: `src/player/tests/api.rs` `bus_down_falls_back_to_default_device`, `ao_null_runs_without_bus`,
   `bus_comes_up_when_pipewire_starts_after_the_player`, `serve_answers_at_once_while_wireplumber_isnt_up_yet`,
-  `quit_while_the_bus_waits_for_wireplumber_is_prompt`, `i7_bus_reconnects_after_pipewire_restart`.
+  `quit_while_the_bus_waits_for_wireplumber_is_prompt`, `i7_bus_reconnects_after_pipewire_restart`,
+  `pipewire_dying_while_the_bus_waits_for_wireplumber_never_crashes`,
+  `mpv::pw_loop_stop::tests::a_thread_loop_stopped_as_it_starts_never_hangs`.
 
 ## Async streams and latency
 - `audio::bus::set_async_streams_env` sets `PIPEWIRE_PROPS` `node.async = true` while serve is single-threaded:

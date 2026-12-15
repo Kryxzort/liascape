@@ -12,6 +12,11 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     lwe_link();
     switcher_link();
+    // libmpv's PipeWire output must bind the player's own `pw_thread_loop_stop`
+    // (`src/mpv/pw_loop_stop.rs`) through the global scope, ahead of libpipewire's.
+    println!(
+        "cargo::rustc-link-arg-bin=liascape-player=-Wl,--export-dynamic-symbol=pw_thread_loop_stop"
+    );
     let mpv = pkg_config::Config::new()
         .atleast_version("2.0") // client API 2.x (mpv ≥ 0.35): render API + volume-gain
         .probe("mpv")

@@ -706,6 +706,9 @@ pub struct MpvSource {
     /// The core is idle (VO uninitialised) after that `stop`: freeing the render context
     /// won't wait on the playloop.
     idle_after_stop: bool,
+    /// The `audio-device` last asked of mpv (`auto` = its default): what a probe reports
+    /// without a core call.
+    audio_route: String,
     /// Armed by `apply("paused", false)` on a source that was paused —
     /// waiting for `audio-pts` to actually move before reporting [`SourceEvent::AudioFlowing`].
     /// `audio-pts` ("Current audio playback position... takes into account the audio
@@ -1123,6 +1126,11 @@ impl MpvSource {
             teardown_at: None,
             teardown: None,
             idle_after_stop: false,
+            audio_route: opts
+                .get("audio_device")
+                .and_then(Value::as_str)
+                .unwrap_or("auto")
+                .to_string(),
             awaiting_flowing: false,
             flowing_confirmed_at: None,
             pts_observed: false,
@@ -1180,6 +1188,7 @@ impl MpvSource {
     pub fn set_audio_route(&mut self, device: Option<&str>) -> Result<(), ApiError> {
         self.prev_value = None;
         self.set("audio_device", "audio-device", device.unwrap_or("auto"))?;
+        self.audio_route = device.unwrap_or("auto").into();
         // A dead server takes mpv's audio output with it, and mpv then *deselects* the
         // audio track ("Audio: no audio") — an `audio-device` change alone doesn't bring it
         // back (measured: `current-ao` stayed unset after the bus returned, and so did a
@@ -1210,6 +1219,11 @@ impl MpvSource {
     /// Probe/debug + tests: 0 means every `apply` so far has reached mpv.
     pub fn requests_in_flight(&self) -> usize {
         self.inflight.len() + self.gain_dirty as usize
+    }
+
+    /// The `audio-device` last asked of mpv (no core call).
+    pub fn audio_route(&self) -> &str {
+        &self.audio_route
     }
 
     /// Read a raw mpv property as a string. **Synchronous core call — tests/probes only,

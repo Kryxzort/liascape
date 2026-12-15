@@ -31,11 +31,19 @@ re-routes every source (`SourceHost::set_audio_route`).
 - A session that fails or a core error ends it (`audio.bus.down`), sources move to mpv's default device, and the
   thread retries with backoff (0.5 s doubling to 10 s) until a new session is up; then every source goes back onto
   the bus with its ramp-in held on `gain.pause` until its rebuilt audio chain flows. On a core error the loopback
-  module unloads itself; destroying it too was a double free.
+  module unloads itself; destroying it too was a double free, so `Module`'s drop leaves it after a core error on every
+  way out of a session (one during setup crashed the player).
 - The first session is no different: a boot where WirePlumber isn't up yet must not leave the process without a
   bus, and must not block `serve` (the bounded wait is in [runtime.md](runtime.md)). Meanwhile sources play on
   mpv's default device — under a daemon with no session manager mpv's own stream isn't linked either, so a video
   shows its first frame and waits for its audio clock. The `bus` probe says `down`, `connecting: true` and why.
+- While PipeWire is down every mpv audio reload starts a PipeWire thread loop and stops it at once (the connect is
+  refused). libpipewire 1.6.9's stop can hang for good when the loop's thread is just starting (`loop_queue_invoke`
+  reads the loop's thread without its lock and runs `do_stop` inline while the thread sleeps in its poll), which froze
+  the core: about one PipeWire kill in six. The binary exports its own `pw_thread_loop_stop` (`mpv::pw_loop_stop`):
+  it calls libpipewire's while a helper wakes the loop every 10 ms until it returns. `probe sources` counts the stops
+  and the ones that needed a wake (`pw_thread_loop_stops`); `{mpv: false}` leaves out the synchronous core reads,
+  which hold the loop thread while a core reloads its audio, and `audio_device` is the route last asked.
 - `--ao` other than pipewire or `LIASCAPE_PLAYER_BUS=off` → no bus at all, never retried.
 - Shutdown destroys every source before `Audio::close`, so no stream is moved to the default sink on the way out.
 

@@ -320,10 +320,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       setups the built-in triggers/actions can't express (scripting for advanced users is the escape hatch).
 
 ## liascape-player
-- [ ] A PipeWire restart can wedge an mpv core for good (about 1 kill in 6 under load): the audio bus reconnects but
-      that player's mpv stays stuck (found hardening `i7_bus_reconnects_after_pipewire_restart`). Find why the core
-      wedges; then the test can detect it (a `sources {mpv: false}` probe skipping the synchronous mpv reads, an
-      `audio_device` probe field) and rerun.
 - [ ] Rename the rotation's code identifiers to the UI's labels (`IntervalSeconds` in `Models/CustomPlaylist.cs` and
       the settings → switch-every / minimum play time, …).
 - [ ] Explicit sync back on NVIDIA once egl-wayland2 > 1.0.2 ships: 1.0.2 leaks one queued `wl_buffer.release` per

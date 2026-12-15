@@ -203,6 +203,30 @@ impl Serve {
         self.wait_up();
     }
 
+    /// A failing test's evidence, printed before the server is killed: whether `serve` is still
+    /// alive (a dead player and a stalled one fail the same "no response"), the tail of its
+    /// stderr and of its event log.
+    fn print_failure_story(&mut self) {
+        let status = match self.child.as_mut().map(|c| c.try_wait()) {
+            Some(Ok(None)) => "alive".to_string(),
+            Some(Ok(Some(st))) => format!("EXITED ({st})"),
+            Some(Err(e)) => format!("unknown ({e})"),
+            None => "already reaped".to_string(),
+        };
+        let tail = |text: &str, n: usize| {
+            let lines: Vec<&str> = text.lines().collect();
+            lines[lines.len().saturating_sub(n)..].join("\n")
+        };
+        eprintln!("--- player at the failure: {status}");
+        eprintln!("--- player stderr (tail):\n{}", tail(&self.stderr(), 30));
+        let log = self
+            .root
+            .join("state/liascape/liascape-player/events.jsonl");
+        if let Ok(text) = std::fs::read_to_string(&log) {
+            eprintln!("--- player event log (tail):\n{}", tail(&text, 30));
+        }
+    }
+
     /// Wait for the child to exit on its own (after `quit`).
     fn wait_exit(&mut self, timeout: Duration) -> Option<std::process::ExitStatus> {
         let t = Instant::now();
@@ -218,6 +242,9 @@ impl Serve {
 
 impl Drop for Serve {
     fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.print_failure_story();
+        }
         if let Some(mut c) = self.child.take() {
             let _ = c.kill();
             let _ = c.wait();
@@ -5003,7 +5030,13 @@ fn t20e_wayland_present_heap_stays_flat() {
     );
 }
 
-/// The private PipeWire (`common::pw::PrivatePw`).
+/// A PipeWire kill under a playing clip: the bus goes down, the source moves to mpv's default
+/// device and, once PipeWire is back, onto the bus again with its ramp-in held on flowing audio.
+/// The clip keeps playing throughout: each audio reload against the dead server starts and stops
+/// a PipeWire thread loop inside mpv, and libpipewire's stop can hang for good on one that has only
+/// just started (`mpv::pw_loop_stop`), freezing the core. On the private PipeWire
+/// (`common::pw::PrivatePw`). Nothing reads mpv synchronously until the end (`probe sources
+/// {mpv: false}`): such a read waits for the core's own thread and holds the loop with it.
 #[test]
 fn i7_bus_reconnects_after_pipewire_restart() {
     let serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -5051,14 +5084,38 @@ fn i7_bus_reconnects_after_pipewire_restart() {
             .as_f64()
             .is_some_and(|db| db > -40.0)
     };
+    // The device the source was last routed to (the player's own record, no core call).
     let device = |c: &mut Client, id: &str| {
-        let p = c.ok("probe", json!({"name": "sources"}));
+        let p = c.ok("probe", json!({"name": "sources", "args": {"mpv": false}}));
         p["sources"]
             .as_array()
             .unwrap()
             .iter()
             .find(|s| s["id"] == json!(id))
-            .map(|s| (s["mpv_audio_device"].clone(), s["mpv_current_ao"].clone()))
+            .map(|s| s["audio_device"].clone())
+    };
+    let positions_after = |c: &mut Client, t: f64| {
+        c.ok(
+            "logs",
+            json!({"kind_prefix": "source.position", "min_level": "debug", "limit": 10000}),
+        )["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["t_mono_ms"].as_f64().unwrap() > t)
+            .count()
+    };
+    // A live core reports its position every 100 ms, PipeWire or not.
+    let assert_alive = |c: &mut Client, t: f64, when: &str| {
+        let start = Instant::now();
+        while positions_after(c, t) < 3 {
+            assert!(
+                start.elapsed() < Duration::from_secs(4),
+                "the clip's mpv core stopped playing {when} (no source.position for 4 s): \
+                 wedged in its audio reload (mpv::pw_loop_stop)"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
     };
     wait_for(Duration::from_secs(3), "the tone on the bus", || {
         loud(&mut c).then_some(())
@@ -5069,21 +5126,35 @@ fn i7_bus_reconnects_after_pipewire_restart() {
         (bus_state(&mut c) == json!("down")).then_some(())
     });
     wait_for(Duration::from_secs(2), "re-routed to mpv's default", || {
-        (device(&mut c, &id).map(|d| d.0) == Some(json!("auto"))).then_some(())
+        (device(&mut c, &id) == Some(json!("auto"))).then_some(())
     });
     let t_down = now_ms(&mut c);
+    assert_alive(&mut c, t_down, "with PipeWire down");
 
     pw.start();
     wait_for(Duration::from_secs(10), "bus back up", || {
         (bus_state(&mut c) == json!("up")).then_some(())
     });
+    let t_up = now_ms(&mut c);
     wait_for(Duration::from_secs(3), "re-routed to the bus", || {
-        let d = device(&mut c, &id)?;
-        (d.0 == json!("pipewire/liascape-player-bus") && d.1 == json!("pipewire")).then_some(())
+        (device(&mut c, &id) == Some(json!("pipewire/liascape-player-bus"))).then_some(())
     });
+    assert_alive(&mut c, t_up, "after PipeWire came back");
     wait_for(Duration::from_secs(5), "the tone on the bus again", || {
         loud(&mut c).then_some(())
     });
+    // The core really has a PipeWire output again (read last: it waits for the core).
+    let ao = c.ok("probe", json!({"name": "sources"}))["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == json!(id))
+        .map(|s| (s["mpv_audio_device"].clone(), s["mpv_current_ao"].clone()));
+    assert_eq!(
+        ao,
+        Some((json!("pipewire/liascape-player-bus"), json!("pipewire"))),
+        "mpv's audio output after the reconnect"
+    );
     let evs = c.ok("logs", json!({"kind_prefix": "audio.bus.", "limit": 1000}))["events"]
         .as_array()
         .unwrap()
@@ -5115,6 +5186,15 @@ fn i7_bus_reconnects_after_pipewire_restart() {
     );
     // The re-routed source ramps back in on flowing audio (invariant #8).
     onset_after_flow(&mut c, &id, "pause", t_down);
+    // mpv's audio reloads stopped their thread loops through the player's wrapper.
+    let stops =
+        c.ok("probe", json!({"name": "sources", "args": {"mpv": false}}))["pw_thread_loop_stops"]
+            .clone();
+    println!("I7 thread-loop stops: {stops}");
+    assert!(
+        stops["calls"].as_u64().unwrap() > 0,
+        "libmpv's pw_thread_loop_stop isn't the player's (build.rs export): {stops}"
+    );
 }
 
 /// Cold boot: `serve` started before the audio server was ready. It must answer
@@ -5320,6 +5400,58 @@ fn quit_while_the_bus_waits_for_wireplumber_is_prompt() {
         own < 3000.0,
         "the quit took {own:.0} ms (its final snapshot's write aside): {steps:?}"
     );
+}
+
+/// PipeWire dying while the bus's session waits for a session manager to link its loopback (a
+/// private PipeWire restarted under the player, or a boot's audio server crashing) ends that
+/// session without crashing the player: the loopback module unloads itself on the core error, so
+/// the session's way out must not destroy it again (it was a double free: SIGSEGV in
+/// `pw_impl_module_destroy`).
+#[test]
+fn pipewire_dying_while_the_bus_waits_for_wireplumber_never_crashes() {
+    let serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    if !can_run() {
+        return;
+    }
+    if !PrivatePw::available() {
+        println!("SKIP: no pipewire/wireplumber binaries for a private instance");
+        return;
+    }
+    let root = new_root();
+    let mut pw = PrivatePw::new(root.join("pw"));
+    pw.start_daemon();
+    let run = pw.run_dir();
+    let mut srv = Serve::spawn_env(
+        root,
+        &["--ao", "pipewire", "--clock", "real"],
+        &[("PIPEWIRE_RUNTIME_DIR", run.as_path())],
+        Some(serial),
+    );
+    let mut c = srv.client();
+    let bus = c.ok("probe", json!({"name": "bus"}));
+    assert!(
+        bus["reason"]
+            .as_str()
+            .is_some_and(|r| r.contains("session manager")),
+        "the session waits for a session manager: {bus}"
+    );
+    pw.kill();
+    wait_for(Duration::from_secs(5), "the bus session ended", || {
+        let evs = c.ok("logs", json!({"kind_prefix": "audio.bus.", "limit": 100}))["events"]
+            .as_array()
+            .unwrap()
+            .clone();
+        evs.iter()
+            .any(|e| e["kind"] == "audio.bus.reconnecting")
+            .then_some(())
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    let st = srv.child.as_mut().unwrap().try_wait().unwrap();
+    assert!(
+        st.is_none(),
+        "the player died as PipeWire went away: {st:?}"
+    );
+    assert_eq!(c.ok("probe", json!({"name": "bus"}))["state"], "down");
 }
 
 /// `animate` on a broadcast alias that matches nothing is a broadcast

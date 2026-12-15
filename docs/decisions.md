@@ -269,6 +269,16 @@ Its paint cost, and the owner's request; translucency is `--tr` / `--tr-strong`.
 
 ## Player (`liascape-player`)
 
+### Override pw_thread_loop_stop to wake a racing loop — 2026-12-15
+libpipewire's stop can hang for good on a loop whose thread is just starting (`loop_queue_invoke` reads the loop's thread
+without its lock and runs `do_stop` inline while that thread sleeps in its poll), and mpv's PipeWire output starts and
+stops one on every reload while PipeWire is down, freezing the core. The player exports its own `pw_thread_loop_stop`
+(`src/player/src/mpv/pw_loop_stop.rs`), which calls the real stop while a helper wakes the loop until it returns. Patching or
+pinning libpipewire fixes only the Nix builds (the AUR and AppImage use the system's), an mpv change has to wait for a release,
+and a watchdog or killing the core can't free one stuck in a join (its destroy blocks too) and leaks a thread every time.
+Once upstream fixes the race the wake is a no-op. Guards: `mpv::pw_loop_stop::tests::a_thread_loop_stopped_as_it_starts_never_hangs`,
+`tests/api.rs::i7_bus_reconnects_after_pipewire_restart` (fails when libmpv doesn't use the override).
+
 ### Fill the shader caches with a hidden build ahead of a scene's first apply, not program binaries — 2026-12-06
 A scene's first-ever load compiles everything (WE's text passes, glslang + SPIRV-Cross, the driver), 200–370 ms more
 than a warm one; the player builds the rotation's scenes ahead in a `--prewarm` worker that exits after the first

@@ -27,6 +27,7 @@
 //! [`Handle`]. libmpv requires the render context to be gone before the core is destroyed.
 
 pub mod ffi;
+pub mod pw_loop_stop;
 
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::fmt;
@@ -210,6 +211,7 @@ impl Handle {
     /// `mpv_create`. The core is not yet initialized — set pre-init options with
     /// [`Handle::set_option`], then call [`Handle::initialize`].
     pub fn create() -> Result<Handle, MpvError> {
+        pw_loop_stop::keep();
         let raw = unsafe { ffi::mpv_create() };
         NonNull::new(raw)
             .map(|raw| Handle { raw })

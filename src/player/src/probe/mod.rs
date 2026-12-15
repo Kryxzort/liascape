@@ -61,7 +61,8 @@ pub const PROBES: &[(&str, ProbeFn, &str)] = &[
         "sources",
         sources,
         "per source: kind, path, ready, paused, effective_paused, time_pos, gains \
-         (graph + live + mpv), last event",
+         (graph + live + mpv), last event, pw_thread_loop_stops; {mpv: false} skips the \
+         synchronous mpv reads",
     ),
     (
         "loop",
@@ -164,7 +165,11 @@ fn list(_: &mut Runtime, _: &Value) -> Result<Value, ApiError> {
     Ok(json!({ "probes": probes }))
 }
 
-fn sources(rt: &mut Runtime, _: &Value) -> Result<Value, ApiError> {
+fn sources(rt: &mut Runtime, args: &Value) -> Result<Value, ApiError> {
+    // `mpv: false` leaves out the synchronous core reads: each waits for the core's own thread,
+    // which holds this loop (and every client) for as long as the core is busy, e.g. reloading
+    // its audio output across a PipeWire restart.
+    let live_mpv = args.get("mpv") != Some(&json!(false));
     let mut out = Vec::new();
     for id in rt.host.ids() {
         let g = |prop: &str| {
@@ -212,34 +217,38 @@ fn sources(rt: &mut Runtime, _: &Value) -> Result<Value, ApiError> {
             o.insert("size".into(), json!(src.size()));
         }
         if let Some(m) = rt.host.mpv(&id) {
-            // Synchronous mpv reads: probes only (see sources/mpv.rs "Async core calls").
-            o.insert(
-                "mpv_volume_gain".into(),
-                json!(m.mpv_get_f64("volume-gain")),
-            );
-            o.insert("mpv_pause".into(), json!(m.mpv_get_string("pause")));
-            o.insert(
-                "mpv_audio_device".into(),
-                json!(m.mpv_get_string("audio-device")),
-            );
-            o.insert(
-                "mpv_audio_delay".into(),
-                json!(m.mpv_get_f64("audio-delay")),
-            );
-            // Whether mpv has a live audio output at all (it drops it when the AO
-            // can't open — e.g. PipeWire was down — and gets it back on a re-route).
-            o.insert(
-                "mpv_current_ao".into(),
-                json!(m.mpv_get_string("current-ao")),
-            );
-            // Which decoder mpv really picked (`hwdec: auto` resolves per file).
-            o.insert(
-                "mpv_hwdec_current".into(),
-                json!(m.mpv_get_string("hwdec-current")),
-            );
-            // What we asked mpv for (`sources::mpv::mpv_hwdec` — copy modes unless
-            // the render context loaded a GL interop on the render worker: `hwdec_interop`).
-            o.insert("mpv_hwdec".into(), json!(m.mpv_get_string("hwdec")));
+            // The route last asked of the core (no core call), against `mpv_audio_device` below.
+            o.insert("audio_device".into(), json!(m.audio_route()));
+            if live_mpv {
+                // Synchronous mpv reads: probes only (see sources/mpv.rs "Async core calls").
+                o.insert(
+                    "mpv_volume_gain".into(),
+                    json!(m.mpv_get_f64("volume-gain")),
+                );
+                o.insert("mpv_pause".into(), json!(m.mpv_get_string("pause")));
+                o.insert(
+                    "mpv_audio_device".into(),
+                    json!(m.mpv_get_string("audio-device")),
+                );
+                o.insert(
+                    "mpv_audio_delay".into(),
+                    json!(m.mpv_get_f64("audio-delay")),
+                );
+                // Whether mpv has a live audio output at all (it drops it when the AO
+                // can't open — e.g. PipeWire was down — and gets it back on a re-route).
+                o.insert(
+                    "mpv_current_ao".into(),
+                    json!(m.mpv_get_string("current-ao")),
+                );
+                // Which decoder mpv really picked (`hwdec: auto` resolves per file).
+                o.insert(
+                    "mpv_hwdec_current".into(),
+                    json!(m.mpv_get_string("hwdec-current")),
+                );
+                // What we asked mpv for (`sources::mpv::mpv_hwdec` — copy modes unless
+                // the render context loaded a GL interop on the render worker: `hwdec_interop`).
+                o.insert("mpv_hwdec".into(), json!(m.mpv_get_string("hwdec")));
+            }
             o.insert("hwdec_interop".into(), json!(m.hwdec_interop()));
             // Frames mpv dropped (VO: decoded but never shown; decoder: never decoded) and the
             // rate frames leave its filters — whether a fast `speed` outruns the decoder.
@@ -307,6 +316,12 @@ fn sources(rt: &mut Runtime, _: &Value) -> Result<Value, ApiError> {
         "open_pool": crate::sources::host::open_pool_stats(),
         "render_worker": rt.host.render_worker().map(|w| w.stats()),
         "reaper_pending": reaper::pending(),
+        // Thread-loop stops through `mpv::pw_loop_stop` (mpv's PipeWire output and libpipewire
+        // itself), and how many returned only after a wake.
+        "pw_thread_loop_stops": {
+            "calls": crate::mpv::pw_loop_stop::counts().0,
+            "woken": crate::mpv::pw_loop_stop::counts().1,
+        },
     }))
 }
 
