@@ -1561,6 +1561,32 @@ impl SourceHost {
         self.sources.get_mut(id).and_then(|h| h.src.as_scene_mut())
     }
 
+    /// Output `connector` got a frame callback: every scene shown on it learns its vblank grid
+    /// (`SceneSource::set_vsync`; a scene ticks on the grid of the output that sets its rate).
+    pub fn set_vsync(&mut self, connector: &str, grid: crate::vsync::VsyncGrid) {
+        let out = format!("out:{connector}");
+        for h in self.sources.values_mut() {
+            if let Some(s) = h.src.as_scene_mut() {
+                s.set_vsync(&out, grid);
+            }
+        }
+    }
+
+    /// The earliest tick a scene has due on a vblank grid (`SceneSource::paced_deadline`), and
+    /// which scenes are locked to one: the runtime's pace timer wakes the loop then and updates
+    /// those (the main tick timer runs on the rounded refresh, never on the vblank).
+    pub fn paced_ticks(&self) -> (Option<std::time::Instant>, Vec<Rc<str>>) {
+        let mut at: Option<std::time::Instant> = None;
+        let mut ids = Vec::new();
+        for (id, h) in &self.sources {
+            if let Some(d) = h.src.as_scene().and_then(SceneSource::paced_deadline) {
+                at = Some(at.map_or(d, |a| a.min(d)));
+                ids.push(Rc::from(id.as_str()));
+            }
+        }
+        (at, ids)
+    }
+
     /// Every hosted scene's worker (the `workers` probe, `state.workers`).
     pub fn workers_info(&self) -> Vec<Value> {
         self.sources

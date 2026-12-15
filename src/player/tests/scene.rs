@@ -1213,6 +1213,133 @@ fn scene_tick_rate_follows_demand() {
     assert_eq!(h.scene_src(&id).tick_hz(), 60.0);
 }
 
+/// Wait until `deadline` or until a wake fd is readable, to the microsecond (`ppoll`).
+fn wait_until(fds: &[std::os::fd::RawFd], deadline: Instant) {
+    let d = deadline.saturating_duration_since(Instant::now());
+    let mut pfds: Vec<libc::pollfd> = fds
+        .iter()
+        .map(|&fd| libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        })
+        .collect();
+    let ts = libc::timespec {
+        tv_sec: d.as_secs() as libc::time_t,
+        tv_nsec: d.subsec_nanos() as libc::c_long,
+    };
+    unsafe {
+        libc::ppoll(
+            pfds.as_mut_ptr(),
+            pfds.len() as libc::nfds_t,
+            &ts,
+            std::ptr::null(),
+        )
+    };
+}
+
+/// `vblanks` refreshes of output VIRTUAL-1 at exactly `mhz`, as the runtime runs them: the loop
+/// wakes on the scene's wake fd, at the main tick (1 / the rounded refresh), at the pace timer's
+/// deadline (`SourceHost::paced_ticks`) and at each vblank — the frame callback: the output
+/// presents the scene's newest latched frame (its count is sampled) and the scene learns the
+/// vblank grid (`SourceHost::set_vsync`). Returns the latched count shown at each vblank.
+fn vblank_run(h: &mut Harness, id: &str, mhz: u32, vblanks: usize) -> Vec<u64> {
+    use liascape_player::vsync::VsyncGrid;
+    let period = VsyncGrid::period_of(mhz).unwrap();
+    let main = Duration::from_secs_f64(1.0 / (mhz as f64 / 1000.0).round());
+    let mut grid: Option<VsyncGrid> = None;
+    let start = Instant::now();
+    let (mut next_vb, mut next_main) = (start + period, start + main);
+    let mut shown = Vec::with_capacity(vblanks);
+    while shown.len() < vblanks {
+        let pace = h.host.paced_ticks().0;
+        let deadline = [Some(next_vb), Some(next_main), pace]
+            .into_iter()
+            .flatten()
+            .min()
+            .unwrap();
+        wait_until(&h.host.wake_fds(), deadline);
+        let now = Instant::now();
+        h.host.update(&h.gfx, &mut h.graph);
+        assert!(h.scene_src(id).error().is_none());
+        while next_main <= now {
+            next_main += main;
+        }
+        if now >= next_vb {
+            shown.push(h.scene_src(id).stats().latched);
+            let g = grid.get_or_insert(VsyncGrid::new(now, period));
+            g.observe(now, period);
+            h.host.set_vsync("VIRTUAL-1", *g);
+            next_vb += period;
+        }
+    }
+    shown
+}
+
+/// Over a run of vblanks showing a scene that should advance every `every` refreshes: frames
+/// never shown (two latched within one refresh) and refreshes off that cadence (a frame held
+/// longer or shorter than `every`).
+fn beats(shown: &[u64], every: usize) -> (u64, usize) {
+    let (mut skipped, mut off) = (0, 0);
+    let mut held = 0;
+    let mut first = true;
+    for w in shown.windows(2) {
+        let d = w[1] - w[0];
+        if d == 0 {
+            held += 1;
+            continue;
+        }
+        skipped += d - 1;
+        if !first && held + 1 != every {
+            off += 1;
+        }
+        first = false;
+        held = 0;
+    }
+    (skipped, off)
+}
+
+/// A scene whose tick rate is the refresh (`scene_fps` 0) or a divisor of it (30 on ~60 Hz)
+/// ticks on the output's vblank grid, not on a timer at the rounded refresh: at 59.5 Hz
+/// (`refresh_hz` 60) a 60 Hz timer puts two frames in one refresh every 2 s (one never shown)
+/// and holds one for 3 refreshes instead of 2 every 4 s at 30. Over 4 s each: every refresh
+/// shows a new frame (every other at 30), none skipped.
+#[test]
+fn a_scene_at_the_refresh_never_beats_against_the_vblank() {
+    let Some((_g, mut h)) = harness(&["VIRTUAL-1"]) else {
+        return;
+    };
+    h.graph
+        .set_observed(
+            &PropPath("out:VIRTUAL-1.refresh_hz".into()),
+            PropValue::I64(60),
+        )
+        .unwrap();
+    set(&mut h, "out:VIRTUAL-1.scene_fps", PropValue::F64(0.0));
+    let id = h.scene("vsync-lock", &spec(Pattern::FrameIndex), json!({}));
+    h.show("VIRTUAL-1", &id);
+    h.wait_ready(&id);
+    tick_for(&mut h, Duration::from_millis(300));
+    assert_eq!(h.scene_src(&id).tick_hz(), 60.0, "scene_fps 0 = the rounded refresh");
+    let at_refresh = vblank_run(&mut h, &id, 59_500, 240);
+    let (skipped, off) = beats(&at_refresh, 1);
+    let advanced = at_refresh.last().unwrap() - at_refresh[0];
+    let at: Vec<usize> = (1..at_refresh.len())
+        .filter(|&i| at_refresh[i] - at_refresh[i - 1] != 1)
+        .collect();
+    eprintln!("scene_fps 0 at 59.5 Hz: {advanced} frames over 239 refreshes, {skipped} never shown, {off} held (off at refreshes {at:?})");
+    set(&mut h, "out:VIRTUAL-1.scene_fps", PropValue::F64(30.0));
+    tick_for(&mut h, Duration::from_millis(300));
+    let half = vblank_run(&mut h, &id, 59_500, 240);
+    let (skipped30, off30) = beats(&half, 2);
+    let advanced30 = half.last().unwrap() - half[0];
+    eprintln!("scene_fps 30 at 59.5 Hz: {advanced30} frames over 239 refreshes, {skipped30} never shown, {off30} off the 2-refresh cadence");
+    assert!(advanced >= 230, "a new frame at (nearly) every refresh: {advanced}");
+    assert_eq!((skipped, off), (0, 0), "scene_fps 0: never shown, held");
+    assert!(advanced30 >= 115, "a new frame every other refresh: {advanced30}");
+    assert_eq!((skipped30, off30), (0, 0), "scene_fps 30: never shown, off cadence");
+}
+
 /// The worker GPU budget, live on one worker. A scene whose worker reports 20 ms of
 /// GPU per frame (the synthetic `report_gpu_ms` knob — 600 ms/s at 30 fps) is throttled to
 /// half its latched rate when its outputs miss 10 % of their frames, steps back up × 1.25 after

@@ -753,6 +753,10 @@ pub struct Runtime {
     /// F6b: the sources whose wake fd fired since the last update — `after_dispatch` updates
     /// only these (a worker frame wakes one source, not all of them); the tick updates all.
     woken: Vec<Rc<str>>,
+    /// Each output's vblank grid (`crate::vsync`) and the callback count it was last fed at.
+    vsync: BTreeMap<String, (u64, crate::vsync::VsyncGrid)>,
+    /// The scene pace timer ([`Runtime::arm_scene_pace`]) and its deadline.
+    pace_timer: Option<(RegistrationToken, Instant)>,
     /// F6b: the graph's `demand_rev` at the last `sync_sources` (`sync_due`).
     synced_demand_rev: (u64, u64),
     step: Option<PendingStep>,
@@ -1053,26 +1057,35 @@ fn p(s: &str) -> PropPath {
 }
 
 /// The present gate of scene source `src` on output `out` (connector name):
-/// `1 / eff(out:<c>.scene_fps, refresh)`; `None` for any other source (never gated).
+/// `1 / eff(out:<c>.scene_fps, refresh)`; `None` for any other source (never gated), and for a
+/// scene ticking on a vblank grid no faster than this output may show it: its frames already
+/// come one per slot, and a gate on its own time grid (1 / the rounded rate) drifts against the
+/// vblank's and would hold a frame to a slot that fell a refresh late.
 fn scene_gate_period(
     host: &crate::sources::SourceHost,
     src: &str,
     route: &crate::redraw::OutRoute,
     frame_callbacks: bool,
 ) -> Option<Duration> {
-    host.scene(src)?;
+    let sc = host.scene(src)?;
+    let eff = crate::sources::scene::eff_fps(route.scene_fps, route.refresh_hz);
+    if frame_callbacks
+        && sc.pace().is_some()
+        && sc.tick_hz() <= eff * (1.0 + crate::vsync::LOCK_TOL)
+    {
+        return None;
+    }
     crate::redraw::scene_gate_period(route.scene_fps, route.refresh_hz, frame_callbacks)
 }
 
 /// Output `out` (with frame callbacks) shows a playing scene that renders at
 /// its refresh (`scene_fps` 0 or ≥ the refresh, not throttled below it) — so it presents on
-/// every frame callback, like an animation. The worker's frames come on the loop's own clock
-/// (1 / the rounded refresh), never in phase with the vblank: presenting only when a new frame
-/// had latched left the output idle at every callback that came just before one, and the next
-/// frame then presented off the callback (measured on DP-2 at 240 Hz: ~100 idle gaps/s, paced
-/// intervals 3.4 ms on a 4.17 ms display — two presents inside one refresh, one of them never
-/// shown). At the refresh every callback has a frame to show anyway (a repeat only when the
-/// two clocks slip, ~once per 4 s).
+/// every frame callback, like an animation. Presenting only when a new frame had latched left
+/// the output idle at every callback that came just before one (a scene off the vblank grid —
+/// another output's, or not harmonic to this refresh), and the next frame then presented off the
+/// callback (measured on a 240 Hz output: ~100 idle gaps/s, paced intervals 3.4 ms on a 4.17 ms
+/// display — two presents inside one refresh, one of them never shown). A scene on this output's
+/// grid (`crate::vsync`) has a new frame at every callback.
 fn scene_paces_output(
     host: &crate::sources::SourceHost,
     route: &crate::redraw::OutRoute,
@@ -3189,6 +3202,7 @@ impl Runtime {
     /// present or something animates on it (`crate::redraw`); otherwise it goes idle. Runs
     /// after every dispatch and at the end of each tick.
     pub(crate) fn render_paced(&mut self) {
+        self.feed_vsync();
         let now = self.now();
         self.redraw.promote_due(Instant::now());
         let rev = self.graph.picture_rev();
@@ -3262,6 +3276,73 @@ impl Runtime {
                     )
                 }
             }
+        }
+        self.arm_scene_pace();
+    }
+
+    /// Each output's frame callbacks set its vblank grid (`crate::vsync`), handed to the scenes
+    /// shown there: a scene whose tick rate is a multiple or divisor of the exact refresh ticks
+    /// on that grid instead of the main tick's rounded one.
+    fn feed_vsync(&mut self) {
+        for o in self.backend.outputs() {
+            let Some(fs) = self.backend.frame_state(&o.name) else {
+                continue;
+            };
+            let (Some(at), Some(period)) = (
+                fs.last_callback,
+                crate::vsync::VsyncGrid::period_of(o.refresh_mhz),
+            ) else {
+                continue;
+            };
+            let grid = match self.vsync.get_mut(&o.name) {
+                Some(e) if e.0 == fs.callbacks => continue,
+                Some(e) => {
+                    e.0 = fs.callbacks;
+                    e.1.observe(at, period);
+                    e.1
+                }
+                None => {
+                    let g = crate::vsync::VsyncGrid::new(at, period);
+                    self.vsync.insert(o.name.clone(), (fs.callbacks, g));
+                    g
+                }
+            };
+            self.host.set_vsync(&o.name, grid);
+        }
+    }
+
+    /// Wake the loop when a scene locked to a vblank grid has its next tick due
+    /// (`SourceHost::paced_ticks`): the main tick runs on the rounded refresh and would send it
+    /// up to a refresh late, off the grid. One-shot, re-armed after every dispatch; the fire only
+    /// flags the locked scenes as woken, so `after_dispatch` updates them like a worker wake.
+    fn arm_scene_pace(&mut self) {
+        let Some(at) = self.host.paced_ticks().0 else {
+            return;
+        };
+        if self.pace_timer.is_some_and(|(_, d)| d <= at) {
+            return;
+        }
+        if let Some((tok, _)) = self.pace_timer.take() {
+            self.handle.remove(tok);
+        }
+        match self.handle.insert_source(Timer::from_deadline(at), |_, _, rt: &mut Runtime| {
+            rt.pace_timer = None;
+            for id in rt.host.paced_ticks().1 {
+                if !rt.woken.iter().any(|w| **w == *id) {
+                    rt.woken.push(id);
+                }
+            }
+            rt.wake_pending = true;
+            TimeoutAction::Drop
+        }) {
+            Ok(tok) => self.pace_timer = Some((tok, at)),
+            Err(e) => warn_limited(
+                &mut self.warned,
+                "loop.pace_timer_failed".to_string(),
+                "runtime",
+                "loop.pace_timer_failed",
+                json!({ "error": e.to_string() }),
+            ),
         }
     }
 
@@ -3654,6 +3735,7 @@ impl Runtime {
                 OutputChange::Removed(name) => {
                     self.redraw.forget(&name);
                     self.frames.remove(&name);
+                    self.vsync.remove(&name);
                     self.output_removed(&name)
                 }
                 OutputChange::Changed(info) => self.output_changed(info),
@@ -6044,6 +6126,8 @@ pub fn serve(opts: ServeOpts) -> Result<(), ServeError> {
         wake_regs: BTreeMap::new(),
         wake_pending: false,
         woken: Vec::new(),
+        vsync: BTreeMap::new(),
+        pace_timer: None,
         synced_demand_rev: (0, 0),
         step: None,
         step_queue: VecDeque::new(),

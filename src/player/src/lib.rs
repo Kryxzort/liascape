@@ -35,6 +35,7 @@ pub mod snapshot;
 pub mod sources;
 pub mod supervise;
 pub mod units;
+pub mod vsync;
 pub mod vram;
 pub mod wl;
 pub mod worker;

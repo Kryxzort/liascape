@@ -29,6 +29,16 @@ refresh. Each output presents its frames at most at `eff_fps(scene_fps, refresh)
 [scene-gpu-budget.md](scene-gpu-budget.md)). `ToWorker::Rate` tells LWE the demand so a simulation effect
 (cursor ripple) steps at it whatever rate ticks arrive at.
 
+**Vblank lock** (`src/player/src/vsync.rs`). `refresh_hz` is whole Hz, an output's real refresh isn't (59.94,
+143.86): a timer at the rounded rate puts two frames into one refresh every few seconds (one never shown) and then
+repeats one. So when the tick rate is within 1 % of a multiple or divisor of the exact refresh (`refresh_mhz`) of the
+output asking for the highest rate, and that output has frame callbacks, the ticks follow its vblank grid
+(`SceneSource::pace`): the runtime feeds each callback to the grid (the earliest dispatch is the truest; a late one
+moves it an eighth of the way), the slots sit `tick_offset` (≤ 2 ms, ≤ a quarter refresh) after the vblank so a tick
+never races that vblank's present, and a one-shot pace timer (`Runtime::arm_scene_pace`) wakes the loop at each slot.
+A rate with no common grid (240 on 144 Hz, a throttled rate), headless and stepped runs keep the scene's own timer.
+Other outputs showing the scene take its newest frame at their own vblanks: one worker can't follow two grids.
+
 ## Clock, Ready, pause
 
 - **`SceneClock`:** scene seconds advancing at `speed`, paused intervals excised, starting only once the load's

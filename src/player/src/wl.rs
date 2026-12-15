@@ -274,6 +274,7 @@ struct WlOut {
     /// (the swap failed): the next present must not request another one.
     frame_armed: bool,
     callbacks: u64,
+    last_callback: Option<Instant>,
     /// Failed presents in a row, total, and when the next attempt may run.
     fail_streak: u32,
     failures: u64,
@@ -667,6 +668,7 @@ impl OutputBackend for Wayland {
             ready: usable && !o.frame_pending && retry_in.is_none(),
             pending: o.frame_pending,
             callbacks: o.callbacks,
+            last_callback: o.last_callback,
             failures: o.failures,
             retry_in_ms: retry_in.map(|d| d.as_secs_f64() * 1000.0),
         })
@@ -930,6 +932,7 @@ impl CompositorHandler for WlState {
             o.frame_pending = false;
             o.frame_armed = false;
             o.callbacks += 1;
+            o.last_callback = Some(Instant::now());
         }
     }
 
@@ -997,6 +1000,7 @@ impl OutputHandler for WlState {
             frame_pending: false,
             frame_armed: false,
             callbacks: 0,
+            last_callback: None,
             fail_streak: 0,
             failures: 0,
             retry_at: None,

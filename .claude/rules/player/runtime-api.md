@@ -29,6 +29,8 @@ programs in [recipes.md](recipes.md); snapshot and supervisor in [persistence.md
   iteration's post-dispatch `sync_sources`.
 - Register a `dup` (`F_DUPFD_CLOEXEC`) of every source wake fd, never the fd itself: a dropped source closing
   its fd must not leave a dangling or reused registration.
+- Keep the scene pace timer (`Runtime::arm_scene_pace`) one-shot at the earliest vblank-locked tick
+  (`SourceHost::paced_ticks`), re-armed after every dispatch; its fire only flags those scenes woken.
 - Keep the 1 ms gain timer (`GAIN_TICK_PERIOD`) armed only while a `gain.*` ramp is actually moving
   (`gain_work_pending`), disarming itself from its own callback; never arm it on the stepped clock.
   `gain_fast_tick` calls `update_player_paused()` first because it can fire in the same dispatch batch as

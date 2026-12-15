@@ -9,6 +9,8 @@
 //! Presenting is a no-op: an output's picture is its offscreen texture, which `capture`
 //! writes to PNG.
 
+use std::time::Instant;
+
 use glow::HasContext;
 
 use crate::gfx::{Fbo, Gfx, Tex};
@@ -47,6 +49,9 @@ pub struct FrameState {
     pub pending: bool,
     /// Frame callbacks received so far.
     pub callbacks: u64,
+    /// When the latest one was dispatched (a vblank, give or take the loop's delay): the
+    /// scenes shown there tick on its grid (`crate::vsync`).
+    pub last_callback: Option<Instant>,
     /// Presents that failed (`eglSwapBuffers`) since the output appeared.
     pub failures: u64,
     /// After a failed present the output backs off (100 ms, then 1 s while it keeps
@@ -405,6 +410,7 @@ impl OutputBackend for Headless {
                 ready: true,
                 pending: false,
                 callbacks: 0,
+                last_callback: None,
                 failures: 0,
                 retry_in_ms: None,
             },

@@ -462,9 +462,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
 - [ ] Auto-mute cases never tested: a new stream under full CPU saturation (the harness only, lagged by `lia-sysmon`),
       MPRIS through the backend with a Playing player, a Flatpak player. A player without the capability has no
       auto-mute with the app closed (accepted).
-- [ ] Tick a scene from the frame callbacks / the exact refresh instead of a rounded-Hz grid, so a scene at
-      `scene_fps` = the refresh never beats against the vblank (the presents follow the callbacks, the content clock
-      doesn't).
 - [ ] An async dmabuf import (Phase 3 finding F5, `runtime::driver_call`): `eglCreateImage` on a helper thread with the
       ring's frames deferred until it lands, so NVIDIA's global driver lock (0.2–4 ms per slot) stops stalling the loop
       on a scene's create / resize; `glEGLImageTargetTexture2DOES` stays on the loop.

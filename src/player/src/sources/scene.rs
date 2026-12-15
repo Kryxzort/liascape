@@ -59,6 +59,11 @@ const MAX_INFLIGHT: u64 = 2;
 /// frame when the scene runs at the loop's rate).
 const TICK_SLACK: Duration = Duration::from_millis(2);
 
+/// A tick locked to a vblank grid goes no earlier than this before its slot: the slot already
+/// sits [`crate::vsync::tick_offset`] after the vblank, and sending earlier would race the
+/// vblank's present again (the runtime's pace timer wakes the loop at the slot).
+const PACE_SLACK: Duration = Duration::from_micros(250);
+
 /// The scene frame rate when nothing says otherwise: WE's own default `fps` (decoded
 /// from wallpaper64.exe 2.8.485: the settings loader writes 15 when `general.user.fps` is missing,
 /// and the first-run wizard's preset is "medium" = 15), not LWE's 30. `docs/decisions.md`
@@ -144,6 +149,27 @@ pub fn scene_rate(scene_fps: f64, refresh_hz: f64) -> f64 {
         refresh_hz
     };
     if r > 0.0 { r } else { DEFAULT_SCENE_FPS }
+}
+
+/// A scene's ticks locked to an output's vblank grid ([`SceneSource::pace`]): slots at
+/// `anchor + j × base` (a vblank plus [`crate::vsync::tick_offset`]), `every` slots apart.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Pace {
+    pub anchor: Instant,
+    pub base: Duration,
+    pub every: u32,
+}
+
+impl Pace {
+    /// The slot nearest `t` (a tick's due time on the scene's own timer).
+    pub fn slot(&self, t: Instant) -> Instant {
+        crate::vsync::snap(self.anchor, self.base, t)
+    }
+
+    /// From one tick to the next.
+    pub fn step(&self) -> Duration {
+        self.base * self.every
+    }
 }
 
 /// What the ring is exported for and how fast the scene ticks, from every output showing
@@ -397,6 +423,8 @@ pub struct SceneSource {
     modifiers: Vec<(u32, Vec<(u64, bool)>)>,
     tick_period: Duration,
     next_tick: Option<Instant>,
+    /// When the last self-timed tick went (a paced slot is never within half a step of it).
+    last_tick: Option<Instant>,
     seq: u64,
     inflight: u64,
     clock: SceneClock,
@@ -471,6 +499,10 @@ pub struct SceneSource {
     /// The rate the outputs ask for (`demand_of`); `opts.tick_hz` is what the scene
     /// ticks at = `min(demand, the GPU budget's cap)`.
     demand_hz: f64,
+    /// The outputs showing it ([`Self::set_demand`]) and the vblank grid of each with frame
+    /// callbacks ([`Self::set_vsync`]): the ticks lock to the fastest one's ([`Self::pace`]).
+    demand_outs: Vec<OutputDemand>,
+    vsync: Vec<(String, crate::vsync::VsyncGrid)>,
     /// The worker GPU budget (`scene::budget`).
     budget: Budget,
     /// Since when the scene is throttled (probe).
@@ -794,6 +826,7 @@ impl SceneSource {
             modifiers: Vec::new(),
             tick_period: Duration::from_secs_f64(1.0 / opts.tick_hz.clamp(1.0, 1000.0)),
             next_tick: None,
+            last_tick: None,
             seq: 0,
             inflight: 0,
             clock: SceneClock::new(opts.position, opts.speed),
@@ -838,6 +871,8 @@ impl SceneSource {
             envelope_last: None,
             envelope_blocks: 0,
             demand_hz: opts.tick_hz,
+            demand_outs: Vec::new(),
+            vsync: Vec::new(),
             budget: Budget::new(opts.tick_hz),
             throttled_since: None,
             rate_since: None,
@@ -947,6 +982,11 @@ impl SceneSource {
         let Some((max, hz)) = demand_of(outs) else {
             return;
         };
+        if self.demand_outs != outs {
+            self.demand_outs = outs.to_vec();
+            self.vsync
+                .retain(|(n, _)| outs.iter().any(|o| o.name == *n));
+        }
         let hz = hz.clamp(1.0, 1000.0);
         if (hz - self.demand_hz).abs() > 1e-9 {
             let from = self.opts.tick_hz;
@@ -1788,16 +1828,104 @@ impl SceneSource {
             return;
         }
         let Some(next) = self.next_tick else { return };
-        if now + TICK_SLACK < next {
+        let (slot, slack, step) = match self.pace() {
+            Some(p) => (self.paced_slot(&p, next), PACE_SLACK, p.step()),
+            None => (next, TICK_SLACK, self.tick_period),
+        };
+        if now + slack < slot {
             return;
         }
         let t = self.clock.now(now);
         self.send_tick(now, t);
-        let mut n = next + self.tick_period;
+        self.last_tick = Some(now);
+        let mut n = slot + step;
         if n <= now {
-            n = now + self.tick_period; // a whole period behind: skip ahead, never burst
+            n = now + step; // a whole period behind: skip ahead, never burst
         }
         self.next_tick = Some(n);
+    }
+
+    /// Output `out` (`out:<c>`) presented a frame callback: its vblank grid now. Only outputs
+    /// showing this scene are kept.
+    pub fn set_vsync(&mut self, out: &str, grid: crate::vsync::VsyncGrid) {
+        if !self.demand_outs.iter().any(|o| o.name == out) {
+            return;
+        }
+        match self.vsync.iter_mut().find(|(n, _)| n == out) {
+            Some((_, g)) => *g = grid,
+            None => self.vsync.push((out.to_string(), grid)),
+        }
+    }
+
+    /// The vblank grid the ticks follow: the output asking for the highest
+    /// [`scene_rate`] (it set the tick rate) when it has frame callbacks and the tick rate is a
+    /// multiple or divisor of its exact refresh ([`crate::vsync::lock`]); `None` = the scene's
+    /// own timer (headless, stepped, a rate with no common grid, a throttled one).
+    pub fn pace(&self) -> Option<Pace> {
+        if self.opts.stepped {
+            return None;
+        }
+        let lead = self
+            .demand_outs
+            .iter()
+            .filter_map(|o| {
+                let g = self.vsync.iter().find(|(n, _)| *n == o.name)?.1;
+                Some((scene_rate(o.scene_fps, o.refresh_hz), g))
+            })
+            .fold(None::<(f64, crate::vsync::VsyncGrid)>, |a, b| match a {
+                Some(a) if a.0 >= b.0 => Some(a),
+                _ => Some(b),
+            })?;
+        let top = self
+            .demand_outs
+            .iter()
+            .map(|o| scene_rate(o.scene_fps, o.refresh_hz))
+            .fold(0.0, f64::max);
+        if lead.0 < top {
+            return None; // the output setting the rate has no callbacks
+        }
+        let grid = lead.1;
+        let (base, every) = crate::vsync::lock(self.opts.tick_hz, grid.period)?;
+        Some(Pace {
+            anchor: grid.at + crate::vsync::tick_offset(grid.period),
+            base,
+            every,
+        })
+    }
+
+    /// When the next tick is due on a vblank grid ([`Self::pace`]); `None` when the scene isn't
+    /// locked to one or has no tick to send on its own (paused, loading, behind on frames —
+    /// a latched frame's wake comes first). The runtime's pace timer wakes the loop then.
+    pub fn paced_deadline(&self) -> Option<Instant> {
+        if self.host.is_none()
+            || !self.worker_ready
+            || self.error.is_some()
+            || self.broken.is_some()
+            || !self.loaded
+            || self.paused
+            || self.resuming.is_some()
+            || self.inflight >= MAX_INFLIGHT
+        {
+            return None;
+        }
+        let next = self.next_tick?;
+        let p = self.pace()?;
+        Some(self.paced_slot(&p, next))
+    }
+
+    /// The grid slot for a tick due at `next`, never within half a step of the last tick: the
+    /// nearest slot to a due time from the scene's own timer (the lock just taken, a moved
+    /// grid) can sit a few ms after the tick before it — two frames in one refresh, one never
+    /// shown.
+    fn paced_slot(&self, p: &Pace, next: Instant) -> Instant {
+        let mut slot = p.slot(next);
+        if let Some(l) = self.last_tick {
+            let floor = l + p.step() / 2;
+            while slot < floor {
+                slot += p.base;
+            }
+        }
+        slot
     }
 
     fn change_path(&mut self, path: String) {
@@ -1866,6 +1994,7 @@ impl SceneSource {
         self.flow_armed = !self.paused;
         self.flow_seen = false;
         self.next_tick = None;
+        self.last_tick = None;
         if let Err(e) = self.spawn() {
             self.fail(e);
         }
