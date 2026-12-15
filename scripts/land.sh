@@ -2,13 +2,15 @@
 # Land a worktree's commits on a branch and push it: rebase the worktree onto the branch, fast-forward the branch to it
 # (in the checkout that has the branch out, so its files follow), check the rules, push. Refuses rather than guessing:
 # uncommitted tracked changes on either side, a rebase conflict, or a result that isn't a fast-forward stop it with
-# nothing moved.
+# nothing moved. Given the head its checks and review were of, it refuses a worktree whose HEAD is any other commit: one
+# made there since (by its agent, or anyone) would land unreviewed.
 #
-#   bash scripts/land.sh <worktree path> [branch]        # branch: default lp-player
+#   bash scripts/land.sh <worktree path> [branch] [head]   # branch: default lp-player; head: the reviewed commit
 #   LAND_NO_PUSH=1 bash scripts/land.sh …                 # everything but the push
 set -euo pipefail
-wt=${1:?usage: scripts/land.sh <worktree path> [branch]}
+wt=${1:?usage: scripts/land.sh <worktree path> [branch] [head]}
 branch=${2:-lp-player}
+want=${3:-}
 root=$(git -C "$(dirname "${BASH_SOURCE[0]}")/.." rev-parse --show-toplevel)
 wt=$(cd "$wt" && git rev-parse --show-toplevel)
 [ "$wt" != "$root" ] || { echo "land: give the worktree, not the main checkout" >&2; exit 2; }
@@ -18,6 +20,12 @@ dirty "$wt" && { echo "land: $wt has uncommitted tracked changes — commit or d
 dirty "$root" && { echo "land: $root has uncommitted tracked changes — they'd block the fast-forward" >&2; exit 1; }
 [ "$(git -C "$root" symbolic-ref --short HEAD)" = "$branch" ] || { echo "land: $root doesn't have $branch checked out" >&2; exit 1; }
 
+# Guard: scripts/test-land-agent.sh § 7c (land.sh refuses a worktree whose head isn't the reviewed one)
+if [ -n "$want" ]; then
+  now=$(git -C "$wt" rev-parse HEAD)
+  [ "$now" = "$want" ] ||
+    { echo "land: $wt is at ${now:0:8}, not ${want:0:8}, the commit its checks and review were of — land it again from the start" >&2; exit 1; }
+fi
 old=$(git -C "$root" rev-parse "$branch")
 if ! git -C "$wt" rebase -q "$branch"; then
   git -C "$wt" rebase --abort 2>/dev/null || true

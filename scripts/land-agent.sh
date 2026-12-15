@@ -23,15 +23,18 @@
 #      the change itself adds or edits (scripts/edited-cells.py), on more failed cells than flakes come in, and on a run
 #      that ended before its last cell;
 #   5. the local CodeRabbit review (`coderabbit review --agent --base <branch>`), saved for the lander; findings stop
-#      the landing until they are judged (`--reviewed` reuses the saved review of the same diff); no completed review
-#      (its rate limit, a missing or failing CLI, a review without its closing record) refuses with nothing landed: wait
-#      for the limit (`coderabbit usage`) and run again, or `--skip-review <why>` where that is allowed. With
+#      the landing until they are judged (`--reviewed` reuses the saved review of the same diff, byte for byte:
+#      scripts/land-agent-diff-id.py); no completed review (its rate limit, a missing or failing CLI, a review
+#      without its closing record) refuses with nothing landed: wait for the limit (`coderabbit usage`) and run again,
+#      or `--skip-review <why>` where that is allowed. With
 #      --pr-review <N> a complete CodeRabbit review of GitHub PR N, of this very change, stands for the local one and is
 #      judged the same way (scripts/land-agent-pr-review.py: stale, partial, skipped or rate-limited refuses with exit 6);
 #      when a local review will be needed, `coderabbit usage --agent` (its includedReviews.remaining, a rolling hour) is
 #      read before the builds: no slot free stops at once with exit 6 and nothing built; an unreadable answer goes on;
-#   6. scripts/land.sh (fast-forward, check-rules, push unless LAND_NO_PUSH=1); a change to src/player or src/tray then
-#      starts the dev stack's native builds in the landed checkout (scripts/dev/native-builds.sh --background);
+#   6. scripts/land.sh (fast-forward, check-rules, push unless LAND_NO_PUSH=1), handed the commit the checks and the
+#      review were of: a commit made in the worktree since (or during the review) refuses with nothing landed; a
+#      change to src/player or src/tray then starts the dev stack's native builds in the landed checkout
+#      (scripts/dev/native-builds.sh --background);
 #   7. the worktree and its branch removed by `git worktree remove` / `git branch -d`, which refuse to lose work (a
 #      locked worktree, its agent maybe still running, is left for scripts/reap-worktrees.sh).
 # Never stashes, never `add -A` / `commit -a`, never force-pushes; the only files it deletes are the landed worktree's,
@@ -130,8 +133,18 @@ else
 fi
 
 # ---- 1. rebase -------------------------------------------------------------------------------------------------------
+# $at: the commit the checks, the matrix and the review are of, from the rebase on. The worktree must stay there until
+# land.sh (which is handed it and refuses any other head): a commit made in it meanwhile would land unchecked and
+# unreviewed. Guard: scripts/test-land-agent.sh § 7c (a commit in the worktree while the review is read)
+at=""
+stay() {  # <what was running>
+  local now; now=$(git -C "$wt" rev-parse HEAD)
+  [ -z "$at" ] || [ "$now" = "$at" ] ||
+    die "$wt moved from ${at:0:8} to ${now:0:8} $1: that commit was never checked or reviewed — nothing landed; run this again"
+}
 rebase() {
   if [ "$dry" = 1 ]; then say "would rebase $br onto $branch ($(git -C "$root" rev-parse --short "$branch"))"; return; fi
+  stay "during the checks"
   local before; before=$(git -C "$wt" rev-parse HEAD)
   if ! git -C "$wt" rebase -q "$branch" >"$state/$name-rebase.log" 2>&1; then
     local files; files=$(git -C "$wt" diff --name-only --diff-filter=U 2>/dev/null || true)
@@ -140,12 +153,13 @@ rebase() {
 $(printf '%s\n' "$files" | sed 's/^/    /')
 nothing moved (git's output: $state/$name-rebase.log): hand the conflict back to the agent (rebase $wt onto $branch and resolve it there), then run this again" 3
   fi
+  at=$(git -C "$wt" rev-parse HEAD)
   say "rebased onto $branch ($(git -C "$root" rev-parse --short "$branch")): $(git -C "$wt" rev-list --count "$branch..HEAD") commit(s) to land"
   install_packages "$before"
 }
 # The worktree's own node_modules predate the rebase: npm ci in app/ui and app/shell when the rebase changed that lock or
 # node_modules is missing, else nothing (the UI build + lint would otherwise run against stale packages).
-# Guard: scripts/test-land-agent.sh § 7d
+# Guard: scripts/test-land-agent.sh § 7e
 install_packages() {  # <head before the rebase>
   local d
   for d in app/ui app/shell; do
@@ -261,7 +275,7 @@ docs_only() {
 }
 if command -v nix >/dev/null 2>&1 && [ -f "$root/flake.nix" ]; then devsh="env -u LD_LIBRARY_PATH nix develop -c"; else devsh=""; fi
 # npm ci runs inside app/ui or app/shell (install_packages): name the lock wrapper by the worktree's absolute path,
-# a relative scripts/test-lock.sh is not found there. Guard: scripts/test-land-agent.sh § 7d
+# a relative scripts/test-lock.sh is not found there. Guard: scripts/test-land-agent.sh § 7e
 npm_cmd=${LAND_AGENT_NPM_CMD:-"bash $(printf '%q' "$wt")/scripts/test-lock.sh $devsh npm ci --no-audit --no-fund"}
 ui_cmd=${LAND_AGENT_UI_CMD:-"bash scripts/test-lock.sh $devsh bash -c 'cd app/ui && npm run build && npm run lint'"}
 # No build server: VBCSCompiler / an MSBuild node outlive the build and keep the caller's open fds (a `flock` around the
@@ -556,9 +570,13 @@ for l in sys.stdin:
 }
 review() {
   if [ -n "$skip_review" ]; then say "no CodeRabbit review (--skip-review): $skip_review"; return 0; fi
-  # keyed by the agent's diff, not the head: a rebase onto a moved branch keeps a judged review valid
-  local id out
-  id=$(git -C "$wt" diff "$(git -C "$wt" merge-base HEAD "$branch")" HEAD | git -C "$wt" patch-id --stable | cut -c1-12)
+  # keyed by the agent's diff, not the head: a rebase onto a moved branch keeps a judged review valid. Every byte of the
+  # diff counts (not `git patch-id`, which drops whitespace, so "a b" → "ab" in a literal kept a review of the other).
+  # Guard: scripts/test-land-agent.sh § 7c (--reviewed after a whitespace change)
+  local id out rev=${at:-HEAD}
+  stay "before the review"
+  id=$(python3 -I "$root/scripts/land-agent-diff-id.py" "$wt" "$(git -C "$wt" merge-base "$rev" "$branch")" "$rev" | cut -c1-12) \
+    || die "couldn't take the identity of $br's diff (above)"
   out="$state/$name-coderabbit-${id:-empty}.jsonl"
   if [ "$dry" = 1 ]; then
     if [ -n "$pr_review" ]; then say "would read PR #$pr_review's CodeRabbit review through gh (in $wt) → $out"
@@ -571,10 +589,13 @@ review() {
     local from; from=$(grep -o '"type":"complete".*"source":"github_pr","pr":[0-9]*' "$out" | grep -o '[0-9]*$' | tail -n 1 || true)
     say "CodeRabbit's findings in $out${from:+ (its review of PR #$from)} were judged (--reviewed)"; return 0
   fi
-  if [ -n "$pr_review" ]; then pr_review_step "$out"; return 0; fi
+  if [ -n "$pr_review" ]; then pr_review_step "$out" "$rev"; return 0; fi
   if ! command -v "${cr%% *}" >/dev/null 2>&1; then norev "no CodeRabbit CLI ($cr)"; fi
   say "CodeRabbit review … (→ $out)"
   local rc=0; (cd "$wt" && bash -c "$cr review --agent --base $(printf '%q' "$branch")") >"$out" 2>&1 || rc=$?
+  # the CLI reads the worktree as it finds it: a commit made there meanwhile may be in this review, which then isn't
+  # the review of $at's diff it would be saved as
+  if [ "$(git -C "$wt" rev-parse HEAD)" != "$rev" ]; then mv -f "$out" "$state/$name-coderabbit-moved.txt"; stay "during the review"; fi
   # the CLI's refusal: {"type":"error","errorType":"rate_limit","message":"Rate limit exceeded",…} and exit 1 (only that
   # record: a finding's text may well mention a rate limit)
   if grep -qE '^\{"type":"error","errorType":"rate_limit"' "$out"; then
@@ -595,7 +616,7 @@ review() {
 # Guard: scripts/test-land-agent.sh § 7c
 pr_review_step() {  # <out>
   say "CodeRabbit's review of PR #$pr_review … (→ $1)"
-  local rc=0 msg; msg=$(python3 -I "$root/scripts/land-agent-pr-review.py" "$wt" "$branch" "$pr_review" "$1" 2>&1) || rc=$?
+  local rc=0 msg; msg=$(python3 -I "$root/scripts/land-agent-pr-review.py" "$wt" "$branch" "$pr_review" "$1" "$2" 2>&1) || rc=$?
   case "$rc" in
     0) say "$msg"; say "CodeRabbit (PR #$pr_review): no findings" ;;
     4) say "$msg"; die "CodeRabbit (PR #$pr_review): $(grep -o '"findings":[0-9]*' "$1" | tail -n 1 | cut -d: -f2) finding(s) in $1 — judge each against the code, fix the real ones in $wt (test-first), then run this again (--reviewed if nothing changed)" 4 ;;
@@ -607,7 +628,7 @@ no usable review of PR #$pr_review, so nothing is landed — run again once Code
 # ---- 6. land, 7. remove ------------------------------------------------------------------------------------------------
 land() {
   if [ "$dry" = 1 ]; then say "would run: bash scripts/land.sh $wt $branch${LAND_NO_PUSH:+ (LAND_NO_PUSH)}"; return 0; fi
-  local rc=0; bash "$root/scripts/land.sh" "$wt" "$branch" | tee "$state/$name-land.log" || rc=1
+  local rc=0; bash "$root/scripts/land.sh" "$wt" "$branch" "$at" | tee "$state/$name-land.log" || rc=1
   [ "$rc" = 0 ] || die "scripts/land.sh refused (above)"
   record_sweep
 }

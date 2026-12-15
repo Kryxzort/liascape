@@ -16,8 +16,11 @@
 # no completed review (the rate limit, a missing or crashed CLI) refuses with exit 6 and --skip-review <why> lands; a code conflict stops with the file named and nothing moved; a docs-only change
 # skips the builds and the matrix; a locked worktree lands but stays; --pr-review <N> (a stub gh, no network) takes a
 # complete CodeRabbit review of a GitHub PR for the local one (findings stop it until --reviewed), and refuses a stale PR
-# (an equal diff after a rebase stands) and one pushed to while it is read, a review in progress, skipped, rate-limited, half posted, of another commit or of
-# the last push only, a missing summary, gh failing, and --skip-review beside it.
+# (an equal diff after a rebase stands; whitespace in a string literal is another diff) and one pushed to while it is
+# read, a review in progress, skipped, rate-limited, half posted, missing a batch's comment, of another commit or of
+# the last push only, a missing summary, gh failing, and --skip-review beside it; a saved review stands for the same
+# bytes only; a commit in the worktree while a review runs or is read refuses, and land.sh refuses any head but the
+# one it is given.
 #   bash scripts/test-land-agent.sh        LIASCAPE_KEEP_TMP=1 keeps the temp folder (the last line says where)
 set -u
 # no stdin: the matrix stub reads it as a child of the real script might, and the caller's may never end
@@ -47,6 +50,8 @@ if [ "${1:-}" = usage ]; then   # the slot check: CR_SLOT=full|free|garbage|erro
   exit 0
 fi
 echo "coderabbit $*" >> "$STUB_LOG"
+# CR_COMMIT_IN=<worktree>: another process commits there while the review runs
+[ -z "${CR_COMMIT_IN:-}" ] || { echo 'class Sneak {}' > "$CR_COMMIT_IN/src/sneak-cr.cs"; git -C "$CR_COMMIT_IN" add src/sneak-cr.cs; git -C "$CR_COMMIT_IN" commit -qm "Sneak B in"; }
 [ "${CR_MODE:-}" = limit ] && { echo '{"type":"error","errorType":"rate_limit","message":"Rate limit exceeded","recoverable":true,"metadata":{"waitTime":"6 minutes"}}'; echo 'Error: An unexpected error occurred.'; exit 1; }
 [ "${CR_MODE:-}" = crash ] && { echo '{"type":"review_context","reviewType":"all"}'; echo "Error: not signed in"; exit 1; }
 echo '{"type":"review_context","reviewType":"all"}'
@@ -140,7 +145,7 @@ cd "$R" || exit 1
 git init -q -b lp-player
 git config merge.liascape-docs.driver "python3 $ROOT/scripts/merge-docs.py %O %A %B"
 cp "$ROOT/scripts/land.sh" "$ROOT/scripts/land-agent.sh" "$ROOT/scripts/matrix-cells-for.sh" scripts/
-cp "$ROOT/scripts/edited-cells.py" "$ROOT/scripts/flake-log.sh" "$ROOT/scripts/land-agent-pr-review.py" scripts/
+cp "$ROOT/scripts/edited-cells.py" "$ROOT/scripts/flake-log.sh" "$ROOT/scripts/land-agent-pr-review.py" "$ROOT/scripts/land-agent-diff-id.py" scripts/
 printf '#!/usr/bin/env bash\necho "RESULT problems=0"\n' > scripts/check-rules.sh
 printf 'docs/TODO.md merge=liascape-docs\n' > .gitattributes
 printf '.claude/worktrees/\nbuild-out/\n' > .gitignore
@@ -1009,31 +1014,6 @@ grep -q 'dotnet build src/backend' <<<"$dflt" && grep -q 'UseSharedCompilation=f
   && grep -q 'DOTNET_CLI_USE_MSBUILD_SERVER=0' <<<"$dflt" \
   && ok "the default backend build uses no shared compiler, no node reuse, no MSBuild server" || bad "default backend build may leave a build server: $dflt"
 
-# ---- 7d. a rebase that changes app/ui/package-lock.json runs npm ci in app/ui before the UI build; an unchanged lock (with
-# its node_modules there) runs nothing; a missing node_modules runs it too ----
-export LAND_AGENT_NPM_CMD='echo "npm ${PWD##*/}" >> "$STUB_LOG"'
-echo '{"v":1}' > "$R/app/ui/package-lock.json"; commit_in "$R" "Lock the UI packages" app/ui/package-lock.json
-L1=$R/.claude/worktrees/agent-l1; mkagent agent-l1; mkdir -p "$L1/app/ui/node_modules"
-echo 'class L1 {}' > "$L1/src/l1.cs"; commit_in "$L1" "Add L1" src/l1.cs
-echo '{"v":2}' > "$R/app/ui/package-lock.json"; commit_in "$R" "Bump the UI packages" app/ui/package-lock.json
-land "$L1" --skip-review "case 7d"
-[ $code = 0 ] && [ "$(steps | sed 's/matrix.*//')" = "npm ui ui backend rules " ] \
-  && ok "a rebase that changed the UI's lock runs npm ci in app/ui before the UI build" || bad "lock changed: exit $code, steps $(steps): $out"
-L2=$R/.claude/worktrees/agent-l2; mkagent agent-l2; mkdir -p "$L2/app/ui/node_modules"
-echo 'class L2 {}' > "$L2/src/l2.cs"; commit_in "$L2" "Add L2" src/l2.cs
-land "$L2" --skip-review "case 7d"
-[ $code = 0 ] && ! grep -q '^npm' "$T/steps" && ok "an unchanged lock with node_modules runs no npm" || bad "lock unchanged: exit $code, steps $(steps): $out"
-L3=$R/.claude/worktrees/agent-l3; mkagent agent-l3
-echo 'class L3 {}' > "$L3/src/l3.cs"; commit_in "$L3" "Add L3" src/l3.cs
-land "$L3" --skip-review "case 7d"
-[ "$(steps | sed 's/matrix.*//')" = "npm ui ui backend rules " ] && ok "a missing node_modules runs npm ci" || bad "no node_modules: exit $code, steps $(steps): $out"
-unset LAND_AGENT_NPM_CMD
-# the default npm command, run where install_packages runs it (inside app/ui), finds the lock wrapper
-NW=$T/npm-wt; mkdir -p "$NW/scripts" "$NW/app/ui"
-printf '#!/usr/bin/env bash\necho "locked: $*"\n' > "$NW/scripts/test-lock.sh"
-ndflt=$(grep -m1 '^npm_cmd=' "$ROOT/scripts/land-agent.sh")
-nout=$(cd "$NW/app/ui" && wt=$NW devsh="" && unset LAND_AGENT_NPM_CMD && eval "$ndflt" && bash -c "${npm_cmd/npm ci/true npm ci}" 2>&1)
-grep -q '^locked: true npm ci' <<<"$nout" && ok "the default npm ci finds the lock wrapper from inside app/ui" || bad "default npm ci from app/ui: $nout"
 # ---- 7c. --pr-review <N>: a GitHub PR's CodeRabbit review stands for the local one, judged like it ----
 # A stub gh answers from fixture files ($GH_FIX: the PR, its reviews, its issue comments, its inline comments, its diff)
 # for PR $GH_PR only; GH_FAIL=1 fails every call. No network: nothing reaches GitHub.
@@ -1044,7 +1024,10 @@ echo "gh $*" >> "$STUB_LOG"
 case "$*" in *"pulls/$GH_PR"*|*"issues/$GH_PR/"*) ;; *) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;; esac
 case "$*" in
   *"application/vnd.github.v3.diff"*) cat "$GH_FIX/pr.diff" ;;
-  *"/pulls/$GH_PR/reviews"*) cat "$GH_FIX/reviews.json" ;;
+  *"/pulls/$GH_PR/reviews"*) cat "$GH_FIX/reviews.json"
+    # GH_COMMIT_IN=<worktree>: another process commits there while the review is read (once)
+    if [ -n "${GH_COMMIT_IN:-}" ] && [ ! -e "$GH_FIX/committed" ]; then : > "$GH_FIX/committed"
+      echo 'class Sneak {}' > "$GH_COMMIT_IN/src/sneak-gh.cs"; git -C "$GH_COMMIT_IN" add src/sneak-gh.cs; git -C "$GH_COMMIT_IN" commit -qm "Sneak B in"; fi ;;
   *"/issues/$GH_PR/comments"*) cat "$GH_FIX/comments.json" ;;
   *"/pulls/$GH_PR/comments"*) cat "$GH_FIX/review-comments.json" ;;
   *"/pulls/$GH_PR"*) if [ -n "${GH_MOVED:-}" ] && [ -e "$GH_FIX/read" ]; then sed "s/\"sha\": \"[0-9a-f]*\", \"ref\": \"agent/\"sha\": \"$GH_MOVED\", \"ref\": \"agent/" "$GH_FIX/pull.json"
@@ -1058,10 +1041,12 @@ export GH_PR=17 GH_FIX=$T/ghfix
 # them (the markers its summary and review carry). Modes: clean (a complete review, no finding), findings (one inline
 # comment, one in the review body), inprogress, skipped, ratelimited, nosummary, oldreview (the review is of another
 # commit), partial (batch 1 of 2 posted), nopub (no publication record), posted (its body says 2 inline comments were
-# posted, one is there). GH_FROM=<sha>: where the review's commit range starts (default the PR base)
+# posted, one is there), twobatch (two batches, each saying 1 inline comment was posted, one of the two there; no
+# actionable-inline markers), twobatchok (both there). GH_FROM=<sha>: where the review's commit range starts (default the
+# PR base)
 ghfix() {
   local wt=$1 head=$2 base=$3 mode=$4
-  mkdir -p "$GH_FIX"
+  mkdir -p "$GH_FIX"; rm -f "$GH_FIX/committed"
   if [ -n "${5:-}" ]; then git -C "$wt" diff "$5" "$6" > "$GH_FIX/pr.diff"; else git -C "$wt" diff "$base" "$head" > "$GH_FIX/pr.diff"; fi
   python3 - "$GH_FIX" "$head" "$base" "$mode" <<'P'
 import json, os, sys
@@ -1085,7 +1070,7 @@ if mode != "nosummary":
                      "body": summary.replace("<!-- walkthrough_start -->", blocks.get(mode, "") + "<!-- walkthrough_start -->")})
 json.dump(comments, open(f"{d}/comments.json", "w"))
 status = "<!-- This is an auto-generated comment by CodeRabbit for review status -->\n"
-def body(inline, extra, batch="1/1"):
+def body(inline, extra, batch="1/1", posted=None):
     s = "<!-- coderabbit-ai-generated:v1 -->\n\n<!-- actionable-findings-layout:v1 -->\n\n"
     s += "".join(f"<!-- actionable-inline:{i:064x} -->\n" for i in range(inline))
     if extra:
@@ -1093,17 +1078,27 @@ def body(inline, extra, batch="1/1"):
               'misses a hung shard.</strong></summary>\n<div><code>src/stub.cs</code>, lines <code>303</code></div>\n'
               '<div>The stub body of the finding.</div>\n<!-- ai-agent-prompt:start -->\nfix it\n<!-- ai-agent-prompt:end -->\n'
               '<!-- cr-comment:v1:982cc13df4c3fffa3b24a962 -->\n</details>\n')
-    if mode == "posted":
-        s += "**Actionable comments posted: 2**\n"
+    if posted is not None:
+        s += f"**Actionable comments posted: {posted}**\n"
     start = os.environ.get("GH_FROM") or base
     s += f"<details><summary>Commits</summary>\nReviewing files that changed from the base of the PR and between {start} and {head}.\n</details>\n"
     return s + status + ("" if mode == "nopub" else f"<!-- coderabbit-review-publication v1 publication=p1 attempt=a1 batch={batch} -->\n")
 reviews, inline = [], []
-if mode not in ("inprogress",):
+def comment(i, rid):
+    return {"id": i, "pull_request_review_id": rid, "user": bot, "commit_id": head, "original_commit_id": head,
+            "path": "src/stub.cs", "line": i, "in_reply_to_id": None, "html_url": f"https://github.invalid/c/{i}",
+            "body": f"**Major**\n\nThe inline stub finding {i}.\n"}
+if mode in ("twobatch", "twobatchok"):
+    # one publication posted as two GitHub reviews, each counting its own inline comments
+    for rid, b in ((900, "1/2"), (902, "2/2")):
+        reviews.append({"id": rid, "user": bot, "state": "COMMENTED", "commit_id": head, "submitted_at": "2026-12-01T00:04:00Z",
+                        "body": body(0, False, b, posted=1)})
+    inline += [comment(60, 900)] + ([comment(61, 902)] if mode == "twobatchok" else [])
+elif mode not in ("inprogress",):
     commit = "2" * 40 if mode == "oldreview" else head
     n = 1 if mode in ("findings", "posted") else 0
     reviews.append({"id": 900, "user": bot, "state": "COMMENTED", "commit_id": commit, "submitted_at": "2026-12-01T00:04:00Z",
-                    "body": body(n, mode in ("findings", "posted"), "1/2" if mode == "partial" else "1/1")})
+                    "body": body(n, mode in ("findings", "posted"), "1/2" if mode == "partial" else "1/1", 2 if mode == "posted" else None)})
     if mode in ("findings", "posted"):
         inline.append({"id": 50, "pull_request_review_id": 900, "user": bot, "commit_id": head, "original_commit_id": head,
                        "path": "src/stub.cs", "line": 11, "in_reply_to_id": None, "html_url": "https://github.invalid/c/50",
@@ -1167,7 +1162,7 @@ K5=$R/.claude/worktrees/agent-pr5; mkagent agent-pr5
 echo 'class P5 {}' > "$K5/src/p5.cs"; commit_in "$K5" "Add P5" src/p5.cs
 k5head=$(git -C "$K5" rev-parse HEAD); k5base=$(tip)
 for m in "inprogress:in progress" "skipped:skipped" "ratelimited:rate limit" "nosummary:summary" "oldreview:no CodeRabbit review of" \
-         "partial:batch" "posted:names 2 inline" "nopub:publication record"; do
+         "partial:batch" "posted:names 2 inline" "twobatch:names 2 inline" "nopub:publication record"; do
   ghfix "$K5" "$k5head" "$k5base" "${m%%:*}"
   prland "$K5"
   [ $code = 6 ] && grep -qi "${m#*:}" <<<"$out" && [ "$(tip)" = "$k5base" ] && ! ls "$T"/state/agent-pr5-coderabbit-*.jsonl >/dev/null 2>&1 && ! cr_ran \
@@ -1201,6 +1196,60 @@ ghfix "$K6" "$k6head" "$k6base" clean
 prland "$K6"
 [ $code = 0 ] && [ "$(git -C "$R" log -1 --format=%s lp-player)" = "Add P6b" ] && ok "--pr-review: a review of both commits from the base lands" || bad "--pr-review whole: exit $code: $out"
 
+# "Actionable comments posted: N" counts one batch's inline comments: two batches of one each are two, both read here
+K5b=$R/.claude/worktrees/agent-pr5b; mkagent agent-pr5b
+echo 'class P5b {}' > "$K5b/src/p5b.cs"; commit_in "$K5b" "Add P5b" src/p5b.cs
+ghfix "$K5b" "$(git -C "$K5b" rev-parse HEAD)" "$(tip)" twobatchok
+k5bbase=$(tip); prland "$K5b"
+[ $code = 4 ] && grep -q "2 finding(s)" <<<"$out" && grep -q "stub finding 60" "$T"/state/agent-pr5b-coderabbit-*.jsonl && grep -q "stub finding 61" "$T"/state/agent-pr5b-coderabbit-*.jsonl \
+  && [ "$(tip)" = "$k5bbase" ] && ok "--pr-review: two batches' posted counts add up, and both batches' comments are read" || bad "--pr-review twobatchok: exit $code: $out"
+
+# the reviewed change is every byte of it: whitespace inside a string literal is a different program. An honest PR diff
+# from before lp-player moved the agent's lines down (new line numbers, new blob ids) is still the same change.
+printf 'class K7 {\n  int a = 1;\n  int b = 2;\n  int c = 3;\n  int d = 4;\n  int e = 5;\n  string msg = "x";\n  int f = 6;\n  int g = 7;\n}\n' > "$R/src/k7.cs"
+commit_in "$R" "Add K7" src/k7.cs
+K7=$R/.claude/worktrees/agent-pr7; mkagent agent-pr7
+sed -i 's/"x"/"a b"/' "$K7/src/k7.cs"; commit_in "$K7" "Say a b" src/k7.cs
+k7head=$(git -C "$K7" rev-parse HEAD); k7base=$(tip)
+sed -i 's/^class K7 {$/\/\/ moved down by one line\nclass K7 {/' "$R/src/k7.cs"; commit_in "$R" "Move K7 down" src/k7.cs
+k7tip=$(tip); k7pr=$(printf '7%.0s' {1..40})   # the PR's head: another commit with the same change
+ghfix "$K7" "$k7pr" "$k7base" clean "$k7base" "$k7head"
+sed -i 's/"a b"/"ab"/' "$GH_FIX/pr.diff"
+prland "$K7"
+[ $code = 6 ] && grep -qi "stale" <<<"$out" && [ "$(tip)" = "$k7tip" ] && ! ls "$T"/state/agent-pr7-coderabbit-*.jsonl >/dev/null 2>&1 \
+  && ok "--pr-review: a PR diff differing only in a string literal's whitespace is another change (exit 6, nothing saved)" || bad "--pr-review whitespace: exit $code: $out"
+ghfix "$K7" "$k7pr" "$k7base" clean "$k7base" "$k7head"
+prland "$K7"
+[ $code = 0 ] && [ "$(git -C "$R" log -1 --format=%s lp-player)" = "Say a b" ] \
+  && ok "--pr-review: the same change before a rebase that moved its lines stands" || bad "--pr-review rebased equal diff: exit $code: $out"
+
+# a saved review stands for the same bytes only: a whitespace edit inside a literal after it needs a new review
+K8=$R/.claude/worktrees/agent-k8; mkagent agent-k8
+printf 'class K8 { string m = "a b"; }\n' > "$K8/src/k8.cs"; commit_in "$K8" "Add K8" src/k8.cs
+k8base=$(tip); CR_FINDINGS=1 land "$K8" --skip-matrix "case 7c"
+[ $code = 4 ] && ok "a local review's finding stops K8 (exit 4)" || bad "K8 review: exit $code: $out"
+printf 'class K8 { string m = "ab"; }\n' > "$K8/src/k8.cs"; git -C "$K8" add src/k8.cs; git -C "$K8" commit -q --amend -m "Add K8"
+land "$K8" --reviewed --skip-matrix "case 7c"
+[ $code = 1 ] && grep -q "no saved completed review of this diff" <<<"$out" && [ "$(tip)" = "$k8base" ] \
+  && ok "--reviewed refuses after a whitespace change inside a string literal (the saved review is of other bytes)" || bad "--reviewed whitespace: exit $code: $out"
+
+# the landing is bound to the commit the review was of: a commit made in the worktree while the review is read (on the
+# PR, or by the local CLI) is refused, and land.sh itself refuses a worktree whose head isn't the one it is given
+K9=$R/.claude/worktrees/agent-pr9; mkagent agent-pr9
+echo 'class P9 {}' > "$K9/src/p9.cs"; commit_in "$K9" "Add P9" src/p9.cs
+k9base=$(tip); ghfix "$K9" "$(git -C "$K9" rev-parse HEAD)" "$k9base" clean
+GH_COMMIT_IN=$K9 prland "$K9"
+[ $code = 6 ] && grep -q "moved" <<<"$out" && [ "$(tip)" = "$k9base" ] && ! ls "$T"/state/agent-pr9-coderabbit-*.jsonl >/dev/null 2>&1 \
+  && ok "--pr-review: a commit in the worktree while the PR review is read refuses (exit 6), nothing saved or landed" || bad "--pr-review worktree moved: exit $code, tip $(git -C "$R" log -1 --format=%s lp-player): $out"
+K10=$R/.claude/worktrees/agent-k10; mkagent agent-k10
+echo 'class K10 {}' > "$K10/src/k10.cs"; commit_in "$K10" "Add K10" src/k10.cs; k10a=$(git -C "$K10" rev-parse HEAD)
+k10base=$(tip); CR_COMMIT_IN=$K10 land "$K10" --skip-matrix "case 7c"
+[ $code = 1 ] && grep -q "moved" <<<"$out" && [ "$(tip)" = "$k10base" ] \
+  && ok "a commit in the worktree while the local review runs refuses, nothing landed" || bad "local review worktree moved: exit $code, tip $(git -C "$R" log -1 --format=%s lp-player): $out"
+o=$(bash "$R/scripts/land.sh" "$K10" lp-player "$k10a" 2>&1); c=$?
+[ $c != 0 ] && grep -q "${k10a:0:8}" <<<"$o" && [ "$(tip)" = "$k10base" ] \
+  && ok "land.sh refuses a worktree whose head isn't the reviewed one, nothing moved" || bad "land.sh expected head: exit $c: $o"
+
 # ---- 7d. no free review slot stops before the builds ----
 S1=$R/.claude/worktrees/agent-s1; mkagent agent-s1
 echo 'export const Card = 5;' > "$S1/app/ui/src/components/CardPreview.tsx"; commit_in "$S1" "Change the card preview for the slot" app/ui/src/components/CardPreview.tsx
@@ -1221,6 +1270,32 @@ done
 CR_SLOT=free land "$S2" --skip-matrix "case 7d"
 [ $code = 0 ] && grep -q '^usage-check' "$T/steps" && grep -q '^ui' "$T/steps" && grep -q '^coderabbit review' "$T/steps" \
   && ok "a free slot runs the builds and the review as before" || bad "free slot: exit $code, steps $(steps): $out"
+
+# ---- 7e. a rebase that changes app/ui/package-lock.json runs npm ci in app/ui before the UI build; an unchanged lock (with
+# its node_modules there) runs nothing; a missing node_modules runs it too ----
+export LAND_AGENT_NPM_CMD='echo "npm ${PWD##*/}" >> "$STUB_LOG"'
+echo '{"v":1}' > "$R/app/ui/package-lock.json"; commit_in "$R" "Lock the UI packages" app/ui/package-lock.json
+L1=$R/.claude/worktrees/agent-l1; mkagent agent-l1; mkdir -p "$L1/app/ui/node_modules"
+echo 'class L1 {}' > "$L1/src/l1.cs"; commit_in "$L1" "Add L1" src/l1.cs
+echo '{"v":2}' > "$R/app/ui/package-lock.json"; commit_in "$R" "Bump the UI packages" app/ui/package-lock.json
+land "$L1" --skip-review "case 7d"
+[ $code = 0 ] && [ "$(steps | sed 's/matrix.*//')" = "npm ui ui backend rules " ] \
+  && ok "a rebase that changed the UI's lock runs npm ci in app/ui before the UI build" || bad "lock changed: exit $code, steps $(steps): $out"
+L2=$R/.claude/worktrees/agent-l2; mkagent agent-l2; mkdir -p "$L2/app/ui/node_modules"
+echo 'class L2 {}' > "$L2/src/l2.cs"; commit_in "$L2" "Add L2" src/l2.cs
+land "$L2" --skip-review "case 7d"
+[ $code = 0 ] && ! grep -q '^npm' "$T/steps" && ok "an unchanged lock with node_modules runs no npm" || bad "lock unchanged: exit $code, steps $(steps): $out"
+L3=$R/.claude/worktrees/agent-l3; mkagent agent-l3
+echo 'class L3 {}' > "$L3/src/l3.cs"; commit_in "$L3" "Add L3" src/l3.cs
+land "$L3" --skip-review "case 7d"
+[ "$(steps | sed 's/matrix.*//')" = "npm ui ui backend rules " ] && ok "a missing node_modules runs npm ci" || bad "no node_modules: exit $code, steps $(steps): $out"
+unset LAND_AGENT_NPM_CMD
+# the default npm command, run where install_packages runs it (inside app/ui), finds the lock wrapper
+NW=$T/npm-wt; mkdir -p "$NW/scripts" "$NW/app/ui"
+printf '#!/usr/bin/env bash\necho "locked: $*"\n' > "$NW/scripts/test-lock.sh"
+ndflt=$(grep -m1 '^npm_cmd=' "$ROOT/scripts/land-agent.sh")
+nout=$(cd "$NW/app/ui" && wt=$NW devsh="" && unset LAND_AGENT_NPM_CMD && eval "$ndflt" && bash -c "${npm_cmd/npm ci/true npm ci}" 2>&1)
+grep -q '^locked: true npm ci' <<<"$nout" && ok "the default npm ci finds the lock wrapper from inside app/ui" || bad "default npm ci from app/ui: $nout"
 
 # ---- 8. safety: no stash, add -A, commit -a, force push, rm -rf in the script ----
 grep -nE 'git[^|;&]* (stash|add +(-A|--all|\.)( |$)|commit +-a|push[^|;&]*(-f|--force))|rm -rf' "$ROOT/scripts/land-agent.sh" \

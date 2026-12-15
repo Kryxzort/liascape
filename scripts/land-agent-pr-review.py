@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """A GitHub PR's CodeRabbit review as scripts/land-agent.sh's review of an agent's branch (its --pr-review <N>).
 
-    python3 -I scripts/land-agent-pr-review.py <worktree> <branch> <PR number> <out.jsonl>
+    python3 -I scripts/land-agent-pr-review.py <worktree> <branch> <PR number> <out.jsonl> [<head>]
 
 The local CLI allows 3 reviews per repo per rolling hour; a branch that hits the limit goes up as a PR and CodeRabbit
 reviews it there. That review counts only when it is complete and of this very change, so it is judged like a local one:
-  - fresh: the PR's head is the worktree's HEAD (after land-agent's rebase), or the PR's diff (GitHub's) has the same
-    `git patch-id --stable` as the branch's diff against <branch>; else stale, saying which;
+  - fresh: the PR's head is <head> (land-agent's: the worktree's HEAD after its rebase; default the worktree's HEAD), or
+    the PR's diff (GitHub's) is the same change as <head>'s diff against <branch>, every byte of it, whitespace too
+    (scripts/land-agent-diff-id.py; not `git patch-id`, which drops whitespace even inside a string literal); else
+    stale, saying which;
   - complete: CodeRabbit's summary comment (`auto-generated comment: summarize by coderabbit.ai`) exists, holds its
     walkthrough (`walkthrough_start`) and names the PR's head (`change_assessment_commit:"<sha>"` or
     `"sourceCommitId":"<sha>"`), and carries no block saying the review is in progress, skipped, rate limited or paused
@@ -20,9 +22,10 @@ reviews it there. That review counts only when it is complete and of this very c
     matching or not (ask `@coderabbitai full review` on a PR based on <branch>);
   - its findings: CodeRabbit's inline comments of that review (not replies in a thread) and the findings in the review's
     own body (each closed by `<!-- cr-comment:v1:… -->`); fewer inline comments than the body's `actionable-inline:`
-    markers (or its "Actionable comments posted: N", which counts inline comments only) is a review not fully read,
-    refused.
-The PR's head is read again last: a push while the answers were read refuses.
+    markers (or the sum over its batches of "Actionable comments posted: N", which counts the inline comments of its own
+    batch only) is a review not fully read, refused.
+The PR's head and the worktree's are read again last: a push to the PR, or a commit in the worktree, while the answers
+were read refuses (the review would stand for a commit it never saw).
 Saved in land-agent's local-review format (`{"type":"finding",…}` lines, then `{"type":"complete",…,"findings":N}`), with
 the PR number in each record, so `--reviewed` judges it the same way. Nothing is saved on a refusal.
 Exit: 0 no findings, 4 findings (both saved); 6 refused (the reason on stderr); 1 usage.
@@ -30,7 +33,7 @@ Guard: scripts/test-land-agent.sh § 7c
 """
 import json, os, re, subprocess, sys
 
-if len(sys.argv) != 5 or not sys.argv[3].isdigit():
+if len(sys.argv) not in (5, 6) or not sys.argv[3].isdigit():
     print(__doc__.split("\n\n")[1], file=sys.stderr); sys.exit(1)
 wt, branch, pr, out = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
 BOTS = {"coderabbitai[bot]", "coderabbitai"}
@@ -42,9 +45,9 @@ def refuse(msg):
     print(f"PR #{pr}: {msg}", file=sys.stderr); sys.exit(6)
 
 
-def run(cmd, what, stdin=None):
+def run(cmd, what, stdin=None, raw=False):  # raw: bytes in and out (a diff's CRs and every other byte kept)
     try:
-        p = subprocess.run(cmd, cwd=wt, input=stdin, capture_output=True, text=True, timeout=180)
+        p = subprocess.run(cmd, cwd=wt, input=stdin, capture_output=True, text=not raw, timeout=180)
     except FileNotFoundError:
         refuse(f"no {cmd[0]} on PATH ({what})")
     except subprocess.TimeoutExpired:
@@ -52,10 +55,11 @@ def run(cmd, what, stdin=None):
     return p
 
 
-def gh(*args):
-    p = run(["gh", *args], f"reading {args[-1]}")
+def gh(*args, raw=False):
+    p = run(["gh", *args], f"reading {args[-1]}", raw=raw)
     if p.returncode != 0:
-        err = [ln for ln in p.stderr.splitlines() if ln.strip() and not ln.startswith(("hint:", "  "))]
+        stderr = p.stderr.decode(errors="replace") if raw else p.stderr
+        err = [ln for ln in stderr.splitlines() if ln.strip() and not ln.startswith(("hint:", "  "))]
         refuse(f"gh failed (exit {p.returncode}) reading {args[-1]}: {err[-1] if err else '(no message)'}")
     return p.stdout
 
@@ -80,8 +84,14 @@ def git(*args, stdin=None):
     return run(["git", *args], "git", stdin)
 
 
-def patch_id(diff):
-    return (git("patch-id", "--stable", stdin=diff).stdout.split() or [""])[0]
+DIFF_ID = os.path.join(os.path.dirname(os.path.abspath(__file__)), "land-agent-diff-id.py")
+
+
+def diff_id(*args, stdin=b""):  # the change's identity, byte for byte: scripts/land-agent-diff-id.py
+    p = run([sys.executable, "-I", DIFF_ID, *args], "the diff's identity", stdin, raw=True)
+    if p.returncode != 0:
+        refuse(f"couldn't take the identity of a diff: {p.stderr.decode(errors='replace').strip() or '(no message)'}")
+    return p.stdout.decode().strip()
 
 
 def text(html):  # a comment's words, without its HTML, its hidden markers and its fix-it prompt for agents
@@ -103,20 +113,23 @@ pull = ghjson(f"{repo}/pulls/{pr}")
 prhead, prbase = (pull.get("head") or {}).get("sha", ""), (pull.get("base") or {}).get("sha", "")
 if not re.fullmatch(r"[0-9a-f]{40}", prhead):
     refuse("gh gave no head commit for it")
-head = git("rev-parse", "HEAD").stdout.strip()
-mb = git("merge-base", "HEAD", branch).stdout.strip()
-mine = patch_id(git("diff", mb, "HEAD").stdout)
+want = sys.argv[5] if len(sys.argv) == 6 else "HEAD"
+head = git("rev-parse", "--verify", "-q", want + "^{commit}").stdout.strip()
+if not head:
+    refuse(f"{want} isn't a commit in {wt}")
+mb = git("merge-base", head, branch).stdout.strip()
+mine = diff_id(wt, mb, head)
 
 # ---- fresh: the head, else the same diff ----
 if prhead == head:
     fresh = f"its head is this branch's head {head[:8]}"
 else:
-    theirs = patch_id(gh("api", "-H", "Accept: application/vnd.github.v3.diff", f"{repo}/pulls/{pr}"))
+    theirs = diff_id("-", stdin=gh("api", "-H", "Accept: application/vnd.github.v3.diff", f"{repo}/pulls/{pr}", raw=True))
     if not mine or theirs != mine:
         refuse(f"stale: its head {prhead[:8]} isn't this branch's head {head[:8]} (after the rebase onto {branch}), and its diff "
-               f"(patch-id {theirs[:12] or 'none'}) isn't the branch's diff against {branch} (patch-id {mine[:12] or 'none'}): "
+               f"(id {theirs[:12] or 'none'}) isn't the branch's diff against {branch} (id {mine[:12] or 'none'}): "
                f"push the branch to the PR and wait for CodeRabbit's review of it, or review it locally")
-    fresh = f"its head {prhead[:8]} isn't this branch's {head[:8]}, but its diff equals the rebased branch's (patch-id {mine[:12]})"
+    fresh = f"its head {prhead[:8]} isn't this branch's {head[:8]}, but its diff equals the rebased branch's (id {mine[:12]})"
 
 # ---- the summary comment: there, finished, of the head ----
 comments = [c for c in ghjson(f"{repo}/issues/{pr}/comments", True) if (c.get("user") or {}).get("login") in BOTS]
@@ -197,7 +210,15 @@ ids = {r.get("id") for r in rv}
 inline = [c for c in ghjson(f"{repo}/pulls/{pr}/comments", True)
           if (c.get("user") or {}).get("login") in BOTS and c.get("pull_request_review_id") in ids and not c.get("in_reply_to_id")]
 named = len(set(re.findall(r"actionable-inline:([0-9a-f]+)", bodies)))
-posted = max([int(n) for n in re.findall(r"Actionable comments posted: (\d+)", bodies)] or [0])
+# "Actionable comments posted: N" sits in each batch's own review and counts that batch's inline comments (on this
+# repo's PRs each count matches the inline comments of its own review object; none yet had two batches): a publication
+# of several batches posts their sum. A batch posted twice counts once. Guard: scripts/test-land-agent.sh § 7c twobatch
+per_batch = {}
+for r in rv:
+    b = int(PUB.search(r.get("body") or "").group(2))
+    for n in re.findall(r"Actionable comments posted: (\d+)", r.get("body") or ""):
+        per_batch[b] = max(per_batch.get(b, 0), int(n))
+posted = sum(per_batch.values())
 found = []
 for c in inline:
     found.append({"type": "finding", "source": "github_pr", "pr": pr, "severity": severity(c.get("body") or ""),
@@ -224,9 +245,15 @@ if len(inline) < max(named, posted):
 now = (ghjson(f"{repo}/pulls/{pr}").get("head") or {}).get("sha", "")
 if now != prhead:
     refuse(f"its head moved from {prhead[:8]} to {now[:8] or '(none)'} while it was read: run again once CodeRabbit has reviewed the new head")
+# and so is the worktree's: a commit made there meanwhile is one this review never saw, and land.sh would land it.
+# Guard: scripts/test-land-agent.sh § 7c (a commit in the worktree while the review is read)
+wnow = git("rev-parse", "HEAD").stdout.strip()
+if wnow != head:
+    refuse(f"the worktree moved from {head[:8]} to {wnow[:8] or '(none)'} while the review was read: that commit was never "
+           f"reviewed — run again once the worktree holds what is to land")
 
 url = pull.get("html_url") or ""
-rec = [{"type": "review_context", "source": "github_pr", "pr": pr, "url": url, "commit": prhead, "fresh": fresh,
+rec = [{"type": "review_context", "source": "github_pr", "pr": pr, "url": url, "commit": prhead, "local_head": head, "fresh": fresh,
         "reviews": sorted(ids), "range": f"{frm}..{to}"}] + found
 rec.append({"type": "complete", "status": "review_completed", "findings": len(found), "source": "github_pr", "pr": pr,
             "commit": prhead})
