@@ -85,10 +85,13 @@ Workshop id and MiB, highest first:
 
 `LIASCAPE_PLAYER_VRAM_PROBE`: `auto` (default: the first that works of) NVML (`libnvidia-ml.so.1` dlopened by soname,
 then `/run/opengl-driver/lib` and the usual lib dirs — never linked; memory info of the GPU our pid runs on plus
-graphics and compute processes per pid) → DRM (AMD `mem_info_vram_*` sysfs; per process `/proc/<pid>/fdinfo`
-`drm-*` regions, AMD and Intel) → `nvidia-smi` (its plain process table; `--query-compute-apps` never lists a GL
-client like ours) | `nvml` | `drm` | `nvidia-smi` | `none` | `fake:<file>` (tests). An Intel GPU exposes no system
-total, so neither rule acts there. The probe runs on `lia-vram` every second (NVML ~1 ms, `nvidia-smi` ~50 ms) and
+graphics and compute processes per pid) → DRM (AMD `mem_info_vram_*` sysfs; Intel's memory-region query ioctl on
+the card's render node, since neither xe nor i915 has a sysfs total; per process `/proc/<pid>/fdinfo` `drm-*`
+regions) → `nvidia-smi` (its plain process table; `--query-compute-apps` never lists a GL client like ours) | `nvml` |
+`drm` | `nvidia-smi` | `none` | `fake:<file>` (tests). xe reports VRAM in use to anyone; i915 only to CAP_PERFMON,
+so without it used is the sum of every readable DRM client on that card (`drm-pdev`, each `drm-client-id` once),
+which misses other users' clients and reads low. An integrated Intel GPU has no VRAM region (its memory is system
+RAM): the probe reports no total with that reason, and neither rule acts there. The probe runs on `lia-vram` every second (NVML ~1 ms, `nvidia-smi` ~50 ms) and
 only while a rule needs it; the loop reads the newest sample. Test servers run with `none` unless they set a fake.
 
 ## The low-VRAM rule (`vram::LowVram`, pure) and its hold

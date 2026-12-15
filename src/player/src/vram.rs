@@ -2,9 +2,9 @@
 //!
 //! **Measuring ([`Probe`]).** System-wide total/free VRAM and per-process use, from (first that
 //! works, `LIASCAPE_PLAYER_VRAM_PROBE=auto`): NVIDIA's NVML (`libnvidia-ml.so.1`, **dlopened** — never
-//! a link dependency), AMD's `mem_info_vram_{total,used}` sysfs + `/proc/<pid>/fdinfo`
-//! `drm-*-vram`/`local` per process (AMD/Intel), else `nvidia-smi` (a process per sample, so
-//! every [`NVIDIA_SMI_INTERVAL`]). `none` disables it; `fake:<file>` reads a JSON file each
+//! a link dependency), DRM ([`DrmProbe`]: AMD's `mem_info_vram_{total,used}` sysfs, Intel's
+//! memory-region query; `/proc/<pid>/fdinfo` `drm-*-vram`/`local` per process), else
+//! `nvidia-smi` (a process per sample, so every [`NVIDIA_SMI_INTERVAL`]). `none` disables it; `fake:<file>` reads a JSON file each
 //! sample — `{"total_mib", "free_mib", "procs": {"<pid>": mib}}` — so tests drive both rules
 //! deterministically (a missing or bad file = no sample). A [`Monitor`] runs the probe on its own
 //! thread (`lia-vram`), never the loop: NVML calls take ~1 ms, `nvidia-smi` ~50 ms.
@@ -46,7 +46,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::{CString, c_char, c_int, c_uint, c_void};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -224,7 +224,7 @@ pub fn probe_from_env() -> Box<dyn Probe> {
             .unwrap_or_else(|e| Box::new(NoProbe(e))),
         "drm" => DrmProbe::find()
             .map(|d| Box::new(d) as Box<dyn Probe>)
-            .unwrap_or_else(|| Box::new(NoProbe("no AMD mem_info_vram_* in /sys/class/drm".into()))),
+            .unwrap_or_else(|e| Box::new(NoProbe(e))),
         "nvidia-smi" => Box::new(NvidiaSmi),
         _ => auto_probe(),
     }
@@ -235,134 +235,23 @@ fn auto_probe() -> Box<dyn Probe> {
         Ok(n) => return Box::new(n),
         Err(e) => e,
     };
-    if let Some(d) = DrmProbe::find() {
-        return Box::new(d);
-    }
+    let drm = match DrmProbe::find() {
+        Ok(d) => return Box::new(d),
+        Err(e) => e,
+    };
     let mut smi = NvidiaSmi;
     if smi.sample(&[]).is_ok() {
         return Box::new(smi);
     }
     Box::new(NoProbe(format!(
-        "no VRAM measurement: NVML ({nv}), no AMD mem_info_vram_* sysfs, no nvidia-smi"
+        "no VRAM measurement: NVML ({nv}), DRM ({drm}), no nvidia-smi"
     )))
 }
 
 // ------------------------------------------------------------------------ DRM (AMD / Intel)
 
-/// AMD's sysfs totals + `fdinfo` per process.
-pub struct DrmProbe {
-    device: PathBuf,
-}
-
-impl DrmProbe {
-    /// The card with the most VRAM that has `mem_info_vram_total`.
-    pub fn find() -> Option<DrmProbe> {
-        let mut best: Option<(u64, PathBuf)> = None;
-        for e in std::fs::read_dir("/sys/class/drm").ok()?.flatten() {
-            let name = e.file_name().to_string_lossy().into_owned();
-            if !name.starts_with("card") || name.contains('-') {
-                continue;
-            }
-            let dev = e.path().join("device");
-            if let Some(t) = read_u64(&dev.join("mem_info_vram_total"))
-                && best.as_ref().is_none_or(|(b, _)| t > *b)
-            {
-                best = Some((t, dev));
-            }
-        }
-        best.map(|(_, device)| DrmProbe { device })
-    }
-}
-
-fn read_u64(p: &Path) -> Option<u64> {
-    std::fs::read_to_string(p).ok()?.trim().parse().ok()
-}
-
-impl Probe for DrmProbe {
-    fn name(&self) -> &'static str {
-        "drm"
-    }
-    fn sample(&mut self, pids: &[u32]) -> Result<Sample, String> {
-        let total = read_u64(&self.device.join("mem_info_vram_total"))
-            .ok_or("mem_info_vram_total unreadable")?;
-        let used =
-            read_u64(&self.device.join("mem_info_vram_used")).ok_or("mem_info_vram_used unreadable")?;
-        let mib = |b: u64| b as f64 / (1024.0 * 1024.0);
-        let procs = pids
-            .iter()
-            .filter_map(|&p| fdinfo_vram_mib(p).map(|m| (p, m)))
-            .collect();
-        Ok(Sample {
-            total_mib: mib(total),
-            free_mib: mib(total.saturating_sub(used)),
-            procs: Some(procs),
-        })
-    }
-}
-
-/// A process's VRAM from `/proc/<pid>/fdinfo/*` (DRM client stats: `drm-memory-vram` on amdgpu,
-/// `drm-total-local0`/`drm-resident-*` on i915/xe, …), each DRM client counted once.
-pub fn fdinfo_vram_mib(pid: u32) -> Option<f64> {
-    let dir = std::fs::read_dir(format!("/proc/{pid}/fdinfo")).ok()?;
-    let mut clients: BTreeMap<String, f64> = BTreeMap::new();
-    for e in dir.flatten() {
-        let Ok(text) = std::fs::read_to_string(e.path()) else {
-            continue;
-        };
-        if let Some((client, mib)) = parse_fdinfo(&text) {
-            let c = clients.entry(client).or_insert(0.0);
-            *c = c.max(mib);
-        }
-    }
-    (!clients.is_empty()).then(|| clients.values().sum())
-}
-
-/// One fdinfo file → `(drm-client-id, VRAM MiB)`, or `None` if it isn't a DRM client. Per
-/// region (a key's last `-` part: `vram`, `vram0`, `local0`…) the resident number wins over the
-/// legacy `drm-memory-` one, which wins over `drm-total-`; regions summed.
-pub fn parse_fdinfo(text: &str) -> Option<(String, f64)> {
-    let mut client = None;
-    // region → (rank, MiB)
-    let mut regions: BTreeMap<String, (u8, f64)> = BTreeMap::new();
-    for line in text.lines() {
-        let Some((k, v)) = line.split_once(':') else {
-            continue;
-        };
-        let (k, v) = (k.trim(), v.trim());
-        if k == "drm-client-id" {
-            client = Some(v.to_string());
-            continue;
-        }
-        let (rank, region) = if let Some(r) = k.strip_prefix("drm-resident-") {
-            (3, r)
-        } else if let Some(r) = k.strip_prefix("drm-memory-") {
-            (2, r)
-        } else if let Some(r) = k.strip_prefix("drm-total-") {
-            (1, r)
-        } else {
-            continue;
-        };
-        if !(region.starts_with("vram") || region.starts_with("local")) {
-            continue;
-        }
-        let mut it = v.split_whitespace();
-        let Some(n) = it.next().and_then(|n| n.parse::<f64>().ok()) else {
-            continue;
-        };
-        let mib = match it.next().unwrap_or("") {
-            "KiB" => n / 1024.0,
-            "MiB" => n,
-            "GiB" => n * 1024.0,
-            _ => n / (1024.0 * 1024.0), // bytes
-        };
-        let e = regions.entry(region.to_string()).or_insert((0, 0.0));
-        if rank > e.0 {
-            *e = (rank, mib);
-        }
-    }
-    let client = client?;
-    Some((client, regions.values().map(|(_, m)| m).sum()))
-}
+mod drm;
+pub use drm::{DrmProbe, fdinfo_vram_mib, parse_fdinfo};
 
 // ------------------------------------------------------------------------ nvidia-smi
 

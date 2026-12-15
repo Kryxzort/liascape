@@ -454,8 +454,10 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       main frames while ~40 cards glide on `translate` / `scale` (`components/sideMotion.ts` playGrid): paint + layerize
       ≈ 7 ms each and IntersectionObserver work for the moving cards. Find what schedules a main frame per animation
       frame and cut it; measure before / after on the same bench, several runs each.
-- [ ] Intel GPUs have no VRAM total (`src/player/src/vram.rs` `DrmProbe` needs AMD's `mem_info_vram_total`), so the
-      per-scene VRAM limit and the low-VRAM rule never act there.
+- [ ] The VRAM rules on Intel are untested on real hardware: an Arc card on xe and on i915 (the memory-region query,
+      and on i915 the used estimate summed from every DRM client), and an integrated GPU reporting no total.
+- [ ] An integrated Intel GPU has no per-scene memory limit: its graphics memory is system RAM, which the VRAM limit
+      doesn't count; decide whether "Video memory cap" should cap a scene's shared memory there.
 - [ ] "Pause behind windows" has only the pause action; Wallpaper Engine's "Mute" and "Stop" variants aren't built.
 - [ ] Auto-mute cases never tested: a new stream under full CPU saturation (the harness only, lagged by `lia-sysmon`),
       MPRIS through the backend with a Playing player, a Flatpak player. A player without the capability has no
