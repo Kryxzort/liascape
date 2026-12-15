@@ -3339,6 +3339,9 @@ C["shuffle:prev+next"] = { states: ["playlist4"], switch: true, async run(c) {
     return v;
   } };
 
+// a shuffle that advances on each video's end, over short clips of its own (app/shell/matrix-order-cells.js)
+for (const [n, cell] of Object.entries(require("./matrix-order-cells")({ K, events, ui, post, http, sleep, waitFor, PS, clipFixture, dropFixture, shuffleOrder, notPlaylistBarOrder }))) C[`shuffle:${n}`] = cell;
+
 // --- three or more controls in a row (each in the states where all of them share state)
 // drag → next → pause → resume → next: both nexts follow the dragged order, the pause in between holds and ends
 C["seq5:playlistBarDrag+next+pause+resume+next"] = { states: ["playlist", "effect"], switch: true, async run(c) {
