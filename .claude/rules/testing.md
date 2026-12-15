@@ -137,6 +137,9 @@ Hermetic setup (own HOME, backend, player, audio): `CLAUDE.md` § Hard rules.
   its sockets under `std::env::temp_dir()`, never `target/` (a Unix socket path must be < 108 bytes).
 - One transition harness at a time (a process-wide lock): parallel 1080p decoders starve each other. Unit-test pure
   state-machine rules graph-only in `recipes/transition.rs`.
+- Judge an audio hole only from a `scripts/test-player.sh` run: only it hands `tests/common/pw.rs` the patched daemon
+  (`LIASCAPE_TEST_PIPEWIRE`, `docs/decisions.md` § Run the tests' private PipeWire with upstream's async-link fix until
+  nixpkgs ships 1.6.12); a plain `cargo nextest` run uses PATH's PipeWire, whose stale quantum proves nothing.
 - Bound a harness wait with `tick_until` / `Harness::within`, never an `h.now() < …` assert or a fixed 100 ms gap:
   neither counts the time a source is still coming up (`any_coming_up`), seconds per cold worker start on a busy box.
 - Bound a spawned process's come-up (a `serve`, a supervisor's restarted child) with `src/player/tests/common/come_up.rs`

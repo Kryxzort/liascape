@@ -303,6 +303,32 @@ for f in sorted(set(listed)):
         bad(f, 'starts a backend or an Electron outside a network namespace: enter it through scripts/test-netns.sh (.claude/rules/testing.md § No network)')
 print(f'network namespaces: {nsuite} suites that start a backend or an Electron checked for one')
 
+# The tests' patched PipeWire (flake.nix `test-pipewire`) falls back to the plain package once the locked nixpkgs ships
+# 1.6.12, which carries upstream's fix: from then on its wiring is dead weight that says something untrue, so name it for
+# deletion. Reads the version from the nixpkgs flake.lock pins (`--inputs-from .`, not the registry's).
+try:
+    pwv = subprocess.run(["nix", "eval", "--raw", "--inputs-from", ".", "nixpkgs#pipewire.version"],
+                         capture_output=True, text=True, timeout=120)
+    pw_version = pwv.stdout.strip() if pwv.returncode == 0 else None
+    pw_why = (pwv.stderr.strip().splitlines() or ["no output"])[-1]
+except (OSError, subprocess.TimeoutExpired) as e:
+    pw_version, pw_why = None, str(e)
+if pw_version is None:
+    print(f"test-pipewire: NOT CHECKED, nix couldn't read the locked nixpkgs' pipewire version ({pw_why})")
+else:
+    vt = lambda v: tuple(int(x) for x in re.findall(r"\d+", v)[:3])
+    print(f"test-pipewire: the locked nixpkgs' pipewire is {pw_version}")
+    if vt(pw_version) >= (1, 6, 12):
+        with open("flake.nix", encoding="utf-8") as fh:
+            ln = next((i for i, l in enumerate(fh, 1) if re.match(r"\s*test-pipewire\s*=", l)), None)
+        if ln:
+            bad("flake.nix", f"nixpkgs' pipewire is {pw_version} (>= 1.6.12, upstream's async-link fix included): delete the "
+                f"`test-pipewire` override (flake.nix:{ln}, its comment and its `packages` entry), its LIASCAPE_TEST_PIPEWIRE "
+                "wiring in scripts/test-player.sh and src/player/tests/common/pw.rs (`daemon_bin`), the docs/decisions.md entry "
+                "\"Run the tests' private PipeWire with upstream's async-link fix until nixpkgs ships 1.6.12\", the "
+                "LIASCAPE_TEST_PIPEWIRE line in .claude/rules/testing.md and the sentence about it in "
+                "docs/player/modules/audio-bus.md, and this check")
+
 if not yaml: print("(PyYAML not installed: frontmatter checked with the strict built-in parser)")
 for p in problems: print("PROBLEM " + p)
 print(f"RESULT problems={len(problems)}")
