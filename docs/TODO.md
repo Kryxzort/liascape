@@ -58,10 +58,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        run of probe-intro on 2 jobs with a hot SSD: the UI shows through 986 ms after the logo starts (want <= 600),
        4075 ms (want <= 3600), and never before the sampling ends. Each passes alone. Find what in a whole run delays
        the logo's hand-off (an earlier cell's backend or page still busy, or the bounds too tight for 2 jobs) and fix it.
-57. [ ] The other popLayout lists (the Steam to-do panel's rows, the scene properties editor) sit in the app's layout group
-       like the watched-folder rows do (they are out of the group now): a row's unmount dirties every layout node, which
-       measures the page with the row still in it and glides again from there. Check whether a row that leaves lets
-       another row or button of those lists glide twice, with a second row left in the list, and give them the same fix.
 62. [ ] **More wallpaper sources** (owner: support all of them). Every source is one `IBrowseSource`
        (`src/backend/Services/IBrowseSource.cs`, listed in `BrowseSources.All`); a website is a `WebSource` in
        `src/backend/Scrapers/`; Settings' Browse sources switch each one (`AppSettings.SourcesOn`, a keyed source starts

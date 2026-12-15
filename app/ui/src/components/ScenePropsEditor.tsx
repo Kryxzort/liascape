@@ -1,12 +1,12 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, LayoutGroupContext, motion } from "framer-motion";
 import { ChevronDown, Image as ImageIcon, Layers, RotateCcw, Wand2 } from "lucide-react";
 import { api, media, still, type SceneProp, type ScenePropsResp } from "../api/client";
 import { useStore } from "../store";
 import { Select } from "./Select";
 import { scenePropsCache as cache } from "./scenePropsCache";
 import { rangeFill } from "./sidePreview";
-import { FADE, useMotion } from "./motion";
+import { FADE, NO_LAYOUT_GROUP, useMotion } from "./motion";
 import { FolderFlap } from "./icons";
 import { hasTexturePicker, pickTexture } from "./importPick";
 import { glideFlip, snapFlip, softSpring, type FlipSnap } from "./flipGlide";
@@ -233,14 +233,17 @@ export function ScenePropsEditor({ path, preset = false, fv = null, onReady }: {
           <button className="mini ico sp-reset" aria-label="Reset all" title="Reset all" disabled={picking.size > 0} onClick={() => reset()}>
             <RotateCcw size={13} /><span className="sp-reset-word">Reset all</span></button>)}
       </motion.div>
-      <AnimatePresence initial={false} mode={motionOn ? "popLayout" : "sync"}>
-        {!folded && (
-          <motion.div key="body" id={bodyId} className="sp-body" data-scene-props-body layout={motionOn} layoutDependency={folded}
-            transition={morph} {...fade}>
-            {data.props.map(row)}
-          </motion.div>
-        )}
-      </AnimatePresence>
+      {/* the rows leave outside the app's layout group (motion.ts NO_LAYOUT_GROUP): their unmount would dirty the box and send it back open */}
+      <LayoutGroupContext.Provider value={NO_LAYOUT_GROUP}>
+        <AnimatePresence initial={false} mode={motionOn ? "popLayout" : "sync"}>
+          {!folded && (
+            <motion.div key="body" id={bodyId} className="sp-body" data-scene-props-body layout={motionOn} layoutDependency={folded}
+              transition={morph} {...fade}>
+              {data.props.map(row)}
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </LayoutGroupContext.Provider>
     </motion.section>
   );
 }

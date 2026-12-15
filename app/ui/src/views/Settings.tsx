@@ -25,7 +25,7 @@ import { WarnIcon } from "../components/FeatureWarn";
 import { HealthCtx, healthWarnings } from "../components/featureHealth";
 import { CopyButton } from "../components/CopyButton";
 import { MuteButton } from "../components/MuteButton";
-import { useMotion, useFadeOff, FADE_EXIT_MS } from "../components/motion";
+import { useMotion, useFadeOff, FADE_EXIT_MS, NO_LAYOUT_GROUP } from "../components/motion";
 import { glideFlip, snapFlip, type FlipSnap } from "../components/flipGlide";
 import { importFolder } from "../components/importPick";
 import { type Level, LEVEL_LABEL, LEVEL_OF_KEY, levelOf, rank } from "../settingsLevel";
@@ -246,12 +246,6 @@ function CrashMarks() {
 const ROW_GLIDE = { duration: 0.2 };
 // the card's height on the rows' own clock: framer's default tween curve (easeInOut) at ROW_GLIDE's duration
 const CARD_GLIDE: KeyframeAnimationOptions = { duration: ROW_GLIDE.duration * 1000, easing: "cubic-bezier(0.42, 0, 0.58, 1)" };
-// COOL: the rows and "Add folder" sit outside the app's layout group. Its group dirties every layout node in the app whenever
-// one unmounts, and a leaving row is only out of the flow until popLayout's style goes, a moment before its unmount: the
-// others measured the page with the row back in it and glided again from there when it left (the button dropped back to its
-// old place and rose a second time while the list shrank). Each of them animates on its own `layoutDependency`, which is all
-// the glide needs. Guard: probe-import import:settings
-const NO_LAYOUT_GROUP = {};
 function WatchedFolders() {
   const folders = useStore((s) => (s.settings?.watchedFolders as WatchedFolder[] | undefined) ?? []);
   const items = useStore((s) => s.libraryItems);

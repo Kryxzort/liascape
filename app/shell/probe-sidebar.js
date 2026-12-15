@@ -2078,6 +2078,50 @@ app.whenReady().then(async () => {
       return v;
     });
 
+    // lib:propsFold:twice — the rows leave through AnimatePresence popLayout inside the app's one layout group: a leaving node
+    // there dirties every other layout node (the section, its head), which can measure the page with the rows still in it and
+    // glide again from there. Folded and opened three times, motion on: the box's height, its top and the block below each
+    // move one way to where they end, never back on the way, never past it, and the head not at all (the same guard as the
+    // watched folders' rows, probe-import import:settings)
+    await cell("lib:propsFold:twice", async () => {
+      const v = [];
+      try {
+        await page(`localStorage.removeItem("${FOLD_KEY}");`); await loadUi();
+        await page(`await m.closeAll(); await m.openSide("s1");`);
+        await waitProps("s1"); await sleep(600);
+        await page(`const b = document.createElement("div"); b.dataset.probeBelow = ""; b.style.cssText = "height: 24px; border: 1px dashed var(--accent)";
+          m.side().querySelector(".side-body").appendChild(b); m.side().querySelector(".side-scroll").scrollTop = 0;`);
+        await sleep(200);
+        const H = await foldHead();
+        for (let round = 0; round < 3; round++) for (const dir of ["collapse", "expand"]) {
+          const samp = js(FOLD_SAMPLE(900));
+          await sleep(40); await clickAt(H.x, H.y);
+          // the first round's pictures: the glide a little in, and where a second glide would show (a box jumped back open)
+          if (round === 0) { await sleep(110); await shot(`fold-twice-${dir}-mid`); await sleep(500); await shot(`fold-twice-${dir}-late`); }
+          const fr = (await samp).out;
+          await sleep(300);
+          if (fr.length < 5) { v.push(`${dir} ${round}: ${fr.length} frames sampled — proved nothing`); continue; }
+          for (const k of ["h", "by"]) {
+            const xs = fr.map((x) => x[k]).filter((x) => x != null), a = xs[0], b = xs[xs.length - 1], sg = Math.sign(b - a), tr = Math.abs(b - a);
+            if (tr < 10) { v.push(`${dir} ${round}: ${k} went ${a} → ${b} — proved nothing`); continue; }
+            // the morph's own curve settles past its end by a few percent and back (it is the same in every round); a second glide
+            // goes back by a good part of the travel: back before the last tenth is reached, or off the end by > 15 % after it
+            const r = xs.findIndex((x) => Math.abs(x - b) <= 0.1 * tr);
+            const back = xs.slice(0, r < 0 ? xs.length : r + 1).some((x, i) => i && sg * (x - xs[i - 1]) < -1), again = xs.some((x, i) => i > r && r >= 0 && Math.abs(x - b) > 0.15 * tr);
+            if (Math.max(...xs.slice(-5)) - Math.min(...xs.slice(-5)) > 1) v.push(`${dir} ${round}: the section's ${k} was still moving at the sample's end (${xs.slice(-5).join(" ")})`);
+            if (back || again || r < 0) v.push(`${dir} ${round}: the section's ${k} ${r < 0 ? "never reached where it ends" : back ? "went back" : "glided again"} (${a} → ${b}: ${xs.filter((x, i) => !i || x !== xs[i - 1]).slice(0, 60).join(" ")})`);
+          }
+          const hy = fr.map((x) => x.hy);
+          if (spread(hy) > 0.75) v.push(`${dir} ${round}: the head moved (y ${Math.min(...hy)}–${Math.max(...hy)})`);
+        }
+      } finally {
+        await page(`document.querySelector("[data-probe-below]")?.remove(); localStorage.removeItem("${FOLD_KEY}");`).catch(() => {});
+        await mv(5, 5);
+        await loadUi();
+      }
+      return v;
+    });
+
     // lib:propsFoldKeys — Enter on the focused header folds, Space opens (real key events): no card applies, the sidebar
     // stays open on s1
     await cell("lib:propsFoldKeys", async () => {

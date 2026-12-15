@@ -20,6 +20,14 @@ export const FADE = {
   initial: { opacity: 0 }, animate: { opacity: 1 }, exit: { opacity: 0 },
   transition: { duration: FADE_MS / 1000, ease: "linear" as const },
 };
+// COOL: the value of an empty layout group, for framer's `LayoutGroupContext.Provider` around a popLayout list (and the layout
+// nodes beside it that glide with it): they sit outside the app's one layout group. Its group dirties every layout node in the
+// app whenever one unmounts, and a leaving row is only out of the flow until popLayout's style goes, a moment before its
+// unmount: the others measured the page with the row back in it and glided again from there when it left (Settings' "Add
+// folder" dropped back and rose a second time while the list shrank; the scene properties' box jumped back open and closed
+// again). Each animates on its own `layoutDependency`, which is all the glide needs. Guard: probe-import import:settings,
+// probe-sidebar lib:propsFold:twice, probe-steam steam:todoTwice
+export const NO_LAYOUT_GROUP = {};
 const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
 export const reducedMotion = () => typeof matchMedia === "function" && matchMedia(REDUCED_MOTION_QUERY).matches;
 // the toggle AND the OS preference — read outside React; components use useMotion()

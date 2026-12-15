@@ -1226,6 +1226,61 @@ app.whenReady().then(async () => {
     }
     await setSettings({ morphs: true });
 
+    // steam:todoTwice — the panel's body and entries leave through AnimatePresence popLayout inside the app's one layout group: a
+    // leaving node there dirties every other layout node (the panel, its head), which can measure the page with the leaver still
+    // in it and glide again from there. Motion on: folded and opened three times, then a new entry whose message line grows
+    // the body and one that takes it away again (the old entry leaving while another stays), then the same folded: the
+    // panel's height and top each move one way to where they end, never back on the way, never off it once there (the same guard
+    // as the watched folders' rows, probe-import import:settings)
+    await cell("steam:todoTwice", async () => {
+      const v = [];
+      await setSettings({ morphs: true });
+      await load(SIGNED_OUT); await tab("Browse");
+      await page(`document.getElementById("__fakebar")?.remove();`);
+      await ev("steam-todo", { ...STEP2, current: { id: "930001", title: "Rem – Edit" } }); await sleep(900);
+      const SAMPLE = (ms) => page(`return await new Promise((res) => { const out = []; const t0 = performance.now();
+        const f = () => { const s = document.querySelector("[data-steam-todo]");
+          if (s) { const r = s.getBoundingClientRect(); out.push({ y: +r.y.toFixed(1), h: +r.height.toFixed(1), w: +r.width.toFixed(1) }); }
+          if (performance.now() - t0 < ${ms}) requestAnimationFrame(f); else res(out); };
+        requestAnimationFrame(f); })`);
+      const judge = (what, fr, need) => {
+        if (fr.length < 5) return v.push(`${what}: ${fr.length} frames sampled — proved nothing`);
+        for (const k of ["h", "y"]) {
+          const xs = fr.map((x) => x[k]), a = xs[0], b = xs[xs.length - 1], sg = Math.sign(b - a), tr = Math.abs(b - a);
+          if (k === "h" && need && tr < 8) { v.push(`${what}: the panel's height went ${a} → ${b} — proved nothing`); continue; }
+          const shown = xs.filter((x, i) => !i || x !== xs[i - 1]).slice(0, 24).join(" ");
+          if (Math.max(...xs.slice(-5)) - Math.min(...xs.slice(-5)) > 1) v.push(`${what}: the panel's ${k} was still moving at the sample's end (${xs.slice(-5).join(" ")})`);
+          if (tr < 3) { if (Math.max(...xs) - Math.min(...xs) > 2) v.push(`${what}: the panel's ${k} moved though it ends where it began (${shown})`); continue; }
+          // the box's own curve settles past its end by a few percent and back; a second glide goes back by a good part of the
+          // travel: back before the last tenth is reached, or off the end by > 15 % after it
+          const r = xs.findIndex((x) => Math.abs(x - b) <= 0.1 * tr);
+          const back = xs.slice(0, r < 0 ? xs.length : r + 1).some((x, i) => i && sg * (x - xs[i - 1]) < -1), again = r >= 0 && xs.some((x, i) => i > r && Math.abs(x - b) > 0.15 * tr);
+          if (back || again || r < 0) v.push(`${what}: the panel's ${k} ${r < 0 ? "never reached where it ends" : back ? "went back" : "glided again"} (${a} → ${b}: ${shown})`);
+        }
+      };
+      const click = `document.querySelector("[data-steam-todo] .st-fold").click();`;
+      for (let round = 0; round < 3; round++) for (const dir of ["fold", "unfold"]) {
+        const s = SAMPLE(900); await sleep(30); await page(click); judge(`${dir} ${round}`, await s, true); await sleep(200);
+      }
+      // a new entry with a message line (the body grows), then one without (it shrinks): the old entry leaves, the body stays
+      let n = 3;
+      const next = async (message) => {
+        const s = SAMPLE(900); await sleep(30);
+        await ev("steam-todo", { ...STEP2, index: n, remaining: Math.max(1, 5 - n), current: { id: `93000${n}`, title: `Entry ${n}` }, message }); n++;
+        const fr = await s; await sleep(200); return fr;
+      };
+      judge("entry with a message", await next("The Steam app couldn't be reached."), true);
+      judge("entry without it", await next(null), true);
+      // folded: the step in the head is swapped through its own popLayout
+      await page(click); await sleep(900);
+      judge("entry, folded", await next(null), false);
+      const stepNow = await page(`return document.querySelector("[data-steam-todo] [data-st-step]")?.textContent ?? null`);
+      if (!new RegExp(` · ${n - 1} of `).test(stepNow ?? "")) v.push(`entry, folded: the folded head's step reads ${J(stepNow)}, not entry ${n - 1} — the event changed nothing (proved nothing)`);
+      await page(click); await sleep(700);
+      await ev("steam-todo", { finished: true }); await sleep(500);
+      return v;
+    });
+
     // The item sidebar's subscription for a Workshop result and a WE-local item the library doesn't hold (components/ItemSide.tsx:
     // no subscription card): the buttons and the Unsubscribe tile per the stubbed /workshop/state (components/wsSubState.ts);
     // their POSTs; Open on Steam → POST /steam/open-page (ok:false → the https page through window.open). Shots steam-sub*.png
