@@ -228,12 +228,14 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        server lives on (seen: a `test-matrix-watchdog.sh` build of jpeg-decoder failing in another worktree). Start
        the server outside the suite's temp root (its own `TMPDIR` for sccache, or `sccache --stop-server` at the
        suite's exit when it started one). Guard: a build through sccache right after a test-player run.
-55. [ ] A video's sound after a path change sometimes starts with a 1.35 ms hole: 64 samples of the new file's
-       sound, then 64-65 samples of exact silence, then the rest, in the sink's recording. Measured and plain loads
-       alike, in up to 3 of 4 tries of `tests/api.rs::a_measured_path_change_sounds_no_worse_than_a_plain_one` on a
-       bad evening, so the test fails on its count ("more than one each"), often passing on its retry. Find
-       where they come from (mpv's audio output starting with less than a quantum queued, the loopback into the sink,
-       `pw-record`) and fix that; never loosen the count.
+55. [ ] A video's sound after a path change (or a seek, or a pause) sometimes replays one quantum of the old sound
+       after the change's silence, then a quantum of silence, then the new sound: a PipeWire daemon before 1.6.12
+       hands an async link's unread buffer over again when the producer reactivates (upstream commit 8b8a9b2c; the
+       cause and numbers: `docs/player/modules/audio-bus.md` § Async streams and latency). The tests' private daemon is
+       the flake's PipeWire 1.6.9, so `tests/api.rs::a_measured_path_change_sounds_no_worse_than_a_plain_one` fails
+       its count ("more than one each") in about 1 of 8 tries. Decide between running the tests' daemon from
+       PipeWire with that fix (a patched or newer `pipewire` in the flake, for the hermetic daemon only) and waiting
+       for nixpkgs to carry 1.6.12; never loosen the count. Users on an older PipeWire keep the blip.
 
 ## Ready-to-do backlog (owner, 2026-11-16: next after Queued; each gets a short brainstorm before it starts)
 - [ ] **Multi-monitor management** (per-monitor wallpapers, user-facing; none of it built): UI assignment, per-output
