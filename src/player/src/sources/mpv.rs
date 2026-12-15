@@ -120,7 +120,15 @@ impl Passes {
 /// A load waiting for its file's measurement ([`passes::measure`] on a thread of its own).
 struct Measuring {
     path: String,
-    rx: std::sync::mpsc::Receiver<Option<Measured>>,
+    rx: std::sync::mpsc::Receiver<Heard>,
+}
+
+/// What the measurement a load waits for has said.
+enum Heard {
+    /// Nothing yet after [`SILENCE_AFTER`].
+    Late,
+    /// Its answer (`None`: the file plays plain).
+    Done(Option<Measured>),
 }
 
 /// What libmpv would otherwise load into every
@@ -785,7 +793,7 @@ pub struct MpvSource {
     /// The lists of superseded loads, until the current load's FILE_LOADED: mpv may still be opening one, and a
     /// closed memory file's number can be any new descriptor's.
     retired: Vec<PassList>,
-    /// A `loadfile` went out on this core: a later load that waits for its measurement stops it first.
+    /// A `loadfile` went out on this core: a later load whose measurement is slow mutes it (`silence_old_file`).
     load_sent: bool,
     /// The `af` and `demuxer-lavf-o` last sent to mpv.
     af_sent: Option<String>,
@@ -866,6 +874,16 @@ const REFETCH_MAX: Duration = Duration::from_millis(2400);
 /// take (`passes::MEASURE_MAX`; measurements take 10–30 ms, 0.2 s for a file that is one long GOP), so only a file
 /// whose `open` hangs on a stalled mount, or a probe that doesn't answer, plays with the gap of plain looping.
 const MEASURE_WAIT: Duration = passes::MEASURE_MAX;
+
+/// How long a live `path` change lets the old file play on while the new one is measured, before it mutes it
+/// (`MpvSource::silence_old_file`). The silence of a path change starts when the old file goes quiet and ends with the
+/// new file's first sound, which mpv reaches only after the `loadfile`: every millisecond the old file is quiet before
+/// it adds to the silence a plain load has (measured 40–100 ms, mostly mpv starting its decoders). A cached
+/// measurement answers in 1–4 ms and a first one in 10–35 ms, so most changes are cut by their `loadfile` as a plain
+/// load is; a slower one is quiet after this long, about one graph quantum (1024 frames at 48 kHz) and a frame of
+/// video, too short to hear the sound run on past the held picture. Guard: `tests/api.rs`
+/// `a_measured_path_change_sounds_no_worse_than_a_plain_one`.
+const SILENCE_AFTER: Duration = Duration::from_millis(20);
 
 /// Media seconds the picture must have played since an `AudioFlowing` wait was armed, with
 /// `audio-pts` unavailable throughout, before "no audio is playing at all" is believed
@@ -1609,12 +1627,8 @@ impl MpvSource {
         if self.stepped || self.vf_still || !path.starts_with('/') {
             self.send_load(path, None)?;
         } else {
-            // The old file stops now, not when the new one's `loadfile` replaces it: its sound would play on under
-            // its held picture for as long as the measurement takes. Untracked (id 0): a stop that fails leaves it
-            // to that `loadfile`. Guard: `tests/sources.rs` `a_path_change_stops_the_old_file_at_once`.
-            if self.load_sent {
-                let _ = self.core().command_async(0, &["stop"]);
-            }
+            // The old file plays on until the answer, whose `loadfile` replaces it as a plain load's does, or until
+            // [`SILENCE_AFTER`] (`silence_old_file`).
             self.measure(path)?;
         }
         self.path = path.to_string();
@@ -1706,14 +1720,24 @@ impl MpvSource {
     /// plain at once.
     fn measure(&mut self, path: &str) -> Result<(), ApiError> {
         let (tx, rx) = std::sync::mpsc::channel();
-        // A copy of the eventfd: the thread may outlive this source.
-        let wake = self.wake.try_clone().ok();
-        let spawned = passes::measure_within(path, MEASURE_WAIT, move |measured| {
-            let _ = tx.send(measured);
-            if let Some(w) = wake {
-                unsafe { on_wake(w.as_raw_fd() as usize as *mut c_void) };
+        // Copies of the eventfd: the thread may outlive this source.
+        let tell = |tx: std::sync::mpsc::Sender<Heard>, wake: Option<OwnedFd>| {
+            move |heard| {
+                let _ = tx.send(heard);
+                if let Some(w) = wake {
+                    unsafe { on_wake(w.as_raw_fd() as usize as *mut c_void) };
+                }
             }
-        });
+        };
+        let late = tell(tx.clone(), self.wake.try_clone().ok());
+        let done = tell(tx, self.wake.try_clone().ok());
+        let spawned = passes::measure_within(
+            path,
+            MEASURE_WAIT,
+            SILENCE_AFTER,
+            move || late(Heard::Late),
+            move |measured| done(Heard::Done(measured)),
+        );
         match spawned {
             Ok(_) => {
                 self.measuring = Some(Measuring {
@@ -1726,24 +1750,47 @@ impl MpvSource {
         }
     }
 
-    /// The measurement a load waits for is in: send its `loadfile` (not once the source is being torn down).
+    /// The measurement a load waits for is in: send its `loadfile` (not once the source is being torn down). Still
+    /// out after [`SILENCE_AFTER`]: mute the file it replaces.
     fn take_measure(&mut self) {
-        let Some(m) = &self.measuring else {
-            return;
-        };
-        let measured = match m.rx.try_recv() {
-            Ok(measured) => measured,
-            Err(std::sync::mpsc::TryRecvError::Empty) => return,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => None,
-        };
-        let Some(m) = self.measuring.take() else {
-            return;
-        };
-        if self.teardown_at.is_some() || self.dead {
+        loop {
+            let Some(m) = &self.measuring else {
+                return;
+            };
+            let measured = match m.rx.try_recv() {
+                Ok(Heard::Done(measured)) => measured,
+                Ok(Heard::Late) => {
+                    self.silence_old_file();
+                    continue;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => None,
+            };
+            let Some(m) = self.measuring.take() else {
+                return;
+            };
+            if self.teardown_at.is_some() || self.dead {
+                return;
+            }
+            if let Err(e) = self.send_load(&m.path, measured) {
+                self.load_error(format!("loadfile failed: {}", e.message));
+            }
             return;
         }
-        if let Err(e) = self.send_load(&m.path, measured) {
-            self.load_error(format!("loadfile failed: {}", e.message));
+    }
+
+    /// The old file goes silent while its replacement is still being measured: playing on, its sound would run on
+    /// under its held picture for as long as the measurement takes. Muted for itself alone (mpv applies `mute` as its
+    /// audio output reads, so the sound it has buffered goes too, and puts the old value back as the file ends, after
+    /// it dropped that sound), never stopped: a stopped file that ends before the answer leaves mpv idle, idle closes
+    /// its audio output, and the new file then waits for a new PipeWire stream. Untracked (id 0): a mute that fails
+    /// leaves the old file to the `loadfile`. Guard: `tests/sources.rs`
+    /// `a_path_change_mutes_the_old_file_and_never_idles`.
+    fn silence_old_file(&mut self) {
+        if self.load_sent && self.teardown_at.is_none() && !self.dead {
+            let _ = self
+                .core()
+                .set_property_async(0, "file-local-options/mute", "yes");
         }
     }
 

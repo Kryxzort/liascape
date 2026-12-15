@@ -209,11 +209,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        in the real run two of the three failing events were a soundless scene (no worker stream on the bus) with the
        loop ≤ 2.6 ms busy. A drop or slip that still shows on a quiet machine with clean quiet windows is a real coupling outside
        these (the GPU: a worker's EGL context going and coming on the real outputs): chase it then.
-52. [ ] A video's live path change to a file measured first (`sources::mpv` `load`, its pass list) once came out
-       silent 1.4 ms past its bound: `tests/api.rs::a_measured_path_change_sounds_no_worse_than_a_plain_one` allows the
-       measured change's median gap one graph quantum (21.4 ms) over a plain load's. Find what added the rest (the old
-       file's stop landing a quantum late, the measured file's stream starting a cycle after its first audio, the
-       recording at the sink) and fix that; never widen the bound.
 58. [ ] The matrix cell "Hover Hand-Off With Motion Off" (`single × clip:hoverHandoffNoMotion`) failed once in a
        nightly 2-shard run ("the card never played its full clip before the hover — proved nothing", after
        `appear:previewOrder` and `clip:shortToFull` in its shard) and passes alone. Not reproduced yet: the cell
@@ -233,6 +228,12 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        server lives on (seen: a `test-matrix-watchdog.sh` build of jpeg-decoder failing in another worktree). Start
        the server outside the suite's temp root (its own `TMPDIR` for sccache, or `sccache --stop-server` at the
        suite's exit when it started one). Guard: a build through sccache right after a test-player run.
+55. [ ] A video's sound after a path change sometimes starts with a 1.35 ms hole: 64 samples of the new file's
+       sound, then 64-65 samples of exact silence, then the rest, in the sink's recording. Measured and plain loads
+       alike, in up to 3 of 4 tries of `tests/api.rs::a_measured_path_change_sounds_no_worse_than_a_plain_one` on a
+       bad evening, so the test fails on its count ("more than one each"), often passing on its retry. Find
+       where they come from (mpv's audio output starting with less than a quantum queued, the loopback into the sink,
+       `pw-record`) and fix that; never loosen the count.
 
 ## Ready-to-do backlog (owner, 2026-11-16: next after Queued; each gets a short brainstorm before it starts)
 - [ ] **Multi-monitor management** (per-monitor wallpapers, user-facing; none of it built): UI assignment, per-output

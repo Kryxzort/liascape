@@ -186,12 +186,15 @@ fn measure_with(path: &str, probe: impl Fn(&str, bool) -> Option<Probed>) -> Opt
 }
 
 /// [`measure`] on a `lia-measure` thread ([`spawn_measuring`]), `done` called with its answer, or with `None` once
-/// `within` passes first: the load waiting for it then plays plain, and the late answer is only cached. A file on a
-/// stalled mount holds the measurement (and its slot) for as long as the mount stalls, never the load. Guard:
-/// `tests/sources.rs` `a_stalled_measurement_plays_the_new_file_plain`.
+/// `within` passes first: the load waiting for it then plays plain, and the late answer is only cached. `late` is
+/// called once `late_after` passes without an answer (never with one in time). A file on a stalled mount holds the
+/// measurement (and its slot) for as long as the mount stalls, never the load. Guard: `tests/sources.rs`
+/// `a_stalled_measurement_plays_the_new_file_plain`.
 pub fn measure_within(
     path: &str,
     within: Duration,
+    late_after: Duration,
+    late: impl FnOnce() + Send + 'static,
     done: impl FnOnce(Option<Measured>) + Send + 'static,
 ) -> std::io::Result<()> {
     let p = path.to_string();
@@ -203,7 +206,15 @@ pub fn measure_within(
         if measuring.is_err() {
             return done(None);
         }
-        match rx.recv_timeout(within) {
+        let first = late_after.min(within);
+        let answer = match rx.recv_timeout(first) {
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                late();
+                rx.recv_timeout(within - first)
+            }
+            answer => answer,
+        };
+        match answer {
             Ok(m) => done(m),
             Err(_) => {
                 done(None);

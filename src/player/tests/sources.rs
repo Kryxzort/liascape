@@ -721,26 +721,48 @@ fn pass_lists() -> usize {
         .count()
 }
 
-/// A `path` change stops the old file at once, while the new one waits for its measurement: playing on, its sound would
-/// go on under its held picture. The new file's measurement is held (`passes::hold_measuring`, a stalled mount's
-/// stand-in) so the wait lasts long enough to be seen.
+/// A `path` change whose measurement is slow mutes the old file (`sources::mpv` `SILENCE_AFTER`): playing on aloud,
+/// its sound would go on under its held picture. And mpv never goes idle on the way: idle closes its audio output, and
+/// the new file would then wait for a new PipeWire stream (`tests/api.rs`
+/// `a_measured_path_change_sounds_no_worse_than_a_plain_one`). The new file's measurement is held
+/// (`passes::hold_measuring`, a stalled mount's stand-in) for longer than the old file would take to stop, then let go:
+/// the new file plays, and plays aloud.
 #[test]
-fn a_path_change_stops_the_old_file_at_once() {
+fn a_path_change_mutes_the_old_file_and_never_idles() {
     let Some((_serial, gfx)) = gpu() else { return };
     let red = ensure_clip("solid_red_2s", RED_2S);
     let blue = ensure_clip("solid_blue_1s", BLUE_1S);
     let mut src = open_ready(&gfx, path_str(&red), json!({"loop": true}));
     let wake = Some(src.wake_fd());
     assert_eq!(src.mpv_get_string("idle-active").as_deref(), Some("no"), "the old file plays");
+    assert_eq!(src.mpv_get_string("mute").as_deref(), Some("no"), "the old file plays aloud");
     let held = liascape_player::sources::passes::hold_measuring(path_str(&blue));
     src.apply("path", &PropValue::Str(path_str(&blue).into())).expect("path");
-    // Well inside the wait's bound (`sources::mpv` `MEASURE_WAIT`): the new file isn't loaded yet.
-    let (evs, stopped) = pump(&gfx, &mut src, wake, Duration::from_millis(1000), |_, s| {
-        s.mpv_get_string("idle-active").as_deref() == Some("yes")
+    let mut idle = false;
+    let mut seen = |s: &MpvSource| {
+        idle |= s.mpv_get_string("idle-active").as_deref() != Some("no");
+        s.mpv_get_string("mute").as_deref() == Some("yes")
+    };
+    let (evs, muted) = pump(&gfx, &mut src, wake, Duration::from_millis(1000), |_, s| {
+        seen(s)
+    });
+    // Well inside the wait's bound (`sources::mpv` `MEASURE_WAIT`), and well past the 10–35 ms an old file takes to
+    // stop: a stop sent with the path change would have gone idle by now.
+    let (more, _) = pump(&gfx, &mut src, wake, Duration::from_millis(300), |_, s| {
+        seen(s);
+        false
     });
     drop(held);
-    assert!(stopped, "the old file still played while the new one was measured: {evs:?}");
-    assert!(!ready(&evs), "the new file loaded before its measurement was in: proved nothing");
+    let (after, ok) = pump(&gfx, &mut src, wake, Duration::from_secs(8), |e, s| {
+        seen(s);
+        ready(e)
+    });
+    assert!(!ready(&evs) && !ready(&more), "the new file loaded before its measurement was in: proved nothing");
+    assert!(ok, "the new file never played: {after:?}");
+    assert!(!idle, "mpv went idle between the files (its audio output closed)");
+    assert!(muted, "the old file was still heard while the new one was measured: {evs:?}");
+    assert_eq!(src.mpv_get_string("mute").as_deref(), Some("no"), "the new file plays muted");
+    assert_rgb(centre(&gfx, &src), [0, 0, 255], 3, "the new file shown");
 }
 
 /// A measurement that doesn't answer (a file on a stalled mount: its `stat` hangs, held here by

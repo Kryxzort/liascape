@@ -145,9 +145,14 @@ Crate-wide rules (units, graph, never fork) are in `.claude/rules/player/core.md
   `a_file_replaced_while_measured_is_asked_again`, `measurements_in_flight_are_bounded`,
   `sources::host` `a_failed_open_waits_for_no_measurement`.
 - A load waits for its measurement ≤ `MEASURE_WAIT` (`passes::measure_within`), then plays plain; a live `path` change
-  that waits stops the old file at once (async `stop`). Name the file in a list through the measurement's open
-  descriptor (`PassList::bound`), never by path: a file moved over it before mpv opens it would play under the old
-  lengths. Guards: `src/player/tests/sources.rs` `a_path_change_stops_the_old_file_at_once`,
+  that waits lets the old file play on until the answer's `loadfile` replaces it, muting it (async
+  `file-local-options/mute`) only past `SILENCE_AFTER`; never `stop` it: every millisecond it is quiet before the
+  `loadfile` adds to the silence, and a stop that ends before the answer leaves mpv idle, which closes its audio
+  output (the new file then waits for a new PipeWire stream). Name
+  the file in a list through the measurement's open descriptor (`PassList::bound`), never by path: a file moved over
+  it before mpv opens it would play under the old lengths. Guards: `src/player/tests/sources.rs`
+  `a_path_change_mutes_the_old_file_and_never_idles`, `src/player/tests/api.rs`
+  `a_measured_path_change_sounds_no_worse_than_a_plain_one`,
   `a_stalled_measurement_plays_the_new_file_plain`, `a_file_swapped_after_its_measurement_keeps_its_own_pass_lengths`.
 - Read an MP4 without `advanced_editlist` only with one edit and the same tail (`reads_simply`). Guard: unit
   `simple_edits_only_for_a_primed_mp4_with_one_edit_and_the_same_tail`.

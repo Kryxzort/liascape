@@ -37,8 +37,14 @@ meanwhile (that load plays plain): the next load asks again. Every load
 measures on that thread, a cached file too: even a `stat` can hang on a stalled mount. At most `MEASURING_MAX` (16)
 measure at once: past that a load plays plain, so a rotation through a stalled library never piles up threads.
 A load waits for its answer no longer than `MEASURE_WAIT` (`measure_within`): past it the file plays plain and the
-late answer is only cached. A live `path` change stops the old file at once (an async `stop`), so its sound never
-plays on under its held picture while the new file is measured. The measurement opens the file and keeps the
+late answer is only cached. During a live `path` change the old file plays on until the answer's `loadfile`
+replaces it, as a plain load's does: a path change is silent from the moment the old file goes quiet until the new
+file's first sound (40–100 ms on a plain load, mostly mpv starting its decoders), so any time the old file spends
+quiet before the `loadfile` lengthens it. A cached measurement answers in 1–4 ms, a first one in 10–35 ms; one still
+out after `SILENCE_AFTER` (20 ms) mutes the old file (`file-local-options/mute`), so its sound never runs on under its
+held picture for longer. Never a `stop`: it silences the file for the whole measurement, and when the file has ended
+before the answer (10–35 ms) mpv goes idle, closing its audio output, and the new file waits for a new PipeWire
+stream too. The measurement opens the file and keeps the
 descriptor (`Measured`); the list names the file through it (`/proc/self/fd/N`), so a file moved over the path
 after its measurement can't play under the measured file's pass lengths: the list plays the file measured.
 That descriptor lives as long as the list: a file deleted or moved to the trash while it plays keeps its space on

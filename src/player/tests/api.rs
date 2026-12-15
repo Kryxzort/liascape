@@ -9622,10 +9622,11 @@ fn tone_gaps(left: &[f32]) -> Vec<(f64, f64, f32)> {
 }
 
 /// A live `path` change to a video measured first (its pass list) sounds no worse than a plain load of the same
-/// files: the old file stops while the new one is measured (`sources::mpv` `load`), and that may not cost a longer
-/// silence than mpv's own `loadfile` replacing one file with the other, nor a harder cut. The same looping tone clips,
-/// changed by path on one shown source, recorded at the sink: first by their paths (measured), then as `file://` URLs
-/// (anything but an absolute path plays plain).
+/// files: the new one is measured first (`sources::mpv` `load`, the old file playing on until the answer or
+/// `SILENCE_AFTER`), and that may not cost a longer silence than mpv's own `loadfile` replacing one file with the
+/// other, nor a harder cut. (`tests/sources.rs` `a_path_change_mutes_the_old_file_and_never_idles` holds a measurement
+/// to show what a slow one does.) The same looping tone clips, changed by path on one shown source, recorded at the
+/// sink: first by their paths (measured), then as `file://` URLs (anything but an absolute path plays plain).
 #[test]
 fn a_measured_path_change_sounds_no_worse_than_a_plain_one() {
     let Some((serial, root, pw)) = private_pw() else {
