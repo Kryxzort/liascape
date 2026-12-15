@@ -732,10 +732,7 @@ impl App {
                                 ((now - opened - anim::STAGGER_MS * place.min(4.0) as f64) / anim::OPEN_MS)
                                     .clamp(0.0, 1.0),
                             ) as f32;
-                            (
-                                (1.0 - k) * 48.0 * s + (1.0 - close_p as f32) * 18.0 * s,
-                                a * close_p as f32,
-                            )
+                            (card_rise(k, close_p as f32, s, motion), a * close_p as f32)
                         } else {
                             (0.0, vis)
                         };
@@ -1182,9 +1179,31 @@ pub fn entrance_motion(latched: Option<bool>, live: bool) -> bool {
     latched.unwrap_or(live)
 }
 
+/// A card's downward offset in the entrance's frame: the opening rise (`k` the spring's progress, latched with the
+/// entrance) plus the closing displacement (`close_p` falling 1 to 0), which follows the live `motion` so a switcher
+/// whose motion went off after it opened only fades out.
+pub fn card_rise(k: f32, close_p: f32, s: f32, motion: bool) -> f32 {
+    let closing = if motion { (1.0 - close_p) * 18.0 * s } else { 0.0 };
+    (1.0 - k) * 48.0 * s + closing
+}
+
 #[cfg(test)]
 mod motion_tests {
     use super::*;
+
+    #[test]
+    fn the_close_only_fades_once_motion_went_off_after_the_open() {
+        // opened with motion (entrance latched on), motion then turns off through a Look message
+        let live = motion_on(Some(true), None);
+        let entrance = entrance_motion(Some(true), live);
+        assert!(entrance && !live, "the opening rise keeps its latch, the live value is off");
+        assert_eq!(card_rise(1.0, 0.5, 2.0, live), 0.0, "no displacement while closing");
+        assert_eq!(card_rise(1.0, 0.0, 2.0, live), 0.0);
+        // the rise before it settles is still the entrance's
+        assert_eq!(card_rise(0.5, 1.0, 2.0, live), 48.0);
+        // with motion on, the close displaces by up to 18 px (scaled)
+        assert_eq!(card_rise(1.0, 0.0, 2.0, true), 36.0);
+    }
 
     #[test]
     fn a_preference_arriving_mid_fade_leaves_the_entrance_a_fade() {

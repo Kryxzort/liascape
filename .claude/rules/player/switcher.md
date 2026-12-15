@@ -39,7 +39,8 @@ layer-shell client". Guard for everything below: `scripts/test-switcher.sh`.
 - Follow the app's look from `switcher-list`'s `look`, live (settings.json watched while open): the theme's colours,
   glow on/off, motion (the carousel's `--spring-soft` glide and staggered rise; off: only `FADE_MS` opacity fades),
   or the desktop's reduce-motion (`desktop_motion.rs`: the settings portal's `enable-animations`, else KDE's
-  `AnimationDurationFactor` 0; read once at start off the loop, bounded to 250 ms, no answer = motion),
+  `AnimationDurationFactor` 0, the user's `kdeglobals` over the `XDG_CONFIG_DIRS` ones; read once at start off the loop,
+  bounded to 250 ms, no answer = motion),
   translucency (the chrome's fills at 65 % and a lighter dim). Timings come from `anim.rs`, the UI's own values.
 - Play previews as the player's sources do (`tiles.rs`): the render API with `sources::mpv::get_proc_address` (its
   `glFenceSync` stub needs `opengl-pbo=no`), FLIP_Y 0, the render context dropped with GL current before its core, cores
