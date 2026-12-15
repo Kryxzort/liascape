@@ -3730,6 +3730,9 @@ C["settings:sceneFps"] = { states: ["scene"], async run(c) {
     return [...v, ...samePid(c, SC[0])];
   } };
 
+// what each monitor shows and keeps: an output unplugged over a switch, the per-monitor frame rate (app/shell/matrix-monitor-cells.js)
+for (const [n, cell] of Object.entries(require("./matrix-monitor-cells")({ ctl, ui, post, sleep, waitFor, screen, pget, samePid, SC, TITLE }))) C[`monitor:${n}`] = cell;
+
 // the GPU / VRAM group (liascape-player): each control → its player prop, live, the scene on the same worker
 for (const [name, prop, want, drive, saved] of [
   ["autoThrottleScenes", "player.scene_throttle", false, `${settingsRow("Ease off heavy scenes")} m.setCheck(m.input("Ease off heavy scenes"), false, "auto-throttle");`, (s) => s.autoThrottleScenes === false],
@@ -5178,6 +5181,7 @@ const FUZZ_RULES = [
   [/^apply:broken$/, { exclude: "a switch that FAILS on purpose (expectFail): its transition.failed would fail every later step" }],
   [/[sS]cene|^vram:|^settings:vram|^next:[sv]→/, { exclude: "the scene controls: scene support on + their own scene fixtures (a crashing scene, the fake VRAM probe, a backend restart)" }],
   [/autoMute/, { exclude: "synthetic streams on the private audio server + Auto-Mute's delays outlive a step" }],
+  [/^monitor:/, { exclude: "unplugs outputs and sets a monitor's rate: their own fixtures" }],
   [/^shuffle:/, { exclude: "their own idle / playlist4 fixtures (a 4-item playlist, 12-switch chains)" }],
   [/^set:normalizeFresh$/, { exclude: "forgets every measurement in the index file + a 30 s backfill" }],
   [/^(cover:|prog:|plStart:|parked:|expert:|cli:next:backendDown$)/, { exclude: "Phase 3 Task 11: the cover Signal's fake source, a program held by a pause, the start choice, outputs removed, the expert tier or a backend down — their own fixtures" }],

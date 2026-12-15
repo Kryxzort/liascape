@@ -126,6 +126,8 @@ for f in $FILES; do
     app/shell/matrix-mpris-cells.js|app/shell/fake-mpris.js) add "autoMute:mpris:" "$f" ;;
     # the shuffle + advance-on-end cell and the short clips it plays
     app/shell/matrix-order-cells.js) add "shuffle:advanceOnEnd" "$f" ;;
+    # what each monitor shows and keeps: an output unplugged over a switch, the per-monitor frame rate
+    app/shell/matrix-monitor-cells.js) add "monitor:" "$f" ;;
     src/backend/Helpers/AtomicFile.cs) add "race:|$LIB|$PL|$SET" "$f" ;;
     src/backend/Helpers/ImportService.cs) add "cardApply" "$f (the matrix imports its clips with it)" ;;
     # a preset's base fetched with it, by the preset's own mode and action: its own scripts
