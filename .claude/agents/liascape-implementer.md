@@ -42,9 +42,8 @@ usage is that, not its output.
 - Once a part is done and committed, carry no more of its detail: the next step needs the commit, not the dumps.
 
 ## Review
-- Before reporting, run the local CodeRabbit review in your worktree: `coderabbit review --agent --base lp-player`.
-  Check every finding against the code, fix the real ones test-first, and say in the report why the others aren't.
-  It allows 3 reviews per repo per rolling hour (`coderabbit usage`): refused for the limit or not installed, say so.
+- Run no CodeRabbit review of your own: `scripts/land-agent.sh` reviews each branch when it lands, and the 3-an-hour
+  limit is shared by everyone.
 
 ## Commit
 - Stage files by name (`.claude/hooks/git-guard.sh` refuses `git stash`, `git add -A` / `.` and `git commit -a`).
@@ -62,6 +61,6 @@ usage is that, not its output.
 
 ## Report
 - In your final message: what changed (file:line), RED and GREEN evidence (command and output), the runs and their
-  results, the screenshots you looked at (UI), the CodeRabbit result, the commit hash, concerns, and your model and
+  results, the screenshots you looked at (UI), the commit hash, concerns, and your model and
   effort.
 - Put each leftover on its own line starting `Left:`, naming the `docs/TODO.md` item that carries it.
