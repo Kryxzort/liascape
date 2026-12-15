@@ -65,7 +65,7 @@ const BAR = `const tb = document.querySelector(".topbar"), r = tb.getBoundingCli
 // only against what the page reports, or a --row and every control that shrank together would agree and pass
 const ROW_PX = 36;
 // one wrapped bar over the three tabs: the first row (the tabs) and the bar's top never move, every row is one height, the bar is
-// its rows tall, and two tabs with as many rows are as tall. `need`: controls (selectors in the bar) that must be drawn on every
+// its rows tall, and two tabs with as many rows are as tall. `need`: controls (selectors in the bar, besides the tabs, always) that must be drawn on every
 // tab, else the bar measured is not the fullest one and the cell proved nothing (BAR leaves out what has no box)
 async function narrowBar(at, v, need = []) {
   const seen = {};
@@ -73,7 +73,7 @@ async function narrowBar(at, v, need = []) {
   for (const t of ["Library", "Browse", "Settings", "Library"]) {
     if (!(await tab(t))) { v.push(`no ${t} tab`); continue; }
     await sleep(700);
-    for (const sel of need) {
+    for (const sel of [".topbar > .tabs", ...need]) {
       if (!(await isDrawn(sel))) v.push(`${t}: ${sel} is not drawn in the bar — proved nothing`);
     }
     const r = await js(BAR);
