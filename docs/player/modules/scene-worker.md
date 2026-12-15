@@ -25,10 +25,13 @@ States: `Starting` (no `Hello`) → `Running` → on a crash `Restarting {attemp
 `Stopped`. `poll(now)` never blocks: it reads only what epoll says is readable, runs the heartbeat, reaps and
 restarts; `waitpid` runs every poll only once the worker is ending, else every `REAP_CHECK` (100 ms).
 
-- **Spawn** is `posix_spawn` (glibc's `CLONE_VM|CLONE_VFORK`: no page-table copy of the compositor, 0.2–0.7 ms of
-  loop time), on the loop (pool threads exit when idle, firing `PR_SET_PDEATHSIG`). The child gets the socket at
-  fd 3, stdout+stderr on one pipe (the log tail), stdin `/dev/null`; the parent's copies are renumbered ≥ 10 first so
-  no `dup2` clobbers another and fd 3 never equals its source (an `adddup2(3, 3)` would keep `CLOEXEC`).
+- **Spawn** is `posix_spawn` (`CLONE_VM|CLONE_VFORK`: no page-table copy, but the caller waits for the child's
+  `execve`, 0.2–0.7 ms): a scene's first start runs on the loop, a crash restart's on `lia-worker-spawn`, so the reaping
+  tick carries no spawn (never exits: `PR_SET_PDEATHSIG` fires with its spawning thread; pool threads exit when idle).
+  `poll` emits `Restarted` once the start is done (an eventfd in the host's epoll wakes the caller) and returns before
+  reading the new worker, so the resume position is set before its `Hello`. The child gets the socket at fd 3,
+  stdout+stderr on one pipe (the log tail), stdin `/dev/null`; the parent's copies are renumbered ≥ 10 first so no
+  `dup2` clobbers another and fd 3 never equals its source (an `adddup2(3, 3)` would keep `CLOEXEC`).
 - **`wake_fd()`** is an epoll fd over the current socket and pipe: a dup of the old socket would read EOF forever
   after a restart.
 - **Crash** = socket EOF or the process gone; a process that closed its socket but lives on is SIGKILLed after 1 s.
@@ -78,16 +81,14 @@ instead of paying exec + link + EGL. The pool lives in `SourceHost` and runs eac
 - **Seen in** the `workers` probe's `spare` (state `spare` | `none` with `why`), the source's `spares_taken`, and the
   `worker.spare_*` / `worker.adopted` events. Test timing: `LIASCAPE_PLAYER_SPARE_TIMING=<refill>,<idle>,<retry>,<retry_max>` (ms).
 
-Measured (`scene_load.py --spare`, release, medians): an apply 65–135 ms sooner warm, 70–215 cold, 71–108 after a
-reboot; the waiting spare holds ~61 MiB PSS and 3 MiB VRAM. Against real Wallpaper Engine under Proton: 110–180 ms
-sooner warm, 135–265 ms cold ([scene-load-we.md](../reports/scene-load-we.md)).
+Measured (`scene_load.py --spare`, release, medians): an apply 65–135 ms sooner warm, 70–215 cold; the waiting spare holds ~61 MiB PSS and 3 MiB VRAM.
 
 ## The prewarm (`worker/prewarm.rs`)
 
 A scene's first-ever load does all its shader work: the core's text passes and glslang + SPIRV-Cross (kept in the
 core's text cache) and NVIDIA's compile and link (its disk cache). Measured (`scene_load.py --keep-pages
---cold-caches both,nv,lwe`, medians): warm 452 / 375 / 459 ms, first-ever 818 / 711 / 661 for
-3042492564 / 3163060610 / 2388299037; NVIDIA's part 210 / 191 / 98, the core's 136 / 116 / 81. A driver update
+--cold-caches both,nv,lwe`, medians over three scenes): warm 375–459 ms, first-ever 661–818; NVIDIA's part
+98–210, the core's 81–136. A driver update
 empties NVIDIA's part again.
 
 So `SourceHost` keeps a `Prewarm` beside the spare: each scene item of the running rotations
@@ -120,7 +121,7 @@ the last third of the bound it is late for: before `Hello` its CPU time or major
 wait (`D`); after it only paging in counts (major faults, `D`), since CPU work then is a load the worker's protocol
 thread covers itself (`LoadGate`, its own cap) and a renderer spinning without answering is hung. All of it up to
 `HELLO_TIMEOUT_MAX_FACTOR` (10) × `HELLO_TIMEOUT` from its spawn (50 s, as long as the transition recipe waits for a
-loading B): a cold start on a saturated disk sat in D state for over 20 s, and killing it would only start it over.
+loading B).
 
 "Hung" means the worker is the reason no frame comes, so two waits don't count:
 

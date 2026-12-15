@@ -858,6 +858,166 @@ fn restart_resends_start_at_resume_position() {
     host.stop();
 }
 
+/// Every live process whose environment carries `mark` (set in the spec's env: the child inherits it).
+fn marked_pids(mark: &str) -> Vec<u32> {
+    let needle = format!("LIASCAPE_TEST_MARK={mark}");
+    let mut found = Vec::new();
+    for e in std::fs::read_dir("/proc").unwrap().flatten() {
+        let Ok(pid) = e.file_name().to_string_lossy().parse::<u32>() else {
+            continue;
+        };
+        if pid_dead(pid) {
+            continue;
+        }
+        let Ok(env) = std::fs::read(format!("/proc/{pid}/environ")) else {
+            continue;
+        };
+        if env.split(|b| *b == 0).any(|kv| kv == needle.as_bytes()) {
+            found.push(pid);
+        }
+    }
+    found
+}
+
+/// A killed worker's restart is spawned off the thread that polls the host (the compositor's
+/// loop): the longest single `poll` across a kill and its restart stays small. Starting the
+/// process there (`posix_spawn` holds its caller until the child's `execve` is done, the
+/// pipes, the argv) added 1-1.5 ms to the loop's longest tick, past the player's 5 ms
+/// loop-busy bound beside memory-bandwidth load (`tests/api.rs::crash_never_touches_other_outputs`).
+/// Timing, so it judges the median of 25 restarts' longest poll, never one, against what a
+/// spawn on this thread costs right now (the same load slows both): under 60 % of it.
+/// Measured: quiet, a spawn here 0.17-0.23 ms, the old restart's longest poll 0.40 ms, now 0.05 ms;
+/// beside 8 memory-bandwidth threads a spawn 0.6-1 ms, the old poll 1.3 ms, now 0.2-0.25 ms.
+#[test]
+fn a_restart_never_spawns_on_the_polling_thread() {
+    const ROUNDS: usize = 25;
+    let spawn_cost = {
+        let mut costs = Vec::new();
+        for i in 0..9 {
+            let t = Instant::now();
+            let mut h = WorkerHost::spawn(stub_spec(&format!("restart-cost-{i}"), "")).unwrap();
+            costs.push(t.elapsed());
+            h.stop();
+        }
+        costs.sort();
+        costs[costs.len() / 2]
+    };
+    let mut spec = stub_spec("restart-spawn", "");
+    spec.budget = RestartBudget {
+        window: Duration::from_secs(60),
+        max: 1000,
+    };
+    let t0 = Instant::now();
+    let mut host = WorkerHost::spawn(spec).unwrap();
+    pump(&mut host, t0, Duration::from_secs(5), |e| {
+        matches!(e, WorkerEvent::Msg(FromWorker::Hello { .. }, _))
+    });
+    let mut longest = Vec::new();
+    for round in 0..ROUNDS {
+        let before = host.pid().expect("a live worker");
+        host.kill_for_restart("test kill");
+        let (mut restarted, mut max) = (false, Duration::ZERO);
+        let end = Instant::now() + Duration::from_secs(5);
+        while !restarted && Instant::now() < end {
+            let t = Instant::now();
+            let evs = host.poll(t);
+            max = max.max(t.elapsed());
+            restarted = evs
+                .iter()
+                .any(|e| matches!(e, WorkerEvent::Restarted { .. }));
+            std::thread::sleep(Duration::from_micros(200));
+        }
+        assert!(restarted, "round {round}: no Restarted");
+        longest.push(max);
+        // The new process says Hello (a live restart, not just a spawned one) before the next kill.
+        let evs = pump(&mut host, t0, Duration::from_secs(5), |e| {
+            matches!(e, WorkerEvent::Msg(FromWorker::Hello { .. }, _))
+        });
+        assert!(
+            matches!(evs.last(), Some((_, WorkerEvent::Msg(FromWorker::Hello { .. }, _)))),
+            "round {round}: {evs:?}"
+        );
+        assert_ne!(host.pid(), Some(before), "round {round}: a new process");
+    }
+    longest.sort();
+    let median = longest[ROUNDS / 2];
+    println!(
+        "longest poll per restart: median {median:?}, max {:?}; a spawn on this thread {spawn_cost:?}",
+        longest[ROUNDS - 1]
+    );
+    host.stop();
+    assert!(
+        median < spawn_cost * 3 / 5,
+        "the median restart's longest poll was {median:?} against {spawn_cost:?} for a spawn here: {longest:?}"
+    );
+}
+
+/// Stopping a host while its restart is still being spawned never leaves the new process
+/// behind (it is handed to the reaper, SIGKILLed, however the spawn and the stop interleave).
+#[test]
+fn stop_during_a_restart_leaves_no_process() {
+    let mark = format!("stop-mid-restart-{}", std::process::id());
+    for round in 0..15 {
+        let mut spec = stub_spec(&format!("stop-mid-{round}"), "");
+        set_env(&mut spec, "LIASCAPE_TEST_MARK", &mark);
+        let t0 = Instant::now();
+        let mut host = WorkerHost::spawn(spec).unwrap();
+        pump(&mut host, t0, Duration::from_secs(5), |e| {
+            matches!(e, WorkerEvent::Msg(FromWorker::Hello { .. }, _))
+        });
+        host.kill_for_restart("test kill");
+        // Poll until the exit is seen, then stop at once: the restart is pending or just done.
+        let end = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < end {
+            let evs = host.poll(Instant::now());
+            if evs.iter().any(|e| matches!(e, WorkerEvent::Exited { .. })) {
+                break;
+            }
+            std::thread::sleep(Duration::from_micros(100));
+        }
+        std::thread::sleep(Duration::from_micros(round * 150));
+        host.stop();
+        assert_eq!(*host.state(), WorkerState::Stopped);
+        assert!(host.pid().is_none());
+    }
+    let end = Instant::now() + STOP_GRACE + Duration::from_secs(3);
+    while !marked_pids(&mark).is_empty() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(marked_pids(&mark), Vec::<u32>::new(), "workers left behind");
+}
+
+/// A restart whose spawn fails (the binary is gone) ends `Broken` with a record, never
+/// `Restarted`.
+#[test]
+fn a_restart_that_cannot_spawn_is_broken() {
+    let dir = tmp_dir("restart-nospawn-bin");
+    let copy = dir.join("liascape-scene-worker");
+    std::fs::copy(bin(), &copy).unwrap();
+    let mut spec = stub_spec("restart-nospawn", "");
+    spec.bin = copy.clone();
+    let t0 = Instant::now();
+    let mut host = WorkerHost::spawn(spec).unwrap();
+    pump(&mut host, t0, Duration::from_secs(5), |e| {
+        matches!(e, WorkerEvent::Msg(FromWorker::Hello { .. }, _))
+    });
+    std::fs::remove_file(&copy).unwrap();
+    host.kill_for_restart("test kill");
+    let evs = pump(&mut host, t0, Duration::from_secs(5), |e| {
+        matches!(e, WorkerEvent::Broken { .. })
+    });
+    assert!(
+        matches!(evs.last(), Some((_, WorkerEvent::Broken { .. }))),
+        "{evs:?}"
+    );
+    assert!(
+        !evs.iter().any(|(_, e)| matches!(e, WorkerEvent::Restarted { .. })),
+        "{evs:?}"
+    );
+    assert!(matches!(host.state(), WorkerState::Broken { .. }));
+    assert!(host.pid().is_none());
+}
+
 #[test]
 fn stop_never_blocks() {
     let mut host = WorkerHost::spawn(stub_spec("stop", "ignore_quit")).unwrap();

@@ -10,8 +10,9 @@
 //! process goes to the reaper thread (`lia-worker-reap`), SIGKILLed after [`STOP_GRACE`].
 //!
 //! **Spawn = `posix_spawn`** (glibc: `clone(CLONE_VM|CLONE_VFORK)`), never `fork`: no
-//! page-table copy of the compositor, so it is cheap enough to run on the loop thread — and it
-//! must run on a thread that lives as long as the worker: `PR_SET_PDEATHSIG` (which the worker
+//! page-table copy of the compositor, so a scene's first start runs on the loop thread; a crash
+//! restart's runs on the [`spawner`] thread (the caller waits for the child's `execve`, which
+//! lengthened the loop's tick). It must run on a thread that lives as long as the worker: `PR_SET_PDEATHSIG` (which the worker
 //! sets itself, then checks `getppid()` against `--parent-pid`) fires when the *spawning
 //! thread* exits, not the process (`prctl(2)`), so a pool thread that exits when idle would
 //! take its workers down with it. The child gets its socket end at fd 3, stderr + stdout on a
@@ -281,6 +282,25 @@ pub enum WorkerEvent {
     },
 }
 
+/// A crash's restart the budget admitted, waiting for its process (see [`spawner`]).
+struct PendingRestart {
+    attempt: u32,
+    prev_pid: libc::pid_t,
+    /// How the worker ended (the restart's / record's reason).
+    how: String,
+    signal: Option<i32>,
+    code: Option<i32>,
+    uptime: Duration,
+    /// A dropped spare's replacement (`Replaced`, no crash), not a crash restart.
+    replacement: bool,
+}
+
+/// A restart whose process is being started on the [`spawner`] thread.
+struct Spawning {
+    slot: std::sync::Arc<spawner::Slot>,
+    rs: PendingRestart,
+}
+
 /// One live worker process.
 struct Proc {
     pid: libc::pid_t,
@@ -351,6 +371,8 @@ pub struct WorkerHost {
     hello_replay: Option<FromWorker>,
     /// Events for the next poll (the adopter's replayed `Hello`).
     pending: Vec<WorkerEvent>,
+    /// A restart's process still being started (`proc_` is `None` meanwhile).
+    spawning: Option<Spawning>,
 }
 
 impl WorkerHost {
@@ -398,6 +420,7 @@ impl WorkerHost {
             spare,
             hello_replay: None,
             pending: Vec::new(),
+            spawning: None,
         };
         host.proc_ = Some(host.spawn_proc(0)?);
         Ok(host)
@@ -553,6 +576,9 @@ impl WorkerHost {
     /// tick.
     pub fn poll_io(&mut self, now: Instant, io: bool) -> Vec<WorkerEvent> {
         let mut out = std::mem::take(&mut self.pending);
+        if self.spawning.is_some() && self.take_spawn(now, &mut out) {
+            return out;
+        }
         if self.proc_.is_none() {
             return out;
         }
@@ -647,6 +673,7 @@ impl WorkerHost {
         // What the worker wrote before the message that made us stop (a fatal error's own
         // stderr line) is still in the pipe: keep it in the tail (non-blocking).
         self.drain_output(false);
+        self.abandon_spawn();
         if let Some(p) = self.proc_.take() {
             if let Some(s) = &p.sock {
                 let _ = proto::send(s.as_fd(), &ToWorker::Quit, &[]);
@@ -662,6 +689,19 @@ impl WorkerHost {
             );
         }
         self.state = WorkerState::Stopped;
+    }
+
+    /// Give up a restart's process still being started: one that finished is killed and handed
+    /// to the reaper here, one still starting by the spawner thread when it ends.
+    fn abandon_spawn(&mut self) {
+        let Some(sp) = self.spawning.take() else {
+            return;
+        };
+        epoll_del(self.epoll.as_raw_fd(), sp.slot.fd());
+        if let Some(p) = sp.slot.abandon() {
+            unsafe { libc::kill(p.pid, libc::SIGKILL) };
+            reap::hand_off_killed(p.pid, Instant::now());
+        }
     }
 
     pub fn state(&self) -> &WorkerState {
@@ -738,147 +778,35 @@ impl WorkerHost {
         true
     }
 
+    /// Spawn on the calling thread (a worker's first start, a replaced load).
     fn spawn_proc(&mut self, attempt: u32) -> io::Result<Proc> {
-        let (host_end, child_end) = socketpair()?;
-        set_nonblocking(host_end.as_raw_fd())?;
-        let (out_r, out_w) = pipe()?;
-        set_nonblocking(out_r.as_raw_fd())?;
-        // Out of the 0..=3 range the child's dup2s write to, so no action clobbers another
-        // and fd 3 never equals its source (an `adddup2(3, 3)` would keep CLOEXEC set).
-        let child_end = high_fd(child_end)?;
-        let out_w = high_fd(out_w)?;
+        let np = spawn_process(&self.spawn_input(attempt))?;
+        self.watch(&np)?;
+        Ok(np)
+    }
 
-        let mut argv: Vec<CString> = vec![
-            cstr(self.spec.bin.as_os_str().as_bytes())?,
-            c"--fd".into(),
-            CString::new(CHILD_FD.to_string()).unwrap(),
-            c"--parent-pid".into(),
-            CString::new(std::process::id().to_string()).unwrap(),
-        ];
-        for a in self.spec.args.iter().chain(&preload_args(&self.spec.start)) {
-            argv.push(cstr(a.as_bytes())?);
+    /// Everything a spawn needs, owned: a restart's goes to the [`spawner`] thread.
+    fn spawn_input(&self, attempt: u32) -> SpawnInput {
+        SpawnInput {
+            id: self.spec.id.clone(),
+            bin: self.spec.bin.clone(),
+            args: self
+                .spec
+                .args
+                .iter()
+                .cloned()
+                .chain(preload_args(&self.spec.start))
+                .collect(),
+            env: self.spec.env.clone(),
+            corr: self.corr.clone(),
+            attempt,
         }
-        let mut envp: Vec<CString> = Vec::new();
-        for (k, v) in std::env::vars_os() {
-            if self.spec.env.iter().any(|(sk, _)| OsString::from(sk) == k) {
-                continue;
-            }
-            let mut kv = k.as_bytes().to_vec();
-            kv.push(b'=');
-            kv.extend_from_slice(v.as_bytes());
-            if let Ok(c) = CString::new(kv) {
-                envp.push(c);
-            }
-        }
-        for (k, v) in &self.spec.env {
-            envp.push(cstr(format!("{k}={v}").as_bytes())?);
-        }
-        let mut argv_p: Vec<*mut libc::c_char> =
-            argv.iter().map(|c| c.as_ptr() as *mut _).collect();
-        argv_p.push(std::ptr::null_mut());
-        let mut envp_p: Vec<*mut libc::c_char> =
-            envp.iter().map(|c| c.as_ptr() as *mut _).collect();
-        envp_p.push(std::ptr::null_mut());
+    }
 
-        let mut pid: libc::pid_t = 0;
-        let rc = unsafe {
-            let mut fa: libc::posix_spawn_file_actions_t = std::mem::zeroed();
-            libc::posix_spawn_file_actions_init(&mut fa);
-            libc::posix_spawn_file_actions_addopen(
-                &mut fa,
-                0,
-                c"/dev/null".as_ptr(),
-                libc::O_RDONLY,
-                0,
-            );
-            libc::posix_spawn_file_actions_adddup2(&mut fa, out_w.as_raw_fd(), 1);
-            libc::posix_spawn_file_actions_adddup2(&mut fa, out_w.as_raw_fd(), 2);
-            libc::posix_spawn_file_actions_adddup2(&mut fa, child_end.as_raw_fd(), CHILD_FD);
-            let mut attr: libc::posix_spawnattr_t = std::mem::zeroed();
-            libc::posix_spawnattr_init(&mut attr);
-            let mut empty: libc::sigset_t = std::mem::zeroed();
-            libc::sigemptyset(&mut empty);
-            let mut dfl: libc::sigset_t = std::mem::zeroed();
-            libc::sigemptyset(&mut dfl);
-            for s in [
-                libc::SIGPIPE,
-                libc::SIGINT,
-                libc::SIGTERM,
-                libc::SIGHUP,
-                libc::SIGQUIT,
-                libc::SIGCHLD,
-                libc::SIGUSR1,
-                libc::SIGUSR2,
-                libc::SIGALRM,
-            ] {
-                libc::sigaddset(&mut dfl, s);
-            }
-            libc::posix_spawnattr_setsigmask(&mut attr, &empty);
-            libc::posix_spawnattr_setsigdefault(&mut attr, &dfl);
-            libc::posix_spawnattr_setflags(
-                &mut attr,
-                (libc::POSIX_SPAWN_SETSIGMASK | libc::POSIX_SPAWN_SETSIGDEF) as libc::c_short,
-            );
-            let rc = libc::posix_spawn(
-                &mut pid,
-                argv[0].as_ptr(),
-                &fa,
-                &attr,
-                argv_p.as_ptr(),
-                envp_p.as_ptr(),
-            );
-            libc::posix_spawn_file_actions_destroy(&mut fa);
-            libc::posix_spawnattr_destroy(&mut attr);
-            rc
-        };
-        drop(child_end);
-        drop(out_w);
-        if rc != 0 {
-            let e = io::Error::from_raw_os_error(rc);
-            log::event(
-                "worker",
-                Level::Error,
-                "worker.spawn_failed",
-                Some(self.corr.clone()),
-                json!({"id": self.spec.id, "bin": self.spec.bin, "error": e.to_string()}),
-            );
-            return Err(io::Error::new(
-                e.kind(),
-                format!("spawn {}: {e}", self.spec.bin.display()),
-            ));
-        }
-        epoll_add(self.epoll.as_raw_fd(), host_end.as_raw_fd())?;
-        epoll_add(self.epoll.as_raw_fd(), out_r.as_raw_fd())?;
-        log::event(
-            "worker",
-            Level::Info,
-            "worker.spawned",
-            Some(self.corr.clone()),
-            json!({"id": self.spec.id, "pid": pid, "bin": self.spec.bin, "attempt": attempt}),
-        );
-        let now = Instant::now();
-        Ok(Proc {
-            pid,
-            sock: Some(host_end),
-            out: Some(out_r),
-            started: now,
-            hello_at: None,
-            framed: false,
-            start_activity: None,
-            start_moved_at: now,
-            ticks: VecDeque::new(),
-            ping: None,
-            last_beat: now,
-            ring: Vec::new(),
-            ring_size: (0, 0),
-            held: Vec::new(),
-            starved_since: None,
-            eof_at: None,
-            killed: false,
-            hung: false,
-            why: None,
-            adopted: None,
-        })
+    /// Put the new process's socket and output pipe in the host's epoll set.
+    fn watch(&self, p: &Proc) -> io::Result<()> {
+        epoll_add(self.epoll.as_raw_fd(), p.sock.as_ref().unwrap().as_raw_fd())?;
+        epoll_add(self.epoll.as_raw_fd(), p.out.as_ref().unwrap().as_raw_fd())
     }
 
     fn forget_fds(&self, p: &Proc) {
@@ -1289,20 +1217,17 @@ impl WorkerHost {
         self.push_line(format!(
             "--- liascape-player: {why}; a fresh worker loads the scene ---"
         ));
-        match self.spawn_proc(0) {
-            Ok(np) => {
-                self.proc_ = Some(np);
-                self.state = WorkerState::Starting;
-                out.push(WorkerEvent::Replaced { why });
-            }
-            Err(e) => self.broken(
-                format!("{why}; its replacement failed to start: {e}"),
-                None,
-                None,
-                Duration::from_secs_f64(load_ms / 1e3),
-                out,
-            ),
-        }
+        self.state = WorkerState::Starting;
+        let rs = PendingRestart {
+            attempt: 0,
+            prev_pid: p.pid,
+            how: why,
+            signal: None,
+            code: None,
+            uptime: Duration::from_secs_f64(load_ms / 1e3),
+            replacement: true,
+        };
+        self.start_restart(rs, out);
     }
 
     fn reap(&mut self, now: Instant, out: &mut Vec<WorkerEvent>) {
@@ -1383,32 +1308,33 @@ impl WorkerHost {
             (None, false) => how,
         };
         match self.spec.budget.admit(&mut self.history, now) {
-            Some(attempt) => match self.spawn_proc(attempt) {
-                Ok(np) => {
-                    self.proc_ = Some(np);
-                    self.total_restarts += 1;
-                    self.state = WorkerState::Restarting { attempt };
-                    self.push_line(format!(
-                        "--- liascape-player: worker {how}; restart {attempt} ---"
-                    ));
-                    log::event(
-                        "worker",
-                        Level::Warn,
-                        "worker.restart",
-                        Some(self.corr.clone()),
-                        json!({"id": self.spec.id, "attempt": attempt, "prev_pid": pid,
-                               "pid": self.proc_.as_ref().unwrap().pid, "why": how}),
-                    );
-                    out.push(WorkerEvent::Restarted { attempt });
-                }
-                Err(e) => self.broken(
-                    format!("{how}; restart failed: {e}"),
+            Some(attempt) => {
+                let rs = PendingRestart {
+                    attempt,
+                    prev_pid: pid,
+                    how,
                     signal,
                     code,
                     uptime,
-                    out,
-                ),
-            },
+                    replacement: false,
+                };
+                self.state = WorkerState::Restarting { attempt };
+                // Said when the restart is decided, as the state turns `Restarting` (the new
+                // process's pid comes with its `worker.spawned`, same corr).
+                self.push_line(format!(
+                    "--- liascape-player: worker {}; restart {attempt} ---",
+                    rs.how
+                ));
+                log::event(
+                    "worker",
+                    Level::Warn,
+                    "worker.restart",
+                    Some(self.corr.clone()),
+                    json!({"id": self.spec.id, "attempt": attempt, "prev_pid": rs.prev_pid,
+                           "why": rs.how}),
+                );
+                self.start_restart(rs, out);
+            }
             None => {
                 let reason = format!(
                     "{how} after {} restarts within {} s",
@@ -1417,6 +1343,98 @@ impl WorkerHost {
                 );
                 self.broken(reason, signal, code, uptime, out);
             }
+        }
+    }
+
+    /// Start the restart's process off this thread ([`spawner`]); the result is taken in a
+    /// later poll ([`take_spawn`](Self::take_spawn)). No spawner thread or eventfd: spawn here.
+    fn start_restart(&mut self, rs: PendingRestart, out: &mut Vec<WorkerEvent>) {
+        let inp = self.spawn_input(rs.attempt);
+        let slot = spawner::Slot::new()
+            .ok()
+            .filter(|s| epoll_add(self.epoll.as_raw_fd(), s.fd()).is_ok());
+        let Some(slot) = slot else {
+            let r = spawn_process(&inp).and_then(|p| self.watch(&p).map(|()| p));
+            self.finish_restart(r, rs, out);
+            return;
+        };
+        match spawner::submit(inp, slot.clone()) {
+            Ok(()) => self.spawning = Some(Spawning { slot, rs }),
+            Err(inp) => {
+                epoll_del(self.epoll.as_raw_fd(), slot.fd());
+                let r = spawn_process(&inp).and_then(|p| self.watch(&p).map(|()| p));
+                self.finish_restart(r, rs, out);
+            }
+        }
+    }
+
+    /// The pending restart's process, if its start finished: the new `proc_` and `Restarted`
+    /// (or `Broken` when it failed). `true` = taken (the caller returns: the new worker's
+    /// `Hello` is read in the next poll, after the source handled `Restarted` and set the
+    /// resume position its `Start` carries).
+    fn take_spawn(&mut self, now: Instant, out: &mut Vec<WorkerEvent>) -> bool {
+        let Some(sp) = self.spawning.as_ref() else {
+            return false;
+        };
+        let Some(r) = sp.slot.take() else {
+            // Still starting: nothing to read yet, but the stall clock keeps time.
+            self.last_poll = Some(now);
+            return false;
+        };
+        let Spawning { slot, rs } = self.spawning.take().unwrap();
+        epoll_del(self.epoll.as_raw_fd(), slot.fd());
+        let r = r.and_then(|p| self.watch(&p).map(|()| p));
+        self.finish_restart(r, rs, out);
+        self.last_poll = Some(now);
+        true
+    }
+
+    fn finish_restart(
+        &mut self,
+        r: io::Result<Proc>,
+        rs: PendingRestart,
+        out: &mut Vec<WorkerEvent>,
+    ) {
+        let PendingRestart {
+            attempt,
+            prev_pid: _,
+            how,
+            signal,
+            code,
+            uptime,
+            replacement,
+        } = rs;
+        if replacement {
+            match r {
+                Ok(np) => {
+                    self.proc_ = Some(np);
+                    self.state = WorkerState::Starting;
+                    out.push(WorkerEvent::Replaced { why: how });
+                }
+                Err(e) => self.broken(
+                    format!("{how}; its replacement failed to start: {e}"),
+                    None,
+                    None,
+                    uptime,
+                    out,
+                ),
+            }
+            return;
+        }
+        match r {
+            Ok(np) => {
+                self.proc_ = Some(np);
+                self.total_restarts += 1;
+                self.state = WorkerState::Restarting { attempt };
+                out.push(WorkerEvent::Restarted { attempt });
+            }
+            Err(e) => self.broken(
+                format!("{how}; restart failed: {e}"),
+                signal,
+                code,
+                uptime,
+                out,
+            ),
         }
     }
 
@@ -1483,8 +1501,287 @@ impl WorkerHost {
 
 impl Drop for WorkerHost {
     fn drop(&mut self) {
-        if self.proc_.is_some() {
+        if self.proc_.is_some() || self.spawning.is_some() {
             self.stop();
+        }
+    }
+}
+
+/// What [`spawn_process`] needs, owned (it may run on the [`spawner`] thread).
+struct SpawnInput {
+    id: String,
+    bin: PathBuf,
+    /// The spec's args, then the preload args of its `Start`.
+    args: Vec<String>,
+    env: Vec<(String, String)>,
+    corr: CorrId,
+    attempt: u32,
+}
+
+/// Start one worker process: its socketpair and output pipe, `posix_spawn`. Touches nothing
+/// of the host (the caller puts the fds in its epoll set), so it may run on any thread that
+/// outlives the worker.
+fn spawn_process(inp: &SpawnInput) -> io::Result<Proc> {
+    let (host_end, child_end) = socketpair()?;
+
+    set_nonblocking(host_end.as_raw_fd())?;
+    let (out_r, out_w) = pipe()?;
+    set_nonblocking(out_r.as_raw_fd())?;
+    // Out of the 0..=3 range the child's dup2s write to, so no action clobbers another
+    // and fd 3 never equals its source (an `adddup2(3, 3)` would keep CLOEXEC set).
+    let child_end = high_fd(child_end)?;
+    let out_w = high_fd(out_w)?;
+
+    let mut argv: Vec<CString> = vec![
+        cstr(inp.bin.as_os_str().as_bytes())?,
+        c"--fd".into(),
+        CString::new(CHILD_FD.to_string()).unwrap(),
+        c"--parent-pid".into(),
+        CString::new(std::process::id().to_string()).unwrap(),
+    ];
+    for a in &inp.args {
+        argv.push(cstr(a.as_bytes())?);
+    }
+    let mut envp: Vec<CString> = Vec::new();
+    for (k, v) in std::env::vars_os() {
+        if inp.env.iter().any(|(sk, _)| OsString::from(sk) == k) {
+            continue;
+        }
+        let mut kv = k.as_bytes().to_vec();
+        kv.push(b'=');
+        kv.extend_from_slice(v.as_bytes());
+        if let Ok(c) = CString::new(kv) {
+            envp.push(c);
+        }
+    }
+    for (k, v) in &inp.env {
+        envp.push(cstr(format!("{k}={v}").as_bytes())?);
+    }
+    let mut argv_p: Vec<*mut libc::c_char> =
+        argv.iter().map(|c| c.as_ptr() as *mut _).collect();
+    argv_p.push(std::ptr::null_mut());
+    let mut envp_p: Vec<*mut libc::c_char> =
+        envp.iter().map(|c| c.as_ptr() as *mut _).collect();
+    envp_p.push(std::ptr::null_mut());
+
+    let mut pid: libc::pid_t = 0;
+    let rc = unsafe {
+        let mut fa: libc::posix_spawn_file_actions_t = std::mem::zeroed();
+        libc::posix_spawn_file_actions_init(&mut fa);
+        libc::posix_spawn_file_actions_addopen(
+            &mut fa,
+            0,
+            c"/dev/null".as_ptr(),
+            libc::O_RDONLY,
+            0,
+        );
+        libc::posix_spawn_file_actions_adddup2(&mut fa, out_w.as_raw_fd(), 1);
+        libc::posix_spawn_file_actions_adddup2(&mut fa, out_w.as_raw_fd(), 2);
+        libc::posix_spawn_file_actions_adddup2(&mut fa, child_end.as_raw_fd(), CHILD_FD);
+        let mut attr: libc::posix_spawnattr_t = std::mem::zeroed();
+        libc::posix_spawnattr_init(&mut attr);
+        let mut empty: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut empty);
+        let mut dfl: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut dfl);
+        for s in [
+            libc::SIGPIPE,
+            libc::SIGINT,
+            libc::SIGTERM,
+            libc::SIGHUP,
+            libc::SIGQUIT,
+            libc::SIGCHLD,
+            libc::SIGUSR1,
+            libc::SIGUSR2,
+            libc::SIGALRM,
+        ] {
+            libc::sigaddset(&mut dfl, s);
+        }
+        libc::posix_spawnattr_setsigmask(&mut attr, &empty);
+        libc::posix_spawnattr_setsigdefault(&mut attr, &dfl);
+        libc::posix_spawnattr_setflags(
+            &mut attr,
+            (libc::POSIX_SPAWN_SETSIGMASK | libc::POSIX_SPAWN_SETSIGDEF) as libc::c_short,
+        );
+        let rc = libc::posix_spawn(
+            &mut pid,
+            argv[0].as_ptr(),
+            &fa,
+            &attr,
+            argv_p.as_ptr(),
+            envp_p.as_ptr(),
+        );
+        libc::posix_spawn_file_actions_destroy(&mut fa);
+        libc::posix_spawnattr_destroy(&mut attr);
+        rc
+    };
+    drop(child_end);
+    drop(out_w);
+    if rc != 0 {
+        let e = io::Error::from_raw_os_error(rc);
+        log::event(
+            "worker",
+            Level::Error,
+            "worker.spawn_failed",
+            Some(inp.corr.clone()),
+            json!({"id": inp.id, "bin": inp.bin, "error": e.to_string()}),
+        );
+        return Err(io::Error::new(
+            e.kind(),
+            format!("spawn {}: {e}", inp.bin.display()),
+        ));
+    }
+    log::event(
+        "worker",
+        Level::Info,
+        "worker.spawned",
+        Some(inp.corr.clone()),
+        json!({"id": inp.id, "pid": pid, "bin": inp.bin, "attempt": inp.attempt}),
+    );
+    let now = Instant::now();
+    Ok(Proc {
+        pid,
+        sock: Some(host_end),
+        out: Some(out_r),
+        started: now,
+        hello_at: None,
+        framed: false,
+        start_activity: None,
+        start_moved_at: now,
+        ticks: VecDeque::new(),
+        ping: None,
+        last_beat: now,
+        ring: Vec::new(),
+        ring_size: (0, 0),
+        held: Vec::new(),
+        starved_since: None,
+        eof_at: None,
+        killed: false,
+        hung: false,
+        why: None,
+        adopted: None,
+    })
+}
+
+/// A restart's process start, off the polling thread. `posix_spawn` (`CLONE_VFORK`) holds its
+/// caller until the child's `execve` is done and the socketpair, pipe and argv come with it:
+/// 1-1.5 ms that landed in the compositor loop's longest tick (past its 5 ms bound beside
+/// memory-bandwidth load). One thread (`lia-worker-spawn`), started on demand and never
+/// exiting — a worker's `PR_SET_PDEATHSIG` fires when the thread that spawned it exits
+/// ([the module docs](super)) — runs the starts; the host hears of a finished one through an
+/// eventfd in its own epoll set (so [`WorkerHost::wake_fd`] wakes its caller) and takes it in
+/// its next `poll`. Guards: `tests/worker.rs::a_restart_never_spawns_on_the_polling_thread`,
+/// `stop_during_a_restart_leaves_no_process`, `a_restart_that_cannot_spawn_is_broken`.
+mod spawner {
+    use super::*;
+    use std::sync::Arc;
+    use std::sync::mpsc::{Receiver, Sender, channel};
+
+    enum State {
+        Pending,
+        Done(io::Result<Proc>),
+        /// The host stopped (or dropped) before the start finished: the thread kills and
+        /// hands the new process to the reaper itself.
+        Abandoned,
+    }
+
+    /// One start: its result, and the eventfd that says it came.
+    pub struct Slot {
+        state: Mutex<State>,
+        efd: OwnedFd,
+    }
+
+    impl Slot {
+        pub fn new() -> io::Result<Arc<Slot>> {
+            let fd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
+            if fd < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(Arc::new(Slot {
+                state: Mutex::new(State::Pending),
+                efd: unsafe { OwnedFd::from_raw_fd(fd) },
+            }))
+        }
+
+        pub fn fd(&self) -> RawFd {
+            self.efd.as_raw_fd()
+        }
+
+        fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+            self.state.lock().unwrap_or_else(|e| e.into_inner())
+        }
+
+        /// The finished start (`None` while it runs); the eventfd is drained with it.
+        pub fn take(&self) -> Option<io::Result<Proc>> {
+            let mut s = self.lock();
+            if !matches!(*s, State::Done(_)) {
+                return None;
+            }
+            let State::Done(r) = std::mem::replace(&mut *s, State::Abandoned) else {
+                return None;
+            };
+            let mut n = 0u64;
+            unsafe { libc::read(self.fd(), (&mut n as *mut u64).cast(), 8) };
+            Some(r)
+        }
+
+        /// The host is done with this start: a finished process is handed back to stop, a
+        /// running start is killed by the thread when it ends.
+        pub fn abandon(&self) -> Option<Proc> {
+            let mut s = self.lock();
+            match std::mem::replace(&mut *s, State::Abandoned) {
+                State::Done(Ok(p)) => Some(p),
+                _ => None,
+            }
+        }
+
+        fn finish(&self, r: io::Result<Proc>) {
+            let mut s = self.lock();
+            if matches!(*s, State::Abandoned) {
+                if let Ok(p) = r {
+                    unsafe { libc::kill(p.pid, libc::SIGKILL) };
+                    reap::hand_off_killed(p.pid, Instant::now());
+                }
+                return;
+            }
+            *s = State::Done(r);
+            // Written under the lock: a host that finds `Done` has the byte to drain.
+            let one = 1u64;
+            unsafe { libc::write(self.fd(), (&one as *const u64).cast(), 8) };
+        }
+    }
+
+    type Job = (SpawnInput, Arc<Slot>);
+
+    static TX: Mutex<Option<Sender<Job>>> = Mutex::new(None);
+
+    fn run(rx: Receiver<Job>) {
+        for (inp, slot) in rx {
+            let r = spawn_process(&inp);
+            slot.finish(r);
+        }
+    }
+
+    /// Queue a start; `Err` hands the input back (no thread to run it: the caller spawns itself).
+    pub fn submit(inp: SpawnInput, slot: Arc<Slot>) -> Result<(), SpawnInput> {
+        let mut tx = TX.lock().unwrap_or_else(|e| e.into_inner());
+        if tx.is_none() {
+            let (s, rx) = channel();
+            if std::thread::Builder::new()
+                .name("lia-worker-spawn".into())
+                .spawn(move || run(rx))
+                .is_err()
+            {
+                return Err(inp);
+            }
+            *tx = Some(s);
+        }
+        match tx.as_ref().unwrap().send((inp, slot)) {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                *tx = None;
+                Err(e.0.0)
+            }
         }
     }
 }
@@ -1891,6 +2188,7 @@ mod tests {
             spare: false,
             hello_replay: None,
             pending: Vec::new(),
+            spawning: None,
         };
         host.send(&ToWorker::Paused { paused: true }, &[]).unwrap();
         host.send(
