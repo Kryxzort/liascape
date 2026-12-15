@@ -23,7 +23,8 @@
 # - A run that starts stacks and cells of its own (scripts/test-ui-matrix.sh) asks again before each: lt_thermal_jobs caps
 #   its stacks at 2 while the drive is over RESUME, lt_thermal_slot holds a stack's start, and lt_thermal_gate (called
 #   every few seconds) keeps a file saying how many stacks may start a cell now (app/shell/thermal-gate.js waits on it):
-#   none over PAUSE until the drive is under RESUME, 2 over RESUME, all below; a cell already running finishes.
+#   none over PAUSE until the drive is under RESUME, 2 over RESUME, all below; a cell already running finishes. Its
+#   ceiling grows stack by stack by the time each one really waited (lt_past_ceiling), never by how long the gate holds.
 # Guard: scripts/test-lock-thermal.sh
 #
 # The lock is held by a small helper beside the run, never by the run's own shell: an open lock fd is inherited by every
@@ -67,13 +68,11 @@ lt_thermal_jobs() { if [ "$1" -gt 2 ] && lt_thermal_warm; then echo 2; else echo
 # name is the writer's own
 __lt_put() { printf '%s\n' "$2" > "$1.$BASHPID.new" && mv -f "$1.$BASHPID.new" "$1"; }
 # lt_thermal_gate <file> <stacks>: while the drive holds some of a run's stacks back the file says "<how many may start a
-# cell> <held since> <said at>" (epoch s; a probe reads it); gone when it holds none. <file>.held says "<seconds of the
-# holds that ended> [<since when the open one runs>]" in one line, so a reader sees a release whole (lt_thermal_held).
+# cell> <held since> <said at>" (epoch s; a probe reads it); gone when it holds none.
 # One writer per file: the run's own loop (test-ui-matrix.sh calls this and lt_thermal_slot from one shell, in turn).
 lt_thermal_gate() {
-  local f=$1 n=$2 t="" now allow prev="" since="" said="" resume total=0 open=""
+  local f=$1 n=$2 t="" now allow prev="" since="" said="" resume
   [ -e "$f" ] && read -r prev since said < "$f" 2>/dev/null
-  [ -e "$f.held" ] && read -r total open < "$f.held" 2>/dev/null
   resume=$(__lt_resume)
   if __lt_off || ! t=$(lt_nvme_temp) || [ -z "$t" ]; then allow=$n
   elif [ "$t" -gt "$(__lt_pause)" ] || { [ "$prev" = 0 ] && [ "$t" -ge "$resume" ]; }; then allow=0
@@ -83,26 +82,37 @@ lt_thermal_gate() {
   now=$(date +%s)
   if [ "$allow" -ge "$n" ]; then
     [ -e "$f" ] || return 0
-    __lt_put "$f.held" "$(( ${total:-0} + now - ${open:-${since:-$now}} ))"; rm -f "$f"
+    rm -f "$f"
     echo "test-lock: the system SSD cooled to $((${t:-0} / 1000)) °C: every stack starts cells again (held $((now - ${since:-$now})) s)"
     return 0
   fi
   if [ "$allow" != "$prev" ]; then
     echo "test-lock: the system SSD is at $((t / 1000)) °C — new cells wait (stacks that may start one: $allow of $n; all under $((resume / 1000)) °C)"
-    [ -n "$since" ] || { since=$now; __lt_put "$f.held" "${total:-0} $now"; }
+    [ -n "$since" ] || since=$now
     said=$now
   elif [ $((now - said)) -ge "${LIASCAPE_TEST_THERMAL_SAY:-180}" ]; then
     echo "test-lock: still $((t / 1000)) °C — new cells have waited $((now - since)) s"; said=$now
   else return 0; fi
   __lt_put "$f" "$allow $since $said"
 }
-# lt_thermal_held <file>: the seconds lt_thermal_gate has held cells back so far (a run's ceiling grows by them); one
-# read of one file, never a count half-way through a release. Guard: scripts/test-lock-thermal.sh
-lt_thermal_held() {
-  local total=0 open="" held
-  [ -e "$1.held" ] && read -r total open < "$1.held" 2>/dev/null
-  held=${total:-0}; [ -n "$open" ] && held=$(( held + $(date +%s) - open ))
-  echo "$held"
+# lt_thermal_waited <file>: the ms one stack has waited for the drive (app/shell/thermal-gate.js keeps <file>, the run
+# writes its start's wait there first). An open wait counts while its process lives: a dead one's would grow forever. The
+# clock is read before the file, so a wait that closes after the read closed later than that clock: a read never comes
+# out above a later one. Guard: scripts/test-lock-thermal.sh
+lt_thermal_waited() {
+  local now total=0 since="" pid=""
+  now=$(date +%s%3N)
+  [ -e "$1" ] && read -r total since pid < "$1" 2>/dev/null
+  case $total in ''|*[!0-9]*) total=0 ;; esac
+  case $since in ''|*[!0-9]*) ;; *) [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && [ "$now" -gt "$since" ] && total=$((total + now - since)) ;; esac
+  echo "$total"
+}
+# lt_past_ceiling <t0> <limit> <waited file>: true once a stack has run <limit> s (0 = none) since <t0> (epoch s) plus the
+# time it waited for the drive. Only its own waits count: a stack running a cell (a hung one too) gains nothing while the
+# drive holds the others, however long. Guard: scripts/test-lock-thermal.sh
+lt_past_ceiling() {
+  [ "$2" -gt 0 ] || return 1
+  [ $(( $(date +%s%3N) - $1 * 1000 )) -ge $(( $2 * 1000 + $(lt_thermal_waited "$3") )) ]
 }
 # lt_thermal_slot <file> <stacks> <i> [<check …>]: stack i starts once the gate lets more than i stacks start cells; the
 # run's own safety check (the matrix's memory floor) runs at every poll meanwhile, and its failure is the slot's, at once

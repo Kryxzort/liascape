@@ -91,11 +91,12 @@ Hermetic setup (own HOME, backend, player, audio): `CLAUDE.md` § Hard rules.
 - Every `scripts/test-*.sh` and `scripts/bench-live-ui.mjs` take the machine's test lock (`scripts/test-lock.sh`): a second
   run waits its turn and says who holds it. Run anything else heavy through it too: `bash scripts/test-lock.sh <command>`
   (`cargo test`, the on-machine batteries). Never work around it: overlapping runs make every count and timing meaningless.
-- The lock also keeps the system SSD cool through a whole run (the hottest NVMe sensor; thresholds and timings:
-  `scripts/test-lock.sh`'s header): a run waits while it is over 85 °C until it is under 78 °C, however long that takes;
-  over 78 °C a new holder waits a cool-down gap after the last one and a UI matrix runs at most 2 stacks; every probe
-  holds new cells mid-run the same way (`app/shell/thermal-gate.js`: a new probe's cell runner awaits `cellGate()` after
-  its `--only` filter), and `scripts/test-player.sh` runs nextest in batches with the gate between them (its header).
+- The lock also waits for the system SSD (the hottest NVMe sensor; thresholds and timings: `scripts/test-lock.sh`'s
+  header): a run starts only once it is under 85 °C, waiting until it is under 78 °C however long that takes, and over
+  78 °C a new holder first waits a cool-down gap after the last one. Mid-run only two runners ask again: the UI matrix
+  (at most 2 stacks over 78 °C; every probe holds new cells the same way, `app/shell/thermal-gate.js`: a new probe's cell
+  runner awaits `cellGate()` after its `--only` filter) and `scripts/test-player.sh` (nextest in batches with the gate
+  between them, its header). Any other suite or command under the lock is checked once, at its start.
   Never check the temperature yourself or set `LIASCAPE_TEST_THERMAL=0` to skip it. Guard: `scripts/test-lock-thermal.sh`.
 - Give every one-off script you run under the lock (a CDP driver, a bench) its own overall timeout that exits the process:
   a page replaced by hot reload leaves its promises pending forever, and it holds the lock (the wrapper's ceiling is 90 min).

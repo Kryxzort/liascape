@@ -73,9 +73,10 @@
 # with the next cell. After LIASCAPE_MATRIX_MAX_HANGS (default 3) such cells, or when the stack can't be brought back
 # (Xvfb gone, a player or backend that won't start), the stack ends with an error instead. LIASCAPE_MATRIX_RUN_LIMIT=<s>
 # (0 = none): the whole run's ceiling, counted from the stacks' start; by default 900 s for the start-up + 20 s for each
-# cell of the largest shard + room for the hung cells (fuzz: per step; another probe: 5400 s, the lock wrapper's cap).
-# Every exit lets the lock go, a kill -9 of the run too: the lock's helper watches the run's pid, the shards stop when
-# their parent is gone, and a single stack's reaper stops what the killed run had started.
+# cell of the largest shard + room for the hung cells (fuzz: per step; another probe: 5400 s, the lock wrapper's cap),
+# each stack's own waits for a hot system SSD added to its own (scripts/test-lock.sh lt_past_ceiling). Every exit lets
+# the lock go, a kill -9 of the run too: the lock's helper watches the run's pid, the shards stop when their parent is
+# gone, and a single stack's reaper stops what the killed run had started.
 # LIASCAPE_MATRIX_NICE=1: run at the lowest CPU + I/O priority (nice 19, ionice idle — everything it starts
 # inherits it); off by default — a starved stack makes the timing-sensitive cells flaky.
 # Needs: dotnet (DOTNET=…), ffmpeg, jq, curl, node, an Electron (ELECTRON=…, default: $LIASCAPE_ELECTRON — the
@@ -98,6 +99,11 @@ while [ $# -gt 0 ]; do
     --fuzz) FUZZ=$2; shift ;; --seed) FSEED=$2; shift ;; --fuzz-runs) FRUNS=$2; shift ;; --fuzz-replay) FREPLAY=$2; shift ;;
     *) echo "unknown arg $1"; exit 2 ;; esac; shift
 done
+# a shard is its parent's: the parent keeps its thermal gate and its ceiling, and a shard alone would have neither (every
+# cell admitted on a hot drive, nothing ending a hung one). Guard: scripts/test-lock-thermal.sh
+if [ -n "$SHARD" ] && { [ -z "${LIASCAPE_MATRIX_PARENT:-}" ] || [ -z "${LIASCAPE_MATRIX_THERMAL_HOLD:-}" ]; }; then
+  echo "--shard is internal: --jobs N starts each shard and keeps its thermal gate and ceiling"; exit 2
+fi
 [ -n "${LIASCAPE_NETNS:-}" ] && BUILD=0   # built outside, before the namespace
 num() { case "$1" in ''|*[!0-9]*) return 1 ;; esac; }
 if [ -n "$FUZZ$FREPLAY" ]; then
@@ -270,9 +276,33 @@ if [ -z "$SHARD" ] && [ "$JOBS" -gt 1 ]; then
   fit=$(lt_thermal_jobs "$JOBS"); [ "$fit" -lt "$JOBS" ] && { echo "== the system SSD is at $(( $(lt_nvme_temp) / 1000 )) °C: $fit shard(s), not $JOBS"; JOBS=$fit; }
   HOLD=$OUTROOT/thermal.hold; export LIASCAPE_MATRIX_THERMAL_HOLD=$HOLD
   mem_ok() { [ "$(memavail)" -ge "$MINFREE" ]; }   # the floor below, while a shard's start waits for the drive too
+  # the largest shard's cell count once every shard started and still running has said (cells.total), else empty
+  slice_max() {
+    local i m=0 c
+    for i in "${!PIDS[@]}"; do
+      if c=$(cat "$OUTROOT/shard-$i/cells.total" 2>/dev/null) && num "$c"; then [ "$c" -gt "$m" ] && m=$c
+      elif kill -0 "${PIDS[$i]}" 2>/dev/null; then return 0; fi
+    done
+    echo "$m"
+  }
+  # the whole run's ceiling, shard by shard: run_limit s from T0 plus what that shard waited for the drive (its start's
+  # slot, written below, and its cells' gate: <shard dir>/thermal.waited); a shard running, a hung one too, gains nothing
+  # while the drive holds the others. Exits the run (4) once one passes it.
+  ceiling() {
+    local lim i w; lim=$(run_limit "$(slice_max)")
+    for i in "${!PIDS[@]}"; do
+      w=$OUTROOT/shard-$i/thermal.waited
+      kill -0 "${PIDS[$i]}" 2>/dev/null && lt_past_ceiling "$T0" "$lim" "$w" || continue
+      echo "ERROR: the run passed its ceiling of $lim s on shard $i, past the $(( $(lt_thermal_waited "$w") / 1000 )) s it waited for the drive (LIASCAPE_MATRIX_RUN_LIMIT overrides it) — stopping every shard"; exit 4
+    done
+  }
+  # a shard's start held by a warm drive keeps the memory floor and the running shards' ceiling checked
+  start_ok() { mem_ok && ceiling; }
   if [ $MODE = FUZZ ]; then echo "== fuzz: $FRUNS runs × $FUZZ steps, seed $FSEED, $JOBS shards"; else echo "== matrix: $JOBS shards"; fi
   for i in $(seq 0 $((JOBS - 1))); do
-    lt_thermal_slot "$HOLD" "$JOBS" "$i" mem_ok || { echo "ABORT: only $(memavail) MiB available (floor $MINFREE) — stopping every shard"; exit 3; }
+    s0=$(date +%s%3N)
+    lt_thermal_slot "$HOLD" "$JOBS" "$i" start_ok || { echo "ABORT: only $(memavail) MiB available (floor $MINFREE) — stopping every shard"; exit 3; }
+    mkdir -p "$OUTROOT/shard-$i"; echo "$(( $(date +%s%3N) - s0 ))" > "$OUTROOT/shard-$i/thermal.waited"
     LIASCAPE_MATRIX_OUT=$OUTROOT/shard-$i LIASCAPE_MATRIX_PARENT=$$ setsid "$SELF" --no-build --ui-dir "$UIDIR" --shard "$i/$JOBS" ${ONLY:+--only "$ONLY"} ${NIGHTLY:+--nightly} "${FARGS[@]}" \
       </dev/null >"$OUTROOT/shard-$i.log" 2>&1 &
     PIDS+=($!)
@@ -287,24 +317,12 @@ if [ -z "$SHARD" ] && [ "$JOBS" -gt 1 ]; then
       SEEN[$i]=$n
     done
   }
-  # the largest shard's cell count once every shard still running has said (cells.total), else empty
-  slice_max() {
-    local i m=0 c
-    for i in $(seq 0 $((JOBS - 1))); do
-      if c=$(cat "$OUTROOT/shard-$i/cells.total" 2>/dev/null) && num "$c"; then [ "$c" -gt "$m" ] && m=$c
-      elif kill -0 "${PIDS[$i]}" 2>/dev/null; then return 0; fi
-    done
-    echo "$m"
-  }
   while :; do
     alive=0; for pid in "${PIDS[@]}"; do kill -0 "$pid" 2>/dev/null && alive=1; done
     if [ "$(memavail)" -lt "$MINFREE" ]; then echo "ABORT: only $(memavail) MiB available (floor $MINFREE) — stopping every shard"; exit 3; fi
     flush; [ $alive = 0 ] && break
     lt_thermal_gate "$HOLD" "$JOBS"
-    lim=$(run_limit "$(slice_max)"); [ "$lim" -gt 0 ] && lim=$(( lim + $(lt_thermal_held "$HOLD") ))
-    if [ "$lim" -gt 0 ] && [ $(( $(date +%s) - T0 )) -ge "$lim" ]; then
-      echo "ERROR: the run passed its ceiling of $lim s (LIASCAPE_MATRIX_RUN_LIMIT overrides it) — stopping every shard"; exit 4
-    fi
+    ceiling
     sleep 3
   done
   rcs=""; for i in $(seq 0 $((JOBS - 1))); do wait "${PIDS[$i]}"; rcs="$rcs $?"; done
@@ -356,6 +374,10 @@ if [ -z "${LIASCAPE_MATRIX_SNAPPED:-}" ]; then
 fi
 OUT=${LIASCAPE_MATRIX_OUT:-$T/out}
 mkdir -p "$T/home/.config/liascape" "$T/home/.cache" "$T/home/.local/share" "$T/rt" "$T/st" "$OUT"
+# this stack's own waits for the drive, which its ceiling grows by (thermal-gate.js keeps them; a shard's parent wrote its
+# start's wait there first, a single stack starts from none)
+WAITED=$OUT/thermal.waited
+[ -n "$SHARD" ] || rm -f "$WAITED"
 if [ -n "$UIDIR" ]; then
   [ -f "$UIDIR/index.html" ] || { echo "no index.html in $UIDIR"; exit 2; }
   cp -r "$UIDIR" "$T/ui"
@@ -457,17 +479,18 @@ cleanup() {
 trap cleanup EXIT
 trap '[ -e "$T/ceiling" ] && exit 4; exit 130' INT TERM HUP
 # A single stack's watcher, beside the run from here to its end (start-up, cells, a restart after a hung cell):
-# - the whole run's ceiling (run_limit, from RUN_T0): past it, it says so and TERMs the run, whose cleanup stops the stack
-#   (exit 4). A shard's ceiling is its parent's.
+# - the whole run's ceiling (run_limit from RUN_T0, plus the stack's own waits for the drive): past it, it says so and
+#   TERMs the run, whose cleanup stops the stack (exit 4). A shard's ceiling is its parent's.
 # - a run killed outright (kill -9: no trap runs) lets the test lock go by itself (its helper watches this pid), but what it
 #   started would play on: the watcher then stops every process started with the stack's HOME and removes the temp dir.
 #   A shard needs none: its parent's cleanup ends the shard's whole session, and a shard whose parent is gone stops itself.
 if [ -z "$SHARD" ]; then
   ( trap '' INT HUP
     while kill -0 $$ 2>/dev/null; do
-      lim=$(run_limit "$(cat "$OUT/cells.total" 2>/dev/null)"); [ "$lim" -gt 0 ] && lim=$(( lim + $(lt_thermal_held "$HOLD") ))
-      if [ ! -e "$T/ceiling" ] && [ "$lim" -gt 0 ] && [ $(( $(date +%s) - RUN_T0 )) -ge "$lim" ]; then
-        echo "ERROR: the run passed its ceiling of $lim s (LIASCAPE_MATRIX_RUN_LIMIT overrides it)"; : > "$T/ceiling"; kill -TERM $$
+      lim=$(run_limit "$(cat "$OUT/cells.total" 2>/dev/null)")
+      if [ ! -e "$T/ceiling" ] && lt_past_ceiling "$RUN_T0" "$lim" "$WAITED"; then
+        echo "ERROR: the run passed its ceiling of $lim s, past the $(( $(lt_thermal_waited "$WAITED") / 1000 )) s it waited for the drive (LIASCAPE_MATRIX_RUN_LIMIT overrides it)"
+        : > "$T/ceiling"; kill -TERM $$
       fi
       sleep 1
     done
@@ -648,7 +671,7 @@ start_probe() {   # $1 = the cell to go on after (a hung one), empty = from the 
     LIASCAPE_USER_MUTE="$XDG_CONFIG_HOME/liascape/user_mute.state" LIASCAPE_PULSE="$LIASCAPE_PULSE" \
     LIASCAPE_SCENES="$SCENES_JSON" LIASCAPE_VRAM_FAKE="$T/vram.json" LIASCAPE_BACKEND_PID="$BP" LIASCAPE_BACKEND_PID_FILE="$T/backend2.pid" \
     LIASCAPE_MATRIX_CELL_FILE="$CELLF" LIASCAPE_MATRIX_BASE_SETTINGS="$T/base-settings.json" LIASCAPE_MATRIX_RESUME_AFTER="$1" \
-    LIASCAPE_MATRIX_THERMAL_HOLD="$HOLD" LIASCAPE_NIGHTLY="$NIGHTLY" NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }${NIGHTLY:+--require \"$ROOT/app/shell/motion-off-judge.js\"}" \
+    LIASCAPE_MATRIX_THERMAL_HOLD="$HOLD" LIASCAPE_MATRIX_THERMAL_WAITED="$WAITED" LIASCAPE_NIGHTLY="$NIGHTLY" NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }${NIGHTLY:+--require \"$ROOT/app/shell/motion-off-judge.js\"}" \
     "$ELECTRON" --ozone-platform=x11 --disable-gpu "${PROBE:-probe-matrix.js}" 2>>"$OUT/electron.stderr") & EP=$!
 }
 # the backend that should be serving now: the probe's own restart (backend2.pid, only one with this stack's HOME) or ours

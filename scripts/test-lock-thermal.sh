@@ -2,10 +2,12 @@
 # The test lock's SSD guard (scripts/test-lock.sh) against a fake NVMe hwmon tree (LIASCAPE_TEST_NVME_HWMON_GLOB), with
 # short polls: a run that starts cells of its own (the UI matrix, app/shell/thermal-gate.js) holds new cells mid-run while
 # the drive is over PAUSE and lets them go once it is under RESUME, a cell already running finishing; while it is over
-# RESUME only 2 stacks start cells and a run starts at most 2; a lock holder waits for a hot drive however long it
-# takes, saying the temperature as it goes; a new holder waits a cool-down gap after the previous one ended while the
-# drive is warm; LIASCAPE_TEST_THERMAL=0 turns all of it off. And the matrix's wiring of each of these, every probe's
-# cell runner waiting at the gate, and the player suite's batches with the gate between them (a stub nextest).
+# RESUME only 2 stacks start cells and a run starts at most 2; a run's ceiling grows by each stack's own waits, so a hung
+# stack is still ended while the drive holds the others; a lock holder waits for a hot drive however long it takes (on
+# a controlled clock too), saying the temperature as it goes; a new holder waits a cool-down gap after the previous one
+# ended while the drive is warm; LIASCAPE_TEST_THERMAL=0 turns all of it off. And the matrix's wiring of each of these,
+# a lone --shard refused, every probe's cell runner waiting at the gate, and the player suite's batches with the gate
+# between them (a stub nextest).
 #   bash scripts/test-lock-thermal.sh        LIASCAPE_KEEP_TMP=1 keeps the temp folder (the last line says where)
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
@@ -28,6 +30,7 @@ export LIASCAPE_TEST_NVME_HWMON_GLOB="$T/hw/nvme*/hwmon*/temp*_input" LIASCAPE_T
   LIASCAPE_TEST_THERMAL_POLL=0.1 LIASCAPE_TEST_THERMAL_SAY=1 LIASCAPE_TEST_THERMAL_GAP=3
 unset LIASCAPE_TEST_LOCK_HELD LIASCAPE_TEST_THERMAL LIASCAPE_TEST_THERMAL_PAUSE LIASCAPE_TEST_THERMAL_RESUME
 ms() { date +%s%3N; }
+num() { case "$1" in ''|*[!0-9]*) return 1 ;; esac; }
 # Every wait has the suite's own deadline: a gate that never lets go fails its check, and the suite goes on.
 # the shared functions, without taking the lock (an outer run "holds" it); 30 s at most
 lib() { LIASCAPE_TEST_LOCK_HELD=1 timeout -k 2 30 bash -c '. "$1/scripts/test-lock.sh"; shift; "$@"' _ "$ROOT" "$@"; }
@@ -61,7 +64,7 @@ Promise.all([stack(0), stack(3)]);
 JS
 node "$T/cells.js" "$ROOT/app/shell/thermal-gate.js" "$H" "$T/stop" > "$T/cells.log" 2>&1 & cells=$!
 starts() { awk -v s="$1" -v a="$2" -v b="${3:-99999999999999}" '$1 == "start" && (s == "*" || $2 == s) && $4 >= a && $4 < b' "$T/cells.log" | wc -l; }
-allowed() { local a; [ -e "$H" ] && read -r a _ < "$H" 2>/dev/null && echo "$a" || echo none; }
+allowed() { local a f=${1:-$H}; [ -e "$f" ] && read -r a _ < "$f" 2>/dev/null && echo "$a" || echo none; }
 # until "$@" holds, at most 20 s; a phase that never comes fails here and the later ones don't wait again
 stuck=""
 until_() { local i; [ -n "$stuck" ] && return 1; for i in $(seq 1 400); do "$@" && return 0; sleep 0.05; done
@@ -97,24 +100,66 @@ ended=$(awk -v a="$A" -v b="$C" '$1 == "end" && $4 >= a - 100 && $4 < b' "$T/cel
 grep -q "at 90 °C — new cells wait (stacks that may start one: 0 of 6" "$T/gate.out" && grep -q "still [89]0 °C" "$T/gate.out" \
   && grep -q "at 80 °C — new cells wait (stacks that may start one: 2 of 6" "$T/gate.out" && [ "$(grep -c "cooled to 70 °C" "$T/gate.out")" = 2 ] \
   && ok "the run says when it holds cells and how many stacks go on, the temperature while it does, and when it lets them go" || bad "gate output: $(dump)"
-# the gate counts whole seconds at its own ticks: within 2 s of what this shell saw
-held=$(lib lt_thermal_held "$H") want=$(( (C - A + E - D) / 1000 ))
-[ "$held" -ge $((want - 2)) ] && [ "$held" -le $((want + 2)) ] && ok "the held seconds are counted for the run's ceiling ($held s, ~$want s seen)" || bad "held: $held, ~$want s seen"
 kill $gw 2>/dev/null; wait $gw 2>/dev/null
 
-# ---- the held seconds read from another process (a single stack's ceiling watcher) while the gate holds and releases
-# cells again and again: a read never comes out lower than an earlier one (a release half-written) nor higher than a
-# later one (the closed hold counted twice)
-H4=$T/h4; heat 50000
-( e=$(( $(ms) + 9000 )); while [ "$(ms)" -lt $e ]; do heat 90000; sleep 1.1; heat 70000; sleep 0.15; done; heat 50000 ) & tg=$!
-( while kill -0 $tg 2>/dev/null; do lib lt_thermal_gate "$H4" 1 >>"$T/h4.out" 2>&1; done ) & gw=$!
+# ---- the run's ceiling grows only by the time a stack really waited (thermal-gate.js keeps each stack's waits in
+# LIASCAPE_MATRIX_THERMAL_WAITED's file, lt_past_ceiling reads it), never by how long the gate holds someone: the drive
+# held warm (2 of 6 stacks start cells) for as long as it likes, stack 3 waiting all along, stack 0 admitted and hung in
+# its cell. Stack 0 passes its ceiling (2 s + the 1.5 s its start waited, written by the run) on time; stack 3, waiting,
+# never does. A waiter that dies mid-wait counts only its waits that ended (its open one would grow forever).
+cat > "$T/stack.js" <<'JS'
+const { thermalGate } = require(process.argv[2]);
+const [hold, i, mode] = [process.argv[3], +process.argv[4], process.argv[5]];
+(async () => {
+  for (;;) {
+    await thermalGate(hold, i, 20); console.log(`start ${Date.now()}`);
+    if (mode === "hang") { setInterval(() => {}, 1e9); return; }
+    await new Promise((r) => setTimeout(r, 300));
+  }
+})();
+JS
+stuck=""; H7=$T/h7; heat 80000; rm -f "$T/w0" "$T/w3"
+( while :; do lib lt_thermal_gate "$H7" 6 >/dev/null 2>&1; sleep 0.1; done ) & gw=$!
+until_ is 2 allowed "$H7"
+echo 1500 > "$T/w0"; t0=$(date +%s)
+LIASCAPE_MATRIX_THERMAL_WAITED=$T/w0 node "$T/stack.js" "$ROOT/app/shell/thermal-gate.js" "$H7" 0 hang > "$T/s0.log" 2>&1 & s0=$!
+LIASCAPE_MATRIX_THERMAL_WAITED=$T/w3 node "$T/stack.js" "$ROOT/app/shell/thermal-gate.js" "$H7" 3 > "$T/s3.log" 2>&1 & s3=$!
+past() { lib lt_past_ceiling "$t0" 2 "$1"; }
+until_ past "$T/w0"; p0=$(ms)
+sleep 2; p3=no; past "$T/w3" && p3=yes
+w3=$(lib lt_thermal_waited "$T/w3"); el=$(( $(ms) - t0 * 1000 )); num "$w3" || w3=-1
+[ $((p0 - t0 * 1000)) -ge 3500 ] && [ $((p0 - t0 * 1000)) -lt 6000 ] && [ "$(grep -c start "$T/s0.log")" = 1 ] && [ $p3 = no ] \
+  && [ "$(grep -c start "$T/s3.log")" = 0 ] && [ "$w3" -ge $((el - 2500)) ] && [ "$w3" -le "$el" ] \
+  && ok "a hung stack passes the run's ceiling on time while the drive holds the others warm ($((p0 - t0 * 1000)) ms; 3500 due); the waiting one doesn't (${w3} ms waited)" \
+  || bad "ceiling under a warm hold: hung stack past it after $((p0 - t0 * 1000)) ms (3500 due; $(grep -c start "$T/s0.log") cell), waiting stack past it: $p3 ($w3 ms waited of $el, $(grep -c start "$T/s3.log") cells)"
+heat 70000; until_ ge 1 grep -c start "$T/s3.log"
+c3="" o3="" c3b=""; read -r c3 o3 < "$T/w3" 2>/dev/null
+heat 90000; until_ is 0 allowed "$H7"
+has_open() { local a b; read -r a b _ < "$1" 2>/dev/null && [ -n "$b" ]; }
+until_ has_open "$T/w3"; read -r c3b _ < "$T/w3" 2>/dev/null; kill -KILL $s3; wait $s3 2>/dev/null
+d3=$(lib lt_thermal_waited "$T/w3")
+num "$c3" && [ -z "$o3" ] && [ "$c3" -ge "$w3" ] && [ "$w3" -ge 0 ] && [ "$d3" = "$c3b" ] && [ "$c3b" = "$c3" ] \
+  && ok "a wait that ended is kept whole ($c3 ms); a waiter killed mid-wait counts only that ($d3 ms)" \
+  || bad "closed waits: after the release '$c3 ${o3:-}' (≥ $w3 wanted), killed mid-wait: $d3 (want $c3b)"
+kill $s0 $gw 2>/dev/null; wait $s0 $gw 2>/dev/null; heat 70000
+
+# ---- the waited time read from another process (the run's ceiling watcher) while its stack waits and goes again and
+# again: a read never comes out lower than an earlier one (a release half-written, or the open wait's end counted past
+# the moment it closed) nor higher than a later one (the closed wait counted twice)
+H4=$T/h4; rm -f "$H4" "$T/w4"
+cat > "$T/again.js" <<'JS'
+const { thermalGate } = require(process.argv[2]);
+(async () => { for (;;) { await thermalGate(process.argv[3], 0, 10); await new Promise((r) => setTimeout(r, 30)); } })();
+JS
+LIASCAPE_MATRIX_THERMAL_WAITED=$T/w4 node "$T/again.js" "$ROOT/app/shell/thermal-gate.js" "$H4" > /dev/null 2>&1 & s4=$!
+( e=$(( $(ms) + 9000 )); while [ "$(ms)" -lt $e ]; do echo "0 1 1" > "$H4.new"; mv -f "$H4.new" "$H4"; sleep 1.1; rm -f "$H4"; sleep 0.15; done ) & tg=$!
 LIASCAPE_TEST_LOCK_HELD=1 bash -c '. "$1/scripts/test-lock.sh"; e=$(( $(date +%s%3N) + 9000 )); n=0; p=0; bad=0; seen=""
-  while [ "$(date +%s%3N)" -lt $e ]; do v=$(lt_thermal_held "$2"); n=$((n + 1)); seen="$seen $v"; [ "$v" -lt "$p" ] && bad=$((bad + 1)); p=$v; done
-  echo "$n $bad $p"; echo "$seen" | tr " " "\n" | uniq -c | tr "\n" " " >&2' _ "$ROOT" "$H4" > "$T/h4.reads" 2>"$T/h4.seq"
-wait $tg; kill $gw 2>/dev/null; wait $gw 2>/dev/null
-read -r reads drops last < "$T/h4.reads"; holds=$(grep -c "cooled to" "$T/h4.out")
-[ "${reads:-0}" -ge 200 ] && [ "$holds" -ge 5 ] && [ "${drops:-1}" = 0 ] && ok "the held seconds, read beside $holds holds and releases ($reads reads): never back down" \
-  || bad "held seconds read beside the gate: $reads reads, $drops went back down, $holds holds: $(cat "$T/h4.seq")"
+  while [ "$(date +%s%3N)" -lt $e ]; do v=$(lt_thermal_waited "$2"); n=$((n + 1)); seen="$seen $v"; [ "$v" -lt "$p" ] && bad=$((bad + 1)); p=$v; done
+  echo "$n $bad $p"; echo "$seen" | tr " " "\n" | uniq -c | tr "\n" " " >&2' _ "$ROOT" "$T/w4" > "$T/h4.reads" 2>"$T/h4.seq"
+wait $tg; sleep 0.3; kill $s4 2>/dev/null; wait $s4 2>/dev/null
+read -r reads drops last < "$T/h4.reads"; read -r total4 _ < "$T/w4" 2>/dev/null
+[ "${reads:-0}" -ge 200 ] && [ "${total4:-0}" -ge 5000 ] && [ "${drops:-1}" = 0 ] && ok "the waited time, read beside ${total4} ms of waits ($reads reads): never back down" \
+  || bad "waited time read beside the gate: $reads reads, $drops went back down, ${total4:-0} ms waited: $(cat "$T/h4.seq")"
 
 # ---- the jobs cap at a run's start, and a matrix shard's start (slot i waits while i >= what the gate allows)
 heat 80000; j=$(lib lt_thermal_jobs 6); j1=$(lib lt_thermal_jobs 1); heat 90000; jh=$(lib lt_thermal_jobs 6); heat 70000; jc=$(lib lt_thermal_jobs 6)
@@ -134,9 +179,10 @@ r5=$?; d5=$(( $(ms) - t1 ))
 [ $r5 = 1 ] && [ "$d5" -ge 900 ] && [ "$d5" -lt 5000 ] && [ -e "$T/h5" ] \
   && ok "a shard start held by a warm drive still runs the memory floor: below it, the slot fails at once ($d5 ms)" \
   || bad "memory floor while a shard start is held: exit $r5 after $d5 ms (124 = it never ran the check)"
-grep -qE '^ *lt_thermal_slot "\$HOLD" "\$JOBS" "\$i" mem_ok \|\| \{ .*ABORT: only .*exit 3; \}' "$ROOT/scripts/test-ui-matrix.sh" \
-  && ok "test-ui-matrix.sh gives each shard start's wait its memory floor and aborts the run on it" \
-  || bad "test-ui-matrix.sh's shard start wait doesn't run the memory floor (lt_thermal_slot … mem_ok || { … ABORT … exit 3; })"
+grep -qE '^ *lt_thermal_slot "\$HOLD" "\$JOBS" "\$i" start_ok \|\| \{ .*ABORT: only .*exit 3; \}' "$ROOT/scripts/test-ui-matrix.sh" \
+  && grep -qE '^ *start_ok\(\) \{ mem_ok && ceiling; \}' "$ROOT/scripts/test-ui-matrix.sh" \
+  && ok "test-ui-matrix.sh gives each shard start's wait its memory floor and the running shards' ceiling, and aborts the run on them" \
+  || bad "test-ui-matrix.sh's shard start wait doesn't run the memory floor and the ceiling (lt_thermal_slot … start_ok || { … ABORT … exit 3; }, start_ok() { mem_ok && ceiling; })"
 heat 70000
 
 # ---- a lock holder never gives up on a hot drive: it waits, saying the temperature, and runs once it is cool
@@ -149,6 +195,18 @@ else bad "hot holder: ran=$([ -e "$T/ran" ] && echo yes || echo no), said $said:
 t1=$(ms); heat 70000; reap $hot 10 || bad "the holder never ran after the drive cooled"
 [ -e "$T/ran" ] && [ $(( $(cat "$T/ran") - t1 )) -lt 3000 ] && ! grep -q "anyway" "$T/hot.out" && ok "it runs once the drive is under RESUME, never \"anyway\"" \
   || bad "after cooling: $(cat "$T/hot.out")"
+# the same on a controlled clock, so it can't pass by cooling the drive before a give-up would come: the wait counts in
+# bash's SECONDS, and the holder's shell (BASH_ENV) gets a sleep that moves it on 300 s a poll. Once the holder says it
+# has waited over an hour, the drive still hot, it must not have run; cooled, it runs
+printf '%s\n' 'sleep() { SECONDS=$((SECONDS + 300)); command sleep 0.05; }' > "$T/clock.sh"
+heat 90000; rm -f "$T/ran"; stuck=""
+BASH_ENV=$T/clock.sh timeout -k 2 30 bash "$ROOT/scripts/test-lock.sh" bash -c "date +%s%3N > $T/ran" > "$T/clock.out" 2>&1 & hot=$!
+late() { grep -Eq 'still 90 °C after ([4-9][0-9]{3}|[0-9]{5,}) s' "$T/clock.out"; }
+until_ late
+if late && [ ! -e "$T/ran" ] && kill -0 $hot 2>/dev/null; then ok "a holder over PAUSE still waits once its clock is over an hour on ($(grep -Eo 'after [0-9]+ s' "$T/clock.out" | tail -n 1))"
+else bad "hot holder on a fast clock: ran=$([ -e "$T/ran" ] && echo yes || echo no): $(tail -n 5 "$T/clock.out")"; fi
+heat 70000; reap $hot 10 || bad "the holder on a fast clock never ran after the drive cooled"
+[ -e "$T/ran" ] && ! grep -q "anyway" "$T/clock.out" && ok "cooled, it runs, never \"anyway\"" || bad "after cooling on a fast clock: $(tail -n 5 "$T/clock.out")"
 
 # ---- the cool-down gap: while the drive is over RESUME a new holder waits GAP after the previous one ended
 gap() {  # $1 = temperature; prints the ms between A's end and B's start
@@ -177,9 +235,23 @@ unset LIASCAPE_TEST_THERMAL
 
 # ---- the matrix's wiring: the shared functions where a run starts its stacks and its cells
 M=$ROOT/scripts/test-ui-matrix.sh P=$ROOT/app/shell/probe-matrix.js
-grep -q 'lt_thermal_jobs' "$M" && grep -q 'lt_thermal_slot' "$M" && [ "$(grep -c 'lt_thermal_gate' "$M")" -ge 2 ] && grep -q 'lt_thermal_held' "$M" \
+grep -q 'lt_thermal_jobs' "$M" && grep -q 'lt_thermal_slot' "$M" && [ "$(grep -c 'lt_thermal_gate' "$M")" -ge 2 ] \
   && grep -q 'LIASCAPE_MATRIX_THERMAL_HOLD=' "$M" && ok "test-ui-matrix.sh caps its stacks, gates each shard's start and keeps the cell gate (both modes)" \
-  || bad "test-ui-matrix.sh lost a thermal hook (lt_thermal_jobs / _slot / _gate ×2 / _held, LIASCAPE_MATRIX_THERMAL_HOLD)"
+  || bad "test-ui-matrix.sh lost a thermal hook (lt_thermal_jobs / _slot / _gate ×2, LIASCAPE_MATRIX_THERMAL_HOLD)"
+# both ceilings (a single stack's watcher, the parent's per shard) count each stack's own waits, the probe is told where
+# to keep them, and a shard's start's wait is written there
+[ "$(grep -c 'lt_past_ceiling' "$M")" -ge 2 ] && ! grep -q 'lt_thermal_held' "$M" && grep -q 'LIASCAPE_MATRIX_THERMAL_WAITED="\$WAITED"' "$M" \
+  && grep -qE '> "\$OUTROOT/shard-\$i/thermal\.waited"' "$M" && grep -qE '^WAITED=\$OUT/thermal\.waited' "$M" \
+  && ok "test-ui-matrix.sh's ceilings grow by each stack's own waits for the drive" \
+  || bad "test-ui-matrix.sh's ceilings don't count each stack's own waits (lt_past_ceiling ×2, LIASCAPE_MATRIX_THERMAL_WAITED, shard-i/thermal.waited)"
+# a shard is its parent's (--jobs N starts it and keeps its gate and its ceiling): started alone it is refused, never run
+# with no gate (every cell admitted on a hot drive) and no ceiling. With its parent's environment it goes on (here to the
+# missing Electron)
+shard() { env -u LIASCAPE_MATRIX_THERMAL_HOLD -u LIASCAPE_MATRIX_PARENT LIASCAPE_TEST_LOCK_HELD=1 ELECTRON=/nonexistent DOTNET=/nonexistent "$@" \
+  timeout -k 2 30 bash "$M" --no-build --jobs 1 --shard 0/2 2>&1; }
+o1=$(shard); r1=$?; o2=$(shard LIASCAPE_MATRIX_THERMAL_HOLD="$T/h8"); r2=$?; o3=$(shard LIASCAPE_MATRIX_PARENT=$$ LIASCAPE_MATRIX_THERMAL_HOLD="$T/h8"); r3=$?
+[ $r1 = 2 ] && grep -q "^--shard is internal" <<<"$o1" && [ $r2 = 2 ] && grep -q "^--shard is internal" <<<"$o2" && [ $r3 = 2 ] && grep -q "^no electron" <<<"$o3" \
+  && ok "a --shard run with no parent run is refused; with its parent's it starts" || bad "a lone --shard: exit $r1 ($o1), without a parent $r2 ($o2), with both $r3 ($o3)"
 # awaited, on its own statement, in the loop that starts each cell / fuzz run, before the cell's heartbeat: an un-awaited
 # call would let the cell start at once
 aw='^ *await thermalGate\(E\.LIASCAPE_MATRIX_THERMAL_HOLD, SHARD \? SHARD\[0\] : 0\);'
