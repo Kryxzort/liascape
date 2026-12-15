@@ -10,6 +10,7 @@ paths:
   - "src/player/src/sources/scene.rs"
   - "src/player/src/gfx/dmabuf.rs"
   - "src/player/src/signal/cursor.rs"
+  - "src/player/src/signal/cursor_session.rs"
   - "src/player/src/probe/workers.rs"
   - "src/player/tests/scene.rs"
   - "src/player/tests/worker.rs"
@@ -150,8 +151,10 @@ Walkthroughs: `docs/player/modules/scene-worker.md`, `docs/player/modules/scene-
   the emulated nextest above is its only guard.
 - Keep LWE's pointer at the scene centre until the host sends one. A pointer entering an output is a jump
   (`wp_project_pointer_jump`). Guard: `tests/api.rs::pointer_enter_is_a_jump_and_rate_is_the_demand`.
-- Desktop pointer (`signal/cursor.rs`) polls Hyprland only while an unpaused scene wants it; fall back to the
-  surface pointer. Guard: `tests/api.rs::desktop_pointer_from_a_fake_hyprland`.
+- Desktop pointer (`signal/cursor.rs`): Hyprland's `cursorpos`, else ext-image-copy-capture cursor sessions
+  (`signal/cursor_session.rs`), read off the loop and published only while an unpaused scene wants it; fall back to
+  the surface pointer. Never capture a frame for it. Guards: `tests/api.rs::desktop_pointer_from_a_fake_hyprland`,
+  `desktop_pointer_from_a_headless_sway`.
 - `scene_props` apply after load and live via `SetProperty`; a removed key keeps its value until reopened. A
   `scenetexture` set to an image, animated GIF or video file's absolute path shows that file in its slot, at open or
   live (the pass rebinds the slot on its next render, and builds its program again only when the slot's texture

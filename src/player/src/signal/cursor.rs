@@ -4,18 +4,20 @@
 //! window is outside 0..1). A Wayland client sees the pointer only over its own surface, so
 //! without this the scenes' cursor freezes under windows and its return is a jump.
 //!
-//! - **Source:** Hyprland's read-only `cursorpos` request on `.socket.sock` (global layout
-//!   coordinates, logical pixels — the same space as each output's xdg-output logical position).
-//!   No Wayland protocol gives a client the global pointer (wlr-virtual-pointer is write-only,
-//!   libinput needs root) and socket2 has no cursor events, so it is polled — on the `lia-cursor`
-//!   thread, never on the loop. `LIASCAPE_PLAYER_POINTER_SOURCE` = `hyprland` | `surface` forces
-//!   one; default: Hyprland when `HYPRLAND_INSTANCE_SIGNATURE` is set and the backend is Wayland,
-//!   else the surface (headless tests force `hyprland` against a fake socket).
+//! - **Sources:** on Hyprland its read-only `cursorpos` request on `.socket.sock` (global layout
+//!   coordinates, logical pixels — the same space as each output's xdg-output logical position);
+//!   socket2 has no cursor events, so it is polled. On any other Wayland compositor
+//!   ext-image-copy-capture's cursor sessions ([`super::cursor_session`], Sway 1.11+), mapped into
+//!   the same space. Either runs on the `lia-cursor` thread, never on the loop.
+//!   `LIASCAPE_PLAYER_POINTER_SOURCE` = `hyprland` | `cursor-session` | `surface` forces one
+//!   (headless tests force one against a fake socket or a private Sway); default: Hyprland when
+//!   `HYPRLAND_INSTANCE_SIGNATURE` is set, else cursor sessions, on the Wayland backend; headless,
+//!   the surface.
 //! - **Rate:** like WE (one read per frame), the thread polls at the fastest rate of the scenes
 //!   it serves ([`Desktop::set_rate`]: the highest `demand_hz` of the unpaused scenes); no scene
 //!   → it parks (no request at all). A reading is published only when the position changed, so
 //!   the loop's per-iteration check is one atomic load.
-//! - **Fallback:** until the first reading (or after a failure: no socket, a dead Hyprland) the
+//! - **Fallback:** until the first reading (or after a failure: no socket, a dead compositor) the
 //!   runtime keeps the surface pointer (`wl_pointer` over the wallpaper's own surface, entries
 //!   as jumps — the behaviour before). It retries every [`RETRY`].
 //!
@@ -31,7 +33,7 @@ use super::hypr;
 /// Retry after a failed request.
 pub const RETRY: Duration = Duration::from_secs(2);
 /// How long the idle thread parks between checks of the rate (a rate set unparks it at once).
-const IDLE: Duration = Duration::from_millis(500);
+pub const IDLE: Duration = Duration::from_millis(500);
 /// The fastest the thread ever polls.
 pub const MAX_HZ: f64 = 1000.0;
 
@@ -160,15 +162,23 @@ fn pick(dirs: &[PathBuf]) -> Result<&Path, String> {
         })
 }
 
+/// Start `lia-cursor` running `f`, which [`Desktop::set_rate`] unparks.
+pub(crate) fn spawn_thread(
+    feed: &Desktop,
+    f: impl FnOnce() + Send + 'static,
+) -> std::io::Result<()> {
+    let h = std::thread::Builder::new()
+        .name("lia-cursor".into())
+        .spawn(f)?;
+    let _ = feed.0.thread.set(h.thread().clone());
+    Ok(())
+}
+
 /// Start `lia-cursor` polling Hyprland instance `sig`'s `cursorpos`.
 pub fn spawn_hyprland(sig: &str, feed: Desktop, stop: Arc<AtomicBool>) -> std::io::Result<()> {
     let dirs = hypr::dirs(sig);
     let f = feed.clone();
-    let h = std::thread::Builder::new()
-        .name("lia-cursor".into())
-        .spawn(move || run(&dirs, &f, &stop))?;
-    let _ = feed.0.thread.set(h.thread().clone());
-    Ok(())
+    spawn_thread(&feed, move || run(&dirs, &f, &stop))
 }
 
 fn run(dirs: &[PathBuf], feed: &Desktop, stop: &AtomicBool) {
@@ -211,11 +221,13 @@ fn run(dirs: &[PathBuf], feed: &Desktop, stop: &AtomicBool) {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Choice {
     Hyprland(String),
+    /// ext-image-copy-capture cursor sessions on `WAYLAND_DISPLAY`.
+    CursorSession,
     Surface(String),
 }
 
-/// `forced` (`LIASCAPE_PLAYER_POINTER_SOURCE`) first; else Hyprland on Wayland when its
-/// signature is set; else the surface (with why).
+/// `forced` (`LIASCAPE_PLAYER_POINTER_SOURCE`) first; else on Wayland Hyprland when its
+/// signature is set, else cursor sessions; headless, the surface (with why).
 pub fn choose(headless: bool, forced: Option<&str>, hypr_sig: Option<&str>) -> Choice {
     let sig = hypr_sig.filter(|s| !s.is_empty());
     match forced.filter(|s| !s.is_empty()) {
@@ -226,14 +238,11 @@ pub fn choose(headless: bool, forced: Option<&str>, hypr_sig: Option<&str>) -> C
             Some(s) => Choice::Hyprland(s.into()),
             None => Choice::Surface("HYPRLAND_INSTANCE_SIGNATURE is not set".into()),
         },
+        Some("cursor-session") => Choice::CursorSession,
         _ if headless => Choice::Surface("headless outputs (the headless.pointer verb)".into()),
         _ => match sig {
             Some(s) => Choice::Hyprland(s.into()),
-            None => Choice::Surface(
-                "not Hyprland: no compositor gives a client the global pointer — the scene sees it \
-                 only over the bare desktop"
-                    .into(),
-            ),
+            None => Choice::CursorSession,
         },
     }
 }
@@ -255,7 +264,7 @@ pub const REFRESH: Duration = Duration::from_millis(250);
 
 /// The runtime's desktop-pointer state (`Runtime::desktop_pointer`).
 pub struct PointerRt {
-    /// `hyprland` | `surface`.
+    /// `hyprland` | `cursor-session` | `surface`.
     pub source: &'static str,
     /// Why the surface is used (no global source), or the thread couldn't start.
     pub reason: Option<String>,
@@ -318,6 +327,19 @@ impl PointerRt {
                 match spawn_hyprland(&sig, feed.clone(), stop.clone()) {
                     Ok(()) => {
                         p.source = "hyprland";
+                        p.reason = None;
+                        p.feed = Some(feed);
+                        p.stop = Some(stop);
+                    }
+                    Err(e) => p.reason = Some(format!("can't start lia-cursor: {e}")),
+                }
+            }
+            Choice::CursorSession => {
+                let feed = Desktop::default();
+                let stop = Arc::new(AtomicBool::new(false));
+                match super::cursor_session::spawn(feed.clone(), stop.clone()) {
+                    Ok(()) => {
+                        p.source = "cursor-session";
                         p.reason = None;
                         p.feed = Some(feed);
                         p.stop = Some(stop);
@@ -395,7 +417,16 @@ mod tests {
             choose(false, None, Some("abc")),
             Choice::Hyprland("abc".into())
         );
-        assert!(matches!(choose(false, None, None), Choice::Surface(_)));
+        // Not Hyprland: cursor sessions; forced, on headless outputs too (the Sway test).
+        assert_eq!(choose(false, None, None), Choice::CursorSession);
+        assert_eq!(
+            choose(true, Some("cursor-session"), None),
+            Choice::CursorSession
+        );
+        assert!(matches!(
+            choose(false, Some("surface"), None),
+            Choice::Surface(_)
+        ));
         assert!(matches!(
             choose(true, None, Some("abc")),
             Choice::Surface(_)

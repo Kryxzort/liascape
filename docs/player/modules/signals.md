@@ -2,7 +2,7 @@
 
 Covers `src/player/src/signal/` (`mod.rs`, `covered.rs`, `hypr.rs`, `sway.rs`, `automute.rs`, `mpris.rs`),
 `src/player/src/audio/sysmon.rs` and `audio/foreign.rs`. Rules: `.claude/rules/player/runtime-api.md` § Signals.
-The desktop pointer (`signal/cursor.rs`) is in [scene-source.md](scene-source.md).
+The desktop pointer (`signal/cursor.rs`, `signal/cursor_session.rs`) is in [scene-source.md](scene-source.md).
 
 A Signal is an observed fact about the world outside the player that rules read. A general rules system isn't
 built; the Signals are exposed as observed props and probes, and one built-in rule uses each.

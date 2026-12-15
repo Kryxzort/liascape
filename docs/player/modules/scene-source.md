@@ -1,7 +1,7 @@
 # The `scene` source kind
 
 Covers `src/player/src/sources/scene.rs` (`SceneSource`), scene handling in `sources/host.rs`, `scene/assets.rs`,
-`scene/pointer.rs`, `signal/cursor.rs` and the visualiser half of `audio/sysmon.rs`. Rules:
+`scene/pointer.rs`, `signal/cursor.rs`, `signal/cursor_session.rs` and the visualiser half of `audio/sysmon.rs`. Rules:
 `.claude/rules/player/scenes.md` § The `scene` source kind, § Transitions with scenes. Process side:
 [scene-worker.md](scene-worker.md); crash handling: [scene-crash-policy.md](scene-crash-policy.md).
 
@@ -136,13 +136,25 @@ gaps only ever supersedes; choose gaps by condition.
   (`wp_project_pointer_jump`): WE polls the cursor over the whole desktop and never sees one, so a stroke from where
   it left would draw. LWE's pointer stays at the scene centre until the first sample (at 0,0 a parallax scene sat
   pulled into a corner).
-- **Desktop pointer** (`signal/cursor.rs`): WE reads `GetCursorPos` over the whole desktop every frame, other
-  monitors included. On Hyprland `lia-cursor` polls the read-only `cursorpos` request (no Wayland protocol gives a
-  client the global pointer) at the highest demand of the unpaused scenes, parked when there are none; the position
-  goes through each output's desktop rect and the layer's fit unclamped (off the scene on another monitor). The
-  surface pointer then only contributes buttons. No reading, a failed request or not Hyprland → the surface
-  pointer, its next sample a jump. `LIASCAPE_PLAYER_POINTER_SOURCE=hyprland|surface`. Cost at 240 polls/s:
-  `lia-cursor` ~1.4 % of a core, Hyprland ~0.6 %.
+- **Desktop pointer** (`signal/cursor.rs`, `signal/cursor_session.rs`): WE reads `GetCursorPos` over the whole
+  desktop every frame, other monitors included. `lia-cursor` reads it at the highest demand of the unpaused scenes,
+  parked when there are none; the position goes through each output's desktop rect and the layer's fit unclamped (off
+  the scene on another monitor). The surface pointer then only contributes buttons. Two sources:
+  - **Hyprland** (`hyprland`): polls the read-only `cursorpos` request. Cost at 240 polls/s: `lia-cursor` ~1.4 % of
+    a core, Hyprland ~0.6 %.
+  - **Any other Wayland compositor** (`cursor-session`): one ext-image-copy-capture cursor session per output (Sway
+    1.11+ / wlroots 0.19+), on its own connection. Its `position` event is the hotspot in that output's pixels as the
+    user sees them (on Sway 1.12, a 90°-turned output at scale 2: layout point × 2 in the turned frame), sent on each
+    move over any window; nothing is captured. Parked, the thread still drains the socket every 500 ms, so a scene
+    that starts later begins at the last known position. Limits: wlroots reports only a hardware-plane cursor (no
+    positions with `WLR_NO_HARDWARE_CURSORS=1`), and a session says nothing until the first move after it is made.
+    Nothing else gives a Sway client the global pointer without root: wlr-virtual-pointer and pointer-warp only write
+    it, a layer-shell overlay with an empty input region gets no events, ext-foreign-toplevel and Sway's IPC
+    (`get_seats`) carry no position, libinput needs the `input` group. A compositor without `ext_image_copy_capture_manager_v1` (or one that hides it
+    from a sandboxed client) gets the surface pointer, the probe's `reason` saying so.
+
+  No reading yet, a failure or a compositor without either → the surface pointer, its next sample a jump.
+  `LIASCAPE_PLAYER_POINTER_SOURCE=hyprland|cursor-session|surface` forces one (read at start).
 - **Visualiser input** (`sysmon`): every application playback stream `admit()` lets through (the plug point for a
   per-app list; loopback halves with `node.virtual` excluded, they would double-count) gets a passive capture that
   never reconnects or falls back (never the microphone). Each keeps `RING_FRAMES` stereo frames placed on the graph

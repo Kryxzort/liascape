@@ -506,8 +506,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       (`scripts/when-quiet.sh`'s header) the skipping held and no frame was held again, while two bounds failed: the VO drops
       (up to 3.3/s, once 15.8/s) and the present intervals' p95 (up to 2.3× their p50, the bound 1.6×). The nightly full
       suite watches for it; investigate the next sighting from that run's log (what else ran, which frame was held).
-- [ ] Desktop pointer on Sway and other compositors: only Hyprland gives a global cursor (`signal/cursor.rs`; Sway's
-      IPC has none), so elsewhere a scene sees only the pointer over its own surface.
 
 ## Backend structure
 - [ ] One source of truth for the player's command API, the rest: build the parts still only declared in

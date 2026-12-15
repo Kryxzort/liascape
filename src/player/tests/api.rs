@@ -13075,6 +13075,262 @@ fn desktop_pointer_from_a_fake_hyprland() {
     assert_eq!(p["ok"], json!(false), "{p}");
 }
 
+/// A process of the private compositor's: dies with the test, no core dump, killed on drop.
+struct Kid(Child);
+
+impl Drop for Kid {
+    fn drop(&mut self) {
+        unsafe { libc::kill(self.0.id() as i32, libc::SIGTERM) };
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_secs(3) {
+            if let Ok(Some(_)) = self.0.try_wait() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn kid(mut cmd: Command) -> Kid {
+    use std::os::unix::process::CommandExt;
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+            let one = libc::rlimit {
+                rlim_cur: 1,
+                rlim_max: libc::RLIM_INFINITY,
+            };
+            libc::setrlimit(libc::RLIMIT_CORE, &one);
+            Ok(())
+        });
+    }
+    Kid(cmd.spawn().unwrap_or_else(|e| panic!("spawn {cmd:?}: {e}")))
+}
+
+/// A Wayland fixture of `scripts/test-fixtures/` (python, on the wire) in the compositor at
+/// `display`: its stdin (closing it ends the fixture) and its stdout lines.
+struct Fixture {
+    _kid: Kid,
+    stdin: std::process::ChildStdin,
+    lines: std::sync::mpsc::Receiver<String>,
+}
+
+impl Fixture {
+    fn start(script: &str, args: &[&str], display: &Path, log: &Path) -> Fixture {
+        let mut cmd = Command::new("python3");
+        cmd.arg("-I")
+            .arg(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../scripts/test-fixtures")
+                    .join(script),
+            )
+            .args(args)
+            .env("WAYLAND_DISPLAY", display)
+            .env("XDG_RUNTIME_DIR", display.parent().unwrap())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::from(std::fs::File::create(log).unwrap()));
+        let mut k = kid(cmd);
+        let stdin = k.0.stdin.take().unwrap();
+        let out = k.0.stdout.take().unwrap();
+        let (tx, lines) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for l in BufReader::new(out).lines().map_while(Result::ok) {
+                if tx.send(l).is_err() {
+                    return;
+                }
+            }
+        });
+        Fixture {
+            _kid: k,
+            stdin,
+            lines,
+        }
+    }
+
+    /// Waits (≤ 10 s) for the line `want`.
+    fn expect(&self, want: &str, log: &Path) {
+        let end = Instant::now() + Duration::from_secs(10);
+        while let Some(left) = end.checked_duration_since(Instant::now()) {
+            match self.lines.recv_timeout(left) {
+                Ok(l) if l == want => return,
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+        panic!(
+            "no `{want}` from the fixture: {}",
+            std::fs::read_to_string(log).unwrap_or_default()
+        );
+    }
+}
+
+/// The desktop pointer on Sway (and any compositor with ext-image-copy-capture's cursor sessions):
+/// a private headless Sway lays out two outputs like the player's VIRTUAL-1 (640×360 at 0,0) and
+/// VIRTUAL-2 (320×180 right of it); a fullscreen window covers HEADLESS-1, and a virtual pointer
+/// moves over it — so no wallpaper surface could ever see these moves. The player (headless, its
+/// pointer source forced to `cursor-session` on that Sway) still places its scene at each one, the
+/// other output's too (off the scene, unclamped), moving onto it no jump. Sway going away falls back
+/// to the surface pointer.
+#[test]
+fn desktop_pointer_from_a_headless_sway() {
+    let Some(mut srv) = Serve::start() else {
+        return;
+    };
+    let serial = srv._serial.take();
+    drop(srv);
+    let root = new_root();
+    let run = root.join("sway");
+    std::fs::create_dir_all(&run).unwrap();
+    std::fs::set_permissions(&run, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    let cfg = root.join("sway.cfg");
+    std::fs::write(
+        &cfg,
+        "output HEADLESS-1 mode --custom 640x360@60Hz position 0 0\n\
+         output HEADLESS-2 mode --custom 320x180@60Hz position 640 0\n\
+         xwayland disable\ndefault_border none\n",
+    )
+    .unwrap();
+    let mut cmd = Command::new("sway");
+    cmd.arg("--unsupported-gpu")
+        .arg("-c")
+        .arg(&cfg)
+        .env("XDG_RUNTIME_DIR", &run)
+        .env("WLR_BACKENDS", "headless")
+        .env("WLR_LIBINPUT_NO_DEVICES", "1")
+        .env("WLR_HEADLESS_OUTPUTS", "2")
+        .env_remove("WAYLAND_DISPLAY")
+        .env_remove("SWAYSOCK")
+        .env_remove("DISPLAY")
+        .env_remove("HYPRLAND_INSTANCE_SIGNATURE")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::from(
+            std::fs::File::create(root.join("sway.log")).unwrap(),
+        ));
+    let mut sway = Some(kid(cmd));
+    let socket = || {
+        std::fs::read_dir(&run)
+            .ok()?
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .and_then(|n| n.strip_prefix("wayland-"))
+                    .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            })
+    };
+    let t = Instant::now();
+    let display = loop {
+        if let Some(d) = socket() {
+            break d;
+        }
+        assert!(
+            t.elapsed() < Duration::from_secs(10),
+            "sway didn't start: {}",
+            std::fs::read_to_string(root.join("sway.log")).unwrap_or_default()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    // A pointer that stays (the headless Sway has none), moved in layout pixels (its extents =
+    // the layout's 960×360).
+    let plog = root.join("wl-pointer.log");
+    let mut ptr = Fixture::start("wl-pointer.py", &["960", "360"], &display, &plog);
+    ptr.expect("ready", &plog);
+    let clog = root.join("wl-cover.log");
+    let cover = Fixture::start("wl-cover.py", &[], &display, &clog);
+    cover.expect("ready", &clog);
+    let mut move_to = |x: i32, y: i32| {
+        writeln!(ptr.stdin, "move {x} {y}").unwrap();
+        ptr.expect("ok", &plog);
+    };
+    let srv = Serve::spawn_env(
+        root,
+        &[],
+        &[
+            ("LIASCAPE_PLAYER_ALLOW_SYNTHETIC_SCENES", Path::new("1")),
+            (
+                "LIASCAPE_PLAYER_POINTER_SOURCE",
+                Path::new("cursor-session"),
+            ),
+            ("WAYLAND_DISPLAY", &display),
+        ],
+        serial,
+    );
+    let mut c = srv.client();
+    let id = create_scene(
+        &mut c,
+        "api-desktop-ptr-sway",
+        &synth(Pattern::PointerDot),
+        json!({}),
+    );
+    c.ok(
+        "set",
+        json!({"path": "lay:VIRTUAL-1:main.content", "value": id}),
+    );
+    let until = |c: &mut Client, what: &str, f: &dyn Fn(&Value, &Value) -> bool| {
+        let t = Instant::now();
+        loop {
+            c.step(20);
+            let w = worker_of(c, &id);
+            let p = c.ok("probe", json!({"name": "pointer"}));
+            if f(&w, &p) {
+                return (w, p);
+            }
+            assert!(t.elapsed() < Duration::from_secs(10), "{what}: {w} {p}");
+        }
+    };
+    until(&mut c, "the scene ready", &|w, _| w["ready"] == json!(true));
+    // Over the covering window: the compositor tells the window the pointer is on it.
+    move_to(90, 40);
+    cover.expect("enter", &clog);
+    move_to(100, 50);
+    let (w, p) = until(&mut c, "placed from the desktop", &|w, _| {
+        w["pointer"] == json!([300.0, 150.0, 0])
+    });
+    assert_eq!(p["source"], json!("cursor-session"), "{p}");
+    assert_eq!(p["in_use"], json!("desktop"), "{p}");
+    let j0 = w["pointer_jumps"].as_u64().unwrap();
+    assert!(j0 <= 1, "placed once: {w}");
+    move_to(200, 100);
+    until(&mut c, "a move", &|w, _| {
+        w["pointer"] == json!([600.0, 300.0, 0])
+    });
+    // Over HEADLESS-2: off VIRTUAL-1's scene, on the same line (x 800 px → 2400 native).
+    move_to(800, 90);
+    let (w, _) = until(&mut c, "over the other output", &|w, _| {
+        w["pointer"] == json!([2400.0, 270.0, 0])
+    });
+    assert_eq!(
+        w["pointer_jumps"],
+        json!(j0),
+        "moving onto another output is no jump: {w}"
+    );
+    // Sway goes away: back to the surface pointer, whose next sample is a jump.
+    drop(cover);
+    drop(ptr);
+    drop(sway.take());
+    until(&mut c, "the fallback", &|_, p| {
+        p["in_use"] == json!("surface")
+    });
+    c.ok(
+        "headless.pointer",
+        json!({"output": "VIRTUAL-1", "x": 10, "y": 20}),
+    );
+    let (w, p) = until(&mut c, "the surface sample", &|w, _| {
+        w["pointer"] == json!([30.0, 60.0, 0])
+    });
+    assert_eq!(
+        w["pointer_jumps"],
+        json!(j0 + 1),
+        "the first surface sample is a jump: {w}"
+    );
+    assert_eq!(p["ok"], json!(false), "{p}");
+}
+
 // ---------------------------------------------- the player outbox
 
 /// A real-clock synthetic-scene server in `root` whose scene loudness window is 1 s of audible
