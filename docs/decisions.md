@@ -354,6 +354,12 @@ About 23 µs a tick; stopping it means every start, phase, step and stop path re
 
 ## Build & distribution
 
+### Run the tests' private PipeWire with upstream's async-link fix until nixpkgs ships 1.6.12 — 2026-12-16
+PipeWire before 1.6.12 replays an async link's unread quantum when its producer reactivates (issue #5564, upstream
+8b8a9b2c), so the measured path-change test counted holes that weren't the player's. Only the tests' daemon gets the
+patch (flake `test-pipewire`, `scripts/test-player.sh`), never the dev shell, a package or a user's PipeWire; not loosening
+the test's count. The override drops itself at nixpkgs' 1.6.12; delete it then. `docs/player/modules/audio-bus.md`.
+
 ### Spend minutes, not hours, verifying a day landing — 2026-12-18
 Owner's call: day landings took hours while the nightly run gates main anyway. A day landing is the builds, lint,
 check-rules, one CodeRabbit pass and at most ~10 minutes of the directly changed cells, the rest named and left to the

@@ -105,7 +105,9 @@ or a seek keeps the silent stream above active) and the consumer hasn't read it 
 after the change's silence, then one quantum of silence (the new stream's first async hop), then the new sound:
 at a 64-frame quantum 64 old samples and 64–65 zeros, in about 3 % of path changes on the tests' 1.6.9 daemon
 (4 in 128, the same fragment in the bus monitor's own recording, the old tone's next samples sample for sample);
-0 in 128 with the same daemon patched. A fixed daemon is the only fix: the player has no hold on the link's io.
+0 in 128 with the same daemon patched. A fixed daemon is the only fix: the player has no hold on the link's io. The
+tests' private daemon is that fixed one (the flake's `test-pipewire`, which `scripts/test-player.sh` hands
+`tests/common/pw.rs` through `LIASCAPE_TEST_PIPEWIRE`); a user's PipeWire before 1.6.12 keeps the blip.
 
 `Bus::latency()` = the loopback's measured latency (an inaudible −60 dBFS impulse watched at the bus monitor and
 at the playback's output, median of 3; measured 0 samples — the loopback runs in the capture's cycle) plus

@@ -26,6 +26,29 @@
         libsecret # secret-tool: the Steam sign-in in the system keyring (Helpers/SecretStore.cs; no keyring → a 0600 file)
       ];
 
+      # The PipeWire daemon the player's tests run privately (src/player/tests/common/pw.rs, which scripts/test-player.sh
+      # points at it through LIASCAPE_TEST_PIPEWIRE), never the dev shell's, a package's or a user's. PipeWire before
+      # 1.6.12 reuses an async link's io in pw_impl_link_activate without resetting it, so a reactivated producer's link
+      # hands over one stale quantum of the old sound (a path change, a seek or a pause replays it, then a quantum of
+      # silence): issue #5564, fixed upstream by 8b8a9b2c ("impl-link: drop stale data when activating a link").
+      # tests/api.rs::a_measured_path_change_sounds_no_worse_than_a_plain_one counts those holes and failed about 1 run
+      # in 8 on 1.6.9. The override drops itself once nixpkgs ships 1.6.12; delete it then (docs/decisions.md).
+      test-pipewire =
+        if lib.versionAtLeast pkgs.pipewire.version "1.6.12" then
+          pkgs.pipewire
+        else
+          pkgs.pipewire.overrideAttrs (old: {
+            patches = (old.patches or [ ]) ++ [
+              (pkgs.fetchpatch {
+                name = "pipewire-impl-link-drop-stale-data.patch";
+                url = "https://gitlab.freedesktop.org/pipewire/pipewire/-/commit/8b8a9b2c6091964e64765722345691ab230caba9.patch";
+                hash = "sha256-xkidwviN1iYWdpAHJoZPEs5GQFn39GY0wFWZgQ1QGDo=";
+              })
+            ];
+            # upstream's own suite is upstream's to run; the tests only need the daemon, built as fast as it can be
+            doCheck = false;
+          });
+
       # Fonts for scenes' text: a scene's `systemfont_consolas` asks fontconfig for Consolas like any app does, and the scene
       # worker adds its alias rules (src/player/fontconfig/liascape-scene-fonts.conf, compiled in) plus these folders
       # (LIASCAPE_SCENE_FONT_DIRS, set on the player's wrapper; the worker inherits it). Open stand-ins for the Windows
@@ -293,6 +316,7 @@
           liascape-player
           liascape-tray
           liascape
+          test-pipewire
           ;
         default = liascape;
       };

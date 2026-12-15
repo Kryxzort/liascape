@@ -28,6 +28,16 @@ export TMPDIR=$T
 nightly=0; [ "${1:-}" = --nightly ] && { nightly=1; shift; }
 cmd=(env -u LD_LIBRARY_PATH nix develop "$ROOT" -c env TMPDIR="$T" cargo nextest run --manifest-path "$ROOT/src/player/Cargo.toml")
 [ -z "${LIASCAPE_PLAYER_TEST_CMD:-}" ] || cmd=("$LIASCAPE_PLAYER_TEST_CMD")
+# The tests' private PipeWire daemon (tests/common/pw.rs): the flake's test-pipewire, with upstream's fix for an async
+# link's stale quantum (flake.nix, docs/decisions.md); the dev shell's own pipewire stays the plain one. Rooted beside
+# the build so a garbage collection doesn't rebuild it for every run.
+if [ -z "${LIASCAPE_PLAYER_TEST_CMD:-}" ] && [ -z "${LIASCAPE_TEST_PIPEWIRE:-}" ]; then
+  mkdir -p "$ROOT/src/player/target"
+  pw=$(env -u LD_LIBRARY_PATH nix build "$ROOT#test-pipewire.out" --out-link "$ROOT/src/player/target/test-pipewire" \
+    --print-out-paths) || { echo "PLAYER FAILED: the tests' PipeWire (flake test-pipewire) didn't build"; exit 1; }
+  export LIASCAPE_TEST_PIPEWIRE=$pw/bin/pipewire
+  echo "the tests' PipeWire: $LIASCAPE_TEST_PIPEWIRE ($("$LIASCAPE_TEST_PIPEWIRE" --version | tail -1))"
+fi
 export LIASCAPE_LOAD_SKIPS=$T/skips
 batches=${LIASCAPE_PLAYER_BATCHES:-6}
 case $batches in ''|*[!0-9]*) batches=0 ;; *) batches=$((10#$batches)) ;; esac   # 03 is 3: compared as text below

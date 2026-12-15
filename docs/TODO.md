@@ -228,16 +228,11 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        server lives on (seen: a `test-matrix-watchdog.sh` build of jpeg-decoder failing in another worktree). Start
        the server outside the suite's temp root (its own `TMPDIR` for sccache, or `sccache --stop-server` at the
        suite's exit when it started one). Guard: a build through sccache right after a test-player run.
-55. [ ] Run the tests' PipeWire with the upstream async-link fix: a PipeWire daemon before 1.6.12 hands an async
-       link's unread buffer over again when the producer reactivates (upstream commit 8b8a9b2c; the cause and numbers:
-       `docs/player/modules/audio-bus.md` § Async streams and latency), so after a path change (or a seek, or a pause)
-       a video's sound sometimes replays one quantum of the old sound, then a quantum of silence, then the new sound.
-       The tests' private daemon is the flake's PipeWire 1.6.9, and
-       `tests/api.rs::a_measured_path_change_sounds_no_worse_than_a_plain_one` fails its count ("more than one each")
-       in about 1 of 8 tries. Patch 8b8a9b2c (pinned by hash) into the PipeWire the tests' hermetic daemon runs, never
-       the dev shell's or the user's; name the bug in a code comment and in `docs/decisions.md`; the patch goes when
-       nixpkgs ships 1.6.12 (the overlay drops itself at >= 1.6.12, or check-rules fails then). Proof: 8 tries of
-       the measured path-change test, 0 holes; never loosen the count. Users on an older PipeWire keep the blip.
+55. [ ] A live path change to a video can stay silent a little longer than a plain load of the same file: on the tests'
+       fixed PipeWire, `tests/api.rs::a_measured_path_change_sounds_no_worse_than_a_plain_one` failed its median check
+       once in 16 runs (90.7 ms measured against 68.0 ms plain, 1.3 ms past the 21.4 ms slack), with no hole in any run.
+       Find why that run's measured changes were slower (the measurement's wait, the machine's load) before touching
+       the slack.
 
 ## Ready-to-do backlog (owner, 2026-11-16: next after Queued; each gets a short brainstorm before it starts)
 - [ ] **Multi-monitor management** (per-monitor wallpapers, user-facing; none of it built): UI assignment, per-output

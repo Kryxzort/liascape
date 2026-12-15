@@ -41,6 +41,16 @@ fn die_with_parent(c: &mut Command) {
     }
 }
 
+/// The daemon to run: `LIASCAPE_TEST_PIPEWIRE` (scripts/test-player.sh sets it to the flake's `test-pipewire`, a
+/// PipeWire with the upstream fix for an async link's stale quantum: flake.nix, docs/decisions.md), else `pipewire`
+/// on PATH, which can sound the old quantum after a path change, a seek or a pause.
+pub fn daemon_bin() -> String {
+    std::env::var("LIASCAPE_TEST_PIPEWIRE")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "pipewire".into())
+}
+
 impl PrivatePw {
     /// The `pipewire` and `wireplumber` binaries are there (else the caller prints SKIP).
     pub fn available() -> bool {
@@ -139,7 +149,7 @@ context.objects = [
         let conf = self.dir.join("pw.conf");
         let t = Instant::now();
         loop {
-            let pw = self.spawn("pipewire", &["-c", conf.to_str().unwrap()]);
+            let pw = self.spawn(&daemon_bin(), &["-c", conf.to_str().unwrap()]);
             let sock = self.run_dir().join("pipewire-0");
             let t_sock = Instant::now();
             while !sock.exists() {
