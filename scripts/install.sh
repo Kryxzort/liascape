@@ -28,6 +28,8 @@
 #   $PREFIX/lib/liascape/                   backend/ ui/ shell/ transitions/ + LWE's core library
 #                                           (+ electron/ when bundled, scripts/electron-bundle.sh)
 #   $PREFIX/share/applications/liascape.desktop
+#   $PREFIX/share/applications/liascape-switcher.desktop   (hidden: names the quick switcher so KDE Plasma's KWin
+#                                           before 6.8 lets it copy the screen for its blur)
 #   $PREFIX/share/icons/hicolor/scalable/apps/liascape.svg   (app/icon/liascape-night.svg = app/ui/public/favicon.svg:
 #                                           one icon for the page, the desktop entry and the AppImage) and
 #                                           hicolor/<N>x<N>/apps/liascape.png at 48–512 (scripts/install-icons.sh)
@@ -70,7 +72,7 @@ install.sh --dry-run (PREFIX=$PREFIX${DESTDIR:+, staged under $DESTDIR}$([ "$NO_
   $S_LIB/backend/   (dotnet publish, self-contained)
   $S_LIB/ui/  $S_LIB/shell/  $S_LIB/transitions/
 $([ "$NO_SCENES" = 0 ] && echo "  $S_LIB/liblinux-wallpaperengine-core.so*")
-  $S_APPS/liascape.desktop
+  $S_APPS/liascape.desktop  $S_APPS/liascape-switcher.desktop
   $S_ICONS/scalable/apps/liascape.svg  $S_ICONS/{48,64,128,256,512}x…/apps/liascape.png
   Electron: $(bash "$ROOT/scripts/electron-bundle.sh" describe)
 EOF
@@ -209,6 +211,19 @@ Type=Application
 Categories=Utility;
 Keywords=wallpaper;live wallpaper;animated;video;scene;Wallpaper Engine;Wayland;
 StartupWMClass=liascape
+EOF
+# The quick switcher's own entry, never shown in a menu: KWin (KDE Plasma before 6.8) takes a screenshot only for a
+# program whose desktop entry asks for its interface, the entry whose Exec resolves to the caller's executable; the
+# switcher copies the desktop behind it that way for its blur (src/player/src/bin/liascape-switcher/kwin_capture.rs).
+cat > "$S_APPS/liascape-switcher.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Liascape quick switcher
+Comment=Pick a wallpaper on screen (bind "liascape switcher" to a key)
+Exec=$LIBEXEC/liascape-switcher
+Icon=liascape
+NoDisplay=true
+X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2
 EOF
 # only for a direct install: in a package the cache belongs to the system (its package manager rebuilds it), and a staged
 # mimeinfo.cache would clash with the one already on disk

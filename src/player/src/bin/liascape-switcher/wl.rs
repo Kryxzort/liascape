@@ -1,6 +1,6 @@
 //! Wayland's side of the switcher: the layer surface's configure and frame callbacks, the keyboard and pointer, and
-//! the one-shot copy of the desktop behind it (wlr-screencopy over shm). Handlers only record and hand over to
-//! [`App`]; drawing happens after the dispatch.
+//! the one-shot copy of the desktop behind it (wlr-screencopy over shm; on KWin its own screenshot: `kwin_capture.rs`).
+//! Handlers only record and hand over to [`App`]; drawing happens after the dispatch.
 
 use sctk::compositor::CompositorHandler;
 use sctk::dispatch2::Dispatch2;
@@ -46,7 +46,10 @@ impl CompositorHandler for App {
         self.frame_done();
     }
 
-    /// The compositor put the switcher on an output (the focused one): copy that output's picture for the blur.
+    /// The compositor put the switcher on an output (the focused one): copy that output's picture for the blur, through
+    /// wlr-screencopy, else KWin's screenshot (`kwin_capture.rs`). Whatever the background is: the list that names it
+    /// isn't in yet, and a live change to Blur needs a copy from before the switcher drew. Guard:
+    /// scripts/test-switcher.sh § drive "…opened on Dim", § kwin "opened on Dim"
     fn surface_enter(
         &mut self,
         _: &Connection,
@@ -58,14 +61,21 @@ impl CompositorHandler for App {
             self.enter_at = Some(self.now());
             self.output_name = self.outputs.info(output).and_then(|i| i.name);
         }
-        if let (Capture::Waiting, Some(m)) = (&self.capture, &self.screencopy) {
-            let frame = m.capture_output(0, output, qh, CopyFrame);
-            self.capture = Capture::Copying {
-                frame,
-                buf: None,
-                offer: None,
-                y_invert: false,
-            };
+        match (&self.capture, &self.screencopy, &self.shm) {
+            (Capture::Waiting, Some(m), Some(_)) => {
+                let frame = m.capture_output(0, output, qh, CopyFrame);
+                self.capture = Capture::Copying {
+                    frame,
+                    buf: None,
+                    offer: None,
+                    y_invert: false,
+                };
+            }
+            (Capture::Waiting, _, _) => {
+                let screen = self.output_name.clone();
+                crate::kwin_capture::ask(self, screen);
+            }
+            _ => {}
         }
     }
 

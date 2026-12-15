@@ -293,6 +293,18 @@
           Keywords=wallpaper;live wallpaper;animated;video;scene;Wallpaper Engine;Wayland;
           StartupWMClass=liascape
           EOF
+          # the quick switcher's hidden entry (scripts/install.sh writes the same): KWin before Plasma 6.8 takes a
+          # screenshot only for a program an entry like this names, by its Exec's real path
+          cat > $out/share/applications/liascape-switcher.desktop <<EOF
+          [Desktop Entry]
+          Type=Application
+          Name=Liascape quick switcher
+          Comment=Pick a wallpaper on screen (bind "liascape switcher" to a key)
+          Exec=$out/libexec/liascape/liascape-switcher
+          Icon=liascape
+          NoDisplay=true
+          X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2
+          EOF
           # the scalable icon and its hicolor PNGs (48–512), the same list install.sh installs
           bash ${./scripts/install-icons.sh} $out/share/icons ${./app/icon}
 
@@ -361,6 +373,12 @@
           pkgs.grim
           # …and counts what the switcher's listing opens (its clip store read once)
           pkgs.strace
+          # …and a private headless KWin (no screencopy: the switcher copies the desktop through its screenshot). Its
+          # binary alone: kwin in `packages` would bring its propagated -dev outputs and half of Plasma with them.
+          (pkgs.runCommand "kwin-wayland" { } ''
+            mkdir -p $out/bin
+            ln -s ${pkgs.kdePackages.kwin}/bin/kwin_wayland $out/bin/kwin_wayland
+          '')
         ] ++ runtimeTools;
         DOTNET_ROOT = "${pkgs.dotnet-sdk_10}/share/dotnet";
         # the app's Electron for the launcher, scripts/agent-window.sh and the UI matrix (scripts/test-ui-matrix.sh)

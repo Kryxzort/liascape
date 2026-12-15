@@ -47,6 +47,9 @@ install -m755 /src/scripts/appimage/AppRun "$A/AppRun"
 # fixed path, and desktop integration tools put the image's own path there)
 sed 's|^Exec=.*|Exec=liascape|' "$A/usr/share/applications/liascape.desktop" > "$A/liascape.desktop"
 cp "$A/usr/share/icons/hicolor/scalable/apps/liascape.svg" "$A/liascape.svg"
+# no entry can name the image's switcher (its path changes with every mount): KDE Plasma before 6.8 leaves its backdrop
+# dimmed, not blurred; 6.8 and later ask for no entry
+rm -f "$A/usr/share/applications/liascape-switcher.desktop"
 # .DirIcon (what file managers show for the image) must be a PNG: appimagetool reports an SVG one as an error. The
 # icon's PNGs are committed beside its SVG (app/icon/generate.py draws them) and install.sh put them in hicolor.
 cp "$A/usr/share/icons/hicolor/256x256/apps/liascape.png" "$A/.DirIcon"

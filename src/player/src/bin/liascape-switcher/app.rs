@@ -65,10 +65,10 @@ pub enum Wall {
     Failed,
 }
 
-/// The desktop behind, captured once (wlr-screencopy) and blurred.
+/// The desktop behind, captured once (wlr-screencopy, or KWin's screenshot: `kwin_capture.rs`) and blurred.
 #[allow(clippy::large_enum_variant)] // one, in the App
 pub enum Capture {
-    /// The compositor can't (KDE, GNOME): the backdrop is the dim alone.
+    /// The compositor can't (no screencopy and no session bus to ask KWin on): the backdrop is the dim alone.
     Unavailable,
     /// Waiting for the surface to land on an output.
     Waiting,
@@ -79,6 +79,8 @@ pub enum Capture {
         offer: Option<(wl_shm::Format, u32, u32, u32)>,
         y_invert: bool,
     },
+    /// KWin has been asked for the screen (`kwin_capture.rs`): it has no wlr-screencopy.
+    Asking,
     Done {
         /// The copy blurred, at `sigma` (buffer px).
         tex: Texture,
@@ -247,7 +249,7 @@ impl App {
         tx: Sender<Msg>,
         t0: Instant,
     ) -> App {
-        let capture = if screencopy.is_some() && shm.is_some() {
+        let capture = if (screencopy.is_some() && shm.is_some()) || crate::kwin_capture::possible() {
             Capture::Waiting
         } else {
             Capture::Unavailable
@@ -484,7 +486,10 @@ impl App {
                 _ => self.enter_at.is_some_and(|t| now - t > CAPTURE_WAIT_MS) || now > 3.0 * CAPTURE_WAIT_MS,
             };
             if ready {
-                if matches!(self.capture, Capture::Waiting | Capture::Copying { .. }) {
+                if matches!(
+                    self.capture,
+                    Capture::Waiting | Capture::Copying { .. } | Capture::Asking
+                ) {
                     // too late: a picture copied from now on could hold the switcher's own dim
                     if let Capture::Copying { frame, buf, .. } = std::mem::replace(&mut self.capture, Capture::Failed) {
                         frame.destroy();
@@ -1646,6 +1651,7 @@ impl App {
             Capture::Unavailable => "unavailable",
             Capture::Waiting => "waiting",
             Capture::Copying { .. } => "copying",
+            Capture::Asking => "asking",
             Capture::Done { .. } => "done",
             Capture::Failed => "failed",
         }
@@ -1684,6 +1690,16 @@ impl App {
         (format, w, h, stride): (wl_shm::Format, u32, u32, u32),
         y_invert: bool,
     ) {
+        self.blur_desktop(pool.mmap(), (format, w, h, stride), y_invert);
+    }
+
+    /// The desktop's picture (`bytes`, rows `stride` apart, in shm `format`): upload it and blur it.
+    pub fn blur_desktop(
+        &mut self,
+        bytes: &[u8],
+        (format, w, h, stride): (wl_shm::Format, u32, u32, u32),
+        y_invert: bool,
+    ) {
         let gl = &self.gfx.gl;
         if let Some(win) = &self.win {
             let _ = win.make_current(&self.gfx);
@@ -1692,7 +1708,6 @@ impl App {
             self.capture = Capture::Failed;
             return;
         };
-        let bytes = pool.mmap();
         // tightly packed rows for the upload
         let row_len = w as usize * bpp;
         let mut px = Vec::with_capacity(row_len * h as usize);
@@ -1748,8 +1763,8 @@ pub fn upload_format(f: wl_shm::Format) -> Option<(usize, u32, u32)> {
 /// what it shows (for the trace). Blur: the desktop's copy blurred under the theme's darkest colour. Dim: no picture
 /// at all, the dim alone at Settings' amount, so the compositor shows the desktop itself through it, live. Wallpaper:
 /// the wallpaper's picture fading in over the blur's dim, which it then replaces; the blur's dim alone while it
-/// comes and when it can't. Without a desktop copy (KDE, GNOME) blur is its dim alone.
-/// Guard: scripts/test-switcher.sh § drive "the background"
+/// comes and when it can't. Without a desktop copy (`Capture`: none possible, refused, too late) blur is its dim alone.
+/// Guard: scripts/test-switcher.sh § drive and § kwin "the background"
 fn backdrop_layer<'a>(
     mode: &str,
     look: &Look,
@@ -1905,7 +1920,7 @@ mod motion_tests {
 
     #[test]
     fn every_background_has_its_fallback_without_a_desktop_copy() {
-        // KDE and GNOME have no screencopy; a player that can't capture leaves the wallpaper unshown
+        // no screencopy and no KWin screenshot; a player that can't capture leaves the wallpaper unshown
         let mut look = crate::data::parse(include_str!("testdata/listing.json")).unwrap().look;
         look.translucent = false;
         let layer = |look: &Look, mode: &str, wall: &Wall| {

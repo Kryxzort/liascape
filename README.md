@@ -99,7 +99,7 @@ Bind it to a key in your compositor:
 
 - **Hyprland:** in `hyprland.lua`, `hl.bind("SUPER + W", hl.dsp.exec_cmd("liascape switcher"))`, and `hl.layer_rule({ match = { namespace = "^liascape-switcher$" }, no_anim = true })` so it opens without Hyprland's own animation (a version that still reads `hyprland.conf`: `bind = SUPER, W, exec, liascape switcher`, plus a `no_anim` layer rule for the namespace `liascape-switcher`)
 - **Sway:** `bindsym $mod+w exec liascape switcher`
-- **KDE Plasma:** System Settings → Shortcuts → Add New → Command or Script, command `liascape switcher`. The desktop behind is dimmed but not blurred there (KDE doesn't let apps copy the screen this way).
+- **KDE Plasma:** System Settings → Shortcuts → Add New → Command or Script, command `liascape switcher`. The desktop behind is blurred through KWin's own screenshot; an AppImage on Plasma older than 6.8 only dims it (KWin there lets only installed programs take screenshots).
 - **GNOME:** not supported: GNOME has no layer-shell for overlays like this one.
 
 Pressing the key again while it's open closes it.

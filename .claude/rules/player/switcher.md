@@ -61,8 +61,15 @@ layer-shell client". Guard for everything below: `scripts/test-switcher.sh`.
 - Copy the desktop once (wlr-screencopy, shm) after the surface's first, fully transparent frame lands on its output,
   then blur it on the GPU, keeping the copy to blur again when the strength changes; take every shm format a compositor
   offers for it (`app.rs` `upload_format`: 24-bit on wlroots' headless outputs, 10-bit on a 10-bit monitor); open on the
-  dim alone when the compositor has no screencopy or the copy takes longer than `CAPTURE_WAIT_MS` (a later copy could
-  hold the switcher's own dim).
+  dim alone when the compositor can't copy or the copy takes longer than `CAPTURE_WAIT_MS` (a later copy could hold the
+  switcher's own dim). Copy it whatever the background is: the list that names it isn't in yet, and a live change to
+  Blur needs one from before the switcher drew.
+- On KWin (no screencopy) ask its `org.kde.KWin.ScreenShot2` for the output's picture instead, off the loop
+  (`kwin_capture.rs`: `CaptureScreen` by the output's name, native resolution, the caller's windows hidden, raw pixels
+  down a pipe), at the same moment, under the same `CAPTURE_WAIT_MS` and through the same blur (`App::blur_desktop`); a
+  refusal, no KWin or no bus is the dim alone. KWin before Plasma 6.8 serves only a program a desktop entry names with
+  `X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2`, by its Exec's real path: install.sh and the flake write
+  `liascape-switcher.desktop`; the AppImage can't (its path moves).
 - Draw the background `look.background` names (Settings → "Quick switcher background", `app.rs` `backdrop_layer`):
   blur (the copy at `blurPx` × the scale, under the theme's dim), dim (no picture: the dim alone at its amount, so the
   compositor shows the live desktop through it, KDE too) or wallpaper (the player's `capture` of the switcher's output,
@@ -127,5 +134,6 @@ layer-shell client". Guard for everything below: `scripts/test-switcher.sh`.
   `free_ms`, `target_ms`; the grid's drawing `grid_ms`, the swap `swap_ms`, the titles rasterized `labels_made`),
   `still` (a grid card's picture uploaded: its `title`, size `w` `h`, `file`, `src_w` `src_h`),
   `selected` (with the grid's `scroll`), `ring` (the grid's highlight while it glides), `backdrop` (the background's
-  `mode`, what it `shows`, `dim`, `sigma`), `pick`, `picked`, `look`, `close`); the test drives and times the switcher by them. Rename one only
+  `mode`, what it `shows`, `dim`, `sigma`), `desktop` (KWin's picture: its `size`, or the `error`, and `took_ms`), `pick`,
+  `picked`, `look`, `close`); the test drives and times the switcher by them. Rename one only
   with the test.

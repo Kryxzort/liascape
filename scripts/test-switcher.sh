@@ -34,19 +34,25 @@
 #            pixels, a still smaller than its card giving way to the video's frame; the highlight glides to the card moved
 #            to (motion off: at once), a row the screen's edge cuts scrolled into by a fraction of a row, the grid's frame
 #            times printed; the background changed live while open: Dim (the desktop sharp, half dimmed), Blur's
-#            strength, Wallpaper (the player's own picture, nothing of the desktop), motion off too; an input method
-#            (scripts/test-fixtures/wl-input-method.py, a zwp_input_method_v2 client the Sway relays the text
-#            input to): turned on for the search box, its preedit drawn underlined at the caret and not yet searched, its
+#            strength, Wallpaper (the player's own picture, nothing of the desktop), motion off too, Blur after opening on
+#            Dim; an input method (scripts/test-fixtures/wl-input-method.py, a zwp_input_method_v2 client the Sway relays
+#            the text input to): turned on for the search box, its preedit drawn underlined at the caret and not yet searched, its
 #            commit "日本" finding a Japanese title, its delete_surrounding_text, the search text sent back, plain keys
 #            still typing beside it, the same in the grid (drawn in its search box), turned off on close.
+#  kwin:     the real switcher in a private headless KWin (no screencopy; its own bus): the desktop copied through
+#            KWin's screenshot (org.kde.KWin.ScreenShot2) and blurred, opening under 1 s; typing, the grid and Esc by a
+#            keyboard of KWin's own (org_kde_kwin_fake_input); opened on Dim and on Wallpaper, each shown as on Sway,
+#            the copy taken all the same: a live change to Blur (at its strength) has it; with a bus that never answers
+#            and with none, the dim alone, as fast.
 # Runs in its own network namespace (`unshare -rnm` + `scripts/test-netns.sh --own-uid`), a temp HOME + XDG dirs, a
-# private headless liascape-player (no audio) and a private headless Sway. Never the desktop's compositor or player.
+# private headless liascape-player (no audio), a private headless Sway, then a private headless KWin on its own session
+# bus. Never the desktop's compositor, bus or player.
 #
 # Usage: scripts/test-switcher.sh [--no-build]   LIASCAPE_BACKEND_DLL=<dll>: another backend build (a RED run).
 #   LIASCAPE_SWITCHER_SHOTS=<dir>: copy the screenshots there. LIASCAPE_KEEP_TMP=1 keeps the temp folder; a failed run
 #   keeps only its logs and screenshots and prints where (last line).
 # Needs (the dev shell has them): cargo, dotnet (or DOTNET=…), sway, wtype, wlrctl, grim, ffmpeg, unshare + ip, jq, python3,
-# strace.
+# strace, kwin_wayland, dbus-daemon, busctl.
 # Last line `RESULT pass=N fail=M`, exit 0 = pass.
 set -u
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
@@ -56,7 +62,7 @@ if [ -z "${LIASCAPE_SWITCHER_T:-}" ]; then
   BUILD=1; [ "${1:-}" = "--no-build" ] && BUILD=0
   DOTNET=${DOTNET:-$(command -v dotnet || true)}
   [ -n "$DOTNET" ] || { echo "dotnet not found — set DOTNET=/path/to/dotnet"; exit 2; }
-  for t in cargo sway wtype wlrctl grim ffmpeg unshare ip jq python3 strace timeout; do command -v $t >/dev/null || { echo "missing: $t (run in the dev shell)"; exit 2; }; done
+  for t in cargo sway wtype wlrctl grim ffmpeg unshare ip jq python3 strace timeout kwin_wayland dbus-daemon busctl; do command -v $t >/dev/null || { echo "missing: $t (run in the dev shell)"; exit 2; }; done
   DLL=${LIASCAPE_BACKEND_DLL:-$ROOT/src/backend/bin/Debug/net10.0/liascape-backend.dll}
   PB=$ROOT/src/player/target/debug
   if [ $BUILD = 1 ]; then
@@ -92,12 +98,12 @@ PASS=0; FAIL=0
 ok() { echo "PASS  $1"; PASS=$((PASS + 1)); }
 bad() { echo "FAIL  $1"; FAIL=$((FAIL + 1)); }
 check() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1 — got $2, want $3"; fi; }
-SP=""; BP=""; WP=""; SWP=""
+SP=""; BP=""; WP=""; SWP=""; DKP=""; DP=""; HBP=""
 gentle() { [ -n "$1" ] || return 0; kill -TERM "$1" 2>/dev/null; for _ in $(seq 1 50); do kill -0 "$1" 2>/dev/null || return 0; sleep 0.1; done; kill -9 "$1" 2>/dev/null; }
 teardown() {
   gentle "$SWP"; gentle "$BP"
   "$B" ctl --timeout-ms 1000 quit >/dev/null 2>&1
-  gentle "$SP"; gentle "$WP"
+  gentle "$SP"; gentle "$DKP"; gentle "$WP"; gentle "$DP"; gentle "$HBP"
 }
 lp_no_lookup "RESULT pass=$PASS fail=1" || exit 1
 # a crash is a failed check here, never a core dump or a crash dialog (0 would still run systemd-coredump)
@@ -888,10 +894,205 @@ print(int(left + 2 * (cw + 22) + cw / 2), int(144 + round(cw * 9 / 16) / 2))")"
   settings '.SwitcherBackground = "wallpaper"'
   check "drive: the background: motion off, Wallpaper live too" \
     "$(ev '.ev == "backdrop" and .mode == "wallpaper" and .shows == "wallpaper"' 8 | jq -r .shows)" wallpaper
+  # the desktop is copied whatever the background is (wl.rs `surface_enter`): opened on Dim, Blur still has a picture
+  settings '.SwitcherBackground = "blur"'
+  check "drive: the background: opened on Dim, Blur live has the desktop's picture" \
+    "$(ev '.ev == "backdrop" and .mode == "blur"' 8 | jq -r .shows)" blur
   key Escape; gone >/dev/null
   settings '.Morphs = true | .SwitcherBackground = "blur"'
   exec 7>&- 8<&-
   gentle "$PP"; gentle "$KP"
+fi
+
+echo "== kwin (a private headless KWin: no screencopy, its own screenshot)"
+if [ ! -x "$LIASCAPE_SWITCHER_BIN" ]; then
+  bad "kwin: no liascape-switcher built"
+elif ! declare -F open >/dev/null; then
+  bad "kwin: the drive never set up (see its failure above)"
+elif ! command -v kwin_wayland >/dev/null || ! command -v dbus-daemon >/dev/null || ! command -v busctl >/dev/null; then
+  bad "kwin: no kwin_wayland, dbus-daemon or busctl (run in the dev shell)"
+else
+  gentle "$WP"; WP=""
+  # its own session bus, no service activation (nothing of the desktop's starts on it): KWin serves
+  # org.kde.KWin.ScreenShot2 there
+  cat > "$T/kbus.conf" <<EOF
+<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <type>session</type>
+  <listen>unix:path=$T/kbus</listen>
+  <auth>EXTERNAL</auth>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/>
+    <allow eavesdrop="true"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+EOF
+  (exec dbus-daemon --config-file="$T/kbus.conf" --nofork > "$T/kbus.log" 2>&1) & DP=$!
+  for _ in $(seq 1 100); do [ -S "$T/kbus" ] && break; sleep 0.05; done
+  NOBUS=$DBUS_SESSION_BUS_ADDRESS
+  export DBUS_SESSION_BUS_ADDRESS=unix:path=$T/kbus
+  # (the first variable: a KWin before 6.8 else gives its fake input, the keyboard below, only to a program an entry
+  # names)
+  (unset WAYLAND_DISPLAY; export KWIN_WAYLAND_NO_PERMISSION_CHECKS=1 XKB_DEFAULT_LAYOUT=us
+   exec kwin_wayland --virtual --no-lockscreen --no-global-shortcuts --no-kactivities \
+    --socket kwin-0 --width $W --height $HH > "$T/kwin.log" 2>&1) & WP=$!
+  for _ in $(seq 1 200); do [ -S "$XDG_RUNTIME_DIR/kwin-0" ] && busctl --user status org.kde.KWin >/dev/null 2>&1 && break; sleep 0.05; done
+  export WAYLAND_DISPLAY=kwin-0
+  # KWin without Plasma's shell draws no desktop: the same picture with hard edges, on the background layer. Its client
+  # holds a keyboard too: KWin has no virtual-keyboard protocol for wtype.
+  ffmpeg -nostdin -loglevel error -y -i "$T/desk.png" "$T/desk.ppm"
+  mkfifo "$T/desk.in" "$T/desk.out"
+  python3 -I "$ROOT/scripts/test-fixtures/wl-desk.py" "$T/desk.ppm" < "$T/desk.in" > "$T/desk.out" 2>"$T/desk.log" & DKP=$!
+  exec 7>"$T/desk.in" 8<"$T/desk.out"
+  read -r -t 10 ready <&8 || ready=""
+  [ "$ready" = ready ] || bad "kwin: no desktop picture: $(cat "$T/desk.log"; tail -3 "$T/kwin.log")"
+  # `kkey <evdev code>…`: each key pressed and let go
+  kkey() {
+    local c reply
+    for c in "$@"; do
+      # (a write to a client that died would end this script with SIGPIPE)
+      kill -0 "$DKP" 2>/dev/null || { bad "kwin: key $c: the keyboard's client is gone: $(cat "$T/desk.log")"; return 1; }
+      echo "key $c" >&7; reply=""; read -r -t 5 reply <&8
+      [ "$reply" = ok ] || { bad "kwin: key $c never went in: ${reply:-no answer}"; return 1; }
+    done
+  }
+  # `kshot <name>`: the screen as KWin's own screenshot shows it (the switcher included) → $T/<name>.ppm
+  kshot() {
+    rm -f "$T/kshot.fifo" "$T/$1.raw"; mkfifo "$T/kshot.fifo"
+    (exec cat "$T/kshot.fifo" > "$T/$1.raw") & local cp=$!
+    local meta
+    meta=$(exec 9<>"$T/kshot.fifo"; DBUS_SESSION_BUS_ADDRESS=unix:path=$T/kbus timeout 5 busctl --user --json=short call org.kde.KWin /org/kde/KWin/ScreenShot2 \
+      org.kde.KWin.ScreenShot2 CaptureActiveScreen 'a{sv}h' 1 native-resolution b true 9)
+    for _ in $(seq 1 50); do kill -0 "$cp" 2>/dev/null || break; sleep 0.1; done
+    kill "$cp" 2>/dev/null; wait "$cp" 2>/dev/null
+    python3 -I - "$T/$1.raw" "$T/$1.ppm" "$meta" <<'PY'
+import json, sys
+m = {k: v["data"] for k, v in json.loads(sys.argv[3])["data"][0].items()}
+w, h, stride, f = m["width"], m["height"], m["stride"], m["format"]
+order = {4: (2, 1, 0), 5: (2, 1, 0), 6: (2, 1, 0), 16: (0, 1, 2), 17: (0, 1, 2), 18: (0, 1, 2)}[f]
+d = open(sys.argv[1], "rb").read()
+out = bytearray()
+for y in range(h):
+    row = d[y * stride:y * stride + w * 4]
+    px = bytearray(w * 3)
+    for c in range(3):
+        px[c::3] = row[order[c]::4]
+    out += px
+open(sys.argv[2], "wb").write(b"P6\n%d %d\n255\n" % (w, h) + bytes(out))
+PY
+    [ -z "${LIASCAPE_SWITCHER_SHOTS:-}" ] || { mkdir -p "$LIASCAPE_SWITCHER_SHOTS"
+      ffmpeg -nostdin -loglevel error -y -i "$T/$1.ppm" "$LIASCAPE_SWITCHER_SHOTS/$1.png"; }
+  }
+  # the dark theme again (the drive ended on a light one, whose veil brightens): its dim darkens what is behind
+  settings '.Theme = "Catppuccin Mocha" | .Morphs = true | .SwitcherBackground = "blur" | .SwitcherBlurPx = 30 | .SwitcherDim = 50'
+  # what plays, for the Wallpaper background: a magenta picture
+  ffmpeg -nostdin -loglevel error -y -f lavfi -i "color=c=magenta:size=640x360" -frames:v 1 "$T/magenta.png"
+  "$CLI" switcher-pick "$T/magenta.png" >/dev/null 2>&1
+  waitshown "$T/magenta.png" || bad "kwin: the magenta wallpaper never showed ($(shown)): the Wallpaper background proves nothing"
+  # KWin fades its first frames in: the desktop as it settles (two shots alike), the measure's baseline
+  kshot kbefore
+  for _ in $(seq 1 30); do
+    sleep 0.2; cp "$T/kbefore.ppm" "$T/kprev.ppm"; kshot kbefore
+    [ "$(ppm diff "$T/kprev.ppm" "$T/kbefore.ppm" $RY $RX0 $RX1)" = 0 ] && break
+  done
+  read -r kmean0 ksharp0 <<<"$(ppm row "$T/kbefore.ppm" $RY $RX0 $RX1)"
+
+  open; l=$(ev '.ev == "shown"' 10)
+  took=$(( $(jq -r '.wall_ms // 0' <<<"$l" 2>/dev/null || echo 0) - SWT ))
+  if [ -n "$l" ] && [ "$took" -gt 0 ] && [ "$took" -lt 1000 ]; then ok "kwin: it opens in $took ms (under 1000: the ask never holds it)"
+  else bad "kwin: it never showed in time (${took} ms): $(tail -3 "$SWL")"; fi
+  check "kwin: …with the desktop copied through KWin's screenshot" "$(jq -r .capture <<<"$l")" done
+  check "kwin: …the screen's whole picture, in its own pixels" "$(ev '.ev == "desktop"' 1 | jq -c '[.via, .size]')" "[\"kwin\",[$W,$HH]]"
+  sleep 0.7; kshot kopen
+  read -r kmean ksharp <<<"$(ppm row "$T/kopen.ppm" $RY $RX0 $RX1)"
+  if [ "$kmean" -lt $((kmean0 * 6 / 10)) ]; then ok "kwin: the desktop behind is dimmed (its mean $kmean0 → $kmean)"; else bad "kwin: not dimmed: its mean $kmean0 → $kmean"; fi
+  if python3 -I -c "import sys; sys.exit(not ($ksharp < 0.2 and $ksharp0 > 0.5))"; then ok "kwin: …and blurred (its steepest step $ksharp0 → $ksharp of its range)"
+  else bad "kwin: not blurred: its steepest step $ksharp0 → $ksharp of its range"; fi
+  check "kwin: …as strong as Settings says" "$(evs '.ev == "backdrop"' | tail -1 | jq -r '"\(.mode) \(.shows) \(.sigma | round)"')" "blur blur 30"
+
+  # the same keys as on Sway: each letter lands once with the text input on (r a i n), Backspace; Down opens the grid
+  # (Rainforest Mist has a Japanese title since the drive: rain finds City Rain alone)
+  kkey 19 30 23 49; ev '.ev == "query" and .q == "rain"' 3 >/dev/null; sleep 0.3
+  check "kwin: typing searches, each key once" "$(evs '.ev == "query"' | tail -1 | jq -r '"\(.q): \(.titles | join(", "))"')" \
+    "rain: City Rain"
+  kkey 14 14 14 14; ev '.ev == "query" and .q == ""' 3 >/dev/null
+  check "kwin: Down opens the grid" "$(after '.ev == "view"' kkey 108 | jq -r .view) $(ev '.ev == "grid_shown"' 3 | jq -r .ev)" "grid grid_shown"
+  ev '.ev == "still"' 10 >/dev/null || bad "kwin: the grid: no card's picture came"
+  i0=$(evs '.ev == "selected"' | tail -1 | jq -r '.index // "none"')
+  check "kwin: the grid: Right → the next card" "from $i0 to $(after '.ev == "selected"' kkey 106 | jq -r '.index // "none"')" \
+    "from $i0 to $([ "${i0:-none}" = none ] && echo "a number" || echo $((i0 + 1)))"
+  check "kwin: the grid: Esc → the strip" "$(after '.ev == "view"' kkey 1 | jq -r .view) $(gone 1)" "strip still open"
+  kkey 1; check "kwin: …Esc again closes" "$(gone)" "exit 0"
+
+  # Opened on Dim: the desktop itself, sharp under half a dim; KWin is asked all the same, as Sway is, so a live change
+  # to Blur has the picture from before the switcher drew
+  read -r dr dg db <<<"$(px kbefore 8 700)"
+  settings '.SwitcherBackground = "dim" | .SwitcherBlurPx = 6'
+  open; l=$(ev '.ev == "shown"' 10); sleep 0.7
+  check "kwin: the background: opened on Dim: no picture drawn, the desktop copied all the same" \
+    "$(evs '.ev == "backdrop"' | tail -1 | jq -r '"\(.mode) \(.shows) \(.dim)"') $(jq -r .capture <<<"$l")" "dim desktop 0.5 done"
+  kshot kbg-dim
+  read -r r g b <<<"$(px kbg-dim 8 700)"; read -r _ sharpd <<<"$(ppm row "$T/kbg-dim.ppm" $RY $RX0 $RX1)"
+  # half the desktop's pixel, half the theme's darkest colour (Mocha's crust, #11111b)
+  if python3 -I -c "import sys; e=[($dr+17)/2, ($dg+17)/2, ($db+27)/2]; sys.exit(not (max(abs(a-b) for a, b in zip(e, [$r, $g, $b])) < 14 and $sharpd > 0.5))"; then
+    ok "kwin: …the desktop sharp under half a dim ($dr,$dg,$db → $r,$g,$b; steepest step $sharpd)"
+  else bad "kwin: …it shows $r,$g,$b (want about half of $dr,$dg,$db), steepest step $sharpd"; fi
+  settings '.SwitcherBackground = "blur"'
+  check "kwin: …from Dim, Blur live, at the strength set" \
+    "$(ev '.ev == "backdrop" and .mode == "blur"' 8 | jq -r '"\(.shows) \(.sigma)"' | sed 's/\.0$//')" "blur 6"
+  sleep 0.7; kshot kbg-blur6; read -r _ sharp6 <<<"$(ppm row "$T/kbg-blur6.ppm" $RY $RX0 $RX1)"
+  if python3 -I -c "import sys; sys.exit(not ($sharp6 > $ksharp * 1.5 and 0.05 < $sharp6 < 0.5))"; then ok "kwin: …blurred, sharper than at 30 (steepest step $ksharp → $sharp6)"
+  else bad "kwin: …a blur of 6: steepest step $sharp6 (at 30: $ksharp, the desktop: $ksharp0)"; fi
+  kkey 1; gone >/dev/null
+
+  # opened on Wallpaper: what plays, nothing of the desktop; Blur live from there too
+  settings '.SwitcherBackground = "wallpaper" | .SwitcherBlurPx = 30'
+  open; l=$(ev '.ev == "shown"' 10)
+  check "kwin: the background: opened on Wallpaper" \
+    "$(ev '.ev == "backdrop" and .mode == "wallpaper" and .shows == "wallpaper"' 8 | jq -r .shows) $(jq -r .capture <<<"$l")" "wallpaper done"
+  sleep 0.7; kshot kbg-wall
+  read -r r g b <<<"$(px kbg-wall 8 700)"; read -r r2 g2 b2 <<<"$(px kbg-wall $((W - 8)) 8)"
+  if python3 -I -c "import sys; sys.exit(not max(abs(a - b) for a, b in zip([$r, $g, $b, $r2, $g2, $b2], [255, 0, 255] * 2)) < 24)"; then
+    ok "kwin: …its picture, nothing of the desktop ($r,$g,$b and $r2,$g2,$b2: magenta)"
+  else bad "kwin: …not the wallpaper's picture: $r,$g,$b and $r2,$g2,$b2, want magenta"; fi
+  settings '.SwitcherBackground = "blur"'
+  check "kwin: …from Wallpaper, Blur live, at the strength set" \
+    "$(ev '.ev == "backdrop" and .mode == "blur"' 8 | jq -r '"\(.shows) \(.sigma)"' | sed 's/\.0$//')" "blur 30"
+  FIRST=$SWP; SWL1=$SWL
+  bash "$ROOT/scripts/liascape" switcher 2>"$T/sw.kagain.log"
+  SWP=$FIRST; SWL=$SWL1
+  check "kwin: \`liascape switcher\` again closes it" "$(gone)" "exit 0"
+
+  # a bus that takes the connection and never says a word: the open waits CAPTURE_WAIT_MS for it, no longer
+  (exec python3 -I -c 'import signal, socket, sys
+s = socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen(16); signal.pause()' "$T/hbus") & HBP=$!
+  for _ in $(seq 1 100); do [ -S "$T/hbus" ] && break; sleep 0.05; done
+  [ -S "$T/hbus" ] || bad "kwin: no silent bus to ask on: the bound proves nothing"
+  export DBUS_SESSION_BUS_ADDRESS=unix:path=$T/hbus
+  open; l=$(ev '.ev == "shown"' 10)
+  took=$(( $(jq -r '.wall_ms // 0' <<<"$l" 2>/dev/null || echo 0) - SWT ))
+  check "kwin: with a bus that never answers → it opens on the dim alone" \
+    "$(jq -r .capture <<<"$l") $(evs '.ev == "backdrop"' | tail -1 | jq -r '"\(.mode) \(.shows)"')" "failed blur dim"
+  if [ -n "$l" ] && [ "$took" -gt 0 ] && [ "$took" -lt 1000 ]; then ok "kwin: …in $took ms, never held by it"; else bad "kwin: …the bus that never answers held it: ${took} ms"; fi
+  kkey 1; gone >/dev/null; gentle "$HBP"; HBP=""
+
+  # no KWin to ask (a bus that isn't there): the dim alone, at once
+  export DBUS_SESSION_BUS_ADDRESS=$NOBUS
+  open; l=$(ev '.ev == "shown"' 10)
+  took=$(( $(jq -r '.wall_ms // 0' <<<"$l" 2>/dev/null || echo 0) - SWT ))
+  check "kwin: with no bus to ask on → it opens on the dim alone" \
+    "$(jq -r .capture <<<"$l") $(evs '.ev == "backdrop"' | tail -1 | jq -r '"\(.mode) \(.shows)"')" "failed blur dim"
+  if [ -n "$l" ] && [ "$took" -gt 0 ] && [ "$took" -lt 1000 ]; then ok "kwin: …in $took ms"; else bad "kwin: …it took ${took} ms"; fi
+  sleep 0.7; kshot kdim
+  read -r kmean _ <<<"$(ppm row "$T/kdim.ppm" $RY $RX0 $RX1)"
+  if [ "$kmean" -lt $((kmean0 * 6 / 10)) ]; then ok "kwin: …dimmed all the same (its mean $kmean0 → $kmean)"; else bad "kwin: the dim alone: its mean $kmean0 → $kmean"; fi
+  FIRST=$SWP; SWL1=$SWL
+  bash "$ROOT/scripts/liascape" switcher 2>"$T/sw.kagain2.log"
+  SWP=$FIRST; SWL=$SWL1; gone >/dev/null
+  exec 7>&- 8<&-
+  gentle "$DKP"; gentle "$WP"; WP=""; gentle "$DP"
 fi
 
 echo "RESULT pass=$PASS fail=$FAIL"

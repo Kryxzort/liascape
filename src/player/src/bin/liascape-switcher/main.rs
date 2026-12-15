@@ -10,6 +10,7 @@ mod app;
 mod data;
 mod desktop_motion;
 mod ime;
+mod kwin_capture;
 mod layout;
 mod model;
 mod render;
