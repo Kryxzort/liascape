@@ -340,7 +340,11 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       (5 runs); only the whole probe has failed, so look at what the cells before it leave on the page (a sidebar
       still open, a setting, a running preview). The failure messages now carry the chip's page state when it was
       measured (opacity through its ancestors, covered or not, the animations running on it): the next failure names
-      the cause; fix that, then delete this item.
+      the cause; fix that, then delete this item. Six more whole `probe-icons.js` runs (`--jobs 1`, the machine quiet,
+      the build that prints the page state) all passed 38 / 38, so it is not a plain order effect of the cells before
+      it: what is still open is a failure under load. When the nightly run (or any whole run) fails it, keep the page
+      state the failure prints AND that shard's cell order (the cells that ran before it in the same Electron, from the
+      shard's cells log), then fix that.
 - [ ] Text that changes in place pops, against design.md's "content changes slide or cross-fade … numbers and bars
       ease" (only `components/SideTitle.tsx` does it). Add two shared primitives in `components/`: a `SwapText` (keyed on
       the value: the old line leaves and the new arrives with a short slide or cross-fade, width morphing on the soft
