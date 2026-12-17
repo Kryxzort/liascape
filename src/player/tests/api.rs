@@ -9495,7 +9495,7 @@ fn scene_worker_exit_never_skips_bus_cycles() {
     let mut c = srv.client();
     require_rt_graph(&pw, &mut c);
     let wav = root.join("sink.wav");
-    let rec = record_sink_rt(&pw, &wav);
+    let (rec, _) = record_sink_rt(&pw, &wav);
     std::thread::sleep(Duration::from_millis(500));
     let s1 = common::synthetic_scene("api-exit-s1", &tone_scene(660.0));
     let s2 = common::synthetic_scene("api-exit-s2", &tone_scene(550.0));
@@ -9566,7 +9566,7 @@ fn mpv_source_teardown_never_skips_bus_cycles() {
     let red = s(&ensure_clip("tr_red_10s", RED_10S)).to_string();
     let blue = s(&ensure_clip("tr_blue_10s", BLUE_10S)).to_string();
     let wav = root.join("sink.wav");
-    let rec = record_sink_rt(&pw, &wav);
+    let (rec, _) = record_sink_rt(&pw, &wav);
     let prof = profile_pw(&pw);
     std::thread::sleep(Duration::from_millis(500));
     let a = create_src(&mut c, json!({"path": red, "loop": true}));
@@ -9825,7 +9825,7 @@ fn a_scene_workers_crash_never_drops_another_outputs_tone() {
     let burners = Burners::start(load);
     // Recording from before the video's first sound: `recording_anchor` maps it onto the player's clock.
     let wav = root.join("sink.wav");
-    let rec = record_sink_rt(&pw, &wav);
+    let (rec, _) = record_sink_rt(&pw, &wav);
     // Longer than the test's worst case (every wait at its limit: ~200 s), so no loop wrap falls
     // inside an event window: a wrap is gapless only when the file was measured in time
     // (`sources/passes.rs`), and under these burners a measurement can run out and play plain.
@@ -10311,7 +10311,9 @@ fn dropout_analysis_never_skips_bus_cycles() {
     });
     std::thread::sleep(Duration::from_millis(800));
     let wav = root.join("sink.wav");
-    let rec = record_sink_rt(&pw, &wav);
+    // The tone already plays: the runs before the recorder is real-time (rtkit asked again within `RT_WAIT`) are its
+    // own lateness, not the analyses' (none runs before it returns).
+    let (rec, promoted) = record_sink_rt(&pw, &wav);
     std::thread::sleep(Duration::from_millis(500));
     let t0 = now_ms(&mut c);
     const ANALYSES: usize = 12;
@@ -10327,8 +10329,13 @@ fn dropout_analysis_never_skips_bus_cycles() {
     }
     std::thread::sleep(Duration::from_millis(300));
     let lost = lost_cycles(&pw);
-    let (left, runs) = stop_sink_recording(rec, &wav);
+    let (left, all_runs) = stop_sink_recording(rec, &wav);
+    let runs = promoted_runs(&all_runs, promoted);
     let audible = left.iter().filter(|v| v.abs() > 0.01).count();
+    println!(
+        "recorder real-time from frame {promoted:?}: {} runs before it left out of {all_runs:?}",
+        all_runs.len() - runs.len()
+    );
     println!(
         "F4: {ANALYSES} analyses (done at {done_at:?} s after t0), {:.1} s recorded ({:.1} s \
          audible): exact-silence runs {runs:?}; graph cycles lost {lost:?}",
@@ -10343,9 +10350,10 @@ fn dropout_analysis_never_skips_bus_cycles() {
     assert!(
         runs.len() <= ANALYSES / 4,
         "the analyses skipped graph cycles at the sink: {runs:?} ({} runs in {ANALYSES} \
-         analyses — a fork per decode loses several per analysis) {}",
+         analyses — a fork per decode loses several per analysis) {}{}",
         runs.len(),
-        recorder_note(&lost)
+        recorder_note(&lost),
+        if promoted.is_none() { " (the recorder was never made real-time: the whole recording is scored)" } else { "" }
     );
 }
 
@@ -15173,7 +15181,9 @@ impl Drop for MemDir {
 /// which `module-rt` leaves as it is: at quantum 64 (a cycle every 1.33 ms) a busy machine wakes it late and it records
 /// a cycle less (10–60 in a run, measured), each read as sound cut or the picture moved. rtkit is asked for it as for
 /// the graph's own threads; refused (its burst limit), the recording goes on and [`lost_cycles`] says what it lost.
-fn record_sink_rt(pw: &PrivatePw, wav: &Path) -> std::process::Child {
+/// Also returns how many frames the file held when rtkit granted it (`None`: never): a test whose sound already plays
+/// scores only the runs after it ([`promoted_runs`]).
+fn record_sink_rt(pw: &PrivatePw, wav: &Path) -> (std::process::Child, Option<usize>) {
     let rec = record_sink(pw, wav);
     let pid = u64::from(rec.id());
     const KIT: &str = "org.freedesktop.RealtimeKit1";
@@ -15196,8 +15206,39 @@ fn record_sink_rt(pw: &PrivatePw, wav: &Path) -> std::process::Child {
         std::thread::sleep(Duration::from_secs(2));
         asked = ask();
     }
-    println!("pw-record's thread real-time (rtkit): {asked:?}");
-    rec
+    let promoted = asked.is_ok().then(|| wav_frames(wav)).flatten();
+    println!("pw-record's thread real-time (rtkit): {asked:?}, from frame {promoted:?} of the recording");
+    (rec, promoted)
+}
+
+/// The frames a WAV being written holds so far (its data chunk's bytes on disk, F32 stereo): what is still in the
+/// recorder's buffers is left out, so the count is never past the moment it was read.
+fn wav_frames(wav: &Path) -> Option<usize> {
+    let len = usize::try_from(std::fs::metadata(wav).ok()?.len()).ok()?;
+    let mut head = vec![0u8; 4096.min(len)];
+    std::io::Read::read_exact(&mut std::fs::File::open(wav).ok()?, &mut head).ok()?;
+    let k = head.windows(4).position(|w| w == b"data")?;
+    Some(len.saturating_sub(k + 8) / 8)
+}
+
+/// The runs of exact silence ([`stop_sink_recording`]'s) that a test whose sound plays before its recorder is
+/// real-time scores: those ending after `promoted` ([`record_sink_rt`]'s frame), every run when the recorder never got
+/// promoted. Before that frame the recorder's own lateness makes the runs, which no verdict may count or excuse.
+fn promoted_runs(runs: &[(f64, usize)], promoted: Option<usize>) -> Vec<(f64, usize)> {
+    let from = promoted.unwrap_or(0);
+    runs.iter().copied().filter(|&(at, n)| (at * 48_000.0).round() as usize + n > from).collect()
+}
+
+/// A run inside the promotion retry is left out of the verdict; one after it, or straddling the frame, still counts;
+/// a recorder never promoted has every run counted.
+#[test]
+fn bus_recording_scores_only_after_the_recorder_is_promoted() {
+    let runs = [(0.5, 64), (1.999, 128), (3.0, 64)];
+    let at_2s = Some(96_000);
+    assert_eq!(promoted_runs(&runs, at_2s), vec![(1.999, 128), (3.0, 64)]);
+    assert_eq!(promoted_runs(&runs, Some(0)), runs.to_vec());
+    assert_eq!(promoted_runs(&runs, None), runs.to_vec());
+    assert_eq!(promoted_runs(&runs, Some(200_000)), Vec::<(f64, usize)>::new());
 }
 
 /// What [`loop_and_seek`] heard.
@@ -15619,7 +15660,7 @@ fn loop_and_seek(quantum: u32, fps: u32, sound: f64) -> Option<(LostCycles, Resu
     let scratch = MemDir::new(&root, &format!("liascape-loop-{}-{quantum}", std::process::id()));
     let wav = scratch.0.join("sink.wav");
     let cycles = log_cycles(&pw);
-    let mut rec = Recorder(Some(record_sink_rt(&pw, &wav)));
+    let mut rec = Recorder(Some(record_sink_rt(&pw, &wav).0));
     let v = create_src(&mut c, json!({"path": s(&clip), "loop": true}));
     show_all(&mut c, &v);
     let png = scratch.0.join("head.png");

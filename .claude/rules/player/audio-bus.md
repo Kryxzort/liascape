@@ -64,8 +64,10 @@ probe recipes: `docs/player/debugging.md`.
   cycles on its main thread, which `module-rt` leaves SCHED_OTHER: at quantum 64 it loses cycles under load
   (`src/player/tests/api.rs` `record_sink_rt` asks rtkit for it, again within `RT_WAIT` when the burst budget is spent;
   `lost_cycles` reads each node's count, taken before the recorder stops). A recording test's verdict stays on its
-  runs of exact silence; a failure names the cycles the recorder itself lost (`recorder_note`), which carry no times and
-  so excuse no run: such a measurement is contaminated and is run again.
+  runs of exact silence; one whose sound plays before the recorder is real-time scores only the runs after that point,
+  all of them when it never got there (`promoted_runs`, guard
+  `bus_recording_scores_only_after_the_recorder_is_promoted`); a failure names the cycles the recorder itself lost
+  (`recorder_note`), which carry no times and so excuse no run: such a measurement is contaminated and is run again.
   Tests never touch the owner's PipeWire.
 
 ## Real-time graph threads (`src/player/src/audio/rt.rs`)
