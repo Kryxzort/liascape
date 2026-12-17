@@ -7,7 +7,9 @@
 
 use std::ffi::c_void;
 use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd};
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 use glow::HasContext;
 use khronos_egl as egl;
@@ -171,6 +173,251 @@ pub fn images_pending_free() -> usize {
     IMAGES_PENDING.load(std::sync::atomic::Ordering::SeqCst)
 }
 
+/// Where one import on `lia-egl-import` stands.
+enum JobState {
+    Queued,
+    Landed(Result<SendImage, String>),
+    /// Its [`PendingImport`] was dropped first (a stale slot, a teardown): the image was never
+    /// made, or was destroyed (or handed to `lia-egl-free`) once it was.
+    Cancelled,
+    Taken,
+}
+
+/// An `EGLImage` moving between `lia-egl-import` and the loop.
+struct SendImage(EglImage);
+
+// SAFETY: EGL 1.5 entry points are thread-safe (the spec's "Multiple Threads"), an image is a
+// display-level object no context owns, and this one moves through its job's mutex: one thread
+// at a time ever touches it.
+unsafe impl Send for SendImage {}
+
+/// One import handed to `lia-egl-import`.
+struct ImportReq {
+    job: Arc<Mutex<JobState>>,
+    wake: Arc<OwnedFd>,
+    display: egl::Display,
+    desc: DmabufDesc,
+    fds: Vec<OwnedFd>,
+    epoch: u64,
+}
+
+// SAFETY: `display` is an `EGLDisplay`, valid on every thread of the process (EGL 1.5
+// "Multiple Threads"); the import runs only while it is unterminated (`epoch`).
+unsafe impl Send for ImportReq {}
+
+fn lock(job: &Mutex<JobState>) -> std::sync::MutexGuard<'_, JobState> {
+    job.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Imports started and not finished on `lia-egl-import` yet.
+static IMPORTS_IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
+
+/// Every import waits this long on `lia-egl-import` before its `eglCreateImage` (0 = none).
+static IMPORT_DELAY_MS: AtomicU64 = AtomicU64::new(0);
+
+/// Tests only: hold every dmabuf import this long before it is made — a stand-in for the
+/// driver lock it sleeps on under contention, which a headless run can't produce.
+#[doc(hidden)]
+pub fn set_import_delay(d: Duration) {
+    IMPORT_DELAY_MS.store(d.as_millis() as u64, Ordering::SeqCst);
+}
+
+/// Imports started ([`Gfx::import_dmabuf`]) whose `eglCreateImage` hasn't finished or been
+/// skipped yet (probes, tests).
+pub fn imports_in_flight() -> usize {
+    IMPORTS_IN_FLIGHT.load(Ordering::SeqCst)
+}
+
+fn eventfd() -> Result<OwnedFd, String> {
+    let fd = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
+    if fd < 0 {
+        return Err(format!("eventfd: {}", std::io::Error::last_os_error()));
+    }
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+/// `eglCreateImage(EGL_LINUX_DMA_BUF_EXT)`. Needs no current context, so any thread may make
+/// it: `EGL_EXT_image_dma_buf_import` requires `ctx` = `EGL_NO_CONTEXT` for this target (the
+/// image belongs to the display, and any context of it may bind it later).
+fn create_dmabuf_image(
+    display: egl::Display,
+    desc: &DmabufDesc,
+    fds: Vec<OwnedFd>,
+) -> Result<EglImage, String> {
+    use std::os::fd::AsRawFd;
+    let mut a: Vec<egl::Attrib> = vec![
+        egl::WIDTH as egl::Attrib,
+        desc.w as egl::Attrib,
+        egl::HEIGHT as egl::Attrib,
+        desc.h as egl::Attrib,
+        LINUX_DRM_FOURCC,
+        desc.fourcc as egl::Attrib,
+    ];
+    for (i, p) in desc.planes.iter().enumerate() {
+        let k = PLANE_ATTRS[i];
+        a.extend_from_slice(&[
+            k[0],
+            fds[i].as_raw_fd() as egl::Attrib,
+            k[1],
+            p.offset as egl::Attrib,
+            k[2],
+            p.stride as egl::Attrib,
+            k[3],
+            (desc.modifier & 0xffff_ffff) as egl::Attrib,
+            k[4],
+            (desc.modifier >> 32) as egl::Attrib,
+        ]);
+    }
+    a.push(egl::ATTRIB_NONE);
+    let image = egl::Instance::new(egl::Static)
+        .create_image(
+            display,
+            unsafe { egl::Context::from_ptr(egl::NO_CONTEXT) },
+            LINUX_DMA_BUF,
+            unsafe { egl::ClientBuffer::from_ptr(std::ptr::null_mut()) },
+            &a,
+        )
+        .map_err(|e| {
+            format!(
+                "eglCreateImage(EGL_LINUX_DMA_BUF_EXT) {}x{} fourcc {:#x} modifier {:#018x}: {e}",
+                desc.w, desc.h, desc.fourcc, desc.modifier
+            )
+        })?;
+    drop(fds);
+    Ok(EglImage { display, image })
+}
+
+/// Hand `req` to `lia-egl-import` (one thread, started on first use, living as long as the
+/// process; imports run in order). A thread that can't be started leaves the import on the
+/// caller (the old behaviour).
+fn start_import(req: ImportReq) {
+    use std::sync::mpsc::{self, Sender};
+    static TX: Mutex<Option<Sender<ImportReq>>> = Mutex::new(None);
+    IMPORTS_IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
+    let mut tx = TX.lock().unwrap_or_else(|e| e.into_inner());
+    if tx.is_none() {
+        let (t, rx) = mpsc::channel::<ImportReq>();
+        let started = std::thread::Builder::new()
+            .name("lia-egl-import".into())
+            .spawn(move || {
+                while let Ok(req) = rx.recv() {
+                    run_import(req);
+                }
+            })
+            .is_ok();
+        if started {
+            *tx = Some(t);
+        }
+    }
+    let Some(t) = tx.as_ref() else {
+        drop(tx);
+        return run_import(req);
+    };
+    if let Err(mpsc::SendError(req)) = t.send(req) {
+        drop(tx);
+        run_import(req);
+    }
+}
+
+/// Make one import's image, unless its [`PendingImport`] is gone already, then wake its owner.
+/// The image is made and stored under the display lifecycle lock, so an `eglTerminate` never
+/// runs in between; a display terminated since the import started makes nothing (its fds
+/// close).
+fn run_import(req: ImportReq) {
+    let ImportReq {
+        job,
+        wake,
+        display,
+        desc,
+        fds,
+        epoch,
+    } = req;
+    let delay = IMPORT_DELAY_MS.load(Ordering::SeqCst);
+    if delay > 0 && !matches!(*lock(&job), JobState::Cancelled) {
+        std::thread::sleep(Duration::from_millis(delay));
+    }
+    let mut fds = Some(fds);
+    super::egl::while_display_unterminated(epoch, || {
+        if matches!(*lock(&job), JobState::Cancelled) {
+            return;
+        }
+        let r = create_dmabuf_image(display, &desc, fds.take().unwrap_or_default());
+        let mut s = lock(&job);
+        if matches!(*s, JobState::Cancelled) {
+            // Dropped while it was being made: destroyed here, the display still alive.
+            drop(s);
+            drop(r);
+        } else {
+            *s = JobState::Landed(r.map(SendImage));
+        }
+    });
+    {
+        let mut s = lock(&job);
+        if matches!(*s, JobState::Queued) {
+            *s = JobState::Landed(Err(
+                "the EGL display was terminated before the import".into()
+            ));
+        }
+    }
+    IMPORTS_IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
+    use std::os::fd::AsRawFd;
+    let one = 1u64;
+    let _ = unsafe { libc::write(wake.as_raw_fd(), (&raw const one).cast(), 8) };
+}
+
+/// A dmabuf import on its way ([`Gfx::import_dmabuf`]): its image is made on `lia-egl-import`;
+/// [`land`](Self::land) turns it into a texture once it exists. Dropping it cancels the
+/// import: one not started is never made, one made is destroyed off the caller's thread.
+pub struct PendingImport {
+    job: Arc<Mutex<JobState>>,
+    wake: Arc<OwnedFd>,
+    desc: DmabufDesc,
+    /// The display stays initialised while an image may still come back to this side.
+    _keep: GlKeepAlive,
+}
+
+impl PendingImport {
+    /// Polls readable once the import is done (made, failed or skipped).
+    pub fn wake_fd(&self) -> std::os::fd::RawFd {
+        use std::os::fd::AsRawFd;
+        self.wake.as_raw_fd()
+    }
+
+    pub fn desc(&self) -> &DmabufDesc {
+        &self.desc
+    }
+
+    /// Whether [`land`](Self::land) has a result.
+    pub fn landed(&self) -> bool {
+        matches!(*lock(&self.job), JobState::Landed(_))
+    }
+
+    /// The imported texture, bound on `gfx` (its context current), once the image exists;
+    /// `None` while it is still being made (and after it was taken).
+    pub fn land(&mut self, gfx: &Gfx) -> Option<Result<ImportedTex, String>> {
+        let r = {
+            let mut s = lock(&self.job);
+            if !matches!(*s, JobState::Landed(_)) {
+                return None;
+            }
+            match std::mem::replace(&mut *s, JobState::Taken) {
+                JobState::Landed(r) => r,
+                _ => unreachable!("checked above"),
+            }
+        };
+        Some(r.and_then(|SendImage(image)| gfx.bind_dmabuf_image(image, &self.desc)))
+    }
+}
+
+impl Drop for PendingImport {
+    fn drop(&mut self) {
+        let was = std::mem::replace(&mut *lock(&self.job), JobState::Cancelled);
+        if let JobState::Landed(Ok(SendImage(image))) = was {
+            free_image_off_thread(image);
+        }
+    }
+}
+
 /// An EGL extension function, looked up once per process.
 fn proc(cell: &'static OnceLock<usize>, gfx: &Gfx, name: &str) -> Option<usize> {
     let p = *cell.get_or_init(|| {
@@ -287,71 +534,61 @@ impl Gfx {
         })
     }
 
-    /// Import a dmabuf as a `GL_TEXTURE_2D` on this context, once:
-    /// `eglCreateImage(EGL_LINUX_DMA_BUF_EXT)` with the modifier, then
-    /// `glEGLImageTargetTexture2DOES`. The fds are closed afterwards (the image holds its own
-    /// reference). Validate `{fourcc, modifier}` first (`worker::dmabuf::validate_modifier`).
+    /// Start importing a dmabuf as a `GL_TEXTURE_2D` on this context. Its `EGLImage`
+    /// (`eglCreateImage(EGL_LINUX_DMA_BUF_EXT)` with the modifier) is made on the
+    /// `lia-egl-import` thread, never the caller's: on NVIDIA it takes the kernel driver's
+    /// global resource-manager lock and sleeps on it while another process allocates or frees,
+    /// 0.2–4 ms per slot, three slots on every scene create and resize. Once the import's
+    /// [`wake_fd`](PendingImport::wake_fd) polls readable, [`PendingImport::land`] binds the
+    /// image to a texture (`glEGLImageTargetTexture2DOES`) on the caller's context. The fds are
+    /// closed once the image exists (it holds its own reference). Validate `{fourcc, modifier}`
+    /// first (`worker::dmabuf::validate_modifier`).
     pub fn import_dmabuf(
         &self,
         desc: &DmabufDesc,
         fds: Vec<OwnedFd>,
-    ) -> Result<ImportedTex, String> {
-        static TARGET: OnceLock<usize> = OnceLock::new();
-        type TargetFn = unsafe extern "system" fn(u32, *mut c_void);
-        let Some(target) = proc(&TARGET, self, "glEGLImageTargetTexture2DOES") else {
-            return Err("glEGLImageTargetTexture2DOES missing (GL_OES_EGL_image)".into());
-        };
+    ) -> Result<PendingImport, String> {
         let n = desc.planes.len();
         if n == 0 || n > 4 || fds.len() < n {
             return Err(format!("dmabuf with {n} planes and {} fds", fds.len()));
         }
-        use std::os::fd::AsRawFd;
-        let mut a: Vec<egl::Attrib> = vec![
-            egl::WIDTH as egl::Attrib,
-            desc.w as egl::Attrib,
-            egl::HEIGHT as egl::Attrib,
-            desc.h as egl::Attrib,
-            LINUX_DRM_FOURCC,
-            desc.fourcc as egl::Attrib,
-        ];
-        for (i, p) in desc.planes.iter().enumerate() {
-            let k = PLANE_ATTRS[i];
-            a.extend_from_slice(&[
-                k[0],
-                fds[i].as_raw_fd() as egl::Attrib,
-                k[1],
-                p.offset as egl::Attrib,
-                k[2],
-                p.stride as egl::Attrib,
-                k[3],
-                (desc.modifier & 0xffff_ffff) as egl::Attrib,
-                k[4],
-                (desc.modifier >> 32) as egl::Attrib,
-            ]);
-        }
-        a.push(egl::ATTRIB_NONE);
-        let (egl, display, _) = self.egl_parts();
-        let image = egl
-            .create_image(
-                display,
-                unsafe { egl::Context::from_ptr(egl::NO_CONTEXT) },
-                LINUX_DMA_BUF,
-                unsafe { egl::ClientBuffer::from_ptr(std::ptr::null_mut()) },
-                &a,
-            )
-            .map_err(|e| {
-                format!(
-                    "eglCreateImage(EGL_LINUX_DMA_BUF_EXT) {}x{} fourcc {:#x} modifier {:#018x}: {e}",
-                    desc.w, desc.h, desc.fourcc, desc.modifier
-                )
-            })?;
-        drop(fds);
-        let image = EglImage { display, image };
+        let wake = Arc::new(eventfd()?);
+        let job = Arc::new(Mutex::new(JobState::Queued));
+        let (_, display, _) = self.egl_parts();
+        start_import(ImportReq {
+            job: job.clone(),
+            wake: wake.clone(),
+            display,
+            desc: desc.clone(),
+            fds,
+            // The caller's `Gfx` holds the display: this epoch is the display's own.
+            epoch: super::egl::display_epoch(),
+        });
+        Ok(PendingImport {
+            job,
+            wake,
+            desc: desc.clone(),
+            _keep: self.keep_alive(),
+        })
+    }
+
+    /// Make `image` a `GL_TEXTURE_2D` of this context (`glEGLImageTargetTexture2DOES`).
+    fn bind_dmabuf_image(&self, image: EglImage, desc: &DmabufDesc) -> Result<ImportedTex, String> {
+        static TARGET: OnceLock<usize> = OnceLock::new();
+        type TargetFn = unsafe extern "system" fn(u32, *mut c_void);
+        let Some(target) = proc(&TARGET, self, "glEGLImageTargetTexture2DOES") else {
+            free_image_off_thread(image);
+            return Err("glEGLImageTargetTexture2DOES missing (GL_OES_EGL_image)".into());
+        };
         let gl = &self.gl;
         let tex = unsafe {
-            let id = gl
-                .create_texture()
-                .map_err(|e| format!("glGenTextures: {e}"))?;
+            let id = match gl.create_texture() {
+                Ok(id) => id,
+                Err(e) => {
+                    free_image_off_thread(image);
+                    return Err(format!("glGenTextures: {e}"));
+                }
+            };
             gl.bind_texture(glow::TEXTURE_2D, Some(id));
             for (k, v) in [
                 (glow::TEXTURE_MIN_FILTER, glow::LINEAR),
@@ -364,16 +601,16 @@ impl Gfx {
             std::mem::transmute::<usize, TargetFn>(target)(glow::TEXTURE_2D, image.as_ptr());
             let err = gl.get_error();
             gl.bind_texture(glow::TEXTURE_2D, None);
-            let tex = Tex {
+            if err != glow::NO_ERROR {
+                gl.delete_texture(id);
+                free_image_off_thread(image);
+                return Err(format!("glEGLImageTargetTexture2DOES: GL error {err:#x}"));
+            }
+            Tex {
                 id,
                 w: desc.w,
                 h: desc.h,
-            };
-            if err != glow::NO_ERROR {
-                gl.delete_texture(id);
-                return Err(format!("glEGLImageTargetTexture2DOES: GL error {err:#x}"));
             }
-            tex
         };
         Ok(ImportedTex {
             tex,

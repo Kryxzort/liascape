@@ -409,6 +409,12 @@ pub struct SceneStats {
     pub pointer_jumps: u64,
     /// The last `Rate` sent (0 = none yet).
     pub rate_sent: f64,
+    /// Slot imports on their way (`lia-egl-import`; their frames wait for them).
+    pub imports_pending: usize,
+    /// Imports dropped before they landed: stale (a newer export or worker) or torn down.
+    pub imports_dropped: u64,
+    /// The longest the loop spent on one slot's import (its start, or its bind), ms.
+    pub import_loop_ms: f32,
 }
 
 pub struct SceneSource {
@@ -1067,7 +1073,7 @@ impl SceneSource {
             Some((slot, _, _, generation)) => {
                 self.rings.retain(|r| r.generation == generation);
                 for r in &mut self.rings {
-                    r.retain_slots(&[slot]);
+                    self.stats.imports_dropped += r.retain_slots(&[slot]) as u64;
                 }
             }
             None => self.rings.clear(), // nothing shown (the preview, or nothing)
@@ -1482,6 +1488,30 @@ impl SceneSource {
         }
     }
 
+    /// Bind the current generation's imports whose images exist (`landing`: some had, when the
+    /// context was made current for this update). An older generation's still on their way are
+    /// dropped: its frames went with its worker (`Latch::forget_worker`), none can latch.
+    fn land_imports(&mut self, gfx: &Gfx, landing: bool) {
+        let generation = self.latch.generation();
+        let mut landed = Ok(None);
+        for r in &mut self.rings {
+            if r.generation != generation {
+                self.stats.imports_dropped += r.cancel_pending(&[]) as u64;
+            } else if landing {
+                landed = r.land(gfx);
+                self.stats.import_loop_ms = self.stats.import_loop_ms.max(r.loop_ms());
+            }
+        }
+        match landed {
+            Ok(Some(d)) => {
+                self.size = Some((d.w, d.h));
+                self.format = Some((d.fourcc, d.modifier));
+            }
+            Ok(None) => {}
+            Err(e) => self.fail(e),
+        }
+    }
+
     fn on_message(&mut self, gfx: &Gfx, now: Instant, m: FromWorker, fds: Vec<OwnedFd>) {
         match m {
             FromWorker::Hello { sync, .. } => self.sync = Some(sync),
@@ -1519,11 +1549,29 @@ impl SceneSource {
                     .iter_mut()
                     .find(|r| r.generation == generation)
                     .unwrap();
-                match ring.import(gfx, slot, &desc, fds, &table) {
-                    Ok(()) => {
-                        self.size = Some((w, h));
-                        self.format = Some((fourcc, modifier));
-                    }
+                // An older export's imports still on their way are stale — the worker renders
+                // into the new set only — unless a queued frame is in that slot: a load's only
+                // frame may be (one tick until the first latch), and dropping its import would
+                // leave the scene never ready. Its imported slots keep showing. Guards:
+                // `tests/scene.rs::a_stale_import_after_a_resize_is_dropped`,
+                // `a_resize_during_the_first_imports_still_loads`.
+                if let Some((_, _, _, slots)) = &self.latest_set {
+                    let mut keep = slots.clone();
+                    keep.extend(self.latch.queued_slots());
+                    self.stats.imports_dropped += ring.cancel_pending(&keep) as u64;
+                }
+                // The image is made off the loop (`lia-egl-import`); its slot's frames wait
+                // for it, and its fd wakes the loop once it exists (a stepped loop too).
+                // Guard: `tests/scene.rs::a_slow_dmabuf_import_never_blocks_the_loop`.
+                let r = ring.import(gfx, slot, &desc, fds, &table);
+                self.stats.import_loop_ms = self.stats.import_loop_ms.max(ring.loop_ms());
+                match r {
+                    Ok(fd) => epoll_ctl_ev(
+                        &self.wake,
+                        libc::EPOLL_CTL_ADD,
+                        fd,
+                        (libc::EPOLLIN | libc::EPOLLONESHOT) as u32,
+                    ),
                     Err(e) => self.fail(e),
                 }
             }
@@ -2290,7 +2338,7 @@ impl SceneSource {
             && slots.contains(&l.slot)
             && let Some(r) = self.rings.iter_mut().find(|r| r.generation == *g)
         {
-            r.retain_slots(slots);
+            self.stats.imports_dropped += r.retain_slots(slots) as u64;
         }
         if let Some(h) = self.host.as_mut() {
             h.set_resume_position(l.t);
@@ -2496,6 +2544,7 @@ impl SceneSource {
                 .current()
                 .and_then(|c| self.rings.iter().find(|r| r.generation == c.3))
                 .map_or(0, ImportedRing::len),
+            imports_pending: self.rings.iter().map(ImportedRing::pending).sum(),
             ..self.stats
         }
     }
@@ -2586,6 +2635,10 @@ impl SceneSource {
         // The worker process's own CPU, cumulative (two probes give a
         // rate) — whole and per thread name (`lia-scene-audio`, PipeWire's `data-loop.0`, LWE's).
         v["cpu"] = json!(self.pid().and_then(proc_cpu));
+        // The frame imports (`lia-egl-import`): on their way, dropped stale, the loop's share.
+        v["imports_pending"] = json!(st.imports_pending);
+        v["imports_dropped"] = json!(st.imports_dropped);
+        v["import_loop_ms"] = json!(st.import_loop_ms);
         // The GPU budget and the VRAM guard.
         v["fps_demand"] = json!(self.demand_hz);
         // the system fonts its text shows with another family (its last `Ready`; null before one)
@@ -2667,8 +2720,11 @@ impl Source for SceneSource {
         if let Some(h) = self.host.as_mut() {
             evs.extend(h.poll_io(now, host_io));
         }
+        // An import that lands after this look waits for the next update (its fd wakes it).
+        let landing = self.rings.iter().any(ImportedRing::landed);
         let gl = !evs.is_empty()
             || self.latch.queued() > 0
+            || landing
             || self.preview_wanted
             || self.preview.is_some()
             || self.preview_dying.is_some();
@@ -2686,6 +2742,7 @@ impl Source for SceneSource {
         for ev in evs {
             self.on_event(gfx, now, ev);
         }
+        self.land_imports(gfx, landing);
         // A meter that is off (the path's measurement was capped) comes back on once the path's
         // measurement isn't capped any more — another source of the path adopted a seed with
         // more room, or this one now measures a path whose learner was replaced. Asked at most
@@ -2703,8 +2760,13 @@ impl Source for SceneSource {
         if self.preview_wanted || self.preview.is_some() || self.preview_dying.is_some() {
             changed |= self.update_preview(gfx);
         }
+        let generation = self.latch.generation();
+        let ring = self.rings.iter().find(|r| r.generation == generation);
         if self.latch_allowed()
-            && let Some(mut l) = self.latch.latch(|| gfx.native_fence().ok())
+            && let Some(mut l) = self.latch.latch(
+                move |slot| ring.is_some_and(|r| r.ready(slot)),
+                || gfx.native_fence().ok(),
+            )
         {
             // The latch took it because its fence has signalled: the frame is complete, and an
             // `eglWaitSync` on it (the spike's "free safety net") is no wait but not free

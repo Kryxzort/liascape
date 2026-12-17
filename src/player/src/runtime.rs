@@ -450,10 +450,10 @@ thread_local! {
 /// accounting on, the time the calling thread spent asleep in it (wall − CPU − runnable
 /// wait) is added to the running stretch's `driver_blocked`, which the `loop` probe's
 /// `max_busy_self_ms` leaves out. **Only** for calls the driver can block in for reasons
-/// outside the player: a dmabuf import (`eglCreateImage` + `glEGLImageTargetTexture2DOES`),
-/// whose resource-manager ioctls take NVIDIA's one global lock (`rmapiLockAcquire`, an
-/// rwsem shared by every process on the GPU) and sleep on it while another process
-/// allocates or frees — 0.2–4 ms per slot, measured as the loop thread's off-CPU stacks.
+/// outside the player: a dmabuf import's bind (`glEGLImageTargetTexture2DOES`; its
+/// `eglCreateImage` runs on `lia-egl-import`, `gfx::dmabuf::PendingImport`), whose
+/// resource-manager ioctls take NVIDIA's one global lock (`rmapiLockAcquire`, an rwsem
+/// shared by every process on the GPU) and sleep on it while another process allocates or frees — 0.2–4 ms per slot, measured as the loop thread's off-CPU stacks.
 /// The CPU it spends still counts, and so does everything else.
 pub(crate) fn driver_call<R>(f: impl FnOnce() -> R) -> R {
     if !accounting() {

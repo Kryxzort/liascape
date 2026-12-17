@@ -11,18 +11,22 @@ fences both ways. The compositor latches only the newest frame whose acquire fen
 
 - `export_dmabuf` (`eglCreateImage(GL_TEXTURE_2D)` → `eglExportDMABUFImage*MESA`; one fd per plane even when NVIDIA
   returns the same fd twice; the image is kept with the slot). `import_dmabuf` (`EGL_LINUX_DMA_BUF_EXT` with the
-  modifier per plane, then `glEGLImageTargetTexture2DOES` on a fresh texture; the fds are closed after, the image
-  holds its own reference). `native_fence()` flushes before `eglDupNativeFenceFDANDROID` and never waits.
+  modifier per plane, made on the `lia-egl-import` thread; `PendingImport::land` then binds it to a fresh texture
+  with `glEGLImageTargetTexture2DOES` on the loop's context; the fds are closed once the image exists, it holds its
+  own reference). `native_fence()` flushes before `eglDupNativeFenceFDANDROID` and never waits.
   Extension entry points are looked up once per process.
 - **Destroying an import never runs on the loop** (`free_image_off_thread`, thread `lia-egl-free`). On NVIDIA an
   image's `eglDestroyImage` frees through the kernel driver's resource manager, whose ioctls all take one global lock
   shared by every process on the GPU: while another process allocates, the destroy sleeps — 0.2–1.4 ms per image,
   and a dying scene has 3–6. A destroy queued before an `eglTerminate` is skipped (`DISPLAY_EPOCH`: the terminate
   freed it and the handle may name another image now).
-- **The import stays on the loop** and sleeps on the same lock (0.2–4 ms per slot under contention; 3 slots on
-  create and on every resize). It runs inside `runtime::driver_call`, so the `loop` probe reports those sleeps as
-  `driver_blocked_ms` apart from the loop's own time. Moving it off would need an async import with the ring's frames
-  deferred until it lands.
+- **Making an import's image never runs on the loop** (`lia-egl-import`, one thread, imports in order): it sleeps on
+  the same lock (0.2–4 ms per slot under contention; 3 slots on create and on every resize). `eglCreateImage` with
+  `EGL_LINUX_DMA_BUF_EXT` takes no context (the extension requires `EGL_NO_CONTEXT`) and EGL entry points are
+  thread-safe, so any thread may make it; it runs under the display lifecycle lock and is skipped when the display was
+  terminated since it started. Its eventfd wakes the loop once it exists; only the bind
+  (`glEGLImageTargetTexture2DOES`) runs on the loop, inside `runtime::driver_call`. Dropping a `PendingImport`
+  cancels it: never made if it hadn't started, else destroyed off the loop.
 - `validate_modifier` refuses a modifier the display can't sample as `GL_TEXTURE_2D` — absent, or external-only
   (LINEAR on NVIDIA). An empty modifier table (no query extension) lets the import decide.
 
@@ -45,8 +49,9 @@ worker lifetime (0, 1, 2, then 3… for a re-export) so a later ring can't be co
 
 ## Compositor side
 
-- `ImportedRing {generation}` holds one worker process's slots. `Latch::latch` picks the newest queued frame whose
-  fd polls readable (no fd = fdpoll = ready), releases older queued ones without a fence (never sampled), and
+- `ImportedRing {generation}` holds one worker process's slots and the imports on their way. `Latch::latch` picks
+  the newest queued frame whose slot's texture exists (`ImportedRing::ready`: imported, and no newer import of that
+  slot id on its way) and whose fd polls readable (no fd = fdpoll = ready), releases older queued ones without a fence (never sampled), and
   releases the previously latched slot with a fresh release fence that orders after every draw that sampled it.
   Nothing ready → the previous frame stays (`stale_reuses`), never black, never a wait. No `eglWaitSync` on a fence
   that already polls readable: the spike's "free safety net" cost ~10 syscalls and a semaphore ioctl per frame on
@@ -60,7 +65,10 @@ worker lifetime (0, 1, 2, then 3… for a re-export) so a later ring can't be co
   behind (never a burst).
 - A `resize` re-exports a new ring into the same generation; once a frame of the new set latched, the other slots
   go (`ImportedRing::retain_slots`). A dmabuf lives while anyone holds it, so the old ring's memory stays until then
-  and the texture is never `None` in between.
+  and the texture is never `None` in between. An older set's imports still on their way when a new set arrives are
+  dropped (`imports_dropped`), as are an older generation's: their frames could show only until the new set's first.
+  One a queued frame is in stays: before the first latch the source sends one tick, so a scene resized during its
+  first imports has only that frame to load with.
 
 `scene::cover_size(native, demand)` = the smallest aspect-kept size covering the demand on both axes, never above
 native, long edge ≤ 4096.

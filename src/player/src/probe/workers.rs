@@ -4,8 +4,10 @@
 //! sync (fence|fdpoll), fourcc, modifier, size (export), native, max_size (the demand),
 //! fps_target, fps_actual (frames latched in the last second), paused, stepped, ready,
 //! scene_time, latched_t, latched, stale_reuses, queued, ticks_sent, frames_received,
-//! resizes, buffer_sets, spawns, rings, last_error}` + `reaping` (stopped workers not
-//! reaped yet) + `images_freeing` (EGLImages of dropped imports not destroyed yet).
+//! resizes, buffer_sets, spawns, rings, imports_pending, imports_dropped, import_loop_ms (the
+//! longest the loop spent on one slot's dmabuf import), last_error}` + `reaping` (stopped workers
+//! not reaped yet) + `images_freeing` (EGLImages of dropped imports not destroyed yet) +
+//! `images_importing` (dmabuf imports on `lia-egl-import` not made yet).
 //! `fps_target` is the effective rate (min(demand, the GPU budget's cap)),
 //! plus `fps_demand`, `gpu_ms_p50`/`gpu_ms_p95` (the worker's GL_TIME_ELAPSED over 2 s),
 //! `throttle {cap, demand, since_ms}` (null = unthrottled) and `vram_stopped {used_mib,
@@ -47,5 +49,7 @@ pub fn workers(rt: &mut Runtime, args: &Value) -> Result<Value, ApiError> {
         "reaping": crate::worker::reap::pending(),
         // Imported frames' EGLImages queued for the `lia-egl-free` thread.
         "images_freeing": crate::gfx::dmabuf::images_pending_free(),
+        // Frame imports on the `lia-egl-import` thread whose EGLImage isn't made yet.
+        "images_importing": crate::gfx::dmabuf::imports_in_flight(),
     }))
 }

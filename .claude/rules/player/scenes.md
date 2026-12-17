@@ -99,8 +99,12 @@ Walkthroughs: `docs/player/modules/scene-worker.md`, `docs/player/modules/scene-
   `tests/scene.rs::scene_frame_is_opaque`, `scene_texture_holds_image_top_at_t0`.
 - Refuse external-only modifiers (LINEAR on NVIDIA) and displays lacking dmabuf import, native fence sync
   or wait sync — there is no CPU-copy path. Guard: `external_only_modifier_is_refused`.
-- Destroy imported `EglImage`s via `free_image_off_thread`, never on the loop (NVIDIA's global RM lock).
-  Imports stay on the loop inside `runtime::driver_call` so their sleeps are accounted apart.
+- Destroy imported `EglImage`s via `free_image_off_thread` and make them on `lia-egl-import` (`Gfx::import_dmabuf`),
+  never on the loop (NVIDIA's global RM lock); only the bind runs there, inside `runtime::driver_call`. Latch a frame
+  only once its slot's import landed (`ImportedRing::ready`); drop a stale one (an older set or generation, a
+  teardown) unmade, never one a queued frame is in. Guards: `a_frame_waits_for_its_slots_import`,
+  `tests/scene.rs::a_slow_dmabuf_import_never_blocks_the_loop`, `a_stale_import_after_a_resize_is_dropped`,
+  `a_resize_during_the_first_imports_still_loads`, `teardown_cancels_imports_on_their_way`.
 - After a restart, `Latch::forget_worker()` keeps the shown frame but never releases it (the new worker
   never had that slot). Keep slot ids unique per worker lifetime. Guards:
   `forget_worker_keeps_the_frame_and_never_releases_it`, `tests/scene.rs::killed_worker_keeps_last_frame`,

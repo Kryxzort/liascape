@@ -6,9 +6,10 @@
 //! the previous one stays, never black, never a block.
 
 use std::collections::VecDeque;
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, OwnedFd, RawFd};
+use std::time::Instant;
 
-use crate::gfx::dmabuf::{DmabufDesc, ImportedTex};
+use crate::gfx::dmabuf::{DmabufDesc, ImportedTex, PendingImport};
 use crate::gfx::{Gfx, Tex};
 
 /// Refuse a `{fourcc, modifier}` this display can't sample as `GL_TEXTURE_2D`: absent from
@@ -36,10 +37,15 @@ pub fn validate_modifier(fourcc: u32, modifier: u64, table: &[(u64, bool)]) -> R
 }
 
 /// One worker process's ring, imported once per slot (`Buffer` messages). `generation` = the
-/// worker generation it belongs to ([`Latch::generation`]).
+/// worker generation it belongs to ([`Latch::generation`]). An import is made off the loop
+/// ([`Gfx::import_dmabuf`]) and its slot is [`ready`](Self::ready) only once it [`land`](Self::land)ed:
+/// a frame never latches before its texture exists.
 pub struct ImportedRing {
     pub generation: u32,
     slots: Vec<(u8, ImportedTex)>,
+    pending: Vec<(u8, PendingImport)>,
+    /// The longest the caller's thread spent on one slot's import (its start, or its bind), ms.
+    loop_ms: f32,
 }
 
 impl ImportedRing {
@@ -47,10 +53,14 @@ impl ImportedRing {
         ImportedRing {
             generation,
             slots: Vec::new(),
+            pending: Vec::new(),
+            loop_ms: 0.0,
         }
     }
 
-    /// Validate against `table` and import `slot` (a re-sent slot id replaces the old one).
+    /// Validate against `table` and start importing `slot`; returns the fd that polls readable
+    /// once the image exists (watch it, then [`land`](Self::land)). A re-sent slot id replaces
+    /// the old one: its frames wait for the new import, and one still on its way is dropped.
     pub fn import(
         &mut self,
         gfx: &Gfx,
@@ -58,19 +68,80 @@ impl ImportedRing {
         desc: &DmabufDesc,
         fds: Vec<OwnedFd>,
         table: &[(u64, bool)],
-    ) -> Result<(), String> {
+    ) -> Result<RawFd, String> {
         validate_modifier(desc.fourcc, desc.modifier, table)?;
-        // The import's sleeps are NVIDIA's global resource-manager lock.
-        let t = crate::runtime::driver_call(|| gfx.import_dmabuf(desc, fds))?;
-        self.slots.retain(|(s, _)| *s != slot);
-        self.slots.push((slot, t));
-        Ok(())
+        let t = Instant::now();
+        let p = gfx.import_dmabuf(desc, fds)?;
+        self.took(t);
+        let fd = p.wake_fd();
+        self.pending.retain(|(s, _)| *s != slot);
+        self.pending.push((slot, p));
+        Ok(fd)
+    }
+
+    /// Bind every import whose image exists to a texture on `gfx` (its context current).
+    /// Returns the last one bound's layout (`None` = none landed); an import that failed is the
+    /// error.
+    pub fn land(&mut self, gfx: &Gfx) -> Result<Option<DmabufDesc>, String> {
+        let mut last = None;
+        let mut i = 0;
+        while i < self.pending.len() {
+            if !self.pending[i].1.landed() {
+                i += 1;
+                continue;
+            }
+            let (slot, mut p) = self.pending.remove(i);
+            let t = Instant::now();
+            // `glEGLImageTargetTexture2DOES` can sleep on the driver's global lock too.
+            let r = crate::runtime::driver_call(|| p.land(gfx));
+            self.took(t);
+            let Some(r) = r else { continue };
+            self.slots.retain(|(s, _)| *s != slot);
+            self.slots.push((slot, r?));
+            last = Some(p.desc().clone());
+        }
+        Ok(last)
+    }
+
+    fn took(&mut self, t: Instant) {
+        self.loop_ms = self.loop_ms.max(t.elapsed().as_secs_f32() * 1e3);
+    }
+
+    /// Whether an import is waiting for [`land`](Self::land).
+    pub fn landed(&self) -> bool {
+        self.pending.iter().any(|(_, p)| p.landed())
+    }
+
+    /// Whether a frame in `slot` can show: its texture exists and no newer import replaces it.
+    pub fn ready(&self, slot: u8) -> bool {
+        self.slots.iter().any(|(s, _)| *s == slot) && !self.pending.iter().any(|(s, _)| *s == slot)
+    }
+
+    /// Imports on their way.
+    pub fn pending(&self) -> usize {
+        self.pending.len()
+    }
+
+    /// Drop every import on its way whose slot is not in `keep` (stale: a newer export, a
+    /// dropped ring); returns how many. One not made yet never is, one made is destroyed off
+    /// the loop.
+    pub fn cancel_pending(&mut self, keep: &[u8]) -> usize {
+        let n = self.pending.len();
+        self.pending.retain(|(s, _)| keep.contains(s));
+        n - self.pending.len()
     }
 
     /// Drop every slot not in `keep` (a re-export's older slots, once a frame of the new
-    /// set latched — the worker never names them again).
-    pub fn retain_slots(&mut self, keep: &[u8]) {
+    /// set latched — the worker never names them again), imported or on its way; returns how
+    /// many imports on their way went.
+    pub fn retain_slots(&mut self, keep: &[u8]) -> usize {
         self.slots.retain(|(s, _)| keep.contains(s));
+        self.cancel_pending(keep)
+    }
+
+    /// The longest the loop spent on one slot's import, ms.
+    pub fn loop_ms(&self) -> f32 {
+        self.loop_ms
     }
 
     pub fn tex(&self, slot: u8) -> Option<&Tex> {
@@ -172,15 +243,20 @@ impl Latch {
         });
     }
 
-    /// Latch the newest queued frame whose fence has signalled (no fence = ready). Older
-    /// queued frames are released without a fence (never sampled; the worker's own context
-    /// orders its next render after them); the previously latched slot is released with
-    /// `release_fence()` — created right now, so it orders after every draw that sampled it.
-    /// `None` = nothing new (the current frame stays).
-    pub fn latch(&mut self, mut release_fence: impl FnMut() -> Option<OwnedFd>) -> Option<Latched> {
-        let ready = (0..self.queued.len())
-            .rev()
-            .find(|&i| self.queued[i].acquire.as_ref().is_none_or(signalled));
+    /// Latch the newest queued frame whose slot is `imported` (its texture exists: the import
+    /// is made off the loop, [`ImportedRing::ready`]) and whose fence has signalled (no fence =
+    /// ready). Older queued frames are released without a fence (never sampled; the worker's
+    /// own context orders its next render after them); the previously latched slot is released
+    /// with `release_fence()` — created right now, so it orders after every draw that sampled
+    /// it. `None` = nothing new (the current frame stays).
+    pub fn latch(
+        &mut self,
+        imported: impl Fn(u8) -> bool,
+        mut release_fence: impl FnMut() -> Option<OwnedFd>,
+    ) -> Option<Latched> {
+        let ready = (0..self.queued.len()).rev().find(|&i| {
+            imported(self.queued[i].slot) && self.queued[i].acquire.as_ref().is_none_or(signalled)
+        });
         let Some(i) = ready else {
             if !self.queued.is_empty() {
                 self.stats.stale_reuses += 1;
@@ -245,6 +321,11 @@ impl Latch {
         self.queued.len()
     }
 
+    /// The slots queued frames are in.
+    pub fn queued_slots(&self) -> impl Iterator<Item = u8> + '_ {
+        self.queued.iter().map(|q| q.slot)
+    }
+
     pub fn stats(&self) -> LatchStats {
         self.stats
     }
@@ -293,7 +374,7 @@ mod tests {
     #[test]
     fn latch_takes_newest_signalled_and_releases_the_rest() {
         let mut l = Latch::new();
-        assert!(l.latch(|| None).is_none());
+        assert!(l.latch(|_| true, || None).is_none());
         assert_eq!(
             l.stats().stale_reuses,
             0,
@@ -303,10 +384,10 @@ mod tests {
         let (r0, w0) = fence();
         l.push(0, 1, 0.0, Some(r0));
         // Unsignalled: nothing latched, never waited for.
-        assert!(l.latch(|| None).is_none());
+        assert!(l.latch(|_| true, || None).is_none());
         assert_eq!(l.stats().stale_reuses, 1);
         signal(&w0);
-        let got = l.latch(|| None).unwrap();
+        let got = l.latch(|_| true, || None).unwrap();
         assert_eq!((got.slot, got.seq), (0, 1));
         assert!(
             got.acquire.is_some(),
@@ -326,7 +407,7 @@ mod tests {
         signal(&w2);
         let (rf, _wf) = fence();
         let mut rf = Some(rf);
-        let got = l.latch(|| rf.take()).unwrap();
+        let got = l.latch(|_| true, || rf.take()).unwrap();
         assert_eq!((got.slot, got.seq), (2, 3));
         let rel = l.take_releases();
         assert_eq!(rel.len(), 2);
@@ -347,14 +428,36 @@ mod tests {
 
         // fdpoll frames (no fence) are ready at once.
         l.push(1, 5, 0.4, None);
-        assert_eq!(l.latch(|| None).unwrap().seq, 5);
+        assert_eq!(l.latch(|_| true, || None).unwrap().seq, 5);
+    }
+
+    #[test]
+    fn a_frame_waits_for_its_slots_import() {
+        let mut l = Latch::new();
+        // Slot 1's import hasn't landed: its newer frame waits, slot 0's older one shows.
+        l.push(0, 1, 0.0, None);
+        l.push(1, 2, 0.1, None);
+        let got = l.latch(|s| s != 1, || None).unwrap();
+        assert_eq!((got.slot, got.seq), (0, 1));
+        assert_eq!(l.queued(), 1, "slot 1's frame stays queued, never dropped");
+        assert!(
+            l.latch(|s| s != 1, || None).is_none(),
+            "nothing new until it lands"
+        );
+        assert_eq!(
+            l.current().map(|c| c.1),
+            Some(1),
+            "the previous frame stays"
+        );
+        let got = l.latch(|_| true, || None).unwrap();
+        assert_eq!((got.slot, got.seq), (1, 2));
     }
 
     #[test]
     fn forget_worker_keeps_the_frame_and_never_releases_it() {
         let mut l = Latch::new();
         l.push(0, 1, 0.0, None);
-        l.latch(|| None).unwrap();
+        l.latch(|_| true, || None).unwrap();
         l.push(1, 2, 0.1, None);
         l.forget_worker();
         assert_eq!(l.queued(), 0, "the dead worker's queued frames are gone");
@@ -362,7 +465,7 @@ mod tests {
         assert_eq!(l.generation(), 1);
         l.push(0, 3, 0.2, None);
         let got = l
-            .latch(|| panic!("no release fence for a foreign slot"))
+            .latch(|_| true, || panic!("no release fence for a foreign slot"))
             .unwrap();
         assert_eq!((got.seq, got.generation), (3, 1));
         assert!(l.take_releases().is_empty());

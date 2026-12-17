@@ -128,8 +128,9 @@ Loop busy per switch with the render worker on (release, warm): median 0.3–0.4
 made on an `lia-open` thread and the render context lives on an `lia-render` lane ([sources.md](sources.md)).
 Synchronous loop stretches ≥ 50 ms log `loop.long_busy` (debug). With `probe loop {"account": true}` each stretch
 also reads the loop thread's CPU clock, run delay and context switches: `own_ms` = wall minus time runnable
-without a core, `self_ms` = `own_ms` minus `driver_blocked_ms` (sleeps inside `runtime::driver_call`, i.e. dmabuf
-imports waiting on NVIDIA's global resource-manager lock held by another process).
+without a core, `self_ms` = `own_ms` minus `driver_blocked_ms` (sleeps inside `runtime::driver_call`, i.e. a dmabuf
+import's bind waiting on NVIDIA's global resource-manager lock held by another process; its `eglCreateImage` runs off
+the loop).
 
 ## Memory (`mem.rs`)
 

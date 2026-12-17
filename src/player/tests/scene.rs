@@ -15,7 +15,7 @@ use liascape_player::gfx::{Gfx, Tex};
 use liascape_player::scene::fonts::StandIn;
 use liascape_player::scene::synthetic::{MARKER, PROBE, Pattern, SyntheticSpec, grad_rgb, marker_rgb};
 use liascape_player::sources::Source;
-use liascape_player::sources::scene::{SceneOpts, SceneSource};
+use liascape_player::sources::scene::{OutputDemand, SceneOpts, SceneSource};
 use liascape_player::worker::RestartBudget;
 
 static GPU: Mutex<()> = Mutex::new(());
@@ -446,6 +446,218 @@ fn restart_replaces_ring_after_first_new_frame() {
     );
     check_frame(&gfx, src.texture().unwrap(), seq).unwrap();
     assert_ne!(src.pid(), Some(pid));
+}
+
+/// Drive `src` until `stop`, checking every latched frame whole; returns the longest single
+/// `update` (the loop's stretch for this source).
+fn run_timed(
+    gfx: &Gfx,
+    src: &mut SceneSource,
+    limit: Duration,
+    mut stop: impl FnMut(&mut SceneSource) -> bool,
+) -> Duration {
+    let mut longest = Duration::ZERO;
+    let end = Instant::now() + limit;
+    while Instant::now() < end && !stop(src) {
+        let mut p = libc::pollfd {
+            fd: src.wake_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        unsafe { libc::poll(&mut p, 1, 1) };
+        let t = Instant::now();
+        let changed = src.update(gfx);
+        longest = longest.max(t.elapsed());
+        assert!(src.error().is_none(), "scene error: {:?}", src.error());
+        if changed && let Some(seq) = src.latched_seq() {
+            // A latched frame always has its slot's texture: never one before its image.
+            let tex = src.texture().expect("a latched frame's texture");
+            check_frame(gfx, tex, seq).unwrap();
+        }
+    }
+    longest
+}
+
+/// NVIDIA's global driver lock holds a dmabuf import 0.2–4 ms per slot under contention (more
+/// while a game loads); the loop never waits for it. Stand-in: every import held 300 ms.
+#[test]
+fn a_slow_dmabuf_import_never_blocks_the_loop() {
+    let _g = gpu_lock();
+    let Some(gfx) = common::headless_gl() else {
+        return;
+    };
+    let delay = Duration::from_millis(300);
+    liascape_player::gfx::dmabuf::set_import_delay(delay);
+    let mut src = open(&gfx, "slow-import", &spec(Pattern::FrameIndex));
+    let longest = run_timed(&gfx, &mut src, Duration::from_secs(20), |s| {
+        s.stats().latched >= 10
+    });
+    assert!(src.stats().latched >= 10, "{:?}", src.stats());
+    assert!(
+        longest < delay / 3,
+        "an update took {longest:?} with imports held {delay:?}: the loop waited for one"
+    );
+}
+
+/// Every import made or skipped and every dropped one's image destroyed, within 5 s.
+fn imports_settle() -> bool {
+    use liascape_player::gfx::dmabuf::{images_pending_free, imports_in_flight};
+    let end = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < end {
+        if imports_in_flight() == 0 && images_pending_free() == 0 {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    false
+}
+
+/// One output's demand: the size the scene's ring is exported at.
+fn demand(w: u32, h: u32) -> Vec<OutputDemand> {
+    vec![OutputDemand {
+        name: "out:T".into(),
+        width: w,
+        height: h,
+        refresh_hz: 60.0,
+        scene_fps: 0.0,
+    }]
+}
+
+/// A resize while an export's imports are still on their way and none of its frames is queued
+/// (paused): they are stale — dropped, never bound or shown — and the next export's frames show,
+/// whole, at its size; the frame shown before stays until then.
+#[test]
+fn a_stale_import_after_a_resize_is_dropped() {
+    let _g = gpu_lock();
+    let Some(gfx) = common::headless_gl() else {
+        return;
+    };
+    let mut src = open(&gfx, "stale-import", &spec(Pattern::FrameIndex));
+    run_timed(&gfx, &mut src, Duration::from_secs(20), |s| {
+        s.stats().latched >= 3
+    });
+    let delay = Duration::from_millis(400);
+    liascape_player::gfx::dmabuf::set_import_delay(delay);
+    src.apply("paused", &PropValue::Bool(true)).unwrap();
+    src.set_demand(&demand(640, 360));
+    let mut longest = run_timed(&gfx, &mut src, Duration::from_secs(20), |s| {
+        s.stats().imports_pending == 3
+    });
+    let st = src.stats();
+    assert!(
+        st.buffer_sets == 2 && st.imports_pending == 3,
+        "the 640×360 export's imports never were on their way — proved nothing: {st:?}"
+    );
+    src.set_demand(&demand(960, 540));
+    longest = longest.max(run_timed(&gfx, &mut src, Duration::from_secs(20), |s| {
+        s.stats().buffer_sets == 3
+    }));
+    src.apply("paused", &PropValue::Bool(false)).unwrap();
+    let latched = src.stats().latched;
+    longest = longest.max(run_timed(&gfx, &mut src, Duration::from_secs(20), |s| {
+        let tex = s.texture().expect("the shown frame stays");
+        assert_ne!(
+            (tex.w, tex.h),
+            (640, 360),
+            "a frame of the stale export showed"
+        );
+        s.stats().latched >= latched + 5
+            && (tex.w, tex.h) == (960, 540)
+            && s.stats().imports_pending == 0
+    }));
+    let st = src.stats();
+    assert_eq!(
+        src.texture().map(|t| (t.w, t.h)),
+        Some((960, 540)),
+        "{st:?}"
+    );
+    assert_eq!((st.resizes, st.buffer_sets), (2, 3), "{st:?}");
+    assert_eq!(
+        st.imports_dropped, 3,
+        "the 640×360 export's three imports: {st:?}"
+    );
+    assert_eq!(
+        (st.rings, st.slots, st.imports_pending),
+        (1, 3, 0),
+        "{st:?}"
+    );
+    assert!(longest < delay / 3, "an update took {longest:?}");
+    assert!(imports_settle(), "a dropped import was never made or freed");
+}
+
+/// A resize while the first export's imports are on their way, its load frame queued in one of
+/// them: that slot's import is kept (the load's only frame until it latches), the rest dropped,
+/// and the scene loads and plays at the new size.
+#[test]
+fn a_resize_during_the_first_imports_still_loads() {
+    let _g = gpu_lock();
+    let Some(gfx) = common::headless_gl() else {
+        return;
+    };
+    let delay = Duration::from_millis(300);
+    liascape_player::gfx::dmabuf::set_import_delay(delay);
+    let mut src = open(&gfx, "first-import-resize", &spec(Pattern::FrameIndex));
+    run_timed(&gfx, &mut src, Duration::from_secs(20), |s| {
+        s.stats().imports_pending > 0
+    });
+    let st = src.stats();
+    assert!(
+        st.imports_pending > 0 && st.latched == 0,
+        "the first export's imports never were on their way at the resize — proved nothing: {st:?}"
+    );
+    src.set_demand(&demand(640, 360));
+    let longest = run_timed(&gfx, &mut src, Duration::from_secs(20), |s| {
+        s.stats().latched >= 5
+            && s.texture().is_some_and(|t| (t.w, t.h) == (640, 360))
+            && s.stats().imports_pending == 0
+    });
+    let st = src.stats();
+    assert!(src.is_ready() && st.latched >= 5, "never loaded: {st:?}");
+    assert_eq!(
+        src.texture().map(|t| (t.w, t.h)),
+        Some((640, 360)),
+        "{st:?}"
+    );
+    assert!(st.imports_dropped >= 2, "{st:?}");
+    assert_eq!(
+        (st.rings, st.slots, st.imports_pending),
+        (1, 3, 0),
+        "{st:?}"
+    );
+    assert!(longest < delay / 3, "an update took {longest:?}");
+    assert!(imports_settle(), "a dropped import was never made or freed");
+}
+
+/// Dropping a source, then its display, while its imports are on their way waits for none of
+/// them, and leaves none behind: the ones not made yet are never made.
+#[test]
+fn teardown_cancels_imports_on_their_way() {
+    let _g = gpu_lock();
+    let Some(gfx) = common::headless_gl() else {
+        return;
+    };
+    liascape_player::gfx::dmabuf::set_import_delay(Duration::from_millis(500));
+    let mut src = open(&gfx, "teardown-import", &spec(Pattern::FrameIndex));
+    run_timed(&gfx, &mut src, Duration::from_secs(20), |s| {
+        s.stats().imports_pending > 0
+    });
+    assert!(
+        src.stats().imports_pending > 0 && liascape_player::gfx::dmabuf::imports_in_flight() > 0,
+        "no import on its way at the teardown — proved nothing: {:?}",
+        src.stats()
+    );
+    let t = Instant::now();
+    drop(src);
+    drop(gfx);
+    let took = t.elapsed();
+    assert!(
+        took < Duration::from_millis(150),
+        "the teardown waited {took:?} for the imports"
+    );
+    assert!(
+        imports_settle(),
+        "an import on its way at the teardown was left behind"
+    );
 }
 
 #[test]
