@@ -214,6 +214,18 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        measured change's median gap one graph quantum (21.4 ms) over a plain load's. Find what added the rest (the old
        file's stop landing a quantum late, the measured file's stream starting a cycle after its first audio, the
        recording at the sink) and fix that; never widen the bound.
+58. [ ] The matrix cell "Hover Hand-Off With Motion Off" (`single × clip:hoverHandoffNoMotion`) failed once in a
+       nightly 2-shard run ("the card never played its full clip before the hover — proved nothing", after
+       `appear:previewOrder` and `clip:shortToFull` in its shard) and passes alone. Not reproduced yet: the cell
+       passed after the shard's last 24 cells, after all 88 cells that ran before it in that shard (with `--nightly`,
+       so the motion-off judge was on), and under 24 busy loops at nice 0. Every pass made its full clip in about
+       4 s (backfill: "made … ahead of its card"), so the 30 s wait is not a starved encoder, and the cell never
+       saw what it was waiting on. Left to try: the other shard's cells running at the same time (two stacks at once
+       under one lock), and a pointer left over a card (a hovered card shows the real file, never `_full`). Make the
+       cell's failure message name what the card showed (kinds seen, card box, hover) and wait for the full clip
+       bounded, never loosen it. Reproduce with `--jobs 1 --nightly --only '^(<the shard's 88 earlier
+       cells>|single × clip:hoverHandoffNoMotion)$'`; the nightly's log lists them (shard 1 lines before the
+       failure).
 
 ## Ready-to-do backlog (owner, 2026-11-16: next after Queued; each gets a short brainstorm before it starts)
 - [ ] **Multi-monitor management** (per-monitor wallpapers, user-facing; none of it built): UI assignment, per-output
