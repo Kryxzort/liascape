@@ -301,6 +301,12 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        private headless player against what its package asks for (crash marks, `scene-check`, its first frames), find
        the broken one or ones, fix the cause in the player or the LWE fork, and ask the owner which one they meant if
        none fails.
+65. [ ] `scripts/flake-log.sh` accepts a bad source silently: `bash scripts/flake-log.sh add day 71741932 probe-sidebar.js
+       'place:lib:order'` wrote a row with source "day", exited 0 and printed nothing, though the usage allows only
+       `landing | nightly`, so the caller believed the flake was logged right. Refuse an unknown source and any other bad
+       argument (an empty run, suite or name, an unreadable `<output>`, an unknown subcommand) with a non-zero exit and a
+       message listing the valid sources and the usage, check each caller passes a valid source and keeps the failure
+       visible. Guard: a case in `scripts/test-when-quiet.sh` (`add day …` exits non-zero, nothing written).
 
 ## Ready-to-do backlog (owner, 2026-11-16: next after Queued; each gets a short brainstorm before it starts)
 - [ ] **Multi-monitor management** (per-monitor wallpapers, user-facing; none of it built): UI assignment, per-output
