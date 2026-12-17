@@ -28,7 +28,7 @@ heat() { echo "$1" > "$T/hw/nvme0/hwmon0/temp2_input.new"; mv -f "$T/hw/nvme0/hw
 heat 50000
 export LIASCAPE_TEST_NVME_HWMON_GLOB="$T/hw/nvme*/hwmon*/temp*_input" LIASCAPE_TEST_LOCK=$T/lock \
   LIASCAPE_TEST_THERMAL_POLL=0.1 LIASCAPE_TEST_THERMAL_SAY=1 LIASCAPE_TEST_THERMAL_GAP=3
-unset LIASCAPE_TEST_LOCK_HELD LIASCAPE_TEST_THERMAL LIASCAPE_TEST_THERMAL_PAUSE LIASCAPE_TEST_THERMAL_RESUME
+unset LIASCAPE_TEST_LOCK_HELD LIASCAPE_TEST_LOCK_WAITED LIASCAPE_TEST_LOCK_MAX LIASCAPE_TEST_THERMALLIASCAPE_TEST_THERMAL_PAUSE LIASCAPE_TEST_THERMAL_RESUME
 ms() { date +%s%3N; }
 num() { case "$1" in ''|*[!0-9]*) return 1 ;; esac; }
 # Every wait has the suite's own deadline: a gate that never lets go fails its check, and the suite goes on.
@@ -271,7 +271,7 @@ while :; do ceiling; sleep 0.1; done
 SH
 mxrun() {  # $1 = the ceiling (s), $2 = the shard whose start is held 4 s, $3 = the shard that runs on; prints "<exit> <shard> <ms past T0>"
   local d=$T/mx-$1-$2 rc t p; mkdir -p "$d"
-  MXD=$d MX_HELD=$2 MX_LIVE=$3 LIASCAPE_TEST_LOCK_HELD=1 timeout -k 2 30 bash "$T/mx-run.sh" "$ROOT" "$1" "$T/mx-shard" "$T/mx-start.sh" > "$d/out" 2>&1
+  MXD=$d MX_HELD=$2 MX_LIVE=$3 LIASCAPE_TEST_LOCK_HELD=1 LIASCAPE_TEST_LOCK_WAITED=$d/run.waited timeout -k 2 30 bash "$T/mx-run.sh" "$ROOT" "$1" "$T/mx-shard" "$T/mx-start.sh" > "$d/out" 2>&1
   rc=$? t=$(ms); for p in "$d"/start-*; do read -r p _ < "$p" && kill "$p" 2>/dev/null; done
   echo "$rc $(sed -n 's/.*ceiling of .* on shard \([0-9]*\),.*/\1/p' "$d/out") $((t - $(cat "$d/t0")))"
 }
@@ -282,6 +282,14 @@ num "$s1a" && da=$(( $(cat "$T/mx-3-0/t0") + ta - s1a ))
   && [ "$rb" = 4 ] && [ "$sb" = 0 ] && [ "$tb" -ge 2000 ] && [ "$tb" -lt 4500 ] \
   && ok "a shard's ceiling counts from its own start (shard 1 ended ${da} ms after it began, past shard 0's held start); a hung shard gains nothing from another's held start (${tb} ms)" \
   || bad "the per-shard ceiling: shard 0's start held: exit $ra on shard '$sa', ${da:-?} ms after shard 1 began (3000 due); shard 1's start held: exit $rb on shard '$sb' at $tb ms (2000 due): $(tr '\n' ' ' < "$T/mx-3-0/out")"
+# the run tells the wrapper around it (bash scripts/test-lock.sh, LIASCAPE_TEST_LOCK_WAITED) how long the drive held it:
+# its most-held shard's own waits (shard 0's 4 s start), so the wrapper's ceiling never ends it first; and a single
+# stack's watcher tells it its own waits the same way
+rw=$(lib lt_thermal_waited "$T/mx-3-0/run.waited")
+num "$rw" && [ "$rw" -ge 3900 ] && [ "$rw" -lt 5500 ] \
+  && awk '/^if \[ -z "\$SHARD" \]; then$/ { on = 1 } on && /lt_thermal_publish "\$WAITED"/ { f = 1 } on && /^fi$/ { exit } END { exit !f }' "$M" \
+  && ok "the matrix tells the wrapper's ceiling how long the drive held it (${rw} ms: shard 0's held start), a single stack too" \
+  || bad "the matrix's waits for the wrapper: '${rw}' ms published (4000 due), or the single stack's watcher doesn't publish its own"
 # every probe's run is told where to keep its waits (start_probe starts probe-matrix and each --probe alike), and a
 # --probe run of another probe is a single stack whose watcher's ceiling reads that file: a long hold of its cells never
 # uses up its ceiling. Proved able to fail: a copy whose start_probe passes no waited file must fail it
@@ -465,6 +473,33 @@ LIASCAPE_PLAYER_BATCHES=03 player; z3=$code zc=$(calls)
 rm -f "$T/st"/act.*; LIASCAPE_PLAYER_BATCHES=00 player; z0=$code z0c=$(calls)
 [ "$z3" = 4 ] && [ "$zc" = "build --no-run|1 --partition count:1/3|2 --partition count:2/3|3 --partition count:3/3" ] && [ "$z0" = 2 ] && [ -z "$z0c" ] \
   && ok "LIASCAPE_PLAYER_BATCHES=03 runs 3 batches, 00 is refused" || bad "zero-padded batches: 03 exit $z3 ($zc), 00 exit $z0 ($z0c)"
+
+# ---- the wrapper's ceiling (bash scripts/test-lock.sh <command>, LIASCAPE_TEST_LOCK_MAX, 2 s here) grows by the time
+# the drive held its run (a player suite's batch waiting at lt_thermal_wait), never by how long the drive is hot: a run
+# that waited 1.5 s and then hung is ended 2 s + its wait after it began; a hung run with the drive hot all along, that
+# never waited, is ended at 2 s
+cat > "$T/wrap.sh" <<'SH'
+. "$1/scripts/test-lock.sh"
+echo 90000 > "$HEAT_FILE.new"; mv -f "$HEAT_FILE.new" "$HEAT_FILE"; : > "$2/wrap.hot"
+[ "$3" = wait ] && lt_thermal_wait "a batch"
+exec sleep 30
+SH
+wrapped() {  # $1 = wait | hang; prints "<exit> <ms from start to end>"; cools the drive 1.5 s after the run heats it
+  local s e rc p; rm -f "$T/wrap.hot"; heat 50000; s=$(ms)
+  HEAT_FILE=$T/hw/nvme0/hwmon0/temp2_input LIASCAPE_TEST_LOCK_MAX=2 timeout -k 2 30 \
+    bash "$ROOT/scripts/test-lock.sh" bash "$T/wrap.sh" "$ROOT" "$T" "$1" > "$T/wrap-$1.out" 2>&1 & p=$!
+  until [ -e "$T/wrap.hot" ] || ! kill -0 "$p" 2>/dev/null; do sleep 0.05; done
+  [ "$1" = wait ] && { sleep 1.5; heat 50000; }
+  wait "$p"; rc=$? e=$(ms); heat 50000
+  echo "$rc $((e - s))"
+}
+read -r wa da <<<"$(wrapped wait)"; read -r wb db <<<"$(wrapped hang)"
+[ "$wa" = 124 ] && [ "$da" -ge 3500 ] && [ "$da" -lt 7000 ] && grep -q "ceiling of 2 s" "$T/wrap-wait.out" \
+  && ok "the wrapper's ceiling grows by the time the drive held its run (ended after ${da} ms: 2 s + its 1.5 s wait)" \
+  || bad "the wrapper's ceiling and a run held by the drive: exit $wa after $da ms (2000 + its 1.5 s wait due): $(tr '\n' ' ' < "$T/wrap-wait.out")"
+[ "$wb" = 124 ] && [ "$db" -ge 2000 ] && [ "$db" -lt 3500 ] \
+  && ok "a hung wrapped run gains nothing while the drive is hot (ended after ${db} ms)" \
+  || bad "a hung wrapped run, the drive hot: exit $wb after $db ms (2000 due): $(tr '\n' ' ' < "$T/wrap-hang.out")"
 
 [ $fail = 0 ] && echo "RESULT ok" || echo "RESULT failed"
 exit $fail

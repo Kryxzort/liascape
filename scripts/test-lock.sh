@@ -9,7 +9,8 @@
 #
 # LIASCAPE_TEST_LOCK_HELD=1 in the environment = an outer run holds it already (a suite that calls another one).
 # LIASCAPE_TEST_LOCK=<path> overrides the lock file (default: $XDG_RUNTIME_DIR/liascape-tests.lock).
-# LIASCAPE_TEST_LOCK_MAX=<seconds>: the wrapped command's ceiling (default 5400; 0 = none).
+# LIASCAPE_TEST_LOCK_MAX=<seconds>: the wrapped command's ceiling (default 5400; 0 = none), grown by the time the drive
+# really held the run (below: LIASCAPE_TEST_LOCK_WAITED), never by how long it is hot.
 # The system SSD (LIASCAPE_TEST_THERMAL=0 = off): a drive that throttles turns IO-heavy runs into minutes-long stalls of the
 # whole desktop, and this machine's froze it at 92 °C on its controller sensor while the composite one read ~25 °C lower,
 # so the hottest of every NVMe sensor counts (LIASCAPE_TEST_NVME_HWMON_GLOB, default /sys/class/nvme/nvme*/hwmon*/temp*_input).
@@ -25,6 +26,10 @@
 #   every few seconds) keeps a file saying how many stacks may start a cell now (app/shell/thermal-gate.js waits on it):
 #   none over PAUSE until the drive is under RESUME, 2 over RESUME, all below; a cell already running finishes. Its
 #   ceiling grows stack by stack by the time each one really waited (lt_past_ceiling), never by how long the gate holds.
+# - The wrapper (bash scripts/test-lock.sh <command>) gives its run a file, LIASCAPE_TEST_LOCK_WAITED, saying how long the
+#   drive held it, and its ceiling grows by that: lt_thermal_wait writes each wait there (the player suite's batches), and
+#   the matrix its most-held stack's own waits (lt_thermal_publish; its own ceiling ends a hung stack). A run that never
+#   waits, a hung one, gains nothing however hot the drive is, nor one whose writer hangs: the file stops growing.
 # Guard: scripts/test-lock-thermal.sh
 #
 # The lock is held by a small helper beside the run, never by the run's own shell: an open lock fd is inherited by every
@@ -54,12 +59,16 @@ lt_thermal_wait() {
   pause=$(__lt_pause); resume=$(__lt_resume)
   t=$(lt_nvme_temp); [ -n "$t" ] && [ "$t" -gt "$pause" ] || return 0
   echo "test-lock: an NVMe drive is at $((t / 1000)) °C — ${1:-the run} waits for it to cool below $((resume / 1000)) °C" >&2
+  # the wrapper's ceiling grows by this wait (an open one, counted while this shell lives)
+  local run=${LIASCAPE_TEST_LOCK_WAITED:-}
+  [ -z "$run" ] || __lt_put "$run" "$(lt_thermal_waited "$run") $(date +%s%3N) $BASHPID"
   while t=$(lt_nvme_temp); [ -n "$t" ] && [ "$t" -ge "$resume" ]; do
     if [ $((SECONDS - said)) -ge "${LIASCAPE_TEST_THERMAL_SAY:-180}" ]; then
       echo "test-lock: still $((t / 1000)) °C after $((SECONDS - t0)) s — waiting" >&2; said=$SECONDS
     fi
     sleep "${LIASCAPE_TEST_THERMAL_POLL:-5}"
   done
+  [ -z "$run" ] || __lt_put "$run" "$(lt_thermal_waited "$run")"
   echo "test-lock: cooled to $((${t:-0} / 1000)) °C after $((SECONDS - t0)) s" >&2
 }
 # lt_thermal_jobs <n>: how many stacks a run may start now (at most 2 while the drive is over RESUME)
@@ -114,6 +123,19 @@ lt_past_ceiling() {
   [ "$2" -gt 0 ] || return 1
   [ $(( $(date +%s%3N) - $1 )) -ge $(( $2 * 1000 + $(lt_thermal_waited "$3") )) ]
 }
+# lt_thermal_publish <waited file …>: a run that keeps its stacks' waits itself (the UI matrix) tells the wrapper around it
+# how long the drive held it: what its file said when the run first called this (the waits of commands before it) plus
+# its most-held stack's own waits. The largest, not the least: each stack's own ceiling (lt_past_ceiling) ends a hung
+# one, so the run lives no longer than its most-held stack may. A closed total, written whole and refreshed at each call:
+# the stacks' open waits carry pids of the run's own namespaces. One writer per run (its parent, or a single stack's
+# watcher), in one shell. Guard: scripts/test-lock-thermal.sh
+lt_thermal_publish() {
+  local f=${LIASCAPE_TEST_LOCK_WAITED:-} m=0 w x
+  [ -n "$f" ] || return 0
+  [ -n "${__lt_pub_base:-}" ] || __lt_pub_base=$(lt_thermal_waited "$f")
+  for w in "$@"; do x=$(lt_thermal_waited "$w"); [ "$x" -gt "$m" ] && m=$x; done
+  __lt_put "$f" "$((__lt_pub_base + m))"
+}
 # lt_thermal_slot <file> <stacks> <i> [<check …>]: stack i starts once the gate lets more than i stacks start cells; the
 # run's own safety check (the matrix's memory floor) runs at every poll meanwhile, and its failure is the slot's, at once
 lt_thermal_slot() {
@@ -160,6 +182,37 @@ __lt_lock() {
   export LIASCAPE_TEST_LOCK_HELD=1 LIASCAPE_TEST_LOCK="$f"
 }
 
+# __lt_bounded <max s> <command …>: the wrapped command, ended once it has run <max> s plus the time the drive held it
+# (LIASCAPE_TEST_LOCK_WAITED, its own file unless an outer wrapper's is set; only what was added since this one began).
+# `timeout` with no limit of its own still does the ending: the command's process group, SIGKILL 10 s after the TERM;
+# a signal to this shell goes to it. Its stdin is the caller's (bash gives a background job /dev/null).
+# Guard: scripts/test-lock-thermal.sh § the wrapper's ceiling
+__lt_bounded() {
+  local max=$1 t0 base own="" hit="" rc s
+  shift
+  t0=$(date +%s%3N)
+  if [ -z "${LIASCAPE_TEST_LOCK_WAITED:-}" ]; then
+    LIASCAPE_TEST_LOCK_WAITED=$(mktemp "${TMPDIR:-/tmp}/liascape-lock-waited.XXXXXX") || return 1; own=1
+    export LIASCAPE_TEST_LOCK_WAITED
+  fi
+  base=$(lt_thermal_waited "$LIASCAPE_TEST_LOCK_WAITED")
+  timeout -k 10 0 "$@" <&0 &
+  __lt_cmd=$!
+  for s in TERM INT HUP; do trap "kill -$s \$__lt_cmd 2>/dev/null" "$s"; done
+  while kill -0 "$__lt_cmd" 2>/dev/null; do
+    if [ $(( $(date +%s%3N) - t0 )) -ge $(( max * 1000 + $(lt_thermal_waited "$LIASCAPE_TEST_LOCK_WAITED") - base )) ]; then
+      echo "test-lock: '$*' passed its ceiling of $max s plus the $(( ($(lt_thermal_waited "$LIASCAPE_TEST_LOCK_WAITED") - base) / 1000 )) s the system SSD held it (LIASCAPE_TEST_LOCK_MAX) — stopping it" >&2
+      hit=1; kill -TERM "$__lt_cmd" 2>/dev/null; break
+    fi
+    sleep 0.5
+  done
+  # a trapped signal ends a wait early, the command still running: wait again until it is gone
+  while :; do wait "$__lt_cmd"; rc=$?; kill -0 "$__lt_cmd" 2>/dev/null || break; done
+  [ -z "$own" ] || rm -f "$LIASCAPE_TEST_LOCK_WAITED" "$LIASCAPE_TEST_LOCK_WAITED".*.new
+  [ -z "$hit" ] || exit 124
+  exit "$rc"
+}
+
 if [ "${BASH_SOURCE[0]}" != "$0" ]; then
   __lt_what="$0 $*"; __lt_lock
 else
@@ -168,6 +221,6 @@ else
   # a hung one-off (a CDP script whose page was replaced under it) must not hold the machine forever: a ceiling, then
   # SIGTERM (and SIGKILL 10 s later). LIASCAPE_TEST_LOCK_MAX=<seconds>, 0 = none.
   max=${LIASCAPE_TEST_LOCK_MAX:-5400}
-  [ "$max" -gt 0 ] && exec timeout -k 10 "$max" "$@"
-  exec "$@"
+  [ "$max" -gt 0 ] || exec "$@"
+  __lt_bounded "$max" "$@"
 fi

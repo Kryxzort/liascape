@@ -293,6 +293,7 @@ if [ -z "$SHARD" ] && [ "$JOBS" -gt 1 ]; then
   ORIGIN=()
   ceiling() {
     local lim i w; lim=$(run_limit "$(slice_max)")
+    lt_thermal_publish "$OUTROOT"/shard-*/thermal.waited   # the wrapper's ceiling grows by the most-held shard's waits
     for i in "${!PIDS[@]}"; do
       w=$OUTROOT/shard-$i/thermal.waited
       kill -0 "${PIDS[$i]}" 2>/dev/null && lt_past_ceiling "${ORIGIN[$i]}" "$lim" "$w" || continue
@@ -304,8 +305,10 @@ if [ -z "$SHARD" ] && [ "$JOBS" -gt 1 ]; then
   if [ $MODE = FUZZ ]; then echo "== fuzz: $FRUNS runs × $FUZZ steps, seed $FSEED, $JOBS shards"; else echo "== matrix: $JOBS shards"; fi
   for i in $(seq 0 $((JOBS - 1))); do
     s0=$(date +%s%3N)
+    # its start's wait open while it lasts (this shell's), so the wrapper's ceiling grows by it meanwhile
+    mkdir -p "$OUTROOT/shard-$i"; echo "0 $s0 $BASHPID" > "$OUTROOT/shard-$i/thermal.waited"
     lt_thermal_slot "$HOLD" "$JOBS" "$i" start_ok || { echo "ABORT: only $(memavail) MiB available (floor $MINFREE) — stopping every shard"; exit 3; }
-    mkdir -p "$OUTROOT/shard-$i"; echo "$(( $(date +%s%3N) - s0 ))" > "$OUTROOT/shard-$i/thermal.waited"; ORIGIN[$i]=$s0
+    echo "$(( $(date +%s%3N) - s0 ))" > "$OUTROOT/shard-$i/thermal.waited"; ORIGIN[$i]=$s0
     LIASCAPE_MATRIX_OUT=$OUTROOT/shard-$i LIASCAPE_MATRIX_PARENT=$$ setsid "$SELF" --no-build --ui-dir "$UIDIR" --shard "$i/$JOBS" ${ONLY:+--only "$ONLY"} ${NIGHTLY:+--nightly} "${FARGS[@]}" \
       </dev/null >"$OUTROOT/shard-$i.log" 2>&1 &
     PIDS+=($!)
@@ -491,6 +494,7 @@ if [ -z "$SHARD" ]; then
   ( trap '' INT HUP
     while kill -0 $$ 2>/dev/null; do
       lim=$(run_limit "$(cat "$OUT/cells.total" 2>/dev/null)")
+      lt_thermal_publish "$WAITED"   # the wrapper's ceiling grows by this stack's own waits
       if [ ! -e "$T/ceiling" ] && lt_past_ceiling "$RUN_T0" "$lim" "$WAITED"; then
         echo "ERROR: the run passed its ceiling of $lim s, past the $(( $(lt_thermal_waited "$WAITED") / 1000 )) s it waited for the drive (LIASCAPE_MATRIX_RUN_LIMIT overrides it)"
         : > "$T/ceiling"; kill -TERM $$
