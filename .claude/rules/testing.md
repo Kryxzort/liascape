@@ -149,7 +149,7 @@ Hermetic setup (own HOME, backend, player, audio): `CLAUDE.md` § Hard rules.
   stacks), or order-dependent: rerun it after its stack's earlier cells (`--jobs 1 --only '<earlier>|<cell>'`). A cell sets
   up all it relies on (window, settings, panels) and passes alone too (probe-sidebar `lib:reflow`: the filter column it
   closes): a probe's cells land on stacks by name, so any of them may run after any subset of the ones before it.
-- A load flake (failed in a run, passed alone) is logged: `land-agent.sh` and `test-player.sh --nightly` do it, a nightly
+- A load flake (failed in a run, passed again after the cells its stack ran before it) is logged: `land-agent.sh` and `test-player.sh --nightly` do it, a nightly
   matrix cell by hand (`bash scripts/flake-log.sh add nightly <head> <probe file> '<cell>'`; `list` shows all). One that
   fails under load in a second run gets its own `docs/TODO.md` item the same day: fix it, or delete it when it guards
   nothing a cheaper test doesn't. Never automatic, and nobody deletes one without that item.

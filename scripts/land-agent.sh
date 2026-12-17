@@ -17,9 +17,10 @@
 #      the parts it hasn't finished by then are stopped, named and left to the nightly run like a sweep's probes, and
 #      the landing goes on; a cell that failed before the cut goes to the nightly too, with its failure noted, unless the
 #      change edits it (scripts/edited-cells.py), which stops the landing. Each entry is judged
-#      as a run of its own. A few failed cells run
-#      again, each alone on the same tree (after the cells the change edits, which may leave state behind): all passing alone are load flakes (named here and in the last line, logged by
-#      scripts/flake-log.sh) and the landing goes on. It stops on one that fails, errors or doesn't run alone, on a cell
+#      as a run of its own. A few failed cells run again, each on one stack of the same tree after the cells its stack
+#      ran before it in the run (the last 24, read from the run's log) and the cells the change edits, any of which may
+#      leave state behind: all passing again are load flakes (named here and in the last line, logged by
+#      scripts/flake-log.sh) and the landing goes on. It stops on one that fails, errors or doesn't run again, on a cell
 #      the change itself adds or edits (scripts/edited-cells.py), on more failed cells than flakes come in, and on a run
 #      that ended before its last cell;
 #   5. the local CodeRabbit review (`coderabbit review --agent --base <branch>`), saved for the lander; findings stop
@@ -317,9 +318,43 @@ run_complete() {  # <log> <exit code> <probe or empty> <number of failed cells>
     [ "$(grep -E '^MATRIX ' "$1" | tail -n 1 | sed -nE 's/^MATRIX .*fail=([0-9]+) error=([0-9]+) .*setup=([0-9]+).*/\1 \2 \3/p' | awk '{print $1 + $2 + $3}')" = "$4" ]
   fi
 }
-# the rerun passed, the cell among its passes (a run that matched no cell, or skipped it, proves nothing)
-alone_passed() {  # <log> <probe or empty> <cell>
-  if [ -n "$2" ]; then probe_passing "$1"; else passing "$1"; fi && sed -nE 's/^PASS +//p' "$1" | grep -qxF -- "$3"
+# the rerun passed the cell: its PASS and no FAIL / ERROR / SETUP of it (a run that matched no cell, or skipped it,
+# proves nothing). Judged by the cell alone: a cell replayed before it may fail again (another flake of the run) without
+# saying anything about this one.
+rerun_passed() {  # <log> <cell>
+  sed -nE 's/^PASS +//p' "$1" | grep -qxF -- "$2" && ! sed -nE 's/^(FAIL|ERROR|SETUP) +//p' "$1" | grep -qxF -- "$2"
+}
+# A cell the change leaves alone can still fail for it: an earlier cell of its stack (one the change leaves alone too) may
+# now leave state behind that fails it. So the rerun replays what its stack ran before it in the run, read from the plan
+# run's whole log ($planlog): its `== plan:` header names each unit (`   [n] <probe> <i/N> …`, one stack's share of one
+# entry) and every unit's own lines follow prefixed "[n] ", each cell's result in the order it ran. An entry's own log
+# (judge's) is its summary, in no running order. Only the last PRECEDING_MAX of them: each cell's reset() restores the
+# run's baseline settings, so what a cell leaves behind is mostly read by the next few; and 6 reruns (MAX_RERUNS) × 24 =
+# 144 replayed cells, about one stack's share of a full matrix run (850 cells over 6 stacks), so the worst landing pays
+# one more stack's run, not another whole matrix. Guard: scripts/test-land-agent.sh § 5i
+PRECEDING_MAX=24
+planlog=""
+# Exit 2 when the cell's own failed line isn't in the log (the format moved on): nothing is printed then, as for a cell that
+# ran first in its stack (exit 0), and the caller says so rather than replay nothing in silence.
+preceding_cells() {  # <the plan run's log> <the entry's probe file> <cell>: one a line, in the order they ran
+  awk -v cell="$3" -v probe="$2" -v max="$PRECEDING_MAX" '
+    /^== plan:/ { inhdr = 1; next }
+    inhdr && match($0, /^   \[[0-9]+\] /) { split(substr($0, RLENGTH + 1), w, " "); u = substr($0, 5, RLENGTH - 6); if (w[1] == probe) mine[u] = 1; next }
+    { inhdr = 0 }
+    match($0, /^\[[0-9]+\] /) {
+      s = substr($0, 2, RLENGTH - 3); if (!(s in mine)) next
+      line = substr($0, RLENGTH + 1)
+      if (probe != "probe-matrix.js") { if (!match(line, /^(PASS|FAIL|ERROR) +/)) next }
+      else if (!match(line, /^(PASS|FAIL|ERROR|SETUP|KNOWN) +/) || index(line, " × ") == 0) next
+      res = substr(line, 1, 4); name = substr(line, RLENGTH + 1)
+      if (name == cell && res != "PASS" && res != "KNOW") {
+        from = n[s] - max + 1; if (from < 1) from = 1
+        for (i = from; i <= n[s]; i++) print ran[s, i]
+        found = 1; exit
+      }
+      ran[s, ++n[s]] = name
+    }
+    END { exit found ? 0 : 2 }' "$1"
 }
 # The stamp of a passed run: the head, which run it was (a probe's file, full, changed) and the arguments that picked its cells.
 # One keyed by the head alone would stand for a run of other cells of the same probe (named ones for a whole run, or the reverse).
@@ -393,21 +428,27 @@ $(sed 's/^/    /' <<<"$edited")"
   # fails if they do (testing.md § A red result: order-dependent). Guard: scripts/test-land-agent.sh § 5e
   local before; before=$(cd "$wt" && python3 -I "$root/scripts/edited-cells.py" --patterns "app/shell/${probe:-probe-matrix.js}" "$mxbase") \
     || die "scripts/edited-cells.py failed"; [ -z "$before" ] || before=$(tr '\n' '|' <<<"$before")
-  say "${probe:-matrix}: $(grep -E '^(MATRIX|[A-Z]+) (pass=|[0-9]+/)' "$log" | tail -n 1 || echo "exit $rc") — running the failed cells again, each alone${before:+ after the cells the change edits}"
-  local c real="" flaky="" alone
+  say "${probe:-matrix}: $(grep -E '^(MATRIX|[A-Z]+) (pass=|[0-9]+/)' "$log" | tail -n 1 || echo "exit $rc") — running the failed cells again, each on one stack after the cells its stack ran before it (at most $PRECEDING_MAX)${before:+ and the cells the change edits}"
+  local c p real="" flaky="" alone prev sel
   while IFS= read -r c; do
     alone="$state/matrix-$head-alone.log"
-    if mx "$matrix_cmd --no-build --jobs 1 ${probe:+--probe $(printf '%q' "$probe") }--only $(printf '%q' "^${before:+(}${before}$(escape_re "$c")${before:+)}\$")" >"$alone" 2>&1 </dev/null && alone_passed "$alone" "$probe" "$c"
-    then flaky+="$c"$'\n'; else real+="    $c"$'\n'; fi
+    prev=$(preceding_cells "$planlog" "${probe:-probe-matrix.js}" "$c") || { prev=""
+      echo "land-agent: warning: $c: the earlier-cells parse found no result line for it in $planlog, so its rerun replays only the cells the change edits (if any), not the cells its stack ran before it (has the run's output format changed?)"; }
+    # the cell itself last (the stub reruns in the order given; a real probe runs what it selects in its own order, the
+    # whole run's)
+    sel=$( { printf '%s' "$before" | tr '|' '\n'; [ -z "$prev" ] || while IFS= read -r p; do escape_re "$p"; echo; done <<<"$prev"; } \
+      | grep -v '^$' | grep -vxF -- "$(escape_re "$c")" | awk '!seen[$0]++' | tr '\n' '|' || true)
+    mx "$matrix_cmd --no-build --jobs 1 ${probe:+--probe $(printf '%q' "$probe") }--only $(printf '%q' "^${sel:+(}${sel}$(escape_re "$c")${sel:+)}\$")" >"$alone" 2>&1 </dev/null || true
+    if rerun_passed "$alone" "$c"; then flaky+="$c"$'\n'; else real+="    $c"$'\n'; fi
   done <<<"$cells"
-  [ -z "$flaky" ] || { echo "land-agent: passed alone (load flakes; the run's parallel stacks load the machine):"; printf '%s' "$flaky" | sed 's/^/    /'; }
-  [ -z "$real" ] || die "these cells fail alone too (or don't run) — a real failure (see $log):
+  [ -z "$flaky" ] || { echo "land-agent: passed again (load flakes; the run's parallel stacks load the machine):"; printf '%s' "$flaky" | sed 's/^/    /'; }
+  [ -z "$real" ] || die "these cells fail again on one stack after the cells run before them (or don't run) — the change's failure, maybe order-dependent (see $log):
 $real"
   while IFS= read -r c; do
     flakes+="${flakes:+, }${probe:+$probe }$c"
     FLAKE_LOG="$state/flakes.tsv" bash "$root/scripts/flake-log.sh" add landing "${head:0:12}" "${probe:-probe-matrix.js}" "$c" | sed 's/^/land-agent: /'
   done < <(printf '%s' "$flaky")
-  # the cells that failed passed alone; every other selected cell must have printed its PASS in the run, as on the direct path
+  # the cells that failed passed again; every other selected cell must have printed its PASS in the run, as on the direct path
   if [ -n "$probe" ]; then ran_exempt=$flaky; selected_ran "$log" "$probe" "$@"; ran_exempt=""; fi
   : > "$(stamp "$head" "$label" "$@")"
 }
@@ -521,6 +562,7 @@ matrix() {
   printf '%s' "$lines" > "$plan"
   say "one UI run of ${#labels[@]} part(s), $jobs stacks at a time, $bsaid (output: $log) …"
   local rc=0; (cd "$wt" && bash -c "$cmd") >"$log" 2>&1 </dev/null || rc=$?
+  planlog=$log   # what each failed cell's stack ran before it (preceding_cells)
   # each entry's verdict between its markers, judged like a run of its own
   local d="$state/plan-$head"; mkdir -p "$d"; rm -f -- "$d"/*
   awk -v d="$d" '/^=== (RESULT|CUT) / { f = d "/" $3 ".log"; printf "" > f; next }
@@ -702,7 +744,7 @@ landed_from=$(git -C "$root" rev-parse "$branch")
 land
 native "$landed_from"
 cleanup
-[ "$dry" = 1 ] && say "dry run: nothing changed" || say "landed $name${ack:+ (leftovers acknowledged: $ack)}${flakes:+ (load flakes that passed alone: $flakes)}"
+[ "$dry" = 1 ] && say "dry run: nothing changed" || say "landed $name${ack:+ (leftovers acknowledged: $ack)}${flakes:+ (load flakes that passed again: $flakes)}"
 # the summary's last line: what this landing left unverified until the nightly run
 [ ${#swept_left[@]} -eq 0 ] || say "sweep: ${#swept_left[@]} probes left to the nightly: $(printf '%s\n' "${swept_left[@]}" | paste -sd, | sed 's/,/, /g')"
 [ ${#cut_left[@]} -eq 0 ] || say "budget: ${#cut_left[@]} parts left to the nightly: $(left_list "${cut_left[@]}")$([ ${#cut_failed[@]} -eq 0 ] || echo " (${#cut_failed[@]} cell(s) failed before the cut)")"

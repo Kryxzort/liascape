@@ -3,7 +3,7 @@
 # (its LAND_AGENT_* commands), nothing is pushed (LAND_NO_PUSH) but § 5g's sweep, to a bare repo in the temp folder. Cases: a dry run moves nothing and runs nothing; a
 # report naming a leftover docs/TODO.md doesn't carry refuses (a queued one, "nothing left" and --ack don't); a real
 # landing over a TODO edit on both sides (the merge driver) with a matrix cell that fails in the full run but passes
-# alone; a cell that fails alone stops it, so do one that doesn't run alone, one the change edits, a run that died and too
+# alone; a cell that fails again after the cells its stack ran before it stops it (order-dependence, § 5i), so do one that doesn't run alone, one the change edits, a run that died and too
 # many failed cells (what a cell's edit is: scripts/edited-cells.py; the flakes: scripts/flake-log.sh); a changed probe runs
 # only the cells it adds or edits, with the changed files' probe cells and the matrix's, in one parallel run (--plan, 4
 # stacks), its failed cells alone in it; how a probe's cells spread over the stacks (cell-filter.js, every probe through it);
@@ -61,7 +61,8 @@ S
 cat > "$T/bin/matrix" <<'S'
 #!/usr/bin/env bash
 # a full run fails $MX_CELL (one a line); alone (--only) each passes unless MX_ALONE=fail (norun: the --only matched nothing;
-# error: no result; MX_ALONE_FAIL: only this one fails)
+# error: no result; MX_ALONE_FAIL: only this one fails; MX_LEAVES=<cell>: that cell, selected before it, leaves state that
+# fails it)
 [ -n "${STUB_INNER:-}" ] || echo "matrix $*${LIASCAPE_MATRIX_SCREEN:+ [screen $LIASCAPE_MATRIX_SCREEN]}" >> "$STUB_LOG"
 # the real matrix script rejects an empty argument ("unknown arg ")
 for a in "$@"; do [ -n "$a" ] || { echo "    unknown arg $a"; exit 2; }; done
@@ -71,21 +72,33 @@ for a in "$@"; do [ -n "$a" ] || { echo "    unknown arg $a"; exit 2; }; done
 plan=""; budget=0; n1=""; n2=""
 for a in "$@"; do [ -z "$n1" ] || plan=$a; [ -z "$n2" ] || budget=$a; n1=""; n2=""; [ "$a" = --plan ] && n1=1; [ "$a" = --budget ] && n2=1; done
 if [ -n "$plan" ]; then
+  # the header names each unit (one stack's share of an entry): the matrix's MX_UNITS (1), each probe 1; then every unit's
+  # live lines prefixed "[n] ": MX_RAN for the matrix's (its cells' result lines in the order each stack ran them), else
+  # each failed cell on the matrix's first unit; a probe's own PASS / FAIL lines
+  echo "== plan: stub"; u=0; first=(); res=""
+  while read -r pr sc on; do
+    first+=("$u"); k=1; [ "$pr" != probe-matrix.js ] || k=${MX_UNITS:-1}
+    for i in $(seq 0 $((k - 1))); do echo "   [$((u + i))] $pr $i/$k"; done; u=$((u + k))
+  done < "$plan"
   # --budget <s>: each entry takes STUB_ENTRY_SECS of make-believe time; one that would start once the budget is spent is
   # cut (its markers, and a FAIL line it recorded before the cut when it is STUB_CUT_FAIL's probe: STUB_CUT_CELL, cut:failed
   # by default)
-  bad=0; spent=0
+  bad=0; spent=0; e=0
   while read -r pr sc on; do
+    u=${first[$e]}; e=$((e + 1))
     if [ "$budget" -gt 0 ] && [ "$spent" -ge "$budget" ]; then
       echo "cut $pr $sc $on" >> "$STUB_LOG"
-      echo "=== CUT $pr"; [ "${STUB_CUT_FAIL:-}" != "$pr" ] || echo "FAIL  ${STUB_CUT_CELL:-cut:failed}"; echo "=== END $pr rc=cut"; continue
+      res+="=== CUT $pr"$'\n'; [ "${STUB_CUT_FAIL:-}" != "$pr" ] || res+="FAIL  ${STUB_CUT_CELL:-cut:failed}"$'\n'; res+="=== END $pr rc=cut"$'\n'; continue
     fi
     spent=$((spent + ${STUB_ENTRY_SECS:-0}))
     echo "entry $pr $sc $on" >> "$STUB_LOG"
-    echo "=== RESULT $pr"
-    if [ "$pr" = probe-matrix.js ]; then STUB_INNER=1 "$0"; else STUB_INNER=1 PX_SEL=$on "$0" --probe "$pr"; fi </dev/null
-    r=$?; echo "=== END $pr rc=$r"; [ $r = 0 ] || bad=1
+    if [ "$pr" = probe-matrix.js ]; then o=$(STUB_INNER=1 "$0" </dev/null); r=$?
+      if [ -n "${MX_RAN:-}" ]; then printf '%s\n' "$MX_RAN"; elif [ -n "${MX_CELL:-}" ]; then while IFS= read -r c; do echo "[$u] FAIL  $c"; done <<<"$MX_CELL"; fi
+    else o=$(STUB_INNER=1 PX_SEL=$on "$0" --probe "$pr" </dev/null); r=$?
+      grep -E '^(PASS|FAIL|ERROR) ' <<<"$o" | sed "s/^/[$u] /"; fi
+    res+="=== RESULT $pr"$'\n'"$o"$'\n'"=== END $pr rc=$r"$'\n'; [ $r = 0 ] || bad=1
   done < "$plan"
+  printf '%s' "$res"
   echo "PLAN failed=$bad"; exit "${STUB_PLAN_RC:-$bad}"   # STUB_PLAN_RC: the run fails outside every entry
 fi
 only=""; n=0; n1=""; for a in "$@"; do [ -z "$n1" ] || only=$a; n1=""; [ "$a" = --only ] && n1=1; done
@@ -121,7 +134,8 @@ case " $* " in
         for c in "${sel[@]:1:${#sel[@]}-2}"; do echo "PASS  $c"; done; echo "STUB pass=$((${#sel[@]} - 2)) fail=1"; exit 1; fi
     fi
     # an anchored --only (a sweep's first and last cells: ^(first|last)$, ^name$ for one) names those cells
-    k=0; if [ "${PX_SEL:--}" = - ]; then echo "PASS  lib:click"; k=1; else IFS='|' read -ra sel <<<"$(printf '%s' "$PX_SEL" | sed -E 's/^\^\(?//; s/\)?\$$//; s/\\//g')"
+    k=0; if [ -n "${PX_PRE:-}" ]; then for c in ${PX_PRE//|/ }; do echo "PASS  $c"; k=$((k + 1)); done; fi
+    if [ "${PX_SEL:--}" = - ]; then echo "PASS  lib:click"; k=$((k + 1)); else IFS='|' read -ra sel <<<"$(printf '%s' "$PX_SEL" | sed -E 's/^\^\(?//; s/\)?\$$//; s/\\//g')"
       for c in "${sel[@]}"; do [ -z "${PX_FIRSTONLY:-}" ] || [ "$k" = 0 ] || break
         grep -qxF -- "$c" <<<"${PX_CELL:-}" || { echo "PASS  $c"; k=$((k + 1)); }; done; fi
     [ -n "${PX_CELL:-}" ] || { echo "STUB pass=$k fail=0"; exit 0; }
@@ -133,6 +147,8 @@ case " $* " in
       error) echo "ERROR $last"; echo "MATRIX pass=0 fail=0 error=1 skip=0 setup=0 known=0"; exit 1 ;;
       norun) echo "MATRIX pass=0 fail=0 error=0 skip=0 setup=0 known=0"; exit 0 ;; esac
     [ "${MX_ALONE_FAIL:-}" = "$last" ] && { echo "FAIL  $last"; echo "MATRIX pass=0 fail=1 error=0 skip=0 setup=0 known=0"; exit 1; }
+    [ -n "${MX_LEAVES:-}" ] && [ "$only" != "$last" ] && [[ "|${only%|*}|" = *"|$MX_LEAVES|"* ]] \
+      && { echo "FAIL  $last"; echo "MATRIX pass=0 fail=1 error=0 skip=0 setup=0 known=0"; exit 1; }
     echo "PASS  $last"; echo "MATRIX pass=1 fail=0 error=0 skip=0 setup=0 known=0"; exit 0 ;;
 esac
 [ "${MX_MODE:-}" = abort ] && { echo "ABORT: the backend did not start"; exit 1; }
@@ -303,7 +319,7 @@ land "$A" --report "$T/report-bad.md" --ack "the owner dropped the crossfade dra
 
 # ---- 3. a cell that fails alone stops the landing ----
 MX_CELL="idle × cardApply" MX_ALONE=fail land "$A" --skip-review "case 3"
-[ $code = 1 ] && grep -q "fail alone too" <<<"$out" && grep -q "idle × cardApply" <<<"$out" && ok "a cell failing alone stops it, named" || bad "fail alone: exit $code: $out"
+[ $code = 1 ] && grep -q "fail again" <<<"$out" && grep -q "idle × cardApply" <<<"$out" && ok "a cell failing alone stops it, named" || bad "fail alone: exit $code: $out"
 [ "$(tip)" = "$base" ] && [ -d "$A" ] && ok "nothing landed on a real matrix failure" || bad "landed despite a real failure"
 grep -q -- "--only ^idle × cardApply\\$" "$T/steps" && ok "the failed cell ran alone (--only, anchored)" || bad "rerun args: $(grep -- --only "$T/steps")"
 
@@ -311,7 +327,7 @@ grep -q -- "--only ^idle × cardApply\\$" "$T/steps" && ok "the failed cell ran 
 rm -f "$T"/state/matrix-*.ok
 MX_CELL="playing × itemVol" CR_FINDINGS=2 land "$A"
 [ $code = 4 ] && grep -q "2 finding(s)" <<<"$out" && ok "CodeRabbit findings stop it (exit 4)" || bad "findings: exit $code: $out"
-grep -q "passed alone" <<<"$out" && grep -q "playing × itemVol" <<<"$out" && ok "a cell passing alone is named a flake and the run goes on" || bad "flake: $out"
+grep -q "passed again" <<<"$out" && grep -q "playing × itemVol" <<<"$out" && ok "a cell passing alone is named a flake and the run goes on" || bad "flake: $out"
 grep -q '"findings":2' "$T"/state/agent-a-coderabbit-*.jsonl 2>/dev/null && ok "the review is saved for the lander" || bad "no saved review"
 [ "$(tip)" = "$base" ] && ok "nothing landed with findings to judge" || bad "landed with findings"
 grep -q '^ui$' "$T/steps" && grep -q '^backend$' "$T/steps" && grep -q '^rules$' "$T/steps" && ok "the builds, lint and check-rules ran" || bad "steps: $(steps)"
@@ -365,7 +381,7 @@ land "$P" --skip-review "case 5c" --dry-run
 grep -qF 'would run one UI run of these cells, 4 stacks at a time' <<<"$out" && grep -qxF '    probe-sidebar.js 2560x1440 preview:ytLink|lib:reflow' <<<"$out" \
   && ok "a dry run names the run's probe cells (the edited one, the changed file's) on the probe's largest screen" || bad "probe dry run: $out"
 PX_CELL="preview:ytLink" PX_ALONE=fail land "$P" --skip-review "case 5c"
-[ $code = 1 ] && grep -q "fail alone too" <<<"$out" && grep -q "preview:ytLink" <<<"$out" && [ "$(tip)" = "$pbase" ] \
+[ $code = 1 ] && grep -q "fail again" <<<"$out" && grep -q "preview:ytLink" <<<"$out" && [ "$(tip)" = "$pbase" ] \
   && ok "a probe cell failing alone stops it, named" || bad "probe fail alone: exit $code: $out"
 [ "$(grep -c -- '--plan' "$T/steps")" = 1 ] && grep -qxF -- 'entry probe-sidebar.js 2560x1440 preview:ytLink|lib:reflow' "$T/steps" \
   && ok "an edited probe runs only its selected cells, in one run (--plan --jobs 4)" || bad "probe run: $(grep '^matrix\|^entry' "$T/steps")"
@@ -373,11 +389,11 @@ PX_CELL="preview:ytLink" PX_ALONE=fail land "$P" --skip-review "case 5c"
   && ok "no whole-probe run of the edited probe" || bad "a whole-probe run: $(grep '^matrix\|^entry' "$T/steps")"
 grep -q -- '^matrix --jobs 4 --plan ' "$T/steps" && ok "the day's run takes 4 stacks" || bad "jobs: $(grep '^matrix' "$T/steps")"
 grep -qF -- '--probe probe-sidebar.js --only ^(lib:reflow|preview:ytLink)$ [screen 2560x1440]' "$T/steps" \
-  && ok "its failed cell ran alone in the same probe, after the cell the change edits (--probe, --only anchored)" \
+  && ok "its failed cell ran again in the same probe, after the cell the change edits, which also ran before it (--probe, --only anchored)" \
   || bad "probe rerun args: $(grep -- --only "$T/steps")"
 ! grep -q -- 'probe-hidden' "$T/steps" && ok "a deleted probe isn't run" || bad "the deleted probe ran: $(grep probe-hidden "$T/steps")"
 PX_CELL="preview:ytLink" land "$P" --skip-review "case 5c" --jobs 2
-[ $code = 0 ] && grep -q "passed alone" <<<"$out" && ! grep -q "covers nothing" <<<"$out" && grep -q -- '^matrix --jobs 2 --plan ' "$T/steps" \
+[ $code = 0 ] && grep -q "passed again" <<<"$out" && ! grep -q "covers nothing" <<<"$out" && grep -q -- '^matrix --jobs 2 --plan ' "$T/steps" \
   && [ "$(git -C "$R" log -1 --format=%s lp-player)" = "Fix The Sidebar Probe's Reflow Cell" ] \
   && ok "a probe cell passing alone is a flake: the probe-only change lands (--jobs 2 taken)" || bad "probe flake: exit $code: $out"
 
@@ -723,7 +739,7 @@ ebase=$(tip); two=$'idle × cardApply\nsingle × next'
 stop() { rm -f "$T"/state/matrix-*.ok; CR_FINDINGS=1 land "$@"; }
 stays() { [ $code = 1 ] && [ "$(tip)" = "$ebase" ]; }
 MX_CELL=$two MX_ALONE_FAIL="single × next" stop "$E"
-stays && grep -q "fail alone too" <<<"$out" && grep -A9 "fail alone too" <<<"$out" | grep -q "single × next" \
+stays && grep -q "fail again" <<<"$out" && grep -A9 "fail again" <<<"$out" | grep -q "single × next" \
   && ok "one of two failing alone stops it (each was run)" || bad "two, one fails twice: exit $code: $out"
 MX_CELL="idle × cardApply" MX_ALONE=norun stop "$E"
 stays && ok "a rerun that ran no cell stops it" || bad "rerun ran nothing: exit $code: $out"
@@ -738,7 +754,7 @@ stays && grep -q "7 cells failed" <<<"$out" && ! grep -q -- --only "$T/steps" &&
 MX_CELL=$two land "$E" --skip-review "case 5e"
 [ $code = 0 ] && [ "$(git -C "$R" log -1 --format=%s lp-player)" = "Change The Store For Flakes" ] && ok "two cells that fail once and pass alone land" \
   || bad "two flakes: exit $code: $out"
-tail -n 1 <<<"$out" | grep -q "passed alone: idle × cardApply, single × next" && ok "the landing's last line names them" || bad "last line: $(tail -n 1 <<<"$out")"
+tail -n 1 <<<"$out" | grep -q "passed again: idle × cardApply, single × next" && ok "the landing's last line names them" || bad "last line: $(tail -n 1 <<<"$out")"
 [ "$(grep -c "landing.*probe-matrix.js.*single × next" "$T/state/flakes.tsv" 2>/dev/null)" = 1 ] && ok "the flake log has them" || bad "flake log: $(cat "$T/state/flakes.tsv" 2>&1)"
 
 # the probes: the same, and the cells the change itself edits
@@ -758,13 +774,13 @@ done
 PX_CELL="a:open" land "$F" --skip-review "case 5e"
 [ $code = 0 ] && [ "$(git -C "$R" log -1 --format=%s lp-player)" = "Tighten The Other Cell" ] && ok "a cell the change leaves alone is still a flake in an edited probe" \
   || bad "unedited cell: exit $code: $out"
-grep -qF -- '--only ^(b:other|a:open)$' "$T/steps" && ok "its rerun runs the cells the change edits first (order-dependence)" \
+grep -qF -- '--only ^(b:other|a:open)$' "$T/steps" && ok "its rerun runs the cells the change edits first, the one its stack ran before it once (order-dependence)" \
   || bad "rerun order: $(grep -- --only "$T/steps")"
 G=$R/.claude/worktrees/agent-cells2; mkagent agent-cells2
 sed -i 's/check(2);/check(3);/' "$G/app/shell/probe-cells.js"; commit_in "$G" "Tighten The Other Cell Again" app/shell/probe-cells.js
 ebase=$(tip)
 PX_CELL="a:open" PX_LEAVES="b:other" stop "$G"
-stays && grep -q "fail alone too" <<<"$out" && ok "a cell that fails after an edited cell's state, rerun after it, stops it" \
+stays && grep -q "fail again" <<<"$out" && ok "a cell that fails after an edited cell's state, rerun after it, stops it" \
   || bad "edited cell's state: exit $code: $out"
 H=$R/.claude/worktrees/agent-mxcells; mkagent agent-mxcells
 sed -i 's/go(2);/go(3);/' "$H/app/shell/probe-matrix.js"; commit_in "$H" "Change The Next Cell" app/shell/probe-matrix.js
@@ -983,6 +999,51 @@ git -C "$R" remote remove origin
   && grep -qxE "$(tip)	[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z	$cutlast	$cutlast cut:failed: failed before the cut" "$T/state/sweeps" \
   && ok "a cell the change doesn't edit that failed before the cut lands, named and recorded for the nightly with its failure" \
   || bad "failed before cut: exit $code: $(tail -n 1 "$T/state/sweeps") / $out"
+
+# ---- 5i. a cell the change leaves alone is rerun after the cells its stack ran before it in the run (order-dependence):
+# read from the plan run's log, its header naming each unit and every unit's lines prefixed "[n] " ----
+O=$R/.claude/worktrees/agent-order; mkagent agent-order
+echo 'export const store = 6;' > "$O/app/ui/src/store.ts"; commit_in "$O" "Change The Store In Order" app/ui/src/store.ts
+ebase=$(tip)
+# the matrix on 2 stacks: unit 1 ran a, b, then failed cardApply; unit 0's cells (z) ran beside it, not before it
+ran=$'[0] PASS  idle × z\n[1] PASS  idle × a\n[1] PASS  idle × b\n[0] PASS  idle × y\n[1] FAIL  idle × cardApply\n[1]         - a stub violation\n[1] PASS  idle × c'
+MX_UNITS=2 MX_RAN=$ran MX_CELL="idle × cardApply" MX_LEAVES="idle × a" stop "$O"
+stays && grep -q "fail again" <<<"$out" && grep -q "idle × cardApply" <<<"$out" \
+  && ok "a cell failing after the cells its stack ran before it stops it (order-dependent), though it passes alone" \
+  || bad "order-dependent: exit $code: $out"
+MX_UNITS=2 MX_RAN=$ran MX_CELL="idle × cardApply" land "$O" --skip-review "case 5i"
+[ $code = 0 ] && [ "$(git -C "$R" log -1 --format=%s lp-player)" = "Change The Store In Order" ] && ok "a cell passing after them stays a flake and lands" \
+  || bad "order flake: exit $code: $out"
+grep -qxF -- 'matrix --no-build --jobs 1 --only ^(idle × a|idle × b|idle × cardApply)$' "$T/steps" \
+  && ok "the rerun selects its own stack's earlier cells, not another stack's or later ones" || bad "order rerun: $(grep -- --only "$T/steps")"
+# the cap: of 30 earlier cells only the last 24 (land-agent.sh PRECEDING_MAX) run again
+O2=$R/.claude/worktrees/agent-order2; mkagent agent-order2
+echo 'export const store = 7;' > "$O2/app/ui/src/store.ts"; commit_in "$O2" "Change The Store Past The Cap" app/ui/src/store.ts
+many=$(for i in $(seq 1 30); do echo "[2] PASS  idle × p$i"; done; echo "[2] FAIL  idle × cardApply")
+MX_UNITS=3 MX_RAN=$many MX_CELL="idle × cardApply" land "$O2" --skip-review "case 5i"
+sel=$(grep -- '--only' "$T/steps")
+[ $code = 0 ] && grep -qF '^(idle × p7|' <<<"$sel" && ! grep -qF 'idle × p6|' <<<"$sel" && grep -qF 'idle × p30|idle × cardApply)$' <<<"$sel" \
+  && ok "the replay is capped at the last 24 earlier cells" || bad "cap: exit $code: $sel"
+# the first cell of its stack replays nothing and says nothing; a log whose lines the parser can't read (a changed result
+# word) is said, naming the cell, and the rerun goes on after the edited cells only
+O4=$R/.claude/worktrees/agent-order4; mkagent agent-order4
+echo 'export const store = 8;' > "$O4/app/ui/src/store.ts"; commit_in "$O4" "Change The Store First" app/ui/src/store.ts
+MX_UNITS=2 MX_RAN=$'[0] PASS  idle × z\n[1] FAIL  idle × cardApply\n[1] PASS  idle × c' MX_CELL="idle × cardApply" land "$O4" --skip-review "case 5i"
+[ $code = 0 ] && ! grep -q "warning" <<<"$out" && grep -qxF -- 'matrix --no-build --jobs 1 --only ^idle × cardApply$' "$T/steps" \
+  && ok "the first cell of its stack reruns alone, with no warning" || bad "first in shard: exit $code: $(grep -- --only "$T/steps") / $out"
+O5=$R/.claude/worktrees/agent-order5; mkagent agent-order5
+echo 'export const store = 9;' > "$O5/app/ui/src/store.ts"; commit_in "$O5" "Change The Store Unread" app/ui/src/store.ts
+MX_UNITS=2 MX_RAN=$'[1] PASS  idle × a\n[1] FAILED idle × cardApply' MX_CELL="idle × cardApply" land "$O5" --skip-review "case 5i"
+[ $code = 0 ] && grep -q "warning: idle × cardApply: the earlier-cells parse found no result line" <<<"$out" \
+  && ok "a cell whose line the parser can't find is named in a warning" || bad "unread format: exit $code: $out"
+# a probe: the cell after one the change leaves alone (run before it on its stack) that now leaves state
+O3=$R/.claude/worktrees/agent-order3; mkagent agent-order3
+sed -i 's/check(2);/check(4);/' "$O3/app/shell/probe-cells.js"; commit_in "$O3" "Tighten The Other Cell In Order" app/shell/probe-cells.js
+ebase=$(tip)
+PX_PRE="lib:click" PX_CELL="a:open" PX_LEAVES="lib:click" stop "$O3"
+stays && grep -q "fail again" <<<"$out" && ok "a probe cell failing after the probe's earlier cell stops it" || bad "probe order: exit $code: $out"
+grep -qF -- '--only ^(b:other|lib:click|a:open)$' "$T/steps" && ok "the probe rerun runs the edited cells and the earlier ones, the cell last" \
+  || bad "probe order rerun: $(grep -- --only "$T/steps")"
 
 # ---- 6. a code conflict stops with the file named, nothing moved ----
 C=$R/.claude/worktrees/agent-c; mkagent agent-c
