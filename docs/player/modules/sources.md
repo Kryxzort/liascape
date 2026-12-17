@@ -71,6 +71,11 @@ A `speed` > 1 that outruns the decoder made mpv's VO drop nearly every frame as 
 at 2×). `FrameSkip` (`sources/frame_skip.rs`) then sets `vd-lavc-skipframe=nonref`: 121 even frames/s at 2×. Why only
 `nonref`: `docs/decisions.md` § Skip only non-reference frames at a fast speed.
 
+Every switch of `vd-lavc-skipframe` holds mpv's picture 130–210 ms (a 1080p120 clip at 2–4×: 30–50 missed frames on a
+240 Hz output), so `FrameSkip` switches as rarely as it can: a load's first frame starts the same 500 ms settle as a
+switch (its first render and the decoder's start drop frames of their own), and a release needs a speed at least 10 %
+under the one skipping started at, so a speed nudged around it keeps skipping.
+
 ## Load fencing and events
 
 Every `loadfile` is async; its reply carries the playlist entry id and START_FILE/END_FILE carry the entry they

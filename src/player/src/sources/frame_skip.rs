@@ -34,14 +34,22 @@ const DROPS_PER_S: f64 = 10.0;
 /// …and at least this share of the frames mpv's VO got (a few drops of a fast stream are
 /// timing noise, not a saturated decoder).
 const DROP_SHARE: f64 = 0.1;
-/// After switching skipping on or off, the drops of the switch itself are not a trend.
+/// After switching skipping on or off, and after a load's first frame, the drops of the switch
+/// or of the start itself (the render context's first render, the decoder's start) are not a
+/// trend.
 const SETTLE: Duration = Duration::from_millis(500);
 /// Stop skipping below this share of the speed the decoder sustained without it. Over 1: the
 /// rate is measured as mpv starts falling behind and reads up to ~8 % low (the 4K120 clip:
 /// 1.41× measured, 1.53× sustained). A release that was too eager falls behind again and skips
-/// again within about a second, at that speed for good (a release also needs a slower speed
-/// than the one skipping started at), so it can never flap.
+/// again within about a second, at that speed for good (a release also needs a speed
+/// [`RELEASE_STEP`] under the one skipping started at), so it can never flap.
 const RELEASE_MARGIN: f64 = 1.1;
+/// A release also needs a speed at most this share of the one skipping started at. Every
+/// switch of `vd-lavc-skipframe` holds mpv's picture 130–210 ms (measured on a 1080p120 clip
+/// at 2–4×: a 240 Hz output misses 30–50 frames), so a speed nudged around its start speed
+/// (a drag, a storm of small changes) must not switch it off. Guard: unit
+/// `a_speed_jittering_around_its_start_speed_keeps_skipping`.
+const RELEASE_STEP: f64 = 0.9;
 /// With no frame rate known (no capacity), stop skipping below this share of the speed it
 /// started at.
 const RELEASE_FALLBACK: f64 = 0.75;
@@ -60,6 +68,9 @@ pub struct FrameSkip {
     /// (when, cumulative VO drops, cumulative frames shown) within [`WINDOW`].
     samples: VecDeque<(Instant, u64, u64)>,
     changed_at: Option<Instant>,
+    /// Frames shown at the first observation since the load; `flowing` once more were.
+    shown_at_start: Option<u64>,
+    flowing: bool,
 }
 
 impl FrameSkip {
@@ -92,6 +103,15 @@ impl FrameSkip {
         shown: u64,
         fps: Option<f64>,
     ) -> Option<bool> {
+        // The load's first frame starts a settle, like a switch. Guard: unit
+        // `a_loads_first_frames_drops_are_not_a_trend`.
+        if !self.flowing {
+            let start = *self.shown_at_start.get_or_insert(shown);
+            if shown > start {
+                self.flowing = true;
+                self.changed_at = Some(now);
+            }
+        }
         if speed <= NORMAL_SPEED {
             self.samples.clear();
             return self.on.then(|| self.switch(now, false));
@@ -100,7 +120,11 @@ impl FrameSkip {
             let floor = self
                 .capacity
                 .map_or(self.on_speed * RELEASE_FALLBACK, |c| c * RELEASE_MARGIN);
-            return (speed < floor && speed < self.on_speed).then(|| self.switch(now, false));
+            return (speed < floor && speed <= self.on_speed * RELEASE_STEP)
+                .then(|| self.switch(now, false));
+        }
+        if !self.flowing {
+            return None;
         }
         // Settling after a switch, or a counter that went backwards (mpv restarted it): the
         // window starts over from here.
@@ -274,7 +298,8 @@ mod tests {
         assert!(s.f.on() && s.f.capacity().unwrap() * RELEASE_MARGIN > 2.0);
         assert!(s.run(3.0, 2.0, 0.0, 120.0, Some(120.0)).is_empty());
         assert!(s.run(3.0, 2.1, 0.0, 126.0, Some(120.0)).is_empty());
-        let ch = s.run(0.1, 1.9, 0.0, 228.0, Some(120.0));
+        assert!(s.run(3.0, 1.9, 0.0, 228.0, Some(120.0)).is_empty());
+        let ch = s.run(0.1, 1.75, 0.0, 210.0, Some(120.0));
         assert_eq!(ch.first().map(|c| c.1), Some(false), "{ch:?}");
     }
 
@@ -286,6 +311,36 @@ mod tests {
         assert!(s.run(1.0, 1.6, 0.0, 96.0, None).is_empty());
         let ch = s.run(0.1, 1.45, 0.0, 174.0, None);
         assert_eq!(ch.first().map(|c| c.1), Some(false), "{ch:?}");
+    }
+
+    /// Each switch stalls mpv's picture 130–210 ms (measured), so a speed nudged back and forth
+    /// around the one skipping started at must not switch it off.
+    #[test]
+    fn a_speed_jittering_around_its_start_speed_keeps_skipping() {
+        let mut s = Sim::new();
+        s.run(2.0, 2.0, 60.0, 168.0, Some(120.0));
+        assert!(s.f.on());
+        for k in 0..40 {
+            let v = if k % 2 == 0 { 2.05 } else { 1.95 };
+            let ch = s.run(0.09, v, 0.0, 120.0 * v, Some(120.0));
+            assert!(ch.is_empty(), "switched at {v}× (step {k}): {ch:?}");
+        }
+    }
+
+    /// A load's first frames come with drops of their own (the render context's first render,
+    /// the decoder's start) that say nothing about the decoder keeping up.
+    #[test]
+    fn a_loads_first_frames_drops_are_not_a_trend() {
+        let mut s = Sim::new();
+        assert!(s.run(0.3, 2.0, 0.0, 0.0, Some(120.0)).is_empty());
+        assert!(s.run(0.1, 2.0, 150.0, 100.0, Some(120.0)).is_empty());
+        let ch = s.run(3.0, 2.0, 0.0, 240.0, Some(120.0));
+        assert!(ch.is_empty(), "{ch:?}");
+        // The same after a new load of the same source.
+        s.f.reset();
+        assert!(s.run(0.3, 2.0, 0.0, 0.0, Some(120.0)).is_empty());
+        s.run(0.1, 2.0, 150.0, 100.0, Some(120.0));
+        assert!(s.run(3.0, 2.0, 0.0, 240.0, Some(120.0)).is_empty());
     }
 
     #[test]
