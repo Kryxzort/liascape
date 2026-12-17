@@ -15181,28 +15181,47 @@ struct LostCycle {
     frames: u64,
 }
 
+/// Cycles a node of the sink's graph lost at no known cycle: after the cycle at `after_ns` (its last record before;
+/// `None`: it had none), up to the cycle at `by_ns`, `frames` long.
+#[derive(Debug, Clone, PartialEq)]
+struct Untimed {
+    node: String,
+    after_ns: Option<u64>,
+    by_ns: u64,
+    frames: u64,
+    n: u64,
+}
+
+/// A node's last record in the sink's graph: its count, the driver's record number and the cycle's start.
+struct Seen {
+    count: u64,
+    seq: Option<u64>,
+    at_ns: u64,
+}
+
 /// `pw-profiler -J`'s per-cycle records read into the cycles each node lost in the sink's graph. A cycle's records come
-/// as `info`, then `clock` (its start, `nsec`, and length, `duration`), then its driver's and each follower's; only
-/// cycles the sink drives count (another driver's graph never plays into the recording). A node's `xrun_count` counts
-/// every cycle it has lost since it joined, so a rise between two of its records is a loss in the later cycle, and a
-/// node first seen with some lost them as it joined. Losses before the first cycle read belong to no measurement. The
-/// server numbers each driver's records (`info`'s `count`) and drops some when its queue is full: a rise read after
-/// such a gap happened at no known cycle, so it is only counted (`untimed`).
+/// as `info` (the driver's record number, `count`), then `clock` (its start, `nsec`, and length, `duration`), then its
+/// driver's and each follower's; only cycles the sink drives count (another driver's graph never plays into the
+/// recording). A node's `xrun_count` counts every cycle it has lost since it joined, so it names a lost cycle only
+/// where it rises by one between two records of that node in consecutive records of the driver: the later cycle.
+/// Anything else is `untimed`, with the span it fell in: a node's first record (what it lost before is no
+/// measurement's), a rise across records it is missing from (the server drops records when its queue is full, or the
+/// node left the graph a while), and a jump's rise beyond one (which cycles it lost isn't known; the cycle it was read
+/// in counts once). Records are per node id, so two nodes of one name each count. Guard:
+/// `only_a_hole_at_a_cycle_the_profiler_names_is_excused`.
 #[derive(Default)]
 struct CycleScan {
     cycles: u64,
     seq: Option<u64>,
-    seqs: std::collections::HashMap<u64, u64>,
-    after_gap: bool,
     of_sink: bool,
     at_ns: u64,
     frames: u64,
-    counts: std::collections::HashMap<u64, u64>,
+    seen: std::collections::HashMap<u64, Seen>,
     lost: Vec<LostCycle>,
-    untimed: u64,
+    untimed: Vec<Untimed>,
 }
 
-/// The private graph's driver, the sink the recording captures.
+/// The private graph's driver, the sink the recording captures (`pw-profiler` shows `Dummy-Driver` as its follower).
 const SINK: &str = "hermetic-sink";
 
 impl CycleScan {
@@ -15236,21 +15255,26 @@ impl CycleScan {
             return;
         };
         if kind == Some("driver") {
-            let last = self.seq.and_then(|s| self.seqs.insert(id, s));
-            self.after_gap = matches!((last, self.seq), (Some(a), Some(b)) if b != a + 1);
             self.of_sink = name == SINK;
         }
-        // A lower count is another node under a reused id.
-        let before = self.counts.insert(id, n).filter(|b| *b <= n).unwrap_or(0);
-        if self.cycles <= 1 || !self.of_sink {
+        if !self.of_sink {
             return;
         }
-        if self.after_gap {
-            self.untimed += n - before;
-            return;
-        }
-        for _ in before..n {
+        let last = self.seen.insert(id, Seen { count: n, seq: self.seq, at_ns: self.at_ns });
+        // A lower count is another node under a reused id: its first record.
+        let last = last.filter(|l| l.count <= n);
+        let (after_ns, rise) = match &last {
+            Some(l) => (Some(l.at_ns), n - l.count),
+            None => (None, n),
+        };
+        let consecutive = last.is_some_and(|l| matches!((l.seq, self.seq), (Some(a), Some(b)) if b == a + 1));
+        let timed = u64::from(consecutive && rise > 0);
+        if timed == 1 {
             self.lost.push(LostCycle { node: name.to_string(), at_ns: self.at_ns, frames: self.frames });
+        }
+        if rise > timed {
+            let (by_ns, frames) = (self.at_ns, self.frames);
+            self.untimed.push(Untimed { node: name.to_string(), after_ns, by_ns, frames, n: rise - timed });
         }
     }
 }
@@ -15337,56 +15361,55 @@ fn plays_silence(node: &str) -> bool {
     node != RECORDER && node != liascape_player::audio::bus::METER_NAME
 }
 
-/// The graph cycles `lost` names for the nodes `of` keeps, each once: `(start ns, length ns, frames, nodes)`, in time
-/// order. A node's count that jumped by n lost the n cycles up to the one it was read in; several nodes losing one
-/// cycle lose it once.
+/// The graph cycles `lost` names for the nodes `of` keeps, each once however many nodes lost it: `(start ns, length
+/// ns, frames, nodes)`, in time order.
 fn lost_positions<'a>(lost: &'a [LostCycle], of: &dyn Fn(&str) -> bool) -> Vec<(f64, f64, u64, Vec<&'a str>)> {
-    let mut times = std::collections::BTreeMap::<(&str, u64), (u64, u64)>::new();
+    let mut cycles = std::collections::BTreeMap::<u64, (u64, Vec<&str>)>::new();
     for c in lost.iter().filter(|c| of(&c.node)) {
-        times.entry((c.node.as_str(), c.at_ns)).or_insert((c.frames, 0)).1 += 1;
-    }
-    let mut each: Vec<(f64, f64, u64, &str)> = Vec::new();
-    for ((node, at), (frames, n)) in times {
-        let q = frames as f64 * 1e9 / 48_000.0;
-        each.extend((0..n).map(|k| (at as f64 - k as f64 * q, q, frames, node)));
-    }
-    each.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut cycles: Vec<(f64, f64, u64, Vec<&str>)> = Vec::new();
-    for (at, q, frames, node) in each {
-        match cycles.last_mut() {
-            Some(last) if at - last.0 < q / 2.0 => {
-                if !last.3.contains(&node) {
-                    last.3.push(node);
-                }
-            }
-            _ => cycles.push((at, q, frames, vec![node])),
+        let (_, nodes) = cycles.entry(c.at_ns).or_insert((c.frames, Vec::new()));
+        if !nodes.contains(&c.node.as_str()) {
+            nodes.push(&c.node);
         }
     }
-    cycles
+    cycles.into_iter().map(|(at, (frames, nodes))| (at as f64, frames as f64 * 1e9 / 48_000.0, frames, nodes)).collect()
 }
 
 /// The runs of exact silence in a recording that lost cycles explain: `(run, the nodes whose cycles explain it)`, and
 /// the runs none does. The recorder that loses a cycle records a cycle less, which explains no run but puts every
 /// later sample a cycle early on the recording's clock (`at_ns`: s in the recording to `CLOCK_MONOTONIC` ns, anchored
-/// at `anchored_s`), so a run is moved on by each of the recorder's losses between the anchor and it. A run is
-/// explained by an unbroken stretch of cycles lost by nodes whose loss plays silence ([`plays_silence`]), starting
-/// from three cycles before it to two after its end (the sink and the recorder are a cycle or two behind), that lasts
-/// as long as it does, two samples over at most (a zero at either edge of the tone); a lost cycle explains one run,
-/// the earliest it can. Anything longer, losses with good cycles between them, or no loss at all stays a gap.
+/// at `anchored_s`), so a run is moved on by each of the recorder's losses between the anchor and it. A recorder loss
+/// at no known cycle ([`Untimed`]) that may fall after the anchor leaves the clock unknown from where it may have
+/// happened on, and nothing re-anchors it: no run from there is explained.
+///
+/// A run is explained by an unbroken stretch of cycles lost by nodes whose loss plays silence ([`plays_silence`]) that
+/// lasts as long as it does, two samples over at most (a zero at either edge of the tone), and that the run follows by
+/// one delay for both of its edges: from `SLACK_NS` before (the anchor's own error) to three cycles after (the sink
+/// and the recorder behind the cycle). Measured with the player stopped for 40 ms, a run starts 0.0–0.7 ms before its
+/// first lost cycle on this clock, at quantum 1024 and 64. A lost cycle explains one run, the earliest it can. Anything
+/// longer, losses with good cycles between them, a run ahead of the losses or no loss at all stays a gap.
 type Explained = (Vec<((f64, usize), Vec<String>)>, Vec<(f64, usize)>);
 fn explained_holes(
     holes: &[(f64, usize)],
     lost: &[LostCycle],
+    untimed: &[Untimed],
     at_ns: &dyn Fn(f64) -> f64,
     anchored_s: f64,
 ) -> Explained {
     const SLACK_NS: f64 = 3e6;
+    let anchor_ns = at_ns(anchored_s);
     let cycles = lost_positions(lost, &plays_silence);
     let recorder: Vec<(f64, f64)> = lost_positions(lost, &|n| n == RECORDER)
         .into_iter()
-        .filter(|c| c.0 >= at_ns(anchored_s))
+        .filter(|c| c.0 >= anchor_ns)
         .map(|c| (c.0, c.1))
         .collect();
+    // From here on the recording's clock is not known: the earliest an untimed recorder loss may have happened, of
+    // those that may fall after the anchor.
+    let unknown_from = untimed
+        .iter()
+        .filter(|u| u.node == RECORDER && u.by_ns as f64 >= anchor_ns)
+        .map(|u| u.after_ns.map_or(f64::NEG_INFINITY, |a| a as f64))
+        .min_by(f64::total_cmp);
     let mut used = vec![false; cycles.len()];
     let (mut excused, mut gaps) = (Vec::new(), Vec::new());
     for &hole in holes {
@@ -15397,12 +15420,16 @@ fn explained_holes(
             }
         }
         let end = t + hole.1 as f64 * 1e9 / 48_000.0;
+        if unknown_from.is_some_and(|u| end >= u) {
+            gaps.push(hole);
+            continue;
+        }
         // The earliest unbroken stretch that covers it, and no more of it than that: the cycles after may be the next
-        // run's.
+        // run's. Each cycle lies where the run is, moved back by up to three cycles or on by `SLACK_NS`.
         let (mut frames, mut took) = (0, Vec::<usize>::new());
         for i in 0..cycles.len() {
             let (at, q, n, _) = cycles[i];
-            if used[i] || !(t - 3.0 * q - SLACK_NS..=end + 2.0 * q + SLACK_NS).contains(&at) {
+            if used[i] || at < t - 3.0 * q - SLACK_NS || at + q > end + SLACK_NS {
                 continue;
             }
             if took.last().is_some_and(|&p| at > cycles[p].0 + cycles[p].1 * 1.5) {
@@ -15532,18 +15559,20 @@ fn loop_and_seek(quantum: u32, fps: u32, sound: f64) -> Option<(LostCycles, Resu
         })
         .collect();
     let at_ns = |s: f64| zero_ns + (anchor + s * 1000.0) * 1e6;
-    let (excused, holes) = match named.as_ref().map(|scan| (&scan.lost, scan.untimed)) {
+    let (excused, holes) = match named.as_ref().map(|scan| (&scan.lost, &scan.untimed)) {
         Some((named, untimed)) => {
             let mut nodes: Vec<&str> = named.iter().map(|l| l.node.as_str()).collect();
             let mut at: Vec<f64> = named.iter().map(|l| (l.at_ns as f64 - at_ns(0.0)) / 1e9).collect();
             nodes.sort_unstable();
             nodes.dedup();
             at.dedup();
+            let more: Vec<(&str, u64, f64)> =
+                untimed.iter().map(|u| (u.node.as_str(), u.n, (u.by_ns as f64 - at_ns(0.0)) / 1e9)).collect();
             println!(
-                "graph cycles the profiler named lost by {nodes:?}, at (s in the recording) {at:.3?}; {untimed} more \
-                 lost where it dropped records (no time)"
+                "graph cycles the profiler named lost by {nodes:?}, at (s in the recording) {at:.3?}; lost at no known \
+                 cycle (node, cycles, by s in the recording) {more:.3?}"
             );
-            explained_holes(&holes, named, &at_ns, first as f64 / 48_000.0)
+            explained_holes(&holes, named, untimed, &at_ns, first as f64 / 48_000.0)
         }
         None => {
             println!("the profiler read no graph cycle: no run of exact silence is excused");
@@ -15664,8 +15693,11 @@ fn a_looping_videos_sound_has_no_gap_and_stays_in_sync() {
             println!("{q}: graph cycles lost {lost:?}");
             let judged = heard.and_then(|heard| {
                 println!("{q}: sound (re)starts at (s in the recording, clip position ms) {:.1?}", heard.heads);
-                println!("{q}: exact silence before the seek (s, samples) {:.3?}", heard.holes);
-                println!("{q}: of it, graph cycles lost explain (s, samples; nodes) {:.3?}", heard.excused);
+                println!("{q}: unexcused silence before the seek (s, samples) {:.3?}", heard.holes);
+                println!(
+                    "{q}: excused silence before the seek (s, samples; nodes whose lost cycles explain it) {:.3?}",
+                    heard.excused
+                );
                 println!("{q}: sound skipped at each wrap (s, ms) {:.2?}", heard.wraps);
                 println!("{q}: sought at {:.2} s, its sound back at {:.2?} s", heard.sought, heard.restart);
                 println!("{q}: sound minus picture at each white edge (s, ms, ± ms) {:.1?}", heard.sync);
@@ -15713,10 +15745,11 @@ fn made_up_recording() -> LoopHeard {
 const FIRST_NEW: usize = 29;
 
 /// A run of exact silence is excused only where the profiler names an unbroken stretch of cycles lost over it in the
-/// sink's graph, by nodes whose loss plays silence, and only as long as those cycles (one cycle once, however many
-/// nodes lost it): a gap anywhere else, longer, over losses with good cycles between them, at a loss of the meter or
-/// the recorder or of another driver's graph is still a gap, and a loss read after records the server dropped has no
-/// time to excuse anything.
+/// sink's graph, by nodes whose loss plays silence, only as long as those cycles (one cycle once, however many nodes
+/// lost it) and only where the run follows them: a gap anywhere else, longer, ahead of the losses, over losses with
+/// good cycles between them, at a loss of the meter or the recorder or of another driver's graph is still a gap. A
+/// loss the profiler names no cycle of (a node's first record, a rise across records it is missing from, a jump beyond
+/// one) excuses nothing, and one of the recorder's after the anchor excuses no later run.
 #[test]
 fn only_a_hole_at_a_cycle_the_profiler_names_is_excused() {
     const S: u64 = 1_000_000_000;
@@ -15773,17 +15806,19 @@ fn only_a_hole_at_a_cycle_the_profiler_names_is_excused() {
     let lost = scan(1024, 300, 0..0, &|n| {
         let bus = if n < 10 { 3 } else { 4 };
         vec![(41, BUS, bus), (42, METER, bus), (52, RECORDER, u64::from(n >= 200))]
-    })
-    .lost;
+    });
     let cycle = |node: &str, n: u64| LostCycle { node: node.into(), at_ns: at(n, 1024), frames: 1024 };
     assert_eq!(
-        lost,
+        lost.lost,
         vec![cycle(BUS, 10), cycle(METER, 10), cycle(RECORDER, 200)],
-        "the cycles each node lost, those before the first cycle read left out"
+        "the cycles each node lost"
     );
+    let before = |node: &str| Untimed { node: node.into(), after_ns: None, by_ns: at(1, 1024), frames: 1024, n: 3 };
+    assert_eq!(lost.untimed, vec![before(BUS), before(METER)], "the losses before a node's first record, untimed");
     // The recording starts at cycle 0 and is anchored there: s in it ↦ CLOCK_MONOTONIC ns.
     let map = |s: f64| at(0, 0) as f64 + s * 1e9;
-    let explained = |holes: &[(f64, usize)], lost: &[LostCycle]| explained_holes(holes, lost, &map, 0.0);
+    let explained =
+        |holes: &[(f64, usize)], scan: &CycleScan| explained_holes(holes, &scan.lost, &scan.untimed, &map, 0.0);
     let s_of = |n: u64, q: u64| (at(n, q) - at(0, 0)) as f64 / 1e9;
     let at_loss = (s_of(10, 1024) + 0.012, 1024);
     let (excused, gaps) = explained(&[at_loss], &lost);
@@ -15793,6 +15828,8 @@ fn only_a_hole_at_a_cycle_the_profiler_names_is_excused() {
         ("a gap 2 s from any lost cycle", (s_of(10, 1024) + 2.0, 1024)),
         ("a gap two cycles long at one cycle two nodes lost", (s_of(10, 1024) + 0.012, 2048)),
         ("a gap 200 ms after the lost cycle", (s_of(10, 1024) + 0.2, 1024)),
+        ("a gap ending 3.7 ms before the lost cycle", (s_of(10, 1024) - 0.025, 1024)),
+        ("a gap ending 38.7 ms before the lost cycle", (s_of(10, 1024) - 0.06, 1024)),
         ("a gap at the recorder's lost cycle (it records a cycle less, no silence)", (s_of(200, 1024) + 0.012, 1024)),
     ] {
         let (excused, gaps) = explained(&[hole], &lost);
@@ -15802,29 +15839,39 @@ fn only_a_hole_at_a_cycle_the_profiler_names_is_excused() {
     let (excused, gaps) = explained(&[at_loss, second], &lost);
     assert_eq!((excused.len(), gaps), (1, vec![second]), "a second hole at the same lost cycle");
     // The meter alone loses cycle 10: it takes the sound off the bus and leaves the sink playing.
-    let lost = scan(1024, 300, 0..0, &|n| vec![(41, BUS, 0), (42, METER, u64::from(n >= 10))]).lost;
+    let lost = scan(1024, 300, 0..0, &|n| vec![(41, BUS, 0), (42, METER, u64::from(n >= 10))]);
     assert_eq!(explained(&[at_loss], &lost).1, vec![at_loss], "a gap at a cycle only the meter lost");
-    // The recorder's count jumps by 3 in cycle 22 (it lost 20–22), the bus loses cycle 100: the recording runs 3 cycles
-    // early from cycle 22 on.
-    let lost = scan(1024, 300, 0..0, &|n| {
-        vec![(41, BUS, u64::from(n >= 100)), (52, RECORDER, 3 * u64::from(n >= 22))]
-    })
-    .lost;
+    // The recorder loses cycles 20, 21 and 22, the bus cycle 100: the recording runs 3 cycles early from cycle 22 on.
+    let lost = scan(1024, 300, 0..0, &|n| vec![(41, BUS, u64::from(n >= 100)), (52, RECORDER, n.clamp(19, 22) - 19)]);
     let early = (s_of(100 - 3, 1024) + 0.012, 1024);
     assert_eq!(explained(&[early], &lost).0.len(), 1, "a hole the recorder's losses moved early");
     let unmoved = (s_of(100, 1024) + 0.012, 1024);
     assert_eq!(explained(&[unmoved], &lost).1, vec![unmoved], "a hole 3 cycles after the bus's loss, really");
+    // The same 3 as one jump in cycle 22: which cycles it lost isn't known, so the recording's clock isn't either.
+    let lost = scan(1024, 300, 0..0, &|n| {
+        vec![(41, BUS, u64::from(n >= 100)), (52, RECORDER, 3 * u64::from(n >= 22))]
+    });
+    assert_eq!(explained(&[early], &lost).1, vec![early], "a hole after the recorder's jump");
     // A recorder loss just after a run starts moves it no further: the bus lost cycle 97, the run starts 10 ms before
     // cycle 100, in which the recorder loses one.
     let lost = scan(1024, 300, 0..0, &|n| {
         vec![(41, BUS, u64::from(n >= 97)), (52, RECORDER, u64::from(n >= 100))]
-    })
-    .lost;
+    });
     let before = (s_of(100, 1024) - 0.01, 1024);
     assert_eq!(explained(&[before], &lost).0.len(), 1, "a run the recorder lost a cycle in after it started");
+    // The recorder's count rises over records the server dropped (50–59): the recording's clock is unknown from cycle
+    // 49 on, known before it; and known again where the anchor comes after cycle 59.
+    let lost = scan(1024, 300, 50..60, &|n| {
+        vec![(41, BUS, u64::from(n >= 20) + u64::from(n >= 100)), (52, RECORDER, u64::from(n >= 55))]
+    });
+    let (sooner, later) = ((s_of(20, 1024) + 0.012, 1024), (s_of(100, 1024) + 0.012, 1024));
+    let (excused, gaps) = explained(&[sooner, later], &lost);
+    assert_eq!((excused.len(), gaps), (1, vec![later]), "a hole after the recorder's untimed loss");
+    let anchored_later = explained_holes(&[later], &lost.lost, &lost.untimed, &map, s_of(70, 1024));
+    assert_eq!(anchored_later.0.len(), 1, "the recorder's untimed loss before the anchor");
     // At 64 a stall of the player loses 36 cycles in a row (cycles 500–535): one hole as long, and no longer.
-    let lost = scan(64, 1000, 0..0, &|n| vec![(41, BUS, n.clamp(499, 535) - 499)]).lost;
-    assert_eq!(lost.len(), 36);
+    let lost = scan(64, 1000, 0..0, &|n| vec![(41, BUS, n.clamp(499, 535) - 499)]);
+    assert_eq!(lost.lost.len(), 36);
     let stall = (s_of(500, 64) + 0.002, 36 * 64);
     assert_eq!(explained(&[stall], &lost).0.len(), 1, "a hole as long as the cycles lost over it");
     let longer = (stall.0, 36 * 64 + 200);
@@ -15834,34 +15881,49 @@ fn only_a_hole_at_a_cycle_the_profiler_names_is_excused() {
     let (excused, gaps) = explained(&[first, then], &lost);
     assert_eq!((excused.len(), gaps), (2, vec![]), "a stall heard as two runs");
     // Two cycles lost with four good ones between them (500, 505) explain no hole two cycles long.
-    let lost = scan(64, 1000, 0..0, &|n| vec![(41, BUS, u64::from(n >= 500) + u64::from(n >= 505))]).lost;
+    let lost = scan(64, 1000, 0..0, &|n| vec![(41, BUS, u64::from(n >= 500) + u64::from(n >= 505))]);
     let two = (s_of(500, 64) + 0.002, 2 * 64);
     assert_eq!(explained(&[two], &lost).1, vec![two], "a hole over two losses with good cycles between");
-    // The bus loses cycle 500 and mpv's stream jumps by 2 in 501 (500 and 501): two cycles, not three.
+    // The bus loses cycle 500, mpv's stream 500 and 501 in two records: two cycles, not three.
     let lost = scan(64, 1000, 0..0, &|n| {
-        vec![(41, BUS, u64::from(n >= 500)), (43, "liascape-player", 2 * u64::from(n >= 501))]
-    })
-    .lost;
+        vec![(41, BUS, u64::from(n >= 500)), (43, "liascape-player", n.clamp(499, 501) - 499)]
+    });
     let three = (s_of(500, 64) + 0.002, 3 * 64);
     assert_eq!(explained(&[three], &lost).1, vec![three], "a hole three cycles long over two cycles lost");
     assert_eq!(explained(&[two], &lost).0.len(), 1, "a hole two cycles long over the same two");
+    // mpv's stream alone jumps by 2 in 501: it names cycle 501, the other loss has no cycle.
+    let lost = scan(64, 1000, 0..0, &|n| vec![(43, "liascape-player", 2 * u64::from(n >= 501))]);
+    assert_eq!((lost.lost.len(), lost.untimed.len()), (1, 1), "a jump: one cycle, one loss untimed");
+    assert_eq!(explained(&[two], &lost).1, vec![two], "a hole two cycles long over a jump by 2");
+    // Two streams of one name each lose cycle 501: one cycle.
+    let lost = scan(64, 1000, 0..0, &|n| {
+        vec![(43, "liascape-player", u64::from(n >= 501)), (44, "liascape-player", u64::from(n >= 501))]
+    });
+    assert_eq!(explained(&[two], &lost).1, vec![two], "a hole two cycles long at one cycle two nodes of a name lost");
     // The bus's count rises over records the server dropped (cycles 500–509): no time, so no excuse.
     let scanned = scan(64, 1000, 500..510, &|n| vec![(41, BUS, u64::from(n >= 505))]);
-    assert_eq!((scanned.lost.len(), scanned.untimed), (0, 1), "a loss read after a gap in the records");
-    // Another driver's graph, numbered on its own, interleaved with the sink's: its losses never count, and its
-    // numbering is no gap in the sink's.
+    let gap = Untimed { node: BUS.into(), after_ns: Some(at(499, 64)), by_ns: at(510, 64), frames: 64, n: 1 };
+    assert_eq!((scanned.lost.len(), scanned.untimed), (0, vec![gap.clone()]), "a loss read after a gap in the records");
+    // The bus is missing from the sink's records 500–509 and comes back with one more: no time either.
+    let scanned = scan(64, 1000, 0..0, &|n| {
+        if (500..510).contains(&n) { vec![] } else { vec![(41, BUS, u64::from(n >= 505))] }
+    });
+    assert_eq!((scanned.lost.len(), scanned.untimed), (0, vec![gap]), "a rise across records the node is missing from");
+    // Another driver's graph, numbered on its own, interleaved with the sink's and its records first: its losses never
+    // count, its numbering is no gap in the sink's, and what the bus lost before its first record is no loss in it.
     let mut scan2 = CycleScan::default();
     for n in 1..300 {
-        for l in records(n, 1024, n, (30, SINK), vec![(41, BUS, u64::from(n >= 100))]) {
-            scan2.line(&l);
-        }
         for l in records(n, 1024, 1000 + n, (31, "Dummy-Driver"), vec![(60, "elsewhere", u64::from(n >= 50))]) {
             scan2.line(&l);
         }
+        for l in records(n, 1024, n, (30, SINK), vec![(41, BUS, 2 + u64::from(n >= 100))]) {
+            scan2.line(&l);
+        }
     }
+    let first = Untimed { node: BUS.into(), after_ns: None, by_ns: at(1, 1024), frames: 1024, n: 2 };
     assert_eq!(
         (scan2.lost, scan2.untimed),
-        (vec![LostCycle { node: BUS.into(), at_ns: at(100, 1024), frames: 1024 }], 0),
+        (vec![LostCycle { node: BUS.into(), at_ns: at(100, 1024), frames: 1024 }], vec![first]),
         "another driver's graph"
     );
 }

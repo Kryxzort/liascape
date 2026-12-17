@@ -42,9 +42,12 @@ probe recipes: `docs/player/debugging.md`.
   offset only, sent with `sources::mpv::AUDIO_DELAY_BIAS` (−1 µs: at exactly 0 mpv ran the picture a frame late
   for its first second). Guard: `src/player/tests/api.rs` `a_looping_videos_sound_has_no_gap_and_stays_in_sync`.
 - Excuse a recording's run of exact silence only where `pw-profiler`'s per-cycle records name an unbroken stretch of
-  cycles lost over it in the sink's graph, and only as long as those cycles (`src/player/tests/api.rs` `log_cycles`,
-  `explained_holes`; the capture streams' losses, the recorder's and the meter's, and a loss read after records the
-  server dropped excuse none): each node's count alone has no times. Judge the rest of that run as any other.
+  cycles lost over it in the sink's graph, only as long as those cycles and only where the run follows them
+  (`src/player/tests/api.rs` `log_cycles`, `explained_holes`): each node's count alone has no times. A cycle is named
+  only by a node's count rising by one between its records in consecutive records of the driver; the capture
+  streams' losses (the recorder's, the meter's) and a loss at no named cycle (a node's first record, a rise across
+  records it is missing from, a jump beyond one) excuse none, and the recorder's after the anchor excuses no later
+  run. Judge the rest of that run as any other.
   Guard: `src/player/tests/api.rs` `only_a_hole_at_a_cycle_the_profiler_names_is_excused`.
 - Recording tests need the private PipeWire with `module-rt` (`src/player/tests/common/pw.rs`): a non-RT data thread
   skips cycles on its own. rtkit refuses bursts the suite itself makes, so a refused daemon or player is started again
