@@ -457,9 +457,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
 - [ ] An integrated Intel GPU has no per-scene memory limit: its graphics memory is system RAM, which the VRAM limit
       doesn't count; decide whether "Video memory cap" should cap a scene's shared memory there.
 - [ ] "Pause behind windows" has only the pause action; Wallpaper Engine's "Mute" and "Stop" variants aren't built.
-- [ ] Auto-mute cases never tested: a new stream under full CPU saturation (the harness only, lagged by `lia-sysmon`),
-      MPRIS through the backend with a Playing player, a Flatpak player. A player without the capability has no
-      auto-mute with the app closed (accepted).
 - [ ] The command queue's stall breaker tripped 6× in ~25 min of `src/player/tests/onmachine/speedstorm.py` while every
       verb answered in < 3 ms; not reproduced in a 25 min re-run. The next trip: read its `no reply to … (waited …; gen2
       GCs …, thread-pool queue …)` log line first.

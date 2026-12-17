@@ -4,6 +4,7 @@
 
 pub mod come_up;
 pub mod harness;
+pub mod load;
 pub mod pw;
 
 use std::path::{Path, PathBuf};

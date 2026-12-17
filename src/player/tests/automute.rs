@@ -887,27 +887,33 @@ impl FakeRoot {
     }
 }
 
-#[test]
-fn automute_mpris_hears_only_the_playing_players_own_streams() {
-    let bus_dir = std::env::temp_dir().join(format!("lia-am-dbus-{}", std::process::id()));
+/// A private session bus (`dbus-daemon`) under the temp dir: `(daemon, its dir, address)`; `None`
+/// (SKIP printed) without dbus-daemon.
+fn private_session_bus(tag: &str) -> Option<(Child, PathBuf, String)> {
+    let bus_dir = std::env::temp_dir().join(format!("lia-am-{tag}-{}", std::process::id()));
     let _ = std::fs::create_dir_all(&bus_dir);
     let addr = format!("unix:path={}", bus_dir.join("bus").display());
-    let mut dbus = match Command::new("dbus-daemon")
+    let Ok(dbus) = Command::new("dbus-daemon")
         .args(["--session", "--nofork", &format!("--address={addr}")])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-    {
-        Ok(c) => c,
-        Err(_) => {
-            println!("SKIP: no dbus-daemon");
-            return;
-        }
+    else {
+        println!("SKIP: no dbus-daemon");
+        return None;
     };
     wait_for(Duration::from_secs(5), "the private session bus", || {
         bus_dir.join("bus").exists().then_some(())
     });
+    Some((dbus, bus_dir, addr))
+}
+
+#[test]
+fn automute_mpris_hears_only_the_playing_players_own_streams() {
+    let Some((mut dbus, bus_dir, addr)) = private_session_bus("dbus") else {
+        return;
+    };
     let Some(mut rig) = Rig::start(&[
         ("LIASCAPE_PLAYER_AUTOMUTE", "1"),
         ("DBUS_SESSION_BUS_ADDRESS", addr.as_str()),
@@ -1001,6 +1007,81 @@ fn automute_mpris_hears_only_the_playing_players_own_streams() {
     assert_eq!(unmatched, json!(["mpris.unmatched:Fake Player"]));
     assert!(!active(&mut c));
     kill_other();
+    let _ = dbus.kill();
+    let _ = dbus.wait();
+    let _ = std::fs::remove_dir_all(&bus_dir);
+}
+
+/// A stand-in Flatpak player, as the sandbox shows it to us: its MPRIS name is the one Flatpak
+/// lets an app own unasked, `org.mpris.MediaPlayer2.<app id>.<instance>`, with no DesktopEntry
+/// and an Identity that names nothing the stream says; its stream carries the portal app id and
+/// a pid from the sandbox's own pid namespace (2), so neither the pid tree nor a name ties them.
+/// With "Only mute for media players" on, the Playing player's stream still counts (`app_id`)
+/// and mutes; a stream from the same kind of sandbox without that app id doesn't.
+#[test]
+fn automute_mpris_hears_a_flatpak_players_stream() {
+    const APP: &str = "org.example.Tunes";
+    let Some((mut dbus, bus_dir, addr)) = private_session_bus("flatpak") else {
+        return;
+    };
+    let Some(mut rig) = Rig::start(&[
+        ("LIASCAPE_PLAYER_AUTOMUTE", "1"),
+        ("DBUS_SESSION_BUS_ADDRESS", addr.as_str()),
+    ]) else {
+        let _ = dbus.kill();
+        return;
+    };
+    let _conn = zbus::blocking::connection::Builder::address(addr.as_str())
+        .unwrap()
+        .name(format!("org.mpris.MediaPlayer2.{APP}.instance2"))
+        .unwrap()
+        .serve_at("/org/mpris/MediaPlayer2", FakeRoot)
+        .unwrap()
+        .serve_at(
+            "/org/mpris/MediaPlayer2",
+            FakeMpris {
+                status: Arc::new(Mutex::new("Playing".to_string())),
+            },
+        )
+        .unwrap()
+        .build()
+        .unwrap();
+    let mut c = rig.client();
+    wallpaper(&mut c, RED_10S, "am_red_10s");
+    c.set("player.automute_only_if_mpris", json!(true));
+    automute_on(&mut c, 0.0, 300.0);
+    wait_for(Duration::from_secs(5), "the Playing stand-in read", || {
+        let ps = c.probe()["mpris"]["players"].clone();
+        (ps[0]["identity"] == json!("Fake Player") && ps[0]["playing"] == json!(true)).then_some(())
+    });
+    // a sandboxed stream without the app id: no player's
+    let tone = rig.wav("flatpak", 0, 20_000, -20.0);
+    rig.play(&tone, "{ application.process.id = 2 application.name = app }", &[]);
+    std::thread::sleep(Duration::from_millis(1000));
+    let p = c.probe();
+    let o = stream_of(&p, |s| s["pid"] == json!(2)).unwrap_or_else(|| panic!("{p}")).clone();
+    assert!(o["mpris"].is_null() && o["counts"] == json!(false), "{o}");
+    assert!(!active(&mut c), "no Playing player's stream → no mute");
+    rig.stop_foreign();
+    // the player's own, with its portal app id
+    rig.play(
+        &tone,
+        &format!("{{ application.process.id = 2 application.name = app pipewire.access.portal.app_id = {APP} }}"),
+        &[],
+    );
+    wait_for(Duration::from_secs(3), "muted by the Flatpak player's stream", || {
+        active(&mut c).then_some(())
+    });
+    let p = c.probe();
+    let st = stream_of(&p, |s| s["pid"] == json!(2)).unwrap_or_else(|| panic!("{p}")).clone();
+    println!("flatpak stream: {st}\nmpris {}", p["mpris"]);
+    assert_eq!(st["portal_app_id"], json!(APP), "not a Flatpak-looking stream — proved nothing: {st}");
+    assert_eq!(st["mpris"]["how"], json!("app_id"), "{st}");
+    assert_eq!(st["counts"], json!(true), "{st}");
+    rig.stop_foreign();
+    wait_for(Duration::from_secs(4), "unmuted when it ends", || {
+        (!active(&mut c)).then_some(())
+    });
     let _ = dbus.kill();
     let _ = dbus.wait();
     let _ = std::fs::remove_dir_all(&bus_dir);
@@ -1100,6 +1181,77 @@ fn automute_absent_with_the_bus_down() {
     let h = c.ok("hello", json!({}))["health"]["automute"].clone();
     assert_eq!(h["ok"], json!(false), "hello.health.automute: {h}");
     assert!(h["reason"].as_str().unwrap_or("").contains("audio bus"), "{h}");
+}
+
+/// Busy and total jiffies of all cores (`/proc/stat`'s `cpu ` line; iowait counts as idle).
+fn cpu_jiffies() -> (u64, u64) {
+    let s = std::fs::read_to_string("/proc/stat").unwrap_or_default();
+    let v: Vec<u64> = s
+        .lines()
+        .next()
+        .unwrap_or("")
+        .split_whitespace()
+        .skip(1)
+        .filter_map(|x| x.parse().ok())
+        .collect();
+    let at = |i: usize| v.get(i).copied().unwrap_or(0);
+    let busy = at(0) + at(1) + at(2) + at(5) + at(6) + at(7);
+    (busy, busy + at(3) + at(4))
+}
+
+/// [`NEW_STREAM_BUSY_BOUND_MS`]: a new stream's first audible sample → the wallpaper silent,
+/// every trial. Unloaded the Signal takes the 30 ms ramp plus about a quantum (≈ 50 ms at 1024);
+/// with every core busy `lia-sysmon` sees a new stream later, 107–128 ms in all
+/// (`docs/player/modules/signals.md` § Measured). The bound is the default mute delay (500 ms):
+/// at delay 0 a saturated machine still mutes a new stream before the default delay would even
+/// have run out, with room for a slower machine's scheduling.
+const NEW_STREAM_BUSY_BOUND_MS: f64 = 500.0;
+
+/// A new stream still auto-mutes within [`NEW_STREAM_BUSY_BOUND_MS`] while every core is busy
+/// (one spinning thread per core, normal priority, in this process), at the desktop's usual
+/// quantum 1024. Timed on the graph itself: the in-test observer captures the foreign sink and
+/// the wallpaper's on the same cycles. A run whose cores weren't kept busy proves nothing.
+#[test]
+fn automute_hears_a_new_stream_with_every_core_busy() {
+    let Some(mut rig) = Rig::start(&[("LIASCAPE_PLAYER_AUTOMUTE", "1")]) else {
+        return;
+    };
+    let _ = pw_cmd(&rig.pw, "pw-metadata", &["-n", "settings", "0", "clock.force-quantum", "1024"]);
+    let mut c = rig.client();
+    wallpaper(&mut c, RED_10S, "am_red_10s");
+    let obs = Observer::start(&rig.pw.run_dir());
+    automute_on(&mut c, 0.0, 300.0);
+    let wav = rig.wav("busy", 0, 800, -20.0);
+    std::thread::sleep(Duration::from_millis(500));
+    let burners = common::load::Burners::every_core();
+    std::thread::sleep(Duration::from_millis(300));
+    let j0 = cpu_jiffies();
+    let mut rows = Vec::new();
+    for i in 0..6 {
+        obs.take();
+        rig.play(&wav, "", &[]);
+        std::thread::sleep(Duration::from_millis(800 + 900));
+        rig.stop_foreign();
+        std::thread::sleep(Duration::from_millis(400));
+        let (f, w) = obs.take();
+        let t = analyse(&f, &w);
+        println!("trial #{i}: {t:?}");
+        rows.push(t);
+    }
+    let j1 = cpu_jiffies();
+    drop(burners);
+    let busy = (j1.0 - j0.0) as f64 / (j1.1 - j0.1).max(1) as f64;
+    println!("cores busy over the trials: {:.0} %", busy * 100.0);
+    assert!(
+        busy >= 0.9,
+        "only {:.0} % of the cores were busy — proved nothing",
+        busy * 100.0
+    );
+    let mute: Vec<Option<f64>> = rows.iter().map(|t| t.mute_ms).collect();
+    assert!(
+        mute.iter().all(|m| m.is_some_and(|ms| ms <= NEW_STREAM_BUSY_BOUND_MS)),
+        "a new stream with every core busy: first audible sample → wallpaper silent (ms) {mute:?}, bound {NEW_STREAM_BUSY_BOUND_MS} ms"
+    );
 }
 
 // ---------------------------------------------------------------- measurement

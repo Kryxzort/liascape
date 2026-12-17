@@ -67,7 +67,8 @@ doesn't count (an empty `channelVolumes` is unknown, not silent).
 
 **MPRIS mode:** `lia-mpris` (zbus) reads every MPRIS player but `playerctld` on change signals and every 2 s; a
 foreign stream counts only when it belongs to a Playing player — by pid tree, then portal/Flatpak app id =
-`DesktopEntry`, then binary or `application.name` = `DesktopEntry`/`Identity` (case-insensitive, `.foo-wrapped` →
+`DesktopEntry` or the bus name Flatpak lets every app own unasked (`org.mpris.MediaPlayer2.<app id>[.<instance>]`;
+a Flatpak stream's pid is its sandbox's and the name's owner is the D-Bus proxy, so no pid tree ties them), then binary or `application.name` = `DesktopEntry`/`Identity` (case-insensitive, `.foo-wrapped` →
 `foo`, a reverse-DNS id's last part). No session bus → the mode never mutes.
 
 **Timing** (`automute::decide`): the 30 ms mute ramp (`gain.automute` on `setting_anim`, so it lands while paused)
@@ -83,5 +84,7 @@ can't re-mute a tick later; it is not in the snapshot.
 p50/p95 ms, Signal vs a faithful port of `AudioMonitor`): quantum 64 onset mute 32/32 vs 53/65, unmute 22/22 vs
 27/38, a new stream 36/39 vs 79/96; quantum 1024 onset 48/48 vs 48/69, unmute 52/52 vs 52/73. Delay accuracy at
 500/2000 ms: +2–3 ms. The Signal's time is the 30 ms ramp plus about one quantum. CPU with 5 streams at quantum 64:
-+23–45 ms/s in the player vs 5 `parec` + pipewire-pulse at 47–104 ms/s. Open: with every core saturated a new
-stream at quantum 1024 is seen ~200 ms late (`LIASCAPE_AUTOMUTE_TIMELINE=1` prints each trial's timeline).
++23–45 ms/s in the player vs 5 `parec` + pipewire-pulse at 47–104 ms/s. With every core busy (one spinning
+thread per core) a new stream at quantum 1024 mutes 107–128 ms after its first audible sample (guard
+`tests/automute.rs::automute_hears_a_new_stream_with_every_core_busy`, bound 500 ms; `LIASCAPE_AUTOMUTE_TIMELINE=1` on
+the measurement prints each trial's timeline).

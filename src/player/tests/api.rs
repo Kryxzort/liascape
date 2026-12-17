@@ -9768,39 +9768,6 @@ fn meter_drops(c: &mut Client, from: f64, to: f64) -> (f64, Vec<f64>, usize) {
     (level, drops, vals.len())
 }
 
-/// `n` threads spinning until dropped (a panic included: `cargo test` runs on in the same process).
-struct Burners {
-    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    threads: Vec<std::thread::JoinHandle<()>>,
-}
-
-impl Burners {
-    fn start(n: usize) -> Burners {
-        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let threads = (0..n)
-            .map(|_| {
-                let stop = stop.clone();
-                std::thread::spawn(move || {
-                    let mut x = 0u64;
-                    while !stop.load(Ordering::Relaxed) {
-                        x = std::hint::black_box(x.wrapping_mul(6364136223846793005).wrapping_add(1));
-                    }
-                })
-            })
-            .collect();
-        Burners { stop, threads }
-    }
-}
-
-impl Drop for Burners {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-        for t in self.threads.drain(..) {
-            let _ = t.join();
-        }
-    }
-}
-
 /// A scene worker killed (SIGKILL) or hung (SIGSTOP; the host's heartbeat kills it) on one output
 /// never touches the sound another output plays. VIRTUAL-1 plays a looping tone clip, VIRTUAL-2 a
 /// synthetic scene: soundless (as the on-machine crash step's), then with a quiet tone of its own
@@ -9822,7 +9789,7 @@ fn a_scene_workers_crash_never_drops_another_outputs_tone() {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);
-    let burners = Burners::start(load);
+    let burners = common::load::Burners::start(load);
     // Recording from before the video's first sound: `recording_anchor` maps it onto the player's clock.
     let wav = root.join("sink.wav");
     let (rec, _) = record_sink_rt(&pw, &wav);

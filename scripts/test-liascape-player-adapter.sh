@@ -113,7 +113,8 @@ echo '{}' > "$LIASCAPE_STEAM_CM_FIXTURE"
 export LIASCAPE_PLAYER_ALLOW_SYNTHETIC_SCENES=1 LIASCAPE_SCENE_WORKER_BIN=$ROOT/src/player/target/debug/liascape-scene-worker
 unset LIASCAPE_PLAYER_SOCKET LD_LIBRARY_PATH WAYLAND_DISPLAY DISPLAY HYPRLAND_INSTANCE_SIGNATURE SWAYSOCK LIASCAPE_UI_DIR LIASCAPE_PORT
 unset PULSE_SINK PULSE_SOURCE PULSE_COOKIE PULSE_CLIENTCONFIG PULSE_RUNTIME_PATH PIPEWIRE_RUNTIME_DIR PIPEWIRE_REMOTE
-# No session bus: the MPRIS checks (AudioMonitor's playerctl, the player's lia-mpris) never read the machine's players.
+# The session bus is a private one (started below, after the cleanup trap) or none: the MPRIS checks (AudioMonitor's
+# playerctl, the player's lia-mpris) never read the machine's players.
 export DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent
 # The auto-mute engine under test: the player's Signal (the default, its env gate unset), or the backend's AudioMonitor
 # (the Signal's escape hatch LIASCAPE_PLAYER_AUTOMUTE=0 — the player has no `automute` capability).
@@ -143,10 +144,36 @@ cleanup() {
   # Fallback: kill the SUPERVISOR (never a bare compositor pid — that would just make it restart again).
   [ -n "$SP" ] && { for _ in $(seq 1 30); do kill -0 "$SP" 2>/dev/null || break; sleep 0.1; done; kill -9 "$SP" 2>/dev/null; }
   for p in $PWP; do kill -9 "$p" 2>/dev/null; done   # the auto-mute section's private audio daemons
+  [ -n "${FMP:-}" ] && kill "$FMP" 2>/dev/null
+  [ -n "${DBP:-}" ] && kill "$DBP" 2>/dev/null
   lp_tmp_done "$T" liascape-it- "$rc"
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM HUP
+# A private SESSION bus for the backend and every player: empty but for the auto-mute section's fake MPRIS player
+# (app/shell/fake-mpris.js). No service activation, no policy but "allow". Without dbus-daemon: no bus (MBUS empty), and
+# the auto-mute section's Playing-player check skips.
+MBUS=""; DBP=""; FMP=""
+if command -v dbus-daemon >/dev/null; then
+  mkdir -p "$T/bus"
+  cat > "$T/bus.conf" <<BUSEOF
+<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <type>session</type>
+  <listen>unix:dir=$T/bus</listen>
+  <auth>EXTERNAL</auth>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/>
+    <allow eavesdrop="true"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+BUSEOF
+  (exec dbus-daemon --config-file="$T/bus.conf" --nofork --print-address=1 > "$T/bus.addr" 2> "$T/bus.log") & DBP=$!
+  for _ in $(seq 1 50); do [ -s "$T/bus.addr" ] && break; sleep 0.1; done
+  case "$(head -1 "$T/bus.addr" 2>/dev/null)" in unix:path=*) MBUS=$(head -1 "$T/bus.addr"); export DBUS_SESSION_BUS_ADDRESS=$MBUS ;; esac
+fi
 
 ctl() { "$B" ctl --timeout-ms 3000 "$@"; }
 comp_pid() { ctl hello 2>/dev/null | jq -r '.pid // empty'; }
@@ -2758,9 +2785,26 @@ EOF
   waitfor 3000 eff_muted && ok "AutoMute on while a stream plays: muted in $(( $(ms_now) - t0 )) ms" || bad "AutoMute on while a stream plays: not muted: $(am_gains)"
   foreign_stop; waitfor 3000 eff_open || bad "still muted after the on/off stream: $(am_gains)"
   setting '.AutoMuteOnlyIfMprisActive = true'; sleep 0.3
-  m0=$(amutes); foreign "$PW/long.wav"; sleep 1.5
-  [ "$(amutes)" = "$m0" ] && eff_open && ok "Only if MPRIS player active, no player (no session bus): a stream doesn't mute" || bad "MPRIS-only with no player muted: $(am_gains)"
-  foreign_stop; setting '.AutoMuteOnlyIfMprisActive = false'; sleep 0.3
+  m0=$(amutes); foreign "$PW/long.wav" itmedia; sleep 1.5
+  [ "$(amutes)" = "$m0" ] && eff_open && ok "Only if MPRIS player active, no player ($([ -n "$MBUS" ] && echo "none on the private session bus" || echo "no session bus")): a stream doesn't mute" || bad "MPRIS-only with no player muted: $(am_gains)"
+  foreign_stop
+  # …and a Playing one on the private bus (the matrix's fake, Identity itmedia): its stream mutes through the backend's
+  # settings. The Signal pairs the stream with the player (application.name = its Identity); AudioMonitor asks
+  # `playerctl status`.
+  if [ -z "$MBUS" ]; then echo "  SKIP a Playing MPRIS player: no private session bus (dbus-daemon)"
+  elif ! command -v node >/dev/null; then echo "  SKIP a Playing MPRIS player: no node for the fake player"
+  elif [ "$AM_SIGNAL" = 0 ] && ! command -v playerctl >/dev/null; then echo "  SKIP a Playing MPRIS player: AudioMonitor's playerctl not found"
+  else
+    exec {FMFD}> >(exec node "$ROOT/app/shell/fake-mpris.js" "$MBUS" itmedia itmedia Playing > "$T/fake-mpris.out" 2>&1); FMP=$!
+    if waitfor 5000 grep -q '^ready' "$T/fake-mpris.out"; then
+      t0=$(ms_now); m0=$(amutes); foreign "$PW/long.wav" itmedia
+      waitfor 4000 eval '[ "$(amutes)" -gt "$m0" ]' && ok "…a Playing MPRIS player's stream: muted in $(( $(ms_now) - t0 )) ms ($([ "$AM_SIGNAL" = 1 ] && echo the Signal || echo AudioMonitor))" \
+        || bad "a Playing MPRIS player's stream never auto-muted ($([ "$AM_SIGNAL" = 1 ] && echo "the Signal: $(ctl probe '{"name":"automute"}' | jq -c '{mpris, streams: [.streams[] | {app, verdict, counts, mpris}]}')" || echo "AudioMonitor: playerctl says $(playerctl status 2>&1)")): $(am_gains)"
+      foreign_stop; waitfor 3000 eff_open && ok "…its stream ends: unmuted" || bad "still muted after the MPRIS player's stream ended: $(am_gains)"
+    else bad "the fake MPRIS player never owned its name on the private bus: $(tail -2 "$T/fake-mpris.out")"; fi
+    exec {FMFD}>&-; wait "$FMP" 2>/dev/null; FMP=""
+  fi
+  setting '.AutoMuteOnlyIfMprisActive = false'; sleep 0.3
   # a stream calling itself mpv is a user's: both engines tell ours apart by ownership (§ "auto-mute never hears our
   # own switches"), never by name
   m0=$(amutes); foreign "$PW/short.wav" mpv; waitfor 3000 eval '[ "$(amutes)" -gt "$m0" ]'; heard=$?; foreign_stop

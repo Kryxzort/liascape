@@ -199,11 +199,23 @@ pub fn match_player(
     {
         return Some(MatchHow::PidTree);
     }
-    if let (Some(app), Some(de)) = (&id.portal_app_id, &p.desktop_entry)
-        && !app.is_empty()
-        && norm_name(app) == norm_name(de)
-    {
-        return Some(MatchHow::AppId);
+    if let Some(app) = id.portal_app_id.as_deref().filter(|a| !a.is_empty()) {
+        let by_entry = p
+            .desktop_entry
+            .as_deref()
+            .is_some_and(|de| norm_name(app) == norm_name(de));
+        // Flatpak lets every app own `org.mpris.MediaPlayer2.<app id>` and `….<app id>.*` unasked:
+        // a sandboxed player with no DesktopEntry is still known by its name. Its stream's pid is
+        // the sandbox's and the name's owner the D-Bus proxy, so the pid tree never ties them.
+        // Guard: `a_flatpak_players_stream_matches_its_mpris_name_by_app_id`.
+        let by_bus_name = p.bus_name.strip_prefix("org.mpris.MediaPlayer2.").is_some_and(|rest| {
+            let (rest, app) = (rest.to_lowercase(), app.to_lowercase());
+            rest.strip_prefix(&app)
+                .is_some_and(|tail| tail.is_empty() || tail.starts_with('.'))
+        });
+        if by_entry || by_bus_name {
+            return Some(MatchHow::AppId);
+        }
     }
     let theirs = [p.desktop_entry.as_deref().unwrap_or(""), p.identity.as_str()];
     let ours = [id.binary.as_str(), id.app_name.as_str()];
@@ -402,6 +414,30 @@ mod tests {
             .silent(),
             "an empty channelVolumes = unknown"
         );
+    }
+
+    /// A Flatpak player: its stream's pid is its sandbox's (namespaced), its MPRIS name's owner is
+    /// the D-Bus proxy (no pid tree), the binary inside is a generic one, and the app names no
+    /// DesktopEntry: only the portal app id ties the two, through the name Flatpak lets every app
+    /// own unasked (`org.mpris.MediaPlayer2.<app id>`, `….<app id>.<instance>`).
+    #[test]
+    fn a_flatpak_players_stream_matches_its_mpris_name_by_app_id() {
+        let t = tree();
+        let mut fp = ident(Some(2), "app", "app");
+        fp.portal_app_id = Some("org.example.Tunes".into());
+        let mut tunes = player(Some(9990), "Example Music", None);
+        for name in [
+            "org.mpris.MediaPlayer2.org.example.Tunes",
+            "org.mpris.MediaPlayer2.org.example.Tunes.instance2",
+        ] {
+            tunes.bus_name = name.into();
+            assert_eq!(match_player(&fp, &tunes, &t), Some(MatchHow::AppId), "{name}");
+        }
+        // another app's id that only starts the same, and a stream with no app id: no match
+        tunes.bus_name = "org.mpris.MediaPlayer2.org.example.TunesExtra".into();
+        assert_eq!(match_player(&fp, &tunes, &t), None);
+        tunes.bus_name = "org.mpris.MediaPlayer2.org.example.Tunes".into();
+        assert_eq!(match_player(&ident(Some(2), "app", "app"), &tunes, &t), None);
     }
 
     #[test]
