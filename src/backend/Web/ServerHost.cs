@@ -333,14 +333,19 @@ public static class ServerHost
             var psi = new ProcessStartInfo(background ? "nice" : "ffmpeg") { RedirectStandardError = true, RedirectStandardOutput = true, UseShellExecute = false };
             if (background) foreach (var a in new[] { "-n", "19", "ionice", "-c3", "ffmpeg" }) psi.ArgumentList.Add(a);
             foreach (var a in args) psi.ArgumentList.Add(a);
-            using var p = Process.Start(psi)!;
-            // drain both pipes concurrently — a full stderr buffer while we block reading stdout (or vice
-            // versa) deadlocks the child; ReadToEndAsync on one + sync read on the other avoids it.
-            var errTask = p.StandardError.ReadToEndAsync();
-            p.StandardOutput.ReadToEnd();
-            var err = errTask.GetAwaiter().GetResult();
-            p.WaitForExit(15000);
-            return err;
+            // one of the previews' encodes: the stop ends it and starts no more (ClipStore.StartEncode); callers catch the throw
+            using var p = ClipStore.StartEncode(psi) ?? throw new InvalidOperationException("the previews have stopped");
+            try
+            {
+                // drain both pipes concurrently — a full stderr buffer while we block reading stdout (or vice
+                // versa) deadlocks the child; ReadToEndAsync on one + sync read on the other avoids it.
+                var errTask = p.StandardError.ReadToEndAsync();
+                p.StandardOutput.ReadToEnd();
+                var err = errTask.GetAwaiter().GetResult();
+                p.WaitForExit(15000);
+                return err;
+            }
+            finally { ClipStore.EncodeEnded(p); }
         }
         finally { if (!background) _ffmpegGate.Release(); }
     }

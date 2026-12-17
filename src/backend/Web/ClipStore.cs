@@ -339,21 +339,44 @@ public static class ClipStore
         if (background) foreach (var a in new[] { "-n", "19", "ionice", "-c3", "ffmpeg" }) psi.ArgumentList.Add(a);
         foreach (var a in args) psi.ArgumentList.Add(a);
         Process p;
-        try { p = Process.Start(psi)!; } catch { return false; }
+        try { if (StartEncode(psi) is not { } sp) return false; p = sp; } catch { return false; }
         using (p)
         {
-            started?.Invoke(p);
-            if (!background) try { p.PriorityClass = ProcessPriorityClass.BelowNormal; } catch { }
-            // drain both pipes: a full stderr buffer blocks the child
-            var e = p.StandardError.ReadToEndAsync();
-            var o = p.StandardOutput.ReadToEndAsync();
-            using var reg = ct.Register(() => { try { p.Kill(true); } catch { } });
-            if (!p.WaitForExit((int)timeout.TotalMilliseconds)) { try { p.Kill(true); } catch { } p.WaitForExit(5000); return false; }
-            try { Task.WaitAll([e, o], 5000); } catch { }
-            if (p.ExitCode != 0) return false;
+            try
+            {
+                started?.Invoke(p);
+                if (!background) try { p.PriorityClass = ProcessPriorityClass.BelowNormal; } catch { }
+                // drain both pipes: a full stderr buffer blocks the child
+                var e = p.StandardError.ReadToEndAsync();
+                var o = p.StandardOutput.ReadToEndAsync();
+                using var reg = ct.Register(() => { try { p.Kill(true); } catch { } });
+                if (!p.WaitForExit((int)timeout.TotalMilliseconds)) { try { p.Kill(true); } catch { } p.WaitForExit(5000); return false; }
+                try { Task.WaitAll([e, o], 5000); } catch { }
+                if (p.ExitCode != 0) return false;
+            }
+            finally { EncodeEnded(p); }
         }
         try { return new FileInfo(dst).Length > 0; } catch { return false; }
     }
+
+    // Every ffmpeg the previews start (these clips, ServerHost.RunFfmpeg's stills and gif trims), so that StopAll ends them
+    // all and none starts after it: the process that stops (serve's stop, a worker the app takes the queue over from) never
+    // leaves one encoding behind it, whether or not it had work to hand off. A card's own clip and its stand-ins never see
+    // the queue's token, and a child goes on when its parent exits. Guard: scripts/test-backend-stop.sh "late".
+    private static readonly HashSet<Process> _encodes = new();
+    private static bool _encodesClosed;
+    // null once StopAll ran; started under the lock, so StopAll can't miss one starting at that moment
+    internal static Process? StartEncode(ProcessStartInfo psi)
+    {
+        lock (_encodes)
+        {
+            if (_encodesClosed) return null;
+            var p = Process.Start(psi);
+            if (p != null) _encodes.Add(p);
+            return p;
+        }
+    }
+    internal static void EncodeEnded(Process p) { lock (_encodes) _encodes.Remove(p); }
 
     // `tmp` becomes `dst` unless `dst` appeared meanwhile (the same clip made by a card's request and the worker at once): a
     // card may be playing that one, and a file replaced under a playing <video> breaks it mid-play. False: it was there.
@@ -626,10 +649,16 @@ public static class ClipStore
             return (_settling && _pendingQ >= 0 && _pendingQ != _target) || _todo.Count > 0
                 || _running is { Sweep: true } or { Backfill: not null } || PreviewBackfill.HasWork();
     }
-    // nothing more starts, and the running encode stops (its half-made file deleted): another process makes it
+    // nothing more starts, and the running encode stops (its half-made file deleted): another process makes it. Every other
+    // encode this process runs (a card's own, a still) ends too, and none starts after this (StartEncode).
     internal static void StopAll(string why)
     {
         lock (_lock) { _stopped = true; StopReason = why; _runningCts?.Cancel(); }
+        lock (_encodes)
+        {
+            _encodesClosed = true;
+            foreach (var p in _encodes) try { p.Kill(true); } catch { }
+        }
         _wake.Release();
     }
     // true once no job runs (StopAll first: no next one starts)

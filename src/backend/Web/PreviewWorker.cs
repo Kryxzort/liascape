@@ -18,7 +18,8 @@ namespace Liascape.Web;
 //     on disk; one still running after 10 s is killed with its process group. Nothing finished is made again, and nothing
 //     is made by both: serve's worker starts nothing before the lock is its own, however long that takes. Any other
 //     process (a CLI command run with no backend) never owns the queue: it makes nothing and stops no worker.
-//   - `serve`'s stop (HandOff, ApplicationStopping) starts `previews-worker` when the queue holds work: detached
+//   - `serve`'s stop (HandOff, ApplicationStopping) ends every encode serve runs, work or none (ClipStore.StopAll: none
+//     outlives serve), then starts `previews-worker` when the queue holds work: detached
 //     (`setsid`, its own systemd scope when the user manager is known to take one: UserScope.KnownPrefix, never probed
 //     here), the whole process at idle priority (nice 19, idle I/O: every ffmpeg it starts inherits both), stdio to
 //     previews-worker.log. HandOff only starts it, never waits: the 3 s stop budget stays the backend's own; the worker
@@ -104,8 +105,8 @@ public static class PreviewWorker
         finally { _taking.Release(); }
     }
 
-    // the worker's own process group (setsid made it the leader): every ffmpeg it started, still writing after the stop's
-    // wait (a still or a gif's trim never sees the token), ends before the worker lets the lock go
+    // the worker's own process group (setsid made it the leader): every process it started and still running after the
+    // stop's wait (one outside ClipStore.StartEncode, an ffprobe) ends before the worker lets the lock go
     private static void ReapGroup()
     {
         int me = Environment.ProcessId;
@@ -162,10 +163,12 @@ public static class PreviewWorker
     {
         try
         {
-            if (!ClipStore.HasQueuedWork()) return;
+            bool queued = ClipStore.HasQueuedWork();
             var box = PreviewBackfill.Box;
-            // serve's own encode stops now: the worker makes it again, once serve is gone
+            // serve's own encodes stop now, with work to hand off or none (a card's own clip isn't the queue's): none outlives
+            // serve, and the worker makes the queue's again once serve is gone. Guard: scripts/test-backend-stop.sh "late".
             ClipStore.StopAll("the app quit");
+            if (!queued) return;
             if (Environment.ProcessPath is not { Length: > 0 } exe) { Console.WriteLine("previews: can't go on after the quit (no executable path)"); return; }
             var psi = new ProcessStartInfo("setsid") { UseShellExecute = false };
             foreach (var a in UserScope.KnownPrefix("liascape-previews")) psi.ArgumentList.Add(a);
@@ -220,8 +223,8 @@ public static class PreviewWorker
                 if (stop.Wait(1000))
                 {
                     ClipStore.StopAll("the app took the queue over");
-                    // a job that doesn't see the token (a still's fallbacks, then the gif's trim) starts its next ffmpeg
-                    // once the last one is killed: reaped until the job itself has ended, then once more
+                    // StopAll ended every encode and starts none (ClipStore.StartEncode); a job still on its way out is
+                    // waited for, and anything else its group holds is reaped until the job has ended, then once more
                     if (!ClipStore.WaitStopped(TimeSpan.FromSeconds(5)))
                         for (int round = 0; round < 8; round++) { ReapGroup(); if (ClipStore.WaitStopped(TimeSpan.FromMilliseconds(300))) break; }
                     ReapGroup();

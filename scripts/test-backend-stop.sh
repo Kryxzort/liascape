@@ -5,7 +5,8 @@
 # parsable, and leave the player as it was (it outlives the backend on purpose: .claude/rules/backend/player-adapter.md):
 #  idle · a WebSocket client on /events (an open app page; it must be sent a close frame, 1001) · a wallpaper playing in a
 #  private headless liascape-player with a page connected · a /media download whose reader stopped reading (a paused
-#  <video>) · the library's clip sweep encoding (its nice'd ffmpeg children stopped with it) · a Steam client session open
+#  <video>) · the library's clip sweep encoding (its nice'd ffmpeg children stopped with it; again with a late stop that has
+#  nothing to hand off) · a Steam client session open
 #  (the anonymous one a Workshop item's facts open, a QR sign-in waiting for the phone: a stand-in CM on loopback, whose
 #  TCP session SteamKit2 runs on a foreground thread) · a Steam session still asking Steam's directory for a server (a
 #  stand-in that never answers; SteamKit2's disconnect waits for that lookup) · the backend in a systemd
@@ -265,6 +266,20 @@ check "libop: an encode runs (else this proved nothing)" "$(pgrep -f "ffmpeg .*$
 took=$(stop_ms); judge "libop" "$took"
 for _ in $(seq 1 30); do pgrep -f "ffmpeg .*$T/" >/dev/null || break; sleep 0.1; done
 check "libop: no encode outlived the backend" "$(pgrep -fc "ffmpeg .*$T/")" 0
+
+echo "== a card's clip encoding, the stop late (nothing to hand off)"
+# The stop above usually comes while the sweep still settles (ClipStore.SETTLE after the start), so the queue has work to
+# hand off. A late one finds none: no worker is started, and the card's own clip encode must still end with the backend
+# (PreviewWorker.HandOff stops every encode before it looks for work). The sweep settles at once here, so this stop is
+# always the late one however fast the requests came back.
+PATH="$T/slowenc:$PATH" LIASCAPE_CLIP_SETTLE_MS=1 start late
+api "$U/clip?path=$(jq -rn --arg p "$LIB/imported/a/a.mp4" '$p|@uri')&info=1&w=300&h=300&q=high" >/dev/null
+for _ in $(seq 1 100); do pgrep -f "ffmpeg .* -re -i $T/" >/dev/null && break; sleep 0.1; done
+check "late: the card's full clip encodes (else this proved nothing)" "$(pgrep -f "ffmpeg .* -re -i $T/" >/dev/null && echo yes || echo no)" yes
+took=$(stop_ms); judge "late" "$took"
+check "late: nothing was handed off (else this proved nothing)" "$(grep -c 'previews: the rest goes on' "$T/late.log")" 0
+for _ in $(seq 1 30); do pgrep -f "ffmpeg .*$T/" >/dev/null || break; sleep 0.1; done
+check "late: no encode outlived the backend" "$(pgrep -fc "ffmpeg .*$T/")" 0
 
 # A stand-in for Steam's CM servers (LIASCAPE_STEAM_CM_SERVER, Helpers/SteamAnonymous.cs Connect) and, later, for its
 # directory web API (LIASCAPE_STEAM_DIRECTORY, SteamAnonymous.NewClient): it accepts the TCP connection and never answers,
