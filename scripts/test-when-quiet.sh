@@ -114,6 +114,14 @@ grep -q "has now failed in 2 runs" <<<"$out" && ok "a second nightly run of the 
 STUB_RC=100 run
 [ $code = 100 ] && grep -qxF "PLAYER FAILED (exit 100) skipped-for-load=1" <<<"$out" && ok "a failure stays a failure beside a skip" || bad "failing run: exit $code: $out"
 
+# flake-log refuses what it can't log right: a non-zero exit naming the valid sources, nothing written
+FL=$T/refuse.tsv; : > "$T/empty.out"; bad_args=0
+refuse() { m=$(FLAKE_LOG=$FL bash "$ROOT/scripts/flake-log.sh" "$@" 2>&1); c=$?
+  { [ $c != 0 ] && grep -q landing <<<"$m" && grep -q nightly <<<"$m" && [ ! -e "$FL" ]; } || { bad_args=1; bad "flake-log $*: exit $c, log $(cat "$FL" 2>/dev/null): $m"; }; }
+refuse add day r s n; refuse add landing "" s n; refuse add landing r "" n; refuse add landing r s ""; refuse add landing r s
+refuse nextest landing r "$T/none"; refuse nextest day r "$T/empty.out"; refuse frobnicate
+[ $bad_args = 0 ] && ok "flake-log refuses a bad source, an empty argument, a missing output, an unknown command, writing nothing"
+
 # a renamed test would silently lose its wait
 names=$(grep -oE 'test\(=[a-z0-9_]+\)' "$ROOT/src/player/.config/nextest.toml" | sed 's/test(=//; s/)//' | sort -u); n=0
 for t in $names; do grep -rqE "^fn $t\(" "$ROOT/src/player/tests" && n=$((n + 1)) || bad "nextest.toml names $t, no such test"; done
