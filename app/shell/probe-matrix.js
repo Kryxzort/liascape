@@ -308,10 +308,21 @@ const live = async () => (await ctl.call("state")).transitions || [];
 // apart (a request still in the backend's queue shows up in between) — and, with `want`, /current says it.
 // ("scheduled" doesn't count as settled: /apply returns before its switch runs, so "single" cells would run
 // mid-fade-in and "effect" would be a fade from NOTHING.)
+// A scene whose worker is still loading (the player's `loading`: spawned, no first frame yet) keeps the wait going: a
+// first start on a busy machine or a saturated disk takes far longer than `ms`, and the player bounds that load itself
+// (worker heartbeat, LIASCAPE_SCENE_LOAD_TIMEOUT_MS), so `ms` runs from the load's end, not from the request.
+// Guard: probe-matrix.js scene × load:sceneSlow
 async function waitSettled(ms = 12000, want) {
   const quiet = async () => (await live()).every((t) => t.phase === "waiting_start" || t.phase === "done")
     && (want === undefined || (await http("GET", "/current")).json?.path === want);
-  return waitFor(async () => (await quiet()) && (await sleep(150), await quiet()), ms, 100);
+  const sceneLoading = async () => SC.includes(want) && (await workersProbe()).some((w) => w.path === want && w.loading === true);
+  let end = Date.now() + ms;
+  for (;;) {
+    try { if ((await quiet()) && (await sleep(150), await quiet())) return true; } catch { /* retry */ }
+    if (await sceneLoading().catch(() => false)) end = Math.max(end, Date.now() + ms);
+    if (Date.now() >= end) return false;
+    await sleep(100);
+  }
 }
 const waitPhase = (phase, ms = 8000) => waitFor(async () => (await live()).some((t) => t.phase === phase), ms, 50);
 
@@ -370,8 +381,15 @@ function vramFake(procs = {}, free = 6000) {
   fs.writeFileSync(E.LIASCAPE_VRAM_FAKE + ".mx", JSON.stringify({ total_mib: 8192, free_mib: free, procs }));
   fs.renameSync(E.LIASCAPE_VRAM_FAKE + ".mx", E.LIASCAPE_VRAM_FAKE);
 }
+// A cell may slow a scene's load (its liascape-synthetic.json); every cell starts with the specs as seeded.
+const SYNTH_SPEC = (p) => path.join(p, "liascape-synthetic.json");
+const SYNTH_SEED = new Map(SC.map((p) => [p, fs.readFileSync(SYNTH_SPEC(p), "utf8")]));
+function resetSynthSpecs() {
+  for (const [p, seed] of SYNTH_SEED) if (fs.readFileSync(SYNTH_SPEC(p), "utf8") !== seed) fs.writeFileSync(SYNTH_SPEC(p), seed);
+}
 function resetScenes() {
   vramFake();
+  resetSynthSpecs();
   if (!SC_INDEX) return;
   const idx = Object.fromEntries(SC.map((p, i) => [SC_KEY(p), { title: `s${i + 1}`, isScene: true, workshopId: SC_KEY(p) }]));
   fs.writeFileSync(SC_INDEX + ".mx", JSON.stringify(idx, null, 2)); fs.renameSync(SC_INDEX + ".mx", SC_INDEX);
@@ -3577,6 +3595,15 @@ C["pause:scene"] = { states: ["scene"], flipPause: true, async run(c) {
     for (const id of srcIdsOf(c.after.st, SC[0])) { const gp = c.after.st.graph[id].gain?.pause; if (!(gp <= -95.9)) v.push(`${id}(s1) gain.pause ${gp}, expected −96 while paused`); }
     return v;
   } };
+
+// A scene slow to load (s1 spends 15 s of CPU on it, as a first start on a busy machine or a saturated disk does):
+// entering the state waits on the player's own `loading` signal for s1's worker (the player bounds it itself), never a
+// fixed 12 s, so the cell runs on the shown scene. Guard for waitSettled's wait on a loading scene.
+C["load:sceneSlow"] = { states: ["scene"], async pre(c) {
+    c.slowAt = Date.now();
+    fs.writeFileSync(SYNTH_SPEC(SC[0]), JSON.stringify({ ...JSON.parse(SYNTH_SEED.get(SC[0])), load_ms: 15000, load_busy: true }));
+  }, async run(c) { c.waited = Date.now() - c.slowAt; },
+  check(c) { return [...(c.waited >= 12000 ? [] : [`entering the state took ${c.waited} ms: the load wasn't slow, the cell proved nothing`]), ...sceneShown(c, SC[0])]; } };
 
 // mute a scene: gain.mute −96 on its source (the oracle) reaches its worker's stream
 C["mute:scene"] = { states: ["scene"], flipMute: true, async run(c) {
