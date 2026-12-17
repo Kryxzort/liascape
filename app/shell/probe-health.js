@@ -17,6 +17,7 @@
 //      summary lists it while it's down. The playlist modal's Transitions field carries the same warning icon as the
 //      global row (absent with the catalogue present, the reason when it's missing)
 // Exit 1 on any FAIL. The restarted backend is recorded in LIASCAPE_BACKEND_PID_FILE for the stack's cleanup.
+// LIASCAPE_ONLY = a regex over the cell names.
 const { app, BrowserWindow } = require("electron");
 const { cellGate } = require("./thermal-gate"); // each cell waits while the system SSD is hot (test-ui-matrix.sh). Guard: scripts/test-lock-thermal.sh
 const cp = require("child_process");
@@ -24,6 +25,7 @@ const fs = require("fs");
 const path = require("path");
 
 const E = process.env;
+const ONLY = E.LIASCAPE_ONLY ? new RegExp(E.LIASCAPE_ONLY) : null;
 const U = E.LIASCAPE_URL;
 const { withToken, authHeaders } = require("./api-auth"); // the backend's API token (.claude/rules/backend/api.md § Security)
 const OUT = E.LIASCAPE_OUT;
@@ -99,6 +101,7 @@ app.whenReady().then(async () => {
   win = new BrowserWindow({ show: true, width: 1400, height: 900, webPreferences: { backgroundThrottling: false } });
   const results = [];
   const cell = async (name, fn) => {
+    if (ONLY && !ONLY.test(name)) return;
     await cellGate();
     let v;
     try { v = await fn(); } catch (e) { v = [`ERROR ${e.message}`]; }

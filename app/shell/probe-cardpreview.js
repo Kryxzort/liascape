@@ -28,12 +28,14 @@
 //   cardpv:noGlow      "Glow effects" off: the frame's hover glow goes; bg-live: still a translucent card
 //   cardpv:noOverflow  1920 px: beside the rows, pinned while they scroll; 960 px: above them; never wider than the page
 // Pictures: cardpv-1920.png, cardpv-960.png (+ -hover, -16x9, -noglow) in $LIASCAPE_OUT. Exit 1 on any FAIL.
+// LIASCAPE_ONLY = a regex over the cell names.
 const { app, BrowserWindow } = require("electron");
 const { cellGate } = require("./thermal-gate"); // each cell waits while the system SSD is hot (test-ui-matrix.sh). Guard: scripts/test-lock-thermal.sh
 const fs = require("fs");
 const path = require("path");
 
 const E = process.env;
+const ONLY = E.LIASCAPE_ONLY ? new RegExp(E.LIASCAPE_ONLY) : null;
 const U = E.LIASCAPE_URL;
 const { withToken, authHeaders } = require("./api-auth"); // the backend's API token (.claude/rules/backend/api.md § Security)
 const OUT = E.LIASCAPE_OUT;
@@ -141,6 +143,7 @@ const move = async (x, y) => { send({ type: "mouseMove", x: x - 3, y }); await s
 
 const results = [];
 const cell = async (name, fn) => {
+  if (ONLY && !ONLY.test(name)) return;
   await cellGate();
   let v;
   try { v = await fn(); } catch (e) { v = [`ERROR ${e.message}`]; }

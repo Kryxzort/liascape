@@ -13,13 +13,14 @@
 //   6. the number stepper (components/NumInput.tsx): no native spin arrows, − / + step and clamp, hold repeats and speeds up,
 //      ↑ / ↓ and the wheel on a focused field, typing as before, the digit roll (motion on / off), its look (glow, no-glow,
 //      bg-live, Latte); pictures stepper-*.png (1920×1080 when the screen fits: LIASCAPE_MATRIX_SCREEN=1920x1080)
-// Exit 1 on any FAIL.
+// Exit 1 on any FAIL. LIASCAPE_ONLY = a regex over the cell names.
 const { app, BrowserWindow } = require("electron");
 const { cellGate } = require("./thermal-gate"); // each cell waits while the system SSD is hot (test-ui-matrix.sh). Guard: scripts/test-lock-thermal.sh
 const fs = require("fs");
 const path = require("path");
 
 const E = process.env;
+const ONLY = E.LIASCAPE_ONLY ? new RegExp(E.LIASCAPE_ONLY) : null;
 const U = E.LIASCAPE_URL;
 const { withToken, authHeaders } = require("./api-auth"); // the backend's API token (.claude/rules/backend/api.md § Security)
 const OUT = E.LIASCAPE_OUT;
@@ -78,6 +79,7 @@ async function loadSettings() {
 const EXPERT_ROW = "When no monitor shows the wallpaper";
 const results = [];
 const cell = async (name, fn) => {
+  if (ONLY && !ONLY.test(name)) return;
   await cellGate();
   let v;
   try { v = await fn(); } catch (e) { v = [`ERROR ${e.message}`]; }

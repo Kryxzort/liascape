@@ -244,6 +244,20 @@ grep -q 'lt_thermal_jobs' "$M" && grep -q 'lt_thermal_slot' "$M" && [ "$(grep -c
   && grep -qE '> "\$OUTROOT/shard-\$i/thermal\.waited"' "$M" && grep -qE '^WAITED=\$OUT/thermal\.waited' "$M" \
   && ok "test-ui-matrix.sh's ceilings grow by each stack's own waits for the drive" \
   || bad "test-ui-matrix.sh's ceilings don't count each stack's own waits (lt_past_ceiling ×2, LIASCAPE_MATRIX_THERMAL_WAITED, shard-i/thermal.waited)"
+# every probe's run is told where to keep its waits (start_probe starts probe-matrix and each --probe alike), and a
+# --probe run of another probe is a single stack whose watcher's ceiling reads that file: a long hold of its cells never
+# uses up its ceiling. Proved able to fail: a copy whose start_probe passes no waited file must fail it
+probe_waits_wired() {  # $1 = a test-ui-matrix.sh
+  local sp; sp=$(awk '/^start_probe\(\) \{/ { on = 1 } on { print } on && /^}/ { exit }' "$1")
+  grep -qF 'LIASCAPE_MATRIX_THERMAL_WAITED="$WAITED"' <<<"$sp" && grep -qF '"${PROBE:-probe-matrix.js}"' <<<"$sp" \
+    && grep -qxF '[ -n "$PROBE" ] && [ "$PROBE" != probe-matrix.js ] && JOBS=1' "$1" \
+    && awk '/^if \[ -z "\$SHARD" \]; then$/ { on = 1 } on && /lt_past_ceiling "\$RUN_T0" "\$lim" "\$WAITED"/ { f = 1 } on && /^fi$/ { exit }
+      END { exit !f }' "$1"
+}
+sed '/^start_probe() {/,/^}/ s/ LIASCAPE_MATRIX_THERMAL_WAITED="\$WAITED"//' "$M" > "$T/mx-nowait.sh"
+probe_waits_wired "$M" && ! probe_waits_wired "$T/mx-nowait.sh" \
+  && ok "every probe's run keeps its own waits, and a --probe run's single-stack ceiling grows by them" \
+  || bad "test-ui-matrix.sh: a --probe run isn't told where to keep its waits (start_probe's LIASCAPE_MATRIX_THERMAL_WAITED), isn't one stack, or its watcher's ceiling doesn't read them"
 # a shard is its parent's (--jobs N starts it and keeps its gate and its ceiling): started alone it is refused, never run
 # with no gate (every cell admitted on a hot drive) and no ceiling. With its parent's environment it goes on (here to the
 # missing Electron)
@@ -279,18 +293,59 @@ g7=$(awk '$1 == "go" { print $2 }' "$T/cg0.out")
   && [ $r7 = 0 ] && grep -qx early "$T/cg0.out" && [ -n "$g7" ] && [ $((g7 - t2)) -lt 5000 ] \
   && ok "a probe's cell waits while the gate holds its stack and goes once it lets go; outside a matrix run at once" \
   || bad "cellGate: held (exit $r6, released at $t1: $(tr '\n' ' ' < "$T/cg.out")), no gate file (exit $r7: $(tr '\n' ' ' < "$T/cg0.out"))"
+# a gate that can't read its file, or fails any other way, never rejects (each probe awaits it before its cell's catch:
+# a rejection would end the probe with the cell unrecorded): it lets the cell go and says why, once a reason
+cat > "$T/cgf.js" <<'JS'
+if (process.argv[3] === "timer") {  // the hold's poll timer throws
+  const st = global.setTimeout; global.setTimeout = (f, ms, ...a) => { if (ms === 20) throw new Error("no timer (injected)"); return st(f, ms, ...a); };
+}
+const g = require(process.argv[2]);
+(async () => { for (let i = 0; i < 2; i++) { try { await g.cellGate(20); console.log("go"); } catch (e) { console.log(`rejected: ${e.message}`); } } })();
+JS
+mkdir -p "$T/h9dir"; echo "0 1 1" > "$T/h9"; rm -f "$T/w9"
+cgf() { timeout -k 2 20 node "$T/cgf.js" "$ROOT/app/shell/thermal-gate.js" "$@" 2>&1; }
+o9=$(LIASCAPE_MATRIX_THERMAL_HOLD=$T/h9dir cgf open); r9=$?
+o10=$(LIASCAPE_MATRIX_THERMAL_HOLD=$T/h9 LIASCAPE_MATRIX_THERMAL_WAITED=$T/w9 cgf timer); r10=$?
+said() { grep -c '^== the thermal gate: .*cells go on' <<<"$1"; }
+[ $r9 = 0 ] && [ "$(grep -cx go <<<"$o9")" = 2 ] && [ "$(said "$o9")" = 1 ] && grep -q 'EISDIR' <<<"$o9" \
+  && [ $r10 = 0 ] && [ "$(grep -cx go <<<"$o10")" = 2 ] && [ "$(said "$o10")" = 1 ] && grep -q 'no timer (injected)' <<<"$o10" && ! has_open "$T/w9" \
+  && ok "a gate that can't read its file or fails mid-hold lets the cell go and says why, never rejects nor leaves its wait open" \
+  || bad "a failing cell gate: unreadable file (exit $r9: $(tr '\n' ' ' <<<"$o9")), a timer that throws (exit $r10: $(tr '\n' ' ' <<<"$o10"); waited: $(cat "$T/w9" 2>/dev/null))"
+# a wait's close that can't be written never leaves its open record behind: that record would keep counting toward the
+# ceiling while the process lives, a hung cell's time too. The rename failing: the record is closed by a plain write;
+# every write failing: the file goes (the ceiling counts less, ends a run sooner, never later)
+cat > "$T/cgc.js" <<'JS'
+const fs = require("fs"); const [gate, hold, mode] = process.argv.slice(2);
+const inject = (name, after) => { let n = 0; const f = fs[name]; fs[name] = (...a) => { if (n++ >= after) throw new Error("EIO (injected)"); return f(...a); }; };
+inject("renameSync", 1); if (mode === "nowrite") inject("writeFileSync", 1);
+require(gate).thermalGate(hold, 0, 20).then((ms) => { console.log(`go ${ms}`); setInterval(() => {}, 1e9); });  // lives on, as a cell would
+JS
+closefail() {  # $1 = mode; prints "<waited read> <waited read 600 ms later> <record>"
+  local p a b; echo 0 > "$T/h11"; rm -f "$T/w11" "$T/cgc.out"
+  LIASCAPE_MATRIX_THERMAL_WAITED=$T/w11 timeout -k 2 20 node "$T/cgc.js" "$ROOT/app/shell/thermal-gate.js" "$T/h11" "$1" > "$T/cgc.out" 2>&1 & p=$!
+  stuck=""; until_ has_open "$T/w11"; sleep 0.3; rm -f "$T/h11"; until_ grep -q '^go ' "$T/cgc.out"
+  a=$(lib lt_thermal_waited "$T/w11"); sleep 0.6; b=$(lib lt_thermal_waited "$T/w11")
+  echo "$a $b $(cat "$T/w11" 2>/dev/null || echo gone)"; kill $p 2>/dev/null; wait $p 2>/dev/null
+}
+read -r a11 b11 c11 d11 <<<"$(closefail rename)"; read -r a12 b12 c12 d12 <<<"$(closefail nowrite)"
+num "$a11" && [ "$a11" = "$b11" ] && [ "$a11" -ge 300 ] && [ "$c11" = "$a11" ] && [ -z "$d11" ] && [ "$a12" = 0 ] && [ "$b12" = 0 ] && [ "$c12" = gone ] \
+  && ok "a wait's close that fails leaves no open record counting on: closed by a plain write ($a11 ms), else the file removed" \
+  || bad "a failed close: rename failing: reads $a11 then $b11, record '$c11 $d11'; every write failing: reads $a12 then $b12, record '$c12 $d12'"
 # every cell runner of every other probe (a probe that records cells: `results.push({ name, v })`): the gate awaited on
-# the line before the runner's `let v;`, after its --only filter and nightly skip, before the cell
+# the line before the runner's `let v;`, after its --only filter (and nightly skip), so a cell --only leaves out never
+# waits for the drive
 runners=0 gated=0 ungated=""
 for f in "$ROOT"/app/shell/probe-*.js; do
   [ "$f" != "$P" ] && grep -qF 'results.push({ name, v })' "$f" || continue
   n=$(grep -cE '^ *let v;$' "$f")
   g=$(grep -B1 -E '^ *let v;$' "$f" | grep -cE '^ *await cellGate\(\);$')
+  o=$(grep -B3 -E '^ *await cellGate\(\);$' "$f" | grep -cE '^ *if \(ONLY && !ONLY\.test\(name\)\) return;$')
   runners=$((runners + 1)); gated=$((gated + g))
-  { [ "$n" -ge 1 ] && [ "$g" = "$n" ] && grep -qE '^const \{ cellGate \} = require\("\./thermal-gate"\);' "$f"; } || ungated="$ungated ${f##*/}"
+  { [ "$n" -ge 1 ] && [ "$g" = "$n" ] && [ "$o" = "$n" ] && grep -qF 'ONLY = E.LIASCAPE_ONLY ? new RegExp(E.LIASCAPE_ONLY) : null;' "$f" \
+    && grep -qE '^const \{ cellGate \} = require\("\./thermal-gate"\);' "$f"; } || ungated="$ungated ${f##*/}"
 done
-[ "$runners" -ge 20 ] && [ -z "$ungated" ] && ok "each of the other $runners probes waits at the gate before each cell" \
-  || bad "probes whose cell runner doesn't await cellGate() just before its cell:$ungated ($runners probes)"
+[ "$runners" -ge 20 ] && [ -z "$ungated" ] && ok "each of the other $runners probes waits at the gate before each cell it runs, after its --only filter" \
+  || bad "probes whose cell runner doesn't await cellGate() just before its cell, after its --only filter:$ungated ($runners probes)"
 grep -qE '^HOLD=.*PROBE' "$M" && bad "test-ui-matrix.sh keeps no gate file for a probe other than probe-matrix" \
   || { grep -qE '^HOLD=\$\{LIASCAPE_MATRIX_THERMAL_HOLD:-\$T/thermal\.hold\}' "$M" && ok "test-ui-matrix.sh keeps the cell gate's file for every probe" \
        || bad "test-ui-matrix.sh's single-stack gate file is gone"; }
