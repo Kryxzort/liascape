@@ -136,7 +136,10 @@ Walkthroughs: `docs/player/modules/scene-worker.md`, `docs/player/modules/scene-
   host_api_test `particle_half_steps_below_21_fps`; vs WE: `src/player/tests/onmachine/scene_fps_quirks.py`, `scene_particle_halfsteps.py`.
 - Tick a scene whose rate is a multiple or divisor of its leading output's exact refresh on that output's vblank grid
   (`SceneSource::pace`, `crate::vsync`), never on a timer at the rounded `refresh_hz`: it beats against the vblank.
-  Guard: `tests/scene.rs::a_scene_at_the_refresh_never_beats_against_the_vblank`.
+  Guards: `tests/scene.rs::a_scene_at_the_refresh_never_beats_against_the_vblank`, `scripts/test-scene-vblank.sh`.
+  Stated limit: `test-scene-vblank.sh` judges only the at-refresh lock; a divisor lock (e.g. 30 on 60 Hz) can't be
+  judged on headless Sway, whose frame timer starts at each commit (an idle output has no vblank grid of its own), so
+  the emulated nextest above is its only guard.
 - Keep LWE's pointer at the scene centre until the host sends one. A pointer entering an output is a jump
   (`wp_project_pointer_jump`). Guard: `tests/api.rs::pointer_enter_is_a_jump_and_rate_is_the_demand`.
 - Desktop pointer (`signal/cursor.rs`) polls Hyprland only while an unpaused scene wants it; fall back to the

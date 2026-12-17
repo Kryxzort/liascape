@@ -8,7 +8,8 @@
 //! rate is harmonic to the exact refresh ([`lock`]), the scene ticks on the output's vblank grid
 //! instead ([`VsyncGrid`], fed by its frame callbacks): the content clock then advances by
 //! exactly one grid step per shown frame. Guard:
-//! `tests/scene.rs::a_scene_at_the_refresh_never_beats_against_the_vblank`.
+//! `tests/scene.rs::a_scene_at_the_refresh_never_beats_against_the_vblank`, end to end on a headless Sway:
+//! `scripts/test-scene-vblank.sh`.
 
 use std::time::{Duration, Instant};
 

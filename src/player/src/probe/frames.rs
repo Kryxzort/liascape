@@ -77,6 +77,17 @@ pub struct FrameStats {
     seam_run: u64,
     /// What the latest seam frame missed.
     pub last_seam: Option<Vec<String>>,
+    /// A shown scene's frames as this output presented them ([`FrameStats::on_scene_present`]):
+    /// a new one, the same one again, and ones latched and replaced between two presents
+    /// (never shown). Reset by `reset`.
+    pub scene_new: u64,
+    pub scene_repeats: u64,
+    pub scene_skipped: u64,
+    scene_latched: Option<u64>,
+    /// Gaps between frame callbacks, in refreshes (1, 2, 3, 4 or more): how long each
+    /// presented frame stayed on screen ([`FrameStats::on_callback`]). Reset by `reset`.
+    pub callback_gaps: [u64; 4],
+    last_callback: Option<Instant>,
 }
 
 /// What a composed frame did to the seam count (see [`FrameStats::on_composed`]).
@@ -109,6 +120,12 @@ impl FrameStats {
             seam_runs: 0,
             seam_run: 0,
             last_seam: None,
+            scene_new: 0,
+            scene_repeats: 0,
+            scene_skipped: 0,
+            scene_latched: None,
+            callback_gaps: [0; 4],
+            last_callback: None,
         };
         s.set_refresh(refresh_mhz);
         s
@@ -126,6 +143,35 @@ impl FrameStats {
 
     pub fn period_ms(&self) -> f64 {
         self.period_ms
+    }
+
+    /// A present showed a scene that had latched `latched` frames so far (`None`: no scene
+    /// shown; another scene, or a restarted worker, starts the count again).
+    pub fn on_scene_present(&mut self, latched: Option<u64>) {
+        if let (Some(a), Some(b)) = (self.scene_latched, latched)
+            && b >= a
+        {
+            match b - a {
+                0 => self.scene_repeats += 1,
+                d => {
+                    self.scene_new += 1;
+                    self.scene_skipped += d - 1;
+                }
+            }
+        }
+        self.scene_latched = latched;
+    }
+
+    /// A frame callback (the vblank a present was shown at) came at `at`.
+    pub fn on_callback(&mut self, at: Instant) {
+        if let Some(prev) = self.last_callback {
+            let ms = at.saturating_duration_since(prev).as_secs_f64() * 1000.0;
+            let n = (ms / self.period_ms).round() as usize;
+            if n >= 1 {
+                self.callback_gaps[n.min(4) - 1] += 1;
+            }
+        }
+        self.last_callback = Some(at);
     }
 
     /// A frame was presented at `at`.
@@ -190,6 +236,11 @@ impl FrameStats {
         self.paced.clear();
         self.all.clear();
         self.missed_total = 0;
+        self.scene_new = 0;
+        self.scene_repeats = 0;
+        self.scene_skipped = 0;
+        self.callback_gaps = [0; 4];
+        self.last_callback = None;
         self.since = now;
     }
 
@@ -335,6 +386,10 @@ pub fn frames(rt: &mut Runtime, args: &Value) -> Result<Value, ApiError> {
                 "present_failed": st.present_failed,
                 "seam_frames": st.seam_frames,
                 "seam_runs": st.seam_runs,
+                "scene_new": st.scene_new,
+                "scene_repeats": st.scene_repeats,
+                "scene_skipped": st.scene_skipped,
+                "callback_gaps": st.callback_gaps,
             },
             "last_seam": st.last_seam,
             "last_present_error": st.last_present_error,
@@ -511,5 +566,14 @@ mod tests {
         assert_eq!(p.p95_ms.map(|v| v.round()), Some(19.0));
         assert_eq!(p.max_ms.map(|v| v.round()), Some(20.0));
         assert_eq!(p.missed, 19, "every interval above 1.5 ms");
+    }
+
+    #[test]
+    fn scene_presents_count_new_repeated_and_never_shown_frames() {
+        let mut s = FrameStats::new(60_000, Instant::now());
+        for l in [Some(5), Some(6), Some(6), Some(9), None, Some(2), Some(3)] {
+            s.on_scene_present(l);
+        }
+        assert_eq!((s.scene_new, s.scene_repeats, s.scene_skipped), (3, 1, 2));
     }
 }

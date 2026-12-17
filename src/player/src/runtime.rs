@@ -3258,8 +3258,14 @@ impl Runtime {
             }
             match self.backend.present(&self.gfx, &o.name) {
                 Ok(()) => {
+                    let latched = route.and_then(|r| {
+                        r.shown
+                            .iter()
+                            .find_map(|s| self.host.scene(s).map(|sc| sc.stats().latched))
+                    });
                     if let Some(st) = self.frames.get_mut(&o.name) {
                         st.on_present(Instant::now());
+                        st.on_scene_present(latched);
                     }
                     self.redraw.drawn(&o.name, rev);
                 }
@@ -3299,6 +3305,9 @@ impl Runtime {
                 Some(e) => {
                     e.0 = fs.callbacks;
                     e.1.observe(at, period);
+                    if let Some(st) = self.frames.get_mut(&o.name) {
+                        st.on_callback(at);
+                    }
                     e.1
                 }
                 None => {
