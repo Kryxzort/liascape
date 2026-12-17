@@ -16133,9 +16133,9 @@ fn loop_checks(quantum: u32, sound: f64, heard: &LoopHeard) -> Result<(), Failed
     let Some((&(_, start), rest)) = heads.split_first() else {
         return Err(Failed { why: "no sound".into(), judged: true });
     };
-    // A new stream isn't heard from its first quantum: at 1024 it loses one now and then, at 64 as many as a few ms
-    // take (one or two mostly, 25 ms at most over 136 starts, played plain too): docs/TODO.md "A sound stream's first
-    // moments". Anything past that was cut here: at 1024 by a negative `audio-delay` (43 ms), at 64 by an AAC's encoder
+    // A source created playing isn't heard from its first quantum: at 1024 it loses one now and then, at 64 as many
+    // as a few ms take (one or two mostly, 25 ms at most over 136 starts): docs/TODO.md "A video created already
+    // playing". Anything past that was cut here: at 1024 by a negative `audio-delay` (43 ms), at 64 by an AAC's encoder
     // delay skipped twice (21 ms, and what a start loses).
     let quantum_ms = f64::from(quantum) / 48.0;
     let lost_at_start = if quantum < 1024 {
@@ -16151,9 +16151,8 @@ fn loop_checks(quantum: u32, sound: f64, heard: &LoopHeard) -> Result<(), Failed
         quantum < 1024 || lost_at_start,
         "the first pass starts {start:.1} ms into the clip: its head was cut"
     );
-    // The seek's own restart, at its target; a quantum before it now and then (more sound, nothing cut): the
-    // same docs/TODO.md item.
-    let target = |p: f64| (p - 1000.0).abs() < 3.0 || (p - (1000.0 - quantum_ms)).abs() < 3.0;
+    // The seek's own restart, at its target: the AO's stream stays active over it (`audio-stream-silence`).
+    let target = |p: f64| (p - 1000.0).abs() < 3.0;
     check!(
         seek_head.is_some_and(|(lo, hi)| target(lo) || target(hi) || (lo..hi).contains(&1000.0)),
         "the sound after the seek starts at {seek_head:.1?} ms, not where the seek put it (1000): {heads:.1?}"
@@ -16237,4 +16236,182 @@ fn loop_checks(quantum: u32, sound: f64, heard: &LoopHeard) -> Result<(), Failed
         rest.len()
     );
     Ok(())
+}
+
+/// Where [`heads_over_starts_and_seeks`] seeks each playback to (ms into [`head_clip`]).
+const SEEK_TO_MS: f64 = 2500.0;
+
+/// What [`heads_over_starts_and_seeks`] heard: where in the clip the sound (re)starts after each run of exact silence.
+struct HeadsHeard {
+    /// At each new playback (ms into the clip): 0 when its first sample is heard.
+    starts: Vec<f64>,
+    /// After each seek (ms into the clip): [`SEEK_TO_MS`] when the sound restarts at the seek's target.
+    seeks: Vec<f64>,
+    /// Restarts at neither (the sound back after a hole, or unreadable: NaN): `(s in the recording, ms)`.
+    other: Vec<(f64, f64)>,
+}
+
+/// `cycles` times on a private graph at `quantum`: a switch (a 200 ms fade) from black to [`head_clip`], a seek to
+/// [`SEEK_TO_MS`] 0.7 s later, a switch back to black 0.5 s after that; the graph cycles lost meanwhile
+/// ([`lost_cycles`]) and what the sink heard.
+fn heads_over_starts_and_seeks(quantum: u32, cycles: usize) -> Option<(LostCycles, HeadsHeard)> {
+    let (serial, root, pw) = private_pw()?;
+    let st = pw
+        .command("pw-metadata")
+        .args(["-n", "settings", "0", "clock.force-quantum", &quantum.to_string()])
+        .stdout(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(st.success());
+    let srv = scene_audio_serve(&pw, root.clone(), serial);
+    let mut c = srv.client();
+    require_rt_graph(&pw, &mut c);
+    let (clip, chirp) = head_clip(30, HEAD_SECS);
+    let scratch = MemDir::new(&root, &format!("liascape-heads-{}-{quantum}", std::process::id()));
+    let wav = scratch.0.join("sink.wav");
+    let black = color(&mut c, [0, 0, 0]);
+    show_all(&mut c, &black);
+    let mut rec = Recorder(Some(record_sink_rt(&pw, &wav)));
+    let switch = |c: &mut Client, to: Value| {
+        c.ok("transition", json!({"outputs": "out:*", "to": to, "effect_id": "fade", "duration_ms": 200}));
+    };
+    for _ in 0..cycles {
+        switch(&mut c, json!({"path": s(&clip)}));
+        std::thread::sleep(Duration::from_millis(700));
+        // B is the layer's content once its fade is over.
+        let v = content(&mut c, "VIRTUAL-1");
+        c.ok("set", json!({"path": format!("{v}.position"), "value": SEEK_TO_MS / 1000.0}));
+        std::thread::sleep(Duration::from_millis(500));
+        switch(&mut c, json!({"kind": "color", "color": [0, 0, 0]}));
+        std::thread::sleep(Duration::from_millis(400));
+    }
+    let lost = lost_cycles(&pw);
+    let (left, _) = stop_sink_recording(rec.0.take().expect("recording"), &wav);
+    drop(scratch);
+    // Read 50 ms into each restart after a seek, 400 ms into a new playback (past its fade and the wait for its sound
+    // before it: `onset::ONSET_TIMEOUT`); a quantum lost before it moves the reading by as much.
+    const IN: usize = 2400;
+    const FADE_IN: usize = 19_200;
+    let mut heard = HeadsHeard { starts: Vec::new(), seeks: Vec::new(), other: Vec::new() };
+    let mut played = Vec::new();
+    let mut i = 0;
+    while i < left.len() {
+        if left[i] != 0.0 {
+            i += 1;
+            continue;
+        }
+        let b = i;
+        while i < left.len() && left[i] == 0.0 {
+            i += 1;
+        }
+        if i - b < 16 || i + FADE_IN + CHIRP_W >= left.len() {
+            continue;
+        }
+        let at = i as f64 / 48_000.0;
+        // A new playback fades in (`FADE_IN`): read it once the fade is over.
+        let read = |n: usize| chirp_pos(&left, &chirp, i + n).map(|p| (p as f64 - n as f64) / 48.0);
+        match read(IN) {
+            Some(ms) if (ms - SEEK_TO_MS).abs() < 100.0 => heard.seeks.push(ms),
+            _ => match read(FADE_IN) {
+                Some(ms) if ms.abs() < 100.0 => {
+                    heard.starts.push(ms);
+                    // The seek lands 0.5–0.6 s after B's sound starts.
+                    played.push(i + 14_400..(i + 62_400).min(left.len()));
+                }
+                ms => heard.other.push((at, ms.unwrap_or(f64::NAN))),
+            },
+        }
+    }
+    for span in played {
+        heard.seeks.extend(gapless_restarts(&left, &chirp, SEEK_TO_MS, span));
+    }
+    Some((lost, heard))
+}
+
+/// Where in the clip (ms) the sound restarts wherever it jumps to near `to_ms` with no exact silence before it (a
+/// seek mpv makes within a graph cycle): the first sample from which the recording follows the chirp from there on, the
+/// old sound up to it.
+fn gapless_restarts(left: &[f32], chirp: &[f32], to_ms: f64, within: std::ops::Range<usize>) -> Vec<f64> {
+    let track = chirp_track(left, chirp, within.start, within.end);
+    let mut out = Vec::new();
+    for w in track.windows(2) {
+        let ((a0, p0), (a1, p1)) = (w[0], w[1]);
+        let (d0, d1) = (p0 as i64 - a0 as i64, p1 as i64 - a1 as i64);
+        let span = a0..(a1 + CHIRP_W).min(left.len());
+        if (d1 - d0).abs() < 480
+            || (p1 as f64 / 48.0 - to_ms).abs() > 200.0
+            || left[span.clone()].windows(2).any(|z| z[0] == 0.0 && z[1] == 0.0)
+        {
+            continue;
+        }
+        // The new sound's level, fitted on the clean window after the jump.
+        let at = |i: usize| chirp[(i as i64 + d1) as usize];
+        let (num, den) = (a1..a1 + CHIRP_W).fold((0.0f64, 0.0f64), |(n, d), i| {
+            (n + f64::from(left[i]) * f64::from(at(i)), d + f64::from(at(i)).powi(2))
+        });
+        let g = (num / den) as f32;
+        let fits = |i: usize| (left[i] - g * at(i)).abs() < 0.01;
+        if let Some(r) = span.clone().find(|&r| r + 32 <= a1 + CHIRP_W && (r..r + 32).all(fits)) {
+            out.push((r as i64 + d1) as f64 / 48.0);
+        }
+    }
+    out
+}
+
+/// A sound is heard from its first sample: at every switch to a video and after every seek, at PipeWire's default
+/// quantum and at a small one. mpv's AO stream runs before its link to the bus carries its sound whenever it turns
+/// active, and it turned active at each un-pause and seek: at 64, 13 switches of 24 lost 1–2 quanta and 11 seeks of 24
+/// started a quantum early (`audio-stream-silence` in `sources::mpv` keeps it active).
+///
+/// A graph cycle lost to the scheduler (a node woke too late) cuts sound the same way; a run whose graph lost any (or
+/// whose losses aren't known) that failed is run again, up to `RUNS` times.
+#[test]
+fn a_sound_is_heard_from_its_first_sample_at_every_start_and_seek() {
+    const RUNS: usize = 3;
+    const CYCLES: usize = 24;
+    for quantum in [64, 1024] {
+        for run in 1..=RUNS {
+            let Some((lost, heard)) = heads_over_starts_and_seeks(quantum, CYCLES) else { return };
+            let q_ms = f64::from(quantum) / 48.0;
+            // Quanta lost at each restart (a negative count: sound from before the target).
+            let quanta = |v: &[f64], at: f64| {
+                let mut n = std::collections::BTreeMap::<i64, usize>::new();
+                for ms in v {
+                    *n.entry(((ms - at) / q_ms).round() as i64).or_default() += 1;
+                }
+                n
+            };
+            let (starts, seeks) = (quanta(&heard.starts, 0.0), quanta(&heard.seeks, SEEK_TO_MS));
+            let q = format!("q{quantum} run {run}");
+            println!("{q}: graph cycles lost {lost:?}");
+            println!("{q}: starts, quanta lost: how many {starts:?} ({} read of {CYCLES})", heard.starts.len());
+            println!("{q}: seeks, quanta lost: how many {seeks:?} ({} read of {CYCLES})", heard.seeks.len());
+            println!("{q}: starts (ms into the clip) {:.2?}", heard.starts);
+            println!("{q}: seeks (ms into the clip) {:.2?}", heard.seeks);
+            println!("{q}: other restarts (s in the recording, ms into the clip) {:.3?}", heard.other);
+            let whole = |n: &std::collections::BTreeMap<i64, usize>| n.keys().all(|k| *k == 0);
+            // A B whose sound starts as its stream opens still runs before its link now and then (docs/TODO.md "A
+            // video created already playing"): one start in a run may lose up to 2 quanta (seen once in 78 at 64).
+            let starts_whole = |n: &std::collections::BTreeMap<i64, usize>| {
+                n.iter().all(|(k, c)| *k == 0 || ((1..=2).contains(k) && *c == 1))
+                    && n.iter().filter(|(k, _)| **k != 0).count() <= 1
+            };
+            let why = if heard.starts.len() != CYCLES {
+                format!("{} starts read of {CYCLES}", heard.starts.len())
+            } else if heard.seeks.len() < CYCLES / 2 {
+                format!("only {} seeks read of {CYCLES}", heard.seeks.len())
+            } else if !whole(&seeks) || !starts_whole(&starts) {
+                format!("restarts lost sound (quanta lost: how many): starts {starts:?}, seeks {seeks:?}")
+            } else if !heard.other.is_empty() {
+                format!("sound restarted after a hole, or unreadably: {:.3?}", heard.other)
+            } else {
+                break;
+            };
+            assert!(
+                lost.as_ref().is_none_or(|l| !l.is_empty()) && run < RUNS,
+                "q{quantum}: {why} (graph cycles lost: {lost:?}, run {run} of {RUNS})"
+            );
+            println!("{q}: lost graph cycles ({lost:?}), which cut sound the same way: again ({why})");
+        }
+    }
 }

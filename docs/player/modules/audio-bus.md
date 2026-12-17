@@ -78,6 +78,17 @@ roundtrip, and a cycle starting in that window waits for it anyway → the graph
 quantum of zeros. Profiled: 7 of 7 lost cycles in 60 switches had that signature; with async producers 0 of 60.
 module-loopback's own `PW_STREAM_FLAG_ASYNC` marked only the client side; the property is what the server reads.
 
+A stream that turns active runs before its link to the bus can carry its sound: PipeWire makes an output-only node
+runnable as soon as it is linked (its driver's leaf rule), sends it `Start`, and activates the link only once the
+link's buffers are negotiated through both clients' main loops (the bus's own and mpv's AO thread), 2–15 ms later
+(measured; longer while those loops are busy). The producer's port hands every cycle's buffer on whether or not the
+bus reads it, so each cycle in between is sound lost: mpv's AO activates its stream at every start and every seek
+(`pw_stream_set_active`), and at quantum 64 a start lost 1–9 quanta, one per 1.3 ms of that gap. mpv's own "linked"
+wait (the port's Latency param) returns before any link exists. `audio-stream-silence` (`sources::mpv`) keeps the
+AO's stream active from its open: the link comes up while it plays silence, a pause or seek never deactivates it,
+and a switch's B (opened paused, un-paused once ready) is heard from its first sample. A source created playing can
+still start its sound before its new stream's link is up.
+
 `Bus::latency()` = the loopback's measured latency (an inaudible −60 dBFS impulse watched at the bus monitor and
 at the playback's output, median of 3; measured 0 samples — the loopback runs in the capture's cycle) plus
 `ASYNC_HOPS` (2) quanta for the async hops: 2.67 ms at a 64-frame quantum. The bus reports it to PipeWire as

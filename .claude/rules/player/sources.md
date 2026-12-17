@@ -31,6 +31,10 @@ Crate-wide rules (units, graph, never fork) are in `.claude/rules/player/core.md
 ## mpv core options (`src/player/src/sources/mpv.rs`)
 - Keep `keep-open=yes` with `keep-open-pause=no` (else `pause` flips at EOF and a seek back stays frozen), `idle=yes`,
   `volume=100`, `volume-gain-min=-96`, `keepaspect=no`, `opengl-pbo=no`, `config=no`.
+- Keep `audio-stream-silence=yes` with `ao=pipewire`: the AO's stream runs from its open on and through pauses and
+  seeks, so its link to the bus is ready before the sound starts. A stream (re)started at an un-pause or a seek runs
+  before its link is (`docs/player/modules/audio-bus.md` § Async streams and latency) and loses those cycles' sound.
+  Guard: `src/player/tests/api.rs` `a_sound_is_heard_from_its_first_sample_at_every_start_and_seek`.
 - Keep `dither=ordered`: the default blue-noise dither builds its matrix on the CPU in every new render context.
 - Keep `gpu-hwdec-interop=no` on the core; only a render-worker attach sets an interop (below).
 - Keep `SCRIPT_TRIMS` (no built-in Lua scripts or bindings) and `CLIPBOARD_OFF` (`clipboard-backends=` empty), both

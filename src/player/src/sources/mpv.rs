@@ -932,6 +932,14 @@ impl MpvSource {
         if let Some(dev) = &audio_device {
             handle.set_option("audio-device", dev).map_err(api_err)?;
         }
+        // The AO's stream runs from its open on, silent until the sound starts, and stays active through pauses and
+        // seeks: PipeWire runs a stream that turns active before its link to the bus can carry its sound, and mpv's
+        // AO turns it active at every un-pause and seek, so each of those lost its first cycles
+        // (docs/player/modules/audio-bus.md § Async streams and latency). Guard: src/player/tests/api.rs
+        // `a_sound_is_heard_from_its_first_sample_at_every_start_and_seek`.
+        if ao == "pipewire" {
+            handle.set_option("audio-stream-silence", "yes").map_err(api_err)?;
+        }
         if let Some(dir) = &shader_cache_dir {
             handle
                 .set_option("gpu-shader-cache", "yes")

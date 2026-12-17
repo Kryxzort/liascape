@@ -350,21 +350,20 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       Find the real sound-minus-picture at the screen and the speaker, then fix whichever is off. Read on the texture
       (`tests/api.rs::a_looping_videos_sound_has_no_gap_and_stays_in_sync`, 30 fps): −11 ms at quantum 1024, −30 ms
       at 64, so it moves with the quantum too.
-- [ ] A sound stream's first moments after a start or a seek aren't all heard. A start loses a few ms of its head: at
-      quantum 64, 136 starts of an AAC clip (half played plain) lost 0 quanta in 6, 1 in 69, 2 in 43, 3 to 6 in 16, 12
-      and 19 (25 ms) in one each; at 1024, 59 of 60 lost none and one lost a quantum (more on a busy machine). Same in a
-      fresh player and in one whose bus already runs, and no node loses a cycle. In 4 of the 136 the sound then went
-      silent for 0.1 s or more within its first 0.7 s (2 played plain, 1 while the recorder lost cycles). A seek starts
-      one quantum before its target now and then (1 s → 978.7 ms at 1024, 998.7 ms at 64; plain too). Loop wraps keep
-      their heads. Where to look first (not measured yet): whether mpv's stream runs cycles before the bus sink's end
-      of the new link is there (the bus's main loop, not its real-time data loop, sets the link up); then start the
-      stream heard from its first sample.
 - [ ] The recording tests in `src/player/tests/api.rs` (the `*_never_skips_bus_cycles` ones, the dropout and scene-crash
       ones) record through `record_sink_rt` now, but their verdicts still count the runs of exact silence the recording
       shows, and a cycle the recorder itself lost can't be told from the player's. `lost_cycles` (each node's own
       `xrun_count`) has no times, so it can't excuse or blame one run, and it drops every node that has left the graph
       (the mpv and scene nodes torn down at each switch, where the race is). Base the verdicts on it: read it before
       and after the recording and compare per node, or find a source with times (the profiler's per-cycle records).
+- [ ] A video created already playing (a `create` with `paused` false shown at once, not a switch) still loses the
+      first ms of its sound: its new mpv stream starts its sound before PipeWire has set up the stream's link to the
+      bus (`docs/player/modules/audio-bus.md` § Async streams and latency), measured at quantum 64 as 0–10 quanta per
+      start (most 1–3), more the later the sound starts after the stream opens. Every seek is heard whole, a switch's B
+      too but for one start in ~80 at 64 that lost 2 quanta (its sound started as its stream opened). Hold such a
+      load's sound until its stream's link is active (the bus sees the link's state), then extend `src/player/tests/api.rs`
+      `a_sound_is_heard_from_its_first_sample_at_every_start_and_seek` to these starts, drop its one-start allowance and
+      hold `a_looping_videos_sound_has_no_gap_and_stays_in_sync`'s first head to its first sample.
 - [ ] `src/player/tests/transition.rs::handoff_no_seam` failed once in a whole-suite run ("B's frame went 18 → 23 over
       3.7 ms", allowed 2) and passed its retry and 20 of 20 alone: find out whether B really jumps under load.
 - [ ] `src/player/tests/api.rs::crash_never_touches_other_outputs` failed in two whole-suite runs on a busy machine,
