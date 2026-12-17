@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # scripts/land-agent.sh in a throwaway repo with fake agent worktrees; the builds, the UI matrix and CodeRabbit are stubs
-# (its LAND_AGENT_* commands), nothing is pushed (LAND_NO_PUSH). Cases: a dry run moves nothing and runs nothing; a
+# (its LAND_AGENT_* commands), nothing is pushed (LAND_NO_PUSH) but § 5g's sweep, to a bare repo in the temp folder. Cases: a dry run moves nothing and runs nothing; a
 # report naming a leftover docs/TODO.md doesn't carry refuses (a queued one, "nothing left" and --ack don't); a real
 # landing over a TODO edit on both sides (the merge driver) with a matrix cell that fails in the full run but passes
 # alone; a cell that fails alone stops it, so do one that doesn't run alone, one the change edits, a run that died and too
 # many failed cells (what a cell's edit is: scripts/edited-cells.py; the flakes: scripts/flake-log.sh); a changed probe runs
 # only the cells it adds or edits, with the changed files' probe cells and the matrix's, in one parallel run (--plan, 4
 # stacks), its failed cells alone in it; how a probe's cells spread over the stacks (cell-filter.js, every probe through it);
-# --skip-matrix skips only a FULL verdict's run (an edited probe's cells and the changed cells still run); CodeRabbit findings
+# --skip-matrix skips only a FULL verdict's run (an edited probe's cells and the changed cells still run) and a sweep's whole
+# probes (set-up every cell names, edited in more than 4 probes or the same lines in two: each one's first cell runs, an
+# ordinary landing keeps its edited cells); CodeRabbit findings
 # stop it until --reviewed, which reuses the matrix stamp;
 # no completed review (the rate limit, a missing or crashed CLI) refuses with exit 6 and --skip-review <why> lands; a code conflict stops with the file named and nothing moved; a docs-only change
 # skips the builds and the matrix; a locked worktree lands but stays.
@@ -79,7 +81,8 @@ case " $* " in
   # exits after its first cell)
   *" --probe "*) [ -z "${PX_WHOLE:-}" ] || { echo "PROBE_PREVIEW $PX_WHOLE"; exit 0; }
     [ -z "${PX_NOCELL:-}" ] || { echo "STUB pass=0 fail=0"; exit 0; }
-    k=0; if [ "${PX_SEL:--}" = - ]; then echo "PASS  lib:click"; k=1; else IFS='|' read -ra sel <<<"$PX_SEL"
+    # an anchored --only (a sweep's first and last cells: ^(first|last)$, ^name$ for one) names those cells
+    k=0; if [ "${PX_SEL:--}" = - ]; then echo "PASS  lib:click"; k=1; else IFS='|' read -ra sel <<<"$(printf '%s' "$PX_SEL" | sed -E 's/^\^\(?//; s/\)?\$$//; s/\\//g')"
       for c in "${sel[@]}"; do [ -z "${PX_FIRSTONLY:-}" ] || [ "$k" = 0 ] || break
         grep -qxF -- "$c" <<<"${PX_CELL:-}" || { echo "PASS  $c"; k=$((k + 1)); }; done; fi
     [ -n "${PX_CELL:-}" ] || { echo "STUB pass=$k fail=0"; exit 0; }
@@ -797,6 +800,61 @@ o=$(eval "$(sed -n '/^probe_hints() {/,/^}/p' "$ROOT/scripts/test-ui-matrix.sh")
 == this change needs cells of probe-sidebar.js too: --probe probe-sidebar.js --only 'lib:type:icon'
 == this change needs every cell of probe-libops.js: --probe probe-libops.js" ] \
   && ok "test-ui-matrix.sh --changed names the probe cells the landing runs (an edited probe's edited cells, an arm's, every cell)" || bad "--changed probe hints: '$o'"
+
+# ---- 5g. a sweep: the branch edits set-up every cell names (the cell runner) in more than 4 probes, or the same lines in
+# two or more: under --skip-matrix each swept probe runs its first and last cells (its one cell when it lists one), the
+# whole probes are the nightly run's, said in the summary and, once pushed, recorded for the nightly (<state>/sweeps);
+# without it every cell runs, in the one run; an ordinary landing (a few probes, their cells edited) keeps its cells ----
+sweep_edit() { sed -i "s/await fn(); };/await $2; await fn(); };/" "$1"; }
+V=$R/.claude/worktrees/agent-sweep; mkagent agent-sweep
+for f in sidebar firstrun logo layout plbar presence; do sweep_edit "$V/app/shell/probe-$f.js" 'Promise.resolve()'; done
+commit_in "$V" "Hold Every Probe's Cells" app/shell/probe-{sidebar,firstrun,logo,layout,plbar,presence}.js
+land "$V" --skip-review "case 5g" --dry-run
+grep -qxF '    probe-logo.js - logo:welcome|zz:other' <<<"$out" && grep -qxF '    probe-plbar.js - bar:gap|bar:wheel' <<<"$out" \
+  && grep -q "6 edited probes select every cell (more than 4): all of them in this run" <<<"$out" && ! grep -q '^land-agent: sweep:' <<<"$out" \
+  && ok "a sweep without --skip-matrix runs every cell of each swept probe, in the one run, said" || bad "sweep without --skip-matrix: $out"
+land "$V" --skip-review "case 5g" --skip-matrix "nightly run"
+[ "$(grep -c -- '--plan' "$T/steps")" = 1 ] && [ "$(grep -c '^entry' "$T/steps")" = 6 ] \
+  && grep -qxF 'entry probe-sidebar.js 2560x1440 ^(lib:thumbFollows|zz:other)$' "$T/steps" && grep -qxF 'entry probe-firstrun.js - ^(welcome:|zz:other)$' "$T/steps" \
+  && grep -qxF 'entry probe-logo.js - ^(logo:welcome|zz:other)$' "$T/steps" && grep -qxF 'entry probe-layout.js - ^(scroll:bound|zz:other)$' "$T/steps" \
+  && grep -qxF 'entry probe-plbar.js - ^(bar:wheel|bar:gap)$' "$T/steps" && grep -qxF 'entry probe-presence.js - ^bar:remove$' "$T/steps" \
+  && ok "a sweep of more than 4 probes under --skip-matrix runs each one's first and last cells (a one-cell probe its one), in one run" \
+  || bad "sweep entries: $(grep '^matrix\|^entry' "$T/steps")"
+grep -q "whole probes are the nightly run's (--skip-matrix: nightly run)" <<<"$out" && [ $code = 0 ] \
+  && [ "$(git -C "$R" log -1 --format=%s lp-player)" = "Hold Every Probe's Cells" ] \
+  && ok "the sweep lands, its whole probes left to the nightly run, said" || bad "sweep landing: exit $code: $out"
+[ "$(tail -n 1 <<<"$out")" = "land-agent: sweep: 6 probes left to the nightly: probe-firstrun.js, probe-layout.js, probe-logo.js, probe-plbar.js, probe-presence.js, probe-sidebar.js" ] \
+  && ok "the landing's summary names the probes it left to the nightly" || bad "sweep summary: $(tail -n 3 <<<"$out")"
+[ ! -e "$T/state/sweeps" ] && grep -q "not recorded for the nightly: not pushed (LAND_NO_PUSH)" <<<"$out" \
+  && ok "a sweep landed without a push is not recorded for the nightly, said" || bad "unpushed sweep recorded: $(cat "$T/state/sweeps" 2>&1) / $out"
+# the same lines in two probes (a line every probe shares) are a sweep too; pushed (to a bare repo of the test's), the
+# landing records its commit, the date and the probes in <state>/sweeps for the nightly run
+V2=$R/.claude/worktrees/agent-sweep2; mkagent agent-sweep2
+for f in firstrun logo; do sweep_edit "$V2/app/shell/probe-$f.js" 'null'; done
+commit_in "$V2" "Hold Two Probes' Cells" app/shell/probe-firstrun.js app/shell/probe-logo.js
+git init -q --bare "$T/origin.git"; git -C "$R" remote add origin "$T/origin.git"
+LAND_NO_PUSH='' land "$V2" --skip-review "case 5g" --skip-matrix "nightly run"
+git -C "$R" remote remove origin
+[ $code = 0 ] && [ "$(grep -c '^entry' "$T/steps")" = 2 ] && grep -qxF 'entry probe-firstrun.js - ^(welcome:|zz:other)$' "$T/steps" \
+  && grep -qxF 'entry probe-logo.js - ^(logo:welcome|zz:other)$' "$T/steps" && grep -q "(the same lines in each:" <<<"$out" \
+  && ok "the same runner line in two probes is a sweep: each runs its first and last cells" || bad "shared-line sweep: exit $code: $(grep '^entry' "$T/steps") / $out"
+v2tip=$(tip)
+[ "$(git -C "$T/origin.git" rev-parse lp-player 2>/dev/null)" = "$v2tip" ] && [ "$(wc -l < "$T/state/sweeps" 2>/dev/null)" = 1 ] \
+  && grep -qxE "$v2tip	[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z	probe-firstrun.js,probe-logo.js" "$T/state/sweeps" \
+  && ok "a pushed sweep is recorded for the nightly: the landed commit, the date, the probes" || bad "sweep record: $(cat "$T/state/sweeps" 2>&1) / $out"
+# an ordinary landing: two probes' own cells edited, and the same edit to one cell of two probes, keep their cells
+V3=$R/.claude/worktrees/agent-ordinary; mkagent agent-ordinary
+sed -i 's/cell("lib:strip", async () => {[^}]*});/cell("lib:strip", async () => { check(5); });/' "$V3/app/shell/probe-sidebar.js"
+sed -i 's/cell("dock:hover", async () => {});/cell("dock:hover", async () => { check(1); });/' "$V3/app/shell/probe-layout.js"
+for f in firstrun logo; do sed -i 's/cell("zz:other", async () => {});/cell("zz:other", async () => { check(9); });/' "$V3/app/shell/probe-$f.js"; done
+commit_in "$V3" "Check More In Four Probes" app/shell/probe-{sidebar,layout,firstrun,logo}.js
+land "$V3" --skip-review "case 5g" --skip-matrix "nightly run"
+[ $code = 0 ] && [ "$(grep -c '^entry' "$T/steps")" = 4 ] && grep -qxF 'entry probe-sidebar.js 2560x1440 lib:strip' "$T/steps" \
+  && grep -qxF 'entry probe-layout.js - dock:hover' "$T/steps" && grep -qxF 'entry probe-firstrun.js - zz:other' "$T/steps" \
+  && grep -qxF 'entry probe-logo.js - zz:other' "$T/steps" && ! grep -qE "select every cell|^land-agent: sweep:" <<<"$out" \
+  && [ "$(wc -l < "$T/state/sweeps")" = 1 ] \
+  && ok "an ordinary landing (a few probes, their cells edited) runs exactly its edited cells under --skip-matrix" \
+  || bad "ordinary landing: exit $code: $(grep '^entry' "$T/steps") / $out"
 
 # ---- 6. a code conflict stops with the file named, nothing moved ----
 C=$R/.claude/worktrees/agent-c; mkagent agent-c

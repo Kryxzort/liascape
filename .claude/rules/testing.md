@@ -82,11 +82,17 @@ Hermetic setup (own HOME, backend, player, audio): `CLAUDE.md` § Hard rules.
 - The landing (`scripts/land-agent.sh`) runs the rest by day, in one run over 4 parallel stacks (`test-ui-matrix.sh --plan`):
   the `--changed` cells and the other probes' cells `scripts/matrix-cells-for.sh --probes` names (the ones each changed
   file's arm names, all of a probe that alone guards a file whose arm names none, the ones an edited probe adds or edits);
-  an edit to a probe never runs it whole.
+  an edit to a probe never runs it whole. A sweep (set-up every cell names, edited in more than 4 probes or the same
+  lines in two or more) runs each swept probe's first and last cells under `--skip-matrix`, its whole probes the
+  nightly run's: the landing's last line names them, and a pushed one appends `<commit> <date> <probe,…>` to
+  `<git common dir>/land-agent/sweeps`.
   A cell the branch adds or edits has to pass in that run, so make it pass after its neighbours, not only alone.
 - The nightly run passes `--nightly` to every UI-matrix run (the full matrix, each probe): the motion-off judge
   (`app/shell/motion-off-judge.js`) watches every cell and probe-look's cells run; by day they never do (`--changed`
   refuses it, a probe run without it skips probe-look). A failure there becomes a fix item at the top of the morning's queue.
+  Before bisecting a failed probe cell over the day's landings, read `<git common dir>/land-agent/sweeps`: a landing since
+  the last green nightly that swept that probe (only its first and last cells ran by day) is the first suspect, and the
+  report names the probe and that landing's commit.
 - A nightly run is green only when everything ran: a test skipped for load (`PLAYER INCOMPLETE`, exit 75) or a probe that
   ended early leaves it incomplete for those, and main doesn't move until they have passed.
 

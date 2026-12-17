@@ -16,7 +16,7 @@ main checkout (it must have lp-player checked out and no uncommitted tracked cha
 - The UI check is one run over 4 parallel stacks (`--jobs <n>` to change it): the matrix's cells and the other probes'
   cells the change reaches (`scripts/matrix-cells-for.sh --probes`), each probe on the largest `LIASCAPE_MATRIX_SCREEN`
   its file names: an edited probe's (`app/shell/probe-*.js`) added and edited cells, all of a new one, never the whole of
-  one it edits (that is the nightly run's); and the cells of each probe that alone guards a file the branch changes
+  one it edits (that is the nightly run's; a sweep's: § 4); and the cells of each probe that alone guards a file the branch changes
   (`Welcome.tsx` → probe-firstrun.js, the filter column → probe-filters.js …): the `runs <probe> [<cells>]` calls in
   `scripts/matrix-cells-for.sh`, every cell when the arm names none. Diagnostics and probe-look.js are never selected.
 - After the rebase it runs `npm ci` in `app/ui` / `app/shell` when that lock changed or `node_modules` is missing, so the lint sees the rebased packages.
@@ -44,8 +44,14 @@ main checkout (it must have lp-player checked out and no uncommitted tracked cha
   than the branch: a TODO item with the cell and its cause; a cell of the full run is then passed with `--skip-matrix
   '<cell> fails on lp-player too, queued'`, but a changed cell or an edited probe's cell runs even so: fix it on lp-player
   first. Fails only on the branch → back to the agent with the cell and the log the script named.
-- Where full runs belong to the night, pass `--skip-matrix 'nightly run'` by day: it skips only a FULL verdict's run
-  (the probe cells the change reaches and a verdict's changed cells still run); run the full matrix before the next merge to main.
+- Where full runs belong to the night, pass `--skip-matrix 'nightly run'` by day: it skips a FULL verdict's run and a
+  sweep's whole probes (the probe cells the change reaches and a verdict's changed cells still run); run the full matrix
+  before the next merge to main.
+- A sweep (the branch edits set-up every cell names, a require or the cell runner, in more than 4 probes, or the same
+  lines in two or more) runs only each swept probe's first and last cells under `--skip-matrix`: a cell between shows
+  in the nightly run, which bisects it over the day's landings. The last line (`sweep: N probes left to the nightly: …`)
+  names them; put it in your report. Once pushed, the landing appends them to `<git common dir>/land-agent/sweeps` for
+  the nightly (`.claude/rules/testing.md` § What runs when). Without `--skip-matrix` every cell of them runs now.
 
 ## 5. Exit 4: CodeRabbit findings
 - Open the saved review. For each finding read the code it points at and decide: real (a bug, a broken rule, a missing

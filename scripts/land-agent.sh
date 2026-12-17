@@ -11,7 +11,9 @@
 #      --matrix-result newer than the head — or a run now, none with --skip-matrix; otherwise the --changed cells) and the
 #      other probes' cells the change reaches (`matrix-cells-for.sh --probes`: the cells each changed file's arm names, every
 #      cell of a probe that alone guards a file whose arm names none (LibraryOps.cs: probe-libops.js), an edited probe's
-#      added and edited cells; never the whole of a probe the branch edits, that is the nightly run's). Each entry is judged
+#      added and edited cells; never the whole of a probe the branch edits, that is the nightly run's: a sweep of set-up
+#      every cell names, in more than 4 probes or the same lines in two or more, runs each one's first cell under
+#      --skip-matrix). Each entry is judged
 #      as a run of its own. A few failed cells run
 #      again, each alone on the same tree (after the cells the change edits, which may leave state behind): all passing alone are load flakes (named here and in the last line, logged by
 #      scripts/flake-log.sh) and the landing goes on. It stops on one that fails, errors or doesn't run alone, on a cell
@@ -35,8 +37,9 @@
 #     --skip-review <why>   land with no CodeRabbit review, the reason printed: for a nightly run or the owner, when the
 #                           review can't be had (exit 6); never to save the time of one
 #     --matrix-result <f>   a full matrix run's output (its MATRIX line with fail=0 error=0 setup=0), newer than the head
-#     --skip-matrix <why>   no full UI matrix run for a FULL verdict (left to a nightly run; say why); the other
-#                           probes' cells the change reaches and a verdict's changed cells still run
+#     --skip-matrix <why>   no full UI matrix run for a FULL verdict and no whole probes for a sweep (left to a nightly
+#                           run; say why); the other probes' cells the change reaches, a swept probe's first cell and a
+#                           verdict's changed cells still run
 #     --keep                land, but leave the worktree and its branch
 #     --branch <name>       the branch to land on (default lp-player)
 #     --dry-run             print the steps and the read-only findings; change nothing
@@ -303,6 +306,7 @@ selected_ran() {  # <log> <probe> <the run's arguments…>
   [ -z "$missing" ] || die "$probe exited 0 but printed no PASS for ${missing} (of the cells '$only' selects; $log): a run that stopped early or skipped a cell proves nothing for it"
 }
 flakes=""
+swept_left=()   # the probes a sweep leaves to the nightly run (sweep, record_sweep, the summary)
 escape_re() { printf '%s' "$1" | sed 's/[][\\.*+?^${}()|/]/\\&/g'; }
 # the largest private screen a probe's file asks for (probe-sidebar's look:strip:1920x1080 proves nothing on the default
 # 1400x900), unless the lander set one; the matrix's own cells take the run's (empty: the lander's or the default)
@@ -361,14 +365,66 @@ $real"
   done < <(printf '%s' "$flaky")
   : > "$(stamp "$head" "$label" "$@")"
 }
+# A sweep: the branch edits set-up every cell of a probe names (a require, the cell runner) in many probes, so the
+# --probes lines select every cell of each, whole probes in all but name. A 20-probe sweep (the system SSD's cellGate
+# line in each probe's runner) is over an hour on 4 stacks and past the run's 90-minute ceiling on the 2 a hot SSD
+# allows. A sweep is more than SWEEP_MAX such probes (4: one whole probe a stack, the run about as long as its longest
+# probe), or two or more whose edits are the same lines (a line every probe shares: what breaks one breaks each). Under
+# --skip-matrix (by day) its whole probes are the nightly run's, like a FULL verdict's matrix: each swept probe runs its
+# first and last cells (its one cell when it lists one): a broken shared line fails in the first, one that breaks only
+# once the probe's state has built up in the last. The summary names the probes left, and a pushed landing records them
+# in <state>/sweeps (`<commit> <date> <probe,…>`, tab-separated), which the nightly run reads to name a swept probe that
+# fails first in its bisect (.claude/rules/testing.md § What runs when). Without --skip-matrix they all run now, in the
+# one run. A probe the branch edits only some cells of, a new one and one a changed file's arm names keep their cells
+# either way. Guard: scripts/test-land-agent.sh § 5g
+SWEEP_MAX=4
+cells_of() { python3 -I "$root/scripts/arm-cell-counts.py" --names "$1" "$2" "$wt" 2>/dev/null; }   # <probe> <regex>
+sweep() {  # <base>: rewrites plist
+  local base=$1 line p only all sel keys=() swept=() i=0 idx=()
+  for line in "${plist[@]}"; do
+    i=$((i + 1)); p=${line%%$'\t'*}; only=""; [ "$p" = "$line" ] || only=${line#*$'\t'}
+    git -C "$wt" cat-file -e "$base:app/shell/$p" 2>/dev/null || continue   # new: every cell is new
+    ! git -C "$wt" diff --quiet "$base" HEAD -- "app/shell/$p" || continue    # not edited: an arm's cells
+    idx+=("$((i - 1))"); swept+=("$p|$only")
+  done
+  [ ${#swept[@]} -ge 2 ] || return 0   # one edited probe is never a sweep: no listing for an ordinary landing
+  local kept=() kidx=() ends=() s n
+  for n in "${!swept[@]}"; do
+    s=${swept[$n]}; p=${s%%|*}; only=${s#*|}
+    # every cell selected? A probe that can't list its cells (one judged whole) isn't swept: it runs as selected
+    all=$(cells_of "$p" '.*') || continue; [ -n "$all" ] || continue
+    if [ -n "$only" ]; then sel=$(cells_of "$p" "$only") || continue; [ "$(wc -l <<<"$sel")" -ge "$(wc -l <<<"$all")" ] || continue; fi
+    kept+=("$p"); kidx+=("${idx[$n]}"); ends+=("$(printf '%s\n' "$(head -n 1 <<<"$all")" "$(tail -n 1 <<<"$all")" | uniq)")
+    keys+=("$(git -C "$wt" diff -U0 "$base" HEAD -- "app/shell/$p" | grep -E '^[+-]' | grep -vE '^(\+\+\+|---) (a/|b/|/dev/null)' \
+      | sed -E 's/^([+-])[[:space:]]+/\1/; s/[[:space:]]+$//' | grep -vxE '[+-]' | sort -u | sha1sum)")
+  done
+  local why=""
+  if [ ${#kept[@]} -gt "$SWEEP_MAX" ]; then why="more than $SWEEP_MAX"
+  elif [ ${#kept[@]} -ge 2 ] && [ "$(printf '%s\n' "${keys[@]}" | sort -u | wc -l)" = 1 ]; then why="the same lines in each"; fi
+  [ -n "$why" ] || return 0
+  if [ -z "$skip_matrix" ]; then
+    say "${#kept[@]} edited probes select every cell ($why): all of them in this run; by day --skip-matrix leaves them to the nightly run"
+    return 0
+  fi
+  say "${#kept[@]} edited probes select every cell ($why: ${kept[*]}): whole probes are the nightly run's (--skip-matrix: $skip_matrix); each runs its first and last cells now"
+  local re c
+  for n in "${!kept[@]}"; do
+    re=""; while IFS= read -r c; do re+="${re:+|}$(escape_re "$c")"; done <<<"${ends[$n]}"
+    [[ "${ends[$n]}" != *$'\n'* ]] || re="($re)"
+    plist[${kidx[$n]}]="${kept[$n]}"$'\t'"^$re\$"
+  done
+  swept_left=("${kept[@]}")
+}
+
 # Every cell the landing needs, in ONE run over parallel stacks (test-ui-matrix.sh --plan, --jobs N): the matrix's (the
 # verdict's changed cells, or the full run for a FULL verdict unless --skip-matrix), and the other probes' cells
 # (`matrix-cells-for.sh --probes`: what each changed file's arm names, an edited probe's added and edited cells).
-# Never an edited probe whole: whole probes are the nightly run's. Each entry is then judged as a run of its own.
-# Guard: scripts/test-land-agent.sh § 5c, § 5f
+# Never an edited probe whole: whole probes are the nightly run's (a sweep's: sweep above). Each entry is then judged as
+# a run of its own. Guard: scripts/test-land-agent.sh § 5c, § 5f, § 5g
 matrix() {
   local base verdict probes head; base=$(git -C "$wt" merge-base HEAD "$branch"); head=$(git -C "$wt" rev-parse HEAD)
   mxbase=$base   # what judge compares the cells with
+  swept_left=()   # the probes a sweep leaves to the nightly run (sweep)
   verdict=$(bash "$wt/scripts/matrix-cells-for.sh" "$base" 2>/dev/null) || die "scripts/matrix-cells-for.sh failed in $wt"
   probes=$(bash "$wt/scripts/matrix-cells-for.sh" --probes "$base" 2>/dev/null) || die "scripts/matrix-cells-for.sh --probes failed in $wt"
   # each entry: its line of the plan, its label and the arguments a run of it alone would take (its stamp's key)
@@ -394,6 +450,7 @@ matrix() {
   # name (every cell: a new probe, or a changed file only it guards whose arm names none) or <file><TAB><cells> (the cells
   # the changed files' arms and the probe's own edits name: --only). Guard: scripts/test-land-agent.sh § 5c
   [ -z "$probes" ] || mapfile -t plist <<<"$probes"
+  [ ${#plist[@]} -eq 0 ] || sweep "$base"
   for line in "${plist[@]}"; do
     p=${line%%$'\t'*}; only=""; [ "$p" = "$line" ] || only=${line#*$'\t'}
     if [ -f "$(stamp "$head" "$p" --probe "$p" ${only:+--only "$only"})" ]; then say "$p already passed on ${head:0:8}"; continue; fi
@@ -466,7 +523,20 @@ review() {
 # ---- 6. land, 7. remove ------------------------------------------------------------------------------------------------
 land() {
   if [ "$dry" = 1 ]; then say "would run: bash scripts/land.sh $wt $branch${LAND_NO_PUSH:+ (LAND_NO_PUSH)}"; return 0; fi
-  bash "$root/scripts/land.sh" "$wt" "$branch" || die "scripts/land.sh refused (above)"
+  local rc=0; bash "$root/scripts/land.sh" "$wt" "$branch" | tee "$state/$name-land.log" || rc=1
+  [ "$rc" = 0 ] || die "scripts/land.sh refused (above)"
+  record_sweep
+}
+# A sweep's probes, once the landing really pushed (land.sh's "land: pushed" line): the nightly run reads <state>/sweeps
+# to name a swept probe that fails first in its bisect. Never for a dry run, LAND_NO_PUSH or a landing with nothing to push.
+# Guard: scripts/test-land-agent.sh § 5g
+record_sweep() {
+  [ ${#swept_left[@]} -gt 0 ] || return 0
+  if ! grep -q '^land: pushed ' "$state/$name-land.log"; then
+    say "sweep not recorded for the nightly: not pushed${LAND_NO_PUSH:+ (LAND_NO_PUSH)}"; return 0; fi
+  printf '%s\t%s\t%s\n' "$(git -C "$root" rev-parse "$branch")" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    "$(IFS=,; echo "${swept_left[*]}")" >> "$state/sweeps"
+  say "sweep recorded for the nightly in $state/sweeps"
 }
 # ---- 6b. the dev stack's native builds -----------------------------------------------------------------------------------
 # A landing that touches src/player or src/tray rebuilds the release player and tray in the checkout it landed in, so
@@ -514,3 +584,5 @@ land
 native "$landed_from"
 cleanup
 [ "$dry" = 1 ] && say "dry run: nothing changed" || say "landed $name${ack:+ (leftovers acknowledged: $ack)}${flakes:+ (load flakes that passed alone: $flakes)}"
+# the summary's last line: what this landing left unverified until the nightly run
+[ ${#swept_left[@]} -eq 0 ] || say "sweep: ${#swept_left[@]} probes left to the nightly: $(printf '%s\n' "${swept_left[@]}" | paste -sd, | sed 's/,/, /g')"
