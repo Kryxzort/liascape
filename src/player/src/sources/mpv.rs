@@ -789,6 +789,28 @@ pub struct MpvSource {
     /// The `af` and `demuxer-lavf-o` last sent to mpv.
     af_sent: Option<String>,
     edits_sent: Option<bool>,
+    silence: StreamSilence,
+}
+
+/// How long a paused source's AO keeps its stream running (silent) before it really pauses it: long enough for a
+/// quick un-pause or a seek made in a pause to be heard from their first sample, short against a pause that saves
+/// power (a covered screen, a battery rule). Measured with two paused videos at the default quantum: the running
+/// streams cost the player ~1500 more context switches a second and ~4 % of a core.
+const STREAM_SILENCE_HOLD: Duration = Duration::from_secs(5);
+
+/// mpv's `audio-stream-silence` on a PipeWire AO: the stream runs from its open on, silent until the sound starts, and
+/// stays active through pauses and seeks. PipeWire runs a stream that turns active before its link to the bus can
+/// carry its sound, and mpv's AO turns it active at every un-pause and seek, so each of those lost its first cycles
+/// (docs/player/modules/audio-bus.md § Async streams and latency). Past [`STREAM_SILENCE_HOLD`] in a pause the AO is
+/// reopened without it (really paused), and with it again at the un-pause, whose first cycles that start may lose.
+/// Guards: src/player/tests/api.rs `a_sound_is_heard_from_its_first_sample_at_every_start_and_seek`,
+/// `a_long_pause_stops_the_silent_stream`.
+struct StreamSilence {
+    /// The AO is PipeWire's.
+    wanted: bool,
+    /// The AO was last opened with it.
+    on: bool,
+    paused_since: Option<Instant>,
 }
 
 /// The real time required *after* `audio-pts`'s first
@@ -932,11 +954,7 @@ impl MpvSource {
         if let Some(dev) = &audio_device {
             handle.set_option("audio-device", dev).map_err(api_err)?;
         }
-        // The AO's stream runs from its open on, silent until the sound starts, and stays active through pauses and
-        // seeks: PipeWire runs a stream that turns active before its link to the bus can carry its sound, and mpv's
-        // AO turns it active at every un-pause and seek, so each of those lost its first cycles
-        // (docs/player/modules/audio-bus.md § Async streams and latency). Guard: src/player/tests/api.rs
-        // `a_sound_is_heard_from_its_first_sample_at_every_start_and_seek`.
+        // `StreamSilence` says why.
         if ao == "pipewire" {
             handle.set_option("audio-stream-silence", "yes").map_err(api_err)?;
         }
@@ -1158,6 +1176,11 @@ impl MpvSource {
             load_sent: false,
             af_sent: None,
             edits_sent: None,
+            silence: StreamSilence {
+                wanted: opts.get("ao").and_then(Value::as_str).unwrap_or(DEFAULT_AO) == "pipewire",
+                on: true,
+                paused_since: None,
+            },
         };
         // The initial gain sum (0 dB unless opts say otherwise) is pushed explicitly so
         // mpv's volume-gain always mirrors `gains`, never its own default.
@@ -1457,6 +1480,15 @@ impl MpvSource {
 
     /// Remember request `id` for `prop`. `apply` has already stored the new value, so the
     /// value to revert to on failure is the one recorded by `apply` before it (`prev`).
+    /// Reopen the AO with `audio-stream-silence` on or off ([`StreamSilence`]); before an un-pause, so the reopened
+    /// stream plays it. Replies are ignored: a source with no audio has no AO to reload.
+    fn reopen_ao_with_silence(&mut self, on: bool) {
+        self.silence.on = on;
+        let core = self.core();
+        let _ = core.set_property_async(0, "audio-stream-silence", yes_no(on));
+        let _ = core.command_async(0, &["ao-reload"]);
+    }
+
     fn track(&mut self, id: u64, what: String, prop: &str) {
         let prev = self.prev_value.take();
         self.prop_req.insert(prop.to_string(), id);
@@ -2682,6 +2714,12 @@ impl Source for MpvSource {
     fn update(&mut self, gfx: &Gfx) -> bool {
         self.drain_wake();
         self.pump();
+        if self.silence.on
+            && self.silence.wanted
+            && self.silence.paused_since.is_some_and(|t| t.elapsed() >= STREAM_SILENCE_HOLD)
+        {
+            self.reopen_ao_with_silence(false);
+        }
         self.refetch_lost_frame();
         self.frame_skip_tick();
         // Rendering libmpv through any context but its own is UB (render.h): refuse.
@@ -2851,6 +2889,14 @@ impl Source for MpvSource {
                 // sent — `prev` is what `apply` observed last, i.e. the value *before*
                 // this call (captured above `self.props.insert`).
                 let was_paused = matches!(&prev, Some(PropValue::Bool(true)));
+                if !b {
+                    self.silence.paused_since = None;
+                    if self.silence.wanted && !self.silence.on {
+                        self.reopen_ao_with_silence(true);
+                    }
+                } else if self.silence.paused_since.is_none() {
+                    self.silence.paused_since = Some(Instant::now());
+                }
                 let r = self.set(prop, "pause", yes_no(b));
                 if r.is_ok() && was_paused && !b {
                     self.arm_audio_flowing();

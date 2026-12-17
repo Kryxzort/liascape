@@ -87,7 +87,10 @@ bus reads it, so each cycle in between is sound lost: mpv's AO activates its str
 wait (the port's Latency param) returns before any link exists. `audio-stream-silence` (`sources::mpv`) keeps the
 AO's stream active from its open: the link comes up while it plays silence, a pause or seek never deactivates it,
 and a switch's B (opened paused, un-paused once ready) is heard from its first sample. A source created playing can
-still start its sound before its new stream's link is up.
+still start its sound before its new stream's link is up. The silent stream isn't free: with two paused videos at
+the default quantum the player made ~2500 context switches a second instead of ~970 and used ~4 % more of a core, so
+a pause held past `STREAM_SILENCE_HOLD` (5 s) reopens the AO without it (`ao-reload`) and the un-pause reopens it
+with it, a start that can lose its first cycles like a source created playing.
 
 `Bus::latency()` = the loopback's measured latency (an inaudible −60 dBFS impulse watched at the bus monitor and
 at the playback's output, median of 3; measured 0 samples — the loopback runs in the capture's cycle) plus
