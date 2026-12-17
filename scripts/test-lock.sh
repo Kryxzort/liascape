@@ -107,12 +107,12 @@ lt_thermal_waited() {
   case $since in ''|*[!0-9]*) ;; *) [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && [ "$now" -gt "$since" ] && total=$((total + now - since)) ;; esac
   echo "$total"
 }
-# lt_past_ceiling <t0> <limit> <waited file>: true once a stack has run <limit> s (0 = none) since <t0> (epoch s) plus the
+# lt_past_ceiling <t0> <limit> <waited file>: true once a stack has run <limit> s (0 = none) since <t0> (epoch ms) plus the
 # time it waited for the drive. Only its own waits count: a stack running a cell (a hung one too) gains nothing while the
 # drive holds the others, however long. Guard: scripts/test-lock-thermal.sh
 lt_past_ceiling() {
   [ "$2" -gt 0 ] || return 1
-  [ $(( $(date +%s%3N) - $1 * 1000 )) -ge $(( $2 * 1000 + $(lt_thermal_waited "$3") )) ]
+  [ $(( $(date +%s%3N) - $1 )) -ge $(( $2 * 1000 + $(lt_thermal_waited "$3") )) ]
 }
 # lt_thermal_slot <file> <stacks> <i> [<check …>]: stack i starts once the gate lets more than i stacks start cells; the
 # run's own safety check (the matrix's memory floor) runs at every poll meanwhile, and its failure is the slot's, at once

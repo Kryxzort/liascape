@@ -10,7 +10,7 @@
 // LIASCAPE_MATRIX_THERMAL_WAITED's file says "<ms of the waits that ended> [<since when the open one runs, epoch ms>
 // <this process's pid>]", one line written whole; the run reads it with lt_thermal_waited (an open wait counts while its
 // process lives, so a wait's close that can't be written is written plainly, else the file goes: the ceiling then
-// counts less and ends a run sooner, never later).
+// counts less and ends a run sooner, never later; a file that can't go either ends the probe before its cell).
 // Guard: scripts/test-lock-thermal.sh § the other probes (each probe's gate after its --only filter, a failing gate, a
 // failed close); scripts/test-lock-thermal.sh § the run's ceiling
 const fs = require("fs");
@@ -40,7 +40,11 @@ function closeWait(ms) {
   const f = process.env.LIASCAPE_MATRIX_THERMAL_WAITED;
   try { fs.writeFileSync(f, `${ms}\n`); return; } catch { /* nor plainly */ }
   try { fs.unlinkSync(f); say(`removed ${f}: the run's ceiling no longer counts this stack's earlier waits`); } catch (e) {
-    say(`can't remove ${f} either (${e.message}): the run's ceiling counts this stack's cells as waits`);
+    // the open record stays, and would count this stack's cells (a hung one's too) as waits for as long as it lives: the
+    // probe ends here instead, before its cell, which the run records as a probe that ended early; with its pid gone
+    // the record counts no more
+    console.log(`ABORT the thermal gate: can't close ${f}'s open wait (nor write it: see above; nor remove it: ${e.message}) — ending this probe`);
+    process.exit(3);
   }
 }
 

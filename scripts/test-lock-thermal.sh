@@ -124,7 +124,7 @@ until_ is 2 allowed "$H7"
 echo 1500 > "$T/w0"; t0=$(date +%s)
 LIASCAPE_MATRIX_THERMAL_WAITED=$T/w0 node "$T/stack.js" "$ROOT/app/shell/thermal-gate.js" "$H7" 0 hang > "$T/s0.log" 2>&1 & s0=$!
 LIASCAPE_MATRIX_THERMAL_WAITED=$T/w3 node "$T/stack.js" "$ROOT/app/shell/thermal-gate.js" "$H7" 3 > "$T/s3.log" 2>&1 & s3=$!
-past() { lib lt_past_ceiling "$t0" 2 "$1"; }
+past() { lib lt_past_ceiling "$((t0 * 1000))" 2 "$1"; }
 until_ past "$T/w0"; p0=$(ms)
 sleep 2; p3=no; past "$T/w3" && p3=yes
 w3=$(lib lt_thermal_waited "$T/w3"); el=$(( $(ms) - t0 * 1000 )); num "$w3" || w3=-1
@@ -244,6 +244,44 @@ grep -q 'lt_thermal_jobs' "$M" && grep -q 'lt_thermal_slot' "$M" && [ "$(grep -c
   && grep -qE '> "\$OUTROOT/shard-\$i/thermal\.waited"' "$M" && grep -qE '^WAITED=\$OUT/thermal\.waited' "$M" \
   && ok "test-ui-matrix.sh's ceilings grow by each stack's own waits for the drive" \
   || bad "test-ui-matrix.sh's ceilings don't count each stack's own waits (lt_past_ceiling ×2, LIASCAPE_MATRIX_THERMAL_WAITED, shard-i/thermal.waited)"
+# the parent's per-shard ceiling, run as test-ui-matrix.sh has it (its ceiling() and shard-start loop, with stub shards
+# and a stub start slot): a shard's ceiling counts from its own start's wait, so a later shard isn't charged for the
+# earlier shards' starts (shard 0's start held 4 s, a 3 s ceiling: shard 1 still has its 3 s); and a shard running gains
+# nothing from another's held start (shard 0 hung, shard 1's start held: shard 0 passes its 2 s ceiling on time)
+awk '/# the whole run.s ceiling, shard by shard/ { on = 1 } on { print } on && /^  done$/ { exit }' "$M" > "$T/mx-start.sh"
+cat > "$T/mx-shard" <<'SH'
+#!/usr/bin/env bash
+i=""; while [ $# -gt 0 ]; do [ "$1" = --shard ] && i=${2%/*}; shift; done
+echo "$$ $(date +%s%3N)" > "$MXD/start-$i"
+[ "$i" = "$MX_LIVE" ] || exit 0
+exec sleep 20
+SH
+chmod +x "$T/mx-shard"
+cat > "$T/mx-run.sh" <<'SH'
+. "$1/scripts/test-lock.sh"; num() { case "$1" in ""|*[!0-9]*) return 1 ;; esac; }
+LIM=$2; run_limit() { echo "$LIM"; }; slice_max() { :; }; mem_ok() { :; }; memavail() { echo 9999; }
+lt_thermal_slot() {  # MX_HELD's start waits 4 s, running the run's check at each poll
+  local e=0; [ "$3" = "$MX_HELD" ] && e=$(( $(date +%s%3N) + 4000 ))
+  while [ "$(date +%s%3N)" -lt $e ]; do "${@:4}" || return 1; sleep 0.1; done
+}
+MODE=MATRIX JOBS=2 OUTROOT=$MXD HOLD=$MXD/hold SELF=$3 UIDIR=x ONLY="" NIGHTLY="" FARGS=() PIDS=()
+T0=$(date +%s); date +%s%3N > "$MXD/t0"
+. "$4"
+while :; do ceiling; sleep 0.1; done
+SH
+mxrun() {  # $1 = the ceiling (s), $2 = the shard whose start is held 4 s, $3 = the shard that runs on; prints "<exit> <shard> <ms past T0>"
+  local d=$T/mx-$1-$2 rc t p; mkdir -p "$d"
+  MXD=$d MX_HELD=$2 MX_LIVE=$3 LIASCAPE_TEST_LOCK_HELD=1 timeout -k 2 30 bash "$T/mx-run.sh" "$ROOT" "$1" "$T/mx-shard" "$T/mx-start.sh" > "$d/out" 2>&1
+  rc=$? t=$(ms); for p in "$d"/start-*; do read -r p _ < "$p" && kill "$p" 2>/dev/null; done
+  echo "$rc $(sed -n 's/.*ceiling of .* on shard \([0-9]*\),.*/\1/p' "$d/out") $((t - $(cat "$d/t0")))"
+}
+read -r ra sa ta <<<"$(mxrun 3 0 1)"; s1a=""; read -r _ s1a < "$T/mx-3-0/start-1" 2>/dev/null
+read -r rb sb tb <<<"$(mxrun 2 1 0)"; da=""
+num "$s1a" && da=$(( $(cat "$T/mx-3-0/t0") + ta - s1a ))
+[ "$ra" = 4 ] && [ "$sa" = 1 ] && num "$da" && [ "$da" -ge 2700 ] && [ "$da" -lt 6000 ] \
+  && [ "$rb" = 4 ] && [ "$sb" = 0 ] && [ "$tb" -ge 2000 ] && [ "$tb" -lt 4500 ] \
+  && ok "a shard's ceiling counts from its own start (shard 1 ended ${da} ms after it began, past shard 0's held start); a hung shard gains nothing from another's held start (${tb} ms)" \
+  || bad "the per-shard ceiling: shard 0's start held: exit $ra on shard '$sa', ${da:-?} ms after shard 1 began (3000 due); shard 1's start held: exit $rb on shard '$sb' at $tb ms (2000 due): $(tr '\n' ' ' < "$T/mx-3-0/out")"
 # every probe's run is told where to keep its waits (start_probe starts probe-matrix and each --probe alike), and a
 # --probe run of another probe is a single stack whose watcher's ceiling reads that file: a long hold of its cells never
 # uses up its ceiling. Proved able to fail: a copy whose start_probe passes no waited file must fail it
@@ -317,7 +355,7 @@ said() { grep -c '^== the thermal gate: .*cells go on' <<<"$1"; }
 cat > "$T/cgc.js" <<'JS'
 const fs = require("fs"); const [gate, hold, mode] = process.argv.slice(2);
 const inject = (name, after) => { let n = 0; const f = fs[name]; fs[name] = (...a) => { if (n++ >= after) throw new Error("EIO (injected)"); return f(...a); }; };
-inject("renameSync", 1); if (mode === "nowrite") inject("writeFileSync", 1);
+inject("renameSync", 1); if (mode !== "rename") inject("writeFileSync", 1); if (mode === "nodelete") inject("unlinkSync", 0);
 require(gate).thermalGate(hold, 0, 20).then((ms) => { console.log(`go ${ms}`); setInterval(() => {}, 1e9); });  // lives on, as a cell would
 JS
 closefail() {  # $1 = mode; prints "<waited read> <waited read 600 ms later> <record>"
@@ -331,6 +369,15 @@ read -r a11 b11 c11 d11 <<<"$(closefail rename)"; read -r a12 b12 c12 d12 <<<"$(
 num "$a11" && [ "$a11" = "$b11" ] && [ "$a11" -ge 300 ] && [ "$c11" = "$a11" ] && [ -z "$d11" ] && [ "$a12" = 0 ] && [ "$b12" = 0 ] && [ "$c12" = gone ] \
   && ok "a wait's close that fails leaves no open record counting on: closed by a plain write ($a11 ms), else the file removed" \
   || bad "a failed close: rename failing: reads $a11 then $b11, record '$c11 $d11'; every write failing: reads $a12 then $b12, record '$c12 $d12'"
+# nor written nor removed: the open record would count on while the process lives, so the probe ends there, its cell never
+# started, with a reason on its output (the run records a probe that ended early); its pid gone, the record counts no more
+echo 0 > "$T/h11"; rm -f "$T/w11" "$T/cgc.out"
+LIASCAPE_MATRIX_THERMAL_WAITED=$T/w11 timeout -k 2 8 node "$T/cgc.js" "$ROOT/app/shell/thermal-gate.js" "$T/h11" nodelete > "$T/cgc.out" 2>&1 & p13=$!
+stuck=""; until_ has_open "$T/w11"; sleep 0.3; rm -f "$T/h11"; wait $p13; r13=$?  # 124: it lived on (8 s at most)
+a13=$(lib lt_thermal_waited "$T/w11"); sleep 0.4; b13=$(lib lt_thermal_waited "$T/w11")
+[ $r13 != 0 ] && [ $r13 != 124 ] && ! grep -q '^go ' "$T/cgc.out" && grep -q "^ABORT the thermal gate: can't close" "$T/cgc.out" && [ "$a13" = "$b13" ] \
+  && ok "a wait's close that can neither be written nor removed ends the probe before its cell (exit $r13), saying why" \
+  || bad "a close neither written nor removed: exit $r13 (124: lived on), reads $a13 then $b13: $(tr '\n' ' ' < "$T/cgc.out")"
 # every cell runner of every other probe (a probe that records cells: `results.push({ name, v })`): the gate awaited on
 # the line before the runner's `let v;`, after its --only filter (and nightly skip), so a cell --only leaves out never
 # waits for the drive

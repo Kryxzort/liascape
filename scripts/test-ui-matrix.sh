@@ -285,14 +285,17 @@ if [ -z "$SHARD" ] && [ "$JOBS" -gt 1 ]; then
     done
     echo "$m"
   }
-  # the whole run's ceiling, shard by shard: run_limit s from T0 plus what that shard waited for the drive (its start's
-  # slot, written below, and its cells' gate: <shard dir>/thermal.waited); a shard running, a hung one too, gains nothing
-  # while the drive holds the others. Exits the run (4) once one passes it.
+  # the whole run's ceiling, shard by shard: run_limit s from that shard's own origin (when its start began to wait, so
+  # the earlier shards' held starts aren't charged to it) plus what it waited for the drive (its start's slot, written
+  # below, and its cells' gate: <shard dir>/thermal.waited); a shard running, a hung one too, gains nothing while the
+  # drive holds the others. Exits the run (4) once one passes it. Guard: scripts/test-lock-thermal.sh § the per-shard
+  # ceiling
+  ORIGIN=()
   ceiling() {
     local lim i w; lim=$(run_limit "$(slice_max)")
     for i in "${!PIDS[@]}"; do
       w=$OUTROOT/shard-$i/thermal.waited
-      kill -0 "${PIDS[$i]}" 2>/dev/null && lt_past_ceiling "$T0" "$lim" "$w" || continue
+      kill -0 "${PIDS[$i]}" 2>/dev/null && lt_past_ceiling "${ORIGIN[$i]}" "$lim" "$w" || continue
       echo "ERROR: the run passed its ceiling of $lim s on shard $i, past the $(( $(lt_thermal_waited "$w") / 1000 )) s it waited for the drive (LIASCAPE_MATRIX_RUN_LIMIT overrides it) — stopping every shard"; exit 4
     done
   }
@@ -302,7 +305,7 @@ if [ -z "$SHARD" ] && [ "$JOBS" -gt 1 ]; then
   for i in $(seq 0 $((JOBS - 1))); do
     s0=$(date +%s%3N)
     lt_thermal_slot "$HOLD" "$JOBS" "$i" start_ok || { echo "ABORT: only $(memavail) MiB available (floor $MINFREE) — stopping every shard"; exit 3; }
-    mkdir -p "$OUTROOT/shard-$i"; echo "$(( $(date +%s%3N) - s0 ))" > "$OUTROOT/shard-$i/thermal.waited"
+    mkdir -p "$OUTROOT/shard-$i"; echo "$(( $(date +%s%3N) - s0 ))" > "$OUTROOT/shard-$i/thermal.waited"; ORIGIN[$i]=$s0
     LIASCAPE_MATRIX_OUT=$OUTROOT/shard-$i LIASCAPE_MATRIX_PARENT=$$ setsid "$SELF" --no-build --ui-dir "$UIDIR" --shard "$i/$JOBS" ${ONLY:+--only "$ONLY"} ${NIGHTLY:+--nightly} "${FARGS[@]}" \
       </dev/null >"$OUTROOT/shard-$i.log" 2>&1 &
     PIDS+=($!)
@@ -365,7 +368,7 @@ if [ -z "$SHARD" ] && [ "$JOBS" -gt 1 ]; then
 fi
 
 T=$(mktemp -d /tmp/liascape-mx-XXXXXX)   # short: a unix socket path must be < 108 bytes
-RUN_T0=$(date +%s)   # the whole-run ceiling counts from here (a single stack; --jobs: the parent's T0)
+RUN_T0=$(date +%s%3N)   # the whole-run ceiling counts from here (a single stack; --jobs: the parent's T0)
 # the cell gate's file (a hot system SSD holds new cells): a shard's is its parent's; every probe waits on it before each
 # cell (app/shell/thermal-gate.js: probe-matrix with its shard's number, the others, one stack, in their cell runners)
 HOLD=${LIASCAPE_MATRIX_THERMAL_HOLD:-$T/thermal.hold}
