@@ -82,6 +82,13 @@ RTX 3070 Ti, NVIDIA 595, 1920×1080 at 144 ticks/s, every latched frame read bac
 | trivial frame | 143.98 | 0 / 0 / 0 | 1.18 / 1.41 ms |
 | ~3 ms GPU per frame | 143.98 | 0 / 0 / 0 | 4.21 / 5.25 ms |
 
+CPU load doesn't move the rate (48 busy loops on 24 cores: 143.6–144.2 fps); another GPU client does. The
+worker's context is low priority, so beside a default-priority client drawing passes back to back it renders what
+the GPU leaves it: 82–85 fps of its 3.7 ms frames beside 3.7 ms passes, 90–93 fps of trivial ones beside ~10 ms passes —
+every tick still sent, every rendered frame latched. A synchronous `glReadPixels` on the compositor's side waits
+behind that client too and stalls the loop that sends the ticks (56 fps where the worker alone keeps 90–93): read
+frames back with a pixel buffer and a fence, as `capture` and the transport test do.
+
 Under ~6 ms of GPU per frame the compositor's `update` stays p50 10 µs, p99 78 µs, max 103 µs (the latch never
 waits). Four workers at once cost 48 µs per iteration vs 21 µs for one. A mutation that treats every queued frame as
 ready shows the slot's previous frame at once — the spike's no-sync signature.

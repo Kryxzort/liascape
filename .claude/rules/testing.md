@@ -118,6 +118,11 @@ Hermetic setup (own HOME, backend, player, audio): `CLAUDE.md` § Hard rules.
   load average; at most 2 min; its header has the measurement), else it is skipped for load by name; one that fails while
   others used the machine during its run is skipped the same way. Only a test seen failing for the machine belongs there.
   Guard: `scripts/test-when-quiet.sh`.
+- The CPU gate can't see the GPU, and CPU load doesn't move a scene worker's rate: a player test whose rate another GPU
+  client moves stays out of those lists, measures the GPU with a context of the worker's low priority (a default one
+  isn't always kept waiting), and calls `tests/common::skip_for_load` only for frames the GPU explains; it reads frames
+  back with a fence, never a waiting `glReadPixels` beside its tick loop. Example:
+  `tests/scene.rs::transport_meets_the_spike_budget`.
 
 ## liascape-player tests (`src/player/tests/`)
 - Set `RLIMIT_CORE` 1 on every process a test spawns (0 still runs systemd-coredump and pops crash dialogs), and put

@@ -26,6 +26,38 @@ pub fn require_gpu() -> bool {
     std::env::var_os(REQUIRE_GPU_ENV).is_some_and(|v| !v.is_empty() && v != "0")
 }
 
+/// Record `test` as skipped for load the way `scripts/when-quiet.sh` does: a line in
+/// `LIASCAPE_LOAD_SKIPS`, which `scripts/test-player.sh` names at the end of its run and counts as
+/// INCOMPLETE (exit 75), never as a pass. `true` when recorded (the caller stops judging).
+/// `false` on a retry (its first try failed for real) and outside `test-player.sh` (a bare
+/// `cargo nextest run` would show a skip as a pass): the caller then fails with `why`.
+#[allow(dead_code)]
+pub fn skip_for_load(test: &str, why: &str) -> bool {
+    use std::io::Write;
+    let retry = std::env::var("NEXTEST_ATTEMPT")
+        .ok()
+        .and_then(|a| a.parse::<u32>().ok())
+        .is_some_and(|a| a > 1);
+    let Some(file) = std::env::var_os("LIASCAPE_LOAD_SKIPS").filter(|f| !f.is_empty()) else {
+        return false;
+    };
+    if retry {
+        return false;
+    }
+    let bin = std::env::var("NEXTEST_BINARY_ID").unwrap_or_else(|_| "?".into());
+    let why = why.replace(['\t', '\n'], " ");
+    let recorded = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&file)
+        .and_then(|mut f| writeln!(f, "{bin} {test}\t{why}"))
+        .is_ok();
+    if recorded {
+        println!("SKIPPED FOR LOAD: {test}: {why}");
+    }
+    recorded
+}
+
 /// Skip the calling test because a GPU-test precondition is missing: prints `SKIP:
 /// <reason>` — or, under [`REQUIRE_GPU_ENV`], panics with it. Callers return right after.
 pub fn skip_gpu(reason: &str) {

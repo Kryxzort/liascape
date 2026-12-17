@@ -121,12 +121,17 @@ fn read_block(gfx: &Gfx, tex: &Tex, x: u32, y: u32, w: u32, h: u32) -> Vec<u8> {
 /// gradient probe (a torn or stale frame fails one of them).
 fn check_frame(gfx: &Gfx, tex: &Tex, seq: u64) -> Result<(), String> {
     let c = read_block(gfx, tex, MARKER / 2, MARKER / 2, 1, 1);
+    let (x0, y0) = (tex.w - PROBE, tex.h - PROBE);
+    let px = read_block(gfx, tex, x0, y0, PROBE, PROBE);
+    check_pixels(seq, &c, &px)
+}
+
+/// `check_frame`'s verdict on the marker pixel `c` and the probe block `px` read from frame `seq`.
+fn check_pixels(seq: u64, c: &[u8], px: &[u8]) -> Result<(), String> {
     let want = marker_rgb(seq);
     if c[..3] != want {
         return Err(format!("frame {seq}: marker {:?}, want {want:?}", &c[..3]));
     }
-    let (x0, y0) = (tex.w - PROBE, tex.h - PROBE);
-    let px = read_block(gfx, tex, x0, y0, PROBE, PROBE);
     for ly in 0..PROBE {
         for lx in 0..PROBE {
             let i = ((ly * PROBE + lx) * 4) as usize;
@@ -140,6 +145,87 @@ fn check_frame(gfx: &Gfx, tex: &Tex, seq: u64) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// `check_frame` without the wait: each frame's marker and probe are read into a pixel buffer
+/// behind a fence, judged once the fence has signalled. A synchronous `glReadPixels` waits for
+/// the GPU, and while another client holds the GPU that wait stalls the loop that sends the
+/// ticks — the measurement then loses the frames it measures. The slot's release fence is made
+/// after these reads, so the worker never renders into a slot before they ran. Not
+/// `Gfx::start_read_back`: that copies the whole 8 MB frame, 144 times a second, for 257 pixels.
+#[derive(Default)]
+struct FrameChecks {
+    pending: std::collections::VecDeque<(u64, glow::Buffer, glow::Fence, Instant)>,
+    checked: u64,
+    /// issue → readable of each frame's reads: how long this context waited for the GPU
+    waits: Vec<Duration>,
+}
+
+impl FrameChecks {
+    /// Queue the reads of frame `seq` from `tex` (the latched texture).
+    fn read(&mut self, gfx: &Gfx, tex: &Tex, seq: u64) {
+        let gl = &gfx.gl;
+        let probe = (PROBE * PROBE * 4) as i32;
+        unsafe {
+            let fbo = gfx.fbo(tex);
+            let buf = gl.create_buffer().expect("a pixel buffer");
+            gl.bind_buffer(glow::PIXEL_PACK_BUFFER, Some(buf));
+            gl.buffer_data_size(glow::PIXEL_PACK_BUFFER, 4 + probe, glow::STREAM_READ);
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo.id));
+            let m = (MARKER / 2) as i32;
+            let at = glow::PixelPackData::BufferOffset;
+            gl.read_pixels(m, m, 1, 1, glow::RGBA, glow::UNSIGNED_BYTE, at(0));
+            let (x0, y0) = ((tex.w - PROBE) as i32, (tex.h - PROBE) as i32);
+            let p = PROBE as i32;
+            gl.read_pixels(x0, y0, p, p, glow::RGBA, glow::UNSIGNED_BYTE, at(4));
+            gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+            gl.delete_framebuffer(fbo.id);
+            gl.bind_buffer(glow::PIXEL_PACK_BUFFER, None);
+            let fence = gl.fence_sync(glow::SYNC_GPU_COMMANDS_COMPLETE, 0).expect("a fence");
+            gl.flush();
+            self.pending.push_back((seq, buf, fence, Instant::now()));
+        }
+    }
+
+    /// Judge every queued frame whose reads have finished (waiting up to `wait` for each),
+    /// appending failures to `bad`.
+    fn judge(&mut self, gfx: &Gfx, wait: Duration, bad: &mut Vec<String>) {
+        let gl = &gfx.gl;
+        while let Some(&(seq, buf, fence, at)) = self.pending.front() {
+            let st = unsafe { gl.client_wait_sync(fence, 0, wait.as_nanos() as i32) };
+            if st != glow::ALREADY_SIGNALED && st != glow::CONDITION_SATISFIED {
+                if wait.is_zero() {
+                    return;
+                }
+                bad.push(format!("frame {seq}: its pixels weren't readable within {wait:?}"));
+            } else {
+                let mut px = vec![0u8; 4 + (PROBE * PROBE * 4) as usize];
+                unsafe {
+                    gl.bind_buffer(glow::PIXEL_PACK_BUFFER, Some(buf));
+                    gl.get_buffer_sub_data(glow::PIXEL_PACK_BUFFER, 0, &mut px);
+                    gl.bind_buffer(glow::PIXEL_PACK_BUFFER, None);
+                }
+                if let Err(e) = check_pixels(seq, &px[..4], &px[4..]) {
+                    bad.push(e);
+                }
+                self.checked += 1;
+                self.waits.push(at.elapsed());
+            }
+            unsafe {
+                gl.delete_sync(fence);
+                gl.delete_buffer(buf);
+            }
+            self.pending.pop_front();
+        }
+    }
+
+    /// The p90 of the judged frames' read waits (issue → readable), ms; 0 with none.
+    fn wait_p90_ms(&self) -> f64 {
+        let mut w = self.waits.clone();
+        w.sort();
+        w.get(w.len() * 9 / 10)
+            .map_or(0.0, |d| d.as_secs_f64() * 1e3)
+    }
 }
 
 /// Latch `frames` frames, checking every one; returns the latched seqs.
@@ -929,15 +1015,27 @@ impl Drop for Counter {
 /// CPU time with the work unchanged (memory-streaming load: 7×), so the work itself is asserted
 /// too — user instructions per frame (hardware counter) and wake-ups per frame — and a CPU
 /// figure over budget with that work in budget is reported as contention, not failed.
+///
+/// The frame rate holds beside any CPU load (48 busy loops on 24 cores: 143.6–144.2 fps) but
+/// not beside another GPU client: the worker's context is low priority, so a default-priority
+/// client drawing 10 ms passes back to back leaves it ~90 of 144 frames a second. Frames
+/// lost that way — ticked, not rendered, while a low-priority context waited for the GPU
+/// before or after the run (`gpu_look`) — skip the test for load (`common::skip_for_load`); a
+/// tick the loop owed and never sent, or a rendered frame never latched, fails whatever the
+/// GPU did. Every latched frame is read back without waiting (`FrameChecks`): a synchronous
+/// read waits behind the other client's work and starves the tick loop itself.
 #[test]
 fn transport_meets_the_spike_budget() {
     let _g = gpu_lock();
     let Some(gfx) = common::headless_gl() else {
         return;
     };
+    let mut machine = Vec::new();
     for (label, work) in [("trivial", 0u32), ("load", 2500)] {
         let mut s = spec(Pattern::FrameIndex);
         s.gpu_work = work;
+        // the GPU as the worker gets it, before the worker is there and after it's gone
+        let look0 = gpu_look(Duration::from_millis(500));
         let mut src = open(&gfx, &format!("budget-{label}"), &s);
         assert!(run(&gfx, &mut src, Duration::from_secs(10), |s, _| s
             .stats()
@@ -963,10 +1061,12 @@ fn transport_meets_the_spike_budget() {
             src.stats().frames_received,
             Instant::now(),
         );
+        let st0 = src.stats();
         // (wall, worker CPU) at each 1 s window's edge
         let mut edges = vec![(t0, cpu0)];
         let mut upd = Duration::ZERO;
         let mut bad = Vec::new();
+        let mut checks = FrameChecks::default();
         let mut last = src.latched_seq().unwrap();
         // ≥ 5 s; up to 15 s while the median window is over budget (other load comes and goes)
         while t0.elapsed() < Duration::from_secs(15)
@@ -990,13 +1090,22 @@ fn transport_meets_the_spike_budget() {
                     bad.push(format!("out of order {last} → {seq}"));
                 }
                 last = seq;
-                if let Err(e) = check_frame(&gfx, src.texture().unwrap(), seq) {
-                    bad.push(e);
-                }
+                checks.read(&gfx, src.texture().unwrap(), seq);
             }
+            checks.judge(&gfx, Duration::ZERO, &mut bad);
         }
         let secs = t0.elapsed().as_secs_f64();
-        let fps = (src.stats().latched - l0) as f64 / secs;
+        let st1 = src.stats();
+        let fps = (st1.latched - l0) as f64 / secs;
+        checks.judge(&gfx, Duration::from_secs(1), &mut bad);
+        // Where the frames went: the ticks this loop sent, the frames the worker rendered for
+        // them, the frames latched — and how long this context's own reads waited for the GPU.
+        let rate = |a: u64, b: u64| (a - b) as f64 / secs;
+        let (ticked, rendered_fps) = (
+            rate(st1.ticks_sent, st0.ticks_sent),
+            rate(st1.frames_received, st0.frames_received),
+        );
+        let gpu_wait = checks.wait_p90_ms();
         let (cpu1, threads) = proc_cpu(pid);
         let rendered = (src.stats().frames_received - f0).max(1) as f64;
         let instr_per_frame = instr
@@ -1029,7 +1138,9 @@ fn transport_meets_the_spike_budget() {
             _ => "user instructions not countable here".into(),
         };
         println!(
-            "budget {label}: {fps:.2} fps, bad {}, worker CPU {worker_cpu:.2} % (median of the \
+            "budget {label}: {fps:.2} fps ({ticked:.1} ticks/s sent, {rendered_fps:.1} frames/s \
+             rendered; this context's reads waited p90 {gpu_wait:.2} ms for the GPU), bad {}, \
+             worker CPU {worker_cpu:.2} % (median of the \
              1 s windows {windows:.2?} over {secs:.1} s; whole {whole:.2} %; pinned to {}; \
              threads' totals {threads:?}); per frame {work}, {switches_per_frame:.2} context \
              switches; compositor update CPU {comp_cpu:.2} %, tick→latch p50 {p50:.2} p99 \
@@ -1042,8 +1153,40 @@ fn transport_meets_the_spike_budget() {
             },
             src.stats()
         );
+        drop(src);
+        let look1 = gpu_look(Duration::from_millis(500));
+        let gpu_busy = look0.0.max(look1.0);
+        println!(
+            "budget {label}: a low-priority context waited for the GPU p50 {:.2} / p90 {:.2} ms \
+             before, p50 {:.2} / p90 {:.2} ms after",
+            look0.0, look0.1, look1.0, look1.1
+        );
         assert!(bad.is_empty(), "{label}: {:?}", &bad[..bad.len().min(5)]);
-        assert!(fps >= 143.0, "{label}: {fps:.2} fps");
+        assert_eq!(
+            checks.checked,
+            st1.latched - l0,
+            "{label}: every latched frame is checked"
+        );
+        if fps < FPS_FLOOR {
+            // Frames the loop never ticked for or never latched are the transport's, whatever the
+            // GPU did; only frames the worker didn't render while another client held the GPU are
+            // the machine's (its context is low priority on purpose: it yields to the desktop).
+            // A worker that slow holds the ticks back too: the source keeps ≤ 2 unanswered
+            // (`MAX_INFLIGHT`), and the worker renders the newest, so ~2 ticks a rendered frame.
+            let ticks_owed = FPS_FLOOR.min(1.9 * rendered_fps);
+            let loop_kept_up = ticked >= ticks_owed && fps >= rendered_fps - 1.0;
+            assert!(
+                loop_kept_up && gpu_busy >= GPU_BUSY_MS,
+                "{label}: {fps:.2} fps ({ticked:.1} ticks/s sent of {ticks_owed:.1} owed, \
+                 {rendered_fps:.1} frames/s rendered; a low-priority context waited p50 \
+                 {gpu_busy:.2} ms for the GPU, {GPU_BUSY_MS} ms = busy)"
+            );
+            machine.push(format!(
+                "{label}: {fps:.2} fps, the worker rendered {rendered_fps:.1} of {ticked:.1} \
+                 ticks/s while another client held the GPU (a low-priority context waited p50 \
+                 {gpu_busy:.2} ms for it)"
+            ));
+        }
         // The worker's work per frame, independent of contention: its user instructions and
         // its wake-ups. Measured 175–178 k (debug worker) and exactly 4 (the tick and the
         // release each wake the protocol thread, then the renderer) — any growth is real cost.
@@ -1055,9 +1198,13 @@ fn transport_meets_the_spike_budget() {
                 INSTR_BUDGET_PER_FRAME / 1e3
             );
         }
+        // A tick the worker couldn't render (another GPU client held the GPU) wakes it twice, with
+        // no release after it: 2.25 a tick and 2.25 a rendered frame = 4.5 a frame when all render.
+        let ticks_in = (st1.ticks_sent - st0.ticks_sent) as f64;
         assert!(
-            switches_per_frame < 4.5,
-            "{label}: {switches_per_frame:.2} context switches per frame"
+            switches_per_frame * rendered < 2.25 * (ticks_in + rendered),
+            "{label}: {switches_per_frame:.2} context switches per frame ({rendered} frames for \
+             {ticks_in} ticks)"
         );
         // CPU time per frame is not the work: it moves with the clock (cores idle at 0.8 GHz
         // under the `powersave` governor, 5.3 GHz boosted — a light periodic load rarely ramps
@@ -1087,6 +1234,72 @@ fn transport_meets_the_spike_budget() {
             "{label}: compositor update CPU {comp_cpu:.2} %"
         );
     }
+    // Under the floor only for the machine: skipped for load, never a pass.
+    if !machine.is_empty() {
+        let why = machine.join("; ");
+        assert!(
+            common::skip_for_load("transport_meets_the_spike_budget", &why),
+            "{why}: the GPU was busy, so the floor proves nothing — run it again on a quiet \
+             desktop (scripts/test-player.sh names it as skipped for load)"
+        );
+    }
+}
+
+/// The spike's frame-rate floor (`dmabuf.md`): 144 ticks a second, one frame of slack.
+const FPS_FLOOR: f64 = 143.0;
+
+/// How long a low-priority context may wait for the GPU (`gpu_look`, p50) before the GPU
+/// counts as held by another client. Measured on a 3070 Ti beside the desktop: 0.16 ms with
+/// nothing else, 0.8 ms beside a default-priority client drawing 1 ms passes back to back (the
+/// floor held), 3.0–3.3 ms beside 3.7 ms passes (the worker's 3.7 ms frames: 82–85 fps) and
+/// 16.7 ms beside 10 ms passes (trivial frames: 90–93 fps).
+const GPU_BUSY_MS: f64 = 1.0;
+
+/// How long a low-priority context — the scene worker's kind — waits for the GPU, for `d`: a
+/// one-pixel clear behind a fence every 5 ms on a context of its own (its own thread), each
+/// polled until it signalled. Returns the p50 and p90, ms. A default-priority context isn't
+/// always kept waiting by another client when the worker is (`transport_meets_the_spike_budget`).
+fn gpu_look(d: Duration) -> (f64, f64) {
+    std::thread::spawn(move || {
+        let gfx = Gfx::new_offscreen_with(liascape_player::gfx::OffscreenOpts {
+            priority: Some(liascape_player::gfx::Priority::Low),
+            robust: false,
+        })
+        .expect("a low-priority context");
+        let tex = gfx.tex(1, 1);
+        let fbo = gfx.fbo(&tex);
+        let gl = &gfx.gl;
+        let mut waits = Vec::new();
+        let end = Instant::now() + d;
+        while Instant::now() < end {
+            unsafe {
+                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo.id));
+                gl.clear_color(0.0, 0.0, 0.0, 1.0);
+                gl.clear(glow::COLOR_BUFFER_BIT);
+                let f = gl.fence_sync(glow::SYNC_GPU_COMMANDS_COMPLETE, 0).unwrap();
+                gl.flush();
+                let t = Instant::now();
+                loop {
+                    let st = gl.client_wait_sync(f, 0, 0);
+                    if st == glow::ALREADY_SIGNALED
+                        || st == glow::CONDITION_SATISFIED
+                        || t.elapsed() > Duration::from_millis(200)
+                    {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_micros(100));
+                }
+                waits.push(t.elapsed());
+                gl.delete_sync(f);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        waits.sort();
+        let ms = |q: usize| waits[(waits.len() * q / 100).min(waits.len() - 1)].as_secs_f64() * 1e3;
+        (ms(50), ms(90))
+    })
+    .join()
+    .expect("the GPU look")
 }
 
 /// This thread's CPU time (`CLOCK_THREAD_CPUTIME_ID`: time it was preempted doesn't count).
