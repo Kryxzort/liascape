@@ -22,6 +22,8 @@
 
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub struct PrivatePw {
@@ -341,4 +343,219 @@ impl Drop for PrivatePw {
     fn drop(&mut self) {
         self.kill();
     }
+}
+
+/// A recording of `hermetic-sink` (its monitor's left channel) whose every buffer carries the graph cycle it was
+/// recorded in (`pw_buffer.time`, CLOCK_MONOTONIC ns): when each sample was at the sink, on the clock every process
+/// of the machine reads. `pw-record`'s file only counts samples (a lost cycle moves everything after it), and the
+/// player's bus meter sits hops before the sink. Before anything else plays it puts a click into the sink from a
+/// stream of its own and finds it in the recording: PipeWire says that click leaves the sink at its cycle's time plus
+/// the stream's delay (`pw_time`, what mpv's AO reads too), and the difference is how far the recording's times run
+/// behind that ([`TimedSinkRecording::lag_ns`]), so a sample leaves the sink at its buffer's time less it.
+pub struct TimedSinkRecording {
+    quit: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    rec: Arc<Mutex<Timed>>,
+}
+
+/// What a [`TimedSinkRecording`] recorded.
+#[derive(Default)]
+pub struct Timed {
+    /// Each buffer: its graph cycle (ns) and the index of its first sample in `left`.
+    pub blocks: Vec<(i64, usize)>,
+    pub left: Vec<f32>,
+    /// When the calibration click leaves the sink, by PipeWire's account (ns): its cycle plus its stream's delay.
+    pub click_ns: Option<i64>,
+}
+
+/// The calibration click's level: louder than any test clip (their chirps peak at 0.25).
+const CLICK: f32 = 0.9;
+
+impl TimedSinkRecording {
+    /// Starts recording the private instance under `run_dir`; returns once the click was recorded.
+    pub fn start(run_dir: &std::path::Path) -> TimedSinkRecording {
+        let quit = Arc::new(AtomicBool::new(false));
+        let rec = Arc::new(Mutex::new(Timed { left: Vec::with_capacity(48_000 * 30), ..Timed::default() }));
+        let remote = run_dir.join("pipewire-0").display().to_string();
+        let (q, r) = (quit.clone(), rec.clone());
+        let thread = std::thread::spawn(move || record_timed(&remote, &q, &r));
+        let me = TimedSinkRecording { quit, thread: Some(thread), rec };
+        let t = Instant::now();
+        while me.lag_ns().is_none() {
+            assert!(t.elapsed() < Duration::from_secs(10), "the calibration click never reached the recording");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        me
+    }
+
+    /// How far the recording's buffer times run behind when PipeWire says their samples leave the sink (ns).
+    pub fn lag_ns(&self) -> Option<i64> {
+        let r = self.rec.lock().unwrap();
+        let at = r.left.iter().position(|v| v.abs() > CLICK * 0.7)?;
+        Some(r.time_of(at)? - r.click_ns?)
+    }
+
+    /// Stops recording: what it recorded and its lag (ns).
+    pub fn stop(mut self) -> (Timed, i64) {
+        let lag = self.lag_ns().expect("calibrated at start");
+        self.end();
+        (std::mem::take(&mut *self.rec.lock().unwrap()), lag)
+    }
+
+    fn end(&mut self) {
+        self.quit.store(true, Ordering::SeqCst);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+impl Drop for TimedSinkRecording {
+    fn drop(&mut self) {
+        self.end();
+    }
+}
+
+impl Timed {
+    /// The buffer time of sample `i` (ns).
+    pub fn time_of(&self, i: usize) -> Option<i64> {
+        let k = self.blocks.partition_point(|(_, s)| *s <= i).checked_sub(1)?;
+        let (t, s) = self.blocks[k];
+        Some(t + (i - s) as i64 * 1_000_000_000 / 48_000)
+    }
+
+    /// The sample whose buffer time is `t` (ns), when the recording has one (not in a lost cycle).
+    pub fn sample_at(&self, t: i64) -> Option<usize> {
+        let k = self.blocks.partition_point(|(bt, _)| *bt <= t).checked_sub(1)?;
+        let (bt, s) = self.blocks[k];
+        let i = s + ((t - bt) * 48_000 / 1_000_000_000) as usize;
+        let end = self.blocks.get(k + 1).map_or(self.left.len(), |b| b.1);
+        (i < end).then_some(i)
+    }
+}
+
+/// The interleaved F32 stereo samples of a dequeued buffer's first data plane.
+///
+/// # Safety
+/// `b` is a buffer just dequeued from a mapped (`MAP_BUFFERS`) stream.
+unsafe fn plane<'a>(b: *mut pipewire::sys::pw_buffer) -> Option<(&'a mut pipewire::spa::sys::spa_data, usize)> {
+    unsafe {
+        let sb = (*b).buffer;
+        if sb.is_null() || (*sb).n_datas == 0 || (*sb).datas.is_null() {
+            return None;
+        }
+        let d = &mut *(*sb).datas;
+        (!d.data.is_null() && !d.chunk.is_null()).then(|| {
+            let max = d.maxsize as usize / 8;
+            (d, max)
+        })
+    }
+}
+
+fn record_timed(remote: &str, quit: &AtomicBool, rec: &Arc<Mutex<Timed>>) {
+    use pipewire as pw;
+    use pw::properties::properties;
+    pw::init();
+    let ml = pw::main_loop::MainLoopRc::new(None).unwrap();
+    let ctx = pw::context::ContextRc::new(&ml, None).unwrap();
+    let core = ctx
+        .connect_rc(Some(properties! { "remote.name" => remote }))
+        .expect("recorder: connect to the private PipeWire");
+    // Both on PipeWire's real-time data thread: a main-loop callback at quantum 64 wakes late and loses cycles.
+    let flags = pw::stream::StreamFlags::AUTOCONNECT
+        | pw::stream::StreamFlags::MAP_BUFFERS
+        | pw::stream::StreamFlags::RT_PROCESS;
+    let cap = pw::stream::StreamRc::new(
+        core.clone(),
+        "test.sink-recorder",
+        properties! {
+            "media.type" => "Audio",
+            "media.category" => "Capture",
+            "node.name" => "test.sink-recorder",
+            "target.object" => "hermetic-sink",
+            "stream.capture.sink" => "true",
+            "node.dont-reconnect" => "true",
+        },
+    )
+    .unwrap();
+    let r = rec.clone();
+    let _cl = cap
+        .add_local_listener_with_user_data(())
+        .process(move |st, _| unsafe {
+            let b = st.dequeue_raw_buffer();
+            if b.is_null() {
+                return;
+            }
+            if let Some((d, _)) = plane(b) {
+                let c = &*d.chunk;
+                let off = c.offset as usize;
+                let size = (c.size as usize).min(d.maxsize as usize - off);
+                let s = std::slice::from_raw_parts((d.data as *const u8).add(off) as *const f32, size / 4);
+                let mut r = r.lock().unwrap();
+                let at = r.left.len();
+                r.blocks.push(((*b).time as i64, at));
+                r.left.extend(s.chunks_exact(2).map(|f| f[0]));
+            }
+            st.queue_raw_buffer(b);
+        })
+        .register()
+        .unwrap();
+    liascape_player::audio::bus::connect_with(&cap, pw::spa::utils::Direction::Input, flags).unwrap();
+    let click = pw::stream::StreamRc::new(
+        core.clone(),
+        "test.sink-click",
+        properties! {
+            "media.type" => "Audio",
+            "media.category" => "Playback",
+            "node.name" => "test.sink-click",
+            "target.object" => "hermetic-sink",
+            "node.dont-reconnect" => "true",
+        },
+    )
+    .unwrap();
+    let r = rec.clone();
+    let mut first: Option<i64> = None;
+    let _kl = click
+        .add_local_listener_with_user_data(())
+        .process(move |st, _| unsafe {
+            let b = st.dequeue_raw_buffer();
+            if b.is_null() {
+                return;
+            }
+            if let Some((d, max)) = plane(b) {
+                let req = (*b).requested as usize;
+                let n = if req > 0 { req.min(max) } else { max.min(1024) };
+                let out = std::slice::from_raw_parts_mut(d.data as *mut f32, n * 2);
+                out.fill(0.0);
+                if let Ok(time) = st.time() {
+                    let raw = time.as_raw();
+                    let f = *first.get_or_insert(raw.now);
+                    let mut r = r.lock().unwrap();
+                    // 300 ms in, with the recorder's buffers already coming: both links are surely up.
+                    if r.click_ns.is_none() && raw.now - f > 300_000_000 && !r.blocks.is_empty() {
+                        out[0] = CLICK;
+                        out[1] = CLICK;
+                        let (num, den) = (i64::from(raw.rate.num.max(1)), i64::from(raw.rate.denom.max(1)));
+                        r.click_ns = Some(raw.now + raw.delay * 1_000_000_000 * num / den);
+                        println!(
+                            "calibration click: delay {} × {num}/{den} s, queued {}, buffered {}",
+                            raw.delay, raw.queued, raw.buffered
+                        );
+                    }
+                }
+                let c = &mut *d.chunk;
+                c.offset = 0;
+                c.stride = 8;
+                c.size = (n * 8) as u32;
+            }
+            st.queue_raw_buffer(b);
+        })
+        .register()
+        .unwrap();
+    liascape_player::audio::bus::connect_with(&click, pw::spa::utils::Direction::Output, flags).unwrap();
+    while !quit.load(Ordering::SeqCst) {
+        ml.loop_().iterate(pw::loop_::Timeout::Finite(Duration::from_millis(20)));
+    }
+    let _ = click.disconnect();
+    let _ = cap.disconnect();
 }

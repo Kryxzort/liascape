@@ -344,18 +344,18 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
 - [ ] Not ported (C6 decode): WE's `g_PointerPositionLast` starts at 0 0, so a freshly loaded scene's first frame sees a
       move from the top-left corner to the cursor; ours places the first position as a jump (fork patch 0106). Single
       frame, likely invisible: check against a WE reference before porting.
-- [ ] Measure A/V sync where it is seen and heard, not on the bus meter: a source's texture changes about a frame
-      before mpv's target time (vo_libmpv draws as soon as a frame is queued; only its flip waits), and the bus
-      compensates 3 quanta (`audio::bus` `REPORTED_QUANTA` on top of PipeWire's 2) while `Bus::latency` names 2.
-      Find the real sound-minus-picture at the screen and the speaker, then fix whichever is off. Read on the texture
-      (`tests/api.rs::a_looping_videos_sound_has_no_gap_and_stays_in_sync`, 30 fps): −11 ms at quantum 1024, −30 ms
-      at 64, so it moves with the quantum too.
 - [ ] The recording tests in `src/player/tests/api.rs` (the `*_never_skips_bus_cycles` ones, the dropout and scene-crash
       ones) record through `record_sink_rt` now, but their verdicts still count the runs of exact silence the recording
       shows, and a cycle the recorder itself lost can't be told from the player's. `lost_cycles` (each node's own
       `xrun_count`) has no times, so it can't excuse or blame one run, and it drops every node that has left the graph
       (the mpv and scene nodes torn down at each switch, where the race is). Base the verdicts on it: read it before
       and after the recording and compare per node, or find a source with times (the profiler's per-cycle records).
+- [ ] On a real desktop a video's picture reaches the screen a little after the player presents it (the compositor
+      shows a commit at its next refresh or later), so its sound may lead it by up to a refresh or two: the hermetic
+      measurement (`tests/api.rs::a_videos_sound_leaves_the_sink_when_its_picture_is_presented`) stops at the present
+      (sound 0 to one refresh ahead) and the sink. Measure on a Wayland session with `wp_presentation` feedback and
+      a real sink's reported latency; if the sound leads by more than half a frame, draw the picture that much ahead
+      (`video-timing-offset`, 0 now).
 - [ ] `src/player/tests/transition.rs::handoff_no_seam` failed once in a whole-suite run ("B's frame went 18 → 23 over
       3.7 ms", allowed 2) and passed its retry and 20 of 20 alone: find out whether B really jumps under load.
 - [ ] `src/player/tests/api.rs::crash_never_touches_other_outputs` failed in two whole-suite runs on a busy machine,

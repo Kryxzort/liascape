@@ -43,11 +43,13 @@ probe recipes: `docs/player/debugging.md`.
   with synchronous links a stream deactivating (pause, teardown, worker quit) skips a whole graph cycle. Guards
   `bus_producers_link_asynchronously`, `scene_worker_exit_never_skips_bus_cycles`,
   `mpv_source_teardown_never_skips_bus_cycles`.
-- Compensate the bus's latency by reporting it to PipeWire (`report_latency`: a `ProcessLatency` of
-  `REPORTED_QUANTA` plus the measured loopback delay on the bus sink), never with mpv's `audio-delay`: mpv cuts a
-  negative one off the head of the sound at every start, seek and loop wrap. A source's `audio_delay` is the user's
-  offset only, sent with `sources::mpv::AUDIO_DELAY_BIAS` (−1 µs: at exactly 0 mpv ran the picture a frame late
-  for its first second). Guard: `src/player/tests/api.rs` `a_looping_videos_sound_has_no_gap_and_stays_in_sync`.
+- Compensate the bus's latency by reporting it to PipeWire (`report_latency`: a `ProcessLatency` of the measured
+  loopback delay on the bus sink, sent 1 ns over first so module-loopback sees a change and forwards the async hops;
+  never a quantum more), never with mpv's `audio-delay`: mpv cuts a negative one off the head of the sound at every
+  start, seek and loop wrap. A source's `audio_delay` is the user's offset only, sent with
+  `sources::mpv::AUDIO_DELAY_BIAS` (−1 µs: at exactly 0 mpv ran the picture a frame late for its first second).
+  Guards: `src/player/tests/api.rs` `a_videos_sound_leaves_the_sink_when_its_picture_is_presented` (sync measured at
+  the sink and the output), `a_looping_videos_sound_has_no_gap_and_stays_in_sync`.
 - Excuse a recording's run of exact silence only where `pw-profiler`'s per-cycle records name an unbroken stretch of
   cycles lost over it in the sink's graph, only as long as those cycles and only where the run follows them
   (`src/player/tests/api.rs` `log_cycles`, `explained_holes`): each node's count alone has no times. A cycle is named

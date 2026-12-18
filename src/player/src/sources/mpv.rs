@@ -928,7 +928,7 @@ impl MpvSource {
         let wake = unsafe { OwnedFd::from_raw_fd(raw_fd) };
         let wake_ctx = raw_fd as usize as *mut c_void;
         let handle = Handle::create().map_err(api_err)?;
-        let fixed: [(&str, &str); 17] = [
+        let fixed: [(&str, &str); 18] = [
             ("vo", "libmpv"),
             ("config", "no"),
             ("terminal", "no"),
@@ -961,6 +961,12 @@ impl MpvSource {
             // `hwdec=no`. Hardware decoding runs in its copy mode instead (`mpv_hwdec`).
             ("gpu-hwdec-interop", "no"),
             ("ao", &ao),
+            // vo_libmpv hands a frame to the render API as soon as the VO queues it, this
+            // long before its target time (the default 50 ms; only the VO's flip waits for
+            // the target), and the render worker draws it into the texture at once: the
+            // picture ran a whole frame ahead of its sound. At 0 the VO queues it at its
+            // target time. Guard: `tests/api.rs::a_videos_sound_leaves_the_sink_when_its_picture_is_presented`.
+            ("video-timing-offset", "0"),
         ];
         for (k, v) in fixed {
             handle.set_option(k, v).map_err(api_err)?;

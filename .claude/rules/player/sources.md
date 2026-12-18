@@ -41,6 +41,9 @@ Crate-wide rules (units, graph, never fork) are in `.claude/rules/player/core.md
   `a_sound_is_heard_from_its_first_sample_at_every_start_and_seek`,
   `a_sound_is_heard_from_its_first_sample_after_a_long_pause`, `a_long_pause_stops_the_silent_stream`.
 - Keep `dither=ordered`: the default blue-noise dither builds its matrix on the CPU in every new render context.
+- Keep `video-timing-offset=0`: vo_libmpv hands a frame over when the VO queues it (by default 50 ms before its
+  target time) and the render worker draws it at once, a whole frame ahead of its sound. Guard
+  `src/player/tests/api.rs` `a_videos_sound_leaves_the_sink_when_its_picture_is_presented`.
 - Keep `gpu-hwdec-interop=no` on the core; only a render-worker attach sets an interop (below).
 - Keep `SCRIPT_TRIMS` (no built-in Lua scripts or bindings) and `CLIPBOARD_OFF` (`clipboard-backends=` empty), both
   best-effort via `set_optional` so an older libmpv still opens. With a clipboard, mpv opens its own X/Wayland

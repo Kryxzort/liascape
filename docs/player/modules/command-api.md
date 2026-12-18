@@ -34,7 +34,8 @@ object (exit 1, also for no player, bad JSON args or no reply within the timeout
   true` with no output). `cancel {corr}` after handoff is `unsupported`.
 - `step {ms}` and `capture {target, path}` reply late: nothing more is read from that client until they do
   (per-client FIFO), so a pipelined `step` + `capture` captures the post-step frame. Steps from different clients
-  queue up to `STEP_QUEUE_MAX`, then `busy`.
+  queue up to `STEP_QUEUE_MAX`, then `busy`. `capture`'s reply carries `read_ms`: when the picture was read
+  (`t_mono_ms`, as the request was taken), which a reply's own arrival can be tens of ms after.
 - `outbox.read`/`outbox.ack` and the `program.*` verbs: [persistence.md](persistence.md), [programs.md](programs.md).
 - `scene.prewarm {path, scene_dir?, scene_props?}` → `{queued}` asks the player to build a scene ahead of its
   first apply ([scene-worker.md](scene-worker.md) § The prewarm); `queued: false` = asked for already this run;

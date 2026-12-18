@@ -37,6 +37,9 @@ struct Entry {
     id: Value,
     path: PathBuf,
     readback: PendingReadback,
+    /// When the picture was read (`t_mono_ms`): the readback starts as the request is taken,
+    /// and GL runs it after every draw queued before. The reply's `read_ms`.
+    read_ms: f64,
     /// Mapped and handed to `lia-capture`.
     sent: bool,
     /// Written (the result), waiting for the loop to unmap the buffer and reply.
@@ -104,6 +107,7 @@ impl Capturer {
             id,
             path,
             readback,
+            read_ms: crate::log::mono_now().map_or(0.0, |d| d.as_secs_f64() * 1000.0),
             sent: false,
             result: None,
         });
@@ -200,10 +204,14 @@ impl Capturer {
             if let Some((old, _)) = self.spare.replace((buf, Instant::now())) {
                 gfx.free_pack_buffer(old);
             }
+            let mut result = e.result.expect("checked");
+            if let Ok(Value::Object(reply)) = &mut result {
+                reply.insert("read_ms".into(), json!(e.read_ms));
+            }
             done.push(Done {
                 client: e.client,
                 id: e.id,
-                result: e.result.expect("checked"),
+                result,
             });
         }
         done

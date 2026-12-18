@@ -15797,7 +15797,7 @@ fn median(v: &[f64]) -> f64 {
 /// default quantum and at a small one. It plays as one long list of its own passes (`sources::passes`): mpv's own loop
 /// seeks only once the picture is over, when the sound device has run dry for its latency (2048 samples of exact
 /// silence at 1024, 64 at 64, and the first picture held as long). The sound keeps its head at the start and after a
-/// seek: the bus reports its latency to PipeWire (`audio::bus` `REPORTED_QUANTA`) instead of a negative `audio-delay`,
+/// seek: the bus reports its latency to PipeWire (`audio::bus` `report_latency`) instead of a negative `audio-delay`,
 /// which cut that much off every pass, and an AAC's encoder delay is skipped once, not twice. And the picture is in
 /// sync from its first moments: at an `audio-delay` of 0 mpv counted the start as delayed and ran a frame behind for a
 /// second (`sources::mpv::AUDIO_DELAY_BIAS`).
@@ -16156,9 +16156,9 @@ fn loop_checks(_quantum: u32, sound: f64, heard: &LoopHeard) -> Result<(), Faile
         "a wrap cuts or inserts sound (s, ms; the file's silence reads {skip:.1}): {wraps:.2?}"
     );
     // In sync on every pass, from the first white edge (0.2 s in) and the first after the seek on. Measured from
-    // the source's texture, which changes about a frame before mpv's target time: the steady value is a frame
-    // below the real offset (and a quantum's latency the bus doesn't report shows too), so it is bounded loosely
-    // and the edges are held to it. A single edge reads only as well as the captures around it are timed (8-15 ms
+    // the source's texture against a recording anchored on the bus meter, hops before the sink: the steady value is
+    // bounded loosely (where sound and picture meet is held by
+    // `a_videos_sound_leaves_the_sink_when_its_picture_is_presented`) and the edges are held to it. A single edge reads only as well as the captures around it are timed (8-15 ms
     // apart: up to 8 ms off the steady value, measured), so a drift is looked for in each pass's median (a wrap that
     // moved the picture would move every later pass by as much). A frame mpv dropped moves its edge on by a frame or
     // two and is no reading. A busy machine also shows a frame late now and then with nothing dropped (one edge 14 ms
@@ -16223,6 +16223,154 @@ fn loop_checks(_quantum: u32, sound: f64, heard: &LoopHeard) -> Result<(), Faile
         rest.len()
     );
     Ok(())
+}
+
+/// Where a white edge of [`head_clip`] was seen (CLOCK_MONOTONIC ns): between the reads of the last capture that
+/// showed the picture dark and the first that showed it white.
+#[derive(Debug, Clone, Copy)]
+struct EdgeSeen {
+    from: i64,
+    to: i64,
+}
+
+/// Sound minus picture (ms) at each white edge `seen` (only those read to within [`COARSE`]): where in [`head_clip`] the
+/// sink's sound was at the moment the edge was seen, less the edge's own position. With each, the edge's time (s from
+/// `t0`, ns).
+fn sound_minus_picture(seen: &[EdgeSeen], rec: &common::pw::Timed, lag: i64, chirp: &[f32], t0: i64) -> Vec<(f64, f64)> {
+    seen.iter()
+        .filter(|s| (s.to - s.from) as f64 / 2e6 <= COARSE)
+        .filter_map(|s| {
+            let at = (s.from + s.to) / 2;
+            let i = rec.sample_at(at + lag)?;
+            let p = chirp_pos(&rec.left, chirp, i)? as f64 / 48.0;
+            let edge = ((p - 200.0) / 500.0).round() * 500.0 + 200.0;
+            Some(((at - t0) as f64 / 1e9, p - edge))
+        })
+        .collect()
+}
+
+/// [`head_clip`] at 30 fps looping on a private graph at `quantum`, recorded at the sink on the graph's clock
+/// ([`common::pw::TimedSinkRecording`]) while its picture is watched on the source's texture and on an output (the
+/// last frame it composed: what it presents): sound minus picture at each white edge from 1 s in, on the texture and
+/// at the output.
+fn av_at_sink_and_output(quantum: u32) -> Option<(Vec<(f64, f64)>, Vec<(f64, f64)>)> {
+    use liascape_player::audio::meter::mono_ns;
+    let (serial, root, pw) = private_pw()?;
+    let st = pw
+        .command("pw-metadata")
+        .args(["-n", "settings", "0", "clock.force-quantum", &quantum.to_string()])
+        .stdout(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(st.success());
+    let srv = scene_audio_serve(&pw, root.clone(), serial);
+    let mut c = srv.client();
+    require_rt_graph(&pw, &mut c);
+    let (clip, chirp) = head_clip(30, HEAD_SECS);
+    let rec = common::pw::TimedSinkRecording::start(&pw.run_dir());
+    let scratch = MemDir::new(&root, &format!("liascape-av-{}-{quantum}", std::process::id()));
+    let v = create_src(&mut c, json!({"path": s(&clip), "loop": true}));
+    show_all(&mut c, &v);
+    let shown = mono_ns();
+    let png = scratch.0.join("av.png");
+    // A capture says when it read the picture (`read_ms`, the player's clock: as it took the request), so an edge
+    // lies between the last dark capture's read and the first white one's. Not when the test asked: the player reads
+    // a client's next request only once its capture before is written (per-client FIFO), tens of ms on. A few are
+    // kept in flight so the next is there to take at once. The two targets take turns: both over the same passes.
+    // The player's clock on this one's: the closest of a few bus probes' `now_ms` to the middle of their round trip.
+    let player_ns = (0..20)
+        .map(|_| {
+            let a = mono_ns();
+            let p = bus_now(&mut c);
+            let b = mono_ns();
+            (b - a, (p * 1e6) as i64 - (a + b) / 2)
+        })
+        .min()
+        .expect("probed")
+        .1;
+    const IN_FLIGHT: u64 = 4;
+    let targets = [(v.as_str(), 32, 32), ("out:VIRTUAL-2", 160, 90)];
+    // Per target: its edges, whether it showed white last, and its last dark capture's request.
+    let mut seen: [(Vec<EdgeSeen>, bool, Option<i64>); 2] = Default::default();
+    let mut asked = std::collections::VecDeque::new();
+    let started = Instant::now();
+    let mut n = 0u64;
+    loop {
+        while asked.len() < IN_FLIGHT as usize && started.elapsed() < Duration::from_secs(12) {
+            n += 1;
+            let k = (n % 2) as usize;
+            let path = png.with_extension(format!("{}.png", n % (IN_FLIGHT + 1)));
+            let req = json!({"id": 900_000 + n, "cmd": "capture", "args": {"target": targets[k].0, "path": s(&path)}});
+            asked.push_back((900_000 + n, k, path));
+            c.w.write_all(format!("{req}\n").as_bytes()).unwrap();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let Some((id, k, path)) = asked.pop_front() else { break };
+        let reply = loop {
+            let m = c.read_msg().expect("capture reply");
+            if m.get("event").is_none() {
+                break m;
+            }
+        };
+        assert_eq!(reply["id"], json!(id), "replies in request order");
+        if reply["ok"] != json!(true) {
+            continue;
+        }
+        let at = (reply["result"]["read_ms"].as_f64().expect("read_ms") * 1e6) as i64 - player_ns;
+        let white = png_pixel(&path, targets[k].1, targets[k].2)[0] > 128;
+        let (edges, was_white, last_dark) = &mut seen[k];
+        if white && !*was_white {
+            if let Some(from) = *last_dark {
+                edges.push(EdgeSeen { from, to: at });
+            }
+        }
+        *was_white = white;
+        if !white {
+            *last_dark = Some(at);
+        }
+    }
+    let [(tex, ..), (out, ..)] = seen;
+    for (target, edges) in [(&v, &tex), (&"out".to_string(), &out)] {
+        let mut w: Vec<f64> = edges.iter().map(|e| (e.to - e.from) as f64 / 2e6).collect();
+        w.sort_by(f64::total_cmp);
+        println!("q{quantum}: {target}: {} edges, read to ± (ms) {w:.1?}", edges.len());
+    }
+    let (timed, lag) = rec.stop();
+    println!("q{quantum}: the recording's times run {:.2} ms behind the sink's", lag as f64 / 1e6);
+    // From 1 s in: how a start settles is `a_looping_videos_sound_has_no_gap_and_stays_in_sync`'s.
+    let steady = |s: Vec<EdgeSeen>| -> Vec<(f64, f64)> {
+        sound_minus_picture(&s, &timed, lag, &chirp, shown).into_iter().filter(|(t, _)| *t >= 1.0).collect()
+    };
+    Some((steady(tex), steady(out)))
+}
+
+/// One refresh of the test's outputs (60 Hz), ms.
+const REFRESH_MS: f64 = 1000.0 / 60.0;
+/// How far (ms) a reading may be off: half a refresh (an edge reads to ±2–4 ms, a median of 20 to about 1).
+const AV_TOL_MS: f64 = REFRESH_MS / 2.0;
+
+/// A video's sound leaves the sink when its picture is presented, at PipeWire's default quantum and at a small one:
+/// measured where they are heard and seen — the sound by the graph cycle the sink played it in, the picture by the
+/// frame an output composed — not on the player's bus meter. A frame reaches the source's texture when its sound
+/// leaves the sink, and an output presents it at its next refresh: sound minus picture is 0 on the texture and 0 to a
+/// refresh at the output (where in that refresh is the run's luck: a 30 fps clip on a 60 Hz output), each read to
+/// half a refresh. The texture is the closer check: at the output a quantum too much or too little at 1024 frames
+/// (21 ms) could hide in the refresh.
+#[test]
+fn a_videos_sound_leaves_the_sink_when_its_picture_is_presented() {
+    for quantum in [1024, 64] {
+        let Some((tex, out)) = av_at_sink_and_output(quantum) else { return };
+        let ms = |v: &[(f64, f64)]| v.iter().map(|e| e.1).collect::<Vec<_>>();
+        let (t, o) = (median(&ms(&tex)), median(&ms(&out)));
+        println!("q{quantum}: sound minus picture on the texture {t:.1} ms over {} edges (s, ms): {:.1?}", tex.len(), tex);
+        println!("q{quantum}: sound minus picture at the output {o:.1} ms over {} edges (s, ms): {:.1?}", out.len(), out);
+        assert!(tex.len() >= 10 && out.len() >= 10, "q{quantum}: only {}, {} white edges read", tex.len(), out.len());
+        assert!(t.abs() <= AV_TOL_MS, "q{quantum}: sound minus picture on the texture {t:.1} ms (±{AV_TOL_MS:.1})");
+        assert!(
+            (-AV_TOL_MS..=REFRESH_MS + AV_TOL_MS).contains(&o),
+            "q{quantum}: sound minus picture at the output {o:.1} ms (0 to {REFRESH_MS:.1}, ±{AV_TOL_MS:.1})"
+        );
+    }
 }
 
 /// Where [`heads_over_starts_and_seeks`] seeks each playback to (ms into [`head_clip`]).

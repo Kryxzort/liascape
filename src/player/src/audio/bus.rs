@@ -40,7 +40,7 @@
 //! behind what they watch, so it still reads the loopback's own delay (0 here) and the
 //! [`ASYNC_HOPS`] (producer → bus, playback → sink: one quantum each) are added to it.
 //!
-//! **Compensation**: the bus tells PipeWire what it adds ([`REPORTED_QUANTA`], a
+//! **Compensation**: the bus tells PipeWire what it adds ([`report_latency`]: a
 //! `ProcessLatency` on its sink node), so every stream playing into it — mpv's AO — reads it
 //! in its delay and holds the picture back by it. Never an `audio-delay` for it: mpv cuts a
 //! negative one off the head of the sound at every start, seek and loop wrap.
@@ -109,15 +109,6 @@ pub const ASYNC_STREAMS: &str = "{ node.async = true }";
 /// captures sit one hop later on both sides, so it still reads the loopback's own 0):
 /// producer → bus, and bus playback → sink. Each is one graph quantum.
 pub const ASYNC_HOPS: u32 = 2;
-/// Graph quanta the bus reports to PipeWire as its own processing latency (with the measured
-/// loopback delay as nanoseconds), on top of what PipeWire counts itself. PipeWire counts the
-/// [`ASYNC_HOPS`] once the loopback forwards its playback's latency to its sink, which
-/// module-loopback does only after a latency param of its own changes — this one: before it,
-/// mpv's port reads 1 quantum, after it 2 + this. One more keeps the compensation the player
-/// always had (3 quanta: what mpv read plus a 2-quantum `audio-delay`), measured equal
-/// (sound minus picture +4 ms both ways at 1024 frames, −15 / −16 ms at 64). In quanta, so it
-/// follows a live quantum change. Guard: `tests/api.rs::a_looping_videos_sound_has_no_gap_and_stays_in_sync`.
-pub const REPORTED_QUANTA: f32 = 1.0;
 
 /// Set [`ASYNC_STREAMS`] as the process's `PIPEWIRE_PROPS` (keeping any keys already there:
 /// ours go first inside the object, so a user's value for the same key wins — the last
@@ -861,14 +852,23 @@ fn process_latency_pod(quanta: f32, ns: i64) -> Vec<u8> {
     .unwrap_or_default()
 }
 
-/// Tell PipeWire the bus adds [`REPORTED_QUANTA`] quanta plus `loopback_ns` (see the module
-/// doc's **Compensation**). Errors are the reason it couldn't.
+/// Tell PipeWire the bus adds `loopback_ns` of its own (see the module doc's
+/// **Compensation**). PipeWire counts the [`ASYNC_HOPS`] itself once module-loopback forwards
+/// its playback's latency to its sink, and module-loopback does that only when its own
+/// `ProcessLatency` changes (`param_process_latency_changed` returns on an equal one): before
+/// it mpv's port reads 1 quantum, after it 2, the hops. The loopback adds nothing (0 ns), which
+/// is what it already holds, so a report 1 ns over goes first and the real one after it. Never
+/// a quantum more: sound then left the sink a quantum before its picture (21 ms at 1024
+/// frames). Guard: `tests/api.rs::a_videos_sound_leaves_the_sink_when_its_picture_is_presented`.
+/// Errors are the reason it couldn't.
 fn report_latency(seen: &Rc<RefCell<Seen>>, loopback_ns: i64) -> Result<(), String> {
     let s = seen.borrow();
     let (_, node) = s.sink_proxy.as_ref().ok_or("no bus sink node to report on")?;
-    let bytes = process_latency_pod(REPORTED_QUANTA, loopback_ns);
-    let pod = spa::pod::Pod::from_bytes(&bytes).ok_or("bad latency pod")?;
-    node.set_param(spa::param::ParamType::ProcessLatency, 0, pod);
+    for ns in [loopback_ns + 1, loopback_ns] {
+        let bytes = process_latency_pod(0.0, ns);
+        let pod = spa::pod::Pod::from_bytes(&bytes).ok_or("bad latency pod")?;
+        node.set_param(spa::param::ParamType::ProcessLatency, 0, pod);
+    }
     Ok(())
 }
 
@@ -1454,7 +1454,7 @@ fn session(
             "latency_ms": info.latency_ms,
             "latency_samples": info.latency_samples,
             "quantum_ms": info.quantum_ms,
-            "reported_quanta": reported.is_ok().then_some(REPORTED_QUANTA),
+            "latency_reported": reported.is_ok(),
             "target": info.target,
             "reconnected": !at_startup,
             "generation": generation,

@@ -100,14 +100,16 @@ a caller set per core, and only a node's own client can change its properties, s
 
 `Bus::latency()` = the loopback's measured latency (an inaudible −60 dBFS impulse watched at the bus monitor and
 at the playback's output, median of 3; measured 0 samples — the loopback runs in the capture's cycle) plus
-`ASYNC_HOPS` (2) quanta for the async hops: 2.67 ms at a 64-frame quantum. The bus reports it to PipeWire as
-a `ProcessLatency` on its sink (`REPORTED_QUANTA` quanta plus the loopback's ns), and mpv's AO reads it in its
-stream delay, so mpv holds the picture back by it. PipeWire already counts the two async links once
-module-loopback forwards its playback's latency to its sink, which it does only after a latency param of its own
-changes: mpv's port reads 1 quantum without the report, 2 + `REPORTED_QUANTA` with it. The total (3 quanta) is the
-compensation a `−latency` `audio-delay` used to give on top of PipeWire's 1, measured equal (sound minus picture
-+4 ms both ways at 1024 frames). That `audio-delay` made mpv cut 2 quanta off the head of the sound at every
-start, seek and wrap (43 ms at 1024 frames); a reported latency cuts nothing.
+`ASYNC_HOPS` (2) quanta for the async hops: 2.67 ms at a 64-frame quantum. mpv's AO reads the path's latency in
+its stream delay and holds the picture back by it. PipeWire counts the two async links itself once
+module-loopback forwards its playback's latency to its sink, which it does only when its own `ProcessLatency`
+changes (an equal one is ignored): mpv's port reads 1 quantum before that, 2 after. So the bus reports the
+loopback's own ns as a `ProcessLatency` on its sink (`report_latency`), 1 ns over first so the report is a change
+even at 0. Measured where it is seen and heard (`tests/api.rs::a_videos_sound_leaves_the_sink_when_its_picture_is_presented`:
+the sink's samples on the graph's clock, the frame an output composed), 2 quanta is the path's real latency: a
+third reported quantum put the sound a quantum ahead of its picture, none behind. Never an `audio-delay` for
+it: a negative one made mpv cut that much off the head of the sound at every start, seek and wrap; a reported
+latency cuts nothing.
 
 ## Meter
 
