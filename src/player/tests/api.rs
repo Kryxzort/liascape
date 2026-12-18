@@ -16463,7 +16463,7 @@ fn heads_over_starts_and_seeks(quantum: u32, cycles: usize, mode: HeadCycle) -> 
     let wav = scratch.0.join("sink.wav");
     let black = color(&mut c, [0, 0, 0]);
     show_all(&mut c, &black);
-    let mut rec = Recorder(Some(record_sink_rt(&pw, &wav)));
+    let mut rec = Recorder(Some(record_sink_rt(&pw, &wav).0));
     let switch = |c: &mut Client, to: Value| {
         c.ok("transition", json!({"outputs": "out:*", "to": to, "effect_id": "fade", "duration_ms": 200}));
     };
