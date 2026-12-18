@@ -9,7 +9,9 @@
 # stacks), its failed cells alone in it; how a probe's cells spread over the stacks (cell-filter.js, every probe through it);
 # --skip-matrix skips only a FULL verdict's run (an edited probe's cells and the changed cells still run) and a sweep's whole
 # probes (set-up every cell names, edited in more than 4 probes or the same lines in two: each one's first cell runs, an
-# ordinary landing keeps its edited cells); CodeRabbit findings
+# ordinary landing keeps its edited cells); under --skip-matrix the cells' budget (LIASCAPE_LAND_CELL_BUDGET): the run stops at
+# it, the parts it cut named, recorded once pushed with the cells that failed before the cut, the landing goes on, but a
+# failed cell the change edits stops it; CodeRabbit findings
 # stop it until --reviewed, which reuses the matrix stamp;
 # no completed review (the rate limit, a missing or crashed CLI) refuses with exit 6 and --skip-review <why> lands; a code conflict stops with the file named and nothing moved; a docs-only change
 # skips the builds and the matrix; a locked worktree lands but stays.
@@ -48,10 +50,19 @@ for a in "$@"; do [ -n "$a" ] || { echo "    unknown arg $a"; exit 2; }; done
 [ -n "${STUB_INNER:-}" ] || cat >/dev/null   # a child reading the caller's stdin must not eat its list of cells
 # --plan <file> (land-agent's one run): each entry logged (`entry <probe> <screen> <--only>`) and run as a run of its own (a
 # probe entry: PASS for each cell its --only names, FAIL for $PX_CELL's), its verdict between the markers
-plan=""; n1=""; for a in "$@"; do [ -z "$n1" ] || plan=$a; n1=""; [ "$a" = --plan ] && n1=1; done
+plan=""; budget=0; n1=""; n2=""
+for a in "$@"; do [ -z "$n1" ] || plan=$a; [ -z "$n2" ] || budget=$a; n1=""; n2=""; [ "$a" = --plan ] && n1=1; [ "$a" = --budget ] && n2=1; done
 if [ -n "$plan" ]; then
-  bad=0
+  # --budget <s>: each entry takes STUB_ENTRY_SECS of make-believe time; one that would start once the budget is spent is
+  # cut (its markers, and a FAIL line it recorded before the cut when it is STUB_CUT_FAIL's probe: STUB_CUT_CELL, cut:failed
+  # by default)
+  bad=0; spent=0
   while read -r pr sc on; do
+    if [ "$budget" -gt 0 ] && [ "$spent" -ge "$budget" ]; then
+      echo "cut $pr $sc $on" >> "$STUB_LOG"
+      echo "=== CUT $pr"; [ "${STUB_CUT_FAIL:-}" != "$pr" ] || echo "FAIL  ${STUB_CUT_CELL:-cut:failed}"; echo "=== END $pr rc=cut"; continue
+    fi
+    spent=$((spent + ${STUB_ENTRY_SECS:-0}))
     echo "entry $pr $sc $on" >> "$STUB_LOG"
     echo "=== RESULT $pr"
     if [ "$pr" = probe-matrix.js ]; then STUB_INNER=1 "$0"; else STUB_INNER=1 PX_SEL=$on "$0" --probe "$pr"; fi </dev/null
@@ -855,6 +866,69 @@ land "$V3" --skip-review "case 5g" --skip-matrix "nightly run"
   && [ "$(wc -l < "$T/state/sweeps")" = 1 ] \
   && ok "an ordinary landing (a few probes, their cells edited) runs exactly its edited cells under --skip-matrix" \
   || bad "ordinary landing: exit $code: $(grep '^entry' "$T/steps") / $out"
+
+# ---- 5h. a day landing's cells get a time budget (LIASCAPE_LAND_CELL_BUDGET, 600 s by default) under --skip-matrix:
+# the run stops at it, the parts it cut are named, left to the nightly run (said in the summary, recorded once pushed,
+# with the cells that failed before the cut) and the landing goes on; a failed cell the change edits still stops it;
+# without --skip-matrix there is no budget ----
+budget_edit() {  # <worktree> <n>: one cell edited in each of four probes
+  sed -i "s/cell(\"lib:strip\", async () => {[^}]*});/cell(\"lib:strip\", async () => { check($2); });/" "$1/app/shell/probe-sidebar.js"
+  sed -i "s/cell(\"dock:hover\", async () => {[^}]*});/cell(\"dock:hover\", async () => { check($2); });/" "$1/app/shell/probe-layout.js"
+  for f in firstrun logo; do sed -i "s/cell(\"zz:other\", async () => {[^}]*});/cell(\"zz:other\", async () => { check($2); });/" "$1/app/shell/probe-$f.js"; done
+}
+B1=$R/.claude/worktrees/agent-budget; mkagent agent-budget; budget_edit "$B1" 21
+commit_in "$B1" "Check Four Probes Within Budget" app/shell/probe-{sidebar,layout,firstrun,logo}.js
+land "$B1" --skip-review "case 5h" --skip-matrix "nightly run" --dry-run
+grep -q "at most 600 s of cells (LIASCAPE_LAND_CELL_BUDGET)" <<<"$out" && ok "a day landing's dry run says its cells' budget" \
+  || bad "budget dry run: no budget said: $out"
+land "$B1" --skip-review "case 5h" --dry-run
+grep -q "no budget for the cells (no --skip-matrix)" <<<"$out" && ok "a landing without --skip-matrix gives its cells no budget, said" \
+  || bad "budget without --skip-matrix: $out"
+# within the budget (no time spent): every cell runs as before, nothing left
+STUB_ENTRY_SECS=0 land "$B1" --skip-review "case 5h" --skip-matrix "nightly run"
+[ $code = 0 ] && grep -qE -- '--budget 600( |$)' "$T/steps" && [ "$(grep -c '^entry' "$T/steps")" = 4 ] && ! grep -q '^cut' "$T/steps" \
+  && ! grep -qE "budget \(600 s\) ran out|^land-agent: budget:" <<<"$out" && [ "$(git -C "$R" log -1 --format=%s lp-player)" = "Check Four Probes Within Budget" ] \
+  && ok "a day landing within its 600 s budget runs every cell as before and leaves nothing" \
+  || bad "within budget: exit $code: $(grep '^matrix\|^entry\|^cut' "$T/steps") / $out"
+B2=$R/.claude/worktrees/agent-budget2; mkagent agent-budget2; budget_edit "$B2" 22
+commit_in "$B2" "Check Four Probes Past Budget" app/shell/probe-{sidebar,layout,firstrun,logo}.js
+# past it (300 s an entry against 600): two parts run, two are cut, named, recorded once pushed; it lands
+git -C "$R" remote add origin "$T/origin.git"; recs=$(wc -l < "$T/state/sweeps")
+STUB_ENTRY_SECS=300 LAND_NO_PUSH='' land "$B2" --skip-review "case 5h" --skip-matrix "nightly run"
+git -C "$R" remote remove origin
+cutp=$(sed -n 's/^cut \([^ ]*\) .*/\1/p' "$T/steps" | sort | paste -sd,)
+cutlast=$(sed -n 's/^cut \([^ ]*\) .*/\1/p' "$T/steps" | tail -n 1)
+[ $code = 0 ] && [ "$(grep -c '^entry' "$T/steps")" = 2 ] && [ "$(grep -c '^cut' "$T/steps")" = 2 ] \
+  && [ "$(git -C "$R" log -1 --format=%s lp-player)" = "Check Four Probes Past Budget" ] \
+  && ok "a day landing past its budget stops there and still lands" || bad "past budget: exit $code: $(grep '^matrix\|^entry\|^cut' "$T/steps") / $out"
+[ "$(tail -n 1 <<<"$out")" = "land-agent: budget: 2 parts left to the nightly: ${cutp/,/, }" ] \
+  && grep -q "the cells' budget (600 s) ran out: left to the nightly: ${cutp/,/, }" <<<"$out" \
+  && ok "the landing names the parts its budget left to the nightly, in its output and its summary line" \
+  || bad "budget summary ($cutp): $(tail -n 3 <<<"$out")"
+[ "$(wc -l < "$T/state/sweeps")" = $((recs + 1)) ] && grep -qxE "$(tip)	[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z	$cutp" "$T/state/sweeps" \
+  && ok "a pushed landing records the parts its budget cut for the nightly, as a sweep's" || bad "budget record ($cutp): $(tail -n 2 "$T/state/sweeps") / $out"
+# a failed cell the change edits stops the landing though the budget cut its part; LIASCAPE_LAND_CELL_BUDGET sets the budget
+B3=$R/.claude/worktrees/agent-budget3; mkagent agent-budget3; budget_edit "$B3" 23
+commit_in "$B3" "Check Four Probes And Fail One" app/shell/probe-{sidebar,layout,firstrun,logo}.js
+case "$cutlast" in probe-sidebar.js) ecell=lib:strip ;; probe-layout.js) ecell=dock:hover ;; *) ecell=zz:other ;; esac
+before=$(tip)
+STUB_ENTRY_SECS=300 STUB_CUT_FAIL=$cutlast STUB_CUT_CELL=$ecell LIASCAPE_LAND_CELL_BUDGET=900 land "$B3" --skip-review "case 5h" --skip-matrix "nightly run"
+[ $code = 1 ] && [ "$(tip)" = "$before" ] && grep -qE -- '--budget 900( |$)' "$T/steps" && [ "$(grep -c '^cut' "$T/steps")" = 1 ] \
+  && grep -q "$ecell" <<<"$out" && ok "a failed cell the change edits stops the landing though the budget cut its part; LIASCAPE_LAND_CELL_BUDGET sets the budget" \
+  || bad "edited cell failed before cut: exit $code: $(grep '^matrix\|^entry\|^cut' "$T/steps") / $out"
+# any other cell that failed before the cut is the nightly run's: named, recorded with its failure, landed (the run
+# above stamped the parts it passed: gone, so the same parts run and the same one is cut)
+rm -f "$T/state"/matrix-*.ok
+git -C "$R" remote add origin "$T/origin.git"; recs=$(wc -l < "$T/state/sweeps")
+STUB_ENTRY_SECS=300 STUB_CUT_FAIL=$cutlast LIASCAPE_LAND_CELL_BUDGET=900 LAND_NO_PUSH='' land "$B3" --skip-review "case 5h" --skip-matrix "nightly run"
+git -C "$R" remote remove origin
+[ $code = 0 ] && [ "$(git -C "$R" log -1 --format=%s lp-player)" = "Check Four Probes And Fail One" ] \
+  && grep -qxF "land-agent: $cutlast: failed before the cells' budget cut the run, left to the nightly: cut:failed" <<<"$out" \
+  && [ "$(tail -n 1 <<<"$out")" = "land-agent: budget: 1 parts left to the nightly: $cutlast (1 cell(s) failed before the cut)" ] \
+  && [ "$(wc -l < "$T/state/sweeps")" = $((recs + 1)) ] \
+  && grep -qxE "$(tip)	[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z	$cutlast	$cutlast cut:failed: failed before the cut" "$T/state/sweeps" \
+  && ok "a cell the change doesn't edit that failed before the cut lands, named and recorded for the nightly with its failure" \
+  || bad "failed before cut: exit $code: $(tail -n 1 "$T/state/sweeps") / $out"
 
 # ---- 6. a code conflict stops with the file named, nothing moved ----
 C=$R/.claude/worktrees/agent-c; mkagent agent-c

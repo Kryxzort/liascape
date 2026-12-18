@@ -85,14 +85,16 @@ Hermetic setup (own HOME, backend, player, audio): `CLAUDE.md` § Hard rules.
   an edit to a probe never runs it whole. A sweep (set-up every cell names, edited in more than 4 probes or the same
   lines in two or more) runs each swept probe's first and last cells under `--skip-matrix`, its whole probes the
   nightly run's: the landing's last line names them, and a pushed one appends `<commit> <date> <probe,…>` to
-  `<git common dir>/land-agent/sweeps`.
+  `<git common dir>/land-agent/sweeps`. Under `--skip-matrix` the run gets `LIASCAPE_LAND_CELL_BUDGET` seconds (600):
+  what it hasn't finished then is left to the nightly the same way, with the cells that failed before the cut noted
+  (only a failed cell the change edits stops it; `docs/decisions.md` § Spend minutes, not hours, verifying a day landing).
   A cell the branch adds or edits has to pass in that run, so make it pass after its neighbours, not only alone.
 - The nightly run passes `--nightly` to every UI-matrix run (the full matrix, each probe): the motion-off judge
   (`app/shell/motion-off-judge.js`) watches every cell and probe-look's cells run; by day they never do (`--changed`
   refuses it, a probe run without it skips probe-look). A failure there becomes a fix item at the top of the morning's queue.
   Before bisecting a failed probe cell over the day's landings, read `<git common dir>/land-agent/sweeps`: a landing since
-  the last green nightly that swept that probe (only its first and last cells ran by day) is the first suspect, and the
-  report names the probe and that landing's commit.
+  the last green nightly that swept that probe or whose budget cut it (only some of its cells ran by day; one noting
+  the failed cell before the cut first) is the first suspect, and the report names the probe and that landing's commit.
 - A nightly run is green only when everything ran: a test skipped for load (`PLAYER INCOMPLETE`, exit 75) or a probe that
   ended early leaves it incomplete for those, and main doesn't move until they have passed.
 

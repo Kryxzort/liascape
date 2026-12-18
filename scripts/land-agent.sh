@@ -13,7 +13,10 @@
 #      cell of a probe that alone guards a file whose arm names none (LibraryOps.cs: probe-libops.js), an edited probe's
 #      added and edited cells; never the whole of a probe the branch edits, that is the nightly run's: a sweep of set-up
 #      every cell names, in more than 4 probes or the same lines in two or more, runs each one's first cell under
-#      --skip-matrix). Each entry is judged
+#      --skip-matrix). Under --skip-matrix (a day landing) the run has a budget, LIASCAPE_LAND_CELL_BUDGET seconds (600):
+#      the parts it hasn't finished by then are stopped, named and left to the nightly run like a sweep's probes, and
+#      the landing goes on; a cell that failed before the cut goes to the nightly too, with its failure noted, unless the
+#      change edits it (scripts/edited-cells.py), which stops the landing. Each entry is judged
 #      as a run of its own. A few failed cells run
 #      again, each alone on the same tree (after the cells the change edits, which may leave state behind): all passing alone are load flakes (named here and in the last line, logged by
 #      scripts/flake-log.sh) and the landing goes on. It stops on one that fails, errors or doesn't run alone, on a cell
@@ -39,13 +42,14 @@
 #     --matrix-result <f>   a full matrix run's output (its MATRIX line with fail=0 error=0 setup=0), newer than the head
 #     --skip-matrix <why>   no full UI matrix run for a FULL verdict and no whole probes for a sweep (left to a nightly
 #                           run; say why); the other probes' cells the change reaches, a swept probe's first cell and a
-#                           verdict's changed cells still run
+#                           verdict's changed cells still run, within the budget (LIASCAPE_LAND_CELL_BUDGET)
 #     --keep                land, but leave the worktree and its branch
 #     --branch <name>       the branch to land on (default lp-player)
 #     --dry-run             print the steps and the read-only findings; change nothing
 #     --jobs <n>            the UI run's parallel stacks (default 4: the SSD that holds / overheats under a sustained
 #                           6; the test lock waits for it to cool between runs)
-#   LAND_NO_PUSH=1 is passed on to land.sh. LAND_AGENT_STATE=<dir>: where reviews, matrix logs and stamps go (default
+#   LIASCAPE_LAND_CELL_BUDGET=<s> (default 600, 0 = none): under --skip-matrix, the UI run's budget (test-ui-matrix.sh
+#   --budget). LAND_NO_PUSH=1 is passed on to land.sh. LAND_AGENT_STATE=<dir>: where reviews, matrix logs and stamps go (default
 #   <git common dir>/land-agent). For tests, each step's command (run with `bash -c` in the worktree):
 #   LAND_AGENT_UI_CMD, LAND_AGENT_BACKEND_CMD, LAND_AGENT_RULES_CMD, LAND_AGENT_MATRIX_CMD (the matrix script; its
 #   arguments are appended), LAND_AGENT_CODERABBIT (the CLI), LAND_AGENT_NATIVE_CMD (run in the landed checkout), LAND_AGENT_NPM_CMD (npm ci, run in app/ui or app/shell after
@@ -79,6 +83,8 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$wt" ] || usage
 case "$jobs" in ''|*[!0-9]*|0) die "--jobs wants a positive number" ;; esac
+budget=${LIASCAPE_LAND_CELL_BUDGET:-600}
+case "$budget" in ''|*[!0-9]*) die "LIASCAPE_LAND_CELL_BUDGET wants seconds (0 = none)" ;; esac
 [ -z "$report" ] || [ -r "$report" ] || die "can't read the report $report"
 [ -z "$matrix_result" ] || [ -r "$matrix_result" ] || die "can't read the matrix result $matrix_result"
 
@@ -307,6 +313,9 @@ selected_ran() {  # <log> <probe> <the run's arguments…>
 }
 flakes=""
 swept_left=()   # the probes a sweep leaves to the nightly run (sweep, record_sweep, the summary)
+cut_left=()     # the parts (probe files) the day budget cut, left to the nightly run the same way (matrix, record_sweep)
+cut_failed=()   # "<probe> <cell>: failed before the cut", for the record and the summary
+left_list() { printf '%s\n' "$@" | sort -u | paste -sd, | sed 's/,/, /g'; }
 escape_re() { printf '%s' "$1" | sed 's/[][\\.*+?^${}()|/]/\\&/g'; }
 # the largest private screen a probe's file asks for (probe-sidebar's look:strip:1920x1080 proves nothing on the default
 # 1400x900), unless the lander set one; the matrix's own cells take the run's (empty: the lander's or the default)
@@ -420,11 +429,18 @@ sweep() {  # <base>: rewrites plist
 # verdict's changed cells, or the full run for a FULL verdict unless --skip-matrix), and the other probes' cells
 # (`matrix-cells-for.sh --probes`: what each changed file's arm names, an edited probe's added and edited cells).
 # Never an edited probe whole: whole probes are the nightly run's (a sweep's: sweep above). Each entry is then judged as
-# a run of its own. Guard: scripts/test-land-agent.sh § 5c, § 5f, § 5g
+# a run of its own.
+# By day (--skip-matrix) the run gets $budget seconds of cells (test-ui-matrix.sh --budget: counted from its stacks'
+# start, past it the running stacks stop the way a stopped run's do and nothing new starts). A wall-clock cap rather
+# than a pick of cells by past durations: it needs no timing record, holds for new cells and a loaded machine alike,
+# and the cells that did run are judged as before. A cut part is not a failure: it is named and left to the nightly run
+# (recorded with a sweep's probes), and so is a cell of it that failed before the cut, its failure noted in the record
+# (no rerun alone: that would spend time past the budget); only a failed cell the change edits stops the landing, since
+# it has to pass in the whole run (judge). Guard: scripts/test-land-agent.sh § 5c, § 5f, § 5g, § 5h
 matrix() {
   local base verdict probes head; base=$(git -C "$wt" merge-base HEAD "$branch"); head=$(git -C "$wt" rev-parse HEAD)
   mxbase=$base   # what judge compares the cells with
-  swept_left=()   # the probes a sweep leaves to the nightly run (sweep)
+  swept_left=() cut_left=() cut_failed=()   # what a sweep and the budget leave to the nightly run
   verdict=$(bash "$wt/scripts/matrix-cells-for.sh" "$base" 2>/dev/null) || die "scripts/matrix-cells-for.sh failed in $wt"
   probes=$(bash "$wt/scripts/matrix-cells-for.sh" --probes "$base" 2>/dev/null) || die "scripts/matrix-cells-for.sh --probes failed in $wt"
   # each entry: its line of the plan, its label and the arguments a run of it alone would take (its stamp's key)
@@ -457,21 +473,25 @@ matrix() {
     entry "$p" "$(screen_of "$p")" "$only" "$p" "--probe $(printf '%q' "$p")${only:+ --only $(printf '%q' "$only")}"
   done
   if [ ${#labels[@]} -eq 0 ]; then [ "$verdict" != NONE ] || [ -n "$probes" ] || say "the UI matrix covers nothing this changes"; return 0; fi
-  local plan="$state/plan-$head.txt" log="$state/matrix-$head-plan.log" cmd
-  cmd="$matrix_cmd --jobs $jobs --plan $(printf '%q' "$plan")"
-  if [ "$dry" = 1 ]; then say "would run one UI run of these cells, $jobs stacks at a time ($matrix_cmd --jobs $jobs --plan <file>):"
+  local plan="$state/plan-$head.txt" log="$state/matrix-$head-plan.log" cmd b=0 bsaid
+  [ -z "$skip_matrix" ] || b=$budget
+  if [ "$b" -gt 0 ]; then bsaid="at most $b s of cells (LIASCAPE_LAND_CELL_BUDGET), the rest left to the nightly run"
+  elif [ -n "$skip_matrix" ]; then bsaid="no budget for the cells (LIASCAPE_LAND_CELL_BUDGET=0)"
+  else bsaid="no budget for the cells (no --skip-matrix)"; fi
+  cmd="$matrix_cmd --jobs $jobs --plan $(printf '%q' "$plan")$([ "$b" = 0 ] || echo " --budget $b")"
+  if [ "$dry" = 1 ]; then say "would run one UI run of these cells, $jobs stacks at a time, $bsaid ($matrix_cmd --jobs $jobs --plan <file>):"
     printf '%s' "$lines" | sed 's/^/    /'; return 0; fi
   printf '%s' "$lines" > "$plan"
-  say "one UI run of ${#labels[@]} part(s), $jobs stacks at a time (output: $log) …"
+  say "one UI run of ${#labels[@]} part(s), $jobs stacks at a time, $bsaid (output: $log) …"
   local rc=0; (cd "$wt" && bash -c "$cmd") >"$log" 2>&1 </dev/null || rc=$?
   # each entry's verdict between its markers, judged like a run of its own
   local d="$state/plan-$head"; mkdir -p "$d"; rm -f -- "$d"/*
-  awk -v d="$d" '/^=== RESULT / { f = d "/" $3 ".log"; printf "" > f; next }
+  awk -v d="$d" '/^=== (RESULT|CUT) / { f = d "/" $3 ".log"; printf "" > f; next }
     /^=== END / && f { sub(/^rc=/, "", $4); print $4 > (d "/" $3 ".rc"); close(f); f = ""; next }
     f { print > f }' "$log"
   # a run that failed while every entry passed failed outside them (a stack's start-up, a check after the entries): no
   # entry's verdict covers it. Guard: scripts/test-land-agent.sh § 5c
-  if [ "$rc" != 0 ] && compgen -G "$d/*.rc" >/dev/null && ! grep -qvx 0 "$d"/*.rc; then
+  if [ "$rc" != 0 ] && compgen -G "$d/*.rc" >/dev/null && ! grep -qvxE '0|cut' "$d"/*.rc; then
     tail -n 20 "$log" | sed 's/^/    /' >&2; die "the UI run failed outside its entries (exit $rc, every entry passed; $log)"; fi
   local i label elog erc
   for i in "${!labels[@]}"; do
@@ -479,9 +499,23 @@ matrix() {
     if [ ! -f "$d/$p.rc" ]; then tail -n 20 "$log" | sed 's/^/    /' >&2; die "the UI run gave no verdict for $p (exit $rc; $log)"; fi
     elog="$state/matrix-$head$([ "$p" = probe-matrix.js ] || echo "-$p").log"; mv -f "$d/$p.log" "$elog"
     erc=$(cat "$d/$p.rc")
+    # cut by the budget: the nightly run's, its cells that failed before the cut too (noted), but one the change edits
+    if [ "$erc" = cut ]; then
+      local failed edited c
+      failed=$(grep -E '^(FAIL|ERROR|SETUP) ' "$elog" | sed -E 's/^(FAIL|ERROR|SETUP) +//' | sort -u || true)
+      if [ -n "$failed" ]; then
+        edited=$(cd "$wt" && python3 -I "$root/scripts/edited-cells.py" "app/shell/$p" "$mxbase" <<<"$failed") || die "scripts/edited-cells.py failed"
+        [ -z "$edited" ] || die "$p: the change adds or edits these cells, which failed before the cells' budget cut the run: they have to pass (see $log):
+$(sed 's/^/    /' <<<"$edited")"
+        while IFS= read -r c; do cut_failed+=("$p $c: failed before the cut"); done <<<"$failed"
+        say "$p: failed before the cells' budget cut the run, left to the nightly: $(paste -sd, <<<"$failed" | sed 's/,/, /g')"
+      fi
+      cut_left+=("$p"); continue
+    fi
     eval "judge \"\$label\" \"\$elog\" \"\$erc\" ${eargs[$i]}"
   done
   rm -f -- "$d"/*; rmdir "$d"
+  [ ${#cut_left[@]} -eq 0 ] || say "the cells' budget ($b s) ran out: left to the nightly: $(left_list "${cut_left[@]}")"
 }
 
 # ---- 5. CodeRabbit ----------------------------------------------------------------------------------------------------
@@ -527,16 +561,18 @@ land() {
   [ "$rc" = 0 ] || die "scripts/land.sh refused (above)"
   record_sweep
 }
-# A sweep's probes, once the landing really pushed (land.sh's "land: pushed" line): the nightly run reads <state>/sweeps
-# to name a swept probe that fails first in its bisect. Never for a dry run, LAND_NO_PUSH or a landing with nothing to push.
-# Guard: scripts/test-land-agent.sh § 5g
+# The probes a sweep or the day budget left, once the landing really pushed (land.sh's "land: pushed" line): the nightly
+# run reads <state>/sweeps to name such a probe that fails first in its bisect (`<commit> <date> <probe,…>`, then the cells
+# that failed before a cut, `<probe> <cell>: failed before the cut; …`, when there are any; tab-separated). Never for a dry run, LAND_NO_PUSH or a
+# landing with nothing to push. Guard: scripts/test-land-agent.sh § 5g, § 5h
 record_sweep() {
-  [ ${#swept_left[@]} -gt 0 ] || return 0
+  [ $(( ${#swept_left[@]} + ${#cut_left[@]} )) -gt 0 ] || return 0
   if ! grep -q '^land: pushed ' "$state/$name-land.log"; then
-    say "sweep not recorded for the nightly: not pushed${LAND_NO_PUSH:+ (LAND_NO_PUSH)}"; return 0; fi
+    say "what this landing left is not recorded for the nightly: not pushed${LAND_NO_PUSH:+ (LAND_NO_PUSH)}"; return 0; fi
   printf '%s\t%s\t%s\n' "$(git -C "$root" rev-parse "$branch")" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-    "$(IFS=,; echo "${swept_left[*]}")" >> "$state/sweeps"
-  say "sweep recorded for the nightly in $state/sweeps"
+    "$(printf '%s\n' "${swept_left[@]}" "${cut_left[@]}" | grep . | sort -u | paste -sd,)$([ ${#cut_failed[@]} -eq 0 ] \
+      || printf '\t%s' "$(printf '%s\n' "${cut_failed[@]}" | paste -sd ';' | sed 's/;/; /g')")" >> "$state/sweeps"
+  say "recorded for the nightly in $state/sweeps"
 }
 # ---- 6b. the dev stack's native builds -----------------------------------------------------------------------------------
 # A landing that touches src/player or src/tray rebuilds the release player and tray in the checkout it landed in, so
@@ -586,3 +622,4 @@ cleanup
 [ "$dry" = 1 ] && say "dry run: nothing changed" || say "landed $name${ack:+ (leftovers acknowledged: $ack)}${flakes:+ (load flakes that passed alone: $flakes)}"
 # the summary's last line: what this landing left unverified until the nightly run
 [ ${#swept_left[@]} -eq 0 ] || say "sweep: ${#swept_left[@]} probes left to the nightly: $(printf '%s\n' "${swept_left[@]}" | paste -sd, | sed 's/,/, /g')"
+[ ${#cut_left[@]} -eq 0 ] || say "budget: ${#cut_left[@]} parts left to the nightly: $(left_list "${cut_left[@]}")$([ ${#cut_failed[@]} -eq 0 ] || echo " (${#cut_failed[@]} cell(s) failed before the cut)")"

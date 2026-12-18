@@ -52,6 +52,12 @@ main checkout (it must have lp-player checked out and no uncommitted tracked cha
   in the nightly run, which bisects it over the day's landings. The last line (`sweep: N probes left to the nightly: …`)
   names them; put it in your report. Once pushed, the landing appends them to `<git common dir>/land-agent/sweeps` for
   the nightly (`.claude/rules/testing.md` § What runs when). Without `--skip-matrix` every cell of them runs now.
+- Under `--skip-matrix` the UI run has a budget (`LIASCAPE_LAND_CELL_BUDGET`, 600 s; `docs/decisions.md` § Spend
+  minutes, not hours, verifying a day landing): the parts it hasn't finished by then are stopped, named (`the cells'
+  budget (600 s) ran out: …`, last line `budget: N parts left to the nightly: …`; put it in your report), recorded in the
+  same `sweeps` file once pushed, and the landing goes on. A cell that failed before the cut goes there too, noted
+  (`<probe> <cell>: failed before the cut`), unless the change edits it: that one stops the landing. Never raise
+  the budget to fit a run in by day: what it leaves is the nightly run's.
 
 ## 5. Exit 4: CodeRabbit findings
 - Open the saved review. For each finding read the code it points at and decide: real (a bug, a broken rule, a missing

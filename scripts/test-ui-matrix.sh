@@ -19,7 +19,7 @@
 # Usage: scripts/test-ui-matrix.sh [--no-build] [--only <regex over cell names>] [--ui-dir <built UI>]
 #                                  [--jobs N] [--probe <app/shell script>]  (default probe-matrix.js;
 #                                  probe-sidebar.js = the item sidebar probe, same hermetic stack)
-#                                  [--changed [<rev>]] [--nightly] [--plan <file>]
+#                                  [--changed [<rev>]] [--nightly] [--plan <file> [--budget <s>]]
 #   --changed: only the cells the change can affect (scripts/matrix-cells-for.sh maps changed files → cells;
 #   no rev = the uncommitted change, <rev> = everything since it). Central files mean the full matrix, docs
 #   and areas the matrix doesn't cover mean none. The landing runs it; the full run is the nightly's and main's gate.
@@ -41,7 +41,13 @@
 #   landing run): a line per entry, `<probe file> <screen WxH or -> <--only regex or ->` (`-` = the run's screen /
 #   every cell; probe-matrix.js = the matrix's cells), each entry sharded as above, one build for all. Each entry's
 #   verdict prints as its own run would, between `=== RESULT <probe>` and `=== END <probe> rc=<n>`; the last line is
-#   `PLAN entries=N failed=M`.
+#   `PLAN entries=N failed=M cut=K`.
+#   --budget <s> (with --plan; 0 = none): the cells' time budget, counted from the stacks' start (a day landing's 600 s).
+#   Once it is spent no unit starts and the running ones are stopped (TERM to each unit's session, KILL 10 s later, as
+#   a stopped run's own clean-up does); an entry with a unit that didn't finish prints between `=== CUT <probe>` and
+#   `=== END <probe> rc=cut` only the FAIL / ERROR / SETUP lines its cells recorded before the budget ran out (what a
+#   cell stopped mid-way records on its way out doesn't count). A cut entry is no failure: the caller leaves it to the
+#   nightly run. Guard: scripts/test-land-agent.sh § 5h (the caller), scripts/test-matrix-watchdog.sh budget
 #   Each stack is a debug liascape-player + a backend + a software-rendered Electron (~0.8 GB). Measured on the
 #   24-core / 31 GB dev box (~530 cells, 56 min of cell time): 4 → 14.5 min, 6 → 10 min (clean), 8 → 8.3 min
 #   but 13 cells timed out entering their state (all passed alone). 4+ stacks make the desktop laggy:
@@ -96,12 +102,12 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)  # physical path: a sym
 . "$ROOT/scripts/test-tmp.sh"   # lp_tmp_done: the temp folder goes on exit; LIASCAPE_KEEP_TMP=1 keeps it
 . "$ROOT/scripts/test-no-network.sh"   # lp_no_lookup: a name that resolves inside fails the run
 if [ "${LIASCAPE_MATRIX_NICE:-0}" = 1 ]; then renice -n 19 -p $$ >/dev/null 2>&1; ionice -c3 -p $$ >/dev/null 2>&1; fi
-BUILD=1; ONLY=""; UIDIR=""; JOBS=""; SHARD=""; PROBE=""; CHANGED=""; PLAN=""
+BUILD=1; ONLY=""; UIDIR=""; JOBS=""; SHARD=""; PROBE=""; CHANGED=""; PLAN=""; BUDGET=0
 FUZZ=""; FSEED=""; FRUNS=""; FREPLAY=""; JOBS_SET=""; NIGHTLY=""
 ARGS=("$@")   # the same run again, inside the network namespace (below)
 say() { [ -n "${LIASCAPE_NETNS:-}" ] || echo "$@"; }   # said once, outside it
 while [ $# -gt 0 ]; do
-  case "$1" in --no-build) BUILD=0 ;; --only) ONLY=$2; shift ;; --ui-dir) UIDIR=$(cd "$2" && pwd); shift ;; --probe) PROBE=$2; shift ;; --plan) PLAN=$2; shift ;;
+  case "$1" in --no-build) BUILD=0 ;; --only) ONLY=$2; shift ;; --ui-dir) UIDIR=$(cd "$2" && pwd); shift ;; --probe) PROBE=$2; shift ;; --plan) PLAN=$2; shift ;; --budget) BUDGET=$2; shift ;;
     --jobs) JOBS=$2; JOBS_SET=1; shift ;; --shard) SHARD=$2; shift ;; --nightly) NIGHTLY=1 ;;
     --changed) CHANGED=HEAD; if [ $# -gt 1 ] && [ "${2#--}" = "$2" ]; then CHANGED=$2; shift; fi ;;
     --fuzz) FUZZ=$2; shift ;; --seed) FSEED=$2; shift ;; --fuzz-runs) FRUNS=$2; shift ;; --fuzz-replay) FREPLAY=$2; shift ;;
@@ -186,6 +192,8 @@ if [ -n "$PLAN" ] && [ -z "$SHARD" ]; then
     E_PROBE+=("$pr"); E_SCREEN+=("$sc"); E_ONLY+=("$on"); E_SHARDS+=("$(shards_for "$pr" "$on")")
   done < "$PLAN"
   [ ${#E_PROBE[@]} -gt 0 ] || { echo "the plan $PLAN names no entry"; exit 2; }
+  num "$BUDGET" || { echo "--budget wants seconds (0 = none)"; exit 2; }
+elif [ "$BUDGET" != 0 ] && [ -z "$SHARD" ]; then echo "--budget goes with --plan"; exit 2
 elif [ -z "$SHARD" ]; then
   [ -n "$PROBE" ] && [ "$PROBE" != probe-matrix.js ] && JOBS=$(shards_for "$PROBE" "$ONLY")
   E_PROBE=("${PROBE:-probe-matrix.js}"); E_SCREEN=("${LIASCAPE_MATRIX_SCREEN:-}"); E_ONLY=("$ONLY"); E_SHARDS=("$JOBS")
@@ -376,10 +384,14 @@ if [ -z "$SHARD" ] && { [ "$JOBS" -gt 1 ] || [ -n "$PLAN" ]; }; then
       echo "ERROR: the run passed its ceiling of $lim s on stack $n, past the $(( $(lt_thermal_waited "$w") / 1000 )) s it waited for the drive (LIASCAPE_MATRIX_RUN_LIMIT overrides it) — stopping every stack"; exit 4
     done
   }
-  # a unit's start held by a warm drive keeps the memory floor and the running units' ceiling checked, their output shown
+  # --budget spent (a plan's): what hasn't finished is cut (below)
+  budget_spent() { [ -n "$PLAN" ] && [ "$BUDGET" -gt 0 ] && [ $(( $(date +%s) - T0 )) -ge "$BUDGET" ]; }
+  # a unit's start held by a warm drive keeps the memory floor and the running units' ceiling checked, their output
+  # shown; it gives up (1) once the budget is spent
   start_ok() {
     mem_ok || { echo "ABORT: only $(memavail) MiB available (floor $MINFREE) — stopping every stack"; exit 3; }
     ceiling; flush
+    ! budget_spent
   }
   # a unit takes the lowest of the POOL stack numbers no running unit holds: the drive's gate (lt_thermal_slot, the cells'
   # thermal-gate.js through LIASCAPE_MATRIX_STACK) lets the first <allowed> of them start cells
@@ -399,7 +411,7 @@ if [ -z "$SHARD" ] && { [ "$JOBS" -gt 1 ] || [ -n "$PLAN" ]; }; then
     slot=$(free_slot); s0=$(date +%s%3N)
     # its start's wait open while it lasts (this shell's), so the wrapper's ceiling grows by it meanwhile
     mkdir -p "$OUTROOT/shard-$n"; echo "0 $s0 $BASHPID" > "$OUTROOT/shard-$n/thermal.waited"
-    lt_thermal_slot "$HOLD" "$POOL" "$slot" start_ok
+    lt_thermal_slot "$HOLD" "$POOL" "$slot" start_ok || { echo "$(( $(date +%s%3N) - s0 ))" > "$OUTROOT/shard-$n/thermal.waited"; return 1; }
     echo "$(( $(date +%s%3N) - s0 ))" > "$OUTROOT/shard-$n/thermal.waited"; ORIGIN[$n]=$s0; SLOT[$n]=$slot
     LIASCAPE_MATRIX_OUT=$OUTROOT/shard-$n LIASCAPE_MATRIX_PARENT=$$ LIASCAPE_MATRIX_STACK=$slot LIASCAPE_MATRIX_SCREEN=${E_SCREEN[$e]:-${LIASCAPE_MATRIX_SCREEN:-}} \
       setsid "$SELF" --no-build --ui-dir "$UIDIR" ${pr:+--probe "$pr"} --shard "${US[$n]}" ${E_ONLY[$e]:+--only "${E_ONLY[$e]}"} \
@@ -415,7 +427,23 @@ if [ -z "$SHARD" ] && { [ "$JOBS" -gt 1 ] || [ -n "$PLAN" ]; }; then
       SEEN[$n]=$k
     done
   }
-  URC=(); next=0
+  URC=(); next=0; CUT_AT=()
+  # the budget spent: no unit starts, the running ones stop (each unit's session, as pcleanup does), and what each had
+  # recorded by then is all that counts of it (CUT_AT: its log's and cells.jsonl's line counts; a cell stopped mid-way
+  # may record a failure on its way out); a unit that ended by itself first keeps its own exit code
+  cut_units() {
+    local n
+    for n in "${!PIDS[@]}"; do
+      [ -n "${URC[$n]:-}" ] && continue
+      if ! kill -0 "${PIDS[$n]}" 2>/dev/null; then wait "${PIDS[$n]}"; URC[$n]=$?; continue; fi
+      CUT_AT[$n]="$(wc -l <"$OUTROOT/shard-$n.log" 2>/dev/null || echo 0) $(wc -l <"$OUTROOT/shard-$n/cells.jsonl" 2>/dev/null || echo 0)"
+      kill -TERM -- "-${PIDS[$n]}" 2>/dev/null
+    done
+    for n in "${!CUT_AT[@]}"; do
+      for _ in $(seq 1 100); do kill -0 "${PIDS[$n]}" 2>/dev/null || break; sleep 0.1; done
+      kill -KILL -- "-${PIDS[$n]}" 2>/dev/null; wait "${PIDS[$n]}" 2>/dev/null; URC[$n]=cut
+    done
+  }
   while :; do
     running=0
     for n in "${!PIDS[@]}"; do
@@ -424,10 +452,15 @@ if [ -z "$SHARD" ] && { [ "$JOBS" -gt 1 ] || [ -n "$PLAN" ]; }; then
     done
     if ! mem_ok; then echo "ABORT: only $(memavail) MiB available (floor $MINFREE) — stopping every stack"; exit 3; fi
     while [ "$running" -lt "$POOL" ] && [ "$next" -lt "$NU" ]; do
-      start_unit "$next"; next=$((next + 1)); running=$((running + 1))
+      start_unit "$next" || break   # the budget ran out while the drive held its start
+      next=$((next + 1)); running=$((running + 1))
       sleep 2 # stagger the start-up spikes (ffmpeg clips, the backend's JIT, Electron)
     done
     flush; [ "$running" = 0 ] && [ "$next" -ge "$NU" ] && break
+    if budget_spent; then
+      echo "== the cells' budget of $BUDGET s is spent: stopping $running stack(s), $((NU - next)) not started"
+      cut_units; flush; break
+    fi
     lt_thermal_gate "$HOLD" "$POOL"
     ceiling
     sleep 3
@@ -502,15 +535,35 @@ if [ -z "$SHARD" ] && { [ "$JOBS" -gt 1 ] || [ -n "$PLAN" ]; }; then
       && ! { [ -n "$NIGHTLY" ] && [ -s "$mo" ]; }
   }
   if [ -z "$PLAN" ]; then summarize 0; exit $?; fi
+  # an entry the budget cut (a unit stopped or never started): only the failures its cells recorded before the cut
+  cut_entry() {  # <entry>; 1 = it ran to the end
+    local e=$1 n us cut="" at; us=$(units_of "$e")
+    for n in $us; do { [ -n "${URC[$n]:-}" ] && [ "${URC[$n]}" != cut ]; } || cut=1; done
+    [ -n "$cut" ] || return 1
+    echo "=== CUT ${E_PROBE[$e]}"
+    for n in $us; do
+      [ -n "${URC[$n]:-}" ] || continue
+      at=${CUT_AT[$n]:-}
+      if [ "${E_PROBE[$e]}" = probe-matrix.js ]; then
+        { if [ -n "$at" ]; then head -n "${at#* }" "$OUTROOT/shard-$n/cells.jsonl"; else cat "$OUTROOT/shard-$n/cells.jsonl"; fi; } 2>/dev/null \
+          | jq -r 'select(.result == "FAIL" or .result == "ERROR" or .result == "SETUP") | "\(.result) \(.state) × \(.control)"' 2>/dev/null
+      else
+        { if [ -n "$at" ]; then head -n "${at%% *}" "$OUTROOT/shard-$n.log"; else cat "$OUTROOT/shard-$n.log"; fi; } 2>/dev/null \
+          | grep -E '^(FAIL|ERROR|SETUP) +[^ :]'
+      fi
+    done
+    echo "=== END ${E_PROBE[$e]} rc=cut"
+  }
   # a plan: each entry between its markers (scripts/land-agent.sh cuts them apart), then the run's own line
-  bad=0
+  bad=0; cut=0
   for e in "${!E_PROBE[@]}"; do
+    if cut_entry "$e"; then cut=$((cut + 1)); continue; fi
     echo "=== RESULT ${E_PROBE[$e]}"
     summarize "$e"; erc=$?
     echo "=== END ${E_PROBE[$e]} rc=$erc"
     [ "$erc" = 0 ] || bad=$((bad + 1))
   done
-  echo "PLAN entries=${#E_PROBE[@]} failed=$bad"
+  echo "PLAN entries=${#E_PROBE[@]} failed=$bad cut=$cut"
   [ "$bad" = 0 ]
   exit $?
 fi

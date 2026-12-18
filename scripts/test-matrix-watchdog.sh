@@ -9,15 +9,20 @@
 #            ceiling with an error naming it
 #   term:    one stack, SIGTERM to the run while mx:hang runs → it ends within seconds (its Electron KILLed after 5 s)
 #   kill:    one stack, SIGKILL to the run while mx:hang runs → the lock goes at once, the stack is reaped
+#   budget:  a --plan of two entries (mx:passA; mx:hang, the cell limit out of reach) on 2 stacks with --budget 200 → the
+#            first is judged as ever, the second cut (`=== CUT`, no failure: what the hung cell records on its way out
+#            doesn't count), the run passes soon after the budget (scripts/land-agent.sh's day landing)
 # After each: the run's lock is free and no process of its stacks is left. The runs take a lock file of their own (this
 # script holds the machine's), so "free" is checked on theirs.
-# Usage: bash scripts/test-matrix-watchdog.sh [--no-build]   Needs what test-ui-matrix.sh needs (the devShell).
+# Usage: bash scripts/test-matrix-watchdog.sh [--no-build] [<case>…] (default every case)   Needs what test-ui-matrix.sh needs (the devShell).
 # LIASCAPE_KEEP_TMP=1 keeps the temp folder. Last line `RESULT pass=N fail=M`.
 set -u
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 . "$ROOT/scripts/test-tmp.sh"
 . "$ROOT/scripts/test-lock.sh" # one heavy test run at a time on this machine
-BUILD=1; [ "${1:-}" = --no-build ] && BUILD=0
+BUILD=1; [ "${1:-}" = --no-build ] && { BUILD=0; shift; }
+CASES=" ${*:-hang ceiling term kill budget} "
+want() { [[ "$CASES" = *" $1 "* ]]; }
 T=$(mktemp -d /tmp/liascape-mxwd-XXXXXX)
 RUNPID=""
 # a case's run still going (it failed a check by not ending): TERM, KILL after 12 s, then everything any case's stacks
@@ -82,6 +87,7 @@ no_leftovers() { for _ in $(seq 1 $(( $2 * 5 ))); do [ -z "$(leftovers "$1")" ] 
 # waits up to $2 s for case $1's mx:hang to be running (its Electron ignoring SIGTERM from then on)
 cell_started() { for _ in $(seq 1 $(( $2 * 5 ))); do [ -e "$T/$1/out/mx-hang.started" ] && return 0; sleep 0.2; done; return 1; }
 
+if want hang; then
 echo "== hang: --jobs 2, a 45 s cell limit (above the 20 s a cell's own page load may wait)"
 start_run hang LIASCAPE_MATRIX_CELL_LIMIT=45 -- --jobs 2 --only 'idle × mx:'
 end_run 400
@@ -99,7 +105,9 @@ hung_ms=$(jq -r 'select(.control == "mx:hang") | .ms' "$T/hang/out/cells.jsonl" 
 check "hang: cells.jsonl records it at the 45 s limit ($hung_ms ms)" "$([ "$hung_ms" = 45000 ]; echo $?)"
 check "hang: the lock is free within 2 s" "$(lock_free hang; echo $?)"
 check "hang: nothing of its stacks is left" "$(no_leftovers hang 10; echo $?)" "$(leftovers hang | head -3 | tr '\n' ';')"
+fi
 
+if want ceiling; then
 echo "== ceiling: one stack, LIASCAPE_MATRIX_RUN_LIMIT=150, the cell limit out of reach"
 start_run ceiling LIASCAPE_MATRIX_CELL_LIMIT=900 LIASCAPE_MATRIX_RUN_LIMIT=150 -- --jobs 1 --only 'idle × mx:hang'
 end_run 240
@@ -108,9 +116,10 @@ check "ceiling: exit 4 (exit $RC)" "$([ "$RC" = 4 ]; echo $?)"
 check "ceiling: it says so" "$(grep -q '^ERROR: the run passed its ceiling of 150 s' "$T/ceiling/run.log"; echo $?)"
 check "ceiling: the lock is free within 2 s" "$(lock_free ceiling; echo $?)"
 check "ceiling: nothing of its stack is left" "$(no_leftovers ceiling 10; echo $?)" "$(leftovers ceiling | head -3 | tr '\n' ';')"
+fi
 
 for sig in TERM KILL; do
-  c=$(echo "$sig" | tr A-Z a-z)
+  c=$(echo "$sig" | tr A-Z a-z); want "$c" || continue
   echo "== $c: SIG$sig to a one-stack run inside mx:hang"
   start_run "$c" LIASCAPE_MATRIX_CELL_LIMIT=900 -- --jobs 1 --only 'idle × mx:hang'
   if ! cell_started "$c" 180; then check "$c: the stack reached its cell" 1 "$(tail -n 3 "$T/$c/run.log" | tr '\n' ';')"; continue; fi
@@ -122,6 +131,22 @@ for sig in TERM KILL; do
   check "$c: the lock is free within 2 s" "$(lock_free "$c"; echo $?)"
   check "$c: nothing of its stack is left within 10 s" "$(no_leftovers "$c" 10; echo $?)" "$(leftovers "$c" | head -3 | tr '\n' ';')"
 done
+
+if want budget; then
+echo "== budget: a plan of mx:passA and mx:hang on 2 stacks, --budget 200, the cell limit out of reach"
+mkdir -p "$T/budget"; printf '%s\n' 'probe-matrix.js - ^idle × mx:passA$' 'probe-matrix.js - ^idle × mx:hang$' > "$T/budget/plan.txt"
+start_run budget LIASCAPE_MATRIX_CELL_LIMIT=900 -- --jobs 2 --plan "$T/budget/plan.txt" --budget 200
+end_run 400
+L=$T/budget/run.log
+check "budget: the run ended soon after its budget (in ${SECS} s; 200 s counted from its stacks' start)" "$([ -n "$RC" ] && [ "$SECS" -lt 300 ]; echo $?)"
+check "budget: it passed (exit $RC): a cut entry is no failure" "$([ "$RC" = 0 ]; echo $?)"
+check "budget: it says the budget is spent" "$(grep -q "^== the cells' budget of 200 s is spent: stopping 1 stack(s), 0 not started$" "$L"; echo $?)"
+check "budget: the finished entry is judged as ever" "$(awk '/^=== RESULT probe-matrix.js$/ { f = 1 } f && /^MATRIX pass=1 fail=0 error=0 / { ok = 1 } /^=== END / { f = 0 } END { exit !ok }' "$L"; echo $?)"
+check "budget: the hung entry is cut, with no failure of it" "$(awk '/^=== CUT probe-matrix.js$/ { f = 1; next } f && /^=== END probe-matrix.js rc=cut$/ { ok = 1; f = 0; next } f { bad = 1 } END { exit !(ok && !bad) }' "$L"; echo $?)"
+check "budget: the run's line counts it" "$(grep -q '^PLAN entries=2 failed=0 cut=1$' "$L"; echo $?)"
+check "budget: the lock is free within 2 s" "$(lock_free budget; echo $?)"
+check "budget: nothing of its stacks is left" "$(no_leftovers budget 10; echo $?)" "$(leftovers budget | head -3 | tr '\n' ';')"
+fi
 
 echo "RESULT pass=$pass fail=$fail"
 [ "$fail" = 0 ]
