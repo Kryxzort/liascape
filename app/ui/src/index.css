@@ -1652,7 +1652,12 @@ input[type=range]:focus-visible { outline: none; }
 :root.no-motion .card-pv-cap > span { animation: nm-in var(--fade-dur) linear both; }
 /* Settings sections fade in in place (no rise, no stagger) and don't lift on hover; a row's accent bar shows without growing */
 :root.no-motion .ssection { animation: nm-in var(--fade-dur) linear both; animation-delay: 0s; }
+/* Their transform transitions go too: a row or section hovered when the setting flips would otherwise glide from its
+   hovered transform to none (the accent bar's scaleY(1), the section's lift). Guard: --nightly --only 'single × appear:morphs'
+   (probe-matrix; the Settings toggle flips under the pointer and the judge sees no transform transition) */
 :root.no-motion .ssection:hover, :root.no-motion .srow::before { transform: none; }
+:root.no-motion .ssection { transition: border-color .2s, box-shadow .25s; }
+:root.no-motion .srow::before { transition: opacity var(--fade-dur) linear; }
 /* pointer feedback: hover lifts and press squeezes don't move (the glow and colour still answer); the card's Download bar
    fades in place. The focused card keeps its lift: a state, shown at once like a caret */
 :root.no-motion :is(.card:hover:not(.focused), .dl, .dl-btn, .btn:active, .st-use) { transform: none; }

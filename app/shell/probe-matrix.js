@@ -2375,6 +2375,8 @@ async function sideOpen(c, via, { full = false, esc = false } = {}) {
   r.after = await ui(`return { panels: document.querySelectorAll(".side-panel").length, focused: document.querySelectorAll(".card.focused").length };`);
   return r;
 }
+// Also the guard for Settings rows with motion off: the toggle flips under the pointer, so a hovered row's accent bar (and a
+// hovered section's lift) must not glide to none; the nightly judge (--nightly) fails it on a transform transition.
 C["appear:morphs"] = { states: ["single"], noSwitch: true, async run(c) {
     const inBar = (p) => (c.before.ps?.videoPaths || []).includes(p);
     const cands = K.filter((p) => p !== c.shown && inBar(p));
