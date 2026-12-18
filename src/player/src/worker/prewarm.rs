@@ -148,7 +148,7 @@ pub struct Job {
 impl Job {
     fn id(&self) -> String {
         format!(
-            "{}\n{}\n{}",
+            "{}\0{}\0{}",
             self.path,
             self.dir,
             Value::Object(self.props.clone())
@@ -336,9 +336,10 @@ impl Prewarm {
         self.queue.front().map(|j| j.path.as_str())
     }
 
-    /// What a VRAM verdict on the job that starts next is for ([`Want::vram_for`]).
+    /// What a VRAM verdict on the job that starts next is for ([`Want::vram_for`]): its path and
+    /// folder apart by a NUL, the one byte no path holds (a newline can be a path's own).
     pub fn front_key(&self) -> Option<String> {
-        self.queue.front().map(|j| format!("{}\n{}", j.path, j.dir))
+        self.queue.front().map(|j| format!("{}\0{}", j.path, j.dir))
     }
 
     /// The job that starts next as (path, the folder its worker loads: what its estimate reads).
@@ -742,7 +743,7 @@ mod tests {
                 need_mib: 128.0,
                 need_by: "guess",
             },
-            vram_for: Some("/b\n/b".into()),
+            vram_for: Some("/b\0/b".into()),
             paused: false,
             battery: false,
         };
@@ -750,7 +751,7 @@ mod tests {
         p.maintain(&want, now);
         assert_eq!((p.stats.started, p.stats.failed), (0, 0), "/b's verdict started /a");
         assert_eq!(p.info(now)["why"], json!("waiting for a VRAM reading"));
-        want.vram_for = Some("/a\n/a".into());
+        want.vram_for = Some("/a\0/a".into());
         p.maintain(&want, now);
         assert_eq!(p.stats.failed, 1, "its own verdict starts it");
         assert_eq!(p.front(), Some("/b"));
@@ -778,7 +779,7 @@ mod tests {
                 need_mib: 128.0,
                 need_by: "guess",
             },
-            vram_for: Some("/a\n/a".into()),
+            vram_for: Some("/a\0/a".into()),
             paused: false,
             battery: true,
         };
@@ -802,7 +803,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         want.battery = false;
-        want.vram_for = Some("/b\n/b".into());
+        want.vram_for = Some("/b\0/b".into());
         p.maintain(&want, now);
         assert_eq!(p.stats.failed, 1, "on mains the queue goes on");
     }
@@ -968,7 +969,7 @@ mod tests {
                 need_mib: 128.0,
                 need_by: "guess",
             },
-            vram_for: Some("/a\n/a".into()),
+            vram_for: Some("/a\0/a".into()),
             paused: false,
             battery: false,
         };
@@ -982,5 +983,21 @@ mod tests {
         lingering.wait().unwrap();
         p.maintain(&want, now);
         assert_eq!(p.stats.failed, 1, "once it is gone the next starts");
+    }
+
+    /// A newline is a path's own character: jobs of other (path, folder) pairs that would join
+    /// to the same text keep their own verdicts and are both asked for.
+    #[test]
+    fn a_verdict_key_never_joins_two_pairs_into_one() {
+        let mut a = job("/a");
+        a.dir = "/b\n/c".into();
+        let mut b = job("/a\n/b");
+        b.dir = "/c".into();
+        let mut p = Prewarm::new(Timing::default());
+        p.request(a);
+        let mut q = Prewarm::new(Timing::default());
+        q.request(b.clone());
+        assert_ne!(p.front_key(), q.front_key());
+        assert!(matches!(p.request(b), Asked::Queued), "another job, asked for too");
     }
 }
