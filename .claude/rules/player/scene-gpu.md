@@ -49,7 +49,7 @@ The worker and the `scene` source: [scenes.md](scenes.md); the backend's setting
   for it; else the still stays (`stand_in: still`). Judge fit by `VramState::needs`, else a scene's estimate, else
   the guesses, never by a user pick (`docs/decisions.md` § "Switch to the playlist's next item that fits, else show
   a still, when video memory stays low"). Guards: `tests/program.rs::low_vram_switch_goes_to_the_next_item_that_fits`,
-  `low_vram_switch_judges_an_unplayed_scene_by_its_estimate`,
+  `low_vram_switch_judges_an_unplayed_scene_by_its_estimate`, `low_vram_switch_turned_on_late_waits_for_its_estimates`,
   `tests/api.rs::low_vram_switch_shows_a_still_without_a_rotation`.
 - Judge a scene no worker was measured for by its package's estimate (`scene::vram_estimate`: textures at their
   decoded size, layer composites, text targets, effect FBOs, particle systems' buffers and REFRACT copies as LWE's
@@ -57,9 +57,10 @@ The worker and the `scene` source: [scenes.md](scenes.md); the backend's setting
   at the canvas its posed mesh grows to, `scene::puppet_canvas`, as LWE's `CImage::puppetCanvasSize`; weights fitted to measured
   scenes, `docs/player/modules/scene-gpu-budget.md` § What a scene will use before it plays), never a flat guess while
   one can be read: read it on `lia-vram-est`, never the loop, cached by the files' sizes and mtimes; a prewarm waits
-  while it is read; no package to read keeps the guess. Refit the weights when LWE's allocations change. Guards: units
-  in `scene::vram_estimate` and `scene::puppet_canvas`,
-  `tests/api.rs::prewarm_judges_an_unplayed_scene_by_its_estimate`.
+  while it is read; no package to read, or a loose folder not read whole, keeps the guess. Key a measured need by path
+  and the folder loaded. Refit the weights when LWE's allocations change. Guards: units in `scene::vram_estimate` and
+  `scene::puppet_canvas`, `tests/api.rs::prewarm_judges_an_unplayed_scene_by_its_estimate`,
+  `prewarm_never_judges_a_folder_by_another_folders_measure`.
 - Say what the hold keeps and why: `hello.vram_hold` / `state.vram_hold`, `vram.held {sources, reason, free_mib,
   needed_mib}` once per hold (again only when its sources change), its moving numbers as Debug `vram.waiting` (to
   subscribers, never the log), `vram.released {reason}` → the backend's WS `vram-hold` → the now-playing line. Guards:

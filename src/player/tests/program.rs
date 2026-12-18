@@ -2468,7 +2468,7 @@ fn low_vram_switch_goes_to_the_next_item_that_fits() {
 /// in the 732 MiB there is.
 #[test]
 fn low_vram_switch_judges_an_unplayed_scene_by_its_estimate() {
-    switch_by_estimate("vramswitch-est", None);
+    switch_by_estimate("vramswitch-est", None, "switch");
 }
 
 /// An estimate still being read when the switch is due (every read 2 s here, the first one the
@@ -2476,10 +2476,18 @@ fn low_vram_switch_judges_an_unplayed_scene_by_its_estimate() {
 /// in its place: the switch is made once per hold.
 #[test]
 fn low_vram_switch_waits_for_an_estimate_being_read() {
-    switch_by_estimate("vramswitch-slow", Some("2000"));
+    switch_by_estimate("vramswitch-slow", Some("2000"), "switch");
 }
 
-fn switch_by_estimate(tag: &str, delay_ms: Option<&str>) {
+/// A hold that sat in `stop` mode past `switch_after` and the estimate's allowance, then turned
+/// to `switch`, asks for its rotation's estimates only then: each still gets its allowance from
+/// that ask (every read 4 s here), never the guess at once.
+#[test]
+fn low_vram_switch_turned_on_late_waits_for_its_estimates() {
+    switch_by_estimate("vramswitch-late", Some("4000"), "stop");
+}
+
+fn switch_by_estimate(tag: &str, delay_ms: Option<&str>, first_mode: &str) {
     let file = std::env::temp_dir().join(format!(
         "liascape-program-{tag}-{}.json",
         std::process::id()
@@ -2498,7 +2506,7 @@ fn switch_by_estimate(tag: &str, delay_ms: Option<&str>) {
         return;
     };
     let mut c = srv.client();
-    c.ok("set", json!({"path": "player.vram_low_mode", "value": "switch"}));
+    c.ok("set", json!({"path": "player.vram_low_mode", "value": first_mode}));
     let s1 = synth_scene(&format!("prog-{tag}-1"), [10, 200, 30]);
     let s2 = synth_scene(&format!("prog-{tag}-2"), [200, 10, 30]);
     let need = common::give_estimated_package(std::path::Path::new(&s2), (640, 360), &[(640, 360)]);
@@ -2521,6 +2529,12 @@ fn switch_by_estimate(tag: &str, delay_ms: Option<&str>) {
     write_vram(&file, 300.0, &[(pid, 3600.0)]);
     wait_real(&mut c, Duration::from_secs(5), "the stop", |c| !c.named("vram.stopped").is_empty());
     write_vram(&file, 1500.0, &[]);
+    if first_mode != "switch" {
+        // past `switch_after` (1 s) and the estimate's allowance (5 s) since the hold began
+        std::thread::sleep(Duration::from_millis(6500));
+        assert!(c.named("vram.switched").is_empty(), "{first_mode} mode never switches");
+        c.ok("set", json!({"path": "player.vram_low_mode", "value": "switch"}));
+    }
     wait_real(&mut c, Duration::from_secs(12), "the switch", |c| !c.named("vram.switched").is_empty());
     let sw = c.named("vram.switched")[0].clone();
     assert_eq!((&sw["from"], &sw["to"]), (&json!(s1), &json!(s2)), "the light scene fits: {sw}");

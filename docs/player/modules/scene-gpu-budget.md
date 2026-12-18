@@ -151,8 +151,8 @@ The hold acts as `stop` until it has held for 10 s (`Timing::switch_after`; a sh
 source goes on to its next playable item that fits, as a `next` would (`align: now`, its transition, reason
 `low_vram`). An item fits when its need is at most the free VRAM less the resume bar and the shares of the other held
 sources (those come back with the release). Its need is the most its scene's worker was seen using
-(`VramState::needs`, per path, ≤ 256 paths), else a scene's estimate (above, asked for from the hold's
-start), else a guess: 1024 MiB for a scene, 256 for anything else. With a
+(`VramState::needs`, per path and folder), else a scene's estimate (one being read waits ≤ 5 s from the
+later of its ask and the due time), else a guess: 1024 MiB a scene, 256 the rest. With a
 switch the rule releases at once (`vram.switched {program, from, to, room_mib}`, `vram.released {reason:
 switched}`): the switched-off source is on its way out and never reopens, the new item opens on the memory there
 is; a too-heavy pick engages the hold again and the next pass moves on, the anti-flap doubling the resume hold. The

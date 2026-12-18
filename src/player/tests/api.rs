@@ -15081,7 +15081,6 @@ fn prewarm_judges_an_unplayed_scene_by_its_estimate() {
     let mut seen = Vec::new();
     let mut spec = synth(Pattern::Solid);
     spec.rgb = [200, 40, 90];
-    let prewarm_of = |c: &mut Client| c.ok("probe", json!({"name": "workers"}))["prewarm"].clone();
 
     let heavy_dir = common::synthetic_scene("pwe-heavy", &spec);
     let heavy_need = common::give_estimated_package(&heavy_dir, (4096, 4096), &[(4096, 4096); 6]);
@@ -15093,8 +15092,8 @@ fn prewarm_judges_an_unplayed_scene_by_its_estimate() {
     });
     assert_eq!(c.ok("scene.prewarm", json!({"path": heavy}))["queued"], json!(true));
     no_prewarm(&mut c, &mut seen, "worker.prewarm_started", &heavy, Duration::from_millis(1500));
-    let pw = prewarm_of(&mut c);
-    assert_eq!(pw["why"], json!("not enough video memory"), "{pw}");
+    // judged once the estimate is read (later on a loaded machine), never started before it
+    let pw = estimate_verdict(&mut c, &mut seen, &heavy);
     let shown = pw["vram"]["need_mib"].as_f64().unwrap_or(0.0);
     assert!((shown - heavy_need).abs() < 0.5, "the estimate ({heavy_need}), not the guess: {pw}");
     assert_eq!(pw["vram"]["need_by"], json!("estimate"), "{pw}");
@@ -15111,6 +15110,64 @@ fn prewarm_judges_an_unplayed_scene_by_its_estimate() {
     });
     assert_eq!(c.ok("scene.prewarm", json!({"path": light}))["queued"], json!(true));
     wait_prewarm(&mut c, &mut seen, "worker.prewarm_done", &light, Duration::from_secs(10));
+}
+
+/// The prewarm's `not enough video memory` verdict on `path`, waited for (≤ 10 s); failing if
+/// the prewarm starts first.
+fn estimate_verdict(c: &mut Client, seen: &mut Vec<Value>, path: &str) -> Value {
+    wait_for(Duration::from_secs(10), "the prewarm's VRAM verdict", || {
+        seen.extend(c.drain_events());
+        let started = |e: &Value| e["event"] == "worker.prewarm_started" && e["path"] == json!(path);
+        assert!(!seen.iter().any(started), "started before its verdict: {seen:?}");
+        let pw = c.ok("probe", json!({"name": "workers"}))["prewarm"].clone();
+        (pw["why"] == json!("not enough video memory")).then_some(pw)
+    })
+}
+
+/// A path's measured need is its folder's: a preset measured at 200 MiB over a light base scene,
+/// then asked to prewarm over a heavy base (another `scene_dir`), is judged by the heavy base's
+/// estimate, never the light one's measure.
+#[test]
+fn prewarm_never_judges_a_folder_by_another_folders_measure() {
+    let Some((srv, file)) = vram_serve_with(&[
+        ("LIASCAPE_PLAYER_PREWARM_TIMING", Path::new("100,20000")),
+    ]) else {
+        return;
+    };
+    let mut c = srv.client();
+    c.ok("subscribe", json!({"topics": ["worker.prewarm", "vram."]}));
+    let mut seen = Vec::new();
+    let mut spec = synth(Pattern::Solid);
+    spec.rgb = [90, 40, 200];
+    let preset = preset_dir(&srv, "pwm-preset");
+    let light = common::synthetic_scene("pwm-light", &spec);
+    let heavy = common::synthetic_scene("pwm-heavy", &spec);
+    let heavy_need = common::give_estimated_package(&heavy, (4096, 4096), &[(4096, 4096); 6]);
+    // with the prewarm's 512 MiB margin: 1400 MiB holds the measure, not the estimate
+    assert!(heavy_need + 512.0 > 1400.0, "the fixture is heavier than the room: {heavy_need}");
+
+    write_vram(&file, 6000.0, &[]);
+    let id = create_src(&mut c, json!({"kind": "scene", "path": s(&preset), "scene_dir": s(&light)}));
+    show_all(&mut c, &id);
+    wait_playing(&mut c, &id, 0.5);
+    let wpid = worker_of(&mut c, &id)["pid"].as_u64().unwrap();
+    write_vram(&file, 6000.0, &[(wpid, 200.0)]);
+    wait_for(Duration::from_secs(3), "the preset's VRAM to be measured", || {
+        let scenes = vram_probe(&mut c)["scenes"].as_array().cloned().unwrap_or_default();
+        scenes.iter().any(|w| w["id"] == json!(id) && w["used_mib"] == json!(200.0)).then_some(())
+    });
+    c.ok("destroy", json!({"id": id}));
+    // room for the light base's measure + the margin, not for the heavy base's estimate
+    write_vram(&file, 1400.0, &[]);
+    wait_for(Duration::from_secs(3), "the guard to read 1400 MiB free", || {
+        (vram_probe(&mut c)["sample"]["free_mib"] == json!(1400.0)).then_some(())
+    });
+    let asked = c.ok("scene.prewarm", json!({"path": s(&preset), "scene_dir": s(&heavy)}));
+    assert_eq!(asked["queued"], json!(true));
+    let pw = estimate_verdict(&mut c, &mut seen, s(&preset));
+    assert_eq!(pw["vram"]["need_by"], json!("estimate"), "{pw}");
+    let shown = pw["vram"]["need_mib"].as_f64().unwrap_or(0.0);
+    assert!((shown - heavy_need).abs() < 0.5, "the heavy base's estimate ({heavy_need}): {pw}");
 }
 
 /// Under the low-VRAM hold (`pause` mode here) a prewarm building when it engages is stopped and

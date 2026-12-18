@@ -910,9 +910,12 @@ pub(crate) struct VramState {
     pub(crate) last: Option<(Instant, Result<crate::vram::Sample, String>)>,
     /// The pids the sampler was last given.
     pids: Vec<u32>,
-    /// Scene path → the most VRAM its worker was seen using (MiB, ≤ `VRAM_NEEDS_MAX` paths):
-    /// what `switch` mode judges an item's fit by.
-    pub(crate) needs: BTreeMap<String, f64>,
+    /// (Scene path, the folder its worker loaded) → the most VRAM that worker was seen using
+    /// (MiB, ≤ `VRAM_NEEDS_MAX` entries): what `switch` mode and the prewarm judge an item's fit
+    /// by. Keyed by the folder too: a preset given another base scene is another load, never
+    /// judged by the old one's measure (Guard: `tests/api.rs`
+    /// `prewarm_never_judges_a_folder_by_another_folders_measure`).
+    pub(crate) needs: BTreeMap<(String, String), f64>,
     /// A scene never measured: its package's estimate, by scene folder (`scene::vram_estimate`).
     pub(crate) estimates: crate::scene::vram_estimate::Estimator,
     /// `switch` mode's lighter item, while its rotation still shows or brings it.
@@ -951,6 +954,9 @@ pub(crate) struct VramHold {
     stand_in: Option<&'static str>,
     /// `switch` mode asked for its rotations' scenes' estimates (`Runtime::rotation_estimates`).
     estimates_asked: bool,
+    /// Since when an estimate `switch` mode judges by has been seen still being read (none once
+    /// all are known): its wait (`VRAM_ESTIMATE_WAIT`) counts from here.
+    reading_since: Option<Instant>,
 }
 
 /// Our own processes' VRAM when the low-VRAM hold engaged (matched by pid: nothing but this
@@ -1187,6 +1193,7 @@ impl Runtime {
             "vram_over_since": self.vram.over_since.len(),
             "vram_needs": self.vram.needs.len(),
             "vram_estimates": self.vram.estimates.len(),
+            "vram_estimates_asking": self.vram.estimates.asking(),
         })
     }
 
@@ -1443,8 +1450,8 @@ impl Runtime {
         self.vram_follow_hold();
     }
 
-    /// Each running scene worker's VRAM in a sample, kept per scene path as the most seen
-    /// (`VramState::needs`, what `switch` mode judges an item by).
+    /// Each running scene worker's VRAM in a sample, kept per (scene path, the folder it loads)
+    /// as the most seen (`VramState::needs`, what `switch` mode judges an item by).
     fn note_scene_needs(&mut self, s: &crate::vram::Sample, scene_pids: &[(String, u32)]) {
         let Some(procs) = &s.procs else {
             return;
@@ -1456,10 +1463,12 @@ impl Runtime {
             if path.is_empty() {
                 continue;
             }
-            if !self.vram.needs.contains_key(&path) && self.vram.needs.len() >= VRAM_NEEDS_MAX {
+            let dir = Some(self.str_prop(id, "scene_dir")).filter(|d| !d.is_empty());
+            let key = (path.clone(), dir.unwrap_or(path));
+            if !self.vram.needs.contains_key(&key) && self.vram.needs.len() >= VRAM_NEEDS_MAX {
                 self.vram.needs.pop_first();
             }
-            let e = self.vram.needs.entry(path).or_insert(0.0);
+            let e = self.vram.needs.entry(key).or_insert(0.0);
             *e = e.max(used);
         }
     }
@@ -1480,10 +1489,16 @@ impl Runtime {
     fn vram_switch(&mut self) {
         // The rotations' unmeasured scenes' estimates are asked for once a hold is in `switch`
         // mode (read off the loop): known by the time `switch_after` has passed.
-        let ask = self.vram.hold.as_mut().filter(|h| h.mode == "switch" && !h.estimates_asked);
-        if let Some(h) = ask {
-            h.estimates_asked = true;
-            let _ = self.rotation_estimates();
+        let ask = (self.vram.hold.as_ref())
+            .is_some_and(|h| h.mode == "switch" && !h.estimates_asked);
+        if ask {
+            let (_, pending) = self.rotation_estimates();
+            if let Some(h) = self.vram.hold.as_mut() {
+                h.estimates_asked = true;
+                if pending {
+                    h.reading_since.get_or_insert_with(Instant::now);
+                }
+            }
         }
         // Judged on a sample from after the stop's memory freed and on the sources' measured
         // shares of the reserve (`vram_follow_hold` sets them from the first such sample, a tick
@@ -1509,12 +1524,20 @@ impl Runtime {
             _ => return,
         };
         let (estimates, pending) = self.rotation_estimates();
-        let h = self.vram.hold.as_ref().expect("held");
+        let switch_after = self.vram.timing.switch_after;
+        let h = self.vram.hold.as_mut().expect("held");
         // The switch is made once per hold: one still being read (milliseconds, normally) is
-        // waited for, never judged by the guess in its place; a read that hangs, only so long.
-        let late = h.since.elapsed().saturating_sub(self.vram.timing.switch_after);
-        if pending && late < VRAM_ESTIMATE_WAIT {
-            return;
+        // waited for, never judged by the guess in its place; a read that hangs, only so long —
+        // counted from the later of the switch coming due and the ask, so an estimate asked late
+        // (`switch` chosen after a long `stop`, a scene added to the rotation) gets it too.
+        // Guard: `tests/program.rs` `low_vram_switch_turned_on_late_waits_for_its_estimates`.
+        if pending {
+            let asked = *h.reading_since.get_or_insert_with(Instant::now);
+            if asked.max(h.since + switch_after).elapsed() < VRAM_ESTIMATE_WAIT {
+                return;
+            }
+        } else {
+            h.reading_since = None;
         }
         let held: BTreeSet<String> = h.suspended.iter().cloned().collect();
         let shares = h.shares.clone().unwrap_or_default();
@@ -1530,13 +1553,13 @@ impl Runtime {
                 .filter_map(|x| shares.get(x))
                 .sum();
             let room = base - others - spent;
-            let needs = &self.vram.needs;
             // the planner takes the first item that fits: the last need that fitted is the pick's
             let picked = std::cell::Cell::new(0.0);
             let fits = |path: &str, scene: bool| {
                 let guess = if scene { VRAM_SCENE_GUESS_MIB } else { VRAM_MEDIA_GUESS_MIB };
-                let estimate = || estimates.get(path).copied().filter(|_| scene);
-                let need = needs.get(path).copied().or_else(estimate).unwrap_or(guess);
+                // a scene's measure or estimate (`rotation_estimates`); only scenes are measured
+                let known = estimates.get(path).copied().filter(|_| scene);
+                let need = known.unwrap_or(guess);
                 let ok = need <= room;
                 if ok {
                     picked.set(need);
@@ -1625,38 +1648,38 @@ impl Runtime {
         );
     }
 
-    /// The running rotations' scene items no worker was measured for, by path → their packages'
-    /// estimates known so far (the rest are asked for: `Runtime::item_need`), and whether one is
-    /// still being read.
+    /// The running rotations' scene items, by path → their needs known so far (`item_need`: the
+    /// measure of the folder each loads, else its package's estimate; the rest are asked for), and
+    /// whether an estimate is still being read.
     fn rotation_estimates(&mut self) -> (BTreeMap<String, f64>, bool) {
         use crate::scene::vram_estimate::Need;
         let (mut out, mut pending) = (BTreeMap::new(), false);
         for job in self.programs.scene_jobs() {
-            match self.item_need(&job.path, Some(&job.dir)).1 {
-                Need::Known(n) => {
+            match self.item_need(&job.path, Some(&job.dir)) {
+                (Some(n), _) | (None, Need::Known(n)) => {
                     out.insert(job.path, n);
                 }
-                Need::Pending => pending = true,
-                Need::Unknown => {}
+                (None, Need::Pending) => pending = true,
+                (None, Need::Unknown) => {}
             }
         }
         (out, pending)
     }
 
-    /// A scene item's need as the guard knows it before the guess: its most measured VRAM
-    /// (`VramState::needs`), and else its package's estimate (`scene::vram_estimate`, by the folder
-    /// its worker loads, `dir`), asked for here and read off the loop (`Need::Pending` until then,
-    /// `Need::Unknown` with no package to read, or when measured).
+    /// A scene item's need as the guard knows it before the guess: its most measured VRAM over
+    /// the folder its worker loads, `dir` (`VramState::needs`), and else that folder's package's
+    /// estimate (`scene::vram_estimate`), asked for here and read off the loop (`Need::Pending`
+    /// until then, `Need::Unknown` with no package to read, or when measured).
     fn item_need(
         &mut self,
         path: &str,
         dir: Option<&str>,
     ) -> (Option<f64>, crate::scene::vram_estimate::Need) {
         use crate::scene::vram_estimate::Need;
-        if let Some(n) = self.vram.needs.get(path) {
+        let dir = dir.filter(|d| !d.is_empty()).unwrap_or(path);
+        if let Some(n) = self.vram.needs.get(&(path.to_string(), dir.to_string())) {
             return (Some(*n), Need::Unknown);
         }
-        let dir = dir.filter(|d| !d.is_empty()).unwrap_or(path);
         (None, self.vram.estimates.need(dir, Instant::now()))
     }
 
@@ -2033,6 +2056,7 @@ impl Runtime {
                     released: None,
                     stand_in: None,
                     estimates_asked: false,
+                    reading_since: None,
                 });
             }
         }
