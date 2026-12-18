@@ -270,6 +270,10 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       for the nightly run. Rerun it after the cells its shard ran before it (the shard's log has them), or at least
       after the ones the change's other files map to (`scripts/matrix-cells-for.sh`). Guard: a case in
       `scripts/test-land-agent.sh`.
+- [ ] The arms of `scripts/matrix-cells-for.sh` that add matrix cells and name another probe only in log text
+      (`Card.tsx`, `Settings.tsx`, `MuteButton.tsx`, `index.css`, `motion-off.js` …) run none of that probe: follows the
+      item that has the landing run the probe cells guarding a file only they cover. Name each arm's guarding cells
+      (index.css only its no-motion and look cells) and check each named cell exists in its probe.
 - [ ] The other probes (`--probe probe-sidebar.js`, `probe-steam.js`, …) and the matrix's fuzz steps have no per-cell
       limit: only the run's ceiling (5400 s for another probe) ends a hung cell there. Give their loops the heartbeat
       probe-matrix.js writes (`LIASCAPE_MATRIX_CELL_FILE`, `LIASCAPE_MATRIX_RESUME_AFTER`) so `test-ui-matrix.sh` names
