@@ -1,7 +1,7 @@
 From dc909a036351783137063ba4cfbb8db8359d51a5 Mon Sep 17 00:00:00 2001
 From: Kryxzort <101042137+Kryxzort@users.noreply.github.com>
 Date: Mon, 30 Nov 2026 11:10:28 +0530
-Subject: [PATCH 146/148] usertexture: play an animated GIF the host sets as a
+Subject: [PATCH 146/149] usertexture: play an animated GIF the host sets as a
  slot's picture
 
 A scene's picture slot set to a GIF showed the GIF's first frame only. Wallpaper Engine plays a picked

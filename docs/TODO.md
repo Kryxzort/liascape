@@ -483,7 +483,8 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       - WE captures (Windows) to confirm decoded / inferred parts: clocks 1884904087, 2134765860; blend modes
         2883756643, 3414858021 / 3432999904; particles 3174556087, 2288455459 and an oscillating scene; puppets
         3463520581 or 3233141951; the three 3D scenes; the camera zoom direction (3516174947 letterboxed at "Lens size"
-        0.75).
+        0.75); a particle sprite sheet's speed over its lifetime (a clip of a fixed-emitter variant of a fog or bird
+        system, as the half-step fountain: built from WE's docs, never seen against WE's frames).
       - Not ported (0 library users unless named): 3D — directional shadow cascades, light clusters, PCSS, `lightconfig`,
         the `shadows` / `volumetrics` quality settings, volumetrics with SHADOW / COOKIE / fog and directional ones,
         REFLECTION, PBR-mask combos, fog on image / particle shaders, the 3D camera's zoom / parallax, customsortorder,

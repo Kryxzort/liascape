@@ -2833,6 +2833,75 @@ static bool sprite_texture_stands_as_we () {
     return true;
 }
 
+// P9: a sequence sprite sheet plays over its particle's lifetime, `sequencemultiplier` times; the sheet's own frame
+// times don't count (WE's docs: "With Sequence, every particle plays through your sprite sheet once during its
+// lifetime"; the multiplier "changes how often the sprite sheet plays during the lifetime"; the sheet's Duration "has
+// no effect on particle systems"), and any `animationmode` but randomframe is sequence (2.8.485 asm 0x1401f33a7). A
+// 2 x 2 sheet of solid frames (0 red, 1 green, 2 blue, 3 white) of 0.25 s each, so 1 s a pass, the frames stepped
+// (flags 2), on particles that live 4 s, read at 1.6 s (life 0.4): multiplier 1 shows frame floor(0.4 · 4) = 1,
+// green; 2 shows floor(frac(0.8) · 4) = 3, white; `once` with 3 shows floor(frac(1.2) · 4) = 0, red. Unpatched the
+// sheet looped on its own 1 s at the age times the multiplier (blue, red) and `once` held its last frame (white)
+static bool sprite_sheet_plays_over_the_lifetime () {
+    if (!script_tests_can_run ()) {
+        return true;
+    }
+    const std::string white = "{\"name\":\"colorrandom\",\"min\":\"255 255 255\",\"max\":\"255 255 255\"}";
+    const std::string life = "{\"name\":\"lifetimerandom\",\"min\":4,\"max\":4}";
+    const std::string one = ",\"distancemin\":0,\"distancemax\":0,\"rate\":0,\"instantaneous\":1";
+    auto sys = [&] (const std::string& top) {
+        return particle_system ("sheet", ",\"maxcount\":1,\"flags\":2" + top, one, white + "," + life);
+    };
+    // TEXV0005 / TEXB0003 ARGB8888, 8 x 8, no interpolation, clamped, animated: four 4 x 4 frames in a 2 x 2 grid,
+    // then TEXS0003 (count, frame size, then per frame: image, frame time, x, y, width, 0, 0, height)
+    MdlWriter t;
+    t.out = std::string ("TEXV0005", 8) + '\0' + std::string ("TEXI0001", 8) + '\0';
+    t.u32 (0).u32 (1 | 2 | 4).u32 (8).u32 (8).u32 (8).u32 (8).u32 (0);
+    t.out += std::string ("TEXB0003", 8) + '\0';
+    t.u32 (1).u32 (0xffffffff);
+    t.u32 (1).u32 (8).u32 (8).u32 (0).u32 (8 * 8 * 4).u32 (8 * 8 * 4);
+    for (int y = 0; y < 8; y++) {
+        for (int x = 0; x < 8; x++) {
+            const int frame = (y >= 4 ? 2 : 0) + (x >= 4 ? 1 : 0);
+            t.u8 (frame == 0 || frame == 3 ? 255 : 0).u8 (frame == 1 || frame == 3 ? 255 : 0);
+            t.u8 (frame >= 2 ? 255 : 0).u8 (255);
+        }
+    }
+    t.out += std::string ("TEXS0003", 8) + '\0';
+    t.u32 (4).u32 (4).u32 (4);
+    for (int f = 0; f < 4; f++) {
+        t.u32 (0).f32 (0.25f).f32 (static_cast<float> (f % 2 * 4)).f32 (static_cast<float> (f / 2 * 4));
+        t.f32 (4.0f).f32 (0.0f).f32 (0.0f).f32 (4.0f);
+    }
+    std::vector<std::string> files;
+    const std::string dir = particle_scene (particle_object (1, "once.json", 10, 16) + ","
+            + particle_object (2, "twice.json", 32, 16) + "," + particle_object (3, "thrice.json", 54, 16),
+        "0 0 0",
+        { { "once.json", sys ("") }, { "twice.json", sys (",\"sequencemultiplier\":2") },
+          { "thrice.json", sys (",\"animationmode\":\"once\",\"sequencemultiplier\":3") } },
+        files);
+    write_file (dir + "/materials/sheet.json", "{\"passes\":[{\"shader\":\"genericparticle\",\"depthtest\":\"disabled\","
+                                               "\"depthwrite\":\"disabled\",\"blending\":\"translucent\",\"cullmode\":"
+                                               "\"nocull\",\"textures\":[\"sheet\"]}]}\n");
+    write_file (dir + "/materials/sheet.tex", t.out);
+    files.insert (files.end (), { "materials/sheet.json", "materials/sheet.tex" });
+    ScriptRig rig;
+    CHECK (particle_rig_open (rig, dir, files), "load/build of %s failed", dir.c_str ());
+    // open() drew the first frame (age 0); 48 steps of 1/30 s make 1.6 s
+    for (int i = 0; i < 48; i++) {
+        rig.step ();
+    }
+    unsigned char a[4] = {}, b[4] = {}, c[4] = {};
+    read_pixel (rig.fbo, 10, 16, a);
+    read_pixel (rig.fbo, 32, 16, b);
+    read_pixel (rig.fbo, 54, 16, c);
+    printf ("    at life 0.4: multiplier 1 %d %d %d (want green), 2 %d %d %d (want white), once with 3 %d %d %d (want red)\n",
+            a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+    CHECK (a[0] < 40 && a[1] > 200 && a[2] < 40, "multiplier 1 doesn't show frame 1 at life 0.4 (%d %d %d)", a[0], a[1], a[2]);
+    CHECK (b[0] > 200 && b[1] > 200 && b[2] > 200, "multiplier 2 doesn't show frame 3 at life 0.4 (%d %d %d)", b[0], b[1], b[2]);
+    CHECK (c[0] > 200 && c[1] < 40 && c[2] < 40, "`once` with multiplier 3 doesn't play as sequence (%d %d %d)", c[0], c[1], c[2]);
+    return true;
+}
+
 
 // a particle system's origin is in its parent's space: a rotated, scaled group places it, a moving image parent
 // carries it along, and a hidden group hides it (unpatched: its own origin in the scene, frozen at setup)
@@ -9235,6 +9304,7 @@ int main (int argc, char** argv) {
     run ("particle_follows_its_parent", particle_follows_its_parent);
     run ("sprite_orientation_as_we", sprite_orientation_as_we);
     run ("sprite_texture_stands_as_we", sprite_texture_stands_as_we);
+    run ("sprite_sheet_plays_over_the_lifetime", sprite_sheet_plays_over_the_lifetime);
     run ("aligned_layer_turns_about_its_origin", aligned_layer_turns_about_its_origin);
     run ("engine_uniforms_are_fed", engine_uniforms_are_fed);
     run ("simulation_steps_at_the_frame_rate", simulation_steps_at_the_frame_rate);
