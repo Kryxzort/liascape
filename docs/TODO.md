@@ -356,18 +356,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       `xrun_count`) has no times, so it can't excuse or blame one run, and it drops every node that has left the graph
       (the mpv and scene nodes torn down at each switch, where the race is). Base the verdicts on it: read it before
       and after the recording and compare per node, or find a source with times (the profiler's per-cycle records).
-- [ ] A video created already playing (a `create` with `paused` false shown at once, not a switch), and one un-paused
-      after a pause longer than `STREAM_SILENCE_HOLD` (`sources::mpv`: its AO is reopened), still lose the first ms of
-      their sound: the new mpv stream starts its sound before PipeWire has set up the stream's link to the bus
-      (`docs/player/modules/audio-bus.md` § Async streams and latency), measured at quantum 64 as 0–10 quanta per start
-      (most 1–3), more the later the sound starts after the stream opens. Hold such a load's sound until its stream's
-      link is active (the bus sees the link's state), then extend `src/player/tests/api.rs`
-      `a_sound_is_heard_from_its_first_sample_at_every_start_and_seek` to these starts and hold
-      `a_looping_videos_sound_has_no_gap_and_stays_in_sync`'s first head to its first sample. Every seek is heard whole,
-      a switch's B too, except a known residual: 0–3 starts of 24 begin exactly 128 samples (2.67 ms) late, never
-      another amount (2 quanta at 64, under one at 1024); the cause isn't understood (a fixed amount, unlike the link
-      race's spread). The test allows it (`starts_whole`, up to a quarter of its starts); find the cause, then remove
-      the allowance.
 - [ ] `src/player/tests/transition.rs::handoff_no_seam` failed once in a whole-suite run ("B's frame went 18 → 23 over
       3.7 ms", allowed 2) and passed its retry and 20 of 20 alone: find out whether B really jumps under load.
 - [ ] `src/player/tests/api.rs::crash_never_touches_other_outputs` failed in two whole-suite runs on a busy machine,

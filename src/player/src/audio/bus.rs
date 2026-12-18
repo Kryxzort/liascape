@@ -455,9 +455,62 @@ struct NodeRec {
 }
 
 /// What the registry + default metadata say (bus thread only).
+/// `node.name` (and `application.name`) of every mpv source's stream: mpv's `audio-client-name`.
+pub const MPV_STREAM_NAME: &str = "liascape-player";
+
+/// What `sources::mpv` ends its stream's `media.name` with (mpv's `title`), then its AO's token: the bus tells by it
+/// whose stream a node is.
+pub const STREAM_TOKEN_TAG: &str = " liascape#";
+
+/// Tokens of the mpv streams the bus sees, and of those with an active link (PipeWire has set its buffers up at both
+/// ends, so the stream's next cycles reach the sink), published by the bus's thread; `sources::mpv` holds a start
+/// until its stream's link is active.
+static LINKED_STREAMS: Mutex<(Vec<u64>, Vec<u64>)> = Mutex::new((Vec::new(), Vec::new()));
+
+static NEXT_STREAM_TOKEN: AtomicU64 = AtomicU64::new(1);
+
+/// A token no other AO open has had.
+pub fn next_stream_token() -> u64 {
+    NEXT_STREAM_TOKEN.fetch_add(1, Ordering::Relaxed)
+}
+
+/// The mpv stream whose `media.name` ends in `token`: (the bus sees it, its link is active).
+pub fn stream_linked(token: u64) -> (bool, bool) {
+    LINKED_STREAMS.lock().map_or((false, false), |v| (v.0.contains(&token), v.1.contains(&token)))
+}
+
+fn stream_token(media_name: &str) -> Option<u64> {
+    media_name.rsplit_once(STREAM_TOKEN_TAG)?.1.trim().parse().ok()
+}
+
+fn set_linked_streams(seen: Vec<u64>, linked: Vec<u64>) {
+    if let Ok(mut v) = LINKED_STREAMS.lock() {
+        *v = (seen, linked);
+    }
+}
+
+/// An mpv source's stream node, its token once its `media.name` carries it.
+struct MpvNode {
+    token: Option<u64>,
+    _proxy: pw::node::Node,
+    _listener: pw::node::NodeListener,
+}
+
+/// A link out of an mpv source's stream.
+struct MpvLink {
+    node: u32,
+    active: bool,
+    _proxy: pw::link::Link,
+    _listener: pw::link::LinkListener,
+}
+
 #[derive(Default)]
 struct Seen {
     nodes: HashMap<u32, NodeRec>,
+    /// mpv sources' streams by node id.
+    mpv_nodes: HashMap<u32, MpvNode>,
+    /// Links out of them by link id.
+    mpv_links: HashMap<u32, MpvLink>,
     /// A proxy of the bus sink node (the newest), for [`report_latency`].
     sink_proxy: Option<(u32, pw::node::Node)>,
     /// link id → (output node, input node)
@@ -475,6 +528,12 @@ struct Seen {
 }
 
 impl Seen {
+    fn publish_linked(&self) {
+        let seen = self.mpv_nodes.values().filter_map(|n| n.token).collect();
+        let linked = self.mpv_links.values().filter(|l| l.active);
+        set_linked_streams(seen, linked.filter_map(|l| self.mpv_nodes.get(&l.node)?.token).collect());
+    }
+
     /// Newest node called `name` (highest serial) of media class `class`.
     fn node(&self, name: &str, class: &str) -> Option<u32> {
         self.nodes
@@ -1193,6 +1252,7 @@ fn session(
             .unwrap_or_default();
         format!("can't connect to PipeWire ({e}; runtime dir {dir:?})")
     })?;
+    set_linked_streams(Vec::new(), Vec::new());
     let seen = Rc::new(RefCell::new(Seen {
         abort: Some(shared.clone()),
         ..Seen::default()
@@ -1234,6 +1294,9 @@ fn session(
                 let mut s = seen.borrow_mut();
                 s.nodes.remove(&id);
                 s.links.remove(&id);
+                if s.mpv_nodes.remove(&id).is_some() || s.mpv_links.remove(&id).is_some() {
+                    s.publish_linked();
+                }
                 if s.sink_proxy.as_ref().is_some_and(|(i, _)| *i == id) {
                     s.sink_proxy = None;
                 }
@@ -1439,6 +1502,7 @@ fn session(
 }
 
 fn down(shared: &Shared, reason: &str) {
+    set_linked_streams(Vec::new(), Vec::new());
     shared.set_down();
     shared.update(|i| {
         i.state = BusState::Down;
@@ -1476,12 +1540,55 @@ fn on_global(
             {
                 seen.borrow_mut().sink_proxy = Some((g.id, n));
             }
+            if rec.name == MPV_STREAM_NAME
+                && rec.class == "Stream/Output/Audio"
+                && let Some(reg) = reg.upgrade()
+                && let Ok(n) = reg.bind::<pw::node::Node, _>(g)
+            {
+                // `sources::mpv` sets the token in `media.name` once the stream exists: a props update.
+                let (id, s2) = (g.id, seen.clone());
+                let listener = n
+                    .add_listener_local()
+                    .info(move |info| {
+                        let name = info.props().and_then(|p| p.get("media.name"));
+                        let Some(t) = name.and_then(stream_token) else {
+                            return;
+                        };
+                        let mut s = s2.borrow_mut();
+                        if let Some(m) = s.mpv_nodes.get_mut(&id) {
+                            m.token = Some(t);
+                        }
+                        s.publish_linked();
+                    })
+                    .register();
+                let token = props.get("media.name").and_then(stream_token);
+                seen.borrow_mut().mpv_nodes.insert(id, MpvNode { token, _proxy: n, _listener: listener });
+            }
             seen.borrow_mut().nodes.insert(g.id, rec);
         }
         ObjectType::Link => {
             let num = |k: &str| props.get(k).and_then(|v| v.parse::<u32>().ok());
             if let (Some(o), Some(i)) = (num("link.output.node"), num("link.input.node")) {
                 seen.borrow_mut().links.insert(g.id, (o, i));
+                let ours = seen.borrow().mpv_nodes.contains_key(&o);
+                if ours
+                    && let Some(reg) = reg.upgrade()
+                    && let Ok(l) = reg.bind::<pw::link::Link, _>(g)
+                {
+                    let (id, s2) = (g.id, seen.clone());
+                    let listener = l
+                        .add_listener_local()
+                        .info(move |info| {
+                            let mut s = s2.borrow_mut();
+                            if let Some(m) = s.mpv_links.get_mut(&id) {
+                                m.active = matches!(info.state(), pw::link::LinkState::Active);
+                            }
+                            s.publish_linked();
+                        })
+                        .register();
+                    let link = MpvLink { node: o, active: false, _proxy: l, _listener: listener };
+                    seen.borrow_mut().mpv_links.insert(id, link);
+                }
             }
         }
         ObjectType::Metadata => {

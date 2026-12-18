@@ -22,6 +22,7 @@ use super::frame_skip::{self, FrameSkip};
 use super::passes::{self, Measured, Pass, PassList};
 use super::render_worker::{Attached, Frame, RenderWorker, SyncFence};
 use super::{Source, SourceEvent, bad_type, io_error, num, out_of_range, unsupported};
+use crate::audio::bus;
 use crate::gfx::{Fbo, Gfx, GlKeepAlive, Tex};
 use crate::graph::props::{self, PropValue};
 use crate::graph::{ApiError, NodeKind};
@@ -802,15 +803,44 @@ const STREAM_SILENCE_HOLD: Duration = Duration::from_secs(5);
 /// stays active through pauses and seeks. PipeWire runs a stream that turns active before its link to the bus can
 /// carry its sound, and mpv's AO turns it active at every un-pause and seek, so each of those lost its first cycles
 /// (docs/player/modules/audio-bus.md § Async streams and latency). Past [`STREAM_SILENCE_HOLD`] in a pause the AO is
-/// reopened without it (really paused), and with it again at the un-pause, whose first cycles that start may lose.
+/// reopened without it (really paused), and with it again at the un-pause.
+///
+/// A stream that has just opened is still waiting for its link: an un-pause, or a source created playing, keeps mpv
+/// paused (`hold`) until the bus sees the stream's link active (`bus::stream_linked`, by the token the stream's
+/// `media.name` ends with), at most [`LINK_WAIT`] once the bus sees the stream, [`STREAM_OPEN_WAIT`] while it doesn't
+/// (counted from the un-pause, or from a new source's first frame).
 /// Guards: src/player/tests/api.rs `a_sound_is_heard_from_its_first_sample_at_every_start_and_seek`,
-/// `a_long_pause_stops_the_silent_stream`.
+/// `a_sound_is_heard_from_its_first_sample_after_a_long_pause`, `a_long_pause_stops_the_silent_stream`.
 struct StreamSilence {
     /// The AO is PipeWire's.
     wanted: bool,
     /// The AO was last opened with it.
     on: bool,
     paused_since: Option<Instant>,
+    /// The current AO's token (`bus::next_stream_token`), at the end of its stream's `media.name`.
+    token: u64,
+    /// mpv kept paused for the link: since when, [`STREAM_OPEN_WAIT`] counted from when, [`LINK_WAIT`] from when.
+    hold: Option<Hold>,
+}
+
+#[derive(Clone, Copy)]
+struct Hold {
+    since: Instant,
+    open_clock: Option<Instant>,
+    link_clock: Option<Instant>,
+}
+
+/// The longest a start waits for its stream's link once the bus sees the stream: a link comes up 2–15 ms after its
+/// stream turns active. The start then goes ahead and says so (`mpv.link_wait_timeout`).
+const LINK_WAIT: Duration = Duration::from_millis(50);
+
+/// The longest a start waits for the bus to see its stream at all (an AO reopens in tens of ms; the bus may be down,
+/// or the stream on another server). The start then goes ahead and says so.
+const STREAM_OPEN_WAIT: Duration = Duration::from_secs(1);
+
+/// mpv's `title` (its streams' `media.name`): mpv's own default, then the AO's token.
+fn stream_title(token: u64) -> String {
+    format!("${{?media-title:${{media-title}}}}${{!media-title:No file}}{}{token}", bus::STREAM_TOKEN_TAG)
 }
 
 /// The real time required *after* `audio-pts`'s first
@@ -918,7 +948,7 @@ impl MpvSource {
             ("opengl-pbo", "no"),
             ("osd-level", "0"),
             ("input-default-bindings", "no"),
-            ("audio-client-name", "liascape-player"),
+            ("audio-client-name", bus::MPV_STREAM_NAME),
             // The default `fruit` dither builds its blue-noise matrix on the CPU in
             // the first render of every render context — measured ~25–30 ms on the loop
             // per switch (with it: first `update` 33–65 ms; `ordered`: 6–19 ms). Ordered
@@ -1180,8 +1210,14 @@ impl MpvSource {
                 wanted: opts.get("ao").and_then(Value::as_str).unwrap_or(DEFAULT_AO) == "pipewire",
                 on: true,
                 paused_since: None,
+                token: bus::next_stream_token(),
+                hold: None,
             },
         };
+        if src.silence.wanted {
+            let title = stream_title(src.silence.token);
+            src.core().set_property("title", &title).map_err(api_err)?;
+        }
         // The initial gain sum (0 dB unless opts say otherwise) is pushed explicitly so
         // mpv's volume-gain always mirrors `gains`, never its own default.
         src.push_gain()?;
@@ -1480,13 +1516,57 @@ impl MpvSource {
 
     /// Remember request `id` for `prop`. `apply` has already stored the new value, so the
     /// value to revert to on failure is the one recorded by `apply` before it (`prev`).
-    /// Reopen the AO with `audio-stream-silence` on or off ([`StreamSilence`]); before an un-pause, so the reopened
-    /// stream plays it. Replies are ignored: a source with no audio has no AO to reload.
+    /// Reopen the AO with `audio-stream-silence` on or off ([`StreamSilence`]), under a new token; before an un-pause,
+    /// so the reopened stream plays it. Replies are ignored: a source with no audio has no AO to reload.
     fn reopen_ao_with_silence(&mut self, on: bool) {
         self.silence.on = on;
+        self.silence.token = bus::next_stream_token();
+        let title = stream_title(self.silence.token);
         let core = self.core();
+        let _ = core.set_property_async(0, "title", &title);
         let _ = core.set_property_async(0, "audio-stream-silence", yes_no(on));
         let _ = core.command_async(0, &["ao-reload"]);
+        // mpv reopens its AO without flushing what its decoder ran ahead: played on from there, the sound would
+        // start ~230 ms past the picture. An exact seek to where it stands decodes it again from there.
+        if on && let Some(t) = self.time_pos {
+            let _ = self.core().command_async(0, &["seek", &t.to_string(), "absolute", "exact"]);
+        }
+    }
+
+    /// Let a start held for its stream's link ([`StreamSilence`]) go once the link is active, once there is no sound
+    /// to hold, or after [`LINK_WAIT`].
+    fn release_link_hold(&mut self) {
+        let Some(mut h) = self.silence.hold else {
+            return;
+        };
+        let (seen, linked) = bus::stream_linked(self.silence.token);
+        h.open_clock = h.open_clock.or_else(|| self.ready.then(Instant::now));
+        h.link_clock = h.link_clock.or_else(|| seen.then(Instant::now));
+        self.silence.hold = Some(h);
+        let since = h.since;
+        let no_audio = matches!(self.props.get("no_audio"), Some(PropValue::Bool(true)));
+        let silent = self.kind != "video" || no_audio || self.has_audio == Some(false);
+        let late = h.link_clock.is_some_and(|t| t.elapsed() >= LINK_WAIT)
+            || h.open_clock.is_some_and(|t| t.elapsed() >= STREAM_OPEN_WAIT);
+        if !(linked || silent || late) {
+            return;
+        }
+        if late && !linked && !silent {
+            crate::log::event(
+                "mpv",
+                crate::log::Level::Warn,
+                "mpv.link_wait_timeout",
+                None,
+                serde_json::json!({
+                    "path": self.path,
+                    "waited_ms": since.elapsed().as_millis() as u64,
+                    "stream_seen": seen,
+                }),
+            );
+        }
+        self.silence.hold = None;
+        self.prev_value = Some(PropValue::Bool(true));
+        let _ = self.set("paused", "pause", "no");
     }
 
     fn track(&mut self, id: u64, what: String, prop: &str) {
@@ -2282,7 +2362,8 @@ impl MpvSource {
                 self.ended_held = false;
             }
             // Stepped: mpv is paused for good; `paused` stays the logical value.
-            (OBS_PAUSE, PropData::Flag(p)) if !self.stepped => {
+            // A start held for its link: `paused` stays the logical value.
+            (OBS_PAUSE, PropData::Flag(p)) if !self.stepped && self.silence.hold.is_none() => {
                 self.props.insert("paused".into(), PropValue::Bool(p));
             }
             (OBS_IDLE, PropData::Flag(idle)) => {
@@ -2720,6 +2801,7 @@ impl Source for MpvSource {
         {
             self.reopen_ao_with_silence(false);
         }
+        self.release_link_hold();
         self.refetch_lost_frame();
         self.frame_skip_tick();
         // Rendering libmpv through any context but its own is UB (render.h): refuse.
@@ -2894,8 +2976,22 @@ impl Source for MpvSource {
                     if self.silence.wanted && !self.silence.on {
                         self.reopen_ao_with_silence(true);
                     }
-                } else if self.silence.paused_since.is_none() {
-                    self.silence.paused_since = Some(Instant::now());
+                    // An un-pause, or a source created playing, waits for its stream's link (`StreamSilence`).
+                    if self.silence.wanted && (was_paused || !self.live) && !bus::stream_linked(self.silence.token).1 {
+                        let now = Instant::now();
+                        let open_clock = self.live.then_some(now);
+                        self.silence.hold = Some(Hold { since: now, open_clock, link_clock: None });
+                        let r = if self.live { Ok(()) } else { self.set(prop, "pause", "yes") };
+                        if r.is_ok() && was_paused {
+                            self.arm_audio_flowing();
+                        }
+                        return r;
+                    }
+                } else {
+                    self.silence.hold = None;
+                    if self.silence.paused_since.is_none() {
+                        self.silence.paused_since = Some(Instant::now());
+                    }
                 }
                 let r = self.set(prop, "pause", yes_no(b));
                 if r.is_ok() && was_paused && !b {

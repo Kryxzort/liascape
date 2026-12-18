@@ -86,11 +86,15 @@ bus reads it, so each cycle in between is sound lost: mpv's AO activates its str
 (`pw_stream_set_active`), and at quantum 64 a start lost 1–9 quanta, one per 1.3 ms of that gap. mpv's own "linked"
 wait (the port's Latency param) returns before any link exists. `audio-stream-silence` (`sources::mpv`) keeps the
 AO's stream active from its open: the link comes up while it plays silence, a pause or seek never deactivates it,
-and a switch's B (opened paused, un-paused once ready) is heard from its first sample. A source created playing can
-still start its sound before its new stream's link is up. The silent stream isn't free: with two paused videos at
-the default quantum the player made ~2500 context switches a second instead of ~970 and used ~4 % more of a core, so
-a pause held past `STREAM_SILENCE_HOLD` (5 s) reopens the AO without it (`ao-reload`) and the un-pause reopens it
-with it, a start that can lose its first cycles like a source created playing.
+and a quick un-pause or a seek is heard from its first sample. The silent stream isn't free: with two paused videos
+at the default quantum the player made ~2500 context switches a second instead of ~970 and used ~4 % more of a core,
+so a pause held past `STREAM_SILENCE_HOLD` (5 s) reopens the AO without it (`ao-reload`) and the un-pause reopens it
+with it and seeks exactly to where it stands (mpv reopens an AO without flushing what its decoder ran ahead: the
+sound would start ~230 ms past the picture). A stream that has just opened (a source created playing, a switch's B whose AO opened as it got ready, the
+un-pause after a long pause) still waits for its link: mpv stays paused until the bus sees the stream's link
+`Active` (the bus binds every mpv stream node and the links out of it; `sources::mpv` ends the stream's `media.name`,
+mpv's `title`, with a token per AO open, `bus::stream_linked`), at most `LINK_WAIT` (50 ms). PipeWire marks a link
+`Active` as it hands both ends their io, before the next cycle; the un-pause reaches mpv's AO later than that.
 
 `Bus::latency()` = the loopback's measured latency (an inaudible −60 dBFS impulse watched at the bus monitor and
 at the playback's output, median of 3; measured 0 samples — the loopback runs in the capture's cycle) plus
