@@ -63,6 +63,8 @@ fn die_with_parent(c: &mut Command) {
     // Hermetic VRAM — the low-VRAM rule never sees this machine's real GPU (a test
     // that drives it sets `fake:<file>` after this).
     c.env("LIASCAPE_PLAYER_VRAM_PROBE", "none");
+    // Hermetic power: a laptop running the suite on its battery still prewarms.
+    c.env("LIASCAPE_PLAYER_POWER_SUPPLY_DIR", "/nonexistent");
     unsafe {
         c.pre_exec(|| {
             libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);

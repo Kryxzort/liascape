@@ -100,6 +100,7 @@ impl Serve {
         ])
         .args(extra)
         .env("LIASCAPE_PLAYER_VRAM_PROBE", "none")
+        .env("LIASCAPE_PLAYER_POWER_SUPPLY_DIR", "/nonexistent")
         .env("XDG_RUNTIME_DIR", self.root.join("run"))
         .env("XDG_STATE_HOME", self.root.join("state"))
         .stdin(Stdio::null())

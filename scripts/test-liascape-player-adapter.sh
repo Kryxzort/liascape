@@ -3098,7 +3098,7 @@ PW1=$LIB/workshop/900000301
 mk_scene "$PW1" '{"pattern":"solid","rgb":[0,255,0],"native":[640,360]}'
 pw_ended() { ctl logs '{"kind_prefix":"worker.prewarm_done","limit":10000}' | jq -e --arg p "$1" '[.events[] | select(.path == $p)] | length > 0' >/dev/null; }
 pw_why() { echo "prewarm $(ctl probe '{"name":"workers"}' | jq -c '.prewarm | {state, why, queued, started, built, warm, failed}'); backend: $(grep 'scene prewarm' "$XDG_CACHE_HOME/liascape/liascape-player-adapter.log" 2>/dev/null | tail -2 | tr '\n' ' ')"; }
-restart_player pw LIASCAPE_PLAYER_VRAM_PROBE=fake:$PWV LIASCAPE_PLAYER_VRAM_TIMING=200,600,2000,300,600,3000 LIASCAPE_PLAYER_PREWARM_TIMING=200,20000
+restart_player pw LIASCAPE_PLAYER_POWER_SUPPLY_DIR=$T/no-power LIASCAPE_PLAYER_VRAM_PROBE=fake:$PWV LIASCAPE_PLAYER_VRAM_TIMING=200,600,2000,300,600,3000 LIASCAPE_PLAYER_PREWARM_TIMING=200,20000
 curl -sf -m 10 "$U/current" >/dev/null   # the backend meets the new player at its next request
 waitfor 30000 pw_ended "$PW1" && ok "a new player process: the backend asks it to build the library's scene ahead, and it does" \
   || bad "a new player: no prewarm of $(basename "$PW1") within 30 s — $(pw_why)"

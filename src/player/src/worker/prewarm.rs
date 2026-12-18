@@ -13,7 +13,8 @@
 //! **When.** Only while nothing competes, as the spare's refill ([`Want::quiet`]: no scene
 //! loading, no video before its first frame, no async open, no transition in flight) for
 //! [`Timing::settle`], scenes can play here, neither the low-VRAM hold nor its switch is on and
-//! the player isn't paused (by the user or a hold: a fullscreen game covering the wallpaper).
+//! the player isn't paused (by the user or a hold: a fullscreen game covering the wallpaper) and
+//! the machine isn't on its battery ([`Battery`]).
 //! One that runs when that stops holding is killed at once and asked again first
 //! (`worker.prewarm_stopped`): an apply never shares the machine with a hidden build. Past
 //! [`Timing::limit`] it is killed and counted failed. A failure is never a crash of anything:
@@ -168,6 +169,54 @@ pub struct Want {
     /// The player is paused (the user's pause, or a hold: a fullscreen game covering the
     /// wallpaper must not meet a hidden scene build).
     pub paused: bool,
+    /// The machine runs on its battery ([`Battery`]).
+    pub battery: bool,
+}
+
+/// Where the power supplies are read (`/sys/class/power_supply`); tests point it elsewhere.
+pub const POWER_SUPPLY_DIR_ENV: &str = "LIASCAPE_PLAYER_POWER_SUPPLY_DIR";
+
+/// A power supply under `dir` is a battery that discharges (its `type` is `Battery`, its
+/// `status` `Discharging`); no folder or nothing readable is mains.
+pub fn discharging(dir: &std::path::Path) -> bool {
+    let read = |p: std::path::PathBuf| std::fs::read_to_string(p).unwrap_or_default();
+    std::fs::read_dir(dir).into_iter().flatten().flatten().any(|e| {
+        read(e.path().join("type")).trim() == "Battery"
+            && read(e.path().join("status")).trim() == "Discharging"
+    })
+}
+
+/// Whether the machine runs on its battery: [`discharging`] under [`POWER_SUPPLY_DIR_ENV`]
+/// (else `/sys/class/power_supply`), read again at most every [`Battery::EVERY`] since the pool
+/// looks each sync. A prewarm on battery would spend the charge on work the user never asked for.
+/// Guards: units `on_battery_none_starts_until_mains`, `discharging_reads_the_power_supplies`.
+pub struct Battery {
+    dir: std::path::PathBuf,
+    read: Option<(Instant, bool)>,
+}
+
+impl Battery {
+    const EVERY: Duration = Duration::from_secs(5);
+
+    pub fn from_env() -> Battery {
+        Battery {
+            dir: std::env::var_os(POWER_SUPPLY_DIR_ENV)
+                .map(Into::into)
+                .unwrap_or_else(|| "/sys/class/power_supply".into()),
+            read: None,
+        }
+    }
+
+    pub fn on(&mut self, now: Instant) -> bool {
+        match self.read {
+            Some((at, on)) if now.saturating_duration_since(at) < Self::EVERY => on,
+            _ => {
+                let on = discharging(&self.dir);
+                self.read = Some((now, on));
+                on
+            }
+        }
+    }
 }
 
 struct Running {
@@ -268,8 +317,8 @@ impl Prewarm {
         self.vram = want.vram;
         self.looked = Some(now);
         let held = matches!(want.vram, VramGate::Held(_));
-        let may = want.launch.is_some() && !held && !want.paused && want.quiet;
-        if !want.quiet || held || want.paused {
+        let may = want.launch.is_some() && !held && !want.paused && !want.battery && want.quiet;
+        if !want.quiet || held || want.paused || want.battery {
             self.quiet_since = None;
         } else if self.quiet_since.is_none() {
             self.quiet_since = Some(now);
@@ -313,6 +362,8 @@ impl Prewarm {
             why
         } else if want.paused {
             "the player is paused"
+        } else if want.battery {
+            "on battery"
         } else if !want.quiet {
             "waiting for loads and transitions"
         } else if self.stopping.take_if(|pid| gone(*pid)).is_none() && self.stopping.is_some() {
@@ -626,6 +677,7 @@ mod tests {
             },
             vram_for: Some("/b".into()),
             paused: false,
+            battery: false,
         };
         let now = Instant::now();
         p.maintain(&want, now);
@@ -635,6 +687,80 @@ mod tests {
         p.maintain(&want, now);
         assert_eq!(p.stats.failed, 1, "its own verdict starts it");
         assert_eq!(p.front(), Some("/b"));
+    }
+
+    /// On battery no prewarm starts and a running one stops, put back first; back on mains the
+    /// queue goes on.
+    #[test]
+    fn on_battery_none_starts_until_mains() {
+        let mut p = Prewarm::new(Timing {
+            settle: Duration::ZERO,
+            limit: Duration::from_secs(60),
+        });
+        p.request(job("/a"));
+        let mut want = Want {
+            launch: Some(Launch {
+                bin: "/nonexistent/liascape-scene-worker".into(),
+                args: Vec::new(),
+                env: Vec::new(),
+            }),
+            assets: None,
+            quiet: true,
+            vram: VramGate::Room {
+                room_mib: 2000.0,
+                need_mib: 128.0,
+            },
+            vram_for: Some("/a".into()),
+            paused: false,
+            battery: true,
+        };
+        let now = Instant::now();
+        p.maintain(&want, now);
+        assert_eq!(p.stats.failed, 0, "started on battery");
+        assert_eq!(p.info(now)["why"], json!("on battery"));
+        let child = Command::new("sleep").arg("30").spawn().unwrap();
+        let pid = child.id();
+        p.running = Some(Running {
+            child,
+            job: job("/b"),
+            started: now,
+        });
+        p.maintain(&want, now);
+        assert!(p.running.is_none(), "a running prewarm kept on battery");
+        assert_eq!((p.stats.stopped, p.front()), (1, Some("/b")));
+        let t = Instant::now();
+        while !gone(pid) {
+            assert!(t.elapsed() < Duration::from_secs(5), "the stopped prewarm never went");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        want.battery = false;
+        want.vram_for = Some("/b".into());
+        p.maintain(&want, now);
+        assert_eq!(p.stats.failed, 1, "on mains the queue goes on");
+    }
+
+    /// A power supply of type `Battery` whose status is `Discharging` is the battery; a charging
+    /// one, mains alone or no folder at all are not.
+    #[test]
+    fn discharging_reads_the_power_supplies() {
+        let root = std::env::temp_dir().join(format!("liascape-psu-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let supply = |name: &str, kind: &str, status: Option<&str>| {
+            let d = root.join(name);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("type"), format!("{kind}\n")).unwrap();
+            if let Some(s) = status {
+                std::fs::write(d.join("status"), format!("{s}\n")).unwrap();
+            }
+        };
+        assert!(!discharging(&root), "no folder");
+        supply("AC", "Mains", None);
+        assert!(!discharging(&root), "mains alone");
+        supply("BAT0", "Battery", Some("Charging"));
+        assert!(!discharging(&root), "a charging battery");
+        supply("BAT0", "Battery", Some("Discharging"));
+        assert!(discharging(&root), "a discharging battery");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     /// A stopped prewarm still alive (a driver wait outlasting its SIGKILL; here a process that
@@ -660,6 +786,7 @@ mod tests {
             },
             vram_for: Some("/a".into()),
             paused: false,
+            battery: false,
         };
         let mut lingering = Command::new("sleep").arg("30").spawn().unwrap();
         p.stopping = Some(lingering.id());

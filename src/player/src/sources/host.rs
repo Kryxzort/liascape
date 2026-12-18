@@ -28,7 +28,9 @@ use crate::graph::props::{self, PropValue};
 use crate::graph::{Graph, NodeKind};
 use crate::log::{self, Level};
 use crate::worker::spare::{self, Launch, SharedSpare, Spare};
-use crate::worker::prewarm::{Job as PrewarmJob, Prewarm, VramGate, Want as PrewarmWant};
+use crate::worker::prewarm::{
+    Battery, Job as PrewarmJob, Prewarm, VramGate, Want as PrewarmWant,
+};
 
 /// Observed values mirrored into the graph after every `update` (`Graph::set_observed`).
 /// `kind` too: an `MpvSource` infers image/video from the file (and corrects it after
@@ -336,6 +338,8 @@ pub struct SourceHost {
     /// The low-VRAM guard's verdict on the next prewarm (the runtime's, each sync:
     /// [`set_prewarm_vram`](Self::set_prewarm_vram)).
     prewarm_vram: (VramGate, Option<String>),
+    /// On battery no prewarm starts (`worker::prewarm::Battery`).
+    battery: Battery,
 }
 
 /// How often the rotations' scene items are offered to the prewarm at most.
@@ -379,6 +383,7 @@ impl SourceHost {
             prewarm: Prewarm::default(),
             prewarm_scanned: None,
             prewarm_vram: (VramGate::NoReading, None),
+            battery: Battery::from_env(),
         }
     }
 
@@ -494,6 +499,7 @@ impl SourceHost {
             return;
         }
         let (launch, _, quiet) = self.scan_for_starts();
+        let now = std::time::Instant::now();
         let want = PrewarmWant {
             launch,
             assets: self
@@ -510,8 +516,9 @@ impl SourceHost {
             },
             vram_for: self.prewarm_vram.1.clone(),
             paused: self.player_paused,
+            battery: self.battery.on(now),
         };
-        self.prewarm.maintain(&want, std::time::Instant::now());
+        self.prewarm.maintain(&want, now);
     }
 
     /// Keep the spare as its policy says (`worker::spare` module docs). Scenes can play when a
