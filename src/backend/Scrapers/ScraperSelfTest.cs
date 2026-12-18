@@ -130,7 +130,7 @@ public static class ScraperSelfTest
 
     private static async Task RunAll(string dir, string tmp, JsonObject got)
     {
-        got["providers"] = Node(new IBrowseSource[] { new MotionBgsSource(), new MoewallsSource(), new DesktophutSource(), new WallpaperEngineService() }
+        got["providers"] = Node(BrowseSources.All.Where((p) => p is not SteamWorkshopService)
             .Select((p) => new { p.Name, p.SupportsSearch, p.SupportsPagination, p.SupportsSorting, p.SupportsTagFilter, p.PageSizeHint }));
 
         // motionbgs: the latest list is the site's HTMX fragment; a search either lists matches or redirects to a tag's page
@@ -225,9 +225,10 @@ public static class ScraperSelfTest
         got["sources: what /sources answers, auto-import off"] = Node(ServerHost.SourcesAnswer(new AppSettings { AutoAddWeWallpapersToLibrary = false }));
         got["sources: what /sources answers, auto-import on"] = Node(ServerHost.SourcesAnswer(new AppSettings { AutoAddWeWallpapersToLibrary = true }));
         var lib = new JsonObject();
-        var names = ServerHost.SourcesAnswer(new AppSettings()).Select((o) => Node(o)!["name"]!.GetValue<string>()).ToList();
-        for (int i = 0; i < names.Count; i++) lib[names[i]] = ServerHost.DownloadLibrary(i) ?? "(its own)";
+        foreach (var p in BrowseSources.All) lib[p.Name] = p.Library ?? "(its own)";
         got["sources: where each one's downloads land"] = lib;
+        // what an import from a link knows of each website: the name the dialog shows and the form of one wallpaper's page
+        got["sources: each website's label and page address"] = Node(BrowseSources.Web.ToDictionary((w) => w.Name, (w) => new { w.Label, w.Links }));
 
         var on = new AppSettings { WorkshopFolder = "/ws", AllowScenes = true };
         var off = new AppSettings { WorkshopFolder = "/ws2", AllowScenes = false };

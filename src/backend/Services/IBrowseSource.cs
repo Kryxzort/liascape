@@ -4,7 +4,7 @@ using Liascape.Models;
 
 namespace Liascape.Services;
 
-// One of Browse's sources, a source pill in the UI (ServerHost's Providers, in pill order): everything the API asks of a source
+// One of Browse's sources, a source pill in the UI (BrowseSources.All, in pill order): everything the API asks of a source
 // goes through this, never a check of which source it is. GET /sources lists each one's name and traits; POST /browse
 // configures it (Configure) and asks for a page (PageAsync); POST /detail and /download ask for one result's detail, the
 // result posted back exactly as /browse returned it, and a download lands in the source's `Library`.

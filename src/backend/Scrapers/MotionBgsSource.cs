@@ -19,7 +19,7 @@ namespace Liascape.Scrapers;
 // it hasn't (the backend restarted under an open page) asks page 1 again first to find out.
 // The site now serves from motionbgs.com and redirects www to it; the www addresses stay because a downloaded item's
 // source id is its page address (DownloadHelper's de-duplication).
-public sealed class MotionBgsSource() : WebSource("MotionBgs", LibraryStore.MotionBgs)
+public sealed class MotionBgsSource() : WebSource("MotionBgs", LibraryStore.MotionBgs, "MotionBgs", new PageLinks("motionbgs.com", Site, 1, Files: "dl"))
 {
     private const string Site = "https://www.motionbgs.com";
 

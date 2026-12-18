@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using Liascape.Helpers;
 using Liascape.Models;
 using Liascape.Scrapers;
+using Liascape.Services;
 using Microsoft.AspNetCore.Http;
 
 namespace Liascape.Web;
@@ -87,16 +88,16 @@ public static class LinkImportOps
                         : !s.AllowScenes && (WorkshopTags.IsPreset(d.Tags) || d.Tags.Contains("Scene", StringComparer.OrdinalIgnoreCase))
                             ? "That Workshop item is a scene: turn on Play scenes in Settings to import it."
                             : "That Workshop item isn't a video or a scene.");
-                var shown = new Resolved("workshop", r.PageUrl, r.Title, ServerHost.Workshop.Name, r.IsPreset ? "preset" : r.IsScene ? "scene" : "video",
+                var shown = new Resolved("workshop", r.PageUrl, r.Title, BrowseSources.Workshop.Name, r.IsPreset ? "preset" : r.IsScene ? "scene" : "video",
                     Has(r.PageUrl, id));
-                return new(shown, t, ServerHost.SourceIndex(ServerHost.Workshop.Name), r);
+                return new(shown, t, BrowseSources.IndexOf(BrowseSources.Workshop.Name), r);
             }
             case LinkImport.Kind.Site:
             {
                 // the card the site's Browse would show, less what only its list knows: the detail reads the page's name
                 var r = new WallpaperResult { Title = "", ThumbnailUrl = "", PageUrl = t.Url };
                 return new(new Resolved("site", t.Url, LinkImport.SlugTitle(t.Url), SiteLabel(t.Source!), "video", Has(t.Url)),
-                    t, ServerHost.SourceIndex(t.Source!), r);
+                    t, BrowseSources.IndexOf(t.Source!), r);
             }
             default:
             {
@@ -163,7 +164,7 @@ public static class LinkImportOps
     private static string Host(string url) => Uri.TryCreate(url, UriKind.Absolute, out var u) ? u.Host : "";
 
     // the sites' own spelling, as the dialog names them
-    private static string SiteLabel(string source) => source switch { "Moewalls" => "MoeWalls", "Desktophut" => "DesktopHut", _ => source };
+    private static string SiteLabel(string source) => BrowseSources.Web.FirstOrDefault((w) => w.Name == source)?.Label ?? source;
 
     private static IResult Refused(string why) => Results.Json(new { error = why }, statusCode: 400);
 

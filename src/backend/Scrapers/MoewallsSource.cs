@@ -14,7 +14,7 @@ namespace Liascape.Scrapers;
 // title and page; the grid also holds ad slots, which have no frame. A wallpaper's page has a preview player and a download
 // button whose data-url is the key go.moewalls.com's download takes. That download, like the site's thumbnails, is refused
 // without the wallpaper's page as Referer (.claude/rules/backend/sources-steam.md § Scrapers).
-public sealed class MoewallsSource() : WebSource("Moewalls", LibraryStore.Moewalls)
+public sealed class MoewallsSource() : WebSource("Moewalls", LibraryStore.Moewalls, "MoeWalls", new PageLinks("moewalls.com", Site, 2, Slash: true))
 {
     private const string Site = "https://moewalls.com";
 

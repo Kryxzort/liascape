@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using Liascape.Helpers;
 using Liascape.Models;
 using Liascape.Player;
+using Liascape.Services;
 
 namespace Liascape.Web;
 
@@ -204,7 +205,7 @@ public static class PresetDownloads
     {
         var s = SettingsService.Load();
         string page = PageUrl(baseId);
-        var detail = await ServerHost.Workshop.GetDetailAsync(new WallpaperResult
+        var detail = await BrowseSources.Workshop.GetDetailAsync(new WallpaperResult
         { Title = title ?? baseId, ThumbnailUrl = "", PageUrl = page, WorkshopId = baseId, IsScene = true }).ConfigureAwait(false);
         string? delivered = null; // Steam's folder, when the route already subscribed it: imported as it is, never acquired again
         if (route == WorkshopDownloader.Route.SteamApp)

@@ -2006,6 +2006,34 @@
     ],
     "result": 5
   },
+  "sources: each website\u0027s label and page address": {
+    "Desktophut": {
+      "label": "DesktopHut",
+      "links": {
+        "host": "desktophut.com",
+        "segments": 1,
+        "site": "https://www.desktophut.com"
+      }
+    },
+    "Moewalls": {
+      "label": "MoeWalls",
+      "links": {
+        "host": "moewalls.com",
+        "segments": 2,
+        "site": "https://moewalls.com",
+        "slash": true
+      }
+    },
+    "MotionBgs": {
+      "label": "MotionBgs",
+      "links": {
+        "files": "dl",
+        "host": "motionbgs.com",
+        "segments": 1,
+        "site": "https://www.motionbgs.com"
+      }
+    }
+  },
   "sources: what /sources answers, auto-import off": [
     {
       "available": true,

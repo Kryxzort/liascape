@@ -21,7 +21,7 @@ paths:
 
 # Wallpaper sources and Steam
 
-Sources (the order of `ServerHost`'s providers array = the UI's source pills): motionbgs, moewalls, desktophut,
+Sources (the order of `BrowseSources.All` = the UI's source pills): motionbgs, moewalls, desktophut,
 Wallpaper Engine (Local), Wallpaper Engine (Workshop). Selectors and URLs: the scrapers themselves. How the Steam side
 works (sessions, the one-off and preset-base routes, the favourites cache, the test stand-ins):
 `docs/backend/steam-workshop.md`. Why behind the choices: `docs/decisions.md` § Steam & sources.
@@ -29,7 +29,8 @@ works (sessions, the one-off and preset-base routes, the favourites cache, the t
 ## One interface (`src/backend/Services/IBrowseSource.cs`)
 - Ask a source only through `IBrowseSource` (its traits, `AvailableWith`, `Configure`, `PageAsync`, `GetDetailAsync`,
   `Library`): a new trait, setting or download folder becomes a member there, never a check of which source it is in
-  `ServerHost` or a route. Guard: scraper-selftest "sources: …".
+  `ServerHost` or a route. A website's page form and name for an import from a link live on its source too
+  (`WebSource.Links`, `Label`), never in a table of their own. Guard: scraper-selftest "sources: …".
 - A Workshop download keeps its own way (`Library` null: the download mode, the one-off, the Steam to-do, a preset's
   base, `/download`'s refusals before anything reaches Steam), in `AppOps.DownloadAsync` and `WorkshopDownloader`.
 

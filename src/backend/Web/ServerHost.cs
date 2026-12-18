@@ -12,7 +12,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using Liascape.Helpers;
 using Liascape.Models;
-using Liascape.Scrapers;
 using Liascape.Services;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -32,14 +31,6 @@ public static class ServerHost
     private const string FirefoxUA =
         "Mozilla/5.0 (X11; Linux x86_64; rv:150.0) Gecko/20100101 Firefox/150.0";
 
-    // Order matches the UI's source pills; everything the API asks of one goes through IBrowseSource
-    private static readonly IBrowseSource[] Providers =
-    {
-        new MotionBgsSource(), new MoewallsSource(), new DesktophutSource(),
-        new WallpaperEngineService(), new SteamWorkshopService(),
-    };
-    // the Workshop source: a preset's base scene takes the same details a /download of it would (Web/PresetDownloads.cs)
-    internal static SteamWorkshopService Workshop => (SteamWorkshopService)Providers[^1];
 
     // remote thumbnails / gifs the page names (/img, /anim, /still): public addresses only (ApiSecurity.PublicOnlyHttp)
     private static readonly HttpClient Http = ApiSecurity.PublicOnlyHttp(TimeSpan.FromSeconds(30), loopbackToo: ApiSecurity.MediaLoopbackForTests);
@@ -199,7 +190,7 @@ public static class ServerHost
     // link names its source and item (Web/LinkImportOps.cs), so neither has a download of its own.
     internal static async Task<IResult> DownloadResultAsync(int source, WallpaperResult result, bool apply, bool oneOff, CancellationToken ct)
     {
-        if (source < 0 || source >= Providers.Length) return Results.BadRequest("bad source");
+        if (BrowseSources.At(source) is not { } src) return Results.BadRequest("bad source");
         // a Workshop item the download mode can't fetch now (WorkshopDownloader.Blocked; a one-off's route): 400 {error}
         // before anything reaches Steam. A WE-local folder's item (a path, not a page) only imports from disk.
         // Guard: test-steam-signin.sh § 2 (one-off)
@@ -207,10 +198,10 @@ public static class ServerHost
             && (oneOff ? WorkshopDownloader.OneOffRouteFor(SettingsService.Load()).Missing
                 : WorkshopDownloader.Blocked(SettingsService.Load(), WorkshopDownloader.WorkshopAction.Download)) is { } refused)
             return Results.Json(new { error = refused }, statusCode: 400);
-        var detail = await Providers[source].GetDetailAsync(result);
+        var detail = await src.GetDetailAsync(result);
         LibraryItem item;
         try { item = await AppOps.DownloadAsync(detail, result.ThumbnailUrl, result.PageUrl, ct, result.AnimatedThumbnailUrl, oneOff,
-            DownloadLibrary(source)); }
+            src.Library); }
         // Skip / Stop in the Steam to-do: not a failure — the card leaves its download with "Skipped" (.claude/rules/backend/sources-steam.md § Workshop downloads)
         catch (WorkshopDownloader.SkippedException e) { return Results.Json(new { skipped = true, message = e.Message }); }
         if (apply)
@@ -242,7 +233,7 @@ public static class ServerHost
     // GET /sources: every Browse source in pill order with its traits. Guard: scraper-selftest "sources: what /sources answers, …"
     internal static IEnumerable<object> SourcesAnswer(AppSettings s)
     {
-        return Providers.Select((p, i) => new
+        return BrowseSources.All.Select((p, i) => new
         {
             index = i, name = p.Name,
             supportsSearch = p.SupportsSearch, supportsPagination = p.SupportsPagination,
@@ -252,12 +243,6 @@ public static class ServerHost
             available = p.AvailableWith(s),
         });
     }
-
-    // the library folder a /download of this source's result lands in. Guard: scraper-selftest "sources: where each one's downloads land"
-    internal static string? DownloadLibrary(int source) => Providers[source].Library;
-
-    // the Browse source of this name (IBrowseSource.Name), -1 = none
-    internal static int SourceIndex(string name) => Array.FindIndex(Providers, (p) => p.Name == name);
 
     // Cache an animated gif, trimming a leading fade-from-black (frame 0 black → loop flashes black).
     // Detect the leading black segment with ffmpeg blackdetect, trim from its end, re-encode (palette).
@@ -536,8 +521,7 @@ public static class ServerHost
 
         app.MapPost("/browse", async (BrowseReq r) =>
         {
-            if (r.Source < 0 || r.Source >= Providers.Length) return Results.BadRequest("bad source");
-            var p = Providers[r.Source];
+            if (BrowseSources.At(r.Source) is not { } p) return Results.BadRequest("bad source");
             p.Configure(new SourceAsk(SettingsService.Load(), r.Filter, r.List));
             try { return Results.Json(await p.PageAsync(r.Page <= 0 ? 1 : r.Page, r.Query)); }
             // Steam asked us to slow down (SteamGate): say when to retry — nothing more was sent
@@ -546,9 +530,9 @@ public static class ServerHost
 
         app.MapPost("/detail", async (DetailReq r) =>
         {
-            if (r.Source < 0 || r.Source >= Providers.Length) return Results.BadRequest("bad source");
-            Providers[r.Source].Configure(new SourceAsk(SettingsService.Load(), Browse: false));
-            return Results.Json(await Providers[r.Source].GetDetailAsync(r.Result));
+            if (BrowseSources.At(r.Source) is not { } p) return Results.BadRequest("bad source");
+            p.Configure(new SourceAsk(SettingsService.Load(), Browse: false));
+            return Results.Json(await p.GetDetailAsync(r.Result));
         });
 
         // ---- settings / themes ------------------------------------------------------------

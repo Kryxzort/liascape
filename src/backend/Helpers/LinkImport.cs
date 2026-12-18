@@ -2,6 +2,7 @@ using System;
 using System.Linq;
 using System.Net;
 using System.Text.RegularExpressions;
+using Liascape.Services;
 
 namespace Liascape.Helpers;
 
@@ -27,15 +28,6 @@ public static partial class LinkImport
     static readonly string[] VideoExts = [.. FolderScanner.VideoExts];
     static readonly string[] PictureExts = [.. ImportService.ImageExtensions];
 
-    // the web sources' sites: host (without www.) → the source's name, its page address prefix, whether a page has one
-    // path segment (motionbgs, desktophut: /<slug>) or two (moewalls: /<category>/<slug>/), and the first segment of the site's
-    // own download links (motionbgs' /dl/4k/18, what its page's download button holds), which are files, not pages
-    static readonly (string Host, string Source, string Site, string Label, int Segments, bool Slash, string? Files)[] Sites =
-    [
-        ("motionbgs.com", "MotionBgs", "https://www.motionbgs.com", "MotionBgs", 1, false, "dl"),
-        ("moewalls.com", "Moewalls", "https://moewalls.com", "MoeWalls", 2, true, null),
-        ("desktophut.com", "Desktophut", "https://www.desktophut.com", "DesktopHut", 1, false, null),
-    ];
     // a site's listing pages, never one wallpaper's: its paging, search, tags and categories
     static readonly string[] Listings = ["page", "search", "category", "tag", "tags", "author", "hx2"];
 
@@ -62,14 +54,16 @@ public static partial class LinkImport
 
         if (MediaOf(segs.LastOrDefault()) is { } media) return new(Kind.Direct, u.AbsoluteUri, Media: media);
 
-        foreach (var site in Sites)
+        // the web sources' sites (WebSource.Links)
+        foreach (var source in BrowseSources.Web)
         {
+            var site = source.Links;
             if (host != site.Host) continue;
             // a download link: the file it answers with decides, like any address without a media name
             if (site.Files != null && segs.Length > 1 && segs[0] == site.Files) return new(Kind.Unknown, u.AbsoluteUri);
             if (segs.Length != site.Segments || segs.Any((x) => Listings.Contains(x.ToLowerInvariant()) || x.Contains(':')))
-                return Refuse($"That {site.Label} page isn't one wallpaper's page.");
-            return new(Kind.Site, site.Site + "/" + string.Join('/', segs) + (site.Slash ? "/" : ""), Source: site.Source);
+                return Refuse($"That {source.Label} page isn't one wallpaper's page.");
+            return new(Kind.Site, site.Site + "/" + string.Join('/', segs) + (site.Slash ? "/" : ""), Source: source.Name);
         }
         // anything else may still be a file a server hands out without a name (a CDN's /v/abc123): the answer's
         // Content-Type decides, and a page there is an unsupported site (LinkImportOps)

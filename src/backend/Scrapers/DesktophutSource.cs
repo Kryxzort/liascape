@@ -14,7 +14,7 @@ namespace Liascape.Scrapers;
 // category (/category/Animated-Wallpapers?page=<n>) and a search (/search/<query>?page=<n>) are the same grid of
 // a.wallpaper-card links; a wallpaper's page has one player whose mp4 is both what the sidebar previews and what a download
 // fetches (the site offers no other file without its own download flow).
-public sealed partial class DesktophutSource() : WebSource("Desktophut", LibraryStore.Desktophut)
+public sealed partial class DesktophutSource() : WebSource("Desktophut", LibraryStore.Desktophut, "DesktopHut", new PageLinks("desktophut.com", Site, 1))
 {
     private const string Site = "https://www.desktophut.com";
 
