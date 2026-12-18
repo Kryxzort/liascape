@@ -1015,6 +1015,12 @@ echo 'class L3 {}' > "$L3/src/l3.cs"; commit_in "$L3" "Add L3" src/l3.cs
 land "$L3" --skip-review "case 7d"
 [ "$(steps | sed 's/matrix.*//')" = "npm ui ui backend rules " ] && ok "a missing node_modules runs npm ci" || bad "no node_modules: exit $code, steps $(steps): $out"
 unset LAND_AGENT_NPM_CMD
+# the default npm command, run where install_packages runs it (inside app/ui), finds the lock wrapper
+NW=$T/npm-wt; mkdir -p "$NW/scripts" "$NW/app/ui"
+printf '#!/usr/bin/env bash\necho "locked: $*"\n' > "$NW/scripts/test-lock.sh"
+ndflt=$(grep -m1 '^npm_cmd=' "$ROOT/scripts/land-agent.sh")
+nout=$(cd "$NW/app/ui" && wt=$NW devsh="" && unset LAND_AGENT_NPM_CMD && eval "$ndflt" && bash -c "${npm_cmd/npm ci/true npm ci}" 2>&1)
+grep -q '^locked: true npm ci' <<<"$nout" && ok "the default npm ci finds the lock wrapper from inside app/ui" || bad "default npm ci from app/ui: $nout"
 
 # ---- 8. safety: no stash, add -A, commit -a, force push, rm -rf in the script ----
 grep -nE 'git[^|;&]* (stash|add +(-A|--all|\.)( |$)|commit +-a|push[^|;&]*(-f|--force))|rm -rf' "$ROOT/scripts/land-agent.sh" \

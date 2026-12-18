@@ -250,7 +250,9 @@ docs_only() {
   done < <(git -C "$wt" diff --name-only "$(git -C "$wt" merge-base HEAD "$branch")" HEAD)
 }
 if command -v nix >/dev/null 2>&1 && [ -f "$root/flake.nix" ]; then devsh="env -u LD_LIBRARY_PATH nix develop -c"; else devsh=""; fi
-npm_cmd=${LAND_AGENT_NPM_CMD:-"bash scripts/test-lock.sh $devsh npm ci --no-audit --no-fund"}
+# npm ci runs inside app/ui or app/shell (install_packages): name the lock wrapper by the worktree's absolute path,
+# a relative scripts/test-lock.sh is not found there. Guard: scripts/test-land-agent.sh § 7d
+npm_cmd=${LAND_AGENT_NPM_CMD:-"bash $(printf '%q' "$wt")/scripts/test-lock.sh $devsh npm ci --no-audit --no-fund"}
 ui_cmd=${LAND_AGENT_UI_CMD:-"bash scripts/test-lock.sh $devsh bash -c 'cd app/ui && npm run build && npm run lint'"}
 # No build server: VBCSCompiler / an MSBuild node outlive the build and keep the caller's open fds (a `flock` around the
 # landing), so the next landing waits on a lock nothing uses. Guard: scripts/test-land-agent.sh § 7c
