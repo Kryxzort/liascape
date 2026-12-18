@@ -190,6 +190,9 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
          Windows: the owner starts a session there and a Claude session drives the editor. Write the spec (each toggle,
          its region, how it is captured) before that session.
        - Check LWE's logic per row against the decompiled WE; fix what differs, starting with puppets.
+       - Gap row E7 (`g_EffectModelViewProjectionMatrix`): a WE capture of 3042865984 with the pointer held off the
+         canvas centre (`scripts/dev/we-ref-capture.sh`, Proton), so its camera parallax moves the refracting compose
+         layer; then the fork patch that gives each effect pass the layer's screen matrix, checked against that capture.
        - Sound a script starts: 2922240701 (every sound object `startsilent`, its radio started by a user property
          and by track clicks) against WE — the delay from the property to the first sample, track after track,
          stop, and the wallpaper's volume and auto-mute on it. The scenes with some sounds started by a click:
