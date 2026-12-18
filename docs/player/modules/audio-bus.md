@@ -140,6 +140,8 @@ SCHED_OTHER for its whole life and lose cycles under load. `audio/rt.rs` polls t
 second and asks rtkit (`MakeThreadRealtimeWithPID`, priority capped by `MaxRealtimePriority`, after lowering
 `RLIMIT_RTTIME` to `RTTimeUSecMax`) for each thread still SCHED_OTHER: 21 s after it was seen (past the window
 that refused it), then 21 s, 30 s, 60 s, then every 5 min. While any is off, `hello.health.realtime` says so.
+A scene worker's sound is a PipeWire context of the worker's own process: its audio thread runs the same watcher
+over the worker's threads (only once the sound streams to PipeWire), which `hello.health.realtime` doesn't count.
 
 ## Tests
 

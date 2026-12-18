@@ -8632,6 +8632,88 @@ fn a_graph_thread_refused_real_time_asks_rtkit_again() {
     });
 }
 
+/// The graph threads of process `pid` (`data-loop.*`, read off `/proc`): `rr` once every one runs
+/// real-time, `other` while any doesn't, `None` before the first starts.
+fn graph_policy_of(pid: u32) -> Option<&'static str> {
+    let p = common::pw::data_loop_policies(pid);
+    if p.is_empty() {
+        None
+    } else if p.iter().all(|(_, p)| matches!(*p, "rr" | "fifo")) {
+        Some("rr")
+    } else {
+        Some("other")
+    }
+}
+
+/// Whether to start the scene `id` again because its sound's graph thread (the worker's own
+/// PipeWire stream) runs SCHED_OTHER: rtkit refused it inside a burst the suite made (the worker
+/// asks again only past rtkit's 20 s window), and the scheduler's lost cycles under load would
+/// read as the scene's own silence. Bounded by `common::pw::RT_WAIT` from `since`.
+fn scene_sound_refused_rt(c: &mut Client, id: &str, since: Instant) -> bool {
+    let pid = worker_of(c, id)["pid"].as_u64().expect("the worker's pid") as u32;
+    let policy = common::pw::settled_policy(|| graph_policy_of(pid));
+    common::pw::rt_refused_retry("the scene worker's sound thread", policy, since)
+}
+
+/// A scene whose sound starts inside an rtkit burst (a session login, a playlist's switches)
+/// gets its stream's graph thread refused by the worker's `module-rt` (`nofail`: silently
+/// SCHED_OTHER), like the player's own. The worker asks rtkit again once the burst window is
+/// over, so the scene's sound doesn't lose cycles under load for its whole life — read off
+/// `/proc`, not off the worker's word. The flood refuses the whole user's requests for one 20 s
+/// window (the desktop's too): it runs only until the worker's refusal is seen.
+#[test]
+fn a_scene_workers_sound_thread_refused_real_time_asks_rtkit_again() {
+    let Some((serial, root, pw)) = private_pw() else {
+        return;
+    };
+    let srv = scene_audio_serve(&pw, root, serial);
+    let mut c = srv.client();
+    // At most 12 s of flooding: rtkit's window is 20 s, so the next test starts unflooded.
+    let Some(mut flood) = common::pw::RtkitFlood::start(Duration::from_secs(12)) else {
+        println!("SKIP: no rtkit on the system bus");
+        return;
+    };
+    wait_for(Duration::from_secs(5), "rtkit refusing the flood", || {
+        (flood.refused() > 0).then_some(())
+    });
+    let started = Instant::now();
+    let id = playing_tone_scene(&mut c, "api-worker-rt", 1000.0);
+    let pid = worker_of(&mut c, &id)["pid"].as_u64().expect("the worker's pid") as u32;
+    let threads = common::pw::settled_policy(|| graph_policy_of(pid));
+    flood.stop();
+    assert_eq!(
+        threads,
+        Some("other"),
+        "the flood didn't keep rtkit from granting the worker's sound thread ({:?}): the test \
+         proved nothing",
+        common::pw::data_loop_policies(pid)
+    );
+    let rt = loop {
+        if graph_policy_of(pid) == Some("rr") {
+            break Some(common::pw::data_loop_policies(pid));
+        }
+        if started.elapsed() > Duration::from_secs(75) {
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    };
+    println!(
+        "the worker's graph threads after {:.1} s: {rt:?}",
+        started.elapsed().as_secs_f64()
+    );
+    assert!(
+        rt.is_some(),
+        "the scene worker's sound thread still runs SCHED_OTHER {:.0} s after rtkit refused it \
+         ({:?}): it never asked again",
+        started.elapsed().as_secs_f64(),
+        common::pw::data_loop_policies(pid)
+    );
+    assert!(
+        bus_db(&mut c, 200.0) > -26.0,
+        "the tone still on the bus once real-time"
+    );
+}
+
 /// The bus meter's 1 ms samples `[t_ms, dB]` over `[from, to)` (t_mono_ms).
 fn meter_samples(c: &mut Client, from: f64, to: f64) -> Vec<(f64, f64)> {
     // An unavailable meter (the bus reconnecting) reads as nothing captured.
@@ -9080,11 +9162,23 @@ function shuffleArray(a)
 }
 "#;
 
-/// The power mean (dB) of the bus over `[from, to)` ms of the bus clock, in `bin` ms bins.
-fn bus_bins(c: &mut Client, from: f64, to: f64, bin: usize) -> Vec<f64> {
-    meter_samples(c, from, to)
-        .chunks(bin)
-        .map(power_mean_db)
+/// The power mean (dB) of the bus over `[from, to)` ms of the bus clock in `bin` ms bins, each
+/// with its count of 1 ms samples. Binned by the samples' times, never by their count: the
+/// meter's window takes both ends and its stamps follow the graph's buffers, so 4 s can hold
+/// 4001 samples, and counted bins then end in a stray ninth.
+fn bus_bins(c: &mut Client, from: f64, to: f64, bin: f64) -> Vec<(f64, usize)> {
+    let s = meter_samples(c, from, to);
+    let n = ((to - from) / bin).round() as usize;
+    (0..n)
+        .map(|k| {
+            let lo = from + k as f64 * bin;
+            let b: Vec<(f64, f64)> = s
+                .iter()
+                .filter(|p| p.0 >= lo && p.0 < lo + bin)
+                .copied()
+                .collect();
+            (power_mean_db(&b), b.len())
+        })
         .collect()
 }
 
@@ -9121,48 +9215,59 @@ fn a_scene_whose_sounds_all_start_silent_plays_what_its_script_starts() {
             (get(c, &format!("{id}.ready"))["result"]["value"] == json!(true)).then_some(())
         })
     };
-    // Loaded with the radio off (its default): no sound object has played, no stream.
-    let id = create_src(&mut c, json!({"kind": "scene", "path": s(&dir)}));
-    show_all(&mut c, &id);
-    ready(&mut c, &id);
-    std::thread::sleep(Duration::from_millis(500));
-    assert_eq!(has_audio(&mut c, &id), json!(false), "nothing has played yet");
-    let now = bus_now(&mut c);
-    let window = meter_samples(&mut c, now - 300.0, now);
-    assert!(!window.is_empty(), "the meter captured the bus");
-    let quiet = power_mean_db(&window);
-    assert!(quiet < -90.0, "silent while the radio is off: {quiet}");
-    // Liascape's volume lowered while nothing plays, then the user's settings: radio on.
-    c.ok(
-        "set",
-        json!({"path": format!("{id}.gain.user"), "value": -20.0}),
-    );
-    let t0 = bus_now(&mut c);
-    c.ok(
-        "set",
-        json!({"path": format!("{id}.scene_props"),
-               "value": {"radio": true, "radio_shuffle": true, "style_preset": "preset100"}}),
-    );
-    wait_for(Duration::from_secs(5), "the radio on the bus", || {
-        (bus_db(&mut c, 100.0) > -60.0).then_some(())
-    });
-    std::thread::sleep(Duration::from_millis(400));
-    let now = bus_now(&mut c);
-    let since = meter_samples(&mut c, t0, now);
-    let onset = since.iter().map(|s| s.1).fold(-200.0, f64::max);
-    let delay = since.iter().find(|s| s.1 > -60.0).map(|s| s.0 - t0).unwrap();
-    let low = bus_db(&mut c, 300.0);
-    println!(
-        "radio on after the load at gain.user −20: first sound {delay:.0} ms after the set, {low:.1} dB \
-         (loudest 1 ms block since {onset:.1}); worker audio {}",
-        worker_of(&mut c, &id)["audio"]
-    );
-    assert_eq!(has_audio(&mut c, &id), json!(true), "has_audio once it plays");
-    assert!((low + 43.0).abs() < 3.0, "the gain set before it played: {low}");
-    assert!(onset < -36.0, "never louder than its gain, from the first sample: {onset}");
-    // WE starts it on the frame that runs applyUserProperties; here the stream opens then too
-    // (a PipeWire stream and the gain's round trip: tens of ms).
-    assert!(delay < 400.0, "the radio starts as the property is set: {delay:.0} ms");
+    // Each scene is judged only once its sound's graph thread runs real-time: a fresh one for
+    // each refusal, within `common::pw::RT_WAIT` (`scene_sound_refused_rt`).
+    let since = Instant::now();
+    let id = loop {
+        // Loaded with the radio off (its default): no sound object has played, no stream.
+        let id = create_src(&mut c, json!({"kind": "scene", "path": s(&dir)}));
+        show_all(&mut c, &id);
+        ready(&mut c, &id);
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(has_audio(&mut c, &id), json!(false), "nothing has played yet");
+        let now = bus_now(&mut c);
+        let window = meter_samples(&mut c, now - 300.0, now);
+        assert!(!window.is_empty(), "the meter captured the bus");
+        let quiet = power_mean_db(&window);
+        assert!(quiet < -90.0, "silent while the radio is off: {quiet}");
+        // Liascape's volume lowered while nothing plays, then the user's settings: radio on.
+        c.ok(
+            "set",
+            json!({"path": format!("{id}.gain.user"), "value": -20.0}),
+        );
+        let t0 = bus_now(&mut c);
+        c.ok(
+            "set",
+            json!({"path": format!("{id}.scene_props"),
+                   "value": {"radio": true, "radio_shuffle": true, "style_preset": "preset100"}}),
+        );
+        wait_for(Duration::from_secs(5), "the radio on the bus", || {
+            (bus_db(&mut c, 100.0) > -60.0).then_some(())
+        });
+        std::thread::sleep(Duration::from_millis(400));
+        let now = bus_now(&mut c);
+        let heard = meter_samples(&mut c, t0, now);
+        let onset = heard.iter().map(|s| s.1).fold(-200.0, f64::max);
+        let delay = heard.iter().find(|s| s.1 > -60.0).map(|s| s.0 - t0).unwrap();
+        let low = bus_db(&mut c, 300.0);
+        println!(
+            "radio on after the load at gain.user −20: first sound {delay:.0} ms after the set, {low:.1} dB \
+             (loudest 1 ms block since {onset:.1}); worker audio {}",
+            worker_of(&mut c, &id)["audio"]
+        );
+        if scene_sound_refused_rt(&mut c, &id, since) {
+            c.ok("destroy", json!({"id": id}));
+            std::thread::sleep(Duration::from_millis(300));
+            continue;
+        }
+        assert_eq!(has_audio(&mut c, &id), json!(true), "has_audio once it plays");
+        assert!((low + 43.0).abs() < 3.0, "the gain set before it played: {low}");
+        assert!(onset < -36.0, "never louder than its gain, from the first sample: {onset}");
+        // WE starts it on the frame that runs applyUserProperties; here the stream opens then too
+        // (a PipeWire stream and the gain's round trip: tens of ms).
+        assert!(delay < 400.0, "the radio starts as the property is set: {delay:.0} ms");
+        break id;
+    };
     c.ok(
         "set",
         json!({"path": format!("{id}.gain.user"), "value": 0.0}),
@@ -9171,12 +9276,14 @@ fn a_scene_whose_sounds_all_start_silent_plays_what_its_script_starts() {
     std::thread::sleep(Duration::from_millis(100));
     let t1 = bus_now(&mut c);
     std::thread::sleep(Duration::from_millis(4200));
-    let bins = bus_bins(&mut c, t1, t1 + 4000.0, 500);
+    let bins = bus_bins(&mut c, t1, t1 + 4000.0, 500.0);
     println!(
-        "4 s of the radio at gain.user 0 (500 ms bins): {:?}",
-        bins.iter().map(|b| (b * 10.0).round() / 10.0).collect::<Vec<_>>()
+        "4 s of the radio at gain.user 0 (500 ms bins, 1 ms samples): {:?}",
+        bins.iter().map(|b| ((b.0 * 10.0).round() / 10.0, b.1)).collect::<Vec<_>>()
     );
-    assert_eq!(bins.len(), 8, "the meter covered 4 s: {bins:?}");
+    let covered: usize = bins.iter().map(|b| b.1).sum();
+    assert!(covered > 3500, "the meter covered 4 s: {covered} samples, {bins:?}");
+    let bins: Vec<f64> = bins.iter().map(|b| b.0).collect();
     assert!(
         bins.iter().all(|b| (b + 23.0).abs() < 3.0),
         "the radio plays track after track at the tone's level: {bins:?}"
@@ -9196,21 +9303,30 @@ fn a_scene_whose_sounds_all_start_silent_plays_what_its_script_starts() {
     c.ok("destroy", json!({"id": id}));
     std::thread::sleep(Duration::from_millis(300));
     // The radio on from the load: the script's first tick plays it.
-    let id = create_src(
-        &mut c,
-        json!({"kind": "scene", "path": s(&dir), "scene_props":
-               {"radio": true, "radio_shuffle": true, "style_preset": "preset100"}}),
-    );
-    show_all(&mut c, &id);
-    ready(&mut c, &id);
-    wait_for(Duration::from_secs(5), "the radio on the bus", || {
-        (bus_db(&mut c, 100.0) > -30.0).then_some(())
-    });
-    std::thread::sleep(Duration::from_millis(400));
-    let full = bus_db(&mut c, 300.0);
-    println!("radio on at the load: {full:.1} dB");
-    assert_eq!(has_audio(&mut c, &id), json!(true));
-    assert!((full + 23.0).abs() < 3.0, "{full}");
+    let since = Instant::now();
+    loop {
+        let id = create_src(
+            &mut c,
+            json!({"kind": "scene", "path": s(&dir), "scene_props":
+                   {"radio": true, "radio_shuffle": true, "style_preset": "preset100"}}),
+        );
+        show_all(&mut c, &id);
+        ready(&mut c, &id);
+        wait_for(Duration::from_secs(5), "the radio on the bus", || {
+            (bus_db(&mut c, 100.0) > -30.0).then_some(())
+        });
+        std::thread::sleep(Duration::from_millis(400));
+        let full = bus_db(&mut c, 300.0);
+        println!("radio on at the load: {full:.1} dB");
+        if scene_sound_refused_rt(&mut c, &id, since) {
+            c.ok("destroy", json!({"id": id}));
+            std::thread::sleep(Duration::from_millis(300));
+            continue;
+        }
+        assert_eq!(has_audio(&mut c, &id), json!(true));
+        assert!((full + 23.0).abs() < 3.0, "{full}");
+        break;
+    }
 }
 
 /// The radio turned on at once after the scene is applied, and 100 ms, 500 ms, 2 s and 10 s after

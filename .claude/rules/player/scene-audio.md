@@ -20,7 +20,8 @@ loudness store: `.claude/rules/backend/library.md` § Loudness. How it works: `d
   install on the compositor's `Gain`, `Renderer::watch_sound`); a soundless scene has none.
   Guards: `tests/scene.rs::audio_thread_only_for_a_scene_with_sound`, `tests/api.rs::a_scene_whose_sounds_all_start_silent_plays_what_its_script_starts`, `a_radio_turned_on_right_after_the_scene_is_applied_is_heard_at_once`.
 - Run the process callback with `RT_PROCESS`; the callback owns the `Dsp` and the main loop never locks it
-  while streaming (`try_lock` only). Guard: `tests/api.rs::scene_gain_ramp_reaches_the_bus`.
+  while streaming (`try_lock` only). Guard: `tests/api.rs::scene_gain_ramp_reaches_the_bus`. A stream thread rtkit
+  refused is asked for again by the worker's own `RtWatch` ([audio-bus.md](audio-bus.md) § Real-time graph threads).
 - Make the stream an async node (`node.async`) and leave the graph cleanly before exit (deactivate,
   settle, disconnect, all within `STOP_GRACE`). Stop pulling audio before `wp_context_destroy`. Guards:
   `tests/api.rs::scene_worker_exit_never_skips_bus_cycles`, `bus_producers_link_asynchronously`.

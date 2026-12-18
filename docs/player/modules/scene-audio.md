@@ -28,8 +28,12 @@ from its first sample.
 
 **Why RT:** at a 64-frame quantum (1.33 ms per cycle) a normal-priority callback scheduled late under load misses
 cycles: one quantum of silence on the bus at random times, `pw-top` ERR on the scene stream only. mpv's AO already
-used `RT_PROCESS`. The callback owns the `Dsp`; the main loop never locks it while streaming (no priority inversion),
-the envelope and loudness segments leave through a `try_lock` outbox, `AudioFlowing` and the level are atomics.
+used `RT_PROCESS`. `module-rt` asks rtkit once as the stream's thread starts, and rtkit refuses a user past 25
+requests in 20 s: a scene whose sound started inside such a burst (a login, a playlist's switches) would run
+SCHED_OTHER for its whole life, its track changes stretched by hundreds of ms of silence under load. The audio thread
+starts `audio::rt::RtWatch` with the stream, which asks again past the window. The callback owns the `Dsp`; the
+main loop never locks it while streaming (no priority inversion), the envelope and loudness segments leave through
+a `try_lock` outbox, `AudioFlowing` and the level are atomics.
 
 ## Signal path per buffer (`audio::Dsp`)
 

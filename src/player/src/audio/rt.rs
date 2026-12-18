@@ -1,6 +1,7 @@
 //! Real-time scheduling for the player's PipeWire graph threads (`lia-rt`).
 //!
-//! Every PipeWire context in this process (the bus's, each mpv AO's) runs its graph on a
+//! Every PipeWire context in this process (the bus's, each mpv AO's; in a scene worker, its
+//! sound's stream, whose audio thread starts a watcher of its own) runs its graph on a
 //! `data-loop.*` thread, which libpipewire's `module-rt` asks rtkit to make real-time once, as
 //! the thread starts. `module-rt` is loaded `nofail`, and rtkit refuses a user's requests past
 //! 25 in 20 s (`actions-per-burst-max` / `actions-burst-sec`: a session login, many graph clients
@@ -13,7 +14,8 @@
 //! `MakeThreadRealtimeWithPID` on the [`BACKOFF`] ladder: first past the burst window that
 //! refused it, a few more times, then every few minutes, until it is granted or gone. One request
 //! per refused thread per step, so the retries can never make a burst themselves.
-//! Guard: `src/player/tests/api.rs` `a_graph_thread_refused_real_time_asks_rtkit_again`.
+//! Guards: `src/player/tests/api.rs` `a_graph_thread_refused_real_time_asks_rtkit_again`,
+//! `a_scene_workers_sound_thread_refused_real_time_asks_rtkit_again`.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, mpsc};

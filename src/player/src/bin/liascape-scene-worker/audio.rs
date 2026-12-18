@@ -46,6 +46,7 @@ use std::time::{Duration, Instant};
 use liascape_player::audio::bus::{APP_NAME, MEDIA_ROLE, SINK_NAME};
 use liascape_player::audio::loudness::{Segment, SegmentMeter};
 use liascape_player::audio::meter::{BlockMeter, mono_ns};
+use liascape_player::audio::rt::RtWatch;
 use liascape_player::units::SILENT_DB;
 use liascape_player::worker::proto::{self, AudioRoute, FromWorker, ToWorker};
 use pipewire as pw;
@@ -564,6 +565,12 @@ fn run(ctl: Arc<Control>, sock: OwnedFd) {
     pw::init();
     // Kept across streams and routes (the gate's and the gain's state continue).
     let dsp = Arc::new(Mutex::new(Dsp::new()));
+    // `module-rt` makes the stream's graph thread real-time once, as it starts; one started
+    // inside an rtkit burst (a login, a playlist's switches) would stay SCHED_OTHER for the
+    // scene's whole life and drop its sound under load. The watcher asks again past the burst
+    // for this process's threads, as the compositor's does for its own.
+    // Guard: `tests/api.rs::a_scene_workers_sound_thread_refused_real_time_asks_rtkit_again`.
+    let mut rt: Option<RtWatch> = None;
     // Started once the scene's sound is installed (`Renderer::install_audio`): a scene
     // without sound has no audio thread, no stream and no timer at all.
     loop {
@@ -571,6 +578,9 @@ fn run(ctl: Arc<Control>, sock: OwnedFd) {
         match route {
             AudioRoute::Null => run_null(&ctl, &dsp, &sock, rgen, true, None),
             AudioRoute::Default | AudioRoute::Device(_) => {
+                if rt.is_none() {
+                    rt = RtWatch::start();
+                }
                 let target = match &route {
                     AudioRoute::Device(d) => {
                         Some(d.strip_prefix("pipewire/").unwrap_or(d).to_string())

@@ -59,10 +59,10 @@ probe recipes: `docs/player/debugging.md`.
   anchor excuses no later run. Judge the rest of that run as any other.
   Guard: `src/player/tests/api.rs` `only_a_hole_at_a_cycle_the_profiler_names_is_excused`.
 - Recording tests need the private PipeWire with `module-rt` (`src/player/tests/common/pw.rs`): a non-RT data thread
-  skips cycles on its own. rtkit refuses bursts the suite itself makes, so a refused daemon or player is started again
-  (`common::pw::RT_WAIT`) and a recording test calls `require_rt_graph` before it records. `pw-record` handles its
-  cycles on its main thread, which `module-rt` leaves SCHED_OTHER: at quantum 64 it loses cycles under load
-  (`src/player/tests/api.rs` `record_sink_rt` asks rtkit for it, again within `RT_WAIT` when the burst budget is spent;
+  skips cycles on its own. rtkit refuses bursts the suite itself makes, so a refused daemon, player or scene worker is
+  started again (`common::pw::RT_WAIT`; a scene: `tests/api.rs` `scene_sound_refused_rt`) and a recording test calls
+  `require_rt_graph` before it records. `pw-record` handles its cycles on its main thread, which `module-rt` leaves
+  SCHED_OTHER: at quantum 64 it loses cycles under load (`src/player/tests/api.rs` `record_sink_rt` asks rtkit for it, again within `RT_WAIT` when the burst budget is spent;
   `lost_cycles` reads each node's count, taken before the recorder stops). A recording test's verdict stays on its
   runs of exact silence; one whose sound plays before the recorder is real-time scores only the runs after that point,
   all of them when it never got there (`promoted_runs`, guard
@@ -72,12 +72,14 @@ probe recipes: `docs/player/debugging.md`.
 
 ## Real-time graph threads (`src/player/src/audio/rt.rs`)
 - `module-rt` is `nofail` and rtkit refuses a user's requests past 25 in 20 s, so `RtWatch` (thread `lia-rt`, started by
-  `Audio::start` whenever sources play through PipeWire) re-asks rtkit for every `data-loop.*` thread still SCHED_OTHER
-  after `SETTLE`, on the `BACKOFF` ladder (first past the 20 s window, then every 5 min), one request per thread per
-  step — never faster, or the retries make a burst themselves. Set `RLIMIT_RTTIME` ≤ rtkit's `RTTimeUSecMax` first.
+  `Audio::start` whenever sources play through PipeWire, and by a scene worker's audio thread once its sound streams to
+  PipeWire) re-asks rtkit for every `data-loop.*` thread of its process still SCHED_OTHER after `SETTLE`, on the
+  `BACKOFF` ladder (first past the 20 s window, then every 5 min), one request per thread per step — never faster, or
+  the retries make a burst themselves. Set `RLIMIT_RTTIME` ≤ rtkit's `RTTimeUSecMax` first.
 - Report it in `hello.health.realtime` (`ok: false`, `state: "off"` while any thread is refused) and the `bus` probe's
   `realtime`; the meter's `callback_policy` is read live. Guard `src/player/tests/api.rs`
-  `a_graph_thread_refused_real_time_asks_rtkit_again` (uses up the rtkit budget with `common::pw::RtkitFlood`).
+  `a_graph_thread_refused_real_time_asks_rtkit_again`, `a_scene_workers_sound_thread_refused_real_time_asks_rtkit_again`
+  (both use up the rtkit budget with `common::pw::RtkitFlood`).
 
 ## Meter (`src/player/src/audio/meter.rs`)
 - The capture callback runs on PipeWire's RT data thread (`RT_PROCESS`), never blocks or allocates (`try_lock`,

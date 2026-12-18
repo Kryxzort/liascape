@@ -432,6 +432,13 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       `volumetric_lights_glow` (a point light's volume doesn't glow white at its centre) and `animation_layer_api` (a
       layer's animation API leaves its square off x 6..9; its `thisObject` and `ended` checks fail first). Find the
       cause: a core regression, or the tests' expectations against this machine's driver.
+- [ ] Say when a scene's sound runs without real-time priority: a scene worker whose sound thread rtkit refused (a
+      login, a playlist's switches) asks again past the burst, but until then its sound can drop out under load and
+      nothing tells: `hello.health.realtime` and the `bus` / `workers` probes count only the compositor's own threads.
+- [ ] The other scene-sound tests that judge timing or level (the 400 ms of
+      `a_radio_turned_on_right_after_the_scene_is_applied_is_heard_at_once`, the scene recording tests) don't check that the worker's sound thread got real-time: when the suite has
+      spent rtkit's budget they judge a SCHED_OTHER stream under load, as the radio test did. Start a refused scene again
+      the way it does (`tests/api.rs` `scene_sound_refused_rt`).
 - [ ] Rename the rotation's code identifiers to the UI's labels (`IntervalSeconds` in `Models/CustomPlaylist.cs` and
       the settings → switch-every / minimum play time, …).
 - [ ] Explicit sync back on NVIDIA once egl-wayland2 > 1.0.2 ships: 1.0.2 leaks one queued `wl_buffer.release` per
