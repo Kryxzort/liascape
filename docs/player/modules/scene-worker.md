@@ -26,12 +26,12 @@ States: `Starting` (no `Hello`) → `Running` → on a crash `Restarting {attemp
 restarts; `waitpid` runs every poll only once the worker is ending, else every `REAP_CHECK` (100 ms).
 
 - **Spawn** is `posix_spawn` (`CLONE_VM|CLONE_VFORK`: no page-table copy, but the caller waits for the child's
-  `execve`, 0.2–0.7 ms): a scene's first start runs on the loop, a crash restart's on `lia-worker-spawn`, so the reaping
-  tick carries no spawn (never exits: `PR_SET_PDEATHSIG` fires with its spawning thread; pool threads exit when idle).
-  `poll` emits `Restarted` once the start is done (an eventfd in the host's epoll wakes the caller) and returns before
-  reading the new worker, so the resume position is set before its `Hello`. The child gets the socket at fd 3,
-  stdout+stderr on one pipe (the log tail), stdin `/dev/null`; the parent's copies are renumbered ≥ 10 first so no
-  `dup2` clobbers another and fd 3 never equals its source (an `adddup2(3, 3)` would keep `CLOEXEC`).
+  `execve`, 0.2–0.7 ms): a scene's first start runs on the loop, a crash restart's on `lia-worker-spawn` (a thread that never
+  exits, for `PR_SET_PDEATHSIG`), so the reaping tick carries no spawn. `poll` emits `Restarted` once the start is done (an eventfd in the host's epoll wakes it) and returns before
+  reading the new worker, so the resume position is set before its `Hello`. A start past the hello timeout is tried
+  once more, on a fresh thread if this one is stuck in an `execve`, then `Broken`; never a spawn on the loop. The child gets the socket at fd 3,
+  stdout+stderr on one pipe (the log tail), stdin `/dev/null`; the parent's copies are renumbered ≥ 10 first so no `dup2`
+  overwrites another's source.
 - **`wake_fd()`** is an epoll fd over the current socket and pipe: a dup of the old socket would read EOF forever
   after a restart.
 - **Crash** = socket EOF or the process gone; a process that closed its socket but lives on is SIGKILLed after 1 s.

@@ -894,8 +894,10 @@ fn a_restart_never_spawns_on_the_polling_thread() {
     let spawn_cost = {
         let mut costs = Vec::new();
         for i in 0..9 {
+            // The spec (its temp dir) is made before the clock starts: only the spawn is timed.
+            let spec = stub_spec(&format!("restart-cost-{i}"), "");
             let t = Instant::now();
-            let mut h = WorkerHost::spawn(stub_spec(&format!("restart-cost-{i}"), "")).unwrap();
+            let mut h = WorkerHost::spawn(spec).unwrap();
             costs.push(t.elapsed());
             h.stop();
         }
@@ -954,6 +956,8 @@ fn a_restart_never_spawns_on_the_polling_thread() {
 
 /// Stopping a host while its restart is still being spawned never leaves the new process
 /// behind (it is handed to the reaper, SIGKILLed, however the spawn and the stop interleave).
+/// The two orders, each made certain with a held start: `worker::restart_tests::
+/// stopping_mid_start_leaves_no_process`; here the real interleavings.
 #[test]
 fn stop_during_a_restart_leaves_no_process() {
     let mark = format!("stop-mid-restart-{}", std::process::id());
@@ -968,18 +972,36 @@ fn stop_during_a_restart_leaves_no_process() {
         host.kill_for_restart("test kill");
         // Poll until the exit is seen, then stop at once: the restart is pending or just done.
         let end = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < end {
+        let mut exited = false;
+        while !exited && Instant::now() < end {
             let evs = host.poll(Instant::now());
-            if evs.iter().any(|e| matches!(e, WorkerEvent::Exited { .. })) {
-                break;
-            }
+            exited = evs.iter().any(|e| matches!(e, WorkerEvent::Exited { .. }));
             std::thread::sleep(Duration::from_micros(100));
         }
+        assert!(exited, "round {round}: the killed worker's exit is seen");
         std::thread::sleep(Duration::from_micros(round * 150));
         host.stop();
         assert_eq!(*host.state(), WorkerState::Stopped);
         assert!(host.pid().is_none());
     }
+    // One more restart through the same spawner queue: once it is done, every start queued
+    // before it has run or been dropped, so no stopped host's start can come after the scan.
+    let mut spec = stub_spec("stop-mid-barrier", "");
+    spec.budget.max = 1;
+    let t0 = Instant::now();
+    let mut barrier = WorkerHost::spawn(spec).unwrap();
+    pump(&mut barrier, t0, Duration::from_secs(5), |e| {
+        matches!(e, WorkerEvent::Msg(FromWorker::Hello { .. }, _))
+    });
+    barrier.kill_for_restart("test kill");
+    let evs = pump(&mut barrier, t0, Duration::from_secs(10), |e| {
+        matches!(e, WorkerEvent::Restarted { .. } | WorkerEvent::Broken { .. })
+    });
+    assert!(
+        matches!(evs.last(), Some((_, WorkerEvent::Restarted { .. }))),
+        "{evs:?}"
+    );
+    barrier.stop();
     let end = Instant::now() + STOP_GRACE + Duration::from_secs(3);
     while !marked_pids(&mark).is_empty() && Instant::now() < end {
         std::thread::sleep(Duration::from_millis(20));
@@ -998,9 +1020,15 @@ fn a_restart_that_cannot_spawn_is_broken() {
     spec.bin = copy.clone();
     let t0 = Instant::now();
     let mut host = WorkerHost::spawn(spec).unwrap();
-    pump(&mut host, t0, Duration::from_secs(5), |e| {
+    // The copy runs (its library paths are absolute): a live worker, so the kill below is a
+    // real crash and the restart really finds no binary.
+    let evs = pump(&mut host, t0, Duration::from_secs(5), |e| {
         matches!(e, WorkerEvent::Msg(FromWorker::Hello { .. }, _))
     });
+    assert!(
+        matches!(evs.last(), Some((_, WorkerEvent::Msg(FromWorker::Hello { .. }, _)))),
+        "the copied worker says Hello: {evs:?}"
+    );
     std::fs::remove_file(&copy).unwrap();
     host.kill_for_restart("test kill");
     let evs = pump(&mut host, t0, Duration::from_secs(5), |e| {
@@ -1016,6 +1044,113 @@ fn a_restart_that_cannot_spawn_is_broken() {
     );
     assert!(matches!(host.state(), WorkerState::Broken { .. }));
     assert!(host.pid().is_none());
+}
+
+/// Poll `host` until its restart's start is done but leave it untaken: the spawner's eventfd
+/// wakes the host's epoll set (nothing else is in it while no process is installed).
+fn await_restart_start(host: &mut WorkerHost) -> Instant {
+    let end = Instant::now() + Duration::from_secs(5);
+    let mut exited = false;
+    while !exited && Instant::now() < end {
+        exited = host
+            .poll(Instant::now())
+            .iter()
+            .any(|e| matches!(e, WorkerEvent::Exited { .. }));
+        std::thread::sleep(Duration::from_micros(200));
+    }
+    assert!(exited, "the killed worker's exit is seen");
+    let at = Instant::now();
+    let mut p = libc::pollfd {
+        fd: host.wake_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    assert_eq!(unsafe { libc::poll(&mut p, 1, 5000) }, 1, "the restart's start finished");
+    at
+}
+
+/// A restart's process started while the host stalled (no poll for longer than the hello
+/// timeout) gets a fresh start timeout when the host takes it, as every live worker does after
+/// a host stall: the time the host didn't run isn't the new worker's. Here the new worker is busy
+/// starting, which a poll sees only once it has sampled it twice.
+#[test]
+fn a_restart_taken_after_a_host_stall_gets_a_fresh_start_timeout() {
+    let mut spec = stub_spec("restart-stall", "start_busy_ms:2500");
+    spec.hang_timeout = Duration::from_millis(300);
+    spec.hello_timeout = Duration::from_millis(1000);
+    spec.budget.max = 1;
+    let t0 = Instant::now();
+    let mut host = WorkerHost::spawn(spec).unwrap();
+    let evs = pump(&mut host, t0, Duration::from_secs(8), |e| {
+        matches!(e, WorkerEvent::Msg(FromWorker::Hello { .. }, _) | WorkerEvent::Hung { .. })
+    });
+    assert!(
+        matches!(evs.last(), Some((_, WorkerEvent::Msg(FromWorker::Hello { .. }, _)))),
+        "{evs:?}"
+    );
+    host.kill_for_restart("test kill");
+    let exited = await_restart_start(&mut host);
+    // The host stalls past the hello timeout, still inside the new worker's busy start.
+    std::thread::sleep(Duration::from_millis(1500).saturating_sub(exited.elapsed()));
+    let evs = pump(&mut host, t0, Duration::from_secs(8), |e| {
+        matches!(
+            e,
+            WorkerEvent::Msg(FromWorker::Hello { .. }, _)
+                | WorkerEvent::Hung { .. }
+                | WorkerEvent::Broken { .. }
+        )
+    });
+    assert!(
+        evs.iter().any(|(_, e)| matches!(e, WorkerEvent::Restarted { .. })),
+        "{evs:?}"
+    );
+    assert!(
+        matches!(evs.last(), Some((_, WorkerEvent::Msg(FromWorker::Hello { .. }, _)))),
+        "the restarted worker says Hello, never Hung for the host's stall: {evs:?}"
+    );
+    host.stop();
+}
+
+/// The restart budget counts a restart from when its process started, not from the crash that
+/// asked for it: a start the spawner took long over can't make room for more restarts in the
+/// window than the budget allows. Driven with the poll's own clock: the start is taken 50 s
+/// after the crash, the next crash comes 20 s after that.
+#[test]
+fn a_restart_counts_in_the_budget_from_its_start() {
+    let mut spec = stub_spec("restart-budget", "");
+    spec.budget = RestartBudget {
+        window: Duration::from_secs(60),
+        max: 1,
+    };
+    let t0 = Instant::now();
+    let mut host = WorkerHost::spawn(spec).unwrap();
+    pump(&mut host, t0, Duration::from_secs(5), |e| {
+        matches!(e, WorkerEvent::Msg(FromWorker::Hello { .. }, _))
+    });
+    host.kill_for_restart("test kill");
+    let crash = await_restart_start(&mut host);
+    let evs = host.poll(crash + Duration::from_secs(50));
+    assert!(
+        evs.iter().any(|e| matches!(e, WorkerEvent::Restarted { attempt: 1 })),
+        "{evs:?}"
+    );
+    host.kill_for_restart("test kill");
+    let base = crash + Duration::from_secs(70);
+    let start = Instant::now();
+    let done = |e: &WorkerEvent| matches!(e, WorkerEvent::Broken { .. } | WorkerEvent::Restarted { .. });
+    let mut evs = Vec::new();
+    while start.elapsed() < Duration::from_secs(5) && !evs.iter().any(done) {
+        evs.extend(host.poll(base + start.elapsed()));
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(
+        evs.iter().any(|e| matches!(e, WorkerEvent::Broken { .. })),
+        "the second restart in 60 s of the first one's start is over the budget: {evs:?}"
+    );
+    assert!(
+        !evs.iter().any(|e| matches!(e, WorkerEvent::Restarted { .. })),
+        "{evs:?}"
+    );
 }
 
 #[test]

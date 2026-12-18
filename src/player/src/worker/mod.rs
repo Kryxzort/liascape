@@ -23,6 +23,8 @@ pub mod dmabuf;
 pub mod prewarm;
 pub mod proto;
 pub mod renderer;
+#[cfg(test)]
+mod restart_tests;
 pub mod spare;
 
 use std::collections::VecDeque;
@@ -299,7 +301,16 @@ struct PendingRestart {
 struct Spawning {
     slot: std::sync::Arc<spawner::Slot>,
     rs: PendingRestart,
+    /// When this try was queued, and which try it is (≤ [`SPAWN_TRIES`]).
+    since: Instant,
+    tries: u32,
 }
+
+/// Tries at a restart's process start, each given the spec's hello timeout on the [`spawner`]
+/// thread: one whose `execve` doesn't return in that time is given up and tried once more on a
+/// fresh thread, then the restart fails (`Broken`). Guard:
+/// `worker::restart_tests::a_stalled_start_holds_up_no_other_restart`.
+const SPAWN_TRIES: u32 = 2;
 
 /// One live worker process.
 struct Proc {
@@ -778,11 +789,23 @@ impl WorkerHost {
         true
     }
 
-    /// Spawn on the calling thread (a worker's first start, a replaced load).
+    /// Spawn on the calling thread (a worker's first start).
     fn spawn_proc(&mut self, attempt: u32) -> io::Result<Proc> {
         let np = spawn_process(&self.spawn_input(attempt))?;
-        self.watch(&np)?;
-        Ok(np)
+        self.watched(np)
+    }
+
+    /// `p` with its fds in the host's epoll set; one that can't be watched is killed and
+    /// handed to the reaper (dropping it would leave it running, then a zombie). Guard:
+    /// `worker::restart_tests::a_process_the_host_cannot_watch_is_killed_and_reaped`.
+    fn watched(&self, p: Proc) -> io::Result<Proc> {
+        if let Err(e) = self.watch(&p) {
+            self.forget_fds(&p);
+            unsafe { libc::kill(p.pid, libc::SIGKILL) };
+            reap::hand_off_killed(p.pid, Instant::now());
+            return Err(e);
+        }
+        Ok(p)
     }
 
     /// Everything a spawn needs, owned: a restart's goes to the [`spawner`] thread.
@@ -806,6 +829,10 @@ impl WorkerHost {
     /// Put the new process's socket and output pipe in the host's epoll set.
     fn watch(&self, p: &Proc) -> io::Result<()> {
         epoll_add(self.epoll.as_raw_fd(), p.sock.as_ref().unwrap().as_raw_fd())?;
+        #[cfg(test)]
+        if restart_tests::hooks::with(|h| h.fail_watch.as_deref() == Some(self.spec.id.as_str())) {
+            return Err(io::Error::other("test: the epoll set is full"));
+        }
         epoll_add(self.epoll.as_raw_fd(), p.out.as_ref().unwrap().as_raw_fd())
     }
 
@@ -1227,7 +1254,7 @@ impl WorkerHost {
             uptime: Duration::from_secs_f64(load_ms / 1e3),
             replacement: true,
         };
-        self.start_restart(rs, out);
+        self.start_restart(rs, now, 1, out);
     }
 
     fn reap(&mut self, now: Instant, out: &mut Vec<WorkerEvent>) {
@@ -1333,7 +1360,7 @@ impl WorkerHost {
                     json!({"id": self.spec.id, "attempt": attempt, "prev_pid": rs.prev_pid,
                            "why": rs.how}),
                 );
-                self.start_restart(rs, out);
+                self.start_restart(rs, now, 1, out);
             }
             None => {
                 let reason = format!(
@@ -1347,52 +1374,119 @@ impl WorkerHost {
     }
 
     /// Start the restart's process off this thread ([`spawner`]); the result is taken in a
-    /// later poll ([`take_spawn`](Self::take_spawn)). No spawner thread or eventfd: spawn here.
-    fn start_restart(&mut self, rs: PendingRestart, out: &mut Vec<WorkerEvent>) {
+    /// later poll ([`take_spawn`](Self::take_spawn)). Never spawned here instead: this is the
+    /// compositor's loop, and a start that can't be queued (no eventfd, no thread) fails the
+    /// restart. Guard: `worker::restart_tests::a_restart_that_cannot_be_queued_is_broken_without_a_spawn_here`.
+    fn start_restart(
+        &mut self,
+        rs: PendingRestart,
+        now: Instant,
+        tries: u32,
+        out: &mut Vec<WorkerEvent>,
+    ) {
         let inp = self.spawn_input(rs.attempt);
-        let slot = spawner::Slot::new()
-            .ok()
-            .filter(|s| epoll_add(self.epoll.as_raw_fd(), s.fd()).is_ok());
-        let Some(slot) = slot else {
-            let r = spawn_process(&inp).and_then(|p| self.watch(&p).map(|()| p));
-            self.finish_restart(r, rs, out);
-            return;
-        };
-        match spawner::submit(inp, slot.clone()) {
-            Ok(()) => self.spawning = Some(Spawning { slot, rs }),
-            Err(inp) => {
-                epoll_del(self.epoll.as_raw_fd(), slot.fd());
-                let r = spawn_process(&inp).and_then(|p| self.watch(&p).map(|()| p));
-                self.finish_restart(r, rs, out);
+        let ep = self.epoll.as_raw_fd();
+        let queued = spawner::Slot::new().and_then(|slot| {
+            epoll_add(ep, slot.fd())?;
+            if let Err(e) = spawner::submit(inp, slot.clone()) {
+                epoll_del(ep, slot.fd());
+                return Err(e);
             }
+            Ok(slot)
+        });
+        match queued {
+            Ok(slot) => {
+                self.spawning = Some(Spawning {
+                    slot,
+                    rs,
+                    since: now,
+                    tries,
+                })
+            }
+            Err(e) => self.finish_restart(Err(e), rs, now, out),
         }
     }
 
     /// The pending restart's process, if its start finished: the new `proc_` and `Restarted`
     /// (or `Broken` when it failed). `true` = taken (the caller returns: the new worker's
     /// `Hello` is read in the next poll, after the source handled `Restarted` and set the
-    /// resume position its `Start` carries).
+    /// resume position its `Start` carries). A start overdue is tried again or fails
+    /// ([`SPAWN_TRIES`]).
     fn take_spawn(&mut self, now: Instant, out: &mut Vec<WorkerEvent>) -> bool {
         let Some(sp) = self.spawning.as_ref() else {
             return false;
         };
-        let Some(r) = sp.slot.take() else {
+        if let Some(r) = sp.slot.take() {
+            let Spawning { slot, rs, .. } = self.spawning.take().unwrap();
+            epoll_del(self.epoll.as_raw_fd(), slot.fd());
+            self.install(r, rs, now, out);
+            return true;
+        }
+        let waited = now.saturating_duration_since(sp.since);
+        if waited <= self.spec.hello_timeout {
             // Still starting: nothing to read yet, but the stall clock keeps time.
             self.last_poll = Some(now);
             return false;
-        };
-        let Spawning { slot, rs } = self.spawning.take().unwrap();
+        }
+        let Spawning {
+            slot, rs, tries, ..
+        } = self.spawning.take().unwrap();
         epoll_del(self.epoll.as_raw_fd(), slot.fd());
-        let r = r.and_then(|p| self.watch(&p).map(|()| p));
-        self.finish_restart(r, rs, out);
+        if let Some(p) = slot.abandon() {
+            // It finished between the two looks: take it after all.
+            self.install(Ok(p), rs, now, out);
+            return true;
+        }
+        // Given up: the spawner thread kills it if it ever ends, and drops it unstarted if it
+        // is still queued.
+        log::event(
+            "worker",
+            Level::Warn,
+            "worker.start_overdue",
+            Some(self.corr.clone()),
+            json!({"id": self.spec.id, "attempt": rs.attempt, "try": tries,
+                   "waited_ms": waited.as_secs_f64() * 1e3}),
+        );
         self.last_poll = Some(now);
-        true
+        if tries >= SPAWN_TRIES {
+            let e = io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!(
+                    "its process didn't start within {} ms, {tries} times",
+                    self.spec.hello_timeout.as_millis()
+                ),
+            );
+            self.finish_restart(Err(e), rs, now, out);
+            return true;
+        }
+        // A start stuck in its `execve` holds every start queued behind it: those go to a fresh
+        // thread.
+        spawner::retire_if_stuck(self.spec.hello_timeout);
+        self.start_restart(rs, now, tries + 1, out);
+        !out.is_empty()
+    }
+
+    /// A finished start: watched and installed (`Restarted` / `Replaced`) or `Broken`. The time
+    /// the host didn't poll isn't the new worker's either: a host stall before this poll gives it
+    /// a fresh start timeout, as it does any live worker. Guard:
+    /// `tests/worker.rs::a_restart_taken_after_a_host_stall_gets_a_fresh_start_timeout`.
+    fn install(
+        &mut self,
+        r: io::Result<Proc>,
+        rs: PendingRestart,
+        now: Instant,
+        out: &mut Vec<WorkerEvent>,
+    ) {
+        let r = r.and_then(|p| self.watched(p));
+        self.finish_restart(r, rs, now, out);
+        self.host_stall_grace(now);
     }
 
     fn finish_restart(
         &mut self,
         r: io::Result<Proc>,
         rs: PendingRestart,
+        now: Instant,
         out: &mut Vec<WorkerEvent>,
     ) {
         let PendingRestart {
@@ -1425,6 +1519,13 @@ impl WorkerHost {
             Ok(np) => {
                 self.proc_ = Some(np);
                 self.total_restarts += 1;
+                // The budget counts the restart from its process's start, not from the crash
+                // that admitted it (its entry is the newest: no crash comes while no process
+                // runs), so a slow start can't make room for more restarts in one window.
+                // Guard: `tests/worker.rs::a_restart_counts_in_the_budget_from_its_start`.
+                if let Some(t) = self.history.back_mut() {
+                    *t = now;
+                }
                 self.state = WorkerState::Restarting { attempt };
                 out.push(WorkerEvent::Restarted { attempt });
             }
@@ -1522,13 +1623,15 @@ struct SpawnInput {
 /// of the host (the caller puts the fds in its epoll set), so it may run on any thread that
 /// outlives the worker.
 fn spawn_process(inp: &SpawnInput) -> io::Result<Proc> {
+    #[cfg(test)]
+    restart_tests::hooks::on_spawn(&inp.id);
     let (host_end, child_end) = socketpair()?;
 
     set_nonblocking(host_end.as_raw_fd())?;
     let (out_r, out_w) = pipe()?;
     set_nonblocking(out_r.as_raw_fd())?;
-    // Out of the 0..=3 range the child's dup2s write to, so no action clobbers another
-    // and fd 3 never equals its source (an `adddup2(3, 3)` would keep CLOEXEC set).
+    // Out of the 0..=3 range the child's dup2s write to, so no action overwrites the fd a
+    // later one still reads (fd 1 as `child_end` would be gone before its dup2 to fd 3).
     let child_end = high_fd(child_end)?;
     let out_w = high_fd(out_w)?;
 
@@ -1670,24 +1773,33 @@ fn spawn_process(inp: &SpawnInput) -> io::Result<Proc> {
 /// exiting — a worker's `PR_SET_PDEATHSIG` fires when the thread that spawned it exits
 /// ([the module docs](super)) — runs the starts; the host hears of a finished one through an
 /// eventfd in its own epoll set (so [`WorkerHost::wake_fd`] wakes its caller) and takes it in
-/// its next `poll`. Guards: `tests/worker.rs::a_restart_never_spawns_on_the_polling_thread`,
-/// `stop_during_a_restart_leaves_no_process`, `a_restart_that_cannot_spawn_is_broken`.
+/// its next `poll`. Nothing here makes the host wait: a [`Slot`] hands its result over with an
+/// atomic state, and exactly one side ends a process its host gave up. A thread stuck in an
+/// `execve` is retired ([`retire_if_stuck`]): later starts go to a fresh one, and it parks
+/// forever once its queue is done (its workers live on). Guards:
+/// `tests/worker.rs::a_restart_never_spawns_on_the_polling_thread`,
+/// `stop_during_a_restart_leaves_no_process`, `a_restart_that_cannot_spawn_is_broken`,
+/// `worker::restart_tests::a_restart_starts_on_the_spawner_thread`,
+/// `a_stalled_start_holds_up_no_other_restart`, `stopping_mid_start_leaves_no_process`.
 mod spawner {
     use super::*;
-    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
     use std::sync::mpsc::{Receiver, Sender, channel};
+    use std::sync::{Arc, OnceLock, TryLockError};
 
-    enum State {
-        Pending,
-        Done(io::Result<Proc>),
-        /// The host stopped (or dropped) before the start finished: the thread kills and
-        /// hands the new process to the reaper itself.
-        Abandoned,
-    }
+    const PENDING: u8 = 0;
+    const DONE: u8 = 1;
+    /// The host stopped (or gave the start up) before it finished: the thread drops it
+    /// unstarted, or kills and hands the new process to the reaper itself.
+    const ABANDONED: u8 = 2;
+    const TAKEN: u8 = 3;
 
-    /// One start: its result, and the eventfd that says it came.
+    /// One start: its state, its result, and the eventfd that says it came.
     pub struct Slot {
-        state: Mutex<State>,
+        state: AtomicU8,
+        /// Written by the thread before it publishes `DONE`, read by the host only after it
+        /// saw `DONE`: never held by both, so the host's `try_lock` always gets it.
+        result: Mutex<Option<io::Result<Proc>>>,
         efd: OwnedFd,
     }
 
@@ -1698,7 +1810,8 @@ mod spawner {
                 return Err(io::Error::last_os_error());
             }
             Ok(Arc::new(Slot {
-                state: Mutex::new(State::Pending),
+                state: AtomicU8::new(PENDING),
+                result: Mutex::new(None),
                 efd: unsafe { OwnedFd::from_raw_fd(fd) },
             }))
         }
@@ -1707,82 +1820,133 @@ mod spawner {
             self.efd.as_raw_fd()
         }
 
-        fn lock(&self) -> std::sync::MutexGuard<'_, State> {
-            self.state.lock().unwrap_or_else(|e| e.into_inner())
+        /// The result, by the side that owns it now (never waits).
+        fn result_now(&self) -> Option<io::Result<Proc>> {
+            match self.result.try_lock() {
+                Ok(mut g) => g.take(),
+                Err(TryLockError::Poisoned(e)) => e.into_inner().take(),
+                Err(TryLockError::WouldBlock) => None,
+            }
         }
 
         /// The finished start (`None` while it runs); the eventfd is drained with it.
         pub fn take(&self) -> Option<io::Result<Proc>> {
-            let mut s = self.lock();
-            if !matches!(*s, State::Done(_)) {
-                return None;
-            }
-            let State::Done(r) = std::mem::replace(&mut *s, State::Abandoned) else {
-                return None;
-            };
+            self.state
+                .compare_exchange(DONE, TAKEN, Ordering::AcqRel, Ordering::Acquire)
+                .ok()?;
             let mut n = 0u64;
             unsafe { libc::read(self.fd(), (&mut n as *mut u64).cast(), 8) };
-            Some(r)
+            Some(
+                self.result_now()
+                    .unwrap_or_else(|| Err(io::Error::other("the start's result was lost"))),
+            )
         }
 
-        /// The host is done with this start: a finished process is handed back to stop, a
-        /// running start is killed by the thread when it ends.
+        /// The host is done with this start: a finished process is handed back (to stop or
+        /// take), a running start is killed by the thread when it ends, a queued one is
+        /// never started.
         pub fn abandon(&self) -> Option<Proc> {
-            let mut s = self.lock();
-            match std::mem::replace(&mut *s, State::Abandoned) {
-                State::Done(Ok(p)) => Some(p),
+            match self.state.swap(ABANDONED, Ordering::AcqRel) {
+                DONE => self.result_now().and_then(Result::ok),
                 _ => None,
             }
         }
 
+        fn abandoned(&self) -> bool {
+            self.state.load(Ordering::Acquire) == ABANDONED
+        }
+
         fn finish(&self, r: io::Result<Proc>) {
-            let mut s = self.lock();
-            if matches!(*s, State::Abandoned) {
-                if let Ok(p) = r {
-                    unsafe { libc::kill(p.pid, libc::SIGKILL) };
-                    reap::hand_off_killed(p.pid, Instant::now());
-                }
+            *self.result.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
+            if self
+                .state
+                .compare_exchange(PENDING, DONE, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                let one = 1u64;
+                unsafe { libc::write(self.fd(), (&one as *const u64).cast(), 8) };
                 return;
             }
-            *s = State::Done(r);
-            // Written under the lock: a host that finds `Done` has the byte to drain.
-            let one = 1u64;
-            unsafe { libc::write(self.fd(), (&one as *const u64).cast(), 8) };
+            // Abandoned while it ran: the host never looks again, so this thread ends it.
+            let r = self.result.lock().unwrap_or_else(|e| e.into_inner()).take();
+            if let Some(Ok(p)) = r {
+                unsafe { libc::kill(p.pid, libc::SIGKILL) };
+                reap::hand_off_killed(p.pid, Instant::now());
+            }
         }
     }
 
     type Job = (SpawnInput, Arc<Slot>);
 
-    static TX: Mutex<Option<Sender<Job>>> = Mutex::new(None);
+    /// The thread taking new starts, and since when its current start runs (ms on [`clock`],
+    /// 0 = idle).
+    struct Current {
+        tx: Sender<Job>,
+        busy_since: Arc<AtomicU64>,
+    }
 
-    fn run(rx: Receiver<Job>) {
+    static CURRENT: Mutex<Option<Current>> = Mutex::new(None);
+
+    fn clock(t: Instant) -> u64 {
+        static EPOCH: OnceLock<Instant> = OnceLock::new();
+        t.saturating_duration_since(*EPOCH.get_or_init(Instant::now))
+            .as_millis() as u64
+            + 1
+    }
+
+    fn run(rx: Receiver<Job>, busy_since: Arc<AtomicU64>) {
         for (inp, slot) in rx {
+            if slot.abandoned() {
+                #[cfg(test)]
+                super::restart_tests::hooks::with(|h| h.skipped.push(inp.id.clone()));
+                continue;
+            }
+            busy_since.store(clock(Instant::now()), Ordering::Release);
             let r = spawn_process(&inp);
+            busy_since.store(0, Ordering::Release);
             slot.finish(r);
+        }
+        // Retired, its queue done: never exit, or the workers it started die with it.
+        loop {
+            std::thread::park();
         }
     }
 
-    /// Queue a start; `Err` hands the input back (no thread to run it: the caller spawns itself).
-    pub fn submit(inp: SpawnInput, slot: Arc<Slot>) -> Result<(), SpawnInput> {
-        let mut tx = TX.lock().unwrap_or_else(|e| e.into_inner());
-        if tx.is_none() {
-            let (s, rx) = channel();
-            if std::thread::Builder::new()
+    /// Queue a start (the thread is started on demand); `Err` = no thread to run it.
+    pub fn submit(inp: SpawnInput, slot: Arc<Slot>) -> io::Result<()> {
+        #[cfg(test)]
+        if super::restart_tests::hooks::with(|h| h.fail_submit.as_deref() == Some(inp.id.as_str())) {
+            return Err(io::Error::other("test: no thread to start it on"));
+        }
+        let mut cur = CURRENT.lock().unwrap_or_else(|e| e.into_inner());
+        if cur.is_none() {
+            let (tx, rx) = channel();
+            let busy_since = Arc::new(AtomicU64::new(0));
+            let b = busy_since.clone();
+            std::thread::Builder::new()
                 .name("lia-worker-spawn".into())
-                .spawn(move || run(rx))
-                .is_err()
-            {
-                return Err(inp);
-            }
-            *tx = Some(s);
+                .spawn(move || run(rx, b))?;
+            *cur = Some(Current { tx, busy_since });
         }
-        match tx.as_ref().unwrap().send((inp, slot)) {
-            Ok(()) => Ok(()),
-            Err(e) => {
-                *tx = None;
-                Err(e.0.0)
-            }
+        if cur.as_ref().unwrap().tx.send((inp, slot)).is_err() {
+            *cur = None;
+            return Err(io::Error::other("the worker spawn thread is gone"));
         }
+        Ok(())
+    }
+
+    /// The current thread's start has run longer than `limit` (an `execve` that doesn't
+    /// return): later starts go to a fresh thread. `true` = retired.
+    pub fn retire_if_stuck(limit: Duration) -> bool {
+        let mut cur = CURRENT.lock().unwrap_or_else(|e| e.into_inner());
+        let stuck = cur.as_ref().is_some_and(|c| {
+            let since = c.busy_since.load(Ordering::Acquire);
+            since != 0 && clock(Instant::now()).saturating_sub(since) > limit.as_millis() as u64
+        });
+        if stuck {
+            *cur = None;
+        }
+        stuck
     }
 }
 

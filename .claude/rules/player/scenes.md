@@ -34,8 +34,11 @@ Walkthroughs: `docs/player/modules/scene-worker.md`, `docs/player/modules/scene-
 ## Worker host lifecycle (`worker/mod.rs`)
 - Spawn with `posix_spawn` from a thread that outlives the worker (the loop, or `lia-worker-spawn`, which a crash
   restart uses so its `execve` wait stays out of the loop's tick): `PR_SET_PDEATHSIG` fires when the spawning thread
-  exits, so never spawn from an `lia-open` pool thread. Open scene sources on the loop for the same reason. Guards:
-  `tests/worker.rs::worker_dies_with_its_parent`, `a_restart_never_spawns_on_the_polling_thread`.
+  exits, so never spawn from an `lia-open` pool thread. Open scene sources on the loop for the same reason. Never fall
+  back to a spawn on the loop: a restart whose start can't be queued, or stays overdue, is broken instead. Guards:
+  `tests/worker.rs::worker_dies_with_its_parent`, `a_restart_never_spawns_on_the_polling_thread`,
+  `worker::restart_tests::a_restart_starts_on_the_spawner_thread`,
+  `a_restart_that_cannot_be_queued_is_broken_without_a_spawn_here`, `a_stalled_start_holds_up_no_other_restart`.
 - The worker sets PDEATHSIG first, exits 3 if `getppid()` ≠ `--parent-pid`, then sets soft `RLIMIT_CORE` 1
   (`skip_core_handler`) so a crash never reaches systemd-coredump; `LIASCAPE_SCENE_WORKER_COREDUMP=1` opts out.
   Guard: `tests/api.rs::scene_worker_crashes_skip_the_core_handler`.
