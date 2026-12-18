@@ -26,6 +26,13 @@ Wallpaper Engine (Local), Wallpaper Engine (Workshop). Selectors and URLs: the s
 works (sessions, the one-off and preset-base routes, the favourites cache, the test stand-ins):
 `docs/backend/steam-workshop.md`. Why behind the choices: `docs/decisions.md` § Steam & sources.
 
+## One interface (`src/backend/Services/IBrowseSource.cs`)
+- Ask a source only through `IBrowseSource` (its traits, `AvailableWith`, `Configure`, `PageAsync`, `GetDetailAsync`,
+  `Library`): a new trait, setting or download folder becomes a member there, never a check of which source it is in
+  `ServerHost` or a route. Guard: scraper-selftest "sources: …".
+- A Workshop download keeps its own way (`Library` null: the download mode, the one-off, the Steam to-do, a preset's
+  base, `/download`'s refusals before anything reaches Steam), in `AppOps.DownloadAsync` and `WorkshopDownloader`.
+
 ## Scrapers (HTTP + HtmlAgilityPack)
 - Fetch a site's page through `SitePage.GetAsync` (`src/backend/Scrapers/SitePage.cs`): the Firefox User-Agent from `HttpClientProvider` and its one shared `HttpClient`, never one per request. It connects to public addresses only (a redirect to this machine or the LAN fails), so a test's fake server needs `LIASCAPE_TEST_NO_NETWORK=1` or `LIASCAPE_TEST_MEDIA_LOOPBACK=1` (`.claude/rules/backend/api.md` § Security).
 - `GetAttributeValue` returns `""`, not null: test with `string.IsNullOrEmpty` (or `SitePage.Attr`), not `??` chains.
@@ -52,7 +59,7 @@ works (sessions, the one-off and preset-base routes, the favourites cache, the t
   Guard: `scripts/test-backend-stop.sh` § steam, qr, lookup; steam-selftest "steam session".
 - Filter semantics (`Helpers/WorkshopTags.cs` `Build`): a group's includes are ONE taggroup (OR); Features are ANDed unless `featureMatch: "any"`; Genres ORed unless `genreMatch: "all"`; any age filter drops untagged items; Type always excludes Web / Application (and Scene with `AllowScenes` off). Never make application wallpapers playable: one is a downloaded Windows program to run, and Wallpaper Engine itself took the type off the Workshop after malware.
 - Offer Preset as a Type only with presets allowed (`SteamWorkshopService.AllowPresets` = `AllowScenes` + the Liascape
-  player, set by `ServerHost.ConfigureProvider`); ticked without that → no request (`Plan.Empty`). Steam tags a preset
+  player, set by `SteamWorkshopService.Configure`); ticked without that → no request (`Plan.Empty`). Steam tags a preset
   `Preset` + its base's type, so `Build` puts `Preset` in `excludedtags` unless it is ticked and allowed (a Scene query
   alone would return presets), and a web-based preset stays out through `Web`. A preset result is `isPreset` + `isScene`
   (`SteamWorkshopScraper.MapToResults`). Guard: steam-selftest "presets: …", `test-workshop-social.sh` § 5.

@@ -194,6 +194,22 @@ public static class ScraperSelfTest
         await Case(got, dh, "desktophut detail from a link", () => dhs.GetDetailAsync(Result("", "https://www.desktophut.com/spider-man-rain-live-wallpaper-caeb")));
         Links(got);
         Sources(got);
+        // a /browse's page through the interface: a search only when words were typed…
+        await Case(got, mw, "sources: a page, no words", async () => (await mws.PageAsync(2, null)).Count);
+        await Case(got, mw, "sources: a page, blank words", async () => (await mws.PageAsync(2, "  ")).Count);
+        await Case(got, mw, "sources: a page, words", async () => (await mws.PageAsync(1, "rain")).Count);
+        // …and under a hermetic UI test a web source's pages come from LIASCAPE_WEB_SOURCES_FIXTURE, never its site
+        string fixture = Path.Combine(tmp, "web-sources.json");
+        File.WriteAllText(fixture, """{"Moewalls": [{"title": "Neon Rain", "thumbnailUrl": "", "pageUrl": "https://moewalls.com/a/neon/"}, {"title": "Sun", "thumbnailUrl": "", "pageUrl": "https://moewalls.com/a/sun/"}]}""");
+        Environment.SetEnvironmentVariable("LIASCAPE_WEB_SOURCES_FIXTURE", fixture);
+        try
+        {
+            await Case(got, mw, "sources: a fixture's page", async () => TitlesOf(await mws.PageAsync(1, null)));
+            await Case(got, mw, "sources: a fixture's search", async () => TitlesOf(await mws.PageAsync(1, "rain")));
+            await Case(got, mw, "sources: a fixture's page 2", async () => TitlesOf(await mws.PageAsync(2, null)));
+            await Case(got, dh, "sources: a fixture without the source", async () => TitlesOf(await dhs.PageAsync(1, null)));
+        }
+        finally { Environment.SetEnvironmentVariable("LIASCAPE_WEB_SOURCES_FIXTURE", null); }
 
         await LocalFolder(Path.Combine(dir, "wallpaper-engine"), tmp, got);
         await Downloads(tmp, got);
@@ -229,15 +245,15 @@ public static class ScraperSelfTest
         var ws = new SteamWorkshopService();
         var we = new WallpaperEngineService();
         var steps = new JsonObject();
-        ServerHost.ConfigureProvider(ws, on, filter, list);
-        ServerHost.ConfigureProvider(we, on, filter, list);
+        ws.Configure(new SourceAsk(on, filter, list));
+        we.Configure(new SourceAsk(on, filter, list));
         steps["a browse, scenes on, a filter and a list"] = new JsonObject { ["workshop"] = Workshop(ws), ["local"] = Local(we) };
         // a detail leaves the filter and the list as the last browse set them
-        ServerHost.ConfigureProvider(ws, off, null, null, browse: false);
-        ServerHost.ConfigureProvider(we, off, null, null, browse: false);
+        ws.Configure(new SourceAsk(off, Browse: false));
+        we.Configure(new SourceAsk(off, Browse: false));
         steps["then a detail, scenes off"] = new JsonObject { ["workshop"] = Workshop(ws), ["local"] = Local(we) };
         // a browse without a list is the whole Workshop again; without a filter the last one stays
-        ServerHost.ConfigureProvider(ws, on, null, null);
+        ws.Configure(new SourceAsk(on));
         steps["then a browse with neither"] = new JsonObject { ["workshop"] = Workshop(ws) };
         got["sources: what each takes from the settings and the request"] = steps;
     }
@@ -732,6 +748,7 @@ public static class ScraperSelfTest
     }
 
     private static WallpaperResult Result(string title, string page) => new() { Title = title, ThumbnailUrl = "", PageUrl = page };
+    private static List<string> TitlesOf(List<WallpaperResult> list) => list.Select((r) => r.Title).ToList();
 
     private static async Task Case<T>(JsonObject got, Site site, string name, Func<Task<T>> call)
     {

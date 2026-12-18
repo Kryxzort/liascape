@@ -1967,6 +1967,45 @@
   "shared client: switch off, the LAN is refused": "refused: not a public address",
   "shared client: switch on, a loopback fake answers": "200 ok",
   "shared client: switch on, a redirect to a second fake is followed": "200 ok",
+  "sources: a fixture without the source": {
+    "asked": [],
+    "result": []
+  },
+  "sources: a fixture\u0027s page": {
+    "asked": [],
+    "result": [
+      "Neon Rain",
+      "Sun"
+    ]
+  },
+  "sources: a fixture\u0027s page 2": {
+    "asked": [],
+    "result": []
+  },
+  "sources: a fixture\u0027s search": {
+    "asked": [],
+    "result": [
+      "Neon Rain"
+    ]
+  },
+  "sources: a page, blank words": {
+    "asked": [
+      "https://moewalls.com/page/2"
+    ],
+    "result": 5
+  },
+  "sources: a page, no words": {
+    "asked": [
+      "https://moewalls.com/page/2"
+    ],
+    "result": 5
+  },
+  "sources: a page, words": {
+    "asked": [
+      "https://moewalls.com/page/1/?s=rain"
+    ],
+    "result": 5
+  },
   "sources: what /sources answers, auto-import off": [
     {
       "available": true,

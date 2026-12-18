@@ -10,7 +10,13 @@ namespace Liascape.Services;
 public abstract class WebSource(string name, string library) : IBrowseSource
 {
     public string Name => name;
-    public string Library => library;
+    public string? Library => library;
+
+    public Task<List<WallpaperResult>> PageAsync(int page, string? query) =>
+        WebSourcesFixture.Page(this, page, query) is { } stub ? Task.FromResult(stub)
+        : !string.IsNullOrWhiteSpace(query) ? SearchAsync(query, page)
+        : GetLatestAsync(page);
+
     public abstract Task<List<WallpaperResult>> GetLatestAsync(int page);
     public abstract Task<List<WallpaperResult>> SearchAsync(string query, int page);
     public abstract Task<WallpaperDetail> GetDetailAsync(WallpaperResult result);

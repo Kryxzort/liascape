@@ -247,7 +247,7 @@ public static class AppOps
     // "Download without subscribing"): WorkshopDownloader.AcquireOneOffAsync by the download mode's own route, the library's own
     // workshop/<id> copy, and a queued unsubscribe of it stays queued (the copy is the library's own, not a subscription's); a
     // subscription the route made only to fetch it is let go once the copy is made (or the import failed).
-    // `library`: a web source's library folder (WebSource.Library), null for the rest
+    // `library`: the source's library folder (IBrowseSource.Library), null for the rest
     // `delivered`: Steam's folder for it, already subscribed and on disk (a preset's base that came with it): imported as it is,
     // never acquired again (PresetDownloads.FetchAsync)
     public static async Task<LibraryItem> DownloadAsync(WallpaperDetail detail, string thumbnailUrl, string sourceId, CancellationToken ct, string? animatedUrl = null,

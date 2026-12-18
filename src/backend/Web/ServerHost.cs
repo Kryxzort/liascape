@@ -31,8 +31,7 @@ public static class ServerHost
     private const string FirefoxUA =
         "Mozilla/5.0 (X11; Linux x86_64; rv:150.0) Gecko/20100101 Firefox/150.0";
 
-    // Order matches the UI's source pills. WE-local (index 3) is hidden when
-    // AutoAddWeWallpapersToLibrary is on (its items are the library's: a subscribed one's Delete is Unsubscribe).
+    // Order matches the UI's source pills; everything the API asks of one goes through IBrowseSource
     private static readonly IBrowseSource[] Providers =
     {
         new MotionBgsService(), new MoewallsService(), new DesktophutService(),
@@ -195,25 +194,6 @@ public static class ServerHost
     private static bool SameMonitors(IReadOnlyList<SceneMonitor> a, IReadOnlyList<SceneMonitor> b) =>
         a.Count == b.Count && a.Zip(b).All(p => p.First.Name == p.Second.Name && p.First.Fps == p.Second.Fps);
 
-    // `list` (a /browse's): which Workshop items it lists — absent = the whole Workshop (a /detail leaves it as it was)
-    internal static void ConfigureProvider(IBrowseSource p, AppSettings s, WorkshopFilter? filter, WorkshopList? list, bool browse = true)
-    {
-        if (p is SteamWorkshopService ws)
-        {
-            ws.AllowScenes = s.AllowScenes;
-            ws.AllowPresets = s.AllowScenes;
-            ws.WorkshopBasePath = s.WorkshopFolder;
-            if (filter != null) ws.Filter = filter;
-            if (browse) ws.List = list ?? new();
-        }
-        else if (p is WallpaperEngineService we)
-        {
-            we.WorkshopPath = s.WorkshopFolder;
-            we.AllowScenes = s.AllowScenes;
-            we.AllowPresets = s.AllowScenes;
-        }
-    }
-
     // One Browse result into the library by its source's own download path: /download, and an import from a link once the
     // link names its source and item (Web/LinkImportOps.cs), so neither has a download of its own.
     internal static async Task<IResult> DownloadResultAsync(int source, WallpaperResult result, bool apply, bool oneOff, CancellationToken ct)
@@ -261,21 +241,19 @@ public static class ServerHost
     // GET /sources: every Browse source in pill order with its traits. Guard: scraper-selftest "sources: what /sources answers, …"
     internal static IEnumerable<object> SourcesAnswer(AppSettings s)
     {
-        bool autoImport = s.AutoAddWeWallpapersToLibrary;
         return Providers.Select((p, i) => new
         {
             index = i, name = p.Name,
             supportsSearch = p.SupportsSearch, supportsPagination = p.SupportsPagination,
             supportsSorting = p.SupportsSorting, supportsTagFilter = p.SupportsTagFilter,
-            // the UI filters this source's list itself, from each item's project.json tags (no Workshop query)
-            supportsLocalFilter = p is WallpaperEngineService,
+            supportsLocalFilter = p.SupportsLocalFilter,
             pageSizeHint = p.PageSizeHint,
-            available = !(i == 3 && autoImport), // WE-local hidden when auto-import on
+            available = p.AvailableWith(s),
         });
     }
 
     // the library folder a /download of this source's result lands in. Guard: scraper-selftest "sources: where each one's downloads land"
-    internal static string? DownloadLibrary(int source) => (Providers[source] as WebSource)?.Library;
+    internal static string? DownloadLibrary(int source) => Providers[source].Library;
 
     // the Browse source of this name (IBrowseSource.Name), -1 = none
     internal static int SourceIndex(string name) => Array.FindIndex(Providers, (p) => p.Name == name);
@@ -559,16 +537,8 @@ public static class ServerHost
         {
             if (r.Source < 0 || r.Source >= Providers.Length) return Results.BadRequest("bad source");
             var p = Providers[r.Source];
-            ConfigureProvider(p, SettingsService.Load(), r.Filter, r.List); // refresh AllowScenes/path/filter from live settings
-            var page = r.Page <= 0 ? 1 : r.Page;
-            if (WebSourcesFixture.Page(p, page, r.Query) is { } stub) return Results.Json(stub); // a hermetic test's (LIASCAPE_WEB_SOURCES_FIXTURE)
-            try
-            {
-                var list = !string.IsNullOrWhiteSpace(r.Query) && p.SupportsSearch
-                    ? await p.SearchAsync(r.Query!, page)
-                    : await p.GetLatestAsync(page);
-                return Results.Json(list);
-            }
+            p.Configure(new SourceAsk(SettingsService.Load(), r.Filter, r.List));
+            try { return Results.Json(await p.PageAsync(r.Page <= 0 ? 1 : r.Page, r.Query)); }
             // Steam asked us to slow down (SteamGate): say when to retry — nothing more was sent
             catch (SteamCooldownException e) { return Results.Json(e.Body, statusCode: 429); }
         });
@@ -576,7 +546,7 @@ public static class ServerHost
         app.MapPost("/detail", async (DetailReq r) =>
         {
             if (r.Source < 0 || r.Source >= Providers.Length) return Results.BadRequest("bad source");
-            ConfigureProvider(Providers[r.Source], SettingsService.Load(), null, null, browse: false);
+            Providers[r.Source].Configure(new SourceAsk(SettingsService.Load(), Browse: false));
             return Results.Json(await Providers[r.Source].GetDetailAsync(r.Result));
         });
 

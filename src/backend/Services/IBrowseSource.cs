@@ -4,20 +4,44 @@ using Liascape.Models;
 
 namespace Liascape.Services;
 
-// One of Browse's sources, a source pill in the UI (ServerHost's Providers, in pill order). GET /sources lists each one's
-// name and traits; POST /browse asks for a page — a search when the user typed one and the source searches, else its latest;
-// POST /detail and /download ask for one result's detail, the result posted back exactly as /browse returned it.
+// One of Browse's sources, a source pill in the UI (ServerHost's Providers, in pill order): everything the API asks of a source
+// goes through this, never a check of which source it is. GET /sources lists each one's name and traits; POST /browse
+// configures it (Configure) and asks for a page (PageAsync); POST /detail and /download ask for one result's detail, the
+// result posted back exactly as /browse returned it, and a download lands in the source's `Library`.
+// Guard: scraper-selftest "sources: …"
 public interface IBrowseSource
 {
-    // the pill's label, and the source's key in LIASCAPE_WEB_SOURCES_FIXTURE
+    // the pill's label, and the source's key in LIASCAPE_WEB_SOURCES_FIXTURE and a link import's Source
     string Name { get; }
     bool SupportsSearch => true;
     bool SupportsPagination => true; // false: the first page holds everything, the UI asks for no more
     bool SupportsSorting => false; // the UI's sort menu (WallpaperEngineService.SortIndex)
-    bool SupportsTagFilter => false; // the Workshop's tag filter column
+    bool SupportsTagFilter => false; // the Workshop's tag filter column, sent back as /browse's filter
+    bool SupportsLocalFilter => false; // the UI filters this source's list itself (no query to the source)
     int PageSizeHint => 30; // the placeholder cards the UI shows while a page loads
+
+    // whether the UI offers its pill under these settings
+    bool AvailableWith(AppSettings s) => true;
+
+    // the library folder (LibraryStore's source name) its downloads land in; null = the download takes the result's own way
+    // (a Workshop item through the download mode, a local folder's item linked or copied from disk)
+    string? Library => null;
+
+    // the live settings, and a /browse's filter and list, before every /browse and /detail (SettingsService.Load() per request:
+    // a source never keeps settings of its own)
+    void Configure(SourceAsk ask) { }
+
+    // a /browse's page: a search when the user typed one and the source searches, else its latest
+    Task<List<WallpaperResult>> PageAsync(int page, string? query) =>
+        !string.IsNullOrWhiteSpace(query) && SupportsSearch ? SearchAsync(query, page) : GetLatestAsync(page);
+
     Task<List<WallpaperResult>> GetLatestAsync(int page); // page counts from 1
     Task<List<WallpaperResult>> SearchAsync(string query, int page);
     // what the sidebar previews and a download fetches; throws when the item's page lacks it
     Task<WallpaperDetail> GetDetailAsync(WallpaperResult result);
 }
+
+// What a source is configured from. `Filter` and `List` are a /browse's (Models/WorkshopFilter.cs, Models/WorkshopList.cs):
+// a null filter keeps the last one; `Browse` false (a /detail) leaves the list as the last /browse set it, true with no list
+// is the whole Workshop again.
+public sealed record SourceAsk(AppSettings Settings, WorkshopFilter? Filter = null, WorkshopList? List = null, bool Browse = true);

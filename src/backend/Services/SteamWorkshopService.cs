@@ -41,7 +41,7 @@ public class SteamWorkshopService : IBrowseSource
     private bool _allowScenes, _allowPresets;
     private int _gen; // bumped when filter/scenes/presets change → invalidates the prefetch
 
-    // Every /browse sets these (ConfigureProvider); only a real change drops the prefetched page — compared by value, or a
+    // Every /browse sets these (Configure); only a real change drops the prefetched page — compared by value, or a
     // re-sent identical filter would invalidate it on every request.
     public WorkshopFilter Filter
     {
@@ -62,13 +62,22 @@ public class SteamWorkshopService : IBrowseSource
         set { lock (_lock) { if (value != _allowScenes) { _allowScenes = value; Invalidate(); } } }
     }
     // Workshop presets may be listed (the Type filter's Preset, a scene's presets list): scene support on AND the Liascape
-    // player — presets play only there (ServerHost.ConfigureProvider)
+    // player — presets play only there (Configure)
     public bool AllowPresets
     {
         get { lock (_lock) return _allowPresets; }
         set { lock (_lock) { if (value != _allowPresets) { _allowPresets = value; Invalidate(); } } }
     }
     public string WorkshopBasePath { get; set; } = "";
+
+    public void Configure(SourceAsk ask)
+    {
+        AllowScenes = ask.Settings.AllowScenes;
+        AllowPresets = ask.Settings.AllowScenes;
+        WorkshopBasePath = ask.Settings.WorkshopFolder;
+        if (ask.Filter != null) Filter = ask.Filter;
+        if (ask.Browse) List = ask.List ?? new();
+    }
 
     private void Invalidate() { _gen++; DropPrefetch(); _cursor.Clear(); }
 

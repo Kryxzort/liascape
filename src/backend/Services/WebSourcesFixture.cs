@@ -18,9 +18,8 @@ public static class WebSourcesFixture
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     // null = no fixture (the source's own scraper answers)
-    public static List<WallpaperResult>? Page(IBrowseSource p, int page, string? query)
+    public static List<WallpaperResult>? Page(WebSource p, int page, string? query)
     {
-        if (p is not WebSource) return null;
         if (Environment.GetEnvironmentVariable("LIASCAPE_WEB_SOURCES_FIXTURE") is not { Length: > 0 } file) return null;
         List<WallpaperResult> all = [];
         try
