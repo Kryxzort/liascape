@@ -95,6 +95,8 @@ un-pause after a long pause) still waits for its link: mpv stays paused until th
 `Active` (the bus binds every mpv stream node and the links out of it; `sources::mpv` ends the stream's `media.name`,
 mpv's `title`, with a token per AO open, `bus::stream_linked`), at most `LINK_WAIT` (50 ms). PipeWire marks a link
 `Active` as it hands both ends their io, before the next cycle; the un-pause reaches mpv's AO later than that.
+Volume mixers show the token (" liascape#<n>" after the title): `media.name` is the only stream property mpv lets
+a caller set per core, and only a node's own client can change its properties, so the bus can't strip it.
 
 `Bus::latency()` = the loopback's measured latency (an inaudible −60 dBFS impulse watched at the bus monitor and
 at the playback's output, median of 3; measured 0 samples — the loopback runs in the capture's cycle) plus
