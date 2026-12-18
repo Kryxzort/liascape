@@ -28,7 +28,7 @@ heat() { echo "$1" > "$T/hw/nvme0/hwmon0/temp2_input.new"; mv -f "$T/hw/nvme0/hw
 heat 50000
 export LIASCAPE_TEST_NVME_HWMON_GLOB="$T/hw/nvme*/hwmon*/temp*_input" LIASCAPE_TEST_LOCK=$T/lock \
   LIASCAPE_TEST_THERMAL_POLL=0.1 LIASCAPE_TEST_THERMAL_SAY=1 LIASCAPE_TEST_THERMAL_GAP=3
-unset LIASCAPE_TEST_LOCK_HELD LIASCAPE_TEST_LOCK_WAITED LIASCAPE_TEST_LOCK_MAX LIASCAPE_TEST_THERMALLIASCAPE_TEST_THERMAL_PAUSE LIASCAPE_TEST_THERMAL_RESUME
+unset LIASCAPE_TEST_LOCK_HELD LIASCAPE_TEST_LOCK_WAITED LIASCAPE_TEST_LOCK_MAX LIASCAPE_TEST_THERMAL LIASCAPE_TEST_THERMAL_PAUSE LIASCAPE_TEST_THERMAL_RESUME
 ms() { date +%s%3N; }
 num() { case "$1" in ''|*[!0-9]*) return 1 ;; esac; }
 # Every wait has the suite's own deadline: a gate that never lets go fails its check, and the suite goes on.
@@ -481,7 +481,8 @@ rm -f "$T/st"/act.*; LIASCAPE_PLAYER_BATCHES=00 player; z0=$code z0c=$(calls)
 cat > "$T/wrap.sh" <<'SH'
 . "$1/scripts/test-lock.sh"
 echo 90000 > "$HEAT_FILE.new"; mv -f "$HEAT_FILE.new" "$HEAT_FILE"; : > "$2/wrap.hot"
-[ "$3" = wait ] && lt_thermal_wait "a batch"
+echo $$ > "$2/wrap.pid"
+[ "$3" = hang ] || lt_thermal_wait "a batch"
 exec sleep 30
 SH
 wrapped() {  # $1 = wait | hang; prints "<exit> <ms from start to end>"; cools the drive 1.5 s after the run heats it
@@ -500,6 +501,52 @@ read -r wa da <<<"$(wrapped wait)"; read -r wb db <<<"$(wrapped hang)"
 [ "$wb" = 124 ] && [ "$db" -ge 2000 ] && [ "$db" -lt 3500 ] \
   && ok "a hung wrapped run gains nothing while the drive is hot (ended after ${db} ms)" \
   || bad "a hung wrapped run, the drive hot: exit $wb after $db ms (2000 due): $(tr '\n' ' ' < "$T/wrap-hang.out")"
+
+# a wait whose writer stalls (its shell stopped once it opened the wait, the drive cooling meanwhile) is credited only up
+# to its last heartbeat plus the grace (LIASCAPE_TEST_THERMAL_GRACE, 1 s here): the run still ends, ~2 s + ~1 s after it
+# began, never while the stopped shell's pid lives
+stalled() {  # prints "<exit> <ms from start to end>"
+  local s e rc p w; rm -f "$T/wrap.hot" "$T/wrap.pid"; heat 50000; s=$(ms)
+  HEAT_FILE=$T/hw/nvme0/hwmon0/temp2_input LIASCAPE_TEST_LOCK_MAX=2 LIASCAPE_TEST_THERMAL_GRACE=1 timeout -k 2 30 \
+    bash "$ROOT/scripts/test-lock.sh" bash "$T/wrap.sh" "$ROOT" "$T" stall > "$T/wrap-stall.out" 2>&1 & p=$!
+  until grep -q 'waits for it to cool' "$T/wrap-stall.out" 2>/dev/null || ! kill -0 "$p" 2>/dev/null; do sleep 0.05; done
+  read -r w < "$T/wrap.pid"; kill -STOP "$w" 2>/dev/null; heat 50000
+  wait "$p"; rc=$? e=$(ms); kill -KILL "$w" 2>/dev/null
+  echo "$rc $((e - s))"
+}
+read -r wc dc <<<"$(stalled)"
+[ "$wc" = 124 ] && [ "$dc" -ge 2000 ] && [ "$dc" -lt 6500 ] && grep -q "ceiling of 2 s" "$T/wrap-stall.out" \
+  && ok "a wait whose shell stalls stops growing the wrapper's ceiling at its last heartbeat (ended after ${dc} ms)" \
+  || bad "the wrapper's ceiling and a stalled wait: exit $wc after $dc ms (~3000 due; 124 near 30000 = it grew while the stopped shell lived): $(tr '\n' ' ' < "$T/wrap-stall.out")"
+# Ctrl-C (INT) or a hang-up (HUP) to the wrapper ends its command at once (`timeout`, started in the background, inherits
+# SIGINT ignored, so the wrapper forwards a TERM) and the caller sees 128 + the signal. env gives the wrapper the INT a
+# terminal's foreground job has (a background start here would ignore it)
+sigwrap() {  # $1 = INT | HUP; prints "<exit> <ms from the signal to the end> <the command left running: yes | no>"
+  local s e rc p c i left=no; rm -f "$T/sig.pid"
+  LIASCAPE_TEST_LOCK_MAX=20 env --default-signal=INT,HUP bash "$ROOT/scripts/test-lock.sh" \
+    bash -c 'echo $$ > "$1"; exec sleep 30' _ "$T/sig.pid" > "$T/sig-$1.out" 2>&1 & p=$!
+  until [ -s "$T/sig.pid" ] || ! kill -0 "$p" 2>/dev/null; do sleep 0.05; done
+  read -r c < "$T/sig.pid"; sleep 0.3; s=$(ms); kill "-$1" "$p"
+  for i in $(seq 1 500); do kill -0 "$p" 2>/dev/null || break; sleep 0.05; done
+  kill -0 "$p" 2>/dev/null && kill -KILL "$p"
+  wait "$p"; rc=$? e=$(ms)
+  kill -0 "$c" 2>/dev/null && { left=yes; kill -KILL "$c"; }
+  echo "$rc $((e - s)) $left"
+}
+read -r ri di li <<<"$(sigwrap INT)"; read -r rh dh lh <<<"$(sigwrap HUP)"
+[ "$ri" = 130 ] && [ "$di" -lt 3000 ] && [ "$li" = no ] && [ "$rh" = 129 ] && [ "$dh" -lt 3000 ] && [ "$lh" = no ] \
+  && ok "INT or HUP to the wrapper ends its command at once (exit $ri after ${di} ms, $rh after ${dh} ms)" \
+  || bad "a signal to the wrapper: INT exit $ri after $di ms (command left: $li), HUP exit $rh after $dh ms (left: $lh); 130 / 129 within 3 s due"
+# the matrix's held first shard through the real wrapper (LIASCAPE_TEST_LOCK_MAX=2, shard 0's start held 4 s): the
+# wrapper's total grows while the start is still held (start_ok's ceiling publishes the open wait), so the shard starts
+d=$T/mxw; mkdir -p "$d"; s=$(ms)
+MXD=$d MX_HELD=0 MX_LIVE=1 LIASCAPE_TEST_LOCK_HELD=1 LIASCAPE_TEST_LOCK_MAX=2 timeout -k 2 30 \
+  bash "$ROOT/scripts/test-lock.sh" bash "$T/mx-run.sh" "$ROOT" 30 "$T/mx-shard" "$T/mx-start.sh" > "$d/out" 2>&1
+rm2=$? e=$(ms); s0=""; for f in "$d"/start-*; do read -r p t < "$f" && kill "$p" 2>/dev/null; done
+read -r _ s0 < "$d/start-0" 2>/dev/null
+num "$s0" && [ $((s0 - s)) -ge 3900 ] && [ "$rm2" = 124 ] && [ $((e - s)) -ge 5900 ] && [ $((e - s)) -lt 9000 ] \
+  && ok "the wrapper's total grows while the matrix's first shard start is held (it started at $((s0 - s)) ms, the run ended at $((e - s)) ms)" \
+  || bad "the wrapper and a held first shard: shard 0 started at '${s0:+$((s0 - s))}' ms (4000 due), exit $rm2 at $((e - s)) ms (~6000 due): $(tr '\n' ' ' < "$d/out")"
 
 [ $fail = 0 ] && echo "RESULT ok" || echo "RESULT failed"
 exit $fail

@@ -29,7 +29,8 @@
 # - The wrapper (bash scripts/test-lock.sh <command>) gives its run a file, LIASCAPE_TEST_LOCK_WAITED, saying how long the
 #   drive held it, and its ceiling grows by that: lt_thermal_wait writes each wait there (the player suite's batches), and
 #   the matrix its most-held stack's own waits (lt_thermal_publish; its own ceiling ends a hung stack). A run that never
-#   waits, a hung one, gains nothing however hot the drive is, nor one whose writer hangs: the file stops growing.
+#   waits, a hung one, gains nothing however hot the drive is, nor one whose writer hangs or stops: an open wait counts
+#   only up to its last heartbeat plus a grace (lt_thermal_waited).
 # Guard: scripts/test-lock-thermal.sh
 #
 # The lock is held by a small helper beside the run, never by the run's own shell: an open lock fd is inherited by every
@@ -59,10 +60,12 @@ lt_thermal_wait() {
   pause=$(__lt_pause); resume=$(__lt_resume)
   t=$(lt_nvme_temp); [ -n "$t" ] && [ "$t" -gt "$pause" ] || return 0
   echo "test-lock: an NVMe drive is at $((t / 1000)) °C — ${1:-the run} waits for it to cool below $((resume / 1000)) °C" >&2
-  # the wrapper's ceiling grows by this wait (an open one, counted while this shell lives)
-  local run=${LIASCAPE_TEST_LOCK_WAITED:-}
-  [ -z "$run" ] || __lt_put "$run" "$(lt_thermal_waited "$run") $(date +%s%3N) $BASHPID"
-  while t=$(lt_nvme_temp); [ -n "$t" ] && [ "$t" -ge "$resume" ]; do
+  # the wrapper's ceiling grows by this wait: an open one, with a heartbeat at each poll, counted while this shell lives
+  # and only up to its last beat plus the grace (lt_thermal_waited), so a stalled shell stops growing it
+  local run=${LIASCAPE_TEST_LOCK_WAITED:-} base w0
+  [ -z "$run" ] || { base=$(lt_thermal_waited "$run"); w0=$(date +%s%3N); }
+  while t=$(lt_nvme_temp); [ -z "$run" ] || __lt_put "$run" "$base $w0 $BASHPID $(date +%s%3N)"
+        [ -n "$t" ] && [ "$t" -ge "$resume" ]; do
     if [ $((SECONDS - said)) -ge "${LIASCAPE_TEST_THERMAL_SAY:-180}" ]; then
       echo "test-lock: still $((t / 1000)) °C after $((SECONDS - t0)) s — waiting" >&2; said=$SECONDS
     fi
@@ -107,13 +110,19 @@ lt_thermal_gate() {
 # lt_thermal_waited <file>: the ms one stack has waited for the drive (app/shell/thermal-gate.js keeps <file>, the run
 # writes its start's wait there first). An open wait counts while its process lives: a dead one's would grow forever. The
 # clock is read before the file, so a wait that closes after the read closed later than that clock: a read never comes
-# out above a later one. Guard: scripts/test-lock-thermal.sh
+# out above a later one. An open wait with a fourth field, its writer's last heartbeat (lt_thermal_wait's, epoch ms), counts
+# only up to that beat plus LIASCAPE_TEST_THERMAL_GRACE s (default 15: three polls): a writer stopped mid-wait (a SIGSTOP'd
+# shell) lives on, and its wait would grow the wrapper's ceiling forever. Guard: scripts/test-lock-thermal.sh
 lt_thermal_waited() {
-  local now total=0 since="" pid=""
+  local now total=0 since="" pid="" beat="" end
   now=$(date +%s%3N)
-  [ -e "$1" ] && read -r total since pid < "$1" 2>/dev/null
+  [ -e "$1" ] && read -r total since pid beat < "$1" 2>/dev/null
   case $total in ''|*[!0-9]*) total=0 ;; esac
-  case $since in ''|*[!0-9]*) ;; *) [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && [ "$now" -gt "$since" ] && total=$((total + now - since)) ;; esac
+  case $since in ''|*[!0-9]*) ;; *)
+    end=$now
+    case $beat in ''|*[!0-9]*) ;; *) [ $((beat + ${LIASCAPE_TEST_THERMAL_GRACE:-15} * 1000)) -lt "$end" ] && end=$((beat + ${LIASCAPE_TEST_THERMAL_GRACE:-15} * 1000)) ;; esac
+    [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && [ "$end" -gt "$since" ] && total=$((total + end - since)) ;;
+  esac
   echo "$total"
 }
 # lt_past_ceiling <t0> <limit> <waited file>: true once a stack has run <limit> s (0 = none) since <t0> (epoch ms) plus the
@@ -185,7 +194,7 @@ __lt_lock() {
 # __lt_bounded <max s> <command …>: the wrapped command, ended once it has run <max> s plus the time the drive held it
 # (LIASCAPE_TEST_LOCK_WAITED, its own file unless an outer wrapper's is set; only what was added since this one began).
 # `timeout` with no limit of its own still does the ending: the command's process group, SIGKILL 10 s after the TERM;
-# a signal to this shell goes to it. Its stdin is the caller's (bash gives a background job /dev/null).
+# a TERM, INT or HUP to this shell ends it with a TERM. Its stdin is the caller's (bash gives a background job /dev/null).
 # Guard: scripts/test-lock-thermal.sh § the wrapper's ceiling
 __lt_bounded() {
   local max=$1 t0 base own="" hit="" rc s
@@ -197,9 +206,11 @@ __lt_bounded() {
   fi
   base=$(lt_thermal_waited "$LIASCAPE_TEST_LOCK_WAITED")
   timeout -k 10 0 "$@" <&0 &
-  __lt_cmd=$!
-  for s in TERM INT HUP; do trap "kill -$s \$__lt_cmd 2>/dev/null" "$s"; done
-  while kill -0 "$__lt_cmd" 2>/dev/null; do
+  __lt_cmd=$! __lt_sig=""
+  # a TERM for each: `timeout`, started in the background by this non-interactive shell, inherits SIGINT ignored (and
+  # coreutils keeps an inherited ignore), so a forwarded INT would end nothing. The caller sees 128 + the signal it sent.
+  for s in TERM INT HUP; do trap "__lt_sig=$s; kill -TERM \$__lt_cmd 2>/dev/null" "$s"; done
+  while [ -z "$__lt_sig" ] && kill -0 "$__lt_cmd" 2>/dev/null; do
     if [ $(( $(date +%s%3N) - t0 )) -ge $(( max * 1000 + $(lt_thermal_waited "$LIASCAPE_TEST_LOCK_WAITED") - base )) ]; then
       echo "test-lock: '$*' passed its ceiling of $max s plus the $(( ($(lt_thermal_waited "$LIASCAPE_TEST_LOCK_WAITED") - base) / 1000 )) s the system SSD held it (LIASCAPE_TEST_LOCK_MAX) — stopping it" >&2
       hit=1; kill -TERM "$__lt_cmd" 2>/dev/null; break
@@ -209,6 +220,7 @@ __lt_bounded() {
   # a trapped signal ends a wait early, the command still running: wait again until it is gone
   while :; do wait "$__lt_cmd"; rc=$?; kill -0 "$__lt_cmd" 2>/dev/null || break; done
   [ -z "$own" ] || rm -f "$LIASCAPE_TEST_LOCK_WAITED" "$LIASCAPE_TEST_LOCK_WAITED".*.new
+  [ -z "$__lt_sig" ] || exit $((128 + $(kill -l "$__lt_sig")))
   [ -z "$hit" ] || exit 124
   exit "$rc"
 }
