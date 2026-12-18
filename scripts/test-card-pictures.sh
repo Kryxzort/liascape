@@ -12,6 +12,9 @@
 #  2. the same page again: nothing fetched, nothing looked up, done within 1.5 s.
 #  3. a page left while it loads (every request aborted at 600 ms, as a list switch drops its cards): the downloads nobody
 #     waits for stop mid-way (none runs to the end after), and the next page is done within the same bound.
+#  4. "still before trim": stills alone for 6 cold gifs that open on black (each one's trim re-encodes it): a still answers
+#     as soon as its frame is made from the download, before the gif's trim is done (its trimmed file not there yet), and
+#     the gifs asked after are each still that one download, trimmed.
 # Never touches ~/.config/liascape, ~/.cache or the real library; everything it started is stopped on exit.
 #
 # Usage: scripts/test-card-pictures.sh [--no-build]   LIASCAPE_BACKEND_DLL=<dll>: another backend build (a RED run).
@@ -133,6 +136,25 @@ CUT=$(jq -s '[.[] | select(.path | test("^/ugc/1[0-9][0-9]/")) | select(.ev == "
 R=$(page 200 $N); echo "   $R"
 [ "$(jq -r .ok <<< "$R")" = $((2 * N)) ] && [ "$(ms "$R")" -le $BOUND ] && ok "the next page's pictures in $(ms "$R") ms (≤ $BOUND)" \
   || bad "the next page: $(jq -r .ok <<< "$R") of $((2 * N)) pictures in $(ms "$R") ms (want all, ≤ $BOUND)"
+
+echo "== 4. still before trim: the stills of 6 cold gifs that open on black"
+G0=$(stats | jq '[.gets[]] | add // 0')
+PREV=$H/.cache/liascape/workshop_previews
+SP=""
+for c in 301 303 305 307 309 311; do
+  ( u="$CDN/ugc/$c/lead.gif"; h=$(printf %s "$u" | sha256sum | cut -c1-24 | tr a-f A-F)
+    code=$(curl -s -o /dev/null -w '%{http_code}' -m 30 "$MEDIA/still?u=$(jq -rn --arg u "$u" '$u|@uri')&w=640&token=$TOKEN")
+    [ -f "$PREV/$h.gif" ] && echo "$c $code trimmed" || echo "$c $code early" ) > "$T/still-$c.txt" & SP="$SP $!"
+done
+wait $SP # these six only: the backend and the fake servers are this shell's children too
+EARLY=$(cat "$T"/still-3*.txt | grep -c " 200 early"); STILLS=$(cat "$T"/still-3*.txt | grep -c " 200 ")
+[ "$STILLS" = 6 ] && [ "$EARLY" -ge 3 ] && ok "still before trim: $EARLY of 6 stills answered before their gif's trim was done" \
+  || bad "still before trim: $STILLS of 6 stills in, $EARLY answered before their gif's trim was done (want 6, ≥ 3): a still waits for the gif's trim ($(cat "$T"/still-3*.txt | paste -sd,))"
+AN=0; for c in 301 303 305 307 309 311; do
+  [ "$(curl -s -m 30 "$MEDIA/anim?u=$(jq -rn --arg u "$CDN/ugc/$c/lead.gif" '$u|@uri')&token=$TOKEN" | head -c 3)" = GIF ] && AN=$((AN + 1)); done
+G4=$(( $(stats | jq '[.gets[]] | add // 0') - G0 ))
+[ "$AN" = 6 ] && [ "$G4" = 6 ] && ok "their gifs: $AN of 6 served from the same $G4 downloads" \
+  || bad "their gifs: $AN of 6 served, $G4 downloads for 6 cards (want 6 and 6)"
 
 stopbe
 grep -E "error|Exception" "$LOG" | head -5

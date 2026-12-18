@@ -79,7 +79,7 @@ paths:
 - Store a result atomically (`SetMeta`) only when its child succeeded; cancel kills the child and drops the queue.
 
 ## Remote card previews (`/still`, `/anim` of a URL: `ServerHost.RemotePreview`)
-- Download a remote preview once for both: `/still` makes its frame from the file `/anim` serves; a request asking while it downloads joins it, and the download stops when the last request waiting for it aborts (a page that dropped its list). Never one fetch per endpoint. A cached preview is served without the address check (nothing is fetched; it shows offline). Guard: `scripts/test-card-pictures.sh`.
+- Download a remote preview once for both: `/still` makes its frame from its bytes as soon as they are in (the gif `/anim` serves is the same bytes trimmed, the trim run beside the still, never before it); a request asking while it downloads joins it, and the download stops when the last request waiting for it aborts (a page that dropped its list). Never one fetch per endpoint. A cached preview is served without the address check (nothing is fetched; it shows offline). Guard: `scripts/test-card-pictures.sh`.
 
 ## Preview backfill (`Web/PreviewBackfill.cs`)
 - Every card's missing previews (what its preview orders would show) run as jobs on ClipStore's one worker and count in its "clips" operation; never a queue, a worker or a progress line of their own. Why: `docs/decisions.md` § "Play every on-screen video preview, each as a small clip".

@@ -10,7 +10,8 @@
 //   [--search <words>] (browse: what it searches, "anime" by default; Browse keeps the lists it showed lately, so a run that
 //   repeats the last one's search within minutes times the kept list: give each run its own words)
 //   prints one JSON line (hz, budgetMs, overBudget = main-thread tasks longer than one frame, over2Frames, main-thread ms by
-//   phase, worst tasks, libscroll's time between the scroll's frames on screen (frameMs: median, p95, p99, max, missed),
+//   phase (benchEval: what the bench's own evaluations cost the page), worst tasks, libscroll's time between the scroll's
+//   frames on screen (frameMs: median, p95, p99, max, missed; browse's next-page scroll: scrollFrameMs),
 //   layouts, the preview <video>s' decode: how many play, frames decoded / dropped, and the renderer + GPU processes' CPU
 //   time as % of one core) + the top JS self-time; writes <label>.trace.json + <label>.cpuprofile in the cwd.
 // Compare runs only at the same refresh rate, build (Vite dev vs packaged) and tab. Rules: .claude/rules/testing.md.
@@ -257,14 +258,29 @@ async function browseRun() {
     }
   });
   const cards = `document.querySelectorAll(".br-scroll .card").length`;
-  // every card on screen has its pictures in: its still (the first .thumb) complete, and its gif's where one is mounted
-  const shown = `(() => { const sc = document.querySelector(".br-scroll"); if (!sc) return null; const b = sc.getBoundingClientRect();
-    const on = [...sc.querySelectorAll(".card:not(.skel-card)")].filter((c) => { const r = c.getBoundingClientRect(); return r.bottom > b.top && r.top < b.bottom; });
-    if (!on.length) return null; return on.every((c) => [...c.querySelectorAll("img.thumb")].every((i) => i.complete)) ? on.length : null; })()`;
+  // every card on screen has its pictures in: its still (the first .thumb) complete, and its gif's where one is mounted.
+  // Watched in the page, not polled: an IntersectionObserver keeps the cards on screen (no forced layout, unlike reading
+  // every card's box) and a check runs on each picture's load / error and each change to the grid, so the wait costs the
+  // page next to nothing and one evaluation per step (a 50 ms poll of every card's box was ~0.7 s of the run's main thread).
+  const shownWait = (ms) => `new Promise((res) => {
+    let sc = null, io = null, mo = null, vis = new Set(), seen = new WeakSet(), done = false;
+    const check = () => { if (done) return; const on = [...vis].filter((c) => c.isConnected && !c.classList.contains("skel-card"));
+      if (on.length && on.every((c) => [...c.querySelectorAll("img.thumb")].every((i) => i.complete))) finish(on.length); };
+    const watch = () => { for (const c of sc.querySelectorAll(".card")) if (!seen.has(c)) { seen.add(c); io.observe(c); } };
+    const unbind = () => { io?.disconnect(); mo?.disconnect(); sc?.removeEventListener("load", check, true); sc?.removeEventListener("error", check, true); };
+    const bind = () => { unbind(); vis = new Set(); seen = new WeakSet(); sc = document.querySelector(".br-scroll"); if (!sc) return;
+      io = new IntersectionObserver((es) => { for (const e of es) e.isIntersecting ? vis.add(e.target) : vis.delete(e.target); check(); }, { root: sc });
+      mo = new MutationObserver(() => { watch(); check(); }); mo.observe(sc, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "src"] });
+      sc.addEventListener("load", check, true); sc.addEventListener("error", check, true); watch(); };
+    const again = setInterval(() => { if (document.querySelector(".br-scroll") !== sc) bind(); }, 200); // a remounted grid
+    const timer = setTimeout(() => finish(null), ${ms});
+    function finish(v) { done = true; clearInterval(again); clearTimeout(timer); unbind(); res(v); }
+    bind();
+  })`;
   const until = async (expr, ms = 60000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { const v = typeof expr === "function" ? await expr() : await ev(expr); if (v) return { v, ms: Date.now() - t0 }; await sleep(50); } return { v: null, ms: null }; };
   // both times from the input: the next page's own act waits for its cards
   const step = async (act, listExpr) => { const t0 = Date.now(); await act(); const l = await until(listExpr); const listMs = l.v ? Date.now() - t0 : null;
-    const s = await until(shown); return { listMs, picturesMs: s.ms == null ? null : Date.now() - t0, onScreen: s.v }; };
+    const v = await ev(shownWait(60000)); return { listMs, picturesMs: v == null ? null : Date.now() - t0, onScreen: v }; };
   const search = (q) => ev(`(() => { const i = document.querySelector("input.search"); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(i, ${JSON.stringify(q)}); i.dispatchEvent(new Event("input", { bubbles: true })); })()`);
   const out = {};
   // the first page is its own answer: the pill keeps the list it shows (a run before this one's) until the reply lands
@@ -274,10 +290,20 @@ async function browseRun() {
     await ev(`(() => { const p = [...document.querySelectorAll(".pill")].find((e) => /workshop/i.test(e.textContent)); p?.click(); })()`);
   }, async () => listReads.slice(read0).some((r) => r.page === 1 && r.ok) && (await ev(`${cards} > 0`)));
   const n0 = await ev(cards);
+  // the scroll's frames (scrollFrameMs): from the first wheel of the next page's scroll to the last frame its glide moved,
+  // marked beside the step (each moved sample stamps the trace) so the step's own times don't wait for it
+  const top = `document.querySelector(".br-scroll")?.scrollTop`;
+  const glideEnd = async () => { for (let i = 0, last = await ev(top), calm = 0; i < 60 && calm < 3; i++) { await sleep(100); const t = await ev(top);
+    if (t !== last) await ev(`console.timeStamp("bench:scroll-moved")`); calm = t === last ? calm + 1 : 0; last = t; } };
+  let glide;
   out.next = await step(async () => {
     const g = await ev(`(() => { const b = document.querySelector(".br-scroll").getBoundingClientRect(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; })()`);
+    await ev(`console.timeStamp("bench:scroll-start")`);
     for (let i = 0; i < 400 && (await ev(cards)) <= n0; i++) { await call("Input.dispatchMouseEvent", { type: "mouseWheel", x: Math.round(g.x), y: Math.round(g.y), deltaX: 0, deltaY: 400 }); await sleep(40); }
+    await ev(`console.timeStamp("bench:scroll-moved")`); // the wheels' own end, when no glide outlives them
+    glide = glideEnd();
   }, `${cards} > ${n0}`);
+  await glide;
   // a new list: a first card, and another than before (an emptied grid while it loads is no list)
   const firstKey = `document.querySelector(".br-scroll .card:not(.skel-card)")?.dataset.key`;
   const newList = (prev) => `(() => { const k = ${firstKey}; return !!k && k !== ${JSON.stringify(prev)}; })()`;
@@ -322,11 +348,11 @@ const states = {}; for (const e of pr) { const s = (report(e).state || "?").repl
 // "bench:glide-end" mark (set once the glide has come to rest, before the scroll position goes back).
 // missed = the display's frames (one budget each) that came and went in between. Chromium's DROPPED counts every
 // BeginFrame instead, which the agent window's compositor sends at twice its refresh.
-const frameTimes = () => {
-  const wheel = events.filter((e) => e.name === "EventDispatch" && /^(mouse)?wheel$/.test(e.args?.data?.type || "")).map((e) => e.ts);
-  const end = events.find((e) => e.name === "TimeStamp" && e.args?.data?.message === "bench:glide-end")?.ts;
-  if (!wheel.length || end == null) return undefined;
-  const from = Math.min(...wheel), to = end, open = new Map(), at = [];
+// "browse": the same from its "bench:scroll-start" mark to its last "bench:scroll-moved" one (scrollFrameMs).
+const stampTs = (m) => events.filter((e) => e.name === "TimeStamp" && e.args?.data?.message === m).map((e) => e.ts);
+const frameTimes = (from, to) => {
+  if (from == null || to == null || !(to > from)) return undefined;
+  const open = new Map(), at = [];
   for (const e of events.filter((x) => x.name === "PipelineReporter").sort((a, b) => a.ts - b.ts)) {
     const k = `${e.pid}:${e.id2?.local ?? e.id}`;
     if (e.ph === "b") open.set(k, report(e)?.state);
@@ -342,6 +368,8 @@ const mainEv = events.filter((e) => `${e.pid}:${e.tid}` === main && e.ph === "X"
 const cat = { script: ["FunctionCall", "EvaluateScript", "TimerFire", "FireAnimationFrame", "EventDispatch", "RunMicrotasks"], style: ["UpdateLayoutTree"],
   layout: ["Layout"], prepaint: ["PrePaint"], paint: ["Paint"], commit: ["Commit", "Layerize"], intersect: ["IntersectionObserverController::computeIntersections"], gc: ["MinorGC", "MajorGC"] };
 const ms = {}; for (const [k, n] of Object.entries(cat)) ms[k] = Math.round(mainEv.filter((e) => n.includes(e.name)).reduce((a, e) => a + e.dur, 0) / 1000);
+// the bench's own evaluations (Runtime.evaluate runs as EvaluateScript), counted in "script" too: what they cost the page
+ms.benchEval = Math.round(mainEv.filter((e) => e.name === "EvaluateScript").reduce((a, e) => a + e.dur, 0) / 1000);
 const tasks = mainEv.filter((e) => e.name === "RunTask").map((e) => e.dur / 1000).sort((a, b) => b - a);
 const lay = mainEv.filter((e) => e.name === "Layout");
 const self = new Map(); const dts = prof.timeDeltas || []; const byNode = new Map(prof.nodes.map((n) => [n.id, n])); const cnt = new Map();
@@ -361,7 +389,8 @@ if (scen === "play") {
   const med = (k) => { const v = playOut.filter((p) => p.switched).map((p) => p[k]).filter((x) => x != null).sort((a, b) => a - b); return v.length ? v[Math.floor(v.length / 2)] : null; };
   playRes = { runs: playOut, median: Object.fromEntries(["click", "postSent", "postReply", "startingShown", "spawned", "playerStarted", "restoredReady", "scheduled", "bReady", "started", "ring", "ringShown", "startingOff", "mainBusy", "longestTask"].map((k) => [k, med(k)])) };
 }
-console.log(JSON.stringify({ scen, err, ...(browseOut ? { browse: browseOut } : {}), ...(playRes ? { play: playRes } : {}), wallS: +wall.toFixed(1), frames: states, frameMs: scen === "libscroll" ? frameTimes() : undefined, mainThreadMs: ms, tasks: tasks.length, profile, displayHz: hz, budgetHz, budgetMs: +budget.toFixed(2), overBudget: tasks.filter((d) => d > budget).length, over2Frames: tasks.filter((d) => d > 2 * budget).length, over16ms: tasks.filter((d) => d > 16).length,
+console.log(JSON.stringify({ scen, err, ...(browseOut ? { browse: browseOut } : {}), ...(playRes ? { play: playRes } : {}), wallS: +wall.toFixed(1), frames: states, frameMs: scen === "libscroll" ? frameTimes(Math.min(...events.filter((e) => e.name === "EventDispatch" && /^(mouse)?wheel$/.test(e.args?.data?.type || "")).map((e) => e.ts)), stampTs("bench:glide-end")[0]) : undefined,
+  scrollFrameMs: scen === "browse" ? frameTimes(stampTs("bench:scroll-start")[0], stampTs("bench:scroll-moved").at(-1)) : undefined, mainThreadMs: ms, tasks: tasks.length, profile, displayHz: hz, budgetHz, budgetMs: +budget.toFixed(2), overBudget: tasks.filter((d) => d > budget).length, over2Frames: tasks.filter((d) => d > 2 * budget).length, over16ms: tasks.filter((d) => d > 16).length,
   over50ms: tasks.filter((d) => d > 50).length, worstMs: tasks.slice(0, 5).map((d) => +d.toFixed(1)), layouts: lay.length,
   layoutAvgMs: lay.length ? +(lay.reduce((a, e) => a + e.dur, 0) / lay.length / 1000).toFixed(2) : 0,
   videos: { ...vid, decPerS: Math.round(vid.dec / wall) }, cpuPct }));

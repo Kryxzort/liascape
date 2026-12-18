@@ -366,6 +366,11 @@ public static class ServerHost
     {
         public readonly CancellationTokenSource Cts = new();
         public Task<string> Task = null!;
+        // the preview's bytes as they came, before its trim: what /still makes its frame from. PERF: the trim (blackdetect over
+        // every frame, then a palette re-encode when the gif opens on black: 0.2–3 s of ffmpeg a gif here) is only for the gif
+        // /anim serves and only cuts black frames, which the still skips anyway, so a card's still waits for its download
+        // alone and the trim runs beside it. Guard: scripts/test-card-pictures.sh "still before trim".
+        public readonly TaskCompletionSource<(byte[] Bytes, string Ext)> Raw = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public int Waiters;
     }
     private static readonly Dictionary<string, RemoteFetch> _remote = new();
@@ -385,46 +390,69 @@ public static class ServerHost
     // unless cached; a request already downloading it is joined. Throws when it can't be had, or when `aborted` fires.
     private static async Task<string> RemotePreview(string u, CancellationToken aborted)
     {
-        var dir = PreviewCacheDir;
-        Directory.CreateDirectory(dir);
-        var key = Path.Combine(dir, UrlHash(u));
+        Directory.CreateDirectory(PreviewCacheDir);
         if (RemoteCached(u) is { } cached) return cached;
-        RemoteFetch f;
+        var key = Path.Combine(PreviewCacheDir, UrlHash(u));
+        // a fetch that finished since the check above left its file and its entry is gone
+        if (JoinFetch(u, key) is not { } f) return RemoteCached(u) ?? throw new FileNotFoundException(u);
+        try { return await f.Task.WaitAsync(aborted); }
+        finally { LeaveFetch(key, f); }
+    }
+
+    // What /still makes the remote preview `u`'s frame from: its cached file, else the download's bytes as soon as they are in
+    // (before the trim /anim waits for). Joins the same one download as RemotePreview.
+    private static async Task<(string? File, byte[]? Bytes, string Ext)> RemoteStillSource(string u, CancellationToken aborted)
+    {
+        Directory.CreateDirectory(PreviewCacheDir);
+        if (RemoteCached(u) is { } cached) return (cached, null, Path.GetExtension(cached));
+        var key = Path.Combine(PreviewCacheDir, UrlHash(u));
+        if (JoinFetch(u, key) is not { } f)
+            return RemoteCached(u) is { } done ? (done, null, Path.GetExtension(done)) : throw new FileNotFoundException(u);
+        try { var (bytes, ext) = await f.Raw.Task.WaitAsync(aborted); return (null, bytes, ext); }
+        finally { LeaveFetch(key, f); }
+    }
+
+    // joins the download of `u` under `key`, starting it when none runs; null when it finished meanwhile (its file is cached)
+    private static RemoteFetch? JoinFetch(string u, string key)
+    {
         lock (_remote)
         {
-            if (!_remote.TryGetValue(key, out f!))
+            if (!_remote.TryGetValue(key, out var f))
             {
-                // a fetch that finished since the check above left its file and its entry is gone
-                if (RemoteCached(u) is { } done) return done;
+                if (RemoteCached(u) != null) return null;
                 var mine = f = new RemoteFetch();
                 _remote[key] = f;
                 f.Task = Task.Run(async () =>
                 {
-                    try { return await DownloadPreview(u, key, mine.Cts.Token); }
+                    try { return await DownloadPreview(u, key, mine); }
+                    catch (Exception e) { mine.Raw.TrySetException(e); throw; }
                     finally { lock (_remote) if (_remote.TryGetValue(key, out var cur) && cur == mine) _remote.Remove(key); }
                 });
             }
             f.Waiters++;
+            return f;
         }
-        try { return await f.Task.WaitAsync(aborted); }
-        finally
+    }
+
+    private static void LeaveFetch(string key, RemoteFetch f)
+    {
+        lock (_remote)
         {
-            lock (_remote)
+            // the last one waiting left before the download was in: stop it, and let the next ask start afresh. A download
+            // that is in finishes its trim (local work, and /anim's file) whoever still waits.
+            if (--f.Waiters == 0 && !f.Raw.Task.IsCompleted)
             {
-                // the last one waiting left before it was done: stop it, and let the next ask start afresh
-                if (--f.Waiters == 0 && !f.Task.IsCompleted)
-                {
-                    if (_remote.TryGetValue(key, out var cur) && cur == f) _remote.Remove(key);
-                    f.Cts.Cancel();
-                }
+                if (_remote.TryGetValue(key, out var cur) && cur == f) _remote.Remove(key);
+                f.Cts.Cancel();
             }
         }
     }
 
     // a download made under its own temporary name, moved into place once whole: a stopped one leaves no file to serve, and
     // two of the same preview (one stopped, its follower) never write the same file at once
-    private static async Task<string> DownloadPreview(string u, string key, CancellationToken ct)
+    private static async Task<string> DownloadPreview(string u, string key, RemoteFetch f)
     {
+        var ct = f.Cts.Token;
         // the client's own timeout ends with the headers: the body gets the same 30 s, so a server that stalls mid-body
         // never holds the cards waiting for it
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -436,6 +464,7 @@ public static class ServerHost
         var mt = resp.Content.Headers.ContentType?.MediaType ?? "image/gif";
         var ext = mt.Contains("webp") ? ".webp" : mt.Contains("png") ? ".png" : mt.Contains("jpeg") ? ".jpg" : ".gif";
         var bytes = await resp.Content.ReadAsByteArrayAsync(deadline.Token);
+        f.Raw.TrySetResult((bytes, ext)); // the still's frames, before the trim below
         var part = $"{key}.{Guid.NewGuid():N}.part{ext}";
         try
         {
@@ -1182,15 +1211,22 @@ public static class ServerHost
                     if (RemoteCached(u) == null
                         && await ApiSecurity.CheckPublicUrl(u, ctx.RequestAborted, ApiSecurity.MediaLoopbackForTests) is string refused)
                         return Results.Json(new { error = refused }, statusCode: 403);
-                    // made from the file /anim serves (one download for the card's still and gif): its trim only cut black
-                    // frames, which the still skips anyway
-                    var src = await RemotePreview(u, ctx.RequestAborted);
-                    await ExtractOnce(jpg, () =>
+                    // made from the same one download as the gif /anim serves, as soon as its bytes are in: the gif's trim
+                    // only cuts black frames, which the still skips anyway (RemoteFetch.Raw)
+                    var src = await RemoteStillSource(u, ctx.RequestAborted);
+                    await ExtractOnce(jpg, async () =>
                     {
-                        if (File.Exists(jpg)) return Task.CompletedTask; // won the race already
-                        ExtractStill(src, jpg, width);
+                        if (File.Exists(jpg)) return; // won the race already
+                        if (src.File != null) ExtractStill(src.File, jpg, width);
+                        else
+                        {
+                            // its own copy of the bytes, named after the still (Extracting keeps a cache clear off it): the
+                            // download's trim writes, moves and deletes its own files meanwhile
+                            var raw = jpg + ".src" + src.Ext;
+                            try { await File.WriteAllBytesAsync(raw, src.Bytes!); ExtractStill(raw, jpg, width); }
+                            finally { try { File.Delete(raw); } catch { } }
+                        }
                         PruneAnimCache(dir, PREVIEW_CACHE_CAP);
-                        return Task.CompletedTask;
                     });
                 }
                 if (!File.Exists(jpg)) return Results.StatusCode(502);
