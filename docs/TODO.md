@@ -503,7 +503,8 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       no run under CPU load shows it yet: hold those checks to the profiler's cycles too if a loaded run ever fails them.
 - [ ] `src/player/tests/api.rs::a_fast_speed_the_decoder_cant_sustain_skips_frames_evenly` held one frame 590 ms once,
       in a whole-suite run (21.6 presents/s), and that hold isn't reproduced: beside CPU burners and memory-bandwidth load
-      (`scripts/when-quiet.sh`'s header) the skipping and the pacing held, only the VO drop bound failed. The nightly full
+      (`scripts/when-quiet.sh`'s header) the skipping held and no frame was held again, while two bounds failed: the VO drops
+      (up to 3.3/s, once 15.8/s) and the present intervals' p95 (up to 2.3× their p50, the bound 1.6×). The nightly full
       suite watches for it; investigate the next sighting from that run's log (what else ran, which frame was held).
 - [ ] Desktop pointer on Sway and other compositors: only Hyprland gives a global cursor (`signal/cursor.rs`; Sway's
       IPC has none), so elsewhere a scene sees only the pointer over its own surface.
