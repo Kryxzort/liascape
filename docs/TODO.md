@@ -60,6 +60,22 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        still in it and glides again from there (the "Add folder" button dropped back and rose twice while a folder left;
        fixed there by taking the rows and the button out of the group). Check whether a row that leaves lets another
        row or button of those lists glide twice, with a second row left in the list, and give them the same fix.
+62. [ ] **More wallpaper sources** (owner: support all of them), in this order:
+       1. (in progress) One source interface (search, page, details, download, filters / sort) that Browse, the item
+          sidebar and the download queue use, with the MoeWalls / MotionBGs / DesktopHut scrapers
+          (`src/backend/Scrapers/`) moved onto it; no new source, no Settings switch, the UI and the API's answers as
+          they are.
+       2. Sources switched on / off in Settings.
+       3. Wallhaven (stills, keyless for SFW, 45 calls/min), then Pexels Videos (the user's own free key, never one in
+          the repo; its "Photos provided by Pexels" link required). Skipped as redundant: Pixabay, Unsplash, Wallpaper
+          Waifu, MyLiveWallpapers (a ring of look-alike clone domains), Alpha Coders, Coverr.
+       4. Compare the three scraped sites' top 100 for duplicates and drop one that adds little.
+       5. UI (owner's idea): ONE Browse view, no source pills — a Sources section heads the filter column (a checkbox
+          per enabled source with its result count, click a name to show only it, a key mark linking to Settings);
+          results merge into one grid, each card badged with its source, each source streaming in on its own (a slow or
+          failing one shows a warning by its checkbox, never blocks the grid). Source-only filters sit in a section
+          titled with the source. Sort: Newest merges by date; Popular interleaves. Defaults: only sources that need no
+          setup; a keyed source starts unchecked and asks for its key in place when checked, never on first launch.
 4. [ ] (owner) Browse feels slow: the rest, now that the card pictures wait on neither the resolver nor each other
        (`scripts/test-card-pictures.sh`, matrix `browse:gifAfterStill`), a search's way back and a search made again
        show the list kept from lately (probe-steam `browse:recent`) and the placeholders ask nothing in a search's typing
@@ -262,19 +278,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
 - [ ] **Web wallpapers**: WE `web` items via CEF / LWE's `webhelper`, an optional build module, gated on the NVIDIA
       LINEAR-dmabuf external-only risk (`docs/player/architecture.md` § Not built). Once it plays, take Web out of
       `WorkshopTags.Unplayable` and the Browse type filter. The same web player serves Lively's web wallpapers (next).
-- [ ] **More wallpaper sources** (owner: support all of them): first one source interface (search, page, details,
-      download, filters/sort) that Browse, the sidebar and the download queue use, with the MoeWalls / MotionBGs /
-      DesktopHut scrapers (`src/backend/Scrapers/`) moved onto it and sources switched on/off in Settings; then Wallhaven
-      (stills, keyless for SFW, 45 calls/min) and Pexels Videos (the user's own free key, never one in the repo; its
-      "Photos provided by Pexels" link required). Skipped as redundant: Pixabay, Unsplash, Wallpaper Waifu,
-      MyLiveWallpapers (a ring of look-alike clone domains), Alpha Coders, Coverr. Once the interface lands, compare the
-      three scraped sites' top 100 for duplicates and drop one that adds little.
-      UI (owner's idea): ONE Browse view, no source pills — a Sources section heads the filter column (a checkbox per
-      enabled source with its result count, click a name to show only it, a key mark linking to Settings); results merge
-      into one grid, each card badged with its source, each source streaming in on its own (a slow or failing one shows a
-      warning by its checkbox, never blocks the grid). Source-only filters sit in a section titled with the source.
-      Sort: Newest merges by date; Popular interleaves. Defaults: only sources that need no setup; a keyed source starts
-      unchecked and asks for its key in place when checked, never on first launch.
 
 ## On a real desktop session (not hermetic)
 - [ ] (owner) Keybinds act at once, the owner's own case: a volume / next / random key bound in the compositor, through
