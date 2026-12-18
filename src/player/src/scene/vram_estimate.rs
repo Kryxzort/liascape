@@ -23,7 +23,7 @@
 //! `prewarm_judges_an_unplayed_scene_by_its_estimate`, `tests/program.rs`
 //! `low_vram_switch_judges_an_unplayed_scene_by_its_estimate`.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -65,6 +65,9 @@ const FLAG_VIDEO: u32 = 32;
 /// A folder whose read panics: the panic recovery's test.
 #[cfg(test)]
 const PANICS: &str = "vram-est-panics";
+/// Tests: a folder whose path holds this takes 100 ms to answer, cached or not (a read in flight).
+#[cfg(test)]
+const SLOW: &str = "vram-est-slow";
 
 /// One texture's video memory as LWE uploads it.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -105,13 +108,46 @@ fn skip_cstring(r: &mut impl Read) -> io::Result<()> {
     Err(bad("unterminated mip json"))
 }
 
+/// `r` read no further than `end` (one package entry): reads past it see the end of the file.
+struct Bounded<'a, R> {
+    r: &'a mut R,
+    at: u64,
+    end: u64,
+}
+
+impl<R: Read> Read for Bounded<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let left = usize::try_from(self.end.saturating_sub(self.at)).unwrap_or(usize::MAX);
+        let n = buf.len().min(left);
+        let got = self.r.read(&mut buf[..n])?;
+        self.at += got as u64;
+        Ok(got)
+    }
+}
+
+impl<R: Seek> Seek for Bounded<'_, R> {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        self.at = self.r.seek(to)?;
+        Ok(self.at)
+    }
+
+    // known without a seek, which would drop a `BufReader`'s buffer
+    fn stream_position(&mut self) -> io::Result<u64> {
+        Ok(self.at)
+    }
+}
+
 /// The video memory of the TEX file at `r`'s position, `len` bytes long: its headers read, each
 /// mip's data skipped (LWE's `TextureParser`). Bytes per mip: an encoded image (`freeImageFormat`
 /// set) decodes to RGBA8, `width × height × 4`; a raw one is uploaded as stored (its uncompressed
 /// size: DXT stays compressed on the GPU).
 pub fn tex_size(r: &mut (impl Read + Seek), len: u64) -> io::Result<TexSize> {
     let start = r.stream_position()?;
-    let end = start + len;
+    let end = start
+        .checked_add(len)
+        .ok_or_else(|| bad("texture length overflows"))?;
+    // a header cut short reads as the end of the texture, never as the entry behind it
+    let r = &mut Bounded { r, at: start, end };
     if &magic_of(r)?[..8] != b"TEXV0005" {
         return Err(bad("not a TEXV0005 texture"));
     }
@@ -148,9 +184,13 @@ pub fn tex_size(r: &mut (impl Read + Seek), len: u64) -> io::Result<TexSize> {
         _ => return Err(bad("unknown texture container")),
     };
     if mp4 || fif == FIF_MP4 || flags & FLAG_VIDEO != 0 {
+        let frame = u64::from(tex_w)
+            .checked_mul(u64::from(tex_h))
+            .and_then(|p| p.checked_mul(4))
+            .ok_or_else(|| bad("video frame size overflows"))?;
         return Ok(TexSize {
             bytes: 0,
-            video_bytes: tex_w as u64 * tex_h as u64 * 4,
+            video_bytes: frame,
             width,
             height,
         });
@@ -274,32 +314,41 @@ impl Files {
                 }
             }
             Files::Loose(dir) => {
+                // A walk that can't see every file is no estimate (an error: the guess), never
+                // the part it saw: the textures it missed could be the heaviest.
                 let mut todo = vec![dir.clone()];
                 let mut seen = 0usize;
                 while let Some(d) = todo.pop() {
-                    let Ok(rd) = std::fs::read_dir(&d) else {
-                        continue;
-                    };
-                    for e in rd.flatten() {
+                    for e in std::fs::read_dir(&d)? {
+                        let e = e?;
                         seen += 1;
                         if seen > MAX_LOOSE_FILES {
-                            return Ok(out);
+                            return Err(bad(format!("over {MAX_LOOSE_FILES} files")));
                         }
                         let path = e.path();
-                        let Ok(m) = e.metadata() else { continue };
-                        if m.is_dir() {
+                        // the entry itself: a linked folder is not walked
+                        if e.metadata()?.is_dir() {
                             todo.push(path);
-                        } else if is_tex(&path.to_string_lossy())
-                            && std::fs::metadata(&path).is_ok_and(|m| m.is_file())
-                        {
-                            let Ok(file) = File::open(&path) else {
-                                continue;
-                            };
-                            let mut f = BufReader::new(file);
-                            if let Ok(t) = tex_size(&mut f, m.len()) {
-                                let rel = path.strip_prefix(dir).unwrap_or(&path);
-                                out.push((rel.to_string_lossy().into_owned(), t));
-                            }
+                            continue;
+                        }
+                        if !is_tex(&path.to_string_lossy()) {
+                            continue;
+                        }
+                        // through a link: only a regular file is opened (a fifo's open blocks);
+                        // a dangling link is no texture, as it is none to LWE
+                        match std::fs::metadata(&path) {
+                            Ok(m) if m.is_file() => {}
+                            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                            _ => continue,
+                        }
+                        let file = File::open(&path)?;
+                        // the opened file's length: a link's own is its target's name
+                        let len = file.metadata()?.len();
+                        let mut f = BufReader::new(file);
+                        // a damaged texture is skipped, as in a package
+                        if let Ok(t) = tex_size(&mut f, len) {
+                            let rel = path.strip_prefix(dir).unwrap_or(&path);
+                            out.push((rel.to_string_lossy().into_owned(), t));
                         }
                     }
                 }
@@ -433,7 +482,8 @@ fn scene_file(dir: &Path) -> String {
 }
 
 /// The estimate's parts for the scene in `dir` (its `scene.pkg`, else its loose files). An error:
-/// no scene file to read (not a WE scene, a corrupt package).
+/// no scene file to read (not a WE scene, a corrupt package), a loose folder not read whole, sizes
+/// that overflow.
 pub fn parts(dir: &Path) -> io::Result<Parts> {
     let pkg_path = dir.join("scene.pkg");
     let files = if pkg_path.is_file() {
@@ -541,6 +591,11 @@ pub fn parts(dir: &Path) -> io::Result<Parts> {
             }
         }
     }
+    // sizes no card holds (a tiny FBO scale, a huge layer) overflow to infinity: no estimate,
+    // never one no budget fits
+    if !p.need_mib().is_finite() {
+        return Err(bad("the scene's sizes overflow"));
+    }
     Ok(p)
 }
 
@@ -588,6 +643,8 @@ struct Entry {
 
 /// How many scene folders the loop's side remembers (as `Runtime`'s measured needs).
 pub const ESTIMATES_MAX: usize = 256;
+/// How many asks wait on the thread at once: a slow folder never queues a backlog behind it.
+pub const IN_FLIGHT_MAX: usize = ESTIMATES_MAX / 4;
 /// A known estimate is asked again this often: the thread answers from its cache unless the
 /// scene's files changed (a Workshop update).
 pub const REFRESH: Duration = Duration::from_secs(60);
@@ -603,8 +660,13 @@ pub struct Estimator {
     ask: Option<mpsc::Sender<PathBuf>>,
     answers: Option<mpsc::Receiver<(PathBuf, Need)>>,
     known: BTreeMap<String, Entry>,
+    /// Folders asked for and not answered yet (≤ [`IN_FLIGHT_MAX`]): one answer each.
+    in_flight: HashSet<String>,
     computed: Arc<AtomicUsize>,
     failed_to_start: bool,
+    /// Asks sent to the thread: tests.
+    #[cfg(test)]
+    sent: usize,
 }
 
 impl Default for Estimator {
@@ -620,14 +682,22 @@ impl Estimator {
             ask: None,
             answers: None,
             known: BTreeMap::new(),
+            in_flight: HashSet::new(),
             computed: Arc::new(AtomicUsize::new(0)),
             failed_to_start: false,
+            #[cfg(test)]
+            sent: 0,
         }
     }
 
     /// Scene folders remembered (`probe loop` → `bounds`).
     pub fn len(&self) -> usize {
         self.known.len()
+    }
+
+    /// Asks waiting on the thread (`probe loop` → `bounds`).
+    pub fn asking(&self) -> usize {
+        self.in_flight.len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -658,6 +728,10 @@ impl Estimator {
                     .and_then(|v| v.parse().ok())
                     .map(Duration::from_millis);
                 while let Ok(dir) = asks.recv() {
+                    #[cfg(test)]
+                    if dir.to_string_lossy().contains(SLOW) {
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
                     let st = stamp(&dir);
                     let need = match cache.get(&dir) {
                         Some((s, n)) if *s == st => *n,
@@ -705,12 +779,16 @@ impl Estimator {
     }
 
     fn drain(&mut self) {
-        let Some(rx) = &self.answers else { return };
         loop {
+            let Some(rx) = &self.answers else { return };
             match rx.try_recv() {
                 Ok((dir, need)) => {
-                    if let Some(e) = self.known.get_mut(dir.to_string_lossy().as_ref()) {
-                        e.need = need;
+                    let dir = dir.to_string_lossy().into_owned();
+                    self.in_flight.remove(&dir);
+                    match self.known.get_mut(&dir) {
+                        Some(e) => e.need = need,
+                        // pushed out while read: the fresh answer is remembered again
+                        None => self.remember(dir, need, Instant::now()),
                     }
                 }
                 Err(mpsc::TryRecvError::Empty) => return,
@@ -723,6 +801,7 @@ impl Estimator {
     fn lost_thread(&mut self) {
         self.ask = None;
         self.answers = None;
+        self.in_flight.clear();
         for e in self.known.values_mut() {
             if e.need == Need::Pending {
                 e.need = Need::Unknown;
@@ -738,44 +817,53 @@ impl Estimator {
             return Need::Unknown;
         }
         let refresh = self.refresh;
-        let (need, ask) = match self.known.get_mut(dir) {
+        // A folder being read is never asked again (a refresh due meanwhile, its entry pushed out
+        // of the map): its answer is on its way.
+        let reading = self.in_flight.contains(dir);
+        let (need, ask) = match self.known.get(dir) {
             Some(e) => {
-                let due =
-                    e.need != Need::Pending && now.saturating_duration_since(e.asked) >= refresh;
-                if due {
-                    e.asked = now;
-                }
+                let due = !reading
+                    && e.need != Need::Pending
+                    && now.saturating_duration_since(e.asked) >= refresh;
                 (e.need, due)
             }
-            None => {
-                if self.known.len() >= ESTIMATES_MAX {
-                    self.known.pop_first();
-                }
-                self.known.insert(
-                    dir.to_string(),
-                    Entry {
-                        need: Need::Pending,
-                        asked: now,
-                    },
-                );
-                (Need::Pending, true)
-            }
+            None => (Need::Pending, !reading),
         };
-        if ask {
-            if !self.start() {
-                self.known.remove(dir);
-                return Need::Unknown;
-            }
-            let sent = self
-                .ask
-                .as_ref()
-                .is_some_and(|tx| tx.send(PathBuf::from(dir)).is_ok());
-            if !sent {
-                self.lost_thread();
-                return Need::Unknown;
-            }
+        // Asks in flight are bounded: one over the bound is asked at a later call, once answers
+        // made room (a new folder is remembered only once asked).
+        if !ask || self.in_flight.len() >= IN_FLIGHT_MAX {
+            return need;
+        }
+        if !self.start() {
+            self.known.remove(dir);
+            return Need::Unknown;
+        }
+        let sent = self
+            .ask
+            .as_ref()
+            .is_some_and(|tx| tx.send(PathBuf::from(dir)).is_ok());
+        if !sent {
+            self.lost_thread();
+            return Need::Unknown;
+        }
+        #[cfg(test)]
+        {
+            self.sent += 1;
+        }
+        self.in_flight.insert(dir.to_string());
+        match self.known.get_mut(dir) {
+            Some(e) => e.asked = now,
+            None => self.remember(dir.to_string(), Need::Pending, now),
         }
         need
+    }
+
+    /// `dir`'s entry, the first folder pushed out when the map is full.
+    fn remember(&mut self, dir: String, need: Need, asked: Instant) {
+        if !self.known.contains_key(&dir) && self.known.len() >= ESTIMATES_MAX {
+            self.known.pop_first();
+        }
+        self.known.insert(dir, Entry { need, asked });
     }
 }
 
@@ -1380,9 +1468,9 @@ mod tests {
     #[test]
     fn the_estimator_remembers_a_bounded_number_of_scenes() {
         let mut e = Estimator::new(REFRESH);
-        let now = Instant::now();
         for i in 0..ESTIMATES_MAX + 10 {
-            e.need(&format!("/nonexistent/scene-{i}"), now);
+            // each answered before the next (asks in flight are bounded apart)
+            assert_eq!(wait_known(&mut e, &format!("/nonexistent/scene-{i}")), Need::Unknown);
         }
         assert_eq!(e.len(), ESTIMATES_MAX);
     }
@@ -1455,5 +1543,115 @@ mod tests {
         assert_eq!(wait_known(&mut e, &bad), Need::Unknown);
         let good = good.to_string_lossy().into_owned();
         assert!(matches!(wait_known(&mut e, &good), Need::Known(_)));
+    }
+
+    #[test]
+    fn a_video_texture_too_large_is_an_error_not_an_overflow() {
+        let t = build_tex("TEXB0003", 0, FLAG_VIDEO, (1 << 31, 1 << 31), -1, false, &[]);
+        assert!(tex_size(&mut Cursor::new(&t), t.len() as u64).is_err());
+    }
+
+    /// An entry cut short after its magics never reads its header from the entry behind it.
+    #[test]
+    fn a_truncated_texture_never_reads_past_its_entry() {
+        // the whole header of a texture of no images: what follows the cut parses as one
+        let t = build_tex("TEXB0003", 0, 0, (64, 64), 13, false, &[]);
+        assert!(tex_size(&mut Cursor::new(&t), t.len() as u64).is_ok());
+        assert!(tex_size(&mut Cursor::new(&t), 18).is_err());
+    }
+
+    /// A texture linked into a loose scene counts at its target's length, not the link's.
+    #[test]
+    fn a_linked_texture_counts_its_target() {
+        let d = tmp("linked-tex");
+        let outside = tmp("linked-tex-target");
+        std::fs::write(d.join("scene.json"), "{}").unwrap();
+        std::fs::create_dir_all(d.join("materials")).unwrap();
+        let t = build_tex("TEXB0003", 0, 0, (512, 512), 13, false, &[vec![(512, 512, 4096, 0)]]);
+        std::fs::write(outside.join("a.tex"), &t).unwrap();
+        std::os::unix::fs::symlink(outside.join("a.tex"), d.join("materials/a.tex")).unwrap();
+        let p = parts(&d).unwrap();
+        assert_eq!(p.textures_mib, 512.0 * 512.0 * 4.0 / MIB);
+    }
+
+    /// An FBO scale that overflows the target's size to infinity is no estimate (the guess),
+    /// never one no budget fits.
+    #[test]
+    fn an_overflowing_size_is_no_estimate() {
+        let d = tmp("overflow");
+        let scene = json!({"objects": [{"image": "models/l.json", "size": "1920 1080",
+                                        "effects": [{"file": "effects/e.json"}]}]});
+        write_all(
+            &d,
+            &[
+                ("scene.json", scene.to_string()),
+                ("effects/e.json", json!({"fbos": [{"scale": 1e-200}]}).to_string()),
+            ],
+        );
+        assert!(need_mib(&d).is_err(), "{:?}", parts(&d));
+    }
+
+    /// A loose scene's walk that can't see every file is no estimate: the textures it missed
+    /// could be the heaviest.
+    #[test]
+    fn a_loose_scene_read_in_part_is_no_estimate() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tmp("unreadable");
+        std::fs::write(d.join("scene.json"), "{}").unwrap();
+        let hidden = d.join("materials/hidden");
+        std::fs::create_dir_all(&hidden).unwrap();
+        std::fs::set_permissions(&hidden, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // root reads it anyway: then there is nothing to show
+        let readable = std::fs::read_dir(&hidden).is_ok();
+        let got = parts(&d);
+        std::fs::set_permissions(&hidden, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if !readable {
+            assert!(got.is_err(), "an unreadable folder: {got:?}");
+        }
+        let many = tmp("many-files");
+        std::fs::write(many.join("scene.json"), "{}").unwrap();
+        std::fs::create_dir_all(many.join("m")).unwrap();
+        for i in 0..MAX_LOOSE_FILES {
+            std::fs::File::create(many.join(format!("m/{i}"))).unwrap();
+        }
+        assert!(parts(&many).is_err(), "more files than the walk reads");
+    }
+
+    /// A read in flight is never asked for again: not by a refresh coming due, nor after its
+    /// entry was pushed out of the bounded map.
+    #[test]
+    fn the_estimator_never_asks_twice_for_a_read_in_flight() {
+        let slow = tmp(SLOW);
+        std::fs::write(slow.join("scene.json"), "{}").unwrap();
+        let slow = slow.to_string_lossy().into_owned();
+        let mut e = Estimator::new(Duration::ZERO);
+        assert!(matches!(wait_known(&mut e, &slow), Need::Known(_)));
+        let sent = e.sent;
+        for _ in 0..20 {
+            e.need(&slow, Instant::now());
+        }
+        assert!(e.sent <= sent + 1, "one refresh in flight: {} asks", e.sent - sent);
+
+        let mut e = Estimator::new(REFRESH);
+        let now = Instant::now();
+        assert_eq!(e.need(&slow, now), Need::Pending);
+        // these sort after it: the map pushes it out first
+        for i in 0..ESTIMATES_MAX {
+            e.need(&format!("{slow}/z/{i}"), now);
+        }
+        let sent = e.sent;
+        assert_eq!(e.need(&slow, now), Need::Pending);
+        assert_eq!(e.sent, sent, "pushed out while read, it is still being read");
+    }
+
+    /// However many folders are asked for while reads are slow, the asks in flight stay bounded.
+    #[test]
+    fn the_estimator_bounds_its_asks_in_flight() {
+        let mut e = Estimator::new(REFRESH);
+        let now = Instant::now();
+        for i in 0..4 * ESTIMATES_MAX {
+            e.need(&format!("/nonexistent/{SLOW}/{i}"), now);
+        }
+        assert!(e.sent <= IN_FLIGHT_MAX, "{} asks in flight", e.sent);
     }
 }

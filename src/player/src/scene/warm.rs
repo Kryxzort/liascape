@@ -42,6 +42,13 @@ pub(crate) fn tree_stamp(dir: &Path) -> String {
             if m.is_dir() {
                 todo.push(e.path());
             } else {
+                // a linked file stamps as its target, which is what a reader opens through it
+                // (a linked folder stays the link: never walked)
+                let m = if m.file_type().is_symlink() {
+                    std::fs::metadata(e.path()).ok().filter(|t| t.is_file()).unwrap_or(m)
+                } else {
+                    m
+                };
                 let rel = e.path().strip_prefix(dir).map(Path::to_path_buf).unwrap_or_default();
                 let (len, t, ns) = (m.len(), m.mtime(), m.mtime_nsec());
                 files.push(format!("{} {len}:{t}.{ns}", rel.display()));
@@ -299,6 +306,19 @@ mod tests {
         std::fs::write(scene.join("shaders/own.frag"), "b").unwrap();
         assert_ne!(k(), before, "the scene's own shader rewritten");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A file linked into the scene stamps as its target: the target changing changes the stamp
+    /// (the scene estimate and the warm key follow what the loader reads through the link).
+    #[test]
+    fn a_linked_files_target_changes_the_stamp() {
+        let d = tmp("linked");
+        let outside = tmp("linked-target");
+        std::fs::write(outside.join("scene.json"), "{}").unwrap();
+        std::os::unix::fs::symlink(outside.join("scene.json"), d.join("scene.json")).unwrap();
+        let before = tree_stamp(&d);
+        std::fs::write(outside.join("scene.json"), r#"{"general": {}}"#).unwrap();
+        assert_ne!(tree_stamp(&d), before);
     }
 
     #[test]
