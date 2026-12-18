@@ -242,6 +242,7 @@ public static class PresetDownloads
         EventBus.Broadcast("library-synced", new { count = 0 });
         LiascapePlayerProgram.PushItem(preset.VideoPath); // a rotation's skip flag for it follows
         SceneLoudnessOps.Imported(preset, "base"); // its loudness estimate needs the base's folder
+        ScenePrewarmOps.Items([preset], "base"); // so does its build ahead of its first apply
     }
 
     static void Fail(string who, string baseId, string why)

@@ -1,8 +1,11 @@
 # #48: a first-ever scene load's shader compiles — what is left
 
 The open part of `docs/TODO.md` "Scene wallpapers load faster — the rest". The prewarm is built: the player builds
-the running rotations' scenes and every `scene.prewarm` ahead of their first apply ([scene-worker.md](../player/modules/scene-worker.md)
-§ The prewarm). What follows is what it doesn't reach yet. Fork paths are in the pinned fork (`third_party/lwe/PIN`);
+the running rotations' scenes and every `scene.prewarm` ahead of their first apply
+([scene-worker.md](../player/modules/scene-worker.md) § The prewarm), and the backend asks for the library's newest
+scenes at every player process it meets and for each scene that lands (`src/backend/Web/ScenePrewarmOps.cs`). A scene
+applied the moment it lands still pays (the prewarm yields to the apply), and so does one past the library pass's
+bound. What follows is what the prewarm doesn't reach yet. Fork paths are in the pinned fork (`third_party/lwe/PIN`);
 player paths are under `src/player/`.
 
 ## The split (measured)
@@ -17,15 +20,6 @@ player paths are under `src/player/`.
 
 A prewarmed first apply (`--prewarmed`) is as fast as a warm one: 426 / 340 / 433 against first-ever 828 / 705 /
 682. The prewarm itself runs 0.73–0.97 s per scene, at nice 19 on a low-priority context.
-
-## 1. The prewarm's other triggers (player and backend, no fork change)
-
-- **At download / import.** The backend sends `scene.prewarm {path, scene_dir?, scene_props?}` once an item lands
-  (the item flow `Web/PreviewBackfill.cs` uses), so a scene downloaded and applied a while later is warm. A scene
-  applied the moment it lands still pays (the prewarm yields to the apply).
-- **The library after a driver or core update.** A rotation's scenes re-warm at the next player start (the warm
-  mark's key holds the NVIDIA module version and the core library); the rest of the library only when played or
-  asked for. The backend could ask for the library's scenes, most played first, at idle.
 
 ## 2. A prewarm with no textures (a fork question)
 
@@ -64,6 +58,5 @@ program, `docs/decisions.md` § Fill the shader caches with a hidden build ahead
 
 ## Done when
 
-- 1 is built (the backend asks at download);
 - the owner has answered 2's and 4's fork questions, and what they chose is built and measured;
 - then this file is deleted and its still-true facts moved to `scene-worker.md` / `scene-lwe-core.md`.

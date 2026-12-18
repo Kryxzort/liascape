@@ -31,6 +31,7 @@
 #   scripts/test-liascape-player-adapter.sh --no-build  # use what's built (e.g. a tree `dotnet watch` owns)
 #   LIASCAPE_IT_ONLY=presets …                          # only the presets section
 #   LIASCAPE_IT_ONLY=automute …                         # only the auto-mute section
+#   LIASCAPE_IT_ONLY=prewarm …                          # only the scenes-built-ahead section
 #   LIASCAPE_IT_AUTOMUTE_ENGINE=audiomonitor …          # the auto-mute section with the backend's AudioMonitor as the
 #                                                 # engine (the player's Signal off: LIASCAPE_PLAYER_AUTOMUTE=0) —
 #                                                 # without it, the shipped engine: the player's Signal
@@ -368,7 +369,7 @@ rebuild_commit() { mv -f "$T/bin/liascape-player.new" "$T/bin/liascape-player"; 
 rebuild() { rebuild_prep && rebuild_commit; }
 
 IT_ONLY=${LIASCAPE_IT_ONLY:-}
-case "$IT_ONLY" in ''|automute|presets) ;; *) echo "LIASCAPE_IT_ONLY: automute | presets (or unset: every section)"; exit 2 ;; esac
+case "$IT_ONLY" in ''|automute|presets|prewarm) ;; *) echo "LIASCAPE_IT_ONLY: automute | presets | prewarm (or unset: every section)"; exit 2 ;; esac
 if [ -z "$IT_ONLY" ]; then
 
 echo "== apply / transition"
@@ -2606,8 +2607,8 @@ echo "== auto-mute never hears our own switches (a private PipeWire + pipewire-p
 # The daemons get their own config/state dirs (no D-Bus, WirePlumber's `policy` profile — no ALSA/Bluetooth device
 # monitor, one null sink): sockets in this test's $XDG_RUNTIME_DIR, where the backend's pactl/parec (PULSE_SERVER,
 # exported above) and the player's PipeWire client look. The owner's audio server is never involved.
-if [ "$IT_ONLY" = presets ]; then
-  echo "  SKIP (LIASCAPE_IT_ONLY=presets)"
+if [ "$IT_ONLY" = presets ] || [ "$IT_ONLY" = prewarm ]; then
+  echo "  SKIP (LIASCAPE_IT_ONLY=$IT_ONLY)"
 elif command -v pipewire >/dev/null && command -v pipewire-pulse >/dev/null && command -v wireplumber >/dev/null \
    && command -v pactl >/dev/null && command -v paplay >/dev/null && command -v parec >/dev/null; then
   PW=$T/pw; mkdir -p "$PW/cfg/wireplumber/wireplumber.conf.d" "$PW/state"
@@ -3083,6 +3084,32 @@ for _ in 1 2 3 4; do post /next '{}' >/dev/null; waitfor $WAIT settled; c=$(cur 
   || bad "after the base came back by the auto-import: /next ×4 never reached a preset (cur $(basename "$(cur path)"), scene_dir $(sdir "$(srcIdForPath "$(cur path)")"))"
 stop_now
 setting '.WorkshopFolder = "" | .GlobalSwitchWhenVideoEnds = true | .GlobalIntervalSeconds = 0'
+fi
+
+if [ -z "$IT_ONLY" ] || [ "$IT_ONLY" = prewarm ]; then
+echo "== scenes built ahead: the backend asks the player to prewarm the library's scenes at a new player, and a scene that lands"
+# A scene's first load pays for its shader work; the player's prewarm builds it hidden (docs/player/modules/scene-worker.md
+# § The prewarm), but asks only for its rotations' scenes itself. The backend (Web/ScenePrewarmOps.cs) asks `scene.prewarm`
+# for the library's newest scenes at every player process it meets, and for each scene as it lands. A prewarm starts only on
+# a VRAM reading (a fake one here); a synthetic scene compiles nothing, so its prewarm only leaves the warm mark.
+setting '.AllowScenes = true'
+PWV=$T/vram-pw.json; printf '{"total_mib":8192,"free_mib":6000,"procs":{}}' > "$PWV"
+PW1=$LIB/workshop/900000301
+mk_scene "$PW1" '{"pattern":"solid","rgb":[0,255,0],"native":[640,360]}'
+pw_ended() { ctl logs '{"kind_prefix":"worker.prewarm_done","limit":10000}' | jq -e --arg p "$1" '[.events[] | select(.path == $p)] | length > 0' >/dev/null; }
+pw_why() { echo "prewarm $(ctl probe '{"name":"workers"}' | jq -c '.prewarm | {state, why, queued, started, built, warm, failed}'); backend: $(grep 'scene prewarm' "$XDG_CACHE_HOME/liascape/liascape-player-adapter.log" 2>/dev/null | tail -2 | tr '\n' ' ')"; }
+restart_player pw LIASCAPE_PLAYER_VRAM_PROBE=fake:$PWV LIASCAPE_PLAYER_VRAM_TIMING=200,600,2000,300,600,3000 LIASCAPE_PLAYER_PREWARM_TIMING=200,20000
+curl -sf -m 10 "$U/current" >/dev/null   # the backend meets the new player at its next request
+waitfor 30000 pw_ended "$PW1" && ok "a new player process: the backend asks it to build the library's scene ahead, and it does" \
+  || bad "a new player: no prewarm of $(basename "$PW1") within 30 s — $(pw_why)"
+PWF=$T/we-pw; mkdir -p "$PWF"
+mk_scene "$PWF/900000302" '{"pattern":"solid","rgb":[0,0,255],"native":[640,360]}'
+setting ".WorkshopFolder = \"$PWF\""
+added=$(post /library/sync '{}' | jq -c '.added')
+[ "$added" = "[\"$LIB/local/900000302\"]" ] || bad "precondition: /library/sync added $added"
+waitfor 30000 pw_ended "$LIB/local/900000302" && ok "a scene that lands (the WE sync): the backend asks for it, the player builds it ahead" \
+  || bad "a synced scene: no prewarm of local/900000302 within 30 s — $(pw_why)"
+setting '.WorkshopFolder = ""'
 fi
 
 echo "== no settings dump in the logs"

@@ -573,6 +573,7 @@ public sealed class LiascapePlayerClient
                                     }
                                     try { Restarted?.Invoke(); } catch (Exception ex) { Log($"restart handler threw: {ex.Message}"); }
                                 }
+                                try { NewProcess?.Invoke(); } catch (Exception ex) { Log($"new-process handler threw: {ex.Message}"); }
                             }
                             if (sup != SupervisorPid) _supervisorIdentity = sup is int sp2 ? ProcIdentity.Of(sp2) : null;
                             if ((sup ?? p) != _serveArgsOf) // a new player process: what a respawn starts (EnsureRunning, UpgradeInPlace)
@@ -1088,6 +1089,9 @@ public sealed class LiascapePlayerClient
     public event Action<string, JsonElement>? OutboxEvent;
     // a connection reached a DIFFERENT player process than before (it restarted)
     public event Action? Restarted;
+    // a connection reached a player process this client hadn't met: the first one it answers, or a restarted one. Raised
+    // inside a request (its connection lock held): a handler only hands work off.
+    public event Action? NewProcess;
     // the event connection's `subscribe` was acknowledged (again) — events in a reconnect gap are lost
     public event Action? Subscribed;
     // events flow now (subscribed and connected); a cache kept valid by events is only trusted then

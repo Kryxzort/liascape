@@ -107,6 +107,10 @@ Every rule runs in the player's program `prog:main` (`.claude/rules/player/runti
 - `scene.fonts` (each scene load) → `LibraryService.StoreFontStandIns` (written only when it changed, an empty list clears) + `library-item-changed {fontStandIns}`; a live fact only, never the outbox (the next load reports again). Guard: self-test "scene.fonts reaches the backend".
 - Scene normalization is set once per play: each source keeps a pin (`NormalizePin`); re-pin only on the first complete 60 s window, a normalization-setting change, or a new audio configuration (`loudness_key`). Self-test `SceneLoudnessAssertions`.
 - Send `loudness_key` only to a player whose `hello.capabilities` has `scene_loudness_key`.
+- Ask `scene.prewarm` (`src/backend/Web/ScenePrewarmOps.cs`) for the library's newest `LibraryMax` scenes at every player
+  process the client meets (`LiascapePlayerClient.NewProcess`) and for each scene that lands (download, preset base, folder
+  import, WE sync), as `SourceProps` loads it; never spawn a player for it, never through the media queue, never for a
+  scene `SkippedForRotation`. Guard: adapter IT § "scenes built ahead".
 - A scene props commit must leave `scene_props` out of its pass when a preview of the item was queued meanwhile (it would revert the preview).
 
 ## Auto-mute

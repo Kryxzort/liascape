@@ -129,22 +129,29 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
 
 1. [ ] (owner) Scene wallpapers load faster — the rest (`src/player/tests/onmachine/scene_load.py`, private headless
        player). Plan: `docs/superpowers/48-shader-compiles-plan.md`. Done: `--preload`, the fork's texture upload
-       context, the spare worker, and the prewarm (a rotation's scenes and `scene.prewarm` built hidden ahead of their
-       first apply). Left, in the plan: (1) the backend asks `scene.prewarm` when a scene downloads or imports, and
-       for the library after a driver or core update; (2) QUESTION for the owner: a compile-only build in the fork, no
-       textures uploaded, so a prewarm needs almost no video memory and need not wait for room (it waits for the
-       scene's need + 512 MiB now); (3) the phase timers back as a fork patch; (4) QUESTION for the owner: one program
-       per distinct pair and parallel links in the fork, for a scene applied before its prewarm (NVIDIA's part of a
-       first-ever load is 98–210 ms). 2921510865 (3.6 GB of VRAM) wasn't measured beside a busy desktop. Not worth it (tried):
-       caching the units' preprocessing. Since fork patch 0133 it costs 28 ms of 3042492564's build, 21 of 3163060610's,
-       9.5 of 2388299037's (`--lwe-smoke` with `WPENGINE_HEALTH=` empty: the smoke's health report skips every shader
-       cache read). A shader-cache kind keyed by the unit's text, combos and filled slots, storing each include it read
-       and each texture format / flags it asked and checking them again on a hit, gave byte-identical units (2,436 in 8
-       scenes, also under other user properties) and cut that to 8 / 6 / 3 ms, every warm unit a hit inside the real
-       worker, but apply → first frame didn't move (`scene_load.py`, interleaved, warm medians of 16: 459 → 468, 394 →
-       403, 452 → 455 ms; fastest build 289 / 288, 220 / 222, 269 / 267). Likely the render thread then just waits
-       longer for the texture uploads at the first frame (inferred, not measured). Worth retrying only once those stop
-       being the build's tail.
+       context, the spare worker, the prewarm, and the backend asking for it (the library's newest 100 scenes at each
+       new player, each scene that lands). Left: the owner's check that a scene picked from the Library now feels as
+       quick as a rotation's. In the plan: (2) QUESTION for the owner: a compile-only build in the fork, no textures
+       uploaded, so a prewarm needs almost no video memory and need not wait for room (it waits for the scene's need +
+       512 MiB now); (3) the phase timers back as a fork patch; (4) QUESTION for the owner: one program per distinct
+       pair and parallel links in the fork, for a scene applied before its prewarm (NVIDIA's part of a first-ever load
+       is 98–210 ms). QUESTION for the owner: the library pass stops at 100 scenes because NVIDIA's shader disk cache
+       has a size cap (not measured here; ~0.6 MB a large scene) — raise the cap for the scene worker
+       (`__GL_SHADER_DISK_CACHE_SIZE`) and ask for the whole library? QUESTION for the owner, the warm load's own tail
+       (perf, `--prewarm` builds): PNG textures decoding in the fork's 4-thread pool (stb_image's inflate and unfilter)
+       run to the end of the build, 147–416 ms of 3042492564's 454 ms, 118–335 of 3163060610's 369; options: more
+       pool threads on machines with the cores (the cap of 4 keeps a load beside a playing scene off the rest of the
+       machine), a faster inflater (libdeflate: a new dependency for the fork and the packages), or the decoded pixels
+       kept on disk (hundreds of MB a scene). 2921510865 (3.6 GB of VRAM) wasn't measured beside a busy desktop. Not
+       worth it (tried): caching the units' preprocessing. Since fork patch 0133 it costs 28 ms of 3042492564's build,
+       21 of 3163060610's, 9.5 of 2388299037's (`--lwe-smoke` with `WPENGINE_HEALTH=` empty: the smoke's health report
+       skips every shader cache read). A shader-cache kind keyed by the unit's text, combos and filled slots, storing
+       each include it read and each texture format / flags it asked and checking them again on a hit, gave
+       byte-identical units (2,436 in 8 scenes, also under other user properties) and cut that to 8 / 6 / 3 ms, every
+       warm unit a hit inside the real worker, but apply → first frame didn't move (`scene_load.py`, interleaved, warm
+       medians of 16: 459 → 468, 394 → 403, 452 → 455 ms; fastest build 289 / 288, 220 / 222, 269 / 267): the render
+       thread then waits longer for the texture decodes at the first frame (the perf above). Worth retrying only once
+       those stop being the build's tail.
 
 43. [ ] A scene prewarmed for the first time is judged by an estimate from its package (its textures' decoded sizes
        and the like), not a flat 1 GiB guess, so a 3.6 GB scene is never prewarmed beside a heavy one on a guess. Today

@@ -186,6 +186,7 @@ public static class FolderImportOps
         if (added.Count == 0) return;
         Program.AddToPlaylist(added.Select(i => i.VideoPath).ToList(), live: true);
         if (added.Any(i => i.IsScene)) SceneLoudnessOps.AfterImport(why);
+        ScenePrewarmOps.Items(added, why);
         LibraryFactsOps.Kick(why);
         PreviewBackfill.Kick(why);
     }

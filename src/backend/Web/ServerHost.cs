@@ -123,6 +123,8 @@ public static class ServerHost
         // A session an older build left running (its daemons, its wallpaper processes) would stay beside liascape-player:
         // stop it, and once the program mirror is seeded below, replay the session on the player.
         int legacyReaped = LegacyTakeover.Run();
+        // every player process the backend meets builds the library's newest scenes ahead (before anything asks it)
+        ScenePrewarmOps.Watch();
         // a player left running by an older build (it outlives the backend) restarts onto the current one
         Liascape.Player.LiascapePlayerMedia.StartUpgradeWatch();
         // the rotation is the player's program: the mirror is seeded from it (it never stopped)
@@ -159,6 +161,7 @@ public static class ServerHost
             // every scene without an offline loudness estimate for its current configuration (new since the last run,
             // incomplete then, or a run cancelled / cut short by a restart) — one nice'd child at a time
             SceneLoudnessOps.AfterImport("startup");
+            ScenePrewarmOps.Library("startup"); // the newest scenes, what the sync added among them
             LibraryFactsOps.Kick("startup"); // Steam tags, trailers and frame sizes the library doesn't have yet
             PreviewBackfill.Kick("startup"); // every card's previews it doesn't have yet
             // whether a detached previews worker can get its own systemd scope, known before a stop needs it (PreviewWorker)
@@ -783,6 +786,7 @@ public static class ServerHost
             var added = LibraryService.SyncWallpaperEngine(s.WorkshopFolder, s.AllowScenes, s.CopyFilesInsteadOfSymlinking);
             EventBus.Broadcast("library-synced", new { count = added.Count });
             SceneLoudnessOps.AfterImport("sync"); // new scenes + any whose folder was incomplete last time
+            ScenePrewarmOps.Paths(added, "sync");
             LibraryFactsOps.Kick("sync");
             PreviewBackfill.Kick("sync");
             return Results.Json(new { added });
