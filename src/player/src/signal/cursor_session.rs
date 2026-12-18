@@ -154,7 +154,8 @@ impl Session {
             seat_state: SeatState::new(&globals, &qh),
             manager,
             sources,
-            pointer: None,
+            pointer: Held::default(),
+            lost: false,
             outs: Vec::new(),
             latest: None,
         };
@@ -174,6 +175,9 @@ impl Session {
             let hz = feed.rate();
             let t0 = Instant::now();
             self.drain().map_err(End::Retry)?;
+            if std::mem::take(&mut self.st.lost) {
+                feed.invalidate();
+            }
             if hz <= 0.0 {
                 std::thread::park_timeout(IDLE);
                 next = Instant::now();
@@ -231,7 +235,10 @@ struct St {
     seat_state: SeatState,
     manager: ExtImageCopyCaptureManagerV1,
     sources: ExtOutputImageCaptureSourceManagerV1,
-    pointer: Option<wl_pointer::WlPointer>,
+    /// The pointer the sessions follow, with the seat it came from.
+    pointer: Held<wl_seat::WlSeat, wl_pointer::WlPointer>,
+    /// The sessions were dropped since the loop last looked: the reading they gave is void.
+    lost: bool,
     outs: Vec<Out>,
     /// The newest position on the desktop (logical px).
     latest: Option<(f64, f64)>,
@@ -250,7 +257,7 @@ impl St {
                 });
             }
         }
-        let Some(pointer) = &self.pointer else {
+        let Some(pointer) = self.pointer.get() else {
             return;
         };
         for o in self.outs.iter_mut().filter(|o| o.session.is_none()) {
@@ -263,11 +270,47 @@ impl St {
         }
     }
 
+    /// The source is gone: no session, so no position — a cached one would keep passing for a
+    /// reading and hold off the surface pointer.
     fn drop_sessions(&mut self) {
+        self.latest = None;
+        self.lost = true;
         for o in &mut self.outs {
             if let Some(s) = o.session.take() {
                 s.destroy();
             }
+        }
+    }
+}
+
+/// A value (the pointer) and the owner (its seat) it came from: only the owner may take it back.
+struct Held<S, P>(Option<(S, P)>);
+
+impl<S, P> Default for Held<S, P> {
+    fn default() -> Self {
+        Held(None)
+    }
+}
+
+impl<S: PartialEq, P> Held<S, P> {
+    fn is_none(&self) -> bool {
+        self.0.is_none()
+    }
+
+    fn get(&self) -> Option<&P> {
+        self.0.as_ref().map(|(_, p)| p)
+    }
+
+    fn set(&mut self, owner: S, value: P) {
+        self.0 = Some((owner, value));
+    }
+
+    /// The value, if `owner` is the one it came from; any other owner's removal takes nothing.
+    fn release_from(&mut self, owner: &S) -> Option<P> {
+        if self.0.as_ref().is_some_and(|(o, _)| o == owner) {
+            self.0.take().map(|(_, p)| p)
+        } else {
+            None
         }
     }
 }
@@ -390,7 +433,8 @@ impl SeatHandler for St {
         capability: Capability,
     ) {
         if capability == Capability::Pointer && self.pointer.is_none() {
-            self.pointer = Some(seat.get_pointer(qh, Inert));
+            let pointer = seat.get_pointer(qh, Inert);
+            self.pointer.set(seat, pointer);
             self.sync(qh);
         }
     }
@@ -399,11 +443,12 @@ impl SeatHandler for St {
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: wl_seat::WlSeat,
+        seat: wl_seat::WlSeat,
         capability: Capability,
     ) {
+        // Another seat losing its pointer leaves ours (and its sessions) alone.
         if capability == Capability::Pointer
-            && let Some(p) = self.pointer.take()
+            && let Some(p) = self.pointer.release_from(&seat)
         {
             self.drop_sessions();
             p.release();
@@ -427,6 +472,17 @@ sctk::delegate_dispatch2!(St);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_owning_seat_takes_the_pointer_back() {
+        let mut h: Held<u32, &str> = Held::default();
+        assert!(h.is_none());
+        h.set(1, "ptr");
+        assert_eq!(h.release_from(&2), None, "another seat's removal");
+        assert_eq!(h.get(), Some(&"ptr"));
+        assert_eq!(h.release_from(&1), Some("ptr"));
+        assert!(h.is_none());
+    }
 
     #[test]
     fn maps_a_sessions_position_to_the_desktop() {

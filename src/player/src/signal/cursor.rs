@@ -116,6 +116,18 @@ impl Desktop {
         }
     }
 
+    /// The source went away without failing (no reading, no reason): the position is void, so
+    /// the runtime goes back to the surface's.
+    pub fn invalidate(&self) {
+        let mut st = self.lock();
+        if st.ok.is_some() || st.pos.is_some() {
+            st.ok = None;
+            st.pos = None;
+            st.reason = None;
+            self.0.version.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
     pub fn fail(&self, reason: String) {
         let mut st = self.lock();
         st.fails += 1;
@@ -377,6 +389,21 @@ impl PointerRt {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_invalidated_reading_is_no_longer_usable() {
+        let d = Desktop::default();
+        d.publish((10.0, 20.0), Duration::ZERO);
+        assert_eq!(d.usable(), Some((10.0, 20.0)));
+        let v = d.version();
+        d.invalidate();
+        assert_eq!(d.usable(), None);
+        assert_eq!(d.status().ok, None);
+        assert!(d.version() > v);
+        let v = d.version();
+        d.invalidate();
+        assert_eq!(d.version(), v, "already void: no new version");
+    }
 
     #[test]
     fn parses_hyprlands_reply() {
