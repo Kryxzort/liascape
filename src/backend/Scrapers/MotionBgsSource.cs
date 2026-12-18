@@ -1,52 +1,72 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using HtmlAgilityPack;
+using Liascape.Helpers;
 using Liascape.Models;
+using Liascape.Services;
 
 namespace Liascape.Scrapers;
 
-// motionbgs.com, read from its pages (fixtures: scripts/test-fixtures/scrapers/motionbgs/). Two page shapes carry cards:
+// The motionbgs Browse source: motionbgs.com, read from its pages (fixtures: scripts/test-fixtures/scrapers/motionbgs/). Two page shapes carry cards:
 //   - a page whose every link may be a card: the latest list (/hx2/latest/<n>/, the fragment the site's home page loads)
 //     and a tag's pages (/tag:<name>/, /tag:<name>/<n>/), where the header, related tags and paging are links too;
 //   - the search results (/search?q=…&page=<n>), where only the links in div.tmb are results.
-// A search for a word that names a tag is redirected to that tag's page, so its later pages are the tag's, not the search's.
+// A search for a word that names a tag is redirected to that tag's page, so its later pages are the tag's, not the search's:
+// each query's answer is remembered, so page 2 of any query the backend has searched follows the right list, and a query
+// it hasn't (the backend restarted under an open page) asks page 1 again first to find out.
 // The site now serves from motionbgs.com and redirects www to it; the www addresses stay because a downloaded item's
 // source id is its page address (DownloadHelper's de-duplication).
-internal static class MotionBgsScraper
+public sealed class MotionBgsSource() : WebSource("MotionBgs", LibraryStore.MotionBgs)
 {
     private const string Site = "https://www.motionbgs.com";
 
-    public static async Task<List<WallpaperResult>> LatestAsync(int page)
+    // query → the tag path it redirected to, "" = a plain search
+    private readonly ConcurrentDictionary<string, string> _listOf = new();
+
+    public override async Task<List<WallpaperResult>> GetLatestAsync(int page)
     {
         var (doc, _) = await SitePage.GetAsync($"{Site}/hx2/latest/{page}/");
         return LinkCards(doc);
     }
 
+    public override async Task<List<WallpaperResult>> SearchAsync(string query, int page)
+    {
+        if (page <= 1 || !_listOf.TryGetValue(query, out var tagPath))
+        {
+            var (cards, tag) = await SearchFirstAsync(query);
+            if (_listOf.Count > 200) _listOf.Clear();
+            _listOf[query] = tagPath = tag ?? "";
+            if (page <= 1) return cards;
+        }
+        return tagPath.Length > 0 ? await TagPageAsync(tagPath, page) : await SearchPageAsync(query, page);
+    }
+
     // Page 1 of a search; TagPath is the tag's path ("/tag:car/") when the site redirected the query to a tag's page.
-    public static async Task<(List<WallpaperResult> Cards, string? TagPath)> SearchFirstAsync(string query)
+    private static async Task<(List<WallpaperResult> Cards, string? TagPath)> SearchFirstAsync(string query)
     {
         var (doc, servedFrom) = await SitePage.GetAsync(SearchUrl(query, 1));
         string path = servedFrom.AbsolutePath;
         return path.Contains("/tag:", StringComparison.Ordinal) ? (LinkCards(doc), path) : (ResultCards(doc), null);
     }
 
-    public static async Task<List<WallpaperResult>> SearchPageAsync(string query, int page)
+    private static async Task<List<WallpaperResult>> SearchPageAsync(string query, int page)
     {
         var (doc, _) = await SitePage.GetAsync(SearchUrl(query, page));
         return ResultCards(doc);
     }
 
     // A later page (2+) of a tag's list
-    public static async Task<List<WallpaperResult>> TagPageAsync(string tagPath, int page)
+    private static async Task<List<WallpaperResult>> TagPageAsync(string tagPath, int page)
     {
         var (doc, _) = await SitePage.GetAsync($"{Site}{tagPath}{page}/");
         return LinkCards(doc);
     }
 
     // The wallpaper's page: the preview <video>'s mp4 and the first download link (the largest size the site offers)
-    public static async Task<WallpaperDetail> DetailAsync(WallpaperResult card)
+    public override async Task<WallpaperDetail> GetDetailAsync(WallpaperResult card)
     {
         var (doc, _) = await SitePage.GetAsync(card.PageUrl);
         var video = SitePage.Needed(doc, "//source[@type='video/mp4']", "the preview video", card.PageUrl);

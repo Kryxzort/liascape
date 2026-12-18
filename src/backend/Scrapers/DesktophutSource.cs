@@ -4,20 +4,25 @@ using System.Linq;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using HtmlAgilityPack;
+using Liascape.Helpers;
 using Liascape.Models;
+using Liascape.Services;
 
 namespace Liascape.Scrapers;
 
-// desktophut.com, read from its pages (fixtures: scripts/test-fixtures/scrapers/desktophut/). The animated-wallpapers
+// The desktophut Browse source: desktophut.com, read from its pages (fixtures: scripts/test-fixtures/scrapers/desktophut/). The animated-wallpapers
 // category (/category/Animated-Wallpapers?page=<n>) and a search (/search/<query>?page=<n>) are the same grid of
 // a.wallpaper-card links; a wallpaper's page has one player whose mp4 is both what the sidebar previews and what a download
 // fetches (the site offers no other file without its own download flow).
-internal static partial class DesktophutScraper
+public sealed partial class DesktophutSource() : WebSource("Desktophut", LibraryStore.Desktophut)
 {
     private const string Site = "https://www.desktophut.com";
 
+    public override Task<List<WallpaperResult>> GetLatestAsync(int page) => ListAsync(page, null);
+    public override Task<List<WallpaperResult>> SearchAsync(string query, int page) => ListAsync(page, query);
+
     // the category's page, or a search's when `query` is set
-    public static async Task<List<WallpaperResult>> ListAsync(int page, string? query)
+    private static async Task<List<WallpaperResult>> ListAsync(int page, string? query)
     {
         string url = query == null
             ? $"{Site}/category/Animated-Wallpapers?page={page}"
@@ -41,7 +46,7 @@ internal static partial class DesktophutScraper
         return cards;
     }
 
-    public static async Task<WallpaperDetail> DetailAsync(WallpaperResult card)
+    public override async Task<WallpaperDetail> GetDetailAsync(WallpaperResult card)
     {
         var (doc, _) = await SitePage.GetAsync(card.PageUrl);
         string mp4 = SitePage.OnSite(Site, SitePage.Attr(SitePage.Needed(doc, "//source[@type='video/mp4']", "the video", card.PageUrl), "src"));

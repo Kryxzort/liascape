@@ -3,21 +3,26 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using HtmlAgilityPack;
+using Liascape.Helpers;
 using Liascape.Models;
+using Liascape.Services;
 
 namespace Liascape.Scrapers;
 
-// moewalls.com, read from its pages (fixtures: scripts/test-fixtures/scrapers/moewalls/). A WordPress theme: the latest list
+// The moewalls Browse source: moewalls.com, read from its pages (fixtures: scripts/test-fixtures/scrapers/moewalls/). A WordPress theme: the latest list
 // (/page/<n>) and a search (/page/<n>/?s=…) are the same grid of li.g1-collection-item, each card's a.g1-frame holding its
 // title and page; the grid also holds ad slots, which have no frame. A wallpaper's page has a preview player and a download
 // button whose data-url is the key go.moewalls.com's download takes. That download, like the site's thumbnails, is refused
 // without the wallpaper's page as Referer (.claude/rules/backend/sources-steam.md § Scrapers).
-internal static class MoewallsScraper
+public sealed class MoewallsSource() : WebSource("Moewalls", LibraryStore.Moewalls)
 {
     private const string Site = "https://moewalls.com";
 
-    // the latest list's page, or a search's when `query` is set
-    public static async Task<List<WallpaperResult>> ListAsync(int page, string? query)
+    public override Task<List<WallpaperResult>> GetLatestAsync(int page) => ListAsync(page, null);
+    public override Task<List<WallpaperResult>> SearchAsync(string query, int page) => ListAsync(page, query);
+
+    // the latest list's page, or a search's when `query` is set: the same page layout
+    private static async Task<List<WallpaperResult>> ListAsync(int page, string? query)
     {
         string url = query == null ? $"{Site}/page/{page}" : $"{Site}/page/{page}/?s={Uri.EscapeDataString(query)}";
         var (doc, _) = await SitePage.GetAsync(url);
@@ -38,7 +43,7 @@ internal static class MoewallsScraper
         return cards;
     }
 
-    public static async Task<WallpaperDetail> DetailAsync(WallpaperResult card)
+    public override async Task<WallpaperDetail> GetDetailAsync(WallpaperResult card)
     {
         var (doc, _) = await SitePage.GetAsync(card.PageUrl);
         var video = SitePage.Needed(doc, "//source[@type='video/mp4']", "the preview video", card.PageUrl);

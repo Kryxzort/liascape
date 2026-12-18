@@ -12,6 +12,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Liascape.Helpers;
 using Liascape.Models;
+using Liascape.Scrapers;
 using Liascape.Services;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -34,7 +35,7 @@ public static class ServerHost
     // Order matches the UI's source pills; everything the API asks of one goes through IBrowseSource
     private static readonly IBrowseSource[] Providers =
     {
-        new MotionBgsService(), new MoewallsService(), new DesktophutService(),
+        new MotionBgsSource(), new MoewallsSource(), new DesktophutSource(),
         new WallpaperEngineService(), new SteamWorkshopService(),
     };
     // the Workshop source: a preset's base scene takes the same details a /download of it would (Web/PresetDownloads.cs)

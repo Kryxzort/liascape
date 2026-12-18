@@ -15,7 +15,7 @@ using Liascape.Web;
 namespace Liascape.Scrapers;
 
 // hidden `liascape-backend scraper-selftest [<fixtures dir>] [--write]` (PASS/FAIL, exit 1 on a failure): Browse's sources
-// against saved pages, never the sites. Each web source's service runs its own calls (latest, search and its later pages,
+// against saved pages, never the sites. Each web source runs its own calls (latest, search and its later pages,
 // a detail) with every page it asks for answered from `scripts/test-fixtures/scrapers/<site>/` — the trimmed elements its
 // parser reads, captured from the site — and the URLs it asked for and what it returned must equal `expected.json`. The
 // local Wallpaper Engine folder runs over a copy of `wallpaper-engine/` (fake items: video, scene, preset, the skipped kinds)
@@ -130,7 +130,7 @@ public static class ScraperSelfTest
 
     private static async Task RunAll(string dir, string tmp, JsonObject got)
     {
-        got["providers"] = Node(new IBrowseSource[] { new MotionBgsService(), new MoewallsService(), new DesktophutService(), new WallpaperEngineService() }
+        got["providers"] = Node(new IBrowseSource[] { new MotionBgsSource(), new MoewallsSource(), new DesktophutSource(), new WallpaperEngineService() }
             .Select((p) => new { p.Name, p.SupportsSearch, p.SupportsPagination, p.SupportsSorting, p.SupportsTagFilter, p.PageSizeHint }));
 
         // motionbgs: the latest list is the site's HTMX fragment; a search either lists matches or redirects to a tag's page
@@ -143,7 +143,7 @@ public static class ScraperSelfTest
         mb.Map["https://www.motionbgs.com/tag:car/2/"] = ("tag.html", null);
         mb.Map["https://www.motionbgs.com/samurai-girl-rain-lantern"] = ("detail.html", null);
         mb.Map["https://www.motionbgs.com/no-video"] = ("latest.html", null);
-        var mbs = new MotionBgsService();
+        var mbs = new MotionBgsSource();
         await Case(got, mb, "motionbgs latest p2", () => mbs.GetLatestAsync(2));
         await Case(got, mb, "motionbgs search", () => mbs.SearchAsync("girl rain", 1));
         await Case(got, mb, "motionbgs search p2", () => mbs.SearchAsync("girl rain", 2));
@@ -152,7 +152,7 @@ public static class ScraperSelfTest
         await Case(got, mb, "motionbgs tag p1 again", () => mbs.SearchAsync("car", 1));
         // a later page of a query this backend never searched (it restarted under an open page): page 1 first, to learn
         // whether the query is a tag's
-        await Case(got, mb, "motionbgs tag p2, query not seen", () => new MotionBgsService().SearchAsync("car", 2));
+        await Case(got, mb, "motionbgs tag p2, query not seen", () => new MotionBgsSource().SearchAsync("car", 2));
         await Case(got, mb, "motionbgs detail", () => mbs.GetDetailAsync(Result("Samurai Girl With Lantern", "https://www.motionbgs.com/samurai-girl-rain-lantern")));
         await Case(got, mb, "motionbgs detail without video", () => mbs.GetDetailAsync(Result("Broken", "https://www.motionbgs.com/no-video")));
 
@@ -163,7 +163,7 @@ public static class ScraperSelfTest
         mw.Map["https://moewalls.com/anime/gojo-and-black-cat-rainy-nights-in-tokyo-jujutsu-kaisen-live-wallpaper/"] = ("detail.html", null);
         mw.Map["https://moewalls.com/no-video/"] = ("search.html", null);
         mw.Map["https://moewalls.com/anime/neon-rain-live-wallpaper/"] = ("detail-unnamed.html", null);
-        var mws = new MoewallsService();
+        var mws = new MoewallsSource();
         await Case(got, mw, "moewalls latest p2", () => mws.GetLatestAsync(2));
         await Case(got, mw, "moewalls search", () => mws.SearchAsync("rain", 1));
         await Case(got, mw, "moewalls search p3", () => mws.SearchAsync("black cat", 3));
@@ -177,7 +177,7 @@ public static class ScraperSelfTest
         dh.Map["https://www.desktophut.com/search/spider%20man?page=2"] = ("search.html", null);
         dh.Map["https://www.desktophut.com/spider-man-rain-live-wallpaper-caeb"] = ("detail.html", null);
         dh.Map["https://www.desktophut.com/no-video"] = ("search.html", null);
-        var dhs = new DesktophutService();
+        var dhs = new DesktophutSource();
         await Case(got, dh, "desktophut latest p2", () => dhs.GetLatestAsync(2));
         await Case(got, dh, "desktophut search", () => dhs.SearchAsync("rain", 1));
         await Case(got, dh, "desktophut search p2", () => dhs.SearchAsync("spider man", 2));
