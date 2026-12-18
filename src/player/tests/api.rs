@@ -8554,23 +8554,21 @@ fn require_rt_graph(pw: &PrivatePw, c: &mut Client) {
 /// its graph thread refused by `module-rt` (`nofail`: silently SCHED_OTHER). It must notice,
 /// say so in `hello.health.realtime` while it's off, and ask rtkit again once the burst window
 /// is over — ending real-time within a bound, read off `/proc`, not off the player's word.
-/// The flood refuses the whole user's requests for one 20 s window (the desktop's too): it
-/// runs only until the player's refusal is seen.
+/// The refusals come from a stand-in rtkit on a private system bus (`common::pw::FakeRtkit`),
+/// which hands the requests made once it stops refusing to the system's rtkit.
 #[test]
 fn a_graph_thread_refused_real_time_asks_rtkit_again() {
     let Some((serial, root, pw)) = private_pw() else {
         return;
     };
-    // At most 12 s of flooding: rtkit's window is 20 s, so the next one starts unflooded.
-    let Some(mut flood) = common::pw::RtkitFlood::start(Duration::from_secs(12)) else {
-        println!("SKIP: no rtkit on the system bus");
+    let Some(rtkit) = common::pw::FakeRtkit::start() else {
+        println!("SKIP: no rtkit on the system bus, or no dbus-daemon for its stand-in");
         return;
     };
-    wait_for(Duration::from_secs(5), "rtkit refusing the flood", || {
-        (flood.refused() > 0).then_some(())
-    });
+    rtkit.refuse(true);
     let run = pw.run_dir();
-    let env = [("PIPEWIRE_RUNTIME_DIR", run.as_path())];
+    let [system_bus, session_bus] = rtkit.env();
+    let env = [("PIPEWIRE_RUNTIME_DIR", run.as_path()), system_bus, session_bus];
     let args = ["--ao", "pipewire", "--clock", "real", "--log-level", "debug"];
     let srv = Serve::spawn_env(root, &args, &env, Some(serial));
     let started = Instant::now();
@@ -8579,23 +8577,15 @@ fn a_graph_thread_refused_real_time_asks_rtkit_again() {
     wait_for(Duration::from_secs(10), "the bus up", || {
         (c.ok("probe", json!({"name": "bus"}))["state"] == json!("up")).then_some(())
     });
-    let threads = common::pw::settled_policy(|| {
-        let p = common::pw::data_loop_policies(pid);
-        if p.is_empty() {
-            None
-        } else if p.iter().all(|(_, p)| matches!(*p, "rr" | "fifo")) {
-            Some("rr")
-        } else {
-            Some("other")
-        }
-    });
-    flood.stop();
-    assert_eq!(
-        threads,
-        Some("other"),
-        "the flood didn't keep rtkit from granting the player's graph thread ({:?}): the test \
-         proved nothing",
-        common::pw::data_loop_policies(pid)
+    let threads = common::pw::settled_policy(|| graph_policy_of(pid));
+    let refused = refused_by(&rtkit, pid);
+    rtkit.refuse(false);
+    assert!(
+        threads == Some("other") && refused,
+        "the player's graph thread wasn't refused by the stand-in rtkit ({:?}, requests {:?}): \
+         the test proved nothing",
+        common::pw::data_loop_policies(pid),
+        rtkit.requests()
     );
     let realtime = |c: &mut Client| c.ok("hello", json!({}))["health"]["realtime"].clone();
     let mut seen_off = None;
@@ -8624,6 +8614,7 @@ fn a_graph_thread_refused_real_time_asks_rtkit_again() {
         started.elapsed().as_secs_f64(),
         common::pw::data_loop_policies(pid)
     );
+    assert_asked_again(&rtkit, pid);
     let off = seen_off.expect("hello.health.realtime never said `off` while the graph thread ran SCHED_OTHER");
     assert_eq!(off["ok"], json!(false), "health.realtime while off: {off}");
     wait_for(Duration::from_secs(5), "health.realtime `on` once real-time", || {
@@ -8645,6 +8636,44 @@ fn graph_policy_of(pid: u32) -> Option<&'static str> {
     }
 }
 
+/// The stand-in rtkit refused a real-time request for a thread of `pid` (`module-rt`'s, as the
+/// thread started): the process asked it, not the system's rtkit.
+fn refused_by(rtkit: &common::pw::FakeRtkit, pid: u32) -> bool {
+    rtkit.requests().iter().any(|r| {
+        r.pid == u64::from(pid) && r.method == "MakeThreadRealtimeWithPID" && !r.granted
+    })
+}
+
+/// Every thread of `pid` the stand-in rtkit refused was asked for again once, past rtkit's 20 s
+/// burst window (the watcher's first step), and granted — never retried inside the window,
+/// where rtkit would only refuse again.
+fn assert_asked_again(rtkit: &common::pw::FakeRtkit, pid: u32) {
+    let mine: Vec<common::pw::RtRequest> = rtkit
+        .requests()
+        .into_iter()
+        .filter(|r| r.pid == u64::from(pid) && r.method == "MakeThreadRealtimeWithPID")
+        .collect();
+    let mut refused_tids: Vec<u64> = mine.iter().filter(|r| !r.granted).map(|r| r.tid).collect();
+    refused_tids.sort_unstable();
+    refused_tids.dedup();
+    assert!(!refused_tids.is_empty(), "nothing of {pid} was refused: {mine:?}");
+    for tid in refused_tids {
+        let of: Vec<&common::pw::RtRequest> = mine.iter().filter(|r| r.tid == tid).collect();
+        let again = of.windows(2).find(|w| !w[0].granted).map(|w| (w[0].at, w[1]));
+        let Some((refused, next)) = again else {
+            panic!("thread {tid} of {pid} was never asked for again after its refusal: {mine:?}");
+        };
+        let after = next.at.saturating_duration_since(refused);
+        println!("thread {tid} of {pid} asked for again {:.1} s after its refusal", after.as_secs_f64());
+        assert!(
+            next.granted && after >= Duration::from_secs(19),
+            "thread {tid} of {pid} asked for again {after:?} after its refusal (granted: {}): \
+             inside rtkit's burst window, which only refuses again: {mine:?}",
+            next.granted
+        );
+    }
+}
+
 /// Whether to start the scene `id` again because its sound's graph thread (the worker's own
 /// PipeWire stream) runs SCHED_OTHER: rtkit refused it inside a burst the suite made (the worker
 /// asks again only past rtkit's 20 s window), and the scheduler's lost cycles under load would
@@ -8659,34 +8688,33 @@ fn scene_sound_refused_rt(c: &mut Client, id: &str, since: Instant) -> bool {
 /// gets its stream's graph thread refused by the worker's `module-rt` (`nofail`: silently
 /// SCHED_OTHER), like the player's own. The worker asks rtkit again once the burst window is
 /// over, so the scene's sound doesn't lose cycles under load for its whole life — read off
-/// `/proc`, not off the worker's word. The flood refuses the whole user's requests for one 20 s
-/// window (the desktop's too): it runs only until the worker's refusal is seen.
+/// `/proc`, not off the worker's word. The refusals come from a stand-in rtkit on a private
+/// system bus (`common::pw::FakeRtkit`), which grants the player's own thread at its start and
+/// hands the requests made once it stops refusing to the system's rtkit.
 #[test]
 fn a_scene_workers_sound_thread_refused_real_time_asks_rtkit_again() {
     let Some((serial, root, pw)) = private_pw() else {
         return;
     };
-    let srv = scene_audio_serve(&pw, root, serial);
-    let mut c = srv.client();
-    // At most 12 s of flooding: rtkit's window is 20 s, so the next test starts unflooded.
-    let Some(mut flood) = common::pw::RtkitFlood::start(Duration::from_secs(12)) else {
-        println!("SKIP: no rtkit on the system bus");
+    let Some(rtkit) = common::pw::FakeRtkit::start() else {
+        println!("SKIP: no rtkit on the system bus, or no dbus-daemon for its stand-in");
         return;
     };
-    wait_for(Duration::from_secs(5), "rtkit refusing the flood", || {
-        (flood.refused() > 0).then_some(())
-    });
+    let srv = scene_audio_serve_env(&pw, root, serial, &[], &rtkit.env());
+    let mut c = srv.client();
+    rtkit.refuse(true);
     let started = Instant::now();
     let id = playing_tone_scene(&mut c, "api-worker-rt", 1000.0);
     let pid = worker_of(&mut c, &id)["pid"].as_u64().expect("the worker's pid") as u32;
     let threads = common::pw::settled_policy(|| graph_policy_of(pid));
-    flood.stop();
-    assert_eq!(
-        threads,
-        Some("other"),
-        "the flood didn't keep rtkit from granting the worker's sound thread ({:?}): the test \
-         proved nothing",
-        common::pw::data_loop_policies(pid)
+    let refused = refused_by(&rtkit, pid);
+    rtkit.refuse(false);
+    assert!(
+        threads == Some("other") && refused,
+        "the worker's sound thread wasn't refused by the stand-in rtkit ({:?}, requests {:?}): \
+         the test proved nothing",
+        common::pw::data_loop_policies(pid),
+        rtkit.requests()
     );
     let rt = loop {
         if graph_policy_of(pid) == Some("rr") {
@@ -8708,6 +8736,7 @@ fn a_scene_workers_sound_thread_refused_real_time_asks_rtkit_again() {
         started.elapsed().as_secs_f64(),
         common::pw::data_loop_policies(pid)
     );
+    assert_asked_again(&rtkit, pid);
     assert!(
         bus_db(&mut c, 200.0) > -26.0,
         "the tone still on the bus once real-time"

@@ -20,7 +20,9 @@
 //! and the recording tests fail rather than record on a graph that isn't real-time.
 #![allow(dead_code)]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -276,70 +278,225 @@ pub fn data_loop_policies(pid: u32) -> Vec<(u32, &'static str)> {
         .collect()
 }
 
-/// This user's rtkit burst budget used up on purpose, the way a session login or the suite's
-/// own streams do: `MakeThreadHighPriorityWithPID` (nice 0 on the flooding thread itself — a
-/// no-op for the system) 30 times a second until [`RtkitFlood::stop`] or `max`. rtkit then
-/// refuses every real-time request of the user (the desktop's too) until its 20 s window ends:
-/// keep floods short and few.
-pub struct RtkitFlood {
-    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    refused: std::sync::Arc<std::sync::atomic::AtomicU64>,
-    thread: Option<std::thread::JoinHandle<()>>,
+/// A stand-in `org.freedesktop.RealtimeKit1` on a private system bus, for the tests of what the
+/// player does when rtkit refuses (`tests/api.rs` `*_refused_real_time_asks_rtkit_again`). A child
+/// spawned with [`FakeRtkit::env`] (the player, and so its scene workers) asks it instead of the
+/// system's rtkit, through `module-rt` and the player's own watcher alike. While
+/// [`FakeRtkit::refuse`] is on it refuses every request, as rtkit does past its burst limit;
+/// otherwise it hands the request on to the system's rtkit (one request, as any graph client
+/// makes), so a grant is a real SCHED_RR read off `/proc`: this user can't set one itself
+/// (`RLIMIT_RTPRIO` 0). A refusal here never spends the system's rtkit budget — flooding the real
+/// rtkit refused the whole desktop's real-time requests (its audio) for 20 s.
+pub struct FakeRtkit {
+    pub addr: String,
+    dir: PathBuf,
+    dbus: Child,
+    state: Arc<Mutex<RtkitState>>,
+    _conn: zbus::blocking::Connection,
 }
 
-impl RtkitFlood {
-    /// `None` without rtkit or a system bus (nothing to flood).
-    pub fn start(max: Duration) -> Option<RtkitFlood> {
-        use std::sync::atomic::Ordering;
-        if !rtkit_running() {
-            return None;
-        }
-        let conn = zbus::blocking::Connection::system().ok()?;
-        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let refused = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
-        let (st, rf) = (stop.clone(), refused.clone());
-        let thread = std::thread::spawn(move || {
-            let pid = u64::from(std::process::id());
-            // SAFETY: plain syscall.
-            let tid = unsafe { libc::gettid() } as u64;
-            let t = Instant::now();
-            while !st.load(Ordering::SeqCst) && t.elapsed() < max {
-                let r = conn.call_method(
-                    Some("org.freedesktop.RealtimeKit1"),
-                    "/org/freedesktop/RealtimeKit1",
-                    Some("org.freedesktop.RealtimeKit1"),
-                    "MakeThreadHighPriorityWithPID",
-                    &(pid, tid, 0i32),
-                );
-                if r.is_err() {
-                    rf.fetch_add(1, Ordering::SeqCst);
-                }
-                std::thread::sleep(Duration::from_millis(33));
-            }
+/// One request the stand-in got.
+#[derive(Clone, Debug)]
+pub struct RtRequest {
+    pub at: Instant,
+    pub method: &'static str,
+    pub pid: u64,
+    pub tid: u64,
+    /// The system's rtkit granted it (never while refusing).
+    pub granted: bool,
+}
+
+struct RtkitState {
+    refusing: bool,
+    requests: Vec<RtRequest>,
+}
+
+struct RtkitStandIn {
+    state: Arc<Mutex<RtkitState>>,
+    real: zbus::blocking::Connection,
+    max_prio: i32,
+    min_nice: i32,
+    rttime: i64,
+}
+
+const RTKIT_NAME: &str = "org.freedesktop.RealtimeKit1";
+const RTKIT_PATH: &str = "/org/freedesktop/RealtimeKit1";
+
+impl RtkitStandIn {
+    /// Refused while refusing, else the system's rtkit's own answer to `forward`; recorded
+    /// either way.
+    fn ask(
+        &self,
+        method: &'static str,
+        pid: u64,
+        tid: u64,
+        forward: impl FnOnce(&zbus::blocking::Connection) -> zbus::Result<zbus::message::Message>,
+    ) -> zbus::fdo::Result<()> {
+        let refusing = self.state.lock().unwrap_or_else(|e| e.into_inner()).refusing;
+        let res = if refusing {
+            Err(zbus::fdo::Error::AccessDenied(
+                "burst limit reached (the tests' stand-in rtkit)".into(),
+            ))
+        } else {
+            forward(&self.real)
+                .map(|_| ())
+                .map_err(|e| zbus::fdo::Error::AccessDenied(format!("the system's rtkit: {e}")))
+        };
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.requests.push(RtRequest {
+            at: Instant::now(),
+            method,
+            pid,
+            tid,
+            granted: res.is_ok(),
         });
-        Some(RtkitFlood {
-            stop,
-            refused,
-            thread: Some(thread),
+        res
+    }
+}
+
+#[zbus::interface(name = "org.freedesktop.RealtimeKit1")]
+impl RtkitStandIn {
+    #[zbus(name = "MakeThreadRealtimeWithPID")]
+    fn make_thread_realtime_with_pid(
+        &self,
+        process: u64,
+        thread: u64,
+        priority: u32,
+    ) -> zbus::fdo::Result<()> {
+        self.ask("MakeThreadRealtimeWithPID", process, thread, |c| {
+            let m = "MakeThreadRealtimeWithPID";
+            c.call_method(Some(RTKIT_NAME), RTKIT_PATH, Some(RTKIT_NAME), m, &(process, thread, priority))
         })
     }
 
-    /// Requests rtkit refused so far (the budget is used up from the first one).
-    pub fn refused(&self) -> u64 {
-        self.refused.load(std::sync::atomic::Ordering::SeqCst)
+    #[zbus(name = "MakeThreadHighPriorityWithPID")]
+    fn make_thread_high_priority_with_pid(
+        &self,
+        process: u64,
+        thread: u64,
+        priority: i32,
+    ) -> zbus::fdo::Result<()> {
+        self.ask("MakeThreadHighPriorityWithPID", process, thread, |c| {
+            let m = "MakeThreadHighPriorityWithPID";
+            c.call_method(Some(RTKIT_NAME), RTKIT_PATH, Some(RTKIT_NAME), m, &(process, thread, priority))
+        })
     }
 
-    pub fn stop(&mut self) {
-        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
-        }
+    /// The caller's own thread: nothing under test asks this way (`module-rt` and the watcher
+    /// name the process), so it is refused rather than guessed at.
+    fn make_thread_realtime(&self, _thread: u64, _priority: u32) -> zbus::fdo::Result<()> {
+        Err(zbus::fdo::Error::NotSupported("the stand-in rtkit takes the WithPID calls".into()))
+    }
+
+    fn make_thread_high_priority(&self, _thread: u64, _priority: i32) -> zbus::fdo::Result<()> {
+        Err(zbus::fdo::Error::NotSupported("the stand-in rtkit takes the WithPID calls".into()))
+    }
+
+    #[zbus(property, name = "MaxRealtimePriority")]
+    fn max_realtime_priority(&self) -> i32 {
+        self.max_prio
+    }
+
+    #[zbus(property, name = "MinNiceLevel")]
+    fn min_nice_level(&self) -> i32 {
+        self.min_nice
+    }
+
+    #[zbus(property, name = "RTTimeUSecMax")]
+    fn rttime_usec_max(&self) -> i64 {
+        self.rttime
     }
 }
 
-impl Drop for RtkitFlood {
+impl FakeRtkit {
+    /// `None` without the system's rtkit (nothing could grant), a system bus or `dbus-daemon`.
+    pub fn start() -> Option<FakeRtkit> {
+        if !rtkit_running() {
+            return None;
+        }
+        let real = zbus::blocking::Connection::system().ok()?;
+        let prop = |name: &str| -> Option<zbus::zvariant::OwnedValue> {
+            let props = Some("org.freedesktop.DBus.Properties");
+            let r = real
+                .call_method(Some(RTKIT_NAME), RTKIT_PATH, props, "Get", &(RTKIT_NAME, name))
+                .ok()?;
+            r.body().deserialize().ok()
+        };
+        let max_prio = i32::try_from(prop("MaxRealtimePriority")?).ok()?;
+        let min_nice = i32::try_from(prop("MinNiceLevel")?).ok()?;
+        let rttime = i64::try_from(prop("RTTimeUSecMax")?).ok()?;
+        static N: AtomicU32 = AtomicU32::new(0);
+        let n = N.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("lia-rtkit-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(&dir).ok()?;
+        let addr = format!("unix:path={}", dir.join("bus").display());
+        let dbus = Command::new("dbus-daemon")
+            .args(["--session", "--nofork", &format!("--address={addr}")])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        let t = Instant::now();
+        let conn = loop {
+            match zbus::blocking::connection::Builder::address(addr.as_str()).and_then(|b| b.build()) {
+                Ok(c) => break c,
+                Err(_) if t.elapsed() < Duration::from_secs(5) => {
+                    std::thread::sleep(Duration::from_millis(20))
+                }
+                Err(e) => panic!("the stand-in rtkit's private bus never came up: {e}"),
+            }
+        };
+        let state = Arc::new(Mutex::new(RtkitState {
+            refusing: false,
+            requests: Vec::new(),
+        }));
+        let iface = RtkitStandIn {
+            state: state.clone(),
+            real,
+            max_prio,
+            min_nice,
+            rttime,
+        };
+        conn.object_server()
+            .at(RTKIT_PATH, iface)
+            .expect("serve the stand-in rtkit");
+        conn.request_name(RTKIT_NAME)
+            .expect("own org.freedesktop.RealtimeKit1 on the private bus");
+        Some(FakeRtkit {
+            addr,
+            dir,
+            dbus,
+            state,
+            _conn: conn,
+        })
+    }
+
+    /// For a child's environment: its system bus is the private one, and it has no session bus —
+    /// `module-rt` asks the desktop portal's `Realtime` there first when it can reach it, which
+    /// forwards to the system's rtkit.
+    pub fn env(&self) -> [(&'static str, &Path); 2] {
+        [
+            ("DBUS_SYSTEM_BUS_ADDRESS", Path::new(self.addr.as_str())),
+            ("DBUS_SESSION_BUS_ADDRESS", Path::new("unix:path=/nonexistent")),
+        ]
+    }
+
+    /// Refuse every request from now on (`true`), or hand each on to the system's rtkit.
+    pub fn refuse(&self, on: bool) {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).refusing = on;
+    }
+
+    pub fn requests(&self) -> Vec<RtRequest> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).requests.clone()
+    }
+}
+
+impl Drop for FakeRtkit {
     fn drop(&mut self) {
-        self.stop();
+        let _ = self.dbus.kill();
+        let _ = self.dbus.wait();
+        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 

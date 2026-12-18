@@ -79,7 +79,8 @@ probe recipes: `docs/player/debugging.md`.
 - Report it in `hello.health.realtime` (`ok: false`, `state: "off"` while any thread is refused) and the `bus` probe's
   `realtime`; the meter's `callback_policy` is read live. Guard `src/player/tests/api.rs`
   `a_graph_thread_refused_real_time_asks_rtkit_again`, `a_scene_workers_sound_thread_refused_real_time_asks_rtkit_again`
-  (both use up the rtkit budget with `common::pw::RtkitFlood`).
+  (both refused by a stand-in rtkit on a private system bus, `common::pw::FakeRtkit`). Never test a refusal by flooding
+  the system's rtkit: it refuses the whole desktop's real-time requests (its audio) for 20 s.
 
 ## Meter (`src/player/src/audio/meter.rs`)
 - The capture callback runs on PipeWire's RT data thread (`RT_PROCESS`), never blocks or allocates (`try_lock`,
