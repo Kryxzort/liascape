@@ -55,6 +55,12 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        Never more requests to steamcommunity.com than now (`SteamGate`). Guard: the bench's numbers before / after, a probe
        cell per behaviour added.
 
+55. [ ] The quiet-machine gate counts disk waits as idle: `scripts/when-quiet.sh` sums iowait into the idle time of
+       `/proc/stat`, so two disk writers at 1.4 GB/s read as about 1 busy core and the player's timing tests start
+       beside them. Make the gate read the disk too: the busy share of the drive holding `/` (`/proc/diskstats`'
+       io_ticks over the sample) or iowait, held against a bound whose reason the header states, at the gate and over
+       a failed run. Guard: `scripts/test-when-quiet.sh` with a fake disk (a busy one holds, an idle one doesn't).
+
 32. [ ] (night) The player's timing tests wait for a quiet machine (`scripts/when-quiet.sh`: fewer than a quarter of the
        cores busy, set from CPU and memory-bandwidth load measured beside them; its header has the table). Left: the same
        beside a disk-IO generator (2, 3, 4, 5 writers, under the test lock, by night only: the SSD overheats by day), and
