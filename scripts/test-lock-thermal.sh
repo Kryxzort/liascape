@@ -179,10 +179,11 @@ r5=$?; d5=$(( $(ms) - t1 ))
 [ $r5 = 1 ] && [ "$d5" -ge 900 ] && [ "$d5" -lt 5000 ] && [ -e "$T/h5" ] \
   && ok "a shard start held by a warm drive still runs the memory floor: below it, the slot fails at once ($d5 ms)" \
   || bad "memory floor while a shard start is held: exit $r5 after $d5 ms (124 = it never ran the check)"
-grep -qE '^ *lt_thermal_slot "\$HOLD" "\$JOBS" "\$i" start_ok \|\| \{ .*ABORT: only .*exit 3; \}' "$ROOT/scripts/test-ui-matrix.sh" \
-  && grep -qE '^ *start_ok\(\) \{ mem_ok && ceiling; \}' "$ROOT/scripts/test-ui-matrix.sh" \
-  && ok "test-ui-matrix.sh gives each shard start's wait its memory floor and the running shards' ceiling, and aborts the run on them" \
-  || bad "test-ui-matrix.sh's shard start wait doesn't run the memory floor and the ceiling (lt_thermal_slot … start_ok || { … ABORT … exit 3; }, start_ok() { mem_ok && ceiling; })"
+so=$(awk '/^  start_ok\(\) \{$/ { on = 1 } on { print } on && /^  \}$/ { exit }' "$ROOT/scripts/test-ui-matrix.sh")
+grep -qE '^ *lt_thermal_slot "\$HOLD" "\$POOL" "\$slot" start_ok( |$)' "$ROOT/scripts/test-ui-matrix.sh" \
+  && grep -qE '^ *mem_ok \|\| \{ echo "ABORT: only .*exit 3; \}$' <<<"$so" && grep -qE '^ *ceiling; ' <<<"$so" \
+  && ok "test-ui-matrix.sh gives each unit start's wait its memory floor and the running units' ceiling, and aborts the run on them" \
+  || bad "test-ui-matrix.sh's unit start wait doesn't run the memory floor and the ceiling (lt_thermal_slot … start_ok; start_ok: mem_ok || { … ABORT … exit 3; }, ceiling)"
 heat 70000
 
 # ---- a lock holder never gives up on a hot drive: it waits, saying the temperature, and runs once it is cool
@@ -241,14 +242,14 @@ grep -q 'lt_thermal_jobs' "$M" && grep -q 'lt_thermal_slot' "$M" && [ "$(grep -c
 # both ceilings (a single stack's watcher, the parent's per shard) count each stack's own waits, the probe is told where
 # to keep them, and a shard's start's wait is written there
 [ "$(grep -c 'lt_past_ceiling' "$M")" -ge 2 ] && ! grep -q 'lt_thermal_held' "$M" && grep -q 'LIASCAPE_MATRIX_THERMAL_WAITED="\$WAITED"' "$M" \
-  && grep -qE '> "\$OUTROOT/shard-\$i/thermal\.waited"' "$M" && grep -qE '^WAITED=\$OUT/thermal\.waited' "$M" \
+  && grep -qE '> "\$OUTROOT/shard-\$n/thermal\.waited"' "$M" && grep -qE '^WAITED=\$OUT/thermal\.waited' "$M" \
   && ok "test-ui-matrix.sh's ceilings grow by each stack's own waits for the drive" \
-  || bad "test-ui-matrix.sh's ceilings don't count each stack's own waits (lt_past_ceiling ×2, LIASCAPE_MATRIX_THERMAL_WAITED, shard-i/thermal.waited)"
+  || bad "test-ui-matrix.sh's ceilings don't count each stack's own waits (lt_past_ceiling ×2, LIASCAPE_MATRIX_THERMAL_WAITED, shard-n/thermal.waited)"
 # the parent's per-shard ceiling, run as test-ui-matrix.sh has it (its ceiling() and shard-start loop, with stub shards
 # and a stub start slot): a shard's ceiling counts from its own start's wait, so a later shard isn't charged for the
 # earlier shards' starts (shard 0's start held 4 s, a 3 s ceiling: shard 1 still has its 3 s); and a shard running gains
 # nothing from another's held start (shard 0 hung, shard 1's start held: shard 0 passes its 2 s ceiling on time)
-awk '/# the whole run.s ceiling, shard by shard/ { on = 1 } on { print } on && /^  done$/ { exit }' "$M" > "$T/mx-start.sh"
+awk '/# the whole run.s ceiling, unit by unit/ { on = 1 } on && /^  # live: every unit/ { exit } on { print }' "$M" > "$T/mx-start.sh"
 cat > "$T/mx-shard" <<'SH'
 #!/usr/bin/env bash
 i=""; while [ $# -gt 0 ]; do [ "$1" = --shard ] && i=${2%/*}; shift; done
@@ -264,16 +265,19 @@ lt_thermal_slot() {  # MX_HELD's start waits 4 s, running the run's check at eac
   local e=0; [ "$3" = "$MX_HELD" ] && e=$(( $(date +%s%3N) + 4000 ))
   while [ "$(date +%s%3N)" -lt $e ]; do "${@:4}" || return 1; sleep 0.1; done
 }
-MODE=MATRIX JOBS=2 OUTROOT=$MXD HOLD=$MXD/hold SELF=$3 UIDIR=x ONLY="" NIGHTLY="" FARGS=() PIDS=()
+MODE=MATRIX JOBS=2 POOL=2 OUTROOT=$MXD HOLD=$MXD/hold SELF=$3 UIDIR=x ONLY="" NIGHTLY="" FARGS=() PIDS=() URC=() PLAN="" BUDGET=0 MINFREE=0
+UE=(0 0) US=(0/2 1/2) E_PROBE=(probe-matrix.js) E_SCREEN=("") E_ONLY=("")
 T0=$(date +%s); date +%s%3N > "$MXD/t0"
 . "$4"
+flush() { :; }
+for n in 0 1; do start_unit "$n"; done
 while :; do ceiling; sleep 0.1; done
 SH
 mxrun() {  # $1 = the ceiling (s), $2 = the shard whose start is held 4 s, $3 = the shard that runs on; prints "<exit> <shard> <ms past T0>"
   local d=$T/mx-$1-$2 rc t p; mkdir -p "$d"
   MXD=$d MX_HELD=$2 MX_LIVE=$3 LIASCAPE_TEST_LOCK_HELD=1 LIASCAPE_TEST_LOCK_WAITED=$d/run.waited timeout -k 2 30 bash "$T/mx-run.sh" "$ROOT" "$1" "$T/mx-shard" "$T/mx-start.sh" > "$d/out" 2>&1
   rc=$? t=$(ms); for p in "$d"/start-*; do read -r p _ < "$p" && kill "$p" 2>/dev/null; done
-  echo "$rc $(sed -n 's/.*ceiling of .* on shard \([0-9]*\),.*/\1/p' "$d/out") $((t - $(cat "$d/t0")))"
+  echo "$rc $(sed -n 's/.*ceiling of .* on stack \([0-9]*\),.*/\1/p' "$d/out") $((t - $(cat "$d/t0")))"
 }
 read -r ra sa ta <<<"$(mxrun 3 0 1)"; s1a=""; read -r _ s1a < "$T/mx-3-0/start-1" 2>/dev/null
 read -r rb sb tb <<<"$(mxrun 2 1 0)"; da=""
@@ -296,7 +300,7 @@ num "$rw" && [ "$rw" -ge 3900 ] && [ "$rw" -lt 5500 ] \
 probe_waits_wired() {  # $1 = a test-ui-matrix.sh
   local sp; sp=$(awk '/^start_probe\(\) \{/ { on = 1 } on { print } on && /^}/ { exit }' "$1")
   grep -qF 'LIASCAPE_MATRIX_THERMAL_WAITED="$WAITED"' <<<"$sp" && grep -qF '"${PROBE:-probe-matrix.js}"' <<<"$sp" \
-    && grep -qxF '[ -n "$PROBE" ] && [ "$PROBE" != probe-matrix.js ] && JOBS=1' "$1" \
+    && grep -qxF '  [ -n "$PROBE" ] && [ "$PROBE" != probe-matrix.js ] && JOBS=$(shards_for "$PROBE" "$ONLY")' "$1" \
     && awk '/^if \[ -z "\$SHARD" \]; then$/ { on = 1 } on && /lt_past_ceiling "\$RUN_T0" "\$lim" "\$WAITED"/ { f = 1 } on && /^fi$/ { exit }
       END { exit !f }' "$1"
 }
@@ -314,7 +318,7 @@ o1=$(shard); r1=$?; o2=$(shard LIASCAPE_MATRIX_THERMAL_HOLD="$T/h8"); r2=$?; o3=
   && ok "a --shard run with no parent run is refused; with its parent's it starts" || bad "a lone --shard: exit $r1 ($o1), without a parent $r2 ($o2), with both $r3 ($o3)"
 # awaited, on its own statement, in the loop that starts each cell / fuzz run, before the cell's heartbeat: an un-awaited
 # call would let the cell start at once
-aw='^ *await thermalGate\(E\.LIASCAPE_MATRIX_THERMAL_HOLD, SHARD \? SHARD\[0\] : 0\);'
+aw='^ *await thermalGate\(E\.LIASCAPE_MATRIX_THERMAL_HOLD, E\.LIASCAPE_MATRIX_STACK \? \+E\.LIASCAPE_MATRIX_STACK : SHARD \? SHARD\[0\] : 0\);'
 [ "$(grep -B3 'heartbeat(name, "start")' "$P" | grep -cE "$aw")" = 1 ] && [ "$(grep -B3 'await fuzzRun(p)' "$P" | grep -cE "$aw")" = 1 ] \
   && [ "$(grep -cE 'thermalGate\(' "$P")" = "$(grep -cE "$aw" "$P")" ] \
   && ok "probe-matrix.js waits at the gate before each cell and each fuzz run" || bad "probe-matrix.js doesn't wait at the thermal gate before a cell / fuzz run"
@@ -396,7 +400,7 @@ for f in "$ROOT"/app/shell/probe-*.js; do
   g=$(grep -B1 -E '^ *let v;$' "$f" | grep -cE '^ *await cellGate\(\);$')
   o=$(grep -B3 -E '^ *await cellGate\(\);$' "$f" | grep -cE '^ *if \(ONLY && !ONLY\.test\(name\)\) return;$')
   runners=$((runners + 1)); gated=$((gated + g))
-  { [ "$n" -ge 1 ] && [ "$g" = "$n" ] && [ "$o" = "$n" ] && grep -qF 'ONLY = E.LIASCAPE_ONLY ? new RegExp(E.LIASCAPE_ONLY) : null;' "$f" \
+  { [ "$n" -ge 1 ] && [ "$g" = "$n" ] && [ "$o" = "$n" ] && grep -qE 'ONLY = (E\.LIASCAPE_ONLY \? new RegExp\(E\.LIASCAPE_ONLY\) : null|require\("\./cell-filter"\)\(E\));' "$f" \
     && grep -qE '^const \{ cellGate \} = require\("\./thermal-gate"\);' "$f"; } || ungated="$ungated ${f##*/}"
 done
 [ "$runners" -ge 20 ] && [ -z "$ungated" ] && ok "each of the other $runners probes waits at the gate before each cell it runs, after its --only filter" \

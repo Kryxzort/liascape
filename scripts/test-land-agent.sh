@@ -151,8 +151,9 @@ cp "$ROOT/scripts/arm-cell-counts.py" scripts/; cp "$ROOT/app/shell/list-cells.j
 stubprobe() {   # $1 = file, $2... = the cell names; stdin = comment lines the file keeps
   { echo 'const { app } = require("electron");'; echo 'const { listing } = require("./cell-list");'
     echo 'const cell = async (name, fn) => { if (listing(name)) return; await fn(); };'
+    echo 'const go = null;   // set-up every cell names (a sweep edits it: § 5g)'
     echo 'app.whenReady().then(async () => {'; shift
-    for n in "$@"; do printf '  await cell("%s", async () => {});\n' "$n"; done
+    for n in "$@"; do printf '  await cell("%s", async () => {}, go);\n' "$n"; done
     echo '  app.exit(0);'; echo '});'; cat; } > "$1"
 }
 stubprobe app/shell/probe-sidebar.js lib:thumbFollows lib:reflow lib:strip preview:ytLink zz:other <<'X'
@@ -323,7 +324,7 @@ land "$G" --skip-review "case 5b: crashed CLI"
 # all in ONE run with the matrix's (--plan), never the probe whole; a deleted probe runs nothing; a failed cell runs
 # again alone through the same probe ----
 P=$R/.claude/worktrees/agent-p; mkagent agent-p
-sed -i 's/cell("lib:reflow", async () => {});/cell("lib:reflow", async () => { check(2); });/' "$P/app/shell/probe-sidebar.js"
+sed -i 's/cell("lib:reflow", async () => {}, go);/cell("lib:reflow", async () => { check(2); }, go);/' "$P/app/shell/probe-sidebar.js"
 echo '// x' >> "$P/app/shell/outside-links.js"; git -C "$P" rm -q app/shell/probe-hidden.js
 commit_in "$P" "Fix The Sidebar Probe's Reflow Cell" app/shell/probe-sidebar.js app/shell/outside-links.js
 pbase=$(tip)
@@ -646,7 +647,7 @@ PX_FIRSTONLY=1 land "$K3" --skip-review "case 5c: only the first cell ran"
 
 # ---- 5d. --skip-matrix skips only the full run: an edited probe's cells and a verdict's changed cells still run ----
 S=$R/.claude/worktrees/agent-s; mkagent agent-s
-sed -i 's/cell("lib:strip", async () => {});/cell("lib:strip", async () => { check(2); });/' "$S/app/shell/probe-sidebar.js"
+sed -i 's/cell("lib:strip", async () => {}, go);/cell("lib:strip", async () => { check(2); }, go);/' "$S/app/shell/probe-sidebar.js"
 echo 'export const Card = 3;' > "$S/app/ui/src/components/CardPreview.tsx"
 commit_in "$S" "Tighten The Card Preview" app/shell/probe-sidebar.js app/ui/src/components/CardPreview.tsx
 land "$S" --skip-review "case 5d" --skip-matrix "nightly run"
@@ -812,11 +813,11 @@ o=$(eval "$(sed -n '/^probe_hints() {/,/^}/p' "$ROOT/scripts/test-ui-matrix.sh")
 == this change needs every cell of probe-libops.js: --probe probe-libops.js" ] \
   && ok "test-ui-matrix.sh --changed names the probe cells the landing runs (an edited probe's edited cells, an arm's, every cell)" || bad "--changed probe hints: '$o'"
 
-# ---- 5g. a sweep: the branch edits set-up every cell names (the cell runner) in more than 4 probes, or the same lines in
+# ---- 5g. a sweep: the branch edits set-up every cell names (a constant each cell passes) in more than 4 probes, or the same lines in
 # two or more: under --skip-matrix each swept probe runs its first and last cells (its one cell when it lists one), the
 # whole probes are the nightly run's, said in the summary and, once pushed, recorded for the nightly (<state>/sweeps);
 # without it every cell runs, in the one run; an ordinary landing (a few probes, their cells edited) keeps its cells ----
-sweep_edit() { sed -i "s/await fn(); };/await $2; await fn(); };/" "$1"; }
+sweep_edit() { sed -i "s/^const go = [^;]*;/const go = $2;/" "$1"; }
 V=$R/.claude/worktrees/agent-sweep; mkagent agent-sweep
 for f in sidebar firstrun logo layout plbar presence; do sweep_edit "$V/app/shell/probe-$f.js" 'Promise.resolve()'; done
 commit_in "$V" "Hold Every Probe's Cells" app/shell/probe-{sidebar,firstrun,logo,layout,plbar,presence}.js
@@ -841,7 +842,7 @@ grep -q "whole probes are the nightly run's (--skip-matrix: nightly run)" <<<"$o
 # the same lines in two probes (a line every probe shares) are a sweep too; pushed (to a bare repo of the test's), the
 # landing records its commit, the date and the probes in <state>/sweeps for the nightly run
 V2=$R/.claude/worktrees/agent-sweep2; mkagent agent-sweep2
-for f in firstrun logo; do sweep_edit "$V2/app/shell/probe-$f.js" 'null'; done
+for f in firstrun logo; do sweep_edit "$V2/app/shell/probe-$f.js" 'undefined'; done
 commit_in "$V2" "Hold Two Probes' Cells" app/shell/probe-firstrun.js app/shell/probe-logo.js
 git init -q --bare "$T/origin.git"; git -C "$R" remote add origin "$T/origin.git"
 LAND_NO_PUSH='' land "$V2" --skip-review "case 5g" --skip-matrix "nightly run"
@@ -855,9 +856,9 @@ v2tip=$(tip)
   && ok "a pushed sweep is recorded for the nightly: the landed commit, the date, the probes" || bad "sweep record: $(cat "$T/state/sweeps" 2>&1) / $out"
 # an ordinary landing: two probes' own cells edited, and the same edit to one cell of two probes, keep their cells
 V3=$R/.claude/worktrees/agent-ordinary; mkagent agent-ordinary
-sed -i 's/cell("lib:strip", async () => {[^}]*});/cell("lib:strip", async () => { check(5); });/' "$V3/app/shell/probe-sidebar.js"
-sed -i 's/cell("dock:hover", async () => {});/cell("dock:hover", async () => { check(1); });/' "$V3/app/shell/probe-layout.js"
-for f in firstrun logo; do sed -i 's/cell("zz:other", async () => {});/cell("zz:other", async () => { check(9); });/' "$V3/app/shell/probe-$f.js"; done
+sed -i 's/cell("lib:strip", async () => {[^}]*}, go);/cell("lib:strip", async () => { check(5); }, go);/' "$V3/app/shell/probe-sidebar.js"
+sed -i 's/cell("dock:hover", async () => {}, go);/cell("dock:hover", async () => { check(1); }, go);/' "$V3/app/shell/probe-layout.js"
+for f in firstrun logo; do sed -i 's/cell("zz:other", async () => {}, go);/cell("zz:other", async () => { check(9); }, go);/' "$V3/app/shell/probe-$f.js"; done
 commit_in "$V3" "Check More In Four Probes" app/shell/probe-{sidebar,layout,firstrun,logo}.js
 land "$V3" --skip-review "case 5g" --skip-matrix "nightly run"
 [ $code = 0 ] && [ "$(grep -c '^entry' "$T/steps")" = 4 ] && grep -qxF 'entry probe-sidebar.js 2560x1440 lib:strip' "$T/steps" \
@@ -872,9 +873,9 @@ land "$V3" --skip-review "case 5g" --skip-matrix "nightly run"
 # with the cells that failed before the cut) and the landing goes on; a failed cell the change edits still stops it;
 # without --skip-matrix there is no budget ----
 budget_edit() {  # <worktree> <n>: one cell edited in each of four probes
-  sed -i "s/cell(\"lib:strip\", async () => {[^}]*});/cell(\"lib:strip\", async () => { check($2); });/" "$1/app/shell/probe-sidebar.js"
-  sed -i "s/cell(\"dock:hover\", async () => {[^}]*});/cell(\"dock:hover\", async () => { check($2); });/" "$1/app/shell/probe-layout.js"
-  for f in firstrun logo; do sed -i "s/cell(\"zz:other\", async () => {[^}]*});/cell(\"zz:other\", async () => { check($2); });/" "$1/app/shell/probe-$f.js"; done
+  sed -i "s/cell(\"lib:strip\", async () => {[^}]*}, go);/cell(\"lib:strip\", async () => { check($2); }, go);/" "$1/app/shell/probe-sidebar.js"
+  sed -i "s/cell(\"dock:hover\", async () => {[^}]*}, go);/cell(\"dock:hover\", async () => { check($2); }, go);/" "$1/app/shell/probe-layout.js"
+  for f in firstrun logo; do sed -i "s/cell(\"zz:other\", async () => {[^}]*}, go);/cell(\"zz:other\", async () => { check($2); }, go);/" "$1/app/shell/probe-$f.js"; done
 }
 B1=$R/.claude/worktrees/agent-budget; mkagent agent-budget; budget_edit "$B1" 21
 commit_in "$B1" "Check Four Probes Within Budget" app/shell/probe-{sidebar,layout,firstrun,logo}.js

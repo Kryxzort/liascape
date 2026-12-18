@@ -374,10 +374,10 @@ $real"
   done < <(printf '%s' "$flaky")
   : > "$(stamp "$head" "$label" "$@")"
 }
-# A sweep: the branch edits set-up every cell of a probe names (a require, the cell runner) in many probes, so the
-# --probes lines select every cell of each, whole probes in all but name. A 20-probe sweep (the system SSD's cellGate
-# line in each probe's runner) is over an hour on 4 stacks and past the run's 90-minute ceiling on the 2 a hot SSD
-# allows. A sweep is more than SWEEP_MAX such probes (4: one whole probe a stack, the run about as long as its longest
+# A sweep: the branch edits set-up every cell of a probe names (a helper or constant they share; a line of the cell
+# runner edits no cell: scripts/edited-cells.py) in many probes, so the --probes lines select every cell of each, whole
+# probes in all but name: 20 of them are over an hour on 4 stacks and past the run's 90-minute ceiling on the 2 a hot
+# SSD allows. A sweep is more than SWEEP_MAX such probes (4: one whole probe a stack, the run about as long as its longest
 # probe), or two or more whose edits are the same lines (a line every probe shares: what breaks one breaks each). Under
 # --skip-matrix (by day) its whole probes are the nightly run's, like a FULL verdict's matrix: each swept probe runs its
 # first and last cells (its one cell when it lists one): a broken shared line fails in the first, one that breaks only

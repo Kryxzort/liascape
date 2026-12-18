@@ -47,7 +47,7 @@ main checkout (it must have lp-player checked out and no uncommitted tracked cha
 - Where full runs belong to the night, pass `--skip-matrix 'nightly run'` by day: it skips a FULL verdict's run and a
   sweep's whole probes (the probe cells the change reaches and a verdict's changed cells still run); run the full matrix
   before the next merge to main.
-- A sweep (the branch edits set-up every cell names, a require or the cell runner, in more than 4 probes, or the same
+- A sweep (the branch edits set-up every cell names, a helper or constant they share, in more than 4 probes, or the same
   lines in two or more) runs only each swept probe's first and last cells under `--skip-matrix`: a cell between shows
   in the nightly run, which bisects it over the day's landings. The last line (`sweep: N probes left to the nightly: …`)
   names them; put it in your report. Once pushed, the landing appends them to `<git common dir>/land-agent/sweeps` for
