@@ -26,11 +26,23 @@ export const gridCols = (el: HTMLElement | null) => (el ? +getComputedStyle(el).
 
 // the card's layout top in its scroll view (its offset parents: the grid, then the scroll box, both positioned) — not its
 // drawn box: a card gliding to new columns as the sidebar opens (components/sideMotion.ts) is drawn where it was
-// (index.css `.scroll` and `.grid` are position: relative); NaN when the chain misses the scroll box
+// (index.css `.scroll` and `.grid` are position: relative); NaN when the chain misses the scroll box.
+// To the fraction of a pixel: offsetTop rounds each step of the chain to a whole pixel, so a top kept through a re-fit to
+// cards of another size would come back up to ~1.5 px off, past the 1 px a close may move it (probe-sidebar place:*).
+// The drawn box less the card's own transforms (the glide's translate + scale, a hover lift's transform) is its layout box.
 function topIn(sc: HTMLElement, c: HTMLElement) {
   let y = 0, e: HTMLElement | null = c;
   for (; e && e !== sc; e = e.offsetParent as HTMLElement | null) y += e.offsetTop;
-  return e === sc ? y - sc.scrollTop : NaN;
+  if (e !== sc) return NaN;
+  const cs = getComputedStyle(c);
+  const tr = cs.translate === "none" ? [] : cs.translate.split(" "), sc2 = cs.scale === "none" ? [] : cs.scale.split(" ");
+  const ty = parseFloat(tr[1] ?? "0") || 0, sy = parseFloat(sc2[1] ?? sc2[0] ?? "1") || 1;
+  const m = cs.transform === "none" ? null : new DOMMatrixReadOnly(cs.transform);
+  if (m && (m.b || m.c || m.d <= 0) || sy <= 0) return y - sc.scrollTop; // a rotation or a flip: the whole-pixel chain
+  const oy = parseFloat(cs.transformOrigin.split(" ")[1] ?? "0") || 0, d = m ? m.d : 1, f = m ? m.f : 0;
+  // drawn top = layout top + oy + ty + sy·(f − d·oy): the transform, then scale, then translate, about the origin
+  const layout = c.getBoundingClientRect().top - oy - ty - sy * (f - d * oy);
+  return layout - sc.getBoundingClientRect().top - sc.clientTop;
 }
 // scroll the least that shows the card whole
 function showWhole(sc: HTMLElement, c: HTMLElement) {
