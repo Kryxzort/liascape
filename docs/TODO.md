@@ -240,6 +240,12 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        once in 16 runs (90.7 ms measured against 68.0 ms plain, 1.3 ms past the 21.4 ms slack), with no hole in any run.
        Find why that run's measured changes were slower (the measurement's wait, the machine's load) before touching
        the slack.
+61. [ ] (owner's call) A cold player start's first frame comes ~320 ms after the spawn (hermetic, release player,
+       headless 1080p, a 1080p clip with hwdec auto), and the render worker's two extra lanes cost ~60 ms of it.
+       NVIDIA serialises context creation, making a context current and CUDA's init across the whole process, the
+       loop's GL included: starting the lanes in the background answers ~61 ms sooner but brings the first frame no
+       sooner (measured). The one option left: start the extra lanes once the first wallpaper shows, ~30 ms sooner,
+       but that wallpaper's drawing stalls ~50 ms right after it appears. Decide whether that is worth it.
 
 ## Ready-to-do backlog (owner, 2026-11-16: next after Queued; each gets a short brainstorm before it starts)
 - [ ] **Multi-monitor management** (per-monitor wallpapers, user-facing; none of it built): UI assignment, per-output
