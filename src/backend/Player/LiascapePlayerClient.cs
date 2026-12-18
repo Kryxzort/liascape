@@ -1080,7 +1080,7 @@ public sealed class LiascapePlayerClient
     // `vram.held` / `vram.waiting` / `vram.released` — the low-VRAM hold took the wallpapers (what it waits for, once per
     // hold, then its numbers as they move) or let go; `vram.switched` / `vram.switch_ended` — `switch` mode put a lighter
     // item in its place, or that item is no longer what plays (VramHold).
-    public static readonly string[] Topics = ["transition.", "player.stopped", "source.retire", "source.broken", "scene.vram_exceeded", "scene.renderer_", "scene.loudness", "scene.fonts", "program.", "source.rejected", "vram.held", "vram.waiting", "vram.released", "vram.switched", "vram.switch_ended"];
+    public static readonly string[] Topics = ["transition.", "player.stopped", "source.retire", "source.broken", "scene.vram_exceeded", "scene.renderer_", "scene.loudness", "scene.fonts", "program.", "source.rejected", "vram.held", "vram.waiting", "vram.released", "vram.switched", "vram.switch_ended", "output.added", "output.removed", "output.changed"];
     public event Action<string, JsonElement>? Event;
     // An entry of the player's outbox (`source.broken`, `scene.loudness`, `scene.vram_exceeded` — kept
     // while no backend listened), drained on every subscription: (kind, its fields). Raised on the drain's thread, in

@@ -39,6 +39,10 @@ and `Player/PlayerStatus.cs` says where its binary is and why nothing or no scen
 - In-place upgrade (`StaleReason` / `UpgradeInPlace`): compare the file the binary really runs (`RunsFile`: symlinks + `.<name>-wrapped`), by size+mtime, Nix by store root. Never upgrade while a transition or an armed program switch is pending; wait on the old supervisor's exit with a deadline scaled by the player's snapshot write time. Guard: self-test `StaleThroughWrapperAssertions`.
 - Exit codes 1–5 surface via `LastError` → `GET /player-engine` `reason`; `EnsureRunning` never throws on them.
 
+## Screens and output groups (`src/backend/Player/LiascapePlayerScreens.cs`)
+- Only the screen sync sets an output's `group` and `enabled`, from `screens.json` (`Follow` → `all`, else the screen's id; `Use`), on the media queue, setting only what differs; never set them from anywhere else. How it matches and when it runs: `docs/player/adapter.md` § Screens.
+- At least one connected screen stays in use: `/screens` refuses "Don't use this screen" on the last one ("<name> is the last screen in use"), and while every screen in use is unplugged the first connected one shows the wallpaper without its saved choice changing. Guard: adapter IT § "screens: discovery, identity across replug, new screens follow at once, don't use".
+
 ## Targeting: ONE effective-settings resolver (`LiascapePlayerMedia.ResolveNow`)
 - Every live-apply (`/settings`, `/library/volume|speed`, `/preview`, volume keys, normalization, mute, scene props, R81 reapply) is a pass of the resolver: each live source (on screen, either side of an effect, a pending B, a parked one) gets ITS OWN item's value (`override ?? global`, plus a request's transient), diffed against what it runs, one `set` per source. Never broadcast `srcs:*`, never compute a value "for the playing item" ahead of time.
 - New sources get the same computation at create (`SourceProps` → `Desired`); never a second copy of it.

@@ -4582,6 +4582,8 @@ impl Runtime {
             for (_, b) in &committed {
                 candidates.insert(b.clone());
             }
+            let shown = committed.last().map(|(_, b)| b.clone()).or(cur_before);
+            self.keep_one_in_use(shown);
         }
         let (held, graves) = self.tr.held_sources();
         let held: BTreeSet<String> = held.into_values().flatten().chain(graves).collect();
@@ -4598,6 +4600,40 @@ impl Runtime {
             }
             self.retire(&c);
         }
+    }
+
+    /// At least one output stays in use: the last one in use went while others stay out of use,
+    /// so the first of them comes into use and shows `shown` (what the gone one showed: the
+    /// same source moves over, nothing new starts). Guard:
+    /// `tests/api.rs::removing_the_last_output_in_use_brings_another_into_use`.
+    fn keep_one_in_use(&mut self, shown: Option<String>) {
+        let mut outs = self.graph.ids_of(NodeKind::Output);
+        if outs.is_empty() || outs.iter().any(|o| self.bool_prop(o, "enabled")) {
+            return;
+        }
+        outs.sort();
+        let id = outs[0].clone();
+        let conn = id.strip_prefix("out:").unwrap_or(&id).to_string();
+        let _ = self.graph.set(&p(&format!("{id}.enabled")), PropValue::Bool(true));
+        self.backend.set_shown(&self.gfx, &conn, true);
+        self.redraw.mark(&conn);
+        if let Some(src) = &shown
+            && self.graph.kind_of(src) == Some(NodeKind::Source)
+        {
+            let _ = self.graph.set(
+                &p(&format!("lay:{conn}:main.content")),
+                PropValue::Str(src.clone()),
+            );
+        }
+        log::event(
+            "output",
+            Level::Info,
+            "output.enabled",
+            None,
+            json!({ "output": id, "enabled": true, "content": shown }),
+        );
+        self.refresh_srcs();
+        self.cover_mirror();
     }
 
     fn str_prop(&self, id: &str, prop: &str) -> String {

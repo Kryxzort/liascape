@@ -120,6 +120,8 @@ public static class ServerHost
         Liascape.Player.LiascapePlayerMedia.StartUpgradeWatch();
         // the rotation is the player's program: the mirror is seeded from it (it never stopped)
         Liascape.Player.LiascapePlayerProgram.Startup();
+        // the player's outputs matched to their screen setups, their groups put back (a player that kept running)
+        _ = Liascape.Player.LiascapePlayerScreens.Sync();
         // the stopped wallpaper's session, on the player: Restore replays LastSession only when the player shows
         // nothing and no program runs
         if (legacyReaped > 0)
@@ -847,6 +849,18 @@ public static class ServerHost
         app.MapGet("/transitions/preview/{which}", (string which) =>
             TransitionService.PreviewImagePath(which) is { } p ? Results.File(p, "image/jpeg") : Results.NotFound());
 
+        // ---- screens (multi-monitor) ---------------------------------------------------------
+        // API: every screen Liascape has seen, in the carousel's order (Web/ScreenOps.cs); WS `screens-changed` sends it again
+        app.MapGet("/screens", () => Results.Json(ScreenOps.View()));
+        app.MapPost("/screens/picked", (PickReq r) => ScreenOps.Pick(r.Id) is string err
+            ? Results.Json(new { error = err }, statusCode: 400) : Results.Ok());
+        app.MapPost("/screens/{id}", (string id, JsonElement body) => ScreenOps.Patch(id, body) switch
+        {
+            null => Results.Ok(),
+            ScreenOps.NoSuchScreen => Results.Json(new { error = ScreenOps.NoSuchScreen }, statusCode: 404),
+            var err => Results.Json(new { error = err }, statusCode: 400),
+        });
+
         // ---- playlist ---------------------------------------------------------------------
         app.MapGet("/playlist/state", () => Results.Json(PlaylistService.LoadCurrentState()));
         // PATCH semantics like /settings (JsonMerge): the UI posts the whole playlist bar; a partial body keeps the rest
@@ -1283,6 +1297,7 @@ public static class ServerHost
     [ApiShape] public record PathReq(string Path);
     // the quick switcher's Enter, with the saved playlist it was picked in, if any (SwitcherOps.Pick)
     [ApiShape] public record SwitcherPickReq(string? Path, string? Playlist);
+    [ApiShape] public record PickReq(string? Id);
     [ApiShape] public record OverrideReq(string Path, int? IntValue, double? DoubleValue);
     // Paths = the item(s) being edited (the per-wallpaper modal); none = whatever is playing.
     [ApiShape] public record PreviewReq(int? Volume, double? Speed, List<string>? Paths = null, bool? Global = null);

@@ -95,7 +95,9 @@ programs in [recipes.md](recipes.md); snapshot and supervisor in [persistence.md
   (`wl.rs set_shown`) has no hermetic test.
 - On output removal: drop it from every transition (`drop_output`; a transition left with no output is
   committed via `commit_unseen`), then retire whatever only it showed. With no output left, park the last
-  current wallpaper (ramped to −96, paused, still in `srcs:*`). Guards: `tests/api.rs::remove_output_retires_what_only_it_showed`,
+  current wallpaper (ramped to −96, paused, still in `srcs:*`). Outputs left but none in use: the first of them comes into
+  use and shows what the gone one showed, the same source (`Runtime::keep_one_in_use`). Guard:
+  `tests/api.rs::removing_the_last_output_in_use_brings_another_into_use`. Guards: `tests/api.rs::remove_output_retires_what_only_it_showed`,
   `remove_all_outputs_parks_and_readd_resumes`, `remove_all_outputs_mid_transition_commits_and_parks_b`.
 - With no output, accept `transition` via `Runtime::transition_parked`: B replaces the parked wallpaper; an
   `align: end` request waits for an output unless the parked A `never_ends` (still or scene) — then it hands

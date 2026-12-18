@@ -1,0 +1,223 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.Json;
+using System.Threading.Tasks;
+using Liascape.Helpers;
+using Liascape.Models;
+
+namespace Liascape.Player;
+
+// One screen as the API shows it (`GET /screens`, WS `screens-changed`).
+public sealed record ScreenView(string Id, string Name, string Connector, bool Connected, bool Use, bool Follows,
+    string Make, string Model, string Serial, int X, int Y, int Width, int Height, string? Fit, int? FpsCap, int? Volume,
+    bool Muted, double? Speed, bool AllowScenes, string? Playing);
+
+// Every screen in the carousel's order (connected or not) and the rules on All.
+public sealed record ScreensView(List<ScreenView> Screens, string Keybinds, string Sound, string Picked, string? AllPlaying,
+    string? ScenesBlockedOnAll);
+
+// The screens on liascape-player: every output the player has is matched to its setup in `screens.json`
+// (`ScreenIdentity.Match`; a new one is added following All), and each output's `group` (`all`, or the screen's id while
+// it has its own wallpaper) and `enabled` ("Don't use this screen") are kept to what the setups say. Runs on
+// LiascapePlayerMedia's queue: at the first switch of each player process (`Ready`), after every reconnect of the
+// events, on `output.added|removed|changed` and after every change of a setup. Only what differs is set, so a player that
+// kept its groups across a restart (its snapshot) gets nothing.
+// Guard: scripts/test-liascape-player-adapter.sh § "screens: discovery, identity across replug, new screens follow at once, don't use"
+public static class LiascapePlayerScreens
+{
+    // the last sync: each connected screen's connector, each connector's group
+    private sealed record Seen(IReadOnlyDictionary<string, string> ConnectorOf, IReadOnlyDictionary<string, string> GroupOf);
+    private static volatile Seen _seen = new(new Dictionary<string, string>(), new Dictionary<string, string>());
+
+    // the view last announced (WS `screens-changed` goes out only when it changes)
+    private static string? _announced;
+    private static readonly object _announceLock = new();
+
+    // set by the web layer: the whole view, on every change
+    public static Action<ScreensView>? OnChanged;
+
+    private static int _gen = -1;
+
+    public static Task Sync() => LiascapePlayerMedia.QueueSet("screens:sync", () => SyncNow(LiascapePlayerMedia.C));
+
+    // once per player process, from LiascapePlayerMedia.Ready (on the queue's worker)
+    internal static void SyncIfNew(LiascapePlayerClient client)
+    {
+        if (_gen != client.Generation) SyncNow(client);
+    }
+
+    // On the queue's worker.
+    internal static void SyncNow(LiascapePlayerClient client)
+    {
+        if (!client.SocketExists) { Announce(); return; }
+        int gen = client.Generation;
+        JsonElement st;
+        try { st = client.Call("state", null, LiascapePlayerClient.QuickMs); }
+        catch (LiascapePlayerException e) { LiascapePlayerClient.Log($"screens: no state from the player ({e.Message})"); return; }
+        if (!st.TryGetProperty("outputs", out var outs) || outs.ValueKind != JsonValueKind.Array) return;
+        var outputs = new List<(SeenOutput Seen, string Group, bool Enabled)>();
+        Dictionary<string, string>? detected = null;
+        foreach (var o in outs.EnumerateArray())
+        {
+            var name = Str(o, "name");
+            if (name.Length == 0) continue;
+            var (make, model) = (Str(o, "make"), Str(o, "model"));
+            var serial = ScreenIdentity.SerialFrom(Str(o, "description"), make, model, name);
+            if (serial.Length == 0 && make.Length + model.Length > 0) (detected ??= DetectedSerials()).TryGetValue(name, out serial!);
+            outputs.Add((new SeenOutput(name, make, model, serial ?? "", Int(o, "x"), Int(o, "y"), Int(o, "width"), Int(o, "height")),
+                Str(o, "group") is { Length: > 0 } g ? g : "all",
+                !o.TryGetProperty("enabled", out var en) || en.ValueKind != JsonValueKind.False));
+        }
+
+        var connectorOf = new Dictionary<string, string>(StringComparer.Ordinal);
+        ScreensFile f;
+        try
+        {
+            f = ScreensService.Update(file =>
+            {
+                connectorOf.Clear();
+                var taken = new HashSet<string>(StringComparer.Ordinal);
+                // a reported serial first: an output without one must not take, by connector, the setup another output's
+                // serial names
+                foreach (var (seen, _, _) in outputs.OrderBy(x => x.Seen.Serial.Length == 0))
+                {
+                    var s = ScreenIdentity.Match(file.Screens, seen, taken);
+                    if (s == null)
+                    {
+                        s = new ScreenSetup
+                        {
+                            Id = "s" + file.NextId++,
+                            Name = ScreenIdentity.DefaultName(seen, file.Screens.Select(x => x.Name)),
+                            X = seen.X, Y = seen.Y,
+                        };
+                        file.Screens.Add(s);
+                    }
+                    else if (!s.Arranged) { s.X = seen.X; s.Y = seen.Y; }
+                    s.Make = seen.Make; s.Model = seen.Model; s.Connector = seen.Connector;
+                    if (seen.Serial.Length > 0) s.Serial = seen.Serial;
+                    s.Width = seen.Width; s.Height = seen.Height;
+                    taken.Add(s.Id);
+                    connectorOf[s.Id] = seen.Connector;
+                }
+            });
+        }
+        catch (Exception e) { LiascapePlayerClient.Log($"screens: {ScreensService.FilePath} unreadable ({e.Message}) — groups left as they are"); return; }
+
+        var used = UsedNow(f, connectorOf);
+        var groupOf = new Dictionary<string, string>(StringComparer.Ordinal);
+        var want = new Dictionary<string, (string Group, bool Enabled)>(StringComparer.Ordinal);
+        foreach (var s in f.Screens)
+            if (connectorOf.TryGetValue(s.Id, out var c))
+            {
+                var g = s.Follow ? "all" : s.Id;
+                groupOf[c] = g;
+                want[c] = (g, used.Contains(s.Id));
+            }
+        // into use first, out of use last: the player refuses to take its last output in use out of use
+        foreach (var (seen, _, enabled) in outputs)
+            if (want.TryGetValue(seen.Connector, out var w) && w.Enabled && !enabled) Set(client, $"out:{seen.Connector}.enabled", true);
+        foreach (var (seen, group, _) in outputs)
+            if (want.TryGetValue(seen.Connector, out var w) && w.Group != group) Set(client, $"out:{seen.Connector}.group", w.Group);
+        foreach (var (seen, _, enabled) in outputs)
+            if (want.TryGetValue(seen.Connector, out var w) && !w.Enabled && enabled) Set(client, $"out:{seen.Connector}.enabled", false);
+        _seen = new Seen(connectorOf, groupOf);
+        _gen = gen;
+        Announce();
+    }
+
+    // The screens in use: the connected ones the user hasn't marked "Don't use this screen"; when that leaves none
+    // (the screens in use are unplugged), the first connected one in the carousel's order shows the wallpaper until one is
+    // back — the saved choice stays.
+    private static HashSet<string> UsedNow(ScreensFile f, IReadOnlyDictionary<string, string> connectorOf)
+    {
+        var connected = ScreenIdentity.InOrder(f.Screens.Where(s => connectorOf.ContainsKey(s.Id)));
+        var used = connected.Where(s => s.Use).Select(s => s.Id).ToHashSet(StringComparer.Ordinal);
+        if (used.Count == 0 && connected.Count > 0) used.Add(connected[0].Id);
+        return used;
+    }
+
+    private static void Set(LiascapePlayerClient client, string path, object value)
+    {
+        if (client.TryCall("set", new Dictionary<string, object?> { ["path"] = path, ["value"] = value }, LiascapePlayerClient.QuickMs) == null)
+            LiascapePlayerClient.Log($"screens: set {path} = {value} not taken");
+    }
+
+    // "all" or a screen's id: the output group a connector is in, from the last sync ("all" for one not seen)
+    public static string GroupOf(string connector) => _seen.GroupOf.TryGetValue(connector, out var g) ? g : "all";
+
+    // the connected outputs of a target ("all" = every output following All)
+    public static IReadOnlyList<string> ConnectorsOf(string target)
+    {
+        var seen = _seen;
+        return seen.GroupOf.Where(kv => kv.Value == target).Select(kv => kv.Key).OrderBy(c => c, StringComparer.Ordinal).ToList();
+    }
+
+    // the connected screens' ids → their connectors, from the last sync
+    public static IReadOnlyDictionary<string, string> Connected => _seen.ConnectorOf;
+
+
+    public static ScreensView View()
+    {
+        var f = ScreensService.Load();
+        var seen = _seen;
+        var list = ScreenIdentity.InOrder(f.Screens).Select(s =>
+        {
+            bool connected = seen.ConnectorOf.TryGetValue(s.Id, out var c);
+            return new ScreenView(s.Id, s.Name, connected ? c! : s.Connector, connected, s.Use, s.Follow, s.Make, s.Model, s.Serial,
+                s.X, s.Y, s.Width, s.Height, s.Fit, s.FpsCap, s.Volume, s.Muted, s.Speed, s.AllowScenes, null);
+        }).ToList();
+        return new ScreensView(list, f.Keybinds, f.Sound, f.Picked, null, null);
+    }
+
+    // WS `screens-changed` with the whole view, when it differs from the one last sent
+    public static void Announce()
+    {
+        var v = View();
+        var json = JsonSerializer.Serialize(v);
+        lock (_announceLock)
+        {
+            if (json == _announced) return;
+            _announced = json;
+        }
+        try { OnChanged?.Invoke(v); }
+        catch (Exception e) { LiascapePlayerClient.Log($"screens-changed threw: {e.Message}"); }
+    }
+
+    // ---- serials the compositor reports outside wl_output (hyprctl / swaymsg / wlr-randr) ----------------------------
+    // Read off the queue, at most every 30 s, and only while an output's description names none; a new answer that
+    // finds a serial queues a sync.
+    private static Dictionary<string, string> _detected = new(StringComparer.Ordinal);
+    private static DateTime _detectedAt = DateTime.MinValue;
+    private static int _detecting;
+
+    private static Dictionary<string, string> DetectedSerials()
+    {
+        if (DateTime.UtcNow - _detectedAt > TimeSpan.FromSeconds(30) && System.Threading.Interlocked.Exchange(ref _detecting, 1) == 0)
+        {
+            _detectedAt = DateTime.UtcNow;
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    var found = (await MonitorDetector.DetectAsync())
+                        .Where(m => !string.IsNullOrWhiteSpace(m.Serial) && !string.IsNullOrWhiteSpace(m.Name))
+                        .GroupBy(m => LiascapePlayerMedia.OutputName(m.Name))
+                        .ToDictionary(g => g.Key, g => g.First().Serial.Trim(), StringComparer.Ordinal);
+                    var old = _detected;
+                    _detected = found;
+                    if (found.Any(kv => !old.TryGetValue(kv.Key, out var s) || s != kv.Value)) _ = Sync();
+                }
+                catch (Exception e) { LiascapePlayerClient.Log($"screens: monitor detection failed ({e.Message})"); }
+                finally { System.Threading.Interlocked.Exchange(ref _detecting, 0); }
+            });
+        }
+        return new Dictionary<string, string>(_detected, StringComparer.Ordinal);
+    }
+
+    private static string Str(JsonElement e, string name) =>
+        e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
+
+    private static int Int(JsonElement e, string name) =>
+        e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetDouble(out var d) ? (int)Math.Round(d) : 0;
+}

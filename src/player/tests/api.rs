@@ -2727,6 +2727,30 @@ fn regrouping_onto_a_waiting_peer_waits_behind_its_picture() {
     });
 }
 
+/// The last output in use unplugged while the others stay out of use: the first of them comes
+/// into use and shows the wallpaper the removed one showed (the same source, never a new one).
+#[test]
+fn removing_the_last_output_in_use_brings_another_into_use() {
+    let Some(srv) = Serve::start() else { return };
+    let mut c = srv.client();
+    let sv = create_src(
+        &mut c,
+        json!({"path": s(&ensure_clip("tr_red_10s", RED_10S)), "loop": true}),
+    );
+    c.ok("set", json!({"path": "lay:VIRTUAL-1:main.content", "value": sv}));
+    c.ok("set", json!({"path": "out:VIRTUAL-2.enabled", "value": false}));
+    for _ in 0..3 {
+        c.step(16);
+    }
+    c.ok("headless.remove_output", json!({"name": "VIRTUAL-1"}));
+    for _ in 0..3 {
+        c.step(16);
+    }
+    assert_eq!(get(&mut c, "out:VIRTUAL-2.enabled")["result"]["value"], true);
+    assert_eq!(content(&mut c, "VIRTUAL-2"), sv, "the same source, moved over");
+    assert!(exists(&mut c, &sv));
+}
+
 /// What only a disabled output showed is ramped out and destroyed, never cut audible.
 #[test]
 fn disabling_an_output_retires_what_only_it_showed() {

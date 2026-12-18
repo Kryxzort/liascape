@@ -52,10 +52,14 @@ public static class ScreensService
         {
             using var _ = FileLock.Hold(path); // and every other liascape process (the CLI)
             var f = Read(path);
+            var before = File.Exists(path) ? JsonSerializer.Serialize(f, Indented) : null;
             mutate(f);
             Normalize(f);
+            // a sync that found everything as saved writes nothing (it runs on every output event)
+            var after = JsonSerializer.Serialize(f, Indented);
+            if (after == before) return f;
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            AtomicFile.WriteAllText(path, JsonSerializer.Serialize(f, Indented));
+            AtomicFile.WriteAllText(path, after);
             return f;
         }
     }

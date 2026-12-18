@@ -32,6 +32,7 @@
 #   LIASCAPE_IT_ONLY=presets …                          # only the presets section
 #   LIASCAPE_IT_ONLY=automute …                         # only the auto-mute section
 #   LIASCAPE_IT_ONLY=prewarm …                          # only the scenes-built-ahead section
+#   LIASCAPE_IT_ONLY=screens …                          # only the screens sections (multi-monitor)
 #   LIASCAPE_IT_AUTOMUTE_ENGINE=audiomonitor …          # the auto-mute section with the backend's AudioMonitor as the
 #                                                 # engine (the player's Signal off: LIASCAPE_PLAYER_AUTOMUTE=0) —
 #                                                 # without it, the shipped engine: the player's Signal
@@ -369,7 +370,7 @@ rebuild_commit() { mv -f "$T/bin/liascape-player.new" "$T/bin/liascape-player"; 
 rebuild() { rebuild_prep && rebuild_commit; }
 
 IT_ONLY=${LIASCAPE_IT_ONLY:-}
-case "$IT_ONLY" in ''|automute|presets|prewarm) ;; *) echo "LIASCAPE_IT_ONLY: automute | presets | prewarm (or unset: every section)"; exit 2 ;; esac
+case "$IT_ONLY" in ''|automute|presets|prewarm|screens) ;; *) echo "LIASCAPE_IT_ONLY: automute | presets | prewarm | screens (or unset: every section)"; exit 2 ;; esac
 if [ -z "$IT_ONLY" ]; then
 
 echo "== apply / transition"
@@ -2607,7 +2608,7 @@ echo "== auto-mute never hears our own switches (a private PipeWire + pipewire-p
 # The daemons get their own config/state dirs (no D-Bus, WirePlumber's `policy` profile — no ALSA/Bluetooth device
 # monitor, one null sink): sockets in this test's $XDG_RUNTIME_DIR, where the backend's pactl/parec (PULSE_SERVER,
 # exported above) and the player's PipeWire client look. The owner's audio server is never involved.
-if [ "$IT_ONLY" = presets ] || [ "$IT_ONLY" = prewarm ]; then
+if [ "$IT_ONLY" = presets ] || [ "$IT_ONLY" = prewarm ] || [ "$IT_ONLY" = screens ]; then
   echo "  SKIP (LIASCAPE_IT_ONLY=$IT_ONLY)"
 elif command -v pipewire >/dev/null && command -v pipewire-pulse >/dev/null && command -v wireplumber >/dev/null \
    && command -v pactl >/dev/null && command -v paplay >/dev/null && command -v parec >/dev/null; then
@@ -3110,6 +3111,71 @@ added=$(post /library/sync '{}' | jq -c '.added')
 waitfor 30000 pw_ended "$LIB/local/900000302" && ok "a scene that lands (the WE sync): the backend asks for it, the player builds it ahead" \
   || bad "a synced scene: no prewarm of local/900000302 within 30 s — $(pw_why)"
 setting '.WorkshopFolder = ""'
+fi
+
+if [ -z "$IT_ONLY" ] || [ "$IT_ONLY" = screens ]; then
+echo "== screens: discovery, identity across replug, new screens follow at once, don't use"
+# Every output the player has is a screen setup in screens.json (Player/LiascapePlayerScreens.cs): found again by its
+# serial (else make + model + connector) after a replug onto another port, a new one used at once following All, one
+# marked "Don't use this screen" out of use on the player, never the last one in use.
+SJ=$XDG_CONFIG_HOME/liascape/screens.json
+scr() { curl -sf -m 5 "$U/screens"; }
+scr_on() { scr | jq -c --arg c "$1" '[.screens[] | select(.connector==$c and .connected)][0] // empty'; }
+sid_on() { scr_on "$1" | jq -r '.id // empty'; }
+oget() { ctl get "{\"path\":\"$1\"}" 2>/dev/null | jq -r '.value'; }
+code_of() { curl -s -o "$T/code.json" -w '%{http_code}' -m 10 -X POST -H 'Content-Type: application/json' -d "$2" "$U$1"; }
+setting '.GlobalTransitionEnabled = false'
+post /apply "{\"path\":\"$A\"}" >/dev/null; waitfor $WAIT shows "$A" || bad "precondition: /apply a → $(basename "$(cur path)")"
+two_follow() { scr | jq -e '[.screens[] | select(.connected)] as $s | ($s | length) == 2 and ($s | all(.follows and .use)) and ([$s[].connector] | sort) == ["VIRTUAL-1","VIRTUAL-2"]' >/dev/null; }
+waitfor $WAIT two_follow && [ -s "$SJ" ] && ok "/screens: VIRTUAL-1 and VIRTUAL-2, both following All and in use; screens.json written" \
+  || bad "/screens at start: $(scr | jq -c '[.screens[] | {connector, connected, follows, use}]'), screens.json $( [ -s "$SJ" ] && echo there || echo missing)"
+ctl headless.add_output '{"name":"VIRTUAL-3","width":320,"height":180,"make":"Acme","model":"X1","description":"Acme X1 SN42 (VIRTUAL-3)"}' >/dev/null
+new_seen() { scr_on VIRTUAL-3 | jq -e '.follows and .serial == "SN42" and .name == "X1"' >/dev/null; }
+waitfor 2000 new_seen && ok "a new monitor (VIRTUAL-3) is a screen within 2 s: following All, serial SN42 from its description, named X1" \
+  || bad "VIRTUAL-3 on /screens: $(scr_on VIRTUAL-3)"
+shares() { [ "$(oget out:VIRTUAL-3.group)" = all ] && [ -n "$(oget lay:VIRTUAL-1:main.content)" ] && [ "$(oget lay:VIRTUAL-3:main.content)" = "$(oget lay:VIRTUAL-1:main.content)" ]; }
+waitfor $WAIT shares && ok "…its group is all and it shows VIRTUAL-1's source" \
+  || bad "VIRTUAL-3: group $(oget out:VIRTUAL-3.group), content $(oget lay:VIRTUAL-3:main.content) vs VIRTUAL-1's $(oget lay:VIRTUAL-1:main.content)"
+TV=$(sid_on VIRTUAL-3)
+post "/screens/$TV" '{"name":"TV"}' >/dev/null
+[ "$(jq -r --arg id "$TV" '.Screens[] | select(.Id==$id) | .Name' "$SJ")" = TV ] && ok "POST /screens/$TV {name: TV} → saved in screens.json" \
+  || bad "rename: screens.json has $(jq -c --arg id "$TV" '.Screens[] | select(.Id==$id) | .Name' "$SJ")"
+ctl headless.remove_output '{"name":"VIRTUAL-3"}' >/dev/null
+gone_tv() { scr | jq -e --arg id "$TV" '.screens[] | select(.id==$id) | .connected == false' >/dev/null; }
+waitfor 3000 gone_tv && ok "…unplugged: its setup is kept, not connected" || bad "after removing VIRTUAL-3: $(scr | jq -c '[.screens[] | {id, connector, connected}]')"
+ctl headless.add_output '{"name":"VIRTUAL-4","width":320,"height":180,"make":"Acme","model":"X1","description":"Acme X1 SN42 (VIRTUAL-4)"}' >/dev/null
+back_tv() { scr | jq -e --arg id "$TV" '(.screens | length) == 3 and ([.screens[] | select(.id==$id and .connector=="VIRTUAL-4" and .connected and .name=="TV")] | length) == 1' >/dev/null; }
+waitfor 3000 back_tv && ok "the same monitor on another port (VIRTUAL-4) is TV again: same id, connected, 3 screens (not 4)" \
+  || bad "replug onto VIRTUAL-4: $(scr | jq -c '[.screens[] | {id, name, connector, connected}]')"
+S1=$(sid_on VIRTUAL-1); S2=$(sid_on VIRTUAL-2)
+c=$(code_of "/screens/$TV" '{"use":false}')
+waitfor 3000 eval '[ "$(oget out:VIRTUAL-4.enabled)" = false ]' && [ "$c" = 200 ] && ok "\"Don't use this screen\" on TV → out:VIRTUAL-4.enabled false" \
+  || bad "use:false on TV: $c $(cat "$T/code.json"), out:VIRTUAL-4.enabled $(oget out:VIRTUAL-4.enabled)"
+c2=$(code_of "/screens/$S2" '{"use":false}'); c1=$(code_of "/screens/$S1" '{"use":false}')
+[ "$c2" = 200 ] && [ "$c1" = 400 ] && grep -q "is the last screen in use" "$T/code.json" && [ "$(oget out:VIRTUAL-1.enabled)" = true ] \
+  && ok "…and on the other two: the second (the last in use) answers 400 \"$(jq -r .error "$T/code.json")\", out:VIRTUAL-1 stays in use" \
+  || bad "use:false on V2 → $c2, on V1 → $c1 $(cat "$T/code.json"), out:VIRTUAL-1.enabled $(oget out:VIRTUAL-1.enabled)"
+# hotplug × "Don't use this screen": the one screen in use unplugged — another comes into use until it is back
+ctl headless.remove_output '{"name":"VIRTUAL-1"}' >/dev/null
+one_used() { [ "$(oget out:VIRTUAL-2.enabled)$(oget out:VIRTUAL-4.enabled)" != falsefalse ]; }
+waitfor 3000 one_used && ok "the last screen in use unplugged → another one shows the wallpaper meanwhile (V2 $(oget out:VIRTUAL-2.enabled), V4 $(oget out:VIRTUAL-4.enabled))" \
+  || bad "V1 unplugged with V2 and TV not used: V2 enabled $(oget out:VIRTUAL-2.enabled), V4 $(oget out:VIRTUAL-4.enabled)"
+ctl headless.add_output '{"name":"VIRTUAL-1","width":640,"height":360}' >/dev/null
+v1_back() { [ "$(oget out:VIRTUAL-1.enabled)" = true ] && [ "$(oget out:VIRTUAL-2.enabled)" = false ] && [ "$(oget out:VIRTUAL-4.enabled)" = false ] && [ -n "$(oget lay:VIRTUAL-1:main.content)" ]; }
+waitfor 3000 v1_back && [ "$(sid_on VIRTUAL-1)" = "$S1" ] && ok "…plugged back: VIRTUAL-1 is its screen again and the only one in use, showing the wallpaper" \
+  || bad "V1 back: id $(sid_on VIRTUAL-1) (was $S1), enabled V1 $(oget out:VIRTUAL-1.enabled) V2 $(oget out:VIRTUAL-2.enabled) V4 $(oget out:VIRTUAL-4.enabled), content $(oget lay:VIRTUAL-1:main.content)"
+for s in "$S2" "$TV"; do post "/screens/$s" '{"use":true}' >/dev/null; done
+all_used() { [ "$(oget out:VIRTUAL-2.enabled)$(oget out:VIRTUAL-4.enabled)" = truetrue ]; }
+waitfor 3000 all_used && ok "use:true again → both back in use" || bad "use:true: V2 $(oget out:VIRTUAL-2.enabled), V4 $(oget out:VIRTUAL-4.enabled)"
+ctl headless.remove_output '{"name":"VIRTUAL-4"}' >/dev/null
+c=$(code_of /screens/nope '{"name":"x"}'); [ "$c" = 404 ] && ok "POST /screens/nope → 404" || bad "POST /screens/nope → $c"
+c=$(code_of /screens/picked '{"id":"nope"}'); c0=$(code_of /screens/picked "{\"id\":\"$S2\"}")
+[ "$c" = 400 ] && [ "$c0" = 200 ] && [ "$(scr | jq -r .picked)" = "$S2" ] && ok "POST /screens/picked: an unknown id → 400, a screen's → picked" \
+  || bad "picked: nope → $c, $S2 → $c0, picked $(scr | jq -r .picked)"
+post /screens/picked '{"id":"all"}' >/dev/null
+c=$(code_of "/screens/$S2" '{"name":"   "}'); [ "$c" = 400 ] && ok "a blank name → 400" || bad "a blank name → $c"
+setting '.GlobalTransitionEnabled = true'
+stop_now
 fi
 
 echo "== no settings dump in the logs"

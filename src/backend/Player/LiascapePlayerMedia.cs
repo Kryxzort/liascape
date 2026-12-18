@@ -23,7 +23,7 @@ public static class LiascapePlayerMedia
     private static LiascapePlayerClient? _hooked;
     private static readonly object _hookLock = new();
 
-    private static LiascapePlayerClient C
+    internal static LiascapePlayerClient C
     {
         get
         {
@@ -35,7 +35,7 @@ public static class LiascapePlayerMedia
                     c.Event += OnEvent;
                     c.Restarted += OnRestarted;
                     c.Recovered += OnRecovered;
-                    c.Subscribed += () => InvalidateSources(); // events in the reconnect gap are lost (bar the outbox's)
+                    c.Subscribed += () => { InvalidateSources(); _ = LiascapePlayerScreens.Sync(); }; // events in the reconnect gap are lost (bar the outbox's): an output plugged in meanwhile too
                     c.OutboxEvent += OnOutboxEvent;
                     c.RendererMissingChanged += OnRendererMissing;
                     c.VramHoldChanged += OnVramHold;
@@ -277,7 +277,7 @@ public static class LiascapePlayerMedia
             .GroupBy(m => OutputName(m.Name))
             .ToDictionary(g => g.Key, g => Math.Clamp((double)g.Last().Fps, 0, 480));
 
-    private static string OutputName(string n) =>
+    internal static string OutputName(string n) =>
         new(n.Trim().Select(c => c is '.' or ':' or '*' || char.IsWhiteSpace(c) ? '-' : c).ToArray());
 
     private static void QueueSceneFps(string output, double fps) =>
@@ -449,6 +449,13 @@ public static class LiascapePlayerMedia
             // place: the UI says why (VramHoldChanged → OnVramHold); no source changed which file it shows (a switch's
             // own `transition.*` says that)
             C.ApplyVramEvent(kind, e);
+            return;
+        }
+        if (kind is "output.added" or "output.removed" or "output.changed")
+        {
+            // a monitor plugged in, unplugged or moved: its screen setup found or made, its group and use put back
+            InvalidateSources();
+            _ = LiascapePlayerScreens.Sync();
             return;
         }
         if (kind == "source.rejected")
@@ -859,6 +866,7 @@ public static class LiascapePlayerMedia
         Interlocked.Increment(ref _reapplyCount);
         ResolveNow(new Req { Fresh = true });
         AssertSceneFps(client, SettingsService.Load());
+        LiascapePlayerScreens.SyncNow(client);
         var cur = CurrentPath();
         // I3 (final review): pause is NOT re-asserted. Its one authority is the player itself
         // (`player.paused`, persisted in its snapshot and restored with it): a keybind toggle runs
@@ -1184,6 +1192,7 @@ public static class LiascapePlayerMedia
         // matches. item 6: QuickMs — a plain property set, not worth the 2000 ms default.
         client.TryCall("set", new Dictionary<string, object?> { ["path"] = "lay:*:main.fit", ["value"] = Fit(s) }, LiascapePlayerClient.QuickMs);
         if (_sceneFpsGen != client.Generation) AssertSceneFps(client, s); // once per player process
+        LiascapePlayerScreens.SyncIfNew(client); // each output's group and use, before anything targets a group
         return client;
     }
 

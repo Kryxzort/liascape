@@ -69,6 +69,7 @@ paths:
 - The event list is `grep -rho 'Broadcast("[a-z-]*"' src/backend`; the UI handles them in `app/ui/src/store/`. Reuse an existing event before adding one.
 - `library-item-changed` and `settings-changed` carry only the changed fields; the UI merges them (every UI save posts its whole copy, so a missed merge reverts a backend change).
 - `wallpaper-changed` is the only source of "what plays" for the UI (sent at B's effect start).
+- `screens-changed` carries the whole `GET /screens` view, sent only when it differs from the last one sent (`LiascapePlayerScreens.Announce`).
 - A page re-reads everything on WS reopen (`store.resync()`); never rely on `library-synced` reaching an open page.
 
 ## Feature health (`GET /health/features`, `Helpers/FeatureHealth.cs`)

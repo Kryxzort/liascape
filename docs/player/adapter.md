@@ -96,6 +96,19 @@ triggers), and a map read while an invalidation happened is never stored (epoch)
 | scene estimate landing → `ApplySceneLoudness` | batch `sceneloudness` | those items' | `loudness_key` (+ seed), `gain.normalize` |
 | mute change | `set:gain.mute` | all | `gain.mute` (forced: mid-ramp it can read as its old value) |
 
+## Screens (`LiascapePlayerScreens`)
+
+Every output in `state.outputs` is matched to a setup in `screens.json` (`ScreenIdentity.Match`: serial + make + model,
+else make + model + connector; outputs that report a serial are matched first, so one without can't take another's
+setup by connector) or gets a new one following All. The serial comes from the output's description, else from
+`MonitorDetector` (read off the queue, ≤ every 30 s, only for an output with a make or model). Each output's
+`group` is `all` while its screen follows All, else the screen's id; `enabled` is the setup's `Use`, except that the
+first connected screen in the carousel's order stays in use while every one in use is unplugged (the saved choice
+stays). The sync sets only what differs, into use before groups before out of use (the player refuses to take the
+last output in use out of use). `GroupOf` / `ConnectorsOf` / `Connected` read the last sync. Triggers: `Ready` once
+per player process, `ReapplyAll`, every events subscribe, `output.added|removed|changed`, a `/screens` change; one
+pending sync at a time (`screens:sync`).
+
 ## Scenes
 
 - `ScenesPlayable` reads the `scene` capability of the current connection's `hello` (a dropped connection forgets
