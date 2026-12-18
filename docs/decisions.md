@@ -354,6 +354,12 @@ About 23 µs a tick; stopping it means every start, phase, step and stop path re
 
 ## Build & distribution
 
+### Spend minutes, not hours, verifying a day landing — 2026-12-18
+Owner's call: day landings took hours while the nightly run gates main anyway. A day landing is the builds, lint,
+check-rules, one CodeRabbit pass and at most ~10 minutes of the directly changed cells, the rest named and left to the
+nightly. Ruled out: every changed probe whole by day, which held the landing queue for hours and moved main no sooner
+(`scripts/land-agent.sh` § the UI cells, `scripts/test-land-agent.sh` § 5h).
+
 ### Ask for PipeWire 1.0.5 instead of reading an older one's time another way — 2026-12-01
 The audio bus places every captured sample by its buffer's `time`, which PipeWire has since 1.0.5; the AppImage's libmpv
 needs 0.3.50 on top. Falling back to the time of reading on an older one is a few lines, but it gives up the placement the bus's
