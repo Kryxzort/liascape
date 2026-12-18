@@ -1966,5 +1966,138 @@
   "shared client: switch off, nothing reached a server": [],
   "shared client: switch off, the LAN is refused": "refused: not a public address",
   "shared client: switch on, a loopback fake answers": "200 ok",
-  "shared client: switch on, a redirect to a second fake is followed": "200 ok"
+  "shared client: switch on, a redirect to a second fake is followed": "200 ok",
+  "sources: what /sources answers, auto-import off": [
+    {
+      "available": true,
+      "name": "MotionBgs",
+      "pageSizeHint": 30,
+      "supportsPagination": true,
+      "supportsSearch": true
+    },
+    {
+      "available": true,
+      "index": 1,
+      "name": "Moewalls",
+      "pageSizeHint": 30,
+      "supportsPagination": true,
+      "supportsSearch": true
+    },
+    {
+      "available": true,
+      "index": 2,
+      "name": "Desktophut",
+      "pageSizeHint": 30,
+      "supportsPagination": true,
+      "supportsSearch": true
+    },
+    {
+      "available": true,
+      "index": 3,
+      "name": "Wallpaper Engine (Local)",
+      "pageSizeHint": 30,
+      "supportsLocalFilter": true,
+      "supportsSearch": true,
+      "supportsSorting": true
+    },
+    {
+      "available": true,
+      "index": 4,
+      "name": "Wallpaper Engine (Workshop)",
+      "pageSizeHint": 100,
+      "supportsPagination": true,
+      "supportsSearch": true,
+      "supportsTagFilter": true
+    }
+  ],
+  "sources: what /sources answers, auto-import on": [
+    {
+      "available": true,
+      "name": "MotionBgs",
+      "pageSizeHint": 30,
+      "supportsPagination": true,
+      "supportsSearch": true
+    },
+    {
+      "available": true,
+      "index": 1,
+      "name": "Moewalls",
+      "pageSizeHint": 30,
+      "supportsPagination": true,
+      "supportsSearch": true
+    },
+    {
+      "available": true,
+      "index": 2,
+      "name": "Desktophut",
+      "pageSizeHint": 30,
+      "supportsPagination": true,
+      "supportsSearch": true
+    },
+    {
+      "index": 3,
+      "name": "Wallpaper Engine (Local)",
+      "pageSizeHint": 30,
+      "supportsLocalFilter": true,
+      "supportsSearch": true,
+      "supportsSorting": true
+    },
+    {
+      "available": true,
+      "index": 4,
+      "name": "Wallpaper Engine (Workshop)",
+      "pageSizeHint": 100,
+      "supportsPagination": true,
+      "supportsSearch": true,
+      "supportsTagFilter": true
+    }
+  ],
+  "sources: what each takes from the settings and the request": {
+    "a browse, scenes on, a filter and a list": {
+      "local": {
+        "allowPresets": true,
+        "allowScenes": true,
+        "path": "/ws",
+        "sort": 0
+      },
+      "workshop": {
+        "allowPresets": true,
+        "allowScenes": true,
+        "basePath": "/ws",
+        "filter": "toprated|0|False|False|anime|",
+        "list": "presets:123|lastupdated"
+      }
+    },
+    "then a browse with neither": {
+      "workshop": {
+        "allowPresets": true,
+        "allowScenes": true,
+        "basePath": "/ws",
+        "filter": "toprated|0|False|False|anime|",
+        "list": ""
+      }
+    },
+    "then a detail, scenes off": {
+      "local": {
+        "allowPresets": false,
+        "allowScenes": false,
+        "path": "/ws2",
+        "sort": 0
+      },
+      "workshop": {
+        "allowPresets": false,
+        "allowScenes": false,
+        "basePath": "/ws2",
+        "filter": "toprated|0|False|False|anime|",
+        "list": "presets:123|lastupdated"
+      }
+    }
+  },
+  "sources: where each one\u0027s downloads land": {
+    "Desktophut": "desktophut",
+    "Moewalls": "moewalls",
+    "MotionBgs": "motionbgs",
+    "Wallpaper Engine (Local)": "(its own)",
+    "Wallpaper Engine (Workshop)": "(its own)"
+  }
 }

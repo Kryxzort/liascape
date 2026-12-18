@@ -10,6 +10,7 @@ using System.Threading.Tasks;
 using Liascape.Helpers;
 using Liascape.Models;
 using Liascape.Services;
+using Liascape.Web;
 
 namespace Liascape.Scrapers;
 
@@ -192,11 +193,53 @@ public static class ScraperSelfTest
         await Case(got, mw, "moewalls detail from a link, its page unnamed", () => mws.GetDetailAsync(Result("", "https://moewalls.com/anime/neon-rain-live-wallpaper/")));
         await Case(got, dh, "desktophut detail from a link", () => dhs.GetDetailAsync(Result("", "https://www.desktophut.com/spider-man-rain-live-wallpaper-caeb")));
         Links(got);
+        Sources(got);
 
         await LocalFolder(Path.Combine(dir, "wallpaper-engine"), tmp, got);
         await Downloads(tmp, got);
         await SharedClientPublicOnly(got);
         await ChildProcesses(tmp, got);
+    }
+
+    // Browse's sources as the API sees them, one interface for all: what /sources lists (with the WE auto-import off and on),
+    // which library folder a /download of each lands in, and what each takes from the live settings and a request's filter
+    // and list before a /browse or a /detail
+    private static void Sources(JsonObject got)
+    {
+        got["sources: what /sources answers, auto-import off"] = Node(ServerHost.SourcesAnswer(new AppSettings { AutoAddWeWallpapersToLibrary = false }));
+        got["sources: what /sources answers, auto-import on"] = Node(ServerHost.SourcesAnswer(new AppSettings { AutoAddWeWallpapersToLibrary = true }));
+        var lib = new JsonObject();
+        var names = ServerHost.SourcesAnswer(new AppSettings()).Select((o) => Node(o)!["name"]!.GetValue<string>()).ToList();
+        for (int i = 0; i < names.Count; i++) lib[names[i]] = ServerHost.DownloadLibrary(i) ?? "(its own)";
+        got["sources: where each one's downloads land"] = lib;
+
+        var on = new AppSettings { WorkshopFolder = "/ws", AllowScenes = true };
+        var off = new AppSettings { WorkshopFolder = "/ws2", AllowScenes = false };
+        var filter = new WorkshopFilter { Sort = "toprated", Include = ["Anime"] };
+        var list = new WorkshopList { Kind = "presets", Id = "123" };
+        JsonObject Workshop(SteamWorkshopService w) => new()
+        {
+            ["allowScenes"] = w.AllowScenes, ["allowPresets"] = w.AllowPresets, ["basePath"] = w.WorkshopBasePath,
+            ["filter"] = w.Filter.Key(), ["list"] = w.List.Key(),
+        };
+        JsonObject Local(WallpaperEngineService w) => new()
+        {
+            ["allowScenes"] = w.AllowScenes, ["allowPresets"] = w.AllowPresets, ["path"] = w.WorkshopPath, ["sort"] = w.SortIndex,
+        };
+        var ws = new SteamWorkshopService();
+        var we = new WallpaperEngineService();
+        var steps = new JsonObject();
+        ServerHost.ConfigureProvider(ws, on, filter, list);
+        ServerHost.ConfigureProvider(we, on, filter, list);
+        steps["a browse, scenes on, a filter and a list"] = new JsonObject { ["workshop"] = Workshop(ws), ["local"] = Local(we) };
+        // a detail leaves the filter and the list as the last browse set them
+        ServerHost.ConfigureProvider(ws, off, null, null, browse: false);
+        ServerHost.ConfigureProvider(we, off, null, null, browse: false);
+        steps["then a detail, scenes off"] = new JsonObject { ["workshop"] = Workshop(ws), ["local"] = Local(we) };
+        // a browse without a list is the whole Workshop again; without a filter the last one stays
+        ServerHost.ConfigureProvider(ws, on, null, null);
+        steps["then a browse with neither"] = new JsonObject { ["workshop"] = Workshop(ws) };
+        got["sources: what each takes from the settings and the request"] = steps;
     }
 
     // What a link pasted into Import names (Helpers/LinkImport.cs, pure): every form of a Workshop item's page, each web

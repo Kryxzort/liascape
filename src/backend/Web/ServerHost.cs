@@ -196,7 +196,7 @@ public static class ServerHost
         a.Count == b.Count && a.Zip(b).All(p => p.First.Name == p.Second.Name && p.First.Fps == p.Second.Fps);
 
     // `list` (a /browse's): which Workshop items it lists — absent = the whole Workshop (a /detail leaves it as it was)
-    private static void ConfigureProvider(IBrowseSource p, AppSettings s, WorkshopFilter? filter, WorkshopList? list, bool browse = true)
+    internal static void ConfigureProvider(IBrowseSource p, AppSettings s, WorkshopFilter? filter, WorkshopList? list, bool browse = true)
     {
         if (p is SteamWorkshopService ws)
         {
@@ -229,7 +229,7 @@ public static class ServerHost
         var detail = await Providers[source].GetDetailAsync(result);
         LibraryItem item;
         try { item = await AppOps.DownloadAsync(detail, result.ThumbnailUrl, result.PageUrl, ct, result.AnimatedThumbnailUrl, oneOff,
-            (Providers[source] as WebSource)?.Library); }
+            DownloadLibrary(source)); }
         // Skip / Stop in the Steam to-do: not a failure — the card leaves its download with "Skipped" (.claude/rules/backend/sources-steam.md § Workshop downloads)
         catch (WorkshopDownloader.SkippedException e) { return Results.Json(new { skipped = true, message = e.Message }); }
         if (apply)
@@ -257,6 +257,25 @@ public static class ServerHost
         }
         return Results.Json(item);
     }
+
+    // GET /sources: every Browse source in pill order with its traits. Guard: scraper-selftest "sources: what /sources answers, …"
+    internal static IEnumerable<object> SourcesAnswer(AppSettings s)
+    {
+        bool autoImport = s.AutoAddWeWallpapersToLibrary;
+        return Providers.Select((p, i) => new
+        {
+            index = i, name = p.Name,
+            supportsSearch = p.SupportsSearch, supportsPagination = p.SupportsPagination,
+            supportsSorting = p.SupportsSorting, supportsTagFilter = p.SupportsTagFilter,
+            // the UI filters this source's list itself, from each item's project.json tags (no Workshop query)
+            supportsLocalFilter = p is WallpaperEngineService,
+            pageSizeHint = p.PageSizeHint,
+            available = !(i == 3 && autoImport), // WE-local hidden when auto-import on
+        });
+    }
+
+    // the library folder a /download of this source's result lands in. Guard: scraper-selftest "sources: where each one's downloads land"
+    internal static string? DownloadLibrary(int source) => (Providers[source] as WebSource)?.Library;
 
     // the Browse source of this name (IBrowseSource.Name), -1 = none
     internal static int SourceIndex(string name) => Array.FindIndex(Providers, (p) => p.Name == name);
@@ -534,20 +553,7 @@ public static class ServerHost
         app.MapGet("/health", () => Results.Ok(new { ok = true }));
 
         // ---- sources / browse / detail ----------------------------------------------------
-        app.MapGet("/sources", () =>
-        {
-            bool autoImport = SettingsService.Load().AutoAddWeWallpapersToLibrary;
-            return Results.Json(Providers.Select((p, i) => new
-            {
-                index = i, name = p.Name,
-                supportsSearch = p.SupportsSearch, supportsPagination = p.SupportsPagination,
-                supportsSorting = p.SupportsSorting, supportsTagFilter = p.SupportsTagFilter,
-                // the UI filters this source's list itself, from each item's project.json tags (no Workshop query)
-                supportsLocalFilter = p is WallpaperEngineService,
-                pageSizeHint = p.PageSizeHint,
-                available = !(i == 3 && autoImport), // WE-local hidden when auto-import on
-            }));
-        });
+        app.MapGet("/sources", () => Results.Json(SourcesAnswer(SettingsService.Load())));
 
         app.MapPost("/browse", async (BrowseReq r) =>
         {
