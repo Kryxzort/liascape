@@ -331,6 +331,9 @@ pub enum Reason {
     LowVram,
     FailedSkip,
     Items,
+    /// An output joined the program's group while none showed it: its current item goes back
+    /// on ([`Programs::rejoin`]).
+    Rejoin,
 }
 
 impl Reason {
@@ -349,8 +352,23 @@ impl Reason {
             Reason::LowVram => "low_vram",
             Reason::FailedSkip => "failed_skip",
             Reason::Items => "items",
+            Reason::Rejoin => "rejoin",
         }
     }
+}
+
+/// Where a program's item can be seen ([`Programs::tick`]): the runtime's answer for its
+/// `outputs` alias.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SetState {
+    /// An output of its set shows it.
+    Shown,
+    /// Outputs exist, none in its set (its group emptied): both clocks and every rule stand,
+    /// whatever `while_parked` says, until an output joins ([`Programs::rejoin`]).
+    Empty,
+    /// No output at all. `owner`: its item is the parked wallpaper — `while_parked` applies;
+    /// any other program holds like [`SetState::Empty`].
+    Parked { owner: bool },
 }
 
 /// What [`Programs::vram_next`] found for a program.
@@ -930,16 +948,22 @@ impl Prog {
         tr_events: &[TransitionEvent],
         src_events: &[(String, SourceEvent)],
         now: Duration,
-        parked: bool,
+        state: SetState,
         foreign_busy: bool,
         held: bool,
         defaults_of: &dyn Fn(&str) -> Option<Map<String, Value>>,
     ) -> Vec<ProgramAction> {
         let mut acts = Vec::new();
         let mut dt = self.clock.advance(now).as_secs_f64() * 1000.0;
+        let parked = state != SetState::Shown;
         self.parked = parked;
-        // `while_parked: hold`: both clocks and the rules stop until an output returns
-        let frozen = parked && self.cfg.hold_parked;
+        // `while_parked: hold` (or a set that emptied, or another program's parked wallpaper):
+        // both clocks and the rules stop until an output shows it again
+        let frozen = match state {
+            SetState::Shown => false,
+            SetState::Parked { owner: true } => self.cfg.hold_parked,
+            SetState::Empty | SetState::Parked { owner: false } => true,
+        };
         if frozen {
             dt = 0.0;
         }
@@ -2064,7 +2088,8 @@ impl Programs {
     }
 
     /// One tick, after `Transitions::tick`: the transitions' and sources' events, the
-    /// clocks (`now` = `Runtime::rotation_now`), the rules. `parked` = no output exists;
+    /// clocks (`now` = `Runtime::rotation_now`), the rules. `set_state` = where each program's
+    /// item can be seen, from its config and current source ([`SetState`]);
     /// `active` = every in-flight transition's corr; `held` = the clocks stand (a user pause or
     /// a rule's hold) — no rule starts a switch then ("a rotation never switches under a hold").
     #[allow(clippy::too_many_arguments)]
@@ -2074,7 +2099,7 @@ impl Programs {
         tr_events: &[TransitionEvent],
         src_events: &[(String, SourceEvent)],
         now: Duration,
-        parked: bool,
+        set_state: &dyn Fn(&ProgCfg, Option<&str>) -> SetState,
         active: &[CorrId],
         held: bool,
         defaults_of: &dyn Fn(&str) -> Option<Map<String, Value>>,
@@ -2083,13 +2108,14 @@ impl Programs {
         let foreign_busy = active.iter().any(|c| !self.issued.contains(c));
         let mut acts = Vec::new();
         for (id, p) in self.progs.iter_mut() {
+            let state = set_state(&p.cfg, p.cur_src.as_deref());
             acts.extend(p.tick(
                 id,
                 g,
                 tr_events,
                 src_events,
                 now,
-                parked,
+                state,
                 foreign_busy,
                 held,
                 defaults_of,
@@ -2097,6 +2123,53 @@ impl Programs {
         }
         self.collect_def_changes();
         acts
+    }
+
+    /// An output joined group `outputs` (a program's `outputs` alias) that no other output
+    /// showed: the program on it puts its current item back there — a cut, its play time and
+    /// countdown going on where they stood (`reason: rejoin`). Nothing when no started program
+    /// runs there or a switch of its is on its way. Guards:
+    /// `tests/program.rs::a_program_whose_set_empties_holds_and_rejoins`,
+    /// `hotplug_into_a_group_without_a_peer_rejoins_its_program`.
+    pub fn rejoin(
+        &mut self,
+        outputs: &str,
+        defaults_of: &dyn Fn(&str) -> Option<Map<String, Value>>,
+    ) -> Vec<ProgramAction> {
+        for (id, p) in self.progs.iter_mut() {
+            if p.cfg.outputs != outputs || !p.started || p.pending.is_some() || p.running.is_some() {
+                continue;
+            }
+            let Some(path) = p.order.current().map(str::to_string) else {
+                continue;
+            };
+            let Ok(i) = usize::try_from(p.index_of(&path)) else {
+                continue;
+            };
+            let Some(step) = p.order.plan_play(i) else {
+                continue;
+            };
+            let resume = (p.played_ms, Some(p.remaining_ms));
+            let act = p.start(id, step, Reason::Rejoin, Align::Now, true, defaults_of);
+            if let Some(pd) = p.pending.as_mut() {
+                pd.resume = Some(resume);
+            }
+            return vec![act];
+        }
+        Vec::new()
+    }
+
+    /// Every program's `outputs` alias.
+    pub fn aliases(&self) -> Vec<String> {
+        self.progs.values().map(|p| p.cfg.outputs.clone()).collect()
+    }
+
+    /// The program whose current source is `src`, if any (the parked wallpaper's owner).
+    pub fn showing(&self, src: &str) -> Option<&str> {
+        self.progs
+            .iter()
+            .find(|(_, p)| p.cur_src.as_deref() == Some(src))
+            .map(|(id, _)| id.as_str())
     }
 
     /// A program's order changed by itself (a reshuffle, a play): `program.json` is due.

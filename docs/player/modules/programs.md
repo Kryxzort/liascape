@@ -60,7 +60,16 @@ and output removal stash the outbox instead of dropping it.
   going false clears that item's broken/failed mark (the backend is the authority). An edit never resets play time.
 - **Parked** (no output): phase `parked`, behaviour per `while_parked`: `rotate` keeps both clocks and switches
   through `transition_parked` (no sooner than `PARKED_MIN_PLAY_MS` after the last commit, so a 0-minimum image
-  can't switch every tick; end-of-video switches wait for an output); `hold` stops clocks and rules.
+  can't switch every tick; end-of-video switches wait for an output); `hold` stops clocks and rules. With several
+  programs only the one whose item is the parked wallpaper (its owner) follows `while_parked`; the others hold.
+- **Output sets:** a program switches the outputs of its `outputs` alias — `out:*`, or an output group
+  `outs:<group>` whose members change while it runs (the backend runs `prog:main` on `outs:all` and one program per
+  screen with its own playlist). The runtime tells each program its set's state every tick (`SetState`): shown,
+  empty (outputs exist, none in its group: clocks and rules stand, phase `parked`, whatever `while_parked` says),
+  or parked. An output that joins a group no other output shows gets that group's program's current item back as
+  a cut, its countdown going on (`Programs::rejoin`, `reason: rejoin`); one that joins a group a peer shows takes
+  the peer's picture or joins its live transition, and one that leaves drops out of its old group's transition
+  still showing its picture (`Runtime::regroup`).
 - **`keep`:** no rotation rule fires, the countdown stands, a video item keeps `loop` on, an armed end switch is
   cancelled (`program.disarmed {why: keep}`). User verbs still switch and the keep holds the new item; a broken
   item or failed B still moves on. Lifting it resets play time and gives a full countdown, so a long keep never

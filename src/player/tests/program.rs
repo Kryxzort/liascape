@@ -3479,3 +3479,262 @@ fn low_vram_switch_goes_on_past_an_effect_that_cannot_end() {
     });
     let _ = std::fs::remove_file(&file);
 }
+
+// ---------------------------------------------------------------- output groups (`outs:<group>`)
+
+/// A second program `id` on `outputs` (after `program`, which subscribes).
+fn program_on(c: &mut Client, id: &str, outputs: &str, items: &[&str], props: Value) {
+    let mut p = json!({
+        "items": items.iter().map(|i| json!({"path": i})).collect::<Vec<_>>(),
+        "seed": 1,
+        "outputs": outputs,
+    });
+    for (k, v) in props.as_object().unwrap() {
+        p[k] = v.clone();
+    }
+    c.ok("create", json!({"kind": "program", "id": id, "props": p}));
+}
+
+fn status_of(c: &mut Client, id: &str) -> Value {
+    let st = c.ok("state", json!({}));
+    st["programs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == id)
+        .cloned()
+        .unwrap_or_else(|| panic!("no {id} in {st}"))
+}
+
+fn currents_of(c: &Client, id: &str) -> Vec<Value> {
+    currents(c).into_iter().filter(|e| e["id"] == id).collect()
+}
+
+fn scheduled_by(c: &Client, id: &str) -> Vec<Value> {
+    let origin = format!("program:{id}");
+    c.named("transition.scheduled")
+        .into_iter()
+        .filter(|e| e["origin"] == origin.as_str())
+        .collect()
+}
+
+fn layer(c: &mut Client, output: &str) -> Value {
+    c.get(&format!("lay:{output}:main.content"))
+}
+
+fn group(c: &mut Client, output: &str, g: &str) {
+    c.ok("set", json!({"path": format!("out:{output}.group"), "value": g}));
+}
+
+/// `prog:main` on `outs:all` (VIRTUAL-1) and `prog:s1` on `outs:s1` (VIRTUAL-2), both played.
+fn two_programs(c: &mut Client, tag: &str, main: Value, s1: Value) -> (Vec<String>, Vec<String>) {
+    group(c, "VIRTUAL-2", "s1");
+    let (a, b) = (pngs(&format!("{tag}m"), 2), pngs(&format!("{tag}s"), 2));
+    let ar: Vec<&str> = a.iter().map(String::as_str).collect();
+    let br: Vec<&str> = b.iter().map(String::as_str).collect();
+    let mut m = main;
+    m["outputs"] = json!("outs:all");
+    program(c, &ar, m);
+    program_on(c, "prog:s1", "outs:s1", &br, s1);
+    c.ok("program.play", json!({"id": "prog:main"}));
+    c.ok("program.play", json!({"id": "prog:s1"}));
+    (a, b)
+}
+
+/// Each program switches only the outputs of its own group, on its own timer.
+#[test]
+fn two_programs_rotate_their_own_output_sets() {
+    let Some(srv) = Serve::start() else { return };
+    let mut c = srv.client();
+    two_programs(
+        &mut c,
+        "tp",
+        json!({"mode": "timer", "interval_ms": 1000}),
+        json!({"mode": "timer", "interval_ms": 1500}),
+    );
+    step_for(&mut c, 20, 3100);
+    for (id, out) in [("prog:main", "out:VIRTUAL-1"), ("prog:s1", "out:VIRTUAL-2")] {
+        let sch = scheduled_by(&c, id);
+        assert!(!sch.is_empty(), "{id} switched nothing");
+        for e in sch {
+            assert_eq!(e["outputs"], json!([out]), "{id}: {e}");
+        }
+    }
+    assert_eq!(currents_of(&c, "prog:main").len(), 4, "{:?}", currents_of(&c, "prog:main"));
+    assert_eq!(currents_of(&c, "prog:s1").len(), 3, "{:?}", currents_of(&c, "prog:s1"));
+}
+
+/// A program whose group empties holds (its clocks and rules stand); when an output joins the
+/// group again it puts its current item back there (`reason: rejoin`).
+#[test]
+fn a_program_whose_set_empties_holds_and_rejoins() {
+    let Some(srv) = Serve::start() else { return };
+    let mut c = srv.client();
+    let (_, b) = two_programs(
+        &mut c,
+        "pe",
+        json!({"mode": "timer", "interval_ms": 1000}),
+        json!({"mode": "timer", "interval_ms": 1500}),
+    );
+    step_for(&mut c, 20, 200);
+    group(&mut c, "VIRTUAL-2", "all");
+    c.step(20);
+    assert_eq!(layer(&mut c, "VIRTUAL-2"), layer(&mut c, "VIRTUAL-1"), "it shows All's");
+    let p0 = status_of(&mut c, "prog:s1");
+    assert_eq!(p0["phase"], "parked", "{p0}");
+    step_for(&mut c, 20, 2000);
+    let p1 = status_of(&mut c, "prog:s1");
+    assert_eq!(p1["remaining_ms"], p0["remaining_ms"], "its countdown stands");
+    let n = currents_of(&c, "prog:s1").len();
+    group(&mut c, "VIRTUAL-2", "s1");
+    step_until(&mut c, 20, 1000, "the rejoin", |evs| {
+        evs.iter()
+            .filter(|e| e["event"] == "program.current" && e["id"] == "prog:s1")
+            .count()
+            > n
+    });
+    let cur = currents_of(&c, "prog:s1");
+    assert_eq!(cur[n]["reason"], "rejoin", "{}", cur[n]);
+    assert_eq!(cur[n]["path"], json!(b[0]), "its current item");
+    let sch = scheduled_by(&c, "prog:s1");
+    assert_eq!(sch.last().unwrap()["outputs"], json!(["out:VIRTUAL-2"]));
+}
+
+/// An output leaving a group mid-effect leaves the effect: no frame on either output composes
+/// a hole until the handoff.
+#[test]
+fn leaving_a_group_mid_effect_drops_the_output() {
+    let Some(srv) = Serve::start() else { return };
+    let mut c = srv.client();
+    let items = pngs("lg", 2);
+    let items: Vec<&str> = items.iter().map(String::as_str).collect();
+    program(
+        &mut c,
+        &items,
+        json!({"mode": "timer", "interval_ms": 60_000, "transition": fade(800), "outputs": "outs:all"}),
+    );
+    verb(&mut c, "play", json!({}));
+    step_until(&mut c, 16, 4000, "the play", n_currents(1));
+    let r = verb(&mut c, "next", json!({}));
+    let corr = r["corr"].as_str().unwrap().to_string();
+    step_until(&mut c, 16, 4000, "the effect", |evs| {
+        evs.iter().any(|e| e["event"] == "transition.started" && e["corr"] == corr.as_str())
+    });
+    step_for(&mut c, 16, 200);
+    group(&mut c, "VIRTUAL-2", "s1");
+    let st = c.ok("state", json!({}));
+    let tr = st["transitions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["corr"] == corr.as_str())
+        .cloned()
+        .unwrap_or_else(|| panic!("the transition ended early: {st}"));
+    assert_eq!(tr["outputs"], json!(["out:VIRTUAL-1"]), "{tr}");
+    let seams = |c: &mut Client| -> Vec<u64> {
+        c.ok("probe", json!({"name": "frames"}))["outputs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| o["totals"]["seam_frames"].as_u64().unwrap())
+            .collect()
+    };
+    let s0 = seams(&mut c);
+    let mut t = 0;
+    while !c.named("transition.done").iter().any(|e| e["corr"] == corr.as_str()) {
+        assert!(t < 3000, "no handoff");
+        c.step(16);
+        t += 16;
+        assert_eq!(seams(&mut c), s0, "a hole composed {t} ms after leaving");
+    }
+}
+
+/// An output joining a group mid-effect joins that effect and shows its B at the handoff.
+#[test]
+fn joining_a_group_mid_effect_joins_the_effect() {
+    let Some(srv) = Serve::start() else { return };
+    let mut c = srv.client();
+    let items = pngs("jg", 2);
+    let items: Vec<&str> = items.iter().map(String::as_str).collect();
+    group(&mut c, "VIRTUAL-2", "s1");
+    program(
+        &mut c,
+        &items,
+        json!({"mode": "timer", "interval_ms": 60_000, "transition": fade(800), "outputs": "outs:all"}),
+    );
+    verb(&mut c, "play", json!({}));
+    let own = png("jg_own", [9, 9, 200]);
+    c.ok("transition", json!({"outputs": "outs:s1", "to": {"path": own}}));
+    step_until(&mut c, 16, 4000, "the play", n_currents(1));
+    step_for(&mut c, 16, 100);
+    let r = verb(&mut c, "next", json!({}));
+    let corr = r["corr"].as_str().unwrap().to_string();
+    step_until(&mut c, 16, 4000, "the effect", |evs| {
+        evs.iter().any(|e| e["event"] == "transition.started" && e["corr"] == corr.as_str())
+    });
+    step_for(&mut c, 16, 200);
+    group(&mut c, "VIRTUAL-2", "all");
+    step_until(&mut c, 16, 4000, "the handoff", |evs| {
+        evs.iter().any(|e| e["event"] == "transition.done" && e["corr"] == corr.as_str())
+    });
+    assert!(
+        c.named("transition.output_adopted")
+            .iter()
+            .any(|e| e["output"] == "out:VIRTUAL-2" && e["corr"] == corr.as_str()),
+        "VIRTUAL-2 joined the effect"
+    );
+    c.step(16);
+    let b = currents_of(&c, "prog:main").last().unwrap()["source"].clone();
+    assert_eq!(layer(&mut c, "VIRTUAL-1"), b);
+    assert_eq!(layer(&mut c, "VIRTUAL-2"), b);
+}
+
+/// With no output left, only the program that owned the parked wallpaper goes on rotating it.
+#[test]
+fn parked_with_two_programs_only_the_parked_owner_rotates() {
+    let Some(srv) = Serve::start() else { return };
+    let mut c = srv.client();
+    two_programs(
+        &mut c,
+        "po",
+        json!({"mode": "timer", "interval_ms": 1500, "while_parked": "rotate"}),
+        json!({"mode": "timer", "interval_ms": 1500, "while_parked": "rotate"}),
+    );
+    step_for(&mut c, 20, 300);
+    // VIRTUAL-1 goes last: what it showed (prog:main's) is the parked wallpaper
+    c.ok("headless.remove_output", json!({"name": "VIRTUAL-2"}));
+    c.ok("headless.remove_output", json!({"name": "VIRTUAL-1"}));
+    c.step(20);
+    let (m, s) = (currents_of(&c, "prog:main").len(), currents_of(&c, "prog:s1").len());
+    let r0 = status_of(&mut c, "prog:s1")["remaining_ms"].clone();
+    step_for(&mut c, 20, 4000);
+    assert!(currents_of(&c, "prog:main").len() > m, "the owner rotates parked");
+    assert_eq!(currents_of(&c, "prog:s1").len(), s, "the other holds");
+    assert_eq!(status_of(&mut c, "prog:s1")["remaining_ms"], r0, "its countdown stands");
+}
+
+/// An output plugged into a group no other output is in puts that group's program back on it.
+#[test]
+fn hotplug_into_a_group_without_a_peer_rejoins_its_program() {
+    let Some(srv) = Serve::start() else { return };
+    let mut c = srv.client();
+    let items = pngs("hr", 2);
+    let items: Vec<&str> = items.iter().map(String::as_str).collect();
+    program(&mut c, &items, json!({"mode": "timer", "interval_ms": 60_000, "outputs": "outs:all"}));
+    verb(&mut c, "play", json!({}));
+    step_until(&mut c, 16, 4000, "the play", n_currents(1));
+    group(&mut c, "VIRTUAL-1", "s1");
+    group(&mut c, "VIRTUAL-2", "s2");
+    c.step(16);
+    assert_eq!(prog(&mut c)["phase"], "parked", "its group is empty");
+    add_output(&mut c, "VIRTUAL-3");
+    step_until(&mut c, 16, 3000, "the rejoin", |evs| {
+        evs.iter()
+            .any(|e| e["event"] == "program.current" && e["reason"] == "rejoin")
+    });
+    let sch = scheduled(&c);
+    assert_eq!(sch.last().unwrap()["outputs"], json!(["out:VIRTUAL-3"]));
+    c.step(16);
+    let b = currents_of(&c, "prog:main").last().unwrap()["source"].clone();
+    assert_eq!(layer(&mut c, "VIRTUAL-3"), b);
+}

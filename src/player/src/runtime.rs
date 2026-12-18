@@ -52,7 +52,7 @@ use crate::log::{self, CorrId, Level};
 use crate::onset::{self, ONSET_TIMEOUT, Onsets, PendingOnset};
 use crate::probe::dropout::{self, GainHistory, PendingWindows};
 use crate::probe::frames::FrameStats;
-use crate::recipes::program::{ProgramAction, Programs, VramNext};
+use crate::recipes::program::{ProgCfg, ProgramAction, Programs, SetState, VramNext};
 use crate::recipes::transition::{ANTICLICK, AUDIO_SETTLE_TAIL, Align};
 use crate::recipes::{TransitionEventKind, Transitions};
 use crate::redraw::{self, Redraw};
@@ -2555,7 +2555,30 @@ impl Runtime {
         if self.programs.is_empty() {
             return;
         }
-        let parked = self.graph.ids_of(NodeKind::Output).is_empty();
+        let no_output = self.graph.ids_of(NodeKind::Output).is_empty();
+        let parked = self.parked.as_ref().map(|pk| pk.id.clone());
+        let owned = parked.as_deref().and_then(|id| self.programs.showing(id)).is_some();
+        let empty: BTreeSet<String> = self
+            .programs
+            .aliases()
+            .into_iter()
+            .filter(|a| self.graph.resolve(a).is_empty())
+            .collect();
+        // the parked wallpaper's program goes on under `while_parked`; every other one holds.
+        // A parked wallpaper no program shows (a commit not seen yet) counts as All's.
+        let set_state = |cfg: &ProgCfg, cur: Option<&str>| {
+            if no_output {
+                let owner = match (&parked, cur) {
+                    (Some(pk), Some(c)) if pk == c => true,
+                    _ => !owned && matches!(cfg.outputs.as_str(), "out:*" | "outs:all"),
+                };
+                SetState::Parked { owner }
+            } else if empty.contains(&cfg.outputs) {
+                SetState::Empty
+            } else {
+                SetState::Shown
+            }
+        };
         let active: Vec<CorrId> = self.tr.status().into_iter().map(|s| s.corr).collect();
         let held = self.player_paused() || self.held();
         let cat = &self.cat;
@@ -2564,7 +2587,7 @@ impl Runtime {
             tr_events,
             src_events,
             now,
-            parked,
+            &set_state,
             &active,
             held,
             &|id| cat.defaults(id),
@@ -2587,7 +2610,8 @@ impl Runtime {
             match a {
                 ProgramAction::Start { id, req, step, reason } => {
                     let path = step.path.clone();
-                    let parked = req.outputs.starts_with("out:")
+                    let parked = (req.outputs.starts_with("out:")
+                        || req.outputs.starts_with("outs:"))
                         && self.graph.ids_of(NodeKind::Output).is_empty();
                     let res = if parked {
                         self.transition_parked(req).map(|(c, b)| (c, Some(b)))
@@ -4117,10 +4141,16 @@ impl Runtime {
                     content.map(|c| json!(c))
                 }
                 (None, Some(cur)) => Some(json!(cur)),
-                (None, None) => self.unpark().map(|pk| {
-                    self.show_when_ready(&info.name, &pk);
-                    json!(pk)
-                }),
+                (None, None) => match self.unpark() {
+                    Some(pk) => {
+                        self.show_when_ready(&info.name, &pk);
+                        Some(json!(pk))
+                    }
+                    None => {
+                        self.rejoin_group(&info.name);
+                        self.graph.get(&p(&format!("lay:{}:main.content", info.name))).ok().map(|v| v.to_json())
+                    }
+                },
             }
         };
         self.cover_mirror();
@@ -4139,14 +4169,34 @@ impl Runtime {
         self.bool_prop(&format!("out:{conn}"), "enabled")
     }
 
-    /// The outputs `conn` shows the same picture as: every other output in use.
+    /// The outputs `conn` shows the same picture as: every other output in use of its group.
     fn peers_of(&self, conn: &str) -> Vec<String> {
         let me = format!("out:{conn}");
+        let group = self.str_prop(&me, "group");
         self.graph
             .ids_of(NodeKind::Output)
             .into_iter()
-            .filter(|o| *o != me && self.bool_prop(o, "enabled"))
+            .filter(|o| *o != me && self.bool_prop(o, "enabled") && self.str_prop(o, "group") == group)
             .collect()
+    }
+
+    /// What `conn`'s group shows: `cur:` of the first peer that shows something.
+    fn current_in_group(&self, conn: &str) -> Option<String> {
+        self.peers_of(conn)
+            .iter()
+            .filter_map(|o| o.strip_prefix("out:"))
+            .find_map(|c| self.graph.resolve(&format!("cur:{c}")).into_iter().next())
+    }
+
+    /// No peer shows `conn`'s group: the program on that group puts its item back on it
+    /// (`Programs::rejoin`). → whether one did.
+    fn rejoin_group(&mut self, conn: &str) -> bool {
+        let alias = format!("outs:{}", self.str_prop(&format!("out:{conn}"), "group"));
+        let cat = &self.cat;
+        let acts = self.programs.rejoin(&alias, &|id| cat.defaults(id));
+        let any = !acts.is_empty();
+        self.run_program_actions(acts);
+        any
     }
 
     /// Output `conn` shows what its peers show: their live transition (`adopt_output`), else
@@ -4227,6 +4277,11 @@ impl Runtime {
         }
         let enabled = self.bool_prop(&id, "enabled");
         if enabled == was.0 {
+            if enabled && self.str_prop(&id, "group") != was.1 {
+                self.regroup(conn, &was.1);
+                self.refresh_srcs();
+                self.cover_mirror();
+            }
             return;
         }
         log::event(
@@ -4252,6 +4307,66 @@ impl Runtime {
         }
         self.refresh_srcs();
         self.cover_mirror();
+    }
+
+    /// Output `conn` (in use) moved from group `old` to its group now: it leaves the live
+    /// transitions of its old group (`drop_output`; one also covering other groups, an `out:*`
+    /// request, keeps it) still showing what it showed — never a hole — then shows what its new
+    /// group shows: a peer's live transition or `cur:` ([`Runtime::join_peers`]), else that
+    /// group's program puts its item back ([`Runtime::rejoin_group`]), else it keeps its
+    /// picture. What only it showed before is ramped out. Guards:
+    /// `tests/program.rs::leaving_a_group_mid_effect_drops_the_output`,
+    /// `joining_a_group_mid_effect_joins_the_effect`, `a_program_whose_set_empties_holds_and_rejoins`.
+    fn regroup(&mut self, conn: &str, old: &str) {
+        let (id, layer) = (format!("out:{conn}"), format!("lay:{conn}:main"));
+        let group = self.str_prop(&id, "group");
+        log::event(
+            "output",
+            Level::Info,
+            "output.group",
+            None,
+            json!({ "output": id, "group": group, "was": old }),
+        );
+        let cur_before = self.graph.resolve(&format!("cur:{conn}")).into_iter().next();
+        let mut candidates: BTreeSet<String> = self.shown_by(&layer);
+        let on: Vec<_> = self
+            .tr
+            .status()
+            .into_iter()
+            .filter(|s| s.outputs.contains(&id))
+            .collect();
+        let spans = on.iter().any(|s| {
+            s.outputs
+                .iter()
+                .any(|o| *o != id && self.str_prop(o, "group") != old)
+        });
+        if !on.is_empty() && !spans {
+            let (held, _) = self.tr.held_sources();
+            candidates.extend(held.get(&id).cloned().unwrap_or_default());
+            let now = self.now();
+            let committed = self
+                .tr
+                .drop_output(&id, &mut self.graph, &mut self.anim, now);
+            if let Some(c) = &cur_before
+                && self.graph.kind_of(c) == Some(NodeKind::Source)
+            {
+                let _ = self
+                    .graph
+                    .set(&p(&format!("{layer}.content")), PropValue::Str(c.clone()));
+            }
+            self.stash_tr_events();
+            self.refresh_srcs();
+            candidates.extend(committed.into_iter().map(|(_, b)| b));
+        }
+        let (corr, content) = self.join_peers(conn);
+        if corr.is_none() && content.is_none() {
+            self.rejoin_group(conn);
+        }
+        for c in candidates {
+            if self.str_prop(&c, "kind") != "snapshot" {
+                self.retire_unused(&c);
+            }
+        }
     }
 
     /// Output `conn` stops showing anything while it stays: it leaves every live transition
@@ -4720,15 +4835,6 @@ impl Runtime {
             .filter_map(|o| o.strip_prefix("out:"))
             .map(str::to_string)
             .collect()
-    }
-
-    /// What a newly added output shows: `cur:` of the first output that has one.
-    fn current_wallpaper(&self) -> Option<String> {
-        self.graph
-            .ids_of(NodeKind::Output)
-            .iter()
-            .filter_map(|o| o.strip_prefix("out:"))
-            .find_map(|c| self.graph.resolve(&format!("cur:{c}")).into_iter().next())
     }
 
     /// Ramp `id`'s `gain.anticlick` from its current value to silence over 30 ms on
@@ -5609,7 +5715,7 @@ impl Runtime {
             if !snap.outputs.contains_key(conn)
                 && empty(self, conn)
                 && self.in_use(conn)
-                && let Some(cur) = self.current_wallpaper()
+                && let Some(cur) = self.current_in_group(conn)
             {
                 self.show_when_ready(conn, &cur);
             }

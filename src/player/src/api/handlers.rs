@@ -764,7 +764,9 @@ fn transition(rt: &mut Runtime, _: u64, args: &Value) -> Result<Value, ApiError>
     req.origin = crate::recipes::transition::ORIGIN_API.to_string();
     // No output at all (parked) — accepted, B replaces the parked
     // wallpaper (`Runtime::transition_parked`); never refused, so a rotation can't spin.
-    if req.outputs.starts_with("out:") && rt.graph.ids_of(NodeKind::Output).is_empty() {
+    if (req.outputs.starts_with("out:") || req.outputs.starts_with("outs:"))
+        && rt.graph.ids_of(NodeKind::Output).is_empty()
+    {
         let (corr, to) = rt.transition_parked(req)?;
         return reply(TransitionResult {
             corr: corr.0,
