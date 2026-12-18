@@ -2579,6 +2579,123 @@ fn remembered_output_props_need_the_same_monitor() {
     assert_eq!(get(&mut c, "out:VIRTUAL-3.group")["result"]["value"], "all", "another monitor");
 }
 
+/// An output out of use (`enabled false`) shows nothing (the compositor's own background
+/// shows through) and is never a transition's output, through any alias.
+#[test]
+fn disabled_output_shows_nothing_and_is_never_a_target() {
+    let Some(srv) = Serve::start() else { return };
+    let mut c = srv.client();
+    let (_, _) = color_transition(&mut c, 100);
+    c.ok("subscribe", json!({"topics": ["transition.", "output."]}));
+    c.drain_events();
+    c.ok("set", json!({"path": "out:VIRTUAL-2.enabled", "value": false}));
+    assert_eq!(content(&mut c, "VIRTUAL-2"), "", "nothing on it");
+    let evs = c.drain_events();
+    assert!(
+        evs.iter().any(|e| e["event"] == "output.enabled"
+            && e["output"] == "out:VIRTUAL-2"
+            && e["enabled"] == false),
+        "an output.enabled event: {evs:?}"
+    );
+    c.step(16);
+    let p = srv.path("off.png");
+    c.ok("capture", json!({"target": "out:VIRTUAL-2", "path": s(&p)}));
+    for (x, y) in [(0, 0), (160, 90), (319, 179)] {
+        assert_eq!(png_pixel(&p, x, y)[3], 0, "transparent at {x},{y}");
+    }
+    let r = c.ok(
+        "transition",
+        json!({"outputs": "out:*", "to": {"kind": "color", "color": [0, 255, 0]}}),
+    );
+    let corr = r["corr"].as_str().unwrap().to_string();
+    let evs = c.step_until_event(16, 50, "transition.done", &corr);
+    let sched = evs
+        .iter()
+        .find(|e| e["event"] == "transition.scheduled" && e["corr"] == corr.as_str())
+        .unwrap_or_else(|| panic!("no transition.scheduled: {evs:?}"));
+    assert_eq!(sched["outputs"], json!(["out:VIRTUAL-1"]), "{sched}");
+    assert_eq!(content(&mut c, "VIRTUAL-2"), "", "still nothing on it");
+    let e = c.err(
+        "transition",
+        json!({"outputs": "out:VIRTUAL-2", "to": {"kind": "color", "color": [0, 255, 0]}}),
+    );
+    assert_eq!(e["code"], "unsupported", "{e}");
+}
+
+/// Back in use, an output shows what its group shows: the same source, none made for it.
+#[test]
+fn reenabled_output_shows_what_its_group_shows() {
+    let Some(srv) = Serve::start() else { return };
+    let mut c = srv.client();
+    let (_, _) = color_transition(&mut c, 100);
+    c.ok("set", json!({"path": "out:VIRTUAL-2.enabled", "value": false}));
+    let b = c.ok(
+        "transition",
+        json!({"outputs": "out:*", "to": {"kind": "color", "color": [0, 255, 0]}}),
+    );
+    let corr = b["corr"].as_str().unwrap().to_string();
+    c.step_until_event(16, 50, "transition.done", &corr);
+    assert_eq!(content(&mut c, "VIRTUAL-2"), "", "out of use first");
+    for _ in 0..4 {
+        c.step(16); // the old picture's ramp out and destroy
+    }
+    let sources = c.ok("state", json!({}))["sources"].clone();
+    c.ok("set", json!({"path": "out:VIRTUAL-2.enabled", "value": true}));
+    c.step(16);
+    assert_eq!(
+        content(&mut c, "VIRTUAL-2"),
+        content(&mut c, "VIRTUAL-1"),
+        "shows its group's picture"
+    );
+    assert_eq!(c.ok("state", json!({}))["sources"], sources, "no new source");
+}
+
+/// At least one output stays in use: disabling the last one is refused and changes nothing.
+#[test]
+fn the_last_output_in_use_cannot_be_disabled() {
+    let Some(srv) = Serve::start() else { return };
+    let mut c = srv.client();
+    c.ok("set", json!({"path": "out:VIRTUAL-2.enabled", "value": false}));
+    let e = c.err("set", json!({"path": "out:VIRTUAL-1.enabled", "value": false}));
+    assert_eq!(e["code"], "unsupported", "{e}");
+    assert!(
+        e["message"].as_str().unwrap().contains("at least one output stays in use"),
+        "{e}"
+    );
+    assert_eq!(get(&mut c, "out:VIRTUAL-1.enabled")["result"]["value"], true);
+    let e = c.err("set", json!({"path": "out:*.enabled", "value": false}));
+    assert_eq!(e["code"], "unsupported", "{e}");
+    assert_eq!(get(&mut c, "out:VIRTUAL-1.enabled")["result"]["value"], true);
+}
+
+/// What only a disabled output showed is ramped out and destroyed, never cut audible.
+#[test]
+fn disabling_an_output_retires_what_only_it_showed() {
+    let Some(srv) = Serve::start() else { return };
+    let mut c = srv.client();
+    let x = color(&mut c, [0, 255, 0]);
+    c.ok("set", json!({"path": "lay:VIRTUAL-1:main.content", "value": x}));
+    let sv = create_src(
+        &mut c,
+        json!({"path": s(&ensure_clip("tr_red_10s", RED_10S)), "loop": true}),
+    );
+    c.ok("set", json!({"path": "lay:VIRTUAL-2:main.content", "value": sv}));
+    for _ in 0..3 {
+        c.step(16);
+    }
+    c.ok("set", json!({"path": "out:VIRTUAL-2.enabled", "value": false}));
+    c.step(16);
+    assert!(exists(&mut c, &sv), "ramping, not cut");
+    let ac = get(&mut c, &format!("{sv}.gain.anticlick"))["result"]["value"]
+        .as_f64()
+        .unwrap();
+    assert!(ac < -1.0 && ac > -96.0, "mid-ramp anticlick {ac}");
+    c.step(16);
+    c.step(16);
+    assert!(!exists(&mut c, &sv), "destroyed after its ramp");
+    assert_eq!(content(&mut c, "VIRTUAL-1"), x, "the other output is untouched");
+}
+
 /// A removed output's own wallpaper (shown nowhere else) is ramped out and
 /// destroyed; `srcs:*` never targets it.
 #[test]

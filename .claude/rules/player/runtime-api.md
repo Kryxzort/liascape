@@ -87,6 +87,12 @@ programs in [recipes.md](recipes.md); snapshot and supervisor in [persistence.md
   (`show_when_ready`; a scene a VRAM stop blanks on purpose shows at once). Guards:
   `tests/supervise.rs::output_props_survive_replug`, `tests/api.rs::hotplug_mid_transition`,
   `restore_pending_layer_counts_as_shown`, `output_added_while_a_vram_stop_shows_nothing_keeps_the_scene`.
+- Take an output out of use (`out:<c>.enabled false`) through `Runtime::output_membership_changed` only: it leaves
+  every transition, shows nothing (`OutputBackend::set_shown`) and retires what only it showed; `resolve_outputs`
+  never gives a transition an output out of use, and the last output in use stays in use (`membership_before`).
+  Guards: `tests/api.rs::disabled_output_shows_nothing_and_is_never_a_target`,
+  `disabling_an_output_retires_what_only_it_showed`, `the_last_output_in_use_cannot_be_disabled`. The Wayland half
+  (`wl.rs set_shown`) has no hermetic test.
 - On output removal: drop it from every transition (`drop_output`; a transition left with no output is
   committed via `commit_unseen`), then retire whatever only it showed. With no output left, park the last
   current wallpaper (ramped to −96, paused, still in `srcs:*`). Guards: `tests/api.rs::remove_output_retires_what_only_it_showed`,

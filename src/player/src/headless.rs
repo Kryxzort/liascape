@@ -139,6 +139,10 @@ pub trait OutputBackend {
     fn set_layer(&mut self, _name: &str, _layer: &str) -> Result<(), String> {
         Ok(())
     }
+    /// Show output `name`'s picture or not (`out:<c>.enabled`): Wayland destroys its layer
+    /// surface (the compositor's own background shows there) and makes a new one on `true`;
+    /// headless stops composing it and leaves its picture transparent.
+    fn set_shown(&mut self, _gfx: &Gfx, _name: &str, _shown: bool) {}
     /// Pointer samples since the last call (`out:<c>.pointer`).
     fn take_pointer(&mut self) -> Vec<PointerSample> {
         Vec::new()
@@ -175,6 +179,8 @@ struct VOut {
     /// Its desktop position (logical = pixels): right of the outputs before it unless
     /// `headless.add_output` placed it.
     pos: (f64, f64),
+    /// Out of use (`OutputBackend::set_shown`): never composed, its picture transparent.
+    hidden: bool,
 }
 
 /// Virtual outputs, each an offscreen RGBA8 texture + FBO.
@@ -287,6 +293,7 @@ impl Headless {
             tex,
             fbo,
             pos: (x, 0.0),
+            hidden: false,
         });
         Ok(())
     }
@@ -410,8 +417,25 @@ impl OutputBackend for Headless {
     fn target(&self, name: &str) -> Option<&Fbo> {
         self.outs
             .iter()
-            .find(|o| o.info.name == name)
+            .find(|o| o.info.name == name && !o.hidden)
             .map(|o| &o.fbo)
+    }
+
+    fn set_shown(&mut self, gfx: &Gfx, name: &str, shown: bool) {
+        let Some(o) = self.outs.iter_mut().find(|o| o.info.name == name) else {
+            return;
+        };
+        o.hidden = !shown;
+        if !shown {
+            // SAFETY: standard `gl.*` precondition (the loop's context is current).
+            unsafe {
+                gfx.gl.bind_framebuffer(glow::FRAMEBUFFER, Some(o.fbo.id));
+                gfx.gl.disable(glow::SCISSOR_TEST);
+                gfx.gl.viewport(0, 0, o.info.width as i32, o.info.height as i32);
+                gfx.gl.clear_color(0.0, 0.0, 0.0, 0.0);
+                gfx.gl.clear(glow::COLOR_BUFFER_BIT);
+            }
+        }
     }
 
     fn picture(&self, name: &str) -> Option<&Tex> {

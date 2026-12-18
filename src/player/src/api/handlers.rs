@@ -567,7 +567,12 @@ fn set(rt: &mut Runtime, _: u64, args: &Value) -> Result<Value, ApiError> {
             targets: Vec::new(),
         });
     }
+    // An output's group or use changes what it shows (`Runtime::output_membership_changed`).
+    let membership = rt.membership_before(path, value)?;
     let targets = rt.graph.set_json(&PropPath(path.to_string()), value)?;
+    for (conn, enabled, group) in membership {
+        rt.output_membership_changed(&conn, (enabled, group));
+    }
     // A layer given content (or emptied) stops waiting for a restored source.
     if path.split_once('.').is_some_and(|(_, prop)| prop == "content") {
         let conns: Vec<String> = targets

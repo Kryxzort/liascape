@@ -287,6 +287,9 @@ struct WlOut {
     buttons: u32,
     motion_logged: Option<Instant>,
     motion_suppressed: u64,
+    /// Out of use (`out:<c>.enabled false`, `OutputBackend::set_shown`): no layer surface, so
+    /// the compositor's own background shows; `process` makes none until it is shown again.
+    hidden: bool,
 }
 
 impl WlOut {
@@ -710,7 +713,7 @@ impl OutputBackend for Wayland {
         }
         // 2. Re-create surfaces the compositor closed (the output is still there).
         for i in 0..st.outs.len() {
-            if st.outs[i].surface.is_none() {
+            if st.outs[i].surface.is_none() && !st.outs[i].hidden {
                 let ls = st.make_surface(&st.outs[i].wl_output, st.outs[i].layer);
                 let o = &mut st.outs[i];
                 o.surface = Some(ls);
@@ -873,6 +876,32 @@ impl OutputBackend for Wayland {
         std::mem::take(&mut self.state.samples)
     }
 
+    fn set_shown(&mut self, _gfx: &Gfx, name: &str, shown: bool) {
+        let st = &mut self.state;
+        let Some(i) = st.outs.iter().position(|o| o.info.name == name) else {
+            return;
+        };
+        let o = &mut st.outs[i];
+        if o.hidden == !shown {
+            return;
+        }
+        o.hidden = !shown;
+        if !shown {
+            // the surface goes (freed in `process`, window target first); a new one comes on show
+            let (gl, surface) = (o.gl.take(), o.surface.take());
+            o.configured = None;
+            o.reset_frames();
+            st.bury(gl, surface);
+        }
+        log::event(
+            "wl",
+            Level::Info,
+            "wl.shown",
+            None,
+            json!({ "output": name, "shown": shown }),
+        );
+    }
+
     fn desktop_rect(&self, name: &str) -> Option<[f64; 4]> {
         let o = self.state.outs.iter().find(|o| o.info.name == name)?;
         let i = self.state.output_state.info(&o.wl_output)?;
@@ -1014,6 +1043,7 @@ impl OutputHandler for WlState {
             buttons: 0,
             motion_logged: None,
             motion_suppressed: 0,
+            hidden: false,
         });
     }
 

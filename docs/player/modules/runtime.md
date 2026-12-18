@@ -100,6 +100,12 @@ fresh timeout for its seek. Audio is silent (mpv stays paused).
   parked for that connector by a restore, else join the live transition covering another output
   (`Transitions::adopt_output` — it then shows A, the effect or B as that transition does and is carried through
   its commit/cancel), else show `cur:` of the first output, else unpark the parked wallpaper.
+- **Out of use** (`set out:<c>.enabled false`, `Runtime::output_membership_changed`): the output stays but shows
+  nothing — Wayland destroys its layer surface so the compositor's own background shows, headless stops composing
+  it — leaves every transition like a removed one (`release_output`), its layer empties, and what only it showed is
+  retired. It is in no `outs:` alias and no transition takes it (`resolve_outputs`). The last output in use can't
+  go out of use (`unsupported`; an output that comes back out of use while none other is in use comes back in use).
+  **Back in use:** it joins its peers' live transition, else shows the first peer's `cur:` — no new source.
 - **Removed:** every transition drops the output (`drop_output`; one left with no output commits at once via
   `commit_unseen`), then whatever only that output showed or held is retired so no invisible audible source
   survives. With no output left the last current wallpaper is parked: ramped to −96, paused, still in `srcs:*`

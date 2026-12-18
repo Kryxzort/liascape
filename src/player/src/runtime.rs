@@ -4062,7 +4062,6 @@ impl Runtime {
     fn output_added(&mut self, info: OutputInfo) {
         let id = format!("out:{}", info.name);
         let others = self.graph.ids_of(NodeKind::Output);
-        let current = self.current_wallpaper();
         let mut props = Map::new();
         props.insert("name".into(), json!(info.name));
         props.insert("width".into(), json!(info.width));
@@ -4086,31 +4085,43 @@ impl Runtime {
         if let Some(props) = self.out_props.remove(&info.name) {
             self.apply_remembered(&id, &props);
         }
-        let layer = format!("lay:{}:main.content", info.name);
+        if !self.in_use(&info.name) {
+            if others.iter().any(|o| self.bool_prop(o, "enabled")) {
+                self.backend.set_shown(&self.gfx, &info.name, false);
+                self.cover_mirror();
+                log::event(
+                    "output",
+                    Level::Info,
+                    "output.added",
+                    None,
+                    json!({ "output": id, "width": info.width, "height": info.height,
+                            "hz": info.hz, "content": null, "enabled": false }),
+                );
+                return;
+            }
+            // at least one output stays in use: the only one comes back in use
+            let _ = self.graph.set(&p(&format!("{id}.enabled")), PropValue::Bool(true));
+        }
         let own_parked = self
             .parked
             .as_ref()
             .is_some_and(|pk| pk.connector.as_deref() == Some(info.name.as_str()));
-        let adopted = if own_parked {
-            None
-        } else {
-            others
-                .iter()
-                .find_map(|o| self.tr.adopt_output(&id, o, &mut self.graph))
-        };
+        let mut adopted = None;
         let content = if own_parked && let Some(pk) = self.unpark() {
             self.show_when_ready(&info.name, &pk);
             Some(json!(pk))
-        } else if adopted.is_some() {
-            self.graph.get(&p(&layer)).ok().map(|v| v.to_json())
-        } else if let Some(cur) = &current {
-            self.show_when_ready(&info.name, cur);
-            Some(json!(cur))
-        } else if let Some(pk) = self.unpark() {
-            self.show_when_ready(&info.name, &pk);
-            Some(json!(pk))
         } else {
-            None
+            match self.join_peers(&info.name) {
+                (Some(corr), content) => {
+                    adopted = Some(corr);
+                    content.map(|c| json!(c))
+                }
+                (None, Some(cur)) => Some(json!(cur)),
+                (None, None) => self.unpark().map(|pk| {
+                    self.show_when_ready(&info.name, &pk);
+                    json!(pk)
+                }),
+            }
         };
         self.cover_mirror();
         log::event(
@@ -4121,6 +4132,152 @@ impl Runtime {
             json!({ "output": id, "width": info.width, "height": info.height,
                     "hz": info.hz, "content": content }),
         );
+    }
+
+    /// Output `conn` is in use (`out:<c>.enabled`).
+    pub(crate) fn in_use(&self, conn: &str) -> bool {
+        self.bool_prop(&format!("out:{conn}"), "enabled")
+    }
+
+    /// The outputs `conn` shows the same picture as: every other output in use.
+    fn peers_of(&self, conn: &str) -> Vec<String> {
+        let me = format!("out:{conn}");
+        self.graph
+            .ids_of(NodeKind::Output)
+            .into_iter()
+            .filter(|o| *o != me && self.bool_prop(o, "enabled"))
+            .collect()
+    }
+
+    /// Output `conn` shows what its peers show: their live transition (`adopt_output`), else
+    /// the first one's `cur:` (once it has a picture). → the transition it joined, and what its
+    /// main layer shows or waits for.
+    fn join_peers(&mut self, conn: &str) -> (Option<CorrId>, Option<String>) {
+        let id = format!("out:{conn}");
+        let peers = self.peers_of(conn);
+        if let Some(corr) = peers
+            .iter()
+            .find_map(|o| self.tr.adopt_output(&id, o, &mut self.graph))
+        {
+            let shown = self.str_prop(&format!("lay:{conn}:main"), "content");
+            return (Some(corr), Some(shown));
+        }
+        let cur = peers
+            .iter()
+            .filter_map(|o| o.strip_prefix("out:"))
+            .find_map(|c| self.graph.resolve(&format!("cur:{c}")).into_iter().next());
+        if let Some(cur) = &cur {
+            self.show_when_ready(conn, cur);
+        }
+        (None, cur)
+    }
+
+    /// The outputs a `set` of `path` to `value` would move between groups or in / out of use,
+    /// as `(connector, enabled, group)` before it — the caller hands each to
+    /// [`Runtime::output_membership_changed`] after the set. Refuses (nothing changed) taking
+    /// the last output in use out of use.
+    pub(crate) fn membership_before(
+        &self,
+        path: &str,
+        value: &Value,
+    ) -> Result<Vec<(String, bool, String)>, ApiError> {
+        let Some((node_ref, prop)) = path.split_once('.') else {
+            return Ok(Vec::new());
+        };
+        if prop != "group" && prop != "enabled" {
+            return Ok(Vec::new());
+        }
+        let before: Vec<(String, bool, String)> = self
+            .graph
+            .resolve(node_ref)
+            .into_iter()
+            .filter(|t| self.graph.kind_of(t) == Some(NodeKind::Output))
+            .filter_map(|t| {
+                let c = t.strip_prefix("out:")?.to_string();
+                Some((c, self.bool_prop(&t, "enabled"), self.str_prop(&t, "group")))
+            })
+            .collect();
+        if prop == "enabled" && value == &Value::Bool(false) && !before.is_empty() {
+            let stays = self.graph.ids_of(NodeKind::Output).iter().any(|o| {
+                self.bool_prop(o, "enabled")
+                    && !before.iter().any(|(c, _, _)| o.strip_prefix("out:") == Some(c))
+            });
+            if !stays {
+                return Err(ApiError {
+                    code: "unsupported",
+                    message: format!("{path}: at least one output stays in use"),
+                    hint: "put another output in use first (`set out:<c>.enabled true`);                            `liascape-player ctl state` lists each output's `enabled`"
+                        .into(),
+                });
+            }
+        }
+        Ok(before)
+    }
+
+    /// Output `conn`'s `enabled` or `group` was set (`was` = both before): out of use, it shows
+    /// nothing — it leaves every transition and what only it showed is ramped out
+    /// ([`Runtime::release_output`]); back in use, it shows what its peers show. Runs inside the
+    /// request (handlers change only the graph and the recipes); the sources follow in the
+    /// iteration's `sync_sources`. Guards: `tests/api.rs::disabled_output_shows_nothing_and_is_never_a_target`,
+    /// `reenabled_output_shows_what_its_group_shows`, `disabling_an_output_retires_what_only_it_showed`.
+    pub(crate) fn output_membership_changed(&mut self, conn: &str, was: (bool, String)) {
+        let id = format!("out:{conn}");
+        if self.graph.kind_of(&id) != Some(NodeKind::Output) {
+            return;
+        }
+        let enabled = self.bool_prop(&id, "enabled");
+        if enabled == was.0 {
+            return;
+        }
+        log::event(
+            "output",
+            Level::Info,
+            "output.enabled",
+            None,
+            json!({ "output": id, "enabled": enabled }),
+        );
+        self.backend.set_shown(&self.gfx, conn, enabled);
+        self.redraw.mark(conn);
+        if enabled {
+            let (corr, content) = self.join_peers(conn);
+            log::event(
+                "output",
+                Level::Info,
+                "output.joined",
+                corr,
+                json!({ "output": id, "content": content }),
+            );
+        } else {
+            self.release_output(conn);
+        }
+        self.refresh_srcs();
+        self.cover_mirror();
+    }
+
+    /// Output `conn` stops showing anything while it stays: it leaves every live transition
+    /// (`drop_output`; one left with no output is committed), its main layer empties and
+    /// stops waiting, and whatever only it showed or held is ramped out and destroyed.
+    fn release_output(&mut self, conn: &str) {
+        let (id, layer) = (format!("out:{conn}"), format!("lay:{conn}:main"));
+        let mut candidates: BTreeSet<String> = self.shown_by(&layer);
+        let (held, _) = self.tr.held_sources();
+        candidates.extend(held.get(&id).cloned().unwrap_or_default());
+        candidates.extend(self.unpend(&BTreeSet::from([conn.to_string()])));
+        let now = self.now();
+        let committed = self
+            .tr
+            .drop_output(&id, &mut self.graph, &mut self.anim, now);
+        let _ = self
+            .graph
+            .set(&p(&format!("{layer}.content")), PropValue::Str(String::new()));
+        self.stash_tr_events();
+        self.refresh_srcs();
+        candidates.extend(committed.into_iter().map(|(_, b)| b));
+        for c in candidates {
+            if self.str_prop(&c, "kind") != "snapshot" {
+                self.retire_unused(&c);
+            }
+        }
     }
 
     /// Same output, new size/refresh/place: the graph's read-only props follow (observed).
@@ -5372,6 +5529,29 @@ impl Runtime {
         let mut outputs = Vec::new();
         let mut missing = Vec::new();
         for (conn, o) in &snap.outputs {
+            if present.contains(conn) {
+                self.apply_remembered(&format!("out:{conn}"), &o.props);
+            }
+        }
+        for (conn, props) in &snap.output_props {
+            if present.contains(conn) {
+                self.apply_remembered(&format!("out:{conn}"), props);
+            } else {
+                self.out_props.insert(conn.clone(), props.clone());
+            }
+        }
+        if !present.is_empty() && !present.iter().any(|c| self.in_use(c)) {
+            // at least one output stays in use
+            let first = present.iter().next().cloned().unwrap_or_default();
+            let _ = self
+                .graph
+                .set(&p(&format!("out:{first}.enabled")), PropValue::Bool(true));
+        }
+        let unused: Vec<String> = present.iter().filter(|c| !self.in_use(c)).cloned().collect();
+        for c in unused {
+            self.backend.set_shown(&self.gfx, &c, false);
+        }
+        for (conn, o) in &snap.outputs {
             if !present.contains(conn) {
                 if !o.props.is_empty() {
                     self.out_props.insert(conn.clone(), o.props.clone());
@@ -5381,21 +5561,14 @@ impl Runtime {
                 }
                 continue;
             }
-            self.apply_remembered(&format!("out:{conn}"), &o.props);
             self.apply_props(&format!("lay:{conn}:main"), &o.layer);
             if let Some(c) = &o.content
+                && self.in_use(conn)
                 && let Some(id) = self.restored_source(&snap, c, &mut made)
             {
                 self.show_when_ready(conn, &id);
             }
             outputs.push(conn.clone());
-        }
-        for (conn, props) in &snap.output_props {
-            if present.contains(conn) {
-                self.apply_remembered(&format!("out:{conn}"), props);
-            } else {
-                self.out_props.insert(conn.clone(), props.clone());
-            }
         }
         let mut dropped = Vec::new();
         for (conn, c) in missing {
@@ -5413,7 +5586,11 @@ impl Runtime {
         if let Some(pk) = &snap.parked
             && !made.contains_key(&pk.id)
         {
-            let blank: Vec<String> = present.iter().filter(|c| empty(self, c)).cloned().collect();
+            let blank: Vec<String> = present
+                .iter()
+                .filter(|c| empty(self, c) && self.in_use(c))
+                .cloned()
+                .collect();
             if !blank.is_empty() {
                 if let Some(id) = self.restored_source(&snap, &pk.id, &mut made) {
                     for c in blank {
@@ -5431,6 +5608,7 @@ impl Runtime {
         for conn in &present {
             if !snap.outputs.contains_key(conn)
                 && empty(self, conn)
+                && self.in_use(conn)
                 && let Some(cur) = self.current_wallpaper()
             {
                 self.show_when_ready(conn, &cur);
