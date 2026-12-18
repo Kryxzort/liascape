@@ -80,7 +80,7 @@ Hermetic setup (own HOME, backend, player, audio): `CLAUDE.md` § Hard rules.
 - By day an agent runs only the cells its change touches, named (`--only '<cell>|<cell>'`, with `--probe <file>` for a
   probe's), or one suite or test: never a whole probe, the full matrix or the full player suite. Those are the nightly run's.
 - The landing (`scripts/land-agent.sh`) runs the rest by day, in one run over 4 parallel stacks (`test-ui-matrix.sh --plan`):
-  the `--changed` cells and the other probes' cells `scripts/matrix-cells-for.sh --probes` names (the ones each changed
+  the `--changed` cells and the other probes' cells `scripts/matrix-cells-for.sh --probe-cells` names (the ones each changed
   file's arm names, all of a probe that alone guards a file whose arm names none, the ones an edited probe adds or edits);
   an edit to a probe never runs it whole. A sweep (set-up every cell names, edited in more than 4 probes or the same
   lines in two or more) runs each swept probe's first and last cells under `--skip-matrix`, its whole probes the

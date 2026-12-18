@@ -380,16 +380,16 @@ STUB_PLAN_RC=1 land "$Z" --skip-review "case 5c"
 land "$Z" --skip-review "case 5c"
 [ $code = 0 ] && [ "$(git -C "$R" log -1 --format=%s lp-player)" = "Tune The Reflow Cell" ] && ok "the same change lands on a clean run" || bad "Z: exit $code: $out"
 # a diagnostic prints no PASS / FAIL to judge: never run as a probe
-[ -z "$(cd "$R" && echo '// x' > app/shell/probe-lag.js && bash scripts/matrix-cells-for.sh --probes 2>/dev/null)" ] \
+[ -z "$(cd "$R" && echo '// x' > app/shell/probe-lag.js && bash scripts/matrix-cells-for.sh --probe-cells 2>/dev/null)" ] \
   && ok "a diagnostic probe (no PASS / FAIL) isn't selected" || bad "a diagnostic probe was selected"
 rm "$R/app/shell/probe-lag.js"
-# a file another probe guards (the app logo's: probe-logo.js) names that probe for --probes, though the change edits no
+# a file another probe guards (the app logo's: probe-logo.js) names that probe for --probe-cells, though the change edits no
 # probe file (its own repo: no commit here moves the landing cases' lp-player)
 M=$T/mcf; mkdir -p "$M/scripts" "$M/app/shell" "$M/app/ui/src"
 cp "$ROOT/scripts/matrix-cells-for.sh" "$M/scripts/"; echo '// logo' > "$M/app/shell/probe-logo.js"; echo 'export {};' > "$M/app/ui/src/themeLight.ts"
 git -C "$M" init -q; git -C "$M" add scripts app; git -C "$M" -c user.name=t -c user.email=t@t.invalid commit -qm base
 echo '// x' >> "$M/app/ui/src/themeLight.ts"
-o=$(cd "$M" && bash scripts/matrix-cells-for.sh --probes 2>/dev/null)
+o=$(cd "$M" && bash scripts/matrix-cells-for.sh --probe-cells 2>/dev/null)
 [ "$o" = "$(printf 'probe-logo.js\tlogo:topbar|logo:about|logo:welcome|logo:theme|logo:glow|logo:bgLive|logo:crisp')" ] && ok "a file its own probe guards (themeLight.ts) selects that probe's cells" || bad "themeLight.ts selected: '$o' (want the logo cells)"
 
 # a file only another probe covers (Welcome.tsx, ImportDialog.tsx, the item files' watcher …) selects that probe: whole when
@@ -400,7 +400,7 @@ for f in firstrun logo import layout sidebar preview look; do echo "// $f" > "$M
 echo 'export {};' > "$M2/app/ui/src/components/Welcome.tsx"; echo 'export {};' > "$M2/app/ui/src/components/ImportDialog.tsx"
 echo 'class W {}' > "$M2/src/backend/Web/ItemFilesWatch.cs"
 git -C "$M2" init -q; git -C "$M2" add scripts app src; git -C "$M2" -c user.name=t -c user.email=t@t.invalid commit -qm base
-probes_of() { (cd "$M2" && bash scripts/matrix-cells-for.sh --probes 2>/dev/null | tr '\t' '~' | tr '\n' ' '); }
+probes_of() { (cd "$M2" && bash scripts/matrix-cells-for.sh --probe-cells 2>/dev/null | tr '\t' '~' | tr '\n' ' '); }
 echo '// x' >> "$M2/app/ui/src/components/Welcome.tsx"
 o=$(probes_of)
 [ "$o" = "probe-firstrun.js~welcome:|tip:again probe-logo.js~logo:welcome " ] && ok "Welcome.tsx selects the first-run cells of its own and the logo's welcome cell (--only)" || bad "Welcome.tsx selected: '$o'"
@@ -440,21 +440,27 @@ land "$W" --skip-review "case 5c: probe-only files"
   || bad "probe-only files: exit $code: $out / $(grep '^matrix\|^entry' "$T/steps")"
 
 # a file that has matrix cells and also names other probes (Settings.tsx, PlaylistBar.tsx, index.css …) selects both: its cells in
-# the verdict, the other probes in --probes (whole, or the cells its arm names)
+# the verdict, the other probes in --probe-cells (whole, or the cells its arm names)
 M3=$T/mcf3; mkdir -p "$M3/scripts" "$M3/app/shell" "$M3/app/ui/src/components" "$M3/app/ui/src/views"
 cp "$ROOT/scripts/matrix-cells-for.sh" "$M3/scripts/"
 for f in settings cardpreview layout plbar presence; do echo "// $f" > "$M3/app/shell/probe-$f.js"; done
 echo 'export {};' > "$M3/app/ui/src/views/Settings.tsx"; echo 'export {};' > "$M3/app/ui/src/components/PlaylistBar.tsx"
 git -C "$M3" init -q; git -C "$M3" add scripts app; git -C "$M3" -c user.name=t -c user.email=t@t.invalid commit -qm base
 echo '// x' >> "$M3/app/ui/src/views/Settings.tsx"
-o=$(cd "$M3" && bash scripts/matrix-cells-for.sh --probes 2>/dev/null | tr '\t' '~' | tr '\n' ' '); v=$(cd "$M3" && bash scripts/matrix-cells-for.sh 2>/dev/null)
+o=$(cd "$M3" && bash scripts/matrix-cells-for.sh --probe-cells 2>/dev/null | tr '\t' '~' | tr '\n' ' '); v=$(cd "$M3" && bash scripts/matrix-cells-for.sh 2>/dev/null)
 [ "$o" = "probe-cardpreview.js~cardpv:present|cardpv:size|cardpv:shape|cardpv:preset probe-settings.js~levels:|hint:transition|loudness:|vram:capMax|preview:monitors " ] && [[ "$v" == "× .*("* ]] \
   && ok "Settings.tsx selects its matrix cells and its own cells of the card preview and settings probes" || bad "Settings.tsx selected: '$o' / '$v'"
 git -C "$M3" checkout -q -- app
 echo '// x' >> "$M3/app/ui/src/components/PlaylistBar.tsx"
-o=$(cd "$M3" && bash scripts/matrix-cells-for.sh --probes 2>/dev/null | tr '\t' '~' | tr '\n' ' ')
+o=$(cd "$M3" && bash scripts/matrix-cells-for.sh --probe-cells 2>/dev/null | tr '\t' '~' | tr '\n' ' ')
 [ "$o" = "probe-layout.js~scroll:bound|dock:hover|look:plFold|perf:plFold|perf:dockRepaint probe-plbar.js~bar:wheel|bar:gap probe-presence.js~bar:remove " ] \
   && ok "PlaylistBar.tsx selects the other probes' named cells only" || bad "PlaylistBar.tsx selected: '$o'"
+# --probes keeps its older contract, a probe file a line: the land-agent.sh that lands a change is the one already on the
+# branch, which runs `for p in $(… --probes …)` as `--probe "$p"`, so a cell there was started as an app (app/shell/lib:preset)
+o=$(cd "$M3" && bash scripts/matrix-cells-for.sh --probes 2>/dev/null); words=""
+for p in $o; do [ -f "$M3/app/shell/$p" ] || words+=" $p"; done
+[ "$(tr '\n' ' ' <<<"$o")" = "probe-layout.js probe-plbar.js probe-presence.js " ] && [ -z "$words" ] \
+  && ok "--probes names probe files only, each word a probe an older land-agent.sh can run" || bad "--probes for an older land-agent.sh: '$o' (not probes:$words)"
 
 # no arm makes a landing run more than 20 cells of other probes (a whole probe counts all of its cells): by day a change
 # runs its own controls, the rest is the nightly run's. Counted from each probe's own cell list (scripts/arm-cell-counts.py runs

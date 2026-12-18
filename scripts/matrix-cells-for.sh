@@ -3,10 +3,10 @@
 # Prints FULL (run everything), NONE (the matrix covers nothing that changed) or a regex over cell names
 # (`<state> × <control>`, the same as --only); why, per file, goes to stderr.
 #
-# Usage: scripts/matrix-cells-for.sh [--probes] [<rev>]
+# Usage: scripts/matrix-cells-for.sh [--probe-cells | --probes] [<rev>]
 #   no rev: the uncommitted change (staged + unstaged vs HEAD, plus untracked files) — "before I commit";
 #   <rev>:  everything since it (e.g. the commit the last full run passed on).
-#   --probes: instead, the other probes' cells the change needs, a line a probe (scripts/land-agent.sh runs them all with
+#   --probe-cells: instead, the other probes' cells the change needs, a line a probe (scripts/land-agent.sh runs them all with
 #   the matrix's in one parallel run, test-ui-matrix.sh --plan): an edited probe's (app/shell/probe-*.js but probe-matrix.js,
 #   still in the tree) added and edited cells (scripts/edited-cells.py --patterns: none when it edits only set-up no cell
 #   names, every cell of a new probe), never the whole of a probe it edits (whole probes are the nightly run's), and the cells
@@ -15,10 +15,12 @@
 #   ...). An arm whose text names a long probe (probe-sidebar.js, -steam.js, -layout.js) runs its named cells, not the whole.
 #   A line is the file name alone (every cell: a new probe, or an arm that names none) or `<file><TAB><regex>` (only the
 #   cells it matches, for --only). Their cells are no matrix cell, so the verdict alone says NONE for them:
-#   the verdict names the matrix's own cells (probe-matrix.js), --probes the other probes', and one changed file can give both
+#   the verdict names the matrix's own cells (probe-matrix.js), --probe-cells the other probes', and one changed file can give both
 #   (Settings.tsx and PlaylistBar.tsx select matrix cells and other probes' named cells); the verdict is NONE when no arm adds a
-#   matrix cell and none says FULL: only docs, or files that only other probes guard (--probes lists those), changed. A diagnostic
+#   matrix cell and none says FULL: only docs, or files that only other probes guard (--probe-cells lists those), changed. A diagnostic
 #   (probe-preview.js ...) and the nightly probe-look.js are never listed. Guard: scripts/test-land-agent.sh § 5c.
+#   --probes: the same probes' file names only, a line each: the contract of the land-agent.sh a branch is landed by
+#   (the one already on lp-player), which runs each word as `--probe <word>`; a cell there would start as an app.
 #
 # Conservative on purpose: a file this table doesn't know, or one most of the app runs through (PlayerHelper,
 # LiascapePlayerMedia, ServerHost, AppOps, the UI store/API/App, the whole Rust player, the transitions, the
@@ -27,7 +29,7 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cd "$ROOT"
-PROBES=0; [ "${1:-}" = --probes ] && { PROBES=1; shift; }
+PROBES=0; case "${1:-}" in --probe-cells) PROBES=1; shift ;; --probes) PROBES=names; shift ;; esac
 REV=${1:-}
 
 if [ -n "$REV" ]; then
@@ -253,20 +255,21 @@ print("FULL" if "FULL" in out or not out else "|".join(sorted(out)))
     app/shell/probe-polish.js|app/shell/probe-preview.js|app/shell/probe-round2.js) full=1; echo "  $f → FULL (a diagnostic, no cells of its own)" >&2 ;;
     # nightly only: by day every cell of it SKIPs, so a landing's run of it would pass nothing
     app/shell/probe-look.js) echo "  $f → nothing by day (--nightly --probe probe-look.js)" >&2 ;;
-    # the other probes, a new one included: their added and edited cells (--probes)
+    # the other probes, a new one included: their added and edited cells (--probe-cells)
     app/shell/probe-*.js) probe "$f" ;;
     *) full=1; echo "  $f → FULL (central or unmapped)" >&2 ;;
   esac
 done
 
-if [ "$PROBES" = 1 ]; then
+if [ "$PROBES" != 0 ]; then
   # one line per probe: its file name alone (every cell), or <file><TAB><regex of its cells>; a probe wanted whole by any
   # arm (or new) runs every cell, else the cells its arms and its edits name, joined
   [ ${#probes[@]} -eq 0 ] || printf '%s\n' "${probes[@]}" | awk -F'\t' '
     !($1 in seen) { seen[$1] = 1; order[++n] = $1 }
     $2 == "" { whole[$1] = 1; next }
     !(($1 SUBSEP $2) in dup) { dup[$1, $2] = 1; re[$1] = re[$1] (re[$1] == "" ? "" : "|") $2 }
-    END { for (i = 1; i <= n; i++) { p = order[i]; if (whole[p] || re[p] == "") print p; else print p "\t" re[p] } }' | sort
+    END { for (i = 1; i <= n; i++) { p = order[i]; if (whole[p] || re[p] == "") print p; else print p "\t" re[p] } }' | sort \
+    | if [ "$PROBES" = names ]; then cut -f1; else cat; fi
 elif [ "$full" = 1 ]; then echo FULL
 elif [ ${#parts[@]} -eq 0 ]; then echo NONE
 else (IFS='|'; echo "× .*(${parts[*]})"); fi

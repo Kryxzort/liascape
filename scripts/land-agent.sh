@@ -9,7 +9,7 @@
 #   4. the UI cells, in ONE run over --jobs stacks (scripts/test-ui-matrix.sh --plan): the matrix's (when
 #      scripts/matrix-cells-for.sh says FULL, a passing full run of this very commit — the stamp a run here leaves, or
 #      --matrix-result newer than the head — or a run now, none with --skip-matrix; otherwise the --changed cells) and the
-#      other probes' cells the change reaches (`matrix-cells-for.sh --probes`: the cells each changed file's arm names, every
+#      other probes' cells the change reaches (`matrix-cells-for.sh --probe-cells`: the cells each changed file's arm names, every
 #      cell of a probe that alone guards a file whose arm names none (LibraryOps.cs: probe-libops.js), an edited probe's
 #      added and edited cells; never the whole of a probe the branch edits, that is the nightly run's: a sweep of set-up
 #      every cell names, in more than 4 probes or the same lines in two or more, runs each one's first cell under
@@ -375,7 +375,7 @@ $real"
   : > "$(stamp "$head" "$label" "$@")"
 }
 # A sweep: the branch edits set-up every cell of a probe names (a helper or constant they share; a line of the cell
-# runner edits no cell: scripts/edited-cells.py) in many probes, so the --probes lines select every cell of each, whole
+# runner edits no cell: scripts/edited-cells.py) in many probes, so the --probe-cells lines select every cell of each, whole
 # probes in all but name: 20 of them are over an hour on 4 stacks and past the run's 90-minute ceiling on the 2 a hot
 # SSD allows. A sweep is more than SWEEP_MAX such probes (4: one whole probe a stack, the run about as long as its longest
 # probe), or two or more whose edits are the same lines (a line every probe shares: what breaks one breaks each). Under
@@ -427,7 +427,7 @@ sweep() {  # <base>: rewrites plist
 
 # Every cell the landing needs, in ONE run over parallel stacks (test-ui-matrix.sh --plan, --jobs N): the matrix's (the
 # verdict's changed cells, or the full run for a FULL verdict unless --skip-matrix), and the other probes' cells
-# (`matrix-cells-for.sh --probes`: what each changed file's arm names, an edited probe's added and edited cells).
+# (`matrix-cells-for.sh --probe-cells`: what each changed file's arm names, an edited probe's added and edited cells).
 # Never an edited probe whole: whole probes are the nightly run's (a sweep's: sweep above). Each entry is then judged as
 # a run of its own.
 # By day (--skip-matrix) the run gets $budget seconds of cells (test-ui-matrix.sh --budget: counted from its stacks'
@@ -442,7 +442,7 @@ matrix() {
   mxbase=$base   # what judge compares the cells with
   swept_left=() cut_left=() cut_failed=()   # what a sweep and the budget leave to the nightly run
   verdict=$(bash "$wt/scripts/matrix-cells-for.sh" "$base" 2>/dev/null) || die "scripts/matrix-cells-for.sh failed in $wt"
-  probes=$(bash "$wt/scripts/matrix-cells-for.sh" --probes "$base" 2>/dev/null) || die "scripts/matrix-cells-for.sh --probes failed in $wt"
+  probes=$(bash "$wt/scripts/matrix-cells-for.sh" --probe-cells "$base" 2>/dev/null) || die "scripts/matrix-cells-for.sh --probe-cells failed in $wt"
   # each entry: its line of the plan, its label and the arguments a run of it alone would take (its stamp's key)
   local lines="" labels=() eargs=() p only line plist=()
   entry() { lines+="$1 ${2:--} ${3:--}"$'\n'; labels+=("$4"); eargs+=("$5"); }   # <probe> <screen> <--only> <label> <args, %q-quoted>

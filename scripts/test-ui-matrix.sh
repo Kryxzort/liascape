@@ -142,11 +142,11 @@ MODE=MATRIX; [ -n "$FUZZ$FREPLAY" ] && MODE=FUZZ
 # --changed [<rev>]: only the cells the change can affect (scripts/matrix-cells-for.sh — the uncommitted change,
 # or everything since <rev>); FULL when it touches something central, nothing when the matrix covers none of it
 # Another probe's cells the change needs are no matrix cell: name their own run by the cells scripts/land-agent.sh runs
-# (`--probes`: a line a probe, `<file>` = every cell, `<file><TAB><regex>` = those), never an edited probe whole (that is
+# (`--probe-cells`: a line a probe, `<file>` = every cell, `<file><TAB><regex>` = those), never an edited probe whole (that is
 # the nightly run's). Guard: scripts/test-land-agent.sh § 5f
 probe_hints() {  # <rev or empty = the uncommitted change>
   local p r
-  bash "$ROOT/scripts/matrix-cells-for.sh" --probes ${1:+"$1"} 2>/dev/null | while IFS=$'\t' read -r p r; do
+  bash "$ROOT/scripts/matrix-cells-for.sh" --probe-cells ${1:+"$1"} 2>/dev/null | while IFS=$'\t' read -r p r; do
     [ -n "$p" ] || continue
     if [ -z "$r" ]; then echo "== this change needs every cell of $p: --probe $p"
     else echo "== this change needs cells of $p too: --probe $p --only '$r'"; fi

@@ -14,7 +14,7 @@ main checkout (it must have lp-player checked out and no uncommitted tracked cha
 - Exit 0: landed and pushed (`LAND_NO_PUSH=1` skips the push), the worktree and its branch removed (a locked one, its
   agent maybe still running, stays: `scripts/reap-worktrees.sh` takes it later).
 - The UI check is one run over 4 parallel stacks (`--jobs <n>` to change it): the matrix's cells and the other probes'
-  cells the change reaches (`scripts/matrix-cells-for.sh --probes`), each probe on the largest `LIASCAPE_MATRIX_SCREEN`
+  cells the change reaches (`scripts/matrix-cells-for.sh --probe-cells`), each probe on the largest `LIASCAPE_MATRIX_SCREEN`
   its file names: an edited probe's (`app/shell/probe-*.js`) added and edited cells, all of a new one, never the whole of
   one it edits (that is the nightly run's; a sweep's: § 4); and the cells of each probe that alone guards a file the branch changes
   (`Welcome.tsx` → probe-firstrun.js, the filter column → probe-filters.js …): the `runs <probe> [<cells>]` calls in
