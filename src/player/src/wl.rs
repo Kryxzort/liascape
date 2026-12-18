@@ -506,6 +506,11 @@ impl WlState {
                 height,
                 hz: hz_from_mhz(mhz),
                 refresh_mhz: mhz_or_default(mhz),
+                make: i.make.clone(),
+                model: i.model.clone(),
+                description: i.description.clone().unwrap_or_default(),
+                x: i.logical_position.unwrap_or(i.location).0,
+                y: i.logical_position.unwrap_or(i.location).1,
             },
             i.scale_factor.max(1),
         ))
@@ -1029,12 +1034,17 @@ impl OutputHandler for WlState {
         let same = info.hz == o.info.hz
             && info.refresh_mhz == o.info.refresh_mhz
             && (info.width, info.height) == (old_w, old_h);
+        // a move on the desktop is no new picture: it only updates `out:<c>.x`/`y`
+        let moved = (info.x, info.y) != (o.info.x, o.info.y);
+        (o.info.x, o.info.y) = (info.x, info.y);
         if !same {
             o.info.hz = info.hz;
             o.info.refresh_mhz = info.refresh_mhz;
             o.info.width = info.width;
             o.info.height = info.height;
             o.redraw = true;
+        }
+        if !same || moved {
             self.changes.push(OutputChange::Changed(o.info.clone()));
         }
     }

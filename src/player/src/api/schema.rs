@@ -221,6 +221,17 @@ pub struct OutputState {
     pub refresh_mhz: u32,
     /// The restored source its layer shows at its `Ready`, else null.
     pub pending: Option<String>,
+    /// The compositor's identity of the screen (wl_output geometry / name / description).
+    pub make: String,
+    pub model: String,
+    pub description: String,
+    /// Its place in the compositor's layout.
+    pub x: i32,
+    pub y: i32,
+    /// `out:<c>.group`: "all" or the group it plays its own wallpaper in.
+    pub group: Option<String>,
+    /// `out:<c>.enabled` ("Don't use this screen" = false).
+    pub enabled: Option<bool>,
 }
 
 /// `create`, `headless.add_output`.

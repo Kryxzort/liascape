@@ -2503,6 +2503,82 @@ fn hotplug_added_during_running_then_cancel() {
     assert_eq!(audible(&mut c), vec![a.clone()]);
 }
 
+/// `outs:<group>` is every output in use (`enabled`) whose `group` is `<group>`; one
+/// matching nothing is a broadcast (type-checked, `targets: []`).
+#[test]
+fn outs_alias_resolves_enabled_outputs_by_group() {
+    let Some(srv) = Serve::start() else { return };
+    let mut c = srv.client();
+    c.ok("set", json!({"path": "out:VIRTUAL-2.group", "value": "s1"}));
+    let r = c.ok("set", json!({"path": "outs:all.scene_fps", "value": 30}));
+    assert_eq!(r["targets"], json!(["out:VIRTUAL-1"]), "{r}");
+    let r = c.ok("set", json!({"path": "outs:s1.scene_fps", "value": 20}));
+    assert_eq!(r["targets"], json!(["out:VIRTUAL-2"]), "{r}");
+    c.ok("set", json!({"path": "out:VIRTUAL-2.enabled", "value": false}));
+    let r = c.ok("set", json!({"path": "outs:s1.scene_fps", "value": 20}));
+    assert_eq!(r["targets"], json!([]), "an output out of use is in no group: {r}");
+    let r = c.ok("set", json!({"path": "outs:nope.scene_fps", "value": 1}));
+    assert_eq!(r["targets"], json!([]), "{r}");
+    let e = c.err("set", json!({"path": "outs:all.scene_fps", "value": "x"}));
+    assert_eq!(e["code"], "bad_type", "{e}");
+    let e = c.err("set", json!({"path": "out:VIRTUAL-1.group", "value": "a.b"}));
+    assert_eq!(e["code"], "out_of_range", "a group can't hold a `.`: {e}");
+}
+
+/// Each output carries who made it (make, model, the compositor's description) and where
+/// the compositor put it, read-only; its group and whether it is in use are settable.
+#[test]
+fn state_outputs_carry_identity_and_position() {
+    let Some(srv) = Serve::start() else { return };
+    let mut c = srv.client();
+    c.ok(
+        "headless.add_output",
+        json!({"name": "VIRTUAL-3", "width": 320, "height": 180, "make": "Acme", "model": "X1",
+               "description": "Acme X1 SN42 (VIRTUAL-3)", "x": 2000, "y": 0}),
+    );
+    let st = c.ok("state", json!({}));
+    let o = st["outputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["name"] == "VIRTUAL-3")
+        .cloned()
+        .unwrap_or_else(|| panic!("no VIRTUAL-3 in {st}"));
+    assert_eq!(o["make"], "Acme", "{o}");
+    assert_eq!(o["model"], "X1", "{o}");
+    assert_eq!(o["description"], "Acme X1 SN42 (VIRTUAL-3)", "{o}");
+    assert_eq!((o["x"].clone(), o["y"].clone()), (json!(2000), json!(0)), "{o}");
+    assert_eq!(o["group"], "all", "{o}");
+    assert_eq!(o["enabled"], true, "{o}");
+    assert_eq!(get(&mut c, "out:VIRTUAL-3.make")["result"]["value"], "Acme");
+    assert_eq!(get(&mut c, "out:VIRTUAL-3.x")["result"]["value"], 2000);
+    let e = c.err("set", json!({"path": "out:VIRTUAL-3.make", "value": "B"}));
+    assert_eq!(e["code"], "read_only", "{e}");
+}
+
+/// A connector's remembered props come back only on the same monitor (make + model): another
+/// monitor plugged into it starts at the defaults.
+#[test]
+fn remembered_output_props_need_the_same_monitor() {
+    let Some(srv) = Serve::start() else { return };
+    let mut c = srv.client();
+    let add = |c: &mut Client, model: &str| {
+        c.ok(
+            "headless.add_output",
+            json!({"name": "VIRTUAL-3", "width": 320, "height": 180, "make": "Acme",
+                   "model": model}),
+        );
+    };
+    add(&mut c, "X1");
+    c.ok("set", json!({"path": "out:VIRTUAL-3.group", "value": "s1"}));
+    c.ok("headless.remove_output", json!({"name": "VIRTUAL-3"}));
+    add(&mut c, "X1");
+    assert_eq!(get(&mut c, "out:VIRTUAL-3.group")["result"]["value"], "s1", "same monitor");
+    c.ok("headless.remove_output", json!({"name": "VIRTUAL-3"}));
+    add(&mut c, "Y2");
+    assert_eq!(get(&mut c, "out:VIRTUAL-3.group")["result"]["value"], "all", "another monitor");
+}
+
 /// A removed output's own wallpaper (shown nowhere else) is ramped out and
 /// destroyed; `srcs:*` never targets it.
 #[test]

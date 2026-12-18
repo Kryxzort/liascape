@@ -67,6 +67,8 @@ pub const STEP_TIMEOUT: Duration = Duration::from_secs(2);
 pub const REAPER_WAIT: Duration = Duration::from_secs(2);
 /// Anti-click ramp used by `stop`/`quit` before sources are destroyed (invariant #4).
 const STOP_RAMP: Duration = Duration::from_millis(30);
+/// The output props that say which monitor remembered output props belong to.
+const IDENTITY: [&str; 2] = ["make", "model"];
 /// `serve`'s bounded wait (from the bus thread's start, after the bind and the compositor
 /// connection) for the audio bus's first session before the loop runs (an unbounded wait
 /// on a cold boot answers nothing and fails the backend's probe). Long enough that a normal start opens its sources straight
@@ -4066,6 +4068,11 @@ impl Runtime {
         props.insert("width".into(), json!(info.width));
         props.insert("height".into(), json!(info.height));
         props.insert("refresh_hz".into(), json!(info.hz));
+        props.insert("make".into(), json!(info.make));
+        props.insert("model".into(), json!(info.model));
+        props.insert("description".into(), json!(info.description));
+        props.insert("x".into(), json!(info.x));
+        props.insert("y".into(), json!(info.y));
         if let Err(e) = self.graph.create(NodeKind::Output, Some(id.clone()), props) {
             log::event(
                 "output",
@@ -4077,7 +4084,7 @@ impl Runtime {
             return;
         }
         if let Some(props) = self.out_props.remove(&info.name) {
-            self.apply_props(&id, &props);
+            self.apply_remembered(&id, &props);
         }
         let layer = format!("lay:{}:main.content", info.name);
         let own_parked = self
@@ -4116,17 +4123,19 @@ impl Runtime {
         );
     }
 
-    /// Same output, new size/refresh: the graph's read-only props follow (observed).
+    /// Same output, new size/refresh/place: the graph's read-only props follow (observed).
     fn output_changed(&mut self, info: OutputInfo) {
         let id = format!("out:{}", info.name);
         for (prop, v) in [
-            ("width", info.width),
-            ("height", info.height),
-            ("refresh_hz", info.hz),
+            ("width", info.width as i64),
+            ("height", info.height as i64),
+            ("refresh_hz", info.hz as i64),
+            ("x", info.x as i64),
+            ("y", info.y as i64),
         ] {
             let _ = self
                 .graph
-                .set_observed(&p(&format!("{id}.{prop}")), PropValue::I64(v as i64));
+                .set_observed(&p(&format!("{id}.{prop}")), PropValue::I64(v));
         }
         if let Some(st) = self.frames.get_mut(&info.name) {
             st.set_refresh(info.refresh_mhz);
@@ -4138,7 +4147,7 @@ impl Runtime {
             "output.changed",
             None,
             json!({ "output": id, "width": info.width, "height": info.height, "hz": info.hz,
-                    "refresh_mhz": info.refresh_mhz }),
+                    "refresh_mhz": info.refresh_mhz, "x": info.x, "y": info.y }),
         );
     }
 
@@ -4158,7 +4167,8 @@ impl Runtime {
         }
     }
 
-    /// Output `out:<name>`'s settable props that differ from their defaults.
+    /// Output `out:<name>`'s settable props that differ from their defaults, with the
+    /// monitor they belong to (`make`, `model`: [`Runtime::apply_remembered`]).
     fn output_props(&self, name: &str) -> Map<String, Value> {
         let mut m = Map::new();
         for (prop, pd) in crate::graph::props::schema_for_kind(NodeKind::Output) {
@@ -4171,7 +4181,41 @@ impl Runtime {
                 m.insert(prop.to_string(), v.to_json());
             }
         }
+        if !m.is_empty() {
+            for k in IDENTITY {
+                m.insert(k.into(), json!(self.str_prop(&format!("out:{name}"), k)));
+            }
+        }
         m
+    }
+
+    /// Re-apply output `id`'s remembered props (`output_props`) — only on the monitor they
+    /// were saved with: another monitor plugged into the connector starts at the defaults.
+    /// Props saved without an identity apply as they are. Guard:
+    /// `tests/api.rs::remembered_output_props_need_the_same_monitor`.
+    fn apply_remembered(&mut self, id: &str, props: &Map<String, Value>) {
+        let other = IDENTITY.iter().find(|k| {
+            props
+                .get(**k)
+                .and_then(Value::as_str)
+                .is_some_and(|v| v != self.str_prop(id, k))
+        });
+        if let Some(k) = other {
+            log::event(
+                "output",
+                Level::Info,
+                "output.props_forgotten",
+                None,
+                json!({ "output": id, "differs": k, "props": props }),
+            );
+            return;
+        }
+        let settable: Map<String, Value> = props
+            .iter()
+            .filter(|(k, _)| !IDENTITY.contains(&k.as_str()))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        self.apply_props(id, &settable);
     }
 
     fn output_removed(&mut self, name: &str) {
@@ -5337,7 +5381,7 @@ impl Runtime {
                 }
                 continue;
             }
-            self.apply_props(&format!("out:{conn}"), &o.props);
+            self.apply_remembered(&format!("out:{conn}"), &o.props);
             self.apply_props(&format!("lay:{conn}:main"), &o.layer);
             if let Some(c) = &o.content
                 && let Some(id) = self.restored_source(&snap, c, &mut made)
@@ -5348,7 +5392,7 @@ impl Runtime {
         }
         for (conn, props) in &snap.output_props {
             if present.contains(conn) {
-                self.apply_props(&format!("out:{conn}"), props);
+                self.apply_remembered(&format!("out:{conn}"), props);
             } else {
                 self.out_props.insert(conn.clone(), props.clone());
             }

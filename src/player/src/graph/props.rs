@@ -305,6 +305,26 @@ pub fn schema_for_kind(kind: NodeKind) -> Vec<(&'static str, PropDef)> {
             ("width", def(PropType::I64, true, PropValue::I64(0))),
             ("height", def(PropType::I64, true, PropValue::I64(0))),
             ("refresh_hz", def(PropType::I64, true, PropValue::I64(0))),
+            // The monitor's identity as the compositor reports it ("" when it doesn't) and
+            // its place on the desktop (logical px): observed.
+            ("make", def(PropType::Str, true, PropValue::Str(String::new()))),
+            ("model", def(PropType::Str, true, PropValue::Str(String::new()))),
+            (
+                "description",
+                def(PropType::Str, true, PropValue::Str(String::new())),
+            ),
+            ("x", def(PropType::I64, true, PropValue::I64(0))),
+            ("y", def(PropType::I64, true, PropValue::I64(0))),
+            // The output group it belongs to: `outs:<group>` addresses every output in use
+            // of one group (the backend's screens: `all`, or a screen's own id). No `.`,
+            // `:`, `*` or spaces (it is part of an alias).
+            (
+                "group",
+                def(PropType::Str, false, PropValue::Str("all".to_string())),
+            ),
+            // In use: `false` shows nothing here (the compositor's own background) and
+            // leaves it out of every `outs:` alias and transition.
+            ("enabled", def(PropType::Bool, false, PropValue::Bool(true))),
             (
                 "layer",
                 def(
@@ -708,7 +728,21 @@ pub fn validate_value(
     if enforce_readonly && pd.readonly {
         return Err(read_only(prop));
     }
-    check_type_and_range(prop, &pd, value)
+    check_type_and_range(prop, &pd, value)?;
+    if kind == NodeKind::Output
+        && prop == "group"
+        && let PropValue::Str(s) = value
+        && (s.is_empty() || s.contains(['.', ':', '*', ' ', '\t', '\n']))
+    {
+        return Err(ApiError {
+            code: "out_of_range",
+            message: format!("group {s:?} is not a group name"),
+            hint: "a group is a non-empty name without `.`, `:`, `*` or spaces (it is part of \
+                   the `outs:<group>` alias)"
+                .into(),
+        });
+    }
+    Ok(())
 }
 
 fn check_type_and_range(prop: &str, pd: &PropDef, value: &PropValue) -> Result<(), ApiError> {

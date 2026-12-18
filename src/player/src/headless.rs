@@ -28,6 +28,33 @@ pub struct OutputInfo {
     pub hz: u32,
     /// Exact refresh in mHz (`wl_output` mode; headless: `hz × 1000`) — frame pacing.
     pub refresh_mhz: u32,
+    /// Who made the monitor and what the compositor calls it (`wl_output` geometry and
+    /// description; `""` when unreported): with the connector, its identity — remembered
+    /// output props come back only on the same make + model.
+    pub make: String,
+    pub model: String,
+    pub description: String,
+    /// Its place on the desktop, logical pixels (the compositor's layout).
+    pub x: i32,
+    pub y: i32,
+}
+
+impl OutputInfo {
+    /// A monitor with no identity at the origin (headless `--outputs`, tests).
+    pub fn plain(name: String, width: u32, height: u32, hz: u32) -> OutputInfo {
+        OutputInfo {
+            name,
+            width,
+            height,
+            hz,
+            refresh_mhz: hz.saturating_mul(1000),
+            make: String::new(),
+            model: String::new(),
+            description: String::new(),
+            x: 0,
+            y: 0,
+        }
+    }
 }
 
 /// Hotplug, as the runtime consumes it ([`OutputBackend::take_changes`]).
@@ -215,13 +242,7 @@ impl Headless {
             cover_dirty: false,
         };
         for (i, &(w, ht, hz)) in specs.iter().enumerate() {
-            let info = OutputInfo {
-                name: format!("VIRTUAL-{}", i + 1),
-                width: w,
-                height: ht,
-                hz,
-                refresh_mhz: hz * 1000,
-            };
+            let info = OutputInfo::plain(format!("VIRTUAL-{}", i + 1), w, ht, hz);
             h.add(gfx, info).expect("validated by parse_outputs");
         }
         h
@@ -233,8 +254,9 @@ impl Headless {
         self.content_paced = on;
     }
 
-    /// Hotplug a virtual output (`headless.add_output`).
-    pub fn add(&mut self, gfx: &Gfx, info: OutputInfo) -> Result<(), ApiError> {
+    /// Hotplug a virtual output (`headless.add_output`), right of the outputs before it
+    /// (`info.x`/`y` are ignored: [`Headless::set_position`] places it).
+    pub fn add(&mut self, gfx: &Gfx, mut info: OutputInfo) -> Result<(), ApiError> {
         let n = &info.name;
         if n.is_empty() || n.contains(['.', ':', '*', ' ', '\t', '\n']) {
             return Err(bad(format!(
@@ -253,12 +275,13 @@ impl Headless {
         }
         let tex = gfx.tex(info.width, info.height);
         let fbo = gfx.fbo(&tex);
-        self.changes.push(OutputChange::Added(info.clone()));
         let x = self
             .outs
             .iter()
             .map(|o| o.pos.0 + o.info.width as f64)
             .fold(0.0, f64::max);
+        (info.x, info.y) = (x.round() as i32, 0);
+        self.changes.push(OutputChange::Added(info.clone()));
         self.outs.push(VOut {
             info,
             tex,
@@ -279,6 +302,8 @@ impl Headless {
             .find(|o| o.info.name == name)
             .ok_or_else(|| bad(format!("no headless output {name:?}")))?;
         o.pos = (x, y);
+        (o.info.x, o.info.y) = (x.round() as i32, y.round() as i32);
+        self.changes.push(OutputChange::Changed(o.info.clone()));
         Ok(())
     }
 

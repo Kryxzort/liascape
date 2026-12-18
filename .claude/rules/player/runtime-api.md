@@ -78,6 +78,9 @@ programs in [recipes.md](recipes.md); snapshot and supervisor in [persistence.md
   `gain_effective_db`.
 
 ## Outputs, hotplug, parking
+- Re-apply remembered `out:` props (hotplug, snapshot) only on the monitor they were saved with: same `make` +
+  `model` (`Runtime::apply_remembered`; props saved without them apply as they are). Guard:
+  `tests/api.rs::remembered_output_props_need_the_same_monitor`.
 - On output add: re-apply its remembered `out:` props first, then a parked wallpaper parked for that
   connector, else join the live transition covering another output (`Transitions::adopt_output`), else
   show `cur:` of the first output, else the parked wallpaper — a source not yet `Ready` at its `Ready`

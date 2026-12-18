@@ -20,6 +20,8 @@
 //! **Aliases**, resolved by [`Graph::resolve`] and transparently by [`Graph::set`]/
 //! [`Graph::get`]:
 //! - `out:*` — every output, sorted by id.
+//! - `outs:<group>` — every output in use (`enabled`) whose `group` is `<group>`, sorted by
+//!   id; a broadcast alias (matching nothing is no error).
 //! - `lay:*:main` — every main layer, sorted by id.
 //! - `cur:<connector>` / `cur:*` — the source currently shown by that output's (or every
 //!   output's, deduplicated) main layer: if `content` is a `Source`, that id; if `content`
@@ -752,7 +754,17 @@ impl Graph {
                 set.into_iter().collect()
             }
             _ => {
-                if let Some(connector) = alias.strip_prefix("srcs:") {
+                if let Some(group) = alias.strip_prefix("outs:") {
+                    self.nodes
+                        .values()
+                        .filter(|n| {
+                            n.kind == NodeKind::Output
+                                && n.props.get("enabled") == Some(&PropValue::Bool(true))
+                                && matches!(n.props.get("group"), Some(PropValue::Str(g)) if g == group)
+                        })
+                        .map(|n| n.id.clone())
+                        .collect()
+                } else if let Some(connector) = alias.strip_prefix("srcs:") {
                     self.srcs_for_connector(connector).into_iter().collect()
                 } else if let Some(connector) = alias.strip_prefix("cur:") {
                     self.cur_for_connector(connector)

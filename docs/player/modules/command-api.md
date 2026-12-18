@@ -49,7 +49,10 @@ object (exit 1, also for no player, bad JSON args or no reply within the timeout
   `busy` once a run took its 10,000 (`prewarm::KNOWN_MAX`).
   `liascape ctl scene.prewarm '{"path": "<scene folder>"}'`, then `worker.prewarm_done` / the `workers` probe's
   `prewarm`.
-- `headless.*` verbs fake outputs, the pointer and the cover source for tests.
+- `headless.*` verbs fake outputs, the pointer and the cover source for tests. `headless.add_output {name, width,
+  height, hz?, x?, y?, make?, model?, description?}` plugs in a monitor with the identity a real one reports.
+- `state.outputs[]` = `{name, width, height, hz, refresh_mhz, pending, make, model, description, x, y, group,
+  enabled}`: the compositor's identity and layout for each output, and its group and use (settable `out:` props).
 
 ## Isolation (`api/server.rs`)
 

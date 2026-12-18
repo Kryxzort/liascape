@@ -368,11 +368,18 @@ pub fn capture(c: &Capture) -> Snapshot {
             *e |= *b;
         }
         snap.output_props.remove(&conn);
+        let mut props = persistent(g, c.anim, &out, NodeKind::Output, &[], true);
+        if !props.is_empty() {
+            // the monitor they belong to (`Runtime::apply_remembered`)
+            for k in ["make", "model"] {
+                props.insert(k.into(), Value::String(get_str(g, &out, k)));
+            }
+        }
         snap.outputs.insert(
             conn.clone(),
             OutputSnap {
                 content: content.map(|(id, _)| id),
-                props: persistent(g, c.anim, &out, NodeKind::Output, &[], true),
+                props,
                 layer: persistent(
                     g,
                     c.anim,

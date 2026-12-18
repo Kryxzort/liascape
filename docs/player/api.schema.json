@@ -1393,6 +1393,23 @@
       "additionalProperties": false,
       "description": "One `state.outputs[]`.",
       "properties": {
+        "description": {
+          "type": "string"
+        },
+        "enabled": {
+          "description": "`out:<c>.enabled` (\"Don't use this screen\" = false).",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "group": {
+          "description": "`out:<c>.group`: \"all\" or the group it plays its own wallpaper in.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "height": {
           "format": "uint32",
           "minimum": 0,
@@ -1402,6 +1419,13 @@
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
+        },
+        "make": {
+          "description": "The compositor's identity of the screen (wl_output geometry / name / description).",
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
         },
         "name": {
           "type": "string"
@@ -1422,6 +1446,15 @@
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
+        },
+        "x": {
+          "description": "Its place in the compositor's layout.",
+          "format": "int32",
+          "type": "integer"
+        },
+        "y": {
+          "format": "int32",
+          "type": "integer"
         }
       },
       "required": [
@@ -1430,7 +1463,14 @@
         "height",
         "hz",
         "refresh_mhz",
-        "pending"
+        "pending",
+        "make",
+        "model",
+        "description",
+        "x",
+        "y",
+        "group",
+        "enabled"
       ],
       "type": "object"
     },

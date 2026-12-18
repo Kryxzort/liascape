@@ -15,6 +15,10 @@ given explicitly; creating one also creates `lay:<connector>:main` with empty `c
 ## Aliases (`Graph::resolve`)
 
 - `out:*`, `lay:*:main` — every output / main layer, sorted by id.
+- `outs:<group>` — every output in use (`enabled`) whose `group` is `<group>`, sorted by id: an output group. The
+  backend gives each screen following All the group `all` and each screen with its own wallpaper its own group, and
+  targets switches and programs at the group, so its members can change while they run. A group name has no `.`,
+  `:`, `*` or spaces.
 - `cur:<c>` / `cur:*` — the source an output's main layer shows: the source itself, an effect's `to` side
   mid-transition, nothing when `content` is unset or dangling.
 - `srcs:<c>` / `srcs:*` — every source whose picture is on that output (any layer, directly or as either effect

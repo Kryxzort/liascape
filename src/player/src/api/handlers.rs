@@ -312,11 +312,26 @@ fn state(rt: &mut Runtime, _: u64, _: &Value) -> Result<Value, ApiError> {
         .map(|o| OutputState {
             // `pending`: the restored source its layer shows at its `Ready` (else null).
             pending: rt.pending_on(&o.name).map(str::to_string),
+            group: rt
+                .graph
+                .get(&PropPath(format!("out:{}.group", o.name)))
+                .ok()
+                .and_then(|v| v.to_json().as_str().map(str::to_string)),
+            enabled: rt
+                .graph
+                .get(&PropPath(format!("out:{}.enabled", o.name)))
+                .ok()
+                .and_then(|v| v.to_json().as_bool()),
             name: o.name,
             width: o.width,
             height: o.height,
             hz: o.hz,
             refresh_mhz: o.refresh_mhz,
+            make: o.make,
+            model: o.model,
+            description: o.description,
+            x: o.x,
+            y: o.y,
         })
         .collect();
     reply(StateResult {
@@ -511,13 +526,14 @@ fn destroy(rt: &mut Runtime, _: u64, args: &Value) -> Result<Value, ApiError> {
 }
 
 /// The node kind a broadcast alias addresses — `srcs:*`, `cur:*`, `out:*`, `lay:*:main`,
-/// and `srcs:<c>`/`cur:<c>` of an output that exists. `None` for anything else (an
+/// `outs:<group>`, and `srcs:<c>`/`cur:<c>` of an output that exists. `None` for anything else (an
 /// unknown connector stays `no_such_node`).
 fn wildcard_kind(rt: &Runtime, node_ref: &str) -> Option<NodeKind> {
     match node_ref {
         "srcs:*" | "cur:*" => Some(NodeKind::Source),
         "out:*" => Some(NodeKind::Output),
         "lay:*:main" => Some(NodeKind::Layer),
+        r if r.starts_with("outs:") => Some(NodeKind::Output),
         _ => {
             let c = node_ref
                 .strip_prefix("srcs:")
@@ -1000,13 +1016,16 @@ fn headless_err() -> ApiError {
 
 fn add_output(rt: &mut Runtime, _: u64, args: &Value) -> Result<Value, ApiError> {
     let hz = opt_f64(args, "hz")?.unwrap_or(60.0) as u32;
-    let info = OutputInfo {
-        name: arg_str(args, "name")?.to_string(),
-        width: arg_f64(args, "width")? as u32,
-        height: arg_f64(args, "height")? as u32,
+    let mut info = OutputInfo::plain(
+        arg_str(args, "name")?.to_string(),
+        arg_f64(args, "width")? as u32,
+        arg_f64(args, "height")? as u32,
         hz,
-        refresh_mhz: hz.saturating_mul(1000),
-    };
+    );
+    // the identity a monitor reports (`wl_output` make / model / description)
+    info.make = opt_str(args, "make")?.unwrap_or("").to_string();
+    info.model = opt_str(args, "model")?.unwrap_or("").to_string();
+    info.description = opt_str(args, "description")?.unwrap_or("").to_string();
     let name = info.name.clone();
     let pos = (opt_f64(args, "x")?, opt_f64(args, "y")?);
     let gfx = &rt.gfx;
