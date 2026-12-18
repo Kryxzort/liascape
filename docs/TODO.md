@@ -303,14 +303,14 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        player and fix it.
 
 ## Ready-to-do backlog (owner, 2026-11-16: next after Queued; each gets a short brainstorm before it starts)
-- [ ] **Multi-monitor management** (per-monitor wallpapers, user-facing; none of it built): UI assignment, per-output
-      rotation, which monitor actions target, `/current` + preview per output, `--restore`, hotplug defaults, and which
-      screens are heard (v1 "First screen" / "All screens", later a sound priority list). Design (top-bar screen
-      carousel, follow All, per-screen popover): `docs/superpowers/specs/2026-11-17-multi-monitor-design.md`; plan:
-      `docs/superpowers/plans/2026-11-17-multi-monitor-v1.md`. Once outputs differ, a looping A shared on `align:end`
-      must re-anchor its cached boundary (`target_end`) after a speed change at the next wrap. The quick switcher's
-      Enter then plays on the screen it opened on, by the spec's "Keybinds act on" rule (today: every screen,
-      `SwitcherOps.Pick`).
+53. [ ] **Multi-monitor management** (per-monitor wallpapers, user-facing; started): UI assignment, per-output
+       rotation, which monitor actions target, `/current` + preview per output, `--restore`, hotplug defaults, and which
+       screens are heard (v1 "First screen" / "All screens", later a sound priority list). Design (top-bar screen
+       carousel, follow All, per-screen popover): `docs/superpowers/specs/2026-11-17-multi-monitor-design.md`; plan:
+       `docs/superpowers/plans/2026-11-17-multi-monitor-v1.md`. Once outputs differ, a looping A shared on `align:end`
+       must re-anchor its cached boundary (`target_end`) after a speed change at the next wrap. The quick switcher's
+       Enter then plays on the screen it opened on, by the spec's "Keybinds act on" rule (today: every screen,
+       `SwitcherOps.Pick`).
 - [ ] **Web wallpapers**: WE `web` items via CEF / LWE's `webhelper`, an optional build module, gated on the NVIDIA
       LINEAR-dmabuf external-only risk (`docs/player/architecture.md` § Not built). Once it plays, take Web out of
       `WorkshopTags.Unplayable` and the Browse type filter. The same web player serves Lively's web wallpapers (next).
