@@ -792,6 +792,11 @@ JOBS=4; eval "$(sed -n '/^shards_for() {/,/^}/p' "$ROOT/scripts/test-ui-matrix.s
   && [ "$(shards_for probe-expert.js "" 2>/dev/null)" = 1 ] && [ "$(shards_for probe-matrix.js "" 2>/dev/null)" = 4 ] \
   && ok "test-ui-matrix.sh --probe spreads a probe's cells over --jobs stacks (no more than its --only names; one for a probe with no filter)" \
   || bad "shards_for: settings $(shards_for probe-settings.js "" 2>&1) / $(shards_for probe-settings.js 'tray|autostart' 2>&1), expert $(shards_for probe-expert.js "" 2>&1)"
+# probe-filters' Workshop cells (wf:cycle …) act on the column an earlier cell (wf:workshopOnly) opened: split by name they
+# ran without it (a landing failed 8 of them), so it stays on one stack whatever its --only names
+[ "$(shards_for probe-filters.js "" 2>/dev/null)" = 1 ] && [ "$(shards_for probe-filters.js 'wf:workshopOnly|wf:cycle|wf:post' 2>/dev/null)" = 1 ] \
+  && ok "test-ui-matrix.sh keeps probe-filters.js (cells that build on earlier ones) on one stack" \
+  || bad "shards_for probe-filters.js: $(shards_for probe-filters.js "" 2>&1) / $(shards_for probe-filters.js 'wf:workshopOnly|wf:cycle|wf:post' 2>&1)"
 # test-ui-matrix.sh --changed names the other probes' runs by the cells the landing runs (every cell where the line is a file
 # name alone), never a whole edited probe
 M5=$T/mcf5; mkdir -p "$M5/scripts" "$M5/app/shell" "$M5/app/ui/src/components"

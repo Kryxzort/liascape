@@ -5,6 +5,11 @@ Delete an item in the commit that does it (the commit message is the record). Pr
 one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGHT-NOTES.md`. Design of the player: `docs/player/architecture.md`.
 
 ## Queued (in order — the next thing to pick up)
+53. [ ] The UI matrix spreads a probe's cells over parallel stacks by name (`app/shell/cell-filter.js`), which holds
+       only where no cell builds on an earlier one. probe-filters' Workshop cells did (they act on the column
+       `wf:workshopOnly` opens) and failed 8 cells in a landing; it now runs on one stack (`// shards: one stack`).
+       Check every other probe that reads cell-filter.js the same way, e.g. each one's whole parallel run in the
+       nightly against one stack, and give the ones that build on earlier cells the marker or their own set-up.
 51. [ ] probe-sidebar `place:br:pickedBack` fails in whole runs of probe-sidebar since the cells "Refresh An Open
        Sidebar's Picture Slot When Its Files Change" added (3 of 4 whole runs, 2560x1440: "picking b24 left the sidebar
        on "b34" — proved nothing", b33 moving while the sidebar is open), and passes alone: it depends on a cell before it
