@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import { RefreshCw } from "lucide-react";
-import { useStore } from "../store";
+import { sourceShown, useStore } from "../store";
 import { api } from "../api/client";
 import { useSmoothScroll } from "../hooks/useSmoothScroll";
 import { useMotion } from "./motion";
@@ -14,6 +14,8 @@ import { useMotion } from "./motion";
 // probe-steam list:noPills
 export function SourcePills() {
   const sources = useStore((s) => s.sources);
+  const settings = useStore((s) => s.settings);
+  const shown = sources.filter((x) => sourceShown(x, settings)); // Settings' switch per source
   const active = useStore((s) => s.activeSource);
   const setSource = useStore((s) => s.setSource);
   const reload = useStore((s) => s.reload);
@@ -44,7 +46,7 @@ export function SourcePills() {
   return (
     <div className="pills">
       <div className="pill-strip" ref={smoothRef}>
-        {sources.filter((x) => x.available).map((x) => {
+        {shown.map((x) => {
           const into = (e: React.MouseEvent<HTMLElement>) => e.currentTarget.scrollIntoView({ inline: "nearest", block: "nearest", behavior: motion ? "smooth" : "instant" });
           // API: a Workshop pill hovered or focused: Steam's anonymous session connects ahead of its page (api.steamWarm).
           // Guard: probe-steam browse:warm
@@ -55,7 +57,8 @@ export function SourcePills() {
           );
         })}
       </div>
-      <button className="mini" aria-label="Refresh" onClick={() => reload()}><RefreshCw size={16} /></button>
+      {/* nothing to refresh with every source switched off (Browse says so in the grid) */}
+      {shown.length > 0 && <button className="mini" aria-label="Refresh" onClick={() => reload()}><RefreshCw size={16} /></button>}
     </div>
   );
 }

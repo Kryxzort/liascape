@@ -158,7 +158,7 @@ for f in $FILES; do
     # the item sidebars' creator / favourite / comments / counts and number pills, the Workshop's list pills and the shared
     # Workshop ID pill
     app/ui/src/components/WorkshopSocial.tsx|app/ui/src/components/WorkshopIdPill.tsx|app/ui/src/components/SourcePills.tsx|app/ui/src/components/sidePills.tsx|app/ui/src/components/sideFormat.ts)
-      add "browse:" "$f (+ --probe probe-steam.js — ws:, lib:ws:, side:copyIdPill, side:idPill:still; probe-settings.js copy:sidebarPill; probe-filters.js split:noWrap)"; runs probe-steam.js 'ws:comments$|ws:counts|ws:creator$|ws:favorite$|side:copyIdPill|side:idPill:still'; runs probe-settings.js copy:sidebarPill; runs probe-filters.js split:noWrap ;;
+      add "browse:" "$f (+ --probe probe-steam.js — ws:, lib:ws:, side:copyIdPill, side:idPill:still; probe-settings.js copy:sidebarPill, sources:live, sources:none; probe-filters.js split:noWrap)"; runs probe-steam.js 'ws:comments$|ws:counts|ws:creator$|ws:favorite$|side:copyIdPill|side:idPill:still'; runs probe-settings.js 'copy:sidebarPill|sources:live|sources:none'; runs probe-filters.js split:noWrap ;;
     # Steam's cooldown notice (Browse's grid, the item sidebar, the Author field, a held download's step) and the reads that
     # wait for its end
     app/ui/src/components/SteamCooldown.tsx|app/ui/src/hooks/useAfterCooldown.ts|app/ui/src/components/DownloadStep.tsx|app/ui/src/components/downloadStatus.ts)

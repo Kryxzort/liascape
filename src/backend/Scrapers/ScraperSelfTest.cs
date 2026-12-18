@@ -224,6 +224,23 @@ public static class ScraperSelfTest
     {
         got["sources: what /sources answers, auto-import off"] = Node(ServerHost.SourcesAnswer(new AppSettings { AutoAddWeWallpapersToLibrary = false }));
         got["sources: what /sources answers, auto-import on"] = Node(ServerHost.SourcesAnswer(new AppSettings { AutoAddWeWallpapersToLibrary = true }));
+        // Settings' switch per source: a source with no switch saved takes its own default (every source here needs no
+        // setup, so on); a saved one decides either way, the source's own condition (the WE folder's auto-import) still too
+        got["sources: switched on with no switch saved"] = Node(BrowseSources.All.ToDictionary((p) => p.Name, (p) => p.SwitchedOn(new AppSettings())));
+        var switched = new AppSettings
+        {
+            AutoAddWeWallpapersToLibrary = false,
+            SourcesOn = new() { ["Moewalls"] = false, ["Wallpaper Engine (Workshop)"] = false, ["MotionBgs"] = true, ["Gone"] = false },
+        };
+        got["sources: what /sources answers, Moewalls and the Workshop switched off"] = Node(ServerHost.SourcesAnswer(switched));
+        got["sources: the WE folder switched on, auto-import on"] = BrowseSources.All.Single((p) => p is WallpaperEngineService)
+            .AvailableWith(new AppSettings { AutoAddWeWallpapersToLibrary = true, SourcesOn = new() { ["Wallpaper Engine (Local)"] = true } });
+        // a POST /settings' switches replace the saved ones as a whole (the UI posts them all); a body without them keeps them
+        var saved = new AppSettings { SourcesOn = new() { ["Moewalls"] = false } };
+        got["sources: the switches posted over saved ones"] = Node(SettingsService.Merge(saved,
+            JsonDocument.Parse("""{"sourcesOn":{"Desktophut":false}}""").RootElement).SourcesOn);
+        got["sources: the switches kept by a body without them"] = Node(SettingsService.Merge(saved,
+            JsonDocument.Parse("""{"volume":40}""").RootElement).SourcesOn);
         var lib = new JsonObject();
         foreach (var p in BrowseSources.All) lib[p.Name] = p.Library ?? "(its own)";
         got["sources: where each one's downloads land"] = lib;

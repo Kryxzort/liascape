@@ -2034,19 +2034,36 @@
       }
     }
   },
-  "sources: what /sources answers, auto-import off": [
+  "sources: switched on with no switch saved": {
+    "Desktophut": true,
+    "Moewalls": true,
+    "MotionBgs": true,
+    "Wallpaper Engine (Local)": true,
+    "Wallpaper Engine (Workshop)": true
+  },
+  "sources: the WE folder switched on, auto-import on": false,
+  "sources: the switches kept by a body without them": {
+    "Moewalls": false
+  },
+  "sources: the switches posted over saved ones": {
+    "Desktophut": false
+  },
+  "sources: what /sources answers, Moewalls and the Workshop switched off": [
     {
       "available": true,
       "name": "MotionBgs",
+      "onByDefault": true,
       "pageSizeHint": 30,
+      "ready": true,
       "supportsPagination": true,
       "supportsSearch": true
     },
     {
-      "available": true,
       "index": 1,
       "name": "Moewalls",
+      "onByDefault": true,
       "pageSizeHint": 30,
+      "ready": true,
       "supportsPagination": true,
       "supportsSearch": true
     },
@@ -2054,7 +2071,9 @@
       "available": true,
       "index": 2,
       "name": "Desktophut",
+      "onByDefault": true,
       "pageSizeHint": 30,
+      "ready": true,
       "supportsPagination": true,
       "supportsSearch": true
     },
@@ -2062,7 +2081,61 @@
       "available": true,
       "index": 3,
       "name": "Wallpaper Engine (Local)",
+      "onByDefault": true,
       "pageSizeHint": 30,
+      "ready": true,
+      "supportsLocalFilter": true,
+      "supportsSearch": true,
+      "supportsSorting": true
+    },
+    {
+      "index": 4,
+      "name": "Wallpaper Engine (Workshop)",
+      "onByDefault": true,
+      "pageSizeHint": 100,
+      "ready": true,
+      "supportsPagination": true,
+      "supportsSearch": true,
+      "supportsTagFilter": true
+    }
+  ],
+  "sources: what /sources answers, auto-import off": [
+    {
+      "available": true,
+      "name": "MotionBgs",
+      "onByDefault": true,
+      "pageSizeHint": 30,
+      "ready": true,
+      "supportsPagination": true,
+      "supportsSearch": true
+    },
+    {
+      "available": true,
+      "index": 1,
+      "name": "Moewalls",
+      "onByDefault": true,
+      "pageSizeHint": 30,
+      "ready": true,
+      "supportsPagination": true,
+      "supportsSearch": true
+    },
+    {
+      "available": true,
+      "index": 2,
+      "name": "Desktophut",
+      "onByDefault": true,
+      "pageSizeHint": 30,
+      "ready": true,
+      "supportsPagination": true,
+      "supportsSearch": true
+    },
+    {
+      "available": true,
+      "index": 3,
+      "name": "Wallpaper Engine (Local)",
+      "onByDefault": true,
+      "pageSizeHint": 30,
+      "ready": true,
       "supportsLocalFilter": true,
       "supportsSearch": true,
       "supportsSorting": true
@@ -2071,7 +2144,9 @@
       "available": true,
       "index": 4,
       "name": "Wallpaper Engine (Workshop)",
+      "onByDefault": true,
       "pageSizeHint": 100,
+      "ready": true,
       "supportsPagination": true,
       "supportsSearch": true,
       "supportsTagFilter": true
@@ -2081,7 +2156,9 @@
     {
       "available": true,
       "name": "MotionBgs",
+      "onByDefault": true,
       "pageSizeHint": 30,
+      "ready": true,
       "supportsPagination": true,
       "supportsSearch": true
     },
@@ -2089,7 +2166,9 @@
       "available": true,
       "index": 1,
       "name": "Moewalls",
+      "onByDefault": true,
       "pageSizeHint": 30,
+      "ready": true,
       "supportsPagination": true,
       "supportsSearch": true
     },
@@ -2097,13 +2176,16 @@
       "available": true,
       "index": 2,
       "name": "Desktophut",
+      "onByDefault": true,
       "pageSizeHint": 30,
+      "ready": true,
       "supportsPagination": true,
       "supportsSearch": true
     },
     {
       "index": 3,
       "name": "Wallpaper Engine (Local)",
+      "onByDefault": true,
       "pageSizeHint": 30,
       "supportsLocalFilter": true,
       "supportsSearch": true,
@@ -2113,7 +2195,9 @@
       "available": true,
       "index": 4,
       "name": "Wallpaper Engine (Workshop)",
+      "onByDefault": true,
       "pageSizeHint": 100,
+      "ready": true,
       "supportsPagination": true,
       "supportsSearch": true,
       "supportsTagFilter": true

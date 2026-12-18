@@ -20,8 +20,16 @@ public interface IBrowseSource
     bool SupportsLocalFilter => false; // the UI filters this source's list itself (no query to the source)
     int PageSizeHint => 30; // the placeholder cards the UI shows while a page loads
 
-    // whether the UI offers its pill under these settings
-    bool AvailableWith(AppSettings s) => true;
+    // whether the UI offers its pill under these settings: Settings' switch for it and its own condition, both. Sealed, so a
+    // source's own condition (ReadyWith) can never leave the switch out.
+    sealed bool AvailableWith(AppSettings s) => SwitchedOn(s) && ReadyWith(s);
+    // Settings' switch when the user never flipped it: on for a source that needs no setup; a source that does (a key of the
+    // user's own) starts off
+    bool OnByDefault => true;
+    // Settings' switch (AppSettings.SourcesOn, by Name; none saved = OnByDefault)
+    sealed bool SwitchedOn(AppSettings s) => s.SourcesOn.TryGetValue(Name, out var on) ? on : OnByDefault;
+    // the source's own condition, switch apart (the WE folder only while its wallpapers don't import by themselves)
+    bool ReadyWith(AppSettings s) => true;
 
     // the library folder (LibraryStore's source name) its downloads land in; null = the download takes the result's own way
     // (a Workshop item through the download mode, a local folder's item linked or copied from disk)

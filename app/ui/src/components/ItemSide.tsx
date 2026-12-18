@@ -719,7 +719,8 @@ function BaseNotice({ item, reason, closing, arrive }: { item: LibraryItem; reas
     return () => { alive = false; };
   }, [baseId, ownCopy, routeKey]);
   const oneOff = ownCopy && !!route?.route;
-  const ws = useStore((s) => s.sources.find((x) => x.supportsTagFilter && x.available)?.index ?? null);
+  // the Workshop source downloads a base whether or not Browse shows its pill (Settings' switch hides the pill only)
+  const ws = useStore((s) => s.sources.find((x) => x.supportsTagFilter && x.ready)?.index ?? null);
   const blocked = useStore((s) => (baseId ? actionBlocked(s.settings, s.steam, oneOff ? "oneOff" : "download") : null));
   const pageUrl = baseId ? steamPageUrl(baseId) : "";
   const progress = useStore((s) => (pageUrl ? s.downloads[pageUrl] : undefined));

@@ -30,6 +30,14 @@ const wireList = (s: { wsList: WsList; wsListSort: WsListSort; isWorkshop(): boo
 // offers its Preset option and a scene's Presets row only then. Guard: probe-filters filter:preset:offered, probe-steam
 // ws:presetsHidden
 export const presetsOn = (settings: Record<string, unknown> | null) => !!settings?.allowScenes;
+// API: a source Browse offers: its own condition (`ready`) and Settings' switch for it (`sourcesOn` by its name, none saved =
+// its default), read from the store's settings so a flip in Settings reaches Browse at once, with no /sources read. The
+// backend's IBrowseSource.AvailableWith is the same rule. Guard: probe-settings sources:live
+export const sourceOn = (x: Pick<Source, "name" | "onByDefault">, settings: Record<string, unknown> | null) =>
+  (settings?.sourcesOn as Record<string, boolean> | undefined)?.[x.name] ?? x.onByDefault;
+export const sourceShown = (x: Source, settings: Record<string, unknown> | null) => x.ready && sourceOn(x, settings);
+export const shownSources = (s: { sources: Source[]; settings: Record<string, unknown> | null }) =>
+  s.sources.filter((x) => sourceShown(x, s.settings));
 export const PRESET_TAG = "Preset";
 // the favourites can be read only for a signed-in account Steam hasn't rejected: otherwise the row is dimmed, a saved ✓ / ✕
 // stays (it comes back with the sign-in) but means nothing, and it can only be cleared
@@ -470,7 +478,8 @@ function keepRecent(key: string | null, r: RecentList) {
 }
 // a local set's list: nothing from /browse, and one key for every set (Browse keys its kept scroll on the set's own view)
 const NO_ITEMS: Wallpaper[] = [];
-const LOCAL_FOR = "local", HIDDEN_FOR = "hidden";
+// NONE_FOR: every source switched off (Browse says so; activeSource -1)
+const LOCAL_FOR = "local", HIDDEN_FOR = "hidden", NONE_FOR = "none";
 // grows with every change of the store's hidden cards: a resync's /hidden read that started before one is dropped (it may predate
 // a Hide that landed meanwhile)
 let hiddenGen = 0;
@@ -572,7 +581,7 @@ export const useStore = create<State>((set, get) => ({
     LS.set("activeSource", i); get().reload();
   },
   setWsList(l) {
-    const ws = get().sources.find((x) => x.supportsTagFilter && x.available);
+    const ws = shownSources(get()).find((x) => x.supportsTagFilter);
     if (!ws) return;
     const cur = get().wsList;
     // the same list again (kind + id: the pill's words and the scene aren't the list) only takes the newer pill words
@@ -754,6 +763,12 @@ export const useStore = create<State>((set, get) => ({
     // every reload reads the search as it is now: a typing pause still running has nothing left to ask, and at its end it would
     // show a list kept from before over the one a source pill or Refresh asked. Guard: probe-steam browse:pillWhileTyping
     clearTimeout(searchTimer);
+    // no source left to ask (every one switched off in Settings): Browse's empty state says so, nothing is asked
+    if (get().sources.length && get().activeSource < 0) {
+      ++browseGen;
+      set({ loading: false, page: 1, hasMore: false, wallpapers: NO_ITEMS, wsListNote: null, browseCooled: null, browseFor: NONE_FOR });
+      return;
+    }
     // a local set is the page's own: no /browse and no placeholders (hasMore false); the shown set follows the store's
     // favourites and library. Guard: probe-steam yours:noScan, yours:big
     // the Hidden row's ✓ the same: Browse shows the source's hidden cards from the store (Browse.tsx). Guard: probe-hidden hide:filter
@@ -1241,6 +1256,31 @@ useStore.subscribe((s) => {
   if (useStore.getState().wsList?.kind === "presets") st.setSource(useStore.getState().activeSource);
 });
 
+// Browse's sources follow Settings' switches live: the pills come and go from the store's settings (sourceShown), and when the
+// source Browse shows is switched off (or its own condition stops), Browse moves to the first source still shown, with no
+// reload of the page; with none left it shows none (activeSource -1, its empty state), and the first one switched back on
+// takes its place. The first read decides nothing here: readBackend picks the source then. In a microtask: a settings
+// change lands inside the caller's own set. Guard: probe-settings sources:live, sources:none
+let shownWere: string | null = null;
+useStore.subscribe((s) => {
+  if (!s.sources.length) return;
+  const shown = shownSources(s);
+  const key = shown.map((x) => x.index).join();
+  if (key === shownWere) return;
+  const first = shownWere === null;
+  shownWere = key;
+  if (first || shown.some((x) => x.index === s.activeSource)) return;
+  queueMicrotask(() => {
+    const st = useStore.getState(), to = shownSources(st)[0];
+    if (to) { if (to.index !== st.activeSource) st.setSource(to.index); return; }
+    if (st.activeSource === -1) return;
+    nextListGen();
+    useStore.setState({ activeSource: -1, browseFocus: null, wallpapers: NO_ITEMS, hasMore: false, browseFor: "", wsList: null, wsListNote: null });
+    if (useStore.getState().filterDrawer === "browse") useStore.setState({ filterDrawer: null });
+    void useStore.getState().reload();
+  });
+});
+
 // A local set starts or ends with whatever flips localSetOn(): a Yours row, a sign-in or sign-out (Favourites counts only while
 // usable), Steam turning the sign-in down, a resync, a source switch. Each flip reloads: the set itself (no request; its
 // favourites read if not yet) or the Workshop's pages again. In a microtask, and only when nothing reloaded since the flip: a
@@ -1437,10 +1477,10 @@ async function readBackend(set: Setter, get: () => State): Promise<boolean> {
   const p: Partial<State> = {};
   if (sources) {
     p.sources = sources.v;
-    if (!st.sources.length) { // first load: restore the saved source if it's still available, else the first available
+    if (!st.sources.length) { // first load: restore the saved source if it's still shown, else the first shown, else none (-1)
       const saved = LS.get<number>("activeSource", -1);
-      const avail = new Set(sources.v.filter((x) => x.available).map((x) => x.index));
-      p.activeSource = avail.has(saved) ? saved : (sources.v.find((x) => x.available)?.index ?? 0);
+      const shown = shownSources({ sources: sources.v, settings: (settings && !settingsSavePending ? settings.v : null) ?? st.settings });
+      p.activeSource = shown.some((x) => x.index === saved) ? saved : (shown[0]?.index ?? -1);
     }
   }
   if (themes) p.themes = themes.v;

@@ -3,10 +3,10 @@ import { flushSync } from "react-dom";
 import {
   X, RotateCcw, SlidersHorizontal, Repeat, VolumeX, Cpu, Palette, AlertTriangle,
   Layers, MonitorSmartphone, Download, Keyboard, Library as LibraryIcon, Wrench, Sparkles, Gauge, Volume2,
-  Film, ImagePlay, Image as ImageIcon, FolderSync, Power, Check, Info, ExternalLink,
+  Film, ImagePlay, Image as ImageIcon, FolderSync, Power, Check, Info, ExternalLink, Compass,
 } from "lucide-react";
 import { AnimatePresence, LayoutGroupContext, motion } from "framer-motion";
-import { useStore, SETTINGS_DEFAULTS } from "../store";
+import { useStore, SETTINGS_DEFAULTS, sourceOn } from "../store";
 import { api, type AutostartStatus, type FeatureHealth, type ClipQuality, type WatchedFolder } from "../api/client";
 import { useSmoothScroll } from "../hooks/useSmoothScroll";
 import { Select } from "../components/Select";
@@ -42,6 +42,31 @@ function useS() {
   const setSetting = useStore((s) => s.setSetting);
   const g = <T,>(k: string, d: T): T => (settings[k] as T) ?? d;
   return { g, set: setSetting, settings };
+}
+
+// Browse's sources, one switch each (AppSettings.SourcesOn): only a switch that differs from the source's own default is saved,
+// so a source that needs setup (a key) can start off and every other starts on. Each row's reset puts its default back. A
+// source whose own condition hides it from Browse anyway says so (the WE folder while its wallpapers import by themselves).
+// Browse follows a flip at once (store sourceShown). Guard: probe-settings sources:rows, sources:live
+function SourceRows() {
+  const { settings, set } = useS();
+  const sources = useStore((s) => s.sources);
+  const saved = (settings.sourcesOn as Record<string, boolean> | undefined) ?? {};
+  const flip = (name: string, def: boolean, on: boolean) => {
+    const next = { ...saved };
+    if (on === def) delete next[name]; else next[name] = on;
+    set("sourcesOn", next);
+  };
+  return (
+    <Section title="Browse sources" icon={<Compass size={15} />} id="sources">
+      {sources.map((x) => (
+        <Row key={x.index} label={x.name} deviated={x.name in saved && saved[x.name] !== x.onByDefault}
+          onReset={() => flip(x.name, x.onByDefault, x.onByDefault)}
+          hint={x.ready ? undefined : x.supportsLocalFilter ? "not shown in Browse while new Workshop wallpapers import by themselves, they're in your library already" : "not shown in Browse right now"}>
+          <input type="checkbox" data-source={x.name} checked={sourceOn(x, settings)} onChange={(e) => flip(x.name, x.onByDefault, e.target.checked)} /></Row>
+      ))}
+    </Section>
+  );
 }
 
 // "Transition style": the row's hint says what the CHOSEN style does (one style at a time reads easier than all three).
@@ -941,6 +966,8 @@ export const Settings = memo(function Settings() {
           }}>+ Add monitor</button>
         </Section>
       )}
+
+      <SourceRows />
 
       <Section title="Getting Workshop wallpapers" icon={<Download size={15} />} id="workshop">
         {/* two ways, one radio group; what the chosen one can't do falls back to the sign-in (under "Use the Steam app", when

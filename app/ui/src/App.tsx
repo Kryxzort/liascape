@@ -117,7 +117,8 @@ export default function App() {
       if (p.done) { s.bumpWsState(); if (p.error) s.setStatus(`Couldn't subscribe: ${p.error}`); }
     }
     else if (e.type === "wallpaper-changed") s.setPlaying(e.payload.path);
-    else if (e.type === "settings-changed") s.mergeSettings(e.payload);
+    // (a page's own save comes back with its id: skipped, a newer flip of its own may be on its way)
+    else if (e.type === "settings-changed") { const { client, ...p } = e.payload; if (client !== CLIENT_ID) s.mergeSettings(p); }
     else if (e.type === "pause-changed") useStore.getState().setWallpaperPaused(e.payload.paused);
     // liascape-player's low-VRAM hold took the wallpapers or let go: the now-playing line says so while it holds
     else if (e.type === "vram-hold") useStore.getState().setVramHold(e.payload.message);

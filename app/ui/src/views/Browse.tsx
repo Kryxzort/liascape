@@ -314,6 +314,11 @@ export const Browse = memo(function Browse({ onShowInLibrary }: { onShowInLibrar
     : wsFiltered ? { kind: "filters", text: "No Workshop wallpapers match these filters.", clear: "Clear filters", onClear: () => clearTags("workshop") }
     : { kind: "source", text: `${srcLabel} has nothing to show right now. Try again in a while.`, clear: null, onClear: () => {} };
 
+  // every source switched off in Settings (store activeSource -1): no grid to fill, the way to switch one back on.
+  // Guard: probe-settings sources:none
+  const noSource = useStore((s) => s.sources.length > 0 && s.activeSource < 0);
+  const navigate = useStore((s) => s.navigate);
+
   const shown = useLinger(focusedW ? focusedW.pageUrl : null, SIDE_CLOSE_MS, motion);
   useSideMotion("browse", shown, scrollRef, gridRef, motion); // the open / close slide and the grid's glide
   // the filter panel: docked from WF_DOCK_QUERY up, a drawer below (its toggle is the top bar's split button, App.tsx)
@@ -329,6 +334,7 @@ export const Browse = memo(function Browse({ onShowInLibrary }: { onShowInLibrar
       {/* the Hidden row's ✓ with nothing (left) to show: say so, with the way back to the list. Guard: probe-hidden hide:filter */}
       {hidOn && !sorted.length && scope && <NoMatch kind="hidden" text="Nothing hidden here. A wallpaper you hide (Hide in its sidebar) leaves the list and shows here." clear="Show the list" onClear={() => setTagState(HIDDEN_TAG, null, scope)} />}
       {empty && !hidOn && <NoMatch kind={`browse-${empty.kind}`} text={empty.text} clear={empty.clear} onClear={empty.onClear} />}
+      {noSource && <NoMatch kind="browse-noSource" text="Every source is switched off. Switch one on in Settings to browse it." clear="Open Settings" onClear={() => navigate("settings", "sources")} />}
       <WsListNote />
       <div className="grid" ref={gridRef}>
           {gridItems.map((w) => (

@@ -24,7 +24,7 @@ public sealed class WallpaperEngineService : IBrowseSource
     // filtered from each item's project.json tags (no Workshop query)
     public bool SupportsLocalFilter => true;
 
-    public bool AvailableWith(AppSettings s) => !s.AutoAddWeWallpapersToLibrary;
+    public bool ReadyWith(AppSettings s) => !s.AutoAddWeWallpapersToLibrary;
 
     public void Configure(SourceAsk ask)
     {

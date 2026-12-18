@@ -240,7 +240,7 @@ public static class ServerHost
             supportsSorting = p.SupportsSorting, supportsTagFilter = p.SupportsTagFilter,
             supportsLocalFilter = p.SupportsLocalFilter,
             pageSizeHint = p.PageSizeHint,
-            available = p.AvailableWith(s),
+            available = p.AvailableWith(s), onByDefault = p.OnByDefault, ready = p.ReadyWith(s),
         });
     }
 
@@ -580,7 +580,7 @@ public static class ServerHost
         });
         // PATCH semantics: the body's keys over the saved settings, the rest kept (SettingsService.Patch —
         // the UI posts its whole copy, a script or agent may post just {"Volume": 50}); a bad value → 400.
-        app.MapPost("/settings", (JsonElement body) =>
+        app.MapPost("/settings", (JsonElement body, HttpRequest req) =>
         {
             // phase timing: logged when the whole handler is slow (or always with LIASCAPE_PROFILE_SETTINGS=1)
             var psw = System.Diagnostics.Stopwatch.StartNew();
@@ -608,6 +608,10 @@ public static class ServerHost
             // "Play scenes" turned on: the scenes in the watched folders come in now
             if (s.AllowScenes && !prev.AllowScenes) FolderWatch.KickAll();
             Mark("backfill");
+            // Browse's sources follow Settings' switches in every open page (the saving page's id: it skips its own echo, which
+            // could land after a newer flip of its own). Guard: probe-settings sources:live
+            if (!prev.SourcesOn.OrderBy((kv) => kv.Key, StringComparer.Ordinal).SequenceEqual(s.SourcesOn.OrderBy((kv) => kv.Key, StringComparer.Ordinal)))
+                EventBus.Broadcast("settings-changed", new { sourcesOn = s.SourcesOn, client = req.Headers["X-Liascape-Client"].FirstOrDefault() });
             // the library's preview clips follow the quality, up and down, once the choice settles (off this thread)
             if (prev.VideoPreviewQuality != s.VideoPreviewQuality) ClipStore.QualityChanged(s.VideoPreviewQuality);
             // what every card shows changed: the previews made ahead of the cards follow it (planned off this thread)

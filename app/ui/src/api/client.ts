@@ -197,6 +197,10 @@ export type WsCounts = { subscriptions: number; favorites: number };
 export interface Source {
   index: number; name: string; supportsSearch: boolean; supportsPagination: boolean;
   supportsSorting: boolean; supportsTagFilter: boolean; pageSizeHint: number; available: boolean;
+  // API: Settings' switch for it (AppSettings.SourcesOn, by name) when none is saved, and whether its own condition holds
+  // (IBrowseSource.ReadyWith: the WE folder only while its auto-import is off). `available` is both with the switch saved
+  // then; the store decides from its own settings instead (store `sourceShown`), so a flip shows at once.
+  onByDefault: boolean; ready: boolean;
   // API: the UI filters this source's list itself from its items' tags / age rating (the local Wallpaper Engine folder)
   supportsLocalFilter?: boolean;
 }

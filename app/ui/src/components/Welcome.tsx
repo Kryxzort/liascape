@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { AlertTriangle, Check, Compass, Layers } from "lucide-react";
-import { useStore } from "../store";
+import { shownSources, useStore } from "../store";
 import { api } from "../api/client";
 import { Segmented } from "./Segmented";
 import { FolderFlap } from "./icons";
@@ -38,7 +38,7 @@ export function Welcome({ empty, entering, leaving }: { empty: boolean; entering
   const setSetting = useStore((s) => s.setSetting);
   const navigate = useStore((s) => s.navigate);
   const showWelcome = useStore((s) => s.showWelcome);
-  const ws = useStore((s) => s.sources.find((x) => x.supportsTagFilter && x.available) ?? null);
+  const ws = useStore((s) => shownSources(s).find((x) => x.supportsTagFilter) ?? null);
   const setSource = useStore((s) => s.setSource);
   // asked again when the folder setting changes (Settings' field): the line follows
   // a failed ask says so, with Retry (`asks` asks again)

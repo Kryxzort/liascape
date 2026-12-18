@@ -668,6 +668,143 @@ app.whenReady().then(async () => {
       return v;
     });
 
+    // Browse sources: a switch per source (AppSettings.SourcesOn, only the flips saved), Browse following it at once
+    const SOURCES = ["MotionBgs", "Moewalls", "Desktophut", "Wallpaper Engine (Local)", "Wallpaper Engine (Workshop)"];
+    const srcRows = () => js(`const sec = document.querySelector('.settings [data-section="sources"]'); if (!sec) return null;
+      return { title: sec.querySelector("h3")?.textContent.trim(), rows: [...sec.querySelectorAll(".srow")].map((r) => { const c = r.querySelector("input[type=checkbox]"), cs = c && getComputedStyle(c);
+        return { label: window.__x.label(r), tag: r.tagName, themed: cs ? cs.appearance === "none" && cs.width === "18px" : false, checked: c?.checked,
+          reset: !!r.querySelector(".s-reset"), hint: r.querySelector(".shint")?.textContent ?? "" }; }) }`);
+    const srcRow = async (label) => (await srcRows())?.rows.find((r) => r.label === label);
+    const srcClick = async (label, what = ".slabel") => {
+      const p = await js(`const r = [...document.querySelectorAll('.settings [data-section="sources"] .srow')].find((x) => window.__x.label(x) === ${J(label)});
+        return await window.__x.show(r?.querySelector(${J(what)}))`);
+      if (!p) throw new Error(`no ${what} on the "${label}" source row`);
+      await clickAt(p.x, p.y);
+    };
+    const pills = () => js(`return { all: [...document.querySelectorAll(".pill-strip .pill")].map((p) => p.textContent.trim()),
+      active: document.querySelector(".pill-strip .pill.active")?.textContent.trim() ?? null }`);
+    const sameJ = (a, b) => J(Object.entries(a ?? {}).sort()) === J(Object.entries(b ?? {}).sort());
+    // the page's own reads of /sources and whether it loaded again (a marker set on the window survives no reload)
+    const watchPage = () => js(`window.__srcMark = 1; window.__sourcesRead = 0; const of = window.fetch.bind(window);
+      window.fetch = (u, o) => { if (/\\/sources(\\?|$)/.test(String(u))) window.__sourcesRead++; return of(u, o); }; return true`);
+    const pageState = () => js(`return { mark: window.__srcMark === 1, sourcesRead: window.__sourcesRead }`);
+
+    await cell("sources:rows — Browse sources: one whole-row themed checkbox per source, all on with nothing saved; a click saves only that flip, the reset takes it back; pictures", async () => {
+      const v = [];
+      try {
+        await setSettings({ SettingsLevel: "basic", SourcesOn: {}, AutoAddWeWallpapersToLibrary: true });
+        await load();
+        const s = await srcRows();
+        if (!s) return ["no Browse sources section at Basic"];
+        if (s.title !== "Browse sources") v.push(`the section is titled ${J(s.title)}`);
+        if (J(s.rows.map((r) => r.label)) !== J(SOURCES)) v.push(`rows ${J(s.rows.map((r) => r.label))}, want one per source in pill order ${J(SOURCES)}`);
+        for (const r of s.rows) {
+          if (r.tag !== "LABEL" || !r.themed) v.push(`"${r.label}" isn't a whole-row themed checkbox (${J(r)})`);
+          if (!r.checked) v.push(`"${r.label}" unticked with nothing saved (every source here needs no setup: on)`);
+          if (r.reset) v.push(`"${r.label}" shows a reset with nothing saved`);
+        }
+        // the WE folder is out of Browse while its wallpapers import by themselves: its row says so, the switch still on
+        const local = s.rows.find((r) => r.label === SOURCES[3]);
+        if (!local?.hint) v.push("the WE folder's row has no hint while auto-import hides it from Browse");
+        if (s.rows.filter((r) => r.hint).length !== 1) v.push(`hints on rows other than the WE folder's: ${J(s.rows.filter((r) => r.hint).map((r) => r.label))}`);
+        // the section in view first, measured again before each picture (a row's click scrolls it): a box below the
+        // window's edge has no size
+        await js(`document.querySelector('.settings [data-section="sources"]').scrollIntoView({ block: "center" }); await window.__x.sleep(500); return true`);
+        const rectOf = () => js(`const b = document.querySelector('.settings [data-section="sources"]').getBoundingClientRect();
+          return { x: Math.round(b.x), y: Math.max(0, Math.round(b.y)), width: Math.round(b.width), height: Math.round(Math.min(b.height, innerHeight - Math.max(0, b.y))) }`);
+        await mv(5, 5, 300);
+        let rect = await rectOf();
+        await shot("sources-rows", rect);
+        await srcClick("Moewalls");
+        if (!(await waitFor(async () => sameJ(await field("sourcesOn"), { Moewalls: false }), SAVE_MS))) v.push(`the click saved sourcesOn ${J(await field("sourcesOn"))}, want only {"Moewalls":false}`);
+        const off = await srcRow("Moewalls");
+        if (off?.checked) v.push("Moewalls still ticked after the click");
+        if (!off?.reset) v.push("no reset on the switched-off row");
+        const p = await js(`const r = [...document.querySelectorAll('.settings [data-section="sources"] .srow')].find((x) => window.__x.label(x) === "Desktophut");
+          return await window.__x.show(r.querySelector("input[type=checkbox]"))`);
+        await mv(p.x, p.y, 400);
+        rect = await rectOf();
+        await shot("sources-rows-off-hover", rect);
+        await js(`document.documentElement.classList.add("no-glow"); return true`); await sleep(300);
+        await shot("sources-rows-noglow", rect);
+        await js(`document.documentElement.classList.remove("no-glow"); document.documentElement.classList.add("bg-live"); return true`); await sleep(300);
+        await shot("sources-rows-bglive", rect);
+        await js(`document.documentElement.classList.remove("bg-live"); return true`);
+        await mv(5, 5, 200);
+        await srcClick("Moewalls", ".s-reset");
+        if (!(await waitFor(async () => sameJ(await field("sourcesOn"), {}), SAVE_MS))) v.push(`the reset left sourcesOn ${J(await field("sourcesOn"))}, want none saved`);
+        if (!(await srcRow("Moewalls"))?.checked) v.push("Moewalls unticked after its reset");
+      } finally { await setSettings({ SourcesOn: {}, SettingsLevel: "standard" }); }
+      return v;
+    });
+
+    await cell("sources:live — a source switched off leaves Browse at once (its own Settings row, or a save from outside while Browse shows), Browse moves to the first still on; no reload, no /sources read", async () => {
+      const v = [];
+      try {
+        await setSettings({ SettingsLevel: "standard", SourcesOn: {}, AutoAddWeWallpapersToLibrary: true });
+        await load();
+        await watchPage();
+        await js(`await window.__x.tab("Browse"); [...document.querySelectorAll(".pill-strip .pill")].find((p) => p.textContent.trim() === "Moewalls")?.click(); return true`);
+        if (!(await waitFor(async () => (await pills()).active === "Moewalls", 3000))) return [`Moewalls never became Browse's source (${J(await pills())}) — proved nothing`];
+        // the page's own switch: Settings' row, then straight back to Browse (before the save lands: nothing waits on it)
+        await js(`await window.__x.tab("Settings"); return true`);
+        await srcClick("Moewalls");
+        await js(`[...document.querySelectorAll(".tab")].find((t) => t.textContent.trim() === "Browse")?.click(); return true`);
+        await sleep(150);
+        let p = await pills();
+        if (p.all.includes("Moewalls")) v.push(`Moewalls still a pill right after its switch went off (${J(p)})`);
+        if (p.active !== "MotionBgs") v.push(`Browse shows ${J(p.active)} after its source went off, want the first still on, MotionBgs`);
+        if (!(await waitFor(async () => sameJ(await field("sourcesOn"), { Moewalls: false }), SAVE_MS))) v.push(`saved sourcesOn ${J(await field("sourcesOn"))}`);
+        // from outside (a save another page or a script makes) while Browse shows: its pill goes and Browse moves on
+        await setSettings({ SourcesOn: { Moewalls: false, MotionBgs: false } });
+        if (!(await waitFor(async () => { const q = await pills(); return !q.all.includes("MotionBgs") && q.active === "Desktophut"; }, 3000)))
+          v.push(`a save from outside: Browse shows ${J(await pills())}, want MotionBgs gone and Desktophut shown`);
+        await setSettings({ SourcesOn: {} });
+        if (!(await waitFor(async () => { const q = await pills(); return q.all.includes("MotionBgs") && q.all.includes("Moewalls"); }, 3000)))
+          v.push(`switched back on, the pills don't come back: ${J(await pills())}`);
+        p = await pills();
+        if (p.active !== "Desktophut") v.push(`a source switched back on moved Browse off the one it shows (${J(p)})`);
+        const st = await pageState();
+        if (!st.mark) v.push("the page loaded again");
+        if (st.sourcesRead) v.push(`the page read /sources ${st.sourcesRead}× for a switch (the store's settings decide)`);
+      } finally { await setSettings({ SourcesOn: {} }); }
+      return v;
+    });
+
+    await cell("sources:none — every source switched off: Browse says so in place of the grid, Open Settings leads to the rows; one switched back on fills it again; picture", async () => {
+      const v = [];
+      try {
+        await setSettings({ SettingsLevel: "standard", SourcesOn: {}, AutoAddWeWallpapersToLibrary: true });
+        await load();
+        await js(`await window.__x.tab("Browse"); return true`);
+        if (!(await waitFor(async () => (await pills()).all.length > 0, 3000))) return ["Browse shows no pill with every source on — proved nothing"];
+        await setSettings({ SourcesOn: Object.fromEntries(SOURCES.map((n) => [n, false])) });
+        const none = () => js(`const n = document.querySelector('[data-wf-none="browse-noSource"]');
+          return { shown: !!n && n.getClientRects().length > 0, text: n?.textContent ?? "", pills: document.querySelectorAll(".pill-strip .pill").length,
+            cards: document.querySelectorAll(".br-scroll .grid > *").length, empties: [...document.querySelectorAll("[data-wf-none]")].map((x) => x.dataset.wfNone),
+            refresh: !!document.querySelector('.pills [aria-label="Refresh"]') }`);
+        if (!(await waitFor(async () => (await none()).shown, 3000))) return [`no empty state with every source off (${J(await none())})`];
+        await sleep(500);
+        const n = await none();
+        if (!/switched off/i.test(n.text)) v.push(`the empty state reads ${J(n.text)}`);
+        if (n.pills) v.push(`${n.pills} pills with every source off`);
+        if (n.refresh) v.push("a Refresh with nothing to refresh");
+        if (n.cards) v.push(`${n.cards} cards or placeholders under the empty state`);
+        if (n.empties.length !== 1) v.push(`more than one empty state: ${J(n.empties)}`);
+        await shot("sources-none", { x: 0, y: 0, width: 1280, height: 600 });
+        await js(`document.querySelector('[data-wf-none="browse-noSource"] button')?.click(); return true`);
+        if (!(await waitFor(() => js(`const s = document.querySelector('.settings [data-section="sources"]'); if (!s) return false;
+          const r = s.getBoundingClientRect(); return r.top >= 0 && r.top < innerHeight / 2`), 4000))) v.push("Open Settings didn't bring the Browse sources rows into view");
+        await setSettings({ SourcesOn: { Desktophut: true, ...Object.fromEntries(SOURCES.filter((x) => x !== "Desktophut").map((x) => [x, false])) } });
+        await sleep(300);
+        await js(`await window.__x.tab("Browse"); return true`);
+        if (!(await waitFor(async () => { const q = await pills(); return J(q.all) === J(["Desktophut"]) && q.active === "Desktophut"; }, 3000)))
+          v.push(`one switched back on: Browse shows ${J(await pills())}, want Desktophut alone and shown`);
+        if ((await none()).shown) v.push("the empty state stays with a source back on");
+      } finally { await setSettings({ SourcesOn: {} }); }
+      return v;
+    });
+
     await cell("preview:monitors — removing a scene monitor saves sceneMonitors without it", async () => {
       const v = [];
       const names = async () => ((await field("sceneMonitors")) ?? []).map((m) => m.name ?? m.Name);

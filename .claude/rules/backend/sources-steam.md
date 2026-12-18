@@ -31,6 +31,11 @@ works (sessions, the one-off and preset-base routes, the favourites cache, the t
   `Library`): a new trait, setting or download folder becomes a member there, never a check of which source it is in
   `ServerHost` or a route. A website's page form and name for an import from a link live on its source too
   (`WebSource.Links`, `Label`), never in a table of their own. Guard: scraper-selftest "sources: …".
+- Settings' switch per source (`AppSettings.SourcesOn`, by `Name`) saves only a flip from the source's `OnByDefault` (true
+  for one that needs no setup, false for one that needs a key), and `AvailableWith` (sealed) is that switch and the
+  source's own `ReadyWith`. `/sources` lists every source in pill order (requests name one by that index) with
+  `available`, `onByDefault` and `ready`; the UI decides from its own settings (`app/ui/src/store/index.ts` `sourceShown`).
+  Guard: scraper-selftest "sources: what /sources answers, Moewalls and the Workshop switched off", probe-settings `sources:live`.
 - A Workshop download keeps its own way (`Library` null: the download mode, the one-off, the Steam to-do, a preset's
   base, `/download`'s refusals before anything reaches Steam), in `AppOps.DownloadAsync` and `WorkshopDownloader`.
 

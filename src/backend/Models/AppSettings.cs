@@ -209,6 +209,11 @@ public class AppSettings
     // on by default: Workshop subscriptions live in the library (the Library's Delete of one is Unsubscribe; the Browse
     // sidebar's Download under the "subscribe" mode is Subscribe); a file that says false keeps false
     public bool AutoAddWeWallpapersToLibrary { get; set; } = true;
+    // Settings' switch per Browse source, by the source's Name (IBrowseSource.SwitchedOn): only the ones the user flipped;
+    // a source not named takes its own default (OnByDefault), so a keyed source added later starts off without a value
+    // here. A null in the file reads as none.
+    private Dictionary<string, bool> _sourcesOn = new();
+    public Dictionary<string, bool> SourcesOn { get => _sourcesOn; set => _sourcesOn = value ?? new(); }
     public bool IsPlaylistBarCollapsed { get; set; } = false;
     // UI: "Start with your desktop": Liascape's own XDG autostart entry running `liascape restore` (Helpers/Autostart.cs),
     // written or removed live by /settings
