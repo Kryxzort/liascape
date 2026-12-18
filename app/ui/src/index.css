@@ -1663,6 +1663,12 @@ input[type=range]:focus-visible { outline: none; }
 :root.no-motion :is(.card:hover:not(.focused), .dl, .dl-btn, .btn:active, .st-use) { transform: none; }
 :root.no-motion .dl-btn:active { scale: none; }
 :root.no-motion .card { transition: box-shadow .2s ease; }
+/* their transform transitions go too, as the Settings row's: a card, button or Download bar hovered or pressed when the
+   setting flips would glide from its lifted / squeezed transform to none; the fades, glow and colour keep theirs. Guard: the
+   nightly motion-off judge (no matrix cell holds the pointer over one while the toggle flips) */
+:root.no-motion .dl { transition: opacity .15s; }
+:root.no-motion .dl-btn { transition: opacity .15s ease, filter .2s; }
+:root.no-motion .btn { transition: box-shadow .2s, background .15s; }
 :root.no-motion .ns-btn::before { transform: none; }
 /* loops stand still: the undo / confirm buttons glow without pulsing */
 :root.no-motion .glow-pulse::after { animation: none; opacity: .5; } /* the pulse's middle, held */
