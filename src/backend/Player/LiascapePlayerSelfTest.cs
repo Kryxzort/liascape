@@ -41,6 +41,7 @@ public static class LiascapePlayerSelfTest
             StartupGraceAssertions(fails);
             StartArgsAssertions(fails);
             RendererLatchAssertions(fails);
+            UnheardPlaySwitchAssertions(fails);
             VramHelloRaceAssertions(fails);
             if (fails.Count == 0) QueueDepthAssertions(fails);
             if (fails.Count == 0) VramCapRaceAssertions(fails);
@@ -2063,6 +2064,91 @@ public static class LiascapePlayerSelfTest
             catch { }
         }
         public void Dispose() { try { _l.Dispose(); } catch { } try { File.Delete(Path); } catch { } }
+    }
+
+    // ---- a Play's switch that went out unheard keeps the restart's announcement ---------------------------------
+    // A Play that starts the player waits ≤ 1 s for the event subscription (LiascapePlayerMedia.Ready). One that went out
+    // without it can't count on its `transition.started` reaching the pages, so the restart's announcement of what plays
+    // must not be held back for it (the pressed Play's "Starting" would stay until its 60 s backstop). A fake player here
+    // answers every request and acks the subscription, or never does.
+    private sealed class PlayAnswerPlayer : IDisposable
+    {
+        private readonly Socket _l;
+        public string Path { get; }
+        public PlayAnswerPlayer(string path, bool ackSubscribe)
+        {
+            Path = path;
+            _l = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+            _l.Bind(new UnixDomainSocketEndPoint(path));
+            _l.Listen(16);
+            new Thread(() =>
+            {
+                while (true)
+                {
+                    Socket c;
+                    try { c = _l.Accept(); } catch { return; }
+                    new Thread(() => Serve(c, ackSubscribe)) { IsBackground = true }.Start();
+                }
+            }) { IsBackground = true }.Start();
+        }
+        private static void Serve(Socket c, bool ackSubscribe)
+        {
+            try
+            {
+                using var ns = new NetworkStream(c, ownsSocket: true);
+                using var rd = new StreamReader(ns);
+                string? line;
+                while ((line = rd.ReadLine()) != null)
+                {
+                    using var doc = JsonDocument.Parse(line);
+                    var idEl = doc.RootElement.GetProperty("id");
+                    var cmd = doc.RootElement.GetProperty("cmd").GetString();
+                    if (cmd == "subscribe" && !ackSubscribe) continue; // a player whose loop hasn't got to it yet
+                    var id = idEl.ValueKind == JsonValueKind.String ? JsonSerializer.Serialize(idEl.GetString()) : idEl.GetRawText();
+                    // pid 1: a process that exists and is no liascape-player (never signalled, never "out of date")
+                    var result = cmd switch
+                    {
+                        "hello" => "{\"pid\":1,\"capabilities\":[]}",
+                        "program.play" => "{\"corr\":\"tr-1\",\"path\":\"/a.mp4\"}",
+                        "get" => "{\"value\":\"name:T\"}",
+                        _ => "{}",
+                    };
+                    ns.Write(System.Text.Encoding.UTF8.GetBytes($"{{\"id\":{id},\"ok\":true,\"result\":{result}}}\n"));
+                }
+            }
+            catch { }
+        }
+        public void Dispose() { try { _l.Dispose(); } catch { } try { File.Delete(Path); } catch { } }
+    }
+
+    private static void UnheardPlaySwitchAssertions(List<string> fails)
+    {
+        var tmp = Path.Combine("/tmp", $"lsp-unheard-{Environment.ProcessId}");
+        Directory.CreateDirectory(tmp);
+        var spec = LiascapePlayerProgram.BuildSpec([Path.Combine(tmp, "a.mp4"), Path.Combine(tmp, "b.mp4")], new AppSettings(), null,
+            shuffle: false, intervalSeconds: 30, advance: false, key: "name:T");
+        try
+        {
+            // unheard first: each fake's client counts its own Generation from 1, and a heard switch remembers its 1
+            foreach (var heard in new[] { false, true })
+            {
+                using var fake = new PlayAnswerPlayer(Path.Combine(tmp, heard ? "h.sock" : "u.sock"), ackSubscribe: heard);
+                var client = new LiascapePlayerClient(fake.Path) { AutoSpawn = false };
+                LiascapePlayerClient.Shared = client;
+                var load = LiascapePlayerProgram.Load(spec, "start", 0, keepPause: false);
+                if (!load.Wait(15_000)) { fails.Add($"unheard switch: the Play's load never finished (subscription {(heard ? "acked" : "never acked")})"); continue; }
+                if (load.Result != null) { fails.Add($"unheard switch: the Play's load failed — {load.Result} — proved nothing"); continue; }
+                bool held = LiascapePlayerProgram.SwitchedOn(client.Generation);
+                if (heard && !held) fails.Add("unheard switch: a Play's switch that went out heard doesn't hold the restart's announcement back — proved nothing");
+                if (!heard && held) fails.Add("unheard switch: a Play's switch that went out before the event subscription held the restart's announcement back (its start is never heard: \"Starting\" would stay)");
+                client.StopEvents();
+            }
+        }
+        finally
+        {
+            LiascapePlayerClient.ResetShared();
+            try { Directory.Delete(tmp, true); } catch { }
+        }
     }
 
     private static void VramHelloRaceAssertions(List<string> fails)

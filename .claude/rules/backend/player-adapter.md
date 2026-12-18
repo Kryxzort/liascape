@@ -61,8 +61,9 @@ and `Player/PlayerStatus.cs` says where its binary is and why nothing or no scen
 - Subscribe only to the kinds consumed (`LiascapePlayerClient.Topics`); never `source.` as a whole (it streams `source.position`).
 - Listen before switching: `Ready` wakes the event thread out of its reconnect backoff and waits ≤ 1 s for the
   subscription, or a player a Play just started switches unheard and no page learns what plays; a restart's
-  `AnnounceShownAfterRestart` stays quiet once that Play's switch went out (`LiascapePlayerProgram.SwitchedOn`). Guard:
-  probe-plbar `bar:playCold`.
+  `AnnounceShownAfterRestart` stays quiet once that Play's switch went out heard (`LiascapePlayerProgram.SwitchedOn`;
+  one sent after the wait ran out announces as before, or "Starting" stays). Guards: probe-plbar `bar:playCold`,
+  self-test `UnheardPlaySwitchAssertions`.
 - `WaitCorr` checks the outcome map first (the event can beat the reply) and polls `logs {corr}` every 2 s as a safety net.
 - Our latest switch failing → re-broadcast `wallpaper-changed` with the real current path. Matrix `apply:broken`.
 - Every `transition.started` → broadcast `wallpaper-changed` with the event's `b.path`, from the event thread: `/current` names B only from then, so a page that loaded after `/apply`'s announcement learns it here. Matrix `load:afterApply:wsEarly`.
