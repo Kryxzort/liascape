@@ -2,17 +2,20 @@
 # Run one of the player's timing tests once the machine is quiet: nextest's run-wrapper for the tests that judge wall-clock
 # pacing (src/player/.config/nextest.toml lists them). On a busy machine they fail for the machine, so each waits until
 # fewer than LIASCAPE_QUIET_BUSY cores are busy (measured over a LIASCAPE_QUIET_WINDOW-second look at /proc/stat, not the
-# 1-minute load average), at most LIASCAPE_QUIET_WAIT seconds. Still busy then:
+# 1-minute load average) and the drive holding / is busy less than LIASCAPE_QUIET_DISK_BUSY % of that look (its io_ticks
+# in /proc/diskstats), at most LIASCAPE_QUIET_WAIT seconds. Still busy then:
 #  - under scripts/test-player.sh (LIASCAPE_LOAD_SKIPS=<file>) the test is skipped for load and recorded there; that run says
 #    so in its summary and isn't a pass. A test whose first try failed is never skipped on its retry: it fails.
 #  - under a bare `cargo nextest run`, which would report a skip as a pass, it runs anyway.
 # Others starting work during the run (a build, a player, a decoder in another suite) breaks it as surely, so a run is also
-# measured: the cores busy over its whole length minus what its own processes used. A test that FAILED while that was at
-# or above the quiet bound is recorded as skipped for load (same file, same summary), never as a failure: its timing proves
+# measured: the cores busy over its whole length minus what its own processes used, and the disk's share. A test that
+# FAILED while either was at or above its quiet bound is recorded as skipped for load (same file, same summary), never as a failure: its timing proves
 # nothing. One that passed passed.
 #   bash scripts/when-quiet.sh <test binary> <args…>
 #   LIASCAPE_PROC_STAT=<file>: instead of /proc/stat (tests)    LIASCAPE_QUIET_BUSY=<cores>    LIASCAPE_QUIET_WINDOW=<s>
 #   LIASCAPE_QUIET_CORES=<n>: the machine's core count (tests, with LIASCAPE_PROC_STAT)
+#   LIASCAPE_PROC_DISKSTATS=<file>: instead of /proc/diskstats (tests)    LIASCAPE_QUIET_DISK=<name>: the drive (tests)
+#   LIASCAPE_QUIET_DISK_BUSY=<percent>
 # The wait is well under nextest's slow-timeout (300 s), which counts it.      Guard: scripts/test-when-quiet.sh
 # Measured on 24 cores, one run per cell, the four tests under load generators of ours with nothing else running:
 #   nothing: all pass (also at a stale 1-minute load of 20-38 left by a burner that had just stopped: the load average lags)
@@ -31,42 +34,61 @@
 # below the first failure. What runs out is memory bandwidth, not cores, so elsewhere the quarter is a proportion, not a
 # measurement.
 # Disk IO, partial (docs/TODO.md has the rest): N writers of 512 MB files (O_DIRECT, random data) on /'s drive, beside a
-# desktop keeping ~7 cores busy itself; the gate reads iowait as idle, so it sees the writers' own CPU only:
+# desktop keeping ~7 cores busy itself; iowait counts as idle, so the cores showed only the writers' own CPU:
 #   ioN: 2 writers (1.4 GB/s; gate 9.2 busy, 1.0 iowait): align_end passed 1 of 1, then the drive went 74 → 84 °C in
 #   16 s and the series stopped. 3, 4, 5 writers unmeasured: at full speed the drive overheats before a run ends.
+# So the gate reads the disk itself: the share of the look the drive holding / had IO in flight (io_ticks; for a partition,
+# its whole drive, which also covers a filesystem over two partitions of it). Not iowait: the kernel books it only on a
+# CPU that is idle with a task blocked on IO, so on many cores a few blocked writers are a sliver of the total, a writer
+# whose writes go through the page cache never blocks, and one that blocks moves between CPUs. The bound, 50 %: an idle
+# desktop reads 0-11 % on the drive measured (io_ticks rounds a jiffy with any IO up to a whole one), one writer at full
+# speed ~100 %; with what IO does to the tests unmeasured (above), half holds back sustained writes (a copy, a build, a
+# download) and not a desktop's flushes.
 # the cores the "cpu " line of /proc/stat sums: every online one, not nproc's (it counts only those this process may use)
 n=${LIASCAPE_QUIET_CORES:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 8)}
 max=${LIASCAPE_QUIET_BUSY:-$(( n / 4 > 2 ? n / 4 : 2 ))} wait=${LIASCAPE_QUIET_WAIT:-120} win=${LIASCAPE_QUIET_WINDOW:-2}
+dmax=${LIASCAPE_QUIET_DISK_BUSY:-50} hz=$(getconf CLK_TCK 2>/dev/null || echo 100)
 test="${NEXTEST_BINARY_ID:-?} ${NEXTEST_TEST_NAME:-?}"
-stat_file=${LIASCAPE_PROC_STAT:-/proc/stat}
-# busy and total jiffies of all cores (iowait counts as idle)
-sample() { awk '/^cpu / { b = $2 + $3 + $4 + $7 + $8 + $9; print b, b + $5 + $6 }' "$stat_file"; }
-# cores busy between two samples, less own CPU seconds: <busy0> <total0> <busy1> <total1> [own]
-cores() { awk -v n="$n" -v own="${5:-0}" -v hz="$(getconf CLK_TCK 2>/dev/null || echo 100)" -v b0="$1" -v t0="$2" -v b1="$3" -v t1="$4" \
-  'BEGIN { c = t1 > t0 ? n * ((b1 - b0) - own * hz) / (t1 - t0) : 0; printf "%.1f", c < 0 ? 0 : c }'; }
-look() { read -r b0 t0 < <(sample); sleep "$win"; read -r b1 t1 < <(sample); cores "$b0" "$t0" "$b1" "$t1"; }
-over() { awk -v c="$1" -v m="$max" 'BEGIN { exit !(c >= m) }'; }
+stat_file=${LIASCAPE_PROC_STAT:-/proc/stat} disk_file=${LIASCAPE_PROC_DISKSTATS:-/proc/diskstats}
+if [ -n "${LIASCAPE_QUIET_DISK+x}" ]; then disk=$LIASCAPE_QUIET_DISK
+else
+  src=$(findmnt -no SOURCE / 2>/dev/null); src=${src%%\[*}   # btrfs adds [/subvolume]
+  disk=$(basename "$(readlink -f "$src" 2>/dev/null)")
+  [ -e "/sys/class/block/$disk/partition" ] && disk=$(basename "$(readlink -f "/sys/class/block/$disk/..")")
+fi
+# busy and total jiffies of all cores (iowait counts as idle), the disk's busy ms (0 for one not found: it holds nothing)
+sample() { awk '/^cpu / { b = $2 + $3 + $4 + $7 + $8 + $9; print b, b + $5 + $6; exit }' "$stat_file"
+  awk -v d="$disk" '$3 == d { io = $13 } END { print io + 0 }' "$disk_file" 2>/dev/null || echo 0; }
+read2() { { read -r "$1" "$2"; read -r "$3"; } < <(sample); }
+# cores busy and the disk's busy percentage between two samples, the cores less own CPU seconds:
+# <busy0> <total0> <io0> <busy1> <total1> <io1> [own]; the elapsed time is the cores' own clock (total jiffies / n)
+cores() { awk -v n="$n" -v own="${7:-0}" -v hz="$hz" -v b0="$1" -v t0="$2" -v i0="$3" -v b1="$4" -v t1="$5" -v i1="$6" \
+  'BEGIN { c = t1 > t0 ? n * ((b1 - b0) - own * hz) / (t1 - t0) : 0; d = t1 > t0 ? 100 * (i1 - i0) * hz * n / (1000 * (t1 - t0)) : 0
+    printf "%.1f cores busy, disk %d %%", (c < 0 ? 0 : c), (d < 0 ? 0 : (d > 100 ? 100 : d)) }'; }
+look() { read2 b0 t0 i0; sleep "$win"; read2 b1 t1 i1; cores "$b0" "$t0" "$i0" "$b1" "$t1" "$i1"; }
+over() { awk -v c="${1%% *}" -v d="$(sed 's/.*disk \([0-9]*\) %.*/\1/' <<<"$1")" -v m="$max" -v dm="$dmax" 'BEGIN { exit !(c >= m || d >= dm) }'; }
+bound="quiet is below $max cores and $dmax % disk"
 while busy=$(look); over "$busy"; do
   if [ "$SECONDS" -lt "$wait" ]; then continue; fi
   if [ "${NEXTEST_ATTEMPT:-1}" -gt 1 ]; then
-    echo "when-quiet: it failed, and the machine ($busy cores busy, quiet is below $max) is too busy to run it again" >&2; exit 1
+    echo "when-quiet: it failed, and the machine ($busy; $bound) is too busy to run it again" >&2; exit 1
   elif [ -n "${LIASCAPE_LOAD_SKIPS:-}" ]; then
-    printf '%s\t%s cores busy after %s s\n' "$test" "$busy" "$SECONDS" >> "$LIASCAPE_LOAD_SKIPS" && exit 0
+    printf '%s\t%s after %s s\n' "$test" "$busy" "$SECONDS" >> "$LIASCAPE_LOAD_SKIPS" && exit 0
     echo "when-quiet: the machine is busy and the skip couldn't be recorded in $LIASCAPE_LOAD_SKIPS" >&2; exit 1
   fi
-  echo "when-quiet: the machine is busy ($busy cores, quiet is below $max) after $SECONDS s: running anyway, its timing proves nothing" >&2; break
+  echo "when-quiet: the machine is busy ($busy; $bound) after $SECONDS s: running anyway, its timing proves nothing" >&2; break
 done
-read -r rb0 rt0 < <(sample); t_start=$SECONDS
+read2 rb0 rt0 ri0; t_start=$SECONDS
 "$@"; rc=$?
 [ "$rc" = 0 ] && exit 0
 # failed: was it the machine? cores busy over the run, less this run's own processes' CPU (the children it waited for)
-read -r rb1 rt1 < <(sample)
+read2 rb1 rt1 ri1
 # `times` in this shell: in a $(…) subshell it reads the subshell's own, always 0
 tf=$(mktemp); times > "$tf"
 own=$(tail -n 1 "$tf" | awk '{ for (i = 1; i <= 2; i++) { split($i, a, /[ms]/); s += a[1] * 60 + a[2] } print s }'); rm -f "$tf"
-others=$(cores "$rb0" "$rt0" "$rb1" "$rt1" "$own")
+others=$(cores "$rb0" "$rt0" "$ri0" "$rb1" "$rt1" "$ri1" "$own")
 # a retry's failure is a failure, whatever the machine did: its first try failed too
 if over "$others" && [ -n "${LIASCAPE_LOAD_SKIPS:-}" ] && [ "${NEXTEST_ATTEMPT:-1}" -le 1 ]; then
-  printf '%s\tfailed while others used %s cores over its %s s (quiet is below %s)\n' "$test" "$others" "$((SECONDS - t_start))" "$max" >> "$LIASCAPE_LOAD_SKIPS" && exit 0
+  printf '%s\tfailed while others used %s over its %s s (%s)\n' "$test" "${others/ busy/}" "$((SECONDS - t_start))" "$bound" >> "$LIASCAPE_LOAD_SKIPS" && exit 0
 fi
 exit "$rc"
