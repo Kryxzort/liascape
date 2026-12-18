@@ -576,10 +576,18 @@ const modal = () => page(`const m = document.querySelector("[data-steam-pw-modal
     submit: m.querySelector("[data-steam-pw-submit]")?.textContent.trim() ?? null, titles: m.querySelectorAll("[title]").length };`);
 const calls = () => js(`window.__st.calls`);
 async function waitFor(fn, ms = 3000) { const t0 = Date.now(); let v; while (Date.now() - t0 < ms) { v = await fn(); if (v) return v; await sleep(60); } return v; }
-// click what a cell drives only once it is in the page (a loaded machine renders it late); never a bare querySelector(...).click(),
-// whose failure ("reading 'click'" of null) names nothing. A selector that never appears fails the cell by name.
+// drawn as a user sees it: laid out (it and every ancestor display-ed), visible, and not at opacity 0 (`full`: at opacity 1, its ancestors'
+// multiplied in, so a half-faded control or one mid-fade never counts). checkVisibility alone passes any opacity above 0.
+// In-page source, prepended to the code that asks.
+const DRAWN = `const drawn = (e, full) => { if (!e) return false; const r = e.getBoundingClientRect();
+  if (!(r.width > 0 && r.height > 0) || !e.checkVisibility({ opacityProperty: true, visibilityProperty: true, contentVisibilityAuto: true })) return false;
+  let o = 1; for (let n = e; n; n = n.parentElement) o *= parseFloat(getComputedStyle(n).opacity);
+  return full ? o > 0.999 : o > 0; };`;
+// click what a cell drives only once the page draws it (a loaded machine renders it late; .click() alone works on a display:none
+// control no user could reach); never a bare querySelector(...).click(), whose failure ("reading 'click'" of null) names nothing.
+// A selector that never appears drawn fails the cell by name. Guard: probe-steam probe:clickSel:hidden
 async function clickSel(sel, ms = 4000) {
-  if (!(await waitFor(() => js(`!!document.querySelector(${J(sel)})`), ms))) throw new Error(`${sel} never appeared in ${ms} ms, so it couldn't be clicked`);
+  if (!(await waitFor(() => page(`${DRAWN} return drawn(document.querySelector(${J(sel)}));`), ms))) throw new Error(`${sel} never appeared drawn (laid out, visible) in ${ms} ms, so it couldn't be clicked`);
   await page(`document.querySelector(${J(sel)})?.click();`);
 }
 
@@ -637,6 +645,26 @@ app.whenReady().then(async () => {
     await setSettings({ workshopDownloadMode: "subscribe", autoAddWeWallpapersToLibrary: false, morphs: true, glows: true });
     await win.loadURL(withToken(U + "/")); await sleep(500);
 
+    // the click helper does what a user can: a control that isn't drawn (it or an ancestor display:none, visibility:hidden or
+    // opacity 0) is never clicked, a drawn one is, once. Guard: probe-steam probe:clickSel:hidden
+    await cell("probe:clickSel:hidden", async () => {
+      const v = [];
+      await page(`window.__hc = {}; const host = document.createElement("div"); host.id = "__hc-host";
+        host.style.cssText = "position:fixed;left:10px;top:10px;z-index:99999";
+        const mk = (id, wrap) => host.insertAdjacentHTML("beforeend", '<div style="' + wrap + '"><button id="' + id + '" style="width:40px;height:20px" onclick="window.__hc[this.id] = (window.__hc[this.id] || 0) + 1">x</button></div>');
+        mk("hc-none", "display:none"); mk("hc-vis", "visibility:hidden"); mk("hc-op0", "opacity:0"); mk("hc-shown", "");
+        document.body.append(host);`);
+      for (const id of ["hc-none", "hc-vis", "hc-op0"]) {
+        let threw = false; try { await clickSel(`#${id}`, 500); } catch { threw = true; }
+        if (!threw) v.push(`#${id}: clickSel didn't refuse a control the user can't see`);
+        if (await js(`window.__hc[${J(id)}] || 0`)) v.push(`#${id}: it was clicked though not drawn`);
+      }
+      try { await clickSel(`#hc-shown`, 500); } catch (e) { v.push(`a drawn control wasn't clicked: ${e.message}`); }
+      const n = await js(`window.__hc["hc-shown"] || 0`);
+      if (n !== 1) v.push(`the drawn control was clicked ${n} times (want 1)`);
+      await page(`document.getElementById("__hc-host")?.remove(); delete window.__hc;`);
+      return v;
+    });
     await cell("steam:row:signedOut", async () => {
       const v = []; await load(SIGNED_OUT); await tab("Settings");
       const r = await steamRow(); console.log(`        ${J(r)}`);
@@ -970,8 +998,8 @@ app.whenReady().then(async () => {
       // several window sizes (cards, and so the button's position, land on fractional pixels at some sizes; a small window
       // can hide it)
       const sizes = (E.LIASCAPE_DLC_SIZES || "1000x800,1920x1080,1600x900").split(",").map((x) => x.split("x").map(Number));
-      // the card's button as the page shows it: laid out and drawn (it and its ancestors visible and not at opacity 0, its .15 s hover fade done), not merely in the DOM
-      const btnShown = () => page(`const b = ${btnSel}; if (!b) return false; const r = b.getBoundingClientRect(); return r.width > 0 && r.height > 0 && b.checkVisibility({ opacityProperty: true, visibilityProperty: true, contentVisibilityAuto: true }) && b.getAnimations().every((a) => a.playState !== "running");`);
+      // the card's button as the page shows it: laid out and drawn (it and its ancestors visible, at an effective opacity of 1, its .15 s hover fade done), not merely in the DOM
+      const btnShown = () => page(`${DRAWN} const b = ${btnSel}; return drawn(b, true) && b.getAnimations().every((a) => a.playState !== "running");`);
       for (const [W0, H0] of sizes) {
         win.setContentSize(W0, H0); await sleep(900);
         if (!(await waitFor(() => page(`return document.querySelectorAll(".scroll:not(.lib-scroll) .card:not(.skel-card):not([data-leaving]) .dl-btn").length > 0;`), 4000))) { v.push(`${W0}x${H0}: no card with a download button after the resize`); continue; }
