@@ -122,9 +122,11 @@ async function run() {
 // starting state on screen → the player's `transition.scheduled` (B created), B's `source.ready` (its first frame), the
 // effect's `transition.started` (B on screen: the player's event log through the window's own socket) → the page's
 // `wallpaper-changed` → the bar's ring on the new item (the frame it shows in). Each run starts from `--from`: `single` (a
-// wallpaper not in the playlist applied, the default), `playlist` (the playlist playing, moved on by one) or `cold` (the
-// player quit). --runs N (5), --order shuffle|sequential (the bar's own when not given). Main-thread time between the marks
-// comes from the trace (`play:*` time stamps).
+// wallpaper not in the playlist applied, the default), `playlist` (the playlist playing, moved on by one) or `cold` (that
+// wallpaper applied, then the player quit: the Play starts it again; adds the backend's spawn, the new player's
+// `player.started` and its restored wallpaper's first frame). `startingOff`: the button's "Starting" ending. --runs N (5),
+// --order shuffle|sequential (the bar's own when not given). Main-thread time between the marks comes from the trace
+// (`play:*` time stamps).
 const playOut = [];
 async function playRun() {
   if (port === 9222 || process.argv.includes("--owner")) throw new Error("play changes what plays: the agent window only");
@@ -180,7 +182,11 @@ async function playRun() {
     // the state the press starts from
     if (from === "single") { if (!outside) throw new Error("no video outside the playlist to start from"); await must("/apply", { path: outside }); await sleep(2500); }
     else if (from === "playlist") { await must("/playlist/play", { paths: bar.videoPaths, settings: bar.settings }); await sleep(2500); await must("/next", {}); await sleep(2500); }
-    else if (from === "cold") { // no answer to quit is fine when the player is already down; one still answering is not cold
+    else if (from === "cold") { // a wallpaper outside the playlist showing, then the player quit: the Play starts it again,
+      // which brings that wallpaper back first (--restore), then switches to the playlist (else the restored program would
+      // only resume what it showed: no switch to time). No answer to quit is fine when the player is already down; one
+      // still answering is not cold.
+      if (outside) { await must("/apply", { path: outside }); await sleep(2500); }
       if (!ctl("quit") && ctl("state")) throw new Error("setup: the player is up and didn't answer quit"); await sleep(1500); }
     await ev(`(() => { const pb = window.__pb; for (const k of Object.keys(pb)) if (k !== "key" && k !== "starting") delete pb[k];
       pb.key = document.querySelector(".pl-item.playing")?.dataset.key ?? null; performance.clearResourceTimings(); })()`);
@@ -206,12 +212,18 @@ async function playRun() {
     // the backend's stall breaker (a player that didn't answer within 300 ms: requests fail fast, a Play waits it out) since
     // the run's setup began: its adapter log's local-time stamps
     const day = new Date(t0); const at = (hms) => { const [h, m, s] = hms.split(":"); const d = new Date(day); d.setHours(+h, +m, 0, 0); return d.getTime() + Math.round(+s * 1000); };
-    let breaker = 0; try { for (const l of fs.readFileSync(`${S}/home/.cache/liascape/liascape-player-adapter.log`, "utf8").split("\n")) {
-      const m = /^\[liascape-player (\d+:\d+:[\d.]+)\] no reply to/.exec(l); if (m && at(m[1]) >= t0 - 6000 && at(m[1]) <= Date.now()) breaker++; } } catch { /* no log */ }
+    // and a cold run's restart: the backend's spawn (`started …`), the new player's `player.started` (its socket answers
+    // from then) and its restored wallpaper's first frame (a `source.ready` before B's)
+    let breaker = 0, spawned = null; try { for (const l of fs.readFileSync(`${S}/home/.cache/liascape/liascape-player-adapter.log`, "utf8").split("\n")) {
+      const m = /^\[liascape-player (\d+:\d+:[\d.]+)\] (no reply to|started `)/.exec(l); if (!m || at(m[1]) < t0 - 6000 || at(m[1]) > Date.now()) continue;
+      if (m[2] === "no reply to") breaker++; else if (at(m[1]) >= t0 - 50 && spawned == null) spawned = at(m[1]); } } catch { /* no log */ }
+    const pStarted = from === "cold" ? ctl("logs", { kind_prefix: "player.started", limit: 20 })?.events?.find((e) => tw(e) >= t0) : null;
+    const restored = from === "cold" ? srcs.find((e) => tw(e) >= t0 && (!sched || e.id !== sched.to)) : null;
     playOut.push({ run: r, from, switched: pb.key !== ring0, down: rel(wall(pb.down)), click: rel(wall(pb.click)), postSent: rel(wall(pb.postStart)),
       postReply: rel(wall(pb.postEnd)), startingShown: rel(wall(pb.startOnFrame)), scheduled: sched ? rel(tw(sched)) : null,
       bReady: ready ? rel(tw(ready)) : null, started: started ? rel(tw(started)) : null, ring: rel(wall(pb.ring)), ringShown: rel(wall(pb.ringFrame)),
-      startingOff: rel(wall(pb.startOff)), items: bar.videoPaths.length, bKind: bItem ? (bItem.isScene ? "scene" : /\.(png|jpe?g|webp|bmp)$/i.test(bItem.videoPath) ? "image" : "video") : null, bRes: bItem?.resolution ?? null, breaker });
+      startingOff: rel(wall(pb.startOff)), items: bar.videoPaths.length, bKind: bItem ? (bItem.isScene ? "scene" : /\.(png|jpe?g|webp|bmp)$/i.test(bItem.videoPath) ? "image" : "video") : null, bRes: bItem?.resolution ?? null, breaker,
+      ...(from === "cold" ? { spawned: rel(spawned), playerStarted: pStarted ? rel(tw(pStarted)) : null, restoredReady: restored ? rel(tw(restored)) : null } : {}) });
   }
 }
 
@@ -347,7 +359,7 @@ if (scen === "play") {
     return { ms: Math.round(t.reduce((a, x) => a + x, 0) / 1000), longest: t.length ? +(Math.max(...t) / 1000).toFixed(1) : 0 }; });
   playOut.forEach((p, i) => { p.mainBusy = busy[i]?.ms ?? null; p.longestTask = busy[i]?.longest ?? null; });
   const med = (k) => { const v = playOut.filter((p) => p.switched).map((p) => p[k]).filter((x) => x != null).sort((a, b) => a - b); return v.length ? v[Math.floor(v.length / 2)] : null; };
-  playRes = { runs: playOut, median: Object.fromEntries(["click", "postSent", "postReply", "startingShown", "scheduled", "bReady", "started", "ring", "ringShown", "mainBusy", "longestTask"].map((k) => [k, med(k)])) };
+  playRes = { runs: playOut, median: Object.fromEntries(["click", "postSent", "postReply", "startingShown", "spawned", "playerStarted", "restoredReady", "scheduled", "bReady", "started", "ring", "ringShown", "startingOff", "mainBusy", "longestTask"].map((k) => [k, med(k)])) };
 }
 console.log(JSON.stringify({ scen, err, ...(browseOut ? { browse: browseOut } : {}), ...(playRes ? { play: playRes } : {}), wallS: +wall.toFixed(1), frames: states, frameMs: scen === "libscroll" ? frameTimes() : undefined, mainThreadMs: ms, tasks: tasks.length, profile, displayHz: hz, budgetHz, budgetMs: +budget.toFixed(2), overBudget: tasks.filter((d) => d > budget).length, over2Frames: tasks.filter((d) => d > 2 * budget).length, over16ms: tasks.filter((d) => d > 16).length,
   over50ms: tasks.filter((d) => d > 50).length, worstMs: tasks.slice(0, 5).map((d) => +d.toFixed(1)), layouts: lay.length,

@@ -13,6 +13,9 @@
 //                    back here), until the wallpaper plays; nothing resizes or moves; refused, it ends with the reason said;
 //                    motion off it only fades; glow / no-glow, bg-live
 //   bar:playResume   Play over what it resumes (no switch, no `program.current`): the state still ends, at once
+//   bar:playCold     Play while the player isn't running (the backend starts it again): the bar shows the playlist's item
+//                    when it plays, and "Starting" holds until then, never ending on the restarted player's word about
+//                    what it brought back
 // The dock cells (bar:gap … bar:sweepCost, bar:shape) run at Thumbnail shape Square, then again as `<cell>:wide` at
 // Widescreen; their magnification thresholds are fractions of the item's measured full magnification.
 // Real input events (webContents.sendInputEvent), not synthetic DOM events: :hover and the wheel listener see them as a user's.
@@ -20,6 +23,7 @@
 const { app, BrowserWindow } = require("electron");
 const { cellGate } = require("./thermal-gate"); // each cell waits while the system SSD is hot (test-ui-matrix.sh). Guard: scripts/test-lock-thermal.sh
 const fs = require("fs");
+const cp = require("child_process");
 const path = require("path");
 
 const E = process.env;
@@ -559,6 +563,41 @@ app.whenReady().then(async () => {
         console.log(`        a resume Play's state ended after ${ms} ms`);
         if (ms === null) v.push("a Play that resumes what plays leaves the button Starting");
         if (now !== K[2]) v.push(`the Play switched to ${now} — proved nothing`);
+        return v;
+      } finally { await post("/stop"); }
+    });
+
+    // A Play while the player isn't running (gone a few seconds: the backend's event connection is in its reconnect
+    // backoff): the backend starts it again (with what it showed: --restore) and listens before it switches, so the bar
+    // learns the playlist's item when it plays; "Starting" holds until then, never ending on the restarted player's
+    // word about the wallpaper it brought back.
+    await cell("bar:playCold", async () => {
+      const v = [];
+      try {
+        await open();
+        await post("/apply", { path: K[2] });
+        if (await until(async () => (await plays()) === K[2], 8000) === null) return ["the third item never played — proved nothing"];
+        await sleep(800);
+        cp.spawnSync(E.LIASCAPE_PLAYER_BIN, ["ctl", "--timeout-ms", "3000", "quit"], { env: { ...E }, timeout: 8000 });
+        await sleep(3000);
+        if (cp.spawnSync(E.LIASCAPE_PLAYER_BIN, ["ctl", "--timeout-ms", "500", "hello"], { env: { ...E }, timeout: 4000 }).status === 0)
+          return ["the player still answers after quit — proved nothing"];
+        // per frame from the press: [ms, Starting on, the ringed item's index]
+        const f = await page(`const b = document.querySelector(".play-btn"), frames = [], t0 = performance.now(); b.click();
+          const at = () => [...document.querySelectorAll(".pl-item")].findIndex((e) => e.classList.contains("playing"));
+          await new Promise((res) => { const s = () => { const t = performance.now() - t0; frames.push([Math.round(t), b.getAttribute("aria-busy") === "true", at()]);
+            if (t < 8000 && !(frames.at(-1)[2] === 0 && !frames.at(-1)[1])) requestAnimationFrame(s); else res(); }; requestAnimationFrame(s); });
+          return frames;`);
+        const ring = f.find((x) => x[2] === 0), off = f.find((x, i) => i > 0 && !x[1] && f[i - 1][1]);
+        console.log(`        the ring on the first item after ${ring?.[0] ?? "-"} ms; Starting ended after ${off?.[0] ?? "-"} ms`);
+        if (!f.some((x) => x[1])) return [...v, "the press showed no Starting — proved nothing"];
+        if (!ring) {
+          const now = await plays(), seen = [...new Set(f.map((x) => x[2]))];
+          if (now !== K[0]) return [...v, `the first item never played after a cold Play (${now} plays) — proved nothing`];
+          return [...v, `the first item plays, but the bar never showed it in ${f.at(-1)[0]} ms (rings seen: ${seen})`];
+        }
+        if (!off) v.push("the first item plays and the button still says Starting");
+        else if (off[0] < ring[0]) v.push(`"Starting" ended ${ring[0] - off[0]} ms before the first item played (the ring still on item ${off[2]})`);
         return v;
       } finally { await post("/stop"); }
     });

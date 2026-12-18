@@ -300,15 +300,21 @@ sandbox_args() {
       --bind "$S/tmp" /tmp --bind "$S/rt" "/run/user/$(id -u)"
       --bind "$H/.config/liascape" "$OCFG" --bind "$H/.local/share/liascape" "$ODATA" --bind "$H/.cache/liascape" "$OCACHE")
 }
-# $1 = role (pid file, log), rest = the command; runs detached from this shell (setsid), pid = the sandboxed process
+# $1 = role (pid file, log), rest = the command; runs detached from this shell (setsid), pid = the sandboxed process.
+# JOIN_USERNS=<pid>: the sandbox joins that process's user namespace instead of making its own (bwrap --userns). The
+# backend joins the player's: across two sandboxes' namespaces it can't read the player's /proc/<pid>/exe and cmdline,
+# so it loses the player's `serve` arguments, and a player it starts again (a Play while none runs) came up as a plain
+# `serve` looking for a Wayland display it doesn't have.
 in_sandbox() {
   local role=$1; shift
+  local ns=() nsf=/dev/null
+  if [ -n "${JOIN_USERNS:-}" ]; then ns=(--userns 9); nsf=/proc/$JOIN_USERNS/ns/user; fi
   : >"$RUN/$role.raw"
   env -u WAYLAND_DISPLAY -u DISPLAY -u HYPRLAND_INSTANCE_SIGNATURE -u SWAYSOCK -u PULSE_SERVER -u PULSE_SINK \
     -u PIPEWIRE_REMOTE -u PIPEWIRE_RUNTIME_DIR -u LIASCAPE_PLAYER_SOCKET -u LIASCAPE_UI_DIR -u LIASCAPE_BACKEND \
     "$MARK" XDG_RUNTIME_DIR="/run/user/$(id -u)" XDG_STATE_HOME="$H/.local/state" XDG_CACHE_HOME="$H/.cache" \
     DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent LD_LIBRARY_PATH=/run/opengl-driver/lib \
-    setsid bwrap "${BW[@]}" -- bash -c 'echo $$ >"$0"; exec "$@"' "$RUN/$role.raw" "$@" </dev/null >"$LOG/$role.log" 2>&1 &
+    setsid bwrap "${ns[@]}" "${BW[@]}" -- bash -c 'echo $$ >"$0"; exec 9<&-; exec "$@"' "$RUN/$role.raw" "$@" 9<"$nsf" </dev/null >"$LOG/$role.log" 2>&1 &
   wait_for 50 test -s "$RUN/$role.raw" || die "$role didn't start (log: $LOG/$role.log)"
   record "$role" "$(cat "$RUN/$role.raw")"
 }
@@ -361,7 +367,7 @@ up() {
   # backend: the dev topology (no UI of its own), the agent Vite as its allowed origin, Steam secrets in a private file;
   # with UI=dist it serves the built UI itself, same-origin
   local uidir=(); [ "$UI" = dist ] && uidir=(LIASCAPE_UI_DIR="$ROOT/app/ui/dist")
-  in_sandbox backend env DOTNET_ROOT="$dr" DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 LIASCAPE_PORT="$BPORT" "${uidir[@]}" \
+  JOIN_USERNS=$(role_pid player) in_sandbox backend env DOTNET_ROOT="$dr" DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 LIASCAPE_PORT="$BPORT" "${uidir[@]}" \
     LIASCAPE_SECRETS=file LIASCAPE_DEV_ORIGINS="http://localhost:$VPORT,http://127.0.0.1:$VPORT" \
     LIASCAPE_PLAYER_BIN="$PLAYER" LIASCAPE_SCENE_WORKER_BIN="${PLAYER%/*}/liascape-scene-worker" \
     LIASCAPE_TRANSITIONS_DIR="$ROOT/transitions" "$S/backend/liascape-backend" serve
@@ -452,7 +458,8 @@ down_quiet() {
   [ -s "$RUN/cdp.port" ] && : >"$RUN/cdp.port" # the CDP helpers' "is it up" (an empty file = down)
   step "compositor stop"; compositor_down; step_done
   stop_role backend 100
-  if [ -n "$(role_pid player)" ]; then env XDG_RUNTIME_DIR="$S/rt" "$PLAYER" ctl --timeout-ms 1000 quit >/dev/null 2>&1 || true; fi
+  # the player `up` started, or one the backend started again since (a Play while none ran: not the recorded role)
+  env XDG_RUNTIME_DIR="$S/rt" "$PLAYER" ctl --timeout-ms 1000 quit >/dev/null 2>&1 || true
   stop_role player 50
   stop_role vite 50
   # whatever they started (scene workers, ffmpeg, a daemon the backend detached, Chromium's helpers)

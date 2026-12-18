@@ -1099,11 +1099,16 @@ public sealed class LiascapePlayerClient
 
     private readonly object _evLock = new();
 
+    // Wakes the event thread out of its reconnect backoff (EventLoop): a player that has been gone a while leaves it
+    // sleeping up to 5 s between tries, and one started again meanwhile (a Play while none ran) would switch before
+    // anyone listens: its `transition.started` lost, the pages never told what plays. Guard: probe-plbar bar:playCold
+    private readonly ManualResetEventSlim _evWake = new(false);
+
     public void StartEvents()
     {
         lock (_evLock)
         {
-            if (_evThread is { IsAlive: true }) return;
+            if (_evThread is { IsAlive: true }) { if (!_subscribed.IsSet) _evWake.Set(); return; }
             _evStop = false;
             _evThread = new Thread(EventLoop) { IsBackground = true, Name = "liascape-player-events" };
             _evThread.Start();
@@ -1116,6 +1121,7 @@ public sealed class LiascapePlayerClient
     public void StopEvents()
     {
         _evStop = true;
+        _evWake.Set();
         try { _evSock?.Shutdown(SocketShutdown.Both); } catch { }
     }
 
@@ -1164,7 +1170,8 @@ public sealed class LiascapePlayerClient
             _evSock = null;
             _capsKnown = false; // the player went away (the request connection learns it only at its next call)
             if (_evStop) break;
-            Thread.Sleep(backoff);
+            _evWake.Wait(backoff);
+            _evWake.Reset();
             backoff = Math.Min(backoff * 2, 5000);
         }
     }

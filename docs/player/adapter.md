@@ -7,7 +7,9 @@ targeting, pause, rotation, scenes, auto-mute): `.claude/rules/backend/player-ad
 ## The client (`LiascapePlayerClient`)
 
 - One persistent request connection (serialized; reconnects after any error; a stale reply is skipped by `id`) and
-  one subscribed event connection, reconnecting with backoff 250 ms → 5 s, subscribed only to `Topics`.
+  one subscribed event connection, reconnecting with backoff 250 ms → 5 s, subscribed only to `Topics`. A switch or
+  program load (`LiascapePlayerMedia.Ready`) wakes it out of that backoff and waits ≤ 1 s for its subscription, so a
+  player just started by a Play is listened to before it switches.
 - **Two pids from `hello`:** `PlayerPid` = the compositor (what every source and stream-ownership question is about),
   `SupervisorPid` = `hello.supervisor_pid` (null unsupervised). `Generation` bumps when `PlayerPid` changes (corr ids
   restart at `tr-1`); a new pid under the same supervisor is logged with `hello.restart`'s fields before `Restarted`

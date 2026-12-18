@@ -137,6 +137,10 @@ public static class LiascapePlayerProgram
     private static readonly object _lock = new();
     private static bool _known;            // the mirror was seeded for this player process (`_gen`)
     private static int _gen = -1;
+    // the player process (its Generation) a Play's `program.play` last started a switch on: its `transition.started`
+    // announces what plays, so a restart's own announcement stays out of its way (LiascapePlayerMedia.AnnounceShownAfterRestart)
+    private static volatile int _switchedOn = -1;
+    internal static bool SwitchedOn(int generation) => _switchedOn == generation;
     private static bool _exists;           // prog:main exists in the player
     private static string? _path;          // what it plays (its last `program.current`)
     private static int _index = -1;
@@ -358,6 +362,7 @@ public static class LiascapePlayerProgram
             if (from == "index") args["index"] = Math.Max(0, index);
             var res = client.Call("program.play", args);
             switching = Str(res, "corr").Length > 0;
+            if (switching) _switchedOn = client.Generation;
             LiascapePlayerClient.Log($"program: {(exists ? "reloaded" : "loaded")} {spec.Items.Count} items ({spec.Key}, {spec.Mode}, {spec.Order}), play {from}"
                 + (from == "index" ? $" {index}" : "") + $" → {Path.GetFileName(Str(res, "path"))}"
                 + (res.TryGetProperty("resumed", out var r) && r.ValueKind == JsonValueKind.True ? " (resumed)" : ""));

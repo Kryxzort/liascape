@@ -2,7 +2,8 @@
 # Hermetic latency check of the Settings page's hot paths on liascape-player, with a library the
 # size of a real one (300 items, every one loudness-measured, NormalizeAudio on): a no-op POST /settings
 # (what every debounced slider save costs), /preview {global:true} (the slider's live drag preview), and Play of that
-# whole library as a playlist (the press → the player's switch).
+# whole library as a playlist (the press → the player's switch), and that Play while the player isn't running (the
+# press → B on screen across the player's start).
 # A no-op /settings must stay cheap: a loudness backfill that scans the whole library on the request thread,
 # parsing index.json per item, costs ~150–550 ms a save.
 #
@@ -10,7 +11,9 @@
 # player socket), a private `liascape-player serve --headless --clock real --ao null`, its own backend port;
 # never touches another backend, the real library or the real player. Everything is stopped on exit.
 #
-# Usage: scripts/test-settings-latency.sh [--no-build]   (env N = library size, default 300; LIASCAPE_LAT_DLL = another backend build)
+# Usage: scripts/test-settings-latency.sh [--no-build]   (env N = library size, default 300; LIASCAPE_LAT_DLL = another backend build,
+#   LIASCAPE_LAT_PLAYER = another player build, LIASCAPE_LAT_OUTPUTS = the headless outputs, default 640x360@60,
+#   LIASCAPE_LAT_COLD_STOPPED=1 = the cold Play finds nothing to restore: the wallpaper stopped before the quit)
 #   LIASCAPE_KEEP_TMP=1 keeps the temp folder; a failed run keeps only its logs / screenshots and prints where (last line).
 # Needs: dotnet (or DOTNET=…), ffmpeg, jq, curl, python3. Last line `RESULT pass=N fail=M`, exit 0 = pass.
 set -u
@@ -23,7 +26,7 @@ BUILD=1; [ "${1:-}" = "--no-build" ] && BUILD=0
 DOTNET=${DOTNET:-$(command -v dotnet || true)}
 [ -n "$DOTNET" ] || { echo "dotnet not found — set DOTNET=/path/to/dotnet"; exit 2; }
 for t in ffmpeg jq curl python3; do command -v $t >/dev/null || { echo "missing: $t"; exit 2; }; done
-B=$ROOT/src/player/target/debug/liascape-player
+B=${LIASCAPE_LAT_PLAYER:-$ROOT/src/player/target/debug/liascape-player}   # LIASCAPE_LAT_PLAYER: another player build (the release one)
 DLL=${LIASCAPE_LAT_DLL:-$ROOT/src/backend/bin/Debug/net10.0/liascape-backend.dll}   # LIASCAPE_LAT_DLL: another build (an older one, for a RED run)
 if [ $BUILD = 1 ]; then
   (cd "$ROOT" && env -u LD_LIBRARY_PATH cargo build -q --manifest-path src/player/Cargo.toml) || { echo "cargo build failed"; exit 2; }
@@ -96,7 +99,7 @@ cat > "$XDG_CONFIG_HOME/liascape/settings.json" <<EOF
 {"NoAudio":false,"Volume":100,"Speed":1,"NormalizeAudio":true,"AutoMute":false,
  "GlobalTransitionEnabled":false}
 EOF
-(cd /tmp && exec "$B" serve --headless --outputs 640x360@60 --clock real --ao null > "$T/serve.log" 2>&1) & SP=$!
+(cd /tmp && exec "$B" serve --headless --outputs "${LIASCAPE_LAT_OUTPUTS:-640x360@60}" --clock real --ao null > "$T/serve.log" 2>&1) & SP=$!
 for _ in $(seq 1 50); do ctl hello >/dev/null 2>&1 && break; sleep 0.1; done
 "$DOTNET" "$DLL" serve > "$T/backend.log" 2>&1 & BP=$!
 for _ in $(seq 1 150); do [ -s "$XDG_CONFIG_HOME/liascape/serve.port" ] && break; sleep 0.1; done
@@ -152,6 +155,37 @@ done
 med=$(echo "$ms" | median); echo "     press → transition.scheduled ms:$ms (the reply's:$reply)"
 [ -n "$med" ] && [ "$med" -lt 150 ] && ok "a $N-item Play reaches the player in ${med} ms (median, < 150)" \
   || bad "a $N-item Play reaches the player in ${med:-?} ms (median, want < 150)"
+echo "== a Play while the player isn't running (cold: the backend starts it again, $N items)"
+# A single wallpaper showing, the player quit, then the bar's Play: the backend starts the player with its own arguments +
+# --restore (the wallpaper comes back first), loads the program and switches to the playlist. Timed per mark from the
+# press: the new player's `player.started`, the switch's `transition.scheduled` (B created), B's first frame
+# (`source.ready`), its effect's `transition.started` (B on screen). Each player's event log starts with it.
+ev_at() { ctl logs "{\"kind_prefix\":\"$1\",\"limit\":10000}" 2>/dev/null | jq "[.events[]? | select($2) | $EV_MS][0] // empty" 2>/dev/null; }
+csp=""; csch=""; crdy=""; cstr=""
+for i in $(seq 0 3); do
+  curl -sf -m 10 -X POST -H 'Content-Type: application/json' -d "{\"path\":\"$I0\"}" "$U/apply" >/dev/null; sleep 1.5
+  [ -n "${LIASCAPE_LAT_COLD_STOPPED:-}" ] && ctl stop >/dev/null 2>&1 && sleep 0.5
+  ctl quit >/dev/null 2>&1
+  for _ in $(seq 1 50); do ctl hello >/dev/null 2>&1 || break; sleep 0.1; done
+  sleep 0.5
+  t0=$(date +%s%3N)
+  post_ms /playlist/play "$PLAY" >/dev/null
+  tst=""; for _ in $(seq 1 100); do tst=$(ev_at transition.started 'true'); [ -n "$tst" ] && break; sleep 0.05; done
+  [ -n "$tst" ] || { bad "cold Play $i: no switch reached the screen within 5 s"; continue; }
+  tsp=$(ev_at player.started 'true')
+  sched=$(ctl logs '{"kind_prefix":"transition.scheduled","limit":10000}' | jq -c '[.events[] | select(.align == "now")][0] // empty')
+  tsch=$(jq "$EV_MS" <<<"$sched"); to=$(jq -r .to <<<"$sched")
+  trdy=$(ev_at source.ready ".id == \"$to\"")
+  [ "$i" = 0 ] && continue   # warm (JIT, the first spawn)
+  csp="$csp $((tsp - t0))"; csch="$csch $((tsch - t0))"; crdy="$crdy $((trdy - t0))"; cstr="$cstr $((tst - t0))"
+done
+echo "     press → player.started ms:$csp"
+echo "     press → transition.scheduled ms:$csch"
+echo "     press → B's first frame ms:$crdy"
+echo "     press → transition.started ms:$cstr"
+med=$(echo "$cstr" | median)
+[ -n "$med" ] && [ "$med" -lt 1500 ] && ok "a cold $N-item Play puts B on screen in ${med} ms (median, < 1500)" \
+  || bad "a cold $N-item Play puts B on screen in ${med:-?} ms (median, want < 1500)"
 echo "== no real network"
 rn=$(lp_real_network "$T")
 [ -z "$rn" ] && ok "no call to a real server (none refused, no Steam session)" \

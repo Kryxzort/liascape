@@ -35,12 +35,21 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
          `scripts/test-backend-stop.sh`. `src/player/tests/scene.rs`: an earlier GPU sample can excuse later frame loss.
        - Quiet-disk gate (`scripts/when-quiet.sh`): a timing test's own disk activity counts as other work's; name the
          disk cells' guards.
-36. [ ] (owner) The playlist's Play still feels slow, in your own window: the bar's Play now shows "Starting" within a
-       frame of the press, and a Play of a library-sized playlist reaches the player in ~50 ms, not ~3 s. Both were measured
-       in a private window over a copy of the library (`node scripts/bench-live-ui.mjs play`: Vite dev and built UI, shuffle,
-       from a single wallpaper and from a playing playlist). Left: the owner's own window, playlist and monitors, and a Play
-       while the player isn't running (the bench's cold runs timed no switch: the player's event log restarts with it). A
-       real scene's load is item 1.
+36. [ ] (owner) The playlist's Play still feels slow, in your own window. A Play while the player isn't running now keeps
+       "Starting" until the playlist's item shows, and the bar learns that item (before, "Starting" ended ~300 ms early,
+       and when the player had been gone a few seconds the bar never heard what played: probe-plbar `bar:playCold`).
+       Measured in a private window (1080p outputs, the release player, videos; `node scripts/bench-live-ui.mjs play
+       --from single|playlist|cold`, `scripts/test-settings-latency.sh`): the bar rings the new item ~310 ms after the press
+       from a single wallpaper, ~455–620 ms from a playing playlist and ~740 ms from a stopped player. Left:
+       - The owner's own window, playlist and monitors: how it feels.
+       - The cold Play's two costs, each a design call. The player's start takes ~235–290 ms from the spawn to its first
+         answer: two execs of the binary (~55 ms), EGL (~100 ms) and the render worker's three lanes one after another
+         (~107 ms). The wallpaper it restores opens beside the Play's item and is thrown away at the switch: that item's
+         first frame comes 135 ms after the switch with nothing restored, 250 ms with it. Options: a `serve` flag that
+         restores the state but not the shown wallpaper, passed when a switch follows (a Resume-mode Play of the same
+         playlist would then reopen its item instead of keeping its position); the render worker's extra lanes started in
+         the background.
+       - A real scene's load is item 1.
 4. [ ] (owner) Browse feels slow: the rest, now that the card pictures wait on neither the resolver nor each other
        (`scripts/test-card-pictures.sh`, matrix `browse:gifAfterStill`), a search's way back and a search made again
        show the list kept from lately (probe-steam `browse:recent`) and the placeholders ask nothing in a search's typing

@@ -755,9 +755,12 @@ public static class LiascapePlayerMedia
     // resumes its item without a `transition.started`, so nothing else would correct that page. Skipped when a switch of
     // ours was requested since the restart (the reconcile's own cut, or a click): its start or failure announces it, and
     // /current may still name A here. Guard: matrix load:duringRestart
+    // Skipped too when a Play's program switch went out on this player (the restart was that Play's own start): its start
+    // announces B, and this answer, A or nothing, would end the pressed Play's "Starting" before B shows. Guard:
+    // probe-plbar bar:playCold
     private static void AnnounceShownAfterRestart()
     {
-        if (PlayerHelper.OnWallpaperChanged == null || _intent?.Corr != null) return;
+        if (PlayerHelper.OnWallpaperChanged == null || _intent?.Corr != null || LiascapePlayerProgram.SwitchedOn(C.Generation)) return;
         PlayerHelper.AnnounceWallpaper(CurrentPathOrLast());
     }
 
@@ -1173,6 +1176,10 @@ public static class LiascapePlayerMedia
         // Guard: scripts/test-liascape-player-adapter.sh § "a rebuilt player binary" ("…not mid-transition")
         if (client.StaleReason() is string why && !Switching(client)) client.UpgradeInPlace(why);
         client.StartEvents();
+        // a player just started (a Play or an apply while none ran): listen before anything switches, or its
+        // `transition.started` goes by unheard and no page learns what plays. Subscribed already = no wait.
+        // Guard: probe-plbar bar:playCold
+        client.WaitSubscribed(1000);
         // VideoScale is a layer property; (re)assert it so a hotplugged output or a restarted player
         // matches. item 6: QuickMs — a plain property set, not worth the 2000 ms default.
         client.TryCall("set", new Dictionary<string, object?> { ["path"] = "lay:*:main.fit", ["value"] = Fit(s) }, LiascapePlayerClient.QuickMs);
