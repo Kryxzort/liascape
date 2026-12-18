@@ -303,10 +303,14 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        player and fix it.
 
 ## Ready-to-do backlog (owner, 2026-11-16: next after Queued; each gets a short brainstorm before it starts)
-53. [ ] **Multi-monitor management** (per-monitor wallpapers, user-facing; started): UI assignment, per-output
-       rotation, which monitor actions target, `/current` + preview per output, `--restore`, hotplug defaults, and which
-       screens are heard (v1 "First screen" / "All screens", later a sound priority list). Design (top-bar screen
-       carousel, follow All, per-screen popover): `docs/superpowers/specs/2026-11-17-multi-monitor-design.md`; plan:
+53. [ ] **Multi-monitor management** (per-monitor wallpapers, user-facing; started): the player's output groups,
+       "Don't use this screen" and programs on a group are built, and the backend's screen setups (`screens.json`,
+       identity by serial / make + model + connector) exist but nothing reads them yet. Left: the plan's Tasks 5–13 —
+       discovering screens on the player and keeping their groups, apply on one screen, per-screen playlists,
+       per-screen settings live and which screens are heard (v1 "First screen" / "All screens", later a sound priority
+       list), `--screen` and the keybind reach, then the UI (status line out of the top bar, the top-bar screen
+       carousel, the playlist bar and now playing per screen, the per-screen popover and arrangement). Design:
+       `docs/superpowers/specs/2026-11-17-multi-monitor-design.md`; plan:
        `docs/superpowers/plans/2026-11-17-multi-monitor-v1.md`. Once outputs differ, a looping A shared on `align:end`
        must re-anchor its cached boundary (`target_end`) after a speed change at the next wrap. The quick switcher's
        Enter then plays on the screen it opened on, by the spec's "Keybinds act on" rule (today: every screen,
@@ -316,6 +320,10 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       `WorkshopTags.Unplayable` and the Browse type filter. The same web player serves Lively's web wallpapers (next).
 
 ## On a real desktop session (not hermetic)
+- [ ] "Don't use this screen" on a real Wayland session: taking an output out of use (`set out:<c>.enabled false`)
+      destroys its layer surface so the compositor's own background shows, and back in use it gets a new surface showing
+      what its group shows. The headless backend's half is tested; the Wayland half (`wl.rs` `set_shown`) has no hermetic
+      test (the agent window has no layer shell). Check once the screens popover exists.
 - [ ] (owner) Keybinds act at once, the owner's own case: a volume / next / random key bound in the compositor, through
       `liascape-dev` and the installed `liascape`, timed from the key to the change heard and seen (the compositor's
       spawn, mpv's audio buffer and PipeWire's, a real library's `next` / `random`), or the owner's word that it is

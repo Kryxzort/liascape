@@ -36,6 +36,7 @@ public static class LiascapePlayerSelfTest
             PresetAssertions(fails);
             PlayLimitAssertions(fails);
             ProgramSpecAssertions(fails);
+            ScreenIdentityAssertions(fails);
             OutboxAckAssertions(fails);
             StaleThroughWrapperAssertions(fails);
             BinaryResolutionAssertions(fails);
@@ -53,6 +54,63 @@ public static class LiascapePlayerSelfTest
         if (fails.Count == 0) { Console.WriteLine("PASS"); return 0; }
         Console.WriteLine("FAIL " + string.Join("; ", fails));
         return 1;
+    }
+
+    // ---- screens: which setup a seen monitor is, its serial and default name, a file's bounds ----------------------------
+    private static void ScreenIdentityAssertions(List<string> fails)
+    {
+        ScreenSetup S(string id, string make, string model, string serial, string conn) =>
+            new() { Id = id, Make = make, Model = model, Serial = serial, Connector = conn };
+        SeenOutput Seen(string conn, string make, string model, string serial) => new(conn, make, model, serial, 0, 0, 1920, 1080);
+        string? M(List<ScreenSetup> known, SeenOutput seen, ISet<string>? taken = null) =>
+            ScreenIdentity.Match(known, seen, taken ?? new HashSet<string>())?.Id;
+
+        var bySerial = new List<ScreenSetup> { S("s1", "Acme", "X1", "SN42", "DP-1") };
+        if (M(bySerial, Seen("HDMI-A-1", "Acme", "X1", "SN42")) != "s1")
+            fails.Add("screens: a serial is the same screen on another connector");
+        var plain = new List<ScreenSetup> { S("s1", "Acme", "X1", "", "DP-1") };
+        if (M(plain, Seen("DP-1", "Acme", "X1", "")) != "s1")
+            fails.Add("screens: no serial — make + model + connector is that screen");
+        if (M(plain, Seen("DP-2", "Acme", "X1", "")) != null)
+            fails.Add("screens: no serial on another connector is a new screen");
+        // two of one model without serials: each keeps its own connector's setup, none is taken twice
+        var twins = new List<ScreenSetup> { S("A", "Acme", "X1", "", "DP-1"), S("B", "Acme", "X1", "", "DP-2") };
+        var taken = new HashSet<string>();
+        var first = M(twins, Seen("DP-2", "Acme", "X1", ""), taken);
+        if (first != null) taken.Add(first);
+        var second = M(twins, Seen("DP-1", "Acme", "X1", ""), taken);
+        if (second != null) taken.Add(second);
+        if (first != "B" || second != "A") fails.Add($"screens: two of one model matched {first}/{second}, want B/A");
+        if (M(twins, Seen("DP-3", "Acme", "X1", ""), taken) != null) fails.Add("screens: a third of the model is a new screen");
+        var again = new HashSet<string>();
+        var d1 = M(twins, Seen("DP-2", "Acme", "X1", ""), again);
+        if (d1 != null) again.Add(d1);
+        if (M(twins, Seen("DP-2", "Acme", "X1", ""), again) != null) fails.Add("screens: one setup matched twice");
+        if (M(plain, Seen("DP-1", "Acme", "X1", "SN42")) != "s1")
+            fails.Add("screens: a serial reported for the first time keeps the connector's setup");
+        if (M(bySerial, Seen("DP-1", "Acme", "X1", "SN43")) != null)
+            fails.Add("screens: another serial on the same connector is another monitor");
+
+        if (ScreenIdentity.SerialFrom("Acme X1 SN42 (DP-1)", "Acme", "X1", "DP-1") != "SN42") fails.Add("screens: SerialFrom");
+        if (ScreenIdentity.SerialFrom("Acme X1 (DP-1)", "Acme", "X1", "DP-1") != "") fails.Add("screens: SerialFrom without one");
+        if (ScreenIdentity.SerialFrom("", "Acme", "X1", "DP-1") != "") fails.Add("screens: SerialFrom of nothing");
+
+        if (ScreenIdentity.DefaultName(Seen("DP-1", "Acme", "X1", ""), []) != "X1") fails.Add("screens: DefaultName is the model");
+        if (ScreenIdentity.DefaultName(Seen("DP-1", "Acme", "X1", ""), ["X1"]) != "X1 2") fails.Add("screens: DefaultName taken");
+        if (ScreenIdentity.DefaultName(Seen("DP-1", "Acme", "", ""), []) != "DP-1") fails.Add("screens: DefaultName without a model");
+
+        var inOrder = ScreenIdentity.InOrder([new ScreenSetup { Id = "s2", X = 1920 }, new ScreenSetup { Id = "s1", X = 0 }]);
+        if (string.Join(",", inOrder.Select(s => s.Id)) != "s1,s2") fails.Add("screens: InOrder by X");
+
+        var f = new ScreensFile
+        {
+            Keybinds = "focused", Sound = "loudest",
+            Screens = [new ScreenSetup { Id = "s1", Volume = 140, Fit = "stretch", Speed = 9, FpsCap = -1 }],
+        };
+        ScreensService.Normalize(f);
+        var n = f.Screens[0];
+        if (f.Keybinds != "all" || f.Sound != "first" || n.Volume != 100 || n.Fit != null || n.Speed != 4 || n.FpsCap != 0)
+            fails.Add($"screens: Normalize → {f.Keybinds}/{f.Sound}/{n.Volume}/{n.Fit}/{n.Speed}/{n.FpsCap}");
     }
 
     // ---- what a live ack may cover: only an unbroken run of handled seqs after the last ack ----------------------------

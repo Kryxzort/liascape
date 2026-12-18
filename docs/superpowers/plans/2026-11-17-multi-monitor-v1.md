@@ -84,15 +84,15 @@ UI (`app/ui/src/`):
 - Produces: `state.outputs[] = {name, width, height, hz, refresh_mhz, make, model, description, x, y, group, enabled}`; `headless.add_output` takes optional `make`, `model`, `description` (default `""`).
 - Produces: remembered `out:` props are re-applied on replug only when the returning output's `make` + `model` equal the remembered ones (a different monitor on the connector starts at the defaults).
 
-- [ ] **Step 1: Write the failing tests** in `src/player/tests/api.rs`:
+- [x] **Step 1: Write the failing tests** in `src/player/tests/api.rs`:
   - `outs_alias_resolves_enabled_outputs_by_group`: `set out:VIRTUAL-2.group "s1"`; `set outs:all.scene_fps 30` → `targets == ["out:VIRTUAL-1"]`; `set outs:s1.scene_fps 20` → `["out:VIRTUAL-2"]`; `set out:VIRTUAL-2.enabled false`; `set outs:s1.scene_fps 20` → ok, `targets == []`; `set outs:nope.scene_fps 1` → ok, `targets == []`; `set outs:all.scene_fps "x"` → `bad_type`.
   - `state_outputs_carry_identity_and_position`: `headless.add_output {name:"VIRTUAL-3", width:320, height:180, make:"Acme", model:"X1", description:"Acme X1 SN42 (VIRTUAL-3)", x:2000, y:0}` → its `state.outputs` entry has `make "Acme"`, `model "X1"`, `description "Acme X1 SN42 (VIRTUAL-3)"`, `x 2000`, `y 0`, `group "all"`, `enabled true`; `get out:VIRTUAL-3.make == "Acme"`; `set out:VIRTUAL-3.make "B"` → `read_only`.
   - `remembered_output_props_need_the_same_monitor`: VIRTUAL-3 (Acme X1) `group "s1"` → `headless.remove_output` → re-add with Acme X1 → `get out:VIRTUAL-3.group == "s1"`; remove → re-add with `model "Y2"` → `"all"`.
-- [ ] **Step 2: Run them, expect FAIL** — `bash scripts/test-lock.sh env -u LD_LIBRARY_PATH nix develop -c cargo test -q --manifest-path src/player/Cargo.toml --test api outs_alias state_outputs_carry remembered_output_props` → unknown prop / alias errors.
-- [ ] **Step 3: Implement.** `info_of` reads smithay's `OutputInfo` `make`, `model`, `description.unwrap_or_default()`, position `logical_position.unwrap_or(location)`; headless keeps `pos` in `info.x/y` and pushes `OutputChange::Changed` on `set_position`. `output_added` writes the five read-only props with `set_observed`; `output_changed` updates `x`/`y`/size. `out_props` entries carry the `make`/`model` they were saved with (a small struct beside the props), checked in `output_added`; the snapshot's `remembered` carries them too (a format change, no migration). `resolve("outs:<g>")` filters on the two props.
-- [ ] **Step 4: Run them, expect PASS**; then the whole suite: `bash scripts/test-lock.sh env -u LD_LIBRARY_PATH nix develop -c cargo test -q --manifest-path src/player/Cargo.toml` (`tests/supervise.rs::output_props_survive_replug` must stay green: same monitor).
-- [ ] **Step 5: Docs** — the alias and the two props in `graph-properties.md`; the `headless.add_output` args in `command-api.md`; the identity check in `runtime-api.md` § Outputs. `bash scripts/check-rules.sh` clean.
-- [ ] **Step 6: Commit** `Add Output Groups And Identity` (the files above).
+- [x] **Step 2: Run them, expect FAIL** — `bash scripts/test-lock.sh env -u LD_LIBRARY_PATH nix develop -c cargo test -q --manifest-path src/player/Cargo.toml --test api outs_alias state_outputs_carry remembered_output_props` → unknown prop / alias errors.
+- [x] **Step 3: Implement.** `info_of` reads smithay's `OutputInfo` `make`, `model`, `description.unwrap_or_default()`, position `logical_position.unwrap_or(location)`; headless keeps `pos` in `info.x/y` and pushes `OutputChange::Changed` on `set_position`. `output_added` writes the five read-only props with `set_observed`; `output_changed` updates `x`/`y`/size. `out_props` entries carry the `make`/`model` they were saved with (a small struct beside the props), checked in `output_added`; the snapshot's `remembered` carries them too (a format change, no migration). `resolve("outs:<g>")` filters on the two props.
+- [x] **Step 4: Run them, expect PASS**; then the whole suite: `bash scripts/test-lock.sh env -u LD_LIBRARY_PATH nix develop -c cargo test -q --manifest-path src/player/Cargo.toml` (`tests/supervise.rs::output_props_survive_replug` must stay green: same monitor).
+- [x] **Step 5: Docs** — the alias and the two props in `graph-properties.md`; the `headless.add_output` args in `command-api.md`; the identity check in `runtime-api.md` § Outputs. `bash scripts/check-rules.sh` clean.
+- [x] **Step 6: Commit** `Add Output Groups And Identity` (the files above).
 
 ### Task 2: "Don't use this screen" — `out:<c>.enabled` (player)
 
@@ -111,16 +111,16 @@ UI (`app/ui/src/`):
 - Produces: `resolve_outputs` drops outputs with `enabled == false`; a request whose alias resolves only to such outputs → `unsupported` "`outputs <alias>` names only outputs out of use (enabled false)", hint `ctl state` lists `enabled`.
 - Produces: event `output.enabled {output, enabled}`; `set out:<c>.enabled false` on the last enabled output → `unsupported`, message "at least one output stays in use", nothing changed.
 
-- [ ] **Step 1: Write the failing tests** (`tests/api.rs`):
+- [x] **Step 1: Write the failing tests** (`tests/api.rs`):
   - `disabled_output_shows_nothing_and_is_never_a_target`: transition a 2 s clip on `out:*`, tick to handoff; `set out:VIRTUAL-2.enabled false` → `get lay:VIRTUAL-2:main.content == ""`; `capture {target:"out:VIRTUAL-2"}` → every pixel alpha 0; a new `transition {outputs:"out:*"}` → its `transition.scheduled.outputs == ["out:VIRTUAL-1"]`; `transition {outputs:"out:VIRTUAL-2"}` → `unsupported`; an `output.enabled` event with `enabled:false`.
   - `reenabled_output_shows_what_its_group_shows`: then `set … enabled true` → `get lay:VIRTUAL-2:main.content == get lay:VIRTUAL-1:main.content` (the same source id, no new source created).
   - `the_last_output_in_use_cannot_be_disabled`: disable VIRTUAL-2, then VIRTUAL-1 → `unsupported`; `get out:VIRTUAL-1.enabled == true`.
   - `disabling_an_output_retires_what_only_it_showed`: own source on VIRTUAL-2 only (transition `out:VIRTUAL-2`) → disable → `source.retire` for it, `destroy` after its 30 ms ramp (the `destroy_ramps_audible_source_out` pattern).
-- [ ] **Step 2: Run them, expect FAIL** (`--test api disabled_output reenabled_output the_last_output disabling_an_output`).
-- [ ] **Step 3: Implement** as in Interfaces; on `false`: `Transitions::drop_output`, clear the layer's content, `release_output`, `set_shown(false)`; on `true`: `set_shown(true)` and adopt like `output_added` (the first enabled peer's live transition via `adopt_output`, else its `cur:`). Keep handlers changing only graph/recipe state (the runtime rule): the hook runs inside the request, its source effects land in the iteration's `sync_sources`.
-- [ ] **Step 4: Run them, expect PASS**, then the full player suite (as Task 1 Step 4). The Wayland half (`wl.rs set_shown`) has no hermetic test (the agent window's gamescope has no layer-shell): say so in the commit body; the owner checks "Don't use this screen" on the session once Task 13 lands.
-- [ ] **Step 5: Docs** — `enabled` in `runtime.md` § Outputs and the runtime-api rule. `bash scripts/check-rules.sh`.
-- [ ] **Step 6: Commit** `Let An Output Go Out Of Use`.
+- [x] **Step 2: Run them, expect FAIL** (`--test api disabled_output reenabled_output the_last_output disabling_an_output`).
+- [x] **Step 3: Implement** as in Interfaces; on `false`: `Transitions::drop_output`, clear the layer's content, `release_output`, `set_shown(false)`; on `true`: `set_shown(true)` and adopt like `output_added` (the first enabled peer's live transition via `adopt_output`, else its `cur:`). Keep handlers changing only graph/recipe state (the runtime rule): the hook runs inside the request, its source effects land in the iteration's `sync_sources`.
+- [x] **Step 4: Run them, expect PASS**, then the full player suite (as Task 1 Step 4). The Wayland half (`wl.rs set_shown`) has no hermetic test (the agent window's gamescope has no layer-shell): say so in the commit body; the owner checks "Don't use this screen" on the session once Task 13 lands.
+- [x] **Step 5: Docs** — `enabled` in `runtime.md` § Outputs and the runtime-api rule. `bash scripts/check-rules.sh`.
+- [x] **Step 6: Commit** `Let An Output Go Out Of Use`.
 
 ### Task 3: Programs on an output group; group-aware hotplug and regroup (player)
 
@@ -137,18 +137,18 @@ UI (`app/ui/src/`):
 - Produces: `Programs::rejoin(&mut self, outputs_alias: &str, g: &Graph) -> Vec<ProgramAction>` — the program whose `outputs == outputs_alias`, started, with a current path and no pending step → one `Start` (`align: now`, cut, reason `Reason::Rejoin` = `"rejoin"`) of its current item on its set; nothing otherwise.
 - Produces: `output_added` and a group change adopt from a same-group enabled peer only (its live transition, else its `cur:`), else `Programs::rejoin("outs:<group>")`, else (unchanged) the parked rule. A group change also drops the output from a live transition whose other outputs are all in its old group (`drop_output`) and `release_output`s what only it showed (ramped).
 
-- [ ] **Step 1: Write the failing tests** (`tests/program.rs`, stepped clock; both outputs start in `all`):
+- [x] **Step 1: Write the failing tests** (`tests/program.rs`, stepped clock; both outputs start in `all`):
   - `two_programs_rotate_their_own_output_sets`: `set out:VIRTUAL-2.group "s1"`; `prog:main` `outputs:"outs:all"` items [a, b] `mode timer interval_ms 1000`; `prog:s1` `outputs:"outs:s1"` items [c, d] `interval_ms 1500`; step 3100 ms → every `transition.scheduled` with `origin "program:prog:main"` has `outputs ["out:VIRTUAL-1"]`, with `"program:prog:s1"` `["out:VIRTUAL-2"]`; `program.current` counts 4 (main) and 3 (s1, the first + 2).
   - `a_program_whose_set_empties_holds_and_rejoins`: as above at s1 = c; `set out:VIRTUAL-2.group "all"` → `lay:VIRTUAL-2:main.content` == VIRTUAL-1's content; `prog:s1.phase == "parked"`, `remaining_ms` unchanged over 2000 ms; `set … group "s1"` → the next `program.current` of prog:s1 has `reason "rejoin"`, path c, outputs `["out:VIRTUAL-2"]`.
   - `leaving_a_group_mid_effect_drops_the_output` (Review Focus 3): prog:main with an 800 ms effect (`fade(800)`), mid-effect `set out:VIRTUAL-2.group "s1"` → the transition's `outputs == ["out:VIRTUAL-1"]` (`ctl state` transitions), `Composer::last_missing` empty on both outputs every step until handoff (`switches_never_compose_a_hole`'s probe read).
   - `joining_a_group_mid_effect_joins_the_effect`: VIRTUAL-2 in s1 showing c, prog:main effect running → `group "all"` → a `transition.output_adopted {output:"out:VIRTUAL-2"}`; at handoff both layers show main's B.
   - `parked_with_two_programs_only_the_parked_owner_rotates`: both programs running, remove both outputs, `while_parked rotate` on both → prog:main (owner of the parked wallpaper: it was VIRTUAL-1's, the first output) switches after `PARKED_MIN_PLAY_MS`, prog:s1's `remaining_ms` stays.
   - `hotplug_into_a_group_without_a_peer_rejoins_its_program` (`tests/api.rs`, real clock): VIRTUAL-1 → `s1`, VIRTUAL-2 → `s2`, `prog:main` on `outs:all` holds (`phase parked`); `headless.add_output VIRTUAL-3` (group default `all`) → `program.current {reason:"rejoin", outputs:["out:VIRTUAL-3"]}` within `Harness::within` 3 s.
-- [ ] **Step 2: Run them, expect FAIL** (`--test program two_programs a_program_whose leaving_a_group joining_a_group parked_with_two`, `--test api hotplug_into_a_group`).
-- [ ] **Step 3: Implement** per Interfaces. `Prog::shown` already reads the first output of its alias (now its set). Step 3 of `Prog::tick` ("another client's switch took over") runs only under `SetState::Shown`.
-- [ ] **Step 4: Run them, expect PASS**, then the full player suite (existing single-program tests use `out:*` and must not change behaviour: `out:*` still resolves every output).
-- [ ] **Step 5: Docs** — `programs.md` gains "Output sets" (alias, Empty hold, rejoin, the parked owner); runtime-api.md § Programs one rule each for Empty and rejoin with their guards.
-- [ ] **Step 6: Commit** `Run Programs On Output Groups`.
+- [x] **Step 2: Run them, expect FAIL** (`--test program two_programs a_program_whose leaving_a_group joining_a_group parked_with_two`, `--test api hotplug_into_a_group`).
+- [x] **Step 3: Implement** per Interfaces. `Prog::shown` already reads the first output of its alias (now its set). Step 3 of `Prog::tick` ("another client's switch took over") runs only under `SetState::Shown`.
+- [x] **Step 4: Run them, expect PASS**, then the full player suite (existing single-program tests use `out:*` and must not change behaviour: `out:*` still resolves every output).
+- [x] **Step 5: Docs** — `programs.md` gains "Output sets" (alias, Empty hold, rejoin, the parked owner); runtime-api.md § Programs one rule each for Empty and rejoin with their guards.
+- [x] **Step 6: Commit** `Run Programs On Output Groups`.
 
 ### Task 4: Screen setups — model, identity, `screens.json` (backend)
 
@@ -180,7 +180,7 @@ UI (`app/ui/src/`):
 - Produces (`Helpers/ScreensService.cs`): `static string FilePath` (`~/.config/liascape/screens.json`), `static ScreensFile Load()`, `static ScreensFile Update(Action<ScreensFile> mutate)` (in-process lock + `FileLock` + `AtomicFile.WriteAllText`, returns the saved copy), `static void Normalize(ScreensFile f)` (unknown `Keybinds` → `"all"`, `Sound` → `"first"`, `Fit` not fill/fit → null, `Volume` 0–100, `Speed` 0.1–4, `FpsCap` 0–480).
 - Produces (`Player/ScreenIdentity.cs`): `public sealed record SeenOutput(string Connector, string Make, string Model, string Serial, int X, int Y, int Width, int Height)`; `static ScreenSetup? Match(IReadOnlyList<ScreenSetup> known, SeenOutput seen, ISet<string> takenIds)` — a non-empty serial with the same make + model first, else make + model + connector, never an id in `takenIds`; `static string SerialFrom(string description, string make, string model, string connector)` (`"<make> <model> <serial> (<connector>)"` → serial, else ""); `static string DefaultName(SeenOutput seen, IEnumerable<string> namesInUse)` (the model, else the connector; a taken name gets `" 2"`, `" 3"`…); `static List<ScreenSetup> InOrder(IEnumerable<ScreenSetup>)` (by X, then Y, then Id: the carousel order).
 
-- [ ] **Step 1: Write `ScreenIdentityAssertions`** (fails listed as `fails.Add(...)`):
+- [x] **Step 1: Write `ScreenIdentityAssertions`** (fails listed as `fails.Add(...)`):
   - serial across connectors: known `{Acme, X1, SN42, DP-1}`, seen `{HDMI-A-1, Acme, X1, SN42}` → that setup.
   - no serial: same make + model + connector → it; another connector → null (a new screen).
   - two of one model (Review Focus 1): known A `{Acme X1 "" DP-1}`, B `{Acme X1 "" DP-2}`; seen DP-2 then DP-1 with one `takenIds` set → B then A; seen DP-3 → null; seen DP-2 twice → the second null.
@@ -188,10 +188,10 @@ UI (`app/ui/src/`):
   - `SerialFrom("Acme X1 SN42 (DP-1)", "Acme", "X1", "DP-1") == "SN42"`, `SerialFrom("Acme X1 (DP-1)", …) == ""`, `SerialFrom("", …) == ""`.
   - `DefaultName`: model `"X1"` → `"X1"`; with `"X1"` in use → `"X1 2"`; empty model → `"DP-1"`.
   - `Normalize`: `Keybinds "focused"` → `"all"`, `Volume 140` → 100, `Fit "stretch"` → null.
-- [ ] **Step 2: Run, expect FAIL** — `dotnet build src/backend` (missing types).
-- [ ] **Step 3: Implement** the three files and the `MonitorInfo` fields.
-- [ ] **Step 4: Run, expect PASS** — `dotnet build src/backend && LIASCAPE_PLAYER_BIN=src/player/target/debug/liascape-player dotnet run --project src/backend -- player-selftest` → `PASS`.
-- [ ] **Step 5: Commit** `Add Screen Setups And Identity`.
+- [x] **Step 2: Run, expect FAIL** — `dotnet build src/backend` (missing types).
+- [x] **Step 3: Implement** the three files and the `MonitorInfo` fields.
+- [x] **Step 4: Run, expect PASS** — `dotnet build src/backend && LIASCAPE_PLAYER_BIN=src/player/target/debug/liascape-player dotnet run --project src/backend -- player-selftest` → `PASS`.
+- [x] **Step 5: Commit** `Add Screen Setups And Identity`.
 
 ### Task 5: Discover screens on the player and keep their groups (backend)
 

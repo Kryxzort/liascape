@@ -11,11 +11,16 @@ using System.Threading.Tasks;
 namespace Liascape.Helpers;
 
 // A detected output: its name, current refresh rate, and whether it's the primary (main) display.
-// X/Y are the layout origin (used server-side to pick the primary); not part of the /monitors contract.
+// X/Y are the layout origin (used server-side to pick the primary); Make/Model/Serial the monitor's identity where the
+// compositor reports it ("" else: a screen's serial when the player's output description has none). None of them is part of
+// the /monitors contract.
 [Liascape.Web.ApiShape] public record MonitorInfo(string Name, int RefreshHz, bool Primary)
 {
     [JsonIgnore] public int X { get; init; }
     [JsonIgnore] public int Y { get; init; }
+    [JsonIgnore] public string Make { get; init; } = "";
+    [JsonIgnore] public string Model { get; init; } = "";
+    [JsonIgnore] public string Serial { get; init; } = "";
 }
 
 public static class MonitorDetector
@@ -119,10 +124,14 @@ public static class MonitorDetector
             int x = e.TryGetProperty("x", out var xe) && xe.ValueKind == JsonValueKind.Number ? xe.GetInt32() : int.MaxValue;
             int y = e.TryGetProperty("y", out var ye) && ye.ValueKind == JsonValueKind.Number ? ye.GetInt32() : int.MaxValue;
 
-            list.Add(new MonitorInfo(name, hz, primary) { X = x, Y = y });
+            list.Add(new MonitorInfo(name, hz, primary) { X = x, Y = y, Make = Str(e, "make"), Model = Str(e, "model"), Serial = Str(e, "serial") });
         }
         return ResolvePrimary(list);
     }
+
+    // a string member, "" when absent, not a string, or the compositors' "Unknown"
+    private static string Str(JsonElement e, string key) =>
+        e.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.String && v.GetString() is { } s && s != "Unknown" ? s.Trim() : "";
 
     // wlr-randr --json: [{ name, enabled, position:{x,y}, modes:[{ refresh (Hz float), current (bool) }] }].
     // No primary concept → derived from layout origin by ResolvePrimary.
@@ -150,7 +159,7 @@ public static class MonitorDetector
                 if (pos.TryGetProperty("x", out var xe) && xe.ValueKind == JsonValueKind.Number) x = xe.GetInt32();
                 if (pos.TryGetProperty("y", out var ye) && ye.ValueKind == JsonValueKind.Number) y = ye.GetInt32();
             }
-            list.Add(new MonitorInfo(name, hz, false) { X = x, Y = y });
+            list.Add(new MonitorInfo(name, hz, false) { X = x, Y = y, Make = Str(e, "make"), Model = Str(e, "model"), Serial = Str(e, "serial") });
         }
         return ResolvePrimary(list);
     }

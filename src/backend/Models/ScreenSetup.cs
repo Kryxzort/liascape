@@ -1,0 +1,51 @@
+using System.Collections.Generic;
+
+namespace Liascape.Models;
+
+// One screen Liascape has seen, kept in `screens.json` (`Helpers/ScreensService.cs`) across replugs and restarts. A screen
+// either follows All (`Follow`: it shows what All shows) or is own (its own wallpaper or playlist). `Id` is also its output
+// group on liascape-player (`out:<c>.group`) and its program `prog:<Id>` while own.
+public class ScreenSetup
+{
+    public string Id { get; set; } = "";
+    // the user's name for it; default ScreenIdentity.DefaultName
+    public string Name { get; set; } = "";
+    // the monitor as last seen (identity: Player/ScreenIdentity.cs)
+    public string Make { get; set; } = "";
+    public string Model { get; set; } = "";
+    public string Serial { get; set; } = "";
+    public string Connector { get; set; } = "";
+    public int Width { get; set; }
+    public int Height { get; set; }
+    // false = "Don't use this screen": the compositor's own background stays there
+    public bool Use { get; set; } = true;
+    public bool Follow { get; set; } = true;
+    // Liascape's arrangement (logical px): the carousel order and the All preview, never the compositor's layout
+    public int X { get; set; }
+    public int Y { get; set; }
+    // dragged by the user: the compositor's position no longer overwrites X / Y
+    public bool Arranged { get; set; }
+    // "fill" | "fit" | null = the global VideoScale
+    public string? Fit { get; set; }
+    // null = the global value
+    public int? FpsCap { get; set; }
+    public int? Volume { get; set; }
+    public double? Speed { get; set; }
+    public bool Muted { get; set; }
+    public bool AllowScenes { get; set; } = true;
+    // what it plays while own (restore replays it)
+    public LastSession? Session { get; set; }
+}
+
+public class ScreensFile
+{
+    public List<ScreenSetup> Screens { get; set; } = [];
+    // what a keybind or a CLI command without --screen acts on: "all" | "picked" (the carousel's selection)
+    public string Keybinds { get; set; } = "all";
+    // which screens are heard once they play different things: "first" | "all"
+    public string Sound { get; set; } = "first";
+    // the carousel's selection: "all" or a screen's Id
+    public string Picked { get; set; } = "all";
+    // the next new screen's Id is "s" + NextId
+    public int NextId { get; set; } = 1;
+}
