@@ -58,7 +58,12 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
 32. [ ] (night) The player's timing tests wait for a quiet machine (`scripts/when-quiet.sh`: fewer than a quarter of the
        cores busy, set from CPU and memory-bandwidth load measured beside them; its header has the table). Left: the same
        beside a disk-IO generator (2, 3, 4, 5 writers, under the test lock, by night only: the SSD overheats by day), and
-       lower the bound if writes break the three tests below it.
+       lower the bound if writes break the three tests below it. Two unthrottled O_DIRECT writers (1.4 GB/s) took the
+       system SSD from 74 to 84 °C in 16 s, so only one run of one test was measured (it passed): the series needs
+       writers capped to a rate the drive holds for a whole cell (~7 min), and enough free memory (the first try was
+       stopped for low memory while the desktop held swap nearly full). The gate counts iowait as idle, so it sees only
+       the writers' own CPU (about 1 core for two): if writes do break the tests, the gate has to read iowait or the
+       disk's busy time, not a lower bound.
 
 23. [ ] **Packaging** (first-release blocker): the AUR package `liascape-git` is ready (`scripts/PKGBUILD`,
        `bash scripts/test-aur-publish.sh`). Left:

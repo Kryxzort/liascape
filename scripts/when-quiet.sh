@@ -29,7 +29,11 @@
 # Failures start at 6 memory threads in the first series and 8 in the second, which the gate reads as ~8 and ~10 cores
 # busy with the desktop's own; a quarter of the cores (6 of 24) holds back at 4 such threads beside that desktop, two
 # below the first failure. What runs out is memory bandwidth, not cores, so elsewhere the quarter is a proportion, not a
-# measurement. Disk IO beside them is unmeasured: docs/TODO.md.
+# measurement.
+# Disk IO, partial (docs/TODO.md has the rest): N writers of 512 MB files (O_DIRECT, random data) on /'s drive, beside a
+# desktop keeping ~7 cores busy itself; the gate reads iowait as idle, so it sees the writers' own CPU only:
+#   ioN: 2 writers (1.4 GB/s; gate 9.2 busy, 1.0 iowait): align_end passed 1 of 1, then the drive went 74 → 84 °C in
+#   16 s and the series stopped. 3, 4, 5 writers unmeasured: at full speed the drive overheats before a run ends.
 # the cores the "cpu " line of /proc/stat sums: every online one, not nproc's (it counts only those this process may use)
 n=${LIASCAPE_QUIET_CORES:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 8)}
 max=${LIASCAPE_QUIET_BUSY:-$(( n / 4 > 2 ? n / 4 : 2 ))} wait=${LIASCAPE_QUIET_WAIT:-120} win=${LIASCAPE_QUIET_WINDOW:-2}
