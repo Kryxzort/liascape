@@ -15338,8 +15338,8 @@ struct Seen {
 /// where it rises by one between two records of that node in consecutive records of the driver: the later cycle.
 /// Anything else is `untimed`, with the span it fell in: a node's first record (what it lost before is no
 /// measurement's), a rise across records it is missing from (the server drops records when its queue is full, or the
-/// node left the graph a while), and a jump's rise beyond one (which cycles it lost isn't known; the cycle it was read
-/// in counts once). Records are per node id, so two nodes of one name each count. Guard:
+/// node left the graph a while), and the whole of a jump's rise beyond one (which cycles it lost isn't known, so not
+/// even the cycle it was read in counts). Records are per node id, so two nodes of one name each count. Guard:
 /// `only_a_hole_at_a_cycle_the_profiler_names_is_excused`.
 #[derive(Default)]
 struct CycleScan {
@@ -15400,7 +15400,7 @@ impl CycleScan {
             None => (None, n),
         };
         let consecutive = last.is_some_and(|l| matches!((l.seq, self.seq), (Some(a), Some(b)) if b == a + 1));
-        let timed = u64::from(consecutive && rise > 0);
+        let timed = u64::from(consecutive && rise == 1);
         if timed == 1 {
             self.lost.push(LostCycle { node: name.to_string(), at_ns: self.at_ns, frames: self.frames });
         }
@@ -15880,8 +15880,8 @@ const FIRST_NEW: usize = 29;
 /// sink's graph, by nodes whose loss plays silence, only as long as those cycles (one cycle once, however many nodes
 /// lost it) and only where the run follows them: a gap anywhere else, longer, ahead of the losses, over losses with
 /// good cycles between them, at a loss of the meter or the recorder or of another driver's graph is still a gap. A
-/// loss the profiler names no cycle of (a node's first record, a rise across records it is missing from, a jump beyond
-/// one) excuses nothing, and one of the recorder's after the anchor excuses no later run.
+/// loss the profiler names no cycle of (a node's first record, a rise across records it is missing from, any jump by
+/// more than one) excuses nothing, and one of the recorder's after the anchor excuses no later run.
 #[test]
 fn only_a_hole_at_a_cycle_the_profiler_names_is_excused() {
     const S: u64 = 1_000_000_000;
@@ -16023,10 +16023,17 @@ fn only_a_hole_at_a_cycle_the_profiler_names_is_excused() {
     let three = (s_of(500, 64) + 0.002, 3 * 64);
     assert_eq!(explained(&[three], &lost).1, vec![three], "a hole three cycles long over two cycles lost");
     assert_eq!(explained(&[two], &lost).0.len(), 1, "a hole two cycles long over the same two");
-    // mpv's stream alone jumps by 2 in 501: it names cycle 501, the other loss has no cycle.
+    // mpv's stream alone jumps by 2 in 501: which cycles it lost isn't known, so it names none, not even 501.
     let lost = scan(64, 1000, 0..0, &|n| vec![(43, "liascape-player", 2 * u64::from(n >= 501))]);
-    assert_eq!((lost.lost.len(), lost.untimed.len()), (1, 1), "a jump: one cycle, one loss untimed");
+    assert_eq!(lost.lost.len(), 0, "a jump by 2 names no cycle");
+    assert_eq!(lost.untimed.iter().map(|u| u.n).collect::<Vec<_>>(), vec![2], "a jump by 2: both losses untimed");
+    let one = (s_of(501, 64) + 0.002, 64);
+    assert_eq!(explained(&[one], &lost).1, vec![one], "a hole one cycle long at a jump by 2");
     assert_eq!(explained(&[two], &lost).1, vec![two], "a hole two cycles long over a jump by 2");
+    // The same 2 as single rises in 501 and 502: each names its cycle.
+    let lost = scan(64, 1000, 0..0, &|n| vec![(43, "liascape-player", n.clamp(500, 502) - 500)]);
+    assert_eq!((lost.lost.len(), lost.untimed.len()), (2, 0), "consecutive single rises: two cycles, none untimed");
+    assert_eq!(explained(&[(s_of(501, 64) + 0.002, 2 * 64)], &lost).0.len(), 1, "a hole over two single rises");
     // Two streams of one name each lose cycle 501: one cycle.
     let lost = scan(64, 1000, 0..0, &|n| {
         vec![(43, "liascape-player", u64::from(n >= 501)), (44, "liascape-player", u64::from(n >= 501))]

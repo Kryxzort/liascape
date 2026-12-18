@@ -55,8 +55,8 @@ probe recipes: `docs/player/debugging.md`.
   (`src/player/tests/api.rs` `log_cycles`, `explained_holes`): each node's count alone has no times. A cycle is named
   only by a node's count rising by one between its records in consecutive records of the driver; the capture
   streams' losses (the recorder's, the meter's) and a loss at no named cycle (a node's first record, a rise across
-  records it is missing from, a jump beyond one) excuse none, and the recorder's after the anchor excuses no later
-  run. Judge the rest of that run as any other.
+  records it is missing from, every cycle of a jump by more than one) excuse none, and the recorder's after the
+  anchor excuses no later run. Judge the rest of that run as any other.
   Guard: `src/player/tests/api.rs` `only_a_hole_at_a_cycle_the_profiler_names_is_excused`.
 - Recording tests need the private PipeWire with `module-rt` (`src/player/tests/common/pw.rs`): a non-RT data thread
   skips cycles on its own. rtkit refuses bursts the suite itself makes, so a refused daemon or player is started again
