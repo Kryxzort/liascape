@@ -447,15 +447,21 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
 - [ ] The compositor's CPU per scene worker mid-transition: `scenes.sh workers` on the real outputs of a quiet machine
       against the 0.6 % per-worker bound (it passed 2/2 only on a loaded machine, where CPU % is noise). If it fails, the
       next lever is one release fence reused for every slot not sampled since it was made.
-- [ ] The item sidebar's open / close glide costs main-thread frames: `node scripts/bench-live-ui.mjs sidebar` went from
-      overBudget ~85 / over2Frames ~48 before the full slide to ~93–155 / ~49–86 with it (±30 spread). The long tasks are
-      main frames while ~40 cards glide on `translate` / `scale` (`components/sideMotion.ts` playGrid): paint + layerize
-      ≈ 7 ms each and IntersectionObserver work for the moving cards. Find what schedules a main frame per animation
-      frame and cut it; measure before / after on the same bench, several runs each.
 - [ ] The VRAM rules on Intel are untested on real hardware: an Arc card on xe and on i915 (the memory-region query,
       and on i915 the used estimate summed from every DRM client), and an integrated GPU reporting no total.
 - [ ] An integrated Intel GPU has no per-scene memory limit: its graphics memory is system RAM, which the VRAM limit
       doesn't count; decide whether "Video memory cap" should cap a scene's shared memory there.
+- [ ] The item sidebar's open still has long main frames: `node scripts/bench-live-ui.mjs sidebar` gives overBudget
+      ~72–118 / over2Frames ~17–26 now (the glide's groups start and end together), and `--profile typical` didn't move
+      (~63–69 / ~46–54 before and after). Left: every main frame during the
+      open re-layerizes the whole page, ~2–6 ms of it from the grid's playing preview `<video>`s; frames still come on
+      every refresh while the panel's own content loads (the "Loading comments…" spinner rotates an `<svg>`, React's
+      work, `gridKeys.ts` keepCardInView's 12 rAF steps); the panel's animated style re-lays it out each frame for its
+      `anchor()` top ("Layout: Anchor positioning"); and the cards' hover box-shadow transitions as they pass under a
+      resting pointer run on the main thread. Cut what keeps the frames coming, then make each one cheaper.
+- [ ] Run alone, probe-sidebar `side:open:glide` fails: the first open after the page loads glides only the clicked card
+      ("1 cards changed place — proved nothing"); a second open glides them all. Find whether the first open in the app
+      really skips the grid's glide, fix it, and let the cell pass alone.
 - [ ] "Pause behind windows" has only the pause action; Wallpaper Engine's "Mute" and "Stop" variants aren't built.
 - [ ] The command queue's stall breaker tripped 6× in ~25 min of `src/player/tests/onmachine/speedstorm.py` while every
       verb answered in < 3 ms; not reproduced in a 25 min re-run. The next trip: read its `no reply to … (waited …; gen2

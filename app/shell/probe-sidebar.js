@@ -172,6 +172,8 @@
 //                        and from far off (≥ 120 px), head → picture → body, landing in place. Shot side-cascade-mid.png
 //   side:close           the panel slides out the whole way, its fill thinning, gone within 500 ms; the cards glide back.
 //                        Shot side-close-mid.png
+//   side:open:together   (counts) the open's and the close's script animations start and end together per group (the panel,
+//                        the cards, the content; the body once more if it waited), none on a delay of its own or without a box
 //   side:open:resize     the window resized while the panel opens: the columns a fresh open at that size gives, docked
 //   side:motionOff       motion off: the panel fades in / out in place, its content doesn't move in it, the cards take
 //                        their new columns at once, the fill doesn't fade on its own
@@ -3175,6 +3177,38 @@ app.whenReady().then(async () => {
       if (!g.length) v.push("no card changed place — proved nothing for the glide back");
       for (const x of g) if (x.mid < 3) v.push(`${x.title} jumped back (${x.mid} in-between frames)`);
       await page(`await m.closeAll(); await m.sleep(300); await m.openSide("k2"); await m.sleep(1200); m.key("Escape"); await m.sleep(90);`); await shot("close-mid");
+      return v;
+    }));
+    // the open's and the close's script animations (the panel, the cards' glide, the content's cascade) start and end
+    // together per group, their staggers drawn by their easings, never by a delay or a length of their own, and none
+    // runs on an element without a box: each start and end of a composited animation costs the main thread a few full
+    // frames (a whole-page Layerize), and staggered ones tile the glide with them; one without a box isn't composited
+    // and asks for a main frame on every refresh (components/sideMotion.ts)
+    await cell("side:open:together", async () => withLargeCards(async () => {
+      const v = [];
+      // one open and close first: the first open after the page loads glides no card (docs/TODO.md)
+      await page(`await m.closeAll(); await m.openSide("k2"); await m.sleep(1200); await m.closeAll(); await m.sleep(600);`);
+      const run = async (act) => page(`
+        const made = []; const own = Element.prototype.animate;
+        Element.prototype.animate = function (k, t) { const a = own.call(this, k, t); made.push({ a, el: this, pseudo: !!(t && t.pseudoElement), box: this.getClientRects().length > 0 }); return a; };
+        try { ${act} await m.sleep(1400); } finally { Element.prototype.animate = own; }
+        const kind = (x) => x.el.matches(".lib-scroll .card") ? "cards" : x.el.matches(".side-panel") ? "panel" : x.el.closest(".side-panel") ? "content" : "other";
+        return made.map((x) => { const tm = x.a.effect.getTiming(); return { kind: kind(x), cls: String(x.el.className).slice(0, 40), box: x.box || x.pseudo,
+          delay: tm.delay, start: x.a.startTime == null ? null : Math.round(x.a.startTime), end: x.a.startTime == null ? null : Math.round(x.a.startTime + tm.delay + tm.duration) }; });`);
+      for (const [what, act] of [["open", `await m.closeAll(); await m.sleep(400); m.ctx(m.thumb("k2"));`], ["close", `m.key("Escape");`]]) {
+        const xs = await run(act), by = {};
+        for (const x of xs) (by[x.kind] ??= []).push(x);
+        console.log(`        ${what}: ${Object.entries(by).map(([k, a]) => `${k} ${a.length} (starts ${[...new Set(a.map((x) => x.start))].join(",")}; ends ${[...new Set(a.map((x) => x.end))].join(",")})`).join(" | ")}`);
+        if (!by.cards?.length) v.push(`${what}: no card glided — proved nothing`);
+        for (const x of xs) if (x.delay) v.push(`${what}: a ${x.kind} animation (${x.cls}) waits ${x.delay} ms on a delay of its own`);
+        for (const x of xs) if (!x.box) v.push(`${what}: a ${x.kind} animation runs on ${x.cls}, which has no box`);
+        for (const [k, a] of Object.entries(by)) {
+          const ends = new Set(a.map((x) => x.end)), starts = new Set(a.map((x) => x.start));
+          // the body's blocks may wait for its parts (ItemSide.tsx .side-body.wait): one more group then
+          const most = k === "content" ? 2 : 1;
+          if (starts.size > most || ends.size > most) v.push(`${what}: the ${k}' ${a.length} animations start at ${starts.size} moments and end at ${ends.size} (want ≤ ${most} each)`);
+        }
+      }
       return v;
     }));
     // a window resize while the panel opens: the grid ends with the columns a fresh open at that size gives, docked

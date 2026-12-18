@@ -34,6 +34,11 @@ function Layer({ src, shown, play, gif, vref, onError, onFrame }: { src: string;
 // 40-215 ms (median 86), a clip 2-8 ms
 const seekCost = { real: 0.15, clip: 0.02 };
 const FRAME = 1 / 30; // the clips' coarsest frame step (Low is 24 fps: a frame and a half of tolerance covers it)
+// PERF: how often the hand-over looks at the two videos. A timer, not requestAnimationFrame: it reads media times and sets a
+// playback rate, nothing drawn, and a rAF loop asks for a main frame on every refresh, which during the item sidebar's
+// open (its picture hands over to the wallpaper's own file) made each of them a full one (measured with
+// scripts/bench-live-ui.mjs sidebar). Guard: matrix clip:hoverHandoff, clip:shortToFull (the hand-over still meets)
+const TICK_MS = 8;
 
 // `paused`: hold on the frame it shows (a gif preview played as a video while the window is inactive, or under the hovered
 // card's video: components/MotionThumb.tsx); unpaused it goes on from that frame. A new source waits until it plays again: a
@@ -70,7 +75,7 @@ export function PreviewPlayer({ src, real, paused = false, gif, onError, onShown
     const a = cur.current, b = inc.current;
     if (!a || !b) return;
     const kind = next.real ? "real" : "clip";
-    let raf = 0, target = -1, armedAt = 0, close = 0, presented = -1, tries = 0, done = false, playedAt = 0;
+    let timer = 0, target = -1, armedAt = 0, close = 0, presented = -1, tries = 0, done = false, playedAt = 0;
     const lead = () => Math.min(2, seekCost[kind] * 1.5 + 0.05);
     const promote = () => { done = true; b.playbackRate = 1; setShownSrc(next.src); setCurReady(b.readyState >= 2); setNext(null); };
     const arm = () => {
@@ -93,7 +98,7 @@ export function PreviewPlayer({ src, real, paused = false, gif, onError, onShown
     watchFrames();
     const tick = () => {
       if (done) return;
-      raf = requestAnimationFrame(tick);
+      timer = window.setTimeout(tick, TICK_MS);
       if (b.readyState < 1) return;
       const now = a.currentTime;
       // the old one stands still (stalled, paused): nothing moves to stay in step with
@@ -116,8 +121,8 @@ export function PreviewPlayer({ src, real, paused = false, gif, onError, onShown
       close = Math.abs(drift) < FRAME * 1.5 && framed ? close + 1 : 0;
       if (close >= 2) promote();
     };
-    raf = requestAnimationFrame(tick);
-    return () => { done = true; cancelAnimationFrame(raf); b.removeEventListener("seeked", onSeeked); };
+    timer = window.setTimeout(tick, TICK_MS);
+    return () => { done = true; clearTimeout(timer); b.removeEventListener("seeked", onSeeked); };
   }, [next]);
 
   return (
