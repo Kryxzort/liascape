@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type MouseEvent, type ReactNode } from "react";
 import { ChevronRight, ExternalLink, Layers, LoaderCircle, MessageSquare, RotateCcw, Send, SlidersHorizontal, Star, User } from "lucide-react";
 import { api, cardStill, steamPageUrl, thumb, workshopStub, ApiError, type LibraryItem, type Wallpaper, type WsComment, type WsCounts, type WsCreator, type WsList } from "../api/client";
-import { nextListGen, presetsOn, useStore, WF_DOCK_QUERY, wireFilter } from "../store";
+import { nextListGen, presetsOn, shownSources, useStore, WF_DOCK_QUERY, wireFilter } from "../store";
 import { withoutType } from "./workshopFilter";
 import { StatPills } from "./sidePills";
 import { fmtCount } from "./sideFormat";
@@ -59,10 +59,15 @@ export const Avatar = ({ src, size }: { src: string | null | undefined; size: nu
 // chevron slides toward where it goes; no other icon (the row already says where a click goes, its aria-label in words). The
 // name is selectable text, the way to copy it: a drag that selected some of it isn't a click. One control for all of them
 // (index.css .ws-creator). Guard: probe-steam ws:creator, ws:presets, ws:presetBase
-function WsListRow({ lead, by, name, label, loading, disabled, rowClass = "ws-list-row", data, onGo }: {
-  lead: ReactNode; by: string; name: ReactNode; label: string; loading?: boolean; disabled?: boolean;
+// `list`: the row opens a Workshop list in Browse, so while Settings' Browse sources switch the Workshop off (store
+// shownSources) it keeps its facts but leads nowhere: off (no hover, no chevron), the reason in its tooltip. It never opens a
+// list on the hidden source: Browse would show what the user switched off, and moves off it at once (store sourceShown).
+// Guard: probe-steam lib:ws:wsOff
+function WsListRow({ lead, by, name, label, loading, disabled, list, rowClass = "ws-list-row", data, onGo }: {
+  lead: ReactNode; by: string; name: ReactNode; label: string; loading?: boolean; disabled?: boolean; list?: boolean;
   rowClass?: string; data: Record<`data-${string}`, string>; onGo: () => void;
 }) {
+  const wsOff = useStore((s) => !!list && !shownSources(s).some((x) => x.supportsTagFilter));
   const click = (e: MouseEvent<HTMLButtonElement>) => {
     const sel = getSelection();
     if (sel && !sel.isCollapsed && e.currentTarget.contains(sel.anchorNode)) return;
@@ -70,7 +75,8 @@ function WsListRow({ lead, by, name, label, loading, disabled, rowClass = "ws-li
   };
   return (
     <div className={rowClass}>
-      <button type="button" className={`ws-creator${loading ? " loading" : ""}`} aria-label={label} disabled={disabled} onClick={click} {...data}>
+      <button type="button" className={`ws-creator${loading ? " loading" : ""}`} aria-label={label} disabled={disabled || wsOff} onClick={click}
+        title={wsOff ? "The Workshop is switched off in Settings (Browse sources)" : undefined} {...data}>
         {lead}
         <span className="ws-creator-text">
           <span className="ws-creator-by">{by}</span>
@@ -125,7 +131,7 @@ export function CreatorRow({ workshopId, authorId, onListed }: { workshopId: str
   return (
     <WsListRow rowClass="ws-creator-row" lead={<Avatar src={c?.avatar} size={30} />} by="Made by" name={name} loading={!name}
       label={`All their wallpapers, made by ${name ?? "…"}`}
-      disabled={!id} data={{ "data-ws-creator": c ? "known" : failed ? "unknown" : "loading" }} onGo={go} />
+      disabled={!id} list data={{ "data-ws-creator": c ? "known" : failed ? "unknown" : "loading" }} onGo={go} />
   );
 }
 
@@ -184,7 +190,7 @@ export function PresetsRow({ workshopId, title, onListed, scene }: { workshopId:
     : narrowed ? (n === 0 ? ["None match your filters", "", ""] : [String(n), n === 1 ? " preset" : " presets", `${n === 1 ? " matches" : " match"} your filters`])
     : n === 0 ? ["None made", " for this scene", " yet"] : [String(n), ` preset${n === 1 ? "" : "s"} made`, " for this scene"];
   return (
-    <WsListRow lead={<PresetFan items={got ? got.items : null} />} by="Presets" name={words && <>{words[0]}<span className="ws-opt">{words[1]}</span>{words[2]}</>} loading={got === undefined}
+    <WsListRow lead={<PresetFan items={got ? got.items : null} />} by="Presets" name={words && <>{words[0]}<span className="ws-opt">{words[1]}</span>{words[2]}</>} loading={got === undefined} list
       label={n && words ? `All the presets: ${words.join("")}` : "All the presets made for this scene"}
       data={{ "data-ws-presets": workshopId, "data-ws-presets-n": got === undefined ? "loading" : got === null ? "unknown" : String(n), ...(n && n > 99 ? { "data-ws-long": "" } : {}) }}
       onGo={() => { fillListField({ kind: "presets", id: workshopId, name: title, scene: scene ?? null }); onListed?.(); }} />

@@ -76,8 +76,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
           setup; a keyed source starts unchecked and asks for its key in place when checked, never on first launch. A
           source switched on or off in Settings joins or leaves the column through `usePresence` (today's pills pop in
           and out when another page's save flips one while Browse shows).
-       4. With the Workshop switched off in Settings' Browse sources, the item sidebar's "Made by" and "Presets" rows
-          still look clickable but open nothing in Browse: show them off with the reason (a probe-steam cell).
 4. [ ] (owner) Browse feels slow: the rest, now that the card pictures wait on neither the resolver nor each other
        (`scripts/test-card-pictures.sh`, matrix `browse:gifAfterStill`), a search's way back and a search made again
        show the list kept from lately (probe-steam `browse:recent`) and the placeholders ask nothing in a search's typing

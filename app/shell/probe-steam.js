@@ -6241,6 +6241,47 @@ app.whenReady().then(async () => {
       return v;
     });
 
+    // lib:ws:wsOff — with the Workshop switched off in Settings' Browse sources, a scene's "Made by" and "Presets" rows still
+    // say who made it and its presets but lead nowhere: off with the reason in their tooltip, no chevron, no hover ring, and a
+    // click stays on the Library and asks no /browse; the Workshop switched back on (a save from outside) makes them rows
+    // again at once
+    await cell("lib:ws:wsOff", async () => {
+      const v = [];
+      const WS = "Wallpaper Engine (Workshop)";
+      await setSettings({ morphs: true, glows: true, liveWallpaperBehindAllTabs: false, autoAddWeWallpapersToLibrary: false, allowScenes: true, sourcesOn: { [WS]: false } });
+      await libWs({}, { avatar: libThumb });
+      try {
+        if (!(await openLibWs("s1"))) return ["no sidebar for s1 — proved nothing"];
+        const ROWS = { "Made by": `${SIDE} [data-ws-creator]`, Presets: `${SIDE} [data-ws-presets]` };
+        if (!(await waitFor(() => js(`document.querySelector(${J(ROWS["Made by"])})?.dataset.wsCreator === "known" && !!document.querySelector(${J(ROWS.Presets)})`), 4000)))
+          return ["s1's sidebar never showed its creator and Presets rows — proved nothing"];
+        const look = (sel) => js(`(() => { const e = document.querySelector(${J(sel)}); if (!e) return null; const go = e.querySelector("[data-ws-go]"), cs = getComputedStyle(e);
+          return { disabled: e.disabled, title: e.title, go: go ? getComputedStyle(go).visibility : null, border: cs.borderTopColor, cursor: cs.cursor }; })()`);
+        for (const [what, sel] of Object.entries(ROWS)) {
+          const rest = await look(sel);
+          if (!rest.disabled) v.push(`${what}: still a live row with the Workshop off (${J(rest)})`);
+          if (!/switched off/i.test(rest.title)) v.push(`${what}: no reason in its tooltip (${J(rest.title)})`);
+          if (rest.go !== "hidden") v.push(`${what}: its chevron still shows (${J(rest.go)})`);
+          if (rest.cursor === "pointer") v.push(`${what}: a pointer cursor`);
+          const p = await js(`(() => { const e = document.querySelector(${J(sel)}); e.scrollIntoView({ block: "center" }); const r = e.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+          await mvTo(p.x, p.y, 450);
+          const hov = await look(sel);
+          if (hov.border !== rest.border) v.push(`${what}: hovered, its border lights (${rest.border} → ${hov.border})`);
+          await mvTo(3, 3, 200);
+          const nb = (await browses()).length;
+          await page(`document.querySelector(${J(sel)}).click();`); await sleep(700);
+          const t = await page(`return document.querySelector(".tab.active")?.textContent.trim() ?? null;`);
+          if (t !== "Library") v.push(`${what}: a click took the user to ${J(t)}`);
+          if ((await browses()).length !== nb) v.push(`${what}: a click asked /browse`);
+        }
+        await shot("libws-wsoff");
+        await setSettings({ sourcesOn: {} });
+        if (!(await waitFor(async () => !(await look(ROWS["Made by"]))?.disabled && !(await look(ROWS.Presets))?.disabled, 3000)))
+          v.push(`the Workshop back on: the rows stay off (${J(await look(ROWS["Made by"]))}, ${J(await look(ROWS.Presets))})`);
+      } finally { await setSettings({ sourcesOn: {}, allowScenes: false }); await libWsDone(); }
+      return v;
+    });
+
     // lib:ws:favorite — the favourite tile, the Browse sidebar's: reads the state, a click POSTs the Library item's id
     await cell("lib:ws:favorite", async () => {
       const v = [];
