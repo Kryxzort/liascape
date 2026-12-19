@@ -47,8 +47,8 @@ public static class LiascapePlayerProgram
         string? key = null, string target = "all")
     {
         var rot = PlayerHelper.EffectiveRotation(s, p);
-        var defaults = LiascapePlayerMedia.DesiredGlobal(s);
-        return new Spec(BuildItems(paths, s, defaults), defaults, shuffle ? "shuffle" : "sequential", advance ? "on_end" : "timer",
+        var defaults = LiascapePlayerMedia.DesiredGlobal(s, target);
+        return new Spec(BuildItems(paths, s, defaults, target), defaults, shuffle ? "shuffle" : "sequential", advance ? "on_end" : "timer",
             Ms(intervalSeconds), Ms(rot.Max), rot.SeparateScenes, Ms(rot.ScenesAfter), TransitionMap(s, p),
             key ?? KeyOf(PlaylistService.LoadState(target)?.Name, target), PlayerHelper.EffectiveStart(s, p), WhileParkedOf(s));
     }
@@ -78,17 +78,21 @@ public static class LiascapePlayerProgram
         };
     }
 
-    public static List<Item> BuildItems(IReadOnlyList<string> paths, AppSettings s, Dictionary<string, object?>? defaults = null)
+    // `target`: the program's screen ("all" or its id) — its screen level, and its scenes rule (a screen with scenes off,
+    // or All while a follower has them off, skips every scene; pushed again on the change, ScreenOps.Patch)
+    public static List<Item> BuildItems(IReadOnlyList<string> paths, AppSettings s, Dictionary<string, object?>? defaults = null, string target = "all")
     {
-        defaults ??= LiascapePlayerMedia.DesiredGlobal(s);
+        defaults ??= LiascapePlayerMedia.DesiredGlobal(s, target);
         // asked only for a scene item (a video's skip never depends on it): with no player answering it runs
         // `liascape-player scene-check`, ~55 ms in front of a videos-only playlist's load
         var scenesOk = new Lazy<bool>(() => PlayerStatus.ScenesPlayable(s));
+        var screenBlocks = new Lazy<bool>(() => ScreenRules.SceneRefusal(target, true, ScreensService.Load(),
+            LiascapePlayerScreens.Connected.Values.ToList()) != null);
         // each item's fields read its index entry ~4 times: one read of each index for the whole list (LibraryStore.ReadScope)
         using var reads = LibraryStore.ReadScope();
         // DesiredItem kicks a loudness measure for an unmeasured video (normalization on): the program measures nothing
-        return BuildItems(paths, defaults, path => LiascapePlayerMedia.DesiredItem(path, s),
-            path => PlayerHelper.IsScenePath(path) ? PlayerHelper.SkippedForRotation(path, scenesOk.Value)
+        return BuildItems(paths, defaults, path => LiascapePlayerMedia.DesiredItem(path, s, target),
+            path => PlayerHelper.IsScenePath(path) ? PlayerHelper.SkippedForRotation(path, scenesOk.Value) || screenBlocks.Value
                 : LibraryService.IsIncompleteWorkshopItem(path)); // a video Steam left empty is skipped too
     }
 

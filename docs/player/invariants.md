@@ -16,7 +16,7 @@ Guards: `tests/transition.rs` `cut_without_effect`, `handoff_no_seam`, `rapid_in
 ## 2. Gains are dB; never ramp a percent
 
 mpv's `volume` and PulseAudio stream volumes are cubic (`volume=50` → −18.07 dB): ramping or summing percentages
-neither sounds like a steady fade nor composes across gain stages (user, override, normalize, mute, auto-mute,
+neither sounds like a steady fade nor composes across gain stages (user, override, normalize, mute, auto-mute, screen,
 crossfade, anti-click, pause). Every gain is dB inside the player, converted only at each edge with that edge's curve
 (`units::mpv_volume_gain`, `units::pulse_volume_from_db`). Guards: units `gains_sum`, `mpv_clamp`, `pulse_cubic`.
 

@@ -578,7 +578,7 @@ public sealed class PlayerProgram
         if (wantKey != null && SetProp(client, "key", wantKey))
             lock (_lock) { _key = wantKey; if (_wantKey == wantKey) _wantKey = null; if (_model != null) _model = _model with { Key = wantKey }; }
         var s = SettingsService.Load();
-        var items = BuildItems(paths, s);
+        var items = BuildItems(paths, s, null, Target);
         var json = J(ItemsJson(items));
         JsonElement? sent;
         lock (_lock) sent = _sentItems;
@@ -598,7 +598,7 @@ public sealed class PlayerProgram
             var client = C;
             lock (_lock) if (!_exists) return;
             if (!client.SocketExists) return;
-            var d = LiascapePlayerMedia.DesiredGlobal(SettingsService.Load());
+            var d = LiascapePlayerMedia.DesiredGlobal(SettingsService.Load(), Target);
             var json = J(d);
             JsonElement? sent;
             lock (_lock) sent = _sentDefaults;
@@ -643,8 +643,8 @@ public sealed class PlayerProgram
         lock (_lock) { model = _model; path = _path; paths = _paths; }
         if (model == null || !client.SocketExists) return;
         var s = SettingsService.Load();
-        var defaults = LiascapePlayerMedia.DesiredGlobal(s);
-        model = model with { Defaults = defaults, Items = BuildItems(paths ?? model.Items.Select(i => i.Path).ToList(), s, defaults) };
+        var defaults = LiascapePlayerMedia.DesiredGlobal(s, Target);
+        model = model with { Defaults = defaults, Items = BuildItems(paths ?? model.Items.Select(i => i.Path).ToList(), s, defaults, Target) };
         lock (_lock) _model = model;
         var has = Exists(client, 2000);
         if (has == null) return; // no answer: the breaker closing runs this again

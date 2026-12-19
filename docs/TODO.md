@@ -306,10 +306,12 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
 53. [ ] **Multi-monitor management** (per-monitor wallpapers, user-facing; started): the player's output groups,
        "Don't use this screen" and programs on a group are built; the backend keeps screen setups (`screens.json`),
        matches the player's outputs to them, keeps their groups and applies a wallpaper on one screen (`/apply
-       {screen}`, most recent wins) or plays a playlist on one (`prog:<id>`, its own bar). Left: the plan's Tasks
-       8–13 — per-screen settings live and which screens are heard (v1 "First screen" / "All screens", later a sound priority
-       list), `--screen` and the keybind reach, then the UI (status line out of the top bar, the top-bar screen
-       carousel, the playlist bar and now playing per screen, the per-screen popover and arrangement). Design:
+       {screen}`, most recent wins) or plays a playlist on one (`prog:<id>`, its own bar), each screen's volume,
+       mute, speed, frame-rate cap, fit and "Allow scenes" live, the sound rule ("First screen" / "All screens") and
+       "Scene frame rate" (`sceneFps`). Left: the plan's Tasks 9–13 — `--screen` and the keybind reach, then the UI
+       (status line out of the top bar, the top-bar screen carousel, the playlist bar and now playing per screen, the
+       per-screen popover and arrangement; Settings' per-monitor scene fps rows give way to "Scene frame rate": until
+       then a `SceneMonitors` entry still sets its output's over it), later a sound priority list. Design:
        `docs/superpowers/specs/2026-11-17-multi-monitor-design.md`; plan:
        `docs/superpowers/plans/2026-11-17-multi-monitor-v1.md`. Once outputs differ, a looping A shared on `align:end`
        must re-anchor its cached boundary (`target_end`) after a speed change at the next wrap. The quick switcher's

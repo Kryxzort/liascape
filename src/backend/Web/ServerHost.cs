@@ -623,6 +623,8 @@ public static class ServerHost
             Mark("resolve");
             // per-monitor scene fps: live (`out:<name>.scene_fps`)
             if (!SameMonitors(prev.SceneMonitors, s.SceneMonitors)) Liascape.Player.LiascapePlayerMedia.ApplySceneFps(prev.SceneMonitors, s.SceneMonitors);
+            // "Scene frame rate": every output without a SceneMonitors entry of its own (`out:*.scene_fps`, then the entries)
+            if (prev.SceneFps != s.SceneFps) Liascape.Player.LiascapePlayerMedia.QueueSceneFpsAll();
             // the scene GPU budget / VRAM guard / low-VRAM mode: player-level props, live (diffed)
             Liascape.Player.LiascapePlayerMedia.ApplyGpuSettings(prev, s);
             // pause when covered: a player-level prop, live (diffed)
@@ -746,6 +748,8 @@ public static class ServerHost
             // the Settings page's global Volume/Speed drag: every live wallpaper that follows the global
             // (no override of its own for that field — override ?? global); never an overridden one
             if (r.Global == true) { PlayerHelper.PreviewGlobal(r.Volume, r.Speed); return Results.Ok(); }
+            // a screen's own Volume/Speed drag: that screen's sources (an item with its own value keeps it)
+            if (!string.IsNullOrEmpty(r.Screen)) { Liascape.Player.LiascapePlayerMedia.PreviewScreen(r.Screen, r.Volume, r.Speed); return Results.Ok(); }
             // a per-item value → the EDITED item's source(s), not srcs:* — mid-transition `cur:*` is the incoming side,
             // so "what's playing" would move the other wallpaper.
             Liascape.Player.LiascapePlayerMedia.Preview(r.Volume, r.Speed, r.Paths);
@@ -853,6 +857,8 @@ public static class ServerHost
         // API: every screen Liascape has seen, in the carousel's order (Web/ScreenOps.cs); WS `screens-changed` sends it again
         app.MapGet("/screens", () => Results.Json(ScreenOps.View()));
         app.MapPost("/screens/picked", (PickReq r) => ScreenOps.Pick(r.Id) is string err
+            ? Results.Json(new { error = err }, statusCode: 400) : Results.Ok());
+        app.MapPost("/screens/all", (JsonElement body) => ScreenOps.PatchAll(body) is string err
             ? Results.Json(new { error = err }, statusCode: 400) : Results.Ok());
         app.MapPost("/screens/{id}", (string id, JsonElement body) => ScreenOps.Patch(id, body) switch
         {
@@ -1321,7 +1327,7 @@ public static class ServerHost
     [ApiShape] public record PickReq(string? Id);
     [ApiShape] public record OverrideReq(string Path, int? IntValue, double? DoubleValue);
     // Paths = the item(s) being edited (the per-wallpaper modal); none = whatever is playing.
-    [ApiShape] public record PreviewReq(int? Volume, double? Speed, List<string>? Paths = null, bool? Global = null);
+    [ApiShape] public record PreviewReq(int? Volume, double? Speed, List<string>? Paths = null, bool? Global = null, string? Screen = null);
     [ApiShape] public record WhitelistReq(string Path, bool Value);
     // Name + Value = set one; Name + Reset = back to its default; Reset alone = every property back to default.
     [ApiShape] public record ScenePropReq(string Path, string? Name = null, System.Text.Json.JsonElement? Value = null, bool Reset = false);

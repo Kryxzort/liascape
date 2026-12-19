@@ -39,6 +39,9 @@ public static class AppOps
         int? playFrom = null, string target = "all")
     {
         if (paths.Count == 0) return "Playlist is empty";
+        // only scenes, and the target plays none (its screen's scenes off; All while a follower has them off): why
+        // Guard: adapter IT § "screens: per-screen settings live"
+        if (paths.All(PlayerHelper.IsScenePath) && ScreenOps.PlayRefusal(target, paths[0]) is string noScenes) return noScenes;
         if (target != "all") return PlayOnScreen(target, paths, ps, persistPaths, playFrom);
         // a playlist of presets that can't play (their base gone) plays nothing: say why rather than leave the screen as
         // it was with no word. Guard: scripts/test-liascape-player-adapter.sh § presets
@@ -111,6 +114,7 @@ public static class AppOps
         // the clicked item is a preset that can't play: refused with its reason, as /apply is, never quietly the item
         // after it. Guard: scripts/test-liascape-player-adapter.sh § presets
         if (PlayerHelper.UnplayableReason(paths[startIndex]) is string why) return why;
+        if (ScreenOps.PlayRefusal(target, paths[startIndex]) is string noScene) return noScene;
         // the program plays from that item (`from: index` — an explicit play-from beats the start setting) in the
         // playlist's own order; the player shuffles the rest of a shuffled cycle
         return PlayPlaylist(paths, ps, playFrom: startIndex, target: target);

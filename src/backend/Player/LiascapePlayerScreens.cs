@@ -131,6 +131,14 @@ public static class LiascapePlayerScreens
         if (reconcile && moved)
             LiascapePlayerMedia.ReconcileScreens(client, f.Screens.Where(s => !s.Follow && s.Session is { Playlist: false, Paths.Count: > 0 })
                 .ToDictionary(s => s.Id, s => (string?)s.Session!.Paths[0], StringComparer.Ordinal));
+        if (moved)
+        {
+            // a screen that came, went or changed group: its layers' fit and scene frame rate, and the screen level of
+            // every source (which screen is first, which are their own) and every program's next B
+            LiascapePlayerMedia.AssertFits(client, SettingsService.Load());
+            LiascapePlayerMedia.QueueSceneFpsAll();
+            LiascapePlayerMedia.ApplyEffective();
+        }
         Announce();
     }
 
@@ -203,7 +211,8 @@ public static class LiascapePlayerScreens
             return new ScreenView(s.Id, s.Name, connected ? c! : s.Connector, connected, s.Use, s.Follow, s.Make, s.Model, s.Serial,
                 s.X, s.Y, s.Width, s.Height, s.Fit, s.FpsCap, s.Volume, s.Muted, s.Speed, s.AllowScenes, playing);
         }).ToList();
-        return new ScreensView(list, f.Keybinds, f.Sound, f.Picked, allPlaying, null);
+        return new ScreensView(list, f.Keybinds, f.Sound, f.Picked, allPlaying,
+            ScreenRules.ScenesBlockedOnAll(ScreenIdentity.InOrder(f.Screens), seen.ConnectorOf.Values.ToList()));
     }
 
     // WS `screens-changed` with the whole view, when it differs from the one last sent

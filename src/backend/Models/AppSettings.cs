@@ -48,6 +48,10 @@ namespace Liascape.Models;
     public List<WatchedFolder> WatchedFolders { get; set; } = [];
     public bool AllowScenes { get; set; } = false;
     public List<SceneMonitor> SceneMonitors { get; set; } = [];
+    // "Scene frame rate" under liascape-player: `out:<c>.scene_fps` on every screen without its own SceneMonitors entry
+    // (0 = the screen's refresh, the player's meaning). Guard: scripts/test-settings-merge.sh § sceneFps
+    private int _sceneFps = 15;
+    public int SceneFps { get => _sceneFps; set => _sceneFps = Math.Clamp(value, 0, 480); }
     public bool AutoMute { get; set; } = false;
     public int AutoMuteDelayMs { get; set; } = 500;
     public int AutoUnmuteDelayMs { get; set; } = 2000;

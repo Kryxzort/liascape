@@ -93,13 +93,16 @@ pub enum GainSlot {
     /// shares a writer with the recipe/retire/park ramps on `anticlick`, and can gate any
     /// playing source whatever transition it's part of.
     Pause,
+    /// The screen's own sound rule (the backend's): a muted screen of its own, or a source
+    /// the "First screen" rule leaves unheard, at −96; else 0.
+    Screen,
 }
 
 impl GainSlot {
-    /// All eight slots, in declaration order — used by the round-trip test and by any
+    /// All nine slots, in declaration order — used by the round-trip test and by any
     /// future caller that needs to enumerate every slot (e.g. building a default
     /// `Gains` or listing `gain.*` property paths).
-    pub const ALL: [GainSlot; 8] = [
+    pub const ALL: [GainSlot; 9] = [
         GainSlot::User,
         GainSlot::Override,
         GainSlot::Normalize,
@@ -108,6 +111,7 @@ impl GainSlot {
         GainSlot::Xfade,
         GainSlot::AntiClick,
         GainSlot::Pause,
+        GainSlot::Screen,
     ];
 
     /// The lowercase string form used in property paths (`gain.<slot>`) and JSON.
@@ -121,10 +125,11 @@ impl GainSlot {
             GainSlot::Xfade => "xfade",
             GainSlot::AntiClick => "anticlick",
             GainSlot::Pause => "pause",
+            GainSlot::Screen => "screen",
         }
     }
 
-    /// A user-setting slot (volume, override, normalization, mute, auto-mute) — what the
+    /// A user-setting slot (volume, override, normalization, mute, auto-mute, screen) — what the
     /// backend changes, as opposed to the recipe's and the runtime's own transient slots
     /// (`xfade`, `anticlick`, `pause`). Its `animate` ramps run on the unpaused clock, so a
     /// setting changed while the player is paused lands (`Runtime::setting_anim`).
@@ -136,6 +141,7 @@ impl GainSlot {
                 | GainSlot::Normalize
                 | GainSlot::Mute
                 | GainSlot::AutoMute
+                | GainSlot::Screen
         )
     }
 }
@@ -146,7 +152,7 @@ impl fmt::Display for GainSlot {
     }
 }
 
-/// Error returned by [`GainSlot::from_str`] for a string that isn't one of the eight
+/// Error returned by [`GainSlot::from_str`] for a string that isn't one of the nine
 /// lowercase slot names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseGainSlotError(pub String);
@@ -172,6 +178,7 @@ impl FromStr for GainSlot {
             "xfade" => Ok(GainSlot::Xfade),
             "anticlick" => Ok(GainSlot::AntiClick),
             "pause" => Ok(GainSlot::Pause),
+            "screen" => Ok(GainSlot::Screen),
             other => Err(ParseGainSlotError(other.to_string())),
         }
     }
@@ -330,6 +337,8 @@ mod tests {
             (GainSlot::AutoMute, "automute"),
             (GainSlot::Xfade, "xfade"),
             (GainSlot::AntiClick, "anticlick"),
+            (GainSlot::Pause, "pause"),
+            (GainSlot::Screen, "screen"),
         ];
         for (slot, name) in expected {
             assert_eq!(slot.as_str(), name);

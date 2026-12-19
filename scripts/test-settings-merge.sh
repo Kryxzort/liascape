@@ -419,6 +419,14 @@ pn=$(post /playlist/load '{"name":"merge-norm"}' | jq -c "[.settings.maxPlaySeco
 [ "$pn" = '[70,1]' ] && ok "a saved playlist {minimum 70, maximum 10, scenes after -2} → [maximum 70, scenes after 1]" || bad "saved playlist → $pn, want [70,1]"
 post /playlist/state "$ps0" >/dev/null
 
+echo "== sceneFps: 0 to 480"
+sfps() { curl -sf -m 5 "$U/settings" | jq -c .sceneFps; }
+[ "$(sfps)" = 15 ] && ok "sceneFps defaults to 15" || bad "sceneFps default $(sfps), want 15"
+post /settings '{"sceneFps":900}' >/dev/null; a=$(sfps); post /settings '{"sceneFps":-5}' >/dev/null; b=$(sfps)
+post /settings '{"sceneFps":30}' >/dev/null; c=$(sfps)
+[ "$a $b $c" = "480 0 30" ] && ok "sceneFps 900 → 480, -5 → 0, 30 → 30" || bad "sceneFps 900/-5/30 → $a/$b/$c, want 480/0/30"
+post /settings '{"sceneFps":15}' >/dev/null
+
 echo "== parallel partial bodies all land"
 # 8 rounds × 10 bodies released at once, each setting a different field: without one poster at a time, two
 # that load the same file each save it with only their own field changed → the other's change is lost

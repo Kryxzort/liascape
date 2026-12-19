@@ -41,7 +41,7 @@ The CLI, `serve` and the player-side processes all read and write them concurren
 - Per-item volume/speed overrides live in the library index, not in settings (absent = follow the global).
 - `SettingsLevel` (basic | standard | advanced | expert) is UI-only; the backend never reads it, and hiding a setting never resets it.
 - Rotation fields (`Global*` and `PlaylistSettings.*`, used only when `OverrideGlobalSettings`): semantics in `.claude/rules/backend/player-adapter.md` § Rotation.
-- `PauseWhenCovered`, `GlobalPlaylistStart` / `PlaylistStart`, `RotateWhileParked`, the GPU/VRAM settings and `SceneMonitors` fps are liascape-player props, all live.
+- `PauseWhenCovered`, `GlobalPlaylistStart` / `PlaylistStart`, `RotateWhileParked`, the GPU/VRAM settings, `SceneFps` (every output's `scene_fps`, 0–480) and `SceneMonitors` fps (an output's own, over `SceneFps`) are liascape-player props, all live.
 
 ## `LastSession`
 - Written by `AppOps` on apply / random / next / play-playlist; replayed by `liascape restore` only when the player shows nothing.

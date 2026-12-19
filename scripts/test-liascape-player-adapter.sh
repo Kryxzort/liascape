@@ -3286,6 +3286,73 @@ waitfor 20000 prog_has "$P2" && [ "$(oget "$P2.outputs")" = "outs:$S2" ] && ok "
   || bad "restore: progs $(ctl state | jq -c '[.programs[].id]') ($(tail -3 "$T/cli.log" | tr '\n' ' '))"
 backend_up backend-screens2.log
 post /apply "{\"path\":\"$A\"}" >/dev/null; waitfor $WAIT both_show "$A" || bad "after: /apply a on All → V2 $(basename "$(on_out VIRTUAL-2)")"
+echo "== screens: per-screen settings live"
+# A screen of its own plays with its own volume, speed, frame-rate cap and fit (`override ?? screen ?? global`, the
+# resolver's one computation: Player/LiascapePlayerMedia.cs Desired), the sound rule silences what it shouldn't hear
+# (`gain.screen`), a screen's "Allow scenes" off refuses scenes where it shows them (Player/ScreenRules.cs).
+S1=$(sid_on VIRTUAL-1); S2=$(sid_on VIRTUAL-2)
+gvol=$(curl -sf -m 5 "$U/settings" | jq -r .volume)
+gget() { oget "$(src_on "$1").gain.$2"; }
+gain_is() { local v; v=$(gget "$1" "$2"); [ -n "$v" ] && [ "$v" != null ] && near "$v" "$3" 0.05; }
+post /apply "{\"path\":\"$A\"}" >/dev/null; waitfor $WAIT both_show "$A" || bad "precondition: /apply a on All"
+post /apply "{\"path\":\"$Bc\",\"screen\":\"$S2\"}" >/dev/null
+v2own() { [ "$(on_out VIRTUAL-2)" = "$Bc" ] && [ "$(on_out VIRTUAL-1)" = "$A" ] && settled; }
+waitfor $WAIT v2own || bad "precondition: /apply b on $S2 → V2 $(basename "$(on_out VIRTUAL-2)")"
+post /screens/"$S2" '{"volume":40}' >/dev/null
+waitfor 3000 gain_is VIRTUAL-2 user "$(dB 40)" && gain_is VIRTUAL-1 user "$(dB "$gvol")" \
+  && ok "{volume: 40} on $S2 → its source at VolumeDb(40), VIRTUAL-1's at the global $gvol" \
+  || bad "{volume: 40}: V2 gain.user $(gget VIRTUAL-2 user) (want $(dB 40)), V1 $(gget VIRTUAL-1 user) (want $(dB "$gvol"))"
+post /screens/"$S2" '{"volume":null}' >/dev/null
+waitfor 3000 gain_is VIRTUAL-2 user "$(dB "$gvol")" && ok "{volume: null} → back to the global" || bad "{volume: null}: V2 gain.user $(gget VIRTUAL-2 user)"
+# a screen's own drag: only its sources move, nothing saved
+post /preview "{\"volume\":20,\"screen\":\"$S2\"}" >/dev/null
+waitfor 3000 gain_is VIRTUAL-2 user "$(dB 20)" && gain_is VIRTUAL-1 user "$(dB "$gvol")" \
+  && [ "$(curl -sf -m 5 "$U/screens" | jq -r --arg id "$S2" '.screens[] | select(.id==$id) | .volume')" = null ] \
+  && ok "/preview {volume: 20, screen} → only VIRTUAL-2's source moved, nothing saved" \
+  || bad "/preview screen: V2 $(gget VIRTUAL-2 user) (want $(dB 20)), V1 $(gget VIRTUAL-1 user), saved $(curl -sf -m 5 "$U/screens" | jq -c --arg id "$S2" '.screens[] | select(.id==$id) | .volume')"
+post /screens/"$S2" '{"volume":null}' >/dev/null; waitfor 3000 gain_is VIRTUAL-2 user "$(dB "$gvol")" || true
+# the sound rule (VIRTUAL-1 is the first screen) and a muted screen
+post /screens/all '{"sound":"all"}' >/dev/null
+post /screens/"$S2" '{"muted":true}' >/dev/null
+waitfor 3000 gain_is VIRTUAL-2 screen -96 && gain_is VIRTUAL-1 screen 0 \
+  && ok "{muted: true} on $S2 → its gain.screen −96, VIRTUAL-1's 0" || bad "muted: V2 gain.screen $(gget VIRTUAL-2 screen), V1 $(gget VIRTUAL-1 screen)"
+post /screens/"$S2" '{"muted":false}' >/dev/null
+waitfor 3000 gain_is VIRTUAL-2 screen 0 && ok "{muted: false} under All screens → 0" || bad "unmuted, sound all: V2 gain.screen $(gget VIRTUAL-2 screen)"
+post /screens/all '{"sound":"first"}' >/dev/null
+waitfor 3000 gain_is VIRTUAL-2 screen -96 && gain_is VIRTUAL-1 screen 0 \
+  && ok "{sound: first} → VIRTUAL-2 (not first) −96, VIRTUAL-1 0" || bad "sound first: V2 $(gget VIRTUAL-2 screen), V1 $(gget VIRTUAL-1 screen)"
+post /screens/all '{"sound":"all"}' >/dev/null
+waitfor 3000 gain_is VIRTUAL-2 screen 0 && ok "{sound: all} → VIRTUAL-2 heard again" || bad "sound all: V2 $(gget VIRTUAL-2 screen)"
+# fit per screen
+fit0=$(oget lay:VIRTUAL-1:main.fit)
+post /screens/"$S2" '{"fit":"fit"}' >/dev/null
+fit_is() { [ "$(oget lay:VIRTUAL-2:main.fit)" = fit ] && [ "$(oget lay:VIRTUAL-1:main.fit)" = "$fit0" ]; }
+waitfor 3000 fit_is && ok "{fit: fit} on $S2 → lay:VIRTUAL-2:main.fit fit, VIRTUAL-1 keeps $fit0" \
+  || bad "fit: V2 $(oget lay:VIRTUAL-2:main.fit), V1 $(oget lay:VIRTUAL-1:main.fit) (was $fit0)"
+post /screens/"$S2" '{"fit":null}' >/dev/null
+# a follower's sound is All's
+c=$(code_of "/screens/$S1" '{"volume":10}')
+[ "$c" = 400 ] && jq -e '.error | test("follows All")' "$T/code.json" >/dev/null && ok "{volume} on a follower → 400 ($(jq -r .error "$T/code.json"))" \
+  || bad "{volume} on a follower → $c $(cat "$T/code.json")"
+# scene frame rate on every output
+post /settings '{"sceneFps":30}' >/dev/null
+fps30() { [ "$(oget out:VIRTUAL-1.scene_fps)" = 30 ] && [ "$(oget out:VIRTUAL-2.scene_fps)" = 30 ]; }
+waitfor 3000 fps30 && ok "/settings {sceneFps: 30} → out:VIRTUAL-1/2.scene_fps 30" \
+  || bad "sceneFps: V1 $(oget out:VIRTUAL-1.scene_fps), V2 $(oget out:VIRTUAL-2.scene_fps)"
+post /settings '{"sceneFps":15}' >/dev/null
+# "Allow scenes" off on a follower: All plays no scenes
+SCN=$LIB/workshop/900000201; mk_scene "$SCN" '{"pattern":"solid","rgb":[255,0,0],"native":[640,360]}'
+setting '.AllowScenes = true'
+post /screens/"$S1" '{"allowScenes":false}' >/dev/null
+c=$(code_of /apply "{\"path\":\"$SCN\"}")
+[ "$c" = 409 ] && jq -e '.error | test("doesn.t allow scenes")' "$T/code.json" >/dev/null && ok "a scene on All while a follower has scenes off → 409 ($(jq -r .error "$T/code.json"))" \
+  || bad "scene apply on All → $c $(cat "$T/code.json")"
+[ "$(curl -sf -m 5 "$U/screens" | jq -r .scenesBlockedOnAll)" != null ] && ok "/screens names why All plays no scenes" || bad "/screens .scenesBlockedOnAll null"
+pl_play "[\"$A\",\"$SCN\"]" ""
+scn_skip() { [ "$(ctl get '{"path":"prog:main.items"}' | jq -r --arg p "$SCN" '.value[]? | select(.path == $p) | .skip')" = "$1" ]; }
+waitfor $WAIT scn_skip true && ok "prog:main's scene item skipped while blocked" || bad "blocked: the scene's skip $(ctl get '{"path":"prog:main.items"}' | jq -c '[.value[]? | {path, skip}]')"
+post /screens/"$S1" '{"allowScenes":true}' >/dev/null
+waitfor 3000 scn_skip false && ok "{allowScenes: true} → its skip false again" || bad "unblocked: skip $(ctl get '{"path":"prog:main.items"}' | jq -c '[.value[]? | {path, skip}]')"
 stop_now
 setting '.GlobalTransitionEnabled = true'
 fi

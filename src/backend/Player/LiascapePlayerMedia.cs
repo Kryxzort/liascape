@@ -267,7 +267,7 @@ public static class LiascapePlayerMedia
             if (had == null || !had.TryGetValue(name, out var f) || f != fps) QueueSceneFps(name, fps);
         if (had != null)
             foreach (var name in had.Keys)
-                if (!want.ContainsKey(name)) QueueSceneFps(name, DefaultSceneFps);
+                if (!want.ContainsKey(name)) QueueSceneFps(name, SettingsService.Load().SceneFps);
     }
 
     // `SceneMonitors` names are compositor connector names; liascape-player names its outputs the same, with
@@ -282,6 +282,15 @@ public static class LiascapePlayerMedia
 
     private static void QueueSceneFps(string output, double fps) =>
         QueueSet("scene_fps:" + output, () => SetSceneFps(C, output, fps));
+
+    // "Scene frame rate" (`SceneFps`) on every output, then each SceneMonitors entry over its own: a change of the
+    // setting, a screen plugged in (LiascapePlayerScreens.SyncNow). Guard: adapter IT § "screens: per-screen settings live"
+    public static void QueueSceneFpsAll() => QueueSet("scene_fps:all", () =>
+    {
+        var s = SettingsService.Load();
+        SetSceneFps(C, "*", s.SceneFps);
+        foreach (var (name, fps) in SceneFpsMap(s.SceneMonitors)) SetSceneFps(C, name, fps);
+    });
 
     private static void SetSceneFps(LiascapePlayerClient client, string output, double fps)
     {
@@ -314,6 +323,7 @@ public static class LiascapePlayerMedia
     {
         if (PlayerStatus.VramTotalMib == null) // the cap's bound (GpuProps)
             LearnVramTotal(() => client.Health().Health, VramLearnTries, next => _ = Task.Delay(VramLearnEveryMs).ContinueWith(_ => QueueSet("vram-total", next)));
+        SetSceneFps(client, "*", s.SceneFps);
         foreach (var (name, fps) in SceneFpsMap(s.SceneMonitors)) SetSceneFps(client, name, fps);
         foreach (var (prop, v) in GpuProps(s)) SetPlayerProp(client, prop, v);
         SetPlayerProp(client, "pause_when_covered", AppSettings.CoverMode(s.PauseWhenCovered));
@@ -1052,10 +1062,12 @@ public static class LiascapePlayerMedia
 
     // B's create props: every setting the source plays with, as live properties — the
     // resolver's own per-source computation (`Desired`, every resolved prop) + path, kind and loop.
-    public static Dictionary<string, object?> SourceProps(string path, AppSettings s) => SourceProps(path, s, Presets.LoadDirOf);
+    // `target`: the screen ("all" or its id) the source is made for — its screen level.
+    public static Dictionary<string, object?> SourceProps(string path, AppSettings s, string target = "all") =>
+        SourceProps(path, s, Presets.LoadDirOf, target);
 
     // `loadDirOf`: the folder the player loads for a scene item (Presets.LoadDirOf; the self-test passes its own table)
-    internal static Dictionary<string, object?> SourceProps(string path, AppSettings s, Func<string, string?> loadDirOf)
+    internal static Dictionary<string, object?> SourceProps(string path, AppSettings s, Func<string, string?> loadDirOf, string target = "all")
     {
         bool scene = PlayerHelper.IsScenePath(path); // a scene's play path is its item folder (.claude/rules/backend/library.md)
         var props = new Dictionary<string, object?>
@@ -1082,7 +1094,7 @@ public static class LiascapePlayerMedia
         // never a resolver value: a live source already holds that measurement plus its own play since; a key change
         // sends the new configuration's with it — ResolveNow)
         if (scene && LibraryService.SceneLoudnessSeed(path) is JsonElement seed) props["loudness_seed"] = seed;
-        foreach (var (k, v) in Desired(path, () => s, PlayerHelper.IsMuted, null, item: false)) props[k] = v;
+        foreach (var (k, v) in Desired(path, () => s, PlayerHelper.IsMuted, null, item: false, LevelFor(target))) props[k] = v;
         return props;
     }
 
@@ -1099,16 +1111,16 @@ public static class LiascapePlayerMedia
     // item says otherwise — the resolver's values with no item (the globals: volume, speed, decode/buffer settings, the
     // mute; no `af` — loudnorm is per item) + kind `video` and the Loop setting. `DesiredItem(path)` = what a new source
     // of `path` gets (SourceProps minus `path`); the program carries only the entries that differ from these.
-    public static Dictionary<string, object?> DesiredGlobal(AppSettings s)
+    public static Dictionary<string, object?> DesiredGlobal(AppSettings s, string target = "all")
     {
         var d = new Dictionary<string, object?> { ["kind"] = "video", ["loop"] = true };
-        foreach (var (k, v) in Desired(null, () => s, PlayerHelper.IsMuted, null, item: false)) d[k] = v;
+        foreach (var (k, v) in Desired(null, () => s, PlayerHelper.IsMuted, null, item: false, LevelFor(target))) d[k] = v;
         return d;
     }
 
-    public static Dictionary<string, object?> DesiredItem(string path, AppSettings s)
+    public static Dictionary<string, object?> DesiredItem(string path, AppSettings s, string target = "all")
     {
-        var d = SourceProps(path, s);
+        var d = SourceProps(path, s, target);
         d.Remove("path");
         return d;
     }
@@ -1273,11 +1285,10 @@ public static class LiascapePlayerMedia
         // `transition.started` goes by unheard and no page learns what plays. Subscribed already = no wait.
         // Guard: probe-plbar bar:playCold
         client.WaitSubscribed(1000);
-        // VideoScale is a layer property; (re)assert it so a hotplugged output or a restarted player
-        // matches. item 6: QuickMs — a plain property set, not worth the 2000 ms default.
-        client.TryCall("set", new Dictionary<string, object?> { ["path"] = "lay:*:main.fit", ["value"] = Fit(s) }, LiascapePlayerClient.QuickMs);
         if (_sceneFpsGen != client.Generation) AssertSceneFps(client, s); // once per player process
         LiascapePlayerScreens.SyncIfNew(client); // each output's group and use, before anything targets a group
+        // each main layer's fit (its screen's, else VideoScale), so a hotplugged output or a restarted player matches
+        AssertFits(client, s);
         return client;
     }
 
@@ -1294,7 +1305,7 @@ public static class LiascapePlayerMedia
         var req = new Dictionary<string, object?>
         {
             ["outputs"] = OutputsOf(target),
-            ["to"] = SourceProps(path, s),
+            ["to"] = SourceProps(path, s, target),
             ["align"] = "now",
         };
         var pick = tcfg is { Enabled: true } ? TransitionService.Pick(tcfg) : null;
@@ -1431,16 +1442,18 @@ public static class LiascapePlayerMedia
     //     global — a drag preview's or an mpv literal's, never persisted); `Props` (only these; null = all);
     //     `Fresh` (diff against a new `state` read, else the cached values); `Force` (send even if equal).
     // OUTPUT per source (`Desired` — the same computation `SourceProps` gives a NEW source):
-    //   gain.user = VolumeDb(transient item ?? its override ?? transient global ?? Volume)
-    //   speed     = clamp(transient item ?? its override ?? transient global ?? Speed, 0.1, 4)
+    //   gain.user = VolumeDb(transient item ?? its override ?? transient screen ?? its screen's ?? transient global ?? Volume)
+    //   speed     = clamp(transient item ?? its override ?? transient screen ?? its screen's ?? transient global ?? Speed, 0.1, 4)
+    //               (its screen: the own screen every output showing the source belongs to — Lvl, ScreenRules.LevelOf)
+    //   gain.screen = −96 for a muted screen or one the "First screen" rule leaves unheard, else 0
     //   af        = its OWN item's fixed normalization gain at the target (LoudnormAf; "" off / NoAudio / unmeasured — kicks a measure)
     //   gain.normalize (scenes only) = SceneNormalizeDb(its learned loudness, the target) — 0 off / not
     //               learned yet — for a NEW source; a live one keeps its pin (NormalizePin: set once per play —
     //               the window landing, the user's normalization settings, a property commit's new configuration);
     //               sent as `animate` over NormalizeRampMs (never a step)
-    //   no_audio, hwdec, fps_cap, cache, demuxer_max_mib, demuxer_back_mib = the global settings
+    //   no_audio, hwdec, cache, demuxer_max_mib, demuxer_back_mib = the global settings; fps_cap = its screen's ?? VideoFpsCap
     //   gain.mute = −96 when muted, else 0
-    //   + the layer: lay:*:main.fit = VideoScale (Fresh passes only; one `set` if any main layer differs)
+    //   + the layer: lay:<c>:main.fit = its screen's ?? VideoScale (Fresh passes only; one `lay:*` set while no screen has its own)
     //   Not resolved: `loop` (a single wallpaper's source is created with loop: true; under a rotation the program
     //   owns it) and `player.paused` (the player is its authority, I3).
     // DIFF: each desired value against what the source runs — the graph values of a `state` read (Fresh)
@@ -1479,6 +1492,9 @@ public static class LiascapePlayerMedia
         public double? ItemSpeed { get; init; }
         public double? GlobalGainDb { get; init; }
         public double? GlobalSpeed { get; init; }
+        public string? ScreenId { get; init; }                    // the screen ScreenGainDb / ScreenSpeed are for (a drag)
+        public double? ScreenGainDb { get; init; }
+        public double? ScreenSpeed { get; init; }
         public IReadOnlyDictionary<string, JsonElement>? ItemSceneProps { get; init; } // a scene-property drag (WE values)
         public IReadOnlySet<string>? Props { get; init; }         // null = every resolved prop (+ fit)
         public bool Fresh { get; init; }                          // diff against a new `state` read
@@ -1608,6 +1624,60 @@ public static class LiascapePlayerMedia
         if (speed is double sp) QueueSet("preview-global:speed", () => ResolveNow(new Req { Props = SpeedOnly, GlobalSpeed = sp }));
     }
 
+    // A screen's own Volume/Speed drag (`/preview {screen}`): the dragged value is that screen's transient — its sources
+    // whose item has no value of its own take it; nothing else moves, nothing is saved.
+    public static void PreviewScreen(string id, int? volume, double? speed)
+    {
+        if (volume is int v) QueueSet($"preview-screen:gain.user:{id}", () => ResolveNow(new Req { Props = GainUser, ScreenId = id, ScreenGainDb = MpvPropertyMap.VolumeDb(v) }));
+        if (speed is double sp) QueueSet($"preview-screen:speed:{id}", () => ResolveNow(new Req { Props = SpeedOnly, ScreenId = id, ScreenSpeed = sp }));
+    }
+
+    // ---- the screen level ---------------------------------------------------------------------------------------
+    // A source's screen: the own screen whose values it takes (null: All's, the globals) and its `gain.screen` (the
+    // sound rule: −96 for a muted screen, or under "First screen" off the first screen). Guard: player-selftest
+    // ScreenLevelAssertions, adapter IT § "screens: per-screen settings live"
+    internal sealed record Lvl(ScreenSetup? Level, double GainScreen);
+
+    // the screens connected now, in the carousel's order, each with the connector it is on
+    private static List<ScreenSetup> ConnectedScreens(ScreensFile f, IReadOnlyDictionary<string, string> connected)
+    {
+        var on = ScreenIdentity.InOrder(f.Screens.Where(x => connected.ContainsKey(x.Id)));
+        foreach (var x in on) x.Connector = connected[x.Id];
+        return on;
+    }
+
+    // what a new source of `target` ("all" or a screen's id) plays with
+    internal static Lvl LevelFor(string target)
+    {
+        var connected = LiascapePlayerScreens.Connected;
+        if (connected.Count == 0) return new Lvl(null, 0);
+        var f = ScreensService.Load();
+        var on = ConnectedScreens(f, connected);
+        var level = target == "all" ? null : on.FirstOrDefault(x => x.Id == target && !x.Follow);
+        var first = ScreenRules.FirstConnector(on, connected.Values.ToList());
+        return new Lvl(level, ScreenRules.ScreenGainDb(LiascapePlayerScreens.ConnectorsOf(target), level, f.Sound, first));
+    }
+
+    // a main layer's fit on `connector`: its screen's own, else VideoScale
+    private static string FitOf(string connector, AppSettings s, IReadOnlyList<ScreenSetup> on) =>
+        on.FirstOrDefault(x => x.Connector == connector)?.Fit is { } own ? own : Fit(s);
+
+    // every main layer's fit: one `lay:*` set while no screen has its own, else one per connected screen
+    internal static void AssertFits(LiascapePlayerClient client, AppSettings s)
+    {
+        var connected = LiascapePlayerScreens.Connected;
+        var on = connected.Count == 0 ? [] : ConnectedScreens(ScreensService.Load(), connected);
+        if (on.All(x => x.Fit == null))
+        {
+            client.TryCall("set", new Dictionary<string, object?> { ["path"] = "lay:*:main.fit", ["value"] = Fit(s) }, LiascapePlayerClient.QuickMs);
+            return;
+        }
+        foreach (var x in on)
+            client.TryCall("set", new Dictionary<string, object?> { ["path"] = $"lay:{x.Connector}:main.fit", ["value"] = FitOf(x.Connector, s, on) }, LiascapePlayerClient.QuickMs);
+    }
+
+    private static readonly IReadOnlySet<string> ScreenLevelProps = new HashSet<string> { "gain.user", "speed", "fps_cap", "gain.screen" };
+
     // The coalescing key of a per-item command on `path` (same file → same key, like SamePath).
     public static string FullPath(string path)
     {
@@ -1619,8 +1689,24 @@ public static class LiascapePlayerMedia
     // and only what they need (`settings` is loaded once, on first use): a drag preview reads neither the
     // settings nor the index, nor kicks a loudness measure.
     // `path` null = no item: the globals' values (a program's `defaults` — DesiredGlobal), never an item's own.
-    private static Dictionary<string, object> Desired(string? path, Func<AppSettings> settings, bool muted, Req? r, bool item)
+    // A source's volume and speed: the first of the chain that is set — the item's transient (a drag), its own value, its
+    // screen's transient, its screen's own value, the global transient, the global. Nothing multiplies.
+    // Guard: player-selftest ScreenLevelAssertions
+    internal static double GainUserOf(double? itemDrag, int? itemOwn, double? screenDrag, int? screenOwn, double? globalDrag, Func<int> global) =>
+        itemDrag ?? (itemOwn is int o ? MpvPropertyMap.VolumeDb(o) : (double?)null) ?? screenDrag
+        ?? (screenOwn is int so ? MpvPropertyMap.VolumeDb(so) : (double?)null) ?? globalDrag ?? MpvPropertyMap.VolumeDb(global());
+
+    internal static double SpeedOf(double? itemDrag, double? itemOwn, double? screenDrag, double? screenOwn, double? globalDrag, Func<double> global) =>
+        Math.Clamp(itemDrag ?? itemOwn ?? screenDrag ?? screenOwn ?? globalDrag ?? global(), 0.1, 4.0);
+
+    // the globals' values with a screen level (self-test)
+    internal static Dictionary<string, object> DesiredWith(AppSettings s, Lvl lv) => Desired(null, () => s, false, null, item: false, lv);
+
+    // `lv`: the source's screen level (null = none known: the globals, and no `gain.screen`).
+    private static Dictionary<string, object> Desired(string? path, Func<AppSettings> settings, bool muted, Req? r, bool item, Lvl? lv = null)
     {
+        var level = lv?.Level;
+        bool screenDrag = level != null && r?.ScreenId == level.Id; // a drag of this source's screen's own value
         var props = r?.Props;
         bool Want(string p) => props == null || props.Contains(p);
         bool scene = path != null && PlayerHelper.IsScenePath(path);
@@ -1628,19 +1714,21 @@ public static class LiascapePlayerMedia
         LibMeta? Meta() { if (!metaRead) { meta = LibraryStore.GetMeta(path!); metaRead = true; } return meta; }
         var d = new Dictionary<string, object>();
         if (Want("gain.user"))
-            d["gain.user"] = (item ? r!.ItemGainDb : null)
-                ?? (Meta()?.Volume is int ov ? MpvPropertyMap.VolumeDb(ov) : (double?)null)
-                ?? r?.GlobalGainDb ?? MpvPropertyMap.VolumeDb(settings().Volume);
+            d["gain.user"] = GainUserOf(item ? r!.ItemGainDb : null, Meta()?.Volume, screenDrag ? r!.ScreenGainDb : null, level?.Volume,
+                r?.GlobalGainDb, () => settings().Volume);
         if (Want("speed"))
-            d["speed"] = Math.Clamp((item ? r!.ItemSpeed : null) ?? Meta()?.Speed ?? r?.GlobalSpeed ?? settings().Speed, 0.1, 4.0);
+            d["speed"] = SpeedOf(item ? r!.ItemSpeed : null, Meta()?.Speed, screenDrag ? r!.ScreenSpeed : null, level?.Speed,
+                r?.GlobalSpeed, () => settings().Speed);
         if (Want("af")) d["af"] = (path != null ? NormalizeAf(path, settings()) : null) ?? "";
         if (Want("no_audio")) d["no_audio"] = settings().NoAudio;
         if (Want("hwdec")) d["hwdec"] = HwDec(settings());
-        if (Want("fps_cap")) d["fps_cap"] = (double)Math.Max(0, settings().VideoFpsCap);
+        if (Want("fps_cap")) d["fps_cap"] = (double)Math.Max(0, level?.FpsCap ?? settings().VideoFpsCap);
         if (Want("cache")) d["cache"] = !settings().DisableCache;
         if (Want("demuxer_max_mib")) d["demuxer_max_mib"] = (double)Math.Max(0, settings().DemuxerMaxMib);
         if (Want("demuxer_back_mib")) d["demuxer_back_mib"] = (double)Math.Max(0, settings().DemuxerMaxBackMib);
         if (Want("gain.mute")) d["gain.mute"] = muted ? MpvPropertyMap.SilentDb : 0.0;
+        // a new source carries it only when it isn't the slot's own 0 (unity); a pass sends it back to 0 too
+        if (Want("gain.screen") && lv != null && (r != null || lv.GainScreen != 0)) d["gain.screen"] = lv.GainScreen;
         // a scene's user properties: its overrides (+ a drag's transient values) — defaults aren't sent, LWE
         // loads them itself; `WithResets` adds the default of one the source still runs from an earlier override
         if (Want("scene_props") && scene)
@@ -1693,14 +1781,40 @@ public static class LiascapePlayerMedia
             string? playing = r.PlayingItem && CurrentPath() is string cp ? FullPath(cp) : null; // null (no output shows one): no item
             int covered = 0;
             bool stale = false;
+            // the screen level of each source, from the outputs that show it (only when a pass wants a value it changes)
+            bool screenProps = r.Props == null || r.Props.Overlaps(ScreenLevelProps);
+            var connected = LiascapePlayerScreens.Connected;
+            ScreensFile? sf = screenProps && connected.Count > 0 ? ScreensService.Load() : null;
+            var on = sf == null ? [] : ConnectedScreens(sf, connected);
+            var first = sf == null ? null : ScreenRules.FirstConnector(on, connected.Values.ToList());
+            bool anyOwn = on.Any(x => !x.Follow);
+            // null = leave the screen-level values alone: a source no output shows yet (a pending B, the parked one) while
+            // screens have their own — its create props or its program's defaults already carry its screen's
+            Lvl? LvlOf(string id)
+            {
+                if (sf == null) return null;
+                if (!live.Connectors.TryGetValue(id, out var cs) || cs.Count == 0)
+                    return anyOwn ? null : new Lvl(null, ScreenRules.ScreenGainDb(LiascapePlayerScreens.ConnectorsOf("all"), null, sf.Sound, first));
+                var level = ScreenRules.LevelOf(cs, on);
+                return new Lvl(level, ScreenRules.ScreenGainDb(cs, level, sf.Sound, first));
+            }
             foreach (var (path, ids) in live.Map)
             {
                 bool item = (items?.Contains(path) ?? false) || (playing != null && path == playing);
                 if (r.OnlyItems && !item) continue;
                 covered += ids.Count;
-                var want = Desired(path, S, muted, r, item);
+                var wants = new Dictionary<string, Dictionary<string, object>>(StringComparer.Ordinal);
                 foreach (var id in ids)
                 {
+                    var lv = LvlOf(id);
+                    bool untouched = lv == null && sf != null;
+                    var wkey = $"{lv?.Level?.Id}|{lv?.GainScreen}|{untouched}";
+                    if (!wants.TryGetValue(wkey, out var want))
+                    {
+                        want = Desired(path, S, muted, r, item, lv);
+                        if (untouched) foreach (var k in ScreenLevelProps) want.Remove(k);
+                        wants[wkey] = want;
+                    }
                     if (!live.Values.TryGetValue(id, out var have)) live.Values[id] = have = [];
                     bool keyChanged = false;
                     foreach (var (prop, v0) in want)
@@ -1717,7 +1831,9 @@ public static class LiascapePlayerMedia
                                 _normPins[id] = np;
                                 v = np.Db;
                             }
-                        if (!r.Force && have.TryGetValue(prop, out var h) && Same(h, v)) continue;
+                        // a gain slot the state doesn't list runs at its unity 0
+                        object? h = have.TryGetValue(prop, out var hv) ? hv : prop == "gain.screen" ? 0.0 : null;
+                        if (!r.Force && h != null && Same(h, v)) continue;
                         var sent = Send(client, id, prop, v);
                         if (sent == Sent.Ok) have[prop] = v;
                         // a new audio configuration: the source continues THAT configuration's measurement — its live
@@ -1733,21 +1849,30 @@ public static class LiascapePlayerMedia
                     }
                 }
             }
-            if (r.Fresh && (r.Props == null || r.Props.Contains("fit")) && live.LayerFit.Any(f => f != Fit(S())))
-                client.TryCall("set", new Dictionary<string, object?> { ["path"] = "lay:*:main.fit", ["value"] = Fit(S()) }, LiascapePlayerClient.QuickMs);
+            // each main layer's fit: its screen's own, else VideoScale (one `lay:*` set while every layer takes the global)
+            if (r.Fresh && (r.Props == null || r.Props.Contains("fit")))
+            {
+                var fitOn = connected.Count == 0 ? [] : ConnectedScreens(sf ?? ScreensService.Load(), connected);
+                var wrong = live.LayerFit.Where(kv => kv.Value != FitOf(kv.Key, S(), fitOn)).ToList();
+                if (wrong.Count > 0 && fitOn.All(x => x.Fit == null))
+                    client.TryCall("set", new Dictionary<string, object?> { ["path"] = "lay:*:main.fit", ["value"] = Fit(S()) }, LiascapePlayerClient.QuickMs);
+                else
+                    foreach (var (c, _) in wrong)
+                        client.TryCall("set", new Dictionary<string, object?> { ["path"] = $"lay:{c}:main.fit", ["value"] = FitOf(c, S(), fitOn) }, LiascapePlayerClient.QuickMs);
+            }
             if (!stale) return covered;
             InvalidateSources(); // a source went (a switch meanwhile): new ones may have come — once more, re-read
         }
         return 0;
     }
 
-    // `set <id>.<prop>` (gain.mute: `animate` over 30 ms — never a step). item 6: QuickMs, never the
+    // `set <id>.<prop>` (gain.mute, gain.screen: `animate` over 30 ms — never a step). item 6: QuickMs, never the
     // 2000 ms default — a queued property set.
     private static Sent Send(LiascapePlayerClient client, string id, string prop, object v)
     {
         try
         {
-            if (prop == "gain.mute")
+            if (prop is "gain.mute" or "gain.screen")
                 client.Call("animate", new Dictionary<string, object?> { ["path"] = $"{id}.{prop}", ["to"] = v, ["duration_ms"] = 30 }, LiascapePlayerClient.QuickMs);
             else if (prop == "gain.normalize")
                 client.Call("animate", new Dictionary<string, object?> { ["path"] = $"{id}.{prop}", ["to"] = v, ["duration_ms"] = NormalizeRampMs }, LiascapePlayerClient.QuickMs);
@@ -2067,7 +2192,16 @@ public static class LiascapePlayerMedia
     {
         public Dictionary<string, List<string>> Map { get; } = new();                  // full path → ids
         public Dictionary<string, Dictionary<string, object?>> Values { get; } = new(); // id → prop → value
-        public List<string> LayerFit { get; } = [];                                     // every main layer's fit
+        public Dictionary<string, string> LayerFit { get; } = new();                    // connector → its main layer's fit
+        // id → the outputs that show it or switch to it (a layer, either side of its effect, a transition's B, a layer
+        // waiting for it): the screen level's input
+        public Dictionary<string, List<string>> Connectors { get; } = new();
+        public void On(string id, string connector)
+        {
+            if (id.Length == 0 || connector.Length == 0) return;
+            if (!Connectors.TryGetValue(id, out var l)) Connectors[id] = l = [];
+            if (!l.Contains(connector)) l.Add(connector);
+        }
     }
 
     private static readonly object _srcLock = new();
@@ -2102,13 +2236,24 @@ public static class LiascapePlayerMedia
         lock (_srcLock) epoch = _srcEpoch;
         int gen = client.Generation;
         Interlocked.Increment(ref _srcMapReads);
-        if (Graph(client) is not { ValueKind: JsonValueKind.Object } g) return null;
+        if (!client.SocketExists) return null;
+        JsonElement st;
+        try { st = client.Call("state", null, LiascapePlayerClient.QuickMs); }
+        catch (LiascapePlayerException e) { LiascapePlayerClient.Log($"state failed — {e}"); return null; }
+        if (!st.TryGetProperty("graph", out var g) || g.ValueKind != JsonValueKind.Object) return null;
         var live = new Live();
         foreach (var n in g.EnumerateObject())
         {
             var v = n.Value;
             if (n.Name.StartsWith("lay:", StringComparison.Ordinal) && n.Name.EndsWith(":main", StringComparison.Ordinal))
-            { live.LayerFit.Add(Str(v, "fit")); continue; }
+            {
+                var conn = n.Name[4..^5];
+                live.LayerFit[conn] = Str(v, "fit");
+                var content = Str(v, "content");
+                if (g.TryGetProperty(content, out var c) && Str(c, "kind") == "effect") { live.On(Str(c, "from"), conn); live.On(Str(c, "to"), conn); }
+                else live.On(content, conn);
+                continue;
+            }
             if (!v.TryGetProperty("gain_effective_db", out _) || Str(v, "kind") is "snapshot" or "color") continue; // sources only
             var sp = Str(v, "path");
             if (sp.Length == 0) continue;
@@ -2117,6 +2262,12 @@ public static class LiascapePlayerMedia
             l.Add(n.Name);
             live.Values[n.Name] = ValuesOf(v);
         }
+        if (st.TryGetProperty("transitions", out var trs) && trs.ValueKind == JsonValueKind.Array)
+            foreach (var t in trs.EnumerateArray())
+                foreach (var o in OutputsOfTransition(t)) live.On(Str(t, "to"), o);
+        if (st.TryGetProperty("outputs", out var outs) && outs.ValueKind == JsonValueKind.Array)
+            foreach (var o in outs.EnumerateArray())
+                if (o.TryGetProperty("pending", out var pd) && pd.ValueKind == JsonValueKind.String) live.On(pd.GetString()!, Str(o, "name"));
         lock (_srcLock)
             if (epoch == _srcEpoch && gen == client.Generation && client.EventsLive) { _live = live; _liveGen = gen; }
         return live;

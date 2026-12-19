@@ -22,7 +22,9 @@ public static class ScreenOps
     public static string? Patch(string id, JsonElement body)
     {
         if (body.ValueKind != JsonValueKind.Object) return "the body is a JSON object";
-        string? name = null; bool? use = null, follow = null; int? x = null, y = null;
+        string? name = null; bool? use = null, follow = null, muted = null, allowScenes = null; int? x = null, y = null;
+        // (given, value): a null value given = back to the global
+        (bool Set, string? V) fit = default; (bool Set, int? V) fpsCap = default, volume = default; (bool Set, double? V) speed = default;
         foreach (var p in body.EnumerateObject())
         {
             switch (p.Name)
@@ -45,6 +47,31 @@ public static class ScreenOps
                     if (p.Value.ValueKind != JsonValueKind.Number || !p.Value.TryGetInt32(out var v)) return $"{p.Name} is a whole number";
                     if (p.Name == "x") x = v; else y = v;
                     break;
+                case "fit":
+                    if (p.Value.ValueKind == JsonValueKind.Null) { fit = (true, null); break; }
+                    if (p.Value.ValueKind != JsonValueKind.String || p.Value.GetString() is not ("fill" or "fit")) return "fit is \"fill\", \"fit\" or null";
+                    fit = (true, p.Value.GetString());
+                    break;
+                case "fpsCap" or "volume":
+                    if (p.Value.ValueKind == JsonValueKind.Null) { if (p.Name == "volume") volume = (true, null); else fpsCap = (true, null); break; }
+                    if (p.Value.ValueKind != JsonValueKind.Number || !p.Value.TryGetInt32(out var n)) return $"{p.Name} is a whole number or null";
+                    if (p.Name == "volume") { if (n is < 0 or > 100) return "volume is 0 to 100"; volume = (true, n); }
+                    else { if (n is < 0 or > 480) return "fpsCap is 0 to 480"; fpsCap = (true, n); }
+                    break;
+                case "speed":
+                    if (p.Value.ValueKind == JsonValueKind.Null) { speed = (true, null); break; }
+                    if (p.Value.ValueKind != JsonValueKind.Number || p.Value.GetDouble() is var sp && sp is < 0.1 or > 4.0) return "speed is 0.1 to 4 or null";
+                    speed = (true, p.Value.GetDouble());
+                    break;
+                case "muted":
+                    if (p.Value.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return "muted is true or false";
+                    muted = p.Value.GetBoolean();
+                    break;
+                case "allowScenes":
+                    if (p.Value.ValueKind == JsonValueKind.Null) { allowScenes = true; break; } // the default: scenes allowed
+                    if (p.Value.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return "allowScenes is true, false or null";
+                    allowScenes = p.Value.GetBoolean();
+                    break;
                 default:
                     return $"unknown field {p.Name}";
             }
@@ -59,7 +86,16 @@ public static class ScreenOps
             if (use == false && s.Use && connected.ContainsKey(id)
                 && !f.Screens.Any(o => o.Id != id && o.Use && connected.ContainsKey(o.Id)))
             { refused = $"{s.Name} is the last screen in use"; return; }
+            // a follower plays All's source: its sound, speed and frame rate can only be All's
+            if (s.Follow && (volume.Set || speed.Set || fpsCap.Set || muted != null))
+            { refused = $"{s.Name} follows All: its sound, speed and frame rate are All's"; return; }
             if (name != null) s.Name = name;
+            if (fit.Set) s.Fit = fit.V;
+            if (fpsCap.Set) s.FpsCap = fpsCap.V;
+            if (volume.Set) s.Volume = volume.V;
+            if (speed.Set) s.Speed = speed.V;
+            if (muted is bool m) s.Muted = m;
+            if (allowScenes is bool al) s.AllowScenes = al;
             if (use is bool u) s.Use = u;
             if (x is int nx) { s.X = nx; s.Arranged = true; }
             if (y is int ny) { s.Y = ny; s.Arranged = true; }
@@ -68,9 +104,49 @@ public static class ScreenOps
         if (follow == true) Follow(id);
         // the reply means it is on the player (a player that doesn't answer gets it at the next sync)
         LiascapePlayerScreens.Sync().Wait(TimeSpan.FromSeconds(3));
+        // the screen level is one more input of the resolver: one pass over every source, and every program's next B
+        // (its defaults, its items' scene skips)
+        if (fit.Set || fpsCap.Set || volume.Set || speed.Set || muted != null || allowScenes != null) LiascapePlayerMedia.ApplyEffective();
         LiascapePlayerScreens.Announce();
         return null;
     }
+
+    // `POST /screens/all {keybinds?: "all"|"picked", sound?: "first"|"all"}`: what the keybinds act on, and which screens
+    // are heard ("First screen": only what the first screen in use shows). → null, or why not (400).
+    // Guard: adapter IT § "screens: per-screen settings live"
+    public static string? PatchAll(JsonElement body)
+    {
+        if (body.ValueKind != JsonValueKind.Object) return "the body is a JSON object";
+        string? keybinds = null, sound = null;
+        foreach (var p in body.EnumerateObject())
+        {
+            var v = p.Value.ValueKind == JsonValueKind.String ? p.Value.GetString() : null;
+            switch (p.Name)
+            {
+                case "keybinds": if (v is not ("all" or "picked")) return "keybinds is \"all\" or \"picked\""; keybinds = v; break;
+                case "sound": if (v is not ("first" or "all")) return "sound is \"first\" or \"all\""; sound = v; break;
+                default: return $"unknown field {p.Name}";
+            }
+        }
+        ScreensService.Update(f =>
+        {
+            if (keybinds != null) f.Keybinds = keybinds;
+            if (sound != null) f.Sound = sound;
+        });
+        if (sound != null) LiascapePlayerMedia.ApplyEffective();
+        LiascapePlayerScreens.Announce();
+        return null;
+    }
+
+    // Why a Play / apply of `path` on `target` can't for the scenes rule: on All, as the screens are once all follow
+    public static string? PlayRefusal(string target, string path) =>
+        target == "all"
+            ? ScreenRules.SceneRefusal("all", PlayerHelper.IsScenePath(path), AfterRejoin(ScreensService.Load()), LiascapePlayerScreens.Connected.Values.ToList())
+            : SceneRefusal(target, path);
+
+    // Why `path` can't play on `target` ("all" or a screen's id) for its scenes rule, else null.
+    public static string? SceneRefusal(string target, string path) =>
+        ScreenRules.SceneRefusal(target, PlayerHelper.IsScenePath(path), ScreensService.Load(), LiascapePlayerScreens.Connected.Values.ToList());
 
     // `POST /apply {path, screen}`: the most recent action wins. "all" → every screen follows All again (their own
     // wallpapers end) and All plays `path`; a screen's id → that screen gets `path` as its own, the others stay as they
@@ -80,6 +156,9 @@ public static class ScreenOps
     {
         if (target == "all")
         {
+            // All rejoins every screen first: what blocks All's scenes is a follower's rule after that (an own screen
+            // with scenes off follows All again, and its rule then holds)
+            if (PlayRefusal("all", path) is string noScenes) return noScenes;
             PlayerHelper.CheckApplicable(path);
             RejoinAll();
             PlayerHelper.Apply(path);
@@ -88,6 +167,7 @@ public static class ScreenOps
             return null;
         }
         if (OwnRefusal(target) is string refused) return refused;
+        if (SceneRefusal(target, path) is string noScene) return noScene;
         PlayerHelper.CheckApplicable(path);
         ScreensService.Update(f =>
         {
@@ -98,6 +178,14 @@ public static class ScreenOps
         PlayerHelper.ApplyOnScreen(target, path);
         LiascapePlayerScreens.Announce();
         return null;
+    }
+
+    // the screens as they are once every one follows All (a Play or an apply on All)
+    public static ScreensFile AfterRejoin(ScreensFile f)
+    {
+        var copy = new ScreensFile { Keybinds = f.Keybinds, Sound = f.Sound, Picked = f.Picked, NextId = f.NextId };
+        foreach (var s in f.Screens) copy.Screens.Add(new ScreenSetup { Id = s.Id, Name = s.Name, Connector = s.Connector, Use = s.Use, AllowScenes = s.AllowScenes, Follow = true, X = s.X, Y = s.Y });
+        return copy;
     }
 
     // Why `target` (a screen's id) can't get a wallpaper of its own now, else null.

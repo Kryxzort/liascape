@@ -38,6 +38,7 @@ public static class LiascapePlayerSelfTest
             ProgramSpecAssertions(fails);
             ScreenIdentityAssertions(fails);
             ScreenTargetAssertions(fails);
+            ScreenLevelAssertions(fails);
             OutboxAckAssertions(fails);
             StaleThroughWrapperAssertions(fails);
             BinaryResolutionAssertions(fails);
@@ -58,6 +59,49 @@ public static class LiascapePlayerSelfTest
     }
 
     // ---- screens: the target a switch on some outputs was for, a target's player alias ---------------------------------
+    // the screen level: which screen's values a source takes, the chain (never a product), the sound rule, scenes on All
+    private static void ScreenLevelAssertions(List<string> fails)
+    {
+        var left = new ScreenSetup { Id = "s1", Name = "Left", Connector = "VIRTUAL-1", Follow = true };
+        var right = new ScreenSetup { Id = "s2", Name = "Right", Connector = "VIRTUAL-2", Follow = false, Volume = 40, FpsCap = 24, X = 100 };
+        List<ScreenSetup> screens = [left, right];
+        string[] both = ["VIRTUAL-1", "VIRTUAL-2"];
+        if (ScreenRules.LevelOf(["VIRTUAL-2"], screens) != right) fails.Add("screen level: an own screen's source → its setup");
+        if (ScreenRules.LevelOf(both, screens) != null) fails.Add("screen level: a source across screens → the globals");
+        if (ScreenRules.LevelOf(["VIRTUAL-1"], screens) != null) fails.Add("screen level: a follower's source → the globals");
+        double V(int v) => MpvPropertyMap.VolumeDb(v);
+        bool Near(double a, double b) => Math.Abs(a - b) < 1e-9;
+        if (!Near(LiascapePlayerMedia.GainUserOf(null, 30, null, 40, null, () => 80), V(30)))
+            fails.Add("screen level: an item's own volume 30 on a screen at 40 → VolumeDb(30), not 30 × 40 %");
+        if (!Near(LiascapePlayerMedia.GainUserOf(null, null, null, 40, null, () => 80), V(40))) fails.Add("screen level: no item value → the screen's 40");
+        if (!Near(LiascapePlayerMedia.GainUserOf(null, null, null, null, null, () => 80), V(80))) fails.Add("screen level: a follower → the global 80");
+        if (!Near(LiascapePlayerMedia.GainUserOf(null, null, V(20), 40, V(70), () => 80), V(20))) fails.Add("screen level: a screen drag beats its own value");
+        if (!Near(LiascapePlayerMedia.GainUserOf(null, null, null, 40, V(70), () => 80), V(40))) fails.Add("screen level: a global drag leaves a screen's own value");
+        if (!Near(LiascapePlayerMedia.SpeedOf(null, null, null, 1.5, null, () => 1.0), 1.5)) fails.Add("screen level: the screen's speed");
+        var g = new AppSettings { Volume = 80, VideoFpsCap = 60 };
+        var own = LiascapePlayerMedia.DesiredWith(g, new LiascapePlayerMedia.Lvl(right, 0));
+        var fol = LiascapePlayerMedia.DesiredWith(g, new LiascapePlayerMedia.Lvl(null, -96));
+        if (!Near((double)own["gain.user"], V(40)) || (double)own["fps_cap"] != 24) fails.Add($"screen level: Desired on Right = {own["gain.user"]} / fps {own["fps_cap"]}, want VolumeDb(40) / 24");
+        if (own.ContainsKey("gain.screen")) fails.Add("screen level: a new source at gain.screen 0 carries it (its unity default)");
+        if (!Near((double)fol["gain.user"], V(80)) || (double)fol["fps_cap"] != 60 || (double)fol["gain.screen"] != -96)
+            fails.Add($"screen level: Desired on a follower = {fol["gain.user"]} / fps {fol["fps_cap"]} / screen {fol.GetValueOrDefault("gain.screen")}, want VolumeDb(80) / 60 / -96");
+        // the sound rule, VIRTUAL-1 first
+        if (ScreenRules.ScreenGainDb(["VIRTUAL-2"], null, "first", "VIRTUAL-1") != -96) fails.Add("sound: First screen — a source off the first screen is silent");
+        if (ScreenRules.ScreenGainDb(["VIRTUAL-2"], null, "all", "VIRTUAL-1") != 0) fails.Add("sound: All screens — every source heard");
+        if (ScreenRules.ScreenGainDb(both, null, "first", "VIRTUAL-1") != 0) fails.Add("sound: First screen — a source on the first screen is heard");
+        if (ScreenRules.ScreenGainDb(["VIRTUAL-1"], new ScreenSetup { Muted = true }, "all", "VIRTUAL-1") != -96) fails.Add("sound: a muted screen is silent");
+        if (ScreenRules.FirstConnector(screens, both) != "VIRTUAL-1") fails.Add("sound: the first screen in use");
+        // scenes on All
+        left.AllowScenes = false;
+        if (ScreenRules.ScenesBlockedOnAll(screens, both) != "Left doesn't allow scenes") fails.Add("scenes: a follower with scenes off blocks All's");
+        if (ScreenRules.ScenesBlockedOnAll(screens, ["VIRTUAL-2"]) != null) fails.Add("scenes: a follower not connected blocks nothing");
+        left.Follow = false;
+        if (ScreenRules.ScenesBlockedOnAll(screens, both) != null) fails.Add("scenes: the same screen of its own leaves All's scenes");
+        var f = new ScreensFile { Screens = screens };
+        if (ScreenRules.SceneRefusal("s1", true, f, both) != "Left doesn't allow scenes") fails.Add("scenes: a scene on a screen with scenes off is refused");
+        if (ScreenRules.SceneRefusal("s1", false, f, both) != null) fails.Add("scenes: a video on a screen with scenes off plays");
+    }
+
     private static void ScreenTargetAssertions(List<string> fails)
     {
         var mixed = new Dictionary<string, string> { ["VIRTUAL-1"] = "all", ["VIRTUAL-2"] = "s2" };
