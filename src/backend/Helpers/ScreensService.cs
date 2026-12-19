@@ -18,9 +18,11 @@ public static class ScreensService
     private static readonly JsonSerializerOptions Indented = new() { WriteIndented = true };
 
     // the saved file; missing = the defaults; a file that doesn't parse throws (a writer must not replace it)
-    private static ScreensFile Read()
+    private static ScreensFile Read(string path)
     {
-        var f = AtomicFile.ReadJson<ScreensFile>(FilePath) ?? new ScreensFile();
+        // a bare `null` parses but holds no screens: as unreadable as a truncated file
+        var f = AtomicFile.ReadJson<ScreensFile>(path)
+            ?? (File.Exists(path) ? throw new InvalidDataException("not a screens object") : new ScreensFile());
         Normalize(f);
         return f;
     }
@@ -30,7 +32,7 @@ public static class ScreensService
     {
         lock (Gate)
         {
-            try { return Read(); }
+            try { return Read(FilePath); }
             catch (Exception e)
             {
                 Console.Error.WriteLine($"screens: {FilePath} unreadable ({e.Message}) — every screen follows All");
@@ -41,16 +43,19 @@ public static class ScreensService
 
     // A read-modify-write of the saved file: set only what you own in `mutate`, computed from the copy it gets. → the saved
     // copy. Throws when the file on disk doesn't parse (nothing is written).
-    public static ScreensFile Update(Action<ScreensFile> mutate)
+    public static ScreensFile Update(Action<ScreensFile> mutate) => Update(FilePath, mutate);
+
+    // the same on `path` (the selftest's private file)
+    internal static ScreensFile Update(string path, Action<ScreensFile> mutate)
     {
         lock (Gate)
         {
-            using var _ = FileLock.Hold(FilePath); // and every other liascape process (the CLI)
-            var f = Read();
+            using var _ = FileLock.Hold(path); // and every other liascape process (the CLI)
+            var f = Read(path);
             mutate(f);
             Normalize(f);
-            Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
-            AtomicFile.WriteAllText(FilePath, JsonSerializer.Serialize(f, Indented));
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            AtomicFile.WriteAllText(path, JsonSerializer.Serialize(f, Indented));
             return f;
         }
     }

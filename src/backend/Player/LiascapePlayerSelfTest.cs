@@ -111,6 +111,29 @@ public static class LiascapePlayerSelfTest
         var n = f.Screens[0];
         if (f.Keybinds != "all" || f.Sound != "first" || n.Volume != 100 || n.Fit != null || n.Speed != 4 || n.FpsCap != 0)
             fails.Add($"screens: Normalize → {f.Keybinds}/{f.Sound}/{n.Volume}/{n.Fit}/{n.Speed}/{n.FpsCap}");
+        ScreensFileAssertions(fails);
+    }
+
+    // a screens.json that doesn't parse (truncated, or a bare `null`) is never written over; a missing one is created.
+    // On a private file, never the user's.
+    private static void ScreensFileAssertions(List<string> fails)
+    {
+        var dir = Directory.CreateTempSubdirectory("liascape-screens-");
+        try
+        {
+            var path = Path.Combine(dir.FullName, "screens.json");
+            foreach (var bad in new[] { "{\"Screens\": [{\"Id\": \"s1\"", "null" })
+            {
+                File.WriteAllText(path, bad);
+                try { ScreensService.Update(path, f => f.Picked = "all"); fails.Add($"screens: Update over {bad} didn't throw"); }
+                catch (Exception) { }
+                if (File.ReadAllText(path) != bad) fails.Add($"screens: Update wrote over an unreadable file ({bad})");
+            }
+            File.Delete(path);
+            var saved = ScreensService.Update(path, f => f.NextId = 3);
+            if (saved.NextId != 3 || !File.Exists(path)) fails.Add("screens: Update didn't create a missing file");
+        }
+        finally { dir.Delete(true); }
     }
 
     // ---- what a live ack may cover: only an unbroken run of handled seqs after the last ack ----------------------------
