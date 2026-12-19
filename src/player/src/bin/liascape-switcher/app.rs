@@ -318,6 +318,9 @@ impl App {
                 if !self.stills.arrived(&self.gfx.gl, item, size, px, now) {
                     return;
                 }
+                if let Some(m) = &self.model {
+                    self.trace("still", json!({ "title": m.items.get(item).map(|i| i.title.clone()) }));
+                }
             }
             Msg::Fonts(Ok(f)) => self.fonts = Some(f),
             Msg::Fonts(Err(e)) => eprintln!("liascape-switcher: no text: {e}"),

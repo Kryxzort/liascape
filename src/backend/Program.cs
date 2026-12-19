@@ -117,6 +117,12 @@ sealed class Program
                 Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(Liascape.Web.SwitcherOps.List(),
                     new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web)));
                 return;
+            // hidden: a first frame for a quick switcher grid card with no JPEG or PNG still (its `frameOf`), made off the
+            // switcher's loop by its stills workers
+            case "switcher-still" when args.Length == 2:
+                if (Liascape.Web.SwitcherOps.Still(args[1]) is { } jpg) Console.WriteLine(jpg);
+                else { Console.Error.WriteLine($"liascape switcher-still: no frame of {System.IO.Path.GetFileName(args[1])}"); Environment.ExitCode = 1; }
+                return;
         }
 
         // A command with one argument (the tray's Recent and Playlists while no backend runs, the quick switcher's Enter,

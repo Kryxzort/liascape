@@ -65,9 +65,11 @@ layer-shell client". Guard for everything below: `scripts/test-switcher.sh`.
   closed on `sources::reaper`, a half-opened one too (`tiles.rs` `release`). Open one core per frame, only after the
   first frame with the carousel, so the open never waits on a shader compile.
 - Show the grid's cards from their stills (`stills.rs`: a JPEG or PNG decoded and scaled to cover the card on two
-  worker threads, uploaded as a plain texture, all of them under `BUDGET_BYTES`), never a core per card: only the
-  picked card plays live (`tiles.rs`), and once the grid is in the strip's other cores close, one a frame
-  (`Tiles::close_unwanted`). Ask only for the cards in view and the rows beside them, the picked card's first; lay
+  worker threads, uploaded as a plain texture, all of them under `BUDGET_BYTES`), never a core per card. A card with no
+  JPEG or PNG (only a GIF, a WebP or a video) shows a first frame from the Library's own `/still` cache: the listing's
+  `card` when one is made, else its `frameOf`, which the same workers hand to `$LIASCAPE_BACKEND switcher-still`
+  (ffmpeg, never on the loop, never a listing waiting on it). Only the picked card plays live (`tiles.rs`), and once
+  the grid is in the strip's other cores close, one a frame (`Tiles::close_unwanted`). Ask only for the cards in view and the rows beside them, the picked card's first; lay
   out at most `NEW_TITLES` new card titles a frame (`src/player/src/bin/liascape-switcher/app/grid.rs`), so the
   grid shows within a frame of Down.
 - Map font files (`text.rs` `map`), never read one whole: a fallback face (a 20-40 MB CJK font) loads on the loop the
@@ -83,5 +85,5 @@ layer-shell client". Guard for everything below: `scripts/test-switcher.sh`.
 ## Trace
 - `LIASCAPE_SWITCHER_TRACE=1` prints one JSON line per event on stderr (`shown` with `wall_ms`, `selected`, `query`,
   `view` (the view, tab, playlist, columns, titles, marks), `grid_shown` with `wall_ms`, `frame` (with its `cores`
-  and `stills`), `pick`, `picked`, `look`, `close`); the test drives and times the switcher by them. Rename one only
+  and `stills`), `still` (a grid card's picture uploaded, its `title`), `pick`, `picked`, `look`, `close`); the test drives and times the switcher by them. Rename one only
   with the test.

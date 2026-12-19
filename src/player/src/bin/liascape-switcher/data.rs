@@ -15,6 +15,12 @@ pub struct Preview {
     pub clip: Option<String>,
     pub anim: Option<String>,
     pub still: Option<String>,
+    /// The grid card's picture: a JPEG or a PNG (the still, or a first frame the Library's cache holds).
+    #[serde(default)]
+    pub card: Option<String>,
+    /// Without a `card`: the GIF, WebP or video whose first frame `first_frame` makes for it.
+    #[serde(default)]
+    pub frame_of: Option<String>,
 }
 
 impl Preview {
@@ -171,6 +177,17 @@ pub fn parse(json: &str) -> Result<Listing, String> {
     Ok(l)
 }
 
+/// A first frame of `file` (a GIF, a WebP, a video) for a grid card, made by the CLI in the Library's own cache: the
+/// JPEG's path. Blocks for an ffmpeg run: only a stills worker calls it (`stills.rs`), never the loop.
+pub fn first_frame(file: &str) -> Result<String, String> {
+    let (ok, out, err) = run(&["switcher-still", file], Duration::from_secs(30))?;
+    let jpg = out.trim();
+    if !ok || jpg.is_empty() {
+        return Err(format!("liascape-backend switcher-still failed: {}", err.trim()));
+    }
+    Ok(jpg.to_string())
+}
+
 /// Enter: plays `path`, from the saved `playlist` it was picked in when one is named (or why not, in the CLI's own
 /// words).
 pub fn pick(path: &str, playlist: Option<&str>) -> Result<(), String> {
@@ -202,6 +219,8 @@ mod tests {
         assert_eq!(l.list, vec![1, 0]);
         assert_eq!(l.items[0].preview.order(), vec!["/c.mp4", "/a.jpg"]);
         assert_eq!(l.items[1].preview.order(), vec!["/s.gif"]);
+        assert_eq!(l.items[0].preview.card.as_deref(), Some("/a.jpg"));
+        assert_eq!(l.items[1].preview.frame_of.as_deref(), Some("/s.gif"), "no JPEG or PNG: its first frame asked for");
         assert!(!l.look.motion && l.look.glows && l.look.translucent);
     }
 

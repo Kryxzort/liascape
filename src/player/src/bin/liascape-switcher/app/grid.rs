@@ -9,6 +9,7 @@ use crate::data::Look;
 use crate::layout::Rect;
 use crate::model::{Tab, View};
 use crate::render::{Card, delete_texture, hex, pm};
+use crate::stills::Pic;
 use crate::text::Weight;
 
 use super::{App, Slot};
@@ -124,7 +125,7 @@ impl App {
         }
         passes.push((m.shown.as_slice(), self.grid_y.x as f32, m.sel, swap, true));
         let fade = if motion { anim::PREVIEW_FADE_MS } else { anim::FADE_MS };
-        let mut wanted: Vec<(usize, usize, &str)> = Vec::new();
+        let mut wanted: Vec<(usize, usize, Pic)> = Vec::new();
         let mut titled = HashSet::new();
         let mut new_titles = NEW_TITLES;
         let mut focus = None;
@@ -135,9 +136,9 @@ impl App {
                 let item = shown[i];
                 let (row, col) = (i / gr.cols, i % gr.cols);
                 let dist = row.abs_diff(sel_row) + col.abs_diff(sel_col);
-                if current && let Some(still) = m.items[item].preview.still.as_deref() {
+                if current && let Some(pic) = Pic::of(&m.items[item].preview) {
                     // a row past the area's edge too, so a scroll finds its pictures ready
-                    wanted.push((dist, item, still));
+                    wanted.push((dist, item, pic));
                 }
                 let mut r = gr.card(i, scroll);
                 let edge = gr.edge_alpha(&r);
@@ -291,7 +292,7 @@ impl App {
 
         // the stills, the picked card's first, then outwards
         wanted.sort_by_key(|w| w.0);
-        let list: Vec<(usize, &str)> = wanted.iter().map(|w| (w.1, w.2)).collect();
+        let list: Vec<(usize, Pic)> = wanted.iter().map(|w| (w.1, w.2)).collect();
         self.stills.want(&list);
 
         // the titles out of view go once there are many

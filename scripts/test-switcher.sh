@@ -25,7 +25,8 @@
 #            the playlist's cards marked, Shift+Tab goes back; Ctrl+Tab / Ctrl+Shift+Tab step through the playlists (in
 #            the strip too, where Enter then plays that saved playlist from its card); at rest one core plays (the
 #            picked card's), the others show their stills; Esc goes back to the strip, Esc again closes; motion off it
-#            still opens (a mid-fade screenshot to judge).
+#            still opens (a mid-fade screenshot to judge); a GIF-only and a clip-only card show their first frame, made
+#            by `switcher-still` and named as their card's picture by the next listing.
 # Runs in its own network namespace (`unshare -rnm` + `scripts/test-netns.sh --own-uid`), a temp HOME + XDG dirs, a
 # private headless liascape-player (no audio) and a private headless Sway. Never the desktop's compositor or player.
 #
@@ -574,6 +575,34 @@ print(int(left + 2 * (cw + 22) + cw / 2), int(144 + round(cw * 9 / 16) / 2))")"
   check "drive: motion off: Down still opens the grid" "$(ev '.ev == "view"' 3 | jq -r .view)" grid
   key Escape; key Escape; gone >/dev/null
   settings '.Morphs = true'
+
+  # A card with no JPEG or PNG still shows a first frame, as the Library does: Gif Only has only its GIF, Clip Only only
+  # a video and its preview clip (both new here: no frame of theirs made yet). The CLI makes the frame
+  # (`switcher-still`, the Library's own cache) off the loop; the next listing names that frame as their card's picture.
+  # a card's picture for the grid (a JPEG or PNG), or "-"
+  pc() { jq -r --arg t "$1" '.items[] | select(.title == $t) | .preview.card // "-" | split("/") | last' <<<"$J"; }
+  mkdir -p "$LIB/many41" "$LIB/many42"; cp "$(P city)" "$LIB/many41/many41.mp4"; cp "$(P city)" "$LIB/many42/many42.mp4"
+  ffmpeg -nostdin -loglevel error -y -f lavfi -i "color=c=green:size=64x36:rate=5" -t 1 "$LIB/many42/many42.gif"
+  CO=$LIB/many41/many41.mp4 GO=$LIB/many42/many42.mp4
+  cp "$CO" "$CLIPS/$(item "$CO")_$(stamp "$CO")_640_2_full.mp4"
+  jq -c '.many41 = {title: "Clip Only", addedAt: 1800000100} | .many42 = {title: "Gif Only", addedAt: 1800000101}' \
+    "$LIB/index.json" > "$LIB/index.tmp" && mv "$LIB/index.tmp" "$LIB/index.json"
+  J=$(list)
+  if [ "$(pv "Gif Only") $(pc "Gif Only")" != "- many42.gif - -" ] || [ "$(pv "Clip Only" | cut -d' ' -f2-) $(pc "Clip Only")" != "- - -" ]; then
+    bad "drive: the grid's first frames: the fixtures aren't GIF-only and clip-only ($(pv "Gif Only") / $(pv "Clip Only")): it proves nothing"
+  fi
+  bar 0 "$(P aurora)" "$GO" "$CO"
+  open; ev '.ev == "shown"' 10 >/dev/null; sleep 0.3
+  key Down; ev '.ev == "view"' 3 >/dev/null
+  for t in "Gif Only" "Clip Only"; do
+    check "drive: the grid: $t (no JPEG or PNG still) shows its first frame" \
+      "$(ev ".ev == \"still\" and .title == \"$t\"" 30 >/dev/null && echo shown || echo "a plain card")" shown
+  done
+  sleep 0.3; shot grid-frames
+  key Escape; key Escape; gone >/dev/null
+  J=$(list)
+  check "drive: …the next listing names the frame made as their card's picture" \
+    "$(pc "Gif Only" | grep -c '_still640\.jpg$') $(pc "Clip Only" | grep -c '_still640\.jpg$')" "1 1"
 
   # Ctrl+Tab in the strip, then Enter: that saved playlist into the bar, playing from the strip's card
   PA=$(list | jq -r '(.playlists[] | select(.name == "Alpha")) as $p | .items[$p.list[$p.start]].path')

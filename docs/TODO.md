@@ -15,8 +15,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
          the loop's frame in the debug build (`scripts/test-switcher.sh` § drive, the fast-scroll trace), so the strip
          drops a frame or two as it lands. Create and initialize each libmpv core off the loop and only make its render
          context there (`src/player/src/bin/liascape-switcher/tiles.rs` `open`).
-       - The grid shows only a plain card where an item has no JPEG or PNG still (only a GIF, a WebP or a clip): show
-         a first frame of it there, as the Library does, within the grid's VRAM bound.
        - Typing through an input method (Japanese, Chinese, Korean) reaches the grid's search box too once that work
          lands: its commits through `App::typed`, its candidate window at the box wherever it is drawn.
 60. [ ] The review's minor findings on the quick switcher grid, the test homes in RAM and the quiet-disk gate (each
@@ -272,6 +270,9 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       name it) or the screenshot portal, then blur it as on wlroots (`src/player/src/bin/liascape-switcher/wl.rs`).
 - [ ] The quick switcher's search takes keys through xkbcommon (dead keys and compose work) but no input method, so a
       Japanese or Chinese title can't be typed: add `zwp_text_input_v3` (the compositor's IME) to it.
+- [ ] `scripts/test-switcher.sh` § pick fails "the library isn't under /tmp: the relative path proves nothing" on every
+      run: its temp root is in `/dev/shm` now (`scripts/test-tmp.sh`), so the check that a relative path sent to
+      `/switcher/pick` is refused never runs. Name a real wallpaper relative to the folder `serve` runs in instead.
 - [ ] The Library's scroll misses most of its frames with nothing else running: wheeling the grid (`node
       scripts/bench-live-ui.mjs libscroll`, agent window at 144 Hz, ~50 preview clips playing) shows a new page state
       every ~17 ms on the shipped build (~21 ms on Vite dev) against a 6.9 ms frame, ~80 ms on `--profile typical`

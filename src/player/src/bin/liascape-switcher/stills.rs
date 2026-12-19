@@ -1,5 +1,7 @@
 //! The grid's pictures: each card's still (a JPEG or a PNG) decoded on two worker threads and scaled there to cover the
-//! grid card, then uploaded as a plain texture on the loop: no libmpv core per card. Only the cards in view and the
+//! grid card, then uploaded as a plain texture on the loop: no libmpv core per card. A card with no JPEG or PNG (only a
+//! GIF, a WebP or a video) gets a first frame of it, made by the CLI on the same workers (`data::first_frame`, the
+//! Library's own cache), so at most two ffmpeg runs at once and the loop never waits on one. Only the cards in view and the
 //! rows beside them are asked for, the picked card's first, and the textures stay under `BUDGET_BYTES` (those longest
 //! out of view go first). With the one live preview of the picked card (`tiles.rs`), that bounds what the grid holds in
 //! VRAM. Guard: scripts/test-switcher.sh § drive "the grid: …stills"
@@ -10,7 +12,24 @@ use std::sync::{Arc, Condvar, Mutex};
 use calloop::channel::Sender;
 
 use crate::app::Msg;
+use crate::data::Preview;
 use crate::render::{Texture, delete_texture, texture};
+
+/// What a card's picture comes from.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Pic<'a> {
+    /// A JPEG or a PNG, decoded as it is.
+    Still(&'a str),
+    /// A GIF, a WebP or a video: its first frame, made first.
+    FrameOf(&'a str),
+}
+
+impl<'a> Pic<'a> {
+    /// A card's picture: its JPEG or PNG, else a first frame of what it has. Guard: tests::a_card_without_a_jpeg_*
+    pub fn of(p: &'a Preview) -> Option<Pic<'a>> {
+        p.card.as_deref().map(Pic::Still).or(p.frame_of.as_deref().map(Pic::FrameOf))
+    }
+}
 
 /// The still textures' memory at most (RGBA8 at the grid card's size: about 180 KB a card on a 1080p screen, 260 such
 /// cards; 750 KB and 64 cards at 4K and scale 2, more than a 4K grid shows).
@@ -28,7 +47,7 @@ pub struct Still {
 
 struct Queue {
     /// What the workers decode next, the nearest the picked card first.
-    want: VecDeque<(usize, String)>,
+    want: VecDeque<(usize, String, bool)>,
     size: (u32, u32),
 }
 
@@ -100,7 +119,7 @@ impl Stills {
 
     /// The cards to show, each with its still's file, nearest the picked card first: the first `cap` are kept and the
     /// ones not decoded yet asked for (in that order); the rest wait their turn. Call it once a frame the grid draws.
-    pub fn want(&mut self, wanted: &[(usize, &str)]) {
+    pub fn want(&mut self, wanted: &[(usize, Pic)]) {
         self.tick += 1;
         let wanted = &wanted[..wanted.len().min(self.cap())];
         for (i, _) in wanted {
@@ -123,15 +142,18 @@ impl Stills {
         let (lock, cv) = &*self.queue;
         let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
         // what the queue still held is decided again: asked for anew below if it is still wanted
-        for (i, _) in &q.want {
+        for (i, _, _) in &q.want {
             self.asked.remove(i);
         }
         q.want = wanted
             .iter()
             .filter(|(i, _)| !self.done.contains_key(i) && !self.failed.contains(i) && !self.asked.contains(i))
-            .map(|&(i, f)| (i, f.to_string()))
+            .map(|&(i, pic)| match pic {
+                Pic::Still(f) => (i, f.to_string(), false),
+                Pic::FrameOf(f) => (i, f.to_string(), true),
+            })
             .collect();
-        for (i, _) in &q.want {
+        for (i, _, _) in &q.want {
             self.asked.insert(*i);
         }
         q.size = self.size;
@@ -190,17 +212,18 @@ fn cap(size: (u32, u32)) -> usize {
 /// A worker: the queue's first file, decoded and scaled, back to the loop; it sleeps while the queue is empty.
 fn work(queue: &(Mutex<Queue>, Condvar), tx: &Sender<Msg>) {
     loop {
-        let (item, file, size) = {
+        let (item, file, frame, size) = {
             let (lock, cv) = queue;
             let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
             loop {
-                if let Some((i, f)) = q.want.pop_front() {
-                    break (i, f, q.size);
+                if let Some((i, f, frame)) = q.want.pop_front() {
+                    break (i, f, frame, q.size);
                 }
                 q = cv.wait(q).unwrap_or_else(|e| e.into_inner());
             }
         };
-        let px = read(&file).and_then(|b| decode_cover(&b, size.0, size.1));
+        let file = if frame { crate::data::first_frame(&file) } else { Ok(file) };
+        let px = file.and_then(|f| read(&f)).and_then(|b| decode_cover(&b, size.0, size.1));
         if tx.send(Msg::Still { item, size, px }).is_err() {
             return;
         }
@@ -383,6 +406,18 @@ mod tests {
     fn anything_else_is_refused() {
         assert!(decode_cover(b"GIF89a....", 16, 9).is_err());
         assert!(decode_cover(&[0xFF, 0xD8, 0, 0], 16, 9).is_err(), "a broken JPEG");
+    }
+
+    #[test]
+    fn a_card_without_a_jpeg_or_png_asks_for_a_first_frame() {
+        let p = |card: Option<&str>, frame_of: Option<&str>| Preview {
+            card: card.map(String::from),
+            frame_of: frame_of.map(String::from),
+            ..Preview::default()
+        };
+        assert_eq!(Pic::of(&p(Some("/a.jpg"), None)), Some(Pic::Still("/a.jpg")));
+        assert_eq!(Pic::of(&p(None, Some("/a.gif"))), Some(Pic::FrameOf("/a.gif")));
+        assert_eq!(Pic::of(&p(None, None)), None, "nothing to show: the card keeps its fill");
     }
 
     #[test]

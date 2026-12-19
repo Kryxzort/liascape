@@ -14,7 +14,9 @@ namespace Liascape.Web;
 // Guard: scripts/test-switcher.sh § list, § pick
 public static class SwitcherOps
 {
-    public sealed record Preview(string? Clip, string? Anim, string? Still);
+    // `Card`: the grid card's picture, a JPEG or PNG (`WithCard`); `FrameOf`: without one, the file whose first frame
+    // `switcher-still` makes for it (a GIF, a WebP, a video).
+    public sealed record Preview(string? Clip, string? Anim, string? Still, string? Card = null, string? FrameOf = null);
     public sealed record Item(string Path, string Title, bool Scene, string? WorkshopId, Preview Preview);
 
     // What the list shows (docs/decisions.md § "Open the quick switcher as its own small layer-shell client"):
@@ -196,12 +198,14 @@ public static class SwitcherOps
     private static bool Playable(string path, bool scene, AppSettings s) =>
         (!scene || s.AllowScenes) && PlayerHelper.UnplayableReason(path) == null;
 
+    private static string? Existing(string? p) => !string.IsNullOrEmpty(p) && File.Exists(p) ? p : null;
+
     private static Item ItemOf(LibraryItem i, Func<string, string?> widest)
     {
-        string? Existing(string? p) => !string.IsNullOrEmpty(p) && File.Exists(p) ? p : null;
         return new(i.VideoPath, string.IsNullOrWhiteSpace(i.Title) ? Path.GetFileNameWithoutExtension(i.VideoPath.TrimEnd('/')) : i.Title,
             i.IsScene, i.WorkshopId,
-            new(i.IsScene ? null : widest(i.VideoPath), Existing(i.AnimatedThumbnailPath), Existing(i.ThumbnailPath)));
+            WithCard(new(i.IsScene ? null : widest(i.VideoPath), Existing(i.AnimatedThumbnailPath), Existing(i.ThumbnailPath)),
+                i.IsScene ? null : i.VideoPath));
     }
 
     private static readonly string[] Pictures = [".png", ".jpg", ".jpeg", ".webp", ".gif"];
@@ -209,6 +213,31 @@ public static class SwitcherOps
     {
         bool scene = PlayerHelper.IsScenePath(path), picture = Pictures.Contains(Path.GetExtension(path).ToLowerInvariant());
         return new(path, Path.GetFileNameWithoutExtension(path.TrimEnd('/')), scene, null,
-            new(scene || picture ? null : widest(path), null, picture && File.Exists(path) ? path : null));
+            WithCard(new(scene || picture ? null : widest(path), null, picture && File.Exists(path) ? path : null),
+                scene || picture ? null : path));
+    }
+
+    // The grid card's picture, as the Library shows one: the still when it is a JPEG or PNG, else a first frame of the GIF,
+    // WebP or video the item has (its still, its gif, its clip, the video itself, in that order), from the Library's own
+    // /still cache at the preview backfill's card width. Only a frame already made is named: one not made yet is
+    // `FrameOf`, which the switcher's own workers ask of `switcher-still`, so a listing never waits on ffmpeg.
+    // Guard: scripts/test-switcher.sh § drive "the grid: … shows its first frame"
+    private static Preview WithCard(Preview p, string? video)
+    {
+        static bool Decodable(string f) => Path.GetExtension(f).ToLowerInvariant() is ".jpg" or ".jpeg" or ".png";
+        if (p.Still is { } still && Decodable(still)) return p with { Card = still };
+        string? src = p.Still ?? p.Anim ?? p.Clip ?? (video != null && SceneFiles.IsVideo(video) ? Existing(video) : null);
+        if (src == null) return p;
+        var made = ServerHost.LocalStillFile(src, PreviewBackfill.CARD_STILL_W);
+        return File.Exists(made) ? p with { Card = made } : p with { FrameOf = src };
+    }
+
+    // `switcher-still <file>`: a first frame of `file` for a grid card (the Library's own /still cache, made here when it
+    // isn't yet), the JPEG's path; null when none could be made.
+    public static string? Still(string file)
+    {
+        if (!Path.IsPathRooted(file) || !File.Exists(file)) return null;
+        ServerHost.MakeLocalStill(file, PreviewBackfill.CARD_STILL_W).GetAwaiter().GetResult();
+        return Existing(ServerHost.LocalStillFile(file, PreviewBackfill.CARD_STILL_W));
     }
 }
