@@ -79,10 +79,14 @@ scene specifics in [scenes.md](scenes.md); the backend's rotation contract in
 - Parked under `while_parked: rotate`, switch no sooner than `PARKED_MIN_PLAY_MS` after the last commit; only the
   parked wallpaper's own program does, every other one holds. Guard:
   `tests/program.rs::parked_with_two_programs_only_the_parked_owner_rotates`.
-- A program whose output set is empty (`SetState::Empty`) holds both clocks and every rule; never let it start a
-  switch onto no output. Guard: `tests/program.rs::a_program_whose_set_empties_holds_and_rejoins`.
-- An output joining a group no peer shows gets the group's program's current item back through `Programs::rejoin`
-  (a cut, the countdown kept), never a new pick. Guard: `tests/program.rs::hotplug_into_a_group_without_a_peer_rejoins_its_program`.
+- A program whose output set is empty (`SetState::Empty`: no output in use in it) holds both clocks and every rule,
+  the failure ladder and a broken item's move-on too; never let it start a switch onto no output. Guards:
+  `tests/program.rs::a_program_whose_set_empties_holds_and_rejoins`, `an_empty_set_holds_the_failure_ladder`,
+  `a_program_on_an_output_out_of_use_holds_and_rejoins`.
+- An output joining a group no peer shows (hotplug, regroup, back in use) gets the group's program's current item back
+  through `Programs::rejoin` (a cut, the countdown kept), never a new pick; a program with a switch on its way does it
+  once that settles (`Runtime::retry_rejoins`). Guards: `tests/program.rs::hotplug_into_a_group_without_a_peer_rejoins_its_program`,
+  `reenabling_a_peerless_output_rejoins_its_program`, `an_output_back_before_a_pending_switch_settles_rejoins`.
 - `keep` stops every rotation rule and keeps a video looping; user verbs still switch; lifting it resets
   play time and countdown. Guards: `tests/program.rs::keep_holds_the_current_item_and_loops_it`,
   `keep_stops_the_timer_and_resets_it_when_lifted`.

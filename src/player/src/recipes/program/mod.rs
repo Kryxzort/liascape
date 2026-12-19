@@ -453,6 +453,8 @@ struct Prog {
     has_scene: bool,
     empty_logged: bool,
     parked: bool,
+    /// A broken current item seen while the program was frozen: it moves on once unfrozen.
+    broke_held: Option<Reason>,
     /// The play order changed by itself (a cycle's reshuffle): `program.json` is due.
     def_changed: bool,
     /// The key whose playlist plays now (set by a play; its resume point is put when the
@@ -549,6 +551,7 @@ impl Prog {
             broken: BTreeSet::new(),
             has_scene: false,
             empty_logged: false,
+            broke_held: None,
             parked: false,
             def_changed: false,
             playing_key: None,
@@ -1106,7 +1109,16 @@ impl Prog {
             }
         }
 
-        // 5. a broken current item moves on at once
+        // 5. a broken current item moves on at once — once its set shows it again while frozen
+        // (an empty set, a parked hold): a switch then would go onto no output and fail
+        let broke = broke.or_else(|| if frozen { None } else { self.broke_held.take() });
+        if let Some(reason) = broke
+            && frozen
+        {
+            self.broke_held = Some(reason);
+            self.set_observed(id, g);
+            return acts;
+        }
         if let Some(reason) = broke {
             if let Some(p) = self.pending.take()
                 && let Some(c) = p.corr
@@ -1120,9 +1132,10 @@ impl Prog {
             return acts;
         }
 
-        // 6. the failure ladder
+        // 6. the failure ladder (frozen, it waits like every other rule). Guard:
+        // `tests/program.rs::an_empty_set_holds_the_failure_ladder`
         if let Some(until) = self.backoff_until {
-            if now < until {
+            if now < until || frozen {
                 self.set_observed(id, g);
                 return acts;
             }
@@ -2162,6 +2175,13 @@ impl Programs {
     /// Every program's `outputs` alias.
     pub fn aliases(&self) -> Vec<String> {
         self.progs.values().map(|p| p.cfg.outputs.clone()).collect()
+    }
+
+    /// A started program on `outputs` has a switch on its way (a rejoin waits for it).
+    pub fn busy_on(&self, outputs: &str) -> bool {
+        self.progs.values().any(|p| {
+            p.cfg.outputs == outputs && p.started && (p.pending.is_some() || p.running.is_some())
+        })
     }
 
     /// The program whose current source is `src`, if any (the parked wallpaper's owner).

@@ -3738,3 +3738,126 @@ fn hotplug_into_a_group_without_a_peer_rejoins_its_program() {
     let b = currents_of(&c, "prog:main").last().unwrap()["source"].clone();
     assert_eq!(layer(&mut c, "VIRTUAL-3"), b);
 }
+
+fn enabled(c: &mut Client, output: &str, on: bool) {
+    c.ok("set", json!({"path": format!("out:{output}.enabled"), "value": on}));
+}
+
+fn rejoined(id: &'static str) -> impl Fn(&[Value]) -> bool {
+    move |evs: &[Value]| {
+        evs.iter()
+            .any(|e| e["event"] == "program.current" && e["id"] == id && e["reason"] == "rejoin")
+    }
+}
+
+/// A program on one output holds while that output is out of use (it never switches onto
+/// it), and puts its item back when the output is in use again.
+#[test]
+fn a_program_on_an_output_out_of_use_holds_and_rejoins() {
+    let Some(srv) = Serve::start() else { return };
+    let mut c = srv.client();
+    let items = pngs("ou", 2);
+    let items: Vec<&str> = items.iter().map(String::as_str).collect();
+    program(&mut c, &items, json!({"mode": "timer", "interval_ms": 1000, "outputs": "out:VIRTUAL-2"}));
+    verb(&mut c, "play", json!({}));
+    step_until(&mut c, 20, 4000, "the play", n_currents(1));
+    step_for(&mut c, 20, 200);
+    enabled(&mut c, "VIRTUAL-2", false);
+    c.step(20);
+    let p0 = prog(&mut c);
+    assert_eq!(p0["phase"], "parked", "{p0}");
+    let n = currents(&c).len();
+    step_for(&mut c, 20, 2000);
+    assert_eq!(prog(&mut c)["remaining_ms"], p0["remaining_ms"], "its countdown stands");
+    assert_eq!(currents(&c).len(), n, "no switch onto an output out of use");
+    assert!(c.named("program.failed").is_empty(), "{:?}", c.named("program.failed"));
+    enabled(&mut c, "VIRTUAL-2", true);
+    step_until(&mut c, 20, 2000, "the rejoin", rejoined("prog:main"));
+    c.step(20);
+    let b = currents(&c).last().unwrap()["source"].clone();
+    assert_eq!(layer(&mut c, "VIRTUAL-2"), b);
+}
+
+/// An output back in use with no peer in its group gets its group's program's item back.
+#[test]
+fn reenabling_a_peerless_output_rejoins_its_program() {
+    let Some(srv) = Serve::start() else { return };
+    let mut c = srv.client();
+    two_programs(
+        &mut c,
+        "rp",
+        json!({"mode": "timer", "interval_ms": 60_000}),
+        json!({"mode": "timer", "interval_ms": 60_000}),
+    );
+    step_until(&mut c, 20, 4000, "both play", n_currents(2));
+    enabled(&mut c, "VIRTUAL-2", false);
+    step_for(&mut c, 20, 200);
+    assert_eq!(layer(&mut c, "VIRTUAL-2"), json!(""), "out of use first");
+    enabled(&mut c, "VIRTUAL-2", true);
+    step_until(&mut c, 20, 2000, "the rejoin", rejoined("prog:s1"));
+    c.step(20);
+    let b = currents_of(&c, "prog:s1").last().unwrap()["source"].clone();
+    assert_eq!(layer(&mut c, "VIRTUAL-2"), b);
+}
+
+/// An output that comes back while its group's program still has a switch on its way gets
+/// the program's item once that switch settles, never stays blank.
+#[test]
+fn an_output_back_before_a_pending_switch_settles_rejoins() {
+    let Some(srv) = Serve::start() else { return };
+    let mut c = srv.client();
+    two_programs(
+        &mut c,
+        "pb",
+        json!({"mode": "timer", "interval_ms": 60_000}),
+        json!({"mode": "timer", "interval_ms": 60_000, "transition": fade(800)}),
+    );
+    step_until(&mut c, 20, 4000, "both play", n_currents(2));
+    step_for(&mut c, 20, 100);
+    c.ok("program.next", json!({"id": "prog:s1"}));
+    c.ok("headless.remove_output", json!({"name": "VIRTUAL-2"}));
+    add_output(&mut c, "VIRTUAL-2");
+    assert_eq!(c.get("out:VIRTUAL-2.group"), json!("s1"), "precondition: its group remembered");
+    step_for(&mut c, 20, 3000);
+    let b = currents_of(&c, "prog:s1").last().unwrap()["source"].clone();
+    assert_eq!(layer(&mut c, "VIRTUAL-2"), b, "{:?}", currents_of(&c, "prog:s1"));
+}
+
+/// While its set is empty a program's failure ladder holds too: no retry switches onto no
+/// output (each would fail and mark another item).
+#[test]
+fn an_empty_set_holds_the_failure_ladder() {
+    let Some(srv) = Serve::start() else { return };
+    let mut c = srv.client();
+    group(&mut c, "VIRTUAL-2", "s1");
+    let a = pngs("fl", 2);
+    let ar: Vec<&str> = a.iter().map(String::as_str).collect();
+    program(&mut c, &ar, json!({"mode": "timer", "interval_ms": 60_000, "outputs": "outs:all"}));
+    program_on(
+        &mut c,
+        "prog:s1",
+        "outs:s1",
+        &["/nonexistent/liascape-a.png", "/nonexistent/liascape-b.png"],
+        json!({"mode": "timer", "interval_ms": 60_000}),
+    );
+    c.ok("program.play", json!({"id": "prog:main"}));
+    c.ok("program.play", json!({"id": "prog:s1"}));
+    step_until(&mut c, 20, 4000, "a failure", |evs| {
+        evs.iter().any(|e| e["event"] == "program.failed" && e["id"] == "prog:s1")
+    });
+    group(&mut c, "VIRTUAL-2", "all");
+    c.step(20);
+    // a retry shows as a request, or a failure when refused (no output in its set)
+    let asked = |c: &Client| {
+        c.events
+            .iter()
+            .filter(|e| {
+                (e["event"] == "program.requested" || e["event"] == "program.failed")
+                    && e["id"] == "prog:s1"
+            })
+            .count()
+    };
+    let n = asked(&c);
+    step_for(&mut c, 20, 8000);
+    assert_eq!(asked(&c), n, "a retry while its set was empty");
+}

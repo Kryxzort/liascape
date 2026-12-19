@@ -829,6 +829,8 @@ pub struct Runtime {
     /// the layer, the output going, the source failing or the timeout ends the wait.
     /// `docs/player/modules/persistence.md` § Snapshot.
     pub(crate) pending_show: BTreeMap<String, BTreeSet<String>>,
+    /// Outputs whose rejoin waits for their program's switch to settle (`retry_rejoins`).
+    rejoin_due: BTreeSet<String>,
     /// When each `pending_show` entry started waiting (moved on while a hold keeps sources
     /// from loading): past `pending_timeout` it is given up.
     pending_since: BTreeMap<String, Instant>,
@@ -2562,7 +2564,7 @@ impl Runtime {
             .programs
             .aliases()
             .into_iter()
-            .filter(|a| self.graph.resolve(a).is_empty())
+            .filter(|a| !self.graph.resolve(a).iter().any(|o| self.bool_prop(o, "enabled")))
             .collect();
         // the parked wallpaper's program goes on under `while_parked`; every other one holds.
         // A parked wallpaper no program shows (a commit not seen yet) counts as All's.
@@ -2593,6 +2595,9 @@ impl Runtime {
             &|id| cat.defaults(id),
         );
         self.run_program_actions(acts);
+        if !self.rejoin_due.is_empty() {
+            self.retry_rejoins();
+        }
     }
 
     /// Run what a program asks for — through the same `Transitions::start` the `transition`
@@ -4188,15 +4193,48 @@ impl Runtime {
             .find_map(|c| self.graph.resolve(&format!("cur:{c}")).into_iter().next())
     }
 
-    /// No peer shows `conn`'s group: the program on that group puts its item back on it
-    /// (`Programs::rejoin`). → whether one did.
+    /// No peer shows `conn`'s group: the program on that group (or on `out:<conn>` itself) puts
+    /// its item back on it (`Programs::rejoin`). → whether one did. One whose switch is still on
+    /// its way does it once that settles ([`Runtime::retry_rejoins`]). Guards:
+    /// `tests/program.rs::reenabling_a_peerless_output_rejoins_its_program`,
+    /// `an_output_back_before_a_pending_switch_settles_rejoins`.
     fn rejoin_group(&mut self, conn: &str) -> bool {
-        let alias = format!("outs:{}", self.str_prop(&format!("out:{conn}"), "group"));
+        let aliases = [
+            format!("outs:{}", self.str_prop(&format!("out:{conn}"), "group")),
+            format!("out:{conn}"),
+        ];
         let cat = &self.cat;
-        let acts = self.programs.rejoin(&alias, &|id| cat.defaults(id));
-        let any = !acts.is_empty();
+        let mut acts = Vec::new();
+        for a in &aliases {
+            acts = self.programs.rejoin(a, &|id| cat.defaults(id));
+            if !acts.is_empty() {
+                break;
+            }
+        }
+        if acts.is_empty() {
+            if aliases.iter().any(|a| self.programs.busy_on(a)) {
+                self.rejoin_due.insert(conn.to_string());
+            }
+            return false;
+        }
         self.run_program_actions(acts);
-        any
+        true
+    }
+
+    /// The rejoins a busy program put off ([`Runtime::rejoin_group`]): once the output still
+    /// shows nothing and waits for nothing, try again; one that shows something by then (the
+    /// switch reached it) needs none.
+    fn retry_rejoins(&mut self) {
+        for conn in std::mem::take(&mut self.rejoin_due) {
+            let shown = self.str_prop(&format!("lay:{conn}:main"), "content");
+            if self.graph.kind_of(&format!("out:{conn}")) == Some(NodeKind::Output)
+                && self.in_use(&conn)
+                && shown.is_empty()
+                && self.pending_on(&conn).is_none()
+            {
+                self.rejoin_group(&conn);
+            }
+        }
     }
 
     /// Output `conn` shows what its peers show: their live transition (`adopt_output`), else
@@ -4295,12 +4333,13 @@ impl Runtime {
         self.redraw.mark(conn);
         if enabled {
             let (corr, content) = self.join_peers(conn);
+            let rejoined = corr.is_none() && content.is_none() && self.rejoin_group(conn);
             log::event(
                 "output",
                 Level::Info,
                 "output.joined",
                 corr,
-                json!({ "output": id, "content": content }),
+                json!({ "output": id, "content": content, "rejoined": rejoined }),
             );
         } else {
             self.release_output(conn);
@@ -6791,6 +6830,7 @@ pub fn serve(opts: ServeOpts) -> Result<(), ServeError> {
         restart_event,
         fade_in: BTreeMap::new(),
         pending_show: BTreeMap::new(),
+        rejoin_due: BTreeSet::new(),
         pending_since: BTreeMap::new(),
         player_paused: false,
         user_paused: false,
