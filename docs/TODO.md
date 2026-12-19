@@ -19,6 +19,24 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
          a first frame of it there, as the Library does, within the grid's VRAM bound.
        - Typing through an input method (Japanese, Chinese, Korean) reaches the grid's search box too once that work
          lands: its commits through `App::typed`, its candidate window at the box wherever it is drawn.
+60. [ ] The review's minor findings on the quick switcher grid, the test homes in RAM and the quiet-disk gate (each
+       checked, none blocking; fix the real ones test-first, say why for the rest):
+       - Switcher (`src/player/src/bin/liascape-switcher/`): a still that arrives after the grid settles fades in only on
+         the next input (`app.rs`, no frame asked); the search box is hit-tested at the strip's place during its fade
+         (`app.rs` `click`); a reversed grid fade restarts near full opacity; on a short surface (1920×300) no first-row
+         card takes a click (`layout.rs`); stills are prefetched for a row past the visible ones; the six-titles-a-frame
+         budget misses re-rasterized titles and spins when fonts fail (`app/grid.rs`); switching playlists drops the
+         selected card when both hold it (`model.rs`); a still arriving after `make_current` fails is still uploaded.
+       - Switcher backend: a saved playlist whose selected card is unplayable (others playable) is saved before
+         `PlayFrom` refuses it, so a running rotation's history resets (`AppOps.PlayNamedPlaylist`); the list and its
+         current item come from two playback reads, so a rotation step between them marks the wrong one playing
+         (`SwitcherOps`). `scripts/test-switcher.sh`'s fast-scroll open walks the old five-item bar, not the 40 fixtures.
+       - Test homes in RAM (`scripts/test-tmp.sh`): a folder kept by `LIASCAPE_KEEP_TMP` stays registered after a
+         SIGKILL and the next run reaps it; the over-cap guard's TERM waits on a run's foreground child;
+         `scripts/test-dev-native.sh` puts a release build tree under RAM scratch. Name `Guard: backend-stop late` in
+         `scripts/test-backend-stop.sh`. `src/player/tests/scene.rs`: an earlier GPU sample can excuse later frame loss.
+       - Quiet-disk gate (`scripts/when-quiet.sh`): a timing test's own disk activity counts as other work's; name the
+         disk cells' guards.
 36. [ ] (owner) The playlist's Play still feels slow, in your own window: the bar's Play now shows "Starting" within a
        frame of the press, and a Play of a library-sized playlist reaches the player in ~50 ms, not ~3 s. Both were measured
        in a private window over a copy of the library (`node scripts/bench-live-ui.mjs play`: Vite dev and built UI, shuffle,
