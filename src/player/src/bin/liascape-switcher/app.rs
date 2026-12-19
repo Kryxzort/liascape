@@ -1295,7 +1295,8 @@ impl App {
                 }
                 want_ms = self.now() - t;
             }
-            self.more_tiles = want.iter().any(|(i, f)| !f.is_empty() && self.tiles.get(*i).is_none());
+            self.more_tiles =
+                want.iter().any(|(i, f)| !f.is_empty() && self.tiles.get(*i).is_none()) || self.tiles.unstarted();
         } else if showing {
             // the list failed to parse its look: plain dim
             self.r.backdrop(gl, None, 0.0, pm([0.0, 0.0, 0.0, 1.0], 0.6));
@@ -1318,6 +1319,8 @@ impl App {
             "frame",
             json!({
                 "work_ms": r1(self.now() - now + self.tiles_ms), "tiles_ms": r1(self.tiles_ms + want_ms), "gap_ms": gap.map(r1),
+                "open_ms": r1(self.tiles.open_ms), "opened": self.tiles.opened,
+                "made_on_loop": self.tiles.made_on_loop,
                 "cores": self.tiles.count(), "stills": self.stills.count(),
             }),
         );

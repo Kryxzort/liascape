@@ -17,12 +17,11 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        Check every other probe that reads cell-filter.js the same way, e.g. each one's whole parallel run in the
        nightly against one stack, and give the ones that build on earlier cells the marker or their own set-up.
 54. [ ] (owner) The quick switcher (`liascape switcher`), as used from a keybind on the desktop:
-       - A preview still opens on the loop once a scroll rests (and at the open): one a frame, each up to ~38 ms of
-         the loop's frame in the debug build (`scripts/test-switcher.sh` § drive, the fast-scroll trace), so the strip
-         drops a frame or two as it lands. Create and initialize each libmpv core off the loop and only make its render
-         context there (`src/player/src/bin/liascape-switcher/tiles.rs` `open`).
        - Typing through an input method (Japanese, Chinese, Korean) reaches the grid's search box too once that work
          lands: its commits through `App::typed`, its candidate window at the box wherever it is drawn.
+       - Grid frames still spend 20–30 ms of the loop on previews with no open in them: the previews' first-frame
+         renders and their closes (`scripts/test-switcher.sh` § drive, the grid sessions' frame trace). Measure which,
+         then take it off the loop or spread it over frames (`src/player/src/bin/liascape-switcher/tiles.rs`).
 60. [ ] The review's minor findings on the quick switcher grid, the test homes in RAM and the quiet-disk gate (each
        checked, none blocking; fix the real ones test-first, say why for the rest):
        - Switcher (`src/player/src/bin/liascape-switcher/`): a still that arrives after the grid settles fades in only on

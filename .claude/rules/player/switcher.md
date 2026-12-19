@@ -62,8 +62,11 @@ layer-shell client". Guard for everything below: `scripts/test-switcher.sh`.
   translucency (the chrome's fills at 65 % and a lighter dim). Timings come from `anim.rs`, the UI's own values.
 - Play previews as the player's sources do (`tiles.rs`): the render API with `sources::mpv::get_proc_address` (its
   `glFenceSync` stub needs `opengl-pbo=no`), FLIP_Y 0, the render context dropped with GL current before its core, cores
-  closed on `sources::reaper`, a half-opened one too (`tiles.rs` `release`). Open one core per frame, only after the
-  first frame with the carousel, so the open never waits on a shader compile.
+  closed on `sources::reaper`, a half-opened one too (`tiles.rs` `release`). Make and initialize each core on an
+  opener thread (`tiles.rs` `make_core`, `OPENERS` at once) and give it only its render context, its `loadfile` and its
+  texture on the loop, one a frame, only after the first frame with the carousel, so neither the open nor a frame
+  waits on a core's start or a shader compile; a core whose card went before it came goes to the reaper without a
+  render context (`Tiles::pump`).
 - Show the grid's cards from their stills (`stills.rs`: a JPEG or PNG decoded and scaled to cover the card on two
   worker threads, uploaded as a plain texture, all of them under `BUDGET_BYTES`), never a core per card. A card with no
   JPEG or PNG (only a GIF, a WebP or a video) shows a first frame from the Library's own `/still` cache: the listing's

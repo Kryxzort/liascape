@@ -1,26 +1,40 @@
 //! The cards' moving pictures: one small libmpv core per card in view, playing the item's preview clip (the backend's
 //! own, `ClipStore`), else its animated preview, else its still, looped and silent, rendered into the card's texture
 //! through the render API on the switcher's own GL context (as `liascape-player`'s sources render: the same
-//! `glFenceSync` stub, FLIP_Y = 0, the render context freed with GL current before its core). Cores open one per
-//! frame after the carousel first shows, so a dozen shader compiles never hold up the open; ones out of view a while
-//! are closed on the player's reaper thread (`mpv_terminate_destroy` can take tens of ms).
+//! `glFenceSync` stub, FLIP_Y = 0, the render context freed with GL current before its core). Each core is made and
+//! initialized on an opener thread (`OPENERS` at once: `mpv_create` and `mpv_initialize` take tens of ms); the loop only
+//! gives it its render context, its file and its texture, one a frame after the carousel first shows, so neither a
+//! dozen shader compiles nor a core's start hold up the open or a frame. Ones out of view a while are closed on the
+//! player's reaper thread (`mpv_terminate_destroy` can take tens of ms).
 
+use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
+use std::thread::ThreadId;
+use std::time::Instant;
 
 use liascape_player::mpv::{EndReason, Event, Handle, RenderContext};
 use liascape_player::sources::mpv::{CLIPBOARD_OFF, SCRIPT_TRIMS, get_proc_address, on_wake, reset_gl, set_optional};
 
 use crate::render::{Target, delete_target, target};
 
-/// Cores kept open at most (the 7 in view and the next few either side).
+/// Cores kept open at most (the 7 in view and the next few either side), the ones still being made included.
 const KEEP: usize = 12;
+/// Opener threads, and cores asked of them at once: a scroll that lands names a few new cards, and a long queue would
+/// make cores for cards already scrolled past.
+const OPENERS: usize = 2;
 
 pub struct Tile {
     pub item: usize,
     files: Vec<String>,
     at: usize,
+    /// The opener job making its core; `None` once the core is here (or it failed).
+    job: Option<u64>,
     core: Option<Handle>,
+    /// Its core was made on the loop's thread (the trace's `made_on_loop`: never, Guard: scripts/test-switcher.sh § drive
+    /// "as a fast scroll lands").
+    made_on_loop: bool,
     ctx: Option<RenderContext>,
     pub target: Option<Target>,
     /// When its first frame was drawn (ms on the switcher's clock): the picture fades in from there.
@@ -30,11 +44,60 @@ pub struct Tile {
     used: u64,
 }
 
+impl Tile {
+    fn new(item: usize, files: Vec<String>, used: u64) -> Tile {
+        Tile {
+            item,
+            files,
+            at: 0,
+            job: None,
+            core: None,
+            made_on_loop: false,
+            ctx: None,
+            target: None,
+            shown_at: None,
+            failed: false,
+            used,
+        }
+    }
+
+    /// Its core is made and waits for its render context.
+    fn unstarted(&self) -> bool {
+        self.core.is_some() && self.ctx.is_none() && !self.failed
+    }
+}
+
+/// A core made on an opener thread, on its way to the loop, and whether that thread was the loop's after all.
+struct Made(Handle, bool);
+
+// SAFETY: libmpv's client API is thread-safe (client.h); the opener never touches a handle again once it has sent it,
+// and no render context exists for it yet (that is made on the loop, the GL thread).
+unsafe impl Send for Made {}
+
+type Answer = (u64, Result<Made, String>);
+
+/// The jobs waiting for an opener, by id.
+type Queue = Arc<(Mutex<VecDeque<u64>>, Condvar)>;
+
 pub struct Tiles {
     tiles: Vec<Tile>,
     wake: OwnedFd,
     size: (u32, u32),
     tick: u64,
+    queue: Queue,
+    tx: mpsc::Sender<Answer>,
+    rx: mpsc::Receiver<Answer>,
+    started: bool,
+    next_job: u64,
+    /// Jobs queued or being made (their answers not in yet).
+    in_flight: usize,
+    /// How long the last `want` spent on the loop starting a preview (ms; the trace's `open_ms`).
+    pub open_ms: f64,
+    /// Previews the last `want` started (the trace's `opened`).
+    pub opened: usize,
+    /// Of those, the ones whose core was made on the loop's thread (the trace's `made_on_loop`).
+    pub made_on_loop: usize,
+    loop_thread: ThreadId,
 }
 
 impl Tiles {
@@ -43,11 +106,22 @@ impl Tiles {
         if fd < 0 {
             return Err(format!("eventfd: {}", std::io::Error::last_os_error()));
         }
+        let (tx, rx) = mpsc::channel();
         Ok(Tiles {
             tiles: Vec::new(),
             wake: unsafe { OwnedFd::from_raw_fd(fd) },
             size: (16, 9),
             tick: 0,
+            queue: Arc::new((Mutex::new(VecDeque::new()), Condvar::new())),
+            tx,
+            rx,
+            started: false,
+            next_job: 0,
+            in_flight: 0,
+            open_ms: 0.0,
+            opened: 0,
+            made_on_loop: 0,
+            loop_thread: std::thread::current().id(),
         })
     }
 
@@ -65,9 +139,14 @@ impl Tiles {
         self.tiles.iter().find(|t| t.item == item)
     }
 
-    /// The cores open (the trace's `cores`: the grid keeps one).
+    /// The cores open or being made (the trace's `cores`: the grid keeps one).
     pub fn count(&self) -> usize {
         self.tiles.len()
+    }
+
+    /// A core is made and waits for a frame to start it: the loop keeps drawing until it has.
+    pub fn unstarted(&self) -> bool {
+        self.tiles.iter().any(Tile::unstarted)
     }
 
     /// Close one core the last `want` didn't name (the grid plays only its picked card live; one a frame, as they open,
@@ -76,8 +155,7 @@ impl Tiles {
         let Some(at) = self.tiles.iter().position(|t| t.used != self.tick) else {
             return false;
         };
-        let t = self.tiles.swap_remove(at);
-        close(gl, t);
+        self.close_at(gl, at);
         true
     }
 
@@ -100,17 +178,41 @@ impl Tiles {
         }
     }
 
-    /// Open a core for the first of `wanted` (items, nearest first) that has none, keeping `KEEP` at most (those
-    /// longest out of `wanted` close first). At most one opens per call: the caller calls it once a frame. `may_open`
-    /// false (the strip still moving, `anim::SCROLL_REST_MS`) only keeps the wanted ones from closing.
+    /// Start one made core among `wanted` (items, nearest first: its render context, its file, its texture) and ask an
+    /// opener for a core for the first of `wanted` that has none, keeping `KEEP` at most (those longest out of
+    /// `wanted` close first). The caller calls it once a frame. `may_open` false (the strip still moving,
+    /// `anim::SCROLL_REST_MS`) only keeps the wanted ones from closing.
     pub fn want(&mut self, gl: &glow::Context, wanted: &[(usize, Vec<String>)], may_open: bool) {
         self.tick += 1;
+        self.open_ms = 0.0;
+        self.opened = 0;
+        self.made_on_loop = 0;
         for (item, _) in wanted {
             if let Some(t) = self.tiles.iter_mut().find(|t| t.item == *item) {
                 t.used = self.tick;
             }
         }
         if !may_open {
+            return;
+        }
+        // nearest first: the order of `wanted`
+        let ready = wanted
+            .iter()
+            .find_map(|(item, _)| self.tiles.iter().position(|t| t.item == *item && t.unstarted()));
+        if let Some(at) = ready {
+            let t0 = Instant::now();
+            let t = &mut self.tiles[at];
+            if let Err(e) = start(gl, t, self.wake.as_raw_fd(), self.size) {
+                eprintln!("liascape-switcher: a preview won't play: {e}");
+                // what it opened goes as a closed tile's does: the core on the reaper, never torn down on the loop
+                release(gl, t);
+                t.failed = true;
+            }
+            self.open_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            self.opened = 1;
+            self.made_on_loop = usize::from(self.tiles[at].made_on_loop);
+        }
+        if self.in_flight >= OPENERS {
             return;
         }
         let Some((item, files)) = wanted.iter().find(|(i, f)| !f.is_empty() && self.get(*i).is_none()) else {
@@ -129,37 +231,80 @@ impl Tiles {
             if self.tiles[old].used == self.tick {
                 return; // all wanted now
             }
-            let t = self.tiles.swap_remove(old);
-            close(gl, t);
+            self.close_at(gl, old);
         }
-        let mut t = Tile {
-            item: *item,
-            files: files.clone(),
-            at: 0,
-            core: None,
-            ctx: None,
-            target: None,
-            shown_at: None,
-            failed: false,
-            used: self.tick,
-        };
-        if let Err(e) = open(gl, &mut t, self.wake.as_raw_fd(), self.size) {
-            eprintln!("liascape-switcher: a preview won't play: {e}");
-            // what it opened goes as a closed tile's does: the core on the reaper, never torn down on the loop
-            release(gl, &mut t);
-            t.failed = true;
-        }
+        let mut t = Tile::new(*item, files.clone(), self.tick);
+        t.job = Some(self.ask());
         self.tiles.push(t);
     }
 
-    /// After a wake: each core's events (a file that failed moves to the next of its chain), each new frame
-    /// rendered. Whether any card's picture changed.
+    /// Queue a core's making for an opener (started on first use): its job id.
+    fn ask(&mut self) -> u64 {
+        if !self.started {
+            self.started = true;
+            let (wake, loop_thread) = (self.wake.as_raw_fd(), self.loop_thread);
+            for n in 0..OPENERS {
+                let (queue, tx) = (self.queue.clone(), self.tx.clone());
+                let spawned = std::thread::Builder::new()
+                    .name(format!("sw-open-{n}"))
+                    .spawn(move || make_cores(&queue, &tx, wake, loop_thread));
+                if let Err(e) = spawned {
+                    eprintln!("liascape-switcher: no opener thread: {e}");
+                }
+            }
+        }
+        self.next_job += 1;
+        self.in_flight += 1;
+        let (lock, cv) = &*self.queue;
+        lock.lock().unwrap_or_else(|e| e.into_inner()).push_back(self.next_job);
+        cv.notify_one();
+        self.next_job
+    }
+
+    /// Close the tile at `at`: a job still queued for it is taken back; one being made is let go when its answer comes
+    /// (`pump`).
+    fn close_at(&mut self, gl: &glow::Context, at: usize) {
+        let t = self.tiles.swap_remove(at);
+        if let Some(job) = t.job {
+            let mut q = self.queue.0.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(i) = q.iter().position(|j| *j == job) {
+                q.remove(i);
+                self.in_flight -= 1;
+            }
+        }
+        close(gl, t);
+    }
+
+    /// After a wake: the openers' cores taken in (one whose card is gone goes to the reaper; it has no render context, so
+    /// nothing of it touches GL), each core's events (a file that failed moves to the next of its chain), each new frame
+    /// rendered. Whether any card changed (a core made counts: the next frame starts it).
     pub fn pump(&mut self, gl: &glow::Context, now_ms: f64) -> bool {
         let mut changed = false;
+        while let Ok((job, made)) = self.rx.try_recv() {
+            self.in_flight = self.in_flight.saturating_sub(1);
+            match (self.tiles.iter_mut().find(|t| t.job == Some(job)), made) {
+                (Some(t), Ok(Made(core, on_loop))) => {
+                    t.job = None;
+                    t.core = Some(core);
+                    t.made_on_loop = on_loop;
+                    changed = true;
+                }
+                (Some(t), Err(e)) => {
+                    eprintln!("liascape-switcher: a preview won't play: {e}");
+                    t.job = None;
+                    t.failed = true;
+                }
+                (None, Ok(Made(core, _))) => {
+                    unsafe { core.set_wakeup_callback(None, std::ptr::null_mut()) };
+                    liascape_player::sources::reaper::reap(core);
+                }
+                (None, Err(_)) => {}
+            }
+        }
         let size = self.size;
         for t in &mut self.tiles {
             let mut next = false;
-            if let Some(core) = &t.core {
+            if let (Some(core), Some(_)) = (&t.core, &t.ctx) {
                 loop {
                     match core.wait_event(0.0) {
                         Event::None => break,
@@ -167,6 +312,8 @@ impl Tiles {
                             reason: EndReason::Error,
                             ..
                         } => next = true,
+                        // a `loadfile` mpv refused outright
+                        Event::CommandReply { error, .. } if error < 0 => next = true,
                         _ => {}
                     }
                 }
@@ -175,25 +322,13 @@ impl Tiles {
                 t.at += 1;
                 if t.at < t.files.len()
                     && let Some(core) = &t.core
-                    && core.command(&["loadfile", &t.files[t.at]]).is_ok()
+                    && core.command_async(0, &["loadfile", &t.files[t.at]]).is_ok()
                 {
                     continue;
                 }
-                t.failed = true;
-                let doomed = std::mem::replace(
-                    t,
-                    Tile {
-                        item: t.item,
-                        files: Vec::new(),
-                        at: 0,
-                        core: None,
-                        ctx: None,
-                        target: None,
-                        shown_at: None,
-                        failed: true,
-                        used: t.used,
-                    },
-                );
+                let mut gone = Tile::new(t.item, Vec::new(), t.used);
+                gone.failed = true;
+                let doomed = std::mem::replace(t, gone);
                 close(gl, doomed);
                 changed = true;
                 continue;
@@ -209,10 +344,32 @@ impl Tiles {
     }
 }
 
-/// Open `t`'s core, render context and target, each kept in `t` as soon as it exists, so a failure part-way leaves
-/// them for `release`.
-fn open(gl: &glow::Context, t: &mut Tile, wake: i32, size: (u32, u32)) -> Result<(), String> {
-    let core: &Handle = t.core.insert(Handle::create().map_err(|e| e.to_string())?);
+/// An opener thread: makes a core for each job, in turn, and hands it to the loop (waking it) until the switcher ends.
+fn make_cores(queue: &Queue, tx: &mpsc::Sender<Answer>, wake: i32, loop_thread: ThreadId) {
+    loop {
+        let job = {
+            let (lock, cv) = &**queue;
+            let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
+            loop {
+                if let Some(job) = q.pop_front() {
+                    break job;
+                }
+                q = cv.wait(q).unwrap_or_else(|e| e.into_inner());
+            }
+        };
+        let on_loop = std::thread::current().id() == loop_thread;
+        if tx.send((job, make_core(wake).map(|core| Made(core, on_loop)))).is_err() {
+            return;
+        }
+        // SAFETY: as the cores' wakeup callback (`make_core`): the eventfd outlives the switcher's threads
+        unsafe { on_wake(wake as usize as *mut c_void) };
+    }
+}
+
+/// `mpv_create`, the options, `mpv_initialize` and the wakeup callback: all of a core that needs no GL context. Its
+/// file loads only once its render context exists (`start`): vo_libmpv gives up on a core with none.
+fn make_core(wake: i32) -> Result<Handle, String> {
+    let core = Handle::create().map_err(|e| e.to_string())?;
     let vd_threads = "2";
     for (k, v) in [
         ("vo", "libmpv"),
@@ -241,18 +398,30 @@ fn open(gl: &glow::Context, t: &mut Tile, wake: i32, size: (u32, u32)) -> Result
     ] {
         core.set_option(k, v).map_err(|e| format!("{k}: {e}"))?;
     }
-    set_optional(core, &SCRIPT_TRIMS);
-    set_optional(core, &CLIPBOARD_OFF);
+    set_optional(&core, &SCRIPT_TRIMS);
+    set_optional(&core, &CLIPBOARD_OFF);
     core.initialize().map_err(|e| e.to_string())?;
-    // SAFETY: the eventfd outlives every core (Tiles owns it; cores close before it, or the process ends)
+    // SAFETY: the eventfd outlives every core (Tiles owns it and the process ends without dropping it, `main.rs` `run`);
+    // a core whose card went before it came is let go with the callback cleared (`Tiles::pump`)
     unsafe { core.set_wakeup_callback(Some(on_wake), wake as usize as *mut c_void) };
+    Ok(core)
+}
+
+/// Give `t`'s made core its render context, its file and its target, each kept in `t` as soon as it exists, so a failure
+/// part-way leaves them for `release`.
+fn start(gl: &glow::Context, t: &mut Tile, wake: i32, size: (u32, u32)) -> Result<(), String> {
+    let Some(core) = &t.core else {
+        return Err("no core".into());
+    };
     // SAFETY: the switcher's one GL context is current on this (its only GL) thread; the context drops before the
     // core (`close`) with it current
     let ctx = unsafe { RenderContext::create(core, get_proc_address) }.map_err(|e| e.to_string())?;
     unsafe { ctx.set_update_callback(Some(on_wake), wake as usize as *mut c_void) };
     t.ctx = Some(ctx);
     reset_gl(gl);
-    core.command(&["loadfile", &t.files[0]]).map_err(|e| e.to_string())?;
+    // asynchronous: a synchronous command waits for the core's thread, and so would the loop (`pump` takes a file that
+    // won't play from its `EndFile` error or the command's refusal)
+    core.command_async(0, &["loadfile", &t.files[0]]).map_err(|e| e.to_string())?;
     t.target = Some(target(gl, size.0, size.1)?);
     Ok(())
 }

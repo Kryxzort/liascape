@@ -19,10 +19,11 @@
 #            the open one; a theme changed in settings.json while open
 #            shows at once; the screen dimmed, the centre card in the theme's accent, nothing left once closed; a fast
 #            scroll (30 steps 20 ms apart over 40 previews): while it moves each frame's work under a 60 Hz frame, none
-#            two frames apart; the grid: Down opens the playlist in its order on the strip's card, its first frame under 300 ms from the
-#            key; Right / Down / Up move, Down on the last row wraps to the top, Up from the top row goes back to the
-#            strip; typing finds the playlist's own cards; a click picks a card; Tab shows the library by recent with
-#            the playlist's cards marked, Shift+Tab goes back; Ctrl+Tab / Ctrl+Shift+Tab step through the playlists (in
+#            two frames apart, and as it lands no preview's core made on the loop, none over 5 ms of it; the grid: Down
+#            opens the playlist in its order on the strip's card, its first frame under 300 ms from the key;
+#            Right / Down / Up move, Down on the last row wraps to the top, Up from the top row goes back to the strip;
+#            typing finds the playlist's own cards; a click picks a card; Tab shows the library by recent with the
+#            playlist's cards marked, Shift+Tab goes back; Ctrl+Tab / Ctrl+Shift+Tab step through the playlists (in
 #            the strip too, where Enter then plays that saved playlist from its card); at rest one core plays (the
 #            picked card's), the others show their stills; Esc goes back to the strip, Esc again closes; motion off it
 #            still opens (a mid-fade screenshot to judge); a GIF-only and a clip-only card show their first frame, made
@@ -503,6 +504,17 @@ PY
   elif python3 -I -c "import sys; sys.exit(not ($wmax < 16.7 and $slow == 0))"; then
     ok "drive: a fast scroll: each frame's work under a 60 Hz frame (max ${wmax} ms), none two frames apart"
   else bad "drive: a fast scroll: a frame's work up to ${wmax} ms (previews ${tmax}), $slow frames over two 60 Hz frames apart"; fi
+  # …and as it lands: once the strip rests the previews of the cards now in view open, none of their cores made on the
+  # loop's thread and no frame spending more than a few ms of the loop on one (a core is made and initialized on an
+  # opener thread; only its render context and its file are started on the loop: tiles.rs `Tiles::want`)
+  sleep 2
+  evs '.ev == "frame"' | tail -n +$((n0 + 1)) | jq -c --argjson tl "$tl" 'select(.ms > $tl + 100)' > "$T/rest-frames.jsonl"
+  read -r rn omax opened onloop rwmax <<<"$(jq -s -r '"\(length) \([.[].open_ms // 0] | max // 0) \([.[].opened // 0] | add // 0) \([.[] | .made_on_loop // .opened // 0] | add // 0) \([.[].work_ms] | max // 0)"' "$T/rest-frames.jsonl")"
+  echo "      as it lands: $rn frames, $opened previews opened ($onloop of their cores made on the loop), open max ${omax} ms, work max ${rwmax} ms"
+  if [ "$opened" -lt 5 ]; then bad "drive: as a fast scroll lands only $opened previews opened: it proves nothing"
+  elif [ "$onloop" = 0 ] && python3 -I -c "import sys; sys.exit(not ($omax < 5))"; then
+    ok "drive: as a fast scroll lands: $opened previews open, no core made on the loop, none over 5 ms of its frame (max ${omax} ms)"
+  else bad "drive: as a fast scroll lands: $onloop of $opened previews' cores made on the loop, an open up to ${omax} ms of its frame"; fi
   key Escape; gone >/dev/null
 
   # The grid (Down from the strip): a bar of ten of the many cards (sequential, nothing of it playing), the saved
