@@ -108,6 +108,8 @@ fresh timeout for its seek. Audio is silent (mpv stays paused).
   **Back in use:** it joins its peers' live transition, else shows the first peer's `cur:` — no new source; with no
   peer in its group, that group's program (or one on `out:<c>`) puts its current item back as a cut
   (`Programs::rejoin`, `reason: rejoin`), once a switch of its on its way settles (`Runtime::retry_rejoins`).
+- **Regrouped** (`set out:<c>.group`, `Runtime::regroup`): the same, from the picture it shows — a peer's source still
+  loading is waited for behind that picture (`pending_behind`), which goes once the new one shows.
 - **Removed:** every transition drops the output (`drop_output`; one left with no output commits at once via
   `commit_unseen`), then whatever only that output showed or held is retired so no invisible audible source
   survives. With no output left the last current wallpaper is parked: ramped to −96, paused, still in `srcs:*`

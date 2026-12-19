@@ -829,6 +829,9 @@ pub struct Runtime {
     /// the layer, the output going, the source failing or the timeout ends the wait.
     /// `docs/player/modules/persistence.md` § Snapshot.
     pub(crate) pending_show: BTreeMap<String, BTreeSet<String>>,
+    /// Connector → the picture its layer keeps showing while it waits (`show_when_ready` on a
+    /// layer that shows something: a regroup onto a peer whose source is still loading).
+    pending_behind: BTreeMap<String, String>,
     /// Outputs whose rejoin waits for their program's switch to settle (`retry_rejoins`).
     rejoin_due: BTreeSet<String>,
     /// When each `pending_show` entry started waiting (moved on while a hold keeps sources
@@ -4630,12 +4633,21 @@ impl Runtime {
     fn show_when_ready(&mut self, conn: &str, id: &str) {
         let conns = BTreeSet::from([conn.to_string()]);
         let orphans = self.unpend(&conns);
+        let layer = format!("lay:{conn}:main");
+        let shown = self.str_prop(&layer, "content");
+        self.pending_behind.remove(conn);
         if self.has_picture(id) || self.bool_prop(id, "broken") {
             let _ = self.graph.set(
-                &p(&format!("lay:{conn}:main.content")),
+                &p(&format!("{layer}.content")),
                 PropValue::Str(id.to_string()),
             );
         } else {
+            // a layer that shows something keeps it until `id` has a picture (never a hole);
+            // `prune_pending` keeps such a wait while that picture stays. Guard:
+            // `tests/api.rs::regrouping_onto_a_waiting_peer_waits_behind_its_picture`
+            if !shown.is_empty() && shown != id {
+                self.pending_behind.insert(conn.to_string(), shown);
+            }
             self.pending_show.entry(id.to_string()).or_default().insert(conn.to_string());
             self.pending_since.entry(id.to_string()).or_insert_with(Instant::now);
             self.mirror_pending();
@@ -4755,15 +4767,20 @@ impl Runtime {
     }
 
     /// Waits that no longer apply: the source or the output is gone, or something else is on
-    /// that layer now (a hotplug's adopted transition, a direct `set`).
+    /// that layer now (a hotplug's adopted transition, a direct `set`) — but the picture a wait
+    /// started behind (`pending_behind`).
     fn prune_pending(&mut self) {
+        let waiting = &self.pending_show;
+        self.pending_behind
+            .retain(|c, _| waiting.values().any(|cs| cs.contains(c)));
         let mut stale = BTreeSet::new();
         for (id, cs) in &self.pending_show {
             let gone = self.graph.kind_of(id) != Some(NodeKind::Source);
             for c in cs {
+                let shown = self.str_prop(&format!("lay:{c}:main"), "content");
                 if gone
                     || self.graph.kind_of(&format!("out:{c}")).is_none()
-                    || !self.str_prop(&format!("lay:{c}:main"), "content").is_empty()
+                    || (!shown.is_empty() && self.pending_behind.get(c) != Some(&shown))
                 {
                     stale.insert(c.clone());
                 }
@@ -4829,9 +4846,11 @@ impl Runtime {
         if show.is_empty() {
             return;
         }
+        let mut behind = Vec::new();
         for id in show {
             let conns = self.pending_show.remove(&id).unwrap_or_default();
             for c in &conns {
+                behind.extend(self.pending_behind.remove(c));
                 let _ = self.graph.set(
                     &p(&format!("lay:{c}:main.content")),
                     PropValue::Str(id.clone()),
@@ -4847,6 +4866,10 @@ impl Runtime {
             );
         }
         self.mirror_pending();
+        // what those layers showed while they waited goes unless it shows elsewhere
+        for old in behind {
+            self.retire_unused(&old);
+        }
     }
 
     /// Retire `id` unless something still uses it: a layer shows it, a layer waits for it,
@@ -6830,6 +6853,7 @@ pub fn serve(opts: ServeOpts) -> Result<(), ServeError> {
         restart_event,
         fade_in: BTreeMap::new(),
         pending_show: BTreeMap::new(),
+        pending_behind: BTreeMap::new(),
         rejoin_due: BTreeSet::new(),
         pending_since: BTreeMap::new(),
         player_paused: false,

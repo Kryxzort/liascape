@@ -2666,6 +2666,65 @@ fn the_last_output_in_use_cannot_be_disabled() {
     let e = c.err("set", json!({"path": "out:*.enabled", "value": false}));
     assert_eq!(e["code"], "unsupported", "{e}");
     assert_eq!(get(&mut c, "out:VIRTUAL-1.enabled")["result"]["value"], true);
+    // a broadcast over two outputs in use is checked as a whole: refused, neither changes
+    c.ok("set", json!({"path": "out:VIRTUAL-2.enabled", "value": true}));
+    let e = c.err("set", json!({"path": "out:*.enabled", "value": false}));
+    assert_eq!(e["code"], "unsupported", "{e}");
+    for o in ["VIRTUAL-1", "VIRTUAL-2"] {
+        assert_eq!(get(&mut c, &format!("out:{o}.enabled"))["result"]["value"], true, "{o}");
+    }
+}
+
+/// With no output at all, a transition on a group alias is parked like one on `out:*`.
+#[test]
+fn a_parked_transition_on_a_group_alias_is_accepted() {
+    let Some(srv) = Serve::start() else { return };
+    let mut c = srv.client();
+    c.ok("headless.remove_output", json!({"name": "VIRTUAL-1"}));
+    c.ok("headless.remove_output", json!({"name": "VIRTUAL-2"}));
+    let r = c.ok(
+        "transition",
+        json!({"outputs": "outs:all", "to": {"kind": "color", "color": [32, 48, 64]}, "align": "now"}),
+    );
+    assert_eq!(r["parked"], json!(true), "{r}");
+    let st = c.ok("state", json!({}));
+    assert_eq!(st["parked"], r["to"], "{st}");
+}
+
+/// An output moving into a group whose picture is still loading waits for it behind the
+/// picture it showed, then shows it (the wait is never dropped for the layer not being empty),
+/// and what it showed before goes.
+#[test]
+fn regrouping_onto_a_waiting_peer_waits_behind_its_picture() {
+    let Some((srv, _dir, id)) =
+        restore_scene("api-regroup-wait", slow_scene(), json!({}), &[], |_| {})
+    else {
+        return;
+    };
+    let mut c = srv.client();
+    c.ok("set", json!({"path": "out:VIRTUAL-2.group", "value": "s1"}));
+    let r = c.ok(
+        "transition",
+        json!({"outputs": "outs:s1", "to": {"kind": "color", "color": [30, 60, 90]}}),
+    );
+    let own = r["to"].as_str().unwrap().to_string();
+    wait_for(Duration::from_secs(5), "VIRTUAL-2 shows its own", || {
+        (content(&mut c, "VIRTUAL-2") == own).then_some(())
+    });
+    not_ready_yet(&c.ok("state", json!({})), &id);
+    c.ok("set", json!({"path": "out:VIRTUAL-2.group", "value": "all"}));
+    std::thread::sleep(Duration::from_millis(200));
+    let st = c.ok("state", json!({}));
+    not_ready_yet(&st, &id);
+    assert_eq!(state_output(&st, "VIRTUAL-2")["pending"], json!(id), "it waits: {st}");
+    assert_eq!(content(&mut c, "VIRTUAL-2"), own, "behind its picture");
+    wait_for(Duration::from_secs(20), "it shows All's", || {
+        (content(&mut c, "VIRTUAL-2") == id).then_some(())
+    });
+    wait_for(Duration::from_secs(5), "its own picture goes", || {
+        let st = c.ok("state", json!({}));
+        st["graph"].get(&own).is_none().then_some(())
+    });
 }
 
 /// What only a disabled output showed is ramped out and destroyed, never cut audible.

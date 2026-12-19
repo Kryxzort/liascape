@@ -34,7 +34,8 @@ restart: `.claude/rules/backend/player-adapter.md`.
 - Put restored content on its layer only once the source has a picture (`Runtime::show_when_ready` /
   `show_pending`: a texture — its first frame or a restarting scene's preview), never at once; a scene restored
   `broken` shows its preview at once. Count a waiting layer as showing its source (`cur:`, `srcs:`,
-  `state.outputs[].pending`, the snapshot). A `transition` (`Runtime::start_switch`; an `align: end` one keeps a
+  `state.outputs[].pending`, the snapshot). A layer that still shows a picture when it starts to wait (a regroup) keeps
+  it until the wait ends (`pending_behind`), then retires it; a wait never ends for that picture alone. A `transition` (`Runtime::start_switch`; an `align: end` one keeps a
   waiting video as its A; a refused one changes nothing, its timeout still counted from the start), a `content` set,
   `stop` or the output going ends the wait and retires a source no layer waits for. A scene broken during the wait
   shows its broken display; another failure with no picture, or the timeout (paused by a hold), retires it. Guards:
