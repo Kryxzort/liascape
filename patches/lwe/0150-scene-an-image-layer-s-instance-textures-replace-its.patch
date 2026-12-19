@@ -1,0 +1,60 @@
+From d4f4dcbf79e88b8b9c54a81e41b5fb8f555b572b Mon Sep 17 00:00:00 2001
+From: Kryxzort <101042137+Kryxzort@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 07:54:44 +0530
+Subject: [PATCH 150/150] scene: an image layer's instance textures replace its
+ material's
+
+An image layer's `instance` block names the textures it draws with, over the base material's
+(Wallpaper Engine's `materials/util/solidlayer_instance*.json`, which fill slot 0 with
+`util/white`). The parser merged them into the first pass with std::map::insert, which never
+replaces a slot already filled, so the material's util/white stayed in slot 0 and detectTexture
+took it as the layer's picture: the layer drew plain white. 31 layers in 7 scenes of a 106-scene
+library name a picture of their own there: 3516106265's 24 dock launchers (default_dock_icon) and
+the default album covers of 3243449890, 3326873240, 3354740764, 2932157836, 3042492564 and
+3477054430. The instance's textures and usertextures now replace the material's slot by slot.
+
+A usertexture still sits over the slot's texture in CPass: a set one (a picked scenetexture) wins
+over the instance's texture, an unset one (a `usershortcut` none picked, `$mediaThumbnail` with no
+media) falls through to it. Materials are parsed per layer, so no other layer sees the change.
+
+Tested by liascape's patches/lwe/tests/host_api_test.cpp instance_textures_replace_the_materials:
+a material holding util/white, a layer whose instance names util/black under an unpicked shortcut
+draws black, one under a picked 200 40 10 image draws the image. Red on cea733c (255 255 255).
+
+Origin: ours
+Why: liascape docs/player/spikes/we-lwe-gap-audit.md G34 (31 layers in 7 scenes drew white)
+Status: candidate-for-upstream
+Co-Authored-By: Claude Opus 5.5, effort high <noreply@anthropic.com>
+---
+ .../WallpaperEngine/Data/Parsers/ObjectParser.cpp    | 12 ++++++++----
+ 1 file changed, 8 insertions(+), 4 deletions(-)
+
+diff --git a/src/core/WallpaperEngine/Data/Parsers/ObjectParser.cpp b/src/core/WallpaperEngine/Data/Parsers/ObjectParser.cpp
+index a4bca16..b5db040 100644
+--- a/src/core/WallpaperEngine/Data/Parsers/ObjectParser.cpp
++++ b/src/core/WallpaperEngine/Data/Parsers/ObjectParser.cpp
+@@ -335,16 +335,20 @@ ObjectParser::parseImage (const JSON& it, const Project& project, ObjectData bas
+ 	auto& firstPass = **result->model->material->passes.begin ();
+ 	const auto instanceTextures = instance->optional ("textures");
+ 
++	// the instance's slots replace the material's (solidlayer_instance materials hold util/white in slot 0, which
++	// detectTexture takes as the layer's picture); its usertextures still sit over them in CPass, a set one winning
+ 	if (instanceTextures.has_value ()) {
+-	    const auto parsed = TextureParser::parseTextureMap (*instanceTextures);
+-	    firstPass.textures.insert (parsed.begin (), parsed.end ());
++	    for (const auto& [index, texture] : TextureParser::parseTextureMap (*instanceTextures)) {
++		firstPass.textures.insert_or_assign (index, texture);
++	    }
+ 	}
+ 
+ 	const auto instanceUserTextures = instance->optional ("usertextures");
+ 
+ 	if (instanceUserTextures.has_value ()) {
+-	    const auto parsed = TextureParser::parseTextureMap (*instanceUserTextures);
+-	    firstPass.usertextures.insert (parsed.begin (), parsed.end ());
++	    for (const auto& [index, texture] : TextureParser::parseTextureMap (*instanceUserTextures)) {
++		firstPass.usertextures.insert_or_assign (index, texture);
++	    }
+ 	}
+     }
+ 

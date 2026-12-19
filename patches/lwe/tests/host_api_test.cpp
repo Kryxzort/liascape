@@ -3940,6 +3940,46 @@ static bool unset_slots_are_not_missing () {
     return true;
 }
 
+// an image layer's `instance.textures` replace its material's own, slot by slot, and its `instance.usertextures`
+// still sit over them: 3516106265's dock launchers (a solidlayer_instance material holding util/white, the instance
+// naming default_dock_icon, a `usershortcut` usertexture none picked) draw the instance's picture. Here the material
+// holds util/white; the layer at x 16 names util/black with an unpicked shortcut over it (black), the one at x 48
+// util/black with a picked image over it (the image's 200 40 10). Unpatched the material's slot 0 was kept: white
+static bool instance_textures_replace_the_materials () {
+    if (!script_tests_can_run ()) {
+        return true;
+    }
+    const auto layer = [] (int id, int x, const std::string& user) {
+        return "{\"id\":" + std::to_string (id) + ",\"name\":\"b9\",\"image\":\"models/b9.json\",\"size\":\"8 8\",\"origin\":\""
+             + std::to_string (x) + " 16 0\",\"instance\":{\"id\":" + std::to_string (id + 10)
+             + ",\"textures\":[\"util/black\"],\"usertextures\":[" + user + "]}}";
+    };
+    const std::string dir = camera_scene ("\"zoom\":1",
+        layer (1, 16, "{\"name\":\"shortcut\",\"type\":\"usershortcut\"}") + "," + layer (2, 48, "\"picked\""),
+        "\"shortcut\":{\"type\":\"usershortcut\",\"value\":\"\",\"text\":\"s\"},"
+        "\"picked\":{\"type\":\"scenetexture\",\"value\":\"\",\"text\":\"t\"}");
+    b9_layer (dir, "uniform sampler2D g_Texture0;\n", "gl_FragColor = vec4(texSample2D(g_Texture0, vec2(0.5, 0.5)).rgb, 1.0);");
+    write_file (dir + "/materials/b9.json", "{\"passes\":[{\"shader\":\"b9\",\"cullmode\":\"nocull\",\"depthtest\":\"disabled\","
+                                            "\"depthwrite\":\"disabled\",\"blending\":\"normal\",\"textures\":[\"util/white\"]}]}\n");
+    mkdir ((dir + "/files").c_str (), 0755);
+    write_file (dir + "/files/tint.png", solid_png (6, 4, 200, 40, 10));
+    const std::string path = dir + "/files/tint.png";
+    ScriptRig rig;
+    rig.loaded = [path] (wp_project* p) { wp_project_property_set_value_by_name (p, "picked", path.c_str ()); };
+    CHECK (rig.open (dir), "load/build of %s failed", dir.c_str ());
+    rig.step ();
+    std::array<unsigned char, 4> unpicked {}, picked {};
+    read_pixel (rig.fbo, 16, 16, unpicked.data ());
+    read_pixel (rig.fbo, 48, 16, picked.data ());
+    printf ("    instance util/black, shortcut unpicked: %d %d %d; instance util/black, picked image: %d %d %d\n", unpicked[0],
+            unpicked[1], unpicked[2], picked[0], picked[1], picked[2]);
+    CHECK (unpicked[0] < 5 && unpicked[1] < 5 && unpicked[2] < 5, "the layer isn't its instance's util/black (%d %d %d)",
+           unpicked[0], unpicked[1], unpicked[2]);
+    CHECK (near (picked[0], 200) && near (picked[1], 40) && near (picked[2], 10),
+           "the picked usertexture doesn't win over the instance's texture (%d %d %d)", picked[0], picked[1], picked[2]);
+    return true;
+}
+
 // a simulation effect as cursorripple is built (apply_force → simulate_force → combine): `simstep` reads B (last
 // frame's state) into A, adding 1/255 to red per run, and writes this run's g_Frametime·15 to green and its pointer
 // move ·16 to blue; `simcopy` copies A to B; `simshow` draws B. Returns the files it wrote
@@ -9322,6 +9362,7 @@ int main (int argc, char** argv) {
     run ("usertexture_follows_a_live_pick", usertexture_follows_a_live_pick);
     run ("usertexture_follows_a_picks_format", usertexture_follows_a_picks_format);
     run ("unset_slots_are_not_missing", unset_slots_are_not_missing);
+    run ("instance_textures_replace_the_materials", instance_textures_replace_the_materials);
     run ("effect_visible_is_live", effect_visible_is_live);
     run ("clampuvs_clamps_the_composite", clampuvs_clamps_the_composite);
     run ("composite_a_is_what_the_last_pass_reads", composite_a_is_what_the_last_pass_reads);

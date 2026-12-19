@@ -169,7 +169,7 @@ worth a row. Row ids in brackets are the gap audit's.
 |---|---|---|---|---|
 | material pass `alphawriting` | 31 | 59 | **impl** | [E39] default 0 / enabled 1 / disabled 2 (GH 0x140186aa0); enabled/disabled set the pass's alpha write (**Inferred**: the colour mask); "enabled" in 1 (3184155462) |
 | model `cropoffset` | 32 | 0 | n/a | editor crop tool (not in the exe) |
-| model `instanced` | 13 | 0 | partial | [G34] instance textures merged, combos dropped (they only carry `version`) |
+| model `instanced` | 13 | 0 | partial | [G34] instance textures replace the material's (0150), combos dropped (inert: they only carry `version`) |
 | effect `replacementkey`, `gizmos.*`, `performance`, `editable`, `preview`, `group` | 35–78 | 2–143 | n/a | editor metadata |
 | effect `fbos.fit`, `fbos.uvs` (+ `width`, `height`) | 1 | 1–2 | **impl** | GH 0x1402131b0 / 0x140216080: width/height replace the layer's, fit caps the longer side (aspect kept), then ÷ scale; `uvs: repeat` wraps (**Inferred**) |
 | material pass `usershadervalues`, `usertextures.keepaspect`, `culling` | 0 | 1 | missing | stock only; S each |
