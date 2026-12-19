@@ -33,21 +33,22 @@ public static class PlayerHelper
     // the low-VRAM hold's message (VramHoldMessage) while it holds, null once it let go
     public static Action<string?>? OnVramHoldCb;
     // the sink (EventBus: WS `wallpaper-changed`); announce through AnnounceWallpaper, which counts every announcement
-    public static Action<string?>? OnWallpaperChanged;
+    // (path, target: "all" or the screen id it shows on)
+    public static Action<string?, string>? OnWallpaperChanged;
     private static readonly object _announceLock = new();
     private static int _announced;
     // how many wallpaper-changed went out: a late answer checks it to never overwrite a newer announcement
     public static int WallpaperAnnouncements { get { lock (_announceLock) return _announced; } }
-    public static void AnnounceWallpaper(string? path) => AnnounceWallpaperIf(path, -1);
+    public static void AnnounceWallpaper(string? path, string target = "all") => AnnounceWallpaperIf(path, -1, target);
     // `since` ≥ 0: only while no announcement went out after WallpaperAnnouncements read `since` (checked and sent under one
     // lock, so a switch can't announce between them). The sink never blocks (Broadcast queues).
-    public static bool AnnounceWallpaperIf(string? path, int since)
+    public static bool AnnounceWallpaperIf(string? path, int since, string target = "all")
     {
         lock (_announceLock)
         {
             if (since >= 0 && _announced != since) return false;
             _announced++;
-            OnWallpaperChanged?.Invoke(path);
+            OnWallpaperChanged?.Invoke(path, target);
             return true;
         }
     }
@@ -60,10 +61,8 @@ public static class PlayerHelper
 
     public static void Apply(string videoPath) => Apply(videoPath, keepPause: false);
 
-    // `keepPause`: a user next/prev/random from a pause with "Stay paused when switching" on — the switch plays on the
-    // still frames, no new session. Returns the queued switch (its corr, null when the player didn't take it), or null when
-    // nothing was queued.
-    private static Task<string?>? Apply(string videoPath, bool keepPause)
+    // Why a user's apply of `videoPath` can't happen (throws with the reason). The same gates for All and a screen.
+    public static void CheckApplicable(string videoPath)
     {
         // a preset that can't play: its reason, never its plain base scene; a Workshop download Steam left empty: why, never
         // sent to the player (it can't load an empty scene.pkg or a 0-byte video)
@@ -75,6 +74,34 @@ public static class PlayerHelper
         // mark keeps it out of rotations (SkipScene). Guard: matrix crash:scene (the click after the mark)
         if (IsScenePath(videoPath) && PlayerStatus.SceneUnavailableReason(SettingsService.Load()) is string why)
             throw new InvalidOperationException(why);
+    }
+
+    // A screen's own wallpaper (Web/ScreenOps.ApplyOn saved the screen as own first): the same gates as Apply, then one
+    // switch on that screen's outputs. All's rotation or wallpaper plays on on the screens following All. The screen sync
+    // is queued before the switch (one ordered queue), so the screen's group is its own when the switch names it.
+    public static Task<string?>? ApplyOnScreen(string screenId, string videoPath)
+    {
+        CheckApplicable(videoPath);
+        Task<string?>? switched;
+        lock (_lock)
+        {
+            _ = LiascapePlayerScreens.Sync();
+            LiascapePlayerMedia.QueueNewSession();
+            var settings = SettingsService.Load();
+            var cfg = TransitionService.CurrentConfig();
+            switched = LiascapePlayerMedia.QueueSwitch(videoPath, settings, cfg.Enabled ? cfg : null, screenId);
+            AnnounceWallpaper(videoPath, screenId);
+        }
+        RecentWallpapers.Note(videoPath);
+        return switched;
+    }
+
+    // `keepPause`: a user next/prev/random from a pause with "Stay paused when switching" on — the switch plays on the
+    // still frames, no new session. Returns the queued switch (its corr, null when the player didn't take it), or null when
+    // nothing was queued.
+    private static Task<string?>? Apply(string videoPath, bool keepPause)
+    {
+        CheckApplicable(videoPath);
         Task<string?>? switched;
         lock (_lock)
         {
@@ -249,6 +276,29 @@ public static class PlayerHelper
         if (!LiascapePlayerClient.Shared.EnsureRunning(restore: true, sessionStart: true))
             throw new InvalidOperationException($"liascape-player could not start: {LiascapePlayerClient.Shared.LastError ?? "unknown reason"}");
         AudioMonitor.AfterRestore(settings);
+        // each output's group first: what All shows and what each screen of its own shows are asked apart
+        LiascapePlayerScreens.Sync().Wait(TimeSpan.FromSeconds(3));
+        try { RestoreAll(settings); }
+        finally { RestoreScreens(); }
+    }
+
+    // A screen of its own (connected, in use) that shows nothing gets its saved wallpaper back (Web/ScreenOps.ApplyOn
+    // saved it). Guard: adapter IT § "screens: apply on a screen" (restore)
+    private static void RestoreScreens()
+    {
+        var connected = LiascapePlayerScreens.Connected;
+        foreach (var s in ScreenIdentity.InOrder(ScreensService.Load().Screens))
+        {
+            if (s.Follow || !s.Use || !connected.ContainsKey(s.Id) || s.Session is not { Paths.Count: > 0 } session) continue;
+            if (LiascapePlayerMedia.ShowsAnything(s.Id) != false) continue; // it shows its restored wallpaper, or no answer
+            LiascapePlayerClient.Log($"restore: {s.Name} shows nothing — replaying its own wallpaper");
+            try { ApplyOnScreen(s.Id, session.Paths[0])?.Wait(15_000); }
+            catch (InvalidOperationException e) { LiascapePlayerClient.Log($"restore: {s.Name}'s wallpaper can't play ({e.Message})"); }
+        }
+    }
+
+    private static void RestoreAll(AppSettings settings)
+    {
         if (LiascapePlayerProgram.IsActive)
         {
             LiascapePlayerClient.Log($"restore: the player's rotation plays ({Path.GetFileName(LiascapePlayerProgram.CurrentPath ?? "")}) — nothing to replay");

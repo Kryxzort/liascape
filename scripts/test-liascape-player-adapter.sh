@@ -368,6 +368,53 @@ cli() { "$DOTNET" "$DLL" "$@" >> "$T/cli.log" 2>&1; }
 rebuild_prep() { cp "$B" "$T/bin/liascape-player.new"; }
 rebuild_commit() { mv -f "$T/bin/liascape-player.new" "$T/bin/liascape-player"; }
 rebuild() { rebuild_prep && rebuild_commit; }
+# `liascape restore` starts a player the way autostart does — but this test has no Wayland: the binary the CLI is given
+# runs it headless and logs what the backend asked for. Its `.<name>-wrapped` sibling tells the backend which binary it
+# really runs (makeWrapper's naming), so the player it starts never reads as out of date.
+HB=$T/hb; mkdir -p "$HB"
+cat > "$HB/liascape-player" <<EOF
+#!/bin/sh
+echo "\$*" >> "$HB/spawned.log"
+if [ "\$1" = serve ]; then shift; exec "$T/bin/liascape-player" serve --headless --outputs 640x360@60,320x180@60 --clock real --ao null "\$@"; fi
+exec "$T/bin/liascape-player" "\$@"
+EOF
+chmod +x "$HB/liascape-player"; ln -s "$T/bin/liascape-player" "$HB/.liascape-player-wrapped"; : > "$HB/spawned.log"
+restore_cli() { LIASCAPE_PLAYER_BIN=$HB/liascape-player "$DOTNET" "$DLL" restore >> "$T/cli.log" 2>&1; SP=$(sup_pid); CP=$(comp_pid); }
+player_quit() {   # the player quits (its final snapshot + resume points) — no backend runs to start it again
+  local sp; sp=$(sup_pid); ctl quit >/dev/null 2>&1
+  waitfor 60000 eval '! kill -0 "$sp" 2>/dev/null' || { echo "  note: supervisor $sp outlived its quit by 60 s — SIGKILL"; kill -9 "$sp"; }
+}
+# a WebSocket client of the backend's /events (one text message per line) → $1; its pid in $WSP. It upgrades the way the
+# UI does, or the API guard answers 403/401 (api.md § Security): Host = 127.0.0.1:<port> (any other Host is refused:
+# DNS rebinding) and the token as ?token= (a browser's WebSocket can't set a header), read from serve.token when it
+# connects (a restarted backend may have written a new one).
+ws_listen() {
+python3 - "${U##*:}" > "$1" 2>&1 <<'PY' & WSP=$!
+import socket, sys, base64, os
+port = int(sys.argv[1])
+token = open(os.path.join(os.environ["XDG_CONFIG_HOME"], "liascape", "serve.token")).read().strip()
+s = socket.create_connection(("127.0.0.1", port))
+s.send(("GET /events?token=%s HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+        "Sec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n" % (token, port, base64.b64encode(os.urandom(16)).decode())).encode())
+buf = b""
+def need(n):
+    global buf
+    while len(buf) < n:
+        d = s.recv(65536)
+        if not d: sys.exit(0)
+        buf += d
+need(4)
+while b"\r\n\r\n" not in buf: need(len(buf) + 1)
+head, buf = buf.split(b"\r\n\r\n", 1)
+print(head.split(b"\r\n")[0].decode(), flush=True)
+while True:   # server frames are unmasked: one text message per line
+    need(2); n = buf[1] & 0x7f; o = 2
+    if n == 126: need(4); n = int.from_bytes(buf[2:4], "big"); o = 4
+    elif n == 127: need(10); n = int.from_bytes(buf[2:10], "big"); o = 10
+    need(o + n); msg = buf[o:o + n]; op = buf[0] & 0x0f; buf = buf[o + n:]
+    if op == 1: print(msg.decode(errors="replace"), flush=True)
+PY
+}
 
 IT_ONLY=${LIASCAPE_IT_ONLY:-}
 case "$IT_ONLY" in ''|automute|presets|prewarm|screens) ;; *) echo "LIASCAPE_IT_ONLY: automute | presets | prewarm | screens (or unset: every section)"; exit 2 ;; esac
@@ -1197,37 +1244,6 @@ code=$(sp_set "{\"path\":\"$S1\",\"reset\":true}")
   && ok "reset all → no sceneProps in the index, clock back to true live" || bad "reset all: HTTP $code, index $(idx_sp), scene_props $(live_sp "$SID3")"
 stop_now
 
-# a WebSocket client of the backend's /events (one text message per line) → $1; its pid in $WSP. It upgrades the way the
-# UI does, or the API guard answers 403/401 (api.md § Security): Host = 127.0.0.1:<port> (any other Host is refused:
-# DNS rebinding) and the token as ?token= (a browser's WebSocket can't set a header), read from serve.token when it
-# connects (a restarted backend may have written a new one).
-ws_listen() {
-python3 - "${U##*:}" > "$1" 2>&1 <<'PY' & WSP=$!
-import socket, sys, base64, os
-port = int(sys.argv[1])
-token = open(os.path.join(os.environ["XDG_CONFIG_HOME"], "liascape", "serve.token")).read().strip()
-s = socket.create_connection(("127.0.0.1", port))
-s.send(("GET /events?token=%s HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
-        "Sec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n" % (token, port, base64.b64encode(os.urandom(16)).decode())).encode())
-buf = b""
-def need(n):
-    global buf
-    while len(buf) < n:
-        d = s.recv(65536)
-        if not d: sys.exit(0)
-        buf += d
-need(4)
-while b"\r\n\r\n" not in buf: need(len(buf) + 1)
-head, buf = buf.split(b"\r\n\r\n", 1)
-print(head.split(b"\r\n")[0].decode(), flush=True)
-while True:   # server frames are unmasked: one text message per line
-    need(2); n = buf[1] & 0x7f; o = 2
-    if n == 126: need(4); n = int.from_bytes(buf[2:4], "big"); o = 4
-    elif n == 127: need(10); n = int.from_bytes(buf[2:10], "big"); o = 10
-    need(o + n); msg = buf[o:o + n]; op = buf[0] & 0x0f; buf = buf[o + n:]
-    if op == 1: print(msg.decode(errors="replace"), flush=True)
-PY
-}
 # a scene that keeps crashing (3 restarts in 60 s → broken) while it plays in a timed playlist
 ws_listen "$T/ws-scene.log"
 waitfor $WAIT eval 'grep -q " 101 " "$T/ws-scene.log"' || bad "WebSocket: $(head -c 300 "$T/ws-scene.log")"
@@ -2380,22 +2396,7 @@ legacy_daemons() { our_cmds | grep -E 'timer-daemon|restart-daemon'; }
 set_file() { jq "$1" "$XDG_CONFIG_HOME/liascape/settings.json" > "$T/sf.json" && mv "$T/sf.json" "$XDG_CONFIG_HOME/liascape/settings.json"; }   # the app is closed: its settings file
 base() { basename "$1"; }
 at_cur() { [ "$(last_cur | jq -r .p)" = "$1" ] && settled; }   # the program's last switch is to $1 (a basename) and done
-# `liascape restore` starts a player the way autostart does — but this test has no Wayland: the binary the CLI is given
-# runs it headless and logs what the backend asked for. Its `.<name>-wrapped` sibling tells the backend which binary it
-# really runs (makeWrapper's naming), so the player it starts never reads as out of date.
-HB=$T/hb; mkdir -p "$HB"
-cat > "$HB/liascape-player" <<EOF
-#!/bin/sh
-echo "\$*" >> "$HB/spawned.log"
-if [ "\$1" = serve ]; then shift; exec "$T/bin/liascape-player" serve --headless --outputs 640x360@60,320x180@60 --clock real --ao null "\$@"; fi
-exec "$T/bin/liascape-player" "\$@"
-EOF
-chmod +x "$HB/liascape-player"; ln -s "$T/bin/liascape-player" "$HB/.liascape-player-wrapped"; : > "$HB/spawned.log"
-restore_cli() { LIASCAPE_PLAYER_BIN=$HB/liascape-player "$DOTNET" "$DLL" restore >> "$T/cli.log" 2>&1; SP=$(sup_pid); CP=$(comp_pid); }
-player_quit() {   # the player quits (its final snapshot + resume points) — no backend runs to start it again
-  local sp; sp=$(sup_pid); ctl quit >/dev/null 2>&1
-  waitfor 60000 eval '! kill -0 "$sp" 2>/dev/null' || { echo "  note: supervisor $sp outlived its quit by 60 s — SIGKILL"; kill -9 "$sp"; }
-}
+: > "$HB/spawned.log"   # what the CLI asks the shim (above) from here on
 first_cur() { ctl logs '{"kind_prefix":"program.current","limit":10000}' | jq -c '.events[0] // {} | {p: ((.path // "") | split("/") | .[-1]), r: .reason, resumed}'; }
 
 # 11 still images (they never end): a timer moves them, else only a user switch
@@ -3174,8 +3175,54 @@ c=$(code_of /screens/picked '{"id":"nope"}'); c0=$(code_of /screens/picked "{\"i
   || bad "picked: nope → $c, $S2 → $c0, picked $(scr | jq -r .picked)"
 post /screens/picked '{"id":"all"}' >/dev/null
 c=$(code_of "/screens/$S2" '{"name":"   "}'); [ "$c" = 400 ] && ok "a blank name → 400" || bad "a blank name → $c"
-setting '.GlobalTransitionEnabled = true'
+echo "== screens: apply on a screen (most recent wins)"
+# A plain Apply on a screen gives it its own wallpaper and leaves the others as they are; Apply on All brings every
+# screen back to All (Web/ScreenOps.cs ApplyOn; docs/decisions.md § "The most recent action wins").
+S2=$(sid_on VIRTUAL-2)
+curj() { curl -sf -m 5 "$U/current"; }
+on_out() { oget "cur:$1.path"; }
+src_on() { oget "lay:$1:main.content"; }
+both_show() { [ "$(on_out VIRTUAL-1)" = "$1" ] && [ "$(on_out VIRTUAL-2)" = "$1" ] && settled; }
+post /apply "{\"path\":\"$A\"}" >/dev/null
+waitfor $WAIT both_show "$A" && ok "/apply a → both outputs show a" || bad "/apply a: V1 $(basename "$(on_out VIRTUAL-1)"), V2 $(basename "$(on_out VIRTUAL-2)")"
+v1src=$(src_on VIRTUAL-1)
+ws_listen "$T/ws-screens.log"; sleep 0.3
+post /apply "{\"path\":\"$Bc\",\"screen\":\"$S2\"}" >/dev/null
+own_b() { [ "$(on_out VIRTUAL-2)" = "$Bc" ] && settled; }
+if waitfor 3000 own_b && [ "$(on_out VIRTUAL-1)" = "$A" ] && [ "$(src_on VIRTUAL-1)" = "$v1src" ] && [ "$(oget out:VIRTUAL-2.group)" = "$S2" ]; then
+  ok "/apply b on $S2 (VIRTUAL-2) → VIRTUAL-2 shows b; VIRTUAL-1 keeps a, the same source; out:VIRTUAL-2.group $S2"
+else bad "/apply b on $S2: V2 $(basename "$(on_out VIRTUAL-2)"), V1 $(basename "$(on_out VIRTUAL-1)") src $(src_on VIRTUAL-1) (was $v1src), group $(oget out:VIRTUAL-2.group)"; fi
+cj=$(curj)
+echo "$cj" | jq -e --arg id "$S2" --arg a "$A" --arg b "$Bc" '.screens[$id] == $b and .path == $a and .all == $a' >/dev/null \
+  && scr_on VIRTUAL-2 | jq -e '.follows == false and .playing != null' >/dev/null && scr | jq -e --arg a "$A" '.allPlaying == $a' >/dev/null \
+  && ok "/current: screens[$S2] b, path and all a; /screens: $S2 doesn't follow, plays b" \
+  || bad "/current $(echo "$cj" | jq -c '{path, all, screens}'), /screens $(scr | jq -c '{allPlaying, s: [.screens[] | {id, follows, playing}]}')"
+ws_b() { grep -F '"wallpaper-changed"' "$T/ws-screens.log" | grep -F "\"path\":\"$Bc\"" | grep -qF "\"screen\":\"$S2\""; }
+waitfor 3000 ws_b && ok "WS wallpaper-changed {path: b, screen: $S2}" || bad "WS: no wallpaper-changed for b on $S2: $(grep -F wallpaper-changed "$T/ws-screens.log" | tail -3 | tr '\n' ' ')"
+grep -F '"wallpaper-changed"' "$T/ws-screens.log" | grep -F "\"path\":\"$Bc\"" | grep -qF '"screen":"all"' \
+  && bad "WS: b announced on all too" || ok "…and never on all"
+kill "$WSP" 2>/dev/null; WSP=""
+c=$(code_of /apply "{\"path\":\"$Bc\",\"screen\":\"nope\"}"); [ "$c" = 409 ] && ok "/apply on an unknown screen → 409" || bad "/apply on screen nope → $c"
+post /apply "{\"path\":\"$C\"}" >/dev/null
+all_back() { both_show "$C" && [ "$(oget out:VIRTUAL-2.group)" = all ] && scr | jq -e '[.screens[] | select(.connected)] | all(.follows)' >/dev/null; }
+waitfor $WAIT all_back && ok "/apply c on All → both outputs show c, every screen follows All again, out:VIRTUAL-2.group all" \
+  || bad "/apply c on All: V1 $(basename "$(on_out VIRTUAL-1)"), V2 $(basename "$(on_out VIRTUAL-2)"), group $(oget out:VIRTUAL-2.group), follows $(scr | jq -c '[.screens[] | .follows]')"
+# a screen whose group has no peer and no program: unplugged and plugged back, it shows its own wallpaper again
+post /apply "{\"path\":\"$Bc\",\"screen\":\"$S2\"}" >/dev/null; waitfor 3000 own_b || bad "precondition: b on $S2 → $(basename "$(on_out VIRTUAL-2)")"
+ctl headless.remove_output '{"name":"VIRTUAL-2"}' >/dev/null; sleep 0.5
+ctl headless.add_output '{"name":"VIRTUAL-2","width":320,"height":180}' >/dev/null
+waitfor $WAIT own_b && [ "$(on_out VIRTUAL-1)" = "$C" ] && ok "VIRTUAL-2 replugged: its own b again, VIRTUAL-1 keeps c" \
+  || bad "VIRTUAL-2 replugged: V2 $(basename "$(on_out VIRTUAL-2)"), V1 $(basename "$(on_out VIRTUAL-1)"), group $(oget out:VIRTUAL-2.group)"
+# restore: All's last session and the own screen's both come back
+post /stop '{}' >/dev/null; waitfor $WAIT nothing_shown || bad "/stop left $(cur path)"
+backend_down; player_quit; restore_cli
+restored() { [ "$(on_out VIRTUAL-1)" = "$C" ] && [ "$(on_out VIRTUAL-2)" = "$Bc" ]; }
+waitfor 20000 restored && ok "/stop, the player quits, liascape restore → VIRTUAL-1 c (All's last session), VIRTUAL-2 b (its own)" \
+  || bad "restore: V1 $(basename "$(on_out VIRTUAL-1)"), V2 $(basename "$(on_out VIRTUAL-2)") ($(tail -3 "$T/cli.log" | tr '\n' ' '))"
+backend_up backend-screens.log
+post /apply "{\"path\":\"$A\"}" >/dev/null; waitfor $WAIT both_show "$A" || bad "after: /apply a on All → V2 $(basename "$(on_out VIRTUAL-2)")"
 stop_now
+setting '.GlobalTransitionEnabled = true'
 fi
 
 echo "== no settings dump in the logs"

@@ -1014,11 +1014,11 @@ public static class ServerHost
         }));
 
         // ---- playback ---------------------------------------------------------------------
-        app.MapPost("/apply", (PathReq r) =>
+        // API: `screen` = a screen's id (it gets the wallpaper as its own) or "all"/absent (every screen follows All again)
+        app.MapPost("/apply", (ApplyReq r) =>
         {
-            PlayerHelper.Apply(r.Path);      // apply + save as last session
-            // only LastSession: saving a whole settings copy loaded before the switch reverted a /settings change made meanwhile
-            SettingsService.Update(x => x.LastSession = new LastSession { Paths = new List<string> { r.Path } });
+            if (ScreenOps.ApplyOn(string.IsNullOrEmpty(r.Screen) ? "all" : r.Screen, r.Path) is string refused)
+                return Results.Conflict(new { error = refused });
             return Results.Ok();
         });
         app.MapPost("/stop", () => { PlayerHelper.Stop(); return Results.Ok(); });
@@ -1074,9 +1074,13 @@ public static class ServerHost
             // plays" (LiascapePlayerMedia.CurrentPathOrLast)
             var path = Liascape.Player.LiascapePlayerMedia.CurrentPathOrLast();
             bool playing = path != null;
+            var byTarget = Liascape.Player.LiascapePlayerMedia.ShownByTarget();
             return Results.Json(new CurrentAnswer
             (
                 Path: path,
+                // API: All's path (= `path`), and each screen with its own wallpaper → what it shows (null: nothing)
+                All: path,
+                Screens: byTarget.Where(kv => kv.Key != "all").ToDictionary(kv => kv.Key, kv => kv.Value),
                 SceneId: path != null && PlayerHelper.IsScenePath(path) ? Path.GetFileName(path.TrimEnd('/')) : null,
                 Playing: playing,
                 Timed: Liascape.Player.LiascapePlayerProgram.IsActive,
@@ -1283,8 +1287,8 @@ public static class ServerHost
 
     // ---- answers the UI reads (named so api-shapes lists them; the wire is what the fields' names say) ----
     // GET /current: what plays, for the UI's mark and the in-app background
-    [ApiShape] public sealed record CurrentAnswer(string? Path, string? SceneId, bool Playing, bool Timed, double? Position, bool Keep,
-        bool Paused, string? ScenesBlocked, string? VramHold);
+    [ApiShape] public sealed record CurrentAnswer(string? Path, string? All, Dictionary<string, string?> Screens, string? SceneId,
+        bool Playing, bool Timed, double? Position, bool Keep, bool Paused, string? ScenesBlocked, string? VramHold);
     // POST /library/undo (AppOps.Undo)
     [ApiShape] public sealed record UndoAnswer(bool Ok, int Count, string? Title, string? Message, string Kind);
     // POST /playlist/play, /playlist/play-from: the refusal's words, null = it plays
@@ -1297,6 +1301,8 @@ public static class ServerHost
     [ApiShape] public record PathReq(string Path);
     // the quick switcher's Enter, with the saved playlist it was picked in, if any (SwitcherOps.Pick)
     [ApiShape] public record SwitcherPickReq(string? Path, string? Playlist);
+    // `screen`: "all" (absent) or a screen's id
+    [ApiShape] public record ApplyReq(string Path, string? Screen = null);
     [ApiShape] public record PickReq(string? Id);
     [ApiShape] public record OverrideReq(string Path, int? IntValue, double? DoubleValue);
     // Paths = the item(s) being edited (the per-wallpaper modal); none = whatever is playing.

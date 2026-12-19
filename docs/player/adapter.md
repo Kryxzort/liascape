@@ -109,6 +109,11 @@ last output in use out of use). `GroupOf` / `ConnectorsOf` / `Connected` read th
 per player process, `ReapplyAll`, every events subscribe, `output.added|removed|changed`, a `/screens` change; one
 pending sync at a time (`screens:sync`).
 
+A switch names a target: `"all"` goes to `out:*` while no screen is own, else to `outs:all`; a screen's id to
+`outs:<id>`. Each target has its own intent (`_intent`, `_ownIntent`), put back by `ReconcileShown` and, after a sync
+that moved an output, by `ReconcileScreens` (an output alone in its group keeps its old picture). A switch's target
+is read back from its `transition.scheduled` outputs (`TargetOf`); its start announces `wallpaper-changed {path, screen}`.
+
 ## Scenes
 
 - `ScenesPlayable` reads the `scene` capability of the current connection's `hello` (a dropped connection forgets

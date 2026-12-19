@@ -44,11 +44,12 @@ public static class LiascapePlayerScreens
     // once per player process, from LiascapePlayerMedia.Ready (on the queue's worker)
     internal static void SyncIfNew(LiascapePlayerClient client)
     {
-        if (_gen != client.Generation) SyncNow(client);
+        if (_gen != client.Generation) SyncNow(client, reconcile: false); // a switch follows: it decides what shows
     }
 
-    // On the queue's worker.
-    internal static void SyncNow(LiascapePlayerClient client)
+    // On the queue's worker. `reconcile`: a screen whose outputs changed (replugged, regrouped) is put back on what its
+    // target plays (LiascapePlayerMedia.ReconcileScreens).
+    internal static void SyncNow(LiascapePlayerClient client, bool reconcile = true)
     {
         if (!client.SocketExists) { Announce(); return; }
         int gen = client.Generation;
@@ -115,14 +116,21 @@ public static class LiascapePlayerScreens
                 want[c] = (g, used.Contains(s.Id));
             }
         // into use first, out of use last: the player refuses to take its last output in use out of use
+        int sets = 0;
         foreach (var (seen, _, enabled) in outputs)
-            if (want.TryGetValue(seen.Connector, out var w) && w.Enabled && !enabled) Set(client, $"out:{seen.Connector}.enabled", true);
+            if (want.TryGetValue(seen.Connector, out var w) && w.Enabled && !enabled) { Set(client, $"out:{seen.Connector}.enabled", true); sets++; }
         foreach (var (seen, group, _) in outputs)
-            if (want.TryGetValue(seen.Connector, out var w) && w.Group != group) Set(client, $"out:{seen.Connector}.group", w.Group);
+            if (want.TryGetValue(seen.Connector, out var w) && w.Group != group) { Set(client, $"out:{seen.Connector}.group", w.Group); sets++; }
         foreach (var (seen, _, enabled) in outputs)
-            if (want.TryGetValue(seen.Connector, out var w) && !w.Enabled && enabled) Set(client, $"out:{seen.Connector}.enabled", false);
+            if (want.TryGetValue(seen.Connector, out var w) && !w.Enabled && enabled) { Set(client, $"out:{seen.Connector}.enabled", false); sets++; }
+        var before = _seen;
         _seen = new Seen(connectorOf, groupOf);
         _gen = gen;
+        bool moved = sets > 0 || before.GroupOf.Count != groupOf.Count
+            || groupOf.Any(kv => !before.GroupOf.TryGetValue(kv.Key, out var g) || g != kv.Value);
+        if (reconcile && moved)
+            LiascapePlayerMedia.ReconcileScreens(client, f.Screens.Where(s => !s.Follow && s.Session is { Paths.Count: > 0 })
+                .ToDictionary(s => s.Id, s => (string?)s.Session!.Paths[0], StringComparer.Ordinal));
         Announce();
     }
 
@@ -156,18 +164,45 @@ public static class LiascapePlayerScreens
     // the connected screens' ids → their connectors, from the last sync
     public static IReadOnlyDictionary<string, string> Connected => _seen.ConnectorOf;
 
+    // the player alias of a target's outputs: every output in use of its group
+    public static string Alias(string target) => "outs:" + (string.IsNullOrEmpty(target) ? "all" : target);
+
+    // The target a switch on `outputs` (`out:<c>` ids or connectors) was for: their group when they share one, else "all"
+    // (a request across groups, `out:*`, or outputs not seen yet). Pure. Guard: player-selftest ScreenTargetAssertions
+    public static string TargetOf(IReadOnlyList<string> outputs, IReadOnlyDictionary<string, string> groupOf)
+    {
+        string? t = null;
+        foreach (var o in outputs)
+        {
+            var c = o.StartsWith("out:", StringComparison.Ordinal) ? o[4..] : o;
+            if (!groupOf.TryGetValue(c, out var g)) return "all";
+            if (t != null && t != g) return "all";
+            t = g;
+        }
+        return t ?? "all";
+    }
+
+    public static string TargetOf(IReadOnlyList<string> outputs) => TargetOf(outputs, _seen.GroupOf);
+
+    // the connected screens that have their own wallpaper (their ids), from the last sync
+    public static IReadOnlyList<string> OwnTargets() =>
+        _seen.GroupOf.Values.Where(g => g != "all").Distinct().OrderBy(g => g, StringComparer.Ordinal).ToList();
 
     public static ScreensView View()
     {
         var f = ScreensService.Load();
         var seen = _seen;
+        // what each target shows: a follower shows All's, an own screen its own, a screen not connected nothing
+        var shown = LiascapePlayerMedia.ShownByTarget();
+        string? allPlaying = shown.TryGetValue("all", out var ap) ? ap : null;
         var list = ScreenIdentity.InOrder(f.Screens).Select(s =>
         {
             bool connected = seen.ConnectorOf.TryGetValue(s.Id, out var c);
+            string? playing = !connected ? null : seen.GroupOf.TryGetValue(c!, out var g) && shown.TryGetValue(g, out var p) ? p : null;
             return new ScreenView(s.Id, s.Name, connected ? c! : s.Connector, connected, s.Use, s.Follow, s.Make, s.Model, s.Serial,
-                s.X, s.Y, s.Width, s.Height, s.Fit, s.FpsCap, s.Volume, s.Muted, s.Speed, s.AllowScenes, null);
+                s.X, s.Y, s.Width, s.Height, s.Fit, s.FpsCap, s.Volume, s.Muted, s.Speed, s.AllowScenes, playing);
         }).ToList();
-        return new ScreensView(list, f.Keybinds, f.Sound, f.Picked, null, null);
+        return new ScreensView(list, f.Keybinds, f.Sound, f.Picked, allPlaying, null);
     }
 
     // WS `screens-changed` with the whole view, when it differs from the one last sent

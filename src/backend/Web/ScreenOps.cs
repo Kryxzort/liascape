@@ -2,6 +2,7 @@ using System;
 using System.Linq;
 using System.Text.Json;
 using Liascape.Helpers;
+using Liascape.Models;
 using Liascape.Player;
 
 namespace Liascape.Web;
@@ -62,6 +63,57 @@ public static class ScreenOps
         LiascapePlayerScreens.Sync().Wait(TimeSpan.FromSeconds(3));
         LiascapePlayerScreens.Announce();
         return null;
+    }
+
+    // `POST /apply {path, screen}`: the most recent action wins. "all" → every screen follows All again (their own
+    // wallpapers end) and All plays `path`; a screen's id → that screen gets `path` as its own, the others stay as they
+    // are. → null = done, else why not (409). A file that can't play throws (as an apply on All always did).
+    // Guard: adapter IT § "screens: apply on a screen (most recent wins)"; docs/decisions.md § "The most recent action wins"
+    public static string? ApplyOn(string target, string path)
+    {
+        if (target == "all")
+        {
+            PlayerHelper.CheckApplicable(path);
+            RejoinAll();
+            PlayerHelper.Apply(path);
+            // only LastSession: saving a whole settings copy loaded before the switch reverted a /settings change made meanwhile
+            SettingsService.Update(x => x.LastSession = new LastSession { Paths = [path] });
+            return null;
+        }
+        if (OwnRefusal(target) is string refused) return refused;
+        PlayerHelper.CheckApplicable(path);
+        ScreensService.Update(f =>
+        {
+            if (f.Screens.FirstOrDefault(s => s.Id == target) is not { } s) return;
+            s.Follow = false;
+            s.Session = new LastSession { Paths = [path] };
+        });
+        PlayerHelper.ApplyOnScreen(target, path);
+        LiascapePlayerScreens.Announce();
+        return null;
+    }
+
+    // Why `target` (a screen's id) can't get a wallpaper of its own now, else null.
+    public static string? OwnRefusal(string target)
+    {
+        var s = ScreensService.Load().Screens.FirstOrDefault(s => s.Id == target);
+        if (s == null) return NoSuchScreen;
+        if (!LiascapePlayerScreens.Connected.ContainsKey(target)) return "That screen isn't connected";
+        if (!s.Use) return "That screen isn't in use";
+        return null;
+    }
+
+    // Every screen follows All again (an apply or a play on All): each one's own wallpaper is forgotten and the groups go
+    // back to `all` on the next sync, queued ahead of whatever All plays next.
+    public static void RejoinAll()
+    {
+        bool changed = false;
+        ScreensService.Update(f =>
+        {
+            foreach (var s in f.Screens.Where(s => !s.Follow || s.Session != null)) { s.Follow = true; s.Session = null; changed = true; }
+        });
+        LiascapePlayerMedia.ForgetScreenIntent(null);
+        if (changed) _ = LiascapePlayerScreens.Sync();
     }
 
     // `POST /screens/picked {id}`: the carousel's selection, "all" or a screen's id. → null, or why not (400).

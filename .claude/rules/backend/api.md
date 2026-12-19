@@ -68,7 +68,7 @@ paths:
 - Stopping closes every socket from our side (1001, through its send gate; cut after 1 s) and `HostOptions.ShutdownTimeout` (2 s) cuts any other open request: an open page never closes first, and Kestrel's graceful stop otherwise waits 30 s for it, past a service manager's stop timeout. Guard: `scripts/test-backend-stop.sh`.
 - The event list is `grep -rho 'Broadcast("[a-z-]*"' src/backend`; the UI handles them in `app/ui/src/store/`. Reuse an existing event before adding one.
 - `library-item-changed` and `settings-changed` carry only the changed fields; the UI merges them (every UI save posts its whole copy, so a missed merge reverts a backend change).
-- `wallpaper-changed` is the only source of "what plays" for the UI (sent at B's effect start).
+- `wallpaper-changed {path, screen}` is the only source of "what plays" for the UI (sent at B's effect start; `screen` = `"all"` or the screen with its own wallpaper it plays on).
 - `screens-changed` carries the whole `GET /screens` view, sent only when it differs from the last one sent (`LiascapePlayerScreens.Announce`).
 - A page re-reads everything on WS reopen (`store.resync()`); never rely on `library-synced` reaching an open page.
 

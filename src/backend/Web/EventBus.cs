@@ -62,7 +62,7 @@ public static class EventBus
     // to the UI over WS.
     public static void WirePlayer()
     {
-        PlayerHelper.OnWallpaperChanged = p => Broadcast("wallpaper-changed", new { path = p });
+        PlayerHelper.OnWallpaperChanged = (p, screen) => Broadcast("wallpaper-changed", new { path = p, screen });
         PlayerHelper.OnSceneCrashed = p => Broadcast("scene-crashed", new { path = p });
         PlayerHelper.OnSceneVramStoppedCb = (p, used, limit, msg) => Broadcast("scene-vram-stopped", new { path = p, usedMib = used, limitMib = limit, message = msg });
         PlayerHelper.OnScenesBlockedCb = r => Broadcast("scenes-blocked", new { reason = r });

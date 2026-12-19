@@ -37,6 +37,7 @@ public static class LiascapePlayerSelfTest
             PlayLimitAssertions(fails);
             ProgramSpecAssertions(fails);
             ScreenIdentityAssertions(fails);
+            ScreenTargetAssertions(fails);
             OutboxAckAssertions(fails);
             StaleThroughWrapperAssertions(fails);
             BinaryResolutionAssertions(fails);
@@ -54,6 +55,19 @@ public static class LiascapePlayerSelfTest
         if (fails.Count == 0) { Console.WriteLine("PASS"); return 0; }
         Console.WriteLine("FAIL " + string.Join("; ", fails));
         return 1;
+    }
+
+    // ---- screens: the target a switch on some outputs was for, a target's player alias ---------------------------------
+    private static void ScreenTargetAssertions(List<string> fails)
+    {
+        var mixed = new Dictionary<string, string> { ["VIRTUAL-1"] = "all", ["VIRTUAL-2"] = "s2" };
+        var both = new Dictionary<string, string> { ["VIRTUAL-1"] = "all", ["VIRTUAL-2"] = "all" };
+        if (LiascapePlayerScreens.TargetOf(["out:VIRTUAL-2"], mixed) != "s2") fails.Add("screens: an own screen's output → its id");
+        if (LiascapePlayerScreens.TargetOf(["out:VIRTUAL-1", "out:VIRTUAL-2"], both) != "all") fails.Add("screens: two followers → all");
+        if (LiascapePlayerScreens.TargetOf(["out:VIRTUAL-1", "out:VIRTUAL-2"], mixed) != "all") fails.Add("screens: across groups → all");
+        if (LiascapePlayerScreens.TargetOf(["out:VIRTUAL-9"], mixed) != "all") fails.Add("screens: an output not seen yet → all");
+        if (LiascapePlayerScreens.Alias("s2") != "outs:s2" || LiascapePlayerScreens.Alias("all") != "outs:all")
+            fails.Add("screens: Alias(s2) == outs:s2, Alias(all) == outs:all");
     }
 
     // ---- screens: which setup a seen monitor is, its serial and default name, a file's bounds ----------------------------

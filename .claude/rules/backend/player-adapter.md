@@ -42,6 +42,8 @@ and `Player/PlayerStatus.cs` says where its binary is and why nothing or no scen
 ## Screens and output groups (`src/backend/Player/LiascapePlayerScreens.cs`)
 - Only the screen sync sets an output's `group` and `enabled`, from `screens.json` (`Follow` → `all`, else the screen's id; `Use`), on the media queue, setting only what differs; never set them from anywhere else. How it matches and when it runs: `docs/player/adapter.md` § Screens.
 - At least one connected screen stays in use: `/screens` refuses "Don't use this screen" on the last one ("<name> is the last screen in use"), and while every screen in use is unplugged the first connected one shows the wallpaper without its saved choice changing. Guard: adapter IT § "screens: discovery, identity across replug, new screens follow at once, don't use".
+- Every switch names its target (`Switch(…, target)`: `"all"` or a screen's id) and goes to that target's alias (`LiascapePlayerScreens.Alias`; All's stays `out:*` while no screen is own); never `out:*` beside a screen of its own. The most recent action wins (`Web/ScreenOps.cs` `ApplyOn`, `docs/decisions.md` § "The most recent action wins: a screen made own, All brings every screen back"): an apply on a screen saves it own first and queues the sync before its switch; one on All makes every screen follow first.
+- What plays is per target: `CurrentPath(target)`, `ShownByTarget`, `/current.screens`, and `wallpaper-changed {path, screen}` from the switch's target (`TargetOfCorr`); a screen's switch is never announced as All's. Guard: adapter IT § "screens: apply on a screen (most recent wins)".
 
 ## Targeting: ONE effective-settings resolver (`LiascapePlayerMedia.ResolveNow`)
 - Every live-apply (`/settings`, `/library/volume|speed`, `/preview`, volume keys, normalization, mute, scene props, R81 reapply) is a pass of the resolver: each live source (on screen, either side of an effect, a pending B, a parked one) gets ITS OWN item's value (`override ?? global`, plus a request's transient), diffed against what it runs, one `set` per source. Never broadcast `srcs:*`, never compute a value "for the playing item" ahead of time.
@@ -58,7 +60,7 @@ and `Player/PlayerStatus.cs` says where its binary is and why nothing or no scen
 
 ## Reconnection (R81) and switches the player missed
 - `Restarted` (new compositor pid) and `Recovered` (breaker closed) both queue `ReapplyAll` — a Fresh resolver pass — fire-and-forget; never `Drain().Wait()` inside the client's callback.
-- `ReconcileShown` (essential, before failing pending waits): if the screen lacks `_intent`'s path, cut to it; after our own `stop`, stop again. `_intent` is unknown after a failed/cancelled switch or a `transition.scheduled` for a path we didn't request (another client).
+- `ReconcileShown` (essential, before failing pending waits): per target: if its outputs lack its intent's path (`_intent` for All, `_ownIntent` for a screen of its own), cut to it there; after our own `stop`, stop again. An intent is unknown after a failed/cancelled switch or a `transition.scheduled` on its outputs for a path we didn't request (another client). A sync that moved an output runs the same per target (`ReconcileScreens`).
 - A switch or stop lost to a stall becomes `_intent` and is put on screen when the player answers (`ProbeUntilAnswered` → `ReconcileAfterStall`). A rotation's aligned switches are the player's program's to recover.
 
 ## Events and the outbox

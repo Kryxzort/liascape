@@ -245,8 +245,8 @@ public static class LiascapePlayerMedia
     }
 
     // completes with the switch's corr, or null when the player didn't take it (a restore reports that)
-    public static Task<string?> QueueSwitch(string path, AppSettings s, TransitionService.Config? tcfg) =>
-        QueueEssential(() => Switch(path, s, tcfg));
+    public static Task<string?> QueueSwitch(string path, AppSettings s, TransitionService.Config? tcfg, string target = "all") =>
+        QueueEssential(() => Switch(path, s, tcfg, target));
 
     public static void QueueStop() => QueueEssential(Stop);
 
@@ -509,7 +509,15 @@ public static class LiascapePlayerMedia
             // that loaded in between missed that and read /current while it still said A (or nothing): tell every client
             // again now. B's path comes with the event (no query to time out into a "nothing plays"); Broadcast never
             // blocks, so it goes from this thread, in the events' order. Guard: matrix load:afterApply:wsEarly
-            if (e.TryGetProperty("b", out var b) && Str(b, "path") is { Length: > 0 } bPath) { _lastCur = bPath; RecentWallpapers.NoteSoon(bPath); PlayerHelper.AnnounceWallpaper(bPath); }
+            // On the target the switch was for (its `transition.scheduled`'s outputs): a screen's own wallpaper is never
+            // announced as All's.
+            if (e.TryGetProperty("b", out var b) && Str(b, "path") is { Length: > 0 } bPath)
+            {
+                var target = TargetOfCorr(corr);
+                if (target == "all") _lastCur = bPath;
+                RecentWallpapers.NoteSoon(bPath);
+                PlayerHelper.AnnounceWallpaper(bPath, target);
+            }
             return;
         }
         Interlocked.Increment(ref _eventOutcomes);
@@ -518,7 +526,10 @@ public static class LiascapePlayerMedia
         // requested (wallpaper-changed) — the UI marked a wallpaper playing that never showed (matrix apply:broken).
         // Tell them what's really there; off this callback, which must never block on a request.
         if (kind == "transition.failed" && corr == _lastCorr)
-            _ = Task.Run(() => PlayerHelper.AnnounceWallpaper(CurrentPathOrLast()));
+        {
+            var target = TargetOfCorr(corr);
+            _ = Task.Run(() => PlayerHelper.AnnounceWallpaper(CurrentPathOrLast(target), target));
+        }
     }
 
     // A live outbox fact: stored off the event thread, its `outbox_seq` acked only once that returned.
@@ -689,6 +700,8 @@ public static class LiascapePlayerMedia
         _onStarted.Clear();
         _lastCorr = null;
         if (_intent is { } it) _intent = it with { Corr = null }; // corr ids start over in the new process
+        foreach (var (id, oi) in _ownIntent) _ownIntent[id] = oi with { Corr = null };
+        _corrTarget.Clear();
         QueueEssential(ReconcileShown);
         QueueEssential(AnnounceShownAfterRestart);
         foreach (var (k, w) in _waiters) { _waiters.TryRemove(k, out _); w.TrySetResult("failed:player restarted"); }
@@ -708,22 +721,52 @@ public static class LiascapePlayerMedia
     // player's own state stands.
     private sealed record Intent(string? Path, string? Corr);
     private static volatile Intent? _intent;
+    // the same for each screen with its own wallpaper (its id → what this backend last put on it); All's is `_intent`
+    private static readonly ConcurrentDictionary<string, Intent> _ownIntent = new(StringComparer.Ordinal);
+    // the target of each switch the player scheduled (from `transition.scheduled`'s outputs): its start announces there
+    private static readonly ConcurrentDictionary<string, string> _corrTarget = new(StringComparer.Ordinal);
+
+    private static void SetIntent(string target, Intent? it)
+    {
+        if (target == "all") { _intent = it; return; }
+        if (it == null) _ownIntent.TryRemove(target, out _); else _ownIntent[target] = it;
+    }
+
+    private static Intent? IntentOf(string target) => target == "all" ? _intent : _ownIntent.TryGetValue(target, out var it) ? it : null;
+
+    // A screen back on All (or every screen, `id` null): nothing of its own to put back after a restart or a replug.
+    internal static void ForgetScreenIntent(string? id)
+    {
+        if (id == null) _ownIntent.Clear(); else _ownIntent.TryRemove(id, out _);
+    }
     private static volatile string? _requesting; // the path of the `transition` request in flight (its events can beat the reply)
 
     // a failed / cancelled switch of ours is Record's (ClearIntentOf): it runs for the events and the log poll alike
     private static void TrackIntent(string kind, JsonElement e)
     {
         if (kind != "transition.scheduled") return;
+        var outputs = e.TryGetProperty("outputs", out var o) && o.ValueKind == JsonValueKind.Array
+            ? o.EnumerateArray().Select(x => x.GetString() ?? "").ToList() : [];
+        var target = LiascapePlayerScreens.TargetOf(outputs);
+        if (Str(e, "corr") is { Length: > 0 } corr)
+        {
+            _corrTarget[corr] = target;
+            if (_corrTarget.Count > 256) foreach (var k in _corrTarget.Keys.Take(64)) _corrTarget.TryRemove(k, out _);
+        }
         var path = Str(e, "path");
-        if (path.Length > 0 && path != _requesting && path != _intent?.Path)
-            _intent = null; // another client's switch: what shows is theirs
+        if (path.Length > 0 && path != _requesting && path != IntentOf(target)?.Path)
+            SetIntent(target, null); // another client's switch (a program's too): what shows there is theirs
     }
 
     // ours didn't show (failed / taken over): the player's state stands
     private static void ClearIntentOf(string corr)
     {
         if (_intent?.Corr == corr) _intent = null;
+        foreach (var (id, it) in _ownIntent) if (it.Corr == corr) _ownIntent.TryRemove(id, out _);
     }
+
+    // the target a switch of `corr` was for ("all" when it isn't known)
+    private static string TargetOfCorr(string corr) => _corrTarget.TryGetValue(corr, out var t) ? t : "all";
 
     // Queued by OnRestarted, so ordered with every switch and stop: the screen shows `_intent` again. A
     // live transition to it (requested since the restart), or it shown on any layer / parked → nothing.
@@ -733,13 +776,52 @@ public static class LiascapePlayerMedia
 
     private static void ReconcileShown(string why)
     {
-        var intent = _intent;
         var client = C;
-        if (intent == null || !client.SocketExists) return;
+        if (!client.SocketExists) return;
+        ReconcileAll(client, why);
+        foreach (var (id, it) in _ownIntent) ReconcileOwn(client, id, it, null, why);
+    }
+
+    // A screen with its own wallpaper shows `it` (else, with no intent known here — a backend started since — what its
+    // setup's session names, when it shows nothing at all); one not connected waits for its replug.
+    private static void ReconcileOwn(LiascapePlayerClient client, string id, Intent? it, string? session, string why)
+    {
+        var conns = LiascapePlayerScreens.ConnectorsOf(id);
+        if (conns.Count == 0 || (it?.Path ?? session) is not { } path) return;
+        var shown = ShownOrIncoming(client, parked: false, conns);
+        if (shown == null || shown.Contains(path) || (it == null && shown.Count > 0)) return;
+        LiascapePlayerClient.Log($"liascape-player {why}: screen {id} shows {(shown.Count > 0 ? string.Join(", ", shown.Select(Path.GetFileName)) : "nothing")}"
+            + $" — its own wallpaper is {Path.GetFileName(path)}: switching to it (cut)");
+        Interlocked.Increment(ref _reconciles);
+        Switch(path, SettingsService.Load(), null, id);
+    }
+
+    // After a screen sync: an output whose group has no peer and no program keeps the picture it had (a replug, a group
+    // change), so each target with a wallpaper of ours is put back on its own outputs. Only while some screen has its
+    // own wallpaper: with every screen on All the player's own hotplug rules show the right one.
+    // Guard: adapter IT § "screens: apply on a screen" ("VIRTUAL-2 replugged")
+    internal static void ReconcileScreens(LiascapePlayerClient client, IReadOnlyDictionary<string, string?> sessions)
+    {
+        var own = LiascapePlayerScreens.OwnTargets();
+        if (own.Count == 0) return;
+        ReconcileAll(client, "regrouped");
+        foreach (var id in own) ReconcileOwn(client, id, IntentOf(id), sessions.TryGetValue(id, out var sp) ? sp : null, "regrouped");
+    }
+
+    private static void ReconcileAll(LiascapePlayerClient client, string why)
+    {
+        var intent = _intent;
+        if (intent == null) return;
         // a rotation: the player owns what shows (its program restored with the snapshot, the reapply re-loads one it lost —
         // LiascapePlayerProgram.Reapply); a backend switch from before the program must not be put back
         if (LiascapePlayerProgram.Owns) return;
-        var shown = ShownOrIncoming(client, parked: true);
+        IReadOnlyList<string>? conns = null;
+        if (LiascapePlayerScreens.OwnTargets().Count > 0)
+        {
+            conns = LiascapePlayerScreens.ConnectorsOf("all");
+            if (conns.Count == 0) return; // no screen follows All: nothing shows All's wallpaper until one does
+        }
+        var shown = ShownOrIncoming(client, parked: true, conns);
         if (shown == null) return; // no answer: the reapply logs it; the next switch catches up anyway
         if (intent.Path == null)
         {
@@ -767,8 +849,10 @@ public static class LiascapePlayerMedia
     // probe-plbar bar:playCold
     private static void AnnounceShownAfterRestart()
     {
-        if (PlayerHelper.OnWallpaperChanged == null || _intent?.Corr != null || LiascapePlayerProgram.SwitchedOn(C.Generation)) return;
-        PlayerHelper.AnnounceWallpaper(CurrentPathOrLast());
+        if (PlayerHelper.OnWallpaperChanged == null) return;
+        if (_intent?.Corr == null && !LiascapePlayerProgram.SwitchedOn(C.Generation)) PlayerHelper.AnnounceWallpaper(CurrentPathOrLast());
+        foreach (var id in LiascapePlayerScreens.OwnTargets())
+            if (IntentOf(id)?.Corr == null) PlayerHelper.AnnounceWallpaper(CurrentPath(id), id);
     }
 
     private static int _reconciles;
@@ -1166,9 +1250,9 @@ public static class LiascapePlayerMedia
 
     // `transition {outputs:"out:*", to:{path, props}, effect from Pick(tcfg) or null (cut), method, align: now}`.
     // Returns the corr (or null when the player can't be reached / refused — logged with its hint).
-    public static string? Switch(string path, AppSettings s, TransitionService.Config? tcfg)
+    public static string? Switch(string path, AppSettings s, TransitionService.Config? tcfg, string target = "all")
     {
-        try { return SwitchCore(path, s, tcfg); }
+        try { return SwitchCore(path, s, tcfg, target); }
         finally { InvalidateSources(); } // a new B (and maybe an upgraded player): re-read the map next time
     }
 
@@ -1199,16 +1283,16 @@ public static class LiascapePlayerMedia
     // A program (LiascapePlayerProgram) owns what shows from here: no backend switch to put back after a restart.
     internal static void ForgetIntent() => _intent = null;
 
-    private static string? SwitchCore(string path, AppSettings s, TransitionService.Config? tcfg)
+    private static string? SwitchCore(string path, AppSettings s, TransitionService.Config? tcfg, string target)
     {
         if (Ready(s) is not { } client)
         {
-            if (C.IsStalled) Lost(path, "not answering");
+            if (C.IsStalled) Lost(path, "not answering", target);
             return null;
         }
         var req = new Dictionary<string, object?>
         {
-            ["outputs"] = "out:*",
+            ["outputs"] = OutputsOf(target),
             ["to"] = SourceProps(path, s),
             ["align"] = "now",
         };
@@ -1222,18 +1306,18 @@ public static class LiascapePlayerMedia
         }
         else req["effect_id"] = null; // cut: 30 ms ramp A down, swap, 30 ms ramp B up
         _requesting = path; // its `transition.scheduled` is ours, even when it beats the reply
-        try { return Requested(client.Call("transition", req), path); }
+        try { return Requested(client.Call("transition", req), path, target); }
         catch (LiascapePlayerException e) when (e.Code == "no_such_effect" && pick != null)
         {
             LiascapePlayerClient.Log($"effect {pick.Value.effectId} not in liascape-player's catalogue ({e.Hint}) → cut");
             req["effect_id"] = null;
             req.Remove("params"); req.Remove("duration_ms"); req.Remove("method");
-            try { return Requested(client.Call("transition", req), path); }
+            try { return Requested(client.Call("transition", req), path, target); }
             catch (LiascapePlayerException e2) { LiascapePlayerClient.Log($"transition to {Path.GetFileName(path)} failed — {e2}"); return null; }
         }
         catch (LiascapePlayerException e) when (e.Code == "timeout")
         {
-            Lost(path, e.Message);
+            Lost(path, e.Message, target);
             return null;
         }
         catch (LiascapePlayerException e) { LiascapePlayerClient.Log($"transition to {Path.GetFileName(path)} failed — {e}"); return null; }
@@ -1241,18 +1325,25 @@ public static class LiascapePlayerMedia
     }
 
     // A switch the stall swallowed (above, `LostToStall`).
-    private static void Lost(string path, string why)
+    private static void Lost(string path, string why, string target)
     {
-        _intent = new Intent(path, null);
+        SetIntent(target, new Intent(path, null));
         LostToStall($"switch to {Path.GetFileName(path)} ({why})");
     }
 
-    private static string? Requested(JsonElement res, string path)
+    // The outputs a switch for `target` goes to. All's is `out:*` while no screen has its own wallpaper (a single screen,
+    // or every screen following All: exactly as without screens), else every output following All.
+    private static string OutputsOf(string target) =>
+        target != "all" ? LiascapePlayerScreens.Alias(target)
+        : LiascapePlayerScreens.OwnTargets().Count == 0 ? "out:*" : LiascapePlayerScreens.Alias("all");
+
+    private static string? Requested(JsonElement res, string path, string target)
     {
         var corr = Str(res, "corr");
         if (corr.Length == 0) return null;
         _lastCorr = corr;
-        _intent = new Intent(path, corr);
+        _corrTarget[corr] = target;
+        SetIntent(target, new Intent(path, corr));
         // its failure or cancellation can beat this reply (the event thread): then it never becomes what a restart puts
         // back. Record clears it the other way round; set-then-check on both sides, so one of them sees the other.
         if (_recent.TryGetValue(corr, out var done) && done.outcome != "handoff") ClearIntentOf(corr);
@@ -1312,6 +1403,7 @@ public static class LiascapePlayerMedia
     {
         var client = C;
         _intent = new Intent(null, null); // nothing shows from here (a restart's snapshot can't bring one back)
+        _ownIntent.Clear();
         _lastCur = null;
         if (client.SocketExists && client.TryCall("stop", null, LiascapePlayerClient.QuickMs) == null && client.IsStalled) // item 6
             LostToStall("stop");
@@ -1790,33 +1882,65 @@ public static class LiascapePlayerMedia
     });
 
     // ---- queries -----------------------------------------------------------------------------------
-    public static bool IsPlaying() => CurrentPath() != null;
+    // anything on any screen (All's or a screen's own)
+    public static bool IsPlaying() => GetCur("path") is JsonElement { ValueKind: JsonValueKind.String } v && v.GetString() is { Length: > 0 };
 
-    // `restore`: anything on screen, coming or parked (no output: what the next one shows) — a restored
-    // snapshot's content. null = no answer.
-    public static bool? ShowsAnything()
+    // `restore`: anything on a target's screens, coming or parked (no output: what the next one shows) — a restored
+    // snapshot's content. "all" while no screen has its own wallpaper = every output. null = no answer.
+    public static bool? ShowsAnything(string target = "all")
     {
         var client = C;
         if (!client.SocketExists) return false;
-        return ShownOrIncoming(client, parked: true) is { } shown ? shown.Count > 0 : null;
+        IReadOnlyList<string>? conns = null;
+        if (target != "all" || LiascapePlayerScreens.OwnTargets().Count > 0)
+        {
+            conns = LiascapePlayerScreens.ConnectorsOf(target);
+            if (conns.Count == 0) return target == "all"; // every screen has its own: nothing of All's to replay
+        }
+        return ShownOrIncoming(client, parked: target == "all", conns) is { } shown ? shown.Count > 0 : null;
     }
 
-    public static string? CurrentPath() => CurrentPath(out _);
+    // What a target shows: All's (every screen while none has its own wallpaper, else the first one following All) or a
+    // screen's own; null = nothing (or no answer).
+    public static string? CurrentPath(string target = "all") => CurrentPath(target, out _);
 
     // `answered` false = the player didn't answer (a timeout or the stall breaker): null then means "not known", not
-    // "nothing shows". An answer is remembered for CurrentPathOrLast.
-    private static string? CurrentPath(out bool answered)
+    // "nothing shows". All's answer is remembered for CurrentPathOrLast.
+    private static string? CurrentPath(string target, out bool answered)
     {
-        var path = GetCur("path", out answered) is JsonElement { ValueKind: JsonValueKind.String } v && v.GetString() is { Length: > 0 } s ? s : null;
-        if (answered) _lastCur = path;
+        var path = CurOf(target, "path", out answered) is JsonElement { ValueKind: JsonValueKind.String } v && v.GetString() is { Length: > 0 } s ? s : null;
+        if (answered && target == "all") _lastCur = path;
         return path;
+    }
+
+    // `cur:<output>.<prop>` of a target's first output; All's while no screen has its own = `cur:*` (GetCur)
+    private static JsonElement? CurOf(string target, string prop, out bool answered)
+    {
+        if (target == "all" && LiascapePlayerScreens.OwnTargets().Count == 0) return GetCur(prop, out answered);
+        answered = true;
+        var conns = LiascapePlayerScreens.ConnectorsOf(target);
+        var client = C;
+        if (conns.Count == 0 || !client.SocketExists) return null;
+        try { return client.Call("get", new Dictionary<string, object?> { ["path"] = $"cur:{conns[0]}.{prop}" }, LiascapePlayerClient.QuickMs).GetProperty("value"); }
+        catch (LiascapePlayerException e) { answered = e.Code != "timeout"; return null; } // no_such_node = nothing shown
     }
 
     // What `/current` names: the player's answer, or while it doesn't answer, the last path it reported (a query's answer,
     // a `transition.started`'s B, our own stop). A page takes a "nothing plays" there as the truth: loaded during a stall,
     // it would unmark the playing item until the next switch (no event follows). Guard: matrix load:duringStall
-    public static string? CurrentPathOrLast() => CurrentPath(out bool answered) is string p ? p : answered ? null : _lastCur;
+    public static string? CurrentPathOrLast(string target = "all") =>
+        CurrentPath(target, out bool answered) is string p ? p : answered || target != "all" ? null : _lastCur;
     private static volatile string? _lastCur;
+
+    // What each target shows: "all" (while a screen follows it) and every screen with its own wallpaper.
+    public static Dictionary<string, string?> ShownByTarget()
+    {
+        var own = LiascapePlayerScreens.OwnTargets();
+        var shown = new Dictionary<string, string?>(StringComparer.Ordinal);
+        if (own.Count == 0 || LiascapePlayerScreens.ConnectorsOf("all").Count > 0) shown["all"] = CurrentPathOrLast();
+        foreach (var id in own) shown[id] = CurrentPath(id);
+        return shown;
+    }
 
     public static double? Query(string prop) =>
         GetCur(prop) is JsonElement { ValueKind: JsonValueKind.Number } v ? v.GetDouble() : null;
@@ -1874,8 +1998,10 @@ public static class LiascapePlayerMedia
     // effect's `to`) or the restored source it waits for (`outputs[].pending`), each requested switch's B
     // unless it's an aligned one waiting for A's end, and with
     // `parked` the parked wallpaper (no output: what the next one shows). null = no answer.
-    private static List<string>? ShownOrIncoming(LiascapePlayerClient client, bool parked)
+    private static List<string>? ShownOrIncoming(LiascapePlayerClient client, bool parked, IReadOnlyCollection<string>? connectors = null)
     {
+        // `connectors`: only what those outputs show or are switching to (a target's outputs); null = every output
+        bool Mine(string conn) => connectors == null || connectors.Contains(conn);
         var paths = new List<string>();
         JsonElement st;
         try { st = client.Call("state", null, LiascapePlayerClient.QuickMs); }
@@ -1887,19 +2013,38 @@ public static class LiascapePlayerMedia
         foreach (var n in g.EnumerateObject())
         {
             if (Str(n.Value, "kind") != "layer") continue;
+            if (connectors != null && !(n.Name.StartsWith("lay:", StringComparison.Ordinal) && n.Name.EndsWith(":main", StringComparison.Ordinal)
+                                        && Mine(n.Name[4..^5]))) continue;
             var content = Str(n.Value, "content");
             Add(g.TryGetProperty(content, out var c) && Str(c, "kind") == "effect" ? PathOf(Str(c, "to")) : PathOf(content));
         }
         if (st.TryGetProperty("transitions", out var trs) && trs.ValueKind == JsonValueKind.Array)
             foreach (var t in trs.EnumerateArray())
-                if (Str(t, "phase") is not ("waiting_start" or "done")) Add(PathOf(Str(t, "to")));
+                if (Str(t, "phase") is not ("waiting_start" or "done") && (connectors == null || OutputsOfTransition(t).Any(Mine)))
+                    Add(PathOf(Str(t, "to")));
         // A restored wallpaper whose layer waits for its source's first frame shows it then: it counts as
         // shown, or a `restore` during the wait would replay LastSession over it.
         if (st.TryGetProperty("outputs", out var outs) && outs.ValueKind == JsonValueKind.Array)
             foreach (var o in outs.EnumerateArray())
-                if (o.TryGetProperty("pending", out var pd) && pd.ValueKind == JsonValueKind.String) Add(PathOf(pd.GetString()!));
+                if (Mine(Str(o, "name")) && o.TryGetProperty("pending", out var pd) && pd.ValueKind == JsonValueKind.String) Add(PathOf(pd.GetString()!));
         if (parked && st.TryGetProperty("parked", out var pk) && pk.ValueKind == JsonValueKind.String) Add(PathOf(pk.GetString()!));
         return paths;
+    }
+
+    private static IEnumerable<string> OutputsOfTransition(JsonElement t) =>
+        t.TryGetProperty("outputs", out var o) && o.ValueKind == JsonValueKind.Array
+            ? o.EnumerateArray().Select(x => (x.GetString() ?? "") is var id && id.StartsWith("out:", StringComparison.Ordinal) ? id[4..] : id)
+            : [];
+
+    // What a target's outputs show or are switching to (after everything queued so far); null = no answer.
+    public static List<string>? ShownOn(string target)
+    {
+        var client = C;
+        if (!client.SocketExists) return [];
+        try { Drain().Wait(1000); } catch { }
+        var conns = LiascapePlayerScreens.ConnectorsOf(target);
+        if (conns.Count == 0) return [];
+        return ShownOrIncoming(client, parked: false, conns);
     }
 
     // ---- the live sources, cached (speed storm: a /preview cost `state` + the `set`s every time) -----

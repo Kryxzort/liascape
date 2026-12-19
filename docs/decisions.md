@@ -157,6 +157,12 @@ once more at most. `.claude/rules/backend/player-adapter.md` § Scenes and loudn
 
 ## Settings & state
 
+### The most recent action wins: a screen made own, All brings every screen back — 2026-11-17
+Apply or Play on a screen makes it own and leaves the others alone; Apply or Play on All makes every screen follow All
+again, ending their own wallpapers, with no undo. Keeping each screen's own choice under an All apply would make "All"
+mean "the screens that happen to follow" and hide what plays where. `Web/ScreenOps.cs` `ApplyOn`; adapter IT §
+"screens: apply on a screen (most recent wins)".
+
 ### Order card previews in two lists, not toggles — 2026-11-15
 "On hover" / "Not hovered" each order video / GIF / still; three toggles couldn't say every order. Matrix `appear:previewOrder`.
 
