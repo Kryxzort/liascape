@@ -71,6 +71,7 @@ is `scripts/liascape` (why a shell script: `docs/decisions.md` § Build & distri
 ## Nix
 - `liascape-player` is wrapped with `--prefix LD_LIBRARY_PATH : /run/opengl-driver/lib` (libmpv's nvdec needs NVIDIA's `libcuda.so.1`, outside the store).
 - Run cargo through the devShell without the shell's stray `LD_LIBRARY_PATH`: `env -u LD_LIBRARY_PATH nix develop -c …` (`scripts/lwe.sh --nix` does this).
+- The devShell's `RUSTC_WRAPPER` (`liascape-sccache`) runs sccache with its own TMPDIR (`/tmp/liascape-sccache-<uid>`): the one shared server keeps the TMPDIR of the call that started it, and a test run's or `nix develop`'s own folder is deleted while it lives on. Keep it a wrapper, never a bare `sccache`; a script needs no TMPDIR care of its own around a Rust build. Guard: `scripts/test-sccache-tmpdir.sh`.
 - Don't run a blind `nix flake update`: diff the lock and build first.
 
 ## LWE core (scenes)

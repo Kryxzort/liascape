@@ -343,7 +343,17 @@
         LIASCAPE_ELECTRON = "${electron}/bin/electron";
         # Shared compile cache (~/.cache/sccache): every git worktree (one per agent) has its own
         # target/, so without it each one recompiles all dependencies from scratch.
-        RUSTC_WRAPPER = "sccache";
+        # The server one rustc call starts serves every build until it idles out, and it keeps that call's TMPDIR for
+        # its temp files; a test run's (scripts/test-player.sh) or `nix develop`'s own nix-shell.* folder is deleted
+        # while it lives on, and then every Rust build on the machine fails "sccache: Failed to create temp dir".
+        # sccache has no setting of its own for that folder, so every call (the server-starting one among them) gets a
+        # stable one; rustc's temp files land there too, nothing reads TMPDIR at compile time.
+        # Guard: scripts/test-sccache-tmpdir.sh
+        RUSTC_WRAPPER = "${pkgs.writeShellScript "liascape-sccache" ''
+          d=/tmp/liascape-sccache-$(${pkgs.coreutils}/bin/id -u)
+          [ -d "$d" ] || ${pkgs.coreutils}/bin/mkdir -p -m 700 "$d"
+          TMPDIR=$d exec ${pkgs.sccache}/bin/sccache "$@"
+        ''}";
         # mold links several times faster than the default linker; dev shell only (the package build keeps the default)
         CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-C link-arg=-fuse-ld=mold";
         # `cargo build` links liascape-scene-worker against the pinned core (feature `lwe`, default).
