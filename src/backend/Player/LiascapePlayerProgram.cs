@@ -91,7 +91,8 @@ public static class LiascapePlayerProgram
         // each item's fields read its index entry ~4 times: one read of each index for the whole list (LibraryStore.ReadScope)
         using var reads = LibraryStore.ReadScope();
         // DesiredItem kicks a loudness measure for an unmeasured video (normalization on): the program measures nothing
-        return BuildItems(paths, defaults, path => LiascapePlayerMedia.DesiredItem(path, s, target),
+        var level = LiascapePlayerMedia.LevelFor(target); // once for the whole list (it reads screens.json)
+        return BuildItems(paths, defaults, path => LiascapePlayerMedia.DesiredItem(path, s, level),
             path => PlayerHelper.IsScenePath(path) ? PlayerHelper.SkippedForRotation(path, scenesOk.Value) || screenBlocks.Value
                 : LibraryService.IsIncompleteWorkshopItem(path)); // a video Steam left empty is skipped too
     }

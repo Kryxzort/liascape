@@ -1067,7 +1067,11 @@ public static class LiascapePlayerMedia
         SourceProps(path, s, Presets.LoadDirOf, target);
 
     // `loadDirOf`: the folder the player loads for a scene item (Presets.LoadDirOf; the self-test passes its own table)
-    internal static Dictionary<string, object?> SourceProps(string path, AppSettings s, Func<string, string?> loadDirOf, string target = "all")
+    internal static Dictionary<string, object?> SourceProps(string path, AppSettings s, Func<string, string?> loadDirOf, string target = "all") =>
+        SourceProps(path, s, loadDirOf, LevelFor(target));
+
+    // `lv`: the screen level (LevelFor), once for a whole list of items
+    internal static Dictionary<string, object?> SourceProps(string path, AppSettings s, Func<string, string?> loadDirOf, Lvl lv)
     {
         bool scene = PlayerHelper.IsScenePath(path); // a scene's play path is its item folder (.claude/rules/backend/library.md)
         var props = new Dictionary<string, object?>
@@ -1094,7 +1098,7 @@ public static class LiascapePlayerMedia
         // never a resolver value: a live source already holds that measurement plus its own play since; a key change
         // sends the new configuration's with it — ResolveNow)
         if (scene && LibraryService.SceneLoudnessSeed(path) is JsonElement seed) props["loudness_seed"] = seed;
-        foreach (var (k, v) in Desired(path, () => s, PlayerHelper.IsMuted, null, item: false, LevelFor(target))) props[k] = v;
+        foreach (var (k, v) in Desired(path, () => s, PlayerHelper.IsMuted, null, item: false, lv)) props[k] = v;
         return props;
     }
 
@@ -1118,9 +1122,11 @@ public static class LiascapePlayerMedia
         return d;
     }
 
-    public static Dictionary<string, object?> DesiredItem(string path, AppSettings s, string target = "all")
+    public static Dictionary<string, object?> DesiredItem(string path, AppSettings s, string target = "all") => DesiredItem(path, s, LevelFor(target));
+
+    internal static Dictionary<string, object?> DesiredItem(string path, AppSettings s, Lvl lv)
     {
-        var d = SourceProps(path, s, target);
+        var d = SourceProps(path, s, Presets.LoadDirOf, lv);
         d.Remove("path");
         return d;
     }

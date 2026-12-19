@@ -214,7 +214,7 @@ public static class ScreenOps
     }
 
     // `/next` `/prev` `/random {screen}`: "all" → All's (a rotation's verb, else the library's next) while a screen follows
-    // it, and every connected screen of its own its own; a screen's id → that screen's only. Throws (409) when nothing
+    // it, and every connected screen of its own its own; a screen's id → that screen's only (a follower's: All's). Throws (409) when nothing
     // can play. Guard: adapter IT § "screens: a playlist per screen"
     public static string? Step(string target, string verb)
     {
@@ -222,17 +222,21 @@ public static class ScreenOps
         if (target != "all")
         {
             if (OwnRefusal(target) is string refused) return refused;
-            if (ScreensService.Load().Screens.FirstOrDefault(s => s.Id == target) is { Follow: true }) target = "all"; // it shows All's
-            else { PlayerHelper.StepScreen(target, verb); return null; }
+            // a follower shows All's: All steps, the screens of their own stay
+            if (ScreensService.Load().Screens.FirstOrDefault(s => s.Id == target) is { Follow: true }) { StepAll(verb); return null; }
+            PlayerHelper.StepScreen(target, verb);
+            return null;
         }
         var f = ScreensService.Load();
         bool follower = connected.Count == 0 || f.Screens.Any(s => s.Follow && connected.ContainsKey(s.Id));
-        if (follower)
-        {
-            if (verb == "next") PlayerHelper.NextWallpaper(); else if (verb == "prev") PlayerHelper.PreviousWallpaper(); else PlayerHelper.ApplyRandom();
-        }
+        if (follower) StepAll(verb);
         foreach (var s in f.Screens.Where(s => !s.Follow && s.Use && connected.ContainsKey(s.Id))) PlayerHelper.StepScreen(s.Id, verb);
         return null;
+    }
+
+    private static void StepAll(string verb)
+    {
+        if (verb == "next") PlayerHelper.NextWallpaper(); else if (verb == "prev") PlayerHelper.PreviousWallpaper(); else PlayerHelper.ApplyRandom();
     }
 
     // `{follow: true}`: the screen shows All's again, its own wallpaper or rotation ends (the player shares a peer's picture
