@@ -412,6 +412,7 @@
           "description": "null when the line couldn't be parsed far enough to read one."
         },
         "ok": {
+          "const": false,
           "description": "Always `false`.",
           "type": "boolean"
         }
@@ -1272,6 +1273,7 @@
       "properties": {
         "id": true,
         "ok": {
+          "const": true,
           "description": "Always `true`.",
           "type": "boolean"
         },

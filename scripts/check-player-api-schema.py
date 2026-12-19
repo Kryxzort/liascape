@@ -155,7 +155,7 @@ def literal_type(expr):
         return 'boolean'
     if e == 'null':
         return 'null'
-    if re.fullmatch(r'-?\d+(\.\d+)?', e) or e.startswith('(double)') or e.startswith('(long)'):
+    if re.fullmatch(r'-?\d+(\.\d+)?([dDfFmMlLuU]|[uU][lL]|[lL][uU])?', e) or e.startswith('(double)') or e.startswith('(long)'):
         return 'number'
     if re.fullmatch(r'"[^"{}]*"', e):
         return 'string'
@@ -244,6 +244,44 @@ def dict_entries(init):
     return out
 
 
+def anon_entries(init):
+    """`k = v` entries of an anonymous-object initializer body → [(key, value or None for a bare `k`)]."""
+    out = []
+    for part in split_top(init):
+        m = re.match(r'\s*(\w+)\s*(?:=\s*(.*))?$', part, re.S)
+        if m:
+            out.append((m.group(1), m.group(2).strip() if m.group(2) else None))
+    return out
+
+
+def strip_comments(src):
+    """The source with `//` and `/* */` comments blanked (newlines kept, so positions and lines stay)."""
+    out, i = [], 0
+    while i < len(src):
+        c = src[i]
+        if c in '"$@':
+            k = skip_string(src, i)
+            if k != i:
+                out.append(src[i:k])
+                i = k
+                continue
+        if src.startswith('//', i):
+            j = src.find('\n', i)
+            j = len(src) if j < 0 else j
+            out.append(' ' * (j - i))
+            i = j
+            continue
+        if src.startswith('/*', i):
+            j = src.find('*/', i + 2)
+            j = len(src) if j < 0 else j + 2
+            out.append(re.sub(r'[^\n]', ' ', src[i:j]))
+            i = j
+            continue
+        out.append(c)
+        i += 1
+    return ''.join(out)
+
+
 def line_of(src, i):
     return src.count('\n', 0, i) + 1
 
@@ -276,10 +314,11 @@ def main():
     files = sorted(f for f in os.listdir(src_dir) if f.endswith('.cs') and f not in SKIP_FILES)
     for fn in files:
         with open(os.path.join(src_dir, fn)) as f:
-            src = f.read()
+            src = strip_comments(f.read())
         consts = dict(re.findall(r'const string (\w+) = "([^"]*)"', src))
 
         # ---- verbs and their args
+        anon = []   # (pos, verb or prefix, [(key, value)]) of `cmd = "verb", args = new { … }`
         calls = []  # (pos, verb or prefix, args text or None, args identifier or None)
         for m in re.finditer(r'\b(?:Call|TryCall)\(\s*"([a-z_.]+)"\s*(\+\s*\w+\s*)?', src):
             name = m.group(1)
@@ -291,13 +330,32 @@ def main():
             text = balanced(src, m.end() + a.end() - 1, '{', '}') if a else None
             calls.append((m.start(), name, text, ident.group(1) if ident and ident.group(1) != 'null' else None))
         for m in re.finditer(r'\bcmd\s*=\s*"([a-z_.]+)"\s*,\s*args\s*=\s*new\s*\{', src):
-            keys = [p.split('=')[0].strip() for p in split_top(balanced(src, m.end() - 1, '{', '}'))]
-            calls.append((m.start(), m.group(1), None, None))
-            for k in keys:
+            anon.append((m.start(), m.group(1), anon_entries(balanced(src, m.end() - 1, '{', '}'))))
+        def check_args(pos, name, matching, entries, complete):
+            argdefs = [sch.object_props(verbs[v]['args']) for v in matching]
+            for key, value in entries:
                 counts['args'] += 1
-                for v in verbs_matching(m.group(1)):
-                    if k not in sch.object_props(verbs[v]['args']):
-                        bad(fn, src, m.start(), f'`{m.group(1)}` takes no arg `{k}`')
+                if not any(key in a for a in argdefs):
+                    bad(fn, src, pos, f'`{name}` takes no arg `{key}` ({", ".join(sorted(argdefs[0])) or "none"})')
+                    continue
+                lt = literal_type(value) if value else None
+                if lt:
+                    allowed = set().union(*(sch.types_of(a[key]) for a in argdefs if key in a))
+                    if not type_ok(lt, allowed):
+                        bad(fn, src, pos, f'`{name}`.{key} is {"/".join(sorted(allowed))}, sent {lt} `{value}`')
+            if complete and len(matching) == 1:
+                have = {k for k, _ in entries}
+                for req in sch.resolve(verbs[matching[0]]['args']).get('required', []):
+                    if req not in have:
+                        bad(fn, src, pos, f'`{name}` is sent without its required arg `{req}`')
+
+        for pos, name, entries in anon:
+            counts['verbs'] += 1
+            matching = verbs_matching(name)
+            if not matching:
+                bad(fn, src, pos, f'calls `{name}`, which the player has no verb for')
+                continue
+            check_args(pos, name, matching, entries, True)
         for pos, name, text, ident in calls:
             counts['verbs'] += 1
             matching = verbs_matching(name)
@@ -315,17 +373,7 @@ def main():
                     entries = dict_entries(balanced(src, d.end() - 1, '{', '}'))
                     entries += [(k, v) for k, v in re.findall(r'\b' + re.escape(ident) + r'\["([a-z_.]+)"\]\s*=\s*([^;]+);',
                                                              src[d.end():pos])]
-            for key, value in entries:
-                counts['args'] += 1
-                argdefs = [sch.object_props(verbs[v]['args']) for v in matching]
-                if not any(key in a for a in argdefs):
-                    bad(fn, src, pos, f'`{name}` takes no arg `{key}` ({", ".join(sorted(argdefs[0])) or "none"})')
-                    continue
-                lt = literal_type(value)
-                if lt:
-                    allowed = set().union(*(sch.types_of(a[key]) for a in argdefs if key in a))
-                    if not type_ok(lt, allowed):
-                        bad(fn, src, pos, f'`{name}`.{key} is {"/".join(sorted(allowed))}, sent {lt} `{value}`')
+            check_args(pos, name, matching, entries, text is not None)
             # a literal path: its node kind's property, and a literal set value's type
             path = dict(entries).get('path')
             if path is None or name not in ('get', 'set', 'animate'):
@@ -382,10 +430,15 @@ def main():
                     bad(fn, src, m.start(), f'program.{prop} is {"/".join(sorted(allowed))}, sent {lt} `{value}`')
         for m in re.finditer(r'ItemsJson\([^)]*\)\s*=>[^{]*new Dictionary<string, object\?>\s*\{', src):
             item = sch.object_props(sch.defs.get('ProgramItem', {}))
-            for key, _ in dict_entries(balanced(src, m.end() - 1, '{', '}')):
+            for key, value in dict_entries(balanced(src, m.end() - 1, '{', '}')):
                 counts['program props'] += 1
                 if key not in item:
                     bad(fn, src, m.start(), f'a program item has no field `{key}` ({", ".join(sorted(item))})')
+                    continue
+                lt = literal_type(value)
+                allowed = sch.types_of(item[key])
+                if lt and not type_ok(lt, allowed):
+                    bad(fn, src, m.start(), f'program item `{key}` is {"/".join(sorted(allowed))}, sent {lt} `{value}`')
 
         # ---- reads
         reply_vars = []  # (line, var, verb)
@@ -440,6 +493,11 @@ def main():
                     results = [sch.object_props(verbs[v]['result']) for v in described]
                     if not any(name in r for r in results):
                         bad(fn, src, pos, f'reads `{name}` off `{verb}`\'s reply, which has no such field')
+                    elif kinds:
+                        own = set().union(*(sch.types_of(r[name]) for r in results if name in r))
+                        if not any(type_ok(k, own) for k in kinds):
+                            bad(fn, src, pos, f'reads `{name}` off `{verb}`\'s reply as {"/".join(kinds)}; '
+                                              f'that reply sends {"/".join(sorted(own))}')
         # a chained read straight off a call: Call("verb", …).GetProperty("k")
         for m in re.finditer(r'\b(?:Call|TryCall)\(\s*"([a-z_.]+)"', src):
             j = src.index('(', m.start())

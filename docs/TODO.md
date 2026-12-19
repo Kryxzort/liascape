@@ -380,6 +380,10 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       `scene.*`, `vram.*`, `program.*`), `hello`/`state`'s `vram_hold`, `vram_switch`, `health.vram` and
       `scene_renderer_missing`, the outbox entries, `logs`' records, the `snapshot` probe and `scene-check`'s line.
       Same idea later for the UI's `api/client.ts` against the backend's web API.
+- [ ] The adapter-vs-schema check (`scripts/check-player-api-schema.py`) resolves a field to the shape that produces it:
+      a read of `p` from `state.programs[]` is checked against `ProgramStatus` (a rename of `path` there is missed while
+      another shape still has a `path`), and a compared string (`Str(p, "phase") is "scheduled"`) against that shape's
+      own enum, not the union of every `phase`. Needs the variable's origin tracked through `foreach` / `Select` loops.
 - [ ] HTTP(S) proxy support for the shared client, if a user asks: today `HttpClientProvider.Client` ignores
       `HTTP(S)_PROXY` (`UseProxy = false`) because a local proxy fails the public-address check (the connect would
       name the proxy's address, not the site's).

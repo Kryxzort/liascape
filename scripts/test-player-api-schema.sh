@@ -13,7 +13,7 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
 CHECK="$ROOT/scripts/check-player-api-schema.py"
 SCHEMA="$ROOT/docs/player/api.schema.json"
 SRC="$ROOT/src/backend/Player"
-T=$(mktemp -d /tmp/liascape-apischema-XXXXXX)
+T=$(mktemp -d /tmp/liascape-apischema-XXXXXX) || { echo "FAIL cannot make a scratch folder"; exit 1; }
 cleanup() { rc=$?; trap - EXIT INT TERM HUP; lp_tmp_done "$T" /tmp/liascape-apischema- "$rc"; }
 trap cleanup EXIT
 trap 'exit 130' INT TERM HUP
@@ -34,7 +34,7 @@ fi
 # mutant FILE OLD NEW WANT: the sources with OLD → NEW once in FILE must fail with a finding containing WANT
 mutant() {
   local file=$1 old=$2 new=$3 want=$4 d
-  d=$(mktemp -d "$T/src-XXXXXX")
+  d=$(mktemp -d "$T/src-XXXXXX") || { bad "mutant setup: no scratch folder"; return; }
   cp "$SRC"/*.cs "$d/"
   python3 -I - "$d/$file" "$old" "$new" <<'PY' || { bad "mutant setup: \`$old\` not found once in $file"; return; }
 import sys
@@ -60,8 +60,24 @@ mutant LiascapePlayerMedia.cs '["kind_prefix"]' '["kind_starts"]' '`logs` takes 
 mutant LiascapePlayerMedia.cs '["path"] = "player.paused", ["value"] = false' '["path"] = "player.pausd", ["value"] = false' 'a player has no property `pausd`'
 mutant LiascapePlayerMedia.cs '["path"] = "player.paused", ["value"] = false' '["path"] = "player.paused", ["value"] = 0' '`player.paused` is boolean, set sends number'
 mutant LiascapePlayerProgram.cs 'st.TryGetProperty("programs"' 'st.TryGetProperty("capabilities"' "off \`state\`'s reply"
+mutant LiascapePlayerMedia.cs '["path"] = "player.paused", ["value"] = false' '["path"] = "player.paused", ["value"] = 0d' '`player.paused` is boolean, set sends number'
+mutant LiascapePlayerProgram.cs '["skip"] = i.Skip' '["skip"] = "false"' 'program item `skip` is boolean, sent string'
+mutant LiascapePlayerClient.cs 'Call("outbox.ack", new Dictionary<string, object?> { ["seq"] = after }' 'Call("outbox.ack", new Dictionary<string, object?> { }' 'without its required arg `seq`'
+mutant LiascapePlayerClient.cs 'args = new { topics = Topics }' 'args = new { topics = 1 }' '`subscribe`.topics is array, sent number'
+mutant LiascapePlayerClient.cs 'args = new { topics = Topics }' 'args = new { }' '`subscribe` is sent without its required arg `topics`'
+mutant LiascapePlayerMedia.cs 'st.TryGetProperty("parked", out var pk) && pk.ValueKind == JsonValueKind.String' 'st.TryGetProperty("parked", out var pk) && pk.ValueKind == JsonValueKind.True' "off \`state\`'s reply as boolean"
 mutant LiascapePlayerMedia.cs '"armed" or "switching"' '"armed" or "switchin"' 'compares `phase` with "switchin"'
 mutant LiascapePlayerProgram.cs '("max_ms", (double)spec.MaxMs)' '("max_mss", (double)spec.MaxMs)' 'a program has no property `max_mss`'
+
+# a comment naming an unknown verb is not a call
+d=$(mktemp -d "$T/src-XXXXXX") || exit 1
+cp "$SRC"/*.cs "$d/"
+printf 'class C { /* Call("outbox.nope") */ // Call("outbox.acknowledge")\n}\n' > "$d/Commented.cs"
+if python3 -I "$CHECK" --schema "$SCHEMA" --src "$d" > "$d/check.log" 2>&1; then
+  ok "a verb named only in a comment is ignored"
+else
+  bad "a comment was read as code:"; sed 's/^/  /' "$d/check.log"
+fi
 
 # the player renames a field the adapter reads: the real adapter fails against that schema
 python3 -I - "$SCHEMA" "$T/renamed.json" <<'PY'

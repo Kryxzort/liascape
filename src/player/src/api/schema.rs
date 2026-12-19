@@ -64,6 +64,7 @@ pub struct RequestLine {
 pub struct OkReplyLine {
     pub id: Value,
     /// Always `true`.
+    #[schemars(extend("const" = true))]
     pub ok: bool,
     /// The verb's result (`verbs.<verb>.result`).
     pub result: Value,
@@ -76,6 +77,7 @@ pub struct ErrReplyLine {
     /// null when the line couldn't be parsed far enough to read one.
     pub id: Value,
     /// Always `false`.
+    #[schemars(extend("const" = false))]
     pub ok: bool,
     pub error: ApiErrorShape,
 }
