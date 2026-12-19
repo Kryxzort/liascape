@@ -734,12 +734,18 @@ fn a_path_change_mutes_the_old_file_and_never_idles() {
     let blue = ensure_clip("solid_blue_1s", BLUE_1S);
     let mut src = open_ready(&gfx, path_str(&red), json!({"loop": true}));
     let wake = Some(src.wake_fd());
+    settle(&gfx, &mut src);
     assert_eq!(src.mpv_get_string("idle-active").as_deref(), Some("no"), "the old file plays");
     assert_eq!(src.mpv_get_string("mute").as_deref(), Some("no"), "the old file plays aloud");
     let held = liascape_player::sources::passes::hold_measuring(path_str(&blue));
     src.apply("path", &PropValue::Str(path_str(&blue).into())).expect("path");
     let mut idle = false;
+    // Raw reads only once every request sent so far has been answered (`settle`'s condition): a read with the path
+    // change's `loadfile` or the mute still in flight sees mpv before them.
     let mut seen = |s: &MpvSource| {
+        if s.requests_in_flight() > 0 {
+            return false;
+        }
         idle |= s.mpv_get_string("idle-active").as_deref() != Some("no");
         s.mpv_get_string("mute").as_deref() == Some("yes")
     };
@@ -761,6 +767,7 @@ fn a_path_change_mutes_the_old_file_and_never_idles() {
     assert!(ok, "the new file never played: {after:?}");
     assert!(!idle, "mpv went idle between the files (its audio output closed)");
     assert!(muted, "the old file was still heard while the new one was measured: {evs:?}");
+    settle(&gfx, &mut src);
     assert_eq!(src.mpv_get_string("mute").as_deref(), Some("no"), "the new file plays muted");
     assert_rgb(centre(&gfx, &src), [0, 0, 255], 3, "the new file shown");
 }
