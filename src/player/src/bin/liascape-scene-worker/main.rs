@@ -358,27 +358,48 @@ fn wait_readable(fd: i32, timeout: Option<Duration>) {
     unsafe { libc::poll(&mut p, 1, ms) };
 }
 
-/// Where `first_fault_ms`'s file goes: a folder on a real disk. The test runs' scratch lives in RAM
+/// The file `first_fault_ms` pages, written and synced on a real disk. The test runs' scratch lives in RAM
 /// (`/dev/shm`, `scripts/test-tmp.sh`), and a tmpfs page is never read from disk: no major fault, so
-/// the host would see a stub that makes no progress and call it hung. The temp folder when it is
-/// on disk, else `/var/tmp`, else the folder of this binary (a build tree on disk).
-fn fault_dir() -> std::path::PathBuf {
+/// the host would see a stub that makes no progress and call it hung. Tries the temp folder, then
+/// `/var/tmp`, then the folder of this binary (a build tree on disk), in turn: a folder on tmpfs, one
+/// that can't be written (read-only, full) or an existing name falls through to the next. The name is
+/// unique per run and made with `O_EXCL`, so a file or symlink planted in a shared folder is never followed.
+fn fault_file() -> Option<(std::fs::File, std::path::PathBuf)> {
     use std::os::unix::ffi::OsStrExt;
     const TMPFS_MAGIC: u64 = 0x0102_1994;
     const RAMFS_MAGIC: u64 = 0x8584_58f6;
-    let on_disk = |d: &std::path::Path| {
+    let ram = |d: &std::path::Path| {
         let Ok(c) = std::ffi::CString::new(d.as_os_str().as_bytes()) else {
-            return false;
+            return true;
         };
         let mut st: libc::statfs = unsafe { std::mem::zeroed() };
         let ok = unsafe { libc::statfs(c.as_ptr(), &mut st) } == 0;
-        ok && !matches!(st.f_type as u64, TMPFS_MAGIC | RAMFS_MAGIC)
+        !ok || matches!(st.f_type as u64, TMPFS_MAGIC | RAMFS_MAGIC)
     };
-    let first = std::env::temp_dir();
-    let mut candidates = vec![first.clone(), std::path::PathBuf::from("/var/tmp")];
-    candidates.extend(std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.to_path_buf())));
-    candidates.into_iter().find(|d| on_disk(d)).unwrap_or(first)
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let name = format!("liascape-stub-fault-{}-{nanos}", std::process::id());
+    let mut dirs = vec![std::env::temp_dir(), std::path::PathBuf::from("/var/tmp")];
+    dirs.extend(std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.to_path_buf())));
+    for dir in dirs {
+        if ram(&dir) {
+            continue;
+        }
+        let path = dir.join(&name);
+        let Ok(mut f) = std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&path)
+        else {
+            continue;
+        };
+        if f.write_all(&vec![1u8; FAULT_LEN]).and_then(|()| f.sync_all()).is_ok() {
+            return Some((f, path));
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+    None
 }
+
+const FAULT_LEN: usize = 4 << 20;
 
 /// `first_fault_ms` (stub): page a private 4 MiB file in from disk again and again for `ms` —
 /// the whole file dropped from this mapping and the page cache, then one page read: a major fault
@@ -393,20 +414,9 @@ fn fault_in(ms: u64) {
     if ms == 0 {
         return;
     }
-    const LEN: usize = 4 << 20;
-    let path = fault_dir().join(format!("liascape-stub-fault-{}", std::process::id()));
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(&path);
-    let Ok(f) = file.and_then(|mut f| {
-        f.write_all(&vec![1u8; LEN])?;
-        f.sync_all()?;
-        Ok(f)
-    }) else {
-        return warn("first_fault_ms: can't write the fault file");
+    const LEN: usize = FAULT_LEN;
+    let Some((f, path)) = fault_file() else {
+        return warn("first_fault_ms: can't write the fault file on a disk");
     };
     let _ = std::fs::remove_file(&path);
     use std::os::fd::AsRawFd;
