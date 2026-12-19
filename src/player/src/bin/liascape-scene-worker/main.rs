@@ -358,6 +358,28 @@ fn wait_readable(fd: i32, timeout: Option<Duration>) {
     unsafe { libc::poll(&mut p, 1, ms) };
 }
 
+/// Where `first_fault_ms`'s file goes: a folder on a real disk. The test runs' scratch lives in RAM
+/// (`/dev/shm`, `scripts/test-tmp.sh`), and a tmpfs page is never read from disk: no major fault, so
+/// the host would see a stub that makes no progress and call it hung. The temp folder when it is
+/// on disk, else `/var/tmp`, else the folder of this binary (a build tree on disk).
+fn fault_dir() -> std::path::PathBuf {
+    use std::os::unix::ffi::OsStrExt;
+    const TMPFS_MAGIC: u64 = 0x0102_1994;
+    const RAMFS_MAGIC: u64 = 0x8584_58f6;
+    let on_disk = |d: &std::path::Path| {
+        let Ok(c) = std::ffi::CString::new(d.as_os_str().as_bytes()) else {
+            return false;
+        };
+        let mut st: libc::statfs = unsafe { std::mem::zeroed() };
+        let ok = unsafe { libc::statfs(c.as_ptr(), &mut st) } == 0;
+        ok && !matches!(st.f_type as u64, TMPFS_MAGIC | RAMFS_MAGIC)
+    };
+    let first = std::env::temp_dir();
+    let mut candidates = vec![first.clone(), std::path::PathBuf::from("/var/tmp")];
+    candidates.extend(std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.to_path_buf())));
+    candidates.into_iter().find(|d| on_disk(d)).unwrap_or(first)
+}
+
 /// `first_fault_ms` (stub): page a private 4 MiB file in from disk again and again for `ms` —
 /// the whole file dropped from this mapping and the page cache, then one page read: a major fault
 /// each time, like a cold start's on a busy disk (the host's start grace counts them).
@@ -372,7 +394,7 @@ fn fault_in(ms: u64) {
         return;
     }
     const LEN: usize = 4 << 20;
-    let path = std::env::temp_dir().join(format!("liascape-stub-fault-{}", std::process::id()));
+    let path = fault_dir().join(format!("liascape-stub-fault-{}", std::process::id()));
     let file = std::fs::OpenOptions::new()
         .read(true)
         .write(true)

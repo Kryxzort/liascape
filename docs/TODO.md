@@ -355,6 +355,11 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       setups the built-in triggers/actions can't express (scripting for advanced users is the escape hatch).
 
 ## liascape-player
+- [ ] A nightly player run failed `tests/scene.rs::transport_meets_the_spike_budget` twice ("load: compositor update CPU
+      5.94 %") and it passed alone (33 s): its worker-CPU check says "MACHINE, NOT WORK" and skips for load when the
+      per-frame work is within budget, but the compositor-update check beside it has no such branch, so a busy machine
+      fails it. Give it the same judgement (the compositor's per-frame work within budget → skipped for load by name),
+      keeping the failure for real work over budget.
 - [ ] Rename the rotation's code identifiers to the UI's labels (`IntervalSeconds` in `Models/CustomPlaylist.cs` and
       the settings → switch-every / minimum play time, …).
 - [ ] Explicit sync back on NVIDIA once egl-wayland2 > 1.0.2 ships: 1.0.2 leaks one queued `wl_buffer.release` per

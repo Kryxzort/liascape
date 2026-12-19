@@ -13973,6 +13973,17 @@ fn serve_creates_the_shader_cache_dir() {
     assert!(evs[0]["error"].as_str().is_some_and(|e| !e.is_empty()), "{logs}");
 }
 
+/// The folder this process's own temp root (`lpt-<pid>`, `src/test_tmp.rs`) was made in.
+fn run_tmp() -> PathBuf {
+    let root = std::env::temp_dir();
+    match root.file_name() {
+        Some(n) if n.to_string_lossy().starts_with("lpt-") => {
+            root.parent().map_or(root.clone(), PathBuf::from)
+        }
+        _ => root,
+    }
+}
+
 /// Set in the child [`spawned_serve_never_inherits_the_shader_cache_path`] re-runs this
 /// binary as: only then does [`shader_cache_guard_child`] do anything.
 const SHADER_CACHE_GUARD_ENV: &str = "LIASCAPE_TEST_SHADER_CACHE_GUARD";
@@ -14000,6 +14011,10 @@ fn spawned_serve_never_inherits_the_shader_cache_path() {
         ])
         .env(SHADER_CACHE_GUARD_ENV, "1")
         .env(PATH, &sentinel)
+        // The child makes its own `lpt-<pid>` root beside this process's, not inside it: its serve's
+        // socket path (<root>/liascape-api-<pid>-<n>/run/liascape/liascape-player.sock) passes the 107
+        // bytes a unix socket takes once pids have 7 digits and the run's scratch is under /dev/shm.
+        .env("TMPDIR", run_tmp())
         .output()
         .expect("re-run this test binary");
     drop(serial);

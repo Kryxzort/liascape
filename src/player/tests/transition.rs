@@ -319,9 +319,12 @@ fn align_end_full_live() {
         }
         last_tp = tp;
     }
+    // `Ended` fires as A's last frame is *presented*: the clip owns that frame for one more frame
+    // interval, so A's end is `Ended` + one clip frame (the reference of `tests/api.rs::
+    // align_end_hands_off_as_a_last_frame_ends`). A wrap into the next iteration is already that end.
     let ended = h
         .src_event_at(&a, |e| *e == SourceEvent::Ended)
-        .map(ms)
+        .map(|t| ms(t) + ms(FRAME))
         .into_iter()
         .chain(wrapped_at)
         .fold(f64::INFINITY, f64::min);
