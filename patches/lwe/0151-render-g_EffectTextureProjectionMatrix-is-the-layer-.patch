@@ -1,0 +1,166 @@
+From 1ad66b8c7fb6590e4a8467831da0354e6f377160 Mon Sep 17 00:00:00 2001
+From: Kryxzort <101042137+Kryxzort@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 20:45:27 +0530
+Subject: [PATCH 151/151] render: g_EffectTextureProjectionMatrix is the
+ layer's own
+
+g_EffectTextureProjectionMatrix and its inverse were the identity in every pass. Wallpaper Engine
+documents the matrix as the one that takes an effect vertex position into texture projection space,
+and its stock and workshop effects use the inverse to take the pointer into the layer's own texture
+(cursorripple, xray, fluidsimulation, iris_movement: `mul(pointer * 2 - 1, inverse)`) or the
+parallax direction (depthparallax: the inverse's turn). The identity is right only for an unturned
+layer that fills the screen: on 3414858021, whose eyes are an iris_movement effect on two
+off-centre compose layers, the irises stood still with the pointer at the screen's centre, where
+WE moves them.
+
+WE 2.8.797 (decompiled): uniforms 0x17/0x18 read the render context's +0x9f0, 0x18 its inverse
+(0x14031d9a0). The effect pass setup (0x140236630) writes it for each pass with flag bit 0 as the
+layer's MVP (image +0x3fc, which the layer's draw 0x140233a10 copies from the context's MVP after
+pushing its model matrix) with its x and y rows scaled by the layer's size / 2 (image +0x3a4 /
++0x3a8, times the 0.5 at 0x1405784c8): the effect quad's -1..1 onto where the layer's texture lands
+on screen, y up.
+
+CImage::updateEffectTextureProjection builds it each frame right after the layer's screen MVP (the
+2D path with its parallax, zoom and turn, perspective layers, 3D layers' world path): that MVP times
+the quad's -1..1 onto its edges (y onto the texture's last row .. first row), with clip y turned up
+(LWE's scene target is top row first). An unturned layer that fills the screen gets the identity,
+as before. CPass binds both uniforms to the layer's matrices (identity for passes no image sets).
+
+Tested by liascape's patches/lwe/tests/host_api_test.cpp effect_texture_projection_is_the_layers:
+an effect takes the screen point (44, 22) into the layer the shaders' way and draws its UV. A 32 x 16
+layer at (48, 24) reads 96 159, the same turned a quarter 112 64, a full-screen layer the point
+itself, 175 80. Red on bd9bce0 (175 80 on all three).
+
+Origin: ours
+Why: liascape docs/player/spikes/we-lwe-gap-audit.md E6 (3414858021's irises, 3185025875's eyes)
+Status: candidate-for-upstream
+Co-Authored-By: Claude Opus 5.5, effort unknown <noreply@anthropic.com>
+---
+ .../WallpaperEngine/Render/Objects/CImage.cpp   | 17 +++++++++++++++++
+ .../WallpaperEngine/Render/Objects/CImage.h     |  8 ++++++++
+ .../Render/Objects/Effects/CPass.cpp            | 14 ++++++++++++--
+ .../Render/Objects/Effects/CPass.h              |  4 ++++
+ 4 files changed, 41 insertions(+), 2 deletions(-)
+
+diff --git a/src/core/WallpaperEngine/Render/Objects/CImage.cpp b/src/core/WallpaperEngine/Render/Objects/CImage.cpp
+index 1b89220..a8bbbdd 100644
+--- a/src/core/WallpaperEngine/Render/Objects/CImage.cpp
++++ b/src/core/WallpaperEngine/Render/Objects/CImage.cpp
+@@ -1586,6 +1586,7 @@ void CImage::setupPasses () {
+ 
+ 	pass->setModelMatrix (pass == this->m_fogPass ? &this->m_layerModelMatrix : &this->m_modelMatrix);
+ 	pass->setLayerModelMatrix (&this->m_layerModelMatrix);
++	pass->setEffectTextureProjection (&this->m_effectTextureProjection, &this->m_effectTextureProjectionInverse);
+ 	pass->setViewProjectionMatrix (&this->m_viewProjectionMatrix);
+ 
+ 	writesToTarget = this->configurePassTarget (pass, drawTo, asInput, effectInput, inTargetEffectSequence);
+@@ -2198,6 +2199,20 @@ void CImage::updateWorldPosition () {
+     this->m_modelViewProjectionScreen
+ 	= this->getScene ().getCamera ().getWorldViewProjection () * this->getScene ().worldMatrixOf (this->getImage ());
+     this->m_modelViewProjectionScreenInverse = glm::inverse (this->m_modelViewProjectionScreen);
++    this->updateEffectTextureProjection (left, bottom, right, top);
++}
++
++void CImage::updateEffectTextureProjection (float left, float bottom, float right, float top) {
++    // the effect pass's x -1..1 onto left..right and y -1..1 onto the texture's last row..first row (WE's quad: y up,
++    // v 0 at the top), through the layer's screen MVP; LWE's clip y points down (row 0 of the scene target is its
++    // top), WE's up. A layer that fills the screen, unturned, gets the identity: the matrix LWE gave every layer
++    const glm::mat4 quad = glm::scale (
++	glm::translate (glm::mat4 (1.0f), glm::vec3 ((left + right) / 2.0f, (bottom + top) / 2.0f, 0.0f)),
++	glm::vec3 ((right - left) / 2.0f, (top - bottom) / 2.0f, 1.0f)
++    );
++    this->m_effectTextureProjection
++	= glm::scale (glm::mat4 (1.0f), glm::vec3 (1.0f, -1.0f, 1.0f)) * this->m_modelViewProjectionScreen * quad;
++    this->m_effectTextureProjectionInverse = glm::inverse (this->m_effectTextureProjection);
+ }
+ 
+ void CImage::updateScreenSpacePosition () {
+@@ -2240,6 +2255,8 @@ void CImage::updateScreenSpacePosition () {
+ 
+     this->m_modelViewProjectionScreen = mvp;
+     this->m_modelViewProjectionScreenInverse = glm::inverse (mvp);
++    // m_pos: the quad's left, its texture's last row, right, first row (uploadGeometryBuffers)
++    this->updateEffectTextureProjection (this->m_pos.x, this->m_pos.y, this->m_pos.z, this->m_pos.w);
+     if (this->getImage ().model->passthrough) {
+ 	this->m_modelViewProjectionCopy = this->m_modelViewProjectionScreen;
+ 	this->m_modelViewProjectionCopyInverse = this->m_modelViewProjectionScreenInverse;
+diff --git a/src/core/WallpaperEngine/Render/Objects/CImage.h b/src/core/WallpaperEngine/Render/Objects/CImage.h
+index b24be77..0dfb80b 100644
+--- a/src/core/WallpaperEngine/Render/Objects/CImage.h
++++ b/src/core/WallpaperEngine/Render/Objects/CImage.h
+@@ -167,6 +167,11 @@ protected:
+     void updateWorldPosition ();
+     /** The view-projection of a layer over the screen: the camera's, a 3D scene's 2D one */
+     [[nodiscard]] glm::mat4 screenViewProjection () const;
++    /**
++     * g_EffectTextureProjectionMatrix(Inverse) from the screen MVP just set: the quad given by its edges in the space
++     * that MVP takes (`top` the edge with the texture's first row) and WE's clip y (up)
++     */
++    void updateEffectTextureProjection (float left, float bottom, float right, float top);
+ 
+ private:
+     bool loadPuppetMesh (const glm::vec2& size);
+@@ -266,6 +271,9 @@ private:
+     glm::mat4 m_modelMatrix = {};
+     /** g_LayerModelMatrix (CPass::setLayerModelMatrix) */
+     glm::mat4 m_layerModelMatrix = glm::mat4 (1.0f);
++    /** g_EffectTextureProjectionMatrix and its inverse (CPass::setEffectTextureProjection) */
++    glm::mat4 m_effectTextureProjection = glm::mat4 (1.0f);
++    glm::mat4 m_effectTextureProjectionInverse = glm::mat4 (1.0f);
+     glm::mat4 m_viewProjectionMatrix = {};
+ 
+     /**
+diff --git a/src/core/WallpaperEngine/Render/Objects/Effects/CPass.cpp b/src/core/WallpaperEngine/Render/Objects/Effects/CPass.cpp
+index 6008e65..286047f 100644
+--- a/src/core/WallpaperEngine/Render/Objects/Effects/CPass.cpp
++++ b/src/core/WallpaperEngine/Render/Objects/Effects/CPass.cpp
+@@ -850,6 +850,11 @@ void CPass::setModelMatrix (const glm::mat4* model) { this->m_modelMatrix = mode
+ 
+ void CPass::setLayerModelMatrix (const glm::mat4* layerModel) { this->m_layerModelMatrix = layerModel; }
+ 
++void CPass::setEffectTextureProjection (const glm::mat4* projection, const glm::mat4* inverse) {
++    this->m_effectTextureProjection = projection;
++    this->m_effectTextureProjectionInverse = inverse;
++}
++
+ void CPass::setViewProjectionMatrix (const glm::mat4* viewProjection) { this->m_viewProjectionMatrix = viewProjection; }
+ 
+ void CPass::setBlendingMode (BlendingMode blendingmode) { this->m_blendingmode = blendingmode; }
+@@ -1377,8 +1382,13 @@ void CPass::setupUniforms () {
+     // the smoothed parallax position over the scene size, 0..1 (WE uniform 0x72, GH 0x14010a0e0; written by the
+     // camera update GH 0x1401b8af0)
+     this->addUniform ("g_ParallaxPosition", scene.getParallaxPosition ());
+-    this->addUniform ("g_EffectTextureProjectionMatrix", glm::mat4 (1.0));
+-    this->addUniform ("g_EffectTextureProjectionMatrixInverse", glm::mat4 (1.0));
++    // WE's uniforms 0x17/0x18 (GH 0x14031d9a0 reads ctx +0x9f0, case 0x18 its inverse): the effect pass's quad,
++    // -1..1, onto the screen where the layer's texture lands. GH 0x140236630 writes it as the layer's MVP (image
++    // +0x3fc, ctx +0x8f0 at the layer's draw GH 0x140233a10) with its x and y rows scaled by the layer's size / 2
++    // (+0x3a4/+0x3a8 · 0.5): cursorripple, iris_movement and depthparallax take the pointer or the parallax into the
++    // layer's own texture with the inverse
++    this->addUniform ("g_EffectTextureProjectionMatrix", &this->m_effectTextureProjection);
++    this->addUniform ("g_EffectTextureProjectionMatrixInverse", &this->m_effectTextureProjectionInverse);
+     this->addUniform ("g_TexelSize", glm::vec2 (1.0 / scene.getWidth (), 1.0 / scene.getHeight ()));
+     this->addUniform ("g_TexelSizeHalf", glm::vec2 (0.5 / scene.getWidth (), 0.5 / scene.getHeight ()));
+     // left and right are their own channels (WE uniforms 0x69-0x6e read the left then the right half of the
+diff --git a/src/core/WallpaperEngine/Render/Objects/Effects/CPass.h b/src/core/WallpaperEngine/Render/Objects/Effects/CPass.h
+index 03e8e14..9d65e4f 100644
+--- a/src/core/WallpaperEngine/Render/Objects/Effects/CPass.h
++++ b/src/core/WallpaperEngine/Render/Objects/Effects/CPass.h
+@@ -56,6 +56,8 @@ public:
+     void setModelMatrix (const glm::mat4* model);
+     /** g_LayerModelMatrix: the layer's own matrix in WE's world (GH 0x1402176a0 copies image +0x384 to ctx +0xa30) */
+     void setLayerModelMatrix (const glm::mat4* layerModel);
++    /** g_EffectTextureProjectionMatrix(Inverse): GH 0x140236630 writes ctx +0x9f0 for the layer's effect passes */
++    void setEffectTextureProjection (const glm::mat4* projection, const glm::mat4* inverse);
+     void setViewProjectionMatrix (const glm::mat4* viewProjection);
+     void setBlendingMode (BlendingMode blendingmode);
+     [[nodiscard]] BlendingMode getBlendingMode () const;
+@@ -243,6 +245,8 @@ private:
+     const glm::mat4* m_modelViewProjectionMatrixInverse;
+     const glm::mat4* m_modelMatrix;
+     const glm::mat4* m_layerModelMatrix = &kIdentityMatrix;
++    const glm::mat4* m_effectTextureProjection = &kIdentityMatrix;
++    const glm::mat4* m_effectTextureProjectionInverse = &kIdentityMatrix;
+     static inline const glm::mat4 kIdentityMatrix = glm::mat4 (1.0f);
+     const glm::mat4* m_viewProjectionMatrix;
+ 

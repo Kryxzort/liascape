@@ -8362,6 +8362,56 @@ static bool layer_model_matrix_is_fed () {
     return true;
 }
 
+// g_EffectTextureProjectionMatrixInverse takes a screen point into the layer's own texture, as cursorripple and
+// iris_movement take the pointer (WE's uniforms 0x17/0x18 read ctx +0x9f0: the layer's MVP with its x and y rows
+// scaled by size / 2, GH 0x140236630). The effect draws the layer UV of the screen point (44, 22) (WE's y up; the
+// pointer 0.6875 0.3125) the shaders' way: a 32 x 16 layer at (48, 24) reads it at (0.375, 0.625) = 96 159, the
+// same layer turned a quarter (z +90°, counter-clockwise) at (0.4375, 0.25) = 112 64, and a layer that fills the
+// screen at the point itself, (0.6875, 0.3125) = 175 80. Unpatched: the identity, 175 80 on all three
+static bool effect_texture_projection_is_the_layers () {
+    if (!script_tests_can_run ()) {
+        return true;
+    }
+    struct Case {
+        const char* name;
+        const char* object;
+        int x, y, r, g;
+    };
+    const Case cases[] = {
+        { "32 x 16 at (48, 24)", "\"size\":\"32 16\",\"origin\":\"48 24 0\"", 48, 8, 96, 159 },
+        { "turned a quarter", "\"size\":\"32 16\",\"origin\":\"48 24 0\",\"angles\":\"0 0 1.5707963\"", 48, 8, 112, 64 },
+        { "filling the screen", "\"size\":\"64 32\",\"origin\":\"32 16 0\"", 48, 8, 175, 80 },
+    };
+    for (const Case& c : cases) {
+        const std::string dir = camera_scene ("\"bloom\":false",
+            std::string ("{\"id\":1,\"name\":\"o1\",\"image\":\"models/etbase.json\",") + c.object
+                + ",\"effects\":[{\"id\":2,\"name\":\"et\",\"file\":\"effects/et/effect.json\",\"visible\":true}]}");
+        ScriptRig rig;
+        rig.extra = b7_layer (dir, "etbase", "gl_FragColor = vec4(1.0, 1.0, 1.0, 1.0);");
+        mkdir ((dir + "/effects").c_str (), 0755);
+        mkdir ((dir + "/effects/et").c_str (), 0755);
+        auto files = b7_layer (dir, "et",
+                               "vec2 p = vec2(0.6875, 1.0 - 0.3125);\n"
+                               "\tvec3 q = mul(vec4(p * 2.0 - 1.0, 0.0, 1.0), g_EffectTextureProjectionMatrixInverse).xyw;\n"
+                               "\tvec2 uv = q.xy / q.z * 0.5 + 0.5;\n"
+                               "\tgl_FragColor = vec4(uv.x, 1.0 - uv.y, 0.0, 1.0);",
+                               "", true, "uniform sampler2D g_Texture0;\nuniform mat4 g_EffectTextureProjectionMatrixInverse;\n");
+        unlink ((dir + "/models/et.json").c_str ());
+        files.pop_back ();
+        write_file (dir + "/effects/et/effect.json", "{\"name\":\"et\",\"passes\":[{\"material\":\"materials/et.json\"}]}\n");
+        files.push_back ("effects/et/effect.json");
+        rig.extra.insert (rig.extra.end (), files.begin (), files.end ());
+        CHECK (rig.open (dir), "load/build of %s failed", dir.c_str ());
+        rig.step ();
+        unsigned char px[4] = {};
+        read_pixel (rig.fbo, c.x, c.y, px);
+        printf ("    %s: the point's layer UV reads %d %d (want %d %d)\n", c.name, px[0], px[1], c.r, c.g);
+        CHECK (near (px[0], c.r, 3) && near (px[1], c.g, 3), "%s: the screen point isn't taken into the layer (%d %d, want %d %d)",
+               c.name, px[0], px[1], c.r, c.g);
+    }
+    return true;
+}
+
 // a sampler's "components" combos follow the bound texture's flags 0x100000 << i (WE's shader preamble GH 0x14019b550;
 // resourcecompiler64.exe sets the bit for each channel built from a component image): a mask with 0x800000 (the alpha
 // component, as 3509243656's PBR masks) defines the fourth component's combo, one with 0xa00000 (3477054430's) the
@@ -9394,6 +9444,7 @@ int main (int argc, char** argv) {
     run ("cookie_projects_its_texture", cookie_projects_its_texture);
     run ("texture_components_define_combos", texture_components_define_combos);
     run ("layer_model_matrix_is_fed", layer_model_matrix_is_fed);
+    run ("effect_texture_projection_is_the_layers", effect_texture_projection_is_the_layers);
     run ("attachment_matrix_is_whole", attachment_matrix_is_whole);
     run ("puppet_effects_run_on_its_image", puppet_effects_run_on_its_image);
     run ("puppet_uvs_are_the_images", puppet_uvs_are_the_images);

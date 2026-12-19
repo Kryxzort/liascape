@@ -214,6 +214,13 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        - Gap row E7 (`g_EffectModelViewProjectionMatrix`): a WE capture of 3042865984 with the pointer held off the
          canvas centre (`scripts/dev/we-ref-capture.sh`, Proton), so its camera parallax moves the refracting compose
          layer; then the fork patch that gives each effect pass the layer's screen matrix, checked against that capture.
+       - Gap row E6 (`g_EffectTextureProjectionMatrix`, fixed in fork patch 0151), against WE's frames: 3414858021's
+         eyes through `--lwe-smoke` at its plain capture's scene times on a core at d4f4dcb and one at 1ad66b8 (on
+         bd9bce0 → 1ad66b8 the left eye's crop came closer to WE's and the right one's farther, under window droplets
+         that 0149 / 0150 also change; only the pair without and with 0151 isolates the irises; numbers in the audit
+         row), and
+         3185025875's eyes (`iris_follow_cursor` on two small layers) against a new capture with the pointer held off
+         the canvas centre (`scripts/dev/we-ref-capture.sh 3185025875 --pointer …`, Proton); the library has none.
        - Sound a script starts: 2922240701 (every sound object `startsilent`, its radio started by a user property
          and by track clicks) against WE — the delay from the property to the first sample, track after track,
          stop, and the wallpaper's volume and auto-mute on it. The scenes with some sounds started by a click:
@@ -411,6 +418,11 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       the per-frame work is within budget, but the compositor-update check beside it has no such branch, so a busy
       machine fails it. Give it the same judgement (the compositor's per-frame work within budget → skipped for load by
       name), keeping the failure for real work over budget.
+- [ ] Three of the LWE core's own scene tests fail on the pinned core (`bash scripts/lwe.sh test`, seen on bd9bce0 and
+      on 1ad66b8): `shadow_occludes_a_lit_point` (a spot light's occluder casts no shadow: the centre reads 255),
+      `volumetric_lights_glow` (a point light's volume doesn't glow white at its centre) and `animation_layer_api` (a
+      layer's animation API leaves its square off x 6..9; its `thisObject` and `ended` checks fail first). Find the
+      cause: a core regression, or the tests' expectations against this machine's driver.
 - [ ] Rename the rotation's code identifiers to the UI's labels (`IntervalSeconds` in `Models/CustomPlaylist.cs` and
       the settings → switch-every / minimum play time, …).
 - [ ] Explicit sync back on NVIDIA once egl-wayland2 > 1.0.2 ships: 1.0.2 leaks one queued `wl_buffer.release` per
