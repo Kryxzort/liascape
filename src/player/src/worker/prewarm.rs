@@ -176,20 +176,30 @@ pub struct Want {
 /// Where the power supplies are read (`/sys/class/power_supply`); tests point it elsewhere.
 pub const POWER_SUPPLY_DIR_ENV: &str = "LIASCAPE_PLAYER_POWER_SUPPLY_DIR";
 
-/// A power supply under `dir` is a battery that discharges (its `type` is `Battery`, its
-/// `status` `Discharging`); no folder or nothing readable is mains.
+/// The machine runs on a battery under `dir`: one of its own batteries discharges (`type`
+/// `Battery`, `status` `Discharging`) and no mains supply is `online`. A battery whose `scope` is
+/// `Device` belongs to a peripheral (a wireless mouse or headset through HID++), not the machine:
+/// the kernel's power_supply ABI and upower tell system batteries apart that way, and counting
+/// one would hold prewarms forever on a desktop. No folder or nothing readable is mains.
 pub fn discharging(dir: &std::path::Path) -> bool {
-    let read = |p: std::path::PathBuf| std::fs::read_to_string(p).unwrap_or_default();
-    std::fs::read_dir(dir).into_iter().flatten().flatten().any(|e| {
-        read(e.path().join("type")).trim() == "Battery"
-            && read(e.path().join("status")).trim() == "Discharging"
-    })
+    let read = |p: &std::path::Path, f: &str| std::fs::read_to_string(p.join(f)).unwrap_or_default();
+    let supplies: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).collect();
+    let mains_online = supplies
+        .iter()
+        .any(|p| read(p, "type").trim() == "Mains" && read(p, "online").trim() == "1");
+    !mains_online
+        && supplies.iter().any(|p| {
+            read(p, "type").trim() == "Battery"
+                && read(p, "scope").trim() != "Device"
+                && read(p, "status").trim() == "Discharging"
+        })
 }
 
 /// Whether the machine runs on its battery: [`discharging`] under [`POWER_SUPPLY_DIR_ENV`]
 /// (else `/sys/class/power_supply`), read again at most every [`Battery::EVERY`] since the pool
 /// looks each sync. A prewarm on battery would spend the charge on work the user never asked for.
-/// Guards: units `on_battery_none_starts_until_mains`, `discharging_reads_the_power_supplies`.
+/// Guards: units `on_battery_none_starts_until_mains`, `discharging_reads_the_power_supplies`,
+/// `a_peripherals_battery_is_not_the_machines`.
 pub struct Battery {
     dir: std::path::PathBuf,
     read: Option<(Instant, bool)>,
@@ -760,6 +770,31 @@ mod tests {
         assert!(!discharging(&root), "a charging battery");
         supply("BAT0", "Battery", Some("Discharging"));
         assert!(discharging(&root), "a discharging battery");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A desktop on mains with a wireless mouse or headset: its driver (HID++) shows the
+    /// peripheral as a `Battery` with `scope` `Device`, discharging. Not the machine's battery, so
+    /// no hold; nor is a system battery reading `Discharging` while mains is online.
+    #[test]
+    fn a_peripherals_battery_is_not_the_machines() {
+        let root = std::env::temp_dir().join(format!("liascape-psu-dev-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let supply = |name: &str, files: &[(&str, &str)]| {
+            let d = root.join(name);
+            std::fs::create_dir_all(&d).unwrap();
+            for (f, v) in files {
+                std::fs::write(d.join(f), format!("{v}\n")).unwrap();
+            }
+        };
+        supply("hidpp_battery_0", &[("type", "Battery"), ("status", "Discharging"), ("scope", "Device")]);
+        assert!(!discharging(&root), "a peripheral's battery alone");
+        supply("AC", &[("type", "Mains"), ("online", "1")]);
+        assert!(!discharging(&root), "a peripheral's battery beside mains online");
+        supply("BAT0", &[("type", "Battery"), ("status", "Discharging")]);
+        assert!(!discharging(&root), "a system battery read as discharging while mains is online");
+        supply("AC", &[("type", "Mains"), ("online", "0")]);
+        assert!(discharging(&root), "the system battery once mains is off");
         std::fs::remove_dir_all(&root).unwrap();
     }
 

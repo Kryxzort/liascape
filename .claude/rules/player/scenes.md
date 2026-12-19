@@ -72,7 +72,7 @@ Walkthroughs: `docs/player/modules/scene-worker.md`, `docs/player/modules/scene-
   scene is coming" from `Programs::rotation_scenes`, never a backend prop. Guards: `tests/worker.rs`, `tests/api.rs`,
   `tests/supervise.rs` `spare_*`.
 - Run ≤ 1 prewarm (`worker::prewarm`, scene-worker.md § The prewarm) and only under the spare's "nothing competes",
-  with neither the low-VRAM hold nor its switch on, the player not paused (a covering game holds it) and no battery discharging (`prewarm::Battery`); kill it the
+  with neither the low-VRAM hold nor its switch on, the player not paused (a covering game holds it) and the machine not on its own battery (`prewarm::Battery`: a peripheral's, `scope` `Device`, never counts); kill it the
   moment an apply, load, crash restart, transition, pause, hold, switch or battery starts and ask for it again (never let a
   hidden build share the machine with a picture being waited for); its death is never a crash (`reap::hand_off_killed`). Start one only when the low-VRAM guard's
   own reading leaves room (`Runtime::prewarm_vram`: free − the guard's reserve ≥ the scene's `VramState::needs`, else
@@ -83,7 +83,7 @@ Walkthroughs: `docs/player/modules/scene-worker.md`, `docs/player/modules/scene-
   `tests/program.rs::prewarm_waits_out_a_low_vram_switch`, `tests/scene.rs::real_scene_prewarm_marks_the_scene_warm`,
   `real_scene_prewarm_with_video_textures_ends_cleanly`,
   units `scene::warm` `a_mark_holds_for_its_key_only`, `an_edited_shader_is_another_key`, `worker::prewarm`
-  `a_vram_verdict_admits_only_the_job_it_judged`, `the_next_prewarm_waits_for_a_stopped_one_to_go`, `on_battery_none_starts_until_mains`, `discharging_reads_the_power_supplies`, `scene::warm`
+  `a_vram_verdict_admits_only_the_job_it_judged`, `the_next_prewarm_waits_for_a_stopped_one_to_go`, `on_battery_none_starts_until_mains`, `discharging_reads_the_power_supplies`, `a_peripherals_battery_is_not_the_machines`, `scene::warm`
   `only_the_version_built_is_marked`, `an_edited_loose_scene_shader_is_another_key`, `worker::prewarm`
   `a_full_pool_says_so_apart_from_a_repeat`, `a_stopped_prewarm_is_no_crash`,
   `tests/api.rs::a_prewarm_over_its_time_limit_fails_with_the_reason`, `a_crash_restart_stops_a_running_prewarm`.

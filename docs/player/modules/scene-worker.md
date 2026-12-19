@@ -95,8 +95,8 @@ So `SourceHost` keeps a `Prewarm` beside the spare: each scene item of the runni
 per run (the backend's: its newest scenes at each new player, each that lands), and one at a
 time a `liascape-scene-worker --prewarm` builds it offscreen (nice 19, the worker's
 low-priority context, the first frame into 1×1) and exits; the scene's first apply is then warm. It starts only
-under the spare's "nothing competes" (2 s of it), with scenes playable, neither the low-VRAM hold nor its switch on,
-the player not paused (a fullscreen game too) and no battery discharging; one running when that stops
+under the spare's "nothing competes" (2 s), with scenes playable, neither the low-VRAM hold nor its switch on,
+the player not paused (a fullscreen game too) and no system battery draining; one running when that stops
 holding is SIGKILLed and asked again first, one past 120 s is killed and failed. No failure is a crash. A build holds
 its scene's textures until it exits (right after its line): one starts only when the low-VRAM guard's newest
 reading has free VRAM, less the guard's reserve, of at least the scene's need (the most its worker was measured at,
