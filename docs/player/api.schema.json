@@ -3781,6 +3781,9 @@
         "gain.pause": {
           "type": "number"
         },
+        "gain.screen": {
+          "type": "number"
+        },
         "gain.user": {
           "type": "number"
         },
