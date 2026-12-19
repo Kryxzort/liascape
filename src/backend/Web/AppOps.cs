@@ -33,10 +33,13 @@ public static class AppOps
     // `paths` are already in the desired order (the UI sends the current playlist bar order).
     // `persistPaths` = what to save as the current playlist state when it differs from what plays (a trash playing on
     // from the session's own survivors keeps the playlist bar's).
+    // `target`: "all" (every screen follows All again: the most recent action wins) or a screen's id (its own playlist,
+    // `prog:<id>`, its own bar `playlist_state.<id>.json`; the others play on). Guard: adapter IT § "screens: a playlist per screen"
     public static string PlayPlaylist(List<string> paths, PlaylistSettings ps, List<string>? persistPaths = null,
-        int? playFrom = null)
+        int? playFrom = null, string target = "all")
     {
         if (paths.Count == 0) return "Playlist is empty";
+        if (target != "all") return PlayOnScreen(target, paths, ps, persistPaths, playFrom);
         // a playlist of presets that can't play (their base gone) plays nothing: say why rather than leave the screen as
         // it was with no word. Guard: scripts/test-liascape-player-adapter.sh § presets
         // (a Workshop download Steam left empty too: test-item-actions.sh § incomplete)
@@ -62,15 +65,47 @@ public static class AppOps
         var bar = PlaylistService.LoadCurrentState();
         // nothing in it can play (scenes off and every item a scene, …): refused with why, what plays is left alone and the
         // session isn't saved. Guard: scripts/test-liascape-player-adapter.sh § "a playlist with nothing playable"
+        // every screen follows All again (their own programs end) once it is known to load, before it loads
         if (PlayerHelper.LoadProgram(paths, s, ps, shuffle, interval, adv, from: playFrom != null ? "index" : null, index: playFrom ?? 0,
-                key: LiascapePlayerProgram.KeyOf(bar?.Name)) == null)
+                key: LiascapePlayerProgram.KeyOf(bar?.Name), beforeLoad: ScreenOps.RejoinAll) == null)
             return PlayerHelper.NoPlayableInPlaylist;
         Save(s, new LastSession { Paths = paths, Playlist = true });
         return "";
     }
 
+    // A screen's own playlist: the same checks and program as All's, on `prog:<id>`; the screen is saved own (its session =
+    // the playlist) and its sync queued before the load, so the program's outputs alias holds it.
+    private static string PlayOnScreen(string id, List<string> paths, PlaylistSettings ps, List<string>? persistPaths, int? playFrom)
+    {
+        if (ScreenOps.OwnRefusal(id) is string refused) return refused;
+        if (paths.All(p => PlayerHelper.UnplayableReason(p) != null)) return PlayerHelper.UnplayableReason(paths[0])!;
+        if (PlayerStatus.MissingReason() is string missing) return missing;
+        var s = SettingsService.Load();
+        int interval = EffInterval(s, ps);
+        bool adv = EffAdvance(s, ps);
+        if (!adv && interval == 0 && paths.Count > 1) return "Set an interval greater than 0 to use timed playlists";
+        var existing = PlaylistService.LoadState(id);
+        PlaylistService.SaveState(id, new CustomPlaylist { VideoPaths = persistPaths ?? paths, Settings = ps, Name = existing?.Name ?? "" });
+        void MakeOwn()
+        {
+            ScreensService.Update(f =>
+            {
+                if (f.Screens.FirstOrDefault(x => x.Id == id) is not { } sc) return;
+                sc.Follow = false;
+                sc.Session = new LastSession { Paths = paths, Playlist = true };
+            });
+            LiascapePlayerMedia.ForgetScreenIntent(id);
+            _ = LiascapePlayerScreens.Sync();
+        }
+        if (PlayerHelper.LoadProgram(paths, s, ps, ps.Order == PlaylistOrder.Shuffle, interval, adv, from: playFrom != null ? "index" : null,
+                index: playFrom ?? 0, key: LiascapePlayerProgram.KeyOf(existing?.Name, id), target: id, beforeLoad: MakeOwn) == null)
+            return PlayerHelper.NoPlayableInPlaylist;
+        LiascapePlayerScreens.Announce();
+        return "";
+    }
+
     // Clicked path plays first, the rest follow (shuffled if shuffle).
-    public static string PlayFrom(List<string> paths, int startIndex, PlaylistSettings ps)
+    public static string PlayFrom(List<string> paths, int startIndex, PlaylistSettings ps, string target = "all")
     {
         if (paths.Count == 0 || startIndex < 0 || startIndex >= paths.Count || string.IsNullOrEmpty(paths[startIndex])) return "bad index";
         // the clicked item is a preset that can't play: refused with its reason, as /apply is, never quietly the item
@@ -78,7 +113,7 @@ public static class AppOps
         if (PlayerHelper.UnplayableReason(paths[startIndex]) is string why) return why;
         // the program plays from that item (`from: index` — an explicit play-from beats the start setting) in the
         // playlist's own order; the player shuffles the rest of a shuffled cycle
-        return PlayPlaylist(paths, ps, playFrom: startIndex);
+        return PlayPlaylist(paths, ps, playFrom: startIndex, target: target);
     }
 
     // only LastSession: `s` was loaded before the switch, and saving it whole reverted any /settings change since
@@ -500,34 +535,36 @@ public static class AppOps
 
     // The current playlist (the playlist bar) changed — `/playlist/state`, and a trash / undo that took items
     // out of it or put them back. Saved, then applied live to a running rotation.
-    public static void SavePlaylistState(CustomPlaylist p)
+    // `target`: All's bar or a screen's own (its program is `prog:<id>`)
+    public static void SavePlaylistState(CustomPlaylist p, string target = "all")
     {
-        var prevP = PlaylistService.LoadCurrentState();
-        PlaylistService.SaveCurrentState(p);
-        if (LiascapePlayerProgram.IsActive) ApplyToProgram(prevP, p);
+        var prevP = PlaylistService.LoadState(target);
+        PlaylistService.SaveState(target, p);
+        var prog = PlayerProgram.For(target);
+        if (prog.IsActive) ApplyToProgram(prog, prevP, p);
     }
 
     // The playlist bar's save → the player's program, live, diffed prev → now (an unrelated save sends nothing): the
     // items (+ the bar's identity: another playlist loaded into the bar or "Save as" → its key, set first so the player
     // keeps the old one's resume point), the order, the effective limits / rotation / transition / start mode.
-    private static void ApplyToProgram(CustomPlaylist? prevP, CustomPlaylist p)
+    private static void ApplyToProgram(PlayerProgram prog, CustomPlaylist? prevP, CustomPlaylist p)
     {
         bool orderChanged = (prevP?.Settings.Order ?? PlaylistOrder.Sequential) != p.Settings.Order;
         bool listChanged = prevP == null || !prevP.VideoPaths.SequenceEqual(p.VideoPaths);
-        string key = LiascapePlayerProgram.KeyOf(p.Name);
-        bool keyChanged = LiascapePlayerProgram.KeyOf(prevP?.Name) != key;
-        if ((listChanged || keyChanged) && p.VideoPaths.Count > 0) LiascapePlayerProgram.SetItems(p.VideoPaths, key);
-        if (orderChanged) LiascapePlayerProgram.SetOrder(p.Settings.Order == PlaylistOrder.Shuffle);
+        string key = LiascapePlayerProgram.KeyOf(p.Name, prog.Target);
+        bool keyChanged = LiascapePlayerProgram.KeyOf(prevP?.Name, prog.Target) != key;
+        if ((listChanged || keyChanged) && p.VideoPaths.Count > 0) prog.SetItems(p.VideoPaths, key);
+        if (orderChanged) prog.SetOrder(p.Settings.Order == PlaylistOrder.Shuffle);
         var g = SettingsService.Load();
         var now = PlayerHelper.EffectiveRotation(g, p.Settings);
         var was = PlayerHelper.EffectiveRotation(g, prevP?.Settings);
         if ((now.Max, now.SeparateScenes, now.ScenesAfter) != (was.Max, was.SeparateScenes, was.ScenesAfter))
-            LiascapePlayerProgram.SetLimits(now.Max, now.SeparateScenes, now.ScenesAfter);
-        if ((now.Interval, now.Advance) != (was.Interval, was.Advance)) LiascapePlayerProgram.SetRotation(now.Interval, now.Advance);
+            prog.SetLimits(now.Max, now.SeparateScenes, now.ScenesAfter);
+        if ((now.Interval, now.Advance) != (was.Interval, was.Advance)) prog.SetRotation(now.Interval, now.Advance);
         if (!TransitionService.SameConfig(TransitionService.Effective(g, prevP?.Settings), TransitionService.Effective(g, p.Settings)))
-            LiascapePlayerProgram.SetTransition();
+            prog.SetTransition();
         var startNow = PlayerHelper.EffectiveStart(g, p.Settings);
-        if (startNow != PlayerHelper.EffectiveStart(g, prevP?.Settings)) LiascapePlayerProgram.SetStartMode(startNow);
+        if (startNow != PlayerHelper.EffectiveStart(g, prevP?.Settings)) prog.SetStartMode(startNow);
     }
 
     // Delete from source — enqueue the (durable) unsubscribe + soft-delete the entries; the unsubscribe reaches Steam after its
@@ -568,6 +605,13 @@ public static class AppOps
         string batchDir = Path.Combine(LibraryService.TrashPath, Guid.NewGuid().ToString("N")[..8]);
         var done = new List<LibraryItem>();
         var shown = ShownOrIncoming();
+        // what each screen of its own shows: it moves on by itself, and All's advance below is only for what All shows
+        var ownShown = LiascapePlayerScreens.OwnTargets().ToDictionary(id => id, id => LiascapePlayerMedia.ShownOn(id) ?? []);
+        if (ownShown.Count > 0)
+        {
+            var all = LiascapePlayerScreens.ConnectorsOf("all").Count > 0 ? LiascapePlayerMedia.ShownOn("all") ?? [] : [];
+            shown = shown.Where(p => all.Contains(p) || !ownShown.Values.Any(o => o.Contains(p))).ToList();
+        }
         var pl = PlaylistService.LoadCurrentState();
 
         foreach (var item in items)
@@ -586,6 +630,8 @@ public static class AppOps
         var off = PresetsOf(done).Where(p => !del.Contains(p) && PlayerHelper.PresetUnplayableReason(p) != null).ToHashSet();
         if (off.Count > 0) LiascapePlayerProgram.PushItems();
         var playing = shown.FirstOrDefault(p => del.Contains(p) || off.Contains(p));
+        foreach (var (id, onIt) in ownShown)
+            if (onIt.Any(p => del.Contains(p) || off.Contains(p))) AdvanceScreenAfterDelete(id, del, off);
         if (playing != null) StopOrAdvanceAfterDelete(playing, del, pl, off);
         else if (pl != null && removed.Count > 0)
             SavePlaylistState(new CustomPlaylist { VideoPaths = pl.VideoPaths.Where(p => !del.Contains(p)).ToList(), Settings = pl.Settings, Name = pl.Name });
@@ -608,6 +654,35 @@ public static class AppOps
             if (id != null) paths.AddRange(Presets.PresetPathsOf(id));
         }
         return paths.Distinct().ToList();
+    }
+
+    // A trashed item on a screen of its own: its own playlist loses it and moves on (its bar saved with the survivors), a
+    // single wallpaper steps to the library's next; nothing left to play there → it follows All again.
+    private static void AdvanceScreenAfterDelete(string id, HashSet<string> del, IReadOnlySet<string> off)
+    {
+        var prog = PlayerProgram.For(id);
+        try
+        {
+            if (prog.IsActive)
+            {
+                var bar = PlaylistService.LoadState(id);
+                var keep = (bar?.VideoPaths ?? prog.Paths?.ToList() ?? []).Where(x => !del.Contains(x)).ToList();
+                if (keep.Any(x => !off.Contains(x)))
+                {
+                    if (bar != null) SavePlaylistState(new CustomPlaylist { VideoPaths = keep, Settings = bar.Settings, Name = bar.Name }, id);
+                    else prog.SetItems(keep);
+                    prog.Next();
+                    return;
+                }
+            }
+            else
+            {
+                PlayerHelper.StepScreen(id, "next");
+                return;
+            }
+        }
+        catch (InvalidOperationException) { } // nothing in the library can play
+        ScreenOps.Patch(id, System.Text.Json.JsonSerializer.SerializeToElement(new { follow = true }));
     }
 
     // what's on screen or about to be (either output, the incoming side of a switch), or parked while no output shows it

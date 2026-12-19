@@ -17,15 +17,23 @@ public static class PlaylistService
     private static string SavedFolder => Path.Combine(AppDirs.Data, "playlists");
     private static readonly JsonSerializerOptions Indented = new() { WriteIndented = true };
 
+    // All's bar is playlist_state.json; a screen's own bar (its own playlist) playlist_state.<screen id>.json beside it
+    public static string StatePath(string target) =>
+        target == "all" ? BarFile : Path.Combine(AppDirs.Config, $"playlist_state.{LibraryService.SanitizeName(target)}.json");
+
     // null: no bar saved yet, or one that can't be read
-    public static CustomPlaylist? LoadCurrentState() => Read(BarFile);
+    public static CustomPlaylist? LoadState(string target) => Read(StatePath(target));
 
     // never throws: the bar follows what plays, and a play doesn't fail on it
-    public static void SaveCurrentState(CustomPlaylist playlist)
+    public static void SaveState(string target, CustomPlaylist playlist)
     {
-        try { Write(BarFile, playlist); }
+        try { Write(StatePath(target), playlist); }
         catch { }
     }
+
+    public static CustomPlaylist? LoadCurrentState() => LoadState("all");
+
+    public static void SaveCurrentState(CustomPlaylist playlist) => SaveState("all", playlist);
 
     // the saved playlists' names, A to Z whatever the case
     public static List<string> ListNames() => !Directory.Exists(SavedFolder) ? []

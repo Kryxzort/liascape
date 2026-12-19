@@ -306,8 +306,8 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
 53. [ ] **Multi-monitor management** (per-monitor wallpapers, user-facing; started): the player's output groups,
        "Don't use this screen" and programs on a group are built; the backend keeps screen setups (`screens.json`),
        matches the player's outputs to them, keeps their groups and applies a wallpaper on one screen (`/apply
-       {screen}`, most recent wins). Left: the plan's Tasks 7–13 — per-screen playlists,
-       per-screen settings live and which screens are heard (v1 "First screen" / "All screens", later a sound priority
+       {screen}`, most recent wins) or plays a playlist on one (`prog:<id>`, its own bar). Left: the plan's Tasks
+       8–13 — per-screen settings live and which screens are heard (v1 "First screen" / "All screens", later a sound priority
        list), `--screen` and the keybind reach, then the UI (status line out of the top bar, the top-bar screen
        carousel, the playlist bar and now playing per screen, the per-screen popover and arrangement). Design:
        `docs/superpowers/specs/2026-11-17-multi-monitor-design.md`; plan:

@@ -68,7 +68,8 @@ The semantics are the rule's; the player's `recipes/program/` runs them (`docs/p
 - **Load** (`BuildSpec` + `Load`): items in the playlist bar's order (the player shuffles), `defaults` =
   `LiascapePlayerMedia.DesiredGlobal`, each item's props = `DesiredItem` minus what equals the defaults, `skip` =
   `IsSkippedPath`, rotation from `EffectiveRotation`, `transition` from `TransitionService.Effective`, `key` =
-  `name:<saved name>` | `bar`, `while_parked` from `RotateWhileParked`.
+  `name:<saved name>` | `bar` (a screen's own: `bar:<id>`), `while_parked` from `RotateWhileParked`. `PlayerProgram` holds one
+  program's mirror and model (`All`, `For(id)`); its `outputs` go only into `create` (fixed there).
 - **Live edits** are coalescible sets diffed prev → now (`SetRotation`, `SetLimits`, …). Every resolver pass feeds
   the next B (`PushDefaults`, `PushItems`; nothing sent when nothing changed).
 - **Mirror:** `program.` events → `IsActive`, `CurrentPath`; seeded by `Sync` at serve start and after a restart,

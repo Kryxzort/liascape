@@ -788,6 +788,7 @@ public static class LiascapePlayerMedia
     {
         var conns = LiascapePlayerScreens.ConnectorsOf(id);
         if (conns.Count == 0 || (it?.Path ?? session) is not { } path) return;
+        if (PlayerProgram.For(id).Owns) return; // its own rotation owns what shows there (the player restores it)
         var shown = ShownOrIncoming(client, parked: false, conns);
         if (shown == null || shown.Contains(path) || (it == null && shown.Count > 0)) return;
         LiascapePlayerClient.Log($"liascape-player {why}: screen {id} shows {(shown.Count > 0 ? string.Join(", ", shown.Select(Path.GetFileName)) : "nothing")}"
@@ -1281,7 +1282,7 @@ public static class LiascapePlayerMedia
     }
 
     // A program (LiascapePlayerProgram) owns what shows from here: no backend switch to put back after a restart.
-    internal static void ForgetIntent() => _intent = null;
+    internal static void ForgetIntent(string target = "all") => SetIntent(target, null);
 
     private static string? SwitchCore(string path, AppSettings s, TransitionService.Config? tcfg, string target)
     {

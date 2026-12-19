@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
 using Liascape.Helpers;
@@ -16,12 +17,12 @@ public static class ScreenOps
     public static ScreensView View() => LiascapePlayerScreens.View();
 
     // `POST /screens/{id}`: `name` (1–40 characters, trimmed), `use` ("Don't use this screen" = false), `x` / `y` (the
-    // screen dragged in Liascape's arrangement). → null = saved and on the player, NoSuchScreen (404) or why not (400).
-    // Nothing is saved when any field is refused.
+    // screen dragged in Liascape's arrangement), `follow: true` (back on All). → null = saved and on the player,
+    // NoSuchScreen (404) or why not (400). Nothing is saved when any field is refused.
     public static string? Patch(string id, JsonElement body)
     {
         if (body.ValueKind != JsonValueKind.Object) return "the body is a JSON object";
-        string? name = null; bool? use = null; int? x = null, y = null;
+        string? name = null; bool? use = null, follow = null; int? x = null, y = null;
         foreach (var p in body.EnumerateObject())
         {
             switch (p.Name)
@@ -30,6 +31,11 @@ public static class ScreenOps
                     if (p.Value.ValueKind != JsonValueKind.String) return "name is a string";
                     name = p.Value.GetString()!.Trim();
                     if (name.Length is < 1 or > 40) return "A screen's name is 1 to 40 characters";
+                    break;
+                case "follow":
+                    if (p.Value.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return "follow is true or false";
+                    if (!p.Value.GetBoolean()) return "A screen gets its own wallpaper by applying or playing on it";
+                    follow = true;
                     break;
                 case "use":
                     if (p.Value.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return "use is true or false";
@@ -59,6 +65,7 @@ public static class ScreenOps
             if (y is int ny) { s.Y = ny; s.Arranged = true; }
         });
         if (refused != null) return refused;
+        if (follow == true) Follow(id);
         // the reply means it is on the player (a player that doesn't answer gets it at the next sync)
         LiascapePlayerScreens.Sync().Wait(TimeSpan.FromSeconds(3));
         LiascapePlayerScreens.Announce();
@@ -107,13 +114,49 @@ public static class ScreenOps
     // back to `all` on the next sync, queued ahead of whatever All plays next.
     public static void RejoinAll()
     {
-        bool changed = false;
+        var own = new List<string>();
         ScreensService.Update(f =>
         {
-            foreach (var s in f.Screens.Where(s => !s.Follow || s.Session != null)) { s.Follow = true; s.Session = null; changed = true; }
+            own.Clear();
+            foreach (var s in f.Screens.Where(s => !s.Follow || s.Session != null)) { s.Follow = true; s.Session = null; own.Add(s.Id); }
         });
         LiascapePlayerMedia.ForgetScreenIntent(null);
-        if (changed) _ = LiascapePlayerScreens.Sync();
+        foreach (var id in own) PlayerProgram.For(id).End(); // their rotations end before the groups change
+        if (own.Count > 0) _ = LiascapePlayerScreens.Sync();
+    }
+
+    // `/next` `/prev` `/random {screen}`: "all" → All's (a rotation's verb, else the library's next) while a screen follows
+    // it, and every connected screen of its own its own; a screen's id → that screen's only. Throws (409) when nothing
+    // can play. Guard: adapter IT § "screens: a playlist per screen"
+    public static string? Step(string target, string verb)
+    {
+        var connected = LiascapePlayerScreens.Connected;
+        if (target != "all")
+        {
+            if (OwnRefusal(target) is string refused) return refused;
+            if (ScreensService.Load().Screens.FirstOrDefault(s => s.Id == target) is { Follow: true }) target = "all"; // it shows All's
+            else { PlayerHelper.StepScreen(target, verb); return null; }
+        }
+        var f = ScreensService.Load();
+        bool follower = connected.Count == 0 || f.Screens.Any(s => s.Follow && connected.ContainsKey(s.Id));
+        if (follower)
+        {
+            if (verb == "next") PlayerHelper.NextWallpaper(); else if (verb == "prev") PlayerHelper.PreviousWallpaper(); else PlayerHelper.ApplyRandom();
+        }
+        foreach (var s in f.Screens.Where(s => !s.Follow && s.Use && connected.ContainsKey(s.Id))) PlayerHelper.StepScreen(s.Id, verb);
+        return null;
+    }
+
+    // `{follow: true}`: the screen shows All's again, its own wallpaper or rotation ends (the player shares a peer's picture
+    // or rejoins All's program). Only an apply or a play makes a screen own.
+    private static void Follow(string id)
+    {
+        ScreensService.Update(f =>
+        {
+            if (f.Screens.FirstOrDefault(s => s.Id == id) is { } s) { s.Follow = true; s.Session = null; }
+        });
+        PlayerProgram.For(id).End();
+        LiascapePlayerMedia.ForgetScreenIntent(id);
     }
 
     // `POST /screens/picked {id}`: the carousel's selection, "all" or a screen's id. → null, or why not (400).

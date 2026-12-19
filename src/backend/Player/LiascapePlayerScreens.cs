@@ -129,7 +129,7 @@ public static class LiascapePlayerScreens
         bool moved = sets > 0 || before.GroupOf.Count != groupOf.Count
             || groupOf.Any(kv => !before.GroupOf.TryGetValue(kv.Key, out var g) || g != kv.Value);
         if (reconcile && moved)
-            LiascapePlayerMedia.ReconcileScreens(client, f.Screens.Where(s => !s.Follow && s.Session is { Paths.Count: > 0 })
+            LiascapePlayerMedia.ReconcileScreens(client, f.Screens.Where(s => !s.Follow && s.Session is { Playlist: false, Paths.Count: > 0 })
                 .ToDictionary(s => s.Id, s => (string?)s.Session!.Paths[0], StringComparer.Ordinal));
         Announce();
     }
@@ -145,10 +145,11 @@ public static class LiascapePlayerScreens
         return used;
     }
 
+    // logged either way: a sync after a reconnect that sets nothing is how a test sees the groups survived
     private static void Set(LiascapePlayerClient client, string path, object value)
     {
-        if (client.TryCall("set", new Dictionary<string, object?> { ["path"] = path, ["value"] = value }, LiascapePlayerClient.QuickMs) == null)
-            LiascapePlayerClient.Log($"screens: set {path} = {value} not taken");
+        bool taken = client.TryCall("set", new Dictionary<string, object?> { ["path"] = path, ["value"] = value }, LiascapePlayerClient.QuickMs) != null;
+        LiascapePlayerClient.Log($"screens: set {path} = {value}{(taken ? "" : " not taken")}");
     }
 
     // "all" or a screen's id: the output group a connector is in, from the last sync ("all" for one not seen)

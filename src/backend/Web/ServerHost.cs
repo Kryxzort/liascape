@@ -862,24 +862,27 @@ public static class ServerHost
         });
 
         // ---- playlist ---------------------------------------------------------------------
-        app.MapGet("/playlist/state", () => Results.Json(PlaylistService.LoadCurrentState()));
+        // API: `?screen=<id>` = that screen's own bar (absent: All's)
+        app.MapGet("/playlist/state", (string? screen) => Results.Json(PlaylistService.LoadState(TargetOf(screen))));
         // PATCH semantics like /settings (JsonMerge): the UI posts the whole playlist bar; a partial body keeps the rest
-        app.MapPost("/playlist/state", (JsonElement body, HttpRequest req) =>
+        app.MapPost("/playlist/state", (JsonElement body, HttpRequest req, string? screen) =>
         {
             CustomPlaylist p;
-            try { p = JsonMerge.Over(PlaylistService.LoadCurrentState(), body); }
+            var target = TargetOf(screen);
+            try { p = JsonMerge.Over(PlaylistService.LoadState(target), body); }
             catch (JsonException e) { return Results.BadRequest(new { error = e.Message }); }
-            AppOps.SavePlaylistState(p);
+            AppOps.SavePlaylistState(p, target);
             // the saving page's id (X-Liascape-Client): it skips its own echo, every other page re-reads the playlist bar
-            EventBus.Broadcast("playlist-changed", new { client = req.Headers["X-Liascape-Client"].FirstOrDefault() });
+            EventBus.Broadcast("playlist-changed", new { client = req.Headers["X-Liascape-Client"].FirstOrDefault(), screen = target });
             return Results.Ok();
         });
         app.MapGet("/playlist/names", () => Results.Json(PlaylistService.ListNames()));
         // tray-changed: the tray's Playlists lists it (no page hears it: they read /playlist/names themselves)
         app.MapPost("/playlist/save", (SavePlaylistReq r) => { PlaylistService.Save(r.Name, r.Playlist); EventBus.Broadcast("tray-changed", new { }); return Results.Ok(); });
         app.MapPost("/playlist/load", (NameReq r) => Results.Json(PlaylistService.Load(r.Name)));
-        app.MapPost("/playlist/play", (PlayReq r) => Results.Json(new PlayAnswer(AppOps.PlayPlaylist(r.Paths, r.Settings ?? new()))));
-        app.MapPost("/playlist/play-from", (PlayFromReq r) => Results.Json(new PlayAnswer(AppOps.PlayFrom(r.Paths, r.StartIndex, r.Settings ?? new()))));
+        // API: `screen` = a screen's id (its own playlist) or "all"/absent
+        app.MapPost("/playlist/play", (PlayReq r) => Results.Json(new PlayAnswer(AppOps.PlayPlaylist(r.Paths, r.Settings ?? new(), target: TargetOf(r.Screen)))));
+        app.MapPost("/playlist/play-from", (PlayFromReq r) => Results.Json(new PlayAnswer(AppOps.PlayFrom(r.Paths, r.StartIndex, r.Settings ?? new(), TargetOf(r.Screen)))));
         // a saved playlist into the bar and played (the tray's Playlists, `liascape play-playlist <name>`): 409 {error} = it didn't
         app.MapPost("/playlist/play-named", (NameReq r) => AppOps.PlayNamedPlaylist(r.Name) is string err
             ? Results.Json(new { error = err }, statusCode: 409) : Results.Json(new { ok = true }));
@@ -1040,21 +1043,17 @@ public static class ServerHost
         // NOT ONE item is playable (all-scene library) the picker throws instead of handing Apply()
         // an unplayable path. Catch that domain exception here so it's a clear 409, never an
         // unhandled 500 (player-adapter.md § Scenes and loudness: never invent a new skip mechanism).
-        app.MapPost("/next", () =>
-        {
-            try { PlayerHelper.NextWallpaper(); return Results.Ok(); }
-            catch (InvalidOperationException e) { return Results.Conflict(new { error = e.Message }); }
-        });
-        app.MapPost("/prev", () =>
-        {
-            try { PlayerHelper.PreviousWallpaper(); return Results.Ok(); }
-            catch (InvalidOperationException e) { return Results.Conflict(new { error = e.Message }); }
-        });
-        app.MapPost("/random", () =>
-        {
-            try { PlayerHelper.ApplyRandom(); return Results.Ok(); }
-            catch (InvalidOperationException e) { return Results.Conflict(new { error = e.Message }); }
-        });
+        // API: `{screen}` = a screen's id (that screen only) or "all"/absent (All's and every screen of its own)
+        foreach (var (route, verb) in new[] { ("/next", "next"), ("/prev", "prev"), ("/random", "random") })
+            app.MapPost(route, async (HttpRequest req) =>
+            {
+                try
+                {
+                    return ScreenOps.Step(TargetOf(await ScreenOfBody(req)), verb) is string refused
+                        ? Results.Conflict(new { error = refused }) : Results.Ok();
+                }
+                catch (InvalidOperationException e) { return Results.Conflict(new { error = e.Message }); }
+            });
         app.MapPost("/pause", () => { PlayerHelper.TogglePause(); return Results.Ok(); });
         app.MapPost("/volume", (ValueReq r) =>
         {
@@ -1285,6 +1284,22 @@ public static class ServerHost
         });
     }
 
+    // a request's `screen`: absent or empty = "all"
+    private static string TargetOf(string? screen) => string.IsNullOrEmpty(screen) ? "all" : screen;
+
+    // `screen` of an optional JSON body (a bare POST has none)
+    private static async Task<string?> ScreenOfBody(HttpRequest req)
+    {
+        if (req.ContentLength is 0 or null && !req.Headers.TransferEncoding.Any()) return null;
+        try
+        {
+            using var doc = await JsonDocument.ParseAsync(req.Body);
+            return doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("screen", out var s)
+                && s.ValueKind == JsonValueKind.String ? s.GetString() : null;
+        }
+        catch (JsonException) { return null; }
+    }
+
     // ---- answers the UI reads (named so api-shapes lists them; the wire is what the fields' names say) ----
     // GET /current: what plays, for the UI's mark and the in-app background
     [ApiShape] public sealed record CurrentAnswer(string? Path, string? All, Dictionary<string, string?> Screens, string? SceneId,
@@ -1334,8 +1349,8 @@ public static class ServerHost
     [ApiShape] public record DownloadReq(int Source, WallpaperResult Result, bool Apply, bool OneOff = false);
     [ApiShape] public record SavePlaylistReq(string Name, CustomPlaylist Playlist);
     [ApiShape] public record NameReq(string Name);
-    [ApiShape] public record PlayReq(List<string> Paths, PlaylistSettings? Settings);
-    [ApiShape] public record PlayFromReq(List<string> Paths, int StartIndex, PlaylistSettings? Settings);
+    [ApiShape] public record PlayReq(List<string> Paths, PlaylistSettings? Settings, string? Screen = null);
+    [ApiShape] public record PlayFromReq(List<string> Paths, int StartIndex, PlaylistSettings? Settings, string? Screen = null);
     [ApiShape] public record ImportReq(string Path, string Title);
     [ApiShape] public record LinkReq(string? Url);
     [ApiShape] public record SceneLoudnessReq(List<string>? Paths = null, bool? Force = null);

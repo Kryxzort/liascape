@@ -3221,6 +3221,71 @@ waitfor 20000 restored && ok "/stop, the player quits, liascape restore → VIRT
   || bad "restore: V1 $(basename "$(on_out VIRTUAL-1)"), V2 $(basename "$(on_out VIRTUAL-2)") ($(tail -3 "$T/cli.log" | tr '\n' ' '))"
 backend_up backend-screens.log
 post /apply "{\"path\":\"$A\"}" >/dev/null; waitfor $WAIT both_show "$A" || bad "after: /apply a on All → V2 $(basename "$(on_out VIRTUAL-2)")"
+echo "== screens: a playlist per screen"
+# A screen of its own plays its own playlist: one program per output set (`prog:<id>` on `outs:<id>`, Player/PlayerProgram.cs)
+# beside All's `prog:main` on `outs:all`; a Play on All ends it, a crash brings both back (Review Focus 4).
+ALOG=$XDG_CACHE_HOME/liascape/liascape-player-adapter.log
+commits_of() { ctl logs '{"kind_prefix":"program.current","limit":10000}' | jq --arg id "$1" '[.events[] | select(.id==$id)] | length'; }
+prog_has() { ctl state | jq -e --arg id "$1" '[.programs[] | select(.id==$id)] | length == 1' >/dev/null; }
+prog_gone() { ! prog_has "$1"; }
+pl_play() {   # $1 = paths JSON, $2 = screen id ("" = All)
+  local scr=""; [ -n "$2" ] && scr=",\"screen\":\"$2\""
+  post /playlist/play "{\"paths\":$1,\"settings\":{\"overrideGlobalSettings\":true,\"switchWhenVideoEnds\":false,\"intervalSeconds\":2}$scr}" >/dev/null
+}
+post /apply "{\"path\":\"$A\"}" >/dev/null; waitfor $WAIT both_show "$A" || bad "precondition: /apply a on All → V2 $(basename "$(on_out VIRTUAL-2)")"
+S2=$(sid_on VIRTUAL-2); v1src=$(src_on VIRTUAL-1); bar0=$(curl -sf -m 5 "$U/playlist/state" | jq -c .videoPaths)
+P2=prog:$S2
+pl_play "[\"$Bc\",\"$C\"]" "$S2"
+waitfor $WAIT prog_has "$P2" || bad "/playlist/play on $S2: no $P2 ($(ctl state | jq -c '[.programs[].id]'))"
+[ "$(oget "$P2.outputs")" = "outs:$S2" ] && ok "/playlist/play on $S2 → $P2 on outs:$S2" || bad "$P2.outputs $(oget "$P2.outputs")"
+c0=$(commits_of "$P2"); sleep 5; c1=$(commits_of "$P2")
+[ $((c1 - c0)) -ge 2 ] && [ "$(src_on VIRTUAL-1)" = "$v1src" ] && [ "$(on_out VIRTUAL-1)" = "$A" ] \
+  && ok "$P2 switched $((c1 - c0)) times in 5 s; VIRTUAL-1 kept a, the same source" \
+  || bad "$P2: $((c1 - c0)) commits in 5 s; V1 $(basename "$(on_out VIRTUAL-1)") src $(src_on VIRTUAL-1) (was $v1src)"
+curl -sf -m 5 "$U/playlist/state?screen=$S2" | jq -e --arg b "$Bc" --arg c "$C" '.videoPaths == [$b, $c]' >/dev/null \
+  && [ "$(curl -sf -m 5 "$U/playlist/state" | jq -c .videoPaths)" = "$bar0" ] \
+  && ok "/playlist/state?screen=$S2 holds [b, c]; All's bar unchanged" \
+  || bad "playlist state: $S2's $(curl -sf -m 5 "$U/playlist/state?screen=$S2" | jq -c .videoPaths), All's $(curl -sf -m 5 "$U/playlist/state" | jq -c .videoPaths) (was $bar0)"
+# next on one screen moves only its program; next on All moves All (a single wallpaper: the library's next) and every own
+post /playlist/state?screen=$S2 "{\"settings\":{\"intervalSeconds\":600}}" >/dev/null; sleep 0.5   # still, so a commit is the verb's
+c0=$(commits_of "$P2"); post /next "{\"screen\":\"$S2\"}" >/dev/null
+moved() { [ "$(commits_of "$P2")" -gt "$c0" ]; }
+waitfor 3000 moved && [ "$(src_on VIRTUAL-1)" = "$v1src" ] && ok "/next on $S2 → only $P2 moved" \
+  || bad "/next on $S2: $P2 commits $(commits_of "$P2") (was $c0), V1 src $(src_on VIRTUAL-1) (was $v1src)"
+c0=$(commits_of "$P2"); post /next '{}' >/dev/null
+v1_moved() { [ "$(on_out VIRTUAL-1)" != "$A" ] && settled; }
+waitfor $WAIT v1_moved && waitfor 3000 moved && ok "/next on All → VIRTUAL-1 stepped the library ($(basename "$(on_out VIRTUAL-1)")) and $P2 moved" \
+  || bad "/next on All: V1 $(basename "$(on_out VIRTUAL-1)"), $P2 commits $(commits_of "$P2") (was $c0)"
+# a Play on All: every screen follows All again, the screen's program ends
+pl_play "[\"$A\",\"$D\"]" ""
+all_prog() { prog_gone "$P2" && prog_has prog:main && [ "$(oget out:VIRTUAL-2.group)" = all ] && [ "$(src_on VIRTUAL-2)" = "$(src_on VIRTUAL-1)" ]; }
+waitfor $WAIT all_prog && ok "/playlist/play on All → $P2 gone, out:VIRTUAL-2.group all, both outputs show prog:main's item" \
+  || bad "play on All: progs $(ctl state | jq -c '[.programs[].id]'), group $(oget out:VIRTUAL-2.group), V1 $(src_on VIRTUAL-1) V2 $(src_on VIRTUAL-2)"
+# two programs through a compositor crash: both back on their own outputs, no group set again (nothing differed)
+pl_play "[\"$Bc\",\"$C\"]" "$S2"; waitfor $WAIT prog_has "$P2" || bad "precondition: $P2 again"
+[ "$(oget prog:main.outputs)" = outs:all ] || bad "prog:main.outputs $(oget prog:main.outputs)"
+sleep 1; mark=$(wc -l < "$ALOG"); cp0=$(comp_pid); kill -9 "$cp0"
+back() { [ -n "$(comp_pid)" ] && [ "$(comp_pid)" != "$cp0" ] && prog_has prog:main && prog_has "$P2" && [ "$(oget out:VIRTUAL-2.group)" = "$S2" ]; }
+if waitfor 10000 back; then
+  sleep 2
+  tail -n +"$((mark + 1))" "$ALOG" | grep -q 'screens: set out:.*\.group' \
+    && bad "after the crash the adapter set a group again: $(tail -n +"$((mark + 1))" "$ALOG" | grep 'screens: set' | head -2 | tr '\n' ' ')" \
+    || ok "compositor crash with two programs → prog:main (outs:$(oget prog:main.outputs | cut -d: -f2)) and $P2 back, out:VIRTUAL-2.group $S2, no group set again"
+else bad "crash: pid $(comp_pid) (was $cp0), progs $(ctl state | jq -c '[.programs[].id]'), group $(oget out:VIRTUAL-2.group)"; fi
+# Follow All while it plays its own: its program ends, it shows All's
+post /screens/"$S2" '{"follow":true}' >/dev/null
+followed() { prog_gone "$P2" && [ "$(oget out:VIRTUAL-2.group)" = all ] && [ "$(src_on VIRTUAL-2)" = "$(src_on VIRTUAL-1)" ]; }
+waitfor $WAIT followed && ok "{follow: true} on $S2 → $P2 gone, VIRTUAL-2 shows VIRTUAL-1's picture" \
+  || bad "follow: progs $(ctl state | jq -c '[.programs[].id]'), V1 $(src_on VIRTUAL-1) V2 $(src_on VIRTUAL-2)"
+c=$(code_of "/screens/$S2" '{"follow":false}'); [ "$c" = 400 ] && ok "{follow: false} → 400" || bad "{follow: false} → $c"
+# restore: the screen's own playlist comes back
+pl_play "[\"$Bc\",\"$C\"]" "$S2"; waitfor $WAIT prog_has "$P2" || bad "precondition: $P2 once more"
+post /stop '{}' >/dev/null; waitfor $WAIT nothing_shown || bad "/stop left $(cur path)"
+backend_down; player_quit; restore_cli
+waitfor 20000 prog_has "$P2" && [ "$(oget "$P2.outputs")" = "outs:$S2" ] && ok "/stop, the player quits, liascape restore → $P2 back on outs:$S2" \
+  || bad "restore: progs $(ctl state | jq -c '[.programs[].id]') ($(tail -3 "$T/cli.log" | tr '\n' ' '))"
+backend_up backend-screens2.log
+post /apply "{\"path\":\"$A\"}" >/dev/null; waitfor $WAIT both_show "$A" || bad "after: /apply a on All → V2 $(basename "$(on_out VIRTUAL-2)")"
 stop_now
 setting '.GlobalTransitionEnabled = true'
 fi

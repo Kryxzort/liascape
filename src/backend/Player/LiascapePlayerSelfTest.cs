@@ -68,6 +68,19 @@ public static class LiascapePlayerSelfTest
         if (LiascapePlayerScreens.TargetOf(["out:VIRTUAL-9"], mixed) != "all") fails.Add("screens: an output not seen yet → all");
         if (LiascapePlayerScreens.Alias("s2") != "outs:s2" || LiascapePlayerScreens.Alias("all") != "outs:all")
             fails.Add("screens: Alias(s2) == outs:s2, Alias(all) == outs:all");
+        // one program per output set: All's on outs:all, a screen's on its own alias, events routed by their id
+        var s2 = PlayerProgram.For("s2");
+        if (PlayerProgram.All.Id != "prog:main" || PlayerProgram.All.Outputs != "outs:all" || PlayerProgram.For("all") != PlayerProgram.All)
+            fails.Add("programs: All = prog:main on outs:all");
+        if (s2.Id != "prog:s2" || s2.Outputs != "outs:s2" || s2.Target != "s2" || PlayerProgram.For("s2") != s2)
+            fails.Add("programs: For(s2) = prog:s2 on outs:s2, one instance");
+        var ev = JsonSerializer.SerializeToElement(new { id = "prog:s2" });
+        var evMain = JsonSerializer.SerializeToElement(new { id = "prog:main" });
+        if (PlayerProgram.OfEvent(ev) != s2 || PlayerProgram.OfEvent(evMain) != PlayerProgram.All
+            || PlayerProgram.OfEvent(JsonSerializer.SerializeToElement(new { id = "src3" })) != null)
+            fails.Add("programs: an event goes to the program its id names");
+        if (LiascapePlayerProgram.KeyOf(null, "s2") != "bar:s2" || LiascapePlayerProgram.KeyOf(" X ", "s2") != "name:X" || LiascapePlayerProgram.KeyOf(null) != "bar")
+            fails.Add("programs: KeyOf — a screen's own bar is bar:<id>, a saved name the same on every screen");
     }
 
     // ---- screens: which setup a seen monitor is, its serial and default name, a file's bounds ----------------------------
