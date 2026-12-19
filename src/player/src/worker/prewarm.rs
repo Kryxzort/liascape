@@ -31,6 +31,8 @@
 use std::collections::{HashSet, VecDeque};
 use std::io::Read;
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
@@ -196,35 +198,67 @@ pub fn discharging(dir: &std::path::Path) -> bool {
 }
 
 /// Whether the machine runs on its battery: [`discharging`] under [`POWER_SUPPLY_DIR_ENV`]
-/// (else `/sys/class/power_supply`), read again at most every [`Battery::EVERY`] since the pool
-/// looks each sync. A prewarm on battery would spend the charge on work the user never asked for.
-/// Guards: units `on_battery_none_starts_until_mains`, `discharging_reads_the_power_supplies`,
-/// `a_peripherals_battery_is_not_the_machines`.
+/// (else `/sys/class/power_supply`), read every [`Battery::EVERY`] by a thread of its own that
+/// publishes the answer in an atomic. A power-supply read can block in the kernel (the ACPI
+/// battery driver waits on firmware and a mutex) and the pool looks each runtime-loop sync, so
+/// [`Battery::on`] only loads what was published; it never touches sysfs. Until the first
+/// reading it answers "on battery": prewarming is speculative work, so an unknown power state
+/// holds it (a moment, or for as long as a stuck read lasts) rather than spend a battery's
+/// charge on work the user never asked for. The thread stops when the `Battery` is dropped (it
+/// is not joined: a read stuck in the kernel must not hold the owner up).
+/// Guards: units `battery_on_never_waits_for_a_blocked_read`,
+/// `battery_follows_the_supply_and_stops_with_its_owner`, `on_battery_none_starts_until_mains`,
+/// `discharging_reads_the_power_supplies`, `a_peripherals_battery_is_not_the_machines`.
 pub struct Battery {
-    dir: std::path::PathBuf,
-    read: Option<(Instant, bool)>,
+    published: Arc<AtomicU8>,
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::Thread>,
 }
 
 impl Battery {
     const EVERY: Duration = Duration::from_secs(5);
+    const UNREAD: u8 = 0;
+    const MAINS: u8 = 1;
+    const BATTERY: u8 = 2;
 
     pub fn from_env() -> Battery {
-        Battery {
-            dir: std::env::var_os(POWER_SUPPLY_DIR_ENV)
-                .map(Into::into)
-                .unwrap_or_else(|| "/sys/class/power_supply".into()),
-            read: None,
-        }
+        let dir: std::path::PathBuf = std::env::var_os(POWER_SUPPLY_DIR_ENV)
+            .map(Into::into)
+            .unwrap_or_else(|| "/sys/class/power_supply".into());
+        Battery::with_reader(Self::EVERY, move || discharging(&dir))
     }
 
-    pub fn on(&mut self, now: Instant) -> bool {
-        match self.read {
-            Some((at, on)) if now.saturating_duration_since(at) < Self::EVERY => on,
-            _ => {
-                let on = discharging(&self.dir);
-                self.read = Some((now, on));
-                on
-            }
+    /// `reader` runs on a thread of its own, now and then every `every`.
+    fn with_reader(every: Duration, reader: impl Fn() -> bool + Send + 'static) -> Battery {
+        let published = Arc::new(AtomicU8::new(Self::UNREAD));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (out, quit) = (published.clone(), stop.clone());
+        // No thread (spawn failed): the reading stays unread, which holds prewarms.
+        let thread = std::thread::Builder::new()
+            .name("lia-battery".into())
+            .spawn(move || {
+                while !quit.load(Ordering::Acquire) {
+                    let on = reader();
+                    out.store(if on { Self::BATTERY } else { Self::MAINS }, Ordering::Release);
+                    std::thread::park_timeout(every);
+                }
+            })
+            .ok()
+            .map(|h| h.thread().clone());
+        Battery { published, stop, thread }
+    }
+
+    /// The last reading (on battery before the first), never a read of its own.
+    pub fn on(&self) -> bool {
+        self.published.load(Ordering::Acquire) != Self::MAINS
+    }
+}
+
+impl Drop for Battery {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(t) = &self.thread {
+            t.unpark();
         }
     }
 }
@@ -747,6 +781,54 @@ mod tests {
         want.vram_for = Some("/b".into());
         p.maintain(&want, now);
         assert_eq!(p.stats.failed, 1, "on mains the queue goes on");
+    }
+
+    /// A power-supply read can block in the kernel (the ACPI battery driver waits on firmware
+    /// and a mutex): `Battery::on` runs on the runtime loop, so it never reads, it returns what
+    /// a background thread last published. Until the first reading it holds (on battery), the
+    /// cautious side of a speculative job; the reading lands later.
+    #[test]
+    fn battery_on_never_waits_for_a_blocked_read() {
+        let b = Battery::with_reader(Duration::from_millis(50), || {
+            std::thread::sleep(Duration::from_secs(2));
+            false
+        });
+        let t = Instant::now();
+        assert!(b.on(), "no reading yet: hold");
+        assert!(t.elapsed() < Duration::from_millis(200), "on() waited for the read: {:?}", t.elapsed());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while b.on() {
+            assert!(Instant::now() < deadline, "the reading never arrived");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// The reading is taken again every period, so a machine plugged in or unplugged is noticed.
+    #[test]
+    fn battery_follows_the_supply_and_stops_with_its_owner() {
+        use std::sync::atomic::AtomicUsize;
+        let on_battery = Arc::new(AtomicBool::new(true));
+        let reads = Arc::new(AtomicUsize::new(0));
+        let (flag, count) = (on_battery.clone(), reads.clone());
+        let b = Battery::with_reader(Duration::from_millis(10), move || {
+            count.fetch_add(1, Ordering::SeqCst);
+            flag.load(Ordering::SeqCst)
+        });
+        let wait_for = |b: &Battery, want: bool| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while b.on() != want {
+                assert!(Instant::now() < deadline, "never read {want}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        wait_for(&b, true);
+        on_battery.store(false, Ordering::SeqCst);
+        wait_for(&b, false);
+        drop(b);
+        std::thread::sleep(Duration::from_millis(100));
+        let after_drop = reads.load(Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(150));
+        assert_eq!(reads.load(Ordering::SeqCst), after_drop, "the reader thread outlived its Battery");
     }
 
     /// A power supply of type `Battery` whose status is `Discharging` is the battery; a charging

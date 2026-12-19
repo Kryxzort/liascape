@@ -516,7 +516,7 @@ impl SourceHost {
             },
             vram_for: self.prewarm_vram.1.clone(),
             paused: self.player_paused,
-            battery: self.battery.on(now),
+            battery: self.battery.on(),
         };
         self.prewarm.maintain(&want, now);
     }
