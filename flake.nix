@@ -351,8 +351,11 @@
         # Guard: scripts/test-sccache-tmpdir.sh
         RUSTC_WRAPPER = "${pkgs.writeShellScript "liascape-sccache" ''
           d=/tmp/liascape-sccache-$(${pkgs.coreutils}/bin/id -u)
-          [ -d "$d" ] || ${pkgs.coreutils}/bin/mkdir -p -m 700 "$d"
-          TMPDIR=$d exec ${pkgs.sccache}/bin/sccache "$@"
+          [ -d "$d" ] || ${pkgs.coreutils}/bin/mkdir -m 700 "$d" 2>/dev/null
+          # not under $HOME (a suite's private HOME is deleted too); a folder another user made, or a link, is never
+          # used: sccache then keeps the caller's TMPDIR
+          if [ -d "$d" ] && [ ! -L "$d" ] && [ -O "$d" ]; then export TMPDIR=$d; fi
+          exec ${pkgs.sccache}/bin/sccache "$@"
         ''}";
         # mold links several times faster than the default linker; dev shell only (the package build keeps the default)
         CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-C link-arg=-fuse-ld=mold";
