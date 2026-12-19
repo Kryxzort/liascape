@@ -422,7 +422,7 @@ if [ -z "$SHARD" ] && { [ "$JOBS" -gt 1 ] || [ -n "$PLAN" ]; }; then
   SEEN=(); for n in $(seq 0 $((NU - 1))); do SEEN[$n]=0; done
   flush() {
     for n in "${!PIDS[@]}"; do
-      local k; k=$(wc -l <"$OUTROOT/shard-$n.log" 2>/dev/null || echo 0)
+      local k; k=$(wc -l 2>/dev/null <"$OUTROOT/shard-$n.log" || echo 0)
       [ "$k" -gt "${SEEN[$n]}" ] && sed -n "$((SEEN[$n] + 1)),${k}p" "$OUTROOT/shard-$n.log" | sed "s|^|[$n] |"
       SEEN[$n]=$k
     done
@@ -436,7 +436,7 @@ if [ -z "$SHARD" ] && { [ "$JOBS" -gt 1 ] || [ -n "$PLAN" ]; }; then
     for n in "${!PIDS[@]}"; do
       [ -n "${URC[$n]:-}" ] && continue
       if ! kill -0 "${PIDS[$n]}" 2>/dev/null; then wait "${PIDS[$n]}"; URC[$n]=$?; continue; fi
-      CUT_AT[$n]="$(wc -l <"$OUTROOT/shard-$n.log" 2>/dev/null || echo 0) $(wc -l <"$OUTROOT/shard-$n/cells.jsonl" 2>/dev/null || echo 0)"
+      CUT_AT[$n]="$(wc -l 2>/dev/null <"$OUTROOT/shard-$n.log" || echo 0) $(wc -l 2>/dev/null <"$OUTROOT/shard-$n/cells.jsonl" || echo 0)"
       kill -TERM -- "-${PIDS[$n]}" 2>/dev/null
     done
     for n in "${!CUT_AT[@]}"; do
@@ -466,7 +466,8 @@ if [ -z "$SHARD" ] && { [ "$JOBS" -gt 1 ] || [ -n "$PLAN" ]; }; then
     sleep 3
   done
   flush
-  rcs=""; for n in $(seq 0 $((NU - 1))); do rcs="$rcs ${URC[$n]}"; done
+  # a unit the budget never started has no exit code: "-" (never "0", so it can't read as a pass). Guard: test-matrix-watchdog unstarted
+  rcs=""; for n in $(seq 0 $((NU - 1))); do rcs="$rcs ${URC[$n]:--}"; done
   done_in() { echo "== done in $(( ($(date +%s) - T0) / 60 ))m$(( ($(date +%s) - T0) % 60 ))s ($NU stack(s), exit codes:$rcs)"; }
   if [ $MODE = FUZZ ]; then
     cat "$OUTROOT"/shard-*/fuzz.jsonl >"$OUTROOT/fuzz.jsonl" 2>/dev/null

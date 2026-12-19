@@ -12,6 +12,8 @@
 #   budget:  a --plan of two entries (mx:passA; mx:hang, the cell limit out of reach) on 2 stacks with --budget 200 → the
 #            first is judged as ever, the second cut (`=== CUT`, no failure: what the hung cell records on its way out
 #            doesn't count), the run passes soon after the budget (scripts/land-agent.sh's day landing)
+#   unstarted: the same plan the other way round (mx:hang; mx:passA) on one stack → the budget runs out before the second
+#            starts: both cut, no error of the runner's own (an unset exit code, a missing cells.jsonl), the run passes
 # After each: the run's lock is free and no process of its stacks is left. The runs take a lock file of their own (this
 # script holds the machine's), so "free" is checked on theirs.
 # Usage: bash scripts/test-matrix-watchdog.sh [--no-build] [<case>…] (default every case)   Needs what test-ui-matrix.sh needs (the devShell).
@@ -21,7 +23,7 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 . "$ROOT/scripts/test-tmp.sh"
 . "$ROOT/scripts/test-lock.sh" # one heavy test run at a time on this machine
 BUILD=1; [ "${1:-}" = --no-build ] && { BUILD=0; shift; }
-CASES=" ${*:-hang ceiling term kill budget} "
+CASES=" ${*:-hang ceiling term kill budget unstarted} "
 want() { [[ "$CASES" = *" $1 "* ]]; }
 T=$(lp_tmp_make liascape-mxwd)
 RUNPID=""
@@ -146,6 +148,19 @@ check "budget: the hung entry is cut, with no failure of it" "$(awk '/^=== CUT p
 check "budget: the run's line counts it" "$(grep -q '^PLAN entries=2 failed=0 cut=1$' "$L"; echo $?)"
 check "budget: the lock is free within 2 s" "$(lock_free budget; echo $?)"
 check "budget: nothing of its stacks is left" "$(no_leftovers budget 10; echo $?)" "$(leftovers budget | head -3 | tr '\n' ';')"
+fi
+
+if want unstarted; then
+echo "== unstarted: a plan of mx:hang and mx:passA on one stack, --budget 200: the second never starts"
+mkdir -p "$T/unstarted"; printf '%s\n' 'probe-matrix.js - ^idle × mx:hang$' 'probe-matrix.js - ^idle × mx:passA$' > "$T/unstarted/plan.txt"
+start_run unstarted LIASCAPE_MATRIX_CELL_LIMIT=900 -- --jobs 1 --plan "$T/unstarted/plan.txt" --budget 200
+end_run 1200   # the lock may first hold the run for a hot drive (not counted in its budget)
+L=$T/unstarted/run.log
+check "unstarted: it passed (exit $RC): entries the budget cut or never started are no failure" "$([ "$RC" = 0 ]; echo $?)"
+check "unstarted: it says one entry was never started" "$(grep -q "^== the cells' budget of 200 s is spent: stopping 1 stack(s), 1 not started$" "$L"; echo $?)"
+check "unstarted: the runner itself raised no error (unset exit code, missing file)" "$(! grep -qE 'unbound variable|No such file or directory' "$L"; echo $?)" "$(grep -E 'unbound variable|No such file or directory' "$L" | head -2 | tr '\n' ';')"
+check "unstarted: the run's line counts both cut" "$(grep -q '^PLAN entries=2 failed=0 cut=2$' "$L"; echo $?)"
+check "unstarted: the lock is free within 2 s" "$(lock_free unstarted; echo $?)"
 fi
 
 echo "RESULT pass=$pass fail=$fail"
