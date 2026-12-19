@@ -511,12 +511,48 @@ public static class AppOps
     public static string? RunAction(string action) => RunAction(action, out _);
 
     // null = done, else why it couldn't be done; `info` = what a done action has to say (the CLI prints it, the UI shows it)
-    public static string? RunAction(string action, out string? info)
+    public static string? RunAction(string action, out string? info) => RunAction(action, null, out info);
+
+    // `screen`: `--screen` (a name, connector, id or "all"); null = the keybind reach (ScreenTarget.Resolve). Only the
+    // playback commands take one. Guard: adapter IT § "screens: --screen and the keybind reach"
+    public static string? RunAction(string action, string? screen, out string? info)
     {
         info = null;
         if (!ActionTable.TryGetValue(action, out var run)) return $"unknown action (one of: {string.Join(", ", Actions)})";
-        try { info = run(); return null; }
+        try
+        {
+            if (!ScreenTarget.Commands.Contains(action))
+            {
+                if (screen != null) return ScreenTarget.OnlyThese(action);
+                info = run();
+                return null;
+            }
+            var (target, why) = ScreenTarget.Resolve(screen);
+            if (why != null) return why;
+            if (action == "toggle-loop-current")
+            {
+                if (target == "all" || ScreensService.Load().Screens.FirstOrDefault(s => s.Id == target) is { Follow: true }) { info = run(); return null; }
+                return LoopCurrentOn(target!, out info);
+            }
+            // every screen of its own steps too on All (ScreenOps.Step)
+            return ScreenOps.Step(target!, action == "previous" ? "prev" : action);
+        }
         catch (InvalidOperationException e) { return e.Message; }
+    }
+
+    // toggle-loop-current on a screen of its own: its rotation (`prog:<id>`) stays on what it plays, or moves on again
+    private static string? LoopCurrentOn(string id, out string? info)
+    {
+        info = null;
+        var prog = PlayerProgram.For(id);
+        var name = ScreensService.Load().Screens.FirstOrDefault(s => s.Id == id)?.Name ?? id;
+        if (!prog.IsActive) return $"no playlist is rotating on {name} — its wallpaper already stays on screen";
+        if (prog.ToggleKeep() is not bool keep) return "the player didn't answer — nothing changed";
+        var path = prog.CurrentPath;
+        string title = path == null ? "" : LibraryService.LoadAll().FirstOrDefault(i => i.VideoPath == path)?.Title ?? Path.GetFileNameWithoutExtension(path.TrimEnd('/'));
+        info = keep ? $"Looping {title} on {name}. Its playlist stays on it until you toggle the loop again." : $"{name}'s playlist moves on again from {title}";
+        EventBus.Broadcast("toggle-loop-current", new { keep, path, message = info, screen = id });
+        return null;
     }
 
     // `liascape toggle-loop-current` (a keybind to loop the current wallpaper indefinitely): toggles "keep

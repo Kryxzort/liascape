@@ -308,7 +308,7 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        matches the player's outputs to them, keeps their groups and applies a wallpaper on one screen (`/apply
        {screen}`, most recent wins) or plays a playlist on one (`prog:<id>`, its own bar), each screen's volume,
        mute, speed, frame-rate cap, fit and "Allow scenes" live, the sound rule ("First screen" / "All screens") and
-       "Scene frame rate" (`sceneFps`). Left: the plan's Tasks 9–13 — `--screen` and the keybind reach, then the UI
+       "Scene frame rate" (`sceneFps`), `--screen` and the keybind reach. Left: the plan's UI Tasks 10–13
        (status line out of the top bar, the top-bar screen carousel, the playlist bar and now playing per screen, the
        per-screen popover and arrangement; Settings' per-monitor scene fps rows give way to "Scene frame rate": until
        then a `SceneMonitors` entry still sets its output's over it), later a sound priority list. Design:

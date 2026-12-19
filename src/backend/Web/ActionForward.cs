@@ -20,8 +20,9 @@ namespace Liascape.Web;
 public static class ActionForward
 {
     // true = a backend took it (`code`/`message` = its outcome); false = none answered → run it here
-    public static bool TryForward(string action, out int code, out string? message) =>
-        TryPost("/action", new { name = action }, action, out code, out message);
+    // `screen`: `--screen`'s value (null: the backend applies the keybind reach, so a forwarded press and a local run agree)
+    public static bool TryForward(string action, string? screen, out int code, out string? message) =>
+        TryPost("/action", new { name = action, screen }, action, out code, out message);
 
     // the same for a command with an argument (`liascape apply <path>` → POST /apply, `liascape play-playlist <name>` →
     // POST /playlist/play-named): `route` and its JSON body

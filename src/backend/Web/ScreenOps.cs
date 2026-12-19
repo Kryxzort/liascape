@@ -262,3 +262,38 @@ public static class ScreenOps
         return null;
     }
 }
+
+// `--screen` and the keybind reach: which target a playback command acts on.
+// Guard: player-selftest ScreenTargetResolveAssertions, adapter IT § "screens: --screen and the keybind reach"
+public static class ScreenTarget
+{
+    // the commands that act on one screen; every other one acts on every screen
+    public static readonly IReadOnlySet<string> Commands = new HashSet<string> { "next", "previous", "random", "toggle-loop-current" };
+
+    public static string OnlyThese(string command) =>
+        $"--screen works with next, previous, random and toggle-loop-current; {command} acts on every screen";
+
+    // `arg` null = the reach rule (Settings → the All popover's "Keybinds act on": every screen, or the one picked in the
+    // carousel while it is connected and in use); "all"; else a connected screen in use by its id, name (any case) or
+    // connector. → (target, null) or (null, why).
+    public static (string? Target, string? Error) Resolve(string? arg, ScreensFile f, IReadOnlyCollection<string> connectedIds)
+    {
+        bool Live(ScreenSetup s) => s.Use && connectedIds.Contains(s.Id);
+        if (arg == null)
+            return (f.Keybinds == "picked" && f.Screens.FirstOrDefault(s => s.Id == f.Picked) is { } p && Live(p) ? p.Id : "all", null);
+        var a = arg.Trim();
+        if (string.Equals(a, "all", StringComparison.OrdinalIgnoreCase)) return ("all", null);
+        var on = ScreenIdentity.InOrder(f.Screens.Where(Live));
+        if ((on.FirstOrDefault(s => s.Id == a) ?? on.FirstOrDefault(s => string.Equals(s.Name, a, StringComparison.OrdinalIgnoreCase))
+            ?? on.FirstOrDefault(s => s.Connector == a)) is { } hit)
+            return (hit.Id, null);
+        return (null, $"no screen \"{a}\" (screens: {string.Join(", ", on.Select(s => $"{s.Name} ({s.Connector})"))})");
+    }
+
+    // the same against the screens as they are now
+    public static (string? Target, string? Error) Resolve(string? arg)
+    {
+        LiascapePlayerScreens.EnsureSeen();
+        return Resolve(arg, ScreensService.Load(), LiascapePlayerScreens.Connected.Keys.ToList());
+    }
+}

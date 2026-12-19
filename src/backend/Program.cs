@@ -29,6 +29,8 @@ sealed class Program
           ctl <verb> ['<json>']     the running player's control socket (state, logs, probe, …)
           serve                     the app's backend (the app starts it itself)
 
+          --screen <name|connector|all>   next / previous / random / toggle-loop-current on one screen (default: Settings → the All popover's "Keybinds act on")
+
         The keybind commands go to the running app when one is open, else they run here.
         """;
 
@@ -129,6 +131,22 @@ sealed class Program
                 return;
         }
 
+        // `--screen <name|connector|all>`: a playback command on one screen; taken out before the command's words are read
+        string? screen = null;
+        if (Array.IndexOf(args, "--screen") is var si && si >= 0)
+        {
+            if (si + 1 >= args.Length) { Console.Error.WriteLine("liascape: --screen needs a screen's name, its connector or all"); Environment.ExitCode = 2; return; }
+            screen = args[si + 1];
+            args = args.Where((_, i) => i != si && i != si + 1).ToArray();
+            var command = string.Join("-", args);
+            if (!Liascape.Web.ScreenTarget.Commands.Contains(command))
+            {
+                Console.Error.WriteLine($"liascape: {Liascape.Web.ScreenTarget.OnlyThese(string.Join(" ", args))}");
+                Environment.ExitCode = 2;
+                return;
+            }
+        }
+
         // A command with one argument (the tray's Recent and Playlists while no backend runs, the quick switcher's Enter,
         // which may name the saved playlist it was picked in as a second): handed to a running backend's route like an
         // action, run here only when none answers
@@ -171,7 +189,7 @@ sealed class Program
         // A running app backend owns the session: hand the action to it, so it acts on its own state
         // (history, timer, mute) and the UI hears about the switch. Run here only when none answers.
         var tFwd = DateTime.Now;
-        if (Liascape.Web.ActionForward.TryForward(action, out var code, out var message))
+        if (Liascape.Web.ActionForward.TryForward(action, screen, out var code, out var message))
         {
             var start = System.Diagnostics.Process.GetCurrentProcess().StartTime;
             if ((DateTime.Now - start).TotalMilliseconds > 1500) // a keybind should feel instant
@@ -180,7 +198,7 @@ sealed class Program
             Environment.ExitCode = code;
             return;
         }
-        if (Liascape.Web.AppOps.RunAction(action, out var said) is string err)
+        if (Liascape.Web.AppOps.RunAction(action, screen, out var said) is string err)
         {
             Console.Error.WriteLine($"liascape {name}: {err}");
             Environment.ExitCode = 1;

@@ -3353,6 +3353,40 @@ scn_skip() { [ "$(ctl get '{"path":"prog:main.items"}' | jq -r --arg p "$SCN" '.
 waitfor $WAIT scn_skip true && ok "prog:main's scene item skipped while blocked" || bad "blocked: the scene's skip $(ctl get '{"path":"prog:main.items"}' | jq -c '[.value[]? | {path, skip}]')"
 post /screens/"$S1" '{"allowScenes":true}' >/dev/null
 waitfor 3000 scn_skip false && ok "{allowScenes: true} → its skip false again" || bad "unblocked: skip $(ctl get '{"path":"prog:main.items"}' | jq -c '[.value[]? | {path, skip}]')"
+echo "== screens: --screen and the keybind reach"
+# `liascape next|previous|random|toggle-loop-current --screen <name|connector|all>` acts on that screen; without it the
+# keybind reach decides (`/screens/all {keybinds}`: every screen, or the picked one). Web/ScreenOps.cs ScreenTarget, Program.cs.
+P2=prog:$S2
+pl_play "[\"$A\",\"$D\"]" ""; waitfor $WAIT prog_has prog:main || bad "precondition: prog:main"
+pl_play "[\"$Bc\",\"$C\"]" "$S2"; waitfor $WAIT prog_has "$P2" || bad "precondition: $P2"
+# still, so a commit is the command's
+post /playlist/state '{"settings":{"intervalSeconds":600}}' >/dev/null
+post "/playlist/state?screen=$S2" '{"settings":{"intervalSeconds":600}}' >/dev/null; sleep 1
+step_moves() {   # $1 = label, $2 / $3 = prog:main / $P2 should move (1 / 0), the rest = the command
+  local label=$1 wm=$2 w2=$3; shift 3
+  m0=$(commits_of prog:main); p0=$(commits_of "$P2")
+  "$@"
+  moved_as() { [ "$(( $(commits_of prog:main) > m0 ))" = "$wm" ] && [ "$(( $(commits_of "$P2") > p0 ))" = "$w2" ]; }
+  if waitfor 5000 moved_as && sleep 1 && moved_as; then ok "$label"
+  else bad "$label: prog:main $(commits_of prog:main) commits (was $m0), $P2 $(commits_of "$P2") (was $p0) — $(tail -2 "$T/cli.log" | tr '\n' ' ')"; fi
+}
+scli() { LIASCAPE_PLAYER_BIN=$HB/liascape-player cli "$@"; }
+step_moves "liascape next --screen $S2 → only $P2 moved" 0 1 scli next --screen "$S2"
+step_moves "liascape next --screen VIRTUAL-1 → only All's prog:main moved" 1 0 scli next --screen VIRTUAL-1
+scli next --screen nope; rc=$?
+[ "$rc" = 1 ] && tail -1 "$T/cli.log" | grep -q 'no screen "nope" (screens: ' && ok "--screen nope → exit 1, $(tail -1 "$T/cli.log")" \
+  || bad "--screen nope → exit $rc, $(tail -1 "$T/cli.log")"
+scli toggle-pause --screen "$S2"; rc=$?
+[ "$rc" = 2 ] && tail -1 "$T/cli.log" | grep -q 'toggle-pause acts on every screen' && ok "toggle-pause --screen → exit 2, $(tail -1 "$T/cli.log")" \
+  || bad "toggle-pause --screen → exit $rc, $(tail -1 "$T/cli.log")"
+post /screens/all '{"keybinds":"picked"}' >/dev/null; post /screens/picked "{\"id\":\"$S2\"}" >/dev/null
+step_moves "keybinds act on the picked screen ($S2): bare liascape next → only $P2 moved" 0 1 scli next
+post /screens/all '{"keybinds":"all"}' >/dev/null
+step_moves "keybinds act on every screen: bare liascape next → prog:main and $P2 moved" 1 1 scli next
+# with the app closed the command runs here, and agrees
+backend_down
+step_moves "no backend: liascape next --screen $S2 → only $P2 moved" 0 1 scli next --screen "$S2"
+backend_up backend-screens3.log
 stop_now
 setting '.GlobalTransitionEnabled = true'
 fi

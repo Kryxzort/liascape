@@ -62,6 +62,7 @@ paths:
 
 ## CLI forwarding (`Web/ActionForward.cs`)
 - `liascape <action>` is one request a press: `serve.port` → `POST /action` with the token, sent by `scripts/liascape` itself (bash's `/dev/tcp`, before any .NET starts) and by `ActionForward` for the rest (`apply <path>`, a run without the launcher). It runs locally only when no backend took it: nothing listens, or the answer has no `X-Liascape-Backend` (every backend answer carries it, `ApiSecurity.Guard`); once a backend answered, or may have, it never runs again here (a 409 / 500 / a cut or missing answer is reported). The launcher sends only its `KEYBINDS` (= `AppOps.Actions`): `kill` and `restore` never wait on a running app. Never put a `/health` or any other round trip in front of it. Guard: `scripts/test-keybind-forward.sh`.
+- `--screen <name|connector|all>` (only `next`, `previous`, `random`, `toggle-loop-current`; any other command exits 2) is taken out of the words before they are joined and goes as `/action {name, screen}`; without it the backend applies the keybind reach (`/screens/all {keybinds}`, `Web/ScreenOps.cs` `ScreenTarget.Resolve`), so a forwarded press and a local run agree. Guard: adapter IT § "screens: --screen and the keybind reach".
 
 ## WebSocket events (`Web/EventBus.cs`, `/events`)
 - Serialize sends per socket (concurrent `SendAsync` throws).

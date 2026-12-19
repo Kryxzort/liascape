@@ -1033,10 +1033,10 @@ public static class ServerHost
         app.MapPost("/stop", () => { PlayerHelper.Stop(); return Results.Ok(); });
         // `liascape <action>` (keybinds) forwarded by the one-shot CLI process (ActionForward): run here, on
         // this backend's own session state, so the UI hears about it. 409 {error} = couldn't run.
-        app.MapPost("/action", (NameReq r, HttpRequest req) =>
+        app.MapPost("/action", (ActionReq r, HttpRequest req) =>
         {
             var sw = System.Diagnostics.Stopwatch.StartNew();
-            var err = AppOps.RunAction(r.Name, out var info);
+            var err = AppOps.RunAction(r.Name, r.Screen, out var info);
             if (sw.ElapsedMilliseconds > 500) Console.WriteLine($"/action {r.Name}: {sw.ElapsedMilliseconds} ms");
             int status = err is null ? 200 : AppOps.Actions.Contains(r.Name) ? 409 : 400;
             // scripts/liascape's bash forward asks for the line it prints, with nothing to parse
@@ -1355,6 +1355,8 @@ public static class ServerHost
     [ApiShape] public record DownloadReq(int Source, WallpaperResult Result, bool Apply, bool OneOff = false);
     [ApiShape] public record SavePlaylistReq(string Name, CustomPlaylist Playlist);
     [ApiShape] public record NameReq(string Name);
+    // `screen`: a playback command on one screen (`--screen`); absent = the keybind reach
+    [ApiShape] public record ActionReq(string Name, string? Screen = null);
     [ApiShape] public record PlayReq(List<string> Paths, PlaylistSettings? Settings, string? Screen = null);
     [ApiShape] public record PlayFromReq(List<string> Paths, int StartIndex, PlaylistSettings? Settings, string? Screen = null);
     [ApiShape] public record ImportReq(string Path, string Title);

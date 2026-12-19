@@ -39,6 +39,7 @@ public static class LiascapePlayerSelfTest
             ScreenIdentityAssertions(fails);
             ScreenTargetAssertions(fails);
             ScreenLevelAssertions(fails);
+            ScreenTargetResolveAssertions(fails);
             OutboxAckAssertions(fails);
             StaleThroughWrapperAssertions(fails);
             BinaryResolutionAssertions(fails);
@@ -59,6 +60,33 @@ public static class LiascapePlayerSelfTest
     }
 
     // ---- screens: the target a switch on some outputs was for, a target's player alias ---------------------------------
+    // `--screen` and the keybind reach (Web/ScreenOps.cs ScreenTarget.Resolve)
+    private static void ScreenTargetResolveAssertions(List<string> fails)
+    {
+        var f = new ScreensFile
+        {
+            Screens =
+            [
+                new ScreenSetup { Id = "s1", Name = "Left", Connector = "VIRTUAL-1" },
+                new ScreenSetup { Id = "s2", Name = "Right", Connector = "VIRTUAL-2", X = 1920 },
+            ],
+        };
+        string[] both = ["s1", "s2"];
+        void Want(string what, (string? T, string? E) got, string? target, string? error = null)
+        {
+            if (got.T != target || got.E != error) fails.Add($"--screen: {what} → ({got.T}, {got.E}), want ({target}, {error})");
+        }
+        Want("no --screen, keybinds all", Liascape.Web.ScreenTarget.Resolve(null, f, both), "all");
+        f.Keybinds = "picked"; f.Picked = "s2";
+        Want("no --screen, keybinds picked", Liascape.Web.ScreenTarget.Resolve(null, f, both), "s2");
+        Want("no --screen, the picked screen gone", Liascape.Web.ScreenTarget.Resolve(null, f, ["s1"]), "all");
+        Want("all", Liascape.Web.ScreenTarget.Resolve("ALL", f, both), "all");
+        Want("a name, any case", Liascape.Web.ScreenTarget.Resolve("right", f, both), "s2");
+        Want("a connector", Liascape.Web.ScreenTarget.Resolve("VIRTUAL-2", f, both), "s2");
+        Want("an id", Liascape.Web.ScreenTarget.Resolve("s1", f, both), "s1");
+        Want("nope", Liascape.Web.ScreenTarget.Resolve("nope", f, both), null, "no screen \"nope\" (screens: Left (VIRTUAL-1), Right (VIRTUAL-2))");
+    }
+
     // the screen level: which screen's values a source takes, the chain (never a product), the sound rule, scenes on All
     private static void ScreenLevelAssertions(List<string> fails)
     {

@@ -47,6 +47,15 @@ public static class LiascapePlayerScreens
         if (_gen != client.Generation) SyncNow(client, reconcile: false); // a switch follows: it decides what shows
     }
 
+    // The connected screens known in this process (a one-shot CLI run knows none before its first sync): synced once,
+    // bounded, when a player runs and none is known yet.
+    public static void EnsureSeen()
+    {
+        if (_seen.ConnectorOf.Count > 0 || !LiascapePlayerMedia.C.SocketExists) return;
+        try { LiascapePlayerMedia.QueueSet("screens:seen", () => SyncIfNew(LiascapePlayerMedia.C)).Wait(TimeSpan.FromSeconds(3)); }
+        catch (Exception e) { LiascapePlayerClient.Log($"screens: no first sync ({e.Message})"); }
+    }
+
     // On the queue's worker. `reconcile`: a screen whose outputs changed (replugged, regrouped) is put back on what its
     // target plays (LiascapePlayerMedia.ReconcileScreens).
     internal static void SyncNow(LiascapePlayerClient client, bool reconcile = true)
@@ -131,7 +140,7 @@ public static class LiascapePlayerScreens
         if (reconcile && moved)
             LiascapePlayerMedia.ReconcileScreens(client, f.Screens.Where(s => !s.Follow && s.Session is { Playlist: false, Paths.Count: > 0 })
                 .ToDictionary(s => s.Id, s => (string?)s.Session!.Paths[0], StringComparer.Ordinal));
-        if (moved)
+        if (reconcile && moved) // never at a process's first sync (SyncIfNew): what plays has them, a switch follows
         {
             // a screen that came, went or changed group: its layers' fit and scene frame rate, and the screen level of
             // every source (which screen is first, which are their own) and every program's next B
