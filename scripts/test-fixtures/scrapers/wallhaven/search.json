@@ -1,0 +1,56 @@
+{
+  "data": [
+    {
+      "id": "d5wegj",
+      "url": "https://wallhaven.cc/w/d5wegj",
+      "purity": "sfw",
+      "category": "general",
+      "resolution": "2880x1800",
+      "file_size": 1102100,
+      "file_type": "image/jpeg",
+      "source": "",
+      "path": "https://w.wallhaven.cc/full/d5/wallhaven-d5wegj.jpg",
+      "thumbs": {
+        "large": "https://th.wallhaven.cc/lg/d5/d5wegj.jpg",
+        "original": "https://th.wallhaven.cc/orig/d5/d5wegj.jpg"
+      }
+    },
+    {
+      "id": "q6xwxd",
+      "url": "https://wallhaven.cc/w/q6xwxd",
+      "purity": "sfw",
+      "category": "general",
+      "resolution": "1920x1080",
+      "file_size": 3701834,
+      "file_type": "image/png",
+      "source": "",
+      "path": "https://w.wallhaven.cc/full/q6/wallhaven-q6xwxd.png",
+      "thumbs": {
+        "large": "https://th.wallhaven.cc/lg/q6/q6xwxd.jpg",
+        "original": "https://th.wallhaven.cc/orig/q6/q6xwxd.jpg"
+      }
+    },
+    {
+      "id": "959qp1",
+      "url": "https://wallhaven.cc/w/959qp1",
+      "purity": "sfw",
+      "category": "general",
+      "resolution": "4896x3264",
+      "file_size": 3792800,
+      "file_type": "image/jpeg",
+      "source": "",
+      "path": "https://w.wallhaven.cc/full/95/wallhaven-959qp1.jpg",
+      "thumbs": {
+        "large": "https://th.wallhaven.cc/lg/95/959qp1.jpg",
+        "original": "https://th.wallhaven.cc/orig/95/959qp1.jpg"
+      }
+    }
+  ],
+  "meta": {
+    "current_page": 1,
+    "last_page": 152,
+    "per_page": 24,
+    "total": 3647,
+    "query": "mountain lake"
+  }
+}

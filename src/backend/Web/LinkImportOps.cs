@@ -96,7 +96,8 @@ public static class LinkImportOps
             {
                 // the card the site's Browse would show, less what only its list knows: the detail reads the page's name
                 var r = new WallpaperResult { Title = "", ThumbnailUrl = "", PageUrl = t.Url };
-                return new(new Resolved("site", t.Url, LinkImport.SlugTitle(t.Url), SiteLabel(t.Source!), "video", Has(t.Url)),
+                var site = BrowseSources.Web.First((w) => w.Name == t.Source);
+                return new(new Resolved("site", t.Url, site.LinkTitle(t.Url), site.Label, t.Media ?? site.LinkMedia, Has(t.Url)),
                     t, BrowseSources.IndexOf(t.Source!), r);
             }
             default:
@@ -162,9 +163,6 @@ public static class LinkImportOps
         answer.Content.Headers.ContentDisposition is { } d ? (d.FileNameStar ?? d.FileName) : null;
 
     private static string Host(string url) => Uri.TryCreate(url, UriKind.Absolute, out var u) ? u.Host : "";
-
-    // the sites' own spelling, as the dialog names them
-    private static string SiteLabel(string source) => BrowseSources.Web.FirstOrDefault((w) => w.Name == source)?.Label ?? source;
 
     private static IResult Refused(string why) => Results.Json(new { error = why }, statusCode: 400);
 

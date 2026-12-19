@@ -10,15 +10,15 @@
 #         .png, a GIF named .mp4, a video named .png, a link named .mp4 to a .bin, a non-media extension, a directory and a
 #         FIFO (without hanging). ApiSecurity.OpenableMedia.
 #  import: POST /library/import of a .gif, a .webm and a .MKV stores each under its own (lowercased) extension, its bytes
-#         as they were, with a thumbnail; a container the library doesn't name (.ts) as .mp4; a .png as it is, a .jpg converted
-#         to a .png; another file under a taken title beside it as "<title> (1)", a slash left out of a name, a missing source
+#         as they were, with a thumbnail; a container the library doesn't name (.ts) as .mp4; a .png and a .jpg as they are,
+#         each under a still's name (<key>.still.<ext>, apart from its <key>.jpg thumbnail); another file under a taken title beside it as "<title> (1)", a slash left out of a name, a missing source
 #         nothing (400). /library lists the gif as its
 #         own animated preview and the videos without one, /media serves each as its own type, the gif and the mkv open in
 #         the user's app, a re-import is the same item, delete takes it away; a URL download's <key>.gif beside its video
 #         stays its preview, and never stands in for a broken video link. Helpers/ImportService.cs, LibraryService.ResolveItemMedia.
 #  link:  POST /library/link and /library/import-link (Web/LinkImportOps.cs) against a stand-in file server on loopback: a
 #         file's link resolves by its name and lands in imported/ with the link as its source, told by download-progress and
-#         the library-ops "link" operation; again → "already"; a picture → png; a same-server redirect followed; an unknown
+#         the library-ops "link" operation; again → "already"; a picture → its own bytes; a same-server redirect followed; an unknown
 #         site's file named by its Content-Disposition, its page "isn't supported"; refused, landing nothing: a page served
 #         as video/mp4, redirects to cloud metadata / the LAN / file: / round a loop, a LAN address, a file over the cap
 #         (by its length, and one sending none), a 404; the link's query never logged. A Workshop link: Steam's details
@@ -311,20 +311,19 @@ imp "$SRC/iw.webm" iw webm
 imp "$SRC/im.MKV" im mkv
 # a container the library doesn't name (LibraryService.ImportedMediaExts): .mp4, which the player plays whatever is inside
 imp "$SRC/it.ts" it mp4
-# a picture: a png as it is, any other picture converted to one (the library finds a still as <key>.png)
+# a picture: its own bytes and extension under a still's name (LibraryService.StillName), never re-encoded, apart from the
+# <key>.jpg thumbnail beside it
 ffmpeg -nostdin -loglevel error -y -f lavfi -i "color=c=yellow:s=64x36" -frames:v 1 "$SRC/ip.png"
 ffmpeg -nostdin -loglevel error -y -f lavfi -i "color=c=yellow:s=64x36" -frames:v 1 "$SRC/ij.jpg"
-imp "$SRC/ip.png" ip png
-check "import ij.jpg → stored as ij.png, a PNG" "$(postc /library/import "$(jq -nc --arg p "$SRC/ij.jpg" '{path: $p, title: "ij"}')") $(jq -r .videoPath "$T/body") $(head -c 8 "$LIB/imported/ij/ij.png" 2>/dev/null | od -An -tx1 | tr -d ' \n')" \
-  "200 $LIB/imported/ij/ij.png 89504e470d0a1a0a"
-check "…its thumbnail extracted" "$(item ij | jq -r .thumbnailPath)" "$LIB/imported/ij/ij.jpg"
+imp "$SRC/ip.png" ip still.png
+imp "$SRC/ij.jpg" ij still.jpg
 # another file under a title already taken is its own item beside it; a source that doesn't exist imports nothing
 cp "$SRC/iw.webm" "$SRC/other.webm"
 check "another file titled iw → its own item, iw (1)" "$(postc /library/import "$(jq -nc --arg p "$SRC/other.webm" '{path: $p, title: "iw"}')") $(jq -r .videoPath "$T/body")" \
   "200 $LIB/imported/iw (1)/iw (1).webm"
 cp "$SRC/ip.png" "$SRC/slash.png"
 check "a title with a slash → the slash left out of its name" "$(postc /library/import "$(jq -nc --arg p "$SRC/slash.png" '{path: $p, title: "a/b"}')") $(jq -r .videoPath "$T/body")" \
-  "200 $LIB/imported/ab/ab.png"
+  "200 $LIB/imported/ab/ab.still.png"
 check "a source that doesn't exist → 400, nothing imported" "$(postc /library/import "$(jq -nc --arg p "$SRC/nope.mp4" '{path: $p, title: "nope"}')") $([ -e "$LIB/imported/nope" ] && echo made || echo none)" \
   "400 none"
 # what the UI tells a gif from a video by (components/mediaAssets.ts): the gif is its own animated preview, a video has none
@@ -423,8 +422,8 @@ check "…the library's trash keeps nothing of it" "$(trash_left)" 0
 check "the same link again → already in the library, nothing fetched" "$(importl "$S/files/neon.mp4?token=SECRET-IN-QUERY") $(grep -c neon "$T/files.log")" \
   '200 {"already":true,"title":"neon"} 1'
 check "…and its resolve says so" "$(resolve "$S/files/neon.mp4?token=SECRET-IN-QUERY" .inLibrary)" "200 true"
-check "a picture's link → stored as a png" "$(importl "$S/files/still.jpg" .videoPath) $(head -c 8 "$LIB/imported/still/still.png" 2>/dev/null | od -An -tx1 | tr -d ' \n')" \
-  "200 \"$LIB/imported/still/still.png\" 89504e470d0a1a0a"
+check "a picture's link → stored as it came, the server's own bytes" "$(importl "$S/files/still.jpg" .videoPath) $(cmp -s "$SRC/lj.jpg" "$LIB/imported/still/still.still.jpg" && echo same || echo differ)" \
+  "200 \"$LIB/imported/still/still.still.jpg\" same"
 check "a redirect on the same server is followed" "$(importl "$S/r/ok" .videoPath)" "200 \"$LIB/imported/ok/ok.mp4\""
 check "an unknown site's address: its answer looked at, named by its Content-Disposition" "$(resolve "$S/v/abc" '[.kind, .title, .media]')" '200 ["direct","Sunset Loop","video"]'
 check "…and imported as that file" "$(importl "$S/v/abc" .videoPath)" "200 \"$LIB/imported/Sunset Loop/Sunset Loop.mp4\""
@@ -433,7 +432,7 @@ check "a generic binary answer at a nameless address: its Content-Disposition's 
 check "a picture whose bytes can't be read → refused, no item folder left" \
   "$(importl "$S/files/broken.jpg" .error) $([ -e "$LIB/imported/broken" ] && echo left || echo none) $(trash_left)" \
   "400 \"The link's picture couldn't be read.\" none 0"
-unsupported='"That site isn'"'"'t supported. Import takes a Steam Workshop item, a MoeWalls, DesktopHut or MotionBgs page, or a link straight to a video or picture."'
+unsupported='"That site isn'"'"'t supported. Import takes a Steam Workshop item, a MoeWalls, DesktopHut, MotionBgs or Wallhaven page, or a link straight to a video or picture."'
 check "an unknown site's page → it isn't supported, in plain words (resolve)" "$(resolve "$S/page" .error)" "400 $unsupported"
 check "…and import, landing nothing" "$(importl "$S/v/page" .error) $(trash_left)" "400 $unsupported 0"
 n0=$(ls "$LIB/imported" | wc -l)
@@ -478,6 +477,13 @@ check "a Workshop id Steam has no item for → says so" "$(resolve "https://stea
 # a web source's page goes to that site (no network here: it can't be reached), never anywhere else
 check "a MoeWalls page → fetched from MoeWalls (unreachable in this test)" \
   "$(importl "https://moewalls.com/anime/neon-rain-live-wallpaper/" '.error | startswith("MoeWalls couldn'"'"'t be reached")')" "400 true"
+check "a MoeWalls page resolves to a video from MoeWalls, named from its address" \
+  "$(resolve "https://moewalls.com/anime/neon-rain-live-wallpaper/" '[.kind, .title, .source, .media]')" '200 ["site","Neon Rain","MoeWalls","video"]'
+# a Wallhaven page holds a still, named by its id as its Browse card is (WebSource.LinkMedia, LinkTitle)
+check "a Wallhaven page resolves to a picture from Wallhaven, named by its id" \
+  "$(resolve "https://wallhaven.cc/w/mpk1ky" '[.kind, .title, .source, .media]')" '200 ["site","Wallhaven mpk1ky","Wallhaven","image"]'
+check "…and its import asks Wallhaven's API (unreachable in this test)" \
+  "$(importl "https://wallhaven.cc/w/mpk1ky" '.error | startswith("Wallhaven couldn'"'"'t be reached")')" "400 true"
 
 echo "== incomplete: Workshop items an interrupted Steam download left empty"
 ES=$(item "empty scene" | jq -r .videoPath); EV=$(item "empty video" | jq -r .videoPath); EC=$(item "empty copy" | jq -r .videoPath)

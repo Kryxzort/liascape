@@ -221,6 +221,9 @@ export interface Wallpaper {
   youtubeUrl?: string | null; trailerKnown?: boolean;
   // the local Wallpaper Engine folder's items: project.json's age rating (a Workshop result's is in its tags)
   ageRating?: string | null;
+  // API: the full file when the source's list names it (Wallhaven's): posted back with the result, /detail answers the
+  // sidebar's look from it without asking the site
+  fileUrl?: string | null;
   // API: a Workshop preset (also isScene: it plays its base scene) — listed only while presets can play (WorkshopTags.Build)
   isPreset?: boolean;
   // API: POST /workshop/details and GET /workshop/my-favorites (SteamWorkshopScraper.MapToResults): when Steam's item was made,

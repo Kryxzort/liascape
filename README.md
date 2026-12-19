@@ -17,7 +17,7 @@ Liascape goes further than any wallpaper app has gone. Ever.
 
 The sheer overengineering has already added everything.
 
-Browse and download from Wallpaper Engine's Workshop, MoeWalls, DesktopHut and more!
+Browse and download from Wallpaper Engine's Workshop, MoeWalls, DesktopHut, Wallhaven and more!
 Got your own videos, GIFs and pictures? Import a folder (or keep one watched so new files show up by themselves), drop
 files on the window, or paste a link.
 

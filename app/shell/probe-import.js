@@ -35,6 +35,7 @@
 //                       glow (none under no-glow), bg-live: the dialog keeps its own fill; pictures import-*.png
 //   import:link:<m>     the Import menu's "Import from a link…" opens the dialog on an empty link field, focused, Import off
 //                       (motion on: it zooms in; off / reduced: it only fades); an unknown site's page says it isn't supported;
+//                       the field's hint names every site it takes; a Wallhaven page is a picture, named by its id;
 //                       a file's link (this probe's own file server on loopback) shows what it is (motion on: the line rises
 //                       in through in-between frames; off: it only fades), Import downloads it with a Browse card's progress
 //                       bar (filling through in-between widths; "Importing…", Cancel turned "Close") that fades in, then the
@@ -624,9 +625,22 @@ app.whenReady().then(async () => {
         if (!(await lineIs("error"))) v.push(`an unknown site's page: no error line (${J(await linkState())})`);
         else {
           const s = await linkState();
-          if (!/^That site isn't supported\. Import takes a Steam Workshop item, a MoeWalls, DesktopHut or MotionBgs page, or a link straight to a video or picture\.$/.test(s.text)) v.push(`the error line says ${J(s.text)}`);
+          if (!/^That site isn't supported\. Import takes a Steam Workshop item, a MoeWalls, DesktopHut, MotionBgs or Wallhaven page, or a link straight to a video or picture\.$/.test(s.text)) v.push(`the error line says ${J(s.text)}`);
           if (!s.goOff) v.push("Import is on for an unsupported site");
         }
+        // the field's hint names every site it takes; a Wallhaven page is a picture, named by its id as its Browse card is
+        // (WebSource.LinkMedia, LinkTitle: nothing fetched before Import)
+        const hint = await js(`return document.querySelector("[data-import-dialog] .imp-link p.muted")?.textContent.trim() ?? null`);
+        if (hint !== "A Steam Workshop item, a MoeWalls, DesktopHut, MotionBgs or Wallhaven page, or a link straight to a video or picture:") v.push(`the field's hint says ${J(hint)}`);
+        await js(`${setLink("https://wallhaven.cc/w/mpk1ky")} return true`);
+        if (!(await lineIs("found"))) v.push(`a Wallhaven page: no found line (${J(await linkState())})`);
+        else {
+          const s = await linkState();
+          if (s.name !== "Wallhaven mpk1ky" || s.where !== "Picture on Wallhaven" || s.goOff) v.push(`a Wallhaven page: ${J(s)}, want "Wallhaven mpk1ky", "Picture on Wallhaven", Import on`);
+        }
+        // back to the unsupported page, so the file's found line below rises in fresh rather than replacing this one
+        await js(`${setLink(`${S}/page`)} return true`);
+        if (!(await lineIs("error"))) v.push(`back on the unknown site's page: no error line (${J(await linkState())})`);
         // a file's link: what it names, the line rising in (motion off: fading in place)
         const url = `${S}/slow/lk${mode}.mp4`;
         const lf = (await js(`const s = ${SAMPLE({ line: '[data-import-link-line="found"]' }, 1300)}; ${setLink(url)} return await s`)).line;

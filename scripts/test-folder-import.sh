@@ -201,7 +201,10 @@ post /library/import-found "$(jq -nc --argjson p "$(P "$S/clip.webm" "$S/backup/
 wait_for 30 idle; wait_for 10 has "Backed Video"
 check "a copied file: the same bytes, no link" "$([ -L "$IMP/clip/clip.webm" ] && echo link || cmp -s "$S/clip.webm" "$IMP/clip/clip.webm" && echo same)" same
 check "a copied folder: every file, no link" "$([ -L "$IMP/Backed Video" ] && echo link || diff -r "$S/backup/3333333333" "$IMP/Backed Video" >/dev/null && echo same)" same
-check "a jpg becomes the item's png" "$(item pic | jq -r .videoPath)" "$IMP/pic/pic.png"
+# a picture keeps its own bytes under a still's name (LibraryService.StillName), linked or copied like a video
+check "a linked picture is a link to its source" "$(item still | jq -r .videoPath) $(readlink "$IMP/still/still.still.png")" "$IMP/still/still.still.png $S/still.png"
+check "a copied jpg: the item's own jpg, the same bytes" "$(item pic | jq -r .videoPath) $([ -L "$IMP/pic/pic.still.jpg" ] && echo link || cmp -s "$S/pic.jpg" "$IMP/pic/pic.still.jpg" && echo same)" \
+  "$IMP/pic/pic.still.jpg same"
 SCAN2=$(post /library/scan "$(jq -nc --arg p "$S" '{paths: [$p]}')")
 check "a re-scan: what landed is in the library" "$(echo "$SCAN2" | jq -c --arg s "$S/" '[.items[] | select(.inLibrary) | .path | ltrimstr($s)] | sort')" \
   '["1111111111","already.mp4","backup/3333333333","backup/5555555555","clip.webm","loose.mp4","pic.jpg","still.png","we-video"]'

@@ -1,0 +1,40 @@
+{
+  "data": {
+    "id": "mpk1ky",
+    "url": "https://wallhaven.cc/w/mpk1ky",
+    "purity": "sfw",
+    "category": "people",
+    "resolution": "2048x1366",
+    "file_size": 740881,
+    "file_type": "image/jpeg",
+    "source": "https://example.com/source/mpk1ky",
+    "path": "https://w.wallhaven.cc/full/mp/wallhaven-mpk1ky.jpg",
+    "thumbs": {
+      "large": "https://th.wallhaven.cc/lg/mp/mpk1ky.jpg",
+      "original": "https://th.wallhaven.cc/orig/mp/mpk1ky.jpg"
+    },
+    "uploader": {
+      "username": "an-uploader"
+    },
+    "tags": [
+      {
+        "name": "boat"
+      },
+      {
+        "name": "boots"
+      },
+      {
+        "name": "lake"
+      },
+      {
+        "name": "mountains"
+      },
+      {
+        "name": "Pragser Wildsee"
+      },
+      {
+        "name": "water"
+      }
+    ]
+  }
+}

@@ -14,6 +14,8 @@ public static class BrowseSources
     [
         new MotionBgsSource(), new MoewallsSource(), new DesktophutSource(),
         new WallpaperEngineService(), new SteamWorkshopService(),
+        // a new source goes last: a request names a source by its index, and the ones before it keep theirs
+        new WallhavenSource(),
     ];
 
     // the Workshop source: a preset's base scene takes the same details a /download of it would (Web/PresetDownloads.cs)

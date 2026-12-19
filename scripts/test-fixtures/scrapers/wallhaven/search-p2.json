@@ -1,0 +1,41 @@
+{
+  "data": [
+    {
+      "id": "gj68d7",
+      "url": "https://wallhaven.cc/w/gj68d7",
+      "purity": "sfw",
+      "category": "general",
+      "resolution": "5383x3591",
+      "file_size": 5406087,
+      "file_type": "image/jpeg",
+      "source": "",
+      "path": "https://w.wallhaven.cc/full/gj/wallhaven-gj68d7.jpg",
+      "thumbs": {
+        "large": "https://th.wallhaven.cc/lg/gj/gj68d7.jpg",
+        "original": "https://th.wallhaven.cc/orig/gj/gj68d7.jpg"
+      }
+    },
+    {
+      "id": "oxywy9",
+      "url": "https://wallhaven.cc/w/oxywy9",
+      "purity": "sfw",
+      "category": "general",
+      "resolution": "1920x1080",
+      "file_size": 1386270,
+      "file_type": "image/jpeg",
+      "source": "https://example.com/source/oxywy9",
+      "path": "https://w.wallhaven.cc/full/ox/wallhaven-oxywy9.jpg",
+      "thumbs": {
+        "large": "https://th.wallhaven.cc/lg/ox/oxywy9.jpg",
+        "original": "https://th.wallhaven.cc/orig/ox/oxywy9.jpg"
+      }
+    }
+  ],
+  "meta": {
+    "current_page": 2,
+    "last_page": 152,
+    "per_page": 24,
+    "total": 3647,
+    "query": "mountain lake"
+  }
+}

@@ -22,15 +22,15 @@ paths:
 # Wallpaper sources and Steam
 
 Sources (the order of `BrowseSources.All` = the UI's source pills): motionbgs, moewalls, desktophut,
-Wallpaper Engine (Local), Wallpaper Engine (Workshop). Selectors and URLs: the scrapers themselves. How the Steam side
-works (sessions, the one-off and preset-base routes, the favourites cache, the test stand-ins):
+Wallpaper Engine (Local), Wallpaper Engine (Workshop), Wallhaven; a new one goes last. Selectors and URLs: the scrapers
+themselves. How the Steam side works (sessions, the one-off and preset-base routes, the favourites cache, the test stand-ins):
 `docs/backend/steam-workshop.md`. Why behind the choices: `docs/decisions.md` § Steam & sources.
 
 ## One interface (`src/backend/Services/IBrowseSource.cs`)
-- Ask a source only through `IBrowseSource` (its traits, `AvailableWith`, `Configure`, `PageAsync`, `GetDetailAsync`,
+- Ask a source only through `IBrowseSource` (its traits, `AvailableWith`, `Configure`, `PageAsync`, `GetDetailAsync`, `GetDownloadDetailAsync`,
   `Library`): a new trait, setting or download folder becomes a member there, never a check of which source it is in
   `ServerHost` or a route. A website's page form and name for an import from a link live on its source too
-  (`WebSource.Links`, `Label`), never in a table of their own. Guard: scraper-selftest "sources: …".
+  (`WebSource.Links`, `Label`, `LinkMedia`, `LinkTitle`), never in a table of their own. Guard: scraper-selftest "sources: …".
 - Settings' switch per source (`AppSettings.SourcesOn`, by `Name`) saves only a flip from the source's `OnByDefault` (true
   for one that needs no setup, false for one that needs a key), and `AvailableWith` (sealed) is that switch and the
   source's own `ReadyWith`. `/sources` lists every source in pill order (requests name one by that index) with
@@ -45,6 +45,15 @@ works (sessions, the one-off and preset-base routes, the favourites cache, the t
 - Pin every parser with a fixture: each site's pages in `scripts/test-fixtures/scrapers/<site>/`, trimmed to the elements the parser reads (never a whole page), and what each source asks for and returns in `expected.json`. A site that changed its markup: capture its page again, trim it the same way and fix the parser until `scraper-selftest` passes; `--write` only to pin a deliberate change, after reading the diff. Guard: `scraper-selftest`.
 - Keep the web sources' page addresses as they are (motionbgs' `www.` included, though the site redirects it): a downloaded item's source id is its page address, which de-duplicates it.
 - moewalls downloads need `Referer` = the wallpaper's page URL; the `/img` proxy sends it for moewalls thumbnails.
+- Wallhaven (`src/backend/Scrapers/WallhavenSource.cs`, its JSON API): ask SFW only (`purity=100`) and never send an API key; send
+  every API call through `WallhavenSource.Limit` (45 a minute, Wallhaven's limit) and treat a 429 as a wait, never a
+  failed page. Guard: scraper-selftest "wallhaven: the limiter, 50 calls a second apart", "wallhaven: a 429 twice, then the page".
+  A look at a Browse card answers from the card (`WallpaperResult.FileUrl`, no call); its uploader and tags come only with
+  the download (`IBrowseSource.GetDownloadDetailAsync`), whose file is the one the API names. Why: `docs/decisions.md` §
+  "Read Wallhaven's tags with the download, not while browsing". Guard: scraper-selftest "wallhaven sidebar look at a
+  Browse card, no call", "wallhaven download: the uploader and tags, one call".
+- A still a source downloads lands as it came (`LibraryService.StillName`: `<key>.still.<ext>`), never re-encoded.
+  Guard: scraper-selftest "download: a still, as the library lists it".
 - Steam's Workshop page CSS classes are hashed: parse item ids from `filedetails/?id=` hrefs.
 - WE local: `project.json` `type` video → video, scene or `scene.pkg` → scene (only with `AllowScenes`), a preset naming a
   Workshop base → its own card, `isPreset` + `isScene` (only while presets can play: `WallpaperEngineService.AllowPresets`,

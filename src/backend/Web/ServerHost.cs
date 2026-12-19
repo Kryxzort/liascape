@@ -198,7 +198,7 @@ public static class ServerHost
             && (oneOff ? WorkshopDownloader.OneOffRouteFor(SettingsService.Load()).Missing
                 : WorkshopDownloader.Blocked(SettingsService.Load(), WorkshopDownloader.WorkshopAction.Download)) is { } refused)
             return Results.Json(new { error = refused }, statusCode: 400);
-        var detail = await src.GetDetailAsync(result);
+        var detail = await src.GetDownloadDetailAsync(result);
         LibraryItem item;
         try { item = await AppOps.DownloadAsync(detail, result.ThumbnailUrl, result.PageUrl, ct, result.AnimatedThumbnailUrl, oneOff,
             src.Library); }

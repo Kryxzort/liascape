@@ -60,6 +60,11 @@ in ~65 ms. `Helpers/AudioMonitor.cs`.
 
 ## Steam & sources
 
+### Read Wallhaven's tags with the download, not while browsing — 2026-12-19
+Wallhaven's search names no tags or uploader; asking each card's detail would spend its 45-calls-a-minute limit on
+browsing. A card's sidebar shows what the search answered, the download asks for the detail and its item keeps the
+tags. No sort menu and no tag filter for it in the UI either. `WallhavenSource`, scraper-selftest "wallhaven …".
+
 ### Pick a creator's or a scene's list in the filter column — 2026-11-27
 Owner's call: Author / Presets of fields the sidebar's rows fill, not top-bar pills. Steam can't search authors, so a bare
 word is never tried as a profile name (a request per typo). `Helpers/SteamAuthors.cs`, probe-steam `list:*`.
@@ -121,6 +126,12 @@ Results arrive page by page in Steam's order; a client-side sort would reshuffle
 whole sort client-side.
 
 ## Library
+
+### Keep a still's own bytes, under a name apart from its thumbnail — 2026-12-19
+A picture that becomes a wallpaper (an import, a link, a Browse download) lands as it came, `<key>.still.<ext>`
+(`LibraryService.StillName`), never re-encoded to a `<key>.png`: a 4K JPEG turned into a PNG costs several times its size
+on disk, and the player shows either. The `.still` part keeps it apart from the card's `<key>.jpg` thumbnail. Guard:
+`scripts/test-item-actions.sh` § import, scraper-selftest "download: a still, as the library lists it".
 
 ### Copy a picked scene file into Liascape's own folder — 2026-11-30
 A `scenetexture` pick (the sidebar's Browse; it replaced leaving file properties uneditable) is copied into

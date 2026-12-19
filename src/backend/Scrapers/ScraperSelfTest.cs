@@ -192,6 +192,7 @@ public static class ScraperSelfTest
         // …and a page that names nothing still gives its wallpaper, named from its address as the dialog named it
         await Case(got, mw, "moewalls detail from a link, its page unnamed", () => mws.GetDetailAsync(Result("", "https://moewalls.com/anime/neon-rain-live-wallpaper/")));
         await Case(got, dh, "desktophut detail from a link", () => dhs.GetDetailAsync(Result("", "https://www.desktophut.com/spider-man-rain-live-wallpaper-caeb")));
+        await Wallhaven(Path.Combine(dir, "wallhaven"), got);
         Links(got);
         Sources(got);
         // a /browse's page through the interface: a search only when words were typed…
@@ -215,6 +216,117 @@ public static class ScraperSelfTest
         await Downloads(tmp, got);
         await SharedClientPublicOnly(got);
         await ChildProcesses(tmp, got);
+    }
+
+    // Wallhaven: its JSON API answered from `wallhaven/` (trimmed SFW answers captured from the API) — the latest list, a
+    // search and its next page, a detail (by its card, by a link alone, a detail asked twice is one call), what every call
+    // asks for (SFW only, never a key); then the one limiter every call takes a turn from, on a fake clock: 45 calls a
+    // minute, the 46th waits for the first to leave the window; and a 429 from the server waits and asks again instead of
+    // failing the page, giving up only after 4.
+    private static async Task Wallhaven(string dir, JsonObject got)
+    {
+        var src = new WallhavenSource();
+        string search = WallhavenSource.Api + "/search?";
+        const string tail = "&categories=111&purity=100&order=desc";
+        var files = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [search + "sorting=date_added&page=1" + tail] = "latest.json",
+            [search + "q=mountain%20lake&sorting=relevance&page=1" + tail] = "search.json",
+            [search + "q=mountain%20lake&sorting=relevance&page=2" + tail] = "search-p2.json",
+            [WallhavenSource.Api + "/w/mpk1ky"] = "detail.json",
+        };
+        var asked = new List<string>();
+        // the server's answers: a fixture's file, a URL none names a 404; `busy` 429s first
+        int busy = 0;
+        (System.Net.HttpStatusCode, string) Answer(string url)
+        {
+            lock (asked) asked.Add(url);
+            if (busy > 0) { busy--; return (System.Net.HttpStatusCode.TooManyRequests, """{"error":"Too many requests"}"""); }
+            return files.TryGetValue(url, out var f) ? (System.Net.HttpStatusCode.OK, File.ReadAllText(Path.Combine(dir, f)))
+                : (System.Net.HttpStatusCode.NotFound, """{"error":"Nothing here"}""");
+        }
+        // the fake clock: a wait moves it on at once, and is written down
+        var start = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var now = start;
+        var waits = new List<double>();
+        CallWindow FakeLimit() => new(45, TimeSpan.FromMinutes(1), () => now, (d, _) => { waits.Add(Math.Round(d.TotalSeconds, 3)); now += d; return Task.CompletedTask; });
+
+        var realLimit = WallhavenSource.Limit;
+        WallhavenSource.Answer = Answer;
+        try
+        {
+            async Task Run<T>(string name, Func<Task<T>> call)
+            {
+                asked.Clear(); waits.Clear(); WallhavenSource.ForgetDetails();
+                WallhavenSource.Limit = FakeLimit();
+                JsonNode? result;
+                try { result = Node(await call()); }
+                catch (Exception e) { result = JsonValue.Create("error: " + e.GetType().Name + ": " + e.Message); }
+                got[name] = new JsonObject { ["asked"] = Node(asked.ToList()), ["waits"] = Node(waits.ToList()), ["result"] = result };
+            }
+            await Run("wallhaven latest", () => src.GetLatestAsync(1));
+            await Run("wallhaven search", () => src.SearchAsync(" mountain lake ", 1));
+            await Run("wallhaven search p2", () => src.SearchAsync("mountain lake", 2));
+            // an answer that isn't a 2xx or a 429 (a 404 here) is the request's error, never an empty page
+            await Run("wallhaven a refused page", () => src.SearchAsync("mountain lake", 3));
+            // the sidebar's look at a Browse card: the card's own facts and its full picture, no call (the search named it); the
+            // uploader and tags wait for the download
+            await Run("wallhaven sidebar look at a Browse card, no call", async () =>
+            {
+                var card = (await src.GetLatestAsync(1))[2];
+                lock (asked) asked.Clear();
+                return await src.GetDetailAsync(card);
+            });
+            // a download asks the API whatever the card says: the uploader and tags, and the file the API names, never the
+            // card's posted-back one
+            await Run("wallhaven download: the uploader and tags, one call", () => ((IBrowseSource)src).GetDownloadDetailAsync(new WallpaperResult
+            {
+                Title = "Wallhaven mpk1ky", ThumbnailUrl = "", PageUrl = "https://wallhaven.cc/w/mpk1ky",
+                FileUrl = "https://w.wallhaven.cc/full/mp/somewhere-else.jpg",
+            }));
+            // a card whose file isn't a Wallhaven picture's address: the API answers its look too
+            await Run("wallhaven sidebar look at a card naming another host's file", () => src.GetDetailAsync(new WallpaperResult
+            {
+                Title = "Wallhaven mpk1ky", ThumbnailUrl = "", PageUrl = "https://wallhaven.cc/w/mpk1ky",
+                FileUrl = "https://example.com/full/mp/wallhaven-mpk1ky.jpg",
+            }));
+            await Run("wallhaven detail", () => src.GetDetailAsync(Result("Wallhaven mpk1ky", "https://wallhaven.cc/w/mpk1ky")));
+            await Run("wallhaven detail from a link", () => src.GetDetailAsync(Result("", "https://wallhaven.cc/w/mpk1ky")));
+            await Run("wallhaven detail asked twice is one call", async () =>
+            {
+                await src.GetDetailAsync(Result("Wallhaven mpk1ky", "https://wallhaven.cc/w/mpk1ky"));
+                return (await src.GetDetailAsync(Result("Wallhaven mpk1ky", "https://wallhaven.cc/w/mpk1ky"))).DownloadUrl;
+            });
+            await Run("wallhaven detail of a page that isn't a wallpaper's", () => src.GetDetailAsync(Result("", "https://wallhaven.cc/user/someone")));
+
+            // the limiter, shared by every call: 45 go out at once, the 46th waits until the first is a minute old, and no
+            // minute ever holds more than 45 (calls asked a second apart, latest lists and details mixed)
+            await Run("wallhaven: the limiter, 50 calls a second apart", async () =>
+            {
+                var sentAt = new List<DateTime>();
+                for (int i = 0; i < 50; i++)
+                {
+                    if (i % 5 == 4) { WallhavenSource.ForgetDetails(); await src.GetDetailAsync(Result("", "https://wallhaven.cc/w/mpk1ky")); }
+                    else await src.GetLatestAsync(1);
+                    sentAt.Add(now);
+                    now += TimeSpan.FromSeconds(1);
+                }
+                int most = sentAt.Max((t) => sentAt.Count((u) => u >= t && u < t + TimeSpan.FromMinutes(1)));
+                int reached;
+                lock (asked) { reached = asked.Count; asked.Clear(); } // fifty URLs pin nothing a count doesn't
+                return new { calls = sentAt.Count, reachedTheApi = reached, mostInAMinute = most,
+                    call46At = (sentAt[45] - start).TotalSeconds, call50At = (sentAt[49] - start).TotalSeconds };
+            });
+            // a 429: the page still comes, after the back-off (10 s, then 20 s), each retry its own turn from the limiter
+            await Run("wallhaven: a 429 twice, then the page", async () => { busy = 2; return TitlesOf(await src.GetLatestAsync(1)); });
+            await Run("wallhaven: a 429 every time, given up after 4 asks", async () => { busy = 9; try { return TitlesOf(await src.GetLatestAsync(1)); } finally { busy = 0; } });
+        }
+        finally
+        {
+            WallhavenSource.Answer = null;
+            WallhavenSource.Limit = realLimit;
+            WallhavenSource.ForgetDetails();
+        }
     }
 
     // Browse's sources as the API sees them, one interface for all: what /sources lists (with the WE auto-import off and on),
@@ -321,6 +433,12 @@ public static class ScraperSelfTest
             "https://www.motionbgs.com/search?q=rain",
             "https://www.motionbgs.com/dl/4k/18",
             "https://www.motionbgs.com/dl",
+            "https://wallhaven.cc/w/mpk1ky",
+            "https://www.wallhaven.cc/w/mpk1ky?ref=x#top",
+            "https://wallhaven.cc/user/someone",
+            "https://wallhaven.cc/search?q=lake",
+            "https://wallhaven.cc/w/",
+            "https://w.wallhaven.cc/full/mp/wallhaven-mpk1ky.jpg",
             "https://media.desktophut.com/previews/spider-man-rain-live-wallpaper-caeb-player.mp4",
             "https://cdn.example.com/walls/Neon%20Rain.WEBM?sig=abc",
             "https://cdn.example.com/a/b/loop.mkv",
@@ -466,6 +584,8 @@ public static class ScraperSelfTest
         var files = new Dictionary<string, string>
         {
             ["/files/neon.mp4"] = "neon video bytes", ["/files/clip.webm"] = "webm bytes",
+            ["/full/mp/wallhaven-mpk1ky.jpg"] = "jpeg bytes as they came", ["/full/q6/wallhaven-q6xwxd.png"] = "png bytes as they came",
+            ["/lg/mp/mpk1ky.jpg"] = "large thumb",
             ["/thumbs/neon.jpg"] = "jpg", ["/thumbs/neon.gif"] = "gif", ["/thumbs/poster"] = "poster", ["/thumbs/still.jpg"] = "still",
         };
         var asked = new List<JsonNode>();
@@ -564,6 +684,24 @@ public static class ScraperSelfTest
         {
             Title = "Gone", PreviewUrl = "", DownloadUrl = site + "/files/gone.mp4",
         }, thumb: site + "/thumbs/neon.jpg", sourceId: "https://www.desktophut.com/gone", library: LibraryStore.Desktophut);
+        // a still (Wallhaven's): the picture as it came, a JPEG a JPEG, under a still's name apart from its <key>.jpg thumbnail,
+        // and the library lists the item with that still as what plays
+        await Download("download: a still, a jpg", new WallpaperDetail
+        {
+            Title = "Wallhaven mpk1ky", PreviewUrl = site + "/full/mp/wallhaven-mpk1ky.jpg", DownloadUrl = site + "/full/mp/wallhaven-mpk1ky.jpg",
+            PageUrl = "https://wallhaven.cc/w/mpk1ky", Resolution = "2048x1366", AuthorName = "an-uploader", Tags = ["lake", "mountains"],
+        }, thumb: site + "/lg/mp/mpk1ky.jpg", sourceId: "https://wallhaven.cc/w/mpk1ky", library: LibraryStore.Wallhaven);
+        await Download("download: a still, a png", new WallpaperDetail
+        {
+            Title = "Wallhaven q6xwxd", PreviewUrl = "", DownloadUrl = site + "/full/q6/wallhaven-q6xwxd.png", PageUrl = "https://wallhaven.cc/w/q6xwxd",
+        }, sourceId: "https://wallhaven.cc/w/q6xwxd", library: LibraryStore.Wallhaven);
+        got["download: a still, as the library lists it"] = LibraryService.LoadOne(LibraryStore.Wallhaven, "Wallhaven mpk1ky") is { } still
+            ? new JsonObject
+            {
+                ["videoPath"] = Rel(still.VideoPath), ["thumbnailPath"] = Rel(still.ThumbnailPath), ["isScene"] = still.IsScene,
+                ["authorName"] = still.AuthorName, ["tags"] = Node(still.Tags), ["playsAs"] = Liascape.Player.LiascapePlayerMedia.IsImagePath(still.VideoPath) ? "image" : "video",
+            }
+            : JsonValue.Create("not listed");
         // a title that leaves no file name ("/" sanitized is "", "." and ".." name a folder that is already there), into a
         // library folder not made yet: a name of its own, never the library folder itself
         await Download("download: a title that is no file name", new WallpaperDetail

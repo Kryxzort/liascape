@@ -47,6 +47,10 @@ public interface IBrowseSource
     Task<List<WallpaperResult>> SearchAsync(string query, int page);
     // what the sidebar previews and a download fetches; throws when the item's page lacks it
     Task<WallpaperDetail> GetDetailAsync(WallpaperResult result);
+    // what /download (and an import from a link) fetches: the detail, unless the source reads more for a download than for a
+    // look (Wallhaven: the uploader and tags, an API call it spends on the download alone)
+    // Guard: scraper-selftest "wallhaven sidebar look at a Browse card, no call", "wallhaven download: …"
+    Task<WallpaperDetail> GetDownloadDetailAsync(WallpaperResult result) => GetDetailAsync(result);
 }
 
 // What a source is configured from. `Filter` and `List` are a /browse's (Models/WorkshopFilter.cs, Models/WorkshopList.cs):

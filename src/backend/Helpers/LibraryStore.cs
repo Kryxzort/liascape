@@ -136,9 +136,9 @@ public sealed class SceneLoudnessLive
 
 public static class LibraryStore
 {
-    public const string MotionBgs = "motionbgs", Moewalls = "moewalls", Desktophut = "desktophut",
+    public const string MotionBgs = "motionbgs", Moewalls = "moewalls", Desktophut = "desktophut", Wallhaven = "wallhaven",
         Imported = "imported", Workshop = "workshop", Local = "local";
-    public static readonly string[] Sources = { MotionBgs, Moewalls, Desktophut, Imported, Workshop, Local };
+    public static readonly string[] Sources = { MotionBgs, Moewalls, Desktophut, Wallhaven, Imported, Workshop, Local };
 
     // $XDG_DATA_HOME/liascape/library: every source's folder
     public static string Root => Path.Combine(AppDirs.Data, "library");

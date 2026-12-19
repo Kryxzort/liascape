@@ -17,10 +17,10 @@ public static partial class LinkImport
 
     // `Url`: the address to fetch (Direct, Unknown), the source's page address (Site), Steam's item page (Workshop).
     // `Source`: the Browse source's name (IBrowseSource.Name) of a Site link. `Media`: video | gif | image when the address's
-    // own name says so. `Error`: why a Refused link can't be imported, in the words the dialog shows.
+    // own name says so, or a Site link's source does (WebSource.LinkMedia). `Error`: why a Refused link can't be imported, in the words the dialog shows.
     public sealed record Target(Kind Kind, string Url, string? WorkshopId = null, string? Source = null, string? Media = null, string? Error = null);
 
-    public const string NotSupported = "That site isn't supported. Import takes a Steam Workshop item, a MoeWalls, DesktopHut or MotionBgs page, or a link straight to a video or picture.";
+    public const string NotSupported = "That site isn't supported. Import takes a Steam Workshop item, a MoeWalls, DesktopHut, MotionBgs or Wallhaven page, or a link straight to a video or picture.";
     public const string OnlyWeb = "Only web links (http or https) can be imported.";
     public const string Empty = "Paste a link to a wallpaper.";
     public const string WithCredentials = "A link with a user name or password in it isn't imported.";
@@ -61,9 +61,11 @@ public static partial class LinkImport
             if (host != site.Host) continue;
             // a download link: the file it answers with decides, like any address without a media name
             if (site.Files != null && segs.Length > 1 && segs[0] == site.Files) return new(Kind.Unknown, u.AbsoluteUri);
-            if (segs.Length != site.Segments || segs.Any((x) => Listings.Contains(x.ToLowerInvariant()) || x.Contains(':')))
+            if (segs.Length != site.Segments || (site.First != null && segs[0] != site.First)
+                || segs.Any((x) => Listings.Contains(x.ToLowerInvariant()) || x.Contains(':')))
                 return Refuse($"That {source.Label} page isn't one wallpaper's page.");
-            return new(Kind.Site, site.Site + "/" + string.Join('/', segs) + (site.Slash ? "/" : ""), Source: source.Name);
+            return new(Kind.Site, site.Site + "/" + string.Join('/', segs) + (site.Slash ? "/" : ""), Source: source.Name,
+                Media: source.LinkMedia);
         }
         // anything else may still be a file a server hands out without a name (a CDN's /v/abc123): the answer's
         // Content-Type decides, and a page there is an unsupported site (LinkImportOps)
@@ -78,7 +80,7 @@ public static partial class LinkImport
         return ext == ".gif" ? "gif" : VideoExts.Contains(ext) ? "video" : PictureExts.Contains(ext) ? "image" : null;
     }
 
-    // The extension a fetched file is stored under (ImportService then keeps a video's and a gif's, makes a picture a png),
+    // The extension a fetched file is stored under (ImportService then keeps each one's own: a video's, a gif's, a picture's),
     // from the server's Content-Type, else (none, or a generic binary type) from the address's own name, else from the answer's
     // own file name (`fileName`, its Content-Disposition); null = not a video or picture the library takes (a page, an SVG, a
     // document). The file's first bytes are checked against the kind afterwards (ApiSecurity.HeadIsMedia).

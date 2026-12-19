@@ -669,7 +669,7 @@ app.whenReady().then(async () => {
     });
 
     // Browse sources: a switch per source (AppSettings.SourcesOn, only the flips saved), Browse following it at once
-    const SOURCES = ["MotionBgs", "Moewalls", "Desktophut", "Wallpaper Engine (Local)", "Wallpaper Engine (Workshop)"];
+    const SOURCES = ["MotionBgs", "Moewalls", "Desktophut", "Wallpaper Engine (Local)", "Wallpaper Engine (Workshop)", "Wallhaven"];
     const srcRows = () => js(`const sec = document.querySelector('.settings [data-section="sources"]'); if (!sec) return null;
       return { title: sec.querySelector("h3")?.textContent.trim(), rows: [...sec.querySelectorAll(".srow")].map((r) => { const c = r.querySelector("input[type=checkbox]"), cs = c && getComputedStyle(c);
         return { label: window.__x.label(r), tag: r.tagName, themed: cs ? cs.appearance === "none" && cs.width === "18px" : false, checked: c?.checked,
@@ -704,7 +704,7 @@ app.whenReady().then(async () => {
           if (r.reset) v.push(`"${r.label}" shows a reset with nothing saved`);
         }
         // the WE folder is out of Browse while its wallpapers import by themselves: its row says so, the switch still on
-        const local = s.rows.find((r) => r.label === SOURCES[3]);
+        const local = s.rows.find((r) => r.label === "Wallpaper Engine (Local)");
         if (!local?.hint) v.push("the WE folder's row has no hint while auto-import hides it from Browse");
         if (s.rows.filter((r) => r.hint).length !== 1) v.push(`hints on rows other than the WE folder's: ${J(s.rows.filter((r) => r.hint).map((r) => r.label))}`);
         // the section in view first, measured again before each picture (a row's click scrolls it): a box below the

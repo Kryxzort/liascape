@@ -22,7 +22,7 @@ public static class ImportService
     // One import at a time picks a key and fills it: two imports titled alike would otherwise both find the same key free.
     private static readonly SemaphoreSlim Gate = new(1, 1);
 
-    // ffmpeg runs inside Gate (a png conversion); one that hangs must not stop every later import
+    // ffmpeg runs inside Gate (a picture's read check); one that hangs must not stop every later import
     private static readonly TimeSpan FfmpegLimit = TimeSpan.FromSeconds(60);
 
     private static string Ext(string path) => Path.GetExtension(path).ToLowerInvariant();
@@ -30,9 +30,10 @@ public static class ImportService
     // A video, gif or picture → imported/<key>/<key>.<ext> and its <key>.jpg thumbnail. A video or gif keeps its own
     // extension, so whatever tells a format by its name (the card's gif-or-video choice, /media's type, the "open in your
     // default app" check) sees what the file is; one the library doesn't look for (LibraryService.ImportedMediaExts) is
-    // stored as .mp4, which the player plays whatever the container. A picture is stored as a png (the library finds a still
-    // as <key>.png): a png as it is, any other converted, even when `link` asks for a link. `meta` adds to the item's index
-    // entry in the same write (a watched folder's mark). null when the file isn't there.
+    // stored as .mp4, which the player plays whatever the container. A picture keeps its own bytes and extension under a
+    // still's name (LibraryService.StillName: <key>.still.jpg, apart from the thumbnail), linked or copied like a video, once
+    // ffmpeg could read it. `meta` adds to the item's index entry in the same write (a watched folder's mark). null when the
+    // file isn't there.
     // `sourceId`: what the index names as its source in place of "import:<path>" (an import from a link: its address, which
     // its re-import finds). `take`: the file is the import's own (a link's download in the library's trash): moved in, never
     // copied or linked.
@@ -42,14 +43,16 @@ public static class ImportService
         if (!File.Exists(sourcePath)) return null;
         string src = Path.GetFullPath(sourcePath);
         bool picture = ImageExtensions.Contains(Ext(src));
-        string ext = picture ? ".png" : LibraryService.ImportedMediaExts.Contains(Ext(src)) ? Ext(src) : ".mp4";
+        string ext = picture || LibraryService.ImportedMediaExts.Contains(Ext(src)) ? Ext(src) : ".mp4";
+        string MediaName(string name) => picture ? LibraryService.StillName(name, ext) : name + ext;
 
         string key = await AdmitAsync(src, title, async (item, name) =>
         {
-            string media = Path.Combine(Directory.CreateDirectory(item).FullName, name + ext);
+            string media = Path.Combine(Directory.CreateDirectory(item).FullName, MediaName(name));
             if (media == src) return;
-            if (picture && Ext(src) != ".png") await ConvertToPngAsync(src, media);
-            else if (take) await PlaceAsync(media, (part) => { File.Move(src, part); return Task.CompletedTask; });
+            // a picture no decoder reads would be a wallpaper that never shows
+            if (picture) await ReadableAsync(src);
+            if (take) await PlaceAsync(media, (part) => { File.Move(src, part); return Task.CompletedTask; });
             // a re-import keeps the item's form: a link stays a link, a copy is copied again
             else if (File.Exists(media) ? LibraryService.IsSymlink(media) : link) await PlaceAsync(media, (part) => { File.CreateSymbolicLink(part, src); return Task.CompletedTask; });
             else await PlaceAsync(media, (part) => Task.Run(() => File.Copy(src, part)));
@@ -57,7 +60,7 @@ public static class ImportService
 
         // outside the gate: a slow ffmpeg holds up no other import, and the item is listed (without its card picture) meanwhile
         string dir = Path.Combine(LibraryStore.SourceDir(LibraryStore.Imported), key);
-        await ThumbnailAsync(Path.Combine(dir, key + ext), Path.Combine(dir, key + ".jpg"), picture);
+        await ThumbnailAsync(Path.Combine(dir, MediaName(key)), Path.Combine(dir, key + ".jpg"), picture);
         return LibraryService.LoadOne(LibraryStore.Imported, key);
     }
 
@@ -156,11 +159,12 @@ public static class ImportService
         }
     }
 
-    private static Task ConvertToPngAsync(string src, string dest) => PlaceAsync(dest, async (part) =>
+    // a picture ffmpeg decodes (one frame, nothing written), else InvalidDataException (an import from a link reports it)
+    internal static async Task ReadableAsync(string src)
     {
-        if (!(await Ffmpeg("-y", "-i", src, "-frames:v", "1", part)).Ok || !File.Exists(part))
-            throw new InvalidDataException($"ffmpeg couldn't turn {Path.GetFileName(src)} into a png");
-    });
+        if (!(await Ffmpeg("-v", "error", "-i", src, "-frames:v", "1", "-f", "null", "-")).Ok)
+            throw new InvalidDataException($"ffmpeg couldn't read {Path.GetFileName(src)} as a picture");
+    }
 
     private static async Task CopyFolderInAsync(string src, string item)
     {

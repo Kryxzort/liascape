@@ -1,0 +1,56 @@
+{
+  "data": [
+    {
+      "id": "mlvqv9",
+      "url": "https://wallhaven.cc/w/mlvqv9",
+      "purity": "sfw",
+      "category": "general",
+      "resolution": "1920x1080",
+      "file_size": 11325,
+      "file_type": "image/png",
+      "source": "",
+      "path": "https://w.wallhaven.cc/full/ml/wallhaven-mlvqv9.png",
+      "thumbs": {
+        "large": "https://th.wallhaven.cc/lg/ml/mlvqv9.jpg",
+        "original": "https://th.wallhaven.cc/orig/ml/mlvqv9.jpg"
+      }
+    },
+    {
+      "id": "7jogo3",
+      "url": "https://wallhaven.cc/w/7jogo3",
+      "purity": "sfw",
+      "category": "anime",
+      "resolution": "2692x1280",
+      "file_size": 5778137,
+      "file_type": "image/png",
+      "source": "https://example.com/source/7jogo3",
+      "path": "https://w.wallhaven.cc/full/7j/wallhaven-7jogo3.png",
+      "thumbs": {
+        "large": "https://th.wallhaven.cc/lg/7j/7jogo3.jpg",
+        "original": "https://th.wallhaven.cc/orig/7j/7jogo3.jpg"
+      }
+    },
+    {
+      "id": "jeq9rm",
+      "url": "https://wallhaven.cc/w/jeq9rm",
+      "purity": "sfw",
+      "category": "general",
+      "resolution": "3418x1584",
+      "file_size": 2987930,
+      "file_type": "image/jpeg",
+      "source": "https://example.com/source/jeq9rm",
+      "path": "https://w.wallhaven.cc/full/je/wallhaven-jeq9rm.jpg",
+      "thumbs": {
+        "large": "https://th.wallhaven.cc/lg/je/jeq9rm.jpg",
+        "original": "https://th.wallhaven.cc/orig/je/jeq9rm.jpg"
+      }
+    }
+  ],
+  "meta": {
+    "current_page": 1,
+    "last_page": 26321,
+    "per_page": 24,
+    "total": 631692,
+    "query": null
+  }
+}

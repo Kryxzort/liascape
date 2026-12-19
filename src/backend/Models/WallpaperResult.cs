@@ -11,6 +11,9 @@ public sealed class WallpaperResult : WallpaperFacts
     public string? AnimatedThumbnailUrl { get; init; }
     // its page on a site (a downloaded item's source id), or the local folder's video file / item folder
     public required string PageUrl { get; init; }
+    // the full file, when the source's list already names it (Wallhaven's search): the sidebar previews it with no call of
+    // its own; a download still asks the source (IBrowseSource.GetDownloadDetailAsync), never this posted-back value
+    public string? FileUrl { get; init; }
     public bool IsPreset { get; init; }
     public DateTime? AddedAt { get; init; }
 

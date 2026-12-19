@@ -85,6 +85,7 @@ public static class DownloadHelper
     }
 
     // A web source's file (fetched with its Referer) or a file on this PC (linked, or copied) → <library>/<title>/<title>.<ext>
+    // (a picture: <title>.still.<ext>, LibraryService.StillName)
     // with its thumbnail and its animated preview beside it; a title already taken there gets " (n)". A download that fails
     // leaves nothing: its new folder goes with it.
     private static async Task<LibraryItem> FetchAsync(Request r, IProgress<double>? progress, CancellationToken ct)
@@ -103,8 +104,11 @@ public static class DownloadHelper
         }
         try
         {
-            string ext = Path.GetExtension(d.DownloadUrl).ToLowerInvariant() is var e && VideoExts.Contains(e) ? e : ".mp4";
-            string media = Path.Combine(folder, key + ext);
+            // a still (a picture, Wallhaven's) lands as it came under a still's name, apart from its <key>.jpg thumbnail
+            // Guard: scraper-selftest "download: a still …"
+            string ext = UrlExt(d.DownloadUrl);
+            string media = Path.Combine(folder, ImportService.ImageExtensions.Contains(ext) ? LibraryService.StillName(key, ext)
+                : key + (VideoExts.Contains(ext) ? ext : ".mp4"));
             await BringAsync(d.DownloadUrl, media, r.CopyLocalFiles, d.Referrer, progress, ct);
             string? still = await AssetAsync(r.ThumbnailUrl, folder, key, ".jpg", r.CopyLocalFiles, ct);
             // only an animated format is the animated preview; a still there is none (the card plays the video instead)

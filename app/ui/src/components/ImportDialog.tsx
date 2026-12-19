@@ -184,7 +184,7 @@ export function ImportDialog() {
                   )}
                   {state === "link" && (
                     <div className="imp-link">
-                      <p className="muted">A Steam Workshop item, a MoeWalls, DesktopHut or MotionBgs page, or a link straight to a video or picture:</p>
+                      <p className="muted">A Steam Workshop item, a MoeWalls, DesktopHut, MotionBgs or Wallhaven page, or a link straight to a video or picture:</p>
                       <input className="text wide" autoFocus placeholder="https://…" value={linkText} data-import-link spellCheck={false}
                         disabled={!!importing} aria-label="Link to import"
                         onChange={(e) => { setLinkText(e.target.value); setImportFailed(null); }} onKeyDown={(e) => { if (e.key === "Enter") void goLink(); }} />

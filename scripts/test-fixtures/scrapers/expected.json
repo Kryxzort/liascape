@@ -404,6 +404,117 @@
     },
     "progress": 1
   },
+  "download: a still, a jpg": {
+    "asked": [
+      {
+        "path": "/full/mp/wallhaven-mpk1ky.jpg",
+        "referer": null,
+        "userAgent": "$UA"
+      },
+      {
+        "path": "/lg/mp/mpk1ky.jpg",
+        "referer": null,
+        "userAgent": "$UA"
+      }
+    ],
+    "item": {
+      "animatedThumbnailPath": "",
+      "copiedSceneDir": "",
+      "isScene": false,
+      "pageUrl": "https://wallhaven.cc/w/mpk1ky",
+      "resolution": "2048x1366",
+      "sourceId": "https://wallhaven.cc/w/mpk1ky",
+      "thumbnailPath": "$LIB/wallhaven/Wallhaven mpk1ky/Wallhaven mpk1ky.jpg",
+      "title": "Wallhaven mpk1ky",
+      "videoPath": "$LIB/wallhaven/Wallhaven mpk1ky/Wallhaven mpk1ky.still.jpg",
+      "workshopId": null
+    },
+    "library": {
+      "$LIB/wallhaven": "dir",
+      "$LIB/wallhaven/Wallhaven mpk1ky": "dir",
+      "$LIB/wallhaven/Wallhaven mpk1ky/Wallhaven mpk1ky.jpg": "large thumb",
+      "$LIB/wallhaven/Wallhaven mpk1ky/Wallhaven mpk1ky.still.jpg": "jpeg bytes as they came",
+      "$LIB/wallhaven/index.json": {
+        "Wallhaven mpk1ky": {
+          "authorName": "an-uploader",
+          "crashed": false,
+          "isScene": false,
+          "pageUrl": "https://wallhaven.cc/w/mpk1ky",
+          "resolution": "2048x1366",
+          "sourceUrl": "https://wallhaven.cc/w/mpk1ky",
+          "tags": [
+            "lake",
+            "mountains"
+          ],
+          "title": "Wallhaven mpk1ky",
+          "whitelist": false
+        }
+      },
+      "$LIB/wallhaven/index.json.lock": ""
+    },
+    "progress": 1
+  },
+  "download: a still, a png": {
+    "asked": [
+      {
+        "path": "/full/q6/wallhaven-q6xwxd.png",
+        "referer": null,
+        "userAgent": "$UA"
+      }
+    ],
+    "item": {
+      "animatedThumbnailPath": "",
+      "copiedSceneDir": "",
+      "isScene": false,
+      "pageUrl": "https://wallhaven.cc/w/q6xwxd",
+      "resolution": null,
+      "sourceId": "https://wallhaven.cc/w/q6xwxd",
+      "thumbnailPath": "",
+      "title": "Wallhaven q6xwxd",
+      "videoPath": "$LIB/wallhaven/Wallhaven q6xwxd/Wallhaven q6xwxd.still.png",
+      "workshopId": null
+    },
+    "library": {
+      "$LIB/wallhaven/Wallhaven q6xwxd": "dir",
+      "$LIB/wallhaven/Wallhaven q6xwxd/Wallhaven q6xwxd.still.png": "png bytes as they came",
+      "$LIB/wallhaven/index.json": {
+        "Wallhaven mpk1ky": {
+          "authorName": "an-uploader",
+          "crashed": false,
+          "isScene": false,
+          "pageUrl": "https://wallhaven.cc/w/mpk1ky",
+          "resolution": "2048x1366",
+          "sourceUrl": "https://wallhaven.cc/w/mpk1ky",
+          "tags": [
+            "lake",
+            "mountains"
+          ],
+          "title": "Wallhaven mpk1ky",
+          "whitelist": false
+        },
+        "Wallhaven q6xwxd": {
+          "crashed": false,
+          "isScene": false,
+          "pageUrl": "https://wallhaven.cc/w/q6xwxd",
+          "sourceUrl": "https://wallhaven.cc/w/q6xwxd",
+          "title": "Wallhaven q6xwxd",
+          "whitelist": false
+        }
+      }
+    },
+    "progress": 1
+  },
+  "download: a still, as the library lists it": {
+    "authorName": "an-uploader",
+    "isScene": false,
+    "playsAs": "image",
+    "tags": [
+      "lake",
+      "mountains"
+    ],
+    "thumbnailPath": "$LIB/wallhaven/Wallhaven mpk1ky/Wallhaven mpk1ky.jpg",
+    "videoPath": "$LIB/wallhaven/Wallhaven mpk1ky/Wallhaven mpk1ky.still.jpg"
+  },
   "download: a title of ..": {
     "asked": [
       {
@@ -770,7 +881,7 @@
     "http://desktophut.com/spider-man-rain-live-wallpaper-caeb/": {
       "error": null,
       "kind": "Site",
-      "media": null,
+      "media": "video",
       "source": "Desktophut",
       "url": "https://www.desktophut.com/spider-man-rain-live-wallpaper-caeb",
       "workshopId": null
@@ -890,7 +1001,7 @@
     "https://moewalls.com/anime/gojo-and-black-cat-rainy-nights-in-tokyo-jujutsu-kaisen-live-wallpaper/": {
       "error": null,
       "kind": "Site",
-      "media": null,
+      "media": "video",
       "source": "Moewalls",
       "url": "https://moewalls.com/anime/gojo-and-black-cat-rainy-nights-in-tokyo-jujutsu-kaisen-live-wallpaper/",
       "workshopId": null
@@ -922,7 +1033,7 @@
     "https://motionbgs.com/samurai-girl-rain-lantern": {
       "error": null,
       "kind": "Site",
-      "media": null,
+      "media": "video",
       "source": "MotionBgs",
       "url": "https://www.motionbgs.com/samurai-girl-rain-lantern",
       "workshopId": null
@@ -1007,6 +1118,46 @@
       "url": null,
       "workshopId": null
     },
+    "https://w.wallhaven.cc/full/mp/wallhaven-mpk1ky.jpg": {
+      "error": null,
+      "kind": "Direct",
+      "media": "image",
+      "source": null,
+      "url": "https://w.wallhaven.cc/full/mp/wallhaven-mpk1ky.jpg",
+      "workshopId": null
+    },
+    "https://wallhaven.cc/search?q=lake": {
+      "error": "That Wallhaven page isn\u0027t one wallpaper\u0027s page.",
+      "kind": "Refused",
+      "media": null,
+      "source": null,
+      "url": null,
+      "workshopId": null
+    },
+    "https://wallhaven.cc/user/someone": {
+      "error": "That Wallhaven page isn\u0027t one wallpaper\u0027s page.",
+      "kind": "Refused",
+      "media": null,
+      "source": null,
+      "url": null,
+      "workshopId": null
+    },
+    "https://wallhaven.cc/w/": {
+      "error": "That Wallhaven page isn\u0027t one wallpaper\u0027s page.",
+      "kind": "Refused",
+      "media": null,
+      "source": null,
+      "url": null,
+      "workshopId": null
+    },
+    "https://wallhaven.cc/w/mpk1ky": {
+      "error": null,
+      "kind": "Site",
+      "media": "image",
+      "source": "Wallhaven",
+      "url": "https://wallhaven.cc/w/mpk1ky",
+      "workshopId": null
+    },
     "https://www.desktophut.com/category/Animated-Wallpapers?page=2": {
       "error": "That DesktopHut page isn\u0027t one wallpaper\u0027s page.",
       "kind": "Refused",
@@ -1026,7 +1177,7 @@
     "https://www.desktophut.com/spider-man-rain-live-wallpaper-caeb": {
       "error": null,
       "kind": "Site",
-      "media": null,
+      "media": "video",
       "source": "Desktophut",
       "url": "https://www.desktophut.com/spider-man-rain-live-wallpaper-caeb",
       "workshopId": null
@@ -1034,7 +1185,7 @@
     "https://www.moewalls.com/anime/gojo-and-black-cat-rainy-nights-in-tokyo-jujutsu-kaisen-live-wallpaper?utm=x": {
       "error": null,
       "kind": "Site",
-      "media": null,
+      "media": "video",
       "source": "Moewalls",
       "url": "https://moewalls.com/anime/gojo-and-black-cat-rainy-nights-in-tokyo-jujutsu-kaisen-live-wallpaper/",
       "workshopId": null
@@ -1042,7 +1193,7 @@
     "https://www.motionbgs.com/dl": {
       "error": null,
       "kind": "Site",
-      "media": null,
+      "media": "video",
       "source": "MotionBgs",
       "url": "https://www.motionbgs.com/dl",
       "workshopId": null
@@ -1058,7 +1209,7 @@
     "https://www.motionbgs.com/samurai-girl-rain-lantern": {
       "error": null,
       "kind": "Site",
-      "media": null,
+      "media": "video",
       "source": "MotionBgs",
       "url": "https://www.motionbgs.com/samurai-girl-rain-lantern",
       "workshopId": null
@@ -1077,6 +1228,14 @@
       "media": null,
       "source": null,
       "url": null,
+      "workshopId": null
+    },
+    "https://www.wallhaven.cc/w/mpk1ky?ref=x#top": {
+      "error": null,
+      "kind": "Site",
+      "media": "image",
+      "source": "Wallhaven",
+      "url": "https://wallhaven.cc/w/mpk1ky",
       "workshopId": null
     },
     "https://www.youtube.com/watch?v=dQw4w9WgXcQ": {
@@ -1952,6 +2111,12 @@
       "pageSizeHint": 30,
       "supportsSearch": true,
       "supportsSorting": true
+    },
+    {
+      "name": "Wallhaven",
+      "pageSizeHint": 24,
+      "supportsPagination": true,
+      "supportsSearch": true
     }
   ],
   "shared client: a redirect to this machine is refused": "refused: not a public address",
@@ -2032,12 +2197,22 @@
         "segments": 1,
         "site": "https://www.motionbgs.com"
       }
+    },
+    "Wallhaven": {
+      "label": "Wallhaven",
+      "links": {
+        "first": "w",
+        "host": "wallhaven.cc",
+        "segments": 2,
+        "site": "https://wallhaven.cc"
+      }
     }
   },
   "sources: switched on with no switch saved": {
     "Desktophut": true,
     "Moewalls": true,
     "MotionBgs": true,
+    "Wallhaven": true,
     "Wallpaper Engine (Local)": true,
     "Wallpaper Engine (Workshop)": true
   },
@@ -2097,6 +2272,16 @@
       "supportsPagination": true,
       "supportsSearch": true,
       "supportsTagFilter": true
+    },
+    {
+      "available": true,
+      "index": 5,
+      "name": "Wallhaven",
+      "onByDefault": true,
+      "pageSizeHint": 24,
+      "ready": true,
+      "supportsPagination": true,
+      "supportsSearch": true
     }
   ],
   "sources: what /sources answers, auto-import off": [
@@ -2150,6 +2335,16 @@
       "supportsPagination": true,
       "supportsSearch": true,
       "supportsTagFilter": true
+    },
+    {
+      "available": true,
+      "index": 5,
+      "name": "Wallhaven",
+      "onByDefault": true,
+      "pageSizeHint": 24,
+      "ready": true,
+      "supportsPagination": true,
+      "supportsSearch": true
     }
   ],
   "sources: what /sources answers, auto-import on": [
@@ -2201,6 +2396,16 @@
       "supportsPagination": true,
       "supportsSearch": true,
       "supportsTagFilter": true
+    },
+    {
+      "available": true,
+      "index": 5,
+      "name": "Wallhaven",
+      "onByDefault": true,
+      "pageSizeHint": 24,
+      "ready": true,
+      "supportsPagination": true,
+      "supportsSearch": true
     }
   ],
   "sources: what each takes from the settings and the request": {
@@ -2248,7 +2453,270 @@
     "Desktophut": "desktophut",
     "Moewalls": "moewalls",
     "MotionBgs": "motionbgs",
+    "Wallhaven": "wallhaven",
     "Wallpaper Engine (Local)": "(its own)",
     "Wallpaper Engine (Workshop)": "(its own)"
+  },
+  "wallhaven a refused page": {
+    "asked": [
+      "https://wallhaven.cc/api/v1/search?q=mountain%20lake\u0026sorting=relevance\u0026page=3\u0026categories=111\u0026purity=100\u0026order=desc"
+    ],
+    "result": "error: HttpRequestException: Wallhaven answered 404 NotFound",
+    "waits": []
+  },
+  "wallhaven detail": {
+    "asked": [
+      "https://wallhaven.cc/api/v1/w/mpk1ky"
+    ],
+    "result": {
+      "authorName": "an-uploader",
+      "description": "Source: https://example.com/source/mpk1ky",
+      "downloadUrl": "https://w.wallhaven.cc/full/mp/wallhaven-mpk1ky.jpg",
+      "fileSizeBytes": 740881,
+      "pageUrl": "https://wallhaven.cc/w/mpk1ky",
+      "previewUrl": "https://w.wallhaven.cc/full/mp/wallhaven-mpk1ky.jpg",
+      "resolution": "2048x1366",
+      "tags": [
+        "boat",
+        "boots",
+        "lake",
+        "mountains",
+        "Pragser Wildsee",
+        "water"
+      ],
+      "title": "Wallhaven mpk1ky"
+    },
+    "waits": []
+  },
+  "wallhaven detail asked twice is one call": {
+    "asked": [
+      "https://wallhaven.cc/api/v1/w/mpk1ky"
+    ],
+    "result": "https://w.wallhaven.cc/full/mp/wallhaven-mpk1ky.jpg",
+    "waits": []
+  },
+  "wallhaven detail from a link": {
+    "asked": [
+      "https://wallhaven.cc/api/v1/w/mpk1ky"
+    ],
+    "result": {
+      "authorName": "an-uploader",
+      "description": "Source: https://example.com/source/mpk1ky",
+      "downloadUrl": "https://w.wallhaven.cc/full/mp/wallhaven-mpk1ky.jpg",
+      "fileSizeBytes": 740881,
+      "pageUrl": "https://wallhaven.cc/w/mpk1ky",
+      "previewUrl": "https://w.wallhaven.cc/full/mp/wallhaven-mpk1ky.jpg",
+      "resolution": "2048x1366",
+      "tags": [
+        "boat",
+        "boots",
+        "lake",
+        "mountains",
+        "Pragser Wildsee",
+        "water"
+      ],
+      "title": "Wallhaven mpk1ky"
+    },
+    "waits": []
+  },
+  "wallhaven detail of a page that isn\u0027t a wallpaper\u0027s": {
+    "asked": [],
+    "result": "error: InvalidDataException: not a Wallhaven wallpaper\u0027s page: https://wallhaven.cc/user/someone",
+    "waits": []
+  },
+  "wallhaven download: the uploader and tags, one call": {
+    "asked": [
+      "https://wallhaven.cc/api/v1/w/mpk1ky"
+    ],
+    "result": {
+      "authorName": "an-uploader",
+      "description": "Source: https://example.com/source/mpk1ky",
+      "downloadUrl": "https://w.wallhaven.cc/full/mp/wallhaven-mpk1ky.jpg",
+      "fileSizeBytes": 740881,
+      "pageUrl": "https://wallhaven.cc/w/mpk1ky",
+      "previewUrl": "https://w.wallhaven.cc/full/mp/wallhaven-mpk1ky.jpg",
+      "resolution": "2048x1366",
+      "tags": [
+        "boat",
+        "boots",
+        "lake",
+        "mountains",
+        "Pragser Wildsee",
+        "water"
+      ],
+      "title": "Wallhaven mpk1ky"
+    },
+    "waits": []
+  },
+  "wallhaven latest": {
+    "asked": [
+      "https://wallhaven.cc/api/v1/search?sorting=date_added\u0026page=1\u0026categories=111\u0026purity=100\u0026order=desc"
+    ],
+    "result": [
+      {
+        "fileSizeBytes": 11325,
+        "fileUrl": "https://w.wallhaven.cc/full/ml/wallhaven-mlvqv9.png",
+        "pageUrl": "https://wallhaven.cc/w/mlvqv9",
+        "resolution": "1920x1080",
+        "thumbnailUrl": "https://th.wallhaven.cc/lg/ml/mlvqv9.jpg",
+        "title": "Wallhaven mlvqv9"
+      },
+      {
+        "description": "Source: https://example.com/source/7jogo3",
+        "fileSizeBytes": 5778137,
+        "fileUrl": "https://w.wallhaven.cc/full/7j/wallhaven-7jogo3.png",
+        "pageUrl": "https://wallhaven.cc/w/7jogo3",
+        "resolution": "2692x1280",
+        "thumbnailUrl": "https://th.wallhaven.cc/lg/7j/7jogo3.jpg",
+        "title": "Wallhaven 7jogo3"
+      },
+      {
+        "description": "Source: https://example.com/source/jeq9rm",
+        "fileSizeBytes": 2987930,
+        "fileUrl": "https://w.wallhaven.cc/full/je/wallhaven-jeq9rm.jpg",
+        "pageUrl": "https://wallhaven.cc/w/jeq9rm",
+        "resolution": "3418x1584",
+        "thumbnailUrl": "https://th.wallhaven.cc/lg/je/jeq9rm.jpg",
+        "title": "Wallhaven jeq9rm"
+      }
+    ],
+    "waits": []
+  },
+  "wallhaven search": {
+    "asked": [
+      "https://wallhaven.cc/api/v1/search?q=mountain%20lake\u0026sorting=relevance\u0026page=1\u0026categories=111\u0026purity=100\u0026order=desc"
+    ],
+    "result": [
+      {
+        "fileSizeBytes": 1102100,
+        "fileUrl": "https://w.wallhaven.cc/full/d5/wallhaven-d5wegj.jpg",
+        "pageUrl": "https://wallhaven.cc/w/d5wegj",
+        "resolution": "2880x1800",
+        "thumbnailUrl": "https://th.wallhaven.cc/lg/d5/d5wegj.jpg",
+        "title": "Wallhaven d5wegj"
+      },
+      {
+        "fileSizeBytes": 3701834,
+        "fileUrl": "https://w.wallhaven.cc/full/q6/wallhaven-q6xwxd.png",
+        "pageUrl": "https://wallhaven.cc/w/q6xwxd",
+        "resolution": "1920x1080",
+        "thumbnailUrl": "https://th.wallhaven.cc/lg/q6/q6xwxd.jpg",
+        "title": "Wallhaven q6xwxd"
+      },
+      {
+        "fileSizeBytes": 3792800,
+        "fileUrl": "https://w.wallhaven.cc/full/95/wallhaven-959qp1.jpg",
+        "pageUrl": "https://wallhaven.cc/w/959qp1",
+        "resolution": "4896x3264",
+        "thumbnailUrl": "https://th.wallhaven.cc/lg/95/959qp1.jpg",
+        "title": "Wallhaven 959qp1"
+      }
+    ],
+    "waits": []
+  },
+  "wallhaven search p2": {
+    "asked": [
+      "https://wallhaven.cc/api/v1/search?q=mountain%20lake\u0026sorting=relevance\u0026page=2\u0026categories=111\u0026purity=100\u0026order=desc"
+    ],
+    "result": [
+      {
+        "fileSizeBytes": 5406087,
+        "fileUrl": "https://w.wallhaven.cc/full/gj/wallhaven-gj68d7.jpg",
+        "pageUrl": "https://wallhaven.cc/w/gj68d7",
+        "resolution": "5383x3591",
+        "thumbnailUrl": "https://th.wallhaven.cc/lg/gj/gj68d7.jpg",
+        "title": "Wallhaven gj68d7"
+      },
+      {
+        "description": "Source: https://example.com/source/oxywy9",
+        "fileSizeBytes": 1386270,
+        "fileUrl": "https://w.wallhaven.cc/full/ox/wallhaven-oxywy9.jpg",
+        "pageUrl": "https://wallhaven.cc/w/oxywy9",
+        "resolution": "1920x1080",
+        "thumbnailUrl": "https://th.wallhaven.cc/lg/ox/oxywy9.jpg",
+        "title": "Wallhaven oxywy9"
+      }
+    ],
+    "waits": []
+  },
+  "wallhaven sidebar look at a Browse card, no call": {
+    "asked": [],
+    "result": {
+      "description": "Source: https://example.com/source/jeq9rm",
+      "downloadUrl": "https://w.wallhaven.cc/full/je/wallhaven-jeq9rm.jpg",
+      "fileSizeBytes": 2987930,
+      "pageUrl": "https://wallhaven.cc/w/jeq9rm",
+      "previewUrl": "https://w.wallhaven.cc/full/je/wallhaven-jeq9rm.jpg",
+      "resolution": "3418x1584",
+      "title": "Wallhaven jeq9rm"
+    },
+    "waits": []
+  },
+  "wallhaven sidebar look at a card naming another host\u0027s file": {
+    "asked": [
+      "https://wallhaven.cc/api/v1/w/mpk1ky"
+    ],
+    "result": {
+      "authorName": "an-uploader",
+      "description": "Source: https://example.com/source/mpk1ky",
+      "downloadUrl": "https://w.wallhaven.cc/full/mp/wallhaven-mpk1ky.jpg",
+      "fileSizeBytes": 740881,
+      "pageUrl": "https://wallhaven.cc/w/mpk1ky",
+      "previewUrl": "https://w.wallhaven.cc/full/mp/wallhaven-mpk1ky.jpg",
+      "resolution": "2048x1366",
+      "tags": [
+        "boat",
+        "boots",
+        "lake",
+        "mountains",
+        "Pragser Wildsee",
+        "water"
+      ],
+      "title": "Wallhaven mpk1ky"
+    },
+    "waits": []
+  },
+  "wallhaven: a 429 every time, given up after 4 asks": {
+    "asked": [
+      "https://wallhaven.cc/api/v1/search?sorting=date_added\u0026page=1\u0026categories=111\u0026purity=100\u0026order=desc",
+      "https://wallhaven.cc/api/v1/search?sorting=date_added\u0026page=1\u0026categories=111\u0026purity=100\u0026order=desc",
+      "https://wallhaven.cc/api/v1/search?sorting=date_added\u0026page=1\u0026categories=111\u0026purity=100\u0026order=desc",
+      "https://wallhaven.cc/api/v1/search?sorting=date_added\u0026page=1\u0026categories=111\u0026purity=100\u0026order=desc"
+    ],
+    "result": "error: HttpRequestException: Wallhaven answered 429 TooManyRequests",
+    "waits": [
+      10,
+      20,
+      40
+    ]
+  },
+  "wallhaven: a 429 twice, then the page": {
+    "asked": [
+      "https://wallhaven.cc/api/v1/search?sorting=date_added\u0026page=1\u0026categories=111\u0026purity=100\u0026order=desc",
+      "https://wallhaven.cc/api/v1/search?sorting=date_added\u0026page=1\u0026categories=111\u0026purity=100\u0026order=desc",
+      "https://wallhaven.cc/api/v1/search?sorting=date_added\u0026page=1\u0026categories=111\u0026purity=100\u0026order=desc"
+    ],
+    "result": [
+      "Wallhaven mlvqv9",
+      "Wallhaven 7jogo3",
+      "Wallhaven jeq9rm"
+    ],
+    "waits": [
+      10,
+      20
+    ]
+  },
+  "wallhaven: the limiter, 50 calls a second apart": {
+    "asked": [],
+    "result": {
+      "call46At": 60,
+      "call50At": 64,
+      "calls": 50,
+      "mostInAMinute": 45,
+      "reachedTheApi": 50
+    },
+    "waits": [
+      15
+    ]
   }
 }

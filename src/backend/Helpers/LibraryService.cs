@@ -26,6 +26,13 @@ public static class LibraryService
     // extension it doesn't look for would hide the item. Guard: scripts/test-item-actions.sh § import.
     public static readonly string[] ImportedMediaExts = [.. VideoExts, ".gif"];
 
+    // A still wallpaper's file in a web or imported item folder: `<key>.still<its own extension>`, its bytes as they came (a
+    // JPEG stays a JPEG), named apart from the card's `<key>.jpg` thumbnail, which a `<key>.jpg` still would be taken for.
+    // A `<key>.png` still is found too (ResolveItemMedia).
+    // Guard: scripts/test-item-actions.sh § import "import ij.jpg → stored as ij.still.jpg", scraper-selftest "download: a still …"
+    public static string StillName(string key, string ext) => key + ".still" + ext.ToLowerInvariant();
+    public static readonly string[] StillExts = [".png", ".jpg", ".jpeg", ".webp"];
+
     // ---------- read overrides / flags (now from the source index) ----------
     public static int? ReadVolumeOverride(string mediaPath) => LibraryStore.GetMeta(mediaPath)?.Volume;
     public static double? ReadSpeedOverride(string mediaPath) => LibraryStore.GetMeta(mediaPath)?.Speed;
@@ -614,7 +621,8 @@ public static class LibraryService
         return new PresetFacts(f.BaseId, st, own ?? m?.BaseTitle ?? (st.BaseDir is { } d ? Path.GetFileName(d) : null));
     }
 
-    // the playable media inside an item folder: web/imported = <key>.<videoext>|png; workshop/local = project.json "file".
+    // the playable media inside an item folder: web/imported = <key>.<videoext>|png, or a still (StillName); workshop/local =
+    // project.json "file".
     // imported: also <key>.gif (an imported animated gif), but only when nothing else is there: a URL download from an
     // unknown site lands in imported/ too, where <key>.gif is the preview of a video beside it (DownloadHelper), and a
     // video link that broke must still read as broken, never as its preview.
@@ -631,9 +639,16 @@ public static class LibraryService
             }
             catch { }
         }
+        // `<key>.png`: a library can hold stills an earlier import wrote under that name, and they stay shown; the pre-release
+        // no-compat rule covers state-file formats, never a user's media
         foreach (var ext in VideoExts.Concat(new[] { ".png" }))
         {
             var p = Path.Combine(itemDir, key + ext);
+            if (File.Exists(p)) return p;
+        }
+        foreach (var ext in StillExts)
+        {
+            var p = Path.Combine(itemDir, StillName(key, ext));
             if (File.Exists(p)) return p;
         }
         // fall back to the first video file in the folder (workshop folder may name the file arbitrarily)

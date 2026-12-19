@@ -63,19 +63,21 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
 62. [ ] **More wallpaper sources** (owner: support all of them). Every source is one `IBrowseSource`
        (`src/backend/Services/IBrowseSource.cs`, listed in `BrowseSources.All`); a website is a `WebSource` in
        `src/backend/Scrapers/`; Settings' Browse sources switch each one (`AppSettings.SourcesOn`, a keyed source starts
-       off through `IBrowseSource.OnByDefault`). Left, in this order:
-       1. Wallhaven (stills, keyless for SFW, 45 calls/min), then Pexels Videos (the user's own free key, never one in
-          the repo; its "Photos provided by Pexels" link required). Skipped as redundant: Pixabay, Unsplash, Wallpaper
-          Waifu, MyLiveWallpapers (a ring of look-alike clone domains), Alpha Coders, Coverr.
+       off through `IBrowseSource.OnByDefault`; Wallhaven, `src/backend/Scrapers/WallhavenSource.cs`, is the API-read
+       example). Left, in this order:
+       1. Pexels Videos (the user's own free key, never one in the repo; its "Photos provided by Pexels" link required).
+          Skipped as redundant: Pixabay, Unsplash, Wallpaper Waifu, MyLiveWallpapers (a ring of look-alike clone
+          domains), Alpha Coders, Coverr.
        2. Compare the three scraped sites' top 100 for duplicates and drop one that adds little.
        3. UI (owner's idea): ONE Browse view, no source pills — a Sources section heads the filter column (a checkbox
           per enabled source with its result count, click a name to show only it, a key mark linking to Settings);
           results merge into one grid, each card badged with its source, each source streaming in on its own (a slow or
           failing one shows a warning by its checkbox, never blocks the grid). Source-only filters sit in a section
-          titled with the source. Sort: Newest merges by date; Popular interleaves. Defaults: only sources that need no
-          setup; a keyed source starts unchecked and asks for its key in place when checked, never on first launch. A
-          source switched on or off in Settings joins or leaves the column through `usePresence` (today's pills pop in
-          and out when another page's save flips one while Browse shows).
+          titled with the source. Sort: Newest merges by date; Popular interleaves (Wallhaven sorts on its own side,
+          its latest by `date_added` and a search by `relevance`; its `toplist` waits for this sort). Defaults: only
+          sources that need no setup; a keyed source starts unchecked and asks for its key in place when checked, never
+          on first launch. A source switched on or off in Settings joins or leaves the column through `usePresence`
+          (today's pills pop in and out when another page's save flips one while Browse shows).
 4. [ ] (owner) Browse feels slow: the rest, now that the card pictures wait on neither the resolver nor each other
        (`scripts/test-card-pictures.sh`, matrix `browse:gifAfterStill`), a search's way back and a search made again
        show the list kept from lately (probe-steam `browse:recent`) and the placeholders ask nothing in a search's typing

@@ -372,7 +372,7 @@ public static class FolderImportOps
         string? linkFile = null;
         if (!linkDir)
         {
-            try { linkFile = Directory.GetFiles(itemDir, key + ".*").FirstOrDefault(f => LibraryService.IsSymlink(f) && Path.GetExtension(f) != ".jpg"); }
+            try { linkFile = Directory.GetFiles(itemDir, key + ".*").FirstOrDefault(f => LibraryService.IsSymlink(f) && Path.GetFileName(f) != key + ".jpg"); } // not the thumbnail; a linked still (<key>.still.jpg) is the media
             catch { }
             if (linkFile == null) return null;
         }
