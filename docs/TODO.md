@@ -226,6 +226,13 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        bounded, never loosen it. Reproduce with `--jobs 1 --nightly --only '^(<the shard's 88 earlier
        cells>|single × clip:hoverHandoffNoMotion)$'`; the nightly's log lists them (shard 1 lines before the
        failure).
+59. [ ] After `scripts/test-player.sh`, every Rust build fails with "sccache: Failed to create temp dir … No such file
+       or directory" until the shared compile cache's server exits on its own: the suite exports `TMPDIR` as its temp
+       root (`liascape-pr-*`, under `/dev/shm`), the first cargo call starts the dev shell's sccache server
+       (`RUSTC_WRAPPER = "sccache"`, `flake.nix`) with that `TMPDIR`, and the suite deletes the root at exit while the
+       server lives on (seen: a `test-matrix-watchdog.sh` build of jpeg-decoder failing in another worktree). Start
+       the server outside the suite's temp root (its own `TMPDIR` for sccache, or `sccache --stop-server` at the
+       suite's exit when it started one). Guard: a build through sccache right after a test-player run.
 
 ## Ready-to-do backlog (owner, 2026-11-16: next after Queued; each gets a short brainstorm before it starts)
 - [ ] **Multi-monitor management** (per-monitor wallpapers, user-facing; none of it built): UI assignment, per-output
