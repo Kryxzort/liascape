@@ -46,10 +46,10 @@
 # How (docs/player/spikes/we-proton.md): umu-run (steam-run FHS) starts wallpaper64.exe from a symlink farm of the
 # WE install (the Windows drive's 2.8.485 when mounted, else a reflink copy of /@steam's) with its own
 # config.json, in a dedicated prefix (~/.cache/liascape/we-ref/pfx, never Steam's compatdata), inside
-# `gamescope --backend headless`. wine's Pulse and ALSA drivers are disabled (no audio device at all). The scene is
-# opened with `-control openWallpaper -file … -playInWindow Ref`, frames come from `gamescopectl screenshot`, the
-# cursor is moved with xdotool on gamescope's Xwayland. Steam needn't be running: WE's renderer never loads
-# steam_api.
+# `gamescope --backend headless`. wine's Pulse and ALSA drivers are disabled (no audio device at all), and Proton
+# gets no VR runtime (a broken one stalls WE's D3D device for ever). The scene is opened with `-control
+# openWallpaper -file … -playInWindow Ref`, frames come from `gamescopectl screenshot`, the cursor is moved with
+# xdotool on gamescope's Xwayland. Steam needn't be running: WE's renderer never loads steam_api.
 set -u -o pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
@@ -281,6 +281,11 @@ EOF
         export WINEPREFIX=$WR/pfx PROTONPATH=$PROTON UMU_RUNTIME_UPDATE=0
         export GAMEID=umu-liascape-we-ref # not 431960: Proton mustn't associate this run with Steam's WE
         export WINEDLLOVERRIDES="winepulse.drv=d;winealsa.drv=d" PULSE_SERVER=unix:/nonexistent
+        # no VR: Proton's steam.exe starts the user's OpenVR runtime (openvrpaths.vrpath) and DXVK holds WE's D3D
+        # device until that start reports. A runtime that dies in it without reporting (xrizer with no OpenXR
+        # runtime up panics) leaves WE waiting for ever: "VR state wait timeout", black frames
+        export VR_PATHREG_OVERRIDE=$WR/no-openvr.vrpath # never created: Proton then sets no runtime
+        rm -f "$WR/pfx/pfx/drive_c/users/steamuser/AppData/Local/openvr/openvrpaths.vrpath" # an earlier run's
         if [[ $D3DC == native-ms ]]; then WINEDLLOVERRIDES+=";d3dcompiler_47=n"; else WINEDLLOVERRIDES+=";d3dcompiler_47=b"; fi
         if [[ -n ${WE_REF_DEBUG:-} ]]; then # a Proton log (+seh, +loaddll …) into the session dir
             export PROTON_LOG=1 PROTON_LOG_DIR=$SESSION

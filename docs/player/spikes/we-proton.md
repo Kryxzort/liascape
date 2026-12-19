@@ -61,12 +61,23 @@ drive's files.
      umu's pressure-vessel probe needs an FHS on NixOS, as the `.exe` binfmt handler does too.
    - **Environment**:
      - `PROTONPATH=/@steam/SteamLibrary/steamapps/common/Proton - Experimental`
-       (`experimental-11.0-20261027b`)
+       (`experimental-11.0-20261027b` for the first captures; `11.0-20261209`, on the steamrt4 runtime, since)
      - `WINEPREFIX=~/.cache/liascape/we-ref/pfx`
      - `GAMEID=umu-liascape-we-ref`
      - `UMU_RUNTIME_UPDATE=0`
      - `WINEDLLOVERRIDES=winepulse.drv=d;winealsa.drv=d;d3dcompiler_47=n`
      - `PULSE_SERVER=unix:/nonexistent`
+     - `VR_PATHREG_OVERRIDE=~/.cache/liascape/we-ref/no-openvr.vrpath`, a file that never exists, and the
+       prefix's `AppData/Local/openvr/openvrpaths.vrpath` removed before each launch: no VR runtime.
+       - Without it Proton reads the user's `~/.config/openvr/openvrpaths.vrpath`, and its `steam.exe` starts the
+         OpenVR runtime named there. DXVK holds WE's D3D device until that start reports back.
+       - xrizer (OpenVR over OpenXR) as that runtime, with no OpenXR runtime running, panics inside Proton's
+         `vrclient_init_registry` and never reports. WE then never gets a device: the Proton log repeats
+         `VR state wait timeout (retrying)`, `log.txt` shows no second WE start and the frames stay black (every
+         capture under `11.0-20261209` timed out at 90 s until this).
+       - With the override `vrclient_x64.dll` loads and unloads at once, and 3042492564's default capture matched
+         its stored one again (first frame after 6.4 s, the same picture apart from its clock and the scene's
+         phase).
    - The first instance takes the `-control openWallpaper` itself: WE starts and opens the scene. Giving it
      `project.json` matters. A first instance given `scene.pkg` looked for a loose `scene.json` and showed
      nothing.

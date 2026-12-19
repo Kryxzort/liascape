@@ -1,0 +1,64 @@
+{
+  "id": "3163060610",
+  "tag": "g17pan",
+  "desktop": false,
+  "kind": "ortho",
+  "canvas": [
+    3840,
+    2160
+  ],
+  "window": [
+    1920,
+    1080
+  ],
+  "we": "2.8.797",
+  "proton": "1796831738 experimental-11.0-20261209-x86_64",
+  "props": [
+    "g_yoffset=200"
+  ],
+  "pointer": "1916,1076:1920,1080",
+  "pointer_time": "0-0.3",
+  "fps": 30,
+  "d3dcompiler": "native-ms",
+  "shaders_compiled": 0,
+  "fonts": "windows",
+  "clock": "Wine wall clock",
+  "we_settings": [],
+  "gamescope_args": [],
+  "we_crashed": false,
+  "first_frame_ms": 6451,
+  "wall_ms": 12005,
+  "we_gpu_mib": 678,
+  "rss_mib": 1937,
+  "cpu_s": 7.8,
+  "shots": [
+    {
+      "t": 0.5,
+      "late_ms": 2,
+      "t_actual": 0.502,
+      "scene_time": 1.863
+    },
+    {
+      "t": 2,
+      "late_ms": 18,
+      "t_actual": 2.018,
+      "scene_time": 3.393
+    },
+    {
+      "t": 5,
+      "late_ms": 17,
+      "t_actual": 5.017,
+      "scene_time": 6.393
+    }
+  ],
+  "burst": [],
+  "captured": "2026-12-20T01:31:51+05:30",
+  "time_base": "seconds after the first non-black frame (one probe interval, ~0.15 s); shot t was requested late_ms after t (t_actual) and lands on the next composited frame",
+  "scene_clock": {
+    "strip": 0.012,
+    "crop": 0.03,
+    "read": 3,
+    "of": 3,
+    "offset_median": 1.375
+  }
+}

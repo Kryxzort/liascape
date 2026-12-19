@@ -158,6 +158,8 @@ export WINEDLLOVERRIDES="\${WINEDLLOVERRIDES:+\$WINEDLLOVERRIDES;}winepulse.drv=
 # Steam. We never load it: "runinprefix" runs wine directly (WE's renderer never loads steam_api). Our HOME has no
 # .steam, so a first "run" (only to build the prefix) dies at steam.exe's assert, harmlessly.
 export SteamAppId=0 SteamGameId=0 STEAM_COMPAT_APP_ID=0
+# No VR runtime (we-ref-capture.sh says why): the user's openvrpaths.vrpath (XDG_CONFIG_HOME, not our HOME) is never read
+export VR_PATHREG_OVERRIDE="$ROOT/no-openvr.vrpath"
 if [[ \${1:-} == run ]]; then
     shift
     [[ -f \$STEAM_COMPAT_DATA_PATH/version ]] || "$ROOT/proton/steam-run-hosttmp" "$PROTON/proton" run wineboot.exe -u

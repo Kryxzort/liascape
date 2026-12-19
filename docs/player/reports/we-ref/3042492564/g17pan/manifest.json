@@ -1,0 +1,66 @@
+{
+  "id": "3042492564",
+  "tag": "g17pan",
+  "desktop": false,
+  "kind": "ortho",
+  "canvas": [
+    3840,
+    2160
+  ],
+  "window": [
+    1920,
+    1080
+  ],
+  "we": "2.8.797",
+  "proton": "1796831738 experimental-11.0-20261209-x86_64",
+  "props": [
+    "g_zoom=0.9",
+    "g_xoffset=300",
+    "g_yoffset=-200"
+  ],
+  "pointer": "1916,1076:1920,1080",
+  "pointer_time": "0-0.3",
+  "fps": 30,
+  "d3dcompiler": "native-ms",
+  "shaders_compiled": 0,
+  "fonts": "windows",
+  "clock": "Wine wall clock",
+  "we_settings": [],
+  "gamescope_args": [],
+  "we_crashed": false,
+  "first_frame_ms": 6404,
+  "wall_ms": 12040,
+  "we_gpu_mib": 746,
+  "rss_mib": 1896,
+  "cpu_s": 8.0,
+  "shots": [
+    {
+      "t": 0.5,
+      "late_ms": 31,
+      "t_actual": 0.531,
+      "scene_time": 1.962
+    },
+    {
+      "t": 2,
+      "late_ms": 18,
+      "t_actual": 2.018,
+      "scene_time": 3.425
+    },
+    {
+      "t": 5,
+      "late_ms": 16,
+      "t_actual": 5.016,
+      "scene_time": 6.424
+    }
+  ],
+  "burst": [],
+  "captured": "2026-12-20T01:31:37+05:30",
+  "time_base": "seconds after the first non-black frame (one probe interval, ~0.15 s); shot t was requested late_ms after t (t_actual) and lands on the next composited frame",
+  "scene_clock": {
+    "strip": 0.012,
+    "crop": 0.03,
+    "read": 3,
+    "of": 3,
+    "offset_median": 1.408
+  }
+}
