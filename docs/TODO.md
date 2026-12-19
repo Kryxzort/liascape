@@ -221,6 +221,8 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
          row), and
          3185025875's eyes (`iris_follow_cursor` on two small layers) against a new capture with the pointer held off
          the canvas centre (`scripts/dev/we-ref-capture.sh 3185025875 --pointer …`, Proton); the library has none.
+       - Gap row G17's last part: a camera object's own camera path (`path`, `queuemode`) isn't read; every library
+         scene's file is `{"paths": []}`, so it needs a Workshop scene with a real one.
        - Sound a script starts: 2922240701 (every sound object `startsilent`, its radio started by a user property
          and by track clicks) against WE — the delay from the property to the first sample, track after track,
          stop, and the wallpaper's volume and auto-mute on it. The scenes with some sounds started by a click:

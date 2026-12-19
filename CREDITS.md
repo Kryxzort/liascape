@@ -183,3 +183,5 @@ https://github.com/gl-transitions/gl-transitions — MIT (`transitions/LICENSE.g
 | lwe | `0149-particles-a-sequence-sprite-sheet-plays-over-the-par.patch` | particles: a sequence sprite sheet plays over the particle's lifetime | ours | Kryxzort <101042137+Kryxzort@users.noreply.github.com> |
 | lwe | `0150-scene-an-image-layer-s-instance-textures-replace-its.patch` | scene: an image layer's instance textures replace its material's | ours | Kryxzort <101042137+Kryxzort@users.noreply.github.com> |
 | lwe | `0151-render-g_EffectTextureProjectionMatrix-is-the-layer-.patch` | render: g_EffectTextureProjectionMatrix is the layer's own | ours | Kryxzort <101042137+Kryxzort@users.noreply.github.com> |
+| lwe | `0152-scene-a-camera-object-s-origin-pans-the-2D-view.patch` | scene: a camera object's origin pans the 2D view | ours | Kryxzort <101042137+Kryxzort@users.noreply.github.com> |
+| lwe | `0153-scene-a-2D-camera-moves-before-the-zoom.patch` | scene: a 2D camera moves before the zoom | ours | Kryxzort <101042137+Kryxzort@users.noreply.github.com> |

@@ -1,7 +1,7 @@
 From d4f4dcbf79e88b8b9c54a81e41b5fb8f555b572b Mon Sep 17 00:00:00 2001
 From: Kryxzort <101042137+Kryxzort@users.noreply.github.com>
 Date: Sat, 19 Dec 2026 07:54:44 +0530
-Subject: [PATCH 150/151] scene: an image layer's instance textures replace its
+Subject: [PATCH 150/153] scene: an image layer's instance textures replace its
  material's
 
 An image layer's `instance` block names the textures it draws with, over the base material's

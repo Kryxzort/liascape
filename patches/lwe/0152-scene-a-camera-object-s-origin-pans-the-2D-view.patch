@@ -1,0 +1,69 @@
+From 38942de8f6c424a45a0ec1f4dd9857c15f795481 Mon Sep 17 00:00:00 2001
+From: Kryxzort <101042137+Kryxzort@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 22:47:26 +0530
+Subject: [PATCH 152/153] scene: a camera object's origin pans the 2D view
+
+A 2D scene's camera object only zoomed: its origin was never read, so the scenes that pan their view
+with it (a "Lens position" or "Horizontal offset" slider writing the camera's origin from a script or
+a user property: 3042492564, 3163060610, 3326873240, 3363252053, 3414858021, 3516174947) ignored the
+slider.
+
+WE 2.8.797 (decompiled): the camera update (0x140175620) takes the active camera object (the last
+visible one) and sets the scene's eye from its world matrix's translation, the centre from its -z
+axis and up from its y axis, in 2D as in 3D; the view matrix is lookAt of that eye. A 2D scene's
+default eye is 0 0 0 (the loader's reset), so origin 0 0 frames the canvas and the origin pans by
+scene units, y up. The same eye is added to the parallax target, so the mouse parallax centres on it.
+WE's 2D matrix is that view times the zoom about the centre, so the pan comes after the zoom:
+3042492564's own pan limit, (zoom / 0.73 - 1) * 1920, is the spare width in zoomed units. WE's
+captures of the six scenes at their defaults (origin 0 0 in every one after its scripts) show the
+canvas unpanned, which rules out an origin taken relative to the canvas centre.
+
+CScene::updateCamera adds the active camera object's world position to the 2D camera position (with
+the shake and a camera path's eye), so it reaches the parallax target, and applies the camera
+position after the zoom. With zoom 1 nothing changes for the shake and the paths; at another zoom
+their move is no longer scaled by it, as in WE, where both move the eye too.
+
+Tested by liascape's patches/lwe/tests/host_api_test.cpp camera_object_origin_pans: a square at x 32
+covers 28..35 with origin 0 0, 20..27 with origin x 8, 20..35 at zoom 2 with origin 4 (the pan after
+the zoom), 36..43 when an update script sets origin x -8; a depth 0.5 square under parallax
+(influence 0) with origin x 8 covers 16..23; origin y 4 moves an upper square 4 px down. Red on
+1ad66b8 (28..35 for origin x 8).
+
+Origin: ours
+Why: liascape docs/player/spikes/we-lwe-gap-audit.md G17 (the camera object's pan)
+Status: candidate-for-upstream
+Co-Authored-By: Claude Opus 5.5, effort unknown <noreply@anthropic.com>
+---
+ .../WallpaperEngine/Render/Wallpapers/CScene.cpp     | 12 +++++++++---
+ 1 file changed, 9 insertions(+), 3 deletions(-)
+
+diff --git a/src/core/WallpaperEngine/Render/Wallpapers/CScene.cpp b/src/core/WallpaperEngine/Render/Wallpapers/CScene.cpp
+index ecbcb65..67f6b31 100644
+--- a/src/core/WallpaperEngine/Render/Wallpapers/CScene.cpp
++++ b/src/core/WallpaperEngine/Render/Wallpapers/CScene.cpp
+@@ -1801,6 +1801,10 @@ void CScene::updateCamera () {
+ 	if (this->isEffectivelyVisible (object)) {
+ 	    zoom *= object.cameraZoom->value->getFloat ();
+ 	    cameraObject = true;
++	    // its world position is the eye (GH 0x140175620 in 2.8.797: the camera's world translation → the scene's
++	    // eye, as in 3D). The 2D default eye is 0 0 0, so origin 0 0 frames the canvas and the origin pans the view
++	    // in scene units, y up: a script or user property moving it moves the view live
++	    cameraPosition += glm::vec2 (this->worldMatrixOf (object)[3]);
+ 	    break;
+ 	}
+     }
+@@ -1839,9 +1843,11 @@ void CScene::updateCamera () {
+ 	}
+     }
+ 
+-    // the view: zoom about the scene's centre, then the camera position. LWE's world has the centre at 0 and y down
+-    glm::mat4 adjust = glm::scale (glm::mat4 (1.0f), glm::vec3 (zoom, zoom, 1.0f));
+-    adjust = glm::translate (adjust, glm::vec3 (-cameraPosition.x, cameraPosition.y, 0.0f));
++    // the view: zoom about the scene's centre, then the camera position, which is the eye of WE's view matrix and
++    // so moves the zoomed picture by scene units (WE's 2D matrix is view · T(c) · S(zoom) · T(−c)). LWE's world has
++    // the centre at 0 and y down
++    glm::mat4 adjust = glm::translate (glm::mat4 (1.0f), glm::vec3 (-cameraPosition.x, cameraPosition.y, 0.0f));
++    adjust = glm::scale (adjust, glm::vec3 (zoom, zoom, 1.0f));
+     this->m_camera->setViewAdjust (adjust);
+ }
+ 

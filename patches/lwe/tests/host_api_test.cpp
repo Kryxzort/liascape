@@ -2717,6 +2717,77 @@ static bool camera_zoom_and_shake () {
     return true;
 }
 
+// G17's pan (docs/player/spikes/we-lwe-gap-audit.md): the active camera object's world position is the eye of WE's
+// view (wallpaper64.exe 2.8.797 GH 0x140175620), and the 2D default eye is 0 0 0, so origin 0 0 frames the canvas
+// (WE's captures of the library's pan scenes, every one at origin 0 0 by default) and the origin pans by scene units:
+// x 8 moves the square at 32 left by 8; the move comes before the zoom, so at zoom 2 an origin of 4 moves the doubled
+// square by 8 (WE's captures with a moved pan: 3042492564 at zoom 0.9 and 3516174947 at 0.75 move by origin · zoom);
+// an update script moving the origin pans live; the parallax target is centred on the eye (influence 0: a depth 0.5
+// square moves (32 − 40) · 0.5 more); y is up (unpatched: the camera object's origin was ignored)
+static bool camera_object_origin_pans () {
+    if (!script_tests_can_run ()) {
+        return true;
+    }
+    auto render = [] (const std::string& general, const std::string& objects, std::string* column = nullptr) {
+        const std::string dir = camera_scene (general, objects);
+        ScriptRig rig;
+        rig.mouse = &g_mouse;
+        g_mouseX = 32.0;
+        g_mouseY = 16.0;
+        if (!rig.open (dir)) {
+            return std::string ("load failed");
+        }
+        rig.step ();
+        rig.step ();
+        if (column != nullptr) {
+            column->clear ();
+            for (int y = 0; y < 32; y++) {
+                unsigned char px[4] = { 0, 0, 0, 0 };
+                read_pixel (rig.fbo, 32, y, px);
+                *column += px[2] < 64 ? '#' : '.';
+            }
+        }
+        return rig.row ();
+    };
+    const std::string sq = square (1, "\"origin\":\"32 16 0\"");
+    auto cam = [] (const std::string& members) {
+        return ",{\"id\":2,\"name\":\"cam\",\"camera\":\"default\",\"fov\":50," + members + "}";
+    };
+    const std::string none = render ("\"zoom\":1", sq + cam ("\"zoom\":1,\"origin\":\"0 0 500\""));
+    const std::string panned = render ("\"zoom\":1", sq + cam ("\"zoom\":1,\"origin\":\"8 0 500\""));
+    const std::string zoomed = render ("\"zoom\":1", sq + cam ("\"zoom\":2,\"origin\":\"4 0 500\""));
+    const std::string scriptedPan = render (
+        "\"zoom\":1",
+        sq + cam ("\"zoom\":1,"
+                  + scripted ("origin", "\"0 0 500\"", "export function update(value) {\n  value.x = -8;\n  return value;\n}")));
+    const std::string withParallax = render (
+        "\"cameraparallax\":true,\"cameraparallaxamount\":1,\"cameraparallaxdelay\":0,\"cameraparallaxmouseinfluence\":0",
+        square (1, "\"origin\":\"32 16 0\",\"parallaxDepth\":\"0.5 0.5\"") + cam ("\"zoom\":1,\"origin\":\"8 0 500\""));
+    // y: a square at WE's y 24 (upper half), the eye 4 up moves it 4 down; the read-back's row order is whatever the
+    // unpanned frame shows
+    std::string colRest, colUp;
+    const std::string high = square (1, "\"origin\":\"32 24 0\"");
+    render ("\"zoom\":1", high + cam ("\"zoom\":1,\"origin\":\"0 0 500\""), &colRest);
+    render ("\"zoom\":1", high + cam ("\"zoom\":1,\"origin\":\"0 4 500\""), &colUp);
+    const bool yUp = colRest.find ('#') == 20;
+    std::string wantUp (32, '.');
+    for (int y = yUp ? 16 : 8; y <= (yUp ? 23 : 15); y++) {
+        wantUp[y] = '#';
+    }
+    printf ("    origin 0 0:        %s\n    origin 8 0:        %s\n    zoom 2, origin 4:  %s\n    script x −8:       %s\n"
+            "    parallax, x 8:     %s\n    column, rest:      %s\n    column, y 4:       %s\n",
+            none.c_str (), panned.c_str (), zoomed.c_str (), scriptedPan.c_str (), withParallax.c_str (), colRest.c_str (),
+            colUp.c_str ());
+    CHECK (none == covered (28, 35), "origin 0 0 doesn't frame the canvas");
+    CHECK (panned == covered (20, 27), "origin x 8 didn't move the view 8 px right");
+    CHECK (zoomed == covered (16, 31), "at zoom 2 an origin of 4 didn't move the zoomed square by 8");
+    CHECK (scriptedPan == covered (36, 43), "an update script's origin x −8 didn't pan the view");
+    CHECK (withParallax == covered (16, 23), "the parallax target isn't centred on the eye");
+    CHECK (colRest.find ('#') == 20 || colRest.find ('#') == 4, "the unpanned upper square isn't at WE's y 20..27");
+    CHECK (colUp == wantUp, "origin y 4 didn't move the view 4 px up");
+    return true;
+}
+
 // ---------------------------------------------------------------------------------------------
 // B6 (docs/player/spikes/we-lwe-gap-audit.md G03, G04 particles, P36, G31): the hierarchy, decoded from
 // wallpaper64.exe 2.8.485: "effectively visible" GH 0x1401b50e0 (own bit AND the parent's, recursively), the image
@@ -9390,6 +9461,7 @@ int main (int argc, char** argv) {
     run ("hlsl_names_and_leftovers_compile", hlsl_names_and_leftovers_compile);
     run ("health_reports_what_was_dropped", health_reports_what_was_dropped);
     run ("camera_zoom_and_shake", camera_zoom_and_shake);
+    run ("camera_object_origin_pans", camera_object_origin_pans);
     run ("hidden_parent_hides_children", hidden_parent_hides_children);
     run ("particle_follows_its_parent", particle_follows_its_parent);
     run ("sprite_orientation_as_we", sprite_orientation_as_we);
