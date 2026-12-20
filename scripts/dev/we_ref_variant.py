@@ -44,7 +44,7 @@ for op in ops:
     elif op == 'nobloom':
         s['general']['bloom'] = False
     elif op.startswith('general:'):
-        k, v = op[8:].split('=', 1); s['general'][k] = json.loads(v)
+        k, val = op[8:].split('=', 1); s['general'][k] = json.loads(val)  # not `v`: that is the pkg's version
     print('op', op, file=sys.stderr)
 print('scripts seeded:', n[0], file=sys.stderr)
 d['scene.json'] = json.dumps(s, ensure_ascii=False, indent='\t').encode()

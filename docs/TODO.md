@@ -225,9 +225,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
          Windows: the owner starts a session there and a Claude session drives the editor. Write the spec (each toggle,
          its region, how it is captured) before that session.
        - Check LWE's logic per row against the decompiled WE; fix what differs, starting with puppets.
-       - Gap row E7 (`g_EffectModelViewProjectionMatrix`): a WE capture of 3042865984 with the pointer held off the
-         canvas centre (`scripts/dev/we-ref-capture.sh`, Proton), so its camera parallax moves the refracting compose
-         layer; then the fork patch that gives each effect pass the layer's screen matrix, checked against that capture.
        - Gap row E6 (`g_EffectTextureProjectionMatrix`, fixed in fork patch 0151), against WE's frames: 3414858021's
          eyes through `--lwe-smoke` at its plain capture's scene times on a core at d4f4dcb and one at 1ad66b8 (on
          bd9bce0 → 1ad66b8 the left eye's crop came closer to WE's and the right one's farther, under window droplets
@@ -237,6 +234,10 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
          the canvas centre (`scripts/dev/we-ref-capture.sh 3185025875 --pointer …`, Proton); the library has none.
        - Gap row G17's last part: a camera object's own camera path (`path`, `queuemode`) isn't read; every library
          scene's file is `{"paths": []}`, so it needs a Workshop scene with a real one.
+       - Scenes with a video texture crash WE under Proton (`docs/player/spikes/we-proton.md` § Findings for the
+         renderer: Proton's Media Foundation), so 13 library scenes have no WE frames, among them 3243449890 and
+         3326873240, whose default album covers would show gap row G34's instance pictures in WE. Try Windows' own
+         Media Foundation DLLs in the capture's private prefix, then capture and compare those scenes.
        - Sound a script starts: 2922240701 (every sound object `startsilent`, its radio started by a user property
          and by track clicks) against WE — the delay from the property to the first sample, track after track,
          stop, and the wallpaper's volume and auto-mute on it. The scenes with some sounds started by a click:
@@ -590,8 +591,7 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       - WE captures (Windows) to confirm decoded / inferred parts: clocks 1884904087, 2134765860; blend modes
         2883756643, 3414858021 / 3432999904; particles 3174556087, 2288455459 and an oscillating scene; puppets
         3463520581 or 3233141951; the three 3D scenes; the camera zoom direction (3516174947 letterboxed at "Lens size"
-        0.75); a particle sprite sheet's speed over its lifetime (a clip of a fixed-emitter variant of a fog or bird
-        system, as the half-step fountain: built from WE's docs, never seen against WE's frames).
+        0.75).
       - Not ported (0 library users unless named): 3D — directional shadow cascades, light clusters, PCSS, `lightconfig`,
         the `shadows` / `volumetrics` quality settings, volumetrics with SHADOW / COOKIE / fog and directional ones,
         REFLECTION, PBR-mask combos, fog on image / particle shaders, the 3D camera's zoom / parallax, customsortorder,
