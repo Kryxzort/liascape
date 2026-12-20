@@ -26,6 +26,9 @@ use crate::render::{Target, delete_target, target};
 /// go of their render context (`Dying`) included.
 const KEEP: usize = 12;
 /// How long a stopped core may take to go idle before its render context is freed anyway (a free then waits on it).
+/// The close waits for `MPV_EVENT_IDLE`, which libmpv still sends after `stop` though it is deprecated; should a libmpv
+/// stop sending it, this limit is the fallback, and every close costs the slow free again (`scripts/test-switcher.sh`
+/// "previews' closes" then fails).
 const DYING_LIMIT: Duration = Duration::from_secs(2);
 /// Opener threads, and cores asked of them at once: a scroll that lands names a few new cards, and a long queue would
 /// make cores for cards already scrolled past.
@@ -123,7 +126,11 @@ pub struct Tiles {
     queue: Queue,
     tx: mpsc::Sender<Answer>,
     rx: mpsc::Receiver<Answer>,
-    started: bool,
+    /// Opener threads running: `None` until the first `ask` starts them.
+    openers: Option<usize>,
+    /// Spawn no opener thread (a test's stand-in for a system that refuses threads).
+    #[cfg(test)]
+    no_threads: bool,
     next_job: u64,
     /// Jobs queued or being made (their answers not in yet).
     in_flight: usize,
@@ -154,7 +161,9 @@ impl Tiles {
             queue: Arc::new((Mutex::new(VecDeque::new()), Condvar::new())),
             tx,
             rx,
-            started: false,
+            openers: None,
+            #[cfg(test)]
+            no_threads: false,
             next_job: 0,
             in_flight: 0,
             open_ms: 0.0,
@@ -262,15 +271,17 @@ impl Tiles {
         if let Some(at) = ready {
             let t0 = Instant::now();
             let t = &mut self.tiles[at];
-            if let Err(e) = start(gl, t, self.wake.as_raw_fd(), self.size, &mut self.cost) {
+            let started = start(gl, t, self.wake.as_raw_fd(), self.size, &mut self.cost);
+            if let Err(e) = &started {
                 eprintln!("liascape-switcher: a preview won't play: {e}");
                 // what it opened goes as a closed tile's does: the core on the reaper, never torn down on the loop
                 release(gl, t, &mut self.cost);
                 t.failed = true;
             }
+            // a failed start's time counts, the preview doesn't
             self.open_ms = t0.elapsed().as_secs_f64() * 1000.0;
-            self.opened = 1;
-            self.made_on_loop = usize::from(self.tiles[at].made_on_loop);
+            self.opened = usize::from(started.is_ok());
+            self.made_on_loop = usize::from(started.is_ok() && self.tiles[at].made_on_loop);
         }
         if self.in_flight >= OPENERS {
             return;
@@ -303,23 +314,39 @@ impl Tiles {
         self.tiles.push(t);
     }
 
-    /// Queue a core's making for an opener (started on first use): its job id.
+    /// Queue a core's making for an opener (started on first use): its job id. With no opener thread at all the core is
+    /// made here, on the loop (the trace's `made_on_loop`), and answered as an opener's would be: a queued job no thread
+    /// takes would keep the loop drawing for it for ever (`more_tiles`). Guard: tests::with_no_opener_thread_a_core_is_still_made.
     fn ask(&mut self) -> u64 {
-        if !self.started {
-            self.started = true;
-            let (wake, loop_thread) = (self.wake.as_raw_fd(), self.loop_thread);
+        let (wake, loop_thread) = (self.wake.as_raw_fd(), self.loop_thread);
+        if self.openers.is_none() {
+            let mut running = 0;
             for n in 0..OPENERS {
                 let (queue, tx) = (self.queue.clone(), self.tx.clone());
-                let spawned = std::thread::Builder::new()
+                #[cfg(test)]
+                if self.no_threads {
+                    continue;
+                }
+                match std::thread::Builder::new()
                     .name(format!("sw-open-{n}"))
-                    .spawn(move || make_cores(&queue, &tx, wake, loop_thread));
-                if let Err(e) = spawned {
-                    eprintln!("liascape-switcher: no opener thread: {e}");
+                    .spawn(move || make_cores(&queue, &tx, wake, loop_thread))
+                {
+                    Ok(_) => running += 1,
+                    Err(e) => eprintln!("liascape-switcher: no opener thread: {e}"),
                 }
             }
+            self.openers = Some(running);
         }
+        let openers = self.openers.unwrap_or(0);
         self.next_job += 1;
         self.in_flight += 1;
+        if openers == 0 {
+            let made = make_core(wake).map(|core| Made(core, true));
+            let _ = self.tx.send((self.next_job, made));
+            // SAFETY: as the cores' wakeup callback (`make_core`): the eventfd outlives the switcher's threads
+            unsafe { on_wake(wake as usize as *mut c_void) };
+            return self.next_job;
+        }
         let (lock, cv) = &*self.queue;
         lock.lock().unwrap_or_else(|e| e.into_inner()).push_back(self.next_job);
         cv.notify_one();
@@ -617,6 +644,28 @@ fn release(gl: &glow::Context, t: &mut Tile, cost: &mut Cost) {
         cost.target_ms += ms_since(t0);
     }
     if let Some(core) = t.core.take() {
+        liascape_player::sources::reaper::reap(core);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn with_no_opener_thread_a_core_is_still_made() {
+        let mut tiles = Tiles::new().unwrap();
+        tiles.no_threads = true;
+        let job = tiles.ask();
+        assert_eq!(tiles.openers, Some(0));
+        let (answered, made) = tiles
+            .rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("a job no opener takes is never answered");
+        assert_eq!(answered, job);
+        let Made(core, on_loop) = made.expect("a core made on the loop");
+        assert!(on_loop, "named as made on the loop");
+        unsafe { core.set_wakeup_callback(None, std::ptr::null_mut()) };
         liascape_player::sources::reaper::reap(core);
     }
 }

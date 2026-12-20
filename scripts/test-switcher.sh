@@ -529,19 +529,24 @@ PY
   # no longer shown, and the switcher goes still once its fades end, neither drawing on to start them (tiles.rs
   # `Tiles::unstarted`) nor for the frames of the hidden cards' playing previews (`Tiles::pump`). It types as the
   # first core is asked for; a try where none was being made or waiting for its start as the search's first letter
-  # landed proves nothing and is tried again.
-  idle=""
+  # landed proves nothing and is tried again. A switcher that dies after the query draws nothing either: it has to be
+  # open until the Esc and close on it with 0, else the try fails.
+  idle=""; died=""
   for _ in 1 2 3; do
     open; ev '.ev == "frame" and (.waiting // 0) > 0' 5 >/dev/null
     wtype zqxj
-    ev '.ev == "query" and .q == "zqxj"' 3 >/dev/null
+    ev '.ev == "query" and .q == "zqxj"' 3 >/dev/null || died="the search never landed"
     sleep 2
     # the first frame after the first letter's query ("z" finds nothing either), and the frames 1-1.8 s after it
     read -r wt late <<<"$(evs '.ev == "frame" or .ev == "query"' | jq -s -r "$QUIET_JQ")"
-    key Escape; gone >/dev/null
+    [ -z "$died" ] && [ -s "$SWL.rc" ] && died="it ended before the Esc (exit $(cat "$SWL.rc"))"
+    key Escape; end=$(gone)
+    [ -z "$died" ] && [ "$end" != "exit 0" ] && died="Esc after it left it $end"
+    [ -n "$died" ] && break
     if [ "$wt" -gt 0 ]; then idle=$late; break; fi
   done
-  if [ -z "$idle" ]; then bad "drive: no search landed while a preview was made or waiting in 3 tries: it proves nothing"
+  if [ -n "$died" ]; then bad "drive: a search with no match while previews are made: $died"
+  elif [ -z "$idle" ]; then bad "drive: no search landed while a preview was made or waiting in 3 tries: it proves nothing"
   elif [ "$idle" -le 3 ]; then ok "drive: a search with no match while previews are made: still after it ($idle frames 1-1.8 s on)"
   else bad "drive: a search with no match while previews are made: $idle frames 1-1.8 s after it (it never goes still)"; fi
 
