@@ -248,6 +248,10 @@ app.whenReady().then(async () => {
     await cell("libops:noGlow — glow off takes the fill's glow; bg-live puts a dark track under it, the words on the bar's fill", async () => {
       const v = [];
       await opsIdle();
+      if (!glowOn) { // the glow-on look to compare with, of its own where libops:motion ran on another stack or not at all
+        const cur = (await http("GET", "/settings")).json?.videoPreviewQuality;
+        glowOn = (await sweep(cur === "low" ? "high" : "low")).look;
+      }
       // a POST /settings reaches an open page only through its next read: load it again
       await http("POST", "/settings", { glows: false, liveWallpaperBehindAllTabs: true });
       await loadLibrary();
@@ -264,6 +268,9 @@ app.whenReady().then(async () => {
     await cell("libops:noMotion — motion off: the line and its words fade in and out in place, the fill steps, no sweep", async () => {
       const v = [];
       await opsIdle();
+      // a sweep to High needs another quality first: the stack starts on High, and on a parallel stack no earlier cell may
+      // have moved it
+      if ((await http("GET", "/settings")).json?.videoPreviewQuality === "high") await sweep("low");
       await http("POST", "/settings", { morphs: false });
       await loadLibrary();
       const { sm, look } = await sweep("high", { steady: "nomotion" });
@@ -308,13 +315,15 @@ app.whenReady().then(async () => {
 
     await cell("libops:resync — a page opened mid-operation shows the line at once", async () => {
       await opsIdle();
-      await http("POST", "/settings", { videoPreviewQuality: "low" });
-      const running = await waitFor(async () => ((await http("GET", "/library/ops")).json?.ops ?? []).some((o) => o.id === "clips" && o.phase === "low"), 20000, 100);
+      // another quality than the current one (whatever the cells before it on this stack left), so a sweep runs
+      const q = (await http("GET", "/settings")).json?.videoPreviewQuality === "low" ? "high" : "low";
+      await http("POST", "/settings", { videoPreviewQuality: q });
+      const running = await waitFor(async () => ((await http("GET", "/library/ops")).json?.ops ?? []).some((o) => o.id === "clips" && o.phase === q), 20000, 100);
       if (!running) return ["no sweep ran — proved nothing"];
       await win.loadURL(withToken(U + "/"));
       const t0 = Date.now();
       const shown = await waitFor(async () => js(`return !!document.querySelector(".libops")`), 5000, 50);
-      const still = ((await http("GET", "/library/ops")).json?.ops ?? []).some((o) => o.id === "clips" && o.phase === "low");
+      const still = ((await http("GET", "/library/ops")).json?.ops ?? []).some((o) => o.id === "clips" && o.phase === q);
       if (!shown && still) return [`the reloaded page didn't show the running sweep within 5 s`];
       if (!shown) return ["the sweep ended before the page loaded — proved nothing"];
       return Date.now() - t0 > 4000 ? [`the line took ${Date.now() - t0} ms to show on the reloaded page`] : [];

@@ -12,10 +12,11 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        field, and keep its bytes on every later write.
 
 53. [ ] The UI matrix spreads a probe's cells over parallel stacks by name (`app/shell/cell-filter.js`), which holds
-       only where no cell builds on an earlier one. probe-filters' Workshop cells did (they act on the column
-       `wf:workshopOnly` opens) and failed 8 cells in a landing; it now runs on one stack (`// shards: one stack`).
-       Check every other probe that reads cell-filter.js the same way, e.g. each one's whole parallel run in the
-       nightly against one stack, and give the ones that build on earlier cells the marker or their own set-up.
+       only where no cell builds on an earlier one. A static read found probe-intro, -libops and -layout's dependent
+       cells (now set up on their own); two probes are left unsure: probe-sidebar (its `place:lib:*` cells' set-up)
+       and probe-steam (cells that set up through shared helpers, e.g. `side:oneOff:modes`, `browse:warm`,
+       `browse:recent`). Run each of their cells alone in a nightly (`--only '<cell>'`), and give one that fails alone
+       but passes after its neighbours its own set-up, or the probe `// shards: one stack`.
 54. [ ] (owner) The quick switcher (`liascape switcher`), as used from a keybind on the desktop:
        - Typing through an input method (Japanese, Chinese, Korean) reaches the grid's search box too once that work
          lands: its commits through `App::typed`, its candidate window at the box wherever it is drawn.

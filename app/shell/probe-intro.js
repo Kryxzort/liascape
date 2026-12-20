@@ -512,8 +512,10 @@ app.whenReady().then(async () => {
     });
 
     await cell("intro:once", async () => {
-      // the same window again: its sessionStorage holds the mark
-      if (!win) return ["no window from intro:plays"];
+      // a window of its own that has played the intro once (its sessionStorage holds the mark), then the same
+      // window again: on a parallel stack intro:plays may run elsewhere or not at all
+      await open();
+      if (!(await frames())) return ["the first play's sampler never finished"];
       await win.loadURL(new URL(withToken(U + "/?intro")).toString());
       const s = await frames(); if (!s) return ["the sampler never finished"];
       const v = [];

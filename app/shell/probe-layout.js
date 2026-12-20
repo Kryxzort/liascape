@@ -1789,7 +1789,9 @@ app.whenReady().then(async () => {
     await reducedMotion(false); await setMotion(true);
 
     // ---- smooth wheel scrolling (hooks/useSmoothScroll.ts) on a library that scrolls ----
-    if (!ONLY || ONLY.test("scroll:bound") || ONLY.test("scroll:glide") || ONLY.test("scroll:touchpad") || ONLY.test("scroll:off")) {
+    // every cell's whole name: on a parallel stack ONLY.test answers by the name's hash (cell-filter.js), not by a prefix
+    const SCROLL_CELLS = ["scroll:bound", "scroll:glide", "scroll:glide:browse", "scroll:glide:settings", "scroll:touchpad", "scroll:off", "scroll:off:reduced"];
+    if (!ONLY || SCROLL_CELLS.some((n) => ONLY.test(n))) {
       await perfSetup();
       // the real boot: a fresh load lands on the Library, which renders its "empty" placeholder until the items arrive
       await win.loadURL(withToken(U + "/"));
@@ -2286,12 +2288,20 @@ app.whenReady().then(async () => {
     // A docked item sidebar takes columns, not card size: the card width with it open stays within GRID_TOL of the width
     // without it, and the cards still fill the row (no edge gap wider than the grid's gap). (The Workshop filter column:
     // probe-filters wf:cardSize.)
-    if (!ONLY || ONLY.test("grid:panel")) { // a fresh page on the Square settings (the open page doesn't see a /settings POST)
+    const PANEL_SIZES = [[1920, 1080], [1100, 700]];
+    // a fresh page on the Square settings grid:boot leaves (the open page doesn't see a /settings POST); by each cell's whole
+    // name: on a parallel stack ONLY.test answers by the name's hash (cell-filter.js), not by a prefix
+    if (!ONLY || PANEL_SIZES.some(([w, h]) => ONLY.test(`grid:panel:${w}x${h}`))) {
+      await setSettings({ thumbnailAspect: "1:1", cardSize: "Medium", previewNotHovered: ["image", "gif", "video"], liveWallpaperBehindAllTabs: false });
+      await perfSetup(); // grid:boot's full library: the row the sidebar takes columns from
+      // the Library's filter column closed, so no panel docks before the sidebar: a fresh profile shows it docked, and an
+      // earlier cell's item sidebar otherwise remembers it closed
+      await js(`localStorage.setItem("liascape.libFilterHidden", "true"); true`);
       await win.loadURL(withToken(U + "/"));
       for (let i = 0; i < 100; i++) { if (await js(`document.querySelectorAll('.lib-scroll .card.lib').length`) >= 8) break; await sleep(100); }
       await js(PAGE); await sleep(800);
     }
-    for (const [w, h] of [[1920, 1080], [1100, 700]]) {
+    for (const [w, h] of PANEL_SIZES) {
       await cell(`grid:panel:${w}x${h}`, async () => {
         const v = [];
         await resize(w, h); await tab("Library");
