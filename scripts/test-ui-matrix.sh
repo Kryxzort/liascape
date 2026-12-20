@@ -87,7 +87,11 @@
 # cell still running then is recorded as an ERROR naming it and its last log lines, its Electron and everything under it
 # get TERM (KILL 5 s later), the player / backend are started again if they no longer answer, and a new Electron goes on
 # with the next cell. After LIASCAPE_MATRIX_MAX_HANGS (default 3) such cells, or when the stack can't be brought back
-# (Xvfb gone, a player or backend that won't start), the stack ends with an error instead. LIASCAPE_MATRIX_RUN_LIMIT=<s>
+# (Xvfb gone, a player or backend that won't start), the stack ends with an error instead. LIASCAPE_MATRIX_STARTUP_LIMIT=<s>
+# (default 180; any probe): a probe's Electron that has loaded no page by then (app/shell/matrix-up.js marks the first; the
+# stack's waits for a hot drive don't count) never came up: an exception before its first window, a page or GPU that won't
+# start. The stack ends with an error naming it and its last log lines, its Electron TERMed (KILL 5 s later). A
+# stand-alone diagnostic (a probe that reads no LIASCAPE_URL) is refused before any stack. LIASCAPE_MATRIX_RUN_LIMIT=<s>
 # (0 = none): the whole run's ceiling, counted from the stacks' start; by default 900 s for the start-up + 20 s for each
 # cell of the largest shard + room for the hung cells (fuzz: per step; another probe: 5400 s, the lock wrapper's cap),
 # each stack's own waits for a hot system SSD added to its own (scripts/test-lock.sh lt_past_ceiling). Every exit lets
@@ -182,6 +186,19 @@ shards_for() {  # <probe> <--only or empty>
   [ -n "$2" ] || { echo "$JOBS"; return; }
   a=$(alternatives "$2"); echo $(( a < JOBS ? a : JOBS ))
 }
+# A probe of the matrix reads its stack's address from LIASCAPE_URL. The stand-alone diagnostics (probe-polish.js,
+# probe-dbg.js, …: the ui-verify skill § 1) take a page URL as their argument instead: run here they get none, reject
+# before their first page and sit with no renderer until the run's ceiling. Refused at once, naming them.
+# Guard: scripts/test-matrix-watchdog.sh diagnostic
+matrix_probe() {   # <probe file of app/shell>
+  [ "$1" = probe-matrix.js ] && return 0
+  [ -f "$ROOT/app/shell/$1" ] || { echo "no probe of app/shell: $1"; exit 2; }
+  grep -q 'LIASCAPE_URL' "$ROOT/app/shell/$1" && return 0
+  echo "$1 is a stand-alone diagnostic, not a probe of the matrix: it reads no LIASCAPE_URL and prints no cells. Run it"
+  echo "on its own (electron app/shell/$1 \"<url>\", the ui-verify skill); leave it out of --probe and of a plan (a plan of"
+  echo "every probe: the app/shell/probe-*.js that read LIASCAPE_URL)"
+  exit 2
+}
 E_PROBE=(); E_SCREEN=(); E_ONLY=(); E_SHARDS=()
 if [ -n "$PLAN" ] && [ -z "$SHARD" ]; then
   [ -n "$ONLY$CHANGED$PROBE$FUZZ$FREPLAY" ] && { echo "--plan doesn't combine with --only / --changed / --probe / --fuzz"; exit 2; }
@@ -190,6 +207,7 @@ if [ -n "$PLAN" ] && [ -z "$SHARD" ]; then
   while read -r pr sc on; do
     case "$pr" in ''|'#'*) continue ;; esac
     [ "$pr" = probe-matrix.js ] || [ -f "$ROOT/app/shell/$pr" ] || { echo "the plan names no probe of app/shell: $pr"; exit 2; }
+    matrix_probe "$pr"
     [ "$sc" = - ] && sc=""; [ "$on" = - ] && on=""
     E_PROBE+=("$pr"); E_SCREEN+=("$sc"); E_ONLY+=("$on"); E_SHARDS+=("$(shards_for "$pr" "$on")")
   done < "$PLAN"
@@ -197,12 +215,15 @@ if [ -n "$PLAN" ] && [ -z "$SHARD" ]; then
   num "$BUDGET" || { echo "--budget wants seconds (0 = none)"; exit 2; }
 elif [ "$BUDGET" != 0 ] && [ -z "$SHARD" ]; then echo "--budget goes with --plan"; exit 2
 elif [ -z "$SHARD" ]; then
+  [ -z "$PROBE" ] || matrix_probe "$PROBE"
   [ -n "$PROBE" ] && [ "$PROBE" != probe-matrix.js ] && JOBS=$(shards_for "$PROBE" "$ONLY")
   E_PROBE=("${PROBE:-probe-matrix.js}"); E_SCREEN=("${LIASCAPE_MATRIX_SCREEN:-}"); E_ONLY=("$ONLY"); E_SHARDS=("$JOBS")
 fi
 CELL_LIMIT=${LIASCAPE_MATRIX_CELL_LIMIT:-240}; MAX_HANGS=${LIASCAPE_MATRIX_MAX_HANGS:-3}
 num "$CELL_LIMIT" && [ "$CELL_LIMIT" -gt 0 ] || { echo "LIASCAPE_MATRIX_CELL_LIMIT wants a positive number of seconds"; exit 2; }
 num "$MAX_HANGS" || { echo "LIASCAPE_MATRIX_MAX_HANGS wants a number"; exit 2; }
+STARTUP_LIMIT=${LIASCAPE_MATRIX_STARTUP_LIMIT:-180}
+num "$STARTUP_LIMIT" && [ "$STARTUP_LIMIT" -gt 0 ] || { echo "LIASCAPE_MATRIX_STARTUP_LIMIT wants a positive number of seconds"; exit 2; }
 [ -z "${LIASCAPE_MATRIX_RUN_LIMIT:-}" ] || num "$LIASCAPE_MATRIX_RUN_LIMIT" || { echo "LIASCAPE_MATRIX_RUN_LIMIT wants seconds (0 = none)"; exit 2; }
 # The whole run's ceiling in seconds since the stacks started (0 = none); $1 = the largest shard's cell count, empty while
 # a probe-matrix shard hasn't said yet (cells.total) — the start-up allowance alone until then. A backstop: a hung cell
@@ -893,18 +914,19 @@ case "$(cat "$T/xdisplay")" in 0|1|2|3|4|5|6|7|8|9) echo "ABORT: Xvfb on a low d
 echo "== Xvfb on :$(cat "$T/xdisplay")"
 if [ $MODE = FUZZ ]; then echo "== fuzz${FREPLAY:+ (replay)}"; else echo "== matrix"; fi
 CELLF=$T/cell.now   # probe-matrix.js: "<start ms>\t<last phase finished>\t<cell>" while a cell runs
+UPF=$T/probe.up     # app/shell/matrix-up.js: there once the probe's first page has loaded
 # In the background, waited on below: a foreground Electron would hold off this script's TERM trap for as long as it
 # lives, and the per-cell watchdog has to run meanwhile.
 start_probe() {   # $1 = the cell to go on after (a hung one), empty = from the start
-  rm -f "$CELLF"
+  rm -f "$CELLF" "$UPF"; P0=$(date +%s%3N); PW0=$(lt_thermal_waited "$WAITED")
   (cd "$ROOT/app/shell" && exec env -u LD_LIBRARY_PATH DISPLAY=":$(cat "$T/xdisplay")" LIASCAPE_URL="$U" LIASCAPE_PLAYER_SOCKET="$XDG_RUNTIME_DIR/liascape/liascape-player.sock" \
     LIASCAPE_CLIPS="$CLIPS" LIASCAPE_OUT="$OUT" LIASCAPE_DOTNET="$DOTNET" LIASCAPE_DLL="$DLL" LIASCAPE_ONLY="$ONLY" LIASCAPE_SHARD="$SHARD" \
     LIASCAPE_FUZZ_STEPS="$FUZZ" LIASCAPE_FUZZ_SEED="$FSEED" LIASCAPE_FUZZ_RUNS="$FRUNS" LIASCAPE_FUZZ_REPLAY="$FREPLAY" \
     LIASCAPE_ADAPTER_LOG="$XDG_CACHE_HOME/liascape/liascape-player-adapter.log" LIASCAPE_BACKEND_LOG="$T/backend.log" \
     LIASCAPE_USER_MUTE="$XDG_CONFIG_HOME/liascape/user_mute.state" LIASCAPE_PULSE="$LIASCAPE_PULSE" LIASCAPE_MPRIS_BUS="${MXBUS:-}" \
     LIASCAPE_SCENES="$SCENES_JSON" LIASCAPE_VRAM_FAKE="$T/vram.json" LIASCAPE_BACKEND_PID="$BP" LIASCAPE_BACKEND_PID_FILE="$T/backend2.pid" \
-    LIASCAPE_MATRIX_CELL_FILE="$CELLF" LIASCAPE_MATRIX_BASE_SETTINGS="$T/base-settings.json" LIASCAPE_MATRIX_RESUME_AFTER="$1" \
-    LIASCAPE_MATRIX_THERMAL_HOLD="$HOLD" LIASCAPE_MATRIX_THERMAL_WAITED="$WAITED" LIASCAPE_NIGHTLY="$NIGHTLY" NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }${NIGHTLY:+--require \"$ROOT/app/shell/motion-off-judge.js\"}" \
+    LIASCAPE_MATRIX_CELL_FILE="$CELLF" LIASCAPE_MATRIX_UP_FILE="$UPF" LIASCAPE_MATRIX_BASE_SETTINGS="$T/base-settings.json" LIASCAPE_MATRIX_RESUME_AFTER="$1" \
+    LIASCAPE_MATRIX_THERMAL_HOLD="$HOLD" LIASCAPE_MATRIX_THERMAL_WAITED="$WAITED" LIASCAPE_NIGHTLY="$NIGHTLY" NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$ROOT/app/shell/matrix-up.js\"${NIGHTLY:+ --require \"$ROOT/app/shell/motion-off-judge.js\"}" \
     "$ELECTRON" --ozone-platform=x11 --disable-gpu "${PROBE:-probe-matrix.js}" 2>>"$OUT/electron.stderr") & EP=$!
 }
 # the backend that should be serving now: the probe's own restart (backend2.pid, only one with this stack's HOME) or ours
@@ -942,10 +964,14 @@ last_logs() {
     tail -n 4 "$XDG_CACHE_HOME/liascape/liascape-player-adapter.log" 2>/dev/null | sed 's/^/adapter: /'
   } | grep -v SteamRefreshToken
 }
-RESUME=""; hangs=0; rc=""
+RESUME=""; hangs=0; rc=""; NOSTART=""
 while [ -z "$rc" ]; do
   start_probe "$RESUME"; RESUME=""
   while alive "$EP"; do
+    # no page loaded within the start-up deadline (this stack's waits for the drive not counted): it never came up
+    if [ ! -e "$UPF" ] && [ $(( $(date +%s%3N) - P0 - ($(lt_thermal_waited "$WAITED") - PW0) )) -ge $(( STARTUP_LIMIT * 1000 )) ]; then
+      NOSTART=1; break
+    fi
     [ -n "$SHARD" ] || [ -z "$HOLD" ] || lt_thermal_gate "$HOLD" 1   # a shard's gate is its parent's
     # a shard whose parent is gone (killed outright: its cleanup never ran) stops, or it would play on with no one waiting
     if [ -n "${LIASCAPE_MATRIX_PARENT:-}" ] && ! kill -0 "$LIASCAPE_MATRIX_PARENT" 2>/dev/null; then echo "ERROR: the run that started this shard is gone"; exit 1; fi
@@ -955,6 +981,14 @@ while [ -z "$rc" ]; do
     fi
     sleep 1
   done
+  # Guard: scripts/test-matrix-watchdog.sh startup
+  if [ -n "$NOSTART" ]; then
+    logs=$(last_logs)
+    echo "ERROR: the probe's Electron (${PROBE:-probe-matrix.js}) opened no page within $STARTUP_LIMIT s (LIASCAPE_MATRIX_STARTUP_LIMIT): it never came up, this stack ends here"
+    echo "        last log lines:"; printf '%s\n' "$logs" | sed 's/^/          /'
+    if kill_tree "$EP" 5; then echo "        its Electron ended on TERM"; else echo "        its Electron ignored TERM: KILLed after 5 s"; fi
+    wait "$EP" 2>/dev/null; EP=""; rc=1; break
+  fi
   if [ -z "$RESUME" ]; then wait "$EP"; rc=$?; EP=""; break; fi
   # a cell past the limit. Guard: scripts/test-matrix-watchdog.sh
   hangs=$((hangs + 1))

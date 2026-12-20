@@ -14,6 +14,12 @@
 #            doesn't count), the run passes soon after the budget (scripts/land-agent.sh's day landing)
 #   unstarted: the same plan the other way round (mx:hang; mx:passA) on one stack → the budget runs out before the second
 #            starts: both cut, no error of the runner's own (an unset exit code, a missing cells.jsonl), the run passes
+#   diagnostic: a stand-alone diagnostic (probe-polish.js: it takes a URL, reads no LIASCAPE_URL, prints no cells) as
+#            --probe, and probe-dbg.js in a plan → each refused at once (exit 2) naming it, no stack started (it would
+#            sit in an Electron that never opens a page until the run's ceiling)
+#   startup: one stack whose Electron never opens a page and ignores SIGTERM (probe-matrix.js with
+#            LIASCAPE_MATRIX_TEST_NOSTART=1), LIASCAPE_MATRIX_STARTUP_LIMIT=30, the ceiling out of reach → the stack ends
+#            with an error naming it and its last log lines, its Electron KILLed, long before the ceiling
 # After each: the run's lock is free and no process of its stacks is left. The runs take a lock file of their own (this
 # script holds the machine's), so "free" is checked on theirs.
 # Usage: bash scripts/test-matrix-watchdog.sh [--no-build] [<case>…] (default every case)   Needs what test-ui-matrix.sh needs (the devShell).
@@ -23,7 +29,7 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 . "$ROOT/scripts/test-tmp.sh"
 . "$ROOT/scripts/test-lock.sh" # one heavy test run at a time on this machine
 BUILD=1; [ "${1:-}" = --no-build ] && { BUILD=0; shift; }
-CASES=" ${*:-hang ceiling term kill budget unstarted} "
+CASES=" ${*:-hang ceiling term kill budget unstarted diagnostic startup} "
 want() { [[ "$CASES" = *" $1 "* ]]; }
 T=$(lp_tmp_make liascape-mxwd)
 RUNPID=""
@@ -161,6 +167,39 @@ check "unstarted: it says one entry was never started" "$(grep -q "^== the cells
 check "unstarted: the runner itself raised no error (unset exit code, missing file)" "$(! grep -qE 'unbound variable|No such file or directory' "$L"; echo $?)" "$(grep -E 'unbound variable|No such file or directory' "$L" | head -2 | tr '\n' ';')"
 check "unstarted: the run's line counts both cut" "$(grep -q '^PLAN entries=2 failed=0 cut=2$' "$L"; echo $?)"
 check "unstarted: the lock is free within 2 s" "$(lock_free unstarted; echo $?)"
+fi
+
+if want diagnostic; then
+echo "== diagnostic: a stand-alone diagnostic as --probe, and in a plan → refused at once, before any stack"
+start_run diagnostic -- --probe probe-polish.js
+end_run 60
+L=$T/diagnostic/run.log
+check "diagnostic: --probe probe-polish.js refused (exit $RC, in ${SECS} s, at most 60)" "$([ "$RC" = 2 ]; echo $?)" "$(tail -n 2 "$L" | tr '\n' ';')"
+check "diagnostic: it says why" "$(grep -q '^probe-polish.js is a stand-alone diagnostic, not a probe of the matrix' "$L"; echo $?)"
+check "diagnostic: no stack started" "$(! grep -q '== Xvfb on' "$L"; echo $?)"
+mkdir -p "$T/diagplan"; printf '%s\n' 'probe-matrix.js - ^idle × mx:passA$' 'probe-dbg.js - -' > "$T/diagplan/plan.txt"
+start_run diagplan -- --plan "$T/diagplan/plan.txt"
+end_run 60
+check "diagnostic: a plan naming probe-dbg.js refused (exit $RC, in ${SECS} s)" "$([ "$RC" = 2 ]; echo $?)" "$(tail -n 2 "$T/diagplan/run.log" | tr '\n' ';')"
+check "diagnostic: the plan's refusal names it" "$(grep -q '^probe-dbg.js is a stand-alone diagnostic, not a probe of the matrix' "$T/diagplan/run.log"; echo $?)"
+fi
+
+if want startup; then
+echo "== startup: one stack whose Electron never opens a page, a 30 s start-up deadline, the ceiling out of reach"
+start_run startup LIASCAPE_MATRIX_TEST_NOSTART=1 LIASCAPE_MATRIX_STARTUP_LIMIT=30 LIASCAPE_MATRIX_RUN_LIMIT=900 -- --jobs 1 --only 'idle × mx:passA'
+end_run 400
+L=$T/startup/run.log
+check "startup: the run ended (in ${SECS} s, at most 400; its ceiling is 900)" "$([ -n "$RC" ]; echo $?)"
+check "startup: it failed, not at its ceiling (exit $RC)" "$([ -n "$RC" ] && [ "$RC" != 0 ] && [ "$RC" != 4 ]; echo $?)"
+check "startup: the stack names the Electron that never came up" "$(grep -qE "^(\[0\] )?ERROR: the probe's Electron \(probe-matrix.js\) opened no page within 30 s" "$L"; echo $?)" "$(grep -E 'ERROR' "$L" | head -2 | tr '\n' ';')"
+check "startup: with its last log lines" "$(grep -A1 "opened no page within 30 s" "$L" | grep -q 'last log lines:'; echo $?)"
+check "startup: its Electron ignored TERM and was KILLed" "$(grep -qE '^(\[0\] )?        its Electron ignored TERM: KILLed after 5 s$' "$L"; echo $?)"
+check "startup: the lock is free within 2 s" "$(lock_free startup; echo $?)"
+check "startup: nothing of its stack is left" "$(no_leftovers startup 10; echo $?)" "$(leftovers startup | head -3 | tr '\n' ';')"
+# the start-up marker (app/shell/matrix-up.js) loads `electron` too early → app/shell's npm shim spawns Electron again to
+# download a binary, each child doing the same; Chromium's process title hides their environ from leftovers()
+check "startup: no Electron was spawned to download a binary" "$(! pgrep -f "$ROOT/app/shell/node_modules/electron/[i]nstall.js" >/dev/null; echo $?)" "$(pgrep -fc "$ROOT/app/shell/node_modules/electron/[i]nstall.js") running"
+pkill -TERM -f "$ROOT/app/shell/node_modules/electron/[i]nstall.js" 2>/dev/null
 fi
 
 echo "RESULT pass=$pass fail=$fail"

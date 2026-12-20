@@ -5388,6 +5388,10 @@ async function fuzzMain() {
 }
 
 app.whenReady().then(async () => {
+  // An Electron that never comes up (no page ever loads; deaf to SIGTERM, as a wedged one can be), for the runner's
+  // start-up deadline (test-ui-matrix.sh LIASCAPE_MATRIX_STARTUP_LIMIT). Present only with LIASCAPE_MATRIX_TEST_NOSTART=1.
+  // Guard: scripts/test-matrix-watchdog.sh startup
+  if (E.LIASCAPE_MATRIX_TEST_NOSTART === "1") { process.on("SIGTERM", () => {}); await new Promise(() => {}); }
   const wr0 = session.defaultSession.webRequest;
   wr0.onCompleted({ urls: ["<all_urls>"] }, (d) => { rec.noteHttp(d); httpLog.push({ url: redact(d.url), // the API token rides in some addresses; httpLog feeds cells.jsonl and the run log
      method: d.method, status: d.statusCode, t: Date.now() }); for (const f of httpDone) f(d); });
