@@ -3,6 +3,14 @@
 // loaded. Without it the runner can't tell an Electron that never comes up (a stand-alone diagnostic handed no URL, an
 // exception before the first window, a page that never loads) from a cell that runs long: such a stack would sit with no
 // renderer until the run's ceiling, 90 minutes. Guard: scripts/test-matrix-watchdog.sh startup
+// A page that has really finished loading, for a web contents already there when this file loads (the ones created later
+// say so themselves, with did-finish-load): not loading and having an address is not enough, a renderer that crashed
+// after the navigation committed and before did-finish-load looks the same, and so does a failed load's error page.
+// Exported for the guard: scripts/test-matrix-watchdog.sh lateup
+const finishedLoad = (wc) => !wc.isDestroyed() && !wc.isCrashed() && !wc.isLoading()
+  && wc.getURL() !== "" && !wc.getURL().startsWith("chrome-error:");
+module.exports = { finishedLoad };
+
 if (process.type === "browser" && process.env.LIASCAPE_MATRIX_UP_FILE) {
   const fs = require("fs");
   const file = process.env.LIASCAPE_MATRIX_UP_FILE;
@@ -14,7 +22,7 @@ if (process.type === "browser" && process.env.LIASCAPE_MATRIX_UP_FILE) {
   };
   const watch = (wc) => {
     wc.on("did-finish-load", mark);
-    if (!wc.isDestroyed() && !wc.isLoading() && wc.getURL()) mark();
+    if (finishedLoad(wc)) mark();
   };
   // Electron's own `electron` module isn't there while --require runs: required now, "electron" is app/shell's npm package,
   // whose index.js finds no binary and spawns this Electron again to download one, and that child loads this file in turn

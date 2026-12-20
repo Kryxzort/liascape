@@ -4980,7 +4980,22 @@ if (E.LIASCAPE_MATRIX_TEST_LATEUP === "1") {
       process.env.LIASCAPE_MATRIX_UP_FILE = f; delete require.cache[mod];
       try { require(mod); await sleep(1500); } finally { process.env.LIASCAPE_MATRIX_UP_FILE = was; }
       c.lateUp = fs.existsSync(f);
-    }, check: (c) => (c.lateUp ? [] : ["matrix-up.js installed after the window's page had loaded wrote no marker: a window that opens before its listener would fail a healthy stack's start-up deadline"]) };
+      // The fallback for a window already there (matrix-up.js finishedLoad) is judged on stand-in web contents, one per state a
+      // real one can be in. A real crashed renderer is not exercised: forcefullyCrashRenderer() doesn't make isCrashed() true
+      // in the matrix's Electron, so the crashed stand-in only pins what finishedLoad does when isCrashed() is true.
+      const { finishedLoad } = require(mod);
+      const wc = (o) => ({ isDestroyed: () => false, isCrashed: () => false, isLoading: () => false, getURL: () => "http://127.0.0.1:1/", ...o });
+      c.states = {
+        loaded: finishedLoad(wc({})),
+        crashed: finishedLoad(wc({ isCrashed: () => true })),
+        loading: finishedLoad(wc({ isLoading: () => true })),
+        noUrl: finishedLoad(wc({ getURL: () => "" })),
+        errorPage: finishedLoad(wc({ getURL: () => "chrome-error://chromewebdata/" })),
+        destroyed: finishedLoad(wc({ isDestroyed: () => true })),
+      };
+    }, check: (c) => [...(c.lateUp ? [] : ["matrix-up.js installed after the window's page had loaded wrote no marker: a window that opens before its listener would fail a healthy stack's start-up deadline"]),
+      ...Object.entries({ loaded: true, crashed: false, loading: false, noUrl: false, errorPage: false, destroyed: false })
+        .filter(([k, want]) => c.states[k] !== want).map(([k, want]) => `matrix-up.js finishedLoad(${k}) is ${c.states[k]}, expected ${want}: a window not up must not mark the stack up`)] };
 }
 
 // The failure recorder (failure-recorder.js) proven on a cell that fails on purpose: 25 waits (more than the ring keeps),
