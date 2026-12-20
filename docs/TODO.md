@@ -308,8 +308,8 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        matches the player's outputs to them, keeps their groups and applies a wallpaper on one screen (`/apply
        {screen}`, most recent wins) or plays a playlist on one (`prog:<id>`, its own bar), each screen's volume,
        mute, speed, frame-rate cap, fit and "Allow scenes" live, the sound rule ("First screen" / "All screens") and
-       "Scene frame rate" (`sceneFps`), `--screen` and the keybind reach — not yet run: the adapter IT's screens
-       sections (`LIASCAPE_IT_ONLY=screens`, RED on each task's previous commit), player-selftest, the player unit
+       "Scene frame rate" (`sceneFps`), `--screen` and the keybind reach — the adapter IT's screens sections pass alone (`LIASCAPE_IT_ONLY=screens`); not yet run: their RED
+       against the backends before Tasks 7, 8 and 9 (`LIASCAPE_IT_DLL`), player-selftest, the player unit
        `gain_slot_round_trip` and `test-settings-merge.sh` § sceneFps. Left: the plan's UI Tasks 10–13
        (status line out of the top bar, the top-bar screen carousel, the playlist bar and now playing per screen, the
        per-screen popover and arrangement; Settings' per-monitor scene fps rows give way to "Scene frame rate": until
