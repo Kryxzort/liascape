@@ -144,9 +144,8 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
 
 27. [ ] (owner) **The first release**, 0.1.0. Ready: the release notes `docs/release/0.1.0.md` (their pictures load from the
        tag), `CHANGELOG.md`, the version 0.1.0 everywhere it is stamped. Left, in order:
-       - The quick switcher landed (the notes and `CHANGELOG.md` name it; not in the release: take its lines out), and the two AppImage
-         night rebuilds with `bash scripts/test-appimage.sh`: the tray's and the switcher's ("Before the first release").
-       - What "Before the first release" says of compatibility and `LegacyTakeover.cs`, with the README's AppImage download:
+       - The quick switcher landed (the notes and `CHANGELOG.md` name it; not in the release: take its lines out).
+       - What the 0.1.0 block says of compatibility and `LegacyTakeover.cs`, with the README's AppImage download:
          prepared as one commit, "Turn Compatibility Back On At The 0.1.0 Tag" (branch `release-0.1.0-at-tag`), to land last.
        - `bash scripts/changelog.sh 0.1.0`: it dates the section and adds the entries landed since (read the commits it
          names as having no trailer); commit it.
@@ -328,19 +327,12 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
 - [ ] The window's opening on the owner's own window (the Vite dev build, a busy start: the backend still scanning):
       the window opens on the logo, and the split / cascade plays rather than the lift; measured only in the agent
       window so far (`scripts/agent-window.sh`), where every start took the cards path before and after.
-- [ ] The AppImage with the quick switcher: `scripts/appimage/{provision,bundle,smoke}.sh` carry `liascape-switcher`
-      (libxkbcommon's headers to build it, its `libxkbcommon.so.0` bundled beside it, a `--help` smoke) but no image
-      was built since: run `bash scripts/test-appimage.sh` and fix what it finds.
 - [ ] Turn compatibility back on: CLAUDE.md § Hard rules, `.claude/rules/backend/state-files.md` and
       `.claude/rules/build-and-packaging.md` say formats, settings and CLI flags may change freely only while no one
       else runs Liascape. At release: never break a CLI flag or a state-file format again (an old file must load).
 - [ ] Delete `src/backend/Helpers/LegacyTakeover.cs` (it stops a session the old mpvpaper / LWE engine left running and
       replays it on the player) and its rule line in `.claude/rules/backend/player-adapter.md` once every install that
       ran the old engine has started a build with liascape-player as the only engine.
-- [ ] The AppImage with the tray helper: rebuild it (`bash scripts/test-lock.sh bash scripts/build-appimage.sh`, heavy IO:
-      a night run) and run `scripts/test-appimage.sh` on all three trees. Its smoke check `liascape-tray loads` fails on
-      the image built before the tray landed (no `usr/lib/liascape/liascape-tray`); install.sh stages it, so the new
-      image should carry it.
 
 ## Upstream PRs (once the project is done)
 - [ ] Draft PRs offering the LWE fork's patches upstream (Almamu/linux-wallpaperengine), several small focused ones,
