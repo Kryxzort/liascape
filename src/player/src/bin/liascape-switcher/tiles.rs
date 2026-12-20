@@ -4,23 +4,29 @@
 //! `glFenceSync` stub, FLIP_Y = 0, the render context freed with GL current before its core). Each core is made and
 //! initialized on an opener thread (`OPENERS` at once: `mpv_create` and `mpv_initialize` take tens of ms); the loop only
 //! gives it its render context, its file and its texture, one a frame after the carousel first shows, so neither a
-//! dozen shader compiles nor a core's start hold up the open or a frame. Ones out of view a while are closed on the
-//! player's reaper thread (`mpv_terminate_destroy` can take tens of ms).
+//! dozen shader compiles nor a core's start hold up the open or a frame. Ones out of view a while close in two steps
+//! (`Tiles::retire`): the core is told to stop and its render context freed only once the core is idle, so the free never
+//! waits on the core's thread; then the core goes to the player's reaper thread (`mpv_terminate_destroy` can take tens
+//! of ms).
 
 use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread::ThreadId;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
+use liascape_player::mpv::ffi::mpv_event_id::MPV_EVENT_IDLE;
 use liascape_player::mpv::{EndReason, Event, Handle, RenderContext};
 use liascape_player::sources::mpv::{CLIPBOARD_OFF, SCRIPT_TRIMS, get_proc_address, on_wake, reset_gl, set_optional};
 
 use crate::render::{Target, delete_target, target};
 
-/// Cores kept open at most (the 7 in view and the next few either side), the ones still being made included.
+/// Cores kept open at most (the 7 in view and the next few either side), the ones still being made and the ones letting
+/// go of their render context (`Dying`) included.
 const KEEP: usize = 12;
+/// How long a stopped core may take to go idle before its render context is freed anyway (a free then waits on it).
+const DYING_LIMIT: Duration = Duration::from_secs(2);
 /// Opener threads, and cores asked of them at once: a scroll that lands names a few new cards, and a long queue would
 /// make cores for cards already scrolled past.
 const OPENERS: usize = 2;
@@ -67,6 +73,14 @@ impl Tile {
     }
 }
 
+/// A closed card's core, told to stop, and its render context, freed once the core is idle (`Tiles::retire`).
+struct Dying {
+    core: Handle,
+    ctx: RenderContext,
+    target: Option<Target>,
+    since: Instant,
+}
+
 /// A core made on an opener thread, on its way to the loop, and whether that thread was the loop's after all.
 struct Made(Handle, bool);
 
@@ -76,11 +90,33 @@ unsafe impl Send for Made {}
 
 type Answer = (u64, Result<Made, String>);
 
+/// What the previews cost the loop since the last frame, by part (ms; the trace's `frame` fields of the same names).
+#[derive(Default, Clone, Copy)]
+pub struct Cost {
+    /// `Tiles::pump`, all of it.
+    pub pump_ms: f64,
+    /// Frames rendered (`mpv_render_context_render`), and how long they took; a render context's first one apart.
+    pub renders: usize,
+    pub render_ms: f64,
+    pub first_ms: f64,
+    /// Render contexts freed (`mpv_render_context_free`), and how long they took.
+    pub frees: usize,
+    pub free_ms: f64,
+    /// Textures made and deleted for the cards (`render::target`, `delete_target`).
+    pub target_ms: f64,
+}
+
+fn ms_since(t0: Instant) -> f64 {
+    t0.elapsed().as_secs_f64() * 1000.0
+}
+
 /// The jobs waiting for an opener, by id.
 type Queue = Arc<(Mutex<VecDeque<u64>>, Condvar)>;
 
 pub struct Tiles {
     tiles: Vec<Tile>,
+    /// Closed cards whose render context waits for its core to go idle.
+    dying: Vec<Dying>,
     wake: OwnedFd,
     size: (u32, u32),
     tick: u64,
@@ -97,6 +133,8 @@ pub struct Tiles {
     pub opened: usize,
     /// Of those, the ones whose core was made on the loop's thread (the trace's `made_on_loop`).
     pub made_on_loop: usize,
+    /// The previews' cost by part since the caller last took it (`take_cost`).
+    cost: Cost,
     loop_thread: ThreadId,
 }
 
@@ -109,6 +147,7 @@ impl Tiles {
         let (tx, rx) = mpsc::channel();
         Ok(Tiles {
             tiles: Vec::new(),
+            dying: Vec::new(),
             wake: unsafe { OwnedFd::from_raw_fd(fd) },
             size: (16, 9),
             tick: 0,
@@ -121,8 +160,14 @@ impl Tiles {
             open_ms: 0.0,
             opened: 0,
             made_on_loop: 0,
+            cost: Cost::default(),
             loop_thread: std::thread::current().id(),
         })
+    }
+
+    /// The previews' cost by part since the last call.
+    pub fn take_cost(&mut self) -> Cost {
+        std::mem::take(&mut self.cost)
     }
 
     /// A second fd on the same eventfd, for the loop to wait on.
@@ -139,9 +184,9 @@ impl Tiles {
         self.tiles.iter().find(|t| t.item == item)
     }
 
-    /// The cores open or being made (the trace's `cores`: the grid keeps one).
+    /// The cores open, being made or letting go of their render context (the trace's `cores`: the grid keeps one).
     pub fn count(&self) -> usize {
-        self.tiles.len()
+        self.tiles.len() + self.dying.len()
     }
 
     /// A core made for one of `wanted` waits for a frame to start it: the loop keeps drawing until it has. One made for a
@@ -177,13 +222,17 @@ impl Tiles {
         }
         self.size = (w, h);
         for t in &mut self.tiles {
+            let t0 = Instant::now();
             if let Some(old) = t.target.take() {
                 delete_target(gl, old);
             }
             if t.ctx.is_some() {
                 t.target = target(gl, w, h).ok();
+                self.cost.target_ms += ms_since(t0);
                 // the current frame again, at the new size (a still never sends another)
-                render(gl, t, self.size);
+                render(gl, t, self.size, &mut self.cost);
+            } else {
+                self.cost.target_ms += ms_since(t0);
             }
         }
     }
@@ -197,6 +246,7 @@ impl Tiles {
         self.open_ms = 0.0;
         self.opened = 0;
         self.made_on_loop = 0;
+        self.free_idle(gl);
         for (item, _) in wanted {
             if let Some(t) = self.tiles.iter_mut().find(|t| t.item == *item) {
                 t.used = self.tick;
@@ -212,10 +262,10 @@ impl Tiles {
         if let Some(at) = ready {
             let t0 = Instant::now();
             let t = &mut self.tiles[at];
-            if let Err(e) = start(gl, t, self.wake.as_raw_fd(), self.size) {
+            if let Err(e) = start(gl, t, self.wake.as_raw_fd(), self.size, &mut self.cost) {
                 eprintln!("liascape-switcher: a preview won't play: {e}");
                 // what it opened goes as a closed tile's does: the core on the reaper, never torn down on the loop
-                release(gl, t);
+                release(gl, t, &mut self.cost);
                 t.failed = true;
             }
             self.open_ms = t0.elapsed().as_secs_f64() * 1000.0;
@@ -228,7 +278,7 @@ impl Tiles {
         let Some((item, files)) = wanted.iter().find(|(i, f)| !f.is_empty() && self.get(*i).is_none()) else {
             return;
         };
-        while self.tiles.len() >= KEEP {
+        while self.count() >= KEEP {
             let Some(old) = self
                 .tiles
                 .iter()
@@ -236,12 +286,17 @@ impl Tiles {
                 .min_by_key(|(_, t)| t.used)
                 .map(|(i, _)| i)
             else {
-                break;
+                return; // every slot lets go of a render context: the new core is asked once one has
             };
             if self.tiles[old].used == self.tick {
                 return; // all wanted now
             }
+            let retiring = self.tiles[old].ctx.is_some();
             self.close_at(gl, old);
+            if retiring {
+                // its slot frees once its core is idle (`free_idle`); one retires a frame
+                return;
+            }
         }
         let mut t = Tile::new(*item, files.clone(), self.tick);
         t.job = Some(self.ask());
@@ -282,7 +337,46 @@ impl Tiles {
                 self.in_flight -= 1;
             }
         }
-        close(gl, t);
+        retire(gl, t, &mut self.dying, &mut self.cost);
+    }
+
+    /// Free the render contexts of the closed cards whose core has gone idle (or never did within `DYING_LIMIT`), each
+    /// with GL current and before its core, which then goes to the reaper. Whether one was freed.
+    fn free_idle(&mut self, gl: &glow::Context) -> bool {
+        let mut freed = false;
+        let mut i = 0;
+        while i < self.dying.len() {
+            let d = &self.dying[i];
+            let mut idle = false;
+            loop {
+                match d.core.wait_event(0.0) {
+                    Event::None => break,
+                    Event::Other(id) if id == MPV_EVENT_IDLE => idle = true,
+                    _ => {}
+                }
+            }
+            // serve the render thread's queue (the VO's and the decoder's last calls) while the core lets go
+            let _ = d.ctx.frame_pending();
+            if !idle && d.since.elapsed() < DYING_LIMIT {
+                i += 1;
+                continue;
+            }
+            let d = self.dying.swap_remove(i);
+            let t0 = Instant::now();
+            drop(d.ctx);
+            reset_gl(gl);
+            self.cost.frees += 1;
+            self.cost.free_ms += ms_since(t0);
+            if let Some(tg) = d.target {
+                let t0 = Instant::now();
+                delete_target(gl, tg);
+                self.cost.target_ms += ms_since(t0);
+            }
+            unsafe { d.core.set_wakeup_callback(None, std::ptr::null_mut()) };
+            liascape_player::sources::reaper::reap(d.core);
+            freed = true;
+        }
+        freed
     }
 
     /// After a wake: the openers' cores taken in (one whose card is gone goes to the reaper; it has no render context, so
@@ -291,7 +385,15 @@ impl Tiles {
     /// one it didn't name isn't drawn, so its frames never cost the loop a frame (Guard: scripts/test-switcher.sh § drive
     /// "a search with no match while previews are made").
     pub fn pump(&mut self, gl: &glow::Context, now_ms: f64) -> bool {
-        let mut changed = false;
+        let t0 = Instant::now();
+        let changed = self.pump_inner(gl, now_ms);
+        self.cost.pump_ms += ms_since(t0);
+        changed
+    }
+
+    fn pump_inner(&mut self, gl: &glow::Context, now_ms: f64) -> bool {
+        // a slot freed: the next frame asks for a core for a card that has none
+        let mut changed = self.free_idle(gl);
         let tick = self.tick;
         while let Ok((job, made)) = self.rx.try_recv() {
             self.in_flight = self.in_flight.saturating_sub(1);
@@ -315,12 +417,14 @@ impl Tiles {
             }
         }
         let size = self.size;
+        let (cost, dying) = (&mut self.cost, &mut self.dying);
         for t in &mut self.tiles {
-            let mut next = false;
+            let (mut next, mut idle) = (false, false);
             if let (Some(core), Some(_)) = (&t.core, &t.ctx) {
                 loop {
                     match core.wait_event(0.0) {
                         Event::None => break,
+                        Event::Other(id) if id == MPV_EVENT_IDLE => idle = true,
                         Event::EndFile {
                             reason: EndReason::Error,
                             ..
@@ -342,11 +446,16 @@ impl Tiles {
                 let mut gone = Tile::new(t.item, Vec::new(), t.used);
                 gone.failed = true;
                 let doomed = std::mem::replace(t, gone);
-                close(gl, doomed);
+                if idle {
+                    // it has let go of its picture already: its free waits on nothing
+                    close(gl, doomed, cost);
+                } else {
+                    retire(gl, doomed, dying, cost);
+                }
                 changed |= t.used == tick;
                 continue;
             }
-            if t.ctx.as_ref().is_some_and(|c| c.frame_pending()) && render(gl, t, size) {
+            if t.ctx.as_ref().is_some_and(|c| c.frame_pending()) && render(gl, t, size, cost) {
                 if t.shown_at.is_none() {
                     t.shown_at = Some(now_ms);
                 }
@@ -422,7 +531,7 @@ fn make_core(wake: i32) -> Result<Handle, String> {
 
 /// Give `t`'s made core its render context, its file and its target, each kept in `t` as soon as it exists, so a failure
 /// part-way leaves them for `release`.
-fn start(gl: &glow::Context, t: &mut Tile, wake: i32, size: (u32, u32)) -> Result<(), String> {
+fn start(gl: &glow::Context, t: &mut Tile, wake: i32, size: (u32, u32), cost: &mut Cost) -> Result<(), String> {
     let Some(core) = &t.core else {
         return Err("no core".into());
     };
@@ -436,36 +545,76 @@ fn start(gl: &glow::Context, t: &mut Tile, wake: i32, size: (u32, u32)) -> Resul
     // won't play from its `EndFile` error or the command's refusal)
     core.command_async(0, &["loadfile", &t.files[0]])
         .map_err(|e| e.to_string())?;
-    t.target = Some(target(gl, size.0, size.1)?);
+    let t0 = Instant::now();
+    let made = target(gl, size.0, size.1);
+    cost.target_ms += ms_since(t0);
+    t.target = Some(made?);
     Ok(())
 }
 
 /// Render `t`'s pending frame into its target: whether it drew.
-fn render(gl: &glow::Context, t: &mut Tile, size: (u32, u32)) -> bool {
+fn render(gl: &glow::Context, t: &mut Tile, size: (u32, u32), cost: &mut Cost) -> bool {
     let (Some(ctx), Some(tg)) = (&t.ctx, &t.target) else {
         return false;
     };
+    let t0 = Instant::now();
     let res = unsafe { ctx.render(tg.fbo.0.get(), size.0, size.1, glow::RGBA8, false) };
     reset_gl(gl);
+    let took = ms_since(t0);
+    cost.renders += 1;
+    cost.render_ms += took;
+    if t.shown_at.is_none() {
+        cost.first_ms += took;
+    }
     res.is_ok()
 }
 
-fn close(gl: &glow::Context, mut t: Tile) {
-    release(gl, &mut t);
+fn close(gl: &glow::Context, mut t: Tile, cost: &mut Cost) {
+    release(gl, &mut t, cost);
+}
+
+/// Close `t`: a started one's core is told to stop and its render context kept in `dying` until the core is idle
+/// (`Tiles::free_idle`): `mpv_render_context_free` with the VO still up waits on the core's thread until it has torn
+/// the VO down, tens of ms of the loop. Anything else goes at once (`release`). Guard: scripts/test-switcher.sh § drive
+/// "previews' closes".
+fn retire(gl: &glow::Context, mut t: Tile, dying: &mut Vec<Dying>, cost: &mut Cost) {
+    if let Some(core) = &t.core {
+        // what it said before the stop: an `Idle` from before can't tell the stop's
+        while !matches!(core.wait_event(0.0), Event::None) {}
+    }
+    if t.ctx.is_some()
+        && let Some(core) = &t.core
+        && core.command_async(0, &["stop"]).is_ok()
+        && let (Some(ctx), Some(core)) = (t.ctx.take(), t.core.take())
+    {
+        dying.push(Dying {
+            core,
+            ctx,
+            target: t.target.take(),
+            since: Instant::now(),
+        });
+        return;
+    }
+    release(gl, &mut t, cost);
 }
 
 /// Let go of what `t` holds: the render context first, with GL current (it frees GL objects), then the core off this
 /// thread (`mpv_terminate_destroy` can take tens of ms).
-fn release(gl: &glow::Context, t: &mut Tile) {
+fn release(gl: &glow::Context, t: &mut Tile, cost: &mut Cost) {
     if let Some(core) = &t.core {
         unsafe { core.set_wakeup_callback(None, std::ptr::null_mut()) };
     }
     if let Some(ctx) = t.ctx.take() {
+        let t0 = Instant::now();
         drop(ctx);
         reset_gl(gl);
+        cost.frees += 1;
+        cost.free_ms += ms_since(t0);
     }
     if let Some(tg) = t.target.take() {
+        let t0 = Instant::now();
         delete_target(gl, tg);
+        cost.target_ms += ms_since(t0);
     }
     if let Some(core) = t.core.take() {
         liascape_player::sources::reaper::reap(core);

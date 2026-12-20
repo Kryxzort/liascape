@@ -26,7 +26,8 @@
 #            typing finds the playlist's own cards; a click picks a card; Tab shows the library by recent with the
 #            playlist's cards marked, Shift+Tab goes back; Ctrl+Tab / Ctrl+Shift+Tab step through the playlists (in
 #            the strip too, where Enter then plays that saved playlist from its card); at rest one core plays (the
-#            picked card's), the others show their stills; Esc goes back to the strip, Esc again closes; motion off it
+#            picked card's), the others show their stills; no frame of the grid or the fast scroll spends over 5 ms
+#            freeing a closed preview's render context; Esc goes back to the strip, Esc again closes; motion off it
 #            still opens (a mid-fade screenshot to judge); a GIF-only and a clip-only card show their first frame, made
 #            by `switcher-still` and named as their card's picture by the next listing.
 # Runs in its own network namespace (`unshare -rnm` + `scripts/test-netns.sh --own-uid`), a temp HOME + XDG dirs, a
@@ -521,6 +522,7 @@ PY
   elif [ "$onloop" = 0 ] && python3 -I -c "import sys; sys.exit(not ($omax < 5))"; then
     ok "drive: as a fast scroll lands: $opened previews open, no core made on the loop, none over 5 ms of its frame (max ${omax} ms)"
   else bad "drive: as a fast scroll lands: $onloop of $opened previews' cores made on the loop, an open up to ${omax} ms of its frame"; fi
+  SCROLL_SWL=$SWL   # its closes (the oldest core of 12 going for a new card) are judged with the grid's below
   key Escape; gone >/dev/null
 
   # A search that finds nothing while previews are still being made: the cores that come or wait after it are for cards
@@ -602,6 +604,17 @@ print(int(left + 2 * (cw + 22) + cw / 2), int(144 + round(cw * 9 / 16) / 2))")"
   sleep 1.5
   check "drive: the grid: only the picked card plays live, the others show their stills" \
     "$(evs '.ev == "frame"' | tail -1 | jq -r '"cores=\(.cores) stills=\(.stills > 4)"')" "cores=1 stills=true"
+  # …and the closes cost the loop no frame: a preview's render context is freed only once its core has let go of its
+  # picture (`stop`, then its `Idle`: tiles.rs `Tiles::retire`), so `mpv_render_context_free` never waits on the core's
+  # thread. Every frame of this grid session and of the fast scroll's, each frame's frees under 5 ms; none seen proves
+  # nothing.
+  read -r nfree fmax <<<"$(grep -h '^{' "$SCROLL_SWL" "$SWL" 2>/dev/null | jq -s -r \
+    '[.[] | select(.ev == "frame")] | "\([.[].frees // 0] | add // 0) \([.[].free_ms // 0] | max // 0)"')"
+  echo "      the strip's and the grid's closes: $nfree render contexts freed, the most a frame spent on it ${fmax} ms"
+  if [ "${nfree:-0}" -lt 3 ]; then bad "drive: previews' closes: only ${nfree:-0} render contexts freed: it proves nothing"
+  elif python3 -I -c "import sys; sys.exit(not ($fmax <= 5))"; then
+    ok "drive: previews' closes: $nfree render contexts freed, none over 5 ms of its frame (max ${fmax} ms)"
+  else bad "drive: previews' closes: a frame spent ${fmax} ms freeing a render context (want 5 at most)"; fi
   check "drive: the grid: Esc → the strip" "$(after '.ev == "view"' key Escape | jq -r .view) $(gone 1)" "strip still open"
   key Escape
   check "drive: …Esc again closes" "$(gone)" "exit 0"

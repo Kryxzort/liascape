@@ -19,11 +19,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
 54. [ ] (owner) The quick switcher (`liascape switcher`), as used from a keybind on the desktop:
        - Typing through an input method (Japanese, Chinese, Korean) reaches the grid's search box too once that work
          lands: its commits through `App::typed`, its candidate window at the box wherever it is drawn.
-       - Grid frames still spend 20–30 ms of the loop on previews with no open in them: the previews' first-frame
-         renders and their closes (`scripts/test-switcher.sh` § drive, the grid sessions' frame trace); once 240 ms in
-         one strip frame as a fast scroll landed, with 12 cores open, so a new one closed the oldest (`Tiles::want`'s
-         eviction or the `pump` before it; the trace's `tiles_ms` doesn't say which). Measure which, then take it off
-         the loop or spread it over frames (`src/player/src/bin/liascape-switcher/tiles.rs`).
 64. [ ] (owner) The quick switcher's grid looks and moves like the Library (`src/player/src/bin/liascape-switcher/`):
        - Stills: the grid's look low quality. Pick the source and size from the card's pixel size × the output's scale,
          from the Library's best still, never a small preview.

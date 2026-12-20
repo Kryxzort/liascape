@@ -1315,6 +1315,7 @@ impl App {
         // how long the loop worked for this frame (its drawing and the previews' since the last), and the wait since
         // the last: the fast-scroll bound reads them (Guard: scripts/test-switcher.sh § drive "a fast scroll")
         let r1 = |v: f64| (v * 10.0).round() / 10.0;
+        let c = self.tiles.take_cost();
         self.trace(
             "frame",
             json!({
@@ -1322,6 +1323,8 @@ impl App {
                 "open_ms": r1(self.tiles.open_ms), "opened": self.tiles.opened,
                 "made_on_loop": self.tiles.made_on_loop, "waiting": self.tiles.waiting(),
                 "cores": self.tiles.count(), "stills": self.stills.count(),
+                "pump_ms": r1(c.pump_ms), "renders": c.renders, "render_ms": r1(c.render_ms),
+                "first_ms": r1(c.first_ms), "frees": c.frees, "free_ms": r1(c.free_ms), "target_ms": r1(c.target_ms),
             }),
         );
         self.tiles_ms = 0.0;

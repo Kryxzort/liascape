@@ -62,7 +62,10 @@ layer-shell client". Guard for everything below: `scripts/test-switcher.sh`.
   translucency (the chrome's fills at 65 % and a lighter dim). Timings come from `anim.rs`, the UI's own values.
 - Play previews as the player's sources do (`tiles.rs`): the render API with `sources::mpv::get_proc_address` (its
   `glFenceSync` stub needs `opengl-pbo=no`), FLIP_Y 0, the render context dropped with GL current before its core, cores
-  closed on `sources::reaper`, a half-opened one too (`tiles.rs` `release`). Make and initialize each core on an
+  closed on `sources::reaper`, a half-opened one too (`tiles.rs` `release`). Close a started preview in two steps
+  (`tiles.rs` `retire`): `stop` its core, then free its render context once the core says `Idle` (`Tiles::free_idle`,
+  `DYING_LIMIT` at most): freed with the VO still up, `mpv_render_context_free` waits on the core's thread, 8-35 ms of
+  the loop a close. The ones letting go count toward `KEEP`, and one retires a frame. Make and initialize each core on an
   opener thread (`tiles.rs` `make_core`, `OPENERS` at once) and give it only its render context, its `loadfile` and its
   texture on the loop, one a frame, only after the first frame with the carousel, so neither the open nor a frame
   waits on a core's start or a shader compile; a core whose card went before it came goes to the reaper without a
@@ -89,5 +92,6 @@ layer-shell client". Guard for everything below: `scripts/test-switcher.sh`.
 ## Trace
 - `LIASCAPE_SWITCHER_TRACE=1` prints one JSON line per event on stderr (`shown` with `wall_ms`, `selected`, `query`,
   `view` (the view, tab, playlist, columns, titles, marks), `grid_shown` with `wall_ms`, `frame` (with its `cores`
-  and `stills`), `still` (a grid card's picture uploaded, its `title`), `pick`, `picked`, `look`, `close`); the test drives and times the switcher by them. Rename one only
+  and `stills`, and the previews' cost on the loop by part, `tiles.rs` `Cost`: `pump_ms`, `render_ms`, `first_ms`,
+  `free_ms`, `target_ms`), `still` (a grid card's picture uploaded, its `title`), `pick`, `picked`, `look`, `close`); the test drives and times the switcher by them. Rename one only
   with the test.
