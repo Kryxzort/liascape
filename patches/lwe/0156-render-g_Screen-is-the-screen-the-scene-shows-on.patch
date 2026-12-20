@@ -1,0 +1,89 @@
+From 38ab78da8ede9b532d3935b5c5e4d6ef6176de0d Mon Sep 17 00:00:00 2001
+From: Kryxzort <101042137+Kryxzort@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 06:43:57 +0530
+Subject: [PATCH 156/156] render: g_Screen is the screen the scene shows on
+
+g_Screen (the vec3 model_fragment_v1.h, genericimage2 / 3 / 4, generic3 / 4, billboard4, chroma4 and
+flatpoint declare) was never registered, so a shader reading it saw (0, 0, 0): the reflection with a
+normal map divides by g_Screen.z, so its normals went to infinity, and chroma4's pigment noise
+sampled at a zero scale.
+
+WE 2.8.797 (decompiled): the uniform setter's case 8 (0x14031d9a0) is (w, h, w / h) of the render
+context's +0x7c, the pair cases 6 / 7 (g_TexelSize) divide by. Its only writer after the constructor
+is the window's resize (0x14016b870), so it is the output window's size, in every pass.
+
+CScene keeps it with g_TexelSize, from the same getScreenSize () (the host's wp_project_hint_size,
+the scene's own size until a host gives one), updated when the screen changes; the passes point at
+it, so a hint takes effect on the next frame.
+
+Tested by liascape's patches/lwe/tests/host_api_test.cpp screen_is_the_screens: an effect on a 16 x 16
+layer of a 64 x 32 scene draws g_Screen.x / 256, g_Screen.y / 256, g_Screen.z / 4: 64 32 127 with no
+screen hinted, 127 64 127 on a 128 x 64 screen hinted before the first frame, 255 64 255 after a hint
+of 256 x 64. Red on 0c46996 (0 0 0 on every screen).
+
+Origin: ours
+Why: liascape docs/player/spikes/we-lwe-gap-audit.md E10 (g_Screen not fed)
+Status: candidate-for-upstream
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/core/WallpaperEngine/Render/Objects/Effects/CPass.cpp | 2 ++
+ src/core/WallpaperEngine/Render/Wallpapers/CScene.cpp     | 3 +++
+ src/core/WallpaperEngine/Render/Wallpapers/CScene.h       | 5 +++++
+ 3 files changed, 10 insertions(+)
+
+diff --git a/src/core/WallpaperEngine/Render/Objects/Effects/CPass.cpp b/src/core/WallpaperEngine/Render/Objects/Effects/CPass.cpp
+index 7832300..9e9438c 100644
+--- a/src/core/WallpaperEngine/Render/Objects/Effects/CPass.cpp
++++ b/src/core/WallpaperEngine/Render/Objects/Effects/CPass.cpp
+@@ -1393,6 +1393,8 @@ void CPass::setupUniforms () {
+     // window's size, render context +0x7c: CScene::getTexelSize)
+     this->addUniform ("g_TexelSize", scene.getTexelSize ());
+     this->addUniform ("g_TexelSizeHalf", scene.getTexelSizeHalf ());
++    // the screen itself, (w, h, w / h): WE's case 8 reads the field the two above divide by
++    this->addUniform ("g_Screen", scene.getScreen ());
+     // left and right are their own channels (WE uniforms 0x69-0x6e read the left then the right half of the
+     // 16/32/64-band buffers, GH 0x14010a0e0)
+     using Audio::PlaybackRecorder;
+diff --git a/src/core/WallpaperEngine/Render/Wallpapers/CScene.cpp b/src/core/WallpaperEngine/Render/Wallpapers/CScene.cpp
+index 0e35b2e..694916d 100644
+--- a/src/core/WallpaperEngine/Render/Wallpapers/CScene.cpp
++++ b/src/core/WallpaperEngine/Render/Wallpapers/CScene.cpp
+@@ -689,12 +689,15 @@ void CScene::updateTexelSize () {
+     const glm::vec2 screen = glm::max (this->getScreenSize (), glm::vec2 (1.0f));
+     this->m_texelSize = 1.0f / screen;
+     this->m_texelSizeHalf = 0.5f / screen;
++    this->m_screen = { screen.x, screen.y, screen.x / screen.y };
+ }
+ 
+ const glm::vec2* CScene::getTexelSize () const { return &this->m_texelSize; }
+ 
+ const glm::vec2* CScene::getTexelSizeHalf () const { return &this->m_texelSizeHalf; }
+ 
++const glm::vec3* CScene::getScreen () const { return &this->m_screen; }
++
+ glm::vec2 CScene::getCursorScreenPosition () const {
+     const glm::vec2 scene (this->getWidth (), this->getHeight ());
+     const glm::vec2 screen = this->getScreenSize ();
+diff --git a/src/core/WallpaperEngine/Render/Wallpapers/CScene.h b/src/core/WallpaperEngine/Render/Wallpapers/CScene.h
+index 94c183c..1771e38 100644
+--- a/src/core/WallpaperEngine/Render/Wallpapers/CScene.h
++++ b/src/core/WallpaperEngine/Render/Wallpapers/CScene.h
+@@ -65,6 +65,10 @@ public:
+      */
+     [[nodiscard]] const glm::vec2* getTexelSize () const;
+     [[nodiscard]] const glm::vec2* getTexelSizeHalf () const;
++    /**
++     * `g_Screen`: (w, h, w / h) of the same screen (uniform case 8 reads the same field, render context +0x7c)
++     */
++    [[nodiscard]] const glm::vec3* getScreen () const;
+     /**
+      * The pointer in screen pixels (IInput.cursorScreenPosition, "the cursor on the screen in pixels"), x right, y
+      * down: the host shows the scene covering the screen (scaled to cover, centred, the overflow cut). Inferred: the
+@@ -272,6 +276,7 @@ private:
+     /** what getTexelSize / getTexelSizeHalf point at, kept in step with the screen by updateTexelSize */
+     glm::vec2 m_texelSize = { 1.0f, 1.0f };
+     glm::vec2 m_texelSizeHalf = { 0.5f, 0.5f };
++    glm::vec3 m_screen = { 1.0f, 1.0f, 1.0f };
+     void updateTexelSize ();
+     Render::CObject* createObject (const Object& object);
+     Render::CObject* dispatchObjectType (const Object& object);

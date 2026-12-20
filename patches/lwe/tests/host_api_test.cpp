@@ -8533,6 +8533,54 @@ static bool texel_size_is_the_screens () {
     return true;
 }
 
+// g_Screen is the screen the scene shows on, (w, h, w / h), in every pass and live (WE 2.8.797's uniform case 8 reads
+// the render context's +0x7c, the pair g_TexelSize divides by: the window's client size, which only the window's resize
+// GH 0x14016b870 writes): an effect on a 16 x 16 layer of the 64 x 32 scene draws g_Screen.x / 256, g_Screen.y / 256
+// and g_Screen.z / 4: 64 32 127 with no screen hinted (the scene's own 64 x 32, 2:1), 127 64 127 on a 128 x 64 screen
+// hinted before the first frame, 255 64 255 once the host hints 256 x 64 (4:1, live). Unregistered: 0 0 0 on every screen
+static bool screen_is_the_screens () {
+    if (!script_tests_can_run ()) {
+        return true;
+    }
+    const std::string dir = camera_scene ("\"bloom\":false",
+        b7_object (1, "scbase", 32, "16 16", ",\"effects\":[{\"id\":2,\"name\":\"sc\",\"file\":\"effects/sc/effect.json\",\"visible\":true}]"));
+    auto layer = [&dir] () {
+        std::vector<std::string> extra = b7_layer (dir, "scbase", "gl_FragColor = vec4(1.0, 1.0, 1.0, 1.0);");
+        mkdir ((dir + "/effects").c_str (), 0755);
+        mkdir ((dir + "/effects/sc").c_str (), 0755);
+        auto files = b7_layer (dir, "sc", "gl_FragColor = vec4(g_Screen.x / 256.0, g_Screen.y / 256.0, g_Screen.z / 4.0, 1.0);",
+                               "", true, "uniform sampler2D g_Texture0;\nuniform vec3 g_Screen;\n");
+        unlink ((dir + "/models/sc.json").c_str ());
+        files.pop_back ();
+        write_file (dir + "/effects/sc/effect.json", "{\"name\":\"sc\",\"passes\":[{\"material\":\"materials/sc.json\"}]}\n");
+        files.push_back ("effects/sc/effect.json");
+        extra.insert (extra.end (), files.begin (), files.end ());
+        return extra;
+    };
+    ScriptRig plain;
+    plain.extra = layer ();
+    CHECK (plain.open (dir), "load/build of %s failed", dir.c_str ());
+    plain.step ();
+    const auto none = pixel_at (plain, 32);
+    ScriptRig hinted;
+    hinted.extra = layer ();
+    hinted.loaded = [] (wp_project* p) { wp_project_hint_size (p, 128, 64); };
+    CHECK (hinted.open (dir), "load/build of %s failed (hinted)", dir.c_str ());
+    hinted.step ();
+    const auto early = pixel_at (hinted, 32);
+    wp_project_hint_size (hinted.p, 256, 64);
+    hinted.step ();
+    const auto later = pixel_at (hinted, 32);
+    printf ("    no screen %d %d %d (want 64 32 127); 128 x 64 %d %d %d (want 127 64 127); 256 x 64 %d %d %d (want 255 64 255)\n",
+            none[0], none[1], none[2], early[0], early[1], early[2], later[0], later[1], later[2]);
+    CHECK (rgb_near (none, 64, 32, 127), "with no screen hinted, g_Screen isn't the scene's (w, h, w / h) (%d %d %d)", none[0], none[1],
+           none[2]);
+    CHECK (rgb_near (early, 127, 64, 127), "a 128 x 64 screen: g_Screen isn't (w, h, w / h) (%d %d %d)", early[0], early[1], early[2]);
+    CHECK (rgb_near (later, 255, 64, 255), "the screen resized to 256 x 64: g_Screen didn't follow (%d %d %d)", later[0], later[1],
+           later[2]);
+    return true;
+}
+
 // a sampler's "components" combos follow the bound texture's flags 0x100000 << i (WE's shader preamble GH 0x14019b550;
 // resourcecompiler64.exe sets the bit for each channel built from a component image): a mask with 0x800000 (the alpha
 // component, as 3509243656's PBR masks) defines the fourth component's combo, one with 0xa00000 (3477054430's) the
@@ -9601,6 +9649,7 @@ int main (int argc, char** argv) {
     run ("layer_model_matrix_is_fed", layer_model_matrix_is_fed);
     run ("effect_texture_projection_is_the_layers", effect_texture_projection_is_the_layers);
     run ("texel_size_is_the_screens", texel_size_is_the_screens);
+    run ("screen_is_the_screens", screen_is_the_screens);
     run ("attachment_matrix_is_whole", attachment_matrix_is_whole);
     run ("puppet_effects_run_on_its_image", puppet_effects_run_on_its_image);
     run ("puppet_uvs_are_the_images", puppet_uvs_are_the_images);
