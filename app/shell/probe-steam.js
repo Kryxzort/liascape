@@ -6283,7 +6283,9 @@ app.whenReady().then(async () => {
         }
         await shot("libws-wsoff");
         await setSettings({ sourcesOn: {} });
-        if (!(await waitFor(async () => !(await look(ROWS["Made by"]))?.disabled && !(await look(ROWS.Presets))?.disabled, 3000)))
+        // both rows there and live: a row gone (look → null) is no row turned back on
+        const live = async (sel) => (await look(sel))?.disabled === false;
+        if (!(await waitFor(async () => (await live(ROWS["Made by"])) && (await live(ROWS.Presets)), 3000)))
           v.push(`the Workshop back on: the rows stay off (${J(await look(ROWS["Made by"]))}, ${J(await look(ROWS.Presets))})`);
       } finally { await setSettings({ sourcesOn: {}, allowScenes: false }); await libWsDone(); }
       return v;
