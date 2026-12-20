@@ -144,9 +144,19 @@ impl Tiles {
         self.tiles.len()
     }
 
-    /// A core is made and waits for a frame to start it: the loop keeps drawing until it has.
-    pub fn unstarted(&self) -> bool {
-        self.tiles.iter().any(Tile::unstarted)
+    /// A core made for one of `wanted` waits for a frame to start it: the loop keeps drawing until it has. One made for a
+    /// card no longer wanted (scrolled past, hidden by a search) waits without a frame: `want` starts only wanted ones,
+    /// so counting it would keep the loop drawing for ever (Guard: scripts/test-switcher.sh § drive "a search with no
+    /// match while previews are made").
+    pub fn unstarted(&self, wanted: &[(usize, Vec<String>)]) -> bool {
+        self.tiles
+            .iter()
+            .any(|t| t.unstarted() && wanted.iter().any(|(i, _)| *i == t.item))
+    }
+
+    /// Cards whose core is being made or waits for its start (the trace's `waiting`).
+    pub fn waiting(&self) -> usize {
+        self.tiles.iter().filter(|t| t.job.is_some() || t.unstarted()).count()
     }
 
     /// Close one core the last `want` didn't name (the grid plays only its picked card live; one a frame, as they open,
@@ -277,9 +287,12 @@ impl Tiles {
 
     /// After a wake: the openers' cores taken in (one whose card is gone goes to the reaper; it has no render context, so
     /// nothing of it touches GL), each core's events (a file that failed moves to the next of its chain), each new frame
-    /// rendered. Whether any card changed (a core made counts: the next frame starts it).
+    /// rendered. Whether a card the last `want` named changed (a core made for one counts: the next frame starts it);
+    /// one it didn't name isn't drawn, so its frames never cost the loop a frame (Guard: scripts/test-switcher.sh § drive
+    /// "a search with no match while previews are made").
     pub fn pump(&mut self, gl: &glow::Context, now_ms: f64) -> bool {
         let mut changed = false;
+        let tick = self.tick;
         while let Ok((job, made)) = self.rx.try_recv() {
             self.in_flight = self.in_flight.saturating_sub(1);
             match (self.tiles.iter_mut().find(|t| t.job == Some(job)), made) {
@@ -287,7 +300,7 @@ impl Tiles {
                     t.job = None;
                     t.core = Some(core);
                     t.made_on_loop = on_loop;
-                    changed = true;
+                    changed |= t.used == tick;
                 }
                 (Some(t), Err(e)) => {
                     eprintln!("liascape-switcher: a preview won't play: {e}");
@@ -330,14 +343,14 @@ impl Tiles {
                 gone.failed = true;
                 let doomed = std::mem::replace(t, gone);
                 close(gl, doomed);
-                changed = true;
+                changed |= t.used == tick;
                 continue;
             }
             if t.ctx.as_ref().is_some_and(|c| c.frame_pending()) && render(gl, t, size) {
                 if t.shown_at.is_none() {
                     t.shown_at = Some(now_ms);
                 }
-                changed = true;
+                changed |= t.used == tick;
             }
         }
         changed
@@ -421,7 +434,8 @@ fn start(gl: &glow::Context, t: &mut Tile, wake: i32, size: (u32, u32)) -> Resul
     reset_gl(gl);
     // asynchronous: a synchronous command waits for the core's thread, and so would the loop (`pump` takes a file that
     // won't play from its `EndFile` error or the command's refusal)
-    core.command_async(0, &["loadfile", &t.files[0]]).map_err(|e| e.to_string())?;
+    core.command_async(0, &["loadfile", &t.files[0]])
+        .map_err(|e| e.to_string())?;
     t.target = Some(target(gl, size.0, size.1)?);
     Ok(())
 }

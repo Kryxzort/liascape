@@ -20,8 +20,10 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        - Typing through an input method (Japanese, Chinese, Korean) reaches the grid's search box too once that work
          lands: its commits through `App::typed`, its candidate window at the box wherever it is drawn.
        - Grid frames still spend 20–30 ms of the loop on previews with no open in them: the previews' first-frame
-         renders and their closes (`scripts/test-switcher.sh` § drive, the grid sessions' frame trace). Measure which,
-         then take it off the loop or spread it over frames (`src/player/src/bin/liascape-switcher/tiles.rs`).
+         renders and their closes (`scripts/test-switcher.sh` § drive, the grid sessions' frame trace); once 240 ms in
+         one strip frame as a fast scroll landed, with 12 cores open, so a new one closed the oldest (`Tiles::want`'s
+         eviction or the `pump` before it; the trace's `tiles_ms` doesn't say which). Measure which, then take it off
+         the loop or spread it over frames (`src/player/src/bin/liascape-switcher/tiles.rs`).
 60. [ ] The review's minor findings on the quick switcher grid, the test homes in RAM and the quiet-disk gate (each
        checked, none blocking; fix the real ones test-first, say why for the rest):
        - Switcher (`src/player/src/bin/liascape-switcher/`): a still that arrives after the grid settles fades in only on

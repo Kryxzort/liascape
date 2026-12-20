@@ -19,7 +19,8 @@
 #            the open one; a theme changed in settings.json while open
 #            shows at once; the screen dimmed, the centre card in the theme's accent, nothing left once closed; a fast
 #            scroll (30 steps 20 ms apart over 40 previews): while it moves each frame's work under a 60 Hz frame, none
-#            two frames apart, and as it lands no preview's core made on the loop, none over 5 ms of it; the grid: Down
+#            two frames apart, and as it lands no preview's core made on the loop, none over 5 ms of it; a search with no
+#            match while previews are made goes still once its fades end; the grid: Down
 #            opens the playlist in its order on the strip's card, its first frame under 300 ms from the key;
 #            Right / Down / Up move, Down on the last row wraps to the top, Up from the top row goes back to the strip;
 #            typing finds the playlist's own cards; a click picks a card; Tab shows the library by recent with the
@@ -322,6 +323,11 @@ EOF
   # wait (at most $1 s, default 3) for it to end: "exit <code>" or "still open"
   gone() { for _ in $(seq 1 $(( ${1:-3} * 20 ))); do [ -s "$SWL.rc" ] && { echo "exit $(cat "$SWL.rc")"; return; }; sleep 0.05; done; echo "still open"; }
   key() { wtype -k "$1"; }
+  # of a trace's frames and queries: the first frame after the query "z" names how many cards were waiting for a core,
+  # then how many frames came 1-1.8 s after that query
+  QUIET_JQ='(map(.ev == "query" and .q == "z") | index(true)) as $i
+    | if $i == null then "0 0" else .[$i].ms as $q
+      | "\([.[$i + 1:][] | select(.ev == "frame")][0].waiting // 0) \([.[] | select(.ev == "frame" and .ms > $q + 1000 and .ms <= $q + 1800)] | length)" end'
   settings() { jq -c "$1" "$C/settings.json" > "$C/settings.json.tmp" && mv "$C/settings.json.tmp" "$C/settings.json"; }
   shot() { grim -t ppm "$T/$1.ppm" 2>/dev/null; grim "$T/$1.png" 2>/dev/null; [ -n "${LIASCAPE_SWITCHER_SHOTS:-}" ] && mkdir -p "$LIASCAPE_SWITCHER_SHOTS" && cp "$T/$1.png" "$LIASCAPE_SWITCHER_SHOTS/"; }
   # Measures of a screenshot (a PPM): `ppm px <shot> X Y` → R G B; `ppm row <shot> Y X0 X1` → the row's mean (all
@@ -516,6 +522,26 @@ PY
     ok "drive: as a fast scroll lands: $opened previews open, no core made on the loop, none over 5 ms of its frame (max ${omax} ms)"
   else bad "drive: as a fast scroll lands: $onloop of $opened previews' cores made on the loop, an open up to ${omax} ms of its frame"; fi
   key Escape; gone >/dev/null
+
+  # A search that finds nothing while previews are still being made: the cores that come or wait after it are for cards
+  # no longer shown, and the switcher goes still once its fades end, neither drawing on to start them (tiles.rs
+  # `Tiles::unstarted`) nor for the frames of the hidden cards' playing previews (`Tiles::pump`). It types as the
+  # first core is asked for; a try where none was being made or waiting for its start as the search's first letter
+  # landed proves nothing and is tried again.
+  idle=""
+  for _ in 1 2 3; do
+    open; ev '.ev == "frame" and (.waiting // 0) > 0' 5 >/dev/null
+    wtype zqxj
+    ev '.ev == "query" and .q == "zqxj"' 3 >/dev/null
+    sleep 2
+    # the first frame after the first letter's query ("z" finds nothing either), and the frames 1-1.8 s after it
+    read -r wt late <<<"$(evs '.ev == "frame" or .ev == "query"' | jq -s -r "$QUIET_JQ")"
+    key Escape; gone >/dev/null
+    if [ "$wt" -gt 0 ]; then idle=$late; break; fi
+  done
+  if [ -z "$idle" ]; then bad "drive: no search landed while a preview was made or waiting in 3 tries: it proves nothing"
+  elif [ "$idle" -le 3 ]; then ok "drive: a search with no match while previews are made: still after it ($idle frames 1-1.8 s on)"
+  else bad "drive: a search with no match while previews are made: $idle frames 1-1.8 s after it (it never goes still)"; fi
 
   # The grid (Down from the strip): a bar of ten of the many cards (sequential, nothing of it playing), the saved
   # playlists of § list besides (Alpha, Beta, Mine); every many card with a still of its own. The look most people

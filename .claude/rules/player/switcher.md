@@ -66,7 +66,8 @@ layer-shell client". Guard for everything below: `scripts/test-switcher.sh`.
   opener thread (`tiles.rs` `make_core`, `OPENERS` at once) and give it only its render context, its `loadfile` and its
   texture on the loop, one a frame, only after the first frame with the carousel, so neither the open nor a frame
   waits on a core's start or a shader compile; a core whose card went before it came goes to the reaper without a
-  render context (`Tiles::pump`).
+  render context (`Tiles::pump`). A core whose card isn't wanted (scrolled past, hidden by a search) never asks for
+  a frame: neither to start it (`Tiles::unstarted`) nor for its pictures (`Tiles::pump`).
 - Show the grid's cards from their stills (`stills.rs`: a JPEG or PNG decoded and scaled to cover the card on two
   worker threads, uploaded as a plain texture, all of them under `BUDGET_BYTES`), never a core per card. A card with no
   JPEG or PNG (only a GIF, a WebP or a video) shows a first frame from the Library's own `/still` cache: the listing's
