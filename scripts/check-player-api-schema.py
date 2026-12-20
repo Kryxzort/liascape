@@ -384,7 +384,9 @@ def main():
             p = pm.group(1)
             for cname, cval in consts.items():
                 p = p.replace('{' + cname + '}', cval)
-            node, _, prop = p.partition('.')
+            # the node ends at the first dot outside an interpolation: `lay:{x.Connector}:main.fit` is layer `fit`
+            dot = re.search(r'\.(?![^{]*\})', p)
+            node, prop = (p[:dot.start()], p[dot.end():]) if dot else (p, '')
             kind = ('player' if node == 'player' else 'output' if node.startswith('out:') else
                     'layer' if node.startswith('lay:') else 'source' if node.startswith(('srcs:', 'cur:')) else
                     'program' if node.startswith('prog:') else None)

@@ -53,13 +53,13 @@ PY
   fi
 }
 
-mutant LiascapePlayerProgram.cs '"can_prev"' '"can_go_back"' 'reads `can_go_back`, which the player never sends'
+mutant PlayerProgram.cs '"can_prev"' '"can_go_back"' 'reads `can_go_back`, which the player never sends'
 mutant PlayerStatus.cs 't.ValueKind == JsonValueKind.Number' 't.ValueKind == JsonValueKind.String' 'reads `total_mib` as string'
 mutant LiascapePlayerClient.cs 'Call("outbox.ack"' 'Call("outbox.acknowledge"' 'calls `outbox.acknowledge`'
 mutant LiascapePlayerMedia.cs '["kind_prefix"]' '["kind_starts"]' '`logs` takes no arg `kind_starts`'
 mutant LiascapePlayerMedia.cs '["path"] = "player.paused", ["value"] = false' '["path"] = "player.pausd", ["value"] = false' 'a player has no property `pausd`'
 mutant LiascapePlayerMedia.cs '["path"] = "player.paused", ["value"] = false' '["path"] = "player.paused", ["value"] = 0' '`player.paused` is boolean, set sends number'
-mutant LiascapePlayerProgram.cs 'st.TryGetProperty("programs"' 'st.TryGetProperty("capabilities"' "off \`state\`'s reply"
+mutant PlayerProgram.cs '!st.TryGetProperty("programs"' '!st.TryGetProperty("capabilities"' "off \`state\`'s reply"
 mutant LiascapePlayerMedia.cs '["path"] = "player.paused", ["value"] = false' '["path"] = "player.paused", ["value"] = 0d' '`player.paused` is boolean, set sends number'
 mutant LiascapePlayerProgram.cs '["skip"] = i.Skip' '["skip"] = "false"' 'program item `skip` is boolean, sent string'
 mutant LiascapePlayerClient.cs 'Call("outbox.ack", new Dictionary<string, object?> { ["seq"] = after }' 'Call("outbox.ack", new Dictionary<string, object?> { }' 'without its required arg `seq`'
@@ -68,6 +68,7 @@ mutant LiascapePlayerClient.cs 'args = new { topics = Topics }' 'args = new { }'
 mutant LiascapePlayerMedia.cs 'st.TryGetProperty("parked", out var pk) && pk.ValueKind == JsonValueKind.String' 'st.TryGetProperty("parked", out var pk) && pk.ValueKind == JsonValueKind.True' "off \`state\`'s reply as boolean"
 mutant LiascapePlayerMedia.cs '"armed" or "switching"' '"armed" or "switchin"' 'compares `phase` with "switchin"'
 mutant LiascapePlayerProgram.cs '("max_ms", (double)spec.MaxMs)' '("max_mss", (double)spec.MaxMs)' 'a program has no property `max_mss`'
+mutant LiascapePlayerMedia.cs '$"lay:{x.Connector}:main.fit"' '$"lay:{x.Connector}:main.fitt"' 'a layer has no property `fitt`'
 
 # a comment naming an unknown verb is not a call
 d=$(mktemp -d "$T/src-XXXXXX") || exit 1
