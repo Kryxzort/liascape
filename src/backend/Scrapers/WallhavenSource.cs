@@ -209,8 +209,12 @@ internal sealed class CallWindow(int limit, TimeSpan window, Func<DateTime> now,
 
     // A turn (null), or how long the hold has left when that is over `maxHold`, with no turn taken: a caller never waits out
     // a pause longer than it may hang, one set while it waited for the window included (looked at again after every wait).
+    // The hold is looked at before the turn too: a caller behind another that waits for the window would otherwise stand
+    // there up to a minute before its refusal. Guard: scraper-selftest "wallhaven: a long hold is refused before a caller
+    // waits behind another's turn"
     public async Task<TimeSpan?> TakeAsync(TimeSpan maxHold, CancellationToken ct)
     {
+        if (HoldLeft() is { } left && left > maxHold) return left;
         await _turn.WaitAsync(ct);
         try
         {
@@ -231,6 +235,14 @@ internal sealed class CallWindow(int limit, TimeSpan window, Func<DateTime> now,
             }
         }
         finally { _turn.Release(); }
+    }
+
+    private TimeSpan? HoldLeft()
+    {
+        DateTime hold;
+        lock (_sent) hold = _holdUntil;
+        var t = now();
+        return t < hold ? hold - t : null;
     }
 
     // nothing goes out before `pause` from now (a hold already longer stays)

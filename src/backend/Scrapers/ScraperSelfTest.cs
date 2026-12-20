@@ -367,6 +367,24 @@ public static class ScraperSelfTest
                 try { await src.GetLatestAsync(1); second = "page"; } catch (Exception e) { second = e.Message; }
                 return new { first, askedFirst, second };
             });
+            // a caller A waits 60 s for the window (45 calls in it) holding the turn, and a 10-minute hold is set meanwhile: a
+            // new caller B is refused at once, not queued behind A for up to a minute (A's wait never ends here: B's answer
+            // comes while A still waits, within a real 5 s)
+            await Run("wallhaven: a long hold is refused before a caller waits behind another's turn", async () =>
+            {
+                var clock = start;
+                var release = new TaskCompletionSource();
+                var win = new CallWindow(45, TimeSpan.FromMinutes(1), () => clock, async (_, ct) => await release.Task.WaitAsync(ct));
+                for (int i = 0; i < 45; i++) await win.TakeAsync(TimeSpan.FromMinutes(2), CancellationToken.None);
+                var a = win.TakeAsync(TimeSpan.FromMinutes(2), CancellationToken.None); // waits for the window, holds the turn
+                win.Hold(TimeSpan.FromMinutes(10));
+                var b = win.TakeAsync(TimeSpan.FromMinutes(2), CancellationToken.None);
+                var first = await Task.WhenAny(b, Task.Delay(TimeSpan.FromSeconds(5)));
+                var bAnswered = first == b ? (await b)?.TotalMinutes : null;
+                release.SetResult();
+                var aAnswer = (await a)?.TotalMinutes;
+                return $"B {(first == b ? "refused at once" : "queued behind A")}: {bAnswered?.ToString() ?? "no answer"} min; A: {aAnswer} min";
+            });
         }
         finally
         {

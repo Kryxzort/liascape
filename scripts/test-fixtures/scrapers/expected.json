@@ -2694,13 +2694,6 @@
       40
     ]
   },
-  "wallhaven: a long hold set while a call waits its turn is its wait error": {
-    "asked": [],
-    "result": "Wallhaven asked to wait: try again in 10 min.",
-    "waits": [
-      60
-    ]
-  },
   "wallhaven: a 429 twice, then the page": {
     "asked": [
       "https://wallhaven.cc/api/v1/search?sorting=date_added\u0026page=1\u0026categories=111\u0026purity=100\u0026order=desc",
@@ -2738,6 +2731,18 @@
     ],
     "waits": [
       30
+    ]
+  },
+  "wallhaven: a long hold is refused before a caller waits behind another\u0027s turn": {
+    "asked": [],
+    "result": "B refused at once: 10 min; A: 10 min",
+    "waits": []
+  },
+  "wallhaven: a long hold set while a call waits its turn is its wait error": {
+    "asked": [],
+    "result": "Wallhaven asked to wait: try again in 10 min.",
+    "waits": [
+      60
     ]
   },
   "wallhaven: after the last 429, the next call waits": {

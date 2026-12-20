@@ -50,7 +50,7 @@ themselves. How the Steam side works (sessions, the one-off and preset-base rout
   Retry-After, else a back-off; the last 429 too), never a failed page, unless the wait is over 2 minutes (one set while a
   call waits its turn too) or it is the fourth 429 in a row: then the page's error says how long and nothing is sent
   before it ends. Guard: scraper-selftest "wallhaven: the limiter, 50 calls a
-  second apart", "wallhaven: a 429 twice, then the page", "wallhaven: a 429 with Retry-After 10 min …".
+  second apart", "wallhaven: a 429 twice, then the page", "wallhaven: a 429 with Retry-After 10 min …", "wallhaven: a long hold is refused before a caller waits behind another's turn".
   A look at a Browse card answers from the card (`WallpaperResult.FileUrl`, no call); its uploader and tags come only with
   the download (`IBrowseSource.GetDownloadDetailAsync`), whose file is the one the API names. Why: `docs/decisions.md` §
   "Read Wallhaven's tags with the download, not while browsing". Guard: scraper-selftest "wallhaven sidebar look at a
