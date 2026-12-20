@@ -29,7 +29,8 @@ public static class FeatureHealth
         Func<string, bool> OnPath,
         bool SessionBus = true,        // a D-Bus session bus is reachable (the Signal's MPRIS check reads it)
         Autostart.Status? Autostart = null, // "Start with your desktop": whether its entry runs here (null: not reported)
-        string? TrayMissing = null);   // null = liascape-tray resolves, else why not
+        string? TrayMissing = null,    // null = liascape-tray resolves, else why not
+        IReadOnlyList<(string Source, string Key, string Field)>? IndexUnread = null); // library index entries skipped (LibraryStore.UnreadEntries)
 
     public static List<Feature> Report(AppSettings s)
     {
@@ -51,7 +52,7 @@ public static class FeatureHealth
         Autostart.Status? auto = null;
         try { auto = Autostart.Check(s); } catch (Exception e) { Console.WriteLine($"/health/features: autostart: {e.Message}"); }
         string? trayMissing = TrayHelper.ResolveBinary() == null ? TrayHelper.MissingReason : null;
-        return Build(new Inputs(missing, ph, scenes, OnPath, SessionBusReachable(), auto, trayMissing))
+        return Build(new Inputs(missing, ph, scenes, OnPath, SessionBusReachable(), auto, trayMissing, LibraryStore.UnreadEntries()))
             .Select(f => f with { inUse = InUse(f.id, s) }).ToList();
     }
 
@@ -169,6 +170,16 @@ public static class FeatureHealth
         // "Show a tray icon": its helper liascape-tray (TrayHelper) — a build or install without it showed no icon and
         // said so only in the backend's log. Guard: probe-health "missing: tray"
         f.Add(new("tray", "Tray icon", i.TrayMissing == null, i.TrayMissing, ["showTrayIcon"]));
+        // a library index entry this build can't read (LibraryStore.ReadIndex): its item shows without its saved details
+        // (title, overrides, tags) and the entry is kept as it is. No setting of its own: the Settings summary only.
+        // Guard: scripts/test-library-facts.sh § 8
+        var unread = i.IndexUnread ?? [];
+        string? iwhy = unread.Count == 0 ? null
+            : $"{(unread.Count == 1 ? "1 library entry" : $"{unread.Count} library entries")} this version can't read: "
+              + string.Join(", ", unread.Take(5).Select(u => $"{u.Source}/{u.Key} (its \"{u.Field}\")"))
+              + (unread.Count > 5 ? $" and {unread.Count - 5} more" : "")
+              + ". Those items show without their saved details; the entries stay in the library's index.json as they are";
+        f.Add(new("library-index", "Library index", unread.Count == 0, iwhy, []));
         return f;
     }
 }

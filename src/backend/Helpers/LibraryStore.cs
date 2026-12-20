@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -134,6 +136,14 @@ public sealed class SceneLoudnessLive
     public bool? Partial { get; set; }
 }
 
+// A source's index as ReadIndex read it: the entries it could read, and the ones it couldn't (`Unread`: each one's JSON
+// exactly as the file has it, and the field that stopped it), which SaveIndex writes back as they are.
+public sealed class LibIndex : Dictionary<string, LibMeta>
+{
+    public sealed record Entry(string Raw, string Field);
+    public Dictionary<string, Entry> Unread { get; } = new(StringComparer.Ordinal);
+}
+
 public static class LibraryStore
 {
     public const string MotionBgs = "motionbgs", Moewalls = "moewalls", Desktophut = "desktophut", Wallhaven = "wallhaven",
@@ -167,11 +177,93 @@ public static class LibraryStore
     // they can't enter: the index is absent only when the nearest folder on its way that can be seen lists no next step.
     // Guard: scripts/test-presets.sh § 2 picked files (a source's index folder the sweep can't read, a source's folder
     // under one it can't enter)
+    // Entry by entry: one entry this build can't read (a field of the wrong type) is left out of the answer and kept as its
+    // raw JSON, which SaveIndex writes back byte for byte; it never takes the whole index down with it.
+    // Guard: scripts/test-library-facts.sh § 8
     public static Dictionary<string, LibMeta> ReadIndex(string source)
     {
         var path = IndexPath(source);
         if (!File.Exists(path)) ThrowIfUnreachable(path);
-        return AtomicFile.ReadJson<Dictionary<string, LibMeta>>(path, _json) ?? new();
+        using var doc = AtomicFile.ReadJson<JsonDocument>(path);
+        var idx = new LibIndex();
+        if (doc == null || doc.RootElement.ValueKind == JsonValueKind.Null) { NoteUnread(source, idx); return idx; }
+        if (doc.RootElement.ValueKind != JsonValueKind.Object) throw new JsonException($"{path} isn't a JSON object");
+        foreach (var e in doc.RootElement.EnumerateObject())
+        {
+            try
+            {
+                idx[e.Name] = e.Value.Deserialize<LibMeta>(_json) ?? throw new JsonException("the entry is null", "$", null, null);
+                idx.Unread.Remove(e.Name);
+            }
+            catch (Exception x)
+            {
+                idx.Remove(e.Name);
+                idx.Unread[e.Name] = new(e.Value.GetRawText(), FieldOf(x));
+            }
+        }
+        NoteUnread(source, idx);
+        return idx;
+    }
+
+    // the field an entry's read stopped at ("addedAt", "sceneLoudness.<fp>.live.seconds"), from the serializer's path
+    private static string FieldOf(Exception x) =>
+        x is JsonException { Path: { } p } && p.TrimStart('$').TrimStart('.') is { Length: > 0 } f ? f : "the entry itself";
+
+    // Every source's unread entries as its last read found them: one log line the first time an entry (or a changed one)
+    // turns up, never one per read (every GetMeta reads the index); feature health lists them (UnreadEntries).
+    private static readonly object _unreadLock = new();
+    private static readonly Dictionary<string, Dictionary<string, LibIndex.Entry>> _unread = new(StringComparer.Ordinal);
+    private static void NoteUnread(string source, LibIndex idx)
+    {
+        lock (_unreadLock)
+        {
+            _unread.TryGetValue(source, out var before);
+            foreach (var (key, e) in idx.Unread)
+                if (before == null || !before.TryGetValue(key, out var b) || b != e)
+                    Console.WriteLine($"library: {source}/index.json: entry \"{key}\" skipped: its \"{e.Field}\" isn't what this build reads; "
+                        + "the item shows without its saved details, and the entry stays in the file as it is");
+            if (idx.Unread.Count == 0) _unread.Remove(source);
+            else _unread[source] = new(idx.Unread, StringComparer.Ordinal);
+        }
+    }
+
+    // (source, key, field) of every index entry this process's last read of its source couldn't read
+    public static List<(string Source, string Key, string Field)> UnreadEntries()
+    {
+        lock (_unreadLock)
+            return _unread.OrderBy(s => s.Key, StringComparer.Ordinal)
+                .SelectMany(s => s.Value.OrderBy(e => e.Key, StringComparer.Ordinal).Select(e => (s.Key, e.Key, e.Value.Field))).ToList();
+    }
+
+    // The index's JSON: an unread entry goes back byte for byte as the file had it (never dropped, rewritten or
+    // normalised: a newer build's field, or a value a hand edit got wrong, survives this build's writes), and wins over
+    // an entry a writer made for the same key meanwhile (one it took for missing), whose change is left out.
+    // Guard: scripts/test-library-facts.sh § 8
+    private static string Serialize(string source, Dictionary<string, LibMeta> idx)
+    {
+        if (idx is not LibIndex { Unread.Count: > 0 } li) return JsonSerializer.Serialize(idx, _json);
+        using var ms = new MemoryStream();
+        using (var w = new Utf8JsonWriter(ms, new JsonWriterOptions { Indented = true }))
+        {
+            w.WriteStartObject();
+            foreach (var (key, m) in idx)
+            {
+                if (li.Unread.ContainsKey(key))
+                {
+                    Console.WriteLine($"library: {source}/index.json: entry \"{key}\" kept as it is: this write's change to it is left out");
+                    continue;
+                }
+                w.WritePropertyName(key);
+                JsonSerializer.Serialize(w, m, _json);
+            }
+            foreach (var (key, e) in li.Unread)
+            {
+                w.WritePropertyName(key);
+                w.WriteRawValue(e.Raw, skipInputValidation: true);
+            }
+            w.WriteEndObject();
+        }
+        return Encoding.UTF8.GetString(ms.ToArray());
     }
 
     // Listing a folder it can't read throws on its own; one listed with the next step in it that can't be reached throws here.
@@ -192,7 +284,7 @@ public static class LibraryStore
     // (Guard: matrix race:indexLostUpdate — 2–3 of 40 slider saves reverted by trash/undo cycles of another item).
     private static void SaveIndex(string source, Dictionary<string, LibMeta> idx)
     {
-        try { AtomicFile.WriteAllText(IndexPath(source), JsonSerializer.Serialize(idx, _json)); }
+        try { AtomicFile.WriteAllText(IndexPath(source), Serialize(source, idx)); }
         catch { }
         _scoped?.Remove(source);
         Saved?.Invoke(source);
@@ -269,6 +361,12 @@ public static class LibraryStore
         {
             using var _ = FileLock.Hold(IndexPath(loc.Value.Source));
             var idx = LoadIndex(loc.Value.Source);
+            if (idx is LibIndex li && li.Unread.ContainsKey(loc.Value.Key))
+            {
+                // its entry can't be read: a change on top of it would be a new entry over the one the file keeps
+                Console.WriteLine($"library: {loc.Value.Source}/index.json: entry \"{loc.Value.Key}\" kept as it is: a change to it isn't saved");
+                return;
+            }
             if (!idx.TryGetValue(loc.Value.Key, out var m))
             {
                 // an item that's gone (trashed, deleted) gets no entry: a save landing after its trash (the modal's

@@ -20,7 +20,7 @@ machine-wide lock (`scripts/test-lock.sh`, `.claude/rules/testing.md` § One hea
 - liascape-player the only engine (a legacy settings file and session, a missing binary, one that appears later, the tests' stub): `bash scripts/test-player-binary.sh`
 - Steam paths (no account needed): `bash scripts/test-steam-signin.sh`; how long "Use the Steam app" stays connected: `bash scripts/test-steam-app-hold.sh`
 - The item sidebars' Workshop favourite / comments / creator / counts and Browse's Workshop lists (a fake community server, no network): `bash scripts/test-workshop-social.sh`
-- Library tags, trailers, frame sizes and sizes on disk (no network, fake Steam servers): `bash scripts/test-library-facts.sh`
+- Library tags, trailers, frame sizes and sizes on disk, an index entry it can't read (no network, fake Steam servers): `bash scripts/test-library-facts.sh`
 - Presets: their base scene, layered properties, the base's delete (fake Steam servers, no network): `bash scripts/test-presets.sh`
 - Preview clips following "Video preview quality" (debounce, up / down, cancel, restart): `bash scripts/test-clip-sweep.sh`
 - Previews made ahead of their cards (on-screen first, failures remembered, the hold, restart, live preview settings): `bash scripts/test-preview-backfill.sh`

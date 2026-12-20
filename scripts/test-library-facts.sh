@@ -20,6 +20,9 @@
 #     once) and links inside it (to a big file and a big folder outside it, to a file of its own: none followed); measured
 #     once (the restart measures nothing), again after a change (6's replaced file, a new file in a subfolder: only that item);
 #     GET /library only reads the cache.
+#  8. an index entry this build can't read (a field of the wrong type): every other entry still reads, a field-level write
+#     and the background pass keep its bytes in index.json exactly as they were, the log and /health/features name its key
+#     and field (LibraryStore.ReadIndex).
 # Never touches ~/.config/liascape or the real library; everything it started is stopped on exit.
 #
 # Usage: scripts/test-library-facts.sh [--no-build]   LIASCAPE_BACKEND_DLL=<dll>: another backend build (a RED run).
@@ -254,6 +257,31 @@ check "…the next pass measures it again (+5000)" "$(item isz | jq .diskBytes)"
 check "…and only it" "$(grep 'library-facts: sizes on disk of' "$LOG" | tail -1 | grep -o 'of [0-9]* item')" "of 1 item"
 check "isd: measured again after 6's replaced file" "$(item isd | jq .diskBytes)" "$(bytes "$LIB/imported/isd")"
 check "every item has its size" "$(lib | jq '[.[] | select(.diskBytes == null)] | length')" 0
+stopbe
+
+echo "== 8. an index entry this build can't read"
+# ibad: an imported item whose entry has a field of the wrong type (an ISO date where addedAt holds Unix seconds), in a
+# shape no serializer writes (its spacing, a field this build doesn't know): its bytes must survive every write as they are
+BADRAW='{"title":"ibad",  "addedAt":"2026-01-01T00:00:00Z","futureField":[1, 2]}'
+mkdir -p "$LIB/imported/ibad"; vid "$LIB/imported/ibad/ibad.mp4" 320x180
+jq '.i720.volume = 55' "$LIB/imported/index.json" > "$T/i.json" && mv "$T/i.json" "$LIB/imported/index.json"
+python3 -I -c '
+import sys
+p, raw = sys.argv[1], sys.argv[2]
+s = open(p).read(); i = s.index("{")
+open(p, "w").write(s[:i + 1] + "\n  \"ibad\": " + raw + "," + s[i + 1:])' "$LIB/imported/index.json" "$BADRAW"
+start run8
+check "the other entries still read: i720's volume override" "$(item i720 | jq -c .volumeOverride)" 55
+check "…i4k's frame size" "$(item i4k | jq -c .resolution)" '"3840 x 2160"'
+api -X POST "$U/library/volume" -d "$(jq -nc --arg p "$(item i4k | jq -r .videoPath)" '{path: $p, intValue: 30}')" >/dev/null || bad "POST /library/volume"
+check "a field-level write after it lands: i4k's volume" "$(idx imported i4k .volume)" 30
+check "…the other entries kept: i720's volume" "$(idx imported i720 .volume)" 55
+check "…and the bad entry's bytes are as they were" "$(grep -cF "\"ibad\": $BADRAW" "$LIB/imported/index.json")" 1
+# the background pass at start writes this index too (ibad's own frame size and size on disk: it has none it can read)
+waitlog "library-facts: sizes on disk of" 1 60 || bad "the pass didn't finish"
+check "…after the background pass's writes too" "$(grep -cF "\"ibad\": $BADRAW" "$LIB/imported/index.json")" 1
+check "the log names its key and field, once" "$(grep -c 'imported/index.json: entry "ibad" skipped.*"addedAt"' "$LOG")" 1
+check "feature health names it" "$(api "$U/health/features" | jq -c '[.features[] | select(.id == "library-index") | [.ok, (.reason // "" | contains("ibad") and contains("addedAt"))]][0]')" '[false,true]'
 stopbe
 
 echo "RESULT pass=$PASS fail=$FAIL"

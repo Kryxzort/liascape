@@ -271,6 +271,10 @@ public static class LiascapePlayerSelfTest
             fails.Add($"health: no liascape-tray: tray ok={F(noTray, "tray").ok} ({F(noTray, "tray").reason}), want false naming liascape-tray");
         if (!FeatureHealth.InUse("tray", d) || FeatureHealth.InUse("tray", new AppSettings { ShowTrayIcon = false }))
             fails.Add("health: InUse(tray) should follow ShowTrayIcon");
+        // a library index entry this build can't read: a warning naming its source, key and field (no setting row)
+        var unread = FeatureHealth.Build(new(null, good.RootElement, (true, null), _ => true, IndexUnread: [("imported", "ibad", "addedAt")]));
+        if (F(unread, "library-index") is var li && (li.ok != false || !(li.reason ?? "").Contains("imported/ibad") || !(li.reason ?? "").Contains("addedAt") || li.affects.Length != 0))
+            fails.Add($"health: an unread index entry: library-index ok={li.ok} ({li.reason}), affects [{string.Join(",", li.affects)}], want false naming imported/ibad and addedAt");
     }
 
     // ---- the scene-renderer latch: the running player's word wins over a scene-check that started before it -------

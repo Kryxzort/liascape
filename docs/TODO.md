@@ -5,11 +5,11 @@ Delete an item in the commit that does it (the commit message is the record). Pr
 one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGHT-NOTES.md`. Design of the player: `docs/player/architecture.md`.
 
 ## Queued (in order — the next thing to pick up)
-65. [ ] (first-release blocker) Read the library index entry by entry, skipping a bad one with a log line: one entry
-       of a source's `index.json` with a field of the wrong type (an ISO date where `addedAt` holds Unix seconds)
-       makes the whole index read as empty, so one bad entry hides the whole library of that source. Skip only that
-       entry, name its key and field in the log and in feature health, and keep its bytes as they are on every
-       later write of the index.
+65. [ ] (first-release blocker) A library `index.json` that isn't JSON at all (a hand edit's missing comma, a
+       top-level array) still reads as an empty index (`LibraryStore.LoadIndex` takes any failed read for empty), and
+       the next write of that source (a volume change, the background facts pass) replaces the whole file with only
+       the entries that write made: every item's saved details of that source are lost. Never write over an index
+       that doesn't parse (as `hidden.json` already does), and say so in the log and in feature health.
 ### 0.1.0 (the release's work, before everything below)
 
 63. [ ] (first-release blocker) Read The Library Index Entry By Entry: an `index.json` that isn't valid JSON (or has an
