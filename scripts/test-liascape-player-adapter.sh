@@ -3252,6 +3252,8 @@ c0=$(commits_of "$P2"); post /next "{\"screen\":\"$S2\"}" >/dev/null
 moved() { [ "$(commits_of "$P2")" -gt "$c0" ]; }
 waitfor 3000 moved && [ "$(src_on VIRTUAL-1)" = "$v1src" ] && ok "/next on $S2 → only $P2 moved" \
   || bad "/next on $S2: $P2 commits $(commits_of "$P2") (was $c0), V1 src $(src_on VIRTUAL-1) (was $v1src)"
+# the library's next needs a library: a run of the screens sections alone has none from the sections before
+[ -n "$(lib_import "$D" "screens next")" ] || bad "precondition: /library/import of d"
 c0=$(commits_of "$P2"); post /next '{}' >/dev/null
 v1_moved() { [ "$(on_out VIRTUAL-1)" != "$A" ] && settled; }
 waitfor $WAIT v1_moved && waitfor 3000 moved && ok "/next on All → VIRTUAL-1 stepped the library ($(basename "$(on_out VIRTUAL-1)")) and $P2 moved" \
@@ -3336,7 +3338,7 @@ c=$(code_of "/screens/$S1" '{"volume":10}')
   || bad "{volume} on a follower → $c $(cat "$T/code.json")"
 # scene frame rate on every output
 post /settings '{"sceneFps":30}' >/dev/null
-fps30() { [ "$(oget out:VIRTUAL-1.scene_fps)" = 30 ] && [ "$(oget out:VIRTUAL-2.scene_fps)" = 30 ]; }
+fps30() { near "$(oget out:VIRTUAL-1.scene_fps)" 30 && near "$(oget out:VIRTUAL-2.scene_fps)" 30; }   # the player answers 30.0
 waitfor 3000 fps30 && ok "/settings {sceneFps: 30} → out:VIRTUAL-1/2.scene_fps 30" \
   || bad "sceneFps: V1 $(oget out:VIRTUAL-1.scene_fps), V2 $(oget out:VIRTUAL-2.scene_fps)"
 post /settings '{"sceneFps":15}' >/dev/null
