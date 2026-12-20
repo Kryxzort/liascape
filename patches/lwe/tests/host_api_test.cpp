@@ -9052,6 +9052,39 @@ static bool camera_paths_and_fade () {
     return true;
 }
 
+// camerafade under an active camera object (WE 2.8.797: the fade draw GH 0x14016bd90 tests only the flag and a non-empty
+// camera.paths, while the path update GH 0x140175620 holds the path clock while a camera object is active): the
+// path's clock stays at 0, so the fade stays at 1 − 2 · 0 = 1 and fade.json's colour covers the scene for good (WE's
+// capture of 1174926427 with a path and a camera object: a flat 180 grey, schemecolor 1 1 1 · 0.7). Unpatched: the
+// fade was worked out only while the paths played, so a camera object left it off
+static bool camerafade_holds_under_a_camera_object () {
+    if (!script_tests_can_run ()) {
+        return true;
+    }
+    const std::string sq = square (1, "\"origin\":\"32 16 0\"");
+    const std::string movePath = "{\"duration\":2,\"transforms\":[{\"eye\":\"0 0 0\"},{\"eye\":\"16 0 0\"}]}";
+    ScriptRig held;
+    held.extra = { "camera_paths.json" };
+    CHECK (held.open (path_scene ("\"camerafade\":true", movePath,
+                                  sq + ",{\"id\":2,\"name\":\"cam\",\"camera\":\"default\",\"zoom\":1}")),
+           "load failed (camera object)");
+    held.step ();
+    unsigned char px[4] = { 0, 0, 0, 0 };
+    read_pixel (held.fbo, 2, 2, px);
+    const int blueStart = px[2];
+    for (int i = 0; i < 40; i++) {
+        held.step ();
+    }
+    read_pixel (held.fbo, 2, 2, px);
+    const int blueLater = px[2], redLater = px[0];
+    printf ("    camerafade with a camera object: clear blue %d at the start, %d (red %d) after 41 frames (want ~20, "
+            "fade.json's default colour 0.315 0.135 0.1125 · 0.7)\n",
+            blueStart, blueLater, redLater);
+    CHECK (blueStart < 30 && blueLater < 30, "the fade wasn't held: blue %d at the start, %d later", blueStart, blueLater);
+    CHECK (std::abs (redLater - 56) <= 3, "the held fade isn't fade.json's colour: red %d", redLater);
+    return true;
+}
+
 // a 3D scene's transparentsorting key (GH 0x1401b6660, comparator GH 0x1401cc550): sortorder ascending, then
 // farthest first along the view. Unpatched: sortorder wasn't read (the distance alone ordered the run). The key orders
 // WE's translucent list only (flag 0x100: here translucent layers); opaque ones draw in the render order before them
@@ -9613,6 +9646,7 @@ int main (int argc, char** argv) {
     run ("audio_reaches_shaders_scripts_and_emitters", audio_reaches_shaders_scripts_and_emitters);
     run ("perspective_layers_in_2d", perspective_layers_in_2d);
     run ("camera_paths_and_fade", camera_paths_and_fade);
+    run ("camerafade_holds_under_a_camera_object", camerafade_holds_under_a_camera_object);
     run ("transparent_sort_takes_sortorder", transparent_sort_takes_sortorder);
     run ("particle_stock_motion_operators", particle_stock_motion_operators);
     run ("particle_world_space_stays", particle_world_space_stays);

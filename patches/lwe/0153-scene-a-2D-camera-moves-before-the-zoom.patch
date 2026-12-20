@@ -1,7 +1,7 @@
 From c76d70d960030c2173ca38cfe34ce959a0ef7aba Mon Sep 17 00:00:00 2001
 From: Kryxzort <101042137+Kryxzort@users.noreply.github.com>
 Date: Sun, 20 Dec 2026 01:38:11 +0530
-Subject: [PATCH 153/154] scene: a 2D camera moves before the zoom
+Subject: [PATCH 153/155] scene: a 2D camera moves before the zoom
 
 The previous commit moved the 2D view by the camera position after the zoom, reading WE's 2D matrix
 as view * zoom. WE's frames say otherwise: with a moved camera object WE moves the picture by the

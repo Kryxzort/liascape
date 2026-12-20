@@ -1,0 +1,129 @@
+{
+  "id": "3042492564",
+  "tag": "g23",
+  "desktop": false,
+  "kind": "ortho",
+  "canvas": [
+    3840,
+    2160
+  ],
+  "window": [
+    1920,
+    1080
+  ],
+  "we": "2.8.797",
+  "proton": "1796831738 experimental-11.0-20261209-x86_64",
+  "props": [],
+  "pointer": "1916,1076:1920,1080",
+  "pointer_time": "0-0.3",
+  "fps": 30,
+  "d3dcompiler": "native-ms",
+  "shaders_compiled": 0,
+  "fonts": "windows",
+  "clock": "Wine wall clock",
+  "we_settings": [],
+  "gamescope_args": [],
+  "we_crashed": false,
+  "first_frame_ms": 6409,
+  "wall_ms": 12167,
+  "we_gpu_mib": 826,
+  "rss_mib": 1886,
+  "cpu_s": 11.3,
+  "shots": [
+    {
+      "t": 0.25,
+      "late_ms": 3813,
+      "t_actual": 4.063,
+      "scene_time": 4.963
+    },
+    {
+      "t": 1.5,
+      "late_ms": 2916,
+      "t_actual": 4.416,
+      "scene_time": 5.326
+    },
+    {
+      "t": 2.75,
+      "late_ms": 2044,
+      "t_actual": 4.794,
+      "scene_time": 5.695
+    },
+    {
+      "t": 3.25,
+      "late_ms": 1901,
+      "t_actual": 5.151,
+      "scene_time": 6.062
+    }
+  ],
+  "burst": [
+    {
+      "file": "probe/p003.png",
+      "t": -3.006,
+      "scene_time": null
+    },
+    {
+      "file": "probe/p004.png",
+      "t": 0,
+      "scene_time": 0.893
+    },
+    {
+      "file": "burst/b000.png",
+      "t": 0.476,
+      "scene_time": 1.36
+    },
+    {
+      "file": "burst/b001.png",
+      "t": 0.807,
+      "scene_time": 1.695
+    },
+    {
+      "file": "burst/b002.png",
+      "t": 1.139,
+      "scene_time": 2.03
+    },
+    {
+      "file": "burst/b003.png",
+      "t": 1.484,
+      "scene_time": 2.393
+    },
+    {
+      "file": "burst/b004.png",
+      "t": 1.849,
+      "scene_time": 2.762
+    },
+    {
+      "file": "burst/b005.png",
+      "t": 2.211,
+      "scene_time": 3.128
+    },
+    {
+      "file": "burst/b006.png",
+      "t": 2.588,
+      "scene_time": 3.494
+    },
+    {
+      "file": "burst/b007.png",
+      "t": 2.95,
+      "scene_time": 3.863
+    },
+    {
+      "file": "burst/b008.png",
+      "t": 3.311,
+      "scene_time": 4.227
+    },
+    {
+      "file": "burst/b009.png",
+      "t": 3.692,
+      "scene_time": 4.594
+    }
+  ],
+  "captured": "2026-12-20T02:08:20+05:30",
+  "time_base": "seconds after the first non-black frame (one probe interval, ~0.15 s); shot t was requested late_ms after t (t_actual) and lands on the next composited frame",
+  "scene_clock": {
+    "strip": 0.012,
+    "crop": 0.03,
+    "read": 4,
+    "of": 4,
+    "offset_median": 0.906
+  }
+}
