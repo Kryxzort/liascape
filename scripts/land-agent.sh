@@ -569,8 +569,10 @@ matrix() {
     /^=== END / && f { sub(/^rc=/, "", $4); print $4 > (d "/" $3 ".rc"); close(f); f = ""; next }
     f { print > f }' "$log"
   # a run that failed while every entry passed failed outside them (a stack's start-up, a check after the entries): no
-  # entry's verdict covers it. Guard: scripts/test-land-agent.sh § 5c
-  if [ "$rc" != 0 ] && compgen -G "$d/*.rc" >/dev/null && ! grep -qvxE '0|cut' "$d"/*.rc; then
+  # entry's verdict covers it. A nullglob array, not `compgen -G`: nixpkgs' bash (the dev shell's) has no programmable
+  # completion: compgen is missing there and the check would never fire. Guard: scripts/test-land-agent.sh § 5c (in the dev shell)
+  local rcs; shopt -s nullglob; rcs=("$d"/*.rc); shopt -u nullglob
+  if [ "$rc" != 0 ] && [ ${#rcs[@]} -gt 0 ] && ! grep -qvxE '0|cut' "${rcs[@]}"; then
     tail -n 20 "$log" | sed 's/^/    /' >&2; die "the UI run failed outside its entries (exit $rc, every entry passed; $log)"; fi
   local i label elog erc
   for i in "${!labels[@]}"; do
