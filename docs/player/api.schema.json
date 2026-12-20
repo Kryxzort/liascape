@@ -602,6 +602,16 @@
               "readOnly": true,
               "type": "object"
             },
+            "description": {
+              "readOnly": true,
+              "type": "string"
+            },
+            "enabled": {
+              "type": "boolean"
+            },
+            "group": {
+              "type": "string"
+            },
             "height": {
               "readOnly": true,
               "type": "integer"
@@ -616,6 +626,14 @@
                 "top",
                 "overlay"
               ],
+              "type": "string"
+            },
+            "make": {
+              "readOnly": true,
+              "type": "string"
+            },
+            "model": {
+              "readOnly": true,
               "type": "string"
             },
             "name": {
@@ -644,6 +662,14 @@
               "type": "number"
             },
             "width": {
+              "readOnly": true,
+              "type": "integer"
+            },
+            "x": {
+              "readOnly": true,
+              "type": "integer"
+            },
+            "y": {
               "readOnly": true,
               "type": "integer"
             }
@@ -3483,6 +3509,16 @@
           "readOnly": true,
           "type": "object"
         },
+        "description": {
+          "readOnly": true,
+          "type": "string"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "group": {
+          "type": "string"
+        },
         "height": {
           "readOnly": true,
           "type": "integer"
@@ -3494,6 +3530,14 @@
             "top",
             "overlay"
           ],
+          "type": "string"
+        },
+        "make": {
+          "readOnly": true,
+          "type": "string"
+        },
+        "model": {
+          "readOnly": true,
           "type": "string"
         },
         "name": {
@@ -3522,6 +3566,14 @@
           "type": "number"
         },
         "width": {
+          "readOnly": true,
+          "type": "integer"
+        },
+        "x": {
+          "readOnly": true,
+          "type": "integer"
+        },
+        "y": {
           "readOnly": true,
           "type": "integer"
         }
