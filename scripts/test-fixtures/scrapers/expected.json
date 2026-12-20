@@ -2687,11 +2687,18 @@
       "https://wallhaven.cc/api/v1/search?sorting=date_added\u0026page=1\u0026categories=111\u0026purity=100\u0026order=desc",
       "https://wallhaven.cc/api/v1/search?sorting=date_added\u0026page=1\u0026categories=111\u0026purity=100\u0026order=desc"
     ],
-    "result": "error: HttpRequestException: Wallhaven answered 429 TooManyRequests",
+    "result": "error: HttpRequestException: Wallhaven asked to wait: try again in 80 s.",
     "waits": [
       10,
       20,
       40
+    ]
+  },
+  "wallhaven: a long hold set while a call waits its turn is its wait error": {
+    "asked": [],
+    "result": "Wallhaven asked to wait: try again in 10 min.",
+    "waits": [
+      60
     ]
   },
   "wallhaven: a 429 twice, then the page": {

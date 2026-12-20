@@ -252,7 +252,14 @@ public static class ScraperSelfTest
         var start = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
         var now = start;
         var waits = new List<double>();
-        CallWindow FakeLimit() => new(45, TimeSpan.FromMinutes(1), () => now, (d, _) => { waits.Add(Math.Round(d.TotalSeconds, 3)); now += d; return Task.CompletedTask; });
+        // `holdInWait`: a hold another call's 429 sets while this one waits for its turn (set once, in the next wait)
+        TimeSpan? holdInWait = null;
+        CallWindow FakeLimit() => new(45, TimeSpan.FromMinutes(1), () => now, (d, _) =>
+        {
+            waits.Add(Math.Round(d.TotalSeconds, 3)); now += d;
+            if (holdInWait is { } h) { holdInWait = null; WallhavenSource.Limit.Hold(h); }
+            return Task.CompletedTask;
+        });
 
         var realLimit = WallhavenSource.Limit;
         WallhavenSource.Answer = Answer;
@@ -331,6 +338,16 @@ public static class ScraperSelfTest
                 lock (asked) asked.Clear();
                 waits.Clear();
                 return TitlesOf(await src.GetLatestAsync(1));
+            });
+            // a 10-minute hold set while a call waits for the window (a full minute of calls) is that call's wait error, never
+            // waited out: the limiter looks again after every wait
+            await Run("wallhaven: a long hold set while a call waits its turn is its wait error", async () =>
+            {
+                for (int i = 0; i < 45; i++) await src.GetLatestAsync(1);
+                lock (asked) asked.Clear();
+                waits.Clear();
+                holdInWait = TimeSpan.FromMinutes(10);
+                try { return (object)TitlesOf(await src.GetLatestAsync(1)); } catch (Exception e) { return e.Message; } finally { holdInWait = null; }
             });
             // the server's own Retry-After is waited, not the back-off: 30 s, then the page
             await Run("wallhaven: a 429 with Retry-After 30 s, then the page", async () =>

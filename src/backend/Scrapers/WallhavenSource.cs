@@ -139,25 +139,26 @@ public sealed class WallhavenSource() : WebSource("Wallhaven", LibraryStore.Wall
 
     // An API call, after its turn from the limiter. A 429 (Wallhaven counted more than this app sent: another client on the
     // same address) is no failure: nothing more goes out until its Retry-After (else 10 s, doubling) has passed, the last
-    // 429's too, then the call is asked again, up to 4 times. A wait longer than a request should hang (MaxWait) is the
-    // request's error at once, saying how long, and so is every call while it lasts: nothing is sent before it ends. Any
-    // other non-2xx throws, which /browse and /detail report as the request's error.
-    // Guard: scraper-selftest "wallhaven: a 429 …", "wallhaven: after the last 429, the next call waits"
+    // 429's too, then the call is asked again, up to 4 times; the fourth is the request's error, saying how long to wait. A
+    // wait longer than a request should hang (MaxWait) is the request's error at once, and so is every call while it lasts,
+    // one already waiting its turn included (CallWindow.TakeAsync): nothing is sent before it ends. Any other non-2xx
+    // throws, which /browse and /detail report as the request's error.
+    // Guard: scraper-selftest "wallhaven: a 429 …", "wallhaven: after the last 429, the next call waits", "wallhaven: a long
+    // hold set while a call waits its turn is its wait error"
     internal static async Task<JsonElement> GetJsonAsync(string url)
     {
         var pause = TimeSpan.FromSeconds(10);
         for (int attempt = 1; ; attempt++)
         {
-            if (Limit.HeldFor() is var held && held > MaxWait) throw Waiting(held);
-            await Limit.TakeAsync(CancellationToken.None);
+            if (await Limit.TakeAsync(MaxWait, CancellationToken.None) is { } held) throw Waiting(held);
             var (status, body, retryAfter) = await SendAsync(url);
             if (status == HttpStatusCode.TooManyRequests)
             {
                 var wait = retryAfter ?? pause;
                 Limit.Hold(wait);
                 pause *= 2;
-                if (wait > MaxWait) throw Waiting(wait);
-                if (attempt < 4) continue;
+                if (wait > MaxWait || attempt == 4) throw Waiting(wait);
+                continue;
             }
             if ((int)status is < 200 or > 299) throw new HttpRequestException($"Wallhaven answered {(int)status} {status}", null, status);
             using var doc = JsonDocument.Parse(body);
@@ -168,7 +169,8 @@ public sealed class WallhavenSource() : WebSource("Wallhaven", LibraryStore.Wall
     // the longest a request waits for Wallhaven's own pause before it gives up and says so
     private static readonly TimeSpan MaxWait = TimeSpan.FromMinutes(2);
     private static HttpRequestException Waiting(TimeSpan wait) =>
-        new($"Wallhaven asked to wait: try again in {Math.Ceiling(wait.TotalMinutes)} min.", null, HttpStatusCode.TooManyRequests);
+        new($"Wallhaven asked to wait: try again in {(wait < TimeSpan.FromMinutes(2) ? $"{Math.Ceiling(wait.TotalSeconds)} s" : $"{Math.Ceiling(wait.TotalMinutes)} min")}.",
+            null, HttpStatusCode.TooManyRequests);
 
     private static async Task<(HttpStatusCode, string, TimeSpan?)> SendAsync(string url)
     {
@@ -205,7 +207,9 @@ internal sealed class CallWindow(int limit, TimeSpan window, Func<DateTime> now,
     private readonly SemaphoreSlim _turn = new(1, 1);
     private DateTime _holdUntil = DateTime.MinValue;
 
-    public async Task TakeAsync(CancellationToken ct)
+    // A turn (null), or how long the hold has left when that is over `maxHold`, with no turn taken: a caller never waits out
+    // a pause longer than it may hang, one set while it waited for the window included (looked at again after every wait).
+    public async Task<TimeSpan?> TakeAsync(TimeSpan maxHold, CancellationToken ct)
     {
         await _turn.WaitAsync(ct);
         try
@@ -215,20 +219,18 @@ internal sealed class CallWindow(int limit, TimeSpan window, Func<DateTime> now,
                 var t = now();
                 DateTime hold;
                 lock (_sent) hold = _holdUntil;
-                if (t < hold) { await delay(hold - t, ct); continue; }
+                if (t < hold)
+                {
+                    if (hold - t > maxHold) return hold - t;
+                    await delay(hold - t, ct);
+                    continue;
+                }
                 while (_sent.Count > 0 && t - _sent.Peek() >= window) _sent.Dequeue();
-                if (_sent.Count < limit) { _sent.Enqueue(t); return; }
+                if (_sent.Count < limit) { _sent.Enqueue(t); return null; }
                 await delay(_sent.Peek() + window - t, ct);
             }
         }
         finally { _turn.Release(); }
-    }
-
-    // how long the hold has left (zero when none)
-    public TimeSpan HeldFor()
-    {
-        var t = now();
-        lock (_sent) return _holdUntil > t ? _holdUntil - t : TimeSpan.Zero;
     }
 
     // nothing goes out before `pause` from now (a hold already longer stays)
