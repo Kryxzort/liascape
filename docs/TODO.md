@@ -67,16 +67,14 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
          after the first wallpaper shows.
          the background.
        - A real scene's load is item 1.
-56. [ ] probe-intro's logo timing cells `look:theme`, `look:waitToggles` and `intro:reduced` failed together in one
-       whole run of probe-intro (the probe-selection stack's landing, 2 jobs, SSD 77-82 °C): the UI showed through
-       986 ms after the logo started (want <= 600), 4075 ms (want <= 3600), and never before the sampling ended. All
-       three passed 4 of 4 alone, twice on the stack's head and twice on lp-player. Find what in a whole run delays the
-       logo's hand-off (an earlier cell's backend or page still busy, or the bounds too tight for 2 jobs) and fix it.
+56. [ ] probe-intro's logo timing cells `look:theme`, `look:waitToggles` and `intro:reduced` fail together in a whole
+       run of probe-intro on 2 jobs with a hot SSD: the UI shows through 986 ms after the logo starts (want <= 600),
+       4075 ms (want <= 3600), and never before the sampling ends. Each passes alone. Find what in a whole run delays
+       the logo's hand-off (an earlier cell's backend or page still busy, or the bounds too tight for 2 jobs) and fix it.
 57. [ ] The other popLayout lists (the Steam to-do panel's rows, the scene properties editor) sit in the app's layout group
-       like the watched-folder rows did: a row's unmount dirties every layout node, which measures the page with the row
-       still in it and glides again from there (the "Add folder" button dropped back and rose twice while a folder left;
-       fixed there by taking the rows and the button out of the group). Check whether a row that leaves lets another
-       row or button of those lists glide twice, with a second row left in the list, and give them the same fix.
+       like the watched-folder rows do (they are out of the group now): a row's unmount dirties every layout node, which
+       measures the page with the row still in it and glides again from there. Check whether a row that leaves lets
+       another row or button of those lists glide twice, with a second row left in the list, and give them the same fix.
 62. [ ] **More wallpaper sources** (owner: support all of them). Every source is one `IBrowseSource`
        (`src/backend/Services/IBrowseSource.cs`, listed in `BrowseSources.All`); a website is a `WebSource` in
        `src/backend/Scrapers/`; Settings' Browse sources switch each one (`AppSettings.SourcesOn`, a keyed source starts
@@ -265,14 +263,14 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        in the real run two of the three failing events were a soundless scene (no worker stream on the bus) with the
        loop ≤ 2.6 ms busy. A drop or slip that still shows on a quiet machine with clean quiet windows is a real coupling outside
        these (the GPU: a worker's EGL context going and coming on the real outputs): chase it then.
-58. [ ] The matrix cell "Hover Hand-Off With Motion Off" (`single × clip:hoverHandoffNoMotion`) failed once in a
+58. [ ] The matrix cell "Hover Hand-Off With Motion Off" (`single × clip:hoverHandoffNoMotion`) fails in a
        nightly 2-shard run ("the card never played its full clip before the hover — proved nothing", after
-       `appear:previewOrder` and `clip:shortToFull` in its shard) and passes alone. Not reproduced yet: the cell
-       passed after the shard's last 24 cells, after all 88 cells that ran before it in that shard (with `--nightly`,
-       so the motion-off judge was on), and under 24 busy loops at nice 0. Every pass made its full clip in about
-       4 s (backfill: "made … ahead of its card"), so the 30 s wait is not a starved encoder, and the cell never
-       saw what it was waiting on. Left to try: the other shard's cells running at the same time (two stacks at once
-       under one lock), and a pointer left over a card (a hovered card shows the real file, never `_full`). Make the
+       `appear:previewOrder` and `clip:shortToFull` in its shard) and passes alone, after its shard's last 24 cells,
+       after all 88 cells before it in that shard (with `--nightly`, so the motion-off judge is on) and under 24 busy
+       loops at nice 0. A passing run makes its full clip in about 4 s (backfill: "made … ahead of its card"), so the
+       30 s wait is not a starved encoder, and the cell never sees what it waits on. Left to try: the other shard's
+       cells running at the same time (two stacks at once under one lock), and a pointer left over a card (a hovered
+       card shows the real file, never `_full`). Make the
        cell's failure message name what the card showed (kinds seen, card box, hover) and wait for the full clip
        bounded, never loosen it. Reproduce with `--jobs 1 --nightly --only '^(<the shard's 88 earlier
        cells>|single × clip:hoverHandoffNoMotion)$'`; the nightly's log lists them (shard 1 lines before the
@@ -281,7 +279,7 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        or directory" until the shared compile cache's server exits on its own: the suite exports `TMPDIR` as its temp
        root (`liascape-pr-*`, under `/dev/shm`), the first cargo call starts the dev shell's sccache server
        (`RUSTC_WRAPPER = "sccache"`, `flake.nix`) with that `TMPDIR`, and the suite deletes the root at exit while the
-       server lives on (seen: a `test-matrix-watchdog.sh` build of jpeg-decoder failing in another worktree). Start
+       server lives on (a `test-matrix-watchdog.sh` build in another worktree fails this way). Start
        the server outside the suite's temp root (its own `TMPDIR` for sccache, or `sccache --stop-server` at the
        suite's exit when it started one). Guard: a build through sccache right after a test-player run.
 55. [ ] A live path change to a video can stay silent a little longer than a plain load of the same file: on the tests'
@@ -383,21 +381,18 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       no cause is known. Next time it fails in a nightly run, keep that run's failing line (which check) and the load
       beside it, then fix that check; a frame-count check (`between(ws, 1)`, the fade-out `ops`) is the first suspect
       on a loaded machine. (`ws:comment*` already size the window to 480 px themselves and pass at 1400x900 and 1920x1080.)
-- [ ] probe-icons `icon:centre:libSide` failed in both whole probes of one tree, each time on the Library sidebar's
-      "Open in your default app" chip at 840×700 at rest, its glyph drawn in the close-up: once "a chip shows only
-      when hovered and it isn't its ::before" (no chip pixels between its captures with and without the chip), once
-      "no glyph pixels — proved nothing" (none between those with and without the glyph); `icon:centre:library` failed
-      once the same way ("no glyph pixels" on the playlist bar's Playlist settings at 840×700). NOT the 120 ms wait in
-      `pixel-centre.js`: with every wait cut to 0 and with 36 busy loops beside the run, `icon:centre` (all seven
-      scenes) stayed green (`capturePage` draws a fresh frame itself). Not reproduced running the cells alone
-      (5 runs); only the whole probe has failed, so look at what the cells before it leave on the page (a sidebar
-      still open, a setting, a running preview). The failure messages now carry the chip's page state when it was
-      measured (opacity through its ancestors, covered or not, the animations running on it): the next failure names
-      the cause; fix that, then delete this item. Six more whole `probe-icons.js` runs (`--jobs 1`, the machine quiet,
-      the build that prints the page state) all passed 38 / 38, so it is not a plain order effect of the cells before
-      it: what is still open is a failure under load. When the nightly run (or any whole run) fails it, keep the page
+- [ ] probe-icons `icon:centre:libSide` fails in whole probe runs, on the Library sidebar's "Open in your default app"
+      chip at 840×700 at rest, its glyph drawn in the close-up: "a chip shows only when hovered and it isn't its
+      ::before" (no chip pixels between its captures with and without the chip) or "no glyph pixels — proved nothing"
+      (none between those with and without the glyph); `icon:centre:library` fails the same way ("no glyph pixels" on
+      the playlist bar's Playlist settings at 840×700). It is not the 120 ms wait in `pixel-centre.js`: with every wait
+      cut to 0 and with 36 busy loops beside the run, `icon:centre` (all seven scenes) stays green (`capturePage`
+      draws a fresh frame itself). The cells pass alone and in whole `--jobs 1` runs on a quiet machine, so the
+      failure needs load or what the cells before it leave on the page (a sidebar still open, a setting, a running
+      preview). The failure messages carry the chip's page state when it was measured (opacity through its ancestors,
+      covered or not, the animations running on it). When the nightly run (or any whole run) fails it, keep the page
       state the failure prints AND that shard's cell order (the cells that ran before it in the same Electron, from the
-      shard's cells log), then fix that.
+      shard's cells log), then fix the cause and delete this item.
 - [ ] Text that changes in place pops, against design.md's "content changes slide or cross-fade … numbers and bars
       ease" (only `components/SideTitle.tsx` does it). Add two shared primitives in `components/`: a `SwapText` (keyed on
       the value: the old line leaves and the new arrives with a short slide or cross-fade, width morphing on the soft

@@ -3,7 +3,7 @@
 # (its LAND_AGENT_* commands), nothing is pushed (LAND_NO_PUSH) but § 5g's sweep, to a bare repo in the temp folder. Cases: a dry run moves nothing and runs nothing; a
 # report naming a leftover docs/TODO.md doesn't carry refuses (a queued one, "nothing left" and --ack don't); a real
 # landing over a TODO edit on both sides (the merge driver) with a matrix cell that fails in the full run but passes
-# alone; a cell that fails again after the cells its stack ran before it stops it (order-dependence, § 5i), so do one that doesn't run alone, one the change edits, a run that died and too
+# alone; a cell that fails again after the cells its stack ran before it stops it (order-dependence, § 5i), so does a replay whose earlier cell ends in ERROR, prints nothing or fails newly, and so do one that doesn't run alone, one the change edits, a run that died and too
 # many failed cells (what a cell's edit is: scripts/edited-cells.py; the flakes: scripts/flake-log.sh); a changed probe runs
 # only the cells it adds or edits, with the changed files' probe cells and the matrix's, in one parallel run (--plan, 4
 # stacks), its failed cells alone in it; how a probe's cells spread over the stacks (cell-filter.js, every probe through it);
@@ -149,6 +149,13 @@ case " $* " in
     [ "${MX_ALONE_FAIL:-}" = "$last" ] && { echo "FAIL  $last"; echo "MATRIX pass=0 fail=1 error=0 skip=0 setup=0 known=0"; exit 1; }
     [ -n "${MX_LEAVES:-}" ] && [ "$only" != "$last" ] && [[ "|${only%|*}|" = *"|$MX_LEAVES|"* ]] \
       && { echo "FAIL  $last"; echo "MATRIX pass=0 fail=1 error=0 skip=0 setup=0 known=0"; exit 1; }
+    # the cells selected before it each print their result, as in a real rerun; MX_PRED=<cell>:ERROR|FAIL|MISS: that one
+    # ends in ERROR / FAIL / prints nothing
+    IFS='|' read -ra psel <<<"$only"
+    for ((i = 0; i < ${#psel[@]} - 1; i++)); do
+      r=PASS; [ "${MX_PRED:-}" = "" ] || [ "${MX_PRED%:*}" != "${psel[$i]}" ] || r=${MX_PRED##*:}
+      [ "$r" = MISS ] || echo "$r  ${psel[$i]}"
+    done
     echo "PASS  $last"; echo "MATRIX pass=1 fail=0 error=0 skip=0 setup=0 known=0"; exit 0 ;;
 esac
 [ "${MX_MODE:-}" = abort ] && { echo "ABORT: the backend did not start"; exit 1; }
@@ -1036,6 +1043,23 @@ echo 'export const store = 9;' > "$O5/app/ui/src/store.ts"; commit_in "$O5" "Cha
 MX_UNITS=2 MX_RAN=$'[1] PASS  idle × a\n[1] FAILED idle × cardApply' MX_CELL="idle × cardApply" land "$O5" --skip-review "case 5i"
 [ $code = 0 ] && grep -q "warning: idle × cardApply: the earlier-cells parse found no result line" <<<"$out" \
   && ok "a cell whose line the parser can't find is named in a warning" || bad "unread format: exit $code: $out"
+# a replay counts only when the cells it ran before the target ran as in the run: a predecessor that ends in ERROR, prints
+# nothing or fails when it passed in the run may have skipped the state that failed the target, so its pass is no flake
+O6=$R/.claude/worktrees/agent-order6; mkagent agent-order6
+echo 'export const store = 10;' > "$O6/app/ui/src/store.ts"; commit_in "$O6" "Change The Store Replay" app/ui/src/store.ts
+ebase=$(tip)
+ran=$'[1] PASS  idle × a\n[1] PASS  idle × b\n[1] FAIL  idle × cardApply'
+for pred in "idle × a:ERROR" "idle × b:MISS" "idle × a:FAIL"; do
+  MX_UNITS=2 MX_RAN=$ran MX_CELL="idle × cardApply" MX_PRED=$pred stop "$O6"
+  stays && grep -q "replay" <<<"$out" && grep -q "idle × cardApply" <<<"$out" \
+    && ok "a predecessor ending '${pred##*:}' in the replay stops the landing, though the target passed" \
+    || bad "replay $pred: exit $code: $out"
+done
+# a predecessor that failed in the run too and fails again is the run's own state: the target's pass stands
+O7=$R/.claude/worktrees/agent-order7; mkagent agent-order7
+echo 'export const store = 11;' > "$O7/app/ui/src/store.ts"; commit_in "$O7" "Change The Store Replay Twice" app/ui/src/store.ts
+MX_UNITS=2 MX_RAN=$'[1] FAIL  idle × a\n[1] FAIL  idle × cardApply' MX_CELL=$'idle × a\nidle × cardApply' MX_PRED="idle × a:FAIL" land "$O7" --skip-review "case 5i"
+[ $code = 0 ] && ok "a predecessor that failed in the run and fails again leaves the target's pass a flake" || bad "replay failed-twice: exit $code: $out"
 # a probe: the cell after one the change leaves alone (run before it on its stack) that now leaves state
 O3=$R/.claude/worktrees/agent-order3; mkagent agent-order3
 sed -i 's/check(2);/check(4);/' "$O3/app/shell/probe-cells.js"; commit_in "$O3" "Tighten The Other Cell In Order" app/shell/probe-cells.js
@@ -1399,6 +1423,20 @@ L6=$R/.claude/worktrees/agent-l6; mkagent agent-l6; mkdir -p "$L6/app/ui/node_mo
 echo 'class L6 {}' > "$L6/src/l6.cs"; commit_in "$L6" "Add L6" src/l6.cs
 land "$L6" --skip-review "case 7f: nothing pending"
 [ $code = 0 ] && ! grep -q '^npm' "$T/steps" && ok "an install that succeeded leaves nothing pending: the next worktree's unchanged lock runs no npm" || bad "after success: exit $code, steps $(steps): $out"
+# both locks change and the first install (app/ui) fails: app/shell has its marker too, so the next attempt installs it
+echo '{"v":5}' > "$R/app/ui/package-lock.json"; echo '{"v":5}' > "$R/app/shell/package-lock.json"
+commit_in "$R" "Lock both packages" app/ui/package-lock.json app/shell/package-lock.json
+L7=$R/.claude/worktrees/agent-l7; mkagent agent-l7; mkdir -p "$L7/app/ui/node_modules" "$L7/app/shell/node_modules"
+echo 'class L7 {}' > "$L7/src/l7.cs"; commit_in "$L7" "Add L7" src/l7.cs
+echo '{"v":6}' > "$R/app/ui/package-lock.json"; echo '{"v":6}' > "$R/app/shell/package-lock.json"
+commit_in "$R" "Bump both packages" app/ui/package-lock.json app/shell/package-lock.json
+: > "$T/npm-fails"
+land "$L7" --skip-review "case 7f: both locks, the first install fails"
+[ $code != 0 ] && [ "$(steps)" = "npm ui " ] && ok "with both locks changed the UI's failing install stops the landing" || bad "both locks, failing npm: exit $code, steps $(steps): $out"
+rm -f "$T/npm-fails"
+land "$L7" --skip-review "case 7f: both locks, the second attempt"
+[ $code = 0 ] && [ "$(steps | sed 's/matrix.*//')" = "npm ui npm shell ui backend rules " ] \
+  && ok "the attempt after it installs app/shell too, not only the package that failed" || bad "both locks, second attempt: exit $code, steps $(steps): $out"
 unset LAND_AGENT_NPM_CMD
 
 # ---- 8. safety: no stash, add -A, commit -a, force push, rm -rf in the script ----

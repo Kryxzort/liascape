@@ -164,15 +164,20 @@ nothing moved (git's output: $state/$name-rebase.log): hand the conflict back to
 # behind, and the next attempt sees the rebase done and the lock unchanged, so it would check against stale packages.
 # Guard: scripts/test-land-agent.sh § 7e, 7f
 install_packages() {  # <head before the rebase>
-  local d pending
+  local d pending todo=()
+  # every marker first: an install that fails stops the landing before the next package is looked at, and the next attempt
+  # sees the rebase done and that package's lock unchanged
   for d in app/ui app/shell; do
     [ -f "$wt/$d/package-lock.json" ] || continue
     pending="$state/$name-npm-pending-${d//\//-}"
     if [ -e "$pending" ] || [ ! -e "$wt/$d/node_modules" ] || ! git -C "$wt" diff --quiet "$1" HEAD -- "$d/package-lock.json"; then
       if [ "$dry" != 1 ]; then mkdir -p "$state"; : > "$pending"; fi
-      run_in_wt "npm ci in $d" "cd $d && $npm_cmd"
-      rm -f "$pending"
+      todo+=("$d")
     fi
+  done
+  for d in "${todo[@]}"; do
+    run_in_wt "npm ci in $d" "cd $d && $npm_cmd"
+    rm -f "$state/$name-npm-pending-${d//\//-}"
   done
 }
 
@@ -319,10 +324,29 @@ run_complete() {  # <log> <exit code> <probe or empty> <number of failed cells>
   fi
 }
 # the rerun passed the cell: its PASS and no FAIL / ERROR / SETUP of it (a run that matched no cell, or skipped it,
-# proves nothing). Judged by the cell alone: a cell replayed before it may fail again (another flake of the run) without
-# saying anything about this one.
+# proves nothing). Judged by the cell alone; replay_complete judges the cells replayed before it.
 rerun_passed() {  # <log> <cell>
   sed -nE 's/^PASS +//p' "$1" | grep -qxF -- "$2" && ! sed -nE 's/^(FAIL|ERROR|SETUP) +//p' "$1" | grep -qxF -- "$2"
+}
+# A replay stands for the run only when it recreated the state the run had: each cell it ran before the target printed a
+# PASS (or KNOWN), or a FAIL when that cell failed in the run too ($3, one a line). An ERROR / SETUP, a FAIL the run didn't
+# have, or no result at all means that cell didn't do what it did before, so the target's pass proves nothing: not a load
+# flake (testing.md § A red result: passed again after the cells its stack ran before it). Prints the first offender.
+# Guard: scripts/test-land-agent.sh § 5i
+replay_complete() {  # <replay log> <the cells it ran before the target, one a line> <the cells that failed in the run>
+  local p w
+  while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    for w in ERROR SETUP; do
+      sed -nE "s/^$w +//p" "$1" | grep -qxF -- "$p" && { echo "$p ($w in the replay)"; return 1; }
+    done
+    sed -nE 's/^(PASS|KNOWN) +//p' "$1" | grep -qxF -- "$p" && continue
+    if sed -nE 's/^FAIL +//p' "$1" | grep -qxF -- "$p"; then
+      grep -qxF -- "$p" <<<"$3" && continue
+      echo "$p (failed in the replay, passed in the run)"; return 1
+    fi
+    echo "$p (no result in the replay)"; return 1
+  done <<<"$2"
 }
 # A cell the change leaves alone can still fail for it: an earlier cell of its stack (one the change leaves alone too) may
 # now leave state behind that fails it. So the rerun replays what its stack ran before it in the run, read from the plan
@@ -429,7 +453,7 @@ $(sed 's/^/    /' <<<"$edited")"
   local before; before=$(cd "$wt" && python3 -I "$root/scripts/edited-cells.py" --patterns "app/shell/${probe:-probe-matrix.js}" "$mxbase") \
     || die "scripts/edited-cells.py failed"; [ -z "$before" ] || before=$(tr '\n' '|' <<<"$before")
   say "${probe:-matrix}: $(grep -E '^(MATRIX|[A-Z]+) (pass=|[0-9]+/)' "$log" | tail -n 1 || echo "exit $rc") — running the failed cells again, each on one stack after the cells its stack ran before it (at most $PRECEDING_MAX)${before:+ and the cells the change edits}"
-  local c p real="" flaky="" alone prev sel
+  local c p real="" flaky="" alone prev sel gap
   while IFS= read -r c; do
     alone="$state/matrix-$head-alone.log"
     prev=$(preceding_cells "$planlog" "${probe:-probe-matrix.js}" "$c") || { prev=""
@@ -439,10 +463,13 @@ $(sed 's/^/    /' <<<"$edited")"
     sel=$( { printf '%s' "$before" | tr '|' '\n'; [ -z "$prev" ] || while IFS= read -r p; do escape_re "$p"; echo; done <<<"$prev"; } \
       | grep -v '^$' | grep -vxF -- "$(escape_re "$c")" | awk '!seen[$0]++' | tr '\n' '|' || true)
     mx "$matrix_cmd --no-build --jobs 1 ${probe:+--probe $(printf '%q' "$probe") }--only $(printf '%q' "^${sel:+(}${sel}$(escape_re "$c")${sel:+)}\$")" >"$alone" 2>&1 </dev/null || true
-    if rerun_passed "$alone" "$c"; then flaky+="$c"$'\n'; else real+="    $c"$'\n'; fi
+    if rerun_passed "$alone" "$c"; then
+      if gap=$(replay_complete "$alone" "$prev" "$cells"); then flaky+="$c"$'\n'
+      else real+="    $c: passed, but the cells replayed before it didn't all run as in the run — $gap"$'\n'; fi
+    else real+="    $c"$'\n'; fi
   done <<<"$cells"
   [ -z "$flaky" ] || { echo "land-agent: passed again (load flakes; the run's parallel stacks load the machine):"; printf '%s' "$flaky" | sed 's/^/    /'; }
-  [ -z "$real" ] || die "these cells fail again on one stack after the cells run before them (or don't run) — the change's failure, maybe order-dependent (see $log):
+  [ -z "$real" ] || die "these cells fail again on one stack after the cells run before them (or don't run, or pass after a replay that didn't complete) — the change's failure, maybe order-dependent (see $log):
 $real"
   while IFS= read -r c; do
     flakes+="${flakes:+, }${probe:+$probe }$c"
