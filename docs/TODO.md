@@ -5,6 +5,12 @@ Delete an item in the commit that does it (the commit message is the record). Pr
 one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGHT-NOTES.md`. Design of the player: `docs/player/architecture.md`.
 
 ## Queued (in order — the next thing to pick up)
+### 0.1.0 (the release's work, before everything below)
+
+63. [ ] (first-release blocker) Read The Library Index Entry By Entry: an `index.json` that isn't valid JSON (or has an
+       entry with a field of the wrong type) must not lose the whole library; skip only the bad entry, log its key and
+       field, and keep its bytes on every later write.
+
 53. [ ] The UI matrix spreads a probe's cells over parallel stacks by name (`app/shell/cell-filter.js`), which holds
        only where no cell builds on an earlier one. probe-filters' Workshop cells did (they act on the column
        `wf:workshopOnly` opens) and failed 8 cells in a landing; it now runs on one stack (`// shards: one stack`).
@@ -47,7 +53,8 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
          (~107 ms). The wallpaper it restores opens beside the Play's item and is thrown away at the switch: that item's
          first frame comes 135 ms after the switch with nothing restored, 250 ms with it. Options: a `serve` flag that
          restores the state but not the shown wallpaper, passed when a switch follows (a Resume-mode Play of the same
-         playlist would then reopen its item instead of keeping its position); the render worker's extra lanes started in
+         Decided (owner, 2026-12-20): the player's render lanes stay as they are, neither started in the background nor
+         after the first wallpaper shows.
          the background.
        - A real scene's load is item 1.
 56. [ ] probe-intro's logo timing cells `look:theme`, `look:waitToggles` and `intro:reduced` failed together in one
@@ -311,8 +318,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
 - [ ] The window's opening on the owner's own window (the Vite dev build, a busy start: the backend still scanning):
       the window opens on the logo, and the split / cascade plays rather than the lift; measured only in the agent
       window so far (`scripts/agent-window.sh`), where every start took the cards path before and after.
-
-## Before the first release
 - [ ] The AppImage with the quick switcher: `scripts/appimage/{provision,bundle,smoke}.sh` carry `liascape-switcher`
       (libxkbcommon's headers to build it, its `libxkbcommon.so.0` bundled beside it, a `--help` smoke) but no image
       was built since: run `bash scripts/test-appimage.sh` and fix what it finds.
