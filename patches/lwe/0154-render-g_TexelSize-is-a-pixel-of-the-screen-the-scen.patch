@@ -1,0 +1,124 @@
+From 0c46996812d9569604a4071069979a347d3ead07 Mon Sep 17 00:00:00 2001
+From: Kryxzort <101042137+Kryxzort@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 01:49:08 +0530
+Subject: [PATCH 154/154] render: g_TexelSize is a pixel of the screen the
+ scene shows on
+
+g_TexelSize / g_TexelSizeHalf were 1 / and 0.5 / the scene's projection size, set once at the pass's
+build. When the scene's size isn't the screen's (a 4K scene on a 1080p screen, an ultrawide scene in
+a 16:9 window), every effect that steps by them (bokeh_blur, the bloom effect, sharpen_filter,
+contrast_based_sharpness, cutout_vignette, crt_screen, dithering, halftone, dot_matrix_mobile_fix,
+and the general bloom's downsample and blur passes) stepped by scene pixels where WE steps by screen
+pixels: a 4K scene's blur and bloom kernels came out half as wide on a 1080p screen.
+
+WE 2.8.797 (decompiled): the uniform setter's cases 6 / 7 (0x14031d9a0) divide (1, 1) / (0.5, 0.5) by
+the render context's +0x7c, the pair g_Screen (case 8) reads. After the context's constructor
+(0x140190670: 1, 1), its only writer is the window's resize 0x14016b870: w, h = max(the size, 2), stored
+as floats at +0x7c / +0x80 (ints at +0x84 / +0x88), then the swap chain's buffers are resized. It is
+called from the window procedure's WM_SIZE (0x14012bc4d / 0x14012bca5: LOWORD / HIWORD of lParam, at
+least 8) and from the window's setup in the wallpaper loop (0x140126da4, 0x140127219). The same field
+is the screen the 2D fit of the scene's projection uses (0x14016eeb0 -> 0x140117380) and the cursor's
+pixels (0x14017aec0). No pass and no render target writes it: one pixel of the window, in every pass.
+
+CScene keeps g_TexelSize / g_TexelSizeHalf as 1 / and 0.5 / getScreenSize () (the host's
+wp_project_hint_size, the scene's own size until a host gives one), updated when the screen changes;
+the passes point at them, so a hint takes effect on the next frame.
+
+Tested by liascape's patches/lwe/tests/host_api_test.cpp texel_size_is_the_screens: an effect on a
+16 x 16 layer of a 64 x 32 scene draws g_TexelSize.x * 32, g_TexelSize.y * 16, g_TexelSizeHalf.x * 64:
+127 127 127 with no screen hinted, 64 64 64 on a 128 x 64 screen hinted before the first frame, 32 32
+32 after a hint of 256 x 128. Red on 38942de (127 127 127 on every screen).
+
+Origin: ours
+Why: liascape docs/player/spikes/we-lwe-gap-audit.md E9 (g_TexelSize's scale)
+Status: candidate-for-upstream
+Co-Authored-By: Claude Opus 5.5, effort unknown <noreply@anthropic.com>
+---
+ .../Render/Objects/Effects/CPass.cpp                |  6 ++++--
+ .../WallpaperEngine/Render/Wallpapers/CScene.cpp    | 13 +++++++++++++
+ src/core/WallpaperEngine/Render/Wallpapers/CScene.h | 12 ++++++++++++
+ 3 files changed, 29 insertions(+), 2 deletions(-)
+
+diff --git a/src/core/WallpaperEngine/Render/Objects/Effects/CPass.cpp b/src/core/WallpaperEngine/Render/Objects/Effects/CPass.cpp
+index 286047f..7832300 100644
+--- a/src/core/WallpaperEngine/Render/Objects/Effects/CPass.cpp
++++ b/src/core/WallpaperEngine/Render/Objects/Effects/CPass.cpp
+@@ -1389,8 +1389,10 @@ void CPass::setupUniforms () {
+     // layer's own texture with the inverse
+     this->addUniform ("g_EffectTextureProjectionMatrix", &this->m_effectTextureProjection);
+     this->addUniform ("g_EffectTextureProjectionMatrixInverse", &this->m_effectTextureProjectionInverse);
+-    this->addUniform ("g_TexelSize", glm::vec2 (1.0 / scene.getWidth (), 1.0 / scene.getHeight ()));
+-    this->addUniform ("g_TexelSizeHalf", glm::vec2 (0.5 / scene.getWidth (), 0.5 / scene.getHeight ()));
++    // one and half a pixel of the screen the scene shows on, in every pass and live (WE's cases 6 / 7 divide by the
++    // window's size, render context +0x7c: CScene::getTexelSize)
++    this->addUniform ("g_TexelSize", scene.getTexelSize ());
++    this->addUniform ("g_TexelSizeHalf", scene.getTexelSizeHalf ());
+     // left and right are their own channels (WE uniforms 0x69-0x6e read the left then the right half of the
+     // 16/32/64-band buffers, GH 0x14010a0e0)
+     using Audio::PlaybackRecorder;
+diff --git a/src/core/WallpaperEngine/Render/Wallpapers/CScene.cpp b/src/core/WallpaperEngine/Render/Wallpapers/CScene.cpp
+index ea11143..5697a4b 100644
+--- a/src/core/WallpaperEngine/Render/Wallpapers/CScene.cpp
++++ b/src/core/WallpaperEngine/Render/Wallpapers/CScene.cpp
+@@ -118,6 +118,8 @@ CScene::CScene (const Wallpaper& wallpaper, RenderContext& context, AudioContext
+ 
+     const uint32_t sceneWidth = this->m_camera->getWidth ();
+     const uint32_t sceneHeight = this->m_camera->getHeight ();
++    // the passes built below point at it: the scene's own size until a host hints its screen
++    this->updateTexelSize ();
+ 
+     // WE's shadow atlas starts at 2 x 2 (GH 0x1401bf270 creates it so, and recreates it bigger when the shadow
+     // lights' tiles don't fit) and is a depth texture the lit materials sample by comparison. It was a scene-sized
+@@ -677,11 +679,22 @@ void CScene::setScreenSize (int width, int height) {
+     }
+     const glm::vec2 before = this->getScreenSize ();
+     this->m_screenSize = { width, height };
++    this->updateTexelSize ();
+     if (before != this->getScreenSize ()) {
+ 	this->getScriptEngine ().notifyResizeScreen (this->getScreenSize ());
+     }
+ }
+ 
++void CScene::updateTexelSize () {
++    const glm::vec2 screen = glm::max (this->getScreenSize (), glm::vec2 (1.0f));
++    this->m_texelSize = 1.0f / screen;
++    this->m_texelSizeHalf = 0.5f / screen;
++}
++
++const glm::vec2* CScene::getTexelSize () const { return &this->m_texelSize; }
++
++const glm::vec2* CScene::getTexelSizeHalf () const { return &this->m_texelSizeHalf; }
++
+ glm::vec2 CScene::getCursorScreenPosition () const {
+     const glm::vec2 scene (this->getWidth (), this->getHeight ());
+     const glm::vec2 screen = this->getScreenSize ();
+diff --git a/src/core/WallpaperEngine/Render/Wallpapers/CScene.h b/src/core/WallpaperEngine/Render/Wallpapers/CScene.h
+index 43e02eb..d6741ca 100644
+--- a/src/core/WallpaperEngine/Render/Wallpapers/CScene.h
++++ b/src/core/WallpaperEngine/Render/Wallpapers/CScene.h
+@@ -57,6 +57,14 @@ public:
+      */
+     [[nodiscard]] glm::vec2 getScreenSize () const;
+     void setScreenSize (int width, int height);
++    /**
++     * `g_TexelSize` / `g_TexelSizeHalf`: one and half a pixel of the screen (getScreenSize), the same in every pass.
++     * WE 2.8.797's uniform cases 6 / 7 (GH 0x14031d9a0) divide (1, 1) / (0.5, 0.5) by the render context's +0x7c,
++     * the window's client size: only the window's resize (GH 0x14016b870, from WM_SIZE and the window's setup)
++     * writes it, never a pass or a render target
++     */
++    [[nodiscard]] const glm::vec2* getTexelSize () const;
++    [[nodiscard]] const glm::vec2* getTexelSizeHalf () const;
+     /**
+      * The pointer in screen pixels (IInput.cursorScreenPosition, "the cursor on the screen in pixels"), x right, y
+      * down: the host shows the scene covering the screen (scaled to cover, centred, the overflow cut). Inferred: the
+@@ -260,6 +268,10 @@ protected:
+ private:
+     /** the host's screen size (0: none given) */
+     glm::ivec2 m_screenSize = { 0, 0 };
++    /** what getTexelSize / getTexelSizeHalf point at, kept in step with the screen by updateTexelSize */
++    glm::vec2 m_texelSize = { 1.0f, 1.0f };
++    glm::vec2 m_texelSizeHalf = { 0.5f, 0.5f };
++    void updateTexelSize ();
+     Render::CObject* createObject (const Object& object);
+     Render::CObject* dispatchObjectType (const Object& object);
+     void addObjectToRenderOrder (const Object& object);

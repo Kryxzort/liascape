@@ -185,3 +185,4 @@ https://github.com/gl-transitions/gl-transitions — MIT (`transitions/LICENSE.g
 | lwe | `0151-render-g_EffectTextureProjectionMatrix-is-the-layer-.patch` | render: g_EffectTextureProjectionMatrix is the layer's own | ours | Kryxzort <101042137+Kryxzort@users.noreply.github.com> |
 | lwe | `0152-scene-a-camera-object-s-origin-pans-the-2D-view.patch` | scene: a camera object's origin pans the 2D view | ours | Kryxzort <101042137+Kryxzort@users.noreply.github.com> |
 | lwe | `0153-scene-a-2D-camera-moves-before-the-zoom.patch` | scene: a 2D camera moves before the zoom | ours | Kryxzort <101042137+Kryxzort@users.noreply.github.com> |
+| lwe | `0154-render-g_TexelSize-is-a-pixel-of-the-screen-the-scen.patch` | render: g_TexelSize is a pixel of the screen the scene shows on | ours | Kryxzort <101042137+Kryxzort@users.noreply.github.com> |

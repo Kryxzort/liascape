@@ -870,6 +870,8 @@ fn run_sweep(request: &Path, assets: &Path, out: &Path) -> Result<usize, String>
 /// `--shots T,T…` also writes the frames at those scene times (`lwe-smoke-<T>s.png`; the run lasts at least the
 /// last of them), and `--shot-width W` box-filters every smoke PNG down to at most `W` px wide — the preview
 /// compare (`tests/onmachine/scene_preview_compare.sh`) takes small frames at 0.5 / 2 / 5 s.
+/// `--screen WxH` is the screen the scene shows on (`Scene::hint_screen`, as the worker hints its output's size):
+/// the WE compare passes the capture's window. Without it the screen is the scene's own size.
 pub fn smoke(args: &[String]) -> ! {
     let mut scene_dir = None;
     let mut assets = None;
@@ -884,6 +886,7 @@ pub fn smoke(args: &[String]) -> ! {
     let mut we_fps: Option<f32> = None;
     let mut shot_at: Vec<f32> = Vec::new();
     let mut shot_width = 0u32;
+    let mut screen: Option<(u32, u32)> = None;
     let mut props: Vec<(String, serde_json::Value)> = Vec::new();
     let mut props_at: Vec<(f32, String, serde_json::Value)> = Vec::new();
     let prop = |kv: Option<&String>| -> Option<(String, serde_json::Value)> {
@@ -921,6 +924,12 @@ pub fn smoke(args: &[String]) -> ! {
                     .unwrap_or_default()
             }
             "--shot-width" => shot_width = it.next().and_then(|v| v.parse().ok()).unwrap_or(0),
+            "--screen" => {
+                screen = it
+                    .next()
+                    .and_then(|v| v.split_once('x'))
+                    .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
+            }
             "--pointer" => {
                 pointer = it.next().and_then(|v| {
                     let pts: Option<Vec<[f64; 2]>> = v
@@ -959,7 +968,7 @@ pub fn smoke(args: &[String]) -> ! {
     }
     let (Some(scene_dir), Some(assets), Some(out)) = (scene_dir, assets, out) else {
         elog!(
-            "usage: liascape-scene-worker --lwe-smoke <scene dir> --assets <dir> --out <dir> [--seconds S] [--audio-dump S] [--tone HZ [--tone-channel left|right] [--tone-sweep HZ1]] [--prop name=value]... [--prop-at T name=value]... [--pointer X0,Y0:X1,Y1[:X2,Y2…] [--pointer-time A-B]] [--fps N] [--we-fps R] [--unpaced] [--shots T,T…] [--shot-width W]"
+            "usage: liascape-scene-worker --lwe-smoke <scene dir> --assets <dir> --out <dir> [--seconds S] [--audio-dump S] [--tone HZ [--tone-channel left|right] [--tone-sweep HZ1]] [--prop name=value]... [--prop-at T name=value]... [--pointer X0,Y0:X1,Y1[:X2,Y2…] [--pointer-time A-B]] [--fps N] [--we-fps R] [--unpaced] [--shots T,T…] [--shot-width W] [--screen WxH]"
         );
         std::process::exit(2)
     };
@@ -977,6 +986,7 @@ pub fn smoke(args: &[String]) -> ! {
         pointer.as_deref().map(|p| (p, pointer_time)),
         (fps, we_fps.unwrap_or(fps)),
         (&shot_at, shot_width),
+        screen,
         &props,
         &props_at,
     );
@@ -1059,6 +1069,7 @@ fn run_smoke(
     pointer: Option<(&[[f64; 2]], Option<[f64; 2]>)>,
     (fps, we_fps): (f32, f32),
     (shot_at, shot_width): (&[f32], u32),
+    screen: Option<(u32, u32)>,
     props: &[(String, serde_json::Value)],
     props_at: &[(f32, String, serde_json::Value)],
 ) -> Result<String, String> {
@@ -1083,6 +1094,10 @@ fn run_smoke(
         if let Err(e) = scene.set_property(k, v) {
             prop_errors.push(e);
         }
+    }
+    // the screen the scene shows on, as the worker hints its output's size before the build
+    if let Some((sw, sh)) = screen {
+        scene.hint_screen(sw, sh);
     }
     let scratch = gfx.tex(1, 1);
     let scratch_fbo = gfx.fbo(&scratch);

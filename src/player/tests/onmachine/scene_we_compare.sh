@@ -189,7 +189,8 @@ run_all() {
         width=$(jq -r '.window[0]' "$m")
         # WE's fps setting of the capture (30 before captures recorded it): ours steps the scene at the same rate,
         # since frame-rate-dependent effects (cursorripple's water) are part of WE's look
-        args=(--shots "$shots" --shot-width "$width" --fps "$(jq -r '.fps // 30' "$m")")
+        # WE's window is the screen its scene showed on (g_TexelSize, engine.screenResolution): ours gets the same
+        args=(--shots "$shots" --shot-width "$width" --fps "$(jq -r '.fps // 30' "$m")" --screen "$(jq -r '.window | map(tostring) | join("x")' "$m")")
         while IFS= read -r p; do [[ -n $p ]] && args+=(--prop "$p"); done < <(jq -r '.props[]?' "$m")
         p=$(jq -r '.pointer // ""' "$m")
         if [[ -n $p ]]; then
