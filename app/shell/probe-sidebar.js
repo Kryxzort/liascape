@@ -20,8 +20,8 @@
 //                        picked (another card picked while open keeps its top); pickedBack (a card the opening scrolled
 //                        whole, another picked, then it again: it keeps the top it has, not the opening's); resize (y); filter (a partly shown card, the filter column opened
 //                        while open, taking the side; y); filterFirst (the filter column docked before, the sidebar took its
-//                        side; y); removed (the list's first item trashed, on Browse hidden, while open; y); order
-//                        (the sort changed to Name Z-A while open; y); page (br: the next page loaded while open, an in-page
+//                        side; y); removed (an item above the card trashed, on Browse the list's first hidden, while open; y); order
+//                        (the sort changed to Name Z-A while open, a card it moves; y); page (br: the next page loaded while open, an in-page
 //                        stub paging the folder's list); reopen (a second open before the first close ends); fast (a partly shown card, closed
 //                        80 ms after the opening); tabs (a partly shown card, another tab visited while open); motionOff. Screenshots side-place-<tab>-<case>.png (esc, top: -mid too)
 //   lib:fourOptions      the sidebar's Open in file manager (stubbed /open), Delete (+ Undo), Delete and unsubscribe (a Workshop item)
@@ -375,7 +375,9 @@ app.whenReady().then(async () => {
     await loadUi();
 
     // 48 more items (hard links of k1, "x01".."x48", the oldest) so the grid scrolls: the library holds only 7 and fits any
-    // window; the returned function takes them away again (the stack's own temp library)
+    // window; the returned function takes them away again (the stack's own temp library). Their dates in the index's own
+    // form (LibMeta.AddedAt, Unix seconds): a date string made the backend read the whole index as empty, so the hard links'
+    // one file date tied them all and the grid showed them in the folder listing's order (newest first on a RAM scratch)
     const moreLibItems = () => {
       const INDEX = path.join(path.dirname(path.dirname(K[0])), "index.json"), idx0 = fs.readFileSync(INDEX, "utf8");
       const k1key = path.basename(path.dirname(K[0])), extra = [];
@@ -383,7 +385,7 @@ app.whenReady().then(async () => {
       for (let i = 1; i <= 48; i++) {
         const key = `x${String(i).padStart(2, "0")}`, d = path.join(path.dirname(path.dirname(K[0])), key);
         fs.mkdirSync(d, { recursive: true }); fs.linkSync(K[0], path.join(d, key + path.extname(K[0]))); extra.push(d);
-        idx[key] = { ...(idx[k1key] || {}), title: key, addedAt: new Date(Date.UTC(2020, 0, i)).toISOString() };
+        idx[key] = { ...(idx[k1key] || {}), title: key, addedAt: Date.UTC(2020, 0, i) / 1000 };
       }
       fs.writeFileSync(INDEX, JSON.stringify(idx));
       return () => { fs.writeFileSync(INDEX, idx0); for (const d of extra) fs.rmSync(d, { recursive: true, force: true }); };
@@ -464,7 +466,8 @@ app.whenReady().then(async () => {
         ? `const cs = P.cards(), y0 = cs[0].getBoundingClientRect().y, row2 = cs.filter((x) => x.getBoundingClientRect().y > y0 + 4);
            const y1 = row2[0]?.getBoundingClientRect().y, r = row2.filter((x) => Math.abs(x.getBoundingClientRect().y - y1) < 1); return r.length ? P.title(r[r.length - 1]) : null;`
         : c === "order"
-        ? `const ts = P.cards().map((x) => P.title(x)), mid = (ts.length - 1) / 2, w = P.whole();
+        ? `const ts = P.cards().map((x) => P.title(x)), mid = (ts.length - 1) / 2, za = [...ts].sort((a, b) => b.localeCompare(a));
+           const w = P.whole().filter((x) => za.indexOf(x) !== ts.indexOf(x)); // one Name Z-A moves (the middle of a reversal stays)
            return w.sort((a, b) => Math.abs(ts.indexOf(a) - mid) - Math.abs(ts.indexOf(b) - mid))[0] ?? null;`
         : PLACE_CUT.has(c)
         ? `const v = P.view(); return P.title(P.cards().find((x) => { const b = x.getBoundingClientRect(); return b.top < v.bottom - 20 && b.bottom > v.bottom + 1; }));`
@@ -554,10 +557,10 @@ app.whenReady().then(async () => {
         await sleep(900);
         if (await pl(`return !!P.card(${J(first.title)});`)) return [`${first.title} didn't leave the grid once hidden`];
       } else if (c === "removed") {
-        // x01, one of the cell's own items, above the card
-        const first = "x01", it = await libItemByTitle(first);
-        if (!it || !(await pl(`const ts = P.cards().map((x) => P.title(x)); return ts.indexOf("x01") >= 0 && ts.indexOf("x01") < ts.indexOf(${J(t)});`)))
-          return [`no x01 above ${t} to remove — proved nothing`];
+        // the first of the cell's own items (x01..x48) above the card
+        const first = await pl(`const ts = P.cards().map((x) => P.title(x)); return ts.slice(0, ts.indexOf(${J(t)})).find((x) => /^x\\d\\d$/.test(x)) ?? null;`);
+        const it = first && await libItemByTitle(first);
+        if (!it) return [`none of the cell's own items above ${t} to remove — proved nothing`];
         const tr = await post("/library/trash", { items: [it] });
         if (tr.status !== 200) return [`trashing ${first} answered ${tr.status}`];
         await js(`window.__fakeWs("library-synced", {})`); // the page re-reads the library, as after its own Delete
@@ -743,7 +746,8 @@ app.whenReady().then(async () => {
     await placeCells("lib", async () => {
       const s0 = await getSettings(), dropItems = moreLibItems();
       const fh0 = await js(`localStorage.getItem("liascape.libFilterHidden")`), sort0 = await js(`localStorage.getItem("liascape.libSort")`);
-      await js(`localStorage.setItem("liascape.libFilterHidden", "true"); true`);
+      // Oldest first (SORTS' 5): x01..x48 in their order, so the cells' cards have the cell's own items above them
+      await js(`localStorage.setItem("liascape.libFilterHidden", "true"); localStorage.setItem("liascape.libSort", "5"); true`);
       await setSettings({ cardSize: "Large" });
       win.setContentSize(1000, 560); await sleep(300); await loadUi(); await sleep(800);
       return { paged: async () => {}, end: async () => {
