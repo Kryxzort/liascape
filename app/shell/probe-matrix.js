@@ -4969,6 +4969,20 @@ if (E.LIASCAPE_MATRIX_TEST_HANG === "1") {
   C["mx:passB"] = { states: ["idle"], noSwitch: true, async run() {} };
 }
 
+// The runner's start-up marker (matrix-up.js) proven on a window whose page finished loading before the marker's listener
+// was installed (Electron's `ready` and the first load can land before the setImmediate it waits for): loaded again now,
+// long after this window loaded, it must still mark the probe up. Present only with LIASCAPE_MATRIX_TEST_LATEUP=1.
+// Guard: scripts/test-matrix-watchdog.sh lateup
+if (E.LIASCAPE_MATRIX_TEST_LATEUP === "1") {
+  C["mx:lateUp"] = { states: ["idle"], noSwitch: true, async run(c) {
+      const f = path.join(OUT, "late.up"), mod = require.resolve("./matrix-up"), was = process.env.LIASCAPE_MATRIX_UP_FILE;
+      fs.rmSync(f, { force: true });
+      process.env.LIASCAPE_MATRIX_UP_FILE = f; delete require.cache[mod];
+      try { require(mod); await sleep(1500); } finally { process.env.LIASCAPE_MATRIX_UP_FILE = was; }
+      c.lateUp = fs.existsSync(f);
+    }, check: (c) => (c.lateUp ? [] : ["matrix-up.js installed after the window's page had loaded wrote no marker: a window that opens before its listener would fail a healthy stack's start-up deadline"]) };
+}
+
 // The failure recorder (failure-recorder.js) proven on a cell that fails on purpose: 25 waits (more than the ring keeps),
 // a console error, a page request the backend answers 404 (its address carries the API token), a tab click, then a failed
 // check. Present only with LIASCAPE_MATRIX_TEST_FAIL=1; mx:recPass is its passing neighbour (it must leave no files).

@@ -19,7 +19,11 @@
 #            sit in an Electron that never opens a page until the run's ceiling)
 #   startup: one stack whose Electron never opens a page and ignores SIGTERM (probe-matrix.js with
 #            LIASCAPE_MATRIX_TEST_NOSTART=1), LIASCAPE_MATRIX_STARTUP_LIMIT=30, the ceiling out of reach → the stack ends
-#            with an error naming it and its last log lines, its Electron KILLed, long before the ceiling
+#            with an error naming it and its last log lines, its Electron KILLed, long before the ceiling; no Electron of
+#            its network namespace runs app/shell's npm electron installer
+#   lateup:  one stack, mx:lateUp (probe-matrix.js with LIASCAPE_MATRIX_TEST_LATEUP=1) loads app/shell/matrix-up.js again
+#            after its window's page has loaded → it still writes its marker (a window that opens before the marker's
+#            listener must not fail a healthy stack's start-up deadline)
 # After each: the run's lock is free and no process of its stacks is left. The runs take a lock file of their own (this
 # script holds the machine's), so "free" is checked on theirs.
 # Usage: bash scripts/test-matrix-watchdog.sh [--no-build] [<case>…] (default every case)   Needs what test-ui-matrix.sh needs (the devShell).
@@ -29,7 +33,7 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 . "$ROOT/scripts/test-tmp.sh"
 . "$ROOT/scripts/test-lock.sh" # one heavy test run at a time on this machine
 BUILD=1; [ "${1:-}" = --no-build ] && { BUILD=0; shift; }
-CASES=" ${*:-hang ceiling term kill budget unstarted diagnostic startup} "
+CASES=" ${*:-hang ceiling term kill budget unstarted diagnostic startup lateup} "
 want() { [[ "$CASES" = *" $1 "* ]]; }
 T=$(lp_tmp_make liascape-mxwd)
 RUNPID=""
@@ -92,6 +96,27 @@ leftovers() {
 }
 # waits up to $2 s for case $1 to leave no process
 no_leftovers() { for _ in $(seq 1 $(( $2 * 5 ))); do [ -z "$(leftovers "$1")" ] && return 0; sleep 0.2; done; return 1; }
+# the network namespace case $1's run entered (scripts/test-netns.sh), waiting up to $2 s for it: every process the run
+# starts stays in it, one its stack lost track of too
+case_netns() {
+  local me p n; me=$(readlink /proc/self/ns/net)
+  for _ in $(seq 1 $(( $2 * 5 ))); do
+    for p in $(grep -lz "^LIASCAPE_MATRIX_OUT=$T/$1/out" /proc/[0-9]*/environ 2>/dev/null | cut -d/ -f3); do
+      n=$(readlink "/proc/$p/ns/net" 2>/dev/null) && [ "$n" != "$me" ] && { echo "$n"; return 0; }
+    done
+    sleep 0.2
+  done
+  return 1
+}
+# the pids in network namespace $1 (empty = none) whose command line contains $2
+in_netns() {
+  local p
+  [ -n "$1" ] || return 0
+  for p in /proc/[0-9]*; do
+    [ "$(readlink "$p/ns/net" 2>/dev/null)" = "$1" ] && tr '\0' ' ' < "$p/cmdline" 2>/dev/null | grep -qF -- "$2" && echo "${p#/proc/}"
+  done
+  return 0
+}
 # waits up to $2 s for case $1's mx:hang to be running (its Electron ignoring SIGTERM from then on)
 cell_started() { for _ in $(seq 1 $(( $2 * 5 ))); do [ -e "$T/$1/out/mx-hang.started" ] && return 0; sleep 0.2; done; return 1; }
 
@@ -187,6 +212,7 @@ fi
 if want startup; then
 echo "== startup: one stack whose Electron never opens a page, a 30 s start-up deadline, the ceiling out of reach"
 start_run startup LIASCAPE_MATRIX_TEST_NOSTART=1 LIASCAPE_MATRIX_STARTUP_LIMIT=30 LIASCAPE_MATRIX_RUN_LIMIT=900 -- --jobs 1 --only 'idle × mx:passA'
+NS=$(case_netns startup 60)
 end_run 400
 L=$T/startup/run.log
 check "startup: the run ended (in ${SECS} s, at most 400; its ceiling is 900)" "$([ -n "$RC" ]; echo $?)"
@@ -197,9 +223,22 @@ check "startup: its Electron ignored TERM and was KILLed" "$(grep -qE '^(\[0\] )
 check "startup: the lock is free within 2 s" "$(lock_free startup; echo $?)"
 check "startup: nothing of its stack is left" "$(no_leftovers startup 10; echo $?)" "$(leftovers startup | head -3 | tr '\n' ';')"
 # the start-up marker (app/shell/matrix-up.js) loads `electron` too early → app/shell's npm shim spawns Electron again to
-# download a binary, each child doing the same; Chromium's process title hides their environ from leftovers()
-check "startup: no Electron was spawned to download a binary" "$(! pgrep -f "$ROOT/app/shell/node_modules/electron/[i]nstall.js" >/dev/null; echo $?)" "$(pgrep -fc "$ROOT/app/shell/node_modules/electron/[i]nstall.js") running"
-pkill -TERM -f "$ROOT/app/shell/node_modules/electron/[i]nstall.js" 2>/dev/null
+# download a binary, each child doing the same. Chromium's process title hides their environ from leftovers(), and they
+# outlive the stack: they are found by the run's own network namespace, which every process it started stays in
+check "startup: its network namespace was seen (none would prove nothing)" "$([ -n "$NS" ]; echo $?)"
+chain=$(in_netns "$NS" "app/shell/node_modules/electron/install.js")
+check "startup: no Electron was spawned to download a binary" "$([ -z "$chain" ]; echo $?)" "$(wc -w <<<"$chain") running"
+[ -z "$chain" ] || kill -TERM $chain 2>/dev/null
+fi
+
+if want lateup; then
+echo "== lateup: the start-up marker loaded after the window's page finished loading still marks it"
+start_run lateup LIASCAPE_MATRIX_TEST_LATEUP=1 LIASCAPE_MATRIX_RUN_LIMIT=900 -- --jobs 1 --only 'idle × mx:lateUp'
+end_run 400
+L=$T/lateup/run.log
+check "lateup: the run passed (exit $RC, in ${SECS} s)" "$([ "$RC" = 0 ]; echo $?)" "$(grep -A2 'mx:lateUp' "$L" | head -3 | tr '\n' ';')"
+check "lateup: its cell passed" "$(grep -q '^PASS  idle × mx:lateUp$' "$L"; echo $?)"
+check "lateup: the lock is free within 2 s" "$(lock_free lateup; echo $?)"
 fi
 
 echo "RESULT pass=$pass fail=$fail"
