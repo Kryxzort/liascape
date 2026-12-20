@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Net.Http;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
@@ -236,14 +237,16 @@ public static class ScraperSelfTest
             [WallhavenSource.Api + "/w/mpk1ky"] = "detail.json",
         };
         var asked = new List<string>();
-        // the server's answers: a fixture's file, a URL none names a 404; `busy` 429s first
+        // the server's answers: a fixture's file, a URL none names a 404; `busy` 429s first, with `retryAfter` as their
+        // Retry-After
         int busy = 0;
-        (System.Net.HttpStatusCode, string) Answer(string url)
+        TimeSpan? retryAfter = null;
+        (System.Net.HttpStatusCode, string, TimeSpan?) Answer(string url)
         {
             lock (asked) asked.Add(url);
-            if (busy > 0) { busy--; return (System.Net.HttpStatusCode.TooManyRequests, """{"error":"Too many requests"}"""); }
-            return files.TryGetValue(url, out var f) ? (System.Net.HttpStatusCode.OK, File.ReadAllText(Path.Combine(dir, f)))
-                : (System.Net.HttpStatusCode.NotFound, """{"error":"Nothing here"}""");
+            if (busy > 0) { busy--; return (System.Net.HttpStatusCode.TooManyRequests, """{"error":"Too many requests"}""", retryAfter); }
+            return files.TryGetValue(url, out var f) ? (System.Net.HttpStatusCode.OK, File.ReadAllText(Path.Combine(dir, f)), null)
+                : (System.Net.HttpStatusCode.NotFound, """{"error":"Nothing here"}""", null);
         }
         // the fake clock: a wait moves it on at once, and is written down
         var start = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
@@ -320,6 +323,33 @@ public static class ScraperSelfTest
             // a 429: the page still comes, after the back-off (10 s, then 20 s), each retry its own turn from the limiter
             await Run("wallhaven: a 429 twice, then the page", async () => { busy = 2; return TitlesOf(await src.GetLatestAsync(1)); });
             await Run("wallhaven: a 429 every time, given up after 4 asks", async () => { busy = 9; try { return TitlesOf(await src.GetLatestAsync(1)); } finally { busy = 0; } });
+            // the last 429 holds the limiter too: the next call waits out its back-off (80 s) instead of asking at once
+            await Run("wallhaven: after the last 429, the next call waits", async () =>
+            {
+                busy = 4;
+                try { await src.GetLatestAsync(1); } catch (HttpRequestException) { }
+                lock (asked) asked.Clear();
+                waits.Clear();
+                return TitlesOf(await src.GetLatestAsync(1));
+            });
+            // the server's own Retry-After is waited, not the back-off: 30 s, then the page
+            await Run("wallhaven: a 429 with Retry-After 30 s, then the page", async () =>
+            {
+                busy = 1; retryAfter = TimeSpan.FromSeconds(30);
+                try { return TitlesOf(await src.GetLatestAsync(1)); } finally { retryAfter = null; }
+            });
+            // a Retry-After longer than a request waits (10 min): no retry before it ends, the page's error says how long, and
+            // a call meanwhile is refused at once without asking
+            await Run("wallhaven: a 429 with Retry-After 10 min is a wait error, and a call meanwhile asks nothing", async () =>
+            {
+                busy = 1; retryAfter = TimeSpan.FromMinutes(10);
+                string first, second;
+                try { await src.GetLatestAsync(1); first = "page"; } catch (Exception e) { first = e.Message; } finally { retryAfter = null; }
+                int askedFirst;
+                lock (asked) { askedFirst = asked.Count; asked.Clear(); }
+                try { await src.GetLatestAsync(1); second = "page"; } catch (Exception e) { second = e.Message; }
+                return new { first, askedFirst, second };
+            });
         }
         finally
         {
@@ -702,6 +732,17 @@ public static class ScraperSelfTest
                 ["authorName"] = still.AuthorName, ["tags"] = Node(still.Tags), ["playsAs"] = Liascape.Player.LiascapePlayerMedia.IsImagePath(still.VideoPath) ? "image" : "video",
             }
             : JsonValue.Create("not listed");
+        // a folder that also holds a `<key>.png` (a still an earlier import wrote under that name): the still beside it is
+        // what plays, and the png stays where it is
+        {
+            string folder = Path.Combine(LibraryStore.SourceDir(LibraryStore.Wallhaven), "Wallhaven mpk1ky"), png = Path.Combine(folder, "Wallhaven mpk1ky.png");
+            File.WriteAllText(png, "an earlier import's png");
+            got["download: a still beside an earlier import's png"] = new JsonObject
+            {
+                ["videoPath"] = Rel(LibraryService.LoadOne(LibraryStore.Wallhaven, "Wallhaven mpk1ky")?.VideoPath), ["pngKept"] = File.Exists(png),
+            };
+            File.Delete(png);
+        }
         // a title that leaves no file name ("/" sanitized is "", "." and ".." name a folder that is already there), into a
         // library folder not made yet: a name of its own, never the library folder itself
         await Download("download: a title that is no file name", new WallpaperDetail

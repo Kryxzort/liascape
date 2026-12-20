@@ -46,8 +46,10 @@ themselves. How the Steam side works (sessions, the one-off and preset-base rout
 - Keep the web sources' page addresses as they are (motionbgs' `www.` included, though the site redirects it): a downloaded item's source id is its page address, which de-duplicates it.
 - moewalls downloads need `Referer` = the wallpaper's page URL; the `/img` proxy sends it for moewalls thumbnails.
 - Wallhaven (`src/backend/Scrapers/WallhavenSource.cs`, its JSON API): ask SFW only (`purity=100`) and never send an API key; send
-  every API call through `WallhavenSource.Limit` (45 a minute, Wallhaven's limit) and treat a 429 as a wait, never a
-  failed page. Guard: scraper-selftest "wallhaven: the limiter, 50 calls a second apart", "wallhaven: a 429 twice, then the page".
+  every API call through `WallhavenSource.Limit` (45 a minute, Wallhaven's limit) and treat a 429 as a wait (its
+  Retry-After, else a back-off; the last 429 too), never a failed page, unless the wait is over 2 minutes: then the page's
+  error says how long and nothing is sent before it ends. Guard: scraper-selftest "wallhaven: the limiter, 50 calls a
+  second apart", "wallhaven: a 429 twice, then the page", "wallhaven: a 429 with Retry-After 10 min …".
   A look at a Browse card answers from the card (`WallpaperResult.FileUrl`, no call); its uploader and tags come only with
   the download (`IBrowseSource.GetDownloadDetailAsync`), whose file is the one the API names. Why: `docs/decisions.md` §
   "Read Wallhaven's tags with the download, not while browsing". Guard: scraper-selftest "wallhaven sidebar look at a

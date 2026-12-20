@@ -404,6 +404,10 @@
     },
     "progress": 1
   },
+  "download: a still beside an earlier import\u0027s png": {
+    "pngKept": true,
+    "videoPath": "$LIB/wallhaven/Wallhaven mpk1ky/Wallhaven mpk1ky.still.jpg"
+  },
   "download: a still, a jpg": {
     "asked": [
       {
@@ -2704,6 +2708,42 @@
     "waits": [
       10,
       20
+    ]
+  },
+  "wallhaven: a 429 with Retry-After 10 min is a wait error, and a call meanwhile asks nothing": {
+    "asked": [],
+    "result": {
+      "askedFirst": 1,
+      "first": "Wallhaven asked to wait: try again in 10 min.",
+      "second": "Wallhaven asked to wait: try again in 10 min."
+    },
+    "waits": []
+  },
+  "wallhaven: a 429 with Retry-After 30 s, then the page": {
+    "asked": [
+      "https://wallhaven.cc/api/v1/search?sorting=date_added\u0026page=1\u0026categories=111\u0026purity=100\u0026order=desc",
+      "https://wallhaven.cc/api/v1/search?sorting=date_added\u0026page=1\u0026categories=111\u0026purity=100\u0026order=desc"
+    ],
+    "result": [
+      "Wallhaven mlvqv9",
+      "Wallhaven 7jogo3",
+      "Wallhaven jeq9rm"
+    ],
+    "waits": [
+      30
+    ]
+  },
+  "wallhaven: after the last 429, the next call waits": {
+    "asked": [
+      "https://wallhaven.cc/api/v1/search?sorting=date_added\u0026page=1\u0026categories=111\u0026purity=100\u0026order=desc"
+    ],
+    "result": [
+      "Wallhaven mlvqv9",
+      "Wallhaven 7jogo3",
+      "Wallhaven jeq9rm"
+    ],
+    "waits": [
+      80
     ]
   },
   "wallhaven: the limiter, 50 calls a second apart": {

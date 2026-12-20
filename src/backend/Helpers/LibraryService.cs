@@ -639,9 +639,7 @@ public static class LibraryService
             }
             catch { }
         }
-        // `<key>.png`: a library can hold stills an earlier import wrote under that name, and they stay shown; the pre-release
-        // no-compat rule covers state-file formats, never a user's media
-        foreach (var ext in VideoExts.Concat(new[] { ".png" }))
+        foreach (var ext in VideoExts)
         {
             var p = Path.Combine(itemDir, key + ext);
             if (File.Exists(p)) return p;
@@ -651,6 +649,11 @@ public static class LibraryService
             var p = Path.Combine(itemDir, StillName(key, ext));
             if (File.Exists(p)) return p;
         }
+        // `<key>.png`: a library can hold stills an earlier import wrote under that name, and they stay shown; the pre-release
+        // no-compat rule covers state-file formats, never a user's media. Looked for after a still's own name, so a re-import
+        // that wrote one beside it is what plays. Guard: scraper-selftest "download: a still beside an earlier import's png"
+        var png = Path.Combine(itemDir, key + ".png");
+        if (File.Exists(png)) return png;
         // fall back to the first video file in the folder (workshop folder may name the file arbitrarily)
         if (SafeFiles(itemDir, "*").FirstOrDefault(IsVideoFile) is { } video) return video;
         var gif = Path.Combine(itemDir, key + ".gif");

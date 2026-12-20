@@ -65,11 +65,14 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        `src/backend/Scrapers/`; Settings' Browse sources switch each one (`AppSettings.SourcesOn`, a keyed source starts
        off through `IBrowseSource.OnByDefault`; Wallhaven, `src/backend/Scrapers/WallhavenSource.cs`, is the API-read
        example). Left, in this order:
-       1. Pexels Videos (the user's own free key, never one in the repo; its "Photos provided by Pexels" link required).
+       1. A Wallhaven page imported from its link lands with no card picture in the Library: a link brings no
+          thumbnail address and a still's download makes none (`src/backend/Helpers/DownloadHelper.cs`, a Browse card
+          brings Wallhaven's large thumbnail). Make the card picture from the picture itself, as a file import does.
+       2. Pexels Videos (the user's own free key, never one in the repo; its "Photos provided by Pexels" link required).
           Skipped as redundant: Pixabay, Unsplash, Wallpaper Waifu, MyLiveWallpapers (a ring of look-alike clone
           domains), Alpha Coders, Coverr.
-       2. Compare the three scraped sites' top 100 for duplicates and drop one that adds little.
-       3. UI (owner's idea): ONE Browse view, no source pills — a Sources section heads the filter column (a checkbox
+       3. Compare the three scraped sites' top 100 for duplicates and drop one that adds little.
+       4. UI (owner's idea): ONE Browse view, no source pills — a Sources section heads the filter column (a checkbox
           per enabled source with its result count, click a name to show only it, a key mark linking to Settings);
           results merge into one grid, each card badged with its source, each source streaming in on its own (a slow or
           failing one shows a warning by its checkbox, never blocks the grid). Source-only filters sit in a section

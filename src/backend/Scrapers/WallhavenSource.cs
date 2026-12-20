@@ -35,8 +35,8 @@ public sealed class WallhavenSource() : WebSource("Wallhaven", LibraryStore.Wall
 
     // the limiter every Wallhaven API call takes a turn from (the selftest swaps in one on a fake clock)
     internal static CallWindow Limit = new(45, TimeSpan.FromMinutes(1), () => DateTime.UtcNow, Task.Delay);
-    // the selftest's stand-in for the API: a URL → its status and body; null outside it
-    internal static Func<string, (HttpStatusCode Status, string Body)>? Answer;
+    // the selftest's stand-in for the API: a URL → its status, body and Retry-After; null outside it
+    internal static Func<string, (HttpStatusCode Status, string Body, TimeSpan? RetryAfter)>? Answer;
 
     public override Task<List<WallpaperResult>> GetLatestAsync(int page) => ListAsync($"sorting=date_added&page={page}");
     public override Task<List<WallpaperResult>> SearchAsync(string query, int page) =>
@@ -138,21 +138,26 @@ public sealed class WallhavenSource() : WebSource("Wallhaven", LibraryStore.Wall
     }
 
     // An API call, after its turn from the limiter. A 429 (Wallhaven counted more than this app sent: another client on the
-    // same address) is no failure: nothing more goes out until its Retry-After (else 10 s, doubling) has passed, then the
-    // call is asked again, up to 4 times. Any other non-2xx throws, which /browse and /detail report as the request's error.
-    // Guard: scraper-selftest "wallhaven: a 429 …"
+    // same address) is no failure: nothing more goes out until its Retry-After (else 10 s, doubling) has passed, the last
+    // 429's too, then the call is asked again, up to 4 times. A wait longer than a request should hang (MaxWait) is the
+    // request's error at once, saying how long, and so is every call while it lasts: nothing is sent before it ends. Any
+    // other non-2xx throws, which /browse and /detail report as the request's error.
+    // Guard: scraper-selftest "wallhaven: a 429 …", "wallhaven: after the last 429, the next call waits"
     internal static async Task<JsonElement> GetJsonAsync(string url)
     {
         var pause = TimeSpan.FromSeconds(10);
         for (int attempt = 1; ; attempt++)
         {
+            if (Limit.HeldFor() is var held && held > MaxWait) throw Waiting(held);
             await Limit.TakeAsync(CancellationToken.None);
             var (status, body, retryAfter) = await SendAsync(url);
-            if (status == HttpStatusCode.TooManyRequests && attempt < 4)
+            if (status == HttpStatusCode.TooManyRequests)
             {
-                Limit.Hold(retryAfter ?? pause);
+                var wait = retryAfter ?? pause;
+                Limit.Hold(wait);
                 pause *= 2;
-                continue;
+                if (wait > MaxWait) throw Waiting(wait);
+                if (attempt < 4) continue;
             }
             if ((int)status is < 200 or > 299) throw new HttpRequestException($"Wallhaven answered {(int)status} {status}", null, status);
             using var doc = JsonDocument.Parse(body);
@@ -160,21 +165,29 @@ public sealed class WallhavenSource() : WebSource("Wallhaven", LibraryStore.Wall
         }
     }
 
+    // the longest a request waits for Wallhaven's own pause before it gives up and says so
+    private static readonly TimeSpan MaxWait = TimeSpan.FromMinutes(2);
+    private static HttpRequestException Waiting(TimeSpan wait) =>
+        new($"Wallhaven asked to wait: try again in {Math.Ceiling(wait.TotalMinutes)} min.", null, HttpStatusCode.TooManyRequests);
+
     private static async Task<(HttpStatusCode, string, TimeSpan?)> SendAsync(string url)
     {
         if (Answer is { } fixture)
         {
-            var (s, b) = fixture(url);
-            return (s, b, null);
+            var (s, b, wait) = fixture(url);
+            return (s, b, Usable(wait));
         }
         using var req = new HttpRequestMessage(HttpMethod.Get, url);
         req.Headers.TryAddWithoutValidation("User-Agent", HttpClientProvider.UserAgent);
         req.Headers.TryAddWithoutValidation("Accept", "application/json");
         using var resp = await HttpClientProvider.Client.SendAsync(req);
         TimeSpan? after = resp.Headers.RetryAfter is { } ra ? ra.Delta ?? (ra.Date is { } at ? at - DateTimeOffset.UtcNow : null) : null;
-        if (after is { } a && (a < TimeSpan.Zero || a > TimeSpan.FromMinutes(2))) after = null;
-        return (resp.StatusCode, await resp.Content.ReadAsStringAsync(), after);
+        return (resp.StatusCode, await resp.Content.ReadAsStringAsync(), Usable(after));
     }
+
+    // a Retry-After is kept whatever its length (GetJsonAsync decides between waiting and refusing); none, or one already
+    // past, leaves the back-off
+    private static TimeSpan? Usable(TimeSpan? after) => after is { } a && a > TimeSpan.Zero ? a : null;
 
     private static string? Str(JsonElement e, string name) =>
         e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
@@ -209,6 +222,13 @@ internal sealed class CallWindow(int limit, TimeSpan window, Func<DateTime> now,
             }
         }
         finally { _turn.Release(); }
+    }
+
+    // how long the hold has left (zero when none)
+    public TimeSpan HeldFor()
+    {
+        var t = now();
+        lock (_sent) return _holdUntil > t ? _holdUntil - t : TimeSpan.Zero;
     }
 
     // nothing goes out before `pause` from now (a hold already longer stays)
