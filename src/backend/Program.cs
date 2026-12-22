@@ -117,10 +117,10 @@ sealed class Program
                 Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(Liascape.Web.SwitcherOps.List(),
                     new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web)));
                 return;
-            // hidden: a first frame for a quick switcher grid card with no JPEG or PNG still (its `frameOf`), made off the
-            // switcher's loop by its stills workers
-            case "switcher-still" when args.Length == 2:
-                if (Liascape.Web.SwitcherOps.Still(args[1]) is { } jpg) Console.WriteLine(jpg);
+            // hidden: a first frame for a quick switcher grid card (its `frameOf`), [<width>] px wide at most (the Library's
+            // card width when none), made off the switcher's loop by its stills workers
+            case "switcher-still" when args.Length is 2 or 3:
+                if (Liascape.Web.SwitcherOps.Still(args[1], args.Length == 3 && int.TryParse(args[2], out var sw) ? sw : 0) is { } jpg) Console.WriteLine(jpg);
                 else { Console.Error.WriteLine($"liascape switcher-still: no frame of {System.IO.Path.GetFileName(args[1])}"); Environment.ExitCode = 1; }
                 return;
         }

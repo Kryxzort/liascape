@@ -39,6 +39,7 @@ uniform float u_shadow_a;
 uniform float u_shadow_r;
 uniform float u_shadow_y;
 uniform float u_opacity;
+uniform float u_hollow;
 out vec4 o;
 float sd(vec2 p, vec2 b, float r) {
     vec2 q = abs(p) - b + r;
@@ -69,6 +70,7 @@ void main() {
         vec4 gl = u_glow * g * g;
         behind = gl + behind * (1.0 - gl.a);
     }
+    if (u_hollow > 0.5) behind *= clamp(d + 0.5, 0.0, 1.0);
     o = (col + behind * (1.0 - col.a)) * u_opacity;
 }
 "#;
@@ -93,6 +95,7 @@ uniform sampler2D u_tex;
 uniform float u_tex_a;
 uniform float u_tex_yinv;
 uniform vec4 u_dim;     // premultiplied
+uniform float u_opacity;
 out vec4 o;
 void main() {
     vec4 b = vec4(0.0);
@@ -100,7 +103,7 @@ void main() {
         vec2 uv = vec2(v_uv.x, u_tex_yinv > 0.5 ? 1.0 - v_uv.y : v_uv.y);
         b = vec4(texture(u_tex, uv).rgb, 1.0) * u_tex_a;
     }
-    o = u_dim + b * (1.0 - u_dim.a);
+    o = (u_dim + b * (1.0 - u_dim.a)) * u_opacity;
 }
 "#;
 
@@ -174,6 +177,8 @@ pub struct Card {
     pub shadow_r: f32,
     pub shadow_y: f32,
     pub opacity: f32,
+    /// Its glow and shadow only outside it: a ring drawn over another card (the grid's highlight) never tints it.
+    pub hollow: bool,
 }
 
 impl Card {
@@ -187,6 +192,7 @@ impl Card {
             fill,
             tex_a: 0.0,
             dim: 0.0,
+            hollow: false,
             border_w: 0.0,
             border: [0.0; 4],
             glow: [0.0; 4],
@@ -360,8 +366,8 @@ impl Renderer {
         unsafe { gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4) }
     }
 
-    /// The backdrop over the whole target.
-    pub fn backdrop(&self, gl: &glow::Context, blurred: Option<(&Texture, bool)>, tex_a: f32, dim: Rgba) {
+    /// The backdrop over the whole target: `blurred`'s picture (`tex_a` of it) under `dim`, the whole `opacity` of itself over what is drawn.
+    pub fn backdrop(&self, gl: &glow::Context, blurred: Option<(&Texture, bool)>, tex_a: f32, dim: Rgba, opacity: f32) {
         unsafe {
             let p = self.bg;
             self.quad(gl, p, [0.0, 0.0, self.view.0 as f32, self.view.1 as f32]);
@@ -375,6 +381,7 @@ impl Renderer {
                 if blurred.is_some_and(|b| b.1) { 1.0 } else { 0.0 },
             );
             gl.uniform_4_f32_slice(u("u_dim").as_ref(), &dim);
+            gl.uniform_1_f32(u("u_opacity").as_ref(), opacity);
             self.draw(gl);
         }
     }
@@ -404,6 +411,7 @@ impl Renderer {
             gl.uniform_1_f32(u("u_shadow_r").as_ref(), c.shadow_r.max(0.001));
             gl.uniform_1_f32(u("u_shadow_y").as_ref(), c.shadow_y);
             gl.uniform_1_f32(u("u_opacity").as_ref(), c.opacity);
+            gl.uniform_1_f32(u("u_hollow").as_ref(), if c.hollow { 1.0 } else { 0.0 });
             self.draw(gl);
         }
     }

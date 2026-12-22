@@ -1140,6 +1140,66 @@ app.whenReady().then(async () => {
       return v;
     });
 
+    // switcher:background — "Quick switcher background" (Settings.tsx, read live by `liascape switcher` through
+    // switcher-list's look): the shared Segmented switch Blur / Dim / Wallpaper under "Wallpaper behind every tab", and the
+    // two sliders, each off while its mode isn't picked (nothing appears or leaves as the choice changes)
+    await cell("switcher:background — a Blur / Dim / Wallpaper switch and its two sliders save switcherBackground, switcherBlurPx, switcherDim; bg-live; pictures", async () => {
+      const v = [];
+      const ROW = "Quick switcher background", BLUR = "Switcher blur", DIM = "Switcher dim";
+      await setSettings({ SettingsLevel: "standard", SwitcherBackground: "blur", SwitcherBlurPx: 30, SwitcherDim: 60 });
+      try {
+        await load();
+        const read = () => js(`const r = window.__x.row(${J(ROW)}); if (!r) return null;
+          const rows = [...document.querySelectorAll(".settings .srow")].map((x) => window.__x.label(x));
+          const seg = r.querySelector(".sctl > .seg.row");
+          const range = (l) => window.__x.row(l)?.querySelector("input[type=range]");
+          return { after: rows[rows.indexOf(${J(ROW)}) - 1], next: rows.slice(rows.indexOf(${J(ROW)}) + 1, rows.indexOf(${J(ROW)}) + 3),
+            seg: !!seg, opts: [...(seg?.querySelectorAll(".seg-opt") ?? [])].map((b) => b.textContent.trim()),
+            on: seg?.querySelector('[aria-checked="true"]')?.textContent.trim(), native: !!r.querySelector("select"),
+            blurOff: range(${J(BLUR)})?.disabled, dimOff: range(${J(DIM)})?.disabled, blurV: range(${J(BLUR)})?.value,
+            hints: [${J(ROW)}, ${J(BLUR)}, ${J(DIM)}].map((l) => window.__x.row(l)?.querySelector(".shint")?.textContent ?? "") }`);
+        const r = await read();
+        if (!r) return [`no "${ROW}" row at Standard`];
+        if (r.after !== "Wallpaper behind every tab") v.push(`"${ROW}" follows ${J(r.after)}, want "Wallpaper behind every tab"`);
+        if (J(r.next) !== J([BLUR, DIM])) v.push(`after it ${J(r.next)}, want ${J([BLUR, DIM])}`);
+        if (!r.seg || r.native) v.push(`"${ROW}" isn't the shared Segmented switch (${J(r)})`);
+        if (J(r.opts) !== J(["Blur", "Dim", "Wallpaper"])) v.push(`options ${J(r.opts)}, want ["Blur","Dim","Wallpaper"]`);
+        if (r.on !== "Blur" || r.blurOff !== false || r.dimOff !== true || r.blurV !== "30")
+          v.push(`the default: ${J(r.on)} chosen, blur slider off ${r.blurOff} (${r.blurV}), dim slider off ${r.dimOff}; want Blur, the blur slider on at 30, the dim one off`);
+        if (r.hints.some((h) => /—|;|·/.test(h))) v.push(`a hint breaks the Settings words (em dash, semicolon or ·): ${J(r.hints)}`);
+        const rect = await js(`const b = window.__x.row(${J(ROW)}).getBoundingClientRect(), e = window.__x.row(${J(DIM)}).getBoundingClientRect();
+          return { x: Math.round(b.x), y: Math.max(0, Math.round(b.y) - 4), width: Math.round(b.width), height: Math.round(e.bottom - b.y + 8) }`);
+        await shot("switcher-bg", rect);
+        const pick = async (label) => {
+          const p = await js(`return await window.__x.show([...window.__x.row(${J(ROW)}).querySelectorAll(".seg-opt")].find((b) => b.textContent.trim() === ${J(label)}))`);
+          await clickAt(p.x, p.y);
+        };
+        await pick("Dim");
+        if (!(await waitFor(async () => (await field("switcherBackground")) === "dim", SAVE_MS))) v.push(`a click on Dim didn't save switcherBackground (${await field("switcherBackground")})`);
+        const d = await read();
+        if (d.on !== "Dim" || d.blurOff !== true || d.dimOff !== false) v.push(`after Dim: ${J(d.on)} chosen, blur slider off ${d.blurOff}, dim slider off ${d.dimOff}; want the dim one on alone`);
+        await js(`const el = window.__x.row(${J(DIM)}).querySelector("input[type=range]");
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(el, "35"); el.dispatchEvent(new Event("input", { bubbles: true })); return true`);
+        if (!(await waitFor(async () => (await field("switcherDim")) === 35, SAVE_MS))) v.push(`the dim slider at 35 didn't save switcherDim (${await field("switcherDim")})`);
+        const hint = await js(`return window.__x.row(${J(DIM)}).querySelector(".shint")?.textContent`);
+        if (hint !== "35%") v.push(`the dim row's hint reads ${J(hint)}, want "35%"`);
+        await shot("switcher-bg-dim", rect);
+        await pick("Wallpaper");
+        if (!(await waitFor(async () => (await field("switcherBackground")) === "wallpaper", SAVE_MS))) v.push(`a click on Wallpaper didn't save switcherBackground (${await field("switcherBackground")})`);
+        const w = await read();
+        if (w.blurOff !== true || w.dimOff !== true) v.push(`Wallpaper: a slider still on (blur off ${w.blurOff}, dim off ${w.dimOff})`);
+        // bg-live: the rows take their section's look, no fill of their own
+        await js(`document.documentElement.classList.add("bg-live"); return true`); await sleep(300);
+        const fill = await js(`return [${J(ROW)}, ${J(BLUR)}, "Wallpaper behind every tab"].map((l) => getComputedStyle(window.__x.row(l)).backgroundColor)`);
+        if (new Set(fill).size !== 1) v.push(`bg-live: the rows' fills differ from their neighbour's: ${J(fill)}`);
+        await shot("switcher-bg-bglive", rect);
+        await js(`document.documentElement.classList.remove("bg-live"); return true`);
+      } finally {
+        await setSettings({ SettingsLevel: "standard", SwitcherBackground: "blur", SwitcherBlurPx: 30, SwitcherDim: 60 });
+      }
+      return v;
+    });
+
     // vram:capMax — the per-scene video memory cap can't go above the card (Settings.tsx VramCapNote, PlayerStatus.VramStatus,
     // LiascapePlayerMedia.GpuProps). The stack's player measures a fake card of 8192 MiB (test-ui-matrix.sh vram.json).
     // One `get` on the stack's player socket (null: no player answering)

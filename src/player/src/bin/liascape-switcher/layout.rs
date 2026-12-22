@@ -117,9 +117,11 @@ pub struct Grid {
     pub card_h: f32,
     /// The first column's left edge.
     pub left: f32,
-    /// The cards' area: the first row's top unscrolled, and where the area ends.
+    /// The cards' area: the first row's top unscrolled, and where the picked row's title may end at most (the cards
+    /// themselves go on to `edge`, the screen's bottom, past which the last row shown is cut: more follows below).
     pub top: f32,
     pub bottom: f32,
+    pub edge: f32,
     pub gap: f32,
     /// The title's room under each card.
     pub label_h: f32,
@@ -135,8 +137,14 @@ impl Grid {
     }
 
     /// The rows the area shows whole (at least one).
+    #[cfg(test)]
     pub fn rows_in_view(&self) -> usize {
         ((self.bottom - self.top + self.gap) / self.pitch_y()).floor().max(1.0) as usize
+    }
+
+    /// How far (rows) the picked row's top may sit below the area's top with its title still above `bottom`.
+    fn last_row_at(&self) -> f32 {
+        ((self.bottom - self.top - self.card_h - self.label_h) / self.pitch_y()).max(0.0)
     }
 
     /// Card `i`'s picture with the grid scrolled `scroll` rows down.
@@ -150,11 +158,12 @@ impl Grid {
         }
     }
 
-    /// The scroll (rows) that shows `sel`'s row whole, from `scroll`: unchanged while it shows, else just enough.
-    /// Guard: tests::the_grid_scrolls_just_enough_to_show_the_picked_row
+    /// The scroll (rows, a fraction too) that shows `sel`'s row whole, from `scroll`: unchanged while it shows, else
+    /// just enough, so the next row still shows cut at the screen's edge. Guard:
+    /// tests::the_grid_scrolls_just_enough_to_show_the_picked_row
     pub fn follow(&self, sel: usize, scroll: f32) -> f32 {
         let row = (sel / self.cols) as f32;
-        let last_top = row - (self.rows_in_view() as f32 - 1.0);
+        let last_top = row - self.last_row_at();
         if row < scroll {
             row
         } else if scroll < last_top {
@@ -164,19 +173,21 @@ impl Grid {
         }
     }
 
-    /// A card's fade at the area's top and bottom edges: whole inside it, gone half a row past it (the row beyond
-    /// shows there, a sign that more follows).
+    /// A card's fade at the area's top: whole below it, gone half a row past it (under the search box). At the bottom
+    /// none: the screen's edge cuts the last row shown, a sign that more follows. Guard:
+    /// tests::the_last_row_runs_past_the_screens_edge
     pub fn edge_alpha(&self, r: &Rect) -> f32 {
         let fade = self.pitch_y() * 0.5;
         let over_top = (self.top - r.y).max(0.0);
-        let over_bottom = (r.y + r.h + self.label_h - self.bottom).max(0.0);
-        (1.0 - over_top / fade).clamp(0.0, 1.0) * (1.0 - over_bottom / fade).clamp(0.0, 1.0)
+        let on_screen = if r.y < self.edge { 1.0 } else { 0.0 };
+        (1.0 - over_top / fade).clamp(0.0, 1.0) * on_screen
     }
 
-    /// The cards a scroll draws (some only partly): whole rows from the one above the area to the one below it.
+    /// The cards a scroll draws (some only partly): whole rows from the one above the area to the one the screen's edge
+    /// cuts, and one more (a scroll's glide brings it in).
     pub fn visible(&self, scroll: f32, n: usize) -> std::ops::Range<usize> {
         let first = (scroll - 1.0).floor().max(0.0) as usize;
-        let last = (scroll + self.rows_in_view() as f32 + 1.0).ceil() as usize;
+        let last = (scroll + (self.edge - self.top) / self.pitch_y() + 1.0).ceil() as usize;
         (first * self.cols).min(n)..((last + 1) * self.cols).min(n)
     }
 
@@ -224,6 +235,7 @@ impl Geo {
             left: ((self.w - used) * 0.5).round(),
             top: (b.y + b.h + 28.0 * s).round(),
             bottom: self.h - (20.0 * s).round(),
+            edge: self.h,
             gap,
             label_h: (30.0 * s).round(),
         }
@@ -309,7 +321,16 @@ mod tests {
         let g = G.grid(); // 6 columns, 4 rows in view
         assert_eq!(g.follow(0, 0.0), 0.0);
         assert_eq!(g.follow(3 * 6, 0.0), 0.0, "the fourth row shows");
-        assert_eq!(g.follow(4 * 6, 0.0), 1.0, "the fifth: one row down");
+        let to5 = g.follow(4 * 6, 0.0);
+        assert!(
+            to5 > 0.0 && to5 < 1.0,
+            "the fifth: down just enough, not a whole row: {to5}"
+        );
+        let r = g.card(4 * 6, to5);
+        assert!(
+            (r.y + r.h + g.label_h - g.bottom).abs() <= 1.0,
+            "its title at the area's end: {r:?}"
+        );
         assert_eq!(g.follow(6, 3.0), 1.0, "back up: that row at the top");
         assert_eq!(g.follow(4 * 6 + 5, 2.0), 2.0, "already in view: unchanged");
     }
@@ -327,6 +348,32 @@ mod tests {
         assert_eq!(g.edge_alpha(&above), 0.0);
         assert_eq!(g.hit(1.0, 20, above.x + 5.0, above.y + above.h - 5.0), None);
         assert_eq!(g.edge_alpha(&g.card(7, 1.0)), 1.0);
-        assert_eq!(g.visible(0.0, 100), 0..36, "the rows in view and one past");
+        assert_eq!(
+            g.visible(0.0, 100),
+            0..42,
+            "the rows in view, the one the edge cuts and one past"
+        );
+    }
+
+    #[test]
+    fn the_last_row_runs_past_the_screens_edge() {
+        let g = G.grid(); // 4 rows whole, the fifth cut by the screen's bottom
+        let cut = g.card(4 * 6, 0.0);
+        assert!(
+            cut.y < G.h && cut.y + cut.h > G.h,
+            "the fifth row's cards cross the edge: {cut:?}"
+        );
+        assert_eq!(
+            g.edge_alpha(&cut),
+            1.0,
+            "drawn whole up to the edge, never faded out short of it"
+        );
+        assert_eq!(g.edge, G.h);
+        assert_eq!(
+            g.edge_alpha(&g.card(5 * 6, 0.0)),
+            0.0,
+            "the row below the edge: not drawn"
+        );
+        assert!(g.visible(0.0, 100).contains(&(4 * 6)), "the cut row is drawn");
     }
 }

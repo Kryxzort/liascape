@@ -56,6 +56,7 @@ impl CompositorHandler for App {
     ) {
         if self.enter_at.is_none() {
             self.enter_at = Some(self.now());
+            self.output_name = self.outputs.info(output).and_then(|i| i.name);
         }
         if let (Capture::Waiting, Some(m)) = (&self.capture, &self.screencopy) {
             let frame = m.capture_output(0, output, qh, CopyFrame);

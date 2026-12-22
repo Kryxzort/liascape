@@ -23,6 +23,81 @@ pub const SWAP_MS: f64 = 160.0;
 /// frame for cards it only passes. Guard: scripts/test-switcher.sh § drive "a fast scroll"
 pub const SCROLL_REST_MS: f64 = 120.0;
 
+/// A Library card's hover and its focused state (`app/ui/src/index.css` `.card:hover`, `.card.focused`): lifted this many
+/// CSS px…
+pub const LIFT_PX: f32 = 3.0;
+/// …over its transform's `.14s ease`…
+pub const HOVER_MS: f64 = 140.0;
+/// …and its shadow and glow's `.2s ease` (`0 1px 3px` at rest, `0 8px 24px` lifted).
+pub const SHADOW_MS: f64 = 200.0;
+/// The grid's picked card grows by this much on the soft spring as it is picked, on top of the Library's lift (the
+/// Library has no picked card that grows; the strip's centre card is its largest).
+pub const PICK_SCALE: f32 = 0.04;
+
+/// CSS's `ease` (`cubic-bezier(.25, .1, .25, 1)`) at `t` (0-1): the Library's hover curve.
+pub fn ease_css(t: f64) -> f64 {
+    if t <= 0.0 || t >= 1.0 {
+        return t.clamp(0.0, 1.0);
+    }
+    let (x1, y1, x2, y2) = (0.25, 0.1, 0.25, 1.0);
+    let bez = |a: f64, b: f64, u: f64| 3.0 * a * u * (1.0 - u).powi(2) + 3.0 * b * u * u * (1.0 - u) + u.powi(3);
+    // the curve's parameter whose x is t (bisection: x(u) rises)
+    let (mut lo, mut hi) = (0.0, 1.0);
+    for _ in 0..30 {
+        let mid = (lo + hi) * 0.5;
+        if bez(x1, x2, mid) < t {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    bez(y1, y2, (lo + hi) * 0.5)
+}
+
+/// A value easing to its target over a fixed time on [`ease_css`] (a CSS transition): a change mid-way starts from
+/// where it stands.
+#[derive(Debug, Clone, Copy)]
+pub struct Tween {
+    from: f32,
+    to: f32,
+    at: f64,
+    ms: f64,
+}
+
+impl Tween {
+    pub fn new(v: f32) -> Tween {
+        Tween {
+            from: v,
+            to: v,
+            at: 0.0,
+            ms: 0.0,
+        }
+    }
+
+    pub fn at(&self, now: f64) -> f32 {
+        self.from + (self.to - self.from) * ease_css(progress(now, self.at, self.ms)) as f32
+    }
+
+    /// Head for `to` over `ms` from `now` (0: there at once).
+    pub fn set(&mut self, to: f32, now: f64, ms: f64) {
+        if to == self.to {
+            return;
+        }
+        self.from = self.at(now);
+        self.to = to;
+        self.at = now;
+        self.ms = ms;
+    }
+
+    pub fn done(&self, now: f64) -> bool {
+        now - self.at >= self.ms
+    }
+
+    pub fn target(&self) -> f32 {
+        self.to
+    }
+}
+
 /// A damped spring toward `target` (unit mass).
 #[derive(Debug, Clone, Copy)]
 pub struct Spring {
@@ -128,6 +203,27 @@ mod tests {
             s.step(0.016);
         }
         assert!(s.settled() && s.x == 3.0, "then on to its place: {s:?}");
+    }
+
+    #[test]
+    fn the_css_ease_matches_the_browsers_curve() {
+        assert_eq!(ease_css(0.0), 0.0);
+        assert!((ease_css(1.0) - 1.0).abs() < 1e-6);
+        // cubic-bezier(.25, .1, .25, 1) at x = .5 is about .8024
+        assert!((ease_css(0.5) - 0.8024).abs() < 0.002, "{}", ease_css(0.5));
+    }
+
+    #[test]
+    fn a_tween_eases_there_and_turns_back_from_where_it_stands() {
+        let mut t = Tween::new(0.0);
+        t.set(1.0, 0.0, HOVER_MS);
+        assert!(t.at(HOVER_MS * 0.5) > 0.5 && t.at(HOVER_MS) == 1.0);
+        let mid = t.at(70.0);
+        t.set(0.0, 70.0, HOVER_MS);
+        assert!((t.at(70.0) - mid).abs() < 1e-6, "no jump when it turns back");
+        assert!(t.done(70.0 + HOVER_MS) && t.at(70.0 + HOVER_MS) == 0.0);
+        t.set(1.0, 500.0, 0.0);
+        assert_eq!(t.at(500.0), 1.0, "0 ms: there at once (motion off)");
     }
 
     #[test]

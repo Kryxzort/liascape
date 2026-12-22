@@ -29,7 +29,11 @@
 #            picked card's), the others show their stills; no frame of the grid or the fast scroll spends over 5 ms
 #            freeing a closed preview's render context; Esc goes back to the strip, Esc again closes; motion off it
 #            still opens (a mid-fade screenshot to judge); a GIF-only and a clip-only card show their first frame, made
-#            by `switcher-still` and named as their card's picture by the next listing.
+#            by `switcher-still` and named as their card's picture by the next listing; every grid still at its card's own
+#            pixels, a still smaller than its card giving way to the video's frame; the highlight glides to the card moved
+#            to (motion off: at once), a row the screen's edge cuts scrolled into by a fraction of a row, the grid's frame
+#            times printed; the background changed live while open: Dim (the desktop sharp, half dimmed), Blur's
+#            strength, Wallpaper (the player's own picture, nothing of the desktop), motion off too.
 # Runs in its own network namespace (`unshare -rnm` + `scripts/test-netns.sh --own-uid`), a temp HOME + XDG dirs, a
 # private headless liascape-player (no audio) and a private headless Sway. Never the desktop's compositor or player.
 #
@@ -573,12 +577,27 @@ PY
   NC=$(jq -r '.cols // 0' <<<"$v")
   if [ "$NC" -lt 2 ] || [ "$NC" -ge 10 ]; then bad "drive: the grid has $NC columns for ten cards: its two directions prove nothing"; fi
   sleep 0.6; shot grid
+  # every card's picture at its own pixels, grown as when picked (layout.rs Grid, anim.rs PICK_SCALE): never a smaller
+  # picture enlarged nor a larger one shrunk on the GPU
+  read -r GW GH <<<"$(python3 -I -c "
+import math; w, c = $W, $NC; cw = math.floor((w - 96 - 22 * (c - 1)) / c); ch = round(cw * 9 / 16)
+print(round(cw * 1.04), round(ch * 1.04))")"
+  check "drive: the grid: every still at its card's own size (${GW}×${GH})" \
+    "$(evs '.ev == "still"' | jq -r '"\(.w)x\(.h)"' | sort -u | tr '\n' ' ')" "${GW}x${GH} "
+  nr=$(nev '.ev == "ring"')
   check "drive: the grid: Right → the next card" "$(after '.ev == "selected"' key Right | jq -r .title)" "Many 02"
+  # the highlight glides there on the soft spring (motion on): it passes between the two columns
+  sleep 0.6
+  check "drive: the grid: …the highlight glides to it" \
+    "$(evs '.ev == "ring"' | tail -n +$((nr + 1)) | jq -s -r '[.[] | select(.c > 0.05 and .c < 0.95)] | length > 2')" true
   check "drive: …Down → a row down" "$(after '.ev == "selected"' key Down | jq -r .title)" "$(many $((2 + NC)))"
   check "drive: …Up → a row up" "$(after '.ev == "selected"' key Up | jq -r .title)" "Many 02"
   # down to the last row (a shorter one: its last card), then once more: the top row, the same column
   at=1; for _ in $(seq 1 $((9 / NC))); do after '.ev == "selected"' key Down >/dev/null; at=$(( at + NC > 9 ? 9 : at + NC )); done
   check "drive: …Down to the last row" "$(sel)" "$(many $((at + 1)))"
+  # the screen's edge cuts the last row shown: a row down scrolls just enough to show it whole, a fraction of a row
+  check "drive: …the grid scrolls into a row the edge cuts by a fraction of a row" \
+    "$(evs '.ev == "selected"' | tail -1 | jq -r '.scroll > 0 and .scroll < 1')" true
   check "drive: …Down on the last row wraps to the top" "$(after '.ev == "selected"' key Down | jq -r .title)" "$(many $((at % NC + 1)))"
   check "drive: …Up from the top row → the strip, on the grid's card" \
     "$(after '.ev == "view"' key Up | jq -r .view) $(sel)" "strip $(many $((at % NC + 1)))"
@@ -620,6 +639,10 @@ print(int(left + 2 * (cw + 22) + cw / 2), int(144 + round(cw * 9 / 16) / 2))")"
   elif python3 -I -c "import sys; sys.exit(not ($fmax <= 5))"; then
     ok "drive: previews' closes: $nfree render contexts freed, none over 5 ms of its frame (max ${fmax} ms)"
   else bad "drive: previews' closes: a frame spent ${fmax} ms freeing a render context (want 5 at most)"; fi
+  # the grid session's frames: the loop's work and the previews' share of it (ms), the most and the median
+  evs '.ev == "frame"' > "$T/grid-frames.jsonl"
+  echo "      grid frames: $(jq -s -r '([.[].work_ms] | sort) as $w | ([.[].tiles_ms] | sort) as $t
+    | "\(length) frames, work max \($w[-1] // 0) median \($w[(length / 2 | floor)] // 0), previews max \($t[-1] // 0) median \($t[(length / 2 | floor)] // 0)"' "$T/grid-frames.jsonl")"
   check "drive: the grid: Esc → the strip" "$(after '.ev == "view"' key Escape | jq -r .view) $(gone 1)" "strip still open"
   key Escape
   check "drive: …Esc again closes" "$(gone)" "exit 0"
@@ -629,6 +652,10 @@ print(int(left + 2 * (cw + 22) + cw / 2), int(144 + round(cw * 9 / 16) / 2))")"
   open; ev '.ev == "shown"' 10 >/dev/null; sleep 0.4
   key Down; sleep 0.05; shot grid-fade
   check "drive: motion off: Down still opens the grid" "$(ev '.ev == "view"' 3 | jq -r .view)" grid
+  # …and moving in it the highlight is on the next card at once: no glide (and no picked card's growth on a spring)
+  sleep 0.3; nr=$(nev '.ev == "ring"')
+  check "drive: motion off: Right in the grid moves the highlight at once" \
+    "$(after '.ev == "selected"' key Right >/dev/null; sleep 0.4; echo "$(( $(nev '.ev == "ring"') - nr )) rings")" "0 rings"
   key Escape; key Escape; gone >/dev/null
   settings '.Morphs = true'
 
@@ -637,23 +664,30 @@ print(int(left + 2 * (cw + 22) + cw / 2), int(144 + round(cw * 9 / 16) / 2))")"
   # (`switcher-still`, the Library's own cache) off the loop; the next listing names that frame as their card's picture.
   # a card's picture for the grid (a JPEG or PNG), or "-"
   pc() { jq -r --arg t "$1" '.items[] | select(.title == $t) | .preview.card // "-" | split("/") | last' <<<"$J"; }
-  mkdir -p "$LIB/many41" "$LIB/many42"; cp "$(P city)" "$LIB/many41/many41.mp4"; cp "$(P city)" "$LIB/many42/many42.mp4"
+  mkdir -p "$LIB/many41" "$LIB/many42" "$LIB/many43"; cp "$(P city)" "$LIB/many41/many41.mp4"; cp "$(P city)" "$LIB/many42/many42.mp4"
+  # Small Still: a video whose still (64×36) is far smaller than its card: its card shows the video's own frame
+  cp "$(P city)" "$LIB/many43/many43.mp4"
+  ffmpeg -nostdin -loglevel error -y -f lavfi -i "color=c=blue:size=64x36" -frames:v 1 "$LIB/many43/many43.jpg"
   ffmpeg -nostdin -loglevel error -y -f lavfi -i "color=c=green:size=64x36:rate=5" -t 1 "$LIB/many42/many42.gif"
   CO=$LIB/many41/many41.mp4 GO=$LIB/many42/many42.mp4
   cp "$CO" "$CLIPS/$(item "$CO")_$(stamp "$CO")_640_2_full.mp4"
   jq -c '.many41 = {title: "Clip Only", addedAt: 1800000100} | .many42 = {title: "Gif Only", addedAt: 1800000101}' \
     "$LIB/index.json" > "$LIB/index.tmp" && mv "$LIB/index.tmp" "$LIB/index.json"
+  jq -c '.many43 = {title: "Small Still", addedAt: 1800000102}' "$LIB/index.json" > "$LIB/index.tmp" && mv "$LIB/index.tmp" "$LIB/index.json"
   J=$(list)
   if [ "$(pv "Gif Only") $(pc "Gif Only")" != "- many42.gif - -" ] || [ "$(pv "Clip Only" | cut -d' ' -f2-) $(pc "Clip Only")" != "- - -" ]; then
     bad "drive: the grid's first frames: the fixtures aren't GIF-only and clip-only ($(pv "Gif Only") / $(pv "Clip Only")): it proves nothing"
   fi
-  bar 0 "$(P aurora)" "$GO" "$CO"
+  bar 0 "$(P aurora)" "$GO" "$CO" "$LIB/many43/many43.mp4"
   open; ev '.ev == "shown"' 10 >/dev/null; sleep 0.3
   key Down; ev '.ev == "view"' 3 >/dev/null
   for t in "Gif Only" "Clip Only"; do
     check "drive: the grid: $t (no JPEG or PNG still) shows its first frame" \
       "$(ev ".ev == \"still\" and .title == \"$t\"" 30 >/dev/null && echo shown || echo "a plain card")" shown
   done
+  # sharp: a still smaller than its card gives way to the video's own frame at the card's width (stills.rs `pick`)
+  check "drive: the grid: a still smaller than its card shows the video's frame instead, sharp" \
+    "$(ev '.ev == "still" and .title == "Small Still"' 30 | jq -r '"\(.file | test("_still640\\.jpg$")) \(.src_w >= '"$GW"')"')" "true true"
   sleep 0.3; shot grid-frames
   key Escape; key Escape; gone >/dev/null
   J=$(list)
@@ -672,6 +706,50 @@ print(int(left + 2 * (cw + 22) + cw / 2), int(144 + round(cw * 9 / 16) / 2))")"
   check "drive: …the bar is that playlist, the player shows the card" \
     "$(jq -r .Name "$C/playlist_state.json" 2>/dev/null) $(waitshown "$PA" && echo yes || echo "no ($(shown))")" "Alpha yes"
   "$CLI" stop-playlist >/dev/null 2>&1
+
+  # The background (Settings → "Quick switcher background"), changed live while open: Dim shows the desktop itself,
+  # sharp, under the dim's amount; Blur's strength blurs it again; Wallpaper shows what plays (a magenta picture here,
+  # on the player's own output) and nothing of the desktop; back to Blur.
+  ffmpeg -nostdin -loglevel error -y -f lavfi -i "color=c=magenta:size=640x360" -frames:v 1 "$T/magenta.png"
+  "$CLI" switcher-pick "$T/magenta.png" >/dev/null 2>&1
+  waitshown "$T/magenta.png" || bad "drive: the background: the magenta wallpaper never showed ($(shown)): it proves nothing"
+  read -r dr dg db <<<"$(px before 8 700)"
+  open; ev '.ev == "shown"' 10 >/dev/null; sleep 0.6
+  check "drive: the background: blur by default" "$(evs '.ev == "backdrop"' | tail -1 | jq -r '"\(.mode) \(.shows) \(.sigma)"')" "blur blur 30"
+  shot bg-blur30; read -r _ sharp30 <<<"$(ppm row "$T/bg-blur30.ppm" $RY $RX0 $RX1)"
+  settings '.SwitcherBackground = "dim" | .SwitcherDim = 50'
+  check "drive: the background: Dim, live" "$(ev '.ev == "backdrop" and .mode == "dim"' 8 | jq -r '"\(.shows) \(.dim)"')" "desktop 0.5"
+  sleep 0.5; shot bg-dim
+  read -r r g b <<<"$(px bg-dim 8 700)"; read -r _ sharpd <<<"$(ppm row "$T/bg-dim.ppm" $RY $RX0 $RX1)"
+  # half the desktop's pixel, half the theme's darkest colour (Mocha's crust, #11111b)
+  if python3 -I -c "import sys; e=[($dr+17)/2, ($dg+17)/2, ($db+27)/2]; sys.exit(not (max(abs(a-b) for a, b in zip(e, [$r, $g, $b])) < 14 and $sharpd > 0.5))"; then
+    ok "drive: the background: Dim shows the desktop sharp under half a dim ($dr,$dg,$db → $r,$g,$b; steepest step $sharpd)"
+  else bad "drive: the background: Dim shows $r,$g,$b (want about half of $dr,$dg,$db), steepest step $sharpd"; fi
+  settings '.SwitcherBackground = "blur" | .SwitcherBlurPx = 6'
+  check "drive: the background: Blur's strength, live" "$(ev '.ev == "backdrop" and .mode == "blur" and .sigma == 6' 8 | jq -r .shows)" blur
+  sleep 0.5; shot bg-blur6
+  read -r _ sharp6 <<<"$(ppm row "$T/bg-blur6.ppm" $RY $RX0 $RX1)"
+  if python3 -I -c "import sys; sys.exit(not ($sharp6 > $sharp30 + 0.05))"; then ok "drive: …a weaker blur is sharper (steepest step $sharp30 → $sharp6)"
+  else bad "drive: …a weaker blur isn't sharper (steepest step $sharp30 → $sharp6)"; fi
+  settings '.SwitcherBackground = "wallpaper"'
+  check "drive: the background: Wallpaper, live: the playing wallpaper itself" \
+    "$(ev '.ev == "backdrop" and .mode == "wallpaper" and .shows == "wallpaper"' 8 | jq -r .shows)" wallpaper
+  sleep 0.5; shot bg-wall
+  read -r r g b <<<"$(px bg-wall 8 700)"; read -r r2 g2 b2 <<<"$(px bg-wall $((W - 8)) 8)"
+  if python3 -I -c "import sys; sys.exit(not max(abs(a - b) for a, b in zip([$r, $g, $b, $r2, $g2, $b2], [255, 0, 255] * 2)) < 24)"; then
+    ok "drive: …its picture, nothing of the desktop ($r,$g,$b and $r2,$g2,$b2: magenta)"
+  else bad "drive: …not the wallpaper's picture: $r,$g,$b and $r2,$g2,$b2, want magenta"; fi
+  settings '.SwitcherBackground = "blur" | .SwitcherBlurPx = 30'
+  check "drive: the background: back to Blur" "$(ev '.ev == "backdrop" and .mode == "blur" and .sigma == 30' 8 | jq -r .shows)" blur
+  key Escape; gone >/dev/null
+  # motion off the change cross-fades in FADE_MS too: Dim then Wallpaper with motion off still apply
+  settings '.Morphs = false | .SwitcherBackground = "dim"'
+  open; ev '.ev == "shown"' 10 >/dev/null; sleep 0.3
+  settings '.SwitcherBackground = "wallpaper"'
+  check "drive: the background: motion off, Wallpaper live too" \
+    "$(ev '.ev == "backdrop" and .mode == "wallpaper" and .shows == "wallpaper"' 8 | jq -r .shows)" wallpaper
+  key Escape; gone >/dev/null
+  settings '.Morphs = true | .SwitcherBackground = "blur"'
   exec 7>&- 8<&-
   gentle "$PP"; gentle "$KP"
 fi

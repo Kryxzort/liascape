@@ -14,9 +14,10 @@ namespace Liascape.Web;
 // Guard: scripts/test-switcher.sh § list, § pick
 public static class SwitcherOps
 {
-    // `Card`: the grid card's picture, a JPEG or PNG (`WithCard`); `FrameOf`: without one, the file whose first frame
-    // `switcher-still` makes for it (a GIF, a WebP, a video).
-    public sealed record Preview(string? Clip, string? Anim, string? Still, string? Card = null, string? FrameOf = null);
+    // `Card`: the grid card's picture, a JPEG or PNG (`WithCard`); `FrameOf`: the file whose first frame `switcher-still` makes for it (without a card a GIF, a WebP or a video; with
+    // one the item's video, for a card the still is too small for), `Frame` that frame when the cache already has it.
+    public sealed record Preview(string? Clip, string? Anim, string? Still, string? Card = null, string? FrameOf = null,
+        string? Frame = null);
     public sealed record Item(string Path, string Title, bool Scene, string? WorkshopId, Preview Preview);
 
     // What the list shows (docs/decisions.md § "Open the quick switcher as its own small layer-shell client"):
@@ -165,6 +166,7 @@ public static class SwitcherOps
                 motion = s.Morphs,
                 // the chrome's translucency (the UI's .bg-live: "Live wallpaper behind all tabs")
                 translucent = s.LiveWallpaperBehindAllTabs,
+                background = new { mode = s.SwitcherBackground, blurPx = s.SwitcherBlurPx, dim = s.SwitcherDim },
             },
         };
     }
@@ -222,22 +224,31 @@ public static class SwitcherOps
     // /still cache at the preview backfill's card width. Only a frame already made is named: one not made yet is
     // `FrameOf`, which the switcher's own workers ask of `switcher-still`, so a listing never waits on ffmpeg.
     // Guard: scripts/test-switcher.sh § drive "the grid: … shows its first frame"
+    // A still smaller than its grid card gives way to a frame of the item's video, at the card's width (the switcher reads
+    // the still's size: `stills.rs` `pick`), never a small preview enlarged. Guard: the same § drive "…sharp"
     private static Preview WithCard(Preview p, string? video)
     {
         static bool Decodable(string f) => Path.GetExtension(f).ToLowerInvariant() is ".jpg" or ".jpeg" or ".png";
-        if (p.Still is { } still && Decodable(still)) return p with { Card = still };
-        string? src = p.Still ?? p.Anim ?? p.Clip ?? (video != null && SceneFiles.IsVideo(video) ? Existing(video) : null);
+        string? own = video != null && SceneFiles.IsVideo(video) ? Existing(video) : null;
+        if (p.Still is { } still && Decodable(still))
+        {
+            if (own == null) return p with { Card = still };
+            var frame = ServerHost.LocalStillFile(own, PreviewBackfill.CARD_STILL_W);
+            return p with { Card = still, FrameOf = own, Frame = File.Exists(frame) ? frame : null };
+        }
+        string? src = p.Still ?? p.Anim ?? own ?? p.Clip;
         if (src == null) return p;
         var made = ServerHost.LocalStillFile(src, PreviewBackfill.CARD_STILL_W);
-        return File.Exists(made) ? p with { Card = made } : p with { FrameOf = src };
+        return File.Exists(made) ? p with { Card = made, FrameOf = src, Frame = made } : p with { FrameOf = src };
     }
 
-    // `switcher-still <file>`: a first frame of `file` for a grid card (the Library's own /still cache, made here when it
-    // isn't yet), the JPEG's path; null when none could be made.
-    public static string? Still(string file)
+    // `switcher-still <file> [<width>]`: a first frame of `file` for a grid card, `width` px wide at most (the Library's
+    // card width when 0; its own /still cache, made here when it isn't yet), the JPEG's path; null when none could be made.
+    public static string? Still(string file, int width = 0)
     {
         if (!Path.IsPathRooted(file) || !File.Exists(file)) return null;
-        ServerHost.MakeLocalStill(file, PreviewBackfill.CARD_STILL_W).GetAwaiter().GetResult();
-        return Existing(ServerHost.LocalStillFile(file, PreviewBackfill.CARD_STILL_W));
+        int w = width <= 0 ? PreviewBackfill.CARD_STILL_W : Math.Clamp(width, 160, 3840);
+        ServerHost.MakeLocalStill(file, w).GetAwaiter().GetResult();
+        return Existing(ServerHost.LocalStillFile(file, w));
     }
 }

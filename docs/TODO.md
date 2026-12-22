@@ -20,19 +20,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
 54. [ ] (owner) The quick switcher (`liascape switcher`), as used from a keybind on the desktop:
        - Typing through an input method (Japanese, Chinese, Korean) reaches the grid's search box too once that work
          lands: its commits through `App::typed`, its candidate window at the box wherever it is drawn.
-64. [ ] (owner) The quick switcher's grid looks and moves like the Library (`src/player/src/bin/liascape-switcher/`):
-       - Stills: the grid's look low quality. Pick the source and size from the card's pixel size × the output's scale,
-         from the Library's best still, never a small preview.
-       - Motion: moving between cards feels motionless. The picked card's highlight and scale glide (the carousel's
-         `--spring-soft`), and the card moved to comes alive as a Library card does on hover; still under no-motion.
-       - Edge: the grid stops short of the screen's bottom. Let the last row clip past the edge, so more below shows,
-         and scroll smoothly into it.
-       - Parity: whatever the Library animates (hover lift, glow, rise) the switcher animates too, behind the same
-         toggles (motion, glow).
-       - Background: a Settings choice of blur (its strength), dimmed transparency (its amount) or the playing
-         wallpaper itself, applied live; the default is today's blur.
-       Measure the open time and frame times before and after in `scripts/test-switcher.sh`; the open time stays
-       within its current budget.
 60. [ ] The review's minor findings on the quick switcher grid, the test homes in RAM and the quiet-disk gate (each
        checked, none blocking; fix the real ones test-first, say why for the rest):
        - Switcher (`src/player/src/bin/liascape-switcher/`): a still that arrives after the grid settles fades in only on

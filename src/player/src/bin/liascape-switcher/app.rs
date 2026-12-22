@@ -48,8 +48,18 @@ pub enum Msg {
     Still {
         item: usize,
         size: (u32, u32),
-        px: Result<Vec<u8>, String>,
+        px: Result<crate::stills::Decoded, String>,
     },
+    /// The playing wallpaper's picture, or why not (`wallpaper.rs`).
+    Wallpaper(Result<crate::wallpaper::Picture, String>),
+}
+
+/// The playing wallpaper's picture for Settings → "Quick switcher background" → Wallpaper (`wallpaper.rs`).
+pub enum Wall {
+    Unasked,
+    Asked,
+    Done { tex: Texture, at: f64 },
+    Failed,
 }
 
 /// The desktop behind, captured once (wlr-screencopy) and blurred.
@@ -67,7 +77,11 @@ pub enum Capture {
         y_invert: bool,
     },
     Done {
+        /// The copy blurred, at `sigma` (buffer px).
         tex: Texture,
+        sigma: f32,
+        /// The copy as it came: blurred again at once when the blur's strength changes.
+        raw: Texture,
         y_invert: bool,
         at: f64,
     },
@@ -159,6 +173,13 @@ pub struct App {
     grid_y: Spring,
     /// The tabs' underline: 0 under the playlist's tab, 1 under the Library's.
     tab_x: Spring,
+    /// The grid's highlight (the picked card's accent ring and glow): its column and row, gliding to the picked card.
+    ring_c: Spring,
+    ring_r: Spring,
+    /// Each card's own motion (picked, hovered), by item: gone once it rests.
+    lifts: HashMap<usize, grid::Lift>,
+    /// The time this frame steps its springs by (s).
+    dt: f64,
     /// The grid's first frame since it opened has been traced (`grid_shown`).
     grid_traced: bool,
     /// The tabs as last drawn, for a click.
@@ -172,6 +193,13 @@ pub struct App {
 
     pub capture: Capture,
     pub enter_at: Option<f64>,
+    /// The compositor's name for the output the switcher opened on.
+    pub output_name: Option<String>,
+    pub wall: Wall,
+    /// The background's mode before a live change, and when it changed: the old one fades out under the new.
+    bg_from: Option<(String, f64)>,
+    /// What the backdrop last drew, for the trace.
+    bg_traced: String,
 
     error: Option<String>,
     picking: bool,
@@ -254,6 +282,10 @@ impl App {
             view_at: None,
             grid_y: Spring::soft(0.0),
             tab_x: Spring::soft(0.0),
+            ring_c: Spring::soft(0.0),
+            ring_r: Spring::soft(0.0),
+            lifts: HashMap::new(),
+            dt: 0.0,
             grid_traced: true,
             tab_rects: [None; 2],
             last_frame: None,
@@ -263,6 +295,10 @@ impl App {
             wheel: 0.0,
             capture,
             enter_at: None,
+            output_name: None,
+            wall: Wall::Unasked,
+            bg_from: None,
+            bg_traced: String::new(),
             error: None,
             picking: false,
             tx,
@@ -315,20 +351,50 @@ impl App {
                     let _ = win.make_current(&self.gfx);
                 }
                 let now = self.now();
-                if !self.stills.arrived(&self.gfx.gl, item, size, px, now) {
+                if !self.stills.arrived(&self.gfx.gl, item, size, &px, now) {
                     return;
                 }
-                if let Some(m) = &self.model {
-                    self.trace("still", json!({ "title": m.items.get(item).map(|i| i.title.clone()) }));
+                // the picture's size and where it came from: a grid card's is sharp at its own size (Guard:
+                // scripts/test-switcher.sh § drive "the grid: … sharp")
+                if let (Some(m), Ok(d)) = (&self.model, &px) {
+                    let file = std::path::Path::new(&d.file)
+                        .file_name()
+                        .map(|f| f.to_string_lossy().into_owned());
+                    self.trace(
+                        "still",
+                        json!({ "title": m.items.get(item).map(|i| i.title.clone()), "w": size.0, "h": size.1,
+                                "file": file, "src_w": d.src.0, "src_h": d.src.1 }),
+                    );
                 }
+            }
+            Msg::Wallpaper(w) => {
+                if let Some(win) = &self.win {
+                    let _ = win.make_current(&self.gfx);
+                }
+                self.wall = match w {
+                    Ok(p) => {
+                        let tex = texture(&self.gfx.gl, p.w, p.h, glow::RGBA8, glow::RGBA, Some(&p.px));
+                        Wall::Done { tex, at: self.now() }
+                    }
+                    Err(e) => {
+                        eprintln!("liascape-switcher: the wallpaper's picture: {e}");
+                        Wall::Failed
+                    }
+                };
             }
             Msg::Fonts(Ok(f)) => self.fonts = Some(f),
             Msg::Fonts(Err(e)) => eprintln!("liascape-switcher: no text: {e}"),
             Msg::Look(l) => {
                 let fields = json!({
                     "accent": l.theme.accent, "motion": l.motion, "glows": l.glows, "translucent": l.translucent,
+                    "background": l.background.mode, "blur_px": l.background.blur_px, "dim": l.background.dim,
                 });
                 self.trace("look", fields);
+                if let Some(old) = self.look.as_ref().map(|o| o.background.mode.clone())
+                    && old != l.background.mode
+                {
+                    self.bg_from = Some((old, self.now()));
+                }
                 self.look = Some(l);
                 for (_, old) in self.labels.drain() {
                     delete_texture(&self.gfx.gl, old.tex);
@@ -447,10 +513,20 @@ impl App {
             || !self.pos.settled()
             || !self.grid_y.settled()
             || !self.tab_x.settled()
-            || self.view_at.is_some_and(|t| now - t < anim::VIEW_MS + 6.0 * anim::STAGGER_MS + 300.0)
+            || !self.ring_c.settled()
+            || !self.ring_r.settled()
+            || self.lifts.values().any(|l| l.moving(now))
+            || self
+                .view_at
+                .is_some_and(|t| now - t < anim::VIEW_MS + 6.0 * anim::STAGGER_MS + 300.0)
             || self.swap_at.is_some_and(|t| now - t < anim::SWAP_MS.max(anim::FADE_MS))
             || self.more_tiles
             || matches!(&self.capture, Capture::Done { at, .. } if now - at < fade)
+            || matches!(&self.wall, Wall::Done { at, .. } if now - at < fade)
+            || self
+                .bg_from
+                .as_ref()
+                .is_some_and(|(_, at)| now - at < anim::SWAP_MS.max(anim::FADE_MS))
     }
 
     /// How far the grid has come in: 0 the strip alone, 1 the grid alone; between, the two trade places (eased in
@@ -585,6 +661,8 @@ impl App {
             self.pos.snap(sel as f64);
             let g = self.geo().grid();
             self.grid_y.snap(g.follow(sel, 0.0) as f64);
+            self.ring_c.snap((sel % g.cols) as f64);
+            self.ring_r.snap((sel / g.cols) as f64);
             self.tab_x.snap(tab_at);
             self.grid_traced = view != View::Grid;
             self.stepped_at = now;
@@ -627,6 +705,8 @@ impl App {
         if m.shown != before.0 {
             self.pos.snap(m.sel as f64);
             self.grid_y.snap(g.follow(m.sel, 0.0) as f64);
+            self.ring_c.snap((m.sel % g.cols) as f64);
+            self.ring_r.snap((m.sel / g.cols) as f64);
             self.swap_at = Some(now);
             self.swap_from = Some(from);
             self.error = None;
@@ -635,9 +715,19 @@ impl App {
                 // the strip stands where it comes back to; the grid scrolls only when the picked row would leave it
                 self.pos.snap(m.sel as f64);
                 let to = g.follow(m.sel, self.grid_y.target as f32) as f64;
+                let (c, r) = ((m.sel % g.cols) as f64, (m.sel / g.cols) as f64);
                 if self.motion() {
+                    // the highlight glides to the card moved to (Guard: scripts/test-switcher.sh § drive "the grid:
+                    // …the highlight glides")
                     self.grid_y.target = to;
-                } else if to != self.grid_y.target {
+                    self.ring_c.target = c;
+                    self.ring_r.target = r;
+                } else {
+                    // motion off: the highlight is on the card moved to at once
+                    self.ring_c.snap(c);
+                    self.ring_r.snap(r);
+                }
+                if !self.motion() && to != self.grid_y.target {
                     // motion off: no glide; the grid cross-fades to where it now stands
                     self.grid_y.snap(to);
                     self.swap_at = Some(now);
@@ -666,6 +756,8 @@ impl App {
                 json!({
                     "index": m.sel, "title": m.picked().map(|i| i.title.clone()),
                     "mode": m.playlists[m.pl].mode, "view": view_name(m.view),
+                    // where the grid scrolls to (rows; a fraction: the next row cut at the screen's edge)
+                    "scroll": (self.grid_y.target * 100.0).round() / 100.0,
                 }),
             );
         }
@@ -869,7 +961,14 @@ impl App {
         let gl = &self.gfx.gl;
         self.r.begin_window(gl, bw, bh);
         self.dirty = false;
-        for spring in [&mut self.pos, &mut self.grid_y, &mut self.tab_x] {
+        self.dt = dt;
+        for spring in [
+            &mut self.pos,
+            &mut self.grid_y,
+            &mut self.tab_x,
+            &mut self.ring_c,
+            &mut self.ring_r,
+        ] {
             if motion_on(self.reduce_motion, self.look.as_ref()) {
                 spring.step(dt);
             } else {
@@ -896,22 +995,44 @@ impl App {
             let vis = (if entrance { ease_out(open_p) } else { open_p } * close_p) as f32;
             let s = g.s;
 
-            // the desktop, blurred, under the theme's darkest colour
-            let dim_a = if look.translucent { 0.58 } else { 0.86 };
-            let blurred = match &self.capture {
-                Capture::Done { tex, y_invert, at } => {
-                    let fade = if motion { anim::PREVIEW_FADE_MS } else { anim::FADE_MS };
-                    Some((tex, *y_invert, progress(now, *at, fade) as f32))
+            // the background (Settings → "Quick switcher background"): after a live change the old one fades out under
+            // the new
+            self.want_wallpaper();
+            self.reblur(&look);
+            let gl = &self.gfx.gl;
+            let bg = &look.background;
+            let mut layers = Vec::with_capacity(2);
+            if let Some((old, at)) = &self.bg_from {
+                let k = progress(now, *at, if motion { anim::SWAP_MS } else { anim::FADE_MS }) as f32;
+                if k < 1.0 {
+                    layers.push((old.as_str(), 1.0));
                 }
+                layers.push((bg.mode.as_str(), k));
+            } else {
+                layers.push((bg.mode.as_str(), 1.0));
+            }
+            let mut drawn = (String::new(), "", 0.0);
+            for (mode, opacity) in layers {
+                let (tex, tex_a, dim_a, shows) = backdrop_layer(mode, &look, &self.capture, &self.wall, now, motion);
+                self.r
+                    .backdrop(gl, tex, tex_a * vis, pm(hex(&t.bg_crust), dim_a * vis), opacity);
+                drawn = (mode.to_string(), shows, dim_a);
+            }
+            // what the backdrop shows once it changes: the test reads a live change by it (Guard:
+            // scripts/test-switcher.sh § drive "the background")
+            let sigma = match &self.capture {
+                Capture::Done { sigma, .. } => Some(*sigma),
                 _ => None,
             };
-            let blur_a = blurred.map(|b| b.2).unwrap_or(0.0) * vis;
-            self.r.backdrop(
-                gl,
-                blurred.map(|b| (b.0, b.1)),
-                blur_a,
-                pm(hex(&t.bg_crust), dim_a * vis),
-            );
+            let key = format!("{} {} {:.2} {sigma:?}", drawn.0, drawn.1, drawn.2);
+            if key != self.bg_traced {
+                let r2 = |v: f32| (v * 100.0).round() / 100.0;
+                self.trace(
+                    "backdrop",
+                    json!({ "mode": drawn.0, "shows": drawn.1, "dim": r2(drawn.2), "sigma": sigma }),
+                );
+                self.bg_traced = key;
+            }
 
             let accent = hex(&t.accent);
             let text_c = hex(&t.text_color);
@@ -924,7 +1045,19 @@ impl App {
             let shadow_c = hex(&t.bg_crust);
             let fill_a = if look.translucent { 0.65 } else { 1.0 };
             let (cw, ch) = g.card();
-            self.tiles.set_size(gl, cw as u32, ch as u32);
+            // the previews at the size they show at: the strip's centre card, or in the grid (once the strip's other
+            // cores have closed: one target made again, not seven) the picked card grown, never a larger one shrunk
+            let in_grid = self.model.as_ref().is_some_and(|m| m.view == View::Grid);
+            let size = if !in_grid {
+                (cw as u32, ch as u32)
+            } else if grid_in >= 1.0 && self.tiles.count() <= 1 {
+                let gr = g.grid();
+                let k = 1.0 + anim::PICK_SCALE;
+                ((gr.card_w * k).round() as u32, (gr.card_h * k).round() as u32)
+            } else {
+                self.tiles.size()
+            };
+            self.tiles.set_size(gl, size.0, size.1);
             let swap = self
                 .swap_at
                 .map(|t| progress(now, t, if motion { anim::SWAP_MS } else { anim::FADE_MS }) as f32)
@@ -977,6 +1110,21 @@ impl App {
                         r.y += rise + if motion { grid_in * 24.0 * s } else { 0.0 };
                         let centre = d.abs() < 0.5;
                         let hovered = current && self.hover == Some(i) && !centre;
+                        // a hovered card lifts and glows as a Library card does
+                        let (_, hl, hg) = if current {
+                            self.lifts
+                                .entry(item)
+                                .or_insert_with(grid::Lift::new)
+                                .step(false, hovered, now, self.dt, motion)
+                        } else {
+                            (0.0, 0.0, 0.0)
+                        };
+                        r.y -= anim::LIFT_PX * s * hl;
+                        let hover_edge = if look.glows {
+                            pm(accent, 0.55)
+                        } else {
+                            pm(surface2, 1.0)
+                        };
                         let tile = self.tiles.get(item);
                         let tex = tile
                             .and_then(|t| t.target.as_ref())
@@ -996,21 +1144,26 @@ impl App {
                             radius: 14.0 * s * (r.w / cw).max(0.5),
                             fill: pm(surface0, 1.0),
                             tex_a,
-                            dim: (slot.depth * 0.2).min(0.6) * if hovered { 0.4 } else { 1.0 },
+                            dim: (slot.depth * 0.2).min(0.6) * grid::mix(1.0, 0.4, hg),
                             border_w: if centre { 2.0 * s } else { 1.0 * s },
                             border: if centre {
                                 pm(accent, 0.95)
-                            } else if hovered {
-                                pm(surface2, 1.0)
                             } else {
-                                pm(surface1, 0.9)
+                                grid::mix4(pm(surface1, 0.9), hover_edge, hg)
                             },
-                            glow: if glows { pm(accent, 0.42) } else { [0.0; 4] },
-                            glow_r: if glows { 26.0 * s } else { 0.0 },
+                            glow: if glows {
+                                pm(accent, 0.42)
+                            } else if look.glows {
+                                pm(accent, 0.35 * hg)
+                            } else {
+                                [0.0; 4]
+                            },
+                            glow_r: if glows { 26.0 * s } else { 22.0 * s },
                             shadow_a: 0.45,
                             shadow_r: 26.0 * s,
                             shadow_y: 10.0 * s,
                             opacity: card_a * slot.alpha * pass_a * strip_in,
+                            hollow: false,
                         };
                         self.r.card(gl, &card, tex.map(|t| &t.tex));
                         if current && place <= REACH + 1.0 {
@@ -1299,8 +1452,11 @@ impl App {
                 want.iter().any(|(i, f)| !f.is_empty() && self.tiles.get(*i).is_none()) || self.tiles.unstarted(&want);
         } else if showing {
             // the list failed to parse its look: plain dim
-            self.r.backdrop(gl, None, 0.0, pm([0.0, 0.0, 0.0, 1.0], 0.6));
+            self.r.backdrop(gl, None, 0.0, pm([0.0, 0.0, 0.0, 1.0], 0.6), 1.0);
         }
+
+        // a card that rests unpicked and unhovered needs no state
+        self.lifts.retain(|_, l| !l.resting(now));
 
         // the frame callback rides on the swap's commit
         let surface = self.layer.wl_surface().clone();
@@ -1341,6 +1497,39 @@ impl App {
                 json!({ "wall_ms": wall_ms(), "capture": self.capture_name(), "items": items }),
             );
             self.dirty = true; // the previews start opening on the next frame
+        }
+    }
+
+    /// The blur's sigma in buffer px: Settings' strength (CSS px) at the output's scale.
+    fn blur_sigma(&self) -> f32 {
+        let px = self.look.as_ref().map(|l| l.background.blur_px).unwrap_or(30.0);
+        px.clamp(1.0, 120.0) * self.scale.max(1) as f32
+    }
+
+    /// The desktop's copy blurred again when the blur's strength changed (live, while open). GL must be current.
+    fn reblur(&mut self, look: &Look) {
+        let sigma = self.blur_sigma();
+        if look.background.mode != "blur" {
+            return;
+        }
+        let gl = &self.gfx.gl;
+        if let Capture::Done {
+            tex, sigma: had, raw, ..
+        } = &mut self.capture
+            && *had != sigma
+            && let Ok(new) = self.r.blur(gl, raw, false, sigma)
+        {
+            delete_texture(gl, std::mem::replace(tex, new));
+            *had = sigma;
+        }
+    }
+
+    /// The wallpaper's picture asked for once the background wants it and the output is known.
+    fn want_wallpaper(&mut self) {
+        let wants = self.look.as_ref().is_some_and(|l| l.background.mode == "wallpaper");
+        if wants && matches!(self.wall, Wall::Unasked) && self.enter_at.is_some() {
+            self.wall = Wall::Asked;
+            crate::wallpaper::fetch(self.output_name.clone(), self.tx.clone());
         }
     }
 
@@ -1403,18 +1592,20 @@ impl App {
             let at = row * stride as usize;
             px.extend_from_slice(&bytes[at..at + row_len]);
         }
-        let src = texture_of(gl, w, h, glow::RGBA8, gl_format, gl_type, Some(&px));
-        let sigma = 30.0 * self.scale.max(1) as f32;
-        let res = self.r.blur(gl, &src, false, sigma);
-        delete_texture(gl, src);
+        let raw = texture_of(gl, w, h, glow::RGBA8, gl_format, gl_type, Some(&px));
+        let sigma = self.blur_sigma();
+        let res = self.r.blur(gl, &raw, false, sigma);
         self.capture = match res {
             Ok(tex) => Capture::Done {
                 tex,
+                sigma,
+                raw,
                 y_invert,
                 at: self.now(),
             },
             Err(e) => {
                 eprintln!("liascape-switcher: the desktop's blur: {e}");
+                delete_texture(gl, raw);
                 Capture::Failed
             }
         };
@@ -1441,6 +1632,40 @@ pub fn upload_format(f: wl_shm::Format) -> Option<(usize, u32, u32)> {
 }
 
 /// The wall clock in ms, for the trace's open times (compared with the test's own clock).
+/// One background `mode`'s layer: its picture (and whether it is upside down), the picture's and the dim's amounts, and
+/// what it shows (for the trace). Blur: the desktop's copy blurred under the theme's darkest colour. Dim: no picture
+/// at all, the dim alone at Settings' amount, so the compositor shows the desktop itself through it, live. Wallpaper:
+/// the wallpaper's picture fading in over the blur's dim, which it then replaces; the blur's dim alone while it
+/// comes and when it can't. Without a desktop copy (KDE, GNOME) blur is its dim alone.
+/// Guard: scripts/test-switcher.sh § drive "the background"
+fn backdrop_layer<'a>(
+    mode: &str,
+    look: &Look,
+    capture: &'a Capture,
+    wall: &'a Wall,
+    now: f64,
+    motion: bool,
+) -> (Option<(&'a Texture, bool)>, f32, f32, &'static str) {
+    let fade = if motion { anim::PREVIEW_FADE_MS } else { anim::FADE_MS };
+    let dim_a = if look.translucent { 0.58 } else { 0.86 };
+    match mode {
+        "dim" => (None, 0.0, (look.background.dim / 100.0).clamp(0.0, 0.9), "desktop"),
+        "wallpaper" => match wall {
+            Wall::Done { tex, at } => {
+                let k = progress(now, *at, fade) as f32;
+                (Some((tex, false)), k, dim_a * (1.0 - k), "wallpaper")
+            }
+            _ => (None, 0.0, dim_a, "dim"),
+        },
+        _ => match capture {
+            Capture::Done { tex, y_invert, at, .. } => {
+                (Some((tex, *y_invert)), progress(now, *at, fade) as f32, dim_a, "blur")
+            }
+            _ => (None, 0.0, dim_a, "dim"),
+        },
+    }
+}
+
 fn wall_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1516,6 +1741,42 @@ pub fn card_rise(k: f32, close_p: f32, s: f32, motion: bool) -> f32 {
 #[cfg(test)]
 mod motion_tests {
     use super::*;
+
+    #[test]
+    fn every_background_has_its_fallback_without_a_desktop_copy() {
+        // KDE and GNOME have no screencopy; a player that can't capture leaves the wallpaper unshown
+        let mut look = crate::data::parse(include_str!("testdata/listing.json")).unwrap().look;
+        look.translucent = false;
+        let layer = |look: &Look, mode: &str, wall: &Wall| {
+            let (tex, tex_a, dim, shows) = backdrop_layer(mode, look, &Capture::Unavailable, wall, 1000.0, true);
+            (tex.is_some(), tex_a, dim, shows)
+        };
+        assert_eq!(
+            layer(&look, "blur", &Wall::Unasked),
+            (false, 0.0, 0.86, "dim"),
+            "blur: the dim alone"
+        );
+        look.background.dim = 40.0;
+        assert_eq!(
+            layer(&look, "dim", &Wall::Unasked),
+            (false, 0.0, 0.4, "desktop"),
+            "dim needs no copy at all"
+        );
+        look.background.dim = 100.0;
+        assert_eq!(layer(&look, "dim", &Wall::Unasked).2, 0.9, "never a full black");
+        assert_eq!(
+            layer(&look, "wallpaper", &Wall::Failed),
+            (false, 0.0, 0.86, "dim"),
+            "no picture: the blur's dim"
+        );
+        assert_eq!(layer(&look, "wallpaper", &Wall::Asked).3, "dim", "…and while it comes");
+        look.translucent = true;
+        assert_eq!(
+            layer(&look, "nonsense", &Wall::Unasked).2,
+            0.58,
+            "an unknown mode is blur, translucency's dim"
+        );
+    }
 
     #[test]
     fn the_close_only_fades_once_motion_went_off_after_the_open() {

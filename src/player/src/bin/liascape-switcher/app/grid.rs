@@ -4,13 +4,15 @@
 
 use std::collections::HashSet;
 
-use crate::anim::{self, ease_out, progress, spring_soft_at};
+use crate::anim::{self, Spring, Tween, ease_out, progress, spring_soft_at};
 use crate::data::Look;
 use crate::layout::Rect;
 use crate::model::{Tab, View};
 use crate::render::{Card, delete_texture, hex, pm};
 use crate::stills::Pic;
 use crate::text::Weight;
+
+use serde_json::json;
 
 use super::{App, Slot};
 
@@ -19,6 +21,71 @@ use super::{App, Slot};
 const NEW_TITLES: usize = 6;
 /// Card titles kept laid out at most; past this the ones out of view go.
 const KEEP_TITLES: usize = 160;
+
+/// A card's own motion, as a Library card's: picked (its lift, its growth and the deeper shadow on the soft spring) and
+/// hovered (the lift over `anim::HOVER_MS`, the shadow and glow over `anim::SHADOW_MS`). Motion off nothing moves: the
+/// picked card is lifted at once (a state, as `.card.focused`), a hover only glows, fading in `anim::FADE_MS`.
+pub struct Lift {
+    pick: Spring,
+    hover: Tween,
+    glow: Tween,
+}
+
+impl Lift {
+    pub(super) fn new() -> Lift {
+        Lift {
+            pick: Spring::soft(0.0),
+            hover: Tween::new(0.0),
+            glow: Tween::new(0.0),
+        }
+    }
+
+    /// Head for picked / hovered; (picked, hover's lift, hover's glow) now.
+    pub(super) fn step(&mut self, picked: bool, hovered: bool, now: f64, dt: f64, motion: bool) -> (f32, f32, f32) {
+        let p = if picked { 1.0 } else { 0.0 };
+        let h = if hovered { 1.0 } else { 0.0 };
+        if motion {
+            self.pick.target = p;
+            self.pick.step(dt);
+            self.hover.set(h, now, anim::HOVER_MS);
+            self.glow.set(h, now, anim::SHADOW_MS);
+        } else {
+            self.pick.snap(p);
+            self.hover.set(0.0, now, 0.0);
+            self.glow.set(h, now, anim::FADE_MS);
+        }
+        (self.pick.x as f32, self.hover.at(now), self.glow.at(now))
+    }
+
+    /// Still moving: a frame is wanted.
+    pub(super) fn moving(&self, now: f64) -> bool {
+        !self.pick.settled() || !self.hover.done(now) || !self.glow.done(now)
+    }
+
+    /// At rest unpicked and unhovered: nothing to keep.
+    pub(super) fn resting(&self, now: f64) -> bool {
+        self.pick.settled()
+            && self.pick.target == 0.0
+            && self.hover.done(now)
+            && self.glow.done(now)
+            && self.hover.target() == 0.0
+            && self.glow.target() == 0.0
+    }
+}
+
+/// `a` to `b` by `k`.
+pub(super) fn mix(a: f32, b: f32, k: f32) -> f32 {
+    a + (b - a) * k
+}
+
+pub(super) fn mix4(a: [f32; 4], b: [f32; 4], k: f32) -> [f32; 4] {
+    [
+        mix(a[0], b[0], k),
+        mix(a[1], b[1], k),
+        mix(a[2], b[2], k),
+        mix(a[3], b[3], k),
+    ]
+}
 
 impl App {
     /// The grid, `amount` of the way in (the strip and the grid trading places), `vis` the switcher's own open / close
@@ -30,7 +97,11 @@ impl App {
         let motion = self.motion();
         let since = self.view_at.map(|t| now - t).unwrap_or(f64::INFINITY);
         let gl = &self.gfx.gl;
-        self.stills.set_size(gl, gr.card_w as u32, gr.card_h as u32);
+        // the stills at the card's own pixels (the output's scale in), grown as when picked: sharp at rest, and the rest
+        // a hair smaller than their picture, never enlarged
+        let k = 1.0 + anim::PICK_SCALE;
+        self.stills
+            .set_size(gl, (gr.card_w * k).round() as u32, (gr.card_h * k).round() as u32);
         let m = self.model.as_ref()?;
         let entering = m.view == View::Grid;
         let t = &look.theme;
@@ -130,6 +201,9 @@ impl App {
         let mut new_titles = NEW_TITLES;
         let mut focus = None;
         let radius = 12.0 * s;
+        let dt = self.dt;
+        // the picked card's rise, opacity and pick, for its highlight
+        let mut sel_at = None;
         for (shown, scroll, sel, pass_a, current) in passes {
             let (sel_row, sel_col) = (sel / gr.cols, sel % gr.cols);
             for i in gr.visible(scroll, shown.len()) {
@@ -161,9 +235,35 @@ impl App {
                 }
                 let picked = current && i == sel;
                 let hovered = current && !picked && self.hover == Some(i);
+                // the card picked lifts and grows on the soft spring, a hovered one lifts as a Library card does
+                let (pk, hl, hg) = if current {
+                    self.lifts
+                        .entry(item)
+                        .or_insert_with(Lift::new)
+                        .step(picked, hovered, now, dt, motion)
+                } else {
+                    (0.0, 0.0, 0.0)
+                };
+                let up = pk.max(hl);
+                let deep = pk.clamp(0.0, 1.0).max(hg);
+                let grow = 1.0 + anim::PICK_SCALE * pk;
+                let r = Rect {
+                    x: r.x - r.w * (grow - 1.0) * 0.5,
+                    y: r.y - r.h * (grow - 1.0) * 0.5 - anim::LIFT_PX * s * up,
+                    w: r.w * grow,
+                    h: r.h * grow,
+                };
+                if picked {
+                    sel_at = Some((rise, opacity, pk));
+                }
                 let still = self.stills.get(item);
                 let still_a = still.map(|st| progress(now, st.shown_at, fade) as f32).unwrap_or(0.0);
-                let glows = look.glows && picked;
+                // a hover's edge: the Library's glow ring (the accent at 55 %), or with glow off a lighter edge
+                let hover_edge = if look.glows {
+                    pm(accent, 0.55)
+                } else {
+                    pm(surface2, 1.0)
+                };
                 let card = Card {
                     x: r.x,
                     y: r.y,
@@ -172,27 +272,17 @@ impl App {
                     radius,
                     fill: pm(surface0, 1.0),
                     tex_a: still_a,
-                    dim: if picked {
-                        0.0
-                    } else if hovered {
-                        0.05
-                    } else {
-                        0.18
-                    },
-                    border_w: if picked { 2.0 * s } else { 1.0 * s },
-                    border: if picked {
-                        pm(accent, 0.95)
-                    } else if hovered {
-                        pm(surface2, 1.0)
-                    } else {
-                        pm(surface1, 0.9)
-                    },
-                    glow: if glows { pm(accent, 0.42) } else { [0.0; 4] },
-                    glow_r: if glows { 22.0 * s } else { 0.0 },
-                    shadow_a: 0.4,
-                    shadow_r: 20.0 * s,
-                    shadow_y: 8.0 * s,
+                    dim: mix(0.18, 0.05, hg) * (1.0 - pk.clamp(0.0, 1.0)),
+                    border_w: 1.0 * s,
+                    border: mix4(pm(surface1, 0.9), hover_edge, hg),
+                    glow: if look.glows { pm(accent, 0.35 * hg) } else { [0.0; 4] },
+                    glow_r: if look.glows { 22.0 * s } else { 0.0 },
+                    // the Library card's shadow: `0 1px 3px` (.4) at rest, `0 8px 24px` (.5) lifted
+                    shadow_a: mix(0.4, 0.5, deep),
+                    shadow_r: mix(3.0, 24.0, deep) * s,
+                    shadow_y: mix(1.0, 8.0, deep) * s,
                     opacity,
+                    hollow: false,
                 };
                 self.r.card(gl, &card, still.map(|st| &st.tex));
                 if picked {
@@ -260,12 +350,52 @@ impl App {
             }
         }
 
+        // the highlight: the accent ring and its glow, gliding from the card left to the card picked (motion on) and
+        // there lifted and grown as the card is (Guard: scripts/test-switcher.sh § drive "the grid: …the highlight
+        // glides")
+        if let Some((rise, opacity, pk)) = sel_at {
+            let at = Rect {
+                x: gr.left + self.ring_c.x as f32 * (gr.card_w + gr.gap),
+                y: gr.top + (self.ring_r.x as f32 - self.grid_y.x as f32) * gr.pitch_y() + rise,
+                w: gr.card_w,
+                h: gr.card_h,
+            };
+            let grow = 1.0 + anim::PICK_SCALE * pk;
+            let glows = look.glows;
+            let ring = Card {
+                border_w: 2.0 * s,
+                border: pm(accent, 0.95),
+                // `.card.focused`'s `0 0 26px -2px` accent glow
+                glow: if glows { pm(accent, 0.42) } else { [0.0; 4] },
+                glow_r: if glows { 26.0 * s } else { 0.0 },
+                opacity,
+                hollow: true,
+                ..Card::plain(
+                    at.x - at.w * (grow - 1.0) * 0.5,
+                    (at.y - at.h * (grow - 1.0) * 0.5 - anim::LIFT_PX * s * pk).round(),
+                    at.w * grow,
+                    at.h * grow,
+                    radius,
+                    [0.0; 4],
+                )
+            };
+            self.r.card(gl, &ring, None);
+            let (c, row) = (self.ring_c.x, self.ring_r.x);
+            if !self.ring_c.settled() || !self.ring_r.settled() {
+                self.trace(
+                    "ring",
+                    json!({ "c": (c * 100.0).round() / 100.0, "r": (row * 100.0).round() / 100.0 }),
+                );
+            }
+        }
         // nothing to show: say why where the cards would be
         if m.shown.is_empty() {
             let msg = match (m.query.trim().is_empty(), m.tab) {
                 (true, Tab::Library) => "Your library is empty: add wallpapers in Liascape first.".to_string(),
                 (true, Tab::Playlist) => format!("{} is empty.", m.playlist_label()),
-                (false, Tab::Library) => format!("Nothing in your library matches “{}”.", m.query.trim()),
+                (false, Tab::Library) => {
+                    format!("Nothing in your library matches “{}”.", m.query.trim())
+                }
                 (false, Tab::Playlist) => format!("Nothing in {} matches “{}”.", m.playlist_label(), m.query.trim()),
             };
             if let Some(l) = Self::label(

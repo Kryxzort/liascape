@@ -18,6 +18,7 @@ mod stills;
 mod test_tmp;
 mod text;
 mod tiles;
+mod wallpaper;
 mod wl;
 
 use std::io::Write;

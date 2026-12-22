@@ -89,6 +89,16 @@ public class AppSettings
     private string _settingsLevel = "standard";
     public static string Level(string? v) => v?.Trim().ToLowerInvariant() switch { "basic" => "basic", "advanced" => "advanced", "expert" => "expert", _ => "standard" };
     public bool LiveWallpaperBehindAllTabs { get; set; } = false;    // UI: play the wallpaper behind Browse/Library too
+    // UI: "Quick switcher background": blur (the desktop blurred, `SwitcherBlurPx` the blur's sigma in CSS px), dim (the
+    // desktop sharp under `SwitcherDim` % of the theme's darkest colour) or wallpaper (the playing wallpaper's own picture).
+    // The switcher reads them through `switcher-list`'s look, live while open (Web/SwitcherOps.cs). Clamped here: a bad
+    // value from the file is the nearest good one.
+    public string SwitcherBackground { get => _switcherBackground; set => _switcherBackground = value?.Trim().ToLowerInvariant() is "dim" or "wallpaper" ? value.Trim().ToLowerInvariant() : "blur"; }
+    private string _switcherBackground = "blur";
+    public int SwitcherBlurPx { get => _switcherBlurPx; set => _switcherBlurPx = Math.Clamp(value, 4, 60); }
+    private int _switcherBlurPx = 30;
+    public int SwitcherDim { get => _switcherDim; set => _switcherDim = Math.Clamp(value, 0, 90); }
+    private int _switcherDim = 60;
     public bool DebugMode { get; set; } = false;             // UI: enable the liascapeDbg bridge + metrics
     public bool DebugOverlay { get; set; } = true;           // UI: show the on-screen debug HUD (when DebugMode on)
     public bool StayPausedWhenSwitching { get; set; } = false;     // next/prev/random while paused: false = resume and switch, true = stay paused (the transition plays on the still frames)

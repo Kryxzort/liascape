@@ -12,7 +12,8 @@ a compositor keybind. Why it is its own small client: `docs/decisions.md` § "Op
 layer-shell client". Guard for everything below: `scripts/test-switcher.sh`.
 
 ## What it shows and does
-- Ask the CLI for everything, never a state file or the API directly: `$LIASCAPE_BACKEND switcher-list` at every open
+- Ask the CLI for everything, never a state file or the API directly (the player's own socket only for its
+  `capture`, `wallpaper.rs`): `$LIASCAPE_BACKEND switcher-list` at every open
   (the list, the search corpus `library`, the playlists, the look) and `switcher-pick <path> [<playlist>]` on Enter
   (`data.rs`). Both work with the app closed; the pick goes through a running backend when there is one
   (`ActionForward.TryPost`).
@@ -49,13 +50,22 @@ layer-shell client". Guard for everything below: `scripts/test-switcher.sh`.
   over the desktop. Keep the layer `Overlay`, all edges anchored, exclusive zone −1, keyboard `Exclusive`, no output
   named (the compositor's focused one), namespace `liascape-switcher`.
 - Copy the desktop once (wlr-screencopy, shm) after the surface's first, fully transparent frame lands on its output,
-  then blur it on the GPU; take every shm format a compositor offers for it (`app.rs` `upload_format`: 24-bit on
-  wlroots' headless outputs, 10-bit on a 10-bit monitor); open on the dim alone when the compositor has no screencopy or
-  the copy takes longer than `CAPTURE_WAIT_MS` (a later copy could hold the switcher's own dim).
+  then blur it on the GPU, keeping the copy to blur again when the strength changes; take every shm format a compositor
+  offers for it (`app.rs` `upload_format`: 24-bit on wlroots' headless outputs, 10-bit on a 10-bit monitor); open on the
+  dim alone when the compositor has no screencopy or the copy takes longer than `CAPTURE_WAIT_MS` (a later copy could
+  hold the switcher's own dim).
+- Draw the background `look.background` names (Settings → "Quick switcher background", `app.rs` `backdrop_layer`):
+  blur (the copy at `blurPx` × the scale, under the theme's dim), dim (no picture: the dim alone at its amount, so the
+  compositor shows the live desktop through it, KDE too) or wallpaper (the player's `capture` of the switcher's output,
+  else of its first, asked over the player's socket off the loop, `wallpaper.rs`: a screencopy holds the windows; the
+  blur's dim while it comes or when no player answers). A live change cross-fades the old mode out (`SWAP_MS`,
+  `FADE_MS` with motion off).
 - Follow the app's look from `switcher-list`'s `look`, live (settings.json watched while open): the theme's colours,
   glow on/off, motion (the carousel's `--spring-soft` glide and staggered rise, the grid's rise staggered from the
-  picked card, its row scroll and the tabs' underline gliding, the search box gliding between the strip and the grid;
-  off: only `FADE_MS` opacity fades),
+  picked card, its row scroll and the tabs' underline gliding, the search box gliding between the strip and the grid,
+  the grid's highlight gliding to the card moved to while that card lifts and grows on the same spring, a hovered card
+  lifting and glowing as a Library card does: `anim::LIFT_PX`, `HOVER_MS`, `SHADOW_MS`, `app/grid.rs` `Lift`;
+  off: only `FADE_MS` opacity fades, the highlight and the picked card's lift at once),
   or the desktop's reduce-motion (`desktop_motion.rs`: the settings portal's `enable-animations`, else KDE's
   `AnimationDurationFactor` 0, the user's `kdeglobals` over the `XDG_CONFIG_DIRS` ones; read once at start off the loop,
   bounded to 250 ms, no answer = motion),
@@ -71,12 +81,17 @@ layer-shell client". Guard for everything below: `scripts/test-switcher.sh`.
   waits on a core's start or a shader compile; a core whose card went before it came goes to the reaper without a
   render context (`Tiles::pump`). A core whose card isn't wanted (scrolled past, hidden by a search) never asks for
   a frame: neither to start it (`Tiles::unstarted`) nor for its pictures (`Tiles::pump`).
-- Show the grid's cards from their stills (`stills.rs`: a JPEG or PNG decoded and scaled to cover the card on two
-  worker threads, uploaded as a plain texture, all of them under `BUDGET_BYTES`), never a core per card. A card with no
+- Show the grid's cards from their stills (`stills.rs`: a JPEG or PNG decoded and scaled to cover the card, at its own
+  buffer px grown by `anim::PICK_SCALE`, on two worker threads, uploaded as a plain texture, all of them under
+  `BUDGET_BYTES`), never a core per card; a still smaller than its card gives way to the item's video's frame
+  (`stills.rs` `pick`: the listing's `frame` when made, else `switcher-still <video> <width>` at `frame_width`), never a
+  small picture enlarged. The picked card's live preview renders at that size once the strip's other cores are gone. A card with no
   JPEG or PNG (only a GIF, a WebP or a video) shows a first frame from the Library's own `/still` cache: the listing's
   `card` when one is made, else its `frameOf`, which the same workers hand to `$LIASCAPE_BACKEND switcher-still`
   (ffmpeg, never on the loop, never a listing waiting on it). Only the picked card plays live (`tiles.rs`), and once
-  the grid is in the strip's other cores close, one a frame (`Tiles::close_unwanted`). Ask only for the cards in view and the rows beside them, the picked card's first; lay
+  the grid is in the strip's other cores close, one a frame (`Tiles::close_unwanted`). Run the grid's rows to the
+  screen's bottom, its last one cut there (no fade), and scroll by just enough (a fraction of a row) to show the picked
+  row whole (`layout.rs` `Grid::follow`). Ask only for the cards in view and the rows beside them, the picked card's first; lay
   out at most `NEW_TITLES` new card titles a frame (`src/player/src/bin/liascape-switcher/app/grid.rs`), so the
   grid shows within a frame of Down.
 - Map font files (`text.rs` `map`), never read one whole: a fallback face (a 20-40 MB CJK font) loads on the loop the
@@ -93,5 +108,7 @@ layer-shell client". Guard for everything below: `scripts/test-switcher.sh`.
 - `LIASCAPE_SWITCHER_TRACE=1` prints one JSON line per event on stderr (`shown` with `wall_ms`, `selected`, `query`,
   `view` (the view, tab, playlist, columns, titles, marks), `grid_shown` with `wall_ms`, `frame` (with its `cores`
   and `stills`, and the previews' cost on the loop by part, `tiles.rs` `Cost`: `pump_ms`, `render_ms`, `first_ms`,
-  `free_ms`, `target_ms`), `still` (a grid card's picture uploaded, its `title`), `pick`, `picked`, `look`, `close`); the test drives and times the switcher by them. Rename one only
+  `free_ms`, `target_ms`), `still` (a grid card's picture uploaded: its `title`, size `w` `h`, `file`, `src_w` `src_h`),
+  `selected` (with the grid's `scroll`), `ring` (the grid's highlight while it glides), `backdrop` (the background's
+  `mode`, what it `shows`, `dim`, `sigma`), `pick`, `picked`, `look`, `close`); the test drives and times the switcher by them. Rename one only
   with the test.

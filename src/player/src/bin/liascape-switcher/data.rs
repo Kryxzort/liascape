@@ -18,9 +18,13 @@ pub struct Preview {
     /// The grid card's picture: a JPEG or a PNG (the still, or a first frame the Library's cache holds).
     #[serde(default)]
     pub card: Option<String>,
-    /// Without a `card`: the GIF, WebP or video whose first frame `first_frame` makes for it.
+    /// What `first_frame` makes a picture of: without a `card`, the GIF, WebP or video; with one, the item's video, for a
+    /// card the still is too small for.
     #[serde(default)]
     pub frame_of: Option<String>,
+    /// `frame_of`'s frame the Library's cache already holds (at `stills::FRAME_W`), when it is a video.
+    #[serde(default)]
+    pub frame: Option<String>,
 }
 
 impl Preview {
@@ -71,6 +75,32 @@ pub struct Look {
     pub glows: bool,
     pub motion: bool,
     pub translucent: bool,
+    /// Settings → "Quick switcher background".
+    #[serde(default)]
+    pub background: Background,
+}
+
+/// What shows behind the switcher (`AppSettings.SwitcherBackground`, `SwitcherBlurPx`, `SwitcherDim`).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Background {
+    /// `blur` (the desktop blurred under the theme's dim), `dim` (the desktop sharp under `dim`) or `wallpaper` (the
+    /// playing wallpaper's own picture).
+    pub mode: String,
+    /// The blur's strength: its gaussian's sigma in CSS px.
+    pub blur_px: f32,
+    /// The dim's amount in `dim` mode, 0-100.
+    pub dim: f32,
+}
+
+impl Default for Background {
+    fn default() -> Background {
+        Background {
+            mode: "blur".into(),
+            blur_px: 30.0,
+            dim: 60.0,
+        }
+    }
 }
 
 /// One of what Ctrl+Tab steps through: the bar (or the library) first, then each saved playlist.
@@ -177,10 +207,11 @@ pub fn parse(json: &str) -> Result<Listing, String> {
     Ok(l)
 }
 
-/// A first frame of `file` (a GIF, a WebP, a video) for a grid card, made by the CLI in the Library's own cache: the
-/// JPEG's path. Blocks for an ffmpeg run: only a stills worker calls it (`stills.rs`), never the loop.
-pub fn first_frame(file: &str) -> Result<String, String> {
-    let (ok, out, err) = run(&["switcher-still", file], Duration::from_secs(30))?;
+/// A first frame of `file` (a GIF, a WebP, a video) for a grid card, `width` px wide at most, made by the CLI in the
+/// Library's own cache: the JPEG's path. Blocks for an ffmpeg run: only a stills worker calls it (`stills.rs`), never the loop.
+pub fn first_frame(file: &str, width: u32) -> Result<String, String> {
+    let w = width.to_string();
+    let (ok, out, err) = run(&["switcher-still", file, &w], Duration::from_secs(30))?;
     let jpg = out.trim();
     if !ok || jpg.is_empty() {
         return Err(format!("liascape-backend switcher-still failed: {}", err.trim()));

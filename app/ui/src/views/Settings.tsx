@@ -925,6 +925,15 @@ export const Settings = memo(function Settings() {
           <input type="checkbox" checked={g("gifPreviewsAsVideo", false)} onChange={(e) => set("gifPreviewsAsVideo", e.target.checked)} /></Row>
         </div>
         <Row label="Wallpaper behind every tab" hint="shows the live wallpaper behind Browse and Library too" rk="liveWallpaperBehindAllTabs"><input type="checkbox" checked={g("liveWallpaperBehindAllTabs", false)} onChange={(e) => set("liveWallpaperBehindAllTabs", e.target.checked)} /></Row>
+        {/* the quick switcher's backdrop (`liascape switcher`, applied live while it is open); both sliders stay, each
+            disabled while its mode isn't picked, so nothing appears or leaves as the choice changes */}
+        <Row label="Quick switcher background" hint="what shows behind the quick switcher: your desktop blurred, your desktop dimmed, or the playing wallpaper on its own" rk="switcherBackground">
+          <Segmented<string> label="Quick switcher background" value={g<string>("switcherBackground", "blur")} onChange={(v) => set("switcherBackground", v)}
+            options={[{ value: "blur", label: "Blur" }, { value: "dim", label: "Dim" }, { value: "wallpaper", label: "Wallpaper" }]} /></Row>
+        <Row label="Switcher blur" hint={`${g("switcherBlurPx", 30)} px`} disabled={g<string>("switcherBackground", "blur") !== "blur"} rk="switcherBlurPx">
+          <input type="range" min={4} max={60} value={g("switcherBlurPx", 30)} disabled={g<string>("switcherBackground", "blur") !== "blur"} onChange={(e) => set("switcherBlurPx", +e.target.value)} /></Row>
+        <Row label="Switcher dim" hint={`${g("switcherDim", 60)}%`} disabled={g<string>("switcherBackground", "blur") !== "dim"} rk="switcherDim">
+          <input type="range" min={0} max={90} value={g("switcherDim", 60)} disabled={g<string>("switcherBackground", "blur") !== "dim"} onChange={(e) => set("switcherDim", +e.target.value)} /></Row>
       </Section>
       </CardPreview>
 

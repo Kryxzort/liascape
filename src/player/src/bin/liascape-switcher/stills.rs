@@ -15,20 +15,50 @@ use crate::app::Msg;
 use crate::data::Preview;
 use crate::render::{Texture, delete_texture, texture};
 
-/// What a card's picture comes from.
+/// What a card's picture comes from: the listing's `card`, `frame_of` and `frame` (`data::Preview`).
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Pic<'a> {
-    /// A JPEG or a PNG, decoded as it is.
-    Still(&'a str),
-    /// A GIF, a WebP or a video: its first frame, made first.
-    FrameOf(&'a str),
+pub struct Pic<'a> {
+    /// A JPEG or a PNG, decoded as it is: the item's still, or a frame the Library's cache made.
+    pub card: Option<&'a str>,
+    /// A GIF, a WebP or a video whose first frame is made (`data::first_frame`) when there is no `card`, or when the card
+    /// is smaller than the grid card (then always a video: its frame is sharper than a small preview).
+    pub frame_of: Option<&'a str>,
+    /// `frame_of`'s frame the cache already holds, at `FRAME_W`.
+    pub frame: Option<&'a str>,
 }
 
 impl<'a> Pic<'a> {
-    /// A card's picture: its JPEG or PNG, else a first frame of what it has. Guard: tests::a_card_without_a_jpeg_*
+    /// A card's picture, or none (the card keeps its fill). Guard: tests::a_card_without_a_jpeg_*
     pub fn of(p: &'a Preview) -> Option<Pic<'a>> {
-        p.card.as_deref().map(Pic::Still).or(p.frame_of.as_deref().map(Pic::FrameOf))
+        let pic = Pic {
+            card: p.card.as_deref(),
+            frame_of: p.frame_of.as_deref(),
+            frame: p.frame.as_deref(),
+        };
+        (pic.card.is_some() || pic.frame_of.is_some()).then_some(pic)
     }
+}
+
+/// The width the Library's card stills are made at (`PreviewBackfill.CARD_STILL_W`): a frame for a grid card this wide
+/// or narrower is the Library's own.
+pub const FRAME_W: u32 = 640;
+
+/// The width to make a frame at for a card `w` px wide: the Library's own up to `FRAME_W`, else `w` rounded up to a
+/// 160 px step (a few sizes cached, not one per screen). Guard: tests::a_frame_is_asked_at_the_cards_width
+pub fn frame_width(w: u32) -> u32 {
+    w.div_ceil(160).saturating_mul(160).clamp(FRAME_W, 3840)
+}
+
+/// Whether a `size` picture covers a `w`×`h` card without being enlarged (cropped to the card's aspect, as `cover` does).
+pub fn covers(size: (u32, u32), w: u32, h: u32) -> bool {
+    size.0 + 2 >= w && size.1 + 2 >= h
+}
+
+/// A card's picture as decoded: its pixels at the card's size, the file and that file's own size.
+pub struct Decoded {
+    pub px: Vec<u8>,
+    pub file: String,
+    pub src: (u32, u32),
 }
 
 /// The still textures' memory at most (RGBA8 at the grid card's size: about 180 KB a card on a 1080p screen, 260 such
@@ -45,9 +75,17 @@ pub struct Still {
     used: u64,
 }
 
+/// A queued card's picture: `Pic`'s, owned.
+#[derive(Debug, Clone)]
+struct Want {
+    card: Option<String>,
+    frame_of: Option<String>,
+    frame: Option<String>,
+}
+
 struct Queue {
     /// What the workers decode next, the nearest the picked card first.
-    want: VecDeque<(usize, String, bool)>,
+    want: VecDeque<(usize, Want)>,
     size: (u32, u32),
 }
 
@@ -142,18 +180,23 @@ impl Stills {
         let (lock, cv) = &*self.queue;
         let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
         // what the queue still held is decided again: asked for anew below if it is still wanted
-        for (i, _, _) in &q.want {
+        for (i, _) in &q.want {
             self.asked.remove(i);
         }
+        let own = |s: Option<&str>| s.map(str::to_string);
         q.want = wanted
             .iter()
             .filter(|(i, _)| !self.done.contains_key(i) && !self.failed.contains(i) && !self.asked.contains(i))
-            .map(|&(i, pic)| match pic {
-                Pic::Still(f) => (i, f.to_string(), false),
-                Pic::FrameOf(f) => (i, f.to_string(), true),
+            .map(|&(i, pic)| {
+                let w = Want {
+                    card: own(pic.card),
+                    frame_of: own(pic.frame_of),
+                    frame: own(pic.frame),
+                };
+                (i, w)
             })
             .collect();
-        for (i, _, _) in &q.want {
+        for (i, _) in &q.want {
             self.asked.insert(*i);
         }
         q.size = self.size;
@@ -167,7 +210,7 @@ impl Stills {
         gl: &glow::Context,
         item: usize,
         size: (u32, u32),
-        px: Result<Vec<u8>, String>,
+        px: &Result<Decoded, String>,
         now: f64,
     ) -> bool {
         self.asked.remove(&item);
@@ -175,7 +218,7 @@ impl Stills {
             return false;
         }
         let px = match px {
-            Ok(px) if px.len() == size.0 as usize * size.1 as usize * 4 => px,
+            Ok(d) if d.px.len() == size.0 as usize * size.1 as usize * 4 => &d.px,
             _ => {
                 self.failed.insert(item);
                 return false;
@@ -192,7 +235,7 @@ impl Stills {
                 delete_texture(gl, s.tex);
             }
         }
-        let tex = texture(gl, size.0, size.1, glow::RGBA8, glow::RGBA, Some(&px));
+        let tex = texture(gl, size.0, size.1, glow::RGBA8, glow::RGBA, Some(px));
         self.done.insert(
             item,
             Still {
@@ -209,24 +252,79 @@ fn cap(size: (u32, u32)) -> usize {
     (BUDGET_BYTES / (size.0 as usize * size.1 as usize * 4).max(1)).max(1)
 }
 
-/// A worker: the queue's first file, decoded and scaled, back to the loop; it sleeps while the queue is empty.
+/// A worker: the queue's first card, its picture made (`pick`), back to the loop; it sleeps while the queue is empty.
 fn work(queue: &(Mutex<Queue>, Condvar), tx: &Sender<Msg>) {
     loop {
-        let (item, file, frame, size) = {
+        let (item, want, size) = {
             let (lock, cv) = queue;
             let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
             loop {
-                if let Some((i, f, frame)) = q.want.pop_front() {
-                    break (i, f, frame, q.size);
+                if let Some((i, w)) = q.want.pop_front() {
+                    break (i, w, q.size);
                 }
                 q = cv.wait(q).unwrap_or_else(|e| e.into_inner());
             }
         };
-        let file = if frame { crate::data::first_frame(&file) } else { Ok(file) };
-        let px = file.and_then(|f| read(&f)).and_then(|b| decode_cover(&b, size.0, size.1));
+        let px = pick(&want, size, &|f| crate::data::first_frame(f, frame_width(size.0))).and_then(|(file, bytes)| {
+            let src = picture_size(&bytes)?;
+            let px = decode_cover(&bytes, size.0, size.1)?;
+            Ok(Decoded { px, file, src })
+        });
         if tx.send(Msg::Still { item, size, px }).is_err() {
             return;
         }
+    }
+}
+
+/// The picture for a `size` card, as the Library would show it but never enlarged when a sharper one can be had: the
+/// card's own JPEG or PNG when it covers the card, else the video's frame (the one made at `FRAME_W` when it covers,
+/// else one made at the card's width, `frame`), else whatever there is. The file and its bytes.
+/// Guard: tests::a_small_still_gives_way_to_the_videos_frame, scripts/test-switcher.sh § drive "the grid: … sharp"
+fn pick(
+    w: &Want,
+    size: (u32, u32),
+    frame: &dyn Fn(&str) -> Result<String, String>,
+) -> Result<(String, Vec<u8>), String> {
+    let load = |f: &str| read(f).map(|b| (f.to_string(), b));
+    let fits = |b: &(String, Vec<u8>)| picture_size(&b.1).is_ok_and(|s| covers(s, size.0, size.1));
+    let card = w.card.as_deref().map(load).transpose().ok().flatten();
+    if let Some(c) = card.as_ref().filter(|c| fits(c)) {
+        return Ok(c.clone());
+    }
+    let Some(src) = w.frame_of.as_deref() else {
+        return card.ok_or_else(|| "no picture".into());
+    };
+    let made = w.frame.as_deref().and_then(|f| load(f).ok());
+    if let Some(f) = made.as_ref().filter(|f| fits(f)) {
+        return Ok(f.clone());
+    }
+    // the frame at the Library's width is made and the card asks no wider: a new one would be the same (a source
+    // smaller than the card), so the larger of the two, with no CLI run an open
+    let width = |b: &Option<(String, Vec<u8>)>| b.as_ref().and_then(|b| picture_size(&b.1).ok()).map_or(0, |s| s.0);
+    if made.is_some() && frame_width(size.0) <= FRAME_W {
+        return if width(&made) >= width(&card) { made } else { card }.ok_or_else(|| "no picture".into());
+    }
+    match frame(src).and_then(|f| load(&f)) {
+        Ok(f) => Ok(f),
+        Err(e) => card.ok_or(e),
+    }
+}
+
+/// A JPEG's or a PNG's size from its header.
+fn picture_size(bytes: &[u8]) -> Result<(u32, u32), String> {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+        let r = png::Decoder::new(std::io::Cursor::new(bytes))
+            .read_info()
+            .map_err(|e| e.to_string())?;
+        let i = r.info();
+        Ok((i.width, i.height))
+    } else if bytes.starts_with(&[0xFF, 0xD8]) {
+        let mut d = jpeg_decoder::Decoder::new(bytes);
+        d.read_info().map_err(|e| e.to_string())?;
+        let i = d.info().ok_or("a JPEG without its header")?;
+        Ok((i.width as u32, i.height as u32))
+    } else {
+        Err("not a JPEG or a PNG".into())
     }
 }
 
@@ -415,9 +513,104 @@ mod tests {
             frame_of: frame_of.map(String::from),
             ..Preview::default()
         };
-        assert_eq!(Pic::of(&p(Some("/a.jpg"), None)), Some(Pic::Still("/a.jpg")));
-        assert_eq!(Pic::of(&p(None, Some("/a.gif"))), Some(Pic::FrameOf("/a.gif")));
-        assert_eq!(Pic::of(&p(None, None)), None, "nothing to show: the card keeps its fill");
+        assert_eq!(Pic::of(&p(Some("/a.jpg"), None)).and_then(|p| p.card), Some("/a.jpg"));
+        assert_eq!(
+            Pic::of(&p(None, Some("/a.gif"))).and_then(|p| p.frame_of),
+            Some("/a.gif")
+        );
+        assert_eq!(
+            Pic::of(&p(None, None)),
+            None,
+            "nothing to show: the card keeps its fill"
+        );
+    }
+
+    #[test]
+    fn a_frame_is_asked_at_the_cards_width() {
+        assert_eq!(frame_width(279), FRAME_W, "the Library's own up to its width");
+        assert_eq!(frame_width(640), FRAME_W);
+        assert_eq!(frame_width(641), 800, "past it, a 160 px step up");
+        assert_eq!(frame_width(1000), 1120);
+        assert_eq!(frame_width(9000), 3840);
+        assert!(covers((320, 180), 290, 163) && !covers((64, 36), 290, 163) && !covers((640, 120), 290, 163));
+    }
+
+    /// A PNG `w`×`h` in the temp dir.
+    fn picture(name: &str, w: u32, h: u32) -> String {
+        let f = std::env::temp_dir().join(name);
+        let mut out = Vec::new();
+        {
+            let mut e = png::Encoder::new(&mut out, w, h);
+            e.set_color(png::ColorType::Rgb);
+            e.set_depth(png::BitDepth::Eight);
+            let mut wr = e.write_header().unwrap();
+            wr.write_image_data(&vec![200u8; (w * h * 3) as usize]).unwrap();
+            wr.finish().unwrap();
+        }
+        std::fs::write(&f, out).unwrap();
+        f.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn a_small_still_gives_way_to_the_videos_frame() {
+        let (small, big, made) = (
+            picture("sw-small.png", 64, 36),
+            picture("sw-big.png", 320, 180),
+            picture("sw-made.png", 640, 360),
+        );
+        let want = |card: &str, frame: Option<&str>| Want {
+            card: Some(card.to_string()),
+            frame_of: Some("/v.mp4".into()),
+            frame: frame.map(String::from),
+        };
+        let asked = std::cell::Cell::new(0);
+        let make = |f: &str| {
+            asked.set(asked.get() + 1);
+            assert_eq!(f, "/v.mp4");
+            Ok(made.clone())
+        };
+        let card = (290, 163);
+        assert_eq!(
+            pick(&want(&big, None), card, &make).unwrap().0,
+            big,
+            "a still that covers the card is its picture"
+        );
+        assert_eq!(asked.get(), 0);
+        assert_eq!(
+            pick(&want(&small, Some(&made)), card, &make).unwrap().0,
+            made,
+            "too small: the frame already made"
+        );
+        assert_eq!(asked.get(), 0);
+        assert_eq!(
+            pick(&want(&small, None), card, &make).unwrap().0,
+            made,
+            "…else one made now"
+        );
+        assert_eq!(asked.get(), 1);
+        let tiny = picture("sw-tiny.png", 32, 18);
+        assert_eq!(
+            pick(&want(&small, Some(&tiny)), card, &make).unwrap().0,
+            small,
+            "a frame made, smaller still: the larger"
+        );
+        assert_eq!(
+            asked.get(),
+            1,
+            "…and no new one asked for a card no wider than the Library's"
+        );
+        let fail = |_: &str| Err::<String, String>("no ffmpeg".into());
+        assert_eq!(
+            pick(&want(&small, None), card, &fail).unwrap().0,
+            small,
+            "no frame: the small still, not nothing"
+        );
+        let none = Want {
+            card: None,
+            frame_of: Some("/v.mp4".into()),
+            frame: None,
+        };
+        assert_eq!(pick(&none, card, &make).unwrap().0, made, "no still: a frame");
     }
 
     #[test]

@@ -194,6 +194,11 @@ impl Tiles {
     }
 
     /// The cores open, being made or letting go of their render context (the trace's `cores`: the grid keeps one).
+    /// The previews' size (px).
+    pub fn size(&self) -> (u32, u32) {
+        self.size
+    }
+
     pub fn count(&self) -> usize {
         self.tiles.len() + self.dying.len()
     }
