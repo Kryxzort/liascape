@@ -22,7 +22,10 @@
 #     GET /library only reads the cache.
 #  8. an index entry this build can't read (a field of the wrong type): every other entry still reads, a field-level write
 #     and the background pass keep its bytes in index.json exactly as they were, the log and /health/features name its key
-#     and field (LibraryStore.ReadIndex).
+#     and field (LibraryStore.ReadIndex); a delete or a trash of its item drops it.
+#  9. an index.json that isn't JSON (a syntax error, a top-level array): set aside whole as index.json.bad-<time> before a
+#     fresh index starts, never written over; the log and /health/features name the set-aside file. A scene-slot pick that a
+#     kept entry (8) or a set-aside file (9) names stays through the scene-files sweep.
 # Never touches ~/.config/liascape or the real library; everything it started is stopped on exit.
 #
 # Usage: scripts/test-library-facts.sh [--no-build]   LIASCAPE_BACKEND_DLL=<dll>: another backend build (a RED run).
@@ -170,6 +173,8 @@ lib() { api "$U/library"; }
 item() { lib | jq -c --arg k "$1" '[.[] | select(.videoPath | contains("/" + $k + "/") or endswith("/" + $k))][0]'; }
 tags() { item "$1" | jq -c '.tags'; }
 asks() { grep -c "steam-cm: GetDetails" "$LOG"; }
+# the scene-files sweep at serve start ran: $1, a pick folder nothing names, is gone (else the check after it proves nothing)
+swept() { for _ in $(seq 1 200); do [ -d "$SF/$1" ] || return 0; sleep 0.1; done; bad "the scene-files sweep never ran ($1 still there): proved nothing"; }
 idx() { jq -c --arg k "$2" ".[\$k]$3" "$LIB/$1/index.json"; }
 
 echo "== 1. Steam's tags, asked once"
@@ -262,15 +267,20 @@ stopbe
 echo "== 8. an index entry this build can't read"
 # ibad: an imported item whose entry has a field of the wrong type (an ISO date where addedAt holds Unix seconds), in a
 # shape no serializer writes (its spacing, a field this build doesn't know): its bytes must survive every write as they are
-BADRAW='{"title":"ibad",  "addedAt":"2026-01-01T00:00:00Z","futureField":[1, 2]}'
-mkdir -p "$LIB/imported/ibad"; vid "$LIB/imported/ibad/ibad.mp4" 320x180
+# its scene-slot pick (a folder in scene-files) stays while the entry does: the sweep at serve start reads kept entries too
+SF=$XDG_DATA_HOME/liascape/scene-files
+BADRAW='{"title":"ibad",  "addedAt":"2026-01-01T00:00:00Z","futureField":[1, 2],"sceneProps":{"tex":"'"$SF"'/aaaaaaaaaaa1/p.png"}}'
+mkdir -p "$SF/aaaaaaaaaaa1" "$SF/aaaaaaaaaaa0"; : > "$SF/aaaaaaaaaaa1/p.png"; : > "$SF/aaaaaaaaaaa0/p.png"
+mkdir -p "$LIB/imported/ibad" "$LIB/imported/ibad2"; vid "$LIB/imported/ibad/ibad.mp4" 320x180; vid "$LIB/imported/ibad2/ibad2.mp4" 320x180
 jq '.i720.volume = 55' "$LIB/imported/index.json" > "$T/i.json" && mv "$T/i.json" "$LIB/imported/index.json"
 python3 -I -c '
 import sys
 p, raw = sys.argv[1], sys.argv[2]
 s = open(p).read(); i = s.index("{")
-open(p, "w").write(s[:i + 1] + "\n  \"ibad\": " + raw + "," + s[i + 1:])' "$LIB/imported/index.json" "$BADRAW"
+open(p, "w").write(s[:i + 1] + "\n  \"ibad\": " + raw + ",\n  \"ibad2\": {\"addedAt\": true}," + s[i + 1:])' "$LIB/imported/index.json" "$BADRAW"
 start run8
+swept aaaaaaaaaaa0
+check "the pick a kept entry names stays through the sweep" "$([ -d "$SF/aaaaaaaaaaa1" ] && echo kept || echo deleted)" kept
 check "the other entries still read: i720's volume override" "$(item i720 | jq -c .volumeOverride)" 55
 check "…i4k's frame size" "$(item i4k | jq -c .resolution)" '"3840 x 2160"'
 api -X POST "$U/library/volume" -d "$(jq -nc --arg p "$(item i4k | jq -r .videoPath)" '{path: $p, intValue: 30}')" >/dev/null || bad "POST /library/volume"
@@ -282,6 +292,38 @@ waitlog "library-facts: sizes on disk of" 1 60 || bad "the pass didn't finish"
 check "…after the background pass's writes too" "$(grep -cF "\"ibad\": $BADRAW" "$LIB/imported/index.json")" 1
 check "the log names its key and field, once" "$(grep -c 'imported/index.json: entry "ibad" skipped.*"addedAt"' "$LOG")" 1
 check "feature health names it" "$(api "$U/health/features" | jq -c '[.features[] | select(.id == "library-index") | [.ok, (.reason // "" | contains("ibad") and contains("addedAt"))]][0]')" '[false,true]'
+# the user deletes or trashes the item: its kept entry goes with it, no ghost left for a later item with that key
+api -X POST "$U/library/delete" -d "$(item ibad)" >/dev/null || bad "POST /library/delete"
+check "a delete drops the kept entry" "$(jq -c 'has("ibad")' "$LIB/imported/index.json")" false
+api -X POST "$U/library/trash" -d "$(jq -nc --argjson i "$(item ibad2)" '{items: [$i]}')" >/dev/null || bad "POST /library/trash"
+check "a trash drops the kept entry" "$(jq -c 'has("ibad2")' "$LIB/imported/index.json")" false
+check "…the other entries kept: i4k's volume" "$(idx imported i4k .volume)" 30
+check "…and feature health names neither any more" "$(api "$U/health/features" | jq -c '[.features[] | select(.id == "library-index") | .ok][0]')" true
+stopbe
+
+echo "== 9. an index.json that isn't JSON"
+# a hand edit's missing comma (imported), a top-level array (local): never written over; set aside whole before a fresh
+# index starts, and named
+printf '{"i4k": {"title": "i4k" "volume": 30, "sceneProps": {"tex": "%s/bbbbbbbbbbb1/p.png"}}}\n' "$SF" > "$LIB/imported/index.json"; cp "$LIB/imported/index.json" "$T/broken-imported.json"
+printf '[{"title": "one"}]\n' > "$LIB/local/index.json"; cp "$LIB/local/index.json" "$T/broken-local.json"
+start run9
+api -X POST "$U/library/volume" -d "$(jq -nc --arg p "$(item i720 | jq -r .videoPath)" '{path: $p, intValue: 45}')" >/dev/null || bad "POST /library/volume"
+waitlog "library-facts: sizes on disk of" 1 60 || bad "the pass didn't finish"
+for src in imported local; do
+  aside=$(ls "$LIB/$src"/index.json.bad-* 2>/dev/null)
+  check "$src: the file set aside once" "$(printf '%s' "$aside" | grep -c .)" 1
+  check "…its bytes as they were" "$(cmp -s "$aside" "$T/broken-$src.json" 2>/dev/null && echo same || echo changed)" same
+  check "…a fresh index in its place" "$(jq -c 'type' "$LIB/$src/index.json" 2>/dev/null)" '"object"'
+  check "…the log names it" "$(grep -c "library: $src/index.json isn't JSON.*index.json.bad-" "$LOG")" 1
+done
+check "the write after it lands: i720's volume" "$(idx imported i720 .volume)" 45
+check "feature health names the set-aside files" "$(api "$U/health/features" | jq -c '[.features[] | select(.id == "library-index") | [.ok, (.reason // "" | contains("imported/index.json.bad-") and contains("local/index.json.bad-"))]][0]')" '[false,true]'
+stopbe
+# a pick only the set-aside file names stays through the next start's sweep: put back fixed, its entry needs it
+mkdir -p "$SF/bbbbbbbbbbb1" "$SF/bbbbbbbbbbb0"; : > "$SF/bbbbbbbbbbb1/p.png"; : > "$SF/bbbbbbbbbbb0/p.png"
+start run9b
+swept bbbbbbbbbbb0
+check "the pick a set-aside index names stays through the sweep" "$([ -d "$SF/bbbbbbbbbbb1" ] && echo kept || echo deleted)" kept
 stopbe
 
 echo "RESULT pass=$PASS fail=$FAIL"

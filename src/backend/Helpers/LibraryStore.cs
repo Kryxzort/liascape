@@ -144,6 +144,12 @@ public sealed class LibIndex : Dictionary<string, LibMeta>
     public Dictionary<string, Entry> Unread { get; } = new(StringComparer.Ordinal);
 }
 
+// The index file holds no JSON object (a syntax error, a top-level array): not one entry of it can be read.
+public sealed class IndexNotJsonException(string path, string why) : JsonException($"{path} isn't JSON: {why}")
+{
+    public string Why { get; } = why;
+}
+
 public static class LibraryStore
 {
     public const string MotionBgs = "motionbgs", Moewalls = "moewalls", Desktophut = "desktophut", Wallhaven = "wallhaven",
@@ -169,7 +175,42 @@ public static class LibraryStore
     public static Dictionary<string, LibMeta> LoadIndex(string source)
     {
         try { return ReadIndex(source); }
+        catch (IndexNotJsonException e) { NoteNotJson(source, e.Why); return new LibIndex(); }
         catch { return new(); }
+    }
+
+    // A writer's read (under the index lock and its FileLock): an index that isn't JSON is set aside whole as
+    // index.json.bad-<time> before a fresh one starts, never written over (it holds every entry, a hand edit's typo
+    // away from readable); null = it couldn't be set aside, and the write is refused. Guard: scripts/test-library-facts.sh § 9
+    private static Dictionary<string, LibMeta>? LoadForWrite(string source)
+    {
+        try { return ReadIndex(source); }
+        catch (IndexNotJsonException e)
+        {
+            var path = IndexPath(source);
+            var aside = $"{path}.bad-{DateTime.UtcNow:yyyyMMdd'T'HHmmss'Z'}";
+            for (int n = 2; File.Exists(aside); n++) aside = $"{path}.bad-{DateTime.UtcNow:yyyyMMdd'T'HHmmss'Z'}-{n}";
+            try { File.Move(path, aside); }
+            catch (Exception m)
+            {
+                Console.WriteLine($"library: {source}/index.json isn't JSON ({e.Why}) and couldn't be set aside ({m.Message}): nothing written");
+                return null;
+            }
+            Console.WriteLine($"library: {source}/index.json isn't JSON ({e.Why}); set aside as {Path.GetFileName(aside)}, and a fresh index started");
+            var fresh = new LibIndex();
+            NoteUnread(source, fresh);
+            return fresh;
+        }
+        catch { return new(); }
+    }
+
+    // Drop key's entry, read or kept unread: the user asked for the item gone (Remove, LibraryService.Trash), so no ghost
+    // stays for a later item with that key. Guard: scripts/test-library-facts.sh § 8
+    public static bool DropEntry(Dictionary<string, LibMeta> idx, string key)
+    {
+        bool dropped = idx.Remove(key);
+        if (idx is LibIndex li) dropped |= li.Unread.Remove(key);
+        return dropped;
     }
 
     // LoadIndex for a reader that must not take an index it can't read for an empty one (none yet is empty): it throws.
@@ -184,10 +225,14 @@ public static class LibraryStore
     {
         var path = IndexPath(source);
         if (!File.Exists(path)) ThrowIfUnreachable(path);
-        using var doc = AtomicFile.ReadJson<JsonDocument>(path);
+        JsonDocument? parsed;
+        try { parsed = AtomicFile.ReadJson<JsonDocument>(path); }
+        catch (JsonException e) { throw new IndexNotJsonException(path, e.Message); }
+        using var doc = parsed;
         var idx = new LibIndex();
         if (doc == null || doc.RootElement.ValueKind == JsonValueKind.Null) { NoteUnread(source, idx); return idx; }
-        if (doc.RootElement.ValueKind != JsonValueKind.Object) throw new JsonException($"{path} isn't a JSON object");
+        if (doc.RootElement.ValueKind != JsonValueKind.Object)
+            throw new IndexNotJsonException(path, $"its top level is {doc.RootElement.ValueKind.ToString().ToLowerInvariant()}, not an object");
         foreach (var e in doc.RootElement.EnumerateObject())
         {
             try
@@ -224,7 +269,44 @@ public static class LibraryStore
                         + "the item shows without its saved details, and the entry stays in the file as it is");
             if (idx.Unread.Count == 0) _unread.Remove(source);
             else _unread[source] = new(idx.Unread, StringComparer.Ordinal);
+            _notJson.Remove(source);
         }
+    }
+
+    // Sources whose index.json a read found not JSON and no write has set aside yet (once per why: one log line).
+    private static readonly Dictionary<string, string> _notJson = new(StringComparer.Ordinal);
+    private static void NoteNotJson(string source, string why)
+    {
+        lock (_unreadLock)
+        {
+            _unread.Remove(source);
+            if (_notJson.TryGetValue(source, out var before) && before == why) return;
+            _notJson[source] = why;
+            Console.WriteLine($"library: {source}/index.json isn't JSON ({why}); its items show without their saved details "
+                + "until the next change sets the file aside");
+        }
+    }
+
+    // Feature health's view of the index files: sources whose index.json isn't JSON (in place), and the files a write set
+    // aside ("imported/index.json.bad-…"), which stay until the user deletes them or puts one back fixed.
+    public static List<string> NotJsonIndexes() { lock (_unreadLock) return _notJson.Keys.Order(StringComparer.Ordinal).ToList(); }
+    public static List<string> SetAsideIndexes()
+    {
+        var list = new List<string>();
+        foreach (var s in Sources)
+            try { list.AddRange(Directory.EnumerateFiles(SourceDir(s), "index.json.bad-*").Select(f => $"{s}/{Path.GetFileName(f)}").Order(StringComparer.Ordinal)); }
+            catch { } // no folder yet, or one it can't list: nothing set aside it can name
+        return list;
+    }
+
+    // The set-aside files' full paths, for a reader that must see every one (SceneFiles' sweep keeps the picks they name):
+    // a source folder that isn't there has none; one it can't list throws.
+    public static List<string> SetAsideIndexPaths()
+    {
+        var list = new List<string>();
+        foreach (var s in Sources)
+            if (Directory.Exists(SourceDir(s))) list.AddRange(Directory.GetFiles(SourceDir(s), "index.json.bad-*"));
+        return list;
     }
 
     // (source, key, field) of every index entry this process's last read of its source couldn't read
@@ -286,6 +368,7 @@ public static class LibraryStore
     {
         try { AtomicFile.WriteAllText(IndexPath(source), Serialize(source, idx)); }
         catch { }
+        if (idx is LibIndex li) NoteUnread(source, li); // an entry this write dropped (DropEntry) leaves feature health
         _scoped?.Remove(source);
         Saved?.Invoke(source);
     }
@@ -301,8 +384,8 @@ public static class LibraryStore
         lock (_lock)
         {
             using var _ = FileLock.Hold(IndexPath(source)); // and every other liascape process (`liascape restore`'s WE sync)
-            var idx = LoadIndex(source);
-            if (mutate(idx)) SaveIndex(source, idx);
+            var idx = LoadForWrite(source);
+            if (idx != null && mutate(idx)) SaveIndex(source, idx);
         }
     }
 
@@ -360,7 +443,8 @@ public static class LibraryStore
         lock (_lock)
         {
             using var _ = FileLock.Hold(IndexPath(loc.Value.Source));
-            var idx = LoadIndex(loc.Value.Source);
+            var idx = LoadForWrite(loc.Value.Source);
+            if (idx == null) return;
             if (idx is LibIndex li && li.Unread.ContainsKey(loc.Value.Key))
             {
                 // its entry can't be read: a change on top of it would be a new entry over the one the file keeps
@@ -387,8 +471,8 @@ public static class LibraryStore
         lock (_lock)
         {
             using var _ = FileLock.Hold(IndexPath(loc.Value.Source));
-            var idx = LoadIndex(loc.Value.Source);
-            if (idx.Remove(loc.Value.Key)) SaveIndex(loc.Value.Source, idx);
+            var idx = LoadForWrite(loc.Value.Source);
+            if (idx != null && DropEntry(idx, loc.Value.Key)) SaveIndex(loc.Value.Source, idx);
         }
     }
 }

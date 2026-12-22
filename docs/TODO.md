@@ -5,11 +5,6 @@ Delete an item in the commit that does it (the commit message is the record). Pr
 one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGHT-NOTES.md`. Design of the player: `docs/player/architecture.md`.
 
 ## Queued (in order — the next thing to pick up)
-65. [ ] (first-release blocker) A library `index.json` that isn't JSON at all (a hand edit's missing comma, a
-       top-level array) still reads as an empty index (`LibraryStore.LoadIndex` takes any failed read for empty), and
-       the next write of that source (a volume change, the background facts pass) replaces the whole file with only
-       the entries that write made: every item's saved details of that source are lost. Never write over an index
-       that doesn't parse (as `hidden.json` already does), and say so in the log and in feature health.
 ### 0.1.0 (the release's work, before everything below)
 
 63. [ ] (first-release blocker) Read The Library Index Entry By Entry: an `index.json` that isn't valid JSON (or has an
@@ -330,6 +325,12 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
 - [ ] The window's opening on the owner's own window (the Vite dev build, a busy start: the backend still scanning):
       the window opens on the logo, and the split / cascade plays rather than the lift; measured only in the agent
       window so far (`scripts/agent-window.sh`), where every start took the cards path before and after.
+- [ ] A library `index.json` the backend can't read for another reason than its content (a read error from the disk,
+      a file it isn't allowed to read) still counts as empty for a write (`LibraryStore.LoadForWrite`'s last catch), so
+      the next change of that source (a volume change, the background facts pass) replaces it with only that change's
+      entry. Refuse the write instead, as for an index that isn't JSON, and say so in the log and in feature health;
+      the hermetic suites run as namespace root, where a permission can't stop a read, so the guard needs another way
+      to make the read fail.
 - [ ] Turn compatibility back on: CLAUDE.md § Hard rules, `.claude/rules/backend/state-files.md` and
       `.claude/rules/build-and-packaging.md` say formats, settings and CLI flags may change freely only while no one
       else runs Liascape. At release: never break a CLI flag or a state-file format again (an old file must load).

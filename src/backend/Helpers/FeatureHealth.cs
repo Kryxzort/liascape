@@ -30,7 +30,9 @@ public static class FeatureHealth
         bool SessionBus = true,        // a D-Bus session bus is reachable (the Signal's MPRIS check reads it)
         Autostart.Status? Autostart = null, // "Start with your desktop": whether its entry runs here (null: not reported)
         string? TrayMissing = null,    // null = liascape-tray resolves, else why not
-        IReadOnlyList<(string Source, string Key, string Field)>? IndexUnread = null); // library index entries skipped (LibraryStore.UnreadEntries)
+        IReadOnlyList<(string Source, string Key, string Field)>? IndexUnread = null, // library index entries skipped (LibraryStore.UnreadEntries)
+        IReadOnlyList<string>? IndexNotJson = null,   // sources whose index.json isn't JSON (LibraryStore.NotJsonIndexes)
+        IReadOnlyList<string>? IndexSetAside = null); // index files set aside, "<source>/index.json.bad-…" (LibraryStore.SetAsideIndexes)
 
     public static List<Feature> Report(AppSettings s)
     {
@@ -52,7 +54,8 @@ public static class FeatureHealth
         Autostart.Status? auto = null;
         try { auto = Autostart.Check(s); } catch (Exception e) { Console.WriteLine($"/health/features: autostart: {e.Message}"); }
         string? trayMissing = TrayHelper.ResolveBinary() == null ? TrayHelper.MissingReason : null;
-        return Build(new Inputs(missing, ph, scenes, OnPath, SessionBusReachable(), auto, trayMissing, LibraryStore.UnreadEntries()))
+        return Build(new Inputs(missing, ph, scenes, OnPath, SessionBusReachable(), auto, trayMissing,
+                LibraryStore.UnreadEntries(), LibraryStore.NotJsonIndexes(), LibraryStore.SetAsideIndexes()))
             .Select(f => f with { inUse = InUse(f.id, s) }).ToList();
     }
 
@@ -172,14 +175,24 @@ public static class FeatureHealth
         f.Add(new("tray", "Tray icon", i.TrayMissing == null, i.TrayMissing, ["showTrayIcon"]));
         // a library index entry this build can't read (LibraryStore.ReadIndex): its item shows without its saved details
         // (title, overrides, tags) and the entry is kept as it is. No setting of its own: the Settings summary only.
-        // Guard: scripts/test-library-facts.sh § 8
+        // An index file that isn't JSON: its items show bare until a write sets it aside whole (index.json.bad-<time>), which
+        // stays named until the user deletes it or puts it back fixed. Guard: scripts/test-library-facts.sh § 8, § 9
         var unread = i.IndexUnread ?? [];
-        string? iwhy = unread.Count == 0 ? null
-            : $"{(unread.Count == 1 ? "1 library entry" : $"{unread.Count} library entries")} this version can't read: "
+        var notJson = i.IndexNotJson ?? [];
+        var aside = i.IndexSetAside ?? [];
+        var iwhy = new List<string>();
+        if (unread.Count > 0)
+            iwhy.Add($"{(unread.Count == 1 ? "1 library entry" : $"{unread.Count} library entries")} this version can't read: "
               + string.Join(", ", unread.Take(5).Select(u => $"{u.Source}/{u.Key} (its \"{u.Field}\")"))
               + (unread.Count > 5 ? $" and {unread.Count - 5} more" : "")
-              + ". Those items show without their saved details; the entries stay in the library's index.json as they are";
-        f.Add(new("library-index", "Library index", unread.Count == 0, iwhy, []));
+              + ". Those items show without their saved details; the entries stay in the library's index.json as they are");
+        if (notJson.Count > 0)
+            iwhy.Add($"{string.Join(", ", notJson.Select(s => $"{s}/index.json"))} isn't JSON: its items show without their saved "
+              + "details, and the next change sets the file aside");
+        if (aside.Count > 0)
+            iwhy.Add($"an index that wasn't JSON was set aside as {string.Join(", ", aside)} and a fresh one started: fix it and "
+              + "put it back as index.json (with Liascape closed) to get its saved details back, or delete it");
+        f.Add(new("library-index", "Library index", iwhy.Count == 0, iwhy.Count == 0 ? null : string.Join(". ", iwhy), []));
         return f;
     }
 }

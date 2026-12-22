@@ -275,6 +275,9 @@ public static class LiascapePlayerSelfTest
         var unread = FeatureHealth.Build(new(null, good.RootElement, (true, null), _ => true, IndexUnread: [("imported", "ibad", "addedAt")]));
         if (F(unread, "library-index") is var li && (li.ok != false || !(li.reason ?? "").Contains("imported/ibad") || !(li.reason ?? "").Contains("addedAt") || li.affects.Length != 0))
             fails.Add($"health: an unread index entry: library-index ok={li.ok} ({li.reason}), affects [{string.Join(",", li.affects)}], want false naming imported/ibad and addedAt");
+        var aside = FeatureHealth.Build(new(null, good.RootElement, (true, null), _ => true, IndexNotJson: ["local"], IndexSetAside: ["imported/index.json.bad-20261220T000000Z"]));
+        if (F(aside, "library-index") is var la && (la.ok != false || !(la.reason ?? "").Contains("local/index.json isn't JSON") || !(la.reason ?? "").Contains("imported/index.json.bad-")))
+            fails.Add($"health: an index that isn't JSON / one set aside: library-index ok={la.ok} ({la.reason}), want false naming both");
     }
 
     // ---- the scene-renderer latch: the running player's word wins over a scene-check that started before it -------

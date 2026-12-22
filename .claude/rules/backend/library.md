@@ -37,7 +37,8 @@ Root `~/.local/share/liascape/library/<source>/<key>/` — every item is its own
 - `LoadIndex` re-reads the file each call (no cache): other processes write it. A pass over many items (a program's items) reads
   inside `using (LibraryStore.ReadScope())`: one read per index on that thread, its metas for reading only. Guard:
   `scripts/test-settings-latency.sh` § Play of the whole library.
-- `ReadIndex` reads entry by entry: an entry this build can't read (a field of the wrong type) is left out of the answer, named once in the log and in feature health (`library-index`), and every save writes it back byte for byte (`LibIndex.Unread`; `SetMeta` saves nothing for its key). Never drop, rewrite or normalise one. Guard: `scripts/test-library-facts.sh` § 8.
+- `ReadIndex` reads entry by entry: an entry this build can't read (a field of the wrong type) is left out of the answer, named once in the log and in feature health (`library-index`), and every save writes it back byte for byte (`LibIndex.Unread`; `SetMeta` saves nothing for its key). Never drop, rewrite or normalise one, except when the user deletes or trashes its item (`LibraryStore.DropEntry`). Guard: `scripts/test-library-facts.sh` § 8.
+- An `index.json` that isn't JSON (a syntax error, a top-level array) reads as empty and is never written over: the next write sets it aside whole as `index.json.bad-<time>` before a fresh index starts (`LoadForWrite`; a failed move refuses the write), named in the log and in feature health until the user deletes it. Guard: `scripts/test-library-facts.sh` § 9.
 - Serialize `WhenWritingNull`: an absent `volume`/`speed` means "use the global". `SaveVolumeOverride`/`SaveSpeedOverride` drop the key when it equals the global.
 - `Locate` refuses a `..` segment.
 
@@ -70,7 +71,7 @@ Root `~/.local/share/liascape/library/<source>/<key>/` — every item is its own
   or GIF by its header and extension, ≤ 64 MiB; also an MP4 / M4V / WebM / MKV / MOV video when the scene's
   `general.supportsvideo` is true, `SceneProp.TakesVideo`; the copy checked again), and the override names the copy,
   never the user's file: `Coerce` takes only `""`, the default or a path `SceneFiles.IsStored` accepts. A pick folder
-  no index entry's or trash `.meta.json`'s override names is deleted (`SceneFiles.Sweep`: after every scenetexture save
+  no index entry's (one kept as it is too, and a set-aside `index.json.bad-*` by its id) or trash `.meta.json`'s override names is deleted (`SceneFiles.Sweep`: after every scenetexture save
   and reset, and at `serve` start; it reads the indexes, the trash, then the indexes again, so keep `Trash` writing its
   entry before the index drops it and `RestoreBatch` deleting the batch last, and deletes nothing when a trash or an
   Undo overlapped its reads: `LibraryService.Moves`); a copy and its save, and a sweep, hold `SceneFiles.Gate`. `file` / `directory` are web wallpapers'

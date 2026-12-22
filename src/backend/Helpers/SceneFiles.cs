@@ -102,8 +102,9 @@ public static class SceneFiles
         return ok ? name : "picked." + ext;
     }
 
-    // Deletes every pick folder that no library item names in its overrides (the index of each source) or in a trashed
-    // item's saved entry (its Undo brings the override back); nothing while a trash or an Undo runs, or while one of those
+    // Deletes every pick folder that no library item names in its overrides (the index of each source, its entries kept
+    // as they are too, and an index set aside because it wasn't JSON) or in a trashed item's saved entry (its Undo brings
+    // the override back); nothing while a trash or an Undo runs, or while one of those
     // can't be read (`Referenced`: the next sweep goes ahead). Under `Gate`; quick: a pick is a handful of files.
     // Guard: scripts/test-presets.sh § 2 picked files
     public static int Sweep()
@@ -160,9 +161,26 @@ public static class SceneFiles
         string prefix = Root.TrimEnd('/') + "/";
         var keep = new HashSet<string>(StringComparer.Ordinal);
         foreach (var source in LibraryStore.Sources)
-            foreach (var meta in LibraryStore.ReadIndex(source).Values)
+        {
+            var idx = LibraryStore.ReadIndex(source);
+            foreach (var meta in idx.Values)
                 if (meta.SceneProps != null)
                     foreach (var v in meta.SceneProps.Values) Strings(v, prefix, keep);
+            // an entry kept as it is (LibraryStore.ReadIndex) still names its picks: read back by a later build, it needs them
+            if (idx is LibIndex li)
+                foreach (var u in li.Unread.Values)
+                {
+                    using var doc = JsonDocument.Parse(u.Raw);
+                    Strings(doc.RootElement, prefix, keep);
+                }
+        }
+        // an index set aside because it wasn't JSON (LibraryStore.LoadForWrite) can't be parsed: a pick whose id appears
+        // anywhere in its text is kept, for when the user fixes the file and puts it back (an id is 12 random hex digits:
+        // a false match only keeps a folder). Guard: scripts/test-library-facts.sh § 8, § 9
+        var aside = LibraryStore.SetAsideIndexPaths().Select(File.ReadAllText).ToList();
+        if (aside.Count > 0)
+            foreach (var dir in SafeDirs(Root))
+                if (aside.Any(t => t.Contains(Path.GetFileName(dir), StringComparison.Ordinal))) keep.Add(dir.TrimEnd('/') + "/");
         return [.. keep];
     }
 

@@ -994,7 +994,8 @@ public static class LibraryService
         Exception? writeFailed = null;
         LibraryStore.UpdateIndex(loc.Value.Source, idx =>
         {
-            if (!idx.TryGetValue(loc.Value.Key, out var meta)) return false;
+            // an entry this build can't read goes with the item, without a trash copy (Undo brings the item back without it)
+            if (!idx.TryGetValue(loc.Value.Key, out var meta)) return LibraryStore.DropEntry(idx, loc.Value.Key);
             var entry = Path.Combine(dest, loc.Value.Key + ".meta.json");
             try { File.WriteAllText(entry, JsonSerializer.Serialize(new TrashedEntry(loc.Value.Source, loc.Value.Key, item.IsScene, meta))); }
             catch (Exception e)
