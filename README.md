@@ -36,7 +36,7 @@ Unlike other Linux wallpaper apps, you don't need a PNG: use them on scenes, vid
 <!-- stand-in until the animations are refined further -->
 ![The playlist bar](docs/readme/playlist-bar.gif)
 
-The playlist bar has a macOS dock-like animation, so you can look cool while changing your wallpaper.
+The playlist bar's cards rise and grow under your pointer, like a macOS dock, so you can look cool while changing your wallpaper.
 Create, save and load playlists, and override the global settings with per-playlist ones!
 Find the wallpaper that's playing with the click of a button.
 Everything's thought of.
