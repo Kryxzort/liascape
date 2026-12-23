@@ -32,7 +32,8 @@ public static class FeatureHealth
         string? TrayMissing = null,    // null = liascape-tray resolves, else why not
         IReadOnlyList<(string Source, string Key, string Field)>? IndexUnread = null, // library index entries skipped (LibraryStore.UnreadEntries)
         IReadOnlyList<string>? IndexNotJson = null,   // sources whose index.json isn't JSON (LibraryStore.NotJsonIndexes)
-        IReadOnlyList<string>? IndexSetAside = null); // index files set aside, "<source>/index.json.bad-…" (LibraryStore.SetAsideIndexes)
+        IReadOnlyList<string>? IndexSetAside = null,  // index files set aside, "<source>/index.json.bad-…" (LibraryStore.SetAsideIndexes)
+        IReadOnlyList<string>? IndexUnreadable = null); // sources whose index.json can't be read at all (LibraryStore.UnreadableIndexes)
 
     public static List<Feature> Report(AppSettings s)
     {
@@ -55,7 +56,8 @@ public static class FeatureHealth
         try { auto = Autostart.Check(s); } catch (Exception e) { Console.WriteLine($"/health/features: autostart: {e.Message}"); }
         string? trayMissing = TrayHelper.ResolveBinary() == null ? TrayHelper.MissingReason : null;
         return Build(new Inputs(missing, ph, scenes, OnPath, SessionBusReachable(), auto, trayMissing,
-                LibraryStore.UnreadEntries(), LibraryStore.NotJsonIndexes(), LibraryStore.SetAsideIndexes()))
+                LibraryStore.UnreadEntries(), LibraryStore.NotJsonIndexes(), LibraryStore.SetAsideIndexes(),
+                LibraryStore.UnreadableIndexes()))
             .Select(f => f with { inUse = InUse(f.id, s) }).ToList();
     }
 
@@ -176,10 +178,12 @@ public static class FeatureHealth
         // a library index entry this build can't read (LibraryStore.ReadIndex): its item shows without its saved details
         // (title, overrides, tags) and the entry is kept as it is. No setting of its own: the Settings summary only.
         // An index file that isn't JSON: its items show bare until a write sets it aside whole (index.json.bad-<time>), which
-        // stays named until the user deletes it or puts it back fixed. Guard: scripts/test-library-facts.sh § 8, § 9
+        // stays named until the user deletes it or puts it back fixed. An index file that can't be read at all (a read error,
+        // no permission): every write to it is refused until it can. Guard: scripts/test-library-facts.sh § 8, § 9, § 10
         var unread = i.IndexUnread ?? [];
         var notJson = i.IndexNotJson ?? [];
         var aside = i.IndexSetAside ?? [];
+        var unreadable = i.IndexUnreadable ?? [];
         var iwhy = new List<string>();
         if (unread.Count > 0)
             iwhy.Add($"{(unread.Count == 1 ? "1 library entry" : $"{unread.Count} library entries")} this version can't read: "
@@ -192,6 +196,9 @@ public static class FeatureHealth
         if (aside.Count > 0)
             iwhy.Add($"an index that wasn't JSON was set aside as {string.Join(", ", aside)} and a fresh one started: fix it and "
               + "put it back as index.json (with Liascape closed) to get its saved details back, or delete it");
+        if (unreadable.Count > 0)
+            iwhy.Add($"{string.Join(", ", unreadable.Select(s => $"{s}/index.json"))} can't be read: its items show without their saved "
+              + "details, and no change to them is saved until the file can be read again");
         f.Add(new("library-index", "Library index", iwhy.Count == 0, iwhy.Count == 0 ? null : string.Join(". ", iwhy), []));
         return f;
     }

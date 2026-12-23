@@ -318,12 +318,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
 - [ ] The window's opening on the owner's own window (the Vite dev build, a busy start: the backend still scanning):
       the window opens on the logo, and the split / cascade plays rather than the lift; measured only in the agent
       window so far (`scripts/agent-window.sh`), where every start took the cards path before and after.
-- [ ] A library `index.json` the backend can't read for another reason than its content (a read error from the disk,
-      a file it isn't allowed to read) still counts as empty for a write (`LibraryStore.LoadForWrite`'s last catch), so
-      the next change of that source (a volume change, the background facts pass) replaces it with only that change's
-      entry. Refuse the write instead, as for an index that isn't JSON, and say so in the log and in feature health;
-      the hermetic suites run as namespace root, where a permission can't stop a read, so the guard needs another way
-      to make the read fail.
 - [ ] Turn compatibility back on: CLAUDE.md § Hard rules, `.claude/rules/backend/state-files.md` and
       `.claude/rules/build-and-packaging.md` say formats, settings and CLI flags may change freely only while no one
       else runs Liascape. At release: never break a CLI flag or a state-file format again (an old file must load).

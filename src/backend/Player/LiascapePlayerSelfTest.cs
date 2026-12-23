@@ -313,6 +313,9 @@ public static class LiascapePlayerSelfTest
         var aside = FeatureHealth.Build(new(null, good.RootElement, (true, null), _ => true, IndexNotJson: ["local"], IndexSetAside: ["imported/index.json.bad-20261220T000000Z"]));
         if (F(aside, "library-index") is var la && (la.ok != false || !(la.reason ?? "").Contains("local/index.json isn't JSON") || !(la.reason ?? "").Contains("imported/index.json.bad-")))
             fails.Add($"health: an index that isn't JSON / one set aside: library-index ok={la.ok} ({la.reason}), want false naming both");
+        var cant = FeatureHealth.Build(new(null, good.RootElement, (true, null), _ => true, IndexUnreadable: ["motionbgs"]));
+        if (F(cant, "library-index") is var lc && (lc.ok != false || !(lc.reason ?? "").Contains("motionbgs/index.json can't be read")))
+            fails.Add($"health: an index that can't be read: library-index ok={lc.ok} ({lc.reason}), want false naming motionbgs/index.json");
     }
 
     // ---- the scene-renderer latch: the running player's word wins over a scene-check that started before it -------

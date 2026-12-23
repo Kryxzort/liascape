@@ -176,12 +176,14 @@ public static class LibraryStore
     {
         try { return ReadIndex(source); }
         catch (IndexNotJsonException e) { NoteNotJson(source, e.Why); return new LibIndex(); }
-        catch { return new(); }
+        catch (Exception e) { NoteUnreadable(source, e.Message); return new(); }
     }
 
     // A writer's read (under the index lock and its FileLock): an index that isn't JSON is set aside whole as
     // index.json.bad-<time> before a fresh one starts, never written over (it holds every entry, a hand edit's typo
     // away from readable); null = it couldn't be set aside, and the write is refused. Guard: scripts/test-library-facts.sh § 9
+    // An index that can't be read at all (an IO error, a file it isn't allowed to read) refuses the write too (null): taken
+    // for an empty one, the write's own entry would replace every other. Guard: scripts/test-library-facts.sh § 10
     private static Dictionary<string, LibMeta>? LoadForWrite(string source)
     {
         try { return ReadIndex(source); }
@@ -201,7 +203,7 @@ public static class LibraryStore
             NoteUnread(source, fresh);
             return fresh;
         }
-        catch { return new(); }
+        catch (Exception e) { NoteUnreadable(source, e.Message); return null; }
     }
 
     // Drop key's entry, read or kept unread: the user asked for the item gone (Remove, LibraryService.Trash), so no ghost
@@ -288,8 +290,24 @@ public static class LibraryStore
             if (idx.Unread.Count == 0) _unread.Remove(source);
             else _unread[source] = new(idx.Unread, StringComparer.Ordinal);
             _notJson.Remove(source);
+            _unreadable.Remove(source);
         }
     }
+
+    // Sources whose index.json the last read couldn't read at all (an IO error, no permission; once per why: one log
+    // line, never one per read or refused write); a read that works again clears it.
+    private static readonly Dictionary<string, string> _unreadable = new(StringComparer.Ordinal);
+    private static void NoteUnreadable(string source, string why)
+    {
+        lock (_unreadLock)
+        {
+            if (_unreadable.TryGetValue(source, out var before) && before == why) return;
+            _unreadable[source] = why;
+            Console.WriteLine($"library: {source}/index.json can't be read ({why}): its items show without their saved details, "
+                + "and nothing is written to it until it can be read");
+        }
+    }
+    public static List<string> UnreadableIndexes() { lock (_unreadLock) return _unreadable.Keys.Order(StringComparer.Ordinal).ToList(); }
 
     // Sources whose index.json a read found not JSON and no write has set aside yet (once per why: one log line).
     private static readonly Dictionary<string, string> _notJson = new(StringComparer.Ordinal);
@@ -298,6 +316,7 @@ public static class LibraryStore
         lock (_unreadLock)
         {
             _unread.Remove(source);
+            _unreadable.Remove(source);
             if (_notJson.TryGetValue(source, out var before) && before == why) return;
             _notJson[source] = why;
             Console.WriteLine($"library: {source}/index.json isn't JSON ({why}); its items show without their saved details "
@@ -397,13 +416,17 @@ public static class LibraryStore
 
     // Read-modify-write a whole source's index under the same lock as SetMeta; `mutate` returns whether to save.
     // Reentrant (Monitor), so a writer touching two indexes can nest them and save in the order it needs.
-    public static void UpdateIndex(string source, Func<Dictionary<string, LibMeta>, bool> mutate)
+    // False = refused: the index couldn't be read (LoadForWrite), `mutate` never ran and nothing was written (the log and
+    // feature health say why); a caller whose next step relies on the write (LibraryService.Trash) stops there.
+    public static bool UpdateIndex(string source, Func<Dictionary<string, LibMeta>, bool> mutate)
     {
         lock (_lock)
         {
             using var _ = FileLock.Hold(IndexPath(source)); // and every other liascape process (`liascape restore`'s WE sync)
             var idx = LoadForWrite(source);
-            if (idx != null && mutate(idx)) SaveIndex(source, idx);
+            if (idx == null) return false;
+            if (mutate(idx)) SaveIndex(source, idx);
+            return true;
         }
     }
 
@@ -433,7 +456,8 @@ public static class LibraryStore
         if (!_scoped.TryGetValue(src, out var idx))
         {
             try { _scoped[src] = idx = ReadIndex(src); }
-            catch { return null; } // a read that failed is never kept: the next item asks again
+            catch (IndexNotJsonException e) { NoteNotJson(src, e.Why); return null; } // never kept: the next item asks again
+            catch (Exception e) { NoteUnreadable(src, e.Message); return null; }
         }
         return idx.GetValueOrDefault(loc.Value.Key);
     }
@@ -453,32 +477,34 @@ public static class LibraryStore
     private sealed class OuterScope : IDisposable { public void Dispose() => _scoped = null; }
     private sealed class NestedScope : IDisposable { public static readonly NestedScope Instance = new(); public void Dispose() { } }
 
-    // Read-modify-write the item's index entry under a lock. Creates the entry if missing.
-    public static void SetMeta(string mediaPath, Action<LibMeta> mutate)
+    // Read-modify-write the item's index entry under a lock. Creates the entry if missing. False = refused as UpdateIndex
+    // is (the index couldn't be read: nothing saved); an item that's gone or whose entry is kept as it is saves nothing either.
+    public static bool SetMeta(string mediaPath, Action<LibMeta> mutate)
     {
         var loc = Locate(mediaPath);
-        if (loc == null) return;
+        if (loc == null) return true;
         lock (_lock)
         {
             using var _ = FileLock.Hold(IndexPath(loc.Value.Source));
             var idx = LoadForWrite(loc.Value.Source);
-            if (idx == null) return;
+            if (idx == null) return false;
             if (idx is LibIndex li && li.Unread.ContainsKey(loc.Value.Key))
             {
                 // its entry can't be read: a change on top of it would be a new entry over the one the file keeps
                 Console.WriteLine($"library: {loc.Value.Source}/index.json: entry \"{loc.Value.Key}\" kept as it is: a change to it isn't saved");
-                return;
+                return true;
             }
             if (!idx.TryGetValue(loc.Value.Key, out var m))
             {
                 // an item that's gone (trashed, deleted) gets no entry: a save landing after its trash (the modal's
                 // persist 250 ms after release, an "item"-mode volume key) left a ghost a later item with that key
                 // inherited (matrix race:saveAfterTrash); Undo restores its trashed entry anyway
-                if (!Directory.Exists(Path.Combine(SourceDir(loc.Value.Source), loc.Value.Key))) return;
+                if (!Directory.Exists(Path.Combine(SourceDir(loc.Value.Source), loc.Value.Key))) return true;
                 m = new LibMeta(); idx[loc.Value.Key] = m;
             }
             mutate(m);
             SaveIndex(loc.Value.Source, idx);
+            return true;
         }
     }
 

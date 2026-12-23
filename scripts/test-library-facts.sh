@@ -27,6 +27,8 @@
 #  9. an index.json that isn't JSON (a syntax error, a top-level array): set aside whole as index.json.bad-<time> before a
 #     fresh index starts, never written over; the log and /health/features name the set-aside file. A scene-slot pick that a
 #     kept entry (8) or a set-aside file (9) names stays through the scene-files sweep.
+# 10. an index.json that can't be read for another reason than its content (an IO error): no write replaces it (a field-level
+#     write, the background pass, a trash of one of its items: refused, the item stays), the log and /health/features name it.
 # Never touches ~/.config/liascape or the real library; everything it started is stopped on exit.
 #
 # Usage: scripts/test-library-facts.sh [--no-build]   LIASCAPE_BACKEND_DLL=<dll>: another backend build (a RED run).
@@ -349,6 +351,29 @@ mkdir -p "$SF/bbbbbbbbbbb1" "$SF/bbbbbbbbbbb0"; : > "$SF/bbbbbbbbbbb1/p.png"; : 
 start run9b
 swept bbbbbbbbbbb0
 check "the pick a set-aside index names stays through the sweep" "$([ -d "$SF/bbbbbbbbbbb1" ] && echo kept || echo deleted)" kept
+stopbe
+
+echo "== 10. an index.json that can't be read"
+# a read error from the disk, or a file the backend isn't allowed to read: this suite runs as its namespace's root, where
+# no permission stops a read, so index.json is a link to /proc/self/mem, whose read fails with EIO for anyone (its first
+# page is never mapped). A write must never take it for an empty index: one that did put its own entry over the file.
+mkdir -p "$LIB/motionbgs/mio" "$LIB/motionbgs/mio2"; vid "$LIB/motionbgs/mio/mio.mp4" 320x180; vid "$LIB/motionbgs/mio2/mio2.mp4" 320x180
+ln -s /proc/self/mem "$LIB/motionbgs/index.json"
+unread() { [ -L "$LIB/motionbgs/index.json" ] && readlink "$LIB/motionbgs/index.json" || echo "replaced by a $(stat -c %F "$LIB/motionbgs/index.json" 2>/dev/null)"; }
+start run10
+[ "$(item mio)" != null ] || bad "mio isn't listed: proved nothing"
+code=$(curl -s -o /dev/null -w '%{http_code}' -m 10 -H "X-Liascape-Token: $TOKEN" -H 'Content-Type: application/json' -X POST "$U/library/volume" -d "$(jq -nc --arg p "$(item mio | jq -r .videoPath)" '{path: $p, intValue: 45}')")
+check "a field-level write is refused: the request says so" "$code" 409
+check "…and index.json is left as it was" "$(unread)" /proc/self/mem
+waitlog "library-facts: sizes on disk of" 1 60 || bad "the pass didn't finish"
+check "…after the background pass's writes too" "$(unread)" /proc/self/mem
+check "the log says why, and that nothing is written" "$(grep -c "library: motionbgs/index.json can.t be read (.*).*nothing is written to it" "$LOG" | awk '{print ($1 > 0)}')" 1
+check "…once per reason, not once per write" "$(grep -c "library: motionbgs/index.json can't be read" "$LOG")" 1
+check "feature health names it" "$(api "$U/health/features" | jq -c '[.features[] | select(.id == "library-index") | [.ok, (.reason // "" | contains("motionbgs/index.json can'"'"'t be read"))]][0]')" '[false,true]'
+r=$(api -X POST "$U/library/trash" -d "$(jq -nc --argjson i "$(item mio2)" '{items: [$i]}')") || bad "POST /library/trash (mio2)"
+check "a trash of one of its items is refused: failed names it" "$(jq -c '[.failed[].videoPath | endswith("/mio2/mio2.mp4")]' <<< "$r")" '[true]'
+check "…the item stays in the library" "$([ -f "$LIB/motionbgs/mio2/mio2.mp4" ] && echo there || echo gone)" there
+check "…and index.json is left as it was" "$(unread)" /proc/self/mem
 stopbe
 
 echo "RESULT pass=$PASS fail=$FAIL"

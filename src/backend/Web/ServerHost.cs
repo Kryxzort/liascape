@@ -734,8 +734,14 @@ public static class ServerHost
         });
         app.MapPost("/library/clear", () => { LibraryService.DeleteAll(); ClipStore.ForgetUnder(LibraryStore.Root); return Results.Ok(); });
         // save the override (drops to global when == global) THEN apply it live to the playing wallpaper
-        app.MapPost("/library/volume", (OverrideReq r) => { LibraryService.SaveVolumeOverride(r.Path, r.IntValue); PlayerHelper.ApplyOverrideLive(r.Path); return Results.Ok(); });
-        app.MapPost("/library/speed", (OverrideReq r) => { LibraryService.SaveSpeedOverride(r.Path, r.DoubleValue); PlayerHelper.ApplyOverrideLive(r.Path); return Results.Ok(); });
+        // 409: the item's library index can't be read, nothing saved (LibraryStore.SetMeta). Guard: scripts/test-library-facts.sh § 10
+        static IResult ApplyOverride(string path) { PlayerHelper.ApplyOverrideLive(path); return Results.Ok(); }
+        static IResult IndexUnreadable(string path) => Results.Json(new { error =
+            $"Not saved: the library's index file for this item ({LibraryStore.Locate(path)?.Source}/index.json) can't be read" }, statusCode: 409);
+        app.MapPost("/library/volume", (OverrideReq r) => LibraryService.SaveVolumeOverride(r.Path, r.IntValue)
+            ? ApplyOverride(r.Path) : IndexUnreadable(r.Path));
+        app.MapPost("/library/speed", (OverrideReq r) => LibraryService.SaveSpeedOverride(r.Path, r.DoubleValue)
+            ? ApplyOverride(r.Path) : IndexUnreadable(r.Path));
         // Live PREVIEW during a slider drag: the volume|speed NOW — no persist. Cheap vs hammering /library/volume per
         // tick (an index.json write each, ×~60/s → a backlog the desktop only catches up with on release). The UI
         // throttles these, then persists once on release via /library/{volume,speed}.

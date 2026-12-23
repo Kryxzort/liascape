@@ -57,10 +57,11 @@ public static class LibraryService
     }
 
     // ---------- write overrides / flags (drop volume/speed when == global → "use global") ----------
-    public static void SaveVolumeOverride(string mediaPath, int? volume)
+    // false: the item's index couldn't be read and nothing was saved (LibraryStore.SetMeta); the route answers 409
+    public static bool SaveVolumeOverride(string mediaPath, int? volume)
     {
         if (volume.HasValue && volume.Value == SettingsService.Load().Volume) volume = null;
-        LibraryStore.SetMeta(mediaPath, m => m.Volume = volume);
+        return LibraryStore.SetMeta(mediaPath, m => m.Volume = volume);
     }
 
     // A volume key on the item's own volume: the step from what's SAVED, inside the index lock (a value computed from an
@@ -78,10 +79,10 @@ public static class LibraryService
         return (from, to);
     }
 
-    public static void SaveSpeedOverride(string mediaPath, double? speed)
+    public static bool SaveSpeedOverride(string mediaPath, double? speed)
     {
         if (speed.HasValue && Math.Abs(speed.Value - SettingsService.Load().Speed) < 1e-6) speed = null;
-        LibraryStore.SetMeta(mediaPath, m => m.Speed = speed);
+        return LibraryStore.SetMeta(mediaPath, m => m.Speed = speed);
     }
 
     // ---------- scene user properties (SceneProperties; .claude/rules/backend/library.md § Scene properties) ----------
@@ -1013,7 +1014,7 @@ public static class LibraryService
         if (Environment.GetEnvironmentVariable("LIASCAPE_TEST_TRASH_SLOW") is { } slow && slow.Split('=') is [var slowKey, var slowMs]
             && slowKey == loc.Value.Key && int.TryParse(slowMs, out var ms)) System.Threading.Thread.Sleep(ms);
         Exception? writeFailed = null;
-        LibraryStore.UpdateIndex(loc.Value.Source, idx =>
+        bool indexRead = LibraryStore.UpdateIndex(loc.Value.Source, idx =>
         {
             // an entry this build can't read is saved as the file keeps it (Raw), which Undo puts back byte for byte; an
             // item with no entry yet (it came after the background facts pass) gets a record with no details, or Undo,
@@ -1031,6 +1032,8 @@ public static class LibraryService
             }
             return LibraryStore.DropEntry(idx, loc.Value.Key);
         });
+        // an index that can't be read: no record could be saved, so the item stays where it is. Guard: scripts/test-library-facts.sh § 10
+        if (!indexRead) throw new IOException($"its library index ({loc.Value.Source}/index.json) can't be read: nothing trashed");
         if (writeFailed != null) throw new IOException($"couldn't save {loc.Value.Key}'s entry in the trash: {writeFailed.Message}", writeFailed);
         if (Directory.Exists(assetDir)) { try { Directory.Move(assetDir, Path.Combine(dest, loc.Value.Key)); } catch { } }
     }
