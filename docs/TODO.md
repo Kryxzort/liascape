@@ -62,9 +62,12 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        1. A Wallhaven page imported from its link lands with no card picture in the Library: a link brings no
           thumbnail address and a still's download makes none (`src/backend/Helpers/DownloadHelper.cs`, a Browse card
           brings Wallhaven's large thumbnail). Make the card picture from the picture itself, as a file import does.
-       2. Pexels Videos (the user's own free key, never one in the repo; its "Photos provided by Pexels" link required).
-          Skipped as redundant: Pixabay, Unsplash, Wallpaper Waifu, MyLiveWallpapers (a ring of look-alike clone
-          domains), Alpha Coders, Coverr.
+       2. (owner) Pexels Videos waits on the owner's call: Pexels' API guidelines say "You may not copy or replicate
+          core functionality of Pexels (including making Pexels content available as a wallpaper app)", and its terms
+          of service bar its content's use as a wallpaper. Build it (the user's own free key in `SecretStore`, never
+          settings.json or the repo; the "Photos provided by Pexels" link and the videographer's credit) only once
+          Pexels allows it in writing; else drop it beside the skipped ones. Skipped as redundant: Pixabay, Unsplash,
+          Wallpaper Waifu, MyLiveWallpapers (a ring of look-alike clone domains), Alpha Coders, Coverr.
        3. Compare the three scraped sites' top 100 for duplicates and drop one that adds little.
        4. UI (owner's idea): ONE Browse view, no source pills — a Sources section heads the filter column (a checkbox
           per enabled source with its result count, click a name to show only it, a key mark linking to Settings);
