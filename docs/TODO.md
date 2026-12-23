@@ -7,11 +7,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
 ## Queued (in order — the next thing to pick up)
 ### 0.1.0 (the release's work, before everything below)
 
-65. [ ] (first-release blocker) `scripts/changelog.sh` writes a first release (no earlier release tag) with only its
-       `Added:` lines, leaving out Changed, Fixed and Removed; later versions keep every kind. The Added lines that read as
-       jargon get a user's wording through a checked-in rewording file the script applies at write time (commit trailers
-       can't be edited). Guard both in `scripts/test-changelog.sh`. Delete this item when it lands.
-
 63. [ ] (first-release blocker) Read The Library Index Entry By Entry: an `index.json` that isn't valid JSON (or has an
        entry with a field of the wrong type) must not lose the whole library; skip only the bad entry, log its key and
        field, and keep its bytes on every later write.
@@ -149,7 +144,7 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        tag), `CHANGELOG.md`, the version 0.1.0 everywhere it is stamped. Left, in order:
        - The quick switcher ships in 0.1.0 (the owner's call): the notes and `CHANGELOG.md` keep its lines.
        - 0.1.0's changelog lists only `Added:` lines (`docs/decisions.md` § List Only Added In A First Release's Changelog);
-         Changed and Fixed start at 0.1.1. Item 65 builds that into `scripts/changelog.sh`.
+         Changed and Fixed start at 0.1.1. `scripts/changelog.sh` does it by itself for a first release.
        - What the 0.1.0 block says of compatibility and `LegacyTakeover.cs`, with the README's AppImage download:
          prepared as one commit, "Turn Compatibility Back On At The 0.1.0 Tag" (branch `release-0.1.0-at-tag`), to land last.
        - `bash scripts/changelog.sh 0.1.0`: it dates the section and adds the entries landed since (read the commits it

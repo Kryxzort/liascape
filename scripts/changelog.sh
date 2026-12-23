@@ -4,7 +4,10 @@
 # valueonly)'` shows them). A section already there keeps what it says and gets only the entries it lacks, so a
 # hand-written one is added to and a second run changes nothing; after rewording an entry by hand, don't run it again.
 # A commit and its revert, both since the last tag, cancel out, and an entry already written for it goes. Commits with no trailer are named on stderr: read them
-# and add what a user would notice. It commits, tags and publishes nothing.
+# and add what a user would notice. The first release (no earlier v* tag) lists only Added lines: no one used the
+# build before it, so its Changed, Fixed and Removed lines (fixes to things no user had) are left out, counted on stderr, and
+# dropped from a section an earlier run wrote; later versions keep every kind (docs/decisions.md § List Only Added In A
+# First Release's Changelog). It commits, tags and publishes nothing.
 #
 # Usage: bash scripts/changelog.sh <x.y.z> [--date YYYY-MM-DD] [--from <commit>] [--print]
 #   --date   the section's date (today)        --from  start after this commit, not the last v* tag (with no tag yet:
@@ -56,6 +59,11 @@ def by_kind(commits):
             if kind in out and text.strip() and text.strip() not in out[kind]: out[kind].append(text.strip())
     return out
 new, gone = by_kind(kept), by_kind(off)
+first = not last
+if first:
+    left = sum(len(new[k]) for k in KINDS[1:])
+    for k in KINDS[1:]: new[k], gone[k] = [], []
+    if left: print(f"changelog: first release, so {left} Changed, Fixed or Removed line(s) are left out; it lists only Added", file=sys.stderr)
 
 doc = open("CHANGELOG.md").read() if os.path.exists("CHANGELOG.md") else HEAD
 m = re.search(rf"^## \[{re.escape(o.version)}\].*?(?=^## \[|^\[[^\]]+\]: |\Z)", doc, re.M | re.S)
@@ -70,6 +78,7 @@ def entries(section):
         else: out[0][1].extend(items)
     return out
 had = entries(m.group(0)) if m else [("", [])]
+if first: had = [(h, items) for h, items in had if h not in KINDS[1:]]
 flat = lambda i: " ".join(i.split())
 for k in KINDS:
     # an entry an earlier run wrote, whose commit was reverted since

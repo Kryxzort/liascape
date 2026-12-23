@@ -75,6 +75,7 @@ What changed for someone using Liascape.
 [0.1.0]: https://github.com/Kryxzort/liascape/releases/tag/v0.1.0' > "$R/CHANGELOG.md"
 git -C "$R" add CHANGELOG.md; c $'Write The First Changelog\n\nChangelog: none'
 c $'Fix It\n\nChangelog: Fixed: A fix before the tag.\n'"$CO"
+c $'Add One\n\nChangelog: Added: A thing added before the tag.\nChangelog: Changed: A change before the tag.\nChangelog: Removed: A removal before the tag.\n'"$CO"
 run 0.1.0 --date 2027-01-02
 WANT='# Changelog
 
@@ -85,13 +86,11 @@ What changed for someone using Liascape.
 ### Added
 
 - Hand-written, kept as it is.
-
-### Fixed
-
-- A fix before the tag.
+- A thing added before the tag.
 
 [0.1.0]: https://github.com/Kryxzort/liascape/releases/tag/v0.1.0'
-same "no tag → everything since CHANGELOG.md was added joins the hand-written section, dated" "$WANT"
+same "no tag → the Added lines since CHANGELOG.md was added join the hand-written section, dated; Changed, Fixed and Removed stay out (a first release has no earlier users)" "$WANT"
+says "the lines a first release leaves out are counted" "3 Changed, Fixed or Removed"
 run 0.1.0 --date 2027-01-02; same "a second run adds nothing" "$WANT"
 git -C "$R" add CHANGELOG.md; c $'Date It\n\nChangelog: none'; git -C "$R" tag v0.1.0
 
@@ -134,10 +133,7 @@ What changed for someone using Liascape.
 ### Added
 
 - Hand-written, kept as it is.
-
-### Fixed
-
-- A fix before the tag.
+- A thing added before the tag.
 
 [0.2.0]: https://github.com/Kryxzort/liascape/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/Kryxzort/liascape/releases/tag/v0.1.0'
