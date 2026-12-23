@@ -194,11 +194,6 @@ impl Tiles {
     }
 
     /// The cores open, being made or letting go of their render context (the trace's `cores`: the grid keeps one).
-    /// The previews' size (px).
-    pub fn size(&self) -> (u32, u32) {
-        self.size
-    }
-
     pub fn count(&self) -> usize {
         self.tiles.len() + self.dying.len()
     }
@@ -241,7 +236,7 @@ impl Tiles {
                 delete_target(gl, old);
             }
             if t.ctx.is_some() {
-                t.target = target(gl, w, h).ok();
+                t.target = target(gl, w, h).ok().inspect(|tg| mip(gl, tg));
                 self.cost.target_ms += ms_since(t0);
                 // the current frame again, at the new size (a still never sends another)
                 render(gl, t, self.size, &mut self.cost);
@@ -578,10 +573,23 @@ fn start(gl: &glow::Context, t: &mut Tile, wake: i32, size: (u32, u32), cost: &m
     core.command_async(0, &["loadfile", &t.files[0]])
         .map_err(|e| e.to_string())?;
     let t0 = Instant::now();
-    let made = target(gl, size.0, size.1);
+    let made = target(gl, size.0, size.1).inspect(|tg| mip(gl, tg));
     cost.target_ms += ms_since(t0);
     t.target = Some(made?);
     Ok(())
+}
+
+/// A preview's picture is drawn smaller than it is made (the strip's side cards, the grid's picked card): sampled from
+/// its mip levels, made again after each frame, it stays sharp without shimmering; never a second render at another
+/// size, whose first frame costs the loop tens of ms. Guard: scripts/test-switcher.sh § drive "grid frames"
+fn mip(gl: &glow::Context, tg: &Target) {
+    use glow::HasContext;
+    unsafe {
+        gl.bind_texture(glow::TEXTURE_2D, Some(tg.tex.id));
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR_MIPMAP_LINEAR as i32);
+        gl.generate_mipmap(glow::TEXTURE_2D);
+        gl.bind_texture(glow::TEXTURE_2D, None);
+    }
 }
 
 /// Render `t`'s pending frame into its target: whether it drew.
@@ -592,6 +600,9 @@ fn render(gl: &glow::Context, t: &mut Tile, size: (u32, u32), cost: &mut Cost) -
     let t0 = Instant::now();
     let res = unsafe { ctx.render(tg.fbo.0.get(), size.0, size.1, glow::RGBA8, false) };
     reset_gl(gl);
+    if res.is_ok() {
+        mip(gl, tg);
+    }
     let took = ms_since(t0);
     cost.renders += 1;
     cost.render_ms += took;

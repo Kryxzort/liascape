@@ -85,7 +85,9 @@ layer-shell client". Guard for everything below: `scripts/test-switcher.sh`.
   buffer px grown by `anim::PICK_SCALE`, on two worker threads, uploaded as a plain texture, all of them under
   `BUDGET_BYTES`), never a core per card; a still smaller than its card gives way to the item's video's frame
   (`stills.rs` `pick`: the listing's `frame` when made, else `switcher-still <video> <width>` at `frame_width`), never a
-  small picture enlarged. The picked card's live preview renders at that size once the strip's other cores are gone. A card with no
+  small picture enlarged. Sample a preview drawn smaller than it is made from its mip levels (`tiles.rs` `mip`, made
+  again after each frame), never by rendering it again at another size: mpv's first frame at a new size takes the loop
+  tens of ms. A card with no
   JPEG or PNG (only a GIF, a WebP or a video) shows a first frame from the Library's own `/still` cache: the listing's
   `card` when one is made, else its `frameOf`, which the same workers hand to `$LIASCAPE_BACKEND switcher-still`
   (ffmpeg, never on the loop, never a listing waiting on it). Only the picked card plays live (`tiles.rs`), and once

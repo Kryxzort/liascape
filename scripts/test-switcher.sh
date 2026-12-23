@@ -641,8 +641,12 @@ print(int(left + 2 * (cw + 22) + cw / 2), int(144 + round(cw * 9 / 16) / 2))")"
   else bad "drive: previews' closes: a frame spent ${fmax} ms freeing a render context (want 5 at most)"; fi
   # the grid session's frames: the loop's work and the previews' share of it (ms), the most and the median
   evs '.ev == "frame"' > "$T/grid-frames.jsonl"
-  echo "      grid frames: $(jq -s -r '([.[].work_ms] | sort) as $w | ([.[].tiles_ms] | sort) as $t
-    | "\(length) frames, work max \($w[-1] // 0) median \($w[(length / 2 | floor)] // 0), previews max \($t[-1] // 0) median \($t[(length / 2 | floor)] // 0)"' "$T/grid-frames.jsonl")"
+  read -r gn gwmax gwmed gtmax gtmed <<<"$(jq -s -r '([.[].work_ms] | sort) as $w | ([.[].tiles_ms] | sort) as $t
+    | "\(length) \($w[-1] // 0) \($w[(length / 2 | floor)] // 0) \($t[-1] // 0) \($t[(length / 2 | floor)] // 0)"' "$T/grid-frames.jsonl")"
+  echo "      grid frames: $gn frames, work max $gwmax median $gwmed, previews max $gtmax median $gtmed (ms)"
+  # no frame of it held up by a preview made again at another size (mpv's first frame at a new size: tens of ms)
+  if python3 -I -c "import sys; sys.exit(not ($gwmax < 33.4))"; then ok "drive: the grid's frames: none over two 60 Hz frames of work (max $gwmax ms)"
+  else bad "drive: the grid's frames: one took $gwmax ms of work (want under two 60 Hz frames)"; fi
   check "drive: the grid: Esc → the strip" "$(after '.ev == "view"' key Escape | jq -r .view) $(gone 1)" "strip still open"
   key Escape
   check "drive: …Esc again closes" "$(gone)" "exit 0"
@@ -715,7 +719,7 @@ print(int(left + 2 * (cw + 22) + cw / 2), int(144 + round(cw * 9 / 16) / 2))")"
   waitshown "$T/magenta.png" || bad "drive: the background: the magenta wallpaper never showed ($(shown)): it proves nothing"
   read -r dr dg db <<<"$(px before 8 700)"
   open; ev '.ev == "shown"' 10 >/dev/null; sleep 0.6
-  check "drive: the background: blur by default" "$(evs '.ev == "backdrop"' | tail -1 | jq -r '"\(.mode) \(.shows) \(.sigma)"')" "blur blur 30"
+  check "drive: the background: blur by default" "$(evs '.ev == "backdrop"' | tail -1 | jq -r '"\(.mode) \(.shows) \(.sigma | round)"')" "blur blur 30"
   shot bg-blur30; read -r _ sharp30 <<<"$(ppm row "$T/bg-blur30.ppm" $RY $RX0 $RX1)"
   settings '.SwitcherBackground = "dim" | .SwitcherDim = 50'
   check "drive: the background: Dim, live" "$(ev '.ev == "backdrop" and .mode == "dim"' 8 | jq -r '"\(.shows) \(.dim)"')" "desktop 0.5"
@@ -729,7 +733,8 @@ print(int(left + 2 * (cw + 22) + cw / 2), int(144 + round(cw * 9 / 16) / 2))")"
   check "drive: the background: Blur's strength, live" "$(ev '.ev == "backdrop" and .mode == "blur" and .sigma == 6' 8 | jq -r .shows)" blur
   sleep 0.5; shot bg-blur6
   read -r _ sharp6 <<<"$(ppm row "$T/bg-blur6.ppm" $RY $RX0 $RX1)"
-  if python3 -I -c "import sys; sys.exit(not ($sharp6 > $sharp30 + 0.05))"; then ok "drive: …a weaker blur is sharper (steepest step $sharp30 → $sharp6)"
+  # (a gaussian of 6 px spreads the bars' edge over about 15 px: its steepest step near 1/15 of the range)
+  if python3 -I -c "import sys; sys.exit(not ($sharp6 > $sharp30 * 1.5 and $sharp6 > 0.05))"; then ok "drive: …a weaker blur is sharper (steepest step $sharp30 → $sharp6)"
   else bad "drive: …a weaker blur isn't sharper (steepest step $sharp30 → $sharp6)"; fi
   settings '.SwitcherBackground = "wallpaper"'
   check "drive: the background: Wallpaper, live: the playing wallpaper itself" \

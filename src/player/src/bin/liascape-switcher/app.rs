@@ -1045,19 +1045,7 @@ impl App {
             let shadow_c = hex(&t.bg_crust);
             let fill_a = if look.translucent { 0.65 } else { 1.0 };
             let (cw, ch) = g.card();
-            // the previews at the size they show at: the strip's centre card, or in the grid (once the strip's other
-            // cores have closed: one target made again, not seven) the picked card grown, never a larger one shrunk
-            let in_grid = self.model.as_ref().is_some_and(|m| m.view == View::Grid);
-            let size = if !in_grid {
-                (cw as u32, ch as u32)
-            } else if grid_in >= 1.0 && self.tiles.count() <= 1 {
-                let gr = g.grid();
-                let k = 1.0 + anim::PICK_SCALE;
-                ((gr.card_w * k).round() as u32, (gr.card_h * k).round() as u32)
-            } else {
-                self.tiles.size()
-            };
-            self.tiles.set_size(gl, size.0, size.1);
+            self.tiles.set_size(gl, cw as u32, ch as u32);
             let swap = self
                 .swap_at
                 .map(|t| progress(now, t, if motion { anim::SWAP_MS } else { anim::FADE_MS }) as f32)

@@ -173,11 +173,11 @@ impl Grid {
         }
     }
 
-    /// A card's fade at the area's top: whole below it, gone half a row past it (under the search box). At the bottom
-    /// none: the screen's edge cuts the last row shown, a sign that more follows. Guard:
-    /// tests::the_last_row_runs_past_the_screens_edge
+    /// A card's fade at the area's top: whole below it, gone a quarter of a row past it (under the search box: a scroll
+    /// stopping a fraction of a row down leaves little of the row above showing there). At the bottom none: the screen's
+    /// edge cuts the last row shown, a sign that more follows. Guard: tests::the_last_row_runs_past_the_screens_edge
     pub fn edge_alpha(&self, r: &Rect) -> f32 {
-        let fade = self.pitch_y() * 0.5;
+        let fade = self.pitch_y() * 0.25;
         let over_top = (self.top - r.y).max(0.0);
         let on_screen = if r.y < self.edge { 1.0 } else { 0.0 };
         (1.0 - over_top / fade).clamp(0.0, 1.0) * on_screen
@@ -375,5 +375,7 @@ mod tests {
             "the row below the edge: not drawn"
         );
         assert!(g.visible(0.0, 100).contains(&(4 * 6)), "the cut row is drawn");
+        let to5 = g.follow(4 * 6, 0.0);
+        assert!(g.edge_alpha(&g.card(0, to5)) < 0.15, "scrolled to show the cut row, the top row all but gone");
     }
 }
