@@ -68,7 +68,11 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
           settings.json or the repo; the "Photos provided by Pexels" link and the videographer's credit) only once
           Pexels allows it in writing; else drop it beside the skipped ones. Skipped as redundant: Pixabay, Unsplash,
           Wallpaper Waifu, MyLiveWallpapers (a ring of look-alike clone domains), Alpha Coders, Coverr.
-       3. Compare the three scraped sites' top 100 for duplicates and drop one that adds little.
+       3. Drop Moewalls? (owner's call). Measured on each scraped site's newest 100 (the list Browse
+          reads), matched by title and the card still's picture: DesktopHut shares 0 with either, 100 unique;
+          Moewalls shares 12 with MotionBgs, 0 with DesktopHut, 88 unique; MotionBgs shares 12 with Moewalls, 0 with
+          DesktopHut, 88 unique. No site is mostly duplicates; Moewalls adds least (the same overlap as MotionBgs but
+          no frame-size labels or tag lists).
        4. UI (owner's idea): ONE Browse view, no source pills — a Sources section heads the filter column (a checkbox
           per enabled source with its result count, click a name to show only it, a key mark linking to Settings);
           results merge into one grid, each card badged with its source, each source streaming in on its own (a slow or
