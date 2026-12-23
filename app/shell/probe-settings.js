@@ -1167,9 +1167,12 @@ app.whenReady().then(async () => {
         if (r.on !== "Blur" || r.blurOff !== false || r.dimOff !== true || r.blurV !== "30")
           v.push(`the default: ${J(r.on)} chosen, blur slider off ${r.blurOff} (${r.blurV}), dim slider off ${r.dimOff}; want Blur, the blur slider on at 30, the dim one off`);
         if (r.hints.some((h) => /—|;|·/.test(h))) v.push(`a hint breaks the Settings words (em dash, semicolon or ·): ${J(r.hints)}`);
-        const rect = await js(`const b = window.__x.row(${J(ROW)}).getBoundingClientRect(), e = window.__x.row(${J(DIM)}).getBoundingClientRect();
-          return { x: Math.round(b.x), y: Math.max(0, Math.round(b.y) - 4), width: Math.round(b.width), height: Math.round(e.bottom - b.y + 8) }`);
-        await shot("switcher-bg", rect);
+        // on screen first, measured again before each picture (a click on a choice scrolls it to the middle): capturePage
+        // refuses a rect outside the window (UnknownVizError)
+        const rect = async () => { await js(`return await window.__x.show(window.__x.row(${J(BLUR)}))`); return js(`const b = window.__x.row(${J(ROW)}).getBoundingClientRect(), e = window.__x.row(${J(DIM)}).getBoundingClientRect();
+          const y = Math.max(0, Math.round(b.y) - 4);
+          return { x: Math.round(b.x), y, width: Math.round(b.width), height: Math.round(Math.min(e.bottom + 4, innerHeight) - y) }`); };
+        await shot("switcher-bg", await rect());
         const pick = async (label) => {
           const p = await js(`return await window.__x.show([...window.__x.row(${J(ROW)}).querySelectorAll(".seg-opt")].find((b) => b.textContent.trim() === ${J(label)}))`);
           await clickAt(p.x, p.y);
@@ -1183,16 +1186,18 @@ app.whenReady().then(async () => {
         if (!(await waitFor(async () => (await field("switcherDim")) === 35, SAVE_MS))) v.push(`the dim slider at 35 didn't save switcherDim (${await field("switcherDim")})`);
         const hint = await js(`return window.__x.row(${J(DIM)}).querySelector(".shint")?.textContent`);
         if (hint !== "35%") v.push(`the dim row's hint reads ${J(hint)}, want "35%"`);
-        await shot("switcher-bg-dim", rect);
+        await shot("switcher-bg-dim", await rect());
         await pick("Wallpaper");
         if (!(await waitFor(async () => (await field("switcherBackground")) === "wallpaper", SAVE_MS))) v.push(`a click on Wallpaper didn't save switcherBackground (${await field("switcherBackground")})`);
         const w = await read();
         if (w.blurOff !== true || w.dimOff !== true) v.push(`Wallpaper: a slider still on (blur off ${w.blurOff}, dim off ${w.dimOff})`);
-        // bg-live: the rows take their section's look, no fill of their own
+        // bg-live: the rows take their section's look, no fill of their own (the pointer off them first: the click on
+        // Wallpaper leaves it on the row, whose hover fill isn't the bg-live look)
+        await mv(5, 5, 300);
         await js(`document.documentElement.classList.add("bg-live"); return true`); await sleep(300);
         const fill = await js(`return [${J(ROW)}, ${J(BLUR)}, "Wallpaper behind every tab"].map((l) => getComputedStyle(window.__x.row(l)).backgroundColor)`);
         if (new Set(fill).size !== 1) v.push(`bg-live: the rows' fills differ from their neighbour's: ${J(fill)}`);
-        await shot("switcher-bg-bglive", rect);
+        await shot("switcher-bg-bglive", await rect());
         await js(`document.documentElement.classList.remove("bg-live"); return true`);
       } finally {
         await setSettings({ SettingsLevel: "standard", SwitcherBackground: "blur", SwitcherBlurPx: 30, SwitcherDim: 60 });

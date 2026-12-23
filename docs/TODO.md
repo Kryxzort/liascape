@@ -20,8 +20,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
 54. [ ] (owner) The quick switcher (`liascape switcher`), as used from a keybind on the desktop:
        - Typing through an input method (Japanese, Chinese, Korean) reaches the grid's search box too once that work
          lands: its commits through `App::typed`, its candidate window at the box wherever it is drawn.
-65. [ ] The quick switcher's background in Settings (Blur / Dim / Wallpaper and its two sliders) still needs its
-    probe cell run: `switcher:background` in probe-settings.js, written but not yet run.
 60. [ ] The review's minor findings on the quick switcher grid, the test homes in RAM and the quiet-disk gate (each
        checked, none blocking; fix the real ones test-first, say why for the rest):
        - Switcher (`src/player/src/bin/liascape-switcher/`): a still that arrives after the grid settles fades in only on
