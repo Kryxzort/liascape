@@ -79,6 +79,8 @@
 //   look:liveBg          live wallpaper behind the tabs → the panel fully see-through (like Settings), its section cards dark, a see-through head,
 //                        the content scrolling below it; opaque without
 //   lib:volume           its volume slider persists the item's own volume
+//   lib:volume:notSaved  a save the backend refuses (the item's index.json can't be read: a link to /proc/self/mem, EIO) opens
+//                        the error modal with its "Not saved: …" words
 //   lib:still            a `library-item-changed` (two volume keybinds on the playing item) moves nothing and replays nothing;
 //                        the slider follows (guards against a morph replay on an item's update)
 //   lib:keys             ← → ↑ ↓ move the focus between cards, Enter applies, Escape closes
@@ -796,6 +798,25 @@ app.whenReady().then(async () => {
       const v = it?.volumeOverride === 37 ? [] : [`k3's volumeOverride ${it?.volumeOverride}, expected 37`];
       await post("/library/volume", { path: K[2], intValue: null });
       return v;
+    });
+
+    await cell("lib:volume:notSaved", async () => {
+      // k3's source index (<lib>/<source>/index.json) made unreadable for the cell, put back whatever happens
+      const idx = path.join(path.dirname(path.dirname(K[2])), "index.json"), aside = `${idx}.probe-aside`;
+      if (!fs.existsSync(idx)) return [`no ${idx} to make unreadable: proved nothing`];
+      fs.renameSync(idx, aside); fs.symlinkSync("/proc/self/mem", idx);
+      try {
+        await page(`await m.openSide("k3"); await m.sleep(300);
+          const r = m.sideRow("volume")?.querySelector("input[type=range]"); if (!r) throw new Error("no volume row"); m.setValue(r, 41);`);
+        let text = null;
+        for (let i = 0; i < 30 && !text; i++) { await sleep(100); text = await js(`document.querySelector(".err-modal .err-text")?.textContent ?? null`); }
+        const v = /^Not saved: .*index\.json\) can't be read$/.test(text ?? "") ? [] : [`the error modal says ${JSON.stringify(text)}, expected "Not saved: … can't be read"`];
+        await js(`document.querySelector(".err-modal .modal-actions .btn")?.click()`);
+        return v;
+      } finally {
+        fs.rmSync(idx, { force: true }); fs.renameSync(aside, idx);
+        await post("/library/volume", { path: K[2], intValue: null });
+      }
     });
 
     await cell("lib:still", async () => {

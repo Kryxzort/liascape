@@ -177,27 +177,30 @@ export function ItemSide({ tab, w, lib, libTargets, hide, clearSel, onRemoved, o
     if (d.tm != null) clearTimeout(d.tm);
     d.tm = null; d.fn = null;
   };
+  // a save the backend refused (409: the item's library index can't be read) shows its words in the error modal, as the
+  // crash mark's Clear does. Guard: probe-sidebar lib:volume:notSaved
+  const saveFailed = (e: unknown) => useStore.getState().setError((e as Error).message);
   // patch the store too (not just the backend) so the live WallpaperBg + cards reflect it immediately.
   const setVolume = (v: number) => {
     setVol(v); setVolOv(true);
     paths.forEach((t) => patchItem(t, { volumeOverride: v === globalVolume ? null : v }));
     queuePreview({ volume: v });
-    queuePersist("vol", () => paths.forEach((t) => api.libraryVolume(t, v)));
+    queuePersist("vol", () => paths.forEach((t) => api.libraryVolume(t, v).catch(saveFailed)));
   };
   const resetVolume = () => {
     setVolOv(false); setVol(globalVolume); dropPersist("vol");
-    paths.forEach((t) => { patchItem(t, { volumeOverride: null }); api.libraryVolume(t, null); });
+    paths.forEach((t) => { patchItem(t, { volumeOverride: null }); api.libraryVolume(t, null).catch(saveFailed); });
     queuePreview({ volume: globalVolume });
   };
   const setSpeed = (v: number) => {
     setSpd(v); setSpdOv(true);
     paths.forEach((t) => patchItem(t, { speedOverride: v === globalSpeed ? null : v }));
     queuePreview({ speed: v });
-    queuePersist("spd", () => paths.forEach((t) => api.librarySpeed(t, v)));
+    queuePersist("spd", () => paths.forEach((t) => api.librarySpeed(t, v).catch(saveFailed)));
   };
   const resetSpeed = () => {
     setSpdOv(false); setSpd(globalSpeed); dropPersist("spd");
-    paths.forEach((t) => { patchItem(t, { speedOverride: null }); api.librarySpeed(t, null); });
+    paths.forEach((t) => { patchItem(t, { speedOverride: null }); api.librarySpeed(t, null).catch(saveFailed); });
     queuePreview({ speed: globalSpeed });
   };
   const toggleWl = (b: boolean) => { setWl(b); if (lib) api.libraryWhitelist(p, b); };
