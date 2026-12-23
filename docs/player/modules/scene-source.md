@@ -148,10 +148,10 @@ gaps only ever supersedes; choose gaps by condition.
     move over any window; nothing is captured. Parked, the thread still drains the socket every 500 ms, so a scene
     that starts later begins at the last known position. Limits: wlroots reports only a hardware-plane cursor (no
     positions with `WLR_NO_HARDWARE_CURSORS=1`), and a session says nothing until the first move after it is made.
-    Nothing else gives a Sway client the global pointer without root: wlr-virtual-pointer and pointer-warp only write
-    it, a layer-shell overlay with an empty input region gets no events, ext-foreign-toplevel and Sway's IPC
-    (`get_seats`) carry no position, libinput needs the `input` group. A compositor without `ext_image_copy_capture_manager_v1` (or one that hides it
-    from a sandboxed client) gets the surface pointer, the probe's `reason` saying so.
+    Nothing else gives a Sway client the global pointer without root (virtual-pointer and pointer-warp only write it;
+    an input-less overlay, foreign-toplevel and Sway's IPC carry no position; libinput needs the `input` group). The
+    probe's `reason` says why a compositor without `ext_image_copy_capture_manager_v1`, or one hiding it from a
+    sandboxed client, has none.
 
   No reading yet, a failure or a compositor without either → the surface pointer, its next sample a jump.
   `LIASCAPE_PLAYER_POINTER_SOURCE=hyprland|cursor-session|surface` forces one (read at start).
