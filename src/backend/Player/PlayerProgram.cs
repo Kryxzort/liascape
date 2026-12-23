@@ -59,8 +59,11 @@ public sealed class PlayerProgram
 
     // ---- the mirror (what the player's program is doing) + the model (what this backend loaded) ----------------
     private readonly object _lock = new();
-    private bool _known;            // the mirror was seeded for this player process (`_gen`)
+    private bool _known;            // the mirror was seeded for this player process (`_gen` of `_genOf`)
     private int _gen = -1;
+    // the client `_gen` counts on: each client counts its own Generation from 1, so a new one (the self-test's private
+    // players) starts on a number an old one already reached — the number alone would call a new player seeded
+    private LiascapePlayerClient? _genOf;
     // the player process (its Generation) a Play's `program.play` last started a switch on with its events subscribed: its
     // `transition.started` announces what plays, so a restart's own announcement stays out of its way
     // (LiascapePlayerMedia.AnnounceShownAfterRestart)
@@ -99,7 +102,7 @@ public sealed class PlayerProgram
     private void EnsureSynced()
     {
         bool need;
-        lock (_lock) need = !_known || _gen != C.Generation;
+        lock (_lock) need = !SeededFor(C);
         if (need) Sync();
     }
 
@@ -110,7 +113,7 @@ public sealed class PlayerProgram
         var client = C;
         if (!client.SocketExists)
         {
-            lock (_lock) { _known = true; _gen = client.Generation; _exists = false; _path = null; _index = -1; }
+            lock (_lock) { _known = true; _gen = client.Generation; _genOf = client; _exists = false; _path = null; _index = -1; }
             return;
         }
         LiascapePlayerMedia.Hook();
@@ -136,7 +139,7 @@ public sealed class PlayerProgram
         }
         lock (_lock)
         {
-            _known = true; _gen = client.Generation;
+            _known = true; _gen = client.Generation; _genOf = client;
             _exists = exists; _path = path; _index = index; _key = key;
             if (_model == null) _paths = paths; // ours stays ours (the model's paths)
             _sentItems = _sentDefaults = null;   // a new process: compare against what it really holds
@@ -289,7 +292,7 @@ public sealed class PlayerProgram
                 foreach (var (prop, value) in props) SetProp(client, prop, value, throwOnError: prop == "items");
                 SetProp(client, "keep", false); // a Play starts the rotation: "keep playing this one" ends
             }
-            lock (_lock) { _sentItems = J(props.First(x => x.prop == "items").value); _sentDefaults = J(spec.Defaults); _known = true; _gen = client.Generation; }
+            lock (_lock) { _sentItems = J(props.First(x => x.prop == "items").value); _sentDefaults = J(spec.Defaults); _known = true; _gen = client.Generation; _genOf = client; }
             if (unpause)
                 client.TryCall("set", new Dictionary<string, object?> { ["path"] = "player.paused", ["value"] = false }, LiascapePlayerClient.QuickMs);
             var args = new Dictionary<string, object?> { ["id"] = Id, ["from"] = from };
@@ -337,7 +340,7 @@ public sealed class PlayerProgram
         bool had;
         lock (_lock)
         {
-            had = _exists || _model != null || !_known || _gen != C.Generation;
+            had = _exists || _model != null || !SeededFor(C);
             _model = null; _paths = null; _exists = false; _path = null; _index = -1; _wantKey = null;
         }
         if (!had) return;
@@ -559,7 +562,8 @@ public sealed class PlayerProgram
     // The mirror isn't seeded for this player process yet — a one-shot CLI (`liascape volume up` with the app
     // closed) has asked nothing before its push. The push is queued anyway; on the queue's worker it seeds the mirror
     // first (EnsureSynced) and drops out when the player has no program. Under `_lock`.
-    private bool Unseeded() => !_known || _gen != C.Generation;
+    private bool Unseeded() => !SeededFor(C);
+    private bool SeededFor(LiascapePlayerClient c) => _known && _gen == c.Generation && ReferenceEquals(_genOf, c);
 
     private void PushItemsNow()
     {
