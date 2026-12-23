@@ -37,7 +37,24 @@ public static class LibraryService
     public static int? ReadVolumeOverride(string mediaPath) => LibraryStore.GetMeta(mediaPath)?.Volume;
     public static double? ReadSpeedOverride(string mediaPath) => LibraryStore.GetMeta(mediaPath)?.Speed;
     public static bool IsWhitelisted(string mediaPath) => LibraryStore.GetMeta(mediaPath)?.Whitelist ?? false;
-    public static bool HasCrashed(string mediaPath) => LibraryStore.GetMeta(mediaPath)?.Crashed ?? false;
+    public static bool HasCrashed(string mediaPath) => (LibraryStore.GetMeta(mediaPath)?.Crashed ?? false) || CrashedKept(mediaPath);
+
+    // A crash mark for an item whose index entry is kept as it is (LibraryStore.ReadIndex): SetMeta can't write one there,
+    // so it lives here for this run, and every reader of the mark asks it too (HasCrashed, PlayerHelper.IsSkippedPath, the
+    // outbox's source.broken, the item's hasCrashed); without it a rotation plays the scene again after every crash.
+    // Guard: player-selftest KeptEntryCrashAssertions
+    private static readonly HashSet<string> _crashedKept = new(StringComparer.Ordinal);
+    private static string? KeptKey(string mediaPath) => LibraryStore.Locate(mediaPath) is { } loc ? loc.Source + "/" + loc.Key : null;
+    public static bool CrashedKept(string mediaPath)
+    {
+        if (KeptKey(mediaPath) is not { } k) return false;
+        lock (_crashedKept) return _crashedKept.Contains(k);
+    }
+    private static bool ForgetCrashedKept(string mediaPath)
+    {
+        if (KeptKey(mediaPath) is not { } k) return false;
+        lock (_crashedKept) return _crashedKept.Remove(k);
+    }
 
     // ---------- write overrides / flags (drop volume/speed when == global → "use global") ----------
     public static void SaveVolumeOverride(string mediaPath, int? volume)
@@ -102,8 +119,11 @@ public static class LibraryService
     public static void SetWhitelisted(string mediaPath, bool whitelisted) =>
         LibraryStore.SetMeta(mediaPath, m => m.Whitelist = whitelisted);
 
-    public static void MarkCrashed(string mediaPath) =>
+    public static void MarkCrashed(string mediaPath)
+    {
+        if (LibraryStore.IsKeptEntry(mediaPath) && KeptKey(mediaPath) is { } k) { lock (_crashedKept) _crashedKept.Add(k); return; }
         LibraryStore.SetMeta(mediaPath, m => m.Crashed = true);
+    }
 
     // The sidebar's "Clear" on a crashed scene: playable again (every gate reads the index fresh — Apply, the pickers,
     // the program's skip flag); a new crash marks it again (OnSceneBroken). Field-level, and only an entry that carries the
@@ -111,7 +131,7 @@ public static class LibraryService
     public static bool ClearCrashed(string mediaPath)
     {
         if (LibraryStore.Locate(mediaPath) is not { } loc) return false;
-        bool cleared = false;
+        bool cleared = ForgetCrashedKept(mediaPath);
         LibraryStore.UpdateIndex(loc.Source, idx =>
         {
             if (!idx.TryGetValue(loc.Key, out var m) || !m.Crashed) return false;
@@ -690,7 +710,7 @@ public static class LibraryService
             IsScene = isScene || m.IsScene,
             WorkshopId = m.WorkshopId ?? workshopId,
             CopiedSceneDir = copiedSceneDir,
-            HasCrashed = m.Crashed,
+            HasCrashed = m.Crashed || CrashedKept(media),
             FontStandIns = isScene || m.IsScene ? m.FontStandIns : null,
             IsWhitelisted = m.Whitelist,
             VolumeOverride = m.Volume,
@@ -979,6 +999,7 @@ public static class LibraryService
     {
         var loc = LibraryStore.Locate(item.VideoPath);
         if (loc == null) return;
+        ForgetCrashedKept(item.VideoPath); // a later item with that key starts unmarked (an Undo plays it again)
         var dest = Path.Combine(batchDir, loc.Value.Source);
         Directory.CreateDirectory(dest);
         // move the item's folder (scene → the folder IS VideoPath; video → its parent); record the index
@@ -1125,6 +1146,7 @@ public static class LibraryService
         var assetDir = item.IsScene ? item.VideoPath : Path.GetDirectoryName(item.VideoPath)!;
         if (Directory.Exists(assetDir) || IsSymlink(assetDir)) TryDeleteDir(assetDir); // a link whose target is gone too
         LibraryStore.Remove(item.VideoPath);
+        ForgetCrashedKept(item.VideoPath);
     }
 
     public static void DeleteAll()

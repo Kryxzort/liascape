@@ -315,14 +315,17 @@ check "…and feature health names neither any more" "$(api "$U/health/features"
 stopbe
 
 echo "== 9. an index.json that isn't JSON"
-# a hand edit's missing comma (imported), a top-level array (local): never written over; set aside whole before a fresh
-# index starts, and named
+# a hand edit's missing comma (imported), a top-level array (local), a bare null (wallhaven; only a missing file is no index
+# yet): never written over; set aside whole before a fresh index starts, and named
 printf '{"i4k": {"title": "i4k" "volume": 30, "sceneProps": {"tex": "%s/bbbbbbbbbbb1/p.png"}}}\n' "$SF" > "$LIB/imported/index.json"; cp "$LIB/imported/index.json" "$T/broken-imported.json"
 printf '[{"title": "one"}]\n' > "$LIB/local/index.json"; cp "$LIB/local/index.json" "$T/broken-local.json"
+mkdir -p "$LIB/wallhaven/wnull"; vid "$LIB/wallhaven/wnull/wnull.mp4" 320x180
+printf 'null\n' > "$LIB/wallhaven/index.json"; cp "$LIB/wallhaven/index.json" "$T/broken-wallhaven.json"
 start run9
 api -X POST "$U/library/volume" -d "$(jq -nc --arg p "$(item i720 | jq -r .videoPath)" '{path: $p, intValue: 45}')" >/dev/null || bad "POST /library/volume"
+api -X POST "$U/library/volume" -d "$(jq -nc --arg p "$(item wnull | jq -r .videoPath)" '{path: $p, intValue: 45}')" >/dev/null || bad "POST /library/volume (wnull)"
 waitlog "library-facts: sizes on disk of" 1 60 || bad "the pass didn't finish"
-for src in imported local; do
+for src in imported local wallhaven; do
   aside=$(ls "$LIB/$src"/index.json.bad-* 2>/dev/null)
   check "$src: the file set aside once" "$(printf '%s' "$aside" | grep -c .)" 1
   check "…its bytes as they were" "$(cmp -s "$aside" "$T/broken-$src.json" 2>/dev/null && echo same || echo changed)" same

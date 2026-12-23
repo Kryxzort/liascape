@@ -213,6 +213,10 @@ public static class LibraryStore
         return dropped;
     }
 
+    // whether the item's entry is one this build can't read (kept as it is): SetMeta saves nothing for it
+    public static bool IsKeptEntry(string mediaPath) =>
+        Locate(mediaPath) is { } loc && LoadIndex(loc.Source) is LibIndex li && li.Unread.ContainsKey(loc.Key);
+
     // key's entry as the file keeps it when this build can't read it (LibraryService.Trash saves it for its Undo), else null
     public static LibIndex.Entry? KeptEntry(Dictionary<string, LibMeta> idx, string key) =>
         idx is LibIndex li && li.Unread.TryGetValue(key, out var e) ? e : null;
@@ -238,15 +242,16 @@ public static class LibraryStore
     {
         var path = IndexPath(source);
         if (!File.Exists(path)) ThrowIfUnreachable(path);
-        JsonDocument? parsed;
-        try { parsed = AtomicFile.ReadJson<JsonDocument>(path); }
+        // Undefined = no file (none yet: an empty index); a file holding `null` is no object, set aside like any other
+        // (Guard: scripts/test-library-facts.sh § 9)
+        JsonElement root;
+        try { root = AtomicFile.ReadJson<JsonElement>(path); }
         catch (JsonException e) { throw new IndexNotJsonException(path, e.Message); }
-        using var doc = parsed;
         var idx = new LibIndex();
-        if (doc == null || doc.RootElement.ValueKind == JsonValueKind.Null) { NoteUnread(source, idx); return idx; }
-        if (doc.RootElement.ValueKind != JsonValueKind.Object)
-            throw new IndexNotJsonException(path, $"its top level is {doc.RootElement.ValueKind.ToString().ToLowerInvariant()}, not an object");
-        foreach (var e in doc.RootElement.EnumerateObject())
+        if (root.ValueKind == JsonValueKind.Undefined) { NoteUnread(source, idx); return idx; }
+        if (root.ValueKind != JsonValueKind.Object)
+            throw new IndexNotJsonException(path, $"its top level is {root.ValueKind.ToString().ToLowerInvariant()}, not an object");
+        foreach (var e in root.EnumerateObject())
         {
             try
             {

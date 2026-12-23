@@ -562,13 +562,13 @@ public static class PlayerHelper
 
     // Same rule for a whole-library scan: resolve ScenesPlayable once (a settings load + the player's capability)
     // instead of once per scene item; the crash mark is one index read per scene.
-    private static bool IsSkippedPath(string path, bool scenesPlayable)
+    internal static bool IsSkippedPath(string path, bool scenesPlayable)
     {
         if (LibraryService.IsIncompleteWorkshopItem(path)) return true;
         if (!IsScenePath(path)) return false;
         if (!scenesPlayable || PresetUnplayableReason(path) != null) return true;
         var m = LibraryStore.GetMeta(path);
-        return SkipScene(true, true, m?.Crashed ?? false, m?.Whitelist ?? false);
+        return SkipScene(true, true, (m?.Crashed ?? false) || LibraryService.CrashedKept(path), m?.Whitelist ?? false);
     }
 
     // A background loudness measurement just landed (LibraryService.EnsureLoudnessAsync; a scene's `scene.loudness`

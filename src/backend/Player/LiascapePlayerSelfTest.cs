@@ -30,6 +30,7 @@ public static class LiascapePlayerSelfTest
             SceneAdapterAssertions(fails);
             TransitionDurationAssertions(fails);
             FeatureHealthAssertions(fails);
+            KeptEntryCrashAssertions(fails);
             ScenePropertyAssertions(fails);
             SceneFileAssertions(fails);
             PresetAssertions(fails);
@@ -213,6 +214,40 @@ public static class LiascapePlayerSelfTest
     }
 
     // ---- /health/features (FeatureHealth.Build): every missing piece → its feature not ok, with a reason ----------
+    // A scene whose index entry this build can't read (kept as it is) crashes: SetMeta can't save the mark there, so it is
+    // held for the run (LibraryService.MarkCrashed) and every reader sees it: rotations skip it, the item shows crashed,
+    // Clear lifts it, and the index file is never written. In a private library (XDG_DATA_HOME), never the user's.
+    private static void KeptEntryCrashAssertions(List<string> fails)
+    {
+        string tmp = Directory.CreateTempSubdirectory("liascape-selftest-kept-").FullName;
+        string? was = Environment.GetEnvironmentVariable("XDG_DATA_HOME");
+        try
+        {
+            Environment.SetEnvironmentVariable("XDG_DATA_HOME", tmp);
+            if (!LibraryStore.Root.StartsWith(tmp, StringComparison.Ordinal))
+            {
+                fails.Add($"kept-entry crash: the library ({LibraryStore.Root}) is not under the private data dir: not run");
+                return;
+            }
+            string dir = LibraryStore.SourceDir(LibraryStore.Imported), scene = Path.Combine(dir, "kc"), index = Path.Combine(dir, "index.json");
+            Directory.CreateDirectory(scene);
+            const string raw = "{\"kc\": {\"isScene\": true, \"addedAt\": \"2026-01-01T00:00:00Z\"}}\n";
+            File.WriteAllText(index, raw);
+            LibraryService.MarkCrashed(scene);
+            if (!LibraryService.HasCrashed(scene)) fails.Add("kept-entry crash: HasCrashed false after MarkCrashed");
+            if (!PlayerHelper.IsSkippedPath(scene, scenesPlayable: true)) fails.Add("kept-entry crash: a rotation still picks the crashed scene");
+            if (File.ReadAllText(index) != raw) fails.Add("kept-entry crash: the index file was written");
+            if (!LibraryService.ClearCrashed(scene)) fails.Add("kept-entry crash: Clear didn't clear the held mark");
+            if (LibraryService.HasCrashed(scene) || PlayerHelper.IsSkippedPath(scene, scenesPlayable: true))
+                fails.Add("kept-entry crash: still crashed / skipped after Clear");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("XDG_DATA_HOME", was);
+            try { Directory.Delete(tmp, recursive: true); } catch { }
+        }
+    }
+
     private static void FeatureHealthAssertions(List<string> fails)
     {
         using var good = JsonDocument.Parse("""{"effects":{"ok":true,"reason":null},"vram":{"ok":true,"reason":null},"hwdec_interop":{"ok":true,"reason":null},"cover":{"ok":true,"reason":null,"source":"hyprland"},"scenes":{"ok":true,"reason":null},"automute":{"ok":true,"reason":null},"bus":{"ok":true,"reason":null,"state":"up"}}""");

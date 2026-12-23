@@ -575,7 +575,7 @@ public static class LiascapePlayerMedia
         switch (kind)
         {
             case "source.broken":
-                if (path.Length == 0 || LibraryStore.GetMeta(path)?.Crashed == true) return;
+                if (path.Length == 0 || LibraryService.HasCrashed(path)) return;
                 LiascapePlayerClient.Log($"scene {Path.GetFileName(path)} broke while the backend was away ({Str(f, "reason")}) — marking it crashed");
                 PlayerHelper.OnSceneBroken(path);
                 return;
