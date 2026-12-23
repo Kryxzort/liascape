@@ -193,6 +193,13 @@ public static class SceneFiles
             {
                 using var doc = JsonDocument.Parse(File.ReadAllText(f));
                 Strings(doc.RootElement, prefix, keep);
+                // a kept entry (one this build can't read) is saved as its JSON text: its picks sit inside that string.
+                // Guard: scripts/test-library-facts.sh § 8
+                if (doc.RootElement.TryGetProperty("Raw", out var raw) && raw.ValueKind == JsonValueKind.String)
+                {
+                    using var kept = JsonDocument.Parse(raw.GetString()!);
+                    Strings(kept.RootElement, prefix, keep);
+                }
             }
         return [.. keep];
     }

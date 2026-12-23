@@ -994,24 +994,27 @@ public static class LibraryService
         Exception? writeFailed = null;
         LibraryStore.UpdateIndex(loc.Value.Source, idx =>
         {
-            // an entry this build can't read goes with the item, without a trash copy (Undo brings the item back without it)
-            if (!idx.TryGetValue(loc.Value.Key, out var meta)) return LibraryStore.DropEntry(idx, loc.Value.Key);
+            // an entry this build can't read is saved as the file keeps it (Raw), which Undo puts back byte for byte
+            // Guard: scripts/test-library-facts.sh § 8
+            idx.TryGetValue(loc.Value.Key, out var meta);
+            var kept = meta == null ? LibraryStore.KeptEntry(idx, loc.Value.Key) : null;
+            if (meta == null && kept == null) return false;
             var entry = Path.Combine(dest, loc.Value.Key + ".meta.json");
-            try { File.WriteAllText(entry, JsonSerializer.Serialize(new TrashedEntry(loc.Value.Source, loc.Value.Key, item.IsScene, meta))); }
+            try { File.WriteAllText(entry, JsonSerializer.Serialize(new TrashedEntry(loc.Value.Source, loc.Value.Key, item.IsScene, meta, kept?.Raw, kept?.Field))); }
             catch (Exception e)
             {
                 writeFailed = e;
                 try { File.Delete(entry); } catch { }   // a cut-short file must not stand for the item
                 return false;
             }
-            idx.Remove(loc.Value.Key);
-            return true;
+            return LibraryStore.DropEntry(idx, loc.Value.Key);
         });
         if (writeFailed != null) throw new IOException($"couldn't save {loc.Value.Key}'s entry in the trash: {writeFailed.Message}", writeFailed);
         if (Directory.Exists(assetDir)) { try { Directory.Move(assetDir, Path.Combine(dest, loc.Value.Key)); } catch { } }
     }
 
-    private sealed record TrashedEntry(string Source, string Key, bool IsScene, LibMeta Meta);
+    // Meta: the entry as read; Raw (+ the field that stopped it): one this build can't read, as the index file kept it
+    private sealed record TrashedEntry(string Source, string Key, bool IsScene, LibMeta? Meta, string? Raw = null, string? RawField = null);
 
     // Turns a `local/<id>` link into Steam's Workshop folder into the library's own copy of that folder, at the same path, so
     // the item outlives the folder (Steam removes it after an unsubscribe: "Unsubscribe without deleting", Web/WorkshopSubOps.cs).
@@ -1076,6 +1079,7 @@ public static class LibraryService
         {
             var source = Path.GetFileName(sourceDir);
             var restored = new Dictionary<string, LibMeta>(); // replayed under the index lock below
+            var restoredRaw = new Dictionary<string, LibIndex.Entry>();
             var target = LibraryStore.SourceDir(source);
             Directory.CreateDirectory(target);
             foreach (var entryFile in SafeFiles(sourceDir, "*.meta.json"))
@@ -1087,12 +1091,18 @@ public static class LibraryService
                     var folderSrc = Path.Combine(sourceDir, e.Key);            // scene + video both restore the folder
                     if (Directory.Exists(folderSrc) && !Directory.Exists(Path.Combine(target, e.Key)))
                         Directory.Move(folderSrc, Path.Combine(target, e.Key));
-                    restored[e.Key] = e.Meta;
+                    if (e.Raw != null) restoredRaw[e.Key] = new(e.Raw, e.RawField ?? "");
+                    else if (e.Meta != null) restored[e.Key] = e.Meta;
                 }
                 catch { }
             }
-            if (restored.Count > 0)
-                LibraryStore.UpdateIndex(source, idx => { foreach (var (k, m) in restored) idx[k] = m; return true; });
+            if (restored.Count + restoredRaw.Count > 0)
+                LibraryStore.UpdateIndex(source, idx =>
+                {
+                    foreach (var (k, m) in restored) idx[k] = m;
+                    foreach (var (k, raw) in restoredRaw) LibraryStore.PutKeptEntry(idx, k, raw);
+                    return true;
+                });
         }
         // only once every entry is back in its index (SceneFiles.Referenced relies on that order)
         try { Directory.Delete(batchDir, recursive: true); } catch { }

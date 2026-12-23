@@ -213,6 +213,19 @@ public static class LibraryStore
         return dropped;
     }
 
+    // key's entry as the file keeps it when this build can't read it (LibraryService.Trash saves it for its Undo), else null
+    public static LibIndex.Entry? KeptEntry(Dictionary<string, LibMeta> idx, string key) =>
+        idx is LibIndex li && li.Unread.TryGetValue(key, out var e) ? e : null;
+
+    // Put a kept entry back as it was (a trash's Undo, LibraryService.RestoreAll): written byte for byte, over any entry a
+    // writer made for that key meanwhile. Guard: scripts/test-library-facts.sh § 8
+    public static void PutKeptEntry(Dictionary<string, LibMeta> idx, string key, LibIndex.Entry entry)
+    {
+        if (idx is not LibIndex li) return;
+        idx.Remove(key);
+        li.Unread[key] = entry;
+    }
+
     // LoadIndex for a reader that must not take an index it can't read for an empty one (none yet is empty): it throws.
     // File.Exists (AtomicFile.ReadJson's "none yet") and Directory.Exists also answer false for what sits behind a folder
     // they can't enter: the index is absent only when the nearest folder on its way that can be seen lists no next step.

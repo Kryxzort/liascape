@@ -22,7 +22,7 @@
 #     GET /library only reads the cache.
 #  8. an index entry this build can't read (a field of the wrong type): every other entry still reads, a field-level write
 #     and the background pass keep its bytes in index.json exactly as they were, the log and /health/features name its key
-#     and field (LibraryStore.ReadIndex); a delete or a trash of its item drops it.
+#     and field (LibraryStore.ReadIndex); a delete or a trash of its item drops it, the trash's Undo puts it back byte for byte.
 #  9. an index.json that isn't JSON (a syntax error, a top-level array): set aside whole as index.json.bad-<time> before a
 #     fresh index starts, never written over; the log and /health/features name the set-aside file. A scene-slot pick that a
 #     kept entry (8) or a set-aside file (9) names stays through the scene-files sweep.
@@ -271,13 +271,15 @@ echo "== 8. an index entry this build can't read"
 SF=$XDG_DATA_HOME/liascape/scene-files
 BADRAW='{"title":"ibad",  "addedAt":"2026-01-01T00:00:00Z","futureField":[1, 2],"sceneProps":{"tex":"'"$SF"'/aaaaaaaaaaa1/p.png"}}'
 mkdir -p "$SF/aaaaaaaaaaa1" "$SF/aaaaaaaaaaa0"; : > "$SF/aaaaaaaaaaa1/p.png"; : > "$SF/aaaaaaaaaaa0/p.png"
+BADRAW2='{"addedAt": true, "sceneProps": {"tex": "'"$SF"'/ccccccccccc1/p.png"}}'
+mkdir -p "$SF/ccccccccccc1"; : > "$SF/ccccccccccc1/p.png"
 mkdir -p "$LIB/imported/ibad" "$LIB/imported/ibad2"; vid "$LIB/imported/ibad/ibad.mp4" 320x180; vid "$LIB/imported/ibad2/ibad2.mp4" 320x180
 jq '.i720.volume = 55' "$LIB/imported/index.json" > "$T/i.json" && mv "$T/i.json" "$LIB/imported/index.json"
 python3 -I -c '
 import sys
-p, raw = sys.argv[1], sys.argv[2]
+p, raw, raw2 = sys.argv[1], sys.argv[2], sys.argv[3]
 s = open(p).read(); i = s.index("{")
-open(p, "w").write(s[:i + 1] + "\n  \"ibad\": " + raw + ",\n  \"ibad2\": {\"addedAt\": true}," + s[i + 1:])' "$LIB/imported/index.json" "$BADRAW"
+open(p, "w").write(s[:i + 1] + "\n  \"ibad\": " + raw + ",\n  \"ibad2\": " + raw2 + "," + s[i + 1:])' "$LIB/imported/index.json" "$BADRAW" "$BADRAW2"
 start run8
 swept aaaaaaaaaaa0
 check "the pick a kept entry names stays through the sweep" "$([ -d "$SF/aaaaaaaaaaa1" ] && echo kept || echo deleted)" kept
@@ -297,6 +299,17 @@ api -X POST "$U/library/delete" -d "$(item ibad)" >/dev/null || bad "POST /libra
 check "a delete drops the kept entry" "$(jq -c 'has("ibad")' "$LIB/imported/index.json")" false
 api -X POST "$U/library/trash" -d "$(jq -nc --argjson i "$(item ibad2)" '{items: [$i]}')" >/dev/null || bad "POST /library/trash"
 check "a trash drops the kept entry" "$(jq -c 'has("ibad2")' "$LIB/imported/index.json")" false
+# a sweep meanwhile (a scene's reset runs one) keeps the pick its saved entry names, for the Undo
+mkdir -p "$SF/ccccccccccc0"; : > "$SF/ccccccccccc0/p.png"
+api -X POST "$U/library/scene-props" -d "$(jq -nc --arg p "$LIB/local/910000004" '{path: $p, reset: true}')" >/dev/null || bad "POST /library/scene-props reset"
+swept ccccccccccc0
+check "…a sweep while it's in the trash keeps its pick" "$([ -d "$SF/ccccccccccc1" ] && echo kept || echo deleted)" kept
+# its Undo brings the item back with the kept entry byte for byte (the trash saved it as it was); trashed again after
+api -X POST "$U/library/undo" >/dev/null || bad "POST /library/undo"
+check "…Undo brings its folder back" "$([ -f "$LIB/imported/ibad2/ibad2.mp4" ] && echo back || echo gone)" back
+check "…and its kept entry, byte for byte" "$(grep -cF "\"ibad2\": $BADRAW2" "$LIB/imported/index.json")" 1
+api -X POST "$U/library/trash" -d "$(jq -nc --argjson i "$(item ibad2)" '{items: [$i]}')" >/dev/null || bad "POST /library/trash (again)"
+check "…trashed again, the kept entry goes" "$(jq -c 'has("ibad2")' "$LIB/imported/index.json")" false
 check "…the other entries kept: i4k's volume" "$(idx imported i4k .volume)" 30
 check "…and feature health names neither any more" "$(api "$U/health/features" | jq -c '[.features[] | select(.id == "library-index") | .ok][0]')" true
 stopbe
