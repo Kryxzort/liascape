@@ -8666,7 +8666,7 @@ fn assert_asked_again(rtkit: &common::pw::FakeRtkit, pid: u32) {
         let after = next.at.saturating_duration_since(refused);
         println!("thread {tid} of {pid} asked for again {:.1} s after its refusal", after.as_secs_f64());
         assert!(
-            next.granted && after >= Duration::from_secs(19),
+            next.granted && after >= Duration::from_secs(20),
             "thread {tid} of {pid} asked for again {after:?} after its refusal (granted: {}): \
              inside rtkit's burst window, which only refuses again: {mine:?}",
             next.granted

@@ -21,10 +21,8 @@
 #![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -289,10 +287,41 @@ pub fn data_loop_policies(pid: u32) -> Vec<(u32, &'static str)> {
 /// rtkit refused the whole desktop's real-time requests (its audio) for 20 s.
 pub struct FakeRtkit {
     pub addr: String,
-    dir: PathBuf,
-    dbus: Child,
+    _bus: RtkitBus,
     state: Arc<Mutex<RtkitState>>,
     _conn: zbus::blocking::Connection,
+}
+
+/// The private bus's directory and its `dbus-daemon`, cleaned up when dropped: after a start-up that
+/// fails halfway as much as at the end of a test.
+struct RtkitBus {
+    dir: PathBuf,
+    dbus: Option<Child>,
+}
+
+impl Drop for RtkitBus {
+    fn drop(&mut self) {
+        if let Some(dbus) = self.dbus.as_mut() {
+            let _ = dbus.kill();
+            let _ = dbus.wait();
+        }
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// A path as a D-Bus address's `unix:path=` value: every byte but `[-0-9A-Za-z_/.]` as `%xx`, so a
+/// `,` or `;` of a `TMPDIR` is no field separator.
+fn dbus_path(p: &Path) -> String {
+    use std::os::unix::ffi::OsStrExt;
+    let mut s = String::new();
+    for &b in p.as_os_str().as_bytes() {
+        if b.is_ascii_alphanumeric() || b"-_/.".contains(&b) {
+            s.push(char::from(b));
+        } else {
+            s.push_str(&format!("%{b:02x}"));
+        }
+    }
+    s
 }
 
 /// One request the stand-in got.
@@ -426,17 +455,32 @@ impl FakeRtkit {
         let min_nice = i32::try_from(prop("MinNiceLevel")?).ok()?;
         let rttime = i64::try_from(prop("RTTimeUSecMax")?).ok()?;
         static N: AtomicU32 = AtomicU32::new(0);
-        let n = N.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("lia-rtkit-{}-{n}", std::process::id()));
-        std::fs::create_dir_all(&dir).ok()?;
-        let addr = format!("unix:path={}", dir.join("bus").display());
-        let dbus = Command::new("dbus-daemon")
+        // a directory this fixture creates itself, owner-only: one a stale run (a reused pid)
+        // left is skipped, never entered and never removed
+        let dir = loop {
+            use std::os::unix::fs::DirBuilderExt;
+            let n = N.fetch_add(1, Ordering::Relaxed);
+            if n >= 100 {
+                return None;
+            }
+            let dir = std::env::temp_dir().join(format!("lia-rtkit-{}-{n}", std::process::id()));
+            match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+                Ok(()) => break dir,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(_) => return None,
+            }
+        };
+        let mut bus = RtkitBus { dir, dbus: None };
+        let addr = format!("unix:path={}", dbus_path(&bus.dir.join("bus")));
+        let mut daemon = Command::new("dbus-daemon");
+        daemon
             .args(["--session", "--nofork", &format!("--address={addr}")])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .ok()?;
+            .stderr(Stdio::null());
+        // the daemon stops with the test process, one killed past its Drop included
+        die_with_parent(&mut daemon);
+        bus.dbus = Some(daemon.spawn().ok()?);
         let t = Instant::now();
         let conn = loop {
             match zbus::blocking::connection::Builder::address(addr.as_str()).and_then(|b| b.build()) {
@@ -465,8 +509,7 @@ impl FakeRtkit {
             .expect("own org.freedesktop.RealtimeKit1 on the private bus");
         Some(FakeRtkit {
             addr,
-            dir,
-            dbus,
+            _bus: bus,
             state,
             _conn: conn,
         })
@@ -489,14 +532,6 @@ impl FakeRtkit {
 
     pub fn requests(&self) -> Vec<RtRequest> {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).requests.clone()
-    }
-}
-
-impl Drop for FakeRtkit {
-    fn drop(&mut self) {
-        let _ = self.dbus.kill();
-        let _ = self.dbus.wait();
-        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 
