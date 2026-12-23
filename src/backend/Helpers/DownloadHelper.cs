@@ -107,10 +107,19 @@ public static class DownloadHelper
             // a still (a picture, Wallhaven's) lands as it came under a still's name, apart from its <key>.jpg thumbnail
             // Guard: scraper-selftest "download: a still …"
             string ext = UrlExt(d.DownloadUrl);
-            string media = Path.Combine(folder, ImportService.ImageExtensions.Contains(ext) ? LibraryService.StillName(key, ext)
-                : key + (VideoExts.Contains(ext) ? ext : ".mp4"));
+            bool picture = ImportService.ImageExtensions.Contains(ext);
+            string media = Path.Combine(folder, picture ? LibraryService.StillName(key, ext) : key + (VideoExts.Contains(ext) ? ext : ".mp4"));
             await BringAsync(d.DownloadUrl, media, r.CopyLocalFiles, d.Referrer, progress, ct);
             string? still = await AssetAsync(r.ThumbnailUrl, folder, key, ".jpg", r.CopyLocalFiles, ct);
+            // a picture with no thumbnail (an import from a link brings no address, or the thumbnail's fetch failed) gets its
+            // card picture from itself, as a file import makes one; one ffmpeg can't read stays without, never a failed download.
+            // Guard: scraper-selftest "download: a still with no thumbnail address, its card picture from the picture"
+            if (still == null && picture)
+            {
+                string made = Path.Combine(folder, key + ".jpg");
+                await ImportService.ThumbnailAsync(media, made, picture: true);
+                if (File.Exists(made)) still = made;
+            }
             // only an animated format is the animated preview; a still there is none (the card plays the video instead)
             string? moving = AnimatedExts.Contains(UrlExt(r.AnimatedUrl)) ? await AssetAsync(r.AnimatedUrl, folder, key, null, r.CopyLocalFiles, ct) : null;
             Record(source, key, d, sourceUrl: r.SourceId);

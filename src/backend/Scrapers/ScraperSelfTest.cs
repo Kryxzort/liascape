@@ -653,6 +653,12 @@ public static class ScraperSelfTest
             ["/lg/mp/mpk1ky.jpg"] = "large thumb",
             ["/thumbs/neon.jpg"] = "jpg", ["/thumbs/neon.gif"] = "gif", ["/thumbs/poster"] = "poster", ["/thumbs/still.jpg"] = "still",
         };
+        // a picture ffmpeg reads (a 1×1 PNG), for what is made from the picture itself
+        var pictures = new Dictionary<string, byte[]>
+        {
+            ["/full/k7/wallhaven-k7link.png"] = Convert.FromBase64String(
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="),
+        };
         var asked = new List<JsonNode>();
         using var server = new System.Net.HttpListener();
         server.Prefixes.Add(site + "/");
@@ -669,9 +675,9 @@ public static class ScraperSelfTest
                 {
                     ["path"] = path, ["userAgent"] = ua == HttpClientProvider.UserAgent ? "$UA" : ua, ["referer"] = c.Request.Headers["Referer"],
                 });
-                if (files.TryGetValue(path, out var body))
+                if (pictures.TryGetValue(path, out var picture) || files.ContainsKey(path))
                 {
-                    var bytes = System.Text.Encoding.UTF8.GetBytes(body);
+                    var bytes = picture ?? System.Text.Encoding.UTF8.GetBytes(files[path]);
                     c.Response.ContentLength64 = bytes.Length;
                     await c.Response.OutputStream.WriteAsync(bytes);
                 }
@@ -767,6 +773,27 @@ public static class ScraperSelfTest
                 ["authorName"] = still.AuthorName, ["tags"] = Node(still.Tags), ["playsAs"] = Liascape.Player.LiascapePlayerMedia.IsImagePath(still.VideoPath) ? "image" : "video",
             }
             : JsonValue.Create("not listed");
+        // a still that comes with no thumbnail address (a Wallhaven page imported from its link: LinkImportOps' card has
+        // none) gets its card picture from the picture itself, <key>.jpg as a file import makes it, and the library names it
+        {
+            lock (asked) asked.Clear();
+            var i = await DownloadHelper.DownloadAsync(new DownloadHelper.Request(new WallpaperDetail
+            {
+                Title = "Wallhaven k7link", PreviewUrl = "", DownloadUrl = site + "/full/k7/wallhaven-k7link.png", PageUrl = "https://wallhaven.cc/w/k7link",
+            }, "https://wallhaven.cc/w/k7link") { ThumbnailUrl = "", Library = LibraryStore.Wallhaven }, null, default);
+            string thumb = Path.Combine(LibraryStore.SourceDir(LibraryStore.Wallhaven), "Wallhaven k7link", "Wallhaven k7link.jpg");
+            byte[] head = File.Exists(thumb) ? File.ReadAllBytes(thumb).Take(3).ToArray() : [];
+            JsonArray paths;
+            lock (asked) paths = new JsonArray(asked.Select((a) => a["path"]?.DeepClone()).ToArray());
+            got["download: a still with no thumbnail address, its card picture from the picture"] = new JsonObject
+            {
+                ["asked"] = paths,
+                ["thumbnailPath"] = Rel(i.ThumbnailPath),
+                ["listedThumbnailPath"] = Rel(LibraryService.LoadOne(LibraryStore.Wallhaven, "Wallhaven k7link")?.ThumbnailPath),
+                ["stillKept"] = Rel(i.VideoPath),
+                ["thumbIsJpeg"] = head.SequenceEqual(new byte[] { 0xFF, 0xD8, 0xFF }),
+            };
+        }
         // a folder that also holds a `<key>.png` (a still an earlier import wrote under that name): the still beside it is
         // what plays, and the png stays where it is
         {

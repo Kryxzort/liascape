@@ -187,8 +187,8 @@ public static class ImportService
 
     // A picture's thumbnail is the picture scaled down. A video's is its first frame that is neither near-black nor near-white
     // (signalstats' mean luma between 30 and 225: a fade-in's black frame tells nothing), else the frame at 1 s, else the
-    // first frame.
-    private static async Task ThumbnailAsync(string media, string thumb, bool picture)
+    // first frame. Also a downloaded still's that came with no thumbnail (DownloadHelper.FetchAsync).
+    internal static async Task ThumbnailAsync(string media, string thumb, bool picture)
     {
         const string scale = "scale=320:-1";
         const string notBlankFrame = "signalstats,metadata=select:key=lavfi.signalstats.YAVG:value=30:function=greater,"

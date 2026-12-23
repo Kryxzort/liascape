@@ -56,7 +56,10 @@ themselves. How the Steam side works (sessions, the one-off and preset-base rout
   "Read Wallhaven's tags with the download, not while browsing". Guard: scraper-selftest "wallhaven sidebar look at a
   Browse card, no call", "wallhaven download: the uploader and tags, one call".
 - A still a source downloads lands as it came (`LibraryService.StillName`: `<key>.still.<ext>`), never re-encoded.
-  Guard: scraper-selftest "download: a still, as the library lists it".
+  Guard: scraper-selftest "download: a still, as the library lists it". One that comes with no thumbnail (an import
+  from a link, a failed thumbnail fetch) gets its `<key>.jpg` card picture from the picture, the file import's way
+  (`ImportService.ThumbnailAsync`), never a request of its own. Guard: scraper-selftest "download: a still with no
+  thumbnail address, its card picture from the picture".
 - Steam's Workshop page CSS classes are hashed: parse item ids from `filedetails/?id=` hrefs.
 - WE local: `project.json` `type` video → video, scene or `scene.pkg` → scene (only with `AllowScenes`), a preset naming a
   Workshop base → its own card, `isPreset` + `isScene` (only while presets can play: `WallpaperEngineService.AllowPresets`,

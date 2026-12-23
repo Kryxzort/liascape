@@ -408,6 +408,15 @@
     "pngKept": true,
     "videoPath": "$LIB/wallhaven/Wallhaven mpk1ky/Wallhaven mpk1ky.still.jpg"
   },
+  "download: a still with no thumbnail address, its card picture from the picture": {
+    "asked": [
+      "/full/k7/wallhaven-k7link.png"
+    ],
+    "listedThumbnailPath": "$LIB/wallhaven/Wallhaven k7link/Wallhaven k7link.jpg",
+    "stillKept": "$LIB/wallhaven/Wallhaven k7link/Wallhaven k7link.still.png",
+    "thumbIsJpeg": true,
+    "thumbnailPath": "$LIB/wallhaven/Wallhaven k7link/Wallhaven k7link.jpg"
+  },
   "download: a still, a jpg": {
     "asked": [
       {
