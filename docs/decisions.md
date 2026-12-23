@@ -365,6 +365,11 @@ About 23 µs a tick; stopping it means every start, phase, step and stop path re
 
 ## Build & distribution
 
+### List Only Added In A First Release's Changelog — 2026-12-24
+Owner's call: 0.1.0's changelog lists only `Added:` lines; Changed, Fixed and Removed start at 0.1.1. Ruled out: listing
+the fixes to things no user ever had, which read as a record of the build, not of the product. Enforced by the first-release
+mode of `scripts/changelog.sh`, guarded by `scripts/test-changelog.sh`.
+
 ### Run the tests' private PipeWire with upstream's async-link fix until nixpkgs ships 1.6.12 — 2026-12-16
 PipeWire before 1.6.12 replays an async link's unread quantum when its producer reactivates (issue #5564, upstream
 8b8a9b2c), so the measured path-change test counted holes that weren't the player's. Only the tests' daemon gets the
