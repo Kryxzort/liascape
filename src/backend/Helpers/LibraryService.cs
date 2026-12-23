@@ -1015,11 +1015,12 @@ public static class LibraryService
         Exception? writeFailed = null;
         LibraryStore.UpdateIndex(loc.Value.Source, idx =>
         {
-            // an entry this build can't read is saved as the file keeps it (Raw), which Undo puts back byte for byte
+            // an entry this build can't read is saved as the file keeps it (Raw), which Undo puts back byte for byte; an
+            // item with no entry yet (it came after the background facts pass) gets a record with no details, or Undo,
+            // which brings back only the folders a record names, would leave it in the trash for the purge.
             // Guard: scripts/test-library-facts.sh § 8
             idx.TryGetValue(loc.Value.Key, out var meta);
             var kept = meta == null ? LibraryStore.KeptEntry(idx, loc.Value.Key) : null;
-            if (meta == null && kept == null) return false;
             var entry = Path.Combine(dest, loc.Value.Key + ".meta.json");
             try { File.WriteAllText(entry, JsonSerializer.Serialize(new TrashedEntry(loc.Value.Source, loc.Value.Key, item.IsScene, meta, kept?.Raw, kept?.Field))); }
             catch (Exception e)
@@ -1034,7 +1035,8 @@ public static class LibraryService
         if (Directory.Exists(assetDir)) { try { Directory.Move(assetDir, Path.Combine(dest, loc.Value.Key)); } catch { } }
     }
 
-    // Meta: the entry as read; Raw (+ the field that stopped it): one this build can't read, as the index file kept it
+    // Meta: the entry as read; Raw (+ the field that stopped it): one this build can't read, as the index file kept it;
+    // neither: the item had no entry (its Undo brings back the folder alone)
     private sealed record TrashedEntry(string Source, string Key, bool IsScene, LibMeta? Meta, string? Raw = null, string? RawField = null);
 
     // Turns a `local/<id>` link into Steam's Workshop folder into the library's own copy of that folder, at the same path, so

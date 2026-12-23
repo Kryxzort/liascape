@@ -23,6 +23,7 @@
 #  8. an index entry this build can't read (a field of the wrong type): every other entry still reads, a field-level write
 #     and the background pass keep its bytes in index.json exactly as they were, the log and /health/features name its key
 #     and field (LibraryStore.ReadIndex); a delete or a trash of its item drops it, the trash's Undo puts it back byte for byte.
+#     An item trashed before it has any index entry (it arrived after the background pass) comes back on Undo too.
 #  9. an index.json that isn't JSON (a syntax error, a top-level array): set aside whole as index.json.bad-<time> before a
 #     fresh index starts, never written over; the log and /health/features name the set-aside file. A scene-slot pick that a
 #     kept entry (8) or a set-aside file (9) names stays through the scene-files sweep.
@@ -312,6 +313,14 @@ api -X POST "$U/library/trash" -d "$(jq -nc --argjson i "$(item ibad2)" '{items:
 check "…trashed again, the kept entry goes" "$(jq -c 'has("ibad2")' "$LIB/imported/index.json")" false
 check "…the other entries kept: i4k's volume" "$(idx imported i4k .volume)" 30
 check "…and feature health names neither any more" "$(api "$U/health/features" | jq -c '[.features[] | select(.id == "library-index") | .ok][0]')" true
+# inew arrives after the background pass, so it has no index entry yet: its trash saves a record with no details, and Undo
+# brings its folder back (else nothing names it in the trash, and the purge takes its files for good)
+mkdir -p "$LIB/imported/inew"; vid "$LIB/imported/inew/inew.mp4" 320x180
+[ "$(idx imported inew "")" = null ] && [ "$(item inew)" != null ] || bad "inew has an index entry already, or isn't listed: proved nothing"
+api -X POST "$U/library/trash" -d "$(jq -nc --argjson i "$(item inew)" '{items: [$i]}')" >/dev/null || bad "POST /library/trash (inew)"
+check "an item with no index entry trashed: its folder goes" "$([ -e "$LIB/imported/inew" ] && echo there || echo gone)" gone
+api -X POST "$U/library/undo" >/dev/null || bad "POST /library/undo (inew)"
+check "…Undo brings its folder back" "$([ -f "$LIB/imported/inew/inew.mp4" ] && echo back || echo gone)" back
 stopbe
 
 echo "== 9. an index.json that isn't JSON"

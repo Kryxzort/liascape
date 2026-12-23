@@ -7,10 +7,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
 ## Queued (in order — the next thing to pick up)
 ### 0.1.0 (the release's work, before everything below)
 
-63. [ ] (first-release blocker) Read The Library Index Entry By Entry: an `index.json` that isn't valid JSON (or has an
-       entry with a field of the wrong type) must not lose the whole library; skip only the bad entry, log its key and
-       field, and keep its bytes on every later write.
-
 53. [ ] The UI matrix spreads a probe's cells over parallel stacks by name (`app/shell/cell-filter.js`), which holds
        only where no cell builds on an earlier one. A static read found probe-intro, -libops and -layout's dependent
        cells (now set up on their own); two probes are left unsure: probe-sidebar (its `place:lib:*` cells' set-up)
@@ -328,11 +324,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       entry. Refuse the write instead, as for an index that isn't JSON, and say so in the log and in feature health;
       the hermetic suites run as namespace root, where a permission can't stop a read, so the guard needs another way
       to make the read fail.
-- [ ] Trashing an item that has no library index entry yet (one that arrived moments ago, before the background facts
-      pass gave it one) moves its folder into the trash without a saved entry (`LibraryService.TrashOne`), and Undo
-      (`RestoreAll`) only brings back folders a saved entry names: the item, and an imported copy's files, are gone
-      for good. Save an entry with no details for it so Undo brings the folder back, with a guard in
-      `scripts/test-library-facts.sh` § 8 (trash it before the pass, Undo, the folder is back).
 - [ ] Turn compatibility back on: CLAUDE.md § Hard rules, `.claude/rules/backend/state-files.md` and
       `.claude/rules/build-and-packaging.md` say formats, settings and CLI flags may change freely only while no one
       else runs Liascape. At release: never break a CLI flag or a state-file format again (an old file must load).
