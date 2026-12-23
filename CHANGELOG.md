@@ -8,7 +8,7 @@ The first release.
 
 ### Added
 
-- A wallpaper compositor of its own for Wayland (wlr-layer-shell), which plays every wallpaper on every monitor, keeps
+- A wallpaper compositor of its own for Wayland, which plays every wallpaper on every monitor, keeps
   playing with the app closed, and starts again with your wallpaper if it crashes.
 - Videos, GIFs and pictures as wallpapers; a looping video's sound loops without a gap.
 - Wallpaper Engine scenes: particles, puppets, 3D models and lights, HDR and bloom, text, scripts, audio visualizers, the
@@ -21,7 +21,7 @@ The first release.
 - Workshop downloads through the Steam app, by signing in to Steam inside Liascape, or without subscribing.
 - Importing files and folders, watched folders, files dropped on the window, and wallpapers from a pasted link.
 - A library with search, filters, sorting, hidden wallpapers, box selection, and delete with Undo.
-- Playlists: a dock-like bar, saved playlists with their own settings, and rotation on a timer, at a video's end, or between
+- Playlists: a bar whose cards rise and grow under your pointer, saved playlists with their own settings, and rotation on a timer, at a video's end, or between
   a minimum and a maximum play time, with separate timing for scenes and pictures.
 - The quick switcher, `liascape switcher`: a carousel of your wallpapers on a key, with search.
 - A tray icon to play, pause, switch, mute and start playlists, also with the window closed.
