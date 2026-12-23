@@ -104,7 +104,7 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        `browse:nearStills`), and a card's still is made from its preview's download as soon as it is in, not after the
        gif's trim (`scripts/test-card-pictures.sh` "still before trim"). A fresh search in the agent window (`node
        scripts/bench-live-ui.mjs browse` with words never searched, median of 3): the first card 0.85 s after the search
-       (typical profile 1.2 s), the 35 cards on screen all pictured 4.0 s after it (was 6.3 s; typical 4.8 s, was 7.7 s).
+       (typical profile 1.2 s), the 35 cards on screen all pictured 4.0 s after it (typical profile 4.8 s).
        - Measure the owner's window again with the CDP recorder: how long a `/still` or `/anim` now waits in the browser's
          queue for a media connection (it was ~97 % of each one's time) and whether any answer still lands at 5 s.
        - The search's pictures: what is left is mostly the downloads (each card's whole preview, 0.6–0.9 MB, ~5–8 MB/s
@@ -118,7 +118,7 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
          Steam client. The anonymous session answers a warm page in 0.3–1.5 s (`node scripts/bench-live-ui.mjs browse`,
          its `lists`), so it pays off only if the Steam app's answer is faster than that.
        - The main thread: 410 stalls ≥ 50 ms (48 s, worst 463 ms) in the owner's 170 min. The bench's Browse run (Vite
-         dev, its own evaluations now 0.08–0.2 s instead of ~0.7 s: `mainThreadMs.benchEval`): the next page's scroll
+         dev, its own evaluations 0.08–0.2 s: `mainThreadMs.benchEval`): the next page's scroll
          (`scrollFrameMs`) has p95 frame gaps of 32–42 ms at 144 Hz (150–200 frames missed) and 130–200 ms on the
          typical profile (300–700 missed), 56–81 tasks over budget a run at 144 Hz; Layerize and commit 0.7–1.0 s,
          script 0.9–1.2 s (React's renders among it), the IntersectionObservers 0.26–0.38 s. Cut the next largest,
