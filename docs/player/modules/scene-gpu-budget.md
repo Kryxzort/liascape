@@ -84,18 +84,15 @@ Workshop id and MiB, highest first:
 ### What a scene will use before it plays (`scene/vram_estimate.rs`)
 
 A scene no worker was measured for is judged by an estimate from its files: each TEX texture once at its decoded
-size (an encoded mip as RGBA8, a raw one as stored), two composite targets per image layer at its size in the
+size, two composite targets per image layer at its size in the
 scene's format, a text layer's target, each effect's FBOs, each particle system's buffers (`maxcount` × its
 `count` override, children included) and a REFRACT system's copy of the scene target, the scene-size targets, a
-base; per video texture its frame and a decoder, and once the device a scene's videos share (NVIDIA's primary CUDA
-context, ~150 MiB). Weights fitted on NVIDIA to the 96 above. A puppet layer with `autosize` counts its composites
-and FBOs at the canvas LWE grows it to (`scene/puppet_canvas.rs`, LWE's `CImage::puppetCanvasSize`: the mesh
-skinned in the rest pose and at every key of every animation). That can be far from its editor size: 3233141951's
-dragon is a 4096 × 2296 layer on a 14972 × 12734 canvas (727 MiB a target); only the animations' poses grow them,
-so the MDL's bounds and rest pose alone don't tell. Against the 96: mean error 46 MiB (the flat 1 GiB guess: 624),
-92 within 25 %, none under three quarters; 2883756643 (8 videos) 1375 for 1377, 3174556087 (7 REFRACT systems at
-4K) 745 for 745, 3233141951 4091 for 3832. Read (TEX headers, each `autosize` puppet's MDL) on `lia-vram-est`,
-cached by the files' sizes and mtimes; `liascape-player scene-vram-estimate <dir>` prints one with its parts.
+base; per video texture its frame and a decoder, and once the device its videos share (NVIDIA's CUDA context, ~150
+MiB). Weights fitted on NVIDIA to the 96 above. A puppet layer with `autosize` counts at the canvas LWE grows it to
+(`scene/puppet_canvas.rs`, `CImage::puppetCanvasSize`: the mesh skinned in the rest pose and at every key of every
+animation), far from its editor size (3233141951's dragon grows to 727 MiB a target). Against the 96: mean error
+46 MiB, 92 within 25 %. Read (TEX headers, each `autosize` puppet's MDL) on `lia-vram-est`, cached by the files'
+sizes and mtimes; `liascape-player scene-vram-estimate <dir>` prints one with its parts.
 
 ## Measuring VRAM (`vram.rs`)
 
