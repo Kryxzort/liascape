@@ -64,8 +64,10 @@ layer-shell client". Guard for everything below: `scripts/test-switcher.sh`.
   glow on/off, motion (the carousel's `--spring-soft` glide and staggered rise, the grid's rise staggered from the
   picked card, its row scroll and the tabs' underline gliding, the search box gliding between the strip and the grid,
   the grid's highlight gliding to the card moved to while that card lifts and grows on the same spring, a hovered card
-  lifting and glowing as a Library card does: `anim::LIFT_PX`, `HOVER_MS`, `SHADOW_MS`, `app/grid.rs` `Lift`;
-  off: only `FADE_MS` opacity fades, the highlight and the picked card's lift at once),
+  lifting and glowing as a Library card does: `anim::LIFT_PX`, `HOVER_MS`, `SHADOW_MS`, `app/grid.rs` `Lift`, a card's
+  lift dropped the frame it isn't drawn (`grid::retire`: nothing else steps it); a click hits a card where the last
+  frame drew it, lifted and grown (`layout::topmost`); off: only `FADE_MS` opacity fades, the highlight and the
+  picked card's lift at once),
   or the desktop's reduce-motion (`desktop_motion.rs`: the settings portal's `enable-animations`, else KDE's
   `AnimationDurationFactor` 0, the user's `kdeglobals` over the `XDG_CONFIG_DIRS` ones; read once at start off the loop,
   bounded to 250 ms, no answer = motion),

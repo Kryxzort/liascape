@@ -28,7 +28,7 @@ use smithay_client_toolkit as sctk;
 
 use crate::anim::{self, Spring, ease_out, progress, spring_soft_at};
 use crate::data::{self, Listing, Look};
-use crate::layout::{Geo, REACH, Rect};
+use crate::layout::{Geo, REACH, Rect, topmost};
 use crate::model::{Model, Step, Tab, View};
 use crate::render::{Card, Renderer, Texture, delete_texture, hex, pm, texture, texture_of};
 use crate::stills::Stills;
@@ -178,6 +178,9 @@ pub struct App {
     ring_r: Spring,
     /// Each card's own motion (picked, hovered), by item: gone once it rests.
     lifts: HashMap<usize, grid::Lift>,
+    /// Where the last frame drew the current list's cards (index in `shown`, its rect as drawn), in draw order: what a
+    /// click hits. Emptied when the list or the view changes until the next frame.
+    drawn: Vec<(usize, Rect)>,
     /// The time this frame steps its springs by (s).
     dt: f64,
     /// The grid's first frame since it opened has been traced (`grid_shown`).
@@ -285,6 +288,7 @@ impl App {
             ring_c: Spring::soft(0.0),
             ring_r: Spring::soft(0.0),
             lifts: HashMap::new(),
+            drawn: Vec::new(),
             dt: 0.0,
             grid_traced: true,
             tab_rects: [None; 2],
@@ -647,6 +651,7 @@ impl App {
     /// After a key or a click: the strip and the grid trade places when the view changed, else the cards glide or
     /// swap ([`Self::after_model_change`]); a new view, tab or playlist is traced (`view`).
     fn after_change(&mut self, place: (View, Tab, usize), before: (Vec<usize>, usize, String)) {
+        self.drawn.clear();
         let Some((view, tab, pl, sel)) = self.model.as_ref().map(|m| (m.view, m.tab, m.pl, m.sel)) else {
             return;
         };
@@ -685,6 +690,7 @@ impl App {
     /// Glide (or, with motion off, fade) to the new selection; a new set of cards fades in. In the grid the scroll
     /// follows the picked row the same way.
     fn after_model_change(&mut self, before: (Vec<usize>, usize, String)) {
+        self.drawn.clear();
         let Some(m) = &self.model else { return };
         let now = self.now();
         let grid = m.view == View::Grid;
@@ -828,10 +834,11 @@ impl App {
         let m = self.model.as_ref()?;
         let s = self.scale.max(1) as f64;
         let (px, py) = ((x * s) as f32, (y * s) as f32);
-        match m.view {
+        // where a card is drawn first (lifted, grown), else its slot
+        topmost(&self.drawn, px, py).filter(|&i| i < m.shown.len()).or_else(|| match m.view {
             View::Strip => self.geo().hit(self.pos.x as f32, m.shown.len(), px, py),
             View::Grid => self.geo().grid().hit(self.grid_y.x as f32, m.shown.len(), px, py),
-        }
+        })
     }
 
     /// A left click: the centre card (the grid's picked one) plays, another comes to the centre (is picked), the search
@@ -945,6 +952,7 @@ impl App {
             return;
         }
         let now = self.now();
+        self.drawn.clear();
         let gap = self.last_frame.map(|t| now - t);
         let mut want_ms = 0.0;
         let dt = self
@@ -1108,6 +1116,9 @@ impl App {
                             (0.0, 0.0, 0.0)
                         };
                         r.y -= anim::LIFT_PX * s * hl;
+                        if current {
+                            self.drawn.push((i, r));
+                        }
                         let hover_edge = if look.glows {
                             pm(accent, 0.55)
                         } else {
@@ -1444,7 +1455,7 @@ impl App {
         }
 
         // a card that rests unpicked and unhovered needs no state
-        self.lifts.retain(|_, l| !l.resting(now));
+        grid::retire(&mut self.lifts, now);
 
         // the frame callback rides on the swap's commit
         let surface = self.layer.wl_surface().clone();

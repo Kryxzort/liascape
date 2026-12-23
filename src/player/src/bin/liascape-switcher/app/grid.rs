@@ -2,7 +2,7 @@
 //! picked card's live preview over its still, the Library tab's marks on the playlist's cards. Its state is
 //! `model.rs`'s, its geometry `layout.rs`'s `Grid`, its pictures `stills.rs` and, for the picked card, `tiles.rs`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::anim::{self, Spring, Tween, ease_out, progress, spring_soft_at};
 use crate::data::Look;
@@ -29,6 +29,8 @@ pub struct Lift {
     pick: Spring,
     hover: Tween,
     glow: Tween,
+    /// The frame (its `now`) that last drew the card
+    drawn: f64,
 }
 
 impl Lift {
@@ -37,6 +39,7 @@ impl Lift {
             pick: Spring::soft(0.0),
             hover: Tween::new(0.0),
             glow: Tween::new(0.0),
+            drawn: f64::NAN,
         }
     }
 
@@ -44,6 +47,7 @@ impl Lift {
     pub(super) fn step(&mut self, picked: bool, hovered: bool, now: f64, dt: f64, motion: bool) -> (f32, f32, f32) {
         let p = if picked { 1.0 } else { 0.0 };
         let h = if hovered { 1.0 } else { 0.0 };
+        self.drawn = now;
         if motion {
             self.pick.target = p;
             self.pick.step(dt);
@@ -62,7 +66,8 @@ impl Lift {
         !self.pick.settled() || !self.hover.done(now) || !self.glow.done(now)
     }
 
-    /// At rest unpicked and unhovered: nothing to keep.
+    /// At rest unpicked and unhovered: nothing to keep. A card no longer drawn this frame (a search hid it, it scrolled
+    /// out) goes too, moving or not: nothing steps it, and kept it would ask for frames for ever.
     pub(super) fn resting(&self, now: f64) -> bool {
         self.pick.settled()
             && self.pick.target == 0.0
@@ -256,6 +261,10 @@ impl App {
                 if picked {
                     sel_at = Some((rise, opacity, pk));
                 }
+                // what a click hits: the card as drawn, its title under it (`Grid::hit`), where it isn't faded out
+                if current && edge > 0.5 {
+                    self.drawn.push((i, Rect { h: r.h + gr.label_h, ..r }));
+                }
                 let still = self.stills.get(item);
                 let still_a = still.map(|st| progress(now, st.shown_at, fade) as f32).unwrap_or(0.0);
                 // a hover's edge: the Library's glow ring (the accent at 55 %), or with glow off a lighter edge
@@ -440,5 +449,29 @@ impl App {
             }
         }
         focus
+    }
+}
+
+/// After a frame (its `now`): drop the lifts with nothing to keep. Guard: tests::a_lift_whose_card_is_no_longer_drawn_goes
+pub(super) fn retire(lifts: &mut HashMap<usize, Lift>, now: f64) {
+    lifts.retain(|_, l| l.drawn == now && !l.resting(now));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_lift_whose_card_is_no_longer_drawn_goes() {
+        let mut lifts = HashMap::new();
+        lifts.entry(1).or_insert_with(Lift::new).step(true, false, 0.0, 1.0 / 60.0, true);
+        lifts.entry(2).or_insert_with(Lift::new).step(true, false, 0.0, 1.0 / 60.0, true);
+        // the next frame draws card 2 only (card 1 hidden by a search, its spring still moving)
+        lifts.get_mut(&2).unwrap().step(true, false, 16.0, 1.0 / 60.0, true);
+        assert!(lifts[&1].moving(16.0));
+        retire(&mut lifts, 16.0);
+        assert!(!lifts.contains_key(&1), "an undrawn card's lift keeps no frames coming");
+        assert!(lifts.contains_key(&2), "a drawn one moving stays");
+        assert!(!lifts.values().any(|l| l.moving(16.0) && l.drawn != 16.0));
     }
 }

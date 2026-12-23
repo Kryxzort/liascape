@@ -30,6 +30,13 @@ impl Rect {
     }
 }
 
+/// The card drawn on top at (`px`, `py`), from the rects a frame drew its cards at (in draw order): a picked card grown
+/// and lifted, a hovered one lifted, answers where it shows, not where its slot is. Guard:
+/// tests::a_click_finds_the_card_where_it_is_drawn
+pub fn topmost(drawn: &[(usize, Rect)], px: f32, py: f32) -> Option<usize> {
+    drawn.iter().rev().find(|(_, r)| r.contains(px, py)).map(|&(i, _)| i)
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Slot {
     pub rect: Rect,
@@ -353,6 +360,17 @@ mod tests {
             0..42,
             "the rows in view, the one the edge cuts and one past"
         );
+    }
+
+    #[test]
+    fn a_click_finds_the_card_where_it_is_drawn() {
+        let at = |x: f32, y: f32| Rect { x, y, w: 100.0, h: 50.0 };
+        // card 4 lifted 6 px and grown over card 5's edge, drawn after it
+        let drawn = [(5, at(100.0, 0.0)), (4, Rect { x: 0.0, y: -6.0, w: 104.0, h: 52.0 })];
+        assert_eq!(topmost(&drawn, 50.0, -3.0), Some(4), "the lifted part above its slot");
+        assert_eq!(topmost(&drawn, 102.0, 20.0), Some(4), "the grown part over its neighbour (on top)");
+        assert_eq!(topmost(&drawn, 150.0, 20.0), Some(5));
+        assert_eq!(topmost(&drawn, 50.0, 80.0), None);
     }
 
     #[test]

@@ -301,12 +301,17 @@ fn pick(
     // the frame at the Library's width is made and the card asks no wider: a new one would be the same (a source
     // smaller than the card), so the larger of the two, with no CLI run an open
     let width = |b: &Option<(String, Vec<u8>)>| b.as_ref().and_then(|b| picture_size(&b.1).ok()).map_or(0, |s| s.0);
+    let larger = |made: Option<(String, Vec<u8>)>, card: Option<(String, Vec<u8>)>| {
+        if width(&made) >= width(&card) { made } else { card }
+    };
     if made.is_some() && frame_width(size.0) <= FRAME_W {
-        return if width(&made) >= width(&card) { made } else { card }.ok_or_else(|| "no picture".into());
+        return larger(made, card).ok_or_else(|| "no picture".into());
     }
+    // a wider frame that can't be made leaves the sharper of what there is (guard:
+    // tests::a_small_still_gives_way_to_the_videos_frame)
     match frame(src).and_then(|f| load(&f)) {
         Ok(f) => Ok(f),
-        Err(e) => card.ok_or(e),
+        Err(e) => larger(made, card).ok_or(e),
     }
 }
 
@@ -604,6 +609,14 @@ mod tests {
             pick(&want(&small, None), card, &fail).unwrap().0,
             small,
             "no frame: the small still, not nothing"
+        );
+        // a card wider than the Library's frame on a large output: the made 640 frame doesn't cover it, a wider one
+        // fails, and the made one is still sharper than the small still
+        let wide = (1200, 675);
+        assert_eq!(
+            pick(&want(&small, Some(&made)), wide, &fail).unwrap().0,
+            made,
+            "a wider frame failed: the one already made, not the small still"
         );
         let none = Want {
             card: None,

@@ -628,6 +628,19 @@ print(int(left + 2 * (cw + 22) + cw / 2), int(144 + round(cw * 9 / 16) / 2))")"
   sleep 1.5
   check "drive: the grid: only the picked card plays live, the others show their stills" \
     "$(evs '.ev == "frame"' | tail -1 | jq -r '"cores=\(.cores) stills=\(.stills > 4)"')" "cores=1 stills=true"
+  # A search that hides every card while the pick glides (Right, the letters at once): the switcher goes still once
+  # the search's fades end; a hidden card's lift, never stepped again, asks for no frames (grid.rs `retire`). No ring
+  # glide after the Right proves nothing.
+  nr=$(nev '.ev == "ring"')
+  key Right; wtype zqxj
+  ev '.ev == "query" and .q == "zqxj"' 3 >/dev/null; sleep 2
+  late=$(evs '.ev == "frame" or .ev == "query"' | jq -s -r '(map(.ev == "query" and .q == "zqxj") | rindex(true)) as $i
+    | if $i == null then "none" else .[$i].ms as $q | [.[] | select(.ev == "frame" and .ms > $q + 1000 and .ms <= $q + 1800)] | length end')
+  if [ "$(nev '.ev == "ring"')" -le "$nr" ]; then bad "drive: the grid: no glide after Right before the search: it proves nothing"
+  elif [ "$late" = none ]; then bad "drive: the grid: the search that hides a gliding card never landed"
+  elif [ "$late" -le 3 ]; then ok "drive: the grid: a search hiding a gliding card: still after it ($late frames 1-1.8 s on)"
+  else bad "drive: the grid: a search hiding a gliding card: $late frames 1-1.8 s after it (it never goes still)"; fi
+  wtype -k BackSpace -k BackSpace -k BackSpace -k BackSpace; ev '.ev == "query" and .q == ""' 3 >/dev/null
   # …and the closes cost the loop no frame: a preview's render context is freed only once its core has let go of its
   # picture (`stop`, then its `Idle`: tiles.rs `Tiles::retire`), so `mpv_render_context_free` never waits on the core's
   # thread. Every frame of this grid session and of the fast scroll's, each frame's frees under 5 ms; none seen proves
@@ -657,9 +670,11 @@ print(int(left + 2 * (cw + 22) + cw / 2), int(144 + round(cw * 9 / 16) / 2))")"
   key Down; sleep 0.05; shot grid-fade
   check "drive: motion off: Down still opens the grid" "$(ev '.ev == "view"' 3 | jq -r .view)" grid
   # …and moving in it the highlight is on the next card at once: no glide (and no picked card's growth on a spring)
-  sleep 0.3; nr=$(nev '.ev == "ring"')
+  # (Right has to move the pick: an ignored key makes no ring either)
+  sleep 0.3; nr=$(nev '.ev == "ring"'); i0=$(evs '.ev == "selected"' | tail -1 | jq -r '.index // "none"')
+  moved=$(after '.ev == "selected"' key Right | jq -r '.index // "none"'); sleep 0.4
   check "drive: motion off: Right in the grid moves the highlight at once" \
-    "$(after '.ev == "selected"' key Right >/dev/null; sleep 0.4; echo "$(( $(nev '.ev == "ring"') - nr )) rings")" "0 rings"
+    "from $i0 to $moved, $(( $(nev '.ev == "ring"') - nr )) rings" "from $i0 to $([ "$i0" = none ] && echo none || echo $((i0 + 1))), 0 rings"
   key Escape; key Escape; gone >/dev/null
   settings '.Morphs = true'
 
@@ -744,8 +759,10 @@ print(int(left + 2 * (cw + 22) + cw / 2), int(144 + round(cw * 9 / 16) / 2))")"
   if python3 -I -c "import sys; sys.exit(not max(abs(a - b) for a, b in zip([$r, $g, $b, $r2, $g2, $b2], [255, 0, 255] * 2)) < 24)"; then
     ok "drive: …its picture, nothing of the desktop ($r,$g,$b and $r2,$g2,$b2: magenta)"
   else bad "drive: …not the wallpaper's picture: $r,$g,$b and $r2,$g2,$b2, want magenta"; fi
+  # (a new event after the change: the open's own blur 30 doesn't count)
+  nb=$(nev '.ev == "backdrop" and .mode == "blur" and .sigma == 30')
   settings '.SwitcherBackground = "blur" | .SwitcherBlurPx = 30'
-  check "drive: the background: back to Blur" "$(ev '.ev == "backdrop" and .mode == "blur" and .sigma == 30' 8 | jq -r .shows)" blur
+  check "drive: the background: back to Blur" "$(next_ev "$nb" '.ev == "backdrop" and .mode == "blur" and .sigma == 30' 8 | jq -r .shows)" blur
   key Escape; gone >/dev/null
   # motion off the change cross-fades in FADE_MS too: Dim then Wallpaper with motion off still apply
   settings '.Morphs = false | .SwitcherBackground = "dim"'

@@ -1195,8 +1195,9 @@ app.whenReady().then(async () => {
         // Wallpaper leaves it on the row, whose hover fill isn't the bg-live look)
         await mv(5, 5, 300);
         await js(`document.documentElement.classList.add("bg-live"); return true`); await sleep(300);
-        const fill = await js(`return [${J(ROW)}, ${J(BLUR)}, "Wallpaper behind every tab"].map((l) => getComputedStyle(window.__x.row(l)).backgroundColor)`);
-        if (new Set(fill).size !== 1) v.push(`bg-live: the rows' fills differ from their neighbour's: ${J(fill)}`);
+        const fill = await js(`return [${J(ROW)}, ${J(BLUR)}, ${J(DIM)}].map((l) => getComputedStyle(window.__x.row(l)).backgroundColor)`);
+        const clear = (c) => c === "transparent" || /^rgba\(0, 0, 0, 0\)$/.test(c) || /\/ 0\)$/.test(c);
+        if (!fill.every(clear)) v.push(`bg-live: a row has a fill of its own (want all three transparent): ${J(fill)}`);
         await shot("switcher-bg-bglive", await rect());
         await js(`document.documentElement.classList.remove("bg-live"); return true`);
       } finally {

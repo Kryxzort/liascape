@@ -78,9 +78,10 @@ impl Tween {
         self.from + (self.to - self.from) * ease_css(progress(now, self.at, self.ms)) as f32
     }
 
-    /// Head for `to` over `ms` from `now` (0: there at once).
+    /// Head for `to` over `ms` from `now` (0: there at once, also when it already heads there: motion turned off
+    /// mid-tween ends it). Guard: tests::motion_turned_off_mid_tween_ends_it_at_once
     pub fn set(&mut self, to: f32, now: f64, ms: f64) {
-        if to == self.to {
+        if to == self.to && (ms > 0.0 || self.done(now)) {
             return;
         }
         self.from = self.at(now);
@@ -224,6 +225,14 @@ mod tests {
         assert!(t.done(70.0 + HOVER_MS) && t.at(70.0 + HOVER_MS) == 0.0);
         t.set(1.0, 500.0, 0.0);
         assert_eq!(t.at(500.0), 1.0, "0 ms: there at once (motion off)");
+    }
+
+    #[test]
+    fn motion_turned_off_mid_tween_ends_it_at_once() {
+        let mut t = Tween::new(1.0);
+        t.set(0.0, 0.0, HOVER_MS);
+        t.set(0.0, 40.0, 0.0);
+        assert!(t.done(40.0) && t.at(40.0) == 0.0, "a hover-out in flight stops where it heads ({})", t.at(40.0));
     }
 
     #[test]
