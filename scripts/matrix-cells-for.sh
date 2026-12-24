@@ -185,15 +185,16 @@ for f in $FILES; do
       echo "  $f → nothing in the matrix (--probe probe-settings.js copy:; probe-icons.js — the ID pill)" >&2; runs probe-settings.js copy:; runs probe-icons.js icon:object ;;
     # a line of text / a count that changes in place: the cells are in the probes of the areas that use them
     app/ui/src/components/SwapText.tsx|app/ui/src/components/EaseNumber.tsx)
-      echo "  $f → nothing in the matrix (the text: cells of probe-plbar, -settings, -libops, -steam, -hidden, -import)" >&2
+      echo "  $f → nothing in the matrix (the text: cells of probe-plbar, -settings, -libops, -steam, -hidden, -import, -select, -filters)" >&2
       runs probe-plbar.js 'text:count:'; runs probe-settings.js 'text:swap:|text:wrapHint'; runs probe-libops.js text:opCount
-      runs probe-steam.js 'text:favCount|text:dlLine'; runs probe-hidden.js 'text:hideTile|text:selNote'; runs probe-import.js text:watched ;;
+      runs probe-steam.js 'text:favCount|text:dlLine'; runs probe-hidden.js 'text:hideTile|text:selNote'; runs probe-import.js text:watched
+      runs probe-select.js text:selBar; runs probe-filters.js text:srcCount ;;
     # the controls' right-click menus (Unsubscribe → keep the files, Download → without subscribing) and the menu itself
     app/ui/src/components/ContextMenu.tsx|app/ui/src/components/menuItems.tsx|app/ui/src/components/subscribeMode.ts|app/ui/src/components/wsSubState.ts)
       echo "  $f → nothing in the matrix (--probe probe-steam.js — steam:sub:, steam:subMerge:, side:; --probe probe-hidden.js same:)" >&2; runs probe-steam.js 'steam:sub:keepMenu|side:unsub:|side:resub|side:oneOff:menu|steam:subMerge:labels'; runs probe-hidden.js 'same:|unsub:(undo|failed)' ;;
     # the item sidebars' creator / favourite / comments / counts and number pills, the Workshop's list pills and the shared
     # Workshop ID pill
-    app/ui/src/components/WorkshopSocial.tsx|app/ui/src/components/WorkshopIdPill.tsx|app/ui/src/components/SourcePills.tsx|app/ui/src/components/sidePills.tsx|app/ui/src/components/sideFormat.ts)
+    app/ui/src/components/WorkshopSocial.tsx|app/ui/src/components/WorkshopIdPill.tsx|app/ui/src/components/sidePills.tsx|app/ui/src/components/sideFormat.ts)
       add "browse:" "$f (+ --probe probe-steam.js — ws:, lib:ws:, side:copyIdPill, side:idPill:still; probe-settings.js copy:sidebarPill, sources:live, sources:none; probe-filters.js split:noWrap)"; runs probe-steam.js 'ws:comments$|ws:counts|ws:creator$|ws:favorite$|side:copyIdPill|side:idPill:still|text:favCount'; runs probe-settings.js 'copy:sidebarPill|sources:live|sources:none'; runs probe-filters.js split:noWrap ;;
     # Steam's cooldown notice (Browse's grid, the item sidebar, the Author field, a held download's step) and the reads that
     # wait for its end
@@ -227,6 +228,12 @@ for f in $FILES; do
     app/ui/src/components/LibraryCard.tsx|app/ui/src/views/Library.tsx|app/ui/src/components/MotionThumb.tsx|app/ui/src/hooks/useResetOnLeave.ts) add "$CARD|$KEYS|travel:|appear|clip:" "$f (+ --probe probe-presence.js lib:; probe-select.js — box selection; probe-layout.js tabs:keep, perf:tabs, perf:restControls, perf:restControlsTab; probe-sidebar.js lib:type:icon; probe-steam.js — lib:yours:)"; runs probe-presence.js 'lib:trash|lib:undo'; runs probe-select.js plainClick; runs probe-layout.js 'tabs:keep|perf:tabs|perf:restControls|perf:restControlsTab'; runs probe-sidebar.js lib:type:icon ;;
     # the SCENE / PRESET tag on both tabs' cards and sidebars
     app/ui/src/components/TypeIcon.tsx) add "$CARD|browse:" "$f (+ --probe probe-sidebar.js lib:type:icon; --probe probe-filters.js filter:type:icon; --probe probe-icons.js)"; runs probe-sidebar.js lib:type:icon; runs probe-filters.js filter:type:icon; runs probe-icons.js icon:centre: ;;
+    # Browse's Sources section and its merge of the sources into one grid: probe-filters' src: cells (the stack's own
+    # /browse/many); the probes' shim over their own /browse stubs and the only(name) helper every Browse probe uses
+    app/ui/src/components/SourcesSection.tsx|app/ui/src/components/sourceWarn.ts|app/ui/src/store/browseMerge.ts)
+      add "browse:" "$f (+ --probe probe-filters.js src:, text:srcCount, probe-firstrun.js src:fresh, probe-settings.js sources:)"; runs probe-filters.js 'src:|text:srcCount'; runs probe-firstrun.js 'src:fresh'; runs probe-settings.js 'sources:live|sources:none' ;;
+    app/shell/browse-source.js)
+      echo "  $f → nothing in the matrix (--probe probe-filters.js --only src:, and the Browse cells of the probes that require it)" >&2; runs probe-filters.js 'src:|wf:workshopOnly|local:weFolder'; runs probe-hidden.js hide:web; runs probe-steam.js 'list:noPills|browse:warm' ;;
     app/shell/type-icon.js) echo "  $f → nothing in the matrix (--probe probe-sidebar.js --only lib:type:icon, probe-filters.js --only filter:type:icon)" >&2; runs probe-sidebar.js lib:type:icon; runs probe-filters.js filter:type:icon ;;
     # a scene that presets play: the question before it goes (the Library's and the Browse sidebar's deletes / unsubscribes)
     app/ui/src/components/baseConfirm.ts|app/ui/src/components/BaseSceneConfirm.tsx) add "$CARD|$KEYS" "$f (+ --probe probe-sidebar.js — lib:baseDelete*, lib:preset:*)"; runs probe-sidebar.js 'lib:baseDelete|lib:preset:' ;;
@@ -272,11 +279,11 @@ for f in $FILES; do
     app/ui/src/components/iconMotion.ts|app/ui/src/components/magnet.ts|app/ui/src/components/icons.ts)
       add "$CARD|$PL|$MODAL|appear" "$f (+ --probe probe-icons.js — every role; probe-layout.js perf:idle)"; runs probe-icons.js 'icon:hold|icon:loops|icon:magnet|icon:press|icon:status|icon:toggle|icon:playRing'; runs probe-layout.js perf:idle ;;
     app/ui/src/components/Card.tsx|app/ui/src/components/nearScreen.ts|app/ui/src/views/Browse.tsx|app/ui/src/components/WsSetLoad.tsx|app/ui/src/views/localSet.ts|app/ui/src/components/facets.ts|app/ui/src/hooks/useKeptScroll.ts|app/ui/src/hooks/useBrowseFocusShown.ts)
-      add "browse:" "$f (+ scripts/test-ui-matrix.sh --probe probe-presence.js browse:filter; --probe probe-sidebar.js — the sidebar probe; --probe probe-steam.js — side:oneOff:, steam:subMerge:, yours:; --probe probe-filters.js — the Workshop filter column, filter:type:icon; --probe probe-select.js — box selection; --probe probe-layout.js — tabs:browse, perf:tabs, perf:browseCards)"; runs probe-presence.js browse:filter; runs probe-sidebar.js browse:; runs probe-steam.js 'side:oneOff:|steam:subMerge:'; runs probe-filters.js filter:type:icon; runs probe-layout.js 'tabs:browse|perf:browseCards' ;;
+      add "browse:" "$f (+ scripts/test-ui-matrix.sh --probe probe-presence.js browse:filter; --probe probe-sidebar.js — the sidebar probe; --probe probe-steam.js — side:oneOff:, steam:subMerge:, yours:; --probe probe-filters.js — the Workshop filter column, filter:type:icon; --probe probe-select.js — box selection; --probe probe-layout.js — tabs:browse, perf:tabs, perf:browseCards)"; runs probe-presence.js browse:filter; runs probe-sidebar.js browse:; runs probe-steam.js 'side:oneOff:|steam:subMerge:'; runs probe-filters.js filter:type:icon; runs probe-layout.js 'tabs:browse|perf:browseCards'; runs probe-select.js 'text:selBar|br:box' ;;
     # the filter panel and the top bar's split button: not in the matrix (Browse needs the network) — its own probe stubs
     # /browse (hooks/filterMorph.ts: gone, listed so its deletion maps here)
     app/ui/src/components/WorkshopFilterColumn.tsx|app/ui/src/components/workshopFilter.ts|app/ui/src/components/SortFilterButton.tsx|app/ui/src/hooks/filterMorph.ts)
-      echo "  $f → nothing in the matrix (run LIASCAPE_MATRIX_SCREEN=2560x1440 scripts/test-ui-matrix.sh --probe probe-filters.js; probe-layout.js resize:)" >&2; runs probe-filters.js 'wf:collapse|wf:cycle|wf:drawer|wf:clearAll|wf:segments|wf:match|wf:post|wf:workshopOnly|wf:rightClick|split:toggle|split:present'; runs probe-layout.js 'resize:library:800x600|resize:library:1400x900' ;;
+      echo "  $f → nothing in the matrix (run LIASCAPE_MATRIX_SCREEN=2560x1440 scripts/test-ui-matrix.sh --probe probe-filters.js; probe-layout.js resize:)" >&2; runs probe-filters.js 'wf:collapse|wf:cycle|wf:drawer|wf:clearAll|wf:segments|wf:match|wf:post|wf:workshopOnly|wf:rightClick|split:toggle|split:present|src:mark'; runs probe-layout.js 'resize:library:800x600|resize:library:1400x900' ;;
     app/shell/probe-matrix.js)
       # the cells whose definitions the diff touches: each changed line's enclosing top-level statement must
       # be a cell (`C[…] = …`, or a `for` loop defining cells); a helper / the oracle / the runner → FULL

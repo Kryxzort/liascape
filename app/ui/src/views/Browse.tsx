@@ -1,6 +1,6 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { PRESET_TAG, browseRequestKey, filterOf, hiddenOnSource, presetsOn, useStore } from "../store";
+import { PRESET_TAG, browseRequestKey, filterOf, gridPainted, hiddenOnSources, onTellSeen, presetsOn, sawCard, sourceOf, useStore } from "../store";
 import { Card } from "../components/Card";
 import { NoMatch, WorkshopFilterColumn } from "../components/WorkshopFilterColumn";
 import { facetsOf } from "../components/facets";
@@ -12,6 +12,8 @@ import { ItemSide } from "../components/ItemSide";
 import { WsListNote } from "../components/WorkshopSocial";
 import { GridMsg } from "../components/GridMsg";
 import { WsSetLoad } from "../components/WsSetLoad";
+import { EaseNumber } from "../components/EaseNumber";
+import { SwapText } from "../components/SwapText";
 import { useMotion } from "../components/motion";
 import { firstPreview, useHoverOrder, useIdleOrder } from "../components/mediaAssets";
 import { gridCols, gridOwnsKey, keepCardInView, revealCard, stepIndex } from "../hooks/gridKeys";
@@ -60,7 +62,14 @@ export const Browse = memo(function Browse({ onShowInLibrary }: { onShowInLibrar
   const cancelDownload = useStore((s) => s.cancelDownload);
   const openExternal = useStore((s) => s.openExternal);
   const hasMore = useStore((s) => s.hasMore);
-  const activeSource = useStore((s) => s.activeSource);
+  // the sources the grid merges (store viewSources), by a stable string: the store's arrays are new on every read
+  const viewKey = useStore((s) => s.viewSources().map((x) => x.index).join());
+  const sources = useStore((s) => s.sources);
+  const view = useMemo(() => (viewKey ? viewKey.split(",").map((i) => sources.find((x) => x.index === +i)!).filter(Boolean) : []), [viewKey, sources]);
+  const multi = view.length > 1;
+  // the local WE folder in the view: its own filter matches its cards here (only its cards)
+  const weIdx = view.find((x) => x.supportsLocalFilter)?.index ?? -1;
+  const wsIdx = view.find((x) => x.supportsTagFilter)?.index ?? -1;
   const browseSort = useStore((s) => s.browseSort);
   const browseFocus = useStore((s) => s.browseFocus);
   const focusBrowse = useStore((s) => s.focusBrowse);
@@ -74,18 +83,24 @@ export const Browse = memo(function Browse({ onShowInLibrary }: { onShowInLibrar
   // PERF: one Set per library change; each memo'd card gets a boolean, so only a card whose mark flips re-renders
   const libItems = useStore((s) => s.libraryItems);
   const libKeys = useMemo(() => libraryKeys(libItems), [libItems]);
-  // the source's filter column: the Workshop's (its tags go to Steam), the local WE folder's (matched here), or none
+  // Browse's filter column (the Sources section, the shared Hidden row, a section per ticked source with filters of its own)
   const scope = useStore((s) => s.browseScope());
-  // the local WE folder's "In my library" row: ✓ = only owned, ✕ = hide owned, filtered here over what it holds
-  const libMode = useStore((s) => { if (s.browseScope() !== "weLocal") return null; const f = s.weFilter;
+  const local = weIdx >= 0;
+  const localAlone = local && !multi;
+  // the local WE folder's "In my library" row: ✓ = only owned, ✕ = hide owned, filtered here over its cards
+  const libMode = useStore((s) => { if (!local) return null; const f = s.weFilter;
     return f.include.includes(LIBRARY_TAG) ? "only" : f.exclude.includes(LIBRARY_TAG) ? "hide" : null; });
-  // the local WE folder holds its whole list: its tags filter it here, no request (workshopFilter.ts localMatcher)
+  // the local WE folder holds its whole list: its tags filter its cards here, no request (workshopFilter.ts localMatcher)
   const weFilter = useStore((s) => s.weFilter);
-  const local = scope === "weLocal";
   const match = useMemo(() => (local ? localMatcher(weFilter) : null), [local, weFilter]);
+  // a WE card that the folder's own filter and In my library row keep (every other source's card passes)
+  const weKeeps = useMemo(() => (!local ? null : (w: Wallpaper) => w.src !== weIdx
+    || ((!libMode || inLibrary(libKeys, w) === (libMode === "only")) && (!match || match(facetsOf(w, w.pageUrl))))), [local, weIdx, libMode, libKeys, match]);
   // the Workshop's Yours rows (views/localSet.ts): a ✓ shows the set itself — the favourites, the library's Workshop items —
-  // with the filter, the search and its own sort applied here; ✕ alone takes the set out of the Workshop's pages
-  const ws = scope === "workshop";
+  // with the filter, the search and its own sort applied here (the Workshop alone: store workshopMode); ✕ alone takes the set
+  // out of the Workshop's pages
+  const ws = wsIdx >= 0;
+  const wsAlone = ws && !multi;
   const modes = useStore(useShallow((s) => s.setModes()));
   const setOn = ws && isLocalSet(modes);
   const favs = useStore((s) => s.wsFavs);
@@ -119,36 +134,40 @@ export const Browse = memo(function Browse({ onShowInLibrary }: { onShowInLibrar
   // The source's hidden cards (the sidebar's Hide; store hidden, by page URL and source): left out of every list it shows;
   // the Hidden row's ✓ shows only them, from the cards kept with them (no request: store reload), narrowed by the search, the
   // tags and the other Yours rows. Guard: probe-hidden hide:browse, hide:filter, hide:web
-  const srcName = useStore((s) => s.sources[s.activeSource]?.name);
+  const names = useMemo(() => view.map((x) => x.name), [view]);
   const hiddenAll = useStore((s) => s.hidden.browse);
-  const hiddenHere = useMemo(() => hiddenOnSource({ library: {}, browse: hiddenAll }, srcName), [hiddenAll, srcName]);
+  const hiddenHere = useMemo(() => hiddenOnSources({ library: {}, browse: hiddenAll }, names), [hiddenAll, names]);
   const hidOn = useStore((s) => s.hiddenViewOn());
   const hiddenCards = useMemo(() => {
     if (!hidOn) return [];
     const q = query.trim().toLowerCase();
-    let l = Object.values(hiddenHere).flatMap((e) => (e.card ? [e.card] : []));
+    // each hidden card with its source (one hidden before cards knew theirs: by the source it was hidden on)
+    let l = Object.values(hiddenHere).flatMap((e) => (e.card ? [e.card.src != null ? e.card : { ...e.card, src: view.find((x) => x.name === e.source)?.index }] : []));
     if (q) l = l.filter((w) => w.title.toLowerCase().includes(q) || (w.workshopId ?? "").includes(q));
-    const m = ws ? setMatch : match;
-    if (m) l = l.filter((w) => m(facetsOf(w, w.pageUrl)));
     if (ws) {
-      l = hideSets(l, modes, favs?.ids ?? NO_IDS, libKeys);
-      if (modes.lib === "inc") l = l.filter((w) => inLibrary(libKeys, w));
-      if (modes.fav === "inc") l = byFavorites(l, "inc", favs?.ids ?? NO_IDS, (w) => w.workshopId);
+      // the Workshop's own rows on its cards only
+      const isWs = (w: Wallpaper) => w.src === wsIdx;
+      const wsCards = hideSets(l.filter(isWs).filter((w) => !setMatch || setMatch(facetsOf(w, w.pageUrl))), modes, favs?.ids ?? NO_IDS, libKeys);
+      let kept = wsCards;
+      if (modes.lib === "inc") kept = kept.filter((w) => inLibrary(libKeys, w));
+      if (modes.fav === "inc") kept = byFavorites(kept, "inc", favs?.ids ?? NO_IDS, (w) => w.workshopId);
+      const keep = new Set(kept);
+      l = l.filter((w) => !isWs(w) || keep.has(w));
     }
-    if (libMode) l = l.filter((w) => inLibrary(libKeys, w) === (libMode === "only"));
-    return sortBrowse(l, ws ? 0 : browseSort);
-  }, [hidOn, hiddenHere, query, ws, setMatch, match, modes, favs, libKeys, libMode, browseSort]);
+    if (weKeeps) l = l.filter(weKeeps);
+    return sortBrowse(l, localAlone ? browseSort : 0);
+  }, [hidOn, hiddenHere, view, query, ws, wsIdx, setMatch, modes, favs, libKeys, weKeeps, localAlone, browseSort]);
   const listed = useMemo(() => {
     if (setOn) return buildLocalSet({ modes, favs: favs?.items ?? [], lib: libCards, libAdded, list: wsList, query, match: setMatch, scenesOn,
       presetsOn: presetsCan, presetTicked: browseFilter.include.includes(PRESET_TAG), sort: localSort });
-    let all = sortBrowse(wallpapers, browseSort);
-    if (ws) all = hideSets(all, modes, favs?.ids ?? NO_IDS, libKeys);
-    if (libMode) all = all.filter((w) => inLibrary(libKeys, w) === (libMode === "only"));
-    return match ? all.filter((w) => match(facetsOf(w, w.pageUrl))) : all;
-  }, [setOn, modes, favs, libCards, libAdded, wsList, query, setMatch, scenesOn, presetsCan, browseFilter, localSort, wallpapers, browseSort, ws, libKeys, libMode, match]);
-  // the local WE folder's column offers the tags its items know: the hidden ones' while the Hidden row shows them
-  const known = useMemo(() => (!local ? null : knownTags(hidOn ? Object.values(hiddenHere).flatMap((e) => (e.card ? [e.card] : [])) : wallpapers, (w) => w.pageUrl)),
-    [local, hidOn, hiddenHere, wallpapers]);
+    // the WE folder alone keeps its own sort menu (client-side over its whole list); merged, the store's order stands
+    let all = localAlone ? sortBrowse(wallpapers, browseSort) : wallpapers;
+    if (ws) { const hid = new Set(hideSets(all.filter((w) => w.src === wsIdx), modes, favs?.ids ?? NO_IDS, libKeys)); all = all.filter((w) => w.src !== wsIdx || hid.has(w)); }
+    return weKeeps ? all.filter(weKeeps) : all;
+  }, [setOn, modes, favs, libCards, libAdded, wsList, query, setMatch, scenesOn, presetsCan, browseFilter, localSort, wallpapers, browseSort, localAlone, ws, wsIdx, libKeys, weKeeps]);
+  // the local WE folder's section offers the tags its cards know: the hidden ones' while the Hidden row shows them
+  const known = useMemo(() => (!local ? null : knownTags((hidOn ? Object.values(hiddenHere).flatMap((e) => (e.card ? [e.card] : [])) : wallpapers).filter((w) => w.src === weIdx), (w) => w.pageUrl)),
+    [local, weIdx, hidOn, hiddenHere, wallpapers]);
   const sorted = useMemo(() => (hidOn ? hiddenCards : Object.keys(hiddenHere).length ? listed.filter((w) => !hiddenHere[w.pageUrl]) : listed),
     [hidOn, hiddenCards, hiddenHere, listed]);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -159,18 +178,40 @@ export const Browse = memo(function Browse({ onShowInLibrary }: { onShowInLibrar
   // the page is built on each visit (App.tsx): back on it, the list (kept in the store, no request) shows where it was
   // left; another source, search, filter or sort starts at the top. Guard: probe-layout tabs:browse
   const browseFor = useStore((s) => s.browseFor);
-  const localView = local ? JSON.stringify([weFilter.include, weFilter.exclude, weFilter.featureMatch, weFilter.genreMatch])
-    : setOn ? JSON.stringify([browseFilter.include, browseFilter.exclude, browseFilter.featureMatch, browseFilter.genreMatch, query, localSort, wsList && [wsList.kind, "id" in wsList ? wsList.id : null]])
-    : ws ? JSON.stringify(modes) : "";
+  const localView = setOn ? JSON.stringify([browseFilter.include, browseFilter.exclude, browseFilter.featureMatch, browseFilter.genreMatch, query, localSort, wsList && [wsList.kind, "id" in wsList ? wsList.id : null]])
+    : JSON.stringify([ws ? modes : null, local ? [weFilter.include, weFilter.exclude, weFilter.featureMatch, weFilter.genreMatch] : null]);
   // the Hidden view of a source is its own view: its search and filter start it at the top like any list's
   const scopeFilter = useStore((s) => (scope ? filterOf(s, scope) : null));
-  const hiddenView = hidOn ? JSON.stringify([srcName, query, scopeFilter?.include, scopeFilter?.exclude, scopeFilter?.featureMatch, scopeFilter?.genreMatch]) : "";
+  const hiddenView = hidOn ? JSON.stringify([viewKey, query, scopeFilter?.include, scopeFilter?.exclude, scopeFilter?.featureMatch, scopeFilter?.genreMatch]) : "";
   useKeptScroll(scrollRef, "browse", `${browseFor}|${libMode}|${browseSort}|${localView}|${hiddenView}`);
   // the grid's cards leave and join in motion: a filter, a search, a set's star or library mark, a list replaced (another
   // source: the old cards fade as the new come). The page's first list just shows. After useKeptScroll: its layout effect
   // puts a new view at the top before this one reads where the cards went. Guard: probe-presence browse:filter
   const gridRef = useRef<HTMLDivElement>(null);
   const { list: gridItems } = usePresence(sorted, keyOfWallpaper, gridRef, motion);
+
+  // Which cards have been on screen, for the merge: a late source's join below them (store joinLate). By card, not by scroll
+  // offset, so a re-fit of the columns keeps it. PERF: an observer, never a layout read in the scroll's frames; bound before
+  // the paint, so no card is shown unnoticed. Guard: probe-filters src:first
+  const sawRef = useRef<IntersectionObserver | null>(null);
+  useLayoutEffect(() => {
+    const on = new Set<string>();
+    const saw = (es: IntersectionObserverEntry[]) => { for (const e of es) {
+      const k = (e.target as HTMLElement).dataset.key!;
+      if (e.isIntersecting) on.add(k); else on.delete(k);
+      sawCard(k, e.isIntersecting);
+    } };
+    const io = sawRef.current = new IntersectionObserver(saw, { root: scrollRef.current });
+    onTellSeen(() => saw(io.takeRecords())); gridPainted(null);
+    return () => { onTellSeen(() => {}); gridPainted(undefined); io.disconnect(); for (const k of on) sawCard(k, false); };
+  }, []);
+  useLayoutEffect(() => { for (const el of gridRef.current?.querySelectorAll(":scope > [data-key]") ?? []) sawRef.current?.observe(el); }, [gridItems]);
+  // a frame's callback runs before its paint, a task after it: the list shows now (store gridPainted)
+  useLayoutEffect(() => {
+    let t = 0;
+    const r = requestAnimationFrame(() => { t = window.setTimeout(() => gridPainted(wallpapers)); });
+    return () => { cancelAnimationFrame(r); clearTimeout(t); };
+  }, [wallpapers]);
 
   // any placeholder near the view asks for the next page, not only the first: a jump past it (End, the scrollbar dragged
   // to the bottom) lands among the later ones, and the first would never come into range. Observing fires an initial
@@ -201,7 +242,7 @@ export const Browse = memo(function Browse({ onShowInLibrary }: { onShowInLibrar
   // shows it; before paint, so the button never shows a frame in the old state
   const focusShown = found && found !== extra ? found.pageUrl : null;
   useLayoutEffect(() => setBrowseFocusShown(focusShown), [focusShown]);
-  const dlApply = (w: Wallpaper) => { const lib = libraryCopy(libItems, w); if (lib) applyItem(lib.videoPath, true); else download(activeSource, w, true); };
+  const dlApply = (w: Wallpaper) => { const lib = libraryCopy(libItems, w); if (lib) applyItem(lib.videoPath, true); else download(sourceOf(useStore.getState(), w), w, true); };
 
   // Ctrl+A select-all; the grid's keys (hooks/gridKeys.ts): arrows move the focus, Enter downloads & applies the focused
   // card (its library copy if it has one), Escape closes the sidebar + clears the selection.
@@ -241,6 +282,7 @@ export const Browse = memo(function Browse({ onShowInLibrary }: { onShowInLibrar
 
   // a selection of Workshop items in the merged mode subscribes (components/subscribeMode.ts)
   const bulkSub = useStore((s) => subscribeIsDownload(s.settings)) && sel.size > 0 && sorted.some((w) => sel.has(w.pageUrl) && isWorkshopItem(w));
+  const bulkWord = bulkSub ? "Subscribe" : "Download";
   // a download the mode can't do now (components/subscribeMode.ts actionBlocked): a selection of only such items disables the
   // button with the reason; a mixed one downloads the rest. Guard: probe-steam side:blocked:download
   const getOff = useStore((s) => actionBlocked(s.settings, s.steam, "download"));
@@ -248,7 +290,7 @@ export const Browse = memo(function Browse({ onShowInLibrary }: { onShowInLibrar
   const bulkOff = getOff && selItems.length > 0 && selItems.every(isWorkshopItem) ? getOff : null;
   const bulkDownload = () => {
     if (bulkOff) return;
-    selItems.filter((w) => !getOff || !isWorkshopItem(w)).forEach((w) => download(activeSource, w, false)); // bulk = download without applying
+    selItems.filter((w) => !getOff || !isWorkshopItem(w)).forEach((w) => download(sourceOf(useStore.getState(), w), w, false)); // bulk = download without applying
     setSel(new Set());
   };
 
@@ -307,20 +349,28 @@ export const Browse = memo(function Browse({ onShowInLibrary }: { onShowInLibrar
   // a source that answered nothing for what is asked now (not a list or a set: they say so themselves; not an empty list a
   // failed or pending request left from an earlier ask: browseFor names the request the list answers): what it holds and how it
   // fills, or what was searched with the way back. Guard: --probe probe-firstrun.js empty:browse
-  const srcLabel = srcName ?? "This source";
+  // Several sources: what they hold together. Never when every one failed (GridMsg says why). Guard: probe-filters src:empty
+  const srcLabel = multi ? "these sources" : view[0]?.name ?? "This source";
+  const allFailed = useStore((s) => s.streams.length > 0 && s.streams.every((x) => !!x.error));
   const sourceEmpty = useStore((s) => !s.loading && !s.hasMore && s.browseFor !== "" && s.browseFor === browseRequestKey(s))
-    && !setOn && !wsList && !wallpapers.length;
-  const wsFiltered = ws && (browseFilter.include.length > 0 || browseFilter.exclude.length > 0);
+    && !setOn && !wsList && !wallpapers.length && !allFailed;
+  const wsFiltered = wsAlone && (browseFilter.include.length > 0 || browseFilter.exclude.length > 0);
   const empty = !sourceEmpty ? null
     : query ? { kind: "search", text: `Nothing on ${srcLabel} matches “${query}”.`, clear: "Clear search", onClear: () => setQuery("") }
-    : local ? { kind: "weLocal", text: "Your Wallpaper Engine folder has no wallpapers yet. Subscribe to some on the Workshop and they show up here.", clear: null, onClear: () => {} }
+    : localAlone ? { kind: "weLocal", text: "Your Wallpaper Engine folder has no wallpapers yet. Subscribe to some on the Workshop and they show up here.", clear: null, onClear: () => {} }
     : wsFiltered ? { kind: "filters", text: "No Workshop wallpapers match these filters.", clear: "Clear filters", onClear: () => clearTags("workshop") }
-    : { kind: "source", text: `${srcLabel} has nothing to show right now. Try again in a while.`, clear: null, onClear: () => {} };
+    : { kind: "source", text: `${multi ? "These sources have" : `${srcLabel} has`} nothing to show right now. Try again in a while.`, clear: null, onClear: () => {} };
 
-  // every source switched off in Settings (store activeSource -1): no grid to fill, the way to switch one back on.
-  // Guard: probe-settings sources:none
-  const noSource = useStore((s) => s.sources.length > 0 && s.activeSource < 0);
+  // every source switched off in Settings: no grid to fill, the way to switch one back on. Guard: probe-settings sources:none
+  const noSource = useStore((s) => s.sources.length > 0 && s.browseScope() === null);
+  // sources shown but none ticked: the way to tick them all. Guard: probe-filters src:empty
+  const noneTicked = !noSource && sources.length > 0 && !view.length;
+  const tickAll = useStore((s) => s.tickAll);
   const navigate = useStore((s) => s.navigate);
+  // each source's cards in the grid (the Sources rows' counts), after the filters and the hidden cards
+  const counts = useMemo(() => { const c: Record<number, number> = {}; for (const w of sorted) if (w.src != null) c[w.src] = (c[w.src] ?? 0) + 1; return c; }, [sorted]);
+  // the cards' source badges: shown only while the grid holds more than one source (alone, a badge says nothing)
+  const sourceName = useMemo(() => new Map(sources.map((x) => [x.index, x.name] as const)), [sources]);
 
   const shown = useLinger(focusedW ? focusedW.pageUrl : null, SIDE_CLOSE_MS, motion);
   useSideMotion("browse", shown, scrollRef, gridRef, motion); // the open / close slide and the grid's glide
@@ -331,20 +381,22 @@ export const Browse = memo(function Browse({ onShowInLibrary }: { onShowInLibrar
   return (
     <>
     <div className="scroll br-scroll" ref={smoothRef} onClick={onBgClick} onPointerDown={onMarquee}>
-      {ws && <WsSetLoad />}
-      {match && !sorted.length && wallpapers.length > 0 && <NoMatch onClear={() => clearTags("weLocal")} />}
+      {/* the Workshop's own load and cooldown line over the grid, while it shows alone (beside others its row says it) */}
+      {wsAlone && <WsSetLoad />}
+      {localAlone && match && !sorted.length && wallpapers.length > 0 && <NoMatch onClear={() => clearTags("weLocal")} />}
       {setEmpty && <NoMatch kind="set" text={noFavs ? "No favourites yet. Star a Workshop wallpaper in its sidebar and it shows here." : "Nothing here matches"} clear={setClear} onClear={clearOthers} />}
       {/* the Hidden row's ✓ with nothing (left) to show: say so, with the way back to the list. Guard: probe-hidden hide:filter */}
       {hidOn && !sorted.length && scope && <NoMatch kind="hidden" text="Nothing hidden here. A wallpaper you hide (Hide in its sidebar) leaves the list and shows here." clear="Show the list" onClear={() => setTagState(HIDDEN_TAG, null, scope)} />}
       {empty && !hidOn && <NoMatch kind={`browse-${empty.kind}`} text={empty.text} clear={empty.clear} onClear={empty.onClear} />}
       {noSource && <NoMatch kind="browse-noSource" text="Every source is switched off. Switch one on in Settings to browse it." clear="Open Settings" onClear={() => navigate("settings", "sources")} />}
+      {noneTicked && <NoMatch kind="browse-noneTicked" text="No source ticked. Tick one in Sources to browse it." clear="Tick all" onClear={tickAll} />}
       <WsListNote />
       <div className="grid" ref={gridRef}>
           {gridItems.map((w) => (
             <Card key={w.pageUrl} w={w} playing={w.pageUrl === playingPath}
               selected={sel.has(w.pageUrl)} focused={w.pageUrl === browseFocus} inLibrary={inLibrary(libKeys, w)}
               progress={downloads[w.pageUrl]}
-              gifOnHover={gifOnHover} gifIdle={gifIdle}
+              gifOnHover={gifOnHover} gifIdle={gifIdle} badge={w.src != null ? sourceName.get(w.src) : undefined} badgeOn={multi}
               onCancel={cardCancel} onClick={cardClick} onDownload={cardDownload} onContext={cardContext} onMiddle={cardMiddle} />
           ))}
           {/* INFINITE FEEL: while more pages exist, always render a block of placeholder cards right
@@ -362,14 +414,15 @@ export const Browse = memo(function Browse({ onShowInLibrary }: { onShowInLibrar
 
       {sel.size > 0 && (
         <div className="sel-toolbar">
-          <span>{sel.size} selected</span>
-          <button className="btn accent" onClick={bulkDownload} aria-disabled={bulkOff ? true : undefined} title={bulkOff ?? undefined}>{bulkSub ? "Subscribe" : "Download"} {sel.size}</button>
+          {/* the count rolls and the button's word swaps in place as the selection changes. Guard: probe-select text:selBar */}
+          <span data-sel-n><EaseNumber value={sel.size} /> selected</span>
+          <button className="btn accent" onClick={bulkDownload} aria-disabled={bulkOff ? true : undefined} title={bulkOff ?? undefined}>
+            <SwapText value={`${bulkWord} ${sel.size}`} by={bulkWord}><Fragment key={bulkWord}>{bulkWord} <EaseNumber value={sel.size} /></Fragment></SwapText></button>
           <button className="btn ghost" onClick={() => setSel(new Set())}>Cancel</button>
         </div>
       )}
     </div>
-    {/* keyed by scope: another source's column is another list's — its groups fade in fresh (index.css .wf-body) */}
-    {scope && col.panel.value && <WorkshopFilterColumn key={scope} mode={col.panel.value} scope={scope} known={known} closing={col.panel.closing} entering={col.entering} onClose={col.close} />}
+    {scope && col.panel.value && <WorkshopFilterColumn mode={col.panel.value} scope={scope} known={known} counts={counts} closing={col.panel.closing} entering={col.entering} onClose={col.close} />}
     {sideW && (() => {
       const list = sideTargets(sideW);
       const lib = libraryCopy(libItems, sideW);

@@ -206,6 +206,8 @@ export interface Source {
   onByDefault: boolean; ready: boolean;
   // API: the UI filters this source's list itself from its items' tags / age rating (the local Wallpaper Engine folder)
   supportsLocalFilter?: boolean;
+  // API: it lists a popular order of its own (IBrowseSource.SupportsPopular: the Workshop's trend, Wallhaven's toplist)
+  supportsPopular?: boolean;
 }
 // API: GET /hidden (Helpers/HiddenItems.cs): what the user hid, per grid: the Library's by item path, Browse's by the card's page
 // URL, with the source it was hidden on and the card itself (the Hidden filter row shows it again without asking the source)
@@ -234,7 +236,15 @@ export interface Wallpaper {
   // API: POST /workshop/details and GET /workshop/my-favorites (SteamWorkshopScraper.MapToResults): when Steam's item was made,
   // its vote score (0–1) and the items it requires (a preset: its base scene); null = unknown
   createdAt?: string | null; score?: number | null; children?: string[] | null;
+  // the page's own: the index of the Browse source the card came from (store browseMerge.ts tags it as its page lands); the
+  // backend ignores it when the card is posted back
+  src?: number;
 }
+// API: one line of POST /browse/many (Web/BrowseOps.cs ManyAsync): a source's page, or why it has none (status 429 + cooldownMs:
+// Steam's cooldown)
+export type BrowseLine = { source: number; page: number; items?: Wallpaper[]; error?: string; status?: number; cooldownMs?: number };
+// API: Browse's sort over every source (Models/BrowseSort.cs)
+export type BrowseSort = { kind: "newest" | "popular"; days: number };
 // API: GET /workshop/my-favorites (Web/WorkshopSocialOps.cs MyFavoritesAsync): the signed-in account's cached Workshop
 // favourites that have details, in the list's order; `version` grows with every change, `loading` = the first load's progress
 // (total null = not known yet), `error` = why the last load or check stopped. Signed out: signedIn false and nothing else.
@@ -361,8 +371,29 @@ export type ScreensView = Required<Omit<B.ScreensView, "screens">> & { screens: 
 
 export const api = {
   sources: () => jget<Source[]>("/sources"),
-  browse: (source: number, page: number, query?: string, filter?: WorkshopFilter, list?: { kind: string; id?: string; sort: WsListSort }) =>
-    jpost<Wallpaper[]>("/browse", { source, page, query, filter, list } satisfies B.ServerHostBrowseReq),
+  // API: every ticked source's page in one request, each line handed over as it lands (an NDJSON stream: one connection to
+  // the API for them all, so a slow source never queues the page's other calls). Resolves when the stream ends; `signal`
+  // drops it. Guard: scripts/test-browse-stream.sh
+  async browseMany(body: { asks: { source: number; page: number }[]; query?: string; filter?: WorkshopFilter; list?: { kind: string; id?: string; sort: WsListSort }; sort: BrowseSort },
+    onLine: (l: BrowseLine) => void, signal?: AbortSignal): Promise<void> {
+    const r = await fetch(`${API}/browse/many`, {
+      method: "POST", signal, body: JSON.stringify(body),
+      headers: authHeaders({ "Content-Type": "application/json", "X-Liascape-Client": CLIENT_ID }),
+    });
+    if (!r.ok || !r.body) throw await apiError("/browse/many", r);
+    const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
+    let rest = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (value) rest += value;
+      let nl;
+      while ((nl = rest.indexOf("\n")) >= 0) {
+        const line = rest.slice(0, nl).trim(); rest = rest.slice(nl + 1);
+        if (line) { try { onLine(JSON.parse(line) as BrowseLine); } catch { /* a torn line: its source stays on its way */ } }
+      }
+      if (done) return;
+    }
+  },
   detail: (source: number, result: Wallpaper) => jpost<Detail>("/detail", { source, result } satisfies B.ServerHostDetailReq),
   settings: () => jget<Record<string, unknown>>("/settings"),
   saveSettings: (s: Record<string, unknown>) => jpost("/settings", s),

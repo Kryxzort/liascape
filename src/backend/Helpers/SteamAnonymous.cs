@@ -21,7 +21,7 @@ namespace Liascape.Helpers;
 //   - Every call has a deadline: UseAsync returns null (never throws) when the servers can't be reached, refuse the
 //     logon, or don't answer in time — the caller then falls back to page reading. After a failed connect it doesn't try
 //     again for RetryAfterFailSeconds (each caller would otherwise wait its whole deadline before falling back).
-//   - Warm() connects ahead of a Browse request the UI expects (the Browse tab or the Workshop pill hovered), so that
+//   - Warm() connects ahead of a Browse request the UI expects (the Browse tab or the Workshop's Sources row hovered), so that
 //     request skips the connect + logon; Warm says what keeps it cheap and quiet.
 //   - `serve` stopping closes it and opens no other (Shutdown): SteamKit2 runs a TCP session's network loop on a
 //     foreground thread, so an open session keeps a SIGTERMed backend alive past its host's stop until the idle

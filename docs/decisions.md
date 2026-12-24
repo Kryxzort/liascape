@@ -60,6 +60,11 @@ in ~65 ms. `Helpers/AudioMonitor.cs`.
 
 ## Steam & sources
 
+### Merge Browse's sources into one grid that never moves a card you saw — 2026-12-24
+Owner's call: one view, no source pills, nothing reordered under the eye. Not a block per source as it answers: a Refresh
+would reshuffle it into turns, so an empty grid waits 300 ms for the others and a later source joins below what was seen.
+Not one `/browse` per source (6–7 requests on 6 connections). `store/browseMerge.ts`, probe-filters `src:*`.
+
 ### Read Wallhaven's tags with the download, not while browsing — 2026-12-19
 Wallhaven's search names no tags or uploader; asking each card's detail would spend its 45-calls-a-minute limit on
 browsing. A card's sidebar shows what the search answered, the download asks for the detail and its item keeps the

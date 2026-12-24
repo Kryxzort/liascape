@@ -14,7 +14,6 @@ app.whenReady().then(async () => {
   await new Promise((r) => setTimeout(r, 6000)); // let init() fetch + render
   const browse = await win.webContents.executeJavaScript(`(() => ({
     cards: document.querySelectorAll('.card').length,
-    pills: document.querySelectorAll('.pill').length,
     themeOptions: document.querySelectorAll('.theme-pick option').length,
     accent: getComputedStyle(document.documentElement).getPropertyValue('--accent').trim(),
     title: document.querySelector('.card .title')?.textContent || null,

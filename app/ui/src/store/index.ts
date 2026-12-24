@@ -2,8 +2,9 @@ import { create } from "zustand";
 import {
   steamPageUrl, api, ApiError, type Source, type Wallpaper, type Theme, type LibraryItem, type PlaylistSettings, type WorkshopFilter, type SteamTodo,
   type LibraryOp, type CacheCleared, type WsList, type WsListSort, type FavoritesState, type LinkTarget,
-  type UndoDepth, type HiddenState, type HiddenEntry, type HiddenScope, type HideEntry, type ScreenView, type ScreensView,
+  type UndoDepth, type HiddenState, type HiddenEntry, type HiddenScope, type HideEntry, type ScreenView, type ScreensView, type BrowseLine, type BrowseSort,
 } from "../api/client";
+import { FIRST_MS, HOLD_MS, drain, frontier, holding, landed, newStream, pending, stoppedShort, unplaced, wantsPage, type MergeMode, type Stream } from "./browseMerge";
 import {
   DEFAULT_LOCAL_SORT, FAVORITES_TAG, HIDDEN_TAG, LIBRARY_TAG, isLocalSet, isLocalSort, setModesOf, type LocalSort, type SetModes,
 } from "../views/localSet";
@@ -33,7 +34,7 @@ type Tab = "library" | "browse" | "settings";
 // page, else the page (or the folder) it came from
 export const failKeyOf = (x: { workshopId?: string | null; pageUrl?: string | null; sourceId?: string | null; videoPath?: string }) =>
   x.workshopId ? steamPageUrl(x.workshopId) : x.pageUrl || x.sourceId || x.videoPath || "";
-// what the backend gets for the Workshop's list: only on the Workshop source, never the pill's name / avatar / scene
+// what the backend gets for the Workshop's list: only while the Workshop is ticked, never the field's name / avatar / scene
 const wireList = (s: { wsList: WsList; wsListSort: WsListSort; isWorkshop(): boolean }) =>
   s.wsList && s.isWorkshop() ? { kind: s.wsList.kind, id: s.wsList.id, sort: s.wsListSort } : undefined;
 // Workshop presets can be listed and played: scene support on (the backend's SteamWorkshopService.AllowPresets). Browse
@@ -45,7 +46,7 @@ export const presetsOn = (settings: Record<string, unknown> | null) => !!setting
 // backend's IBrowseSource.AvailableWith is the same rule. Guard: probe-settings sources:live
 export const sourceOn = (x: Pick<Source, "name" | "onByDefault">, settings: Record<string, unknown> | null) =>
   (settings?.sourcesOn as Record<string, boolean> | undefined)?.[x.name] ?? x.onByDefault;
-export const sourceShown = (x: Source, settings: Record<string, unknown> | null) => x.ready && sourceOn(x, settings);
+const sourceShown = (x: Source, settings: Record<string, unknown> | null) => x.ready && sourceOn(x, settings);
 export const shownSources = (s: { sources: Source[]; settings: Record<string, unknown> | null }) =>
   s.sources.filter((x) => sourceShown(x, s.settings));
 export const PRESET_TAG = "Preset";
@@ -113,10 +114,10 @@ export const filterOf = (s: State, scope: FilterScope) =>
   scope === "library" ? s.libFilter : scope === "weLocal" ? s.weFilter : scope === "web" ? s.webFilter : s.browseFilter;
 // The cards hidden from a grid (a card's right-click → Hide; api/client.ts HiddenState): the Library's by path, Browse's by page
 // URL on the source they were hidden on. A grid leaves them out; its filter column's Hidden row (views/localSet.ts HIDDEN_TAG)
-// ✓ shows only them, with Unhide in their menu. Guard: probe-hidden hide:*
-export const hiddenOnSource = (h: HiddenState, source: string | undefined) => {
+// ✓ shows only them, with Unhide in their menu: Browse's one Hidden row over every source its grid shows. Guard: probe-hidden hide:*
+export const hiddenOnSources = (h: HiddenState, sources: readonly (string | undefined)[]) => {
   const out: Record<string, HiddenEntry> = {};
-  for (const [k, e] of Object.entries(h.browse)) if (e.source === source) out[k] = e;
+  for (const [k, e] of Object.entries(h.browse)) if (sources.includes(e.source ?? undefined)) out[k] = e;
   return out;
 };
 const NO_HIDDEN: HiddenState = { library: {}, browse: {} };
@@ -236,7 +237,11 @@ const DEFAULT_PS: PlaylistSettings = {
 
 interface State {
   // browse
-  sources: Source[]; activeSource: number; wallpapers: Wallpaper[]; page: number;
+  // Browse's sources, and the ones ticked in its Sources section (by name, saved; browseOnly: the ticks a click on a name took
+  // away, brought back by the same click). The grid merges the view's sources (viewSources) into `wallpapers`, each source
+  // streaming its pages into a buffer of its own (`streams`, store/browseMerge.ts). `loading`: a page on its way; `hasMore`:
+  // the merge has more to show or to wait for (the grid's placeholders)
+  sources: Source[]; browseOn: string[]; browseOnly: string[] | null; streams: Stream[]; wallpapers: Wallpaper[];
   loading: boolean; query: string; hasMore: boolean; downloads: Record<string, number>;
   // a Workshop download's step in words (WS download-progress `status`; e.g. "click Subscribe in Steam") — per page URL
   downloadStatus: Record<string, string>;
@@ -368,7 +373,7 @@ interface State {
   retryFailed(key: string): void; dismissFailed(key: string): void;
   // the unsubscribes asked here reached Steam, or didn't (`why`): WS unsub-progress' end, which names no item
   unsubEnded(why: string | null): void;
-  // Browse's failed read asked again (the grid's "Try again")
+  // Browse's failed sources asked again, each for the page that failed (the grid's "Try again")
   retryBrowse(): void;
   // the import dialog (components/ImportDialog.tsx): what it scans (picked or dropped paths) and whether the folder is
   // offered as watched from the start (Settings' "Add folder"); `link` (a string, maybe "") = an import from a link instead,
@@ -399,7 +404,13 @@ interface State {
   // `fresh`: a new pass, never joining one on its way (Retry: a read of that pass may never answer)
   resync(fresh?: boolean): Promise<boolean>;
   // browse
-  setSource(i: number): void; setQuery(q: string): void; reload(o?: { recent?: boolean }): Promise<void>; loadMore(): Promise<void>;
+  setQuery(q: string): void; reload(o?: { recent?: boolean; fresh?: (x: Source) => boolean }): Promise<void>; loadMore(): Promise<void>;
+  // the Sources section: a source's tick, a click on its name (only it; the same click again brings the ticks back), a
+  // failed source asked again (its warning), every source the cooldown refused asked again (at its end)
+  tickSource(name: string, on: boolean): void; tickAll(): void; onlySource(name: string): void; retrySources(indexes: number[]): void; retryCooled(): void;
+  // the shown sources ticked (in their order); the ones the grid shows: the ticked, or the Workshop alone while one of its
+  // own views shows (a Yours row's set, a creator's or a scene's list: workshopMode says which, in words)
+  tickedSources(): Source[]; viewSources(): Source[]; workshopMode(): string | null;
   // shows a Workshop list on the Workshop source (switching to it); null = the whole Workshop
   setWsList(l: WsList): void; setWsListSort(s: WsListSort): void;
   setBrowseFilter(p: Partial<WorkshopFilter>): void; isWorkshop(): boolean; setBrowseSort(i: number): void;
@@ -411,7 +422,7 @@ interface State {
   loadFavorites(sync: "none" | "open" | "check"): Promise<void>; loadLibDetails(): Promise<void>; setLocalSort(v: string): void;
   // WS workshop-favorites: the backend's favourites are at `version` now
   favoritesChanged(version: number): void;
-  // the active Browse source's filter column, if it has one: the Workshop's or the local WE folder's
+  // the Browse filter column's own scope (its shared rows: Hidden), null while no source is shown (no column)
   browseScope(): FilterScope | null;
   // the filter column (components/WorkshopFilterColumn.tsx), per scope: one tag's state (include / exclude / off), the
   // All / Any switches, all off; which groups are collapsed (remembered, shared)
@@ -491,7 +502,6 @@ const failRetry: Record<string, () => void> = {}; // what a failed item's Retry 
 // the unsubscribes this page asked for, by Workshop id, until Steam has them; `due`: the end of the Undo window they wait out
 const unsubAsked = new Map<string, { title: string; due: number; retry: () => void }>();
 const linkImports = new Map<string, State["importAt"]>(); // the link imports running, by download id, with the dialog each came from
-let gridRetry: "reload" | "more" = "reload"; // which Browse read failed
 const noticeTimers: Partial<Record<NoticeSlot, ReturnType<typeof setTimeout>>> = {};
 let noticeKey = 0;
 let statusHeldUntil = 0;
@@ -596,26 +606,46 @@ async function markPlayingAfterPlay(get: () => State, set: (p: Partial<State>) =
   get().refreshPlayingStatus(); // persistent now-playing line
 }
 
-let browseGen = 0; // the Browse list's generation (reload / loadMore)
-// what a Browse request asks for (its source, search, filter and list): `browseFor` is the one the shown list answers, so a
-// view can tell an answer to what is asked now from one a failed or pending request left behind (views/Browse.tsx's empty note)
+let browseGen = 0; // the Browse list's generation (reload: every page of an older one is dropped)
+// the stream a reload's pages come on: dropped (its fetch aborted) by the next reload
+let browseAbort: AbortController | null = null;
+// the merge's sort: Popular while the Workshop's sort is its trend (the one sort menu: App.tsx), else Newest
+// alone, a source keeps the order it answered in: its own sort (the Workshop's Top Rated), which a merge by date would undo.
+// Guard: probe-steam browse:ownOrder
+const mergeModeOf = (f: WorkshopFilter, alone = false): MergeMode => (f.sort === "trend" || alone ? "popular" : "newest");
+const sortOf = (f: WorkshopFilter): BrowseSort => ({ kind: f.sort === "trend" ? "popular" : "newest", days: f.trendDays });
+// the Workshop's filter as sent: beside other sources its sort is the merged one's (Popular · period or Newest), alone any of its own
+const wsWireFilter = (s: State, alone: boolean): WorkshopFilter => {
+  const f = wireFilter(s.browseFilter);
+  return alone || f.sort === "trend" || f.sort === "mostrecent" ? f : { ...f, sort: "mostrecent" };
+};
+// what a Browse request asks for (its sources, search, filter, list and sort): `browseFor` is the one the shown list answers, so
+// a view can tell an answer to what is asked now from one a failed or pending request left behind (views/Browse.tsx's empty note)
 export function browseRequestKey(s: State): string {
-  const filter = s.isWorkshop() ? wireFilter(s.browseFilter) : undefined;
+  const view = s.viewSources();
   const list = wireList(s);
-  return JSON.stringify([s.activeSource, list ? "" : s.query, filter ?? null, list ?? null]);
+  const filter = view.some((x) => x.supportsTagFilter) ? wsWireFilter(s, view.length === 1) : undefined;
+  return JSON.stringify([view.map((x) => x.index), list ? "" : s.query, filter ?? null, list ?? null, mergeModeOf(s.browseFilter), s.browseFilter.trendDays]);
 }
-// The Browse lists shown lately, so a search's way back (the search box emptied) and a search made again show at once
-// instead of asking Steam again (0.8–1.8 s to its list): each list as it was last shown (its pages, the next page's number,
-// whether more come) by what it answers (`browseRequestKey`, plus scene support: the backend's answer depends on it),
-// RECENT_LISTS of them for RECENT_MS from their first page's answer. Only a search's own reload reads them (setQuery): a
-// refresh, a source pill, a filter, a list or a Yours row asks again as before. The local Wallpaper Engine folder isn't kept:
-// its list changes as downloads land, and it answers from the disk. Guard: probe-steam browse:recent
-const RECENT_LISTS = 8, RECENT_MS = 5 * 60_000;
-type RecentList = { at: number; wallpapers: Wallpaper[]; page: number; hasMore: boolean };
+// What each source answered lately, so a search's way back (the search box emptied), a search made again and a source ticked
+// again show at once instead of asking again (Steam: 0.8–1.8 s to its list): each source's pages as they came (the next
+// page's number, whether more come) by what it was asked (its source, search, filter, list and sort, plus scene support: the
+// backend's answer depends on it), RECENT_LISTS of them for RECENT_MS from their first page's answer. Only a search's own
+// reload and a tick read them: a refresh, a filter, a sort, a list or a Yours row asks again as before. The local Wallpaper
+// Engine folder isn't kept: its list changes as downloads land, and it answers from the disk. Guard: probe-steam browse:recent
+const RECENT_LISTS = 24, RECENT_MS = 5 * 60_000;
+type RecentList = { at: number; items: Wallpaper[]; page: number; hasMore: boolean };
 const recentLists = new Map<string, RecentList>();
-function recentKey(s: State): string | null {
-  const src = s.sources[s.activeSource];
-  return !src || src.supportsLocalFilter ? null : `${browseRequestKey(s)}|${s.settings?.allowScenes ? 1 : 0}`;
+// the Workshop's own changes (its filter, its list, a Yours row's set) ask only it again: reload `fresh`
+const ownsWorkshop = (x: Source) => !!x.supportsTagFilter;
+function recentKey(s: State, src: Source): string | null {
+  if (src.supportsLocalFilter) return null;
+  const list = src.supportsTagFilter ? wireList(s) : undefined;
+  const view = s.viewSources();
+  const filter = src.supportsTagFilter ? wsWireFilter(s, view.length === 1) : null;
+  // the sort is a source's only when it sorts on its own side (Wallhaven, the Workshop); the merge orders the rest
+  const sort = src.supportsPopular || src.supportsTagFilter ? sortOf(s.browseFilter) : null;
+  return JSON.stringify([src.index, list ? "" : s.query, filter, list ?? null, sort, s.settings?.allowScenes ? 1 : 0]);
 }
 function recentOf(key: string | null): RecentList | null {
   const r = key ? recentLists.get(key) : undefined;
@@ -628,9 +658,195 @@ function keepRecent(key: string | null, r: RecentList) {
   recentLists.delete(key); recentLists.set(key, r); // the newest last: the oldest goes first
   while (recentLists.size > RECENT_LISTS) recentLists.delete(recentLists.keys().next().value!);
 }
+// the view's sources by index, for a line's source
+const sourceAt = (s: State, i: number) => s.sources.find((x) => x.index === i);
+// the source a card downloads from: its own, else the Workshop for a Workshop item no source answered (a favourite, a preset's
+// base made from what Steam said). Guard: probe-steam yours:download
+export const sourceOf = (s: Pick<State, "sources">, w: Wallpaper | null) => w?.src ?? (w?.workshopId ? s.sources.find((x) => x.supportsTagFilter)?.index : undefined) ?? -1;
+const NO_KEYS: ReadonlySet<string> = new Set();
+// the reload whose first cards replace the list shown (kept until then), and the ask it answers (browseFor, set as they do)
+let replaceGen = 0, forGen: { gen: number; asked: string } | null = null;
+// the grid the merge adds to: none while a reload's cards are still to replace the one shown, whose cards may come again
+const mergedGrid = (st: State) => (replaceGen === browseGen ? NO_ITEMS : st.wallpapers);
+// the merge whose empty grid waits for its first answers (drainNow)
+let firstGen = 0;
+// Browse's cards on screen now, and all that have been since the list came (views/Browse.tsx's observer)
+const onScreen = new Set<string>();
+let seen = new Set<string>();
+export function sawCard(url: string, on: boolean) {
+  if (on) { onScreen.add(url); seen.add(url); } else onScreen.delete(url);
+}
+// hands over what the observer has seen but not told yet: its callback is a task of its own, and an answer landing in the frame
+// that first showed the cards came before it. Guard: probe-filters src:first
+let tellSeen = () => {};
+export const onTellSeen = (f: () => void) => { tellSeen = f; };
+// The grid's list as Browse last painted it (null: none yet; undefined: Browse isn't open), and what waits for the next. A late
+// page that lands between the grid's change and its paint waits for the paint: placed at once, it sent cards nobody had seen yet
+// gliding across the view, the observer counted those, and the next late source waited for another's page. Guard: probe-filters src:first
+let painted: readonly Wallpaper[] | null | undefined, afterPaint: (() => void)[] = [];
+export function gridPainted(list: readonly Wallpaper[] | null | undefined) {
+  painted = list;
+  const run = afterPaint; afterPaint = [];
+  for (const f of run) f();
+}
+// A late source's page (`streams` holds it) merges into the grid after its last card that has been on screen: no card the user
+// saw moves. Guard: probe-filters src:first
+function joinLate(streams: Stream[], src: number) {
+  tellSeen();
+  const st = useStore.getState(), grid = st.wallpapers;
+  const head = grid.slice(0, grid.findLastIndex((w) => seen.has(w.pageUrl)) + 1);
+  const free = unplaced(streams, grid.slice(head.length)), from = frontier(free);
+  const set = (l: Stream[], late: boolean) => l.map((x) => (x.src === src ? { ...x, late, base: Math.max(0, from * x.size - x.shown) } : x));
+  const r = drain(set(free, false), mergeModeOf(st.browseFilter, streams.length === 1), new Set(head.map((w) => w.pageUrl)));
+  // a short page the merge stops after, waiting for its next: the grid would shrink meanwhile, so that one is asked first
+  const short = head.length + r.out.length < grid.length && r.streams.find((x) => x.src === src && !x.buf.length && x.hasMore);
+  useStore.setState(short ? { streams: set(streams, true) } : { streams: r.streams, wallpapers: [...head, ...r.out] });
+  // none of its cards could be placed (every card has been on screen, say): the page they wait for is asked now. Placeholders
+  // near the view ask it only if they come there, and until then the source would show nothing at all
+  const none = r.streams.some((x) => x.src === src && x.buf.length && x.shown === free.find((y) => y.src === src)!.shown);
+  const ask = short ? [short] : none ? holding(r.streams).filter((x) => !x.loading) : [];
+  askPages(browseGen, ask.map((x) => ({ source: x.src, page: x.page + 1 })));
+  if (!short) drainNow();
+}
+// Place what the streams can give at the grid's end (store/browseMerge.ts drain), and the grid's loading / placeholders. A list
+// kept until its replacement comes keeps its placeholders too (hasMore changes only with the cards): new ones under a short
+// list bring the scrollbar, which narrows the grid and resizes the cards still shown. Guard: probe-presence browse:filter (its
+// motion-off cell)
+function drainNow() {
+  const st = useStore.getState();
+  const mode = mergeModeOf(st.browseFilter, st.streams.length === 1);
+  const replace = replaceGen === browseGen, shownKept = st.wallpapers.length > 0;
+  const shown = mergedGrid(st);
+  // a list still shown waits for every source's first page (or HOLD_MS): with one missing the merge can place a card or two,
+  // and the grid would shrink to them until it came. Guard: probe-filters src:merge
+  if (replace && st.wallpapers.length && st.streams.some((x) => x.loading && !x.slow && x.page === 0)) { useStore.setState({ loading: true }); return; }
+  // nothing shown: FIRST_MS from the first answer, then without the rest. Guard: probe-filters src:first
+  if (!st.wallpapers.length && st.streams.some((x) => x.buf.length) && st.streams.some((x) => x.loading && !x.slow && !x.late && x.page === 0)) {
+    const gen = browseGen;
+    if (firstGen !== gen) setTimeout(() => {
+      if (gen !== browseGen) return;
+      useStore.setState({ streams: useStore.getState().streams.map((x) => (x.loading && x.page === 0 ? { ...x, late: true } : x)) });
+      drainNow();
+    }, FIRST_MS);
+    firstGen = gen;
+    useStore.setState({ loading: true });
+    return;
+  }
+  const { out, streams } = drain(st.streams, mode, new Set(shown.map((w) => w.pageUrl)));
+  // a Refresh of a short list: a source's only page is placed, and the others' cards wait for its next page to say there is no
+  // more. Those pages are asked now and the list shown waits for them (or HOLD_MS), or cards would leave and come back.
+  // Guard: probe-filters src:merge, text:srcCount
+  const short = replace && st.wallpapers.length && forGen?.asked === st.browseFor ? stoppedShort(streams, out.length) : [];
+  if (short.length) {
+    useStore.setState({ loading: true });
+    askPages(browseGen, short.filter((x) => !x.loading).map((x) => ({ source: x.src, page: x.page + 1 })));
+    return;
+  }
+  const settled = !streams.some((x) => x.loading);
+  const p: Partial<State> = { streams, loading: !settled, hasMore: pending(streams) };
+  // every source failed at its first page and the list shown answers this same ask (a Refresh): its cards stay, still to be
+  // replaced, so Try again, a row's warning or the cooldown's end swaps them. Another ask's cards never pose as the answer.
+  // Guard: probe-filters src:fail, probe-steam cool:browse
+  const keep = replace && st.wallpapers.length > 0 && forGen?.asked === st.browseFor && streams.length > 0 && streams.every((x) => x.error && x.page === 0);
+  // the first cards of a new merge replace the list kept until then; a merge that placed none yet keeps it unless every
+  // source has answered (nothing to show is its answer)
+  if (out.length || (replace && settled && !keep)) { p.wallpapers = replace ? out : [...shown, ...out]; if (replace) { replaceGen = 0; seen = new Set(onScreen); } }
+  if (replaceGen === browseGen && shownKept && !settled) delete p.hasMore;
+  if (forGen?.gen === browseGen && replaceGen !== browseGen) { p.browseFor = forGen.asked; forGen = null; }
+  useStore.setState(p);
+  if (settled) sayFailed();
+}
+// Nothing more can come because every source failed: the grid says why, with "Try again" (components/GridMsg.tsx), where the
+// cards would be or at their end; with one source left its row's warning says it alone. Steam's cooldown has its own notice,
+// a Workshop list's first page its own words (wsListNote). Guard: probe-libops notice:browseGrid, notice:browseMore,
+// probe-filters src:fail
+function sayFailed() {
+  const st = useStore.getState(), down = st.streams.filter((x) => x.error && !x.cooled);
+  if (!down.length || !st.streams.every((x) => x.error) || (wireList(st) && down.every((x) => x.page === 0))) return;
+  st.notify("browse:grid", down.length === 1 && st.streams.length === 1 ? down[0].error!
+    : `Couldn't reach ${down.map((x) => sourceAt(st, x.src)?.name).filter(Boolean).join(", ")}.`, 0, true);
+}
+// the Sources section's ticks changed by the user
+function setTicks(browseOn: string[]) {
+  nextListGen();
+  useStore.setState({ browseOn, browseOnly: null, browseFocus: null });
+  LS.set("browseOn", browseOn); LS.set("browseOnly", null);
+  void useStore.getState().reload({ recent: true });
+}
+// Ask these sources' pages in one stream (api browseMany); each line lands on its own (onLine). A source still on its way
+// HOLD_MS after the ask is skipped by the merge as slow until its page lands. Guard: probe-filters src:slow
+function askPages(gen: number, asks: { source: number; page: number }[]) {
+  if (!asks.length || gen !== browseGen) return;
+  const st = useStore.getState();
+  st.notify("browse:grid", ""); // asked again: the last failure's reason goes
+  const view = st.viewSources(), list = wireList(st);
+  const ws = view.some((x) => x.supportsTagFilter) ? wsWireFilter(st, view.length === 1) : undefined;
+  const ids = new Map(asks.map((a) => [a.source, a.page]));
+  const keys = new Map(view.map((x) => [x.index, recentKey(st, x)]));
+  // a failed source asked again: the cards placed without it stay, its own join as a late source's
+  const placed = mergedGrid(st).length > 0;
+  useStore.setState({ loading: true, wsListNote: null, streams: st.streams.map((x) => (ids.has(x.src) ? { ...x, loading: true, slow: false, late: x.late || (placed && !!x.error), error: null, cooled: false } : x)) });
+  const ctl = browseAbort ??= new AbortController();
+  // the pages this request still owes: a source that answered it can already have its next page on its way in another request,
+  // which this one's end says nothing about. Guard: probe-filters src:merge
+  const owed = (x: Stream) => x.loading && !x.here && ids.get(x.src) === x.page + 1;
+  const still = () => useStore.getState().streams.some(owed);
+  const hold = setTimeout(() => {
+    if (gen !== browseGen || !still()) return;
+    useStore.setState({ streams: useStore.getState().streams.map((x) => (owed(x) ? { ...x, slow: true } : x)) });
+    drainNow();
+  }, HOLD_MS);
+  const fail = (why: string) => {
+    if (gen !== browseGen || ctl.signal.aborted || !still()) return;
+    useStore.setState({ streams: useStore.getState().streams.map((x) => (owed(x) ? { ...x, loading: false, slow: false, error: why } : x)) });
+    drainNow();
+  };
+  api.browseMany({ asks, query: list ? undefined : st.query || undefined, filter: ws, list, sort: sortOf(st.browseFilter) }, (l) => onLine(gen, l, keys.get(l.source) ?? null), ctl.signal)
+    .then(() => fail("No answer"), (e) => fail(e instanceof Error ? e.message : String(e)))
+    .finally(() => clearTimeout(hold));
+}
+// One source's page landed (or its error): into its stream, then the merge places what it can. `key`: what it answers, as it
+// was asked (recentLists): the search or the filter may have changed since, its reload still in its pause. Guard: probe-steam
+// browse:landWhileTyping
+function onLine(gen: number, l: BrowseLine, key: string | null) {
+  if (gen !== browseGen) return;
+  const st = useStore.getState();
+  const cur = st.streams.find((x) => x.src === l.source);
+  const src = sourceAt(st, l.source);
+  if (!cur || !src) return;
+  const joins = !!l.items && (cur.slow || cur.late) && mergedGrid(st).length > 0;
+  if (joins && painted !== undefined && painted !== st.wallpapers) {
+    // come, so its request's end and the hold find nothing owed; still loading, so nobody asks for it again; late, slow or not,
+    // so it joins as a late one and its row stops warning
+    useStore.setState({ streams: st.streams.map((x) => (x === cur ? { ...x, here: true, late: true, slow: false } : x)) });
+    afterPaint.push(() => onLine(gen, l, key));
+    return;
+  }
+  let next: Stream;
+  if (l.items) {
+    const items = l.items.map((w) => ({ ...w, src: l.source }));
+    const have = new Set(mergedGrid(st).map((w) => w.pageUrl));
+    next = landed(cur, items, l.page, !!src.supportsPagination, mergeModeOf(st.browseFilter, st.streams.length === 1), have);
+    const was = recentOf(key);
+    if (l.page <= 1 || (was && was.page === l.page - 1)) keepRecent(key, { at: l.page <= 1 || !was ? Date.now() : was.at,
+      items: l.page <= 1 || !was ? items : [...was.items, ...items], page: l.page, hasMore: next.hasMore });
+  } else {
+    // Steam's cooldown (SteamGate): its notice counts down (the Workshop's row; over the grid while it shows alone), and the
+    // page is asked again at its end. Guard: probe-steam cool:browse, cool:end
+    const cooled = l.status === 429 && st.noteSteamRefusal(new ApiError(l.error ?? "", 429, false, l.cooldownMs ?? null));
+    next = { ...cur, loading: false, slow: false, error: l.error ?? "No answer", cooled };
+    if (cooled) useStore.setState({ browseCooled: cur.page === 0 ? "reload" : "more" });
+    // a list (a creator's, a scene's presets) says why in the grid, in its own words
+    else if (src.supportsTagFilter && wireList(st) && cur.page === 0) useStore.setState({ wsListNote: { text: l.error ?? "" } });
+  }
+  const streams = useStore.getState().streams.map((x) => (x.src === l.source ? next : x));
+  if (joins) { joinLate(streams, l.source); return; }
+  useStore.setState({ streams });
+  drainNow();
+}
 // a local set's list: nothing from /browse, and one key for every set (Browse keys its kept scroll on the set's own view)
 const NO_ITEMS: Wallpaper[] = [];
-// NONE_FOR: every source switched off (Browse says so; activeSource -1)
+// NONE_FOR: no source to show (every one switched off in Settings, or none ticked: Browse says so)
 const LOCAL_FOR = "local", HIDDEN_FOR = "hidden", NONE_FOR = "none";
 // grows with every change of the store's hidden cards: a resync's /hidden read that started before one is dropped (it may predate
 // a Hide that landed meanwhile)
@@ -657,7 +873,8 @@ let listGen = 0;
 export const nextListGen = () => ++listGen;
 export const listGenNow = () => listGen;
 export const useStore = create<State>((set, get) => ({
-  sources: [], activeSource: 0, wallpapers: [], page: 1, loading: false, query: "", hasMore: true, downloads: {}, downloadStatus: {},
+  sources: [], browseOn: LS.get<string[] | null>("browseOn", null) ?? [], browseOnly: LS.get<string[] | null>("browseOnly", null), streams: [],
+  wallpapers: [], loading: false, query: "", hasMore: true, downloads: {}, downloadStatus: {},
   browseFor: "", browseFilter: loadBrowseFilter(), browseSort: LS.get("browseSort", 0),
   wsList: null, wsListSort: LS.get<WsListSort>("wsListSort", "lastupdated") === "toprated" ? "toprated" : "lastupdated", wsListNote: null, browseExtra: null,
   wsFavs: null, wsLibDetails: {}, localSort: (() => { const v = LS.get<unknown>("wsLocalSort", DEFAULT_LOCAL_SORT); return isLocalSort(v) ? v : DEFAULT_LOCAL_SORT; })(),
@@ -720,50 +937,91 @@ export const useStore = create<State>((set, get) => ({
   },
 
   // ---- browse ----
-  // PERF: another source drops the old list at once (its placeholder grid shows meanwhile): the old cards unmount and abort
-  // their thumbnails' loads (components/Card.tsx). Kept up, a slow source's /img proxy loads hold every one of the
-  // browser's 6 connections to the backend, and the new source's /browse queues behind them for seconds — the old list
-  // under the new pill all that time. Guard: matrix browse:switchSource.
-  setSource(i) {
+  // A tick in the Sources section: the grid merges the new view from its top; what each source answered lately comes back
+  // with no request (recentLists). Guard: probe-filters src:merge, src:empty
+  tickSource(name, on) {
+    const cur = get().browseOn;
+    if (on !== cur.includes(name)) setTicks(on ? [...cur, name] : cur.filter((x) => x !== name));
+  },
+  // "Tick all" over an empty grid: every source the section shows, in one reload (one per tick would ask the first ones again
+  // each time). One switched off in Settings stays unticked. Guard: probe-filters src:empty
+  tickAll() {
+    const cur = get().browseOn, add = shownSources(get()).map((x) => x.name).filter((n) => !cur.includes(n));
+    if (add.length) setTicks([...cur, ...add]);
+  },
+  // A click on a source's name: only it shows (the other ticks kept aside); the same click again, while it shows alone, brings
+  // them back. The Workshop's own name also leaves a list (a creator's, a scene's presets) for the whole Workshop.
+  // Guard: probe-filters src:only
+  onlySource(name) {
+    const { browseOn: cur, browseOnly: prev } = get();
+    const alone = cur.length === 1 && cur[0] === name;
+    const leaveList = !!get().wsList && !!get().sources.find((x) => x.name === name)?.supportsTagFilter;
+    if (alone && !prev && !leaveList) return;
+    const next = alone && prev ? prev : [name];
+    const kept = alone ? null : cur;
     nextListGen();
-    // a source pill shows the whole source: the Workshop's own pill leaves a list (a creator's, a scene's presets) for the whole Workshop
-    const same = i === get().activeSource && !get().wsList;
-    set(same ? { browseFocus: null } : { activeSource: i, browseFocus: null, wallpapers: [], hasMore: true, browseFor: "", wsList: null, wsListNote: null });
-    if (!get().browseScope() && get().filterDrawer === "browse") set({ filterDrawer: null }); // a source without filters
-    LS.set("activeSource", i); get().reload();
+    set({ browseOn: next, browseOnly: kept, browseFocus: null, ...(leaveList ? { wsList: null, wsListNote: null } : {}) });
+    LS.set("browseOn", next); LS.set("browseOnly", kept);
+    void get().reload({ recent: true });
+  },
+  // the failed ones among these asked again, in one stream
+  retrySources(indexes) {
+    const again = get().streams.filter((x) => x.error && indexes.includes(x.src));
+    if (again.some((x) => x.cooled) && !get().streams.some((x) => x.cooled && !again.includes(x))) set({ browseCooled: null });
+    askPages(browseGen, again.map((x) => ({ source: x.src, page: x.page + 1 })));
+  },
+  retryCooled() {
+    const cooled = get().streams.filter((x) => x.cooled);
+    set({ browseCooled: null });
+    askPages(browseGen, cooled.map((x) => ({ source: x.src, page: x.page + 1 })));
+  },
+  tickedSources() { const s = get(); return shownSources(s).filter((x) => s.browseOn.includes(x.name)); },
+  viewSources() {
+    const t = get().tickedSources(), ws = t.find((x) => x.supportsTagFilter);
+    return ws && get().workshopMode() ? [ws] : t;
+  },
+  // the Workshop's own views show it alone (docs/decisions.md § "Merge Browse's sources into one grid…"): the other rows dim
+  // with this reason and keep their ticks. Guard: probe-filters src:wsMode
+  workshopMode() {
+    const s = get();
+    if (!s.tickedSources().some((x) => x.supportsTagFilter)) return null;
+    const l = s.wsList;
+    if (l) return l.kind === "presets" ? "A scene's presets list shows only the Workshop" : "A creator's list shows only the Workshop";
+    const m = s.setModes();
+    if (!isLocalSet(m)) return null;
+    return m.fav === "inc" ? "Favourites shows only the Workshop" : "In my library shows only the Workshop";
   },
   setWsList(l) {
     const ws = shownSources(get()).find((x) => x.supportsTagFilter);
     if (!ws) return;
     const cur = get().wsList;
-    // the same list again (kind + id: the pill's words and the scene aren't the list) only takes the newer pill words
-    const same = get().activeSource === ws.index && (cur?.kind ?? null) === (l?.kind ?? null) && cur?.id === l?.id;
+    // the same list again (kind + id: the field's words and the scene aren't the list) only takes the newer words
+    const same = get().browseOn.includes(ws.name) && (cur?.kind ?? null) === (l?.kind ?? null) && cur?.id === l?.id;
     if (same) { if (l) set({ wsList: l }); return; }
     // this reload reads the filter as it is now: a filter change's pending (debounced) reload would ask again (Clear all
     // clears the tags, then the list)
     clearTimeout(filterTimer);
-    set({ activeSource: ws.index, wsList: l, wsListNote: null, browseFocus: null, wallpapers: [], hasMore: true, browseFor: "" });
-    LS.set("activeSource", ws.index); get().reload();
+    // a list shows the Workshop (alone: workshopMode), ticked for it if it wasn't
+    const on = l && !get().browseOn.includes(ws.name) ? [...get().browseOn, ws.name] : get().browseOn;
+    if (on !== get().browseOn) LS.set("browseOn", on);
+    set({ browseOn: on, wsList: l, wsListNote: null, browseFocus: null });
+    void get().reload({ fresh: ownsWorkshop });
   },
-  setWsListSort(v) { set({ wsListSort: v }); LS.set("wsListSort", v); if (get().wsList) get().reload(); },
+  setWsListSort(v) { set({ wsListSort: v }); LS.set("wsListSort", v); if (get().wsList) get().reload({ fresh: ownsWorkshop }); },
   // a search kept from lately shows at once (no typing pause to wait for: nothing is asked); any other waits for the pause
   setQuery(q) {
     set({ query: q }); clearTimeout(searchTimer);
-    if (recentOf(recentKey(get()))) { void get().reload({ recent: true }); return; }
+    // every source of the view kept: the list shows with nothing asked
+    const view = get().viewSources();
+    if (view.length && view.every((x) => recentOf(recentKey(get(), x)))) { void get().reload({ recent: true }); return; }
     searchTimer = setTimeout(() => get().reload({ recent: true }), 200);
   },
-  isWorkshop() { return !!get().sources[get().activeSource]?.supportsTagFilter; },
-  // a web source has a column only while it has a hidden card (or its Hidden row is on, so it can be turned off): until the
-  // first Hide its top bar and grid stay as they were. Guard: probe-hidden hide:web
-  browseScope() {
-    const s = get(), src = s.sources[s.activeSource];
-    if (!src) return null;
-    if (src.supportsTagFilter) return "workshop";
-    if (src.supportsLocalFilter) return "weLocal";
-    const on = s.webFilter.include.includes(HIDDEN_TAG) || s.webFilter.exclude.includes(HIDDEN_TAG);
-    return on || Object.values(s.hidden.browse).some((e) => e.source === src.name) ? "web" : null;
-  },
-  hiddenViewOn() { const sc = get().browseScope(); return !!sc && filterOf(get(), sc).include.includes(HIDDEN_TAG); },
+  // the Workshop is ticked (its filter, list and Yours rows apply)
+  isWorkshop() { return get().tickedSources().some((x) => x.supportsTagFilter); },
+  // Browse's column shows while a source is shown: its Sources section heads it; its own rows (Hidden, for every source) are
+  // the "web" scope's, each source's own filters their source's scope. Guard: probe-filters src:rows, wf:workshopOnly
+  browseScope() { return shownSources(get()).length ? "web" : null; },
+  hiddenViewOn() { return !!get().browseScope() && get().webFilter.include.includes(HIDDEN_TAG); },
   setHidden(h) { hiddenGen++; set({ hidden: { library: h.library ?? {}, browse: h.browse ?? {} } }); },
   // Hide: the cards leave their grid at once (the store's copy first), then the backend keeps it and puts it on the Undo stack
   // (the top bar's Undo, as for a removal); a refusal puts back only the cards this Hide took (another Hide or Unhide that
@@ -773,13 +1031,14 @@ export const useStore = create<State>((set, get) => ({
     if (scope === "browse") for (const x of entries) get().dismissFailed(failKeyOf(x.card ?? { pageUrl: x.key }));
     const before = get().hidden;
     const map = { ...before[scope] };
-    const source = scope === "browse" ? get().sources[get().activeSource]?.name : undefined;
+    // a Browse card is hidden on the source it came from (its card says which)
+    const sourceOf = (e: HideEntry) => e.source ?? (scope === "browse" && e.card?.src != null ? get().sources.find((x) => x.index === e.card!.src)?.name : undefined);
     const took = entries.filter((e) => !map[e.key]).map((e) => e.key);
-    for (const e of entries) map[e.key] ??= { title: e.title, source: e.source ?? source, card: e.card ?? null };
+    for (const e of entries) map[e.key] ??= { title: e.title, source: sourceOf(e), card: e.card ?? null };
     hiddenGen++; set({ hidden: { ...before, [scope]: map } });
     const undoMine = () => { const cur = get().hidden, m = { ...cur[scope] }; for (const k of took) delete m[k]; hiddenGen++; set({ hidden: { ...cur, [scope]: m } }); };
     try {
-      const h = await api.hide(scope, entries.map((e) => ({ ...e, source: e.source ?? source })));
+      const h = await api.hide(scope, entries.map((e) => ({ ...e, source: sourceOf(e) })));
       get().setHidden(h); set(undoOf(h.undo)); // Guard: probe-hidden hide:undoHeld
       get().setStatus(entries.length === 1 ? `Hidden: ${entries[0].title}. Undo brings it back.` : `Hidden: ${wallpapers(entries.length)}. Undo brings them back.`);
     } catch (e) {
@@ -868,7 +1127,7 @@ export const useStore = create<State>((set, get) => ({
   setLocalSort(v) { if (!isLocalSort(v)) return; set({ localSort: v }); LS.set("wsLocalSort", v); },
   // update the filter instantly (UI is snappy) but DEBOUNCE the network reload — rapid chip toggles
   // would otherwise fire a full refetch + grid re-render each → laggy.
-  setBrowseFilter(p) { const bf = { ...get().browseFilter, ...p }; set({ browseFilter: bf }); LS.set("browseFilter", bf); clearTimeout(filterTimer); filterTimer = setTimeout(() => get().reload(), 280); },
+  setBrowseFilter(p) { const bf = { ...get().browseFilter, ...p }; set({ browseFilter: bf }); LS.set("browseFilter", bf); clearTimeout(filterTimer); filterTimer = setTimeout(() => get().reload({ fresh: ownsWorkshop }), 280); },
   setBrowseSort(i) { set({ browseSort: i }); LS.set("browseSort", i); }, // client-side (WE-local; single page)
   // a tag is in include XOR exclude; the same debounced reload as every filter change, but for the Yours rows ("In my
   // library", "Favourites": below)
@@ -909,118 +1168,71 @@ export const useStore = create<State>((set, get) => ({
     set({ filterCollapsed: n }); LS.set("browseFilterCollapsed", n);
   },
   setScenePropsFolded(v) { if (v === get().scenePropsFolded) return; set({ scenePropsFolded: v }); LS.set("scenePropsFolded", v); },
-  // API: every Browse list read carries the generation it started in (`browseGen`): a source switch / search / refresh
-  // starts a new one, and a reply from an older one is dropped — else a slow online source's page lands AFTER the
-  // source the user switched to and replaces (or extends) its list, under the new source's pill (seen in the
-  // morph probe: MotionBgs' list shown under "Wallpaper Engine (Local)")
+  // API: every Browse list read carries the generation it started in (`browseGen`): a tick, search, filter, sort or refresh
+  // starts a new one, and a page from an older one is dropped (its stream aborted) — else a slow source's page would land in
+  // the list asked after it
   async reload(o) {
     // every reload reads the search as it is now: a typing pause still running has nothing left to ask, and at its end it would
-    // show a list kept from before over the one a source pill or Refresh asked. Guard: probe-steam browse:pillWhileTyping
+    // show a list kept from before over the one a tick or Refresh asked. Guard: probe-steam browse:pillWhileTyping
     clearTimeout(searchTimer);
     get().notify("browse:grid", ""); // a failed read's reason belongs to that read
-    // no source left to ask (every one switched off in Settings): Browse's empty state says so, nothing is asked
-    if (get().sources.length && get().activeSource < 0) {
+    browseAbort?.abort(); browseAbort = null;
+    const settle = (browseFor: string) => {
       ++browseGen;
-      set({ loading: false, page: 1, hasMore: false, wallpapers: NO_ITEMS, wsListNote: null, browseCooled: null, browseFor: NONE_FOR });
-      return;
-    }
+      set({ loading: false, hasMore: false, streams: [], wallpapers: NO_ITEMS, wsListNote: null, browseCooled: null, browseFor });
+    };
+    // no source left to show (every one switched off in Settings, or none ticked): Browse's empty state says so, nothing is asked
+    if (get().sources.length && !get().viewSources().length) { settle(NONE_FOR); return; }
+    // the Hidden row's ✓: Browse shows the view's hidden cards from the store (Browse.tsx). Guard: probe-hidden hide:filter
+    // (a view of the page's own: a refused list's cooldown notice and its read at the end go. Guard: probe-steam cool:local)
+    if (get().hiddenViewOn()) { settle(HIDDEN_FOR); return; }
     // a local set is the page's own: no /browse and no placeholders (hasMore false); the shown set follows the store's
     // favourites and library. Guard: probe-steam yours:noScan, yours:big
-    // the Hidden row's ✓ the same: Browse shows the source's hidden cards from the store (Browse.tsx). Guard: probe-hidden hide:filter
-    if (get().hiddenViewOn()) {
-      ++browseGen;
-      // (a view of the page's own: a refused list's cooldown notice and its read at the end go. Guard: probe-steam cool:local)
-      set({ loading: false, page: 1, hasMore: false, wallpapers: NO_ITEMS, wsListNote: null, browseCooled: null, browseFor: HIDDEN_FOR });
-      return;
-    }
     if (get().localSetOn()) {
-      ++browseGen; // a Workshop page still on its way belongs to the list before
-      set({ loading: false, page: 1, hasMore: false, wallpapers: NO_ITEMS, wsListNote: null, browseCooled: null, browseFor: LOCAL_FOR });
+      settle(LOCAL_FOR);
       const m = get().setModes();
       if (m.fav && !get().wsFavs) get().loadFavorites("open");
       if (m.lib === "inc") get().loadLibDetails();
       return;
     }
-    const { activeSource } = get();
-    const filter = get().isWorkshop() ? wireFilter(get().browseFilter) : undefined;
-    const list = wireList(get());
-    const query = list ? "" : get().query; // a list has no search
-    const asked = browseRequestKey(get()), key = recentKey(get());
-    const gen = ++browseGen, wasPage = get().page;
-    const kept = o?.recent ? recentOf(key) : null;
-    if (kept) { set({ loading: false, wallpapers: kept.wallpapers, page: kept.page, hasMore: kept.hasMore, browseFor: asked, wsListNote: null, browseCooled: null }); return; }
-    set({ loading: true, page: 1 });
-    try {
-      const got = await api.browse(activeSource, 1, query || undefined, filter, list);
-      if (gen !== browseGen) return;
-      const hasMore = !!get().sources[activeSource]?.supportsPagination && got.length > 0;
-      set({ wallpapers: got, browseFor: asked, wsListNote: null, browseCooled: null, hasMore });
-      keepRecent(key, { at: Date.now(), wallpapers: got, page: 1, hasMore });
-    } catch (e) {
-      if (gen === browseGen) {
-        const text = e instanceof Error ? e.message : String(e);
-        // Steam's cooldown (SteamGate): its notice over the grid says so and counts down, once (no status line, no list note),
-        // and the read goes again when it ends. Guard: probe-steam cool:browse, cool:end
-        const cooled = get().noteSteamRefusal(e);
-        if (cooled) set({ browseCooled: "reload" });
-        // a list says why in the grid, in its own words
-        if (list) set({ wallpapers: [], hasMore: false, browseFor: JSON.stringify([activeSource, query, filter ?? null, list]),
-          wsListNote: cooled ? null : { text } });
-        // the rest too (components/GridMsg.tsx). The list shown stays only when it answers this same request (a Refresh that
-        // failed): under another search it would pass for that one's results. Guard: probe-libops notice:browseGrid
-        else if (!cooled) {
-          const same = get().browseFor === asked && get().wallpapers.length > 0;
-          if (same) set({ page: wasPage }); else set({ wallpapers: [], hasMore: false, browseFor: "" });
-          gridRetry = "reload";
-          get().notify("browse:grid", text, 0, true);
-        }
-        if (!get().wallpapers.length) set({ hasMore: false }); // a switched-to source that failed: no placeholders asking for page 2
-      }
-    } finally { if (gen === browseGen) set({ loading: false }); }
+    const st = get(), view = st.viewSources();
+    const asked = browseRequestKey(st);
+    const gen = ++browseGen;
+    const mode = mergeModeOf(st.browseFilter, view.length === 1);
+    // each source starts from what it answered lately (a search's way back, a tick; `fresh`: only the sources a change is
+    // theirs, as the Workshop's filter or list, ask again, so the others are asked no more often than alone), else asks its
+    // first page
+    const streams = view.map((x) => {
+      const s = newStream(x.index, x.pageSizeHint);
+      const kept = o?.recent || (o?.fresh && !o.fresh(x)) ? recentOf(recentKey(st, x)) : null;
+      // the rest are on their way from the start: one that wasn't yet read as answered with nothing, and emptied the grid
+      return kept ? landed(s, kept.items, kept.page, kept.hasMore, mode, NO_KEYS) : { ...s, loading: true };
+    });
+    // PERF: a view that shares no source with the one shown drops the old list at once (its placeholders show meanwhile): its
+    // cards unmount and abort their thumbnails' loads (components/Card.tsx), which held the media origin's connections ahead of
+    // the new view's. One that shares a source keeps it until the new merge places its first cards. Guard: matrix browse:switchSource
+    const shares = st.wallpapers.some((w) => view.some((x) => x.index === w.src));
+    replaceGen = gen; forGen = { gen, asked };
+    set({ streams, loading: false, wsListNote: null, browseCooled: null, ...(shares ? {} : { wallpapers: NO_ITEMS, hasMore: true, browseFor: "" }) });
+    drainNow();
+    askPages(gen, streams.filter((x) => x.page === 0).map((x) => ({ source: x.src, page: 1 })));
   },
+  // The grid's placeholders came near the view: the next page of every source whose buffer runs low, in one stream; a source
+  // is asked only as fast as its share of the grid is shown, one page on its way at a time. Guard: scripts/test-browse-stream.sh,
+  // probe-filters src:merge
   async loadMore() {
-    const { activeSource, page, loading, hasMore, wallpapers } = get();
-    if (loading || !hasMore || get().localSetOn() || get().hiddenViewOn()) return;
-    // the next page the cooldown refused waits for its end (asked then by itself): its placeholders ask nothing meanwhile
-    if (get().browseCooled && get().steamCoolUntil) return;
+    const st = get();
+    if (st.localSetOn() || st.hiddenViewOn()) return;
     // only the shown list's next page: in a search's typing pause or a filter's (its reload still to come) the page asked
     // would be the new search's, appended to the old list, one more read of Steam for nothing. Guard: probe-steam
     // browse:moreWhileTyping
-    if (browseRequestKey(get()) !== get().browseFor) return;
-    const filter = get().isWorkshop() ? wireFilter(get().browseFilter) : undefined;
-    const wl = wireList(get());
-    const query = wl ? "" : get().query;
-    const gen = browseGen, key = recentKey(get());
-    set({ loading: true });
-    try {
-      const next = page + 1;
-      const list = await api.browse(activeSource, next, query || undefined, filter, wl);
-      if (gen !== browseGen) return; // a reload started meanwhile: this page belongs to the old list
-      // Dedup by pageUrl — "Most Popular" et al. shift between requests, so pages overlap
-      // pages overlap; appending dupes = duplicate React keys → reorder/jump. Keep existing order, add
-      // only fresh items at the bottom, and stop when a page yields nothing new.
-      const existing = new Set(wallpapers.map((w) => w.pageUrl));
-      const fresh = list.filter((w) => !existing.has(w.pageUrl));
-      // the kept copy of this list follows its pages (its age stays its first page's)
-      const keep = (r: Omit<RecentList, "at">) => { const k = recentOf(key); if (k && k.wallpapers === wallpapers) keepRecent(key, { ...r, at: k.at }); };
-      if (fresh.length === 0) { set({ page: next, hasMore: false }); keep({ wallpapers, page: next, hasMore: false }); return; }
-      const all = [...wallpapers, ...fresh];
-      set({ wallpapers: all, page: next, hasMore: list.length > 0 });
-      keep({ wallpapers: all, page: next, hasMore: list.length > 0 });
-    } catch (e) {
-      if (gen !== browseGen) return;
-      // Steam's cooldown: its notice, and this page asked again at its end. Guard: probe-steam cool:more
-      if (get().noteSteamRefusal(e)) set({ browseCooled: get().browseCooled ?? "more" });
-      // the reason at the end of the shown cards, in place of the placeholders (they ask for the page as they come near), with
-      // the way to ask again. Guard: probe-libops notice:browseMore
-      else { gridRetry = "more"; get().notify("browse:grid", e instanceof Error ? e.message : String(e), 0, true); }
-    } finally { if (gen === browseGen) set({ loading: false }); }
+    if (browseRequestKey(st) !== st.browseFor) return;
+    askPages(browseGen, st.streams.filter(wantsPage).map((x) => ({ source: x.src, page: x.page + 1 })));
   },
   retryBrowse() {
-    get().notify("browse:grid", "");
-    if (gridRetry === "more") { void get().loadMore(); return; }
-    if (!get().wallpapers.length) set({ hasMore: true }); // the placeholders while it is asked
-    void get().reload();
+    // the placeholders while it is asked: where the cards would be, or after them when it is a next page
+    if (!get().wallpapers.length || replaceGen !== browseGen) set({ hasMore: true });
+    get().retrySources(get().streams.filter((x) => !x.cooled).map((x) => x.src));
   },
   async download(source, w, apply, oneOff = false) {
     // the one rule (components/subscribeMode.ts actionBlocked): every way in (a button, Enter, a double-click, a selection)
@@ -1635,31 +1847,35 @@ useStore.subscribe((s) => {
     if (f.include.includes(PRESET_TAG) || f.exclude.includes(PRESET_TAG))
       st.setFilterIn(scope, { include: f.include.filter((t) => t !== PRESET_TAG), exclude: f.exclude.filter((t) => t !== PRESET_TAG) });
   }
-  if (useStore.getState().wsList?.kind === "presets") st.setSource(useStore.getState().activeSource);
+  if (useStore.getState().wsList?.kind === "presets") st.setWsList(null);
 });
 
-// Browse's sources follow Settings' switches live: the pills come and go from the store's settings (sourceShown), and when the
-// source Browse shows is switched off (or its own condition stops), Browse moves to the first source still shown, with no
-// reload of the page; with none left it shows none (activeSource -1, its empty state), and the first one switched back on
-// takes its place. The first read decides nothing here: readBackend picks the source then. In a microtask: a settings
-// change lands inside the caller's own set. Guard: probe-settings sources:live, sources:none
-let shownWere: string | null = null;
+// Browse's sources follow Settings' switches live: the Sources section's rows join and leave from the store's settings
+// (sourceShown) through usePresence. A source switched on joins ticked (the user just asked for it), one that needs a key of
+// the user's own (onByDefault false) unticked; one switched off (or whose own condition stops) leaves the view, and the grid
+// merges what is left (its tick kept for when it comes back). Left with no ticked source shown, Browse ticks the first one
+// still shown, as a fresh install starts. The first read decides nothing here: readBackend picks the ticks then. In a microtask: a settings
+// change lands inside the caller's own set. Guard: probe-settings sources:live, sources:none, probe-filters src:join
+let shownWere: string[] | null = null;
 useStore.subscribe((s) => {
   if (!s.sources.length) return;
-  const shown = shownSources(s);
-  const key = shown.map((x) => x.index).join();
-  if (key === shownWere) return;
-  const first = shownWere === null;
-  shownWere = key;
-  if (first || shown.some((x) => x.index === s.activeSource)) return;
+  const shown = shownSources(s).map((x) => x.name);
+  if (shownWere && shown.join("\n") === shownWere.join("\n")) return;
+  const was = shownWere;
+  shownWere = shown;
+  if (!was) return;
+  const joined = shown.filter((n) => !was.includes(n)), left = was.filter((n) => !shown.includes(n));
   queueMicrotask(() => {
-    const st = useStore.getState(), to = shownSources(st)[0];
-    if (to) { if (to.index !== st.activeSource) st.setSource(to.index); return; }
-    if (st.activeSource === -1) return;
-    nextListGen();
-    useStore.setState({ activeSource: -1, browseFocus: null, wallpapers: NO_ITEMS, hasMore: false, browseFor: "", wsList: null, wsListNote: null });
-    if (useStore.getState().filterDrawer === "browse") useStore.setState({ filterDrawer: null });
-    void useStore.getState().reload();
+    const st = useStore.getState();
+    const add = joined.filter((n) => !st.browseOn.includes(n) && st.sources.find((x) => x.name === n)?.onByDefault);
+    if (left.length && !st.tickedSources().length && shown.length && !add.length) add.push(shown[0]);
+    if (add.length) { const on = [...st.browseOn, ...add]; useStore.setState({ browseOn: on }); LS.set("browseOn", on); }
+    const inView = (n: string) => st.viewSources().some((x) => x.name === n) || add.includes(n);
+    if (!add.length && !left.some((n) => st.browseOn.includes(n) || inView(n))) return;
+    if (left.some((n) => st.sources.find((x) => x.name === n)?.supportsTagFilter)) { nextListGen(); useStore.setState({ wsList: null, wsListNote: null }); }
+    if (!useStore.getState().viewSources().length && useStore.getState().filterDrawer === "browse") useStore.setState({ filterDrawer: null });
+    useStore.setState({ browseFocus: null });
+    void useStore.getState().reload({ recent: true });
   });
 });
 
@@ -1676,7 +1892,7 @@ useStore.subscribe((s) => {
   if (on === localWas) return;
   localWas = on;
   const gen = browseGen;
-  queueMicrotask(() => { if (gen !== browseGen) return; clearTimeout(filterTimer); useStore.getState().reload(); });
+  queueMicrotask(() => { if (gen !== browseGen) return; clearTimeout(filterTimer); useStore.getState().reload({ fresh: ownsWorkshop }); });
 });
 
 // The favourites are one account's: when the usable sign-in changes (signed out, Steam turning it down, another account),
@@ -1745,9 +1961,9 @@ function endCooldown() {
   if (!st.steamCoolUntil) return;
   coolChangedAt = Date.now();
   const redo = st.browseCooled;
-  useStore.setState({ steamCoolUntil: 0, steamCoolEnds: st.steamCoolEnds + 1, browseCooled: null });
-  if (redo === "reload") void st.reload();
-  else if (redo === "more") void st.loadMore();
+  useStore.setState({ steamCoolUntil: 0, steamCoolEnds: st.steamCoolEnds + 1 });
+  // the pages the cooldown refused are asked again (the Workshop's; the other sources' pages stayed)
+  if (redo) st.retryCooled();
 }
 
 // Format an interval (e.g. "1h 30m", "45s").
@@ -2017,10 +2233,12 @@ async function readBackend(set: Setter, get: () => State): Promise<boolean> {
   const p: Partial<State> = {};
   if (sources) {
     p.sources = sources.v;
-    if (!st.sources.length) { // first load: restore the saved source if it's still shown, else the first shown, else none (-1)
-      const saved = LS.get<number>("activeSource", -1);
+    // a fresh install ticks only the source Browse showed first before the merge (the first shown): its first Browse
+    // scrapes one site, not all of them. Guard: probe-firstrun src:fresh
+    if (!st.sources.length && LS.get<string[] | null>("browseOn", null) == null) {
       const shown = shownSources({ sources: sources.v, settings: (settings && !settingsSavePending ? settings.v : null) ?? st.settings });
-      p.activeSource = shown.some((x) => x.index === saved) ? saved : (shown[0]?.index ?? -1);
+      p.browseOn = shown.length ? [shown[0].name] : [];
+      LS.set("browseOn", p.browseOn);
     }
   }
   if (themes) p.themes = themes.v;

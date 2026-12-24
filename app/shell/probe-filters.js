@@ -6,11 +6,12 @@
 // and /detail are stubbed (each page-1 /browse body recorded in window.__browse — later pages in __more —, a fixed list of 24 fake Workshop items returned).
 //   split:present     the split button `[⚟ N │ sort ▾]` in the top bar: the Library (toggle + its sort), the Workshop (toggle +
 //                     its sort menu with the period in it: "Most Popular · Month" POSTs trend / 30, "Most Recent" mostrecent;
-//                     no second select), the WE folder (toggle + its client sort); a web source has none; no row above any
+//                     no second select), the WE folder (toggle + its client sort); no row above any
 //                     grid (no `.wfilter`), the grid starts at the top of its scroll box
 //   split:toggle      the toggle: aria-expanded / aria-controls / aria-label ("Filters", "Filters, 2 on"), the count beside the
 //                     icon with tags on (gone at 0), lit in the accent while the panel is open and not while closed
-//   wf:workshopOnly   the Workshop's column shows on it (none on the web sources — the WE folder's: local:weFolder); docked at 1400 px, right of the
+//   wf:workshopOnly   Browse's column, its Sources section first: a web source alone has no section of its own (the WE folder's:
+//                     local:weFolder), the Workshop alone its section's groups after Sources; docked at 1400 px, right of the
 //                     grid (the grid ends at its left edge, no card under it); Features collapsed by default
 //   wf:cycle          a click on a tag's NAME toggles include (off → include → off; an excluded tag → off); the POSTed include / exclude follow
 //   wf:segments       the switch's segments set include / off / exclude; a radiogroup labelled by the tag, aria-labels
@@ -26,7 +27,7 @@
 //   wf:library       the "In my library" row: ✓ = the library's Workshop items themselves, no /browse; ✕ = the Workshop's
 //                    pages but the owned card (one /browse leaving the ✓, none otherwise), never POSTed; no download button on
 //                    the owned card
-//   wf:yours:rows    the Workshop column's first group is "yours", named "Yours", with the rows @library, @favorites in that
+//   wf:yours:rows    the Workshop section's first group is "yours", named "Yours", with the rows @library, @favorites in that
 //                    order (the WE folder's: local:weFolder, @library only; the Library's: lib:column, @favorites only)
 //   wf:yours:signedOut  the stack is signed out: the Favourites row is dimmed (data-wf-off) with "Sign in to Steam" under its
 //                    name (no tooltip), ✓ / ✕ aria-disabled; a click on ✓ / ✕, the name and a right-click leave it off; a saved
@@ -113,7 +114,7 @@
 //   lib:steamTags     an item auto-imported from a Wallpaper Engine folder (its project.json: a genre, no resolution, no age)
 //                     gets Steam's tags from the backend's one look-up (the stack's fake Steam servers, LIASCAPE_STEAM_CM_FIXTURE —
 //                     asked for its id alone): the Library's column grows its rows (3840 x 2160, Questionable) and they filter it
-//   wf:emblem         each group's head carries one emblem chip (.wf-gico) with its own glyph (UserRound / Shield / Layers / Monitor
+//   wf:emblem         each group's head carries one emblem chip (.wf-gico) with its own glyph (Compass / UserRound / Shield / Layers / Monitor
 //                     / Palette / Sparkles), no tag row any icon but its switch's; Fit: the head's height, the column's width and
 //                     the button's rhythm unchanged by it (same with the chips hidden; chevron → chip → name gaps equal, all on
 //                     one centre line); its glow on; hovering the group tilts the chip on the spring (per frame: in-between
@@ -125,6 +126,36 @@
 //   wf:emblem:centre  at 1400×900 and 1920×1080: every chip and glyph whole pixels with even margins, and the glyph on its chip's
 //                     centre as drawn (pixel-centre.js: ±0.5 css px at a whole device pixel ratio, one device pixel at a
 //                     fractional one — the matrix's). Close-ups wf-emblem-px-<group>-<w>.png
+// Browse's sources in one grid (components/SourcesSection.tsx; the stack's own POST /browse/many, its web sources from the
+// fixture file each cell writes):
+//   src:merge         MotionBgs and Moewalls ticked: one grid, by date under Newest; every card badged with its source (one
+//                     source alone: no badge); each row counts its cards; no source is asked for a page twice while the merge
+//                     loads, and a Refresh with a late source, then a late last page, keeps the same cards in every frame.
+//                     Shot wf-src-merge.png
+//   src:sort          the merged sort menu (Newest, Popular · Today … Year): Newest by date, Popular interleaving the sources
+//                     (each source's own order kept)
+//   src:slow          a source slower than the 2 s hold: the others' cards show, its row warns; its cards join at the grid's
+//                     end, the warning goes. Shot wf-src-slow.png
+//   src:first         an empty grid: answers 150 ms apart come out merged by date at once; one 3.8 s late merges in below the
+//                     last row that has been on screen (after a scroll there and back), no card shown moves, the scroll and
+//                     the selection stay, placeholders between; one that never answers; a count's jump begins no roll
+//   src:fail          a failing source: its row warns with the reason, its click asks it again; a Refresh every source fails
+//                     keeps the cards; a search every source fails: "Couldn't reach …" with Try again. Shot wf-src-fail.png
+//   src:mark          the filter button's warning mark with the column (or the drawer) closed or the Sources group folded, a source failed or late: its
+//                     tooltip and name in the row's own words, beside the filter count, no box moved; gone with the column
+//                     open, the source back or unticked; it fades in and out. Shots wf-src-mark.png,
+//                     wf-src-mark-folded.png, wf-src-mark-count-<theme>.png (a dark and a light theme)
+//   text:srcCount     a source's count in place over a Refresh that brings it one card fewer: the number and the spinner
+//                     cross-fade, 3 rolls to 2 and never reads 0 on the way (motion off: a cross-fade, nothing moves)
+//   src:only          a source's name shows it alone (the other ticks kept aside); the same click brings them back
+//   src:wsMode        the Workshop's In my library ✓: the Workshop alone, the other rows dimmed with the reason, ticks kept
+//   src:sections      the Workshop ticked: its own section, titled with it, joins (in-between frames) and leaves with its tick;
+//                     its tags filter only its cards and ask no other source again; bg-live: its title's drop-shadow
+//   src:join          a source switched on in Settings joins ticked, switched off leaves: in-between frames with motion on, a
+//                     fade in place with motion off (motion-off.js)
+//   src:empty         no source ticked: "No source ticked" with Tick all, which ticks every row
+//   src:rows          the Sources section's look: first, Settings' order, the themed checkbox, a ticked row's count at its right
+//                     end, the filter rows' height; bg-live: the groups' fill. Shots wf-src-rows*.png
 // Screenshots: <LIASCAPE_OUT>/wf-*.png. Exit 1 on any FAIL. LIASCAPE_ONLY = a regex over the cell names.
 const { app, BrowserWindow } = require("electron");
 const { cellGate } = require("./thermal-gate"); // each cell waits while the system SSD is hot (test-ui-matrix.sh). Guard: scripts/test-lock-thermal.sh
@@ -140,6 +171,7 @@ const PXC = require("./pixel-centre"); // a chip's glyph centred as drawn, in pi
 const NF = "await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));"; // in-page: two frames pass
 const OUT = E.LIASCAPE_OUT;
 const ONLY = require("./cell-filter")(E); // --only (cell-filter.js)
+const BS = require("./browse-source"); // Browse's sources: the /browse/many shim over this probe's /browse stub, only(name)
 // shards: one stack — the Workshop cells (wf:cycle …) act on the column wf:workshopOnly opened: split by name they would
 // run without it. Guard: scripts/test-land-agent.sh § 5f
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -230,13 +262,13 @@ async function loadUi(lsInit) {
       if (p === "/detail" && (o?.method || "GET") === "POST") { const b = JSON.parse(o.body); if (String(b.result?.pageUrl).includes("steamcommunity")) return ok({ title: b.result.title, previewUrl: b.result.thumbnailUrl, downloadUrl: "" }); }
       return f(u, o); }; })(); true`;
   if (lsInit) { await js(lsInit); await win.loadURL(withToken(U + "/")); }
-  await js(stub);
+  await js(BS.SHIM + stub);
   for (let i = 0; i < 100; i++) { if (await js(`document.querySelectorAll('.tab').length`) >= 3) break; await sleep(100); }
   await js(PAGE); await sleep(400);
 }
 async function tab(name) { await page(`m.byText(".tab", ${J(name)}).click();`); await sleep(600); }
 async function source(name) {
-  await page(`m.byText(".pill", ${J(name)})?.click();`);
+  await page(`await ${BS.only(J(name))};`);
   for (let i = 0; i < 60; i++) { if (await page(`return m.cards() > 0 || !${J(name)}.includes("Workshop");`)) break; await sleep(100); }
   await sleep(300);
 }
@@ -308,10 +340,12 @@ app.whenReady().then(async () => {
     await cell("wf:workshopOnly", async () => {
       const v = [];
       await tab("Browse");
-      // the local Wallpaper Engine folder has its own column (local:weFolder)
+      // a web source alone: Browse's column (its Sources section first), with no section of a source's own filters (the local
+      // Wallpaper Engine folder's: local:weFolder)
       for (const n of srcs.filter((s) => s.available && !s.supportsTagFilter && !s.supportsLocalFilter).map((s) => s.name)) {
         await source(n);
-        if (await page(`return !!m.q(".wf-col, [data-sortsplit]");`)) v.push(`the filter column / split button shows for ${n}`);
+        const w = await page(`await m.ensure(); const c = m.col(); return c && { first: c.querySelector("[data-wf-group]")?.dataset.wfGroup ?? null, secs: c.querySelectorAll("[data-wf-src-sec]").length };`);
+        if (w?.first !== "sources" || w.secs) v.push(`${n} alone: the column ${J(w)} (want the Sources section first, no source's own section)`);
       }
       await source(wsName);
       // (measured once its slide in is over: 528 ms, index.css --side-slide-dur)
@@ -325,18 +359,19 @@ app.whenReady().then(async () => {
           cards: m.cards(), title: document.title };`);
       if (!r) return [...v, "no filter column on the Workshop source"];
       console.log(`        ${J({ mode: r.mode, c: r.c, sRight: r.s.r, groups: r.groups, subs: r.subs, cards: r.cards })}`);
+      // Sources heads the column, the Workshop's own groups follow in its section
       if (r.mode !== "dock") v.push(`at 1400 px the column is "${r.mode}", not docked`);
       const sideW = Math.min(400, Math.max(300, 0.26 * r.W)); // the item sidebar's width (index.css --side-w)
       if (Math.abs(r.c.r - r.W) > 0.5 || Math.abs(r.c.w - sideW) > 1) v.push(`the column spans ${r.c.x}–${r.c.r}, ${r.c.w} px wide (want the item sidebar's ${sideW} at the right edge of ${r.W})`);
       if (r.s.r > r.c.x + 1) v.push(`the grid ends at ${r.s.r}, under the column (its left edge ${r.c.x})`);
       if (r.under) v.push(`${r.under} cards under the column`);
-      if (J(r.groups) !== J(["yours", "age", "type", "resolution", "genre", "features"])) v.push(`groups ${J(r.groups)}`);
+      if (J(r.groups) !== J(["sources", "yours", "age", "type", "resolution", "genre", "features"])) v.push(`groups ${J(r.groups)}`);
       if (r.featRows !== 0) v.push(`Features isn't collapsed by default (${r.featRows} rows)`);
       if (r.genreRows < 20) v.push(`${r.genreRows} genre rows`);
       if (J(r.subs) !== J(["Standard", "Ultrawide", "Dual", "Triple", "Portrait", "Other"])) v.push(`resolution sub-headings ${J(r.subs)}`);
       if (r.row) v.push("a sort / filter row above the grid (.wfilter)");
       if (!r.cards) v.push("no cards (the /browse stub didn't serve the list)");
-      if (await page(`return !!m.q(".wf-col [title]");`)) v.push("a tooltip in the column");
+      if (await page(`return !!m.q(".wf-col [title]:not([data-wf-src-warn])");`)) v.push("a tooltip in the column");
       await shot("wide");
       return v;
     });
@@ -411,7 +446,8 @@ app.whenReady().then(async () => {
 
     await cell("wf:post", async () => {
       const v = [];
-      await page(`m.head("features").click(); await m.sleep(200);`); // open Features (collapsed by default)
+      await toWorkshop();
+      await page(`const h = m.head("features"); if (h.getAttribute("aria-expanded") === "false") { h.click(); await m.sleep(200); }`); // collapsed by default
       const n0 = await page(`return window.__browse.length;`);
       // a burst: six changes in < 100 ms → one POST
       await page(`m.seg("Everyone", "inc").click(); m.seg("Mature", "exc").click(); m.seg("Video", "inc").click();
@@ -427,8 +463,8 @@ app.whenReady().then(async () => {
       if (f.include.some((t) => f.exclude.includes(t))) v.push("a tag in both include and exclude");
       for (const k of ["type", "ageRating", "resolution", "genres", "features"]) if (k in f) v.push(`the POST still carries "${k}"`);
       if (typeof f.sort !== "string" || typeof f.trendDays !== "number") v.push(`sort / trendDays ${f.sort} / ${f.trendDays}`);
-      const counts = await page(`return Object.fromEntries([...m.qa(".wf-col [data-wf-group]")].map((g) => [g.dataset.wfGroup, g.querySelector("[data-wf-count]")?.textContent ?? "0"]));`);
-      if (J(counts) !== J({ yours: "0", age: "2", type: "1", resolution: "1", genre: "1", features: "1" })) v.push(`group counts ${J(counts)}`);
+      const counts = await page(`return Object.fromEntries([...m.qa(".wf-col [data-wf-group]")].map((g) => [g.dataset.wfGroup, g.querySelector("[data-wf-count]")?.textContent ?? (g.dataset.wfGroup === "sources" ? "none" : "0")]));`);
+      if (J(counts) !== J({ sources: "none", yours: "0", age: "2", type: "1", resolution: "1", genre: "1", features: "1" })) v.push(`group counts ${J(counts)}`);
       // include → exclude on the same tag moves it (XOR)
       const n1 = await page(`return window.__browse.length;`);
       await page(`m.seg("Video", "exc").click();`);
@@ -565,13 +601,13 @@ app.whenReady().then(async () => {
     await cell("wf:yours:rows", async () => {
       const v = [];
       await resize(1400, 900); await toWorkshop();
-      const r = await page(`const c = m.col(); if (!c) return null; const g = c.querySelector("[data-wf-group]"), y = m.grp("yours");
+      const r = await page(`const c = m.col(); if (!c) return null; const g = c.querySelector("[data-wf-src-sec] [data-wf-group]"), y = m.grp("yours");
         return { first: g?.dataset.wfGroup ?? null, name: g?.querySelector(".wf-head-btn")?.textContent.trim() ?? null,
           rows: [...(y?.querySelectorAll(".wf-row") ?? [])].map((x) => x.dataset.wfTag),
           labels: [...(y?.querySelectorAll(".wf-name") ?? [])].map((x) => x.textContent.trim()) };`);
       if (!r) return ["no filter column on the Workshop source"];
       console.log(`        ${J(r)}`);
-      if (r.first !== "yours" || r.name !== "Yours") v.push(`the first group is ${J(r.first)} named ${J(r.name)} (want "yours", "Yours")`);
+      if (r.first !== "yours" || r.name !== "Yours") v.push(`the Workshop section's first group is ${J(r.first)} named ${J(r.name)} (want "yours", "Yours")`);
       if (J(r.rows) !== J(["@library", "@favorites"])) v.push(`Yours' rows ${J(r.rows)} (want ["@library", "@favorites"])`);
       if (J(r.labels) !== J(["In my library", "Favourites"])) v.push(`Yours' labels ${J(r.labels)} (want "In my library", "Favourites")`);
       return v;
@@ -742,11 +778,10 @@ app.whenReady().then(async () => {
       const r = await page(`const c = m.col(); if (!c) return null; const top = c.querySelector(".wf-top");
         return { title: top.querySelector("[data-wf-title]")?.textContent.trim() ?? null, tag: top.querySelector("[data-wf-title]")?.tagName ?? null,
           btns: [...top.querySelectorAll("button")].map((b) => b.matches("[data-wf-clear]") ? "clear" : b.matches("[data-wf-close]") ? "close" : b.textContent.trim() || b.className),
-          pills: top.querySelectorAll(".pill").length, close: top.querySelector("[data-wf-close]")?.getAttribute("aria-label") ?? null };`);
+          close: top.querySelector("[data-wf-close]")?.getAttribute("aria-label") ?? null };`);
       if (!r) return ["no docked panel at 1400 px"];
       if (r.title !== "Filters" || r.tag !== "SPAN") v.push(`the head's title is ${r.tag} "${r.title}" (want a plain "Filters")`);
       if (J(r.btns) !== J(["clear", "close"])) v.push(`the head's buttons ${J(r.btns)} (want Clear all, ×)`);
-      if (r.pills) v.push("a pill in the panel's head");
       if (r.close !== "Close filters") v.push(`the × is labelled "${r.close}"`);
       const g = await page(`m.col().querySelector("[data-wf-close]").click(); await m.sleep(40); const ghosts = document.querySelectorAll(".wf-morph").length;
         await m.sleep(400); return { ghosts, col: !!m.q(".wf-col"), exp: m.tog()?.getAttribute("aria-expanded") };`);
@@ -968,8 +1003,8 @@ app.whenReady().then(async () => {
             if (!(await page(`return await m.open(${st === "open"});`))) { v.push(`${pg} ${w} px: no filter toggle`); continue; }
             send({ type: "mouseMove", x: 2, y: h - 2 }); await sleep(200);
             const r = await page(`const tb = document.querySelector(".topbar");
-              const kids = [...tb.querySelectorAll(":scope > *, :scope > .pills > *")].filter((e) => { const b = e.getBoundingClientRect();
-                return b.width > 0 && b.height > 0 && !e.matches(".pills, .spacer"); });
+              const kids = [...tb.querySelectorAll(":scope > *")].filter((e) => { const b = e.getBoundingClientRect();
+                return b.width > 0 && b.height > 0 && !e.matches(".spacer"); });
               const mid = kids.map((e) => { const b = e.getBoundingClientRect(); return b.top + b.height / 2; });
               const s = m.split(), val = s?.querySelector(".ss-sort .sel-val"), sb = s?.getBoundingClientRect();
               return { n: kids.length, spread: Math.max(...mid) - Math.min(...mid), tbH: tb.getBoundingClientRect().height, r: sb?.right ?? null, W: innerWidth,
@@ -1013,7 +1048,7 @@ app.whenReady().then(async () => {
     // the page to search on: the Library, or the Workshop (its fake list) with its filter panel closed (the bar's room)
     const toPage = async (pg) => { if (pg === "Library") await tab("Library"); else await toWorkshop(false); await page(`await m.open(false);`); await fold(); };
     // the control left of the search that glides aside, the split right of it that must not move
-    const LEFT = { Library: ".topbar [data-import-split]", Workshop: ".topbar > .pills > .mini" };
+    const LEFT = { Library: ".topbar [data-import-split]", Workshop: ".topbar > .tb-refresh" };
     const glides = (fr) => fr.filter((f, i) => i > 0 && i < fr.length - 1 && f[1] != null && fr[i - 1][1] != null && fr[i + 1][1] != null
       && Math.abs(f[2] - fr[i - 1][2]) > 0.3 && Math.abs(fr[i + 1][2] - f[2]) > 0.3 && Math.sign(f[2] - fr[i - 1][2]) === Math.sign(fr[i + 1][2] - f[2])).length;
     const stillX = (fr) => fr.filter((f, i) => i > 0 && f[1] != null && fr[i - 1][1] != null && Math.abs(f[2] - fr[i - 1][2]) > 0.75).length;
@@ -1036,7 +1071,7 @@ app.whenReady().then(async () => {
             if (s.label !== "Search" || !s.btnFocusable) v.push(`${pg} ${w} px: the magnifier is "${s.label}", focusable ${s.btnFocusable} (want a "Search" button)`);
             if (s.inputVis !== "hidden") v.push(`${pg} ${w} px: the folded field's input shows (${s.inputVis})`);
           } else if (s.folded || s.input.w < 119.5) v.push(`${pg} ${w} px: the field is ${s.folded ? "folded" : `${s.input.w} px wide`} (want a field ≥ 120 px)`);
-          const r = await page(`const tb = document.querySelector(".topbar"); const kids = [...tb.querySelectorAll(":scope > *, :scope > .pills > *")].filter((e) => { const b = e.getBoundingClientRect(); return b.width > 0 && !e.matches(".pills, .spacer, .status"); });
+          const r = await page(`const tb = document.querySelector(".topbar"); const kids = [...tb.querySelectorAll(":scope > *")].filter((e) => { const b = e.getBoundingClientRect(); return b.width > 0 && !e.matches(".spacer, .status"); });
             const mid = kids.map((e) => { const b = e.getBoundingClientRect(); return b.top + b.height / 2; }); return { spread: Math.max(...mid) - Math.min(...mid), right: Math.max(...kids.map((e) => e.getBoundingClientRect().right)) };`);
           if (r.spread > 4) v.push(`${pg} ${w} px: the top bar wraps (centres ${r.spread.toFixed(0)} px apart)`);
           if (r.right > w + 0.5) v.push(`${pg} ${w} px: a control sticks out (${r.right} > ${w})`);
@@ -1068,9 +1103,8 @@ app.whenReady().then(async () => {
             if (!has.undo || !has.stop) { v.push(`${pg} ${w} px: Undo ${has.undo}, Stop ${has.stop} — not the fullest bar, proved nothing`); continue; }
             for (const st of ["closed", "opened"]) {
               if (st === "opened") { if (!(await searchAt()).folded) break; await clickAt(".topbar .tsearch .ts-btn"); await sleep(600); }
-              const r = await page(`const tb = document.querySelector(".topbar"), sb = tb.querySelector(".pill-strip")?.getBoundingClientRect();
-                const parts = [...tb.querySelectorAll(".tab, .pill, .mini, .tsearch, .btn, [data-sortsplit]")].map((e) => { let b = e.getBoundingClientRect();
-                  if (sb && e.closest(".pill-strip")) { const x = Math.max(b.left, sb.left + 10), rr = Math.min(b.right, sb.right - 10); if (rr - x <= 1) return null; b = new DOMRect(x, b.top, rr - x, b.height); }
+              const r = await page(`const tb = document.querySelector(".topbar");
+                const parts = [...tb.querySelectorAll(".tab, .mini, .tsearch, .btn, [data-sortsplit]")].map((e) => { const b = e.getBoundingClientRect();
                   return b.width > 0 ? { k: e.className.split(" ")[0] + ":" + (e.getAttribute("aria-label") ?? e.textContent.trim().slice(0, 12)), x: b.left, r: b.right, y: b.top, b: b.bottom, m: b.top + b.height / 2 } : null; }).filter(Boolean);
                 return { parts, W: innerWidth };`);
               const at = `${pg} ${w} px, Undo + Stop, search ${st}`, ps = r.parts;
@@ -1510,7 +1544,7 @@ app.whenReady().then(async () => {
     });
 
     // ---- the groups' emblems: one per group, in its head (never one per tag) ----
-    const GICO = { yours: "lucide-user-round", age: "lucide-shield", type: "lucide-layers", resolution: "lucide-monitor", genre: "lucide-palette", features: "lucide-sparkles" };
+    const GICO = { sources: "lucide-compass", yours: "lucide-user-round", age: "lucide-shield", type: "lucide-layers", resolution: "lucide-monitor", genre: "lucide-palette", features: "lucide-sparkles" };
     const chipSel = (id) => `#wf-panel-browse [data-wf-gico="${id}"]`;
     const expandAll = () => page(`const ids = []; for (const g of m.col().querySelectorAll("[data-wf-group]")) if (g.dataset.wfCollapsed) { ids.push(g.dataset.wfGroup); m.head(g.dataset.wfGroup).click(); }
       await m.sleep(350); return ids;`);
@@ -1543,7 +1577,7 @@ app.whenReady().then(async () => {
           else if (!GICO[g.id]) v.push(`${g.id}: a group the probe doesn't know — give it a glyph here (${g.cls.join(" ")})`);
           else if (!g.cls.includes(GICO[g.id])) v.push(`${g.id}: the emblem is ${g.cls.join(" ")}, want ${GICO[g.id]}`);
         }
-        if (r.groups.length < 6) v.push(`only ${r.groups.length} groups on the Workshop's column (want Yours, Age, Type, Resolution, Genre, Features)`);
+        if (r.groups.length < 7) v.push(`only ${r.groups.length} groups on the Workshop's column (want Sources, Yours, Age, Type, Resolution, Genre, Features)`);
         // Fit: the chip takes the head's rhythm — the head as tall as a head without one (its name's line, 6 px above and
         // below), the same column width, the button's own gap on both sides, one centre line
         const fit = await page(`const c = m.col(), g = m.grp("genre"), head = g.querySelector(".wf-head"), btn = g.querySelector(".wf-head-btn"), chip = btn.querySelector(".wf-gico"), chev = btn.querySelector(".wf-chev");
@@ -1638,7 +1672,7 @@ app.whenReady().then(async () => {
           const dpr = await js("devicePixelRatio"), tag = `${w}x${h}@${+dpr.toFixed(3)}`, tol = PXC.tolerance(null, dpr);
           const lay = await page(`return [...m.col().querySelectorAll("[data-wf-gico]")].map((e) => { const c = e.getBoundingClientRect(), g = e.querySelector("svg").getBoundingClientRect();
             return { id: e.dataset.wfGico, cw: c.width, ch: c.height, gw: g.width, gh: g.height, dx: g.x + g.width / 2 - (c.x + c.width / 2), dy: g.y + g.height / 2 - (c.y + c.height / 2) }; });`);
-          if (lay.length < 6) v.push(`${tag}: only ${lay.length} emblems — proved little`);
+          if (lay.length < 7) v.push(`${tag}: only ${lay.length} emblems — proved little`);
           for (const l of lay) {
             if (![l.cw, l.ch, l.gw, l.gh].every(Number.isInteger) || (l.cw - l.gw) % 2 || (l.ch - l.gh) % 2 || Math.abs(l.dx) > 0.01 || Math.abs(l.dy) > 0.01)
               v.push(`${tag} ${l.id}: chip ${l.cw}×${l.ch}, glyph ${l.gw}×${l.gh} at (${l.dx.toFixed(2)}, ${l.dy.toFixed(2)}) — want whole pixels, even margins, centred`);
@@ -1998,7 +2032,7 @@ app.whenReady().then(async () => {
       await libSeg("Anime", "inc");
       await toWorkshop();
       const ws = await page(`return { on: m.col() ? m.col().querySelectorAll('.wf-row:not([data-state="off"])').length : -1, scope: m.col()?.dataset.wfScope };`);
-      if (ws.scope !== "workshop" || ws.on !== 0) v.push(`the Workshop's column: scope ${ws.scope}, ${ws.on} tags on (want workshop, 0 — the Library's Anime leaked)`);
+      if (ws.scope !== "web" || ws.on !== 0) v.push(`Browse's column: scope ${ws.scope}, ${ws.on} tags on (want web, 0 — the Library's Anime leaked)`);
       const n0 = await page(`return window.__browse.length;`);
       await page(`m.seg("Nature", "inc").click();`);
       const b = await page(`return await m.settle(${n0});`);
@@ -2097,8 +2131,8 @@ app.whenReady().then(async () => {
             sort: (await m.sortOpts())?.[0] ?? null };`);
         if (!r) return [`no filter column on ${src.name}`];
         console.log(`        ${J(r)}`);
-        if (r.scope !== "weLocal" || r.mode !== "dock") v.push(`column ${r.scope} / ${r.mode}`);
-        if (J(r.groups) !== J(["yours", "age", "type", "genre", "features"])) v.push(`groups ${J(r.groups)}`);
+        if (r.scope !== "web" || r.mode !== "dock") v.push(`column ${r.scope} / ${r.mode} (want Browse's, docked)`);
+        if (J(r.groups) !== J(["sources", "yours", "age", "type", "genre", "features"])) v.push(`groups ${J(r.groups)} (Sources, then the WE folder's section)`);
         const yours = await page(`return [...(m.grp("yours")?.querySelectorAll(".wf-row") ?? [])].map((x) => x.dataset.wfTag);`);
         if (J(yours) !== J(["@library"])) v.push(`the WE folder's Yours rows ${J(yours)} (want ["@library"])`);
         if (J(r.age) !== J(["Everyone", "Questionable"]) || J(r.type) !== J(["Video"]) || J(r.genre) !== J(["Anime", "Game", "Music", "Nature"]))
@@ -2398,6 +2432,647 @@ app.whenReady().then(async () => {
       const plN2 = await page(`return m.qa(".pl-item").length;`);
       if (plN2 !== plN) v.push(`the playlist bar went from ${plN} to ${plN2} items through the Library's filter`);
       await libClear();
+      return v;
+    });
+
+    // ---- Browse's sources in one grid (components/SourcesSection.tsx, store/browseMerge.ts, docs/decisions.md § "Merge
+    // Browse's sources into one grid that never moves a card you saw"): the stack's own POST /browse/many (__probe_many_real
+    // lets it past the page's /browse stub), the web sources answering from the stack's fixture file, written per cell ----
+    const FIX = E.LIASCAPE_WEB_SOURCES_FIXTURE;
+    const MB = "MotionBgs", MW = "Moewalls";
+    // a source's cards: newest first, a day apart (MotionBgs' all newer than Moewalls': Newest puts them first, Popular mixes)
+    const fixItems = (pre, day0) => [1, 2, 3].map((i) => ({ title: `${pre}-${i}`, thumbnailUrl: THUMBS[i % THUMBS.length], animatedThumbnailUrl: null,
+      pageUrl: `https://fixture.invalid/${pre}/${i}`, addedAt: `2026-12-${String(day0 - i + 1).padStart(2, "0")}T12:00:00Z` }));
+    const MB_ITEMS = fixItems("mb", 20), MW_ITEMS = fixItems("mw", 10);
+    const writeFix = (o) => fs.writeFileSync(FIX, J(o));
+    const brTitles = () => page(`return [...document.querySelectorAll(".scroll:not(.lib-scroll) .card:not(.skel-card):not([data-leaving]) [data-title]")].map((e) => e.dataset.title);`);
+    const srcRowsOf = () => page(`await m.ensure(); return [...(m.col()?.querySelectorAll("[data-wf-source]:not([data-leaving])") ?? [])].map((r) => ({ name: r.dataset.wfSource,
+      on: r.classList.contains("inc"), st: r.dataset.wfSrcState ?? null, off: r.hasAttribute("data-wf-off"), why: r.getAttribute("title"),
+      n: r.querySelector(".wf-src-n")?.textContent.trim() ?? null, warn: r.querySelector("[data-wf-src-warn]")?.getAttribute("title") ?? null }));`);
+    const rowOf = async (name) => (await srcRowsOf()).find((r) => r.name === name) ?? null;
+    // the ticks as the user sets them: each row's checkbox that differs, clicked
+    const setTicks = (names) => page(`await m.ensure(); const want = ${J(names)};
+      for (const r of [...m.col().querySelectorAll("[data-wf-source]:not([data-leaving])")]) { const cb = r.querySelector("input[type=checkbox]");
+        if (cb && !cb.disabled && cb.checked !== want.includes(r.dataset.wfSource)) { cb.click(); await m.sleep(150); } } return true;`);
+    const nameClick = (name) => page(`await m.ensure(); m.col().querySelector(${J(`[data-wf-source="${name}"] .wf-sname`)})?.click(); return true;`);
+    const refresh = () => page(`document.querySelector('.topbar [aria-label="Refresh"]')?.click(); return true;`);
+    const until = async (f, ms = 4000) => { const end = Date.now() + ms; for (;;) { const r = await f(); if (r || Date.now() > end) return r; await sleep(100); } };
+    const titlesAre = (want, ms) => until(async () => J(await brTitles()) === J(want), ms);
+    // each card's source badge: [title, its badge's words, shown]
+    const badges = () => page(`return [...document.querySelectorAll(".scroll:not(.lib-scroll) .card:not(.skel-card):not([data-leaving])")].map((c) => { const b = c.querySelector("[data-src-badge]");
+      return [c.querySelector("[data-title]")?.dataset.title ?? null, b?.dataset.srcBadge ?? null, !!b && !b.classList.contains("off") && +getComputedStyle(b).opacity > 0.5]; });`);
+    const srcSetup = async (fix, ticks) => {
+      writeFix(fix);
+      await resize(1400, 900);
+      await setSettings({ morphs: true, glows: true, liveWallpaperBehindAllTabs: false });
+      await js(`localStorage.setItem("__probe_many_real", "1"); true`);
+      await tab("Browse");
+      await page(`await m.ensure(); const h = m.head("sources"); if (h?.getAttribute("aria-expanded") === "false") { h.click(); await m.sleep(300); }`);
+      await setTicks(ticks); await sleep(300);
+      // the lists the page kept from lately are the earlier fixture's: Refresh asks every ticked source again
+      await refresh(); await sleep(300);
+    };
+    // "Smooth window animations" through its Settings row (as setMotion), back on Browse with its column open
+    const motionTo = async (on) => {
+      await tab("Settings");
+      await page(`const row = [...m.qa(".srow")].find((r) => r.querySelector(".slabel")?.textContent.includes("Smooth window animations"));
+        const cb = row?.querySelector("input[type=checkbox]"); if (cb && cb.checked !== ${on}) cb.click(); await m.sleep(500);`);
+      await tab("Browse"); await page(`await m.ensure();`); await sleep(400);
+    };
+    // a theme through its Settings row (the page applies its own pick, not another client's), back on Browse as it was
+    const pickTheme = async (name) => {
+      await tab("Settings");
+      await page(`const row = m.qa(".srow").find((r) => r.querySelector(".slabel-row")?.firstChild?.textContent.trim() === "Theme"); row?.querySelector("button.sel")?.click(); await m.sleep(300);
+        m.byText(".sel-pop .sel-opt", ${J(name)})?.click(); await m.sleep(400);`);
+      await tab("Browse"); await sleep(500);
+    };
+    const pickMerged = async (label) => { await page(`await m.pickSort(${J(label)});`); await sleep(400); };
+    // every /browse/many the page sends from now on, as its asks ["<source>:<page>", …]; asksEnd: the log, the watch off
+    const asksWatch = () => js(`(() => { const f = window.fetch; window.__asks = []; window.__asksOff = () => { window.fetch = f; };
+      window.fetch = (u, o) => { if (String(u).split("?")[0].endsWith("/browse/many")) window.__asks.push(JSON.parse(o.body).asks.map((a) => a.source + ":" + a.page)); return f(u, o); }; })(); true`);
+    const asksEnd = () => js(`window.__asksOff(); window.__asks`);
+    const srcDone = async () => {
+      writeFix({});
+      await setSettings({ morphs: true, glows: true, liveWallpaperBehindAllTabs: false, sourcesOn: {} });
+      await setTicks([MB, MW]); await sleep(300);
+      await pickMerged("Popular · Week"); // the Workshop's own default (trend / 7), as the cells before found it
+      await setTicks([MB]);
+      await js(`localStorage.removeItem("__probe_many_real"); true`);
+    };
+    const NEWEST = [...MB_ITEMS, ...MW_ITEMS].map((x) => x.title);
+
+    // src:merge — two sources ticked: one grid, by date under Newest, every card badged with its source (alone: no badge),
+    // each row counting its cards in the grid; one load asks each source for a page at most once,
+    // and a Refresh never empties or shrinks the grid while a source is late
+    await cell("src:merge", async () => {
+      const v = [];
+      try {
+        await srcSetup({ [MB]: MB_ITEMS, [MW]: MW_ITEMS }, [MB]);
+        if (!(await titlesAre(MB_ITEMS.map((x) => x.title)))) return [`MotionBgs alone shows ${J(await brTitles())} — proved nothing`];
+        const alone = await badges();
+        if (alone.some((b) => b[2])) v.push(`a source badge shows with one source: ${J(alone)}`);
+        await setTicks([MB, MW]);
+        await pickMerged("Newest");
+        const ok = await titlesAre(NEWEST, 5000);
+        const t = await brTitles(), b = await badges(), rows = await srcRowsOf();
+        console.log(`        merged: ${J(t)} | badges ${J(b.map((x) => x[1]))} | rows ${J(rows.map((r) => [r.name, r.on, r.n]))}`);
+        if (!ok) v.push(`Newest over MotionBgs and Moewalls shows ${J(t)} (want by date: ${J(NEWEST)})`);
+        for (const [title, src, shown] of b) if (!shown || src !== (title?.startsWith("mb-") ? MB : MW)) v.push(`${title}: badge ${J(src)}${shown ? "" : " (not shown)"}`);
+        for (const n of [MB, MW]) { const r = rows.find((x) => x.name === n); if (!r?.on || r.n !== "3") v.push(`${n}'s row: ${J(r)} (want ticked, counting 3)`); }
+        await sleep(600); await shot("src-merge"); // the glide and the fades over
+        // a card's failure covers its picture: its badge goes until the failure is dismissed, the others' stay
+        const mb1 = `[...document.querySelectorAll(".br-scroll .card")].find((c) => c.querySelector('[data-title="mb-1"]'))`;
+        const badgesOf = async () => (await badges()).map((x) => [x[0], x[2]]);
+        await js(`(() => { const f = window.fetch; window.fetch = (u, o) => { if (String(u).split("?")[0].endsWith("/download")) { window.fetch = f;
+          return Promise.resolve(new Response(JSON.stringify({ error: "boom" }), { status: 500, headers: { "Content-Type": "application/json" } })); } return f(u, o); }; })(); true`);
+        await js(`${mb1}?.querySelector(".dl-btn")?.click(); true`);
+        const covered = await until(() => js(`!!${mb1}?.querySelector("[data-card-failed]:not(.out)")`), 3000);
+        await sleep(400);
+        const under = await badgesOf();
+        if (!covered) v.push("mb-1's download never failed on its card — proved nothing about its badge");
+        else if (under.some(([t, on]) => on === (t === "mb-1"))) v.push(`mb-1's failure on its card: the badges show ${J(under)} (want every one but mb-1's)`);
+        await js(`${mb1}?.querySelector("[data-card-failed] [aria-label=Dismiss]")?.click(); true`); await sleep(500);
+        if ((await badgesOf()).some(([, on]) => !on)) v.push(`the failure dismissed: the badges show ${J(await badgesOf())} (want every one)`);
+        // Refresh with Moewalls still on its way: the placeholders ask for more meanwhile, and each source's page is asked once.
+        // MotionBgs' page 2 lands after Moewalls' page 1: until then the merge has only MotionBgs' three cards to place
+        writeFix({ [MB]: { items: MB_ITEMS, delayMs: 900 }, [MW]: { items: MW_ITEMS, delayMs: 1200 } });
+        await asksWatch();
+        // and the cards it shows, read every frame: the same ones throughout (the old list stays until the new one is in whole)
+        await js(`(() => { const S = window.__lists = { n: 0, seen: [], on: true }; const f = () => { S.n++;
+          const t = JSON.stringify([...document.querySelectorAll(".br-scroll .card:not(.skel-card):not([data-leaving]) [data-title]")].map((e) => e.dataset.title));
+          if (S.seen.at(-1) !== t) S.seen.push(t); if (S.on) requestAnimationFrame(f); }; f(); })(); true`);
+        await refresh();
+        const lastPages = await until(() => js(`new Set(window.__asks.flat().filter((a) => a.endsWith(":2"))).size === 2`), 8000);
+        await sleep(1800); // the second pages in (Moewalls' as late), and any ask after them
+        const frames = await js(`window.__lists.on = false; window.__lists`), lists = frames.seen.map((x) => JSON.parse(x));
+        console.log(`        the grid over ${frames.n} frames of a Refresh: ${J(lists)}`);
+        if (frames.n < 60) v.push(`only ${frames.n} frames read — proved nothing`);
+        if (J(lists) !== J([NEWEST])) v.push(`a Refresh with Moewalls 1.2 s late showed ${J(lists)} (want the same cards in every frame)`);
+        const asks = (await asksEnd()).flat(), twice = asks.filter((a, i) => asks.indexOf(a) !== i);
+        console.log(`        asks (source:page) while the merge loads: ${J(asks)}`);
+        if (!lastPages) v.push(`the merge asked ${J(asks)} (want both sources' pages 1 and 2) — proved nothing`);
+        if (twice.length) v.push(`asked again while the merge loads: ${J(twice)} (want each source's page once)`);
+        await setTicks([MB]);
+        if (!(await until(async () => (await badges()).every((x) => !x[2]) && J(await brTitles()) === J(MB_ITEMS.map((x) => x.title)), 3000)))
+          v.push(`MotionBgs alone again: ${J(await badges())} (want ${J(MB_ITEMS.map((x) => x.title))}, no badge shown)`);
+      } finally { await srcDone(); }
+      return v;
+    });
+
+    // src:sort — the merged sort menu (Newest, Popular over a period): Newest merges by date, Popular interleaves the sources
+    await cell("src:sort", async () => {
+      const v = [];
+      try {
+        await srcSetup({ [MB]: MB_ITEMS, [MW]: MW_ITEMS }, [MB, MW]);
+        const opts = await page(`return await m.sortOpts();`);
+        const want = ["Newest", ...["Today", "Week", "Month", "3 Months", "6 Months", "Year"].map((p) => `Popular · ${p}`)];
+        if (J(opts) !== J(want)) v.push(`the merged sort menu ${J(opts)} (want ${J(want)})`);
+        await pickMerged("Newest");
+        if (!(await titlesAre(NEWEST, 5000))) v.push(`Newest: ${J(await brTitles())} (want by date ${J(NEWEST)})`);
+        await pickMerged("Popular · Week");
+        const mixed = await until(async () => { const t = await brTitles(); return t.length === 6 && t[0].slice(0, 2) !== t[1].slice(0, 2) ? t : null; }, 5000);
+        const t = mixed ?? await brTitles();
+        console.log(`        Popular: ${J(t)}`);
+        if (!mixed) v.push(`Popular doesn't interleave the sources: ${J(t)}`);
+        for (const pre of ["mb", "mw"]) { const own = t.filter((x) => x.startsWith(pre)); if (J(own) !== J([1, 2, 3].map((i) => `${pre}-${i}`))) v.push(`Popular reordered ${pre}'s own cards: ${J(own)}`); }
+      } finally { await srcDone(); }
+      return v;
+    });
+
+    // src:slow — a source slower than the hold (2 s): the grid shows the others' cards, its row warns it is slow; its cards
+    // join at the grid's end when they come (the cards shown never move), the warning goes
+    await cell("src:slow", async () => {
+      const v = [];
+      try {
+        await srcSetup({ [MB]: MB_ITEMS, [MW]: MW_ITEMS }, [MB, MW]);
+        await pickMerged("Newest");
+        await titlesAre(NEWEST, 5000);
+        writeFix({ [MB]: MB_ITEMS, [MW]: { items: MW_ITEMS, delayMs: 4500 } });
+        await refresh();
+        const early = await until(async () => J(await brTitles()) === J(MB_ITEMS.map((x) => x.title)), 3200);
+        const r1 = await rowOf(MW);
+        console.log(`        slow: ${J(await brTitles())}, Moewalls' row ${J(r1)}`);
+        if (!early) v.push(`MotionBgs' cards waited for the slow Moewalls: ${J(await brTitles())} 3.2 s after Refresh`);
+        if (r1?.st !== "slow" || !r1.warn) v.push(`the slow Moewalls' row ${J(r1)} (want its warning, "slow")`);
+        await sleep(600); await shot("src-slow"); // the glide and the fades over
+        const late = await titlesAre(NEWEST, 5000);
+        const r2 = await rowOf(MW);
+        if (!late) v.push(`Moewalls' late cards: ${J(await brTitles())} (want them after MotionBgs', ${J(NEWEST)})`);
+        if (r2?.warn) v.push(`the warning stays once Moewalls answered: ${J(r2)}`);
+      } finally { await srcDone(); }
+      return v;
+    });
+
+    // src:first — an empty grid: the sources that answer within 300 ms of the first come out merged in the sort's order, and
+    // the grid goes on without the rest, placeholders under it. A late one's cards merge in the same order below the last row
+    // that has been on screen: no card shown moves, after a scroll there and back, with one selected. One that never answers
+    // holds nothing back. The rows' counts count up without a roll begun and thrown away (EaseNumber.tsx)
+    await cell("src:first", async () => {
+      const v = [], day = Date.UTC(2026, 11, 20);
+      // 60 cards a source, by date one of each in turn
+      const long = (pre, k) => Array.from({ length: 60 }, (_, i) => ({ title: `${pre}-${i + 1}-abc`, thumbnailUrl: THUMBS[i % THUMBS.length], animatedThumbnailUrl: null,
+        pageUrl: `https://fixture.invalid/first/${pre}/${i}`, addedAt: new Date(day - (2 * i + k) * 3600e3).toISOString() }));
+      const ML = long("mb", 0), WL = long("mw", 1), names = (l) => l.map((x) => x.title), byDate = (l) => names([...l].sort((a, b) => (a.addedAt < b.addedAt ? 1 : -1)));
+      // the oldest card (Moewalls' last) waits for MotionBgs' next page, asked only near the grid's end: it could hold a newer one
+      const known = (l) => l.slice(0, -1);
+      // The grid emptied (from the Workshop alone back to the two ticks) under a search neither was asked before, watched every
+      // frame for ms: each change of its cards, and the cards on screen so far, whose place in the grid must hold; `act` runs
+      // once the first cards show, and the frame that first shows them takes `spin` ms, as a busy page's does
+      const fromEmpty = async (q, fix, ms, act = "", spin = 0) => {
+        await nameClick(wsName); await sleep(400);
+        await page(`const i = m.q(".topbar .tsearch input.search"); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(i, ${J(q)}); i.dispatchEvent(new Event("input", { bubbles: true }));`);
+        await sleep(900); writeFix(fix);
+        const s = js(`new Promise((res) => { const out = [], moved = [], warned = [], slid = new Set(), at = new Map(), t0 = performance.now(), an = Element.prototype.animate; let rolls = 0, shown = 0, acted = false;
+          const sleep = (n) => new Promise((r) => setTimeout(r, n));
+          Element.prototype.animate = function (...a) { if (this.closest(".wf-src-num")) rolls++; return an.apply(this, a); };
+          const f = () => { const t = Math.round(performance.now() - t0), sc = document.querySelector(".br-scroll"), g = sc?.querySelector(".grid"), b = sc?.getBoundingClientRect();
+            const cs = [...(g?.querySelectorAll(".card:not(.skel-card):not([data-leaving])") ?? [])], ts = cs.map((c) => c.querySelector("[data-title]")?.dataset.title);
+            if (!cs.length) { at.clear(); shown = 0; }
+            if (window.__heldAt) for (const w of document.querySelectorAll("[data-wf-src-warn]")) warned.push([t, w.dataset.wfSrcWarn, w.title]);
+            cs.forEach((c, i) => { const p = c.offsetLeft + "," + c.offsetTop, was = at.get(ts[i]);
+              if (was && was !== p && moved.length < 5) moved.push([t, ts[i], was, p]);
+              const r = c.getBoundingClientRect(); if (r.bottom > b.top && r.top < b.bottom) { if (Math.abs(r.top + r.height / 2 - g.getBoundingClientRect().top - g.clientTop - c.offsetTop - c.offsetHeight / 2) > 40) slid.add(ts[i]);
+                at.set(ts[i], p); shown = Math.max(shown, i + 1); } });
+            const last = out.at(-1), k = { t, ts, skel: !!g?.querySelector(".skel-card"), shown, top: Math.round(sc?.scrollTop ?? 0) };
+            if (last && JSON.stringify(last.ts) === JSON.stringify(ts) && last.skel === k.skel) Object.assign(last, { shown, end: t, endTop: k.top }); else out.push(k);
+            if (cs.length && !acted) { acted = true; for (const e = performance.now() + ${spin}; performance.now() < e;); (async () => { ${act} })(); }
+            if (t < ${ms}) requestAnimationFrame(f); else { Element.prototype.animate = an; res({ out, moved, rolls, slid: [...slid], warned, rows: document.querySelectorAll("[data-wf-source]").length, sel: [...g.querySelectorAll(".card.selected [data-title]")].map((e) => e.dataset.title) }); } }; requestAnimationFrame(f); })`);
+        await sleep(60); await nameClick(wsName);
+        const r = await s, k = r.out.findIndex((x) => !x.ts.length);
+        return { ...r, run: k < 0 ? null : r.out.slice(k).filter((x) => x.ts.length) };
+      };
+      const told = (r) => J(r.run?.map((x) => [x.t, x.end, x.ts.length, x.ts.slice(0, 4).join(" "), x.skel, x.shown, x.top, x.endTop]));
+      try {
+        await srcSetup({ [MB]: ML, [MW]: WL }, [MB, MW]);
+        await pickMerged("Newest");
+        if (!(await until(async () => J(await brTitles()) === J(known(byDate([...ML, ...WL])))))) return [`a Refresh with both sources: ${(await brTitles()).length} cards, ${J((await brTitles()).slice(0, 6))} (want 119 by date) — proved nothing`];
+        const both = await fromEmpty("abc", { [MB]: { items: ML, delayMs: 150 }, [MW]: { items: WL, delayMs: 300 } }, 1800);
+        console.log(`        150 ms apart: ${told(both)}, ${both.rolls} rolls`);
+        if (!both.run) v.push("the grid was never empty — proved nothing");
+        else if (J(both.run[0]?.ts) !== J(known(byDate([...ML, ...WL])))) v.push(`answers 150 ms apart: the first cards ${J(both.run[0]?.ts.slice(0, 6))}, ${both.run[0]?.ts.length} (want all 119 by date at once)`);
+        const slow = await fromEmpty("ab", { [MB]: { items: ML, delayMs: 200 }, [MW]: { items: WL, delayMs: 3800 } }, 5600,
+          `await sleep(500); const sc = document.querySelector(".br-scroll"); sc.scrollTop = 300; await sleep(400); sc.scrollTop = 100; await sleep(400);
+           sc.querySelectorAll(".grid .card .thumb-wrap")[7].dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ctrlKey: true }));`);
+        console.log(`        one 3.8 s: ${told(slow)}, ${slow.rolls} rolls, moved ${J(slow.moved)}, selected ${J(slow.sel)}`);
+        const first = slow.run?.[0], end = slow.run?.at(-1), mid = slow.run?.filter((x) => x.ts.length <= 60) ?? [];
+        if (!first) v.push("a slow Moewalls: the grid never emptied, or showed nothing — proved nothing");
+        else {
+          if (first.t > 1200 || J(first.ts) !== J(names(ML))) v.push(`MotionBgs answers after 0.2 s: after ${first.t} ms the grid shows ${first.ts.length} cards (want its 60 about 0.3 s later, well before 2 s)`);
+          if (mid.some((x) => !x.skel)) v.push("no placeholders under MotionBgs' cards while Moewalls was still to answer");
+          const n = mid.at(-1).shown;
+          if (n < 15 || n >= 60) v.push(`${n} of 60 cards had been on screen when Moewalls answered — proved nothing`);
+          const want = known([...names(ML).slice(0, n), ...byDate([...ML.slice(n), ...WL])]);
+          if (J(end.ts) !== J(want)) v.push(`Moewalls' late cards: from card ${n - 1} on ${J(end.ts.slice(n - 2, n + 6))}, ${end.ts.length} cards (want ${J(want.slice(n - 2, n + 6))}, 119)`);
+          if (mid.at(-1).endTop !== end.top || end.top !== end.endTop) v.push(`the scroll moved as they came: ${mid.at(-1).endTop}, ${end.top}, ${end.endTop}`);
+          if (J(slow.sel) !== J([ML[7].title])) v.push(`the selected card: ${J(slow.sel)} (want ${ML[7].title})`);
+          await shot("src-first");
+        }
+        // an answer that lands while the frame that first shows the cards is still being made
+        const tight = await fromEmpty("-a", { [MB]: { items: ML, delayMs: 700 }, [MW]: { items: WL, delayMs: 200 } }, 2200, "", 400);
+        console.log(`        in the first cards' frame: ${told(tight)}, moved ${J(tight.moved)}`);
+        if (tight.run?.length !== 2 || J(tight.run[0].ts) !== J(names(WL))) v.push(`MotionBgs lands in the first cards' frame: ${told(tight)} (want Moewalls' 60, then both) — proved nothing`);
+        // an answer that lands once the first cards are in the page, before any frame shows them: its line is held back until then.
+        // No card glides from a place it was never seen at
+        await js(`(() => { const f = window.fetch; window.fetch = async (u, o) => { const r = await f(u, o); if (!String(u).includes("/browse/many") || !r.body) return r;
+          const rd = r.body.getReader(), dec = new TextDecoder(), enc = new TextEncoder(), held = (l) => l.includes("/first/mw/") && !document.querySelector(".br-scroll .card:not(.skel-card):not([data-leaving]) [data-title]");
+          return new Response(new ReadableStream({ async start(c) { let s = ""; const waits = [];
+            for (;;) { const { value, done } = await rd.read(); if (done) break; s += dec.decode(value, { stream: true });
+              for (let i; (i = s.indexOf("\\n")) >= 0; s = s.slice(i + 1)) { const l = s.slice(0, i + 1);
+                if (held(l)) waits.push(new Promise((ok) => { const mo = new MutationObserver(() => { if (held(l)) return; mo.disconnect(); window.__heldAt = performance.now(); c.enqueue(enc.encode(l)); ok(); }); mo.observe(document.body, { childList: true, subtree: true }); }));
+                else c.enqueue(enc.encode(l)); } }
+            await Promise.all(waits); c.close(); } }), { status: r.status, headers: r.headers }); }; window.__fetch0 = f; window.__heldAt = 0; })(); true`);
+        // the line held back is its stream's last: the request's end comes before the paint too, and finds nothing owed. The
+        // second time Moewalls is past the 2 s hold as well, its row warning: it joins as a late one all the same
+        const inWindow = async (n, q, mb, mw, ms) => {
+          await js("window.__heldAt = 0; true");
+          const r = await fromEmpty(q, { [MB]: { items: ML, delayMs: mb }, [MW]: { items: WL, delayMs: mw } }, ms), k = r.run?.[0]?.shown ?? 0, held = await js("window.__heldAt");
+          console.log(`        before the first cards' frame, ${n}: ${told(r)}, moved ${J(r.moved)}, slid ${J(r.slid)}, warned ${J(r.warned)}`);
+          if (!held || !r.rows || J(r.run?.[0]?.ts) !== J(names(ML)) || k >= 60) { v.push(`${n}, held until the first cards are in the page: ${told(r)}, let go ${!!held}, ${r.rows} rows (want MotionBgs' 60 first) — proved nothing`); return r; }
+          const want = known([...names(ML).slice(0, k), ...byDate([...ML.slice(k), ...WL])]), end = r.run.at(-1).ts;
+          if (J(end) !== J(want)) v.push(`${n}: from card ${k - 1} on ${J(end.slice(k - 2, k + 6))}, ${end.length} cards (want ${J(want.slice(k - 2, k + 6))}, 119)`);
+          if (r.warned.length) v.push(`${n}: a row warns in ${r.warned.length} frames after its page came: ${J(r.warned.slice(0, 2))}`);
+          return r;
+        };
+        const unseen = await inWindow("Moewalls late", "-abc", 200, 300, 2200), unseenSlow = await inWindow("Moewalls slow", "-ab", 2500, 2250, 4200);
+        await js("window.fetch = window.__fetch0; window.__heldAt = 0; true");
+        for (const [n, r] of Object.entries({ both, slow, tight, unseen, unseenSlow })) if (r.slid.length) v.push(`${n}: ${r.slid.length} cards on screen glided from another place in the grid (${r.slid.slice(0, 4).join(" ")})`);
+        // every card of the first source has been on screen as the late one answers: its cards go below them at once
+        const few = ML.slice(0, 12), all = await fromEmpty("c", { [MB]: { items: few, delayMs: 200 }, [MW]: { items: WL, delayMs: 1500 } }, 2600), z0 = all.run?.at(-1);
+        console.log(`        all 12 seen, the other 1.5 s: ${told(all)}, moved ${J(all.moved)}`);
+        if (all.run?.[0]?.ts.length !== 12 || J(z0.ts) !== J(names([...few, ...WL])) || z0.t > 2100) v.push(`all of MotionBgs' 12 cards seen, Moewalls 1.5 s late: ${told(all)} (want its 60 below them as it answers)`);
+        for (const [t, x, was, now] of [...both.moved, ...slow.moved, ...tight.moved, ...unseen.moved, ...unseenSlow.moved, ...all.moved]) v.push(`${x}, a card that had been on screen, moved after ${t} ms: ${was} to ${now}`);
+        if (both.rolls + slow.rolls) v.push(`${both.rolls + slow.rolls} rolls begun on the rows' counts, which jump by 60 (want them counting up alone)`);
+        await js(`dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); true`);
+        const never = await fromEmpty("bc", { [MB]: { items: ML, delayMs: 200 }, [MW]: { items: WL, delayMs: 60000 } }, 2900), a = never.run?.[0], z = never.run?.at(-1), r = await rowOf(MW);
+        console.log(`        one never answers: ${told(never)}, its row ${r?.st}`);
+        if (!a || a.t > 1200 || J(z.ts) !== J(names(ML)) || !z.skel) v.push(`Moewalls never answers: ${told(never)} (want MotionBgs' 60 well before 2 s, placeholders under them)`);
+        if (r?.st !== "slow" || !r.warn) v.push(`Moewalls never answers: its row ${J(r)} (want its warning)`);
+      } finally { writeFix({ [MB]: MB_ITEMS, [MW]: MW_ITEMS }); await page(`const i = m.q(".topbar .tsearch input.search"); if (i?.value) { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(i, ""); i.dispatchEvent(new Event("input", { bubbles: true })); }`); await sleep(400); await fold(); await srcDone(); }
+      return v;
+    });
+
+    // src:fail — a failing source: the others' cards show, its row warns with the reason and its click asks it again;
+    // a Refresh every source fails keeps the cards (the rows warn); a search every source fails: the grid says which and
+    // Try again, the old cards never posing as its answer
+    await cell("src:fail", async () => {
+      const v = [];
+      try {
+        await srcSetup({ [MB]: MB_ITEMS, [MW]: { error: "the site is down" } }, [MB, MW]);
+        await pickMerged("Newest");
+        await refresh();
+        const shown = await titlesAre(MB_ITEMS.map((x) => x.title), 4000);
+        const r1 = await until(async () => { const r = await rowOf(MW); return r?.st === "error" ? r : null; }, 4000) ?? await rowOf(MW);
+        console.log(`        failing: ${J(await brTitles())}, Moewalls' row ${J(r1)}`);
+        if (!shown) v.push(`MotionBgs' cards beside a failing Moewalls: ${J(await brTitles())}`);
+        if (r1?.st !== "error" || !/the site is down/.test(r1?.warn ?? "")) v.push(`the failing Moewalls' row ${J(r1)} (want its warning with the reason)`);
+        await sleep(600); await shot("src-fail"); // the glide and the fades over
+        writeFix({ [MB]: MB_ITEMS, [MW]: MW_ITEMS });
+        await page(`m.col().querySelector('[data-wf-source="Moewalls"] button[data-wf-src-warn]')?.click();`);
+        if (!(await titlesAre(NEWEST, 5000))) v.push(`the warning's click: ${J(await brTitles())} (want Moewalls' cards after MotionBgs')`);
+        if ((await rowOf(MW))?.warn) v.push("the warning stays after Moewalls answered");
+        // a Refresh every source fails: the cards stay, both rows say why
+        writeFix({ [MB]: { error: "down" }, [MW]: { error: "down" } });
+        await refresh();
+        const both = await until(async () => { const r = [await rowOf(MB), await rowOf(MW)]; return r.every((x) => x?.st === "error" && /down/.test(x.warn ?? "")) ? r : null; }, 5000);
+        await sleep(400);
+        const kept = await brTitles(), said = await page(`const n = document.querySelector("[data-grid-msg]:not(.out)"); return n && [n.dataset.gridMsg, n.querySelector("span").textContent];`);
+        console.log(`        a Refresh every source fails: ${kept.length} cards, both rows warn ${!!both}, the grid says ${J(said)}`);
+        if (!both) v.push(`a Refresh every source fails: rows ${J([await rowOf(MB), await rowOf(MW)])} (want both warning)`);
+        if (J(kept) !== J(NEWEST)) v.push(`a Refresh every source fails: ${J(kept)} (want the cards kept, ${J(NEWEST)})`);
+        if (said?.[0] !== "end" || !/^Couldn't reach (MotionBgs, Moewalls|Moewalls, MotionBgs)\.$/.test(said[1])) v.push(`a Refresh every source fails: the grid says ${J(said)} (want why on the strip under the kept cards)`);
+        // a search every source fails: one note naming them, Try again asks them again (every title has an "m")
+        await page(`const i = m.q(".topbar .tsearch input.search"); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(i, "m"); i.dispatchEvent(new Event("input", { bubbles: true }));`);
+        const note = await until(() => page(`const n = document.querySelector('[data-grid-msg="alone"]:not(.out)'); return n?.checkVisibility() ? n.textContent : null;`), 5000);
+        const old = await brTitles();
+        console.log(`        a search every source fails: ${J(note)}, ${old.length} cards`);
+        if (old.length) v.push(`a search every source fails still shows ${J(old)}`);
+        if (!note || !/Couldn't reach (MotionBgs, Moewalls|Moewalls, MotionBgs)\./.test(note) || !/Try again/.test(note)) v.push(`a search every source fails: ${J(note)} (want "Couldn't reach MotionBgs, Moewalls." and Try again)`);
+        writeFix({ [MB]: MB_ITEMS, [MW]: MW_ITEMS });
+        await page(`document.querySelector('[data-grid-msg="alone"] [data-retry]')?.click();`);
+        if (!(await titlesAre(NEWEST, 5000))) v.push(`Try again: ${J(await brTitles())}`);
+      } finally { await fold(); await srcDone(); }
+      return v;
+    });
+
+    // src:mark — the filter button's warning mark while the rows can't be seen (the panel closed, or the Sources group folded):
+    // a source failed or late, in its row's own words; none while the panel shows the row, once the source answers, or
+    // unticked; the bar's boxes never move for it
+    await cell("src:mark", async () => {
+      const v = [], FAIL = { [MB]: MB_ITEMS, [MW]: { error: "the site is down" } }, OK = { [MB]: MB_ITEMS, [MW]: MW_ITEMS };
+      const MARK = ".topbar [data-wf-toggle] [data-wf-warn]";
+      const look = () => page(`const t = m.tog(), w = t.querySelector("[data-wf-warn]:not(.out)"), s = m.q("[data-sortsplit] .ss-sort"), box = (e) => { if (!e) return null; const b = e.getBoundingClientRect(); return [b.x, b.y, b.width, b.height].map((x) => +x.toFixed(2)); };
+        const mb = w && box(w.querySelector("svg")), hits = (e) => { if (!e || !mb) return null; const b = box(e); return mb[0] < b[0] + b[2] && b[0] < mb[0] + mb[2] && mb[1] < b[1] + b[3] && b[1] < mb[1] + mb[3]; };
+        const c = t.querySelector("[data-wf-count]");
+        return { mark: !!w, open: t.getAttribute("aria-expanded"), label: t.getAttribute("aria-label"), title: t.getAttribute("title"), n: c?.textContent ?? null,
+          box: box(t), sort: box(s), color: w && getComputedStyle(w).color, onGlyph: hits(t.querySelector(":scope > svg")), onCount: hits(c), cut: !!mb && (mb[0] < 0 || mb[1] < 0) };`);
+      const marked = (want, ms = 5000) => until(async () => { const l = await look(); return l.mark === want ? l : null; }, ms);
+      // the rows' own words, less the part about their click
+      const said = async () => (await srcRowsOf()).map((r) => r.warn).filter(Boolean).map((w) => w.replace(" Click to try again.", "")).join(" ");
+      const check = (who, l, base, name, words) => {
+        if (!l?.mark) { v.push(`${who}: no mark on the filter button`); return; }
+        if (!words) v.push(`${who}: no row warns — proved nothing`);
+        if (l.label !== `${name}. ${words}` || l.title !== l.label) v.push(`${who}: the name ${J(l.label)}, the tooltip ${J(l.title)} (want both ${J(`${name}. ${words}`)})`);
+        if (J([l.box, l.sort]) !== J([base.box, base.sort])) v.push(`${who}: the button and the sort ${J([base.box, base.sort])} → ${J([l.box, l.sort])}`);
+        if (l.onGlyph || l.onCount || l.cut) v.push(`${who}: the mark covers the glyph ${l.onGlyph}, the count ${l.onCount}, or leaves the window ${l.cut}`);
+      };
+      try {
+        await srcSetup(OK, [MB, MW]);
+        await pickMerged("Newest");
+        if (!(await titlesAre(NEWEST, 5000))) return [`the merge shows ${J(await brTitles())} — proved nothing`];
+        await page(`await m.open(false);`); await sleep(300);
+        const base = await look();
+        if (base.mark || base.title || base.label !== "Filters") v.push(`every source fine: ${J(base)} (want no mark and the plain name)`);
+        // Moewalls fails with the column closed
+        writeFix(FAIL);
+        let sm = js(MO.SAMPLE({ w: MARK }, 2500)); await sleep(40); await refresh();
+        const inFr = (await sm).w, one = await marked(true);
+        await sleep(300); await shot("src-mark");
+        if (one && !inFr.some((f) => f[1] > 0.05 && f[1] < 0.95)) v.push(`the mark popped in: ${MO.brief(inFr)}`);
+        const amber = await page(`const e = document.createElement("i"); e.style.color = "var(--warn)"; document.body.append(e); const c = getComputedStyle(e).color; e.remove(); return c;`);
+        if (one && one.color !== amber) v.push(`the mark's colour ${one.color} (want the theme's warning ${amber})`);
+        // open: the row says it, the button doesn't
+        await page(`await m.open(true);`); await sleep(300);
+        const words = await said(), shown = await look();
+        console.log(`        failed: ${J(one)} | row ${J(words)}`);
+        check("Moewalls failed", one, base, "Filters", words);
+        if (!/Moewalls/.test(words) || !/the site is down/.test(words)) v.push(`the row's words ${J(words)} (want the source and its reason)`);
+        if (shown.mark || shown.title || shown.label !== "Filters") v.push(`the column open: ${J(shown)} (want no mark)`);
+        // open with the Sources group folded: no row to say it; the button still closes and opens the panel
+        await page(`m.head("sources").click(); await m.sleep(400);`);
+        const folded = await look();
+        await shot("src-mark-folded");
+        check("the Sources group folded", folded, base, "Filters", words);
+        if (folded.open !== "true") v.push(`the Sources group folded: the panel's aria-expanded ${folded.open} (want it open)`);
+        const clicks = [];
+        for (let i = 0; i < 2; i++) { await page(`m.tog().click(); await m.sleep(450); await m.settled();`); clicks.push(await page(`return [m.isOpen(), !!m.col(), !!m.tog().querySelector("[data-wf-warn]:not(.out)")];`)); }
+        if (J(clicks) !== J([[false, false, true], [true, true, true]])) v.push(`the marked button's clicks: open, panel, mark ${J(clicks)} (want it closed, then open, marked both times)`);
+        await page(`m.head("sources").click(); await m.sleep(400);`);
+        const unfolded = await look();
+        if (unfolded.mark || unfolded.title) v.push(`the Sources group unfolded: ${J(unfolded)} (want no mark)`);
+        // it answers again
+        await page(`await m.open(false);`);
+        if (!(await marked(true, 1500))) v.push("the column closed again: no mark");
+        writeFix(OK);
+        sm = js(MO.SAMPLE({ w: MARK }, 2500)); await sleep(40); await refresh();
+        const outFr = (await sm).w, well = await marked(false);
+        if (!well || well.title || well.label !== "Filters" || !(await titlesAre(NEWEST, 5000))) v.push(`Moewalls answered: ${J(await look())} (want the mark gone)`);
+        if (one && !outFr.some((f) => f[1] > 0.05 && f[1] < 0.95)) v.push(`the mark popped out: ${MO.brief(outFr)}`);
+        // late: past the hold
+        writeFix({ [MB]: MB_ITEMS, [MW]: { items: MW_ITEMS, delayMs: 5000 } }); await refresh();
+        const late = await marked(true, 4000);
+        check("Moewalls late", late, base, "Filters", "Still waiting for Moewalls. Its wallpapers join when they come.");
+        if (!(await marked(false, 6000))) v.push("Moewalls' late cards came and the mark stayed");
+        // unticked while it fails
+        writeFix(FAIL); await refresh(); await marked(true);
+        await setTicks([MB]); await page(`await m.open(false);`); await sleep(500);
+        if ((await look()).mark) v.push("Moewalls unticked: the mark stayed");
+        // beside a filter's count: a Workshop tag, the Workshop ticked too
+        writeFix(OK); await setTicks([MB, MW, wsName]);
+        await page(`m.seg("Anime", "inc").click(); await m.sleep(500); await m.open(false); await m.sleep(300);`);
+        const counted = await look();
+        writeFix(FAIL); await refresh();
+        const both = await until(async () => { const l = await look(); return /the site is down/.test(l.label) ? l : null; }, 5000);
+        const t0 = (await http("GET", "/settings")).json?.theme, themes = ((await http("GET", "/themes")).json ?? []).map((t) => t.name);
+        const lightT = themes.find((t) => /latte/i.test(t)), dark = t0 && t0 !== lightT ? t0 : themes.find((t) => t !== lightT);
+        try {
+          for (const t of [dark, lightT]) {
+            if (!t) { v.push(`themes ${J(themes)} — no dark or no light one to shoot in`); continue; }
+            await pickTheme(t);
+            const l = await look(), th = await page(`const e = document.createElement("i"); e.style.color = "var(--warn)"; document.body.append(e); const c = getComputedStyle(e).color; e.remove(); return [document.documentElement.classList.contains("theme-light"), c];`);
+            console.log(`        ${t}: light ${th[0]}, the mark ${l.color}`);
+            if (th[0] !== (t === lightT)) v.push(`${t} picked: the page's theme is ${th[0] ? "light" : "dark"} — proved nothing`);
+            if (!l.mark || l.n !== "1" || l.color !== th[1]) v.push(`${t}: ${J(l)} (want the mark in ${th[1]} beside the count)`);
+            await shot(`src-mark-count-${t.replace(/\W+/g, "-").toLowerCase()}`);
+          }
+        } finally { await pickTheme(t0 ?? dark); }
+        await page(`await m.open(true);`);
+        const all = await said();
+        console.log(`        with a filter on: ${J(both)} | rows ${J(all)}`);
+        if (counted.n !== "1") v.push(`one tag on: the count reads ${J(counted.n)} — proved nothing`);
+        check("with a filter on", both, counted, "Filters, 1 on", all);
+        await page(`m.seg("Anime", "off")?.click(); await m.sleep(300);`);
+        await setTicks([MB, MW]);
+        // the drawer's width: closed it marks, open it doesn't
+        await resize(800, 700); await refresh();
+        if (!(await marked(true))) v.push("800 px, the drawer closed: no mark");
+        await page(`await m.open(true);`);
+        if ((await look()).mark) v.push("800 px, the drawer open: the mark stayed");
+        await page(`await m.open(false);`); await resize(1400, 900);
+        // motion off: it fades in and out where it is
+        writeFix(OK); await refresh(); await motionTo(false);
+        await page(`await m.open(false);`); await titlesAre(NEWEST, 5000); await sleep(300);
+        writeFix(FAIL); sm = js(MO.SAMPLE({ w: MARK }, 4500)); await sleep(40); await refresh();
+        await sleep(2000); writeFix(OK); await refresh();
+        const off = (await sm).w;
+        console.log(`        motion off: ${MO.brief(off)}`);
+        v.push(...MO.judge("motion off, the mark", off, { appear: true, leave: true }));
+      } finally { await resize(1400, 900); await motionTo(true); await page(`const h = m.head("sources"); if (h?.getAttribute("aria-expanded") === "false") h.click(); m.seg("Anime", "off")?.click(); await m.sleep(200);`); await srcDone(); }
+      return v;
+    });
+
+    // text:srcCount — the number (components/EaseNumber.tsx) and the spinner share one place (SourcesSection.tsx): frames of
+    // the number's box, its own opacity and the spinner's through a Refresh whose page takes 600 ms and holds one card fewer
+    await cell("text:srcCount", async () => {
+      const v = [];
+      try {
+        for (const motion of [true, false]) {
+          const m = motion ? "on" : "off";
+          await srcSetup({ [MB]: MB_ITEMS, [MW]: MW_ITEMS }, [MB, MW]);
+          await motionTo(motion);
+          await pickMerged("Newest");
+          if (!(await titlesAre(NEWEST, 5000))) return [...v, `motion ${m}: ${J(await brTitles())} — proved nothing`];
+          if ((await js(`document.documentElement.classList.contains("no-motion")`)) === motion) return [...v, ":root.no-motion doesn't follow the setting — proved nothing"];
+          await page(`await m.ensure();`); await sleep(600);
+          // MotionBgs' page 2 lands about 400 ms after Moewalls' page 1: its count never reads 0 between
+          writeFix({ [MB]: { items: MB_ITEMS, delayMs: 500 }, [MW]: { items: MW_ITEMS.slice(0, 2), delayMs: 600 } });
+          const ROW = `.wf-col:not(.closing) [data-wf-source="${MW}"]`;
+          const num = js(MO.SWAP_SAMPLE(`${ROW} .wf-src-num`, 2200));
+          const box = js(`new Promise((res) => { const out = [], t0 = performance.now(); const f = () => { const r = document.querySelector(${J(ROW)});
+            const o = (s) => { const e = r?.querySelector(s); return e ? +(+getComputedStyle(e).opacity).toFixed(3) : null; };
+            out.push([o(".wf-src-num"), o(".wf-src-spin")]); if (performance.now() - t0 < 2200) requestAnimationFrame(f); else res(out); }; requestAnimationFrame(f); })`);
+          await sleep(120); await refresh();
+          const [fr, op] = await Promise.all([num, box]);
+          const mid = (i) => op.filter((x) => x[i] != null && x[i] > 0.04 && x[i] < 0.96).length;
+          console.log(`        ${m}: ${fr.map((x) => x[1]).filter((x, i, a) => x !== a[i - 1]).join(" > ")}; in-between frames: number ${mid(0)}, spinner ${mid(1)}`);
+          if (!op.some((x) => x[1] > 0.96)) v.push(`motion ${m}: the spinner never showed — proved nothing`);
+          if (mid(0) < 4) v.push(`motion ${m}: the number popped out or in under the spinner (${mid(0)} in-between frames)`);
+          if (mid(1) < 4) v.push(`motion ${m}: the spinner popped in or out (${mid(1)} in-between frames)`);
+          v.push(...MO.judgeSwap(`motion ${m}: the count`, fr, "3", "2", { motion, morph: false }));
+        }
+      } finally { await motionTo(true); await srcDone(); }
+      return v;
+    });
+
+    // src:only — a click on a source's name shows only it (the other ticks kept aside); the same click brings them back
+    await cell("src:only", async () => {
+      const v = [];
+      try {
+        await srcSetup({ [MB]: MB_ITEMS, [MW]: MW_ITEMS }, [MB, MW]);
+        await pickMerged("Newest");
+        if (!(await titlesAre(NEWEST, 5000))) return [`both sources: ${J(await brTitles())} — proved nothing`];
+        await nameClick(MW);
+        const alone = await titlesAre(MW_ITEMS.map((x) => x.title), 4000);
+        const r = await srcRowsOf();
+        if (!alone) v.push(`Moewalls' name: ${J(await brTitles())} (want only its cards)`);
+        if (!r.find((x) => x.name === MW)?.on || r.find((x) => x.name === MB)?.on) v.push(`Moewalls' name: ticks ${J(r.map((x) => [x.name, x.on]))} (want Moewalls alone)`);
+        await nameClick(MW);
+        if (!(await titlesAre(NEWEST, 5000))) v.push(`the same click again: ${J(await brTitles())} (want both sources back)`);
+        const r2 = await srcRowsOf();
+        if (![MB, MW].every((n) => r2.find((x) => x.name === n)?.on)) v.push(`the same click again: ticks ${J(r2.map((x) => [x.name, x.on]))}`);
+      } finally { await srcDone(); }
+      return v;
+    });
+
+    // src:wsMode — one of the Workshop's own views (Yours → In my library ✓) shows the Workshop alone: the other rows dim with
+    // the reason in their tooltip and keep their ticks; off, the merge is back
+    await cell("src:wsMode", async () => {
+      const v = [];
+      try {
+        await srcSetup({ [MB]: MB_ITEMS }, [MB, wsName]);
+        if (!(await until(async () => (await brTitles()).includes("mb-1"), 5000))) return [`MotionBgs beside the Workshop: ${J(await brTitles())} — proved nothing`];
+        await page(`m.seg("@library", "inc")?.click(); await m.sleep(600);`);
+        const r = await until(async () => { const x = await rowOf(MB); return x?.off ? x : null; }, 3000) ?? await rowOf(MB);
+        const t = await brTitles();
+        console.log(`        In my library ✓: MotionBgs' row ${J(r)}, ${J(t)}`);
+        if (!r?.off || !r.on || !/In my library shows only the Workshop/.test(r.why ?? "")) v.push(`MotionBgs' row ${J(r)} (want dimmed, its tick kept, the reason in its tooltip)`);
+        if (t.some((x) => x.startsWith("mb-"))) v.push(`MotionBgs' cards beside the Workshop's set: ${J(t)}`);
+        if ((await rowOf(wsName))?.off) v.push("the Workshop's own row dimmed");
+        await shot("src-wsmode");
+        await page(`m.seg("@library", "off")?.click(); await m.sleep(600);`);
+        if (!(await until(async () => (await brTitles()).includes("mb-1"), 5000))) v.push(`In my library off: ${J(await brTitles())} (want MotionBgs back)`);
+        if ((await rowOf(MB))?.off) v.push("MotionBgs' row stays dimmed");
+      } finally { await page(`m.seg("@library", "off")?.click();`); await srcDone(); }
+      return v;
+    });
+
+    // src:sections — a ticked source with filters of its own has a section titled with it, after the Sources section; it joins
+    // and leaves with its tick (usePresence: in-between frames), and its rows filter only its cards
+    await cell("src:sections", async () => {
+      const v = [];
+      try {
+        await srcSetup({ [MB]: MB_ITEMS }, [MB]);
+        const secs = () => page(`return [...m.col().querySelectorAll("[data-wf-src-sec]")].map((s) => [s.dataset.wfSrcSec, s.querySelector(".wf-src-title")?.textContent ?? null, s.hasAttribute("data-leaving")]);`);
+        if ((await secs()).length) v.push(`a section with MotionBgs alone: ${J(await secs())}`);
+        const SEC = `.wf-col:not(.closing) [data-wf-src-sec="workshop"]`;
+        let sm = js(MO.SAMPLE({ sec: SEC }, 700)); await sleep(40);
+        await setTicks([MB, wsName]);
+        const join = (await sm).sec;
+        const s1 = await secs();
+        console.log(`        the Workshop ticked: ${J(s1)}`);
+        if (J(s1) !== J([["workshop", wsName, false]])) v.push(`the Workshop ticked: sections ${J(s1)} (want one, titled ${J(wsName)})`);
+        const mid = (fr) => fr.filter((f) => f[1] != null && f[1] > 0.05 && f[1] < 0.95).length;
+        if (!mid(join)) v.push(`the Workshop's section popped in (no in-between frame: ${J(join.slice(0, 6))})`);
+        // bg-live: the section's title sits loose over the wallpaper, with the drop-shadow
+        await js(`document.documentElement.classList.add("bg-live"); true`); await sleep(100);
+        const tf = await page(`return getComputedStyle(m.col().querySelector("[data-wf-src-sec] .wf-src-title")).filter;`);
+        await js(`document.documentElement.classList.remove("bg-live"); true`);
+        if (!/drop-shadow/.test(tf ?? "")) v.push(`bg-live: the section title's filter ${J(tf)} (want the drop-shadow)`);
+        await until(async () => (await brTitles()).includes("mb-1"), 5000);
+        const n0 = (await brTitles()).filter((x) => x.startsWith("mb-")).length;
+        // MotionBgs would answer other cards now: a Workshop tag must not ask it again (only the Workshop's list changes)
+        writeFix({ [MB]: fixItems("mbx", 20) });
+        await page(`m.seg("Anime", "inc")?.click(); await m.sleep(1200);`);
+        const t1 = await brTitles(), n1 = t1.filter((x) => x.startsWith("mb-")).length;
+        if (!n0 || n1 !== n0) v.push(`the Workshop's Anime took MotionBgs' cards from ${n0} to ${n1} (its rows filter only its cards)`);
+        if (t1.some((x) => x.startsWith("mbx-"))) v.push(`the Workshop's Anime asked MotionBgs again: ${J(t1)}`);
+        writeFix({ [MB]: MB_ITEMS });
+        await page(`m.seg("Anime", "off")?.click(); await m.sleep(500);`);
+        sm = js(MO.SAMPLE({ sec: SEC }, 700)); await sleep(40);
+        await setTicks([MB]);
+        const leave = (await sm).sec;
+        if (!mid(leave)) v.push(`the Workshop's section popped out (no in-between frame)`);
+        if ((await secs()).length) v.push(`unticked, its section stays: ${J(await secs())}`);
+      } finally { await srcDone(); }
+      return v;
+    });
+
+    // src:join — a source switched on in Settings joins the Sources section ticked, one switched off leaves it: in-between
+    // frames with motion on, a fade in place with motion off
+    await cell("src:join", async () => {
+      const v = [];
+      const ROW = `.wf-col:not(.closing) [data-wf-source="${MW}"]`;
+      try {
+        await srcSetup({ [MB]: MB_ITEMS, [MW]: MW_ITEMS }, [MB]);
+        for (const motion of [true, false]) {
+          const what = motion ? "motion on" : "motion off";
+          await motionTo(motion);
+          if (await js(`document.documentElement.classList.contains("no-motion")`) !== !motion) v.push(`${what}: the page's no-motion class doesn't follow — proved nothing`);
+          let sm = js(MO.SAMPLE({ row: ROW }, 900)); await sleep(40);
+          await setSettings({ sourcesOn: { [MW]: false } });
+          const leave = (await sm).row;
+          if ((await srcRowsOf()).some((r) => r.name === MW)) v.push(`${what}: Moewalls switched off, its row stays`);
+          sm = js(MO.SAMPLE({ row: ROW }, 900)); await sleep(40);
+          await setSettings({ sourcesOn: {} });
+          const join = (await sm).row;
+          const r = await until(async () => { const x = await rowOf(MW); return x?.on ? x : null; }, 3000) ?? await rowOf(MW);
+          if (!r?.on) v.push(`${what}: Moewalls switched on: its row ${J(r)} (want it back, ticked)`);
+          if (motion) {
+            v.push(...MO.judge(`${what}: the row's leave`, leave, { leave: true, still: false, maxMs: 700 }), ...MO.judge(`${what}: the row's join`, join, { appear: true, still: false, maxMs: 700 }));
+          } else v.push(...MO.judge(`${what}: the row's leave`, leave, { leave: true }), ...MO.judge(`${what}: the row's join`, join, { appear: true }));
+          await setTicks([MB]);
+        }
+      } finally { await motionTo(true); await srcDone(); }
+      return v;
+    });
+
+    // src:empty — no source ticked: the grid says so with Tick all, which ticks every row
+    await cell("src:empty", async () => {
+      const v = [];
+      try {
+        await setSettings({ sourcesOn: { Desktophut: false } }); // Tick all leaves it unticked
+        await srcSetup({ [MB]: MB_ITEMS, [MW]: MW_ITEMS }, []);
+        const note = await until(() => page(`const n = document.querySelector('[data-wf-none="browse-noneTicked"]'); return n?.checkVisibility() ? n.textContent : null;`), 3000);
+        if (!note || !/No source ticked/.test(note) || !/Tick all/.test(note)) v.push(`none ticked: ${J(note)} (want "No source ticked…" and Tick all)`);
+        if ((await brTitles()).length) v.push(`cards with no source ticked: ${J(await brTitles())}`);
+        await asksWatch();
+        await page(`document.querySelector('[data-wf-none="browse-noneTicked"] button')?.click(); await m.sleep(500);`);
+        const rows = await srcRowsOf();
+        if (!rows.length || !rows.every((r) => r.on)) v.push(`Tick all: ${J(rows.map((r) => [r.name, r.on]))}`);
+        if (!(await until(async () => (await brTitles()).includes("mb-1"), 5000))) v.push(`Tick all: no cards (${J(await brTitles())})`);
+        // each source asked once, all in one request (one answered in the last minutes shows its kept list, not asked)
+        const first = (await asksEnd()).map((r) => r.filter((a) => a.endsWith(":1"))).filter((r) => r.length), ticked = await js(`JSON.parse(localStorage.getItem("liascape.browseOn") ?? "[]")`);
+        console.log(`        Tick all: first pages asked ${J(first)}, ticked ${J(ticked)}`);
+        if (first.flat().length < 2) v.push(`Tick all asked ${first.flat().length} first page(s) (want ≥ 2) — proved nothing`);
+        if (first.length > 1) v.push(`Tick all asked the sources' first pages in ${first.length} requests: ${J(first)} (want one)`);
+        if (rows.some((r) => r.name === "Desktophut") || ticked.includes("Desktophut")) v.push(`Tick all ticked Desktophut, switched off in Settings: ${J(ticked)}`);
+      } finally { await srcDone(); }
+      return v;
+    });
+
+    // src:rows — the Sources section's look: first in Browse's column, a row per source in Settings' order, the themed
+    // checkbox, the count on the right of a ticked row only, the filter rows' rhythm; bg-live: the words carry the drop-shadow.
+    // Shots src-rows*.png
+    await cell("src:rows", async () => {
+      const v = [];
+      try {
+        await srcSetup({ [MB]: MB_ITEMS, [MW]: MW_ITEMS }, [MB, MW]);
+        await titlesAre(NEWEST, 5000).then((ok) => ok || titlesAre([...NEWEST].sort(), 1));
+        const want = (await http("GET", "/sources")).json.filter((s) => s.available).map((s) => s.name);
+        const r = await page(`const c = m.col(), g = c.querySelector("[data-wf-group]"), rows = [...c.querySelectorAll("[data-wf-source]")];
+          const tag = c.querySelector(".wf-row");
+          return { first: g?.dataset.wfGroup, head: g?.querySelector(".wf-head-btn")?.textContent.trim(), names: rows.map((x) => x.dataset.wfSource),
+            themed: rows.every((x) => getComputedStyle(x.querySelector(".ck input[type=checkbox]")).appearance === "none"),
+            counts: rows.map((x) => [x.dataset.wfSource, x.querySelector(".wf-src-n")?.textContent.trim() ?? null]),
+            h: rows.map((x) => Math.round(x.getBoundingClientRect().height)), tagH: tag ? Math.round(tag.getBoundingClientRect().height) : null,
+            nRight: rows.filter((x) => x.querySelector(".wf-src-n")).every((x) => Math.abs(x.querySelector(".wf-src-n").getBoundingClientRect().right - (x.getBoundingClientRect().right - parseFloat(getComputedStyle(x).paddingRight))) < 1.5) };`);
+        console.log(`        ${J(r)}`);
+        if (r.first !== "sources" || r.head !== "Sources") v.push(`the column's first group ${J(r.first)} "${r.head}" (want Sources)`);
+        if (J(r.names) !== J(want)) v.push(`rows ${J(r.names)} (want Settings' order ${J(want)})`);
+        if (!r.themed) v.push("a row's checkbox isn't the themed one");
+        for (const [n, c] of r.counts) { const on = n === MB || n === MW; if (on ? c !== "3" : c != null) v.push(`${n}: count ${J(c)} (want ${on ? "3" : "none: unticked"})`); }
+        if (r.tagH && r.h.some((h) => Math.abs(h - r.tagH) > 2)) v.push(`row heights ${J(r.h)} (want the filter rows' ${r.tagH})`);
+        if (!r.nRight) v.push("a count isn't at its row's right end");
+        const box = await page(`const b = m.grp("sources").getBoundingClientRect(); return { x: Math.round(b.x), y: Math.round(b.y), width: Math.round(b.width), height: Math.round(b.height) };`);
+        const shotBox = async (name) => { const img = await win.webContents.capturePage(box); fs.writeFileSync(path.join(OUT, `wf-${name}.png`), img.toPNG()); };
+        await shotBox("src-rows");
+        await js(`document.documentElement.classList.add("no-glow"); true`); await sleep(200); await shotBox("src-rows-noglow");
+        await js(`document.documentElement.classList.remove("no-glow"); document.documentElement.classList.add("bg-live"); true`); await sleep(200);
+        // the Sources group takes the groups' own fill over the wallpaper (its words sit on it, as the tag rows' do)
+        const f = await page(`return [getComputedStyle(m.grp("sources")).backgroundColor, getComputedStyle(m.grp("age") ?? m.grp("shared") ?? m.grp("sources")).backgroundColor];`);
+        if (/rgba\(0, 0, 0, 0\)|transparent/.test(f[0])) v.push(`bg-live: the Sources group has no fill (${f[0]})`);
+        await shotBox("src-rows-bglive");
+        await js(`document.documentElement.classList.remove("bg-live"); true`);
+      } finally { await srcDone(); }
       return v;
     });
   } catch (e) {

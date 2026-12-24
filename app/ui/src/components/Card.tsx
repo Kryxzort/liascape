@@ -17,11 +17,14 @@ import { useCardHover } from "./cardHover";
 // card's trash sits) → download & apply; middle-click → open the source page/location.
 // COOL: animated preview is a *layered* element kept mounted (opacity-toggled), not a src swap.
 export const Card = memo(function Card({
-  w, playing, selected, focused, inLibrary, progress, gifOnHover, gifIdle, onClick, onContext, onMiddle, onCancel, onDownload,
+  w, playing, selected, focused, inLibrary, progress, gifOnHover, gifIdle, badge, badgeOn = false, onClick, onContext, onMiddle, onCancel, onDownload,
 }: {
   w: Wallpaper; playing: boolean; selected: boolean; focused: boolean; inLibrary: boolean; progress: number | undefined;
   // Settings → "On hover" / "Not hovered" reach the gif before the still image (Browse.tsx)
   gifOnHover: boolean; gifIdle: boolean;
+  // the source it came from (Browse.tsx sourceName), shown while the grid merges more than one (`badgeOn`): kept mounted, so
+  // it fades in and out with the view instead of popping
+  badge?: string; badgeOn?: boolean;
   onClick: (e: React.MouseEvent, w: Wallpaper) => void;
   onContext: (w: Wallpaper) => void; onMiddle: (w: Wallpaper) => void; onCancel: (w: Wallpaper) => void; onDownload: (w: Wallpaper) => void;
 }) {
@@ -66,7 +69,7 @@ export const Card = memo(function Card({
   const failKey = failKeyOf(w);
   const failed = useStore((s) => s.downloadFailed[failKey]);
   // PERF: a removed <img> keeps loading (Chromium holds it alive until it's done); dropping its src aborts the request, so a
-  // dropped list's thumbnails stop holding the backend's connections (store setSource). Guard: matrix browse:switchSource.
+  // dropped list's thumbnails stop holding the backend's connections (store reload). Guard: matrix browse:switchSource.
   useEffect(() => {
     const wrap = wrapRef.current;
     return () => { for (const i of wrap?.querySelectorAll("img") ?? []) if (!i.complete) i.removeAttribute("src"); };
@@ -91,6 +94,9 @@ export const Card = memo(function Card({
         <TypeIcon scene={w.isScene} preset={w.isPreset} />
         {/* already downloaded (the library holds it — Browse.tsx libraryKeys); top-right, the type icon's opposite corner */}
         {inLibrary && !failed && <span className="badge inlib ico" data-in-library><Check size={11} strokeWidth={3} />In library</span>}
+        {/* the source it came from, while the grid merges several: the In library chip's look, under it in the same corner (the
+            bottom is the title's and the download button's); a failure over the picture hides it too. Guard: probe-filters src:merge */}
+        {badge && <span className={`badge src${badgeOn && !failed ? "" : " off"}`} data-src-badge={badge} aria-hidden={!badgeOn || !!failed || undefined}>{badge}</span>}
         {/* hover download button (bottom-right, the Library card's trash spot): a solid accent arrow on a dark round chip (index.css
             `.dl-btn` — a hollow outline gets lost on bright thumbnails). A click on the card opens the sidebar. */}
         {/* not on a card the library already has: it would only apply the library's copy — double-click / Enter / the sidebar's Apply do that */}

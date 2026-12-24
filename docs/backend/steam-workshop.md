@@ -21,6 +21,12 @@ Steam honours the child filter there (measured: a scene with 29 Workshop presets
 each naming it in its children), and `GetDetails` `includechildren` names a preset's base. Browse has no other route
 for the list: lists never use the page fallback and no Browse query runs signed in.
 
+## Browse during a cooldown
+
+A cooldown comes from steamcommunity.com's web servers and holds only the reads of those (`SteamGate.SendAsync`). The
+client protocol is another service, not under that limit, so Browse goes on asking it first during a cooldown, on
+purpose: Browse keeps working while the web is limited. Only its page fallback is refused.
+
 ## Test stand-ins for Steam
 
 - `LIASCAPE_STEAM_CM_SERVER=<loopback ip:port>` points every `SteamClient` at a stand-in CM (`scripts/test-backend-stop.sh`'s

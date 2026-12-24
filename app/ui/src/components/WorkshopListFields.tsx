@@ -73,7 +73,7 @@ function ListField({ kind, label, placeholder, lead, resolve }: {
   // the store's list changed under it)
   const seq = useRef(0);
   const asking = useRef<string | null>(null); // the text being resolved: its blur after Enter asks nothing again
-  // a list opened from elsewhere (a sidebar row, another field, the source pill) replaces what was being typed, and rings the
+  // a list opened from elsewhere (a sidebar row, another field, the Workshop's name in Sources) replaces what was being typed, and rings the
   // field once (its key: a fresh ring per fill)
   const key = keyOf(list);
   const anyKey = useStore((s) => keyOf(s.wsList)); // the Workshop's list, whichever field it belongs to

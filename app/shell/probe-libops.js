@@ -76,6 +76,7 @@ const MO = require("./motion-off");
 const E = process.env;
 const U = E.LIASCAPE_URL;
 const { withToken, authHeaders } = require("./api-auth"); // the backend's API token (.claude/rules/backend/api.md § Security)
+const BS = require("./browse-source"); // the /browse/many shim over this probe's /browse stubs
 const OUT = E.LIASCAPE_OUT;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 app.setPath("userData", path.join(OUT, "electron-user-data"));
@@ -251,7 +252,7 @@ const browsePage = async (says = {}, query = "") => {
   for (let i = 0; i < 100 && !(await js(`return !!document.querySelector(".tab") && !!window.liascapeDbg`)); i++) await sleep(100);
   await js(`[...document.querySelectorAll(".tab")].find((t) => t.textContent.trim() === "Browse")?.click(); return true`);
   const ws = ((await http("GET", "/sources")).json ?? []).find((x) => x.supportsTagFilter)?.name;
-  await waitFor(() => js(`const p = [...document.querySelectorAll(".pill")].find((x) => x.textContent.trim() === ${JSON.stringify(ws)}); if (!p) return false; if (!p.classList.contains("active")) p.click(); return p.classList.contains("active")`), 4000, 100);
+  await js(`return await ${BS.only(JSON.stringify(ws))}`);
 };
 const cardOf = (id) => `document.querySelector('[data-morph-id$="?id=${id}"]')`;
 const bCalls = (p) => js(`return window.__b.calls.filter((c) => c.p === ${JSON.stringify(p)})`);
@@ -283,7 +284,7 @@ app.whenReady().then(async () => {
     win.webContents.debugger.attach("1.3");
     await win.webContents.debugger.sendCommand("Page.enable");
     await win.webContents.debugger.sendCommand("Page.addScriptToEvaluateOnNewDocument", { source: FAKE_OPS_ONLY });
-    await win.webContents.debugger.sendCommand("Page.addScriptToEvaluateOnNewDocument", { source: FAKE_BROWSE });
+    await win.webContents.debugger.sendCommand("Page.addScriptToEvaluateOnNewDocument", { source: BS.SHIM + FAKE_BROWSE });
     await http("POST", "/settings", { settingsLevel: "advanced", previewNotHovered: ["gif", "video", "image"], videoPreviewQuality: "high", glows: true, morphs: true, liveWallpaperBehindAllTabs: false });
     const paths = await fixtures("high");
     await loadLibrary();
@@ -899,10 +900,10 @@ app.whenReady().then(async () => {
         const line = await edge(`${L}-libops`);
         await dbg(`ops([])`); await sleep(900);
         // Browse's load bar: its page request held open (a stub that never answers), so it stays up
-        await js(`const f = window.fetch; window.fetch = (u, o) => String(u).split("?")[0].endsWith("/browse") && o?.method === "POST" ? new Promise(() => {}) : f(u, o); return true`);
+        await js(`${BS.SHIM} const f = window.fetch; window.fetch = (u, o) => String(u).split("?")[0].endsWith("/browse") && o?.method === "POST" ? new Promise(() => {}) : f(u, o); return true`);
         await tabTo("Browse");
         if (!(await waitFor(async () => js(`return !!document.querySelector(".loadbar")`), 1500, 50)))
-          await js(`[...document.querySelectorAll(".pill")].find((p) => !p.classList.contains("active"))?.click(); return true`);
+          await js(`document.querySelector('.topbar [aria-label="Refresh"]')?.click(); return true`);
         const loading = await waitFor(async () => js(`return !!document.querySelector(".loadbar")`), 4000, 50);
         await sleep(400);
         const load = loading ? await edge(`${L}-loadbar`) : null;

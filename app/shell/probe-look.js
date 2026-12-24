@@ -32,6 +32,8 @@ const { withToken, authHeaders } = require("./api-auth"); // the backend's API t
 const K = JSON.parse(E.LIASCAPE_CLIPS);
 const OUT = E.LIASCAPE_OUT;
 const ONLY = require("./cell-filter")(E); // --only, and on a parallel stack its share of the cells (cell-filter.js)
+const BS = require("./browse-source"); // only(name): show one Browse source through its Sources row
+const WS_NAME = "Wallpaper Engine (Workshop)"; // the Workshop source (SteamWorkshopService.Name)
 const NIGHTLY = E.LIASCAPE_NIGHTLY === "1";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const J = JSON.stringify;
@@ -235,7 +237,7 @@ app.whenReady().then(async () => {
       await judgeState(v, "Settings' ticked boxes", `[...document.querySelectorAll(".settings input[type=checkbox]:checked")]`, `document.querySelector(".settings input[type=checkbox]:not(:checked)")`, { whole: false, glows: false });
       // Browse → the Workshop (the stack's fixture lists it), the filter column open, a tag included: the lit toggle, the segment
       await tab("Browse");
-      await page(`const p = [...document.querySelectorAll(".pill")].find((e) => /Workshop/.test(e.textContent) && e.checkVisibility()); p?.click(); await m.sleep(900);
+      await page(`await ${BS.only(JSON.stringify(WS_NAME))}; await m.sleep(900);
         const t = document.querySelector("[data-sortsplit] [data-wf-toggle]"); if (t?.getAttribute("aria-expanded") === "true") { t.click(); await m.sleep(800); }
         if (t) await m.rest([t]); if (t && t.getAttribute("aria-expanded") !== "true") { t.click(); await m.sleep(800); }
         const s = [...document.querySelectorAll(".wf-col .wf-row [data-seg=inc]")].find((e) => m.shown(e)); if (s) await m.rest([s]); s?.click(); await m.sleep(500);`);
@@ -269,7 +271,7 @@ app.whenReady().then(async () => {
       for (const t of ["Library", "Settings", "Browse"]) {
         await tab(t); await page(`window.scrollTo(0, 0);`); await away(); await sleep(SETTLE);
         // what reacts to a pointer, one of each kind, up to 60 a page
-        const n = await page(`const all = [...document.querySelectorAll("button, [role=button], .card, .pill, .pl-item, .srow, .side-tile, .side-sec, .ssection, input[type=checkbox], input[type=range], .seg-opt, a[href]")]
+        const n = await page(`const all = [...document.querySelectorAll("button, [role=button], .card, .pl-item, .srow, .side-tile, .side-sec, .ssection, input[type=checkbox], input[type=range], .seg-opt, a[href]")]
           .filter((e) => m.shown(e) && !e.disabled && !e.closest(".topbar .tabs") && (() => { const b = e.getBoundingClientRect(); return b.width > 4 && b.height > 4 && b.bottom > 0 && b.top < innerHeight && b.right > 0 && b.left < innerWidth; })());
           // one of each kind (an "on" / "active" one is a kind of its own: the state decides what a hover shows), in page order
           const seen = new Set(); window.__hov = [];
@@ -315,7 +317,7 @@ app.whenReady().then(async () => {
         const n = await page(`const kind = (e) => e.tagName + "." + [...e.classList].filter((c) => !/^(on|active|hov|focused|selected|playing|open|lit)$/.test(c)).sort().join(".")
             + "|" + (e.querySelector("svg.lucide")?.getAttribute("class") ?? "") + "|" + (e.getAttribute("aria-label") ?? "");
           const seen = new Set(); window.__sw = [];
-          for (const e of document.querySelectorAll("button, [role=button], .card, .pill, .pl-item, .srow, .side-tile, .side-sec, .ssection, .seg-opt, a[href]")) {
+          for (const e of document.querySelectorAll("button, [role=button], .card, .pl-item, .srow, .side-tile, .side-sec, .ssection, .seg-opt, a[href]")) {
             if (!m.shown(e) || e.disabled || window.__sw.length >= 60) continue;
             const b = e.getBoundingClientRect(); if (b.width < 6 || b.height < 6 || b.bottom < 0 || b.top > innerHeight || b.right < 0 || b.left > innerWidth) continue;
             const k = kind(e); if (seen.has(k)) continue; seen.add(k); window.__sw.push(e); }
@@ -349,7 +351,7 @@ app.whenReady().then(async () => {
       const v = [];
       const PAGES = [{ tab: "Library", side: `document.querySelector(".lib-scroll .card")` }, { tab: "Settings" },
         // the Workshop (the stack's fixture lists five), not the first source: a web source lists nothing here
-        { tab: "Browse", pre: `const p = [...document.querySelectorAll(".pill")].find((e) => /Workshop/.test(e.textContent) && e.checkVisibility()); p?.click();
+        { tab: "Browse", pre: `await ${BS.only(JSON.stringify(WS_NAME))};
             for (let i = 0; i < 50 && !document.querySelector(".scroll:not(.lib-scroll) .card:not(.skel-card)"); i++) await m.sleep(100); await m.sleep(400);`,
           side: `document.querySelector(".scroll:not(.lib-scroll) .card:not(.skel-card)")` }];
       try {

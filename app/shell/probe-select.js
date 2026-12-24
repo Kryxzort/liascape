@@ -23,12 +23,15 @@
 //                     translucent under bg-live; the fill strengthens as it catches more cards
 //   look:motion[:off] motion on: the box fades in and out (per-frame samples pass through in-between opacities); "Smooth window
 //                     animations" off: the same short fade in and out (opacity only), never a pop
+//   text:selBar       Browse's selection toolbar in place: a third card Ctrl-clicked rolls "2 selected" and "Download 2" to 3
+//                     (components/EaseNumber.tsx; motion off a cross-fade, nothing moves), the words around them stay. Shots select-text-selbar-{on,off}.png
 //   look:shot         1920×1080 screenshots of a box mid-drag: <LIASCAPE_OUT>/select-{lib,br}-middrag.png
 //   perf:drag         a sweep over ~170 cards: no layout forced from script, the selection set at most once a frame, and only the
 //                     cards whose selection flipped re-render (React's commit hook counts components that ran)
 // Exit 1 on any FAIL. LIASCAPE_ONLY = a regex over the cell names.
 const { app, BrowserWindow } = require("electron");
 const { cellGate } = require("./thermal-gate"); // each cell waits while the system SSD is hot (test-ui-matrix.sh). Guard: scripts/test-lock-thermal.sh
+const MO = require("./motion-off"); // SwapText / EaseNumber frames (SWAP_SAMPLE, judgeSwap)
 const fs = require("fs");
 const path = require("path");
 
@@ -38,6 +41,7 @@ const { withToken, authHeaders } = require("./api-auth"); // the backend's API t
 const K = JSON.parse(E.LIASCAPE_CLIPS);
 const OUT = E.LIASCAPE_OUT;
 const ONLY = require("./cell-filter")(E); // --only, and on a parallel stack its share of the cells (cell-filter.js)
+const BS = require("./browse-source"); // Browse's sources: the /browse/many shim over this probe's /browse stub, only(name)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const J = JSON.stringify;
 app.setPath("userData", path.join(OUT, "electron-user-data"));
@@ -481,7 +485,7 @@ app.whenReady().then(async () => {
     await post("/playlist/state", { videoPaths: [], settings: null, name: null });
     await win.loadURL(withToken(U + "/")); // a page first: the debugger's Page domain needs a renderer
     const d = win.webContents.debugger; d.attach("1.3"); await d.sendCommand("Page.enable");
-    await d.sendCommand("Page.addScriptToEvaluateOnNewDocument", { source: RC_HOOK + stub() });
+    await d.sendCommand("Page.addScriptToEvaluateOnNewDocument", { source: BS.SHIM + RC_HOOK + stub() });
     await win.loadURL(withToken(U + "/"));
     for (let i = 0; i < 150; i++) { if (await js(`document.querySelectorAll('.tab').length`) >= 3) break; await sleep(100); }
     await js(PAGE); await sleep(800);
@@ -500,14 +504,17 @@ app.whenReady().then(async () => {
       } };
     const BR = { key: "br", async enter() {
         if (await js(`!!document.querySelector(".scroll:not(.lib-scroll) .card.lib")`)) return;
-        await tab("Browse"); await page(`m.byText(".pill", ${J(wsName)})?.click();`);
+        await tab("Browse"); await page(`await ${BS.only(J(wsName))};`);
         for (let i = 0; i < 60 && (await js(`document.querySelectorAll(".scroll:not(.lib-scroll) .card.lib:not(.skel-card)").length`)) < BR_N; i++) await sleep(100);
         await sleep(500);
       },
       // the selection toolbar's Download N: the (stubbed) /download gets exactly the boxed cards
       async bulk(g, want) {
         await js(`window.__dl = []`);
-        const lbl = await page(`const b = [...document.querySelectorAll(".sel-toolbar button")].find((x) => x.textContent.startsWith("Download")); if (!b) return null; b.click(); return b.textContent;`);
+        // (its number counts to a jump's end: components/EaseNumber.tsx)
+        const lbl = await page(`const b = [...document.querySelectorAll(".sel-toolbar button")].find((x) => x.textContent.startsWith("Download")); if (!b) return null;
+          for (let w = 0; w < 1500 && b.textContent !== "Download ${want.length}"; w += 50) await m.sleep(50);
+          b.click(); return b.textContent;`);
         await sleep(800);
         const got = await js(`window.__dl`), urls = want.map((id) => id.slice(3));
         if (lbl !== `Download ${want.length}`) return [`the selection toolbar says "${lbl}", want "Download ${want.length}"`];
@@ -574,6 +581,33 @@ app.whenReady().then(async () => {
         const fadeOut = s.slice(Math.max(0, iOut - 12), iOut + 1).filter((x) => x[1] > 0.02 && x[1] < 0.98);
         if (!fadeIn.length) v.push(`motion off: the box popped in (first frames ${J(s.slice(iIn, iIn + 4))})`);
         if (!fadeOut.length) v.push(`motion off: the box popped out (last frames ${J(s.slice(Math.max(0, iOut - 4), iOut + 2))})`);
+      } finally { await setMotion(true, () => LIB.enter()); }
+      return v;
+    });
+    cell("text:selBar", async () => {
+      const v = [];
+      const num = (fr) => (fr ?? []).map((x) => (x[1] == null ? x : [x[0], String(x[1]).replace(/\D+/g, ""), ...x.slice(2)]));
+      try {
+        for (const motion of [true, false]) {
+          const m = motion ? "on" : "off";
+          await setMotion(motion, () => BR.enter());
+          if ((await js(`document.documentElement.classList.contains("no-motion")`)) === motion) return [...v, ":root.no-motion doesn't follow the setting — proved nothing"];
+          await reset();
+          const g = await geo();
+          for (const i of [1, 2]) await press(await cardAt(g.cards[i].id, g), { ctrl: true });
+          const at = await cardAt(g.cards[3].id, g);
+          const frs = [".sel-toolbar [data-sel-n]", ".sel-toolbar .btn.accent"].map((s) => js(MO.SWAP_SAMPLE(s, 1300, { inner: true })));
+          await sleep(120);
+          const pressed = press(at, { ctrl: true });
+          await sleep(210); await shot(`select-text-selbar-${m}`); await pressed;
+          const [n, b] = await Promise.all(frs);
+          const said = (f) => f.map((x) => x[1]).filter((x, i, a) => x !== a[i - 1]);
+          console.log(`        ${m}: ${said(n).join(" > ")} | ${said(b).join(" > ")}`);
+          for (const [what, f, a, z] of [["the count", n, "2 selected", "3 selected"], ["the button", b, "Download 2", "Download 3"]]) {
+            if (J(said(f)) !== J([a, z])) v.push(`motion ${m}: ${what} read ${J(said(f))}, want ${J([a, z])}`);
+            v.push(...MO.judgeSwap(`motion ${m}: ${what}`, num(f), "2", "3", { motion, morph: false }));
+          }
+        }
       } finally { await setMotion(true, () => LIB.enter()); }
       return v;
     });

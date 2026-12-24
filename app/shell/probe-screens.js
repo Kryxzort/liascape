@@ -96,6 +96,7 @@ const OUT = E.LIASCAPE_OUT;
 const K = JSON.parse(E.LIASCAPE_CLIPS); // library videoPaths of k1..k4
 const ONLY = require("./cell-filter")(E); // --only, and on a parallel stack its share of the cells (cell-filter.js)
 const { listing } = require("./cell-list");
+const BS = require("./browse-source"); // only(name): Browse shows that source alone
 const J = JSON.stringify;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 app.setPath("userData", path.join(OUT, "electron-user-data"));
@@ -366,7 +367,7 @@ app.whenReady().then(async () => {
       await load();
       const src = (await http("GET", "/sources")).json.findIndex((x) => x.supportsLocalFilter), name = (await http("GET", "/sources")).json[src].name;
       await js(`[...document.querySelectorAll(".tab")].find((t) => t.textContent.trim() === "Browse").click(); return true`); await sleep(600);
-      await js(`[...document.querySelectorAll(".pill")].find((p) => p.textContent.trim() === ${J(name)})?.click(); return true`);
+      await js(`return await ${BS.only(J(name))}`);
       const card = `[...document.querySelectorAll(".scroll:not(.lib-scroll) .card")].find((c) => c.querySelector(".lib-title")?.dataset.title === ${J(title)})`;
       if (!(await waitFor(() => js(`return !!${card}`), 6000, 100))) throw new Error(`no card ${title} on ${name}`);
       await sleep(500);
@@ -1241,14 +1242,13 @@ app.whenReady().then(async () => {
         for (const pg of ["Library", "Browse", "Settings"]) {
           await js(`[...document.querySelectorAll(".tab")].find((t) => t.textContent.trim() === ${J(pg)}).click(); return true`); await sleep(900);
           if (pg === "Browse") { const ws = (await http("GET", "/sources")).json.find((x) => x.supportsTagFilter)?.name;
-            await js(`[...document.querySelectorAll(".pill")].find((p) => p.textContent.trim() === ${J(ws)})?.click(); return true`); await sleep(600); }
-          const r = await js(`const tb = document.querySelector(".topbar"), sb = tb.querySelector(".pill-strip")?.getBoundingClientRect();
-            const parts = [...tb.querySelectorAll(".tab, .pill, .level-pills, .mini:not(.screen-car-arrow), .screen-car, .tsearch, .btn, [data-sortsplit]")].map((e) => { let b = e.getBoundingClientRect();
-              if (sb && e.closest(".pill-strip")) { const x = Math.max(b.left, sb.left + 10), q = Math.min(b.right, sb.right - 10); if (q - x <= 1) return null; b = new DOMRect(x, b.top, q - x, b.height); }
+            await js(`return await ${BS.only(J(ws))}`); await sleep(600); }
+          const r = await js(`const tb = document.querySelector(".topbar");
+            const parts = [...tb.querySelectorAll(".tab, .level-pills, .mini:not(.screen-car-arrow), .screen-car, .tsearch, .btn, [data-sortsplit]")].map((e) => { const b = e.getBoundingClientRect();
               return b.width > 0 && !e.parentElement.closest("[data-sortsplit], .tsearch") ? { k: (e.getAttribute("aria-label") ?? e.textContent.trim()).slice(0, 16) || e.className, x: b.left, r: b.right, y: b.top, m: b.top + b.height / 2 } : null; }).filter(Boolean).sort((a, b) => a.x - b.x);
             return { parts, W: innerWidth, h: tb.getBoundingClientRect().height, over: tb.scrollWidth - tb.clientWidth, has: { undo: !!tb.querySelector("[aria-label=Undo]"), stop: !!tb.querySelector("[aria-label^=Stop]"), car: !!tb.querySelector(".screen-car-chip") },
-              strip: sb ? Math.round(sb.width) : null, field: Math.round(tb.querySelector(".tsearch")?.getBoundingClientRect().width ?? 0), chip: Math.round(tb.querySelector(".screen-car")?.getBoundingClientRect().width ?? 0) }`);
-          console.log(`        ${pg} ${r.W}: carousel ${r.chip}, field ${r.field}, strip ${r.strip}, overflow ${r.over}`);
+              field: Math.round(tb.querySelector(".tsearch")?.getBoundingClientRect().width ?? 0), chip: Math.round(tb.querySelector(".screen-car")?.getBoundingClientRect().width ?? 0) }`);
+          console.log(`        ${pg} ${r.W}: carousel ${r.chip}, field ${r.field}, overflow ${r.over}`);
           if (!r.has.undo || !r.has.stop || !r.has.car) { v.push(`${pg}: ${J(r.has)} — not the fullest bar, proved nothing`); continue; }
           const ms = r.parts.map((p) => p.m);
           if (Math.max(...ms) - Math.min(...ms) > 4) v.push(`${pg}: the bar wraps (${J(r.parts.map((p) => [p.k, Math.round(p.m)]))})`);

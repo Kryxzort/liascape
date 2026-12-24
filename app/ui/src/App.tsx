@@ -1,7 +1,7 @@
 import { Activity, memo, useCallback, useDeferredValue, useEffect, useState, lazy, Suspense } from "react";
 import { LEVELS, LEVEL_LABEL, levelOf } from "./settingsLevel";
 import { LayoutGroup } from "framer-motion";
-import { Square, Undo2 } from "lucide-react";
+import { RefreshCw, Square, Undo2 } from "lucide-react";
 import { glideTo } from "./hooks/travelToPlaying";
 import { useStableFn } from "./hooks/useStableFn";
 import { useSteamAppPresence } from "./hooks/useSteamAppPresence";
@@ -19,9 +19,8 @@ import { api, CLIENT_ID, clipSweepHold, steamPageUrl } from "./api/client";
 import { startFreezeLog } from "./debug/freezeLog";
 import { WallpaperBg } from "./components/WallpaperBg";
 import { SortFilterButton } from "./components/SortFilterButton";
-import { SourcePills } from "./components/SourcePills";
 import { BUTTONS_NARROW, useNarrow } from "./hooks/useTopbarCompact";
-import { WS_LIST_SORTS, WS_SORT_OPTIONS, wsSortPatch, wsSortValue } from "./components/workshopFilter";
+import { MERGED_SORTS, WS_LIST_SORTS, WS_SORT_OPTIONS, mergedSortValue, wsSortPatch, wsSortValue } from "./components/workshopFilter";
 import { effectiveLocalSort, localSortOptions } from "./views/localSet";
 import { Segmented } from "./components/Segmented";
 import LibraryOpsLine from "./components/LibraryOpsLine";
@@ -69,7 +68,7 @@ function subscribeFailed(id: string, error: string) {
 export default function App() {
   // PERF: only what App reads (useShallow: the store's actions are stable, so the state fields decide), never the whole
   // store: a Library filter change or a selection re-rendered App and its top bar's ~30 icons. Guard: probe-filters lib:interplay
-  const s = useStore(useShallow((st) => ({ activeSource: st.activeSource, browseFilter: st.browseFilter, browseFocus: st.browseFocus, browseScope: st.browseScope, browseSort: st.browseSort, bumpWsState: st.bumpWsState, focusLib: st.focusLib, pickLib: st.pickLib, init: st.init, itemChangedByBackend: st.itemChangedByBackend, libQuery: st.libQuery, libSort: st.libSort, libraryItems: st.libraryItems, loadLibrary: st.loadLibrary, loading: st.loading, mergeSettings: st.mergeSettings, onPwCode: st.onPwCode, onPwError: st.onPwError, onSignedIn: st.onSignedIn, playingPath: st.playingPath, query: st.query, reload: st.reload, resync: st.resync, selected: st.selected, setBrowseFilter: st.setBrowseFilter, setBrowseSort: st.setBrowseSort, setDownload: st.setDownload, setKeepCurrent: st.setKeepCurrent, setLibQuery: st.setLibQuery, setLibSort: st.setLibSort, setLibraryOps: st.setLibraryOps, setPlaying: st.setPlaying, setQrPng: st.setQrPng, setQuery: st.setQuery, setSetting: st.setSetting, setStatus: st.setStatus, tell: st.tell, setSteamTodo: st.setSteamTodo, setSubProgress: st.setSubProgress, setWsListSort: st.setWsListSort, settings: st.settings, sources: st.sources, stop: st.stop, syncPlaylist: st.syncPlaylist, undo: st.undo, undoDepth: st.undoDepth, wsList: st.wsList, wsListSort: st.wsListSort, localSetOn: st.localSetOn(), scopeNow: st.browseScope(), libInc: st.setModes().lib === "inc", localSort: st.localSort, setLocalSort: st.setLocalSort })));
+  const s = useStore(useShallow((st) => ({ viewKey: st.viewSources().map((x) => x.index).join(), anyShown: st.browseScope() !== null, browseFilter: st.browseFilter, browseFocus: st.browseFocus, browseScope: st.browseScope, browseSort: st.browseSort, bumpWsState: st.bumpWsState, focusLib: st.focusLib, pickLib: st.pickLib, init: st.init, itemChangedByBackend: st.itemChangedByBackend, libQuery: st.libQuery, libSort: st.libSort, libraryItems: st.libraryItems, loadLibrary: st.loadLibrary, loading: st.loading, mergeSettings: st.mergeSettings, onPwCode: st.onPwCode, onPwError: st.onPwError, onSignedIn: st.onSignedIn, playingPath: st.playingPath, query: st.query, reload: st.reload, resync: st.resync, selected: st.selected, setBrowseFilter: st.setBrowseFilter, setBrowseSort: st.setBrowseSort, setDownload: st.setDownload, setKeepCurrent: st.setKeepCurrent, setLibQuery: st.setLibQuery, setLibSort: st.setLibSort, setLibraryOps: st.setLibraryOps, setPlaying: st.setPlaying, setQrPng: st.setQrPng, setQuery: st.setQuery, setSetting: st.setSetting, setStatus: st.setStatus, tell: st.tell, setSteamTodo: st.setSteamTodo, setSubProgress: st.setSubProgress, setWsListSort: st.setWsListSort, settings: st.settings, sources: st.sources, stop: st.stop, syncPlaylist: st.syncPlaylist, undo: st.undo, undoDepth: st.undoDepth, wsList: st.wsList, wsListSort: st.wsListSort, localSetOn: st.localSetOn(), scopeNow: st.browseScope(), libInc: st.setModes().lib === "inc", localSort: st.localSort, setLocalSort: st.setLocalSort })));
   const motion = useMotion(); // "Smooth window animations" && !prefers-reduced-motion
   const narrow = useNarrow(BUTTONS_NARROW); // the top bar's labelled buttons show their icons only (index.css .tb-label)
   // COOL: the tab switch slides — the active pill glides under the tabs, the new page slides in from the side it's on
@@ -276,8 +275,10 @@ export default function App() {
     return () => removeEventListener("paste", onPaste);
   }, [tab]);
 
-  const src = s.sources[s.activeSource];
   const anyPlays = useStore(anyPlaying);
+  // Browse's view: the sources its grid merges (the Sources section's ticks); alone, a source keeps its own search words and sort
+  const view = s.viewKey ? s.viewKey.split(",").map((i) => s.sources.find((x) => x.index === +i)!).filter(Boolean) : [];
+  const src = view.length === 1 ? view[0] : null;
   const stopWords = useStore((st) => usedScreens(st.screens).length > 1) ? "Stop all" : "Stop";
   const bgAllTabs = !!(s.settings?.liveWallpaperBehindAllTabs);
   return (
@@ -301,7 +302,8 @@ export default function App() {
             value={levelOf(s.settings?.settingsLevel)} onChange={(l) => s.setSetting("settingsLevel", l)}
             options={LEVELS.map((l) => ({ value: l, label: LEVEL_LABEL[l], attrs: { "data-level": l } }))} />
         )}
-        {tab === "browse" && <SourcePills />}
+        {/* nothing to refresh with every source switched off (Browse says so in the grid) */}
+        {tab === "browse" && s.anyShown && <button className="mini tb-refresh" aria-label="Refresh" onClick={() => s.reload()}><RefreshCw size={16} /></button>}
 
         <div className="spacer" />
 
@@ -324,14 +326,19 @@ export default function App() {
         {tab === "browse" && <BrowseLocate focus={s.browseFocus} motion={motion} />}
         {/* a Workshop list (a creator's, a scene's presets) has no search: Steam can't search them. A local set (a Yours
             row ✓, views/localSet.ts) searches itself, inside a list too. Guard: probe-steam yours:search, yours:inList */}
-        {tab === "browse" && src?.supportsSearch && (!(src.supportsTagFilter && s.wsList) || s.localSetOn) && <TopbarSearch placeholder={`Search ${src.name}…`} value={s.query} onChange={s.setQuery} />}
+        {tab === "browse" && view.some((x) => x.supportsSearch) && (!(src?.supportsTagFilter && s.wsList) || s.localSetOn)
+          && <TopbarSearch placeholder={src ? `Search ${src.name}…` : "Search Browse…"} value={s.query} onChange={s.setQuery} />}
         {/* the filter panel's toggle + the sort, one split button (the Workshop's period is in its sort menu) */}
         {tab === "browse" && (
           <SortFilterButton page="browse" scope={s.scopeNow}
             sort={s.localSetOn ? { value: effectiveLocalSort(s.localSort, s.libInc), options: localSortOptions(s.libInc), onChange: s.setLocalSort }
               : src?.supportsTagFilter && s.wsList ? { value: s.wsListSort, options: WS_LIST_SORTS, onChange: (v) => s.setWsListSort(v === "toprated" ? "toprated" : "lastupdated") }
               : src?.supportsTagFilter ? { value: wsSortValue(s.browseFilter), options: WS_SORT_OPTIONS, onChange: (v) => s.setBrowseFilter(wsSortPatch(v)) }
-              : src?.supportsSorting ? { value: String(s.browseSort), options: BROWSE_SORTS, onChange: (v) => s.setBrowseSort(+v) } : null} />
+              : src?.supportsSorting ? { value: String(s.browseSort), options: BROWSE_SORTS, onChange: (v) => s.setBrowseSort(+v) }
+              // more than one source, or one with a popular order of its own: Newest merges by date, Popular interleaves
+              // (store/browseMerge.ts). Guard: probe-filters src:sort
+              : view.length > 1 || src?.supportsPopular ? { value: mergedSortValue(s.browseFilter), options: MERGED_SORTS, onChange: (v) => s.setBrowseFilter(wsSortPatch(v)) }
+              : null} />
         )}
         {tab === "library" && (
           <>

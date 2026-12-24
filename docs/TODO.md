@@ -62,15 +62,14 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
           Moewalls shares 12 with MotionBgs, 0 with DesktopHut, 88 unique; MotionBgs shares 12 with Moewalls, 0 with
           DesktopHut, 88 unique. No site is mostly duplicates; Moewalls adds least (the same overlap as MotionBgs but
           no frame-size labels or tag lists).
-       3. UI (owner's idea): ONE Browse view, no source pills — a Sources section heads the filter column (a checkbox
-          per enabled source with its result count, click a name to show only it, a key mark linking to Settings);
-          results merge into one grid, each card badged with its source, each source streaming in on its own (a slow or
-          failing one shows a warning by its checkbox, never blocks the grid). Source-only filters sit in a section
-          titled with the source. Sort: Newest merges by date; Popular interleaves (Wallhaven sorts on its own side,
-          its latest by `date_added` and a search by `relevance`; its `toplist` waits for this sort). Defaults: only
-          sources that need no setup; a keyed source starts unchecked and asks for its key in place when checked, never
-          on first launch. A source switched on or off in Settings joins or leaves the column through `usePresence`
-          (today's pills pop in and out when another page's save flips one while Browse shows).
+       3. Browse's key ask, built with the first keyed source (Pexels, part 1, if the owner goes ahead with it): a keyed
+          source's row in Browse's Sources section (`app/ui/src/components/SourcesSection.tsx`) starts unticked and,
+          ticked without a key, opens a field below itself (its key, Save, a "Get a free key" link), never on first
+          launch; a key mark on the row links to Settings' Browse sources. While the row can't be seen, the filter
+          button's warning mark (`app/ui/src/components/sourceWarn.ts`) says that a ticked source waits for its key.
+       4. A Browse page left before it is in (a new tick, a search, Refresh) still finishes its scrapes on the backend:
+          `IBrowseSource.PageAsync` takes no cancellation, so `POST /browse/many` only stops writing. Pass the request's
+          `RequestAborted` through to each source's fetch (Wallhaven's limiter turn and Steam's gate included).
 4. [ ] (owner) Browse feels slow: the rest, now that the card pictures wait on neither the resolver nor each other
        (`scripts/test-card-pictures.sh`, matrix `browse:gifAfterStill`), a search's way back and a search made again
        show the list kept from lately (probe-steam `browse:recent`) and the placeholders ask nothing in a search's typing

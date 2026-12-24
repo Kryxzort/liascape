@@ -23,6 +23,11 @@ export function EaseNumber({ value, format = String, className, roll = true }: {
   const txt = useRef<HTMLSpanElement>(null);
   const cur = useRef(value), asked = useRef(value), raf = useRef(0);
 
+  // PERF: a jump counts from this very render: one commit with the new number in SwapText would start its roll, a style and
+  // a layout pass over whatever else came with the number (Browse's new page of cards), only for the count to replace it.
+  // Guard: probe-filters src:first
+  const [seen, setSeen] = useState(value);
+  if (seen !== value) { setSeen(value); if (motion && roll && counting === null && Math.abs(value - seen) >= COUNT_FROM) setCounting(seen); }
   if (!motion && counting !== null) setCounting(null); // motion went off under a count: this render already shows its end
 
   useLayoutEffect(() => {

@@ -219,6 +219,7 @@ const K = JSON.parse(E.LIASCAPE_CLIPS);
 const SC = JSON.parse(E.LIASCAPE_SCENES || "[]");
 const OUT = E.LIASCAPE_OUT;
 const ONLY = require("./cell-filter")(E); // --only, and on a parallel stack its share of the cells (cell-filter.js)
+const BS = require("./browse-source"); // Browse's sources: the /browse/many shim over this probe's /browse stub, only(name)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 app.setPath("userData", path.join(OUT, "electron-user-data"));
 if (E.LIASCAPE_SIDE_DPR) app.commandLine.appendSwitch("force-device-scale-factor", E.LIASCAPE_SIDE_DPR); // look:iconCentre at a set ratio
@@ -344,7 +345,7 @@ app.whenReady().then(async () => {
   await win.loadURL("about:blank");
   if (!win.webContents.debugger.isAttached()) win.webContents.debugger.attach("1.3");
   await win.webContents.debugger.sendCommand("Page.enable");
-  await win.webContents.debugger.sendCommand("Page.addScriptToEvaluateOnNewDocument", { source: `(() => { const O = window.WebSocket, socks = [];
+  await win.webContents.debugger.sendCommand("Page.addScriptToEvaluateOnNewDocument", { source: `${BS.SHIM}(() => { const O = window.WebSocket, socks = [];
     window.WebSocket = class extends O { constructor(...a) { super(...a); socks.push(this); } };
     window.__fakeWs = (type, payload) => { let n = 0; for (const s of socks) if (s.readyState === 1 && s.onmessage) { s.onmessage({ data: JSON.stringify({ type, payload }) }); n++; } return n; };
     let online = true;
@@ -4074,8 +4075,8 @@ app.whenReady().then(async () => {
     // sidebar has no Presets row. The Library's filter: Preset ticked keeps exactly the two presets (facetsOf `preset`).
     await cell("lib:presets:scene", async () => withPresets(async () => {
       const v = [], J = JSON.stringify;
-      // the presets list moves Browse to the Workshop: the source the other cells start on comes back after
-      const src0 = await page(`return localStorage.getItem("liascape.activeSource");`);
+      // the presets list ticks the Workshop: the sources the other cells start on come back after
+      const on0 = await page(`return [localStorage.getItem("liascape.browseOn"), localStorage.getItem("liascape.browseOnly")];`);
       try {
       await page(`await m.closeAll(); await m.openSide("pp1"); await m.sleep(500);`);
       if (await page(`return !!m.side().querySelector("[data-ws-presets]");`)) v.push("a preset's sidebar shows a Presets row");
@@ -4105,7 +4106,7 @@ app.whenReady().then(async () => {
       const shown = (await page(`return [...document.querySelectorAll(".lib-scroll .card.lib")].map((c) => c.querySelector(".lib-title")?.dataset.title);`)).sort();
       if (J(shown) !== J(["pp1", "pp2"])) v.push(`the Library filtered to Preset shows ${J(shown)}, want pp1 and pp2`);
       } finally {
-        await page(src0 == null ? `localStorage.removeItem("liascape.activeSource");` : `localStorage.setItem("liascape.activeSource", ${JSON.stringify(src0)});`).catch(() => {});
+        await page(`["browseOn", "browseOnly"].forEach((k, i) => { const x = ${JSON.stringify(on0)}[i]; if (x == null) localStorage.removeItem("liascape." + k); else localStorage.setItem("liascape." + k, x); });`).catch(() => {});
       }
       return v;
     }));
@@ -4634,7 +4635,7 @@ app.whenReady().then(async () => {
     const weName = (srcs.find?.((x) => x.index === 3) ?? srcs[3])?.name;
     await loadUi();
     await tab("Browse");
-    await page(`m.byText(".pill", ${JSON.stringify(weName)}).click();`);
+    await page(`await ${BS.only(JSON.stringify(weName))};`);
     for (let i = 0; i < 80; i++) { if (await page(`return !!m.card("we1") && !!m.card("s1-local");`)) break; await sleep(150); }
     const libCount = async () => ((await http("GET", "/library")).json || []).length;
 
@@ -4758,7 +4759,7 @@ app.whenReady().then(async () => {
       win.setContentSize(1000, 560); await sleep(300);
       const show = async () => {
         await loadUi(); await tab("Browse");
-        await page(`m.byText(".pill", ${JSON.stringify(weName)})?.click();`);
+        await page(`await ${BS.only(JSON.stringify(weName))};`);
         for (let i = 0; i < 100; i++) { if (await page(`return document.querySelectorAll(".br-scroll .card.lib").length >= 20;`)) break; await sleep(150); }
         await sleep(800);
       };
@@ -4820,7 +4821,7 @@ app.whenReady().then(async () => {
         await sleep(2200);
         // Browse: the we-side folder (set up above), we1's sidebar, then a card's download button under the pointer
         await tab("Browse");
-        await page(`m.byText(".pill", ${JSON.stringify(weName)})?.click();`);
+        await page(`await ${BS.only(JSON.stringify(weName))};`);
         for (let i = 0; i < 60; i++) { if (await page(`return !!m.card("we1");`)) break; await sleep(150); }
         await page(`await m.closeAll(); m.thumb("we1").click(); await m.waitSide("browse"); await m.sleep(1400);`);
         await shot(`look-${size}-browse`);

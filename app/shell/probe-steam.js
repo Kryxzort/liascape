@@ -187,9 +187,9 @@
 //   ws:commentSelect      a comment's text and its commenter's name select with a drag; an old comment's date shows its year
 //                         (never 1970), one with no time shows none
 //   ws:commentPost        signed in: the box posts the text as typed, the new one drops in on top, the box empties; a refusal's words
-//   list:noPills          the strip: the source pills by their plain names alone (no Favourites pill, no list's pill), the
-//                         Workshop's lit through a creator's list from the row and one typed in the field; its click back to the
-//                         whole Workshop (the field empties). Shot steam-list-nopills.png
+//   list:noPills          Browse's Sources rows by their plain names, no pill in the top bar (no Favourites pill, no list's pill),
+//                         the Workshop shown alone through a creator's list from the row and one typed in the field; its name's
+//                         click back to the whole Workshop (the field empties). Shot steam-list-nopills.png
 //   list:author:{id,url,name}  the filter column's Author field, typed + Enter: one /workshop/author with the text, the
 //                         creator's list, the field showing the name (a link with no known name: the ID), the split button
 //                         counting 1, no search; its blur asks nothing again. Shot steam-list-author-filled.png
@@ -223,6 +223,9 @@
 //   ws:presetsFan:off     motion off: the tiles fade in where they rest, the glyph fades out, a hover moves nothing
 //   ws:presetBase         a preset's sidebar: "Uses" + its base's title (asked once); a click shows the base's Library card, else
 //                         its Browse card (the list's own, else one of its own), never a Steam page
+//   browse:landWhileTyping  a search's page landing in the next one's typing pause: the next asks and shows its own list
+//   browse:ownOrder      the Workshop alone under Top Rated, Most Subscribed, Recently Updated: its own order, not by date
+//   yours:download       a favourite outside the library, double-clicked and in a selection: downloads from the Workshop
 //   yours:combos         the filter's Yours rows on the Workshop (STUB __probe_yours: six favourites, the library's four Workshop
 //                        items, two shared, one Steam has nothing on): every pair of row states shows its set (✓ the set, both ✓
 //                        the intersection, ✓ + ✕ the difference, ✕ alone the Workshop's page minus the set). Shots steam-yours-*.png
@@ -265,7 +268,7 @@
 //                        favourites, no /browse, no session to Steam, no refused network call
 //   browse:fixture       a page without this probe's stub on Browse → the Workshop lists the stack's own Steam fixture
 //                         ("@query"); the backend opened no session to Steam and refused no real-network call
-//   browse:warm           the Browse tab hovered while it shows the Workshop, or a Workshop pill hovered: one POST /steam/warm
+//   browse:warm           the Browse tab hovered while it shows the Workshop, or the Workshop's Sources row hovered: one POST /steam/warm
 //                         (Steam's session connects ahead of the page), at most one per 20 s; none from the tab while another
 //                         source shows there, none from another source's pill
 //   browse:recent         lists kept from lately: the Workshop's list, a search (one /browse), the box emptied → the
@@ -274,8 +277,8 @@
 //                         (it isn't the list shown); the search's own list after the pause
 //   browse:moreAfterTyping a search typed and taken back inside the typing pause, the list's next page landing in between or
 //                         still on its way: the next page is asked again without a scroll
-//   browse:pillWhileTyping a source pill clicked inside a search's typing pause: that source's fresh list stays, asked once,
-//                         not a list kept from before
+//   browse:pillWhileTyping a source's name clicked inside a search's typing pause: that source's list for the new search is
+//                         asked once and stays (the pause's end asks nothing more); a search it answered lately shows with no request
 //   browse:appPresence    "Use the Steam app": the window open, on any tab → POST /steam/app-presence at the interval the
 //                         backend names (no gap across tab switches, no body, nothing on pagehide); another mode: none, and a
 //                         switch to one stops them at once
@@ -307,6 +310,7 @@ const MO = require("./motion-off"); // motion off: only opacity changes, nothing
 const PXC = require("./pixel-centre"); // a glyph centred in its own drawn box, in pixels
 const OUT = E.LIASCAPE_OUT;
 const ONLY = require("./cell-filter")(E); // --only, and on a parallel stack its share of the cells (cell-filter.js)
+const BS = require("./browse-source"); // Browse's sources: the /browse/many shim over this probe's /browse stub, only(name)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const J = JSON.stringify;
 const PASSWORD = "Pr0be-pa55-Zq9!xK";
@@ -512,6 +516,8 @@ const STUB = `(() => {
       if (b.filter && b.query && localStorage.getItem("__probe_search_lists") === "1") {
         const list = b.page > 1 ? [] : [1, 2, 3].map((i) => ({ ...items[i - 1], title: "q-" + b.query + (W.searchNew ? "-new-" : "-") + i, workshopId: String(932000 + i),
           pageUrl: "https://steamcommunity.com/sharedfiles/filedetails/?id=" + (932000 + i) }));
+        // window.__searchHold = [] (browse:landWhileTyping): the answer waits until the cell calls its resolver
+        if (window.__searchHold && b.page === 1) return new Promise((r) => window.__searchHold.push(r)).then(() => res(list));
         return W.searchNew ? new Promise((r) => setTimeout(r, W.searchNew)).then(() => res(list)) : res(list);
       }
       const y = Y();
@@ -630,7 +636,7 @@ app.whenReady().then(async () => {
   await win.loadURL("about:blank");
   win.webContents.debugger.attach("1.3");
   await win.webContents.debugger.sendCommand("Page.enable");
-  await win.webContents.debugger.sendCommand("Page.addScriptToEvaluateOnNewDocument", { source: STUB });
+  await win.webContents.debugger.sendCommand("Page.addScriptToEvaluateOnNewDocument", { source: BS.SHIM + STUB });
   console.log("== stub installed");
   const results = [];
   const { listing } = require("./cell-list");
@@ -965,7 +971,7 @@ app.whenReady().then(async () => {
       const srcs = (await http("GET", "/sources")).json;
       const wsName = srcs.find((x) => x.supportsTagFilter)?.name;
       await tab("Browse");
-      await page(`[...document.querySelectorAll(".pill")].find((e) => e.textContent.trim() === ${J(wsName)})?.click();`);
+      await page(`await ${BS.only(J(wsName))};`);
       await waitFor(() => page(`return document.querySelectorAll(".scroll:not(.lib-scroll) .card:not(.skel-card):not([data-leaving])").length > 0;`), 4000);
       const tw = await page(`const t = document.querySelector(".scroll:not(.lib-scroll) .card:not(.skel-card):not([data-leaving]):not(:has([data-in-library])) .thumb-wrap") ?? document.querySelector(".scroll:not(.lib-scroll) .card:not(.skel-card):not([data-leaving]) .thumb-wrap");
         t.scrollIntoView({ block: "center" }); const r = t.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height };`);
@@ -1041,7 +1047,7 @@ app.whenReady().then(async () => {
       const ws = srcs.find((s) => s.supportsTagFilter)?.name;
       if (!ws) return ["no Workshop source"];
       await tab("Browse");
-      await page(`[...document.querySelectorAll(".pill")].find((e) => e.textContent.trim() === ${J(ws)})?.click();`);
+      await page(`await ${BS.only(J(ws))};`);
       await waitFor(() => page(`return document.querySelectorAll(".scroll:not(.lib-scroll) .card:not(.skel-card):not([data-leaving])").length > 0;`), 4000);
       await clickSel(`.scroll:not(.lib-scroll) .card:not(.skel-card):not([data-leaving]) .thumb-wrap`); await sleep(700);
       const btn = await page(`const b = [...document.querySelectorAll(".side-go")].find((x) => x.textContent.trim() === "Subscribe"); if (!b) return false; b.click(); return true;`);
@@ -1306,7 +1312,7 @@ app.whenReady().then(async () => {
       const srcs = (await http("GET", "/sources")).json;
       const wsName = srcs.find((s) => s.supportsTagFilter)?.name;
       await tab("Browse");
-      await page(`[...document.querySelectorAll(".pill")].find((e) => e.textContent.trim() === ${J(wsName)})?.click();`);
+      await page(`await ${BS.only(J(wsName))};`);
       await waitFor(() => page(`return document.querySelectorAll(".scroll:not(.lib-scroll) .card:not(.skel-card):not([data-leaving])").length > 0;`), 4000);
       await setWs("930000", { subscribed: false, pending: null, inLibrary: false, onDisk: false });
       await openSide(0); await sleep(300);
@@ -1354,7 +1360,7 @@ app.whenReady().then(async () => {
       const local = srcs.find((s) => /Local/i.test(s.name) && !s.supportsTagFilter)?.name;
       if (!local) return ["no Wallpaper Engine (Local) source"];
       await tab("Browse");
-      await page(`[...document.querySelectorAll(".pill")].find((e) => e.textContent.trim() === ${J(local)})?.click();`);
+      await page(`await ${BS.only(J(local))};`);
       await waitFor(() => page(`return document.querySelectorAll(".scroll:not(.lib-scroll) .card:not(.skel-card):not([data-leaving])").length > 0;`), 4000);
       await setWs("931000", { subscribed: true, pending: null, inLibrary: false, onDisk: true });
       await openSide(0);
@@ -1376,7 +1382,7 @@ app.whenReady().then(async () => {
       // no-glow: the tile's chip has no glow; bg-live: the tile keeps its own dark fill
       await setSettings({ glows: false, liveWallpaperBehindAllTabs: true });
       await load(SIGNED_IN); await tab("Browse");
-      await page(`[...document.querySelectorAll(".pill")].find((e) => e.textContent.trim() === ${J(local)})?.click();`);
+      await page(`await ${BS.only(J(local))};`);
       await waitFor(() => page(`return document.querySelectorAll(".scroll:not(.lib-scroll) .card:not(.skel-card):not([data-leaving])").length > 0;`), 4000);
       await js(`window.__wsState = { "931000": { subscribed: true, pending: null, inLibrary: false, onDisk: true } }; true`);
       await openSide(0);
@@ -1579,7 +1585,7 @@ app.whenReady().then(async () => {
       const srcs = (await http("GET", "/sources")).json;
       const wsName = srcs.find((s) => s.supportsTagFilter)?.name;
       await tab("Browse");
-      await page(`[...document.querySelectorAll(".pill")].find((e) => e.textContent.trim() === ${J(wsName)})?.click();`);
+      await page(`await ${BS.only(J(wsName))};`);
       await waitFor(() => page(`return document.querySelectorAll(".scroll:not(.lib-scroll) .card:not(.skel-card):not([data-leaving])").length > 0;`), 4000);
     };
     // ws-1 (930000) in the library as k1's copy, subscribed, auto-import on: its Browse sidebar has the Library's Unsubscribe
@@ -1808,7 +1814,7 @@ app.whenReady().then(async () => {
       await load(SIGNED_OUT);
       const local = (await http("GET", "/sources")).json.find((x) => /Local/i.test(x.name) && !x.supportsTagFilter)?.name;
       await tab("Browse");
-      await page(`[...document.querySelectorAll(".pill")].find((e) => e.textContent.trim() === ${J(local)})?.click();`);
+      await page(`await ${BS.only(J(local))};`);
       await waitFor(() => page(`return document.querySelectorAll(".scroll:not(.lib-scroll) .card:not(.skel-card):not([data-leaving])").length > 0;`), 4000);
       await openSide(0);
       b = await getBox("only");
@@ -2803,11 +2809,11 @@ app.whenReady().then(async () => {
         if (b?.list?.kind !== "creator" || b.list.id !== "76561190000000007") v.push(`the click asked /browse ${J(b?.list)}`);
         if (libThumb && f && !(await waitFor(async () => (await field("creator"))?.avatar === "loaded", 3000))) v.push("the Author field never showed the creator's avatar");
         const st = await page(`return { pills: document.querySelectorAll("[data-ws-pill], .ws-pill, .ws-pill-pair").length, side: !!document.querySelector("${SIDE}"),
-            lit: [...document.querySelectorAll(".pill-strip > .pill.active")].map((e) => e.textContent.trim()),
+            lit: JSON.parse(localStorage.getItem("liascape.browseOn") ?? "[]"),
             search: !!document.querySelector(".topbar .tsearch"), sort: document.querySelector("[data-sortsplit=browse] .ss-sort")?.textContent.trim() ?? null };`);
         console.log(`        after the click: ${J(st)}`);
         if (st.pills) v.push(`a list pill is in the top bar (${st.pills})`);
-        if (J(st.lit) !== J([wsName])) v.push(`lit: ${J(st.lit)} (want the Workshop's ${J(wsName)})`);
+        if (!st.lit.includes(wsName)) v.push(`ticked: ${J(st.lit)} (want the Workshop's ${J(wsName)} among them)`);
         if (st.search) v.push("the search shows on a creator's list (Steam can't search it)");
         if (st.sort !== "Recently Updated") v.push(`the sort reads ${J(st.sort)}, want the list's "Recently Updated"`);
         if (await splitCount() !== "1") v.push(`the split button counts ${J(await splitCount())} (want 1: the list)`);
@@ -3034,7 +3040,7 @@ app.whenReady().then(async () => {
           const ws = (await http("GET", "/sources")).json.find((x) => x.supportsTagFilter)?.name;
           if (!ws) return ["no Workshop source"];
           await tab("Browse");
-          await page(`[...document.querySelectorAll(".pill")].find((e) => e.textContent.trim() === ${J(ws)})?.click();`);
+          await page(`await ${BS.only(J(ws))};`);
           await waitFor(() => page(`return document.querySelectorAll(".scroll:not(.lib-scroll) .card:not(.skel-card):not([data-leaving])").length > 0;`), 4000);
           await clickSel(`.scroll:not(.lib-scroll) .card:not(.skel-card):not([data-leaving]) .thumb-wrap`); await sleep(700);
           await js(`window.__st.dl = null`);
@@ -3263,16 +3269,21 @@ app.whenReady().then(async () => {
     const COOL_NOTE = `.br-scroll [data-ws-set-load="cooldown"]`;
     const SIDE_COOL = `${SIDE} [data-cool-side]`;
     const opY = (sel) => `(() => { const e = document.querySelector(${J(sel)}); if (!e) return null; const cs = getComputedStyle(e); return [+cs.opacity, new DOMMatrix(cs.transform).m42]; })()`;
-    const pillClick = (n) => `[...document.querySelectorAll(".pill")].find((e) => e.textContent.trim() === ${J(n)})?.click();`;
+    // a source shown alone through its Sources row; started, not awaited, where the frames sampled are the click's
+    const pillClick = (n) => `await ${BS.only(J(n))};`;
+    // back to the Workshop alone, its list asked again: a source shown again reuses the list it answered lately (no request),
+    // so Refresh asks it, the way a user brings a refused list back
+    const REFRESH = `document.querySelector(".tb-refresh").click();`;
+    const wsBack = (n) => `${pillClick(n)} ${REFRESH}`;
     const srcNames = async () => { const s = (await http("GET", "/sources")).json; return { ws: s.find((x) => x.supportsTagFilter)?.name, other: s.find((x) => !x.supportsTagFilter && x.available)?.name }; };
     const wsBrowses = async () => (await browses()).filter((b) => b.filter);
     const coolEnd = () => ev("steam-cooldown", { cooldownMs: 0 });
 
-    // cool:browse[Off] — Browse's Workshop list refused for the cooldown (a source switch back to the Workshop): the notice over
+    // cool:browse[Off] — Browse's Workshop list refused for the cooldown (the Workshop shown again, Refresh): the notice over
     // the grid in the favourites line's look (the warn colour, no Retry), its words "… — back in 2 min", the only notice on the
     // page (no status line, no list note), rising in (Off: fading in place); the count goes on by itself (95 s: "2 min", then
     // "90 s", "89 s"); nothing more asked while it lasts; the backend's end → it leaves (Off: a fade) and the list is asked
-    // again, its cards back. On: no-glow + bg-live keep its fill. Shots steam-cool-browse*.png
+    // again; the refused Refresh keeps its cards. On: no-glow + bg-live keep its fill. Shots steam-cool-browse*.png
     for (const motion of [true, false]) {
       await cell(`cool:browse${motion ? "" : "Off"}`, async () => {
         const v = [];
@@ -3281,19 +3292,25 @@ app.whenReady().then(async () => {
         if (!motion && !(await js(`document.documentElement.classList.contains("no-motion")`))) return ["motion off: the page isn't in no-motion — proved nothing"];
         const { ws, other } = await srcNames();
         if (!other) return ["no other source to switch to — proved nothing"];
+        // page 2 in before the switch: one still on its way is dropped by it, and the kept list, shown again, asks it once more,
+        // before the page can know of the cooldown
+        if (!(await waitFor(async () => (await wsBrowses()).some((b) => b.page === 2) && !(await js(`!!document.querySelector(".br-scroll .skel-card")`)), 6000))) return ["the Workshop's page 2 never answered — proved nothing"];
         await page(pillClick(other)); await sleep(600);
         await W({ browseCool: 95_000 });
         const nb = (await wsBrowses()).length;
+        // the Workshop's kept list first (no request; its row's click takes the filter column's time), so the frames hold the
+        // Refresh alone
+        await page(pillClick(ws));
         const smp = motion ? null : js(MO.SAMPLE({ n: COOL_NOTE }, 700));
         if (!motion) await sleep(40);
-        const fr = frames(pillClick(ws), opY(COOL_NOTE), 700);
+        const fr = frames(REFRESH, opY(COOL_NOTE), 700);
         if (motion) { await sleep(130); await shot("cool-browse-in"); }
         const f = await fr;
         await sleep(300);
         const r = await page(`const e = document.querySelector(${J(COOL_NOTE)}); if (!e) return null; const t = e.querySelector(".wsl-text");
           return { text: t.textContent, notices: document.querySelectorAll("[data-ws-set-load], [data-ws-list-note], [data-cool-side]").length,
             status: document.querySelector(".status")?.textContent ?? "", retry: !!e.querySelector("button"), color: getComputedStyle(t).color,
-            role: e.getAttribute("role") };`);
+            role: e.getAttribute("role"), cards: document.querySelectorAll(".scroll:not(.lib-scroll) .card:not(.skel-card):not([data-leaving])").length };`);
         const warn = await js(`(() => { const d = document.createElement("i"); d.style.color = "var(--warn)"; document.body.append(d); const c = getComputedStyle(d).color; d.remove(); return c; })()`);
         console.log(`        ${J(r)}`);
         if (!r) return ["no cooldown notice over Browse's grid"];
@@ -3301,6 +3318,7 @@ app.whenReady().then(async () => {
         if (r.notices !== 1) v.push(`${r.notices} notices on the page (want the one)`);
         if (/limiting/.test(r.status)) v.push(`the status line says it too: ${J(r.status)}`);
         if (r.retry) v.push("the notice has a button (the list asks again by itself)");
+        if (!r.cards) v.push("the refused Refresh emptied the grid (want its cards kept)");
         if (r.color !== warn) v.push(`its words are ${r.color} (want the warn colour ${warn})`);
         if (r.role !== "status") v.push(`role ${r.role} (want status)`);
         if (motion) {
@@ -3321,7 +3339,7 @@ app.whenReady().then(async () => {
         if (!secs || secs > 90 || secs < 85) v.push(`the count never turned to seconds at 90 s (${secs})`);
         else if (!m2 || m2[2] !== "s" || +m2[1] >= secs || +m2[1] < secs - 2) v.push(`the count didn't go on: ${secs} s, then ${J(m2?.[0])}`);
         const during = (await wsBrowses()).slice(nb);
-        if (during.length !== 1) v.push(`${during.length} Workshop reads during the cooldown (want the one refused)`);
+        if (during.length !== 1) v.push(`${during.length} Workshop reads during the cooldown, pages ${J(during.map((b) => b.page))} (want the one refused)`);
         if (motion) await shot("cool-browse");
         // the end: the notice leaves, the list is asked again and shows
         await W({ browseCool: 0 });
@@ -3358,7 +3376,7 @@ app.whenReady().then(async () => {
           // no-glow + bg-live (a fresh page: the toggles apply on load): the notice keeps its fill
           await setSettings({ glows: false, liveWallpaperBehindAllTabs: true });
           await browseWs(); await page(pillClick(other)); await sleep(600);
-          await W({ browseCool: 95_000 }); await page(pillClick(ws));
+          await W({ browseCool: 95_000 }); await page(wsBack(ws));
           await waitFor(() => js(`!!document.querySelector(${J(COOL_NOTE)})`), 3000); await sleep(500);
           const lk = await looks(COOL_NOTE);
           if (!/no-glow/.test(lk?.html ?? "") || !/bg-live/.test(lk?.html ?? "")) v.push(`the toggles didn't apply: ${lk?.html}`);
@@ -3382,7 +3400,7 @@ app.whenReady().then(async () => {
       await page(pillClick(other)); await sleep(600);
       await W({ browseCool: 3000 });
       const nb = (await wsBrowses()).length;
-      await page(pillClick(ws));
+      await page(wsBack(ws));
       if (!(await waitFor(() => js(`!!document.querySelector(${J(COOL_NOTE)})`), 2000))) return ["no notice for a 3 s cooldown"];
       await W({ browseCool: 0 }); // the stub would answer now: nothing may ask before the end
       const t0 = await js(`performance.now()`);
@@ -3412,7 +3430,7 @@ app.whenReady().then(async () => {
       await page(pillClick(other)); await sleep(600);
       await W({ browseCool: 1000 });
       const nc = (await wsBrowses()).length;
-      await page(pillClick(ws)); await sleep(150);
+      await page(wsBack(ws)); await sleep(150);
       await W({ browseCool: 0 });
       const short = await js(`document.querySelector(${J(COOL_NOTE)} + " .wsl-text")?.textContent ?? null`);
       await sleep(2000);
@@ -3438,7 +3456,7 @@ app.whenReady().then(async () => {
       if (!(await waitFor(() => js(`window.__stHold.length > 0`), 5000))) return ["the reconnect asked no status — proved nothing"];
       await W({ browseCool: 95_000 });
       const nb = (await wsBrowses()).length;
-      await page(pillClick(ws));
+      await page(wsBack(ws));
       if (!(await waitFor(() => js(`!!document.querySelector(${J(COOL_NOTE)})`), 3000))) return ["no notice for the refused list — proved nothing"];
       await js(`{ const h = window.__stHold; window.__stHold = null; h.forEach((r) => r()); } true`);
       await sleep(800);
@@ -3471,7 +3489,7 @@ app.whenReady().then(async () => {
       if (!other) return ["no other source to switch to — proved nothing"];
       await page(pillClick(other)); await sleep(600);
       await W({ browseCool: 95_000 });
-      await page(pillClick(ws));
+      await page(wsBack(ws));
       if (!(await waitFor(() => js(`!!document.querySelector(${J(COOL_NOTE)})`), 3000))) return ["no notice for the refused list — proved nothing"];
       const row = (s) => page(`const t = document.querySelector("[data-sortsplit] [data-wf-toggle]"); if (t?.getAttribute("aria-expanded") !== "true") { t?.click(); await new Promise((r) => setTimeout(r, 450)); }
         const b = document.querySelector('.wf-col:not(.closing) .wf-row[data-wf-tag="@library"] [data-seg=' + ${J(J(s))} + ']'); if (!b) return false; b.click(); return true;`);
@@ -3496,7 +3514,7 @@ app.whenReady().then(async () => {
       await setSettings({ morphs: true, glows: true, liveWallpaperBehindAllTabs: false });
       await browseWs();
       const { ws } = await srcNames();
-      const nb = await page(`Object.assign(window.__ws ??= {}, { moreCool: 95000 }); const n = (window.__st.browses ?? []).filter((b) => b.filter).length; ${pillClick(ws)} return n;`);
+      const nb = await page(`Object.assign(window.__ws ??= {}, { moreCool: 95000 }); const n = (window.__st.browses ?? []).filter((b) => b.filter).length; ${REFRESH} return n;`);
       const pages = async () => (await wsBrowses()).slice(nb).map((b) => b.page);
       if (!(await waitFor(() => js(`!!document.querySelector(${J(COOL_NOTE)})`), 4000))) return [`no notice when the next page was refused (pages asked: ${J(await pages())})`];
       await page(`const sc = document.querySelector(".br-scroll"); sc.scrollTop = sc.scrollHeight; return true;`);
@@ -3818,7 +3836,7 @@ app.whenReady().then(async () => {
       return v;
     });
 
-    // list:noPills — the strip holds the source pills alone, each its plain name: no Favourites pill (the favourites are a
+    // list:noPills — Browse's Sources section holds a row per source, no pill anywhere in the top bar: no Favourites pill (the favourites are a
     // filter row, docs/decisions.md § "Show Favourites and In my library as sets in the filter column") and no list's pill
     // (a creator's list is the column's Author field: .claude/rules/ui/design.md § Layout discipline). The Workshop's pill
     // stays lit through a list opened from the sidebar's row and one typed in the field; its click goes back to the whole
@@ -3829,16 +3847,18 @@ app.whenReady().then(async () => {
       await browseWs();
       const srcs = (await http("GET", "/sources")).json, names = srcs.filter((s) => s.available).map((s) => s.name), wsName = srcs.find((s) => s.supportsTagFilter)?.name;
       if (!wsName) return ["no Workshop source in /sources — proved nothing"];
-      const strip = () => page(`const s = document.querySelector(".pill-strip");
-        return { kids: [...s.children].map((e) => e.matches(".pill") ? "pill:" + e.textContent.trim() : (e.dataset.wsPill ?? e.className)),
-          icons: [...s.querySelectorAll(":scope > .pill svg")].length, listPills: document.querySelectorAll("[data-ws-pill], .ws-pill, .ws-pill-pair, .ws-pill-x").length,
-          lit: [...s.querySelectorAll(".pill.active")].map((e) => e.textContent.trim()) };`);
-      const want = J(names.map((n) => "pill:" + n));
+      // Browse's Sources section (the filter column opened for it): its rows, the ones the grid shows (ticked, not dimmed by
+      // a list), and any pill left in the top bar
+      const strip = () => page(`const t = document.querySelector('[data-wf-toggle][data-wf-page="browse"]'); if (t && t.getAttribute("aria-expanded") !== "true") t.click();
+        for (let i = 0; i < 40 && !document.querySelector(".wf-col:not(.closing) [data-wf-source]"); i++) await new Promise((r) => setTimeout(r, 50));
+        const rows = [...document.querySelectorAll(".wf-col:not(.closing) [data-wf-source]:not([data-leaving])")];
+        return { kids: rows.map((e) => e.dataset.wfSource), icons: 0, listPills: document.querySelectorAll("[data-ws-pill], .ws-pill, .ws-pill-pair, .ws-pill-x, .topbar .pill").length,
+          lit: rows.filter((e) => e.classList.contains("inc") && !e.hasAttribute("data-wf-off")).map((e) => e.dataset.wfSource) };`);
+      const want = J(names);
       const s1 = await strip();
       console.log(`        the whole Workshop: ${J(s1)}`);
-      if (s1.kids.length === 0) return ["no source pills — proved nothing"];
-      if (J(s1.kids) !== want) v.push(`the strip holds ${J(s1.kids)} (want the source pills ${J(names)} alone)`);
-      if (s1.icons) v.push(`a source pill carries an icon (${s1.icons})`);
+      if (s1.kids.length === 0) return ["no Sources rows — proved nothing"];
+      if (J(s1.kids) !== want || s1.listPills) v.push(`the Sources rows ${J(s1.kids)}, ${s1.listPills} pill(s) (want a row per source ${J(names)}, no pill)`);
       if (J(s1.lit) !== J([wsName])) v.push(`lit: ${J(s1.lit)} (want the Workshop's ${J(wsName)})`);
       // a creator's list from the sidebar's row: the Author field holds it, the strip doesn't change
       await openSide(0);
@@ -3848,8 +3868,8 @@ app.whenReady().then(async () => {
       if ((await lastList())?.kind !== "creator") return [...v, `the row's click asked ${J(await lastList())} — proved nothing`];
       const s2 = await strip();
       console.log(`        a creator's list (the row): ${J(s2)}`);
-      if (J(s2.kids) !== want || s2.listPills) v.push(`a creator's list: the strip holds ${J(s2.kids)}, ${s2.listPills} list pill(s) (want the source pills alone)`);
-      if (J(s2.lit) !== J([wsName])) v.push(`a creator's list: lit ${J(s2.lit)} (want the Workshop's pill)`);
+      if (J(s2.kids) !== want || s2.listPills) v.push(`a creator's list: the Sources rows ${J(s2.kids)}, ${s2.listPills} list pill(s) (want the same rows, no pill)`);
+      if (J(s2.lit) !== J([wsName])) v.push(`a creator's list: shown ${J(s2.lit)} (want the Workshop alone)`);
       await shot("list-nopills");
       // one typed in the field: the same
       await clearField("creator"); await sleep(500);
@@ -3857,11 +3877,12 @@ app.whenReady().then(async () => {
       const s3 = await strip();
       if ((await lastList())?.id !== "76561190000000007") v.push(`typing the ID asked ${J(await lastList())}`);
       if (J(s3.kids) !== want || s3.listPills || J(s3.lit) !== J([wsName])) v.push(`a typed creator's list: ${J(s3)}`);
-      // the Workshop's lit pill → the whole Workshop, the field empty
-      await page(`[...document.querySelectorAll(".pill-strip > .pill")].find((e) => e.textContent.trim() === ${J(wsName)})?.click();`); await sleep(700);
+      // the Workshop's name in Sources (it shows alone) → the whole Workshop, the field empty
+      await strip();
+      await page(`document.querySelector(${J(`.wf-col:not(.closing) [data-wf-source="${wsName}"] .wf-sname`)})?.click();`); await sleep(700);
       const b4 = await lastList(), f4 = await field("creator");
-      if (b4) v.push(`the Workshop's pill still asked a list (${J(b4)})`);
-      if (f4 && f4.value !== "") v.push(`the Workshop's pill left the Author field reading ${J(f4.value)}`);
+      if (b4) v.push(`the Workshop's name still asked a list (${J(b4)})`);
+      if (f4 && f4.value !== "") v.push(`the Workshop's name left the Author field reading ${J(f4.value)}`);
       return v;
     });
 
@@ -4941,6 +4962,7 @@ app.whenReady().then(async () => {
         const n = await waitFor(async () => { const c = await js(`document.querySelectorAll(${J(YCARDS)}).length`); return c === 2000 ? c : null; }, 8000)
           ?? await js(`document.querySelectorAll(${J(YCARDS)}).length`);
         if (n !== 2000) return [`Favourites ✓ shows ${n} cards (want 2000)`];
+        send({ type: "mouseMove", x: 2, y: 2 }); await sleep(400); // off every card: a hovered one is unclipped (index.css .card[data-hover])
         const cv = await js(`(() => { const cs = [...document.querySelectorAll(${J(YCARDS)})]; return [cs.filter((c) => getComputedStyle(c).contentVisibility !== "auto").length, document.querySelectorAll(".skel-card").length]; })()`);
         if (cv[0]) v.push(`${cv[0]} cards without content-visibility: auto`);
         if (cv[1]) v.push(`${cv[1]} placeholder cards`);
@@ -5791,8 +5813,8 @@ app.whenReady().then(async () => {
     });
 
     // the Browse warm-up (api.steamWarm → POST /steam/warm, SteamAnonymous.Warm): a hover or focus on the Browse tab while it
-    // shows the Workshop, or on a Workshop pill, asks the backend to connect Steam's session ahead of the page; at most one
-    // ask per 20 s; nothing from the tab while another source shows, nothing from the other sources' pills
+    // shows the Workshop, or on the Workshop's row of Browse's Sources section, asks the backend to connect Steam's session ahead of the page; at most one
+    // ask per 20 s; nothing from the tab while another source shows, nothing from the other sources' rows
     await cell("browse:warm", async () => {
       const v = [];
       const srcs = (await http("GET", "/sources")).json;
@@ -5812,19 +5834,24 @@ app.whenReady().then(async () => {
       await away(); await hover(".tab", "Browse");
       if (await warms() !== 1) v.push(`hovered again within 20 s: ${await warms()} warm-ups, want still 1`);
       // another source on Browse (the local Wallpaper Engine folder, the stub's: nothing leaves the stack): the tab's hover
-      // asks nothing; the Workshop pill's does, the other pill's doesn't
+      // asks nothing; the Workshop's Sources row's does, the other row's doesn't
       await js(`localStorage.setItem("__probe_we_local", "1"); true`);
       try {
         await tab("Browse");
-        await page(`[...document.querySelectorAll(".pill-strip > .pill")].find((e) => e.textContent.trim() === ${J(other)})?.click();`); await sleep(400);
+        await page(`await ${BS.only(J(other))};`); await sleep(400);
         await away(); await load(SIGNED_OUT); await away();
         await hover(".tab", "Browse");
         if (await warms()) v.push(`the Browse tab hovered while ${other} shows there: ${await warms()} warm-up(s), want none`);
-        await tab("Browse"); await away();
-        if (!(await hover(".pill-strip > .pill", other))) v.push(`no ${other} pill`);
-        if (await warms()) v.push(`the ${other} pill hovered: ${await warms()} warm-up(s), want none`);
-        if (!(await hover(".pill-strip > .pill", wsName))) return [...v, "no Workshop pill — proved nothing"];
-        if (await warms() !== 1) v.push(`the Workshop pill hovered: ${await warms()} warm-ups, want 1`);
+        // the Sources rows, in Browse's filter column
+        await tab("Browse");
+        await page(`const t = document.querySelector('[data-wf-toggle][data-wf-page="browse"]'); if (t && t.getAttribute("aria-expanded") !== "true") t.click();
+          for (let i = 0; i < 40 && !document.querySelector(".wf-col:not(.closing) [data-wf-source]"); i++) await new Promise((r) => setTimeout(r, 50));`);
+        await sleep(600); await away();
+        const ROWS = ".wf-col:not(.closing) [data-wf-source] .wf-sname";
+        if (!(await hover(ROWS, other))) v.push(`no ${other} row`);
+        if (await warms()) v.push(`the ${other} row hovered: ${await warms()} warm-up(s), want none`);
+        if (!(await hover(ROWS, wsName))) return [...v, "no Workshop row — proved nothing"];
+        if (await warms() !== 1) v.push(`the Workshop row hovered: ${await warms()} warm-ups, want 1`);
       } finally { await js(`localStorage.removeItem("__probe_we_local"); true`); }
       return v;
     });
@@ -5859,7 +5886,7 @@ app.whenReady().then(async () => {
         s = await sent(n0);
         if (s.length) v.push(`"rain" again asked ${J(s)} (want none: its list was shown moments ago)`);
         n0 = (await browses()).length;
-        await page(`document.querySelector(".pills .mini[aria-label=Refresh]")?.click();`);
+        await page(`document.querySelector(".topbar > .tb-refresh")?.click();`);
         await sleep(600);
         s = await sent(n0);
         if (J(s) !== J(["rain"])) v.push(`Refresh asked ${J(s)} (want one /browse for "rain": a refresh always asks)`);
@@ -5867,6 +5894,92 @@ app.whenReady().then(async () => {
         await search(""); await sleep(300);
         await js(`localStorage.removeItem("__probe_search_lists"); true`);
       }
+      return v;
+    });
+
+    // browse:landWhileTyping — a search's page that lands in the next search's typing pause is kept as the search that asked it:
+    // the next one asks and shows its own list, and the first one's way back shows the kept one, asking nothing
+    await cell("browse:landWhileTyping", async () => {
+      const v = [];
+      const titles = () => js(`[...document.querySelectorAll(".br-scroll .card:not(.skel-card):not([data-leaving]) [data-title]")].map((e) => e.dataset.title)`);
+      const asked = async (n0) => (await browses()).slice(n0).filter((b) => b.page === 1).map((b) => b.query ?? "");
+      await js(`localStorage.setItem("__probe_search_lists", "1"); true`);
+      try {
+        await browseWs(SIGNED_OUT);
+        let n0 = (await browses()).length;
+        await js(`window.__searchHold = []; true`);
+        await search("cat");
+        if (!(await waitFor(() => js(`window.__searchHold.length`), 3000))) return ["the search \"cat\" was never asked — proved nothing"];
+        // "dog" typed, then "cat"'s answer, well inside the 200 ms before "dog" is asked
+        const inPause = await page(`const h = window.__searchHold, i = document.querySelector(".tsearch input.search"), n = window.__st.browses.length; window.__searchHold = null;
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(i, "dog"); i.dispatchEvent(new Event("input", { bubbles: true }));
+          for (const go of h) go();
+          for (let k = 0; k < 12 && !document.querySelector('.br-scroll [data-title="q-cat-1"]'); k++) await new Promise((r) => setTimeout(r, 10));
+          return !!document.querySelector('.br-scroll [data-title="q-cat-1"]') && window.__st.browses.length === n;`);
+        if (!inPause) v.push("\"cat\" never landed in \"dog\"'s typing pause — proved nothing");
+        const own = await waitFor(async () => (await titles())[0] === "q-dog-1", 2500);
+        const s = await asked(n0);
+        console.log(`        landWhileTyping: asked ${J(s)}, shows ${J(await titles())}`);
+        if (J(s) !== J(["cat", "dog"])) v.push(`asked ${J(s)} (want "cat", then "dog")`);
+        if (!own) v.push(`the search "dog" shows ${J(await titles())} (want its own list, q-dog-1 first)`);
+        n0 = (await browses()).length;
+        await search("cat");
+        if (!(await waitFor(async () => (await titles())[0] === "q-cat-1", 2500))) v.push(`"cat" again shows ${J(await titles())}`);
+        await sleep(400);
+        if ((await asked(n0)).length) v.push(`"cat" again asked ${J(await asked(n0))} (want none: its list came moments ago)`);
+      } finally {
+        await js(`for (const go of (window.__searchHold ?? [])) go(); window.__searchHold = null; true`);
+        await search(""); await sleep(300);
+        await js(`localStorage.removeItem("__probe_search_lists"); true`);
+      }
+      return v;
+    });
+
+    // browse:ownOrder — the Workshop alone under a sort of its own keeps the order it answered in, dates or not
+    await cell("browse:ownOrder", async () => {
+      const v = [], favs = yFavs(), data = { ...yData(), page: favs };
+      try {
+        await yoursOn(data);
+        const want = favs.map((w) => w.title), byDate = orderOf(favs, "Most Recent");
+        if (J(want) === J(byDate)) return ["the fixture's list is in date order already — proved nothing"];
+        for (const l of ["Top Rated", "Most Subscribed", "Recently Updated"]) {
+          const n0 = (await browses()).length;
+          if (!(await pickSort(l))) { v.push(`no ${l} in the Workshop's sort menu`); continue; }
+          if (!(await waitFor(async () => (await browses()).slice(n0).some((b) => b.page === 1), 2000))) { v.push(`${l} asked nothing — proved nothing`); continue; }
+          await sleep(500);
+          const got = await shown();
+          console.log(`        ${l}: ${J(got)}`);
+          if (J(got) !== J(want)) v.push(`${l}: ${J(got)} (want the Workshop's own order ${J(want)})`);
+        }
+      } finally { await yoursDone(); }
+      return v;
+    });
+
+    // yours:download — a favourite that isn't in the library downloads from the Workshop: by a double-click, and in a selection
+    await cell("yours:download", async () => {
+      const v = [];
+      try {
+        const ws = (await http("GET", "/sources")).json.find((x) => x.supportsTagFilter).index;
+        await yoursOn(yData());
+        await setRow("@favorites", "inc");
+        await shownAs(yFavs().map((w) => w.title));
+        const at = (t) => `[...document.querySelectorAll(${J(YCARDS)})].find((c) => c.querySelector("[data-title]")?.dataset.title === ${J(t)})?.querySelector(".thumb-wrap")`;
+        const sent = async (n0) => (await js(`window.__st.bodies`)).slice(n0).filter((b) => b.p === "/download" && b.m === "POST").map((b) => { const x = JSON.parse(b.body); return [x.source, x.wallpaper?.title ?? x.title]; });
+        let n0 = await js(`window.__st.bodies.length`);
+        await page(`const c = ${at("Aurora")}; for (let i = 1; i < 3; i++) c.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: i })); c.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, detail: 2 }));`);
+        await sleep(500);
+        let s = await sent(n0);
+        console.log(`        a double-click: ${J(s)}`);
+        if (s.length !== 1 || s[0][0] !== ws) v.push(`a double-click on a favourite sent ${J(s)} (want one download from source ${ws})`);
+        n0 = await js(`window.__st.bodies.length`);
+        for (const t of ["Bamboo", "Cinder"]) await page(`${at(t)}.dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true }));`);
+        await sleep(400);
+        await page(`document.querySelector(".sel-toolbar .btn.accent")?.click();`);
+        await sleep(500);
+        s = await sent(n0);
+        console.log(`        a selection of two: ${J(s)}`);
+        if (s.length !== 2 || s.some((x) => x[0] !== ws)) v.push(`a selection of two favourites sent ${J(s)} (want two downloads from source ${ws})`);
+      } finally { await yoursDone(); }
       return v;
     });
 
@@ -5951,9 +6064,9 @@ app.whenReady().then(async () => {
       return v;
     });
 
-    // browse:pillWhileTyping — a source pill asks its list afresh, also right after typing: the Workshop's "rain" kept from
-    // before; on a web source "rain" typed and the Workshop's pill clicked inside the typing pause: the Workshop's new "rain"
-    // list (slower than the pause) is the one that shows, asked once
+    // browse:pillWhileTyping — a source's name in Sources clicked right after typing: the Workshop's "rain" kept from before shows
+    // with no request; on a web source "storm" (never asked of the Workshop) typed and the Workshop's name clicked inside the
+    // typing pause: the Workshop's "storm" list (slower than the pause) is asked once and is the one that shows
     await cell("browse:pillWhileTyping", async () => {
       const v = [];
       const srcs = (await http("GET", "/sources")).json;
@@ -5962,7 +6075,11 @@ app.whenReady().then(async () => {
       if (!wsName || !web) return [`no Workshop source (${wsName}) or no web source (${web}) — proved nothing`];
       const titles = () => js(`[...document.querySelectorAll(".scroll:not(.lib-scroll) .card:not(.skel-card):not([data-leaving]) .lib-title > span")].filter((e) => e.checkVisibility()).map((e) => e.textContent)`);
       const firstIs = (t) => waitFor(async () => (await titles())[0] === t, 3000);
-      const pill = (name) => page(`const p = [...document.querySelectorAll(".pill-strip > .pill")].find((e) => e.textContent.trim() === ${J(name)}); p?.click(); return !!p;`);
+      // a source's name in Browse's Sources section (the column opened for it, and left open: the Workshop's click below lands
+      // inside the typing pause)
+      const pill = (name) => page(`const t = document.querySelector('[data-wf-toggle][data-wf-page="browse"]'); if (t && t.getAttribute("aria-expanded") !== "true") t.click();
+        for (let i = 0; i < 40 && !document.querySelector(".wf-col:not(.closing) [data-wf-source]"); i++) await new Promise((r) => setTimeout(r, 50));
+        const p = document.querySelector(${J(`.wf-col:not(.closing) [data-wf-source="${name}"] .wf-sname`)}); p?.click(); return !!p;`);
       await js(`localStorage.setItem("__probe_search_lists", "1"); true`);
       try {
         await browseWs(SIGNED_OUT);
@@ -5980,9 +6097,9 @@ app.whenReady().then(async () => {
         await W({ searchNew: 700 });
         const n0 = (await browses()).length;
         const r = await page(`const i = document.querySelector(".tsearch input.search"); if (!i) return null;
-          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(i, "rain"); i.dispatchEvent(new Event("input", { bubbles: true }));
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(i, "storm"); i.dispatchEvent(new Event("input", { bubbles: true }));
           const t0 = performance.now(); await new Promise((r) => setTimeout(r, 60));
-          [...document.querySelectorAll(".pill-strip > .pill")].find((e) => e.textContent.trim() === ${J(wsName)}).click();
+          document.querySelector(${J(`.wf-col:not(.closing) [data-wf-source="${wsName}"] .wf-sname`)}).click();
           return { ms: performance.now() - t0 };`);
         if (!r) return [`no search box on ${web} — proved nothing`];
         await sleep(1600);
@@ -5990,8 +6107,8 @@ app.whenReady().then(async () => {
         const t = await titles();
         console.log(`        pillWhileTyping: the pill ${Math.round(r.ms)} ms after typing on ${web}; asked ${J(asked)}; shown ${J(t.slice(0, 3))}`);
         if (r.ms > 190) v.push(`the pill was clicked ${Math.round(r.ms)} ms after typing — past the pause, proved nothing`);
-        if (asked.filter((a) => a[1] === 1 && a[3] && a[2] === "rain").length !== 1) v.push(`the Workshop's "rain" asked ${J(asked)} (want its first page once)`);
-        if (t[0] !== "q-rain-new-1") v.push(`the Workshop shows ${J(t.slice(0, 3))} (want its fresh list, q-rain-new-1 first): a list kept from before replaced the one its pill asked`);
+        if (asked.filter((a) => a[1] === 1 && a[3] && a[2] === "storm").length !== 1 || asked.some((a) => a[3] && a[2] !== "storm")) v.push(`the Workshop's "storm" asked ${J(asked)} (want its first page once, nothing else of it)`);
+        if (t[0] !== "q-storm-new-1") v.push(`the Workshop shows ${J(t.slice(0, 3))} (want its "storm" list, q-storm-new-1 first)`);
       } finally {
         await W({ searchNew: 0 });
         await js(`localStorage.removeItem("__probe_search_lists"); true`);
@@ -6062,7 +6179,7 @@ app.whenReady().then(async () => {
         await w2.loadURL(withToken(U + "/"));
         for (let i = 0; i < 100 && (await p2(`return document.querySelectorAll(".tab").length`)) < 3; i++) await sleep(100);
         await p2(`[...document.querySelectorAll(".tab")].find((e) => e.textContent.trim() === "Browse")?.click();`); await sleep(500);
-        await p2(`[...document.querySelectorAll(".pill-strip > .pill")].find((e) => e.textContent.trim() === ${J(wsName)})?.click();`);
+        await p2(`await ${BS.only(J(wsName))};`);
         let titles = [];
         for (let i = 0; i < 100; i++) {
           titles = await p2(`return [...document.querySelectorAll(".scroll:not(.lib-scroll) .card:not(.skel-card):not([data-leaving]) [data-title]")].map((e) => e.dataset.title);`);
@@ -6112,7 +6229,7 @@ app.whenReady().then(async () => {
         await p2(`const f = window.fetch; window.__asked = []; window.fetch = (u, o) => { window.__asked.push(String(u?.url ?? u)); return f(u, o); }; return true;`);
         await wait2(`return document.querySelectorAll(".tab").length >= 3`);
         await p2(`[...document.querySelectorAll(".tab")].find((e) => e.textContent.trim() === "Browse")?.click();`); await sleep(500);
-        await p2(`[...document.querySelectorAll(".pill-strip > .pill")].find((e) => e.textContent.trim() === ${J(wsName)})?.click();`);
+        await p2(`await ${BS.only(J(wsName))};`);
         const ws0 = await wait2(`return document.querySelectorAll(".scroll:not(.lib-scroll) .card:not(.skel-card):not([data-leaving])").length > 0`);
         if (!ws0) return [`the Workshop showed no cards ${J(await titles2())} — proved nothing`];
         // the pill's own reload settled (no new /browse for 600 ms), then only what the ✓ asks counts

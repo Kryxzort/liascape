@@ -520,13 +520,14 @@ app.whenReady().then(async () => {
     });
 
     await cell("text:watched — a watched folder's count rolls in place as a new file comes in (motion on, then off)", async () => {
-      const v = [];
+      const v = [], added = [];
       try {
         for (const motion of [true, false]) {
           const m = motion ? "on" : "off";
           const d = path.join(T, `tw${m}-${++seq}`); fs.mkdirSync(d, { recursive: true });
           vid(path.join(d, `tw${m}a.mp4`)); vid(path.join(d, `tw${m}b.mp4`), "red");
           await setSettings({ Morphs: motion });
+          added.push(d);
           if ((await http("POST", "/library/watched", { path: d })).status !== 200) return [...v, `motion ${m}: couldn't watch a folder through the API`];
           await load();
           await js(`[...document.querySelectorAll(".tab")].find((t) => t.textContent.trim() === "Settings").click(); return true`);
@@ -542,10 +543,12 @@ app.whenReady().then(async () => {
           console.log(`        ${m}: ${f.map((x) => x[1]).filter((x, i, l) => x !== l[i - 1]).join(" > ")}`);
           const num = f.map((x) => x[1] == null ? x : [x[0], String(x[1]).replace(/\D+/g, ""), ...x.slice(2)]);
           v.push(...judgeSwap(`motion ${m}: 2 → 3 wallpapers, the number`, num, "2", "3", { motion, morph: false }));
-          await http("POST", "/library/watched", { path: d, remove: true });
         }
         return v;
-      } finally { await setSettings({ Morphs: true }); }
+      } finally { // no folder of this cell stays watched for the next ones, however it ended
+        for (const d of added) await http("POST", "/library/watched", { path: d, remove: true }).catch(() => {});
+        await setSettings({ Morphs: true });
+      }
     });
 
     await cell("import:steam — Steam's own Workshop folder: its items apart as your Steam subscriptions, disabled, saying how they come in", async () => {

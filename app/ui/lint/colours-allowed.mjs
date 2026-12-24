@@ -9,8 +9,6 @@ export const ALLOWED = [
     prop: /^(box-shadow|text-shadow|filter)$/, literal: BLACK },
   { why: "a scrim dims whatever is under it toward black, whatever the theme (the sidebar's and the filter drawer's below 900 px)",
     sel: /^\.(side|wf)-scrim$/, prop: /^background$/, literal: BLACK },
-  { why: "a mask is alpha only: its black is fully opaque, no colour of it shows",
-    prop: /^mask(-image)?$/, literal: BLACK },
   { why: "a video's stage letterboxes in black, as every player does: the theme's darkest isn't black in a light theme",
     sel: /^\.(yt-stage|tr-preview)$/, prop: /^background$/, literal: /^#000$/ },
   { why: "a QR code needs its white quiet zone to scan, in every theme",

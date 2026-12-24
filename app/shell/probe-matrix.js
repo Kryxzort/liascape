@@ -20,6 +20,8 @@ const E = process.env;
 const U = E.LIASCAPE_URL;
 const { withToken, authHeaders } = require("./api-auth"); // the backend's API token (.claude/rules/backend/api.md § Security)
 const MO = require("./motion-off"); // motion off: only opacity changes, nothing moves, appear / leave fade
+const BS = require("./browse-source"); // Browse's sources: the /browse/many shim over this probe's /browse stub, only(name)
+// (a Refresh after each only(): a cell before may have left the source showing alone, its list kept, and the stub never asked)
 const { thermalGate } = require("./thermal-gate"); // new cells wait while the system SSD is hot (test-ui-matrix.sh)
 // a failed cell's last actions, console, failed requests, screenshot and DOM, saved to <LIASCAPE_OUT>/failures/<cell>/ (failure-recorder.js)
 const { create: createRecorder, redact } = require("./failure-recorder");
@@ -836,7 +838,7 @@ C["browse:inLibrary"] = { states: ["idle"], noSwitch: true, async run(c) {
       await post("/settings", { ...s0, workshopFolder: ws, autoAddWeWallpapersToLibrary: false });
       const srcs = (await http("GET", "/sources")).json || [];
       const weName = (srcs.find?.((x) => x.index === 3) ?? srcs[3])?.name;
-      await ui(`m.tab("Browse"); await m.sleep(500); m.click(m.byText(".pill", ${JSON.stringify(weName)}), "source pill");`);
+      await ui(`m.tab("Browse"); await m.sleep(500); await ${BS.only(JSON.stringify(weName))}; document.querySelector(".tb-refresh").click();`);
       c.listed = await waitFor(() => ui(`return !!m.browseCard("weIn") && !!m.browseCard("weOut");`), 8000, 150);
       c.badges = await ui(`return Object.fromEntries(["weIn", "weOut"].map((t) => [t, m.browseCard(t)?.querySelector("[data-in-library]")?.textContent?.trim() ?? null]));`);
     } finally {
@@ -846,7 +848,7 @@ C["browse:inLibrary"] = { states: ["idle"], noSwitch: true, async run(c) {
   }, check(c) {
     const v = [];
     if (!c.libHasS1) v.push("the library has no item with Workshop id 900000001 (s1) — the fixture is off");
-    if (!c.listed || !c.badges) return [...v, "Browse never listed weIn and weOut within 8 s of the source pill (browse:switchSource covers a slow switch)"];
+    if (!c.listed || !c.badges) return [...v, "Browse never listed weIn and weOut within 8 s of a click on its source's name (browse:switchSource covers a slow switch)"];
     if (c.badges.weIn !== "In library") v.push(`weIn (in the library as s1): badge ${JSON.stringify(c.badges.weIn)}, expected "In library"`);
     if (c.badges.weOut != null) v.push(`weOut (not in the library): badge ${JSON.stringify(c.badges.weOut)}, expected none`);
     return v;
@@ -876,16 +878,16 @@ C["browse:switchSource"] = { states: ["idle"], noSwitch: true, async run(c) {
       c.from = name(0); c.to = name(3);
       const items = Array.from({ length: 24 }, (_, i) => ({ title: `sw-${i + 1}`, thumbnailUrl: `https://thumb.invalid/sw-${i + 1}.jpg`, animatedThumbnailUrl: null,
         pageUrl: `https://thumb.invalid/page/${i + 1}`, isScene: false, workshopId: null, addedAt: null }));
-      await js(`(() => { const items = ${JSON.stringify(items)}, f = window.fetch; window.fetch = (u, o) => {
+      await js(`${BS.SHIM} (() => { const items = ${JSON.stringify(items)}, f = window.fetch; window.fetch = (u, o) => {
         if (String(u).split("?")[0].endsWith("/browse") && o?.method === "POST" && JSON.parse(o.body).source === 0)
           return Promise.resolve(new Response(JSON.stringify(JSON.parse(o.body).page > 1 ? [] : items), { status: 200, headers: { "Content-Type": "application/json" } }));
         return f(u, o); }; })(); true`);
-      await ui(`m.tab("Browse"); await m.sleep(300); m.click(m.byText(".pill", ${JSON.stringify(c.from)}), "source pill");`);
+      await ui(`m.tab("Browse"); await m.sleep(300); await ${BS.only(JSON.stringify(c.from))}; document.querySelector(".tb-refresh").click();`);
       await waitFor(() => live.size >= 6, 6000, 50);
       await sleep(300); // past the 6th: the rest queue
       c.pending = live.size;
       const t0 = Date.now();
-      await ui(`m.click(m.byText(".pill", ${JSON.stringify(c.to)}), "source pill");`);
+      await ui(`await ${BS.only(JSON.stringify(c.to))};`);
       c.shown = await waitFor(() => ui(`return !!m.browseCard("weSw") && !m.browseCard("sw-1");`), 12000, 50);
       c.ms = Date.now() - t0;
       console.log(`        switchSource: ${c.pending} /img loads in flight at the switch, ${c.to}'s list after ${c.ms} ms`);
@@ -926,11 +928,11 @@ C["browse:mediaPool"] = { states: ["idle"], noSwitch: true, async run(c) {
       c.src = (srcs.find?.((x) => x.index === 3) ?? srcs[3])?.name;
       const items = Array.from({ length: 24 }, (_, i) => ({ title: `mp-${i + 1}`, thumbnailUrl: `https://thumb.invalid/mp-${i + 1}.jpg`, animatedThumbnailUrl: null,
         pageUrl: `https://thumb.invalid/page/${i + 1}`, isScene: false, workshopId: null, addedAt: null }));
-      await js(`(() => { const items = ${JSON.stringify(items)}, f = window.fetch; window.fetch = (u, o) => {
+      await js(`${BS.SHIM} (() => { const items = ${JSON.stringify(items)}, f = window.fetch; window.fetch = (u, o) => {
         if (String(u).split("?")[0].endsWith("/browse") && o?.method === "POST") { const b = JSON.parse(o.body);
           if (b.source === 3 && !b.query) return Promise.resolve(new Response(JSON.stringify(b.page > 1 ? [] : items), { status: 200, headers: { "Content-Type": "application/json" } })); }
         return f(u, o); }; })(); true`);
-      await ui(`m.tab("Browse"); await m.sleep(300); m.click(m.byText(".pill", ${JSON.stringify(c.src)}), "source pill");`);
+      await ui(`m.tab("Browse"); await m.sleep(300); await ${BS.only(JSON.stringify(c.src))}; document.querySelector(".tb-refresh").click();`);
       await waitFor(() => live.size >= 6, 6000, 50);
       await sleep(300); // past the 6th: the rest queue
       c.pending = live.size;
@@ -989,11 +991,11 @@ C["browse:gifAfterStill"] = { states: ["idle"], noSwitch: true, async run(c) {
       const items = Array.from({ length: 24 }, (_, i) => ({ title: `ga-${i + 1}`, thumbnailUrl: `https://gif.invalid/ga-${i + 1}.gif`,
         animatedThumbnailUrl: `https://gif.invalid/ga-${i + 1}.gif`, pageUrl: `https://gif.invalid/page/${i + 1}`, isScene: false, workshopId: null, addedAt: null }));
       // the page's own fetch kept, put back after (later cells on this page get the real lists)
-      await js(`(() => { const items = ${JSON.stringify(items)}, f = window.__gaFetch = window.fetch; window.fetch = (u, o) => {
+      await js(`${BS.SHIM} (() => { const items = ${JSON.stringify(items)}, f = window.__gaFetch = window.fetch; window.fetch = (u, o) => {
         if (String(u).split("?")[0].endsWith("/browse") && o?.method === "POST") { const b = JSON.parse(o.body);
           if (b.source === 3 && !b.query) return Promise.resolve(new Response(JSON.stringify(b.page > 1 ? [] : items), { status: 200, headers: { "Content-Type": "application/json" } })); }
         return f(u, o); }; })(); true`);
-      await ui(`m.tab("Browse"); await m.sleep(300); m.click(m.byText(".pill", ${JSON.stringify(c.src)}), "source pill");`);
+      await ui(`m.tab("Browse"); await m.sleep(300); await ${BS.only(JSON.stringify(c.src))}; document.querySelector(".tb-refresh").click();`);
       c.listed = await waitFor(() => ui(`return !!m.browseCard("ga-1");`), 8000, 100);
       await waitFor(() => held.size >= 6, 6000, 50);
       await sleep(1000); // the gifs a card mounts at once would be asked by now
@@ -1063,11 +1065,11 @@ C["browse:nearStills"] = { states: ["idle"], noSwitch: true, async run(c) {
       c.src = (srcs.find?.((x) => x.index === 3) ?? srcs[3])?.name;
       const items = Array.from({ length: 200 }, (_, i) => ({ title: `ns-${i + 1}`, thumbnailUrl: `https://near.invalid/ns-${i + 1}.gif`,
         animatedThumbnailUrl: `https://near.invalid/ns-${i + 1}.gif`, pageUrl: `https://near.invalid/page/ns-${i + 1}`, isScene: false, workshopId: null, addedAt: null }));
-      await js(`(() => { const items = ${JSON.stringify(items)}, f = window.__nsFetch = window.fetch; window.fetch = (u, o) => {
+      await js(`${BS.SHIM} (() => { const items = ${JSON.stringify(items)}, f = window.__nsFetch = window.fetch; window.fetch = (u, o) => {
         if (String(u).split("?")[0].endsWith("/browse") && o?.method === "POST") { const b = JSON.parse(o.body);
           if (b.source === 3 && !b.query) return Promise.resolve(new Response(JSON.stringify(b.page > 1 ? [] : items), { status: 200, headers: { "Content-Type": "application/json" } })); }
         return f(u, o); }; })(); true`);
-      await ui(`m.tab("Browse"); await m.sleep(300); m.click(m.byText(".pill", ${JSON.stringify(c.src)}), "source pill");`);
+      await ui(`m.tab("Browse"); await m.sleep(300); await ${BS.only(JSON.stringify(c.src))}; document.querySelector(".tb-refresh").click();`);
       c.listed = await waitFor(() => ui(`return !!m.browseCard("ns-1");`), 8000, 100);
       await sleep(2000); // every still the cards ask for at rest, and the gifs after them
       c.rest = judge(await boxes(), stills, anims);
@@ -1114,11 +1116,11 @@ const clStage = async (c, fn) => {
     c.src = (srcs.find?.((x) => x.index === 3) ?? srcs[3])?.name;
     const items = Array.from({ length: 24 }, (_, i) => ({ title: `cl-${i + 1}`, thumbnailUrl: `https://thumb.invalid/cl-${i + 1}.jpg`, animatedThumbnailUrl: null,
       pageUrl: `https://thumb.invalid/page/cl-${i + 1}`, isScene: false, workshopId: null, addedAt: null }));
-    await js(`(() => { const items = ${JSON.stringify(items)}, f = window.__clFetch = window.fetch; window.fetch = (u, o) => {
+    await js(`${BS.SHIM} (() => { const items = ${JSON.stringify(items)}, f = window.__clFetch = window.fetch; window.fetch = (u, o) => {
       if (String(u).split("?")[0].endsWith("/browse") && o?.method === "POST") { const b = JSON.parse(o.body);
         if (b.source === 3 && !b.query) return Promise.resolve(new Response(JSON.stringify(b.page > 1 ? [] : items), { status: 200, headers: { "Content-Type": "application/json" } })); }
       return f(u, o); }; })(); true`);
-    await ui(`m.tab("Browse"); await m.sleep(300); m.click(m.byText(".pill", ${JSON.stringify(c.src)}), "source pill");`);
+    await ui(`m.tab("Browse"); await m.sleep(300); await ${BS.only(JSON.stringify(c.src))}; document.querySelector(".tb-refresh").click();`);
     c.listed = await waitFor(() => ui(`return !!m.browseCard("cl-1");`), 8000, 100);
     win.webContents.sendInputEvent({ type: "mouseMove", x: 2, y: 2 }); // off every card
     await sleep(1200); // the cards' entrance and their thumbnails' errors settled

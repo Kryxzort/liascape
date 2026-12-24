@@ -129,6 +129,7 @@ const MO = require("./motion-off"); // motion off: only opacity changes, nothing
 const K = JSON.parse(E.LIASCAPE_CLIPS);
 const OUT = E.LIASCAPE_OUT;
 const ONLY = require("./cell-filter")(E); // --only, and on a parallel stack its share of the cells (cell-filter.js)
+const BS = require("./browse-source"); // Browse's sources: the /browse/many shim over this probe's /browse stub, only(name)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 app.setPath("userData", path.join(OUT, "electron-user-data"));
 
@@ -161,17 +162,11 @@ const PAGE = `window.__ly = {
     return { id: a?.querySelector("[data-title]")?.dataset.title ?? null, y: a ? a.getBoundingClientRect().y - top : null }; },
   rect(el) { const b = el.getBoundingClientRect(); return { x: b.x, y: b.y, w: b.width, h: b.height, r: b.right, b: b.bottom }; },
   ty(el) { const m = new DOMMatrixReadOnly(getComputedStyle(el).transform === "none" ? undefined : getComputedStyle(el).transform); return m.m42; },
-  // the top bar's visible controls (what a user sees and clicks), leaves of its flex rows. A source pill shows only where its
-  // sideways-scrolling strip does (components/SourcePills.tsx): clipped to the strip's box, gone when scrolled out of it
+  // the top bar's visible controls (what a user sees and clicks), leaves of its flex rows
   topbarParts() {
     const tb = document.querySelector(".topbar");
-    const shown = (e) => { const b = e.getBoundingClientRect(), st = e.closest(".pill-strip");
-      if (!st || getComputedStyle(st).display === "contents") return b;
-      const s = st.getBoundingClientRect(), cs = getComputedStyle(st), l = s.left + parseFloat(cs.paddingLeft), r = s.right - parseFloat(cs.paddingRight);
-      const x = Math.max(b.left, l), rr = Math.min(b.right, r);
-      return rr - x > 1 ? new DOMRect(x, b.top, rr - x, b.height) : new DOMRect(0, 0, 0, 0); };
-    const parts = [...tb.querySelectorAll(".tab, .pill, .seg, .mini, .search, .sel, .btn, .status")].filter((e) => { const b = shown(e); return b.width > 0 && b.height > 0 && getComputedStyle(e).visibility !== "hidden"; });
-    const r = (e) => { const b = shown(e); return { x: b.x, y: b.y, w: b.width, h: b.height, r: b.right, b: b.bottom }; };
+    const parts = [...tb.querySelectorAll(".tab, .seg, .mini, .search, .sel, .btn, .status")].filter((e) => { const b = e.getBoundingClientRect(); return b.width > 0 && b.height > 0 && getComputedStyle(e).visibility !== "hidden"; });
+    const r = (e) => this.rect(e);
     return { tb: this.rect(tb), parts: parts.map((e) => ({ k: e.className.split(" ")[0] + (e.textContent ? ":" + e.textContent.trim().slice(0, 14) : ""), ...r(e), clipped: e.scrollWidth > e.clientWidth + 1 && !e.classList.contains("status") })) };
   },
 }; true`;
@@ -1421,7 +1416,7 @@ app.whenReady().then(async () => {
       const hang = `(() => { const f = window.fetch; window.fetch = (u, o) => {
         const p = String(u).replace(/^https?:\\/\\/[^/]+/, "").split("?")[0];
         return p === "/browse" && (o?.method || "GET") === "POST" ? new Promise(() => {}) : f(u, o); }; })();`;
-      const { identifier } = await d.sendCommand("Page.addScriptToEvaluateOnNewDocument", { source: hang });
+      const { identifier } = await d.sendCommand("Page.addScriptToEvaluateOnNewDocument", { source: BS.SHIM + hang });
       try {
         await win.loadURL(withToken(U + "/"));
         for (let i = 0; i < 100; i++) { if (await js(`document.querySelectorAll('.tab').length`) >= 3) break; await sleep(100); }
@@ -1499,9 +1494,9 @@ app.whenReady().then(async () => {
       const srcs = (await http("GET", "/sources")).json;
       const ws = srcs.find((s) => s.supportsTagFilter && s.available);
       if (!ws) return ["no available Workshop source (supportsTagFilter) in /sources — proved nothing"];
-      const ls0 = await js(`({ src: localStorage.getItem("liascape.activeSource"), bf: localStorage.getItem("liascape.browseFilter") })`);
+      const ls0 = await js(`({ on: localStorage.getItem("liascape.browseOn"), only: localStorage.getItem("liascape.browseOnly"), bf: localStorage.getItem("liascape.browseFilter") })`);
       const d = dbg(); await d.sendCommand("Page.enable");
-      const { identifier } = await d.sendCommand("Page.addScriptToEvaluateOnNewDocument", { source: BR_STUB() });
+      const { identifier } = await d.sendCommand("Page.addScriptToEvaluateOnNewDocument", { source: BS.SHIM + BR_STUB() });
       const at = () => page(BR_AT);
       const posts = () => js(`window.__br.length`);
       const same = (a, b) => a && b && a.id === b.id && Math.abs(a.top - b.top) <= BR_TOL && Math.abs(a.y - b.y) <= BR_TOL;
@@ -1536,7 +1531,7 @@ app.whenReady().then(async () => {
         for (let i = 0; i < 100; i++) { if (await js(`document.querySelectorAll('.tab').length`) >= 3) break; await sleep(100); }
         await js(PAGE); await reducedMotion(false);
         await tab("Browse");
-        await page(`m.byText(".pill", ${JSON.stringify(ws.name)}).click();`);
+        await page(`await ${BS.only(JSON.stringify(ws.name))};`);
         for (let i = 0; i < 60 && !((await at())?.n >= BR_PER_PAGE); i++) await sleep(100);
         win.webContents.sendInputEvent({ type: "mouseMove", x: 2, y: 2 });
         // a jump to the end of the list (End, the scrollbar dragged down) lands among the placeholders, past the first one:
@@ -1585,17 +1580,18 @@ app.whenReady().then(async () => {
         // with the item sidebar docked (the grid one column narrower): kept too
         await roundTrip("sidebar open", k1);
         win.webContents.sendInputEvent({ type: "keyDown", keyCode: "Escape" }); win.webContents.sendInputEvent({ type: "keyUp", keyCode: "Escape" }); await sleep(700);
-        // another list starts at its top, and stays there across a switch: a search, a filter, another source
-        const fresh = async (what, act, undo) => {
+        // another list starts at its top, and stays there across a switch: a search, a filter, another source (`kept`: one
+        // the source answered lately shows with no request, so the new list showing is the proof the switch happened)
+        const fresh = async (what, act, undo, kept = false) => {
           const s1 = await deep(0.5);
           if (!(s1?.top > 500)) { v.push(`${what}: couldn't scroll deep first (${show(s1)}) — proved nothing`); return; }
           const n0 = await posts();
           await page(act);
-          for (let i = 0; i < 40 && (await posts()) === n0; i++) await sleep(100);
+          for (let i = 0; i < 40 && (await posts()) === n0 && (!kept || (await at())?.id === s1.id); i++) await sleep(100);
           await sleep(900);
           const s2 = await at();
           console.log(`        ${what}: ${show(s1)} → ${show(s2)}`);
-          if ((await posts()) === n0) v.push(`${what}: no /browse request — proved nothing`);
+          if ((await posts()) === n0 && (!kept || s2?.id === s1.id)) v.push(`${what}: ${kept ? "the list didn't change" : "no /browse request"} — proved nothing`);
           else if (!s2 || s2.top !== 0) v.push(`${what}: the new list shows at ${s2?.top} px, not at its top`);
           await tab("Library"); await tab("Browse"); await sleep(300);
           const s3 = await at();
@@ -1614,7 +1610,7 @@ app.whenReady().then(async () => {
         }
         const other = srcs.find((s) => s.available && s.index !== ws.index);
         if (!other) v.push("no second available source — the source case proved nothing");
-        else await fresh(`source (${other.name})`, `m.byText(".pill", ${JSON.stringify(other.name)}).click();`, `m.byText(".pill", ${JSON.stringify(ws.name)}).click();`);
+        else await fresh(`source (${other.name})`, `await ${BS.only(JSON.stringify(other.name))};`, `await ${BS.only(JSON.stringify(ws.name))};`, true);
         // motion off: kept the same way, and the notch scrolls natively from there
         await setMotion(false); await tab("Browse");
         for (let i = 0; i < 60 && !((await at())?.n >= BR_PER_PAGE); i++) await sleep(100);
@@ -1625,7 +1621,7 @@ app.whenReady().then(async () => {
         await setMotion(true);
         await d.sendCommand("Page.removeScriptToEvaluateOnNewDocument", { identifier });
         await js(`(() => { const r = (k, x) => x == null ? localStorage.removeItem(k) : localStorage.setItem(k, x);
-          r("liascape.activeSource", ${JSON.stringify(ls0.src)}); r("liascape.browseFilter", ${JSON.stringify(ls0.bf)}); })()`);
+          r("liascape.browseOn", ${JSON.stringify(ls0.on)}); r("liascape.browseOnly", ${JSON.stringify(ls0.only)}); r("liascape.browseFilter", ${JSON.stringify(ls0.bf)}); })()`);
         await win.loadURL(withToken(U + "/"));
         for (let i = 0; i < 100; i++) { if (await js(`document.querySelectorAll('.tab').length`) >= 3) break; await sleep(100); }
         await js(PAGE); await sleep(800);
@@ -1641,15 +1637,15 @@ app.whenReady().then(async () => {
       await resize(1400, 900);
       const srcs = (await http("GET", "/sources")).json;
       const ws = srcs.find((s) => s.supportsTagFilter && s.available);
-      const ls0 = await js(`({ src: localStorage.getItem("liascape.activeSource"), bf: localStorage.getItem("liascape.browseFilter") })`);
+      const ls0 = await js(`({ on: localStorage.getItem("liascape.browseOn"), only: localStorage.getItem("liascape.browseOnly"), bf: localStorage.getItem("liascape.browseFilter") })`);
       const d = dbg(); await d.sendCommand("Page.enable");
-      const { identifier } = await d.sendCommand("Page.addScriptToEvaluateOnNewDocument", { source: BR_STUB() });
+      const { identifier } = await d.sendCommand("Page.addScriptToEvaluateOnNewDocument", { source: BS.SHIM + BR_STUB() });
       const J = JSON.stringify;
       const SC = `document.querySelector(".br-scroll")`;
       const btn = () => page(`const b = document.querySelector('[data-go-playing="browse"]'); if (!b) return null; const r = b.getBoundingClientRect(), s = b.querySelector("svg");
         return { dis: b.disabled, title: b.title, label: b.getAttribute("aria-label"), x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2),
           rot: getComputedStyle(s).rotate, bs: getComputedStyle(b).boxShadow, f: getComputedStyle(s).filter, bg: getComputedStyle(b).backgroundColor, op: getComputedStyle(b).opacity,
-          sib: (() => { const x = document.querySelector(".topbar > .pills > .mini"); return x ? getComputedStyle(x).backgroundColor : null; })() };`);
+          sib: (() => { const x = document.querySelector(".topbar > .tb-refresh"); return x ? getComputedStyle(x).backgroundColor : null; })() };`);
       const hoverBtn = async () => { const b = await btn(); win.webContents.sendInputEvent({ type: "mouseMove", x: b.x, y: b.y }); await sleep(700); const r = await btn(); win.webContents.sendInputEvent({ type: "mouseMove", x: 700, y: 880 }); await sleep(400); return r; };
       const pressBtn = async () => { const b = await btn(); win.webContents.sendInputEvent({ type: "mouseMove", x: b.x, y: b.y }); await sleep(60); await clickAt(b); };
       // the card LOC_PICK of the loaded list, brought into view and right-clicked (its sidebar opens); then the grid back at its top
@@ -1738,7 +1734,7 @@ app.whenReady().then(async () => {
           for (let i = 0; i < 100; i++) { if (await js(`document.querySelectorAll('.tab').length`) >= 3) break; await sleep(100); }
           await js(PAGE); await reducedMotion(false);
           await tab("Browse");
-          await page(`m.byText(".pill", ${J(ws.name)}).click();`);
+          await page(`await ${BS.only(J(ws.name))};`);
           for (let i = 0; i < 60 && !((await page(BR_AT))?.n >= BR_PER_PAGE); i++) await sleep(100);
           for (let i = 0; i < 40 && (await page(BR_AT))?.n < 2 * BR_PER_PAGE + 10; i++) { await page(`const sc = ${SC}; sc.scrollTop = sc.scrollHeight;`); await sleep(300); }
           ready = (await page(BR_AT))?.n > LOC_PICK + 10;
@@ -1831,7 +1827,7 @@ app.whenReady().then(async () => {
         await setMotion(true); await reducedMotion(false);
         await d.sendCommand("Page.removeScriptToEvaluateOnNewDocument", { identifier });
         await js(`(() => { const r = (k, x) => x == null ? localStorage.removeItem(k) : localStorage.setItem(k, x);
-          r("liascape.activeSource", ${J(ls0.src)}); r("liascape.browseFilter", ${J(ls0.bf)}); })()`);
+          r("liascape.browseOn", ${J(ls0.on)}); r("liascape.browseOnly", ${J(ls0.only)}); r("liascape.browseFilter", ${J(ls0.bf)}); })()`);
         await win.loadURL(withToken(U + "/"));
         for (let i = 0; i < 100; i++) { if (await js(`document.querySelectorAll('.tab').length`) >= 3) break; await sleep(100); }
         await js(PAGE); await sleep(800);
@@ -1845,10 +1841,10 @@ app.whenReady().then(async () => {
       const r = await js(`(() => { document.getSelection().removeAllRanges(); document.execCommand("selectAll");
         const sel = document.getSelection().toString().trim(); document.getSelection().removeAllRanges();
         const us = (q) => { const e = document.querySelector(q); return e ? getComputedStyle(e).userSelect : null; };
-        return { sel: sel.slice(0, 80), tab: us("button.tab"), pill: us(".pill"), search: us("input.search, .search input, input[type=search]") }; })()`);
+        return { sel: sel.slice(0, 80), tab: us("button.tab"), chip: us(".topbar .mini"), search: us("input.search, .search input, input[type=search]") }; })()`);
       console.log(`        ${JSON.stringify(r)}`);
       if (r.sel) v.push(`Ctrl+A highlights app chrome: "${r.sel}"`);
-      if (r.tab !== "none" || r.pill !== "none") v.push(`tabs / pills selectable (tab ${r.tab}, pill ${r.pill})`);
+      if (r.tab !== "none" || r.chip !== "none") v.push(`tabs / the top bar's chips selectable (tab ${r.tab}, chip ${r.chip})`);
       if (r.search && r.search === "none") v.push("the search field's text can't be selected");
       return v;
     });
@@ -1882,9 +1878,9 @@ app.whenReady().then(async () => {
       makeBrowseThumbs();
       const ws = ((await http("GET", "/sources")).json ?? []).find((s) => s.supportsTagFilter && s.available);
       if (!ws) return ["no available Workshop source (supportsTagFilter) in /sources — proved nothing"];
-      const ls0 = await js(`({ src: localStorage.getItem("liascape.activeSource"), bf: localStorage.getItem("liascape.browseFilter") })`);
+      const ls0 = await js(`({ on: localStorage.getItem("liascape.browseOn"), only: localStorage.getItem("liascape.browseOnly"), bf: localStorage.getItem("liascape.browseFilter") })`);
       const d = dbg(); await d.sendCommand("Page.enable");
-      const { identifier } = await d.sendCommand("Page.addScriptToEvaluateOnNewDocument", { source: BR_STUB(o) });
+      const { identifier } = await d.sendCommand("Page.addScriptToEvaluateOnNewDocument", { source: BS.SHIM + BR_STUB(o) });
       // the React commit hook (perfSetup's, kept for the rest of the run once it ran), for a cell that counts renders
       const rc = o.rc ? (await d.sendCommand("Page.addScriptToEvaluateOnNewDocument", { source: RC_HOOK })).identifier : null;
       const boot = async () => { await win.loadURL(withToken(U + "/"));
@@ -1892,7 +1888,7 @@ app.whenReady().then(async () => {
         await js(PAGE); };
       try {
         await boot(); await tab("Browse");
-        await page(`m.byText(".pill", ${JSON.stringify(ws.name)}).click();`);
+        await page(`await ${BS.only(JSON.stringify(ws.name))};`);
         for (let i = 0; i < 60 && !((await page(BR_AT))?.n >= BR_PER_PAGE); i++) await sleep(100);
         win.webContents.sendInputEvent({ type: "mouseMove", x: 2, y: 2 });
         return await fn();
@@ -1900,7 +1896,7 @@ app.whenReady().then(async () => {
         await d.sendCommand("Page.removeScriptToEvaluateOnNewDocument", { identifier });
         if (rc) await d.sendCommand("Page.removeScriptToEvaluateOnNewDocument", { identifier: rc });
         await js(`(() => { const r = (k, x) => x == null ? localStorage.removeItem(k) : localStorage.setItem(k, x);
-          r("liascape.activeSource", ${JSON.stringify(ls0.src)}); r("liascape.browseFilter", ${JSON.stringify(ls0.bf)}); })()`);
+          r("liascape.browseOn", ${JSON.stringify(ls0.on)}); r("liascape.browseOnly", ${JSON.stringify(ls0.only)}); r("liascape.browseFilter", ${JSON.stringify(ls0.bf)}); })()`);
         await boot(); await sleep(800);
       }
     };
@@ -2006,6 +2002,15 @@ app.whenReady().then(async () => {
       if (!s0) return ["no Library grid"];
       if (!(s0.top > 1000) || !s0.sel || !s0.side) return [`couldn't set the Library up (scrolled ${s0.top} px, ${s0.sel} selected, sidebar ${s0.side}) — proved nothing`];
       await tab("Browse"); await sleep(300);
+      // Browse's own filter column docks beside its grid with a margin of the same width: closed for this look, so any room left
+      // is the Library's sidebar's
+      const wf = (open) => page(`const t = document.querySelector('[data-wf-toggle][data-wf-page="browse"]'), c = () => document.querySelector('.wf-col[data-wf-page="browse"]');
+        const was = !!c() && !c().classList.contains("closing"), w = c()?.getBoundingClientRect().width ?? 0, mr = parseFloat(getComputedStyle(document.querySelector(".br-scroll")).marginRight);
+        if (was !== ${open}) t?.click(); for (let i = 0; i < 80 && (${open} ? !c() : !!c()); i++) await m.sleep(25); return { was, w, mr, open: !!c() };`);
+      const f0 = await wf(false);
+      console.log(`        Browse's own column ${f0.was ? `${f0.w.toFixed(1)} px wide, its grid's margin ${f0.mr.toFixed(1)} px` : "closed"}`);
+      if (f0.open) v.push("on Browse: its filter column didn't close — the room beside the grid proves nothing");
+      if (f0.was && Math.abs(f0.mr - f0.w) > 1) v.push(`on Browse: its grid leaves ${f0.mr} px beside its own ${f0.w} px column`);
       const b = await page(`const lib = document.querySelector(".lib-scroll"), sc = document.querySelector(".scroll");
         return { lib: !!lib, libShown: !!lib?.offsetParent, first: !!sc && !sc.classList.contains("lib-scroll") && !!sc.offsetParent,
           mr: sc ? parseFloat(getComputedStyle(sc).marginRight) : null, side: !!document.querySelector('.side-panel[data-side="library"]')?.offsetParent };`);
@@ -2014,6 +2019,7 @@ app.whenReady().then(async () => {
       if (!b.first) v.push("on Browse: the document's first .scroll isn't Browse's showing grid");
       if (b.mr) v.push(`on Browse: its grid leaves ${b.mr} px on its right for the Library's hidden sidebar`);
       if (b.side) v.push("on Browse: the Library's sidebar still shows");
+      if (f0.was) await wf(true);
       await tab("Library"); await sleep(300);
       const l = await page(`const sc = document.querySelector(".lib-scroll"); return { same: sc?.__kept === 1, top: sc?.scrollTop, sel: sc?.querySelectorAll(".card.selected").length,
         side: !!document.querySelector('.side-panel[data-side="library"]:not(.closing)')?.offsetParent, mr: sc ? parseFloat(getComputedStyle(sc).marginRight) : 0, ...m.libAt() };`);
@@ -2294,15 +2300,16 @@ app.whenReady().then(async () => {
       const at = await js(`(() => { const s = ${SC}, b = s.getBoundingClientRect(); const c = [...s.querySelectorAll(".card:not(.skel-card)")].find((e) => { const r = e.getBoundingClientRect(); return r.top >= b.top && r.bottom <= b.bottom && !e.querySelector("img.anim"); });
         if (!c) return null; const r = c.querySelector(".thumb-wrap").getBoundingClientRect(); return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2), key: c.dataset.key }; })()`);
       if (!at) return ["no card on screen without its gif — proved nothing"];
-      await js(`window.__rcWho = {}`);
+      const rc0 = await js(`(window.__rcWho = {}, window.__rc.rendered)`);
       win.webContents.sendInputEvent({ type: "mouseMove", x: at.x, y: at.y }); await sleep(900);
-      const hovered = await js(`window.__rcWho["div.card"] ?? 0`);
+      const hovered = await js(`window.__rcWho["div.card"] ?? 0`), saw = (await js(`window.__rc.rendered`)) - rc0;
       const gif = await js(`!!document.querySelector(${JSON.stringify(`.br-scroll .card[data-key="${at.key}"] img.anim`)})`);
       win.webContents.sendInputEvent({ type: "mouseMove", x: 2, y: 2 }); await sleep(300);
       console.log(`        ${n0} cards: the scroll pass rendered ${scrolled}, the hover ${hovered}${gif ? " (its gif mounted)" : ""}`);
       const v = [];
       if (n1 !== n0) v.push(`the list changed during the measured pass (${n0} → ${n1} cards) — proved nothing`);
       if (!gif) v.push("the hover mounted no gif — proved nothing");
+      if (!(saw > 0)) v.push("React's commit hook counted no render over a hover that mounts a gif, so a count of 0 says nothing — proved nothing");
       if (scrolled > BR_SCROLL_RENDERS_MAX) v.push(`a scroll over cards whose stills are in rendered them ${scrolled}× (≤ ${BR_SCROLL_RENDERS_MAX})`);
       if (hovered > BR_HOVER_RENDERS_MAX) v.push(`a hover that mounts a card's gif rendered it ${hovered}× (≤ ${BR_HOVER_RENDERS_MAX}: the hover, the gif)`);
       return v;

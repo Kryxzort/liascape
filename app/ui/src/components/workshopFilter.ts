@@ -65,6 +65,11 @@ export const WS_SORT_OPTIONS = [
   ...PERIODS.map(([d, l]) => ({ value: `trend:${d}`, label: `Most Popular · ${l}` })),
   ...SORTS.filter(([v]) => v !== "trend").map(([v, l]) => ({ value: v, label: l })),
 ];
+// Browse's sort over several sources (store/browseMerge.ts): Newest (the Workshop's Most Recent) merges by date, Popular · a
+// period (its Most Popular) interleaves each source's own popular order; the Workshop's other sorts are its own, offered
+// while it shows alone (and read as Newest beside other sources)
+export const MERGED_SORTS = [{ value: "mostrecent", label: "Newest" }, ...PERIODS.map(([d, l]) => ({ value: `trend:${d}`, label: `Popular · ${l}` }))];
+export const mergedSortValue = (f: WorkshopFilter) => (f.sort === "trend" ? `trend:${f.trendDays}` : "mostrecent");
 // a Workshop list's sorts (a creator's items, a scene's presets): the two orders Steam's client protocol gives both
 export const WS_LIST_SORTS = [{ value: "lastupdated", label: "Recently Updated" }, { value: "toprated", label: "Top Rated" }];
 export const wsSortValue = (f: WorkshopFilter) => (f.sort === "trend" ? `trend:${f.trendDays}` : f.sort);
@@ -76,8 +81,14 @@ const useFilterDocked = () => useSyncExternalStore(subscribeDock, () => matchMed
 
 // how many tags are on (include + exclude), and the Workshop's list (the column's Author / Presets of field) — the split
 // button's count, so a list shows on the top bar while the column is closed. Guard: probe-steam list:author:id, list:rows
+// Browse's ("web": its shared rows) adds each ticked source's own filters
 export const useActiveTagCount = (scope: FilterScope = "workshop") =>
-  useStore((s) => filterOf(s, scope).include.length + filterOf(s, scope).exclude.length + (scope === "workshop" && s.wsList ? 1 : 0));
+  useStore((s) => {
+    const n = (sc: FilterScope) => filterOf(s, sc).include.length + filterOf(s, sc).exclude.length;
+    if (scope !== "web") return n(scope) + (scope === "workshop" && s.wsList ? 1 : 0);
+    const view = s.viewSources();
+    return n("web") + (view.some((x) => x.supportsTagFilter) ? n("workshop") + (s.wsList ? 1 : 0) : 0) + (view.some((x) => x.supportsLocalFilter) ? n("weLocal") : 0);
+  });
 
 // ---- the local filters (the Library, Browse's Wallpaper Engine folder): the same column and semantics as the Workshop's,
 // matched here against what each item knows instead of by Steam (docs/decisions.md § "Filter the Library and the local
@@ -96,8 +107,9 @@ const withPreset = (gs: Group[]) => gs.map((g) => (g.id === "type" ? TYPE_PRESET
 const yoursOnly = (...tags: string[]): Group[] => WF_GROUPS.map((g) => (g.id === YOURS.id ? { ...g, subs: [{ tags: g.subs[0].tags.filter((x) => tags.includes(x.tag)) }] } : g));
 const WE_GROUPS = yoursOnly(LIBRARY_TAG, HIDDEN_TAG);
 const LIB_GROUPS = WF_GROUPS.map((g) => (g.id === YOURS.id ? { ...g, subs: [{ tags: [t(FAVORITES_TAG, "Favourites"), t(CRASHED_TAG, "Crashed"), HIDDEN_ROW] }] } : g));
-// a web source: its items carry no tags, so Yours → Hidden is its whole column
-const WEB_GROUPS: Group[] = [{ ...YOURS, subs: [{ tags: [HIDDEN_ROW] }] }];
+// Browse's own rows, over every source it shows (the column's sources each have a section of their own after them): Yours →
+// Hidden, a group of its own id ("shared": the Workshop's section holds a "yours" of its own)
+const WEB_GROUPS: Group[] = [{ ...YOURS, id: "shared", subs: [{ tags: [HIDDEN_ROW] }] }];
 const GROUPS = {
   all: WF_GROUPS, allP: withPreset(WF_GROUPS), we: WE_GROUPS, weP: withPreset(WE_GROUPS), lib: LIB_GROUPS, libP: withPreset(LIB_GROUPS),
 };

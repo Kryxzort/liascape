@@ -52,6 +52,7 @@ const K = JSON.parse(E.LIASCAPE_CLIPS);
 if (E.LIASCAPE_ICON_DPR) app.commandLine.appendSwitch("force-device-scale-factor", E.LIASCAPE_ICON_DPR); // icon:centre:* at a set ratio
 const OUT = E.LIASCAPE_OUT;
 const ONLY = require("./cell-filter")(E); // --only, and on a parallel stack its share of the cells (cell-filter.js)
+const BS = require("./browse-source"); // Browse's sources: the /browse/many shim over this probe's /browse stub, only(name)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const J = JSON.stringify;
 app.setPath("userData", path.join(OUT, "electron-user-data"));
@@ -138,7 +139,7 @@ async function browse() { // the Workshop source's (stubbed) items
   await tab("Browse");
   const srcs = (await http("GET", "/sources")).json || [];
   const ws = srcs.find((x) => x.supportsTagFilter)?.name;
-  await page(`[...document.querySelectorAll(".pill")].find((e) => e.textContent.trim() === ${J(ws)})?.click();`);
+  await page(`await ${BS.only(J(ws))};`);
   for (let i = 0; i < 40 && !(await js(`document.querySelectorAll(".scroll:not(.lib-scroll) .card:not(.skel-card)").length > 0`)); i++) await sleep(100);
 }
 async function browseSide() { // the first Browse card's sidebar
@@ -197,7 +198,7 @@ app.whenReady().then(async () => {
   await win.loadURL("about:blank");
   win.webContents.debugger.attach("1.3");
   await win.webContents.debugger.sendCommand("Page.enable");
-  await win.webContents.debugger.sendCommand("Page.addScriptToEvaluateOnNewDocument", { source: STUB });
+  await win.webContents.debugger.sendCommand("Page.addScriptToEvaluateOnNewDocument", { source: BS.SHIM + STUB });
   const results = [];
   const { listing } = require("./cell-list");
   const cell = async (name, fn) => {
@@ -302,7 +303,7 @@ app.whenReady().then(async () => {
       await page(`document.querySelector(".settings .copy-btn")?.scrollIntoView({ block: "center" });`); await sleep(500); },
       `document.querySelector(".settings .copy-btn")`, ":scope svg.lucide-copy > rect");
     await act("cloud-download", plainSide, sideBtn("Subscribe and apply"), ":scope svg.lucide-cloud-download > :nth-child(1)");
-    await act("refresh", async () => { await closeSide(); await browse(); }, `document.querySelector(".pills .mini[aria-label=Refresh]")`, null, { n: 80 });
+    await act("refresh", async () => { await closeSide(); await browse(); }, `document.querySelector(".topbar > .tb-refresh")`, null, { n: 80 });
     await act("upload", lib, `[...document.querySelectorAll(".topbar .btn")].find((b) => b.textContent.trim() === "Import")`, ":scope svg.lucide-upload > :nth-child(1)");
     await act("save", lib, bar("Save playlist"), null);
     await act("sliders", lib, bar("Playlist settings"), ":scope svg.lucide-sliders-horizontal > :nth-child(3)");

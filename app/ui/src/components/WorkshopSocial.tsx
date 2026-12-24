@@ -475,7 +475,8 @@ export function WsListNote() {
   const local = useStore((s) => s.localSetOn());
   // a list Steam's cooldown refused: Browse's cooldown notice says so, once (WsSetLoad.tsx)
   const cooled = useStore((s) => !!s.browseCooled && s.steamCoolUntil > 0);
-  const note = useStore((s) => s.wsListNote);
+  // (cards a failed Refresh kept: the grid is theirs, and the Workshop's row in Sources says why)
+  const note = useStore((s) => (s.wallpapers.length ? null : s.wsListNote));
   const empty = useStore((s) => !!s.wsList && !s.loading && !s.hasMore && s.wallpapers.length === 0 && s.browseFor !== "");
   const kind = useStore((s) => s.wsList?.kind);
   if (local || cooled || (!note && !empty)) return null;

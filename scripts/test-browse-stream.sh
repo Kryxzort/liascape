@@ -4,7 +4,7 @@
 #  stream: a fast source's line comes while a slow one (its fixture's delayMs) is still on its way, a failing one's line
 #          carries its error, every asked source answers exactly one line, and one page of the merge asks each source
 #          once (LIASCAPE_WEB_SOURCES_ASKS counts the asks)
-#  refuse: a source named twice, an unknown source, no asks → 400 with nothing asked; no token → 401
+#  refuse: a source named twice, an unknown source, no asks, an empty ask → 400 with nothing asked; no token → 401
 #  steam:  Steam's cooldown (SteamGate, read back from steam-cooldown.json) holds through it: the Workshop's line is
 #          {status: 429, cooldownMs} and nothing reaches the community server (a stand-in that logs every request),
 #          while the other source's page still comes
@@ -134,6 +134,7 @@ code() { api -o "$T/body" -w '%{http_code}' -X POST "$U/browse/many" -d "$1"; }
 check "a source named twice → 400" "$(code "{\"asks\":[{\"source\":$MB,\"page\":1},{\"source\":$MB,\"page\":2}]}")" 400
 check "an unknown source → 400" "$(code '{"asks":[{"source":99,"page":1}]}')" 400
 check "no asks → 400" "$(code '{"asks":[]}')" 400
+check "an empty ask → 400" "$(code '{"asks":[null]}')" 400
 check "…nothing asked for any of them" "$(asks)" ""
 check "no token → 401" "$(curl -s -m 10 -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -X POST "$U/browse/many" -d "{\"asks\":[{\"source\":$MB,\"page\":1}]}")" 401
 

@@ -36,7 +36,7 @@ public static class BrowseOps
     public static async Task ManyAsync(HttpContext ctx, ManyReq r)
     {
         var asks = r.Asks ?? [];
-        if (asks.Count == 0 || asks.Any((a) => BrowseSources.At(a.Source) == null) || asks.Select((a) => a.Source).Distinct().Count() != asks.Count)
+        if (asks.Count == 0 || asks.Any((a) => a is null || BrowseSources.At(a.Source) == null) || asks.Select((a) => a.Source).Distinct().Count() != asks.Count)
         {
             ctx.Response.StatusCode = 400;
             await ctx.Response.WriteAsync("asks: each a known source, once");

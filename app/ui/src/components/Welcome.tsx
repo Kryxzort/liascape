@@ -39,7 +39,7 @@ export function Welcome({ empty, entering, leaving }: { empty: boolean; entering
   const navigate = useStore((s) => s.navigate);
   const showWelcome = useStore((s) => s.showWelcome);
   const ws = useStore((s) => shownSources(s).find((x) => x.supportsTagFilter) ?? null);
-  const setSource = useStore((s) => s.setSource);
+  const onlySource = useStore((s) => s.onlySource);
   // asked again when the folder setting changes (Settings' field): the line follows
   // a failed ask says so, with Retry (`asks` asks again)
   const [found, setFound] = useState<Found | "error">(null);
@@ -82,7 +82,7 @@ export function Welcome({ empty, entering, leaving }: { empty: boolean; entering
           </p>
           <div className="welcome-acts">
             <button type="button" className="btn accent" data-welcome-go="workshop" disabled={!ws}
-              onClick={() => { if (!ws) return; setSource(ws.index); navigate("browse"); }}>Browse the Workshop</button>
+              onClick={() => { if (!ws) return; onlySource(ws.name); navigate("browse"); }}>Browse the Workshop</button>
             <button type="button" className="btn ghost" data-welcome-go="steam" onClick={() => navigate("settings", "workshop")}>Steam settings</button>
           </div>
         </section>

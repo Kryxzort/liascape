@@ -76,8 +76,8 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
 
 /* ---- app shell ---- */
 .app { display: flex; flex-direction: column; height: 100vh; position: relative; }
-/* one row from 761 px up (§ narrow windows: the source pills scroll, the controls fold to icons); narrower it wraps onto a
-   second row (tabs + pills first, then the search / sort row) instead of pushing them off the window. */
+/* one row from 761 px up (§ narrow windows: the controls fold to icons); narrower it wraps onto a second row (tabs first,
+   then the search / sort row) instead of pushing them off the window. */
 .topbar {
   display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 16px;
   /* PERF: the item sidebar, the filter column and their scrims start at its bottom edge through anchor() — it changes
@@ -245,16 +245,6 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
 /* below 761 px (the top bar wraps there) pills keep their natural one-row width while their row has room; only a pill row
    wider than the whole window wraps inside itself. From 761 px up their strip scrolls instead (§ narrow windows). */
 .pills { display: flex; gap: 6px; flex-wrap: wrap; flex-shrink: 1; min-width: 0; }
-/* Refresh beside the pills: a whole-pixel chip (30 px: 7 px round its 16 px glyph), not stretched to the pills' 30.84 px line
-   — a fractional chip puts its glyph half a pixel off. Guard: probe-icons icon:centre:browse */
-.pill-strip + .mini { align-self: center; height: 30px; }
-.pill {
-  padding: 6px 12px; border-radius: 999px; color: var(--subtext); font-size: 13px; font-weight: 600;
-  background: color-mix(in srgb, var(--surface0) var(--tr), transparent); transition: all .15s, box-shadow .2s;
-}
-.pill:hover { color: var(--text); box-shadow: var(--glow-sm); }
-.pill.active { color: var(--accent-fg); background: var(--accent); box-shadow: var(--glow-sm); }
-.pill.active:hover { box-shadow: var(--glow); }
 
 /* ---- the segmented control (components/Segmented.tsx): every "pick one of a few" switch ----
    COOL: equal-width options in a grid, so the one accent highlight (`.seg-hl`) moves on transform alone — 1/n of the track
@@ -437,6 +427,18 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
 .badge.inlib { position: absolute; top: 8px; right: 8px; font-size: 10px; font-weight: 800; letter-spacing: .5px;
   padding: 3px 7px; border-radius: 6px; gap: 3px; align-items: center;
   background: color-mix(in srgb, var(--success) 82%, var(--on-pic-shade)); color: var(--on-pic); }
+/* Browse merging several sources: the source a card came from, the In library chip's shape in the same corner (under it when
+   both show), on the picture's own shade (a fact, not a state). Kept mounted: it fades and shrinks in or out with the view
+   (Card.tsx badgeOn); motion off, a fade alone. Guard: probe-filters src:merge */
+.badge.src { position: absolute; top: 8px; right: 8px; max-width: calc(100% - 44px); overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; font-size: 10px; font-weight: 700; letter-spacing: .3px; padding: 3px 7px; border-radius: 6px;
+  background: color-mix(in srgb, var(--on-pic-shade) 70%, transparent); color: var(--on-pic); pointer-events: none;
+  transition: opacity .2s ease-out, scale .26s var(--spring-soft, ease-out), visibility 0s; }
+.badge.inlib ~ .badge.src { top: 30px; }
+/* PERF: unpainted while it doesn't show, hidden once its fade is out, as the download button's arrow. Guard: matrix browse:restPaint */
+.badge.src.off { opacity: 0; scale: .9; visibility: hidden; transition-delay: 0s, 0s, .2s; }
+:root.no-motion .badge.src { transition: opacity var(--fade-dur) linear, visibility 0s; scale: 1; }
+:root.no-motion .badge.src.off { transition-delay: 0s, var(--fade-dur); }
 /* a card's type (TypeIcon.tsx): a bare glyph in the picture's top-left corner, no pill. Light strokes ringed by a dark
    outline (two tight shadows stacked: one alone left ≈ 1.7:1 over white), then a soft one, so it reads on a white picture and a black one alike: it stands on the picture, not on the theme,
    so it takes the picture's own light-on-dark tokens (--on-pic, --on-pic-shade) in every theme. Glow adds the accent's
@@ -674,6 +676,8 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
   .lib-title { height: 26px; padding: 2px 4px; }
   .lib-title span { font-size: 9px; line-height: 1.2; }
   .badge.inlib { font-size: 8px; padding: 2px 5px; top: 5px; right: 5px; }
+  .badge.src { font-size: 8px; padding: 2px 5px; top: 5px; right: 5px; }
+  .badge.inlib ~ .badge.src { top: 22px; }
   .type-ico { top: 5px; left: 5px; width: 14px; height: 14px; }
   .type-ico.lock { left: 23px; }
   .res { font-size: 8px; padding: 2px 5px; top: 5px; right: 5px; }
@@ -1399,7 +1403,7 @@ input[type=range]:focus-visible { outline: none; }
    COOL: the toggle fills with the accent (its small glow) while the panel is open; the count is an accent
    chip (inverted on the lit toggle) that pops when it changes and shrinks away at 0. Guard: probe-icons icon:centre:* */
 .ss-split { flex: none; display: inline-flex; align-items: stretch; }
-.ss-filter { display: inline-flex; align-items: center; gap: 6px; padding: 0 10px; color: var(--subtext);
+.ss-filter { position: relative; display: inline-flex; align-items: center; gap: 6px; padding: 0 10px; color: var(--subtext);
   background: color-mix(in srgb, var(--surface0) var(--tr), transparent); border: 1px solid var(--surface1);
   border-radius: 8px 0 0 8px; transition: background-color .15s, border-color .15s, color .15s, box-shadow .2s; }
 .ss-split.filter-only .ss-filter { border-radius: 8px; }
@@ -1414,6 +1418,12 @@ input[type=range]:focus-visible { outline: none; }
 .ss-n.pop { animation: icon-pop var(--spring-dur) var(--spring); }
 .ss-n.out { animation: ss-n-out .17s cubic-bezier(.55, 0, .8, .2) forwards; }
 @keyframes ss-n-out { to { transform: scale(.5); opacity: 0; } }
+/* a source's warning while its row can't be seen (its look: .s-warn): out of the flow, hung on the outer corner, where it
+   meets neither the glyph (11 px in) nor the count; filled, so the button's edge doesn't run through it */
+.ss-filter .ss-warn { position: absolute; left: -5px; top: -5px; margin: 0; cursor: inherit; animation: ss-warn-in .18s ease-out; }
+.ss-warn svg { fill: var(--bg-crust); }
+.ss-filter .ss-warn.out { animation: ss-n-out .17s cubic-bezier(.55, 0, .8, .2) forwards; }
+@keyframes ss-warn-in { from { transform: scale(.5); opacity: 0; } }
 .ss-split:not(.sort-only) .ss-sort { border-left: 0; border-top-left-radius: 0; border-bottom-left-radius: 0; }
 .ss-sort { gap: 7px; }
 /* a whole-pixel line (the font's own is 20.3 px) gives the pair an odd height, 33 px, that the toggle's 15 px glyph centres in
@@ -1847,14 +1857,14 @@ input[type=range]:focus-visible { outline: none; }
 :root.text-shadow :where(button, input, textarea, select) { text-shadow: inherit; }
 /* text on a fill of its own (the accent, danger, a badge) is legible on it already; a black halo around --accent-fg's dark
    letters only smudges them */
-:root.text-shadow :is(.tab.active, .pill.active, .seg-ghost, .dl, .badge, .check, .btn.accent, .btn.danger.solid, .mini.on, .play-btn,
+:root.text-shadow :is(.tab.active, .seg-ghost, .dl, .badge, .check, .btn.accent, .btn.danger.solid, .mini.on, .play-btn,
   .ss-filter.on, .ss-n, .sel-opt.on, .pl-name.sel, .tr-toggle.on, .tr-refresh:hover, .tr-chip.on, .side-tool.accent, .side-mute.on,
   .wf-n, .wf-seg[aria-checked="true"], .wf-fm-seg[aria-checked="true"]) { text-shadow: none; }
 /* text that glows (a drop-shadow glow on it or its icon) or sits on a solid fill of its own keeps its own look: a shadow
    under it would glow along with it. Coloured text without either takes the tinted halo below */
 :root.text-shadow :is(.badge, .btn.accent, .btn.danger.solid, .card-pv-cap[data-making] > span, .check, .dbg-hud b.bad, .del[data-hover], .dl,
   .dl-btn[data-hover], .dl-glyph, .dl-retry, .err-modal h2, .go-playing:hover:not(:disabled), .mini.on,
-  .ns-btn:not(:disabled):hover, .pill.active, .pl-name.sel, .pl-remove:hover, .pl-toggle, .play-btn, .s-expert,
+  .ns-btn:not(:disabled):hover, .pl-name.sel, .pl-remove:hover, .pl-toggle, .play-btn, .s-expert,
   .s-reset:hover, .s-warn, .seg-hl-in > .seg-ghost, .sel-opt.on, .side-chip.accent, .side-chip.danger, .side-close:hover,
   .side-crash-ico, .side-mute.on, .side-sec-ico,
   .side-tile-ico, .side-tile.danger, .side-tool.accent,
@@ -1882,7 +1892,7 @@ input[type=range]:focus-visible { outline: none; }
    accent highlight: no shadow, or it would leak out round the highlight. A filter shadows its whole subtree, so a status line
    showing a coloured message or name, or an excluded filter row, takes none. */
 :root.text-shadow :is(.st-layer:not(:has(.st-msg, .st-name)), .lib-title span, .st-title, .sel-val, .sh-text,
-  .wf-row:not(.exc) .wf-name, .seg-opt:not(.on), .screen-car-name, .pl-target-name, .dl-failed-text) {
+  .wf-row:not(.exc) .wf-name, .wf-srow .wf-name, .wf-src-title, .seg-opt:not(.on), .screen-car-name, .pl-target-name, .dl-failed-text) {
   filter: drop-shadow(2px 1.9px 1px var(--ts-c)); text-shadow: none; }
 :root.text-shadow .seg-opt.on { text-shadow: none; }
 /* a notice beside its control clips itself too; an error's takes its own tinted halo. One hanging under the top bar has a fill
@@ -1914,8 +1924,13 @@ input[type=range]:focus-visible { outline: none; }
 :root.no-motion .wf-col, :root.no-motion .wf-none, :root.no-motion .wf-col *, :root.no-motion .wf-scrim,
 :root.no-motion :is(.ss-filter, .ss-n) { animation: none !important; transition: none !important; }
 :root.no-motion .wf-col.entering, :root.no-motion .wf-col[data-mode="drawer"], :root.no-motion .wf-scrim, :root.no-motion .wf-none,
-:root.no-motion .wf-col .wf-body, :root.no-motion .wf-col .wf-why, :root.no-motion .wf-col .wf-field-err, :root.no-motion .ss-filter .ss-n.pop { animation: nm-in var(--fade-dur) linear !important; }
-:root.no-motion .wf-none.leaving, :root.no-motion .wf-col.closing, :root.no-motion .wf-col .wf-why.closing, :root.no-motion .wf-col .wf-field-err.closing, :root.no-motion .ss-filter .ss-n.out { animation: nm-out var(--fade-dur) linear forwards !important; }
+:root.no-motion .wf-col .wf-body, :root.no-motion .wf-col .wf-why, :root.no-motion .wf-col .wf-field-err, :root.no-motion .ss-filter :is(.ss-n.pop, .ss-warn) { animation: nm-in var(--fade-dur) linear !important; }
+:root.no-motion .wf-none.leaving, :root.no-motion .wf-col.closing, :root.no-motion .wf-col .wf-why.closing, :root.no-motion .wf-col .wf-field-err.closing, :root.no-motion .ss-filter :is(.ss-n, .ss-warn).out { animation: nm-out var(--fade-dur) linear forwards !important; }
+/* a source's count, spinner and warning fade in place; the spinner still turns: progress isn't motion */
+:root.no-motion .wf-col :is(.wf-src-n, .wf-src-warn) { animation: nm-in var(--fade-dur) linear !important; }
+:root.no-motion .wf-col .wf-src-num { transition: opacity var(--fade-dur) linear !important; }
+:root.no-motion .wf-col .wf-src-spin { animation: side-sub-spin 1s linear infinite, nm-in var(--fade-dur) linear !important; }
+:root.no-motion .wf-col .wf-src-spin.closing { animation: side-sub-spin 1s linear infinite, nm-out var(--fade-dur) linear forwards !important; }
 :root.no-motion .wf-col .wf-field-ring { animation: wf-field-ring .7s linear both !important; }
 :root.no-motion .wf-scrim.closing { transition: opacity var(--fade-dur) linear !important; }
 /* the item sidebar and its scrim fade in and out; a switch cross-fades the old content (the exit layer) into the new; the
@@ -2599,11 +2614,11 @@ button.side-pill.fav-pill[data-ws-fav=loading] svg { opacity: .55; }
 .wf-body { animation: wf-rows .18s ease-out; }
 @keyframes wf-rows { from { opacity: 0; transform: translateY(-4px); } }
 /* a row: the name (click = cycle) + the switch; right-click = exclude */
-.wf-row { display: flex; align-items: center; gap: 8px; min-height: 26px; padding: 2px 3px 2px 8px; border-radius: 7px;
+:is(.wf-row, .wf-srow) { display: flex; align-items: center; gap: 8px; min-height: 26px; padding: 2px 3px 2px 8px; border-radius: 7px;
   font-size: 12.5px; color: var(--subtext); user-select: none; transition: background .12s, color .12s; }
-.wf-row:hover { background: color-mix(in srgb, var(--surface0) 55%, transparent); color: var(--text); }
+:is(.wf-row, .wf-srow):hover { background: color-mix(in srgb, var(--surface0) 55%, transparent); color: var(--text); }
 .wf-name { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
-.wf-row.inc .wf-name { color: var(--text); font-weight: 600; }
+:is(.wf-row, .wf-srow).inc .wf-name { color: var(--text); font-weight: 600; }
 .wf-row.exc .wf-name { color: var(--danger); text-decoration: line-through; text-decoration-thickness: 1.5px; }
 .wf-sw { flex: none; display: inline-flex; gap: 1px; padding: 2px; border-radius: 7px;
   background: color-mix(in srgb, var(--bg-crust) 40%, transparent); opacity: .5; transition: opacity .15s; }
@@ -2622,8 +2637,8 @@ button.side-pill.fav-pill[data-ws-fav=loading] svg { opacity: .55; }
    type under the name (fading in and out), ✓ and ✕ without pointer feedback, a kept ✓ / ✕ a tint without glow like the
    match switch's idle pick (it means nothing until the sign-in); – stays live. Guard: probe-filters wf:yours:signedOut */
 .wf-txt { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
-.wf-row .wf-name { transition: opacity .15s; }
-.wf-row[data-wf-off] .wf-name { opacity: .55; }
+:is(.wf-row, .wf-srow) .wf-name { transition: opacity .15s; }
+:is(.wf-row, .wf-srow)[data-wf-off] .wf-name { opacity: .55; }
 .wf-why { font-size: 10.5px; line-height: 13px; color: var(--muted); white-space: nowrap; animation: nm-in .18s ease-out; }
 .wf-why.closing { animation: nm-out .16s ease-in forwards; }
 .wf-row[data-wf-off] .wf-sw { opacity: .5; }
@@ -2632,6 +2647,35 @@ button.side-pill.fav-pill[data-ws-fav=loading] svg { opacity: .55; }
 .wf-row[data-wf-off] .wf-seg.i[aria-checked="true"] { background: color-mix(in srgb, var(--accent) 35%, transparent); color: var(--text); box-shadow: none; }
 .wf-row[data-wf-off] .wf-seg.e[aria-checked="true"] { background: color-mix(in srgb, var(--danger) 35%, transparent); color: var(--text); box-shadow: none; }
 :root.bg-live .wf-why { filter: drop-shadow(0 0 3.5px #000); }
+/* Browse's Sources section (components/SourcesSection.tsx): the filter rows' rhythm, a themed checkbox in place of the three-way
+   switch, the name a button (only this source), then its warning and its count on the right. A dimmed row (the Workshop's own
+   view shows it alone) keeps its tick. Each ticked source's own filters follow in a section titled with it (a small heading,
+   the groups' look under it; under bg-live the heading sits loose over the wallpaper, the rows on their group's fill). Guard: probe-filters src:rows, src:sections */
+.wf-srow { padding-right: 8px; }
+.wf-srow .ck { margin: 0; flex: none; }
+.wf-srow .ck input[type=checkbox] { width: 16px; height: 16px; }
+.wf-sname { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; }
+.wf-sname:disabled { cursor: default; }
+.wf-srow[data-wf-off] .ck { opacity: .55; }
+.wf-src-warn { margin-left: 0; flex: none; padding: 0; border: 0; background: none; animation: nm-in .18s ease-out; }
+button.wf-src-warn { cursor: pointer; }
+/* the count and, while its first page is on its way, the spinner over it: the two cross-fade in the one place */
+.wf-src-n { flex: none; display: inline-grid; align-items: center; justify-items: end; min-width: 18px; font-size: 11.5px;
+  font-variant-numeric: tabular-nums; color: var(--subtext); animation: nm-in .18s ease-out; }
+.wf-src-n > * { grid-area: 1 / 1; }
+.wf-srow.inc .wf-src-num { color: var(--text); }
+.wf-src-num { transition: opacity .18s ease-out; }
+.wf-src-n[data-wf-src-n="loading"] > .wf-src-num { opacity: 0; }
+.wf-src-spin { display: grid; animation: side-sub-spin 1s linear infinite, nm-in .18s ease-out; }
+.wf-src-spin.closing { animation: side-sub-spin 1s linear infinite, nm-out .16s ease-in forwards; }
+.wf-src-secs { position: relative; }
+.wf-src-sec { margin-top: 14px; }
+.wf-src-title { margin: 0 8px 6px; font-size: 11px; font-weight: 800; letter-spacing: .5px; text-transform: uppercase; color: var(--subtext);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+:root.bg-live .wf-src-title { filter: drop-shadow(0 0 3.5px #000); }
+/* Browse's Refresh: a whole-pixel chip (30 px: 7 px round its 16 px glyph), not stretched to the top bar's line — a fractional
+   chip puts its glyph half a pixel off. Guard: probe-icons icon:centre:browse */
+.tb-refresh { align-self: center; height: 30px; flex: none; }
 /* COOL: the Workshop's two list fields at the column's top (components/WorkshopListFields.tsx): Author and Presets of, the
    app's text field (.text) with a lead glyph (the creator's avatar once known) and a clear ×, under a small heading line.
    What a field can't take is its own state: the box takes the danger colour and the heading line's right end says what to
@@ -2687,8 +2731,7 @@ button.wf-field-x:hover { color: var(--text); background: color-mix(in srgb, var
 
 /* ---- narrow windows (any tiled size) ---- */
 /* from 761 px up the top bar never wraps (docs/decisions.md § "Filter the Workshop in a column of three-way switches", its
-   placement): Browse's source pills scroll sideways in their strip (components/SourcePills.tsx) and give way first, the search
-   down to 120 px; below 1360 px the sort folds to its icon, below 1200 px Import / Undo / Stop to theirs and the screen
+   placement): the search gives way first, down to 120 px; below 1360 px the sort folds to its icon, below 1200 px Import / Undo / Stop to theirs and the screen
    carousel to its preview (their names in the tooltip), below 1020 px the bar and the tabs close up, below 880 px the
    search folds to its magnifier (hooks/useTopbarCompact.ts, the same widths), and below 800 px the logo at its
    left end goes. Each is what the fullest bar needs (Undo and Stop showing beside the carousel, on every tab).
@@ -2699,24 +2742,10 @@ button.wf-field-x:hover { color: var(--text); background: color-mix(in srgb, var
      Guard: probe-logo logo:topbar:* */
   .topbar { flex-wrap: nowrap; height: 56px; }
   .topbar .btn { flex: none; white-space: nowrap; }
-  /* never narrower than the strip's minimum and Refresh beside it: squeezed further they would lie under the carousel */
-  .topbar > .pills { --strip: 110px; --refresh-gap: 10px; flex: 0 1 auto; flex-wrap: nowrap; min-width: calc(var(--strip) - 20px + 6px + var(--refresh-gap) + 32px); }
-  .pill-strip + .mini { flex: none; width: 32px; justify-content: center; margin-left: var(--refresh-gap); }
 }
-/* the strip's padding (cancelled by its margin) leaves the active pill's glow room inside the scroll box; the edge a pill
-   hides behind fades out (SourcePills.tsx sets data-more-l / -r from its scroll and resize callbacks) */
-.pill-strip { display: flex; gap: 6px; min-width: var(--strip, 110px); overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain;
-  padding: 10px; margin: -10px; }
-.pill-strip > .pill { flex: none; white-space: nowrap; }
-.pill-strip::-webkit-scrollbar { display: none; }
-.pill-strip[data-more-l] { mask-image: linear-gradient(90deg, transparent 6px, #000 34px); }
-.pill-strip[data-more-r] { mask-image: linear-gradient(90deg, #000 calc(100% - 34px), transparent calc(100% - 6px)); }
-.pill-strip[data-more-l][data-more-r] { mask-image: linear-gradient(90deg, transparent 6px, #000 34px, #000 calc(100% - 34px), transparent calc(100% - 6px)); }
 @media (max-width: 1359.98px) {
   .topbar { --bar-gap: 10px; gap: 8px var(--bar-gap); }
-  /* the search opened from its fold takes its room from the source strip first */
-  .topbar:has(.tsearch[data-open]) > .pills { --strip: 48px; }
-  /* and the logo gives its room up first (its 24 px and the bar's gap): the tabs take its place, gliding with the
+  /* the search opened from its fold: the logo gives its room up first (its 24 px and the bar's gap): the tabs take its place, gliding with the
      search's own FLIP (TopbarSearch.tsx movers), while it fades out where it stands, so a query held there keeps the field
      open. Guard: probe-filters search:keep, probe-logo logo:searchOpen:* */
   .topbar:has(.tsearch[data-open]) > .app-logo-topbar { opacity: 0; margin-right: calc(-24px - var(--bar-gap)); }
@@ -2733,7 +2762,6 @@ button.wf-field-x:hover { color: var(--text); background: color-mix(in srgb, var
   .topbar .tab { padding-inline: 8px; }
   .topbar .btn.ico { padding-inline: 10px; }
   .topbar .seg.row :is(.seg-opt, .seg-ghost) { padding-inline: 10px; }
-  .topbar > .pills { --refresh-gap: 4px; }
 }
 @media (max-width: 1019.98px) {
   .screen-slot { --car-chip: 54px; --car-pv: 42px; }
@@ -2753,24 +2781,21 @@ button.wf-field-x:hover { color: var(--text); background: color-mix(in srgb, var
 @media (max-width: 799.98px) {
   .topbar > .app-logo-topbar { display: none; }
 }
-/* below 760 px the source pills join the top bar's own rows (each wraps on its own, the search fills a row's end)
-   instead of a pill block that spans the width */
+/* below 760 px the bar wraps in rows */
 @media (max-width: 760px) {
-  .topbar > .pills:not(.level-pills), .pill-strip { display: contents; }
   /* the bar wraps in whole rows of one height (--row, a whole pixel above the tallest control's, Settings' level switch at
      34.84 px): every control in it is that tall, so a row is the same height whatever it holds (Undo, Stop, the search,
-     the sort or the source pills) and the bar's height is rows × --row plus its gaps and padding — a tab switch moves
+     the sort or Refresh) and the bar's height is rows × --row plus its gaps and padding — a tab switch moves
      neither the tabs nor anything of the first row, and nothing is squashed. The spacer would only add a row of its own.
-     Guard: probe-logo logo:topbar:600 / 720 / 750, logo:topbar:720:full */
+     Guard: probe-logo logo:topbar:480 / 600 / 720 / 750, logo:topbar:720:full / 750:full */
   .topbar { --row: 36px; }
-  .topbar > :not(.spacer, .notice), .topbar .pill-strip > .pill, .topbar > .pills > .mini { box-sizing: border-box; height: var(--row); }
+  .topbar > :not(.spacer, .notice) { box-sizing: border-box; height: var(--row); }
   .topbar > .spacer { display: none; }
-  .topbar > .pills > .pill-strip + .mini { width: var(--row); }
+  .topbar > .tb-refresh { width: var(--row); }
 }
 @media (max-width: 640px) {
   .topbar { padding: 8px 10px; gap: 6px 8px; }
   .tab { padding: 6px 10px; }
-  .pill { padding: 5px 10px; }
   .seg.row :is(.seg-opt, .seg-ghost) { padding: 5px 10px; }
   .tsearch[data-open] { flex: 1 1 140px; width: auto; }
   .btn.ico { white-space: nowrap; }

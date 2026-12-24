@@ -104,7 +104,7 @@ export function DebugHud({ setTab, getScroll }: { setTab: (t: string) => void; g
       metrics: async () => { if (!overlayOnRef.current) await meter.current?.sample(1100); return fmt(); },
       fps: async () => { if (!overlayOnRef.current) await meter.current?.sample(1100); return `fps=${mRef.current.fps} low1%=${mRef.current.low1} ms=${mRef.current.ms}`; },
       tab: (t: string) => { setTab(t); return "tab=" + t; },
-      source: (i: number) => { S().setSource(i); return "source=" + i; },
+      source: (i: number) => { const x = S().sources.find((y) => y.index === i); if (x) S().onlySource(x.name); return "source=" + i; },
       cardsize: (x: string) => { S().setSetting("cardSize", x); return "cardSize=" + x; },
       aspect: (x: string) => { S().setSetting("thumbnailAspect", x); return "aspect=" + x; },
       // every card's gif plays unhovered (Settings → "Not hovered": GIF first), or nothing does (the default)

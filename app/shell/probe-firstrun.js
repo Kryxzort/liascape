@@ -17,6 +17,7 @@
 //   empty:favourites     the Library's Favourites ✓ with no favourite at all (a stubbed sign-in): how to star one
 //   empty:hidden         every wallpaper hidden: the Library says where they are (not the welcome); the Hidden row ✓ with
 //                        nothing hidden left: what it's for and how to fill it
+//   src:fresh            a fresh install: Browse ticks only the first source shown (MotionBgs) and saves it, the rest unticked
 //   empty:browse         a web source with nothing says so by name, a search on it says what it searched, "Clear search" goes back
 //   motion:tip:<mode>    on / off / reduced: a dismissed tip leaves and a tip shown again arrives; off and reduced only fade
 //                        (motion-off.js); on, what follows the tip glides
@@ -38,6 +39,7 @@ const U = E.LIASCAPE_URL;
 const { withToken, authHeaders } = require("./api-auth"); // the backend's API token (.claude/rules/backend/api.md § Security)
 const OUT = E.LIASCAPE_OUT;
 const K = JSON.parse(E.LIASCAPE_CLIPS);
+const BS = require("./browse-source"); // only(name): show one Browse source through its Sources row
 const ONLY = require("./cell-filter")(E); // --only, and on a parallel stack its share of the cells (cell-filter.js)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const J = JSON.stringify;
@@ -202,8 +204,10 @@ app.whenReady().then(async () => {
       await waitFor(() => shown("[data-welcome]"), 4000);
       await click('[data-welcome-go="workshop"]');
       if (!(await waitFor(async () => (await page()) === "browse", 3000))) v.push(`"Browse the Workshop" left the page on ${await page()}`);
-      const lit = await waitFor(async () => /Workshop/.test(await js(`return document.querySelector(".pill.active")?.textContent ?? ""`)), 3000);
-      if (!lit) v.push(`Browse opened on ${J(await text(".pill.active"))} (want the Workshop)`);
+      // Browse shows the Workshop alone: the only source ticked in its Sources section
+      const ticked = () => js(`return JSON.parse(localStorage.getItem("liascape.browseOn") ?? "null")`);
+      const lit = await waitFor(async () => J(await ticked()).includes("Workshop") && (await ticked()).length === 1, 3000);
+      if (!lit) v.push(`Browse opened on ${J(await ticked())} (want the Workshop alone)`);
       await tab("Library"); await click("[data-welcome-close]");
       return v;
     });
@@ -387,14 +391,35 @@ app.whenReady().then(async () => {
       return v;
     });
 
+    // src:fresh — a fresh install (nothing saved): Browse ticks only the source it opens on, the first one shown (MotionBgs),
+    // and saves it; every other row starts unticked
+    await cell("src:fresh", async () => {
+      const v = [];
+      await load();
+      await js(`for (const k of ["browseOn", "browseOnly"]) localStorage.removeItem("liascape." + k); return true`);
+      await load();
+      await tab("Browse");
+      const first = (await http("GET", "/sources")).json.find((x) => x.available)?.name;
+      await js(`const t = document.querySelector('[data-wf-toggle][data-wf-page="browse"]'); if (t && t.getAttribute("aria-expanded") !== "true") t.click(); return true`);
+      await waitFor(() => js(`return document.querySelectorAll(".wf-col:not(.closing) [data-wf-source]").length > 1`), 4000);
+      const rows = await js(`return [...document.querySelectorAll(".wf-col:not(.closing) [data-wf-source]")].map((r) => [r.dataset.wfSource, r.classList.contains("inc")])`);
+      const saved = await js(`return JSON.parse(localStorage.getItem("liascape.browseOn") ?? "null")`);
+      console.log(`        fresh: ${J(rows)}, saved ${J(saved)}`);
+      if (rows.length < 2) return [`${rows.length} Sources row(s) — proved nothing`];
+      const on = rows.filter((r) => r[1]).map((r) => r[0]);
+      if (J(on) !== J([first])) v.push(`a fresh install ticks ${J(on)} (want only ${J(first)}, the first source shown)`);
+      if (J(saved) !== J([first])) v.push(`saved ticks ${J(saved)} (want [${J(first)}])`);
+      return v;
+    });
+
     await cell("empty:browse", async () => {
       const v = [];
       await load();
       await tab("Browse");
       // the first web source: the stack's web fixture lists nothing for it ({}), so it says what it is and that it has nothing now;
       // a search on it says what was searched, and Clear search goes back to the source's own note
-      await waitFor(() => js(`return document.querySelectorAll(".pill").length > 0`), 5000);
-      const src = await js(`const p = document.querySelector(".pill"); p?.click(); return p?.textContent.trim() ?? null`);
+      const src = (await http("GET", "/sources")).json.find((x) => x.available && !x.supportsTagFilter && !x.supportsLocalFilter)?.name ?? null;
+      await js(`return await ${BS.only(J(src))}`);
       if (!(await waitFor(() => shown('[data-wf-none="browse-source"]'), 6000)))
         return [`${src} listing nothing shows no note: ${J(await js(`return [...document.querySelectorAll("[data-wf-none]")].map((e) => e.dataset.wfNone)`))}, ${await js(`return document.querySelectorAll(".br-scroll .card:not(.skel-card):not([data-leaving])").length`)} cards`];
       const t0 = await text('[data-wf-none="browse-source"] > span');

@@ -4,8 +4,9 @@
 // The repeatable half of the performance standard: the UI matrix gates refresh-independent COUNTS (layers, forced
 // layouts, renders); this measures real TIME on real hardware, judged in frames of the display's measured refresh rate.
 // Harmless input only: pointer moves, wheel scrolls, tab clicks, right-click (opens the item sidebar without applying) +
-// Escape, a source pill and typing in the search box (Browse). Never a left-click on a card (applies it), Enter (plays)
-// or any other button, but for `play` (the agent window only: it presses Play, see playRun). Restores the tab (and the Library's scroll position) it started on.
+// Escape; on Browse its filter column, the Workshop's Sources row, Refresh and typing in the search box. Never a left-click
+// on a card (applies it), Enter (plays) or any other button, but for `play` (the agent window only: it presses Play, see
+// playRun). Restores the tab (and the Library's scroll position) it started on, and Browse's ticked sources and filter column.
 // Usage: node scripts/bench-live-ui.mjs <idle|plhover|plhover-slow|libscroll|tabs|sidebar|browse|play> [out-label] [--profile high|typical] [--owner]
 //   [--search <words>] (browse: what it searches, "anime" by default; Browse keeps the lists it showed lately, so a run that
 //   repeats the last one's search within minutes times the kept list: give each run its own words)
@@ -26,7 +27,9 @@ if (!process.env.LIASCAPE_TEST_LOCK_HELD) {
 // --profile high (default): this machine's CPU, judged at the display's measured refresh rate.
 // --profile typical: the CPU slowed 4× (Chromium's DevTools throttling) and judged at 60 Hz — most users' screens, on a
 // weaker PC. A change must hold up under both.
-const { port, args } = createRequire(import.meta.url)("../app/shell/cdp.js").cdpPort(process.argv.slice(2));
+const require = createRequire(import.meta.url);
+const { port, args } = require("../app/shell/cdp.js").cdpPort(process.argv.slice(2));
+const BS = require("../app/shell/browse-source.js"); // only(name): Browse shows one source, by its Sources row
 const pi = args.indexOf("--profile");
 const profile = pi >= 0 ? args.splice(pi, 2)[1] : "high";
 if (!["high", "typical"].includes(profile)) { console.error("--profile high|typical"); process.exit(2); }
@@ -247,23 +250,102 @@ async function playRun() {
 // "browse": the Workshop's first page, the next page (wheeled to the end of the grid), a search, and back to the unsearched
 // list, each timed from the input to its list and to every picture of the cards on screen (the still, and the gif where "Not
 // hovered" shows it; an error counts as in). The card pictures' requests (/still /anim /img: their time in the browser's
-// queue for a media connection vs the backend's answer) and every list read (/browse: its page, search and time to its answer)
-// from the Network domain. Typing in the search box is harmless input.
-const net = new Map(), pics = [], lists = new Map(), listReads = [];
+// queue for a media connection vs the backend's answer) and every list read (/browse/many: the Workshop's page, the search and
+// the time to its line of the stream) from the Network domain. Typing in the search box is harmless input.
+// The Workshop shows alone for the run, by its row in Browse's Sources section: browsePrep opens the filter column and the
+// section before the recording starts, so the first step holds only the click, and keeps what it found; browseRestore puts the
+// ticks, the section and the column back after the recording. A docked column stays open through the run.
+const J = JSON.stringify;
+const COL = `document.querySelector(".wf-col:not(.closing)")`, BR_TOGGLE = `document.querySelector('[data-wf-toggle][data-wf-page="browse"]')`;
+const SRC_HEAD = `document.querySelector('.wf-col:not(.closing) [data-wf-head="sources"]')`;
+const srcRow = (name) => `document.querySelector(${J(`.wf-col:not(.closing) [data-wf-source=${J(name)}]`)})`;
+const ticks = () => ev(`(() => { const g = (k) => JSON.parse(localStorage.getItem("liascape." + k) ?? "null"); return { on: g("browseOn") ?? [], only: g("browseOnly") }; })()`);
+const inPage = async (expr, ms = 3000) => { for (const end = Date.now() + ms; Date.now() < end; await sleep(50)) if (await ev(`!!(${expr})`)) return true; return false; };
+// Browse's filter column and its Sources section opened; how they were
+async function openSources() {
+  const open = await ev(`!!${COL}`);
+  if (!open) { await ev(`${BR_TOGGLE}?.click()`); await inPage(SRC_HEAD); await sleep(400); }
+  const folded = await ev(`${SRC_HEAD}?.getAttribute("aria-expanded") === "false"`);
+  if (folded) { await ev(`${SRC_HEAD}.click()`); await sleep(400); }
+  return { open, folded };
+}
+let brWas = null;
+async function browsePrep() {
+  if (curTab !== "Browse") { await leftClickTab("Browse"); await sleep(900); }
+  brWas = { ...(await ticks()), ...(await openSources()) };
+  brWas.ws = await ev(`(async () => { const t = sessionStorage.getItem("liascape_token"), a = new URLSearchParams(location.search).get("api");
+    const r = await fetch((a ? "http://127.0.0.1:" + a : "") + "/sources", { headers: t ? { "X-Liascape-Token": t } : {} });
+    const w = r.ok ? (await r.json()).find((x) => x.supportsTagFilter) : null; return w ? { index: w.index, name: w.name } : null; })()`);
+  if (!brWas.ws || !(await ev(`!!${srcRow(brWas.ws.name)}`))) throw new Error("the Workshop has no row in Browse's Sources (switched off in Settings?)");
+  // a list of the Workshop's own (a creator's, a scene's presets, a Yours set): its row's click would drop it, and nothing
+  // here could bring it back
+  if (await ev(`!!document.querySelector(".wf-col:not(.closing) [data-wf-source][data-wf-off]")`)) throw new Error("Browse shows one of the Workshop's own lists: leave it first");
+  if (curTab !== "Browse") { await leftClickTab(curTab); await sleep(900); }
+}
+async function browseRestore() {
+  if (!brWas) return;
+  if ((await ev(`document.querySelector("button.tab.active")?.textContent.trim()`)) !== "Browse") { await leftClickTab("Browse"); await sleep(600); }
+  await openSources();
+  const set = (l) => (l ? J([...l].sort()) : null);
+  const back = async () => { const now = await ticks(); return set(now.on) === set(brWas.on) && set(now.only) === set(brWas.only); };
+  if (!(await back())) {
+    // the Workshop's name again: the ticks its first click kept aside
+    await ev(`${srcRow(brWas.ws?.name ?? "")}?.querySelector(".wf-sname")?.click()`); await sleep(300);
+    // one source had been shown alone by its name, with other ticks kept aside: those ticks, then its name
+    if (brWas.only && !(await back())) {
+      for (const on of [true, false]) for (const n of await ev(`[...document.querySelectorAll(".wf-col:not(.closing) [data-wf-source]")].map((e) => e.dataset.wfSource)`)) {
+        if (brWas.only.includes(n) !== on) continue;
+        await ev(`(() => { const c = ${srcRow(n)}?.querySelector("input[type=checkbox]"); if (c && c.checked !== ${on}) c.click(); })()`); await sleep(100);
+      }
+      await ev(`${srcRow(brWas.on[0])}?.querySelector(".wf-sname")?.click()`); await sleep(300);
+    }
+    if (!(await back())) console.error(`browse: the ticked sources are not as they were: ${J(await ticks())}, were ${J({ on: brWas.on, only: brWas.only })}`);
+  }
+  if (brWas.folded) { await ev(`${SRC_HEAD}?.click()`); await sleep(400); }
+  if (!brWas.open) { await ev(`${COL}?.querySelector("[data-wf-close]")?.click()`); await sleep(500); }
+}
+// A list read is timed by the Workshop's own line of the NDJSON stream, not the response's headers (sent before any source
+// answered) nor its end (the slowest source's): Network.dataReceived says when each byte came, streamResourceContent gives the
+// bytes while the stream is still open. r.chunks: [when, bytes] in order; r.head: what came before streaming was on; r.tail: since.
+const net = new Map(), pics = [], lists = new Map(), listReads = [], listEnds = [];
+const readDone = (r, at, status, ok, error) => { r.read = true; listReads.push({ page: r.page, query: r.query, ms: Math.round((at - r.t) * 1000), status: status ?? null, ok, ...(error ? { error } : {}) }); };
+function readLine(r) {
+  if (r.read || !r.head) return;
+  const buf = Buffer.concat([r.head, ...r.tail]);
+  for (let a = 0, nl; (nl = buf.indexOf(10, a)) >= 0; a = nl + 1) {
+    let l = null; try { l = JSON.parse(buf.toString("utf8", a, nl)); } catch { continue; }
+    if (l?.source !== brWas.ws.index) continue;
+    let n = 0; const c = r.chunks.find((x) => (n += x[1]) > nl) ?? r.chunks.at(-1);
+    // a line can still be a refusal (Steam's cooldown: status 429): only one with items is a list
+    if (c) readDone(r, c[0], l.items ? r.status : l.status, !!l.items, l.error);
+    return;
+  }
+}
+async function readEnd(id, r, p, finished) {
+  await r.stream;
+  // over before streaming was on: the whole body, its bytes timed the same way
+  if (!r.read && !r.head && finished) { const b = (await call("Network.getResponseBody", { requestId: id })).result; if (b) { r.head = Buffer.from(b.body, b.base64Encoded ? "base64" : "utf8"); readLine(r); } }
+  if (!r.read) readDone(r, p.timestamp, r.status, false); // aborted, refused whole, or no line of the Workshop's
+  lists.delete(id);
+}
 async function browseRun() {
   await call("Network.enable");
   ws.addEventListener("message", (e) => {
     const m = JSON.parse(e.data), p = m.params;
-    // the list reads (/browse on the API origin): each one's page, search and time to its answer
-    if (m.method === "Network.requestWillBeSent" && /\/browse(\?|$)/.test(p.request.url) && p.request.method === "POST") {
+    // the list reads (/browse/many on the API origin) that ask the Workshop: each one's page, search and time to its line
+    if (m.method === "Network.requestWillBeSent" && /\/browse\/many(\?|$)/.test(p.request.url) && p.request.method === "POST") {
       let b = {}; try { b = JSON.parse(p.request.postData || "{}"); } catch { /* no body */ }
-      lists.set(p.requestId, { page: b.page, query: b.query ?? "", t: p.timestamp });
-    } else if (m.method === "Network.responseReceived" && lists.has(p.requestId)) lists.get(p.requestId).status = p.response.status;
-    else if ((m.method === "Network.loadingFinished" || m.method === "Network.loadingFailed") && lists.has(p.requestId)) {
-      // a finished load can still be a refusal (Steam's cooldown: 429): only a 2xx is a list
-      const r = lists.get(p.requestId); lists.delete(p.requestId);
-      listReads.push({ page: r.page, query: r.query, ms: Math.round((p.timestamp - r.t) * 1000), status: r.status ?? null,
-        ok: m.method === "Network.loadingFinished" && r.status >= 200 && r.status < 300 });
+      const ask = b.asks?.find((x) => x.source === brWas.ws.index);
+      if (ask) lists.set(p.requestId, { page: ask.page, query: b.query ?? "", t: p.timestamp, chunks: [], head: null, tail: [], read: false });
+    } else if (lists.has(p?.requestId)) {
+      const r = lists.get(p.requestId);
+      if (m.method === "Network.responseReceived") {
+        r.status = p.response.status;
+        r.stream = call("Network.streamResourceContent", { requestId: p.requestId }).then((x) => { if (x.result) { r.head = Buffer.from(x.result.bufferedData ?? "", "base64"); readLine(r); } });
+      } else if (m.method === "Network.dataReceived") {
+        r.chunks.push([p.timestamp, p.dataLength]);
+        if (p.data) { r.tail.push(Buffer.from(p.data, "base64")); readLine(r); }
+      } else if (m.method === "Network.loadingFinished" || m.method === "Network.loadingFailed") listEnds.push(readEnd(p.requestId, r, p, m.method === "Network.loadingFinished"));
     }
     if (m.method === "Network.requestWillBeSent" && /\/(still|anim|img|clip|media)\?/.test(p.request.url)) net.set(p.requestId, { kind: /\/(still|anim|img|clip|media)\?/.exec(p.request.url)[1], t: p.timestamp, type: p.type,
       u: /[?&]u=([^&]+)/.exec(p.request.url)?.[1]?.slice(-40), prio: p.request.initialPriority });
@@ -301,11 +383,16 @@ async function browseRun() {
     const v = await ev(shownWait(60000)); return { listMs, picturesMs: v == null ? null : Date.now() - t0, onScreen: v }; };
   const search = (q) => ev(`(() => { const i = document.querySelector("input.search"); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(i, ${JSON.stringify(q)}); i.dispatchEvent(new Event("input", { bubbles: true })); })()`);
   const out = {};
-  // the first page is its own answer: the pill keeps the list it shows (a run before this one's) until the reply lands
+  // the first page is its own answer: Refresh keeps the list it shows (a run before this one's) until the reply lands
   const read0 = listReads.length;
+  const asked = async (ms) => { for (const end = Date.now() + ms; Date.now() < end; await sleep(20)) if ([...lists.values(), ...listReads.slice(read0)].some((r) => r.page === 1)) return true; return false; };
   out.first = await step(async () => {
     await leftClickTab("Browse"); await sleep(300);
-    await ev(`(() => { const p = [...document.querySelectorAll(".pill")].find((e) => /workshop/i.test(e.textContent)); p?.click(); })()`);
+    await ev(BS.only(J(brWas.ws.name)));
+    // it showed alone already, or its list is one kept from the last minutes: nothing asked, so Refresh asks
+    if (await asked(300)) return;
+    await ev(`document.querySelector('.topbar [aria-label="Refresh"]')?.click()`);
+    if (!(await asked(2000))) throw new Error("the Workshop alone asked for no page (a Yours set or the Hidden view on?)");
   }, async () => listReads.slice(read0).some((r) => r.page === 1 && r.ok) && (await ev(`${cards} > 0`)));
   const n0 = await ev(cards);
   // the scroll's frames (scrollFrameMs): from the first wheel of the next page's scroll to the last frame its glide moved,
@@ -329,6 +416,7 @@ async function browseRun() {
   out.search = await step(() => search(searchWords), newList(first));
   const searched = await ev(firstKey);
   out.back = await step(() => search(""), newList(searched));
+  await Promise.all(listEnds);
   await call("Network.disable");
   const med = (a, p = 0.5) => { const s = a.filter((x) => x != null).sort((x, y) => x - y); return s.length ? Math.round(s[Math.min(s.length - 1, Math.floor(p * s.length))]) : null; };
   out.requests = Object.fromEntries(["still", "anim", "img", "clip", "media"].map((k) => { const r = pics.filter((x) => x.kind === k && x.ok);
@@ -338,6 +426,14 @@ async function browseRun() {
   fs.writeFileSync(`${label}.requests.json`, JSON.stringify({ steps: out, pics }));
 }
 let browseOut;
+if (scen === "browse") {
+  try { await browsePrep(); } catch (e) {
+    console.error(`browse: ${e.message}`);
+    await browseRestore(); if (curTab) await leftClickTab(curTab);
+    if (profile === "typical") await call("Emulation.setCPUThrottlingRate", { rate: 1 });
+    process.exit(1);
+  }
+}
 
 step = "starting the trace";
 await call("Profiler.enable"); await call("Profiler.setSamplingInterval", { interval: 200 });
@@ -353,7 +449,9 @@ const cpu1 = await procCpu(), vid = await ev(vidSnap);
 const cpuPct = Object.fromEntries(Object.keys(cpu1).map((k) => [k, Math.round(100 * (cpu1[k] - (cpu0[k] || 0)) / wall)]));
 const prof = (await call("Profiler.stop")).result.profile;
 if (profile === "typical") await call("Emulation.setCPUThrottlingRate", { rate: 1 }); // never leave the owner's window slowed
-step = "the trace's end"; await call("Tracing.end"); await finished; step = "writing the results";
+step = "the trace's end"; await call("Tracing.end"); await finished;
+if (scen === "browse") { step = "putting Browse's Sources back"; await browseRestore(); }
+step = "writing the results";
 if (curTab && scen !== "idle") { const now = await ev(`document.querySelector("button.tab.active")?.textContent.trim()`); if (now !== curTab) await leftClickTab(curTab); }
 // the trace in slices: a busy run's events (Browse's pictures and gifs) pass the longest string JSON.stringify can make
 const tfd = fs.openSync(`${label}.trace.json`, "w"); fs.writeSync(tfd, '{"traceEvents":[');

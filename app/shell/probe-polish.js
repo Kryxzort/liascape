@@ -19,7 +19,7 @@ app.whenReady().then(async () => {
     const emoji = /[🔀⚙💾📂▶⟳■↶🗑⚠✕✓↺👁★♥]/u;
     return {
       lucide: document.querySelectorAll('svg.lucide').length,
-      refreshIcon: !!document.querySelector('.pills .mini svg.lucide'),
+      refreshIcon: !!document.querySelector('.topbar > .tb-refresh svg.lucide'),
       emojiInBody: emoji.test(document.body.innerText),
     };
   })()`).catch((e) => ({ error: String(e) }));

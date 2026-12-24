@@ -76,8 +76,9 @@
 //                    view says "No wallpapers match these filters"; ✕ / off leave hidden cards out. Shot hidden-filter.png
 //   hide:browse      the Workshop: Hide leaves the card out of the list; the column's Hidden row ✓ shows it (no /browse
 //                    request) with Unhide in its sidebar; off: the list again without it
-//   hide:web         a web source has no filter toggle until one of its cards is hidden; then a column with Yours → Hidden
-//                    alone, ✓ shows the card; Unhide and the row off: the toggle goes again
+//   hide:web         a web source alone: Browse's column has no Hidden row until one of its cards is hidden; then the Sources
+//                    section and Yours → Hidden alone (Browse's own rows, over every source), ✓ shows the card; Unhide and the
+//                    row off: the Hidden row goes again
 //   text:hideTile    the Hide tile's words in place as the selection holding its card grows (components/SwapText.tsx,
 //                    EaseNumber.tsx): "Hide" → "Hide 2" swaps (motion on the old words leave upwards, the new rise in; off a
 //                    cross-fade, nothing moves), "Hide 2" → "Hide 3" rolls the number alone; picture hidden-text-hidetile.png
@@ -98,6 +99,7 @@ const U = E.LIASCAPE_URL;
 const { withToken, authHeaders } = require("./api-auth"); // the backend's API token (.claude/rules/backend/api.md § Security)
 const OUT = E.LIASCAPE_OUT;
 const ONLY = require("./cell-filter")(E); // --only, and on a parallel stack its share of the cells (cell-filter.js)
+const BS = require("./browse-source"); // Browse's sources: the /browse/many shim over this probe's /browse stub, only(name)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const J = JSON.stringify;
 app.setPath("userData", path.join(OUT, "electron-user-data"));
@@ -312,14 +314,15 @@ async function undoAll() { while (((await http("GET", "/library/undo-depth")).js
 async function openFilters(lib) { await page(`const t = document.querySelector('[data-sortsplit] [data-wf-toggle][data-wf-page="${lib ? "library" : "browse"}"]'); if (t && t.getAttribute("aria-expanded") !== "true") t.click();`); await sleep(500); }
 async function closeFilters(lib) { await page(`const t = document.querySelector('[data-sortsplit] [data-wf-toggle][data-wf-page="${lib ? "library" : "browse"}"]'); if (t && t.getAttribute("aria-expanded") === "true") t.click();`); await sleep(500); }
 const hiddenRow = () => js(`(() => { const r = [...document.querySelectorAll(".wf-col:not(.closing) .wf-row")].find((x) => x.dataset.wfTag === "@hidden"); return r ? { text: r.textContent.trim() } : null; })()`);
-const yoursRows = () => js(`[...(document.querySelector('.wf-col:not(.closing) [data-wf-group="yours"]')?.querySelectorAll(".wf-row") ?? [])].map((x) => x.dataset.wfTag)`);
+// Yours' rows: Browse's own ("shared": Hidden, over every source) and the Workshop section's (In my library, Favourites)
+const yoursRows = () => js(`[...document.querySelectorAll('.wf-col:not(.closing) :is([data-wf-group="shared"], [data-wf-group="yours"]) .wf-row')].map((x) => x.dataset.wfTag)`);
 const seg = async (s) => { await page(`[...document.querySelectorAll(".wf-col:not(.closing) .wf-row")].find((x) => x.dataset.wfTag === "@hidden")?.querySelector('[data-seg="${s}"]')?.click();`); await sleep(600); };
 async function browseSource(pred) {
   const srcs = (await http("GET", "/sources")).json;
   const s = srcs.find(pred);
   if (!s) return null;
   await tab("Browse");
-  await page(`[...document.querySelectorAll(".pill")].find((e) => e.textContent.trim() === ${J(s.name)})?.click();`);
+  await page(`await ${BS.only(J(s.name))};`);
   await waitFor(() => page(`return document.querySelectorAll("${GRID(false)} .card:not(.skel-card):not([data-leaving])").length > 0;`), 6000);
   await sleep(400);
   return s;
@@ -354,7 +357,7 @@ app.whenReady().then(async () => {
   await win.loadURL("about:blank");
   win.webContents.debugger.attach("1.3");
   await win.webContents.debugger.sendCommand("Page.enable");
-  await win.webContents.debugger.sendCommand("Page.addScriptToEvaluateOnNewDocument", { source: STUB });
+  await win.webContents.debugger.sendCommand("Page.addScriptToEvaluateOnNewDocument", { source: BS.SHIM + STUB });
   const results = [];
   const { listing } = require("./cell-list");
   const cell = async (name, fn) => {
@@ -1288,7 +1291,9 @@ app.whenReady().then(async () => {
       const web = await browseSource(WEB);
       if (!web) return ["no web source — proved nothing"];
       const tog = () => js(`!!document.querySelector('[data-sortsplit] [data-wf-toggle][data-wf-page="browse"]')`);
-      if (await tog()) v.push(`${web.name}: a filter toggle with nothing hidden`);
+      await openFilters(false);
+      if (await hiddenRow()) v.push(`${web.name}: a Hidden row with nothing hidden`);
+      await closeFilters(false);
       const first = (await titles(false))[0];
       await openSide(first, false);
       if (!(await sideClick("[data-side-hide]"))) return [...v, "no Hide to click"];
@@ -1299,7 +1304,7 @@ app.whenReady().then(async () => {
       const groups = await js(`[...document.querySelectorAll(".wf-col:not(.closing) [data-wf-group]")].map((g) => g.dataset.wfGroup)`);
       const rows = await yoursRows();
       console.log(`        ${web.name}: groups ${J(groups)}, Yours ${J(rows)}`);
-      if (J(groups) !== J(["yours"]) || J(rows) !== J(["@hidden"])) v.push(`the web source's column: ${J({ groups, rows })}`);
+      if (J(groups) !== J(["sources", "shared"]) || J(rows) !== J(["@hidden"])) v.push(`the web source's column: ${J({ groups, rows })} (want Sources, then Yours → Hidden alone)`);
       await seg("inc");
       const t = await titles(false);
       if (J(t) !== J([first])) v.push(`Hidden ✓ shows ${J(t)} (want ${first})`);
@@ -1308,7 +1313,8 @@ app.whenReady().then(async () => {
       await openSide(first, false);
       if (!(await sideClick("[data-side-hide]"))) v.push("no Unhide to click");
       await openFilters(false); await seg("off"); await sleep(500);
-      if (await tog()) v.push("the filter toggle stays with nothing hidden and the row off");
+      if (await hiddenRow()) v.push("the Hidden row stays with nothing hidden and the row off");
+      if (!(await tog())) v.push("no filter toggle on Browse");
       if (!(await titles(false)).includes(first)) v.push(`${first} isn't back in the list`);
       return v;
     });

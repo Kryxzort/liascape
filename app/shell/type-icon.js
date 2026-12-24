@@ -4,7 +4,8 @@
 //   const TI = require("./type-icon");
 //   TI.KINDS                    → { scene: { label, lucide }, preset: { label, lucide } }; a video has none
 //   await page(TI.readCard(cardJs))  → what the card shows: { kind, label, title, aria, role, lucide, dx, dy, w, h, pill, filter,
-//                                       badges } (kind null = no icon); `cardJs` is an in-page expression for the card's element
+//                                       badges } (kind null = no icon); `cardJs` is an in-page expression for the card's element.
+//                                       `badges`: the ones that show (a Browse card keeps its source's hidden while one source shows)
 //   await page(TI.readChip(sideJs))  → the sidebar's type chip: { kind, text, lucide, bg, shown } (kind null = none)
 //   TI.judgeCard(tag, name, want, got) / TI.judgeChip(…) → [] or the violations
 //   await TI.contrast(win, cardJs, bg) → (cardJs self-contained: no probe helper `m` in scope)
@@ -21,7 +22,7 @@ const STYLE = "__ti";
 
 // in-page JS (a function body for the probes' `page()`): the card's icon, measured from its picture's corner
 const readCard = (cardJs) => `const c = ${cardJs}, w = c?.querySelector(".thumb-wrap"); if (!w) return null;
-  const e = w.querySelector(":scope > .type-ico"), badges = [...w.querySelectorAll(":scope > .badge:not(.inlib)")].map((b) => b.textContent.trim());
+  const e = w.querySelector(":scope > .type-ico"), badges = [...w.querySelectorAll(":scope > .badge:not(.inlib)")].filter((b) => b.checkVisibility({ visibilityProperty: true })).map((b) => b.textContent.trim());
   if (!e) return { kind: null, badges };
   const s = getComputedStyle(e), r = e.getBoundingClientRect(), b = w.getBoundingClientRect(), svg = e.querySelector("svg");
   const lucide = [...(svg?.classList ?? [])].find((k) => k.startsWith("lucide-") && k !== "lucide-icon") ?? null;

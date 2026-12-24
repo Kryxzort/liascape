@@ -9,18 +9,17 @@ import { FADE_EXIT_MS, FADE_MS, useMotion } from "./motion";
 // way, `.ts-frame` the other, the same curve, so the frame stands still while its visible part grows); the magnifier and the
 // text ride the window's left edge; the controls to its left glide aside by the room it takes (a FLIP: measured on the click,
 // played back on `translate`). Motion off: the new state fades in over the old one fading out, nothing moves.
-// It folds again when it loses focus empty, or holding a query where the bar has no room to keep it open (the source
-// pills or the field itself would be squeezed beside the screen carousel's fixed room; the app logo gives its room up first while it is open, index.css): then the magnifier is lit (accent, a dot) while the query filters the list.
+// It folds again when it loses focus empty, or holding a query where the bar has no room to keep it open (the field would be
+// squeezed beside the screen carousel's fixed room; the app logo gives its room up first while it is open, index.css): then the magnifier is lit (accent, a dot) while the query filters the list.
 // Escape clears it and folds it. Guard: probe-filters search:fold, search:open, search:off, search:look, search:keep, search:escape
 const FOLDED_W = 36;
 const MORPH_MS = 340;
 const MORPH_EASE = "cubic-bezier(.3, .8, .25, 1)";
-// the room the bar's flexible parts keep while the field stays open unfocused: the source pills' strip (index.css
-// .pill-strip's min-width) and the field itself
-const STRIP_KEEP = 110, FIELD_KEEP = 160;
+// the room the field itself keeps while it stays open unfocused
+const FIELD_KEEP = 160;
 
-// the top bar's parts that shift when the field changes width: its controls, the screen carousel (.screen-slot), and the
-// source pills' strip and refresh button
+// the top bar's parts that shift when the field changes width: its controls, the screen carousel (.screen-slot), and a group's
+// own controls (.pills: Settings' level switch)
 const movers = (tb: Element) => [...tb.querySelectorAll(":scope > :not(.tsearch, .spacer, .pills, .notice), :scope > .pills > *")];
 type Snap = { rects: Map<Element, DOMRect>; w: number; winLeft: number; value: string };
 
@@ -68,10 +67,6 @@ export function TopbarSearch({ value, onChange, placeholder }: { value: string; 
     const opts: KeyframeAnimationOptions = { duration: MORPH_MS, easing: MORPH_EASE, fill: "forwards" };
     for (const [el, r0] of s.rects) {
       const r1 = el.getBoundingClientRect(), dx = r0.right - r1.right, dw = r1.width - r0.width;
-      // the source strip given its room back (Browse, folding): what it shows again is uncovered as the controls beside it
-      // glide away, never under them
-      if (dw > 0.5 && el.classList.contains("pill-strip"))
-        anims.current.push(el.animate([{ clipPath: `inset(0 ${dw}px 0 0)` }, { clipPath: "inset(0 0 0 0)" }], opts));
       if (Math.abs(dx) < 0.5 || Math.abs(dw) > 0.5) continue;
       anims.current.push(el.animate([{ translate: `${dx}px 0` }, { translate: "0 0" }], opts));
     }
@@ -106,14 +101,12 @@ export function TopbarSearch({ value, onChange, placeholder }: { value: string; 
     return () => removeEventListener("resize", fold);
   });
 
-  // leaving it: empty, it folds; holding a query, it stays open only where it and the source strip keep their room and the bar holds
-  // everything (the carousel keeps its width, so what doesn't fit would run out of the window)
+  // leaving it: empty, it folds; holding a query, it stays open only where it keeps its room and the bar holds everything (the
+  // carousel keeps its width, so what doesn't fit would run out of the window)
   const onBlur = () => {
     if (!narrow || !open) return;
     const tb = box.current?.closest(".topbar");
-    const strip = tb?.querySelector<HTMLElement>(".pill-strip");
-    const room = !!tb && tb.scrollWidth <= tb.clientWidth && box.current!.getBoundingClientRect().width >= FIELD_KEEP - 0.5
-      && (!strip || strip.getBoundingClientRect().width >= STRIP_KEEP - 0.5);
+    const room = !!tb && tb.scrollWidth <= tb.clientWidth && box.current!.getBoundingClientRect().width >= FIELD_KEEP - 0.5;
     if (!value || !room) toggle(false);
   };
   const onKeyDown = (e: React.KeyboardEvent) => {

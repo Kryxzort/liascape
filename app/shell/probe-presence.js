@@ -29,6 +29,7 @@ const MO = require("./motion-off");
 const K = JSON.parse(E.LIASCAPE_CLIPS);
 const OUT = E.LIASCAPE_OUT;
 const ONLY = require("./cell-filter")(E); // --only, and on a parallel stack its share of the cells (cell-filter.js)
+const BS = require("./browse-source"); // Browse's sources: the /browse/many shim over this probe's /browse stub, only(name)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const J = JSON.stringify;
 app.setPath("userData", path.join(OUT, "electron-user-data"));
@@ -194,7 +195,7 @@ async function toLibrary() {
 }
 let wsName = null;
 async function toWorkshop() {
-  await tab("Browse"); await page(`m.byText(".pill", ${J(wsName)})?.click();`);
+  await tab("Browse"); await page(`await ${BS.only(J(wsName))};`);
   for (let i = 0; i < 60 && (await page(`return m.keys("br").length;`)) < BR_N; i++) await sleep(100);
   await sleep(900); // the placeholders' page 2 (empty) lands and they go
 }
@@ -236,7 +237,7 @@ app.whenReady().then(async () => {
     await post("/playlist/state", { videoPaths: PL, settings: null, name: null });
     await win.loadURL(withToken(U + "/")); // a page first: the debugger's Page domain needs a renderer
     const d = win.webContents.debugger; d.attach("1.3"); await d.sendCommand("Page.enable");
-    await d.sendCommand("Page.addScriptToEvaluateOnNewDocument", { source: stub() });
+    await d.sendCommand("Page.addScriptToEvaluateOnNewDocument", { source: BS.SHIM + stub() });
     const reduced = (on) => d.sendCommand("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: on ? "reduce" : "" }] });
     await reload();
 

@@ -2,7 +2,7 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, use
 import { Clock, ExternalLink, Monitor, Shield, AudioLines, Trash2, CloudOff, CloudDownload, Download, AlertTriangle, SlidersHorizontal,
   Repeat, Unplug, FileWarning, Library as LibraryIcon, Play, X, Info, User, Eye, EyeOff, LoaderCircle } from "lucide-react";
 import { api, media, still, thumb, anim as animUrl, steamPageUrl, workshopStub, CARD_STILL_W, type LibraryItem, type OneOffRoute, type Wallpaper } from "../api/client";
-import { DOWNLOAD_INCOMPLETE, failKeyOf, redownloadAction, unplayableReasonOf, useStore } from "../store";
+import { DOWNLOAD_INCOMPLETE, failKeyOf, redownloadAction, sourceOf, unplayableReasonOf, useStore } from "../store";
 import { levelOf, rank, type Level } from "../settingsLevel";
 import { SideHeadTools, SideMedia, SideSection } from "./SidePanel";
 import { FolderFlap } from "./icons";
@@ -94,7 +94,7 @@ export function ItemSide({ tab, w, lib, libTargets, hide, clearSel, onRemoved, o
   // the other tab: the creator row's click lists their wallpapers in Browse; "Show in Library" / a preset's base in the Library
   onShowInBrowse: () => void; onShowInLibrary: (path: string) => void;
 }) {
-  const source = useStore((s) => s.activeSource);
+  const source = useStore((s) => sourceOf(s, w));
   const globalVolume = useStore((s) => (s.settings?.volume as number) ?? 100);
   const globalSpeed = useStore((s) => (s.settings?.speed as number) ?? 1);
   const playing = useStore((s) => !!lib && s.playingPath === lib.videoPath);
@@ -717,7 +717,7 @@ function BaseNotice({ item, reason, closing, arrive }: { item: LibraryItem; reas
     return () => { alive = false; };
   }, [baseId, ownCopy, routeKey]);
   const oneOff = ownCopy && !!route?.route;
-  // the Workshop source downloads a base whether or not Browse shows its pill (Settings' switch hides the pill only)
+  // the Workshop source downloads a base whether or not Browse shows it (Settings' switch hides its row only)
   const ws = useStore((s) => s.sources.find((x) => x.supportsTagFilter && x.ready)?.index ?? null);
   const blocked = useStore((s) => (baseId ? actionBlocked(s.settings, s.steam, oneOff ? "oneOff" : "download") : null));
   const pageUrl = baseId ? steamPageUrl(baseId) : "";

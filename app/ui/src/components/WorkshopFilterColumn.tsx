@@ -1,6 +1,10 @@
 import { memo, useEffect, useId, useRef, type KeyboardEvent as RKeyboardEvent } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { Check, ChevronDown, Dot, Layers, Monitor, Palette, Shield, Sparkles, Tags, UserRound, X, type LucideIcon } from "lucide-react";
-import { favoritesSignedOut, filterOf, hiddenOnSource, nextListGen, useStore, type FilterScope, type TagState } from "../store";
+import { favoritesSignedOut, filterOf, hiddenOnSources, nextListGen, useStore, type FilterScope, type TagState } from "../store";
+import type { Source } from "../api/client";
+import { usePresence } from "../hooks/usePresence";
+import { SourcesSection } from "./SourcesSection";
 import { useSmoothScroll } from "../hooks/useSmoothScroll";
 import { useLinger } from "../hooks/useLinger";
 import { useMotion } from "./motion";
@@ -97,7 +101,7 @@ function MatchSwitch({ m, on, scope }: { m: GroupMatch; on: boolean; scope: Filt
 // each group's emblem, in the head like a Settings section's (index.css .wf-gico): one per group, never one per tag — a
 // glyph on some rows and not others reads as a difference between the tags. Resolution and Age take the sidebar's pills'
 // glyphs (ItemSide.tsx), so a fact wears one icon everywhere.
-const GROUP_ICON: Record<string, LucideIcon> = { yours: UserRound, age: Shield, type: Layers, resolution: Monitor, genre: Palette, features: Sparkles };
+const GROUP_ICON: Record<string, LucideIcon> = { yours: UserRound, shared: UserRound, age: Shield, type: Layers, resolution: Monitor, genre: Palette, features: Sparkles };
 // PERF: memo'd — a group re-renders on every tag change, its emblem never needs to. Guard: probe-filters lib:interplay
 const GroupEmblem = memo(function GroupEmblem({ id }: { id: string }) {
   const Icon = GROUP_ICON[id] ?? Tags;
@@ -141,21 +145,29 @@ function GroupBox({ g, states, scope }: { g: Group; states: Map<string, TagState
 
 // scope: whose filter (the Workshop's, the local WE folder's, the Library's — each its own); known: the tags the list's items
 // know, for a local scope (workshopFilter.ts visibleGroups) — null offers every tag (the Workshop)
-const SCOPE_NAME: Record<FilterScope, string> = { workshop: "Workshop", weLocal: "Wallpaper Engine", library: "Library", web: "Source" };
+const SCOPE_NAME: Record<FilterScope, string> = { workshop: "Workshop", weLocal: "Wallpaper Engine", library: "Library", web: "Browse" };
 // PERF: memo'd — the Library re-renders on every selection change (a box-selection drag: one per card it crosses), and
 // the column's ~40 rows must not with it. Guard: probe-select perf:drag
-export const WorkshopFilterColumn = memo(function WorkshopFilterColumn({ mode, scope = "workshop", known = null, closing = false, entering = false, onClose }: {
+// Browse's column (scope "web") is its own: the Sources section first, its shared rows (Hidden, over every source), then a section
+// per ticked source with filters of its own, titled with the source (the Workshop's, the local WE folder's: `known` its tags),
+// each joining and leaving with its source; `counts`: each source's cards in the grid (the Sources rows)
+export const WorkshopFilterColumn = memo(function WorkshopFilterColumn({ mode, scope = "workshop", known = null, closing = false, entering = false, onClose, counts }: {
   mode: "dock" | "drawer"; scope?: FilterScope; known?: Set<string> | null; closing?: boolean; entering?: boolean; onClose: () => void;
+  counts?: Record<number, number>;
 }) {
   const f = useStore((s) => filterOf(s, scope));
   const presets = usePresetsOn();
   const clearIn = useStore((s) => s.clearTags);
   // the Workshop's list (Author / Presets of, at the column's top) is a filter too: counted, and Clear all leaves it
-  const listOn = useStore((s) => scope === "workshop" && !!s.wsList);
+  const listOn = useStore((s) => (scope === "workshop" || (scope === "web" && s.isWorkshop())) && !!s.wsList);
   const setWsList = useStore((s) => s.setWsList);
   // the Hidden row is offered while this grid has a hidden card: the Library's, or one of the shown Browse source's
+  const browse = scope === "web";
   const hiddenAny = useStore((s) => scope === "library" ? Object.keys(s.hidden.library).length > 0
-    : Object.keys(hiddenOnSource(s.hidden, s.sources[s.activeSource]?.name)).length > 0);
+    : Object.keys(hiddenOnSources(s.hidden, s.viewSources().map((x) => x.name))).length > 0);
+  // the ticked sources with filters of their own (Browse)
+  const own = useStore(useShallow((s) => (browse ? s.viewSources().filter((x) => x.supportsTagFilter || x.supportsLocalFilter) : NO_SOURCES)));
+  const ownN = useStore((s) => own.reduce((n, x) => { const f = filterOf(s, x.supportsTagFilter ? "workshop" : "weLocal"); return n + f.include.length + f.exclude.length; }, 0));
   const page = scope === "library" ? "library" : "browse";
   const scrollRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLElement>(null);
@@ -163,7 +175,7 @@ export const WorkshopFilterColumn = memo(function WorkshopFilterColumn({ mode, s
   const states = new Map<string, TagState>();
   for (const x of f.include) states.set(x, "inc");
   for (const x of f.exclude) states.set(x, "exc");
-  const n = f.include.length + f.exclude.length + (listOn ? 1 : 0);
+  const n = f.include.length + f.exclude.length + (browse ? ownN : 0) + (listOn ? 1 : 0);
 
   // the drawer: Escape closes it (before the grid's Escape closes the item sidebar); focus moves into it on open
   useEffect(() => {
@@ -186,12 +198,19 @@ export const WorkshopFilterColumn = memo(function WorkshopFilterColumn({ mode, s
         tabIndex={mode === "drawer" ? -1 : undefined}>
         <div className="wf-top">
           <span className="wf-title" data-wf-title>Filters</span>
-          <button type="button" className="wf-clear" data-wf-clear disabled={!n} onClick={() => { clearIn(scope); if (scope === "workshop") nextListGen(); if (listOn) setWsList(null); }}>Clear all</button>
+          <button type="button" className="wf-clear" data-wf-clear disabled={!n} onClick={() => {
+            clearIn(scope);
+            for (const x of own) clearIn(x.supportsTagFilter ? "workshop" : "weLocal");
+            if (scope === "workshop" || own.some((x) => x.supportsTagFilter)) nextListGen();
+            if (listOn) setWsList(null);
+          }}>Clear all</button>
           <button type="button" className="mini wf-close" data-wf-close aria-label="Close filters" onClick={onClose}><X size={16} /></button>
         </div>
         <div className="wf-scroll" ref={smoothRef}>
+          {browse && <SourcesSection counts={counts ?? NO_COUNTS} />}
           {scope === "workshop" && <WorkshopListFields />}
           {visibleGroups(groupsFor(scope, presets), known, states, hiddenAny).map((g) => <GroupBox key={g.id} g={g} states={states} scope={scope} />)}
+          {browse && <SourceFilters own={own} known={known} />}
         </div>
       </aside>
     </>
@@ -208,5 +227,37 @@ export function NoMatch({ onClear, text = "No wallpapers match these filters.", 
       <span>{text}</span>
       {clear && <button type="button" className="btn ghost" onClick={onClear}>{clear}</button>}
     </div>
+  );
+}
+
+const NO_SOURCES: Source[] = [];
+const NO_COUNTS: Record<number, number> = {};
+const keyOfSource = (x: Source) => x.name;
+// Browse's per-source sections: each ticked source with filters of its own, titled with it, its rows filtering only its cards
+// (the Workshop's sent to Steam with its Author / Presets of fields, the local WE folder's matched in the page); Hidden is the
+// column's own row for every source, not theirs. A section joins and leaves with its source's tick (usePresence).
+// Guard: probe-filters src:sections
+function SourceFilters({ own, known }: { own: Source[]; known: Set<string> | null }) {
+  const presets = usePresetsOn();
+  const boxRef = useRef<HTMLDivElement>(null);
+  const { list } = usePresence(own, keyOfSource, boxRef, useMotion());
+  return (
+    <div className="wf-src-secs" ref={boxRef}>
+      {list.map((x) => <SourceFilter key={x.name} x={x} known={x.supportsLocalFilter ? known : null} presets={presets} />)}
+    </div>
+  );
+}
+function SourceFilter({ x, known, presets }: { x: Source; known: Set<string> | null; presets: boolean }) {
+  const scope: FilterScope = x.supportsTagFilter ? "workshop" : "weLocal";
+  const f = useStore((s) => filterOf(s, scope));
+  const states = new Map<string, TagState>();
+  for (const t of f.include) states.set(t, "inc");
+  for (const t of f.exclude) states.set(t, "exc");
+  return (
+    <section className="wf-src-sec" data-key={x.name} data-wf-src-sec={scope} aria-label={`${x.name} filters`}>
+      <div className="wf-src-title">{x.name}</div>
+      {scope === "workshop" && <WorkshopListFields />}
+      {visibleGroups(groupsFor(scope, presets), known, states, false).map((g) => <GroupBox key={g.id} g={g} states={states} scope={scope} />)}
+    </section>
   );
 }

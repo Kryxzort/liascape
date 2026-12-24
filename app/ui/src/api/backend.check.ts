@@ -24,6 +24,9 @@ type Ok<T extends true> = T;
 type Answer<F extends (...a: never[]) => Promise<unknown>> = NonNullable<Awaited<ReturnType<F>>>;
 type Item<A> = NonNullable<A> extends readonly (infer E)[] ? E : never;
 type Api = typeof UI.api;
+type BrowseMany = Parameters<Api["browseMany"]>[0];
+// a Browse card without the page's own `src`, which the backend neither sends nor reads
+type Card = Omit<UI.Wallpaper, "src">;
 
 export type Checked = [
   // library
@@ -64,8 +67,13 @@ export type Checked = [
   Ok<Sends<UI.HideEntry, B.ServerHostHideReq>>,
   Ok<Sends<UI.PreviewsSeen, B.PreviewBackfillSeenBody>>,
   // Browse's results and their detail
-  Ok<Reads<UI.Wallpaper, B.WallpaperResult>>,
-  Ok<Sends<UI.Wallpaper, B.WallpaperResult>>,
+  Ok<Reads<Card, B.WallpaperResult>>,
+  Ok<Sends<Card, B.WallpaperResult>>,
+  Ok<Reads<UI.BrowseLine, B.BrowseOpsManyLine>>,
+  Ok<Sends<BrowseMany, B.BrowseOpsManyReq>>,
+  Ok<Sends<Item<BrowseMany["asks"]>, B.BrowseOpsManyAsk>>,
+  Ok<Sends<NonNullable<BrowseMany["list"]>, B.WorkshopList>>,
+  Ok<Sends<UI.BrowseSort, B.BrowseSort>>,
   Ok<Reads<Answer<Api["detail"]>, B.WallpaperDetail>>,
   Ok<Reads<UI.Source, B.ServerHostSourceAnswer>>,
   Ok<Sends<UI.WorkshopFilter, B.WorkshopFilter>>,

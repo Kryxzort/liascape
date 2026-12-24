@@ -235,7 +235,7 @@ public static class ServerHost
         return Results.Json(item);
     }
 
-    // GET /sources: every Browse source in pill order with its traits. Guard: scraper-selftest "sources: what /sources answers, …"
+    // GET /sources: every Browse source in its Sources section's order with its traits. Guard: scraper-selftest "sources: what /sources answers, …"
     internal static IEnumerable<SourceAnswer> SourcesAnswer(AppSettings s) =>
         BrowseSources.All.Select((p, i) => new SourceAnswer(i, p.Name, p.SupportsSearch, p.SupportsPagination, p.SupportsSorting,
             p.SupportsTagFilter, p.SupportsLocalFilter, p.SupportsPopular, p.PageSizeHint, p.AvailableWith(s), p.OnByDefault, p.ReadyWith(s)));
