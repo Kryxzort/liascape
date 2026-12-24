@@ -279,14 +279,14 @@ fn hello(rt: &mut Runtime, _: u64, _: &Value) -> Result<Value, ApiError> {
         restart: rt.restart_event.clone(),
         // `{reason, detail}` while a worker couldn't load the scene renderer (`worker::renderer`; no
         // `scene` capability then), else null: the backend greys every scene with the reason
-        scene_renderer_missing: crate::worker::renderer::missing_json(),
+        scene_renderer_missing: crate::worker::renderer::missing_info(),
         // `{reason, mode, phase, sources, free_mib, needed_mib, since_ms}` while the low-VRAM hold
-        // keeps wallpapers from playing (`Runtime::vram_hold_json`), else null: the backend says why
+        // keeps wallpapers from playing (`Runtime::vram_hold_info`), else null: the backend says why
         // (`vram.held` / `vram.released` follow it live)
-        vram_hold: rt.vram_hold_json(),
+        vram_hold: rt.vram_hold_info(),
         // `{program, from, to, reason}` while `switch` mode's lighter item plays in a held one's
-        // place (`Runtime::vram_switch_json`; `vram.switched` / `vram.switch_ended` live), else null
-        vram_switch: rt.vram_switch_json(),
+        // place (`Runtime::vram_switch_info`; `vram.switched` / `vram.switch_ended` live), else null
+        vram_switch: rt.vram_switch_info(),
         // which optional pieces work here, and why not (crate::health) — the backend's warning icons
         health: HelloHealth {
             effects: crate::health::effects_json(rt.cat.dir(), rt.cat.ids().len()),
@@ -338,8 +338,8 @@ fn state(rt: &mut Runtime, _: u64, _: &Value) -> Result<Value, ApiError> {
         cover: rt.cover_state(),
         // The low-VRAM hold (`hello.vram_hold`), else null; `switch` mode's lighter item
         // (`hello.vram_switch`), else null.
-        vram_hold: rt.vram_hold_json(),
-        vram_switch: rt.vram_switch_json(),
+        vram_hold: rt.vram_hold_info(),
+        vram_switch: rt.vram_switch_info(),
     })
 }
 

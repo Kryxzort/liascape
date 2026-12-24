@@ -15,7 +15,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use serde_json::{Value, json};
+use schemars::JsonSchema;
+use serde::Serialize;
 
 use crate::log::{self, Level};
 
@@ -58,19 +59,66 @@ pub fn missing() -> Option<(&'static str, String)> {
         .map(|m| (super::RENDERER_MISSING, m.detail.clone()))
 }
 
-/// `hello.scene_renderer_missing`: `{reason, detail}`, or null.
-pub fn missing_json() -> Value {
-    match missing() {
-        Some((reason, detail)) => json!({"reason": reason, "detail": detail}),
-        None => Value::Null,
-    }
+/// `hello.scene_renderer_missing` and `scene-check`'s `renderer_missing`: why scenes can't play.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct RendererMissing {
+    pub reason: String,
+    pub detail: String,
 }
 
-/// A worker of `bin` couldn't be started by the loader (`detail`: its line). `scene` = the event fields naming the
-/// scene it was for (id, path, scene_id), if any. Logs `scene.renderer_missing` every time (each one is a scene that
+/// `hello.scene_renderer_missing`: while the renderer is missing, else `None` (null).
+pub fn missing_info() -> Option<RendererMissing> {
+    missing().map(|(reason, detail)| RendererMissing {
+        reason: reason.to_string(),
+        detail,
+    })
+}
+
+/// The scene a worker that couldn't start was for.
+pub struct SceneOf {
+    pub id: String,
+    pub path: String,
+    pub scene_id: String,
+}
+
+/// `scene.renderer_missing`: a worker couldn't load the scene renderer (an outbox fact when it
+/// marks the renderer missing). `id` / `path` / `scene_id` name the scene it was for, if any.
+#[derive(Serialize, JsonSchema)]
+pub struct SceneRendererMissingEvent {
+    pub reason: String,
+    pub detail: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scene_id: Option<String>,
+}
+
+/// `scene.renderer_found`: a worker (or the probe's) loads the renderer again.
+#[derive(Serialize, JsonSchema)]
+pub struct SceneRendererFoundEvent {
+    /// `worker` | `probe`.
+    pub via: String,
+}
+
+/// `liascape-player scene-check`'s stdout line: can scenes play here (`main.rs`).
+#[derive(Serialize, JsonSchema)]
+pub struct SceneCheckOutput {
+    pub worker: Option<PathBuf>,
+    /// What the worker was built with (`--features`).
+    pub features: Vec<String>,
+    pub ok: bool,
+    pub reason: Option<String>,
+    pub assets_dir: Option<PathBuf>,
+    /// As `hello.scene_renderer_missing`.
+    pub renderer_missing: Option<RendererMissing>,
+}
+
+/// A worker of `bin` couldn't be started by the loader (`detail`: its line). `scene` = the scene it was for, if any. Logs `scene.renderer_missing` every time (each one is a scene that
 /// didn't play), an outbox fact only when it marks the renderer missing (a rotation with the app closed retries scenes
 /// for hours: one fact per failure would push older facts out of the bounded outbox), and starts the probe.
-pub fn note_missing(bin: &Path, detail: &str, scene: Value) {
+pub fn note_missing(bin: &Path, detail: &str, scene: Option<SceneOf>) {
     let (newly, start_probe) = {
         let mut st = state();
         let newly = st
@@ -82,12 +130,17 @@ pub fn note_missing(bin: &Path, detail: &str, scene: Value) {
             .is_none();
         (newly, !std::mem::replace(&mut st.probing, true))
     };
-    let mut ev = scene;
-    if !ev.is_object() {
-        ev = json!({});
-    }
-    ev["reason"] = json!(super::RENDERER_MISSING);
-    ev["detail"] = json!(detail);
+    let (id, path, scene_id) = match scene {
+        Some(s) => (Some(s.id), Some(s.path), Some(s.scene_id)),
+        None => (None, None, None),
+    };
+    let mut ev = log::fields_of(&SceneRendererMissingEvent {
+        reason: super::RENDERER_MISSING.to_string(),
+        detail: detail.to_string(),
+        id,
+        path,
+        scene_id,
+    });
     if newly {
         crate::outbox::with_seq("scene.renderer_missing", &mut ev);
     }
@@ -106,7 +159,9 @@ pub fn note_missing(bin: &Path, detail: &str, scene: Value) {
 pub fn note_loads(via: &str) {
     let was = state().missing.take();
     if was.is_some() {
-        let mut ev = json!({"via": via});
+        let mut ev = log::fields_of(&SceneRendererFoundEvent {
+            via: via.to_string(),
+        });
         crate::outbox::with_seq("scene.renderer_found", &mut ev);
         log::event("worker", Level::Info, "scene.renderer_found", None, ev);
     }

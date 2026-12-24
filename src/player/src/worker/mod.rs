@@ -1312,7 +1312,11 @@ impl WorkerHost {
             renderer::note_missing(
                 &self.spec.bin,
                 &detail,
-                json!({"id": self.spec.id, "path": path, "scene_id": scene_id_of(&path, &self.spec.id)}),
+                Some(renderer::SceneOf {
+                    id: self.spec.id.clone(),
+                    scene_id: scene_id_of(&path, &self.spec.id),
+                    path,
+                }),
             );
             out.push(WorkerEvent::Msg(
                 FromWorker::Error {

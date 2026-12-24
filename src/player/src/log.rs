@@ -207,7 +207,20 @@ impl Logger {
     }
 }
 
-/// One event record (the module doc's shape): fixed keys, then `fields` merged on top.
+/// A record's fixed keys (the module doc's shape), its event's fields beside them: what `logs`
+/// returns and, with `kind` renamed `event`, a subscriber gets (`api::schema` describes both by it).
+#[derive(Serialize, schemars::JsonSchema)]
+pub struct LogRecord {
+    pub t_mono_ms: f64,
+    pub t_wall: String,
+    pub comp: String,
+    #[schemars(with = "String")]
+    pub level: Level,
+    pub kind: String,
+    pub corr: Option<String>,
+}
+
+/// One event record: [`LogRecord`]'s keys, then `fields` merged on top.
 fn build_record(
     t_mono_ms: f64,
     comp: &str,
@@ -216,19 +229,18 @@ fn build_record(
     corr: Option<CorrId>,
     fields: Value,
 ) -> Value {
-    let mut obj = Map::new();
-    obj.insert("t_mono_ms".to_string(), json!(t_mono_ms));
-    obj.insert("t_wall".to_string(), json!(wall_time_rfc3339()));
-    obj.insert("comp".to_string(), json!(comp));
-    obj.insert(
-        "level".to_string(),
-        serde_json::to_value(level).expect("Level always serializes"),
-    );
-    obj.insert("kind".to_string(), json!(kind));
-    obj.insert(
-        "corr".to_string(),
-        corr.map(|c| Value::String(c.0)).unwrap_or(Value::Null),
-    );
+    let head = LogRecord {
+        t_mono_ms,
+        t_wall: wall_time_rfc3339(),
+        comp: comp.to_string(),
+        level,
+        kind: kind.to_string(),
+        corr: corr.map(|c| c.0),
+    };
+    let mut obj = match serde_json::to_value(head) {
+        Ok(Value::Object(m)) => m,
+        _ => Map::new(),
+    };
     if let Value::Object(extra) = fields {
         for (k, v) in extra {
             obj.insert(k, v);
@@ -463,6 +475,16 @@ pub fn event(comp: &'static str, level: Level, kind: &str, corr: Option<CorrId>,
         && let Some(t) = tap
     {
         t.send(&rec);
+    }
+}
+
+/// A typed event's fields for [`event`]: `ev`'s JSON object. Producers log a struct, the one
+/// `api::schema` describes the event by, so a field renamed there changes the committed schema;
+/// anything that isn't an object logs `{}`.
+pub fn fields_of(ev: &impl Serialize) -> Value {
+    match serde_json::to_value(ev) {
+        Ok(v @ Value::Object(_)) => v,
+        _ => json!({}),
     }
 }
 

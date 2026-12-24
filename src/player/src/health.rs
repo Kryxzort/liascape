@@ -30,6 +30,7 @@
 use std::path::Path;
 use std::sync::OnceLock;
 
+use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::audio::bus::{BusInfo, BusState, CONNECTING_REASON};
@@ -60,18 +61,47 @@ pub fn effects_here() -> Value {
 }
 
 /// `vram` from a probe's name and one sample's outcome: the card's total VRAM (MiB) when measured. `total_mib`
-/// (whole MiB, null without a measurement) bounds the backend's "Video memory cap (MiB)" setting.
-pub fn vram_json(probe: &str, sample: Result<f64, String>) -> Value {
+/// (whole MiB, left out without a measurement) bounds the backend's "Video memory cap (MiB)" setting.
+pub fn vram_health(probe: &str, sample: Result<f64, String>) -> VramHealth {
     match sample {
-        Ok(total) => json!({ "ok": true, "reason": null, "probe": probe,
-            "total_mib": (total.is_finite() && total > 0.0).then(|| total.round() as u64) }),
-        Err(e) => json!({ "ok": false, "probe": probe, "total_mib": null,
-            "reason": format!("no VRAM measurement here ({e}) — the per-scene VRAM limit and the low-VRAM rule can't act") }),
+        Ok(total) => VramHealth {
+            ok: Some(true),
+            reason: None,
+            probe: Some(probe.to_string()),
+            total_mib: (total.is_finite() && total > 0.0).then(|| total.round() as u64),
+            ..VramHealth::default()
+        },
+        Err(e) => VramHealth {
+            ok: Some(false),
+            reason: Some(format!(
+                "no VRAM measurement here ({e}) — the per-scene VRAM limit and the low-VRAM rule can't act"
+            )),
+            probe: Some(probe.to_string()),
+            ..VramHealth::default()
+        },
     }
 }
 
+/// `hello.health.vram` / `liascape-player health`'s `vram`: whether VRAM can be measured here.
+#[derive(Debug, Clone, Default, Serialize, schemars::JsonSchema)]
+pub struct VramHealth {
+    /// null while the check still runs.
+    pub ok: Option<bool>,
+    pub reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub probe: Option<String>,
+    /// The card's total VRAM in whole MiB; left out without a measurement.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_mib: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub free_mib: Option<u64>,
+    /// Only while the check still runs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending: Option<bool>,
+}
+
 /// `vram` from one sample of `p` (blocking: nvidia-smi may be spawned).
-pub fn vram_of(p: &mut dyn crate::vram::Probe) -> Value {
+pub fn vram_of(p: &mut dyn crate::vram::Probe) -> VramHealth {
     let name = p.name();
     let sample = p.sample(&[]);
     let free = sample
@@ -79,19 +109,20 @@ pub fn vram_of(p: &mut dyn crate::vram::Probe) -> Value {
         .ok()
         .filter(|s| s.free_mib.is_finite() && s.free_mib >= 0.0)
         .map(|s| s.free_mib.floor() as u64);
-    let mut v = vram_json(name, sample.map(|s| s.total_mib));
     // Free at this sample (whole MiB): `scripts/agent-window.sh` refuses `up` on a nearly full card
     // through `liascape-player health`; a serve's `hello.health` keeps its start's, stale by then.
-    v["free_mib"] = json!(free);
-    v
+    VramHealth {
+        free_mib: free,
+        ..vram_health(name, sample.map(|s| s.total_mib))
+    }
 }
 
 /// One sample from the probe `LIASCAPE_PLAYER_VRAM_PROBE` picks.
-pub fn vram_here() -> Value {
+pub fn vram_here() -> VramHealth {
     vram_of(crate::vram::probe_from_env().as_mut())
 }
 
-static VRAM: OnceLock<Value> = OnceLock::new();
+static VRAM: OnceLock<VramHealth> = OnceLock::new();
 
 /// Start the VRAM check on its own thread (serve start): `hello` must never wait for it.
 pub fn warm() {
@@ -103,10 +134,11 @@ pub fn warm() {
 }
 
 /// The VRAM check's answer, or `ok: null` while it still runs.
-pub fn vram_cached() -> Value {
-    VRAM.get()
-        .cloned()
-        .unwrap_or_else(|| json!({ "ok": null, "reason": null, "pending": true }))
+pub fn vram_cached() -> VramHealth {
+    VRAM.get().cloned().unwrap_or(VramHealth {
+        pending: Some(true),
+        ..VramHealth::default()
+    })
 }
 
 /// `hwdec_interop` from the render worker's interop (`has_worker` false = no render worker yet).
@@ -217,8 +249,12 @@ mod tests {
 
     #[test]
     fn vram_cases() {
-        assert_eq!(vram_json("nvml", Ok(8192.0))["ok"], true);
-        let no = vram_json("none", Err("disabled by LIASCAPE_PLAYER_VRAM_PROBE=none".into()));
+        let v = |h: VramHealth| serde_json::to_value(h).unwrap();
+        assert_eq!(v(vram_health("nvml", Ok(8192.0)))["ok"], true);
+        let no = v(vram_health(
+            "none",
+            Err("disabled by LIASCAPE_PLAYER_VRAM_PROBE=none".into()),
+        ));
         assert_eq!(no["ok"], false);
         assert_eq!(no["probe"], "none");
         assert!(no["reason"].as_str().unwrap().contains("LIASCAPE_PLAYER_VRAM_PROBE=none"));
@@ -232,12 +268,12 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let f = dir.join("vram.json");
         std::fs::write(&f, r#"{"total_mib":8191.6,"free_mib":6000,"procs":{}}"#).unwrap();
-        let v = vram_of(&mut crate::vram::FakeProbe(f.clone()));
+        let v = serde_json::to_value(vram_of(&mut crate::vram::FakeProbe(f.clone()))).unwrap();
         assert_eq!(v["ok"], true, "{v}");
         assert_eq!(v["total_mib"], 8192, "rounded to whole MiB: {v}");
         assert_eq!(v["free_mib"], 6000, "free at the sample (agent-window.sh's check): {v}");
         std::fs::write(&f, "not json").unwrap();
-        let bad = vram_of(&mut crate::vram::FakeProbe(f));
+        let bad = serde_json::to_value(vram_of(&mut crate::vram::FakeProbe(f))).unwrap();
         assert_eq!(bad["ok"], false);
         assert!(bad["total_mib"].is_null() && bad["free_mib"].is_null(), "{bad}");
         let _ = std::fs::remove_dir_all(&dir);

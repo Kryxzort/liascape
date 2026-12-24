@@ -33,6 +33,7 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use super::{MpvSource, Source, SourceEvent, StepStatus, unsupported};
@@ -252,6 +253,68 @@ impl SceneClock {
             self.since = Some(now);
         }
     }
+}
+
+/// `source.broken`: a scene's worker crashed past its restart budget (an outbox fact). The
+/// crash record's facts (`record`) beside what the output keeps showing.
+#[derive(Serialize, schemars::JsonSchema)]
+pub struct SourceBrokenEvent {
+    pub id: String,
+    pub path: PathBuf,
+    pub scene_id: Value,
+    pub reason: Option<String>,
+    pub restarts: Value,
+    /// The crash record's file.
+    pub record: PathBuf,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signal: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_restarts: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uptime_ms: Option<f64>,
+    /// `last_frame` | `preview` | `nothing`.
+    pub shows: &'static str,
+}
+
+/// `scene.loudness`: a scene's loudness for one audio configuration (an outbox fact).
+#[derive(Serialize, schemars::JsonSchema)]
+pub struct SceneLoudnessEvent {
+    pub id: String,
+    pub path: PathBuf,
+    pub key: String,
+    pub lufs: f64,
+    pub peak_dbfs: Option<f64>,
+    pub seconds: f64,
+    pub session_s: f64,
+    pub seed_s: f64,
+    pub played_s: f64,
+    pub complete: bool,
+    pub capped: bool,
+    pub window_s: f64,
+    pub cap_s: f64,
+    /// Seeds the next play's measurement.
+    #[schemars(with = "Option<Map<String, Value>>")]
+    pub state: Value,
+}
+
+/// `scene.vram_exceeded`: the VRAM guard stopped a scene's worker (an outbox fact).
+#[derive(Serialize, schemars::JsonSchema)]
+pub struct SceneVramExceededEvent {
+    pub id: String,
+    pub path: PathBuf,
+    pub pid: Option<u32>,
+    pub used_mib: f64,
+    pub limit_mib: f64,
+}
+
+/// `scene.fonts`: which of a loaded scene's fonts this machine shows with stand-ins.
+#[derive(Serialize, schemars::JsonSchema)]
+pub struct SceneFontsEvent {
+    pub id: String,
+    pub path: PathBuf,
+    pub stand_ins: Vec<crate::scene::fonts::StandIn>,
 }
 
 /// How to open a scene. [`SceneSource::open`] fills it from a graph node; tests drive
@@ -1054,8 +1117,13 @@ impl SceneSource {
         if self.vram_stopped.is_some() || self.host.is_none() {
             return;
         }
-        let mut ev = json!({"id": self.opts.id, "path": self.opts.path, "pid": self.pid(),
-                            "used_mib": used_mib, "limit_mib": limit_mib});
+        let mut ev = log::fields_of(&SceneVramExceededEvent {
+            id: self.opts.id.clone(),
+            path: self.opts.path.clone(),
+            pid: self.pid(),
+            used_mib,
+            limit_mib,
+        });
         crate::outbox::with_seq("scene.vram_exceeded", &mut ev);
         log::event("scene", Level::Warn, "scene.vram_exceeded", None, ev);
         if let Some(h) = self.host.as_mut() {
@@ -1644,7 +1712,11 @@ impl SceneSource {
                     Level::Info,
                     "scene.fonts",
                     None,
-                    json!({"id": self.opts.id, "path": self.opts.path, "stand_ins": fonts}),
+                    log::fields_of(&SceneFontsEvent {
+                        id: self.opts.id.clone(),
+                        path: self.opts.path.clone(),
+                        stand_ins: fonts.clone(),
+                    }),
                 );
                 self.fonts = Some(fonts);
                 if self.next_tick.is_none() || !self.paused {
@@ -1766,26 +1838,29 @@ impl SceneSource {
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or(Value::Null);
-        let mut ev = json!({
-            "id": self.opts.id,
-            "path": self.opts.path,
-            "scene_id": rec.get("scene_id").cloned().unwrap_or(Value::Null),
-            "reason": rec.get("reason").cloned().unwrap_or(Value::Null),
-            "restarts": rec.get("restarts").cloned().unwrap_or(Value::Null),
-            "record": record,
-        });
-        for k in ["signal", "code", "total_restarts", "uptime_ms"] {
-            if let Some(v) = rec.get(k) {
-                ev[k] = v.clone();
-            }
-        }
-        // What the output keeps showing — the last frame, else the preview image.
-        ev["shows"] = json!(if self.latch.current().is_some() {
-            "last_frame"
-        } else if self.opts.preview.is_empty() || self.preview_error.is_some() {
-            "nothing"
-        } else {
-            "preview"
+        let field = |k: &str| rec.get(k).cloned().unwrap_or(Value::Null);
+        let mut ev = log::fields_of(&SourceBrokenEvent {
+            id: self.opts.id.clone(),
+            path: self.opts.path.clone(),
+            scene_id: field("scene_id"),
+            reason: rec
+                .get("reason")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            restarts: field("restarts"),
+            record: record.to_path_buf(),
+            signal: rec.get("signal").and_then(Value::as_i64),
+            code: rec.get("code").and_then(Value::as_i64),
+            total_restarts: rec.get("total_restarts").and_then(Value::as_u64),
+            uptime_ms: rec.get("uptime_ms").and_then(Value::as_f64),
+            // What the output keeps showing — the last frame, else the preview image.
+            shows: if self.latch.current().is_some() {
+                "last_frame"
+            } else if self.opts.preview.is_empty() || self.preview_error.is_some() {
+                "nothing"
+            } else {
+                "preview"
+            },
         });
         crate::outbox::with_seq("source.broken", &mut ev);
         log::event("source", Level::Error, "source.broken", None, ev);
@@ -2259,13 +2334,22 @@ impl SceneSource {
     /// normalizes the scene by it. Kept in the outbox too (`outbox_seq`), so a
     /// report made with no backend listening still reaches the index.
     fn report_loudness(&self, l: Learned, key: &str) {
-        let mut ev = json!({"id": self.opts.id, "path": self.opts.path, "key": key, "lufs": l.lufs,
-                            "peak_dbfs": l.peak_dbfs.is_finite().then_some(l.peak_dbfs),
-                            "seconds": l.seconds, "session_s": l.session_s,
-                            "seed_s": l.seed_s, "played_s": l.played_s,
-                            "complete": l.complete, "capped": l.capped,
-                            "window_s": l.window_s, "cap_s": l.cap_s,
-                            "state": l.state});
+        let mut ev = log::fields_of(&SceneLoudnessEvent {
+            id: self.opts.id.clone(),
+            path: self.opts.path.clone(),
+            key: key.to_string(),
+            lufs: l.lufs,
+            peak_dbfs: l.peak_dbfs.is_finite().then_some(l.peak_dbfs),
+            seconds: l.seconds,
+            session_s: l.session_s,
+            seed_s: l.seed_s,
+            played_s: l.played_s,
+            complete: l.complete,
+            capped: l.capped,
+            window_s: l.window_s,
+            cap_s: l.cap_s,
+            state: l.state,
+        });
         crate::outbox::with_seq("scene.loudness", &mut ev);
         log::event("scene", Level::Info, "scene.loudness", None, ev);
     }

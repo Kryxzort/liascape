@@ -43,7 +43,7 @@ pub fn vram(rt: &mut Runtime, _: &Value) -> Result<Value, ApiError> {
             "phase": h.phase.name(),
             "since_ms": now.saturating_duration_since(h.since).as_secs_f64() * 1e3,
             "suspended": h.suspended,
-            "needed_mib": rt.vram_hold_json()["needed_mib"],
+            "needed_mib": rt.vram_hold_info().and_then(|h| h.needed_mib),
         })
     });
     let scenes: Vec<Value> = rt

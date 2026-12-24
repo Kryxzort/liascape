@@ -1138,7 +1138,7 @@
       "type": "string"
     },
     "LogRecord": {
-      "description": "One `logs` record: the event-log line, its fields beside these.",
+      "description": "A record's fixed keys (the module doc's shape), its event's fields beside them: what `logs`\nreturns and, with `kind` renamed `event`, a subscriber gets (`api::schema` describes both by it).",
       "properties": {
         "comp": {
           "type": "string"
@@ -1304,7 +1304,7 @@
       "type": "object"
     },
     "OutboxEntry": {
-      "description": "One `outbox.read` entry: a fact kept for the backend.",
+      "description": "One `outbox.read` entry, and one line of the file: a fact kept for the backend.",
       "properties": {
         "fields": {
           "additionalProperties": true,
@@ -1603,6 +1603,11 @@
     "ProgramCurrentEvent": {
       "description": "`program.current`: what a program plays now.",
       "properties": {
+        "at_ms": {
+          "description": "The rotation clock when it happened.",
+          "format": "double",
+          "type": "number"
+        },
         "corr": {
           "type": [
             "string",
@@ -1630,6 +1635,20 @@
         },
         "resumed": {
           "type": "boolean"
+        },
+        "source": {
+          "description": "The source node that shows it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source_kind": {
+          "description": "That source's kind (`video` / `scene` / …), when the switch put it there.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -1639,13 +1658,25 @@
         "from",
         "reason",
         "corr",
-        "resumed"
+        "resumed",
+        "at_ms",
+        "source"
       ],
       "type": "object"
     },
     "ProgramFailedEvent": {
       "description": "`program.failed`: an item failed; the program backs off and skips it.",
       "properties": {
+        "backoff_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "failures": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
         "id": {
           "type": "string"
         },
@@ -1659,7 +1690,9 @@
       "required": [
         "id",
         "path",
-        "reason"
+        "reason",
+        "backoff_ms",
+        "failures"
       ],
       "type": "object"
     },
@@ -1927,7 +1960,7 @@
       "type": "object"
     },
     "RendererMissing": {
-      "description": "`hello.scene_renderer_missing` (`worker::renderer::missing_json`).",
+      "description": "`hello.scene_renderer_missing` and `scene-check`'s `renderer_missing`: why scenes can't play.",
       "properties": {
         "detail": {
           "type": "string"
@@ -1967,13 +2000,20 @@
       "type": "object"
     },
     "SceneCheckOutput": {
-      "description": "`liascape-player scene-check`'s stdout line.",
+      "description": "`liascape-player scene-check`'s stdout line: can scenes play here (`main.rs`).",
       "properties": {
         "assets_dir": {
           "type": [
             "string",
             "null"
           ]
+        },
+        "features": {
+          "description": "What the worker was built with (`--features`).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         },
         "ok": {
           "type": "boolean"
@@ -1994,9 +2034,17 @@
             }
           ],
           "description": "As `hello.scene_renderer_missing`."
+        },
+        "worker": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
+        "worker",
+        "features",
         "ok",
         "reason",
         "assets_dir",
@@ -2030,6 +2078,13 @@
     "SceneLoudnessEvent": {
       "description": "`scene.loudness`: a scene's loudness for one audio configuration (an outbox fact).",
       "properties": {
+        "cap_s": {
+          "format": "double",
+          "type": "number"
+        },
+        "capped": {
+          "type": "boolean"
+        },
         "complete": {
           "type": "boolean"
         },
@@ -2053,7 +2108,19 @@
             "null"
           ]
         },
+        "played_s": {
+          "format": "double",
+          "type": "number"
+        },
         "seconds": {
+          "format": "double",
+          "type": "number"
+        },
+        "seed_s": {
+          "format": "double",
+          "type": "number"
+        },
+        "session_s": {
           "format": "double",
           "type": "number"
         },
@@ -2064,6 +2131,10 @@
             "object",
             "null"
           ]
+        },
+        "window_s": {
+          "format": "double",
+          "type": "number"
         }
       },
       "required": [
@@ -2073,7 +2144,13 @@
         "lufs",
         "peak_dbfs",
         "seconds",
+        "session_s",
+        "seed_s",
+        "played_s",
         "complete",
+        "capped",
+        "window_s",
+        "cap_s",
         "state"
       ],
       "type": "object"
@@ -2082,6 +2159,7 @@
       "description": "`scene.renderer_found`: a worker (or the probe's) loads the renderer again.",
       "properties": {
         "via": {
+          "description": "`worker` | `probe`.",
           "type": "string"
         }
       },
@@ -2091,7 +2169,7 @@
       "type": "object"
     },
     "SceneRendererMissingEvent": {
-      "description": "`scene.renderer_missing`: a worker couldn't load the scene renderer (an outbox fact when it\nmarks the renderer missing). `id` / `path` name the scene it was for, if any.",
+      "description": "`scene.renderer_missing`: a worker couldn't load the scene renderer (an outbox fact when it\nmarks the renderer missing). `id` / `path` / `scene_id` name the scene it was for, if any.",
       "properties": {
         "detail": {
           "type": "string"
@@ -2110,6 +2188,12 @@
         },
         "reason": {
           "type": "string"
+        },
+        "scene_id": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -2131,6 +2215,14 @@
         "path": {
           "type": "string"
         },
+        "pid": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "used_mib": {
           "format": "double",
           "type": "number"
@@ -2139,6 +2231,7 @@
       "required": [
         "id",
         "path",
+        "pid",
         "used_mib",
         "limit_mib"
       ],
@@ -2179,8 +2272,28 @@
       "type": "object"
     },
     "SnapshotProbe": {
-      "description": "`probe {name: \"snapshot\"}` (`probe::snapshot`).",
+      "description": "`probe {name: \"snapshot\"}`'s reply.",
       "properties": {
+        "current": {
+          "additionalProperties": true,
+          "description": "What would be saved right now (the snapshot file's format).",
+          "type": "object"
+        },
+        "due_in_ms": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "failures": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "frozen": {
+          "type": "boolean"
+        },
         "last_write_ms": {
           "description": "How long the last write took.",
           "format": "double",
@@ -2195,18 +2308,35 @@
             "number",
             "null"
           ]
+        },
+        "writes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "required": [
         "path",
+        "writes",
+        "failures",
         "last_write_ms",
-        "since_last_write_ms"
+        "since_last_write_ms",
+        "due_in_ms",
+        "frozen",
+        "current"
       ],
       "type": "object"
     },
     "SourceBrokenEvent": {
-      "description": "`source.broken`: a scene's worker crashed past its restart budget (an outbox fact).",
+      "description": "`source.broken`: a scene's worker crashed past its restart budget (an outbox fact). The\ncrash record's facts (`record`) beside what the output keeps showing.",
       "properties": {
+        "code": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "id": {
           "type": "string"
         },
@@ -2228,6 +2358,28 @@
         "shows": {
           "description": "`last_frame` | `preview` | `nothing`.",
           "type": "string"
+        },
+        "signal": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "total_restarts": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "uptime_ms": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
         }
       },
       "required": [
@@ -2242,7 +2394,7 @@
       "type": "object"
     },
     "SourceRejectedEvent": {
-      "description": "`source.rejected`: a value a source refused (it keeps playing).",
+      "description": "`source.rejected`: a value a source refused (it keeps playing). `path`: the source's file,\non a refusal the source itself reported.",
       "properties": {
         "id": {
           "type": "string"
@@ -2816,7 +2968,7 @@
       "type": "object"
     },
     "VramHealth": {
-      "description": "`hello.health.vram` (`crate::health::vram_json`).",
+      "description": "`hello.health.vram` / `liascape-player health`'s `vram`: whether VRAM can be measured here.",
       "properties": {
         "free_mib": {
           "format": "uint64",
@@ -2853,7 +3005,7 @@
           ]
         },
         "total_mib": {
-          "description": "The card's total VRAM in whole MiB; null without a measurement.",
+          "description": "The card's total VRAM in whole MiB; left out without a measurement.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -2876,6 +3028,7 @@
           "type": "number"
         },
         "mode": {
+          "description": "`stop` | `pause`.",
           "type": "string"
         },
         "needed_mib": {
@@ -2914,7 +3067,7 @@
       "type": "object"
     },
     "VramHold": {
-      "description": "`hello.vram_hold` / `state.vram_hold` (`Runtime::vram_hold_json`).",
+      "description": "`hello.vram_hold` / `state.vram_hold` ([`Runtime::vram_hold_info`]): what the low-VRAM hold\nkeeps from playing, why, and how much free VRAM it waits for.",
       "properties": {
         "free_mib": {
           "format": "double",
@@ -2971,9 +3124,26 @@
     "VramReleasedEvent": {
       "description": "`vram.released`: the hold let go.",
       "properties": {
+        "held_ms": {
+          "format": "double",
+          "type": "number"
+        },
+        "mode": {
+          "type": "string"
+        },
         "reason": {
           "description": "`switched` when `switch` mode's lighter item took over.",
           "type": "string"
+        },
+        "reopened": {
+          "description": "What came back at once (a hold cleared without waiting for the sources to resume).",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "sources": {
           "items": {
@@ -2984,18 +3154,17 @@
       },
       "required": [
         "reason",
-        "sources"
+        "sources",
+        "held_ms",
+        "mode"
       ],
       "type": "object"
     },
     "VramSwitch": {
-      "description": "`hello.vram_switch` / `state.vram_switch` (`Runtime::vram_switch_json`).",
+      "description": "`hello.vram_switch` / `state.vram_switch` ([`Runtime::vram_switch_info`]): `switch` mode's\nlighter item, while its rotation shows or brings it.",
       "properties": {
         "from": {
-          "type": [
-            "string",
-            "null"
-          ]
+          "type": "string"
         },
         "program": {
           "type": "string"
@@ -3004,10 +3173,7 @@
           "type": "string"
         },
         "to": {
-          "type": [
-            "string",
-            "null"
-          ]
+          "type": "string"
         }
       },
       "required": [
@@ -3022,10 +3188,7 @@
       "description": "`vram.switch_ended`.",
       "properties": {
         "from": {
-          "type": [
-            "string",
-            "null"
-          ]
+          "type": "string"
         },
         "program": {
           "type": "string"
@@ -3034,10 +3197,7 @@
           "type": "string"
         },
         "to": {
-          "type": [
-            "string",
-            "null"
-          ]
+          "type": "string"
         }
       },
       "required": [
@@ -3077,6 +3237,23 @@
         "reason": {
           "type": "string"
         },
+        "room_mib": {
+          "description": "The VRAM the pick had to fit in.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "sources": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "stand_in": {
           "type": [
             "string",
@@ -3084,6 +3261,13 @@
           ]
         },
         "to": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "why": {
+          "description": "Why the still stays: `nothing_fits` | `no_rotation`.",
           "type": [
             "string",
             "null"

@@ -29,7 +29,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
-use serde_json::{Value, json};
+use serde::Serialize;
+use serde_json::{Map, Value, json};
 
 use crate::log::{self, Level};
 
@@ -51,12 +52,25 @@ pub type Spawner = Box<dyn Fn(Box<dyn FnOnce() + Send>) -> bool + Send + Sync>;
 /// `outbox.read`'s answer.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Page {
-    /// `{seq, t_wall, kind, fields}`, oldest first.
+    /// [`OutboxEntry`] lines, oldest first.
     pub events: Vec<Value>,
     /// The newest seq ever appended (0 = none).
     pub last_seq: u64,
     /// Entries past `after` (and the ack) were dropped by the bound: everything before this seq.
     pub dropped_before: Option<u64>,
+}
+
+/// One `outbox.read` entry, and one line of the file: a fact kept for the backend.
+// `seq` comes first (a struct serializes in field order), so `line_seq` reads it without parsing.
+#[derive(Serialize, schemars::JsonSchema)]
+pub struct OutboxEntry<'a> {
+    pub seq: u64,
+    pub t_wall: String,
+    /// The event kind (`events.<kind>`).
+    pub kind: &'a str,
+    /// The event's fields, as the live event carried them.
+    #[schemars(with = "Map<String, Value>")]
+    pub fields: &'a Value,
 }
 
 #[derive(Default)]
@@ -215,13 +229,20 @@ impl Outbox {
     pub fn append(self: &Arc<Self>, kind: &str, fields: &Value) -> Option<u64> {
         let mut g = self.lock();
         let seq = g.next_seq;
-        // `seq` first, by hand (serde_json sorts an object's keys): `line_seq` reads it cheaply
-        let line = format!(
-            "{{\"seq\":{seq},\"t_wall\":{},\"kind\":{},\"fields\":{}}}\n",
-            json!(log::wall_time_rfc3339()),
-            json!(kind),
-            fields
-        );
+        let entry = OutboxEntry {
+            seq,
+            t_wall: log::wall_time_rfc3339(),
+            kind,
+            fields,
+        };
+        let line = match serde_json::to_string(&entry) {
+            Ok(l) => l + "\n",
+            Err(e) => {
+                drop(g);
+                self.write_failed("append", &e.to_string());
+                return None;
+            }
+        };
         let res = match g.file.as_mut() {
             Some(f) => f.write_all(line.as_bytes()).map_err(|e| e.to_string()),
             None => Err("not open".to_string()),

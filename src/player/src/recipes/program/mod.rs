@@ -167,6 +167,41 @@ pub struct ProgramStatus {
     pub keep: bool,
 }
 
+/// `program.created` / `program.destroyed` / `program.empty`.
+#[derive(Serialize, schemars::JsonSchema)]
+pub struct ProgramIdEvent {
+    pub id: String,
+}
+
+/// `program.current`: what a program plays now.
+#[derive(Serialize, schemars::JsonSchema)]
+pub struct ProgramCurrentEvent {
+    pub id: String,
+    pub index: i64,
+    pub path: String,
+    pub from: Option<String>,
+    pub reason: &'static str,
+    pub corr: Option<String>,
+    pub resumed: bool,
+    /// The rotation clock when it happened.
+    pub at_ms: f64,
+    /// The source node that shows it.
+    pub source: Option<String>,
+    /// That source's kind (`video` / `scene` / …), when the switch put it there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_kind: Option<String>,
+}
+
+/// `program.failed`: an item failed; the program backs off and skips it.
+#[derive(Serialize, schemars::JsonSchema)]
+pub struct ProgramFailedEvent {
+    pub id: String,
+    pub path: String,
+    pub reason: String,
+    pub backoff_ms: u64,
+    pub failures: u32,
+}
+
 /// What `program.play` / `next` / `prev` / `random` reply.
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -594,7 +629,7 @@ impl Prog {
                 Level::Warn,
                 "program.empty",
                 None,
-                json!({ "id": id }),
+                log::fields_of(&ProgramIdEvent { id: id.to_string() }),
             );
         }
         if !self.failed.is_empty() {
@@ -736,10 +771,18 @@ impl Prog {
             Level::Info,
             "program.current",
             Some(corr.clone()),
-            json!({ "id": id, "index": self.index_of(&path), "path": path, "from": from,
-                    "reason": p.reason.as_str(), "corr": corr.0, "resumed": p.resume.is_some(),
-                    "at_ms": now.as_secs_f64() * 1000.0,
-                    "source": self.cur_src, "source_kind": self.cur_src.as_deref().map(|s| src_str(g, s, "kind")) }),
+            log::fields_of(&ProgramCurrentEvent {
+                id: id.to_string(),
+                index: self.index_of(&path),
+                from,
+                reason: p.reason.as_str(),
+                corr: Some(corr.0.clone()),
+                resumed: p.resume.is_some(),
+                at_ms: now.as_secs_f64() * 1000.0,
+                source_kind: self.cur_src.as_deref().map(|s| src_str(g, s, "kind")),
+                source: self.cur_src.clone(),
+                path,
+            }),
         );
     }
 
@@ -783,8 +826,13 @@ impl Prog {
             Level::Warn,
             "program.failed",
             None,
-            json!({ "id": id, "path": path, "reason": reason, "backoff_ms": self.backoff_ms,
-                    "failures": self.failures }),
+            log::fields_of(&ProgramFailedEvent {
+                id: id.to_string(),
+                path: path.to_string(),
+                reason: reason.to_string(),
+                backoff_ms: self.backoff_ms,
+                failures: self.failures,
+            }),
         );
     }
 
@@ -1553,9 +1601,18 @@ impl Programs {
                     Level::Info,
                     "program.current",
                     None,
-                    json!({ "id": id, "index": p.index_of(&path), "path": path, "from": null,
-                            "reason": "play", "corr": null, "resumed": true,
-                            "at_ms": now.as_secs_f64() * 1000.0, "source": p.cur_src }),
+                    log::fields_of(&ProgramCurrentEvent {
+                        id: id.to_string(),
+                        index: p.index_of(&path),
+                        from: None,
+                        reason: "play",
+                        corr: None,
+                        resumed: true,
+                        at_ms: now.as_secs_f64() * 1000.0,
+                        source: p.cur_src.clone(),
+                        source_kind: None,
+                        path,
+                    }),
                 );
             }
             return Vec::new();
@@ -1759,7 +1816,7 @@ impl Programs {
                     Level::Info,
                     "program.created",
                     None,
-                    json!({ "id": id }),
+                    log::fields_of(&ProgramIdEvent { id: id.to_string() }),
                 );
             }
         }
@@ -1781,7 +1838,7 @@ impl Programs {
                 Level::Info,
                 "program.destroyed",
                 None,
-                json!({ "id": id }),
+                log::fields_of(&ProgramIdEvent { id: id.to_string() }),
             );
         }
         acts

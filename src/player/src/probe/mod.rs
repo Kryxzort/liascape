@@ -35,7 +35,7 @@ pub mod dropout;
 pub mod frames;
 mod memory;
 mod programs;
-mod snapshot;
+pub mod snapshot;
 mod vram;
 mod workers;
 

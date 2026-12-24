@@ -14,12 +14,15 @@
 //!   keys each handler reads.
 //! - `props.<kind>`: built from `graph::props::schema_for_kind`, the table `set`/`get` check
 //!   values against; `state.graph`'s nodes ([`GraphNode`]) from the same table.
-//! - `events."transition.*"`: [`TransitionEvent`], the type the recipe logs.
-//! - The other events, `outbox_entry`, `probes.snapshot`, `cli.scene-check` and the parts of
-//!   `hello`/`state` still
-//!   built as JSON by their producers (`vram_hold`, `vram_switch`, `health.vram`,
-//!   `scene_renderer_missing`, `logs`' records): declared here, only the fields the backend reads,
-//!   with more allowed.
+//! - `events.<kind>`: the struct its producer logs the event's fields from (`log::fields_of`):
+//!   [`TransitionEvent`] in the recipe, the scene source's, the source host's, the runtime's
+//!   VRAM hold's, the scene renderer's and the programs' own event types.
+//! - `outbox_entry`, `logs`' records, `probes.snapshot`, `cli.scene-check`, `hello.health.vram`,
+//!   `hello`/`state`'s `vram_hold`, `vram_switch` and `scene_renderer_missing`: the structs
+//!   [`OutboxEntry`], [`LogRecord`], [`SnapshotProbe`], [`SceneCheckOutput`], [`VramHealth`],
+//!   [`VramHoldInfo`], [`VramSwitchInfo`] and [`RendererMissing`], each written where it is made.
+//! - Only the subscribed event line ([`EventLine`], a [`LogRecord`] with `kind` renamed) and the
+//!   envelope are declared here.
 //!
 //! Replies and events are described as the player writes them (schemars' serialize contract: a
 //! nullable field is always present), requests as it reads them (an `Option` key may be left out).
@@ -34,11 +37,27 @@ use serde_json::{Map, Value, json};
 
 use crate::graph::props::{self, PropDef, PropType};
 use crate::graph::{NodeKind, ProgramItem};
+use crate::health::VramHealth;
+use crate::log::LogRecord;
+use crate::outbox::OutboxEntry;
+use crate::probe::snapshot::SnapshotProbe;
 use crate::recipes::TransitionReq;
-use crate::recipes::program::{ProgramStatus, ProgramVerbResult};
+use crate::recipes::program::{
+    ProgramCurrentEvent, ProgramFailedEvent, ProgramIdEvent, ProgramStatus, ProgramVerbResult,
+};
 use crate::recipes::transition::{TransitionEvent, TransitionStatus};
-use crate::scene::fonts::StandIn;
+use crate::runtime::{
+    UserPausedEvent, VramHeldEvent, VramHoldInfo, VramReleasedEvent, VramSwitchEndedEvent,
+    VramSwitchInfo, VramSwitchedEvent,
+};
+use crate::sources::host::SourceRejectedEvent;
+use crate::sources::scene::{
+    SceneFontsEvent, SceneLoudnessEvent, SceneVramExceededEvent, SourceBrokenEvent,
+};
 use crate::units::GainSlot;
+use crate::worker::renderer::{
+    RendererMissing, SceneCheckOutput, SceneRendererFoundEvent, SceneRendererMissingEvent,
+};
 
 /// The wire protocol's version (`hello.protocol`).
 pub const PROTOCOL: u32 = 1;
@@ -109,28 +128,6 @@ pub struct EventLine {
     pub outbox_seq: Option<u64>,
 }
 
-/// One `outbox.read` entry: a fact kept for the backend.
-#[derive(JsonSchema)]
-pub struct OutboxEntry {
-    pub seq: u64,
-    pub t_wall: String,
-    /// The event kind (`events.<kind>`).
-    pub kind: String,
-    /// The event's fields, as the live event carried them.
-    pub fields: Map<String, Value>,
-}
-
-/// One `logs` record: the event-log line, its fields beside these.
-#[derive(JsonSchema)]
-pub struct LogRecord {
-    pub t_mono_ms: f64,
-    pub t_wall: String,
-    pub comp: String,
-    pub level: String,
-    pub kind: String,
-    pub corr: Option<String>,
-}
-
 // ---------------------------------------------------------------- results
 
 /// `{}`.
@@ -157,14 +154,11 @@ pub struct HelloResult {
     #[schemars(with = "Option<Map<String, Value>>")]
     pub restart: Option<Value>,
     /// While a worker couldn't load the scene renderer (no `scene` capability then), else null.
-    #[schemars(with = "Option<RendererMissing>")]
-    pub scene_renderer_missing: Value,
+    pub scene_renderer_missing: Option<RendererMissing>,
     /// While the low-VRAM hold keeps wallpapers from playing, else null.
-    #[schemars(with = "Option<VramHold>")]
-    pub vram_hold: Value,
+    pub vram_hold: Option<VramHoldInfo>,
     /// While `switch` mode's lighter item plays in a held one's place, else null.
-    #[schemars(with = "Option<VramSwitch>")]
-    pub vram_switch: Value,
+    pub vram_switch: Option<VramSwitchInfo>,
     /// Which optional pieces work here, and why not.
     pub health: HelloHealth,
 }
@@ -174,61 +168,13 @@ pub struct HelloResult {
 #[serde(deny_unknown_fields)]
 pub struct HelloHealth {
     pub effects: Value,
-    #[schemars(with = "VramHealth")]
-    pub vram: Value,
+    pub vram: VramHealth,
     pub hwdec_interop: Value,
     pub scenes: Value,
     pub cover: Value,
     pub automute: Value,
     pub bus: Value,
     pub realtime: Value,
-}
-
-/// `hello.health.vram` (`crate::health::vram_json`).
-#[derive(JsonSchema)]
-pub struct VramHealth {
-    /// null while the check still runs.
-    pub ok: Option<bool>,
-    pub reason: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub probe: Option<String>,
-    /// The card's total VRAM in whole MiB; null without a measurement.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub total_mib: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub free_mib: Option<u64>,
-    /// Only while the check still runs.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub pending: Option<bool>,
-}
-
-/// `hello.scene_renderer_missing` (`worker::renderer::missing_json`).
-#[derive(JsonSchema)]
-pub struct RendererMissing {
-    pub reason: String,
-    pub detail: String,
-}
-
-/// `hello.vram_hold` / `state.vram_hold` (`Runtime::vram_hold_json`).
-#[derive(JsonSchema)]
-pub struct VramHold {
-    pub reason: String,
-    pub stand_in: Option<String>,
-    pub mode: String,
-    pub phase: String,
-    pub sources: Vec<String>,
-    pub free_mib: Option<f64>,
-    pub needed_mib: Option<f64>,
-    pub since_ms: f64,
-}
-
-/// `hello.vram_switch` / `state.vram_switch` (`Runtime::vram_switch_json`).
-#[derive(JsonSchema)]
-pub struct VramSwitch {
-    pub program: String,
-    pub from: Option<String>,
-    pub to: Option<String>,
-    pub reason: String,
 }
 
 /// `state`.
@@ -251,10 +197,8 @@ pub struct StateResult {
     pub workers: Vec<Value>,
     /// The covered Signal's source, each output's cover, the hold.
     pub cover: Value,
-    #[schemars(with = "Option<VramHold>")]
-    pub vram_hold: Value,
-    #[schemars(with = "Option<VramSwitch>")]
-    pub vram_switch: Value,
+    pub vram_hold: Option<VramHoldInfo>,
+    pub vram_switch: Option<VramSwitchInfo>,
 }
 
 /// `state.clock`.
@@ -335,7 +279,7 @@ pub struct TransitionResult {
 #[serde(deny_unknown_fields)]
 pub struct OutboxReadResult {
     /// Oldest first.
-    #[schemars(with = "Vec<OutboxEntry>")]
+    #[schemars(with = "Vec<OutboxEntry<'static>>")]
     pub events: Vec<Value>,
     /// The newest seq ever appended (0 = none).
     pub last_seq: u64,
@@ -636,178 +580,6 @@ pub struct CoverArgs {
     pub pid: Option<f64>,
 }
 
-// ---------------------------------------------------------------- events (declared)
-
-/// `source.broken`: a scene's worker crashed past its restart budget (an outbox fact).
-#[derive(JsonSchema)]
-pub struct SourceBrokenEvent {
-    pub id: String,
-    pub path: String,
-    pub scene_id: Value,
-    pub reason: Option<String>,
-    pub restarts: Value,
-    /// The crash record's file.
-    pub record: String,
-    /// `last_frame` | `preview` | `nothing`.
-    pub shows: String,
-}
-
-/// `scene.loudness`: a scene's loudness for one audio configuration (an outbox fact).
-#[derive(JsonSchema)]
-pub struct SceneLoudnessEvent {
-    pub id: String,
-    pub path: String,
-    pub key: String,
-    pub lufs: f64,
-    pub peak_dbfs: Option<f64>,
-    pub seconds: f64,
-    pub complete: bool,
-    /// Seeds the next play's measurement.
-    pub state: Option<Map<String, Value>>,
-}
-
-/// `scene.vram_exceeded`: the VRAM guard stopped a scene's worker (an outbox fact).
-#[derive(JsonSchema)]
-pub struct SceneVramExceededEvent {
-    pub id: String,
-    pub path: String,
-    pub used_mib: f64,
-    pub limit_mib: f64,
-}
-
-/// `scene.renderer_missing`: a worker couldn't load the scene renderer (an outbox fact when it
-/// marks the renderer missing). `id` / `path` name the scene it was for, if any.
-#[derive(JsonSchema)]
-pub struct SceneRendererMissingEvent {
-    pub reason: String,
-    pub detail: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub path: Option<String>,
-}
-
-/// `scene.renderer_found`: a worker (or the probe's) loads the renderer again.
-#[derive(JsonSchema)]
-pub struct SceneRendererFoundEvent {
-    pub via: String,
-}
-
-/// `scene.fonts`: which of a loaded scene's fonts this machine shows with stand-ins.
-#[derive(JsonSchema)]
-pub struct SceneFontsEvent {
-    pub id: String,
-    pub path: String,
-    pub stand_ins: Vec<StandIn>,
-}
-
-/// `source.rejected`: a value a source refused (it keeps playing).
-#[derive(JsonSchema)]
-pub struct SourceRejectedEvent {
-    pub id: String,
-    pub prop: String,
-    pub reason: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub path: Option<String>,
-}
-
-/// `vram.held` (and `vram.waiting`, its moving numbers): the low-VRAM hold took the wallpapers.
-#[derive(JsonSchema)]
-pub struct VramHeldEvent {
-    pub sources: Vec<String>,
-    pub reason: String,
-    pub mode: String,
-    pub stand_in: Option<String>,
-    pub free_mib: f64,
-    pub needed_mib: f64,
-    pub total_mib: f64,
-}
-
-/// `player.user_paused`: the user's pause (`player.paused`) changed. Unlike `player.paused` (the effective pause, which a
-/// cover hold or the low-VRAM hold also moves) it never fires for a hold.
-#[derive(JsonSchema)]
-pub struct UserPausedEvent {
-    pub paused: bool,
-}
-
-/// `vram.released`: the hold let go.
-#[derive(JsonSchema)]
-pub struct VramReleasedEvent {
-    /// `switched` when `switch` mode's lighter item took over.
-    pub reason: String,
-    pub sources: Vec<String>,
-}
-
-/// `vram.switched`: `switch` mode plays a lighter item in a held one's place (or, with none,
-/// keeps the hold's still: `stand_in`).
-#[derive(JsonSchema)]
-pub struct VramSwitchedEvent {
-    pub from: Option<String>,
-    pub to: Option<String>,
-    pub reason: String,
-    pub free_mib: f64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub program: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub stand_in: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub needed_mib: Option<f64>,
-}
-
-/// `vram.switch_ended`.
-#[derive(JsonSchema)]
-pub struct VramSwitchEndedEvent {
-    pub reason: String,
-    pub program: String,
-    pub from: Option<String>,
-    pub to: Option<String>,
-}
-
-/// `program.created` / `program.destroyed` / `program.empty`.
-#[derive(JsonSchema)]
-pub struct ProgramIdEvent {
-    pub id: String,
-}
-
-/// `program.current`: what a program plays now.
-#[derive(JsonSchema)]
-pub struct ProgramCurrentEvent {
-    pub id: String,
-    pub index: i64,
-    pub path: String,
-    pub from: Option<String>,
-    pub reason: String,
-    pub corr: Option<String>,
-    pub resumed: bool,
-}
-
-/// `program.failed`: an item failed; the program backs off and skips it.
-#[derive(JsonSchema)]
-pub struct ProgramFailedEvent {
-    pub id: String,
-    pub path: String,
-    pub reason: String,
-}
-
-/// `probe {name: "snapshot"}` (`probe::snapshot`).
-#[derive(JsonSchema)]
-pub struct SnapshotProbe {
-    pub path: String,
-    /// How long the last write took.
-    pub last_write_ms: f64,
-    pub since_last_write_ms: Option<f64>,
-}
-
-/// `liascape-player scene-check`'s stdout line.
-#[derive(JsonSchema)]
-pub struct SceneCheckOutput {
-    pub ok: bool,
-    pub reason: Option<String>,
-    pub assets_dir: Option<String>,
-    /// As `hello.scene_renderer_missing`.
-    pub renderer_missing: Option<RendererMissing>,
-}
-
 // ---------------------------------------------------------------- graph nodes and props
 
 /// Every node kind, as `state.graph`'s `kind` names it.
@@ -1047,7 +819,7 @@ pub fn document() -> Value {
         "reply_error": out.subschema_for::<ErrReplyLine>(),
         "event": out.subschema_for::<EventLine>(),
     });
-    let outbox_entry = out.subschema_for::<OutboxEntry>();
+    let outbox_entry = out.subschema_for::<OutboxEntry<'static>>();
     let scene_check = out.subschema_for::<SceneCheckOutput>();
     let snapshot_probe = out.subschema_for::<SnapshotProbe>();
 

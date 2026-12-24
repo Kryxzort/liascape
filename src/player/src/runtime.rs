@@ -37,6 +37,7 @@ use std::time::{Duration, Instant};
 use calloop::generic::Generic;
 use calloop::timer::{TimeoutAction, Timer};
 use calloop::{EventLoop, Interest, LoopHandle, Mode, PostAction, RegistrationToken};
+use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use crate::anim::{AnimUnit, Animation, Animator, Curve, PropPath};
@@ -925,6 +926,98 @@ pub(crate) struct VramState {
     pub(crate) note: Option<VramNote>,
 }
 
+/// `hello.vram_hold` / `state.vram_hold` ([`Runtime::vram_hold_info`]): what the low-VRAM hold
+/// keeps from playing, why, and how much free VRAM it waits for.
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+#[schemars(rename = "VramHold")]
+pub struct VramHoldInfo {
+    pub reason: &'static str,
+    pub stand_in: Option<&'static str>,
+    pub mode: &'static str,
+    pub phase: &'static str,
+    pub sources: Vec<String>,
+    pub free_mib: Option<f64>,
+    pub needed_mib: Option<f64>,
+    pub since_ms: f64,
+}
+
+/// `hello.vram_switch` / `state.vram_switch` ([`Runtime::vram_switch_info`]): `switch` mode's
+/// lighter item, while its rotation shows or brings it.
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+#[schemars(rename = "VramSwitch")]
+pub struct VramSwitchInfo {
+    pub program: String,
+    pub from: String,
+    pub to: String,
+    pub reason: &'static str,
+}
+
+/// `player.user_paused`: the user's pause (`player.paused`) changed. Unlike `player.paused` (the effective pause, which a
+/// cover hold or the low-VRAM hold also moves) it never fires for a hold.
+#[derive(Serialize, schemars::JsonSchema)]
+pub struct UserPausedEvent {
+    pub paused: bool,
+}
+
+/// `vram.held` (and `vram.waiting`, its moving numbers): the low-VRAM hold took the wallpapers.
+#[derive(Serialize, schemars::JsonSchema)]
+pub struct VramHeldEvent {
+    pub sources: Vec<String>,
+    pub reason: &'static str,
+    /// `stop` | `pause`.
+    pub mode: &'static str,
+    pub stand_in: Option<&'static str>,
+    pub free_mib: f64,
+    pub needed_mib: f64,
+    pub total_mib: f64,
+}
+
+/// `vram.released`: the hold let go.
+#[derive(Serialize, schemars::JsonSchema)]
+pub struct VramReleasedEvent {
+    /// `switched` when `switch` mode's lighter item took over.
+    pub reason: String,
+    pub sources: Vec<String>,
+    /// What came back at once (a hold cleared without waiting for the sources to resume).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reopened: Option<Vec<String>>,
+    pub held_ms: f64,
+    pub mode: &'static str,
+}
+
+/// `vram.switched`: `switch` mode plays a lighter item in a held one's place (or, with none,
+/// keeps the hold's still: `stand_in`).
+#[derive(Serialize, schemars::JsonSchema)]
+pub struct VramSwitchedEvent {
+    pub from: Option<String>,
+    pub to: Option<String>,
+    pub reason: &'static str,
+    pub free_mib: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub program: Option<String>,
+    /// The VRAM the pick had to fit in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub room_mib: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stand_in: Option<&'static str>,
+    /// Why the still stays: `nothing_fits` | `no_rotation`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub why: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sources: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub needed_mib: Option<f64>,
+}
+
+/// `vram.switch_ended`.
+#[derive(Serialize, schemars::JsonSchema)]
+pub struct VramSwitchEndedEvent {
+    pub reason: String,
+    pub program: String,
+    pub from: String,
+    pub to: String,
+}
+
 /// `switch` mode put `to` in `from`'s place in `program` (`vram.switched`).
 pub(crate) struct VramNote {
     program: String,
@@ -1245,7 +1338,9 @@ impl Runtime {
                 Level::Info,
                 "player.user_paused",
                 None,
-                json!({ "paused": user_paused }),
+                log::fields_of(&UserPausedEvent {
+                    paused: user_paused,
+                }),
             );
         }
         let base = self.clock.now();
@@ -1606,8 +1701,18 @@ impl Runtime {
                 Level::Warn,
                 "vram.switched",
                 None,
-                json!({ "program": id, "from": from, "to": to, "reason": "low_vram",
-                        "free_mib": s.free_mib, "room_mib": room }),
+                log::fields_of(&VramSwitchedEvent {
+                    from: Some(from.clone()),
+                    to: Some(to.clone()),
+                    reason: "low_vram",
+                    free_mib: s.free_mib,
+                    program: Some(id.clone()),
+                    room_mib: Some(room),
+                    stand_in: None,
+                    why: None,
+                    sources: None,
+                    needed_mib: None,
+                }),
             );
             if !switched {
                 self.vram_note_end("switched_again");
@@ -1632,9 +1737,22 @@ impl Runtime {
             Level::Warn,
             "vram.switched",
             None,
-            json!({ "from": fits_none, "to": null, "stand_in": "still", "reason": "low_vram",
-                    "why": if fits_none.is_some() { "nothing_fits" } else { "no_rotation" },
-                    "sources": h.suspended, "free_mib": s.free_mib, "needed_mib": needed }),
+            log::fields_of(&VramSwitchedEvent {
+                why: Some(if fits_none.is_some() {
+                    "nothing_fits"
+                } else {
+                    "no_rotation"
+                }),
+                from: fits_none,
+                to: None,
+                reason: "low_vram",
+                free_mib: s.free_mib,
+                program: None,
+                room_mib: None,
+                stand_in: Some("still"),
+                sources: Some(h.suspended.clone()),
+                needed_mib: Some(needed),
+            }),
         );
     }
 
@@ -1660,7 +1778,12 @@ impl Runtime {
             Level::Info,
             "vram.switch_ended",
             None,
-            json!({ "reason": reason, "program": n.program, "from": n.from, "to": n.to }),
+            log::fields_of(&VramSwitchEndedEvent {
+                reason: reason.to_string(),
+                program: n.program,
+                from: n.from,
+                to: n.to,
+            }),
         );
     }
 
@@ -1754,9 +1877,12 @@ impl Runtime {
 
     /// `switch` mode's lighter item for `hello` / `state` (`vram_switch`): `{program, from, to}`
     /// while its rotation shows or brings it, else null.
-    pub(crate) fn vram_switch_json(&self) -> Value {
-        self.vram.note.as_ref().map_or(Value::Null, |n| {
-            json!({ "program": n.program, "from": n.from, "to": n.to, "reason": "low_vram" })
+    pub(crate) fn vram_switch_info(&self) -> Option<VramSwitchInfo> {
+        self.vram.note.as_ref().map(|n| VramSwitchInfo {
+            program: n.program.clone(),
+            from: n.from.clone(),
+            to: n.to.clone(),
+            reason: "low_vram",
         })
     }
 
@@ -1872,14 +1998,14 @@ impl Runtime {
                 level,
                 kind,
                 None,
-                json!({
-                    "sources": held,
-                    "reason": "low_vram",
-                    "mode": h.mode,
-                    "stand_in": h.stand_in,
-                    "free_mib": s.free_mib,
-                    "needed_mib": needed,
-                    "total_mib": s.total_mib,
+                log::fields_of(&VramHeldEvent {
+                    sources: held,
+                    reason: "low_vram",
+                    mode: h.mode,
+                    stand_in: h.stand_in,
+                    free_mib: s.free_mib,
+                    needed_mib: needed,
+                    total_mib: s.total_mib,
                 }),
             );
         }
@@ -1939,24 +2065,23 @@ impl Runtime {
 
     /// The hold for `hello` / `state` (`vram_hold`): what it keeps from playing, why, and how much
     /// free VRAM it waits for (`needed_mib` = the resume bar + the reserve); null when none.
-    pub(crate) fn vram_hold_json(&self) -> Value {
-        let Some(h) = &self.vram.hold else {
-            return Value::Null;
-        };
+    pub(crate) fn vram_hold_info(&self) -> Option<VramHoldInfo> {
+        let h = self.vram.hold.as_ref()?;
         let s = match &self.vram.last {
             Some((_, Ok(s))) => Some(s),
             _ => None,
         };
-        json!({
-            "reason": "low_vram",
-            "stand_in": h.stand_in,
-            "mode": h.mode,
-            "phase": h.phase.name(),
-            "sources": h.suspended,
-            "free_mib": s.map(|s| s.free_mib),
-            "needed_mib": s.map(|s| crate::vram::resume_mib(s.total_mib)
-                + self.vram.low.reserve().unwrap_or(0.0)),
-            "since_ms": h.since.elapsed().as_secs_f64() * 1e3,
+        Some(VramHoldInfo {
+            reason: "low_vram",
+            stand_in: h.stand_in,
+            mode: h.mode,
+            phase: h.phase.name(),
+            sources: h.suspended.clone(),
+            free_mib: s.map(|s| s.free_mib),
+            needed_mib: s.map(|s| {
+                crate::vram::resume_mib(s.total_mib) + self.vram.low.reserve().unwrap_or(0.0)
+            }),
+            since_ms: h.since.elapsed().as_secs_f64() * 1e3,
         })
     }
 
@@ -1978,12 +2103,12 @@ impl Runtime {
             Level::Info,
             "vram.released",
             None,
-            json!({
-                "reason": reason,
-                "sources": h.suspended,
-                "reopened": reopened,
-                "held_ms": h.since.elapsed().as_secs_f64() * 1e3,
-                "mode": h.mode,
+            log::fields_of(&VramReleasedEvent {
+                reason: reason.to_string(),
+                sources: h.suspended,
+                reopened: Some(reopened),
+                held_ms: h.since.elapsed().as_secs_f64() * 1e3,
+                mode: h.mode,
             }),
         );
         let _ = self
@@ -2212,11 +2337,12 @@ impl Runtime {
                         Level::Info,
                         "vram.released",
                         None,
-                        json!({
-                            "reason": reason,
-                            "sources": resumed,
-                            "held_ms": since.elapsed().as_secs_f64() * 1e3,
-                            "mode": held_mode,
+                        log::fields_of(&VramReleasedEvent {
+                            reason: reason.clone(),
+                            sources: resumed.clone(),
+                            reopened: None,
+                            held_ms: since.elapsed().as_secs_f64() * 1e3,
+                            mode: held_mode,
                         }),
                     );
                     let _ = self

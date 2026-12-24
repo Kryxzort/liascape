@@ -405,17 +405,23 @@ fn scene_check(args: &[String]) -> ExitCode {
     } else {
         assets.as_ref().err().cloned()
     };
-    let out = serde_json::json!({
-        "worker": worker,
-        "features": features,
-        "assets_dir": assets.as_ref().ok(),
-        "ok": reason.is_none(),
-        "reason": reason,
+    let ok = reason.is_none();
+    let out = liascape_player::worker::renderer::SceneCheckOutput {
+        worker,
+        features,
+        ok,
+        reason,
+        assets_dir: assets.ok(),
         // as `hello.scene_renderer_missing`: the backend greys every scene with it
-        "renderer_missing": cant_load_detail.map(|d| serde_json::json!({"reason": missing, "detail": d})),
-    });
-    println!("{out}");
-    if reason.is_none() {
+        renderer_missing: cant_load_detail.map(|detail| {
+            liascape_player::worker::renderer::RendererMissing {
+                reason: missing.to_string(),
+                detail,
+            }
+        }),
+    };
+    println!("{}", serde_json::to_string(&out).unwrap_or_default());
+    if ok {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(1)

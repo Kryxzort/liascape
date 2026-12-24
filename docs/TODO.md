@@ -466,12 +466,9 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       suite watches for it; investigate the next sighting from that run's log (what else ran, which frame was held).
 
 ## Backend structure
-- [ ] One source of truth for the player's command API, the rest: build the parts still only declared in
-      `src/player/src/api/schema.rs` from their structs where they are made, so a rename on the player's side changes
-      the schema (and fails `scripts/test-player-api-schema.sh`) too: the events the backend subscribes to other than `transition.*` (`source.broken`, `source.rejected`,
-      `scene.*`, `vram.*`, `program.*`), `hello`/`state`'s `vram_hold`, `vram_switch`, `health.vram` and
-      `scene_renderer_missing`, the outbox entries, `logs`' records, the `snapshot` probe and `scene-check`'s line.
-      Same idea later for the UI's `api/client.ts` against the backend's web API.
+- [ ] One source of truth for the UI's `api/client.ts` against the backend's web API, as the player's command API has
+      (`src/player/src/api/schema.rs`): the shapes built from the structs where they are made, so a rename on one side
+      fails a check.
 - [ ] The adapter-vs-schema check (`scripts/check-player-api-schema.py`) resolves a field to the shape that produces it:
       a read of `p` from `state.programs[]` is checked against `ProgramStatus` (a rename of `path` there is missed while
       another shape still has a `path`), and a compared string (`Str(p, "phase") is "scheduled"`) against that shape's

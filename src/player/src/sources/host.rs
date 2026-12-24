@@ -15,6 +15,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use super::scene::{OutputDemand, SceneSource};
@@ -254,6 +255,28 @@ impl OpenPool {
 /// Async opens waiting for an `lia-open` worker (`loop` probe `bounds.open_queued`).
 pub fn open_queued() -> usize {
     OPEN_POOL.queued()
+}
+
+/// `source.rejected`: a value a source refused (it keeps playing). `path`: the source's file,
+/// on a refusal the source itself reported.
+#[derive(Serialize, schemars::JsonSchema)]
+pub struct SourceRejectedEvent {
+    pub id: String,
+    pub prop: String,
+    pub reason: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+impl SourceRejectedEvent {
+    fn new(id: &str, prop: String, reason: String) -> Self {
+        Self {
+            id: id.to_string(),
+            prop,
+            reason,
+            path: None,
+        }
+    }
 }
 
 /// Owns one live [`Source`] per graph `Source` node.
@@ -699,7 +722,11 @@ impl SourceHost {
                     Level::Warn,
                     "source.rejected",
                     None,
-                    json!({ "id": id, "prop": "audio_device", "reason": e.to_string() }),
+                    log::fields_of(&SourceRejectedEvent::new(
+                        id,
+                        "audio_device".to_string(),
+                        e.to_string(),
+                    )),
                 );
             }
         }
@@ -768,7 +795,11 @@ impl SourceHost {
                 Level::Warn,
                 "source.rejected",
                 None,
-                json!({ "id": id, "prop": "paused", "reason": reason }),
+                log::fields_of(&SourceRejectedEvent::new(
+                    id,
+                    "paused".to_string(),
+                    reason.clone(),
+                )),
             );
             self.events.push((
                 id.to_string(),
@@ -801,7 +832,11 @@ impl SourceHost {
                 Level::Warn,
                 "source.rejected",
                 None,
-                json!({ "id": id, "prop": prop, "reason": reason }),
+                log::fields_of(&SourceRejectedEvent::new(
+                    id,
+                    prop.to_string(),
+                    reason.clone(),
+                )),
             );
             self.events.push((
                 id.to_string(),
@@ -1045,7 +1080,11 @@ impl SourceHost {
                     Level::Warn,
                     "source.rejected",
                     None,
-                    json!({ "id": id, "prop": prop, "reason": reason }),
+                    log::fields_of(&SourceRejectedEvent::new(
+                        id,
+                        prop.to_string(),
+                        reason.clone(),
+                    )),
                 );
                 self.events.push((
                     id.to_string(),
@@ -1085,7 +1124,11 @@ impl SourceHost {
                         Level::Warn,
                         "source.rejected",
                         None,
-                        json!({ "id": id, "prop": "paused", "reason": reason }),
+                        log::fields_of(&SourceRejectedEvent::new(
+                            &id,
+                            "paused".to_string(),
+                            reason.clone(),
+                        )),
                     );
                     self.events.push((
                         id,
@@ -1410,8 +1453,13 @@ impl SourceHost {
                         Level::Warn,
                         "source.rejected",
                         None,
-                        json!({ "id": id, "prop": prop, "reason": reason,
-                                "path": h.src.read("path").map(|p| p.to_json()) }),
+                        log::fields_of(&SourceRejectedEvent {
+                            path: h
+                                .src
+                                .read("path")
+                                .and_then(|p| p.to_json().as_str().map(str::to_string)),
+                            ..SourceRejectedEvent::new(id, prop.clone(), reason.clone())
+                        }),
                     ),
                     _ => {}
                 }
