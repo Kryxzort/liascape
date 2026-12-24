@@ -979,7 +979,8 @@ app.whenReady().then(async () => {
         if (!b) return null;
         const rect = { x: Math.floor(b.x) - 2, y: Math.floor(b.y) - 2, width: Math.ceil(b.w) + 5, height: Math.ceil(b.h) + 5 };
         const withArrow = await win.webContents.capturePage(rect);
-        await page(`document.getElementById("__dlc").textContent += " .dl-glyph { visibility: hidden !important; }";`); await sleep(120);
+        // at once: the glyph's own visibility transition (its fade-out, index.css .dl-glyph) would keep it shown past the capture
+        await page(`document.getElementById("__dlc").textContent += " .dl-glyph { visibility: hidden !important; transition: none !important; }";`); await sleep(120);
         const noArrow = await win.webContents.capturePage(rect);
         const A = withArrow.toBitmap(), B = noArrow.toBitmap(), { width: W, height: H } = withArrow.getSize();
         const sc = W / rect.width;

@@ -96,20 +96,29 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
          calls in `SteamClientUgc`'s child session, the fake steamclient taught them). Unmeasured: the agent window has no
          Steam client. The anonymous session answers a warm page in 0.3–1.5 s (`node scripts/bench-live-ui.mjs browse`,
          its `lists`), so it pays off only if the Steam app's answer is faster than that.
-       - The main thread: 410 stalls ≥ 50 ms (48 s, worst 463 ms) in the owner's 170 min. The bench's Browse run (Vite
-         dev, its own evaluations 0.08–0.2 s: `mainThreadMs.benchEval`): the next page's scroll
-         (`scrollFrameMs`) has p95 frame gaps of 32–42 ms at 144 Hz (150–200 frames missed) and 130–200 ms on the
-         typical profile (300–700 missed), 56–81 tasks over budget a run at 144 Hz; Layerize and commit 0.7–1.0 s,
-         script 0.9–1.2 s (React's renders among it), the IntersectionObservers 0.26–0.38 s. Of the script, React
-         rendering a list change (a search's answer, its way back, a page appended) is 0.13–0.14 s in 4 tasks (0.35–0.58 s
-         on the typical profile, its longest task 260–400 ms): every card of the new list mounts at once, those far below
-         the view too, and the dev build's `jsxDEV` is about a fifth of it. The cards' own renders after it (a still asked
-         for and in, a gif mounted) are 0.09–0.15 s in 50–76 tasks (0.58–0.97 s typical). The card hover glow's fade is
-         its own item. A list change's way back is React creating every card's shell plus usePresence laying out the grid;
-         mounting card bodies after the change's frame cuts that task by a quarter but shows pictures 0.1–0.2 s later
-         and no fewer frames over budget, so it isn't built. Mounting only cards near the view is the owner's call (a
-         plain box until a card nears the view on a fast scroll). Cut the next largest, three runs a side and both
-         profiles.
+       - The main thread: 410 stalls ≥ 50 ms (48 s, worst 463 ms) in the owner's 170 min. In the bench's Browse run (Vite
+         dev, 145 Hz) the frames over budget are 35–79 a run (16–37 over two frames), at the typical profile's 60 Hz
+         93–344 (37–196); script 0.6–1.5 s a run (4.1–7.8 s typical), the compositor commit and Layerize 0.36–0.83 s
+         (1.1–3.4 s), layout 0.09–0.21 s (0.7–3.7 s), style 0.14–0.43 s, intersection observers 0.1–0.4 s (0.4–2.3 s), the
+         bench's own `shown` poll 0.05–0.17 s (`mainThreadMs.benchEval`). The next page's scroll (`scrollFrameMs`) has p95
+         frame gaps of 32–42 ms at 144 Hz (150–200 frames missed), 130–200 ms on the typical profile (300–700 missed). A run's totals swing with its lists' answer times (a next page in
+         0.5–15 s), so a cut under about a third of one phase doesn't show in them: time it on a fixed list. Layerize leads
+         most tasks over budget at 145 Hz (29 of 62); at 60 Hz layout does (112 of 257, then Layerize 73): layouts of 11–50
+         changed boxes at ~7 ms each, cause not found (size containment on the cards changed nothing). The cards' hover
+         download buttons no longer paint at rest (hidden by `visibility`, matrix `browse:restPaint`): Layerize over a
+         scroll of 367 cards fell from 133–154 ms to 101–106 ms. Of the intersection work, content-visibility's own
+         observer over every card is about 60 % (it stays, index.css `.card`); Browse's load-more observer watches every
+         placeholder card (72 on a 367-card list) where one per screen would do; nearScreen's few dozen don't show. Of the
+         script (measured before cards rendered only on a change), React rendering a list change (a search's answer, its
+         way back, a page appended) is 0.13–0.14 s in 4 tasks (0.35–0.58 s typical, its longest task 260–400 ms): every
+         card of the new list mounts at once, those far below the view too, and the dev build's `jsxDEV` is about a fifth
+         of it. The cards' own renders after it (a still asked for and in, a gif mounted) were 0.09–0.15 s in 50–76 tasks
+         (0.58–0.97 s typical). The card hover glow's fade is its own item. A list change's way back is React creating
+         every card's shell plus usePresence laying out the grid; mounting card bodies after the change's frame cuts that
+         task by a quarter but shows pictures 0.1–0.2 s later and no fewer frames over budget, so it isn't built.
+         Mounting only cards near the view is the owner's call (a plain box until a card nears the view on a fast
+         scroll). Next: the 60 Hz layouts' cause, then the load-more observer's placeholders; a fixed list, three runs a
+         side and both profiles.
        - The bench's first step waits out its 60 s when Browse comes back showing the list it kept (no page-1 read: every
          typical-profile run here, after the high ones): let it count the kept list as the step's answer.
        Never more requests to steamcommunity.com than now (`SteamGate`). Guard: the bench's numbers before / after, a probe
