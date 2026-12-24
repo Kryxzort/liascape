@@ -3572,3 +3572,84 @@ host_api_test (a red led source with no effect, a second layer sampling `_rt_ima
 pixel-identical (max |Δ| 0). 3509243656 at 5.1 s differs by mean 0.46, as much as two runs of the same core (0.56):
 its planets come from `Math.random`. So no library scene shows it; the change waits for one whose composite another
 layer reads or whose layer takes a colour the two paths apply differently.
+
+### Random particles, shafts and text against WE: six scenes, the zero-width smoothstep, world-space children (2026-12-25)
+
+The six scenes the TODO listed as "random particles / shafts / text", compared with `scene_we_compare.sh` on private
+copies. WE: the 2.8.485 reference captures (`t0.5s` / `t2s` / `t5s`), an older 2.8.485 run of the same scenes, and fresh
+2.8.797 runs. Ours: the fork at `2033282` ("before") and with this section's two fixes ("after"), at particle seed 7,
+and "after" at seed 11 (`WPENGINE_PARTICLE_SEED`). The report's distance, lower is closer, at 0.5 / 2 / 5 s:
+
+| scene | WE against WE (floor) | ours, before | ours, after | after, seed 11 | verdict |
+|---|---|---|---|---|---|
+| 2561227934 | 0.299 / 0.361 / 0.299 | 0.245 / 0.162 / 0.238 | the same | 0.326 / 0.267 / 0.255 | within its noise |
+| 3478602089 | 0.143 / 0.185 / 0.290 | 0.104 / 0.138 / 0.216 | the same | 0.111 / 0.130 / 0.229 | within its noise |
+| 2951169110 | 0.069 / 0.033 / 0.030 | 0.607 / 0.017 / 0.016 | 0.607 / 0.016 / 0.015 | 0.605 / 0.025 / 0.023 | within its noise at 2 and 5 s |
+| 2511663284 | 0.055-0.083 | 0.095 / 0.096 / 0.117 | 0.059 / 0.054 / 0.059 | 0.069 / 0.070 / 0.070 | real, fixed |
+| 3490034653 | 0.089 / 0.047 / 0.054 | 0.129 / 0.252 / 0.254 | 0.105 / 0.035 / 0.043 | 0.103 / 0.030 / 0.038 | real, fixed |
+| 3363252053 | 0.234 / 0.225 / 0.148 | 0.336 / 0.118 / 0.136 | the same | 0.330 / 0.121 / 0.134 | real (the sprite sheet), left |
+
+The floor is the reference against the older run, whose frames carry no scene clock (their times are the requested
+ones); for 2511663284 it is all the pairs of four runs. The same seed twice draws the same pixels, 2951169110's greeting
+aside. The whole-frame score alone decides nothing here: 3363252053's real difference scores under WE's own floor.
+
+- **2561227934**: shafts of the same kind and spread; mean red 150-153 in ours, 147-159 in WE.
+- **3478602089**: mean luma 157-171 in ours, 145-176 in WE's eight frames.
+- **2951169110**: the greeting is a `Math.random` pick, in WE too. The 0.5 s frame is ours moved by 22, 98 px (mean
+  difference 40.6 → 3.5 once aligned; WE's own 0.5 s frame is off its 2 s one by 26, 98): the late pointer of the
+  parallax captures, a TODO item of its own.
+- **2511663284** (fireflies): every frame of ours was brighter in green and blue: G 52.1-53.5, B 87.7-89.1 against WE's
+  50.0-50.6, 86.4-86.9. The trail `firefliestrail` is an eventfollow child at `scale "20 20 1"`, sizes 20-50, with
+  system flags bit 0 (world-space); the core multiplied its sizes by the scale into 400-1000 px glows. After: G 50.1-50.5,
+  B 86.7-87.1.
+  **Observed** (2.8.797, a private scene of still sprites, child emitters 30 canvas px beside their system; offset and
+  half-maximum width):
+
+  | system | WE | ours, before | ours, after |
+  |---|---|---|---|
+  | local child, scale 1 (static / eventfollow) | 29 / 30, 12 wide | 29, 12 | the same |
+  | local child, scale 4 (static / eventfollow / eventspawn) | 119 / 121 / 121, 48-50 | 118 / 119 / 118, 48-50 | the same |
+  | local child, scale "4 1 1" | 119, 48 × 12 | 117, 32 × 32 | the same |
+  | world-space child, scale 4 (static / eventfollow) | 28 / 30, 12 | 118 / 121, 50 | 29 / 29, 12 |
+  | the same, child origin 40 | 69 / 68, 12 | 157 / 159, 48 | 69 / 69, 12 |
+  | local child turned 90° | 31 up | 31 up | the same |
+  | world-space child turned 90° | 29 right | 31 up | the same |
+  | world-space child of an object at scale 3 | 29, 12 | 89, 36 | the same |
+  | local system on an object at scale 3 | 88, 38 | 89, 36 | the same |
+  | world-space system on an object at scale 3 | 29, 12 | 89, 36 | the same |
+
+  So a world-space child keeps its origin and takes neither the scale of its child entry nor its angles, and a
+  world-space system doesn't take its object's scale. **Fixed**: a world-space child ignores its child entry's scale;
+  a local one keeps it (a first version that dropped it for every child would have broken the local ones). Guard:
+  host_api_test `particle_child_scale_as_we`. 3042492564 and 3174556087, whose children are scaled too, score the same
+  before and after. **Left**: the object's scale and the child's angles on a world-space system. Whether WE scales the
+  distances an emitter spawns at was not measured, and it has to be known first: 3174556087 squashes its world-space
+  rain to scale y 0.1-0.26 and scores 0.046 with the scale applied. World-space systems on scaled objects: 2815800031,
+  3174556087, 3233141951, 3243449890, 3319542538, 3516106265. Not ported: a local child's scale per axis (we take the
+  mean of x and y; no library scene has an uneven one).
+- **3490034653**: the dialog bar (object 498, black at alpha 0.6, fading in over 1-2.5 s) was missing: rows 0.80-0.97 of
+  the frame averaged 110.6 / 110.2 at 2 / 5 s against WE's 59.7 / 59.5. Its workshop fade 3124095265 has right and bottom
+  widths of 0, and `smoothstep (1, 1 - u_RightWidth, v_TexCoord.x)` zeroed the layer. The author-shipped FXC blob folds
+  the edge difference to `-width` and multiplies `x - 1` by its reciprocal, so a width of 0 is 1 everywhere below the
+  edge. GLSL leaves equal edges undefined, and NVIDIA's compiler splits the division into `x / d - 1 / d`: inf − inf,
+  NaN, saturated to 0. (A constant x hides it: folded at compile time to 1.) **Fixed**: `smoothstep (A, A ± E, x)` is a
+  step at a zero width and the plain smoothstep otherwise. Guard: host_api_test `smoothstep_zero_width_steps`. The bar
+  then still darkened too little (78.3), because its opacity effect took the layer's alpha a second time; fork patch
+  0166 (an effect's own alpha constant) had fixed that already, and with both the rows are 59.5 / 59.2. The same fade at
+  width 0 is in 3414858021 (layer 456): 0.465 / 0.180 / 0.185 → 0.444 / 0.140 / 0.147. 3243449890 has it too, but its
+  reference frames are WE's crash dialog.
+- **3363252053**: the fireworks are one 151-frame sprite sheet at 0.03 s a frame (4.53 s) on five image layers; four
+  restart after a `Math.random` pause, the fifth (id 430) loops. **Observed** (2.8.797, that layer alone, four frames at
+  each rate; the sheet frame WE shows, found by matching ours, to about 3 frames):
+
+  | WE's fps | at scene time | WE's sheet frame | one per drawn frame | by the clock (ours) |
+  |---|---|---|---|---|
+  | 15 | 2.66 / 4.13 / 5.13 / 7.66 s | 40 / 60 / 76 / 113 | 39 / 61 / 76 / 114 | 88 / 137 / 19 / 104 |
+  | 30 | 2.73 / 4.23 / 5.23 / 7.73 s | 80 / 126 / 3 / 80 | 81 / 126 / 5 / 80 | 91 / 141 / 23 / 106 |
+  | 60 | 2.33 / 3.82 / 4.83 / 7.32 s | 76 / 126 / 10 / 93 | 139 / 78 / 138 / 137 | 77 / 127 / 9 / 93 |
+  | 144 | 2.93 / 4.43 / 5.42 / 7.93 s | 96 / 146 / 30 / 113 | 120 / 33 / 26 / 85 | 97 / 147 / 29 / 113 |
+
+  WE advances a sprite sheet by at most one frame per drawn frame and carries the time left over: right by the clock at
+  60 and 144 fps, 10 % slow at 30, at 45 % speed at 15. Ours goes by the clock at every rate and skips frames. **Left**, the
+  owner's call: following WE would play this sheet at 45 % speed at Liascape's 15 fps default. Five library scenes have
+  a sheet with frames under 1/30 s: 2388299037, 2890767643, 2904908532, 3363252053, 3516174947.

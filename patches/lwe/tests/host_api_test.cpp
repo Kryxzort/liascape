@@ -1785,6 +1785,66 @@ static bool particle_children_run () {
     return true;
 }
 
+// A child system's `scale` sizes and places a local child's particles, and does neither to a world-space one's (system
+// flags bit 0). WE 2.8.797, children at scale 1 and 4 whose emitter sits 30 beside them: local, the offset 30 -> 120 and
+// the sprite 4 times as wide; world-space, both as at scale 1. 2511663284's firefly trail (world-space, scale 20, sizes
+// 20-50) drew 400-1000 px glows that brightened the whole frame. Two static children at scale "3 3 1" of systems with no
+// particles of their own, sizes 8 (4 px wide), emitters 4 to the right: the local one 12 px wide around x 28, the
+// world-space one 4 px around x 20 (unpatched: as the local one)
+static bool particle_child_scale_as_we () {
+    if (!script_tests_can_run ()) {
+        return true;
+    }
+    const std::string white = "{\"name\":\"colorrandom\",\"min\":\"255 255 255\",\"max\":\"255 255 255\"}";
+    const std::string life = "{\"name\":\"lifetimerandom\",\"min\":100,\"max\":100}";
+    auto sys = [&] (const std::string& top, const char* instantaneous) {
+        return std::string ("{\"material\":\"materials/opaque.json\",\"maxcount\":10") + top
+             + ",\"emitter\":[{\"name\":\"sphererandom\",\"origin\":\"4 0 0\",\"directions\":\"1 1 0\",\"distancemin\":0,"
+               "\"distancemax\":0,\"rate\":0,\"instantaneous\":" + instantaneous + "}],"
+             + "\"initializer\":[{\"name\":\"sizerandom\",\"min\":8,\"max\":8}," + white + "," + life + "]}\n";
+    };
+    auto parent = [&] (const char* child) {
+        return sys (std::string (",\"children\":[{\"name\":\"particles/") + child + "\",\"scale\":\"3 3 1\"}]", "0");
+    };
+    std::vector<std::string> files;
+    const std::string dir = particle_scene (
+        particle_object (1, "local.json", 16, 8) + "," + particle_object (2, "world.json", 16, 24), "0 0 0",
+        { { "dot.json", sys ("", "1") },
+          { "worlddot.json", sys (",\"flags\":1", "1") },
+          { "local.json", parent ("dot.json") },
+          { "world.json", parent ("worlddot.json") } },
+        files);
+    ScriptRig rig;
+    CHECK (particle_rig_open (rig, dir, files), "load/build of %s failed", dir.c_str ());
+    for (int i = 0; i < 5; i++) {
+        rig.step ();
+    }
+    // the lit pixels of a row: how many, and twice their centre
+    auto lit = [&] (int row, int& width, int& centre2) {
+        int first = -1, last = -1;
+        unsigned char px[4] = { 0, 0, 0, 0 };
+        width = 0;
+        for (int x = 0; x < 64; x++) {
+            read_pixel (rig.fbo, x, row, px);
+            if (px[0] > 128) {
+                first = first < 0 ? x : first;
+                last = x;
+                width++;
+            }
+        }
+        centre2 = first + last + 1;
+    };
+    int localWidth, localCentre, worldWidth, worldCentre;
+    // (rows count from the top: y 8 is row 24)
+    lit (24, localWidth, localCentre);
+    lit (8, worldWidth, worldCentre);
+    printf ("    local child: %d px around x %.1f (want 12, 28); world-space: %d px around x %.1f (want 4, 20)\n",
+            localWidth, localCentre / 2.0, worldWidth, worldCentre / 2.0);
+    CHECK (std::abs (localWidth - 12) <= 1 && std::abs (localCentre - 56) <= 2, "the local child's sprite isn't scaled");
+    CHECK (std::abs (worldWidth - 4) <= 1 && std::abs (worldCentre - 40) <= 2, "the world-space child took the scale");
+    return true;
+}
+
 // B11 (P10, P34, P35): control points. Systems whose sphererandom emitter spawns at control point 1, read on the centre
 // row of a 64x32 scene:
 //   x 8:  control point 1's offset 0 0 0, instanceoverride controlpoint1 "12 0 0": spawns at x 20 (unpatched: x 8,
@@ -3511,6 +3571,34 @@ static bool hlsl_names_and_leftovers_compile () {
         "void main() {\n\tfloat input = log10 (10.0);\n\tvec2 two = log10 (vec2(10.0, 10.0));\n"
         "\tgl_FragColor = vec4(input * CASTF(1), two.y * 0.5, 0.0, 1.0);\n}\n",
         {}, 255, 128, 0);
+}
+
+// A zero-width smoothstep is a step in WE: FXC (its compiler) multiplies `x − e0` by the reciprocal of `e1 − e0`, so
+// +inf or −inf at a width of 0, and folds `(A − E) − A` to `−E` (the fade effect 3124095265's blob in 3490034653:
+// `div 1 / -cb0[0].y`): `smoothstep (1, 1 − 0, x)` is 1 below 1, `smoothstep (A, A + 0, x)` 1 above A. GLSL leaves
+// e0 = e1 undefined, and NVIDIA's compiler splits the falling one's division into x / d − e0 / d, inf − inf: NaN,
+// saturated to 0 for a varying x (the rising one happens to come out 1 there). A width-0 fade then hid its whole layer
+// (3490034653's dialog bar, 3243449890's background, a 3414858021 panel). A non-zero width is the ramp it always was.
+// Draws 255 128 255 (unpatched: 0 128 255)
+static bool smoothstep_zero_width_steps () {
+    if (!script_tests_can_run ()) {
+        return true;
+    }
+    return hlsl_layer_draws (
+        "uniform mat4 g_ModelViewProjectionMatrix;\nattribute vec3 a_Position;\nattribute vec2 a_TexCoord;\n"
+        "varying vec2 v_TexCoord;\n"
+        "void main() {\n\tgl_Position = mul(vec4(a_Position, 1.0), g_ModelViewProjectionMatrix);\n"
+        "\tv_TexCoord = a_TexCoord;\n}\n",
+        "uniform float u_Zero; // {\"material\":\"zero\",\"default\":0}\n"
+        "uniform float u_Half; // {\"material\":\"half\",\"default\":0.5}\n"
+        "varying vec2 v_TexCoord;\n"
+        "void main() {\n"
+        "\tfloat falling = smoothstep(1, 1 - u_Zero, v_TexCoord.x);\n"
+        "\tfloat partway = smoothstep(1.0, 1.0 - u_Half, 0.75);\n"
+        "\tfloat rising = smoothstep(0.25, 0.25 + u_Zero, v_TexCoord.x);\n"
+        "\tgl_FragColor = vec4(falling, partway, rising, 1.0);\n"
+        "}\n",
+        {}, 255, 128, 255);
 }
 
 // WPENGINE_HEALTH=<path>: the core writes what it built and what it left out as JSON lines — a layer whose shaders
@@ -10404,6 +10492,7 @@ int main (int argc, char** argv) {
     run ("particle_operators_as_we", particle_operators_as_we);
     run ("particle_half_steps_below_21_fps", particle_half_steps_below_21_fps);
     run ("particle_children_run", particle_children_run);
+    run ("particle_child_scale_as_we", particle_child_scale_as_we);
     run ("particle_control_points", particle_control_points);
     run ("puppet_warp_as_we", puppet_warp_as_we);
     run ("parallax_follows_the_pointer", parallax_follows_the_pointer);
@@ -10417,6 +10506,7 @@ int main (int argc, char** argv) {
     run ("writable_varyings_fill_every_main", writable_varyings_fill_every_main);
     run ("hlsl_conversions_compile", hlsl_conversions_compile);
     run ("hlsl_names_and_leftovers_compile", hlsl_names_and_leftovers_compile);
+    run ("smoothstep_zero_width_steps", smoothstep_zero_width_steps);
     run ("health_reports_what_was_dropped", health_reports_what_was_dropped);
     run ("phase_timers_split_the_load_and_build", phase_timers_split_the_load_and_build);
     run ("camera_zoom_and_shake", camera_zoom_and_shake);

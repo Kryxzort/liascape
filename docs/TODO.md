@@ -582,18 +582,24 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       - Single scenes: a compose layer with children of its own that another
         layer names in `dependencies` leaves its composite empty (no scene in the library; WE gives it the dependency's
         last draw too), and a dependency later in the scene's list than its reader is drawn before it (3509243656; WE's
-        loader only marks it: check whether WE keeps the list's order); random particles / shafts / text (3490034653,
-        3478602089, 2561227934, 3363252053, 2511663284, 2951169110); 2890767643's percentage text: its progress-bar
-        script copies a text layer with `createLayer (thisScene.getLayer ('Style1'))`, which gives a plain object and no
-        text (decode which of a WE layer's properties `JSON.stringify` sees, gap audit § createLayer with a colour). The
-        scene health report's other degraded scenes (`docs/player/reports/scene-health.md`) are the scripts' own errors,
-        which WE's V8 throws too: a script bound to `visible` writing `.x` (3219908811, 3243449890), `event` / `scene`
-        out of scope (3042492564, 3326873240), a mangled `AUDIO_RESOLUTION_16` (3163060610), `update` exported twice
+        loader only marks it: check whether WE keeps the list's order); 2890767643's percentage text: its
+        progress-bar script copies a text layer with `createLayer (thisScene.getLayer ('Style1'))`, which gives a plain
+        object and no text (decode which of a WE layer's properties `JSON.stringify` sees, gap audit § createLayer with a
+        colour). The scene health report's other degraded scenes (`docs/player/reports/scene-health.md`) are the
+        scripts' own errors, which WE's V8 throws too: a script bound to `visible` writing `.x` (3219908811,
+        3243449890), `event` / `scene` out of scope (3042492564, 3326873240), a mangled `AUDIO_RESOLUTION_16` (3163060610), `update` exported twice
         (3432999904), layers that aren't in the scene (2890767643, 2904908532).
+      - World-space particle systems (system flags bit 0) take their object's scale and, as children, their own angles in
+        ours; WE applies neither (measured with still sprites). Six library scenes scale one: 2815800031, 3174556087,
+        3233141951, 3243449890, 3319542538, 3516106265. Measure first whether WE scales the distances an emitter spawns
+        at (gap audit, "Random particles, shafts and text against WE").
       - The 0.5 s reference frames of parallax scenes (3233141951, 3219908811, 3363252053, 3354740764, 2951169110,
         3289734539): WE's pointer arrives late in the capture; nudge earlier, or take that frame from wallpiper.
       - Owner's call: WE's cursor ripple (3184155462) scales with the frame time, weak at WE's 240 fps on Windows and
         strong at Liascape's 15 fps default; offer WE's fps presets or a per-scene "match WE fps"?
+      - Owner's call: WE moves a sprite sheet on by at most one frame per drawn frame, so 3363252053's fireworks (0.03 s a
+        frame) loop 10 % slower than ours at 30 fps and at 45 % speed at 15. Follow WE, or keep the author's speed and
+        skip frames as now? Five library scenes have such a sheet (gap audit, the same section).
       - WE captures (Windows) to confirm decoded / inferred parts: clocks 1884904087, 2134765860; blend modes
         2883756643, 3414858021 / 3432999904; particles 3174556087, 2288455459 and an oscillating scene; puppets
         3463520581 or 3233141951; the three 3D scenes; the camera zoom direction (3516174947 letterboxed at "Lens size"
@@ -610,4 +616,3 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
         collisionmodel, P24–P27, `controlpointangle0-7`, vortex_v2, the inferred F6 parts (boids, remap shapes, the
         initializers' runtime); a camera object's own `path` / `queuemode`; ITextLayer writes,
         IEffectLayer.transformAttachmentToTexture, .tex flag 64, flag 4's reader (`rad2deg` shader constants).
-
