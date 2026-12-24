@@ -470,9 +470,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       A product bug seen there: the snapshot lagged a switch by 2.4 s (fsync on a busy disk), so a supervised restart
       brought back the previous wallpaper (the backend's reapply restores settings, never the wallpaper). Seen once
       each under a busy desktop, never unloaded: `stepped_align_end_reveal`, `bus_down_falls_back_to_default_device`.
-- [ ] Not ported (C6 decode): WE's `g_PointerPositionLast` starts at 0 0, so a freshly loaded scene's first frame sees a
-      move from the top-left corner to the cursor; ours places the first position as a jump (fork patch 0106). Single
-      frame, likely invisible: check against a WE reference before porting.
 - [ ] The recording tests in `src/player/tests/api.rs` (the `*_never_skips_bus_cycles` ones, the dropout and scene-crash
       ones) record through `record_sink_rt` now, but their verdicts still count the runs of exact silence the recording
       shows, and a cycle the recorder itself lost can't be told from the player's. `lost_cycles` (each node's own

@@ -135,7 +135,11 @@ gaps only ever supersedes; choose gaps by condition.
   nothing in a letterbox bar) into native scene px, y down. A sample that entered the output is a jump
   (`wp_project_pointer_jump`): WE polls the cursor over the whole desktop and never sees one, so a stroke from where
   it left would draw. LWE's pointer stays at the scene centre until the first sample (at 0,0 a parallax scene sat
-  pulled into a corner).
+  pulled into a corner). A fresh load's first position is no jump: WE's `g_PointerPositionLast` starts at 0 0, so its
+  first frame moves the pointer from the top-left corner (cursorripple strokes water along that line). The pointer
+  maps only once `Ready` gives the native size, so a load that knew none holds its first tick until the runtime's
+  next pointer pass (`Runtime::place_first_pointers`: the desktop reading, else the output's last surface sample);
+  a worker restarted over a shown picture is placed with a jump.
 - **Desktop pointer** (`signal/cursor.rs`, `signal/cursor_session.rs`): WE reads `GetCursorPos` over the whole
   desktop every frame, other monitors included. `lia-cursor` reads it at the highest demand of the unpaused scenes,
   parked when there are none; the position goes through each output's desktop rect and the layer's fit unclamped (off

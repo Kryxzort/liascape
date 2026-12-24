@@ -8052,6 +8052,51 @@ fn pointer_enter_is_a_jump_and_rate_is_the_demand() {
     assert_eq!(w["pointer"], json!([480.0, 270.0, 0]));
 }
 
+/// A freshly loaded scene's first pointer is a move from the top-left corner, as in WE (its
+/// `g_PointerPositionLast` starts at 0 0, so cursorripple strokes water from the corner to the
+/// cursor on the first frame: `docs/player/spikes/we-lwe-gap-audit.md` C6): the pointer, which
+/// maps into the scene only once its Ready gives the native size, reaches it before its first
+/// tick, as no jump. A worker restarted over a shown picture is placed there (a jump): WE never
+/// restarts a scene mid-play.
+#[test]
+fn a_fresh_scenes_first_pointer_is_a_move_a_restarts_a_jump() {
+    let Some(srv) = scene_serve(&[]) else { return };
+    let mut c = srv.client();
+    // the pointer is over the output before the scene exists (it can't map into it yet)
+    c.ok(
+        "headless.pointer",
+        json!({"output": "VIRTUAL-1", "x": 160, "y": 90, "entered": true}),
+    );
+    c.step(16);
+    let id = create_scene(&mut c, "api-ptr-first", &synth(Pattern::PointerDot), json!({}));
+    show_all(&mut c, &id);
+    let t = Instant::now();
+    let w = loop {
+        c.step(16);
+        let w = worker_of(&mut c, &id);
+        if w["ready"] == json!(true) {
+            break w;
+        }
+        assert!(t.elapsed() < Duration::from_secs(10), "never ready: {w}");
+    };
+    assert_eq!(w["pointer"], json!([480.0, 270.0, 0]), "placed before its first frame: {w}");
+    assert_eq!(w["pointer_jumps"], json!(0), "the first position is a move, not a jump: {w}");
+    assert_eq!(w["pointer_from_corner"], json!(1), "sent before the first tick: {w}");
+    let pid = w["pid"].as_u64().unwrap();
+    unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+    let t = Instant::now();
+    let w = loop {
+        c.step(16);
+        let w = worker_of(&mut c, &id);
+        if w["pid"].as_u64() != Some(pid) && w["pointer_jumps"] == json!(1) {
+            break w;
+        }
+        assert!(t.elapsed() < Duration::from_secs(15), "a restart placed at the pointer: {w}");
+    };
+    assert_eq!(w["pointer"], json!([480.0, 270.0, 0]), "{w}");
+    assert_eq!(w["pointer_from_corner"], json!(1), "a restart is no fresh load: {w}");
+}
+
 /// WE's `fps` (decoded from wallpaper64.exe's render loop; `docs/decisions.md` § Default
 /// `scene_fps` to WE's own `fps` (15), not capped by the refresh rate): a scene ticks at
 /// `out:<c>.scene_fps` even above the output's refresh — WE sleeps to `fps` and presents without
@@ -13224,7 +13269,7 @@ fn desktop_pointer_from_a_fake_hyprland() {
     });
     assert_eq!(p["source"], json!("hyprland"), "{p}");
     assert_eq!(p["in_use"], json!("desktop"), "{p}");
-    // Placed once: a jump if the worker was ready by then, else its Ready resent it as one.
+    // Placed once: before its first tick (a move from the corner), else as a jump.
     let j0 = w["pointer_jumps"].as_u64().unwrap();
     assert!(j0 <= 1, "placed once: {w}");
     let rate = p["rate_hz"].as_f64().unwrap();

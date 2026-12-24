@@ -2865,6 +2865,7 @@ impl Runtime {
     /// events (logged, queued for the recipes); `all` = a full pass (also forgets the
     /// per-source state of sources that are gone).
     fn after_update(&mut self, all: bool) {
+        self.place_first_pointers();
         let changed = self.host.take_changed();
         // A scene's new frame wakes each output at most at that output's
         // `eff(scene_fps, refresh)` (one worker serves every output showing it).
@@ -3504,6 +3505,9 @@ impl Runtime {
             .and_then(crate::signal::cursor::Desktop::usable);
         let mut reached = Vec::new();
         for s in self.backend.take_pointer() {
+            self.desktop_pointer
+                .surface
+                .insert(s.output.clone(), (s.x, s.y, s.buttons));
             let _ = self.graph.set_observed(
                 &p(&format!("out:{}.pointer", s.output)),
                 PropValue::List(vec![s.x, s.y, s.buttons as f64]),
@@ -3631,6 +3635,51 @@ impl Runtime {
             reached.push(id);
         }
         reached
+    }
+
+    /// A scene that just readied with nothing on screen and no pointer (it maps only once the
+    /// native size is known) gets the pointer now, before its first tick: WE's first frame sees
+    /// the cursor, a move from the top-left corner (audit C6, `SceneSource::wants_first_pointer`). The
+    /// desktop pointer's reading, else the output's last surface pointer; none → the tick goes
+    /// with the scene's centre. Guard: tests/api.rs
+    /// `a_fresh_scenes_first_pointer_is_a_move_a_restarts_a_jump`.
+    fn place_first_pointers(&mut self) {
+        let ids: Vec<Rc<str>> = self
+            .host
+            .scene_ids()
+            .into_iter()
+            .filter(|id| self.host.scene(id).is_some_and(crate::sources::scene::SceneSource::wants_first_pointer))
+            .map(Rc::from)
+            .collect();
+        if ids.is_empty() {
+            return;
+        }
+        let desktop = self
+            .desktop_pointer
+            .feed
+            .as_ref()
+            .and_then(crate::signal::cursor::Desktop::usable);
+        if desktop.is_some() {
+            self.desktop_pointer.next_refresh = None;
+            self.desktop_pointer_forward(desktop);
+        } else {
+            let outputs: std::collections::HashSet<String> =
+                self.backend.outputs().into_iter().map(|o| o.name).collect();
+            self.desktop_pointer.surface.retain(|o, _| outputs.contains(o));
+            let last: Vec<_> = (self.desktop_pointer.surface.iter())
+                .map(|(o, &(x, y, b))| (o.clone(), (x, y), b))
+                .collect();
+            for (output, xy, b) in last {
+                self.forward_pointer(&output, xy, b, false);
+            }
+        }
+        for id in &ids {
+            if let Some(sc) = self.host.scene_mut(id) {
+                sc.release_pointer_hold();
+            }
+        }
+        // their first tick now, not at the next wake
+        self.host.update_only(&self.gfx, &mut self.graph, &ids);
     }
 
     /// `entered` = the pointer came onto the output here (no stroke from where it left).

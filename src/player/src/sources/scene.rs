@@ -72,6 +72,9 @@ pub const DEFAULT_SCENE_FPS: f64 = 15.0;
 
 /// `Position` events at most this often (like `MpvSource`).
 const POSITION_EVERY: Duration = Duration::from_millis(100);
+/// The longest a fresh load's first tick waits for its pointer (`SceneSource::pointer_hold`): the
+/// runtime releases it in the same update; only a host without one waits it out.
+const POINTER_HOLD: Duration = Duration::from_millis(50);
 
 /// Envelope entries (1 ms each) kept for the runtime between drains (10 s: a caller that never
 /// drains — a harness — holds a bounded amount).
@@ -405,8 +408,12 @@ pub struct SceneStats {
     pub spares_dropped: u64,
     /// Slots imported in the latched frame's ring (3 once a re-export's old ones went).
     pub slots: usize,
-    /// `Pointer` messages sent as a jump (the pointer entered the output).
+    /// `Pointer` messages sent as a jump (the pointer entered the output, or a restarted worker
+    /// placed at it).
     pub pointer_jumps: u64,
+    /// Loads whose first pointer went before their first tick as a move: the scene's first frame
+    /// takes it from the top-left corner, as WE's does.
+    pub pointer_from_corner: u64,
     /// The last `Rate` sent (0 = none yet).
     pub rate_sent: f64,
     /// Slot imports on their way (`lia-egl-import`; their frames wait for them).
@@ -485,6 +492,12 @@ pub struct SceneSource {
     input_dbfs: Option<f64>,
     /// The pointer over the scene in native pixels + buttons (re-sent after a restart).
     pointer: Option<(f64, f64, u32)>,
+    /// A fresh load that knew no pointer at its `Ready` holds its first tick until the runtime's
+    /// next pointer pass ([`Self::release_pointer_hold`]): the pointer, mapped only once the
+    /// native size is known, then reaches the scene's first frame (WE's first frame sees the
+    /// cursor). Bounded by [`POINTER_HOLD`] for a host with no runtime (the test harnesses).
+    /// Guard: tests/api.rs `a_fresh_scenes_first_pointer_is_a_move_a_restarts_a_jump`.
+    pointer_hold: Option<Instant>,
     /// `PropertySet` outcomes: name → (ok, reason) (`workers` probe `properties`).
     prop_results: BTreeMap<String, (bool, Option<String>)>,
     /// The source's `gain.*` slots; their sum goes to the worker's stream as `Gain`.
@@ -867,6 +880,7 @@ impl SceneSource {
             input_cursor: None,
             input_dbfs: None,
             pointer: None,
+            pointer_hold: None,
             prop_results: BTreeMap::new(),
             gains: Gains::new(),
             gain_sent: None,
@@ -1636,11 +1650,15 @@ impl SceneSource {
                 if self.next_tick.is_none() || !self.paused {
                     self.next_tick = Some(now);
                 }
-                // A (re)started worker gets the pointer it missed (placed there, not moved),
-                // and the rate its scene is meant to tick at.
-                if let (Some((x, y, buttons)), Some(h)) = (self.pointer, self.host.as_mut()) {
-                    let jump = true;
-                    let _ = h.send(&ToWorker::Pointer { x, y, buttons, jump }, &[]);
+                // A worker restarted over a shown picture is placed at the pointer it missed (a
+                // jump); a fresh load's first position is a move from the top-left corner, where
+                // WE's `g_PointerPositionLast` starts (audit C6: on its first frame cursorripple
+                // strokes water from the corner to the cursor). No pointer yet: the first tick
+                // waits for the runtime's pointer pass.
+                self.pointer_hold =
+                    (!self.loaded && self.pointer.is_none()).then(|| now + POINTER_HOLD);
+                if let Some((x, y, buttons)) = self.pointer {
+                    self.send_pointer(x, y, buttons, self.loaded);
                 }
                 self.send_rate();
                 // …and the stream's gain (its `Start` carried the folded one; resent in case
@@ -1838,9 +1856,11 @@ impl SceneSource {
         {
             return;
         }
+        let held = self.pointer_hold.is_some_and(|until| now < until);
         if self.opts.stepped {
             if let Some(t) = self.step_target
                 && self.step_seq.is_none()
+                && !held
             {
                 self.step_seq = self.send_tick(now, t);
             }
@@ -1849,7 +1869,7 @@ impl SceneSource {
         if !self.loaded {
             // The load's first frame, at its start time (the clock waits for it): exactly
             // one tick, paused or not.
-            if !self.load_ticked {
+            if !self.load_ticked && !held {
                 let t = self.clock.now(now);
                 self.send_tick(now, t);
             }
@@ -2058,13 +2078,35 @@ impl SceneSource {
             return;
         }
         self.pointer = Some((x, y, buttons));
-        if self.worker_ready
-            && let Some(h) = self.host.as_mut()
-        {
-            if h.send(&ToWorker::Pointer { x, y, buttons, jump }, &[]).is_ok() && jump {
+        self.pointer_hold = None;
+        if self.worker_ready {
+            self.send_pointer(x, y, buttons, jump);
+        }
+    }
+
+    /// Before the load's first tick a pointer is the scene's first position: a move from the
+    /// corner, whatever the runtime says (WE's first frame).
+    fn send_pointer(&mut self, x: f64, y: f64, buttons: u32, jump: bool) {
+        let first = !self.loaded && !self.load_ticked;
+        let jump = jump && !first;
+        let Some(h) = self.host.as_mut() else { return };
+        if h.send(&ToWorker::Pointer { x, y, buttons, jump }, &[]).is_ok() {
+            if jump {
                 self.stats.pointer_jumps += 1;
+            } else if first {
+                self.stats.pointer_from_corner += 1;
             }
         }
+    }
+
+    /// The runtime's pointer pass ran: a held first tick goes (with the pointer if it placed one).
+    pub fn release_pointer_hold(&mut self) {
+        self.pointer_hold = None;
+    }
+
+    /// Ready, nothing on screen yet and no pointer: the runtime places one now if it has one.
+    pub fn wants_first_pointer(&self) -> bool {
+        self.pointer_hold.is_some()
     }
 
     /// The worker's scene steps its simulation effects (cursorripple) at the rate its outputs ask
@@ -2661,6 +2703,7 @@ impl SceneSource {
                 .map(|(used, limit)| json!({"used_mib": used, "limit_mib": limit}))
         );
         // The crash policy.
+        v["pointer_from_corner"] = json!(st.pointer_from_corner);
         v["broken"] = json!(self.broken.is_some());
         v["restored_broken"] = json!(self.restored_broken);
         v["resuming"] = json!(self.resuming.is_some());

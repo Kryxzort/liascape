@@ -152,6 +152,9 @@ Walkthroughs: `docs/player/modules/scene-worker.md`, `docs/player/modules/scene-
   the emulated nextest above is its only guard.
 - Keep LWE's pointer at the scene centre until the host sends one. A pointer entering an output is a jump
   (`wp_project_pointer_jump`). Guard: `tests/api.rs::pointer_enter_is_a_jump_and_rate_is_the_demand`.
+- Send a fresh load's first pointer before its first tick and never as a jump (WE's first frame strokes from the
+  top-left corner); a worker restarted over a shown picture gets it as a jump. Guard:
+  `tests/api.rs::a_fresh_scenes_first_pointer_is_a_move_a_restarts_a_jump`.
 - Desktop pointer (`signal/cursor.rs`): Hyprland's `cursorpos`, else ext-image-copy-capture cursor sessions
   (`signal/cursor_session.rs`), read off the loop and published only while an unpaused scene wants it; fall back to
   the surface pointer. Never capture a frame for it. Guards: `tests/api.rs::desktop_pointer_from_a_fake_hyprland`,

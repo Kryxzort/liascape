@@ -289,6 +289,9 @@ pub struct PointerRt {
     /// The surface's buttons per output (a press is only seen over the bare desktop).
     pub buttons: std::collections::BTreeMap<String, u32>,
     pub buttons_dirty: bool,
+    /// The last surface sample per output (output pixels + buttons): where a scene that readied
+    /// since is placed (`Runtime::place_first_pointers`).
+    pub surface: std::collections::BTreeMap<String, (f64, f64, u32)>,
     /// The global source just went away: the next surface sample is a jump.
     pub surface_jump: bool,
     pub next_refresh: Option<Instant>,
@@ -322,6 +325,7 @@ impl PointerRt {
             live: false,
             buttons: Default::default(),
             buttons_dirty: false,
+            surface: Default::default(),
             surface_jump: false,
             next_refresh: None,
             forwards: 0,
