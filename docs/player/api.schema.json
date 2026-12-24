@@ -2803,6 +2803,18 @@
       ],
       "type": "object"
     },
+    "UserPausedEvent": {
+      "description": "`player.user_paused`: the user's pause (`player.paused`) changed. Unlike `player.paused` (the effective pause, which a\ncover hold or the low-VRAM hold also moves) it never fires for a hold.",
+      "properties": {
+        "paused": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "paused"
+      ],
+      "type": "object"
+    },
     "VramHealth": {
       "description": "`hello.health.vram` (`crate::health::vram_json`).",
       "properties": {
@@ -3109,6 +3121,9 @@
     }
   },
   "events": {
+    "player.user_paused": {
+      "$ref": "#/$defs/UserPausedEvent"
+    },
     "program.created": {
       "$ref": "#/$defs/ProgramIdEvent"
     },

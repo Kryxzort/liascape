@@ -1,8 +1,8 @@
 //! The player's own events, for a menu with no backend (the app closed): a rotation goes on in the player, and a bar that
 //! never sends dbusmenu's `AboutToShow` (noctalia 5 doesn't reliably) would show the wallpaper of the last read. The
-//! tray subscribes to the player's command socket for the events that name a new wallpaper and asks the CLI for the
-//! state once a burst of them settled (`Cmd::Refresh`, the same read a click makes). A connected backend keeps the menu
-//! right through its own events, so then nothing is asked.
+//! tray subscribes to the player's command socket for the events that name a new wallpaper or a pause or resume of the
+//! user's, and asks the CLI for the state once a burst of them settled (`Cmd::Refresh`, the same read a click makes). A
+//! connected backend keeps the menu right through its own events, so then nothing is asked.
 //!
 //! Nothing here wakes on a timer: the thread sleeps in a socket read, or, with no player (not started yet, exited),
 //! in an inotify read of the socket's directory until the socket appears; a connect that races the player's bind is
@@ -21,10 +21,13 @@ use std::time::{Duration, Instant};
 use crate::backend::{Slot, Watch};
 use crate::menu::Cmd;
 
-/// The event kinds (prefixes, as `subscribe` takes them) after which what plays may be another wallpaper: a switch starts
-/// (`cur:*` names its B from there), one ends without B (failed, cancelled), the player stops. Nothing that ticks or
-/// reports a position.
-pub const TOPICS: [&str; 4] = ["transition.started", "transition.failed", "transition.cancelled", "player.stopped"];
+/// The event kinds (prefixes, as `subscribe` takes them) after which what the menu shows may have changed: a switch starts
+/// (`cur:*` names its B from there), one ends without B (failed, cancelled), the player stops, the user pauses or resumes
+/// (`player.user_paused`: the player's own `player.paused` is the effective pause and also fires for a cover-hold, a window
+/// over the wallpaper, which the menu doesn't show and would cost a CLI read each time). Nothing that ticks or reports a
+/// position.
+pub const TOPICS: [&str; 5] =
+    ["transition.started", "transition.failed", "transition.cancelled", "player.stopped", "player.user_paused"];
 
 /// A burst of one switch's events is one read: it waits for this much quiet, one second at most
 const SETTLE: Duration = Duration::from_millis(150);
@@ -161,6 +164,8 @@ mod tests {
         assert!(wanted(r#"{"event":"transition.started","corr":"c"}"#));
         assert!(wanted(r#"{"event":"transition.failed"}"#));
         assert!(wanted(r#"{"event":"player.stopped"}"#));
+        assert!(wanted(r#"{"event":"player.user_paused","paused":true}"#));
+        assert!(!wanted(r#"{"event":"player.paused","cover_hold":true}"#));
         assert!(!wanted(r#"{"event":"transition.scheduled"}"#));
         assert!(!wanted(r#"{"event":"source.position"}"#));
         assert!(!wanted(r#"{"id":1,"ok":true,"result":{"topics":[]}}"#));

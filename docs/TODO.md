@@ -507,11 +507,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       name the proxy's address, not the site's).
 
 ## Older backlog
-- [ ] The tray's menu with the app closed misses a pause or resume made in the player until a click or a menu open: it
-      follows only the player's wallpaper events, because `player.paused` also fires on a cover-hold (a window over the
-      wallpaper), which would read the CLI each time a window covers it. Tell a user's pause apart from a cover-hold (the
-      event's reason, or a topic of its own) and follow the user's. Guard: `scripts/test-tray.sh` (a player-side pause
-      moves the menu; a cover-hold makes no read).
 - [ ] Scene A's sound warbles during a transition (owner, not always): when the outgoing A is a scene, the transition
       sometimes plays "loud quiet loud quiet", "like audio in reverse or some ghost". Not reproduced in 39 recorded
       transitions on a private PipeWire (quantum 64, every method and mode, A at 0.8–1.25×, the compositor SIGSTOPped

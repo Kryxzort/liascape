@@ -837,7 +837,7 @@ fn the_tray_on_a_private_bus() {
     thread::sleep(Duration::from_millis(300));
     assert_eq!(
         player.topics.lock().unwrap()[0],
-        ["transition.started", "transition.failed", "transition.cancelled", "player.stopped"],
+        ["transition.started", "transition.failed", "transition.cancelled", "player.stopped", "player.user_paused"],
         "the tray asked the player for more than the wallpaper changing"
     );
     std::fs::write(&cli_state, state("Dawn", false, false, true, ("/lib/ocean.mp4", "Ocean"), true)).unwrap();
@@ -860,6 +860,23 @@ fn the_tray_on_a_private_bus() {
     thread::sleep(Duration::from_millis(600));
     assert_eq!(asked("first tray-state"), n + 2, "an event that is no wallpaper change made the tray read the CLI");
     assert!(playing("Dawn2"));
+    // a pause made in the player (`liascape ctl`, a keybind) and its resume move the menu with no click; a cover-hold
+    // (a window over the wallpaper: `player.paused` with cover_hold, `cover.*`) is not the user's and reads nothing
+    let label = |t: &str| find(&menu(&conn, &svc), t).is_some();
+    assert!(label("Pause"), "the menu starts with the wallpaper playing");
+    let n = asked("first tray-state");
+    for kind in ["player.paused", "cover.engaged", "cover.released"] {
+        player.push(kind, true);
+    }
+    thread::sleep(Duration::from_millis(600));
+    assert_eq!(asked("first tray-state"), n, "a cover-hold made the tray read the CLI");
+    std::fs::write(&cli_state, state("Dawn2", true, false, true, ("/lib/ocean.mp4", "Ocean"), true)).unwrap();
+    player.push("player.user_paused", false);
+    wait_for("a pause made in the player reaches the menu with no click", 5, || label("Resume"));
+    std::fs::write(&cli_state, state("Dawn2", false, false, true, ("/lib/ocean.mp4", "Ocean"), true)).unwrap();
+    player.push("player.user_paused", false);
+    wait_for("a resume made in the player reaches the menu with no click", 5, || label("Pause"));
+    assert_eq!(asked("first tray-state"), n + 2, "a pause and a resume made more than one read each");
     // asleep while the player says nothing
     let w0 = wakeups(pid);
     thread::sleep(Duration::from_secs(3));

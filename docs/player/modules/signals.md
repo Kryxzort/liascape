@@ -34,7 +34,9 @@ must keep covering when the user clicks the other.
 (`fullscreen`, or `maximized` = either) for `COVER_ENGAGE_MS` (300 ms, base clock) engages the hold; the first tick
 it doesn't hold releases it. One covered monitor of two leaves the wallpaper playing (audio follows the picture).
 The hold composes into the effective pause beside the low-VRAM hold, so the pause gates ramp the audio, the player
-clock stops, and a user pause survives the release. Observability: `cover.changed`, `cover.engaged`,
+clock stops, and a user pause survives the release. `player.paused` (an event) is that effective pause and fires for a
+hold too (`cover_hold`, `vram_hold`); the user's own pause alone is `player.user_paused {paused}`, sent on its edge
+whatever a hold does. Observability: `cover.changed`, `cover.engaged`,
 `cover.released`, `player.cover_hold_active`, the `cover` probe (per output state, monitors with no output node
 under `unmatched`, the last 16 decisions).
 

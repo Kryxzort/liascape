@@ -12744,6 +12744,53 @@ fn cover_hold_pauses_when_every_output_is_covered() {
     assert!(time_pos(&mut c, &id) > held, "plays again after the release");
 }
 
+/// `player.user_paused` is the user's pause alone: a set / resume of `player.paused` sends it (also while a hold
+/// keeps the player paused, where the effective `player.paused` event never moves), a cover hold sends none. The
+/// tray's menu follows it with the app closed.
+#[test]
+fn user_paused_event_follows_the_user_never_a_cover_hold() {
+    let Some(srv) = Serve::start() else { return };
+    let mut c = srv.client();
+    cover_setup(&mut c, "fullscreen");
+    c.ok("subscribe", json!({"topics": ["player.user_paused", "player.paused", "cover."]}));
+    let user = |evs: &[Value]| -> Vec<bool> {
+        evs.iter()
+            .filter(|e| e["event"] == "player.user_paused")
+            .map(|e| e["paused"].as_bool().unwrap())
+            .collect()
+    };
+    cover(&mut c, "*", "fullscreen");
+    let mut evs = Vec::new();
+    for _ in 0..30 {
+        c.step(20);
+        evs.extend(c.drain_events());
+    }
+    assert!(evs.iter().any(|e| e["event"] == "player.paused" && e["cover_hold"] == json!(true)), "{evs:?}");
+    cover(&mut c, "*", "none");
+    c.step(20);
+    evs.extend(c.drain_events());
+    assert!(user(&evs).is_empty(), "a cover hold sent player.user_paused: {evs:?}");
+    c.ok("set", json!({"path": "player.paused", "value": true}));
+    c.step(20);
+    let evs = c.drain_events();
+    assert_eq!(user(&evs), [true], "{evs:?}");
+    c.ok("set", json!({"path": "player.paused", "value": false}));
+    c.step(20);
+    let evs = c.drain_events();
+    assert_eq!(user(&evs), [false], "{evs:?}");
+    // a user pause made under a cover hold: the effective pause doesn't move, the user's does
+    cover(&mut c, "*", "fullscreen");
+    for _ in 0..30 {
+        c.step(20);
+    }
+    c.drain_events();
+    c.ok("set", json!({"path": "player.paused", "value": true}));
+    c.step(20);
+    let evs = c.drain_events();
+    assert_eq!(user(&evs), [true], "{evs:?}");
+    assert!(!evs.iter().any(|e| e["event"] == "player.paused"), "the effective pause moved: {evs:?}");
+}
+
 /// The hold is a pause like the user's (pause gates): `gain.pause` ramps out before mpv pauses
 /// and back in after the release. Real clock (the gates are wall-clock, as in
 /// `player_pause_ramps_a_plain_source`).

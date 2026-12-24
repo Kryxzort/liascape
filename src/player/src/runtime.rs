@@ -833,6 +833,9 @@ pub struct Runtime {
     /// the graph's `player.paused` so [`Runtime::now`] and `SourceHost` don't have to
     /// read the graph on every call.
     pub(crate) player_paused: bool,
+    /// The last user pause (`player.paused` in the graph) [`Runtime::update_player_paused`] saw: its edge is the
+    /// `player.user_paused` event, which a hold (low VRAM, cover) never makes.
+    user_paused: bool,
     /// [`Runtime::now`]: frozen while paused, except while a switch made in a user pause
     /// plays its effect on the still frames (`Transitions::plays_on_still_frames`).
     play_clock: Excised,
@@ -1228,10 +1231,23 @@ impl Runtime {
         // The low-VRAM rule holds the player paused too, and the cover hold
         // (composed, never written to `player.paused` — the user's own pause is untouched and
         // survives both).
-        let now_paused = matches!(
+        let user_paused = matches!(
             self.graph.get(&p("player.paused")),
             Ok(PropValue::Bool(true))
-        ) || self.held();
+        );
+        let now_paused = user_paused || self.held();
+        // The user's own pause, apart from the effective one below (which also follows a hold, a window over the
+        // wallpaper): a client that shows the pause (the tray) follows this edge, whatever a hold does meanwhile.
+        if user_paused != self.user_paused {
+            self.user_paused = user_paused;
+            log::event(
+                "runtime",
+                Level::Info,
+                "player.user_paused",
+                None,
+                json!({ "paused": user_paused }),
+            );
+        }
         let base = self.clock.now();
         // A switch made in a user pause runs its effect on the still frames (no rule
         // holding the player): only the play clock thaws for it, the media stay paused.
@@ -6274,6 +6290,7 @@ pub fn serve(opts: ServeOpts) -> Result<(), ServeError> {
         pending_show: BTreeMap::new(),
         pending_since: BTreeMap::new(),
         player_paused: false,
+        user_paused: false,
         play_clock: Excised::default(),
         rotation_clock: Excised::default(),
         gain_history: GainHistory::new(),

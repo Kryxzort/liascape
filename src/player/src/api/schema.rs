@@ -723,6 +723,13 @@ pub struct VramHeldEvent {
     pub total_mib: f64,
 }
 
+/// `player.user_paused`: the user's pause (`player.paused`) changed. Unlike `player.paused` (the effective pause, which a
+/// cover hold or the low-VRAM hold also moves) it never fires for a hold.
+#[derive(JsonSchema)]
+pub struct UserPausedEvent {
+    pub paused: bool,
+}
+
 /// `vram.released`: the hold let go.
 #[derive(JsonSchema)]
 pub struct VramReleasedEvent {
@@ -1000,6 +1007,7 @@ fn events(out: &mut SchemaGenerator) -> Vec<(&'static str, Schema)> {
         ("scene.renderer_missing", out.subschema_for::<SceneRendererMissingEvent>()),
         ("scene.renderer_found", out.subschema_for::<SceneRendererFoundEvent>()),
         ("scene.fonts", out.subschema_for::<SceneFontsEvent>()),
+        ("player.user_paused", out.subschema_for::<UserPausedEvent>()),
         ("vram.held", out.subschema_for::<VramHeldEvent>()),
         ("vram.waiting", out.subschema_for::<VramHeldEvent>()),
         ("vram.released", out.subschema_for::<VramReleasedEvent>()),
