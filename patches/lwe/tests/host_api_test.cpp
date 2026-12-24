@@ -9139,6 +9139,87 @@ static bool shape_draws_its_effect_in_place () {
     return true;
 }
 
+// a 3D scene's near and far planes follow their user properties live, and g_DepthLinearizeParams with them: a layer 10
+// units out (fov 50) writes (1, w / 1000, 0) with w = near · far, the linearisation's fourth value. Near 0.1, far 1000:
+// g 25; near 0.5: g 127; far 5 clips the layer to the clear colour; far 1000 and near 11 clips it too, and so does a
+// script's thisScene.nearz = 11. Unpatched: the camera rebuilt its projection only when the fov changed, so near and
+// far kept their load values until then
+static bool near_far_follow_their_properties_live () {
+    if (!script_tests_can_run ()) {
+        return true;
+    }
+    const std::string dir = world_scene (
+        "", "{\"id\":1,\"name\":\"r\",\"image\":\"models/nfred.json\",\"size\":\"200 200\",\"origin\":\"0 0 0\",\"scale\":\"0.01 0.01 0.01\"}");
+    CHECK (!dir.empty (), "no scene dir");
+    const std::string scene = dir + "/scene.json";
+    std::string text = read_file (scene);
+    const auto bind = [&text] (const std::string& from, const std::string& to) {
+        const auto at = text.find (from);
+        if (at != std::string::npos) {
+            text.replace (at, from.size (), to);
+        }
+        return at != std::string::npos;
+    };
+    CHECK (bind ("\"nearz\":0.1", "\"nearz\":{\"user\":\"nz\",\"value\":0.1}")
+               && bind ("\"farz\":1000", "\"farz\":{\"user\":\"fz\",\"value\":1000}"),
+           "the scene has no nearz / farz to bind");
+    write_file (scene, text);
+    write_file (dir + "/project.json",
+                "{\"title\":\"world\",\"type\":\"scene\",\"file\":\"scene.json\",\"general\":{\"properties\":{"
+                "\"nz\":{\"type\":\"slider\",\"value\":0.1,\"min\":0,\"max\":20,\"text\":\"n\"},"
+                "\"fz\":{\"type\":\"slider\",\"value\":1000,\"min\":0,\"max\":1000,\"text\":\"f\"}}}}\n");
+    ScriptRig rig;
+    rig.width = kW3;
+    rig.height = kH3;
+    rig.extra = b7_layer (dir, "nfred", "gl_FragColor = vec4(1.0, g_DepthLinearizeParams.w / 1000.0, 0.0, 1.0);", "", true,
+                          "uniform vec4 g_DepthLinearizeParams;\n");
+    CHECK (rig.open (dir), "load/build of %s failed", dir.c_str ());
+    const auto centre = [&rig] () {
+        rig.step ();
+        return pixel_xy (rig, kW3 / 2, kH3 / 2);
+    };
+    const auto loaded = centre ();
+    CHECK (wp_project_property_set_slider_by_name (rig.p, "nz", 0.5f), "slider refused");
+    const auto nearer = centre ();
+    CHECK (wp_project_property_set_slider_by_name (rig.p, "fz", 5.0f), "slider refused");
+    const auto shortFar = centre ();
+    CHECK (wp_project_property_set_slider_by_name (rig.p, "fz", 1000.0f), "slider refused");
+    const auto back = centre ();
+    CHECK (wp_project_property_set_slider_by_name (rig.p, "nz", 11.0f), "slider refused");
+    const auto farNear = centre ();
+    printf ("    centre: loaded %d %d %d; near 0.5 %d %d %d; far 5 %d %d %d; far 1000 %d %d %d; near 11 %d %d %d\n", loaded[0],
+            loaded[1], loaded[2], nearer[0], nearer[1], nearer[2], shortFar[0], shortFar[1], shortFar[2], back[0], back[1], back[2],
+            farNear[0], farNear[1], farNear[2]);
+    CHECK (loaded[0] > 200 && near (loaded[1], 0.1 * 1000 / 1000.0 * 255), "the layer at load isn't 255 25 0");
+    CHECK (nearer[0] > 200 && near (nearer[1], 0.5 * 1000 / 1000.0 * 255), "near 0.5 didn't reach g_DepthLinearizeParams live (g=%d)",
+           nearer[1]);
+    CHECK (shortFar[0] < 30 && shortFar[2] > 100, "far 5 didn't clip the layer 10 units out live");
+    CHECK (back[0] > 200 && near (back[1], 0.5 * 1000 / 1000.0 * 255), "far 1000 didn't bring the layer back");
+    CHECK (farNear[0] < 30 && farNear[2] > 100, "near 11 didn't clip the layer 10 units out live");
+    // a SceneScript writes the same values: thisScene.nearz = 11 on the layer's second update clips it
+    const std::string scripted_dir = world_scene (
+        "", "{\"id\":1,\"name\":\"r\",\"image\":\"models/nfred.json\",\"size\":\"200 200\",\"origin\":\"0 0 0\","
+            "\"scale\":\"0.01 0.01 0.01\","
+            + scripted ("visible", "true", "let n = 0;\nexport function update(value) {\nif (++n == 2) thisScene.nearz = 11;\nreturn true;\n}")
+            + "}");
+    ScriptRig rig2;
+    rig2.width = kW3;
+    rig2.height = kH3;
+    rig2.extra = b7_layer (scripted_dir, "nfred", "gl_FragColor = vec4(1.0, g_DepthLinearizeParams.w / 1000.0, 0.0, 1.0);", "",
+                           true, "uniform vec4 g_DepthLinearizeParams;\n");
+    CHECK (rig2.open (scripted_dir), "load/build of %s failed", scripted_dir.c_str ());
+    rig2.step ();
+    const auto before = pixel_xy (rig2, kW3 / 2, kH3 / 2);
+    rig2.step ();
+    rig2.step ();
+    const auto after = pixel_xy (rig2, kW3 / 2, kH3 / 2);
+    printf ("    script: before %d %d %d; after thisScene.nearz = 11 %d %d %d\n", before[0], before[1], before[2], after[0], after[1],
+            after[2]);
+    CHECK (before[0] > 200, "the scripted layer isn't drawn at first");
+    CHECK (after[0] < 30 && after[2] > 100, "thisScene.nearz = 11 didn't clip the layer live");
+    return true;
+}
+
 // ---------------------------------------------------------------------------------------------
 // F5 (docs/player/spikes/we-coverage.md, the audit's "F5/F6 result"): an orthographic scene's perspective layers and
 // particles. WE's image draw (GH 0x140214b50) and particle render (GH 0x14025bc30) swap in the perspective camera of
@@ -9933,6 +10014,7 @@ int main (int argc, char** argv) {
     run ("tube_and_directional_lights", tube_and_directional_lights);
     run ("shape_draws_its_effect_in_place", shape_draws_its_effect_in_place);
     run ("volumetric_lights_glow", volumetric_lights_glow);
+    run ("near_far_follow_their_properties_live", near_far_follow_their_properties_live);
     run ("media_events_reach_scripts", media_events_reach_scripts);
     run ("effect_script_this_object_is_the_effect", effect_script_this_object_is_the_effect);
     run ("script_plays_a_keyframe_animation", script_plays_a_keyframe_animation);
