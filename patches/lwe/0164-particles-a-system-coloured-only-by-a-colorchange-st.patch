@@ -1,0 +1,92 @@
+From 39575bf7399bfefa44ce3148f70b6baf6052233a Mon Sep 17 00:00:00 2001
+From: Kryxzort <101042137+Kryxzort@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 13:09:23 +0530
+Subject: [PATCH 164/164] particles: a system coloured only by a colorchange
+ starts from colorn
+
+colorn tints a system in two ways in Wallpaper Engine: its colour values move in HSV by (colorn -
+the reference colour), and a system without a colour initializer starts every particle from colorn
+(the spawn colour, template flag 0x200000). LWE counted a colorchange as a colour source too, so a
+system coloured only by one started from white. 2679885269's five stock torches (colorchange orange
+to red, colorn 0.21 to 0.85 in value, saturation about half the ramp's) burned as desaturated
+ramps that stacked to a white core over the photo's fire, where WE's stays orange. The torches
+only became visible when the sprite sheet started playing over the particle's lifetime (0149):
+before, they showed fire1's first, nearly empty frames.
+
+Measured against WE 2.8.485 under Proton with each torch alone on black, no bloom (four frames,
+2-5 s): WE's light per channel was ours x colorn within about 10 % for all five (torch 38, colorn
+0.21 0.18 0.08: WE 3 2 0, ours 15 9 5); with the fix all five match. The whole scene's fire region
+has WE's colour (mean blue 63-65 / 255 against WE's 63-64, was 77-80; no pure white, was 1.2-2.1 %).
+The only other such system in a 96-scene library is 3022080536's red_fire child, which takes its
+parent's colorn; nothing else renders differently.
+
+Tested by liascape's patches/lwe/tests/host_api_test.cpp
+particle_colorn_tints_a_colorchange_only_system: a 255 128 0 colorchange with colorn 0.5 0.25 0
+reads 63 16 0, the same colours from a colorrandom 126 63 0, the untinted ramp 252 126 0. Red on
+e9c7b39 (126 63 0: white start).
+
+Origin: ours
+Why: liascape docs/player/spikes/we-lwe-gap-audit.md P31 (colorchange semantics) and P5 (colorn)
+Status: candidate-for-upstream
+Co-Authored-By: Claude Opus 5.5, effort high <noreply@anthropic.com>
+---
+ .../WallpaperEngine/Render/Objects/CParticle.cpp   | 14 +++++++++-----
+ .../WallpaperEngine/Render/Objects/CParticle.h     |  5 +++--
+ 2 files changed, 12 insertions(+), 7 deletions(-)
+
+diff --git a/src/core/WallpaperEngine/Render/Objects/CParticle.cpp b/src/core/WallpaperEngine/Render/Objects/CParticle.cpp
+index 11bef11..eb61805 100644
+--- a/src/core/WallpaperEngine/Render/Objects/CParticle.cpp
++++ b/src/core/WallpaperEngine/Render/Objects/CParticle.cpp
+@@ -203,7 +203,7 @@ void CParticle::setup () {
+ 	    }
+ 	}
+     }
+-    m_hasColor = m_referenceColorRandom != nullptr || m_referenceColorChange != nullptr;
++    m_hasColorInitializer = m_referenceColorRandom != nullptr;
+ 
+     // Setup control points (max 8)
+     m_controlPoints.resize (8);
+@@ -655,16 +655,20 @@ void CParticle::patchColor () {
+     const glm::vec3 diff = glm::abs (colorn - reference);
+     m_tint = m_particle.instanceOverride.colornSet && (m_particle.flags & 8) == 0 && colorn.r >= 0.0f
+ 	  && (diff.r >= 0.0035294118f || diff.g >= 0.0035294118f || diff.b >= 0.0035294118f);
+-    // a system without a colour source is tinted by its spawn colour (template flag 0x200000). The spawn colour is
+-    // WE's system colour (system +0x3e8…+0x3f0), which every particle starts from and the colour initializers
++    // a system without a colour initializer is tinted by its spawn colour (template flag 0x200000). The spawn colour
++    // is WE's system colour (system +0x3e8…+0x3f0), which every particle starts from and the colour initializers
+     // multiply: the override's `brightness` when the renderer runs HDR (flag 0x2000) and the colour overrides aren't
+     // disabled (flags 8), else 1, times colorn where it tints such a system (GH 0x1401de1f0 head, 2.8.797). So an HDR
+     // scene's bright dust goes past 1 and reaches its bloom (3509243656's stars, brightness 2 and 4).
+-    // Guard: host_api_test particle_brightness_scales_an_hdr_scenes_colour
++    // A colorchange is an operator, not an initializer: a system coloured only by one starts from colorn as well,
++    // and its ramp is shifted on top (2679885269's stock torches: WE's light is the shifted ramp × colorn; starting
++    // them from white stacks their desaturated ramps to a white core).
++    // Guards: host_api_test particle_brightness_scales_an_hdr_scenes_colour,
++    // particle_colorn_tints_a_colorchange_only_system
+     const float brightness = getScene ().rendersHDR () && (m_particle.flags & 8) == 0
+ 				 ? m_particle.instanceOverride.brightness->value->getFloat ()
+ 				 : 1.0f;
+-    m_spawnColor = (m_tint && !m_hasColor ? colorn : glm::vec3 (1.0f)) * brightness;
++    m_spawnColor = (m_tint && !m_hasColorInitializer ? colorn : glm::vec3 (1.0f)) * brightness;
+     if (m_tint) {
+ 	m_colornHSV = rgbToHsv (colorn);
+ 	m_referenceHSV = rgbToHsv (reference);
+diff --git a/src/core/WallpaperEngine/Render/Objects/CParticle.h b/src/core/WallpaperEngine/Render/Objects/CParticle.h
+index 3e4e1d1..ac15538 100644
+--- a/src/core/WallpaperEngine/Render/Objects/CParticle.h
++++ b/src/core/WallpaperEngine/Render/Objects/CParticle.h
+@@ -325,10 +325,11 @@ private:
+     float m_frameTime { 1.0f / 60.0f };
+ 
+     // colorn (P5): the system's reference colour comes from its first colorrandom (the mid-point of min and
+-    // max) or else its first colorchange (startvalue); without either it is white and `m_hasColor` is false
++    // max) or else its first colorchange (startvalue); without either it is white
+     const ColorRandomInitializer* m_referenceColorRandom { nullptr };
+     const ColorChangeOperator* m_referenceColorChange { nullptr };
+-    bool m_hasColor { false };
++    /** a colour initializer colours the particles: they start from white, not from colorn */
++    bool m_hasColorInitializer { false };
+     /** colorn differs from the reference: colour initializers are shifted in HSV */
+     bool m_tint { false };
+     glm::vec3 m_colornHSV { 0.0f };

@@ -194,3 +194,5 @@ https://github.com/gl-transitions/gl-transitions — MIT (`transitions/LICENSE.g
 | lwe | `0160-render-feed-g_DepthLinearizeParams-the-scene-camera-.patch` | render: feed g_DepthLinearizeParams, the scene camera's depth linearisation | ours | Kryxzort <101042137+Kryxzort@users.noreply.github.com> |
 | lwe | `0161-render-a-particle-system-s-brightness-scales-its-col.patch` | render: a particle system's brightness scales its colour in an HDR scene | ours | Kryxzort <101042137+Kryxzort@users.noreply.github.com> |
 | lwe | `0162-render-a-lit-layer-s-screen-draw-takes-its-world-and.patch` | render: a lit layer's screen draw takes its world and view-projection | ours | Kryxzort <101042137+Kryxzort@users.noreply.github.com> |
+| lwe | `0163-render-a-3D-scene-s-near-and-far-planes-follow-their.patch` | render: a 3D scene's near and far planes follow their properties live | ours | Kryxzort <101042137+Kryxzort@users.noreply.github.com> |
+| lwe | `0164-particles-a-system-coloured-only-by-a-colorchange-st.patch` | particles: a system coloured only by a colorchange starts from colorn | ours | Kryxzort <101042137+Kryxzort@users.noreply.github.com> |

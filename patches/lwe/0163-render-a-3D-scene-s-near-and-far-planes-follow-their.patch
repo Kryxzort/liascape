@@ -1,0 +1,81 @@
+From e9c7b398a8b9ef042700a395b71fe272873d4fb2 Mon Sep 17 00:00:00 2001
+From: Kryxzort <101042137+Kryxzort@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 11:58:02 +0530
+Subject: [PATCH 163/164] render: a 3D scene's near and far planes follow their
+ properties live
+
+The perspective camera rebuilt its projection only when the field of view changed, so a live change
+to general.nearz or general.farz (a user property bound to them, or a script writing IScene.nearz /
+farz, which SceneObject maps onto the same values) waited until the next fov change, and so did the
+g_DepthLinearizeParams derived from the projection: a scene kept clipping at its load-time planes and
+the volumetrics' depth-aware combine weighed samples by the old depths.
+
+The projection is now rebuilt when any of what it is built from changes: the fov, nearz, farz and
+the aspect.
+
+Test (liascape's patches/lwe/tests/host_api_test.cpp near_far_follow_their_properties_live): a layer
+10 units out writes g_DepthLinearizeParams.w / 1000 (near times far) in green. Near 0.1, far 1000:
+255 25 0; near 0.5 set live: 255 127 0; far 5: the clear 0 0 127; far 1000: 255 127 0 again; near
+11: clear; a script's thisScene.nearz = 11 on its second update: clear. Red on c7ffcc8 (255 25 0 after
+every change).
+
+Origin: ours
+Why: liascape docs/TODO.md (settings apply live: the scene camera's near / far)
+Status: candidate-for-upstream
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/core/WallpaperEngine/Render/Camera.cpp | 10 ++++++----
+ src/core/WallpaperEngine/Render/Camera.h   |  8 ++++++--
+ 2 files changed, 12 insertions(+), 6 deletions(-)
+
+diff --git a/src/core/WallpaperEngine/Render/Camera.cpp b/src/core/WallpaperEngine/Render/Camera.cpp
+index a990eab..52949f1 100644
+--- a/src/core/WallpaperEngine/Render/Camera.cpp
++++ b/src/core/WallpaperEngine/Render/Camera.cpp
+@@ -96,14 +96,16 @@ void Camera::setPerspectiveProjection (const float width, const float height) {
+ 
+ void Camera::setPerspectiveFov (float fov) {
+     fov = glm::clamp (fov, 0.1f, 179.9f);
++    const float nearz = std::max (this->getNearZ (), 1e-4f);
++    const float farz = std::max (this->getFarZ (), nearz * 2.0f);
++    // nearz and farz are user properties and IScene.nearz / farz a script writes: they change live like the fov
++    const glm::vec4 key (fov, nearz, farz, this->m_width / this->m_height);
+ 
+-    if (fov == this->m_perspectiveFov) {
++    if (key == this->m_perspectiveKey) {
+ 	return;
+     }
+ 
+-    this->m_perspectiveFov = fov;
+-    const float nearz = std::max (this->getNearZ (), 1e-4f);
+-    const float farz = std::max (this->getFarZ (), nearz * 2.0f);
++    this->m_perspectiveKey = key;
+ 
+     // the scene FBO is read top-down (row 0 is the top, as a texture's): flip clip y
+     this->m_worldProjection = glm::scale (glm::mat4 (1.0f), glm::vec3 (1.0f, -1.0f, 1.0f))
+diff --git a/src/core/WallpaperEngine/Render/Camera.h b/src/core/WallpaperEngine/Render/Camera.h
+index bda313f..85a3236 100644
+--- a/src/core/WallpaperEngine/Render/Camera.h
++++ b/src/core/WallpaperEngine/Render/Camera.h
+@@ -28,7 +28,10 @@ public:
+     void setPerspectiveProjection (const float width, const float height);
+     /** A 3D scene's view this frame: lookAt (eye, center, up) in WE's world (x right, y up), the shake applied */
+     void setPerspectiveView (const glm::vec3& eye, const glm::vec3& center, const glm::vec3& up);
+-    /** A 3D scene's view angle this frame (vertical, degrees): general.fov, or the active camera object's */
++    /**
++     * A 3D scene's view angle this frame (vertical, degrees): general.fov, or the active camera object's. The projection
++     * is rebuilt when it, nearz or farz (live: user properties, IScene.nearz / farz) or the size changed
++     */
+     void setPerspectiveFov (float fov);
+     [[nodiscard]] bool isPerspective () const;
+     /**
+@@ -93,7 +96,8 @@ private:
+     glm::mat4 m_worldProjection = glm::mat4 (1.0f);
+     glm::vec3 m_worldEye = glm::vec3 (0.0f);
+     glm::vec3 m_worldForward = glm::vec3 (0.0f, 0.0f, -1.0f);
+-    float m_perspectiveFov = -1.0f;
++    /** what the perspective projection was built from: fov, nearz, farz, aspect */
++    glm::vec4 m_perspectiveKey = glm::vec4 (-1.0f);
+     glm::vec4 m_depthLinearize = glm::vec4 (0.0f, 1.0f, 1.0f, 0.0f);
+     glm::mat4 m_projection = {};
+     glm::mat4 m_lookat = {};
