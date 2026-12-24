@@ -83,6 +83,10 @@
 //   perf:sidebar          right-click open / switch / Escape close re-render the sidebar, not the grid's cards or the
 //                         playlist bar (React's commit hook counts the components that ran), and force no layout
 //                         (LIASCAPE_PERF_DUMP=1: every step's trace → <LIASCAPE_OUT>/perf-trace-<n>.json)
+//   perf:listChange       on the PERF_N-item library with motion on, a search that drops most cards and its clearing (cards
+//                         leave, glide and join: app/ui/src/hooks/usePresence.ts), and the search cleared while its cards
+//                         still leave (they turn back), force at most PERF_LIST_FORCED_MAX layouts and style recalcs from
+//                         script per change (PERF_LIST_STYLE_MAX style recalcs), however many cards animate
 //   perf:plFold           a PERF_N-item playlist: folding and unfolding the playlist bar (real clicks) mount, unmount and
 //                         re-render under PERF_FOLD_MAX components (the items stay mounted, hidden) and force no layout;
 //                         the row comes back at its scroll offset; prints each click's longest task
@@ -193,6 +197,8 @@ async function reducedMotion(on) {
 const PERF_N = 160;           // library items the perf cells add (copies of the 10 s clip)
 const PERF_PLAYLIST = 30;     // of them in the playlist bar
 const PERF_FORCED_MAX = 0;    // layouts forced from script per step
+const PERF_LIST_FORCED_MAX = 2; // per list change: usePresence reads the old list in its render and the new one in its commit
+const PERF_LIST_STYLE_MAX = 3;  // per list change, the style recalcs those reads and the stopped glides' force (3 measured), never one per card
 const PERF_SCRIPT_SHARE_MAX = 0.5; // of the script of a switch that builds a page, the most one task may run
 const PERF_BUILD_MOUNTS = 200;     // components mounted by a switch that builds its page (the Library's: ~1,000)
 const PERF_KEPT_MOUNTS_MAX = 50;   // components mounted by a switch back to the kept Library page (its sidebar, a status line)
@@ -410,6 +416,8 @@ async function perfStep(fn) {
   const jsSpans = on.filter((e) => JS.has(e.name));
   const frameCbs = on.filter((e) => e.name === "FireAnimationFrame" || e.name === "LocalFrameView::NotifyResizeObservers");
   const forced = on.filter((e) => e.name === "Layout" && inside(e, jsSpans) && !inside(e, frameCbs));
+  // the style recalcs forced the same way (a computed style read: getComputedStyle(el).opacity), with or without a layout
+  const forcedStyle = on.filter((e) => e.name === "UpdateLayoutTree" && inside(e, jsSpans) && !inside(e, frameCbs));
   // script per task: its outermost JS calls (rendering — style, layout, paint — is the browser's, not split by code)
   const top = jsSpans.filter((e) => !jsSpans.some((j) => j !== e && e.ts >= j.ts && e.ts + e.dur <= j.ts + j.dur && (j.ts < e.ts || j.dur > e.dur)));
   const perTask = tasks.map((t) => top.filter((e) => e.ts >= t.ts && e.ts < t.ts + t.dur).reduce((s, e) => s + e.dur, 0) / 1000);
@@ -420,7 +428,7 @@ async function perfStep(fn) {
   const dom = await js(`document.getElementsByTagName("*").length`);
   return { longest: Math.max(0, ...tasks.map((e) => e.dur)) / 1000, busy: tasks.reduce((s, e) => s + e.dur, 0) / 1000,
     script, maxScript, share: script ? maxScript / script : 0, styled, dom, rafs: on.filter((e) => e.name === "FireAnimationFrame").length,
-    forced: forced.length, forcedMs: forced.reduce((s, e) => s + e.dur, 0) / 1000,
+    forced: forced.length, forcedMs: forced.reduce((s, e) => s + e.dur, 0) / 1000, forcedStyle: forcedStyle.length,
     // who forced it: the JS frame that asked (file:line:col of the bundle)
     forcedBy: forced.map((e) => { const f = e.args?.beginData?.stackTrace?.[0]; return f ? `${f.functionName || "?"}@${String(f.url).split("/").pop()}:${f.lineNumber}:${f.columnNumber}` : "?"; }).join(", "),
     rendered: rc1.rendered - rc0.rendered, mounted: rc1.mounted - rc0.mounted, unmounted: rc1.unmounted - rc0.unmounted, who: rc1.who };
@@ -1892,7 +1900,7 @@ app.whenReady().then(async () => {
     await reducedMotion(false);
 
     // ---- perf: tab switches and the item sidebar on a full library ----
-    if (!ONLY || ["perf:tabs", "tabs:keep", "perf:sidebar", "perf:plFold", "perf:dockRepaint"].some((c) => ONLY.test(c))) await perfSetup();
+    if (!ONLY || ["perf:tabs", "tabs:keep", "perf:sidebar", "perf:listChange", "perf:plFold", "perf:dockRepaint"].some((c) => ONLY.test(c))) await perfSetup();
     // A tab switch: Browse → Library → Settings → Library → Browse, each one a real click (sendInputEvent) under a trace.
     // Per switch: the longest main-thread task, the layouts forced from script (a Layout inside a JS call: the effect that
     // reads a size before the frame would lay out anyway), and the React components that rendered / mounted.
@@ -1995,6 +2003,38 @@ app.whenReady().then(async () => {
         if (r.forced > PERF_FORCED_MAX) v.push(`${what}: ${r.forced} layouts forced from script (≤ ${PERF_FORCED_MAX}): ${r.forcedBy}`);
       }
       win.webContents.sendInputEvent({ type: "mouseMove", x: 2, y: 2 });
+      return v;
+    });
+    // A list change on the PERF_N-card Library with motion on: a search that drops most cards (those on screen leave, a kept one
+    // glides in), its clearing (they join again), and a clearing while the cards still leave (they turn back). usePresence's
+    // commit reads every card's box and every turning card's style in one batch before it starts or stops any animation: a read
+    // after each card's el.animate forced a style recalc and a layout per animated card (35 in one task on Browse's search,
+    // 20-30 ms of a 45 ms task), one after each turning card's cancel a page-wide restyle per card. Allowed per change: the
+    // render's read of the old list and the commit's of the new one.
+    await cell("perf:listChange", async () => {
+      const v = [];
+      await setMotion(true);
+      await tab("Library"); await sleep(600);
+      await js(`document.querySelector(".lib-scroll").scrollTop = 0`); await sleep(400);
+      const search = (q) => page(`const i = [...document.querySelectorAll(".tsearch input.search")].find((x) => x.checkVisibility()); if (!i) return false;
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(i, ${JSON.stringify(q)}); i.dispatchEvent(new Event("input", { bubbles: true })); return true;`);
+      // the cards the list's change animates: every Element.animate of the step (opacity / translate / scale) counted in the page
+      await js(`(() => { if (window.__anN != null) return; window.__anN = 0; const a = Element.prototype.animate;
+        Element.prototype.animate = function (...x) { if (this.closest?.(".lib-scroll")) window.__anN++; return a.apply(this, x); }; })()`);
+      // "back": the search cleared while its leaving cards are still on their way out (220 ms): they turn round from where
+      // they are, each one's opacity and scale read
+      for (const [what, qs] of [["narrow", ["perf 1"]], ["clear", [""]], ["back", ["perf 1", ""]]]) {
+        await js(`window.__anN = 0`);
+        let typed = false;
+        const r = await perfStep(async () => { for (const q of qs) { typed = await search(q); await sleep(80); } await sleep(1200); });
+        const n = await js(`window.__anN`), max = PERF_LIST_FORCED_MAX * qs.length, smax = PERF_LIST_STYLE_MAX * qs.length;
+        console.log(`        ${what.padEnd(6)} longest task ${r.longest.toFixed(0)} ms, ${n} cards animated, ${r.forced} forced layouts (${r.forcedMs.toFixed(1)} ms), ${r.forcedStyle} forced style recalcs: ${r.forcedBy.split(", ").slice(0, 4).join(", ")}`);
+        if (!typed) return ["no search field"];
+        if (n < 10) { v.push(`${what}: only ${n} cards animated (want ≥ 10) — proved nothing`); continue; }
+        if (r.forced > max) v.push(`${what}: ${r.forced} layouts forced from script for ${n} animated cards (≤ ${max}): a box read between the animations' starts`);
+        if (r.forcedStyle > smax) v.push(`${what}: ${r.forcedStyle} style recalcs forced from script for ${n} animated cards (≤ ${smax}): a computed style read between the animations' starts or stops`);
+      }
+      await search(""); await sleep(600);
       return v;
     });
     // The playlist bar's fold on a long playlist (every library item, PERF_N): each click a real one under a trace. The items

@@ -162,16 +162,21 @@ class Presence<T> {
     for (const el of (box?.children ?? []) as HTMLCollectionOf<HTMLElement>) { const k = el.dataset.key; if (k != null) byKey.set(k, el); }
     // coming back while it leaves (Undo, a filter turned back): from where it is now, its opacity and scale mid-exit, back
     // into the flow; it glides from its pinned place to its slot like any neighbour
-    const turning: [HTMLElement, string, string][] = [];
+    // PERF: every one read before any is cancelled and unpinned (each a write: a read after it restyled the page once per card)
+    const turning: [HTMLElement, string, string][] = [], turned: Leaver<T>[] = [];
     for (const k of this.back) {
       const L = this.leaving.get(k), el = byKey.get(k);
       this.leaving.delete(k); // its batch's timer finds it gone and leaves it be
       if (!L || !el) continue;
       const cs = getComputedStyle(el);
       turning.push([el, cs.opacity, cs.scale === "none" ? "1" : cs.scale]);
+      turned.push(L);
+    }
+    turning.forEach(([el], i) => {
+      const L = turned[i];
       L.anim?.cancel(); unpin(el);
       for (const [img, src] of L.imgs) if (!img.getAttribute("src")) img.src = src;
-    }
+    });
     this.back = [];
     // leaving: out of the flow where it was (the neighbours lay out into its gap in this frame), gone after its exit — on a
     // timer, never an animation event (an unpainted window plays no animation to its end)
@@ -195,9 +200,27 @@ class Presence<T> {
       for (const L of started) L.timer = timer;
     }
     if (!box || !snap) return;
-    // the leaving cards first: a box that moved under them since (the list's scroll reset to its top, a note that appeared
-    // above the grid) puts them back where they were seen, then their exit starts
+    // PERF: every box is read before any animation starts, the writes after: a read after an el.animate() forced a style
+    // recalc and a layout per animated card (35 in one task of Browse's search). Guard: probe-layout perf:listChange
     const now = contentAt(box), dx = snap.at.x - now.x, dy = snap.at.y - now.y;
+    const view = viewOf(scroller === "self" ? box : box.parentElement);
+    // the neighbours: from where they were seen to their new place (a glide still running from the change before is stopped
+    // first, so the rect below is its resting place and the new glide starts where the eye last saw it)
+    const moved: [HTMLElement, Rect, Rect][] = [], joining: HTMLElement[] = [];
+    if (view) {
+      const seen: [HTMLElement, Rect][] = [];
+      for (const [el, was] of snap.els) {
+        if (el.parentElement !== box || el.dataset.leaving != null) continue;
+        glides.get(el)?.cancel();
+        seen.push([el, was]);
+      }
+      for (const [el, was] of seen) moved.push([el, was, rectOf(el)]);
+      // the joining cards: on screen now and not seen before (new, or come from far off screen)
+      for (const el of box.children as HTMLCollectionOf<HTMLElement>)
+        if (el.dataset.key != null && !snap.els.has(el) && el.dataset.leaving == null && within(rectOf(el), view, NEAR)) joining.push(el);
+    }
+    // the leaving cards: a box that moved under them since (the list's scroll reset to its top, a note that appeared above the
+    // grid) puts them back where they were seen, then their exit starts
     for (const L of started) {
       const el = L.el!;
       if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) { el.style.left = `${L.pin.l + dx}px`; el.style.top = `${L.pin.t + dy}px`; }
@@ -205,19 +228,10 @@ class Presence<T> {
         ? el.animate([{ opacity: 1, scale: "1" }, { opacity: 0, scale: `${LEAVE_SCALE}` }], { duration: LEAVE_MS, easing: EASE_LEAVE, fill: "forwards" })
         : el.animate([{ opacity: 1 }, { opacity: 0 }], { duration: FADE_MS, easing: "linear", fill: "forwards" });
     }
-    const view = viewOf(scroller === "self" ? box : box.parentElement);
     if (!view) return;
-    // the neighbours: from where they were seen to their new place (a glide still running from the change before is stopped
-    // first, so the rect below is its resting place and the new glide starts where the eye last saw it)
-    const moved: [HTMLElement, Rect][] = [];
-    for (const [el, was] of snap.els) {
-      if (el.parentElement !== box || el.dataset.leaving != null) continue;
-      glides.get(el)?.cancel();
-      moved.push([el, was]);
-    }
     const { e, ms } = softSpringCss();
-    if (on) for (const [el, was] of moved) {
-      const r = rectOf(el), dx = was.cx - r.cx, dy = was.cy - r.cy;
+    if (on) for (const [el, was, r] of moved) {
+      const dx = was.cx - r.cx, dy = was.cy - r.cy;
       if ((Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) || !(within(was, view, NEAR) || within(r, view, NEAR))) continue;
       glides.set(el, el.animate([{ translate: `${dx}px ${dy}px` }, { translate: "0px 0px" }], { duration: ms, easing: e }));
     }
@@ -225,10 +239,8 @@ class Presence<T> {
       el.animate(on ? [{ opacity: op, scale: sc }, { opacity: 1, scale: "1" }] : [{ opacity: op }, { opacity: 1 }],
         { duration: on ? LEAVE_MS : FADE_MS, easing: on ? EASE_JOIN : "linear" });
     }
-    // the joining cards: on screen now and not seen before (new, or come from far off screen)
     let i = 0;
-    for (const el of box.children as HTMLCollectionOf<HTMLElement>) {
-      if (el.dataset.key == null || snap.els.has(el) || el.dataset.leaving != null || !within(rectOf(el), view, NEAR)) continue;
+    for (const el of joining) {
       if (on) el.animate([{ opacity: 0, scale: `${LEAVE_SCALE}` }, { opacity: 1, scale: "1" }],
         { duration: LEAVE_MS, easing: EASE_JOIN, delay: Math.min(i++ * JOIN_GAP, JOIN_MAX_DELAY), fill: "backwards" });
       else el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: FADE_MS, easing: "linear" });
