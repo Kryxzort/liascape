@@ -6,7 +6,7 @@ import { DownloadStep } from "./DownloadStep";
 import { actionBlocked, isWorkshopItem, subscribeIsDownload } from "./subscribeMode";
 import { TypeIcon } from "./TypeIcon";
 import { useNearScreen } from "./nearScreen";
-import { useOnScreen } from "./autoplay";
+import { useSeenOnce } from "./autoplay";
 
 // USER-RULED: Browse card mirrors the Library card — the card IS the thumbnail with a 2-line centered
 // title overlay. Interactions (docs/decisions.md § "Left click does the tab's main action, right click opens the item
@@ -42,15 +42,15 @@ export const Card = memo(function Card({
   // dropped (its src removed aborts the request, as at unmount below): the stills far below the screen, and those of cards a
   // fast scroll only passed, held the media origin's connections ahead of the cards on screen. A still that is in stays.
   // Guard: matrix browse:nearStills
-  const near = useNearScreen(stillRef, ".br-scroll");
+  // (once the still is in, where the card is changes nothing: it stops watching, so a scroll doesn't render it again.
+  // Guard: probe-layout perf:browseCards)
+  const near = useNearScreen(stillRef, ".br-scroll", !stillIn);
   const askStill = near || stillIn;
   useEffect(() => { const i = stillRef.current; if (askStill && i?.getAttribute("src") && i.complete) setStillIn(true); }, [askStill]);
   // keep the gif mounted once activated → re-hover never restarts it (just unhides the live frame). PERF: and only once its
   // card is on screen: every gif of a card whose still came in, asked at once, queued ahead of the stills on screen.
-  // Guard: matrix browse:nearStills
-  const [mounted, setMounted] = useState(false);
-  const seen = useOnScreen(stillRef, active && stillIn && !mounted);
-  useEffect(() => { if (seen) setMounted(true); }, [seen]);
+  // Guard: matrix browse:nearStills; one render when it mounts: probe-layout perf:browseCards
+  const mounted = useSeenOnce(stillRef, active && stillIn);
   // A remote workshop preview's STATIC thumbnail is the
   // gif's frame-0, which is often pure black (fade-in loops). So a gif not playing / the gif's loop-gap
   // showed black. For remote animated items use /still (first non-black/white frame); local items

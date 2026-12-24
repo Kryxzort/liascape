@@ -20,17 +20,18 @@ function observerFor(root: Element): IntersectionObserver {
 }
 
 // true while `ref`'s element is within NEAR of the view of its closest `scroller` ancestor (no such ancestor: always true,
-// the browser's own lazy loading decides)
-export function useNearScreen(ref: RefObject<Element | null>, scroller: string): boolean {
+// the browser's own lazy loading decides). `watch` false stops watching and keeps the last answer: PERF: a Browse card whose
+// still is in has nothing left to do with it, and every change would re-render the card. Guard: probe-layout perf:browseCards
+export function useNearScreen(ref: RefObject<Element | null>, scroller: string, watch = true): boolean {
   const [near, setNear] = useState(false);
   useEffect(() => {
     const el = ref.current, root = el?.closest(scroller);
-    if (!el) return;
+    if (!el || !watch) return;
     if (!root) { setNear(true); return; }
     const io = observerFor(root);
     watchers.set(el, setNear);
     io.observe(el);
     return () => { watchers.delete(el); io.unobserve(el); };
-  }, [ref, scroller]);
+  }, [ref, scroller, watch]);
   return near;
 }

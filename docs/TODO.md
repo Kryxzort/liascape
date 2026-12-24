@@ -100,8 +100,12 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
          dev, its own evaluations 0.08–0.2 s: `mainThreadMs.benchEval`): the next page's scroll
          (`scrollFrameMs`) has p95 frame gaps of 32–42 ms at 144 Hz (150–200 frames missed) and 130–200 ms on the
          typical profile (300–700 missed), 56–81 tasks over budget a run at 144 Hz; Layerize and commit 0.7–1.0 s,
-         script 0.9–1.2 s (React's renders among it), the IntersectionObservers 0.26–0.38 s. Cut the next largest,
-         three runs a side.
+         script 0.9–1.2 s (React's renders among it), the IntersectionObservers 0.26–0.38 s. Of the script, React
+         rendering a list change (a search's answer, its way back, a page appended) is 0.13–0.14 s in 4 tasks (0.35–0.58 s
+         on the typical profile, its longest task 260–400 ms): every card of the new list mounts at once, those far below
+         the view too, and the dev build's `jsxDEV` is about a fifth of it. The cards' own renders after it (a still asked
+         for and in, a gif mounted) are 0.09–0.15 s in 50–76 tasks (0.58–0.97 s typical). The card hover glow's fade is
+         its own item. Cut the next largest, three runs a side and both profiles.
        - The bench's first step waits out its 60 s when Browse comes back showing the list it kept (no page-1 read: every
          typical-profile run here, after the high ones): let it count the kept list as the step's answer.
        Never more requests to steamcommunity.com than now (`SteamGate`). Guard: the bench's numbers before / after, a probe

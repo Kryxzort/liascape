@@ -96,6 +96,10 @@
 //   perf:gridScroll[:browse] the Library's (Browse's) grid scrolls on the compositor: its scroller is composited
 //                         (OverflowScrolling, Chromium's own reason) while a wheel notch glides it; prints the reasons, the
 //                         frames the glide moved and the grid's repaints
+//   perf:browseCards      a Browse card renders when what it shows changes, not at each report of where it is: on a stubbed
+//                         Workshop list (gif previews), a scroll down and back over cards whose stills are in renders none
+//                         of them (≤ BR_SCROLL_RENDERS_MAX), and a hover that mounts a card's gif renders it at most
+//                         BR_HOVER_RENDERS_MAX times (the hover, the gif); prints both counts
 //   perf:glideHold        while a fast wheel glide moves the Library (autoplaying previews, the pointer resting on a card) no
 //                         preview <video> mounts or drops and no card takes the pointer; a press stops the glide and reaches
 //                         nothing; once it slows every card on screen plays (components/fastScroll.ts)
@@ -232,6 +236,9 @@ const BR_FRAMES = 30;         // frames sampled after the return: none may move 
 const BR_TOL = 0.5;           // px: the offset and the anchor card's place come back exact (the layout's own resolution)
 const BR_MARGIN = 400;        // px: how near the view a placeholder asks for the next page (views/Browse.tsx rootMargin)
 const BR_THUMBS = [];
+let BR_GIF = null;            // a gif preview for the stub's items when asked (BR_STUB({ gif: true }))
+const BR_SCROLL_RENDERS_MAX = 0; // perf:browseCards: card renders while a scroll passes cards whose stills are in
+const BR_HOVER_RENDERS_MAX = 2;  // perf:browseCards: card renders for a hover that mounts its gif (the hover, the gif)
 function makeBrowseThumbs() {
   if (BR_THUMBS.length) return;
   const d = path.join(E.XDG_CACHE_HOME || path.join(OUT, ".cache"), "liascape", "br-thumbs"); fs.mkdirSync(d, { recursive: true });
@@ -241,10 +248,13 @@ function makeBrowseThumbs() {
       "-frames:v", "1", f], { timeout: 30000 });
     BR_THUMBS.push(f);
   });
+  BR_GIF = path.join(path.dirname(BR_THUMBS[0]), "a.gif");
+  require("child_process").execFileSync("ffmpeg", ["-nostdin", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "gradients=size=480x270:c0=0x4c4f9a:c1=0x101018:speed=0.05",
+    "-frames:v", "6", BR_GIF], { timeout: 30000 });
 }
 // The page's POST /browse for a Workshop source (it carries `filter`) answered here: BR_PER_PAGE items per page, distinct per
 // search + filter (their titles carry both); every /browse request (any source) recorded in window.__br; /detail answered for the item sidebar.
-const BR_STUB = () => `(() => { window.__br = []; const thumbs = ${JSON.stringify(BR_THUMBS)};
+const BR_STUB = (o = {}) => `(() => { window.__br = []; const thumbs = ${JSON.stringify(BR_THUMBS)}, gif = ${JSON.stringify(o.gif ? BR_GIF : null)};
   const f = window.fetch; window.fetch = (u, o) => { const p = String(u).replace(/^https?:\\/\\/[^/]+/, "").split("?")[0];
     const ok = (b) => Promise.resolve(new Response(JSON.stringify(b), { status: 200, headers: { "Content-Type": "application/json" } }));
     if (p === "/browse" && (o?.method || "GET") === "POST") { const b = JSON.parse(o.body);
@@ -252,7 +262,7 @@ const BR_STUB = () => `(() => { window.__br = []; const thumbs = ${JSON.stringif
       const salt = (b.query ?? "") + "~" + b.filter.include.join(",");
       if (b.page > ${BR_PAGES}) return ok([]);
       return ok(Array.from({ length: ${BR_PER_PAGE} }, (_, i) => { const n = (b.page - 1) * ${BR_PER_PAGE} + i, id = String(7000000 + salt.length * 1000 + n);
-        return { title: salt + " " + n, thumbnailUrl: thumbs[n % thumbs.length], animatedThumbnailUrl: null,
+        return { title: salt + " " + n, thumbnailUrl: thumbs[n % thumbs.length], animatedThumbnailUrl: gif,
           pageUrl: "https://steamcommunity.com/sharedfiles/filedetails/?id=" + salt.length + "0" + n + "&s=" + encodeURIComponent(salt),
           resolution: "1920 x 1080", isScene: false, workshopId: id, addedAt: null, description: "probe", authorName: "probe",
           fileSizeBytes: 1000, subscriptions: n, favorites: n, views: n, tags: [] }; })); } }
@@ -1827,13 +1837,15 @@ app.whenReady().then(async () => {
     const notchRun = (sel) => wheelRun(sel, [NOTCH]);
     // Browse's grid needs a list to scroll: the matrix's web sources list nothing (an empty fixture), so the Browse cell lists
     // the stubbed paged Workshop source (BR_STUB, as tabs:browse does), its first page loaded, and puts the page back after
-    const browseStub = async (fn) => {
+    const browseStub = async (fn, o = {}) => {
       makeBrowseThumbs();
       const ws = ((await http("GET", "/sources")).json ?? []).find((s) => s.supportsTagFilter && s.available);
       if (!ws) return ["no available Workshop source (supportsTagFilter) in /sources — proved nothing"];
       const ls0 = await js(`({ src: localStorage.getItem("liascape.activeSource"), bf: localStorage.getItem("liascape.browseFilter") })`);
       const d = dbg(); await d.sendCommand("Page.enable");
-      const { identifier } = await d.sendCommand("Page.addScriptToEvaluateOnNewDocument", { source: BR_STUB() });
+      const { identifier } = await d.sendCommand("Page.addScriptToEvaluateOnNewDocument", { source: BR_STUB(o) });
+      // the React commit hook (perfSetup's, kept for the rest of the run once it ran), for a cell that counts renders
+      const rc = o.rc ? (await d.sendCommand("Page.addScriptToEvaluateOnNewDocument", { source: RC_HOOK })).identifier : null;
       const boot = async () => { await win.loadURL(withToken(U + "/"));
         for (let i = 0; i < 100; i++) { if (await js(`document.querySelectorAll('.tab').length`) >= 3) break; await sleep(100); }
         await js(PAGE); };
@@ -1845,6 +1857,7 @@ app.whenReady().then(async () => {
         return await fn();
       } finally {
         await d.sendCommand("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+        if (rc) await d.sendCommand("Page.removeScriptToEvaluateOnNewDocument", { identifier: rc });
         await js(`(() => { const r = (k, x) => x == null ? localStorage.removeItem(k) : localStorage.setItem(k, x);
           r("liascape.activeSource", ${JSON.stringify(ls0.src)}); r("liascape.browseFilter", ${JSON.stringify(ls0.bf)}); })()`);
         await boot(); await sleep(800);
@@ -2215,6 +2228,43 @@ app.whenReady().then(async () => {
         });
       });
     }
+
+    // A Browse card renders when what it shows changes: its still asked for (near the view), the still in, its gif mounted,
+    // a hover. Not at each report of where it is once that changes nothing: a card whose still is in stops watching the
+    // near band (components/nearScreen.ts), and a gif mounts in the one render its first sight on screen makes
+    // (components/autoplay.ts useSeenOnce). Each report is a React render of every card it names, in a task of its own.
+    await cell("perf:browseCards", () => browseStub(async () => {
+      const SC = `document.querySelector(".br-scroll")`;
+      const g = await js(`(() => { const s = ${SC}; return s ? { h: s.clientHeight, room: s.scrollHeight - s.clientHeight } : null; })()`);
+      if (!g) return ["no Browse grid"];
+      // every still asked for is in (loaded or failed): the cards near the view have nothing left to show
+      const settled = async () => { for (let i = 0; i < 100; i++) { if (await js(`[...${SC}.querySelectorAll(".card:not(.skel-card) img.thumb:not(.anim)")].every((i) => !i.getAttribute("src") || i.complete)`)) return true; await sleep(100); } return false; };
+      // one screen down (the top rows leave the near band, a screen and a half below enter it) and back
+      const pass = async () => { for (const y of [g.h, 0]) { await js(`${SC}.scrollTop = ${y}`); await sleep(400); await settled(); await sleep(300); } };
+      if (g.room < g.h) return [`the grid scrolls ${g.room} px, under a screen (${g.h}) — proved nothing`];
+      await settled(); await pass(); await pass(); // every card the pass reaches has its still in, and a page it asked for landed
+      const n0 = await js(`${SC}.querySelectorAll(".card:not(.skel-card)").length`);
+      await js(`window.__rcWho = {}`);
+      await pass();
+      const scrolled = await js(`window.__rcWho["div.card"] ?? 0`);
+      const n1 = await js(`${SC}.querySelectorAll(".card:not(.skel-card)").length`);
+      // a hover over a card whose still is in: "On hover" shows the gif (the default order), which mounts once it's on screen
+      const at = await js(`(() => { const s = ${SC}, b = s.getBoundingClientRect(); const c = [...s.querySelectorAll(".card:not(.skel-card)")].find((e) => { const r = e.getBoundingClientRect(); return r.top >= b.top && r.bottom <= b.bottom && !e.querySelector("img.anim"); });
+        if (!c) return null; const r = c.querySelector(".thumb-wrap").getBoundingClientRect(); return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2), key: c.dataset.key }; })()`);
+      if (!at) return ["no card on screen without its gif — proved nothing"];
+      await js(`window.__rcWho = {}`);
+      win.webContents.sendInputEvent({ type: "mouseMove", x: at.x, y: at.y }); await sleep(900);
+      const hovered = await js(`window.__rcWho["div.card"] ?? 0`);
+      const gif = await js(`!!document.querySelector(${JSON.stringify(`.br-scroll .card[data-key="${at.key}"] img.anim`)})`);
+      win.webContents.sendInputEvent({ type: "mouseMove", x: 2, y: 2 }); await sleep(300);
+      console.log(`        ${n0} cards: the scroll pass rendered ${scrolled}, the hover ${hovered}${gif ? " (its gif mounted)" : ""}`);
+      const v = [];
+      if (n1 !== n0) v.push(`the list changed during the measured pass (${n0} → ${n1} cards) — proved nothing`);
+      if (!gif) v.push("the hover mounted no gif — proved nothing");
+      if (scrolled > BR_SCROLL_RENDERS_MAX) v.push(`a scroll over cards whose stills are in rendered them ${scrolled}× (≤ ${BR_SCROLL_RENDERS_MAX})`);
+      if (hovered > BR_HOVER_RENDERS_MAX) v.push(`a hover that mounts a card's gif rendered it ${hovered}× (≤ ${BR_HOVER_RENDERS_MAX}: the hover, the gif)`);
+      return v;
+    }, { gif: true, rc: true }));
 
     // A fast wheel glide holds the Library's cards still (components/fastScroll.ts): while it moves the grid faster than about
     // a screen a second no preview <video> mounts or drops and no card takes the pointer resting over the grid, and a press

@@ -43,3 +43,17 @@ export function useOnScreen(ref: RefObject<Element | null>, want: boolean): bool
   }, [want, ref]);
   return want && visible;
 }
+
+// true from the first time `ref`'s element is on screen while `want` holds, and for good: a Browse card's gif mounts then and
+// stays (components/Card.tsx). PERF: one render, when it turns; nothing watches after it (useOnScreen and a mount flag would take
+// three: on screen, mounted, and the watch's reset). Guard: probe-layout perf:browseCards
+export function useSeenOnce(ref: RefObject<Element | null>, want: boolean): boolean {
+  const [seen, setSeen] = useState(false);
+  useEffect(() => {
+    const el = ref.current;
+    if (seen || !want || !el) return;
+    observe(el, (on) => { if (on) setSeen(true); });
+    return () => unobserve(el);
+  }, [seen, want, ref]);
+  return seen;
+}
