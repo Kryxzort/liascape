@@ -3372,6 +3372,51 @@ waitfor 20000 prog_has "$P2" && [ "$(oget "$P2.outputs")" = "outs:$S2" ] && ok "
   || bad "restore: progs $(ctl state | jq -c '[.programs[].id]') ($(tail -3 "$T/cli.log" | tr '\n' ' '))"
 backend_up backend-screens2.log
 post /apply "{\"path\":\"$A\"}" >/dev/null; waitfor $WAIT both_show "$A" || bad "after: /apply a on All → V2 $(basename "$(on_out VIRTUAL-2)")"
+echo "== screens: a saved playlist renamed and deleted"
+# Every bar saved as the playlist follows its rename, delete and Undo (Web/AppOps.cs BarsSavedAs), its running program's key
+# with it, and nothing on screen switches: V2 and a third screen (TV, by its serial) play Pair, All plays Solo; then All's bar
+# is saved as Pair too. The bars' files without a player: scripts/test-saved-playlists.sh § screens.
+ctl headless.add_output '{"name":"VIRTUAL-4","width":320,"height":180,"make":"Acme","model":"X1","description":"Acme X1 SN42 (VIRTUAL-4)"}' >/dev/null
+waitfor $WAIT eval '[ -n "$(sid_on VIRTUAL-4)" ]' || bad "precondition: a third screen"
+S3=$(sid_on VIRTUAL-4); P3=prog:$S3; S2=$(sid_on VIRTUAL-2); P2=prog:$S2
+STILL='{"overrideGlobalSettings":true,"switchWhenVideoEnds":false,"intervalSeconds":600}'   # no switch of its own meanwhile
+pl_named() {  # $1 = paths JSON, $2 = the saved name, $3 = "all" or a screen's id: into its bar, then played
+  post /playlist/save "{\"name\":\"$2\",\"playlist\":{\"videoPaths\":$1,\"settings\":$STILL,\"name\":\"$2\"}}" >/dev/null
+  post "/playlist/state?screen=$3" "{\"videoPaths\":$1,\"settings\":$STILL,\"name\":\"$2\"}" >/dev/null
+  post /playlist/play "{\"paths\":$1,\"settings\":$STILL,\"screen\":\"$3\"}" >/dev/null
+}
+pl_named "[\"$A\",\"$D\"]" Solo all; waitfor $WAIT eval 'prog_has prog:main && settled' || bad "precondition: Solo on All"
+pl_named "[\"$Bc\",\"$C\"]" Pair "$S2"; pl_named "[\"$Bc\",\"$C\"]" Pair "$S3"
+keys() { echo "$(oget "$P2.key") $(oget "$P3.key") $(oget prog:main.key)"; }
+keys_are() { [ "$(keys)" = "$1" ]; }
+bars() { local t; for t in "$S2" "$S3" all; do curl -sf -m 5 "$U/playlist/state?screen=$t" | jq -r '.name // "" | if . == "" then "-" else . end'; done | paste -sd' '; }
+waitfor $WAIT eval 'keys_are "name:Pair name:Pair name:Solo" && [ "$(on_out VIRTUAL-2)" = "$Bc" ] && [ "$(on_out VIRTUAL-4)" = "$Bc" ] && settled' \
+  || bad "precondition: Pair on two screens, Solo on All: keys $(keys), V2 $(basename "$(on_out VIRTUAL-2)"), V4 $(basename "$(on_out VIRTUAL-4)")"
+switches() { echo "$(commits_of "$P2") $(commits_of "$P3") $(commits_of prog:main)"; }
+sw0=$(switches)
+follow() {  # $1 = what was done, $2 = the keys wanted, $3 = the bars' names wanted
+  waitfor 3000 keys_are "$2"; sleep 0.3
+  [ "$(keys)" = "$2" ] && [ "$(bars)" = "$3" ] && [ "$(switches)" = "$sw0" ] && ok "$1 → keys $2, bars $3, no switch" \
+    || bad "$1: keys $(keys) (want $2), bars $(bars) (want $3), switches $(switches) (were $sw0)"
+}
+post /playlist/rename '{"name":"Pair","newName":"Duo"}' >/dev/null
+follow "Pair renamed Duo: both its screens follow, All's Solo doesn't" "name:Duo name:Duo name:Solo" "Duo Duo Solo"
+post /playlist/delete '{"name":"Duo"}' >/dev/null
+follow "Duo deleted: both are unsaved playlists, each with its own key" "bar:$S2 bar:$S3 name:Solo" "- - Solo"
+post /library/undo '{}' >/dev/null
+follow "…its Undo names both again" "name:Duo name:Duo name:Solo" "Duo Duo Solo"
+# All's shared bar and a screen's own, saved as the same playlist (the third screen's as another one)
+post "/playlist/state?screen=$S3" '{"name":"Solo"}' >/dev/null; post /playlist/state '{"name":"Duo"}' >/dev/null
+waitfor 3000 keys_are "name:Duo name:Solo name:Duo" || bad "precondition: Duo on All and $S2: keys $(keys)"
+post /playlist/rename '{"name":"Duo","newName":"Pair"}' >/dev/null
+follow "Duo of All and one screen renamed Pair" "name:Pair name:Solo name:Pair" "Pair Solo Pair"
+post /playlist/delete '{"name":"Pair"}' >/dev/null
+follow "…deleted" "bar:$S2 name:Solo bar" "- Solo -"
+post /library/undo '{}' >/dev/null
+follow "…its Undo" "name:Pair name:Solo name:Pair" "Pair Solo Pair"
+for t in "$S2" "$S3" all; do post "/playlist/state?screen=$t" '{"name":null}' >/dev/null; done
+ctl headless.remove_output '{"name":"VIRTUAL-4"}' >/dev/null
+post /apply "{\"path\":\"$A\"}" >/dev/null; waitfor $WAIT both_show "$A" || bad "after: /apply a on All → V2 $(basename "$(on_out VIRTUAL-2)")"
 echo "== screens: per-screen settings live"
 # A screen of its own plays with its own volume, speed, frame-rate cap and fit (`override ?? screen ?? global`, the
 # resolver's one computation: Player/LiascapePlayerMedia.cs Desired), the sound rule silences what it shouldn't hear

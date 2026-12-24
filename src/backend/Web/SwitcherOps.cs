@@ -191,6 +191,8 @@ public static class SwitcherOps
         if (!File.Exists(path) && !Directory.Exists(path))
             return $"\"{Path.GetFileName(path.TrimEnd('/'))}\" isn't there any more: it was moved or deleted.";
         var bar = PlaylistService.LoadCurrentState();
+        // a playlist renamed since the list was read: its new name (PlaylistService.Resolve). Guard: scripts/test-saved-playlists.sh § switcher
+        if (!string.IsNullOrEmpty(playlist)) playlist = PlaylistService.Resolve(playlist) ?? playlist;
         if (!string.IsNullOrEmpty(playlist) && (playlist != bar?.Name || !bar.VideoPaths.Contains(path)))
             return AppOps.PlayNamedPlaylist(playlist, from: path);
         int at = bar?.VideoPaths.IndexOf(path) ?? -1;

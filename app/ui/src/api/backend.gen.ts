@@ -550,6 +550,13 @@ export interface ServerHostPlayReq {
   settings?: PlaylistSettings | null;
   screen?: string | null;
 }
+export interface ServerHostPlaylistDeletedAnswer {
+  name?: string;
+  undo?: ServerHostUndoDepthAnswer;
+}
+export interface ServerHostPlaylistRenamedAnswer {
+  name?: string;
+}
 export interface ServerHostPresetsOfReq {
   id?: string | null;
   filter?: WorkshopFilter | null;
@@ -561,6 +568,10 @@ export interface ServerHostPreviewReq {
   paths?: string[] | null;
   global?: boolean | null;
   screen?: string | null;
+}
+export interface ServerHostRenamePlaylistReq {
+  name?: string;
+  newName?: string;
 }
 export interface ServerHostSavePlaylistReq {
   name?: string;

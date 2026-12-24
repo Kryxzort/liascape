@@ -20,10 +20,13 @@ public static class AppOps
     // trash (Helpers/HiddenItems.cs: the scope and the keys it newly hid, with their titles; the other fields empty): the same
     // Undo brings the cards back, as it does a removal. Guard: scripts/test-hidden.sh § undo
     private sealed record HideUndo(string Scope, List<(string Key, string? Title)> Keys);
+    // `Playlist`: a saved playlist's delete (its name, the trash file that keeps it, the bars that were saved as it: "all"
+    // and / or screens' ids). Guard: scripts/test-saved-playlists.sh § delete, § screens
+    private sealed record PlaylistUndo(string Name, string KeptFile, IReadOnlyList<string> Bars);
     // `FromScreens`: each screen's own bar's removals (its id → the paths and where they were). `Tried`: an Undo of it left
     // these items in the trash (StepLeft)
     private sealed record UndoBatch(string BatchDir, List<LibraryItem> Items, List<(string Path, int Index)> FromPlaylist, HideUndo? Hidden = null,
-        Dictionary<string, List<(string Path, int Index)>>? FromScreens = null, bool Tried = false);
+        Dictionary<string, List<(string Path, int Index)>>? FromScreens = null, PlaylistUndo? Playlist = null, bool Tried = false);
     private static readonly List<UndoBatch> _undo = new();
     private static readonly object _undoLock = new();
     // grows with every change of the stack, so a page tells which of two counts is the newer whatever order they arrive in
@@ -444,6 +447,8 @@ public static class AppOps
     // `from`: the item it plays from (the quick switcher's Enter on a saved playlist's card), else its own start.
     public static string? PlayNamedPlaylist(string name, string? from = null)
     {
+        // a name from a list read before a rename (the switcher's, the tray's menu) plays the playlist under its new one
+        name = PlaylistService.Resolve(name) ?? name;
         if (!PlaylistService.ListNames().Contains(name) || PlaylistService.Load(name) is not { } p) return $"no playlist named \"{name}\"";
         int at = from == null ? -1 : p.VideoPaths.IndexOf(from);
         if (from != null && at < 0) return $"\"{System.IO.Path.GetFileName(from.TrimEnd('/'))}\" isn't in the playlist \"{name}\" any more.";
@@ -468,6 +473,50 @@ public static class AppOps
         SavePlaylistState(prev ?? new CustomPlaylist());
         EventBus.Broadcast("playlist-changed", new { client = (string?)null });
         return why;
+    }
+
+    // ---- a saved playlist's delete and rename (the Load playlist dialog) ----
+    // Delete: into the library's trash, one step on the Undo stack (the top bar's Undo, as a Library delete). Every playlist
+    // bar saved as it (All's, each screen's own) becomes an unsaved playlist (no name: a restore and the rotation's resume key
+    // follow it), its items and what plays untouched; every page re-reads the bar, the tray its menu. → the stored name, null
+    // when none is saved under it. Guard: scripts/test-saved-playlists.sh § delete, § bar, § screens; adapter IT § "screens: a
+    // saved playlist renamed and deleted"; matrix plDelete
+    public static string? DeletePlaylist(string name)
+    {
+        var dir = Path.Combine(LibraryService.TrashPath, "pl-" + Guid.NewGuid().ToString("N")[..8]);
+        if (PlaylistService.Trash(name, dir) is not { } t) return null;
+        var bars = BarsSavedAs(t.Name);
+        lock (_undoLock) { _undo.Add(new UndoBatch(dir, [], [], Playlist: new PlaylistUndo(t.Name, t.File, bars))); _undoVersion++; }
+        foreach (var target in bars) RenameBar(target, null);
+        EventBus.Broadcast("tray-changed", new { });
+        return t.Name;
+    }
+
+    // Rename: refused when another playlist has the new name (both untouched); every playlist bar saved as it follows (its
+    // name, so the tray, a restore and a running rotation's key name it, the rotation playing on). Guard:
+    // scripts/test-saved-playlists.sh § rename, § bar, § screens; adapter IT as above; matrix plRename
+    public static PlaylistService.RenameOutcome RenamePlaylist(string name, string newName, out string stored)
+    {
+        var r = PlaylistService.Rename(name, newName, out stored);
+        if (r != PlaylistService.RenameOutcome.Renamed) return r;
+        foreach (var target in BarsSavedAs(name)) RenameBar(target, stored);
+        EventBus.Broadcast("tray-changed", new { });
+        return r;
+    }
+
+    // the bars saved as the playlist `name`: "all" and / or the ids of the screens whose own bar is (one unplugged or back on
+    // All too: its bar is there for its next play)
+    private static List<string> BarsSavedAs(string name) =>
+        ScreensService.Load().Screens.Select(s => s.Id).Prepend("all")
+            .Where(target => PlaylistService.SameSaved(PlaylistService.LoadState(target)?.Name, name)).ToList();
+
+    // `target`'s bar under another name (null: unsaved), live (its running rotation takes the key), and every page re-reads it.
+    // The bar is read here, so an edit of it saved meanwhile stays.
+    private static void RenameBar(string target, string? name)
+    {
+        if (PlaylistService.LoadState(target) is not { } bar || bar.Name == name) return;
+        SavePlaylistState(new CustomPlaylist { VideoPaths = bar.VideoPaths, Settings = bar.Settings, Name = name }, target);
+        EventBus.Broadcast("playlist-changed", new { client = (string?)null, screen = target });
     }
 
     // A single wallpaper, as /apply plays it (the CLI's `liascape apply <path>`): null = it plays, else why not
@@ -813,7 +862,7 @@ public static class AppOps
         EventBus.Broadcast("wallpaper-changed", new { path = (string?)null });
     }
 
-    // Kind: "trash" (items back in the library) or "hide" (cards shown again). Count, Title and Paths: what came back; Failed:
+    // Kind: "trash" (items back in the library), "hide" (cards shown again) or "playlist" (a saved playlist back, `Title` its name). Count, Title and Paths: what came back; Failed:
     // the items still in the trash, which another Undo tries again (`NameTaken`: another item has their name in the library, so
     // it can only work once that one is gone). Ok false: nothing came back.
     public record UndoResult(bool Ok, int Count, string? Title, string? Message = null, string Kind = "trash", IReadOnlyList<string>? Paths = null, List<(LibraryItem Item, bool NameTaken)>? Failed = null);
@@ -848,7 +897,8 @@ public static class AppOps
     public static UndoResult Undo()
     {
         UndoBatch? batch;
-        WorkshopUnsubQueue.Withdrawal w;
+        WorkshopUnsubQueue.Withdrawal w = default!;
+        string? backAs = null;
         lock (_undoLock)
         {
             if (_undo.Count == 0) return new(false, 0, null);
@@ -861,8 +911,20 @@ public static class AppOps
                 EventBus.Broadcast("hidden-changed", s);
                 return new(true, h.Keys.Count, h.Keys[0].Title, Kind: "hide");
             }
-            w = WorkshopUnsubQueue.Withdraw(batch.Items.Select(i => i.WorkshopId).OfType<string>());
-            if (w.Sending.Count > 0)
+            if (batch.Playlist is { } pu)
+            {
+                // the step goes only once the playlist is back: one that failed (the disk) stays for the next Undo, unless its
+                // file is gone from the trash (it would block every step under it)
+                try { backAs = PlaylistService.Restore(pu.KeptFile, pu.Name); }
+                catch (Exception e)
+                {
+                    if (!File.Exists(pu.KeptFile)) { _undo.RemoveAt(_undo.Count - 1); _undoVersion++; }
+                    return new(false, 0, null, $"Couldn't bring back the playlist \"{pu.Name}\": {e.Message}", "playlist");
+                }
+                _undo.RemoveAt(_undo.Count - 1); _undoVersion++;
+            }
+            else w = WorkshopUnsubQueue.Withdraw(batch.Items.Select(i => i.WorkshopId).OfType<string>());
+            if (backAs == null && w.Sending.Count > 0)
             {
                 var title = batch.Items.FirstOrDefault(i => i.WorkshopId == w.Sending[0])?.Title;
                 Console.WriteLine($"workshop: undo of {string.Join(", ", w.Sending)}: too late, its unsubscribe is out — nothing changed");
@@ -870,7 +932,16 @@ public static class AppOps
                     ? $"Too late to undo: Steam is unsubscribing {title} right now. Undo again in a moment to get it back and subscribe it again."
                     : "Too late to undo: Steam is unsubscribing them right now. Undo again in a moment to get them back and subscribe them again.");
             }
-            _undo.RemoveAt(_undo.Count - 1); _undoVersion++;
+            if (backAs == null) { _undo.RemoveAt(_undo.Count - 1); _undoVersion++; }
+        }
+        if (backAs != null)
+        {
+            LibraryService.PurgeBatch(batch.BatchDir); // empty now
+            // each bar that was saved as it is that playlist again, while it is still unsaved (another load since keeps its own)
+            foreach (var target in batch.Playlist!.Bars)
+                if (string.IsNullOrWhiteSpace(PlaylistService.LoadState(target)?.Name)) RenameBar(target, backAs);
+            EventBus.Broadcast("tray-changed", new { });
+            return new(true, 1, backAs, Kind: "playlist");
         }
         var (back, left, taken) = RestoreUndo(batch, w.Unsubscribed);
         if (back.Count == 0 && left.Count == 0)

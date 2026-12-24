@@ -197,6 +197,9 @@ for f in $FILES; do
     # the segmented control: the playlist modal's order / start switches, the sidebar's preview strip (the level picker is in App.tsx)
     app/ui/src/components/Segmented.tsx)
       add "$PL|plStart|$MODAL|sceneProp|appear" "$f (+ --probe probe-layout.js seg:, probe-sidebar.js look:strip, probe-expert.js)"; runs probe-layout.js seg:; runs probe-sidebar.js look:strip; runs probe-expert.js 'Standard|each level|a changed setting' ;;
+    # the playlist bar's Save / Load dialogs: a saved playlist saved, loaded, renamed, deleted
+    app/ui/src/components/LoadPlaylistModal.tsx|app/ui/src/components/SavePlaylistModal.tsx)
+      add "plSave|plLoad|plRename|plDelete" "$f (+ --probe probe-plbar.js dialog:; bash scripts/test-saved-playlists.sh)"; runs probe-plbar.js 'dialog:' ;;
     app/ui/src/components/Playlist*|app/ui/src/components/PlaylistToggle.tsx) add "$PL|plStart|plTr|travel:|global:sceneTiming|playlist:sceneTiming" "$f" ;;
     # the health warning icon (Settings rows + the playlist modal's Transitions field): drawn only — the modal cells must still open
     app/ui/src/components/FeatureWarn.tsx) add "plTr|plStart|$NUM" "$f" ;;
@@ -218,6 +221,7 @@ for f in $FILES; do
     # cards leaving and joining the Library / Browse grids and the playlist bar (hooks/usePresence.ts)
     app/ui/src/hooks/usePresence.ts) add "$CARD|$PL|browse:" "$f (+ --probe probe-presence.js; probe-plbar.js; probe-layout.js tabs:keep, tabs:browse, perf:tabs)"; runs probe-presence.js 'lib:trash|bar:remove|browse:filter'; runs probe-plbar.js bar:leave; runs probe-layout.js 'tabs:keep|tabs:browse' ;;
     # the hidden cards: their file has its own script, the menu, Hide / Undo / Unhide and the Hidden row their probe
+    scripts/test-saved-playlists.sh) echo "  $f → nothing (its own script — run it)" >&2 ;;
     src/backend/Helpers/HiddenItems.cs|scripts/test-hidden.sh) echo "  $f → nothing in the matrix (bash scripts/test-hidden.sh; --probe probe-hidden.js)" >&2; runs probe-hidden.js ;;
     # the shell itself: no matrix cell loads main.js; probe-recover.js runs it as a child per cell
     app/shell/main.js|app/shell/renderer-recovery.js) echo "  $f → nothing in the matrix (--probe probe-recover.js; the page's flags: --probe probe-intro.js)" >&2; runs probe-recover.js; runs probe-intro.js 'intro:absent|intro:plays|intro:once' ;;

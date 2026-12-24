@@ -422,8 +422,9 @@ export const api = {
   // API: ok false + `message` = too late (a Delete from source's unsubscribe is reaching Steam right now): nothing changed and
   // the batch stays, so Undo again once it's done brings it back and subscribes it again (AppOps.Undo)
   // `failed`: the items it couldn't put back; they are still in the trash and on the Undo stack. None came back → ok false
-  // `kind` "hide": the Undo showed a Hide's cards again (nothing came back into the library)
-  undo: () => jpost<{ ok: boolean; count: number; title: string | null; message?: string | null; kind?: "trash" | "hide"; paths?: string[]; failed?: { videoPath: string; title: string; nameTaken?: boolean }[]; undo: UndoDepth }>("/library/undo"),
+  // `kind` "hide": the Undo showed a Hide's cards again (nothing came back into the library); "playlist": a saved playlist's
+  // delete undone, `title` the name it is back under (a free one when its own was saved again since)
+  undo: () => jpost<{ ok: boolean; count: number; title: string | null; message?: string | null; kind?: "trash" | "hide" | "playlist"; paths?: string[]; failed?: { videoPath: string; title: string; nameTaken?: boolean }[]; undo: UndoDepth }>("/library/undo"),
   undoDepth: () => jget<UndoDepth>("/library/undo-depth"),
   // API: the cards hidden from a grid (Helpers/HiddenItems.cs): `hide` goes on the Undo stack, `unhide` doesn't; both answer
   // the whole state (WS `hidden-changed` carries it too)
@@ -449,6 +450,11 @@ export const api = {
   playlistNames: () => jget<string[]>("/playlist/names"),
   savePlaylist: (name: string, playlist: CustomPlaylist) => jpost("/playlist/save", { name, playlist } satisfies B.ServerHostSavePlaylistReq),
   loadPlaylist: (name: string) => jpost<CustomPlaylist | null>("/playlist/load", { name } satisfies B.ServerHostNameReq),
+  // API: a saved playlist into the trash (one Undo step) / under another name (409 {error}: another playlist has it); both
+  // answer the name it is (was) saved under. Every bar saved as it follows, each screen's own too (AppOps)
+  deletePlaylist: (name: string) => jpost<{ name: string; undo: UndoDepth }>("/playlist/delete", { name } satisfies B.ServerHostNameReq),
+  renamePlaylist: (name: string, newName: string) =>
+    jpost<{ name: string }>("/playlist/rename", { name, newName } satisfies B.ServerHostRenamePlaylistReq),
   playPlaylist: (paths: string[], settings: PlaylistSettings) =>
     jpost<{ message: string }>("/playlist/play", { paths, settings } satisfies B.ServerHostPlayReq),
   playFrom: (paths: string[], startIndex: number, settings: PlaylistSettings) =>

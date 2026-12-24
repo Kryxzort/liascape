@@ -16,10 +16,16 @@
 //   bar:playCold     Play while the player isn't running (the backend starts it again): the bar shows the playlist's item
 //                    when it plays, and "Starting" holds until then, never ending on the restarted player's word about
 //                    what it brought back
+//   dialog:elsewhere a rename refused after the dialog was closed and Settings opened says why there
 //   text:count:<m>   the bar's count (components/EaseNumber.tsx) changes in place, never pops: a step of one rolls (the old number
 //                    leaves upwards, the new rises in, in-between opacities; motion off: only a cross-fade, nothing moves), a
 //                    jump of four counts through the numbers between without passing either end and the text is only ever the
 //                    true number (motion on, motion off, prefers-reduced-motion); picture plbar-text-count-on.png
+//   dialog:rename:<on|off>  Load Playlist's rename, by keys and pointer: the name turns into a field in place (a fade), a taken name
+//                    is refused with why and the edit stays, Escape leaves it, Enter saves; the renamed row glides to its place
+//                    (motion off: takes it at once); pictures with glow off and the live wallpaper behind the page too
+//   dialog:delete:<on|off>  its delete: every row's rename and delete are shown, in their row, and take the pointer; the row fades out, the ones below close the gap (motion off: at once), the dialog keeps its
+//                    size; the last one gone, the empty words fade in; the top bar's Undo brings each back
 // The dock cells (bar:gap … bar:sweepCost, bar:shape) run at Thumbnail shape Square, then again as `<cell>:wide` at
 // Widescreen; their magnification thresholds are fractions of the item's measured full magnification.
 // Real input events (webContents.sendInputEvent), not synthetic DOM events: :hover and the wheel listener see them as a user's.
@@ -605,6 +611,135 @@ app.whenReady().then(async () => {
         return v;
       } finally { await post("/stop"); }
     });
+    // Load Playlist's rows: rename in place and delete (components/LoadPlaylistModal.tsx)
+    const key = (k) => { for (const type of ["keyDown", "keyUp"]) win.webContents.sendInputEvent({ type, keyCode: k }); };
+    const named = () => page(`return [...document.querySelectorAll(".pl-row:not([data-leaving])")].map((e) => e.dataset.name);`);
+    const rowOf = (n) => `.pl-row[data-name="${n}"]`;
+    const clickOn = async (sel) => { const r = await page(`const r = document.querySelector(${JSON.stringify(sel)})?.getBoundingClientRect(); return r ? [r.x + r.width / 2, r.y + r.height / 2] : null;`);
+      if (!r) throw new Error(`not found: ${sel}`);
+      move(r[0], r[1]); for (const type of ["mouseDown", "mouseUp"]) win.webContents.sendInputEvent({ type, x: Math.round(r[0]), y: Math.round(r[1]), button: "left", clickCount: 1 }); };
+    const during = async (sels, act, ms = 900, shotAs = null) => { const p = page(`return await ${SAMPLE(sels, ms)}`); await sleep(120); await act(); if (shotAs) { await sleep(90); await shot(shotAs); } return p; };
+    // a glide: in-between places on the way from the first to the last; `jump`: none (motion off)
+    const travel = (what, fr, motion) => { const ys = fr.filter((f) => f[1] != null).map((f) => f[3]), a = ys[0], b = ys.at(-1);
+      if (ys.length < 5 || Math.abs(a - b) < 10) return [`${what} never moved (${a} → ${b}) — proved nothing`];
+      const mid = new Set(ys.filter((y) => y > Math.min(a, b) + 1 && y < Math.max(a, b) - 1)).size;
+      return motion ? (mid >= 3 ? [] : [`${what} jumped ${a} → ${b} (${mid} in-between places)`]) : mid ? [`motion off: ${what} glided (${mid} in-between places)`] : []; };
+    const openLoad = async (motion, names, more = {}) => {
+      for (const n of (await http("GET", "/playlist/names")).json ?? []) await post("/playlist/delete", { name: n });
+      for (const n of names) await post("/playlist/save", { name: n, playlist: { videoPaths: K.slice(0, 2), settings: PS(), name: n } });
+      await setSettings({ morphs: motion, glows: true, liveWallpaperBehindAllTabs: false, ...more });
+      await reload();
+      for (let i = 0; i < 50 && (await js(`document.documentElement.classList.contains("no-motion")`)) === motion; i++) await sleep(100);
+      await page(`document.querySelector('.playlist-bar-head [title="Load playlist"]').click();`); await sleep(900);
+      const got = await named(); if (got.join() !== names.join()) throw new Error(`the dialog lists ${got}, want ${names}`);
+    };
+    // what's wrong with the rows' buttons of these labels ("Rename", "Delete": "<label> <name>"; else the label itself): each
+    // one shown (its opacity up the tree), whole inside its own row, right of the name and of the one before it, and what a
+    // pointer at its middle hits (a click at the box of a hidden or covered button would pass without it)
+    const buttonsShown = (rows, labels) => page(`const v = [];
+      for (const n of ${JSON.stringify(rows)}) { const row = document.querySelector('.pl-row[data-name="' + n + '"]'); if (!row) { v.push("no row " + n); continue; }
+        const R = row.getBoundingClientRect(); let from = row.querySelector(".pl-name").getBoundingClientRect().right;
+        for (const l of ${JSON.stringify(labels)}) { const what = n + "'s " + l + " button";
+          const b = row.querySelector('[aria-label="' + (/^(Rename|Delete)$/.test(l) ? l + " " + n : l) + '"]'); if (!b) { v.push("no " + what); continue; }
+          let op = 1; for (let x = b; x; x = x.parentElement) op *= +getComputedStyle(x).opacity;
+          const r = b.getBoundingClientRect(), hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2), at = [r.x, r.y, r.right, r.bottom].map(Math.round).join();
+          if (op < 0.95 || getComputedStyle(b).visibility !== "visible") v.push(what + " can't be seen (opacity " + op + ")");
+          if (!r.width || r.top < R.top - 0.5 || r.bottom > R.bottom + 0.5 || r.left < from - 0.5 || r.right > R.right + 0.5) v.push(what + " isn't in its place in the row (" + at + ", the row " + [R.x, R.y, R.right, R.bottom].map(Math.round).join() + ")");
+          if (!b.contains(hit)) v.push("a pointer on " + what + " hits " + (hit?.className?.baseVal ?? hit?.className ?? hit));
+          from = r.right; } }
+      return v;`);
+    const size = () => page(`const r = document.querySelector(".pl-modal").getBoundingClientRect(); return [r.x, r.y, r.width, r.height].map((x) => +x.toFixed(1)).join();`);
+    // refused once the dialog is closed and another tab is open: said there, under the screen carousel (store sayRefused)
+    await cell("dialog:elsewhere", async () => {
+      const v = [];
+      try {
+        await openLoad(true, ["Autumn", "Night"]);
+        await page(`const f = window.fetch.bind(window); window.__asked = false;
+          window.fetch = async (u, o) => { if (!String(u).split("?")[0].endsWith("/playlist/rename")) return f(u, o);
+            window.__asked = true; await new Promise((go) => { window.__answer = go; }); return f(u, o); };`);
+        await clickOn('.pl-modal [aria-label="Rename Autumn"]'); await sleep(400);
+        await win.webContents.insertText("Night"); await sleep(100); key("Enter");
+        if (await until(() => js("window.__asked"), 3000) === null) return ["the rename was never sent — proved nothing"];
+        await js(`[...document.querySelectorAll(".pl-modal button")].find((b) => b.textContent === "Cancel").click()`); await sleep(700);
+        await js(`[...document.querySelectorAll(".topbar .tab")].find((b) => b.textContent.trim() === "Settings").click()`); await sleep(600);
+        await js("window.__answer()");
+        const said = () => js(`document.querySelector('.topbar > [data-notice="screens"]')?.textContent ?? null`);
+        if (await until(said, 3000) === null) v.push("nothing on Settings says the rename was refused");
+        else if (!/Another playlist is called "Night"/.test(await said())) v.push(`Settings says ${JSON.stringify(await said())}`);
+        return v;
+      } finally { await reload(); }
+    });
+    for (const mode of ["on", "off"]) {
+      const motion = mode === "on", NAMES = ["Autumn", "Night", "Ocean", "Winter"];
+      await cell(`dialog:rename:${mode}`, async () => {
+        const v = [];
+        try {
+          await openLoad(motion, NAMES);
+          const box0 = await size();
+          const f = await during({ field: ".pl-rename", acts: `${rowOf("Autumn")} [aria-label="Save the name"]` }, () => clickOn('.pl-modal [aria-label="Rename Autumn"]'));
+          v.push(...judge("the name's field", f.field, { appear: true }), ...judge("its save button", f.acts, { appear: true }));
+          const at = await page(`const a = document.activeElement; return [a?.matches(".pl-rename input") ? a.value.slice(a.selectionStart, a.selectionEnd) : null,
+            document.querySelector(".pl-rename").getBoundingClientRect().x - document.querySelector(".pl-row .pl-name").getBoundingClientRect().x];`);
+          v.push(...await buttonsShown(["Autumn"], ["Save the name", "Keep the old name"]));
+          if (at[0] !== "Autumn") v.push(`the field isn't focused with its name selected (${JSON.stringify(at[0])})`);
+          if (Math.abs(at[1]) > 0.6) v.push(`the field isn't where the name was (${at[1]} px off)`);
+          await win.webContents.insertText("Night"); await sleep(100);
+          const no = await during({ note: ".pl-note" }, () => key("Enter"));
+          v.push(...judge("why it was refused", no.note, { appear: true }));
+          await shot(`dialog-refused-${mode}`);
+          const note = await page(`return [document.querySelector(".pl-note")?.textContent, document.querySelector(".pl-rename input")?.value, document.querySelector(".pl-note")?.scrollWidth <= document.querySelector(".pl-note")?.clientWidth];`);
+          if (note[0] !== "Another playlist has that name." || note[1] !== "Night" || !note[2]) v.push(`a taken name: ${JSON.stringify(note)}`);
+          if ((await named()).join() !== NAMES.join()) v.push(`a refused rename changed the list: ${await named()}`);
+          key("Escape"); await sleep(400);
+          if (await js(`!!document.querySelector(".pl-rename, .pl-note")`)) v.push("Escape left the edit open");
+          if (!(await js(`!!document.querySelector(".pl-modal")`))) v.push("Escape closed the dialog with the edit");
+          await clickOn(`${rowOf("Autumn")} .pl-name`); await sleep(200); // picked: it stays picked under its new name
+          await clickOn('.pl-modal [aria-label="Rename Autumn"]'); await sleep(400);
+          await win.webContents.insertText("Zen"); await sleep(100);
+          const g = await during({ row: '.pl-row[data-key="Autumn"]', night: rowOf("Night") }, () => key("Enter"), 1100, `dialog-rename-mid-${mode}`);
+          v.push(...travel("the renamed row", g.row, motion), ...travel("the row under it", g.night, motion));
+          if ((await named()).join() !== "Night,Ocean,Winter,Zen") v.push(`after the rename the dialog lists ${await named()}`);
+          const names = (await http("GET", "/playlist/names")).json; if (names.join() !== "Night,Ocean,Winter,Zen") v.push(`/playlist/names ${names}`);
+          if ((await page(`return document.querySelector(".pl-name.sel")?.textContent;`)) !== "Zen") v.push("the renamed row is no longer picked");
+          if ((await size()) !== box0) v.push(`the dialog moved or resized: ${box0} → ${await size()}`);
+          await shot(`dialog-renamed-${mode}`);
+          if (motion) {
+            await openLoad(true, NAMES, { glows: false, liveWallpaperBehindAllTabs: true });
+            if (!(await js(`document.documentElement.matches(".no-glow.bg-live")`))) v.push("no-glow / bg-live never went on — proved nothing");
+            await clickOn('.pl-modal [aria-label="Rename Night"]'); await sleep(500); await shot("dialog-noglow-bglive");
+          }
+          return v;
+        } finally { await setSettings({ morphs: true, glows: true, liveWallpaperBehindAllTabs: false }); }
+      });
+      await cell(`dialog:delete:${mode}`, async () => {
+        const v = [];
+        try {
+          await openLoad(motion, NAMES);
+          const box0 = await size(), d0 = (await http("GET", "/library/undo-depth")).json.depth;
+          await shot(`dialog-open-${mode}`);
+          v.push(...await buttonsShown(NAMES, ["Rename", "Delete"]));
+          const g = await during({ gone: rowOf("Night"), under: rowOf("Ocean") }, () => clickOn('.pl-modal [aria-label="Delete Night"]'), 1100, `dialog-delete-mid-${mode}`);
+          v.push(...judge("the deleted row", g.gone, { leave: true, still: !motion }), ...travel("the row under it", g.under, motion));
+          const kb = await page(`return document.activeElement?.closest(".pl-row")?.dataset.name ?? null;`);
+          if (kb !== "Ocean") v.push(`after the delete the keyboard is on ${JSON.stringify(kb)}, want the next row (Ocean)`);
+          for (const n of ["Autumn", "Ocean", "Winter"]) {
+            if (n !== "Winter") { await clickOn(`.pl-modal [aria-label="Delete ${n}"]`); await sleep(500); continue; }
+            const e = await during({ words: '.pl-modal [data-empty="saved-playlists"]' }, () => clickOn(`.pl-modal [aria-label="Delete ${n}"]`), 1100);
+            v.push(...judge("the empty words", e.words, { appear: true }));
+          }
+          if ((await size()) !== box0) v.push(`the dialog moved or resized: ${box0} → ${await size()}`);
+          await shot(`dialog-empty-${mode}`);
+          const left = (await http("GET", "/playlist/names")).json; if (left.length) v.push(`still saved: ${left}`);
+          const d1 = (await http("GET", "/library/undo-depth")).json.depth; if (d1 !== d0 + 4) v.push(`${d1 - d0} Undo steps for 4 deletes`);
+          await page(`[...document.querySelectorAll(".pl-modal button")].find((b) => b.textContent === "Cancel").click();`); await sleep(500);
+          for (let i = 0; i < 4; i++) { await clickOn('.topbar [aria-label="Undo"]'); await sleep(500); }
+          const back = (await http("GET", "/playlist/names")).json; if (back.join() !== NAMES.join()) v.push(`after 4 Undos: ${back}`);
+          await page(`document.querySelector('.playlist-bar-head [title="Load playlist"]').click();`); await sleep(700);
+          if ((await named()).join() !== NAMES.join()) v.push(`after 4 Undos the dialog lists ${await named()}`);
+          return v;
+        } finally { await setSettings({ morphs: true }); }
+      });
+    }
     // EaseNumber on the bar's count: a step of one rolls, a jump counts through the numbers between; the playlist is changed
     // from outside (the backend's playlist-changed event), as another window or the CLI would
     for (const mode of ["on", "off", "reduced"]) {

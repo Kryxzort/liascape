@@ -237,6 +237,7 @@ interface State {
   retryLibrary(): Promise<void>;
   // playlist
   playlist: string[]; playlistSettings: PlaylistSettings; playlistName: string | null; playlistNames: string[];
+  playlistRows: Record<string, string>; // a renamed saved playlist's name → its row's key in Load Playlist, kept so the row moves
   // steam / workshop
   // usable: what the Workshop controls follow (components/subscribeMode.ts actionBlocked)
   steam: { signedIn: boolean; rejected?: boolean; accountName: string; daysLeft: number | null; mode: string; usable?: boolean; cooldownMs?: number } | null;
@@ -400,6 +401,7 @@ interface State {
   syncPlaylist(): Promise<void>; reorderPlaylist(from: number, to: number): void; playPlaylist(): Promise<void>; playFrom(index: number): Promise<void>;
   setPlaylistSettings(p: Partial<PlaylistSettings>): void;
   savePlaylistAs(name: string): Promise<void>; loadNamedPlaylist(name: string): Promise<void>;
+  deletePlaylist(name: string): Promise<void>; renamePlaylist(name: string, newName: string): Promise<void>;
   // settings
   setSetting(key: string, value: unknown): void; mergeSettings(p: Record<string, unknown>): void;
   // the one-time tips (components/Tip.tsx): `seeTip` remembers one as seen (settings `seenTips`), `showTipsAgain` forgets them all
@@ -603,7 +605,7 @@ export const useStore = create<State>((set, get) => ({
   // the docked filter panel closed; remembered
   filterColHidden: LS.get<boolean>("browseFilterHidden", false), libFilterColHidden: LS.get<boolean>("libFilterHidden", false), filterDrawer: null,
   libraryItems: [], libraryRead: false, libraryError: null, libQuery: "", libSort: LS.get("libSort", 5), undoDepth: 0,
-  playlist: [], playlistSettings: DEFAULT_PS, playlistName: null, playlistNames: [],
+  playlist: [], playlistSettings: DEFAULT_PS, playlistName: null, playlistNames: [], playlistRows: {},
   steam: null, qrOpen: false, qrPng: null, pwLogin: null, steamTodo: null, libraryOps: [],
   steamCoolUntil: 0, steamCoolEnds: 0, steamCoolLeft: "", browseCooled: null,
   noteSteamRefusal(e) {
@@ -1165,6 +1167,13 @@ export const useStore = create<State>((set, get) => ({
     if (r.failed?.length) get().setError(notRestored(r.failed)); // what did come back is said and shown below
     // why not: the Library's line, and under the button itself on the other tabs. Guard: probe-libops notice:undo
     if (!r.ok) { if (r.message) { get().setStatus(r.message); if (!r.failed?.length) get().notify("undo", r.message, 6000, true); } return; }
+    // a saved playlist's delete undone: it is listed again, and the bar that was saved as it has its name back
+    if (r.kind === "playlist") {
+      get().tell(`Restored playlist "${r.title ?? ""}"`, { error: false });
+      const [names] = await Promise.all([api.playlistNames().catch(() => null), get().syncPlaylist()]);
+      if (names) set({ playlistNames: names });
+      return;
+    }
     unsubAsked.clear(); // what comes back is no longer being unsubscribed
     // a Hide's Undo: its cards come back into their grid (nothing came back into the library). Guard: probe-hidden hide:lib
     if (r.kind === "hide") {
@@ -1182,7 +1191,15 @@ export const useStore = create<State>((set, get) => ({
   setLibSort(i) { set({ libSort: i }); LS.set("libSort", i); },
 
   // ---- playlist ----
-  async syncPlaylist() { const p = await api.playlistState().catch(() => null); if (p) set({ playlist: p.videoPaths }); },
+  // the bar as the backend has it: its items, and unless an edit's save is on its way its settings and the name it is saved
+  // under (another playlist played from the tray, its own renamed or deleted: a later save would post the old ones back)
+  async syncPlaylist() {
+    const p = await api.playlistState().catch(() => null);
+    if (!p) return;
+    if (playlistBarSavePending) { set({ playlist: p.videoPaths }); return; }
+    if ((p.name ?? null) !== get().playlistName) barGen++; // as readBackend: maybe another playlist
+    set({ playlist: p.videoPaths, playlistSettings: p.settings ?? DEFAULT_PS, playlistName: p.name ?? null });
+  },
   inPlaylist(path) { return get().playlist.includes(path); },
   toggleInPlaylist(path) {
     const p = get().playlist;
@@ -1211,8 +1228,28 @@ export const useStore = create<State>((set, get) => ({
   },
   async savePlaylistAs(name) {
     await api.savePlaylist(name, { videoPaths: get().playlist, settings: get().playlistSettings, name });
-    set({ playlistName: name, playlistNames: await api.playlistNames() });
+    // the bar is that playlist now: said to the backend too (the tray, a restore, a rename or delete of it follow the name)
+    set({ playlistName: name }); savePlaylistDebounced(get);
+    set({ playlistNames: await api.playlistNames() });
     get().setStatus(`Saved playlist "${name}"`);
+  },
+  // Load Playlist's delete and rename. The bar's own edit still waiting to be saved goes first: sent after, it would name the
+  // bar as before. A refused one throws the backend's words, for the dialog. Guard: matrix plDelete, plRename; probe-plbar dialog:*
+  async deletePlaylist(name) {
+    await flushPlaylistSave(get);
+    set(undoOf((await sayRefused(get, `delete the playlist "${name}"`, api.deletePlaylist(name))).undo)); // as trashItems
+    const [names] = await Promise.all([api.playlistNames().catch(() => null), get().syncPlaylist()]);
+    set({ playlistNames: names ?? get().playlistNames.filter((n) => n !== name) });
+    get().setStatus(`Deleted playlist "${name}"`);
+  },
+  async renamePlaylist(name, newName) {
+    await flushPlaylistSave(get);
+    const now = (await sayRefused(get, `rename the playlist "${name}"`, api.renamePlaylist(name, newName))).name;
+    const [names] = await Promise.all([api.playlistNames().catch(() => null), get().syncPlaylist()]);
+    const rows = { ...get().playlistRows, [now]: playlistRowKey(get().playlistRows, name) };
+    if (now !== name) delete rows[name];
+    set({ playlistNames: names ?? get().playlistNames.map((n) => (n === name ? now : n)), playlistRows: rows });
+    if (now !== name) get().setStatus(`Renamed playlist "${name}" to "${now}"`);
   },
   async loadNamedPlaylist(name) {
     const p = await api.loadPlaylist(name);
@@ -1672,13 +1709,37 @@ function playingLineOf(st: State): string {
 // only into that bar (trashItems)
 let barGen = 0;
 
+// A saved playlist's row key in Load Playlist: its name, or the one a rename kept for it. A name saved again after its first
+// playlist was renamed gets one of its own (a name holds no "/").
+export function playlistRowKey(rows: Record<string, string>, name: string): string {
+  if (rows[name] !== undefined) return rows[name];
+  const taken = new Set(Object.values(rows));
+  let key = name;
+  while (taken.has(key)) key += "/new";
+  return key;
+}
+
+// A delete or rename of a saved playlist that was refused or failed: said beside the dialog too, which may be closed by now,
+// the user on another tab. Guard: probe-plbar dialog:elsewhere
+async function sayRefused<T>(get: () => State, what: string, asked: Promise<T>): Promise<T> {
+  try { return await asked; }
+  catch (e) {
+    get().tell(!(e instanceof ApiError) ? `Couldn't ${what}: Liascape's backend isn't answering.`
+      : e.message.startsWith("/") ? `Couldn't ${what}: the backend answered ${e.status}.` : e.message);
+    throw e;
+  }
+}
+
 function savePlaylistDebounced(get: () => State) {
   clearTimeout(stateTimer); playlistBarSavePending = true;
-  stateTimer = setTimeout(() => {
-    playlistBarSavePending = false;
-    const { playlist, playlistSettings, playlistName } = get();
-    api.savePlaylistState({ videoPaths: playlist, settings: playlistSettings, name: playlistName }).catch(() => {});
-  }, 200);
+  stateTimer = setTimeout(() => { void flushPlaylistSave(get); }, 200);
+}
+// the bar's waiting save, sent now (nothing waiting: nothing sent)
+async function flushPlaylistSave(get: () => State) {
+  if (!playlistBarSavePending) return;
+  clearTimeout(stateTimer); playlistBarSavePending = false;
+  const { playlist, playlistSettings, playlistName } = get();
+  await api.savePlaylistState({ videoPaths: playlist, settings: playlistSettings, name: playlistName }).catch(() => {});
 }
 
 // How long the first reads may take before the backend counts as down. A slow start answers well inside it (.NET's first

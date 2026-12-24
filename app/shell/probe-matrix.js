@@ -1602,6 +1602,52 @@ C["plLoad"] = { states: ["idle", "single", ...PL_STATES], async pre() { await po
     // the loaded rotation has no advance-on-end: nothing may stay armed (an armed switch to k1 played an item the playlist no longer holds)
     return [...v, ...armedCheck(c, null)];
   } };
+// a saved playlist renamed and deleted in Load Playlist while the bar saved as it plays: the rotation goes on (same item, nothing
+// switched, what is armed stays right), its key, the bar's name and the tray's follow; a delete leaves the bar unsaved, and the
+// top bar's Undo brings the playlist and the bar's name back
+const progKey = async () => (await ctl.call("get", { path: "prog:main.key" }).catch(() => ({}))).value;
+const savedAs = async () => ({ names: (await http("GET", "/playlist/names")).json || [], bar: (await http("GET", "/playlist/state")).json?.name ?? null,
+  tray: (await http("GET", "/tray")).json?.playlist?.name ?? null, key: await progKey() });
+const saveBarAs = (name) => ui(`m.click(document.querySelector('button[title="Save playlist"]'), "save"); await m.sleep(500);
+  m.setValue(document.querySelector(".pl-modal input.text"), ${JSON.stringify(name)}, "name"); await m.sleep(150);
+  m.click(m.byText(".pl-modal button", "Save"), "Save"); await m.sleep(900);`);
+const plRow = (name, act) => `document.querySelector('.pl-modal [aria-label="${act} ${name}"]')`;
+const followed = (what, s, name, playing) => [
+  ...(s.bar === name ? [] : [`${what}: the bar is saved as ${JSON.stringify(s.bar)}, expected ${JSON.stringify(name)}`]),
+  ...(s.tray === name ? [] : [`${what}: the tray says ${JSON.stringify(s.tray)}, expected ${JSON.stringify(name)}`]),
+  ...(!playing || s.key === (name ? `name:${name}` : "bar") ? [] : [`${what}: the rotation's key is ${JSON.stringify(s.key)}, expected the one of ${JSON.stringify(name)}`])];
+const sameItems = (c) => (JSON.stringify(c.after.ps?.videoPaths) === JSON.stringify(c.before.ps?.videoPaths) ? [] : ["the bar's items changed"]);
+C["plRename"] = { states: ["idle", ...PL_STATES], rearms: true, async run(c) {
+    const id = Date.now().toString(36); c.from = `mx-ren-${id}`; c.to = `mx-new-${id}`;
+    await saveBarAs(c.from); c.s0 = await savedAs();
+    await ui(`m.click(document.querySelector('button[title="Load playlist"]'), "load"); await m.sleep(500);
+      m.click(${plRow(c.from, "Rename")}, "rename"); await m.sleep(300); m.setValue(document.querySelector(".pl-rename input"), ${JSON.stringify(c.to)}, "new name"); await m.sleep(150);
+      m.click(document.querySelector('.pl-modal [aria-label="Save the name"]'), "save the name"); await m.sleep(900); m.click(m.byText(".pl-modal button", "Cancel"), "Cancel");`);
+    c.s1 = await savedAs();
+    // an edit of the bar after it posts the bar with the page's name for it: the new one
+    await ui(`m.click(document.querySelector('button[title="Playlist settings"]'), "pl settings"); await m.sleep(500);
+      m.click(m.byText(".pl-modal .seg-opt", "Resume where it left off"), "start choice"); await m.sleep(500); m.click(m.byText(".pl-modal button", "Close"), "close"); await m.sleep(400);`);
+    c.s2 = await savedAs();
+  }, check(c) {
+    const playing = c.state !== "idle", v = [...followed("saved", c.s0, c.from, playing), ...followed("renamed", c.s1, c.to, playing), ...followed("edited after", c.s2, c.to, playing)];
+    if (c.s1.names.includes(c.from) || !c.s1.names.includes(c.to)) v.push(`/playlist/names ${JSON.stringify(c.s1.names)} after the rename`);
+    return [...v, ...sameItems(c), ...noSwitchNow(c), ...keptShown(c), ...armedCheck(c)];
+  } };
+C["plDelete"] = { states: ["idle", ...PL_STATES], rearms: true, async run(c) {
+    c.name = `mx-del-${Date.now().toString(36)}`;
+    await saveBarAs(c.name); c.s0 = await savedAs();
+    await ui(`m.click(document.querySelector('button[title="Load playlist"]'), "load"); await m.sleep(500);
+      m.click(${plRow(c.name, "Delete")}, "delete"); await m.sleep(900); m.click(m.byText(".pl-modal button", "Cancel"), "Cancel"); await m.sleep(300);`);
+    c.s1 = await savedAs();
+    await ui(`m.click(document.querySelector('.topbar [aria-label="Undo"]'), "Undo"); await m.sleep(900);`);
+    c.s2 = await savedAs(); c.undoLeft = await ui(`return !!document.querySelector('.topbar [aria-label="Undo"]');`);
+  }, check(c) {
+    const playing = c.state !== "idle", v = [...followed("saved", c.s0, c.name, playing), ...followed("deleted", c.s1, null, playing), ...followed("undone", c.s2, c.name, playing)];
+    if (c.s1.names.includes(c.name)) v.push("still in /playlist/names after its delete");
+    if (!c.s2.names.includes(c.name)) v.push("not back in /playlist/names after Undo");
+    if (c.undoLeft) v.push("the top bar still offers Undo with nothing left to undo");
+    return [...v, ...sameItems(c), ...noSwitchNow(c), ...keptShown(c), ...armedCheck(c)];
+  } };
 C["seq:plLoad+next"] = { states: ["playlist", "effect"], switch: true, async pre() { await post("/playlist/save", { name: "mx-load", playlist: LOADED() }); },
   async run(c) { await loadIt(c); await sleep(1200); c.want = succ(LOADED().videoPaths, c.before.cur?.path); await cliStep(c, "next"); },
   check(c) { const v = expectShown(c, c.want, { effect: true }); const d = lastSwitch(c)?.duration_ms;

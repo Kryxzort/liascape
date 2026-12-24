@@ -174,6 +174,8 @@ export function PlaylistBar() {
   const names = useStore((s) => s.playlistNames);
   const saveAs = useStore((s) => s.savePlaylistAs);
   const loadNamed = useStore((s) => s.loadNamedPlaylist);
+  const deleteNamed = useStore((s) => s.deletePlaylist);
+  const renameNamed = useStore((s) => s.renamePlaylist);
   const collapsed = useStore((s) => !!(s.settings?.isPlaylistBarCollapsed));
   const autoAdd = useStore((s) => !!(s.settings?.autoAddLibraryToPlaylist));
   const setSetting = useStore((s) => s.setSetting);
@@ -294,7 +296,7 @@ export function PlaylistBar() {
         <PlaylistSettingsModal open={showSettings} ps={ps} setPS={setPS}
           autoAdd={autoAdd} setAutoAdd={(v) => setSetting("autoAddLibraryToPlaylist", v)} onClose={() => setShowSettings(false)} />
         <SavePlaylistModal open={showSave} names={names} onSave={saveAs} onClose={() => setShowSave(false)} />
-        <LoadPlaylistModal open={showLoad} names={names} onLoad={loadNamed} onClose={() => setShowLoad(false)} />
+        <LoadPlaylistModal open={showLoad} names={names} onLoad={loadNamed} onDelete={deleteNamed} onRename={renameNamed} onClose={() => setShowLoad(false)} />
       </>, document.body)}
     </div>
   );

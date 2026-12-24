@@ -71,6 +71,8 @@ export type Checked = [
   Ok<Sends<Answer<Api["playlistState"]>, B.CustomPlaylist>>,
   Ok<Reads<UI.PlaylistSettings, B.PlaylistSettings>>,
   Ok<Sends<UI.PlaylistSettings, B.PlaylistSettings>>,
+  Ok<Reads<Answer<Api["deletePlaylist"]>, B.ServerHostPlaylistDeletedAnswer>>,
+  Ok<Reads<Answer<Api["renamePlaylist"]>, B.ServerHostPlaylistRenamedAnswer>>,
   Ok<Reads<Answer<Api["playPlaylist"]>, B.ServerHostPlayAnswer>>,
   Ok<Reads<Answer<Api["playFrom"]>, B.ServerHostPlayAnswer>>,
   Ok<Reads<UI.TransitionEffect, B.TransitionServiceEffect>>,
