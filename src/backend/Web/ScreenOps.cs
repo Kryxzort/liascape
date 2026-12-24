@@ -229,9 +229,22 @@ public static class ScreenOps
         }
         var f = ScreensService.Load();
         bool follower = connected.Count == 0 || f.Screens.Any(s => s.Follow && connected.ContainsKey(s.Id));
-        if (follower) StepAll(verb);
-        foreach (var s in f.Screens.Where(s => !s.Follow && s.Use && connected.ContainsKey(s.Id))) PlayerHelper.StepScreen(s.Id, verb);
+        var steps = new List<Action>();
+        if (follower) steps.Add(() => StepAll(verb));
+        foreach (var s in f.Screens.Where(s => !s.Follow && s.Use && connected.ContainsKey(s.Id))) steps.Add(() => PlayerHelper.StepScreen(s.Id, verb));
+        StepEach(steps);
         return null;
+    }
+
+    // each target steps on its own: one that can't (nothing it allows can play) never keeps the next from stepping; the
+    // first one's why is thrown after all of them. Guard: player-selftest StepEachAssertions
+    internal static void StepEach(IReadOnlyList<Action> steps)
+    {
+        InvalidOperationException? first = null;
+        foreach (var step in steps)
+            try { step(); }
+            catch (InvalidOperationException e) { first ??= e; }
+        if (first != null) throw new InvalidOperationException(first.Message, first);
     }
 
     private static void StepAll(string verb)

@@ -24,7 +24,7 @@ and `Player/PlayerStatus.cs` says where its binary is and why nothing or no scen
 - Queue every mutation through `LiascapePlayerMedia` (one ordered worker): switches, stops, property sets, resolver passes. Never call the player synchronously inside `_lock` except the quick queries (`LiascapePlayerClient.QuickMs`, 300 ms).
 - Queue kinds: `QueueEssential` (switch, stop, new session, toggle pause, upgrade — never dropped, a barrier), `QueueSet(key, …)` (coalesces: a newer set of the same key replaces the pending one), `QueueBatch(key, member, …)` (one pass over every member — use it for any per-item burst), plain `Queue` (barrier, refused at the cap). Never coalesce across a barrier.
 - A per-item pass gets a batch key, not a key per item: 315 distinct `override:<path>` keys filled the 256 cap and dropped the playing item's pass. Guard: self-test "per-item override burst".
-- Queued commands call with `QuickMs`; only `Switch`'s own `transition`/`cancel` keeps the 2 s default.
+- Queued commands call with `QuickMs`; only a command that starts a switch keeps the 2 s default: `Switch`'s own `transition`/`cancel` and a program's `program.play` / `program.next|prev|random`. Guard: self-test `ProgramCommandAssertions`.
 - The stall breaker opens for 3 s after a timeout. A STARTING player is not stalled: until it answered once, a request waits up to `StartGraceMs` (5 s after the socket's bind). Guard: self-test `StartupGraceAssertions`.
 
 ## Process lifecycle

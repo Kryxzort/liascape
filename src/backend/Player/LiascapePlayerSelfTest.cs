@@ -47,6 +47,8 @@ public static class LiascapePlayerSelfTest
             StartArgsAssertions(fails);
             RendererLatchAssertions(fails);
             UnheardPlaySwitchAssertions(fails);
+            ProgramCommandAssertions(fails);
+            StepEachAssertions(fails);
             VramHelloRaceAssertions(fails);
             if (fails.Count == 0) QueueDepthAssertions(fails);
             if (fails.Count == 0) VramCapRaceAssertions(fails);
@@ -2344,6 +2346,197 @@ public static class LiascapePlayerSelfTest
             catch { }
         }
         public void Dispose() { try { _l.Dispose(); } catch { } try { File.Delete(Path); } catch { } }
+    }
+
+    // A player stand-in for the program's commands: it keeps one program (its key and items), records every request, and
+    // refuses (`Refuse`) or answers late (`DelayMs`), by "<cmd>", or "set:<path>" / "get:<path>", the ones a check names.
+    private sealed class ProgramPlayer : IDisposable
+    {
+        private readonly Socket _l;
+        private readonly object _gate = new();
+        private readonly List<(string Cmd, string Path, string Value)> _log = new();
+        private bool _exists;
+        private string _key = "";
+        public string Path { get; }
+        public HashSet<string> Refuse { get; } = new();
+        public Dictionary<string, int> DelayMs { get; } = new();
+        public ProgramPlayer(string path)
+        {
+            Path = path;
+            _l = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+            _l.Bind(new UnixDomainSocketEndPoint(path));
+            _l.Listen(16);
+            new Thread(() =>
+            {
+                while (true)
+                {
+                    Socket c;
+                    try { c = _l.Accept(); } catch { return; }
+                    new Thread(() => Serve(c)) { IsBackground = true }.Start();
+                }
+            }) { IsBackground = true }.Start();
+        }
+        public void Clear() { lock (_gate) _log.Clear(); }
+        public List<(string Cmd, string Path, string Value)> Log() { lock (_gate) return _log.ToList(); }
+        public List<string> Sets(string path) => Log().Where(x => x.Cmd == "set" && x.Path == path).Select(x => x.Value).ToList();
+        private void Serve(Socket c)
+        {
+            try
+            {
+                using var ns = new NetworkStream(c, ownsSocket: true);
+                using var rd = new StreamReader(ns);
+                string? line;
+                while ((line = rd.ReadLine()) != null)
+                {
+                    using var doc = JsonDocument.Parse(line);
+                    var root = doc.RootElement;
+                    var idEl = root.GetProperty("id");
+                    var cmd = root.GetProperty("cmd").GetString() ?? "";
+                    var args = root.TryGetProperty("args", out var a) && a.ValueKind == JsonValueKind.Object ? a : default;
+                    string Arg(string n) => args.ValueKind == JsonValueKind.Object && args.TryGetProperty(n, out var v)
+                        ? (v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : v.GetRawText()) : "";
+                    var path = Arg("path");
+                    lock (_gate) _log.Add((cmd, path, Arg("value")));
+                    var id = idEl.ValueKind == JsonValueKind.String ? JsonSerializer.Serialize(idEl.GetString()) : idEl.GetRawText();
+                    if (DelayMs.TryGetValue(cmd is "set" or "get" ? cmd + ":" + path : cmd, out var ms)) Thread.Sleep(ms);
+                    string reply;
+                    if (Refuse.Contains(cmd == "set" ? "set:" + path : cmd))
+                        reply = $"{{\"id\":{id},\"ok\":false,\"error\":{{\"code\":\"invalid\",\"message\":\"refused by the check\"}}}}";
+                    else
+                    {
+                        string? result;
+                        lock (_gate)
+                        {
+                            result = cmd switch
+                            {
+                                "hello" => "{\"pid\":1,\"capabilities\":[]}",
+                                "state" => _exists ? "{\"programs\":[{\"id\":\"prog:main\"}],\"outputs\":[]}" : "{\"programs\":[],\"outputs\":[]}",
+                                "create" => Created(),
+                                "destroy" => Destroyed(),
+                                "program.play" => "{\"corr\":\"tr-1\",\"path\":\"/a.mp4\"}",
+                                "get" when path.StartsWith("prog:main.", StringComparison.Ordinal) && !_exists => null,
+                                "get" when path == "prog:main.key" => $"{{\"value\":{JsonSerializer.Serialize(_key)}}}",
+                                "get" => "{\"value\":null}",
+                                "set" when path == "prog:main.key" => SetKey(Arg("value")),
+                                _ => "{}",
+                            };
+                        }
+                        reply = result == null
+                            ? $"{{\"id\":{id},\"ok\":false,\"error\":{{\"code\":\"no_such_node\",\"message\":\"no such node\"}}}}"
+                            : $"{{\"id\":{id},\"ok\":true,\"result\":{result}}}";
+                    }
+                    ns.Write(System.Text.Encoding.UTF8.GetBytes(reply + "\n"));
+                }
+            }
+            catch { }
+        }
+        private string Created() { _exists = true; return "{}"; }
+        private string Destroyed() { _exists = false; return "{}"; }
+        private string SetKey(string k) { _key = k; return "{}"; }
+        public void Dispose() { try { _l.Dispose(); } catch { } try { File.Delete(Path); } catch { } }
+    }
+
+    // ---- the program's commands on the player: the newest playlist key wins, no items go under a key the player refused,
+    // queued commands wait at most QuickMs (player-adapter.md § Threading), and an End during a reapply stays ended -----
+    private static void ProgramCommandAssertions(List<string> fails)
+    {
+        var tmp = Path.Combine("/tmp", $"lsp-progcmd-{Environment.ProcessId}");
+        Directory.CreateDirectory(tmp);
+        string a = Path.Combine(tmp, "a.mp4"), b = Path.Combine(tmp, "b.mp4"), c = Path.Combine(tmp, "c.mp4");
+        LiascapePlayerProgram.Spec SpecOf(string key, params string[] paths) =>
+            LiascapePlayerProgram.BuildSpec(paths, new AppSettings(), null, shuffle: false, intervalSeconds: 30, advance: false, key: key);
+        // a fresh stand-in and client, the program loaded with key name:A; null when it didn't load
+        ProgramPlayer? Loaded(string name)
+        {
+            var fake = new ProgramPlayer(Path.Combine(tmp, name + ".sock"));
+            LiascapePlayerClient.Shared = new LiascapePlayerClient(fake.Path) { AutoSpawn = false };
+            var load = LiascapePlayerProgram.Load(SpecOf("name:A", a, b), "start", 0, keepPause: true);
+            if (load.Wait(15_000) && load.Result == null) { fake.Clear(); return fake; }
+            fails.Add($"program commands ({name}): the program didn't load — {(load.IsCompleted ? load.Result : "no answer in 15 s")}");
+            fake.Dispose();
+            return null;
+        }
+        void Done(ProgramPlayer fake) { LiascapePlayerClient.Shared.StopEvents(); LiascapePlayerClient.ResetShared(); fake.Dispose(); }
+        try
+        {
+            // two bar changes behind a slow command, another playlist's key then A's own again: A's key stays (never B's)
+            if (Loaded("keys") is { } f1)
+            {
+                _ = LiascapePlayerMedia.Queue(() => Thread.Sleep(300));
+                LiascapePlayerProgram.SetItems([b, c], "name:B");
+                LiascapePlayerProgram.SetItems([a, c], "name:A");
+                LiascapePlayerMedia.Drain().Wait(5000);
+                var keys = f1.Sets("prog:main.key"); var items = f1.Sets("prog:main.items");
+                if (keys.Any(k => k == "name:B"))
+                    fails.Add($"playlist key: B's key then A's again before the push → the player was sent key(s) {string.Join(", ", keys)} (want A's, or none: A's already plays)");
+                if (items.Count == 0 || !items[^1].Contains("c.mp4") || items[^1].Contains("b.mp4"))
+                    fails.Add($"playlist key: the push after B then A sent items {string.Join(" | ", items)} (want [a, c])");
+                Done(f1);
+            }
+            // the player refuses the new key: the new items never go under the old key (its resume point is the old playlist's)
+            if (Loaded("refused") is { } f2)
+            {
+                f2.Refuse.Add("set:prog:main.key");
+                LiascapePlayerProgram.SetItems([c], "name:C");
+                LiascapePlayerMedia.Drain().Wait(5000);
+                if (f2.Sets("prog:main.items").Count > 0)
+                    fails.Add($"playlist key refused: the items were sent anyway ({string.Join(" | ", f2.Sets("prog:main.items"))}) — under the old playlist's key");
+                Done(f2);
+            }
+            // a queued items push and a Play's existence check wait QuickMs for a late player, never 2 s
+            if (Loaded("late-set") is { } f3)
+            {
+                f3.DelayMs["set:prog:main.items"] = 1500;
+                var sw = Stopwatch.StartNew();
+                LiascapePlayerProgram.SetItems([a, b, c]);
+                LiascapePlayerMedia.Drain().Wait(5000);
+                if (sw.ElapsedMilliseconds > 1000)
+                    fails.Add($"QuickMs: a queued items push waited {sw.ElapsedMilliseconds} ms for a player answering in 1.5 s (want ≤ QuickMs {LiascapePlayerClient.QuickMs} ms)");
+                Done(f3);
+            }
+            if (Loaded("late-get") is { } f4)
+            {
+                f4.DelayMs["get:prog:main.key"] = 1500;
+                var sw = Stopwatch.StartNew();
+                var load = LiascapePlayerProgram.Load(SpecOf("name:A", a, c), "start", 0, keepPause: true);
+                load.Wait(5000);
+                if (sw.ElapsedMilliseconds > 1000)
+                    fails.Add($"QuickMs: a Play's existence check waited {sw.ElapsedMilliseconds} ms for a player answering in 1.5 s (want ≤ QuickMs {LiascapePlayerClient.QuickMs} ms)");
+                Done(f4);
+            }
+            // an End that lands while a reapply rebuilds the rotation: it stays ended (never made again on the player)
+            if (Loaded("end") is { } f5)
+            {
+                PlayerProgram.AfterReapplyRead = p => { PlayerProgram.AfterReapplyRead = null; p.End(); };
+                LiascapePlayerProgram.Reapply();
+                LiascapePlayerMedia.Drain().Wait(5000);
+                PlayerProgram.AfterReapplyRead = null;
+                var after = f5.Log();
+                int destroyAt = after.FindIndex(x => x.Cmd == "destroy");
+                bool remade = destroyAt >= 0 && after.Skip(destroyAt).Any(x => x.Cmd is "create" or "program.play");
+                if (PlayerProgram.All.Owns || remade)
+                    fails.Add($"End during a reapply: the rotation came back ({(remade ? "made again on the player" : "the backend still owns it")}; requests {string.Join(", ", after.Select(x => x.Cmd))})");
+                Done(f5);
+            }
+        }
+        finally
+        {
+            PlayerProgram.AfterReapplyRead = null;
+            LiascapePlayerProgram.Forget();
+            LiascapePlayerClient.ResetShared();
+            try { Directory.Delete(tmp, true); } catch { }
+        }
+    }
+
+    // ---- next / previous / random on every screen: one that can't step doesn't keep the others from stepping ------------
+    private static void StepEachAssertions(List<string> fails)
+    {
+        int ran = 0;
+        string? why = null;
+        try { Liascape.Web.ScreenOps.StepEach([() => throw new InvalidOperationException("nothing on All can play"), () => ran++]); }
+        catch (InvalidOperationException e) { why = e.Message; }
+        if (ran != 1) fails.Add("step on every screen: All's step threw and the screen of its own after it never stepped");
+        if (why == null) fails.Add("step on every screen: All's step couldn't, and no one was told why");
     }
 
     private static void UnheardPlaySwitchAssertions(List<string> fails)

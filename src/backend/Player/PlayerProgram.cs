@@ -262,7 +262,7 @@ public sealed class PlayerProgram
         }
         LiascapePlayerMedia.ForgetIntent(Target);
         var props = Props(spec);
-        if (Exists(client, 2000) is not bool exists)
+        if (Exists(client, LiascapePlayerClient.QuickMs) is not bool exists)
         {
             LiascapePlayerClient.Log("program: the player didn't answer — the rotation isn't loaded (R81 re-applies when it does)");
             return "liascape-player didn't answer";
@@ -285,11 +285,12 @@ public sealed class PlayerProgram
                     ["kind"] = "program",
                     ["id"] = Id,
                     ["props"] = create,
-                });
+                }, LiascapePlayerClient.QuickMs);
             }
             else
             {
-                foreach (var (prop, value) in props) SetProp(client, prop, value, throwOnError: prop == "items");
+                // a refused key fails the load too: the items after it would take the old playlist's resume point
+                foreach (var (prop, value) in props) SetProp(client, prop, value, throwOnError: prop is "key" or "items");
                 SetProp(client, "keep", false); // a Play starts the rotation: "keep playing this one" ends
             }
             lock (_lock) { _sentItems = J(props.First(x => x.prop == "items").value); _sentDefaults = J(spec.Defaults); _known = true; _gen = client.Generation; _genOf = client; }
@@ -297,6 +298,7 @@ public sealed class PlayerProgram
                 client.TryCall("set", new Dictionary<string, object?> { ["path"] = "player.paused", ["value"] = false }, LiascapePlayerClient.QuickMs);
             var args = new Dictionary<string, object?> { ["id"] = Id, ["from"] = from };
             if (from == "index") args["index"] = Math.Max(0, index);
+            // `program.play` and the verbs start a switch: like Switch's own `transition`, the 2 s default (player-adapter.md)
             var res = client.Call("program.play", args);
             switching = Str(res, "corr").Length > 0;
             // only a switch whose start will be heard: one sent before the event subscription landed (Ready's 1 s wait ran
@@ -321,7 +323,7 @@ public sealed class PlayerProgram
     {
         try
         {
-            client.Call("set", new Dictionary<string, object?> { ["path"] = $"{Id}.{prop}", ["value"] = value }, 2000);
+            client.Call("set", new Dictionary<string, object?> { ["path"] = $"{Id}.{prop}", ["value"] = value }, LiascapePlayerClient.QuickMs);
             return true;
         }
         catch (LiascapePlayerException e) when (!throwOnError)
@@ -539,7 +541,8 @@ public sealed class PlayerProgram
         lock (_lock)
         {
             _paths = paths.Where(x => !string.IsNullOrEmpty(x)).Distinct().ToList();
-            if (key != null && key != _key) _wantKey = key;
+            // the newest key asked for, even the one that plays: B's then A's again before the push must leave A's
+            if (key != null) _wantKey = key;
         }
         PushItems();
     }
@@ -579,8 +582,17 @@ public sealed class PlayerProgram
             paths = cur.EnumerateArray().Select(i => Str(i, "path")).Where(x => x.Length > 0).ToList();
             lock (_lock) _paths ??= paths;
         }
-        if (wantKey != null && SetProp(client, "key", wantKey))
-            lock (_lock) { _key = wantKey; if (_wantKey == wantKey) _wantKey = null; if (_model != null) _model = _model with { Key = wantKey }; }
+        if (wantKey != null)
+        {
+            string? key;
+            lock (_lock) key = _key;
+            if (wantKey == key) lock (_lock) { if (_wantKey == wantKey) _wantKey = null; }
+            else if (SetProp(client, "key", wantKey))
+                lock (_lock) { _key = wantKey; if (_wantKey == wantKey) _wantKey = null; if (_model != null) _model = _model with { Key = wantKey }; }
+            // refused or unanswered: the items wait with it (under the old key they would take that playlist's resume
+            // point); the next push or the reapply sends both
+            else return;
+        }
         var s = SettingsService.Load();
         var items = BuildItems(paths, s, null, Target);
         var json = J(ItemsJson(items));
@@ -640,17 +652,23 @@ public sealed class PlayerProgram
         LiascapePlayerMedia.QueueSet($"{Id}:reapply", ReapplyNow);
     }
 
+    // the self-test's hook between ReapplyNow's read of the model and its rebuild (an End landing in that gap)
+    internal static Action<PlayerProgram>? AfterReapplyRead;
+
     private void ReapplyNow()
     {
         var client = C;
         Spec? model; string? path; List<string>? paths;
         lock (_lock) { model = _model; path = _path; paths = _paths; }
         if (model == null || !client.SocketExists) return;
+        AfterReapplyRead?.Invoke(this);
+        var read = model;
         var s = SettingsService.Load();
         var defaults = LiascapePlayerMedia.DesiredGlobal(s, Target);
         model = model with { Defaults = defaults, Items = BuildItems(paths ?? model.Items.Select(i => i.Path).ToList(), s, defaults, Target) };
-        lock (_lock) _model = model;
-        var has = Exists(client, 2000);
+        // an End (or a new Play) meanwhile replaced the model: this pass is over, an ended rotation never comes back
+        lock (_lock) { if (!ReferenceEquals(_model, read)) return; _model = model; }
+        var has = Exists(client, LiascapePlayerClient.QuickMs);
         if (has == null) return; // no answer: the breaker closing runs this again
         if (has == false)
         {
@@ -666,6 +684,7 @@ public sealed class PlayerProgram
             var want = J(value);
             if (Get(client, prop) is { } have && LiascapePlayerMedia.JsonSame(have, want)) continue;
             if (SetProp(client, prop, value)) sent++;
+            else if (prop == "key") { LiascapePlayerClient.Log("program: the reapply's key wasn't taken — its other props wait for the next one"); return; }
         }
         lock (_lock) { _sentItems = J(ItemsJson(model.Items)); _sentDefaults = J(model.Defaults); }
         if (sent > 0) LiascapePlayerClient.Log($"program: re-applied {sent} rotation setting(s) (R81)");
