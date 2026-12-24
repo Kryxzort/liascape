@@ -306,8 +306,8 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        mute, speed, frame-rate cap, fit and "Allow scenes" live, the sound rule ("First screen" / "All screens") and
        "Scene frame rate" (`sceneFps`), `--screen` and the keybind reach (guards: the adapter IT's screens
        sections, `LIASCAPE_IT_ONLY=screens`; player-selftest; `test-settings-merge.sh` § sceneFps). Left: the
-       plan's UI Tasks 10–13
-       (status line out of the top bar, the top-bar screen carousel, the playlist bar and now playing per screen, the
+       plan's UI Tasks 11–13
+       (the top-bar screen carousel, the playlist bar and now playing per screen, the
        per-screen popover and arrangement; Settings' per-monitor scene fps rows give way to "Scene frame rate": until
        then a `SceneMonitors` entry still sets its output's over it), later a sound priority list. Design:
        `docs/superpowers/specs/2026-11-17-multi-monitor-design.md`; plan:

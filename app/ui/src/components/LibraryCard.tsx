@@ -17,12 +17,12 @@ export const LibraryCard = memo(function LibraryCard({
   item, playing, selected, focused, inPlaylist, unsub, unsubOff, reason, onClick, onTrash, onToggle, onContextFocus,
 }: {
   // unsub: its Delete is Unsubscribe (a subscribed Workshop item with auto-import on: Library.tsx doTrash); unsubOff: it can't
-  // unsubscribe now (signed out): the button shows disabled, its name says why, and a click only puts that in the status bar
+  // unsubscribe now (signed out): the button shows disabled, its name says why, and a click only puts that on the status line
   // (no tooltips on cards). Guard: probe-steam side:unsub:signedOut
   item: LibraryItem; playing: boolean; selected: boolean; focused: boolean; inPlaylist: boolean; unsub?: boolean; unsubOff?: string | null;
   // why it can't play now (a preset: its base scene gone; a scene or preset: the scene renderer missing —
   // store unplayableReasonOf), else null: the card greys
-  // out with a status icon whose tooltip is the reason, and a click plays nothing (store applyItem says why in the status bar)
+  // out with a status icon whose tooltip is the reason, and a click plays nothing (store applyItem says why on the status line)
   reason?: string | null;
   // PERF: each takes the item, so the list passes the same function to every card (Library.tsx useStableFn) and a
   // focus / selection change re-renders only the cards whose own props changed

@@ -12,7 +12,7 @@ import { unsubBlocked } from "./subscribeMode";
 // alike; a mixed selection unsubscribes those and deletes the rest. The library's own copy of one ("Unsubscribe without
 // deleting") deletes like any local item. Guard: probe-steam side:unsub:*
 // When the mode can't unsubscribe (unsubOff; none today: signed out it goes to the item's Steam page) those Workshop items
-// stay, nothing queued, and the status bar says why; the rest of a selection still deletes. Guard: probe-steam side:unsub:signedOut
+// stay, nothing queued, and the status line says why; the rest of a selection still deletes. Guard: probe-steam side:unsub:signedOut
 export function useRemoval(clearSel: () => void) {
   const autoImport = useStore((s) => !!s.settings?.autoAddWeWallpapersToLibrary);
   const unsubOff = useStore((s) => unsubBlocked(s.settings, s.steam));

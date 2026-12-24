@@ -77,8 +77,7 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
 /* ---- app shell ---- */
 .app { display: flex; flex-direction: column; height: 100vh; position: relative; }
 /* one row from 761 px up (§ narrow windows: the source pills scroll, the controls fold to icons); narrower it wraps onto a
-   second row (tabs + pills first, then the status / search / sort row) instead of pushing them off the window. The status
-   has a 0 basis: it fills whatever the row leaves and truncates. */
+   second row (tabs + pills first, then the search / sort row) instead of pushing them off the window. */
 .topbar {
   display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 16px;
   /* PERF: the item sidebar, the filter column and their scrims start at its bottom edge through anchor() — it changes
@@ -118,7 +117,7 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
    field's) and the frame under it that stands still; the magnifier and the text ride the window. ---- */
 .tsearch { position: relative; flex: 0 1 240px; width: 240px; min-width: 120px; height: 31px; }
 .tsearch[data-folded] { flex: none; width: 36px; min-width: 0; }
-/* opened from its fold: a little narrower, so it can more often stay open beside the status slot's count */
+/* opened from its fold: a little narrower, so it can more often stay open beside the bar's other controls */
 .tsearch[data-open] { flex-basis: 200px; width: 200px; }
 .ts-glow { position: absolute; inset: 0; border-radius: 8px; box-shadow: var(--glow-sm); opacity: 0; pointer-events: none; transition: opacity .2s; }
 .tsearch:is(:hover, :focus-within) .ts-glow { opacity: 1; }
@@ -398,7 +397,7 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
 :root.no-motion .loadbar::before { animation: none; transform: translateX(-12.5%); }
 
 /* ---- the library's background operations (components/LibraryOpsLine.tsx): Browse's load bar's place and look, a line
-   that fills with the count (what it is, the top bar's status slot says). Over the page (anchored, no layout shift) and over
+   that fills with the count (what it is, the Library's status line says). Over the page (anchored, no layout shift) and over
    the docked sidebar (40), under the scrims and modals. COOL: it fades in; the fill eases to each new count while a highlight
    sweeps along it (the progress role's loop); at the end the fill runs out to the edge and it fades; leaving for a tab
    without it (`.away`) it only fades. Guard: --probe probe-libops.js */
@@ -504,13 +503,14 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
 .btn.danger:hover { background: var(--danger-bg); box-shadow: 0 0 12px -3px var(--danger); }
 .btn.danger.solid { background: var(--danger); color: #1a1015; border-color: var(--danger); }
 .btn.danger.solid:hover { box-shadow: 0 0 16px -2px var(--danger); }
-/* the status slot (components/TopbarStatus.tsx): in the bar on every tab, growing into all its free space (anchored right,
-   expanding left; its high flex-grow beats the .spacer), so it truncates only when there's genuinely no room and its words
-   coming or going move nothing. Below 1280 px it keeps --keep (the Library: room for a count), from 1280 px 140 px. Its
-   lines share one grid cell: a new one fades in over the old one fading out. */
-.status { --keep: 0px; color: var(--subtext); font-size: 13px; flex: 1000 1 0; min-width: min(140px, 100%);
-  display: flex; justify-content: flex-end; align-items: center; }
-.app[data-page="library"] .topbar > .status { --keep: 72px; }
+/* the Library's status line (components/BarStatus.tsx), in the playlist bar's head up to Play: growing into all the room
+   the tip beside it leaves (anchored right, expanding left), so it truncates only when there's genuinely no room and its
+   words coming or going move nothing. Its lines share one grid cell: a new one fades in over the old one fading out. Only
+   the words take the pointer: the bar's magnified items reach up under the head. */
+.status { color: var(--subtext); font-size: 13px; flex: 1000 1 0; min-width: min(140px, 100%);
+  display: flex; justify-content: flex-end; align-items: center; pointer-events: none; }
+.status .st-wrap { pointer-events: auto; }
+:root.bg-live .playlist-bar-head .status .st-lines { filter: drop-shadow(0 0 3.5px #000); }
 /* the words' own box: hugging them (its padding hangs into the gap on the right, so the words end where the slot does) */
 .st-wrap { position: relative; min-width: 0; max-width: calc(100% + 8px); margin-right: -8px; padding: 3px 8px; border-radius: 7px;
   display: grid; grid-template-columns: minmax(0, max-content); outline-offset: 0;
@@ -539,12 +539,12 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
 .st-op-n { flex: none; color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
 .st-op-more { flex: none; }
 :root.no-motion .st-layer { animation-duration: var(--fade-dur); animation-timing-function: linear; }
-/* COOL: the low-VRAM hold's notice (TopbarStatus.tsx HoldNotice) leads the now-playing line as a pill: the feature-health
+/* COOL: the low-VRAM hold's notice (BarStatus.tsx HoldNotice) leads the now-playing line as a pill: the feature-health
    summary's --warn edge and fill (below, shared), the warning glyph's amber glow, and it rises in on the soft spring. It
    reads "Low VRAM", never cut: the rest of the line gives way first (it shrinks to nothing), and a slot too narrow for the
    words (the bar's other controls leave it 70–180 px between 761 and 1000 px wide) shows the glyph alone; the whole
    message is the line's tooltip. Guard: probe-layout look:vramHold, look:vramHold:off */
-.topbar > .status { container: status / inline-size; }
+.playlist-bar-head .status { container: status / inline-size; }
 .st-layer.st-held { display: flex; align-items: center; justify-content: flex-end; overflow: visible; }
 .st-hold { flex: 0 0 auto; max-width: 100%; min-width: 0; box-sizing: border-box; display: inline-flex; align-items: center; gap: 6px;
   padding: 2px 9px 2px 7px; border-radius: 8px; font-size: 12px; line-height: 15px; color: var(--text);
@@ -695,6 +695,39 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
 .dl-x { position: absolute; top: 4px; right: 4px; width: 26px; height: 26px; border-radius: 6px; color: var(--on-pic);
   font-size: 13px; display: grid; place-items: center; }
 .dl-x:hover { background: color-mix(in srgb, var(--on-pic) 15%, transparent); }
+
+/* what couldn't be done with a Browse card's item (components/FailedNote.tsx), where its download's progress shows: two lines
+   of the reason, Retry, a dismiss. It fades in as the progress goes and fades out; its parts rise a little (motion off: the
+   fade alone). Guard: probe-libops notice:browseFail, notice:failOff */
+.dl-failed { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 9px; padding: 26px 12px 48px;
+  background: color-mix(in srgb, var(--on-pic-shade) 80%, transparent); color: var(--on-pic); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--danger) 55%, transparent);
+  border-radius: inherit; animation: nm-in .22s ease-out; }
+.dl-failed > :is(.dl-failed-text, .dl-retry) { animation: side-rise-sm .25s ease-out; }
+.dl-failed.out { animation: nm-out .2s ease-in forwards; }
+.dl-failed-text { font-size: 12px; font-weight: 600; line-height: 1.3; text-align: center; overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.dl-retry { padding: 5px 11px; border-radius: 8px; font-size: 12px; font-weight: 700; color: var(--accent-fg); background: var(--accent);
+  box-shadow: var(--glow-sm); transition: box-shadow .2s, background .15s; }
+.dl-retry:hover { background: var(--accent-hover); box-shadow: var(--glow); }
+:root.no-motion .dl-failed { animation: nm-in var(--fade-dur) linear; }
+:root.no-motion .dl-failed.out { animation: nm-out var(--fade-dur) linear forwards; }
+:root.no-motion .dl-failed > :is(.dl-failed-text, .dl-retry) { animation: none; }
+
+/* why Browse's list couldn't be read (components/GridMsg.tsx): alone where the cards would be, or on a strip that keeps to the
+   bottom of the view over the cards shown. Guard: probe-libops notice:browseGrid, notice:browseMore */
+.grid-msg { position: sticky; bottom: 14px; z-index: 6; width: fit-content; max-width: min(620px, calc(100% - 32px)); margin: 16px auto 4px; padding: 8px 8px 8px 16px;
+  display: flex; align-items: center; justify-content: center; gap: 14px; border-radius: 12px; font-size: 13px; color: var(--text);
+  background: color-mix(in srgb, var(--bg-crust) var(--tr-strong), transparent); border: 1px solid color-mix(in srgb, var(--danger) 45%, var(--surface1));
+  box-shadow: 0 4px 16px rgba(0,0,0,.35); animation: side-rise-sm .25s ease-out; }
+.grid-msg > span { min-width: 0; overflow-wrap: anywhere; }
+.grid-msg > .btn { flex: none; }
+.grid-msg.alone { position: static; flex-direction: column; gap: 12px; margin: 0 auto; padding: 12vh 16px; text-align: center; font-size: inherit;
+  color: var(--muted); background: none; border: 0; box-shadow: none; }
+.grid-msg.out { pointer-events: none; animation: nm-out .2s ease-in forwards; }
+.grid-msg.alone.out { position: absolute; top: var(--gap); left: 0; right: 0; }
+:root.bg-live .grid-msg > span { filter: drop-shadow(0 0 3.5px #000); }
+:root.no-motion .grid-msg { animation: nm-in var(--fade-dur) linear; }
+:root.no-motion .grid-msg.out { animation: nm-out var(--fade-dur) linear forwards; }
 
 /* shimmer skeleton placeholder cards */
 .skel { position: relative; overflow: hidden; background: var(--surface0); }
@@ -1076,6 +1109,31 @@ input[type=range]:focus-visible { outline: none; }
   transition: opacity .18s ease, transform var(--spring-soft-dur) var(--spring-soft); }
 .cache-freed[data-off] { opacity: 0; transform: translateY(60%); pointer-events: none; }
 :root.no-motion .cache-freed { transform: none; transition: opacity var(--fade-dur) linear; }
+/* COOL: a notice (components/Notice.tsx): feedback beside the control it is about, in that control's row: one line that gives
+   way (an ellipsis) before its neighbours do, rising 4 px as it fades in and sinking as it leaves (kept mounted: useLinger).
+   Motion off: a fade in place. Over the live wallpaper its words carry the drop shadow. */
+.notice { min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px;
+  color: var(--subtext1); animation: notice-in .24s ease-out both; }
+.notice.err { color: var(--danger); }
+.notice.out { animation: notice-out .2s ease-in forwards; }
+@keyframes notice-in { from { opacity: 0; transform: translateY(4px); } }
+@keyframes notice-out { to { opacity: 0; transform: translateY(4px); } }
+:root.no-motion .notice { animation-name: nm-in; animation-duration: var(--fade-dur); animation-timing-function: linear; }
+:root.no-motion .notice.out { animation-name: nm-out; }
+:root.bg-live .notice { filter: drop-shadow(0 0 3.5px #000); }
+/* in a Settings row, on the label's line, at its end beside the control: it takes only the room that line has over, so neither
+   the hint under it nor the control gives way (a hint that wraps grows the row). Guard: probe-libops notice:settings */
+.slabel:has(> .slabel-row > .notice) { flex: 1 1 auto; }
+.slabel-row > .notice { flex: 1 1 0; text-align: right; }
+/* beside Settings' "Add folder", on its line */
+.watched-add + .notice { display: inline-block; vertical-align: middle; margin-left: 12px; max-width: calc(100% - 150px); }
+/* why an Undo was refused: hanging under its button, over the page (App.tsx), so the bar's controls keep their places */
+.topbar .btn[aria-label="Undo"] { anchor-name: --undo; }
+.topbar > .notice[data-notice="undo"] { position: absolute; z-index: 47; top: calc(anchor(--undo bottom) + 8px); right: anchor(--undo right);
+  height: auto; max-width: min(420px, 80vw); white-space: normal; padding: 8px 12px; border-radius: 10px; font-size: 12.5px;
+  background: color-mix(in srgb, var(--bg-crust) var(--tr-strong), transparent); border: 1px solid color-mix(in srgb, var(--danger) 45%, var(--surface1));
+  box-shadow: 0 6px 20px rgba(0,0,0,.4); }
+.qr-foot { display: flex; align-items: center; justify-content: center; gap: 12px; min-width: 0; }
 /* Housekeeping → "Clear crash marks" (Settings.tsx CrashMarks): the cache foot's ghost button, its two faces rolling in one
    cell (.xfade); with no mark left it dims and stops glowing as it says so. Guard: probe-settings crash:look */
 .crash-clear-all { overflow: hidden; transition: transform .08s, box-shadow .2s, background .15s, opacity .18s ease; }
@@ -1951,6 +2009,12 @@ input[type=range]:focus-visible { outline: none; }
 .side-preset-why { display: block; margin-top: 2px; font-size: 12px; font-weight: 400; color: var(--subtext); }
 .side-preset .side-crash-clear[aria-disabled="true"] { opacity: .5; cursor: default; box-shadow: none; color: var(--subtext); }
 .side-panel .side-content > .side-body:not(.wait) > .side-preset.arrive:not(.leaving) { animation: side-pill-in .28s ease-out; }
+/* what couldn't be done with the item (FailedNote.tsx SideFailed): the same block, its reason whole, Retry and the dismiss
+   under it, lined up with the words */
+.side-crash.side-failed { flex-wrap: wrap; gap: 8px 10px; }
+.side-failed .side-crash-text { flex: 1 0 calc(100% - 26px); overflow-wrap: anywhere; }
+.side-failed [data-retry] { margin-left: 26px; }
+.side-panel .side-content > .side-body:not(.wait) > .side-failed.arrive:not(.leaving) { animation: side-pill-in .28s ease-out; }
 .side-pill { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 600; color: var(--subtext);
   padding: 3px 9px; border-radius: 999px; background: color-mix(in srgb, var(--surface0) 70%, transparent);
   border: 1px solid color-mix(in srgb, var(--surface1) 60%, transparent); }
@@ -2428,7 +2492,7 @@ button.wf-field-x:hover { color: var(--text); background: color-mix(in srgb, var
 /* ---- narrow windows (any tiled size) ---- */
 /* from 761 px up the top bar never wraps (docs/decisions.md § "Filter the Workshop in a column of three-way switches", its
    placement): Browse's source pills scroll sideways in their strip (components/SourcePills.tsx) and give way first, the search
-   down to 120 px, the status truncates; below 1280 px the sort folds to its icon, below 1000 px Import / Undo / Stop to theirs
+   down to 120 px; below 1280 px the sort folds to its icon, below 1000 px Import / Undo / Stop to theirs
    (their names in the tooltip), below 880 px the search to its magnifier (hooks/useTopbarCompact.ts, the same widths), and
    below 800 px the logo at its left end goes (the fullest bar, Undo and Stop showing, needs its room).
    Guard: probe-filters split:noWrap:*, search:*, probe-layout resize:*, probe-logo logo:topbar:* */
@@ -2451,13 +2515,11 @@ button.wf-field-x:hover { color: var(--text); background: color-mix(in srgb, var
 .pill-strip[data-more-l][data-more-r] { mask-image: linear-gradient(90deg, transparent 6px, #000 34px, #000 calc(100% - 34px), transparent calc(100% - 6px)); }
 @media (max-width: 1279.98px) {
   .topbar { gap: 8px 10px; }
-  .status { min-width: var(--keep); }
-  /* the search opened from its fold takes its room from the status slot and the source strip first */
-  .topbar:has(.tsearch[data-open]) > .status { min-width: 0; }
+  /* the search opened from its fold takes its room from the source strip first */
   .topbar:has(.tsearch[data-open]) .pill-strip { min-width: 48px; }
   /* and the logo gives its room up first (its 24 px and the bar's 10 px gap): the tabs take its place, gliding with the
      search's own FLIP (TopbarSearch.tsx movers), while it fades out where it stands, so a query held there keeps the field
-     open (the status slot keeps its --keep). Guard: probe-filters search:keep, probe-logo logo:searchOpen:* */
+     open. Guard: probe-filters search:keep, probe-logo logo:searchOpen:* */
   .topbar:has(.tsearch[data-open]) > .app-logo-topbar { opacity: 0; margin-right: -34px; }
   .ss-sort { min-width: 0; }
   .ss-sort .sel-val { display: none; }
@@ -2475,12 +2537,11 @@ button.wf-field-x:hover { color: var(--text); background: color-mix(in srgb, var
   /* the bar wraps in whole rows of one height (--row, a whole pixel above the tallest control's, Settings' level switch at
      34.84 px): every control in it is that tall, so a row is the same height whatever it holds (Undo, Stop, the search,
      the sort or the source pills) and the bar's height is rows × --row plus its gaps and padding — a tab switch moves
-     neither the tabs nor anything of the first row, and nothing is squashed. The spacer and an empty status slot (its
-     padding alone, 6 px) would only add a row of their own: a status with words takes the free room, its row gliding in and out (hooks/useTopbarGlide.ts: the bar's height on the soft
-     spring). Guard: probe-logo logo:topbar:600 / 720 / 750, logo:topbar:720:full, logo:topbar:glide:* */
+     neither the tabs nor anything of the first row, and nothing is squashed. The spacer would only add a row of its own.
+     Guard: probe-logo logo:topbar:600 / 720 / 750, logo:topbar:720:full */
   .topbar { --row: 36px; }
   .topbar > :not(.spacer), .topbar .pill-strip > .pill, .topbar > .pills > .mini { box-sizing: border-box; height: var(--row); }
-  .topbar > .spacer, .topbar > .status[data-status="none"] { display: none; }
+  .topbar > .spacer { display: none; }
   .topbar > .pills > .pill-strip + .mini { width: var(--row); }
 }
 @media (max-width: 640px) {
@@ -2654,7 +2715,7 @@ button.wf-field-x:hover { color: var(--text); background: color-mix(in srgb, var
 .side-panel .side-content > .side-body:not(.wait) > .tip.leaving { animation: tip-out .22s ease-in forwards; animation-delay: 0s; }
 /* the playlist bar's head: the spacer holds it, and only the tip takes the pointer (the row's magnified items reach up
    under the head) */
-.playlist-bar-head > .pl-tip-slot { display: flex; justify-content: center; min-width: 0; pointer-events: none; }
+.playlist-bar-head > .pl-tip-slot { display: flex; align-items: center; gap: 10px; min-width: 0; pointer-events: none; }
 .pl-tip-slot > .tip { pointer-events: auto; max-width: 100%; }
 :root.bg-live .tip-text { filter: drop-shadow(0 0 3.5px #000); }
 :root.no-motion .tip.leaving, :root.no-motion .side-panel .side-content > .side-body:not(.wait) > .tip.leaving {

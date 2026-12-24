@@ -5,9 +5,9 @@ import { useMotion } from "./motion";
 import { isSingle, opLabel, opsWords, useShownOps } from "./libraryOps";
 
 // The library's long background operations (components/libraryOps.ts) as one thin line on the top bar's bottom edge: the
-// fill is every running operation's work together (the sum of done over the sum of total). What and how far is said in the
-// top bar's status slot (components/TopbarStatus.tsx), naming the operation that started first. The line and the words show
-// on the Library and Settings only: on Browse they read as Browse's own loading. It is the app's one progress bar (the
+// fill is every running operation's work together (the sum of done over the sum of total). What and how far is said on the
+// Library's status line (components/BarStatus.tsx), naming the operation that started first, and on Settings beside the row
+// that started it (components/Notice.tsx). The line and the words show on the Library and Settings only: on Browse they read as Browse's own loading. It is the app's one progress bar (the
 // unsubscribes reaching Steam count here too, operation "unsubscribe"), and never for one item's work. Guard: --probe
 // probe-libops.js (libops:*, libops:single).
 

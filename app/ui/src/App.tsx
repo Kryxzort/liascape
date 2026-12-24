@@ -6,13 +6,14 @@ import { glideTo } from "./hooks/travelToPlaying";
 import { useStableFn } from "./hooks/useStableFn";
 import { useSteamAppPresence } from "./hooks/useSteamAppPresence";
 import { useStore } from "./store";
+import { Notice } from "./components/Notice";
 import { useShallow } from "zustand/react/shallow";
 import { useEvents, type LiascapeEvent } from "./api/events";
 import { Browse } from "./views/Browse";
 import { Library } from "./views/Library";
 import { PlaylistBar as PlaylistBarView } from "./components/PlaylistBar";
 import { useMotion } from "./components/motion";
-import { api, CLIENT_ID, clipSweepHold } from "./api/client";
+import { api, CLIENT_ID, clipSweepHold, steamPageUrl } from "./api/client";
 import { startFreezeLog } from "./debug/freezeLog";
 import { WallpaperBg } from "./components/WallpaperBg";
 import { SortFilterButton } from "./components/SortFilterButton";
@@ -22,7 +23,6 @@ import { WS_LIST_SORTS, WS_SORT_OPTIONS, wsSortPatch, wsSortValue } from "./comp
 import { effectiveLocalSort, localSortOptions } from "./views/localSet";
 import { Segmented } from "./components/Segmented";
 import LibraryOpsLine from "./components/LibraryOpsLine";
-import { TopbarStatus } from "./components/TopbarStatus";
 import { TopbarSearch } from "./components/TopbarSearch";
 import { BrowseLocate, LocateButton } from "./components/LocateButton";
 import { ImportButton, ImportDrop } from "./components/ImportButton";
@@ -55,6 +55,14 @@ const SORTS = ["Name A–Z", "Name Z–A", "Videos first", "Scenes first", "Newe
 // user is about to ask for (api.steamWarm). Guard: probe-steam browse:warm
 const warmWorkshop = () => { if (useStore.getState().isWorkshop()) api.steamWarm(); };
 const BROWSE_SORTS =["Default", "Name A–Z", "Name Z–A", "Videos first", "Scenes first", "Newest", "Oldest"].map((l, i) => ({ value: String(i), label: l }));
+
+// API: a subscribe that failed after its request answered (WS subscribe-progress names the item by its Workshop id alone)
+function subscribeFailed(id: string, error: string) {
+  const st = useStore.getState(), key = steamPageUrl(id);
+  const title = (st.wallpapers.find((w) => w.workshopId === id) ?? st.libraryItems.find((i) => i.workshopId === id))?.title ?? "it";
+  st.setStatus(`Couldn't subscribe to ${title}: ${error}`);
+  st.failItem(key, `Couldn't subscribe: ${error}`, () => { void useStore.getState().subscribeWorkshop(id, title); });
+}
 
 export default function App() {
   // PERF: only what App reads (useShallow: the store's actions are stable, so the state fields decide), never the whole
@@ -114,7 +122,7 @@ export default function App() {
     else if (e.type === "subscribe-progress") {
       const p = e.payload;
       s.setSubProgress(p.id, p.done ? null : { value: p.value, status: p.status });
-      if (p.done) { s.bumpWsState(); if (p.error) s.setStatus(`Couldn't subscribe: ${p.error}`); }
+      if (p.done) { s.bumpWsState(); if (p.error) subscribeFailed(p.id, p.error); }
     }
     else if (e.type === "wallpaper-changed") s.setPlaying(e.payload.path);
     // (a page's own save comes back with its id: skipped, a newer flip of its own may be on its way)
@@ -130,7 +138,8 @@ export default function App() {
     else if (e.type === "steam-status") useStore.setState({ steam: e.payload });
     // API: Steam's cooldown started, grew or ended (SteamOps.CooldownChanged): every notice counts down to it, or leaves
     else if (e.type === "steam-cooldown") useStore.getState().steamCooldown(e.payload.cooldownMs);
-    else if (e.type === "steam-qr-error") s.setStatus("Couldn't sign in to Steam: " + e.payload.message);
+    // in the sign-in window that is open (components/SteamModal.tsx), or the Steam row in Settings
+    else if (e.type === "steam-qr-error") useStore.getState().notify("steam:signin", "Couldn't sign in to Steam: " + e.payload.message, 8000, true);
     // the password sign-in's steps (SteamPasswordModal)
     else if (e.type === "steam-login-code") s.onPwCode(e.payload);
     else if (e.type === "steam-login-error") s.onPwError(e.payload.message);
@@ -138,9 +147,11 @@ export default function App() {
     // and line); here only the end. What the drain wants the user to know (held, not a flash): what to click in the Steam app
     // (the fallback order's last step), or that Steam is limiting requests
     else if (e.type === "unsub-progress") {
-      if (e.payload.finished && e.payload.message) s.setStatus(e.payload.message, false);
-      else if (e.payload.finished && e.payload.error) s.setStatus("Couldn't unsubscribe on Steam: " + e.payload.error);
-      if (e.payload.finished) s.bumpWsState();
+      const p = e.payload, error = p.error ? "Couldn't unsubscribe on Steam: " + p.error : null;
+      if (p.finished && p.message) s.setStatus(p.message, false);
+      else if (p.finished && error) s.setStatus(error);
+      // and on the items asked for (their Browse card and sidebar). A page opened in Steam is the to-do panel's to explain
+      if (p.finished) { useStore.getState().unsubEnded(error ?? (p.openedInSteam ? null : p.message ?? null)); s.bumpWsState(); }
     }
     else if (e.type === "steam-todo") { s.setSteamTodo(e.payload); s.bumpWsState(); }
     else if (e.type === "library-synced") { s.loadLibrary(); s.bumpWsState(); }
@@ -149,11 +160,14 @@ export default function App() {
     else if (e.type === "library-item-changed") { const { path, ...changed } = e.payload; s.itemChangedByBackend(path, changed); }
     // the library's background operations (the clip sweep, Steam's tags, frame sizes): the top bar's progress line
     else if (e.type === "library-ops") s.setLibraryOps(e.payload.ops);
-    // the scene-loudness queue: its count runs on the top bar's progress line (library-ops "scene-loudness"; a held status
-    // message here would sit over it); a timed line at its end
+    // the scene-loudness queue: its count runs on the top bar's progress line (library-ops "scene-loudness"); its end beside
+    // Settings' "Audio normalization" row (views/Settings.tsx), and on the Library's line
     else if (e.type === "scene-loudness-progress") {
       const p = e.payload;
-      if (p.finished) s.setStatus(p.cancelled ? "Stopped estimating scene loudness" : `Estimated the loudness of ${p.done === 1 ? "1 scene" : `${p.done} scenes`}`);
+      if (p.finished) {
+        const t = p.cancelled ? "Stopped estimating scene loudness" : `Estimated the loudness of ${p.done === 1 ? "1 scene" : `${p.done} scenes`}`;
+        useStore.getState().notify("settings:sceneLoudness", t); s.setStatus(t);
+      }
     }
     // liascape-player's VRAM guard stopped a scene (not a crash — it stays playable): say why
     else if (e.type === "scene-vram-stopped") {
@@ -161,7 +175,7 @@ export default function App() {
       s.setStatus(`Stopped ${t}: ${e.payload.message}`, true, true); // held: the rotation's switch off it lands right after
     }
     // no scene can play here (the scene renderer is missing), or they can again: every scene and preset card greys with the
-    // reason or comes back (store unplayableReasonOf); the status bar says it once when it starts. No crash mark.
+    // reason or comes back (store unplayableReasonOf); the Library's line says it once when it starts. No crash mark.
     else if (e.type === "scenes-blocked") {
       const st = useStore.getState(), was = st.scenesBlocked;
       st.setScenesBlocked(e.payload.reason);
@@ -279,9 +293,9 @@ export default function App() {
 
         <div className="spacer" />
 
-        {/* the status slot: a status message, else the library's background work (not on Browse), else the Library's hint */}
-        <TopbarStatus tab={tab} />
         {s.undoDepth > 0 && <button className="btn ghost ico glow-pulse" aria-label="Undo" title={narrow ? "Undo" : undefined} onClick={() => s.undo()}><Undo2 size={14} /><span className="tb-label">Undo</span></button>}
+        {/* why an Undo was refused, hanging under the button (the Library's line says it there) */}
+        {tab !== "library" && <Notice slot="undo" />}
 
         {/* Stop — red/danger with a soft glow */}
         {s.playingPath && <button className="btn danger ico glow-stop" aria-label="Stop" title={narrow ? "Stop" : undefined} onClick={() => s.stop()}><Square size={14} fill="currentColor" /><span className="tb-label">Stop</span></button>}

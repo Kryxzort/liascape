@@ -32,8 +32,8 @@
 //                         field empty + focused; a refused start (400 {error}: Steam's rate limit) shows its words, no retry
 //   steam:modal:cancel    Escape on a code step → closed + POST /steam/login/cancel; a click outside doesn't close it; Cancel
 //   steam:modal:keys      Tab order account → password → Cancel → Sign in; nothing in the modal has a title (tooltip)
-//   steam:dlStatus        a Workshop download from the Browse sidebar while the backend waits on the Steam app: the sidebar and the
-//                         status bar show download-progress's status ("Opened in Steam: subscribe there…"); the card the step in short
+//   steam:dlStatus        a Workshop download from the Browse sidebar while the backend waits on the Steam app: the sidebar
+//                         shows download-progress's status ("Opened in Steam: subscribe there…"), the status line doesn't; the card the step in short
 //                         words over a sweeping bar (each phase, + "In the Steam to-do" / "Waiting for the Steam app…"); Cancel
 //                         aborts the request
 //   steam:todo            the Steam to-do panel (components/SteamTodoPanel.tsx) for a fake WS steam-todo: "Subscribe in Steam · 2 of
@@ -1053,7 +1053,7 @@ app.whenReady().then(async () => {
       const r = await page(`return { side: document.querySelector("[data-side-download-status]")?.textContent ?? null, bar: document.querySelector(".status")?.textContent ?? null };`);
       console.log(`        ${J(r)}`);
       if (r.side !== STATUS) v.push(`the sidebar says "${r.side}"`);
-      if (!(r.bar ?? "").includes(STATUS)) v.push(`the status bar says "${r.bar}"`);
+      if ((r.bar ?? "").includes(STATUS)) v.push(`the Library's status line says a card's own step too: "${r.bar}"`);
       // a bare "Downloading…" over an empty bar for a minute looks like a hang: the CARD says the step in
       // short words, over a sweeping (indeterminate) bar — each phase the backend reports, in order
       const card = (sel) => page(`const c = [...document.querySelectorAll("[data-morph-id]")].find((e) => e.getAttribute("data-morph-id") === ${J("br-" + dl.result.pageUrl)});
@@ -3641,7 +3641,7 @@ app.whenReady().then(async () => {
         if (r.side !== "Steam is limiting requests from this connection — back in 2 min") v.push(`the sidebar's download row says ${J(r.side)}`);
         if (!r.indet || r.anim !== (motion ? "dl-indet" : "none")) v.push(`the card's bar: indet ${r.indet}, animation ${r.anim} (want the progress look${motion ? ", sweeping" : ", still"})`);
         if (r.sideNote) v.push("the sidebar's cooldown notice shows beside the held download's row (want one place)");
-        if (!(r.status ?? "").includes("Download held until Steam's limit ends")) v.push(`the status bar says ${J(r.status)}`);
+        if (/Download held|limiting requests/.test(r.status ?? "")) v.push(`the Library's status line says it too (${J(r.status)}): the card and the sidebar show it, once`);
         if (r.modal) v.push("an error modal for a held download");
         if (!motion && !/^nm-in linear$/.test(r.nAnim ?? "")) v.push(`motion off: the card's count's animation is ${J(r.nAnim)} (want the linear fade)`);
         if (!motion && !/^nm-in linear$/.test(r.sideN ?? "")) v.push(`motion off: the sidebar's count's animation is ${J(r.sideN)} (want the linear fade)`);

@@ -2,10 +2,10 @@ import { useSyncExternalStore } from "react";
 
 // The top bar never wraps from 761 px up (index.css § narrow windows): below these widths its controls fold to their icons,
 // the label moving into the aria-label and a tooltip — the sort first (SORT_NARROW), the labelled buttons (Import, Undo, Stop)
-// and the background work's words (the count alone, components/TopbarStatus.tsx) later (BUTTONS_NARROW), the search field last
+// and the background work's words (the count alone, components/BarStatus.tsx) later (BUTTONS_NARROW), the search field last
 // (SEARCH_NARROW, components/TopbarSearch.tsx). SEARCH_NARROW is what the fullest bar needs with the field at its 120 px
 // minimum: Browse with Undo, Stop, Go to selected, the source strip at its 110 px and the Workshop's split, the Library with
-// Undo, Stop, Go to playing, Import and the status slot's 72 px for a count, each with the app logo at the bar's left end
+// Undo, Stop, Go to playing and Import, each with the app logo at the bar's left end
 // (components/Logo.tsx, 24 px and a gap; the Library at 860 px overflowed by 4 px), plus a margin for font metrics. With the
 // search folded the logo fits down to 800 px and goes below it (index.css). The same widths as index.css's media queries.
 // Guard: probe-filters split:noWrap:*, search:fold, search:worst:*, probe-logo logo:topbar:*

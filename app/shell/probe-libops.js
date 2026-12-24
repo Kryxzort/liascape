@@ -1,6 +1,7 @@
-// The top bar's progress line for the library's background operations and its words in the top bar's status slot —
+// The progress line of the library's background operations, its words on the Library's status line (the playlist bar's head)
+// and every other tab's messages beside what they're about —
 // `scripts/test-ui-matrix.sh --probe probe-libops.js` (the matrix's hermetic stack: private backend + headless liascape-player +
-// this tree's UI). The line (app/ui/src/components/LibraryOpsLine.tsx) and the words (TopbarStatus.tsx) are driven by a real
+// this tree's UI). The line (app/ui/src/components/LibraryOpsLine.tsx) and the words (BarStatus.tsx) are driven by a real
 // operation: three imported 1280×720 videos get their full clips, then "Video preview quality" changes and the backend's sweep
 // re-makes them (Web/ClipStore.cs, WS library-ops). Several operations at once and a status message come through the debug
 // bridge (`?debug`: liascapeDbg.ops / .status — the store's own setters, as the library-ops event and a status line set them).
@@ -35,6 +36,17 @@
 //   libops:single    one item's work (one unsubscribe reaching Steam, operation "unsubscribe"): over within 1.2 s it shows
 //                    nothing at all; still running, nothing before 3 s, then "Unsubscribing…" alone (no "0 / 1", no line, the
 //                    words spoken), at 900 px too; three items "Unsubscribing 1 / 3" with the line
+//   notice:settings  Settings: a running operation's words, a result (the debug bridge) and a real "Clear selected" each say it in
+//                    their own row within 1 s; no row of the page moves; the top bar has no status line. libops-notice-settings.png
+//   notice:look      a notice rises 4 px as it fades in, sinks as it goes; motion off it only fades; bg-live shadows it
+//   notice:browseFail  the backend refuses a download: the item's card shows why (two lines of it) with Retry, its sidebar the
+//                    whole reason with Retry, no error modal; Retry sends the same download again and clears both; Dismiss clears
+//                    both; a refused Subscribe (an own copy's) shows the same and its Retry subscribes. libops-browsefail-*.png
+//   notice:failOff   motion off: that card's failure fades in and out in place
+//   notice:browseGrid  a Browse search that fails says why in the grid, "Try again" asks it again and its cards come
+//   notice:browseMore  a next page that fails says so on a strip over the shown cards, which stay; "Try again" asks that page
+//   notice:undo      an Undo the backend refuses says why under the button on Browse, inside the window, moving nothing
+//   bar:status:room  the playlist bar's other controls and height stay put whatever the Library's line says
 //   libops:backfill  the previews made ahead of their cards (Web/PreviewBackfill.cs): six videos imported at once below the fold
 //                    of a small window with "Not hovered" on the video: the real line shows "Making previews n / total" and
 //                    goes; every card never scrolled into view has its still and its clip; a card scrolled into view mid-run
@@ -69,9 +81,10 @@ async function http(method, p, body) {
     return { status: r.status, json };
   } catch (e) { return { status: 0, json: null, error: e.message }; }
 }
+// what `pred` answered once it was truthy (false: never within `ms`)
 async function waitFor(pred, ms = 8000, step = 100) {
   const end = Date.now() + ms;
-  while (Date.now() < end) { try { if (await pred()) return true; } catch { /* retry */ } await sleep(step); }
+  while (Date.now() < end) { try { const r = await pred(); if (r) return r; } catch { /* retry */ } await sleep(step); }
   return false;
 }
 
@@ -140,13 +153,13 @@ const FAKE_OPS_ONLY = `(() => {
   };
 })()`;
 
-// the words in the top bar's status slot (the one coming in, not one fading out)
-const WORDS = ".topbar > .status .st-op:not(.out)";
+// the words on the Library's status line (the one coming in, not one fading out)
+const WORDS = ".playlist-bar-head .status .st-op:not(.out)";
 // every frame until the line has come and gone (≤ ms): the line, its words and its fill as motion-off.js's SAMPLE records them
 // ([t, opacity, x, y, w, h] / [t, null]), the texts the words showed, the line's accessible name, whether a tab ever hung
 // under the bar, and per frame how far the fill is from its count ([t, px])
 // (the frames follow the words' layer through its fade out too: WORDS stops matching it once it is leaving)
-const LINE_SAMPLE = (ms) => `(() => new Promise((res) => { const S = { line: ".libops", words: ".topbar > .status [data-st=op]", fill: ".libops-fill" }, out = { texts: [], aria: [], tab: 0, off: [] };
+const LINE_SAMPLE = (ms) => `(() => new Promise((res) => { const S = { line: ".libops", words: ".playlist-bar-head .status [data-st=op]", fill: ".libops-fill" }, out = { texts: [], aria: [], tab: 0, off: [] };
   for (const k in S) out[k] = [];
   const t0 = performance.now(); let seen = 0, goneAt = 0;
   const f = () => { const t = Math.round(performance.now() - t0);
@@ -191,6 +204,42 @@ async function sweep(q, pics) {
   return { sm: await sm, look };
 }
 
+// a page opened with `fakeBrowse`: the Workshop's list is six fake items a page, and the backend's answers to a page's own
+// download, subscribe, undo and list are what window.__b says ({dl, sub, undo, browse, more}: an error's words, "hold" = no
+// answer, null = let it through / succeed); every one asked is recorded in __b.calls
+const FAKE_BROWSE = `(() => {
+  if (!new URLSearchParams(location.search).has("fakeBrowse")) return;
+  const b = window.__b = { calls: [], dl: null, sub: null, undo: null, browse: null, more: null, own: new URLSearchParams(location.search).get("own"),
+    ...JSON.parse(new URLSearchParams(location.search).get("says") ?? "{}") };
+  const page = (n) => Array.from({ length: 6 }, (_, i) => ({ title: "fb-" + n + "-" + i, thumbnailUrl: "", animatedThumbnailUrl: null, isScene: false, resolution: "1920 x 1080",
+    pageUrl: "https://steamcommunity.com/sharedfiles/filedetails/?id=" + (940000 + n * 10 + i), workshopId: String(940000 + n * 10 + i), addedAt: null, authorName: "probe",
+    authorId: "76561190000000007", fileSizeBytes: 1000, subscriptions: 1, favorites: 1, tags: ["Anime"], trailerKnown: true }));
+  const f = window.fetch.bind(window);
+  const res = (x, s = 200) => Promise.resolve(new Response(JSON.stringify(x), { status: s, headers: { "Content-Type": "application/json" } }));
+  const say = (w, ok) => (w === "hold" ? new Promise(() => {}) : w ? res({ error: w }, 500) : res(ok));
+  window.fetch = (u, o = {}) => {
+    const p = String(u).replace(/^https?:\\/\\/[^/]+/, "").split("?")[0], m = (o.method || "GET").toUpperCase(), body = m === "POST" && o.body ? JSON.parse(o.body) : null;
+    if (m !== "POST") return p === "/library" && b.own ? f(u, o).then(async (r) => { const j = await r.json(); j[0] = { ...j[0], workshopId: b.own, subscribed: false }; return res(j); }) : f(u, o);
+    if (p === "/browse" && body.filter) { b.calls.push({ p, body }); return body.page > 1 ? say(b.more, page(body.page)) : say(b.browse, page(1)); }
+    if (p === "/download") { b.calls.push({ p, body }); return say(b.dl, {}); }
+    if (p === "/workshop/subscribe") { b.calls.push({ p, body }); return say(b.sub, { subscribed: true, inSteamTodo: false, message: "" }); }
+    if (p === "/library/undo" && b.undo) return res({ ok: false, count: 0, title: null, message: b.undo });
+    return f(u, o);
+  };
+})()`;
+// Browse on the fake Workshop, `says` = what __b answers, from the page's first line (a page opened on Browse asks at once); `own` in the query: the library's first
+// item is that Workshop item's own, unsubscribed copy
+const browsePage = async (says = {}, query = "") => {
+  await win.loadURL("about:blank");
+  await win.loadURL(withToken(U + "/") + "&debug&fakeOpsOnly&fakeBrowse&says=" + encodeURIComponent(J(says)) + query);
+  for (let i = 0; i < 100 && !(await js(`return !!document.querySelector(".tab") && !!window.liascapeDbg`)); i++) await sleep(100);
+  await js(`[...document.querySelectorAll(".tab")].find((t) => t.textContent.trim() === "Browse")?.click(); return true`);
+  const ws = ((await http("GET", "/sources")).json ?? []).find((x) => x.supportsTagFilter)?.name;
+  await waitFor(() => js(`const p = [...document.querySelectorAll(".pill")].find((x) => x.textContent.trim() === ${JSON.stringify(ws)}); if (!p) return false; if (!p.classList.contains("active")) p.click(); return p.classList.contains("active")`), 4000, 100);
+};
+const cardOf = (id) => `document.querySelector('[data-morph-id$="?id=${id}"]')`;
+const bCalls = (p) => js(`return window.__b.calls.filter((c) => c.p === ${JSON.stringify(p)})`);
+
 const results = [];
 const ONLY = require("./cell-filter")(E); // --only, and on a parallel stack its share of the cells (cell-filter.js)
 const { listing } = require("./cell-list");
@@ -218,6 +267,7 @@ app.whenReady().then(async () => {
     win.webContents.debugger.attach("1.3");
     await win.webContents.debugger.sendCommand("Page.enable");
     await win.webContents.debugger.sendCommand("Page.addScriptToEvaluateOnNewDocument", { source: FAKE_OPS_ONLY });
+    await win.webContents.debugger.sendCommand("Page.addScriptToEvaluateOnNewDocument", { source: FAKE_BROWSE });
     await http("POST", "/settings", { settingsLevel: "advanced", previewNotHovered: ["gif", "video", "image"], videoPreviewQuality: "high", glows: true, morphs: true, liveWallpaperBehindAllTabs: false });
     const paths = await fixtures("high");
     await loadLibrary();
@@ -351,13 +401,13 @@ app.whenReady().then(async () => {
       await sleep(70); await shot("browse-mid");
       const fr = await sm;
       await sleep(600);
-      const onBrowse = await js(`return { line: !!document.querySelector(".libops"), words: !!document.querySelector(".topbar > .status [data-st=op]") }`);
+      const onBrowse = await js(`return { line: !!document.querySelector(".libops"), words: !!document.querySelector(".playlist-bar-head .status [data-st=op]")?.getClientRects().length }`);
       // still: false — Browse's bar is a little shorter, and the line stays on its edge as it fades
       v.push(...MO.judge("leaving for Browse, the line", fr.line, { leave: true, still: false }).filter((x) => !/took/.test(x)));
       const ws = fr.fill.filter((f) => f[1] != null).map((f) => f[4]);
       if (ws.length > 1 && Math.max(...ws) - Math.min(...ws) > 1) v.push(`leaving for Browse the fill moved (${Math.min(...ws)} → ${Math.max(...ws)} px wide): it fades where it is`);
       if (onBrowse.line || onBrowse.words) v.push(`on Browse while it runs: line ${onBrowse.line}, words ${onBrowse.words} (want neither)`);
-      const sm2 = js(`return ${MO.SAMPLE({ line: ".libops", words: ".topbar > .status [data-st=op]" }, 1300)}`);
+      const sm2 = js(`return ${MO.SAMPLE({ line: ".libops", words: ".playlist-bar-head .status [data-st=op]" }, 1300)}`);
       await sleep(60);
       await js(`[...document.querySelectorAll(".tab")].find((x) => x.textContent.trim() === "Library").click(); return true`);
       const fr2 = await sm2;
@@ -367,17 +417,17 @@ app.whenReady().then(async () => {
       return v;
     });
 
-    // the slot's words and their layers: what it says, the classes of the layers in it, the controls right of it
-    const SLOT = `const st = document.querySelector(".topbar > .status"); const live = st.querySelector(".st-layer:not(.out)");
+    // the slot's words and their layers: what it says, the classes of the layers in it, the playlist bar head's other controls
+    const SLOT = `const st = document.querySelector(".playlist-bar-head .status"); const live = st.querySelector(".st-layer:not(.out)");
       const wrap = st.querySelector(".st-wrap");
       return { kind: st.dataset.status, text: live?.textContent ?? null, title: live?.getAttribute("title") ?? null,
         toggle: wrap?.getAttribute("role") === "button", name: wrap?.getAttribute("aria-label") ?? null, dot: st.querySelector(".st-dots")?.dataset.on ?? null,
-        right: [...document.querySelectorAll(".topbar > .status ~ *")].map((e) => { const b = e.getBoundingClientRect(); return [Math.round(b.x * 2) / 2, Math.round(b.width * 2) / 2]; }),
+        right: [...document.querySelectorAll(".playlist-bar-head > :not(.pl-tip-slot)")].map((e) => { const b = e.getBoundingClientRect(); return [Math.round(b.x * 2) / 2, Math.round(b.width * 2) / 2]; }),
         line: document.querySelector(".libops")?.getAttribute("aria-label") ?? null };`;
     const slot = () => js(SLOT);
     const dbg = (call) => js(`return window.liascapeDbg.${call}`);
-    const LAYERS = { hint: ".topbar > .status [data-st=hint]", op: ".topbar > .status [data-st=op]", status: ".topbar > .status [data-st=status]",
-      playing: ".topbar > .status [data-st=playing]" };
+    const LAYERS = { hint: ".playlist-bar-head .status [data-st=hint]", op: ".playlist-bar-head .status [data-st=op]", status: ".playlist-bar-head .status [data-st=status]",
+      playing: ".playlist-bar-head .status [data-st=playing]" };
     // a change of what the slot says: the one leaving fades out while the one coming fades in, neither moves
     const xfade = async (what, from, to, act) => {
       const sm = js(`return ${MO.SAMPLE(LAYERS, 900)}`);
@@ -386,7 +436,7 @@ app.whenReady().then(async () => {
       return [...MO.judge(`${what}: the ${from} leaving`, fr[from], { leave: true, maxMs: 400 }), ...MO.judge(`${what}: the ${to} coming`, fr[to], { appear: true, maxMs: 400 })];
     };
 
-    await cell("libops:status — a status message, else the operation's words, else the hint; each change cross-fades, nothing right of it moves", async () => {
+    await cell("libops:status — a status message, else the operation's words, else the hint; each change cross-fades, nothing beside it moves", async () => {
       const v = [];
       await opsIdle();
       await loadLibrary(true);
@@ -399,12 +449,12 @@ app.whenReady().then(async () => {
       r = await slot();
       if (r.kind !== "op" || r.text !== "Making Low previews1 / 6") v.push(`an operation running: the slot reads ${r.kind} "${r.text}"`);
       if (r.toggle) v.push("nothing playing (one thing to tell), yet the words are a toggle");
-      if (J(r.right) !== right0) v.push(`the words came and the controls right of the slot moved: ${right0} → ${J(r.right)}`);
+      if (J(r.right) !== right0) v.push(`the words came and the bar head's other controls moved: ${right0} → ${J(r.right)}`);
       await shot("status-op");
       v.push(...await xfade("a status message", "op", "status", () => dbg(`status("Applied: probe wallpaper")`)));
       r = await slot();
       if (r.kind !== "status" || r.text !== "Applied: probe wallpaper") v.push(`a message over the operation: the slot reads ${r.kind} "${r.text}"`);
-      if (J(r.right) !== right0) v.push(`the message moved the controls right of the slot: ${J(r.right)}`);
+      if (J(r.right) !== right0) v.push(`the message moved the bar head's other controls: ${J(r.right)}`);
       await shot("status-message");
       v.push(...await xfade("the message cleared", "status", "op", () => dbg(`status("")`)));
       r = await slot();
@@ -414,13 +464,16 @@ app.whenReady().then(async () => {
       if (r.text !== "1 / 6" || !/Making Low previews: 1 of 6/.test(r.title ?? "")) v.push(`900 px: the slot reads "${r.text}", tooltip "${r.title}" (want "1 / 6", the full wording in the tooltip)`);
       await shot("status-narrow");
       win.setContentSize(1400, 900); await sleep(600);
+      // Settings has no status line: the words sit beside the row that started the work ("Video preview quality")
       await tabTo("Settings");
       r = await slot();
-      if (r.kind !== "op" || !r.line) v.push(`on Settings: the slot reads ${r.kind}, the line ${r.line} (want both)`);
+      const note = await js(`const n = document.querySelector("[data-notice='op:clips']"); return n && n.getClientRects().length ? n.textContent : null`);
+      if (!/^Making Low previews 1 \/ 6$/.test(note ?? "") || !r.line) v.push(`on Settings: the row's notice reads ${J(note)}, the line ${r.line} (want both)`);
+      if (await js(`return !!document.querySelector(".topbar .status")`)) v.push("on Settings: a status slot in the top bar");
       await tabTo("Browse");
       await sleep(400);
       r = await slot();
-      if (r.kind === "op" || r.line) v.push(`on Browse: the slot reads ${r.kind} "${r.text}", the line ${r.line} (want neither)`);
+      if (r.line || await js(`return !!document.querySelector("[data-notice]")?.getClientRects().length`)) v.push(`on Browse: the line ${r.line} or a notice shows (want neither)`);
       await tabTo("Library");
       v.push(...await xfade("the operation ending", "op", "hint", () => dbg(`ops([])`)));
       return v;
@@ -459,7 +512,7 @@ app.whenReady().then(async () => {
       await shot("combined-narrow");
       win.setContentSize(1400, 900); await sleep(600);
       // the named one ends: the words cross-fade to the next
-      const sm2 = js(`return ${MO.SAMPLE({ old: ".topbar > .status [data-op-id=clips]", next: ".topbar > .status [data-op-id=scene-loudness]" }, 900)}`);
+      const sm2 = js(`return ${MO.SAMPLE({ old: ".playlist-bar-head .status [data-op-id=clips]", next: ".playlist-bar-head .status [data-op-id=scene-loudness]" }, 900)}`);
       await sleep(60); await set([Sc(4), Vi(6)]);
       const fr = await sm2;
       v.push(...MO.judge("the named one ending: its words", fr.old, { leave: true, maxMs: 400 }), ...MO.judge("the next one's words", fr.next, { appear: true, maxMs: 400 }));
@@ -483,7 +536,7 @@ app.whenReady().then(async () => {
           if (!(await js(`return typeof window.liascapeDbg?.ops === "function"`))) return ["no debug bridge (liascapeDbg.ops) — proved nothing"];
           if ((await js(`return document.documentElement.classList.contains("no-motion")`)) === motion) return [":root.no-motion doesn't follow the setting — proved nothing"];
           await dbg(`status("")`);
-          const N = ".topbar > .status .st-layer:not(.out) .st-op-n", m = motion ? "on" : "off";
+          const N = ".playlist-bar-head .status .st-layer:not(.out) .st-op-n", m = motion ? "on" : "off";
           const set = (done) => dbg(`ops(${J([{ id: "clips", phase: "low", done, total: 12 }])})`);
           const done = (t) => t.split("/")[0];
           // per frame: the number shown, the backend's own count (the line's value, drawn in the same commit), the OS's reduced motion
@@ -496,7 +549,7 @@ app.whenReady().then(async () => {
           await sleep(700);
           const jump = js(`return await ${MO.SWAP_SAMPLE(N, 1100)}`);
           await sleep(150); await set(9);
-          if (motion) { await sleep(110); await shot("text-opcount", ".topbar"); }
+          if (motion) { await sleep(110); await shot("text-opcount", ".playlist-bar-head"); }
           const fr = await jump;
           v.push(...MO.judgeEase(`motion ${m}: 1 → 9`, fr, 1, 9, { motion, num: done }));
           console.log(`        ${m} jump: ${fr.map((x) => x[1]).filter((x, i, a) => x !== a[i - 1]).join(" > ")}`);
@@ -569,7 +622,7 @@ app.whenReady().then(async () => {
       await loadLibrary(true);
       if (!(await js(`return typeof window.liascapeDbg?.ops === "function"`))) return ["no debug bridge (liascapeDbg.ops) — proved nothing"];
       await dbg(`status("")`);
-      const seen = () => js(`return { op: !!document.querySelector(".topbar > .status [data-st=op]"), line: !!document.querySelector(".libops") }`);
+      const seen = () => js(`return { op: !!document.querySelector(".playlist-bar-head .status [data-st=op]"), line: !!document.querySelector(".libops") }`);
       // API: SteamOps.StartDrain's operation: id unsubscribe, phase steam
       const U1 = (d) => ({ id: "unsubscribe", phase: "steam", done: d, total: 1 });
       // quick: over in 1.2 s, sampled every 100 ms to past its end
@@ -584,7 +637,7 @@ app.whenReady().then(async () => {
       if (early) v.push(`a single unsubscribe showed before 3 s (${early} of 24 samples)`);
       if (!(await waitFor(async () => (await seen()).op, 2500))) v.push("a single unsubscribe still running past 3 s never showed its words");
       await sleep(400);
-      const one = await js(`const op = document.querySelector(".topbar > .status [data-st=op]:not(.out)");
+      const one = await js(`const op = document.querySelector(".playlist-bar-head .status [data-st=op]:not(.out)");
         return op && { text: op.textContent, n: !!op.querySelector(".st-op-n"), hidden: op.getAttribute("aria-hidden"), id: op.dataset.opId, line: !!document.querySelector(".libops") }`);
       console.log(`        single: ${J(one)}`);
       if (!one || one.text !== "Unsubscribing…" || one.n || one.id !== "unsubscribe") v.push(`the long single unsubscribe reads ${J(one)} (want "Unsubscribing…", no count)`);
@@ -594,12 +647,12 @@ app.whenReady().then(async () => {
       // the same at 900 px (narrow: a count would show alone; one item shows its words)
       const size = win.getSize();
       win.setSize(900, size[1]); await sleep(600);
-      const narrow = await js(`return document.querySelector(".topbar > .status [data-st=op]:not(.out)")?.textContent ?? null`);
+      const narrow = await js(`return document.querySelector(".playlist-bar-head .status [data-st=op]:not(.out)")?.textContent ?? null`);
       win.setSize(size[0], size[1]); await sleep(400);
       if (narrow !== "Unsubscribing…") v.push(`900 px: the single unsubscribe reads ${J(narrow)} (want "Unsubscribing…")`);
       // two items: the count and the line
       await dbg(`ops(${J([{ id: "unsubscribe", phase: "steam", done: 1, total: 3 }])})`); await sleep(900);
-      const many = await js(`const op = document.querySelector(".topbar > .status [data-st=op]:not(.out)"); const l = document.querySelector(".libops");
+      const many = await js(`const op = document.querySelector(".playlist-bar-head .status [data-st=op]:not(.out)"); const l = document.querySelector(".libops");
         return { text: op?.textContent ?? null, line: l?.getAttribute("aria-label") ?? null, value: l?.getAttribute("aria-valuetext") ?? null }`);
       console.log(`        three: ${J(many)}`);
       if (many.text !== "Unsubscribing1 / 3" || many.line !== "Unsubscribing" || many.value !== "Unsubscribing: 1 of 3") v.push(`three unsubscribes read ${J(many)} (want "Unsubscribing" "1 / 3" and the line)`);
@@ -715,7 +768,7 @@ app.whenReady().then(async () => {
       const vids = lib.filter((i) => !i.isScene);
       if (vids.length < 2) return ["fewer than two library videos to play — proved nothing"];
       const clickWords = async () => {
-        const p = await js(`const b = document.querySelector(".topbar > .status .st-wrap").getBoundingClientRect(); return { x: Math.round(b.right - 20), y: Math.round(b.y + b.height / 2) }`);
+        const p = await js(`const b = document.querySelector(".playlist-bar-head .status .st-wrap").getBoundingClientRect(); return { x: Math.round(b.right - 20), y: Math.round(b.y + b.height / 2) }`);
         win.webContents.sendInputEvent({ type: "mouseMove", ...p }); await sleep(30);
         win.webContents.sendInputEvent({ type: "mouseDown", ...p, button: "left", clickCount: 1 }); await sleep(30);
         win.webContents.sendInputEvent({ type: "mouseUp", ...p, button: "left", clickCount: 1 });
@@ -750,7 +803,7 @@ app.whenReady().then(async () => {
           await dbg(`ops([{ id: "clips", phase: "low", done: 2, total: 6 }])`); await sleep(400);
           if ((r = await slot()).kind !== "playing") v.push(`${M}a count moved and the slot went back to ${r.kind} (the pick should last)`);
           // the keyboard: focus it, Enter
-          await js(`document.querySelector(".topbar > .status .st-wrap").focus(); return true`);
+          await js(`document.querySelector(".playlist-bar-head .status .st-wrap").focus(); return true`);
           v.push(...await flip(`${M}Enter`, "playing", "op", async () => { win.webContents.sendInputEvent({ type: "keyDown", keyCode: "Enter" }); await sleep(20); win.webContents.sendInputEvent({ type: "keyUp", keyCode: "Enter" }); }, motion));
           if ((r = await slot()).kind !== "op") v.push(`${M}Enter left the slot on ${r.kind} (want the work)`);
           // a timed message over both, then back to the pick
@@ -833,6 +886,255 @@ app.whenReady().then(async () => {
       }
       await http("POST", "/settings", { liveWallpaperBehindAllTabs: false });
       await loadLibrary();
+      return v;
+    });
+
+    // ---- feedback beside what it's about: the Library's line in the playlist bar's head (components/BarStatus.tsx), every
+    // other tab's words beside their control (components/Notice.tsx)
+    const NOTE = (slot) => `const n = document.querySelector(${J(`[data-notice="${slot}"]`)}); if (!n || !n.getClientRects().length) return null;
+      return { text: n.textContent, row: n.closest(".srow")?.querySelector(".slabel-row")?.firstChild?.textContent ?? null, filter: getComputedStyle(n).filter };`;
+    // each row's top by its name, and what moved between two reads; `settled`: a read once the page stands still (its pictures and sizes in)
+    const rowTops = () => js(`return [...document.querySelectorAll(".settings .srow")].filter((e) => e.getClientRects().length).map((e) => { const r = e.getBoundingClientRect();
+      return [e.querySelector(".slabel-row")?.firstChild?.textContent ?? e.textContent.slice(0, 24), Math.round(r.top * 2) / 2, Math.round(r.height * 2) / 2]; })`);
+    const movedRows = (a, b) => a.length !== b.length ? [`${a.length} → ${b.length} rows`]
+      : a.flatMap((x, i) => x[1] !== b[i][1] || x[2] !== b[i][2] ? [`"${x[0]}" top ${x[1]} → ${b[i][1]}, height ${x[2]} → ${b[i][2]}`] : []);
+    const settled = async (read) => { let a = await read();
+      for (let i = 0, still = 0; i < 40 && still < 5; i++) { await sleep(150); const b = await read(); still = J(a) === J(b) ? still + 1 : 0; a = b; }
+      return a; };
+
+    await cell("notice:settings — on Settings a running operation's words and a result sit beside their row; nothing on the page moves, no status in the top bar", async () => {
+      const v = [];
+      await opsIdle();
+      await loadLibrary(true);
+      if (!(await js(`return typeof window.liascapeDbg?.notify === "function"`))) return ["no debug bridge (liascapeDbg.notify) — proved nothing"];
+      await dbg(`ops([])`);
+      await tabTo("Settings"); await sleep(600);
+      if (await js(`return !!document.querySelector(".topbar .status")`)) v.push("a status slot in the top bar");
+      const t0 = await settled(rowTops);
+      await dbg(`ops([{ id: "clips", phase: "low", done: 2, total: 6 }])`);
+      const op = await waitFor(async () => js(NOTE("op:clips")), 1000, 30);
+      if (!op) v.push("the operation's words never showed beside a row within 1 s");
+      else if (op.row !== "Video preview quality" || op.text !== "Making Low previews 2 / 6") v.push(`the operation's words: ${J(op)} (want "Making Low previews 2 / 6" in the "Video preview quality" row)`);
+      await dbg(`notify("settings:reset", "Settings are back to their defaults")`);
+      const res = await waitFor(async () => js(NOTE("settings:reset")), 1000, 30);
+      if (!res) v.push("the reset's result never showed beside its button within 1 s");
+      else if (res.row !== "Reset all settings" || res.text !== "Settings are back to their defaults") v.push(`the reset's result: ${J(res)}`);
+      await sleep(400); await shot("notice-settings");
+      const m0 = movedRows(t0, await rowTops());
+      if (m0.length) v.push(`the two notices moved ${m0.length} of the page's ${t0.length} rows: ${m0.slice(0, 6).join("; ")}`);
+      await js(`document.querySelector('[data-notice="op:clips"]')?.scrollIntoView({ block: "center" }); return true`); await sleep(300);
+      fs.writeFileSync(path.join(OUT, "libops-notice-settings-op.png"), (await win.webContents.capturePage()).toPNG());
+      await js(`document.querySelector('[data-notice="settings:reset"]')?.scrollIntoView({ block: "center" }); return true`); await sleep(200);
+      fs.writeFileSync(path.join(OUT, "libops-notice-settings-reset.png"), (await win.webContents.capturePage()).toPNG());
+      await js(`document.querySelector(".scroll:not(.lib-scroll)").scrollTop = 0; return true`); await sleep(200);
+      // a real result: the cache picker's own button says it beside itself
+      await js(`const l = document.querySelector('.settings [data-cache-line="thumbnails"] input') ?? document.querySelector(".settings [data-cache-line] input"); if (l && !l.checked) l.click(); return true`);
+      await sleep(150);
+      const cleared = await js(`const b = document.querySelector("[data-cache-clear]"); if (!b || b.disabled) return null; b.click(); return true`);
+      if (!cleared) v.push("the cache's Clear selected isn't usable — its result proved nothing");
+      else if (!(await waitFor(() => js(`const n = document.querySelector("[data-cache-freed]"), b = document.querySelector("[data-cache-clear]"); if (!n || +getComputedStyle(n).opacity < 0.9) return false;
+        const r = n.getBoundingClientRect(), c = b.getBoundingClientRect(); return /Freed|Nothing to free/.test(n.textContent) && r.top < c.bottom && r.bottom > c.top;`), 1000, 30))) v.push("the cache clear's result never showed beside its button within 1 s");
+      if (await js(`return !!document.querySelector(".topbar .status")`)) v.push("a status line in the top bar after the clear");
+      const mv = movedRows(t0, await rowTops());
+      if (mv.length && J(mv) !== J(m0)) v.push(`the cache clear's result moved ${mv.length} of the page's ${t0.length} rows: ${mv.slice(0, 6).join("; ")}`);
+      await dbg(`ops([])`);
+      if (!(await waitFor(async () => !(await js(NOTE("op:clips"))), 1500, 50))) v.push("the operation ended and its words stayed");
+      await tabTo("Library");
+      return v;
+    });
+
+    await cell("notice:look — a notice rises 4 px as it fades in and sinks as it leaves; motion off it only fades; bg-live shadows its words", async () => {
+      const v = [];
+      await opsIdle();
+      for (const motion of [true, false]) {
+        await http("POST", "/settings", { morphs: motion, liveWallpaperBehindAllTabs: !motion });
+        await loadLibrary(true);
+        await tabTo("Settings"); await sleep(600);
+        const sm = js(`return ${MO.SAMPLE({ n: "[data-notice='settings:reset']" }, 1500)}`);
+        await sleep(60);
+        await dbg(`notify("settings:reset", "Settings are back to their defaults", 700)`);
+        await sleep(motion ? 70 : 40); await shot(`notice-in-${motion ? "on" : "off"}`);
+        await sleep(200);
+        const look = await js(NOTE("settings:reset"));
+        const fr = (await sm).n;
+        const M = motion ? "motion on" : "motion off";
+        v.push(...MO.judge(`${M}, the notice`, fr, { appear: true, leave: true, still: !motion, maxMs: motion ? 400 : 300 }));
+        const ys = fr.filter((f) => f[1] != null).map((f) => f[3]);
+        if (motion && !(ys.length && Math.max(...ys) - Math.min(...ys) >= 2)) v.push(`motion on: the notice never moved as it came and went (y ${Math.min(...ys)}–${Math.max(...ys)})`);
+        if (!motion && !/drop-shadow/.test(look?.filter ?? "")) v.push(`bg-live: the notice's words have no shadow (filter ${look?.filter})`);
+        if (!motion) { // the Library's line in the bar's head, over the wallpaper too
+          await tabTo("Library");
+          const f = await js(`const l = document.querySelector(".playlist-bar-head .status .st-lines"); return l ? getComputedStyle(l).filter : null`);
+          if (!/drop-shadow/.test(f ?? "")) v.push(`bg-live: the playlist bar's status line has no shadow (filter ${f})`);
+        }
+      }
+      await http("POST", "/settings", { morphs: true, liveWallpaperBehindAllTabs: false });
+      await loadLibrary();
+      return v;
+    });
+
+    await cell("bar:status:room — the playlist bar's line keeps its room: the head's other controls hold their place whatever it says", async () => {
+      const v = [];
+      await opsIdle();
+      await loadLibrary(true);
+      const HEAD = `const h = document.querySelector(".playlist-bar-head"), st = h.querySelector(".status");
+        return { st: !!st, h: Math.round(h.getBoundingClientRect().height * 2) / 2, kids: [...h.querySelectorAll(":scope > :not(.pl-tip-slot)")].map((e) => Math.round(e.getBoundingClientRect().x * 2) / 2),
+          text: st?.querySelector(".st-layer:not(.out)")?.textContent ?? null, over: st ? st.querySelector(".st-layer:not(.out)")?.getBoundingClientRect().left < st.getBoundingClientRect().left - 0.5 : null };`;
+      await dbg(`ops([])`); await dbg(`status("")`); await sleep(500);
+      const a = await js(HEAD);
+      if (!a.st) return ["no status line in the playlist bar's head"];
+      const says = [`status("Applied: x")`, `status(${J("Applied: " + "a long wallpaper name ".repeat(12))})`, `ops([{ id: "clips", phase: "low", done: 1, total: 6 }])`];
+      for (const s of says) {
+        await dbg(s); await sleep(450);
+        const b = await js(HEAD);
+        if (J(b.kids) !== J(a.kids) || b.h !== a.h) v.push(`it says ${J(b.text?.slice(0, 40))}: the head's controls ${J(a.kids)} → ${J(b.kids)}, height ${a.h} → ${b.h}`);
+        if (b.over) v.push(`it says ${J(b.text?.slice(0, 40))}: the words run out of the line's room`);
+      }
+      await dbg(`ops([])`); await dbg(`status("")`);
+      return v;
+    });
+
+    const LONG = "the backend said no, and then went on about it for a good while so that these words can't fit on the two lines a card has for them";
+    // the failure on the item's card and in the open sidebar: their words, whether both have a Retry, the lines the card draws
+    const failLook = (id) => js(`const c = ${cardOf(id)}?.querySelector("[data-card-failed]:not(.out)"), t = c?.querySelector(".dl-failed-text"), sd = document.querySelector(".side-panel [data-side-failed]:not(.leaving)");
+      return { card: t?.textContent ?? null, lines: t ? Math.round(t.getBoundingClientRect().height / parseFloat(getComputedStyle(t).lineHeight)) : 0, retry: !!c?.querySelector("[data-retry]"),
+        filter: t ? getComputedStyle(t).filter : null, side: sd?.querySelector(".side-crash-text")?.textContent ?? null, sideCut: sd ? sd.querySelector(".side-crash-text").scrollHeight > sd.querySelector(".side-crash-text").clientHeight + 1 : null,
+        sideRetry: !!sd?.querySelector("[data-retry]"), modal: !!document.querySelector(".err-modal"), status: !!document.querySelector(".topbar .status") }`);
+    const rightClick = (id) => js(`${cardOf(id)}.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })); return true`);
+    const shotBrowse = async (name) => fs.writeFileSync(path.join(OUT, `libops-${name}.png`), (await win.webContents.capturePage()).toPNG());
+
+    await cell("notice:browseFail — a refused download shows on its card (two lines, Retry) and whole in its sidebar; Retry sends it again; a refused subscribe retries the subscribe", async () => {
+      const v = [], ID = "940010";
+      await browsePage({ dl: LONG }, "&own=940011");
+      if (!(await waitFor(() => js(`return !!${cardOf(ID)}`), 5000))) return ["the fake Workshop's cards never came — proved nothing"];
+      await js(`${cardOf(ID)}.querySelector(".dl-btn").click(); return true`);
+      if (!(await waitFor(async () => (await failLook(ID)).card, 3000, 30))) return ["the card never showed the failed download"];
+      await sleep(80); await shotBrowse("browsefail-in");
+      await rightClick(ID); await sleep(900);
+      let l = await failLook(ID);
+      console.log(`        ${J(l)}`);
+      const want = `Download failed: ${LONG}`;
+      if (l.card !== want || l.lines !== 2) v.push(`the card says ${J(l.card)} on ${l.lines} lines (want the reason, 2 lines shown)`);
+      if (!l.retry) v.push("no Retry on the card");
+      if (l.side !== want || l.sideCut) v.push(`the sidebar says ${J(l.side)}${l.sideCut ? ", cut" : ""} (want the whole reason)`);
+      if (!l.sideRetry) v.push("no Retry in the sidebar");
+      if (l.modal) v.push("the error modal shows it too");
+      if (l.status) v.push("a status line in the top bar");
+      await shotBrowse("browsefail");
+      const first = (await bCalls("/download"))[0]?.body;
+      await js(`window.__b.dl = "hold"; ${cardOf(ID)}.querySelector("[data-card-failed] [data-retry]").click(); return true`);
+      await sleep(500);
+      const all = await bCalls("/download");
+      if (all.length !== 2 || J(all[1].body) !== J(first)) v.push(`Retry sent ${J(all.slice(1).map((c) => c.body))} (want the first request again)`);
+      l = await failLook(ID);
+      if (l.card || l.side) v.push(`after Retry the failure stayed: card ${J(l.card)}, sidebar ${J(l.side)}`);
+      if (!(await js(`return !!${cardOf(ID)}?.querySelector("[data-dl-label]")`))) v.push("after Retry the card shows no download running");
+      // dismissed from the sidebar: gone from both
+      await js(`window.__b.dl = "boom"; ${cardOf("940012")}.querySelector(".dl-btn").click(); return true`);
+      await waitFor(async () => (await failLook("940012")).card, 3000, 30);
+      await rightClick("940012"); await sleep(900);
+      await js(`document.querySelector(".side-panel [data-side-failed] [aria-label=Dismiss]")?.click(); return true`); await sleep(500);
+      l = await failLook("940012");
+      if (l.card || l.side) v.push(`dismissed in the sidebar it stayed: ${J(l)}`);
+      // an own copy's Subscribe: the item is in the library, its Steam subscription isn't
+      await rightClick("940011"); await sleep(1000);
+      await js(`window.__b.sub = "Steam said no"; return true`);
+      const subBtn = `[...document.querySelectorAll(".side-panel .side-go")].find((b) => b.textContent.trim() === "Subscribe")`;
+      if (!(await js(`const b = ${subBtn}; if (!b) return false; b.click(); return true`))) v.push("no Subscribe on the own copy's sidebar — its failure proved nothing");
+      else {
+        if (!(await waitFor(async () => (await failLook("940011")).side, 3000, 30))) v.push("a refused subscribe never showed in the sidebar");
+        await sleep(400); l = await failLook("940011");
+        if (l.side !== "Couldn't subscribe: Steam said no" || l.card !== l.side) v.push(`a refused subscribe: card ${J(l.card)}, sidebar ${J(l.side)}`);
+        await js(`window.__b.sub = null; document.querySelector(".side-panel [data-side-failed] [data-retry]")?.click(); return true`); await sleep(500);
+        const subs = await bCalls("/workshop/subscribe");
+        if (subs.length !== 2 || subs.some((c) => c.body.workshopId !== "940011") || (await bCalls("/download")).length !== 3) v.push(`the subscribe's Retry sent ${J(subs.map((c) => c.body))}`);
+        if ((await failLook("940011")).side) v.push("the subscribe's Retry worked and its failure stayed");
+      }
+      await loadLibrary();
+      return v;
+    });
+
+    await cell("notice:failOff — motion off, a card's failure fades in and out in place", async () => {
+      const v = [], ID = "940010";
+      await http("POST", "/settings", { morphs: false });
+      try {
+        await browsePage({ dl: "boom" });
+        if (!(await waitFor(() => js(`return !!${cardOf(ID)}`), 5000))) return ["the fake Workshop's cards never came — proved nothing"];
+        await sleep(400);
+        const sm = js(`return ${MO.SAMPLE({ f: "[data-card-failed]" }, 1400)}`);
+        await sleep(60); await js(`${cardOf(ID)}.querySelector(".dl-btn").click(); return true`);
+        await sleep(700); await js(`document.querySelector("[data-card-failed] [aria-label=Dismiss]")?.click(); return true`);
+        const fr = (await sm).f;
+        console.log(`        ${MO.brief(fr)}`);
+        v.push(...MO.judge("the card's failure", fr, { appear: true, leave: true }));
+      } finally { await http("POST", "/settings", { morphs: true }); await loadLibrary(); }
+      return v;
+    });
+
+    const gridMsg = () => js(`const n = document.querySelector("[data-grid-msg]:not(.out)"); if (!n) return null; const r = n.getBoundingClientRect(), s = n.closest(".scroll").getBoundingClientRect();
+      return { kind: n.dataset.gridMsg, text: n.querySelector("span").textContent, inView: r.top >= s.top - 1 && r.bottom <= s.bottom + 1, cards: document.querySelectorAll(".scroll:not(.lib-scroll) .card:not(.skel-card):not([data-leaving])").length,
+        skel: document.querySelectorAll(".scroll:not(.lib-scroll) .skel-card").length, modal: !!document.querySelector(".err-modal") }`);
+    const tryAgain = () => js(`document.querySelector("[data-grid-msg] [data-retry]").click(); return true`);
+    await cell("notice:browseGrid — a Browse read that fails says why in the grid; Try again brings its cards", async () => {
+      const v = [];
+      await browsePage({ browse: "The source is away", more: "none" });
+      if (!(await waitFor(gridMsg, 4000, 50))) return [`no reason in the grid`];
+      await sleep(400);
+      const m = await gridMsg(); console.log(`        ${J(m)}`);
+      if (m.kind !== "alone" || m.text !== "The source is away" || !m.inView) v.push(`the grid says ${J(m)}`);
+      if (m.cards || m.skel) v.push(`${m.cards} cards and ${m.skel} placeholders beside the reason`);
+      if (m.modal) v.push("the error modal shows it too");
+      await shotBrowse("notice-browse-grid");
+      const n = (await bCalls("/browse")).length;
+      await js(`window.__b.browse = null; return true`); await tryAgain();
+      if (!(await waitFor(async () => { const c = await js(`return document.querySelectorAll(".scroll:not(.lib-scroll) .card:not(.skel-card)").length`); return c >= 6; }, 4000))) v.push("Try again brought no cards");
+      const again = (await bCalls("/browse")).slice(n);
+      if (again[0]?.body.page !== 1) v.push(`Try again asked ${J(again.map((c) => c.body.page))} (want page 1)`);
+      await loadLibrary();
+      return v;
+    });
+
+    await cell("notice:browseMore — a next page that fails says so over the shown cards; Try again asks that page", async () => {
+      const v = [];
+      await browsePage({ more: "Page two is away" });
+      if (!(await waitFor(gridMsg, 6000, 50))) return ["no reason for the failed page"];
+      await sleep(500);
+      const m = await gridMsg(); console.log(`        ${J(m)}`);
+      if (m.kind !== "end" || m.text !== "Page two is away" || !m.inView) v.push(`the strip: ${J(m)}`);
+      if (m.cards !== 6) v.push(`${m.cards} cards shown (want the first page's 6)`);
+      if (m.skel) v.push(`${m.skel} placeholders still ask`);
+      await shotBrowse("notice-browse-more");
+      const n = (await bCalls("/browse")).length;
+      await sleep(600);
+      if ((await bCalls("/browse")).length !== n) v.push("the page is asked over and over after it failed");
+      await js(`window.__b.more = null; return true`); await tryAgain();
+      if (!(await waitFor(async () => ((await js(`return document.querySelectorAll(".scroll:not(.lib-scroll) .card:not(.skel-card)").length`)) > 6), 4000))) v.push("Try again brought no more cards");
+      const again = (await bCalls("/browse")).slice(n);
+      if (again[0]?.body.page !== 2) v.push(`Try again asked ${J(again.map((c) => c.body.page))} (want page 2)`);
+      if (await gridMsg()) v.push("the page came and the reason stayed");
+      await loadLibrary();
+      return v;
+    });
+
+    await cell("notice:undo — an Undo the backend refuses says why under its button on Browse", async () => {
+      const v = [];
+      const gone = ((await http("GET", "/library")).json ?? []).find((i) => /libops|k4/.test(i.title)) ?? ((await http("GET", "/library")).json ?? []).at(-1);
+      await http("POST", "/library/trash", { items: [gone] });
+      try {
+        await browsePage({ undo: "Its files are gone from the trash" });
+        const xs = () => js(`return [...document.querySelectorAll(".topbar > *:not(.notice)")].map((e) => Math.round(e.getBoundingClientRect().x * 2) / 2)`);
+        if (!(await waitFor(() => js(`return !!document.querySelector(".topbar [aria-label=Undo]")`), 4000))) return ["no Undo button — proved nothing"];
+        await sleep(400); const x0 = J(await xs());
+        await js(`document.querySelector(".topbar [aria-label=Undo]").click(); return true`);
+        const at = () => js(`const n = document.querySelector('.topbar > [data-notice=undo]'); if (!n) return null; const r = n.getBoundingClientRect(), u = document.querySelector(".topbar [aria-label=Undo]").getBoundingClientRect();
+          return { text: n.textContent, under: r.top >= u.bottom - 1, near: r.left < u.right + 4 && r.right > u.left - 4, inWin: r.left >= 0 && r.right <= innerWidth }`);
+        if (!(await waitFor(at, 1500, 30))) return ["the refusal never showed"];
+        await sleep(350);
+        const n = await at(); console.log(`        ${J(n)}`);
+        if (n.text !== "Its files are gone from the trash" || !n.under || !n.near || !n.inWin) v.push(`the refusal: ${J(n)}`);
+        if (J(await xs()) !== x0) v.push("it moved the top bar's controls");
+        await shot("notice-undo");
+      } finally { await http("POST", "/library/undo"); await loadLibrary(); }
       return v;
     });
   } catch (e) {

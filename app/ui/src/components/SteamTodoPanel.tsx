@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Notice } from "./Notice";
 import { createPortal } from "react-dom";
 import { AnimatePresence, motion } from "framer-motion";
 import { ArrowRight, ChevronDown, ExternalLink, SkipForward, Square } from "lucide-react";
@@ -57,7 +58,7 @@ export function SteamTodoPanel() {
 
   const act = async (a: "next" | "reopen" | "skip" | "stop" | "use-steam-app") => {
     setBusy(a);
-    try { await api.steamTodoAction(a); } catch (e) { useStore.getState().setStatus(`Steam to-do: ${(e as Error).message}`, true); }
+    try { await api.steamTodoAction(a); } catch (e) { useStore.getState().notify("steam:todo", (e as Error).message, 6000, true); }
     finally { setBusy(null); }
   };
 
@@ -112,6 +113,7 @@ export function SteamTodoPanel() {
                     <button className="btn ghost ico" data-st="reopen" disabled={!!busy} onClick={() => act("reopen")}><ExternalLink size={14} />Open again</button>
                     <button className="btn ghost ico" data-st="skip" disabled={!!busy} onClick={() => act("skip")}><SkipForward size={14} />Skip</button>
                     <button className="btn ghost ico st-stop" data-st="stop" disabled={!!busy} onClick={() => act("stop")}><Square size={12} />Stop</button>
+                    <Notice slot="steam:todo" />
                   </div>
                   {todo.remaining >= 2 && (
                     <div className="st-use-wrap">

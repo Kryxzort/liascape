@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { FolderFlap } from "./icons";
 import { LocateButton } from "./LocateButton";
+import { BarStatus } from "./BarStatus";
 import { magnetRef } from "./magnet";
 import { useStore } from "../store";
 import { type LibraryItem } from "../api/client";
@@ -260,10 +261,12 @@ export function PlaylistBar() {
         <LocateButton target="bar" className="ico" size={15} label="Go to the playing wallpaper" disabled={collapsed || !playingPath || !playlist.includes(playingPath)}
           title={playingPath && playlist.includes(playingPath) ? "Show the playing wallpaper in the playlist" : "The playing wallpaper isn't in the playlist"}
           onClick={() => { if (playingPath && glideTo(rowRef.current, ".pl-item.playing", "x", motion)) { pickLib(playingPath); revealCard(`lib-${playingPath}`); } }} />
-        {/* the spacer holds the playlist's one-time tip (in the row: nothing moves when it comes or goes). Guard: --probe
-            probe-firstrun.js tip:playlists */}
+        {/* the room between the buttons and Play: the playlist's one-time tip at its start, the Library's status line filling the
+            rest up to Play (in the row: nothing moves when either comes or goes). Guard: --probe probe-firstrun.js tip:playlists,
+            probe-libops bar:status:room */}
         <div className="spacer pl-tip-slot">
           <Tip id="playlists" inline when={playlist.length > 0 && !collapsed}>Play goes through these in turn. Drag one to move it, and the sliders set how long each plays.</Tip>
+          <BarStatus />
         </div>
         <PlayButton disabled={playlist.length === 0} />
       </div>

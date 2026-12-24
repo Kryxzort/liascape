@@ -61,7 +61,7 @@
 //                     animate; a blur while empty folds it back the same way. Screenshots wf-search-open-<page>-mid/end.png
 //   search:off        motion off: opening, the field fades in and the magnifier it was fades out; folding, the reverse — opacity
 //                     only, nothing moves (motion-off.js)
-//   search:keep       holding a query it stays open after a blur where the status slot keeps its room, folds lit (accent, dot,
+//   search:keep       holding a query it stays open after a blur where the bar has the room, folds lit (accent, dot,
 //                     "Search: <query>") where it hasn't; the list stays filtered; widening shows the field with the query
 //   search:escape     Escape clears and folds it (the list unfiltered); on the full field it clears it
 //   search:look       glow on: the focused field glows; Glow effects off: no glow round it nor on the lit dot; bg-live: its fill
@@ -1059,12 +1059,12 @@ app.whenReady().then(async () => {
         await post("/library/trash", { items: [gone] });
         await loadUi(); await resize(w, 700);
         const ap = await post("/apply", { path: vid.videoPath });
-        for (let i = 0; i < 40 && !(await page(`return !!m.q(".topbar [aria-label=Stop]") && !!m.q(".topbar [aria-label=Undo]");`)); i++) await sleep(200);
+        for (let i = 0; i < 40 && !(await page(`return !!m.q(".topbar [aria-label^=Stop]") && !!m.q(".topbar [aria-label=Undo]");`)); i++) await sleep(200);
         if (ap.status !== 200) console.log(`        /apply answered ${ap.status} ${J(ap.json)}`);
         try {
           for (const pg of ["Library", "Workshop"]) {
             await toPage(pg);
-            const has = await page(`return { undo: !!m.q(".topbar [aria-label=Undo]"), stop: !!m.q(".topbar [aria-label=Stop]") };`);
+            const has = await page(`return { undo: !!m.q(".topbar [aria-label=Undo]"), stop: !!m.q(".topbar [aria-label^=Stop]") };`);
             if (!has.undo || !has.stop) { v.push(`${pg} ${w} px: Undo ${has.undo}, Stop ${has.stop} — not the fullest bar, proved nothing`); continue; }
             for (const st of ["closed", "opened"]) {
               if (st === "opened") { if (!(await searchAt()).folded) break; await clickAt(".topbar .tsearch .ts-btn"); await sleep(600); }
@@ -1260,23 +1260,20 @@ app.whenReady().then(async () => {
       return v;
     });
 
-    // holding a query: it stays open after a blur where the status slot keeps its room (the Library at 840 px, nothing playing),
+    // holding a query: it stays open after a blur where the bar has the room (the Library at 840 px, nothing playing),
     // the list filtered; where it hasn't (a wallpaper playing: Stop takes it), it folds lit — the accent, the dot, the query in
     // its name; widening shows the field with the query
     await cell("search:keep", async () => {
       const v = [];
       await resize(840, 700);
-      // nothing playing and the now-playing line rebuilt: what an earlier cell left (a playing line, Stop) takes the status
-      // slot's room, and the blur folds the field
+      // nothing playing and the now-playing line rebuilt: what an earlier cell left (Stop) takes the field's
+      // room, and the blur folds it
       await post("/stop"); await loadUi();
       await toPage("Library");
       const n0 = await page(`return m.qa(".lib-scroll .card.lib").length;`);
       const q = (lib0.find((i) => !i.isScene)?.title ?? "k1").slice(0, 3);
       await clickAt(".topbar .tsearch .ts-btn"); await sleep(450);
       await typeText(q);
-      // blur only once the status slot has its room (the state onBlur reads), not after a timer
-      await page(`const st = m.q(".topbar > .status"); const keep = () => parseFloat(getComputedStyle(st).getPropertyValue("--keep")) || 0;
-        for (let i = 0; i < 100 && st.getBoundingClientRect().width < keep() - 0.5; i++) await m.sleep(50);`);
       await blurSearch();
       let s = await searchAt();
       const n1 = await page(`return m.qa(".lib-scroll .card.lib").length;`);

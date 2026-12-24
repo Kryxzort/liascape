@@ -33,6 +33,7 @@ import { TIP_IDS } from "../components/tips";
 import { Logo } from "../components/Logo";
 import { SwapText } from "../components/SwapText";
 import { EaseNumber } from "../components/EaseNumber";
+import { Notice } from "../components/Notice";
 import { APP_VERSION } from "../version";
 
 // Electron preload (app/shell/preload.js) exposes native dialogs; null in a browser → text entry only.
@@ -175,7 +176,7 @@ function CachePicker() {
     setBusy(true);
     const r = await clearCache(picked);
     setBusy(false);
-    if (!r) return;
+    if (!r) { setFreed({ text: "Couldn't clear the cache", on: true }); return; }
     setSizes((s) => ({ ...s, ...Object.fromEntries(r.categories.map((c) => [c.id, c.bytes])) }));
     setFreed({ text: r.freedBytes > 0 ? `Freed ${fmtBytes(r.freedBytes)}` : "Nothing to free", on: true });
   };
@@ -341,6 +342,7 @@ function WatchedFolders() {
         </AnimatePresence>
         <motion.button key={`add|${layoutOn}`} className="btn ghost ico watched-add" layout={layoutOn ? "position" : false} layoutDependency={dep} transition={ROW_GLIDE} data-watched-add
           onClick={() => { void importFolder(true); }}><FolderFlap size={14} /> Add folder</motion.button>
+        <Notice slot="settings:folders" ops={["import"]} />
       </LayoutGroupContext.Provider>
     </Section>
   );
@@ -366,8 +368,10 @@ function WatchedCount({ n, skipped }: { n: number; skipped: number }) {
   );
 }
 
-function Row({ label, hint, disabled, liveChip, rk, wk, def, deviated, deviatedTitle, onReset, lv, children }: {
+function Row({ label, hint, disabled, liveChip, rk, wk, def, deviated, deviatedTitle, onReset, lv, notice, children }: {
   label: string; hint?: React.ReactNode; disabled?: boolean;
+  // what the row's work says, beside its control (components/Notice.tsx): Settings has no status line
+  notice?: React.ReactNode;
   // a disabled row that holds a mute chip dims its name and other controls but not the chip (the way back, index.css `.live-chip`)
   liveChip?: boolean;
   rk?: string; wk?: string; def?: unknown; deviated?: boolean; deviatedTitle?: string; onReset?: () => void; lv?: Level; children: React.ReactNode;
@@ -396,6 +400,7 @@ function Row({ label, hint, disabled, liveChip, rk, wk, def, deviated, deviatedT
           {tag && <span className="s-expert" data-expert-tag>{LEVEL_LABEL[own]}</span>}
           <WarnIcon k={wk ?? rk} />
           {show &&<button className="s-reset" title={(deviated && onReset && deviatedTitle) || "Reset to default"} data-deviated={deviated ? "" : undefined} onClick={reset}><RotateCcw size={12} /></button>}
+          {notice}
         </span>
         {hint && <span className="shint">{hint}</span>}
       </div>
@@ -819,7 +824,8 @@ export const Settings = memo(function Settings() {
           onReset={() => { set("volume", SETTINGS_DEFAULTS.volume); set("noAudio", false); }}>
           <input type="range" min={0} max={100} value={g("volume", 100)} disabled={mute} onChange={(e) => { set("volume", +e.target.value); previewGlobal({ volume: +e.target.value }); }} />
           <MuteButton muted={mute} what="wallpapers" data-wall-mute onToggle={() => set("noAudio", !mute)} /></Row>
-        <Row label="Audio normalization" hint="keeps wallpapers at about the same loudness" disabled={mute} rk="normalizeAudio">
+        <Row label="Audio normalization" hint="keeps wallpapers at about the same loudness" disabled={mute} rk="normalizeAudio"
+          notice={<Notice slot="settings:sceneLoudness" ops={["video-loudness", "scene-loudness"]} />}>
           <input type="checkbox" checked={g("normalizeAudio", false)} disabled={mute} onChange={(e) => set("normalizeAudio", e.target.checked)} /></Row>
         {!mute && g("normalizeAudio", false) && <Row label="Loudness target" hint="how loud to even the audio out. −14 is the standard, lower is quieter." rk="normalizeTargetLufs">
           <Combo value={g("normalizeTargetLufs", -14) as number} min={-70} max={0} step={1}
@@ -928,7 +934,8 @@ export const Settings = memo(function Settings() {
         <Row label="Text shadow" hint="a drop shadow on text, so it stays easy to read on busy backgrounds" rk="textShadow"><input type="checkbox" checked={g("textShadow", false)} onChange={(e) => set("textShadow", e.target.checked)} /></Row>
         <Row label="Smooth window animations" hint="the slides, zooms and morphs all over the app. Off, nothing moves and things fade in and out instead." rk="morphs"><input type="checkbox" checked={g("morphs", true)} onChange={(e) => set("morphs", e.target.checked)} /></Row>
         <CardPreviewRows level={level} />
-        <Row label="Video preview quality" hint="scales with card size. Higher quality gives sharper, smoother clips but uses more storage and processing." rk="videoPreviewQuality">
+        <Row label="Video preview quality" hint="scales with card size. Higher quality gives sharper, smoother clips but uses more storage and processing." rk="videoPreviewQuality"
+          notice={<Notice ops={["clips"]} />}>
           <Segmented<ClipQuality> label="Video preview quality" value={g<ClipQuality>("videoPreviewQuality", "mid")} onChange={(v) => set("videoPreviewQuality", v)}
             options={(["low", "mid", "high"] as const).map((v) => ({ value: v, label: QUALITY_LABEL[v] }))} /></Row>
         <Row label="Play GIF previews as videos" hint="smaller, pauses with the window. Made once per GIF." rk="gifPreviewsAsVideo">
@@ -1005,7 +1012,7 @@ export const Settings = memo(function Settings() {
             to the item's page in the Steam app, where the user clicks Subscribe (WorkshopDownloader), so the row says what
             happens either way. Sign in with QR (the Steam mobile app) or with a password (SteamPasswordModal).
             Guard: probe-steam steam:row:signedOut, steam:row:steamApp */}
-          <Row label="Steam">
+          <Row label="Steam" notice={<Notice slot="steam:signin" />}>
               {steam?.signedIn && !steam.rejected
                 ? <div className="hms" data-steam-state="signed-in"><span className="shint">Signed in as <b>{steam.accountName}</b> · ~{steam.daysLeft}d left</span>
                     <button className="btn ghost" onClick={signoutSteam}>Sign out</button></div>
@@ -1056,7 +1063,7 @@ export const Settings = memo(function Settings() {
       <Section title="Housekeeping" icon={<LibraryIcon size={15} />}>
         <CachePicker />
         <CrashMarks />
-        <Row label="Reset all settings" hint="every setting back to its default" lv="standard">
+        <Row label="Reset all settings" hint="every setting back to its default" lv="standard" notice={<Notice slot="settings:reset" />}>
           <div className="hms">
             {wipeArm < 0 && <button className="btn danger" onClick={() => setWipeArm(3)}>Reset Settings</button>}
             {wipeArm > 0 && <button className="btn danger" disabled>Reset in {wipeArm}s…</button>}
@@ -1064,7 +1071,7 @@ export const Settings = memo(function Settings() {
             {wipeArm >= 0 && <button className="btn ghost" onClick={() => setWipeArm(-1)}>Cancel</button>}
           </div>
         </Row>
-        <Row label="Forget the whole library" hint="removes every wallpaper from the library. There's no undo." lv="advanced">
+        <Row label="Forget the whole library" hint="removes every wallpaper from the library. There's no undo." lv="advanced" notice={<Notice slot="settings:clearLibrary" />}>
           <div className="hms">
             {clearArm < 0 && <button className="btn danger" onClick={() => setClearArm(5)}>Clear Library</button>}
             {clearArm > 0 && <button className="btn danger" disabled>Clear in {clearArm}s…</button>}

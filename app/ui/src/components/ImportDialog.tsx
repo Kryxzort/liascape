@@ -23,7 +23,7 @@ import { hasPicker, pickFolder } from "./importPick";
 // the same dialog with a link field: what the link names shows as soon as it is typed (POST /library/link: the item, its
 // kind and source, "In your library", the download mode's refusal, or why it can't be imported, in its own words), and
 // Import downloads it by that source's own path (Web/LinkImportOps.cs) with the progress bar a Browse card shows; Close
-// leaves it running (the top bar's words, then the status line or the error modal). An import that fails says why under the
+// leaves it running (the Library's status line, or the error modal). An import that fails says why under the
 // item, which stays: Import tries again as it is (a server that was down), an edit of the link clears the note.
 // Guard: --probe probe-import.js (import:*, import:steam, import:link:*)
 const GROUPS: { kind: FoundItem["kind"]; label: string; one: string; many: string; icon: React.ReactNode }[] = [
@@ -138,7 +138,9 @@ export function ImportDialog() {
     const skip = scan.items.filter((i) => tickable(i, scan) && !ticked.has(i.path)).map((i) => i.path);
     try {
       await api.importFound({ paths: picked.map((i) => i.path), copy, watch: w, skip, roots: scan.folders });
-      setStatus(picked.length ? `Importing ${n(picked.length, "wallpaper", "wallpapers")}` : `Watching ${root} for new wallpapers`);
+      const said = picked.length ? `Importing ${n(picked.length, "wallpaper", "wallpapers")}` : `Watching ${root} for new wallpapers`;
+      setStatus(said);
+      if (w) useStore.getState().notify("settings:folders", said); // "Add folder" in Settings, which has no line
       close();
     } catch (e) { setBusy(false); setFailed((e as Error).message); }
   };

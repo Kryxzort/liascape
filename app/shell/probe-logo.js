@@ -5,12 +5,6 @@
 //                       600 / 720 / 750 px: below 761 px the bar wraps in whole rows of one height (--row, 36 px): every control in
 //                       it is that tall, the tabs' top and height and the bar's top are the same on Library, Browse and Settings
 //                       (≤ 0.25 px), the bar's height is rows × row + its gaps and padding on every tab, nothing runs past its edge
-//   logo:topbar:glide:grow / :shrink  340 px on Settings (the status takes a row of its own there; the page with the debug bridge sets its
-//                       words): they coming adds that row and their going takes it, and the bar's height glides on the soft spring
-//                       (per frame: no one-frame jump of the row, 5+ in-between heights, settled within 1.1 s, nothing left running)
-//   logo:topbar:glide:grow:off / :shrink:off  the same with motion off: the bar never glides (its two heights only), the words fade
-//                       in their row (in, or out before the row goes), never shown without it
-//   logo:topbar:glide:wide  800 px: the words coming change nothing about the bar (56 px, one height)
 //   logo:topbar:720:full  720 px with Undo (a trashed item) and Stop (a wallpaper playing) shown: the same on the three tabs
 //                       800 / 840 / 1100 / 1400 px: the logo is the top bar's first thing, at its left padding, 24 px, centred on the
 //                       tabs, the bar one row; from the page's first frame on and across the three tabs neither it nor the
@@ -308,105 +302,6 @@ app.whenReady().then(async () => {
         return v;
       });
     }
-    // the status slot's words coming and going below 761 px add and take a whole row of the wrapped bar: the bar's height glides
-    // over it on the soft spring (app/ui/src/hooks/useTopbarGlide.ts); motion off, the words fade in their row and the bar steps
-    // once, after them; from 761 px the bar keeps its one height. The page with the liascapeDbg bridge sets the words
-    // (a status message, "" clears it), on Settings (no Library hint of its own) at a width where they take a row of their own
-    const GLIDE = { tab: "Settings", w: 340 };
-    const loadDebug = async () => {
-      await win.loadURL(withToken(U + "/") + "&debug");
-      await waitFor(() => js(`return !!document.querySelector(".tab") && !!window.liascapeDbg`), 10000);
-      await tab(GLIDE.tab); await sleep(700);
-    };
-    const WORDS_TEXT = "Applied: a status message with a few words in it";
-    const barH = () => js(`return document.querySelector(".topbar").getBoundingClientRect().height`);
-    const GL = { bar: ".topbar", layer: ".topbar > .status .st-layer" };
-    // the bar's heights per frame while `act` runs (60 ms into a sample of `ms`)
-    const barFrames = async (act, ms = 1300, mid = null) => {
-      const sm = js(`return await ${SAMPLE(GL, ms)}`);
-      await sleep(60); await js(act);
-      if (mid) { await sleep(mid[0]); await shot(mid[1]); }
-      return sm;
-    };
-    // the heights the bar showed from the change on (frame times, bar's box height)
-    const hs = (fr) => fr.filter((f) => f[1] != null).map((f) => [f[0], f[5]]);
-    for (const dir of ["grow", "shrink"]) {
-      await cell(`logo:topbar:glide:${dir}`, async () => {
-        const v = [];
-        await resize(GLIDE.w, 800);
-        await loadDebug();
-        if (await js(`return document.documentElement.classList.contains("no-motion")`)) return ["motion is off — proved nothing"];
-        const grow = dir === "grow";
-        await js(`window.liascapeDbg.status(${J(grow ? "" : WORDS_TEXT)}); return true`); await sleep(900);
-        const h0 = await barH();
-        const fr = await barFrames(`window.liascapeDbg.status(${J(grow ? WORDS_TEXT : "")}); return true`, 1300, [70, `topbar-glide-${dir}-mid`]);
-        const h1 = await barH();
-        const d = h1 - h0;
-        console.log(`        ${GLIDE.w} px ${GLIDE.tab}: ${h0.toFixed(1)} → ${h1.toFixed(1)} px`);
-        if (Math.abs(d) < 20) return [`the words ${grow ? "gaining" : "losing"} didn't ${grow ? "add" : "take"} a row at ${GLIDE.w} px (${h0.toFixed(1)} → ${h1.toFixed(1)}) — proved nothing`];
-        const h = hs(fr.bar);
-        const start = h.findIndex((f) => Math.abs(f[1] - h0) > 0.5);
-        if (start < 1) return [`the bar's height never moved in the sample (${h.slice(0, 4).map((f) => f[1].toFixed(1))}) — proved nothing`];
-        const run = h.slice(start - 1);
-        const steps = run.slice(1).map((f, i) => Math.abs(f[1] - run[i][1]));
-        const big = Math.max(...steps);
-        const mid = run.filter((f) => (f[1] - h0) * Math.sign(d) > 1 && (h1 - f[1]) * Math.sign(d) > 1).length;
-        const settled = run.findIndex((f, i) => run.slice(i).every((g) => Math.abs(g[1] - h1) < 0.5));
-        console.log(`        frames ${run.length}, in between ${mid}, biggest step ${big.toFixed(1)} px of ${Math.abs(d).toFixed(1)}, settled after ${settled < 0 ? "never" : run[settled][0] - run[0][0] + " ms"}`);
-        console.log(`        heights: ${run.slice(0, 40).map((f) => f[1].toFixed(1)).join(" ")}`);
-        if (big > Math.abs(d) * 0.6) v.push(`the bar jumped ${big.toFixed(1)} px in one frame (of ${Math.abs(d).toFixed(1)}): its row didn't glide`);
-        if (mid < 5) v.push(`only ${mid} frames between the old height and the new (want a glide of 5+)`);
-        if (settled < 0) v.push("the bar never settled at its new height");
-        else if (run[settled][0] - run[0][0] > 1100) v.push(`the glide took ${run[settled][0] - run[0][0]} ms (the soft spring's is ~500)`);
-        if (await js(`return document.querySelector(".topbar").getAnimations().length`)) v.push("an animation still runs on the bar after it settled");
-        await shot(`topbar-glide-${dir}`);
-        return v;
-      });
-    }
-    // motion off (the toggle and the OS preference): the bar never glides: its height has two values and the step comes with the
-    // row's words gone (they fade first, in their row), a coming in fades with the bar at its new height from its first frame
-    for (const dir of ["grow", "shrink"]) {
-      await cell(`logo:topbar:glide:${dir}:off`, async () => {
-        const v = [];
-        await setSettings({ morphs: false });
-        try {
-          await resize(GLIDE.w, 800);
-          await loadDebug();
-          if (!(await noMotionIs(true))) return [":root.no-motion isn't set — proved nothing"];
-          const grow = dir === "grow";
-          await js(`window.liascapeDbg.status(${J(grow ? "" : WORDS_TEXT)}); return true`); await sleep(900);
-          const h0 = await barH();
-          const fr = await barFrames(`window.liascapeDbg.status(${J(grow ? WORDS_TEXT : "")}); return true`, 900, [50, `topbar-glide-${dir}-off-mid`]);
-          const h1 = await barH();
-          if (Math.abs(h1 - h0) < 20) return [`the words didn't change the bar's height at ${GLIDE.w} px — proved nothing`];
-          const hv = [...new Set(hs(fr.bar).map((f) => Math.round(f[1] * 2) / 2))];
-          console.log(`        heights seen: ${J(hv)}, words ${brief(fr.layer)}`);
-          if (hv.length > 2 || hv.some((x) => Math.abs(x - h0) > 0.6 && Math.abs(x - h1) > 0.6)) v.push(`the bar took heights between its two (${J(hv)}): a glide with motion off`);
-          v.push(...judge(`motion off: the words ${grow ? "coming" : "going"}`, fr.layer, grow ? { appear: true, still: false } : { leave: true, still: false }));
-          // the row is there while its words show (they fade in it, or out of it, and then the bar steps)
-          const tall = Math.max(h0, h1);
-          const short = fr.layer.filter((l, i) => l[1] != null && l[1] > 0.02 && fr.bar[i][1] != null && Math.abs(fr.bar[i][5] - tall) > 0.6).length;
-          if (short) v.push(`${short} frames showed words in a bar without their row`);
-          if (await js(`return document.querySelector(".topbar").getAnimations().length`)) v.push("an animation runs on the bar with motion off");
-        } finally { await setSettings({ morphs: true }); }
-        return v;
-      });
-    }
-    // from 761 px the bar keeps its one height whatever the words do, and nothing plays on it
-    await cell("logo:topbar:glide:wide", async () => {
-      const v = [];
-      await resize(800, 800);
-      await loadDebug();
-      await js(`window.liascapeDbg.status(""); return true`); await sleep(900);
-      const h0 = await barH();
-      const fr = await barFrames(`window.liascapeDbg.status(${J(WORDS_TEXT)}); return true`, 900);
-      const text = await js(`return document.querySelector(".topbar > .status .st-layer:not(.out)")?.textContent ?? null`);
-      if (text !== WORDS_TEXT) return [`the status slot reads ${J(text)}, want the words — proved nothing`];
-      const hv = [...new Set(hs(fr.bar).map((f) => Math.round(f[1] * 4) / 4))];
-      if (hv.length !== 1 || Math.abs(hv[0] - h0) > 0.01) v.push(`the bar's height changed at 800 px (${J(hv)} against ${h0})`);
-      if (Math.abs(h0 - 56) > 0.01) v.push(`the bar is ${h0} px tall at 800 px (want 56)`);
-      return v;
-    });
     await resize(1400, 900);
 
     await cell("logo:welcome", async () => {
@@ -667,9 +562,9 @@ app.whenReady().then(async () => {
       await resize(720, 800);
       await load();
       await http("POST", "/apply", { path: vid.videoPath });
-      if (!(await waitFor(async () => (await isDrawn(".topbar [aria-label=Stop]")) && (await isDrawn(".topbar [aria-label=Undo]")), 8000, 200)))
+      if (!(await waitFor(async () => (await isDrawn(".topbar [aria-label^=Stop]")) && (await isDrawn(".topbar [aria-label=Undo]")), 8000, 200)))
         return ["Undo and Stop never showed in the top bar — proved nothing"];
-      const all = await narrowBar("720 px Undo + Stop", v, [".topbar [aria-label=Stop]", ".topbar [aria-label=Undo]"]);
+      const all = await narrowBar("720 px Undo + Stop", v, [".topbar [aria-label^=Stop]", ".topbar [aria-label=Undo]"]);
       if (!all.some((r) => r.rows > 1)) v.push("the bar never wrapped — proved nothing");
       return v;
     });

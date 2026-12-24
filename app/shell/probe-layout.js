@@ -1214,7 +1214,7 @@ app.whenReady().then(async () => {
       }
       return v;
     });
-    // look:vramHold — the low-VRAM hold's notice (TopbarStatus.tsx HoldNotice), set as the backend's vram-hold event sets it
+    // look:vramHold — the low-VRAM hold's notice (BarStatus.tsx HoldNotice), set as the backend's vram-hold event sets it
     // (the debug bridge's liascapeDbg.vramHold: a real hold needs a scene and a faked GPU, matrix vram:held). It leads the
     // now-playing line as a pill in the notice look (Settings' feature-health summary: the --warn edge on a --tr-strong fill,
     // the warning glyph glowing in --warn), its words and numbers whole; it rises and fades in, and fades out; the top bar
@@ -1227,12 +1227,13 @@ app.whenReady().then(async () => {
       for (let i = 0; i < 50 && !(await js(`!!window.liascapeDbg`)); i++) await sleep(100);
       await tab("Library"); await sleep(400); };
     const setHold = (m) => js(`window.liascapeDbg.vramHold(${JSON.stringify(m)})`);
-    const barShot = async (name) => { const b = await js(`(() => { const r = document.querySelector(".topbar").getBoundingClientRect(); return [r.width, r.bottom]; })()`);
-      fs.writeFileSync(path.join(OUT, `look-vramHold-${name}.png`), (await win.webContents.capturePage({ x: 0, y: 0, width: Math.round(b[0]), height: Math.round(b[1]) + 8 })).toPNG()); };
+    // the playlist bar's head, where the Library's status line is
+    const barShot = async (name) => { const b = await js(`(() => { const r = document.querySelector(".playlist-bar-head").getBoundingClientRect(); return [r.left, r.top, r.width, r.height]; })()`);
+      fs.writeFileSync(path.join(OUT, `look-vramHold-${name}.png`), (await win.webContents.capturePage({ x: Math.max(0, Math.round(b[0])), y: Math.max(0, Math.round(b[1]) - 8), width: Math.round(b[2]), height: Math.round(b[3]) + 16 })).toPNG()); };
     // the notice's look and fit: its pill, words, glyph, the line's tooltip, the top bar's height, whether any word is cut
     const HOLD_READ = `const p = document.querySelector(".status .st-layer:not(.out) .st-hold"), line = document.querySelector(".status [data-st=playing]:not(.out)");
       const col = (v) => { const s = document.createElement("span"); s.style.color = v; document.body.append(s); const c = getComputedStyle(s).color; s.remove(); return c; };
-      const tb = document.querySelector(".topbar").getBoundingClientRect(), st = document.querySelector(".topbar > .status").getBoundingClientRect();
+      const tb = document.querySelector(".playlist-bar-head").getBoundingClientRect(), st = document.querySelector(".playlist-bar-head .status").getBoundingClientRect();
       if (!p) return { pill: false, title: line?.title ?? null, text: document.querySelector(".status")?.textContent ?? "", bar: tb.height };
       const cs = getComputedStyle(p), ico = p.querySelector("svg"), b = p.getBoundingClientRect();
       const words = [...p.querySelectorAll(".st-hold-text")];
@@ -1258,7 +1259,7 @@ app.whenReady().then(async () => {
       if (r.ico !== r.warn) v.push(`${where}: the glyph isn't --warn (${r.ico} vs ${r.warn})`);
       if (/rgba\(0, 0, 0, 0\)|transparent/.test(r.fill)) v.push(`${where}: the pill has no fill (${r.fill})`);
       if (r.box[0] < -0.5 || r.box[1] > r.inner + 0.5) v.push(`${where}: the pill sticks out of the window (${r.box[0].toFixed(0)}–${r.box[1].toFixed(0)} of ${r.inner})`);
-      if (r.box[2] < r.tbBox[0] - 0.5 || r.box[3] > r.tbBox[1] + 0.5) v.push(`${where}: the pill sticks out of the top bar (${r.box[2].toFixed(0)}–${r.box[3].toFixed(0)}, bar ${r.tbBox[0].toFixed(0)}–${r.tbBox[1].toFixed(0)})`);
+      if (r.box[2] < r.tbBox[0] - 0.5 || r.box[3] > r.tbBox[1] + 0.5) v.push(`${where}: the pill sticks out of the playlist bar's head (${r.box[2].toFixed(0)}–${r.box[3].toFixed(0)}, bar ${r.tbBox[0].toFixed(0)}–${r.tbBox[1].toFixed(0)})`);
       return v;
     };
     await cell("look:vramHold", async () => {
@@ -1283,7 +1284,7 @@ app.whenReady().then(async () => {
           if (!on.glow || on.glow === "none") v.push(`glow on: the pill doesn't glow (${on.glow})`);
           if (!on.icoGlow || on.icoGlow === "none") v.push(`glow on: the glyph doesn't glow (${on.icoGlow})`);
         }
-        if (Math.abs(on.bar - bar0) > 0.5) v.push(`1400 px: the top bar's height moved with the notice (${bar0} → ${on.bar})`);
+        if (Math.abs(on.bar - bar0) > 0.5) v.push(`1400 px: the playlist bar's head's height moved with the notice (${bar0} → ${on.bar})`);
         await barShot("mocha");
         const ng = await page(`document.documentElement.classList.add("no-glow"); await m.sleep(60); const r = (() => { ${HOLD_READ} })(); document.documentElement.classList.remove("no-glow"); return r;`);
         if (ng.glow !== "none") v.push(`no-glow: the pill still glows (${ng.glow})`);
@@ -1292,8 +1293,7 @@ app.whenReady().then(async () => {
         if (bl.fill === on.fill) v.push(`bg-live: the pill's fill doesn't go translucent (${bl.fill})`);
         await barShot("mocha-bglive");
         await page(`document.documentElement.classList.remove("bg-live");`);
-        // narrower: whatever the slot holds, whole (never an ellipsis), on one line, the bar's height kept; the narrowest
-        // slots (860 px: ~73 px) hold the glyph alone
+        // narrower: whatever the line holds, whole (never an ellipsis), on one line, the head's height kept
         const slots = [];
         for (const [w, h] of [[1280, 800], [1100, 700], [1000, 700], [860, 600], [761, 600]]) {
           await resize(w, h); await setHold(null); await sleep(450);
@@ -1303,13 +1303,15 @@ app.whenReady().then(async () => {
           v.push(...pillLook(r, `${w} px`));
           if (!r.pill) continue;
           if (r.lines > 1) v.push(`${w} px: the notice takes ${r.lines} lines`);
-          if (Math.abs(r.bar - b0) > 0.5) v.push(`${w} px: the top bar's height moved with the notice (${b0} → ${r.bar})`);
+          if (Math.abs(r.bar - b0) > 0.5) v.push(`${w} px: the playlist bar's head's height moved with the notice (${b0} → ${r.bar})`);
           slots.push(r.shown);
           console.log(`        ${w} px: "${r.shown}" on ${r.lines} line(s), slot ${(r.slot[1] - r.slot[0]).toFixed(0)} px, pill ${(r.box[1] - r.box[0]).toFixed(0)}×${(r.box[3] - r.box[2]).toFixed(0)}, bar ${r.bar}`);
           await barShot(`mocha-${w}`);
         }
-        // every form showed somewhere, or the tiers went untested
-        for (const f of ["text", ""]) if (!slots.includes(f)) v.push(`no window width showed the "${f}" form (${J(slots)}) — proved nothing about it`);
+        // the playlist bar's head leaves the line room for the words at every width (the glyph alone is only for a line under
+        // 100 px, which the head never leaves it)
+        if (slots.some((f) => f !== "text")) v.push(`a window width showed the glyph alone (${J(slots)}): the head has room for the words`);
+        if (!slots.length) v.push("no width showed the notice — proved nothing");
         // narrower still: the pill stays inside the window and the top bar, the whole notice the tooltip
         await resize(560, 430); await sleep(300);
         v.push(...pillLook(await page(HOLD_READ), "560 px"));

@@ -86,9 +86,16 @@ for f in $FILES; do
     # the library's background operations and the top bar's line that shows them: their own script + probe
     src/backend/Web/LibraryOps.cs|app/ui/src/components/LibraryOpsLine.tsx|app/ui/src/components/libraryOps.ts)
       echo "  $f → nothing in the matrix (bash scripts/test-clip-sweep.sh + --probe probe-libops.js)" >&2; runs probe-libops.js ;;
-    # the top bar's status slot: its words (a status message, the background work, the hint)
-    app/ui/src/components/TopbarStatus.tsx|app/ui/src/hooks/useTopbarGlide.ts)
-      echo "  $f → nothing in the matrix (--probe probe-libops.js libops:status / libops:combined / libops:single; --probe probe-logo.js logo:topbar:glide; LIASCAPE_MATRIX_SCREEN=2560x1440 … --probe probe-layout.js resize:)" >&2; runs probe-libops.js 'libops:status|libops:combined|libops:single|text:opCount'; runs probe-logo.js 'logo:topbar:glide'; runs probe-layout.js 'resize:library:800x600|resize:library:1400x900' ;;
+    # the Library's status line in the playlist bar's head (a status message, the background work, the hint), and the notices
+    # beside their controls on the other tabs
+    app/ui/src/components/BarStatus.tsx|app/ui/src/components/Notice.tsx)
+      echo "  $f → nothing in the matrix (--probe probe-libops.js libops:status / libops:combined / libops:single, notice:, bar:status:room; --probe probe-layout.js look:vramHold)" >&2; runs probe-libops.js 'libops:status|libops:combined|libops:single|notice:|bar:status:room'; runs probe-layout.js 'look:vramHold' ;;
+    # what couldn't be done with an item or a Browse list, on its card, in its sidebar and in the grid
+    app/ui/src/components/FailedNote.tsx|app/ui/src/components/GridMsg.tsx)
+      echo "  $f → nothing in the matrix (--probe probe-libops.js notice:browseFail / failOff / browseGrid / browseMore)" >&2; runs probe-libops.js 'notice:(browseFail|failOff|browseGrid|browseMore)' ;;
+    # a sidebar notice's glide in and out: a preset's, a failure's
+    app/ui/src/hooks/useNoteGlide.ts)
+      echo "  $f → nothing in the matrix (--probe probe-sidebar.js lib:preset:needsBase; --probe probe-libops.js notice:browseFail)" >&2; runs probe-sidebar.js 'lib:preset:needsBase'; runs probe-libops.js 'notice:browseFail' ;;
     # the top bar's search field and the widths its controls fold at: the matrix's Browse cells type into the search
     app/ui/src/components/TopbarSearch.tsx|app/ui/src/hooks/useTopbarCompact.ts)
       add "browse:" "$f (+ LIASCAPE_MATRIX_SCREEN=2560x1440 … --probe probe-filters.js search: split:; --probe probe-layout.js resize:)"; runs probe-filters.js 'search:open|search:keep|search:escape|search:off|search:look|search:fold:800|search:fold:1100'; runs probe-layout.js 'resize:library:800x600|resize:library:1400x900' ;;

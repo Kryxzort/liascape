@@ -1,7 +1,8 @@
 import { memo, useEffect, useRef, useState } from "react";
 import { Check, X } from "lucide-react";
 import { thumb, anim, cardStill, type Wallpaper } from "../api/client";
-import { useStore } from "../store";
+import { failKeyOf, useStore } from "../store";
+import { CardFailed } from "./FailedNote";
 import { DownloadStep } from "./DownloadStep";
 import { actionBlocked, isWorkshopItem, subscribeIsDownload } from "./subscribeMode";
 import { TypeIcon } from "./TypeIcon";
@@ -59,6 +60,9 @@ export const Card = memo(function Card({
   const gifSrc = w.animatedThumbnailUrl ? anim(w.animatedThumbnailUrl) : null;
   const downloading = progress !== undefined;
   const dlStatus = useStore((s) => s.downloadStatus[w.pageUrl]); // PERF: this card's own slice
+  // what couldn't be done with it (its last download, subscribe, unsubscribe…): over the picture with a Retry
+  const failKey = failKeyOf(w);
+  const failed = useStore((s) => s.downloadFailed[failKey]);
   // PERF: a removed <img> keeps loading (Chromium holds it alive until it's done); dropping its src aborts the request, so a
   // dropped list's thumbnails stop holding the backend's connections (store setSource). Guard: matrix browse:switchSource.
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -86,11 +90,11 @@ export const Card = memo(function Card({
         {/* its type's icon, top-left, as on the Library's card. Guard: probe-filters filter:type:icon */}
         <TypeIcon scene={w.isScene} preset={w.isPreset} />
         {/* already downloaded (the library holds it — Browse.tsx libraryKeys); top-right, the type icon's opposite corner */}
-        {inLibrary && <span className="badge inlib ico" data-in-library><Check size={11} strokeWidth={3} />In library</span>}
+        {inLibrary && !failed && <span className="badge inlib ico" data-in-library><Check size={11} strokeWidth={3} />In library</span>}
         {/* hover download button (bottom-right, the Library card's trash spot): a solid accent arrow on a dark round chip (index.css
             `.dl-btn` — a hollow outline gets lost on bright thumbnails). A click on the card opens the sidebar. */}
         {/* not on a card the library already has: it would only apply the library's copy — double-click / Enter / the sidebar's Apply do that */}
-        {!downloading && !inLibrary && (
+        {!downloading && !inLibrary && !failed && (
           <button className="dl-btn" title={getOff ?? (sub ? "Subscribe & apply" : "Download & apply")} data-dl-sub={sub || undefined}
             aria-disabled={getOff ? true : undefined}
             onClick={(e) => { e.stopPropagation(); if (!getOff) onDownload(w); }} onDoubleClick={(e) => e.stopPropagation()}>
@@ -114,6 +118,7 @@ export const Card = memo(function Card({
             <button className="dl-x" aria-label="Cancel the download" onClick={(e) => { e.stopPropagation(); onCancel(w); }}><X size={14} /></button>
           </div>
         )}
+        <CardFailed failKey={failKey} text={(!downloading && failed) || null} />
         {/* bottom title bar, 2-line clamp, centered white (same as Library) */}
         <div className="lib-title" data-title={w.title}><span>{w.title}</span></div>
       </div>

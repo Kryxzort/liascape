@@ -629,7 +629,7 @@ app.whenReady().then(async () => {
     const setLink = (u) => `{ const i = document.querySelector("[data-import-link]"); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(i, ${J(u)});
       i.dispatchEvent(new Event("input", { bubbles: true })); }`;
     const lineIs = (want, ms = 6000) => waitFor(async () => (await linkState())?.line === want, ms);
-    const statusText = () => js(`return document.querySelector('.topbar [data-st="status"]')?.textContent ?? null`);
+    const statusText = () => js(`return document.querySelector('.playlist-bar-head [data-st="status"]')?.textContent ?? null`);
     const closeDialog = async () => { await js(`[...document.querySelectorAll(".imp-actions .btn.ghost")].find((b) => /^(Cancel|Close)$/.test(b.textContent.trim()))?.click(); return true`); await gone(); };
     const openLinkFromMenu = () => js(`document.querySelector("[data-import-more]").click(); await new Promise((r) => setTimeout(r, 350));
       const e = [...document.querySelectorAll(".ctx-pop [data-ctx-item]")].find((b) => b.textContent.trim() === "Import from a link…"); if (!e) return false; e.click(); return true`);
@@ -757,9 +757,19 @@ app.whenReady().then(async () => {
       return v;
     });
 
-    await cell("import:link:close — Close while it imports: the dialog leaves, the import goes on and lands", async () => {
-      const v = [];
-      await load();
+    // the next loads keep the page's sockets, so `window.__fakeWs(type, payload)` hands it a backend event; → its undo
+    const keepSockets = async () => {
+      const d = win.webContents.debugger;
+      if (!d.isAttached()) d.attach("1.3");
+      await d.sendCommand("Page.enable"); // the script runs on the next load only with the Page domain on
+      const { identifier } = await d.sendCommand("Page.addScriptToEvaluateOnNewDocument", { source: `(() => { const R = window.WebSocket, socks = [];
+          window.WebSocket = class extends R { constructor(...a) { super(...a); socks.push(this); } };
+          window.__fakeWs = (type, payload) => { let n = 0; for (const s of socks) if (s.readyState === 1 && s.onmessage) { s.onmessage({ data: JSON.stringify({ type, payload }) }); n++; } return n; }; })()` });
+      return () => d.sendCommand("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+    };
+    await cell("import:link:close — Close while it imports: the dialog leaves, the import goes on and lands, its steps on the status line", async () => {
+      const v = [], unkeep = await keepSockets();
+      try { await load(); } finally { await unkeep(); }
       if (!(await openLinkFromMenu())) return ["no Import from a link… in the menu"];
       await js(`${setLink(`${S}/slow/closed.mp4`)} return true`);
       if (!(await lineIs("found"))) return [`the link: ${J(await linkState())}`];
@@ -769,6 +779,9 @@ app.whenReady().then(async () => {
       await closeDialog();
       if (await dialog()) v.push("Close didn't close the dialog");
       if ((await titles()).includes("closed")) v.push("it landed before Close — proved nothing");
+      // no card and no dialog shows its step now: the Library's line does
+      await js(`window.__fakeWs("download-progress", ${J({ id: `${S}/slow/closed.mp4`, value: 0, status: "Waiting for Steam…" })}); return true`);
+      if (!(await waitFor(async () => (await statusText()) === "Waiting for Steam…", 1000))) v.push(`the status line says ${J(await statusText())} for a step after Close (want the step)`);
       if (!(await waitFor(async () => (await titles()).includes("closed"), 10000))) v.push("the import didn't go on after Close");
       if (!(await waitFor(async () => (await statusText()) === "Imported: closed", 4000))) v.push(`the status line says ${J(await statusText())}`);
       return v;
@@ -855,12 +868,7 @@ app.whenReady().then(async () => {
               const r = e.getBoundingClientRect(); out[k].push([t, +op.toFixed(3), +r.x.toFixed(1), +r.y.toFixed(1), +r.width.toFixed(1), +r.height.toFixed(1)]); }
             if (t < ${ms}) requestAnimationFrame(f); else res(out); };
           requestAnimationFrame(f); }))()`;
-        const d = win.webContents.debugger;
-        if (!d.isAttached()) d.attach("1.3");
-        await d.sendCommand("Page.enable"); // the script below runs on the next load only with the Page domain on
-        const { identifier } = await d.sendCommand("Page.addScriptToEvaluateOnNewDocument", { source: `(() => { const R = window.WebSocket, socks = [];
-          window.WebSocket = class extends R { constructor(...a) { super(...a); socks.push(this); } };
-          window.__fakeWs = (type, payload) => { let n = 0; for (const s of socks) if (s.readyState === 1 && s.onmessage) { s.onmessage({ data: JSON.stringify({ type, payload }) }); n++; } return n; }; })()` });
+        const unkeep = await keepSockets();
         try {
           for (const mode of ["on", "off", "reduced"]) {
             await setSettings({ WorkshopDownloadMode: "subscribe", Morphs: mode !== "off" }); await reducedMotion(mode === "reduced");
@@ -883,7 +891,7 @@ app.whenReady().then(async () => {
             if ((await hint())?.text !== LOGIN) v.push(`live, motion ${mode}: after the sign-in the line reads ${J((await hint())?.text ?? null)}, want ${J(LOGIN)}`);
             await closeDialog();
           }
-        } finally { await d.sendCommand("Page.removeScriptToEvaluateOnNewDocument", { identifier }); await reducedMotion(false); }
+        } finally { await unkeep(); await reducedMotion(false); }
       } finally { await setSettings({ WorkshopDownloadMode: "steamapp", Morphs: true }); }
       return v;
     });

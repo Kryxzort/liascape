@@ -217,6 +217,8 @@ const httpLog = [], httpDone = new Set();
 const js = (code) => win.webContents.executeJavaScript(code);
 const PAGE = `window.__mx = {
   sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+  // the top bar's Stop
+  stopBtn() { return document.querySelector(".topbar [aria-label^=Stop]"); },
   byText(sel, text) { return [...document.querySelectorAll(sel)].find((e) => e.textContent.trim() === text); },
   click(el, what) { if (!el) throw new Error("not found: " + what); el.click(); },
   tab(name) { this.click(this.byText(".tab", name), "tab " + name); },
@@ -276,7 +278,7 @@ const PAGE_SEEN = `({ url: location.pathname, page: document.querySelector(".app
   libCards: document.querySelectorAll(".lib-scroll .card.lib").length, cards: document.querySelectorAll(".card.lib").length,
   libraryEmpty: !!document.querySelector('[data-welcome="empty"]'),
   plItems: document.querySelectorAll(".pl-item").length, playing: document.querySelectorAll(".lib-scroll .card.lib.playing").length, mx: !!window.__mx,
-  status: document.querySelector(".topbar > .status")?.textContent ?? null, ready: document.readyState, vis: document.visibilityState, focus: document.hasFocus() })`;
+  status: document.querySelector(".playlist-bar-head .status")?.textContent ?? null, ready: document.readyState, vis: document.visibilityState, focus: document.hasFocus() })`;
 // The page's first read applies the library, the playlist and the rest in one go (store/index.ts readBackend): until it
 // lands the Library has no cards and the bar no items, which every later check would read as no mark and an empty bar.
 // Returns null once it landed (>= 4 Library cards and the backend playlist's items on the bar), else why: a cell reports
@@ -730,7 +732,7 @@ C[cell] = { states: ["idle"], switch: true, exp: { paused: false },
     const slow = (re) => `const f = window.__mxF = window.__mxF || window.fetch; window.fetch = ${re ? `async (u, o) => { const r = await f(u, o); if (${re}.test(String(u))) await new Promise((d) => setTimeout(d, 400)); return r; }` : "f"};`;
     for (const [how, re] of [["as it comes", null], ["reply after the event", "/playlist\\/play$/"], ["/current's reply late", "/\\/current$/"]]) {
       for (let i = 0; i < 4; i++) {
-        if (i % 2 === 0 && (await http("GET", "/current")).json?.path) { await ui(`m.click(m.byText(".topbar button", "Stop"), "Stop");`); await sleep(400); }
+        if (i % 2 === 0 && (await http("GET", "/current")).json?.path) { await ui(`m.click(m.stopBtn(), "Stop");`); await sleep(400); }
         const prev = (await http("GET", "/current")).json?.path ?? null;
         // every mark the bar shows from the click on: the old item until the new one starts, never a guess in between
         await ui(`${slow(re)} window.__mxSeen = new Set(); clearInterval(window.__mxPoll); window.__mxPoll = setInterval(() => { for (const t of m.playing().playlistBar) window.__mxSeen.add(t); }, 10); m.click(document.querySelector(".play-btn"), "Play");`);
@@ -1300,7 +1302,7 @@ for (const [name, find] of [["card", `m.card("k3")?.querySelector(".thumb-wrap")
       return v;
     } };
 }
-C["stopButton"] = { switch: true, async run(c) { const has = await ui(`return !!m.byText(".topbar button", "Stop");`); if (!has) return c.skip = "no Stop button (nothing playing)"; await ui(`m.click(m.byText(".topbar button", "Stop"), "Stop");`); },
+C["stopButton"] = { switch: true, async run(c) { const has = await ui(`return !!m.stopBtn();`); if (!has) return c.skip = "no Stop button (nothing playing)"; await ui(`m.click(m.stopBtn(), "Stop");`); },
   exp: { paused: false }, check: (c) => (c.after.cur?.path ? [`still playing ${TITLE(c.after.cur.path)} after Stop`] : []) };
 // playlist edits
 C["playlistBarRemove:other"] = { async run(c) { c.target = c.other; if (!c.target || !(await ui(`return !!m.playlistBar(${JSON.stringify(TITLE(c.target))});`))) return c.skip = "not in playlist bar";
@@ -2381,7 +2383,7 @@ true`;
 // each measure: the element (an expression), what to read, and whether the mouse has to be over it
 const GLOW_SPECS = [
   { name: "active tab", tab: "Library", el: `document.querySelector(".tabs .tab-pill")`, read: "boxShadow" }, // the sliding pill under the active tab carries its fill + glow
-  { name: "Stop button", tab: "Library", el: `[...document.querySelectorAll(".topbar button")].find((b) => b.textContent.trim() === "Stop")`, read: "boxShadow" },
+  { name: "Stop button", tab: "Library", el: `document.querySelector(".topbar [aria-label^=Stop]")`, read: "boxShadow" },
   { name: "playing card pulse", tab: "Library", el: `document.querySelector(".lib-scroll .card.playing")`, read: "animation", pseudo: "::after" }, // the pulse: the playing card's own ::after
   // the hovered card's shadow and glow: a static shadow on its .card-glow, faded in on opacity; `fade` also reads what the card
   // animates mid-fade (a box-shadow transition grows a blur radius: a Layerize on every frame)
@@ -3929,7 +3931,7 @@ C["vram:exceeded"] = { states: ["sceneS"], switch: true,
 // at 3600 MiB → the player stops s1, and the top bar's now-playing line leads with the notice; once the stop freed it
 // (3940 free) the line says what the hold waits for (the resume bar 768 + s1's 3600 reserved); free again → the notice
 // goes and s1 plays on a new worker. Guard for PlayerHelper.VramHoldMessage, store buildPlayingStatus, /current vramHold,
-// TopbarStatus's tooltip on the line
+// BarStatus's tooltip on the line
 C["vram:held"] = { states: ["scene"],
   async run(c) {
     // the line coming in: the notice comes and goes as a line of its own, the one it replaces fading out beside it a moment;
@@ -4356,8 +4358,8 @@ for (const how of ["reload", "wsLate", "wsEarly", "staleReply"]) C[`load:afterAp
     }
     await js(PAGE);
     c.page = null;
-    c.shows = await waitFor(async () => { const p = (c.page = await ui(`return { stop: !!document.querySelector(".topbar [aria-label=Stop]"),
-        line: document.querySelector(".topbar > .status [data-st=playing]")?.textContent ?? null, marks: m.playing().cards };`));
+    c.shows = await waitFor(async () => { const p = (c.page = await ui(`return { stop: !!document.querySelector(".topbar [aria-label^=Stop]"),
+        line: document.querySelector(".playlist-bar-head .status [data-st=playing]")?.textContent ?? null, marks: m.playing().cards };`));
       return p.stop && (p.line ?? "").includes(t) && p.marks.length === 1 && p.marks[0] === t; }, 4000, 100);
     // the top bar and the first card rows once the slot's cross-fade and the cards' glow settled (looked at: Stop, the
     // now-playing line, the marked card)
@@ -4400,7 +4402,7 @@ C["load:duringStall"] = { states: ["single"], noSwitch: true, async run(c) {
       c.stopped = await waitFor(() => state() === "T", 2000, 20);
       c.cur = (await http("GET", "/current")).json;
       await loadUi();
-      c.shows = await waitFor(async () => { const p = (c.page = await ui(`return { marks: m.playing().cards, line: document.querySelector(".topbar > .status [data-st=playing]")?.textContent ?? null };`));
+      c.shows = await waitFor(async () => { const p = (c.page = await ui(`return { marks: m.playing().cards, line: document.querySelector(".playlist-bar-head .status [data-st=playing]")?.textContent ?? null };`));
         return p.marks.length === 1 && p.marks[0] === TITLE(c.target) && (p.line ?? "").includes(TITLE(c.target)); }, 3000, 100);
       c.stillStopped = state() === "T";
     } finally { process.kill(pid, "SIGCONT"); }
@@ -4445,7 +4447,7 @@ C["load:duringRestart"] = { states: ["single"], noSwitch: true, async run(c) {
     await loading;
     const back = (re) => httpLog.find((r) => r.t >= c.tRel && re.test(r.url))?.t;
     c.tCur = back(/\/current/); c.tWs = back(/\/events/);
-    c.shows = await waitFor(async () => { const p = (c.page = await ui(`return { marks: m.playing().cards, line: document.querySelector(".topbar > .status [data-st=playing]")?.textContent ?? null };`));
+    c.shows = await waitFor(async () => { const p = (c.page = await ui(`return { marks: m.playing().cards, line: document.querySelector(".playlist-bar-head .status [data-st=playing]")?.textContent ?? null };`));
       return p.marks.length === 1 && p.marks[0] === TITLE(c.target) && (p.line ?? "").includes(TITLE(c.target)); }, 6000, 100);
   }, check(c) {
     const t = TITLE(c.target);
@@ -4856,7 +4858,7 @@ for (const mode of ["start_over", "resume"]) {
       c.bar = (await http("GET", "/playlist/state")).json?.videoPaths || [];
       await cliStep(c, "next"); await sleep(400); await waitSettled(10000); await sleep(1500);
       c.cur1 = await curPath(); c.p1 = progOf(await ctl.call("state"));
-      await ui(`m.click(m.byText(".topbar button", "Stop"), "Stop");`);
+      await ui(`m.click(m.stopBtn(), "Stop");`);
       c.stopped = await waitFor(async () => !(await curPath()), 6000, 100);
       c.tPlay = Date.now(); await ui(playBtn); await sleep(1500);
     }, check(c) {
@@ -5029,7 +5031,7 @@ C["cli:loopCurrent"] = { states: ["playlist"], switch: true, async run(c) {
     await sleep(400);
     c.on = await cliStep(c, "toggle-loop-current"); c.tOn = Date.now();
     c.keep1 = await pget("prog:main.keep"); c.cur1 = await curPath();
-    c.status1 = await ui(`await m.sleep(300); return document.querySelector(".topbar .status")?.textContent ?? "";`);
+    c.status1 = await ui(`await m.sleep(300); return document.querySelector(".playlist-bar-head .status")?.textContent ?? "";`);
     c.curKeep = (await http("GET", "/current")).json?.keep;
     await sleep(7000);
     c.switchesKept = events.filter((e) => e._t >= c.tOn && e.event === "transition.scheduled").length;
@@ -5037,7 +5039,7 @@ C["cli:loopCurrent"] = { states: ["playlist"], switch: true, async run(c) {
       c.loop = lay?.content ? st.graph[lay.content]?.loop : undefined; }
     c.off = await cliStep(c, "toggle-loop-current"); c.tOff = Date.now();
     c.keep2 = await pget("prog:main.keep");
-    c.status2 = await ui(`await m.sleep(300); return document.querySelector(".topbar .status")?.textContent ?? "";`);
+    c.status2 = await ui(`await m.sleep(300); return document.querySelector(".playlist-bar-head .status")?.textContent ?? "";`);
     c.resumed = await waitFor(() => events.some((e) => e._t >= c.tOff && e.event === "transition.scheduled"), 5500, 100);
     await waitSettled(8000);
     // the app closed: the one-shot CLI reaches the player itself; the next backend reads it from there
@@ -5048,7 +5050,7 @@ C["cli:loopCurrent"] = { states: ["playlist"], switch: true, async run(c) {
     c.up = await startBackend(); await loadUi(); await sleep(500);
     c.curKeep3 = (await http("GET", "/current")).json?.keep;
     // the now-playing line (it comes back after any timed status the page's startup shows)
-    await waitFor(async () => /looping this one/.test(c.status3 = await ui(`return document.querySelector(".topbar .status")?.textContent ?? "";`)), 9000, 200);
+    await waitFor(async () => /looping this one/.test(c.status3 = await ui(`return document.querySelector(".playlist-bar-head .status")?.textContent ?? "";`)), 9000, 200);
     // a Play lifts it
     await ui(`m.click(document.querySelector(".play-btn"), "Play");`); await sleep(800); await waitSettled(8000);
     c.keep4 = await pget("prog:main.keep");

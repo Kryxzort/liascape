@@ -10,6 +10,7 @@ import { SIDE_CLOSE_MS, useLinger } from "../hooks/useLinger";
 import { useSideMotion } from "../hooks/useSideMotion";
 import { ItemSide } from "../components/ItemSide";
 import { WsListNote } from "../components/WorkshopSocial";
+import { GridMsg } from "../components/GridMsg";
 import { WsSetLoad } from "../components/WsSetLoad";
 import { useMotion } from "../components/motion";
 import { firstPreview, useHoverOrder, useIdleOrder } from "../components/mediaAssets";
@@ -178,6 +179,8 @@ export const Browse = memo(function Browse({ onShowInLibrary }: { onShowInLibrar
   // brings the kept list back as it was, after an ask loadMore refused in the typing pause or with the page on its way dropped.
   // Never on `loading`: a page that fails would ask again at once, in a loop. Guard: probe-steam browse:moreAfterTyping
   const answers = useStore((s) => browseRequestKey(s) === s.browseFor);
+  // a failed read says why here (components/GridMsg.tsx) and the placeholders wait for its "Try again"
+  const failed = useStore((s) => !!s.notices["browse:grid"]);
   useEffect(() => {
     const sc = scrollRef.current;
     const els = sc ? sc.querySelectorAll(":scope > .grid > .skel-card") : [];
@@ -185,7 +188,7 @@ export const Browse = memo(function Browse({ onShowInLibrary }: { onShowInLibrar
     const io = new IntersectionObserver((e) => { if (e.some((x) => x.isIntersecting)) loadMore(); }, { root: sc, rootMargin: "400px" });
     for (const el of els) io.observe(el);
     return () => io.disconnect();
-  }, [loadMore, hasMore, wallpapers, answers]);
+  }, [loadMore, hasMore, wallpapers, answers, failed]);
 
   // the focused item (a search / sort / filter reload may drop it for a moment: the sidebar keeps the last copy it had)
   // (or an item the list doesn't hold, shown on purpose: a preset's base scene, store showBrowseItem)
@@ -198,7 +201,7 @@ export const Browse = memo(function Browse({ onShowInLibrary }: { onShowInLibrar
   // shows it; before paint, so the button never shows a frame in the old state
   const focusShown = found && found !== extra ? found.pageUrl : null;
   useLayoutEffect(() => setBrowseFocusShown(focusShown), [focusShown]);
-  const dlApply = (w: Wallpaper) => { const lib = libraryCopy(libItems, w); if (lib) applyItem(lib.videoPath); else download(activeSource, w, true); };
+  const dlApply = (w: Wallpaper) => { const lib = libraryCopy(libItems, w); if (lib) applyItem(lib.videoPath, true); else download(activeSource, w, true); };
 
   // Ctrl+A select-all; the grid's keys (hooks/gridKeys.ts): arrows move the focus, Enter downloads & applies the focused
   // card (its library copy if it has one), Escape closes the sidebar + clears the selection.
@@ -349,12 +352,13 @@ export const Browse = memo(function Browse({ onShowInLibrary }: { onShowInLibrar
               load trigger: one coming toward view fires loadMore, which inserts the next page before the
               block and pushes a fresh batch down. */}
           {/* a local set shows whole: no placeholders even over a hasMore the set's own reload hasn't cleared yet */}
-          {hasMore && !setOn && !hidOn && Array.from({ length: 72 }).map((_, i) => (
+          {hasMore && !failed && !setOn && !hidOn && Array.from({ length: 72 }).map((_, i) => (
             <div className="card lib skel-card" key={`ph${i}`}>
               <div className="thumb-wrap skel" />
             </div>
           ))}
         </div>
+      {!setOn && !hidOn && <GridMsg empty={!wallpapers.length} />}
 
       {sel.size > 0 && (
         <div className="sel-toolbar">

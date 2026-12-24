@@ -5,8 +5,8 @@ import { QUALITY_LABEL } from "./clipSource";
 
 // The library's long background operations (the backend's Web/LibraryOps.cs: the preview clips following "Video preview
 // quality", the first clips of the cards on screen, Steam's tags / trailers / frame sizes, the sizes on disk, the scene and
-// video loudness, imports, the unsubscribes reaching Steam) as the top bar shows them: the line (LibraryOpsLine.tsx) and the
-// words in its status slot (TopbarStatus.tsx). Guard: --probe probe-libops.js (libops:*).
+// video loudness, imports, the unsubscribes reaching Steam) as the app shows them: the line (LibraryOpsLine.tsx), the
+// words on the Library's status line (BarStatus.tsx) and beside Settings' rows (Notice.tsx). Guard: --probe probe-libops.js (libops:*, notice:settings).
 export function opLabel(op: LibraryOp): string {
   // API: ClipStore's queue: phase make = the cards' own first clips and the previews made ahead of their cards
   // (PreviewBackfill), else the quality a change of the setting makes

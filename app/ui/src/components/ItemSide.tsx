@@ -2,7 +2,7 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, use
 import { RotateCcw, Clock, ExternalLink, Monitor, Shield, AudioLines, Trash2, CloudOff, CloudDownload, Download, AlertTriangle, SlidersHorizontal,
   Repeat, Unplug, FileWarning, Library as LibraryIcon, Play, X, Info, User, Eye, EyeOff, LoaderCircle } from "lucide-react";
 import { api, media, still, thumb, anim as animUrl, steamPageUrl, workshopStub, CARD_STILL_W, type LibraryItem, type OneOffRoute, type Wallpaper } from "../api/client";
-import { DOWNLOAD_INCOMPLETE, redownloadAction, unplayableReasonOf, useStore } from "../store";
+import { DOWNLOAD_INCOMPLETE, failKeyOf, redownloadAction, unplayableReasonOf, useStore } from "../store";
 import { levelOf, rank, type Level } from "../settingsLevel";
 import { SideHeadTools, SideMedia, SideSection } from "./SidePanel";
 import { FolderFlap } from "./icons";
@@ -19,6 +19,8 @@ import { snapFlip, glideFlip, glideY } from "./flipGlide";
 import { BaseRow, CommentsSection, CreatorRow, FavoritePill, PresetsRow, WorkshopStats } from "./WorkshopSocial";
 import { SideCooldownNotice } from "./SteamCooldown";
 import { DownloadStep } from "./DownloadStep";
+import { SideFailed } from "./FailedNote";
+import { NOTE_FLIP, useNoteGlide } from "../hooks/useNoteGlide";
 import { DOWNLOAD_HELD } from "./downloadStatus";
 import { actionBlocked, isWorkshopItem } from "./subscribeMode";
 import { revealCard } from "../hooks/gridKeys";
@@ -63,7 +65,6 @@ const READY_CAP_MS = 450;
 // the crash notice's (and the whitelist row's) exit: index.css `side-crash-out`
 const CRASH_OUT_MS = 220;
 // what glides into the room they leave: the body's blocks and the Playback section's rows
-const CRASH_FLIP = ":scope > *, .side-sec[data-sec=\"playback\"] > *";
 
 type SideHide = { hidden: boolean; n: number; onHide: () => void; onUnhide: () => void };
 
@@ -224,10 +225,10 @@ export function ItemSide({ tab, w, lib, libTargets, hide, clearSel, onRemoved, o
   const crashLeaving = crash.closing || wlRow.closing;
   const bodyRef = useRef<HTMLDivElement>(null);
   const flipFrom = useRef<ReturnType<typeof snapFlip>>(null);
-  useLayoutEffect(() => { if (crashLeaving && motionOn) flipFrom.current = snapFlip(bodyRef.current, CRASH_FLIP); }, [crashLeaving, motionOn]);
+  useLayoutEffect(() => { if (crashLeaving && motionOn) flipFrom.current = snapFlip(bodyRef.current, NOTE_FLIP); }, [crashLeaving, motionOn]);
   useLayoutEffect(() => {
     if (crashLeaving || !flipFrom.current) return;
-    glideFlip(flipFrom.current, bodyRef.current, CRASH_FLIP); flipFrom.current = null;
+    glideFlip(flipFrom.current, bodyRef.current, NOTE_FLIP); flipFrom.current = null;
   }, [crashLeaving]);
   // an item that can't play (a preset; any scene while the scene renderer is missing): its notice (the crash notice's
   // block), fading out once it can (its base back, the renderer found), what follows gliding into its room as for the crash notice. Guard: probe-sidebar lib:preset:needsBase*
@@ -235,20 +236,15 @@ export function ItemSide({ tab, w, lib, libTargets, hide, clearSel, onRemoved, o
   const presetNote = useLinger(reason, CRASH_OUT_MS, motionOn);
   // one that turns up while the sidebar is open fades in (the body's own entrance plays for one there at the open)
   const [noteAtOpen] = useState(() => reason != null);
-  const presetFlip = useRef<ReturnType<typeof snapFlip>>(null);
-  useLayoutEffect(() => { if (presetNote.closing && motionOn) presetFlip.current = snapFlip(bodyRef.current, CRASH_FLIP); }, [presetNote.closing, motionOn]);
-  const noteShown = useRef(presetNote.value != null);
-  useLayoutEffect(() => {
-    const shown = presetNote.value != null, was = noteShown.current;
-    noteShown.current = shown;
-    if (!shown && presetFlip.current) { glideFlip(presetFlip.current, bodyRef.current, CRASH_FLIP); presetFlip.current = null; return; }
-    // one arriving pushes what follows down: it glides there (motion off: it takes its place at once)
-    if (!shown || was || !motionOn) return;
-    const n = bodyRef.current?.querySelector<HTMLElement>("[data-preset-note]");
-    if (!n) return;
-    const h = n.offsetHeight + parseFloat(getComputedStyle(n).marginTop || "0");
-    for (let el = n.nextElementSibling; el; el = el.nextElementSibling) glideY(el, -h);
-  }, [presetNote.value, motionOn]);
+  useNoteGlide(bodyRef, "[data-preset-note]", presetNote, motionOn);
+  // what couldn't be done with this item (a download, a subscribe, an unsubscribe, a removal), whole, with Retry: the same
+  // failure its Browse card shows. One the notice above already says (`failNoted`) isn't said twice. Guard: probe-libops
+  // notice:browseFail
+  const failKey = failKeyOf(w?.workshopId ? w : lib ?? w ?? {});
+  const failText = useStore((s) => (s.failNoted[failKey] && reason ? null : s.downloadFailed[failKey] ?? null));
+  const failNote = useLinger(failText, CRASH_OUT_MS, motionOn);
+  const [failAtOpen] = useState(() => failText != null);
+  useNoteGlide(bodyRef, "[data-side-failed]", failNote, motionOn);
   // "Uses <base>": the base's own card in the Library, the sidebar on it
   const showBase = (path: string) => {
     if (tab === "browse") { onShowInLibrary(path); return; }
@@ -300,7 +296,7 @@ export function ItemSide({ tab, w, lib, libTargets, hide, clearSel, onRemoved, o
   }
   const online = useOnline();
   const preview = usePreview(tab, { gif: !!pic.gif, video: !!pic.video, youtube: !!pic.youtube && online });
-  const play = () => { if (lib) applyItem(lib.videoPath); };
+  const play = () => { if (lib) applyItem(lib.videoPath, tab === "browse"); };
 
   // ---- the hero row's facts: Browse's card first, then the library's copy ----
   const isScene = (w ?? lib)?.isScene ?? false;
@@ -328,11 +324,11 @@ export function ItemSide({ tab, w, lib, libTargets, hide, clearSel, onRemoved, o
   const fontNote = useLinger(fontLine, CRASH_OUT_MS, motionOn);
   const fontShown = useRef(fontNote.value != null);
   const fontFlip = useRef<ReturnType<typeof snapFlip>>(null);
-  useLayoutEffect(() => { if (fontNote.closing && motionOn) fontFlip.current = snapFlip(bodyRef.current, CRASH_FLIP); }, [fontNote.closing, motionOn]);
+  useLayoutEffect(() => { if (fontNote.closing && motionOn) fontFlip.current = snapFlip(bodyRef.current, NOTE_FLIP); }, [fontNote.closing, motionOn]);
   useLayoutEffect(() => {
     const shown = fontNote.value != null, was = fontShown.current;
     fontShown.current = shown;
-    if (!shown && fontFlip.current) { glideFlip(fontFlip.current, bodyRef.current, CRASH_FLIP); fontFlip.current = null; return; }
+    if (!shown && fontFlip.current) { glideFlip(fontFlip.current, bodyRef.current, NOTE_FLIP); fontFlip.current = null; return; }
     if (!shown || was || !motionOn) return;
     const line = bodyRef.current?.querySelector<HTMLElement>("[data-scene-fonts]");
     const sec = line?.closest(".side-sec");
@@ -461,12 +457,12 @@ export function ItemSide({ tab, w, lib, libTargets, hide, clearSel, onRemoved, o
   const steamUnsub = useLinger(steamVal, CRASH_OUT_MS, motionOn);
   const [steamAtOpen] = useState(subscribedOff);
   const steamFlip = useRef<ReturnType<typeof snapFlip>>(null);
-  useLayoutEffect(() => { if (steamUnsub.closing && motionOn) steamFlip.current = snapFlip(bodyRef.current, CRASH_FLIP); }, [steamUnsub.closing, motionOn]);
+  useLayoutEffect(() => { if (steamUnsub.closing && motionOn) steamFlip.current = snapFlip(bodyRef.current, NOTE_FLIP); }, [steamUnsub.closing, motionOn]);
   const steamShown = useRef(!!steamUnsub.value);
   useLayoutEffect(() => {
     const shown = !!steamUnsub.value, was = steamShown.current;
     steamShown.current = shown;
-    if (!shown && steamFlip.current) { glideFlip(steamFlip.current, bodyRef.current, CRASH_FLIP); steamFlip.current = null; return; }
+    if (!shown && steamFlip.current) { glideFlip(steamFlip.current, bodyRef.current, NOTE_FLIP); steamFlip.current = null; return; }
     if (!shown || was || !motionOn) return;
     const n = bodyRef.current?.querySelector<HTMLElement>("[data-unsubscribe-steam]");
     const cta = n?.closest(".side-cta");
@@ -530,6 +526,7 @@ export function ItemSide({ tab, w, lib, libTargets, hide, clearSel, onRemoved, o
         {lib && presetNote.value && !multi && (
           <PresetNotice item={lib} reason={presetNote.value} closing={presetNote.closing} arrive={!noteAtOpen} />
         )}
+        {failNote.value && !multi && <SideFailed failKey={failKey} text={failNote.value} closing={failNote.closing} arrive={!failAtOpen} />}
         {/* Steam's cooldown: why the creator, the favourite and the comments wait (they ask again at its end). Not while this
             item's own download is held for it: the action area's download row says it then, once (components/DownloadStep.tsx) */}
         <SideCooldownNotice on={!!social && !dlHeld} body={bodyRef} />
@@ -695,8 +692,9 @@ function IncompleteNotice({ item, closing, arrive }: { item: LibraryItem; closin
   const step = useStore((s) => (page ? s.downloadStatus[page] : undefined));
   const blocked = useStore((s) => (item.workshopId ? actionBlocked(s.settings, s.steam, redownloadAction(item)) : null));
   const redownload = useStore((s) => s.redownload);
+  const failed = useStore((s) => s.downloadFailed[page] ?? null);
   const busy = progress !== undefined;
-  const why = busy ? step ?? null : blocked;
+  const why = busy ? step ?? null : blocked ?? failed;
   return (
     <div className={`side-crash side-preset${closing ? " leaving" : ""}${arrive ? " arrive" : ""}`} data-preset-note={DOWNLOAD_INCOMPLETE} role="status">
       <span className="side-crash-ico"><FileWarning size={16} /></span>
@@ -729,6 +727,9 @@ function BaseNotice({ item, reason, closing, arrive }: { item: LibraryItem; reas
   const blocked = useStore((s) => (baseId ? actionBlocked(s.settings, s.steam, oneOff ? "oneOff" : "download") : null));
   const pageUrl = baseId ? steamPageUrl(baseId) : "";
   const progress = useStore((s) => (pageUrl ? s.downloads[pageUrl] : undefined));
+  // the base has no card here: its download's step and what stopped it show on this line, and the button is its Retry
+  const step = useStore((s) => (pageUrl ? s.downloadStatus[pageUrl] : undefined));
+  const failed = useStore((s) => (pageUrl ? s.downloadFailed[pageUrl] ?? null : null));
   const download = useStore((s) => s.download);
   // a one-off asked but not answered yet: wait for it (the route decides which download it is)
   const asking = !!baseId && ownCopy && !route;
@@ -738,11 +739,12 @@ function BaseNotice({ item, reason, closing, arrive }: { item: LibraryItem; reas
     if (!baseId || ws == null || why || asking || busy) return;
     void download(ws, workshopStub(baseId, item.baseTitle ?? "Its base scene", true), false, oneOff);
   };
+  const said = why ?? (busy ? step ?? null : failed);
   const text = baseId && item.baseTitle ? `Needs its base scene, ${item.baseTitle}` : reason;
   return (
     <div className={`side-crash side-preset${closing ? " leaving" : ""}${arrive ? " arrive" : ""}`} data-preset-note={reason} role="status">
       <span className="side-crash-ico"><Unplug size={16} /></span>
-      <span className="side-crash-text">{text}{why && <span className="side-preset-why" data-preset-why>{why}</span>}</span>
+      <span className="side-crash-text">{text}{said && <span className="side-preset-why" data-preset-why>{said}</span>}</span>
       {baseId && (
         <button className="mini ico side-crash-clear" data-preset-get={oneOff ? "one-off" : "download"} disabled={closing}
           aria-disabled={why || asking || busy ? true : undefined} onClick={get}>

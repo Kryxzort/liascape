@@ -1,21 +1,21 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { AlertTriangle } from "lucide-react";
 import { EaseNumber } from "./EaseNumber";
 import { useStore } from "../store";
 import { BUTTONS_NARROW, useNarrow } from "../hooks/useTopbarCompact";
-import { useTopbarGlide } from "../hooks/useTopbarGlide";
 import { FADE_EXIT_MS, useMotion } from "./motion";
 import { isSingle, opLabel, opsWords, useShownOps } from "./libraryOps";
 
-// The top bar's status slot, one line in the room the bar leaves. A message (setStatus: "Applied: …", an error, a step to take)
-// shows over everything for its life. Else, while the library's background work runs (the Library and Settings): "Making Low
+// The Library's status line, in the playlist bar's head between its buttons and Play (the bar stays up while folded, so the
+// line does too; other tabs say what they have to say beside its control: Notice.tsx). A message (setStatus: "Applied: …", an
+// error, a step to take) shows over everything for its life. Else, while the library's background work runs: "Making Low
 // previews 4 / 6 · +1 more" — the operation that started first; narrow, below BUTTONS_NARROW, the count alone, "4 / 6 +1". One
 // item's work long enough to show (libraryOps.ts isSingle) is its words alone, "Unsubscribing…", narrow too. With the
 // now-playing line to tell too, the words are a toggle between the two (two dots under them say which; the choice lasts while
 // the work runs, then the now-playing line comes back). Else the now-playing line, else the Library's muted hint.
-// The slot is always in the bar with the same flex room, so nothing beside it moves when its words come or go; a change of
+// The line always has the same flex room in the head, so nothing beside it moves when its words come or go; a change of
 // what it says cross-fades in place (opacity only), a count eases in place (EaseNumber). Guard: probe-libops libops:status,
-// libops:toggle, libops:combined, libops:single; probe-layout resize:*.
+// libops:toggle, libops:combined, libops:single, bar:status:room.
 type Line =
   | { kind: "status" | "playing" | "hint"; key: string; text: string; title?: string; hold?: string }
   | { kind: "op"; key: string; id: string; label: string; n: { done: number; total: number } | null; more: number; words: string; spoken: boolean };
@@ -60,13 +60,13 @@ function LineView({ l, narrow, out }: { l: Line; narrow: boolean; out?: boolean 
   );
 }
 
-export function TopbarStatus({ tab }: { tab: "browse" | "library" | "settings" }) {
+export function BarStatus() {
   const status = useStore((s) => s.status);
   const isPlayingLine = useStore((s) => s.statusPlaying);
   const ops = useShownOps();
   const narrow = useNarrow(BUTTONS_NARROW);
   const motion = useMotion();
-  const op = tab !== "browse" ? ops[0] : undefined;
+  const op = ops[0];
   const message: Line | null = status && !isPlayingLine ? { kind: "status", key: `s:${status}`, text: status } : null;
   // the low-VRAM hold's notice leads the now-playing line (HoldNotice), under its own key so it comes and goes as a line does.
   // Below the narrowest one-row top bar even two lines can't hold it: the tooltip carries it whole
@@ -79,7 +79,7 @@ export function TopbarStatus({ tab }: { tab: "browse" | "library" | "settings" }
   if (showPlaying && !work) setShowPlaying(false);
   const toggle = !message && !!work && !!playing;
   const line: Line | null = message ?? (work && !(toggle && showPlaying) ? work : playing)
-    ?? (tab === "library" ? { kind: "hint", key: "hint", text: "Your downloaded wallpapers" } : null);
+    ?? { kind: "hint", key: "hint", text: "Your downloaded wallpapers" };
   const flip = () => setShowPlaying((v) => !v);
 
   // the lines fading out: the last copy of each, replaced when what the slot says changed (not when a count stepped)
@@ -95,16 +95,9 @@ export function TopbarStatus({ tab }: { tab: "browse" | "library" | "settings" }
     return () => clearTimeout(t);
   }, [gone, motion]);
 
-  // the slot's box is in the bar's layout while it has words; below 761 px an empty one has none (index.css), which adds or takes
-  // a whole row. Motion on: the bar's height glides to it (useTopbarGlide). Motion off: the words that left fade out first, in
-  // their row, and the row goes when they have
-  const leaving = !motion && !line ? gone[gone.length - 1] : undefined;
-  const kind = line?.kind ?? leaving?.kind ?? "none";
-  const slot = useRef<HTMLSpanElement>(null);
-  useTopbarGlide(slot, kind !== "none", motion);
-
+  const kind = line.kind;
   return (
-    <span className="status" ref={slot} data-status={kind}>
+    <span className="status" data-status={kind}>
       {/* the same element whether it toggles or not: a change of type would remount the lines (and replay their fade) */}
       <span className={`st-wrap${toggle ? " st-toggle" : ""}`} role={toggle ? "button" : undefined} tabIndex={toggle ? 0 : undefined}
         aria-label={toggle ? (line?.kind === "op" ? "Show what's playing" : "Show the library's progress") : undefined}

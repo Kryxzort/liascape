@@ -336,6 +336,10 @@ app.whenReady().then(async () => {
     await act("card-download", async () => { await closeSide(); await browse();
       const t = await centre(`document.querySelector(".scroll:not(.lib-scroll) .card:not(.skel-card) .thumb-wrap")`); await mv(t.x - 10, t.y - 10, 300); },
       `document.querySelector(".scroll:not(.lib-scroll) .card:not(.skel-card) .dl-btn")`, ":scope .dl-glyph .dl-arrow", { stay: true });
+    // a card whose subscribe failed (WS subscribe-progress): its Retry turns once
+    await act("retry", async () => { await closeSide(); await browse();
+      await js(`window.__fakeWs("subscribe-progress", { id: "940000", value: 0, status: "", done: true, error: "Steam said no" }); true`); await sleep(500); },
+      `document.querySelector("[data-card-failed] [data-retry]")`, null);
     // signed out under "Subscribe with Steam login" no download is off (components/subscribeMode.ts actionBlocked: it goes to the
     // item's Steam page); a control that is aria-disabled plays nothing: the sidebar's, the Subscribe's and the card's glyphs,
     // made disabled here, stay at rest on hover

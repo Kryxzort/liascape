@@ -1,4 +1,5 @@
 import { AnimatePresence, motion } from "framer-motion";
+import { Notice } from "./Notice";
 import { useFadeOff } from "./motion";
 import { useStore } from "../store";
 
@@ -22,7 +23,8 @@ export function SteamModal() {
               {png ? <motion.img src={png} alt="QR" initial={{ opacity: 0 }} animate={{ opacity: 1 }} />
                 : <span className="muted">Waiting for Steam…</span>}
             </div>
-            <button className="btn ghost" onClick={cancel}>Cancel</button>
+            {/* a sign-in that failed says so beside Cancel, in the window it happened in */}
+            <div className="qr-foot"><Notice slot="steam:signin" /><button className="btn ghost" onClick={cancel}>Cancel</button></div>
           </motion.div>
         </motion.div>
       )}
