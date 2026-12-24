@@ -491,12 +491,23 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       suite watches for it; investigate the next sighting from that run's log (what else ran, which frame was held).
 
 ## Backend structure
+- [ ] After a delete, an unsubscribe or the Undo of one, the page's own words and cards still wait for its library
+      read (`store/index.ts` `trashItems`, `undo`, `deleteFromSource`, `unsubscribeWorkshop`): while `/library` is slow the
+      deleted card stays in the grid with no "Deleted: …", and a read that fails throws past the message (a delete then says
+      nothing; an item that couldn't be deleted isn't put back on the playlist bar; the Browse Unsubscribe says "Couldn't
+      unsubscribe" though it did). Undo itself no longer waits.
+- [ ] `GET /library` didn't answer the page for over 1.2 s once, right after a delete in a UI matrix run whose library
+      was in RAM (the playlist read sent beside it took 6 ms), and nothing logged why. Have the backend log a slow
+      `/library` with the step it spent its time in (the indexes, the item folders, the subscription state), so the next one
+      names its cause.
+- [ ] The Browse sidebar's Unsubscribe of an item whose files can't be moved to the trash says it was unsubscribed and
+      deleted: `WorkshopSubOps.Unsubscribe` drops the `failed` list `/workshop/delete-from-source` answers with.
 - [ ] The rest of the web API under the UI's compile-time check (`scripts/test-backend-api-shapes.sh`: `[ApiShape]` C#
       types → `app/ui/src/api/backend.gen.ts` → `backend.check.ts` / `satisfies` in `client.ts`). Covered: the library,
       playlists, `/current`, settings' own answers (themes, health, autostart, monitors), Browse's results and every
       request record. Still anonymous objects the check can't see: the Steam and Workshop answers (`/steam/status`,
-      `/workshop/*`, `/steam-todo`, subscribe / unsubscribe / delete-from-source, `/steam/app-presence`), `/player-engine`,
-      `/cache/size` and `/cache/clear`, `/library/redownload`, the trash / import-link / download extras, the small
+      `/workshop/*`, `/steam-todo`, subscribe, `/steam/app-presence`), `/player-engine`,
+      `/cache/size` and `/cache/clear`, `/library/redownload`, the import-link / download extras, the small
       `{queued}` / `{cleared}` / `{added}` / `{features}` / `{ops}` wrappers; the store's `settings` (a
       `Record<string, unknown>`: its keys against the generated `AppSettings`); and the WS events' payloads (only their
       names are checked).

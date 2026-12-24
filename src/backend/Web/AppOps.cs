@@ -25,6 +25,10 @@ public static class AppOps
         Dictionary<string, List<(string Path, int Index)>>? FromScreens = null);
     private static readonly List<UndoBatch> _undo = new();
     private static readonly object _undoLock = new();
+    // grows with every change of the stack, so a page tells which of two counts is the newer whatever order they arrive in
+    // (app/ui/src/store/index.ts `undoOf`). It starts at the machine's uptime in ms: a restarted backend's first count is newer
+    // than any the one before gave an open page.
+    private static long _undoVersion = Environment.TickCount64;
 
     // ---- effective playlist settings (override-global vs global) ----
     private static int EffInterval(AppSettings s, PlaylistSettings p) =>
@@ -677,7 +681,7 @@ public static class AppOps
                 fromScreens[sc.Id] = gone;
                 SavePlaylistState(new CustomPlaylist { VideoPaths = bar.VideoPaths.Where(p => !del.Contains(p)).ToList(), Settings = bar.Settings, Name = bar.Name }, sc.Id);
             }
-        if (undoable) lock (_undoLock) _undo.Add(new UndoBatch(batchDir, done, removed, FromScreens: fromScreens));
+        if (undoable) lock (_undoLock) { _undo.Add(new UndoBatch(batchDir, done, removed, FromScreens: fromScreens)); _undoVersion++; }
 
         // a trashed base scene's presets can't play now: off screen like a trashed item, skipped by the rotation, but
         // they stay in the library and the playlist (Undo, or the base downloaded again, makes them playable)
@@ -809,7 +813,7 @@ public static class AppOps
         {
             var s = HiddenItems.Change(scope, entries, [], out var added);
             var fresh = added.Select(k => (k, entries[k].Title)).ToList();
-            if (fresh.Count > 0) _undo.Add(new UndoBatch("", [], [], new HideUndo(scope, fresh)));
+            if (fresh.Count > 0) { _undo.Add(new UndoBatch("", [], [], new HideUndo(scope, fresh))); _undoVersion++; }
             EventBus.Broadcast("hidden-changed", s);
             return s;
         }
@@ -840,7 +844,7 @@ public static class AppOps
             {
                 // the step goes only once its write landed: a write that failed (the file unreadable) leaves it for the next Undo
                 var s = HiddenItems.Change(h.Scope, new Dictionary<string, HiddenItems.Entry>(), h.Keys.Select(k => k.Key));
-                _undo.RemoveAt(_undo.Count - 1);
+                _undo.RemoveAt(_undo.Count - 1); _undoVersion++;
                 EventBus.Broadcast("hidden-changed", s);
                 return new(true, h.Keys.Count, h.Keys[0].Title, Kind: "hide");
             }
@@ -853,7 +857,7 @@ public static class AppOps
                     ? $"Too late to undo: Steam is unsubscribing {title} right now. Undo again in a moment to get it back and subscribe it again."
                     : "Too late to undo: Steam is unsubscribing them right now. Undo again in a moment to get them back and subscribe them again.");
             }
-            _undo.RemoveAt(_undo.Count - 1);
+            _undo.RemoveAt(_undo.Count - 1); _undoVersion++;
         }
         RestoreUndo(batch, w.Unsubscribed);
         return new(true, batch.Items.Count, batch.Items.Count > 0 ? batch.Items[0].Title : null);
@@ -911,7 +915,7 @@ public static class AppOps
             });
     }
 
-    public static int UndoDepth() { lock (_undoLock) return _undo.Count; }
+    public static ServerHost.UndoDepthAnswer UndoDepth() { lock (_undoLock) return new(_undo.Count, _undoVersion); }
     public static void PurgeTrash() => LibraryService.CleanTrash();
 
     // ---- the caches Settings → Housekeeping can clear ----

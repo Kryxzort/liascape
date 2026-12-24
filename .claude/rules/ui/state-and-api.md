@@ -28,6 +28,11 @@ and § Settings & state.
 - `library-item-changed` carries only changed fields: spread them into the item (`itemChangedByBackend`), never default the missing ones.
 - Every POST carries the page's `X-Liascape-Client` id (`CLIENT_ID`) so the page skips the echo of its own save (`playlist-changed`).
 - Trash/undo: drop the items from the playlist bar first, then re-read it (`syncPlaylist()`).
+- The Undo button's count comes from the answer that changed it: every backend answer that adds or takes an Undo step (a
+  delete, a Delete from source, the Browse sidebar's Unsubscribe, a Hide, an Undo) carries `undo` `{depth, version}`
+  (`AppOps.UndoDepth`), applied at once through `undoOf`, which drops an older `version`; never wait on a library read for
+  it. A library read asked before the newest shown is dropped too (`libraryNewest`). Guard: probe-hidden `undo:heldReads`,
+  `unsub:undo`, `hide:undoHeld`.
 - ONE `resync()` (`readBackend`) reads everything the store mirrors, at start (retried while the backend is down) and on every WS reopen. Apply each piece only when ITS read succeeded — never `[]` for a failed read — and keep a local edit whose debounced save is pending (`playlistBarSavePending`, `settingsSavePending`). Guards: matrix `restart:backend`, `restart:midLibrary`, `restart:initDown`.
 - The UI never guesses which item plays: the mark comes from `wallpaper-changed` (and `/current` for a Play that switches nothing; drop it if an event landed meanwhile). Guard: matrix `playlistMark:shufflePlay`.
 - Play / play-from go through the store's `startPlay`: `playStarting` shows on the bar's Play before the request is sent and ends on the next `wallpaper-changed`, a refusal in the reply, or a resync. Guards: probe-plbar `bar:playPress`, `bar:playResume`.

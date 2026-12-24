@@ -42,7 +42,7 @@
 #  trash fails: POST /library/trash of two items where one's saved entry in the trash can't be written (its name is 250
 #         bytes, so `<key>.meta.json` is over the file-name limit): the other is trashed, the failed one stays in /library and
 #         its index entry with its fields and files, nothing of it in the batch, the answer names it in `failed`; Undo
-#         restores the first alone. LibraryService.Trash, AppOps.Trash.
+#         restores the first alone. The trash's and the Undo's answers carry the Undo stack (`undo`: depth, version). LibraryService.Trash, AppOps.Trash.
 # Runs in its own network namespace (`unshare -rnm` + `scripts/test-netns.sh`), a temp HOME + XDG dirs and a private backend whose player is an
 # `exit 1` stub (nothing plays).
 # Never touches ~/.config/liascape or the real library; everything it started is stopped on exit.
@@ -574,6 +574,9 @@ check "POST /library/trash of both → 200, the batch, the long one named in fai
   "$(postc /library/trash "$(jq -nc --argjson a "$(item trok)" --argjson b "$(item trlong)" '{items: [$a, $b]}')") $(jq -c '[.failed[] | [.title, (.videoPath | endswith("/'"$TRK.mp4"'"))]]' "$T/body")" \
   '200 [["trlong",true]]'
 BATCH=$(jq -r .batch "$T/body")
+UV=$(jq .undo.version "$T/body")
+check "…its answer carries the Undo stack: one step, as /library/undo-depth says" \
+  "$(jq -c .undo "$T/body") $(jq -e '.undo.depth == 1' "$T/body")" "$(api "$U/library/undo-depth" | jq -c .) true"
 check "…the one that could be saved is trashed: gone from /library and its index, its folder and entry in the batch" \
   "$(item trok) $(jq -c 'has("trok")' "$LIB/imported/index.json") $([ -d "$LIB/imported/trok" ] && echo left) $([ -f "$BATCH/imported/trok.meta.json" ] && [ -d "$BATCH/imported/trok" ] && echo kept)" \
   "null false  kept"
@@ -584,6 +587,7 @@ check "…nothing of it in the batch: no saved entry (not even a cut-short one),
   "$(find "$BATCH" -name "$TRK*" | wc -l)" 0
 check "Undo restores the one trashed, and nothing else changes" \
   "$(postc /library/undo '{}') $(jq -c '[.ok, .count]' "$T/body") $(item trok | jq -c .volumeOverride) $(item trlong | jq -c .volumeOverride)" "200 [true,1] 31 32"
+check "…its answer carries the stack too: no step left, a newer version" "$(jq -c --argjson v "$UV" '[.undo.depth, .undo.version > $v]' "$T/body")" "[0,true]"
 
 kill "$FP" 2>/dev/null
 stopbe

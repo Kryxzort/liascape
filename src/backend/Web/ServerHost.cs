@@ -799,19 +799,22 @@ public static class ServerHost
         app.MapGet("/library/scene-loudness/status", () => Results.Json(SceneLoudnessOps.Status()));
 
         // ---- trash / undo (soft delete) ---------------------------------------------------
-        // → {batch, failed: [{videoPath, title}]}: an item whose saved entry in the trash couldn't be written (a full disk, a
-        // read-only folder) stays in the library with its files, named in `failed`. Guard: scripts/test-item-actions.sh § trash fails
+        // → {batch, failed: [{videoPath, title}], undo}. `failed`: an item whose saved entry in the trash couldn't be written (a
+        // full disk, a read-only folder) stays in the library with its files. Guard: scripts/test-item-actions.sh § trash fails.
+        // `undo`: the Undo stack as this trash left it, so the page offers Undo from this answer, however long its library read
+        // takes. Guard: probe-hidden undo:heldReads
         app.MapPost("/library/trash", (TrashReq r) =>
         {
             FolderImportOps.Forget(r.Items); // reads each item's index entry, so before the trash drops it
             var failed = new List<LibraryItem>();
             var batch = AppOps.Trash(r.Items, failed: failed);
-            return Results.Json(new { batch, failed = failed.Select(i => new { videoPath = i.VideoPath, title = i.Title }) });
+            return Results.Json(new TrashAnswer(batch, NotRemoved(failed), AppOps.UndoDepth()));
         });
-        app.MapPost("/library/undo", () => { var u = AppOps.Undo(); return Results.Json(new UndoAnswer(u.Ok, u.Count, u.Title, u.Message, u.Kind)); });
+        app.MapPost("/library/undo", () => { var u = AppOps.Undo(); return Results.Json(new UndoAnswer(u.Ok, u.Count, u.Title, u.Message, u.Kind, AppOps.UndoDepth())); });
         // ---- hidden cards (a card's right-click → Hide; the Hidden filter row's Unhide): Helpers/HiddenItems.cs ----------
-        // GET → {library, browse}; POST {scope, hide: [{key, title, source?, card?}], unhide: [key]} → the new state, also
-        // broadcast as `hidden-changed`. A Hide goes on the Undo stack like a removal; nothing touches a file.
+        // GET → {library, browse}; POST {scope, hide: [{key, title, source?, card?}], unhide: [key]} → the new state
+        // (broadcast as `hidden-changed`) and `undo`, the Undo stack after it. A Hide goes on that stack like a removal;
+        // nothing touches a file.
         app.MapGet("/hidden", () => Results.Json(HiddenItems.Load()));
         app.MapPost("/hidden", (HiddenReq r) =>
         {
@@ -828,9 +831,10 @@ public static class ServerHost
                 s = AppOps.Hide(r.Scope!, entries);
             }
             if (r.Unhide is { Count: > 0 } un) s = AppOps.Unhide(r.Scope!, un);
-            return Results.Json(s ?? HiddenItems.Load());
+            s ??= HiddenItems.Load();
+            return Results.Json(new HiddenAnswer(s.Library, s.Browse, AppOps.UndoDepth()));
         });
-        app.MapGet("/library/undo-depth", () => Results.Json(new UndoDepthAnswer(AppOps.UndoDepth())));
+        app.MapGet("/library/undo-depth", () => Results.Json(AppOps.UndoDepth()));
         app.MapGet("/library/duration", (string path) => ApiSecurity.MediaAllowed(path)
             ? Results.Json(new { seconds = AppOps.GetDurationSeconds(path) }) : Results.Json(new { error = "not a library path" }, statusCode: 403));
 
@@ -950,13 +954,12 @@ public static class ServerHost
         static IResult? Refused(WorkshopDownloader.WorkshopAction a) => WorkshopDownloader.Blocked(SettingsService.Load(), a) is { } why
             ? Results.Json(new { error = why }, statusCode: 400) : null;
         static IResult? NoUnsubscribe() => Refused(WorkshopDownloader.WorkshopAction.Unsubscribe);
-        // → {batch, unsubscribeInMs, failed}: `failed` as /library/trash's (those items stay, and stay subscribed)
+        // → {batch, unsubscribeInMs, failed, undo}: `failed` and `undo` as /library/trash's (those items stay, and stay subscribed)
         static IResult DeletedFromSource(List<LibraryItem> items)
         {
             var failed = new List<LibraryItem>();
             var batch = AppOps.DeleteFromSource(items, failed);
-            return Results.Json(new { batch, unsubscribeInMs = (int)SteamOps.UnsubUndoWindow.TotalMilliseconds,
-                failed = failed.Select(i => new { videoPath = i.VideoPath, title = i.Title }) });
+            return Results.Json(new DeleteFromSourceAnswer(batch, (int)SteamOps.UnsubUndoWindow.TotalMilliseconds, NotRemoved(failed), AppOps.UndoDepth()));
         }
         app.MapPost("/workshop/delete-from-source", (TrashReq r) =>
             (r.Items.Any(i => i.WorkshopId != null) ? NoUnsubscribe() : null)
@@ -1311,10 +1314,19 @@ public static class ServerHost
     [ApiShape] public sealed record CurrentAnswer(string? Path, string? All, Dictionary<string, string?> Screens, string? SceneId,
         bool Playing, bool Timed, double? Position, bool Keep, bool Paused, string? ScenesBlocked, string? VramHold);
     // POST /library/undo (AppOps.Undo)
-    [ApiShape] public sealed record UndoAnswer(bool Ok, int Count, string? Title, string? Message, string Kind);
+    [ApiShape] public sealed record UndoAnswer(bool Ok, int Count, string? Title, string? Message, string Kind, UndoDepthAnswer Undo);
     // POST /playlist/play, /playlist/play-from: the refusal's words, null = it plays
     [ApiShape] public sealed record PlayAnswer(string? Message);
-    [ApiShape] public sealed record UndoDepthAnswer(int Depth);
+    // GET /library/undo-depth, and `undo` in the answer of everything that changes the stack: how many steps Undo can take back,
+    // and the version that says which of two counts is the newer (AppOps._undoVersion)
+    [ApiShape] public sealed record UndoDepthAnswer(int Depth, long Version);
+    // POST /library/trash and /workshop/delete-from-source; `Failed`: the items that stayed in the library
+    [ApiShape] public sealed record TrashAnswer(string Batch, List<NotRemovedAnswer> Failed, UndoDepthAnswer Undo);
+    [ApiShape] public sealed record DeleteFromSourceAnswer(string Batch, int UnsubscribeInMs, List<NotRemovedAnswer> Failed, UndoDepthAnswer Undo);
+    public sealed record NotRemovedAnswer(string VideoPath, string Title);
+    static List<NotRemovedAnswer> NotRemoved(List<LibraryItem> failed) => failed.Select(i => new NotRemovedAnswer(i.VideoPath, i.Title)).ToList();
+    // POST /hidden: HiddenItems.State's two lists, and the Undo stack (a Hide is a step on it)
+    [ApiShape] public sealed record HiddenAnswer(Dictionary<string, HiddenItems.Entry> Library, Dictionary<string, HiddenItems.Entry> Browse, UndoDepthAnswer Undo);
 
     // ---- request DTOs --------------------------------------------------------------------
     [ApiShape] public record BrowseReq(int Source, int Page, string? Query, WorkshopFilter? Filter, WorkshopList? List = null);

@@ -444,8 +444,8 @@ unsub.length = 0;
 ru = await post("/workshop/unsubscribe", { workshopId: "740000001", title: "ws-740000001" });
 bu = await ru.json().catch(() => null);
 await unsubDone();
-out(bu?.inLibrary === true && !!bu.batch && !(await item("740000001")) && !fs.existsSync(`${T}/steamlib/sub-740000001`) && (await undoDepth()) === ud + 1,
-  "Unsubscribe (in the library): trashed like Delete from source + unsubscribed through the Steam client, one undo batch", `${JSON.stringify(bu)}, sub ${fs.existsSync(`${T}/steamlib/sub-740000001`)}`);
+out(bu?.inLibrary === true && !!bu.batch && !(await item("740000001")) && !fs.existsSync(`${T}/steamlib/sub-740000001`) && (await undoDepth()) === ud + 1 && bu.undo?.depth === ud + 1,
+  "Unsubscribe (in the library): trashed like Delete from source + unsubscribed through the Steam client, one undo batch, which its answer counts", `${JSON.stringify(bu)}, sub ${fs.existsSync(`${T}/steamlib/sub-740000001`)}`);
 await post("/library/undo");
 await until(() => fs.existsSync(`${T}/steamlib/sub-740000001`));
 out(!!(await item("740000001")) && fs.existsSync(`${T}/steamlib/sub-740000001`) && !(await queue()).includes("740000001"),

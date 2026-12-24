@@ -5,7 +5,8 @@
 // Hide, Unhide and Undo go to the stack's own backend (GET / POST /hidden, POST /library/undo: its hidden.json); the
 // Workshop's list (with the library's scene s1 among its results), the subscription state, every apply, unsubscribe and
 // delete, and the Workshop's community pieces are answered by a script injected before the page's own (recorded, never
-// reaching the stack's backend: its library and its player stay as they are). Real input: right-clicks, clicks, Ctrl-clicks
+// reaching the stack's backend: its library and its player stay as they are, but for undo:heldReads, whose deletes are real
+// and undone). Real input: right-clicks, clicks, Ctrl-clicks
 // and keys through webContents.sendInputEvent.
 //   menu:none        a real right-click on a Library card and on a Workshop card opens the sidebar on it and NO menu at the
 //                    pointer (sampled for 500 ms), requests nothing
@@ -23,6 +24,12 @@
 //                    and an Unsubscribe → POST /workshop/unsubscribe {940000}; one not subscribed: Subscribe, no Unsubscribe
 //   unsub:signedOut  signed out under "Subscribe with Steam login": both tabs' Unsubscribe are on, with no reason, and
 //                    post the same unsubscribe
+//   unsub:undo       the Library's and Browse's Unsubscribe of an item the library holds: the top bar's Undo shows from the
+//                    unsubscribe's own answer (its `undo`), and an older count read afterwards doesn't take it away
+//   undo:heldReads   every answer to the page's GET /library and /library/undo-depth held back: a delete of two cards at once
+//                    and of one each bring up the top bar's Undo, and Undo takes it away again; then the held answers
+//                    arrive, the oldest last (Undo to offer, the cards gone): no Undo comes back and no card leaves
+//   hide:undoHeld    /library/undo-depth never answers: Hide still brings up Undo, and Undo brings the card back and goes
 //   hide:lib         the sidebar's Hide on a Library card: the card leaves (fading, per frame), the sidebar closes, the status
 //                    says "Hidden: k1. Undo brings it back.", the stack's /hidden holds its path, a reload keeps it hidden; the
 //                    top bar's Undo brings it back ("Unhidden: k1", /hidden empty). Shot hidden-hide-lib.png (mid-leave)
@@ -95,6 +102,14 @@ const STUB = `(() => {
     isScene: true, workshopId: "900000001", addedAt: null, authorName: "probe", authorId: "76561190000000007", fileSizeBytes: 2000,
     subscriptions: 11, favorites: 6, trailerKnown: true, ...S1 });
   const f = window.fetch.bind(window);
+  // while a cell sets window.__hold, the answers to the page's library reads wait here for __release (the oldest last): each
+  // read whole first, so none keeps one of the page's 6 connections to the API
+  const held = [];
+  const late = (r) => r.text().then((t) => new Promise((go) => {
+    const answer = () => go(new Response(t, { status: r.status, headers: r.headers }));
+    if (window.__hold) held.push(answer); else answer(); }));
+  window.__release = async () => { window.__hold = false; const n = held.length;
+    while (held.length) { held.pop()(); await new Promise((s) => setTimeout(s, 50)); } return n; };
   window.fetch = (u, o = {}) => {
     const p = String(u).replace(/^https?:\\/\\/[^/]+/, "").split("?")[0];
     const m = (o.method || "GET").toUpperCase();
@@ -110,9 +125,12 @@ const STUB = `(() => {
       for (const id of ids) r[id] = s[id] ?? { subscribed: false, pending: null, inLibrary: false, onDisk: false };
       return res(r);
     }
+    if (p === "/library/trash" && window.__realTrash) return f(u, o);
+    if (p === "/library/undo-depth") return window.__noDepth ? new Promise(() => {}) : f(u, o).then(late);
     if ((p === "/workshop/unsubscribe" || p === "/workshop/delete-from-source" || p === "/workshop/drain" || p === "/library/trash" || p === "/apply" || p === "/download") && m === "POST") {
       st.calls.push({ p, body: o.body ? JSON.parse(o.body) : null });
-      return res(p.endsWith("source") ? { batch: "", unsubscribeInMs: 5000 } : p.endsWith("unsubscribe") ? { inLibrary: false, batch: null, unsubscribeInMs: 5000 } : p === "/apply" ? null : { batch: "" });
+      const undo = window.__undo; // the Undo stack a cell has the answer carry: the item was in the library
+      return res(p.endsWith("source") ? { batch: "", unsubscribeInMs: 5000, undo } : p.endsWith("unsubscribe") ? { inLibrary: !!undo, batch: null, unsubscribeInMs: 5000, undo } : p === "/apply" ? null : { batch: "" });
     }
     if (p === "/hidden" && m === "POST") st.calls.push({ p, body: JSON.parse(o.body) });
     // the Workshop's community pieces: a creator, counts, the favourite, no comments
@@ -127,7 +145,7 @@ const STUB = `(() => {
       return f(u, o).then((r) => r.json()).then((list) => res(list.map((x) => {
         let y = x.workshopId === "900000001" ? { ...x, ...S1, offWorkshop: false } : x;
         if (x.workshopId && x.workshopId in sub) y = { ...y, subscribed: sub[x.workshopId] };
-        return y; })));
+        return y; }))).then(late);
     }
     if (p === "/detail" && m === "POST") return res({ title: "x", previewUrl: "", downloadUrl: "" });
     return f(u, o);
@@ -426,6 +444,78 @@ app.whenReady().then(async () => {
         if (!(await calls()).slice(n0).some((c) => c.p === "/workshop/delete-from-source")) v.push(`${t}'s Unsubscribe signed out posted ${J((await calls()).slice(n0))}`);
       }
       await shot("unsub-signedout");
+      return v;
+    });
+
+    await cell("unsub:undo", async () => {
+      const v = [];
+      for (const [t, title, btn] of [["Library", "s1", "[data-unsubscribe]"], ["Browse", "ws-1", "[data-unsubscribe-steam]"]]) {
+        await load({ sub: { "900000001": true } });
+        if (t === "Library") await tab("Library"); else if (!(await browseSource(WS))) { v.push("no Workshop source"); continue; }
+        // newer than any count the stack's own backend (whose stack stays empty) answers
+        await js(`window.__undo = { depth: 1, version: 9e15 }; window.__wsState = { "940000": { subscribed: true, pending: null, inLibrary: false, onDisk: true } }; true`);
+        if (await undoBtn()) { v.push(`${t}: Undo shows before anything was removed — proved nothing`); continue; }
+        if (!(await openSide(title, t === "Library"))) { v.push(`${t}: no sidebar on ${title}`); continue; }
+        await sleep(500);
+        const n0 = (await calls()).length;
+        if (!(await sideClick(btn))) { v.push(`${t}: no ${btn}`); continue; }
+        if (!(await waitFor(async () => (await calls()).slice(n0).some((c) => c.p === "/workshop/unsubscribe" || c.p === "/workshop/delete-from-source"), 8000))) { v.push(`${t}: nothing posted — proved nothing`); continue; }
+        if (!(await waitFor(undoBtn, 8000))) { v.push(`${t}: no Undo after the unsubscribe`); continue; }
+        await sleep(1000); // the reads after it answer 0, with an older version
+        if (!(await undoBtn())) v.push(`${t}: an older count took Undo away`);
+      }
+      return v;
+    });
+
+    await cell("undo:heldReads", async () => {
+      const v = [];
+      await load(); await tab("Library");
+      const all = await titles();
+      const onDisk = async () => (await http("GET", "/library")).json.map((x) => x.title).sort();
+      const want = await onDisk();
+      if (!["k1", "k2", "k3"].every((t) => all.includes(t))) return [`the Library shows ${J(all)} — proved nothing`];
+      if (await undoBtn()) return ["Undo shows before anything was removed — proved nothing"];
+      await js(`window.__realTrash = true; window.__hold = true; true`);
+      try {
+        for (const del of [["k2", "k3"], ["k1"]]) {
+          if (del.length > 1) for (const t of del) { const b = await cardBox(t); await clickAt(b.x, b.y, "left", ["control"]); await sleep(150); }
+          await page(`[...document.querySelectorAll(".lib-scroll .card:not([data-leaving])")].find((c) => c.querySelector('[data-title="${del[0]}"]')).querySelector(".del").click();`);
+          const gone = J(want.filter((t) => !del.includes(t)));
+          if (!(await waitFor(async () => J(await onDisk()) === gone, 8000))) return [...v, `deleting ${J(del)} left ${J(await onDisk())} — proved nothing`];
+          const u = await waitFor(undoBtn, 8000);
+          if (!u) return [...v, `no Undo after deleting ${J(del)} while the library read is held`];
+          await clickAt(u.x, u.y);
+          if (!(await waitFor(async () => J(await onDisk()) === J(want), 8000))) return [...v, `Undo of ${J(del)} left ${J(await onDisk())}`];
+          if (!(await waitFor(async () => !(await undoBtn()), 8000))) return [...v, `Undo of ${J(del)} still offers Undo while the library read is held`];
+        }
+        await sleep(500); // the last Undo's own reads are in
+        const n = await js(`window.__release()`);
+        if (n < 8) v.push(`only ${n} answers were held (two deletes and two Undos read both each time) — proved nothing`);
+        await sleep(1000);
+        if (await undoBtn()) v.push("an older count arriving last brought Undo back with nothing to undo");
+        const now = await titles();
+        console.log(`        ${n} answers let go, the oldest last: cards ${J(now)}`);
+        if (J(now) !== J(all)) v.push(`an older library arriving last: the grid shows ${J(now)}, want ${J(all)}`);
+        return v;
+      } finally {
+        await js(`window.__release()`).catch(() => {});
+        while (((await http("GET", "/library/undo-depth")).json?.depth ?? 0) > 0) if (!(await http("POST", "/library/undo")).json?.ok) break;
+      }
+    });
+
+    await cell("hide:undoHeld", async () => {
+      const v = [];
+      await load(); await tab("Library");
+      await js(`window.__noDepth = true; true`);
+      if (await undoBtn()) return ["Undo shows before the Hide — proved nothing"];
+      if (!(await openSide("k1"))) return ["no sidebar on k1 — proved nothing"];
+      await sideClick("[data-side-hide]");
+      if (!(await waitFor(async () => Object.keys((await hidden()).library).length === 1, 8000))) return ["the Hide never reached the backend — proved nothing"];
+      const u = await waitFor(undoBtn, 8000);
+      if (!u) return ["no Undo after the Hide while /library/undo-depth doesn't answer"];
+      await clickAt(u.x, u.y);
+      if (!(await waitFor(async () => (await titles()).includes("k1"), 8000))) v.push("Undo didn't bring k1 back");
+      if (!(await waitFor(async () => !(await undoBtn()), 8000))) v.push("Undo still shows with nothing to undo");
       return v;
     });
 

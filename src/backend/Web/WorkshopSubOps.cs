@@ -174,8 +174,8 @@ public static class WorkshopSubOps
     }
 
     /// Unsubscribe from the Browse sidebar. In the library → Delete from source (trash + queue, undoable: `batch`); else the
-    /// queue alone. Then the drain. `{inLibrary, batch}`.
-    public static object Unsubscribe(string id, string? title)
+    /// queue alone. Then the drain. `Undo`: the Undo stack after it (ServerHost.UndoDepthAnswer).
+    public static UnsubscribeAnswer Unsubscribe(string id, string? title)
     {
         var items = LibraryService.LoadAll().Where(i => i.WorkshopId == id).ToList();
         SteamTodo.RememberTitle(id, !string.IsNullOrWhiteSpace(title) ? title : items.FirstOrDefault()?.Title);
@@ -184,8 +184,10 @@ public static class WorkshopSubOps
         if (items.Count > 0) batch = AppOps.DeleteFromSource(items);
         else { WorkshopUnsubQueue.AddPending([id], hold: SteamOps.UnsubUndoWindow); SteamOps.DrainAfterUndoWindow([id]); }
         Console.WriteLine($"workshop: {id}: unsubscribe from the Browse sidebar{(items.Count > 0 ? $" — {items.Count} library item(s) moved to the trash (undoable)" : "")}, in {SteamOps.UnsubUndoWindow.TotalSeconds:0} s");
-        return new { inLibrary = items.Count > 0, batch, unsubscribeInMs = (int)SteamOps.UnsubUndoWindow.TotalMilliseconds };
+        return new(items.Count > 0, batch, (int)SteamOps.UnsubUndoWindow.TotalMilliseconds, AppOps.UndoDepth());
     }
+
+    [ApiShape] public sealed record UnsubscribeAnswer(bool InLibrary, string? Batch, int UnsubscribeInMs, ServerHost.UndoDepthAnswer Undo);
 
     // one keep at a time: two at once for one id would both copy its folder
     static readonly SemaphoreSlim _keepGate = new(1, 1);

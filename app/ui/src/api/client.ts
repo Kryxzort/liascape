@@ -210,6 +210,8 @@ export interface Source {
 // URL, with the source it was hidden on and the card itself (the Hidden filter row shows it again without asking the source)
 export type HiddenScope = "library" | "browse";
 export type HiddenEntry = { title: string | null; source?: string | null; card?: Wallpaper | null; hiddenAt?: string };
+// how many steps Undo can take back; of two answers the one with the higher `version` is the newer (AppOps.UndoDepth)
+export type UndoDepth = { depth: number; version: number };
 export type HiddenState = { library: Record<string, HiddenEntry>; browse: Record<string, HiddenEntry> };
 export type HideEntry = { key: string; title: string; source?: string; card?: Wallpaper };
 export interface Wallpaper {
@@ -407,16 +409,17 @@ export const api = {
   sceneLoudnessCancel: () => jpost<{ cancelled: boolean }>("/library/scene-loudness/cancel"),
   sceneLoudnessStatus: () => jget<SceneLoudnessStatus>("/library/scene-loudness/status"),
   // API: `failed` = the items that stayed in the library (their saved entry in the trash could not be written: a full disk)
-  trash: (items: LibraryItem[]) => jpost<{ batch: string; failed?: { videoPath: string; title: string }[] }>("/library/trash", { items } satisfies B.ServerHostTrashReq),
+  // `undo`: here and in every answer that changes the Undo stack, the stack after it (store `undoOf`)
+  trash: (items: LibraryItem[]) => jpost<{ batch: string; failed?: { videoPath: string; title: string }[]; undo: UndoDepth }>("/library/trash", { items } satisfies B.ServerHostTrashReq),
   // API: ok false + `message` = too late (a Delete from source's unsubscribe is reaching Steam right now): nothing changed and
   // the batch stays, so Undo again once it's done brings it back and subscribes it again (AppOps.Undo)
   // `kind` "hide": the Undo showed a Hide's cards again (nothing came back into the library)
-  undo: () => jpost<{ ok: boolean; count: number; title: string | null; message?: string | null; kind?: "trash" | "hide" }>("/library/undo"),
-  undoDepth: () => jget<{ depth: number }>("/library/undo-depth"),
+  undo: () => jpost<{ ok: boolean; count: number; title: string | null; message?: string | null; kind?: "trash" | "hide"; undo: UndoDepth }>("/library/undo"),
+  undoDepth: () => jget<UndoDepth>("/library/undo-depth"),
   // API: the cards hidden from a grid (Helpers/HiddenItems.cs): `hide` goes on the Undo stack, `unhide` doesn't; both answer
   // the whole state (WS `hidden-changed` carries it too)
   hidden: () => jget<HiddenState>("/hidden"),
-  hide: (scope: HiddenScope, hide: HideEntry[]) => jpost<HiddenState>("/hidden", { scope, hide } satisfies B.ServerHostHiddenReq),
+  hide: (scope: HiddenScope, hide: HideEntry[]) => jpost<HiddenState & { undo: UndoDepth }>("/hidden", { scope, hide } satisfies B.ServerHostHiddenReq),
   unhide: (scope: HiddenScope, keys: string[]) => jpost<HiddenState>("/hidden", { scope, unhide: keys } satisfies B.ServerHostHiddenReq),
   libraryOps: () => jget<{ ops: LibraryOp[] }>("/library/ops").then((r) => r.ops),
   // API: `oneOff` = a Workshop item's "Download without subscribing" (a one-off copy, never a subscription; the backend's
@@ -470,7 +473,7 @@ export const api = {
   steamLoginCancel: () => jpost("/steam/login/cancel"),
   // API: the unsubscribe reaches Steam after `unsubscribeInMs` (the backend's Undo window, SteamOps.UnsubUndoWindow); an Undo
   // before then keeps the subscription untouched
-  deleteFromSource: (items: LibraryItem[]) => jpost<{ batch: string; unsubscribeInMs?: number; failed?: { videoPath: string; title: string }[] }>("/workshop/delete-from-source", { items } satisfies B.ServerHostTrashReq),
+  deleteFromSource: (items: LibraryItem[]) => jpost<{ batch: string; unsubscribeInMs?: number; failed?: { videoPath: string; title: string }[]; undo: UndoDepth }>("/workshop/delete-from-source", { items } satisfies B.ServerHostTrashReq),
   workshopQueue: () => jget<{ pending: string[]; hasPending: boolean }>("/workshop/queue"),
   // API: "Open on Steam" → the Steam CLIENT (steam://url/CommunityFilePage/<id>, its own route — /open is http(s) only);
   // ok:false = the Steam app couldn't be opened → the caller falls back to the https page (openOnSteam below)
@@ -483,7 +486,7 @@ export const api = {
   workshopSubscribe: (workshopId: string, title: string) =>
     jpost<{ subscribed: boolean; inSteamTodo: boolean; message: string }>("/workshop/subscribe", { workshopId, title } satisfies B.ServerHostWorkshopIdReq),
   workshopUnsubscribe: (workshopId: string, title: string) =>
-    jpost<{ inLibrary: boolean; batch: string | null; unsubscribeInMs?: number }>("/workshop/unsubscribe", { workshopId, title } satisfies B.ServerHostWorkshopIdReq),
+    jpost<{ inLibrary: boolean; batch: string | null; unsubscribeInMs?: number; undo: UndoDepth }>("/workshop/unsubscribe", { workshopId, title } satisfies B.ServerHostWorkshopIdReq),
   // the Browse sidebar's creator, favourite and comments; favourite / post without a sign-in → ApiError.signIn
   workshopCreator: (id: string, owner?: string | null) =>
     jget<WsCreator>(`/workshop/creator?id=${encodeURIComponent(id)}${owner ? `&owner=${encodeURIComponent(owner)}` : ""}`),

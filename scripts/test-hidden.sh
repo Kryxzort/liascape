@@ -103,6 +103,7 @@ check "POST hide (library) → 200" "$code" "200"
 check "the answer holds both keys" "$(jq -c '[.library | keys[]] | sort' "$T/body" 2>/dev/null)" '["/lib/a.mp4","/lib/b.mp4"]'
 check "the file holds them, with their titles" "$(jq -c '[.library["/lib/a.mp4"].title, .library["/lib/b.mp4"].title]' "$F" 2>/dev/null)" '["A","B"]'
 check "one Undo step for the Hide" "$(depth)" "$((d0 + 1))"
+check "the answer carries the Undo stack, as /library/undo-depth says" "$(jq -c .undo "$T/body")" "$(get /library/undo-depth | jq -c .)"
 CARD='{"title":"W","pageUrl":"https://steamcommunity.com/sharedfiles/filedetails/?id=900000001","workshopId":"900000001","thumbnailUrl":"https://x.invalid/t.jpg"}'
 code=$(post /hidden "{\"scope\":\"browse\",\"hide\":[{\"key\":\"https://steamcommunity.com/sharedfiles/filedetails/?id=900000001\",\"title\":\"W\",\"source\":\"Steam Workshop\",\"card\":$CARD}]}")
 check "POST hide (browse) → 200" "$code" "200"
@@ -127,6 +128,7 @@ check "a Hide of keys hidden already adds no Undo step" "$(depth)" "$((d1 + 1))"
 code=$(post /library/undo '')
 check "Undo → 200" "$code" "200"
 check "Undo answers kind hide, count 1, its title" "$(jq -c '[.ok, .kind, .count, .title]' "$T/body" 2>/dev/null)" '[true,"hide",1,"C"]'
+check "Undo's answer carries the stack after it" "$(jq -c .undo "$T/body")" "$(get /library/undo-depth | jq -c .)"
 check "Undo shows only that Hide's key again" "$(keys library)" '["/lib/b.mp4"]'
 check "Browse's keys untouched by the Undo" "$(keys browse | jq length)" "1"
 # an Undo whose write fails (the file unreadable for a moment) keeps its step: once the file is back, Undo does it

@@ -440,6 +440,12 @@ export interface ServerHostCurrentAnswer {
   scenesBlocked?: string | null;
   vramHold?: string | null;
 }
+export interface ServerHostDeleteFromSourceAnswer {
+  batch?: string;
+  unsubscribeInMs?: number;
+  failed?: ServerHostNotRemovedAnswer[];
+  undo?: ServerHostUndoDepthAnswer;
+}
 export interface ServerHostDetailReq {
   source?: number;
   result?: WallpaperResult;
@@ -453,6 +459,11 @@ export interface ServerHostDownloadReq {
 export interface ServerHostFavoriteReq {
   workshopId?: string | null;
   favorite?: boolean;
+}
+export interface ServerHostHiddenAnswer {
+  library?: Record<string, HiddenItemsEntry>;
+  browse?: Record<string, HiddenItemsEntry>;
+  undo?: ServerHostUndoDepthAnswer;
 }
 export interface ServerHostHiddenReq {
   scope?: string | null;
@@ -485,6 +496,10 @@ export interface ServerHostMuteReq {
 }
 export interface ServerHostNameReq {
   name?: string;
+}
+export interface ServerHostNotRemovedAnswer {
+  videoPath?: string;
+  title?: string;
 }
 export interface ServerHostOpenPageReq {
   workshopId?: string | null;
@@ -566,6 +581,11 @@ export interface ServerHostSwitcherPickReq {
   path?: string | null;
   playlist?: string | null;
 }
+export interface ServerHostTrashAnswer {
+  batch?: string;
+  failed?: ServerHostNotRemovedAnswer[];
+  undo?: ServerHostUndoDepthAnswer;
+}
 export interface ServerHostTrashReq {
   items?: LibraryItem[];
 }
@@ -575,9 +595,11 @@ export interface ServerHostUndoAnswer {
   title?: string | null;
   message?: string | null;
   kind?: string;
+  undo?: ServerHostUndoDepthAnswer;
 }
 export interface ServerHostUndoDepthAnswer {
   depth?: number;
+  version?: number;
 }
 export interface ServerHostValueReq {
   delta?: number | null;
@@ -670,4 +692,10 @@ export interface WorkshopList {
   isPresets?: boolean;
   active?: boolean;
   steamSort?: string | null;
+}
+export interface WorkshopSubOpsUnsubscribeAnswer {
+  inLibrary?: boolean;
+  batch?: string | null;
+  unsubscribeInMs?: number;
+  undo?: ServerHostUndoDepthAnswer;
 }

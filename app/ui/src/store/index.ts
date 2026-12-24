@@ -2,7 +2,7 @@ import { create } from "zustand";
 import {
   steamPageUrl, api, ApiError, type Source, type Wallpaper, type Theme, type LibraryItem, type PlaylistSettings, type WorkshopFilter, type SteamTodo,
   type LibraryOp, type CacheCleared, type WsList, type WsListSort, type FavoritesState, type LinkTarget,
-  type HiddenState, type HiddenEntry, type HiddenScope, type HideEntry,
+  type UndoDepth, type HiddenState, type HiddenEntry, type HiddenScope, type HideEntry,
 } from "../api/client";
 import {
   DEFAULT_LOCAL_SORT, FAVORITES_TAG, HIDDEN_TAG, LIBRARY_TAG, isLocalSet, isLocalSort, setModesOf, type LocalSort, type SetModes,
@@ -628,9 +628,7 @@ export const useStore = create<State>((set, get) => ({
     const undoMine = () => { const cur = get().hidden, m = { ...cur[scope] }; for (const k of took) delete m[k]; hiddenGen++; set({ hidden: { ...cur, [scope]: m } }); };
     try {
       const h = await api.hide(scope, entries.map((e) => ({ ...e, source: e.source ?? source })));
-      get().setHidden(h);
-      const d = await api.undoDepth().catch(() => null);
-      if (d) set({ undoDepth: d.depth });
+      get().setHidden(h); set(undoOf(h.undo)); // Guard: probe-hidden hide:undoHeld
       get().setStatus(entries.length === 1 ? `Hidden: ${entries[0].title}. Undo brings it back.` : `Hidden: ${wallpapers(entries.length)}. Undo brings them back.`);
     } catch (e) {
       undoMine();
@@ -941,9 +939,14 @@ export const useStore = create<State>((set, get) => ({
   async retryLibrary() {
     if (await get().resync(true)) await get().reload();
   },
+  // The Undo count is read beside the library, never after it: a slow library read would hold the Undo of another page's
+  // delete back. Guard: probe-hidden undo:heldReads
   async loadLibrary() {
-    const items = await api.library(), depth = (await api.undoDepth()).depth;
-    set({ libraryItems: keepSame(get().libraryItems, items), libraryRead: true, undoDepth: depth });
+    const gen = ++libraryGen;
+    api.undoDepth().then((d) => set(undoOf(d)), () => {});
+    const items = await api.library();
+    if (!libraryNewest(gen)) return;
+    set({ libraryItems: keepSame(get().libraryItems, items), libraryRead: true });
   },
   // optimistic per-item patch (volume/speed override etc.) so consumers — incl. the live WallpaperBg —
   // reflect a change instantly without waiting for a full library reload.
@@ -973,7 +976,8 @@ export const useStore = create<State>((set, get) => ({
     const gone = new Set(items.map((i) => i.videoPath));
     const before = get().playlist, gen = barGen;
     set({ playlist: before.filter((p) => !gone.has(p)) });
-    const failed = (await api.trash(items)).failed ?? [];
+    const r0 = await api.trash(items), failed = r0.failed ?? [];
+    set(undoOf(r0.undo)); // Undo shows from here, whatever the reads below take. Guard: probe-hidden undo:heldReads
     await Promise.all([get().loadLibrary(), get().syncPlaylist()]);
     const n = items.length - failed.length;
     if (failed.length) {
@@ -986,12 +990,12 @@ export const useStore = create<State>((set, get) => ({
   },
   async undo() {
     const r = await api.undo();
+    set(undoOf(r.undo));
     if (!r.ok) { if (r.message) get().setStatus(r.message); return; }
     // a Hide's Undo: its cards come back into their grid (nothing came back into the library). Guard: probe-hidden hide:lib
     if (r.kind === "hide") {
-      const [h, d] = await Promise.all([api.hidden().catch(() => null), api.undoDepth().catch(() => null)]);
+      const h = await api.hidden().catch(() => null);
       if (h) get().setHidden(h);
-      if (d) set({ undoDepth: d.depth });
       get().setStatus(r.count > 1 ? `Unhidden: ${wallpapers(r.count)}` : `Unhidden: ${r.title ?? ""}`);
       return;
     }
@@ -1109,7 +1113,8 @@ export const useStore = create<State>((set, get) => ({
   // the unsubscribe waits out the backend's Undo window (no drain from here: the backend starts it, the window closed or not)
   async deleteFromSource(items) {
     if (items.length === 0) return;
-    const failed = (await api.deleteFromSource(items)).failed ?? [];
+    const r = await api.deleteFromSource(items), failed = r.failed ?? [];
+    set(undoOf(r.undo)); // as trashItems. Guard: probe-hidden unsub:undo
     await get().loadLibrary();
     if (failed.length) { get().setStatus(notRemoved(failed), true, true); return; }
     get().setStatus(unsubStatus(items.length === 1 ? items[0].title : wallpapers(items.length), items.length, true));
@@ -1170,6 +1175,7 @@ export const useStore = create<State>((set, get) => ({
   async unsubscribeWorkshop(id, title) {
     try {
       const r = await api.workshopUnsubscribe(id, title);
+      set(undoOf(r.undo)); // as trashItems. Guard: probe-hidden unsub:undo
       // an item in the library went to the trash like Delete from source — the library + the status bar's Undo follow
       if (r.inLibrary) await get().loadLibrary();
       get().setStatus(unsubStatus(title, 1, r.inLibrary));
@@ -1442,6 +1448,18 @@ const BACKEND_DOWN_MS = 15000;
 // hidden cards the same, with the hiddenGen its read started in
 let libraryAnswer: LibraryItem[] | null = null;
 let hiddenAnswer: { h: HiddenState; gen: number } | null = null;
+// Library reads in the order they were asked: one asked before the newest shown answers too late to show (a read held up
+// since a delete would take the item its Undo brought back off the page again). Guard: probe-hidden undo:heldReads
+let libraryGen = 0, libraryShown = 0;
+function libraryNewest(gen: number) { if (gen < libraryShown) return false; libraryShown = gen; return true; }
+// The Undo stack's count as the backend's answers carry it: a delete's, a Hide's and an Undo's own answer, and
+// /library/undo-depth for another page's changes. An answer older than the newest heard (its `version`) changes nothing.
+let undoVersion = 0;
+function undoOf(u: UndoDepth | null | undefined): Partial<State> {
+  if (!u || u.version < undoVersion) return {};
+  undoVersion = u.version;
+  return { undoDepth: u.depth };
+}
 // grows with every readBackend pass: one a fresh pass (Retry) replaced applies nothing when it answers at last
 let passGen = 0;
 const BACKEND_DOWN_WORDS = "Liascape's backend isn't answering, so your library can't be shown.";
@@ -1458,7 +1476,7 @@ type Setter = (p: Partial<State>) => void;
 async function readBackend(set: Setter, get: () => State): Promise<boolean> {
   let unreachable = false;
   const r = <T,>(p: Promise<T>, core = true) => p.then((v) => ({ v }), (e) => { if (core && e instanceof TypeError) unreachable = true; return null; });
-  const gen = ++passGen;
+  const gen = ++passGen, libGen = ++libraryGen;
   // a live backend refused the library: say so at once, not after every read of the pass (another may hang; no backend at
   // all is init's to retry, until BACKEND_DOWN_MS). Guard: probe-intro intro:sideFail
   const libRead = api.library().then((v) => { libraryAnswer = v; return v; }, (e: unknown) => {
@@ -1493,13 +1511,13 @@ async function readBackend(set: Setter, get: () => State): Promise<boolean> {
     if (theme) { applyThemeVars(theme); p.theme = theme; }
   }
   if (cur) { if (curQ.fresh()) p.playingPath = cur.v?.path ?? null; p.keepCurrent = !!cur.v?.keep; p.scenesBlocked = cur.v?.scenesBlocked ?? null; if (curQ.holdFresh()) p.vramHold = cur.v?.vramHold ?? null; }
-  if (lib) { p.libraryItems = keepSame(st.libraryItems, lib.v); p.libraryRead = true; p.libraryError = null; }
+  if (lib) { if (libraryNewest(libGen)) p.libraryItems = keepSame(st.libraryItems, lib.v); p.libraryRead = true; p.libraryError = null; }
   if (pstate && !playlistBarSavePending) {
     if ((pstate.v?.name ?? null) !== st.playlistName) barGen++; // another playlist loaded elsewhere
     p.playlist = pstate.v?.videoPaths ?? []; p.playlistSettings = pstate.v?.settings ?? DEFAULT_PS; p.playlistName = pstate.v?.name ?? null;
   }
   if (names) p.playlistNames = names.v;
-  if (depth) p.undoDepth = depth.v.depth;
+  if (depth) Object.assign(p, undoOf(depth.v));
   if (steam) p.steam = steam.v;
   if (todo) p.steamTodo = "finished" in todo.v && todo.v.finished ? null : todo.v;
   if (ops) p.libraryOps = ops.v;

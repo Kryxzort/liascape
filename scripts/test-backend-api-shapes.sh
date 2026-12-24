@@ -90,11 +90,14 @@ s = open(p).read()
 if s.count(old) != 1: sys.exit(1)
 open(p, "w").write(s.replace(old, new))
 PY
+  old=${old//$'\n'/} new=${new//$'\n'/}   # an anchor over several lines still reports on one
   if out=$(compile); then bad "$file with \`$old\` → \`$new\` still compiles"
   elif grep -qF -- "$want" <<< "$out"; then ok "$file with \`$old\` → \`$new\` fails, naming $want"
   else bad "$file with \`$old\` → \`$new\` fails without naming $want:"; echo "$out" | head -5 | sed 's/^/  /'; fi
 }
-mutant backend.gen.ts "  videoPath?: string;" "  videoFile?: string;" '"videoPath"'
+# anchored in LibraryItem: another answer's shape names a videoPath too
+mutant backend.gen.ts $'export interface LibraryItem {\n  title?: string;\n  videoPath?: string;' \
+  $'export interface LibraryItem {\n  title?: string;\n  videoFile?: string;' '"videoPath"'
 mutant client.ts "title: string; videoPath: string;" "title: string; videoFile: string;" '"videoFile"'
 mutant backend.gen.ts "  vramHold?: string | null;" "  vramHeld?: string | null;" '"vramHold"'
 mutant client.ts "jpost(\"/library/volume\", { path, intValue } satisfies" "jpost(\"/library/volume\", { path, value: intValue } satisfies" "'value'"
