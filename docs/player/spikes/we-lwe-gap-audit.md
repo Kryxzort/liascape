@@ -251,7 +251,7 @@ The scripts that produced the counts are in `audit/work-scenegraph/` (`gen.py`, 
   centred, so **Inferred**: WE ignores this editor camera in 2D. Not a gap row.
 - **Keys with no visible effect in 2D (not rows):**
   - `locktransforms` (61) is editor-only (Inferred).
-  - `ledsource` (3) drives RGB hardware.
+  - `ledsource` (3) drives RGB hardware, and gives an image layer the last draw (E46): no visible change in the library.
   - `castshadow` matters only with lights.
   - `solid` is cursor hit-testing (lead/SceneScript).
   - `config.passthrough` (11): every one is on `models/util/composelayer.json`, which already has `passthrough: true`.
@@ -339,6 +339,7 @@ Scripts and data: `$S/audit/work-effects/{resolve,active,uniforms,ann,alpha,vary
 | E43 | Object `perspective` / `depthtest` / `castshadow` | **Observed** image properties (GH 0x140219c60) | ignored | perspective=true 4 (2469881470, 3354740764, 3422085307); depthtest 29; castshadow false only | mostly 3D; the effect of the 4 perspective=true images is **Unknown** | M |
 | E44 | `clearenabled` | **Observed** key (GH 0x1401c7880) | always clears with clearcolor (CScene.cpp:88, 364) | 0 (true or absent in all 96) | none | S |
 | E45 | **(Fixed by B9, patch 0033; see "B9 result".)** Uniform `default` given as a non-string vec | **Unknown** | `VectorBuilder::parse(*defvalue)` with a number (ShaderUnit.cpp:511-518) | 1: 3414858021 (`u_PrlxPos` default 0) | possible throw, which drops the effect | S |
+| E46 | `ledsource` gives an image the last draw | **Observed** (WE 2.8.797): image flag 0x100 (flags at +0x3b8 there; setter GH 0x140186c70), and the image setup GH 0x140231770 sets flag 0x10 for it as for a colour blend mode, so the base and every effect draw off screen and a last `effectpassthrough` draw puts the layer into the scene | parsed nowhere; such a layer draws its last pass straight to the screen, and with no effect its `_rt_imageLayerComposite_<id>_a` stays empty | 2 image layers: 2388299037 `Base` (3 effects), 3509243656 449 (black, no effect, its alpha scripted); 3490034653's 4 are text, which has no such key in WE | none: both scenes render pixel-identically with the last draw, and nothing samples their composites (see "ledsource" below) | — **Checked, not ported** |
 
 ### Notes
 
@@ -3540,3 +3541,34 @@ half-alpha background over the rest, as the script means. Left: the bar's percen
 (`JSON.stringify` with `toConfigString`), so what it builds depends on which of a V8 layer object's properties are
 own and enumerable, not decoded yet; LWE's layer handles have none (prototype getters), so 485 is a plain object and
 no text is drawn.
+
+### `ledsource`: an image's last draw for the RGB hardware (E46, checked, not ported, 2026-12-24)
+
+**Decoded (Observed, WE 2.8.797 `wallpaper64.exe`, objdump; 2.8.797's addresses, the image flags at +0x3b8 there):**
+- The image property table registers `ledsource` (GH 0x140239ea2) on the image flags with setter GH 0x140186c70: bit 8,
+  0x100. It is an image's key only: no other class names the string, so a text layer's `ledsource` is ignored.
+- The image setup (GH 0x140231770) ORs flag 0x10 in when the colour blend mode is neither 0 nor 31, or flag 0x100 is
+  set, or the scene has distance or height fog (scene +0x120 & 0x1800000): the "last draw" path of E28 and the fog
+  result above. So an led source's base and every effect draw off screen, its composite holds its whole picture, and
+  `effectpassthrough` draws it into the scene with its colour and alpha.
+- The composite setup (GH 0x140235070) clears the scene's LED texture (scene +0x68) when it is this layer's composite
+  and, at its end (GH 0x140236414), hands the layer's composite (+0x308) to it when none is set: the picture WE samples
+  for the RGB devices.
+- The image's override of the object's vtable slot +0x68 (GH 0x140234db0) is true for a visible chain (GH 0x140171ca0:
+  object flag 1 up through the parents at +0x180) or image flags & 0x1100, so a hidden led source stays active.
+  **Unknown**: what the slot drives, and flag 0x1000. A third test, GH 0x1402335a9, skips a transform for flags
+  & 0x1102 when scene +0x124 bit 2 is set (**Unknown**).
+
+**The library:** 6 objects set it, in 3 scenes. 3490034653's 4 are text layers (no effect in WE). The 2 image layers:
+2388299037 `Base` (the 3840 × 2160 background, waterflow, waterripple and pulse, alpha 1, colour 1, normal blending) and
+3509243656 449 (a black 32 × 32 model, no effect, its alpha scripted 1 → 0 over 2-5 s). Neither is hidden or reached
+by `getLayer`, and no object samples their composites.
+
+**Checked against ours with the last draw (not ported):** `ImageData::ledSource` parsed in `ObjectParser::parseImage`
+and `|| (!passthrough && ledSource)` beside `dependencyPass` in `CImage::setup` gives such a layer the last draw; a
+host_api_test (a red led source with no effect, a second layer sampling `_rt_imageLayerComposite_1_a`) read
+`_a` 0 0 0 before and 255 0 0 after. `scene_we_compare.sh --only 2388299037,3509243656` with and without it, frames at
+0.8 / 1 / 2.2 / 5.2 s and 0.6 / 1 / 2.1 / 5.1 s: every frame of 2388299037 and the first three of 3509243656 are
+pixel-identical (max |Δ| 0). 3509243656 at 5.1 s differs by mean 0.46, as much as two runs of the same core (0.56):
+its planets come from `Math.random`. So no library scene shows it; the change waits for one whose composite another
+layer reads or whose layer takes a colour the two paths apply differently.
