@@ -219,11 +219,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        - Gap row G32 (text `anchor`, decoded in its row): capture 2922240701 (topleft) and 2890767643 (bottomleft)
          at a mismatched size (a `--size WxH` for `scripts/dev/we-ref-capture.sh`), trace what writes WE's insets, crop
          ours to the window's aspect in `scene_we_compare.sh`, then port it with the visible rect from the host.
-       - Workshop scene 2721146775 (SpongeBob SquarePants - Pineapple Tour, the private corpus' camera-path scene of
-         gap row G17): its `doodlebob` image layer (a 3D scene's image at a world origin, scale 0.002) covers the
-         top-left quarter of our frame at every scene time, where WE draws nothing there (the side-by-sides under
-         `docs/player/reports/we-ref/2721146775/g17seq/`). Find why that one image draws flat over the screen while
-         the scene's other world images (the TV, the balloons, the water) sit in the room.
        - Scenes with a video texture crash WE under Proton, so 13 library scenes have no WE frames, among them
          3243449890 and 3326873240, whose default album covers would show gap row G34's instance pictures in WE.
          The cause is known: Wine's winegstreamer media source lacks `IMFMediaSourceEx`, which WE's source

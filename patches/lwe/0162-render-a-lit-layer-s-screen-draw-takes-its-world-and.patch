@@ -1,0 +1,144 @@
+From 6646cb60b8e410819f1d69eb75c1aaa272a29489 Mon Sep 17 00:00:00 2001
+From: Kryxzort <101042137+Kryxzort@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 08:09:37 +0530
+Subject: [PATCH 162/162] render: a lit layer's screen draw takes its world and
+ view-projection
+
+A layer whose material places its quad through g_ModelMatrix, then g_ViewProjectionMatrix
+(genericimage4 with LIGHTING: `gl_Position = mul(mul(position, g_ModelMatrix), g_ViewProjectionMatrix)`)
+drew over the top-left quarter of the screen whatever its place: its draw onto the screen kept the
+off-screen draws' pair, g_ModelMatrix ortho (0, w, 0, h) of the layer's size and g_ViewProjectionMatrix
+the identity, so the quad's own pixels (-w/2..w/2) landed at clip -2..0. 2721146775 (SpongeBob
+SquarePants - Pineapple Tour) has one such layer, `doodlebob`, a 216 x 310 image at scale 0.002 on a
+wall of its 3D room; WE draws it there, LWE drew it flat over a quarter of every frame.
+
+WE draws every layer as its quad in its own pixels through its world matrix and the camera's
+view-projection (the image draw 0x140214b50 keeps the world matrix, g_LayerModelMatrix; the fog draw of
+0108 already takes it as g_ModelMatrix), so a lit layer's world position is WE's world, where its lights
+are. A pass that draws onto the screen now takes the two halves of the screen MVP: a 3D scene's layer its
+world matrix and the camera's world view-projection; a layer in LWE's 2D scene space (x - w/2, h/2 - y)
+the map from that space back to WE's world pixels (y up) times its own turn and parallax, and the
+view-projection times the map's inverse. Their product is the screen MVP, so every shader placing by
+g_ModelViewProjectionMatrix draws as before; the off-screen draws keep their pair.
+
+Tested by liascape's patches/lwe/tests/host_api_test.cpp lit_layer_draws_in_the_world: a lit 2 x 2 unit
+layer at the origin of a 3D scene 10 units from the eye is the centred 231 px square (844..1074 x
+424..654), red above world y 0 and green below, split at the centre row; the top-left quarter stays the
+clear colour. On a 64 x 32 2D scene the 16 x 8 lit layer at (32, 20) covers the columns and rows an
+MVP-placed one does (24..39 x 8..15), split in half at world y 20. Red on 7a97d21: no layer at the
+centre, the top-left quarter green.
+
+Origin: ours
+Why: liascape docs/player/spikes/we-lwe-gap-audit.md G17 (2721146775's `doodlebob`, a lit image drawn over the top-left quarter)
+Status: candidate-for-upstream
+Co-Authored-By: Claude Opus 5.5, effort high <noreply@anthropic.com>
+---
+ .../WallpaperEngine/Render/Objects/CImage.cpp | 29 +++++++++++++++----
+ .../WallpaperEngine/Render/Objects/CImage.h   | 11 +++++++
+ 2 files changed, 35 insertions(+), 5 deletions(-)
+
+diff --git a/src/core/WallpaperEngine/Render/Objects/CImage.cpp b/src/core/WallpaperEngine/Render/Objects/CImage.cpp
+index a8bbbdd..bfb8521 100644
+--- a/src/core/WallpaperEngine/Render/Objects/CImage.cpp
++++ b/src/core/WallpaperEngine/Render/Objects/CImage.cpp
+@@ -387,6 +387,7 @@ CImage::CImage (Wallpapers::CScene& scene, const Image& image) :
+ 	= glm::vec3 ((this->m_pos.x + this->m_pos.z) / 2.0f, (this->m_pos.y + this->m_pos.w) / 2.0f, 0.0f);
+ 
+     this->m_modelViewProjectionScreen = this->screenViewProjection ();
++    this->setScreenMatrices (this->m_modelViewProjectionScreen, glm::mat4 (1.0f));
+ 
+     if (this->getImage ().model->passthrough) {
+ 	this->m_modelViewProjectionCopy = this->m_modelViewProjectionScreen;
+@@ -1597,6 +1598,10 @@ void CImage::setupPasses () {
+ 	    drawTo = this->getScene ().getTargetFor (this->m_image);
+ 	    projection = &this->m_modelViewProjectionScreen;
+ 	    inverseProjection = &this->m_modelViewProjectionScreenInverse;
++	    // genericimage4 with LIGHTING places the quad by g_ModelMatrix, then g_ViewProjectionMatrix (2721146775's
++	    // `doodlebob`): onto the screen they are the screen MVP's two halves, not the off-screen draws' ortho
++	    pass->setModelMatrix (&this->m_screenModelMatrix);
++	    pass->setViewProjectionMatrix (&this->m_screenViewProjectionMatrix);
+ 	}
+ 
+ 	// a shape: every pass draws its quad straight into the scene (GH 0x140285b70), reading no layer picture
+@@ -1606,6 +1611,8 @@ void CImage::setupPasses () {
+ 	    drawTo = this->getScene ().getTargetFor (this->m_image);
+ 	    projection = &this->m_modelViewProjectionScreen;
+ 	    inverseProjection = &this->m_modelViewProjectionScreenInverse;
++	    pass->setModelMatrix (&this->m_screenModelMatrix);
++	    pass->setViewProjectionMatrix (&this->m_screenViewProjectionMatrix);
+ 	    pass->setDestination (drawTo);
+ 	    pass->setInput (this->getTexture ());
+ 	    pass->setPreviousInput (nullptr);
+@@ -2164,6 +2171,15 @@ glm::mat4 CImage::screenViewProjection () const {
+ 	* (this->getImage ().model->fullscreen ? camera.getUnadjustedLookAt () : camera.getLookAt ());
+ }
+ 
++void CImage::setScreenMatrices (const glm::mat4& viewProjection, const glm::mat4& sceneModel) {
++    const float w = static_cast<float> (this->getScene ().getWidth ());
++    const float h = static_cast<float> (this->getScene ().getHeight ());
++    const glm::mat4 toWorld
++	= glm::translate (glm::mat4 (1.0f), glm::vec3 (w / 2.0f, h / 2.0f, 0.0f)) * glm::scale (glm::mat4 (1.0f), glm::vec3 (1.0f, -1.0f, 1.0f));
++    this->m_screenModelMatrix = toWorld * sceneModel;
++    this->m_screenViewProjectionMatrix = viewProjection * glm::inverse (toWorld);
++}
++
+ void CImage::updateWorldPosition () {
+     const glm::vec2 size = this->m_size;
+     // the quad in the layer's own space (x right, y up, its pixels), its centre at the origin or moved by
+@@ -2196,8 +2212,9 @@ void CImage::updateWorldPosition () {
+     glBindBuffer (GL_ARRAY_BUFFER, this->m_sceneSpacePosition);
+     glBufferData (GL_ARRAY_BUFFER, sizeof (position), position, GL_DYNAMIC_DRAW);
+ 
+-    this->m_modelViewProjectionScreen
+-	= this->getScene ().getCamera ().getWorldViewProjection () * this->getScene ().worldMatrixOf (this->getImage ());
++    this->m_screenModelMatrix = this->getScene ().worldMatrixOf (this->getImage ());
++    this->m_screenViewProjectionMatrix = this->getScene ().getCamera ().getWorldViewProjection ();
++    this->m_modelViewProjectionScreen = this->m_screenViewProjectionMatrix * this->m_screenModelMatrix;
+     this->m_modelViewProjectionScreenInverse = glm::inverse (this->m_modelViewProjectionScreen);
+     this->updateEffectTextureProjection (left, bottom, right, top);
+ }
+@@ -2249,10 +2266,12 @@ void CImage::updateScreenSpacePosition () {
+     // the mouse parallax moves the object in the world, after its own transform (WE: view · translate(offset), GH
+     // 0x1401b9b50); WE's y is up, this world's y is down
+     const glm::vec2 parallax = this->getScene ().getParallaxOffset (this->getImage ());
+-    const glm::mat4 mvp = (perspective ? this->getScene ().getCamera ().getPerspective2DViewProjection ()
+-				       : this->screenViewProjection ())
+-	* glm::translate (glm::mat4 (1.0f), glm::vec3 (parallax.x, -parallax.y, 0.0f)) * rotModel;
++    const glm::mat4 viewProjection = perspective ? this->getScene ().getCamera ().getPerspective2DViewProjection ()
++						 : this->screenViewProjection ();
++    const glm::mat4 sceneModel = glm::translate (glm::mat4 (1.0f), glm::vec3 (parallax.x, -parallax.y, 0.0f)) * rotModel;
++    const glm::mat4 mvp = viewProjection * sceneModel;
+ 
++    this->setScreenMatrices (viewProjection, sceneModel);
+     this->m_modelViewProjectionScreen = mvp;
+     this->m_modelViewProjectionScreenInverse = glm::inverse (mvp);
+     // m_pos: the quad's left, its texture's last row, right, first row (uploadGeometryBuffers)
+diff --git a/src/core/WallpaperEngine/Render/Objects/CImage.h b/src/core/WallpaperEngine/Render/Objects/CImage.h
+index 0dfb80b..d1df03e 100644
+--- a/src/core/WallpaperEngine/Render/Objects/CImage.h
++++ b/src/core/WallpaperEngine/Render/Objects/CImage.h
+@@ -167,6 +167,11 @@ protected:
+     void updateWorldPosition ();
+     /** The view-projection of a layer over the screen: the camera's, a 3D scene's 2D one */
+     [[nodiscard]] glm::mat4 screenViewProjection () const;
++    /**
++     * The screen pass's g_ModelMatrix / g_ViewProjectionMatrix for a layer drawn in LWE's 2D scene space (x − w/2,
++     * h/2 − y): `viewProjection` · `sceneModel` is its screen MVP, the model WE's world pixels (y up)
++     */
++    void setScreenMatrices (const glm::mat4& viewProjection, const glm::mat4& sceneModel);
+     /**
+      * g_EffectTextureProjectionMatrix(Inverse) from the screen MVP just set: the quad given by its edges in the space
+      * that MVP takes (`top` the edge with the texture's first row) and WE's clip y (up)
+@@ -275,6 +280,12 @@ private:
+     glm::mat4 m_effectTextureProjection = glm::mat4 (1.0f);
+     glm::mat4 m_effectTextureProjectionInverse = glm::mat4 (1.0f);
+     glm::mat4 m_viewProjectionMatrix = {};
++    /**
++     * g_ModelMatrix and g_ViewProjectionMatrix of a pass that draws onto the screen (setScreenMatrices): their product
++     * is m_modelViewProjectionScreen, the model WE's world matrix of the layer
++     */
++    glm::mat4 m_screenModelMatrix = glm::mat4 (1.0f);
++    glm::mat4 m_screenViewProjectionMatrix = glm::mat4 (1.0f);
+ 
+     /**
+      * A passthrough layer's group target: the background behind it (copybackground, WE's default) or transparent, then

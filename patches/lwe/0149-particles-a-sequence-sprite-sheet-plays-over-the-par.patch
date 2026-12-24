@@ -1,7 +1,7 @@
 From cea733c8c5a3d904ba8dac77e77b921b0044e0bf Mon Sep 17 00:00:00 2001
 From: Kryxzort <101042137+Kryxzort@users.noreply.github.com>
 Date: Fri, 18 Dec 2026 22:07:23 +0530
-Subject: [PATCH 149/161] particles: a sequence sprite sheet plays over the
+Subject: [PATCH 149/162] particles: a sequence sprite sheet plays over the
  particle's lifetime
 
 A sprite sheet in sequence mode played on the sheet's own clock: the frame was the particle's age

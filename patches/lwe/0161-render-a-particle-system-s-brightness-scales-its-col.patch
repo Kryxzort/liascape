@@ -1,7 +1,7 @@
 From c7ffcc8f0ea09fbc52ea35c4dcf719d60c09db1f Mon Sep 17 00:00:00 2001
 From: Kryxzort <101042137+Kryxzort@users.noreply.github.com>
 Date: Thu, 24 Dec 2026 08:58:43 +0530
-Subject: [PATCH 161/161] render: a particle system's brightness scales its
+Subject: [PATCH 161/162] render: a particle system's brightness scales its
  colour in an HDR scene
 
 Wallpaper Engine's particle override patcher (GH 0x1401de1f0 in 2.8.797, 0x1401ff240 in 2.8.485)

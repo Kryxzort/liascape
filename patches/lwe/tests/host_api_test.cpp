@@ -7973,6 +7973,112 @@ static bool perspective_scene_loads () {
     return true;
 }
 
+// a lit layer material (genericimage4 with LIGHTING: `gl_Position = mul(mul(vec4(a_Position, 1.0), g_ModelMatrix),
+// g_ViewProjectionMatrix)`, v_WorldPos the middle product) as models/<name>.json; it draws red where its world y is
+// above `splitY` and green below
+static void lit_layer (const std::string& dir, const std::string& name, float splitY) {
+    mkdir ((dir + "/shaders").c_str (), 0755);
+    mkdir ((dir + "/materials").c_str (), 0755);
+    mkdir ((dir + "/models").c_str (), 0755);
+    write_file (dir + "/shaders/" + name + ".vert",
+                "uniform mat4 g_ModelMatrix;\nuniform mat4 g_ViewProjectionMatrix;\nattribute vec3 a_Position;\nattribute vec2 a_TexCoord;\n"
+                "varying vec2 v_TexCoord;\nvarying vec3 v_WorldPos;\n"
+                "void main() {\n\tvec4 worldPos = mul(vec4(a_Position, 1.0), g_ModelMatrix);\n\tv_WorldPos = worldPos.xyz;\n"
+                "\tgl_Position = mul(worldPos, g_ViewProjectionMatrix);\n\tv_TexCoord = a_TexCoord;\n}\n");
+    write_file (dir + "/shaders/" + name + ".frag",
+                "varying vec2 v_TexCoord;\nvarying vec3 v_WorldPos;\nvoid main() {\n\tgl_FragColor = v_WorldPos.y > "
+                + std::to_string (splitY) + " ? vec4(1.0, 0.0, 0.0, 1.0) : vec4(0.0, 1.0, 0.0, 1.0);\n}\n");
+    write_file (dir + "/materials/" + name + ".json",
+                "{\"passes\":[{\"shader\":\"" + name + "\",\"cullmode\":\"nocull\",\"depthtest\":\"disabled\",\"depthwrite\":\"disabled\","
+                "\"blending\":\"normal\",\"combos\":{\"LIGHTING\":1}}]}\n");
+    write_file (dir + "/models/" + name + ".json", "{\"material\":\"materials/" + name + ".json\",\"solidlayer\":true}\n");
+}
+
+// a layer whose material places it through g_ModelMatrix and g_ViewProjectionMatrix (genericimage4 with LIGHTING)
+// lands where its g_ModelViewProjectionMatrix would, its world positions WE's: in a 3D scene the 2 x 2 unit layer at
+// the origin is the centred 231 px square of perspective_scene_loads, red above world y 0 and green below; in a 2D
+// scene the 16 x 8 layer at (32, 20) of 64 x 32 covers what an MVP-placed one does, red above world y 20. Unpatched
+// the model matrix was ortho (0, w, 0, h) of the layer's size and the view-projection the identity, so the layer drew
+// at clip -2..0 of its pixels: the top-left quarter of the screen (2721146775's `doodlebob`, at every scene time)
+static bool lit_layer_draws_in_the_world () {
+    if (!script_tests_can_run ()) {
+        return true;
+    }
+    const std::string dir = world_scene ("",
+        "{\"id\":1,\"name\":\"lit\",\"image\":\"models/b14lit.json\",\"size\":\"200 200\",\"origin\":\"0 0 0\",\"scale\":\"0.01 0.01 0.01\"}");
+    lit_layer (dir, "b14lit", 0.0f);
+    ScriptRig rig;
+    rig.width = kW3;
+    rig.height = kH3;
+    CHECK (rig.open (dir), "load/build of %s failed", dir.c_str ());
+    rig.step ();
+    auto lit = [] (const std::array<unsigned char, 4>& px) { return is_red (px) || is_green (px); };
+    const auto across = span_x (rig, kH3 / 2 + 20, +lit), down = span_y (rig, kW3 / 2, +lit);
+    const auto red = span_y (rig, kW3 / 2, is_red), green = span_y (rig, kW3 / 2, is_green);
+    const auto corner = pixel_xy (rig, kW3 / 4, kH3 / 4);
+    const double want = 2.0 / (2.0 * 10.0 * std::tan (25.0 * M_PI / 180.0)) * kH3;
+    printf ("    3D: the lit layer %d..%d x %d..%d (want %.0f px square at the centre), red rows %d..%d, green %d..%d; "
+            "the top-left quarter's centre %d %d %d\n",
+            across.first, across.second, down.first, down.second, want, red.first, red.second, green.first, green.second,
+            corner[0], corner[1], corner[2]);
+    CHECK (!lit (corner), "the lit layer covers the top-left quarter of the screen");
+    CHECK (across.first >= 0 && std::abs ((across.second - across.first) - want) <= 8, "the lit layer isn't %.0f px wide", want);
+    CHECK (down.first >= 0 && std::abs ((down.second - down.first) - want) <= 8, "the lit layer isn't %.0f px tall", want);
+    CHECK (std::abs ((across.first + across.second) / 2 - kW3 / 2) <= 4 && std::abs ((down.first + down.second) / 2 - kH3 / 2) <= 4,
+           "the lit layer isn't centred");
+    // the world y above the centre is the layer's top half, wherever the target's row 0 is
+    const bool redFirst = red.first >= 0 && green.first >= 0 && red.second < green.first;
+    const bool greenFirst = red.first >= 0 && green.first >= 0 && green.second < red.first;
+    CHECK (redFirst || greenFirst, "the lit layer's world y doesn't split it at the centre (red %d..%d, green %d..%d)",
+           red.first, red.second, green.first, green.second);
+    CHECK (std::abs ((redFirst ? red.second : green.second) - kH3 / 2) <= 6, "the world y 0 split isn't at the centre row");
+
+    // the 2D control: the same material on a 2D scene's layer covers what an MVP-placed one does
+    struct Box {
+        int x0 = -1, x1 = -1, y0 = -1, y1 = -1, redRows = 0, greenRows = 0;
+    };
+    auto box = [&lit] (const std::string& scene, const std::vector<std::string>& extra) {
+        Box b;
+        ScriptRig r;
+        r.extra = extra;
+        if (!r.open (scene)) {
+            return b;
+        }
+        r.step ();
+        for (int y = 0; y < 32; y++) {
+            for (int x = 0; x < 64; x++) {
+                std::array<unsigned char, 4> px {};
+                read_pixel (r.fbo, x, y, px.data ());
+                if (!lit (px)) {
+                    continue;
+                }
+                b.x0 = b.x0 < 0 ? x : std::min (b.x0, x);
+                b.x1 = std::max (b.x1, x);
+                b.y0 = b.y0 < 0 ? y : std::min (b.y0, y);
+                b.y1 = std::max (b.y1, y);
+                if (x == 32) {
+                    (is_red (px) ? b.redRows : b.greenRows)++;
+                }
+            }
+        }
+        return b;
+    };
+    const std::string object = "{\"id\":1,\"name\":\"l\",\"image\":\"models/b14flat.json\",\"size\":\"16 8\",\"origin\":\"32 20 0\"}";
+    const std::string flat = camera_scene ("\"zoom\":1", object);
+    lit_layer (flat, "b14flat", 20.0f);
+    const Box flatLit = box (flat, {});
+    const std::string control = camera_scene ("\"zoom\":1", object);
+    const Box flatMvp = box (control, b7_layer (control, "b14flat", "gl_FragColor = vec4(1.0, 0.0, 0.0, 1.0);"));
+    printf ("    2D: the lit layer at columns %d..%d, rows %d..%d (an MVP-placed one: %d..%d, %d..%d); at x 32 %d red rows, "
+            "%d green\n", flatLit.x0, flatLit.x1, flatLit.y0, flatLit.y1, flatMvp.x0, flatMvp.x1, flatMvp.y0, flatMvp.y1,
+            flatLit.redRows, flatLit.greenRows);
+    CHECK (flatMvp.x0 == 24 && flatMvp.x1 == 39 && flatMvp.y1 - flatMvp.y0 == 7, "the 2D control layer isn't 16 x 8 at x 24");
+    CHECK (flatLit.x0 == flatMvp.x0 && flatLit.x1 == flatMvp.x1 && flatLit.y0 == flatMvp.y0 && flatLit.y1 == flatMvp.y1,
+           "the 2D lit layer isn't where the MVP-placed one is");
+    CHECK (flatLit.redRows == 4 && flatLit.greenRows == 4, "the 2D lit layer's world y doesn't split it in half at y 20");
+    return true;
+}
+
 // a 3D layer turns about x/y and sits at its origin's z: turned 60° about y it is cos 60° as wide; at z 5 (halfway to
 // the eye) twice as big; and a child takes its parent's whole matrix (G22; unpatched: no load — and the 2D path
 // draws z 0, angles z only)
@@ -9803,6 +9909,7 @@ int main (int argc, char** argv) {
     run ("colour_property_whole_numbers", colour_property_whole_numbers);
     run ("text_wraps_and_limits", text_wraps_and_limits);
     run ("perspective_scene_loads", perspective_scene_loads);
+    run ("lit_layer_draws_in_the_world", lit_layer_draws_in_the_world);
     run ("layer_tilts_and_moves_in_depth", layer_tilts_and_moves_in_depth);
     run ("model_draws_and_lights", model_draws_and_lights);
     run ("fog_and_depth", fog_and_depth);

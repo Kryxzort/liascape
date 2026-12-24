@@ -1,7 +1,7 @@
 From ce52dbb6b2f4c083744d0e39100f239a07b319b4 Mon Sep 17 00:00:00 2001
 From: Kryxzort <101042137+Kryxzort@users.noreply.github.com>
 Date: Thu, 24 Dec 2026 09:55:08 +0530
-Subject: [PATCH 160/161] render: feed g_DepthLinearizeParams, the scene
+Subject: [PATCH 160/162] render: feed g_DepthLinearizeParams, the scene
  camera's depth linearisation
 
 Volumetric lights drew nothing with the assets of Wallpaper Engine's December update (build
