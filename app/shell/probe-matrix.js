@@ -2287,7 +2287,9 @@ const GLOW_SPECS = [
   { name: "active tab", tab: "Library", el: `document.querySelector(".tabs .tab-pill")`, read: "boxShadow" }, // the sliding pill under the active tab carries its fill + glow
   { name: "Stop button", tab: "Library", el: `[...document.querySelectorAll(".topbar button")].find((b) => b.textContent.trim() === "Stop")`, read: "boxShadow" },
   { name: "playing card pulse", tab: "Library", el: `document.querySelector(".lib-scroll .card.playing")`, read: "animation", pseudo: "::after" }, // the pulse: the playing card's own ::after
-  { name: "hovered card", tab: "Library", hover: true, el: `document.querySelector(".card.lib:not(.playing)")`, read: "boxShadow" },
+  // the hovered card's shadow and glow: a static shadow on its .card-glow, faded in on opacity; `fade` also reads what the card
+  // animates mid-fade (a box-shadow transition grows a blur radius: a Layerize on every frame)
+  { name: "hovered card", tab: "Library", hover: true, fade: true, el: `document.querySelector(".card.lib:not(.playing)")`, read: "glowLayer" },
   { name: "hovered card's playlist toggle", tab: "Library", hover: true, el: `document.querySelector(".card.lib:not(.playing) .pl-toggle")`, read: "filter" },
   { name: "hovered playlist-bar item", tab: "Library", hover: true, el: `document.querySelector(".pl-item:not(.playing)")`, read: "layer" },
   { name: "settings section edge", tab: "Settings", el: `document.querySelector(".ssection")`, read: "boxShadow", pseudo: "::before" },
@@ -2296,7 +2298,7 @@ const GLOW_SPECS = [
   { name: "hovered settings row bar", tab: "Settings", hover: true, el: `document.querySelectorAll(".settings .srow")[2]`, read: "boxShadow", pseudo: "::before" },
   { name: "hovered settings checkbox", tab: "Settings", hover: true, el: `document.querySelector(".settings input[type=checkbox]")`, read: "boxShadow" }, // the themed box glows with box-shadow, not a filter
 ];
-async function glowLook(c) {
+async function glowLook(c, pass) {
   await js(GLOW_JS);
   const send = (e) => win.webContents.sendInputEvent(e);
   const out = {};
@@ -2304,14 +2306,26 @@ async function glowLook(c) {
     await ui(`m.tab(${JSON.stringify(tab)}); await m.sleep(450);`);
     for (const sp of GLOW_SPECS.filter((x) => x.tab === tab)) {
       if (sp.hover) {
-        const r = await ui(`const e = ${sp.el}; if (!e) return null; e.scrollIntoView({ block: "center" }); const b = e.getBoundingClientRect(); return { x: Math.round(b.x + b.width / 2), y: Math.round(b.y + b.height / 2) };`);
+        const r = await ui(`const e = ${sp.el}; if (!e) return null; e.scrollIntoView({ block: "center" }); const b = e.getBoundingClientRect(); return { x: Math.round(b.x + b.width / 2), y: Math.round(b.y + b.height / 2), w: Math.round(b.width), h: Math.round(b.height) };`);
         if (!r) { out[sp.name] = "missing"; continue; }
-        send({ type: "mouseMove", x: r.x - 3, y: r.y }); await sleep(60); send({ type: "mouseMove", x: r.x, y: r.y }); await sleep(450);
+        send({ type: "mouseMove", x: r.x - 3, y: r.y }); await sleep(60); send({ type: "mouseMove", x: r.x, y: r.y });
+        if (sp.fade) {
+          await sleep(30);
+          out.hoverFade = await ui(`const e = ${sp.el}; if (!e) return null; const run = (x) => x.getAnimations().filter((a) => a.playState === "running" && a.transitionProperty).map((a) => a.transitionProperty);
+            const g = e.querySelector(":scope > .card-glow"); return { card: [...new Set(e.getAnimations({ subtree: true }).filter((a) => a.playState === "running" && a.transitionProperty).map((a) => a.transitionProperty))], layer: g ? run(g) : null };`);
+          // the look mid-fade (the hover's transitions held at 100 ms, half the glow's fade) and faded in:
+          // appear-glows-<pass>-hover-{mid,full}.png (the card and 40 px around it)
+          const clip = { x: Math.max(0, r.x - (r.w >> 1) - 40), y: Math.max(0, r.y - (r.h >> 1) - 40), width: r.w + 80, height: r.h + 80 };
+          const save = async (n) => fs.writeFileSync(path.join(OUT, `appear-glows-${pass}-hover-${n}.png`), (await win.webContents.capturePage(clip)).toPNG());
+          const hold = (on) => ui(`const e = ${sp.el}; for (const a of e?.getAnimations({ subtree: true }) ?? []) if (a.transitionProperty) { if (${on}) { a.pause(); a.currentTime = 100; } else a.play(); } return true;`);
+          await hold(true); await sleep(100); await save("mid"); await hold(false); await sleep(420); await save("full");
+        } else await sleep(450);
       }
       out[sp.name] = await ui(`const e = ${sp.el}; if (!e) return "missing"; const cs = getComputedStyle(e, ${JSON.stringify(sp.pseudo ?? null)});
         ${sp.read === "animation" ? `return cs.animationName !== "none";`
           : sp.read === "layer" ? `return document.querySelectorAll(".pl-hover-glow").length > 0;`
           : sp.read === "gradient" ? `return cs.backgroundImage.includes("radial-gradient");`
+          : sp.read === "glowLayer" ? `const g = e.querySelector(":scope > .card-glow"); if (!g) return false; const gs = getComputedStyle(g); return +gs.opacity > 0.9 && window.__glow.glowy(gs.boxShadow);`
           : `return window.__glow.glowy(cs.${sp.read});`}`);
       if (sp.hover) { send({ type: "mouseMove", x: 700, y: 4 }); await sleep(120); }
     }
@@ -2322,15 +2336,15 @@ async function glowLook(c) {
 const glowing = (look) => Object.entries(look).filter(([k, v]) => k !== "rootClass" && v === true).map(([k]) => k);
 const glowless = (look) => Object.entries(look).filter(([k, v]) => k !== "rootClass" && v === false).map(([k]) => k);
 C["appear:glows"] = { states: ["single"], noSwitch: true, async run(c) {
-    c.on = await glowLook(c);
+    c.on = await glowLook(c, "on");
     await ui(`m.tab("Settings"); await m.sleep(400); m.setCheck(m.input("Glow effects"), false, "Glow effects"); await m.sleep(500);`);
     c.savedOff = await waitFor(async () => (await getSettings()).glows === false, 4000, 100);
-    c.off = await glowLook(c);
+    c.off = await glowLook(c, "off");
     await loadUi(); await sleep(400);
-    c.reloaded = await glowLook(c);
+    c.reloaded = await glowLook(c, "reloaded");
     await ui(`m.tab("Settings"); await m.sleep(400); m.setCheck(m.input("Glow effects"), true, "Glow effects"); await m.sleep(500);`);
     c.savedOn = await waitFor(async () => (await getSettings()).glows === true, 4000, 100);
-    c.back = await glowLook(c);
+    c.back = await glowLook(c, "back");
   }, check(c) {
     const v = [];
     const missing = Object.entries(c.on).filter(([, x]) => x === "missing").map(([k]) => k);
@@ -2338,6 +2352,12 @@ C["appear:glows"] = { states: ["single"], noSwitch: true, async run(c) {
     const idle = GLOW_SPECS.map((x) => x.name).filter((n) => c.on[n] === false);
     if (idle.length) v.push(`glows on (the default): no glow on ${idle.join(", ")}`);
     if (c.on.rootClass) v.push("glows on: <html> has no-glow");
+    const hf = c.on.hoverFade;
+    if (!hf) v.push("probe: no hovered card to read its fade from");
+    else {
+      if (hf.card.includes("box-shadow")) v.push(`a hovered card fades its glow by a box-shadow transition (a blur radius grows: every compositor layer laid out again each frame); running: ${hf.card.join(", ")}`);
+      if (!hf.layer?.includes("opacity")) v.push(`a hovered card's glow layer didn't fade in on opacity (its running transitions: ${JSON.stringify(hf.layer)})`);
+    }
     if (!c.savedOff) v.push("turning Glow effects off wasn't saved (glows !== false)");
     if (glowing(c.off).length) v.push(`glows off: still glowing: ${glowing(c.off).join(", ")}`);
     if (!c.off.rootClass) v.push("glows off: <html> lacks no-glow");

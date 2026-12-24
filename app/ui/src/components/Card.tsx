@@ -117,6 +117,8 @@ export const Card = memo(function Card({
         {/* bottom title bar, 2-line clamp, centered white (same as Library) */}
         <div className="lib-title" data-title={w.title}><span>{w.title}</span></div>
       </div>
+      {/* the hover's shadow and glow, faded on opacity (index.css .card-glow); last, so the thumbnail stays the first child */}
+      <span className="card-glow" aria-hidden="true" />
     </div>
   );
 });

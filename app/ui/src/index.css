@@ -253,9 +253,11 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
 .card {
   position: relative; background: var(--surface0); border-radius: 12px; overflow: hidden;
   box-shadow: 0 1px 3px rgba(0,0,0,.4);
-  transition: transform .14s ease, box-shadow .2s ease;
+  --unclip-delay: .2s;
+  transition: transform .14s ease, box-shadow .2s ease,
+    overflow 0s var(--unclip-delay) allow-discrete, content-visibility 0s var(--unclip-delay) allow-discrete;
   user-select: none; -webkit-user-select: none; /* no text/drag-selection highlight on cards */
-  contain: content;
+  contain: layout style;              /* + paint, from content-visibility: auto (dropped with it while the card is unclipped) */
   content-visibility: auto;           /* PERF: skip offscreen render+decode (the bench win) */
   /* PERF: a skipped card keeps its real size: all it holds is its thumbnail, so its height is its column's width over the
      thumbnail aspect. min-height 0: its intrinsic height (220 px, or a size remembered at another window width) never props
@@ -264,7 +266,19 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
   aspect-ratio: var(--thumb-aspect, 1 / 1); min-height: 0;
   contain-intrinsic-size: auto 220px;
 }
-.card:hover { transform: translateY(-3px); box-shadow: 0 8px 24px rgba(0,0,0,.5), var(--glow); } /* DESIGN CHOICE: lift+glow */
+.card:hover { transform: translateY(-3px); } /* DESIGN CHOICE: lift+glow */
+/* PERF: COOL: the hover's depth shadow and glow are a static shadow on the card's own .card-glow, faded on opacity: a
+   box-shadow transition grows a blur radius, so the card's painted bounds change on every frame of the fade and Chromium
+   lays out every compositor layer again (Layerize) each frame. The card's paint containment would clip the shadow, so a
+   hovered card drops it as the playing card does (its thumbnail clips its own rounded corners) and takes it back once
+   the fade-out is over (--unclip-delay: the discrete flips wait for it). A selected or focused card shows its own shadow
+   instead, as before. Guard: matrix appear:glows (the hovered card), probe-layout look:playingGlow. */
+.card:is(:hover, .playing) { content-visibility: visible; overflow: visible; --unclip-delay: 0s; }
+.card > .thumb-wrap { border-radius: inherit; transition: overflow 0s var(--unclip-delay) allow-discrete; }
+.card:is(:hover, .playing) > .thumb-wrap { overflow: hidden; }
+.card-glow { position: absolute; inset: 0; border-radius: inherit; z-index: -2; pointer-events: none; opacity: 0;
+  box-shadow: 0 8px 24px rgba(0,0,0,.5), var(--glow); transition: opacity .2s ease; }
+.card:hover:not(.selected, .focused) > .card-glow { opacity: 1; }
 /* --thumb-aspect kept: respects the ThumbnailAspect setting (genuine, not design). */
 .thumb-wrap { position: relative; aspect-ratio: var(--thumb-aspect, 1 / 1); background: var(--bg-crust); cursor: pointer; }
 .thumb { width: 100%; height: 100%; object-fit: cover; display: block; }
@@ -345,14 +359,13 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
 
 /* Playing card border = green; gentle green glow pulse. */
 /* The playing card carries its own ring and pulse, so both move with it in its own layer (a lift is a compositor
-   transform: anything positioned separately lags it by a frame). Only this one card drops paint containment and
-   content-visibility skipping (they clip whatever is outside its box); its thumbnail clips its own rounded corners.
-   The ring (::before) and the pulse (::after, opacity only: the compositor runs it, the card never repaints) sit behind
-   the thumbnail, so the thumbnail's anti-aliased corner blends into the ring's green, not the dark page; the card's
-   own shadows paint under them (isolation). Guard: probe-layout look:playingGlow, matrix appear:glows. */
+   transform: anything positioned separately lags it by a frame). Only this card (and a hovered one) drops paint
+   containment and content-visibility skipping (they clip whatever is outside its box); its thumbnail clips its own
+   rounded corners. The ring (::before) and the pulse (::after, opacity only: the compositor runs it, the card never
+   repaints) sit behind the thumbnail, so the thumbnail's anti-aliased corner blends into the ring's green, not the dark
+   page; the card's own shadows and its hover glow (.card-glow, z-index -2) paint under them (isolation). Guard: probe-layout look:playingGlow, matrix appear:glows. */
 @keyframes pulse-glow-op { 0%,100% { opacity: .5; } 50% { opacity: 1; } }
-.card.playing { contain: layout style; content-visibility: visible; overflow: visible; isolation: isolate; }
-.card.playing > .thumb-wrap { border-radius: inherit; overflow: hidden; }
+.card.playing { isolation: isolate; } /* unclipped with the hovered card's rule above */
 .card.playing::before, .card.playing::after { content: ""; position: absolute; inset: -2px; border-radius: 14px; z-index: -1;
   pointer-events: none; }
 .card.playing::before { background: var(--success); }
@@ -1679,7 +1692,7 @@ input[type=range]:focus-visible { outline: none; }
    fades in place. The focused card keeps its lift: a state, shown at once like a caret */
 :root.no-motion :is(.card:hover:not(.focused), .dl, .dl-btn, .btn:active, .st-use) { transform: none; }
 :root.no-motion .dl-btn:active { scale: none; }
-:root.no-motion .card { transition: box-shadow .2s ease; }
+:root.no-motion .card { transition: box-shadow .2s ease, overflow 0s var(--unclip-delay) allow-discrete, content-visibility 0s var(--unclip-delay) allow-discrete; }
 /* their transform transitions go too, as the Settings row's: a card, button or Download bar hovered or pressed when the
    setting flips would glide from its lifted / squeezed transform to none; the fades, glow and colour keep theirs. Guard: the
    nightly motion-off judge (no matrix cell holds the pointer over one while the toggle flips) */

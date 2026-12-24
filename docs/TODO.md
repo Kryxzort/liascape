@@ -343,10 +343,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       against 16.7 ms, with ~90–100 Layerizes over 3 ms per glide. What is left in a fast glide: cards entering
       content-visibility range (each a new paint chunk: a full Layerize, ~2–6 per quarter second), the
       content-visibility observer's intersections each frame, and the hover's own cost once the glide slows.
-- [ ] Hovering a Library or Browse card lays out every compositor layer again on each frame of its glow's fade: `.card`
-      transitions `box-shadow` (a blur radius growing, against `.claude/rules/ui/design.md` § Performance), which changes
-      the card's painted bounds every frame (~29 full Layerizes per hover at 144 Hz, 3–8 ms each with previews playing).
-      Fade a static glow on opacity instead, with the same look.
 - [ ] A matrix cell that hangs: twice a shard's probe sat in one cell (`scene × sceneProp:restart` for 30 min; 90 min
       after `single × pause:appBg`, next in order `single × load:duringRestart`, ignoring SIGTERM), neither reproduced
       alone. The runner now names a hung cell as an ERROR with its last phase and log lines: read that the next time it
