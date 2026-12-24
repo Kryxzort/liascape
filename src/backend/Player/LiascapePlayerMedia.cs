@@ -801,6 +801,20 @@ public static class LiascapePlayerMedia
         if (PlayerProgram.For(id).Owns) return; // its own rotation owns what shows there (the player restores it)
         var shown = ShownOrIncoming(client, parked: false, conns);
         if (shown == null || shown.Contains(path) || (it == null && shown.Count > 0)) return;
+        // a saved session (no switch of this backend's): the gates of an apply first — one that can't play now (a scene
+        // with scenes off, a file gone) is left to the restore, which says so (PlayerHelper.RestoreScreens)
+        if (it == null)
+            try
+            {
+                PlayerHelper.CheckApplicable(path);
+                if (ScreenRules.SceneRefusal(id, PlayerHelper.IsScenePath(path), ScreensService.Load(), LiascapePlayerScreens.Connected.Values.ToList()) is string no)
+                    throw new InvalidOperationException(no);
+            }
+            catch (InvalidOperationException e)
+            {
+                LiascapePlayerClient.Log($"liascape-player {why}: screen {id}'s own wallpaper {Path.GetFileName(path)} can't play ({e.Message}) — not switching to it");
+                return;
+            }
         LiascapePlayerClient.Log($"liascape-player {why}: screen {id} shows {(shown.Count > 0 ? string.Join(", ", shown.Select(Path.GetFileName)) : "nothing")}"
             + $" — its own wallpaper is {Path.GetFileName(path)}: switching to it (cut)");
         Interlocked.Increment(ref _reconciles);
@@ -1813,6 +1827,8 @@ public static class LiascapePlayerMedia
                 foreach (var id in ids)
                 {
                     var lv = LvlOf(id);
+                    // a screen's own drag moves its sources only: another screen's drag in flight keeps its value
+                    if (r.ScreenId != null && lv?.Level?.Id != r.ScreenId) continue;
                     bool untouched = lv == null && sf != null;
                     var wkey = $"{lv?.Level?.Id}|{lv?.GainScreen}|{untouched}";
                     if (!wants.TryGetValue(wkey, out var want))

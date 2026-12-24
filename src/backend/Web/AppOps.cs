@@ -20,7 +20,9 @@ public static class AppOps
     // trash (Helpers/HiddenItems.cs: the scope and the keys it newly hid, with their titles; the other fields empty): the same
     // Undo brings the cards back, as it does a removal. Guard: scripts/test-hidden.sh § undo
     private sealed record HideUndo(string Scope, List<(string Key, string? Title)> Keys);
-    private sealed record UndoBatch(string BatchDir, List<LibraryItem> Items, List<(string Path, int Index)> FromPlaylist, HideUndo? Hidden = null);
+    // `FromScreens`: each screen's own bar's removals (its id → the paths and where they were)
+    private sealed record UndoBatch(string BatchDir, List<LibraryItem> Items, List<(string Path, int Index)> FromPlaylist, HideUndo? Hidden = null,
+        Dictionary<string, List<(string Path, int Index)>>? FromScreens = null);
     private static readonly List<UndoBatch> _undo = new();
     private static readonly object _undoLock = new();
 
@@ -663,7 +665,16 @@ public static class AppOps
         foreach (var i in done) ClipStore.ForgetUnder(i.IsScene ? i.VideoPath : Path.GetDirectoryName(i.VideoPath) ?? i.VideoPath);
         var del = new HashSet<string>(done.Select(i => i.VideoPath));
         var removed = pl?.VideoPaths.Select((p, i) => (p, i)).Where(x => del.Contains(x.p)).ToList() ?? [];
-        if (undoable) lock (_undoLock) _undo.Add(new UndoBatch(batchDir, done, removed));
+        // each screen's own bar loses them too, shown there or not (a rotation would play a trashed file); the Undo puts
+        // them back where they were. Guard: adapter IT § "screens: a playlist per screen"
+        var fromScreens = new Dictionary<string, List<(string Path, int Index)>>(StringComparer.Ordinal);
+        foreach (var sc in ScreensService.Load().Screens)
+            if (PlaylistService.LoadState(sc.Id) is { } bar && bar.VideoPaths.Select((p, i) => (p, i)).Where(x => del.Contains(x.p)).ToList() is { Count: > 0 } gone)
+            {
+                fromScreens[sc.Id] = gone;
+                SavePlaylistState(new CustomPlaylist { VideoPaths = bar.VideoPaths.Where(p => !del.Contains(p)).ToList(), Settings = bar.Settings, Name = bar.Name }, sc.Id);
+            }
+        if (undoable) lock (_undoLock) _undo.Add(new UndoBatch(batchDir, done, removed, FromScreens: fromScreens));
 
         // a trashed base scene's presets can't play now: off screen like a trashed item, skipped by the rotation, but
         // they stay in the library and the playlist (Undo, or the base downloaded again, makes them playable)
@@ -857,6 +868,16 @@ public static class AppOps
             if (!paths.SequenceEqual(pl.VideoPaths))
                 SavePlaylistState(new CustomPlaylist { VideoPaths = paths, Settings = pl.Settings, Name = pl.Name });
         }
+        // and into each screen's own bar where they were
+        foreach (var (id, gone) in batch.FromScreens ?? [])
+            if (PlaylistService.LoadState(id) is { } bar)
+            {
+                var paths = new List<string>(bar.VideoPaths);
+                foreach (var (p, i) in gone.OrderBy(x => x.Index))
+                    if (!paths.Contains(p)) paths.Insert(Math.Min(i, paths.Count), p);
+                if (!paths.SequenceEqual(bar.VideoPaths))
+                    SavePlaylistState(new CustomPlaylist { VideoPaths = paths, Settings = bar.Settings, Name = bar.Name }, id);
+            }
         // a base scene back: its presets play again (the rotation's `skip` flags)
         if (PresetsOf(batch.Items).Count > 0) LiascapePlayerProgram.PushItems();
         // the cards come back in every open page (the one that undid too: its own read comes back equal).

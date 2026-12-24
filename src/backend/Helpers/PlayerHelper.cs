@@ -224,12 +224,13 @@ public static class PlayerHelper
         SettingsService.Update((s) => s.LastSession = new LastSession { Paths = [path] });
     }
 
-    // The library's next / previous playable item after `from` (StepLibrary's rule); null = an empty library.
-    public static string? NextLibraryPath(string from, bool forward, AppSettings settings)
+    // The library's next / previous playable item after `from` (StepLibrary's rule) for `target` ("all" or a screen's id:
+    // its scenes rule too); null = an empty library.
+    public static string? NextLibraryPath(string from, bool forward, AppSettings settings, string target = "all")
     {
         var library = LibraryService.LoadAll().Select((i) => i.VideoPath).ToList();
         if (library.Count == 0) return null;
-        bool scenesOk = PlayerStatus.ScenesPlayable(settings);
+        bool scenesOk = ScenesPlayableOn(target, settings);
         int at = library.IndexOf(from), step = forward ? 1 : -1;
         // one lap at most, from the item after the current one (from the first when the current one left the library)
         int start = at < 0 ? 0 : at + step;
@@ -258,7 +259,7 @@ public static class PlayerHelper
         var from = ScreensService.Load().Screens.FirstOrDefault(s => s.Id == screenId)?.Session is { Playlist: false, Paths: [var f, ..] }
             ? f : LiascapePlayerMedia.CurrentPath(screenId);
         if (from == null) return;
-        var path = verb == "random" ? RandomLibraryPath(from, settings) : NextLibraryPath(from, verb == "next", settings);
+        var path = verb == "random" ? RandomLibraryPath(from, settings, screenId) : NextLibraryPath(from, verb == "next", settings, screenId);
         if (path == null) return;
         ScreensService.Update(f => { if (f.Screens.FirstOrDefault(s => s.Id == screenId) is { } s) s.Session = new LastSession { Paths = [path] }; });
         ApplyOnScreen(screenId, path, pause.Keep);
@@ -307,14 +308,22 @@ public static class PlayerHelper
         AudioMonitor.AfterRestore(settings);
         // each output's group first: what All shows and what each screen of its own shows are asked apart
         LiascapePlayerScreens.Sync().Wait(TimeSpan.FromSeconds(3));
+        // every screen of its own is tried whatever All's replay did; each one that didn't come back is said, never an exit 0
+        string? allWhy = null;
+        List<string> screensWhy = [];
         try { RestoreAll(settings); }
-        finally { RestoreScreens(); }
+        catch (InvalidOperationException e) { allWhy = e.Message; }
+        finally { screensWhy = RestoreScreens(); }
+        if (allWhy != null || screensWhy.Count > 0)
+            throw new InvalidOperationException(string.Join("; ", (allWhy is null ? [] : new[] { allWhy }).Concat(screensWhy)));
     }
 
     // A screen of its own (connected, in use) that shows nothing gets its saved wallpaper back (Web/ScreenOps.ApplyOn
-    // saved it). Guard: adapter IT § "screens: apply on a screen" (restore)
-    private static void RestoreScreens()
+    // saved it). → why each replay that didn't happen didn't, by the screen's name. Guard: adapter IT § "screens: apply on
+    // a screen" (restore)
+    private static List<string> RestoreScreens()
     {
+        var failed = new List<string>();
         var connected = LiascapePlayerScreens.Connected;
         foreach (var s in ScreenIdentity.InOrder(ScreensService.Load().Screens))
         {
@@ -324,15 +333,27 @@ public static class PlayerHelper
             LiascapePlayerClient.Log($"restore: {s.Name} shows nothing — replaying its own {(session.Playlist ? "playlist" : "wallpaper")}");
             try
             {
-                if (!session.Playlist) { ApplyOnScreen(s.Id, session.Paths[0])?.Wait(15_000); continue; }
+                if (!session.Playlist)
+                {
+                    var name = Path.GetFileName(session.Paths[0].TrimEnd('/'));
+                    var switched = ApplyOnScreen(s.Id, session.Paths[0]);
+                    if (switched == null || !switched.Wait(15_000) || switched.Result == null)
+                        failed.Add($"liascape-player didn't take {s.Name}'s wallpaper ({name}): {LiascapePlayerClient.Shared.LastError ?? "see liascape-player-adapter.log"}");
+                    continue;
+                }
                 var settings = SettingsService.Load();
                 var ps = PlaylistService.LoadState(s.Id)?.Settings;
                 var rotation = EffectiveRotation(settings, ps);
-                LoadProgram(session.Paths, settings, ps, ps?.Order == PlaylistOrder.Shuffle, rotation.Interval, rotation.Advance, from: null,
-                    target: s.Id)?.Wait(15_000);
+                var load = LoadProgram(session.Paths, settings, ps, ps?.Order == PlaylistOrder.Shuffle, rotation.Interval, rotation.Advance, from: null,
+                    target: s.Id);
+                if (load == null) failed.Add($"{s.Name}'s playlist: {NoPlayableInPlaylist}");
+                else if (!load.Wait(15_000)) failed.Add($"liascape-player didn't load {s.Name}'s playlist within 15 s");
+                else if (load.Result is string why) failed.Add($"{s.Name}'s playlist didn't load: {why}");
             }
-            catch (InvalidOperationException e) { LiascapePlayerClient.Log($"restore: {s.Name}'s own session can't play ({e.Message})"); }
+            catch (InvalidOperationException e) { failed.Add($"{s.Name}'s own wallpaper can't play: {e.Message}"); }
         }
+        foreach (var f in failed) LiascapePlayerClient.Log($"restore: {f}");
+        return failed;
     }
 
     private static void RestoreAll(AppSettings settings)
@@ -395,16 +416,23 @@ public static class PlayerHelper
     }
 
     // a playable library item other than `other` when there is one; null = an empty library, throws when none can play
-    private static string? RandomLibraryPath(string? other, AppSettings settings)
+    private static string? RandomLibraryPath(string? other, AppSettings settings, string target = "all")
     {
         var library = LibraryService.LoadAll();
         if (library.Count == 0) return null;
-        bool scenesOk = PlayerStatus.ScenesPlayable(settings);
+        bool scenesOk = ScenesPlayableOn(target, settings);
         var pool = library.Select(i => i.VideoPath).Where(p => !IsSkippedPath(p, scenesOk)).ToList();
         if (pool.Count == 0)
             throw new InvalidOperationException(NoPlayableMessage);
         return AnyOtherThan(pool, other);
     }
+
+    // scenes play on `target` ("all" or a screen's id): they can play at all, and its screens' rule lets them (a screen with
+    // scenes off; All while a follower has them off) — what a library step on it passes over. Guard: adapter IT
+    // § "screens: per-screen settings live"
+    private static bool ScenesPlayableOn(string target, AppSettings settings) =>
+        PlayerStatus.ScenesPlayable(settings)
+        && ScreenRules.SceneRefusal(target, true, ScreensService.Load(), LiascapePlayerScreens.Connected.Values.ToList()) == null;
 
     // the player owns the pause: one essential toggle that reads `player.paused` and sets the opposite
     public static void TogglePause()

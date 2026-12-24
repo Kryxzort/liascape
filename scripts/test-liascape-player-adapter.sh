@@ -3130,9 +3130,10 @@ post /apply "{\"path\":\"$A\"}" >/dev/null; waitfor $WAIT shows "$A" || bad "pre
 two_follow() { scr | jq -e '[.screens[] | select(.connected)] as $s | ($s | length) == 2 and ($s | all(.follows and .use)) and ([$s[].connector] | sort) == ["VIRTUAL-1","VIRTUAL-2"]' >/dev/null; }
 waitfor $WAIT two_follow && [ -s "$SJ" ] && ok "/screens: VIRTUAL-1 and VIRTUAL-2, both following All and in use; screens.json written" \
   || bad "/screens at start: $(scr | jq -c '[.screens[] | {connector, connected, follows, use}]'), screens.json $( [ -s "$SJ" ] && echo there || echo missing)"
+n_setups=$(scr | jq '.screens | length')   # a full run's earlier sections leave setups of their own
 ctl headless.add_output '{"name":"VIRTUAL-3","width":320,"height":180,"make":"Acme","model":"X1","description":"Acme X1 SN42 (VIRTUAL-3)"}' >/dev/null
 new_seen() { scr_on VIRTUAL-3 | jq -e '.follows and .serial == "SN42" and .name == "X1"' >/dev/null; }
-waitfor 2000 new_seen && ok "a new monitor (VIRTUAL-3) is a screen within 2 s: following All, serial SN42 from its description, named X1" \
+waitfor 2000 new_seen && [ "$(scr | jq '.screens | length')" = $((n_setups + 1)) ] && ok "a new monitor (VIRTUAL-3) is a screen within 2 s: following All, serial SN42 from its description, named X1, one setup more" \
   || bad "VIRTUAL-3 on /screens: $(scr_on VIRTUAL-3)"
 shares() { [ "$(oget out:VIRTUAL-3.group)" = all ] && [ -n "$(oget lay:VIRTUAL-1:main.content)" ] && [ "$(oget lay:VIRTUAL-3:main.content)" = "$(oget lay:VIRTUAL-1:main.content)" ]; }
 waitfor $WAIT shares && ok "…its group is all and it shows VIRTUAL-1's source" \
@@ -3145,8 +3146,8 @@ ctl headless.remove_output '{"name":"VIRTUAL-3"}' >/dev/null
 gone_tv() { scr | jq -e --arg id "$TV" '.screens[] | select(.id==$id) | .connected == false' >/dev/null; }
 waitfor 3000 gone_tv && ok "…unplugged: its setup is kept, not connected" || bad "after removing VIRTUAL-3: $(scr | jq -c '[.screens[] | {id, connector, connected}]')"
 ctl headless.add_output '{"name":"VIRTUAL-4","width":320,"height":180,"make":"Acme","model":"X1","description":"Acme X1 SN42 (VIRTUAL-4)"}' >/dev/null
-back_tv() { scr | jq -e --arg id "$TV" '(.screens | length) == 3 and ([.screens[] | select(.id==$id and .connector=="VIRTUAL-4" and .connected and .name=="TV")] | length) == 1' >/dev/null; }
-waitfor 3000 back_tv && ok "the same monitor on another port (VIRTUAL-4) is TV again: same id, connected, 3 screens (not 4)" \
+back_tv() { scr | jq -e --arg id "$TV" --argjson n $((n_setups + 1)) '(.screens | length) == $n and ([.screens[] | select(.id==$id and .connector=="VIRTUAL-4" and .connected and .name=="TV")] | length) == 1' >/dev/null; }
+waitfor 3000 back_tv && ok "the same monitor on another port (VIRTUAL-4) is TV again: same id, connected, no setup more" \
   || bad "replug onto VIRTUAL-4: $(scr | jq -c '[.screens[] | {id, name, connector, connected}]')"
 S1=$(sid_on VIRTUAL-1); S2=$(sid_on VIRTUAL-2)
 c=$(code_of "/screens/$TV" '{"use":false}')
@@ -3219,6 +3220,18 @@ backend_down; player_quit; restore_cli
 restored() { [ "$(on_out VIRTUAL-1)" = "$C" ] && [ "$(on_out VIRTUAL-2)" = "$Bc" ]; }
 waitfor 20000 restored && ok "/stop, the player quits, liascape restore → VIRTUAL-1 c (All's last session), VIRTUAL-2 b (its own)" \
   || bad "restore: V1 $(basename "$(on_out VIRTUAL-1)"), V2 $(basename "$(on_out VIRTUAL-2)") ($(tail -3 "$T/cli.log" | tr '\n' ' '))"
+# restore × a screen whose own wallpaper can't play now (a scene, scenes off): it says which and exits 1, never a silent 0
+cli stop; waitfor $WAIT nothing_shown || bad "precondition: stop → $(cur path)"; player_quit
+SFJ=$XDG_CONFIG_HOME/liascape/settings.json; cp "$SJ" "$T/sj.json"; cp "$SFJ" "$T/sfj.json"
+NOPLAY=$LIB/workshop/900000202; mk_scene "$NOPLAY" '{"pattern":"solid","rgb":[0,0,255],"native":[640,360]}'
+jq --arg id "$S2" --arg p "$NOPLAY" '(.Screens[] | select(.Id==$id) | .Session) = {Playlist: false, Paths: [$p]}' "$SJ" > "$T/j" && mv "$T/j" "$SJ"
+jq '.AllowScenes = false' "$SFJ" > "$T/j" && mv "$T/j" "$SFJ"
+s2name=$(jq -r --arg id "$S2" '.Screens[] | select(.Id==$id) | .Name' "$SJ")
+LIASCAPE_PLAYER_BIN=$HB/liascape-player "$DOTNET" "$DLL" restore > "$T/restore-scr.log" 2>&1; rc=$?; SP=$(sup_pid); CP=$(comp_pid)
+[ "$rc" != 0 ] && grep -q "$s2name" "$T/restore-scr.log" && waitfor $WAIT eval '[ "$(on_out VIRTUAL-1)" = "$C" ]' \
+  && ok "restore × $s2name's own wallpaper that can't play → exit $rc naming it, All's last session back all the same" \
+  || bad "restore × a screen's wallpaper that can't play: exit $rc, V1 $(basename "$(on_out VIRTUAL-1)"), said: $(tail -c 300 "$T/restore-scr.log")"
+cp "$T/sj.json" "$SJ"; cp "$T/sfj.json" "$SFJ"; rm -rf "$NOPLAY"
 backend_up backend-screens.log
 post /apply "{\"path\":\"$A\"}" >/dev/null; waitfor $WAIT both_show "$A" || bad "after: /apply a on All → V2 $(basename "$(on_out VIRTUAL-2)")"
 echo "== screens: a playlist per screen"
@@ -3258,6 +3271,21 @@ c0=$(commits_of "$P2"); post /next '{}' >/dev/null
 v1_moved() { [ "$(on_out VIRTUAL-1)" != "$A" ] && settled; }
 waitfor $WAIT v1_moved && waitfor 3000 moved && ok "/next on All → VIRTUAL-1 stepped the library ($(basename "$(on_out VIRTUAL-1)")) and $P2 moved" \
   || bad "/next on All: V1 $(basename "$(on_out VIRTUAL-1)"), $P2 commits $(commits_of "$P2") (was $c0)"
+# a removal from the library leaves a screen's own playlist too, shown or not, and its Undo puts it back where it was
+LBc=$(lib_import "$Bc" "screens bee"); LC=$(lib_import "$C" "screens cee")
+post /playlist/play "{\"paths\":[\"$LBc\",\"$LC\"],\"settings\":{\"overrideGlobalSettings\":true,\"switchWhenVideoEnds\":false,\"intervalSeconds\":600},\"screen\":\"$S2\"}" >/dev/null
+waitfor $WAIT eval '[ "$(on_out VIRTUAL-2)" = "$LBc" ] && settled' || bad "precondition: $S2 plays bee from [bee, cee] → $(basename "$(on_out VIRTUAL-2)")"
+bar2() { curl -sf -m 5 "$U/playlist/state?screen=$S2" | jq -c '[.videoPaths[] | split("/") | .[-1]]'; }
+items2() { ctl get "{\"path\":\"$P2.items\"}" | jq -c '[.value[]?.path | split("/") | .[-1]]'; }
+want_bc="[\"$(basename "$LBc")\"]"; want_bcc="[\"$(basename "$LBc")\",\"$(basename "$LC")\"]"
+item=$(curl -sf -m 5 "$U/library" | jq -c --arg p "$LC" '[.[] | select(.videoPath==$p)][0]')
+post /library/trash "{\"items\":[$item]}" >/dev/null
+waitfor 3000 eval '[ "$(bar2)" = "$want_bc" ] && [ "$(items2)" = "$want_bc" ]' && [ "$(on_out VIRTUAL-2)" = "$LBc" ] \
+  && ok "trash of cee while $S2 shows bee → gone from $S2's bar and $P2's items, bee plays on" \
+  || bad "trash of a screen playlist's item not shown: bar $(bar2), items $(items2), V2 $(basename "$(on_out VIRTUAL-2)")"
+post /library/undo '{}' >/dev/null
+waitfor 3000 eval '[ "$(bar2)" = "$want_bcc" ] && [ "$(items2)" = "$want_bcc" ]' && ok "…Undo → cee back in $S2's bar and items, where it was" \
+  || bad "undo: $S2's bar $(bar2), items $(items2) (want $want_bcc)"
 # a Play on All: every screen follows All again, the screen's program ends
 pl_play "[\"$A\",\"$D\"]" ""
 all_prog() { prog_gone "$P2" && prog_has prog:main && [ "$(oget out:VIRTUAL-2.group)" = all ] && [ "$(src_on VIRTUAL-2)" = "$(src_on VIRTUAL-1)" ]; }
@@ -3312,6 +3340,14 @@ waitfor 3000 gain_is VIRTUAL-2 user "$(dB 20)" && gain_is VIRTUAL-1 user "$(dB "
   && [ "$(curl -sf -m 5 "$U/screens" | jq -r --arg id "$S2" '.screens[] | select(.id==$id) | .volume')" = null ] \
   && ok "/preview {volume: 20, screen} → only VIRTUAL-2's source moved, nothing saved" \
   || bad "/preview screen: V2 $(gget VIRTUAL-2 user) (want $(dB 20)), V1 $(gget VIRTUAL-1 user), saved $(curl -sf -m 5 "$U/screens" | jq -c --arg id "$S2" '.screens[] | select(.id==$id) | .volume')"
+# two screens' drags one after the other: the second leaves the first's value alone
+post /apply "{\"path\":\"$A\",\"screen\":\"$S1\"}" >/dev/null; waitfor $WAIT eval '[ "$(on_out VIRTUAL-1)" = "$A" ] && settled' || bad "precondition: a on $S1 as its own"
+post /preview "{\"volume\":20,\"screen\":\"$S1\"}" >/dev/null; waitfor 3000 gain_is VIRTUAL-1 user "$(dB 20)" || bad "precondition: /preview 20 on $S1 → V1 $(gget VIRTUAL-1 user)"
+post /preview "{\"volume\":30,\"screen\":\"$S2\"}" >/dev/null
+waitfor 3000 gain_is VIRTUAL-2 user "$(dB 30)" && gain_is VIRTUAL-1 user "$(dB 20)" \
+  && ok "/preview 20 on $S1, then 30 on $S2 → V1 keeps 20, V2 at 30" \
+  || bad "two screens' drags: V1 $(gget VIRTUAL-1 user) (want $(dB 20)), V2 $(gget VIRTUAL-2 user) (want $(dB 30))"
+post /screens/"$S1" '{"follow":true}' >/dev/null; waitfor $WAIT eval '[ "$(on_out VIRTUAL-1)" = "$A" ] && settled' || bad "after: $S1 follows All again → V1 $(on_out VIRTUAL-1)"
 post /screens/"$S2" '{"volume":null}' >/dev/null; waitfor 3000 gain_is VIRTUAL-2 user "$(dB "$gvol")" || true
 # the sound rule (VIRTUAL-1 is the first screen) and a muted screen
 post /screens/all '{"sound":"all"}' >/dev/null
@@ -3355,6 +3391,19 @@ scn_skip() { [ "$(ctl get '{"path":"prog:main.items"}' | jq -r --arg p "$SCN" '.
 waitfor $WAIT scn_skip true && ok "prog:main's scene item skipped while blocked" || bad "blocked: the scene's skip $(ctl get '{"path":"prog:main.items"}' | jq -c '[.value[]? | {path, skip}]')"
 post /screens/"$S1" '{"allowScenes":true}' >/dev/null
 waitfor 3000 scn_skip false && ok "{allowScenes: true} → its skip false again" || bad "unblocked: skip $(ctl get '{"path":"prog:main.items"}' | jq -c '[.value[]? | {path, skip}]')"
+# "Allow scenes" off on a screen of its own: its library next passes over scenes (never plays one, never saves one)
+LJ=$(curl -sf -m 5 "$U/library" | jq -c '[.[] | {p: .videoPath, s: (.isScene // false)}]')
+X=$(echo "$LJ" | jq -r --arg s "$SCN" '. as $l | ($l | map(.p) | index($s)) as $i | ($l | length) as $n | [range(1; $n + 1) | $l[(($i - .) % $n + $n) % $n]] | map(select(.s | not)) | .[0].p // empty')
+EXP=$(echo "$LJ" | jq -r --arg x "$X" '. as $l | ($l | map(.p) | index($x)) as $i | ($l | length) as $n | [range(1; $n + 1) | $l[($i + .) % $n]] | map(select(.s | not)) | .[0].p // empty')
+[ -n "$X" ] && [ -n "$EXP" ] || bad "precondition: no video before the scene in the library ($LJ)"
+post /apply "{\"path\":\"$X\",\"screen\":\"$S2\"}" >/dev/null; waitfor $WAIT eval '[ "$(on_out VIRTUAL-2)" = "$X" ] && settled' || bad "precondition: $X on $S2 → $(on_out VIRTUAL-2)"
+post /screens/"$S2" '{"allowScenes":false}' >/dev/null
+post /next "{\"screen\":\"$S2\"}" >/dev/null
+sess2() { jq -r --arg id "$S2" '.Screens[] | select(.Id==$id) | .Session.Paths[0] // empty' "$SJ"; }
+waitfor $WAIT eval '[ "$(on_out VIRTUAL-2)" = "$EXP" ] && settled' && [ "$(sess2)" = "$EXP" ] \
+  && ok "{allowScenes: false} on $S2, /next → $(basename "$EXP"), past the scene after $(basename "$X") (shown and saved)" \
+  || bad "next on a screen with scenes off: V2 $(on_out VIRTUAL-2), its session $(sess2) (want $EXP, never $SCN)"
+post /screens/"$S2" '{"allowScenes":true}' >/dev/null
 echo "== screens: --screen and the keybind reach"
 # `liascape next|previous|random|toggle-loop-current --screen <name|connector|all>` acts on that screen; without it the
 # keybind reach decides (`/screens/all {keybinds}`: every screen, or the picked one). Web/ScreenOps.cs ScreenTarget, Program.cs.
@@ -3381,6 +3430,11 @@ scli next --screen nope; rc=$?
 scli toggle-pause --screen "$S2"; rc=$?
 [ "$rc" = 2 ] && tail -1 "$T/cli.log" | grep -q 'toggle-pause acts on every screen' && ok "toggle-pause --screen → exit 2, $(tail -1 "$T/cli.log")" \
   || bad "toggle-pause --screen → exit $rc, $(tail -1 "$T/cli.log")"
+scli kill --screen "$S2"; rc=$?
+shows_some() { local v; v=$(on_out "$1"); [ -n "$v" ] && [ "$v" != null ]; }
+[ "$rc" = 2 ] && tail -1 "$T/cli.log" | grep -q 'kill acts on every screen' && shows_some VIRTUAL-1 && shows_some VIRTUAL-2 \
+  && ok "kill --screen → exit 2, $(tail -1 "$T/cli.log"); both screens still show" \
+  || bad "kill --screen → exit $rc, $(tail -1 "$T/cli.log"); V1 $(on_out VIRTUAL-1), V2 $(on_out VIRTUAL-2)"
 post /screens/all '{"keybinds":"picked"}' >/dev/null; post /screens/picked "{\"id\":\"$S2\"}" >/dev/null
 step_moves "keybinds act on the picked screen ($S2): bare liascape next → only $P2 moved" 0 1 scli next
 post /screens/all '{"keybinds":"all"}' >/dev/null

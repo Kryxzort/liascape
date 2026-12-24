@@ -37,6 +37,22 @@ sealed class Program
     public static void Main(string[] args)
     {
         var tMain = DateTime.Now;
+        // `--screen <name|connector|all>`: a playback command on one screen; taken out (and checked) before any command runs —
+        // `kill --screen DP-1` must refuse, never stop every screen
+        string? screen = null;
+        if (Array.IndexOf(args, "--screen") is var si && si >= 0)
+        {
+            if (si + 1 >= args.Length) { Console.Error.WriteLine("liascape: --screen needs a screen's name, its connector or all"); Environment.ExitCode = 2; return; }
+            screen = args[si + 1];
+            args = args.Where((_, i) => i != si && i != si + 1).ToArray();
+            var command = string.Join("-", args);
+            if (!Liascape.Web.ScreenTarget.Commands.Contains(command))
+            {
+                Console.Error.WriteLine($"liascape: {Liascape.Web.ScreenTarget.OnlyThese(string.Join(" ", args))}");
+                Environment.ExitCode = 2;
+                return;
+            }
+        }
         var cmd = args.Length == 0 ? "serve" : args[0];
 
         switch (cmd)
@@ -129,22 +145,6 @@ sealed class Program
                 if (Liascape.Web.SwitcherOps.Still(args[1], args.Length == 3 && int.TryParse(args[2], out var sw) ? sw : 0) is { } jpg) Console.WriteLine(jpg);
                 else { Console.Error.WriteLine($"liascape switcher-still: no frame of {System.IO.Path.GetFileName(args[1])}"); Environment.ExitCode = 1; }
                 return;
-        }
-
-        // `--screen <name|connector|all>`: a playback command on one screen; taken out before the command's words are read
-        string? screen = null;
-        if (Array.IndexOf(args, "--screen") is var si && si >= 0)
-        {
-            if (si + 1 >= args.Length) { Console.Error.WriteLine("liascape: --screen needs a screen's name, its connector or all"); Environment.ExitCode = 2; return; }
-            screen = args[si + 1];
-            args = args.Where((_, i) => i != si && i != si + 1).ToArray();
-            var command = string.Join("-", args);
-            if (!Liascape.Web.ScreenTarget.Commands.Contains(command))
-            {
-                Console.Error.WriteLine($"liascape: {Liascape.Web.ScreenTarget.OnlyThese(string.Join(" ", args))}");
-                Environment.ExitCode = 2;
-                return;
-            }
         }
 
         // A command with one argument (the tray's Recent and Playlists while no backend runs, the quick switcher's Enter,
