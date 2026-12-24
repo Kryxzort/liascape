@@ -3616,6 +3616,111 @@ static bool health_reports_what_was_dropped () {
     return true;
 }
 
+// WPENGINE_TIMING (the phase timers): what `fn` writes to stderr (fd 2) while it runs
+static std::string stderr_of (const std::function<void ()>& fn) {
+    fflush (stderr);
+    char tmpl[] = "/tmp/lwe-stderr.XXXXXX";
+    const int fd = mkstemp (tmpl);
+    if (fd < 0) {
+        return {};
+    }
+    const int saved = dup (2);
+    dup2 (fd, 2);
+    close (fd);
+    fn ();
+    fflush (stderr);
+    dup2 (saved, 2);
+    close (saved);
+    std::string out = read_file (tmpl);
+    unlink (tmpl);
+    return out;
+}
+
+// the `{"timing":"<name>",…}` lines of `err`
+static std::vector<std::string> timing_lines (const std::string& err, const char* name) {
+    std::vector<std::string> out;
+    const std::string head = std::string ("{\"timing\":\"") + name + "\"";
+    std::istringstream in (err);
+    for (std::string line; std::getline (in, line);) {
+        if (line.starts_with (head)) {
+            out.push_back (line);
+        }
+    }
+    return out;
+}
+
+// a number field of a timing line; -1 when it lacks the key
+static double timing_field (const std::string& line, const char* key) {
+    const std::string k = std::string ("\"") + key + "\":";
+    const auto at = line.find (k);
+    return at == std::string::npos ? -1.0 : strtod (line.c_str () + at + k.size (), nullptr);
+}
+
+static bool phase_timers_split_the_load_and_build () {
+    if (!script_tests_can_run ()) {
+        return true;
+    }
+    // three layers of one shader: three programs, one vertex + fragment pair
+    const std::string dir = script_scene (white_square (1, "\"origin\":\"8 16 0\"") + "," + white_square (2, "\"origin\":\"24 16 0\"")
+                                          + "," + white_square (3, "\"origin\":\"40 16 0\""));
+    const auto load = [&] (const char* timing, bool last) {
+        if (timing) {
+            setenv ("WPENGINE_TIMING", timing, 1);
+        } else {
+            unsetenv ("WPENGINE_TIMING");
+        }
+        const std::string err = stderr_of ([&] {
+            ScriptRig rig;
+            if (rig.open (dir)) {
+                rig.step ();
+            }
+            if (!last) {
+                rig.dir.clear (); // built again
+            }
+        });
+        unsetenv ("WPENGINE_TIMING");
+        return err;
+    };
+
+    for (const char* off : { static_cast<const char*> (nullptr), "", "0" }) {
+        const std::string err = load (off, false);
+        CHECK (err.find ("{\"timing\"") == std::string::npos, "WPENGINE_TIMING=%s wrote a timing line: %s", off ? off : "(unset)",
+               err.c_str ());
+    }
+
+    const std::string err = load ("1", true);
+    const auto loads = timing_lines (err, "load");
+    const auto builds = timing_lines (err, "first_frame");
+    CHECK (loads.size () == 1 && builds.size () == 1, "want one load and one first_frame line (the open's frames and a step): %zu, %zu\n%s",
+           loads.size (), builds.size (), err.c_str ());
+    printf ("    %s\n    %s\n", loads[0].c_str (), builds[0].c_str ());
+
+    const auto& l = loads[0];
+    CHECK (timing_field (l, "project_load") > 0 && timing_field (l, "io") > 0, "the load: no time or no io");
+    CHECK (timing_field (l, "io") <= timing_field (l, "project_load"), "the load's io is more than the load");
+
+    const auto& b = builds[0];
+    double parts = 0;
+    for (const char* k : { "io", "shader_text", "glsl", "gl_compile", "texture", "texture_finish", "first_draw" }) {
+        const double v = timing_field (b, k);
+        CHECK (v >= 0, "first_frame lacks %s", k);
+        parts += v;
+    }
+    const double total = timing_field (b, "build_total");
+    // each field is rounded to a microsecond
+    CHECK (total > 0 && parts <= total + 0.01, "the phases (%.3f ms) are more than the build (%.3f ms)", parts, total);
+    for (const char* k : { "io", "shader_text", "glsl", "gl_compile_first", "first_draw" }) {
+        CHECK (timing_field (b, k) > 0, "%s took no time", k);
+    }
+    CHECK (std::abs (timing_field (b, "gl_compile") - timing_field (b, "gl_compile_first") - timing_field (b, "gl_compile_repeat")) < 0.01,
+           "gl_compile isn't its first compiles plus its repeats");
+    const double programs = timing_field (b, "programs");
+    const double pairs = timing_field (b, "pairs");
+    CHECK (programs >= 3 && pairs >= 1 && pairs < programs, "programs %.0f, pairs %.0f: want the three layers' repeats", programs, pairs);
+    CHECK (timing_field (b, "gl_compile_repeat") > 0, "the repeated pair's links took no time");
+    return true;
+}
+
 // g_Frametime (the frame's dt), g_PointerState (xy held, z the press frame), g_Daytime (the local time of day) and
 // g_Time wrapped at 432000 s are fed (unpatched: the first three read 0, g_Time ran on)
 static bool engine_uniforms_are_fed () {
@@ -10147,6 +10252,7 @@ int main (int argc, char** argv) {
     run ("hlsl_conversions_compile", hlsl_conversions_compile);
     run ("hlsl_names_and_leftovers_compile", hlsl_names_and_leftovers_compile);
     run ("health_reports_what_was_dropped", health_reports_what_was_dropped);
+    run ("phase_timers_split_the_load_and_build", phase_timers_split_the_load_and_build);
     run ("camera_zoom_and_shake", camera_zoom_and_shake);
     run ("camera_object_origin_pans", camera_object_origin_pans);
     run ("hidden_parent_hides_children", hidden_parent_hides_children);

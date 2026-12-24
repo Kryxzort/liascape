@@ -199,3 +199,4 @@ https://github.com/gl-transitions/gl-transitions — MIT (`transitions/LICENSE.g
 | lwe | `0165-render-a-compiled-out-sampler-s-absent-render-target.patch` | render: a compiled-out sampler's absent render target is no missing asset | ours | Kryxzort <101042137+Kryxzort@users.noreply.github.com> |
 | lwe | `0166-render-an-effect-s-own-alpha-constant-is-what-its-pa.patch` | render: an effect's own alpha constant is what its pass reads, not the layer's alpha | ours | Kryxzort <101042137+Kryxzort@users.noreply.github.com> |
 | lwe | `0167-render-a-text-layer-s-picture-under-its-effects-star.patch` | render: a text layer's picture under its effects starts as the background under it | ours | Kryxzort <101042137+Kryxzort@users.noreply.github.com> |
+| lwe | `0168-timing-WPENGINE_TIMING-splits-a-project-s-load-and-i.patch` | timing: WPENGINE_TIMING splits a project's load and its build into phases | ours | Kryxzort <101042137+Kryxzort@users.noreply.github.com> |

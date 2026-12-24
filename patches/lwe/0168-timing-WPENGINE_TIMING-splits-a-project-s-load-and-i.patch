@@ -1,0 +1,486 @@
+From dfb9806ffcca9f603175246d6a71a823ba9e708f Mon Sep 17 00:00:00 2001
+From: Kryxzort <101042137+Kryxzort@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 15:36:57 +0530
+Subject: [PATCH 168/168] timing: WPENGINE_TIMING splits a project's load and
+ its build into phases
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+A scene's first-ever load spends about 100-210 ms in NVIDIA's compiles and links, and whether
+fewer of them (one program per distinct vertex + fragment pair) would pay depends on how much of
+that time is the build linking a pair it already linked. Nothing in the core said where a load
+or a build spends its time.
+
+With WPENGINE_TIMING set (not empty, not 0) when a project loads, the load writes
+{"timing":"load","project_load":…,"io":…,…} and its first wp_render_frame (the renderer's build
+and its first draw) {"timing":"first_frame",…,"build_total":…,"programs":…,"pairs":…} to stderr,
+times in ms: io (file opens and whole-file reads, the shader cache's reads and writes),
+shader_text (a pass's shader units), glsl (glslang + SPIRV-Cross or the cache's hit), gl_compile
+(the driver's compile and link of a pass's program, split into gl_compile_first for a pair the
+build hadn't linked and gl_compile_repeat for one it had), texture (a texture's parse, decode or
+upload on the building thread), texture_finish (the wait for the deferred uploads), first_draw.
+Only the loading or building thread counts (the texture pool's decodes run beside it), and a
+phase inside another is subtracted from the outer one, so the phases never sum past the total.
+Off, each timed call costs one relaxed atomic load; a later frame's costs none.
+
+Test (liascape's patches/lwe/tests/host_api_test.cpp phase_timers_split_the_load_and_build): with
+WPENGINE_TIMING unset, empty or 0 no timing line is written; set, one load and one first_frame
+line, the phases within build_total, io / shader_text / glsl / first compiles / first_draw above
+zero, and three layers of one shader give 3 programs from 1 pair with their repeats timed. Red on
+a57502c (no line).
+
+Origin: ours
+Why: liascape docs/TODO.md (Scene wallpapers load faster: the phase timers for the shader-compile plan)
+Status: candidate-for-upstream
+Co-Authored-By: Claude Opus 5.5, effort medium <noreply@anthropic.com>
+---
+ src/core/CMakeLists.txt                       |   1 +
+ .../WallpaperEngine/FileSystem/Container.cpp  |   3 +
+ src/core/WallpaperEngine/Project.cpp          |  19 ++-
+ .../Render/Objects/Effects/CPass.cpp          |  19 ++-
+ .../WallpaperEngine/Render/RenderContext.cpp  |   2 +
+ .../Render/Shaders/ShaderCache.cpp            |   3 +
+ src/core/WallpaperEngine/Timing.cpp           | 116 ++++++++++++++++++
+ src/core/WallpaperEngine/Timing.h             | 107 ++++++++++++++++
+ 8 files changed, 266 insertions(+), 4 deletions(-)
+ create mode 100644 src/core/WallpaperEngine/Timing.cpp
+ create mode 100644 src/core/WallpaperEngine/Timing.h
+
+diff --git a/src/core/CMakeLists.txt b/src/core/CMakeLists.txt
+index 6f16731..f20f7fb 100644
+--- a/src/core/CMakeLists.txt
++++ b/src/core/CMakeLists.txt
+@@ -111,6 +111,7 @@ set(TARGET_SOURCE_FILES
+ 
+     WallpaperEngine/Configuration.cpp
+     WallpaperEngine/Health.cpp
++    WallpaperEngine/Timing.cpp
+     WallpaperEngine/Context.cpp
+     WallpaperEngine/Project.cpp)
+ set(TARGET_LIBRARIES
+diff --git a/src/core/WallpaperEngine/FileSystem/Container.cpp b/src/core/WallpaperEngine/FileSystem/Container.cpp
+index 94151ed..304d1fe 100644
+--- a/src/core/WallpaperEngine/FileSystem/Container.cpp
++++ b/src/core/WallpaperEngine/FileSystem/Container.cpp
+@@ -3,6 +3,7 @@
+ 
+ #include "Container.h"
+ #include "WallpaperEngine/Health.h"
++#include "WallpaperEngine/Timing.h"
+ 
+ #include "../../../common/WallpaperEngine/Logging/Log.h"
+ #include "Adapters/Directory.h"
+@@ -51,6 +52,7 @@ Container::Container () {
+ }
+ 
+ ReadStreamSharedPtr Container::read (const std::filesystem::path& path) const {
++    const Timing::Scope timing (Timing::Phase::Io);
+     const auto [adapter, found] = this->resolve (path);
+ 
+     ReadStreamSharedPtr result = adapter.open (found);
+@@ -63,6 +65,7 @@ ReadStreamSharedPtr Container::read (const std::filesystem::path& path) const {
+ }
+ 
+ std::string Container::readString (const std::filesystem::path& path) const {
++    const Timing::Scope timing (Timing::Phase::Io);
+     const auto stream = this->read (path);
+     std::stringstream buffer;
+     buffer << stream->rdbuf ();
+diff --git a/src/core/WallpaperEngine/Project.cpp b/src/core/WallpaperEngine/Project.cpp
+index 790deb8..14e3108 100644
+--- a/src/core/WallpaperEngine/Project.cpp
++++ b/src/core/WallpaperEngine/Project.cpp
+@@ -1,6 +1,7 @@
+ #include "Project.h"
+ #include "Context.h"
+ #include "Health.h"
++#include "Timing.h"
+ #include "Data/Dumpers/StringPrinter.h"
+ #include "Data/Model/Property.h"
+ #include "Data/Parsers/ProjectParser.h"
+@@ -12,6 +13,7 @@
+ #include "Scripting/ScriptEngine.h"
+ 
+ #include <cmath>
++#include <optional>
+ 
+ using namespace WallpaperEngine;
+ 
+@@ -201,8 +203,10 @@ AssetLocatorUniquePtr wp_setup_asset_locator (
+ WallpaperEngine::Project::Project (
+     Context* context, wp_mouse_input* mouse_input, const std::filesystem::path& project
+ ) : context (*context), framebuffer (GL_NONE) {
+-    // WPENGINE_HEALTH is read per project: a host (or a test) can turn it on for one load
++    // WPENGINE_HEALTH and WPENGINE_TIMING are read per project: a host (or a test) can turn them on for one load
+     WallpaperEngine::Health::configure ();
++    WallpaperEngine::Timing::configure ();
++    const WallpaperEngine::Timing::Collect timing ("load", "project_load");
+     if (!std::filesystem::exists (project) || !std::filesystem::is_directory (project)) {
+ 	sLog.exception ("Cannot find project file");
+     }
+@@ -288,6 +292,11 @@ void WallpaperEngine::Project::hintSize (int width, int height) {
+ }
+ 
+ void WallpaperEngine::Project::render () {
++    // the first call builds the renderer: WPENGINE_TIMING times the build with its first draw
++    std::optional<WallpaperEngine::Timing::Collect> timing;
++    if (this->renderContext == nullptr && WallpaperEngine::Timing::enabled ()) {
++	timing.emplace ("first_frame", "build_total");
++    }
+     if (active_context != &this->context) {
+ 	active_context = &this->context;
+ 
+@@ -304,11 +313,15 @@ void WallpaperEngine::Project::render () {
+ 		*this->ref->wallpaper, *this->renderContext, *this->context.audio, this->mouse_input
+ 	    );
+ 	} catch (const std::exception& e) {
++	    const WallpaperEngine::Timing::Scope finish (WallpaperEngine::Timing::Phase::TextureFinish);
+ 	    this->renderContext->finishTextureUploads ();
+ 	    WPENGINE_HEALTH ("renderer_failed", { { "message", WallpaperEngine::Health::brief (e.what ()) } });
+ 	    throw;
+ 	}
+-	this->renderContext->finishTextureUploads ();
++	{
++	    const WallpaperEngine::Timing::Scope finish (WallpaperEngine::Timing::Phase::TextureFinish);
++	    this->renderContext->finishTextureUploads ();
++	}
+ 	this->wallpaper->setDestinationFramebuffer (this->framebuffer);
+ 	this->wallpaper->setFrameRate (this->frameRate);
+ 	// give hint about size to the wallpaper only if web
+@@ -352,6 +365,8 @@ void WallpaperEngine::Project::render () {
+ 	return;
+     }
+ 
++    // only the first frame's: later frames have no record open
++    const WallpaperEngine::Timing::Scope draw (WallpaperEngine::Timing::Phase::FirstDraw, timing.has_value ());
+     this->wallpaper->render ();
+ }
+ 
+diff --git a/src/core/WallpaperEngine/Render/Objects/Effects/CPass.cpp b/src/core/WallpaperEngine/Render/Objects/Effects/CPass.cpp
+index e1e1d65..0f6371e 100644
+--- a/src/core/WallpaperEngine/Render/Objects/Effects/CPass.cpp
++++ b/src/core/WallpaperEngine/Render/Objects/Effects/CPass.cpp
+@@ -1,5 +1,6 @@
+ #include "CPass.h"
+ #include "WallpaperEngine/Health.h"
++#include "WallpaperEngine/Timing.h"
+ 
+ #include "WallpaperEngine/Context.h"
+ 
+@@ -1004,7 +1005,10 @@ void CPass::setupShaders () {
+     }
+ 
+     const auto formats = std::make_shared<std::map<int, CompiledFormat>> ();
+-    this->m_shader = this->buildShader (formats);
++    {
++	const Timing::Scope timing (Timing::Phase::ShaderText);
++	this->m_shader = this->buildShader (formats);
++    }
+     this->m_programID = this->linkProgram (*this->m_shader);
+     this->m_compiledFormats = std::move (*formats);
+ 
+@@ -1052,10 +1056,21 @@ GLuint CPass::linkProgram (Render::Shaders::Shader& shader, GLuint attribsOf) co
+ 	= this->m_override.shaderOverride.has_value () ? this->m_override.shaderOverride.value () : this->m_pass.shader;
+     // WPENGINE_HEALTH: a compile error names the shader
+     const WallpaperEngine::Health::Scope healthShader ("shader", shaderName);
++    const std::string* vertexText = nullptr;
++    const std::string* fragmentText = nullptr;
++    {
++	const Timing::Scope timing (Timing::Phase::ShaderText);
++	vertexText = &shader.vertex ();
++	fragmentText = &shader.fragment ();
++    }
++    std::optional<Timing::Scope> glsl (std::in_place, Timing::Phase::Glsl);
+     const auto [vertex, fragment] = Shaders::GLSLContext::get ().toGlsl (
+-	shader.vertex (), shader.fragment (), this->getContext ().getContext ().config.shaderCacheDir
++	*vertexText, *fragmentText, this->getContext ().getContext ().config.shaderCacheDir
+     );
++    glsl.reset ();
+ 
++    // the driver's part, to the link status (its read waits for the link)
++    const Timing::ProgramScope timing (vertex, fragment);
+     // compile the shaders
+     const GLuint vertexShaderID = compileShader (vertex.c_str (), GL_VERTEX_SHADER);
+     GLuint fragmentShaderID = 0;
+diff --git a/src/core/WallpaperEngine/Render/RenderContext.cpp b/src/core/WallpaperEngine/Render/RenderContext.cpp
+index d8969d1..e1dd43a 100644
+--- a/src/core/WallpaperEngine/Render/RenderContext.cpp
++++ b/src/core/WallpaperEngine/Render/RenderContext.cpp
+@@ -9,6 +9,7 @@
+ #include "WallpaperEngine/Context.h"
+ #include "WallpaperEngine/Data/Parsers/TextureParser.h"
+ #include "WallpaperEngine/Logging/Log.h"
++#include "WallpaperEngine/Timing.h"
+ 
+ #include <stb_image.h>
+ 
+@@ -330,6 +331,7 @@ RenderContext::RenderContext (Context& context, Assets::AssetLocator& locator) :
+ const Context& RenderContext::getContext () const { return this->m_context; }
+ 
+ std::shared_ptr<const TextureProvider> RenderContext::resolveTexture (const std::string& name) {
++    const Timing::Scope timing (Timing::Phase::Texture);
+     try {
+ 	return this->m_textureCache.resolve (name);
+     } catch (const Assets::AssetLoadException& e) {
+diff --git a/src/core/WallpaperEngine/Render/Shaders/ShaderCache.cpp b/src/core/WallpaperEngine/Render/Shaders/ShaderCache.cpp
+index 77516f2..c4b9ecc 100644
+--- a/src/core/WallpaperEngine/Render/Shaders/ShaderCache.cpp
++++ b/src/core/WallpaperEngine/Render/Shaders/ShaderCache.cpp
+@@ -1,4 +1,5 @@
+ #include "ShaderCache.h"
++#include "WallpaperEngine/Timing.h"
+ 
+ #include <atomic>
+ #include <cstdint>
+@@ -141,6 +142,7 @@ const std::string& buildId () noexcept {
+ }
+ 
+ std::optional<Texts> load (const std::filesystem::path& dir, const std::string& kind, const Texts& keys) noexcept try {
++    const Timing::Scope timing (Timing::Phase::Io);
+     const auto& id = buildId ();
+     if (id.empty ()) {
+ 	return std::nullopt;
+@@ -207,6 +209,7 @@ std::optional<Texts> load (const std::filesystem::path& dir, const std::string&
+ }
+ 
+ void store (const std::filesystem::path& dir, const std::string& kind, const Texts& keys, const Texts& values) noexcept try {
++    const Timing::Scope timing (Timing::Phase::Io);
+     const auto& id = buildId ();
+     if (id.empty () || values.empty () || keys.size () + values.size () > MAX_TEXTS) {
+ 	return;
+diff --git a/src/core/WallpaperEngine/Timing.cpp b/src/core/WallpaperEngine/Timing.cpp
+new file mode 100644
+index 0000000..56612c1
+--- /dev/null
++++ b/src/core/WallpaperEngine/Timing.cpp
+@@ -0,0 +1,116 @@
++#include "Timing.h"
++
++#include <array>
++#include <chrono>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <functional>
++#include <string_view>
++#include <unordered_set>
++
++namespace WallpaperEngine::Timing {
++namespace detail {
++std::atomic<bool> g_enabled { false };
++
++struct Record {
++    const char* name;
++    const char* total;
++    int64_t start;
++    std::array<int64_t, static_cast<size_t> (Phase::Count)> phases {};
++    /** the innermost scope open on this thread */
++    Scope* top = nullptr;
++    size_t programs = 0;
++    std::unordered_set<uint64_t> pairs;
++};
++} // namespace detail
++
++namespace {
++thread_local detail::Record* t_record = nullptr;
++
++int64_t now () noexcept {
++    return std::chrono::duration_cast<std::chrono::nanoseconds> (std::chrono::steady_clock::now ().time_since_epoch ())
++	.count ();
++}
++
++double ms (int64_t ns) noexcept { return static_cast<double> (ns) / 1e6; }
++} // namespace
++
++void configure () noexcept {
++    const char* env = std::getenv ("WPENGINE_TIMING");
++    detail::g_enabled.store (env != nullptr && *env != '\0' && std::strcmp (env, "0") != 0, std::memory_order_relaxed);
++}
++
++void Scope::begin () noexcept {
++    this->m_record = t_record;
++    if (this->m_record == nullptr) {
++	return;
++    }
++    this->m_outer = this->m_record->top;
++    this->m_record->top = this;
++    this->m_start = now ();
++}
++
++void Scope::end () noexcept {
++    const int64_t elapsed = now () - this->m_start;
++    this->m_record->phases[static_cast<size_t> (this->m_phase)] += elapsed - this->m_inner;
++    if (this->m_outer != nullptr) {
++	this->m_outer->m_inner += elapsed;
++    }
++    this->m_record->top = this->m_outer;
++}
++
++Phase ProgramScope::classify (const std::string& vertex, const std::string& fragment) noexcept {
++    detail::Record* record = t_record;
++    if (record == nullptr) {
++	return Phase::GlCompileFirst;
++    }
++    const uint64_t v = std::hash<std::string_view> {} (vertex);
++    const uint64_t f = std::hash<std::string_view> {} (fragment);
++    const uint64_t key = v ^ (f + 0x9e3779b97f4a7c15ull + (v << 6) + (v >> 2));
++    record->programs++;
++    try {
++	return record->pairs.insert (key).second ? Phase::GlCompileFirst : Phase::GlCompileRepeat;
++    } catch (...) {
++	return Phase::GlCompileFirst;
++    }
++}
++
++Collect::Collect (const char* name, const char* total) noexcept {
++    if (!enabled ()) {
++	return;
++    }
++    try {
++	this->m_record = new detail::Record { .name = name, .total = total, .start = now () };
++    } catch (...) {
++	return;
++    }
++    this->m_previous = t_record;
++    t_record = this->m_record;
++}
++
++Collect::~Collect () {
++    if (this->m_record == nullptr) {
++	return;
++    }
++    const detail::Record& r = *this->m_record;
++    const int64_t total = now () - r.start;
++    const auto phase = [&r] (Phase p) { return ms (r.phases[static_cast<size_t> (p)]); };
++    // one write: the host reads it as one line of its stderr
++    char line[640];
++    snprintf (
++	line, sizeof (line),
++	"{\"timing\":\"%s\",\"io\":%.3f,\"shader_text\":%.3f,\"glsl\":%.3f,\"gl_compile\":%.3f,\"gl_compile_first\":%.3f,"
++	"\"gl_compile_repeat\":%.3f,\"texture\":%.3f,\"texture_finish\":%.3f,\"first_draw\":%.3f,\"%s\":%.3f,"
++	"\"programs\":%zu,\"pairs\":%zu}\n",
++	r.name, phase (Phase::Io), phase (Phase::ShaderText), phase (Phase::Glsl),
++	phase (Phase::GlCompileFirst) + phase (Phase::GlCompileRepeat), phase (Phase::GlCompileFirst),
++	phase (Phase::GlCompileRepeat), phase (Phase::Texture), phase (Phase::TextureFinish), phase (Phase::FirstDraw),
++	r.total, ms (total), r.programs, r.pairs.size ()
++    );
++    std::fputs (line, stderr);
++    std::fflush (stderr);
++    t_record = this->m_previous;
++    delete this->m_record;
++}
++} // namespace WallpaperEngine::Timing
+diff --git a/src/core/WallpaperEngine/Timing.h b/src/core/WallpaperEngine/Timing.h
+new file mode 100644
+index 0000000..8be9a2c
+--- /dev/null
++++ b/src/core/WallpaperEngine/Timing.h
+@@ -0,0 +1,107 @@
++#pragma once
++
++#include <atomic>
++#include <cstdint>
++#include <string>
++
++/**
++ * Phase timers: where a project's load and its renderer's build spend their time, as one JSON line each.
++ *
++ * Off unless `WPENGINE_TIMING` is set (not empty, not `0`) when a project loads (`wp_project_load_*`). Then the
++ * project's load writes `{"timing":"load","project_load":…,"io":…,…}` and its first `wp_render_frame` (the build
++ * and its first draw) `{"timing":"first_frame",…,"build_total":…,"programs":…,"pairs":…}` to stderr, times in ms.
++ *
++ * A phase counts only the thread that loads or builds (the texture pool's decodes run beside it and are not
++ * summed), and a phase opened inside another is subtracted from the outer one, so the phases never add up to more
++ * than the total: `io` (file opens and whole-file reads, the shader cache's reads and writes), `shader_text` (a pass's shader
++ * units: includes, combos, the text passes), `glsl` (glslang + SPIRV-Cross, or the shader cache's hit),
++ * `gl_compile` (the driver's compile and link of a pass's program; `gl_compile_first` for a vertex + fragment pair
++ * the build hadn't linked yet, `gl_compile_repeat` for one it had), `texture` (a texture's parse, decode or upload
++ * on the building thread), `texture_finish` (the wait for the deferred uploads at the build's end), `first_draw`.
++ * `programs` counts the passes' links, `pairs` the distinct vertex + fragment texts among them.
++ *
++ * Nothing the renderer does depends on it, and off it costs each timed call one relaxed atomic load.
++ */
++namespace WallpaperEngine::Timing {
++enum class Phase : int {
++    Io,
++    ShaderText,
++    Glsl,
++    GlCompileFirst,
++    GlCompileRepeat,
++    Texture,
++    TextureFinish,
++    FirstDraw,
++    Count
++};
++
++namespace detail {
++extern std::atomic<bool> g_enabled;
++struct Record;
++} // namespace detail
++
++/** Reads `WPENGINE_TIMING`; called when a project loads */
++void configure () noexcept;
++/** True while `WPENGINE_TIMING` asked for the timers */
++[[nodiscard]] inline bool enabled () noexcept { return detail::g_enabled.load (std::memory_order_relaxed); }
++
++/** Times one phase on a thread a Collect is open on; a nested scope's time is the inner phase's alone */
++class Scope {
++public:
++    explicit Scope (Phase phase) noexcept : Scope (phase, enabled ()) {}
++    /** `on`: enabled () as the caller read it (one load for both) */
++    Scope (Phase phase, bool on) noexcept : m_phase (phase) {
++	if (on) {
++	    begin ();
++	}
++    }
++    ~Scope () {
++	if (m_record != nullptr) {
++	    end ();
++	}
++    }
++    Scope (const Scope&) = delete;
++    Scope& operator= (const Scope&) = delete;
++
++private:
++    void begin () noexcept;
++    void end () noexcept;
++
++    Phase m_phase;
++    detail::Record* m_record = nullptr;
++    Scope* m_outer = nullptr;
++    int64_t m_start = 0;
++    int64_t m_inner = 0;
++};
++
++/** A pass program's compile and link: `gl_compile_first` for a pair this record hasn't seen, else a repeat */
++class ProgramScope {
++public:
++    ProgramScope (const std::string& vertex, const std::string& fragment) noexcept :
++	ProgramScope (vertex, fragment, enabled ()) {}
++    ProgramScope (const ProgramScope&) = delete;
++    ProgramScope& operator= (const ProgramScope&) = delete;
++
++private:
++    ProgramScope (const std::string& vertex, const std::string& fragment, bool on) noexcept :
++	m_scope (on ? classify (vertex, fragment) : Phase::GlCompileFirst, on) {}
++    static Phase classify (const std::string& vertex, const std::string& fragment) noexcept;
++    Scope m_scope;
++};
++
++/**
++ * Collects the phases timed on this thread while it lives and writes them as `{"timing": name, …, total: …}` to
++ * stderr at its end; a no-op when the timers are off
++ */
++class Collect {
++public:
++    Collect (const char* name, const char* total) noexcept;
++    ~Collect ();
++    Collect (const Collect&) = delete;
++    Collect& operator= (const Collect&) = delete;
++
++private:
++    detail::Record* m_record = nullptr;
++    detail::Record* m_previous = nullptr;
++};
++} // namespace WallpaperEngine::Timing

@@ -15,7 +15,9 @@ Each apply creates the source and shows it on the output (a cut) at t0, then tim
 events the player streams: `worker.spawned`, `worker.ready` (the worker's Hello: exec, link, EGL), and
 `source.ready` (the first latched frame). The worker's log tail adds its own split: the EGL setup (`gfx: … in`),
 `lwe: loaded … in` (context + project; with `preloaded, waited`, it ran beside the EGL setup and `load` is only
-the wait for it) and `built in`, and, with a core built with phase timers, their JSON lines. A load the hang detector
+the wait for it) and `built in`, and the core's phase timers (`WPENGINE_TIMING`, fork patch 0168: its `load` and
+`first_frame` JSON lines; `b_gl_first` / `b_gl_repeat` split the driver's compiles and links into the pairs the build
+links first and the ones it links again, of `b_programs` from `b_pairs` distinct pairs). A load the hang detector
 killed counts its `restarts` instead of a split. One JSON line per apply goes to <out>/records.jsonl, a summary
 (medians per scene and mode) to stdout.
 
@@ -366,10 +368,15 @@ def phases(rec):
         out["b_shader_text"] = b["shader_text"]
         out["b_glsl"] = b["glsl"]
         out["b_gl_compile"] = b["gl_compile"]
+        # the driver's part: pairs the build links first, and the ones it links again (one program per pass)
+        out["b_gl_first"] = b["gl_compile_first"]
+        out["b_gl_repeat"] = b["gl_compile_repeat"]
+        out["b_programs"] = b["programs"]
+        out["b_pairs"] = b["pairs"]
         out["b_texture"] = b["texture"] + b["texture_finish"]
         out["b_first_draw"] = b["first_draw"]
         out["b_other"] = b["build_total"] - sum(b[k] for k in ("io", "shader_text", "glsl", "gl_compile", "texture",
-                                                               "texture_finish"))
+                                                               "texture_finish", "first_draw"))
     lo = g("lwe_load")
     if lo:
         out["l_project"] = lo["project_load"]

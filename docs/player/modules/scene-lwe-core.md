@@ -133,6 +133,13 @@ names each stand-in, and LWE's `CText: '<layer>' (<id>) font <name> -> <file>` w
   attributed to their layer/effect/shader, missing assets, script errors with their source line, unsupported
   features, and every layer's on-canvas box at frames 1 and 31. `src/player/tests/onmachine/scene_health.sh` runs
   `--lwe-smoke` over every library scene and ranks them by canvas share lost.
+- **Phase timers** (`WPENGINE_TIMING=1`, fork patch 0168): off unless set when a project loads (one relaxed atomic
+  load per timed call). On, the load and the first `wp_render_frame` each write one JSON line to stderr (the worker's
+  log tail): `{"timing":"load",…}` and `{"timing":"first_frame",…}` with `io`, `shader_text`, `glsl`, `gl_compile`
+  (`gl_compile_first` for a vertex + fragment pair the build links first, `gl_compile_repeat` for one it links
+  again), `texture`, `texture_finish`, `first_draw`, `build_total`, `programs` and `pairs`, in ms. Only the loading
+  or building thread counts, a phase inside another is subtracted from it. `src/player/tests/onmachine/scene_load.py`
+  sets it and reads them as its `b_*` / `l_*` phases.
 - **Corpus** (`src/player/tests/onmachine/scene_corpus.sh`): plays every library scene on a private headless player
   with no preview (a crash can't pass for a picture) and classifies it (`load_failed`, `renderer_failed`, `broken`,
   `timeout`, `crashed`, `blank`, `static`, `ok`) from captures at Ready +1 s, +2.3 s and +4 s (the off-grid middle

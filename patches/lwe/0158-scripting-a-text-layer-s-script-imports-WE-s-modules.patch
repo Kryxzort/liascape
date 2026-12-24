@@ -1,7 +1,7 @@
 From 41dfc241e948692e6ab1fbaa5d50adfd58dd3656 Mon Sep 17 00:00:00 2001
 From: Kryxzort <101042137+Kryxzort@users.noreply.github.com>
 Date: Thu, 24 Dec 2026 07:54:47 +0530
-Subject: [PATCH 158/167] scripting: a text layer's script imports WE's modules
+Subject: [PATCH 158/168] scripting: a text layer's script imports WE's modules
 
 A text layer's script ran as plain code inside an IIFE (createLayerScript), where an `import`
 declaration is a SyntaxError, so a text script that imports one of WE's modules (2904908532's media

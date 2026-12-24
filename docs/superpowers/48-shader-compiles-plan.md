@@ -29,16 +29,21 @@ playing one may wait long. QUESTION for the owner (the fork is theirs): a compil
 read for their formats (`TEX0FORMAT`, `CPass::shaderFormatOf`), no pixel decode or upload — would need almost no
 VRAM and could run beside anything.
 
-## 3. Phase timers (fork patch)
-
-`scene_load.py` still reads `b_glsl` / `b_gl_compile` (`phases()`) from a core "built with phase timers"; the pinned
-fork has none. A patch gated like the health report (one relaxed atomic load when off): `io`, `shader_text`, `glsl`,
-`gl_compile`, `texture`, `texture_finish`, `first_draw`, `build_total`, and the counts of programs and distinct
-pairs. It splits NVIDIA's part into first compiles and in-build repeats, which decides 4.
-
 ## 4. Fewer and parallel links in the core (fork; only for a scene applied before its prewarm)
 
-NVIDIA's part is ≥ 150 ms on two of three large scenes, the bar this plan set for doing it.
+NVIDIA's part is ≥ 150 ms on two of three large scenes, the bar this plan set for doing it. The core's phase
+timers (`WPENGINE_TIMING`, read by `scene_load.py` as `b_gl_first` / `b_gl_repeat`; `--keep-pages --cold-caches
+both,nv,lwe`, release, medians of 3, warm 9) split the driver's compiles and links into the pairs a build links first
+and the ones it links again:
+
+| scene (programs / pairs) | `cold_nv`: first / repeat | warm: first / repeat | `cold` build | warm build |
+|---|---|---|---|---|
+| 3042492564 (253 / 68) | 303 / 23 | 14 / 35 | 866 | 358 |
+| 3163060610 (162 / 48) | 269 / 53 | 17 / 64 | 688 | 297 |
+| 2388299037 (69 / 30) | 123 / 32 | 4 / 36 | 636 | 379 |
+
+So the registry alone saves the repeats (23–53 ms of a first-ever load, 35–64 ms of every warm one); only parallel
+links reach the first links' 123–303 ms.
 - **One program per distinct pair.** 3042492564 builds 253 programs from 68 distinct vertex + fragment pairs; each
   `CPass` compiles and links its own (`CPass::setupShaders`, `new CPass` in `CImage.cpp`, `CParticle.cpp`,
   `CModel.cpp`, `CLightVolumes.cpp`; `~CPass` deletes it). A per-context registry keyed by the two GLSL texts,

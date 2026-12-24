@@ -151,9 +151,10 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        new player, each scene that lands). Left: the owner's check that a scene picked from the Library now feels as
        quick as a rotation's. In the plan: (2) QUESTION for the owner: a compile-only build in the fork, no textures
        uploaded, so a prewarm needs almost no video memory and need not wait for room (it waits for the scene's need +
-       512 MiB now); (3) the phase timers back as a fork patch; (4) QUESTION for the owner: one program per distinct
-       pair and parallel links in the fork, for a scene applied before its prewarm (NVIDIA's part of a first-ever load
-       is 98–210 ms). QUESTION for the owner: the library pass stops at 100 scenes because NVIDIA's shader disk cache
+       512 MiB now); (4) QUESTION for the owner: one program per distinct pair and parallel links in the fork, for a
+       scene applied before its prewarm (NVIDIA's part of a first-ever load is 98–210 ms; with its cache empty the phase
+       timers measure 123–303 ms of first links and 23–53 ms of repeated pairs, and the repeats cost 35–64 ms of every
+       warm load too). QUESTION for the owner: the library pass stops at 100 scenes because NVIDIA's shader disk cache
        has a size cap (not measured here; ~0.6 MB a large scene) — raise the cap for the scene worker
        (`__GL_SHADER_DISK_CACHE_SIZE`) and ask for the whole library? QUESTION for the owner, the warm load's own tail
        (perf, `--prewarm` builds): PNG textures decoding in the fork's 4-thread pool (stb_image's inflate and unfilter)
