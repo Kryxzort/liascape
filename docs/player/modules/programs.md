@@ -23,7 +23,8 @@ and output removal stash the outbox instead of dropping it.
 - **Commit** at the program's own `transition.started` (B becomes current, play time 0 from that instant); a
   `handoff` commits a step whose `started` was missed. A step is planned, never pre-fetched. Another client's
   `cancelled` drops the pending step; another client's switch makes the program request nothing until it settles,
-  then either an item's path is current (reason `items`) or the program goes `idle`.
+  then either an item's path is current (reason `items`) or the program goes `idle` — never for an output whose
+  rejoin waits (`rejoin_due`), which still shows the group it left.
 - **Timer** (`mode: timer`, `interval_ms > 0`): countdown at 0 → `align: now`, mid-video. A 1-item program only
   restarts its countdown.
 - **On end** (`mode: on_end`, `interval_ms` = the minimum): max reached → `align: now`. A still or scene past its

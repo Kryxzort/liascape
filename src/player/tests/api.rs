@@ -2751,6 +2751,31 @@ fn removing_the_last_output_in_use_brings_another_into_use() {
     assert!(exists(&mut c, &sv));
 }
 
+/// The last output in use unplugged while it waits for a restored source still loading: the
+/// output brought into use waits for that picture too, never composes the source before it has
+/// one.
+#[test]
+fn the_output_brought_into_use_waits_for_a_loading_source() {
+    let Some((srv, _dir, id)) =
+        restore_scene("api-keep-one-wait", slow_scene(), json!({}), &[], |_| {})
+    else {
+        return;
+    };
+    let mut c = srv.client();
+    c.ok("set", json!({"path": "out:VIRTUAL-2.enabled", "value": false}));
+    not_ready_yet(&c.ok("state", json!({})), &id);
+    c.ok("headless.remove_output", json!({"name": "VIRTUAL-1"}));
+    std::thread::sleep(Duration::from_millis(200));
+    let st = c.ok("state", json!({}));
+    not_ready_yet(&st, &id);
+    assert_eq!(get(&mut c, "out:VIRTUAL-2.enabled")["result"]["value"], true);
+    assert_ne!(content(&mut c, "VIRTUAL-2"), id, "the source before its picture: {st}");
+    assert_eq!(state_output(&st, "VIRTUAL-2")["pending"], json!(id), "it waits: {st}");
+    wait_for(Duration::from_secs(20), "it shows it", || {
+        (content(&mut c, "VIRTUAL-2") == id).then_some(())
+    });
+}
+
 /// What only a disabled output showed is ramped out and destroyed, never cut audible.
 #[test]
 fn disabling_an_output_retires_what_only_it_showed() {

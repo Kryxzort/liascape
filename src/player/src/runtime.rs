@@ -832,8 +832,10 @@ pub struct Runtime {
     /// Connector → the picture its layer keeps showing while it waits (`show_when_ready` on a
     /// layer that shows something: a regroup onto a peer whose source is still loading).
     pending_behind: BTreeMap<String, String>,
-    /// Outputs whose rejoin waits for their program's switch to settle (`retry_rejoins`).
-    rejoin_due: BTreeSet<String>,
+    /// Outputs whose rejoin waits for their program's switch to settle (`retry_rejoins`), each
+    /// with what its layer showed then: an output moved in from another group still shows that
+    /// group's picture, which no switch of its new group replaced.
+    rejoin_due: BTreeMap<String, String>,
     /// When each `pending_show` entry started waiting (moved on while a hold keeps sources
     /// from loading): past `pending_timeout` it is given up.
     pending_since: BTreeMap<String, Instant>,
@@ -2586,6 +2588,18 @@ impl Runtime {
         };
         let active: Vec<CorrId> = self.tr.status().into_iter().map(|s| s.corr).collect();
         let held = self.player_paused() || self.held();
+        // the aliases with an output whose rejoin waits (`rejoin_due`): what it shows is the
+        // group it left, not another client's switch
+        let rejoining: BTreeSet<String> = self
+            .programs
+            .aliases()
+            .into_iter()
+            .filter(|a| {
+                self.graph.resolve(a).iter().any(|o| {
+                    o.strip_prefix("out:").is_some_and(|c| self.rejoin_due.contains_key(c))
+                })
+            })
+            .collect();
         let cat = &self.cat;
         let acts = self.programs.tick(
             &mut self.graph,
@@ -2595,6 +2609,7 @@ impl Runtime {
             &set_state,
             &active,
             held,
+            &rejoining,
             &|id| cat.defaults(id),
         );
         self.run_program_actions(acts);
@@ -4216,7 +4231,8 @@ impl Runtime {
         }
         if acts.is_empty() {
             if aliases.iter().any(|a| self.programs.busy_on(a)) {
-                self.rejoin_due.insert(conn.to_string());
+                let shown = self.str_prop(&format!("lay:{conn}:main"), "content");
+                self.rejoin_due.insert(conn.to_string(), shown);
             }
             return false;
         }
@@ -4225,14 +4241,15 @@ impl Runtime {
     }
 
     /// The rejoins a busy program put off ([`Runtime::rejoin_group`]): once the output still
-    /// shows nothing and waits for nothing, try again; one that shows something by then (the
-    /// switch reached it) needs none.
+    /// shows what it showed then (nothing, or the picture of the group it left) and waits for
+    /// nothing, try again; one whose picture changed by then (the switch reached it) needs none.
+    /// Guard: `tests/program.rs::an_output_joining_a_busy_group_gets_its_program_item`.
     fn retry_rejoins(&mut self) {
-        for conn in std::mem::take(&mut self.rejoin_due) {
+        for (conn, then) in std::mem::take(&mut self.rejoin_due) {
             let shown = self.str_prop(&format!("lay:{conn}:main"), "content");
             if self.graph.kind_of(&format!("out:{conn}")) == Some(NodeKind::Output)
                 && self.in_use(&conn)
-                && shown.is_empty()
+                && shown == then
                 && self.pending_on(&conn).is_none()
             {
                 self.rejoin_group(&conn);
@@ -4604,8 +4621,9 @@ impl Runtime {
 
     /// At least one output stays in use: the last one in use went while others stay out of use,
     /// so the first of them comes into use and shows `shown` (what the gone one showed: the
-    /// same source moves over, nothing new starts). Guard:
-    /// `tests/api.rs::removing_the_last_output_in_use_brings_another_into_use`.
+    /// same source moves over, nothing new starts). Guards:
+    /// `tests/api.rs::removing_the_last_output_in_use_brings_another_into_use`,
+    /// `the_output_brought_into_use_waits_for_a_loading_source`.
     fn keep_one_in_use(&mut self, shown: Option<String>) {
         let mut outs = self.graph.ids_of(NodeKind::Output);
         if outs.is_empty() || outs.iter().any(|o| self.bool_prop(o, "enabled")) {
@@ -4617,13 +4635,12 @@ impl Runtime {
         let _ = self.graph.set(&p(&format!("{id}.enabled")), PropValue::Bool(true));
         self.backend.set_shown(&self.gfx, &conn, true);
         self.redraw.mark(&conn);
+        // a source still loading (a restored one the gone output waited for) is waited for here
+        // too: a ready one moves over at once
         if let Some(src) = &shown
             && self.graph.kind_of(src) == Some(NodeKind::Source)
         {
-            let _ = self.graph.set(
-                &p(&format!("lay:{conn}:main.content")),
-                PropValue::Str(src.clone()),
-            );
+            self.show_when_ready(&conn, src);
         }
         log::event(
             "output",
@@ -6890,7 +6907,7 @@ pub fn serve(opts: ServeOpts) -> Result<(), ServeError> {
         fade_in: BTreeMap::new(),
         pending_show: BTreeMap::new(),
         pending_behind: BTreeMap::new(),
-        rejoin_due: BTreeSet::new(),
+        rejoin_due: BTreeMap::new(),
         pending_since: BTreeMap::new(),
         player_paused: false,
         user_paused: false,

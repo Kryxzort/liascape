@@ -954,6 +954,7 @@ impl Prog {
         state: SetState,
         foreign_busy: bool,
         held: bool,
+        rejoining: bool,
         defaults_of: &dyn Fn(&str) -> Option<Map<String, Value>>,
     ) -> Vec<ProgramAction> {
         let mut acts = Vec::new();
@@ -1053,9 +1054,12 @@ impl Prog {
             }
         }
 
-        // 3. what the outputs show: another client's switch took over
+        // 3. what the outputs show: another client's switch took over — never an output that
+        // joined the set still showing the group it left, while its rejoin waits
+        // (`Runtime::rejoin_group`)
         if broke.is_none()
             && !parked
+            && !rejoining
             && self.pending.is_none()
             && self.running.is_none()
             && let (Some(cur), Some(shown)) = (self.cur_src.clone(), self.shown(g))
@@ -2115,6 +2119,7 @@ impl Programs {
         set_state: &dyn Fn(&ProgCfg, Option<&str>) -> SetState,
         active: &[CorrId],
         held: bool,
+        rejoining: &BTreeSet<String>,
         defaults_of: &dyn Fn(&str) -> Option<Map<String, Value>>,
     ) -> Vec<ProgramAction> {
         self.issued.retain(|c| active.contains(c));
@@ -2131,6 +2136,7 @@ impl Programs {
                 state,
                 foreign_busy,
                 held,
+                rejoining.contains(&p.cfg.outputs),
                 defaults_of,
             ));
         }

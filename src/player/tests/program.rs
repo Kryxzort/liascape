@@ -3823,6 +3823,34 @@ fn an_output_back_before_a_pending_switch_settles_rejoins() {
     assert_eq!(layer(&mut c, "VIRTUAL-2"), b, "{:?}", currents_of(&c, "prog:s1"));
 }
 
+/// An output moved into a group whose program still has a switch on its way gets that
+/// program's item once the switch settles, never keeps the picture of the group it left.
+#[test]
+fn an_output_joining_a_busy_group_gets_its_program_item() {
+    let Some(srv) = Serve::start() else { return };
+    let mut c = srv.client();
+    two_programs(
+        &mut c,
+        "jb",
+        json!({"mode": "timer", "interval_ms": 60_000}),
+        json!({"mode": "timer", "interval_ms": 60_000, "transition": fade(800)}),
+    );
+    step_until(&mut c, 20, 4000, "both play", n_currents(2));
+    step_for(&mut c, 20, 100);
+    c.ok("program.next", json!({"id": "prog:s1"}));
+    c.ok("headless.remove_output", json!({"name": "VIRTUAL-2"}));
+    let was = layer(&mut c, "VIRTUAL-1");
+    group(&mut c, "VIRTUAL-1", "s1");
+    step_for(&mut c, 20, 3000);
+    let b = currents_of(&c, "prog:s1").last().unwrap()["source"].clone();
+    assert_eq!(
+        layer(&mut c, "VIRTUAL-1"),
+        b,
+        "VIRTUAL-1 kept All's {was}: {:?}",
+        currents_of(&c, "prog:s1")
+    );
+}
+
 /// While its set is empty a program's failure ladder holds too: no retry switches onto no
 /// output (each would fail and mark another item).
 #[test]
