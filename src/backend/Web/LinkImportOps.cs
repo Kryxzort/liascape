@@ -53,7 +53,7 @@ public static class LinkImportOps
         try
         {
             if (plan.Result != null)
-                try { return await ServerHost.DownloadResultAsync(plan.SourceIndex, plan.Result, apply: false, oneOff: false, ct); }
+                try { return await ServerHost.DownloadResultAsync(plan.SourceIndex, plan.Result, apply: false, screen: null, oneOff: false, ct); }
                 // the page is there but holds no wallpaper (a site's other page, or its markup changed)
                 catch (InvalidDataException) when (plan.Target.Kind == LinkImport.Kind.Site) { return Refused($"No wallpaper was found on that {shown.Source} page."); }
                 catch (HttpRequestException e) when (plan.Target.Kind == LinkImport.Kind.Site && !ct.IsCancellationRequested)

@@ -40,35 +40,7 @@ const sleep = rec.fn("sleep", (ms) => new Promise((r) => setTimeout(r, ms)), (ms
 app.setPath("userData", path.join(OUT, "electron-user-data"));
 
 // ---------------------------------------------------------------- player socket (requests + events)
-function ctlClient() {
-  let sock = null, buf = "", id = 0;
-  const pend = new Map();
-  const connect = () => new Promise((res, rej) => {
-    const s = net.createConnection(E.LIASCAPE_PLAYER_SOCKET, () => { sock = s; res(); });
-    s.setEncoding("utf8");
-    s.on("error", (e) => { if (!sock) rej(e); });
-    s.on("close", () => { if (sock === s) sock = null; for (const p of pend.values()) p.rej(new Error("ctl closed")); pend.clear(); });
-    s.on("data", (d) => {
-      buf += d; let i;
-      while ((i = buf.indexOf("\n")) >= 0) {
-        const line = buf.slice(0, i); buf = buf.slice(i + 1);
-        let m; try { m = JSON.parse(line); } catch { continue; }
-        const p = m.id != null && pend.get(m.id);
-        if (p) { pend.delete(m.id); m.ok ? p.res(m.result) : p.rej(Object.assign(new Error(m.error?.message), m.error)); }
-      }
-    });
-  });
-  const call = async (cmd, args = {}, timeout = 4000) => {
-    if (!sock) await connect();
-    return new Promise((res, rej) => {
-      const i = ++id;
-      const t = setTimeout(() => { pend.delete(i); rej(new Error(`ctl ${cmd} timed out`)); }, timeout);
-      pend.set(i, { res: (v) => { clearTimeout(t); res(v); }, rej: (e) => { clearTimeout(t); rej(e); } });
-      sock.write(JSON.stringify({ id: i, cmd, args }) + "\n");
-    });
-  };
-  return { call };
-}
+const { ctlClient } = require("./player-ctl");
 const ctl = ctlClient();
 rec.wrap(ctl, "call", "ctl", (cmd, args) => `${cmd} ${args === undefined ? "" : JSON.stringify(args).slice(0, 120)}`);
 const events = [];
@@ -217,7 +189,7 @@ const httpLog = [], httpDone = new Set();
 const js = (code) => win.webContents.executeJavaScript(code);
 const PAGE = `window.__mx = {
   sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
-  // the top bar's Stop
+  // the top bar's Stop: "Stop all" with more than one screen (this stack has two)
   stopBtn() { return document.querySelector(".topbar [aria-label^=Stop]"); },
   byText(sel, text) { return [...document.querySelectorAll(sel)].find((e) => e.textContent.trim() === text); },
   click(el, what) { if (!el) throw new Error("not found: " + what); el.click(); },

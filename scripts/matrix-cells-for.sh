@@ -96,6 +96,9 @@ for f in $FILES; do
     # a sidebar notice's glide in and out: a preset's, a failure's
     app/ui/src/hooks/useNoteGlide.ts)
       echo "  $f → nothing in the matrix (--probe probe-sidebar.js lib:preset:needsBase; --probe probe-libops.js notice:browseFail)" >&2; runs probe-sidebar.js 'lib:preset:needsBase'; runs probe-libops.js 'notice:browseFail' ;;
+    # the top bar's screen carousel and the store's screen selection
+    app/ui/src/components/ScreenCarousel.tsx)
+      echo "  $f → nothing in the matrix (--probe probe-screens.js)" >&2; runs probe-screens.js ;;
     # the top bar's search field and the widths its controls fold at: the matrix's Browse cells type into the search
     app/ui/src/components/TopbarSearch.tsx|app/ui/src/hooks/useTopbarCompact.ts)
       add "browse:" "$f (+ LIASCAPE_MATRIX_SCREEN=2560x1440 … --probe probe-filters.js search: split:; --probe probe-layout.js resize:)"; runs probe-filters.js 'search:open|search:keep|search:escape|search:off|search:look|search:fold:800|search:fold:1100'; runs probe-layout.js 'resize:library:800x600|resize:library:1400x900' ;;
@@ -131,6 +134,8 @@ for f in $FILES; do
     src/backend/Helpers/AudioMonitor.cs) add "$AUTOMUTE" "$f" ;;
     # the "Only mute for media players" cells and the fake MPRIS player they use
     app/shell/matrix-mpris-cells.js|app/shell/fake-mpris.js) add "autoMute:mpris:" "$f" ;;
+    # the probes' client of the player's socket: probe-screens.js's, and the matrix driver's own (every cell reads through it)
+    app/shell/player-ctl.js) add "stopButton\$" "$f (+ --probe probe-screens.js)"; runs probe-screens.js ;;
     # the shuffle + advance-on-end cell and the short clips it plays
     app/shell/matrix-order-cells.js) add "shuffle:advanceOnEnd" "$f" ;;
     # Settings → Reset all settings on a playing video

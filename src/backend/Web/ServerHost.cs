@@ -188,9 +188,12 @@ public static class ServerHost
     private static bool SameMonitors(IReadOnlyList<SceneMonitor> a, IReadOnlyList<SceneMonitor> b) =>
         a.Count == b.Count && a.Zip(b).All(p => p.First.Name == p.Second.Name && p.First.Fps == p.Second.Fps);
 
+    // a request's `screen`: a screen's id, or "all" / absent
+    private static string ApplyTarget(string? screen) => string.IsNullOrEmpty(screen) ? "all" : screen;
+
     // One Browse result into the library by its source's own download path: /download, and an import from a link once the
     // link names its source and item (Web/LinkImportOps.cs), so neither has a download of its own.
-    internal static async Task<IResult> DownloadResultAsync(int source, WallpaperResult result, bool apply, bool oneOff, CancellationToken ct)
+    internal static async Task<IResult> DownloadResultAsync(int source, WallpaperResult result, bool apply, string? screen, bool oneOff, CancellationToken ct)
     {
         if (BrowseSources.At(source) is not { } src) return Results.BadRequest("bad source");
         // a Workshop item the download mode can't fetch now (WorkshopDownloader.Blocked; a one-off's route): 400 {error}
@@ -224,10 +227,11 @@ public static class ServerHost
                 return Results.Json(o);
             }
             if (PlayerHelper.UnplayableReason(item.VideoPath) is string why) return NotApplied(why);
-            // the apply's own refusal (scenes off or unplayable here, no player binary): the same answer
-            try { PlayerHelper.Apply(item.VideoPath); }
+            // as /apply plays it, on the screen named when the download was asked for. Its refusal (scenes off or unplayable
+            // here, no player binary; that screen unplugged, left unused or without scenes by now) is the same answer: nothing
+            // plays, on no other screen either. Guard: probe-screens screens:apply:download, screens:apply:refused
+            try { if (ScreenOps.ApplyOn(ApplyTarget(screen), item.VideoPath) is string refusedHere) return NotApplied(refusedHere); }
             catch (InvalidOperationException e) { return NotApplied(e.Message); }
-            SettingsService.Update(x => x.LastSession = new LastSession { Paths = new List<string> { item.VideoPath } });
         }
         return Results.Json(item);
     }
@@ -840,7 +844,7 @@ public static class ServerHost
             ? Results.Json(new { seconds = AppOps.GetDurationSeconds(path) }) : Results.Json(new { error = "not a library path" }, statusCode: 403));
 
         // ---- download (web sources) --------------------------------------------------------
-        app.MapPost("/download", (DownloadReq r, HttpContext ctx) => DownloadResultAsync(r.Source, r.Result, r.Apply, r.OneOff, ctx.RequestAborted));
+        app.MapPost("/download", (DownloadReq r, HttpContext ctx) => DownloadResultAsync(r.Source, r.Result, r.Apply, r.Screen, r.OneOff, ctx.RequestAborted));
         // an import from a link (Import → "Import from a link…", a link pasted on the Library): what it names, then that item
         // downloaded by its own source's path (Web/LinkImportOps.cs). Guard: scripts/test-item-actions.sh § link
         app.MapPost("/library/link", async (LinkReq r, HttpContext ctx) => await LinkImportOps.ResolveAsync(r.Url, ctx.RequestAborted));
@@ -1030,7 +1034,7 @@ public static class ServerHost
         // API: `screen` = a screen's id (it gets the wallpaper as its own) or "all"/absent (every screen follows All again)
         app.MapPost("/apply", (ApplyReq r) =>
         {
-            if (ScreenOps.ApplyOn(string.IsNullOrEmpty(r.Screen) ? "all" : r.Screen, r.Path) is string refused)
+            if (ScreenOps.ApplyOn(ApplyTarget(r.Screen), r.Path) is string refused)
                 return Results.Conflict(new { error = refused });
             return Results.Ok();
         });
@@ -1369,7 +1373,7 @@ public static class ServerHost
     }
     [ApiShape] public record CodeReq(string? Code);
     // OneOff: a Workshop item's "Download without subscribing" (AppOps.DownloadAsync)
-    [ApiShape] public record DownloadReq(int Source, WallpaperResult Result, bool Apply, bool OneOff = false);
+    [ApiShape] public record DownloadReq(int Source, WallpaperResult Result, bool Apply, bool OneOff = false, string? Screen = null);
     [ApiShape] public record SavePlaylistReq(string Name, CustomPlaylist Playlist);
     [ApiShape] public record NameReq(string Name);
     // `screen`: a playback command on one screen (`--screen`); absent = the keybind reach

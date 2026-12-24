@@ -22,7 +22,9 @@ public static class EventBus
 
     public static void Broadcast(string type, object? payload = null)
     {
-        var json = JsonSerializer.Serialize(new { type, payload });
+        // camelCase, as the same type in an HTTP answer: a page drops an event whose fields it can't find.
+        // Guard: probe-screens screens:car:single
+        var json = JsonSerializer.Serialize(new { type, payload }, JsonSerializerOptions.Web);
         Tap?.Invoke(type, json);
         var bytes = Encoding.UTF8.GetBytes(json);
         foreach (var (id, c) in _clients)

@@ -2,14 +2,14 @@ import { useEffect, useState } from "react";
 import { AlertTriangle } from "lucide-react";
 import { EaseNumber } from "./EaseNumber";
 import { useStore } from "../store";
-import { BUTTONS_NARROW, useNarrow } from "../hooks/useTopbarCompact";
+import { STATUS_NARROW, useNarrow } from "../hooks/useTopbarCompact";
 import { FADE_EXIT_MS, useMotion } from "./motion";
 import { isSingle, opLabel, opsWords, useShownOps } from "./libraryOps";
 
 // The Library's status line, in the playlist bar's head between its buttons and Play (the bar stays up while folded, so the
 // line does too; other tabs say what they have to say beside its control: Notice.tsx). A message (setStatus: "Applied: …", an
 // error, a step to take) shows over everything for its life. Else, while the library's background work runs: "Making Low
-// previews 4 / 6 · +1 more" — the operation that started first; narrow, below BUTTONS_NARROW, the count alone, "4 / 6 +1". One
+// previews 4 / 6 · +1 more" — the operation that started first; narrow, below STATUS_NARROW, the count alone, "4 / 6 +1". One
 // item's work long enough to show (libraryOps.ts isSingle) is its words alone, "Unsubscribing…", narrow too. With the
 // now-playing line to tell too, the words are a toggle between the two (two dots under them say which; the choice lasts while
 // the work runs, then the now-playing line comes back). Else the now-playing line, else the Library's muted hint.
@@ -64,7 +64,7 @@ export function BarStatus() {
   const status = useStore((s) => s.status);
   const isPlayingLine = useStore((s) => s.statusPlaying);
   const ops = useShownOps();
-  const narrow = useNarrow(BUTTONS_NARROW);
+  const narrow = useNarrow(STATUS_NARROW);
   const motion = useMotion();
   const op = ops[0];
   const message: Line | null = status && !isPlayingLine ? { kind: "status", key: `s:${status}`, text: status } : null;

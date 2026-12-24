@@ -336,6 +336,9 @@ app.whenReady().then(async () => {
     await act("card-download", async () => { await closeSide(); await browse();
       const t = await centre(`document.querySelector(".scroll:not(.lib-scroll) .card:not(.skel-card) .thumb-wrap")`); await mv(t.x - 10, t.y - 10, 300); },
       `document.querySelector(".scroll:not(.lib-scroll) .card:not(.skel-card) .dl-btn")`, ":scope .dl-glyph .dl-arrow", { stay: true });
+    // the screen carousel's arrows (this stack has two screens) nudge the way they step
+    await act("car-prev", lib, `document.querySelector(".screen-car-arrow[aria-label='Previous screen']")`, null);
+    await act("car-next", lib, `document.querySelector(".screen-car-arrow[aria-label='Next screen']")`, null);
     // a card whose subscribe failed (WS subscribe-progress): its Retry turns once
     await act("retry", async () => { await closeSide(); await browse();
       await js(`window.__fakeWs("subscribe-progress", { id: "940000", value: 0, status: "", done: true, error: "Steam said no" }); true`); await sleep(500); },

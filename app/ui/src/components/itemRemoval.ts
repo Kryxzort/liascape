@@ -19,7 +19,7 @@ export function useRemoval(clearSel: () => void) {
   const deleteFromSource = useStore((s) => s.deleteFromSource);
   const trashItems = useStore((s) => s.trashItems);
   const unsubscribeKeep = useStore((s) => s.unsubscribeKeepWorkshop);
-  const setStatus = useStore((s) => s.setStatus);
+  const tell = useStore((s) => s.tell);
   const unsubs = (i: LibraryItem) => autoImport && !!i.workshopId && !!i.subscribed;
   const lib = () => useStore.getState().libraryItems;
 
@@ -35,7 +35,7 @@ export function useRemoval(clearSel: () => void) {
     const deleted = plain.length ? trashItems(plain) : Promise.resolve();
     if (ws.length && unsubOff) {
       const name = (l: LibraryItem[], other: string) => (l.length === 1 ? l[0].title : `${other}${l.length} wallpapers`);
-      deleted.then(() => setStatus(plain.length ? `Deleted ${name(plain, "")}. ${unsubOff} ${name(ws, "the other ")}` : unsubOff, true, true));
+      deleted.then(() => tell(plain.length ? `Deleted ${name(plain, "")}. ${unsubOff} ${name(ws, "the other ")}` : unsubOff));
     }
     clearSel();
   };
@@ -53,9 +53,10 @@ export function useRemoval(clearSel: () => void) {
     const ws = [...new Map(list.filter(unsubs).map((i) => [i.workshopId!, i])).values()];
     if (!ws.length || unsubOff) return;
     clearSel();
-    setStatus(`Copying ${ws.length === 1 ? ws[0].title : `${ws.length} wallpapers`} into your library…`, false);
+    const copying = `Copying ${ws.length === 1 ? ws[0].title : `${ws.length} wallpapers`} into your library…`;
+    useStore.getState().setStatus(copying, false); useStore.getState().notify("screens", copying, 0); // until its result replaces both
     for (const i of ws) await unsubscribeKeep(i.workshopId!, i.title);
-    if (ws.length > 1) setStatus(`Unsubscribing from ${ws.length} wallpapers. They stay in your library.`);
+    if (ws.length > 1) tell(`Unsubscribing from ${ws.length} wallpapers. They stay in your library.`, { error: false });
   };
   return { autoImport, unsubOff, unsubs, doTrash, doDeleteSource, doKeep };
 }

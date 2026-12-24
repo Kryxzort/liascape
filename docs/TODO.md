@@ -305,11 +305,13 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        {screen}`, most recent wins) or plays a playlist on one (`prog:<id>`, its own bar), each screen's volume,
        mute, speed, frame-rate cap, fit and "Allow scenes" live, the sound rule ("First screen" / "All screens") and
        "Scene frame rate" (`sceneFps`), `--screen` and the keybind reach (guards: the adapter IT's screens
-       sections, `LIASCAPE_IT_ONLY=screens`; player-selftest; `test-settings-merge.sh` § sceneFps). Left: the
-       plan's UI Tasks 11–13
-       (the top-bar screen carousel, the playlist bar and now playing per screen, the
-       per-screen popover and arrangement; Settings' per-monitor scene fps rows give way to "Scene frame rate": until
-       then a `SceneMonitors` entry still sets its output's over it), later a sound priority list. Design:
+       sections, `LIASCAPE_IT_ONLY=screens`; player-selftest; `test-settings-merge.sh` § sceneFps); the top bar's screen
+       carousel picks the screen a Library click or Browse's download applies to and whose wallpaper is marked
+       playing (guard: probe-screens).
+       Left: the plan's UI Tasks 12–13 (the playlist bar and now playing per screen: Play, the bar's list and the
+       now-playing line are still All's; the per-screen popover behind the carousel's chip, whose click does nothing
+       yet, and the arrangement; Settings' per-monitor scene fps rows give way to "Scene frame rate": until then a
+       `SceneMonitors` entry still sets its output's over it); later a sound priority list. Design:
        `docs/superpowers/specs/2026-11-17-multi-monitor-design.md`; plan:
        `docs/superpowers/plans/2026-11-17-multi-monitor-v1.md`. Once outputs differ, a looping A shared on `align:end`
        must re-anchor its cached boundary (`target_end`) after a speed change at the next wrap. The quick switcher's

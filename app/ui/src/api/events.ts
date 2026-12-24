@@ -1,8 +1,11 @@
 import { useEffect } from "react";
-import { API, withToken, type LibraryItem, type LibraryOp, type SteamTodo, type HiddenState } from "./client";
+import { API, withToken, type LibraryItem, type LibraryOp, type SteamTodo, type HiddenState, type ScreensView } from "./client";
 
 export type LiascapeEvent =
-  | { type: "wallpaper-changed"; payload: { path: string | null } }
+  // `screen`: "all" (All's followers) or the screen with its own wallpaper; none = every screen (a stop)
+  | { type: "wallpaper-changed"; payload: { path: string | null; screen?: string } }
+  // API: every screen and the rules on All, again (LiascapePlayerScreens.Announce), whenever any of it changed
+  | { type: "screens-changed"; payload: ScreensView }
   | { type: "settings-changed"; payload: Record<string, unknown> }
   | { type: "scene-crashed"; payload: { path: string } }
   | { type: "scene-vram-stopped"; payload: { path: string; usedMib: number; limitMib: number; message: string } }

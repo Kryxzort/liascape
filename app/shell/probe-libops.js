@@ -45,6 +45,10 @@
 //   notice:failOff   motion off: that card's failure fades in and out in place
 //   notice:browseGrid  a Browse search that fails says why in the grid, "Try again" asks it again and its cards come
 //   notice:browseMore  a next page that fails says so on a strip over the shown cards, which stay; "Try again" asks that page
+//   notice:everyTab  what plays stopped (a scene the VRAM guard stops, scenes blocked, the low-VRAM hold), a refused drop and the
+//                    loop toggle: on Settings and Browse a notice under the screen carousel's place, inside the window at 1400 and
+//                    761 px, moving nothing, with no carousel yet too; on the Library its line alone. A failed download is said on
+//                    Settings, on Browse by its card alone. libops-everytab-*.png
 //   notice:undo      an Undo the backend refuses says why under the button on Browse, inside the window, moving nothing
 //   bar:status:room  the playlist bar's other controls and height stay put whatever the Library's line says
 //   libops:backfill  the previews made ahead of their cards (Web/PreviewBackfill.cs): six videos imported at once below the fold
@@ -93,6 +97,9 @@ let win;
 const rec = require("./failure-recorder").create({ out: process.env.LIASCAPE_OUT });
 const js = (code) => win.webContents.executeJavaScript(`(async () => { ${code} })()`);
 const shot = async (name) => fs.writeFileSync(path.join(OUT, `libops-${name}.png`), (await win.webContents.capturePage({ x: 0, y: 0, width: 1400, height: 180 })).toPNG());
+// the playlist bar's head (the Library's line is in it)
+const shotHead = async (name) => { const b = await js(`const r = document.querySelector(".playlist-bar-head").getBoundingClientRect(); return { x: 0, y: Math.max(0, Math.floor(r.top) - 6), width: innerWidth, height: Math.ceil(r.height) + 12 }`);
+  fs.writeFileSync(path.join(OUT, `libops-${name}.png`), (await win.webContents.capturePage(b)).toPNG()); };
 const J = JSON.stringify;
 
 // three library videos with their full clips at `q`, as on a user's machine before a quality change
@@ -130,8 +137,8 @@ const opsIdle = () => {
 // would wipe the fake ones. The page itself starts real ones whenever its cards ask for clips at a box and quality not made
 // yet (after a cell that changed the window, the card size or the quality: libops:backfill, then libops:toggle), and
 // opsIdle can't see those before the page is open.
-const loadLibrary = async (debug = false) => {
-  await win.loadURL(withToken(U + "/") + (debug ? "&debug&fakeOpsOnly" : ""));
+const loadLibrary = async (debug = false, query = "") => {
+  await win.loadURL(withToken(U + "/") + (debug ? "&debug&fakeOpsOnly" : "") + query);
   for (let i = 0; i < 100 && !(await js(`return !!document.querySelector(".tab")`)); i++) await sleep(100);
   await js(`[...document.querySelectorAll(".tab")].find((t) => t.textContent.trim() === "Library")?.click(); return true`);
   await sleep(800);
@@ -142,12 +149,17 @@ const loadLibrary = async (debug = false) => {
 const FAKE_OPS_ONLY = `(() => {
   if (!new URLSearchParams(location.search).has("fakeOpsOnly")) return;
   const f = window.fetch.bind(window);
-  window.fetch = (u, o = {}) => String(u).split("?")[0].endsWith("/library/ops") && (o.method || "GET").toUpperCase() === "GET"
+  const noScreens = new URLSearchParams(location.search).has("noScreens"), socks = new Set();
+  // an event as the backend would send it, into the page's own socket (notice:everyTab)
+  window.__say = (type, payload) => { for (const h of socks) h({ data: JSON.stringify({ type, payload }) }); return socks.size; };
+  window.fetch = (u, o = {}) => noScreens && String(u).split("?")[0].endsWith("/screens") ? new Promise(() => {})
+    : String(u).split("?")[0].endsWith("/library/ops") && (o.method || "GET").toUpperCase() === "GET"
     ? Promise.resolve(new Response(JSON.stringify({ ops: [] }), { headers: { "Content-Type": "application/json" } })) : f(u, o);
   const W = window.WebSocket;
   window.WebSocket = class extends W {
     set onmessage(f) {
-      super.onmessage = f && ((m) => { try { if (JSON.parse(m.data).type === "library-ops") return; } catch { /* not JSON */ } return f.call(this, m); });
+      socks.clear(); if (f) socks.add((m) => f.call(this, m));
+      super.onmessage = f && ((m) => { try { const t = JSON.parse(m.data).type; if (t === "library-ops" || (noScreens && t === "screens-changed")) return; } catch { /* not JSON */ } return f.call(this, m); });
     }
     get onmessage() { return super.onmessage; }
   };
@@ -450,19 +462,31 @@ app.whenReady().then(async () => {
       if (r.kind !== "op" || r.text !== "Making Low previews1 / 6") v.push(`an operation running: the slot reads ${r.kind} "${r.text}"`);
       if (r.toggle) v.push("nothing playing (one thing to tell), yet the words are a toggle");
       if (J(r.right) !== right0) v.push(`the words came and the bar head's other controls moved: ${right0} → ${J(r.right)}`);
-      await shot("status-op");
+      await shotHead("status-op");
       v.push(...await xfade("a status message", "op", "status", () => dbg(`status("Applied: probe wallpaper")`)));
       r = await slot();
       if (r.kind !== "status" || r.text !== "Applied: probe wallpaper") v.push(`a message over the operation: the slot reads ${r.kind} "${r.text}"`);
       if (J(r.right) !== right0) v.push(`the message moved the bar head's other controls: ${J(r.right)}`);
-      await shot("status-message");
+      await shotHead("status-message");
       v.push(...await xfade("the message cleared", "status", "op", () => dbg(`status("")`)));
+      // the change held half-way, motion on and off, for the eye
+      for (const m of ["on", "off"]) {
+        await js(`document.documentElement.classList.toggle("no-motion", ${m === "off"}); return true`);
+        await dbg(`status("Half-way: a message, motion ${m}")`);
+        const held = await waitFor(() => js(`const a = [...document.querySelectorAll(".playlist-bar-head .st-layer")].flatMap((e) => e.getAnimations()); if (a.length < 2) return 0;
+          for (const x of a) { x.pause(); x.currentTime = x.effect.getComputedTiming().duration / 2; } return a.length`), 1000, 5);
+        if (!held) v.push(`motion ${m}: no two layers fading at once — the half-way picture proved nothing`);
+        await sleep(80); await shotHead(`status-fade-${m}`);
+        await js(`for (const e of document.querySelectorAll(".playlist-bar-head .st-layer")) for (const a of e.getAnimations()) a.play(); return true`);
+        await sleep(400); await dbg(`status("")`); await sleep(400);
+      }
+      await js(`document.documentElement.classList.remove("no-motion"); return true`);
       r = await slot();
       if (r.kind !== "op") v.push(`the message cleared: the slot reads ${r.kind} "${r.text}" (want the operation again)`);
       win.setContentSize(900, 900); await sleep(600);
       r = await slot();
       if (r.text !== "1 / 6" || !/Making Low previews: 1 of 6/.test(r.title ?? "")) v.push(`900 px: the slot reads "${r.text}", tooltip "${r.title}" (want "1 / 6", the full wording in the tooltip)`);
-      await shot("status-narrow");
+      await shotHead("status-narrow");
       win.setContentSize(1400, 900); await sleep(600);
       // Settings has no status line: the words sit beside the row that started the work ("Video preview quality")
       await tabTo("Settings");
@@ -893,6 +917,9 @@ app.whenReady().then(async () => {
     // other tab's words beside their control (components/Notice.tsx)
     const NOTE = (slot) => `const n = document.querySelector(${J(`[data-notice="${slot}"]`)}); if (!n || !n.getClientRects().length) return null;
       return { text: n.textContent, row: n.closest(".srow")?.querySelector(".slabel-row")?.firstChild?.textContent ?? null, filter: getComputedStyle(n).filter };`;
+    // is a notice hanging under the top bar on top of what it hangs over (the filter column too): hit-tested at both its ends
+    const ONTOP = `((n) => { const r = n.getBoundingClientRect(), pe = n.style.pointerEvents; n.style.pointerEvents = "auto";
+      const on = [r.left + 6, r.right - 6].every((x) => document.elementFromPoint(x, r.top + r.height / 2) === n); n.style.pointerEvents = pe; return on; })`;
     // each row's top by its name, and what moved between two reads; `settled`: a read once the page stands still (its pictures and sizes in)
     const rowTops = () => js(`return [...document.querySelectorAll(".settings .srow")].filter((e) => e.getClientRects().length).map((e) => { const r = e.getBoundingClientRect();
       return [e.querySelector(".slabel-row")?.firstChild?.textContent ?? e.textContent.slice(0, 24), Math.round(r.top * 2) / 2, Math.round(r.height * 2) / 2]; })`);
@@ -1116,6 +1143,66 @@ app.whenReady().then(async () => {
       return v;
     });
 
+    await cell("notice:everyTab — what stopped the wallpaper, a refused drop and the loop toggle show under the carousel on Settings and Browse, moving nothing; the Library's line alone says it there", async () => {
+      const v = [], lib = (await http("GET", "/library")).json ?? [], one = lib.find((i) => i.title === "k1");
+      const say = (type, payload) => js(`return window.__say(${J(type)}, ${J(payload)})`);
+      const SAYS = [
+        ["the VRAM guard's stop", () => say("scene-vram-stopped", { path: one.videoPath, message: "it needed more video memory than was free" }), `Stopped k1: it needed more video memory than was free`, true],
+        ["scenes blocked", () => say("scenes-blocked", { reason: "The scene renderer is missing" }), "Scenes can't play: the scene renderer is missing", true, () => say("scenes-blocked", { reason: null })],
+        ["the low-VRAM hold", () => say("vram-hold", { message: "Low VRAM: the wallpapers are held until 768 MB are free" }), "Low VRAM: the wallpapers are held until 768 MB are free", true, () => say("vram-hold", { message: null })],
+        ["a refused drop", () => js(`const d = new DataTransfer(); d.setData("text/uri-list", "about:nothing"); window.dispatchEvent(new DragEvent("drop", { dataTransfer: d, cancelable: true })); return true`), "Only files, folders and web links can be imported", true],
+        ["the loop toggle", () => say("toggle-loop-current", { keep: true, message: "Looping this wallpaper" }), "Looping this wallpaper", false, () => say("toggle-loop-current", { keep: false, message: "Back to the playlist" })],
+      ];
+      const places = () => js(`return [...document.querySelectorAll(".topbar > *:not(.notice), .settings .srow, .scroll:not(.lib-scroll) .card")].filter((e) => e.getClientRects().length).map((e) => { const r = e.getBoundingClientRect(); return [Math.round(r.x * 2) / 2, Math.round(r.y * 2) / 2]; })`);
+      const at = () => js(`const n = [...document.querySelectorAll("[data-notice=screens]")].filter((e) => e.getClientRects().length); if (!n.length) return null; const r = n[0].getBoundingClientRect(), s = document.querySelector(".screen-slot").getBoundingClientRect();
+        return { n: n.length, text: n[0].textContent, out: n[0].classList.contains("out"), err: n[0].classList.contains("err"), under: r.top >= s.bottom - 1, near: r.left < s.right + 4 && r.right > s.left - 4, onTop: ${ONTOP}(n[0]), inWin: r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight, cut: n[0].scrollWidth > n[0].clientWidth + 1 }`);
+      const gone = () => waitFor(async () => !(await at()), 9500, 60);
+      const check = async (tab, w, says) => { for (const [what, act, want, err, undo] of says) {
+        await gone(); const p0 = await settled(places);
+        await act();
+        const n = await waitFor(async () => { const x = await at(); return x && !x.out && x.text === want ? x : null; }, 1500, 30);
+        if (!n) { v.push(`${tab} ${w}: ${what} never showed (${J(await at())}, want ${J(want)})`); await undo?.(); continue; }
+        await sleep(350); const x = await at() ?? n;
+        if (x.n !== 1 || !x.under || !x.near || !x.inWin || !x.onTop || x.cut || x.err !== err) v.push(`${tab} ${w}: ${what}: ${J(x)}`);
+        const p1 = await places(), mv = p1.flatMap((x, i) => J(x) !== J(p0[i]) ? [`${J(p0[i])} → ${J(x)}`] : []);
+        if (mv.length || p1.length !== p0.length) v.push(`${tab} ${w}: ${what} moved ${mv.length} of the page's ${p0.length} parts (now ${p1.length}): ${mv.slice(0, 4).join("; ")}`);
+        if (what !== "the loop toggle") await shot(`everytab-${tab.toLowerCase()}-${w}-${what.split(" ").at(-1)}`);
+        if (undo) await undo();
+      } };
+      const size = win.getContentSize();
+      try {
+        await browsePage(); // Browse on a fake list: a real one's late pictures and pages would move it
+        await sleep(600); await check("Browse", 1400, SAYS);
+        // its card says a failed download on Browse, the notice on Settings
+        await gone(); await js(`window.__b.dl = "Steam refused the download"; return true`);
+        await js(`document.querySelector(".scroll:not(.lib-scroll) .card .dl-btn").click(); return true`);
+        if (!(await waitFor(() => js(`return !!document.querySelector("[data-card-failed]")`), 3000, 50))) v.push("the failed download never showed on its card — proved nothing");
+        else if (await at()) v.push(`Browse: a failed download is on its card and in a notice too: ${J(await at())}`);
+        await tabTo("Settings");
+        const f = await waitFor(at, 1500, 30);
+        if (!f || !/^Couldn't download .*Steam refused the download$/.test(f.text)) v.push(`Settings: the download that failed: ${J(f)}`);
+        await sleep(500); await check("Settings", 1400, SAYS.slice(0, 3));
+        win.setContentSize(761, 700); await sleep(600);
+        await check("Settings", 761, SAYS.slice(0, 1));
+        await tabTo("Browse"); await sleep(900); await check("Browse", 761, SAYS.slice(0, 1));
+        win.setContentSize(size[0], size[1]); await sleep(500);
+        // the Library: its line, no second copy
+        await loadLibrary(true);
+        for (const [what, act, want, , undo] of SAYS.slice(0, 2)) {
+          await act();
+          const line = await waitFor(() => js(`const l = document.querySelector(".playlist-bar-head .status .st-layer:not(.out)"); return l?.textContent === ${J(want)}`), 1500, 30);
+          if (!line) v.push(`Library: the line doesn't say ${what}`);
+          if (await at()) v.push(`Library: ${what} is said twice: ${J(await at())}`);
+          await shot(`everytab-library-${what.split(" ").at(-1)}`); if (undo) await undo();
+        }
+        // the screens not read yet: no carousel, the same place
+        await loadLibrary(true, "&noScreens"); await tabTo("Settings"); await sleep(600);
+        if (await js(`return !!document.querySelector("[data-screen-car]")`)) v.push("a carousel with no screens read — proved nothing");
+        await check("Settings, no carousel", 1400, SAYS.slice(0, 1));
+      } finally { win.setContentSize(size[0], size[1]); await loadLibrary(); }
+      return v;
+    });
+
     await cell("notice:undo — an Undo the backend refuses says why under its button on Browse", async () => {
       const v = [];
       const gone = ((await http("GET", "/library")).json ?? []).find((i) => /libops|k4/.test(i.title)) ?? ((await http("GET", "/library")).json ?? []).at(-1);
@@ -1127,11 +1214,11 @@ app.whenReady().then(async () => {
         await sleep(400); const x0 = J(await xs());
         await js(`document.querySelector(".topbar [aria-label=Undo]").click(); return true`);
         const at = () => js(`const n = document.querySelector('.topbar > [data-notice=undo]'); if (!n) return null; const r = n.getBoundingClientRect(), u = document.querySelector(".topbar [aria-label=Undo]").getBoundingClientRect();
-          return { text: n.textContent, under: r.top >= u.bottom - 1, near: r.left < u.right + 4 && r.right > u.left - 4, inWin: r.left >= 0 && r.right <= innerWidth }`);
+          return { text: n.textContent, under: r.top >= u.bottom - 1, near: r.left < u.right + 4 && r.right > u.left - 4, inWin: r.left >= 0 && r.right <= innerWidth, onTop: ${ONTOP}(n) }`);
         if (!(await waitFor(at, 1500, 30))) return ["the refusal never showed"];
         await sleep(350);
         const n = await at(); console.log(`        ${J(n)}`);
-        if (n.text !== "Its files are gone from the trash" || !n.under || !n.near || !n.inWin) v.push(`the refusal: ${J(n)}`);
+        if (n.text !== "Its files are gone from the trash" || !n.under || !n.near || !n.inWin || !n.onTop) v.push(`the refusal: ${J(n)}`);
         if (J(await xs()) !== x0) v.push("it moved the top bar's controls");
         await shot("notice-undo");
       } finally { await http("POST", "/library/undo"); await loadLibrary(); }

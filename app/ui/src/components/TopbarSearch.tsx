@@ -10,7 +10,7 @@ import { FADE_EXIT_MS, FADE_MS, useMotion } from "./motion";
 // text ride the window's left edge; the controls to its left glide aside by the room it takes (a FLIP: measured on the click,
 // played back on `translate`). Motion off: the new state fades in over the old one fading out, nothing moves.
 // It folds again when it loses focus empty, or holding a query where the bar has no room to keep it open (the source
-// pills or the field itself would be squeezed ; the app logo gives its room up first while it is open, index.css): then the magnifier is lit (accent, a dot) while the query filters the list.
+// pills or the field itself would be squeezed beside the screen carousel's fixed room; the app logo gives its room up first while it is open, index.css): then the magnifier is lit (accent, a dot) while the query filters the list.
 // Escape clears it and folds it. Guard: probe-filters search:fold, search:open, search:off, search:look, search:keep, search:escape
 const FOLDED_W = 36;
 const MORPH_MS = 340;
@@ -19,9 +19,9 @@ const MORPH_EASE = "cubic-bezier(.3, .8, .25, 1)";
 // .pill-strip's min-width) and the field itself
 const STRIP_KEEP = 110, FIELD_KEEP = 160;
 
-// the top bar's parts that shift when the field changes width: its controls and the
+// the top bar's parts that shift when the field changes width: its controls, the screen carousel (.screen-slot), and the
 // source pills' strip and refresh button
-const movers = (tb: Element) => [...tb.querySelectorAll(":scope > :not(.tsearch, .spacer, .pills), :scope > .pills > *")];
+const movers = (tb: Element) => [...tb.querySelectorAll(":scope > :not(.tsearch, .spacer, .pills, .notice), :scope > .pills > *")];
 type Snap = { rects: Map<Element, DOMRect>; w: number; winLeft: number; value: string };
 
 export function TopbarSearch({ value, onChange, placeholder }: { value: string; onChange: (q: string) => void; placeholder: string }) {
@@ -107,7 +107,7 @@ export function TopbarSearch({ value, onChange, placeholder }: { value: string; 
   });
 
   // leaving it: empty, it folds; holding a query, it stays open only where it and the source strip keep their room and the bar holds
-  // everything (what doesn't fit would run out of the window)
+  // everything (the carousel keeps its width, so what doesn't fit would run out of the window)
   const onBlur = () => {
     if (!narrow || !open) return;
     const tb = box.current?.closest(".topbar");

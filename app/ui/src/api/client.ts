@@ -346,6 +346,12 @@ export interface Theme {
   danger: string; dangerBg: string; success: string; warn: string;
 }
 
+// One screen as the backend shows it (`GET /screens`, WS `screens-changed`: src/backend/Player/LiascapePlayerScreens.cs).
+// `follows`: it shows All's wallpaper; `use` false: "Don't use this screen"; `playing`: what it shows (null: nothing)
+export type ScreenView = Required<B.ScreenView>;
+// every screen (connected or not) in the carousel's order, the rules on All, and the selection the app last kept
+export type ScreensView = Required<Omit<B.ScreensView, "screens">> & { screens: ScreenView[] };
+
 export const api = {
   sources: () => jget<Source[]>("/sources"),
   browse: (source: number, page: number, query?: string, filter?: WorkshopFilter, list?: { kind: string; id?: string; sort: WsListSort }) =>
@@ -425,10 +431,11 @@ export const api = {
   libraryOps: () => jget<{ ops: LibraryOp[] }>("/library/ops").then((r) => r.ops),
   // API: `oneOff` = a Workshop item's "Download without subscribing" (a one-off copy, never a subscription; the backend's
   // WorkshopDownloader.AcquireOneOffAsync)
-  download: (source: number, result: Wallpaper, apply: boolean, signal?: AbortSignal, oneOff = false) =>
+  download: (source: number, result: Wallpaper, apply: boolean, screen: string, signal?: AbortSignal, oneOff = false) =>
     // `skipped`: the user skipped / stopped it in the Steam to-do — not a failure. `notApplied`: downloaded, but a preset
-    // that still can't play (its base scene didn't come): the reason, nothing applied
-    jpost<LibraryItem & { error?: string; skipped?: boolean; message?: string; notApplied?: string }>("/download", { source, result, apply, oneOff } satisfies B.ServerHostDownloadReq, signal),
+    // that still can't play (its base scene didn't come), or what `screen` ("all" or a screen's id) refuses: the reason,
+    // nothing applied
+    jpost<LibraryItem & { error?: string; skipped?: boolean; message?: string; notApplied?: string }>("/download", { source, result, apply, screen, oneOff } satisfies B.ServerHostDownloadReq, signal),
   transitions: () => jget<TransitionEffect[]>("/transitions"),
   // cache-bust frag/vert: the GLSL is regenerated during dev, and a stale Electron HTTP-cache
   // entry would replay an old (possibly broken) shader. Tiny text, fetched once per picker open.
@@ -528,11 +535,22 @@ export const api = {
   // API: a library video / GIF in the desktop's default app for its type — 403 for anything else (.claude/rules/backend/api.md § Security)
   openMedia: (path: string) => jpost("/open/media", { path } satisfies B.ServerHostPathReq),
   duration: (path: string) => jget<{ seconds: number }>(`/library/duration?path=${encodeURIComponent(path)}`),
-  apply: (path: string) => jpost("/apply", { path } satisfies B.ServerHostPathReq),
+  // API: `screen` = a screen's id (it gets the wallpaper as its own) or "all" (every screen follows All again)
+  apply: (path: string, screen = "all") => jpost("/apply", { path, screen } satisfies B.ServerHostApplyReq),
   stop: () => jpost("/stop"),
-  next: () => jpost("/next"),
-  prev: () => jpost("/prev"),
-  random: () => jpost("/random"),
+  // API: `screen` as for apply; none = the screens the keybind rule names
+  next: (screen?: string) => jpost("/next", screen ? { screen } : {}),
+  prev: (screen?: string) => jpost("/prev", screen ? { screen } : {}),
+  random: (screen?: string) => jpost("/random", screen ? { screen } : {}),
   pause: () => jpost("/pause"),
-  current: () => jget<{ path: string | null; sceneId: string | null; playing: boolean; timed: boolean; position: number | null; keep?: boolean; paused?: boolean; scenesBlocked?: string | null; vramHold?: string | null }>("/current"),
+  // API: `all` = what All plays (= `path`), `screens` = each screen with its own wallpaper → what it shows
+  current: () => jget<{ path: string | null; all?: string | null; screens?: Record<string, string | null>; sceneId: string | null; playing: boolean; timed: boolean; position: number | null; keep?: boolean; paused?: boolean; scenesBlocked?: string | null; vramHold?: string | null }>("/current"),
+  // API: the screens Liascape has seen, in the carousel's order (Web/ScreenOps.cs); WS screens-changed sends it again
+  screens: () => jget<ScreensView>("/screens"),
+  // one screen's own fields (`follow: true`: back to All's wallpaper), and the rules on All
+  patchScreen: (id: string, patch: Partial<Pick<ScreenView, "name" | "use" | "fit" | "fpsCap" | "volume" | "muted" | "speed" | "allowScenes" | "x" | "y"> & { follow: true }>) =>
+    jpost(`/screens/${encodeURIComponent(id)}`, patch),
+  patchScreensAll: (p: Partial<Pick<ScreensView, "keybinds" | "sound">>) => jpost("/screens/all", p),
+  // the carousel's selection, kept across restarts (screens.json `picked`)
+  pickScreen: (id: string) => jpost("/screens/picked", { id } satisfies B.ServerHostPickReq),
 };

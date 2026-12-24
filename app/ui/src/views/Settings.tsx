@@ -248,8 +248,11 @@ function CrashMarks() {
 const ROW_GLIDE = { duration: 0.2 };
 // the card's height on the rows' own clock: framer's default tween curve (easeInOut) at ROW_GLIDE's duration
 const CARD_GLIDE: KeyframeAnimationOptions = { duration: ROW_GLIDE.duration * 1000, easing: "cubic-bezier(0.42, 0, 0.58, 1)" };
+// one list while there is none (Settings opened before the settings were read): a new one per read renders for ever, and
+// React takes the whole app down. Guard: probe-libops notice:everyTab (its page whose first read hangs)
+const NO_FOLDERS: WatchedFolder[] = [];
 function WatchedFolders() {
-  const folders = useStore((s) => (s.settings?.watchedFolders as WatchedFolder[] | undefined) ?? []);
+  const folders = useStore((s) => (s.settings?.watchedFolders as WatchedFolder[] | undefined) ?? NO_FOLDERS);
   const items = useStore((s) => s.libraryItems);
   const mergeSettings = useStore((s) => s.mergeSettings);
   const fadeOff = useFadeOff();

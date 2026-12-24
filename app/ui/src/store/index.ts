@@ -2,7 +2,7 @@ import { create } from "zustand";
 import {
   steamPageUrl, api, ApiError, type Source, type Wallpaper, type Theme, type LibraryItem, type PlaylistSettings, type WorkshopFilter, type SteamTodo,
   type LibraryOp, type CacheCleared, type WsList, type WsListSort, type FavoritesState, type LinkTarget,
-  type UndoDepth, type HiddenState, type HiddenEntry, type HiddenScope, type HideEntry,
+  type UndoDepth, type HiddenState, type HiddenEntry, type HiddenScope, type HideEntry, type ScreensView,
 } from "../api/client";
 import {
   DEFAULT_LOCAL_SORT, FAVORITES_TAG, HIDDEN_TAG, LIBRARY_TAG, isLocalSet, isLocalSort, setModesOf, type LocalSort, type SetModes,
@@ -24,8 +24,10 @@ export const wireFilter = (f: WorkshopFilter): WorkshopFilter =>
 export const WF_DOCK_QUERY = "(min-width: 900px)";
 export type FilterPage = "browse" | "library";
 // where a notice shows (components/Notice.tsx): Browse's grid (components/GridMsg.tsx), Steam's sign-in window, the Steam to-do
-// panel, a Settings row; "undo": under the top bar's Undo, on the tabs without the Library's line
-export type NoticeSlot = "browse:grid" | "steam:signin" | "steam:todo" | "undo" | `settings:${string}`;
+// panel, a Settings row; the last two hang under the top bar on the tabs without the Library's line: "undo" under its Undo,
+// "screens" under the screen carousel, for what plays and whatever else the user learns nowhere on that tab (`tell`)
+export type NoticeSlot = "browse:grid" | "steam:signin" | "steam:todo" | "undo" | "screens" | `settings:${string}`;
+type Tab = "library" | "browse" | "settings";
 // An item's key in `downloadFailed`, the same for its Browse card, whichever source lists it, and the library's copy: its Steam
 // page, else the page (or the folder) it came from
 export const failKeyOf = (x: { workshopId?: string | null; pageUrl?: string | null; sourceId?: string | null; videoPath?: string }) =>
@@ -73,9 +75,10 @@ export const DOWNLOAD_INCOMPLETE = "Download incomplete";
 // copy (a scene's copiedSceneDir, a video under workshop/) comes again by the one-off's route, with its rule
 export const redownloadAction = (i: Pick<LibraryItem, "copiedSceneDir" | "videoPath" | "isScene">) =>
   (i.isScene ? !!i.copiedSceneDir : /\/library\/workshop\//.test(i.videoPath)) ? "oneOff" as const : "download" as const;
-// the status line's "Can't play X: it needs its base scene" (a reason starts with a capital: it is also the card's tooltip)
-const cantPlay = (title: string, why: string) =>
-  `Can't play ${title}: ${/^Needs /.test(why) ? "it n" + why.slice(1) : why[0].toLowerCase() + why.slice(1)}`;
+// the status line's "Can't play X: it needs its base scene" (a reason starts with a capital: it is also the card's tooltip);
+// one that starts with a screen's name keeps its case
+const cantPlay = (title: string, why: string, names: string[] = []) =>
+  `Can't play ${title}: ${/^Needs /.test(why) ? "it n" + why.slice(1) : names.some((n) => why.startsWith(n)) ? why : why[0].toLowerCase() + why.slice(1)}`;
 const DEFAULT_FILTER: WorkshopFilter = { sort: "trend", trendDays: 7, include: [], exclude: [], featureMatch: "all", genreMatch: "any" };
 
 // persist browse view-state (source / filter / sort) across restarts — pure UI prefs, so localStorage
@@ -156,6 +159,8 @@ function notRestored(failed: { title: string; nameTaken?: boolean }[]): string {
 // the Undo window an unsubscribe waits out before Steam hears of it (API: `unsubscribeInMs`), a little early for clock skew
 const unsubDue = (inMs: number | undefined) => Date.now() + Math.max(0, (inMs ?? 0) - 250);
 // each item that stayed, on its own card and sidebar, its removal to try again
+// "browse" while Browse's list holds the item (its key: failKeyOf), whose card then says what failed (failItem)
+const onBrowse = (s: State, key: string): Tab | undefined => (s.wallpapers.some((w) => failKeyOf(w) === key) || (!!s.browseExtra && failKeyOf(s.browseExtra) === key) ? "browse" : undefined);
 function failRemoval(get: () => State, items: LibraryItem[], failed: { videoPath: string }[], again: (i: LibraryItem) => void, subscribed = false) {
   for (const i of items) if (failed.some((f) => f.videoPath === i.videoPath)) get().failItem(failKeyOf(i), notRemoved([i], subscribed && !!i.subscribed), () => again(i));
 }
@@ -286,10 +291,28 @@ interface State {
   // bar's line lets a running library operation show over the first, never over the second (components/BarStatus.tsx). The
   // line is the Library's: another tab's words go beside their control (`notices`, components/Notice.tsx)
   status: string; statusPlaying: boolean; error: string | null;
+  // multi-monitor (liascape-player): every screen Liascape has seen and the rules on All (GET /screens, WS screens-changed);
+  // null until read
+  screens: ScreensView | null;
+  // the top bar's screen carousel (components/ScreenCarousel.tsx): "all" or a screen's id. A Library click applies there and
+  // the playing ring marks what plays there. Derived (selectionOf) from the screens and `picked`, the user's own choice (kept
+  // by the backend), which stays while its screen is unplugged
+  selected: string;
+  picked: string;
+  // what plays per target: "all" (every screen following All) and each screen with its own wallpaper. `playingPath` is
+  // always the entry of the selection's target (effectiveTarget), so every ring and "Go to playing" follow the selection
+  playingBy: Record<string, string | null>;
+  select(target: string): void;
+  setScreens(v: ScreensView): void;
   // a short result shown beside the control it is about, one per slot (components/Notice.tsx); `key` changes with each notify
-  notices: Partial<Record<NoticeSlot, { text: string; key: number; error?: boolean }>>;
-  // `ms` 0 holds it until the slot's next notify; `error` reads in --danger; "" clears the slot
-  notify(slot: NoticeSlot, text: string, ms?: number, error?: boolean): void;
+  notices: Partial<Record<NoticeSlot, { text: string; key: number; error?: boolean; not?: Tab }>>;
+  // `ms` 0 holds it until the slot's next notify; `error` reads in --danger; "" clears the slot; `not`: a tab that already
+  // says it beside the item or its row
+  notify(slot: NoticeSlot, text: string, ms?: number, error?: boolean, not?: Tab): void;
+  // what the user must learn on whatever tab is open: the Library's line, and on the others a notice under the screen
+  // carousel. `error` (the default): a failure or a stop, held; else a result nothing on those tabs shows.
+  // Guard: probe-libops notice:everyTab
+  tell(text: string, o?: { error?: boolean; not?: Tab; hold?: boolean }): void;
   // what couldn't be done with an item (a download, a subscribe, an unsubscribe, a removal, a Hide), by failKeyOf: its Browse
   // card and its sidebar say it with a Retry (components/FailedNote.tsx), until it is tried again or dismissed. `failNoted`:
   // the item sidebar's own notice says the same already (a preset without its base), so only the card adds it
@@ -398,7 +421,7 @@ interface State {
   focusLib(path: string | null): void; pickLib(path: string): void; focusBrowse(pageUrl: string | null): void; showBrowseItem(w: Wallpaper): void;
   setPreviewPref(side: "library" | "browse", k: PreviewKind): void;
   // shared
-  applyTheme(name: string): void; setPlaying(p: string | null): void; setStatus(s: string, timed?: boolean, hold?: boolean): void;
+  applyTheme(name: string): void; setPlaying(p: string | null, screen?: string): void; setStatus(s: string, timed?: boolean, hold?: boolean): void;
   refreshPlayingStatus(): void;
 }
 
@@ -412,6 +435,8 @@ let settingsTimer: ReturnType<typeof setTimeout>;
 // Guard: probe-settings playtime:*
 const maxOverMin = (advance: boolean, min: number, max: number) => (advance && max > 0 && max < min ? min : max);
 let statusTimer: ReturnType<typeof setTimeout>;
+let pickTimer: ReturnType<typeof setTimeout> | undefined;
+let pickedRead = false; // the selection kept in screens.json taken once, at the first read of the screens
 const failRetry: Record<string, () => void> = {}; // what a failed item's Retry repeats: the action that failed
 // the unsubscribes this page asked for, by Workshop id, until Steam has them; `due`: the end of the Undo window they wait out
 const unsubAsked = new Map<string, { title: string; due: number; retry: () => void }>();
@@ -496,7 +521,7 @@ async function markPlayingAfterPlay(get: () => State, set: (p: Partial<State>) =
   if (playingEvents === seen) {
     const q = askCurrent();
     const cur = await q.reply.catch(() => null);
-    if (playingEvents === seen && q.fresh() && cur?.path) set({ playingPath: cur.path });
+    if (playingEvents === seen && q.fresh() && cur?.path) set(playingPatch(get(), { ...get().playingBy, all: cur.path }));
   }
   get().refreshPlayingStatus(); // persistent now-playing line
 }
@@ -582,7 +607,7 @@ export const useStore = create<State>((set, get) => ({
     return get().steamCoolUntil > 0;
   },
   subProgress: {}, wsStateTick: 0,
-  themes: [], theme: null, settings: null, playingPath: null, keepCurrent: false, playStarting: false, scenesBlocked: null, vramHold: null, wallpaperPaused: false, status: "", statusPlaying: true, notices: {}, downloadFailed: {}, failNoted: {}, error: null, importAt: null,
+  themes: [], theme: null, settings: null, playingPath: null, keepCurrent: false, playStarting: false, scenesBlocked: null, vramHold: null, wallpaperPaused: false, status: "", statusPlaying: true, notices: {}, downloadFailed: {}, failNoted: {}, screens: null, selected: "all", picked: "all", playingBy: {}, error: null, importAt: null,
   libFocus: null, libPick: 0, welcomeOpen: false, nav: null, browseFocus: null, previewPref: { library: null, browse: null }, appActive: true,
 
   // The backend may be unreachable right now: restarting (`dotnet watch` on a source change — whose HMR update re-runs
@@ -688,7 +713,7 @@ export const useStore = create<State>((set, get) => ({
       get().setStatus(entries.length === 1 ? `Hidden: ${entries[0].title}. Undo brings it back.` : `Hidden: ${wallpapers(entries.length)}. Undo brings them back.`);
     } catch (e) {
       undoMine();
-      get().setStatus(`Couldn't hide ${entries.length === 1 ? entries[0].title : wallpapers(entries.length)}: ${(e as Error).message}`);
+      get().tell(`Couldn't hide ${entries.length === 1 ? entries[0].title : wallpapers(entries.length)}: ${(e as Error).message}`, { not: scope === "browse" ? "browse" : undefined });
       if (scope === "browse") for (const x of entries) get().failItem(failKeyOf(x.card ?? { pageUrl: x.key }), `Couldn't hide it: ${(e as Error).message}`, () => { void get().hideCards(scope, [x]); });
     }
   },
@@ -707,7 +732,7 @@ export const useStore = create<State>((set, get) => ({
       const cur = get().hidden, m = { ...cur[scope] };
       for (const [k, v] of gave) m[k] ??= v;
       hiddenGen++; set({ hidden: { ...cur, [scope]: m } });
-      get().setStatus(`Couldn't unhide: ${(e as Error).message}`);
+      get().tell(`Couldn't unhide: ${(e as Error).message}`, { not: scope === "browse" ? "browse" : undefined });
       if (scope === "browse") keys.forEach((k, i) => get().failItem(failKeyOf(map0[k]?.card ?? { pageUrl: k }), `Couldn't unhide it: ${(e as Error).message}`, () => { void get().unhideCards(scope, [k], [titles[i] ?? ""]); }));
     }
   },
@@ -931,25 +956,31 @@ export const useStore = create<State>((set, get) => ({
     const off = isWorkshopItem(w) ? actionBlocked(get().settings, get().steam, oneOff ? "oneOff" : "download") : null;
     const key = failKeyOf(w), fail = (text: string) => get().failItem(key, text, () => { void get().download(source, w, apply, oneOff); });
     if (off) { fail(off); return; }
+    // the user may be on another tab by now: said there too
+    const failed = (why: string) => { fail(`Download failed: ${why}`); get().tell(`Couldn't download ${w.title}: ${why}`, { not: onBrowse(get(), key) }); };
+    // an apply is for the screen shown when it was asked for, however long the download takes; a Retry is a new click, for the
+    // screen shown then. Guard: probe-screens screens:apply:download
+    const target = get().selected;
     get().dismissFailed(key);
     const ctrl = new AbortController(); dlCtrls[w.pageUrl] = ctrl;
     set({ downloads: { ...get().downloads, [w.pageUrl]: 0 } });
     try {
-      const item = await api.download(source, w, apply, ctrl.signal, oneOff);
+      const item = await api.download(source, w, apply, target, ctrl.signal, oneOff);
       if ("skipped" in item && item.skipped) return; // the Steam to-do's Skip / Stop
-      if ("error" in item && item.error) { fail(`Download failed: ${item.error}`); return; }
+      if ("error" in item && item.error) { failed(item.error); return; }
       await get().loadLibrary();
-      // a preset the backend downloaded (and waited for its base) but can't play: downloaded, with why it isn't applied
+      // downloaded but not played: a preset still without its base, or a screen that refuses it (no scenes there, unplugged
+      // since the click): with why. Guard: probe-screens screens:apply:refused
       if (item.notApplied) {
-        const why = cantPlay("it", item.notApplied);
-        get().setStatus(`Downloaded: ${w.title}. ${why}`, true, true);
+        const why = cantPlay("it", item.notApplied, get().screens?.screens.map((x) => x.name));
+        get().tell(`Downloaded: ${w.title}. ${why}`, { not: onBrowse(get(), key) });
         get().failItem(key, `Downloaded. ${why}`, () => { void get().applyItem(item.videoPath, true); }, true);
         return;
       }
       // nothing more to say: the card and the sidebar show the download's end, the Library's line what an apply plays
     } catch (e) {
       // on its card and in its sidebar, with a Retry. Guard: probe-libops notice:browseFail
-      if (!ctrl.signal.aborted) fail(`Download failed: ${(e as Error).message}`);
+      if (!ctrl.signal.aborted) failed((e as Error).message);
     } finally {
       delete dlCtrls[w.pageUrl];
       const d = { ...get().downloads }; delete d[w.pageUrl];
@@ -964,7 +995,7 @@ export const useStore = create<State>((set, get) => ({
     if (!item.workshopId) return;
     const off = actionBlocked(get().settings, get().steam, redownloadAction(item));
     // why not: the Library's line, and the sidebar's own notice of the empty download (ItemSide.tsx IncompleteNotice)
-    const refused = (why: string) => { get().setStatus(why, true, true); get().failItem(failKeyOf(item), why, () => { void get().redownload(item); }, true); };
+    const refused = (why: string) => { get().tell(why, { not: "browse" }); get().failItem(failKeyOf(item), why, () => { void get().redownload(item); }, true); };
     if (off) { refused(off); return; }
     const page = steamPageUrl(item.workshopId);
     if (page in get().downloads) return;
@@ -992,9 +1023,12 @@ export const useStore = create<State>((set, get) => ({
     // whose dialog was closed has neither: the Library's line says its step
     const said = get().downloadStatus[id] !== status && linkImports.has(id) && get().importAt !== linkImports.get(id);
     set({ downloads: { ...get().downloads, [id]: v }, downloadStatus: { ...get().downloadStatus, [id]: status } });
-    if (said) get().setStatus(status === DOWNLOAD_HELD ? "Download held until Steam's limit ends" : status, false);
+    if (said) {
+      const words = status === DOWNLOAD_HELD ? "Download held until Steam's limit ends" : status;
+      get().setStatus(words, false); get().notify("screens", words, 6000);
+    }
   },
-  async stop() { await api.stop(); set({ playingPath: null }); get().setStatus("Stopped"); },
+  async stop() { await api.stop(); set({ playingBy: {}, playingPath: null }); get().setStatus("Stopped"); },
   resetAllSettings() {
     // spread defaults over current → preserves daemon-owned fields (lastSession, steam tokens) the
     // backend also guards; re-applies the default theme's CSS vars (settings.theme alone won't).
@@ -1023,11 +1057,13 @@ export const useStore = create<State>((set, get) => ({
   },
   retryFailed(key) { const again = failRetry[key]; get().dismissFailed(key); again?.(); },
   unsubEnded(why) {
+    const ended: string[] = [];
     for (const [id, u] of unsubAsked) {
       if (Date.now() < u.due) continue; // still in its Undo window: this end was an earlier one's
-      unsubAsked.delete(id);
+      unsubAsked.delete(id); ended.push(id);
       if (why) get().failItem(steamPageUrl(id), why, u.retry);
     }
+    if (why) get().notify("screens", why, 8000, true, ended.length && ended.every((id) => onBrowse(get(), steamPageUrl(id))) ? "browse" : undefined);
   },
   // one that comes while another is on screen joins it, so neither is lost unread; an empty one clears it, as dismissing
   // does, and after that a new one stands alone. Guard: probe-hidden undo:readFails, undo:fails
@@ -1066,20 +1102,27 @@ export const useStore = create<State>((set, get) => ({
     const it = get().libraryItems.find((i) => i.videoPath === path);
     const why = it ? unplayableReasonOf(it, get().scenesBlocked) : null;
     if (it && why) {
-      get().setStatus(cantPlay(it.title, why), true, true);
+      get().tell(cantPlay(it.title, why), { not: browse ? "browse" : undefined });
       // asked on Browse, which has no line: its card says it (the sidebar's own notice does already)
       if (browse) get().failItem(failKeyOf(it), cantPlay("it", why), () => { void get().applyItem(path, true); }, true);
       return;
     }
-    // API: 409 with why not
-    try { await api.apply(path); }
+    // most recent wins: on a screen it gets the wallpaper as its own, on All every screen follows All again. The screens
+    // follow at once here (the backend's screens-changed says the same a moment later). Guard: probe-screens
+    // screens:apply:screen, screens:apply:all
+    const target = get().selected;
+    // API: 409 with why not ("Left doesn't allow scenes")
+    try { await api.apply(path, target); }
     catch (e) {
       const said = (e as Error).message;
-      get().setStatus(said, true, true);
+      get().tell(said, { not: browse && it ? "browse" : undefined });
       if (browse && it) get().failItem(failKeyOf(it), said, () => { void get().applyItem(path, true); });
       return;
     }
-    set({ playingPath: path });
+    const sv = get().screens; // as they are now: one may have come or gone while it applied
+    const screens = sv && { ...sv, screens: sv.screens.map((x) => target === "all" ? { ...x, follows: true } : x.id === target ? { ...x, follows: false } : x) };
+    set(playingPatch({ ...get(), screens }, target === "all" ? { all: path } : { ...get().playingBy, [target]: path }));
+    if (screens) set({ screens });
     const t = get().libraryItems.find((i) => i.videoPath === path)?.title ?? (path.split("/").pop() ?? "").replace(/\.[^.]+$/, "");
     get().setStatus(`Applied: ${t}`);
   },
@@ -1116,10 +1159,10 @@ export const useStore = create<State>((set, get) => ({
     if (r.kind === "hide") {
       const h = await api.hidden().catch(() => null);
       if (h) get().setHidden(h);
-      get().setStatus(r.count > 1 ? `Unhidden: ${wallpapers(r.count)}` : `Unhidden: ${r.title ?? ""}`);
+      get().tell(r.count > 1 ? `Unhidden: ${wallpapers(r.count)}` : `Unhidden: ${r.title ?? ""}`, { error: false });
       return;
     }
-    get().setStatus(r.count > 1 ? `Restored ${r.count} wallpapers` : `Restored: ${r.title ?? ""}`, true, true); // as trashItems
+    get().tell(r.count > 1 ? `Restored ${r.count} wallpapers` : `Restored: ${r.title ?? ""}`, { error: false, hold: true }); // as trashItems
     set(cardsBack(get, r.paths ?? [], r.undo));
     rereadLibrary(get);
     await get().syncPlaylist();
@@ -1210,13 +1253,13 @@ export const useStore = create<State>((set, get) => ({
     linkImports.set(target.id, req);
     try {
       const r = await api.importLink(url);
-      if (r.already) get().setStatus(`Already in your library: ${r.title}`);
-      else if (r.skipped) get().setStatus(`Skipped: ${target.title}`); // the Steam to-do's Skip / Stop
-      else { await get().loadLibrary(); get().setStatus(`Imported: ${r.title}`); }
+      if (r.already) get().tell(`Already in your library: ${r.title}`, { error: false });
+      else if (r.skipped) get().tell(`Skipped: ${target.title}`, { error: false }); // the Steam to-do's Skip / Stop
+      else { await get().loadLibrary(); get().tell(`Imported: ${r.title}`, { error: false }); }
       return null;
     } catch (e) {
       const why = (e as Error).message || "The link couldn't be imported";
-      if (get().importAt !== req) { get().setError(`Import failed: ${why}`); get().refreshPlayingStatus(); }
+      if (get().importAt !== req) { get().setError(`Import failed: ${why}`); get().refreshPlayingStatus(); get().notify("screens", ""); }
       return why;
     } finally {
       linkImports.delete(target.id);
@@ -1301,7 +1344,7 @@ export const useStore = create<State>((set, get) => ({
       if (r.subscribed) get().setSubProgress(id, null);
     } catch (e) {
       get().setSubProgress(id, null);
-      get().setStatus(`Couldn't subscribe to ${title}: ${(e as Error).message}`);
+      get().tell(`Couldn't subscribe to ${title}: ${(e as Error).message}`, { not: onBrowse(get(), steamPageUrl(id)) });
       get().failItem(steamPageUrl(id), `Couldn't subscribe: ${(e as Error).message}`, () => { void get().subscribeWorkshop(id, title); });
     }
     get().bumpWsState();
@@ -1320,7 +1363,7 @@ export const useStore = create<State>((set, get) => ({
       else get().setStatus(unsubStatus(title, 1, r.inLibrary), true, true);
       if (r.inLibrary) rereadLibrary(get);
     } catch (e) {
-      get().setStatus(`Couldn't unsubscribe from ${title}: ${(e as Error).message}`);
+      get().tell(`Couldn't unsubscribe from ${title}: ${(e as Error).message}`, { not: onBrowse(get(), steamPageUrl(id)) });
       get().failItem(steamPageUrl(id), `Couldn't unsubscribe: ${(e as Error).message}`, again);
     }
     get().bumpWsState();
@@ -1333,9 +1376,9 @@ export const useStore = create<State>((set, get) => ({
       const r = await api.workshopUnsubscribeKeep(id, title);
       unsubAsked.set(id, { title, due: 0, retry: again });
       if (r.inLibrary) await get().loadLibrary();
-      get().setStatus(r.inLibrary ? `Unsubscribing from ${title}. It stays in your library.` : `Unsubscribing from ${title}`);
+      get().tell(r.inLibrary ? `Unsubscribing from ${title}. It stays in your library.` : `Unsubscribing from ${title}`, { error: false });
     } catch (e) {
-      get().setStatus(`Couldn't unsubscribe from ${title}: ${(e as Error).message}`);
+      get().tell(`Couldn't unsubscribe from ${title}: ${(e as Error).message}`, { not: onBrowse(get(), steamPageUrl(id)) });
       get().failItem(steamPageUrl(id), `Couldn't unsubscribe: ${(e as Error).message}`, again);
     }
     get().bumpWsState();
@@ -1375,11 +1418,37 @@ export const useStore = create<State>((set, get) => ({
     holdEvents++;
     if (get().vramHold === m) return;
     const playingLine = get().status === "" || get().status === buildPlayingStatus(get);
-    set({ vramHold: m });
+    // the line says it for as long as it holds; the other tabs when it starts, until it ends or 8 s
+    const was = get().vramHold; set({ vramHold: m });
+    if (m && !was) get().notify("screens", m, 8000, true);
+    else if (!m && was && get().notices.screens?.text === was) get().notify("screens", "");
     if (playingLine) get().refreshPlayingStatus();
   },
   setWallpaperPaused(p) { if (get().wallpaperPaused !== p) set({ wallpaperPaused: p }); },
-  setPlaying(p) { playingEvents++; if (get().playStarting) playStarting(set, false); set({ playingPath: p }); get().refreshPlayingStatus(); },
+  // `screen`: the target that changed ("all" when unnamed); a null path naming none stops every screen
+  setPlaying(p, screen) {
+    playingEvents++; if (get().playStarting) playStarting(set, false);
+    set(playingPatch(get(), p === null && !screen ? {} : { ...get().playingBy, [screen ?? "all"]: p }));
+    get().refreshPlayingStatus();
+  },
+  select(target) {
+    if (target === get().picked) return;
+    set({ picked: target, ...playingPatch({ screens: get().screens, picked: target }, get().playingBy) });
+    get().refreshPlayingStatus();
+    // kept across restarts, once the user has stopped turning the carousel
+    clearTimeout(pickTimer);
+    pickTimer = setTimeout(() => { api.pickScreen(target).catch(() => {}); }, 250);
+  },
+  setScreens(v) {
+    // what each screen with its own wallpaper shows: the view is computed from the player's own state when sent
+    const by = { ...get().playingBy };
+    for (const x of v.screens) if (x.connected && !x.follows) by[x.id] = x.playing;
+    // All's is null in a page read while no screen followed it: a screen back on All has it again, with no wallpaper-changed
+    by.all ??= v.allPlaying;
+    let picked = get().picked;
+    if (!pickedRead) { pickedRead = true; picked = v.picked || "all"; }
+    set({ screens: v, picked, ...playingPatch({ screens: v, picked }, by) });
+  },
   // Transient status message for 5s, then revert to the now-playing line.
   // `hold`: a notice the now-playing line mustn't replace before its 5 s are up (the switch it caused lands right after it)
   setStatus(s, timed = true, hold = false) {
@@ -1388,10 +1457,15 @@ export const useStore = create<State>((set, get) => ({
     statusHeldUntil = hold && timed && s ? Date.now() + 5000 : 0;
     if (timed && s) statusTimer = setTimeout(() => { statusHeldUntil = 0; if (get().status === s) set({ status: buildPlayingStatus(get), statusPlaying: true }); }, 5000);
   },
-  notify(slot, text, ms = 4000, error = false) {
+  tell(text, { error = true, not, hold = error } = {}) {
+    get().setStatus(text, true, hold);
+    get().notify("screens", text, error ? 8000 : 5000, error, not);
+  },
+  notify(slot, text, ms = 4000, error = false, not) {
+    if (text && (slot === "undo" || slot === "screens")) get().notify(slot === "undo" ? "screens" : "undo", ""); // they hang side by side
     clearTimeout(noticeTimers[slot]);
     if (!text) { if (get().notices[slot]) { const n = { ...get().notices }; delete n[slot]; set({ notices: n }); } return; }
-    set({ notices: { ...get().notices, [slot]: { text, key: ++noticeKey, error } } });
+    set({ notices: { ...get().notices, [slot]: { text, key: ++noticeKey, error, not } } });
     if (ms > 0) noticeTimers[slot] = setTimeout(() => { const n = { ...get().notices }; delete n[slot]; set({ notices: n }); }, ms);
   },
   // Persistent "now playing" line (no auto-clear) — after a held notice's time is up (its own timer then shows it)
@@ -1660,6 +1734,32 @@ function libraryFailedWords(e: unknown) {
 // reads decide "unreachable" (a fetch TypeError — no answer, or cross-origin dev: an answer without CORS headers): a
 // side read that keeps failing (playlist names, undo depth, Steam status) must not keep init retrying forever.
 type Setter = (p: Partial<State>) => void;
+// The screens a carousel lists: the connected ones in use, in the backend's (arrangement) order
+export const usedScreens = (v: ScreensView | null) => v?.screens.filter((x) => x.connected && x.use) ?? [];
+// The target whose wallpaper a selection shows: a screen following All shows All's
+export function effectiveTarget(v: ScreensView | null, id: string): string {
+  if (id === "all") return "all";
+  const x = v?.screens.find((s) => s.id === id);
+  return x && !x.follows ? id : "all";
+}
+const playingBy = (by: Record<string, string | null>, target: string) => by[target] ?? null;
+// The selection for what the user picked: that screen while it is connected and in use, else All. One screen left has no
+// carousel to turn, so there it is what that screen shows: its own wallpaper, or All while it follows All (what a user with
+// one screen always has). Guard: probe-screens screens:car:singleOwn, screens:car:unplugged
+function selectionOf(v: ScreensView | null, picked: string): string {
+  const used = usedScreens(v);
+  if (used.length === 1) return effectiveTarget(v, used[0].id);
+  return used.some((x) => x.id === picked) ? picked : "all";
+}
+// the selection, what plays per target and what plays on the selection, together: none is ever set without the others
+function playingPatch(st: Pick<State, "screens" | "picked">, by: Record<string, string | null>): Pick<State, "selected" | "playingBy" | "playingPath"> {
+  const selected = selectionOf(st.screens, st.picked);
+  return { selected, playingBy: by, playingPath: playingBy(by, effectiveTarget(st.screens, selected)) };
+}
+// API: /current's `all` (= `path`) and `screens` (each screen with its own wallpaper)
+const byTarget = (cur: { path: string | null; all?: string | null; screens?: Record<string, string | null> } | null | undefined) =>
+  ({ ...(cur?.screens ?? {}), all: cur?.all !== undefined ? cur.all : cur?.path ?? null });
+
 async function readBackend(set: Setter, get: () => State): Promise<boolean> {
   let unreachable = false;
   const r = <T,>(p: Promise<T>, core = true) => p.then((v) => ({ v }), (e) => { if (core && e instanceof TypeError) unreachable = true; return null; });
@@ -1672,10 +1772,10 @@ async function readBackend(set: Setter, get: () => State): Promise<boolean> {
   });
   const curQ = askCurrent(), hGen = hiddenGen;
   const hiddenRead = api.hidden().then((v) => { hiddenAnswer = { h: { library: v.library ?? {}, browse: v.browse ?? {} }, gen: hGen }; return v; });
-  const [sources, themes, settings, cur, lib, pstate, names, depth, steam, todo, ops, hidden] = await Promise.all([
+  const [sources, themes, settings, cur, lib, pstate, names, depth, steam, todo, ops, hidden, screens] = await Promise.all([
     r(api.sources()), r(api.themes()), r(api.settings()), r(curQ.reply), r(libRead), r(api.playlistState()),
     r(api.playlistNames(), false), r(api.undoDepth(), false), r(api.steamStatus(), false), r(api.steamTodo(), false),
-    r(api.libraryOps(), false), r(hiddenRead, false),
+    r(api.libraryOps(), false), r(hiddenRead, false), r(api.screens(), false),
   ]);
   if (gen !== passGen) return !unreachable; // a fresh pass (Retry) replaced this one: its answers are the ones to show
   const st = get();
@@ -1697,7 +1797,7 @@ async function readBackend(set: Setter, get: () => State): Promise<boolean> {
     const theme = tl.find((t) => t.name === name) ?? tl[0] ?? null;
     if (theme) { applyThemeVars(theme); p.theme = theme; }
   }
-  if (cur) { if (curQ.fresh()) p.playingPath = cur.v?.path ?? null; p.keepCurrent = !!cur.v?.keep; p.scenesBlocked = cur.v?.scenesBlocked ?? null; if (curQ.holdFresh()) p.vramHold = cur.v?.vramHold ?? null; }
+  if (cur) { if (curQ.fresh()) p.playingBy = byTarget(cur.v); p.keepCurrent = !!cur.v?.keep; p.scenesBlocked = cur.v?.scenesBlocked ?? null; if (curQ.holdFresh()) p.vramHold = cur.v?.vramHold ?? null; }
   if (lib) { if (libraryNewest(libGen)) p.libraryItems = keepSame(st.libraryItems, lib.v); p.libraryRead = true; p.libraryError = null; }
   if (pstate && !playlistBarSavePending) {
     if ((pstate.v?.name ?? null) !== st.playlistName) barGen++; // another playlist loaded elsewhere
@@ -1710,6 +1810,10 @@ async function readBackend(set: Setter, get: () => State): Promise<boolean> {
   if (ops) p.libraryOps = ops.v;
   if (hidden && hGen === hiddenGen) p.hidden = { library: hidden.v.library ?? {}, browse: hidden.v.browse ?? {} }; // none changed meanwhile
   set(p);
+  // the screens only when their read succeeded; the ring of every selection from /current.screens, not only from events.
+  // Guard: probe-screens screens:ring:reload
+  if (screens) get().setScreens(screens.v);
+  else if (p.playingBy) set(playingPatch(get(), p.playingBy));
   if (steam) coolFromRead(steam.v);
   if (playingLine) get().refreshPlayingStatus(); // the now-playing line follows (a transient notice reverts to it itself)
   return !unreachable;
@@ -1724,6 +1828,6 @@ async function rereadPlaying(set: Setter, get: () => State) {
   const cur = await q.reply.catch(() => null);
   if (!cur || !q.fresh()) return;
   const playingLine = get().status === "" || get().status === buildPlayingStatus(get);
-  set({ playingPath: cur.path ?? null, keepCurrent: !!cur.keep, scenesBlocked: cur.scenesBlocked ?? null, ...(q.holdFresh() ? { vramHold: cur.vramHold ?? null } : {}) });
+  set({ ...playingPatch(get(), byTarget(cur)), keepCurrent: !!cur.keep, scenesBlocked: cur.scenesBlocked ?? null, ...(q.holdFresh() ? { vramHold: cur.vramHold ?? null } : {}) });
   if (playingLine) get().refreshPlayingStatus();
 }

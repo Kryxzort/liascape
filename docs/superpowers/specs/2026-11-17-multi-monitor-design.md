@@ -53,7 +53,9 @@ rarely come back to it ("they just put a playlist on them and rarely open it"). 
 - One screen: no arrows, no All — just the preview chip (a calm "now playing").
 - Clicking the preview opens that screen's settings popover (below); on All, the All settings (span toggle, keybind
   reach, which screens follow All).
-- If the selected screen is unplugged, the carousel moves to All.
+- If the selected screen is unplugged, the carousel moves to All; plugged back, it is selected again.
+- One screen left: the selection is that screen while it has its own wallpaper, else All. The user's pick is kept for when
+  another screen returns.
 
 ### Screens follow All until given their own
 - Each screen is in one of two states: **following All**, or **own** (its own wallpaper and/or playlist).
@@ -114,6 +116,9 @@ rarely come back to it ("they just put a playlist on them and rarely open it"). 
   - Steam sign-in errors → the sign-in window; Steam to-do errors → the to-do panel.
   - Settings results ("Cache cleared — freed 340 MB", "Settings / Library cleared", loudness done) → beside the
     button that did it, briefly.
+  - What stopped the wallpaper (a scene the VRAM guard stops, scenes that can't play, the low-VRAM hold), a refused drop and
+    any failure or result the tab shows nowhere else → a notice under the screen carousel (its place, before the screens
+    are read), never a second copy beside an item's own card.
   - Real failures keep the existing error modal.
 
 ## Decisions from the builder check (owner's answers marked; the rest are the writer's calls)

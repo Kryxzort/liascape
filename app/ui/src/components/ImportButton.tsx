@@ -71,7 +71,7 @@ export function ImportDrop() {
       const link = paths.length ? null : droppedLink(e.dataTransfer!);
       if (paths.length) useStore.getState().openImport(paths);
       else if (link) useStore.getState().openLink(link); // a link dragged from a browser: the import from a link on it
-      else useStore.getState().setStatus("Only files, folders and web links can be imported", true);
+      else useStore.getState().tell("Only files, folders and web links can be imported");
     };
     addEventListener("dragenter", enter); addEventListener("dragover", overFn); addEventListener("dragleave", leave); addEventListener("drop", drop);
     return () => { removeEventListener("dragenter", enter); removeEventListener("dragover", overFn); removeEventListener("dragleave", leave); removeEventListener("drop", drop); };

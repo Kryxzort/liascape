@@ -52,7 +52,7 @@ const tickable = (i: FoundItem, scan: ImportScan) => !i.inLibrary && !i.subscrip
 export function ImportDialog() {
   const req = useStore((s) => s.importAt);
   const close = useStore((s) => s.closeImport);
-  const setStatus = useStore((s) => s.setStatus);
+  const tell = useStore((s) => s.tell);
   const copyDefault = useStore((s) => !!s.settings?.copyFilesInsteadOfSymlinking);
   const fadeOff = useFadeOff();
   const motionOn = useMotion();
@@ -139,8 +139,8 @@ export function ImportDialog() {
     try {
       await api.importFound({ paths: picked.map((i) => i.path), copy, watch: w, skip, roots: scan.folders });
       const said = picked.length ? `Importing ${n(picked.length, "wallpaper", "wallpapers")}` : `Watching ${root} for new wallpapers`;
-      setStatus(said);
-      if (w) useStore.getState().notify("settings:folders", said); // "Add folder" in Settings, which has no line
+      tell(said, { error: false, not: w ? "settings" : undefined });
+      if (w) useStore.getState().notify("settings:folders", said); // beside Settings' "Add folder"
       close();
     } catch (e) { setBusy(false); setFailed((e as Error).message); }
   };

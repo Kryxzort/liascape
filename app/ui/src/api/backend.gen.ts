@@ -455,6 +455,7 @@ export interface ServerHostDownloadReq {
   result?: WallpaperResult;
   apply?: boolean;
   oneOff?: boolean;
+  screen?: string | null;
 }
 export interface ServerHostFavoriteReq {
   workshopId?: string | null;

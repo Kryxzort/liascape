@@ -44,7 +44,7 @@
 //                     filters, the toggle opens the filters and closes the sidebar; each plays its own slide (both animate),
 //                     and no frame shows both docked (per frame) or a grid margin wider than the larger of the two
 //   split:noWrap:<w>  800 / 960 / 1100 / 1920 px, Library and Workshop: the top bar is one row; the sort shows its label from
-//                     1280 px, below it folds to its icon with the label in its tooltip; panel open and closed. Screenshots
+//                     1360 px, below it folds to its icon with the label in its tooltip; panel open and closed. Screenshots
 //                     wf-split-<page>-<w>-<open|closed>.png
 //   search:fold:<w>   800 / 850 / 870 / 890 / 1100 px, Library and Workshop: below 880 px the search is a "Search" magnifier button
 //                     (components/TopbarSearch.tsx), from 880 px a field ≥ 120 px; the bar one row. Screenshots
@@ -957,7 +957,7 @@ app.whenReady().then(async () => {
     await cell("swap:browse", swapCell("browse"));
     await cell("swap:library", swapCell("library"));
 
-    // the top bar never wraps; the sort folds to its icon (its label in a tooltip) below 1280 px
+    // the top bar never wraps; the sort folds to its icon (its label in a tooltip) below 1360 px
     for (const [w, h] of [[800, 600], [960, 700], [1100, 700], [1920, 1080]]) {
       await cell(`split:noWrap:${w}`, async () => {
         const v = [];
@@ -979,8 +979,8 @@ app.whenReady().then(async () => {
             if (r.r == null) { v.push(`${at}: no split button`); continue; }
             if (r.spread > 4 || r.tbH > 60) v.push(`${at}: the top bar wraps (its controls' centres ${r.spread.toFixed(0)} px apart, ${r.tbH.toFixed(0)} px tall — one row is ≤ 60)`);
             if (r.r > r.W + 0.5) v.push(`${at}: the split button sticks out (${r.r} > ${r.W})`);
-            if (w >= 1280 && (!r.label || r.title)) v.push(`${at}: the sort's label shows ${r.label}, tooltip "${r.title}" (want the label, no tooltip)`);
-            if (w < 1280 && (r.label || r.title !== `Sort: ${r.text}`)) v.push(`${at}: the sort's label shows ${r.label}, tooltip "${r.title}" (want the icon, "Sort: ${r.text}")`);
+            if (w >= 1360 && (!r.label || r.title)) v.push(`${at}: the sort's label shows ${r.label}, tooltip "${r.title}" (want the label, no tooltip)`);
+            if (w < 1360 && (r.label || r.title !== `Sort: ${r.text}`)) v.push(`${at}: the sort's label shows ${r.label}, tooltip "${r.title}" (want the icon, "Sort: ${r.text}")`);
             await shot(`split-${pg.toLowerCase()}-${w}-${st}`);
           }
           await page(`await m.open(false);`);
@@ -1261,7 +1261,7 @@ app.whenReady().then(async () => {
     });
 
     // holding a query: it stays open after a blur where the bar has the room (the Library at 840 px, nothing playing),
-    // the list filtered; where it hasn't (a wallpaper playing: Stop takes it), it folds lit — the accent, the dot, the query in
+    // the list filtered; where it hasn't (761 px, Undo and Stop showing), it folds lit — the accent, the dot, the query in
     // its name; widening shows the field with the query
     await cell("search:keep", async () => {
       const v = [];
@@ -1280,15 +1280,20 @@ app.whenReady().then(async () => {
       if (s.folded || s.value !== q) v.push(`840 px, room: after a blur holding "${q}" it is ${s.folded ? "folded" : "open"} reading "${s.value}" (want open)`);
       if (!(n1 < n0)) v.push(`the query "${q}" didn't filter the list (${n0} → ${n1} cards) — proved nothing`);
       await shot("search-keep-open");
-      const vid = lib0.find((i) => !i.isScene) ?? lib0[0];
-      await post("/apply", { path: vid.videoPath });
+      const vid = lib0.find((i) => !i.isScene) ?? lib0[0], gone = lib0.find((i) => i !== vid && !i.title.startsWith(q));
+      if (!gone) return ["no item beside the query's to trash — the fold proved nothing"];
+      await post("/library/trash", { items: [gone] }); // the undo depth is read on load
       try {
-        await sleep(800);
-        await clickAt(".topbar .tsearch .search"); await sleep(200);
+        await resize(761, 700); await loadUi(); await toPage("Library");
+        await post("/apply", { path: vid.videoPath }); await sleep(800);
+        if (!(await page(`return !!m.q(".topbar [aria-label=Undo]") && !!m.q(".topbar [aria-label^=Stop]");`))) return ["no Undo or no Stop — the fold proved nothing"];
+        await clickAt(".topbar .tsearch .ts-btn"); await sleep(450);
+        await typeText(q);
+        if ((await page(`return m.qa(".lib-scroll .card.lib").length;`)) !== n1) v.push(`761 px: the query shows other cards than at 840 px (want ${n1})`);
         await blurSearch();
         s = await searchAt();
         const look = await page(`const b = m.q(".topbar .tsearch .ts-btn"); return { color: getComputedStyle(b).color, dot: getComputedStyle(b, "::after").opacity, accent: m.accent() };`);
-        if (!s.lit || !s.folded) v.push(`840 px, Stop showing: after a blur holding "${q}" it is ${s.folded ? "folded" : "open"}, lit ${s.lit} (want folded and lit)`);
+        if (!s.lit || !s.folded) v.push(`761 px, Undo and Stop showing: after a blur holding "${q}" it is ${s.folded ? "folded" : "open"}, lit ${s.lit} (want folded and lit)`);
         if (s.label !== `Search: ${q}`) v.push(`the lit magnifier's name is "${s.label}" (want "Search: ${q}")`);
         if (look.color !== look.accent || +look.dot < 0.99) v.push(`the lit magnifier: colour ${look.color} (accent ${look.accent}), dot opacity ${look.dot}`);
         if ((await page(`return m.qa(".lib-scroll .card.lib").length;`)) !== n1) v.push("folded lit, the list isn't filtered any more");
@@ -1296,7 +1301,7 @@ app.whenReady().then(async () => {
         await resize(1100, 700);
         s = await searchAt();
         if (s.folded || s.value !== q) v.push(`at 1100 px the field ${s.folded ? "stays folded" : `reads "${s.value}"`}`);
-      } finally { await post("/stop"); await resize(1400, 900); await fold(); }
+      } finally { await post("/library/undo"); await post("/stop"); await resize(1400, 900); await loadUi(); await fold(); }
       return v;
     });
 

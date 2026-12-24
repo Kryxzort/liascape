@@ -55,6 +55,7 @@ const RECIPES: Record<string, Part[]> = {
     dip(":scope > path", 0.15, "scale(.9)", 650)],
   // a full turn: thrown, then a long springy landing
   "lucide-refresh-cw": [{ sel: null, ms: 950, k: [{ t: "rotate(0deg)", e: "SS" }, { t: "rotate(360deg)" }] }],
+  "lucide-rotate-cw": [{ sel: null, ms: 950, k: [{ t: "rotate(0deg)", e: "SS" }, { t: "rotate(360deg)" }] }],
   "lucide-rotate-ccw": [{ sel: null, ms: 950, k: [{ t: "rotate(0deg)", e: "SS" }, { t: "rotate(-360deg)" }] }],
   "lucide-undo-2": [nudge("rotate(-35deg)", 800)],
   // a stamp: the disk presses down and springs back
@@ -79,6 +80,9 @@ const RECIPES: Record<string, Part[]> = {
   "lucide-locate-fixed": [dip(":scope > circle:nth-child(6)", 0.25, "scale(1.7)", 700)],
   // direction: one nudge along it (the comment box's Post sends it up and away)
   "lucide-arrow-right": [nudge("translateX(3px)")],
+  // the screen carousel's arrows (components/ScreenCarousel.tsx), the way each steps
+  "car-prev": [nudge("translateX(-3px)")],
+  "car-next": [nudge("translateX(3px)")],
   // a list's move buttons (components/OrderList.tsx): a nudge the way the item goes
   "lucide-arrow-up": [nudge("translateY(-3px)")],
   "lucide-arrow-down": [nudge("translateY(3px)")],

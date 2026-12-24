@@ -111,13 +111,47 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
 @keyframes tab-in-l { from { opacity: 0; transform: translateX(-28px); } to { opacity: 1; transform: none; } }
 
 .spacer { flex: 1; }
+/* ---- COOL: the top bar's screen carousel (components/ScreenCarousel.tsx, multi-monitor): ‹ [preview + name] › with a dot per
+   entry under them. The chip keeps one width whatever it shows, so a step moves nothing beside it: the face turned away
+   slides 12 px the step's way and fades, the new one comes in after it from the other side (transform + opacity; motion off:
+   a cross-fade). One screen: the chip alone. Below 1200 px the name goes to the tooltip; below 1020 px the arrows close up to
+   the chip. Guard: probe-screens screens:car:look, screens:car:room */
+.screen-slot { flex: none; min-width: var(--car-chip); display: flex; justify-content: flex-end; --car-chip: 168px; --car-pv: 66px; }
+.screen-car { display: flex; align-items: center; gap: 3px; animation: nm-in .24s ease-out; }
+.screen-car-arrow { width: 26px; height: 30px; padding: 0; justify-content: center; }
+.screen-car-chip { position: relative; width: var(--car-chip); height: 36px; border-radius: 9px; overflow: hidden; color: var(--text);
+  background: color-mix(in srgb, var(--surface0) var(--tr), transparent); transition: box-shadow .2s; }
+.screen-car-chip:hover { box-shadow: var(--glow-sm), inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent); }
+.screen-car-faces { position: absolute; inset: 0 0 8px; }
+.screen-car.single .screen-car-faces { inset: 0; }
+.screen-car-face { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 8px; padding: 0 8px;
+  animation: car-in .24s cubic-bezier(.25, .8, .25, 1) both; }
+.screen-car-face.out { animation: car-out .22s ease-in both; }
+@keyframes car-in { from { opacity: 0; transform: translateX(calc(var(--dir) * 12px)); } }
+@keyframes car-out { to { opacity: 0; transform: translateX(calc(var(--dir) * -12px)); } }
+.screen-car-pv { flex: none; display: flex; align-items: center; gap: 2px; height: 21px; max-width: var(--car-pv); }
+.screen-car-tile { position: relative; flex: 0 1 auto; min-width: 0; overflow: hidden; border-radius: 3px; background: var(--surface1);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--surface2) 80%, transparent); }
+.screen-car-tile > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.screen-car-tile > img.new { animation: nm-in .3s ease-out; }
+.screen-car-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; font-weight: 600; }
+.screen-car-dots { position: absolute; left: 0; right: 0; bottom: 3px; display: flex; justify-content: center; gap: 5px; pointer-events: none; }
+.screen-car-dots > i { width: 4px; height: 4px; border-radius: 50%; background: color-mix(in srgb, var(--subtext) 45%, transparent);
+  transition: background .2s, box-shadow .2s, transform .24s; }
+.screen-car-dots > i[data-on] { background: var(--accent); box-shadow: 0 0 6px var(--accent); transform: scale(1.3); }
+:root.bg-live .screen-car-name { filter: drop-shadow(0 0 3.5px #000); }
+:root.no-glow .screen-car-dots > i[data-on] { box-shadow: none; }
+:root.no-glow .screen-car-chip:hover { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent); }
+:root.no-motion .screen-car, :root.no-motion .screen-car-face, :root.no-motion .screen-car-tile > img.new { animation: nm-in var(--fade-dur) linear both; }
+:root.no-motion .screen-car-face.out { animation: nm-out var(--fade-dur) linear both; }
+:root.no-motion .screen-car-dots > i { transition: none; }
 /* ---- the top bar's search (components/TopbarSearch.tsx): 240 px when there's room, giving way down to 120; folded, a 36 px
    magnifier button in the ghost buttons' look. The parts: the glow (outside the clip, so nothing cuts it; hidden during the
    morph), a clip at the box (while it folds: at the open width, --ow), a rounded window that slides (its left edge is the
    field's) and the frame under it that stands still; the magnifier and the text ride the window. ---- */
 .tsearch { position: relative; flex: 0 1 240px; width: 240px; min-width: 120px; height: 31px; }
 .tsearch[data-folded] { flex: none; width: 36px; min-width: 0; }
-/* opened from its fold: a little narrower, so it can more often stay open beside the bar's other controls */
+/* opened from its fold: a little narrower, so it can more often stay open beside the screen carousel */
 .tsearch[data-open] { flex-basis: 200px; width: 200px; }
 .ts-glow { position: absolute; inset: 0; border-radius: 8px; box-shadow: var(--glow-sm); opacity: 0; pointer-events: none; transition: opacity .2s; }
 .tsearch:is(:hover, :focus-within) .ts-glow { opacity: 1; }
@@ -1127,12 +1161,20 @@ input[type=range]:focus-visible { outline: none; }
 .slabel-row > .notice { flex: 1 1 0; text-align: right; }
 /* beside Settings' "Add folder", on its line */
 .watched-add + .notice { display: inline-block; vertical-align: middle; margin-left: 12px; max-width: calc(100% - 150px); }
-/* why an Undo was refused: hanging under its button, over the page (App.tsx), so the bar's controls keep their places */
+/* hanging under the top bar, over the page (App.tsx), so the bar's controls keep their places: why an Undo was refused, under
+   its button; what every tab must say (store `tell`), under the screen carousel's place, clicks going through to the page */
 .topbar .btn[aria-label="Undo"] { anchor-name: --undo; }
-.topbar > .notice[data-notice="undo"] { position: absolute; z-index: 47; top: calc(anchor(--undo bottom) + 8px); right: anchor(--undo right);
-  height: auto; max-width: min(420px, 80vw); white-space: normal; padding: 8px 12px; border-radius: 10px; font-size: 12.5px;
-  background: color-mix(in srgb, var(--bg-crust) var(--tr-strong), transparent); border: 1px solid color-mix(in srgb, var(--danger) 45%, var(--surface1));
-  box-shadow: 0 6px 20px rgba(0,0,0,.4); }
+.screen-slot { anchor-name: --screens; }
+.topbar > .notice { position: absolute; height: auto; max-width: min(420px, 80vw); white-space: normal; padding: 8px 12px;
+  border-radius: 10px; font-size: 12.5px; background: color-mix(in srgb, var(--bg-crust) var(--tr-strong), transparent);
+  border: 1px solid var(--surface1); box-shadow: 0 6px 20px rgba(0,0,0,.4); }
+/* the bar's stacking context holds it: over the filter column and the item sidebar while one hangs there */
+.topbar:has(> .notice) { z-index: 47; }
+.topbar > .notice.err { border-color: color-mix(in srgb, var(--danger) 45%, var(--surface1)); }
+.topbar > .notice[data-notice="undo"] { top: calc(anchor(--undo bottom) + 8px); right: anchor(--undo right); }
+.topbar > .notice[data-notice="screens"] { top: calc(anchor(--screens bottom) + 8px); right: anchor(--screens right); margin-left: 8px; pointer-events: none; }
+/* where the bar wraps, its control may stand at a row's start: the notice keeps the window's right edge, for its words' room */
+@media (max-width: 760px) { .topbar > .notice[data-notice] { right: 12px; } }
 .qr-foot { display: flex; align-items: center; justify-content: center; gap: 12px; min-width: 0; }
 /* Housekeeping → "Clear crash marks" (Settings.tsx CrashMarks): the cache foot's ghost button, its two faces rolling in one
    cell (.xfade); with no mark left it dims and stops glowing as it says so. Guard: probe-settings crash:look */
@@ -2492,40 +2534,67 @@ button.wf-field-x:hover { color: var(--text); background: color-mix(in srgb, var
 /* ---- narrow windows (any tiled size) ---- */
 /* from 761 px up the top bar never wraps (docs/decisions.md § "Filter the Workshop in a column of three-way switches", its
    placement): Browse's source pills scroll sideways in their strip (components/SourcePills.tsx) and give way first, the search
-   down to 120 px; below 1280 px the sort folds to its icon, below 1000 px Import / Undo / Stop to theirs
-   (their names in the tooltip), below 880 px the search to its magnifier (hooks/useTopbarCompact.ts, the same widths), and
-   below 800 px the logo at its left end goes (the fullest bar, Undo and Stop showing, needs its room).
-   Guard: probe-filters split:noWrap:*, search:*, probe-layout resize:*, probe-logo logo:topbar:* */
+   down to 120 px; below 1360 px the sort folds to its icon, below 1200 px Import / Undo / Stop to theirs and the screen
+   carousel to its preview (their names in the tooltip), below 1020 px the bar and the tabs close up, below 880 px the
+   search folds to its magnifier (hooks/useTopbarCompact.ts, the same widths), and below 800 px the logo at its
+   left end goes. Each is what the fullest bar needs (Undo and Stop showing beside the carousel, on every tab).
+   Guard: probe-filters split:noWrap:*, search:*, probe-layout resize:*, probe-logo logo:topbar:*, probe-screens screens:car:room:* */
 @media (min-width: 761px) {
   /* one row height on every tab, a whole pixel above the tallest page's (Settings' level switch, 55.79 px with its padding
      and border): a tab switch moves neither the tabs nor the logo beside them, which centre on it.
      Guard: probe-logo logo:topbar:* */
   .topbar { flex-wrap: nowrap; height: 56px; }
-  .topbar > .pills { flex: 0 1 auto; min-width: 0; flex-wrap: nowrap; }
-  .pill-strip + .mini { margin-left: 10px; }
+  .topbar .btn { flex: none; white-space: nowrap; }
+  /* never narrower than the strip's minimum and Refresh beside it: squeezed further they would lie under the carousel */
+  .topbar > .pills { --strip: 110px; --refresh-gap: 10px; flex: 0 1 auto; flex-wrap: nowrap; min-width: calc(var(--strip) - 20px + 6px + var(--refresh-gap) + 32px); }
+  .pill-strip + .mini { flex: none; width: 32px; justify-content: center; margin-left: var(--refresh-gap); }
 }
 /* the strip's padding (cancelled by its margin) leaves the active pill's glow room inside the scroll box; the edge a pill
    hides behind fades out (SourcePills.tsx sets data-more-l / -r from its scroll and resize callbacks) */
-.pill-strip { display: flex; gap: 6px; min-width: 110px; overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain;
+.pill-strip { display: flex; gap: 6px; min-width: var(--strip, 110px); overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain;
   padding: 10px; margin: -10px; }
 .pill-strip > .pill { flex: none; white-space: nowrap; }
 .pill-strip::-webkit-scrollbar { display: none; }
 .pill-strip[data-more-l] { mask-image: linear-gradient(90deg, transparent 6px, #000 34px); }
 .pill-strip[data-more-r] { mask-image: linear-gradient(90deg, #000 calc(100% - 34px), transparent calc(100% - 6px)); }
 .pill-strip[data-more-l][data-more-r] { mask-image: linear-gradient(90deg, transparent 6px, #000 34px, #000 calc(100% - 34px), transparent calc(100% - 6px)); }
-@media (max-width: 1279.98px) {
-  .topbar { gap: 8px 10px; }
+@media (max-width: 1359.98px) {
+  .topbar { --bar-gap: 10px; gap: 8px var(--bar-gap); }
   /* the search opened from its fold takes its room from the source strip first */
-  .topbar:has(.tsearch[data-open]) .pill-strip { min-width: 48px; }
-  /* and the logo gives its room up first (its 24 px and the bar's 10 px gap): the tabs take its place, gliding with the
+  .topbar:has(.tsearch[data-open]) > .pills { --strip: 48px; }
+  /* and the logo gives its room up first (its 24 px and the bar's gap): the tabs take its place, gliding with the
      search's own FLIP (TopbarSearch.tsx movers), while it fades out where it stands, so a query held there keeps the field
      open. Guard: probe-filters search:keep, probe-logo logo:searchOpen:* */
-  .topbar:has(.tsearch[data-open]) > .app-logo-topbar { opacity: 0; margin-right: -34px; }
+  .topbar:has(.tsearch[data-open]) > .app-logo-topbar { opacity: 0; margin-right: calc(-24px - var(--bar-gap)); }
   .ss-sort { min-width: 0; }
   .ss-sort .sel-val { display: none; }
 }
-@media (max-width: 999.98px) {
+@media (max-width: 1199.98px) {
   .topbar .tb-label { display: none; }
+  .screen-slot { --car-chip: 78px; }
+  .screen-car-name { display: none; }
+}
+@media (min-width: 761px) and (max-width: 1019.98px) {
+  .topbar { --bar-gap: 8px; padding-inline: 12px; }
+  .topbar .tab { padding-inline: 8px; }
+  .topbar .btn.ico { padding-inline: 10px; }
+  .topbar .seg.row :is(.seg-opt, .seg-ghost) { padding-inline: 10px; }
+  .topbar > .pills { --refresh-gap: 4px; }
+}
+@media (max-width: 1019.98px) {
+  .screen-slot { --car-chip: 54px; --car-pv: 42px; }
+  .screen-car { gap: 1px; }
+  .screen-car-arrow { width: 18px; }
+  .screen-car-face { padding: 0 4px; }
+}
+@media (min-width: 761px) and (max-width: 879.98px) {
+  .topbar .seg.row :is(.seg-opt, .seg-ghost) { padding-inline: 6px; }
+}
+/* the search opened from its fold beside everything else */
+@media (min-width: 761px) and (max-width: 799.98px) {
+  .topbar { --bar-gap: 6px; }
+  .topbar .tab { padding-inline: 6px; }
+  .topbar .btn.ico { padding-inline: 8px; }
 }
 @media (max-width: 799.98px) {
   .topbar > .app-logo-topbar { display: none; }

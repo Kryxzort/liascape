@@ -5,8 +5,9 @@ import { Square, Undo2 } from "lucide-react";
 import { glideTo } from "./hooks/travelToPlaying";
 import { useStableFn } from "./hooks/useStableFn";
 import { useSteamAppPresence } from "./hooks/useSteamAppPresence";
-import { useStore } from "./store";
+import { useStore, usedScreens } from "./store";
 import { Notice } from "./components/Notice";
+import { ScreenCarousel } from "./components/ScreenCarousel";
 import { useShallow } from "zustand/react/shallow";
 import { useEvents, type LiascapeEvent } from "./api/events";
 import { Browse } from "./views/Browse";
@@ -60,14 +61,14 @@ const BROWSE_SORTS =["Default", "Name A–Z", "Name Z–A", "Videos first", "Sce
 function subscribeFailed(id: string, error: string) {
   const st = useStore.getState(), key = steamPageUrl(id);
   const title = (st.wallpapers.find((w) => w.workshopId === id) ?? st.libraryItems.find((i) => i.workshopId === id))?.title ?? "it";
-  st.setStatus(`Couldn't subscribe to ${title}: ${error}`);
+  st.tell(`Couldn't subscribe to ${title}: ${error}`, { not: st.wallpapers.some((w) => w.workshopId === id) ? "browse" : undefined });
   st.failItem(key, `Couldn't subscribe: ${error}`, () => { void useStore.getState().subscribeWorkshop(id, title); });
 }
 
 export default function App() {
   // PERF: only what App reads (useShallow: the store's actions are stable, so the state fields decide), never the whole
   // store: a Library filter change or a selection re-rendered App and its top bar's ~30 icons. Guard: probe-filters lib:interplay
-  const s = useStore(useShallow((st) => ({ activeSource: st.activeSource, browseFilter: st.browseFilter, browseFocus: st.browseFocus, browseScope: st.browseScope, browseSort: st.browseSort, bumpWsState: st.bumpWsState, focusLib: st.focusLib, pickLib: st.pickLib, init: st.init, itemChangedByBackend: st.itemChangedByBackend, libQuery: st.libQuery, libSort: st.libSort, libraryItems: st.libraryItems, loadLibrary: st.loadLibrary, loading: st.loading, mergeSettings: st.mergeSettings, onPwCode: st.onPwCode, onPwError: st.onPwError, onSignedIn: st.onSignedIn, playingPath: st.playingPath, query: st.query, reload: st.reload, resync: st.resync, setBrowseFilter: st.setBrowseFilter, setBrowseSort: st.setBrowseSort, setDownload: st.setDownload, setKeepCurrent: st.setKeepCurrent, setLibQuery: st.setLibQuery, setLibSort: st.setLibSort, setLibraryOps: st.setLibraryOps, setPlaying: st.setPlaying, setQrPng: st.setQrPng, setQuery: st.setQuery, setSetting: st.setSetting, setStatus: st.setStatus, setSteamTodo: st.setSteamTodo, setSubProgress: st.setSubProgress, setWsListSort: st.setWsListSort, settings: st.settings, sources: st.sources, stop: st.stop, syncPlaylist: st.syncPlaylist, undo: st.undo, undoDepth: st.undoDepth, wsList: st.wsList, wsListSort: st.wsListSort, localSetOn: st.localSetOn(), scopeNow: st.browseScope(), libInc: st.setModes().lib === "inc", localSort: st.localSort, setLocalSort: st.setLocalSort })));
+  const s = useStore(useShallow((st) => ({ activeSource: st.activeSource, browseFilter: st.browseFilter, browseFocus: st.browseFocus, browseScope: st.browseScope, browseSort: st.browseSort, bumpWsState: st.bumpWsState, focusLib: st.focusLib, pickLib: st.pickLib, init: st.init, itemChangedByBackend: st.itemChangedByBackend, libQuery: st.libQuery, libSort: st.libSort, libraryItems: st.libraryItems, loadLibrary: st.loadLibrary, loading: st.loading, mergeSettings: st.mergeSettings, onPwCode: st.onPwCode, onPwError: st.onPwError, onSignedIn: st.onSignedIn, playingPath: st.playingPath, query: st.query, reload: st.reload, resync: st.resync, setBrowseFilter: st.setBrowseFilter, setBrowseSort: st.setBrowseSort, setDownload: st.setDownload, setKeepCurrent: st.setKeepCurrent, setLibQuery: st.setLibQuery, setLibSort: st.setLibSort, setLibraryOps: st.setLibraryOps, setPlaying: st.setPlaying, setQrPng: st.setQrPng, setQuery: st.setQuery, setSetting: st.setSetting, setStatus: st.setStatus, tell: st.tell, setSteamTodo: st.setSteamTodo, setSubProgress: st.setSubProgress, setWsListSort: st.setWsListSort, settings: st.settings, sources: st.sources, stop: st.stop, syncPlaylist: st.syncPlaylist, undo: st.undo, undoDepth: st.undoDepth, wsList: st.wsList, wsListSort: st.wsListSort, localSetOn: st.localSetOn(), scopeNow: st.browseScope(), libInc: st.setModes().lib === "inc", localSort: st.localSort, setLocalSort: st.setLocalSort })));
   const motion = useMotion(); // "Smooth window animations" && !prefers-reduced-motion
   const narrow = useNarrow(BUTTONS_NARROW); // the top bar's labelled buttons show their icons only (index.css .tb-label)
   // COOL: the tab switch slides — the active pill glides under the tabs, the new page slides in from the side it's on
@@ -124,13 +125,15 @@ export default function App() {
       s.setSubProgress(p.id, p.done ? null : { value: p.value, status: p.status });
       if (p.done) { s.bumpWsState(); if (p.error) subscribeFailed(p.id, p.error); }
     }
-    else if (e.type === "wallpaper-changed") s.setPlaying(e.payload.path);
+    else if (e.type === "wallpaper-changed") s.setPlaying(e.payload.path, e.payload.screen);
+    // every screen and the rules on All: the carousel, and a selection whose screen went moves to All
+    else if (e.type === "screens-changed") useStore.getState().setScreens(e.payload);
     // (a page's own save comes back with its id: skipped, a newer flip of its own may be on its way)
     else if (e.type === "settings-changed") { const { client, ...p } = e.payload; if (client !== CLIENT_ID) s.mergeSettings(p); }
     else if (e.type === "pause-changed") useStore.getState().setWallpaperPaused(e.payload.paused);
     // liascape-player's low-VRAM hold took the wallpapers or let go: the now-playing line says so while it holds
     else if (e.type === "vram-hold") useStore.getState().setVramHold(e.payload.message);
-    else if (e.type === "toggle-loop-current") { s.setKeepCurrent(e.payload.keep); s.setStatus(e.payload.message); }
+    else if (e.type === "toggle-loop-current") { s.setKeepCurrent(e.payload.keep); s.tell(e.payload.message, { error: false }); }
     else if (e.type === "steam-qr") s.setQrPng(e.payload.png);
     else if (e.type === "workshop-favorites") useStore.getState().favoritesChanged(e.payload.version);
     else if (e.type === "steam-signed-in") s.onSignedIn(e.payload);
@@ -171,15 +174,15 @@ export default function App() {
     }
     // liascape-player's VRAM guard stopped a scene (not a crash — it stays playable): say why
     else if (e.type === "scene-vram-stopped") {
-      const t = useStore.getState().libraryItems.find((i) => i.videoPath === e.payload.path)?.title ?? e.payload.path.split("/").pop();
-      s.setStatus(`Stopped ${t}: ${e.payload.message}`, true, true); // held: the rotation's switch off it lands right after
+      const t = useStore.getState().libraryItems.find((i) => i.videoPath === e.payload.path)?.title ?? e.payload.path.replace(/^.*\/|\.[^./]+$/g, "");
+      s.tell(`Stopped ${t}: ${e.payload.message}`); // held: the rotation's switch off it lands right after
     }
     // no scene can play here (the scene renderer is missing), or they can again: every scene and preset card greys with the
-    // reason or comes back (store unplayableReasonOf); the Library's line says it once when it starts. No crash mark.
+    // reason or comes back (store unplayableReasonOf); said once when it starts, on every tab. No crash mark.
     else if (e.type === "scenes-blocked") {
       const st = useStore.getState(), was = st.scenesBlocked;
       st.setScenesBlocked(e.payload.reason);
-      if (e.payload.reason && e.payload.reason !== was) s.setStatus(`Scenes can't play: ${e.payload.reason[0].toLowerCase()}${e.payload.reason.slice(1)}`, true, true);
+      if (e.payload.reason && e.payload.reason !== was) s.tell(`Scenes can't play: ${e.payload.reason[0].toLowerCase()}${e.payload.reason.slice(1)}`);
     }
     // a scene broke for good (liascape-player: past its restart budget) — the backend marked it crashed in its index:
     // its card shows it at once, not at the next library reload
@@ -267,6 +270,7 @@ export default function App() {
   }, [tab]);
 
   const src = s.sources[s.activeSource];
+  const stopWords = useStore((st) => usedScreens(st.screens).length > 1) ? "Stop all" : "Stop";
   const bgAllTabs = !!(s.settings?.liveWallpaperBehindAllTabs);
   return (
     <div className="app" data-page={tab} data-tab-dir={tabDir ?? undefined}>
@@ -293,12 +297,20 @@ export default function App() {
 
         <div className="spacer" />
 
+        {/* the screen carousel: where a Library click applies, in the room the bar's flexible parts keep (index.css
+            .screen-slot: the search reads it before it stays open) */}
+        <div className="screen-slot"><ScreenCarousel /></div>
+        {/* what plays and what stopped it, and any failure this tab shows nowhere else, hanging under the carousel's place
+            (there before the screens are read too); the Library's line says it there. Guard: probe-libops notice:everyTab */}
+        {tab !== "library" && <Notice slot="screens" tab={tab} />}
+
         {s.undoDepth > 0 && <button className="btn ghost ico glow-pulse" aria-label="Undo" title={narrow ? "Undo" : undefined} onClick={() => s.undo()}><Undo2 size={14} /><span className="tb-label">Undo</span></button>}
         {/* why an Undo was refused, hanging under the button (the Library's line says it there) */}
         {tab !== "library" && <Notice slot="undo" />}
 
         {/* Stop — red/danger with a soft glow */}
-        {s.playingPath && <button className="btn danger ico glow-stop" aria-label="Stop" title={narrow ? "Stop" : undefined} onClick={() => s.stop()}><Square size={14} fill="currentColor" /><span className="tb-label">Stop</span></button>}
+        {/* Stop, pause and mute stay player-wide: with several screens it says so */}
+        {s.playingPath && <button className="btn danger ico glow-stop" aria-label={stopWords} title={narrow ? stopWords : undefined} onClick={() => s.stop()}><Square size={14} fill="currentColor" /><span className="tb-label">{stopWords}</span></button>}
 
         {/* "Go to selected": glides the grid to the card whose sidebar is open and rings it, like the Library's go to playing */}
         {tab === "browse" && <BrowseLocate focus={s.browseFocus} motion={motion} />}
