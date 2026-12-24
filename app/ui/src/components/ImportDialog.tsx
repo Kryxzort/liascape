@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { CloudCheck, Film, ImagePlay, Image as ImageIcon, Layers, Link2, LoaderCircle, Upload } from "lucide-react";
+import { Ban, CloudCheck, Film, ImagePlay, Image as ImageIcon, Layers, Link2, LoaderCircle, Upload } from "lucide-react";
 import { useStore } from "../store";
 import { api, type FoundItem, type ImportScan, type LinkTarget } from "../api/client";
 import { DownloadStep } from "./DownloadStep";
@@ -18,14 +18,15 @@ import { hasPicker, pickFolder } from "./importPick";
 // folder's own choice, as its default). With no native picker (a plain browser) the dialog asks for the folder's path.
 // What sits in Steam's own Workshop folder is listed apart, "From your Steam subscriptions", unticked and disabled: Steam
 // deletes those files on an unsubscribe, so the WE auto-import is their one way in (Settings' "Import new Workshop
-// wallpapers"); the backend refuses them too.
+// wallpapers"); the backend refuses them too. A Lively Wallpaper package that can't be imported (a web wallpaper, a zip that
+// isn't safe to unpack) is listed last, "Can't be imported", each with its reason under its name (scan.skipped).
 // An import from a link (the Import menu's "Import from a link…", a link pasted on the Library or dropped on the window) is
 // the same dialog with a link field: what the link names shows as soon as it is typed (POST /library/link: the item, its
 // kind and source, "In your library", the download mode's refusal, or why it can't be imported, in its own words), and
 // Import downloads it by that source's own path (Web/LinkImportOps.cs) with the progress bar a Browse card shows; Close
 // leaves it running (the Library's status line, or the error modal). An import that fails says why under the
 // item, which stays: Import tries again as it is (a server that was down), an edit of the link clears the note.
-// Guard: --probe probe-import.js (import:*, import:steam, import:link:*)
+// Guard: --probe probe-import.js (import:*, import:steam, import:lively:*, import:link:*)
 const GROUPS: { kind: FoundItem["kind"]; label: string; one: string; many: string; icon: React.ReactNode }[] = [
   { kind: "video", label: "Videos", one: "video", many: "videos", icon: <Film size={14} /> },
   { kind: "gif", label: "GIFs", one: "GIF", many: "GIFs", icon: <ImagePlay size={14} /> },
@@ -34,7 +35,7 @@ const GROUPS: { kind: FoundItem["kind"]; label: string; one: string; many: strin
 ];
 const n = (k: number, one: string, many: string) => `${k} ${k === 1 ? one : many}`;
 
-// "12 videos, 3 scenes, 2 already in your library, 4 from your Steam subscriptions"
+// "12 videos, 3 scenes, 2 already in your library, 4 from your Steam subscriptions, 1 can't be imported"
 function scanSummary(scan: ImportScan): string {
   const own = scan.items.filter((i) => !i.subscription);
   const parts = GROUPS.map((g) => [g, own.filter((i) => i.kind === g.kind && !i.inLibrary).length] as const)
@@ -43,6 +44,7 @@ function scanSummary(scan: ImportScan): string {
   if (have) parts.push(`${have} already in your library`);
   const subs = scan.items.length - own.length;
   if (subs) parts.push(`${subs} from your Steam subscriptions`);
+  if (scan.skipped.length) parts.push(`${scan.skipped.length} can't be imported`);
   return parts.length ? parts.join(", ") : "No wallpapers here";
 }
 
@@ -327,7 +329,7 @@ function ScanList({ scan, ticked, tick }: { scan: ImportScan; ticked: ReadonlySe
   return (
     <>
       <p className="imp-summary" data-import-summary>{scanSummary(scan)}</p>
-      {groups.length > 0 && (
+      {(groups.length > 0 || scan.skipped.length > 0) && (
         <div className="imp-list" data-import-list>
           {groups.map((g) => {
             const can = g.items.filter((i) => tickable(i, scan));
@@ -356,6 +358,18 @@ function ScanList({ scan, ticked, tick }: { scan: ImportScan; ticked: ReadonlySe
               </div>
             );
           })}
+          {scan.skipped.length > 0 && (
+            <div className="imp-group" data-import-group="skipped">
+              <GroupTick label="Can't be imported" icon={<Ban size={14} />} count={scan.skipped.length} on={0} of={0} note={null} onChange={() => {}} />
+              {scan.skipped.map((s) => (
+                <label key={s.path} className="ck imp-item off why" data-import-skipped={s.path} title={s.path}>
+                  <input type="checkbox" checked={false} disabled readOnly />
+                  <span className="imp-title">{s.title}</span>
+                  <span className="imp-why">{s.reason}</span>
+                </label>
+              ))}
+            </div>
+          )}
         </div>
       )}
       {notes.length > 0 && <p className="shint imp-notes" data-import-notes>{notes.join(" ")}</p>}

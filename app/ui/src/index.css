@@ -2686,6 +2686,10 @@ button.wf-field-x:hover { color: var(--text); background: color-mix(in srgb, var
 .ck.imp-item:hover:not(.off) { background: color-mix(in srgb, var(--surface0) 70%, transparent); }
 .ck.imp-item.off { cursor: default; }
 .ck.imp-item.off .imp-title { color: var(--subtext); }
+/* why a package can't be imported: a line of its own under the title, past the box, so a long one is read whole */
+.ck.imp-item.why { flex-wrap: wrap; row-gap: 1px; }
+.imp-item.why .imp-title { flex: 1 1 0; }
+.imp-why { flex: 0 0 100%; padding-left: 26px; font-size: 12px; color: var(--subtext); overflow-wrap: anywhere; }
 .imp-title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .imp-dir { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--muted); }
 .imp-have { margin-left: auto; flex: 0 0 auto; font-size: 11px; padding: 1px 8px; border-radius: 999px; color: var(--success);

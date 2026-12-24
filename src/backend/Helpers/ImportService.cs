@@ -8,11 +8,11 @@ using Liascape.Models;
 
 namespace Liascape.Helpers;
 
-// A file or a Wallpaper Engine item folder from this PC into imported/<key> (POST /library/import, a folder import, a
-// watched folder). The source stays where it is and is never written: the item holds a copy of it or a link to it, and a
-// link is unlinked on delete (LibraryService.TryDeleteDir), never deleted through. The index names the source
+// A file, a Wallpaper Engine item folder or a Lively Wallpaper package from this PC into imported/<key> (POST
+// /library/import, a folder import, a watched folder). The source stays where it is and is never written: the item holds a
+// copy of it or a link to it, and a link is unlinked on delete (LibraryService.TryDeleteDir), never deleted through. The index names the source
 // (SourceUrl "import:<path>"), so importing it again is the same item at the same key, in the form it already has.
-// Both kinds come in through AdmitAsync and answer with the item as /library lists it (LibraryService.LoadOne); a kind
+// Every kind comes in through AdmitAsync and answers with the item as /library lists it (LibraryService.LoadOne); a kind
 // adds only how its source is placed and what its index entry says.
 // Guard: scripts/test-item-actions.sh § import, scripts/test-folder-import.sh
 public static class ImportService
@@ -36,9 +36,10 @@ public static class ImportService
     // file isn't there.
     // `sourceId`: what the index names as its source in place of "import:<path>" (an import from a link: its address, which
     // its re-import finds). `take`: the file is the import's own (a link's download in the library's trash): moved in, never
-    // copied or linked.
+    // copied or linked. `own`: the card picture and the moving preview its package brings (a gif or webp), instead of a frame
+    // of the media.
     public static async Task<LibraryItem?> ImportAsync(string sourcePath, string title, bool link = false, Action<LibMeta>? meta = null,
-        string? sourceId = null, bool take = false)
+        string? sourceId = null, bool take = false, Pictures? own = null)
     {
         if (!File.Exists(sourcePath)) return null;
         string src = Path.GetFullPath(sourcePath);
@@ -60,10 +61,11 @@ public static class ImportService
                 catch { LibraryService.DropNewDir(item); throw; }
                 return;
             }
-            if (!IsFolderItem(item)) { await FillAsync(item, name, linked); return; }
+            if (own == null && !IsFolderItem(item)) { await FillAsync(item, name, linked); return; }
             // what was a Wallpaper Engine folder: a link to the user's own folder is never written through, and a copy's
-            // project.json would still name the old file. The item's own folder is filled apart and takes its place whole.
-            // Guard: scripts/test-folder-import.sh § linked
+            // project.json would still name the old file. The item's own folder is filled apart and takes its place whole. So
+            // does a package's: a changed one may bring another kind of file, and the old one would still be found first.
+            // Guard: scripts/test-folder-import.sh § linked, § lively "a changed zip"
             string stage = NewStage();
             try
             {
@@ -82,12 +84,22 @@ public static class ImportService
             if (take) await PlaceAsync(media, (part) => { File.Move(src, part); return Task.CompletedTask; });
             else if (linked) await PlaceAsync(media, (part) => { File.CreateSymbolicLink(part, src); return Task.CompletedTask; });
             else await PlaceAsync(media, (part) => Task.Run(() => File.Copy(src, part)));
+            // a gif's card moves by itself; a preview beside it would never show, and one titled "preview" has that very name
+            // Guard: scripts/test-folder-import.sh § lively "titled preview"
+            if (ext != ".gif" && own?.Preview is { } moving && Ext(moving) is ".gif" or ".webp")
+                File.Copy(moving, Path.Combine(dir, "preview" + Ext(moving)));
         }
 
         string placed = Path.Combine(LibraryStore.SourceDir(LibraryStore.Imported), key, MediaName(key));
-        await CardAsync(key, sourceId, (made) => ThumbnailAsync(placed, made, picture));
+        await CardAsync(key, sourceId, async (made) =>
+        {
+            if (own?.Thumbnail is { } card) await ThumbnailAsync(card, made, picture: true);
+            if (!File.Exists(made)) await ThumbnailAsync(placed, made, picture);
+        });
         return LibraryService.LoadOne(LibraryStore.Imported, key);
     }
+
+    public sealed record Pictures(string? Thumbnail, string? Preview);
 
     // The item's card picture. Made outside Gate, so a slow ffmpeg holds up no other import (the item is listed without it
     // meanwhile), and moved in under it, only while the item is still this import's own folder: deleted meanwhile, its name may
@@ -113,6 +125,30 @@ public static class ImportService
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Console.WriteLine($"import: {key}: no card picture: {e.Message}"); }
         finally { LibraryService.TryDeleteDir(stage); }
+    }
+
+    // A Lively Wallpaper package (LivelyPackage.cs) → an item like a loose file's, its source the package: a folder's wallpaper
+    // file linked or copied; a zip's always the library's own copy, unpacked into a staging folder under the library's trash
+    // and moved in. LivelyInfo.json's author, description and page go in the index. A zip whose content isn't what it states
+    // throws, lands nothing, and is remembered as refused. null when the package is gone.
+    // Guard: scripts/test-folder-import.sh § lively
+    public static async Task<LibraryItem?> ImportLivelyAsync(FolderScanner.Found f, bool link, Action<LibMeta>? meta = null)
+    {
+        if (f.Lively is not { } p) return null;
+        bool zip = File.Exists(f.Path);
+        string stage = NewStage();
+        try
+        {
+            if (zip)
+            {
+                var u = await Task.Run(() => LivelyPackage.Unpack(f.Path, stage));
+                p = u.Package with { File = u.Media, Thumbnail = u.Thumbnail, Preview = u.Preview };
+            }
+            return await ImportAsync(p.File, p.Title, link: link && !zip, sourceId: FolderScanner.ImportPrefix + f.Path, take: zip, own: new Pictures(p.Thumbnail, p.Preview),
+                meta: (m) => { m.AuthorName = p.Author; m.Description = p.Description; m.PageUrl = p.Page; meta?.Invoke(m); });
+        }
+        catch (InvalidDataException e) when (zip) { LivelyPackage.Refuse(f.Path, e.Message); throw; }
+        finally { if (zip) LibraryService.TryDeleteDir(stage); }
     }
 
     // A Wallpaper Engine item folder (a scene, a preset, or a video beside its project.json) → imported/<key> itself: a link

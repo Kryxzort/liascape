@@ -33,6 +33,7 @@ export type Checked = [
   Ok<Reads<UI.LibraryOp, B.LibraryOpsOpAnswer>>,
   Ok<Reads<UI.ImportScan, B.FolderImportOpsScanAnswer>>,
   Ok<Reads<UI.FoundItem, B.FolderImportOpsFoundAnswer>>,
+  Ok<Reads<Item<UI.ImportScan["skipped"]>, B.FolderImportOpsSkippedAnswer>>,
   Ok<Reads<UI.LinkTarget, B.LinkImportOpsResolved>>,
   Ok<Reads<UI.WatchedFolder, B.WatchedFolder>>,
   Ok<Reads<Answer<Api["sceneLoudnessStatus"]>, B.SceneLoudnessOpsStatusAnswer>>,

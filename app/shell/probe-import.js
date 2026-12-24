@@ -31,6 +31,11 @@
 //                       (off: turn it on in Settings; on: it brings them in) in --subtext, the chip in --accent; the user's
 //                       own file beside them ticked; Import lands only that file, nothing linked into Steam's folder;
 //                       picture import-steam.png (also under no-glow and bg-live: the dialog keeps its fill)
+//   import:lively       a folder of Lively Wallpaper packages (LivelyInfo.json): the playable one listed under Videos by its own
+//                       title, ticked; the web, stream and application ones apart, last, as "Can't be imported" (the summary
+//                       says how many), unticked and disabled, each with its reason whole under its title in --subtext, in line
+//                       with it, the chip in --accent; Import lands only the playable one; picture import-lively.png (also under
+//                       no-glow and bg-live)
 //   import:look         theme colours (the in-library pill in --success, the group chips in --accent), the drop frame's
 //                       glow (none under no-glow), bg-live: the dialog keeps its own fill; pictures import-*.png
 //   import:link:<m>     the Import menu's "Import from a link…" opens the dialog on an empty link field, focused, Import off
@@ -592,6 +597,61 @@ app.whenReady().then(async () => {
       const linked = (await library()).filter((i) => { try { return fs.realpathSync(i.videoPath).startsWith(wc + "/"); } catch { return false; } });
       if (linked.length) v.push(`the library links into Steam's folder: ${J(linked.map((i) => i.videoPath))}`);
       fs.rmSync(path.join(vdfDir, "libraryfolders.vdf"), { force: true });
+      return v;
+    });
+
+    await cell("import:lively — Lively Wallpaper packages: a playable one by its title, the others apart, each saying why it can't be imported", async () => {
+      const v = [];
+      const d = path.join(T, "lively");
+      const pkg = (name, info) => { const p = path.join(d, name); fs.mkdirSync(p, { recursive: true }); fs.writeFileSync(path.join(p, "LivelyInfo.json"), J(info)); return p; };
+      vid(path.join(pkg("one", { Title: "Lively Rain", Type: 1, FileName: "rain.mp4" }), "rain.mp4"));
+      fs.writeFileSync(path.join(pkg("two", { Title: "Lively Page", Type: 1, FileName: "index.html" }), "index.html"), "<html>");
+      pkg("three", { Title: "Lively Radio with a title long enough to run past the end of its line in the dialog", Type: 1, FileName: "https://example.invalid/live" });
+      pkg("four", { Title: "Lively Game", Type: 0, FileName: "game.exe" });
+      await load(); await stubPicker(d);
+      await js(`document.querySelector("[data-import-btn]").click(); return true`);
+      if (!(await found())) return ["the dialog didn't list the folder"];
+      const s = await dialog();
+      if (s.summary !== "1 video, 3 can't be imported") v.push(`summary ${J(s.summary)}`);
+      if (J(s.groups.map((g) => g.kind)) !== J(["video", "skipped"])) v.push(`groups ${J(s.groups.map((g) => g.kind))}, want the skipped ones last, apart`);
+      if (s.go !== "Import 1") v.push(`button ${J(s.go)}, want "Import 1"`);
+      const g = await js(`const g = document.querySelector('[data-import-group="skipped"]'); if (!g) return null;
+        const probe = document.createElement("i"); document.body.append(probe);
+        const tv = (n) => { probe.style.color = "var(" + n + ")"; return getComputedStyle(probe).color; };
+        const out = { label: g.querySelector(".imp-gname").textContent, headOff: g.querySelector(".imp-head input").disabled,
+          chip: getComputedStyle(g.querySelector(".imp-gico")).color, accent: tv("--accent"), subtext: tv("--subtext"),
+          rows: [...g.querySelectorAll("[data-import-skipped]")].map((r) => { const t = r.querySelector(".imp-title"), w = r.querySelector(".imp-why"), c = r.querySelector("input");
+            const range = document.createRange(); range.selectNodeContents(w); const wb = range.getBoundingClientRect(), tb = t.getBoundingClientRect();
+            return { title: t.textContent, why: w.textContent, off: c.disabled && !c.checked, color: getComputedStyle(w).color,
+              under: wb.top >= tb.bottom - 1, dx: Math.round((wb.left - tb.left) * 10) / 10, cut: w.scrollWidth > w.clientWidth + 1 }; }) };
+        probe.remove(); return out;`);
+      if (!g) return [...v, "no group for the packages that can't be imported"];
+      if (g.label !== "Can't be imported" || !g.headOff) v.push(`its head: ${J(g.label)}, disabled ${g.headOff}`);
+      if (g.chip !== g.accent) v.push(`its chip ${g.chip}, want --accent ${g.accent}`);
+      const want = { "Lively Game": "An application wallpaper (a program to run): not supported", "Lively Page": "A web wallpaper: Liascape can't play web wallpapers yet",
+        "Lively Radio": "A web address or stream: Liascape can't play those yet" };
+      if (g.rows.length !== 3) v.push(`${g.rows.length} rows, want 3`);
+      for (const [title, why] of Object.entries(want)) {
+        const r = g.rows.find((x) => x.title.startsWith(title));
+        if (!r) { v.push(`no row for ${title}: ${J(g.rows.map((x) => x.title))}`); continue; }
+        if (r.why !== why) v.push(`${title}: ${J(r.why)}, want ${J(why)}`);
+        if (!r.off) v.push(`${title}: its box isn't disabled and off`);
+        if (r.color !== g.subtext) v.push(`${title}: its reason ${r.color}, want --subtext ${g.subtext}`);
+        if (!r.under || Math.abs(r.dx) > 1.5 || r.cut) v.push(`${title}: its reason under the title ${r.under}, ${r.dx} px off its left edge, cut ${r.cut}`);
+      }
+      await shot("lively", ".imp-modal");
+      await js(`document.documentElement.classList.add("no-glow", "bg-live"); return true`); await sleep(200);
+      const fill = await js(`return getComputedStyle(document.querySelector(".imp-modal")).backgroundColor`);
+      if (/rgba\(0, 0, 0, 0\)|transparent/.test(fill)) v.push(`bg-live: the dialog lost its fill (${fill})`);
+      await shot("lively-noglow-bglive", ".imp-modal");
+      await js(`document.documentElement.classList.remove("no-glow", "bg-live"); return true`);
+      const before = await titles();
+      await js(`document.querySelector("[data-import-go]").click(); return true`);
+      if (!(await gone())) v.push("the dialog stayed after Import");
+      if (!(await waitFor(async () => (await titles()).includes("Lively Rain"), 20000))) v.push("the playable package never landed");
+      await sleep(800);
+      const added = (await titles()).filter((t) => !before.includes(t));
+      if (J(added) !== J(["Lively Rain"])) v.push(`landed ${J(added)}, want only "Lively Rain"`);
       return v;
     });
 

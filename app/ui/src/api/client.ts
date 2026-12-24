@@ -295,7 +295,9 @@ export interface FoundItem { path: string; kind: "video" | "gif" | "image" | "sc
   workshopId: string | null; inLibrary: boolean; dir: string; preset: boolean; baseWorkshopId: string | null;
   // in Steam's own Workshop folder: a subscription, never imported (the WE auto-import's; Helpers/FolderScanner.cs)
   subscription: boolean }
-export interface ImportScan { roots: string[]; folders: string[]; items: FoundItem[]; unreadable: string[]; unsupported: number; duplicates: number;
+// skipped = the Lively Wallpaper packages it can't import, each with why (Helpers/LivelyPackage.cs)
+export interface ImportScan { roots: string[]; folders: string[]; items: FoundItem[];
+  skipped: { path: string; title: string; reason: string }[]; unreadable: string[]; unsupported: number; duplicates: number;
   truncated: boolean; scenesOff: boolean; autoImport: boolean; watched: string[]; copy: boolean }
 // API: POST /library/link (Web/LinkImportOps.cs Resolved): kind workshop | site | direct; id = the item's source id (also
 // the download-progress id); source = the Browse source's name (a direct file: its server's host); media = video | gif |

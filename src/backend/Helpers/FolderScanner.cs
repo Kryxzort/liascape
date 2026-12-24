@@ -13,9 +13,11 @@ namespace Liascape.Helpers;
 //     inside it is looked at again. Other WE types (web, application) are counted as unsupported. A preset (Presets.Read) is
 //     a scene item of its own that plays its base scene; the import looks for the base in the same tree by Workshop id, so
 //     every WE item folder's id is kept (Result.WeFolders), an unsupported one's too: a base that isn't a scene is named.
+//   - a folder with a LivelyInfo.json, or a .zip with one at its root, is one Lively Wallpaper package (LivelyPackage.cs): a
+//     video, gif or picture, else Result.Skipped with why. Never looked into either. Any other zip in a folder says nothing.
 //   - a loose video / gif / picture is one wallpaper.
 //   - every other folder is scanned the same way, so a backed-up Workshop folder (one folder per item) gives every item.
-// Never written to: the scan only lists and reads project.json. Folder links are followed, each real folder once (a link loop or
+// Never written to: the scan only lists and reads project.json, LivelyInfo.json and a zip's list of files. Folder links are followed, each real folder once (a link loop or
 // a second way into the same folder adds nothing); dot-entries, Windows' system folders and the library itself are skipped; a
 // folder that can't be read is reported, never an error. Guard: scripts/test-folder-import.sh § scan
 // An item whose real path is inside one of Steam's own Workshop folders (any Steam library's workshop/content/431960, the WE
@@ -37,13 +39,18 @@ public static class FolderScanner
     // its files changes (size + newest write time), Mtime its newest write (a watched folder waits until it settles).
     // InLibrary: the library has it already (the same source imported before, or the same Workshop id). Subscription: it is in
     // Steam's own Workshop folder (never imported). Preset: a Wallpaper Engine preset (Kind scene), BaseId its base's id.
+    // Lively: a Lively Wallpaper package (Path is its folder or its .zip, Folder false).
     public sealed record Found(string Path, string Kind, string Title, bool Folder, string? WorkshopId, string Sig, DateTime Mtime, bool InLibrary,
-        bool Subscription = false, bool Preset = false, string? BaseId = null);
+        bool Subscription = false, bool Preset = false, string? BaseId = null, LivelyPackage.Package? Lively = null);
+
+    // a Lively package that can't be imported, and why (LivelyPackage.Reasons)
+    public sealed record Skip(string Path, string Title, string Reason);
 
     public sealed class Result
     {
         public string Root { get; init; } = "";
         public List<Found> Items { get; } = [];
+        public List<Skip> Skipped { get; } = [];
         public List<string> Unreadable { get; } = [];
         public int Unsupported { get; set; }   // WE items the app can't play (web, application)
         public int Duplicates { get; set; }    // the same Workshop id twice in the folder: one is listed
@@ -96,7 +103,12 @@ public static class FolderScanner
         root = System.IO.Path.TrimEndingDirectorySeparator(System.IO.Path.GetFullPath(root));
         var r = new Result { Root = root };
         known ??= Known.Load();
-        if (File.Exists(root)) { if (Identify(root, known) is { } one) r.Items.Add(one); return r; }
+        if (File.Exists(root))
+        {
+            if (LivelyPackage.IsZipName(root)) AddLively(r, root, LivelyPackage.ReadZip(root), known);
+            else if (Identify(root, known) is { } one) r.Items.Add(one);
+            return r;
+        }
         if (!Directory.Exists(root)) return r;
         var libReal = Liascape.Web.ApiSecurity.RealPath(LibraryStore.Root) ?? LibraryStore.Root;
         var seenDirs = new HashSet<string>(StringComparer.Ordinal);
@@ -124,6 +136,7 @@ public static class FolderScanner
                 else r.Items.Add(we);
                 continue;
             }
+            if (list.Any(LivelyPackage.IsInfo)) { AddLively(r, dir, LivelyPackage.ReadFolder(dir), known); continue; }
             // folders in name order (the stack pops them in reverse), a linked folder after every real one beside it: a folder
             // reached both ways is listed under its own path
             foreach (var x in list.OrderBy(x => x.LinkTarget == null ? 1 : 0).ThenByDescending(x => x.Name, StringComparer.OrdinalIgnoreCase))
@@ -136,14 +149,39 @@ public static class FolderScanner
                     if (depth < MaxDepth && !SkipDirs.Contains(x.Name, StringComparer.OrdinalIgnoreCase)) stack.Push((x.FullName, depth + 1));
                     continue;
                 }
-                if (KindOf(x.FullName) == null || !File.Exists(x.FullName)) continue;   // a dangling link, a FIFO named .mp4
+                bool zip = LivelyPackage.IsZipName(x.Name);
+                if ((!zip && KindOf(x.FullName) == null) || !File.Exists(x.FullName)) continue;   // a dangling link, a FIFO named .mp4
                 var fr = Liascape.Web.ApiSecurity.RealPath(x.FullName) ?? x.FullName;
                 if (!seenFiles.Add(fr)) continue;
-                if (Identify(x.FullName, known) is { } f) r.Items.Add(f);
+                if (zip)
+                {
+                    if (LivelyPackage.ReadZip(x.FullName) is { Lively: true } p) AddLively(r, x.FullName, p, known);
+                }
+                else if (Identify(x.FullName, known) is { } f) r.Items.Add(f);
             }
         }
         r.Items.Sort((a, b) => string.Compare(a.Path, b.Path, StringComparison.OrdinalIgnoreCase));
+        r.Skipped.Sort((a, b) => string.Compare(a.Path, b.Path, StringComparison.OrdinalIgnoreCase));
         return r;
+    }
+
+    private static void AddLively(Result r, string path, LivelyPackage.Read read, Known known)
+    {
+        if (read.Ok is { } p && LivelyFound(path, p, known) is { } f) r.Items.Add(f);
+        else if (read.Reason is { } why) r.Skipped.Add(new Skip(path, read.Title, why));
+    }
+
+    // A playable Lively package as an item: its state is the zip's, or the files' it uses in its folder. null: gone meanwhile.
+    private static Found? LivelyFound(string path, LivelyPackage.Package p, Known known)
+    {
+        try
+        {
+            var files = (LivelyPackage.IsZipName(path) && File.Exists(path) ? [path] : new[] { LivelyPackage.InfoIn(path), p.File, p.Thumbnail, p.Preview })
+                .OfType<string>().Select(x => new FileInfo(Liascape.Web.ApiSecurity.RealPath(x) ?? x)).ToList();
+            var newest = files.Max(x => x.LastWriteTimeUtc);
+            return new Found(path, p.Kind, p.Title, false, null, $"{files.Sum(x => x.Length)}:{newest.Ticks}", newest, known.Has(path, null), known.InSteam(path), Lively: p);
+        }
+        catch (IOException) { return null; }
     }
 
     // a loose file's kind by its name, else null
@@ -153,10 +191,14 @@ public static class FolderScanner
         return ext == ".gif" ? "gif" : VideoExts.Contains(ext) ? "video" : ImageExts.Contains(ext) ? "image" : null;
     }
 
-    // One path the dialog (or the watcher) names: a loose media file, or a Wallpaper Engine item folder; else null.
+    // One path the dialog (or the watcher) names: a loose media file, a Wallpaper Engine item folder, or a playable Lively
+    // package (folder or .zip); else null.
     public static Found? Identify(string path, Known known)
     {
-        if (Directory.Exists(path)) return File.Exists(System.IO.Path.Combine(path, "project.json")) ? IdentifyFolder(path, known) : null;
+        if (Directory.Exists(path))
+            return File.Exists(System.IO.Path.Combine(path, "project.json")) ? IdentifyFolder(path, known)
+                : LivelyPackage.InfoIn(path) != null && LivelyPackage.ReadFolder(path).Ok is { } folder ? LivelyFound(path, folder, known) : null;
+        if (LivelyPackage.IsZipName(path)) return File.Exists(path) && LivelyPackage.ReadZip(path).Ok is { } zip ? LivelyFound(path, zip, known) : null;
         if (KindOf(path) is not { } kind || !File.Exists(path)) return null;
         try
         {

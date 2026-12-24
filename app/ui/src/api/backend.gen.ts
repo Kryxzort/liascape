@@ -158,6 +158,7 @@ export interface FolderImportOpsScanAnswer {
   roots?: string[];
   folders?: string[];
   items?: FolderImportOpsFoundAnswer[];
+  skipped?: FolderImportOpsSkippedAnswer[];
   unreadable?: string[];
   unsupported?: number;
   duplicates?: number;
@@ -169,6 +170,11 @@ export interface FolderImportOpsScanAnswer {
 }
 export interface FolderImportOpsScanReq {
   paths?: string[] | null;
+}
+export interface FolderImportOpsSkippedAnswer {
+  path?: string;
+  title?: string;
+  reason?: string;
 }
 export interface FolderImportOpsWatchedReq {
   path?: string | null;

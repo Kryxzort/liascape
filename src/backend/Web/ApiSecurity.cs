@@ -328,10 +328,12 @@ public static class ApiSecurity
     // A downloaded file's first bytes are its family's, as /open/media reads them (an import from a link: the server's
     // Content-Type is only its word, and a page served as video/mp4 would land as a wallpaper that never plays).
     // Guard: scripts/test-item-actions.sh § link "a page served as video/mp4"
-    public static bool HeadIsMedia(string path, bool picture)
+    public static bool HeadIsMedia(string path, bool picture) => ReadHead(path, 4096) is { } head && HeadIsMedia(head, picture);
+
+    // the same of bytes already read (a zip's entry: Helpers/LivelyPackage.cs)
+    public static bool HeadIsMedia(byte[] head, bool picture)
     {
-        var head = ReadHead(path, 4096);
-        return head != null && (picture ? IsImage(head) : IsVideoContainer(head)) && !Contains(head, "[Desktop") && !Contains(head, "[KDE Desktop");
+        return (picture ? IsImage(head) : IsVideoContainer(head)) && !Contains(head, "[Desktop") && !Contains(head, "[KDE Desktop");
     }
 
     private static bool IsImage(byte[] b)

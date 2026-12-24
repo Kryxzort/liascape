@@ -36,13 +36,22 @@
 #          leaves when its folder goes; a legacy settings file changes none of it; nothing in the tree or the fixtures changes.
 #  open:   POST /open/media opens a watched folder's linked file (a stub xdg-open), never a library link to a file outside
 #          every root nor a watched folder's file by its own path, and no longer once the folder is unwatched.
+#  lively: Lively Wallpaper's packages (a folder or a .zip with LivelyInfo.json): a video, gif or picture one item each,
+#          titled from LivelyInfo.json, with its card picture and preview; a folder linked, a zip unpacked into a copy; the
+#          web, stream and application types and a malformed LivelyInfo.json skipped with their reason; a zip with a path
+#          out of it (`..`, absolute, a drive, backslashes, a link), a file twice, too many files or over the size cap refused,
+#          one that lies about its size too, nothing written outside the library; a wallpaper file that isn't media
+#          skipped; a zip that is no package ignored; a watched folder takes a dropped zip and a changed one; a linked
+#          Wallpaper Engine folder that becomes a package (and back) is never written into; a gif titled "preview" and the
+#          package's own preview stay apart; names that differ from the files' in case alone are found in a folder and a
+#          zip, never out of the package; every package unchanged.
 # Runs in its own network namespace (`unshare -rnm` + `scripts/test-netns.sh`), a temp HOME + XDG dirs and a private backend whose player is an
 # `exit 1` stub (nothing ever plays).
 # Never touches ~/.config/liascape or the real library; everything it started is stopped on exit.
 #
 # Usage: scripts/test-folder-import.sh [--no-build]   LIASCAPE_BACKEND_DLL=<dll>: another backend build (a RED run).
 #   LIASCAPE_KEEP_TMP=1 keeps the temp folder; a failed run keeps only its logs and prints where (last line).
-# Needs: dotnet (or DOTNET=…), unshare + ip (iproute2), ffmpeg, curl, jq.
+# Needs: dotnet (or DOTNET=…), unshare + ip (iproute2), ffmpeg, curl, jq, python3 (the zip fixtures).
 # Last line `RESULT pass=N fail=M`, exit 0 = pass.
 set -u
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
@@ -52,7 +61,7 @@ if [ -z "${LIASCAPE_FOLDERS_T:-}" ]; then
   BUILD=1; [ "${1:-}" = "--no-build" ] && BUILD=0
   DOTNET=${DOTNET:-$(command -v dotnet || true)}
   [ -n "$DOTNET" ] || { echo "dotnet not found — set DOTNET=/path/to/dotnet"; exit 2; }
-  for t in unshare ip ffmpeg curl jq timeout; do command -v $t >/dev/null || { echo "missing: $t"; exit 2; }; done
+  for t in unshare ip ffmpeg curl jq timeout python3; do command -v $t >/dev/null || { echo "missing: $t"; exit 2; }; done
   DLL=${LIASCAPE_BACKEND_DLL:-$ROOT/src/backend/bin/Debug/net10.0/liascape-backend.dll}
   if [ $BUILD = 1 ] && [ -z "${LIASCAPE_BACKEND_DLL:-}" ]; then
     "$DOTNET" build "$ROOT/src/backend" -nologo -v q 2>&1 | grep -E " error |Build succeeded" | sort -u
@@ -553,6 +562,277 @@ check "a legacy settings file (PlayerEngine legacy, ignored): an imported preset
 check "…a missing base still says so first" "$(item "Preset fixture 2, named base" | jq -c .presetReason)" '"Needs its base scene"'
 for t in "Preset fixture 1" "Preset fixture 2" "Preset fixture 1, my copy" "Preset fixture 2, named base" "Base One"; do post /library/delete "$(item "$t")" > /dev/null; done
 check "deleted (copies and links): every source file and fixture unchanged" "$(treesum "$PT") $(treesum "$FX")" "$PT_SUM $FX_SUM"
+stopbe
+
+echo "== lively: Lively Wallpaper's shared packages, a folder or a .zip with LivelyInfo.json at its root"
+# Fixtures made here in LivelyInfo.json's documented form. Its docs give a `Type` only for an application (0); every other
+# package here says 1, so the wallpaper file's name alone decides its kind. Packages are untrusted: a zip with a path out of
+# it, a link, a file twice, too many files, or over the size cap (lowered to 2 MB for this run) is refused whole, nothing
+# written outside the library.
+LV=$T/lively; mkdir -p "$LV"
+lvinfo() {   # $1 folder, $2 Type, $3 FileName, $4 Title, $5 Thumbnail, $6 Preview
+  mkdir -p "$1"; jq -n --argjson t "$2" --arg f "$3" --arg n "$4" --arg th "${5:-}" --arg p "${6:-}" \
+    '{AppVersion: "2.0.6.0", Title: $n, Thumbnail: (if $th == "" then null else $th end), Preview: (if $p == "" then null else $p end),
+      Desc: "Made for a test", Author: "Test Author", License: "MIT", Contact: "https://example.invalid/w", Type: $t, FileName: $f,
+      Arguments: null, IsAbsolutePath: false}' > "$1/LivelyInfo.json"
+}
+# mkzip <out> <entry>…: name=path a file under that exact name; L:name=target a link entry
+mkzip() { python3 -I - "$@" <<'PY'
+import sys, zipfile
+out, *entries = sys.argv[1:]
+with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+    for e in entries:
+        link = e.startswith("L:")
+        name, val = (e[2:] if link else e).split("=", 1)
+        zi = zipfile.ZipInfo(name)
+        zi.compress_type = zipfile.ZIP_DEFLATED
+        if link:
+            zi.create_system = 3; zi.external_attr = 0o120777 << 16
+            z.writestr(zi, val)
+        else:
+            zi.external_attr = 0o100644 << 16
+            z.writestr(zi, open(val, "rb").read())
+PY
+}
+gifmk() { ffmpeg -nostdin -loglevel error -y -f lavfi -i "color=c=${2:-red}:s=32x32:rate=4:duration=1" "$1"; }
+# a folder package: a video, its thumbnail and preview gif
+lvinfo "$LV/vidpkg" 1 clip.mp4 "Lively Video" thumb.jpg prev.gif; vid "$LV/vidpkg/clip.mp4"; pic "$LV/vidpkg/thumb.jpg"; gifmk "$LV/vidpkg/prev.gif"
+# zip packages: a gif; a video in a subfolder; a picture
+Z=$T/lively-parts; mkdir -p "$Z"
+lvinfo "$Z/gif" 1 anim.gif "Lively Gif" t.png; gifmk "$Z/gif/anim.gif" yellow; pic "$Z/gif/t.png"
+mkzip "$LV/gifpkg.zip" "LivelyInfo.json=$Z/gif/LivelyInfo.json" "anim.gif=$Z/gif/anim.gif" "t.png=$Z/gif/t.png"
+lvinfo "$Z/zv" 1 media/v.mp4 "Lively Zip Video"; vid "$Z/zv/v.mp4" green
+# as a Windows editor saves it: a byte-order mark first
+printf '\xef\xbb\xbf' | cat - "$Z/zv/LivelyInfo.json" > "$Z/zv/bom" && mv "$Z/zv/bom" "$Z/zv/LivelyInfo.json"
+mkzip "$LV/vidzip.zip" "LivelyInfo.json=$Z/zv/LivelyInfo.json" "media/v.mp4=$Z/zv/v.mp4"
+lvinfo "$Z/pic" 1 still.png "Lively Picture"; pic "$Z/pic/still.png"
+mkzip "$LV/picpkg.zip" "LivelyInfo.json=$Z/pic/LivelyInfo.json" "still.png=$Z/pic/still.png"
+# skipped: web (folder and zip), a stream, an application, a malformed LivelyInfo.json (folder and zip)
+lvinfo "$LV/webpkg" 1 index.html "Lively Web"; echo '<html>' > "$LV/webpkg/index.html"
+lvinfo "$Z/web" 1 index.html "Lively Web Zip"; echo '<html>' > "$Z/web/index.html"
+mkzip "$LV/webpkg.zip" "LivelyInfo.json=$Z/web/LivelyInfo.json" "index.html=$Z/web/index.html"
+lvinfo "$LV/streampkg" 1 "https://example.invalid/live" "Lively Stream"
+lvinfo "$LV/apppkg" 0 App1.exe "Lively App"; echo 'MZ' > "$LV/apppkg/App1.exe"
+mkdir -p "$LV/badjson"; printf '{"Title": "Broken", "Type": 7,' > "$LV/badjson/LivelyInfo.json"; vid "$LV/badjson/v.mp4"
+printf '[1, 2' > "$Z/bad.json"; mkzip "$LV/badjson.zip" "LivelyInfo.json=$Z/bad.json" "v.mp4=$Z/zv/v.mp4"
+# untrusted: a zip-slip entry, an absolute entry, a link entry, an oversized zip; a folder package naming a file outside it
+echo escaped > "$Z/escaped.txt"
+mkzip "$LV/slip.zip" "LivelyInfo.json=$Z/zv/LivelyInfo.json" "media/v.mp4=$Z/zv/v.mp4" "../../lively-escaped.txt=$Z/escaped.txt"
+mkzip "$LV/abs.zip" "LivelyInfo.json=$Z/zv/LivelyInfo.json" "media/v.mp4=$Z/zv/v.mp4" "$T/lively-abs-escaped.txt=$Z/escaped.txt"
+mkzip "$LV/link.zip" "LivelyInfo.json=$Z/zv/LivelyInfo.json" "media/v.mp4=$Z/zv/v.mp4" "L:out=$T"
+mkzip "$LV/backslash.zip" "LivelyInfo.json=$Z/zv/LivelyInfo.json" "media/v.mp4=$Z/zv/v.mp4" "..\\..\\lively-back-escaped.txt=$Z/escaped.txt"
+mkzip "$LV/drive.zip" "LivelyInfo.json=$Z/zv/LivelyInfo.json" "media/v.mp4=$Z/zv/v.mp4" "C:\\lively-drive-escaped.txt=$Z/escaped.txt"
+mkzip "$LV/twice.zip" "LivelyInfo.json=$Z/zv/LivelyInfo.json" "media/v.mp4=$Z/zv/v.mp4" "Media\\V.mp4=$Z/escaped.txt"
+lvinfo "$LV/fakevid" 1 v.mp4 "Lively Fake Video"; printf '#EXTM3U\nhttp://example.invalid/x.ts\n' > "$LV/fakevid/v.mp4"
+python3 -I - "$LV/many.zip" "$Z/zv/LivelyInfo.json" "$Z/zv/v.mp4" <<'PY'
+import sys, zipfile
+out, info, v = sys.argv[1:]
+with zipfile.ZipFile(out, "w") as z:
+    z.write(info, "LivelyInfo.json"); z.write(v, "media/v.mp4")
+    for i in range(10000): z.writestr(f"x/{i}", b"")
+PY
+head -c 3000000 /dev/urandom > "$Z/big.bin"
+mkzip "$LV/big.zip" "LivelyInfo.json=$Z/zv/LivelyInfo.json" "media/v.mp4=$Z/zv/v.mp4" "big.bin=$Z/big.bin"
+vid "$T/lively-outside.mp4"
+lvinfo "$LV/escape" 1 ../../lively-outside.mp4 "Lively Escape"
+lvinfo "$LV/escapelink" 1 v.mp4 "Lively Escape Link"; ln -s "$T/lively-outside.mp4" "$LV/escapelink/v.mp4"
+# a zip that is no Lively package: not a wallpaper, never listed
+mkzip "$LV/notes.zip" "readme.txt=$Z/escaped.txt"
+# zips whose wallpaper isn't the size they state, in a folder of their own: `small` holds 3 MB (over the cap) and states 5000
+# bytes, `large` states more than it holds. Only unpacking shows it: refused then, nothing kept.
+LL=$T/lively-lies; mkdir -p "$LL"
+cat "$Z/zv/v.mp4" <(head -c 3000000 /dev/zero) > "$Z/padded.mp4"
+python3 -I - "$LL" "$Z/zv" "$Z/padded.mp4" <<'PY'
+import json, struct, sys, zipfile
+out, zv, padded = sys.argv[1:]
+for name, src, states in (("small", padded, 5000), ("large", f"{zv}/v.mp4", 1000000)):
+    p = f"{out}/{name}.zip"
+    with zipfile.ZipFile(p, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("LivelyInfo.json", json.dumps({"Title": f"Lively Lie {name}", "Type": 1, "FileName": "v.mp4"}))
+        z.write(src, "v.mp4")
+        at = z.getinfo("v.mp4").header_offset
+    b = bytearray(open(p, "rb").read())
+    struct.pack_into("<I", b, at + 22, states)                        # its local header's size
+    struct.pack_into("<I", b, b.rindex(b"PK\x01\x02") + 24, states)   # the central directory's, the last entry's
+    open(p, "wb").write(b)
+PY
+# a Lively zip whose wallpaper's data is damaged (its LivelyInfo.json reads)
+mkzip "$LV/damaged.zip" "LivelyInfo.json=$Z/zv/LivelyInfo.json" "media/v.mp4=$Z/zv/v.mp4"
+python3 -I - "$LV/damaged.zip" <<'PY'
+import struct, sys, zipfile
+p = sys.argv[1]
+with zipfile.ZipFile(p) as z: e = z.getinfo("media/v.mp4")
+b = bytearray(open(p, "rb").read())
+at = e.header_offset + 30 + sum(struct.unpack_from("<HH", b, e.header_offset + 26))
+b[at:at + e.compress_size] = b"\xff" * e.compress_size
+open(p, "wb").write(b)
+PY
+# an honest zip whose wallpaper alone is over the cap
+lvinfo "$Z/bw" 1 media/v.mp4 "Lively Big Wallpaper"
+mkzip "$LV/bigwall.zip" "LivelyInfo.json=$Z/bw/LivelyInfo.json" "media/v.mp4=$Z/padded.mp4"
+# few files, but 18 MB of names: the list itself is more than the reader takes in
+python3 -I - "$Z/list.zip" "$Z/zv/LivelyInfo.json" "$Z/zv/v.mp4" <<'PY'
+import sys, zipfile
+out, info, v = sys.argv[1:]
+with zipfile.ZipFile(out, "w") as z:
+    z.write(info, "LivelyInfo.json"); z.write(v, "media/v.mp4")
+    for i in range(300): z.writestr(f"{i:03}" + "n" * 60000, b"")
+PY
+LV_SUM=$(treesum "$LV")
+startbe LIASCAPE_LIVELY_MAX_BYTES=2000000 LIASCAPE_WATCH_DEBOUNCE_MS=300 LIASCAPE_WATCH_STABLE_MS=800 LIASCAPE_WATCH_RESCAN_MS=60000
+LB=$(cd "$LIB" && find . | sort | sha1sum)
+SL=$(post /library/scan "$(jq -nc --arg p "$LV" '{paths: [$p]}')")
+echo "$SL" > "$T/scan-lively.txt"
+check "scan: the playable packages one item each, titled from LivelyInfo.json" \
+  "$(echo "$SL" | jq -c --arg s "$LV/" '[.items[] | [(.path | ltrimstr($s)), .kind, .title, .inLibrary]] | sort')" \
+  '[["gifpkg.zip","gif","Lively Gif",false],["picpkg.zip","image","Lively Picture",false],["vidpkg","video","Lively Video",false],["vidzip.zip","video","Lively Zip Video",false]]'
+check "scan: every other package skipped, each with its reason" \
+  "$(echo "$SL" | jq -c --arg s "$LV/" '[.skipped[] | [(.path | ltrimstr($s)), .title, .reason]] | sort')" \
+  "$(jq -c 'sort' <<'EOF'
+[["abs.zip","Lively Zip Video","Its zip holds a path outside the package"],
+ ["backslash.zip","Lively Zip Video","Its zip holds a path outside the package"],
+ ["damaged.zip","Lively Zip Video","The zip can't be read"],
+ ["drive.zip","Lively Zip Video","Its zip holds a path outside the package"],
+ ["fakevid","Lively Fake Video","Its wallpaper file is a kind Liascape can't play"],
+ ["many.zip","Lively Zip Video","Too many files to import (over 10,000)"],
+ ["apppkg","Lively App","An application wallpaper (a program to run): not supported"],
+ ["badjson","badjson","Its LivelyInfo.json can't be read"],
+ ["badjson.zip","badjson","Its LivelyInfo.json can't be read"],
+ ["bigwall.zip","Lively Big Wallpaper","Too big to import (over 2 MB unpacked)"],
+ ["big.zip","Lively Zip Video","Too big to import (over 2 MB unpacked)"],
+ ["escape","Lively Escape","Its wallpaper file is outside the package"],
+ ["escapelink","Lively Escape Link","Its wallpaper file is outside the package"],
+ ["link.zip","Lively Zip Video","Its zip holds a link"],
+ ["slip.zip","Lively Zip Video","Its zip holds a path outside the package"],
+ ["streampkg","Lively Stream","A web address or stream: Liascape can't play those yet"],
+ ["twice.zip","Lively Zip Video","Its zip holds the same file twice"],
+ ["webpkg","Lively Web","A web wallpaper: Liascape can't play web wallpapers yet"],
+ ["webpkg.zip","Lively Web Zip","A web wallpaper: Liascape can't play web wallpapers yet"]]
+EOF
+)"
+check "scan: a zip that is no Lively package is neither listed nor skipped" \
+  "$(echo "$SL" | jq -c '[(.items[], .skipped[]) | .path | select(endswith("notes.zip"))]')" '[]'
+check "scan: a Lively package is a scan of its own (one dropped zip)" \
+  "$(post /library/scan "$(jq -nc --arg p "$LV/gifpkg.zip" '{paths: [$p]}')" | jq -c '[.items[] | [.kind, .title]]')" '[["gif","Lively Gif"]]'
+check "scan: a zip dropped alone that is no Lively package, or no zip at all, says so" \
+  "$(cp "$Z/escaped.txt" "$Z/broken.zip"; post /library/scan "$(jq -nc --argjson p "$(P "$LV/notes.zip" "$Z/broken.zip")" '{paths: $p}')" | jq -c '[.skipped[].reason]')" \
+  '["Not a Lively Wallpaper package: no LivelyInfo.json at its root","The zip can'"'"'t be read"]'
+check "scan: a zip whose list of files is too long to read is refused" \
+  "$(post /library/scan "$(jq -nc --arg p "$Z/list.zip" '{paths: [$p]}')" | jq -c '[(.items | length), (.skipped[] | .reason)]')" '[0,"The zip can'"'"'t be read"]'
+check "scan: a skipped package dropped alone says why" \
+  "$(post /library/scan "$(jq -nc --arg p "$LV/webpkg" '{paths: [$p]}')" | jq -c '[(.items | length), (.skipped[] | .reason)]')" \
+  '[0,"A web wallpaper: Liascape can'"'"'t play web wallpapers yet"]'
+check "scan: writes nothing" "$(cd "$LIB" && find . | sort | sha1sum)" "$LB"
+# every package sent, the skipped ones too: only the playable ones land, each identified again
+ALLP=$(echo "$SL" | jq -c '[(.items[], .skipped[]) | .path]')
+post /library/import-found "$(jq -nc --argjson p "$ALLP" '{paths: $p, copy: false}')" > /dev/null
+wait_for 30 idle; wait_for 10 has "Lively Picture"
+check "import: only the playable packages land" \
+  "$(lib | jq -c '[.[].title | select(startswith("Lively"))] | sort')" '["Lively Gif","Lively Picture","Lively Video","Lively Zip Video"]'
+check "a linked folder package: its video a link to the package's file" \
+  "$(item "Lively Video" | jq -r .videoPath) $(readlink "$IMP/Lively Video/Lively Video.mp4")" "$IMP/Lively Video/Lively Video.mp4 $LV/vidpkg/clip.mp4"
+check "…its preview gif and a card picture, author and description from LivelyInfo.json" \
+  "$(item "Lively Video" | jq -c '[.thumbnailPath, .animatedThumbnailPath, .authorName, .description]') $(cmp -s "$LV/vidpkg/prev.gif" "$IMP/Lively Video/preview.gif" && echo same)" \
+  "[\"$IMP/Lively Video/Lively Video.jpg\",\"$IMP/Lively Video/preview.gif\",\"Test Author\",\"Made for a test\"] same"
+check "a zip package: its gif unpacked into the library's own copy, the same bytes" \
+  "$(item "Lively Gif" | jq -r .videoPath) $([ -L "$IMP/Lively Gif/Lively Gif.gif" ] && echo link || cmp -s "$Z/gif/anim.gif" "$IMP/Lively Gif/Lively Gif.gif" && echo same)" \
+  "$IMP/Lively Gif/Lively Gif.gif same"
+check "…a video from a subfolder of the zip, a picture as a still" \
+  "$(item "Lively Zip Video" | jq -r .videoPath) $(cmp -s "$Z/zv/v.mp4" "$IMP/Lively Zip Video/Lively Zip Video.mp4" && echo same) $(item "Lively Picture" | jq -r .videoPath)" \
+  "$IMP/Lively Zip Video/Lively Zip Video.mp4 same $IMP/Lively Picture/Lively Picture.still.png"
+check "…each with a card picture" "$(for t in "Lively Gif" "Lively Zip Video" "Lively Picture"; do [ -s "$IMP/$t/$t.jpg" ] && echo -n y; done)" yyy
+check "nothing written outside the library, no unpacked leftovers" \
+  "$(find "$T" -name 'lively-*escaped*' | wc -l) $(find "$LIB/.trash" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l)" "0 0"
+# the liars: the scan has only their word for it, the import finds out
+post /library/import-found "$(jq -nc --argjson p "$(P "$LL/small.zip" "$LL/large.zip")" '{paths: $p, copy: false}')" > /dev/null; wait_for 30 idle
+check "a zip that lies about its size: nothing lands, nothing is left behind" \
+  "$(lib | jq -c '[.[].title | select(startswith("Lively Lie"))]') $(find "$IMP" -maxdepth 1 -name 'Lively Lie*' | wc -l) $(find "$LIB/.trash" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l) $(grep -c "import: $LL/.*The zip can't be read" "$LOG")" "[] 0 0 2"
+check "…and the next scan says so" "$(post /library/scan "$(jq -nc --arg p "$LL" '{paths: [$p]}')" | jq -c '[(.items | length), (.skipped[] | [.title, .reason])]')" \
+  '[0,["Lively Lie large","The zip can'"'"'t be read"],["Lively Lie small","The zip can'"'"'t be read"]]'
+check "a re-scan: what landed is in the library" \
+  "$(post /library/scan "$(jq -nc --arg p "$LV" '{paths: [$p]}')" | jq -c --arg s "$LV/" '[.items[] | select(.inLibrary) | .path | ltrimstr($s)] | sort')" \
+  '["gifpkg.zip","picpkg.zip","vidpkg","vidzip.zip"]'
+# a watched folder: a zip package dropped there comes in, a web one never does
+LW=$T/lively-watched; mkdir -p "$LW"
+post /library/import-found "$(jq -nc --arg w "$LW" '{paths: [], copy: false, watch: $w}')" > /dev/null
+lvinfo "$Z/w" 1 w.mp4 "Lively Watched"; vid "$Z/w/w.mp4" white
+mkzip "$LW/.w.part" "LivelyInfo.json=$Z/w/LivelyInfo.json" "w.mp4=$Z/w/w.mp4"; mv "$LW/.w.part" "$LW/watched.zip"
+cp "$LV/webpkg.zip" "$LW/web.zip"
+if wait_for 8 has "Lively Watched"; then ok "a watched folder: a Lively zip dropped there comes in"; else bad "a watched folder: a Lively zip dropped there comes in"; fi
+check "…a copy (a zip can't be linked), the web one never" \
+  "$([ -L "$IMP/Lively Watched/Lively Watched.mp4" ] && echo link || echo copy) $(item "Lively Web Zip")" "copy null"
+# the same zip exported again with a gif instead: the item follows, its old video gone
+lvinfo "$Z/w2" 1 w.gif "Lively Watched"; gifmk "$Z/w2/w.gif"
+mkzip "$LW/.w.part" "LivelyInfo.json=$Z/w2/LivelyInfo.json" "w.gif=$Z/w2/w.gif"; mv "$LW/.w.part" "$LW/watched.zip"
+nowgif() { [ "$(item "Lively Watched" | jq -r .videoPath)" = "$IMP/Lively Watched/Lively Watched.gif" ]; }
+if wait_for 12 nowgif; then ok "…a changed zip: imported again, what it was before gone"; else bad "…a changed zip: imported again, what it was before gone — $(ls "$IMP/Lively Watched")"; fi
+# a linked Wallpaper Engine folder there becomes a Lively package, whose files the item must not write into it (§ linked's
+# comparison); first one whose picture can't be read, then one that plays, then a Wallpaper Engine folder again
+MO=$LW/morph; ownfolder "$MO" "Lively Morph"; vid "$MO/other.mp4" red; gifmk "$MO/moving.gif"; printf '\x89PNG\r\n\x1a\nno picture' > "$MO/bad.png"
+wait_for 10 has "Lively Morph"
+check "a watched Wallpaper Engine folder: a link to it" "$(state "Lively Morph")" "$MO import:$MO"
+lvinfo "$MO" 1 bad.png "Lively Morph"; rm "$MO/project.json"; snap "$MO" > "$T/morph.snap"
+if wait_for 12 grep -q "watch: $MO: ffmpeg couldn't read" "$LOG"; then ok "it becomes a Lively package that can't be placed"; else bad "it becomes a Lively package that can't be placed (proved nothing)"; fi
+check "…the link and its entry as they were, nothing left behind, the folder unchanged" \
+  "$(state "Lively Morph") $(find "$LIB/.trash" -name 'import-*' 2>/dev/null | wc -l) $(same "$T/morph.snap" "$MO")" "$MO import:$MO 0 unchanged"
+lvinfo "$MO" 1 other.mp4 "Lively Morph" "" moving.gif; snap "$MO" > "$T/morph.snap"
+wait_for 12 unlinked "Lively Morph"
+check "…then one that plays: the item gets a folder of its own, linking the package's file" \
+  "$(unlinked "Lively Morph" && echo own) $(readlink "$IMP/Lively Morph/Lively Morph.mp4") $(cmp -s "$MO/moving.gif" "$IMP/Lively Morph/preview.gif" && echo same) $(item "Lively Morph" | jq -c '[.videoPath, .authorName]')" \
+  "own $MO/other.mp4 same [\"$IMP/Lively Morph/Lively Morph.mp4\",\"Test Author\"]"
+check "…the package's import changed no file of the user's folder" "$(same "$T/morph.snap" "$MO")" unchanged
+printf '{"type":"video","file":"v.mp4","title":"Lively Morph"}' > "$MO/project.json"; snap "$MO" > "$T/morph.snap"
+relinked() { [ "$(readlink "$IMP/Lively Morph")" = "$MO" ]; }
+wait_for 12 relinked
+check "…a Wallpaper Engine folder again: a link to it, without the package's author, unchanged" \
+  "$(state "Lively Morph") $(item "Lively Morph" | jq -c '[.videoPath, .authorName]') $(same "$T/morph.snap" "$MO")" "$MO import:$MO [\"$IMP/Lively Morph/v.mp4\",null] unchanged"
+post /library/watched "$(jq -nc --arg w "$LW" '{path: $w, remove: true}')" > /dev/null
+for t in "Lively Video" "Lively Gif" "Lively Zip Video" "Lively Picture" "Lively Watched" "Lively Morph"; do post /library/delete "$(item "$t")" > /dev/null; done
+check "deleted: the user's folder unchanged" "$(same "$T/morph.snap" "$MO")" unchanged
+# a package's own preview is stored as preview.gif / preview.webp, the very name a gif titled "preview" has
+gifmk "$Z/p.gif" red; base64 -d <<< UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA > "$Z/p.webp"; gifmk "$Z/w.gif" yellow; vid "$Z/w.mp4" white
+titled() {   # $1 wallpaper's extension, $2 preview's: which of the two the item "preview" holds under its own name
+  local d=$Z/titled-$1-$2; lvinfo "$d" 1 "w.$1" preview "" "p.$2"; cp "$Z/w.$1" "$Z/p.$2" "$d/"
+  post /library/import-found "$(jq -nc --arg p "$d" '{paths: [$p], copy: true}')" > /dev/null; wait_for 30 idle; wait_for 10 has preview
+  echo "$(item preview | jq -r .videoPath) $(cmp -s "$Z/w.$1" "$IMP/preview/preview.$1" && echo wallpaper) $(cmp -s "$Z/p.$2" "$IMP/preview/preview.$2" && echo preview)"
+  post /library/delete "$(item preview)" > /dev/null
+}
+check "a gif titled preview: its own gif preview never takes its place" "$(titled gif gif)" "$IMP/preview/preview.gif wallpaper "
+check "…nor does a webp one" "$(titled gif webp | grep -o '^.* wallpaper')" "$IMP/preview/preview.gif wallpaper"
+check "a video titled preview keeps both apart" "$(titled mp4 gif) $(titled mp4 webp)" "$IMP/preview/preview.mp4 wallpaper preview $IMP/preview/preview.mp4 wallpaper preview"
+# made on Windows: LivelyInfo.json's names differ from the files' in case alone, a subfolder's too. The thumbnails are square
+# (a frame of the video isn't), so the card's shape says which one it was made from.
+LC=$T/lively-case; mkdir -p "$LC/folder/media"
+square() { ffmpeg -nostdin -loglevel error -y -f lavfi -i "color=c=green:s=40x40" -frames:v 1 "$1"; }
+lvinfo "$LC/folder" 1 'Media\Clip.MP4' "Lively Case Folder" Thumb.JPG PREV.gif
+vid "$LC/folder/media/clip.mp4"; square "$LC/folder/thumb.jpg"; cp "$Z/p.gif" "$LC/folder/prev.gif"
+lvinfo "$Z/case" 1 'Media\Clip.MP4' "Lively Case Zip" Thumb.JPG PREV.gif
+mkzip "$LC/zip.zip" "LivelyInfo.json=$Z/case/LivelyInfo.json" "media/clip.mp4=$LC/folder/media/clip.mp4" "thumb.jpg=$LC/folder/thumb.jpg" "prev.gif=$Z/p.gif"
+for n in Exact Twins; do mkdir -p "$LC/$n"; vid "$LC/$n/Clip.mp4" red; vid "$LC/$n/clip.mp4" blue; done
+lvinfo "$LC/Exact" 1 clip.mp4 "Lively Case Exact"; lvinfo "$LC/Twins" 1 CLIP.mp4 "Lively Case Twins"
+lvinfo "$LC/link" 1 V.MP4 "Lively Case Link"; ln -s "$T/lively-outside.mp4" "$LC/link/v.mp4"
+mkdir -p "$T/lively-out"; vid "$T/lively-out/v.mp4"
+lvinfo "$LC/linkdir" 1 Media/V.MP4 "Lively Case Link Folder"; ln -s "$T/lively-out" "$LC/linkdir/media"
+lvinfo "$LC/missing" 1 Gone.mp4 "Lively Case Missing"; vid "$LC/missing/gone2.mp4"
+LC_SUM=$(treesum "$LC")
+SC=$(post /library/scan "$(jq -nc --arg p "$LC" '{paths: [$p]}')")
+check "names in another case: a folder's and a zip's files are found" "$(echo "$SC" | jq -c '[.items[].title] | sort')" \
+  '["Lively Case Exact","Lively Case Folder","Lively Case Twins","Lively Case Zip"]'
+check "…a link out of the package is still refused, a file that isn't there still missing" "$(echo "$SC" | jq -c '[.skipped[] | [.title, .reason]] | sort')" \
+  '[["Lively Case Link","Its wallpaper file is outside the package"],["Lively Case Link Folder","Its wallpaper file is outside the package"],["Lively Case Missing","Its wallpaper file isn'"'"'t in the package"]]'
+post /library/import-found "$(echo "$SC" | jq -c '{paths: [(.items[], .skipped[]) | .path], copy: false}')" > /dev/null; wait_for 30 idle; wait_for 10 has "Lively Case Zip"
+check "…only the found ones land" "$(lib | jq -c '[.[].title | select(startswith("Lively Case"))] | sort')" "$(echo "$SC" | jq -c '[.items[].title] | sort')"
+cased() { echo "$(cmp -s "$LC/folder/media/clip.mp4" "$IMP/$1/$1.mp4" && echo video) $(ffmpeg -nostdin -i "$IMP/$1/$1.jpg" 2>&1 | grep -o '320x[0-9]*' | head -1) $(cmp -s "$Z/p.gif" "$IMP/$1/preview.gif" && echo preview)"; }
+check "…each with its own video, thumbnail and preview" "$(cased "Lively Case Folder"), $(cased "Lively Case Zip")" "video 320x320 preview, video 320x320 preview"
+check "…a folder's linked under the name it has; the exact name first, else the first in order" \
+  "$(for t in Folder Exact Twins; do readlink "$IMP/Lively Case $t/Lively Case $t.mp4"; done | tr '\n' ' ')" "$LC/folder/media/clip.mp4 $LC/Exact/clip.mp4 $LC/Twins/Clip.mp4 "
+for t in Folder Zip Exact Twins; do post /library/delete "$(item "Lively Case $t")" > /dev/null; done
+check "…every package unchanged" "$(treesum "$LC")" "$LC_SUM"
+post /library/import-found "$(jq -nc --arg p "$LV/vidpkg" '{paths: [$p], copy: true}')" > /dev/null; wait_for 30 idle; wait_for 10 has "Lively Video"
+check "a folder package copied: the library's own file" \
+  "$([ -L "$IMP/Lively Video/Lively Video.mp4" ] && echo link) $(cmp -s "$LV/vidpkg/clip.mp4" "$IMP/Lively Video/Lively Video.mp4" && echo same)" " same"
+post /library/delete "$(item "Lively Video")" > /dev/null
+check "deleted: every package unchanged, the linked one's file still there" "$(treesum "$LV") $([ -f "$LV/vidpkg/clip.mp4" ] && echo there)" "$LV_SUM there"
 stopbe
 
 echo "RESULT pass=$PASS fail=$FAIL"

@@ -27,7 +27,7 @@ machine-wide lock (`scripts/test-lock.sh`, `.claude/rules/testing.md` § One hea
 - Browse's card pictures from Steam's image CDN (a fake CDN and a slow DNS; one download per card's still and gif, one lookup, a left page's downloads stopped, timed with a bound): `bash scripts/test-card-pictures.sh`
 - `serve` exits within 3 s of SIGTERM (idle, an open page's WebSocket, playing, a stalled /media download, the clip sweep, a Steam session open): `bash scripts/test-backend-stop.sh`
 - The sidebar's crash-mark Clear and "open in your default app" (a stub xdg-open; what /open/media refuses): `bash scripts/test-item-actions.sh`
-- Folder import and watched folders (the scan, link / copy, live pickup, removals; sources never touched): `bash scripts/test-folder-import.sh`
+- Folder import and watched folders (the scan, link / copy, live pickup, removals; Lively packages, hostile zips; sources never touched): `bash scripts/test-folder-import.sh`
 - Settings' cache clear (per-category sizes, 400s, nothing outside the ticked folders deleted): `bash scripts/test-cache-clear.sh`
 - The hidden cards' file (field-level, atomic, across processes and restarts; Hide's Undo): `bash scripts/test-hidden.sh`
 - The shell's dev mode only on Liascape's own Vite, never another server on its port: `bash scripts/test-vite-detect.sh`

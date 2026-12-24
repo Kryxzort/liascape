@@ -112,8 +112,8 @@ for f in $FILES; do
     src/backend/Helpers/FeatureHealth.cs) echo "  $f → nothing in the matrix (player-selftest FeatureHealthAssertions; --probe probe-health.js)" >&2; runs probe-health.js ;;
     scripts/agent-window.sh|scripts/bench-live-ui.mjs|app/shell/cdp.js|app/shell/drive.js) echo "  $f → nothing (the agent window and its drivers — run: bash scripts/agent-window.sh up)" >&2 ;;
     # folder import and watched folders: their own script + probe (the matrix imports single files through /library/import)
-    src/backend/Helpers/FolderScanner.cs|src/backend/Web/FolderImportOps.cs|src/backend/Web/FolderWatch.cs|src/backend/Models/WatchedFolder.cs|scripts/test-folder-import.sh)
-      echo "  $f → nothing in the matrix (bash scripts/test-folder-import.sh + --probe probe-import.js)" >&2; runs probe-import.js 'import:button|import:settings|import:steam|import:drop' ;;
+    src/backend/Helpers/FolderScanner.cs|src/backend/Helpers/LivelyPackage.cs|src/backend/Web/FolderImportOps.cs|src/backend/Web/FolderWatch.cs|src/backend/Models/WatchedFolder.cs|scripts/test-folder-import.sh)
+      echo "  $f → nothing in the matrix (bash scripts/test-folder-import.sh + --probe probe-import.js)" >&2; runs probe-import.js 'import:button|import:settings|import:steam|import:lively|import:drop' ;;
     # a Workshop item's files changed in place (its own watcher pass on FolderWatch's watchers)
     src/backend/Web/ItemFilesWatch.cs)
       echo "  $f → nothing in the matrix (bash scripts/test-item-actions.sh § files changed + --probe probe-sidebar.js --only lib:thumbFollows)" >&2; runs probe-sidebar.js lib:thumbFollows ;;

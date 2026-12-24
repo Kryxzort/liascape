@@ -552,13 +552,19 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       — `WallpaperBg` can only play a video, so with a scene on the desktop the app shows the last video / a random one.
       Options: a transparent Electron window over the real desktop, or the player streaming its output frames to the
       UI. A gif preview was rejected (360p).
-- [ ] **Lively Wallpaper wallpapers** (owner): import Lively's shared packages (a `.zip` or folder with `LivelyInfo.json`
-      at its root) through Import and the folder import (`Helpers/FolderScanner.cs`); no Browse source (Lively has no
-      central catalogue). Video / gif / stream types play with what exists; the web type needs the web player above,
-      mapping `LivelyProperties.json` onto the properties editor and calling the page's `livelyPropertyListener` (later
-      `livelyAudioListener`). Application type (Unity / Godot / .exe) not planned, as for WE. Lively is GPL-3.0: only its
-      LivelyInfo / LivelyProperties C# models + parsing fit (notices kept, a row in UPSTREAM.md / CREDITS.md). Format
-      docs: the project's GitHub wiki (lively-community/lively).
+- [ ] **Lively Wallpaper web and stream packages** (owner): a folder or `.zip` package with a video, gif or picture imports
+      (`src/backend/Helpers/LivelyPackage.cs`); a web or stream one is skipped with its reason. Left:
+      - Web: needs the web player above; `LivelyProperties.json` mapped onto the properties editor, the page's
+        `livelyPropertyListener` called (later `livelyAudioListener`).
+      - Stream: a library item is a file in its own folder today. It needs an item that keeps an address (http / https
+        only) behind a play path in the library; the player opening that address with a timeout, reconnects and what shows
+        while offline, reaching only public addresses as the backend's own fetches do (mpv fetches by itself, and a
+        playlist can name other addresses or local files); a card picture, previews, loudness and frame size without
+        reading a file; and for a YouTube page a resolver (the player turns mpv's yt-dlp hook off).
+      Our own reader, from the project's wiki only: Lively is GPL-3.0, none of its code is copied or read. Applications
+      (Unity / Godot / .exe) are never supported, and there is no Browse source (Lively has no central catalogue).
+- [ ] An import that fails after the dialog closed says nothing: a picture ffmpeg can't read, or a Lively zip whose content
+      isn't what it states, is only named in the backend's log. Say in the app which files didn't come in, and why.
 - [ ] The compositor's CPU per scene worker mid-transition: `scenes.sh workers` on the real outputs of a quiet machine
       against the 0.6 % per-worker bound (it passed 2/2 only on a loaded machine, where CPU % is noise). If it fails, the
       next lever is one release fence reused for every slot not sampled since it was made.

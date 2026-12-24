@@ -20,6 +20,7 @@ The sheer overengineering has already added everything.
 Browse and download from Wallpaper Engine's Workshop, MoeWalls, DesktopHut, Wallhaven and more!
 Got your own videos, GIFs and pictures? Import a folder (or keep one watched so new files show up by themselves), drop
 files on the window, or paste a link.
+Lively Wallpaper packages (a folder or `.zip`) import the same way when they hold a video, GIF or picture.
 
 ![Browsing the Wallpaper Engine Workshop](docs/readme/browse-workshop.png)
 

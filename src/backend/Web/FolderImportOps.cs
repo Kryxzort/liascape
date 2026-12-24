@@ -31,16 +31,19 @@ public static class FolderImportOps
 
     // POST /library/scan {paths}: what each path holds (a folder scanned, a file identified), every item once.
     // the camelCase names are the wire's
-    [ApiShape] public sealed record ScanAnswer(List<string> roots, List<string> folders, List<FoundAnswer> items, List<string> unreadable,
+    [ApiShape] public sealed record ScanAnswer(List<string> roots, List<string> folders, List<FoundAnswer> items, List<SkippedAnswer> skipped, List<string> unreadable,
         int unsupported, int duplicates, bool truncated, bool scenesOff, bool autoImport, List<string> watched, bool copy);
     public sealed record FoundAnswer(string path, string kind, string title, bool folder, string? workshopId, bool inLibrary,
         bool subscription, bool preset, string? baseWorkshopId, string dir);
+    // a Lively Wallpaper package that can't be imported, and why
+    public sealed record SkippedAnswer(string path, string title, string reason);
 
     public static ScanAnswer Scan(List<string> paths)
     {
         var known = FolderScanner.Known.Load();
         var s = SettingsService.Load();
         var items = new List<FoundAnswer>();
+        var skipped = new List<SkippedAnswer>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var unreadable = new List<string>();
         int unsupported = 0, duplicates = 0; bool truncated = false;
@@ -51,6 +54,7 @@ public static class FolderImportOps
             var r = FolderScanner.Scan(p, known);
             roots.Add(p);
             unreadable.AddRange(r.Unreadable); unsupported += r.Unsupported; duplicates += r.Duplicates; truncated |= r.Truncated;
+            skipped.AddRange(r.Skipped.Where(x => seen.Add(x.Path)).Select(x => new SkippedAnswer(x.Path, x.Title, x.Reason)));
             var baseDir = Directory.Exists(p) ? p : Path.GetDirectoryName(p) ?? "/";
             foreach (var f in r.Items)
             {
@@ -62,7 +66,7 @@ public static class FolderImportOps
         }
         // a folder already watched: the dialog offers no second watch of it
         var watched = s.WatchedFolders.Select(w => Norm(w.Path)).ToHashSet();
-        return new ScanAnswer(roots, roots.Where(Directory.Exists).ToList(), items, unreadable, unsupported, duplicates, truncated, !s.AllowScenes,
+        return new ScanAnswer(roots, roots.Where(Directory.Exists).ToList(), items, skipped, unreadable, unsupported, duplicates, truncated, !s.AllowScenes,
             s.AutoAddWeWallpapersToLibrary, roots.Where(watched.Contains).ToList(), s.CopyFilesInsteadOfSymlinking);
     }
 
@@ -181,7 +185,8 @@ public static class FolderImportOps
     private static Task<LibraryItem?> ImportOneAsync(FolderScanner.Found f, bool link, string? watchedFrom)
     {
         void Mark(LibMeta m) { if (watchedFrom != null) { m.WatchedFrom = watchedFrom; m.SourceSig = f.Sig; } }
-        return f.Folder ? ImportService.ImportFolderAsync(f, link, Mark) : ImportService.ImportAsync(f.Path, f.Title, link, Mark);
+        return f.Lively != null ? ImportService.ImportLivelyAsync(f, link, Mark)
+            : f.Folder ? ImportService.ImportFolderAsync(f, link, Mark) : ImportService.ImportAsync(f.Path, f.Title, link, Mark);
     }
 
     // What every import kicks: the page re-reads the library, scenes get a loudness estimate, Steam's facts and frame sizes,

@@ -129,7 +129,7 @@ app.on("web-contents-created", (_e, wc) => guardWebContents(wc, { isAppUrl, open
 // (the sidebar's scene properties), filtered to `exts`, the types the backend says the slot takes (SceneFiles.cs; it checks
 // the file again). Each one opens where the last pick was made: without a defaultPath Electron opens Downloads every time.
 let lastPickDir = null;
-const MEDIA_EXTS = ["mp4", "webm", "mov", "mkv", "avi", "m4v", "gif", "png", "jpg", "jpeg", "webp"];
+const MEDIA_EXTS = ["mp4", "webm", "mov", "mkv", "avi", "m4v", "gif", "png", "jpg", "jpeg", "webp", "zip"]; // a .zip: a Lively Wallpaper package
 ipcMain.handle("liascape:pick", async (e, kind, exts) => {
   if (!isAppUrl(e.senderFrame?.url ?? "")) return null;
   const files = kind === "files", texture = kind === "texture";
