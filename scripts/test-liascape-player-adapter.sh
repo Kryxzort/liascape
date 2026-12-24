@@ -1018,7 +1018,7 @@ mk_scene "$S2" '{"pattern":"solid","rgb":[0,0,255],"native":[640,360],"has_audio
 mk_scene "$S3" '{"pattern":"solid","rgb":[0,255,0],"native":[640,360],"crash_after_ms":400}'
 mk_scene "$S4" '{"pattern":"solid","native":[640,360]}'
 IDX=$LIB/workshop/index.json
-setting '.AllowScenes = true | .Volume = 100 | .Speed = 1 | .NoAudio = false | .SceneMonitors = []'
+setting '.AllowScenes = true | .Volume = 100 | .Speed = 1 | .NoAudio = false'
 pe_scenes() { curl -sf -m 5 "$U/player-engine" | jq -c .scenes; }
 curl -sf -m 5 "$U/player-engine" | jq -e '.scenes.available == true' >/dev/null && ok "/player-engine.scenes: $(pe_scenes)" || bad "/player-engine.scenes: $(pe_scenes)"
 waudio() { ctl probe '{"name":"workers"}' | jq -r --arg id "$1" ".workers[] | select(.id==\$id) | .audio.$2"; }
@@ -1037,14 +1037,14 @@ waitfor $WAIT eval 'cur_is no_audio true && [ "$(waudio "$SID" no_audio)" = true
 setting '.NoAudio = false'
 waitfor $WAIT eval 'cur_is no_audio false && [ "$(waudio "$SID" no_audio)" = false ]' && [ "$(wpid "$SID")" = "$WP" ] && ok "NoAudio off → live, same worker" || bad "NoAudio off → $(cur no_audio) / $(waudio "$SID" no_audio), pid $(wpid "$SID")"
 out_fps() { ctl get "{\"path\":\"out:$1.scene_fps\"}" | jq -r .value; }
-# the outputs there are now (the I4 section above replugs them as VIRTUAL-3 + VIRTUAL-2), every one in SceneMonitors
+# the outputs there are now (the I4 section above replugs them as VIRTUAL-3 + VIRTUAL-2)
 OUTS=$(ctl state | jq -c '[.outputs[].name]'); O1=$(echo "$OUTS" | jq -r '.[0]')
 all_fps() { echo "$OUTS" | jq -r '.[]' | while read -r o; do near "$(out_fps "$o")" "$1" || return 1; done; }
 fps_now() { all_fps "$1" && near "$(ctl probe '{"name":"workers"}' | jq -r --arg id "$SID" '.workers[] | select(.id==$id) | .fps_target')" "$1"; }
-setting ".SceneMonitors = ($OUTS | to_entries | map({Name: .value, Fps: 45, IsPrimary: (.key == 0)}))"
-waitfor $WAIT fps_now 45 && [ "$(wpid "$SID")" = "$WP" ] && ok "SceneMonitors fps 45 on $OUTS → each out:<c>.scene_fps 45 live, the worker ticks at 45, same pid" || bad "SceneMonitors fps → out:$O1 $(out_fps "$O1"), worker $(ctl probe '{"name":"workers"}' | jq -c --arg id "$SID" '.workers[] | select(.id==$id) | {fps_target, pid}')"
-setting '.SceneMonitors = []'
-waitfor $WAIT fps_now 15 && ok "SceneMonitors emptied → back to the default 15 (LiascapePlayerMedia.DefaultSceneFps)" || bad "SceneMonitors [] → out:$O1 $(out_fps "$O1")"
+setting '.SceneFps = 45'
+waitfor $WAIT fps_now 45 && [ "$(wpid "$SID")" = "$WP" ] && ok "SceneFps 45 → on $OUTS each out:<c>.scene_fps 45 live, the worker ticks at 45, same pid" || bad "SceneFps 45 → out:$O1 $(out_fps "$O1"), worker $(ctl probe '{"name":"workers"}' | jq -c --arg id "$SID" '.workers[] | select(.id==$id) | {fps_target, pid}')"
+setting '.SceneFps = 15'
+waitfor $WAIT fps_now 15 && ok "SceneFps back to 15, live" || bad "SceneFps 15 → out:$O1 $(out_fps "$O1")"
 
 # /library/volume on the playing scene moves that source only — mid-fade (6 s) to another scene, both live
 setting '.GlobalTransitionDurationMs = 6000'

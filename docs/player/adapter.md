@@ -126,7 +126,7 @@ last two use the saved sessions, unless nothing shows (stopped). A switch's targ
   `SourceProps`), `scene_props` the merged map.
 - `scene_props` diff as JSON (numbers within 1e-6). A key the overrides dropped is sent as its project.json default
   (`WithResets`): LWE has no reset.
-- Per-monitor `SceneMonitors[].Fps` → `set out:<name>.scene_fps`. GPU settings (`GpuProps`) go to their `player.`
+- `SceneFps` → `set out:*.scene_fps`. GPU settings (`GpuProps`) go to their `player.`
   props, `scene_vram_limit_mib` 0 while `LimitVramPerScene` is off and never above the card's VRAM
   (`health.vram.total_mib`, else 65536), `scene_spare` false while `AllowScenes` is off; cover and auto-mute settings
   go with them. `AssertSceneFps` re-asserts all of these once per player process (a fresh player has its own defaults).

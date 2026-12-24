@@ -252,52 +252,19 @@ public static class LiascapePlayerMedia
 
     public static void QueueStop() => QueueEssential(Stop);
 
-    // ---- scene fps per monitor -----------------------------------------------------------------------
-    // `SceneMonitors[].Fps` → `out:<name>.scene_fps` (the frame rate scenes shown there render at; live).
-    // `/settings` diffs prev → cur: a new or
-    // changed entry sets its fps, a removed one goes back to the player's default (15, WE's own default fps).
-    // Coalescible
-    // per output. Every entry is (re)asserted once per player process (`Switch`, the reapply), so a
-    // fresh or restarted player runs them too.
-    public const double DefaultSceneFps = 15;
-
-    public static void ApplySceneFps(IReadOnlyList<SceneMonitor>? prev, IReadOnlyList<SceneMonitor> cur)
-    {
-        var want = SceneFpsMap(cur);
-        var had = prev == null ? null : SceneFpsMap(prev);
-        foreach (var (name, fps) in want)
-            if (had == null || !had.TryGetValue(name, out var f) || f != fps) QueueSceneFps(name, fps);
-        if (had != null)
-            foreach (var name in had.Keys)
-                if (!want.ContainsKey(name)) QueueSceneFps(name, SettingsService.Load().SceneFps);
-    }
-
-    // `SceneMonitors` names are compositor connector names; liascape-player names its outputs the same, with
-    // `.`/`:`/`*`/whitespace → `-` (wl.rs `output_name`).
-    private static Dictionary<string, double> SceneFpsMap(IEnumerable<SceneMonitor> monitors) =>
-        monitors.Where(m => !string.IsNullOrWhiteSpace(m.Name))
-            .GroupBy(m => OutputName(m.Name))
-            .ToDictionary(g => g.Key, g => Math.Clamp((double)g.Last().Fps, 0, 480));
-
+    // ---- scene frame rate ----------------------------------------------------------------------------
+    // a compositor's connector name as liascape-player names its output: `.`/`:`/`*`/whitespace → `-` (wl.rs `output_name`)
     internal static string OutputName(string n) =>
         new(n.Trim().Select(c => c is '.' or ':' or '*' || char.IsWhiteSpace(c) ? '-' : c).ToArray());
 
-    private static void QueueSceneFps(string output, double fps) =>
-        QueueSet("scene_fps:" + output, () => SetSceneFps(C, output, fps));
+    // "Scene frame rate" (`SceneFps`) on every output, live: a change of the setting, a screen plugged in
+    // (LiascapePlayerScreens.SyncNow). Guard: adapter IT § "screens: per-screen settings live"
+    public static void QueueSceneFpsAll() => QueueSet("scene_fps:all", () => SetSceneFps(C, SettingsService.Load().SceneFps));
 
-    // "Scene frame rate" (`SceneFps`) on every output, then each SceneMonitors entry over its own: a change of the
-    // setting, a screen plugged in (LiascapePlayerScreens.SyncNow). Guard: adapter IT § "screens: per-screen settings live"
-    public static void QueueSceneFpsAll() => QueueSet("scene_fps:all", () =>
+    private static void SetSceneFps(LiascapePlayerClient client, double fps)
     {
-        var s = SettingsService.Load();
-        SetSceneFps(C, "*", s.SceneFps);
-        foreach (var (name, fps) in SceneFpsMap(s.SceneMonitors)) SetSceneFps(C, name, fps);
-    });
-
-    private static void SetSceneFps(LiascapePlayerClient client, string output, double fps)
-    {
-        if (!client.SocketExists) return; // a new player gets them at its first switch
-        client.TryCall("set", new Dictionary<string, object?> { ["path"] = $"out:{output}.scene_fps", ["value"] = fps }, LiascapePlayerClient.QuickMs);
+        if (!client.SocketExists) return; // a new player gets it at its first switch
+        client.TryCall("set", new Dictionary<string, object?> { ["path"] = "out:*.scene_fps", ["value"] = fps }, LiascapePlayerClient.QuickMs);
     }
 
     private static int _sceneFpsGen = -1;
@@ -319,14 +286,13 @@ public static class LiascapePlayerMedia
         if (PlayerStatus.VramPending(h)) later(() => LearnVramTotal(health, triesLeft - 1, later, settings));
     }
 
-    // every SceneMonitors entry onto this player process (a monitor not plugged in: logged, harmless), and the
-    // player-level GPU / VRAM settings (a fresh player starts at its own defaults)
+    // the scene frame rate and the player-level GPU / VRAM settings onto this player process (a fresh player starts at its
+    // own defaults)
     private static void AssertSceneFps(LiascapePlayerClient client, AppSettings s)
     {
         if (PlayerStatus.VramTotalMib == null) // the cap's bound (GpuProps)
             LearnVramTotal(() => client.Health().Health, VramLearnTries, next => _ = Task.Delay(VramLearnEveryMs).ContinueWith(_ => QueueSet("vram-total", next)));
-        SetSceneFps(client, "*", s.SceneFps);
-        foreach (var (name, fps) in SceneFpsMap(s.SceneMonitors)) SetSceneFps(client, name, fps);
+        SetSceneFps(client, s.SceneFps);
         foreach (var (prop, v) in GpuProps(s)) SetPlayerProp(client, prop, v);
         SetPlayerProp(client, "pause_when_covered", AppSettings.CoverMode(s.PauseWhenCovered));
         if (AudioMonitor.AutoMuteInPlayer) foreach (var (prop, v) in AutoMuteProps(s)) SetPlayerProp(client, prop, v);

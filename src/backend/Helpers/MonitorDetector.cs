@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.Text.Json;
-using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
@@ -12,15 +11,14 @@ namespace Liascape.Helpers;
 
 // A detected output: its name, current refresh rate, and whether it's the primary (main) display.
 // X/Y are the layout origin (used server-side to pick the primary); Make/Model/Serial the monitor's identity where the
-// compositor reports it ("" else: a screen's serial when the player's output description has none). None of them is part of
-// the /monitors contract.
-[Liascape.Web.ApiShape] public record MonitorInfo(string Name, int RefreshHz, bool Primary)
+// compositor reports it ("" else: a screen's serial when the player's output description has none).
+public record MonitorInfo(string Name, int RefreshHz, bool Primary)
 {
-    [JsonIgnore] public int X { get; init; }
-    [JsonIgnore] public int Y { get; init; }
-    [JsonIgnore] public string Make { get; init; } = "";
-    [JsonIgnore] public string Model { get; init; } = "";
-    [JsonIgnore] public string Serial { get; init; } = "";
+    public int X { get; init; }
+    public int Y { get; init; }
+    public string Make { get; init; } = "";
+    public string Model { get; init; } = "";
+    public string Serial { get; init; } = "";
 }
 
 public static class MonitorDetector

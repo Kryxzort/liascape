@@ -1,5 +1,5 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { favoritesUsable, unplayableReasonOf, useStore } from "../store";
+import { favoritesUsable, scenesOff, unplayableReasonOf, useStore } from "../store";
 import { WsSetLoad } from "../components/WsSetLoad";
 import { LibraryCard } from "../components/LibraryCard";
 import { NoMatch, WorkshopFilterColumn } from "../components/WorkshopFilterColumn";
@@ -84,6 +84,9 @@ export const Library = memo(function Library({ onShowInBrowse }: { onShowInBrows
   // reason per card
   const scenesBlocked = useStore((s) => s.scenesBlocked);
   const reasonOf = useMemo(() => (i: LibraryItem) => unplayableReasonOf(i, scenesBlocked), [scenesBlocked]);
+
+  // …and every one is dimmed while the screen a click would put it on has scenes off: one string for the whole grid
+  const blocked = useStore(scenesOff);
 
   const [sel, setSel] = useState<Set<string>>(new Set());
   const anchor = useRef<string | null>(null);
@@ -353,7 +356,7 @@ export const Library = memo(function Library({ onShowInBrowse }: { onShowInBrows
             selected={sel.has(it.videoPath)}
             focused={it.videoPath === libFocus}
             inPlaylist={playlist.includes(it.videoPath)}
-            unsub={unsubs(it)} unsubOff={unsubs(it) ? unsubOff : null} reason={reasonOf(it)}
+            unsub={unsubs(it)} unsubOff={unsubs(it) ? unsubOff : null} reason={reasonOf(it)} blocked={it.isScene || it.isPreset ? blocked : null}
             onClick={cardClick} onTrash={cardTrash} onToggle={cardToggle} onContextFocus={cardContext} />
         ))}
       </div>

@@ -1,5 +1,5 @@
 import { memo, useRef, useState } from "react";
-import { Trash2, AlertTriangle, Unplug, FileWarning } from "lucide-react";
+import { Trash2, AlertTriangle, Unplug, FileWarning, Lock } from "lucide-react";
 import { type LibraryItem } from "../api/client";
 import { PlaylistToggle } from "./PlaylistToggle";
 import { MotionThumb } from "./MotionThumb";
@@ -14,7 +14,7 @@ import { TypeIcon } from "./TypeIcon";
 // A click applies it; its settings and actions live in the item sidebar (a right-click focuses the card) — components/ItemSide.tsx.
 // COOL: animated preview (MotionThumb): what it shows hovered and not follows Settings → "On hover" / "Not hovered".
 export const LibraryCard = memo(function LibraryCard({
-  item, playing, selected, focused, inPlaylist, unsub, unsubOff, reason, onClick, onTrash, onToggle, onContextFocus,
+  item, playing, selected, focused, inPlaylist, unsub, unsubOff, reason, blocked, onClick, onTrash, onToggle, onContextFocus,
 }: {
   // unsub: its Delete is Unsubscribe (a subscribed Workshop item with auto-import on: Library.tsx doTrash); unsubOff: it can't
   // unsubscribe now (signed out): the button shows disabled, its name says why, and a click only puts that on the status line
@@ -24,6 +24,9 @@ export const LibraryCard = memo(function LibraryCard({
   // store unplayableReasonOf), else null: the card greys
   // out with a status icon whose tooltip is the reason, and a click plays nothing (store applyItem says why on the status line)
   reason?: string | null;
+  // a scene where the carousel's selection has scenes off (store scenesOff): dimmed, a lock beside its type; a click says why
+  // on the status line and sends nothing. Guard: probe-screens screens:pop:scenes
+  blocked?: string | null;
   // PERF: each takes the item, so the list passes the same function to every card (Library.tsx useStableFn) and a
   // focus / selection change re-renders only the cards whose own props changed
   onClick: (item: LibraryItem, e: React.MouseEvent) => void; onTrash: (item: LibraryItem) => void; onToggle: (item: LibraryItem) => void;
@@ -39,7 +42,7 @@ export const LibraryCard = memo(function LibraryCard({
   // COOL: a preset or scene greys out and its status icon fades in when it stops being playable, and back (CSS transitions on a state
   // class, never a mount animation: the page is hidden and shown again by <Activity>, which would replay one)
   const incomplete = !!item.downloadIncomplete;
-  const cls = `card lib${playing ? " playing" : ""}${selected ? " selected" : ""}${focused ? " focused" : ""}${item.hasCrashed && !reason ? " crashed" : ""}${reason ? " unplayable" : ""}`;
+  const cls = `card lib${playing ? " playing" : ""}${selected ? " selected" : ""}${focused ? " focused" : ""}${item.hasCrashed && !reason ? " crashed" : ""}${reason ? " unplayable" : blocked ? " blocked" : ""}`;
   return (
     <div className={cls} data-key={item.videoPath}>
       {/* right-click = the item sidebar on this card WITHOUT applying it, a click = apply only (docs/decisions.md § "Left click
@@ -52,6 +55,8 @@ export const LibraryCard = memo(function LibraryCard({
         <MotionThumb item={item} hover={hover} hoverKind={hoverKind} idleKind={idleKind} autoVideo={autoVideo} />
         {/* its type's icon, top-left. Guard: probe-sidebar lib:type:icon */}
         <TypeIcon scene={item.isScene} preset={item.isPreset} />
+        {(item.isPreset || item.isScene) && <span className={`type-ico lock${blocked && !reason ? " on" : ""}`} data-card-blocked={reason ? "" : blocked ?? ""}
+          role="img" aria-label={blocked ?? undefined} title={blocked ?? undefined} aria-hidden={blocked && !reason ? undefined : true}><Lock aria-hidden="true" strokeWidth={2.5} /></span>}
         {/* Guard: probe-sidebar lib:preset:needsBase, lib:scenesBlocked (a scene's too) */}
         {(item.isPreset || item.isScene) && <span className={`warn preset${reason && !incomplete ? " on" : ""}`} data-card-reason={incomplete ? "" : reason ?? ""}
           title={reason && !incomplete ? reason : undefined} aria-hidden={reason && !incomplete ? undefined : true}><Unplug size={15} /></span>}

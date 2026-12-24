@@ -21,7 +21,6 @@ export interface AppSettings {
   copyFilesInsteadOfSymlinking?: boolean;
   watchedFolders?: WatchedFolder[];
   allowScenes?: boolean;
-  sceneMonitors?: SceneMonitor[];
   sceneFps?: number;
   autoMute?: boolean;
   autoMuteDelayMs?: number;
@@ -273,16 +272,6 @@ export interface LinkImportOpsResolved {
   media?: string | null;
   inLibrary?: boolean;
 }
-export interface MonitorInfo {
-  name?: string;
-  refreshHz?: number;
-  primary?: boolean;
-  x?: number;
-  y?: number;
-  make?: string;
-  model?: string;
-  serial?: string;
-}
 export interface PlaylistSettings {
   order?: number;
   overrideGlobalSettings?: boolean;
@@ -322,10 +311,6 @@ export interface SceneLoudnessOpsStatusAnswer {
   total?: number;
   current?: string | null;
   failed?: SceneLoudnessOpsFailedAnswer[];
-}
-export interface SceneMonitor {
-  name?: string;
-  fps?: number;
 }
 export interface ScenePropertiesFileRow {
   path?: string | null;

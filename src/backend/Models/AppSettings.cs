@@ -13,7 +13,7 @@ namespace Liascape.Models;
     public int DemuxerMaxBackMib { get; set; } = 5;
     public string HwDec { get; set; } = "auto";
     public string VideoScale { get; set; } = "fill";
-    public int VideoFpsCap { get; set; } = 0; // cap video playback fps (0 = native); scenes have their own (SceneMonitors)
+    public int VideoFpsCap { get; set; } = 0; // cap video playback fps (0 = native); scenes have their own (SceneFps)
     private int _volume = 100;
     public int Volume
     {
@@ -47,9 +47,8 @@ namespace Liascape.Models;
     // the body says, and /library/watched edits it.
     public List<WatchedFolder> WatchedFolders { get; set; } = [];
     public bool AllowScenes { get; set; } = false;
-    public List<SceneMonitor> SceneMonitors { get; set; } = [];
-    // "Scene frame rate" under liascape-player: `out:<c>.scene_fps` on every screen without its own SceneMonitors entry
-    // (0 = the screen's refresh, the player's meaning). Guard: scripts/test-settings-merge.sh § sceneFps
+    // "Scene frame rate": `out:*.scene_fps`, on every screen (0 = the screen's refresh, the player's meaning; 15 =
+    // Wallpaper Engine's own default). Guard: scripts/test-settings-merge.sh § sceneFps
     private int _sceneFps = 15;
     public int SceneFps { get => _sceneFps; set => _sceneFps = Math.Clamp(value, 0, 480); }
     public bool AutoMute { get; set; } = false;

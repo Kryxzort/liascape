@@ -2,7 +2,7 @@
 # Hermetic test of POST /settings's merge (PATCH) semantics on liascape-player: the body's keys
 # overwrite the saved settings, every key it leaves out keeps its saved value. Replacing the whole
 # AppSettings, a partial body (an agent's {"Volume": 50}) would reset every other field to its C# default
-# (SceneMonitors and the rotation among them). Checks: a partial body
+# (the theme and the rotation among them). Checks: a partial body
 # changes only its own fields (camelCase and PascalCase keys), a provided array replaces the whole array,
 # an explicit null sets null, unknown keys (incl. the removed LweSilent) are ignored, a bad value is a 400
 # that saves nothing, parallel partial bodies all land, a full body (the UI's whole copy) behaves as
@@ -100,7 +100,7 @@ C1=$T/c1.mp4; C2=$T/c2.mp4
 clip "$C1" testsrc2 440 6; clip "$C2" smptebars 550 6
 [ -s "$C1" ] && [ -s "$C2" ] || { echo "ABORT: ffmpeg made no clips"; exit 2; }
 
-# Non-default values everywhere, so a reset to a C# default shows; LweSilent, SteamUsername and SteamCmdPath = removed
+# Non-default values everywhere, so a reset to a C# default shows; LweSilent, SceneMonitors, SteamUsername and SteamCmdPath = removed
 # settings, still in older files, and "steamcmd" a removed download mode; the Steam fields are dummies (still never printed — the real file holds a real token).
 SJ=$XDG_CONFIG_HOME/liascape/settings.json
 # the Steam tokens live in steam-auth.json (Helpers/SecretStore.cs, LIASCAPE_SECRETS=file), seeded there: settings.json
@@ -110,7 +110,7 @@ mkdir -p "$XDG_CONFIG_HOME/liascape"
 cat > "$SJ" <<EOF
 {"NoAudio":false,"Volume":80,"Speed":1,"VideoScale":"fill","HwDec":"no",
  "DemuxerMaxMib":32,"DemuxerMaxBackMib":8,"LweSilent":true,"LweVolume":55,
- "SceneMonitors":[{"Name":"DP-1","Fps":144,"IsPrimary":true},{"Name":"HDMI-A-1","Fps":30,"IsPrimary":false}],
+ "SceneMonitors":[{"Name":"DP-1","Fps":144,"IsPrimary":true}],
  "SceneTransitionDelayMs":1500,"Theme":"Catppuccin Latte","CardSize":"Large","ThumbnailAspect":"16:9","LibrarySortIndex":2,
  "GlobalIntervalSeconds":600,"GlobalSwitchWhenVideoEnds":false,"GlobalWaitForVideoEnd":true,"PlaylistWaitForVideoEnd":true,"GlobalMinPlaySeconds":45,"GlobalMaxPlaySeconds":0,
  "GlobalTransitionEnabled":false,"GlobalTransitionEffectIds":["fade","wipeLeft"],"GlobalTransitionDurationMs":900,
@@ -155,8 +155,8 @@ same() {   # $1 before, $2 after, $3 = JSON array of the fields that should chan
 UI_TOGGLES=("glows:true" "textShadow:false" "morphs:true" "autoAddWeWallpapersToLibrary:true")
 echo "== a settings.json that still carries the removed LweSilent loads"
 snap s0
-[ "$(f .volume s0)" = 80 ] && [ "$(f .theme s0)" = '"Catppuccin Latte"' ] && [ "$(f '.sceneMonitors|length' s0)" = 2 ] \
-  && ok "loaded the file, not the defaults (volume 80, theme, 2 SceneMonitors)" || bad "loaded volume $(f .volume s0) theme $(f .theme s0)"
+[ "$(f .volume s0)" = 80 ] && [ "$(f .theme s0)" = '"Catppuccin Latte"' ] && [ "$(f .globalTransitionEffectIds s0)" = '["fade","wipeLeft"]' ] \
+  && ok "loaded the file, not the defaults (volume 80, theme, 2 transition styles)" || bad "loaded volume $(f .volume s0) theme $(f .theme s0)"
 [ "$(f 'has("lweSilent")' s0)" = false ] && ok "GET /settings has no lweSilent" || bad "GET /settings still has lweSilent"
 # no "Wait for video to end after interval", and no separate minimum: it is the interval field (= the minimum under
 # advance-on-end; docs/decisions.md § "Use one interval field: "Switch every" or "Minimum play time"") — an old file's
@@ -221,9 +221,9 @@ echo "== key spelling, arrays, null, unknown keys"
 post /settings '{"volume":70,"Speed":1.25}' >/dev/null; snap s2
 [ "$(f .volume s2)" = 70 ] && [ "$(f .speed s2)" = 1.25 ] && ok "camelCase + PascalCase keys both bind (volume 70, speed 1.25)" || bad "volume $(f .volume s2) speed $(f .speed s2)"
 same s1 s2 '["volume","speed"]' "{volume, Speed}"
-post /settings '{"SceneMonitors":[{"Name":"DP-9","Fps":15,"IsPrimary":true}]}' >/dev/null; snap s3
-[ "$(f .sceneMonitors s3)" = '[{"name":"DP-9","fps":15}]' ] && ok "SceneMonitors: the array is replaced whole (1 entry; an entry's unknown isPrimary dropped)" || bad "sceneMonitors → $(f .sceneMonitors s3)"
-same s2 s3 '["sceneMonitors"]' "{SceneMonitors}"
+post /settings '{"SceneMonitors":[{"Name":"DP-9","Fps":15}]}' >/dev/null; snap s3
+[ "$(f 'has("sceneMonitors")' s3)" = false ] && ok "SceneMonitors (removed: one scene frame rate for every screen) is an unknown key" || bad "sceneMonitors → $(f .sceneMonitors s3)"
+same s2 s3 '[]' "{SceneMonitors}"
 post /settings '{"globalTransitionEffectIds":["wipeLeft"]}' >/dev/null; snap s4
 [ "$(f .globalTransitionEffectIds s4)" = '["wipeLeft"]' ] && ok "globalTransitionEffectIds replaced whole" || bad "effect ids → $(f .globalTransitionEffectIds s4)"
 same s3 s4 '["globalTransitionEffectIds"]' "{globalTransitionEffectIds}"
@@ -340,7 +340,7 @@ post /settings '{"PreviewOnHover":["gif","video","image"],"PreviewNotHovered":["
 same o0 o6 '["theme"]' "the preview orders back to the defaults"
 
 echo "== a bad value is a 400 and saves nothing"
-for body in '{"Volume":"loud"}' '{"Volume":null,"Theme":"Bad"}' '{"SceneMonitors":5}' '[1,2]' '"x"'; do
+for body in '{"Volume":"loud"}' '{"Volume":null,"Theme":"Bad"}' '{"GlobalTransitionEffectIds":5}' '[1,2]' '"x"'; do
   cd_=$(code /settings "$body"); [ "$cd_" = 400 ] && ok "$body → 400" || bad "$body → $cd_"
 done
 snap s7; same s6 s7 '[]' "the rejected bodies"

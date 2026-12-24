@@ -98,7 +98,18 @@ for f in $FILES; do
       echo "  $f → nothing in the matrix (--probe probe-sidebar.js lib:preset:needsBase; --probe probe-libops.js notice:browseFail)" >&2; runs probe-sidebar.js 'lib:preset:needsBase'; runs probe-libops.js 'notice:browseFail' ;;
     # the top bar's screen carousel and the store's screen selection
     app/ui/src/components/ScreenCarousel.tsx)
-      echo "  $f → nothing in the matrix (--probe probe-screens.js screens:car:, screens:apply:, screens:ring:)" >&2; runs probe-screens.js 'screens:(car|apply|ring):' ;;
+      echo "  $f → nothing in the matrix (--probe probe-screens.js screens:car:, screens:apply:, screens:ring:, screens:pop:)" >&2; runs probe-screens.js 'screens:(car|apply|ring):|screens:pop:(open|single|onlyUnused)' ;;
+    # the settings behind the carousel's chip, their rows and the arrangement (npm run lint checks the saves' and the snap's rules)
+    app/ui/src/components/ScreenPopover.tsx|app/ui/src/store/screenEdits.ts)
+      echo "  $f → nothing in the matrix (app/ui/lint/screen-edits.mjs; --probe probe-screens.js screens:pop: screens:all:)" >&2; runs probe-screens.js 'screens:pop:|screens:all:' ;;
+    app/ui/src/components/ScreenMap.tsx|app/ui/src/components/screenSnap.ts)
+      echo "  $f → nothing in the matrix (app/ui/lint/screen-snap.mjs; --probe probe-screens.js screens:map:)" >&2; runs probe-screens.js 'screens:map:' ;;
+    # what a screen shows, on the carousel's chip and in the arrangement
+    app/ui/src/components/ScreenPicture.tsx)
+      echo "  $f → nothing in the matrix (--probe probe-screens.js screens:car:order screens:car:look screens:pop:look)" >&2; runs probe-screens.js 'screens:car:(order|look)|screens:pop:look' ;;
+    # a value with its way back to the global one: the item sidebar's volume and speed, a screen's
+    app/ui/src/components/GlobalRow.tsx)
+      add "$MODAL" "$f (+ --probe probe-screens.js screens:pop:; probe-sidebar.js look:sideRhythm)"; runs probe-screens.js 'screens:pop:(volume|follower|look)'; runs probe-sidebar.js 'look:sideRhythm' ;;
     # whose playlist the bar shows: its chip, and the rules of every read and save of it (npm run lint checks them too)
     app/ui/src/components/BarTarget.tsx)
       echo "  $f → nothing in the matrix (--probe probe-screens.js screens:bar:)" >&2; runs probe-screens.js 'screens:bar:' ;;
@@ -150,7 +161,7 @@ for f in $FILES; do
     app/shell/matrix-reset-cells.js) add "settings:resetAll" "$f" ;;
     # Settings → Debug mode and Show debug overlay
     app/shell/matrix-debug-cells.js) add "debug:" "$f" ;;
-    # what each monitor shows and keeps: an output unplugged over a switch, the per-monitor frame rate
+    # what each monitor shows and keeps: an output unplugged over a switch, the scene frame rate
     app/shell/matrix-monitor-cells.js) add "monitor:" "$f" ;;
     src/backend/Helpers/AtomicFile.cs) add "race:|$LIB|$PL|$SET" "$f" ;;
     src/backend/Helpers/ImportService.cs) add "cardApply" "$f (the matrix imports its clips with it)" ;;
@@ -164,7 +175,7 @@ for f in $FILES; do
     # the scene worker, its compositor side, the scene helpers, the VRAM rules and their probes: only scenes use them
     src/player/src/sources/scene.rs|src/player/src/worker/*|src/player/src/scene/*|src/player/src/bin/liascape-scene-worker/*|\
     src/player/src/vram.rs|src/player/src/probe/workers.rs|src/player/src/probe/vram.rs) add "$SCENE" "$f" ;;
-    app/ui/src/views/Settings.tsx) add "$SET|$SCENE|$NUM|cover|plStart|expert" "$f (+ --probe probe-cardpreview.js — the card preview; --probe probe-settings.js — its rows' own cells)"; runs probe-cardpreview.js 'cardpv:present|cardpv:size|cardpv:shape|cardpv:preset'; runs probe-settings.js 'levels:|hint:transition|loudness:|vram:capMax|preview:monitors|text:wrapHint'; runs probe-import.js text:watched ;;
+    app/ui/src/views/Settings.tsx) add "$SET|$SCENE|$NUM|cover|plStart|expert" "$f (+ --probe probe-cardpreview.js — the card preview; --probe probe-settings.js — its rows' own cells)"; runs probe-cardpreview.js 'cardpv:present|cardpv:size|cardpv:shape|cardpv:preset'; runs probe-settings.js 'levels:|hint:transition|loudness:|vram:capMax|settings:sceneFps|text:wrapHint'; runs probe-import.js text:watched ;;
     # the live background behind Settings (and every tab under bg-live)
     app/ui/src/components/WallpaperBg.tsx) add "pause:appBg" "$f (+ --probe probe-settings.js — bg:)"; runs probe-settings.js bg: ;;
     # the mute chip the item sidebar's preview volume and Settings → Sound's Volume row share

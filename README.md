@@ -42,6 +42,12 @@ Create, save, load, rename and delete playlists, and override the global setting
 Find the wallpaper that's playing with the click of a button.
 Everything's thought of.
 
+### Got more than one screen?
+
+Show the same wallpaper on all of them, or give each its own wallpaper or playlist.
+Pick a screen at the top of the window, and whatever you click in your library goes there.
+Click its picture to name it, set its volume, speed and fit, keep scenes off it, or drag your screens into the order they stand in.
+
 ### Filter through wallpapers
 
 <img src="docs/readme/filters.gif" alt="Filters" height="540">

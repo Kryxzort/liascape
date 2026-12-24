@@ -2,7 +2,7 @@ import { Fragment, isValidElement, memo, useCallback, useEffect, useLayoutEffect
 import { flushSync } from "react-dom";
 import {
   X, RotateCcw, SlidersHorizontal, Repeat, VolumeX, Cpu, Palette, AlertTriangle,
-  Layers, MonitorSmartphone, Download, Keyboard, Library as LibraryIcon, Wrench, Sparkles, Gauge, Volume2,
+  Layers, Download, Keyboard, Library as LibraryIcon, Wrench, Sparkles, Gauge, Volume2,
   Film, ImagePlay, Image as ImageIcon, FolderSync, Power, Check, Info, ExternalLink, Compass,
 } from "lucide-react";
 import { AnimatePresence, LayoutGroupContext, motion } from "framer-motion";
@@ -695,8 +695,6 @@ export const Settings = memo(function Settings() {
   const cardRowsRef = useRef<HTMLDivElement>(null);
   const [clearArm, setClearArm] = useState(-1); // -1 idle, >0 counting, 0 ready-to-confirm
   const [wipeArm, setWipeArm] = useState(-1);   // same arming pattern for "Clear settings"
-  // auto-detected outputs (hyprctl/sway): name + current refresh rate + which is focused/primary
-  const [detected, setDetected] = useState<{ name: string; refreshHz: number; primary: boolean }[]>([]);
   // liascape-player's status (binary found? last start error? scenes, low VRAM)
   const [player, setPlayer] = useState<{ available: boolean; reason: string | null;
     scenes?: { available: boolean; reason: string | null; assets_dir: string | null };
@@ -717,9 +715,6 @@ export const Settings = memo(function Settings() {
     const t = setTimeout(() => setWipeArm((n) => n - 1), 1000);
     return () => clearTimeout(t);
   }, [wipeArm]);
-  // Monitor auto-detection feeds a datalist so the name fields autocomplete real outputs
-  // instead of pure free-text guessing.
-  useEffect(() => { api.monitors().then(setDetected).catch(() => {}); }, []);
   // read at once on mount, then again after a scene-support change (the backend may report a start failure).
   // Unreachable → not available, with the reason.
   useEffect(() => {
@@ -760,19 +755,6 @@ export const Settings = memo(function Settings() {
   // a playlist is playing now → the start-mode hint says a change waits for its next start
   const playlistPlaying = useStore((s) => s.playlist.length > 1 && !!s.playingPath && s.playlist.includes(s.playingPath));
   const plStart = g<string>("globalPlaylistStart", "start_over");
-  type Mon = { name: string; fps: number };
-  // Wallpaper Engine's own default FPS limit (its exe writes 15 when unset; the first-run preset is
-  // "medium" = 15). Like WE's, the scene runs at this rate even above the monitor's refresh.
-  const WE_DEFAULT_FPS = 15;
-  const monitors = g<Mon[]>("sceneMonitors", []);
-  const setMonitors = (m: Mon[]) => set("sceneMonitors", m);
-  // Auto-populate the scene monitor list from detected outputs the first time scenes are enabled
-  // (empty list). Won't clobber a list the user already configured.
-  useEffect(() => {
-    if (!g("allowScenes", false) || !detected.length || monitors.length) return;
-    setMonitors(detected.map((d) => ({ name: d.name, fps: WE_DEFAULT_FPS })));
-  }, [detected, g("allowScenes", false)]); // eslint-disable-line
-
   const mode = g<string>("workshopDownloadMode", "steamapp");
   const mute = g("noAudio", false);          // disables the volume row (parity: muted = no volume)
   const am = g("autoMute", false);           // gates the auto-mute children
@@ -886,7 +868,9 @@ export const Settings = memo(function Settings() {
           <Select value={g("videoScale", "fill")} onChange={(v) => set("videoScale", v)}
             options={[{ value: "fill", label: "Fill" }, { value: "fit", label: "Fit" }]} />
         </Row>
-        <Row label="Video frame rate cap" hint="0 means no cap. Scenes have their own cap per monitor." rk="videoFpsCap"><NumInput min={0} max={480} value={g("videoFpsCap", 0)} onChange={(v) => set("videoFpsCap", v)} /></Row>
+        <Row label="Video frame rate cap" hint="0 means no cap. Scenes have a frame rate of their own." rk="videoFpsCap"><NumInput min={0} max={480} value={g("videoFpsCap", 0)} onChange={(v) => set("videoFpsCap", v)} /></Row>
+        {g("allowScenes", false) && <Row label="Scene frame rate" hint="how often scenes are drawn, on every screen. 0 follows each screen's refresh rate." rk="sceneFps">
+          <NumInput min={0} max={480} value={g("sceneFps", 15)} onChange={(v) => set("sceneFps", v)} /></Row>}
         <Row label="Hardware decoding" hint="lets the GPU decode video. Auto picks what works." rk="hwDec">
           <Select value={g("hwDec", "auto")} onChange={(v) => set("hwDec", v)}
             options={["auto", "nvdec", "vaapi", "no"].map((x) => ({ value: x, label: x }))} />
@@ -971,31 +955,6 @@ export const Settings = memo(function Settings() {
       </Section>
 
       <WatchedFolders />
-
-      {g("allowScenes", false) && (
-        <Section title="Scene monitors" icon={<MonitorSmartphone size={15} />} lv="standard" bare>
-          <Help>The monitors scenes play on, each with its frame rate limit.{detected.length > 0
-            ? <> Found: {detected.map((d) => <code key={d.name} className="kb">{d.name} {d.refreshHz}Hz{d.primary ? " ★" : ""}</code>)}. Type or pick below.</>
-            : <> None found automatically. On Hyprland, <code className="kb">hyprctl monitors</code> lists their names.</>}</Help>
-          <datalist id="liascape-monitors">{detected.map((d) => <option key={d.name} value={d.name} />)}</datalist>
-          {monitors.map((m, i) => (
-            <Row key={i} label={`Monitor ${i + 1}`} lv="standard">
-              <div className="hms">
-                <input className="text mon-name" list="liascape-monitors" placeholder="e.g. DP-1" value={m.name}
-                  onChange={(e) => setMonitors(monitors.map((x, j) => j === i ? { ...x, name: e.target.value } : x))} />
-                <NumInput min={1} max={480} value={m.fps}
-                  onChange={(v) => setMonitors(monitors.map((x, j) => j === i ? { ...x, fps: v } : x))} /><span>fps</span>
-                <button className="mini ico" aria-label="Remove monitor" onClick={() => setMonitors(monitors.filter((_, j) => j !== i))}><X size={14} /></button>
-              </div>
-            </Row>
-          ))}
-          <button className="btn ghost" onClick={() => {
-            const used = new Set(monitors.map((m) => m.name));
-            const next = detected.find((d) => !used.has(d.name));
-            setMonitors([...monitors, { name: next?.name ?? `DP-${monitors.length + 1}`, fps: WE_DEFAULT_FPS }]);
-          }}>+ Add monitor</button>
-        </Section>
-      )}
 
       <SourceRows />
 

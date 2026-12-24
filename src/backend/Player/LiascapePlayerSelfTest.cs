@@ -2098,14 +2098,6 @@ public static class LiascapePlayerSelfTest
                     || lf.List[0].Font != "Consolas" || lf.List[0].Shown != "Cascadia Mono")
                     fails.Add($"scene.fonts never reached the backend for {scene} (last: {JsonSerializer.Serialize(LiascapePlayerMedia.LastSceneFonts?.List)} for {LiascapePlayerMedia.LastSceneFonts?.Path})");
                 else Phase("scene.fonts reaches the backend: Consolas shown with Cascadia Mono");
-                LiascapePlayerMedia.ApplySceneFps([], [new SceneMonitor { Name = "VIRTUAL-1", Fps = 45 }]);
-                LiascapePlayerMedia.Drain().Wait(2000);
-                double Fps() => client.Call("get", new Dictionary<string, object?> { ["path"] = "out:VIRTUAL-1.scene_fps" }).GetProperty("value").GetDouble();
-                if (Math.Abs(Fps() - 45) > 1e-6) fails.Add($"ApplySceneFps(VIRTUAL-1 45) → out:VIRTUAL-1.scene_fps {Fps()}, want 45");
-                LiascapePlayerMedia.ApplySceneFps([new SceneMonitor { Name = "VIRTUAL-1", Fps = 45 }], []);
-                LiascapePlayerMedia.Drain().Wait(2000);
-                if (Math.Abs(Fps() - 15) > 1e-6) fails.Add($"removing VIRTUAL-1 from SceneMonitors → scene_fps {Fps()}, want the default 15");
-                else Phase("ApplySceneFps: VIRTUAL-1 45 live, back to 15 when removed");
                 // the GPU / VRAM settings → the player props, live, diffed
                 string PlayerProp(string p) { var v = client.Call("get", new Dictionary<string, object?> { ["path"] = $"player.{p}" }).GetProperty("value"); return v.ValueKind == JsonValueKind.String ? v.GetString()! : v.GetRawText(); }
                 var g0 = new AppSettings();

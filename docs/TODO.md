@@ -306,24 +306,22 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        in the bar gets the other one's order over its own point.
 
 ## Ready-to-do backlog (owner, 2026-11-16: next after Queued; each gets a short brainstorm before it starts)
-53. [ ] **Multi-monitor management** (per-monitor wallpapers, user-facing; started): the player's output groups,
-       "Don't use this screen" and programs on a group are built; the backend keeps screen setups (`screens.json`),
-       matches the player's outputs to them, keeps their groups and applies a wallpaper on one screen (`/apply
-       {screen}`, most recent wins) or plays a playlist on one (`prog:<id>`, its own bar), each screen's volume,
-       mute, speed, frame-rate cap, fit and "Allow scenes" live, the sound rule ("First screen" / "All screens") and
-       "Scene frame rate" (`sceneFps`), `--screen` and the keybind reach (guards: the adapter IT's screens
-       sections, `LIASCAPE_IT_ONLY=screens`; player-selftest; `test-settings-merge.sh` § sceneFps); the top bar's screen
-       carousel picks the screen a Library click or Browse's download applies to, whose wallpaper is marked playing and
-       whose playlist the bar shows, edits and plays; the now-playing line names each screen (guard: probe-screens).
-       Left: the plan's UI Task 13 (the per-screen popover behind the carousel's chip, whose click does nothing yet, and
-       the arrangement; Settings' per-monitor scene fps rows give way to "Scene frame rate": until then a
-       `SceneMonitors` entry still sets its output's over it); later a sound priority list. Design:
-       `docs/superpowers/specs/2026-11-17-multi-monitor-design.md`; plan:
-       `docs/superpowers/plans/2026-11-17-multi-monitor-v1.md`. Once outputs differ, a looping A shared on `align:end`
-       must re-anchor its cached boundary (`target_end`) after a speed change at the next wrap. The popover's "Keybinds
-       act on" offers "The focused screen" (`/screens/all {keybinds: "focused"}`, built) only while `/screens` says
-       `knowsFocus: true` (Task 13). The quick switcher's list still shows and opens on what All plays, whichever screen
-       it opens on.
+53. [ ] **Multi-monitor management**, what is left of it (each screen's own wallpaper, playlist and settings, the top
+       bar's screen carousel with its settings and the arrangement are built; guards: probe-screens, the adapter IT's
+       screens sections (`LIASCAPE_IT_ONLY=screens`), player-selftest). Design, with the modes to verify together:
+       `docs/superpowers/specs/2026-11-17-multi-monitor-design.md`. In this order:
+       - One picture across the screens that follow All ("Show as one picture across the screens" in All's settings),
+         laid out by Liascape's arrangement.
+       - "Sound from" as a priority list the user orders: "Only <screen>" each, "All screens", "Loudest"; today the
+         first screen or all.
+       - A wallpaper's own volume, speed and scene properties set per screen, chosen in its sidebar.
+       - A scene frame rate per screen, over the global "Scene frame rate".
+       - The quick switcher's list shows and opens on what plays on the screen it opened on (today: what All plays).
+       - Once outputs differ, a looping A shared on `align:end` must re-anchor its cached boundary (`target_end`) after a
+         speed change at the next wrap.
+       - On a scaled monitor `/screens` gives the position in logical px and the size in physical px (`wl.rs`
+         `info_of`), so the arrangement draws its tile too large for its place and shifts its neighbours: send both in
+         logical px.
 - [ ] **Web wallpapers**: WE `web` items via CEF / LWE's `webhelper`, an optional build module, gated on the NVIDIA
       LINEAR-dmabuf external-only risk (`docs/player/architecture.md` § Not built). Once it plays, take Web out of
       `WorkshopTags.Unplayable` and the Browse type filter. The same web player serves Lively's web wallpapers (next).
@@ -332,7 +330,7 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
 - [ ] "Don't use this screen" on a real Wayland session: taking an output out of use (`set out:<c>.enabled false`)
       destroys its layer surface so the compositor's own background shows, and back in use it gets a new surface showing
       what its group shows. The headless backend's half is tested; the Wayland half (`wl.rs` `set_shown`) has no hermetic
-      test (the agent window has no layer shell). Check once the screens popover exists.
+      test (the agent window has no layer shell). The checkbox is in the screen's settings, behind the top bar's chip.
 - [ ] (owner) Keybinds act at once, the owner's own case: a volume / next / random key bound in the compositor, through
       `liascape-dev` and the installed `liascape`, timed from the key to the change heard and seen (the compositor's
       spawn, mpv's audio buffer and PipeWire's, a real library's `next` / `random`), or the owner's word that it is

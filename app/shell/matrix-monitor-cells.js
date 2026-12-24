@@ -1,16 +1,15 @@
 // The UI matrix's cells for what each monitor shows and keeps (`monitor:*`), required by probe-matrix.js. A module of its
 // own so probe-matrix.js carries one line for them (scripts/matrix-cells-for.sh maps a change here to these cells alone).
 //
-// The app assigns no content per monitor (docs/player/architecture.md § Not built: the graph could, nothing in the app
-// does), so what's per monitor today is (a) which outputs are plugged: a wallpaper switched while one is unplugged must be
-// on it when it returns, and the one still plugged must not blink; (b) Settings → Monitors (scenes)' frame rate, which
-// belongs to the named monitor only and has to follow it through an unplug. Both run on the stack's two virtual outputs.
+// The screens all follow All here (what a screen of its own shows and keeps is probe-screens.js's): (a) a wallpaper switched
+// while one is unplugged must be on it when it returns, and the one still plugged must not blink; (b) Settings → Scene frame
+// rate holds for an output that comes back. Both run on the stack's two virtual outputs.
 "use strict";
 
 const OUTPUTS = [["VIRTUAL-1", 640, 360], ["VIRTUAL-2", 320, 180]];
 
 module.exports = (d) => {
-  const { ctl, ui, post, sleep, waitFor, screen, pget, samePid, SC, TITLE } = d;
+  const { ctl, ui, post, waitFor, screen, pget, samePid, SC, TITLE } = d;
 
   const plugIn = (name) => ctl.call("headless.add_output", { name, width: OUTPUTS.find((o) => o[0] === name)[1], height: OUTPUTS.find((o) => o[0] === name)[2], hz: 60 });
   // every output back, whatever a cell that died left unplugged (the next cell's reset does the same)
@@ -19,11 +18,8 @@ module.exports = (d) => {
     for (const [name] of OUTPUTS) if (!have.includes(name)) await plugIn(name).catch(() => {});
   }
   const shownBy = async () => screen(await ctl.call("state"));
-  // "Monitors (scenes)": one row for `name` at `fps` (Settings → Monitors (scenes) → + Add monitor)
-  const addMonitorRow = (name, fps) => ui(`m.tab("Settings"); for (let i = 0; i < 60 && !m.byText(".settings button", "+ Add monitor"); i++) await m.sleep(100);
-      m.click(m.byText(".settings button", "+ Add monitor"), "add monitor"); await m.sleep(400);
-      const name = document.querySelector(".settings .mon-name"); m.setValue(name, ${JSON.stringify(name)}, "monitor name"); await m.sleep(100);
-      m.setValue(name.parentElement.querySelector("input.num"), ${fps}, "monitor fps");`);
+  const setSceneFps = (fps) => ui(`m.tab("Settings"); let i = null; for (let n = 0; n < 60 && !(i = m.input("Scene frame rate", "input.num")); n++) await m.sleep(100);
+      m.setValue(i, ${fps}, "scene frame rate");`);
 
   return {
     // an output unplugged while a video plays, a switch to another wallpaper meanwhile, the output plugged again
@@ -48,27 +44,11 @@ module.exports = (d) => {
         return v;
       } },
 
-    // a frame rate set for one monitor stays on that monitor (the other's rate is whatever it was)
-    "fpsOnlyNamed": { states: ["scene"],
-      async run(c) {
-        c.other0 = await pget("out:VIRTUAL-2.scene_fps");
-        await addMonitorRow("VIRTUAL-1", 45);
-        c.set = await waitFor(async () => (await pget("out:VIRTUAL-1.scene_fps")) === 45, 5000, 100);
-        await sleep(300);
-        c.other1 = await pget("out:VIRTUAL-2.scene_fps");
-      }, check(c) {
-        const v = [];
-        if (!c.set) v.push("out:VIRTUAL-1.scene_fps never became 45");
-        if (c.other1 !== c.other0) v.push(`out:VIRTUAL-2.scene_fps ${JSON.stringify(c.other0)} → ${JSON.stringify(c.other1)} after a rate was set for VIRTUAL-1 only`);
-        if (c.other1 === 45) v.push("VIRTUAL-2 took VIRTUAL-1's rate (45)");
-        return [...v, ...samePid(c, SC[0])];
-      } },
-
-    // the monitor's rate follows it through an unplug: plugged again, it renders at the rate Settings names for it
+    // plugged again, an output renders at the rate Settings says
     "fpsSurvivesReplug": { states: ["scene"],
       async run(c) {
         try {
-          await addMonitorRow("VIRTUAL-2", 30);
+          await setSceneFps(30);
           c.set = await waitFor(async () => (await pget("out:VIRTUAL-2.scene_fps")) === 30, 5000, 100);
           await ctl.call("headless.remove_output", { name: "VIRTUAL-2" });
           await waitFor(async () => (await ctl.call("state")).outputs.every((o) => o.name !== "VIRTUAL-2"), 3000, 50);
@@ -80,7 +60,7 @@ module.exports = (d) => {
       }, check(c) {
         const v = [];
         if (!c.set) v.push("out:VIRTUAL-2.scene_fps never became 30");
-        if (!c.back) v.push(`VIRTUAL-2 plugged again renders at ${JSON.stringify(c.fpsBack)}, not the 30 fps Settings names for it`);
+        if (!c.back) v.push(`VIRTUAL-2 plugged again renders at ${JSON.stringify(c.fpsBack)}, not at the 30 fps Settings says`);
         if (!c.shows) v.push("VIRTUAL-2 plugged again doesn't show the scene");
         return [...v, ...samePid(c, SC[0])];
       } },

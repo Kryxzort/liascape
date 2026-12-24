@@ -3850,25 +3850,22 @@ C["noOutput:scene"] = { states: ["scene"], async run(c) {
     return [...v, ...samePid(c, SC[0])];
   } };
 
-// per-monitor scene fps (Monitors (scenes) → fps (live)): out:<c>.scene_fps and the worker's rate, same worker
+// Scene frame rate (live): every output's scene_fps and the worker's rate, same worker
 C["settings:sceneFps"] = { states: ["scene"], async run(c) {
-    await ui(`m.tab("Settings"); for (let i = 0; i < 60 && !m.byText(".settings button", "+ Add monitor"); i++) await m.sleep(100);
-      m.click(m.byText(".settings button", "+ Add monitor"), "add monitor"); await m.sleep(400);
-      const name = document.querySelector(".settings .mon-name"); m.setValue(name, "VIRTUAL-1", "monitor name"); await m.sleep(100);
-      m.setValue(name.parentElement.querySelector("input.num"), 45, "monitor fps");`);
-    c.fps = await waitFor(async () => (await pget("out:VIRTUAL-1.scene_fps")) === 45, 5000, 100);
+    await ui(`m.tab("Settings"); let i = null; for (let n = 0; n < 60 && !(i = m.input("Scene frame rate", "input.num")); n++) await m.sleep(100);
+      m.setValue(i, 45, "scene frame rate");`);
+    c.fps = await waitFor(async () => (await pget("out:VIRTUAL-1.scene_fps")) === 45 && (await pget("out:VIRTUAL-2.scene_fps")) === 45, 5000, 100);
     await waitWorker(SC[0], (w) => near(w.fps_target, 45, 0.5), 3000);
   }, check(c) {
     const v = [];
-    const m = (c.after.s.sceneMonitors || []).find((x) => x.name === "VIRTUAL-1");
-    if (!m || m.fps !== 45) v.push(`settings.sceneMonitors ${JSON.stringify(c.after.s.sceneMonitors)}, expected VIRTUAL-1 at 45`);
-    if (!c.fps) v.push("out:VIRTUAL-1.scene_fps never became 45");
+    if (c.after.s.sceneFps !== 45) v.push(`settings.sceneFps ${JSON.stringify(c.after.s.sceneFps)}, expected 45`);
+    if (!c.fps) v.push("the outputs' scene_fps never became 45 on both");
     const w = workerOf(c.after.st, SC[0]);
     if (!near(w?.fps_target, 45, 0.5)) v.push(`s1's worker fps_target ${w?.fps_target}, expected 45`);
     return [...v, ...samePid(c, SC[0])];
   } };
 
-// what each monitor shows and keeps: an output unplugged over a switch, the per-monitor frame rate (app/shell/matrix-monitor-cells.js)
+// what each monitor shows and keeps: an output unplugged over a switch, the scene frame rate (app/shell/matrix-monitor-cells.js)
 for (const [n, cell] of Object.entries(require("./matrix-monitor-cells")({ ctl, ui, post, sleep, waitFor, screen, pget, samePid, SC, TITLE }))) C[`monitor:${n}`] = cell;
 
 // Settings → Reset all settings, on a playing video (app/shell/matrix-reset-cells.js)

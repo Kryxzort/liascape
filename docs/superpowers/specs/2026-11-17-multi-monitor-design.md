@@ -84,9 +84,8 @@ rarely come back to it ("they just put a playlist on them and rarely open it"). 
 - Its own playlist (pick a saved one) or "Follow All".
 - Screen arrangement: drag the screens (above / below / left / right) — Liascape's view only, used for the carousel
   order, the All preview and span. Default arrangement read from the compositor where it can tell us.
-- Every connected screen is used at once (Liascape discovers them itself; no "+ Add"). This replaces Settings' current
-  "Scene monitors" section (monitor list + per-monitor fps + Add / Remove). Writer's call: a "Don't use this screen"
-  switch per screen (e.g. a TV), so the compositor's own background stays there.
+- Every connected screen is used at once (Liascape discovers them itself; no "+ Add"). Writer's call: a "Don't use this
+  screen" switch per screen (e.g. a TV), so the compositor's own background stays there.
 - On All: the span toggle, keybind reach, the follow list, and **sound**: a sortable priority list, like the card
   preview order in Settings — "Only <screen>" per screen, "All screens", "Loudest"; the top entry that applies wins (an
   "Only <screen>" entry is passed over while that screen is off, unplugged, or its wallpaper has no sound). Default:
@@ -122,8 +121,7 @@ rarely come back to it ("they just put a playlist on them and rarely open it"). 
   - Real failures keep the existing error modal.
 
 ## Decisions from the builder check (owner's answers marked; the rest are the writer's calls)
-- **Scene monitors (writer):** Settings' "Scene monitors" section (per-output scene fps) stays until this work replaces it
-  with the per-screen settings.
+- **Scene frame rate (writer):** one global "Scene frame rate" in Settings for every screen; a screen's own comes later.
 - **How per-screen values combine (owner):** specificity wins, nothing multiplies — the wallpaper's own value > the
   screen's > the global, for volume, speed, fit and FPS. A wallpaper's own settings (its volume, speed, scene
   properties) are either the same on every screen or set per screen — a choice in the item sidebar; per screen adds
@@ -146,7 +144,7 @@ rarely come back to it ("they just put a playlist on them and rarely open it"). 
   program `prog:main` on all outputs (`src/backend/Player/LiascapePlayerProgram.cs`): per-screen state, per-screen
   programs and span are new work in the backend and the player.
 - Settings apply live, features compose, UI design checklist (`CLAUDE.md` hard rules, `.claude/rules/ui/design.md`).
-- Pre-release: no migration of old settings needed (the old "Scene monitors" list may simply be replaced).
+- Pre-release: no migration of old settings needed.
 
 ## Left to the builder
 - Data model for per-screen state (follower / own, its playlist, its settings); API shape between UI, backend and player; how
@@ -156,3 +154,9 @@ rarely come back to it ("they just put a playlist on them and rarely open it"). 
 - Test plan (probes for the carousel, most-recent-wins, hotplug; player tests for per-output programs and span).
 - Splitting the work into steps (e.g. 1: per-screen state + carousel + per-screen apply; 2: per-screen playlists;
   3: popover settings; 4: span; 5: keybind rule + `--screen`; 6: status-line move).
+
+## Modes to verify together
+Screens {one, two following, one own, both own, one out of use} × {a single wallpaper, a timed playlist, an advance-on-end
+playlist} × {transitions off, an effect} × {paused, playing, no output} × {apply on a screen, apply on All, Follow All,
+replug, compositor crash, backend restart, app closed + keybind}. The cover hold, auto-mute and normalization act on every
+source whatever its screen.

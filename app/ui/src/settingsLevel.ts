@@ -21,7 +21,7 @@ export const LEVEL_OF_KEY: Record<string, Level> = {
   speed: "standard", autoMuteOnlyIfMprisActive: "standard",
   globalMaxPlaySeconds: "standard", globalSeparateSceneTiming: "standard", globalSwitchScenesAfterSeconds: "standard",
   globalPlaylistStart: "standard", autoAddLibraryToPlaylist: "standard",
-  videoFpsCap: "standard", autoThrottleScenes: "standard", vramLowMode: "standard",
+  videoFpsCap: "standard", sceneFps: "standard", autoThrottleScenes: "standard", vramLowMode: "standard",
   glows: "standard", videoPreviewQuality: "standard", liveWallpaperBehindAllTabs: "standard",
   switcherBackground: "standard", switcherBlurPx: "standard", switcherDim: "standard",
   autoAddWeWallpapersToLibrary: "standard",

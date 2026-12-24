@@ -35,7 +35,7 @@ public static class SettingsService
 
     // POST /settings has PATCH semantics. Bound as the whole AppSettings, a partial body
     // ({"Volume": 50} from an agent) would reset every field it left out to its C# default —
-    // SceneMonitors and the rotation among them. The API's own binding options
+    // the theme and the rotation among them. The API's own binding options
     // (web defaults: camelCase or PascalCase keys, numbers in strings) bind each key it does have.
     private static readonly JsonSerializerOptions WebJson = new(JsonSerializerDefaults.Web);
     private static readonly Dictionary<string, PropertyInfo> Fields = typeof(AppSettings)
@@ -64,7 +64,7 @@ public static class SettingsService
     // value. The body is bound exactly like the old whole-body binding (same deserializer + options: the
     // setters' clamps, a bad value throws JsonException) and only the keys it HAS are copied over — so the
     // UI's whole copy still gives exactly what it gave before. A value replaces its field as a unit: an array
-    // (SceneMonitors, GlobalTransitionEffectIds) is the whole new list, never merged by element; an object
+    // (GlobalTransitionEffectIds, PreviewOnHover) is the whole new list, never merged by element; an object
     // (LastSession) the whole new object. An explicit null sets null (on a value-type field it's a bad
     // value). Unknown keys are ignored, as before (e.g. the removed LweSilent). `saved` is never touched.
     public static AppSettings Merge(AppSettings saved, JsonElement body)

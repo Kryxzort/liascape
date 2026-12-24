@@ -86,5 +86,4 @@ export type Checked = [
   Ok<Reads<UI.Theme, B.AppTheme>>,
   Ok<Reads<UI.FeatureHealth, B.FeatureHealthFeature>>,
   Ok<Reads<UI.AutostartStatus, B.AutostartStatus>>,
-  Ok<Reads<Item<Answer<Api["monitors"]>>, B.MonitorInfo>>,
 ];

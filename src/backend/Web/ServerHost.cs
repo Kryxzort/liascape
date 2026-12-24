@@ -184,10 +184,6 @@ public static class ServerHost
     // Push live settings onto the (startup-built, reused) provider instances per request. Without this
     // the workshop/WE services keep their startup defaults (e.g. AllowScenes=false), so toggling scene
     // support has no effect and scene-only results (Puppet Warp etc.) are silently filtered to 0.
-    // SceneMonitors equal entry by entry (name, fps) — /settings' scene-fps diff
-    private static bool SameMonitors(IReadOnlyList<SceneMonitor> a, IReadOnlyList<SceneMonitor> b) =>
-        a.Count == b.Count && a.Zip(b).All(p => p.First.Name == p.Second.Name && p.First.Fps == p.Second.Fps);
-
     // a request's `screen`: a screen's id, or "all" / absent
     private static string ApplyTarget(string? screen) => string.IsNullOrEmpty(screen) ? "all" : screen;
 
@@ -567,7 +563,6 @@ public static class ServerHost
         // ---- settings / themes ------------------------------------------------------------
         // the Steam sign-in's secrets never leave the backend (the UI needs none of them: /steam/status says what it shows)
         app.MapGet("/settings", () => Results.Json(SettingsService.Load()));
-        app.MapGet("/monitors", async () => Results.Json(await MonitorDetector.DetectAsync()));
 
         // DIAGNOSTIC: the renderer posts a heartbeat (+ long-task events) here; appended to a capped log
         // in a SEPARATE process so it survives a renderer main-thread wedge. When the UI freezes the
@@ -625,9 +620,7 @@ public static class ServerHost
             // against what it runs (player-adapter.md § Targeting)
             PlayerHelper.ApplyEffectiveLive();
             Mark("resolve");
-            // per-monitor scene fps: live (`out:<name>.scene_fps`)
-            if (!SameMonitors(prev.SceneMonitors, s.SceneMonitors)) Liascape.Player.LiascapePlayerMedia.ApplySceneFps(prev.SceneMonitors, s.SceneMonitors);
-            // "Scene frame rate": every output without a SceneMonitors entry of its own (`out:*.scene_fps`, then the entries)
+            // "Scene frame rate": every output, live (`out:*.scene_fps`)
             if (prev.SceneFps != s.SceneFps) Liascape.Player.LiascapePlayerMedia.QueueSceneFpsAll();
             // the scene GPU budget / VRAM guard / low-VRAM mode: player-level props, live (diffed)
             Liascape.Player.LiascapePlayerMedia.ApplyGpuSettings(prev, s);

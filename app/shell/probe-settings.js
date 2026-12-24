@@ -28,7 +28,7 @@
 //                     ticked with nothing saved (on by default); a click saves showTrayIcon off, a second on
 //   tray:look         the row's checkbox ticked and hovered: its glow (none under no-glow), bg-live; pictures
 //                     settings-tray-look*.png
-//   preview:monitors  removing a scene monitor saves sceneMonitors without it (the other kept), and the list on screen agrees
+//   settings:sceneFps  "Scene frame rate" shows with Play scenes on only, its default 15, and a new value is saved; no list of monitors
 //   hint:transition   the Transition style hint explains only the chosen style; Settings has no Pre-measure scenes row
 //   playtime:maxFloor:<where>  the maximum play time is 0 (off) or at least the minimum, in Settings (global) and the
 //                     playlist window (its own rotation): a total typed under the minimum is a draft (shown, never saved)
@@ -811,24 +811,25 @@ app.whenReady().then(async () => {
       return v;
     });
 
-    await cell("preview:monitors — removing a scene monitor saves sceneMonitors without it", async () => {
+    await cell("settings:sceneFps — one Scene frame rate for every screen, there while scenes play", async () => {
       const v = [];
-      const names = async () => ((await field("sceneMonitors")) ?? []).map((m) => m.name ?? m.Name);
-      const shown = () => js(`return [...document.querySelectorAll(".settings input.mon-name")].map((i) => i.value)`);
-      await setSettings({ SettingsLevel: "standard", AllowScenes: true, SceneMonitors: [{ Name: "PRB-A", Fps: 15 }, { Name: "PRB-B", Fps: 24 }] });
+      const row = () => js(`const r = window.__x.row("Scene frame rate"); return r ? r.querySelector("input.num")?.value ?? "no field" : null`);
+      await setSettings({ SettingsLevel: "standard", AllowScenes: false, SceneFps: 15 });
       try {
         await load();
-        if (J(await shown()) !== J(["PRB-A", "PRB-B"])) return [`before: the list shows ${J(await shown())}, want ["PRB-A","PRB-B"] — proved nothing`];
-        if (await js(`return [...document.querySelectorAll(".settings input.mon-name")].some((i) => i.closest(".hms")?.querySelector("input[type=radio]"))`)) v.push("a monitor row still has a primary radio");
-        const p = await js(`const b = [...document.querySelectorAll('[aria-label="Remove monitor"]')].pop(); return b ? await window.__x.show(b) : null`);
-        if (!p) return [...v, "no Remove monitor button"];
+        if ((await row()) !== null) v.push("the row shows with Play scenes off");
+        await setSettings({ AllowScenes: true });
+        await load();
+        if ((await row()) !== "15") return [...v, `the row shows ${J(await row())}, want 15`];
+        if (await js(`return /Scene monitors/.test(document.querySelector(".settings").textContent)`)) v.push("the list of scene monitors is still there");
+        const p = await js(`return await window.__x.show(window.__x.row("Scene frame rate").querySelector("input.num"))`);
         await clickAt(p.x, p.y);
-        if (!(await waitFor(async () => J(await names()) === J(["PRB-A"]), SAVE_MS))) v.push(`after removing PRB-B /settings holds ${J(await names())}, want ["PRB-A"]`);
-        const kept = ((await field("sceneMonitors")) ?? [])[0];
-        if ((kept?.fps ?? kept?.Fps) !== 15) v.push(`PRB-A's fps changed on the save: ${J(kept)}`);
-        if (J(await shown()) !== J(["PRB-A"])) v.push(`after the removal the list shows ${J(await shown())}`);
+        await js(`const i = window.__x.row("Scene frame rate").querySelector("input.num"); i.select(); document.execCommand("insertText", false, "48"); i.blur(); return 1`);
+        if (!(await waitFor(async () => (await field("sceneFps")) === 48, SAVE_MS))) v.push(`/settings holds sceneFps ${J(await field("sceneFps"))}, want 48`);
+        await setSettings({ SettingsLevel: "basic" }); await load();
+        if ((await row()) !== null) v.push("Basic shows it (a standard row)");
       } finally {
-        await setSettings({ SceneMonitors: [], AllowScenes: false, SettingsLevel: "standard" });
+        await setSettings({ SceneFps: 15, AllowScenes: false, SettingsLevel: "standard" });
       }
       return v;
     });

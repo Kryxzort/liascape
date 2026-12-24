@@ -1,12 +1,13 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
-import { RotateCcw, Clock, ExternalLink, Monitor, Shield, AudioLines, Trash2, CloudOff, CloudDownload, Download, AlertTriangle, SlidersHorizontal,
+import { Clock, ExternalLink, Monitor, Shield, AudioLines, Trash2, CloudOff, CloudDownload, Download, AlertTriangle, SlidersHorizontal,
   Repeat, Unplug, FileWarning, Library as LibraryIcon, Play, X, Info, User, Eye, EyeOff, LoaderCircle } from "lucide-react";
 import { api, media, still, thumb, anim as animUrl, steamPageUrl, workshopStub, CARD_STILL_W, type LibraryItem, type OneOffRoute, type Wallpaper } from "../api/client";
 import { DOWNLOAD_INCOMPLETE, failKeyOf, redownloadAction, unplayableReasonOf, useStore } from "../store";
 import { levelOf, rank, type Level } from "../settingsLevel";
 import { SideHeadTools, SideMedia, SideSection } from "./SidePanel";
 import { FolderFlap } from "./icons";
-import { usePreview, rangeFill, useOnline } from "./sidePreview";
+import { usePreview, useOnline } from "./sidePreview";
+import { SpeedRow, VolumeRow } from "./GlobalRow";
 import { ScenePropsEditor } from "./ScenePropsEditor";
 import { scenePropsCache } from "./scenePropsCache";
 import { ageOf, sideTags } from "./sideTags";
@@ -632,14 +633,8 @@ export function ItemSide({ tab, w, lib, libTargets, hide, clearSel, onRemoved, o
                 <input type="checkbox" checked={wl} onChange={(e) => toggleWl(e.target.checked)} /> Keep in playlist despite crash (whitelist)
               </label>
             )}
-            <div className="srow" data-side-row="volume"><div className="slabel"><span className="slabel-row">Volume{!volOv && <span className="side-global">global</span>}</span><span className="side-val">{vol}</span></div>
-              <div className="sctl"><input type="range" aria-label="Volume" min={0} max={100} value={vol} style={rangeFill(vol, 0, 100)} onChange={(e) => setVolume(+e.target.value)} />
-                {volOv && <button className="mini ico" onClick={resetVolume}><RotateCcw size={13} /> Global</button>}</div></div>
-            {showSpeed && (
-              <div className="srow" data-side-row="speed"><div className="slabel"><span className="slabel-row">Speed{!spdOv && <span className="side-global">global</span>}</span><span className="side-val">{spd}×</span></div>
-                <div className="sctl"><input type="range" aria-label="Speed" min={0.1} max={4} step={0.1} value={spd} style={rangeFill(spd, 0.1, 4)} onChange={(e) => setSpeed(+e.target.value)} />
-                  {spdOv && <button className="mini ico" onClick={resetSpeed}><RotateCcw size={13} /> Global</button>}</div></div>
-            )}
+            <VolumeRow value={vol} own={volOv} onChange={setVolume} onReset={resetVolume} />
+            {showSpeed && <SpeedRow value={spd} own={spdOv} onChange={setSpeed} onReset={resetSpeed} />}
             {showLoud && (
               <div className="side-line" data-scene-loudness-line data-side-row="loudness" title="the scene's loudness under its current properties — normalization matches it to the target">
                 <AudioLines size={14} /> {loud}</div>

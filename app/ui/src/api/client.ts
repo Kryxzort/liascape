@@ -365,7 +365,6 @@ export const api = {
     jpost<Wallpaper[]>("/browse", { source, page, query, filter, list } satisfies B.ServerHostBrowseReq),
   detail: (source: number, result: Wallpaper) => jpost<Detail>("/detail", { source, result } satisfies B.ServerHostDetailReq),
   settings: () => jget<Record<string, unknown>>("/settings"),
-  monitors: () => jget<{ name: string; refreshHz: number; primary: boolean }[]>("/monitors"),
   saveSettings: (s: Record<string, unknown>) => jpost("/settings", s),
   // API: /player-engine — whether liascape-player can run (+ why not), its scene and low-VRAM status
   playerStatus: () => jget<{ available: boolean; binary: string | null; reason: string | null;
@@ -403,8 +402,9 @@ export const api = {
   librarySpeed: (path: string, doubleValue: number | null) => jpost("/library/speed", { path, doubleValue } satisfies B.ServerHostOverrideReq),
   // live drag preview — set the playing wallpaper's volume/speed NOW, no persist (see /preview)
   // API: paths = the item(s) being edited; omitted = whatever is playing; global = the Settings page's
-  // global sliders (every live wallpaper without its own override for that field — override ?? global)
-  preview: (body: { volume?: number; speed?: number; paths?: string[]; global?: boolean }) => jpost("/preview", body),
+  // global sliders (every live wallpaper without its own override for that field — override ?? global); screen = the settings
+  // popover's (what that screen alone shows, unless the wallpaper has its own value)
+  preview: (body: { volume?: number; speed?: number; paths?: string[]; global?: boolean; screen?: string }) => jpost("/preview", body),
   libraryWhitelist: (path: string, value: boolean) => jpost("/library/whitelist", { path, value } satisfies B.ServerHostWhitelistReq),
   // API: a crashed scene playable again (the backend broadcasts library-item-changed {hasCrashed: false})
   libraryClearCrash: (path: string) => jpost<{ cleared: boolean }>("/library/clear-crash", { path } satisfies B.ServerHostPathReq),

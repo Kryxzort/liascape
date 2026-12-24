@@ -132,8 +132,11 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
 .screen-car-pv { flex: none; display: flex; align-items: center; gap: 2px; height: 21px; max-width: var(--car-pv); }
 .screen-car-tile { position: relative; flex: 0 1 auto; min-width: 0; overflow: hidden; border-radius: 3px; background: var(--surface1);
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--surface2) 80%, transparent); }
-.screen-car-tile > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
-.screen-car-tile > img.new { animation: nm-in .3s ease-out; }
+/* what a screen shows, filling its tile here and in the arrangement (ScreenPicture.tsx) */
+.screen-pic { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.screen-pic.new { animation: nm-in .3s ease-out; }
+.screen-pic.gone { animation: nm-out .3s ease-out forwards; }
+:root.no-motion .screen-pic.gone { animation: nm-out var(--fade-dur) linear forwards; }
 .screen-car-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; font-weight: 600; }
 .screen-car-dots { position: absolute; left: 0; right: 0; bottom: 3px; display: flex; justify-content: center; gap: 5px; pointer-events: none; }
 .screen-car-dots > i { width: 4px; height: 4px; border-radius: 50%; background: color-mix(in srgb, var(--subtext) 45%, transparent);
@@ -142,9 +145,59 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
 :root.bg-live .screen-car-name { filter: drop-shadow(0 0 3.5px #000); }
 :root.no-glow .screen-car-dots > i[data-on] { box-shadow: none; }
 :root.no-glow .screen-car-chip:hover { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent); }
-:root.no-motion .screen-car, :root.no-motion .screen-car-face, :root.no-motion .screen-car-tile > img.new { animation: nm-in var(--fade-dur) linear both; }
+:root.no-motion .screen-car, :root.no-motion .screen-car-face, :root.no-motion .screen-pic.new { animation: nm-in var(--fade-dur) linear both; }
 :root.no-motion .screen-car-face.out { animation: nm-out var(--fade-dur) linear both; }
 :root.no-motion .screen-car-dots > i { transition: none; }
+/* ---- COOL: the settings behind the chip (components/ScreenPopover.tsx): a floating panel in the dropdowns' look that drops
+   8 px out of the chip as it fades in, and back on close (motion off: a fade in place). Settings' rows on one grid: the
+   names in a column, the controls filling the other to the same right edge, each row as tall as its fullest state, so a
+   value becoming its own or All's moves no row. Guard: probe-screens screens:pop:look */
+.screen-pop { position: fixed; z-index: 90; width: min(384px, calc(100vw - 16px)); display: flex; flex-direction: column; overflow: hidden;
+  background: color-mix(in srgb, var(--bg-mantle) var(--tr-strong), transparent); border: 1px solid var(--surface1); border-radius: 12px;
+  box-shadow: 0 16px 40px rgba(0,0,0,.5), var(--glow-sm); outline: none; transform-origin: 50% 0;
+  animation: screen-pop-in .24s cubic-bezier(.2, .9, .3, 1) both; }
+.screen-pop.closing { animation: screen-pop-out .16s ease-in forwards; pointer-events: none; }
+@keyframes screen-pop-in { from { opacity: 0; transform: translateY(-8px); } }
+@keyframes screen-pop-out { to { opacity: 0; transform: translateY(-8px); } }
+.screen-pop-scroll { min-height: 0; overflow: hidden auto; padding: 10px 15px 8px; }
+.screen-pop-head { padding: 2px 0 6px; font-size: 13.5px; font-weight: 700; color: var(--text); }
+.screen-pop-head > span { font-weight: 500; font-size: 11.5px; color: var(--subtext); font-variant-numeric: tabular-nums; }
+.screen-pop .srow.srow { display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: 4px 10px; min-height: 52px; padding: 7px 9px;
+  border-top: 1px solid color-mix(in srgb, var(--surface1) 50%, transparent); }
+.screen-pop .srow.srow:is(.toggle, [data-side-row="screen"]) { grid-template-columns: minmax(0, 1fr) auto; }
+.screen-pop .srow.srow.wide { grid-template-columns: minmax(0, 1fr); gap: 7px; }
+.screen-pop .srow.disabled { transition: opacity .2s, background .15s; }
+.screen-pop .slabel { min-width: 0; }
+.screen-pop .slabel-row { flex-wrap: wrap; gap: 0 6px; font-weight: 600; overflow-wrap: anywhere; }
+.screen-pop .shint .swaptxt { white-space: normal; }
+.screen-pop .sctl { justify-content: flex-end; min-width: 0; }
+.screen-pop .sctl > .text { width: 100%; min-width: 0; }
+.screen-pop .sctl > .sel { max-width: 100%; }
+.screen-pop .wide > .sctl { justify-content: center; }
+.screen-pop .wide .seg { flex: 1; }
+.screen-pop .sctl > input[type=range] { min-width: 60px; max-width: none; }
+/* a screen's way back to All: its room is kept while there is nothing to go back from */
+.screen-pop-act { min-width: 84px; justify-content: center; transition: opacity .2s, color .15s, box-shadow .2s; }
+.screen-pop-act[data-off] { opacity: 0; }
+.screen-pop > .notice { flex: none; padding: 7px 15px 9px; white-space: normal; border-top: 1px solid color-mix(in srgb, var(--surface1) 50%, transparent); }
+:root.no-motion .screen-pop { animation: nm-in var(--fade-dur) linear both; }
+:root.no-motion .screen-pop.closing { animation: nm-out var(--fade-dur) linear forwards; }
+/* COOL: the arrangement (components/ScreenMap.tsx): the screens as tiles of their pictures. A dragged one lifts off the board
+   under the pointer; dropped, or stepped with the arrows, it glides to its place on the soft spring (motion off: it is there
+   at once). The name stands on the picture, so it takes the picture's own light-on-dark tokens */
+.screen-map { position: relative; width: 352px; height: 168px; flex: none; overflow: hidden; border-radius: 9px;
+  background: color-mix(in srgb, var(--bg-crust) var(--tr), transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--surface1) 60%, transparent); }
+.screen-map-tile { position: absolute; left: 0; top: 0; padding: 0; overflow: hidden; border-radius: 6px; background: var(--surface1); cursor: grab;
+  touch-action: none; box-shadow: inset 0 0 0 1px var(--surface2); transition: transform var(--spring-soft-dur) var(--spring-soft), opacity .2s, box-shadow .2s; }
+.screen-map-tile::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--surface2) 80%, transparent);
+  transition: box-shadow .2s; }
+.screen-map-tile:hover { box-shadow: var(--glow-sm); }
+.screen-map-tile:hover::after, .screen-map-tile[data-dragging]::after { box-shadow: inset 0 0 0 1.5px var(--accent); }
+.screen-map-tile[data-off] { opacity: .45; }
+.screen-map-tile[data-dragging] { cursor: grabbing; z-index: 1; transition: opacity .2s, box-shadow .2s; box-shadow: 0 8px 20px rgba(0,0,0,.5), var(--glow-sm); }
+.screen-map-name { position: absolute; left: 0; right: 0; bottom: 0; padding: 2px 5px; font-size: 10.5px; font-weight: 600; color: var(--on-pic);
+  background: color-mix(in srgb, var(--on-pic-shade) 60%, transparent); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
+:root.no-motion :is(.screen-map-tile, .screen-map-tile::after, .screen-pop-act) { transition: none; }
 /* ---- the top bar's search (components/TopbarSearch.tsx): 240 px when there's room, giving way down to 120; folded, a 36 px
    magnifier button in the ghost buttons' look. The parts: the glow (outside the clip, so nothing cuts it; hidden during the
    morph), a clip at the box (while it folds: at the open width, --ow), a rounded window that slides (its left edge is the
@@ -393,6 +446,8 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
     drop-shadow(0 0 2.5px color-mix(in srgb, var(--on-pic-shade) 75%, transparent));
   filter: var(--ti-shadow) drop-shadow(0 0 4px color-mix(in srgb, var(--accent) 65%, transparent)); }
 .type-ico > svg { display: block; width: 100%; height: 100%; }
+.type-ico.lock { left: 29px; opacity: 0; pointer-events: none; transition: opacity .22s ease; }
+.type-ico.lock.on { opacity: 1; pointer-events: auto; }
 .res {
   position: absolute; top: 8px; right: 8px; font-size: 10px; font-weight: 700;
   padding: 3px 6px; border-radius: 6px; background: color-mix(in srgb, var(--on-pic-shade) 55%, transparent); color: var(--on-pic);
@@ -618,6 +673,7 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
   .lib-title span { font-size: 9px; line-height: 1.2; }
   .badge.inlib { font-size: 8px; padding: 2px 5px; top: 5px; right: 5px; }
   .type-ico { top: 5px; left: 5px; width: 14px; height: 14px; }
+  .type-ico.lock { left: 23px; }
   .res { font-size: 8px; padding: 2px 5px; top: 5px; right: 5px; }
 }
 .card.crashed { outline: 2px solid var(--danger); }
@@ -629,6 +685,9 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
 .card.lib .thumb-wrap > .thumb.anim { transition: opacity .2s ease, filter .3s ease; }
 .card.lib.unplayable .thumb-wrap > .thumb { filter: grayscale(1) brightness(.6); }
 .card.lib.unplayable .thumb-wrap { cursor: default; }
+/* a scene where scenes are off for the screen a click would put it on (LibraryCard `blocked`): dimmed in its own colours, a
+   lock beside its type. Guard: probe-screens screens:pop:scenes */
+.card.lib.blocked .thumb-wrap > .thumb { filter: brightness(.5); }
 .warn.preset { color: var(--warn); filter: drop-shadow(0 0 4px var(--warn)); opacity: 0; scale: .7; pointer-events: none;
   transition: opacity .22s ease, scale .3s var(--spring-soft, ease); }
 .warn.preset.on { opacity: 1; scale: 1; pointer-events: auto; }
@@ -1194,7 +1253,7 @@ input[type=range]:focus-visible { outline: none; }
 :root.no-motion .notice { animation-name: nm-in; animation-duration: var(--fade-dur); animation-timing-function: linear; }
 :root.no-motion .notice.out { animation-name: nm-out; }
 /* (one hanging under the top bar has a fill of its own) */
-:root.bg-live :not(.topbar) > .notice { filter: drop-shadow(0 0 3.5px #000); }
+:root.bg-live :not(.topbar, .screen-pop) > .notice { filter: drop-shadow(0 0 3.5px #000); }
 /* in a Settings row, on the label's line, at its end beside the control: it takes only the room that line has over, so neither
    the hint under it nor the control gives way (a hint that wraps grows the row). Guard: probe-libops notice:settings */
 .slabel:has(> .slabel-row > .notice) { flex: 1 1 auto; }
@@ -1502,7 +1561,6 @@ input[type=range]:focus-visible { outline: none; }
 .srow.live-chip > .slabel, .srow.live-chip .sctl > :not(.side-mute) { transition: opacity .15s; }
 .srow.disabled.live-chip { opacity: 1; }
 .srow.disabled.live-chip > .slabel, .srow.disabled.live-chip .sctl > :not(.side-mute) { opacity: .45; }
-.mon-name { width: 120px; }
 .text.wide { width: 100%; }
 
 /* save / load playlist modals */
@@ -1544,28 +1602,28 @@ input[type=range]:focus-visible { outline: none; }
 /* custom checkbox + radio — a dark rounded box / circle, accent-filled with a tick / an accent dot when on, glow on hover/on.
    EVERY checkbox and radio the app draws (`.ck` labels, Settings, the item sidebar — its whitelist box, scene properties):
    one look, never the browser's white control. */
-:is(.ck, .settings, .side-panel) :is(input[type=checkbox], input[type=radio]) { appearance: none; -webkit-appearance: none;
+:is(.ck, .settings, .side-panel, .screen-pop) :is(input[type=checkbox], input[type=radio]) { appearance: none; -webkit-appearance: none;
   width: 18px; height: 18px; flex: 0 0 auto; margin: 0;
   border: 1.5px solid var(--surface2); background: color-mix(in srgb, var(--surface0) 75%, transparent);
   display: inline-grid; place-content: center; cursor: pointer; transition: background .15s, border-color .15s, box-shadow .15s; }
-:is(.ck, .settings, .side-panel) input[type=checkbox] { border-radius: 6px; }
-:is(.ck, .settings, .side-panel) input[type=radio] { border-radius: 50%; }
+:is(.ck, .settings, .side-panel, .screen-pop) input[type=checkbox] { border-radius: 6px; }
+:is(.ck, .settings, .side-panel, .screen-pop) input[type=radio] { border-radius: 50%; }
 /* the tick = a stroked path in a 12×12 mask, centred by its geometry (x 2–10, y 3.2–8.8 → both centres at 6) — not a
    rotated border-L nudged by hand, which sits off-centre. Guard: look:toggles (pixels). */
-:is(.ck, .settings, .side-panel) input[type=checkbox]::after { content: ""; width: 12px; height: 12px; background: var(--accent-fg);
+:is(.ck, .settings, .side-panel, .screen-pop) input[type=checkbox]::after { content: ""; width: 12px; height: 12px; background: var(--accent-fg);
   -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2 6l2.8 2.8L10 3.2' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 12px 12px no-repeat;
   mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2 6l2.8 2.8L10 3.2' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 12px 12px no-repeat;
   opacity: 0; transition: opacity .12s; }
-:is(.ck, .settings, .side-panel) input[type=radio]::after { content: ""; width: 8px; height: 8px; border-radius: 50%;
+:is(.ck, .settings, .side-panel, .screen-pop) input[type=radio]::after { content: ""; width: 8px; height: 8px; border-radius: 50%;
   background: var(--accent); transform: scale(.4); opacity: 0; transition: opacity .12s, transform .18s cubic-bezier(.3,1.5,.5,1); }
-:is(.ck, .settings, .side-panel) :is(input[type=checkbox], input[type=radio]):hover:not(:disabled) { border-color: var(--accent); box-shadow: var(--glow-sm); }
-:is(.ck, .settings, .side-panel) input[type=checkbox]:checked { background: var(--accent); border-color: var(--accent); box-shadow: var(--glow-sm); }
-:is(.ck, .settings, .side-panel) input[type=checkbox]:checked::after { opacity: 1; }
-:is(.ck, .settings, .side-panel) input[type=radio]:checked { border-color: var(--accent); box-shadow: var(--glow-sm); }
-:is(.ck, .settings, .side-panel) input[type=radio]:checked::after { opacity: 1; transform: none; }
-:is(.ck, .settings, .side-panel) :is(input[type=checkbox], input[type=radio]):disabled { opacity: .5; cursor: default; box-shadow: none; }
-:root.no-motion :is(.ck, .settings, .side-panel) :is(input[type=checkbox], input[type=radio]),
-:root.no-motion :is(.ck, .settings, .side-panel) :is(input[type=checkbox], input[type=radio])::after { transition: none; }
+:is(.ck, .settings, .side-panel, .screen-pop) :is(input[type=checkbox], input[type=radio]):hover:not(:disabled) { border-color: var(--accent); box-shadow: var(--glow-sm); }
+:is(.ck, .settings, .side-panel, .screen-pop) input[type=checkbox]:checked { background: var(--accent); border-color: var(--accent); box-shadow: var(--glow-sm); }
+:is(.ck, .settings, .side-panel, .screen-pop) input[type=checkbox]:checked::after { opacity: 1; }
+:is(.ck, .settings, .side-panel, .screen-pop) input[type=radio]:checked { border-color: var(--accent); box-shadow: var(--glow-sm); }
+:is(.ck, .settings, .side-panel, .screen-pop) input[type=radio]:checked::after { opacity: 1; transform: none; }
+:is(.ck, .settings, .side-panel, .screen-pop) :is(input[type=checkbox], input[type=radio]):disabled { opacity: .5; cursor: default; box-shadow: none; }
+:root.no-motion :is(.ck, .settings, .side-panel, .screen-pop) :is(input[type=checkbox], input[type=radio]),
+:root.no-motion :is(.ck, .settings, .side-panel, .screen-pop) :is(input[type=checkbox], input[type=radio])::after { transition: none; }
 .ovr { display: flex; flex-direction: column; gap: 2px; }
 .ovr.dim { opacity: .45; }
 .pl-modal .hms input[type=number] { accent-color: var(--accent); }
@@ -1738,7 +1796,7 @@ input[type=range]:focus-visible { outline: none; }
 :root.no-glow .side-crash::before { box-shadow: none; }
 :root.no-glow .side-crash-ico > svg, :root.no-glow .as-note-ico > svg { filter: none; }
 :root.no-glow .sp-fold .sp-chev { filter: none; }
-:root.no-glow .side-panel input[type=range]::-webkit-slider-thumb { box-shadow: 0 0 0 3px color-mix(in srgb, var(--bg-crust) 85%, transparent); }
+:root.no-glow :is(.side-panel, .screen-pop) input[type=range]::-webkit-slider-thumb { box-shadow: 0 0 0 3px color-mix(in srgb, var(--bg-crust) 85%, transparent); }
 :root.no-glow .pw-modal h2 svg { filter: none; }
 :root.no-glow .side-chip > svg.lucide { filter: none; }
 :root.no-glow .wf-grp::before, :root.no-glow .wf-seg.e[aria-checked="true"] { box-shadow: none; }
@@ -1847,7 +1905,7 @@ input[type=range]:focus-visible { outline: none; }
 :root.no-motion .side-panel .side-content > .side-body:not(.wait) > .side-crash.leaving,
 :root.no-motion .side-panel .side-wl.leaving { animation: nm-out var(--fade-dur) linear forwards !important; animation-delay: 0s !important; }
 :root.no-motion .side-panel :is(.side-vol-slide, .side-stage, .side-tool, .side-cta > .side-go, .side-split > .side-go, .side-tile) { transform: none !important; }
-:root.no-motion .side-panel input[type=range]::-webkit-slider-thumb { transform: none !important; }
+:root.no-motion :is(.side-panel, .screen-pop) input[type=range]::-webkit-slider-thumb { transform: none !important; }
 :root.no-motion .side-panel .side-sub-spin { animation: side-sub-spin 1s linear infinite !important; }
 /* the comments and the avatars fade in in place; the creator row doesn't lift */
 :root.no-motion .side-panel :is(.ws-c, .ws-steam-comment) { animation: nm-in var(--fade-dur) linear both !important; }
@@ -2367,16 +2425,16 @@ button.side-pill.fav-pill[data-ws-fav=loading] svg { opacity: .55; }
 .side-wl { display: flex; margin: 2px 0 6px; }
 /* sliders: an accent-filled track up to the value (--fill, set inline: SidePanel.tsx rangeFill), a thumb that grows and glows on
    hover — never a `filter` on the input (matrix keys:sliderHeld reads it: a held slider must show no glow after a key) */
-.side-panel input[type=range] { -webkit-appearance: none; appearance: none; flex: 1 1 auto; min-width: 90px; max-width: 190px; height: 20px;
+:is(.side-panel, .screen-pop) input[type=range] { -webkit-appearance: none; appearance: none; flex: 1 1 auto; min-width: 90px; max-width: 190px; height: 20px;
   margin: 0; background: transparent; cursor: pointer; }
-.side-panel input[type=range]::-webkit-slider-runnable-track { height: 6px; border-radius: 999px;
+:is(.side-panel, .screen-pop) input[type=range]::-webkit-slider-runnable-track { height: 6px; border-radius: 999px;
   background: linear-gradient(90deg, var(--accent) 0 var(--fill, 0%), color-mix(in srgb, var(--surface1) 85%, transparent) var(--fill, 0%) 100%);
   box-shadow: inset 0 1px 2px rgba(0,0,0,.35); }
-.side-panel input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 16px; height: 16px; margin-top: -5px;
+:is(.side-panel, .screen-pop) input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 16px; height: 16px; margin-top: -5px;
   border-radius: 50%; background: var(--accent); border: 0;
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--bg-crust) 85%, transparent), 0 0 10px -2px var(--accent);
   transition: transform .15s cubic-bezier(.2, 1.4, .4, 1), box-shadow .2s; }
-.side-panel input[type=range]:hover::-webkit-slider-thumb, .side-panel input[type=range]:active::-webkit-slider-thumb {
+:is(.side-panel, .screen-pop) input[type=range]:hover::-webkit-slider-thumb, :is(.side-panel, .screen-pop) input[type=range]:active::-webkit-slider-thumb {
   transform: scale(1.18); box-shadow: 0 0 0 3px color-mix(in srgb, var(--bg-crust) 85%, transparent), 0 0 0 7px color-mix(in srgb, var(--accent) 22%, transparent), 0 0 16px var(--accent); }
 
 /* the quicker re-stagger of an item switch with no direction — transform + opacity, backwards fill only: nothing is left

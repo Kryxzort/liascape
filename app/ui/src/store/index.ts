@@ -11,6 +11,7 @@ import { eventsOpened } from "../api/events";
 import { actionBlocked, isWorkshopItem } from "../components/subscribeMode";
 import { isLightBg } from "../themeLight";
 import { playlistBars } from "./playlistBar";
+import { screenEdits } from "./screenEdits";
 import { DOWNLOAD_HELD } from "../components/downloadStatus";
 
 // what the item sidebar's picture shows (SideMedia's preview switch): the gif / webp, a video, the YouTube trailer, or the still
@@ -24,9 +25,9 @@ export const wireFilter = (f: WorkshopFilter): WorkshopFilter =>
 export const WF_DOCK_QUERY = "(min-width: 900px)";
 export type FilterPage = "browse" | "library";
 // where a notice shows (components/Notice.tsx): Browse's grid (components/GridMsg.tsx), Steam's sign-in window, the Steam to-do
-// panel, a Settings row; the last two hang under the top bar on the tabs without the Library's line: "undo" under its Undo,
+// panel, a Settings row, "screen" in the carousel's settings popover; "undo" and "screens" hang under the top bar on the tabs without the Library's line: "undo" under its Undo,
 // "screens" under the screen carousel, for what plays and whatever else the user learns nowhere on that tab (`tell`)
-export type NoticeSlot = "browse:grid" | "steam:signin" | "steam:todo" | "undo" | "screens" | `settings:${string}`;
+export type NoticeSlot = "browse:grid" | "screen" | "steam:signin" | "steam:todo" | "undo" | "screens" | `settings:${string}`;
 type Tab = "library" | "browse" | "settings";
 // An item's key in `downloadFailed`, the same for its Browse card, whichever source lists it, and the library's copy: its Steam
 // page, else the page (or the folder) it came from
@@ -344,6 +345,12 @@ interface State {
   select(target: string): void;
   // `read`: a page read's answer, not an event; `playing` false: what plays in it is older than what is known
   setScreens(v: ScreensView, read?: { playing: boolean }): void;
+  // the settings popover (components/ScreenPopover.tsx): `id`'s own fields, or the rules on All ("all"), shown at once and
+  // saved for that screen; `how`: store/screenEdits.ts
+  patchScreen: ReturnType<typeof screenEdits>["edit"];
+  // `id` plays the saved playlist `name` as its own, or its own bar's (All's while it has none); its bar shows it.
+  // Guard: probe-screens screens:pop:playlist
+  playOnScreen(id: string, name: string | null): Promise<void>;
   // a short result shown beside the control it is about, one per slot (components/Notice.tsx); `key` changes with each notify
   notices: Partial<Record<NoticeSlot, { text: string; key: number; error?: boolean; not?: Tab }>>;
   // `ms` 0 holds it until the slot's next notify; `error` reads in --danger; "" clears the slot; `not`: a tab that already
@@ -510,7 +517,7 @@ export const SETTINGS_DEFAULTS: Record<string, unknown> = {
   autoThrottleScenes: true, sceneSpareWorker: true, limitVramPerScene: false, sceneVramLimitMib: 2048, sceneVramStopShows: "last_frame", vramLowMode: "stop",
   thumbnailAspect: "1:1", cardSize: "Medium", previewOnHover: ["gif", "video", "image"], previewNotHovered: ["image", "gif", "video"], videoPreviewQuality: "mid", gifPreviewsAsVideo: false, glows: true, textShadow: false, morphs: true,
   switcherBackground: "blur", switcherBlurPx: 30, switcherDim: 60,
-  copyFilesInsteadOfSymlinking: false, allowScenes: false, autoAddWeWallpapersToLibrary: true, sceneMonitors: [],
+  copyFilesInsteadOfSymlinking: false, allowScenes: false, autoAddWeWallpapersToLibrary: true, sceneFps: 15,
   workshopDownloadMode: "steamapp",
   theme: "Catppuccin Mocha",
   // pause when covered, the playlist start, while parked
@@ -554,14 +561,18 @@ function playStarting(set: (p: Partial<State>) => void, on: boolean) {
   else playHold = setTimeout(end, PLAY_MIN_MS - (performance.now() - playAt));
 }
 // `target`: "all" or a screen's id; most recent wins, as for an apply. Guard: probe-screens screens:bar:own
-async function startPlay(get: () => State, set: (p: Partial<State>) => void, target: string, post: () => Promise<{ message: string }>) {
+async function startPlay(get: () => State, set: (p: Partial<State>) => void, target: string, post: () => Promise<{ message: string }>, refused = (said: string) => get().setStatus(said)) {
+  const covers = edits.taking(target);
   set({ playStartingOn: target }); playStarting(set, true);
   const seen = eventsFor(target), gen = ++playGen, mine = ++applies;
-  const r = await post().catch((e: unknown) => ({ message: e instanceof Error ? e.message : String(e) }));
+  // what the screen was given before this is saved before it: a return to All answered after the Play would end it (on All, any
+  // screen's: they all come back). Guard: probe-screens screens:pop:followAll
+  const r = await edits.saved(target).then(post).catch((e: unknown) => ({ message: e instanceof Error ? e.message : String(e) }));
   if (r.message) { // refused (or not reached), with why; a newer press keeps its own state
     if (gen === playGen) playStarting(set, false);
-    get().setStatus(r.message); return;
+    refused(r.message); return;
   }
+  covers();
   if (target === "all") set({ keepCurrent: false }); // a Play starts the rotation: toggle-loop-current's keep ends (LiascapePlayerProgram.LoadNow)
   if (mine === applies) tookOver(get, set, target);
   await markPlayingAfterPlay(get, set, target, seen);
@@ -1172,14 +1183,23 @@ export const useStore = create<State>((set, get) => ({
     // most recent wins: on a screen it gets the wallpaper as its own, on All every screen follows All again.
     // Guard: probe-screens screens:apply:screen, screens:apply:all
     const target = get().selected, mine = ++applies;
+    // a scene on a screen (or on All with one) whose popover has scenes off: nothing is sent. Guard: probe-screens screens:pop:scenes
+    const off = it && (it.isScene || it.isPreset) ? scenesOff(get()) : null;
+    if (off) {
+      get().tell(off, { not: browse ? "browse" : undefined });
+      if (browse) get().failItem(failKeyOf(it!), off, () => { void get().applyItem(path, true); });
+      return;
+    }
+    const covers = edits.taking(target);
     // API: 409 with why not ("Left doesn't allow scenes")
-    try { await api.apply(path, target); }
+    try { await edits.saved(target); await api.apply(path, target); } // the edits before it first, as in startPlay
     catch (e) {
       const said = (e as Error).message;
       get().tell(said, { not: browse && it ? "browse" : undefined });
       if (browse && it) get().failItem(failKeyOf(it), said, () => { void get().applyItem(path, true); });
       return;
     }
+    covers();
     if (mine === applies) tookOver(get, set, target, target === "all" ? { all: path } : { ...get().playingBy, [target]: path });
     const t = get().libraryItems.find((i) => i.videoPath === path)?.title ?? (path.split("/").pop() ?? "").replace(/\.[^.]+$/, "");
     get().setStatus(`Applied: ${t}`);
@@ -1256,6 +1276,20 @@ export const useStore = create<State>((set, get) => ({
       const bar = await bars.barFor(of).catch(() => { throw new Error("Couldn't read the playlist"); });
       return bar.videoPaths.length ? api.playPlaylist(bar.videoPaths, bar.settings ?? DEFAULT_PS, target, of) : { message: empty };
     });
+  },
+  async playOnScreen(id, name) {
+    await edits.saved(id); // a return to All still on its way goes first
+    let of = id; // whose bar the list is
+    const bar = await (name === null ? bars.barFor(id).then((b) => (b.videoPaths.length ? b : bars.barFor(of = "all"))) : api.loadPlaylist(name)).catch(() => null);
+    const why = !bar ? "Couldn't read the playlist" : !bar.videoPaths.length ? "That playlist is empty" : "";
+    get().notify("screen", why, 6000, true);
+    if (!bar || why) return;
+    // in its own bar, name and all, before it plays: the backend goes on under the name that bar has
+    if (name !== null) {
+      bars.put(id, { videoPaths: bar.videoPaths, settings: bar.settings, name });
+      try { await bars.saved(); } catch (e) { get().notify("screen", `Couldn't play "${name}": ${whyFailed(e)}`, 6000, true); return; }
+    }
+    await startPlay(get, set, id, () => api.playPlaylist(bar.videoPaths, bar.settings ?? DEFAULT_PS, id, of), (said) => get().notify("screen", said, 6000, true));
   },
   async playFrom(index) {
     const { playlist, playlistSettings, selected: target, barOf } = get();
@@ -1535,8 +1569,16 @@ export const useStore = create<State>((set, get) => ({
     clearTimeout(pickTimer);
     pickTimer = setTimeout(() => { api.pickScreen(target).catch(() => {}); }, 250);
   },
-  setScreens(v, read) {
+  patchScreen(id, patch, how) {
+    // a field the closing popover of an unplugged screen, or one just back on All, gives up its focus with: nothing to save there
+    const x = get().screens?.screens.find((s) => s.id === id);
+    if (x && ((!x.connected && !("x" in patch)) || (x.follows && ["volume", "muted", "speed", "fpsCap"].some((f) => f in patch)))) return;
+    if ("follow" in patch) applies++; // newer than an apply still on its way
+    edits.edit(id, patch, how);
+  },
+  setScreens(sent, read) {
     if (!read) screensEvents++;
+    const v = edits.over(sent);
     // what each screen with its own wallpaper shows: the view is computed from the player's own state when sent
     const by = { ...get().playingBy };
     const newer = !read || read.playing;
@@ -1805,6 +1847,23 @@ const bars = playlistBars({
   save: (of, { settings, ...b }) => api.savePlaylistState(settings === undefined ? b : { ...b, settings: settings ?? DEFAULT_PS }, of, AbortSignal.timeout(BAR_SAVE_MS)),
   failed: (e, kept) => useStore.getState().tell(kept ? `Playlist change not saved yet: ${whyFailed(e)}. Trying again.` : `Couldn't save the playlist change: ${whyFailed(e)}`),
 });
+// the settings popover's edits, each for the screen it was made on (store/screenEdits.ts)
+const edits = screenEdits({
+  save: (id, p) => api.patchScreen(id, p),
+  saveAll: (p) => api.patchScreensAll(p),
+  preview: (id, v) => api.preview({ ...v, screen: id }),
+  show: () => {
+    const s = useStore.getState(), screens = s.screens && edits.over(s.screens);
+    useStore.setState({ screens, ...playingPatch({ screens, picked: s.picked }, s.playingBy) });
+    if (s.statusPlaying) s.refreshPlayingStatus(); // the line names each screen
+  },
+  // why, in the popover; and what holds, back from the backend
+  refused: (_, why) => {
+    useStore.getState().notify("screen", why, 6000, true);
+    const n = screensEvents; // an event meanwhile is newer
+    api.screens().then((v) => { if (n === screensEvents) useStore.getState().setScreens(v, { playing: false }); }, () => {});
+  },
+});
 // The bar goes where the selection does, whatever moved it: a pick, an unplug or a replug, a screen given its own or back on
 // All, here or elsewhere. After the change's own task, so a pass that brings the bar too (readBackend) needs no second read.
 // Guard: probe-screens screens:bar:unplugged, screens:bar:single
@@ -1881,11 +1940,23 @@ function libraryFailedWords(e: unknown) { return `Couldn't read your library: ${
 type Setter = (p: Partial<State>) => void;
 // The screens a carousel lists: the connected ones in use, in the backend's (arrangement) order
 export const usedScreens = (v: ScreensView | null) => v?.screens.filter((x) => x.connected && x.use) ?? [];
+// The screens that show a wallpaper: those, or with none of them connected the first connected one, whose "Don't use this
+// screen" waits until one is back (the backend's rule: LiascapePlayerScreens.UsedNow). Guard: probe-screens screens:pop:onlyUnused
+export const shownScreens = (v: ScreensView | null) => {
+  const used = usedScreens(v);
+  return used.length ? used : v?.screens.filter((x) => x.connected).slice(0, 1) ?? [];
+};
 // The target whose wallpaper a selection shows: a screen following All shows All's
 export function effectiveTarget(v: ScreensView | null, id: string): string {
   if (id === "all") return "all";
   const x = v?.screens.find((s) => s.id === id);
   return x && !x.follows ? id : "all";
+}
+// Why no scene may play where a Library click would put it, else null: a screen with scenes off, and on All any one in use
+// (a click there brings every screen back to All). The backend refuses the same (Web/ScreenOps.cs PlayRefusal), in these words
+export function scenesOff(st: Pick<State, "screens" | "selected">): string | null {
+  const x = shownScreens(st.screens).find((s) => !s.allowScenes && (st.selected === "all" || s.id === st.selected));
+  return x ? `${x.name} doesn't allow scenes` : null;
 }
 // (All's wallpaper is none while every screen in use has its own: `all` then still holds what the last follower left showing)
 const playingBy = (v: ScreensView | null, by: Record<string, string | null>, target: string) => {

@@ -504,7 +504,7 @@ echo 'export {};' > "$M3/app/ui/src/views/Settings.tsx"; echo 'export {};' > "$M
 git -C "$M3" init -q; git -C "$M3" add scripts app; git -C "$M3" -c user.name=t -c user.email=t@t.invalid commit -qm base
 echo '// x' >> "$M3/app/ui/src/views/Settings.tsx"
 o=$(cd "$M3" && bash scripts/matrix-cells-for.sh --probe-cells 2>/dev/null | tr '\t' '~' | tr '\n' ' '); v=$(cd "$M3" && bash scripts/matrix-cells-for.sh 2>/dev/null)
-[ "$o" = "probe-cardpreview.js~cardpv:present|cardpv:size|cardpv:shape|cardpv:preset probe-settings.js~levels:|hint:transition|loudness:|vram:capMax|preview:monitors|text:wrapHint " ] && [[ "$v" == "× .*("* ]] \
+[ "$o" = "probe-cardpreview.js~cardpv:present|cardpv:size|cardpv:shape|cardpv:preset probe-settings.js~levels:|hint:transition|loudness:|vram:capMax|settings:sceneFps|text:wrapHint " ] && [[ "$v" == "× .*("* ]] \
   && ok "Settings.tsx selects its matrix cells and its own cells of the card preview and settings probes" || bad "Settings.tsx selected: '$o' / '$v'"
 git -C "$M3" checkout -q -- app
 echo '// x' >> "$M3/app/ui/src/components/PlaylistBar.tsx"

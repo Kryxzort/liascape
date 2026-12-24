@@ -6,7 +6,7 @@ import { shortcutsBlocked } from "./rangeDrag";
 // aimed at a field or a button (a focused slider in the sidebar steps itself; Enter on a button presses it).
 export function gridOwnsKey(e: KeyboardEvent): boolean {
   if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return false;
-  if (document.querySelector(".sel-pop, .modal-backdrop")) return false;
+  if (document.querySelector(".sel-pop, .screen-pop, .modal-backdrop")) return false;
   if (e.key === "Escape") return !shortcutsBlocked() || !(e.target as HTMLElement | null)?.closest?.("input, textarea");
   if (shortcutsBlocked()) return false;
   const t = e.target as HTMLElement | null;

@@ -43,6 +43,35 @@
 //   screens:status:perScreen  the line names each screen and what it shows, "All · …" while every one follows; whole in its tooltip;
 //                          the head's controls and height stay put whatever it says. On All the card and the tile marked are
 //                          what the followers play, none once every screen has its own; Stop stops them then too
+//   screens:pop:open       the chip opens its screen's settings under it, focus in them, Tab going round inside, no key reaching the
+//                          carousel; Escape closes an open list first, then them (focus back on the chip); a click beside closes them
+//                          and nothing else
+//   screens:pop:rename     Enter saves the name, the carousel follows; Escape puts it back, an empty one isn't saved
+//   screens:pop:volume     a drag is heard at once on that screen alone and saved once it rests; Global goes back; the chip mutes that
+//                          screen alone
+//   screens:pop:saveAfterClose  a volume and a cap set, then another screen's settings opened before they are saved: both land on the
+//                          screen they were made on
+//   screens:pop:follower   a follower's volume, speed and cap rest with the reason; its own wallpaper while they are open wakes them, no
+//                          row moving; back on All with a value unsaved: resting, nothing sent, no error
+//   screens:pop:followAll  Playlist's Follow All: that screen shows All's source again, the other unchanged
+//   screens:pop:playlist   a saved name plays there alone, also when the selection moves on; "Its own playlist" plays its own again
+//   screens:pop:scenes     scenes off: every scene card dimmed with that screen's name, for it and for All, none for the other; a click
+//                          on one says why on the status line and sends nothing. screens-pop-scenes.png
+//   screens:pop:dontUse    the output goes empty, the settings stay; the last screen in use can't go, and brings the other back
+//   screens:pop:unplugged  the screen unplugged while they are open: they close, nothing is saved elsewhere, no error; plugged back
+//                          they stay closed
+//   screens:pop:onlyUnused every screen in use unplugged, two unused left: the first one's chip alone, with its picture, the selection
+//                          still All, a card's click shown there as All's; the other listed with "Use it"; its own box unticks: in
+//                          use again. screens-pop-only-unused.png
+//   screens:pop:single     one screen: name, fit and scenes, no word of All; Fit reaches the player
+//   screens:pop:look       they drop in; every row's edges and height line up; bg-live: the fill translucent; a small window: inside
+//                          it, scrolling. screens-pop-*.png
+//   screens:all:followers  All's settings list who follows and who has its own, and Follow All from there
+//   screens:all:reach      "Keybinds act on" the screen picked here: a Random with no screen named acts on it alone
+//   screens:all:sound      "Sound from" the first screen silences the other, whose Volume says so; All screens brings it back
+//   screens:map:drag       a tile dropped on the other's far side lies flush there, one save, no tile resized, the carousel in that
+//                          order; Escape in a drag gives it up
+//   screens:map:keys       the arrow keys walk the focused tile round the other, always touching it
 //   screens:car:look       a step slides the old face out and the new one in the step's way, both cross-fading, for next and
 //                          previous; motion off they only fade; no-glow: no glow on the selected dot; bg-live: the name shadowed;
 //                          the step moves nothing else in the bar. screens-car-*.png (the bar, mid-slide and after)
@@ -687,6 +716,406 @@ app.whenReady().then(async () => {
           if (!motion && !/drop-shadow/.test(l.name)) v.push(`bg-live: the name has no shadow (${l.name})`);
         }
       } finally { await http("POST", "/settings", { morphs: true, glows: true, liveWallpaperBehindAllTabs: false }); }
+      return v;
+    });
+
+    // ---- the settings behind the chip (ScreenPopover.tsx) ----
+    const POP = `.screen-pop:not(.closing)`, ROW = (r) => `document.querySelector('${POP} [data-side-row="${r}"]')`;
+    const popAt = () => js(`return document.querySelector(${J(POP)})?.dataset.screenPop ?? null`);
+    const rowsOf = () => js(`return [...document.querySelectorAll(${J(POP + " [data-side-row]")})].map((r) => r.dataset.sideRow)`);
+    const rowIs = (r) => js(`const e = ${ROW(r)}; if (!e) return null; const i = e.querySelector("input"); return { off: e.classList.contains("disabled"), why: e.title, value: i?.type === "checkbox" ? i.checked : i?.value ?? null, dis: i?.disabled ?? null, own: !e.querySelector(".side-global") }`);
+    const openPop = async (id) => { await pick(id); await clickAt(`document.querySelector(".screen-car-chip")`);
+      if (!(await waitFor(async () => (await popAt()) === id, 2000))) throw new Error(`the chip opened ${J(await popAt())}, want ${id}'s settings`); await sleep(350); };
+    // a click on the clear backdrop, off the popover and the bar
+    const closePop = async () => { const p = { x: 12, y: 500 }; send({ type: "mouseMove", ...p }); send({ type: "mouseDown", ...p, button: "left", clickCount: 1 }); send({ type: "mouseUp", ...p, button: "left", clickCount: 1 }); await sleep(350); };
+    const setup = async (id) => (await screens()).screens.find((s) => s.id === id);
+    const setIn = (r, val) => js(`const i = ${ROW(r)}.querySelector("input"); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(i, ${J(String(val))}); i.dispatchEvent(new Event("input", { bubbles: true })); return true`);
+    const dB = (pct) => 60 * Math.log10(pct / 100);
+    const gain = async (name) => { const src = (await shown())[name].src; return src ? (await ctl.call("get", { path: `${src}.gain.user` })).value : null; };
+    const gainIs = (name, pct, ms = 3000) => waitFor(async () => { const g = await gain(name); return g != null && Math.abs(g - dB(pct)) < 0.05; }, ms);
+    // the page's own saves of a screen, in order: [id, body]
+    const spy = () => js(`if (!window.__saves) { window.__saves = []; const f = window.fetch; window.fetch = (u, o) => { const p = new URL(String(u), location.href).pathname; if (o?.method === "POST" && /^\\/(screens|preview|apply)/.test(p)) window.__saves.push([p, JSON.parse(o.body ?? "{}")]); return f(u, o); }; } window.__saves.length = 0; return true`);
+    const saves = (re = /^\/screens\/(?!picked)/) => js(`return window.__saves`).then((s) => s.filter((x) => re.test(x[0])));
+    // both screens on k1, VIRTUAL-2 on its own k2 if asked; every screen's settings as a new screen's
+    const two = async (own = false) => {
+      for (const s of (await screens()).screens) await http("POST", `/screens/${s.id}`, { name: s.connector, use: true, follow: true, fit: null, allowScenes: true, x: 0, y: 0 });
+      await http("POST", "/screens/all", { keybinds: "all", sound: "all" });
+      const s1 = await idOf("VIRTUAL-1"), s2 = await idOf("VIRTUAL-2");
+      // side by side, over any screen an earlier cell added and unplugged: beside them it would shrink the arrangement
+      await http("POST", `/screens/${s2}`, { x: 640, y: 0 });
+      await fresh("k1");
+      if (own) { await http("POST", "/apply", { path: pathOf("k2"), screen: s2 });
+        if (!(await waitFor(async () => { const s = await shown(); return !s.switching && base(s["VIRTUAL-2"].path) === base(pathOf("k2")) && !(await setup(s2)).follows; }, 8000, 100))) throw new Error("VIRTUAL-2 never got its own k2"); await sleep(300); }
+      await spy(); return { s1, s2 };
+    };
+
+    await cell("screens:pop:open", async () => {
+      const v = []; const { s2 } = await two();
+      await openPop(s2);
+      const r = await js(`const p = document.querySelector(${J(POP)}), b = p.getBoundingClientRect(), c = document.querySelector(".screen-car-chip").getBoundingClientRect(); return { in: b.left >= 0 && b.right <= innerWidth && b.bottom <= innerHeight, under: b.top >= c.bottom, label: p.getAttribute("aria-label"), focus: p.contains(document.activeElement) }`);
+      if (!r.in || !r.under) v.push(`it isn't under the chip and in the window (${J(r)})`);
+      if (r.label !== "VIRTUAL-2 settings" || !r.focus) v.push(`dialog ${J(r)} (want "VIRTUAL-2 settings", focus in it)`);
+      const seen = []; for (let i = 0; i < 14; i++) { await key("Tab"); seen.push(await js(`const a = document.activeElement; return a.closest(${J(POP)}) ? a.closest("[data-side-row]")?.dataset.sideRow : "OUT"`)); }
+      if (seen.includes("OUT") || new Set(seen).size < 4) v.push(`Tab goes through ${J(seen)} (want round inside it)`);
+      const sel = (await car()).sel; await key("Right"); if ((await car()).sel !== sel) v.push("an arrow key in it turned the carousel");
+      await clickAt(`${ROW("playlist")}.querySelector(".sel")`); await sleep(200); await key("Escape");
+      if ((await popAt()) !== s2) v.push("Escape in the open Playlist list closed the settings too");
+      await key("Escape"); await sleep(250);
+      if (await popAt()) v.push("Escape doesn't close it");
+      if (!(await js(`return document.activeElement === document.querySelector(".screen-car-chip")`))) v.push("Escape doesn't put the focus back on the chip");
+      await openPop(s2); const shows = J(await shown()); await closePop();
+      if (await popAt()) v.push("a click beside it doesn't close it");
+      if (J(await shown()) !== shows) v.push("that click reached the page under it");
+      return v;
+    });
+
+    await cell("screens:pop:rename", async () => {
+      const v = []; const { s2 } = await two();
+      await openPop(s2); await setIn("name", "Left"); await js(`${ROW("name")}.querySelector("input").focus(); return true`); await key("Return");
+      if (!(await waitFor(async () => (await setup(s2)).name === "Left", 3000))) v.push(`saved as ${J((await setup(s2)).name)}`);
+      if (!(await waitFor(async () => (await car()).name === "Left", 2000))) v.push(`the carousel says ${J((await car()).name)}`);
+      await setIn("name", "Lost"); await key("Escape"); await sleep(300);
+      if (!(await popAt()) || (await rowIs("name")).value !== "Left") v.push(`Escape while typing: open ${J(await popAt())}, the field ${J(await rowIs("name"))} (want the settings open, the name back)`);
+      await setIn("name", "   "); await js(`${ROW("name")}.querySelector("input").blur(); return true`); await sleep(400);
+      if ((await setup(s2)).name !== "Left") v.push(`an empty name was saved: ${J((await setup(s2)).name)}`);
+      await http("POST", `/screens/${s2}`, { name: "VIRTUAL-2" });
+      return v;
+    });
+
+    await cell("screens:pop:volume", async () => {
+      const v = []; const { s2 } = await two(true);
+      await openPop(s2);
+      const g1 = await gain("VIRTUAL-1"), b = await js(`const r = ${ROW("volume")}.querySelector("input").getBoundingClientRect(); return { x: Math.round(r.x + r.width * .7), y: Math.round(r.y + r.height / 2), w: r.width }`);
+      send({ type: "mouseMove", x: b.x, y: b.y }); send({ type: "mouseDown", x: b.x, y: b.y, button: "left", clickCount: 1 });
+      for (let i = 1; i <= 10; i++) { send({ type: "mouseMove", x: Math.round(b.x - b.w * .03 * i), y: b.y, button: "left", modifiers: ["leftButtonDown"] }); await sleep(35); }
+      const held = +(await rowIs("volume")).value, during = await saves();
+      if (!(await gainIs("VIRTUAL-2", held, 1500))) v.push(`held at ${held}: VIRTUAL-2 plays at ${await gain("VIRTUAL-2")} dB (want ${dB(held).toFixed(2)})`);
+      if ((await gain("VIRTUAL-1")) !== g1) v.push(`the drag moved VIRTUAL-1 too: ${g1} → ${await gain("VIRTUAL-1")}`);
+      send({ type: "mouseUp", x: Math.round(b.x - b.w * .3), y: b.y, button: "left", clickCount: 1 });
+      if (during.length > 1) v.push(`${during.length} saves while it was dragged (want none until it rests)`);
+      if (!(await waitFor(async () => (await setup(s2)).volume === held, 2000))) v.push(`saved ${(await setup(s2)).volume} (want ${held})`);
+      // the Global button goes back
+      await clickAt(`${ROW("volume")}.querySelector(".mini.ico")`);
+      if (!(await waitFor(async () => (await setup(s2)).volume === null, 2000))) v.push(`Global: saved ${(await setup(s2)).volume}`);
+      const gl = (await http("GET", "/settings")).json.volume;
+      if (!(await gainIs("VIRTUAL-2", gl))) v.push(`Global: VIRTUAL-2 plays at ${await gain("VIRTUAL-2")} dB (want the global ${gl})`);
+      // the chip: this screen's sound only
+      await clickAt(`${ROW("volume")}.querySelector(".side-mute")`);
+      if (!(await waitFor(async () => (await setup(s2)).muted === true, 2000))) v.push("the mute chip doesn't mute the screen");
+      if ((await http("GET", "/settings")).json.noAudio) v.push("the mute chip muted everything");
+      await clickAt(`${ROW("volume")}.querySelector(".side-mute")`);
+      if (!(await waitFor(async () => (await setup(s2)).muted === false, 2000))) v.push("the chip doesn't bring the sound back");
+      return v;
+    });
+
+    await cell("screens:pop:saveAfterClose", async () => {
+      const v = []; const { s1, s2 } = await two(true);
+      await http("POST", "/apply", { path: pathOf("k3"), screen: s1 });
+      await waitFor(async () => !(await setup(s1)).follows, 5000);
+      await openPop(s2); await spy();
+      // moved, closed and another screen's opened inside the 250 ms before it is saved
+      await setIn("volume", 33); await setIn("fpsCap", 48);
+      await js(`document.querySelector("[data-screen-pop-back]").click(); document.querySelector('.screen-car [aria-label="Previous screen"]').click(); return true`); await sleep(30);
+      await js(`document.querySelector(".screen-car-chip").click(); return true`);
+      const at = await waitFor(() => popAt(), 1000), early = (await saves()).length;
+      if (at !== s1) return [`the other screen's settings never opened (${J(at)}) — proved nothing`];
+      if (early) return ["it was saved before the other one opened — proved nothing"];
+      if (!(await waitFor(async () => { const x = await setup(s2); return x.volume === 33 && x.fpsCap === 48; }, 2000))) v.push(`VIRTUAL-2 has ${J(await setup(s2))} (want volume 33, cap 48)`);
+      const other = await setup(s1); if (other.volume !== null || other.fpsCap !== null) v.push(`VIRTUAL-1 took them: ${J(other)}`);
+      return v;
+    });
+
+    await cell("screens:pop:follower", async () => {
+      const v = []; const { s2 } = await two();
+      await openPop(s2);
+      const three = async () => Object.fromEntries(await Promise.all(["volume", "speed", "fpsCap"].map(async (r) => [r, await rowIs(r)])));
+      for (const [r, x] of Object.entries(await three())) if (!x.off || !x.dis || !/follows All/.test(x.why)) v.push(`${r} on a follower: ${J(x)} (want it resting, with the reason)`);
+      // (Scenes rests here for its own reason: Play scenes is off)
+      if ((await rowIs("name")).off || /follows All/.test((await rowIs("scenes")).why)) v.push("the rows that are the screen's own rest too");
+      const y0 = await js(`return [...document.querySelectorAll(${J(POP + " .srow")})].map((e) => Math.round(e.getBoundingClientRect().y))`);
+      await http("POST", "/apply", { path: pathOf("k2"), screen: s2 });
+      if (!(await waitFor(async () => Object.values(await three()).every((x) => !x.off && !x.dis), 3000))) v.push(`its own wallpaper while it is open: ${J(await three())} (want the rows live)`);
+      const y1 = await js(`return [...document.querySelectorAll(${J(POP + " .srow")})].map((e) => Math.round(e.getBoundingClientRect().y))`);
+      if (J(y0) !== J(y1)) v.push(`the rows moved: ${J(y0)} → ${J(y1)}`);
+      // and back, with a value still to be saved: it is the screen's no more, nothing is sent
+      await spy(); await setIn("speed", 2); await http("POST", `/screens/${s2}`, { follow: true });
+      if (!(await waitFor(async () => Object.values(await three()).every((x) => x.off), 3000))) v.push(`back on All: ${J(await three())} (want the rows resting)`);
+      await sleep(500); const s = await setup(s2);
+      if (s.speed !== null || !s.follows) v.push(`VIRTUAL-2 after it: ${J(s)} (want it following, no speed of its own)`);
+      if ((await js(`return document.querySelector('.notice[data-notice="screen"]')?.textContent ?? null`))) v.push("an error is shown for it");
+      return v;
+    });
+
+    await cell("screens:pop:followAll", async () => {
+      const v = []; const { s2 } = await two(true); const all = (await shown())["VIRTUAL-1"];
+      await openPop(s2);
+      const choose = async (label) => { await clickAt(`${ROW("playlist")}.querySelector(".sel")`); await sleep(200); await clickAt(`[...document.querySelectorAll(".sel-pop .sel-opt")].find((o) => o.textContent === ${J(label)})`); };
+      await choose("Follow All");
+      if (!(await waitFor(async () => { const s = await shown(); return !s.switching && s["VIRTUAL-2"].src === s["VIRTUAL-1"].src && (await setup(s2)).follows; }, 8000, 100))) v.push(`Follow All: ${J(await shown())}`);
+      if ((await shown())["VIRTUAL-1"].src !== all.src) v.push("Follow All changed the other screen");
+      if ((await popAt()) !== s2) v.push("the settings closed by it");
+      // its own again, then Follow All with a save answered late, and at once a wallpaper from the Library: that wins. The
+      // double-click beside the settings that closes them doesn't play the card under it with its second press
+      await http("POST", "/apply", { path: pathOf("k2"), screen: s2 });
+      if (!(await waitFor(async () => !(await setup(s2)).follows && !(await shown()).switching && !(await js(`return ${ROW("playlist")}.querySelector(".sel").textContent`)).includes("Follow All"), 8000, 100))) return ["VIRTUAL-2 never got its own k2 — proved nothing"];
+      await spy(); await js(`const f = window.fetch; window.fetch = async (u, o) => { if (o?.method === "POST" && String(o.body).includes('"follow"')) { window.fetch = f; await new Promise((r) => setTimeout(r, 2500)); } return f(u, o); }; return true`);
+      await choose("Follow All"); await sleep(300);
+      // a spot of a card the settings leave clear
+      const c3 = await js(`for (const c of document.querySelectorAll(".lib-scroll .card .thumb-wrap")) { const b = c.getBoundingClientRect();
+        for (let x = Math.round(b.left) + 8; x < b.right - 8; x += 8) { const y = Math.round(b.bottom) - 12; if (document.elementFromPoint(x, y)?.closest("[data-screen-pop-back]")) return { x, y }; } } return null`);
+      if (!c3) return ["no card clear of the settings — proved nothing"];
+      for (const n of [1, 2]) { const p = { x: c3.x, y: c3.y, button: "left", clickCount: n }; send({ type: "mouseDown", ...p }); send({ type: "mouseUp", ...p }); await sleep(60); }
+      await sleep(700); const early = await saves(/^\/apply/);
+      if ((await popAt()) || early.length) v.push(`a double-click beside the settings: ${J(await popAt())} open, played ${J(early)} (want them closed, nothing played)`);
+      await clickAt(cardSel("k3")); await sleep(3000);
+      if (!(await waitFor(async () => { const s = await shown(); return !s.switching && base(s["VIRTUAL-2"].path) === base(pathOf("k3")) && !(await setup(s2)).follows; }, 5000, 100))) v.push(`k3 clicked after Follow All: ${J(await shown())}, follows ${J((await setup(s2)).follows)}`);
+      return v;
+    });
+
+    await cell("screens:pop:playlist", async () => {
+      const v = []; const { s1, s2 } = await two();
+      const list = (t) => ({ videoPaths: t.map(pathOf), settings: { switchWhenVideoEnds: false, intervalSeconds: 600 } });
+      await http("POST", "/playlist/save", { name: "pop-list", playlist: list(["k3", "k4"]) });
+      try {
+        await load(); await spy(); await openPop(s2);
+        const choose = async (label) => { await clickAt(`${ROW("playlist")}.querySelector(".sel")`); await sleep(200); await clickAt(`[...document.querySelectorAll(".sel-pop .sel-opt")].find((o) => o.textContent === ${J(label)})`); };
+        const now = () => js(`return ${ROW("playlist")}.querySelector(".sel-val").textContent`);
+        if ((await now()) !== "Follow All") v.push(`a follower's Playlist says ${J(await now())}`);
+        await choose("pop-list");
+        // the selection moves on meanwhile: it is still the screen it was chosen for
+        await http("POST", "/screens/picked", { id: s1 });
+        if (!(await waitFor(async () => { const s = await shown(); return !s.switching && base(s["VIRTUAL-2"].path) === base(pathOf("k3")); }, 8000, 100))) v.push(`VIRTUAL-2 shows ${J(await shown())} (want k3)`);
+        if (base((await shown())["VIRTUAL-1"].path) !== base(pathOf("k1"))) v.push("VIRTUAL-1 plays it too");
+        if (!(await waitFor(async () => (await now()) === "pop-list", 3000))) v.push(`Playlist says ${J(await now())} (want "pop-list")`);
+        await choose("Follow All"); await waitFor(async () => (await setup(s2)).follows, 5000); await sleep(400);
+        await choose("Its own playlist");
+        if (!(await waitFor(async () => { const s = await shown(); return !s.switching && !(await setup(s2)).follows && ["k3", "k4"].some((t) => base(s["VIRTUAL-2"].path) === base(pathOf(t))); }, 8000, 100))) v.push(`its own playlist again: ${J(await shown())}`);
+        if (!(await waitFor(async () => (await now()) === "pop-list", 3000))) v.push(`its own playlist lost its name: ${J(await now())}`);
+      } finally { await http("POST", `/screens/${s2}`, { follow: true }); }
+      return v;
+    });
+
+    await cell("screens:pop:scenes", async () => {
+      const v = []; const s0 = (await http("GET", "/settings")).json;
+      await http("POST", "/settings", { allowScenes: true });
+      const { s1, s2 } = await two();
+      const dim = () => js(`const c = [...document.querySelectorAll(".lib-scroll .card")]; return { scenes: c.filter((x) => x.querySelector("[data-card-blocked]")).length, dimmed: c.filter((x) => x.matches(".blocked")).length, why: [...new Set(c.map((x) => x.querySelector('.type-ico.lock.on')?.title).filter(Boolean))], videos: c.filter((x) => x.matches(".blocked") && !x.querySelector("[data-card-blocked]")).length }`);
+      try {
+        if (!(await dim()).scenes) return ["no scene card in the library — proved nothing"];
+        await openPop(s2); await clickAt(`${ROW("scenes")}.querySelector("input")`);
+        if (!(await waitFor(async () => !(await setup(s2)).allowScenes, 3000))) v.push("the box doesn't save it");
+        await closePop();
+        const want = "VIRTUAL-2 doesn't allow scenes";
+        const all = async (on, when) => { const d = await waitFor(async () => { const x = await dim(); return x.dimmed === (on ? x.scenes : 0) ? x : null; }, 3000) ?? await dim();
+          if (d.dimmed !== (on ? d.scenes : 0) || d.videos || (on && J(d.why) !== J([want]))) v.push(`${when}: ${J(d)} (want ${on ? `every scene dimmed, saying ${J(want)}` : "none dimmed"})`); };
+        await all(true, "that screen selected");
+        await pick("all"); await all(true, "All selected");
+        const was = J(await shown()); await spy();
+        await clickAt(`document.querySelector(".lib-scroll .card.blocked .thumb-wrap")`); await sleep(700);
+        if ((await saves(/^\/apply/)).length || J(await shown()) !== was) v.push("a click on a dimmed scene was sent");
+        const line = await js(`return document.querySelector(".playlist-bar-head .status")?.textContent`); if (!line?.includes(want)) v.push(`the line says ${J(line)} (want ${J(want)})`);
+        await shot("pop-scenes", 420);
+        await pick(s1); await all(false, "the other screen selected");
+      } finally { await http("POST", `/screens/${s2}`, { allowScenes: true }); await http("POST", "/settings", { allowScenes: s0.allowScenes }); }
+      return v;
+    });
+
+    await cell("screens:pop:dontUse", async () => {
+      const v = []; const { s1, s2 } = await two();
+      try {
+        await openPop(s2); await clickAt(`${ROW("dontUse")}.querySelector("input")`);
+        if (!(await waitFor(async () => { const s = await shown(); return !s["VIRTUAL-2"].src && s["VIRTUAL-1"].src; }, 5000, 100))) v.push(`VIRTUAL-2 still shows ${J(await shown())}`);
+        if ((await popAt()) !== s2) v.push("the settings closed: no way to undo it here");
+        if (!(await waitFor(async () => (await car())?.n === 1, 2000))) v.push(`the carousel has ${(await car())?.n} entries (want the one screen left)`);
+        if (!(await rowIs("playlist")).off) v.push("its Playlist can still be chosen");
+        await closePop();
+        // the one left can't go too, and says why; the other comes back from there
+        await clickAt(`document.querySelector(".screen-car-chip")`); await sleep(350);
+        const last = await rowIs("dontUse");
+        if ((await popAt()) !== s1 || !last?.dis || last.why !== "VIRTUAL-1 is the last screen in use") v.push(`the last screen's box: ${J(last)}`);
+        await clickAt(`document.querySelector(${J(`${POP} [data-follower="${s2}"] button`)})`);
+        if (!(await waitFor(async () => { const s = await shown(); return s["VIRTUAL-2"].src && (await setup(s2)).use; }, 5000, 100))) v.push(`Use it: ${J(await setup(s2))}, ${J(await shown())}`);
+      } finally { await http("POST", `/screens/${s2}`, { use: true }); }
+      return v;
+    });
+
+    await cell("screens:pop:unplugged", async () => {
+      const v = []; const { s2 } = await two(true);
+      try {
+        await openPop(s2); await setIn("volume", 21); await js(`${ROW("name")}.querySelector("input").focus(); return true`); await setIn("name", "Gone");
+        await unplug("VIRTUAL-2");
+        if (!(await waitFor(async () => (await popAt()) === null, 3000))) v.push(`it stays open on ${J(await popAt())}`);
+        if (!(await waitFor(async () => (await car())?.sel !== s2, 2000))) v.push("the selection stays on it");
+        await sleep(500);
+        const err = await js(`return document.querySelector('.notice[data-notice="screen"]')?.textContent ?? null`); if (err) v.push(`it says ${J(err)}`);
+        const s = await setup(s2); if (s.name !== "VIRTUAL-2") v.push(`the name being typed was saved: ${J(s.name)}`);
+        const wrong = (await saves()).filter((x) => x[0] !== `/screens/${s2}`); if (wrong.length) v.push(`something was saved on another screen: ${J(wrong)}`);
+        await plug("VIRTUAL-2"); await waitFor(async () => (await setup(s2)).connected, 5000); await sleep(800);
+        if (await popAt()) v.push("plugged back, it opens again by itself");
+      } finally { await plug("VIRTUAL-2"); await waitFor(async () => (await setup(s2)).connected, 5000); await http("POST", `/screens/${s2}`, { follow: true }); }
+      return v;
+    });
+
+    await cell("screens:pop:onlyUnused", async () => {
+      const v = []; const { s1, s2 } = await two(); let s3 = null;
+      try {
+        await plug("VIRTUAL-3"); if (!(await waitFor(async () => (await screens()).screens.filter((s) => s.connected).length === 3, 5000))) return ["no third screen — proved nothing"];
+        s3 = await idOf("VIRTUAL-3");
+        for (const id of [s2, s3]) await http("POST", `/screens/${id}`, { use: false });
+        await unplug("VIRTUAL-1");
+        if (!(await waitFor(async () => !(await setup(s1)).connected, 5000))) return ["VIRTUAL-1 never went — proved nothing"];
+        const [a, b] = (await screens()).screens.filter((s) => s.connected);
+        const c = await waitFor(async () => { const x = await car(); return x?.n === 1 && x.name === a.name ? x : null; }, 3000);
+        if (!c) return [`only unused screens connected: the carousel is ${J(await car())} (want ${a.name}'s chip)`];
+        if (c.arrows.length || c.dots) v.push(`the chip isn't alone: ${J(c)}`);
+        if (!(await js(`return !!document.querySelector(".screen-car-face:not(.out) .screen-pic")`))) v.push("the chip has no picture");
+        const on = async (t) => { const p = (await ctl.call("get", { path: `lay:${a.connector}:main.content` })).value; return !!p && base((await ctl.call("get", { path: `${p}.path` })).value) === base(pathOf(t)); };
+        await clickAt(cardSel("k3"));
+        if (!(await waitFor(() => on("k3"), 8000, 100))) v.push(`a click on k3 isn't shown on ${a.name}`);
+        const st = await screens(); if (st.picked !== "all" || !st.screens.find((s) => s.id === a.id).follows) v.push(`the click gave it its own, or picked it: ${J([st.picked, st.screens.find((s) => s.id === a.id)])}`);
+        await clickAt(`document.querySelector(".screen-car-chip")`); await sleep(350);
+        const box = await rowIs("dontUse");
+        if ((await popAt()) !== a.id || !box?.value || box.dis) v.push(`its settings: ${J(await popAt())}, "Don't use" ${J(box)} (want it ticked and live)`);
+        if ((await js(`return document.querySelector(${J(`${POP} [data-follower="${b.id}"] button`)})?.textContent`)) !== "Use it") v.push(`${b.name} isn't offered`);
+        await shot("pop-only-unused", 640);
+        await clickAt(`${ROW("dontUse")}.querySelector("input")`);
+        if (!(await waitFor(async () => (await setup(a.id)).use, 3000))) v.push("unticking it doesn't use it again");
+        await sleep(300); if ((await car())?.sel !== a.id || (await popAt()) !== a.id) v.push(`after it: ${J(await car())}, settings of ${J(await popAt())}`);
+        // …and with one unused screen left alone the box is still there
+        await closePop(); await http("POST", `/screens/${b.id}`, { use: true }); await http("POST", `/screens/${a.id}`, { use: false });
+        await unplug(b.connector); await waitFor(async () => !(await setup(b.id)).connected, 5000); await waitFor(async () => (await car())?.name === a.name, 3000);
+        await clickAt(`document.querySelector(".screen-car-chip")`); await sleep(350);
+        const alone = await rowIs("dontUse"); if (!alone?.value || alone.dis) v.push(`the only screen connected: "Don't use" ${J(alone)} (want it ticked and live)`);
+      } finally {
+        await plug("VIRTUAL-1"); await plug("VIRTUAL-2"); await waitFor(async () => (await setup(s1)).connected && (await setup(s2)).connected, 5000);
+        for (const id of [s2, s3]) if (id) await http("POST", `/screens/${id}`, { use: true });
+        await unplug("VIRTUAL-3").catch(() => {});
+      }
+      return v;
+    });
+
+    await cell("screens:pop:single", async () => {
+      const v = []; const { s1 } = await two();
+      try {
+        await unplug("VIRTUAL-2");
+        if (!(await waitFor(async () => (await car())?.n === 1, 3000))) return [`one screen left: still ${J(await car())}`];
+        await clickAt(`document.querySelector(".screen-car-chip")`); await sleep(350);
+        if ((await popAt()) !== s1 || J(await rowsOf()) !== J(["name", "fit", "scenes"])) v.push(`one screen's settings: ${J(await popAt())} ${J(await rowsOf())} (want ${s1}: name, fit, scenes)`);
+        if (await js(`return /All plays|Follow All/.test(document.querySelector(${J(POP)}).textContent)`)) v.push("it speaks of All with one screen");
+        const fit = async () => (await ctl.call("get", { path: "lay:VIRTUAL-1:main.fit" })).value;
+        await clickAt(`[...${ROW("fit")}.querySelectorAll("[role=radio]")].find((b) => b.textContent === "Fit")`);
+        if (!(await waitFor(async () => (await fit()) === "fit", 3000))) v.push(`Fit: the player has ${J(await fit())}`);
+      } finally { await plug("VIRTUAL-2"); await http("POST", `/screens/${s1}`, { fit: null }); }
+      return v;
+    });
+
+    await cell("screens:all:followers", async () => {
+      const v = []; const { s1, s2 } = await two(true);
+      await openPop("all");
+      const list = () => js(`return [...document.querySelectorAll(${J(POP + " [data-follower]")})].map((r) => [r.dataset.follower, r.querySelector(".shint").textContent, r.querySelector("button").disabled])`);
+      if (J(await list()) !== J([[s1, "Follows All", true], [s2, "Has its own", false]])) v.push(`the screens: ${J(await list())}`);
+      await clickAt(`document.querySelector('[data-follower="${s2}"] button')`);
+      if (!(await waitFor(async () => (await setup(s2)).follows && (await shown())["VIRTUAL-2"].src === (await shown())["VIRTUAL-1"].src, 8000, 100))) v.push(`Follow All: ${J(await setup(s2))}`);
+      if (!(await waitFor(async () => J(await list()) === J([[s1, "Follows All", true], [s2, "Follows All", true]]), 2000))) v.push(`after it: ${J(await list())}`);
+      return v;
+    });
+
+    await cell("screens:all:reach", async () => {
+      const v = []; const { s2 } = await two(true);
+      const opt = (r, t) => `[...${ROW(r)}.querySelectorAll("[role=radio]")].find((b) => b.textContent === ${J(t)})`;
+      try {
+        await openPop("all"); await clickAt(opt("keybinds", "The screen picked here"));
+        if (!(await waitFor(async () => (await screens()).keybinds === "picked", 3000))) v.push(`saved ${J((await screens()).keybinds)} (want picked)`);
+        await closePop(); await pick(s2); await sleep(400);
+        await http("POST", "/action", { name: "random" }); // what a keybind runs, no screen named
+        if (!(await waitFor(async () => { const s = await shown(); return !s.switching && base(s["VIRTUAL-2"].path) !== base(pathOf("k2")); }, 8000, 100))) v.push("a Random with no screen named didn't act on the picked screen");
+        if (base((await settled())?.["VIRTUAL-1"].path) !== base(pathOf("k1"))) v.push("it acted on the other screen too");
+      } finally { await http("POST", "/screens/all", { keybinds: "all" }); await http("POST", `/screens/${s2}`, { follow: true }); }
+      return v;
+    });
+
+    await cell("screens:all:sound", async () => {
+      const v = []; const { s2 } = await two(true);
+      const heard = async (n) => { const src = (await shown())[n].src; return (await ctl.call("get", { path: `${src}.gain.screen` })).value > -90; };
+      const opt = (t) => `[...${ROW("sound")}.querySelectorAll("[role=radio]")].find((b) => b.textContent === ${J(t)})`;
+      if (!(await waitFor(async () => (await heard("VIRTUAL-1")) && (await heard("VIRTUAL-2")), 3000))) return ["both screens aren't heard under All screens — proved nothing"];
+      await openPop("all"); await clickAt(opt("First screen"));
+      if (!(await waitFor(async () => (await heard("VIRTUAL-1")) && !(await heard("VIRTUAL-2")), 3000))) v.push(`First screen: heard ${await heard("VIRTUAL-1")} / ${await heard("VIRTUAL-2")} (want the first alone)`);
+      await closePop(); await openPop(s2);
+      const t = await js(`return [${ROW("volume")}.textContent, ${ROW("volume")}.title]`);
+      if (!/silent/.test(t[0]) || !/Only what VIRTUAL-1 shows is heard/.test(t[1])) v.push(`the silent screen's Volume says ${J(t)}`);
+      await closePop(); await openPop("all"); await clickAt(opt("All screens"));
+      if (!(await waitFor(() => heard("VIRTUAL-2"), 3000))) v.push("All screens: VIRTUAL-2 stays silent");
+      return v;
+    });
+
+    const tiles = () => js(`return Object.fromEntries([...document.querySelectorAll(".screen-map-tile")].map((t) => { const b = t.getBoundingClientRect(); return [t.dataset.mapTile, { x: b.x + b.width / 2, y: b.y + b.height / 2, w: b.width, h: b.height, l: b.left, r: b.right }]; }))`);
+    const placed = async (s1, s2) => { await http("POST", `/screens/${s1}`, { x: 0, y: 0 }); await http("POST", `/screens/${s2}`, { x: 640, y: 0 }); await openPop("all"); await sleep(500); await spy(); };
+    const drag = async (id, dx, dy, end = "up") => { const t = (await tiles())[id], at = (k) => ({ x: Math.round(t.x + dx * k), y: Math.round(t.y - t.h / 4 + dy * k) });
+      send({ type: "mouseMove", ...at(0) }); send({ type: "mouseDown", ...at(0), button: "left", clickCount: 1 });
+      for (let i = 1; i <= 8; i++) { send({ type: "mouseMove", ...at(i / 8), button: "left", modifiers: ["leftButtonDown"] }); await sleep(20); }
+      if (end === "escape") { await key("Escape"); }
+      send({ type: "mouseUp", ...at(1), button: "left", clickCount: 1 }); };
+    await cell("screens:map:drag", async () => {
+      const v = []; const { s1, s2 } = await two();
+      try {
+        await placed(s1, s2); const t0 = await tiles();
+        await drag(s2, -(t0[s1].w + t0[s2].w) * .9, 0);
+        const ok = await waitFor(async () => { const a = await setup(s1), b = await setup(s2); return b.x + b.width === a.x ? [a, b] : null; }, 3000);
+        if (!ok) v.push(`dropped on the other side: ${J([await setup(s1), await setup(s2)].map((s) => [s.x, s.y, s.width]))} (want it flush on the left)`);
+        if ((await saves()).length !== 1) v.push(`saved ${J(await saves())} (want its place, once)`);
+        await sleep(700); const t1 = await tiles();
+        if (Math.abs(t1[s2].r - t1[s1].l) > 1) v.push(`the tiles don't touch: ${t1[s2].r} / ${t1[s1].l}`);
+        for (const k of [s1, s2]) if (Math.abs(t1[k].w - t0[k].w) > 0.5) v.push(`${k}'s tile changed size: ${t0[k].w} → ${t1[k].w}`);
+        await closePop();
+        const order = []; for (let i = 0; i < 2; i++) { await next(); await sleep(350); order.push((await car()).sel); }
+        if (J(order) !== J([s2, s1])) v.push(`the carousel goes ${J(order)} (want ${J([s2, s1])})`);
+        const real = (await ctl.call("state")).outputs.map((o) => o.name); if (real.length !== 2) v.push(`the outputs changed: ${J(real)}`);
+        // Escape while it is held lets go of it where it was, and leaves the settings open
+        await openPop("all"); await spy(); await drag(s2, 90, 40, "escape"); await sleep(500);
+        if ((await saves()).length) v.push(`a drag given up was saved: ${J(await saves())}`);
+        if ((await popAt()) !== "all") v.push("Escape in a drag closed the settings");
+      } finally { await http("POST", `/screens/${s1}`, { x: 0, y: 0 }); await http("POST", `/screens/${s2}`, { x: 640, y: 0 }); }
+      return v;
+    });
+
+    await cell("screens:map:keys", async () => {
+      const v = []; const { s1, s2 } = await two();
+      try {
+        await placed(s1, s2);
+        await js(`document.querySelector('[data-map-tile="${s2}"]').focus(); return true`);
+        const at = async () => { await sleep(500); const a = await setup(s1), b = await setup(s2); return b.x === a.x + a.width ? "right" : b.x + b.width === a.x ? "left" : b.y === a.y + a.height ? "under" : b.y + b.height === a.y ? "over" : J([b.x, b.y]); };
+        const seen = new Set(); for (let i = 0; i < 12 && !seen.has("left"); i++) { await key("Left"); seen.add(await at()); }
+        if (!seen.has("left") || [...seen].some((x) => x.startsWith("["))) v.push(`Left walks it ${J([...seen])} (want, always beside the other, to its left)`);
+        if (!(await js(`return document.activeElement.dataset.mapTile === ${J(s2)}`))) v.push("the tile lost the focus");
+        const g = await js(`return document.activeElement.getAttribute("aria-label")`); if (!/VIRTUAL-2.*arrow keys/.test(g)) v.push(`the tile is named ${J(g)}`);
+      } finally { await http("POST", `/screens/${s1}`, { x: 0, y: 0 }); await http("POST", `/screens/${s2}`, { x: 640, y: 0 }); }
+      return v;
+    });
+
+    await cell("screens:pop:look", async () => {
+      const v = [];
+      try {
+        for (const live of [false, true]) {
+          await http("POST", "/settings", { liveWallpaperBehindAllTabs: live });
+          const { s2 } = await two(true); await http("POST", `/screens/${s2}`, { volume: 40, fpsCap: 30 }); await pick(s2);
+          // per frame through the open: it drops out of the chip as it fades in
+          const fr = await js(`const out = [], t0 = performance.now(); document.querySelector(".screen-car-chip").click();
+            await new Promise((res) => { const f = () => { const e = document.querySelector(".screen-pop"); if (e) { const c = getComputedStyle(e); out.push([+(+c.opacity).toFixed(3), c.transform === "none" ? 0 : +new DOMMatrix(c.transform).m42.toFixed(2)]); } if (performance.now() - t0 < 450) requestAnimationFrame(f); else res(); }; requestAnimationFrame(f); }); return out`);
+          if (!fr.some((x) => x[0] > 0.05 && x[0] < 0.95) || !fr.some((x) => x[1] < -1) || fr.at(-1)?.[0] !== 1 || fr.at(-1)?.[1] !== 0) v.push(`it doesn't drop in and come to rest: ${J(fr.slice(0, 5))} … ${J(fr.at(-1))}`);
+          const l = await js(`const p = document.querySelector(${J(POP)}), rows = [...p.querySelectorAll(".srow")].map((r) => { const b = r.getBoundingClientRect(), c = r.querySelector(".sctl").lastElementChild.getBoundingClientRect(), n = r.querySelector(".slabel").getBoundingClientRect(); return { r: r.dataset.sideRow, h: Math.round(b.height), left: Math.round(n.left), right: Math.round(c.right), over: Math.round(r.scrollWidth - r.clientWidth) }; });
+            const c = getComputedStyle(p); return { rows, bg: c.backgroundColor, sliders: [...p.querySelectorAll("input[type=range]")].map((i) => Math.round(i.getBoundingClientRect().left)) }`);
+          for (const k of ["left", "right"]) if (new Set(l.rows.map((x) => x[k])).size !== 1) v.push(`the rows' ${k} edges: ${J(l.rows.map((x) => [x.r, x[k]]))}`);
+          if (l.rows.some((x) => x.h < 52 || x.h > 56 || x.over > 0)) v.push(`the rows' heights: ${J(l.rows.map((x) => [x.r, x.h, x.over]))} (want 52–56 each, nothing cut)`);
+          if (new Set(l.sliders).size !== 1) v.push(`the sliders start at ${J(l.sliders)}`);
+          if (live && !/\/ 0\.\d+\)|rgba\(.*, 0\.\d+\)/.test(l.bg)) v.push(`bg-live: its fill is not translucent: ${l.bg}`);
+          await shot(`pop-one${live ? "-bglive" : ""}`, 640); await closePop(); await openPop("all"); await shot(`pop-all${live ? "-bglive" : ""}`, 640);
+        }
+        // a small window: it stays inside and scrolls
+        win.setContentSize(800, 420); await sleep(500);
+        const b = await js(`const p = document.querySelector(${J(POP)}).getBoundingClientRect(), s = document.querySelector(".screen-pop-scroll"); return { in: p.left >= 0 && p.right <= innerWidth && p.bottom <= innerHeight, scrolls: s.scrollHeight > s.clientHeight }`);
+        if (!b.in || !b.scrolls) v.push(`800 × 420: ${J(b)} (want it inside, scrolling)`);
+      } finally { win.setContentSize(1400, 900); await http("POST", "/settings", { liveWallpaperBehindAllTabs: false }); await two(); }
       return v;
     });
 
