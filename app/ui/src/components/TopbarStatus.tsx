@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AlertTriangle } from "lucide-react";
 import { useStore } from "../store";
 import { BUTTONS_NARROW, useNarrow } from "../hooks/useTopbarCompact";
+import { useTopbarGlide } from "../hooks/useTopbarGlide";
 import { FADE_EXIT_MS, useMotion } from "./motion";
 import { isSingle, opLabel, opsWords, useShownOps } from "./libraryOps";
 
@@ -91,8 +92,16 @@ export function TopbarStatus({ tab }: { tab: "browse" | "library" | "settings" }
     return () => clearTimeout(t);
   }, [gone, motion]);
 
+  // the slot's box is in the bar's layout while it has words; below 761 px an empty one has none (index.css), which adds or takes
+  // a whole row. Motion on: the bar's height glides to it (useTopbarGlide). Motion off: the words that left fade out first, in
+  // their row, and the row goes when they have
+  const leaving = !motion && !line ? gone[gone.length - 1] : undefined;
+  const kind = line?.kind ?? leaving?.kind ?? "none";
+  const slot = useRef<HTMLSpanElement>(null);
+  useTopbarGlide(slot, kind !== "none", motion);
+
   return (
-    <span className="status" data-status={line?.kind ?? "none"}>
+    <span className="status" ref={slot} data-status={kind}>
       {/* the same element whether it toggles or not: a change of type would remount the lines (and replay their fade) */}
       <span className={`st-wrap${toggle ? " st-toggle" : ""}`} role={toggle ? "button" : undefined} tabIndex={toggle ? 0 : undefined}
         aria-label={toggle ? (line?.kind === "op" ? "Show what's playing" : "Show the library's progress") : undefined}
