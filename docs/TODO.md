@@ -216,6 +216,9 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
          row), and
          3185025875's eyes (`iris_follow_cursor` on two small layers) against a new capture with the pointer held off
          the canvas centre (`scripts/dev/we-ref-capture.sh 3185025875 --pointer …`, Proton); the library has none.
+       - Gap row G32 (text `anchor`, decoded in its row): capture 2922240701 (topleft) and 2890767643 (bottomleft)
+         at a mismatched size (a `--size WxH` for `scripts/dev/we-ref-capture.sh`), trace what writes WE's insets, crop
+         ours to the window's aspect in `scene_we_compare.sh`, then port it with the visible rect from the host.
        - Workshop scene 2721146775 (SpongeBob SquarePants - Pineapple Tour, the private corpus' camera-path scene of
          gap row G17): its `doodlebob` image layer (a 3D scene's image at a world origin, scale 0.002) covers the
          top-left quarter of our frame at every scene time, where WE draws nothing there (the side-by-sides under
