@@ -1,0 +1,96 @@
+From c7ffcc8f0ea09fbc52ea35c4dcf719d60c09db1f Mon Sep 17 00:00:00 2001
+From: Kryxzort <101042137+Kryxzort@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 08:58:43 +0530
+Subject: [PATCH 161/161] render: a particle system's brightness scales its
+ colour in an HDR scene
+
+Wallpaper Engine's particle override patcher (GH 0x1401de1f0 in 2.8.797, 0x1401ff240 in 2.8.485)
+sets the system colour every particle starts from (system +0x3e8..+0x3f0) to the instance
+override's `brightness` (instance table +0xe0) when the renderer runs HDR (flag 0x2000: a scene
+whose general has `bloom` and `hdr` both true, at post-processing Ultra) and the system's flags
+don't disable the colour overrides (8), else to 1; a system without a colour source (template flag
+0x200000) that colorn tints starts from colorn times that. The colour initializers and colorchange
+multiply it, so an HDR scene's bright particles go past 1 and reach its bloom. LWE never parsed the
+key: 3509243656's dust (`star1` brightness 2, `star2` 4) drew at 1 and never bloomed.
+
+The override's `brightness` is parsed (default 1), scriptable like the other override values, and
+multiplies CParticle's spawn colour, re-read every step like colorn.
+
+Test (host_api_test particle_brightness_scales_an_hdr_scenes_colour): grey particles (64) with
+brightness 2 read 126 in an HDR scene, 63 with flags 8, 63 in the same scene with hdr false, and a
+system without brightness 63 in both. Red on 38ab78d (63 in all).
+
+Origin: ours
+Why: liascape docs/player/spikes/we-lwe-gap-audit.md P11 (instanceoverride.brightness)
+Status: candidate-for-upstream
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/core/WallpaperEngine/Data/Model/Object.h        |  2 ++
+ .../WallpaperEngine/Data/Parsers/ObjectParser.cpp   |  2 ++
+ .../WallpaperEngine/Render/Objects/CParticle.cpp    | 13 +++++++++++--
+ 3 files changed, 15 insertions(+), 2 deletions(-)
+
+diff --git a/src/core/WallpaperEngine/Data/Model/Object.h b/src/core/WallpaperEngine/Data/Model/Object.h
+index 834eceb..b3927a6 100644
+--- a/src/core/WallpaperEngine/Data/Model/Object.h
++++ b/src/core/WallpaperEngine/Data/Model/Object.h
+@@ -742,6 +742,8 @@ struct ParticleInstanceOverride {
+     UserSettingUniquePtr count;
+     UserSettingUniquePtr color; // Replaces particle color
+     UserSettingUniquePtr colorn; // Tints the system: an HSV shift against its reference colour (CParticle)
++    /** `brightness`: scales the system's colour when the scene renders HDR (WE's instance table +0xe0, CParticle) */
++    UserSettingUniquePtr brightness;
+     /** colorn is in the object's instanceoverride (WE tints nothing otherwise) */
+     bool colornSet = false;
+     /** `controlpoint0`..`controlpoint7`: replace the control points' offsets (WE's instance table +0xf0 + 12i, applied by
+diff --git a/src/core/WallpaperEngine/Data/Parsers/ObjectParser.cpp b/src/core/WallpaperEngine/Data/Parsers/ObjectParser.cpp
+index 2188d34..b3db4f5 100644
+--- a/src/core/WallpaperEngine/Data/Parsers/ObjectParser.cpp
++++ b/src/core/WallpaperEngine/Data/Parsers/ObjectParser.cpp
+@@ -768,6 +768,7 @@ ParticleUniquePtr ObjectParser::parseParticle (const JSON& it, const Project& pr
+ 	    .count = Builders::UserSettingBuilder::fromValue (1.0f),
+ 	    .color = Builders::UserSettingBuilder::fromValue (1.0f),
+ 	    .colorn = Builders::UserSettingBuilder::fromValue (1.0f),
++	    .brightness = Builders::UserSettingBuilder::fromValue (1.0f),
+ 	};
+ 	const auto instanceOverrideIt = it.optional ("instanceoverride");
+ 	if (instanceOverrideIt.has_value ()) {
+@@ -1333,6 +1334,7 @@ ParticleInstanceOverride ObjectParser::parseParticleInstanceOverride (const JSON
+ 	.count = it.user ("count", properties, 1.0f),
+ 	.color = it.user ("color", properties, glm::vec3 (1.0f)),
+ 	.colorn = it.user ("colorn", properties, glm::vec3 (1.0f)),
++	.brightness = it.user ("brightness", properties, 1.0f),
+ 	.colornSet = colornSet,
+ 	.controlPoint = std::move (controlPoints),
+     };
+diff --git a/src/core/WallpaperEngine/Render/Objects/CParticle.cpp b/src/core/WallpaperEngine/Render/Objects/CParticle.cpp
+index efa69ea..11bef11 100644
+--- a/src/core/WallpaperEngine/Render/Objects/CParticle.cpp
++++ b/src/core/WallpaperEngine/Render/Objects/CParticle.cpp
+@@ -36,6 +36,7 @@ CParticle::CParticle (Wallpapers::CScene& scene, const Particle& particle) :
+     const std::pair<const char*, const UserSettingUniquePtr*> overrides[] = {
+ 	{ "alpha", &io.alpha }, { "size", &io.size }, { "lifetime", &io.lifetime }, { "rate", &io.rate },
+ 	{ "speed", &io.speed }, { "count", &io.count }, { "color", &io.color }, { "colorn", &io.colorn },
++	{ "brightness", &io.brightness },
+     };
+     for (const auto& [name, setting] : overrides) {
+ 	if (*setting != nullptr) {
+@@ -654,8 +655,16 @@ void CParticle::patchColor () {
+     const glm::vec3 diff = glm::abs (colorn - reference);
+     m_tint = m_particle.instanceOverride.colornSet && (m_particle.flags & 8) == 0 && colorn.r >= 0.0f
+ 	  && (diff.r >= 0.0035294118f || diff.g >= 0.0035294118f || diff.b >= 0.0035294118f);
+-    // a system without a colour source is tinted by its spawn colour (template flag 0x200000)
+-    m_spawnColor = m_tint && !m_hasColor ? colorn : glm::vec3 (1.0f);
++    // a system without a colour source is tinted by its spawn colour (template flag 0x200000). The spawn colour is
++    // WE's system colour (system +0x3e8…+0x3f0), which every particle starts from and the colour initializers
++    // multiply: the override's `brightness` when the renderer runs HDR (flag 0x2000) and the colour overrides aren't
++    // disabled (flags 8), else 1, times colorn where it tints such a system (GH 0x1401de1f0 head, 2.8.797). So an HDR
++    // scene's bright dust goes past 1 and reaches its bloom (3509243656's stars, brightness 2 and 4).
++    // Guard: host_api_test particle_brightness_scales_an_hdr_scenes_colour
++    const float brightness = getScene ().rendersHDR () && (m_particle.flags & 8) == 0
++				 ? m_particle.instanceOverride.brightness->value->getFloat ()
++				 : 1.0f;
++    m_spawnColor = (m_tint && !m_hasColor ? colorn : glm::vec3 (1.0f)) * brightness;
+     if (m_tint) {
+ 	m_colornHSV = rgbToHsv (colorn);
+ 	m_referenceHSV = rgbToHsv (reference);

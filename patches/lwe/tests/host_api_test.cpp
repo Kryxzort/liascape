@@ -7823,6 +7823,56 @@ static bool hdr_brightness_scales_colour () {
     return true;
 }
 
+// a particle system's instanceoverride `brightness` scales its colour when the renderer runs HDR and the system's
+// flags don't disable the colour overrides (8), else not (WE's override patcher GH 0x1401de1f0 in 2.8.797: the system
+// colour every particle starts from is brightness, or colorn × brightness, under renderer flag 0x2000; the colour
+// initializers multiply it). Grey particles (64) with brightness 2: 128 in an HDR scene, 64 with flags 8, 64 in the
+// same scene with hdr false; with no brightness 64 everywhere. Unpatched: 64 in all (3509243656's dust at 2 and 4)
+static bool particle_brightness_scales_an_hdr_scenes_colour () {
+    if (!script_tests_can_run ()) {
+        return true;
+    }
+    const std::string still = ",\"distancemin\":0,\"distancemax\":0,\"rate\":10";
+    const std::string inits = "{\"name\":\"colorrandom\",\"min\":\"64 64 64\",\"max\":\"64 64 64\"},"
+                              "{\"name\":\"lifetimerandom\",\"min\":100,\"max\":100}";
+    const std::string grey = particle_system ("opaque", ",\"maxcount\":50", still, inits);
+    const std::string locked = particle_system ("opaque", ",\"maxcount\":50,\"flags\":8", still, inits);
+    auto run = [&] (const std::string& general, std::array<std::array<unsigned char, 4>, 3>& out) {
+        std::vector<std::string> files;
+        const std::string dir = particle_scene (
+            particle_object (1, "grey.json", 8, 16, "\"brightness\":2") + "," + particle_object (2, "locked.json", 24, 16, "\"brightness\":2")
+                + "," + particle_object (3, "grey.json", 40, 16),
+            "0 0 0", { { "grey.json", grey }, { "locked.json", locked } }, files);
+        std::string scene = read_file (dir + "/scene.json");
+        const std::string from = "\"clearcolor\":\"0 0 0\"";
+        scene.replace (scene.find (from), from.size (), from + "," + general);
+        write_file (dir + "/scene.json", scene);
+        ScriptRig rig;
+        if (!particle_rig_open (rig, dir, files)) {
+            return false;
+        }
+        for (int i = 0; i < 10; i++) {
+            rig.step ();
+        }
+        for (int i = 0; i < 3; i++) {
+            out[i] = pixel_at (rig, 8 + 16 * i);
+        }
+        return true;
+    };
+    std::array<std::array<unsigned char, 4>, 3> hdr {}, ldr {};
+    CHECK (run (std::string ("\"hdr\":true") + kB13Bloom0, hdr), "load/build of the HDR scene failed");
+    CHECK (run (std::string ("\"hdr\":false") + kB13Bloom0, ldr), "load/build of the LDR scene failed");
+    printf ("    grey 64, brightness 2: HDR %d (want 128), flags 8 %d (want 64), LDR %d (want 64); no brightness: HDR %d, "
+            "LDR %d (want 64)\n", hdr[0][0], hdr[1][0], ldr[0][0], hdr[2][0], ldr[2][0]);
+    CHECK (rgb_near (hdr[0], 128, 128, 128), "an HDR scene's particle brightness didn't scale the colour (%d %d %d)", hdr[0][0], hdr[0][1],
+           hdr[0][2]);
+    CHECK (rgb_near (hdr[1], 64, 64, 64), "flags 8 didn't keep the colour (%d %d %d)", hdr[1][0], hdr[1][1], hdr[1][2]);
+    CHECK (rgb_near (ldr[0], 64, 64, 64), "an LDR scene's particle brightness scaled the colour (%d %d %d)", ldr[0][0], ldr[0][1], ldr[0][2]);
+    CHECK (rgb_near (hdr[2], 64, 64, 64) && rgb_near (ldr[2], 64, 64, 64), "a system without brightness changed (%d, %d)", hdr[2][0],
+           ldr[2][0]);
+    return true;
+}
+
 // ---------------------------------------------------------------------------------------------
 // B14: 3D scenes (docs/player/spikes/we-lwe-gap-audit.md G19–G29, E13, E14). wallpaper64.exe 2.8.485: the scene loader
 // GH 0x1401b6c60 (no orthogonalprojection = perspective), the perspective GH 0x1401b3f70, the object matrix
@@ -9739,6 +9789,7 @@ int main (int argc, char** argv) {
     run ("fbo_formats_as_written", fbo_formats_as_written);
     run ("hdr_needs_literal_bloom", hdr_needs_literal_bloom);
     run ("hdr_brightness_scales_colour", hdr_brightness_scales_colour);
+    run ("particle_brightness_scales_an_hdr_scenes_colour", particle_brightness_scales_an_hdr_scenes_colour);
     run ("color_blend_modes_read_the_scene", color_blend_modes_read_the_scene);
     run ("blend_mode_layer_takes_its_colour_once", blend_mode_layer_takes_its_colour_once);
     run ("layer_api_reaches_layers", layer_api_reaches_layers);

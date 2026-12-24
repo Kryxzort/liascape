@@ -192,3 +192,4 @@ https://github.com/gl-transitions/gl-transitions — MIT (`transitions/LICENSE.g
 | lwe | `0158-scripting-a-text-layer-s-script-imports-WE-s-modules.patch` | scripting: a text layer's script imports WE's modules | ours | Kryxzort <101042137+Kryxzort@users.noreply.github.com> |
 | lwe | `0159-render-shadows-with-Wallpaper-Engine-s-current-caste.patch` | render: shadows with Wallpaper Engine's current casters and lighting header | ours | Kryxzort <101042137+Kryxzort@users.noreply.github.com> |
 | lwe | `0160-render-feed-g_DepthLinearizeParams-the-scene-camera-.patch` | render: feed g_DepthLinearizeParams, the scene camera's depth linearisation | ours | Kryxzort <101042137+Kryxzort@users.noreply.github.com> |
+| lwe | `0161-render-a-particle-system-s-brightness-scales-its-col.patch` | render: a particle system's brightness scales its colour in an HDR scene | ours | Kryxzort <101042137+Kryxzort@users.noreply.github.com> |
