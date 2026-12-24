@@ -6362,7 +6362,9 @@ static bool animation_layer_api () {
                              + js_checks (checks) + "    result = fails.length == 0;\n  }\n"
                                "  if (++frames == 6 && !(shared.ends > 0)) { console.log('FAILS ended'); result = false; }\n"
                                "  return result;\n}";
-    const std::string onLayer = "export function init(value) { shared.thisObjectIsLayer = thisObject instanceof IAnimationLayer"
+    // the layer itself, not `instanceof IAnimationLayer`: WE's baseclasses.js makes IAnimationLayer its frozen object of
+    // request-policy constants, which no instanceof takes (a TypeError, so the init never set the flag)
+    const std::string onLayer = "export function init(value) { shared.thisObjectIsLayer = thisObject === thisLayer.getAnimationLayer('walk')"
                                 " && typeof thisObject.addEndedCallback === 'function'; return value; }";
     std::string animLayer = "{\"id\":10,\"name\":\"walk\",\"animation\":7,\"rate\":1,\"blend\":1," + scripted ("visible", "true", onLayer)
                           + "}";
