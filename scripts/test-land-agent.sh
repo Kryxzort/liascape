@@ -930,6 +930,18 @@ v2tip=$(tip)
 [ "$(git -C "$T/origin.git" rev-parse lp-player 2>/dev/null)" = "$v2tip" ] && [ "$(wc -l < "$T/state/sweeps" 2>/dev/null)" = 1 ] \
   && grep -qxE "$v2tip	[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z	probe-firstrun.js,probe-logo.js" "$T/state/sweeps" \
   && ok "a pushed sweep is recorded for the nightly: the landed commit, the date, the probes" || bad "sweep record: $(cat "$T/state/sweeps" 2>&1) / $out"
+# a push that fails (an unreachable remote) is retried, each failure named, and the landing says the branch moved but is
+# not pushed, with the command that finishes it
+V2b=$R/.claude/worktrees/agent-nopush; mkagent agent-nopush
+echo "x" > "$V2b/nopush.txt"; commit_in "$V2b" "Add A File Nobody Can Push" nopush.txt
+git -C "$R" remote add origin "$T/no-such-origin.git"
+LAND_NO_PUSH='' LAND_PUSH_TRIES=2 LAND_PUSH_GAP=0 land "$V2b" --skip-review "case 5g" --skip-matrix "nightly run"
+git -C "$R" remote remove origin
+nptip=$(tip)
+[ $code != 0 ] && [ "$(grep -cE 'land: push [12] of 2 failed \(exit [1-9][0-9]*\)' <<<"$out")" = 2 ] \
+  && [ "$(git -C "$V2b" rev-parse HEAD)" = "$nptip" ] \
+  && grep -qF "land: lp-player moved to ${nptip:0:8} but not pushed: run git push origin lp-player" <<<"$out" \
+  && ok "a push that fails is retried, named, and the unpushed move said with its fix" || bad "unreachable remote: exit $code / $out"
 # an ordinary landing: two probes' own cells edited, and the same edit to one cell of two probes, keep their cells
 V3=$R/.claude/worktrees/agent-ordinary; mkagent agent-ordinary
 sed -i 's/cell("lib:strip", async () => {[^}]*}, go);/cell("lib:strip", async () => { check(5); }, go);/' "$V3/app/shell/probe-sidebar.js"

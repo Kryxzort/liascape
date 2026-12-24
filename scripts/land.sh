@@ -40,6 +40,19 @@ git -C "$root" log --oneline "$old..$new"
 git -C "$root" merge -q --ff-only "$new"
 bash "$root/scripts/check-rules.sh" | tail -1
 if [ -n "${LAND_NO_PUSH:-}" ]; then echo "land: not pushed (LAND_NO_PUSH)"; exit 0; fi
-# no askpass popups: a push that would prompt fails instead
-env -u SSH_ASKPASS -u GIT_ASKPASS GIT_TERMINAL_PROMPT=0 timeout 60 git -C "$root" -c core.askPass= push -q origin "$branch"
-echo "land: pushed $branch ${new:0:8}"
+# The branch has moved already: a push that fails (GitHub slow or down) is retried, and the last failure says so and how to
+# finish, never a bare non-zero exit. No askpass popups: a push that would prompt fails instead.
+# Guard: scripts/test-land-agent.sh (an unreachable remote)
+tries=${LAND_PUSH_TRIES:-3}
+for ((i = 1; i <= tries; i++)); do
+  if env -u SSH_ASKPASS -u GIT_ASKPASS GIT_TERMINAL_PROMPT=0 timeout "${LAND_PUSH_TIMEOUT:-120}" \
+      git -C "$root" -c core.askPass= push origin "$branch"; then
+    echo "land: pushed $branch ${new:0:8}"; exit 0
+  else code=$?
+  fi
+  [ $code = 124 ] && why="timed out after ${LAND_PUSH_TIMEOUT:-120} s" || why="exit $code"
+  echo "land: push $i of $tries failed ($why)" >&2
+  [ $i -lt $tries ] && sleep "${LAND_PUSH_GAP:-30}"
+done
+echo "land: $branch moved to ${new:0:8} but not pushed: run git push origin $branch" >&2
+exit 1
