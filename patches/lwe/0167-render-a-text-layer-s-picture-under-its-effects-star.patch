@@ -1,0 +1,310 @@
+From c73d93906b4190ea2b8293effb3e790b08da1446 Mon Sep 17 00:00:00 2001
+From: Kryxzort <101042137+Kryxzort@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 14:25:32 +0530
+Subject: [PATCH 167/167] render: a text layer's picture under its effects
+ starts as the background under it
+
+3042492564's clock showed a faint dark rim where its `shine` rays raise the alpha just outside the
+glyphs; WE lifts the sea there. The text's picture started as transparent black (the font pass drawn
+as translucent over nothing), so wherever an effect made the picture's alpha non-zero outside the
+glyphs (the shine combine adds the rays' alpha, its BlendGlow of a black base gives rays^2) the layer's
+last draw laid near-black over the scene. WE's text picture starts as the background under the layer
+at alpha 0 (`copybackground`, true by default; transparent black when false) and the font pass blends
+translucently over it: colour * a + background * (1 - a) with alpha a^2 (a = coverage * alpha). Over
+the glyphs that is the same alpha^3 the earlier measurement found (now an exact mix with the sea);
+outside them the effects see the background. CScene::fillWithBackground draws the layer's copy-space
+quad sampling the layer's target where its screen quad lands (projective, so a perspective or rotated
+layer reads the right pixels); the base pass then draws with the stock translucent blending.
+
+Measured on private copies of 3042492564 with only the clock (WE 2.8.485 frames at 2 s): the sea
+1-4 px around the glyphs, mean change against the copy without its shine, WE +5.4 +5.8 +8.8, ours
++4.3 +1.6 -7.8 -> +5.1 +5.5 +8.2; without the pulse WE +6.4 +7.7 +14.3, ours +5.5 +3.2 -4.4 -> +6.5
++7.9 +14.5; 5-12 px out WE 0 -0.2 -0.6, ours -0.3 -1.1 -3.9 -> 0 -0.2 -0.6. The whole scene's clock
+crop, mean |WE - ours| 1.58 -> 1.08 (2 s), 1.59 -> 1.10 (5 s).
+Host test text_effects_start_from_the_background: white text over the edge of a red layer through an
+effect that keeps the colour and makes the alpha 1; no pixel darker than what lies under it (13240
+before), and with `copybackground` false the box black. text_alpha_through_effects_is_wes unchanged.
+
+Origin: ours
+Why: liascape docs/TODO.md (Scene compatibility leftovers: 3042492564's clock rim from its shine rays)
+Status: candidate-for-upstream
+Co-Authored-By: Claude Opus 5.5, effort high <noreply@anthropic.com>
+---
+ src/core/WallpaperEngine/Data/Model/Object.h  |  5 +-
+ .../WallpaperEngine/Render/Objects/CImage.cpp | 39 +++++++++---
+ .../WallpaperEngine/Render/Objects/CImage.h   |  2 +
+ .../Render/Objects/Effects/CPass.cpp          |  9 +--
+ .../Render/Objects/Effects/CPass.h            |  5 +-
+ .../Render/Wallpapers/CScene.cpp              | 62 +++++++++++++++++++
+ .../Render/Wallpapers/CScene.h                | 12 ++++
+ 7 files changed, 114 insertions(+), 20 deletions(-)
+
+diff --git a/src/core/WallpaperEngine/Data/Model/Object.h b/src/core/WallpaperEngine/Data/Model/Object.h
+index b3927a6..7f6caa9 100644
+--- a/src/core/WallpaperEngine/Data/Model/Object.h
++++ b/src/core/WallpaperEngine/Data/Model/Object.h
+@@ -171,8 +171,9 @@ struct ImageData {
+     /** The brightness of the image */
+     UserSettingUniquePtr brightness;
+     /**
+-     * A passthrough (compose) layer starts from the background behind it (true, WE's default) or from transparent
+-     * (image flag 0x40 at +0x304, default set by the constructor GH 0x140212c50; read in GH 0x1402321d0)
++     * A passthrough (compose) layer, and a text layer's picture under its effects (CImage::updateActivePasses), start
++     * from the background behind it (true, WE's default) or from transparent (image flag 0x40 at +0x304, default set
++     * by the constructor GH 0x140212c50; read in GH 0x1402321d0)
+      */
+     UserSettingUniquePtr copyBackground;
+     /** The layer's composite FBOs clamp (true, WE's default) or wrap (image flag 0x8000; GH 0x140214b50) */
+diff --git a/src/core/WallpaperEngine/Render/Objects/CImage.cpp b/src/core/WallpaperEngine/Render/Objects/CImage.cpp
+index 8d75c30..07a5033 100644
+--- a/src/core/WallpaperEngine/Render/Objects/CImage.cpp
++++ b/src/core/WallpaperEngine/Render/Objects/CImage.cpp
+@@ -1438,7 +1438,6 @@ void CImage::updateActivePasses () {
+ 	// every pass back to the blending it was built with, and to its material's depth test and write
+ 	this->m_passes[i]->setBlendingMode (this->m_passBlending[i]);
+ 	this->m_passes[i]->setDepthModes (std::nullopt, std::nullopt);
+-	this->m_passes[i]->setTranslucentOverEmpty (false);
+ 
+ 	if (visible) {
+ 	    this->m_activePasses.push_back (this->m_passes[i]);
+@@ -1509,14 +1508,20 @@ void CImage::updateActivePasses () {
+ 	}
+     }
+ 
+-    // a text layer with effects: WE's font pass draws the glyphs (colour, coverage × alpha) into the layer's cleared
+-    // picture translucently, so the picture is colour × coverage·alpha with alpha (coverage·alpha)², and the effects'
+-    // output is drawn with that alpha. Measured in WE (3042492564's clock, alpha 0.75, a pulse that keeps 0.84 of the
+-    // colour without audio; private copies with the clock's text fixed): its brightest pixels sit at 0.36 of the way
+-    // from the sea to the text's colour, α³ · 0.84 = 0.35; ours drew α · 0.84 = 0.63. At alpha 1, or without effects
+-    // (the glyphs straight into the scene), WE and ours matched already. The base pass stands in for the font pass
++    // a text layer with effects: WE's font pass draws the glyphs (colour, coverage × alpha) translucently into the
++    // layer's picture, which starts as the background under the layer at alpha 0 (`copybackground`, true by default;
++    // else transparent black). The picture is then colour · a + background · (1 - a) with alpha a², a = coverage ·
++    // alpha, and the effects' output is drawn with that alpha, so the layer's alpha reaches the screen cubed: in WE
++    // 3042492564's clock (alpha 0.75, a pulse that keeps 0.84 of the colour without audio) has its brightest pixels
++    // at 0.36 of the way from the sea to the text's colour, α³ · 0.84 = 0.35. Where an effect raises the alpha
++    // outside the glyphs (the clock's `shine` rays) it shows the background, not black: WE lifts the sea 1-4 px
++    // around the glyphs (mean +5 +6 +9), a transparent black picture darkened it (+4 +2 -8). The base pass stands in
++    // for the font pass; CImage::render fills the picture first.
++    // Guard: host_api_test text_alpha_through_effects_is_wes, text_effects_start_from_the_background
++    this->m_textOverBackground = false;
+     if (this->m_image.is<Text> () && this->m_activePasses.size () > 1 && this->m_image.shape.empty ()) {
+-	this->m_activePasses.front ()->setTranslucentOverEmpty (true);
++	this->m_textOverBackground = true;
++	this->m_activePasses.front ()->setBlendingMode (BlendingMode_Translucent);
+     }
+ 
+     // a shape's last pass draws additively (GH 0x1402176a0 calls the shape's vtable +0x108, GH 0x1402866d0, which sets
+@@ -1847,6 +1852,24 @@ void CImage::render () {
+     // a simulation steps at WE's frame rate: between its steps its passes keep last step's state
+     this->advanceSimulationClock ();
+ 
++    // a text layer's picture starts as the background under it (updateActivePasses)
++    if (this->m_textOverBackground) {
++	const auto& picture = this->m_activePasses.front ()->getDestination ();
++	if (this->m_image.copyBackground->value->getBool ()) {
++	    this->getScene ().fillWithBackground (
++		*picture, this->getCopySpacePosition (), this->m_modelViewProjectionCopy, this->getSceneSpacePosition (),
++		this->m_modelViewProjectionScreen, *this->getScene ().getTargetFor (this->m_image)
++	    );
++	} else {
++	    GLfloat previousClearColor[4] = {};
++	    glGetFloatv (GL_COLOR_CLEAR_VALUE, previousClearColor);
++	    glBindFramebuffer (GL_FRAMEBUFFER, picture->getFramebuffer ());
++	    glClearColor (0.0f, 0.0f, 0.0f, 0.0f);
++	    glClear (GL_COLOR_BUFFER_BIT);
++	    glClearColor (previousClearColor[0], previousClearColor[1], previousClearColor[2], previousClearColor[3]);
++	}
++    }
++
+     auto cur = this->m_activePasses.begin ();
+ 
+     // the last draw keeps the scene's alpha (a compose layer that starts transparent takes this layer's as coverage)
+diff --git a/src/core/WallpaperEngine/Render/Objects/CImage.h b/src/core/WallpaperEngine/Render/Objects/CImage.h
+index d1df03e..31788da 100644
+--- a/src/core/WallpaperEngine/Render/Objects/CImage.h
++++ b/src/core/WallpaperEngine/Render/Objects/CImage.h
+@@ -208,6 +208,8 @@ private:
+ 	bool& inTargetEffectSequence
+     );
+ 
++    /** a text layer with effects: its picture starts as the background under it (updateActivePasses) */
++    bool m_textOverBackground = false;
+     GLuint m_sceneSpacePosition;
+     GLuint m_copySpacePosition;
+     GLuint m_passSpacePosition;
+diff --git a/src/core/WallpaperEngine/Render/Objects/Effects/CPass.cpp b/src/core/WallpaperEngine/Render/Objects/Effects/CPass.cpp
+index ccbdd55..e1e1d65 100644
+--- a/src/core/WallpaperEngine/Render/Objects/Effects/CPass.cpp
++++ b/src/core/WallpaperEngine/Render/Objects/Effects/CPass.cpp
+@@ -347,11 +347,7 @@ void CPass::setupRenderFramebuffer () const {
+     glViewport (0, 0, this->m_drawTo->getRealWidth (), this->m_drawTo->getRealHeight ());
+ 
+     // set texture blending
+-    if (this->m_translucentOverEmpty) {
+-	// translucent over transparent black, without clearing: src · srcA and srcA · srcA
+-	glEnable (GL_BLEND);
+-	glBlendFuncSeparate (GL_SRC_ALPHA, GL_ZERO, GL_SRC_ALPHA, GL_ZERO);
+-    } else switch (this->getBlendingMode ()) {
++    switch (this->getBlendingMode ()) {
+ 	case BlendingMode_Translucent:
+ 	    glEnable (GL_BLEND);
+ 	    glBlendFuncSeparate (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+@@ -828,11 +824,12 @@ const CRenderable& CPass::getRenderable () const { return this->m_renderable; }
+ 
+ void CPass::setDestination (std::shared_ptr<const CFBO> drawTo) { this->m_drawTo = std::move (drawTo); }
+ 
++const std::shared_ptr<const CFBO>& CPass::getDestination () const { return this->m_drawTo; }
++
+ void CPass::setInput (std::shared_ptr<const TextureProvider> input) { this->m_input = std::move (input); }
+ 
+ void CPass::setInputIsTexture0 (bool inputIsTexture0) { this->m_inputIsTexture0 = inputIsTexture0; }
+ 
+-void CPass::setTranslucentOverEmpty (bool overEmpty) { this->m_translucentOverEmpty = overEmpty; }
+ 
+ void CPass::setPreviousInput (std::shared_ptr<const TextureProvider> input) {
+     this->m_previousInput = std::move (input);
+diff --git a/src/core/WallpaperEngine/Render/Objects/Effects/CPass.h b/src/core/WallpaperEngine/Render/Objects/Effects/CPass.h
+index a9cc2da..67f4a8a 100644
+--- a/src/core/WallpaperEngine/Render/Objects/Effects/CPass.h
++++ b/src/core/WallpaperEngine/Render/Objects/Effects/CPass.h
+@@ -38,13 +38,11 @@ public:
+     void render ();
+ 
+     void setDestination (std::shared_ptr<const CFBO> drawTo);
++    [[nodiscard]] const std::shared_ptr<const CFBO>& getDestination () const;
+     void setInput (std::shared_ptr<const TextureProvider> input);
+     /** g_Texture0 is the input even where the material names a texture (a puppet's material drawing its mesh from
+      *  the effects' output, CImage::m_puppetEffectsOnImage) */
+     void setInputIsTexture0 (bool inputIsTexture0);
+-    /** Draws as translucent blending over a cleared (transparent black) target: colour × alpha and alpha², whatever
+-     *  was there (a text layer's base pass into its picture, as WE's font pass draws, CImage::updateActivePasses) */
+-    void setTranslucentOverEmpty (bool overEmpty);
+     void setPreviousInput (std::shared_ptr<const TextureProvider> input);
+     /** Replaces what texture unit `index` samples (a compose layer's base pass reads its group target) */
+     void setTexture (int index, std::shared_ptr<const TextureProvider> texture);
+@@ -299,7 +297,6 @@ private:
+     mutable std::map<int, bool> m_samplerUsed = {};
+     std::shared_ptr<const TextureProvider> m_input = nullptr;
+     bool m_inputIsTexture0 = false;
+-    bool m_translucentOverEmpty = false;
+     std::shared_ptr<const TextureProvider> m_previousInput = nullptr;
+     glm::vec4 m_texture0Resolution = {};
+     /** g_Texture<n>Texel per bound texture (std::map: the uniforms point at its nodes) */
+diff --git a/src/core/WallpaperEngine/Render/Wallpapers/CScene.cpp b/src/core/WallpaperEngine/Render/Wallpapers/CScene.cpp
+index e6e4e6a..0b2b3e7 100644
+--- a/src/core/WallpaperEngine/Render/Wallpapers/CScene.cpp
++++ b/src/core/WallpaperEngine/Render/Wallpapers/CScene.cpp
+@@ -14,6 +14,7 @@
+ #include <string_view>
+ 
+ #include <glm/gtc/matrix_transform.hpp>
++#include <glm/gtc/type_ptr.hpp>
+ 
+ #include "WallpaperEngine/Context.h"
+ #include "WallpaperEngine/Health.h"
+@@ -528,6 +529,11 @@ CScene::~CScene () {
+ 
+     this->m_objectsByRenderOrder.clear ();
+     this->m_objects.clear ();
++
++    if (this->m_backgroundProgram != 0) {
++	glDeleteProgram (this->m_backgroundProgram);
++	glDeleteVertexArrays (1, &this->m_backgroundVao);
++    }
+ }
+ 
+ Render::CObject* CScene::createObject (const Object& object) {
+@@ -1727,6 +1733,62 @@ void CScene::renderFade () {
+     glColorMask (true, true, true, true);
+ }
+ 
++void CScene::fillWithBackground (
++    const CFBO& picture, GLuint copyPosition, const glm::mat4& copyProjection, GLuint scenePosition,
++    const glm::mat4& screenProjection, const CFBO& background
++) {
++    if (this->m_backgroundProgram == 0) {
++	const char* vs = "#version 330\nlayout (location = 0) in vec3 a_Copy;\nlayout (location = 1) in vec3 a_Scene;\n"
++			 "uniform mat4 u_Copy;\nuniform mat4 u_Screen;\nout vec4 v_Screen;\n"
++			 "void main () { gl_Position = u_Copy * vec4 (a_Copy, 1.0); v_Screen = u_Screen * vec4 (a_Scene, 1.0); }\n";
++	// the divide per pixel: a perspective layer's corners carry their own w
++	const char* fs = "#version 330\nuniform sampler2D u_Background;\nin vec4 v_Screen;\nout vec4 o_Color;\n"
++			 "void main () { o_Color = vec4 (texture (u_Background, v_Screen.xy / v_Screen.w * 0.5 + 0.5).rgb, 0.0); }\n";
++	const GLuint v = glCreateShader (GL_VERTEX_SHADER), f = glCreateShader (GL_FRAGMENT_SHADER);
++	glShaderSource (v, 1, &vs, nullptr);
++	glCompileShader (v);
++	glShaderSource (f, 1, &fs, nullptr);
++	glCompileShader (f);
++	this->m_backgroundProgram = glCreateProgram ();
++	glAttachShader (this->m_backgroundProgram, v);
++	glAttachShader (this->m_backgroundProgram, f);
++	glLinkProgram (this->m_backgroundProgram);
++	glDeleteShader (v);
++	glDeleteShader (f);
++	glGenVertexArrays (1, &this->m_backgroundVao);
++    }
++    glBindFramebuffer (GL_FRAMEBUFFER, picture.getFramebuffer ());
++    glViewport (0, 0, static_cast<GLsizei> (picture.getRealWidth ()), static_cast<GLsizei> (picture.getRealHeight ()));
++    glDisable (GL_BLEND);
++    glDisable (GL_DEPTH_TEST);
++    glDisable (GL_CULL_FACE);
++    glColorMask (true, true, true, true);
++    // the quad may cover less than the picture (padding): the rest is transparent black
++    GLfloat previousClearColor[4] = {};
++    glGetFloatv (GL_COLOR_CLEAR_VALUE, previousClearColor);
++    glClearColor (0.0f, 0.0f, 0.0f, 0.0f);
++    glClear (GL_COLOR_BUFFER_BIT);
++    glClearColor (previousClearColor[0], previousClearColor[1], previousClearColor[2], previousClearColor[3]);
++    glUseProgram (this->m_backgroundProgram);
++    glUniformMatrix4fv (glGetUniformLocation (this->m_backgroundProgram, "u_Copy"), 1, GL_FALSE, glm::value_ptr (copyProjection));
++    glUniformMatrix4fv (
++	glGetUniformLocation (this->m_backgroundProgram, "u_Screen"), 1, GL_FALSE, glm::value_ptr (screenProjection)
++    );
++    glActiveTexture (GL_TEXTURE0);
++    glBindTexture (GL_TEXTURE_2D, background.getTextureID (0));
++    glUniform1i (glGetUniformLocation (this->m_backgroundProgram, "u_Background"), 0);
++    glBindVertexArray (this->m_backgroundVao);
++    glEnableVertexAttribArray (0);
++    glBindBuffer (GL_ARRAY_BUFFER, copyPosition);
++    glVertexAttribPointer (0, 3, GL_FLOAT, GL_FALSE, 0, nullptr);
++    glEnableVertexAttribArray (1);
++    glBindBuffer (GL_ARRAY_BUFFER, scenePosition);
++    glVertexAttribPointer (1, 3, GL_FLOAT, GL_FALSE, 0, nullptr);
++    glDrawArrays (GL_TRIANGLES, 0, 6);
++    glDisableVertexAttribArray (0);
++    glDisableVertexAttribArray (1);
++}
++
+ void CScene::updateCameraPaths (float dt) {
+     for (const auto& objectPtr : this->getScene ().objects) {
+ 	const Object& object = *objectPtr;
+diff --git a/src/core/WallpaperEngine/Render/Wallpapers/CScene.h b/src/core/WallpaperEngine/Render/Wallpapers/CScene.h
+index 6a7b1ea..b7e71a5 100644
+--- a/src/core/WallpaperEngine/Render/Wallpapers/CScene.h
++++ b/src/core/WallpaperEngine/Render/Wallpapers/CScene.h
+@@ -124,6 +124,15 @@ public:
+      * from the background (opaque). A compose layer that starts transparent takes its subtree's alpha as coverage
+      */
+     [[nodiscard]] bool targetKeepsAlpha (const Object& object) const;
++    /**
++     * Fills `picture` with what `background` shows under a layer, at alpha 0: the quad `copyPosition` (in the
++     * picture's space, `copyProjection`) samples `background` where the quad `scenePosition` (the same corners in
++     * scene space, `screenProjection`) lands on it. A text layer's picture starts this way (CImage::render)
++     */
++    void fillWithBackground (
++	const CFBO& picture, GLuint copyPosition, const glm::mat4& copyProjection, GLuint scenePosition,
++	const glm::mat4& screenProjection, const CFBO& background
++    );
+     /** A compose layer's group target (scene-sized, made on first use): its background (or transparent) + subtree */
+     [[nodiscard]] std::shared_ptr<const CFBO> getComposeTarget (int id);
+     /** Draws the objects a compose layer owns, in draw order, into `target` */
+@@ -378,6 +387,9 @@ private:
+     size_t m_pathKey = 0;
+     float m_pathTime = 0.0f;
+     GLuint m_fadeProgram = 0;
++    /** fillWithBackground's program and vertex array (made on first use) */
++    GLuint m_backgroundProgram = 0;
++    GLuint m_backgroundVao = 0;
+     glm::vec2 m_parallaxPositionNormalized = { 0.5f, 0.5f };
+     std::shared_ptr<const CFBO> _rt_4FrameBuffer = nullptr;
+     std::shared_ptr<const CFBO> _rt_8FrameBuffer = nullptr;

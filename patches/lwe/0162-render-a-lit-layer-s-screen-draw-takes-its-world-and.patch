@@ -1,7 +1,7 @@
 From 6646cb60b8e410819f1d69eb75c1aaa272a29489 Mon Sep 17 00:00:00 2001
 From: Kryxzort <101042137+Kryxzort@users.noreply.github.com>
 Date: Thu, 24 Dec 2026 08:09:37 +0530
-Subject: [PATCH 162/164] render: a lit layer's screen draw takes its world and
+Subject: [PATCH 162/167] render: a lit layer's screen draw takes its world and
  view-projection
 
 A layer whose material places its quad through g_ModelMatrix, then g_ViewProjectionMatrix

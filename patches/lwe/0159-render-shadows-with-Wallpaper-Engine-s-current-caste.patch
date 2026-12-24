@@ -1,7 +1,7 @@
 From a37b6b331909ccf69067954b5bf5dda876bbd59c Mon Sep 17 00:00:00 2001
 From: Kryxzort <101042137+Kryxzort@users.noreply.github.com>
 Date: Thu, 24 Dec 2026 09:55:08 +0530
-Subject: [PATCH 159/164] render: shadows with Wallpaper Engine's current
+Subject: [PATCH 159/167] render: shadows with Wallpaper Engine's current
  casters and lighting header
 
 No model cast a shadow with the assets of Wallpaper Engine's December update (build 27537750).

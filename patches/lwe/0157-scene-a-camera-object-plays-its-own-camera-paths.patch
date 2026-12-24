@@ -1,7 +1,7 @@
 From 7a97d21ac82b408a98d71940511570d5f290b2f0 Mon Sep 17 00:00:00 2001
 From: Kryxzort <101042137+Kryxzort@users.noreply.github.com>
 Date: Thu, 24 Dec 2026 05:39:56 +0530
-Subject: [PATCH 157/164] scene: a camera object plays its own camera paths
+Subject: [PATCH 157/167] scene: a camera object plays its own camera paths
 
 A camera object's `path` file and `queuemode` were never read, so a camera with paths stayed where its
 own origin and angles put it: 2721146775 (SpongeBob SquarePants - Pineapple Tour) showed one fixed view

@@ -7648,6 +7648,60 @@ static bool text_alpha_through_effects_is_wes () {
     return true;
 }
 
+// a text layer's picture under its effects starts as the background under the layer at alpha 0 (`copybackground`,
+// WE's default), so where an effect raises the alpha outside the glyphs it shows the background, not black (WE's
+// 3042492564 clock: its `shine` rays lift the sea around the glyphs; a picture of transparent black darkened it).
+// White "HH" over the border of a red layer (left half) and the 0 0 0.5 clear, through an effect that keeps the
+// colour and makes the alpha 1: with the background no pixel is darker than what lies under it; with `copybackground`
+// false the picture starts transparent black and its box shows black. Unpatched: the box is black in both
+static bool text_effects_start_from_the_background () {
+    if (!script_tests_can_run ()) {
+        return true;
+    }
+    auto render = [] (bool copyBackground, int& darker, int& black, int& white) {
+        const std::string dir = sized_scene (
+            "{\"id\":3,\"name\":\"red\",\"image\":\"models/util/solidlayer.json\",\"size\":\"128 128\",\"color\":\"1 0 0\","
+            "\"origin\":\"64 64 0\"},"
+                + text_object (1, "HH", std::string ("\"pointsize\":10,\"origin\":\"128 64 0\",\"copybackground\":")
+                                            + (copyBackground ? "true" : "false")
+                                            + ",\"effects\":[{\"id\":5,\"name\":\"opaque\",\"file\":\"effects/opaque/effect.json\","
+                                              "\"visible\":true}]"),
+            256, 128);
+        ScriptRig rig;
+        rig.width = 256;
+        rig.height = 128;
+        rig.extra = b7_effect (dir, "opaque", "gl_FragColor = vec4(texSample2D(g_Texture0, v_TexCoord).rgb, 1.0);");
+        if (!rig.open (dir)) {
+            return false;
+        }
+        for (int i = 0; i < 3; i++) {
+            rig.step ();
+        }
+        darker = black = white = 0;
+        for (int y = 0; y < rig.height; y++) {
+            for (int x = 0; x < rig.width; x++) {
+                unsigned char px[4] = {};
+                read_pixel (rig.fbo, x, y, px);
+                white += px[0] > 200 && px[1] > 200 && px[2] > 200;
+                black += px[0] < 40 && px[1] < 40 && px[2] < 40;
+                // the red layer's edge at x 128 is left out: a pixel there may take either side
+                darker += (x < 126 && px[0] < 200) || (x > 130 && px[2] < 100);
+            }
+        }
+        return true;
+    };
+    int darker = 0, black = 0, white = 0, darkerOff = 0, blackOff = 0, whiteOff = 0;
+    CHECK (render (true, darker, black, white), "load/build failed");
+    CHECK (render (false, darkerOff, blackOff, whiteOff), "load/build failed (copybackground false)");
+    printf ("    copybackground: %d px darker than the background, %d black, %d glyph; false: %d darker, %d black, %d glyph\n",
+            darker, black, white, darkerOff, blackOff, whiteOff);
+    CHECK (white > 50 && whiteOff > 50, "the glyphs aren't drawn (%d, %d px): proved nothing", white, whiteOff);
+    CHECK (darker == 0 && black == 0, "the text's picture doesn't start as the background (%d px darker, %d black)",
+           darker, black);
+    CHECK (blackOff > 200, "with copybackground false the picture doesn't start transparent black (%d black px)", blackOff);
+    return true;
+}
+
 // a text layer's origin is in its parent's space and it turns with `angles` (G04, G30; unpatched: the raw local
 // origin, upright)
 static bool text_follows_its_parent_and_turns () {
@@ -10162,6 +10216,7 @@ int main (int argc, char** argv) {
     run ("puppet_uvs_are_the_images", puppet_uvs_are_the_images);
     run ("fullscreen_layer_ignores_zoom", fullscreen_layer_ignores_zoom);
     run ("text_alpha_through_effects_is_wes", text_alpha_through_effects_is_wes);
+    run ("text_effects_start_from_the_background", text_effects_start_from_the_background);
     run ("constant_takes_the_compiled_declaration", constant_takes_the_compiled_declaration);
     run ("tube_and_directional_lights", tube_and_directional_lights);
     run ("shape_draws_its_effect_in_place", shape_draws_its_effect_in_place);

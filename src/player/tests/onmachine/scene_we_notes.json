@@ -114,7 +114,7 @@
   },
   "3042492564": {
     "class": "ok",
-    "note": "fixed 2026-11-11 (fork): the lighter rectangle was the full-screen `localcontrast` layer 583 drawn through the camera object's zoom 0.73 — its output (the frame shrunk) landed in the zoomed 73 % rectangle; WE draws a full-screen layer over the whole screen (`captures/var/v3042-bg*`: at strength 3 WE changes pixels across the frame, at 0 none). The clock's glow: WE's font pass draws a text layer with effects into its picture translucently, so the layer's alpha 0.75 reaches the screen cubed (0.36 of the way to the text's colour with the pulse, ours drew 0.63; `captures/var/v3042-t*`). Left: a faint dark rim from the clock's `shine` rays; the clock reads a minute later (the fake clock's rounding). 0.101 → 0.057."
+    "note": "fixed 2026-11-11 (fork): the lighter rectangle was the full-screen `localcontrast` layer 583 drawn through the camera object's zoom 0.73 — its output (the frame shrunk) landed in the zoomed 73 % rectangle; WE draws a full-screen layer over the whole screen (`captures/var/v3042-bg*`: at strength 3 WE changes pixels across the frame, at 0 none). The clock's glow: WE's font pass draws a text layer with effects into its picture translucently, so the layer's alpha 0.75 reaches the screen cubed (0.36 of the way to the text's colour with the pulse, ours drew 0.63; `captures/var/v3042-t*`). Fixed 2026-12-24 (fork 0167): the faint dark rim from the clock's `shine` rays (a text layer's picture starts as the background under it, as WE's; the rim's mean change 1-4 px out +4.3 +1.6 -7.8 -> +5.1 +5.5 +8.2, WE +5.4 +5.8 +8.8). Left: the clock reads a minute later (the fake clock's rounding). 0.101 → 0.057."
   },
   "2290002190": {
     "class": "ok",
