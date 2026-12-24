@@ -98,6 +98,8 @@
 //   perf:glideHold:native the same hold for a native scroll (a touchpad's fractional precise wheel events, no glide): a slow
 //                         one still mounts the previews of the cards that pass, a fast one mounts / drops none and hovers no
 //                         card (the scroller carries .glide-fast), and the hold lets go once it stops
+//   perf:restControls     a Library card at rest (its preview playing) paints none of its hover-only controls (the trash, an
+//                         unticked playlist toggle, the empty-download badge); a hover still fades the trash in and a leave out
 //   grid:boot[:wide]      booted straight into a Square (1:1) / widescreen (16:9) Library (its items and the settings arrive
 //                         after mount): the column fit binds (the grid has a fitted --cols, a resize refits it) and the first
 //                         column count painted with cards is the final one (no stylesheet default, no other aspect's fit first)
@@ -2330,6 +2332,49 @@ app.whenReady().then(async () => {
       if (!slowMounts) v.push("a slow native scroll mounted no preview video for the cards that passed");
       if (!letGo || letGo - stopAt > 400) v.push(`the hold let go ${letGo ? (letGo - stopAt).toFixed(0) + " ms" : "never"} after the scroll stopped (≤ 400 ms)`);
       if (after.video < after.on) v.push(`after the scroll only ${after.video} of the ${after.on} cards on screen play their preview`);
+      return v;
+    });
+
+    await cell("perf:restControls", async () => {
+      const v = [];
+      await perfSetup();
+      await setSettings({ previewNotHovered: ["gif", "video", "image"], liveWallpaperBehindAllTabs: false });
+      await win.loadURL(withToken(U + "/")); // the open page doesn't see a /settings POST
+      for (let i = 0; i < 100; i++) { if (await js(`document.querySelectorAll('.lib-scroll .card.lib').length`) >= PERF_N) break; await sleep(100); }
+      await js(PAGE);
+      await resize(1400, 900);
+      await tab("Library");
+      // off every card, past a hovered card's fade-out (its controls stay painted through it)
+      win.webContents.sendInputEvent({ type: "mouseMove", x: 2, y: 2 }); await sleep(500);
+      // the hover-only controls of every card on screen (and the empty-download badge, held for every Workshop card)
+      const REST = `(() => { const sc = document.querySelector(".lib-scroll"), r = sc.getBoundingClientRect();
+        const on = [...sc.querySelectorAll(".card.lib")].filter((c) => { const b = c.getBoundingClientRect(); return b.top >= r.top && b.bottom <= r.bottom; });
+        const ctl = on.flatMap((c) => [...c.querySelectorAll(".del, .pl-toggle:not(.on), .card-incomplete:not(.on)")]);
+        return { cards: on.length, video: on.filter((c) => c.querySelector("video")).length, ctl: ctl.length,
+          painted: ctl.filter((e) => getComputedStyle(e).visibility !== "hidden").map((e) => e.className) }; })()`;
+      let rest = null;
+      for (let w = 0; w < 80; w++) { rest = await js(REST); if (rest.cards && rest.video === rest.cards) break; await sleep(100); }
+      console.log(`        at rest: ${rest.cards} cards on screen, ${rest.video} playing their preview, ${rest.ctl} hover-only controls, ${rest.painted.length} of them painted`);
+      if (!rest.video) return [`no card on screen plays its preview (${JSON.stringify(rest)}) — proved nothing`];
+      if (!rest.ctl) return ["no hover-only control on screen — proved nothing"];
+      if (rest.painted.length) v.push(`${rest.painted.length} of ${rest.ctl} hover-only controls are painted at rest (${[...new Set(rest.painted)].join(", ")}): each is a paint chunk over a playing preview that every full Layerize sorts`);
+      // the look kept: a hover fades the trash in and a leave fades it out (visible through every frame of both fades)
+      const at = await js(`(() => { const sc = document.querySelector(".lib-scroll"), r = sc.getBoundingClientRect();
+        const c = [...sc.querySelectorAll(".card.lib:not(.playing)")].find((x) => { const b = x.getBoundingClientRect(); return b.top >= r.top + 40 && b.bottom <= r.bottom - 40; });
+        c.dataset.rcProbe = ""; const b = c.querySelector(".thumb-wrap").getBoundingClientRect(); return { x: Math.round(b.x + b.width / 2), y: Math.round(b.y + b.height / 3) }; })()`);
+      const SAMPLE = (ms) => `new Promise((res) => { const e = document.querySelector("[data-rc-probe] .del"), s = [], t0 = performance.now();
+        const f = () => { const cs = getComputedStyle(e); s.push([+cs.opacity, cs.visibility]); if (performance.now() - t0 < ${ms}) requestAnimationFrame(f); else res(s); }; requestAnimationFrame(f); })`;
+      const fade = async (x, y) => { const p = js(SAMPLE(450)); await sleep(30); win.webContents.sendInputEvent({ type: "mouseMove", x, y }); return p; };
+      const inS = await fade(at.x, at.y), outS = await fade(2, 2);
+      await js(`delete document.querySelector("[data-rc-probe]").dataset.rcProbe`);
+      const mid = (s) => s.filter(([o]) => o > 0.05 && o < 0.95).length;
+      const seenWhile = (s) => s.filter(([o, vis]) => o > 0.01 && vis !== "visible").length;
+      console.log(`        hover: ${mid(inS)} in-between frames, ends ${JSON.stringify(inS.at(-1))}; leave: ${mid(outS)} in-between frames, ends ${JSON.stringify(outS.at(-1))}`);
+      if (inS.at(-1)?.[0] < 0.95 || inS.at(-1)?.[1] !== "visible") v.push(`a hovered card's trash isn't shown (${JSON.stringify(inS.at(-1))})`);
+      if (!mid(inS)) v.push("a hover shows the trash at once: it fades in");
+      if (!mid(outS)) v.push("a leave drops the trash at once: it fades out");
+      if (seenWhile(inS) + seenWhile(outS)) v.push(`${seenWhile(inS) + seenWhile(outS)} frames of the trash's fade aren't painted (visibility hidden while its opacity shows it)`);
+      if (outS.at(-1)?.[1] !== "hidden") v.push(`the trash is still painted after the leave's fade (${JSON.stringify(outS.at(-1))})`);
       return v;
     });
 

@@ -598,10 +598,11 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
   width: max-content; max-width: calc(100% - 12px); text-align: center;
   background: color-mix(in srgb, var(--bg-crust) 90%, transparent); color: var(--warn);
   box-shadow: inset 0 0 0 1px var(--warn), 0 0 10px -2px var(--warn);
-  opacity: 0; scale: .85; pointer-events: none; transition: opacity .22s ease, scale .3s var(--spring-soft, ease); }
-.card-incomplete.on { opacity: 1; scale: 1; }
+  opacity: 0; scale: .85; pointer-events: none; visibility: hidden;
+  transition: opacity .22s ease, scale .3s var(--spring-soft, ease), visibility .22s; }
+.card-incomplete.on { opacity: 1; scale: 1; visibility: visible; }
 .card-incomplete > svg { flex: none; }
-:root.no-motion .card-incomplete { scale: 1; transition: opacity var(--fade-dur) linear; }
+:root.no-motion .card-incomplete { scale: 1; transition: opacity var(--fade-dur) linear, visibility var(--fade-dur); }
 /* crashed warn — bottom-left, above the title bar (avoids the toggle / type-icon corners) */
 .warn { position: absolute; left: 6px; bottom: 50px; color: var(--danger); display: grid; place-items: center;
   filter: drop-shadow(0 0 4px var(--danger)); }
@@ -612,20 +613,25 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
   text-align: center; pointer-events: none; }
 .lib-title span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
   overflow: hidden; font-size: 11px; line-height: 1.25; }
+/* PERF: what a card shows only while hovered (the trash, an unticked playlist toggle) and the empty-download badge (held
+   for every Workshop card) are unpainted while they don't show (`visibility`: visible from a fade-in's first frame to a
+   fade-out's last): at opacity 0 each is still a paint chunk (with a filter of its own) over the card's playing preview,
+   and every full Layerize sorts them (a fast glide does one per row of cards coming into content-visibility's range,
+   each about twice as long with them). Guard: probe-layout perf:restControls */
 /* trash (BR, hover-only, above the title bar) */
 .del { position: absolute; right: 6px; bottom: 50px; width: 32px; height: 32px; border-radius: 6px;
-  display: grid; place-items: center; background: none; color: var(--on-pic); opacity: 0;
-  filter: drop-shadow(0 0 3px rgba(0,0,0,.85)); transition: opacity .12s, color .15s, filter .2s; }
-.card.lib:hover .del { opacity: 1; }
+  display: grid; place-items: center; background: none; color: var(--on-pic); opacity: 0; visibility: hidden;
+  filter: drop-shadow(0 0 3px rgba(0,0,0,.85)); transition: opacity .12s, color .15s, filter .2s, visibility .12s; }
+.card.lib:hover .del { opacity: 1; visibility: visible; }
 .del:hover { color: var(--danger); filter: drop-shadow(0 0 5px var(--danger)); }
 /* an Unsubscribe that can't happen now (signed out): dim, never the danger glow; a click only says why. Guard: probe-steam side:unsub:signedOut */
 .card.lib:hover .del[aria-disabled="true"] { opacity: .45; }
 .del[aria-disabled="true"]:hover { color: var(--on-pic); filter: drop-shadow(0 0 3px rgba(0,0,0,.85)); cursor: default; }
 /* ring/check playlist-toggle — transparent, currentColor accent → accent-hover */
 .pl-toggle { position: absolute; top: 6px; right: 6px; width: 20px; height: 20px; padding: 0;
-  display: grid; place-items: center; background: transparent; color: var(--accent); opacity: 0;
-  transition: opacity .12s, color .15s; filter: drop-shadow(0 0 3px rgba(0,0,0,.7)); }
-.card.lib:hover .pl-toggle, .pl-toggle.on { opacity: 1; }
+  display: grid; place-items: center; background: transparent; color: var(--accent); opacity: 0; visibility: hidden;
+  transition: opacity .12s, color .15s, visibility .12s; filter: drop-shadow(0 0 3px rgba(0,0,0,.7)); }
+.card.lib:hover .pl-toggle, .pl-toggle.on { opacity: 1; visibility: visible; }
 .pl-toggle:hover { color: var(--accent-hover); filter: drop-shadow(0 0 5px var(--accent)); }
 .pl-toggle-svg { display: block; } /* no grow on hover: a checkbox that enlarges feels wrong */
 /* COOL: animated preview layer (gif/webp <img> or hover <video>) over the static thumb.
@@ -1493,7 +1499,7 @@ input[type=range]:focus-visible { outline: none; }
 /* a preview: nothing on it is a click target, and the hover-only actions it can't do (trash, add to playlist) stay hidden;
    an item already in the playlist keeps its ring */
 .card-pv .thumb-wrap { cursor: default; }
-.card-pv :is(.del, .pl-toggle:not(.on)) { visibility: hidden; }
+.card-pv .card.lib :is(.del, .pl-toggle:not(.on)) { visibility: hidden; }
 .card-pv-cap { margin-top: 10px; min-height: 1.3em; font-size: 11.5px; color: var(--subtext); text-align: center; }
 .card-pv-cap > span { display: inline-block; animation: card-pv-cap-in .25s ease both; }
 /* a narrow frame wraps the caption between its parts, never inside one */

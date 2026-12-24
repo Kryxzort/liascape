@@ -33,6 +33,12 @@ if (!["high", "typical"].includes(profile)) { console.error("--profile high|typi
 const si = args.indexOf("--search");
 const searchWords = si >= 0 ? args.splice(si, 2)[1] : "anime";
 const scen = args[0], label = args[1] || `${scen}-${profile}`;
+// a run that never ends holds the machine's test lock for everyone (every await below waits on the page or the browser): past
+// LIASCAPE_BENCH_MAX_S seconds (600) it names the step it was waiting on and exits; the browser drops this session's
+// throttling with it
+let step = "connect";
+const maxS = Number(process.env.LIASCAPE_BENCH_MAX_S || 600);
+setTimeout(() => { console.error(`bench: no result after ${maxS} s, waiting on: ${step}`); process.exit(1); }, maxS * 1000);
 const list = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
 const ws = new WebSocket(list.find((x) => x.type === "page").webSocketDebuggerUrl);
 let id = 0; const pend = new Map(); const events = []; let done;
@@ -71,6 +77,7 @@ const vidSnap = `(() => { const m = window.__benchVq || (window.__benchVq = new 
   return { n: vs.length, playing: vs.filter((v) => !v.paused && v.readyState >= 2).length, dec, drop }; })()`;
 const curTab = await ev(`document.querySelector("button.tab.active")?.textContent.trim()`);
 // the frame budget from the display's real refresh: sample rAF for half a second before the run (a 240 Hz monitor = 4.2 ms)
+step = "the refresh sample (requestAnimationFrame)";
 const hz = await ev(`new Promise((r) => { let n = 0; const t0 = performance.now(); const f = (t) => { n++; if (t - t0 < 500) requestAnimationFrame(f); else r(Math.round(n * 1000 / (t - t0))); }; requestAnimationFrame(f); })`);
 const budgetHz = profile === "typical" ? 60 : hz;
 const budget = 1000 / budgetHz;
@@ -93,7 +100,16 @@ async function run() {
     if (curTab !== "Library") { await leftClickTab("Library"); await sleep(900); }
     const g = await ev(`(() => { const e = document.querySelector(".lib-scroll"); if (!e) return null; const b = e.getBoundingClientRect(); return { x: b.x + b.width / 2, y: b.y + b.height / 2, top: e.scrollTop }; })()`);
     if (!g) throw new Error("no library grid");
-    for (const dir of [1, -1]) for (let i = 0; i < 24; i++) { await call("Input.dispatchMouseEvent", { type: "mouseWheel", x: Math.round(g.x), y: Math.round(g.y), deltaX: 0, deltaY: dir * 100 }); await sleep(90); }
+    // on the wall clock, a notch every 90 ms, each sent without waiting for the page to take the one before: a hand turns
+    // the wheel at its own pace however slow the page is, and the browser queues and coalesces what the page hasn't taken
+    // yet (their deltas add up). Waiting for each notch's ack let a page slowed by --profile typical stretch the 48 notches
+    // over twice the time, so its glide never got fast and the run timed another scroll than a user's.
+    const t0 = Date.now(), sent = [];
+    for (const [k, dir] of [1, -1].entries()) for (let i = 0; i < 24; i++) {
+      await sleep(t0 + (k * 24 + i) * 90 - Date.now());
+      sent.push(call("Input.dispatchMouseEvent", { type: "mouseWheel", x: Math.round(g.x), y: Math.round(g.y), deltaX: 0, deltaY: dir * 100 }));
+    }
+    await Promise.all(sent);
     await sleep(800);
     // the glide (~1.6 s from a notch) at rest before the scroll position goes back: its frames count in frameMs
     const top = `document.querySelector(".lib-scroll")?.scrollTop`;
@@ -321,18 +337,21 @@ async function browseRun() {
 }
 let browseOut;
 
+step = "starting the trace";
 await call("Profiler.enable"); await call("Profiler.setSamplingInterval", { interval: 200 });
 await call("Tracing.start", { categories: "devtools.timeline,disabled-by-default-devtools.timeline,disabled-by-default-devtools.timeline.frame,cc,benchmark", transferMode: "ReportEvents" });
 await call("Profiler.start"); await sleep(200);
 const cpu0 = await procCpu(); await ev(vidSnap);
 const t0 = Date.now(); let err = null;
+step = `the ${scen} scenario`;
 try { await run(); } catch (e) { err = e.message; }
+step = "stopping the profile";
 const wall = (Date.now() - t0) / 1000;
 const cpu1 = await procCpu(), vid = await ev(vidSnap);
 const cpuPct = Object.fromEntries(Object.keys(cpu1).map((k) => [k, Math.round(100 * (cpu1[k] - (cpu0[k] || 0)) / wall)]));
 const prof = (await call("Profiler.stop")).result.profile;
 if (profile === "typical") await call("Emulation.setCPUThrottlingRate", { rate: 1 }); // never leave the owner's window slowed
-await call("Tracing.end"); await finished;
+step = "the trace's end"; await call("Tracing.end"); await finished; step = "writing the results";
 if (curTab && scen !== "idle") { const now = await ev(`document.querySelector("button.tab.active")?.textContent.trim()`); if (now !== curTab) await leftClickTab(curTab); }
 // the trace in slices: a busy run's events (Browse's pictures and gifs) pass the longest string JSON.stringify can make
 const tfd = fs.openSync(`${label}.trace.json`, "w"); fs.writeSync(tfd, '{"traceEvents":[');

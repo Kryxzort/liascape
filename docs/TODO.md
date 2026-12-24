@@ -336,13 +336,14 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       run: its temp root is in `/dev/shm` now (`scripts/test-tmp.sh`), so the check that a relative path sent to
       `/switcher/pick` is refused never runs. Name a real wallpaper relative to the folder `serve` runs in instead (run
       `serve` from `/` and strip the leading `/`).
-- [ ] The Library's scroll still misses frames on a slower PC: a fast wheel glide now holds the cards still
-      (`app/ui/src/components/fastScroll.ts`: no preview mounts or drops, no hover, the on-screen watchers paused), which
-      cut Chromium's full re-layout of the ~200 compositor layers (Layerize) from ~300 to ~125 per `libscroll` glide
-      (p95 at 147 Hz 17–21 → 10.4 ms). `--profile typical` still takes ~28 ms a frame at the median and ~95 ms at p95
-      against 16.7 ms, with ~90–100 Layerizes over 3 ms per glide. What is left in a fast glide: cards entering
-      content-visibility range (each a new paint chunk: a full Layerize, ~2–6 per quarter second), the
-      content-visibility observer's intersections each frame, and the hover's own cost once the glide slows.
+- [ ] The Library's scroll still misses frames on a slower PC: `libscroll --profile typical` (a Library of ~350 cards and a
+      ~320-item playlist, ~45 previews playing) shows a frame every ~17–21 ms at the median and ~130 ms at p95 against
+      16.7 ms. A fast wheel glide holds the cards still (`app/ui/src/components/fastScroll.ts`) and a card's hover-only
+      controls are unpainted at rest; what is left: each row of cards coming into content-visibility's range is still a
+      full Layerize (~16 ms at the 4× slowed CPU, ~40 a glide: the p95), with the playing previews' layers making it
+      dearer; content-visibility's own observer takes ~4.5 ms of each ordinary ~12 ms frame (computed twice a frame over
+      every card and every playlist bar item, the bar's off-screen items about half of it); and a glide between half a
+      screen and a screen a second stays under the hold and mounts and drops previews (and hovers) as rows pass.
 - [ ] A matrix cell that hangs: twice a shard's probe sat in one cell (`scene × sceneProp:restart` for 30 min; 90 min
       after `single × pause:appBg`, next in order `single × load:duringRestart`, ignoring SIGTERM), neither reproduced
       alone. The runner now names a hung cell as an ERROR with its last phase and log lines: read that the next time it
