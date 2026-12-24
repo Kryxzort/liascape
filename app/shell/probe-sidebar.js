@@ -3094,10 +3094,20 @@ app.whenReady().then(async () => {
           gap: last.sr - e[2] }; // how far it lands from the grid's right edge (the panel's)
       }).filter(Boolean);
     };
+    // The Library starts with its filter column open, docked where the item sidebar docks: an open then swaps the two over
+    // the same room and no card moves (probe-filters swap:library), so a cell that judges the grid's glide starts with the
+    // column folded, as a user who has the sidebar to themselves does, and puts it back after (the fold persists)
+    const wfOpen = `!!document.querySelector('.wf-col[data-wf-page="library"]:not(.closing)')`;
+    const wfToggle = async (want) => {
+      if (await page(`return ${wfOpen};`) === want) return;
+      await page(`document.querySelector('[data-wf-toggle][data-wf-page="library"]')?.click(); await m.sleep(700);`);
+      if (await page(`return ${wfOpen};`) !== want) throw new Error(`the Library's filter column didn't ${want ? "open" : "fold"}`);
+    };
     const withLargeCards = async (fn) => {
       const s0 = await getSettings();
       await setSettings({ cardSize: "Large" }); await loadUi(); await sleep(600);
-      try { return await fn(); } finally { await page(`await m.closeAll();`); await setSettings({ cardSize: s0.cardSize }); await loadUi(); }
+      const wf0 = await page(`return ${wfOpen};`);
+      try { await wfToggle(false); return await fn(); } finally { await page(`await m.closeAll();`); await wfToggle(wf0).catch(() => {}); await setSettings({ cardSize: s0.cardSize }); await loadUi(); }
     };
     // the panel slides in the whole way from the window's edge (no fade of its own), its fill fades in over the slide;
     // the same with Glow effects off (its edge without the glow) and with the wallpaper behind (no fill: the edge only)
@@ -3235,8 +3245,7 @@ app.whenReady().then(async () => {
     // and asks for a main frame on every refresh (components/sideMotion.ts)
     await cell("side:open:together", async () => withLargeCards(async () => {
       const v = [];
-      // one open and close first: the first open after the page loads glides no card (docs/TODO.md)
-      await page(`await m.closeAll(); await m.openSide("k2"); await m.sleep(1200); await m.closeAll(); await m.sleep(600);`);
+      await page(`await m.closeAll(); await m.sleep(400);`);
       const run = async (act) => page(`
         const made = []; const own = Element.prototype.animate;
         Element.prototype.animate = function (k, t) { const a = own.call(this, k, t); made.push({ a, el: this, pseudo: !!(t && t.pseudoElement), box: this.getClientRects().length > 0 }); return a; };

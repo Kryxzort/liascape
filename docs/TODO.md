@@ -541,9 +541,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       work, `gridKeys.ts` keepCardInView's 12 rAF steps); the panel's animated style re-lays it out each frame for its
       `anchor()` top ("Layout: Anchor positioning"); and the cards' hover box-shadow transitions as they pass under a
       resting pointer run on the main thread. Cut what keeps the frames coming, then make each one cheaper.
-- [ ] Run alone, probe-sidebar `side:open:glide` fails: the first open after the page loads glides only the clicked card
-      ("1 cards changed place — proved nothing"); a second open glides them all. Find whether the first open in the app
-      really skips the grid's glide, fix it, and let the cell pass alone.
 - [ ] "Pause behind windows" has only the pause action; Wallpaper Engine's "Mute" and "Stop" variants aren't built.
 - [ ] The command queue's stall breaker tripped 6× in ~25 min of `src/player/tests/onmachine/speedstorm.py` while every
       verb answered in < 3 ms; not reproduced in a 25 min re-run. The next trip: read its `no reply to … (waited …; gen2
