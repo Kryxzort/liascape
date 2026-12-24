@@ -1,7 +1,7 @@
 From 6eea922fbbec3733f57a43825c7e89fda9b66626 Mon Sep 17 00:00:00 2001
 From: Kryxzort <101042137+Kryxzort@users.noreply.github.com>
 Date: Thu, 24 Dec 2026 15:41:48 +0530
-Subject: [PATCH 166/168] render: an effect's own alpha constant is what its
+Subject: [PATCH 166/171] render: an effect's own alpha constant is what its
  pass reads, not the layer's alpha
 
 Every pass bound g_Brightness, g_UserAlpha, g_Alpha, g_Color and g_Color4 to the layer's live values

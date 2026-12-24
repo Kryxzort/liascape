@@ -1,7 +1,7 @@
 From e9c7b398a8b9ef042700a395b71fe272873d4fb2 Mon Sep 17 00:00:00 2001
 From: Kryxzort <101042137+Kryxzort@users.noreply.github.com>
 Date: Thu, 24 Dec 2026 11:58:02 +0530
-Subject: [PATCH 163/168] render: a 3D scene's near and far planes follow their
+Subject: [PATCH 163/171] render: a 3D scene's near and far planes follow their
  properties live
 
 The perspective camera rebuilt its projection only when the field of view changed, so a live change

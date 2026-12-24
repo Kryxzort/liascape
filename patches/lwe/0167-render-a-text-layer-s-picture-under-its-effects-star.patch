@@ -1,7 +1,7 @@
 From c73d93906b4190ea2b8293effb3e790b08da1446 Mon Sep 17 00:00:00 2001
 From: Kryxzort <101042137+Kryxzort@users.noreply.github.com>
 Date: Thu, 24 Dec 2026 14:25:32 +0530
-Subject: [PATCH 167/168] render: a text layer's picture under its effects
+Subject: [PATCH 167/171] render: a text layer's picture under its effects
  starts as the background under it
 
 3042492564's clock showed a faint dark rim where its `shine` rays raise the alpha just outside the

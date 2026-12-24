@@ -237,6 +237,18 @@ cmd_test() {
         # a core built elsewhere (the devShell's) comes without its source
         echo "puppet_test: SKIP, no core source at $PREP (run fetch prepare, or set LWE_DEV_SRC)"
     fi
+    # the binary parsers (BinaryReader, MemoryStream, PackageParser, TextureParser) on malformed .pkg / .tex bytes,
+    # compiled in like the puppet code
+    local data="$PREP/src/core/WallpaperEngine/Data"
+    if [ -f "$data/Utils/BinaryReader.cpp" ]; then
+        c++ -std=c++20 -O1 -g -Wall -Wno-narrowing "$PATCH_DIR/tests/binary_parser_test.cpp" \
+            "$data/Utils/BinaryReader.cpp" "$data/Parsers/PackageParser.cpp" "$data/Parsers/TextureParser.cpp" \
+            "$PREP/src/common/WallpaperEngine/Logging/Log.cpp" -I"$PREP/src/core" -I"$PREP/src/common" \
+            -I"$PREP/src/External/json/include" $(pkg-config --cflags --libs liblz4) -o "$ROOT/build/lwe-binary-parser-test"
+        "$ROOT/build/lwe-binary-parser-test" || rc=$?
+    else
+        echo "binary_parser_test: SKIP, no core source at $PREP (run fetch prepare, or set LWE_DEV_SRC)"
+    fi
     return "$rc"
 }
 

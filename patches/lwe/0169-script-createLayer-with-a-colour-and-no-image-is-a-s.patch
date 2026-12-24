@@ -1,8 +1,8 @@
 From a9d41426651e52f4744cbd52178dd1880ec260f6 Mon Sep 17 00:00:00 2001
 From: Kryxzort <101042137+Kryxzort@users.noreply.github.com>
 Date: Thu, 24 Dec 2026 16:19:37 +0530
-Subject: [PATCH] script: createLayer with a colour and no image is a solid
- layer
+Subject: [PATCH 169/171] script: createLayer with a colour and no image is a
+ solid layer
 
 WE's scenescript (2.8.797 scenescript64.dll, createLayer 0x181358b60) writes
 models/util/solidlayer.json into `image` when a configuration has a `color`, no
