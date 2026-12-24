@@ -49,6 +49,7 @@ public static class LiascapePlayerSelfTest
             UnheardPlaySwitchAssertions(fails);
             ProgramCommandAssertions(fails);
             StepEachAssertions(fails);
+            StopScopeAssertions(fails);
             VramHelloRaceAssertions(fails);
             if (fails.Count == 0) QueueDepthAssertions(fails);
             if (fails.Count == 0) VramCapRaceAssertions(fails);
@@ -2377,6 +2378,8 @@ public static class LiascapePlayerSelfTest
             }) { IsBackground = true }.Start();
         }
         public void Clear() { lock (_gate) _log.Clear(); }
+        // a restart without its snapshot: the program is gone from the player
+        public void Lose() { lock (_gate) _exists = false; }
         public List<(string Cmd, string Path, string Value)> Log() { lock (_gate) return _log.ToList(); }
         public List<string> Sets(string path) => Log().Where(x => x.Cmd == "set" && x.Path == path).Select(x => x.Value).ToList();
         private void Serve(Socket c)
@@ -2396,7 +2399,7 @@ public static class LiascapePlayerSelfTest
                     string Arg(string n) => args.ValueKind == JsonValueKind.Object && args.TryGetProperty(n, out var v)
                         ? (v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : v.GetRawText()) : "";
                     var path = Arg("path");
-                    lock (_gate) _log.Add((cmd, path, Arg("value")));
+                    lock (_gate) _log.Add((cmd, path, cmd == "create" && args.ValueKind == JsonValueKind.Object ? args.GetRawText() : Arg("value")));
                     var id = idEl.ValueKind == JsonValueKind.String ? JsonSerializer.Serialize(idEl.GetString()) : idEl.GetRawText();
                     if (DelayMs.TryGetValue(cmd is "set" or "get" ? cmd + ":" + path : cmd, out var ms)) Thread.Sleep(ms);
                     string reply;
@@ -2518,6 +2521,22 @@ public static class LiascapePlayerSelfTest
                     fails.Add($"End during a reapply: the rotation came back ({(remade ? "made again on the player" : "the backend still owns it")}; requests {string.Join(", ", after.Select(x => x.Cmd))})");
                 Done(f5);
             }
+            // a live edit (the order) that lands while a reapply rebuilds a rotation the player lost: it's made again, in
+            // the new order — never left absent
+            if (Loaded("edit") is { } f6)
+            {
+                f6.Lose();
+                PlayerProgram.AfterReapplyRead = p => { PlayerProgram.AfterReapplyRead = null; p.SetOrder(true); };
+                LiascapePlayerProgram.Reapply();
+                LiascapePlayerMedia.Drain().Wait(5000);
+                PlayerProgram.AfterReapplyRead = null;
+                var after = f6.Log();
+                var create = after.FirstOrDefault(x => x.Cmd == "create");
+                bool shuffled = (create.Value ?? "").Contains("\"shuffle\"") || f6.Sets("prog:main.order").LastOrDefault() == "shuffle";
+                if (create.Cmd == null || !shuffled)
+                    fails.Add($"live edit during a reapply: {(create.Cmd == null ? "the lost rotation was never made again" : "made again without the new order")} (requests {string.Join(", ", after.Select(x => x.Cmd))})");
+                Done(f6);
+            }
         }
         finally
         {
@@ -2526,6 +2545,22 @@ public static class LiascapePlayerSelfTest
             LiascapePlayerClient.ResetShared();
             try { Directory.Delete(tmp, true); } catch { }
         }
+    }
+
+    // ---- a stop that didn't reach the player is checked on every output this backend stopped ---------------------------
+    private static void StopScopeAssertions(List<string> fails)
+    {
+        static string Show((bool Check, IReadOnlyList<string>? Conns) r) => !r.Check ? "skip" : r.Conns == null ? "every output" : string.Join(",", r.Conns.Order());
+        var both = LiascapePlayerMedia.StopScope(liveSince: false, ownTargets: 2, allConns: [], stoppedOwn: [["VIRTUAL-1"], ["VIRTUAL-2"]]);
+        if (Show(both) != "VIRTUAL-1,VIRTUAL-2")
+            fails.Add($"lost stop, every screen on its own wallpaper: checked on {Show(both)} (want both screens' outputs)");
+        var mixed = LiascapePlayerMedia.StopScope(false, 1, ["VIRTUAL-1"], [["VIRTUAL-2"]]);
+        if (Show(mixed) != "VIRTUAL-1,VIRTUAL-2")
+            fails.Add($"lost stop, one screen on All and one of its own: checked on {Show(mixed)} (want both)");
+        if (Show(LiascapePlayerMedia.StopScope(false, 0, [], [])) != "every output")
+            fails.Add("lost stop, no screen of its own: not checked on every output");
+        if (LiascapePlayerMedia.StopScope(true, 2, [], [["VIRTUAL-1"]]).Check)
+            fails.Add("lost stop after a wallpaper of ours went on a screen: the stop would end it too");
     }
 
     // ---- next / previous / random on every screen: one that can't step doesn't keep the others from stepping ------------

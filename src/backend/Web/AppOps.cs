@@ -718,7 +718,9 @@ public static class AppOps
             {
                 var bar = PlaylistService.LoadState(id);
                 var keep = (bar?.VideoPaths ?? prog.Paths?.ToList() ?? []).Where(x => !del.Contains(x)).ToList();
-                if (keep.Any(x => !off.Contains(x)))
+                // a survivor that can play on this screen (a scene where it has scenes off can't): else it follows All
+                bool scenesOk = PlayerHelper.ScenesPlayableOn(id, SettingsService.Load());
+                if (keep.Any(x => !off.Contains(x) && !PlayerHelper.IsSkippedPath(x, scenesOk)))
                 {
                     if (bar != null) SavePlaylistState(new CustomPlaylist { VideoPaths = keep, Settings = bar.Settings, Name = bar.Name }, id);
                     else prog.SetItems(keep);

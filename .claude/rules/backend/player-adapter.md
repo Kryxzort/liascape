@@ -61,7 +61,7 @@ and `Player/PlayerStatus.cs` says where its binary is and why nothing or no scen
 
 ## Reconnection (R81) and switches the player missed
 - `Restarted` (new compositor pid) and `Recovered` (breaker closed) both queue `ReapplyAll` — a Fresh resolver pass — fire-and-forget; never `Drain().Wait()` inside the client's callback.
-- `ReconcileShown` (essential, before failing pending waits): per target: if its outputs lack its intent's path (`_intent` for All, `_ownIntent` for a screen of its own), cut to it there; after our own `stop`, stop again. An intent is unknown after a failed/cancelled switch or a `transition.scheduled` on its outputs for a path we didn't request (another client). A sync that moved an output runs the same per target (`ReconcileScreens`).
+- `ReconcileShown` (essential, before failing pending waits): per target: if its outputs lack its intent's path (`_intent` for All, `_ownIntent` for a screen of its own), cut to it there; after our own `stop`, stop again — checked on All's outputs and each own screen the stop reached (`StopScope`: the player's `stop` is global; nothing once a wallpaper or rotation of ours went on since), and a replug puts no saved session back on a stopped screen. An intent is unknown after a failed/cancelled switch or a `transition.scheduled` on its outputs for a path we didn't request (another client). A sync that moved an output runs the same per target (`ReconcileScreens`).
 - A switch or stop lost to a stall becomes `_intent` and is put on screen when the player answers (`ProbeUntilAnswered` → `ReconcileAfterStall`). A rotation's aligned switches are the player's program's to recover.
 
 ## Events and the outbox

@@ -79,9 +79,13 @@ public static class PlayerHelper
     // A screen's own wallpaper (Web/ScreenOps.ApplyOn saved the screen as own first): the same gates as Apply, then one
     // switch on that screen's outputs. All's rotation or wallpaper plays on on the screens following All. The screen sync
     // is queued before the switch (one ordered queue), so the screen's group is its own when the switch names it.
+    // The screen's own scene rule too, whoever calls (a user's apply checks it first with its own answer; a restore of the
+    // screen's saved scene relies on this one). Guard: adapter IT § screens "restore × a screen that doesn't allow scenes"
     public static Task<string?>? ApplyOnScreen(string screenId, string videoPath, bool keepPause = false)
     {
         CheckApplicable(videoPath);
+        if (ScreenRules.SceneRefusal(screenId, IsScenePath(videoPath), ScreensService.Load(), LiascapePlayerScreens.Connected.Values.ToList()) is string no)
+            throw new InvalidOperationException(no);
         Task<string?>? switched;
         lock (_lock)
         {
@@ -430,7 +434,7 @@ public static class PlayerHelper
     // scenes play on `target` ("all" or a screen's id): they can play at all, and its screens' rule lets them (a screen with
     // scenes off; All while a follower has them off) — what a library step on it passes over. Guard: adapter IT
     // § "screens: per-screen settings live"
-    private static bool ScenesPlayableOn(string target, AppSettings settings) =>
+    internal static bool ScenesPlayableOn(string target, AppSettings settings) =>
         PlayerStatus.ScenesPlayable(settings)
         && ScreenRules.SceneRefusal(target, true, ScreensService.Load(), LiascapePlayerScreens.Connected.Values.ToList()) == null;
 

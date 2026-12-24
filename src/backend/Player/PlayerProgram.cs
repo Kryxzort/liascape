@@ -74,6 +74,7 @@ public sealed class PlayerProgram
     private int _index = -1;
     private string? _key;           // its `key`, as last set / read
     private Spec? _model;           // what this backend last loaded (null: nothing of ours — Reapply leaves it alone)
+    private int _epoch;             // bumped by each Load / End / Forget (a live edit only updates _model): ReapplyNow's check
     private List<string>? _paths;   // its items, as this backend knows them (the model's, or read by Sync)
     private string? _wantKey;       // a key to set before the next items push (another playlist into the bar)
     private JsonElement? _sentItems, _sentDefaults; // the last items / defaults sent (a push that changes nothing sends nothing)
@@ -223,6 +224,7 @@ public sealed class PlayerProgram
         lock (_lock)
         {
             _model = spec;
+            _epoch++;
             _paths = spec.Items.Select(i => i.Path).ToList();
             _wantKey = null;
             _exists = true; // /current.timed at once; the events confirm (or LoadNow clears it on failure)
@@ -343,7 +345,7 @@ public sealed class PlayerProgram
         lock (_lock)
         {
             had = _exists || _model != null || !SeededFor(C);
-            _model = null; _paths = null; _exists = false; _path = null; _index = -1; _wantKey = null;
+            _model = null; _paths = null; _exists = false; _path = null; _index = -1; _wantKey = null; _epoch++;
         }
         if (!had) return;
         LiascapePlayerMedia.QueueEssential(DestroyNow);
@@ -378,7 +380,7 @@ public sealed class PlayerProgram
     // `stop` (the player destroys every program itself): forget it.
     public void Forget()
     {
-        lock (_lock) { _model = null; _paths = null; _exists = false; _path = null; _index = -1; _wantKey = null; _sentItems = _sentDefaults = null; }
+        lock (_lock) { _model = null; _paths = null; _exists = false; _path = null; _index = -1; _wantKey = null; _sentItems = _sentDefaults = null; _epoch++; }
     }
 
     // `previous` at the session's first item has nothing before it (the player's `can_prev` false — it counts a switch still on its
@@ -658,16 +660,25 @@ public sealed class PlayerProgram
     private void ReapplyNow()
     {
         var client = C;
-        Spec? model; string? path; List<string>? paths;
-        lock (_lock) { model = _model; path = _path; paths = _paths; }
+        Spec? model; string? path; List<string>? paths; int epoch;
+        lock (_lock) { model = _model; path = _path; paths = _paths; epoch = _epoch; }
         if (model == null || !client.SocketExists) return;
         AfterReapplyRead?.Invoke(this);
-        var read = model;
-        var s = SettingsService.Load();
-        var defaults = LiascapePlayerMedia.DesiredGlobal(s, Target);
-        model = model with { Defaults = defaults, Items = BuildItems(paths ?? model.Items.Select(i => i.Path).ToList(), s, defaults, Target) };
-        // an End (or a new Play) meanwhile replaced the model: this pass is over, an ended rotation never comes back
-        lock (_lock) { if (!ReferenceEquals(_model, read)) return; _model = model; }
+        // an End (or a new Play) meanwhile: this pass is over, an ended rotation never comes back. A live edit meanwhile (the
+        // order, the rotation…) replaced the model too: rebuilt from that one, so the rotation comes back with the edit
+        while (true)
+        {
+            var read = model;
+            var s = SettingsService.Load();
+            var defaults = LiascapePlayerMedia.DesiredGlobal(s, Target);
+            model = read with { Defaults = defaults, Items = BuildItems(paths ?? read.Items.Select(i => i.Path).ToList(), s, defaults, Target) };
+            lock (_lock)
+            {
+                if (_epoch != epoch || _model == null) return;
+                if (ReferenceEquals(_model, read)) { _model = model; break; }
+                model = _model; path = _path; paths = _paths;
+            }
+        }
         var has = Exists(client, LiascapePlayerClient.QuickMs);
         if (has == null) return; // no answer: the breaker closing runs this again
         if (has == false)

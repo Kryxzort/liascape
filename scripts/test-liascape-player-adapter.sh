@@ -3187,7 +3187,8 @@ both_show() { [ "$(on_out VIRTUAL-1)" = "$1" ] && [ "$(on_out VIRTUAL-2)" = "$1"
 post /apply "{\"path\":\"$A\"}" >/dev/null
 waitfor $WAIT both_show "$A" && ok "/apply a → both outputs show a" || bad "/apply a: V1 $(basename "$(on_out VIRTUAL-1)"), V2 $(basename "$(on_out VIRTUAL-2)")"
 v1src=$(src_on VIRTUAL-1)
-ws_listen "$T/ws-screens.log"; sleep 0.3
+ws_listen "$T/ws-screens.log"
+waitfor $WAIT eval 'grep -q " 101 " "$T/ws-screens.log"' || bad "WebSocket: $(head -c 300 "$T/ws-screens.log")"
 post /apply "{\"path\":\"$Bc\",\"screen\":\"$S2\"}" >/dev/null
 own_b() { [ "$(on_out VIRTUAL-2)" = "$Bc" ] && settled; }
 if waitfor 3000 own_b && [ "$(on_out VIRTUAL-1)" = "$A" ] && [ "$(src_on VIRTUAL-1)" = "$v1src" ] && [ "$(oget out:VIRTUAL-2.group)" = "$S2" ]; then
@@ -3231,9 +3232,35 @@ LIASCAPE_PLAYER_BIN=$HB/liascape-player "$DOTNET" "$DLL" restore > "$T/restore-s
 [ "$rc" != 0 ] && grep -q "$s2name" "$T/restore-scr.log" && waitfor $WAIT eval '[ "$(on_out VIRTUAL-1)" = "$C" ]' \
   && ok "restore × $s2name's own wallpaper that can't play → exit $rc naming it, All's last session back all the same" \
   || bad "restore × a screen's wallpaper that can't play: exit $rc, V1 $(basename "$(on_out VIRTUAL-1)"), said: $(tail -c 300 "$T/restore-scr.log")"
+# …and with scenes on, on a screen that doesn't allow them: its saved scene is refused there too, never started
+jq --arg id "$S2" '(.Screens[] | select(.Id==$id) | .AllowScenes) = false' "$SJ" > "$T/j" && mv "$T/j" "$SJ"
+jq '.AllowScenes = true' "$SFJ" > "$T/j" && mv "$T/j" "$SFJ"
+LIASCAPE_PLAYER_BIN=$HB/liascape-player "$DOTNET" "$DLL" restore > "$T/restore-scr2.log" 2>&1; rc=$?; SP=$(sup_pid); CP=$(comp_pid)
+sleep 1
+[ "$rc" != 0 ] && grep -q "doesn't allow scenes" "$T/restore-scr2.log" && ! on_out VIRTUAL-2 | grep -qF "$NOPLAY" \
+  && ok "restore × $s2name's saved scene, scenes on but not on $s2name → exit $rc saying so, VIRTUAL-2 never shows it" \
+  || bad "restore × a screen that doesn't allow scenes: exit $rc, V2 $(basename "$(on_out VIRTUAL-2)"), said: $(tail -c 300 "$T/restore-scr2.log")"
 cp "$T/sj.json" "$SJ"; cp "$T/sfj.json" "$SFJ"; rm -rf "$NOPLAY"
 backend_up backend-screens.log
 post /apply "{\"path\":\"$A\"}" >/dev/null; waitfor $WAIT both_show "$A" || bad "after: /apply a on All → V2 $(basename "$(on_out VIRTUAL-2)")"
+echo "== screens: a stop with every screen on its own wallpaper"
+O1=$(sid_on VIRTUAL-1); O2=$(sid_on VIRTUAL-2)
+own_both() { [ "$(on_out VIRTUAL-1)" = "$A" ] && [ "$(on_out VIRTUAL-2)" = "$Bc" ] && settled; }
+own_apply() {
+  post /apply "{\"path\":\"$A\",\"screen\":\"$O1\"}" >/dev/null; post /apply "{\"path\":\"$Bc\",\"screen\":\"$O2\"}" >/dev/null
+  waitfor $WAIT own_both || bad "precondition: a on $O1, b on $O2 → V1 $(basename "$(on_out VIRTUAL-1)"), V2 $(basename "$(on_out VIRTUAL-2)")"
+}
+# (a stop the stall swallowed is checked on every output, though All has none here: self-test StopScopeAssertions — here
+# a stall makes the backend fall back to a fresh player, which shows nothing either way)
+# stopped, then a screen of its own unplugged and plugged back: nothing comes back on it, its saved wallpaper neither
+own_apply; stop_now
+ctl headless.remove_output '{"name":"VIRTUAL-2"}' >/dev/null; sleep 0.5
+ctl headless.add_output '{"name":"VIRTUAL-2","width":320,"height":180}' >/dev/null
+sleep 3
+blank_on() { local v; v=$(on_out "$1"); [ -z "$v" ] || [ "$v" = null ]; }
+blank_on VIRTUAL-2 && blank_on VIRTUAL-1 && ok "stopped, then $O2 replugged → it stays blank (its saved wallpaper isn't put back)" \
+  || bad "stopped, then a replug: V2 $(basename "$(on_out VIRTUAL-2)"), V1 $(basename "$(on_out VIRTUAL-1)")"
+post /apply "{\"path\":\"$A\"}" >/dev/null; waitfor $WAIT both_show "$A" || bad "after: /apply a on All → V1 $(basename "$(on_out VIRTUAL-1)"), V2 $(basename "$(on_out VIRTUAL-2)")"
 echo "== screens: a playlist per screen"
 # A screen of its own plays its own playlist: one program per output set (`prog:<id>` on `outs:<id>`, Player/PlayerProgram.cs)
 # beside All's `prog:main` on `outs:all`; a Play on All ends it, a crash brings both back (Review Focus 4).
@@ -3286,6 +3313,17 @@ waitfor 3000 eval '[ "$(bar2)" = "$want_bc" ] && [ "$(items2)" = "$want_bc" ]' &
 post /library/undo '{}' >/dev/null
 waitfor 3000 eval '[ "$(bar2)" = "$want_bcc" ] && [ "$(items2)" = "$want_bcc" ]' && ok "…Undo → cee back in $S2's bar and items, where it was" \
   || bad "undo: $S2's bar $(bar2), items $(items2) (want $want_bcc)"
+# the shown item trashed and only a scene left where the screen has scenes off: it follows All, never steps onto nothing
+SCN2=$LIB/workshop/900000203; mk_scene "$SCN2" '{"pattern":"solid","rgb":[0,255,0],"native":[640,360]}'
+post /screens/"$S2" '{"allowScenes":false}' >/dev/null
+post /playlist/play "{\"paths\":[\"$LBc\",\"$SCN2\"],\"settings\":{\"overrideGlobalSettings\":true,\"switchWhenVideoEnds\":false,\"intervalSeconds\":600},\"screen\":\"$S2\"}" >/dev/null
+waitfor $WAIT eval '[ "$(on_out VIRTUAL-2)" = "$LBc" ] && settled' || bad "precondition: $S2 plays bee from [bee, a scene] → $(basename "$(on_out VIRTUAL-2)")"
+item=$(curl -sf -m 5 "$U/library" | jq -c --arg p "$LBc" '[.[] | select(.videoPath==$p)][0]')
+post /library/trash "{\"items\":[$item]}" >/dev/null
+follows2() { scr_on VIRTUAL-2 | jq -e '.follows == true' >/dev/null && [ "$(oget out:VIRTUAL-2.group)" = all ]; }
+waitfor 5000 follows2 && ok "trash of the shown bee, only a scene left on $S2 (scenes off there) → $S2 follows All" \
+  || bad "trash with no survivor playable on $S2: follows $(scr_on VIRTUAL-2 | jq -c .follows), group $(oget out:VIRTUAL-2.group), V2 $(basename "$(on_out VIRTUAL-2)")"
+post /library/undo '{}' >/dev/null; post /screens/"$S2" '{"allowScenes":true}' >/dev/null; rm -rf "$SCN2"
 # a Play on All: every screen follows All again, the screen's program ends
 pl_play "[\"$A\",\"$D\"]" ""
 all_prog() { prog_gone "$P2" && prog_has prog:main && [ "$(oget out:VIRTUAL-2.group)" = all ] && [ "$(src_on VIRTUAL-2)" = "$(src_on VIRTUAL-1)" ]; }

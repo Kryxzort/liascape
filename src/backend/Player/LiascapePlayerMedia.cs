@@ -425,6 +425,8 @@ public static class LiascapePlayerMedia
     private static volatile string? _lastCorr;
     // corr of the most recent switch this process requested (the handoff gate for the next aligned one)
     public static string? LastCorr => _lastCorr;
+    // the same per target ("all" or a screen's id): a failure is told only for its own target's latest switch
+    private static readonly ConcurrentDictionary<string, string> _lastCorrOf = new(StringComparer.Ordinal);
 
     private static void OnEvent(string kind, JsonElement e)
     {
@@ -535,10 +537,9 @@ public static class LiascapePlayerMedia
         // our latest switch FAILED (a file mpv can't play): A stays on screen, but every client was told B when it was
         // requested (wallpaper-changed) — the UI marked a wallpaper playing that never showed (matrix apply:broken).
         // Tell them what's really there; off this callback, which must never block on a request.
-        if (kind == "transition.failed" && corr == _lastCorr)
+        if (kind == "transition.failed" && TargetOfCorr(corr) is var failedOn && _lastCorrOf.TryGetValue(failedOn, out var latest) && latest == corr)
         {
-            var target = TargetOfCorr(corr);
-            _ = Task.Run(() => PlayerHelper.AnnounceWallpaper(CurrentPathOrLast(target), target));
+            _ = Task.Run(() => PlayerHelper.AnnounceWallpaper(CurrentPathOrLast(failedOn), failedOn));
         }
     }
 
@@ -709,6 +710,7 @@ public static class LiascapePlayerMedia
         _startedAt.Clear();
         _onStarted.Clear();
         _lastCorr = null;
+        _lastCorrOf.Clear();
         if (_intent is { } it) _intent = it with { Corr = null }; // corr ids start over in the new process
         foreach (var (id, oi) in _ownIntent) _ownIntent[id] = oi with { Corr = null };
         _corrTarget.Clear();
@@ -797,7 +799,9 @@ public static class LiascapePlayerMedia
     private static void ReconcileOwn(LiascapePlayerClient client, string id, Intent? it, string? session, string why)
     {
         var conns = LiascapePlayerScreens.ConnectorsOf(id);
-        if (conns.Count == 0 || (it?.Path ?? session) is not { } path) return;
+        // after this backend's stop (`it` with no path) nothing goes back on it, its saved session neither: a stop that
+        // didn't reach the player is ReconcileAll's, for every output
+        if (conns.Count == 0 || (it != null ? it.Path : session) is not { } path) return;
         if (PlayerProgram.For(id).Owns) return; // its own rotation owns what shows there (the player restores it)
         var shown = ShownOrIncoming(client, parked: false, conns);
         if (shown == null || shown.Contains(path) || (it == null && shown.Count > 0)) return;
@@ -840,6 +844,7 @@ public static class LiascapePlayerMedia
         // a rotation: the player owns what shows (its program restored with the snapshot, the reapply re-loads one it lost —
         // LiascapePlayerProgram.Reapply); a backend switch from before the program must not be put back
         if (LiascapePlayerProgram.Owns) return;
+        if (intent.Path == null) { ReconcileStop(client, why); return; }
         IReadOnlyList<string>? conns = null;
         if (LiascapePlayerScreens.OwnTargets().Count > 0)
         {
@@ -848,13 +853,6 @@ public static class LiascapePlayerMedia
         }
         var shown = ShownOrIncoming(client, parked: true, conns);
         if (shown == null) return; // no answer: the reapply logs it; the next switch catches up anyway
-        if (intent.Path == null)
-        {
-            if (shown.Count == 0) return;
-            LiascapePlayerClient.Log($"liascape-player {why} showing {string.Join(", ", shown.Select(Path.GetFileName))} after the backend stopped — stopping it");
-            Stop();
-            return;
-        }
         if (shown.Contains(intent.Path)) return;
         LiascapePlayerClient.Log($"liascape-player {why} showing {(shown.Count > 0 ? string.Join(", ", shown.Select(Path.GetFileName)) : "nothing")}"
             + (why == "restarted" ? " (its snapshot was behind)" : "")
@@ -862,6 +860,32 @@ public static class LiascapePlayerMedia
         Interlocked.Increment(ref _reconciles);
         Switch(intent.Path, SettingsService.Load(), null);
     }
+
+    // This backend's last word on All was a stop, and the player still shows something: the stop is global (the player's
+    // `stop` takes no outputs), so it's checked on every output this backend stopped — All's, and each screen of its own
+    // the stop reached (an own screen with no path) — not only All's: with every screen on its own wallpaper All has none.
+    // Nothing when a wallpaper or a rotation of this backend's went on a screen since: the stop would end it too.
+    // Guard: self-test StopScopeAssertions
+    private static void ReconcileStop(LiascapePlayerClient client, string why)
+    {
+        var (check, conns) = StopScope(_ownIntent.Values.Any(o => o.Path != null) || PlayerProgram.Known.Any(p => p.Owns),
+            LiascapePlayerScreens.OwnTargets().Count, LiascapePlayerScreens.ConnectorsOf("all"),
+            _ownIntent.Keys.Select(LiascapePlayerScreens.ConnectorsOf));
+        if (!check) return;
+        var shown = ShownOrIncoming(client, parked: true, conns);
+        if (shown == null || shown.Count == 0) return;
+        LiascapePlayerClient.Log($"liascape-player {why} showing {string.Join(", ", shown.Select(Path.GetFileName))} after the backend stopped — stopping it");
+        Stop();
+    }
+
+    // Where a lost stop is checked: nowhere once a wallpaper or a rotation of ours went on since (`liveSince`); every output
+    // (null) while no screen has its own wallpaper; else All's outputs and each stopped own screen's. Guard: self-test
+    // StopScopeAssertions
+    internal static (bool Check, IReadOnlyList<string>? Conns) StopScope(bool liveSince, int ownTargets, IReadOnlyList<string> allConns,
+        IEnumerable<IReadOnlyList<string>> stoppedOwn) =>
+        liveSince ? (false, null)
+        : ownTargets == 0 ? (true, null)
+        : (true, allConns.Concat(stoppedOwn.SelectMany(c => c)).Distinct().ToList());
 
     // Queued by OnRestarted right after ReconcileShown: tell every client what the restarted player shows. A page loaded
     // in the restart's gap read /current while no player answered ("nothing plays" — honest then: what comes back is the
@@ -1374,6 +1398,7 @@ public static class LiascapePlayerMedia
         var corr = Str(res, "corr");
         if (corr.Length == 0) return null;
         _lastCorr = corr;
+        _lastCorrOf[target] = corr;
         _corrTarget[corr] = target;
         SetIntent(target, new Intent(path, corr));
         // its failure or cancellation can beat this reply (the event thread): then it never becomes what a restart puts
@@ -1435,7 +1460,9 @@ public static class LiascapePlayerMedia
     {
         var client = C;
         _intent = new Intent(null, null); // nothing shows from here (a restart's snapshot can't bring one back)
+        // nor on a screen of its own: a replug or a restart puts nothing back there, its saved session neither (ReconcileOwn)
         _ownIntent.Clear();
+        foreach (var id in LiascapePlayerScreens.OwnTargets()) _ownIntent[id] = new Intent(null, null);
         _lastCur = null;
         if (client.SocketExists && client.TryCall("stop", null, LiascapePlayerClient.QuickMs) == null && client.IsStalled) // item 6
             LostToStall("stop");
