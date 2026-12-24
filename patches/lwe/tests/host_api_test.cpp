@@ -4726,6 +4726,40 @@ static bool text_script_is_a_real_layer () {
     return true;
 }
 
+// a text layer's script imports WE's modules as its property scripts do: a namespace, named (renamed) bindings, a
+// side-effect import, several on one line, and an "import" inside a string left alone (unpatched: the script ran as
+// plain code, so `import * as WEMath` was a SyntaxError and the whole script never loaded; 2904908532's track name)
+static std::string json_escaped (const std::string& script);
+static bool text_script_imports_modules () {
+    if (!script_tests_can_run ()) {
+        return true;
+    }
+    const std::string script =
+        "'use strict';\n"
+        "// Please note: Do not remove this line or asset references may break.\n"
+        "export let __workshopId = '2499516781';\n\n"
+        "import * as WEMath from 'WEMath';\n"
+        "import { mix, smoothStep as ss } from 'WEMath';\n"
+        "import 'WEColor'; import * as WEColor from \"WEColor\";\n"
+        "const quoted = \"import * as X from 'Y';\";\n"
+        "export function update(value) {\n"
+        + js_checks ("check('ns', WEMath.mix(0, 10, 0.5) == 5);\ncheck('named', mix(2, 4, 0.5) == 3);\n"
+                     "check('renamed', ss(0, 1, 2) == 1);\ncheck('second', typeof WEColor.rgb2hsv == 'function');\n"
+                     "check('string', quoted.indexOf('import') == 0);\n")
+        + "  thisScene.getLayer('sq1').visible = fails.length == 0;\n  return value;\n}";
+    const std::string dir = script_scene (
+        square (1, "\"origin\":\"8 16 0\",\"visible\":false")
+        + ",{\"id\":2,\"name\":\"txt\",\"origin\":\"40 16 0\",\"visible\":false,\"font\":\"systemfont_arial\",\"pointsize\":10,"
+          "\"text\":{\"value\":\"hello\",\"script\":\"" + json_escaped (script) + "\"}}");
+    ScriptRig rig;
+    CHECK (rig.open (dir), "load/build of %s failed", dir.c_str ());
+    rig.step ();
+    rig.step ();
+    const std::string got = rig.row ();
+    printf ("    %s\n", got.c_str ());
+    CHECK (got == covered (4, 11), "the importing text script didn't show sq1 (see FAILS above, or it never loaded)");
+    return true;
+}
 
 // a JS string literal of a script, for a text object's "script" (the same escaping as scripted ())
 static std::string json_escaped (const std::string& script) {
@@ -9708,6 +9742,7 @@ int main (int argc, char** argv) {
     run ("layer_api_reaches_layers", layer_api_reaches_layers);
     run ("script_effect_and_property_changes", script_effect_and_property_changes);
     run ("text_script_is_a_real_layer", text_script_is_a_real_layer);
+    run ("text_script_imports_modules", text_script_imports_modules);
     run ("text_follows_its_parent_and_turns", text_follows_its_parent_and_turns);
     run ("text_lays_out_like_we", text_lays_out_like_we);
     run ("text_shapes_with_harfbuzz", text_shapes_with_harfbuzz);
