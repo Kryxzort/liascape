@@ -23,6 +23,7 @@ export function useTopbarGlide(slot: RefObject<HTMLElement | null>, shown: boole
     const before = was.current;
     was.current = shown;
     const bar = slot.current?.closest<HTMLElement>(".topbar"), from = drawn.current;
+    if (!motion) glide.current?.cancel(); // motion turned off mid-glide: the bar takes its height at once
     if (before === null || before === shown || !motion || !bar || !from) return;
     glide.current?.cancel();
     const to = bar.offsetHeight;
