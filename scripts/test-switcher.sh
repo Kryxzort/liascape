@@ -291,7 +291,7 @@ for _ in \$(seq 1 100); do
 done
 STEP
 rm -f "$T/stepped"
-J=$(LIASCAPE_TEST_SWITCHER_AFTER_READ="sh $T/step.sh" "$CLI" switcher-list 2>"$T/list.err")
+J=$(LIASCAPE_TEST_SWITCHER_AFTER_READ="$T/step.sh" "$CLI" switcher-list 2>"$T/list.err")
 if [ ! -s "$T/stepped" ]; then bad "list: the rotation didn't step while the list was made: it proves nothing ($(tail -1 "$T/list.err"))"
 else
   check "list: …it marks playing the item it opens on" "$(jq -r '.items[.current].path == .items[.list[.start]].path' <<<"$J")" true

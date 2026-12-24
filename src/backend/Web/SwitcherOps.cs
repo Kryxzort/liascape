@@ -199,15 +199,15 @@ public static class SwitcherOps
         return AppOps.ApplyOne(path);
     }
 
-    // Test seam: a shell command (LIASCAPE_TEST_SWITCHER_AFTER_READ) run once, right after the list's read of the player, to
-    // step the rotation at the one moment another read would see another item. Never set outside a test.
-    // Guard: scripts/test-switcher.sh § pick "a rotation that steps while the list is made"
+    // Test seam: a script (LIASCAPE_TEST_SWITCHER_AFTER_READ, its path, run by `sh` as one argument) run once, right after the
+    // list's read of the player, to step the rotation at the one moment another read would see another item. Never set
+    // outside a test. Guard: scripts/test-switcher.sh § list "a rotation that steps while the list is made"
     private static int _seamRan;
     private static void AfterPlayerRead()
     {
-        if (Environment.GetEnvironmentVariable("LIASCAPE_TEST_SWITCHER_AFTER_READ") is not { Length: > 0 } cmd
+        if (Environment.GetEnvironmentVariable("LIASCAPE_TEST_SWITCHER_AFTER_READ") is not { Length: > 0 } script
             || System.Threading.Interlocked.Exchange(ref _seamRan, 1) == 1) return;
-        using var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("sh") { ArgumentList = { "-c", cmd }, UseShellExecute = false });
+        using var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("sh") { ArgumentList = { script }, UseShellExecute = false });
         p?.WaitForExit(20000);
     }
 
