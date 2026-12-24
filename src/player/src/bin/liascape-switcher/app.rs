@@ -178,9 +178,9 @@ pub struct App {
     ring_r: Spring,
     /// Each card's own motion (picked, hovered), by item: gone once it rests.
     lifts: HashMap<usize, grid::Lift>,
-    /// Where the last frame drew the current list's cards (index in `shown`, its rect as drawn), in draw order: what a
-    /// click hits. Emptied when the list or the view changes until the next frame.
-    drawn: Vec<(usize, Rect)>,
+    /// Where the last frame drew the current list's cards (the view drawn, index in `shown`, its rect as drawn), in draw
+    /// order: what a click in that view hits. Emptied when the list or the view changes until the next frame.
+    drawn: Vec<(View, usize, Rect)>,
     /// The time this frame steps its springs by (s).
     dt: f64,
     /// The grid's first frame since it opened has been traced (`grid_shown`).
@@ -835,7 +835,7 @@ impl App {
         let s = self.scale.max(1) as f64;
         let (px, py) = ((x * s) as f32, (y * s) as f32);
         // where a card is drawn first (lifted, grown), else its slot
-        topmost(&self.drawn, px, py).filter(|&i| i < m.shown.len()).or_else(|| match m.view {
+        topmost(&self.drawn, m.view, px, py).filter(|&i| i < m.shown.len()).or_else(|| match m.view {
             View::Strip => self.geo().hit(self.pos.x as f32, m.shown.len(), px, py),
             View::Grid => self.geo().grid().hit(self.grid_y.x as f32, m.shown.len(), px, py),
         })
@@ -1120,7 +1120,7 @@ impl App {
                         };
                         r.y -= anim::LIFT_PX * s * hl;
                         if current {
-                            self.drawn.push((i, r));
+                            self.drawn.push((View::Strip, i, r));
                         }
                         let hover_edge = if look.glows {
                             pm(accent, 0.55)

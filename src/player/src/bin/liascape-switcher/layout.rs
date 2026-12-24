@@ -30,11 +30,12 @@ impl Rect {
     }
 }
 
-/// The card drawn on top at (`px`, `py`), from the rects a frame drew its cards at (in draw order): a picked card grown
-/// and lifted, a hovered one lifted, answers where it shows, not where its slot is. Guard:
-/// tests::a_click_finds_the_card_where_it_is_drawn
-pub fn topmost(drawn: &[(usize, Rect)], px: f32, py: f32) -> Option<usize> {
-    drawn.iter().rev().find(|(_, r)| r.contains(px, py)).map(|&(i, _)| i)
+/// The card drawn on top at (`px`, `py`) in `view`, from the rects a frame drew its cards at (each with the view it was
+/// drawn for, in draw order): a picked card grown and lifted, a hovered one lifted, answers where it shows, not where
+/// its slot is; the view fading out (the grid closing over the strip, the strip under the grid coming in) never
+/// answers. Guards: tests::a_click_finds_the_card_where_it_is_drawn, tests::a_click_hits_only_the_view_coming_in
+pub fn topmost<V: PartialEq>(drawn: &[(V, usize, Rect)], view: V, px: f32, py: f32) -> Option<usize> {
+    drawn.iter().rev().find(|(v, _, r)| *v == view && r.contains(px, py)).map(|&(_, i, _)| i)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -366,11 +367,20 @@ mod tests {
     fn a_click_finds_the_card_where_it_is_drawn() {
         let at = |x: f32, y: f32| Rect { x, y, w: 100.0, h: 50.0 };
         // card 4 lifted 6 px and grown over card 5's edge, drawn after it
-        let drawn = [(5, at(100.0, 0.0)), (4, Rect { x: 0.0, y: -6.0, w: 104.0, h: 52.0 })];
-        assert_eq!(topmost(&drawn, 50.0, -3.0), Some(4), "the lifted part above its slot");
-        assert_eq!(topmost(&drawn, 102.0, 20.0), Some(4), "the grown part over its neighbour (on top)");
-        assert_eq!(topmost(&drawn, 150.0, 20.0), Some(5));
-        assert_eq!(topmost(&drawn, 50.0, 80.0), None);
+        let drawn = [(0, 5, at(100.0, 0.0)), (0, 4, Rect { x: 0.0, y: -6.0, w: 104.0, h: 52.0 })];
+        assert_eq!(topmost(&drawn, 0, 50.0, -3.0), Some(4), "the lifted part above its slot");
+        assert_eq!(topmost(&drawn, 0, 102.0, 20.0), Some(4), "the grown part over its neighbour (on top)");
+        assert_eq!(topmost(&drawn, 0, 150.0, 20.0), Some(5));
+        assert_eq!(topmost(&drawn, 0, 50.0, 80.0), None);
+    }
+
+    #[test]
+    fn a_click_hits_only_the_view_coming_in() {
+        // the grid closing: its card 9, all but faded out, drawn after (over) the strip's centre card 0
+        let (strip, grid) = (0, 1);
+        let drawn = [(strip, 0, Rect { x: 0.0, y: 0.0, w: 100.0, h: 60.0 }), (grid, 9, Rect { x: 10.0, y: 10.0, w: 50.0, h: 30.0 })];
+        assert_eq!(topmost(&drawn, strip, 20.0, 20.0), Some(0), "the strip's card, not the grid going away");
+        assert_eq!(topmost(&drawn, grid, 20.0, 20.0), Some(9));
     }
 
     #[test]

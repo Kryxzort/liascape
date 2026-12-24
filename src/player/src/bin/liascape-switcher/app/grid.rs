@@ -266,7 +266,7 @@ impl App {
                 }
                 // what a click hits: the card as drawn, its title under it (`Grid::hit`), where it isn't faded out
                 if current && edge > 0.5 {
-                    self.drawn.push((i, Rect { h: r.h + gr.label_h, ..r }));
+                    self.drawn.push((View::Grid, i, Rect { h: r.h + gr.label_h, ..r }));
                 }
                 let still = self.stills.get(item);
                 let still_a = still.map(|st| progress(now, st.shown_at, fade) as f32).unwrap_or(0.0);
