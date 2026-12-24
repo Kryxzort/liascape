@@ -152,7 +152,8 @@ n_reqs() { [ -z "$REQS" ] && echo 0 || wc -l <<<"$REQS"; }
 for who in launcher backend; do
   echo "== $who: a running backend gets one request a press"
   press $who ok volume up
-  if [ "$(n_reqs)" = 1 ] && [ "$REQS" = 'POST /action token=yes {"name":"volume-up"}' ]; then ok "$who: volume up → one POST /action with the token"
+  # no `screen` and a null one say the same: the backend applies the keybind reach
+  if [ "$(n_reqs)" = 1 ] && [ "${REQS/,\"screen\":null/}" = 'POST /action token=yes {"name":"volume-up"}' ]; then ok "$who: volume up → one POST /action with the token"
   else bad "$who: volume up sent $(n_reqs) request(s): $(tr '\n' '|' <<<"$REQS")"; fi
   [ $RC = 0 ] && [ "$LOCAL" = no ] && ok "$who: …exit 0, not run here too" || bad "$who: exit $RC, run here: $LOCAL ($ERR)"
   press $who ok toggle-loop-current
