@@ -252,6 +252,9 @@ impl App {
                 let up = pk.max(hl);
                 let deep = pk.clamp(0.0, 1.0).max(hg);
                 let grow = 1.0 + anim::PICK_SCALE * pk;
+                // the title's width limit: the slot's, never the card as it grows (a limit that changes makes the title
+                // again, shaped and uploaded, every frame of a glide)
+                let title_w = r.w;
                 let r = Rect {
                     x: r.x - r.w * (grow - 1.0) * 0.5,
                     y: r.y - r.h * (grow - 1.0) * 0.5 - anim::LIFT_PX * s * up,
@@ -343,7 +346,7 @@ impl App {
                     &m.items[item].title,
                     13.0 * s,
                     Weight::Medium,
-                    r.w,
+                    title_w,
                     3.0 * s,
                 ) {
                     let c = if picked { text_c } else { subtext };

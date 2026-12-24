@@ -904,7 +904,8 @@ impl App {
 
     // ------------------------------------------------------------------ drawing
 
-    /// A label for `slot`, rasterized again only when its text, size or width limit changes.
+    /// A label for `slot`, rasterized again only when its text, size or width limit changes (each one counted in the
+    /// frame trace's `labels_made`).
     #[allow(clippy::too_many_arguments)]
     fn label<'a>(
         labels: &'a mut HashMap<Slot, LabelTex>,
@@ -927,6 +928,7 @@ impl App {
             (shadow * 100.0) as u32,
         );
         if labels.get(&slot).is_none_or(|l| l.key != key) {
+            LABELS_MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             if let Some(old) = labels.remove(&slot) {
                 delete_texture(gl, old.tex);
             }
@@ -953,6 +955,7 @@ impl App {
         }
         let now = self.now();
         self.drawn.clear();
+        let (mut grid_ms, mut swap_ms) = (0.0, 0.0);
         let gap = self.last_frame.map(|t| now - t);
         let mut want_ms = 0.0;
         let dt = self
@@ -1314,7 +1317,9 @@ impl App {
 
             // the grid, over the strip as it comes in
             if grid_in > 0.0 {
+                let t = self.now();
                 grid_focus = self.draw_grid(&look, now, vis, grid_in);
+                grid_ms = self.now() - t;
             }
             let gl = &self.gfx.gl;
             if let Some(m) = &self.model {
@@ -1462,10 +1467,12 @@ impl App {
         surface.frame(&self.qh, FrameCallbackData(surface.clone()));
         surface.set_buffer_scale(self.scale.max(1));
         if let Some(win) = &self.win {
+            let t = self.now();
             match win.swap(&self.gfx) {
                 Ok(()) => self.frame_pending = true,
                 Err(e) => eprintln!("liascape-switcher: {e}"),
             }
+            swap_ms = self.now() - t;
         }
         // how long the loop worked for this frame (its drawing and the previews' since the last), and the wait since
         // the last: the fast-scroll bound reads them (Guard: scripts/test-switcher.sh § drive "a fast scroll")
@@ -1479,7 +1486,8 @@ impl App {
                 "made_on_loop": self.tiles.made_on_loop, "waiting": self.tiles.waiting(),
                 "cores": self.tiles.count(), "stills": self.stills.count(),
                 "pump_ms": r1(c.pump_ms), "renders": c.renders, "render_ms": r1(c.render_ms),
-                "first_ms": r1(c.first_ms), "frees": c.frees, "free_ms": r1(c.free_ms), "target_ms": r1(c.target_ms),
+                "first_ms": r1(c.first_ms), "frees": c.frees, "grid_ms": r1(grid_ms), "swap_ms": r1(swap_ms),
+                "labels_made": LABELS_MADE.swap(0, std::sync::atomic::Ordering::Relaxed), "free_ms": r1(c.free_ms), "target_ms": r1(c.target_ms),
             }),
         );
         self.tiles_ms = 0.0;
@@ -1617,6 +1625,10 @@ impl App {
 /// 10-bit (a 10-bit monitor). DRM's names count from the top bit of a little-endian word: XRGB8888 is B, G, R, X in
 /// memory.
 /// Guard: scripts/test-switcher.sh § drive (its copy of a headless Sway's output).
+/// Labels rasterized since the last frame's trace (`labels_made`). Guard: scripts/test-switcher.sh § drive "no title
+/// made again as the cards glide"
+static LABELS_MADE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 pub fn upload_format(f: wl_shm::Format) -> Option<(usize, u32, u32)> {
     use wl_shm::Format as F;
     Some(match f {

@@ -112,7 +112,8 @@ layer-shell client". Guard for everything below: `scripts/test-switcher.sh`.
 - `LIASCAPE_SWITCHER_TRACE=1` prints one JSON line per event on stderr (`shown` with `wall_ms`, `selected`, `query`,
   `view` (the view, tab, playlist, columns, titles, marks), `grid_shown` with `wall_ms`, `frame` (with its `cores`
   and `stills`, and the previews' cost on the loop by part, `tiles.rs` `Cost`: `pump_ms`, `render_ms`, `first_ms`,
-  `free_ms`, `target_ms`), `still` (a grid card's picture uploaded: its `title`, size `w` `h`, `file`, `src_w` `src_h`),
+  `free_ms`, `target_ms`; the grid's drawing `grid_ms`, the swap `swap_ms`, the titles rasterized `labels_made`),
+  `still` (a grid card's picture uploaded: its `title`, size `w` `h`, `file`, `src_w` `src_h`),
   `selected` (with the grid's `scroll`), `ring` (the grid's highlight while it glides), `backdrop` (the background's
   `mode`, what it `shows`, `dim`, `sigma`), `pick`, `picked`, `look`, `close`); the test drives and times the switcher by them. Rename one only
   with the test.

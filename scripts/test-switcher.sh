@@ -584,12 +584,16 @@ import math; w, c = $W, $NC; cw = math.floor((w - 96 - 22 * (c - 1)) / c); ch = 
 print(round(cw * 1.04), round(ch * 1.04))")"
   check "drive: the grid: every still at its card's own size (${GW}×${GH})" \
     "$(evs '.ev == "still"' | jq -r '"\(.w)x\(.h)"' | sort -u | tr '\n' ' ')" "${GW}x${GH} "
-  nr=$(nev '.ev == "ring"')
+  nr=$(nev '.ev == "ring"'); nf=$(nev '.ev == "frame"')
   check "drive: the grid: Right → the next card" "$(after '.ev == "selected"' key Right | jq -r .title)" "Many 02"
   # the highlight glides there on the soft spring (motion on): it passes between the two columns
   sleep 0.6
   check "drive: the grid: …the highlight glides to it" \
     "$(evs '.ev == "ring"' | tail -n +$((nr + 1)) | jq -s -r '[.[] | select(.c > 0.05 and .c < 0.95)] | length > 2')" true
+  # …and no title is made again while its card grows and shrinks (its width limit is the card's slot, not the card as
+  # drawn: app/grid.rs, a title per frame shaped and uploaded again doubled the grid's worst frame)
+  check "drive: the grid: …no title made again as the cards glide" \
+    "$(evs '.ev == "frame"' | tail -n +$((nf + 1)) | jq -s -r '"\([.[].labels_made // "none"] | if any(. == "none") then "none" else add end) made"')" "0 made"
   check "drive: …Down → a row down" "$(after '.ev == "selected"' key Down | jq -r .title)" "$(many $((2 + NC)))"
   check "drive: …Up → a row up" "$(after '.ev == "selected"' key Up | jq -r .title)" "Many 02"
   # down to the last row (a shorter one: its last card), then once more: the top row, the same column
