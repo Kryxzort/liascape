@@ -14,7 +14,7 @@ use crate::text::Weight;
 
 use serde_json::json;
 
-use super::{App, Slot};
+use super::{App, Slot, TitleStep, label_key, label_stale, title_step};
 
 /// Card titles laid out a frame at most: the grid's first frame never waits on thirty shapings; the rest follow on the
 /// next frames.
@@ -330,12 +330,17 @@ impl App {
                 }
                 // its title under it, shaped like every title (`text::label`); a few new ones a frame
                 let slot = Slot::Card(item);
-                if !self.labels.contains_key(&slot) {
-                    if new_titles == 0 {
+                let key = label_key(&m.items[item].title, 13.0 * s, Weight::Medium, title_w, 3.0 * s);
+                let stale = label_stale(self.labels.get(&slot).map(|l| &l.key), &key);
+                match title_step(&mut new_titles, stale, self.fonts.is_some()) {
+                    TitleStep::Have | TitleStep::Make => {}
+                    // the rest follow on the next frames
+                    TitleStep::Wait => {
                         self.dirty = true;
                         continue;
                     }
-                    new_titles -= 1;
+                    // fonts still loading arrive with a frame of their own (`Msg::Fonts`); failed, never
+                    TitleStep::Skip => continue,
                 }
                 titled.insert(item);
                 if let Some(l) = Self::label(

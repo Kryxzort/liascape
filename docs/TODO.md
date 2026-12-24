@@ -18,12 +18,11 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
          lands: its commits through `App::typed`, its candidate window at the box wherever it is drawn.
 60. [ ] The review's minor findings on the quick switcher grid, the test homes in RAM and the quiet-disk gate (each
        checked, none blocking; fix the real ones test-first, say why for the rest):
-       - Switcher (`src/player/src/bin/liascape-switcher/`): a still that arrives after the grid settles fades in only on
-         the next input (`app.rs`, no frame asked); the search box is hit-tested at the strip's place during its fade
-         (`app.rs` `click`); a reversed grid fade restarts near full opacity; on a short surface (1920×300) no first-row
-         card takes a click (`layout.rs`); stills are prefetched for a row past the visible ones; the six-titles-a-frame
-         budget misses re-rasterized titles and spins when fonts fail (`app/grid.rs`); switching playlists drops the
-         selected card when both hold it (`model.rs`); a still arriving after `make_current` fails is still uploaded.
+       - Switcher (`src/player/src/bin/liascape-switcher/`): stills are prefetched for a row past the visible ones (kept:
+         a scroll's glide finds its pictures ready; decide whether the row costs more than it saves); on a short surface
+         (1920×300) no first-row card takes a click: not reproduced in `layout.rs` (every height 100-1080 px hits the
+         picked card and the first row), so look at a real short surface (`scripts/test-switcher.sh` with a 300 px
+         output) for what else covers the cards.
        - Test homes in RAM (`scripts/test-tmp.sh`): a folder kept by `LIASCAPE_KEEP_TMP` stays registered after a
          SIGKILL and the next run reaps it; the over-cap guard's TERM waits on a run's foreground child;
          `scripts/test-dev-native.sh` puts a release build tree under RAM scratch. Name `Guard: backend-stop late` in

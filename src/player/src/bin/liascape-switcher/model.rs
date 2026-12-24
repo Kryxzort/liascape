@@ -221,9 +221,19 @@ impl Model {
             let keep = self.picked_index();
             self.rebuild(keep, self.base_sel);
         } else {
-            self.rebuild(None, self.playlists[self.pl].start);
+            let keep = self.picked_index();
+            self.rebuild(keep, self.playlists[self.pl].start);
         }
         true
+    }
+
+    /// Whether a key or a click left the view, tab, playlist, list, pick and query as they were (`place`: view, tab and
+    /// playlist before; `before`: `shown`, `sel` and `query` before). Guard: tests::a_key_that_changes_nothing_is_seen_as_nothing
+    pub fn unchanged(&self, place: (View, Tab, usize), before: &(Vec<usize>, usize, String)) -> bool {
+        place == (self.view, self.tab, self.pl)
+            && self.sel == before.1
+            && self.shown == before.0
+            && self.query == before.2
     }
 
     fn picked_index(&self) -> Option<usize> {
@@ -599,6 +609,47 @@ mod tests {
         // one playlist: nothing to step to
         let mut one = model_pl(2, 2, &[(None, &[0, 1], 0)]);
         assert!(!one.next_playlist(1));
+    }
+
+    #[test]
+    fn switching_playlists_keeps_the_card_both_hold() {
+        let mut m = model_pl(
+            6,
+            6,
+            &[(Some("Bar"), &[0, 1, 2], 0), (Some("Alpha"), &[3, 4, 5], 0), (Some("Beta"), &[5, 4, 0], 2)],
+        );
+        // in the strip: Bar's t2 is not in Alpha, so Alpha opens on its start
+        m.select(2);
+        assert!(m.next_playlist(1));
+        assert_eq!(m.picked().unwrap().title, "t3", "not in the new playlist: its start");
+        // t4 is in both Alpha and Beta: it stays picked, at Beta's own place for it (not Beta's start, t0)
+        m.select(1);
+        assert!(m.next_playlist(1));
+        assert_eq!((m.pl, m.picked().unwrap().title.as_str(), m.sel), (2, "t4", 1), "the card both hold stays");
+        // the same in the grid's Playlist tab, going back
+        m.open_grid();
+        m.select(0);
+        assert_eq!(m.picked().unwrap().title, "t5");
+        assert!(m.next_playlist(-1));
+        assert_eq!((m.pl, m.picked().unwrap().title.as_str(), m.sel), (1, "t5", 2));
+    }
+
+    #[test]
+    fn a_key_that_changes_nothing_is_seen_as_nothing() {
+        let mut m = model_pl(4, 4, &[(None, &[0, 1, 2], 1)]);
+        let at = |m: &Model| ((m.view, m.tab, m.pl), (m.shown.clone(), m.sel, m.query.clone()));
+        let (place, before) = at(&m);
+        assert!(m.unchanged(place, &before));
+        m.move_by(-5);
+        assert!(!m.unchanged(place, &before), "the pick moved to the first");
+        let (place, before) = at(&m);
+        m.move_by(-5);
+        assert!(m.unchanged(place, &before), "already at the first: a no-op key");
+        m.open_grid();
+        assert!(!m.unchanged(place, &before), "the view changed");
+        let (place, before) = at(&m);
+        m.type_text("t");
+        assert!(!m.unchanged(place, &before), "the query changed");
     }
 
     #[test]

@@ -38,6 +38,19 @@ pub fn topmost<V: PartialEq>(drawn: &[(V, usize, Rect)], view: V, px: f32, py: f
     drawn.iter().rev().find(|(v, _, r)| *v == view && r.contains(px, py)).map(|&(_, i, _)| i)
 }
 
+/// The card a click or hover at (`px`, `py`) hits in `view`: where a frame drew it (`topmost`) once one drew that view,
+/// so a lifted card's exposed slot below it hits nothing; before the first frame drew it (the rects are emptied when the
+/// list or the view changes) the card's slot (`slot`). Guard: tests::a_click_below_a_lifted_card_hits_nothing
+pub fn hit_drawn<V: PartialEq>(
+    drawn: &[(V, usize, Rect)],
+    view: V,
+    px: f32,
+    py: f32,
+    slot: impl FnOnce() -> Option<usize>,
+) -> Option<usize> {
+    if drawn.iter().any(|(v, _, _)| *v == view) { topmost(drawn, view, px, py) } else { slot() }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Slot {
     pub rect: Rect,
@@ -375,6 +388,19 @@ mod tests {
     }
 
     #[test]
+    fn a_click_below_a_lifted_card_hits_nothing() {
+        let (strip, grid) = (0, 1);
+        // card 4 lifted 6 px: drawn at y -6..44, its slot (0..50) is exposed from 44 down
+        let drawn = [(strip, 4, Rect { x: 0.0, y: -6.0, w: 100.0, h: 50.0 })];
+        let slot = |i: usize| move || Some(i);
+        assert_eq!(hit_drawn(&drawn, strip, 50.0, 20.0, slot(4)), Some(4));
+        assert_eq!(hit_drawn(&drawn, strip, 50.0, 47.0, slot(4)), None, "the exposed strip under the lifted card");
+        // nothing drawn for the view yet (just changed): the slot answers
+        assert_eq!(hit_drawn(&drawn, grid, 50.0, 47.0, slot(4)), Some(4));
+        assert_eq!(hit_drawn::<i32>(&[], strip, 50.0, 47.0, slot(4)), Some(4));
+    }
+
+    #[test]
     fn a_click_hits_only_the_view_coming_in() {
         // the grid closing: its card 9, all but faded out, drawn after (over) the strip's centre card 0
         let (strip, grid) = (0, 1);
@@ -405,5 +431,31 @@ mod tests {
         assert!(g.visible(0.0, 100).contains(&(4 * 6)), "the cut row is drawn");
         let to5 = g.follow(4 * 6, 0.0);
         assert!(g.edge_alpha(&g.card(0, to5)) < 0.15, "scrolled to show the cut row, the top row all but gone");
+    }
+
+    #[test]
+    fn a_short_surface_still_takes_a_click_on_the_picked_card_and_the_first_row() {
+        // 1920x300 and every height between: the area under the search box can be shorter than one row with its title
+        for h in (100..=1080).step_by(10) {
+            let g = Geo { h: h as f32, ..G }.grid();
+            for sel in 0..40 {
+                let scroll = g.follow(sel, 0.0);
+                let r = g.card(sel, scroll);
+                // a card whose top is on the surface can be clicked there
+                if r.y + 4.0 < h as f32 {
+                    assert_eq!(
+                        g.hit(scroll, 40, r.x + r.w * 0.5, r.y + 2.0),
+                        Some(sel),
+                        "h {h}: the picked card {sel} ({r:?}, scroll {scroll})"
+                    );
+                }
+            }
+            for i in 0..g.cols {
+                let r = g.card(i, 0.0);
+                if r.y + 4.0 < h as f32 {
+                    assert_eq!(g.hit(0.0, 40, r.x + r.w * 0.5, r.y + 2.0), Some(i), "h {h}: first-row card {i}");
+                }
+            }
+        }
     }
 }

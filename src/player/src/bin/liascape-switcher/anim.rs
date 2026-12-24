@@ -172,9 +172,30 @@ pub fn spring_soft_at(t: f64) -> f64 {
     s.x
 }
 
+/// How far the grid has come in `p` (0-1, eased) of the way from where it stood when the view last changed (`from`, 0
+/// the strip alone, 1 the grid alone) to the view now shown. Guard: tests::a_reversed_view_change_starts_from_where_it_stood
+pub fn view_amount(from: f32, to_grid: bool, p: f32) -> f32 {
+    let to = if to_grid { 1.0 } else { 0.0 };
+    from + (to - from) * p
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reversed_view_change_starts_from_where_it_stood() {
+        // Down, then Up a third of the way in: the grid was 0.3 in, and goes out from 0.3, not from fully in
+        assert_eq!(view_amount(0.3, false, 0.0), 0.3);
+        assert!((view_amount(0.3, false, 0.5) - 0.15).abs() < 1e-6);
+        assert_eq!(view_amount(0.3, false, 1.0), 0.0);
+        // and back in from there
+        assert_eq!(view_amount(0.3, true, 0.0), 0.3);
+        assert_eq!(view_amount(0.3, true, 1.0), 1.0);
+        // from rest it is the plain 0-to-1 and 1-to-0
+        assert_eq!(view_amount(0.0, true, 0.25), 0.25);
+        assert_eq!(view_amount(1.0, false, 0.25), 0.75);
+    }
 
     #[test]
     fn the_soft_spring_overshoots_a_little_and_rests_within_half_a_second() {

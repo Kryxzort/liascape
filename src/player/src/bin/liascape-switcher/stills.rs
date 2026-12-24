@@ -132,6 +132,19 @@ impl Stills {
         self.done.len()
     }
 
+    /// Whether a still arrived less than `ms` ago (its picture is still fading in: frames must keep coming). Guard:
+    /// tests::a_still_that_just_arrived_keeps_frames_coming
+    pub fn fading(&self, now: f64, ms: f64) -> bool {
+        self.done.values().any(|s| now - s.shown_at < ms)
+    }
+
+    /// A worker's picture that was never uploaded (no GL to put it in): ask for it again at the next `want`. Guard:
+    /// tests::a_picture_that_could_not_be_uploaded_is_asked_for_again
+    pub fn forget(&mut self, item: usize) {
+        self.asked.remove(&item);
+        self.last_want.clear();
+    }
+
     /// How many stills fit the budget at the current size.
     pub fn cap(&self) -> usize {
         cap(self.size)
@@ -538,6 +551,35 @@ mod tests {
         assert_eq!(frame_width(1000), 1120);
         assert_eq!(frame_width(9000), 3840);
         assert!(covers((320, 180), 290, 163) && !covers((64, 36), 290, 163) && !covers((640, 120), 290, 163));
+    }
+
+    fn still(shown_at: f64) -> Still {
+        let id = glow::NativeTexture(std::num::NonZeroU32::new(1).unwrap());
+        Still { tex: Texture { id, w: 16, h: 9 }, shown_at, used: 0 }
+    }
+
+    #[test]
+    fn a_still_that_just_arrived_keeps_frames_coming() {
+        let (tx, _rx) = calloop::channel::channel();
+        let mut s = Stills::new(tx);
+        assert!(!s.fading(1000.0, 180.0), "nothing arrived");
+        s.done.insert(3, still(1000.0));
+        s.done.insert(4, still(100.0));
+        assert!(s.fading(1100.0, 180.0), "arrived 100 ms ago, fades over 180");
+        assert!(!s.fading(1180.0, 180.0), "faded in");
+        s.done.remove(&3);
+        assert!(!s.fading(1100.0, 180.0), "the old one is long in");
+    }
+
+    #[test]
+    fn a_picture_that_could_not_be_uploaded_is_asked_for_again() {
+        let (tx, _rx) = calloop::channel::channel();
+        let mut s = Stills::new(tx);
+        s.asked.insert(7);
+        s.last_want = vec![7, 8];
+        s.forget(7);
+        assert!(!s.asked.contains(&7));
+        assert!(s.last_want.is_empty(), "the next want() sends its list again");
     }
 
     /// A PNG `w`×`h` in the temp dir.

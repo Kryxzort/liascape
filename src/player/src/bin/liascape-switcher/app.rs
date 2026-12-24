@@ -28,7 +28,7 @@ use smithay_client_toolkit as sctk;
 
 use crate::anim::{self, Spring, ease_out, progress, spring_soft_at};
 use crate::data::{self, Listing, Look};
-use crate::layout::{Geo, REACH, Rect, topmost};
+use crate::layout::{Geo, REACH, Rect, hit_drawn};
 use crate::model::{Model, Step, Tab, View};
 use crate::render::{Card, Renderer, Texture, delete_texture, hex, pm, texture, texture_of};
 use crate::stills::Stills;
@@ -90,7 +90,7 @@ pub enum Capture {
 
 /// One rasterized line, cached until its text, size or weight changes.
 struct LabelTex {
-    key: (String, u32, Weight, u32, u32),
+    key: LabelKey,
     tex: Texture,
     h: f32,
     pad: f32,
@@ -169,6 +169,8 @@ pub struct App {
     swap_from: Option<(Vec<usize>, f32, usize)>,
     /// When the strip and the grid last traded places (ms).
     view_at: Option<f64>,
+    /// How far the grid had come in (0-1) when they last traded places: a change reversed mid-way goes on from there.
+    view_from: f32,
     /// The grid's scroll, in rows (glides with motion on).
     grid_y: Spring,
     /// The tabs' underline: 0 under the playlist's tab, 1 under the Library's.
@@ -283,6 +285,7 @@ impl App {
             stepped_at: f64::NEG_INFINITY,
             swap_from: None,
             view_at: None,
+            view_from: 0.0,
             grid_y: Spring::soft(0.0),
             tab_x: Spring::soft(0.0),
             ring_c: Spring::soft(0.0),
@@ -351,8 +354,12 @@ impl App {
             }
             Msg::ReduceMotion(r) => self.reduce_motion = Some(r),
             Msg::Still { item, size, px } => {
-                if let Some(win) = &self.win {
-                    let _ = win.make_current(&self.gfx);
+                // no GL to upload into: the picture is asked for again once a frame can draw
+                if let Some(win) = &self.win
+                    && win.make_current(&self.gfx).is_err()
+                {
+                    self.stills.forget(item);
+                    return;
                 }
                 let now = self.now();
                 if !self.stills.arrived(&self.gfx.gl, item, size, &px, now) {
@@ -525,6 +532,7 @@ impl App {
                 .is_some_and(|t| now - t < anim::VIEW_MS + 6.0 * anim::STAGGER_MS + 300.0)
             || self.swap_at.is_some_and(|t| now - t < anim::SWAP_MS.max(anim::FADE_MS))
             || self.more_tiles
+            || self.stills.fading(now, fade)
             || matches!(&self.capture, Capture::Done { at, .. } if now - at < fade)
             || matches!(&self.wall, Wall::Done { at, .. } if now - at < fade)
             || self
@@ -537,13 +545,18 @@ impl App {
     /// `VIEW_MS` with motion on, a linear `FADE_MS` cross-fade off).
     fn grid_amount(&self, now: f64) -> f32 {
         let Some(m) = &self.model else { return 0.0 };
+        self.amount_in(m.view, now)
+    }
+
+    /// [`Self::grid_amount`] as it runs towards `view`.
+    fn amount_in(&self, view: View, now: f64) -> f32 {
         let motion = self.motion();
         let p = self
             .view_at
             .map(|t| progress(now, t, if motion { anim::VIEW_MS } else { anim::FADE_MS }))
             .unwrap_or(1.0);
         let p = (if motion { ease_out(p) } else { p }) as f32;
-        if m.view == View::Grid { p } else { 1.0 - p }
+        anim::view_amount(self.view_from, view == View::Grid, p)
     }
 
     // ------------------------------------------------------------------ input
@@ -651,13 +664,19 @@ impl App {
     /// After a key or a click: the strip and the grid trade places when the view changed, else the cards glide or
     /// swap ([`Self::after_model_change`]); a new view, tab or playlist is traced (`view`).
     fn after_change(&mut self, place: (View, Tab, usize), before: (Vec<usize>, usize, String)) {
-        self.drawn.clear();
         let Some((view, tab, pl, sel)) = self.model.as_ref().map(|m| (m.view, m.tab, m.pl, m.sel)) else {
             return;
         };
         let tab_at = if tab == Tab::Library { 1.0 } else { 0.0 };
+        if self.model.as_ref().is_some_and(|m| m.unchanged(place, &before)) {
+            // a key that did nothing leaves the drawn rects a click hits as they are: no frame follows to redraw them
+            return;
+        }
+        self.drawn.clear();
         if view != place.0 {
             let now = self.now();
+            // from where the grid stands now, as the old view was running: a reversed change never restarts at full
+            self.view_from = self.amount_in(place.0, now);
             self.view_at = Some(now);
             self.swap_at = None;
             self.swap_from = None;
@@ -834,11 +853,12 @@ impl App {
         let m = self.model.as_ref()?;
         let s = self.scale.max(1) as f64;
         let (px, py) = ((x * s) as f32, (y * s) as f32);
-        // where a card is drawn first (lifted, grown), else its slot
-        topmost(&self.drawn, m.view, px, py).filter(|&i| i < m.shown.len()).or_else(|| match m.view {
+        // where a card is drawn (lifted, grown); its slot only before a frame drew this view
+        hit_drawn(&self.drawn, m.view, px, py, || match m.view {
             View::Strip => self.geo().hit(self.pos.x as f32, m.shown.len(), px, py),
             View::Grid => self.geo().grid().hit(self.grid_y.x as f32, m.shown.len(), px, py),
         })
+        .filter(|&i| i < m.shown.len())
     }
 
     /// A left click: the centre card (the grid's picked one) plays, another comes to the centre (is picked), the search
@@ -853,8 +873,7 @@ impl App {
             return self.close();
         };
         let g = self.geo();
-        let search = if view == View::Grid { g.grid_search() } else { g.search() };
-        if search.contains(px, py) {
+        if search_hit(g, self.grid_amount(self.now()), self.motion(), px, py) {
             return;
         }
         if view == View::Grid
@@ -920,14 +939,8 @@ impl App {
     ) -> Option<&'a LabelTex> {
         let fonts = fonts.as_mut()?;
         let slot = slot.into();
-        let key = (
-            text.to_string(),
-            (px * 100.0) as u32,
-            weight,
-            max_w as u32,
-            (shadow * 100.0) as u32,
-        );
-        if labels.get(&slot).is_none_or(|l| l.key != key) {
+        let key = label_key(text, px, weight, max_w, shadow);
+        if label_stale(labels.get(&slot).map(|l| &l.key), &key) {
             LABELS_MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             if let Some(old) = labels.remove(&slot) {
                 delete_texture(gl, old.tex);
@@ -1713,6 +1726,55 @@ fn search_place(g: Geo, grid_in: f32, motion: bool, vis: f32) -> (Rect, f32) {
     }
 }
 
+/// Whether (`px`, `py`) is on the search box where it is drawn now (`search_place`, `grid_in` of the way to the grid),
+/// not at either end's place: with motion off, only while it shows more than half. Guard:
+/// tests::the_search_box_is_hit_where_it_is_drawn
+fn search_hit(g: Geo, grid_in: f32, motion: bool, px: f32, py: f32) -> bool {
+    let (r, shown) = search_place(g, grid_in, motion, 1.0);
+    shown > 0.5 && r.contains(px, py)
+}
+
+/// What decides a title's picture: its text, size, weight, width limit and shadow (`LabelTex::key`).
+type LabelKey = (String, u32, Weight, u32, u32);
+
+fn label_key(text: &str, px: f32, weight: Weight, max_w: f32, shadow: f32) -> LabelKey {
+    (text.to_string(), (px * 100.0) as u32, weight, max_w as u32, (shadow * 100.0) as u32)
+}
+
+/// Whether a label needs rasterizing: none yet, or one made for another text, size or limit. Guard:
+/// tests::a_title_made_again_counts_against_the_frames_budget
+fn label_stale(have: Option<&LabelKey>, want: &LabelKey) -> bool {
+    have != Some(want)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum TitleStep {
+    /// Already made: draw it.
+    Have,
+    /// Make it this frame (one of the frame's few).
+    Make,
+    /// Over the frame's budget: the next frame makes it.
+    Wait,
+    /// No fonts (not loaded, or failed): nothing to make, nothing to come back for.
+    Skip,
+}
+
+/// What to do with a grid card's title this frame, `left` of the frame's new titles still allowed. Guard:
+/// tests::a_title_made_again_counts_against_the_frames_budget
+fn title_step(left: &mut usize, stale: bool, has_fonts: bool) -> TitleStep {
+    if !stale {
+        return TitleStep::Have;
+    }
+    if !has_fonts {
+        return TitleStep::Skip;
+    }
+    if *left == 0 {
+        return TitleStep::Wait;
+    }
+    *left -= 1;
+    TitleStep::Make
+}
+
 /// The empty search box's words: what typing searches there.
 fn search_hint(m: &Model) -> String {
     if m.view == View::Grid && m.tab == Tab::Playlist {
@@ -1801,6 +1863,47 @@ mod motion_tests {
         assert_eq!(card_rise(0.5, 1.0, 2.0, live), 48.0);
         // with motion on, the close displaces by up to 18 px (scaled)
         assert_eq!(card_rise(1.0, 0.0, 2.0, true), 36.0);
+    }
+
+    #[test]
+    fn the_search_box_is_hit_where_it_is_drawn() {
+        let g = Geo { w: 1920.0, h: 1080.0, s: 1.0 };
+        let mid = |r: Rect| (r.x + r.w * 0.5, r.y + r.h * 0.5);
+        // motion on, a third of the way: the box glides between its two places and is hit where it is
+        let (r, _) = search_place(g, 0.3, true, 1.0);
+        let (x, y) = mid(r);
+        assert!(search_hit(g, 0.3, true, x, y));
+        let (gx, gy) = mid(g.grid_search());
+        assert!(!search_hit(g, 0.3, true, gx, gy), "not at the grid's place yet");
+        let (sx, sy) = mid(g.search());
+        assert!(!search_hit(g, 0.3, true, sx, sy), "nor at the strip's");
+        // at rest
+        assert!(search_hit(g, 1.0, true, gx, gy) && search_hit(g, 0.0, true, sx, sy));
+        // motion off: it fades out at one place and in at the other, hit only while it shows more than half
+        assert!(search_hit(g, 0.1, false, sx, sy), "fading out, 80 % shown");
+        assert!(!search_hit(g, 0.3, false, sx, sy), "fading out, 40 % shown");
+        assert!(!search_hit(g, 0.7, false, gx, gy), "fading in, 40 % shown");
+        assert!(search_hit(g, 0.9, false, gx, gy));
+    }
+
+    #[test]
+    fn a_title_made_again_counts_against_the_frames_budget() {
+        let k = |w: f32| label_key("Title", 13.0, Weight::Medium, w, 3.0);
+        assert!(label_stale(None, &k(200.0)), "none made yet");
+        assert!(!label_stale(Some(&k(200.0)), &k(200.0)));
+        assert!(label_stale(Some(&k(200.0)), &k(240.0)), "a new width limit makes it again");
+        assert!(label_stale(Some(&label_key("Other", 13.0, Weight::Medium, 200.0, 3.0)), &k(200.0)));
+        let mut left = 1;
+        assert_eq!(title_step(&mut left, false, true), TitleStep::Have);
+        assert_eq!(title_step(&mut left, true, true), TitleStep::Make);
+        assert_eq!(left, 0);
+        assert_eq!(title_step(&mut left, true, true), TitleStep::Wait, "over the budget: next frame");
+        assert_eq!(title_step(&mut left, false, true), TitleStep::Have, "a made one is free");
+        // no fonts: nothing will ever be made, so no frame is asked for
+        assert_eq!(title_step(&mut left, true, false), TitleStep::Skip);
+        let mut left = 6;
+        assert_eq!(title_step(&mut left, true, false), TitleStep::Skip);
+        assert_eq!(left, 6, "a skipped title takes none of the budget");
     }
 
     #[test]
