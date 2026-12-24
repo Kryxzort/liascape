@@ -19,9 +19,9 @@ public static class FolderImportOps
     private static readonly SemaphoreSlim _gate = new(1, 1);
     private static int _queued, _done;
 
-    public sealed record ScanReq(List<string>? Paths);
-    public sealed record ImportFoundReq(List<string>? Paths, bool Copy, string? Watch, List<string>? Skip, List<string>? Roots);
-    public sealed record WatchedReq(string? Path, bool? Copy, bool Remove = false);
+    [ApiShape] public sealed record ScanReq(List<string>? Paths);
+    [ApiShape] public sealed record ImportFoundReq(List<string>? Paths, bool Copy, string? Watch, List<string>? Skip, List<string>? Roots);
+    [ApiShape] public sealed record WatchedReq(string? Path, bool? Copy, bool Remove = false);
 
     public static string? Norm(string? p)
     {
@@ -30,11 +30,17 @@ public static class FolderImportOps
     }
 
     // POST /library/scan {paths}: what each path holds (a folder scanned, a file identified), every item once.
-    public static object Scan(List<string> paths)
+    // the camelCase names are the wire's
+    [ApiShape] public sealed record ScanAnswer(List<string> roots, List<string> folders, List<FoundAnswer> items, List<string> unreadable,
+        int unsupported, int duplicates, bool truncated, bool scenesOff, bool autoImport, List<string> watched, bool copy);
+    public sealed record FoundAnswer(string path, string kind, string title, bool folder, string? workshopId, bool inLibrary,
+        bool subscription, bool preset, string? baseWorkshopId, string dir);
+
+    public static ScanAnswer Scan(List<string> paths)
     {
         var known = FolderScanner.Known.Load();
         var s = SettingsService.Load();
-        var items = new List<object>();
+        var items = new List<FoundAnswer>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var unreadable = new List<string>();
         int unsupported = 0, duplicates = 0; bool truncated = false;
@@ -50,14 +56,14 @@ public static class FolderImportOps
             {
                 if (!seen.Add(f.Path)) continue;
                 var rel = Path.GetRelativePath(baseDir, Path.GetDirectoryName(f.Path) ?? baseDir);
-                items.Add(new { path = f.Path, kind = f.Kind, title = f.Title, folder = f.Folder, workshopId = f.WorkshopId,
-                    inLibrary = f.InLibrary, subscription = f.Subscription, preset = f.Preset, baseWorkshopId = f.BaseId, dir = rel == "." ? "" : rel });
+                items.Add(new FoundAnswer(f.Path, f.Kind, f.Title, f.Folder, f.WorkshopId, f.InLibrary, f.Subscription, f.Preset, f.BaseId,
+                    rel == "." ? "" : rel));
             }
         }
         // a folder already watched: the dialog offers no second watch of it
         var watched = s.WatchedFolders.Select(w => Norm(w.Path)).ToHashSet();
-        return new { roots, folders = roots.Where(Directory.Exists).ToList(), items, unreadable, unsupported, duplicates, truncated, scenesOff = !s.AllowScenes,
-            autoImport = s.AutoAddWeWallpapersToLibrary, watched = roots.Where(watched.Contains).ToList(), copy = s.CopyFilesInsteadOfSymlinking };
+        return new ScanAnswer(roots, roots.Where(Directory.Exists).ToList(), items, unreadable, unsupported, duplicates, truncated, !s.AllowScenes,
+            s.AutoAddWeWallpapersToLibrary, roots.Where(watched.Contains).ToList(), s.CopyFilesInsteadOfSymlinking);
     }
 
     // POST /library/import-found {paths, copy, watch?, skip?, roots?}: imports the ticked paths in the background (each

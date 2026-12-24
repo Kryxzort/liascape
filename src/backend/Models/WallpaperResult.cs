@@ -4,7 +4,7 @@ namespace Liascape.Models;
 
 // One card on Browse as /browse returns it. The page posts it back as it got it to /detail and /download, so every field
 // rides along untouched.
-public sealed class WallpaperResult : WallpaperFacts
+[Liascape.Web.ApiShape] public sealed class WallpaperResult : WallpaperFacts
 {
     // the card's still: a site's picture (the page loads it through /img) or a local file; "" = none
     public required string ThumbnailUrl { get; init; }

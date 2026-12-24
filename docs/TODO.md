@@ -466,9 +466,15 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       suite watches for it; investigate the next sighting from that run's log (what else ran, which frame was held).
 
 ## Backend structure
-- [ ] One source of truth for the UI's `api/client.ts` against the backend's web API, as the player's command API has
-      (`src/player/src/api/schema.rs`): the shapes built from the structs where they are made, so a rename on one side
-      fails a check.
+- [ ] The rest of the web API under the UI's compile-time check (`scripts/test-backend-api-shapes.sh`: `[ApiShape]` C#
+      types → `app/ui/src/api/backend.gen.ts` → `backend.check.ts` / `satisfies` in `client.ts`). Covered: the library,
+      playlists, `/current`, settings' own answers (themes, health, autostart, monitors), Browse's results and every
+      request record. Still anonymous objects the check can't see: the Steam and Workshop answers (`/steam/status`,
+      `/workshop/*`, `/steam-todo`, subscribe / unsubscribe / delete-from-source, `/steam/app-presence`), `/player-engine`,
+      `/cache/size` and `/cache/clear`, `/library/redownload`, the trash / import-link / download extras, the small
+      `{queued}` / `{cleared}` / `{added}` / `{features}` / `{ops}` wrappers; the store's `settings` (a
+      `Record<string, unknown>`: its keys against the generated `AppSettings`); and the WS events' payloads (only their
+      names are checked).
 - [ ] The adapter-vs-schema check (`scripts/check-player-api-schema.py`) resolves a field to the shape that produces it:
       a read of `p` from `state.programs[]` is checked against `ProgramStatus` (a rename of `path` there is missed while
       another shape still has a `path`), and a compared string (`Str(p, "phase") is "scheduled"`) against that shape's

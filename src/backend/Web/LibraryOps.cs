@@ -27,8 +27,11 @@ public static class LibraryOps
     private static DateTime _sentAt;
     private static bool _trailing;
 
-    public static object Snapshot() { lock (_lock) return Shape(); }
-    private static object Shape() => new { ops = _ops.Select(o => new { id = o.Id, phase = o.Phase, done = o.Done, total = o.Total }).ToList() };
+    public static OpsAnswer Snapshot() { lock (_lock) return Shape(); }
+    private static OpsAnswer Shape() => new(_ops.Select(o => new OpAnswer(o.Id, o.Phase, o.Done, o.Total)).ToList());
+    // GET /library/ops and WS `library-ops`
+    [ApiShape] public sealed record OpsAnswer(List<OpAnswer> ops);
+    public sealed record OpAnswer(string id, string phase, int done, int total);
 
     public static void Set(string id, string phase, int done, int total)
     {

@@ -46,7 +46,7 @@ public class PlaylistSettings
     }
 }
 
-public class CustomPlaylist
+[Liascape.Web.ApiShape] public class CustomPlaylist
 {
     public List<string> VideoPaths { get; set; } = [];
     public PlaylistSettings Settings { get; set; } = new();

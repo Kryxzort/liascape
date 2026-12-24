@@ -39,6 +39,7 @@ paths:
 - Check after a security change: a private backend + curl — no token → 401, wrong `Host` → 403, foreign `Origin` → 403, `/media` outside → 403, `/img` to 127.0.0.1 / 192.168.x / 169.254.169.254 / `[::1]` → 403; on the media port an API route → 404, and on the API the media origin as `Origin` → 403.
 
 ## Endpoint conventions
+- A body the UI reads or sends is a named type marked `[ApiShape]` (`src/backend/Web/ApiShapes.cs`), never an anonymous object: `liascape-backend api-shapes` writes those types (and the ones their fields name) to `app/ui/src/api/backend.gen.ts`, which the UI compiles against. After changing one, `bash scripts/test-backend-api-shapes.sh --write` and fix what the UI build names. The rest still anonymous: `docs/TODO.md` § Backend structure. Guard: `scripts/test-backend-api-shapes.sh`.
 - Keep endpoints thin: logic goes in `AppOps` / `SteamOps` / helpers, not lambdas.
 - A throwing endpoint still answers: the middleware after the guard logs `error: <METHOD> <path>: …` and returns JSON `{error}` 500 (`SteamCooldownException` → 429), keeping the CORS header. Drop an aborted request quietly.
 - `SettingsService.Load()` per request; never cache settings (the CLI writes the file too).

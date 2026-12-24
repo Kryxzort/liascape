@@ -19,7 +19,7 @@ public static class FeatureHealth
 {
     // `inUse` = the user has the feature switched on / selected now (Report: InUse) — the UI's summary lists only what
     // breaks something in use; the row icons show regardless (so a toggle warns before it's turned on)
-    public sealed record Feature(string id, string label, bool? ok, string? reason, string[] affects, bool inUse = true);
+    [Liascape.Web.ApiShape] public sealed record Feature(string id, string label, bool? ok, string? reason, string[] affects, bool inUse = true);
 
     // What one report is built from — gathered by Report(), a table in the self-test.
     public sealed record Inputs(

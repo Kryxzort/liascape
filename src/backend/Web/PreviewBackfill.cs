@@ -66,7 +66,7 @@ public static class PreviewBackfill
     private static string? _held;
 
     // ---- the page: what is on screen, the sidebar's item, the Library's order, a card's box (POST /previews/seen) ----------
-    public sealed record SeenBody(List<string>? Visible, string? Side, List<string>? Order, SeenBox? Box);
+    [ApiShape] public sealed record SeenBody(List<string>? Visible, string? Side, List<string>? Order, SeenBox? Box);
     public sealed record SeenBox(int W, int H);
     public static void Seen(SeenBody b)
     {

@@ -1,6 +1,6 @@
 namespace Liascape.Models;
 
-public record AppTheme(
+[Liascape.Web.ApiShape] public record AppTheme(
     string Name,
     string BgBase, string BgMantle, string BgCrust,
     string Surface0, string Surface1, string Surface2,

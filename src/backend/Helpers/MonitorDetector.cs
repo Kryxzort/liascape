@@ -12,7 +12,7 @@ namespace Liascape.Helpers;
 
 // A detected output: its name, current refresh rate, and whether it's the primary (main) display.
 // X/Y are the layout origin (used server-side to pick the primary); not part of the /monitors contract.
-public record MonitorInfo(string Name, int RefreshHz, bool Primary)
+[Liascape.Web.ApiShape] public record MonitorInfo(string Name, int RefreshHz, bool Primary)
 {
     [JsonIgnore] public int X { get; init; }
     [JsonIgnore] public int Y { get; init; }

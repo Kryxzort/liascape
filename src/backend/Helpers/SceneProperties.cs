@@ -435,25 +435,25 @@ public static class SceneProperties
 
     // ---- the payload of GET /library/scene-props ----------------------------------------------------
 
-    public static object Describe(string sceneDir, IReadOnlyDictionary<string, JsonElement>? overrides)
+    // a property's row; the camelCase names are the wire's (the self-test serializes it with the default options too)
+    public sealed record PropRow(string name, string type, string label, double order, string? condition, bool visible, bool editable,
+        string? unsupported, JsonNode? @default, JsonNode? value, bool overridden, double? min, double? max, double? step, bool fraction,
+        int? precision, List<SceneComboOption>? options, FileRow? file, string[]? accepts);
+    public sealed record FileRow(string? path, string name, string kind, bool missing, string? version);
+
+    public static List<PropRow> Describe(string sceneDir, IReadOnlyDictionary<string, JsonElement>? overrides)
     {
         var props = ForItem(sceneDir);
         var eff = Effective(props, overrides);
         return props.Select(p =>
         {
             bool overridden = p.Editable && overrides != null && overrides.ContainsKey(p.Name);
-            return new
-            {
-                name = p.Name, type = p.Type, label = p.Label, order = p.Order, condition = p.Condition,
-                visible = Visible(p.Condition, eff), editable = p.Editable, unsupported = p.Unsupported,
-                @default = p.Default, value = p.Editable ? eff[p.Name] : null, overridden,
-                min = p.Min, max = p.Max, step = p.Step, fraction = p.Fraction, precision = p.Precision,
-                options = p.Options,
-                file = p.Type == "scenetexture" ? TextureFile(Str(eff[p.Name])) : null,
-                accepts = p.Type == "scenetexture"
+            return new PropRow(p.Name, p.Type, p.Label, p.Order, p.Condition, Visible(p.Condition, eff), p.Editable, p.Unsupported,
+                p.Default, p.Editable ? eff[p.Name] : null, overridden, p.Min, p.Max, p.Step, p.Fraction, p.Precision, p.Options,
+                p.Type == "scenetexture" ? TextureFile(Str(eff[p.Name])) : null,
+                p.Type == "scenetexture"
                     ? (p.TakesVideo ? SceneFiles.PictureExtensions.Concat(SceneFiles.VideoExtensions) : SceneFiles.PictureExtensions).ToArray()
-                    : null,
-            };
+                    : null);
         }).ToList();
     }
 
@@ -461,11 +461,11 @@ public static class SceneProperties
     // it's there, and its `version` stamp, LibraryService.FilesVersionOf, which the preview's URL carries so a file replaced at
     // the same path, as a Workshop update does, shows its new picture) for the preview, a texture of the scene's own (no file
     // to show), or nothing ("": the slot's own texture). Guard: --probe probe-sidebar.js lib:sceneFile:replaced
-    private static object? TextureFile(string? v) => v switch
+    private static FileRow? TextureFile(string? v) => v switch
     {
         null or "" => null,
-        ['/', ..] => new { path = (string?)v, name = Path.GetFileName(v), kind = SceneFiles.IsVideo(v) ? "video" : "picture", missing = !File.Exists(v), version = (string?)LibraryService.FilesVersionOf(v) },
-        _ => new { path = (string?)null, name = v, kind = "scene", missing = false, version = (string?)null },
+        ['/', ..] => new FileRow(v, Path.GetFileName(v), SceneFiles.IsVideo(v) ? "video" : "picture", !File.Exists(v), LibraryService.FilesVersionOf(v)),
+        _ => new FileRow(null, v, "scene", false, null),
     };
 
     // ---- conditions ---------------------------------------------------------------------------------

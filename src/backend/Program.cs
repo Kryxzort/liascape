@@ -64,6 +64,10 @@ sealed class Program
             case "scraper-selftest":
                 Environment.Exit(Liascape.Scrapers.ScraperSelfTest.Run(args.Skip(1).ToArray()));
                 return;
+            // hidden: the web API's JSON shapes as TypeScript (Web/ApiShapes.cs), for app/ui/src/api/backend.gen.ts
+            case "api-shapes":
+                Console.Write(Liascape.Web.ApiShapes.Generate());
+                return;
             // hidden: what "Start with your desktop" sees here (Helpers/Autostart.cs Check, read-only), as JSON: the
             // detection cases of scripts/test-autostart.sh
             case "autostart-check":

@@ -169,11 +169,9 @@ public static class AppOps
     // GET /library/scene-props: the scene's properties in display order, each with its effective value, default,
     // whether it's overridden and visible (its `condition` over the effective values). A change reaches the playing
     // scene at once. Guard: scripts/test-liascape-player-adapter.sh § Phase 2 ("GET /library/scene-props")
-    public static object SceneProps(string path)
-    {
-        object props = IsSceneItem(path) ? SceneProperties.Describe(path, LibraryService.ReadSceneProps(path)) : Array.Empty<object>();
-        return new { path, props };
-    }
+    public static ScenePropsAnswer SceneProps(string path) =>
+        new(path, IsSceneItem(path) ? SceneProperties.Describe(path, LibraryService.ReadSceneProps(path)) : []);
+    [ApiShape] public sealed record ScenePropsAnswer(string path, List<SceneProperties.PropRow> props);
 
     // POST /library/scene-props: save (field-level, the index lock), then live. Returns an error or null.
     public static string? SetSceneProp(ServerHost.ScenePropReq r)

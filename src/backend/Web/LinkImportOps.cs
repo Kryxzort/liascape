@@ -31,7 +31,7 @@ public static class LinkImportOps
     // that source id (or Workshop id) is there. A Workshop download is never refused up front: its fallback order ends on the
     // item's Steam page (WorkshopDownloader.Blocked), and the dialog says which way it goes (components/subscribeMode.ts
     // downloadHint)
-    public sealed record Resolved(string Kind, string Id, string Title, string Source, string? Media, bool InLibrary);
+    [ApiShape] public sealed record Resolved(string Kind, string Id, string Title, string Source, string? Media, bool InLibrary);
 
     private sealed record Plan(Resolved Shown, LinkImport.Target Target, int SourceIndex, WallpaperResult? Result);
 

@@ -5,7 +5,7 @@ using System.Text.Json.Serialization;
 
 namespace Liascape.Models;
 
-public class AppSettings
+[Liascape.Web.ApiShape] public class AppSettings
 {
     public bool NoAudio { get; set; } = false;
     public bool DisableCache { get; set; } = false;

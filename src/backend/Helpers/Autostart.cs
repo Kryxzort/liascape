@@ -24,7 +24,7 @@ public static class Autostart
     // where) | wontRun (Hyprland / Sway with nothing that runs them: put `line` in its config) | unknown.
     // via: what runs them (desktop | uwsm | systemd | dex). entry: none | ours | foreign (a liascape.desktop that isn't
     // ours). exec: the entry's Exec value; null with `missing` saying why when no command resolves.
-    public sealed record Status(
+    [Liascape.Web.ApiShape] public sealed record Status(
         bool enabled, string state, string reason, string? via, string? compositor, string line, string? configFile,
         string entry, string entryPath, string? exec, string? missing, string? error = null);
 

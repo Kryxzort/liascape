@@ -1,3 +1,5 @@
+import type * as B from "./backend.gen";
+
 // API: typed client for the C# serve backend. The Electron shell launches the window with
 // ?api=<port> (read from ~/.config/liascape/serve.port); browser dev: append ?api=PORT.
 const params = new URLSearchParams(location.search);
@@ -59,7 +61,7 @@ export const clipFile = (path: string, v: string) => withToken(`${MEDIA}/clip?pa
 // or came back (idle false)
 export const clipShrink = (idle: boolean, items: { path: string; w: number; h: number; q: ClipQuality }[]) =>
   fetch(`${API}/clip/shrink`, { method: "POST", headers: authHeaders({ "Content-Type": "application/json", "X-Liascape-Client": CLIENT_ID }),
-    body: JSON.stringify({ idle, items }) }).catch(() => undefined);
+    body: JSON.stringify({ idle, items } satisfies B.ServerHostClipShrinkBody) }).catch(() => undefined);
 // API: POST /previews/seen — the previews made ahead of their cards (the backend's Web/PreviewBackfill.cs) go in this order:
 // `side` (the sidebar's item), the `visible` cards, then `order` (the Library's own; sent only when it changed). `box`: a
 // card's box in device px, which sizes the clips made for cards off screen.
@@ -70,7 +72,7 @@ export const previewsSeen = (body: PreviewsSeen) =>
 // API: POST /clip/sweep-hold — a held quality change waits (ClipStore.HoldSweep); the hold is a lease the caller renews
 export const clipSweepHold = (hold: boolean) =>
   fetch(`${API}/clip/sweep-hold`, { method: "POST", headers: authHeaders({ "Content-Type": "application/json", "X-Liascape-Client": CLIENT_ID }),
-    body: JSON.stringify({ hold }) }).catch(() => undefined);
+    body: JSON.stringify({ hold } satisfies B.ServerHostClipHoldBody) }).catch(() => undefined);
 // animated preview: serve remote gifs from a disk cache (/anim, range/length → loops cleanly, like
 // local /media) instead of the live /img proxy which flashes black at the gif loop seam.
 // gif (remote OR local) → /anim, which trims the leading fade-from-black + serves seekable so it loops
@@ -317,7 +319,7 @@ export interface PlaylistSettings {
 export interface TransitionUniform { name: string; type: string; default: number[] | null }
 export interface TransitionEffect {
   id: string; name: string; category: string; defaultOn: boolean;
-  author: string; license: string; uniforms: TransitionUniform[] | null;
+  uniforms: TransitionUniform[] | null;
 }
 // a scene's user property (SceneProperties.Describe): value/default in WE's encoding — bool, number,
 // colour "r g b" (0–1), combo key, text
@@ -345,8 +347,8 @@ export interface Theme {
 export const api = {
   sources: () => jget<Source[]>("/sources"),
   browse: (source: number, page: number, query?: string, filter?: WorkshopFilter, list?: { kind: string; id?: string; sort: WsListSort }) =>
-    jpost<Wallpaper[]>("/browse", { source, page, query, filter, list }),
-  detail: (source: number, result: Wallpaper) => jpost<Detail>("/detail", { source, result }),
+    jpost<Wallpaper[]>("/browse", { source, page, query, filter, list } satisfies B.ServerHostBrowseReq),
+  detail: (source: number, result: Wallpaper) => jpost<Detail>("/detail", { source, result } satisfies B.ServerHostDetailReq),
   settings: () => jget<Record<string, unknown>>("/settings"),
   monitors: () => jget<{ name: string; refreshHz: number; primary: boolean }[]>("/monitors"),
   saveSettings: (s: Record<string, unknown>) => jpost("/settings", s),
@@ -362,11 +364,11 @@ export const api = {
   // API: a folder's (or dropped files') wallpapers listed before anything lands (Web/FolderImportOps.cs Scan), then the ticked
   // ones imported in the background (`watch`: that folder from then on; `skip`: what was left unticked, which a watch never
   // imports and a preset never brings as its base; `roots`: the folders scanned, where a ticked preset's base is looked for)
-  scanImport: (paths: string[]) => jpost<ImportScan>("/library/scan", { paths }),
+  scanImport: (paths: string[]) => jpost<ImportScan>("/library/scan", { paths } satisfies B.FolderImportOpsScanReq),
   // API: an import from a link (Web/LinkImportOps.cs): what it names (400 {error} = why it can't be imported), then the
   // import — the item, {already} when the library has it, {skipped} from the Steam to-do, 400 {error} with why
-  resolveLink: (url: string, signal?: AbortSignal) => jpost<LinkTarget>("/library/link", { url }, signal),
-  importLink: (url: string) => jpost<LibraryItem & { already?: boolean; skipped?: boolean; message?: string }>("/library/import-link", { url }),
+  resolveLink: (url: string, signal?: AbortSignal) => jpost<LinkTarget>("/library/link", { url } satisfies B.ServerHostLinkReq, signal),
+  importLink: (url: string) => jpost<LibraryItem & { already?: boolean; skipped?: boolean; message?: string }>("/library/import-link", { url } satisfies B.ServerHostLinkReq),
   importFound: (body: { paths: string[]; copy: boolean; watch?: string | null; skip?: string[]; roots?: string[] }) =>
     jpost<{ queued: number }>("/library/import-found", body),
   // API: a watched folder added, its link / copy choice changed, or no longer watched (settings-changed {watchedFolders})
@@ -375,37 +377,37 @@ export const api = {
   // API: the caches Settings → Housekeeping clears (ServerHost /cache/size, /cache/clear; ids and folders: AppOps.CacheCategories).
   // A clear names its ids (an unknown one → 400); each answer says what it freed and what the cache still holds.
   cacheSize: () => jget<{ categories: CacheSize[] }>("/cache/size"),
-  clearCache: (ids: string[]) => jpost<{ categories: CacheCleared[]; freedBytes: number; count: number }>("/cache/clear", { ids }),
+  clearCache: (ids: string[]) => jpost<{ categories: CacheCleared[]; freedBytes: number; count: number }>("/cache/clear", { ids } satisfies B.ServerHostCacheClearReq),
   themes: () => jget<Theme[]>("/themes"),
   library: () => jget<LibraryItem[]>("/library"),
   libraryDelete: (item: LibraryItem) => jpost("/library/delete", item),
-  libraryVolume: (path: string, intValue: number | null) => jpost("/library/volume", { path, intValue }),
-  librarySpeed: (path: string, doubleValue: number | null) => jpost("/library/speed", { path, doubleValue }),
+  libraryVolume: (path: string, intValue: number | null) => jpost("/library/volume", { path, intValue } satisfies B.ServerHostOverrideReq),
+  librarySpeed: (path: string, doubleValue: number | null) => jpost("/library/speed", { path, doubleValue } satisfies B.ServerHostOverrideReq),
   // live drag preview — set the playing wallpaper's volume/speed NOW, no persist (see /preview)
   // API: paths = the item(s) being edited; omitted = whatever is playing; global = the Settings page's
   // global sliders (every live wallpaper without its own override for that field — override ?? global)
   preview: (body: { volume?: number; speed?: number; paths?: string[]; global?: boolean }) => jpost("/preview", body),
-  libraryWhitelist: (path: string, value: boolean) => jpost("/library/whitelist", { path, value }),
+  libraryWhitelist: (path: string, value: boolean) => jpost("/library/whitelist", { path, value } satisfies B.ServerHostWhitelistReq),
   // API: a crashed scene playable again (the backend broadcasts library-item-changed {hasCrashed: false})
-  libraryClearCrash: (path: string) => jpost<{ cleared: boolean }>("/library/clear-crash", { path }),
+  libraryClearCrash: (path: string) => jpost<{ cleared: boolean }>("/library/clear-crash", { path } satisfies B.ServerHostPathReq),
   // API: every crash mark at once (Settings → Housekeeping; AppOps.ClearAllCrashes: library-item-changed per item, as above)
   libraryClearCrashAll: () => jpost<{ cleared: number }>("/library/clear-crash-all", {}),
   // API: Web/RedownloadOps.cs — the download mode's order: done = whole again; openedInSteam = its page waits in the Steam app
-  libraryRedownload: (path: string) => jpost<{ done: boolean; openedInSteam: boolean; message: string }>("/library/redownload", { path }),
+  libraryRedownload: (path: string) => jpost<{ done: boolean; openedInSteam: boolean; message: string }>("/library/redownload", { path } satisfies B.ServerHostPathReq),
   // API: a scene's user properties (project.json general.properties) — list, set (saved per item + live),
   // reset (name: one, none: all), and the drag twin (live, nothing saved)
   sceneProps: (path: string) => jget<ScenePropsResp>(`/library/scene-props?path=${encodeURIComponent(path)}`),
-  setSceneProp: (path: string, name: string, value: unknown) => jpost<ScenePropsResp>("/library/scene-props", { path, name, value }),
-  resetSceneProp: (path: string, name?: string) => jpost<ScenePropsResp>("/library/scene-props", { path, name, reset: true }),
-  previewSceneProp: (path: string, name: string, value: unknown) => jpost("/library/scene-props/preview", { path, name, value }),
+  setSceneProp: (path: string, name: string, value: unknown) => jpost<ScenePropsResp>("/library/scene-props", { path, name, value } satisfies B.ServerHostScenePropReq),
+  resetSceneProp: (path: string, name?: string) => jpost<ScenePropsResp>("/library/scene-props", { path, name, reset: true } satisfies B.ServerHostScenePropReq),
+  previewSceneProp: (path: string, name: string, value: unknown) => jpost("/library/scene-props/preview", { path, name, value } satisfies B.ServerHostScenePropReq),
   librarySync: () => jpost<{ added: string[] }>("/library/sync"),
   // API: the offline scene loudness estimate (a background queue, one nice'd child at a time): queue every scene (or
   // `paths`) — `force` recalculates what's already estimated for its current configuration —, cancel, status
-  sceneLoudnessEstimate: (force: boolean, paths?: string[]) => jpost<{ queued: number }>("/library/scene-loudness/estimate", { force, paths }),
+  sceneLoudnessEstimate: (force: boolean, paths?: string[]) => jpost<{ queued: number }>("/library/scene-loudness/estimate", { force, paths } satisfies B.ServerHostSceneLoudnessReq),
   sceneLoudnessCancel: () => jpost<{ cancelled: boolean }>("/library/scene-loudness/cancel"),
   sceneLoudnessStatus: () => jget<SceneLoudnessStatus>("/library/scene-loudness/status"),
   // API: `failed` = the items that stayed in the library (their saved entry in the trash could not be written: a full disk)
-  trash: (items: LibraryItem[]) => jpost<{ batch: string; failed?: { videoPath: string; title: string }[] }>("/library/trash", { items }),
+  trash: (items: LibraryItem[]) => jpost<{ batch: string; failed?: { videoPath: string; title: string }[] }>("/library/trash", { items } satisfies B.ServerHostTrashReq),
   // API: ok false + `message` = too late (a Delete from source's unsubscribe is reaching Steam right now): nothing changed and
   // the batch stays, so Undo again once it's done brings it back and subscribes it again (AppOps.Undo)
   // `kind` "hide": the Undo showed a Hide's cards again (nothing came back into the library)
@@ -414,15 +416,15 @@ export const api = {
   // API: the cards hidden from a grid (Helpers/HiddenItems.cs): `hide` goes on the Undo stack, `unhide` doesn't; both answer
   // the whole state (WS `hidden-changed` carries it too)
   hidden: () => jget<HiddenState>("/hidden"),
-  hide: (scope: HiddenScope, hide: HideEntry[]) => jpost<HiddenState>("/hidden", { scope, hide }),
-  unhide: (scope: HiddenScope, keys: string[]) => jpost<HiddenState>("/hidden", { scope, unhide: keys }),
+  hide: (scope: HiddenScope, hide: HideEntry[]) => jpost<HiddenState>("/hidden", { scope, hide } satisfies B.ServerHostHiddenReq),
+  unhide: (scope: HiddenScope, keys: string[]) => jpost<HiddenState>("/hidden", { scope, unhide: keys } satisfies B.ServerHostHiddenReq),
   libraryOps: () => jget<{ ops: LibraryOp[] }>("/library/ops").then((r) => r.ops),
   // API: `oneOff` = a Workshop item's "Download without subscribing" (a one-off copy, never a subscription; the backend's
   // WorkshopDownloader.AcquireOneOffAsync)
   download: (source: number, result: Wallpaper, apply: boolean, signal?: AbortSignal, oneOff = false) =>
     // `skipped`: the user skipped / stopped it in the Steam to-do — not a failure. `notApplied`: downloaded, but a preset
     // that still can't play (its base scene didn't come): the reason, nothing applied
-    jpost<LibraryItem & { error?: string; skipped?: boolean; message?: string; notApplied?: string }>("/download", { source, result, apply, oneOff }, signal),
+    jpost<LibraryItem & { error?: string; skipped?: boolean; message?: string; notApplied?: string }>("/download", { source, result, apply, oneOff } satisfies B.ServerHostDownloadReq, signal),
   transitions: () => jget<TransitionEffect[]>("/transitions"),
   // cache-bust frag/vert: the GLSL is regenerated during dev, and a stale Electron HTTP-cache
   // entry would replay an old (possibly broken) shader. Tiny text, fetched once per picker open.
@@ -432,12 +434,12 @@ export const api = {
   playlistState: () => jget<CustomPlaylist | null>("/playlist/state"),
   savePlaylistState: (p: CustomPlaylist) => jpost("/playlist/state", p),
   playlistNames: () => jget<string[]>("/playlist/names"),
-  savePlaylist: (name: string, playlist: CustomPlaylist) => jpost("/playlist/save", { name, playlist }),
-  loadPlaylist: (name: string) => jpost<CustomPlaylist | null>("/playlist/load", { name }),
+  savePlaylist: (name: string, playlist: CustomPlaylist) => jpost("/playlist/save", { name, playlist } satisfies B.ServerHostSavePlaylistReq),
+  loadPlaylist: (name: string) => jpost<CustomPlaylist | null>("/playlist/load", { name } satisfies B.ServerHostNameReq),
   playPlaylist: (paths: string[], settings: PlaylistSettings) =>
-    jpost<{ message: string }>("/playlist/play", { paths, settings }),
+    jpost<{ message: string }>("/playlist/play", { paths, settings } satisfies B.ServerHostPlayReq),
   playFrom: (paths: string[], startIndex: number, settings: PlaylistSettings) =>
-    jpost<{ message: string }>("/playlist/play-from", { paths, startIndex, settings }),
+    jpost<{ message: string }>("/playlist/play-from", { paths, startIndex, settings } satisfies B.ServerHostPlayFromReq),
   // API: `found` = Steam's own files on this PC (its steamclient.so, the Workshop folder the settings name): the Library's welcome
   // API: `cooldownMs` = how long Steam's cooldown has left (0 = none; Helpers/SteamGate.cs), stamped with when it was asked and
   // answered: the store counts from the answer and drops a read older than its last change (store coolFromRead)
@@ -463,25 +465,25 @@ export const api = {
   signout: () => jpost("/steam/signout"),
   // API: the password sign-in (SteamOps). The password goes in this one request body and nowhere else; the code steps
   // come over WS (steam-login-code) and are answered by loginCode. A refused start / code → Error(backend's words).
-  steamLogin: (username: string, password: string) => jpost("/steam/login", { username, password }),
-  steamLoginCode: (code: string) => jpost("/steam/login/code", { code }),
+  steamLogin: (username: string, password: string) => jpost("/steam/login", { username, password } satisfies B.ServerHostLoginReq),
+  steamLoginCode: (code: string) => jpost("/steam/login/code", { code } satisfies B.ServerHostCodeReq),
   steamLoginCancel: () => jpost("/steam/login/cancel"),
   // API: the unsubscribe reaches Steam after `unsubscribeInMs` (the backend's Undo window, SteamOps.UnsubUndoWindow); an Undo
   // before then keeps the subscription untouched
-  deleteFromSource: (items: LibraryItem[]) => jpost<{ batch: string; unsubscribeInMs?: number; failed?: { videoPath: string; title: string }[] }>("/workshop/delete-from-source", { items }),
+  deleteFromSource: (items: LibraryItem[]) => jpost<{ batch: string; unsubscribeInMs?: number; failed?: { videoPath: string; title: string }[] }>("/workshop/delete-from-source", { items } satisfies B.ServerHostTrashReq),
   workshopQueue: () => jget<{ pending: string[]; hasPending: boolean }>("/workshop/queue"),
   // API: "Open on Steam" → the Steam CLIENT (steam://url/CommunityFilePage/<id>, its own route — /open is http(s) only);
   // ok:false = the Steam app couldn't be opened → the caller falls back to the https page (openOnSteam below)
   openSteamPage: (workshopId: string, watch?: "favorite") =>
-    jpost<{ ok: boolean; watching: boolean }>("/steam/open-page", watch ? { workshopId, watch } : { workshopId }),
+    jpost<{ ok: boolean; watching: boolean }>("/steam/open-page", (watch ? { workshopId, watch } : { workshopId }) satisfies B.ServerHostOpenPageReq),
   // API: the Browse sidebar's subscription toggle (Web/WorkshopSubOps.cs) — state from disk + the queue + the to-do only
-  workshopState: (ids: string[]) => jpost<Record<string, WorkshopSubState>>("/workshop/state", { ids }),
+  workshopState: (ids: string[]) => jpost<Record<string, WorkshopSubState>>("/workshop/state", { ids } satisfies B.ServerHostIdsReq),
   // API: how "Download without subscribing" would get an item: the mode's own route, or none + why (in their words)
   workshopOneOff: () => jget<OneOffRoute>("/workshop/one-off"),
   workshopSubscribe: (workshopId: string, title: string) =>
-    jpost<{ subscribed: boolean; inSteamTodo: boolean; message: string }>("/workshop/subscribe", { workshopId, title }),
+    jpost<{ subscribed: boolean; inSteamTodo: boolean; message: string }>("/workshop/subscribe", { workshopId, title } satisfies B.ServerHostWorkshopIdReq),
   workshopUnsubscribe: (workshopId: string, title: string) =>
-    jpost<{ inLibrary: boolean; batch: string | null; unsubscribeInMs?: number }>("/workshop/unsubscribe", { workshopId, title }),
+    jpost<{ inLibrary: boolean; batch: string | null; unsubscribeInMs?: number }>("/workshop/unsubscribe", { workshopId, title } satisfies B.ServerHostWorkshopIdReq),
   // the Browse sidebar's creator, favourite and comments; favourite / post without a sign-in → ApiError.signIn
   workshopCreator: (id: string, owner?: string | null) =>
     jget<WsCreator>(`/workshop/creator?id=${encodeURIComponent(id)}${owner ? `&owner=${encodeURIComponent(owner)}` : ""}`),
@@ -489,11 +491,11 @@ export const api = {
   // account; what it can't take → ApiError with the words for the field's error state (400 / 404), Steam's cooldown 429
   workshopAuthor: (q: string) => jget<WsCreator>(`/workshop/author?q=${encodeURIComponent(q)}`),
   workshopFavorite: (id: string) => jget<{ signedIn: boolean; favorited: boolean | null }>(`/workshop/favorite?id=${encodeURIComponent(id)}`),
-  workshopSetFavorite: (workshopId: string, favorite: boolean) => jpost<{ favorited: boolean }>("/workshop/favorite", { workshopId, favorite }),
+  workshopSetFavorite: (workshopId: string, favorite: boolean) => jpost<{ favorited: boolean }>("/workshop/favorite", { workshopId, favorite } satisfies B.ServerHostFavoriteReq),
   workshopComments: (id: string, owner: string | null | undefined, start: number, count: number) =>
     jget<WsComments>(`/workshop/comments?id=${encodeURIComponent(id)}${owner ? `&owner=${encodeURIComponent(owner)}` : ""}&start=${start}&count=${count}`),
   workshopPostComment: (workshopId: string, owner: string | null | undefined, text: string, count: number) =>
-    jpost<WsComments>("/workshop/comment", { workshopId, owner, text, count }),
+    jpost<WsComments>("/workshop/comment", { workshopId, owner, text, count } satisfies B.ServerHostCommentReq),
   // API: the favourites cache: `open` (the set shows) starts the first load or the id diff, `check` the count check, both in
   // the background (the backend's own pace); `none` only reads. Signed out → {signedIn: false}, filled in here.
   workshopMyFavorites: (sync: "none" | "open" | "check") =>
@@ -501,7 +503,7 @@ export const api = {
       ({ signedIn: !!r.signedIn, version: r.version ?? 0, loading: r.loading ?? null, error: r.error ?? null, items: r.items ?? [] })),
   // API: the shared details cache (Web/WorkshopSocialOps.cs DetailsBatchAsync): at most 2000 digit ids; the ones Steam has
   // no public, playable item for are left out
-  workshopDetails: (ids: string[]) => jpost<{ items: Wallpaper[] }>("/workshop/details", { ids }),
+  workshopDetails: (ids: string[]) => jpost<{ items: Wallpaper[] }>("/workshop/details", { ids } satisfies B.ServerHostIdsReq),
   // API: Steam's current counts of one item (the Library sidebar; a Browse result carries its own)
   workshopCounts: (id: string) => jget<WsCounts>(`/workshop/counts?id=${encodeURIComponent(id)}`),
   // API: a preset's base (WorkshopSocialOps.BaseAsync): title / kind null when Steam has no such public item, libraryPath its
@@ -511,18 +513,18 @@ export const api = {
   // API: a scene's presets for the sidebar's Presets row (WorkshopSocialOps.PresetsOfAsync): how many name it (Steam's total,
   // under the filter its list takes) and the first three of its list in `sort`; presets off → total 0
   workshopPresets: (id: string, filter: WorkshopFilter, sort: WsListSort) =>
-    jpost<{ total: number; items: Wallpaper[] }>("/workshop/presets", { id, filter, sort }),
+    jpost<{ total: number; items: Wallpaper[] }>("/workshop/presets", { id, filter, sort } satisfies B.ServerHostPresetsOfReq),
   // "Unsubscribe without deleting": its own route; the library copy is kept (kept = links turned into the library's own copy)
   workshopUnsubscribeKeep: (workshopId: string, title: string) =>
-    jpost<{ inLibrary: boolean; kept: number }>("/workshop/unsubscribe-keep", { workshopId, title }),
+    jpost<{ inLibrary: boolean; kept: number }>("/workshop/unsubscribe-keep", { workshopId, title } satisfies B.ServerHostWorkshopIdReq),
   // API: the Steam to-do (the pages the user clicks in the Steam app, one at a time — .claude/rules/backend/sources-steam.md § Workshop downloads)
   steamTodo: () => jget<SteamTodo>("/steam-todo"),
   steamTodoAction: (a: "next" | "reopen" | "skip" | "stop" | "use-steam-app") => jpost<{ error?: string | null } | void>(`/steam-todo/${a}`),
   open: (body: { path?: string; url?: string; reveal?: boolean; isScene?: boolean; workshopId?: string | null; copiedSceneDir?: string | null }) => jpost("/open", body),
   // API: a library video / GIF in the desktop's default app for its type — 403 for anything else (.claude/rules/backend/api.md § Security)
-  openMedia: (path: string) => jpost("/open/media", { path }),
+  openMedia: (path: string) => jpost("/open/media", { path } satisfies B.ServerHostPathReq),
   duration: (path: string) => jget<{ seconds: number }>(`/library/duration?path=${encodeURIComponent(path)}`),
-  apply: (path: string) => jpost("/apply", { path }),
+  apply: (path: string) => jpost("/apply", { path } satisfies B.ServerHostPathReq),
   stop: () => jpost("/stop"),
   next: () => jpost("/next"),
   prev: () => jpost("/prev"),

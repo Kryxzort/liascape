@@ -2,7 +2,7 @@ using System;
 
 namespace Liascape.Models;
 
-public class LibraryItem
+[Liascape.Web.ApiShape] public class LibraryItem
 {
     public required string Title { get; init; }
     public required string VideoPath { get; init; }

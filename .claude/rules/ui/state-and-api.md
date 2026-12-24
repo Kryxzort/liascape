@@ -21,6 +21,7 @@ and § Settings & state.
 - Links open in the user's browser (`target=_blank` / `window.open` → main.js); the window never navigates away from the app's origin.
 - A poll keeps one request open at a time (`components/WallpaperBg.tsx`): one stacked per tick behind a slow backend fills the page's 6 connections to the API and queues every other call. Guard: probe-settings `bg:onePoll`.
 - Mark `// API:` where the UI depends on a backend contract.
+- A type for a backend reply is checked against the backend's own shape in `app/ui/src/api/backend.check.ts` (`Reads<UI, B.X>`), a request body where it is sent (`{ … } satisfies B.X`, or `Sends` there for a body the caller builds): `app/ui/src/api/backend.gen.ts` is written from the C# types, never by hand. Guard: `scripts/test-backend-api-shapes.sh`.
 
 ## The store mirrors backend-owned state
 - Every settings save posts the WHOLE `settings`; merge backend-made changes (WS `settings-changed` → `mergeSettings`) and post `get().settings` at fire time, not a snapshot.

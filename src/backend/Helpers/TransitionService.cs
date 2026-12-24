@@ -128,7 +128,7 @@ public static class TransitionService
         ResolveDir() is { } d && File.Exists(Path.Combine(d, "glsl", id + ".glsl"));
 
     // ---- manifest --------------------------------------------------------------------------------
-    public sealed class Effect
+    [Liascape.Web.ApiShape] public sealed class Effect
     {
         public string Id { get; set; } = "";
         public string Name { get; set; } = "";

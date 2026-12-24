@@ -1,0 +1,76 @@
+// API: the UI's types for what the backend answers, checked at compile time against the backend's own shapes
+// (backend.gen.ts, written from the C# types by `liascape-backend api-shapes`): every field the UI reads must be one the
+// backend sends, of the same kind (string / number / boolean / array / object). A rename or a removed field on either side
+// fails `npm run build` here, naming the field; request bodies are checked where client.ts sends them (`satisfies`, or
+// `Sends` below for a body the caller builds). scripts/test-backend-api-shapes.sh keeps backend.gen.ts current.
+import type * as B from "./backend.gen";
+import type * as UI from "./client";
+
+type Kind<X> = X extends undefined | null ? never : X extends string ? "string" : X extends number ? "number" : X extends boolean ? "boolean"
+  : X extends readonly unknown[] ? "array" : X extends object ? "object" : "unknown";
+// the UI's fields the backend never sends
+type Unsent<T, S> = Exclude<keyof T, keyof S>;
+// the fields both have whose kinds differ: a reply's (S) must fit the UI's (T), a request's the other way; `unknown` on either
+// side fits anything
+type Unfit<A, B> = unknown extends A ? false : unknown extends B ? false : [Kind<A>] extends [Kind<B>] ? false : true;
+type Misread<T, S> = { [K in keyof T & keyof S]-?: Unfit<S[K], T[K]> extends true ? K : never }[keyof T & keyof S];
+type Missent<T, S> = { [K in keyof T & keyof S]-?: Unfit<T[K], S[K]> extends true ? K : never }[keyof T & keyof S];
+// the answer: the UI's type T reads the backend's S; the request: the UI's body T sends into the backend's S
+type Reads<T, S> = [Unsent<T, S> | Misread<T, S>] extends [never] ? true : Unsent<T, S> | Misread<T, S>;
+type Sends<T, S> = [Unsent<T, S> | Missent<T, S>] extends [never] ? true : Unsent<T, S> | Missent<T, S>;
+// a failing check reads "Type '"<field>"' does not satisfy the constraint 'true'"
+type Ok<T extends true> = T;
+
+type Answer<F extends (...a: never[]) => Promise<unknown>> = NonNullable<Awaited<ReturnType<F>>>;
+type Item<A> = NonNullable<A> extends readonly (infer E)[] ? E : never;
+type Api = typeof UI.api;
+
+export type Checked = [
+  // library
+  Ok<Reads<UI.LibraryItem, B.LibraryItem>>,
+  Ok<Sends<UI.LibraryItem, B.LibraryItem>>,
+  Ok<Reads<Item<UI.LibraryItem["fontStandIns"]>, B.FontStandIn>>,
+  Ok<Reads<UI.LibraryOp, B.LibraryOpsOpAnswer>>,
+  Ok<Reads<UI.ImportScan, B.FolderImportOpsScanAnswer>>,
+  Ok<Reads<UI.FoundItem, B.FolderImportOpsFoundAnswer>>,
+  Ok<Reads<UI.LinkTarget, B.LinkImportOpsResolved>>,
+  Ok<Reads<UI.WatchedFolder, B.WatchedFolder>>,
+  Ok<Reads<Answer<Api["sceneLoudnessStatus"]>, B.SceneLoudnessOpsStatusAnswer>>,
+  Ok<Reads<Item<Answer<Api["sceneLoudnessStatus"]>["failed"]>, B.SceneLoudnessOpsFailedAnswer>>,
+  Ok<Reads<UI.ScenePropsResp, B.AppOpsScenePropsAnswer>>,
+  Ok<Reads<UI.SceneProp, B.ScenePropertiesPropRow>>,
+  Ok<Reads<UI.SceneFile, B.ScenePropertiesFileRow>>,
+  Ok<Reads<Item<UI.SceneProp["options"]>, B.SceneComboOption>>,
+  Ok<Reads<Answer<Api["undo"]>, B.ServerHostUndoAnswer>>,
+  Ok<Reads<Answer<Api["undoDepth"]>, B.ServerHostUndoDepthAnswer>>,
+  Ok<Reads<UI.HiddenState, B.HiddenItemsState>>,
+  Ok<Reads<UI.HiddenEntry, B.HiddenItemsEntry>>,
+  Ok<Sends<Parameters<Api["importFound"]>[0], B.FolderImportOpsImportFoundReq>>,
+  Ok<Sends<Parameters<Api["editWatched"]>[0], B.FolderImportOpsWatchedReq>>,
+  Ok<Sends<Parameters<Api["preview"]>[0], B.ServerHostPreviewReq>>,
+  Ok<Sends<Parameters<Api["open"]>[0], B.ServerHostOpenReq>>,
+  Ok<Sends<UI.HideEntry, B.ServerHostHideReq>>,
+  Ok<Sends<UI.PreviewsSeen, B.PreviewBackfillSeenBody>>,
+  // Browse's results and their detail
+  Ok<Reads<UI.Wallpaper, B.WallpaperResult>>,
+  Ok<Sends<UI.Wallpaper, B.WallpaperResult>>,
+  Ok<Reads<Answer<Api["detail"]>, B.WallpaperDetail>>,
+  Ok<Reads<UI.Source, B.ServerHostSourceAnswer>>,
+  Ok<Sends<UI.WorkshopFilter, B.WorkshopFilter>>,
+  // playlists
+  Ok<Reads<Answer<Api["playlistState"]>, B.CustomPlaylist>>,
+  Ok<Sends<Answer<Api["playlistState"]>, B.CustomPlaylist>>,
+  Ok<Reads<UI.PlaylistSettings, B.PlaylistSettings>>,
+  Ok<Sends<UI.PlaylistSettings, B.PlaylistSettings>>,
+  Ok<Reads<Answer<Api["playPlaylist"]>, B.ServerHostPlayAnswer>>,
+  Ok<Reads<Answer<Api["playFrom"]>, B.ServerHostPlayAnswer>>,
+  Ok<Reads<UI.TransitionEffect, B.TransitionServiceEffect>>,
+  Ok<Reads<UI.TransitionUniform, B.TransitionServiceEffectUniform>>,
+  // player state
+  Ok<Reads<Answer<Api["current"]>, B.ServerHostCurrentAnswer>>,
+  // settings' own answers
+  Ok<Reads<UI.Theme, B.AppTheme>>,
+  Ok<Reads<UI.FeatureHealth, B.FeatureHealthFeature>>,
+  Ok<Reads<UI.AutostartStatus, B.AutostartStatus>>,
+  Ok<Reads<Item<Answer<Api["monitors"]>>, B.MonitorInfo>>,
+];

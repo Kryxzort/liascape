@@ -231,18 +231,12 @@ public static class ServerHost
     }
 
     // GET /sources: every Browse source in pill order with its traits. Guard: scraper-selftest "sources: what /sources answers, …"
-    internal static IEnumerable<object> SourcesAnswer(AppSettings s)
-    {
-        return BrowseSources.All.Select((p, i) => new
-        {
-            index = i, name = p.Name,
-            supportsSearch = p.SupportsSearch, supportsPagination = p.SupportsPagination,
-            supportsSorting = p.SupportsSorting, supportsTagFilter = p.SupportsTagFilter,
-            supportsLocalFilter = p.SupportsLocalFilter,
-            pageSizeHint = p.PageSizeHint,
-            available = p.AvailableWith(s), onByDefault = p.OnByDefault, ready = p.ReadyWith(s),
-        });
-    }
+    internal static IEnumerable<SourceAnswer> SourcesAnswer(AppSettings s) =>
+        BrowseSources.All.Select((p, i) => new SourceAnswer(i, p.Name, p.SupportsSearch, p.SupportsPagination, p.SupportsSorting,
+            p.SupportsTagFilter, p.SupportsLocalFilter, p.PageSizeHint, p.AvailableWith(s), p.OnByDefault, p.ReadyWith(s)));
+    // the camelCase names are the wire's: the self-tests serialize it with the default options too
+    [ApiShape] public sealed record SourceAnswer(int index, string name, bool supportsSearch, bool supportsPagination, bool supportsSorting,
+        bool supportsTagFilter, bool supportsLocalFilter, int pageSizeHint, bool available, bool onByDefault, bool ready);
 
     // Cache an animated gif, trimming a leading fade-from-black (frame 0 black → loop flashes black).
     // Detect the leading black segment with ffmpeg blackdetect, trim from its end, re-encode (palette).
@@ -808,7 +802,7 @@ public static class ServerHost
             var batch = AppOps.Trash(r.Items, failed: failed);
             return Results.Json(new { batch, failed = failed.Select(i => new { videoPath = i.VideoPath, title = i.Title }) });
         });
-        app.MapPost("/library/undo", () => { var u = AppOps.Undo(); return Results.Json(new { ok = u.Ok, count = u.Count, title = u.Title, message = u.Message, kind = u.Kind }); });
+        app.MapPost("/library/undo", () => { var u = AppOps.Undo(); return Results.Json(new UndoAnswer(u.Ok, u.Count, u.Title, u.Message, u.Kind)); });
         // ---- hidden cards (a card's right-click → Hide; the Hidden filter row's Unhide): Helpers/HiddenItems.cs ----------
         // GET → {library, browse}; POST {scope, hide: [{key, title, source?, card?}], unhide: [key]} → the new state, also
         // broadcast as `hidden-changed`. A Hide goes on the Undo stack like a removal; nothing touches a file.
@@ -830,7 +824,7 @@ public static class ServerHost
             if (r.Unhide is { Count: > 0 } un) s = AppOps.Unhide(r.Scope!, un);
             return Results.Json(s ?? HiddenItems.Load());
         });
-        app.MapGet("/library/undo-depth", () => Results.Json(new { depth = AppOps.UndoDepth() }));
+        app.MapGet("/library/undo-depth", () => Results.Json(new UndoDepthAnswer(AppOps.UndoDepth())));
         app.MapGet("/library/duration", (string path) => ApiSecurity.MediaAllowed(path)
             ? Results.Json(new { seconds = AppOps.GetDurationSeconds(path) }) : Results.Json(new { error = "not a library path" }, statusCode: 403));
 
@@ -870,8 +864,8 @@ public static class ServerHost
         // tray-changed: the tray's Playlists lists it (no page hears it: they read /playlist/names themselves)
         app.MapPost("/playlist/save", (SavePlaylistReq r) => { PlaylistService.Save(r.Name, r.Playlist); EventBus.Broadcast("tray-changed", new { }); return Results.Ok(); });
         app.MapPost("/playlist/load", (NameReq r) => Results.Json(PlaylistService.Load(r.Name)));
-        app.MapPost("/playlist/play", (PlayReq r) => Results.Json(new { message = AppOps.PlayPlaylist(r.Paths, r.Settings ?? new()) }));
-        app.MapPost("/playlist/play-from", (PlayFromReq r) => Results.Json(new { message = AppOps.PlayFrom(r.Paths, r.StartIndex, r.Settings ?? new()) }));
+        app.MapPost("/playlist/play", (PlayReq r) => Results.Json(new PlayAnswer(AppOps.PlayPlaylist(r.Paths, r.Settings ?? new()))));
+        app.MapPost("/playlist/play-from", (PlayFromReq r) => Results.Json(new PlayAnswer(AppOps.PlayFrom(r.Paths, r.StartIndex, r.Settings ?? new()))));
         // a saved playlist into the bar and played (the tray's Playlists, `liascape play-playlist <name>`): 409 {error} = it didn't
         app.MapPost("/playlist/play-named", (NameReq r) => AppOps.PlayNamedPlaylist(r.Name) is string err
             ? Results.Json(new { error = err }, statusCode: 409) : Results.Json(new { ok = true }));
@@ -1066,24 +1060,24 @@ public static class ServerHost
             // plays" (LiascapePlayerMedia.CurrentPathOrLast)
             var path = Liascape.Player.LiascapePlayerMedia.CurrentPathOrLast();
             bool playing = path != null;
-            return Results.Json(new
-            {
-                path,
-                sceneId = path != null && PlayerHelper.IsScenePath(path) ? Path.GetFileName(path.TrimEnd('/')) : null,
-                playing,
-                timed = Liascape.Player.LiascapePlayerProgram.IsActive,
-                position = PlayerHelper.QueryTimePos(), // the playing video's position → sync the in-app preview
-                keep = Liascape.Player.LiascapePlayerProgram.Kept(), // `liascape toggle-loop-current`: the rotation holds what plays
+            return Results.Json(new CurrentAnswer
+            (
+                Path: path,
+                SceneId: path != null && PlayerHelper.IsScenePath(path) ? Path.GetFileName(path.TrimEnd('/')) : null,
+                Playing: playing,
+                Timed: Liascape.Player.LiascapePlayerProgram.IsActive,
+                Position: PlayerHelper.QueryTimePos(), // the playing video's position → sync the in-app preview
+                Keep: Liascape.Player.LiascapePlayerProgram.Kept(), // `liascape toggle-loop-current`: the rotation holds what plays
                 // the user's pause (`player.paused`; never "pause behind windows", a per-output clock): the in-app
                 // background (WallpaperBg) holds still with the wallpaper
-                paused = playing && PlayerHelper.IsPausedNow(),
+                Paused: playing && PlayerHelper.IsPausedNow(),
                 // API: why no scene can play here (the scene renderer is missing), else null — every scene card greys with it
                 // (store unplayableReasonOf); WS `scenes-blocked` moves it live
-                scenesBlocked = PlayerHelper.ScenesBlockedReason,
+                ScenesBlocked: PlayerHelper.ScenesBlockedReason,
                 // API: while liascape-player's low-VRAM hold keeps the wallpapers from playing, what the UI says about it
                 // ("Stopped: low video memory — 345 MB free, needs 4408 MB"), else null; WS `vram-hold` moves it live
-                vramHold = PlayerHelper.VramHoldNow,
-            });
+                VramHold: PlayerHelper.VramHoldNow
+            ));
         });
 
         // ---- image proxy + local media ----------------------------------------------------
@@ -1273,49 +1267,59 @@ public static class ServerHost
         });
     }
 
+    // ---- answers the UI reads (named so api-shapes lists them; the wire is what the fields' names say) ----
+    // GET /current: what plays, for the UI's mark and the in-app background
+    [ApiShape] public sealed record CurrentAnswer(string? Path, string? SceneId, bool Playing, bool Timed, double? Position, bool Keep,
+        bool Paused, string? ScenesBlocked, string? VramHold);
+    // POST /library/undo (AppOps.Undo)
+    [ApiShape] public sealed record UndoAnswer(bool Ok, int Count, string? Title, string? Message, string Kind);
+    // POST /playlist/play, /playlist/play-from: the refusal's words, null = it plays
+    [ApiShape] public sealed record PlayAnswer(string? Message);
+    [ApiShape] public sealed record UndoDepthAnswer(int Depth);
+
     // ---- request DTOs --------------------------------------------------------------------
-    public record BrowseReq(int Source, int Page, string? Query, WorkshopFilter? Filter, WorkshopList? List = null);
-    public record DetailReq(int Source, WallpaperResult Result);
-    public record PathReq(string Path);
+    [ApiShape] public record BrowseReq(int Source, int Page, string? Query, WorkshopFilter? Filter, WorkshopList? List = null);
+    [ApiShape] public record DetailReq(int Source, WallpaperResult Result);
+    [ApiShape] public record PathReq(string Path);
     // the quick switcher's Enter, with the saved playlist it was picked in, if any (SwitcherOps.Pick)
-    public record SwitcherPickReq(string? Path, string? Playlist);
-    public record OverrideReq(string Path, int? IntValue, double? DoubleValue);
+    [ApiShape] public record SwitcherPickReq(string? Path, string? Playlist);
+    [ApiShape] public record OverrideReq(string Path, int? IntValue, double? DoubleValue);
     // Paths = the item(s) being edited (the per-wallpaper modal); none = whatever is playing.
-    public record PreviewReq(int? Volume, double? Speed, List<string>? Paths = null, bool? Global = null);
-    public record WhitelistReq(string Path, bool Value);
+    [ApiShape] public record PreviewReq(int? Volume, double? Speed, List<string>? Paths = null, bool? Global = null);
+    [ApiShape] public record WhitelistReq(string Path, bool Value);
     // Name + Value = set one; Name + Reset = back to its default; Reset alone = every property back to default.
-    public record ScenePropReq(string Path, string? Name = null, System.Text.Json.JsonElement? Value = null, bool Reset = false);
-    public record ValueReq(int? Delta, int? Value);
-    public record MuteReq(bool User, bool Value);
-    public record TrashReq(List<LibraryItem> Items);
-    public record WorkshopIdReq(string? WorkshopId, string? Title = null);
-    public record OpenPageReq(string? WorkshopId, string? Watch = null);
-    public record IdsReq(List<string>? Ids);
-    public record PresetsOfReq(string? Id, WorkshopFilter? Filter, string? Sort);
-    public record HideReq(string? Key, string? Title = null, string? Source = null, System.Text.Json.JsonElement? Card = null);
-    public record HiddenReq(string? Scope, List<HideReq>? Hide = null, List<string>? Unhide = null);
-    public record FavoriteReq(string? WorkshopId, bool Favorite);
-    public record CommentReq(string? WorkshopId, string? Owner, string? Text, int? Count);
+    [ApiShape] public record ScenePropReq(string Path, string? Name = null, System.Text.Json.JsonElement? Value = null, bool Reset = false);
+    [ApiShape] public record ValueReq(int? Delta, int? Value);
+    [ApiShape] public record MuteReq(bool User, bool Value);
+    [ApiShape] public record TrashReq(List<LibraryItem> Items);
+    [ApiShape] public record WorkshopIdReq(string? WorkshopId, string? Title = null);
+    [ApiShape] public record OpenPageReq(string? WorkshopId, string? Watch = null);
+    [ApiShape] public record IdsReq(List<string>? Ids);
+    [ApiShape] public record PresetsOfReq(string? Id, WorkshopFilter? Filter, string? Sort);
+    [ApiShape] public record HideReq(string? Key, string? Title = null, string? Source = null, System.Text.Json.JsonElement? Card = null);
+    [ApiShape] public record HiddenReq(string? Scope, List<HideReq>? Hide = null, List<string>? Unhide = null);
+    [ApiShape] public record FavoriteReq(string? WorkshopId, bool Favorite);
+    [ApiShape] public record CommentReq(string? WorkshopId, string? Owner, string? Text, int? Count);
     // not a record: a record's ToString prints every property — the password must never be printable
-    public sealed class LoginReq
+    [ApiShape] public sealed class LoginReq
     {
         public string? Username { get; set; }
         public string? Password { get; set; }
         public string? TakePassword() { var p = Password; Password = null; return p; }
         public override string ToString() => nameof(LoginReq);
     }
-    public record CodeReq(string? Code);
+    [ApiShape] public record CodeReq(string? Code);
     // OneOff: a Workshop item's "Download without subscribing" (AppOps.DownloadAsync)
-    public record DownloadReq(int Source, WallpaperResult Result, bool Apply, bool OneOff = false);
-    public record SavePlaylistReq(string Name, CustomPlaylist Playlist);
-    public record NameReq(string Name);
-    public record PlayReq(List<string> Paths, PlaylistSettings? Settings);
-    public record PlayFromReq(List<string> Paths, int StartIndex, PlaylistSettings? Settings);
-    public record ImportReq(string Path, string Title);
-    public record LinkReq(string? Url);
-    public record SceneLoudnessReq(List<string>? Paths = null, bool? Force = null);
-    public record ClipHoldBody(bool Hold);
-    public record CacheClearReq(List<string>? Ids = null);
-    public record ClipShrinkBody(bool Idle, List<ClipStore.ShrinkItem>? Items);
-    public record OpenReq(string? Path, string? Url, bool Reveal, bool IsScene = false, string? WorkshopId = null, string? CopiedSceneDir = null);
+    [ApiShape] public record DownloadReq(int Source, WallpaperResult Result, bool Apply, bool OneOff = false);
+    [ApiShape] public record SavePlaylistReq(string Name, CustomPlaylist Playlist);
+    [ApiShape] public record NameReq(string Name);
+    [ApiShape] public record PlayReq(List<string> Paths, PlaylistSettings? Settings);
+    [ApiShape] public record PlayFromReq(List<string> Paths, int StartIndex, PlaylistSettings? Settings);
+    [ApiShape] public record ImportReq(string Path, string Title);
+    [ApiShape] public record LinkReq(string? Url);
+    [ApiShape] public record SceneLoudnessReq(List<string>? Paths = null, bool? Force = null);
+    [ApiShape] public record ClipHoldBody(bool Hold);
+    [ApiShape] public record CacheClearReq(List<string>? Ids = null);
+    [ApiShape] public record ClipShrinkBody(bool Idle, List<ClipStore.ShrinkItem>? Items);
+    [ApiShape] public record OpenReq(string? Path, string? Url, bool Reveal, bool IsScene = false, string? WorkshopId = null, string? CopiedSceneDir = null);
 }

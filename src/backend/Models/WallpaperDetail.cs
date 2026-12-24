@@ -1,7 +1,7 @@
 namespace Liascape.Models;
 
 // A result's detail (IBrowseSource.GetDetailAsync): what the sidebar previews and what a download fetches.
-public sealed class WallpaperDetail : WallpaperFacts
+[Liascape.Web.ApiShape] public sealed class WallpaperDetail : WallpaperFacts
 {
     // the sidebar's preview: the site's preview video, or the local card's still
     public required string PreviewUrl { get; init; }

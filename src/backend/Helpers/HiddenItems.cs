@@ -30,7 +30,7 @@ public static class HiddenItems
         [JsonPropertyName("hiddenAt")] public DateTime HiddenAt { get; set; }
     }
 
-    public sealed class State
+    [Liascape.Web.ApiShape] public sealed class State
     {
         [JsonPropertyName("library")] public Dictionary<string, Entry> Library { get; set; } = new();
         [JsonPropertyName("browse")] public Dictionary<string, Entry> Browse { get; set; } = new();

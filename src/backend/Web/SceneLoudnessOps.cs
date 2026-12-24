@@ -91,18 +91,14 @@ public static class SceneLoudnessOps
         }
     }
 
-    public static object Status()
+    public static StatusAnswer Status()
     {
         lock (_lock)
-            return new
-            {
-                running = _running,
-                done = _done,
-                total = _total,
-                current = _current,
-                failed = _failed.Select(f => new { path = f.Path, error = f.Error }).ToList(),
-            };
+            return new StatusAnswer(_running, _done, _total, _current, _failed.Select(f => new FailedAnswer(f.Path, f.Error)).ToList());
     }
+    // GET /library/scene-loudness/status
+    [ApiShape] public sealed record StatusAnswer(bool running, int done, int total, string? current, List<FailedAnswer> failed);
+    public sealed record FailedAnswer(string path, string error);
 
     private static string IdOf(string path) => System.IO.Path.GetFileName(path.TrimEnd('/'));
 
