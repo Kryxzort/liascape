@@ -546,8 +546,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
 - [ ] **Scene compatibility leftovers**, beside the Queued item "Scenes checked against real Wallpaper Engine" (which
       works down every row of `docs/player/spikes/we-lwe-gap-audit.md`). Each is a fork patch; rerun the corpus, compare
       and health runners after each (UPSTREAM.md).
-      - Upstream `main`'s two other fixes since `38a5d60`, not yet triaged: `9e47eec` #700 (unregister the
-        ScriptEngine's album art listener) and `40e40b5` #704 (the PulseAudio playing detector reconnects).
       - Single scenes: 3243449890's compose layer 16613, named in `dependencies`, needs WE's flag 0x1010 (no WE
         reference yet); a flag-0x100 image layer gets no last draw; random particles / shafts / text (3490034653,
         3478602089, 2561227934, 3363252053, 2511663284, 2951169110); 2890767643's percentage text: its progress-bar

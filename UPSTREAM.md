@@ -144,7 +144,11 @@ plumbed into `GLPlayer` through the frontend's `ApplicationContext` — no such 
 liascape-player plays videos itself), `96da7d9` #643 (X11 fullscreen detector — not in next-v2), `cc31c51` #639 (CEF
 paint bound to the FBO id — next-v2's webhelper already uploads into the wallpaper *texture* through shared
 memory), `14f5b9b` / `38a5d60` (formatting: the second reverts the first except #674's indentation, folded into
-0011).
+0011); checked 2026-12-24: `9e47eec` #700 (main's ScriptEngine never unregistered its `MediaSource` album art
+listener — next-v2's core ScriptEngine registers none: the host pushes album art through `Project`, which calls the
+current scene's engine), `40e40b5` #704 (main's PulseAudio playing detector aborting or hanging when the audio server
+restarts — the core's `AudioPlayingDetector` only asks the host's `mute_check` callback, and next-v2's PulseAudio
+client is the frontend, which Liascape doesn't build).
 
 ### Adopted techniques
 
