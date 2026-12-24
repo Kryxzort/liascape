@@ -297,6 +297,19 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        on its default page, preset1). The one fault found, 2904908532's track-name text script failing on its
        `import`, is fixed (fork patch 0158). Once the owner names the scene and the fault, reproduce it in a private
        player and fix it.
+67. [ ] Delete and rename a saved playlist. Today a saved playlist can be saved, listed and loaded, but not deleted
+       or renamed. In Load Playlist each row gets a rename (edited in place) and a delete; a delete goes to the trash
+       like a Library delete and the top bar's Undo brings it back. A rename to a name another playlist has is refused
+       with why, and both stay as they were. Each works alongside:
+       - the playlist that plays now: the rotation keeps going; the playlist bar and the tray show the new name, or,
+         after a delete, that the bar is an unsaved playlist;
+       - the quick switcher: Enter on a card of a saved playlist renamed since it opened plays it under its new name;
+         one deleted since says so and plays nothing;
+       - a restore at login or `liascape restore`: it names the playlist the bar was saved as, and follows the rename or
+         the delete;
+       - Undo: a refused rename leaves both playlists intact; the Undo of a delete whose name was taken since brings it
+         back under a free name, never over the new one;
+       - playlists per screen: every screen whose own playlist it is follows, as the shared one does.
 
 ## Ready-to-do backlog (owner, 2026-11-16: next after Queued; each gets a short brainstorm before it starts)
 53. [ ] **Multi-monitor management** (per-monitor wallpapers, user-facing; started): the player's output groups,
