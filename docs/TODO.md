@@ -572,9 +572,8 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       - Upstream PRs to import as labelled patches: #631 (binary parser hardening), #694 (PulseAudio capture-stream leak).
       - Single scenes: 3042492564's clock shows a faint dark rim where its `shine` rays raise the alpha (WE's
         `BlendGlow` keeps it light); 3243449890's compose layer 16613, named in `dependencies`, needs WE's flag 0x1010
-        (no WE reference yet); a flag-0x100 image layer gets no last draw; `auto_sway` (3235948233, 3414858021):
-        hoisting `M_PI` builds it but the left cloth vanishes; 2325974975's buttons now that hit tests reach text
-        layers; random particles / shafts / text (3490034653, 3478602089, 2561227934, 3363252053, 2511663284,
+        (no WE reference yet); a flag-0x100 image layer gets no last draw; 2325974975's buttons now that hit tests
+        reach text layers; random particles / shafts / text (3490034653, 3478602089, 2561227934, 3363252053, 2511663284,
         2951169110); the degraded scenes in `docs/player/reports/scene-health.md`.
       - The 0.5 s reference frames of parallax scenes (3233141951, 3219908811, 3363252053, 3354740764, 2951169110,
         3289734539): WE's pointer arrives late in the capture; nudge earlier, or take that frame from wallpiper.

@@ -3402,6 +3402,26 @@ static bool fragment_varying_takes_vertex_type () {
         "varying vec2 v_T;\nvoid main() {\n\tvec2 p = v_T;\n\tgl_FragColor = vec4(p * 2.0, 0.0, 1.0);\n}\n", {}, 255, 128, 0);
 }
 
+// A fragment unit that writes its varying reads it through a global copy, and every `main` fills that copy: a unit
+// may hold one `main` per combo value (3235948233's auto_sway has one per AA_VERSION, the scene's active one is not
+// the first), so the active main reads the vertex's value doubled — 255 128 0. Filling only the first main left the
+// active one's copy zero: auto_sway's v_TexCoord read 0, every pixel sampled the texture's transparent corner and
+// 3414858021's left white cloth (左白巾) drew nothing — here 0 0 0
+static bool writable_varyings_fill_every_main () {
+    if (!script_tests_can_run ()) {
+        return true;
+    }
+    return hlsl_layer_draws (
+        "uniform mat4 g_ModelViewProjectionMatrix;\nattribute vec3 a_Position;\nvarying vec2 v_T;\n"
+        "void main() {\n\tgl_Position = mul(vec4(a_Position, 1.0), g_ModelViewProjectionMatrix);\n\tv_T = vec2(0.5, 0.25);\n}\n",
+        "// [COMBO] {\"material\":\"version\",\"combo\":\"VERSION\",\"type\":\"options\",\"default\":2}\n"
+        "varying vec2 v_T;\n"
+        "#if VERSION == 1\nvoid main() {\n\tv_T *= 4.0;\n\tgl_FragColor = vec4(0.0, 0.0, v_T.x, 1.0);\n}\n#endif\n"
+        "#if VERSION == 2\nvoid grow (inout vec2 t) { t *= 2.0; }\n"
+        "void main() {\n\tgrow (v_T);\n\tv_T.y *= 1.0;\n\tgl_FragColor = vec4(v_T, 0.0, 1.0);\n}\n#endif\n",
+        {}, 255, 128, 0);
+}
+
 // HLSL's conversions, which FXC (WE's compiler) applies and GLSL refuses: a bool into an int, a scalar into a vector,
 // a vec4 into a vec2 (an initializer, not just an operand), a float as a condition (ternary and if), a local const
 // set from a uniform, a global const set from a uniform (a static const: FXC initialises it before main) — the
@@ -9940,6 +9960,7 @@ int main (int argc, char** argv) {
     run ("shader_cache_reuses_text_work", shader_cache_reuses_text_work);
     run ("shaders_include_in_place", shaders_include_in_place);
     run ("fragment_varying_takes_vertex_type", fragment_varying_takes_vertex_type);
+    run ("writable_varyings_fill_every_main", writable_varyings_fill_every_main);
     run ("hlsl_conversions_compile", hlsl_conversions_compile);
     run ("hlsl_names_and_leftovers_compile", hlsl_names_and_leftovers_compile);
     run ("health_reports_what_was_dropped", health_reports_what_was_dropped);
