@@ -16,8 +16,8 @@ namespace Liascape.Scrapers;
 // The Wallhaven Browse source: wallhaven.cc's public JSON API (https://wallhaven.cc/help/api; fixtures:
 // scripts/test-fixtures/scrapers/wallhaven/), still pictures only. Keyless and SFW only: every search asks `purity=100`
 // and no request ever carries an API key, so nothing sketchy or NSFW can come back (the API answers those 401 without a
-// key). The latest list is a search sorted by `date_added`, a search by `relevance`; 24 a page; no sort or tag filter in
-// the UI. A card's facts are what a search answers (resolution, file size, the source link, the full picture), all the
+// key). The latest list is a search sorted by `date_added`, Browse's Popular its `toplist`, a search by `relevance`; 24 a
+// page; no tag filter in the UI. A card's facts are what a search answers (resolution, file size, the source link, the full picture), all the
 // sidebar shows, so a look at one costs no call. A download asks for its detail (`/w/<id>`), which adds the uploader and
 // the tags to the library item. The file is the full picture (`path`), which lands as it came, a still
 // (LibraryService.StillName), with the large thumbnail as its card picture.
@@ -29,6 +29,7 @@ public sealed class WallhavenSource() : WebSource("Wallhaven", LibraryStore.Wall
     internal const string Api = Site + "/api/v1";
 
     public int PageSizeHint => 24;
+    public bool SupportsPopular => true;
     // a link to one of its pages is a picture, named by its id as its card is
     public override string LinkMedia => "image";
     public override string LinkTitle(string pageUrl) => IdOf(pageUrl) is { } id ? TitleOf(id) : base.LinkTitle(pageUrl);
@@ -38,7 +39,20 @@ public sealed class WallhavenSource() : WebSource("Wallhaven", LibraryStore.Wall
     // the selftest's stand-in for the API: a URL → its status, body and Retry-After; null outside it
     internal static Func<string, (HttpStatusCode Status, string Body, TimeSpan? RetryAfter)>? Answer;
 
-    public override Task<List<WallpaperResult>> GetLatestAsync(int page) => ListAsync($"sorting=date_added&page={page}");
+    // Browse's sort, set by every /browse (a /detail's ask leaves it): Newest its latest by `date_added`, Popular its
+    // `toplist` over the period; a search is by `relevance` under either.
+    // Guard: scraper-selftest "wallhaven popular · week: its toplist", "wallhaven popular, a search: by relevance"
+    private BrowseSort _sort = new();
+    public void Configure(SourceAsk ask) { if (ask.Browse) _sort = ask.Sort ?? new(); }
+
+    public override Task<List<WallpaperResult>> GetLatestAsync(int page) => ListAsync(_sort.Popular
+        ? $"sorting=toplist&topRange={TopRange(_sort.Days)}&page={page}" : $"sorting=date_added&page={page}");
+
+    // the toplist's range nearest the period (the Workshop's trend periods: 1, 7, 30, 90, 180, 365 days)
+    private static string TopRange(int days) => days switch
+    {
+        <= 1 => "1d", <= 3 => "3d", <= 7 => "1w", <= 30 => "1M", <= 90 => "3M", <= 180 => "6M", _ => "1y",
+    };
     public override Task<List<WallpaperResult>> SearchAsync(string query, int page) =>
         ListAsync($"q={Uri.EscapeDataString(query.Trim())}&sorting=relevance&page={page}");
 
@@ -61,6 +75,7 @@ public sealed class WallhavenSource() : WebSource("Wallhaven", LibraryStore.Wall
                 FileSizeBytes = Long(w, "file_size"),
                 Description = SourceLine(w),
                 FileUrl = Str(w, "path") is { } path && IsFile(path) ? path : null,
+                AddedAt = AddedOf(w),
             });
         }
         return cards;
@@ -110,6 +125,11 @@ public sealed class WallhavenSource() : WebSource("Wallhaven", LibraryStore.Wall
             Description = SourceLine(w),
         };
     }
+
+    // when it was uploaded: Browse's Newest merges the sources by it. The API answers `yyyy-MM-dd HH:mm:ss`, UTC.
+    private static DateTime? AddedOf(JsonElement w) =>
+        DateTime.TryParseExact(Str(w, "created_at"), "yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture,
+            System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal, out var at) ? at : null;
 
     // Wallhaven names no wallpaper; its id does (the site's own file is wallhaven-<id>)
     private static string TitleOf(string id) => $"Wallhaven {id}";

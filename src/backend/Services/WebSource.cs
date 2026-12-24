@@ -22,7 +22,7 @@ public abstract class WebSource(string name, string library, string label, PageL
     public virtual string LinkTitle(string pageUrl) => Helpers.LinkImport.SlugTitle(pageUrl);
 
     public Task<List<WallpaperResult>> PageAsync(int page, string? query) =>
-        WebSourcesFixture.Page(this, page, query) is { } stub ? Task.FromResult(stub)
+        WebSourcesFixture.Page(this, page, query) is { } stub ? stub
         : !string.IsNullOrWhiteSpace(query) ? SearchAsync(query, page)
         : GetLatestAsync(page);
 

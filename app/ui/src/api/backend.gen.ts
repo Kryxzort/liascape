@@ -115,6 +115,30 @@ export interface AutostartStatus {
   missing?: string | null;
   error?: string | null;
 }
+export interface BrowseOpsManyAsk {
+  source?: number;
+  page?: number;
+}
+export interface BrowseOpsManyLine {
+  source?: number;
+  page?: number;
+  items?: WallpaperResult[] | null;
+  error?: string | null;
+  status?: number | null;
+  cooldownMs?: number | null;
+}
+export interface BrowseOpsManyReq {
+  asks?: BrowseOpsManyAsk[] | null;
+  query?: string | null;
+  filter?: WorkshopFilter | null;
+  list?: WorkshopList | null;
+  sort?: BrowseSort | null;
+}
+export interface BrowseSort {
+  kind?: string;
+  days?: number;
+  popular?: boolean;
+}
 export interface ClipStoreShrinkItem {
   path?: string;
   w?: number;
@@ -419,6 +443,7 @@ export interface ServerHostBrowseReq {
   query?: string | null;
   filter?: WorkshopFilter | null;
   list?: WorkshopList | null;
+  sort?: BrowseSort | null;
 }
 export interface ServerHostCacheClearReq {
   ids?: string[] | null;
@@ -603,6 +628,7 @@ export interface ServerHostSourceAnswer {
   supportsSorting?: boolean;
   supportsTagFilter?: boolean;
   supportsLocalFilter?: boolean;
+  supportsPopular?: boolean;
   pageSizeHint?: number;
   available?: boolean;
   onByDefault?: boolean;

@@ -5,7 +5,7 @@ using Liascape.Scrapers;
 
 namespace Liascape.Services;
 
-// Browse's sources, one instance each for the backend's life, in the order of the UI's source pills: a request names one by
+// Browse's sources, one instance each for the backend's life, in the order of Browse's Sources section: a request names one by
 // its index here (/browse, /detail, /download), a link import by its Name. A new source is one IBrowseSource and one line
 // here; nothing else lists them.
 public static class BrowseSources

@@ -22,7 +22,7 @@ paths:
 
 # Wallpaper sources and Steam
 
-Sources (the order of `BrowseSources.All` = the UI's source pills): motionbgs, moewalls, desktophut,
+Sources (the order of `BrowseSources.All` = the rows of Browse's Sources section): motionbgs, moewalls, desktophut,
 Wallpaper Engine (Local), Wallpaper Engine (Workshop), Wallhaven; a new one goes last. Selectors and URLs: the scrapers
 themselves. How the Steam side works (sessions, the one-off and preset-base routes, the favourites cache, the test stand-ins):
 `docs/backend/steam-workshop.md`. Why behind the choices: `docs/decisions.md` § Steam & sources.
@@ -34,9 +34,14 @@ themselves. How the Steam side works (sessions, the one-off and preset-base rout
   (`WebSource.Links`, `Label`, `LinkMedia`, `LinkTitle`), never in a table of their own. Guard: scraper-selftest "sources: …".
 - Settings' switch per source (`AppSettings.SourcesOn`, by `Name`) saves only a flip from the source's `OnByDefault` (true
   for one that needs no setup, false for one that needs a key), and `AvailableWith` (sealed) is that switch and the
-  source's own `ReadyWith`. `/sources` lists every source in pill order (requests name one by that index) with
+  source's own `ReadyWith`. `/sources` lists every source in that order (requests name one by that index) with
   `available`, `onByDefault` and `ready`; the UI decides from its own settings (`app/ui/src/store/index.ts` `sourceShown`).
   Guard: scraper-selftest "sources: what /sources answers, Moewalls and the Workshop switched off", probe-settings `sources:live`.
+- Browse asks every ticked source's page through `POST /browse/many` (`src/backend/Web/BrowseOps.cs`): one NDJSON line per
+  source as it lands, each source asked once per request, through the same `IBrowseSource` path as `/browse` (its limits:
+  Wallhaven's limiter, `SteamGate`). A source that sorts on its own side reads `SourceAsk.Sort` (`src/backend/Models/BrowseSort.cs`:
+  Newest, Popular over a period) and says so with `SupportsPopular`. Guard: `scripts/test-browse-stream.sh`, scraper-selftest
+  "wallhaven popular · week: its toplist".
 - A Workshop download keeps its own way (`Library` null: the download mode, the one-off, the Steam to-do, a preset's
   base, `/download`'s refusals before anything reaches Steam), in `AppOps.DownloadAsync` and `WorkshopDownloader`.
 

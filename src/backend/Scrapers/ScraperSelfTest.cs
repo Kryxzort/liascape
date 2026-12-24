@@ -232,6 +232,7 @@ public static class ScraperSelfTest
         var files = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             [search + "sorting=date_added&page=1" + tail] = "latest.json",
+            [search + "sorting=toplist&topRange=1w&page=1" + tail] = "toplist.json",
             [search + "q=mountain%20lake&sorting=relevance&page=1" + tail] = "search.json",
             [search + "q=mountain%20lake&sorting=relevance&page=2" + tail] = "search-p2.json",
             [WallhavenSource.Api + "/w/mpk1ky"] = "detail.json",
@@ -277,6 +278,30 @@ public static class ScraperSelfTest
             await Run("wallhaven latest", () => src.GetLatestAsync(1));
             await Run("wallhaven search", () => src.SearchAsync(" mountain lake ", 1));
             await Run("wallhaven search p2", () => src.SearchAsync("mountain lake", 2));
+            // Browse's sort (one menu over every source): Popular asks its toplist over the period, Newest its latest by
+            // date_added, and a search is by relevance under either; a /detail's ask leaves the sort as the last /browse set it
+            IBrowseSource ib = src;
+            async Task<List<WallpaperResult>> Sorted(BrowseSort? sort, string? query, bool browse = true)
+            {
+                ib.Configure(new SourceAsk(new AppSettings(), Sort: sort, Browse: browse));
+                return await ib.PageAsync(1, query);
+            }
+            await Run("wallhaven popular · week: its toplist", () => Sorted(new BrowseSort("popular", 7), null));
+            await Run("wallhaven popular · today, month, year: the toplist's ranges", async () =>
+            {
+                // (the fake API knows only the week's: the rest answer 404, their asks are what counts)
+                foreach (int d in new[] { 1, 30, 90, 180, 365 }) { try { await Sorted(new BrowseSort("popular", d), null); } catch (HttpRequestException) { } }
+                return asked.Count;
+            });
+            await Run("wallhaven popular, a search: by relevance", () => Sorted(new BrowseSort("popular", 7), "mountain lake"));
+            await Run("wallhaven popular, then a detail's ask: still the toplist", async () =>
+            {
+                await Sorted(new BrowseSort("popular", 7), null);
+                ib.Configure(new SourceAsk(new AppSettings(), Browse: false));
+                return TitlesOf(await ib.PageAsync(1, null));
+            });
+            await Run("wallhaven newest: its latest", () => Sorted(new BrowseSort("newest", 7), null));
+            await Run("wallhaven no sort: its latest", () => Sorted(null, null));
             // an answer that isn't a 2xx or a 429 (a 404 here) is the request's error, never an empty page
             await Run("wallhaven a refused page", () => src.SearchAsync("mountain lake", 3));
             // the sidebar's look at a Browse card: the card's own facts and its full picture, no call (the search named it); the

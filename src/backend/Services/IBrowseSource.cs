@@ -4,23 +4,26 @@ using Liascape.Models;
 
 namespace Liascape.Services;
 
-// One of Browse's sources, a source pill in the UI (BrowseSources.All, in pill order): everything the API asks of a source
+// One of Browse's sources, a row of its Sources section in the UI (BrowseSources.All, in that order): everything the API asks of a source
 // goes through this, never a check of which source it is. GET /sources lists each one's name and traits; POST /browse
 // configures it (Configure) and asks for a page (PageAsync); POST /detail and /download ask for one result's detail, the
 // result posted back exactly as /browse returned it, and a download lands in the source's `Library`.
 // Guard: scraper-selftest "sources: …"
 public interface IBrowseSource
 {
-    // the pill's label, and the source's key in LIASCAPE_WEB_SOURCES_FIXTURE and a link import's Source
+    // its row's label, and the source's key in LIASCAPE_WEB_SOURCES_FIXTURE and a link import's Source
     string Name { get; }
     bool SupportsSearch => true;
     bool SupportsPagination => true; // false: the first page holds everything, the UI asks for no more
     bool SupportsSorting => false; // the UI's sort menu (WallpaperEngineService.SortIndex)
     bool SupportsTagFilter => false; // the Workshop's tag filter column, sent back as /browse's filter
     bool SupportsLocalFilter => false; // the UI filters this source's list itself (no query to the source)
+    // it lists its own popular order for Browse's Popular (Models/BrowseSort.cs; the Workshop's trend, Wallhaven's toplist): the
+    // sort menu offers Newest and Popular for it alone too; one without lists the same either way
+    bool SupportsPopular => false;
     int PageSizeHint => 30; // the placeholder cards the UI shows while a page loads
 
-    // whether the UI offers its pill under these settings: Settings' switch for it and its own condition, both. Sealed, so a
+    // whether the UI offers it under these settings: Settings' switch for it and its own condition, both. Sealed, so a
     // source's own condition (ReadyWith) can never leave the switch out.
     sealed bool AvailableWith(AppSettings s) => SwitchedOn(s) && ReadyWith(s);
     // Settings' switch when the user never flipped it: on for a source that needs no setup; a source that does (a key of the
@@ -56,4 +59,7 @@ public interface IBrowseSource
 // What a source is configured from. `Filter` and `List` are a /browse's (Models/WorkshopFilter.cs, Models/WorkshopList.cs):
 // a null filter keeps the last one; `Browse` false (a /detail) leaves the list as the last /browse set it, true with no list
 // is the whole Workshop again.
-public sealed record SourceAsk(AppSettings Settings, WorkshopFilter? Filter = null, WorkshopList? List = null, bool Browse = true);
+// `Sort` is Browse's one sort menu over every source (Models/BrowseSort.cs): a source that sorts on its own side reads it,
+// the rest ignore it; null = Newest.
+public sealed record SourceAsk(AppSettings Settings, WorkshopFilter? Filter = null, WorkshopList? List = null, bool Browse = true,
+    BrowseSort? Sort = null);

@@ -33,6 +33,7 @@ public class SteamWorkshopService : IBrowseSource
     public bool SupportsPagination => true;
     public bool SupportsSorting => false;
     public bool SupportsTagFilter => true;
+    public bool SupportsPopular => true;
     public int PageSizeHint => CmPageSize;
 
     private readonly object _lock = new();

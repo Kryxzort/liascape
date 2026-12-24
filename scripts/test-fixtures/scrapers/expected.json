@@ -2321,6 +2321,7 @@
       "pageSizeHint": 100,
       "ready": true,
       "supportsPagination": true,
+      "supportsPopular": true,
       "supportsSearch": true,
       "supportsTagFilter": true
     },
@@ -2332,6 +2333,7 @@
       "pageSizeHint": 24,
       "ready": true,
       "supportsPagination": true,
+      "supportsPopular": true,
       "supportsSearch": true
     }
   ],
@@ -2384,6 +2386,7 @@
       "pageSizeHint": 100,
       "ready": true,
       "supportsPagination": true,
+      "supportsPopular": true,
       "supportsSearch": true,
       "supportsTagFilter": true
     },
@@ -2395,6 +2398,7 @@
       "pageSizeHint": 24,
       "ready": true,
       "supportsPagination": true,
+      "supportsPopular": true,
       "supportsSearch": true
     }
   ],
@@ -2445,6 +2449,7 @@
       "pageSizeHint": 100,
       "ready": true,
       "supportsPagination": true,
+      "supportsPopular": true,
       "supportsSearch": true,
       "supportsTagFilter": true
     },
@@ -2456,6 +2461,7 @@
       "pageSizeHint": 24,
       "ready": true,
       "supportsPagination": true,
+      "supportsPopular": true,
       "supportsSearch": true
     }
   ],
@@ -2605,6 +2611,7 @@
     ],
     "result": [
       {
+        "addedAt": "2026-12-20T09:14:02Z",
         "fileSizeBytes": 11325,
         "fileUrl": "https://w.wallhaven.cc/full/ml/wallhaven-mlvqv9.png",
         "pageUrl": "https://wallhaven.cc/w/mlvqv9",
@@ -2613,6 +2620,7 @@
         "title": "Wallhaven mlvqv9"
       },
       {
+        "addedAt": "2026-12-20T08:51:40Z",
         "description": "Source: https://example.com/source/7jogo3",
         "fileSizeBytes": 5778137,
         "fileUrl": "https://w.wallhaven.cc/full/7j/wallhaven-7jogo3.png",
@@ -2622,6 +2630,7 @@
         "title": "Wallhaven 7jogo3"
       },
       {
+        "addedAt": "2026-12-19T23:02:11Z",
         "description": "Source: https://example.com/source/jeq9rm",
         "fileSizeBytes": 2987930,
         "fileUrl": "https://w.wallhaven.cc/full/je/wallhaven-jeq9rm.jpg",
@@ -2630,6 +2639,172 @@
         "thumbnailUrl": "https://th.wallhaven.cc/lg/je/jeq9rm.jpg",
         "title": "Wallhaven jeq9rm"
       }
+    ],
+    "waits": []
+  },
+  "wallhaven newest: its latest": {
+    "asked": [
+      "https://wallhaven.cc/api/v1/search?sorting=date_added\u0026page=1\u0026categories=111\u0026purity=100\u0026order=desc"
+    ],
+    "result": [
+      {
+        "addedAt": "2026-12-20T09:14:02Z",
+        "fileSizeBytes": 11325,
+        "fileUrl": "https://w.wallhaven.cc/full/ml/wallhaven-mlvqv9.png",
+        "pageUrl": "https://wallhaven.cc/w/mlvqv9",
+        "resolution": "1920x1080",
+        "thumbnailUrl": "https://th.wallhaven.cc/lg/ml/mlvqv9.jpg",
+        "title": "Wallhaven mlvqv9"
+      },
+      {
+        "addedAt": "2026-12-20T08:51:40Z",
+        "description": "Source: https://example.com/source/7jogo3",
+        "fileSizeBytes": 5778137,
+        "fileUrl": "https://w.wallhaven.cc/full/7j/wallhaven-7jogo3.png",
+        "pageUrl": "https://wallhaven.cc/w/7jogo3",
+        "resolution": "2692x1280",
+        "thumbnailUrl": "https://th.wallhaven.cc/lg/7j/7jogo3.jpg",
+        "title": "Wallhaven 7jogo3"
+      },
+      {
+        "addedAt": "2026-12-19T23:02:11Z",
+        "description": "Source: https://example.com/source/jeq9rm",
+        "fileSizeBytes": 2987930,
+        "fileUrl": "https://w.wallhaven.cc/full/je/wallhaven-jeq9rm.jpg",
+        "pageUrl": "https://wallhaven.cc/w/jeq9rm",
+        "resolution": "3418x1584",
+        "thumbnailUrl": "https://th.wallhaven.cc/lg/je/jeq9rm.jpg",
+        "title": "Wallhaven jeq9rm"
+      }
+    ],
+    "waits": []
+  },
+  "wallhaven no sort: its latest": {
+    "asked": [
+      "https://wallhaven.cc/api/v1/search?sorting=date_added\u0026page=1\u0026categories=111\u0026purity=100\u0026order=desc"
+    ],
+    "result": [
+      {
+        "addedAt": "2026-12-20T09:14:02Z",
+        "fileSizeBytes": 11325,
+        "fileUrl": "https://w.wallhaven.cc/full/ml/wallhaven-mlvqv9.png",
+        "pageUrl": "https://wallhaven.cc/w/mlvqv9",
+        "resolution": "1920x1080",
+        "thumbnailUrl": "https://th.wallhaven.cc/lg/ml/mlvqv9.jpg",
+        "title": "Wallhaven mlvqv9"
+      },
+      {
+        "addedAt": "2026-12-20T08:51:40Z",
+        "description": "Source: https://example.com/source/7jogo3",
+        "fileSizeBytes": 5778137,
+        "fileUrl": "https://w.wallhaven.cc/full/7j/wallhaven-7jogo3.png",
+        "pageUrl": "https://wallhaven.cc/w/7jogo3",
+        "resolution": "2692x1280",
+        "thumbnailUrl": "https://th.wallhaven.cc/lg/7j/7jogo3.jpg",
+        "title": "Wallhaven 7jogo3"
+      },
+      {
+        "addedAt": "2026-12-19T23:02:11Z",
+        "description": "Source: https://example.com/source/jeq9rm",
+        "fileSizeBytes": 2987930,
+        "fileUrl": "https://w.wallhaven.cc/full/je/wallhaven-jeq9rm.jpg",
+        "pageUrl": "https://wallhaven.cc/w/jeq9rm",
+        "resolution": "3418x1584",
+        "thumbnailUrl": "https://th.wallhaven.cc/lg/je/jeq9rm.jpg",
+        "title": "Wallhaven jeq9rm"
+      }
+    ],
+    "waits": []
+  },
+  "wallhaven popular \u00B7 today, month, year: the toplist\u0027s ranges": {
+    "asked": [
+      "https://wallhaven.cc/api/v1/search?sorting=toplist\u0026topRange=1d\u0026page=1\u0026categories=111\u0026purity=100\u0026order=desc",
+      "https://wallhaven.cc/api/v1/search?sorting=toplist\u0026topRange=1M\u0026page=1\u0026categories=111\u0026purity=100\u0026order=desc",
+      "https://wallhaven.cc/api/v1/search?sorting=toplist\u0026topRange=3M\u0026page=1\u0026categories=111\u0026purity=100\u0026order=desc",
+      "https://wallhaven.cc/api/v1/search?sorting=toplist\u0026topRange=6M\u0026page=1\u0026categories=111\u0026purity=100\u0026order=desc",
+      "https://wallhaven.cc/api/v1/search?sorting=toplist\u0026topRange=1y\u0026page=1\u0026categories=111\u0026purity=100\u0026order=desc"
+    ],
+    "result": 5,
+    "waits": []
+  },
+  "wallhaven popular \u00B7 week: its toplist": {
+    "asked": [
+      "https://wallhaven.cc/api/v1/search?sorting=toplist\u0026topRange=1w\u0026page=1\u0026categories=111\u0026purity=100\u0026order=desc"
+    ],
+    "result": [
+      {
+        "addedAt": "2026-11-02T17:40:00Z",
+        "description": "Source: https://example.com/source/jeq9rm",
+        "fileSizeBytes": 2987930,
+        "fileUrl": "https://w.wallhaven.cc/full/je/wallhaven-jeq9rm.jpg",
+        "pageUrl": "https://wallhaven.cc/w/jeq9rm",
+        "resolution": "3418x1584",
+        "thumbnailUrl": "https://th.wallhaven.cc/lg/je/jeq9rm.jpg",
+        "title": "Wallhaven jeq9rm"
+      },
+      {
+        "addedAt": "2026-12-20T08:51:40Z",
+        "description": "Source: https://example.com/source/7jogo3",
+        "fileSizeBytes": 5778137,
+        "fileUrl": "https://w.wallhaven.cc/full/7j/wallhaven-7jogo3.png",
+        "pageUrl": "https://wallhaven.cc/w/7jogo3",
+        "resolution": "2692x1280",
+        "thumbnailUrl": "https://th.wallhaven.cc/lg/7j/7jogo3.jpg",
+        "title": "Wallhaven 7jogo3"
+      },
+      {
+        "addedAt": "2026-12-20T09:14:02Z",
+        "fileSizeBytes": 11325,
+        "fileUrl": "https://w.wallhaven.cc/full/ml/wallhaven-mlvqv9.png",
+        "pageUrl": "https://wallhaven.cc/w/mlvqv9",
+        "resolution": "1920x1080",
+        "thumbnailUrl": "https://th.wallhaven.cc/lg/ml/mlvqv9.jpg",
+        "title": "Wallhaven mlvqv9"
+      }
+    ],
+    "waits": []
+  },
+  "wallhaven popular, a search: by relevance": {
+    "asked": [
+      "https://wallhaven.cc/api/v1/search?q=mountain%20lake\u0026sorting=relevance\u0026page=1\u0026categories=111\u0026purity=100\u0026order=desc"
+    ],
+    "result": [
+      {
+        "fileSizeBytes": 1102100,
+        "fileUrl": "https://w.wallhaven.cc/full/d5/wallhaven-d5wegj.jpg",
+        "pageUrl": "https://wallhaven.cc/w/d5wegj",
+        "resolution": "2880x1800",
+        "thumbnailUrl": "https://th.wallhaven.cc/lg/d5/d5wegj.jpg",
+        "title": "Wallhaven d5wegj"
+      },
+      {
+        "fileSizeBytes": 3701834,
+        "fileUrl": "https://w.wallhaven.cc/full/q6/wallhaven-q6xwxd.png",
+        "pageUrl": "https://wallhaven.cc/w/q6xwxd",
+        "resolution": "1920x1080",
+        "thumbnailUrl": "https://th.wallhaven.cc/lg/q6/q6xwxd.jpg",
+        "title": "Wallhaven q6xwxd"
+      },
+      {
+        "fileSizeBytes": 3792800,
+        "fileUrl": "https://w.wallhaven.cc/full/95/wallhaven-959qp1.jpg",
+        "pageUrl": "https://wallhaven.cc/w/959qp1",
+        "resolution": "4896x3264",
+        "thumbnailUrl": "https://th.wallhaven.cc/lg/95/959qp1.jpg",
+        "title": "Wallhaven 959qp1"
+      }
+    ],
+    "waits": []
+  },
+  "wallhaven popular, then a detail\u0027s ask: still the toplist": {
+    "asked": [
+      "https://wallhaven.cc/api/v1/search?sorting=toplist\u0026topRange=1w\u0026page=1\u0026categories=111\u0026purity=100\u0026order=desc",
+      "https://wallhaven.cc/api/v1/search?sorting=toplist\u0026topRange=1w\u0026page=1\u0026categories=111\u0026purity=100\u0026order=desc"
+    ],
+    "result": [
+      "Wallhaven jeq9rm",
+      "Wallhaven 7jogo3",
+      "Wallhaven mlvqv9"
     ],
     "waits": []
   },

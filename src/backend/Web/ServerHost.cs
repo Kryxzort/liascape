@@ -238,10 +238,10 @@ public static class ServerHost
     // GET /sources: every Browse source in pill order with its traits. Guard: scraper-selftest "sources: what /sources answers, …"
     internal static IEnumerable<SourceAnswer> SourcesAnswer(AppSettings s) =>
         BrowseSources.All.Select((p, i) => new SourceAnswer(i, p.Name, p.SupportsSearch, p.SupportsPagination, p.SupportsSorting,
-            p.SupportsTagFilter, p.SupportsLocalFilter, p.PageSizeHint, p.AvailableWith(s), p.OnByDefault, p.ReadyWith(s)));
+            p.SupportsTagFilter, p.SupportsLocalFilter, p.SupportsPopular, p.PageSizeHint, p.AvailableWith(s), p.OnByDefault, p.ReadyWith(s)));
     // the camelCase names are the wire's: the self-tests serialize it with the default options too
     [ApiShape] public sealed record SourceAnswer(int index, string name, bool supportsSearch, bool supportsPagination, bool supportsSorting,
-        bool supportsTagFilter, bool supportsLocalFilter, int pageSizeHint, bool available, bool onByDefault, bool ready);
+        bool supportsTagFilter, bool supportsLocalFilter, bool supportsPopular, int pageSizeHint, bool available, bool onByDefault, bool ready);
 
     // Cache an animated gif, trimming a leading fade-from-black (frame 0 black → loop flashes black).
     // Detect the leading black segment with ffmpeg blackdetect, trim from its end, re-encode (palette).
@@ -550,11 +550,13 @@ public static class ServerHost
         app.MapPost("/browse", async (BrowseReq r) =>
         {
             if (BrowseSources.At(r.Source) is not { } p) return Results.BadRequest("bad source");
-            p.Configure(new SourceAsk(SettingsService.Load(), r.Filter, r.List));
-            try { return Results.Json(await p.PageAsync(r.Page <= 0 ? 1 : r.Page, r.Query)); }
+            try { return Results.Json(await BrowseOps.PageAsync(p, new SourceAsk(SettingsService.Load(), r.Filter, r.List, Sort: r.Sort), r.Page, r.Query)); }
             // Steam asked us to slow down (SteamGate): say when to retry — nothing more was sent
             catch (SteamCooldownException e) { return Results.Json(e.Body, statusCode: 429); }
         });
+
+        // every ticked source's page in one streamed answer (Browse's merged grid)
+        app.MapPost("/browse/many", (HttpContext ctx, BrowseOps.ManyReq r) => BrowseOps.ManyAsync(ctx, r));
 
         app.MapPost("/detail", async (DetailReq r) =>
         {
@@ -1373,7 +1375,7 @@ public static class ServerHost
     [ApiShape] public sealed record PlaylistRenamedAnswer(string Name);
 
     // ---- request DTOs --------------------------------------------------------------------
-    [ApiShape] public record BrowseReq(int Source, int Page, string? Query, WorkshopFilter? Filter, WorkshopList? List = null);
+    [ApiShape] public record BrowseReq(int Source, int Page, string? Query, WorkshopFilter? Filter, WorkshopList? List = null, BrowseSort? Sort = null);
     [ApiShape] public record DetailReq(int Source, WallpaperResult Result);
     [ApiShape] public record PathReq(string Path);
     // the quick switcher's Enter, with the saved playlist it was picked in, if any, and the screen it opened on (SwitcherOps.Pick)
