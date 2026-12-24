@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
 import { FADE_EXIT_MS, FADE_MS, useMotion } from "./motion";
 import { softSpring, softSpringCss } from "./flipGlide";
 
@@ -14,13 +14,18 @@ import { softSpring, softSpringCss } from "./flipGlide";
 // PERF: the old width comes from a ResizeObserver, the new one is read in the commit of the user's change (one layout, never
 // per frame); everything animated is transform / scale / opacity: no layout per frame (probe-settings text:swap counts the
 // page's layouts through the swap).
-// Never for text being typed or selected. Guard: probe-settings text:swap:<on|off|reduced>
+// `children`: what the line draws when it holds more than its words (a number easing inside them: "Downloading 42%"); `value`
+// is still the words as they read, the leaving line's. `block`: a paragraph that wraps (a hint under a pick): the box is its
+// container's width, so only the words leave and rise, nothing morphs; its height is the new words' at once.
+// Never for text being typed or selected. Guards: probe-settings text:swap:<on|off|reduced>, text:wrapHint
 const RISE = "0.45em";
 const LEAVE_MS = 200, IN_MS = 220, MORPH_STEPS = 32;
 
 type Run = { ghost: Animation | null; line: Animation[]; morph: Animation[]; end: ReturnType<typeof setTimeout> | null };
 
-export function SwapText({ value, by = value, className }: { value: string; by?: string; className?: string }) {
+export function SwapText({ value, by = value, className, block = false, children }: {
+  value: string; by?: string; className?: string; block?: boolean; children?: ReactNode;
+}) {
   const motion = useMotion();
   const box = useRef<HTMLSpanElement>(null), line = useRef<HTMLSpanElement>(null);
   const was = useRef({ value, by });
@@ -48,6 +53,8 @@ export function SwapText({ value, by = value, className }: { value: string; by?:
     for (const a of [r.ghost, ...r.morph, ...r.line]) a?.cancel();
     if (r.end) clearTimeout(r.end);
     el.setAttribute("data-prev", old.value);
+    // a paragraph's leaving words wrap at the width they were drawn at, not the new one (a narrower box would fold them anew)
+    if (block) { if (from != null) el.style.setProperty("--swap-w", `${from}px`); else el.style.removeProperty("--swap-w"); }
     r.ghost = el.animate(motion
       ? [{ opacity: shown, transform: "none" }, { opacity: 0, transform: `translateY(-${RISE})` }]
       : [{ opacity: shown }, { opacity: 0 }],
@@ -60,7 +67,7 @@ export function SwapText({ value, by = value, className }: { value: string; by?:
       hold = ms;
       r.line.push(ln.animate([{ transform: `translateY(${RISE})` }, { transform: "none" }], { duration: ms, easing: e }));
       const to = el.getBoundingClientRect().width;
-      if (from != null && Math.abs(to - from) > 0.5) {
+      if (!block && from != null && Math.abs(to - from) > 0.5) {
         const { ease } = softSpring(), outer: Keyframe[] = [], inner: Keyframe[] = [];
         for (let i = 0; i <= MORPH_STEPS; i++) {
           const k = Math.max(0.01, (from + (to - from) * ease(i / MORPH_STEPS)) / to);
@@ -72,9 +79,13 @@ export function SwapText({ value, by = value, className }: { value: string; by?:
     }
     r.end = setTimeout(() => {
       r.end = null; r.morph = []; r.ghost?.cancel(); r.ghost = null; r.line = [];
-      el.removeAttribute("data-prev");
+      el.removeAttribute("data-prev"); el.style.removeProperty("--swap-w");
     }, hold + 30);
-  }, [value, by, motion]);
+  }, [value, by, motion, block]);
 
-  return <span ref={box} className={`swaptxt${className ? ` ${className}` : ""}`}><span ref={line} className="swaptxt-line">{value}</span></span>;
+  return (
+    <span ref={box} className={`swaptxt${block ? " swaptxt-block" : ""}${className ? ` ${className}` : ""}`}>
+      <span ref={line} className="swaptxt-line">{children ?? value}</span>
+    </span>
+  );
 }

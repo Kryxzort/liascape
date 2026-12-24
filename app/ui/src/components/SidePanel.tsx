@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
+import { EaseNumber } from "./EaseNumber";
 import { X, Image as ImageIcon, Film, TvMinimalPlay, Sparkles, AppWindow } from "lucide-react";
 import { captureSource, sourceEl, useMotion, FADE_EXIT_MS } from "./motion";
 import { YouTubeEmbed } from "./YouTubeEmbed";
@@ -23,8 +24,11 @@ import { type usePreview, usePreviewSound, previewLevel, setPreviewVolume, setPr
 // section cards with glowing icon chips (`.side-sec`), the picture in a framed stage with a soft accent glow, action tiles.
 
 
-// the head line for a focused card inside a multi-selection
-export function SelectionNote({ n }: { n: number }) { return n > 1 ? <span className="shint side-sub">applies to {n} selected</span> : null; }
+// the head line for a focused card inside a multi-selection; the count eases in place as the selection grows or shrinks
+// (Guard: probe-hidden text:selNote)
+export function SelectionNote({ n }: { n: number }) {
+  return n > 1 ? <span className="shint side-sub" data-sel-note>applies to <EaseNumber value={n} /> selected</span> : null;
+}
 
 // the head's tool slot (under the close button): the content (keyed per item) portals its tools there — Browse's "Show in
 // Library" for an item the library holds (ItemSide.tsx)

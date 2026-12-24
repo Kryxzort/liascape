@@ -149,6 +149,11 @@
 //   ws:favorite[Off]      the favourites pill is the toggle (no tile): read state, a click POSTs, the star fills and pops once
 //                         (never on mount; Off: no pop), the count goes up by one, the pill keeps its box; a refusal reverts with
 //                         the reason; no-glow + bg-live
+//   text:favCount         the favourites pill's count rolls in place on a toggle (components/EaseNumber.tsx): 56 → 57 → 56, motion
+//                         on the old number leaves upwards and the new rises in, off a cross-fade, nothing moves
+//   text:dlLine           the sidebar's download line: a step's words swap to "Downloading 10%" in place (SwapText block: motion on
+//                         the old words leave upwards and the new rise in, off a cross-fade), and the percent eases from 10 to 60
+//                         through the numbers between without rolling (off: it shows 60 at once); picture steam-text-dlline.png
 //   ws:favoriteSteam[Off] no usable sign-in: the pill is "Favourite on Steam" (its name, the reason as its tooltip) once the state
 //                         lands, keeping its box; a click opens the item's page in the Steam app (POST /steam/open-page
 //                         {watch: "favorite"}), sends no favourite; no-glow + bg-live
@@ -2977,6 +2982,77 @@ app.whenReady().then(async () => {
         return v;
       });
     }
+
+    // EaseNumber on the favourites pill's count: a toggle moves it by one, which rolls (motion off: a cross-fade)
+    await cell("text:favCount", async () => {
+      const v = [];
+      try {
+        for (const motion of [true, false]) {
+          const m = motion ? "on" : "off";
+          await setSettings({ morphs: motion, glows: true, liveWallpaperBehindAllTabs: false });
+          await browseWs();
+          await W({ fav: { signedIn: true, favorited: false }, favFail: false });
+          await openSide(0);
+          const FAV = `${SIDE} [data-ws-fav]`, CNT = `${FAV} [data-fav-count]`;
+          if (!(await waitFor(() => js(`document.querySelector(${J(FAV)})?.dataset.wsFav === "off"`), 3000))) return [...v, `motion ${m}: the favourites pill never read its state — proved nothing`];
+          if ((await js(`document.documentElement.classList.contains("no-motion")`)) === motion) return [...v, ":root.no-motion doesn't follow the setting — proved nothing"];
+          await sleep(400);
+          for (const [a, b] of [["56", "57"], ["57", "56"]]) {
+            const fr = page(`return await ${MO.SWAP_SAMPLE(CNT, 1100)}`);
+            await sleep(150); await clickSel(FAV);
+            const f = await fr;
+            console.log(`        ${m} ${a} → ${b}: ${f.map((x) => x[1]).filter((x, i, l) => x !== l[i - 1]).join(" > ")}; new line opacity ${MO.brief(f.map((x) => [x[0], x[2]]))}`);
+            v.push(...MO.judgeSwap(`motion ${m}: ${a} → ${b}`, f, a, b, { motion, morph: false }));
+            await sleep(400);
+          }
+        }
+        return v;
+      } finally { await setSettings({ morphs: true }); }
+    });
+
+    // SwapText block + EaseNumber roll={false} on the sidebar's download line: the backend's step words, then the percent
+    await cell("text:dlLine", async () => {
+      const v = [];
+      try {
+        for (const motion of [true, false]) {
+          const m = motion ? "on" : "off";
+          await setSettings({ morphs: motion });
+          await load(SIGNED_IN);
+          if ((await js(`document.documentElement.classList.contains("no-motion")`)) === motion) return [...v, ":root.no-motion doesn't follow the setting — proved nothing"];
+          const ws = (await http("GET", "/sources")).json.find((x) => x.supportsTagFilter)?.name;
+          if (!ws) return ["no Workshop source"];
+          await tab("Browse");
+          await page(`[...document.querySelectorAll(".pill")].find((e) => e.textContent.trim() === ${J(ws)})?.click();`);
+          await waitFor(() => page(`return document.querySelectorAll(".scroll:not(.lib-scroll) .card:not(.skel-card):not([data-leaving])").length > 0;`), 4000);
+          await clickSel(`.scroll:not(.lib-scroll) .card:not(.skel-card):not([data-leaving]) .thumb-wrap`); await sleep(700);
+          await js(`window.__st.dl = null`);
+          const btn = await page(`const b = [...document.querySelectorAll(".side-go")].find((x) => x.textContent.trim() === "Subscribe"); if (!b) return false; b.click(); return true;`);
+          if (!btn) return [...v, `motion ${m}: no Subscribe button in the Browse sidebar — proved nothing`];
+          const dl = await waitFor(() => js(`window.__st.dl && window.__st.dl.body`), 2000);
+          if (!dl) return [...v, `motion ${m}: no POST /download — proved nothing`];
+          const id = dl.result.pageUrl, LINE = "[data-side-download-status]", STEP = "Steam is downloading it…";
+          await ev("download-progress", { id, value: 0, status: STEP }); await sleep(700);
+          const t0 = await page(`return document.querySelector(${J(LINE)})?.textContent ?? null;`);
+          if (t0 !== STEP) return [...v, `motion ${m}: the line reads ${J(t0)}, want ${J(STEP)} — proved nothing`];
+          // the step's words → the percent: the line swaps
+          let fr = page(`return await ${MO.SWAP_SAMPLE(LINE, 1100)}`);
+          await sleep(150); await ev("download-progress", { id, value: 0.1, status: STEP });
+          if (motion) { await sleep(110); await shot("text-dlline"); }
+          let f = await fr;
+          console.log(`        ${m} words → percent: ${f.map((x) => x[1]).filter((x, i, l) => x !== l[i - 1]).join(" > ")}`);
+          v.push(...MO.judgeSwap(`motion ${m}: the step → the percent`, f, STEP, "Downloading 10%", { motion, morph: false }));
+          // a tick: the percent eases, never rolls
+          await sleep(300);
+          fr = page(`return await ${MO.SWAP_SAMPLE(LINE, 1100)}`);
+          await sleep(150); await ev("download-progress", { id, value: 0.6, status: STEP });
+          f = await fr;
+          console.log(`        ${m} 10% → 60%: ${f.map((x) => x[1]).filter((x, i, l) => x !== l[i - 1]).join(" > ")}`);
+          v.push(...MO.judgeEase(`motion ${m}: 10% → 60%`, f, 10, 60, { motion, num: (t) => t.replace(/\D+/g, "") }));
+          await page(`[...document.querySelectorAll("[data-side-download] button")].find((b) => /Cancel/.test(b.textContent))?.click();`); await sleep(400);
+        }
+        return v;
+      } finally { await setSettings({ morphs: true }); }
+    });
 
     // the page opener the signed-out controls share: a click → one POST /steam/open-page {workshopId} (`want`: the rest of its
     // body), the Steam app opening it (no browser), nothing sent to `notTo`

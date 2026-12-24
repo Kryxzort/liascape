@@ -56,13 +56,16 @@
 //                       reduced motion: only fade, nothing moves, motion-off.js)
 //   import:link:look    the error line in --danger, where it comes from in --subtext, the chip in --accent, the progress fill
 //                       in --accent with its glow (none under no-glow), bg-live keeps the dialog's fill; pictures
+//   text:watched        a watched folder's "N wallpapers" (views/Settings.tsx WatchedCount): a file written into the folder rolls
+//                       N in place (motion on: the old number leaves upwards, the new rises in; off: a cross-fade, nothing
+//                       moves), the words beside it stay; picture import-text-watched.png
 // Exit 1 on any FAIL. LIASCAPE_ONLY = a regex over the cell names.
 const { app, BrowserWindow } = require("electron");
 const { cellGate } = require("./thermal-gate"); // each cell waits while the system SSD is hot (test-ui-matrix.sh). Guard: scripts/test-lock-thermal.sh
 const cp = require("child_process");
 const fs = require("fs");
 const path = require("path");
-const { SAMPLE, judge, brief } = require("./motion-off");
+const { SAMPLE, judge, brief, SWAP_SAMPLE, judgeSwap } = require("./motion-off");
 
 const E = process.env;
 const U = E.LIASCAPE_URL;
@@ -498,6 +501,35 @@ app.whenReady().then(async () => {
       else if (noff.mid) v.push(`motion off: the section below moved through ${noff.mid} in-between frames (y ${noff.y0} → ${noff.ys}), want a jump`);
       await setSettings({ Morphs: true });
       return v;
+    });
+
+    await cell("text:watched — a watched folder's count rolls in place as a new file comes in (motion on, then off)", async () => {
+      const v = [];
+      try {
+        for (const motion of [true, false]) {
+          const m = motion ? "on" : "off";
+          const d = path.join(T, `tw${m}-${++seq}`); fs.mkdirSync(d, { recursive: true });
+          vid(path.join(d, `tw${m}a.mp4`)); vid(path.join(d, `tw${m}b.mp4`), "red");
+          await setSettings({ Morphs: motion });
+          if ((await http("POST", "/library/watched", { path: d })).status !== 200) return [...v, `motion ${m}: couldn't watch a folder through the API`];
+          await load();
+          await js(`[...document.querySelectorAll(".tab")].find((t) => t.textContent.trim() === "Settings").click(); return true`);
+          const HINT = `[data-watched="${d}"] .shint`;
+          const hint = () => js(`return document.querySelector(${J(HINT)})?.textContent ?? null`);
+          if (!(await waitFor(async () => (await hint()) === "2 wallpapers", 20000))) return [...v, `motion ${m}: the row reads ${J(await hint())}, want "2 wallpapers" — proved nothing`];
+          if ((await js(`return document.documentElement.classList.contains("no-motion")`)) === motion) return [...v, ":root.no-motion doesn't follow the setting — proved nothing"];
+          await js(`document.querySelector(${J(HINT)}).scrollIntoView({ block: "center" }); return true`); await sleep(800);
+          const fr = js(`return await ${SWAP_SAMPLE(HINT, 20000, { inner: true, end: "3 wallpapers" })}`);
+          await sleep(150); vid(path.join(d, `tw${m}c.mp4`), "green");
+          if (motion) { await waitFor(async () => (await hint()) === "3 wallpapers", 20000, 10); await sleep(110); await shot("text-watched", ".ssection:has([data-watched-add])"); }
+          const f = await fr;
+          console.log(`        ${m}: ${f.map((x) => x[1]).filter((x, i, l) => x !== l[i - 1]).join(" > ")}`);
+          const num = f.map((x) => x[1] == null ? x : [x[0], String(x[1]).replace(/\D+/g, ""), ...x.slice(2)]);
+          v.push(...judgeSwap(`motion ${m}: 2 → 3 wallpapers, the number`, num, "2", "3", { motion, morph: false }));
+          await http("POST", "/library/watched", { path: d, remove: true });
+        }
+        return v;
+      } finally { await setSettings({ Morphs: true }); }
     });
 
     await cell("import:steam — Steam's own Workshop folder: its items apart as your Steam subscriptions, disabled, saying how they come in", async () => {

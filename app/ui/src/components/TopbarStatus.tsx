@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { AlertTriangle } from "lucide-react";
+import { EaseNumber } from "./EaseNumber";
 import { useStore } from "../store";
 import { BUTTONS_NARROW, useNarrow } from "../hooks/useTopbarCompact";
 import { useTopbarGlide } from "../hooks/useTopbarGlide";
@@ -13,11 +14,11 @@ import { isSingle, opLabel, opsWords, useShownOps } from "./libraryOps";
 // now-playing line to tell too, the words are a toggle between the two (two dots under them say which; the choice lasts while
 // the work runs, then the now-playing line comes back). Else the now-playing line, else the Library's muted hint.
 // The slot is always in the bar with the same flex room, so nothing beside it moves when its words come or go; a change of
-// what it says cross-fades in place (opacity only), a count steps in place. Guard: probe-libops libops:status,
+// what it says cross-fades in place (opacity only), a count eases in place (EaseNumber). Guard: probe-libops libops:status,
 // libops:toggle, libops:combined, libops:single; probe-layout resize:*.
 type Line =
   | { kind: "status" | "playing" | "hint"; key: string; text: string; title?: string; hold?: string }
-  | { kind: "op"; key: string; id: string; label: string; n: string; more: number; words: string; spoken: boolean };
+  | { kind: "op"; key: string; id: string; label: string; n: { done: number; total: number } | null; more: number; words: string; spoken: boolean };
 
 // how long a replaced line stays to fade out (index.css .st-layer.out: .2 s)
 const OUT_MS = 220;
@@ -51,7 +52,9 @@ function LineView({ l, narrow, out }: { l: Line; narrow: boolean; out?: boolean 
   return (
     <span className={`${cls} st-op`} data-st="op" data-op-id={l.id} aria-hidden={!l.spoken || undefined} title={narrow || l.more ? l.words : undefined}>
       {(!narrow || !l.n) && <span className="st-op-label">{l.label}</span>}
-      {l.n && <span className="st-op-n">{l.n}</span>}
+      {/* the count eases between the backend's steps (several a second): it never rolls each one. Guard: probe-libops
+          text:opCount */}
+      {l.n && <span className="st-op-n"><EaseNumber value={l.n.done} roll={false} /> / <EaseNumber value={l.n.total} roll={false} /></span>}
       {l.more > 0 && <span className="st-op-more">{narrow ? `+${l.more}` : `· +${l.more} more`}</span>}
     </span>
   );
@@ -70,7 +73,7 @@ export function TopbarStatus({ tab }: { tab: "browse" | "library" | "settings" }
   const vramHold = useStore((s) => s.vramHold);
   const playing: Line | null = status && isPlayingLine
     ? { kind: "playing", key: vramHold ? "playing:hold" : "playing", text: status, title: vramHold ?? undefined, hold: vramHold ?? undefined } : null;
-  const work: Line | null = op ? { kind: "op", key: `op:${op.id}`, id: op.id, label: isSingle(op) ? `${opLabel(op)}…` : opLabel(op), n: isSingle(op) ? "" : `${op.done} / ${op.total}`, more: ops.length - 1, words: opsWords(ops), spoken: ops.every(isSingle) } : null;
+  const work: Line | null = op ? { kind: "op", key: `op:${op.id}`, id: op.id, label: isSingle(op) ? `${opLabel(op)}…` : opLabel(op), n: isSingle(op) ? null : { done: op.done, total: op.total }, more: ops.length - 1, words: opsWords(ops), spoken: ops.every(isSingle) } : null;
   // the user's pick between the work and the now-playing line, kept while the work runs
   const [showPlaying, setShowPlaying] = useState(false);
   if (showPlaying && !work) setShowPlaying(false);

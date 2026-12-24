@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type MouseEvent, type ReactNode } from "react";
+import { EaseNumber } from "./EaseNumber";
 import { ChevronRight, ExternalLink, Layers, LoaderCircle, MessageSquare, RotateCcw, Send, SlidersHorizontal, Star, User } from "lucide-react";
 import { api, cardStill, steamPageUrl, thumb, workshopStub, ApiError, type LibraryItem, type Wallpaper, type WsComment, type WsCounts, type WsCreator, type WsList } from "../api/client";
 import { nextListGen, presetsOn, shownSources, useStore, WF_DOCK_QUERY, wireFilter } from "../store";
@@ -299,10 +300,13 @@ export function FavoritePill({ workshopId, count }: { workshopId: string; count:
       aria-label={shown ? `${word}, ${shown} favourites` : word}
       title={signedOut ? "Liascape isn't signed in to Steam: favourite it on its page in the Steam app" : err ?? undefined} onClick={toggle}>
       <Star key={pops} size={13} fill={on ? "currentColor" : "none"} className={pops ? "ico-pop" : undefined} />
-      {shown != null && <span data-fav-count>{shown}</span>}
+      {/* the user's toggle moves it by one: it rolls in place (Guard: probe-steam text:favCount) */}
+      {n != null && <span data-fav-count><EaseNumber value={n} format={fmtFav} /></span>}
     </button>
   );
 }
+
+const fmtFav = (n: number) => fmtCount(n) ?? "";
 
 // what glides when the held stat pills leave: the hero row's pills and the blocks under it
 const STATS_FLIP = ":scope > *, :scope > .side-hero > *";

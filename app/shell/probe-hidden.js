@@ -37,8 +37,14 @@
 //                    request) with Unhide in its sidebar; off: the list again without it
 //   hide:web         a web source has no filter toggle until one of its cards is hidden; then a column with Yours → Hidden
 //                    alone, ✓ shows the card; Unhide and the row off: the toggle goes again
+//   text:hideTile    the Hide tile's words in place as the selection holding its card grows (components/SwapText.tsx,
+//                    EaseNumber.tsx): "Hide" → "Hide 2" swaps (motion on the old words leave upwards, the new rise in; off a
+//                    cross-fade, nothing moves), "Hide 2" → "Hide 3" rolls the number alone; picture hidden-text-hidetile.png
+//   text:selNote     the sidebar head's "applies to N selected": a Ctrl-click that adds a card rolls N in place (off: a
+//                    cross-fade), the words around it stay
 // Screenshots: <LIASCAPE_OUT>/hidden-*.png. Exit 1 on any FAIL. LIASCAPE_ONLY = a regex over the cell names.
 const { app, BrowserWindow } = require("electron");
+const MO = require("./motion-off"); // SwapText / EaseNumber frames (SWAP_SAMPLE, judgeSwap)
 const { cellGate } = require("./thermal-gate"); // each cell waits while the system SSD is hot (test-ui-matrix.sh). Guard: scripts/test-lock-thermal.sh
 const fs = require("fs");
 const path = require("path");
@@ -511,6 +517,59 @@ app.whenReady().then(async () => {
       if (u) { await clickAt(u.x, u.y); await sleep(900); }
       const back = await titles();
       if (!["k2", "k3", "k4"].every((t) => back.includes(t))) v.push(`one Undo brought back ${J(back)}`);
+      return v;
+    });
+
+    // the selection grows under an open sidebar (Ctrl-clicks on its cards): k2's sidebar, then k2, k3, k4 Ctrl-clicked in turn.
+    // `sample(sel)` starts frames of `sel` (SWAP_SAMPLE) before the Ctrl-click on `t`; `num` keeps only a frame's number
+    const growSel = async (motion, steps) => {
+      await setSettings({ morphs: motion }); await load(); await tab("Library");
+      if ((await js(`document.documentElement.classList.contains("no-motion")`)) === motion) return { err: ":root.no-motion doesn't follow the setting — proved nothing" };
+      if (!(await openSide("k2"))) return { err: "no sidebar on k2 — proved nothing" };
+      const out = [];
+      for (const [t, sel, inner] of steps) {
+        const b = await cardBox(t); if (!b) return { err: `no card ${t}` };
+        await sleep(300);
+        const fr = sel ? js(MO.SWAP_SAMPLE(`${SIDE} ${sel}`, 1100, { inner })) : null;
+        if (sel) await sleep(150);
+        await clickAt(b.x, b.y, "left", ["control"]);
+        if (sel && motion && !out.some((x) => x)) { await sleep(110); await shot(`text-${steps.tag}`); }
+        out.push(fr ? await fr : null);
+      }
+      return { out };
+    };
+    const num = (fr) => (fr ?? []).map((x) => x[1] == null ? x : [x[0], String(x[1]).replace(/\D+/g, ""), ...x.slice(2)]);
+
+    await cell("text:hideTile", async () => {
+      const v = [];
+      for (const motion of [true, false]) {
+        const m = motion ? "on" : "off", steps = [["k2", null], ["k3", "[data-side-hide]"], ["k4", "[data-side-hide]", true]];
+        steps.tag = "hidetile";
+        const r = await growSel(motion, steps);
+        if (r.err) return [...v, `motion ${m}: ${r.err}`];
+        const [, two, three] = r.out;
+        console.log(`        ${m}: ${[two, three].map((f) => (f ?? []).map((x) => x[1]).filter((x, i, a) => x !== a[i - 1]).join(" > ")).join(" | ")}`);
+        v.push(...MO.judgeSwap(`motion ${m}: "Hide" → "Hide 2"`, two, "Hide", "Hide 2", { motion }));
+        v.push(...MO.judgeSwap(`motion ${m}: "Hide 2" → "Hide 3", the number`, num(three), "2", "3", { motion, morph: false }));
+        if ((await hideTile()) !== "Hide 3") v.push(`motion ${m}: at the end the tile reads ${J(await hideTile())}, want "Hide 3"`);
+      }
+      await setSettings({ morphs: true });
+      return v;
+    });
+
+    await cell("text:selNote", async () => {
+      const v = [];
+      for (const motion of [true, false]) {
+        const m = motion ? "on" : "off", steps = [["k2", null], ["k3", null], ["k4", ".side-sub"]];
+        steps.tag = "selnote";
+        const r = await growSel(motion, steps);
+        if (r.err) return [...v, `motion ${m}: ${r.err}`];
+        const fr = r.out[2];
+        console.log(`        ${m}: ${(fr ?? []).map((x) => x[1]).filter((x, i, a) => x !== a[i - 1]).join(" > ")}`);
+        if (!(fr ?? []).some((x) => /^applies to 3 selected$/.test(x[1] ?? ""))) v.push(`motion ${m}: the note never read "applies to 3 selected" (${J((fr ?? []).at(-1)?.[1])}) — proved nothing`);
+        v.push(...MO.judgeSwap(`motion ${m}: applies to 2 → 3 selected, the number`, num(fr), "2", "3", { motion, morph: false }));
+      }
+      await setSettings({ morphs: true });
       return v;
     });
 

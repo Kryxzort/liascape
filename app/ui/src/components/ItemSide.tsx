@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { RotateCcw, Clock, ExternalLink, Monitor, Shield, AudioLines, Trash2, CloudOff, CloudDownload, Download, AlertTriangle, SlidersHorizontal,
   Repeat, Unplug, FileWarning, Library as LibraryIcon, Play, X, Info, User, Eye, EyeOff, LoaderCircle } from "lucide-react";
 import { api, media, still, thumb, anim as animUrl, steamPageUrl, workshopStub, CARD_STILL_W, type LibraryItem, type OneOffRoute, type Wallpaper } from "../api/client";
@@ -29,6 +29,7 @@ import { magnetRef } from "./magnet";
 import { useRemoval } from "./itemRemoval";
 import { useWsSubState } from "./wsSubState";
 import { SwapText } from "./SwapText";
+import { EaseNumber } from "./EaseNumber";
 
 const VIDEO_RE = /\.(mp4|webm|mov|mkv|avi)$/i;
 // how long an asked "Download without subscribing" route stays good when nothing it hangs on changed here (a settings change in
@@ -107,6 +108,7 @@ export function ItemSide({ tab, w, lib, libTargets, hide, clearSel, onRemoved, o
   const paths = libTargets.map((i) => i.videoPath);
   // a multi-selection: the per-item parts (a scene's own properties, the Workshop community) are each item's own, so none
   const multi = hide.n > 1;
+  const hideWord = hide.hidden ? "Unhide" : "Hide";
   const sceneProps = !!lib?.isScene && !multi;
   const title = w?.title ?? lib?.title ?? "";
   const web = !!w && w.pageUrl.startsWith("http");
@@ -341,13 +343,12 @@ export function ItemSide({ tab, w, lib, libTargets, hide, clearSel, onRemoved, o
 
   // ---- the action area ----
   // Browse's download of a card the library doesn't hold: its progress + Cancel in place of the buttons
-  const progress = useStore((s) => (w ? s.downloads[w.pageUrl] : undefined));
-  const downloading = progress !== undefined;
+  // (its line reads the progress itself: a tick re-renders that line, never the sidebar)
+  const downloading = useStore((s) => (w ? s.downloads[w.pageUrl] !== undefined : false));
   // a Workshop download's step in words (WS download-progress `status`) — e.g. "Click Subscribe in Steam, then it downloads by
   // itself…" while it waits on the Steam app (WorkshopDownloader)
-  const dlStatus = useStore((s) => (w ? s.downloadStatus[w.pageUrl] : undefined));
+  const dlHeld = useStore((s) => (w ? s.downloadStatus[w.pageUrl] === DOWNLOAD_HELD : false));
   const download = useStore((s) => s.download);
-  const cancelDownload = useStore((s) => s.cancelDownload);
   // a Workshop item the library doesn't hold: Steam may keep it subscribed (subscribed in Steam without the import, a local
   // Wallpaper Engine folder's item): then its buttons download (import) and an Unsubscribe stands for the subscription
   const subSt = useWsSubState(!lib && w?.workshopId ? w.workshopId : null, !web);
@@ -531,7 +532,7 @@ export function ItemSide({ tab, w, lib, libTargets, hide, clearSel, onRemoved, o
         )}
         {/* Steam's cooldown: why the creator, the favourite and the comments wait (they ask again at its end). Not while this
             item's own download is held for it: the action area's download row says it then, once (components/DownloadStep.tsx) */}
-        <SideCooldownNotice on={!!social && dlStatus !== DOWNLOAD_HELD} body={bodyRef} />
+        <SideCooldownNotice on={!!social && !dlHeld} body={bodyRef} />
         {/* the action area, one on both tabs. The library's copy: one split button, Play | Unsubscribe (a Workshop item Steam
             keeps subscribed, with auto-import on: components/itemRemoval.ts; its right-click "Unsubscribe without deleting") or
             Play | Delete (its right-click, a Workshop item with auto-import off: "Delete and unsubscribe"); a mixed selection
@@ -541,11 +542,7 @@ export function ItemSide({ tab, w, lib, libTargets, hide, clearSel, onRemoved, o
             Guard: probe-hidden same:actions, same:play; probe-steam side:unsub:*, side:deleteSource:names */}
         <div className="side-cta" data-side-part="cta">
           {downloading ? (
-            <div className="side-dl" data-side-download>
-              <span className="shint" data-side-download-status>{progress! > 0 ? `Downloading ${Math.round(progress! * 100)}%` : <DownloadStep status={dlStatus} />}</span>
-              <div className="dl-bar"><div className="dl-fill" style={{ width: `${Math.round((progress || 0) * 100)}%` }} /></div>
-              <button className="btn ghost ico" onClick={() => cancelDownload(w!.pageUrl)}><X size={14} /> Cancel</button>
-            </div>
+            <SideDownload pageUrl={w!.pageUrl} />
           ) : lib ? (
             <>
               <div className="side-split" data-side-split>
@@ -625,7 +622,11 @@ export function ItemSide({ tab, w, lib, libTargets, hide, clearSel, onRemoved, o
           )}
           <button className="side-tile" data-side-hide={hide.hidden ? "unhide" : "hide"} onClick={hide.hidden ? hide.onUnhide : hide.onHide}>
             <span className="side-tile-ico">{hide.hidden ? <Eye size={15} /> : <EyeOff size={15} />}</span>
-            {`${hide.hidden ? "Unhide" : "Hide"}${hide.n > 1 ? ` ${hide.n}` : ""}`}</button>
+            {/* its words swap in place when the action or the count's presence changes; a count alone rolls or counts (Guard:
+                probe-hidden text:hideTile) */}
+            <SwapText value={`${hideWord}${hide.n > 1 ? ` ${hide.n}` : ""}`} by={`${hideWord}|${hide.n > 1}`}>
+              <Fragment key={`${hideWord}|${hide.n > 1}`}>{hideWord}{hide.n > 1 && <> <EaseNumber value={hide.n} /></>}</Fragment>
+            </SwapText></button>
         </div>
         {lib && (
           <SideSection icon={<SlidersHorizontal size={15} />} title="Playback" data-sec="playback">
@@ -747,6 +748,33 @@ function BaseNotice({ item, reason, closing, arrive }: { item: LibraryItem; reas
           aria-disabled={why || asking || busy ? true : undefined} onClick={get}>
           <Download size={13} />{busy ? (progress > 0 ? `Downloading ${Math.round(progress * 100)}%` : "Downloading…") : "Download it again"}</button>
       )}
+    </div>
+  );
+}
+
+// The action area's download row: its step in words, then "Downloading 42%" once bytes come, the bar and Cancel. What the line
+// says swaps in place (SwapText, a wrapped block: a step can run to a sentence); the percent eases between the backend's
+// ticks and never rolls (EaseNumber roll={false}). It reads the progress itself, so a tick re-renders this row alone.
+// Guard: probe-steam text:dlLine
+function SideDownload({ pageUrl }: { pageUrl: string }) {
+  const progress = useStore((s) => s.downloads[pageUrl]) ?? 0;
+  const status = useStore((s) => s.downloadStatus[pageUrl]);
+  const cooling = useStore((s) => s.steamCoolUntil > 0);
+  const cancelDownload = useStore((s) => s.cancelDownload);
+  const pct = Math.round(progress * 100);
+  // a held one counts the cooldown down in its own words (DownloadStep); the leaving line takes them without the count
+  const held = status === DOWNLOAD_HELD;
+  const words = pct > 0 ? `Downloading ${pct}%` : held ? (cooling ? "Steam is limiting requests from this connection" : "Waiting for Steam…")
+    : status || "Downloading…";
+  return (
+    <div className="side-dl" data-side-download>
+      <span className="shint" data-side-download-status>
+        <SwapText block value={words} by={pct > 0 ? "%" : held ? `held:${cooling}` : words}>
+          {pct > 0 ? <>Downloading <EaseNumber value={pct} roll={false} />%</> : held ? <DownloadStep status={status} /> : undefined}
+        </SwapText>
+      </span>
+      <div className="dl-bar"><div className="dl-fill" style={{ width: `${pct}%` }} /></div>
+      <button className="btn ghost ico" onClick={() => cancelDownload(pageUrl)}><X size={14} /> Cancel</button>
     </div>
   );
 }

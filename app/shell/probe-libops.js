@@ -39,6 +39,9 @@
 //                    of a small window with "Not hovered" on the video: the real line shows "Making previews n / total" and
 //                    goes; every card never scrolled into view has its still and its clip; a card scrolled into view mid-run
 //                    plays its preview within a few seconds (logged: how long)
+//   text:opCount     the slot's "n / total" eases between the backend's steps (components/EaseNumber.tsx roll={false}): a jump
+//                    of eight counts through the numbers between, steps of one several a second never roll or fade, never
+//                    past either end (motion on); motion off it shows each end at once; picture libops-text-opcount.png
 // Pictures (looked at, not only counted): libops-appear.png, libops-steady.png, libops-noglow-bglive.png, libops-nomotion.png,
 // libops-browse-mid.png, libops-status-*.png, libops-combined*.png, libops-previews.png, libops-single.png in $LIASCAPE_OUT. Exit 1 on any FAIL.
 // LIASCAPE_ONLY = a regex over the cell names.
@@ -466,6 +469,42 @@ app.whenReady().then(async () => {
       r = await slot();
       if (r.kind !== "hint" || r.line) v.push(`all ended: the slot reads ${r.kind}, the line ${r.line} (want the hint, no line)`);
       return v;
+    });
+
+    await cell("text:opCount — the slot's count eases between the backend's steps and never rolls; motion off it shows its end", async () => {
+      const v = [];
+      try {
+        for (const motion of [true, false]) {
+          await http("POST", "/settings", { morphs: motion });
+          await opsIdle();
+          await loadLibrary(true);
+          if (!(await js(`return typeof window.liascapeDbg?.ops === "function"`))) return ["no debug bridge (liascapeDbg.ops) — proved nothing"];
+          if ((await js(`return document.documentElement.classList.contains("no-motion")`)) === motion) return [":root.no-motion doesn't follow the setting — proved nothing"];
+          await dbg(`status("")`);
+          const N = ".topbar > .status .st-layer:not(.out) .st-op-n", m = motion ? "on" : "off";
+          const set = (done) => dbg(`ops(${J([{ id: "clips", phase: "low", done, total: 12 }])})`);
+          const done = (t) => t.split("/")[0];
+          await set(1);
+          if (!(await waitFor(async () => (await js(`return document.querySelector(${J(N)})?.textContent ?? null`)) === "1 / 12", 3000))) return [...v, `motion ${m}: the slot never read "1 / 12" (${J(await slot())}) — proved nothing`];
+          await sleep(700);
+          const jump = js(`return await ${MO.SWAP_SAMPLE(N, 1100)}`);
+          await sleep(150); await set(9);
+          if (motion) { await sleep(110); await shot("text-opcount", ".topbar"); }
+          const fr = await jump;
+          v.push(...MO.judgeEase(`motion ${m}: 1 → 9`, fr, 1, 9, { motion, num: done }));
+          console.log(`        ${m} jump: ${fr.map((x) => x[1]).filter((x, i, a) => x !== a[i - 1]).join(" > ")}`);
+          // steps of one, several a second: carried on as one ease, never a roll per step
+          await sleep(500);
+          const run = js(`return await ${MO.SWAP_SAMPLE(N, 1300)}`);
+          await sleep(100);
+          for (const d of [10, 11, 12]) { await set(d); await sleep(90); }
+          const fr2 = await run;
+          v.push(...MO.judgeEase(`motion ${m}: 9 → 12 a step every 90 ms`, fr2, 9, 12, { motion: false, num: done }).filter((x) => !/with motion off/.test(x)));
+          if (!fr2.some((x) => x[1] != null && done(x[1]).trim() === "12")) v.push(`motion ${m}: the steps never reached 12`);
+          await set(12); await dbg(`ops([])`); await sleep(600);
+        }
+        return v;
+      } finally { await dbg(`ops([])`).catch(() => {}); await http("POST", "/settings", { morphs: true }); }
     });
 
     await cell("libops:previews — the cards' own first clips: \"Making previews n / total\" in the slot, the line named and filled", async () => {

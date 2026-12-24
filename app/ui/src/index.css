@@ -746,6 +746,10 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
 .swaptxt-line { display: inline-block; transform-origin: 0 50%; }
 .swaptxt::before { content: attr(data-prev) / ""; display: none; position: absolute; left: 0; top: 0; pointer-events: none; transform-origin: 0 50%; }
 .swaptxt[data-prev]::before { display: block; }
+/* a wrapped paragraph (SwapText block): the leaving words wrap as the box does, over its whole width */
+.swaptxt-block, .swaptxt-block .swaptxt-line { display: block; white-space: normal; }
+.swaptxt-block::before { width: var(--swap-w, 100%); }
+.swaptxt-block[data-prev] { overflow-x: visible; }
 .easenum { font-variant-numeric: tabular-nums; }
 .mini { padding: 4px 8px; border-radius: 6px; background: color-mix(in srgb, var(--surface0) var(--tr), transparent); color: var(--subtext);
   display: inline-flex; align-items: center; justify-content: center; gap: 5px;

@@ -392,20 +392,14 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       item (the app assigns none today; the unplug / replug and per-monitor scene frame rate cells are in).
 - [ ] (owner) Auto-mute "Only mute for media players": a player Paused while its sound still plays — unmute after the
       delay (today, pinned by `autoMute:mpris:statusFlip`) or stay muted until the sound stops? Change the cell with the answer.
-- [ ] Text that changes in place still pops in most places, against design.md's "content changes slide or cross-fade …
-      numbers and bars ease". Built: `components/SwapText.tsx` (a line keyed on what it says: the old words leave, the
-      new rise in, the width morphs on the soft spring; `no-motion` = a cross-fade) and `components/EaseNumber.tsx` (a step
-      of one rolls, a jump counts through its numbers; `no-motion` = a cross-fade / its end), used by the playlist bar's
-      count, Settings' Volume hint and the sidebar's Subscribe / Unsubscribe labels ("Subscribing…", "Unsubscribing…")
-      (probe-plbar `text:count:*`, probe-settings `text:swap:*`, probe-steam `side:resub[Off]`, `steam:sub:workshop`). The
-      status line, the now-playing line and an item switch's sidebar facts already cross-fade or slide. Left to convert, one
-      probe cell per area: the Browse selection toolbar ("N selected", "Download N" / "Subscribe N"), the sidebar's
-      "applies to N selected" note and a Workshop item's favourite count, the sidebar's download line ("Downloading 42%"
-      and its step words; a progress number eases between ticks rather than rolling), the top bar's "4 / 6" operation
-      count (steps many times a second: ease it, never roll each step), the watched folders' "N wallpapers, M left out"
-      line, the Hide / Unhide tile's label and a long hint that changes with a pick (wrapped text, which SwapText's
-      one-line box doesn't carry yet). Never text being typed or selected, nor a
-      number the user's hand drags (that one follows it).
+- [ ] Text that changes in place still pops in Browse's selection toolbar ("N selected", "Download N" / "Subscribe N"):
+      convert it to `components/SwapText.tsx` / `components/EaseNumber.tsx` with a probe cell, as the other places are
+      (probe-plbar `text:count:*`, probe-settings `text:swap:*` / `text:wrapHint`, probe-libops `text:opCount`, probe-steam
+      `text:favCount` / `text:dlLine`, probe-hidden `text:hideTile` / `text:selNote`, probe-import `text:watched`). Left
+      open with it: a wrapped hint whose new wording takes another number of lines (Settings' Transition style hint,
+      `SwapText block`, in a window narrow enough to wrap it) takes its new height at once, so the rows under it jump a
+      line: glide them (a FLIP of the section) or keep the hint's height for its longest wording; and the sidebar's "applies to N selected" note still pops in and out at 1 ↔ 2
+      selected. Never text being typed or selected, nor a number the user's hand drags (that one follows it).
 - [ ] The macro feature = the rules system: triggers → actions with exceptions, run inside the player (research in
       `docs/superpowers/specs/2026-10-29-rules-recon.md`). "A game is running" is one of its first triggers, not a
       separate setting: detection notes and the cases to compose with in

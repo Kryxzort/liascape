@@ -1,4 +1,4 @@
-import { isValidElement, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, isValidElement, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import {
   X, RotateCcw, SlidersHorizontal, Repeat, VolumeX, Cpu, Palette, AlertTriangle,
@@ -32,6 +32,7 @@ import { type Level, LEVEL_LABEL, LEVEL_OF_KEY, levelOf, rank } from "../setting
 import { TIP_IDS } from "../components/tips";
 import { Logo } from "../components/Logo";
 import { SwapText } from "../components/SwapText";
+import { EaseNumber } from "../components/EaseNumber";
 import { APP_VERSION } from "../version";
 
 // Electron preload (app/shell/preload.js) exposes native dialogs; null in a browser → text entry only.
@@ -326,7 +327,7 @@ function WatchedFolders() {
                 {...fadeOff({ initial: { opacity: 0, y: -6 }, animate: { opacity: 1, y: 0 }, exit: { opacity: 0, y: -6 }, transition: ROW_GLIDE })}>
                 <div className="slabel">
                   <span className="slabel-row watched-path" title={w.path}>{w.path}</span>
-                  <span className="shint">{c === 1 ? "1 wallpaper" : `${c} wallpapers`}{w.skip.length ? `, ${w.skip.length} left out` : ""}</span>
+                  <WatchedCount n={c} skipped={w.skip.length} />
                 </div>
                 <div className="sctl">
                   <label className="inline watched-copy"><input type="checkbox" checked={w.copy} data-watched-copy
@@ -350,6 +351,21 @@ function WatchedFolders() {
 // cover non-settings-backed rows (e.g. Theme, applied via applyTheme not setSetting). `wk` = the key whose
 // feature warnings (WarnIcon) the row shows, when it has no `rk`. `lv` = the Settings level the row shows from
 // (default: its key's in LEVEL_OF_KEY, else Basic); above the current level it renders nothing (its value is untouched).
+// A watched folder's counts, which move while a scan brings its files in: a number alone eases in place (EaseNumber); the
+// sentence swaps when its words change (a "left out" part comes or goes, one wallpaper becomes several), its numbers then
+// shown at their end. Guard: probe-import text:watched
+function WatchedCount({ n, skipped }: { n: number; skipped: number }) {
+  const words = `${n === 1 ? "1 wallpaper" : `${n} wallpapers`}${skipped ? `, ${skipped} left out` : ""}`;
+  const shape = `${n === 1 ? "one" : "many"}${skipped ? "|skip" : ""}`;
+  return (
+    <span className="shint" data-watched-count>
+      <SwapText value={words} by={shape}>
+        <Fragment key={shape}><EaseNumber value={n} />{n === 1 ? " wallpaper" : " wallpapers"}{skipped > 0 && <>, <EaseNumber value={skipped} /> left out</>}</Fragment>
+      </SwapText>
+    </span>
+  );
+}
+
 function Row({ label, hint, disabled, liveChip, rk, wk, def, deviated, deviatedTitle, onReset, lv, children }: {
   label: string; hint?: React.ReactNode; disabled?: boolean;
   // a disabled row that holds a mute chip dims its name and other controls but not the chip (the way back, index.css `.live-chip`)
@@ -1008,7 +1024,8 @@ export const Settings = memo(function Settings() {
       </Section>
 
       <Section title="Under the hood" icon={<Wrench size={15} />} lv="advanced">
-        <Row label="Transition style" hint={"how one wallpaper changes to the next. " + (TRANSITION_STYLE[g<string>("transitionMethod", "reveal")] ?? TRANSITION_STYLE.reveal)} rk="transitionMethod">
+        {/* the hint follows the pick in place: the old paragraph leaves, the new rises in (SwapText block) */}
+        <Row label="Transition style" hint={<SwapText block value={"how one wallpaper changes to the next. " + (TRANSITION_STYLE[g<string>("transitionMethod", "reveal")] ?? TRANSITION_STYLE.reveal)} />} rk="transitionMethod">
           <Select value={g("transitionMethod", "reveal")} onChange={(v) => set("transitionMethod", v)}
             options={[{ value: "reveal", label: "Reveal" }, { value: "frozen", label: "Frozen" }, { value: "full-live", label: "Full-live" }]} />
         </Row>

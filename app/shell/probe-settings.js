@@ -4,6 +4,9 @@
 //   text:swap:<m>     the Volume row's hint (components/SwapText.tsx) swaps "70%" and "muted" in place: motion on the old words leave
 //                     upwards through in-between opacities while the new rise in and the width morphs; off / reduced a cross-fade,
 //                     nothing moves; the text is only ever the true one; a level change alone is instant; picture settings-text-swap-mid.png
+//   text:wrapHint     the Transition style hint, a wrapped paragraph (SwapText block), follows a pick in its Select in place:
+//                     motion on the old paragraph leaves upwards while the new rises in, off a cross-fade, nothing moves; the
+//                     text is only ever the true one; picture settings-text-wraphint-mid.png
 //   copy:feedback     Keyboard shortcuts' Copy turns into a green "Copied" and settles back to "Copy" (hooks/useCopied.ts, the
 //                     sidebar pill's timing): the two faces roll (motion on) or only cross-fade (motion off, prefers-reduced-motion),
 //                     the button keeps its width and the command beside it never moves
@@ -1852,6 +1855,37 @@ app.whenReady().then(async () => {
         } finally { await reducedMotion(false); await mv(5, 5); await setSettings({ NoAudio: false, Volume: 100, Morphs: true }); }
       });
     }
+
+    // SwapText block on the Transition style hint: a pick in its Select swaps the paragraph in place
+    await cell("text:wrapHint — the Transition style hint swaps its wrapped paragraph in place (motion on, then off)", async () => {
+      const v = [], STYLE = { reveal: "Reveal: the old one", frozen: "Frozen: both hold still" };
+      const hint = () => js(`return document.querySelector("[data-probe-hint]")?.textContent ?? null`);
+      try {
+        for (const motion of [true, false]) {
+          const m = motion ? "on" : "off";
+          await setSettings({ SettingsLevel: "expert", Morphs: motion, TransitionMethod: "reveal" }); await load();
+          if ((await js(`return document.documentElement.classList.contains("no-motion")`)) === motion) return [`:root.no-motion doesn't follow motion ${m} — proved nothing`];
+          const tagged = await js(`const h = window.__x.row("Transition style")?.querySelector(".shint"); if (!h) return false; h.setAttribute("data-probe-hint", ""); h.scrollIntoView({ block: "center" }); return true`);
+          if (!tagged) return [...v, "no Transition style row with a hint — proved nothing"];
+          await sleep(500);
+          const a = await hint();
+          if (!(a ?? "").includes(STYLE.reveal)) return [...v, `the hint reads ${J(a)}, want the Reveal one — proved nothing`];
+          const h0 = await js(`return document.querySelector("[data-probe-hint]").getBoundingClientRect().height`);
+          // the pick as a hand makes it: the row's Select opened, its Frozen option clicked
+          await js(`window.__x.row("Transition style").querySelector(".sel").click(); return true`); await sleep(400);
+          const fr = js(`return await ${MO.SWAP_SAMPLE("[data-probe-hint]", 1100)}`);
+          await sleep(200);
+          if (!(await js(`const o = [...document.querySelectorAll(".sel-pop .sel-opt")].find((b) => b.textContent.trim() === "Frozen"); o?.click(); return !!o`))) return [...v, `motion ${m}: no Frozen option in the Select — proved nothing`];
+          if (motion) { await sleep(160); await shot("text-wraphint-mid", await js(`const r = document.querySelector("[data-probe-hint]").closest(".srow").getBoundingClientRect(); return { x: r.x, y: r.y - 10, width: r.width, height: r.height + 20 }`)); }
+          const f = await fr, b = await hint();
+          if (!(b ?? "").includes(STYLE.frozen)) { v.push(`motion ${m}: the hint never followed the pick (${J(b)}) — proved nothing`); continue; }
+          v.push(...MO.judgeSwap(`motion ${m}: reveal → frozen`, f, a, b, { motion, morph: false }));
+          const h1 = await js(`return document.querySelector("[data-probe-hint]").getBoundingClientRect().height`);
+          console.log(`        ${m}: ${f.map((x) => x[1] === a ? "a" : x[1] === b ? "b" : "?").filter((x, i, l) => x !== l[i - 1]).join(" > ")}; new line opacity ${MO.brief(f.map((x) => [x[0], x[2]]))}; hint height ${h0} → ${h1}`);
+        }
+        return v;
+      } finally { await reducedMotion(false); await setSettings({ TransitionMethod: "reveal", Morphs: true, SettingsLevel: "standard" }); }
+    });
 
     await cell("mute:look — theme colours, hover glow (none under no-glow), bg-live; pictures", async () => {
       const v = [];

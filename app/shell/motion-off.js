@@ -154,16 +154,19 @@ const WATCH = `(() => { if (window.__motionOffWatch) return; window.__motionOffW
 // rendered match of `sel` (the box itself or the element holding it): `text` its textContent (the true value, never both),
 // `ghost` the leaving line (the box's ::before content, "none" at rest), Y the translateY in px, `width` the box's layout width,
 // `edge` how far the box's visible edge is inside its layout edge in px (the box scales on X while it morphs; 0 at rest).
-const SWAP_SAMPLE = (sel, ms = 1100) => `(() => new Promise((res) => { const out = [], t0 = performance.now();
+// `inner`: the match's LAST SwapText box (a number rolling inside a line that is a SwapText itself), its text still the match's.
+// `end`: a text that, once read, ends the sample 900 ms later (a change that comes when the backend gets to it, `ms` the bound).
+const SWAP_SAMPLE = (sel, ms = 1100, { inner = false, end = null } = {}) => `(() => new Promise((res) => { const out = [], t0 = performance.now(); let endAt = null;
   const f = () => { const t = Math.round(performance.now() - t0);
     const r = [...document.querySelectorAll(${JSON.stringify(sel)})].find((x) => x.getClientRects().length);
-    const sw = r && (r.matches(".swaptxt") ? r : r.querySelector(".swaptxt")), ln = sw?.firstElementChild;
+    const sw = r && (r.matches(".swaptxt") ? r : ${inner ? '[...r.querySelectorAll(".swaptxt")].at(-1)' : 'r.querySelector(".swaptxt")'}), ln = sw?.firstElementChild;
     if (!r) out.push([t, null]);
     else if (!sw) out.push([t, r.textContent, 1, 0, "none", 0, 0, +r.getBoundingClientRect().width.toFixed(1), 0]);
     else { const g = getComputedStyle(sw, "::before"), l = getComputedStyle(ln);
       const y = (c) => c.transform === "none" ? 0 : +new DOMMatrix(c.transform).m42.toFixed(2), sx = getComputedStyle(sw).transform === "none" ? 1 : new DOMMatrix(getComputedStyle(sw).transform).a;
       out.push([t, r.textContent, +(+l.opacity).toFixed(3), y(l), g.display === "none" ? "none" : g.content, g.display === "none" ? 0 : +(+g.opacity).toFixed(3), y(g), +(sw.getBoundingClientRect().width / sx).toFixed(1), +(sw.getBoundingClientRect().width / sx * (1 - sx)).toFixed(2)]); }
-    if (t < ${ms}) requestAnimationFrame(f); else res(out); };
+    ${end == null ? "" : `if (endAt == null && r && r.textContent === ${JSON.stringify(end)}) endAt = t;`}
+    if (t < ${ms} && !(endAt != null && t - endAt > 900)) requestAnimationFrame(f); else res(out); };
   requestAnimationFrame(f); }))()`;
 // what's wrong with the frames of one text swap from `a` to `b` (the sample started before the change): the text is only ever
 // one of the two, the new line fades in through in-between opacities and the old one out; motion on the new rises in (Y
@@ -215,4 +218,13 @@ const judgeCount = (name, fr, from, to, { motion }) => {
   if (!motion && between.length) v.push(`${name}: counted through ${J(between)} with motion off, want it to show its end`);
   return v;
 };
-module.exports = { SWAP_SAMPLE, judgeSwap, judgeCount, FADE_MS, SAMPLE, OPACITY_ONLY, judge, brief, STILL_PROPS, MAY_MOVE, WATCH };
+// a number that eases between ticks and never rolls (EaseNumber roll={false}: a progress, a running count): judgeCount's
+// count, and no frame swaps it (no leaving line, its own line never fading); `num` reads the number out of a frame's text
+const judgeEase = (name, fr, from, to, { motion, num = (t) => t }) => {
+  const f = (fr ?? []).map((x) => x[1] == null ? x : [x[0], num(String(x[1])), ...x.slice(2)]);
+  const v = judgeCount(name, f, from, to, { motion });
+  const rolled = f.filter((x) => x[1] != null && (x[4] !== "none" || x[2] < 0.99 || x[3] !== 0));
+  if (rolled.length) v.push(`${name}: the number rolled or faded in ${rolled.length} frames (${JSON.stringify(rolled[0])}), want it to ease in place`);
+  return v;
+};
+module.exports = { SWAP_SAMPLE, judgeSwap, judgeCount, judgeEase, FADE_MS, SAMPLE, OPACITY_ONLY, judge, brief, STILL_PROPS, MAY_MOVE, WATCH };
