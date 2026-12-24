@@ -17,7 +17,9 @@
 //   judge:planted   the nightly motion-off judge (app/shell/motion-off-judge.js, loaded by --nightly) catches a sliding element
 //                   with motion off, whichever way it slides (a CSS transition, a CSS animation, element.animate(), a script
 //                   writing its transform frame by frame, a loop of anything, a picture zooming, a loop left running when
-//                   motion went off, a transition or an animation on an ::after), and lets a fade, a recolour, a slide at opacity 0 and anything with motion on through
+//                   motion went off, a transition or an animation on an ::after, a turn or a size jumping after a delay), and lets a
+//                   fade, a recolour, a slide at opacity 0, a clip put off for a fade (as a card's after its glow) and anything
+//                   with motion on through
 // Screenshots: <LIASCAPE_OUT>/look-<kind>-{glow,noglow}.png. Exit 1 on any FAIL. LIASCAPE_ONLY = a regex over the cell names.
 const { app, BrowserWindow } = require("electron");
 const { cellGate } = require("./thermal-gate"); // each cell waits while the system SSD is hot (test-ui-matrix.sh). Guard: scripts/test-lock-thermal.sh
@@ -392,7 +394,10 @@ app.whenReady().then(async () => {
           const pt = mk(""); pt.className = "mo-pseudo"; await m.sleep(50); pt.classList.add("go");
           const ph = mk("opacity:0"); ph.className = "mo-pseudo-hid"; await m.sleep(50); ph.classList.add("go");
           const pa = mk(""); await m.sleep(20); pa.className = "mo-pseudo-anim";
-          await m.sleep(400); for (const x of [a, b, c, d, f, g, im, hid, pt, ph, pa]) x.remove(); };
+          // zero-length transitions behind a delay: a clip let go or taken back (a card's, after its glow) and a jump
+          const fl = mk("overflow:hidden; content-visibility:auto; transition: overflow 0s .1s allow-discrete, content-visibility 0s .1s allow-discrete"), jp = mk("transition: rotate 0s .1s, height 0s .1s");
+          await m.sleep(50); fl.style.overflow = "visible"; fl.style.contentVisibility = "visible"; jp.style.rotate = "45deg"; jp.style.height = "80px";
+          await m.sleep(400); for (const x of [a, b, c, d, f, g, im, hid, pt, ph, pa, fl, jp]) x.remove(); };
         // a loop already running when motion goes off
         const early = mk(""); early.animate([{ transform: "rotate(0deg)" }, { transform: "rotate(90deg)" }], { duration: 300, iterations: Infinity });
         root.classList.remove("no-motion"); await m.sleep(50); await run(); const on = window.__motionOffPlanted.splice(0);
@@ -409,6 +414,9 @@ app.whenReady().then(async () => {
       if (!r.off.some((x) => x.kind === "animation" && x.pseudo === "::after")) v.push("motion off: a slide of an ::after by an animation wasn't caught");
       if (!r.kept.some((x) => x.kind === "loop")) v.push("motion off: a loop already running when motion went off wasn't caught");
       if (r.off.some((x) => x.prop === "translate")) v.push("motion off: an element at opacity 0 was taken for motion (no one sees it move)");
+      for (const p of ["rotate", "height"]) if (!r.off.some((x) => x.kind === "transition" && x.prop === p)) v.push(`motion off: a ${p} jumping after a delay (a zero-length transition) wasn't caught`);
+      const flips = r.off.filter((x) => /overflow|content-visibility/.test(x.prop ?? ""));
+      if (flips.length) v.push(`motion off: a clip put off for a fade was taken for motion: ${J(flips)}`);
       const still = r.off.filter((x) => /opacity|background-color/.test(x.prop ?? ""));
       if (still.length) v.push(`motion off: a fade or a recolour was taken for motion: ${J(still)}`);
       return v;

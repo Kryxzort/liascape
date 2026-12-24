@@ -68,6 +68,11 @@ const brief = (fr) => (fr ?? []).map((f) => (f[1] == null ? "-" : f[1].toFixed(2
 const STILL_PROPS = ["opacity", "visibility", "color", "background-color", "border-color", "border-top-color", "border-right-color",
   "border-bottom-color", "border-left-color", "outline-color", "fill", "stroke", "stop-color", "flood-color", "box-shadow", "text-shadow",
   "filter", "caret-color", "accent-color", "text-decoration-color", "column-rule-color", "background-image"];
+// What a zero-length transition may put off until a fade beside it is over: whether an element clips or skips what it holds
+// (a card clips again once its glow has faded: index.css .card --unclip-delay). They have no in-between, so nothing slides,
+// as with visibility above. Any other property put off this way (a transform, a size) is a jump someone sees, and one of
+// these with a duration of its own isn't that wait: both are still noted.
+const FLIP_PROPS = ["content-visibility", "overflow-x", "overflow-y"];
 // what may move with motion off: progress — the spinner (the one loop: .claude/rules/ui/design.md § Motion off) and a progress
 // bar's fill, which steps to each new value
 const MAY_MOVE = ".side-sub-spin, .lucide-loader-circle, .lucide-loader-circle *, .libops-fill, [role=progressbar], [role=progressbar] *";
@@ -80,7 +85,7 @@ const MAY_MOVE = ".side-sub-spin, .lucide-loader-circle, .lucide-loader-circle *
 // `[motion-off] {json}` and into window.__motionOffSeen; an element marked data-motion-off-planted (the judge's own check,
 // probe-look judge:planted) goes to window.__motionOffPlanted instead.
 const WATCH = `(() => { if (window.__motionOffWatch) return; window.__motionOffWatch = true; window.__motionOffPlanted = []; window.__motionOffSeen = [];
-  const STILL = new Set(${JSON.stringify(STILL_PROPS)}), MAY = ${JSON.stringify(MAY_MOVE)};
+  const STILL = new Set(${JSON.stringify(STILL_PROPS)}), MAY = ${JSON.stringify(MAY_MOVE)}, FLIP = new Set(${JSON.stringify(FLIP_PROPS)});
   const off = () => document.documentElement.classList.contains("no-motion");
   // a keyframe's own bookkeeping (offset, easing, composite, computedOffset) is no property; names in CSS spelling
   const META = new Set(["offset", "easing", "composite", "computed-offset"]);
@@ -96,13 +101,15 @@ const WATCH = `(() => { if (window.__motionOffWatch) return; window.__motionOffW
   // a background's position or size moves only a picture: with none (a plain fill) nothing is seen to move
   const unseen = (e, ps, p) => /^background-(position|size)/.test(p) && getComputedStyle(e, ps || null).backgroundImage === "none";
   // the event comes a frame after the transition began: one begun with motion on that motion off then cancelled (its
-  // transition: none) is gone by now; and an element at opacity 0 that isn't fading in moves where no one sees it
+  // transition: none) is gone by now; an element at opacity 0 that isn't fading in moves where no one sees it; and a clip put off for a fade
+  // (FLIP_PROPS, zero-length) moves nothing
   // an element's own animations, its ::before / ::after ones too: el.getAnimations() holds none of a pseudo-element's, only
   // { subtree: true } does, and it brings the descendants' along
   const ownAnims = (el) => (el.getAnimations?.({ subtree: true }) ?? []).filter((x) => x.effect?.target === el);
   const live = (ev) => { const ps = ev.pseudoElement || null, as = ownAnims(ev.target);
     const mine = (p) => as.find((a) => a.transitionProperty === p && (a.effect?.pseudoElement ?? null) === ps && a.playState !== "idle");
-    if (!mine(ev.propertyName)) return false;
+    const own = mine(ev.propertyName);
+    if (!own || (FLIP.has(ev.propertyName) && own.effect?.getComputedTiming?.().duration === 0)) return false;
     const cs = getComputedStyle(ev.target, ps);
     // opacity isn't inherited: a pseudo-element can read 1 under a host at 0, so the host's own fade counts as well
     const host = ps ? getComputedStyle(ev.target) : null;
