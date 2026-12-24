@@ -767,7 +767,8 @@ print(int(left + 2 * (cw + 22) + cw / 2), int(144 + round(cw * 9 / 16) / 2))")"
     "$(pc "Gif Only" | grep -c '_still640\.jpg$') $(pc "Clip Only" | grep -c '_still640\.jpg$')" "1 1"
 
   # Ctrl+Tab in the strip, then Enter: that saved playlist into the bar, playing from the strip's card
-  PA=$(list | jq -r '(.playlists[] | select(.name == "Alpha")) as $p | .items[$p.list[$p.start]].path')
+  # the bar's own card (aurora) is in Alpha too, so Ctrl+Tab keeps it picked rather than opening on Alpha's start
+  PA=$(P aurora)
   open; ev '.ev == "shown"' 10 >/dev/null; sleep 0.3
   check "drive: the strip: Ctrl+Tab → the next playlist" "$(after '.ev == "view"' wtype -M ctrl -k Tab -m ctrl | jq -r '"\(.view) \(.playlist)"')" "strip Alpha"
   check "drive: …Ctrl+Shift+Tab → back" \
