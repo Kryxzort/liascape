@@ -9100,6 +9100,85 @@ static bool camera_paths_and_fade () {
     return true;
 }
 
+// a camera object's own paths (WE 2.8.797, docs/player/spikes/we-lwe-gap-audit.md G17: the camera's load GH 0x14023d390
+// reads its `path` file, its update GH 0x14023d790 plays one path at a time on its keyframe timeline and moves on when
+// a `single` one ends, in order for queuemode sequential, from a random queue that never repeats the last path for
+// random; GH 0x14023e010 puts the camera at the path's eye, and in 2D the path's zoom, 1 without a zoom curve, stands
+// in for the camera's). Unpatched: `path` and `queuemode` were not read, the camera stayed where its origin is
+static std::string cam_path_key (int frame, float value) {
+    return "{\"frame\":" + std::to_string (frame) + ",\"value\":" + std::to_string (value) + "}";
+}
+static std::string cam_path (int length, const std::string& eyeX, bool visible = true) {
+    return "{\"visible\":" + std::string (visible ? "true" : "false") + ",\"options\":{\"fps\":30,\"length\":"
+        + std::to_string (length) + ",\"mode\":\"single\",\"wraploop\":false},\"eye\":{\"c0\":[" + eyeX + "]}}";
+}
+static bool camera_object_path_plays () {
+    if (!script_tests_can_run ()) {
+        return true;
+    }
+    const std::string sq = square (1, "\"origin\":\"32 16 0\"");
+    auto open = [&sq] (ScriptRig& rig, const std::string& members, const std::string& paths) {
+        rig.extra = { "cam_paths.json" };
+        const std::string dir = camera_scene (
+            "\"zoom\":1", sq + ",{\"id\":2,\"name\":\"cam\",\"camera\":\"default\",\"path\":\"cam_paths.json\"," + members + "}");
+        write_file (dir + "/cam_paths.json", "{\"paths\":[" + paths + "]}\n");
+        return rig.open (dir);
+    };
+    // to scene step n (open took the first)
+    auto at = [] (ScriptRig& rig, int& done, int n) {
+        for (; done < n; done++) {
+            rig.step ();
+        }
+        return rig.row ();
+    };
+
+    // the eye from x 0 to 16 over 60 frames: at 1 s it is at 8, the square 8 px left, at the path's zoom 1 (not the
+    // camera's own 2)
+    ScriptRig moving;
+    CHECK (open (moving, "\"zoom\":2,\"queuemode\":\"sequential\"",
+                 cam_path (60, cam_path_key (0, 0) + "," + cam_path_key (60, 16))),
+           "load failed (moving path)");
+    int movingDone = 1;
+    const std::string mid = at (moving, movingDone, 30);
+
+    // sequential: a hidden first path is passed over, the 0.5 s path at eye 4 plays, then the next at eye −8
+    ScriptRig sequential;
+    CHECK (open (sequential, "\"zoom\":1,\"queuemode\":\"sequential\"",
+                 cam_path (300, cam_path_key (0, 8), false) + "," + cam_path (15, cam_path_key (0, 4)) + ","
+                     + cam_path (300, cam_path_key (0, -8))),
+           "load failed (sequential)");
+    int seqDone = 1;
+    const std::string first = at (sequential, seqDone, 8);
+    const std::string second = at (sequential, seqDone, 30);
+
+    // random over two 0.5 s paths: the queue never gives the last one again, so they take turns whichever comes first
+    ScriptRig random;
+    CHECK (open (random, "\"zoom\":1,\"queuemode\":\"random\"",
+                 cam_path (15, cam_path_key (0, 4)) + "," + cam_path (15, cam_path_key (0, -8))),
+           "load failed (random)");
+    int randomDone = 1;
+    std::string turns [4];
+    for (int i = 0; i < 4; i++) {
+        turns [i] = at (random, randomDone, 8 + 15 * i);
+    }
+    printf ("    eye 8 at 1 s, zoom 1: %s\n    sequential, 0.25 s:   %s\n    sequential, 1 s:      %s\n", mid.c_str (),
+            first.c_str (), second.c_str ());
+    for (int i = 0; i < 4; i++) {
+        printf ("    random, turn %d:       %s\n", i, turns [i].c_str ());
+    }
+    const int left = left_edge (mid);
+    CHECK (left >= 18 && left <= 22 && mid == covered (left, left + 7),
+           "the path's eye at 1 s didn't move the unzoomed square 8 px left (left edge %d)", left);
+    CHECK (first == covered (24, 31), "sequential: the hidden path was played or the visible one didn't (eye 4)");
+    CHECK (second == covered (36, 43), "sequential: the next path (eye −8) didn't follow the ended one");
+    const std::string a = covered (24, 31);
+    const std::string b = covered (36, 43);
+    CHECK ((turns [0] == a && turns [1] == b) || (turns [0] == b && turns [1] == a),
+           "random: the first two turns weren't the two paths");
+    CHECK (turns [2] == turns [0] && turns [3] == turns [1], "random: a path came twice in a row");
+    return true;
+}
+
 // camerafade under an active camera object (WE 2.8.797: the fade draw GH 0x14016bd90 tests only the flag and a non-empty
 // camera.paths, while the path update GH 0x140175620 holds the path clock while a camera object is active): the
 // path's clock stays at 0, so the fade stays at 1 − 2 · 0 = 1 and fade.json's colour covers the scene for good (WE's
@@ -9696,6 +9775,7 @@ int main (int argc, char** argv) {
     run ("perspective_layers_in_2d", perspective_layers_in_2d);
     run ("camera_paths_and_fade", camera_paths_and_fade);
     run ("camerafade_holds_under_a_camera_object", camerafade_holds_under_a_camera_object);
+    run ("camera_object_path_plays", camera_object_path_plays);
     run ("transparent_sort_takes_sortorder", transparent_sort_takes_sortorder);
     run ("particle_stock_motion_operators", particle_stock_motion_operators);
     run ("particle_world_space_stays", particle_world_space_stays);

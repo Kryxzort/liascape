@@ -36,6 +36,8 @@
 #   --repeat N       capture the scene N times (fresh starts) — the determinism check; runs land in
 #                    <out>[/<tag>]/<id>/r1…rN
 #   --batch          all scene items of ~/.local/share/Steam/steamapps/workshop/content/431960 (sorted by id)
+#   --workshop DIR   the Workshop content folder the ids are in (default the one above), e.g. a private test corpus of
+#                    items downloaded one-off; never a steamcmd_workshop cache
 #   --only ID,ID…    with --batch: only these; --limit N: the first N; --skip-done: skip ids with a manifest
 #   --out DIR        full-size PNGs (default ~/.cache/liascape/we-ref/captures; never the repo)
 #   --docs DIR       small JPEGs (960 px) + manifest.json per id (default <repo>/docs/player/reports/we-ref);
@@ -113,6 +115,7 @@ while (($#)); do
     --desktop) DESKTOP=1 ;;
     --repeat) REPEAT=$2; shift ;;
     --batch) BATCH=1 ;;
+    --workshop) WORKSHOP=$2; shift ;;
     --only) ONLY=$2; shift ;;
     --limit) LIMIT=$2; shift ;;
     --skip-done) SKIP_DONE=1 ;;
@@ -514,12 +517,11 @@ case $MODE in
 setup) setup; log "ready: $WE ($(cut -d'|' -f2 "$WE/.source"))"; exit 0 ;;
 stop) exit 0 ;; # sessions never outlive their run unless --keep; the lock above proves none is running
 esac
+case "$(realpath -m -- "$WORKSHOP")/" in */steamcmd_workshop/*) die "refusing a steamcmd_workshop cache" ;; esac
 setup
 trust_setup
 
 if ((BATCH)); then
-    forbidden() { case "$(realpath -m -- "$1")/" in */steamcmd_workshop/*) return 0 ;; esac; return 1; }
-    forbidden "$WORKSHOP" && die "refusing a steamcmd_workshop cache"
     for d in "$WORKSHOP"/*/; do
         d=${d%/}
         id=$(basename "$d")

@@ -188,3 +188,4 @@ https://github.com/gl-transitions/gl-transitions — MIT (`transitions/LICENSE.g
 | lwe | `0154-render-g_TexelSize-is-a-pixel-of-the-screen-the-scen.patch` | render: g_TexelSize is a pixel of the screen the scene shows on | ours | Kryxzort <101042137+Kryxzort@users.noreply.github.com> |
 | lwe | `0155-render-camerafade-holds-its-fade-while-a-camera-obje.patch` | render: camerafade holds its fade while a camera object is active | ours | Kryxzort <101042137+Kryxzort@users.noreply.github.com> |
 | lwe | `0156-render-g_Screen-is-the-screen-the-scene-shows-on.patch` | render: g_Screen is the screen the scene shows on | ours | Kryxzort <101042137+Kryxzort@users.noreply.github.com> |
+| lwe | `0157-scene-a-camera-object-plays-its-own-camera-paths.patch` | scene: a camera object plays its own camera paths | ours | Kryxzort <101042137+Kryxzort@users.noreply.github.com> |

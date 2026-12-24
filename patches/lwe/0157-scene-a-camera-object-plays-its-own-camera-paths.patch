@@ -1,0 +1,544 @@
+From 7a97d21ac82b408a98d71940511570d5f290b2f0 Mon Sep 17 00:00:00 2001
+From: Kryxzort <101042137+Kryxzort@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 05:39:56 +0530
+Subject: [PATCH 157/157] scene: a camera object plays its own camera paths
+
+A camera object's `path` file and `queuemode` were never read, so a camera with paths stayed where its
+own origin and angles put it: 2721146775 (SpongeBob SquarePants - Pineapple Tour) showed one fixed view
+from the scene origin where WE flies through the rooms, ten seconds a path.
+
+WE 2.8.797 (decompiled): the camera's load (0x14023d390) reads `path`'s `paths`, each entry through
+0x14023e5d0: `options` on the keyframe timeline's parser (0x140288580: fps, length, mode, startpaused,
+wraploop), `center` / `eye` / `up` as three curves each (c0..c2), `zoom` and `fov` as one each, and keeps
+the visible ones in a set and a random queue. Its update (0x14023d790) advances only the playing path on
+that timeline and samples it at frame f = time / spf held in [0, length], n = f's whole part held in
+[0, length - 1], blended linearly to n + 1 by f - n; a finished path (a `single` one at its end) goes back
+to its start and the next one plays from that frame: queuemode sequential (1) takes the next in order (all
+of them tried once, a hidden one passed over), random (0) draws uniformly from the queue (0x14007fb80) and
+takes the first entry from there on that isn't the path just played, refilling the queue from the set once
+it is empty. 0x14023e010 then sets the camera's origin to the path's eye and its angles from the look-at
+of eye, centre and up (a curve without keys keeps the camera's own value, from its world matrix), and in
+2D the path's zoom (1 without a zoom curve), in 3D its fov (50 without one), which the camera update
+(0x140175620) reads instead of the camera's own.
+
+The ObjectParser reads the paths into PropertyAnimation timelines (DynamicValueParser::parseCurve, the
+same keyframe curves as a property animation); CScene::updateCameraPaths plays them for every effectively
+visible camera before the camera update, and the camera's matrix is the path's look-at (its own scale
+kept) once a path placed it, so the 3D view, the 2D pan and the parallax all follow it. Not ported: the
+`timeofday` mode, a path's animation events, and scripts reading the camera's origin and angles (they keep
+the camera's own).
+
+Tested by liascape's patches/lwe/tests/host_api_test.cpp camera_object_path_plays: the eye from 0 to 16
+over 60 frames is at 8 after 1 s at the path's zoom 1 (the camera's own is 2); sequential passes a hidden
+first path and follows the 0.5 s path at eye 4 with the one at eye -8; random over two 0.5 s paths takes
+turns. Red on 38ab78d (the camera stays at its origin, doubled by its zoom 2).
+
+Origin: ours
+Why: liascape docs/player/spikes/we-lwe-gap-audit.md G17 (a camera object's own path and queuemode)
+Status: candidate-for-upstream
+Co-Authored-By: Claude Opus 5.5, effort high <noreply@anthropic.com>
+---
+ src/core/WallpaperEngine/Data/Model/Object.h  |  16 ++
+ .../Data/Model/PropertyAnimation.h            |   2 +
+ .../Data/Parsers/DynamicValueParser.cpp       |   8 +-
+ .../Data/Parsers/DynamicValueParser.h         |   6 +
+ .../Data/Parsers/ObjectParser.cpp             |  83 ++++++++
+ .../Render/Wallpapers/CScene.cpp              | 181 +++++++++++++++++-
+ .../Render/Wallpapers/CScene.h                |  31 +++
+ 7 files changed, 320 insertions(+), 7 deletions(-)
+
+diff --git a/src/core/WallpaperEngine/Data/Model/Object.h b/src/core/WallpaperEngine/Data/Model/Object.h
+index ba85235..834eceb 100644
+--- a/src/core/WallpaperEngine/Data/Model/Object.h
++++ b/src/core/WallpaperEngine/Data/Model/Object.h
+@@ -17,6 +17,7 @@
+ #include "Effect.h"
+ #include "Material.h"
+ #include "Model.h"
++#include "PropertyAnimation.h"
+ #include "Types.h"
+ #include "UserSetting.h"
+ #include <memory>
+@@ -54,6 +55,21 @@ struct ObjectData {
+      * (GH 0x1401b6660) orders by it first, ascending, then back to front
+      */
+     int sortOrder = 0;
++    /**
++     * A camera object's own camera paths: its `path` file (read by the camera's load, GH 0x14023d390 in 2.8.797)
++     * `{"paths": [{"visible", "options", "eye" / "center" / "up": {"c0", "c1", "c2"}, "zoom", "fov"}]}`, each path on
++     * its own keyframe timeline (`options`: fps, length, mode, startpaused, wraploop), its curves in CameraPathCurve
++     * order. A curve with no keys keeps the camera's own value
++     */
++    struct CameraPath {
++	std::shared_ptr<PropertyAnimation> timeline;
++	UserSettingUniquePtr visible;
++    };
++    enum CameraPathCurve : size_t { EyeX = 0, CenterX = 3, UpX = 6, Zoom = 9, Fov = 10, CameraPathCurves = 11 };
++    std::vector<CameraPath> cameraPaths = {};
++    /** A camera object's `queuemode` (+0x360, an enum of the camera's table GH 0x14023eb00): false = random, true =
++     *  sequential */
++    bool cameraQueueSequential = false;
+ };
+ 
+ /**
+diff --git a/src/core/WallpaperEngine/Data/Model/PropertyAnimation.h b/src/core/WallpaperEngine/Data/Model/PropertyAnimation.h
+index 765f234..0c468d9 100644
+--- a/src/core/WallpaperEngine/Data/Model/PropertyAnimation.h
++++ b/src/core/WallpaperEngine/Data/Model/PropertyAnimation.h
+@@ -103,6 +103,8 @@ public:
+     /** The events the timeline passed since the last call (name, frame), in order */
+     [[nodiscard]] std::vector<std::pair<std::string, int>> takeFiredEvents ();
+ 
++    /** The curves, as evaluated (a `wraploop` one ends on a copy of its first key) */
++    [[nodiscard]] const std::vector<Curve>& getCurves () const { return this->m_curves; }
+     /** The value of a curve at a whole frame (exposed for tests) */
+     [[nodiscard]] static float evaluate (const Curve& curve, int frame);
+ 
+diff --git a/src/core/WallpaperEngine/Data/Parsers/DynamicValueParser.cpp b/src/core/WallpaperEngine/Data/Parsers/DynamicValueParser.cpp
+index 3603a34..585de94 100644
+--- a/src/core/WallpaperEngine/Data/Parsers/DynamicValueParser.cpp
++++ b/src/core/WallpaperEngine/Data/Parsers/DynamicValueParser.cpp
+@@ -35,7 +35,7 @@ bool parseHandle (const JSON& key, const char* name, glm::vec2& out) {
+     return true;
+ }
+ 
+-PropertyAnimation::Curve parseCurve (const JSON& keys, float offset) {
++PropertyAnimation::Curve parseCurveKeys (const JSON& keys, float offset) {
+     PropertyAnimation::Curve curve;
+     int last = INT_MIN;
+ 
+@@ -110,6 +110,10 @@ DynamicValueParser::PropertyScope::~PropertyScope () {
+     g_scopeKey = this->m_key;
+ }
+ 
++PropertyAnimation::Curve DynamicValueParser::parseCurve (const JSON& keys) {
++    return keys.is_array () ? parseCurveKeys (keys, 0.0f) : PropertyAnimation::Curve {};
++}
++
+ PropertyAnimationSharedPtr DynamicValueParser::parseAnimation (const JSON& animation, const JSON& value) {
+     if (!animation.is_object ()) {
+ 	return nullptr;
+@@ -168,7 +172,7 @@ PropertyAnimationSharedPtr DynamicValueParser::parseAnimation (const JSON& anima
+ 	    break;
+ 	}
+ 
+-	curves.push_back (parseCurve (*it, curves.size () < 3 ? offsets [curves.size ()] : 0.0f));
++	curves.push_back (parseCurveKeys (*it, curves.size () < 3 ? offsets [curves.size ()] : 0.0f));
+     }
+ 
+     auto result = std::make_shared<PropertyAnimation> (
+diff --git a/src/core/WallpaperEngine/Data/Parsers/DynamicValueParser.h b/src/core/WallpaperEngine/Data/Parsers/DynamicValueParser.h
+index 82e537d..39779b2 100644
+--- a/src/core/WallpaperEngine/Data/Parsers/DynamicValueParser.h
++++ b/src/core/WallpaperEngine/Data/Parsers/DynamicValueParser.h
+@@ -1,6 +1,7 @@
+ #pragma once
+ 
+ #include "../JSON.h"
++#include "../Model/PropertyAnimation.h"
+ #include "../Model/Types.h"
+ 
+ #include <memory>
+@@ -31,6 +32,11 @@ public:
+      * @return The animation, or nullptr when it doesn't describe one
+      */
+     static Model::PropertyAnimationSharedPtr parseAnimation (const JSON& animation, const JSON& value);
++    /**
++     * One curve of an animation (a `c0`-style list of keyframes), read as parseAnimation reads each of its curves:
++     * a camera object's path keeps its curves under its own names (`eye`, `center`, `up`, `zoom`, `fov`)
++     */
++    static Model::PropertyAnimation::Curve parseCurve (const JSON& keys);
+ 
+     /**
+      * While one of these lives (on this thread), every value parsed with an animation is appended to `out`
+diff --git a/src/core/WallpaperEngine/Data/Parsers/ObjectParser.cpp b/src/core/WallpaperEngine/Data/Parsers/ObjectParser.cpp
+index b5db040..2188d34 100644
+--- a/src/core/WallpaperEngine/Data/Parsers/ObjectParser.cpp
++++ b/src/core/WallpaperEngine/Data/Parsers/ObjectParser.cpp
+@@ -5,6 +5,7 @@
+ 
+ #include "../Model/Object.h"
+ #include "../Model/Project.h"
++#include "DynamicValueParser.h"
+ #include "ShaderConstantParser.h"
+ #include "TextureParser.h"
+ #include "UserSettingParser.h"
+@@ -19,6 +20,85 @@
+ using namespace WallpaperEngine::Data::Parsers;
+ using namespace WallpaperEngine::Data::Model;
+ 
++namespace {
++/**
++ * A camera object's `path` file and `queuemode` (2.8.797: the camera's load GH 0x14023d390 reads `paths`, each entry
++ * through GH 0x14023e5d0 — `options` through the keyframe timeline's parser GH 0x140288580, `center` / `eye` / `up` as
++ * three curves each (GH 0x14023cef0), `zoom` and `fov` as one each, when they are lists). A path whose options make no
++ * timeline (fps or length not above 0) is dropped
++ */
++void parseCameraPaths (const JSON& it, const Project& project, ObjectData& data) {
++    if (const auto mode = it.find ("queuemode"); mode != it.end () && mode->is_string ()) {
++	data.cameraQueueSequential = mode->get<std::string> () == "sequential";
++    }
++    const auto file = it.find ("path");
++    if (file == it.end () || !file->is_string () || file->get<std::string> ().empty ()) {
++	return;
++    }
++    try {
++	const auto paths = JSON::parse (project.assetLocator->readString (file->get<std::string> ()));
++	const auto list = paths.find ("paths");
++	if (list == paths.end () || !list->is_array ()) {
++	    return;
++	}
++	for (const auto& path : *list) {
++	    if (!path.is_object ()) {
++		continue;
++	    }
++	    const auto options = path.find ("options");
++	    if (options == path.end () || !options->is_object ()) {
++		continue;
++	    }
++	    const auto number = [&options] (const char* key) {
++		const auto value = options->find (key);
++		return value != options->end () && value->is_number () ? value->get<float> () : 0.0f;
++	    };
++	    const auto flag = [&options] (const char* key) {
++		const auto value = options->find (key);
++		return value != options->end () && value->is_boolean () && value->get<bool> ();
++	    };
++	    const float fps = number ("fps");
++	    const int length = static_cast<int> (number ("length"));
++	    if (fps <= 0.0f || length <= 0) {
++		continue;
++	    }
++	    std::vector<PropertyAnimation::Curve> curves (ObjectData::CameraPathCurves);
++	    const auto vec3 = [&path, &curves] (const char* key, size_t first) {
++		const auto value = path.find (key);
++		if (value == path.end () || !value->is_object ()) {
++		    return;
++		}
++		for (size_t i = 0; i < 3; i++) {
++		    if (const auto keys = value->find ("c" + std::to_string (i)); keys != value->end ()) {
++			curves [first + i] = DynamicValueParser::parseCurve (*keys);
++		    }
++		}
++	    };
++	    vec3 ("eye", ObjectData::EyeX);
++	    vec3 ("center", ObjectData::CenterX);
++	    vec3 ("up", ObjectData::UpX);
++	    if (const auto zoom = path.find ("zoom"); zoom != path.end ()) {
++		curves [ObjectData::Zoom] = DynamicValueParser::parseCurve (*zoom);
++	    }
++	    if (const auto fov = path.find ("fov"); fov != path.end ()) {
++		curves [ObjectData::Fov] = DynamicValueParser::parseCurve (*fov);
++	    }
++	    const auto mode = options->find ("mode");
++	    data.cameraPaths.push_back ({
++		.timeline = std::make_shared<PropertyAnimation> (
++		    path.value ("name", std::string ()), fps, length,
++		    mode != options->end () && mode->is_string () ? mode->get<std::string> () : std::string (),
++		    flag ("startpaused"), flag ("wraploop"), std::move (curves)
++		),
++		.visible = path.user ("visible", project.properties, true),
++	    });
++	}
++    } catch (const std::exception& e) {
++	sLog.error ("Cannot load the camera path ", file->get<std::string> (), ": ", e.what ());
++    }
++}
++} // namespace
++
+ ObjectUniquePtr ObjectParser::parse (const JSON& it, const Project& project) {
+     const auto imageIt = it.find ("image");
+     const auto soundIt = it.find ("sound");
+@@ -94,6 +174,9 @@ ObjectUniquePtr ObjectParser::parse (const JSON& it, const Project& project) {
+     if (isCamera && it.find ("fov") != it.end ()) {
+ 	basedata.cameraFov = it.user ("fov", project.properties, 50.0f);
+     }
++    if (isCamera) {
++	parseCameraPaths (it, project, basedata);
++    }
+ 
+     // a model object: static MDL meshes (an image object has a string `image`, a model one `image: null`)
+     if (const auto modelIt = it.find ("model");
+diff --git a/src/core/WallpaperEngine/Render/Wallpapers/CScene.cpp b/src/core/WallpaperEngine/Render/Wallpapers/CScene.cpp
+index 694916d..e6e4e6a 100644
+--- a/src/core/WallpaperEngine/Render/Wallpapers/CScene.cpp
++++ b/src/core/WallpaperEngine/Render/Wallpapers/CScene.cpp
+@@ -38,9 +38,11 @@ CScene::CScene (const Wallpaper& wallpaper, RenderContext& context, AudioContext
+     // WPENGINE_PARTICLE_SEED: the same particles on every run (tests); else a random seed
+     if (const char* env = std::getenv ("WPENGINE_PARTICLE_SEED"); env != nullptr && *env != '\0') {
+ 	this->m_particleRng.seed (static_cast<std::mt19937::result_type> (std::strtoul (env, nullptr, 0)));
++	this->m_cameraPathRng.seed (static_cast<std::mt19937::result_type> (std::strtoul (env, nullptr, 0)));
+     } else {
+ 	std::random_device device;
+ 	this->m_particleRng.seed (device ());
++	this->m_cameraPathRng.seed (device ());
+     }
+     // caller should check this, if not a std::bad_cast is good to throw
+     auto scene = wallpaper.as<Scene> ();
+@@ -1233,12 +1235,21 @@ glm::mat4 CScene::worldMatrixOf (const Object& object) const {
+ 		}
+ 	    }
+ 	}
+-	world = world * localMatrixOf (*chain[i]);
++	world = world * this->placedLocalMatrixOf (*chain[i]);
+     }
+ 
+     return world;
+ }
+ 
++glm::mat4 CScene::placedLocalMatrixOf (const Object& object) const {
++    if (object.cameraZoom != nullptr) {
++	if (const auto it = this->m_cameraPaths.find (object.id); it != this->m_cameraPaths.end () && it->second.local) {
++	    return *it->second.local;
++	}
++    }
++    return localMatrixOf (object);
++}
++
+ bool CScene::drawsInWorld (const CObject& object) const {
+     if (object.is<Objects::CModel> () || object.is<Objects::CParticle> ()) {
+ 	return true;
+@@ -1716,14 +1727,170 @@ void CScene::renderFade () {
+     glColorMask (true, true, true, true);
+ }
+ 
++void CScene::updateCameraPaths (float dt) {
++    for (const auto& objectPtr : this->getScene ().objects) {
++	const Object& object = *objectPtr;
++
++	if (object.cameraZoom == nullptr || object.cameraPaths.empty ()) {
++	    continue;
++	}
++
++	CameraPathState& state = this->m_cameraPaths [object.id];
++
++	if (!state.started) {
++	    // the load keeps the paths visible then, in order (GH 0x14023d390: the set +0x2f8 and the queue +0x338)
++	    state.started = true;
++	    for (size_t i = 0; i < object.cameraPaths.size (); i++) {
++		if (object.cameraPaths [i].visible->value->getBool ()) {
++		    state.usable.push_back (static_cast<int> (i));
++		    state.queue.push_back (static_cast<int> (i));
++		}
++	    }
++	}
++	// a hidden camera (or one under a hidden parent) holds its path where it is; one without visible paths does
++	// nothing
++	if (state.usable.empty () || !this->isEffectivelyVisible (object)) {
++	    continue;
++	}
++	if (state.current >= 0) {
++	    const auto& timeline = *object.cameraPaths [state.current].timeline;
++
++	    if ((timeline.getFlags () & PropertyAnimation::Finished) == 0) {
++		this->playCameraPath (object, state, dt);
++		continue;
++	    }
++	    // a finished path (a `single` one at its end) goes back to its start for next time, and the next one plays
++	    // from this frame on
++	    object.cameraPaths [state.current].timeline->play ();
++	}
++	if (this->pickCameraPath (object, state)) {
++	    this->playCameraPath (object, state, dt);
++	} else {
++	    state.current = -1;
++	}
++    }
++}
++
++bool CScene::pickCameraPath (const Object& camera, CameraPathState& state) {
++    const auto playable = [&camera] (int index) { return camera.cameraPaths [index].visible->value->getBool (); };
++    const int count = static_cast<int> (camera.cameraPaths.size ());
++
++    if (camera.cameraQueueSequential) {
++	// the next in order, all of them (hidden ones too) tried once
++	for (int tries = count; tries > 0; tries--) {
++	    state.current = (state.current + 1) % count;
++	    if (playable (state.current)) {
++		return true;
++	    }
++	}
++	return false;
++    }
++    // random: a queue of the paths visible at load, drawn from at random and filled again once empty. The draw is
++    // uniform over the queue (std::uniform_int_distribution, GH 0x14007fb80), then the first entry from there on
++    // (wrapping) that isn't the path just played; with only that one left it plays again. Up to twice as many draws as
++    // there are paths
++    state.current = -1;
++    for (int tries = count * 2; tries > 0; tries--) {
++	if (state.queue.empty ()) {
++	    state.queue = state.usable;
++	}
++	const int size = static_cast<int> (state.queue.size ());
++	const int drawn = std::uniform_int_distribution<int> (0, size - 1) (this->m_cameraPathRng);
++	int at = drawn;
++	for (int i = 0; i < size; i++) {
++	    const int candidate = (drawn + i) % size;
++	    if (!state.last.has_value () || state.queue [candidate] != *state.last) {
++		at = candidate;
++		break;
++	    }
++	}
++	const int index = state.queue [at];
++	state.queue.erase (state.queue.begin () + at);
++	state.current = index;
++	state.last = index;
++	if (playable (index)) {
++	    return true;
++	}
++    }
++    return false;
++}
++
++void CScene::playCameraPath (const Object& camera, CameraPathState& state, float dt) {
++    auto& timeline = *camera.cameraPaths [state.current].timeline;
++
++    timeline.advance (dt);
++
++    // the frame pair and blend (GH 0x14023d790): f = time / spf held in [0, length]; n = f's whole part held in
++    // [0, length − 1]; the blend f − n reaches 1 at the end, so a finished path rests on its last frame
++    const int length = timeline.getLength ();
++    const float frame = std::clamp (timeline.getTime () / (1.0f / timeline.getFps ()), 0.0f, static_cast<float> (length));
++    const int from = std::clamp (static_cast<int> (frame), 0, length - 1);
++    const int to = from + 1;
++    const float blend = frame - static_cast<float> (from);
++    const auto& curves = timeline.getCurves ();
++    const auto sample = [&curves, from, to, blend] (size_t curve, float current) {
++	if (curves [curve].empty ()) {
++	    return current;
++	}
++	return PropertyAnimation::evaluate (curves [curve], from) * (1.0f - blend)
++	    + PropertyAnimation::evaluate (curves [curve], to) * blend;
++    };
++
++    // a curve without keys keeps the camera's own value, from its world matrix (GH 0x14023e010): the eye at its
++    // translation, the centre one unit down its −z axis, up its y axis
++    const glm::mat4 world = this->worldMatrixOf (camera);
++    glm::vec3 eye (world [3]);
++    glm::vec3 center = eye - glm::normalize (glm::vec3 (world [2]));
++    glm::vec3 up = glm::normalize (glm::vec3 (world [1]));
++
++    for (size_t i = 0; i < 3; i++) {
++	eye [i] = sample (ObjectData::EyeX + i, eye [i]);
++	center [i] = sample (ObjectData::CenterX + i, center [i]);
++	up [i] = sample (ObjectData::UpX + i, up [i]);
++    }
++
++    // WE turns the look-at into the camera's origin (the eye) and angles; the same matrix here, the camera's
++    // own scale kept: its −z axis looks at the centre, its y axis is up made square to it
++    const glm::mat4 look = glm::inverse (glm::lookAt (eye, center, up));
++    bool finite = true;
++    for (int c = 0; c < 4; c++) {
++	for (int r = 0; r < 4; r++) {
++	    finite = finite && std::isfinite (look [c][r]);
++	}
++    }
++    if (finite) {
++	state.local = glm::scale (look, camera.groupScale->value->getVec3 ());
++    }
++
++    // a 2D scene's path sets the zoom (1 without a zoom curve), a 3D one's the fov (50 without a fov curve); the
++    // camera update takes them instead of the camera's own
++    if (!this->m_camera->isPerspective ()) {
++	state.zoom = sample (ObjectData::Zoom, 1.0f);
++    } else {
++	state.fov = sample (ObjectData::Fov, 50.0f);
++    }
++}
++
++const CScene::CameraPathState* CScene::playingCameraPath (const Object& camera) const {
++    const auto it = this->m_cameraPaths.find (camera.id);
++    return it == this->m_cameraPaths.end () || it->second.current < 0 ? nullptr : &it->second;
++}
++
+ void CScene::updateCamera () {
+     const auto& camera = this->getScene ().camera;
+ 
++    // the camera objects' own paths first: they move their cameras before the view is worked out (each camera's
++    // update runs before the scene's camera update, GH 0x140175620)
++    this->updateCameraPaths (std::max (
++	0.0f, this->getContext ().getContext ().renderTime - this->getContext ().getContext ().renderTimeLast
++    ));
++
+     if (this->m_camera->isPerspective ()) {
+ 	// a 3D scene's view (GH 0x1401b8af0): the active camera object's — the last visible one — places the eye at
+ 	// its world position, looking down its −z axis with its y axis up, at its fov; else the scene's camera at
+-	// general.fov. Then the shake moves the eye and the centre alike (GH 0x1401c7680 with z = sin t, the amplitude
+-	// in world units · 0.1). The parallax, the zoom and camera paths of a 3D camera are not done
++	// general.fov; a camera playing its own path is where the path put it, at the path's fov. Then the shake moves
++	// the eye and the centre alike (GH 0x1401c7680 with z = sin t, the amplitude in world units · 0.1). The
++	// parallax and the zoom of a 3D camera are not done
+ 	glm::vec3 eye = this->m_camera->getEye ();
+ 	glm::vec3 center = this->m_camera->getCenter ();
+ 	glm::vec3 up = this->m_camera->getUp ();
+@@ -1742,7 +1909,9 @@ void CScene::updateCamera () {
+ 	    eye = glm::vec3 (world[3]);
+ 	    center = eye - glm::vec3 (world[2]);
+ 	    up = glm::vec3 (world[1]);
+-	    if (object.cameraFov != nullptr) {
++	    if (const auto* path = this->playingCameraPath (object); path != nullptr) {
++		fov = path->fov;
++	    } else if (object.cameraFov != nullptr) {
+ 		fov = object.cameraFov->value->getFloat ();
+ 	    }
+ 	    break;
+@@ -1822,7 +1991,9 @@ void CScene::updateCamera () {
+ 	}
+ 
+ 	if (this->isEffectivelyVisible (object)) {
+-	    zoom *= object.cameraZoom->value->getFloat ();
++	    // a playing path's zoom stands in for the camera's own (GH 0x140175620 reads the path's +0x3b8)
++	    const auto* path = this->playingCameraPath (object);
++	    zoom *= path != nullptr ? path->zoom : object.cameraZoom->value->getFloat ();
+ 	    cameraObject = true;
+ 	    // its world position is the eye (GH 0x140175620 in 2.8.797: the camera's world translation → the scene's
+ 	    // eye, as in 3D). The 2D default eye is 0 0 0, so origin 0 0 frames the canvas and the origin pans the view
+diff --git a/src/core/WallpaperEngine/Render/Wallpapers/CScene.h b/src/core/WallpaperEngine/Render/Wallpapers/CScene.h
+index 1771e38..6a7b1ea 100644
+--- a/src/core/WallpaperEngine/Render/Wallpapers/CScene.h
++++ b/src/core/WallpaperEngine/Render/Wallpapers/CScene.h
+@@ -250,6 +250,34 @@ protected:
+     void advanceAnimations ();
+     /** The camera update (WE GH 0x1401b8af0): shake, the active camera object's zoom, general.zoom, the parallax */
+     void updateCamera ();
++    /**
++     * A camera object's own paths as they play (its update, GH 0x14023d790 in 2.8.797): which one plays, the random
++     * queue, and the pose and zoom / fov the playing one gave the camera
++     */
++    struct CameraPathState {
++	bool started = false;
++	/** the playing path (+0x2f0), −1 when none */
++	int current = -1;
++	/** the paths visible when the camera loaded (+0x2f8), and the random queue still to play (+0x338) */
++	std::vector<int> usable = {};
++	std::vector<int> queue = {};
++	/** the last path the random queue gave (+0x350, set at +0x354) */
++	std::optional<int> last = std::nullopt;
++	/** the camera's own matrix once a path placed it (WE writes the path's eye and turn into its origin and angles) */
++	std::optional<glm::mat4> local = std::nullopt;
++	float zoom = 1.0f;
++	float fov = 50.0f;
++    };
++    /** Plays every effectively visible camera object's own paths by dt */
++    void updateCameraPaths (float dt);
++    /** The next path of a camera (the random queue or the next in order); false when none can play */
++    bool pickCameraPath (const Object& camera, CameraPathState& state);
++    /** Advances the playing path by dt and puts the camera where it says (GH 0x14023e010) */
++    void playCameraPath (const Object& camera, CameraPathState& state, float dt);
++    /** The state of a camera object whose path plays now, else null */
++    [[nodiscard]] const CameraPathState* playingCameraPath (const Object& camera) const;
++    /** An object's own matrix, or the one its camera path gave it */
++    [[nodiscard]] glm::mat4 placedLocalMatrixOf (const Object& object) const;
+     /**
+      * Camera paths (GH 0x1401b8af0): the frame's sample of `camera.paths`, advanced by dt; false without paths
+      */
+@@ -326,6 +354,9 @@ private:
+     std::vector<Objects::CSound*> m_sounds = {};
+     std::vector<DynamicValue*> m_scriptedValues = {};
+     std::mt19937 m_particleRng;
++    /** the camera objects' own paths, by object id; their random queues draw from m_cameraPathRng */
++    std::map<int, CameraPathState> m_cameraPaths = {};
++    std::mt19937 m_cameraPathRng;
+     /** frames rendered while WPENGINE_HEALTH is on (layers are reported on the 1st and the 31st) */
+     int m_healthFrames = 0;
+     /** composeOwnerOf, by object id (built on first use from the scene data) */

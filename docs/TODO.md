@@ -209,8 +209,11 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
          row), and
          3185025875's eyes (`iris_follow_cursor` on two small layers) against a new capture with the pointer held off
          the canvas centre (`scripts/dev/we-ref-capture.sh 3185025875 --pointer …`, Proton); the library has none.
-       - Gap row G17's last part: a camera object's own camera path (`path`, `queuemode`) isn't read; every library
-         scene's file is `{"paths": []}`, so it needs a Workshop scene with a real one.
+       - Workshop scene 2721146775 (SpongeBob SquarePants - Pineapple Tour, the private corpus' camera-path scene of
+         gap row G17): its `doodlebob` image layer (a 3D scene's image at a world origin, scale 0.002) covers the
+         top-left quarter of our frame at every scene time, where WE draws nothing there (the side-by-sides under
+         `docs/player/reports/we-ref/2721146775/g17seq/`). Find why that one image draws flat over the screen while
+         the scene's other world images (the TV, the balloons, the water) sit in the room.
        - Scenes with a video texture crash WE under Proton (`docs/player/spikes/we-proton.md` § Findings for the
          renderer: Proton's Media Foundation), so 13 library scenes have no WE frames, among them 3243449890 and
          3326873240, whose default album covers would show gap row G34's instance pictures in WE. Try Windows' own
