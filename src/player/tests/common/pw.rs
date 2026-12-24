@@ -361,6 +361,8 @@ impl RtkitStandIn {
         tid: u64,
         forward: impl FnOnce(&zbus::blocking::Connection) -> zbus::Result<zbus::message::Message>,
     ) -> zbus::fdo::Result<()> {
+        // taken on arrival: a slow grant must not push the recorded time past the retry's real gap
+        let at = Instant::now();
         let refusing = self.state.lock().unwrap_or_else(|e| e.into_inner()).refusing;
         let res = if refusing {
             Err(zbus::fdo::Error::AccessDenied(
@@ -373,7 +375,7 @@ impl RtkitStandIn {
         };
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.requests.push(RtRequest {
-            at: Instant::now(),
+            at,
             method,
             pid,
             tid,
