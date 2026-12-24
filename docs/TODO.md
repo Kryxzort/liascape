@@ -228,12 +228,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
          - a Wine patch giving that source `IMFMediaSourceEx`, in a Proton build of our own;
          - WE's DirectShow path (`--we-setting videoframework=dshow.lav.vmr9`) with winetricks' `lavfilters`.
          Then capture those scenes and compare them (`scene_we_compare.sh`).
-       - 2679885269's campfire burns whiter than in WE: its six stock `torch` particle systems (additive, colorn-tinted,
-         no colour initializer, a colorchange from orange to red) stack to a white core over the photo's fire where WE's
-         stays orange (fire region mean blue 82–86 / 255 against WE's 67, 1.5–2.6 % of it pure white against none in
-         WE's three frames). Its WE compare went 0.076 → 0.089 between the 2026-11-11 report and the 2026-12-24 rerun,
-         the largest change of the 96 scenes. Hide the torches one at a time in a private copy, in WE and ours, to find
-         the system and the step (colorn's HSV shift, count, the child embers) that differs.
        - Sound a script starts: 2922240701 (every sound object `startsilent`, its radio started by a user property
          and by track clicks) against WE — the delay from the property to the first sample, track after track,
          stop, and the wallpaper's volume and auto-mute on it. The scenes with some sounds started by a click:

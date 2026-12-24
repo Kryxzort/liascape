@@ -1463,6 +1463,49 @@ static bool particle_colorn_hsv_shift () {
     return true;
 }
 
+// a system whose only colour is a colorchange has no colour initializer, so colorn tints it twice in WE: its particles
+// start from colorn (the spawn colour, template flag 0x200000) and the ramp's values are shifted in HSV. Measured
+// against WE 2.8.485 on 2679885269's five stock torches, each alone: WE's light per channel is ours × colorn within
+// ~10 %. A 255 128 0 ramp with colorn 0.5 0.25 0 (its value halved): 64 16 0 (unpatched: 128 64 0, colorn as white);
+// the same colours from a colorrandom stay 128 64 0 (its particles start from white); untinted 255 128 0
+static bool particle_colorn_tints_a_colorchange_only_system () {
+    if (!script_tests_can_run ()) {
+        return true;
+    }
+    const std::string still = ",\"distancemin\":0,\"distancemax\":0,\"rate\":10";
+    const std::string life = "{\"name\":\"lifetimerandom\",\"min\":100,\"max\":100}";
+    const std::string ramp = particle_system ("opaque",
+        ",\"maxcount\":50,\"operator\":[{\"name\":\"colorchange\",\"startvalue\":\"1 0.50196 0\",\"endvalue\":\"1 0.50196 0\","
+        "\"endtime\":1}]",
+        still, life);
+    const std::string random = particle_system ("opaque", ",\"maxcount\":50", still,
+        "{\"name\":\"colorrandom\",\"min\":\"255 128 0\",\"max\":\"255 128 0\"}," + life);
+    std::vector<std::string> files;
+    const std::string dir = particle_scene (particle_object (1, "ramp.json", 8, 16, "\"colorn\":\"0.5 0.25098 0\"") + ","
+                                                + particle_object (2, "random.json", 24, 16, "\"colorn\":\"0.5 0.25098 0\"") + ","
+                                                + particle_object (3, "ramp.json", 40, 16),
+        "0 0 0", { { "ramp.json", ramp }, { "random.json", random } }, files);
+    ScriptRig rig;
+    CHECK (particle_rig_open (rig, dir, files), "load/build of %s failed", dir.c_str ());
+    for (int i = 0; i < 10; i++) {
+        rig.step ();
+    }
+    unsigned char px[3][4] = {};
+    for (int i = 0; i < 3; i++) {
+        read_pixel (rig.fbo, 8 + 16 * i, 16, px[i]);
+    }
+    printf ("    colorchange + colorn: %d %d %d (want 64 16 0); colorrandom + colorn: %d %d %d (want 128 64 0); untinted "
+            "colorchange: %d %d %d (want 255 128 0)\n",
+            px[0][0], px[0][1], px[0][2], px[1][0], px[1][1], px[1][2], px[2][0], px[2][1], px[2][2]);
+    CHECK (std::abs (px[0][0] - 64) <= 3 && std::abs (px[0][1] - 16) <= 3 && px[0][2] <= 3,
+           "a colorchange-only system didn't start from colorn: %d %d %d", px[0][0], px[0][1], px[0][2]);
+    CHECK (std::abs (px[1][0] - 128) <= 3 && std::abs (px[1][1] - 64) <= 3 && px[1][2] <= 3,
+           "a colorrandom system's particles didn't start from white: %d %d %d", px[1][0], px[1][1], px[1][2]);
+    CHECK (px[2][0] >= 252 && std::abs (px[2][1] - 128) <= 3 && px[2][2] <= 3, "the untinted ramp changed: %d %d %d", px[2][0],
+           px[2][1], px[2][2]);
+    return true;
+}
+
 // a hidden system with particles is reset (WE resets when it has any): shown again, its one-shot burst replays, with
 // new lifetimes (unpatched: it froze, and the old burst died on its old schedule); a `count` bound to a user
 // property is live (unpatched: taken once, as the pool size)
@@ -9946,6 +9989,7 @@ int main (int argc, char** argv) {
     run ("particle_count_rate_and_prewarm", particle_count_rate_and_prewarm);
     run ("particle_colorrandom_one_t", particle_colorrandom_one_t);
     run ("particle_colorn_hsv_shift", particle_colorn_hsv_shift);
+    run ("particle_colorn_tints_a_colorchange_only_system", particle_colorn_tints_a_colorchange_only_system);
     run ("particle_hide_resets_and_overrides_live", particle_hide_resets_and_overrides_live);
     run ("particle_operators_as_we", particle_operators_as_we);
     run ("particle_half_steps_below_21_fps", particle_half_steps_below_21_fps);
