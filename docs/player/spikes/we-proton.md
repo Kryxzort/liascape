@@ -343,8 +343,32 @@ does).
     show WE's crash dialog, and the manifests have `we_crashed`.
   - Nothing tried helped: UMU-Proton-10.0-4, proton-cachyos 11.0-20261015, `videohardwareacceleration`
     off, and `videoframework` `mfEngine`.
-  - The way forward would be Windows' own Media Foundation DLLs from the owner's Windows install in the
-    prefix (a follow-up, not tried).
+  - Rechecked 2026-12-24 on WE 2.8.797 and Proton Experimental 11.0-20261209: 3243449890 and 3326873240
+    still crash (their manifests in `we-ref/`). These crashed as well: every `videoframework` WE offers
+    without extra filters (`mf`, the default; `mf.muted`; `mfEngine.muted`), `videoreadmode=frommemory`, and Wine's
+    `HKCU\Software\Wine\MediaFoundation` `DisableGstByteStreamHandler=1` in a copy of the prefix. Proton gives
+    MP4 to winegstreamer's source either way.
+  - **The cause** (a `+seh,+loaddll,+mfplat` trace, § Commands):
+    - WE resolves the video's source itself through MF's source resolver. It then wraps the source in its own
+      forwarding `IMFMediaSourceEx` (vtable at `wallpaper64.exe+0x569f78`, 16 slots). The wrapper's inner
+      pointer comes from `QueryInterface(IID_IMFMediaSourceEx)` on the real source.
+    - Wine's winegstreamer media source doesn't implement `IMFMediaSourceEx`. The trace shows
+      `fixme:mfplat:media_source_QueryInterface {3c9b2eb9-…}`, so the pointer stays null, and WE never checks it.
+    - Wine's Media Engine, on the work queue (`mfmediaengine.dll+0x71fb`), then calls slot 8,
+      `CreatePresentationDescriptor`, on the wrapper. WE reads through the null (`wallpaper64.exe+0x10acfd`,
+      `mov (%rcx),%rax` with rcx = 0): "access violation reading 0x0".
+  - **No official winetricks verb can fix it.** `IMFMediaSourceEx` is new in Windows 8. The pinned winetricks
+    (20260125) has one Media Foundation verb, `mf`. It copies only Windows 7 SP1's `mf.dll` (the media
+    session) and registers no source, so the resolver still picks Wine's. Its `wmp9`–`wmp11` verbs carry
+    XP-era `mfplat`. Nothing was installed.
+  - Ways forward, each the owner's call:
+    - Windows 10/11's own MF DLLs in the private prefix: the MPEG-4 source and its registration, `mfplat`,
+      `mfmediaengine`, the decoders. They would come from the owner's Windows install or Microsoft's Media
+      Feature Pack `.msu`, not from a winetricks verb.
+    - A Wine patch that gives winegstreamer's media source `IMFMediaSourceEx` (`GetSourceAttributes`,
+      `GetStreamAttributes`, `SetD3DManager`), in a Proton build of our own.
+    - WE's DirectShow path, `videoframework=dshow.lav.vmr9`, with winetricks' `lavfilters` verb (LAV Filters
+      from its author's release, not Microsoft's).
   - These scenes are listed apart in the report, unranked.
 - **Parallax was a capture fault, not ours.** Once WE sees the pointer (the nudge), parallax scenes register
   to ours within a pixel (ECC affine fit: 3309103316 at cc 0.9998). The parallax offsets match.
@@ -371,7 +395,9 @@ does).
     frame still said FRIDAY 6 NOV.
   - On any Wednesday, run `scripts/dev/we-ref-capture.sh 3414858021 --tag wednesday`. Today's capture
     (FRIDAY, right-aligned) is in `we-ref/3414858021/`.
-- **No owner-only steps are needed.** If the Windows drive isn't mounted, the farm is built from the 2.8.42
+- **Scenes with a video texture** (13 in the library) crash WE (§ Findings for the renderer). How to get WE's
+  video path working under Proton is the owner's call.
+- **No other owner-only steps are needed.** If the Windows drive isn't mounted, the farm is built from the 2.8.42
   Linux-side copy instead. Running on a Wednesday is the owner's call.
 
 ## Commands
@@ -382,4 +408,6 @@ scripts/dev/we-ref-capture.sh 3516174947 --tag lens1 --prop newproperty30=1
 scripts/dev/we-ref-capture.sh 3184155462 --tag drag --times 0.9,1.5,2,2.5,3,4 --pointer 800,1080:3040,1080 --pointer-time 1-2
 scripts/dev/we-ref-capture.sh --batch --skip-done            # every scene not yet captured
 bash src/player/tests/onmachine/scene_we_compare.sh --first 3184155462
+# a Proton log (WINEDEBUG passes through) in ~/.cache/liascape/we-ref/session/steam-*.log
+WE_REF_DEBUG=1 WINEDEBUG=+seh,+loaddll,+mfplat scripts/dev/we-ref-capture.sh 3243449890 --times 2 --docs -
 ```

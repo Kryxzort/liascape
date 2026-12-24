@@ -221,10 +221,15 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
          top-left quarter of our frame at every scene time, where WE draws nothing there (the side-by-sides under
          `docs/player/reports/we-ref/2721146775/g17seq/`). Find why that one image draws flat over the screen while
          the scene's other world images (the TV, the balloons, the water) sit in the room.
-       - Scenes with a video texture crash WE under Proton (`docs/player/spikes/we-proton.md` § Findings for the
-         renderer: Proton's Media Foundation), so 13 library scenes have no WE frames, among them 3243449890 and
-         3326873240, whose default album covers would show gap row G34's instance pictures in WE. Try Windows' own
-         Media Foundation DLLs in the capture's private prefix, then capture and compare those scenes.
+       - Scenes with a video texture crash WE under Proton, so 13 library scenes have no WE frames, among them
+         3243449890 and 3326873240, whose default album covers would show gap row G34's instance pictures in WE.
+         The cause is known: Wine's winegstreamer media source lacks `IMFMediaSourceEx`, which WE's source
+         wrapper needs. No winetricks verb supplies it (`docs/player/spikes/we-proton.md` § Findings for the
+         renderer). Owner's call, one of three:
+         - Windows 10/11's own Media Foundation DLLs in the capture's private prefix;
+         - a Wine patch giving that source `IMFMediaSourceEx`, in a Proton build of our own;
+         - WE's DirectShow path (`--we-setting videoframework=dshow.lav.vmr9`) with winetricks' `lavfilters`.
+         Then capture those scenes and compare them (`scene_we_compare.sh`).
        - Sound a script starts: 2922240701 (every sound object `startsilent`, its radio started by a user property
          and by track clicks) against WE — the delay from the property to the first sample, track after track,
          stop, and the wallpaper's volume and auto-mute on it. The scenes with some sounds started by a click:

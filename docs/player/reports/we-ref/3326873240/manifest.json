@@ -11,35 +11,52 @@
     1920,
     1080
   ],
-  "we": "2.8.485",
-  "proton": "1793301796 experimental-11.0-20261027b-x86_64",
+  "we": "2.8.797",
+  "proton": "1796831738 experimental-11.0-20261209-x86_64",
   "props": [],
-  "pointer": "1920,1080",
-  "pointer_time": "",
+  "pointer": "1916,1076:1920,1080",
+  "pointer_time": "0-0.3",
   "fps": 30,
-  "first_frame_ms": 6518,
-  "wall_ms": 11922,
-  "we_gpu_mib": 214,
-  "rss_mib": 2251,
-  "cpu_s": 25.5,
+  "d3dcompiler": "native-ms",
+  "shaders_compiled": 0,
+  "fonts": "windows",
+  "clock": "Wine wall clock",
+  "we_settings": [],
+  "gamescope_args": [],
+  "we_crashed": true,
+  "first_frame_ms": 7749,
+  "wall_ms": 13190,
+  "we_gpu_mib": 218,
+  "rss_mib": 1979,
+  "cpu_s": 8.4,
   "shots": [
     {
       "t": 0.5,
-      "late_ms": 12,
-      "t_actual": 0.512
+      "late_ms": 15,
+      "t_actual": 0.515,
+      "scene_time": null
     },
     {
       "t": 2,
-      "late_ms": 19,
-      "t_actual": 2.019
+      "late_ms": 9,
+      "t_actual": 2.009,
+      "scene_time": null
     },
     {
       "t": 5,
-      "late_ms": 21,
-      "t_actual": 5.021
+      "late_ms": 20,
+      "t_actual": 5.02,
+      "scene_time": null
     }
   ],
-  "captured": "2026-11-06T15:19:00+05:30",
+  "burst": [],
+  "captured": "2026-12-24T06:38:11+05:30",
   "time_base": "seconds after the first non-black frame (one probe interval, ~0.15 s); shot t was requested late_ms after t (t_actual) and lands on the next composited frame",
-  "we_crashed": true
+  "scene_clock": {
+    "strip": 0.012,
+    "crop": 0.03,
+    "read": 0,
+    "of": 3,
+    "offset_median": null
+  }
 }
