@@ -440,13 +440,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       `a_radio_turned_on_right_after_the_scene_is_applied_is_heard_at_once`, the scene recording tests) don't check that the worker's sound thread got real-time: when the suite has
       spent rtkit's budget they judge a SCHED_OTHER stream under load, as the radio test did. Start a refused scene again
       the way it does (`tests/api.rs` `scene_sound_refused_rt`).
-- [ ] Scene shadows and volumetric lights are blank with Wallpaper Engine's December assets (build 27537750): its
-      shadow casters discard outside `g_ViewportShadowRect` and its volumetrics combine weighs by
-      `g_DepthLinearizeParams`, neither fed, and an unlit generic4 model in a shadowed scene fails to compile. The
-      fork fixes are commits "render: shadows with Wallpaper Engine's current casters and lighting header" and
-      "render: feed g_DepthLinearizeParams, the scene camera's depth linearisation" (made on 41dfc24, unpushed);
-      push them, bump `third_party/lwe/PIN` and regenerate `patches/lwe/`, then `shadow_occludes_a_lit_point` and
-      `volumetric_lights_glow` pass in `bash scripts/lwe.sh test`.
 - [ ] Rename the rotation's code identifiers to the UI's labels (`IntervalSeconds` in `Models/CustomPlaylist.cs` and
       the settings → switch-every / minimum play time, …).
 - [ ] Explicit sync back on NVIDIA once egl-wayland2 > 1.0.2 ships: 1.0.2 leaks one queued `wl_buffer.release` per

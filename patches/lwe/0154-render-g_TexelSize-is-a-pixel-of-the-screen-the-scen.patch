@@ -1,7 +1,7 @@
 From 0c46996812d9569604a4071069979a347d3ead07 Mon Sep 17 00:00:00 2001
 From: Kryxzort <101042137+Kryxzort@users.noreply.github.com>
 Date: Sun, 20 Dec 2026 01:49:08 +0530
-Subject: [PATCH 154/158] render: g_TexelSize is a pixel of the screen the
+Subject: [PATCH 154/160] render: g_TexelSize is a pixel of the screen the
  scene shows on
 
 g_TexelSize / g_TexelSizeHalf were 1 / and 0.5 / the scene's projection size, set once at the pass's

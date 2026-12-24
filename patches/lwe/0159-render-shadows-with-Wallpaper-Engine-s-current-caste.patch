@@ -1,0 +1,107 @@
+From a37b6b331909ccf69067954b5bf5dda876bbd59c Mon Sep 17 00:00:00 2001
+From: Kryxzort <101042137+Kryxzort@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 09:55:08 +0530
+Subject: [PATCH 159/160] render: shadows with Wallpaper Engine's current
+ casters and lighting header
+
+No model cast a shadow with the assets of Wallpaper Engine's December update (build 27537750).
+Two of its changes did it:
+
+- shadowcaster.frag (and the foliage / fur / billboard / puppet casters) now discard a GLSL
+  fragment outside g_ViewportShadowRect[gl_InstanceID], the viewport's (x0, y0, x1, y1) in the
+  atlas's pixels. LWE never fed it, so the rect was all zeros and every caster fragment was
+  discarded: the atlas stayed clear. The caster's draw now sets it beside
+  g_ViewportViewProjectionMatrices for each viewport it draws.
+- common_pbr_2.h declares PerformShadowMapping and its kin only under
+  LIGHTING && LIGHTS_SHADOW_MAPPING_QUALITY, while generic4 still names its atlas sampler under
+  LIGHTS_SHADOW_MAPPING alone. The generated LightingV1 emitted the shadow lookups whenever the
+  sampler was named, so an unlit generic4 model in a scene with a shadow casting light (an
+  invisible occluder that only casts) failed to compile ("no matching overloaded function") and
+  its mesh was left out. The module now emits them under the header's own condition; such a unit
+  never calls PerformLighting_V1.
+
+Tested by liascape's patches/lwe/tests/host_api_test.cpp shadow_occludes_a_lit_point: the floor
+under a 1 x 1 occluder reads 0 for a spot and a point light (255 before, the occluder's mesh
+dropped and then the atlas empty), 234 beside it, as without a caster.
+
+Origin: ours
+Why: liascape docs/TODO.md (the LWE core's own scene tests failing on the pinned core)
+Status: candidate-for-upstream
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/core/WallpaperEngine/Render/Objects/CModel.cpp   | 10 +++++++++-
+ .../WallpaperEngine/Render/Shaders/ShaderUnit.cpp    | 12 ++++++++++--
+ 2 files changed, 19 insertions(+), 3 deletions(-)
+
+diff --git a/src/core/WallpaperEngine/Render/Objects/CModel.cpp b/src/core/WallpaperEngine/Render/Objects/CModel.cpp
+index e2c32b9..cda1799 100644
+--- a/src/core/WallpaperEngine/Render/Objects/CModel.cpp
++++ b/src/core/WallpaperEngine/Render/Objects/CModel.cpp
+@@ -436,6 +436,10 @@ void CModelMesh::setupShadowCaster (const Material& caster) {
+     const GLint texcoord = glGetAttribLocation (program, "a_TexCoord");
+     const GLint normal = glGetAttribLocation (program, "a_Normal");
+     const GLint viewports = glGetUniformLocation (program, "g_ViewportViewProjectionMatrices");
++    // the GLSL casters discard a fragment outside g_ViewportShadowRect[gl_InstanceID] (x0, y0, x1, y1 in the atlas's
++    // pixels, gl_FragCoord's space): unfed it is all zeros and every fragment is discarded, so no model casts a shadow.
++    // Guard: host_api_test shadow_occludes_a_lit_point
++    const GLint shadowRects = glGetUniformLocation (program, "g_ViewportShadowRect");
+ 
+     cpass->setGeometryCallback (
+ 	[this, program, position, texcoord, normal] () {
+@@ -457,7 +461,7 @@ void CModelMesh::setupShadowCaster (const Material& caster) {
+ 		);
+ 	    }
+ 	},
+-	[this, program, viewports] () {
++	[this, program, viewports, shadowRects] () {
+ 	    this->uploadAnimationUniforms (program, 1);
+ 	    // one draw per viewport: its rect bound and its matrix as g_ViewportViewProjectionMatrices[0] (the caster
+ 	    // reads [gl_InstanceID], 0 for a single instance); WE draws up to six instances, one per viewport
+@@ -476,6 +480,10 @@ void CModelMesh::setupShadowCaster (const Material& caster) {
+ 		if (viewports >= 0) {
+ 		    glUniformMatrix4fv (viewports, 1, GL_FALSE, glm::value_ptr (view.clip));
+ 		}
++		if (shadowRects >= 0) {
++		    const glm::vec4 bounds (view.rect.x, view.rect.y, view.rect.x + view.rect.z, view.rect.y + view.rect.w);
++		    glUniform4fv (shadowRects, 1, glm::value_ptr (bounds));
++		}
+ 		glDrawElements (GL_TRIANGLES, this->m_indexCount, GL_UNSIGNED_INT, nullptr);
+ 	    }
+ 	},
+diff --git a/src/core/WallpaperEngine/Render/Shaders/ShaderUnit.cpp b/src/core/WallpaperEngine/Render/Shaders/ShaderUnit.cpp
+index 8a93f5e..911e61b 100644
+--- a/src/core/WallpaperEngine/Render/Shaders/ShaderUnit.cpp
++++ b/src/core/WallpaperEngine/Render/Shaders/ShaderUnit.cpp
+@@ -339,6 +339,14 @@ std::string ShaderUnit::generateLightingV1 () const {
+ 	"uniform vec4 g_LCluster_ProjectionTransform[16];\n"
+ 	"uniform vec4 g_LCluster_PointProjection[16];\n"
+ 	"#endif\n"
++	// common_pbr_2.h declares the shadow lookups only under LIGHTING && LIGHTS_SHADOW_MAPPING_QUALITY, while generic4
++	// names its atlas sampler under LIGHTS_SHADOW_MAPPING alone: an unlit model in a scene with a shadow casting
++	// light (an occluder that only casts) would call a function its unit lacks and drop its mesh. Its unit never
++	// calls PerformLighting_V1, so the shadow code goes with the header's own condition.
++	// Guard: host_api_test shadow_occludes_a_lit_point
++	"#if defined(SHADOW_ATLAS_SAMPLER) && LIGHTING && LIGHTS_SHADOW_MAPPING_QUALITY\n"
++	"#define LCLUSTER_SHADOWS 1\n"
++	"#endif\n"
+ 	"#if defined(LIGHTS_DIRECTIONAL) && LIGHTS_DIRECTIONAL > 0\n"
+ 	"uniform vec4 g_LDirectional_Color[LIGHTS_DIRECTIONAL];\n"
+ 	"uniform vec4 g_LDirectional_Direction[LIGHTS_DIRECTIONAL];\n"
+@@ -377,7 +385,7 @@ std::string ShaderUnit::generateLightingV1 () const {
+ 	"\t\t\t\t\tclusterColor *= texSample2DLod(COOKIE_SAMPLER, projectedCoords.xy, 0.0).rgb * (cookieInside.x * cookieInside.y);\n"
+ 	"\t\t\t\t}\n"
+ 	"#endif\n"
+-	"#ifdef SHADOW_ATLAS_SAMPLER\n"
++	"#ifdef LCLUSTER_SHADOWS\n"
+ 	"\t\t\t\tif ((lightFlags & 1u) != 0u)\n"
+ 	"\t\t\t\t{\n";
+     out += v485
+@@ -387,7 +395,7 @@ std::string ShaderUnit::generateLightingV1 () const {
+ 	"\t\t\t\t}\n"
+ 	"#endif\n"
+ 	"\t\t\t}\n"
+-	"#ifdef SHADOW_ATLAS_SAMPLER\n"
++	"#ifdef LCLUSTER_SHADOWS\n"
+ 	"\t\t\telse\n"
+ 	"\t\t\t{\n";
+     out += v485

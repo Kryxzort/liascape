@@ -190,3 +190,5 @@ https://github.com/gl-transitions/gl-transitions — MIT (`transitions/LICENSE.g
 | lwe | `0156-render-g_Screen-is-the-screen-the-scene-shows-on.patch` | render: g_Screen is the screen the scene shows on | ours | Kryxzort <101042137+Kryxzort@users.noreply.github.com> |
 | lwe | `0157-scene-a-camera-object-plays-its-own-camera-paths.patch` | scene: a camera object plays its own camera paths | ours | Kryxzort <101042137+Kryxzort@users.noreply.github.com> |
 | lwe | `0158-scripting-a-text-layer-s-script-imports-WE-s-modules.patch` | scripting: a text layer's script imports WE's modules | ours | Kryxzort <101042137+Kryxzort@users.noreply.github.com> |
+| lwe | `0159-render-shadows-with-Wallpaper-Engine-s-current-caste.patch` | render: shadows with Wallpaper Engine's current casters and lighting header | ours | Kryxzort <101042137+Kryxzort@users.noreply.github.com> |
+| lwe | `0160-render-feed-g_DepthLinearizeParams-the-scene-camera-.patch` | render: feed g_DepthLinearizeParams, the scene camera's depth linearisation | ours | Kryxzort <101042137+Kryxzort@users.noreply.github.com> |

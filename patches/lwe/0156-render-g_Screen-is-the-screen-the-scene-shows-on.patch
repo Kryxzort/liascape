@@ -1,7 +1,7 @@
 From 38ab78da8ede9b532d3935b5c5e4d6ef6176de0d Mon Sep 17 00:00:00 2001
 From: Kryxzort <101042137+Kryxzort@users.noreply.github.com>
 Date: Sun, 20 Dec 2026 06:43:57 +0530
-Subject: [PATCH 156/158] render: g_Screen is the screen the scene shows on
+Subject: [PATCH 156/160] render: g_Screen is the screen the scene shows on
 
 g_Screen (the vec3 model_fragment_v1.h, genericimage2 / 3 / 4, generic3 / 4, billboard4, chroma4 and
 flatpoint declare) was never registered, so a shader reading it saw (0, 0, 0): the reflection with a

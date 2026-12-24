@@ -1,0 +1,103 @@
+From ce52dbb6b2f4c083744d0e39100f239a07b319b4 Mon Sep 17 00:00:00 2001
+From: Kryxzort <101042137+Kryxzort@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 09:55:08 +0530
+Subject: [PATCH 160/160] render: feed g_DepthLinearizeParams, the scene
+ camera's depth linearisation
+
+Volumetric lights drew nothing with the assets of Wallpaper Engine's December update (build
+27537750): volumetricscombine.frag now upscales the light buffer depth-aware (combo DEPTHAWARE,
+default 1), weighing each low-resolution sample by how near its scene depth is to the pixel's,
+through common_depth.h's LinearizeSceneDepth: (d * z + w) / (d * x + y) with
+g_DepthLinearizeParams. LWE never fed it, so every weight was 0 / 0 and the combine wrote NaN or
+nothing. blur_k3 (DEPTHAWARE) and common_softblending.h read it too.
+
+The camera keeps it with its projection: for the perspective (GL's window depth
+d = f / (f - n) - f n / ((f - n) z)) (n - f, f, 0, n f), so z = f n / (f - d (f - n)); for the 2D
+projection, linear, (0, 1, f - n, n). Every pass registers it, and
+g_DepthLinearizeParamsPerspective with the same value (a scene has the one camera).
+
+Tested by liascape's patches/lwe/tests/host_api_test.cpp volumetric_lights_glow: a point light's
+volume glows 110 110 182 at the centre (the clear 0 0 127 before), its corner and a light without
+castvolumetrics stay clear, the spot's cone glows on its axis (57) and not above it, the view from
+inside the sphere glows, and a wall in the sphere stops the march (37).
+
+Origin: ours
+Why: liascape docs/TODO.md (the LWE core's own scene tests failing on the pinned core)
+Status: candidate-for-upstream
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/core/WallpaperEngine/Render/Camera.cpp                | 6 ++++++
+ src/core/WallpaperEngine/Render/Camera.h                  | 7 +++++++
+ src/core/WallpaperEngine/Render/Objects/Effects/CPass.cpp | 4 ++++
+ 3 files changed, 17 insertions(+)
+
+diff --git a/src/core/WallpaperEngine/Render/Camera.cpp b/src/core/WallpaperEngine/Render/Camera.cpp
+index 768e74f..a990eab 100644
+--- a/src/core/WallpaperEngine/Render/Camera.cpp
++++ b/src/core/WallpaperEngine/Render/Camera.cpp
+@@ -109,6 +109,8 @@ void Camera::setPerspectiveFov (float fov) {
+     this->m_worldProjection = glm::scale (glm::mat4 (1.0f), glm::vec3 (1.0f, -1.0f, 1.0f))
+ 	* glm::perspective (glm::radians (fov), this->m_width / this->m_height, nearz, farz);
+     this->m_projection = this->m_worldProjection;
++    // GL's window depth of that projection is d = f / (f − n) − f n / ((f − n) z), so z = f n / (f − d (f − n))
++    this->m_depthLinearize = glm::vec4 (nearz - farz, farz, 0.0f, nearz * farz);
+ }
+ 
+ void Camera::setPerspectiveView (const glm::vec3& eye, const glm::vec3& center, const glm::vec3& up) {
+@@ -131,6 +133,8 @@ float Camera::getNearZ () const { return this->m_camera.projection.nearz->value-
+ 
+ float Camera::getFarZ () const { return this->m_camera.projection.farz->value->getFloat (); }
+ 
++const glm::vec4* Camera::getDepthLinearizeParams () const { return &this->m_depthLinearize; }
++
+ void Camera::setOrthogonalProjection (const float width, const float height) {
+     this->m_width = width;
+     this->m_height = height;
+@@ -144,4 +148,6 @@ void Camera::setOrthogonalProjection (const float width, const float height) {
+     this->m_projection = glm::translate (this->m_projection, this->getEye ());
+     this->m_screenProjection = this->m_projection;
+     this->m_isOrthogonal = true;
++    // linear depth: z = n + d (f − n)
++    this->m_depthLinearize = glm::vec4 (0.0f, 1.0f, farz - nearz, nearz);
+ }
+\ No newline at end of file
+diff --git a/src/core/WallpaperEngine/Render/Camera.h b/src/core/WallpaperEngine/Render/Camera.h
+index f80790b..bda313f 100644
+--- a/src/core/WallpaperEngine/Render/Camera.h
++++ b/src/core/WallpaperEngine/Render/Camera.h
+@@ -76,6 +76,12 @@ public:
+     [[nodiscard]] float getFov () const;
+     [[nodiscard]] float getNearZ () const;
+     [[nodiscard]] float getFarZ () const;
++    /**
++     * common_depth.h's g_DepthLinearizeParams: (x, y, z, w) such that (d · z + w) / (d · x + y) is the view distance of
++     * a depth-buffer value d of this camera's projection. The volumetrics' depth-aware combine and blur and soft
++     * blending weigh samples by it; unset, the division is 0 / 0 and they draw nothing
++     */
++    [[nodiscard]] const glm::vec4* getDepthLinearizeParams () const;
+ 
+ private:
+     float m_width;
+@@ -88,6 +94,7 @@ private:
+     glm::vec3 m_worldEye = glm::vec3 (0.0f);
+     glm::vec3 m_worldForward = glm::vec3 (0.0f, 0.0f, -1.0f);
+     float m_perspectiveFov = -1.0f;
++    glm::vec4 m_depthLinearize = glm::vec4 (0.0f, 1.0f, 1.0f, 0.0f);
+     glm::mat4 m_projection = {};
+     glm::mat4 m_lookat = {};
+     glm::mat4 m_view = {};
+diff --git a/src/core/WallpaperEngine/Render/Objects/Effects/CPass.cpp b/src/core/WallpaperEngine/Render/Objects/Effects/CPass.cpp
+index 9e9438c..be6ce38 100644
+--- a/src/core/WallpaperEngine/Render/Objects/Effects/CPass.cpp
++++ b/src/core/WallpaperEngine/Render/Objects/Effects/CPass.cpp
+@@ -1395,6 +1395,10 @@ void CPass::setupUniforms () {
+     this->addUniform ("g_TexelSizeHalf", scene.getTexelSizeHalf ());
+     // the screen itself, (w, h, w / h): WE's case 8 reads the field the two above divide by
+     this->addUniform ("g_Screen", scene.getScreen ());
++    // common_depth.h's linearisation of the scene camera's depth buffer (Camera::getDepthLinearizeParams); a scene
++    // has the one camera, so its perspective variant is the same. Guard: host_api_test volumetric_lights_glow
++    this->addUniform ("g_DepthLinearizeParams", scene.getCamera ().getDepthLinearizeParams ());
++    this->addUniform ("g_DepthLinearizeParamsPerspective", scene.getCamera ().getDepthLinearizeParams ());
+     // left and right are their own channels (WE uniforms 0x69-0x6e read the left then the right half of the
+     // 16/32/64-band buffers, GH 0x14010a0e0)
+     using Audio::PlaybackRecorder;
