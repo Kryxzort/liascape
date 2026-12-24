@@ -296,6 +296,11 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        loop's GL included: starting the lanes in the background answers ~61 ms sooner but brings the first frame no
        sooner (measured). The one option left: start the extra lanes once the first wallpaper shows, ~30 ms sooner,
        but that wallpaper's drawing stalls ~50 ms right after it appears. Decide whether that is worth it.
+66. [ ] (owner) A Bocchi the Rock scene is broken. The library has ten Workshop scenes of that name or series (two titled
+       just "Bocchi the Rock": 2906499523 and 3371313623); which one and what looks wrong isn't said. Check each in a
+       private headless player against what its package asks for (crash marks, `scene-check`, its first frames), find
+       the broken one or ones, fix the cause in the player or the LWE fork, and ask the owner which one they meant if
+       none fails.
 
 ## Ready-to-do backlog (owner, 2026-11-16: next after Queued; each gets a short brainstorm before it starts)
 - [ ] **Multi-monitor management** (per-monitor wallpapers, user-facing; none of it built): UI assignment, per-output
