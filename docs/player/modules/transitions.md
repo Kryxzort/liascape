@@ -136,7 +136,10 @@ snapshots for the dropout detector; `start_ms` may be ≤ one tick before `at_ms
 `adopt_output(new, like)`: the newest transition covering `like` takes `new` onto that output's side and carries it
 through every later phase. `drop_output`: a side left with no layer destroys its fx/snapshot and releases its A;
 the lead is re-picked if its side went; a transition left with no output commits at once (`commit_unseen`) and
-returns its B for the runtime to park or retire.
+returns its B for the runtime to park or retire. `settle_output`: an output that stays on screen while it leaves a
+transition it was the only output of (a regroup; the last output in use removed, its picture moving to another): a
+running one commits as a newer request would (B unpaused into its onset), one before its effect is cancelled (A
+stays) — never `commit_unseen`, which leaves B paused and silent.
 
 ## Tests
 

@@ -108,15 +108,17 @@ fresh timeout for its seek. Audio is silent (mpv stays paused).
   **Back in use:** it joins its peers' live transition, else shows the first peer's `cur:` — no new source; with no
   peer in its group, that group's program (or one on `out:<c>`) puts its current item back as a cut
   (`Programs::rejoin`, `reason: rejoin`), once a switch of its on its way settles (`Runtime::retry_rejoins`) and
-  while the output still shows what it showed then; meanwhile the program doesn't read that picture as another
-  client's switch.
+  while the output still shows what it showed then and waits for nothing (the wait for the group it left is dropped
+  as the rejoin is put off); meanwhile the program doesn't read that picture as another client's switch.
 - **Regrouped** (`set out:<c>.group`, `Runtime::regroup`): the same, from the picture it shows — a peer's source still
-  loading is waited for behind that picture (`pending_behind`), which goes once the new one shows.
+  loading is waited for behind that picture (`pending_behind`), which goes once the new one shows. A switch it was the
+  only output of ends there first (`Transitions::settle_output`): it keeps a picture that plays.
 - **Removed:** every transition drops the output (`drop_output`; one left with no output commits at once via
   `commit_unseen`), then whatever only that output showed or held is retired so no invisible audible source
   survives. With no output left the last current wallpaper is parked: ramped to −96, paused, still in `srcs:*`
   (`Graph::set_parked`) so global settings reach it. Removing the last output in use brings the first other one into
-  use; a source still loading for it is waited for behind the picture it had (`keep_one_in_use`).
+  use; a source still loading for it is waited for behind the picture it had (`keep_one_in_use`), and a switch only
+  the removed one had ends first as a newer request would end it (`Transitions::settle_output`).
 - **No output, `transition` arrives:** `Runtime::transition_parked` creates B paused and silent and replaces the
   parked wallpaper (reply `parked: true`), so a rotation keeps its place invisibly. An `align: end` request
   waits for an output unless the parked A `never_ends` (scene or still).

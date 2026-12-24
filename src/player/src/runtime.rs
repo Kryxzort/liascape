@@ -4248,6 +4248,12 @@ impl Runtime {
         }
         if acts.is_empty() {
             if aliases.iter().any(|a| self.programs.busy_on(a)) {
+                // the wait for the group it left (a restored source still loading) isn't this
+                // group's: dropped, so the program's item comes back once its switch settles —
+                // never the old group's picture, which the program would read as a takeover
+                for orphan in self.unpend(&BTreeSet::from([conn.to_string()])) {
+                    self.retire_unused(&orphan);
+                }
                 let shown = self.str_prop(&format!("lay:{conn}:main"), "content");
                 self.rejoin_due.insert(conn.to_string(), shown);
             }
@@ -4260,15 +4266,21 @@ impl Runtime {
     /// The rejoins a busy program put off ([`Runtime::rejoin_group`]): once the output still
     /// shows what it showed then (nothing, or the picture of the group it left) and waits for
     /// nothing, try again; one whose picture changed by then (the switch reached it) needs none.
-    /// Guard: `tests/program.rs::an_output_joining_a_busy_group_gets_its_program_item`.
+    /// Guards: `tests/program.rs::an_output_joining_a_busy_group_gets_its_program_item`,
+    /// `tests/api.rs::an_output_waiting_for_its_old_group_rejoins_a_busy_program`.
     fn retry_rejoins(&mut self) {
         for (conn, then) in std::mem::take(&mut self.rejoin_due) {
             let shown = self.str_prop(&format!("lay:{conn}:main"), "content");
-            if self.graph.kind_of(&format!("out:{conn}")) == Some(NodeKind::Output)
-                && self.in_use(&conn)
-                && shown == then
-                && self.pending_on(&conn).is_none()
+            if self.graph.kind_of(&format!("out:{conn}")) != Some(NodeKind::Output)
+                || !self.in_use(&conn)
+                || shown != then
             {
+                continue;
+            }
+            if self.pending_on(&conn).is_some() {
+                // still waiting for a picture: the rejoin waits with it
+                self.rejoin_due.insert(conn, then);
+            } else {
                 self.rejoin_group(&conn);
             }
         }
@@ -4405,6 +4417,21 @@ impl Runtime {
             None,
             json!({ "output": id, "group": group, "was": old }),
         );
+        // a switch it was the only output of ends here as a newer request would end it, never
+        // committed unseen (`Transitions::settle_output`): the output keeps showing its picture
+        if self
+            .tr
+            .status()
+            .iter()
+            .any(|s| s.outputs.len() == 1 && s.outputs[0] == id)
+        {
+            let now = self.now();
+            let _ = self
+                .tr
+                .settle_output(&id, &mut self.graph, &mut self.anim, now);
+            self.stash_tr_events();
+            self.refresh_srcs();
+        }
         let cur_before = self
             .graph
             .resolve(&format!("cur:{conn}"))
@@ -4582,6 +4609,23 @@ impl Runtime {
             self.out_props.remove(name);
         } else {
             self.out_props.insert(name.to_string(), props);
+        }
+        // The last output in use going while others stay out of use: one of them comes into use
+        // and shows what this one showed (`keep_one_in_use`), so a switch only this output had
+        // ends as a newer request would end it, never committed unseen with B paused and silent
+        // (`Transitions::settle_output`).
+        let outs = self.graph.ids_of(NodeKind::Output);
+        if outs.iter().any(|o| *o != id)
+            && !outs
+                .iter()
+                .any(|o| *o != id && self.bool_prop(o, "enabled"))
+        {
+            let now = self.now();
+            let _ = self
+                .tr
+                .settle_output(&id, &mut self.graph, &mut self.anim, now);
+            self.stash_tr_events();
+            self.refresh_srcs();
         }
         // What only this output may have shown or held.
         let mut candidates: BTreeSet<String> = self.shown_by(&layer);

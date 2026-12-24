@@ -453,8 +453,9 @@ struct Prog {
     has_scene: bool,
     empty_logged: bool,
     parked: bool,
-    /// A broken current item seen while the program was frozen: it moves on once unfrozen.
-    broke_held: Option<Reason>,
+    /// A broken current item seen while the program was frozen, with that item's source: it
+    /// moves on once unfrozen, if that source is still current.
+    broke_held: Option<(Reason, Option<String>)>,
     /// The play order changed by itself (a cycle's reshuffle): `program.json` is due.
     def_changed: bool,
     /// The key whose playlist plays now (set by a play; its resume point is put when the
@@ -1115,11 +1116,22 @@ impl Prog {
 
         // 5. a broken current item moves on at once — once its set shows it again while frozen
         // (an empty set, a parked hold): a switch then would go onto no output and fail
-        let broke = broke.or_else(|| if frozen { None } else { self.broke_held.take() });
+        // a held break is its source's: another item committed meanwhile (a switch while parked)
+        // drops it
+        let broke = broke.or_else(|| {
+            if frozen {
+                None
+            } else {
+                self.broke_held
+                    .take()
+                    .filter(|(_, src)| *src == self.cur_src)
+                    .map(|(r, _)| r)
+            }
+        });
         if let Some(reason) = broke
             && frozen
         {
-            self.broke_held = Some(reason);
+            self.broke_held = Some((reason, self.cur_src.clone()));
             self.set_observed(id, g);
             return acts;
         }

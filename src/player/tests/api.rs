@@ -2867,6 +2867,282 @@ fn the_output_brought_into_use_waits_for_a_loading_source() {
     });
 }
 
+/// An output still waiting for the group it left (a restored source loading) moved into a group
+/// whose program has a switch on its way: the old wait is dropped and the program's item comes
+/// back once its switch settles — never the old group's picture.
+#[test]
+fn an_output_waiting_for_its_old_group_rejoins_a_busy_program() {
+    let spec = SyntheticSpec {
+        load_ms: 8000,
+        ..synth(Pattern::FrameIndex)
+    };
+    let Some((srv, _dir, id)) = restore_scene("api-rejoin-waiting", spec, json!({}), &[], |_| {})
+    else {
+        return;
+    };
+    let mut c = srv.client();
+    let items: Vec<Value> = (0..2u8)
+        .map(|i| json!({"path": s(&common::solid_png(&format!("api-rw{i}"), [40 * i, 200, 60]))}))
+        .collect();
+    let s1_path = |c: &mut Client| -> String {
+        let st = c.ok("state", json!({}));
+        st["programs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == "prog:s1")
+            .and_then(|p| p["path"].as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+    let path_on = |c: &mut Client, o: &str| -> String {
+        let cv = content(c, o);
+        if cv.is_empty() {
+            return cv;
+        }
+        get(c, &format!("{cv}.path"))["result"]["value"]
+            .as_str()
+            .unwrap_or("")
+            .to_string()
+    };
+    c.ok("set", json!({"path": "out:VIRTUAL-2.group", "value": "s1"}));
+    c.ok(
+        "create",
+        json!({"kind": "program", "id": "prog:s1", "props": {
+            "items": items, "seed": 1, "outputs": "outs:s1", "mode": "timer", "interval_ms": 60_000,
+            "transition": {"enabled": true, "effects": ["fade"], "duration_ms": 800, "method": "full-live"}}}),
+    );
+    c.ok("program.play", json!({"id": "prog:s1"}));
+    wait_for(Duration::from_secs(5), "prog:s1 plays on VIRTUAL-2", || {
+        let p = s1_path(&mut c);
+        (!p.is_empty() && path_on(&mut c, "VIRTUAL-2") == p).then_some(())
+    });
+    c.ok("program.next", json!({"id": "prog:s1"}));
+    c.ok("headless.remove_output", json!({"name": "VIRTUAL-2"}));
+    c.ok("set", json!({"path": "out:VIRTUAL-1.group", "value": "s1"}));
+    let st = c.ok("state", json!({}));
+    let shows_s1 = wait_for(
+        Duration::from_secs(12),
+        "VIRTUAL-1 shows prog:s1's item",
+        || {
+            let (p, on) = (s1_path(&mut c), path_on(&mut c, "VIRTUAL-1"));
+            assert_ne!(
+                content(&mut c, "VIRTUAL-1"),
+                id,
+                "VIRTUAL-1 shows the group it left (moved at {st})"
+            );
+            (!p.is_empty() && on == p).then_some(on)
+        },
+    );
+    // past the restored source's load: still prog:s1's
+    std::thread::sleep(Duration::from_millis(9000u64.saturating_sub(2000)));
+    assert_eq!(
+        path_on(&mut c, "VIRTUAL-1"),
+        shows_s1,
+        "{}",
+        c.ok("state", json!({}))
+    );
+}
+
+/// A `frozen` effect running on VIRTUAL-1 alone, from A to B (both 10 s clips) → B's id.
+fn frozen_on_virtual_1(c: &mut Client) -> String {
+    c.ok("subscribe", json!({"topics": ["transition."]}));
+    let a_clip = ensure_clip("tr_red_10s", RED_10S);
+    let b_clip = ensure_clip("tr_blue_10s", BLUE_10S);
+    let a = c.ok(
+        "create",
+        json!({"kind": "source", "props": {"path": s(&a_clip), "loop": true}}),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    show_all(c, &a);
+    for _ in 0..5 {
+        c.step(16);
+    }
+    let r = c.ok(
+        "transition",
+        json!({"outputs": "out:VIRTUAL-1", "to": {"path": s(&b_clip), "loop": true},
+               "effect_id": "fade", "duration_ms": 3000, "method": "frozen", "align": "now"}),
+    );
+    let corr = r["corr"].as_str().unwrap().to_string();
+    let b = r["to"].as_str().unwrap().to_string();
+    c.step_until_event(16, 60, "transition.started", &corr);
+    for _ in 0..5 {
+        c.step(16);
+    }
+    assert_eq!(
+        get(c, &format!("{b}.paused"))["result"]["value"],
+        json!(true),
+        "frozen"
+    );
+    b
+}
+
+/// `output` shows B, playing, and B's gains come up to unity.
+fn plays_audibly(c: &mut Client, output: &str, b: &str) {
+    for _ in 0..40 {
+        c.step(16);
+    }
+    assert_eq!(content(c, output), b, "B shows on {output}");
+    assert_eq!(
+        get(c, &format!("{b}.paused"))["result"]["value"],
+        json!(false),
+        "B plays"
+    );
+    let mut t = 0;
+    loop {
+        let x = get(c, &format!("{b}.gain.xfade"))["result"]["value"].as_f64();
+        let k = get(c, &format!("{b}.gain.anticlick"))["result"]["value"].as_f64();
+        if x == Some(0.0) && k == Some(0.0) {
+            break;
+        }
+        assert!(
+            t < 3000,
+            "B still silent {t} ms after: xfade {x:?}, anticlick {k:?}"
+        );
+        c.step(16);
+        t += 16;
+    }
+}
+
+/// A `frozen` effect running on a group's only output, and that output moved to a group with no
+/// peer and no program: the switch ends there as a newer request would end it — B shows,
+/// playing and audible — never committed unseen with B paused and silent on a screen that still
+/// shows it.
+#[test]
+fn a_lone_output_leaving_its_group_mid_freeze_plays_its_b() {
+    let Some(srv) = Serve::start() else { return };
+    let mut c = srv.client();
+    let b = frozen_on_virtual_1(&mut c);
+    c.ok(
+        "set",
+        json!({"path": "out:VIRTUAL-1.group", "value": "lone"}),
+    );
+    plays_audibly(&mut c, "VIRTUAL-1", &b);
+}
+
+/// The last output in use removed mid-`frozen` effect while another stays out of use: that one
+/// comes into use showing B, playing and audible — never B committed unseen, paused and silent.
+#[test]
+fn removing_the_last_output_in_use_mid_freeze_plays_its_b() {
+    let Some(srv) = Serve::start() else { return };
+    let mut c = srv.client();
+    c.ok(
+        "set",
+        json!({"path": "out:VIRTUAL-2.enabled", "value": false}),
+    );
+    let b = frozen_on_virtual_1(&mut c);
+    c.ok("headless.remove_output", json!({"name": "VIRTUAL-1"}));
+    assert_eq!(
+        get(&mut c, "out:VIRTUAL-2.enabled")["result"]["value"],
+        true
+    );
+    plays_audibly(&mut c, "VIRTUAL-2", &b);
+}
+
+/// A switch still before its effect (waiting for A's end) on a group's only output, and that
+/// output moved to a group with no peer and no program: the switch is cancelled there and A
+/// stays on screen, playing — never released while the output still shows it.
+#[test]
+fn a_lone_output_leaving_its_group_before_the_effect_keeps_a() {
+    let Some(srv) = Serve::start() else { return };
+    let mut c = srv.client();
+    let a_clip = ensure_clip("tr_red_10s", RED_10S);
+    let b_clip = ensure_clip("tr_blue_10s", BLUE_10S);
+    let a = c.ok(
+        "create",
+        json!({"kind": "source", "props": {"path": s(&a_clip), "loop": true}}),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    c.ok(
+        "set",
+        json!({"path": "lay:VIRTUAL-1:main.content", "value": a}),
+    );
+    for _ in 0..3 {
+        c.step(16);
+    }
+    let r = c.ok(
+        "transition",
+        json!({"outputs": "out:VIRTUAL-1", "to": {"path": s(&b_clip), "loop": true},
+               "effect_id": "fade", "duration_ms": 500, "method": "full-live", "align": "end"}),
+    );
+    let b = r["to"].as_str().unwrap().to_string();
+    for _ in 0..5 {
+        c.step(16);
+    }
+    let st = c.ok("state", json!({}));
+    assert_eq!(st["transitions"][0]["phase"], "waiting_start", "{st}");
+    c.ok(
+        "set",
+        json!({"path": "out:VIRTUAL-1.group", "value": "lone"}),
+    );
+    for _ in 0..60 {
+        c.step(16);
+    }
+    let st = c.ok("state", json!({}));
+    assert_eq!(content(&mut c, "VIRTUAL-1"), a, "A stays: {st}");
+    assert!(exists(&mut c, &a), "A is still a source: {st}");
+    assert_eq!(
+        get(&mut c, &format!("{a}.paused"))["result"]["value"],
+        json!(false),
+        "A plays"
+    );
+    assert!(!exists(&mut c, &b), "the cancelled B goes: {st}");
+}
+
+/// The last output in use removed while a switch on it still waits for A's end, another output
+/// out of use: that one comes into use showing A, playing — never A ramped out and the unloaded
+/// B moved over paused and silent.
+#[test]
+fn removing_the_last_output_in_use_before_the_effect_keeps_a() {
+    let Some(srv) = Serve::start() else { return };
+    let mut c = srv.client();
+    c.ok(
+        "set",
+        json!({"path": "out:VIRTUAL-2.enabled", "value": false}),
+    );
+    let a_clip = ensure_clip("tr_red_10s", RED_10S);
+    let b_clip = ensure_clip("tr_blue_10s", BLUE_10S);
+    let a = c.ok(
+        "create",
+        json!({"kind": "source", "props": {"path": s(&a_clip), "loop": true}}),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    c.ok(
+        "set",
+        json!({"path": "lay:VIRTUAL-1:main.content", "value": a}),
+    );
+    for _ in 0..3 {
+        c.step(16);
+    }
+    let r = c.ok(
+        "transition",
+        json!({"outputs": "out:VIRTUAL-1", "to": {"path": s(&b_clip), "loop": true},
+               "effect_id": "fade", "duration_ms": 500, "method": "full-live", "align": "end"}),
+    );
+    let b = r["to"].as_str().unwrap().to_string();
+    for _ in 0..5 {
+        c.step(16);
+    }
+    c.ok("headless.remove_output", json!({"name": "VIRTUAL-1"}));
+    for _ in 0..60 {
+        c.step(16);
+    }
+    let st = c.ok("state", json!({}));
+    assert_eq!(content(&mut c, "VIRTUAL-2"), a, "A moves over: {st}");
+    assert_eq!(
+        get(&mut c, &format!("{a}.paused"))["result"]["value"],
+        json!(false),
+        "A plays"
+    );
+    assert!(!exists(&mut c, &b), "the cancelled B goes: {st}");
+}
+
 /// What only a disabled output showed is ramped out and destroyed, never cut audible.
 #[test]
 fn disabling_an_output_retires_what_only_it_showed() {

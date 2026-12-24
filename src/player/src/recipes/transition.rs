@@ -1100,6 +1100,42 @@ impl Transitions {
         Some(corr)
     }
 
+    /// Output `output` leaves every transition it was the only output of while what it shows stays
+    /// on screen (it moved to another group, or it goes and another output comes into use to show
+    /// what it showed): each ends there as a newer request would end it — a running one commits (B current, unpaused into
+    /// its onset), one still before its effect is cancelled (A stays, restored) — never committed
+    /// unseen, which leaves B paused and silent on a screen that still shows it. → the committed
+    /// `(corr, B)`. Guards: `tests/api.rs::a_lone_output_leaving_its_group_mid_freeze_plays_its_b`,
+    /// `a_lone_output_leaving_its_group_before_the_effect_keeps_a`,
+    /// `removing_the_last_output_in_use_mid_freeze_plays_its_b`.
+    pub fn settle_output(
+        &mut self,
+        output: &str,
+        g: &mut Graph,
+        anim: &mut Animator,
+        now: Duration,
+    ) -> Vec<(CorrId, String)> {
+        let mut committed = Vec::new();
+        let mut i = 0;
+        while i < self.active.len() {
+            let t = &self.active[i];
+            let lone = t.outputs.len() == 1 && t.outputs[0] == output;
+            if lone && t.phase.pre_running() {
+                let mut tr = self.active.remove(i);
+                self.abort(&mut tr, g, anim, now, Outcome::Cancelled);
+            } else if lone && t.phase == Phase::Running {
+                let mut tr = self.active.remove(i);
+                self.commit(&mut tr, g, anim, now);
+                committed.push((tr.corr.clone(), tr.b.clone()));
+                self.active.insert(i, tr);
+                i += 1;
+            } else {
+                i += 1;
+            }
+        }
+        committed
+    }
+
     /// Output `output` is gone (its main layer already destroyed with it). Every live
     /// transition on it forgets it; a side left with no layer drops its effect/snapshot and
     /// releases its A (restored if shown elsewhere, else ramped out and destroyed); a
