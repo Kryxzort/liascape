@@ -4424,10 +4424,11 @@ static std::vector<std::string> b7_layer (const std::string& dir, const std::str
 }
 
 // an effect `name` of one pass drawing `body` over g_Texture0 (the layer so far) at v_TexCoord
-static std::vector<std::string> b7_effect (const std::string& dir, const std::string& name, const std::string& body) {
+static std::vector<std::string> b7_effect (const std::string& dir, const std::string& name, const std::string& body,
+                                           const std::string& uniforms = "") {
     mkdir ((dir + "/effects").c_str (), 0755);
     mkdir ((dir + "/effects/" + name).c_str (), 0755);
-    auto files = b7_layer (dir, name, body, "", true, "uniform sampler2D g_Texture0;\n");
+    auto files = b7_layer (dir, name, body, "", true, "uniform sampler2D g_Texture0;\n" + uniforms);
     unlink ((dir + "/models/" + name + ".json").c_str ());
     files.pop_back ();
     write_file (dir + "/effects/" + name + "/effect.json",
@@ -4784,6 +4785,48 @@ static bool script_effect_and_property_changes () {
             after[2]);
     CHECK (before[0] > 250 && before[1] < 5, "not the red base at first (%d %d %d)", before[0], before[1], before[2]);
     CHECK (after[0] > 250 && after[1] > 250, "the script didn't show the effect (%d %d %d)", after[0], after[1], after[2]);
+    return true;
+}
+
+// an effect's own constant on g_UserAlpha is what its pass reads, not the layer's alpha: WE's stock opacity effect
+// declares `uniform float g_UserAlpha; // {"material":"alpha"}` and multiplies its texel's alpha by it, where the base
+// image shaders declare the same uniform as the layer's "Alpha". 2325974975's "Hide" shows a `hide` opacity effect
+// at alpha 0.01 on its Time / Date buttons and its click-to-continue arrow, and they stayed in view. White squares
+// on the 0 0 0.5 clear through such an effect (the test's own shader, as WE's), red = alpha × 255: opacity 0.25 → 64
+// (unpatched 255: the layer's alpha 1); layer alpha 0.5 under opacity 1 → 128 (unpatched 64: the layer's alpha
+// twice); opacity 0.01 shown by a script → 3 (unpatched 255); layer alpha 0.5 without effects → 128
+static bool effect_constant_beats_layer_alpha () {
+    if (!script_tests_can_run ()) {
+        return true;
+    }
+    const auto opacity = [] (int id, const std::string& alpha, bool visible) {
+        return "\"effects\":[{\"id\":" + std::to_string (id) + ",\"name\":\"o\",\"file\":\"effects/op/effect.json\",\"visible\":"
+             + (visible ? "true" : "false") + ",\"passes\":[{\"constantshadervalues\":{\"alpha\":" + alpha + "}}]}]";
+    };
+    const std::string dir = script_scene (
+        white_square (1, "\"origin\":\"8 16 0\"," + opacity (11, "0.25", true))
+        + "," + white_square (2, "\"origin\":\"24 16 0\",\"alpha\":0.5," + opacity (12, "1.0", true))
+        + "," + white_square (3, "\"origin\":\"40 16 0\","
+                                     + scripted ("visible", "true",
+                                                 "export function update(value) {\n"
+                                                 "  thisLayer.getEffect('o').visible = true;\n  return value;\n}")
+                                     + "," + opacity (13, "0.01", false))
+        + "," + white_square (4, "\"origin\":\"56 16 0\",\"alpha\":0.5"));
+    ScriptRig rig;
+    rig.extra = b7_effect (dir, "op", "vec4 c = texSample2D(g_Texture0, v_TexCoord);\n\tc.a *= g_UserAlpha;\n\tgl_FragColor = c;",
+                           "uniform float g_UserAlpha; // {\"material\":\"alpha\",\"default\":1.0}\n");
+    CHECK (rig.open (dir), "load/build of %s failed", dir.c_str ());
+    for (int i = 0; i < 4; i++) {
+        rig.step ();
+    }
+    const int a1 = red_at (rig, 8), a2 = red_at (rig, 24), a3 = red_at (rig, 40), a4 = red_at (rig, 56);
+    printf ("    opacity 0.25: r=%d; alpha 0.5 under opacity 1: r=%d; opacity 0.01 shown by a script: r=%d; alpha 0.5: "
+            "r=%d\n",
+            a1, a2, a3, a4);
+    CHECK (near (a1, 0.25 * 255), "the opacity effect's 0.25 didn't reach its pass (r=%d)", a1);
+    CHECK (near (a2, 0.5 * 255), "the layer's alpha 0.5 isn't applied once under an opacity of 1 (r=%d)", a2);
+    CHECK (near (a3, 0.01 * 255), "the script-shown opacity 0.01 didn't hide the square (r=%d)", a3);
+    CHECK (near (a4, 0.5 * 255), "the layer's alpha 0.5 without effects changed (r=%d)", a4);
     return true;
 }
 
@@ -10089,6 +10132,7 @@ int main (int argc, char** argv) {
     run ("blend_mode_layer_takes_its_colour_once", blend_mode_layer_takes_its_colour_once);
     run ("layer_api_reaches_layers", layer_api_reaches_layers);
     run ("script_effect_and_property_changes", script_effect_and_property_changes);
+    run ("effect_constant_beats_layer_alpha", effect_constant_beats_layer_alpha);
     run ("text_script_is_a_real_layer", text_script_is_a_real_layer);
     run ("text_script_imports_modules", text_script_imports_modules);
     run ("text_follows_its_parent_and_turns", text_follows_its_parent_and_turns);

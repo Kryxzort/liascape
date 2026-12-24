@@ -1127,6 +1127,11 @@ partly S4, S16, S26, S37 (below). S8 was done in B1.
 - **Headless pointer** (a private `serve --headless`, 1920×1080, `ctl headless.pointer`, `ctl capture`),
   2325974975: hovering "Mute" lights it (0.24 % of the frame); a click on "Hide" hides the text box and buttons
   (8.3 %), a click over the restored trigger brings them back (0.29 % from the start, the window animation).
+  Rechecked with text layers hit-tested (0048): every button does what its script says (a screen click types on or
+  completes the line, Time / Date say the time / date and lock both, Bloom turns the scene's bloom on, Mute toggles
+  its look, Hide / the trigger hide and restore the UI). Time / Date and the arrow stayed in view under Hide: their
+  `hide` effect is WE's opacity at 0.01, whose `g_UserAlpha // {"material":"alpha"}` every pass bound to the layer's
+  alpha. Patch 0166: an effect's pass keeps that constant (host_api_test `effect_constant_beats_layer_alpha`).
 - **Corpus** (`scene_corpus.sh --results /tmp/sc-b10`, 96 scenes, a release player and worker on the B10 core): ok
   92, static 0, blank 0, load_failed 3 (the same 3), renderer_failed 0, crashed 0, broken 0, timeout 1. The timeout
   is 2883756643, which was a timeout in the B1 report too; run alone (`--only 2883756643`) it is ok, ready in

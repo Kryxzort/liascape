@@ -1,0 +1,139 @@
+From 6eea922fbbec3733f57a43825c7e89fda9b66626 Mon Sep 17 00:00:00 2001
+From: Kryxzort <101042137+Kryxzort@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 15:41:48 +0530
+Subject: [PATCH 166/166] render: an effect's own alpha constant is what its
+ pass reads, not the layer's alpha
+
+Every pass bound g_Brightness, g_UserAlpha, g_Alpha, g_Color and g_Color4 to the layer's live values
+after its material constants, so an effect whose shader declares one of them as a material constant
+of its own lost it. WE's stock opacity effect is `uniform float g_UserAlpha; // {"material":"alpha"}`:
+its slider did nothing, and under it the layer's alpha was applied twice (alpha squared at an opacity
+of 1). 2325974975's "Hide" button shows a `hide` opacity effect at alpha 0.01 on its Time / Date
+buttons and its click-to-continue arrow; they stayed in view.
+
+An effect's pass (CImage now says so when it builds one) keeps such a constant; the layer's own
+material, a model's and a particle's passes, and uniforms an effect's shader declares without a
+material key, still take the layer's values. Inferred: the effect's slider would do nothing otherwise.
+
+Test (liascape's patches/lwe/tests/host_api_test.cpp effect_constant_beats_layer_alpha): white
+squares through an effect shaped like WE's opacity, on the 0 0 0.5 clear, red = alpha x 255: opacity
+0.25 -> 64, layer alpha 0.5 under opacity 1 -> 127, opacity 0.01 shown by a script -> 2, layer alpha
+0.5 without effects -> 127. Red on e9c7b39: 255, 63, 255, 127.
+
+Origin: ours
+Why: liascape docs/TODO.md (scene compatibility: 2325974975's buttons)
+Status: candidate-for-upstream
+Co-Authored-By: Claude Opus 5.5, effort high <noreply@anthropic.com>
+---
+ .../WallpaperEngine/Render/Objects/CImage.cpp |  2 +-
+ .../Render/Objects/Effects/CPass.cpp          | 33 +++++++++++++++----
+ .../Render/Objects/Effects/CPass.h            |  7 +++-
+ 3 files changed, 33 insertions(+), 9 deletions(-)
+
+diff --git a/src/core/WallpaperEngine/Render/Objects/CImage.cpp b/src/core/WallpaperEngine/Render/Objects/CImage.cpp
+index bfb8521..8d75c30 100644
+--- a/src/core/WallpaperEngine/Render/Objects/CImage.cpp
++++ b/src/core/WallpaperEngine/Render/Objects/CImage.cpp
+@@ -1214,7 +1214,7 @@ void CImage::setup () {
+ 			    : std::optional<std::reference_wrapper<std::string>> (std::nullopt);
+ 
+ 			this->m_passes.push_back (
+-			    new CPass (*this, fboProvider, *pass, override, (*curEffect)->binds, target)
++			    new CPass (*this, fboProvider, *pass, override, (*curEffect)->binds, target, true)
+ 			);
+ 			if (simulation.contains (curEffect->get ())) {
+ 			    simulationPasses.push_back (this->m_passes.back ());
+diff --git a/src/core/WallpaperEngine/Render/Objects/Effects/CPass.cpp b/src/core/WallpaperEngine/Render/Objects/Effects/CPass.cpp
+index 5b823dd..ccbdd55 100644
+--- a/src/core/WallpaperEngine/Render/Objects/Effects/CPass.cpp
++++ b/src/core/WallpaperEngine/Render/Objects/Effects/CPass.cpp
+@@ -55,12 +55,12 @@ CPass::CPass (
+     CRenderable& renderable, std::shared_ptr<const FBOProvider> fboProvider, const MaterialPass& pass,
+     std::optional<std::reference_wrapper<const ImageEffectPassOverride>> override,
+     std::optional<std::reference_wrapper<const TextureMap>> binds,
+-    std::optional<std::reference_wrapper<std::string>> target
++    std::optional<std::reference_wrapper<std::string>> target, bool effectPass
+ ) :
+     Helpers::ContextAware (renderable), m_renderable (renderable), m_fboProvider (std::move (fboProvider)),
+     m_pass (pass), m_binds (binds.has_value () ? binds.value ().get () : DEFAULT_BINDS),
+     m_override (override.has_value () ? override.value ().get () : DEFAULT_OVERRIDE), m_target (target),
+-    m_blendingmode (pass.blending), m_vao (GL_NONE) {
++    m_effectPass (effectPass), m_blendingmode (pass.blending), m_vao (GL_NONE) {
+     this->setupShaders ();
+     glGenVertexArrays (1, &m_vao);
+ 
+@@ -1367,11 +1367,11 @@ void CPass::setupUniforms () {
+     // the object's brightness, alpha and colour, bound to the live values: WE uploads them on every draw, so
+     // keyframe animations, user properties and scripts reach the shader (taking the references' addresses —
+     // passing the `const T&` itself picked the by-value overloads, which froze them at setup)
+-    this->addUniform ("g_Brightness", &renderable.getBrightness ());
+-    this->addUniform ("g_UserAlpha", &renderable.getUserAlpha ());
+-    this->addUniform ("g_Alpha", &renderable.getAlpha ());
+-    this->addUniform ("g_Color", &renderable.getColor ());
+-    this->addUniform ("g_Color4", &renderable.getColor4 ());
++    this->addObjectUniform ("g_Brightness", &renderable.getBrightness ());
++    this->addObjectUniform ("g_UserAlpha", &renderable.getUserAlpha ());
++    this->addObjectUniform ("g_Alpha", &renderable.getAlpha ());
++    this->addObjectUniform ("g_Color", &renderable.getColor ());
++    this->addObjectUniform ("g_Color4", &renderable.getColor4 ());
+     if (!this->m_uniforms.contains ("g_CompositeColor")) {
+ 	this->addUniform ("g_CompositeColor", &renderable.getCompositeColor ());
+     }
+@@ -1519,6 +1519,25 @@ GLenum glTypeOf (const ShaderVariable* variable) {
+ }
+ } // namespace
+ 
++template <typename T> void CPass::addObjectUniform (const std::string& name, const T* value) {
++    // an effect's pass keeps a material constant its shader declares on an object uniform: WE's stock opacity effect
++    // is `uniform float g_UserAlpha; // {"material":"alpha"}`, its slider multiplying the texel's alpha, where the
++    // base image shaders declare the same uniform as the layer's "Alpha" (genericimage2). Bound to the layer's alpha
++    // here, the effect did nothing (2325974975's "Hide" shows a `hide` opacity effect at 0.01 on its Time / Date
++    // buttons and its arrow, and they stayed in view) and took the layer's alpha a second time (alpha² under an
++    // opacity of 1). Inferred: the effect's slider would do nothing otherwise
++    if (this->m_effectPass) {
++	for (const auto* unit : { &this->m_shader->getVertex (), &this->m_shader->getFragment () }) {
++	    for (const auto* parameter : unit->getParameters ()) {
++		if (parameter->getName () == name && !parameter->getIdentifierName ().empty ()) {
++		    return;
++		}
++	    }
++	}
++    }
++    this->addUniform (name, value);
++}
++
+ void CPass::setupShaderVariables () {
+     // the types the linked program gives its uniforms. A shader's parameters are read from its source with every #if
+     // branch: the vertex and fragment shaders may declare one material constant with different types in opposite
+diff --git a/src/core/WallpaperEngine/Render/Objects/Effects/CPass.h b/src/core/WallpaperEngine/Render/Objects/Effects/CPass.h
+index 9d65e4f..a9cc2da 100644
+--- a/src/core/WallpaperEngine/Render/Objects/Effects/CPass.h
++++ b/src/core/WallpaperEngine/Render/Objects/Effects/CPass.h
+@@ -31,7 +31,7 @@ public:
+ 	CRenderable& renderable, std::shared_ptr<const FBOProvider> fboProvider, const MaterialPass& pass,
+ 	std::optional<std::reference_wrapper<const ImageEffectPassOverride>> override,
+ 	std::optional<std::reference_wrapper<const TextureMap>> binds,
+-	std::optional<std::reference_wrapper<std::string>> target
++	std::optional<std::reference_wrapper<std::string>> target, bool effectPass = false
+     );
+     ~CPass ();
+ 
+@@ -172,6 +172,9 @@ private:
+     void rebuildProgram ();
+     void setupShaderVariables ();
+     void setupUniforms ();
++    /** The object uniform `name` (g_UserAlpha, …) bound to the layer's live value, unless this is an effect's pass
++     *  whose shader declares it as a material constant of its own */
++    template <typename T> void addObjectUniform (const std::string& name, const T* value);
+     void setupTextureUniforms ();
+     void setupAttributes ();
+     void addAttribute (const std::string& name, GLint type, GLint elements, const GLuint* value);
+@@ -235,6 +238,8 @@ private:
+     const TextureMap& m_binds;
+     const ImageEffectPassOverride& m_override;
+     std::optional<std::reference_wrapper<std::string>> m_target;
++    /** A pass of one of the layer's effects (not its own material, a model's or a particle's) */
++    bool m_effectPass = false;
+     std::map<int, std::shared_ptr<const CFBO>> m_fbos = {};
+     std::map<std::string, int> m_combos = {};
+     std::vector<AttribEntry*> m_attribs = {};

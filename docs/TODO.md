@@ -548,9 +548,8 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       - Upstream PRs to import as labelled patches: #631 (binary parser hardening), #694 (PulseAudio capture-stream leak).
       - Single scenes: 3042492564's clock shows a faint dark rim where its `shine` rays raise the alpha (WE's
         `BlendGlow` keeps it light); 3243449890's compose layer 16613, named in `dependencies`, needs WE's flag 0x1010
-        (no WE reference yet); a flag-0x100 image layer gets no last draw; 2325974975's buttons now that hit tests
-        reach text layers; random particles / shafts / text (3490034653, 3478602089, 2561227934, 3363252053, 2511663284,
-        2951169110); 2890767643's `createLayer ({alpha, color, size})` (no image): the layer it returns reads an
+        (no WE reference yet); a flag-0x100 image layer gets no last draw; random particles / shafts / text
+        (3490034653, 3478602089, 2561227934, 3363252053, 2511663284, 2951169110); 2890767643's `createLayer ({alpha, color, size})` (no image): the layer it returns reads an
         undefined vector (likely `size`), so the progress bar's script stops (what does WE build for it?). The scene
         health report's other degraded scenes (`docs/player/reports/scene-health.md`) are the scripts' own errors,
         which WE's V8 throws too: a script bound to `visible` writing `.x` (3219908811, 3243449890), `event` /
