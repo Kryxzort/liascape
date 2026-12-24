@@ -34,7 +34,12 @@ public static class SwitcherOps
     {
         var s = SettingsService.Load();
         var hidden = HiddenItems.Load().Library;
-        var cur = LiascapePlayerMedia.CurrentPathOrLast();
+        // One read of the player for the whole list: what plays and the rotation's order come from the same snapshot, so a
+        // step between two reads can't mark another item playing than the one the list opens on. The program's own path
+        // is what its order is about; with no rotation, the shown one. Guard: scripts/test-switcher.sh § list "a rotation that steps"
+        var po = LiascapePlayerProgram.CurrentPlayOrder();
+        AfterPlayerRead();
+        var cur = po?.Path ?? LiascapePlayerMedia.CurrentPathOrLast();
         var recent = RecentWallpapers.Load();
         // what plays now heads "recent" even when no backend noted it (the player's own rotation with the app closed)
         if (cur != null) { recent.Remove(cur); recent.Insert(0, cur); }
@@ -77,7 +82,7 @@ public static class SwitcherOps
         {
             mode = bar!.Settings.Order == PlaylistOrder.Shuffle ? "shuffle" : "sequential";
             var inBar = barPaths.ToHashSet();
-            if (LiascapePlayerProgram.CurrentPlayOrder() is { } po && inBar.Contains(po.Path))
+            if (po != null && inBar.Contains(po.Path))
             {
                 // the rotation's own order: what played to the left (the latest nearest), what the nexts play to the right
                 var right = po.Upcoming.Where(inBar.Contains).Distinct().Where(p => p != po.Path).ToList();
@@ -192,6 +197,18 @@ public static class SwitcherOps
         if (at >= 0 && LiascapePlayerProgram.IsActive)
             return AppOps.PlayFrom(bar!.VideoPaths, at, bar.Settings) is { Length: > 0 } why ? why : null;
         return AppOps.ApplyOne(path);
+    }
+
+    // Test seam: a shell command (LIASCAPE_TEST_SWITCHER_AFTER_READ) run once, right after the list's read of the player, to
+    // step the rotation at the one moment another read would see another item. Never set outside a test.
+    // Guard: scripts/test-switcher.sh § pick "a rotation that steps while the list is made"
+    private static int _seamRan;
+    private static void AfterPlayerRead()
+    {
+        if (Environment.GetEnvironmentVariable("LIASCAPE_TEST_SWITCHER_AFTER_READ") is not { Length: > 0 } cmd
+            || System.Threading.Interlocked.Exchange(ref _seamRan, 1) == 1) return;
+        using var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("sh") { ArgumentList = { "-c", cmd }, UseShellExecute = false });
+        p?.WaitForExit(20000);
     }
 
     // What a pick could play at all: never a preset without its base or an unfinished download (Apply refuses those), never

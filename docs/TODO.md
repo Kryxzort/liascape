@@ -28,10 +28,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
          card takes a click (`layout.rs`); stills are prefetched for a row past the visible ones; the six-titles-a-frame
          budget misses re-rasterized titles and spins when fonts fail (`app/grid.rs`); switching playlists drops the
          selected card when both hold it (`model.rs`); a still arriving after `make_current` fails is still uploaded.
-       - Switcher backend: a saved playlist whose selected card is unplayable (others playable) is saved before
-         `PlayFrom` refuses it, so a running rotation's history resets (`AppOps.PlayNamedPlaylist`); the list and its
-         current item come from two playback reads, so a rotation step between them marks the wrong one playing
-         (`SwitcherOps`). `scripts/test-switcher.sh`'s fast-scroll open walks the old five-item bar, not the 40 fixtures.
        - Test homes in RAM (`scripts/test-tmp.sh`): a folder kept by `LIASCAPE_KEEP_TMP` stays registered after a
          SIGKILL and the next run reaps it; the over-cap guard's TERM waits on a run's foreground child;
          `scripts/test-dev-native.sh` puts a release build tree under RAM scratch. Name `Guard: backend-stop late` in
@@ -342,7 +338,8 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       Japanese or Chinese title can't be typed: add `zwp_text_input_v3` (the compositor's IME) to it.
 - [ ] `scripts/test-switcher.sh` § pick fails "the library isn't under /tmp: the relative path proves nothing" on every
       run: its temp root is in `/dev/shm` now (`scripts/test-tmp.sh`), so the check that a relative path sent to
-      `/switcher/pick` is refused never runs. Name a real wallpaper relative to the folder `serve` runs in instead.
+      `/switcher/pick` is refused never runs. Name a real wallpaper relative to the folder `serve` runs in instead (run
+      `serve` from `/` and strip the leading `/`).
 - [ ] The Library's scroll still misses frames on a slower PC: a fast wheel glide now holds the cards still
       (`app/ui/src/components/fastScroll.ts`: no preview mounts or drops, no hover, the on-screen watchers paused), which
       cut Chromium's full re-layout of the ~200 compositor layers (Layerize) from ~300 to ~125 per `libscroll` glide

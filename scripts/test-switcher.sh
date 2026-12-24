@@ -10,7 +10,8 @@
 #            store read once per listing, however many videos it lists.
 #  pick:     `switcher-pick <path>` plays it (no backend: here; a backend serving: through its /switcher/pick, which needs
 #            the token and an absolute path); a path it can't play answers why, exit 1; `switcher-pick <path> <playlist>`
-#            puts that saved playlist into the bar and plays it from the path (one it doesn't hold: why, exit 1).
+#            puts that saved playlist into the bar and plays it from the path (one it doesn't hold, or can't play: why, exit
+#            1, the bar and a running rotation's history as they were).
 #  drive:    the real switcher in a private headless Sway (layer-shell, screencopy, a virtual keyboard and pointer): its
 #            open time (the median of 3, from `liascape switcher` to its first frame with the carousel) under 300 ms;
 #            Right / Left move; typing searches the whole library (a playlist-only item never), Backspace brings the list
@@ -249,6 +250,54 @@ for o in 1 0; do
   fi
   "$CLI" stop-playlist >/dev/null 2>&1
 done
+rm -f "$C/playlist_state.json"
+
+# A saved playlist whose picked card can't play (a Steam download left empty) while a rotation runs: refused with why before
+# anything is saved, so the bar and the rotation's history stay as they were (AppOps.PlayNamedPlaylist).
+# Guard: this section
+echo "== pick: a refused card leaves a running rotation alone"
+mkdir -p "$D/library/workshop/940000001"; : > "$D/library/workshop/940000001/v.mp4"
+EMPTY=$D/library/workshop/940000001/v.mp4
+saved Gamma "$(P city)" "$EMPTY" "$(P aurora)"
+progstate() { "$B" ctl --timeout-ms 1000 state 2>/dev/null | jq -c '[.programs[] | select(.id == "prog:main") | .path, .history, .history_index, .order]'; }
+bar 0 "$(P desert)" "$(P aurora)" "$(P city)" "$(P forest)" "$(P beach)"
+"$CLI" play-playlist >/dev/null 2>"$T/play.err" || bad "pick: a rotation to refuse into: play-playlist failed: $(tail -1 "$T/play.err")"
+for _ in $(seq 1 100); do [ -n "$(shown)" ] && [ "$("$B" ctl --timeout-ms 1000 get '{"path":"prog:main.path"}' 2>/dev/null | jq -r '.value // empty')" = "$(shown)" ] && break; sleep 0.1; done
+nextshown >/dev/null; nextshown >/dev/null
+BAR0=$(jq -cS . "$C/playlist_state.json"); PS0=$(progstate)
+"$CLI" switcher-pick "$EMPTY" Gamma 2>"$T/pick-empty.err"; rc=$?
+check "pick: …a saved playlist's card that can't play → exit 1 with why" "$rc $(grep -c '^liascape switcher-pick: .' "$T/pick-empty.err")" "1 1"
+check "pick: …the playlist bar is as it was" "$(jq -cS . "$C/playlist_state.json")" "$BAR0"
+check "pick: …and so is the rotation's history" "$(progstate)" "$PS0"
+if [ "$(jq -r '.[1] | length' <<<"$PS0")" -lt 2 ]; then bad "pick: …the rotation has no history to keep: it proves nothing ($PS0)"; fi
+"$CLI" stop-playlist >/dev/null 2>&1
+
+# The list's current item and its order come from one read of the player: a rotation step between two reads would mark
+# another item playing than the one the list opens on. The seam steps the rotation right after the list's first read.
+# Guard: this section
+echo "== list: a rotation that steps while the list is made"
+bar 0 "$(P desert)" "$(P aurora)" "$(P city)" "$(P forest)" "$(P beach)"
+"$CLI" play-playlist >/dev/null 2>"$T/play.err" || bad "list: a rotation to step: play-playlist failed: $(tail -1 "$T/play.err")"
+for _ in $(seq 1 100); do [ -n "$(shown)" ] && [ "$("$B" ctl --timeout-ms 1000 get '{"path":"prog:main.path"}' 2>/dev/null | jq -r '.value // empty')" = "$(shown)" ] && break; sleep 0.1; done
+nextshown >/dev/null
+BEFORE=$(shown)
+cat > "$T/step.sh" <<STEP
+was=\$("$B" ctl --timeout-ms 1000 get '{"path":"prog:main.path"}' | jq -r '.value // empty')
+"$CLI" next >/dev/null 2>&1
+for _ in \$(seq 1 100); do
+  now=\$("$B" ctl --timeout-ms 1000 get '{"path":"prog:main.path"}' | jq -r '.value // empty')
+  [ -n "\$now" ] && [ "\$now" != "\$was" ] && { echo stepped > "$T/stepped"; exit 0; }
+  sleep 0.1
+done
+STEP
+rm -f "$T/stepped"
+J=$(LIASCAPE_TEST_SWITCHER_AFTER_READ="sh $T/step.sh" "$CLI" switcher-list 2>"$T/list.err")
+if [ ! -s "$T/stepped" ]; then bad "list: the rotation didn't step while the list was made: it proves nothing ($(tail -1 "$T/list.err"))"
+else
+  check "list: …it marks playing the item it opens on" "$(jq -r '.items[.current].path == .items[.list[.start]].path' <<<"$J")" true
+  check "list: …both from one read: what played when the list was read" "$(jq -r '.items[.current].path' <<<"$J")" "$BEFORE"
+fi
+"$CLI" stop-playlist >/dev/null 2>&1
 rm -f "$C/playlist_state.json"
 
 (cd /tmp && exec "$DOTNET" "$DLL" serve > "$T/serve.log" 2>&1) & BP=$!

@@ -404,6 +404,10 @@ public static class AppOps
         // Guard: scripts/test-tray.sh § play-named
         if (p.VideoPaths.Count == 0) return "Playlist is empty";
         if (p.VideoPaths.All(x => PlayerHelper.UnplayableReason(x) != null)) return PlayerHelper.UnplayableReason(p.VideoPaths[0]);
+        // …and the card it plays from: PlayFrom refuses one that can't play, as /apply does (never quietly the next item), but
+        // only after the bar was saved, which restarts a running rotation's history. Guard: scripts/test-switcher.sh § pick
+        // "a refused card leaves a running rotation alone"
+        if (at >= 0 && PlayerHelper.UnplayableReason(from!) is string cardWhy) return cardWhy;
         if (PlayerStatus.MissingReason() is string missing) return missing;
         var s = SettingsService.Load();
         if (!EffAdvance(s, p.Settings) && EffInterval(s, p.Settings) == 0 && p.VideoPaths.Count > 1)

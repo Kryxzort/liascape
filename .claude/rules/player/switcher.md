@@ -25,9 +25,12 @@ layer-shell client". Guard for everything below: `scripts/test-switcher.sh`.
   beside it. With no rotation, the bar's order (sequential) or the ones played lately left of the rest (shuffled); with
   no bar, the library, its rest by newest added to the right. Read the
   clip store once per listing (`ClipStore.WidestFiles`), never once per video: the list names the whole library.
+  Read the player once for it (`CurrentPlayOrder`: what plays is that snapshot's path), never a second read for what
+  plays: a rotation step between two reads marks another item playing than the one the list opens on.
 - List what Ctrl+Tab steps through in `SwitcherOps.List`'s `playlists`: that list first, then each saved playlist A to
   Z in its own order (the bar's own saved one not again). Enter on a saved playlist's card names it
-  (`switcher-pick <path> <name>`): it goes into the bar and plays from the card (`AppOps.PlayNamedPlaylist`'s `from`).
+  (`switcher-pick <path> <name>`): it goes into the bar and plays from the card (`AppOps.PlayNamedPlaylist`'s `from`). A card that can't
+  play is refused before the bar is saved: a running rotation keeps its history.
 - Keep the view, the grid's tab, the playlist and what each key does in `model.rs` (pure, unit-tested): Down from the
   strip opens the fullscreen grid of the same playlist on the same card; there the arrows move both ways, Up from the
   top row or Esc goes back to the strip (Esc again closes), Down on the last row wraps to the top; Tab / Shift+Tab
