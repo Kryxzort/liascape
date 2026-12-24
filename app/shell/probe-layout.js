@@ -100,6 +100,8 @@
 //                         card (the scroller carries .glide-fast), and the hold lets go once it stops
 //   perf:restControls     a Library card at rest (its preview playing) paints none of its hover-only controls (the trash, an
 //                         unticked playlist toggle, the empty-download badge); a hover still fades the trash in and a leave out
+//   perf:restControlsTab  Tab from a card's picture reaches its playlist toggle, then its trash, each shown as on hover; a
+//                         press ends the tabbing and they are unpainted again
 //   grid:boot[:wide]      booted straight into a Square (1:1) / widescreen (16:9) Library (its items and the settings arrive
 //                         after mount): the column fit binds (the grid has a fitted --cols, a resize refits it) and the first
 //                         column count painted with cards is the final one (no stylesheet default, no other aspect's fit first)
@@ -2375,6 +2377,45 @@ app.whenReady().then(async () => {
       if (!mid(outS)) v.push("a leave drops the trash at once: it fades out");
       if (seenWhile(inS) + seenWhile(outS)) v.push(`${seenWhile(inS) + seenWhile(outS)} frames of the trash's fade aren't painted (visibility hidden while its opacity shows it)`);
       if (outS.at(-1)?.[1] !== "hidden") v.push(`the trash is still painted after the leave's fade (${JSON.stringify(outS.at(-1))})`);
+      return v;
+    });
+
+    await cell("perf:restControlsTab", async () => {
+      const v = [];
+      await perfSetup();
+      await setSettings({ previewNotHovered: ["gif", "video", "image"], liveWallpaperBehindAllTabs: false });
+      await win.loadURL(withToken(U + "/"));
+      for (let i = 0; i < 100; i++) { if (await js(`document.querySelectorAll('.lib-scroll .card.lib').length`) >= PERF_N) break; await sleep(100); }
+      await js(PAGE);
+      await resize(1400, 900);
+      await tab("Library");
+      // off every card and not tabbing (a pointer press ends it: hooks/focusRing.ts)
+      win.webContents.sendInputEvent({ type: "mouseMove", x: 2, y: 2 });
+      await js(`document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true })), 1`); await sleep(500);
+      // focus inside a card on screen with no control showing (its picture, made focusable for the probe), then Tab: the
+      // keyboard reaches the card's own controls, hover-only or not, and shows them as a hover does
+      const ok = await js(`(() => { const sc = document.querySelector(".lib-scroll"), r = sc.getBoundingClientRect();
+        const c = [...sc.querySelectorAll(".card.lib:not(.playing)")].find((x) => { const b = x.getBoundingClientRect(); return b.top >= r.top && b.bottom <= r.bottom && !x.querySelector(".pl-toggle.on"); });
+        if (!c) return false; c.dataset.rcTab = ""; const w = c.querySelector(".thumb-wrap"); w.tabIndex = -1; w.focus(); return document.activeElement === w; })()`);
+      if (!ok) return ["no card on screen to focus — proved nothing"];
+      const READ = `(() => { const c = document.querySelector("[data-rc-tab]"), a = document.activeElement, cs = getComputedStyle(a);
+        return { inCard: c.contains(a), cls: a.className?.baseVal ?? a.className, vis: cs.visibility, op: +cs.opacity,
+          restPainted: [...document.querySelectorAll(".lib-scroll .card.lib:not([data-rc-tab]) :is(.del, .pl-toggle:not(.on))")].filter((e) => getComputedStyle(e).visibility !== "hidden").length }; })()`;
+      const tabKey = async () => { win.webContents.sendInputEvent({ type: "keyDown", keyCode: "Tab" }); win.webContents.sendInputEvent({ type: "keyUp", keyCode: "Tab" }); await sleep(400); return js(READ); };
+      const one = await tabKey(), two = await tabKey();
+      console.log(`        Tab: ${JSON.stringify(one)}; Tab: ${JSON.stringify(two)}`);
+      for (const [want, got] of [["pl-toggle", one], ["del", two]]) {
+        if (!got.inCard || got.cls !== want) v.push(`Tab from the card's picture lands on ${got.inCard ? got.cls : "something outside the card"} (its ${want} expected)`);
+        else if (got.vis !== "visible" || got.op < 0.95) v.push(`the card's ${want} has the keyboard's focus but isn't shown (visibility ${got.vis}, opacity ${got.op})`);
+      }
+      // a press ends tabbing: every hover-only control is unpainted again
+      await js(`document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true })), 1`); await sleep(500);
+      const after = await js(`(() => { const c = document.querySelector("[data-rc-tab]"); delete c.dataset.rcTab; c.querySelector(".thumb-wrap").removeAttribute("tabindex"); document.activeElement?.blur?.();
+        // the cards on screen (one content-visibility skips holds its fade-out until it is drawn again)
+        const sc = document.querySelector(".lib-scroll"), r = sc.getBoundingClientRect();
+        const on = [...sc.querySelectorAll(".card.lib")].filter((x) => { const b = x.getBoundingClientRect(); return b.bottom > r.top && b.top < r.bottom; });
+        return on.flatMap((x) => [...x.querySelectorAll(".del, .pl-toggle:not(.on)")]).filter((e) => getComputedStyle(e).visibility !== "hidden").length; })()`);
+      if (after) v.push(`${after} hover-only controls on screen stay painted after a press ended the tabbing`);
       return v;
     });
 
