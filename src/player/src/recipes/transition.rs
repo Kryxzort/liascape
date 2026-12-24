@@ -703,13 +703,19 @@ fn resolve_outputs(g: &Graph, alias: &str) -> Result<Vec<String>, ApiError> {
         ));
     }
     // an output out of use (`enabled false`) shows nothing and joins no transition
-    ids.retain(|id| !matches!(g.get(&PropPath(format!("{id}.enabled"))), Ok(PropValue::Bool(false))));
+    ids.retain(|id| {
+        !matches!(
+            g.get(&PropPath(format!("{id}.enabled"))),
+            Ok(PropValue::Bool(false))
+        )
+    });
     if ids.is_empty() {
         return Err(ApiError {
             code: "unsupported",
             message: format!("outputs {alias:?} names only outputs out of use (enabled false)"),
-            hint: "`liascape-player ctl state` lists each output's `enabled`; set it true to use one"
-                .to_string(),
+            hint:
+                "`liascape-player ctl state` lists each output's `enabled`; set it true to use one"
+                    .to_string(),
         });
     }
     ids.sort();

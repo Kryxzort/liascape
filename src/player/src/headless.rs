@@ -431,7 +431,8 @@ impl OutputBackend for Headless {
             unsafe {
                 gfx.gl.bind_framebuffer(glow::FRAMEBUFFER, Some(o.fbo.id));
                 gfx.gl.disable(glow::SCISSOR_TEST);
-                gfx.gl.viewport(0, 0, o.info.width as i32, o.info.height as i32);
+                gfx.gl
+                    .viewport(0, 0, o.info.width as i32, o.info.height as i32);
                 gfx.gl.clear_color(0.0, 0.0, 0.0, 0.0);
                 gfx.gl.clear(glow::COLOR_BUFFER_BIT);
             }

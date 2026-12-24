@@ -2156,7 +2156,8 @@ impl Programs {
         defaults_of: &dyn Fn(&str) -> Option<Map<String, Value>>,
     ) -> Vec<ProgramAction> {
         for (id, p) in self.progs.iter_mut() {
-            if p.cfg.outputs != outputs || !p.started || p.pending.is_some() || p.running.is_some() {
+            if p.cfg.outputs != outputs || !p.started || p.pending.is_some() || p.running.is_some()
+            {
                 continue;
             }
             let Some(path) = p.order.current().map(str::to_string) else {

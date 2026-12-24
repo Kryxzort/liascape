@@ -2564,12 +2564,21 @@ impl Runtime {
         }
         let no_output = self.graph.ids_of(NodeKind::Output).is_empty();
         let parked = self.parked.as_ref().map(|pk| pk.id.clone());
-        let owned = parked.as_deref().and_then(|id| self.programs.showing(id)).is_some();
+        let owned = parked
+            .as_deref()
+            .and_then(|id| self.programs.showing(id))
+            .is_some();
         let empty: BTreeSet<String> = self
             .programs
             .aliases()
             .into_iter()
-            .filter(|a| !self.graph.resolve(a).iter().any(|o| self.bool_prop(o, "enabled")))
+            .filter(|a| {
+                !self
+                    .graph
+                    .resolve(a)
+                    .iter()
+                    .any(|o| self.bool_prop(o, "enabled"))
+            })
             .collect();
         // the parked wallpaper's program goes on under `while_parked`; every other one holds.
         // A parked wallpaper no program shows (a commit not seen yet) counts as All's.
@@ -2596,7 +2605,8 @@ impl Runtime {
             .into_iter()
             .filter(|a| {
                 self.graph.resolve(a).iter().any(|o| {
-                    o.strip_prefix("out:").is_some_and(|c| self.rejoin_due.contains_key(c))
+                    o.strip_prefix("out:")
+                        .is_some_and(|c| self.rejoin_due.contains_key(c))
                 })
             })
             .collect();
@@ -4147,7 +4157,9 @@ impl Runtime {
                 return;
             }
             // at least one output stays in use: the only one comes back in use
-            let _ = self.graph.set(&p(&format!("{id}.enabled")), PropValue::Bool(true));
+            let _ = self
+                .graph
+                .set(&p(&format!("{id}.enabled")), PropValue::Bool(true));
         }
         let own_parked = self
             .parked
@@ -4171,7 +4183,10 @@ impl Runtime {
                     }
                     None => {
                         self.rejoin_group(&info.name);
-                        self.graph.get(&p(&format!("lay:{}:main.content", info.name))).ok().map(|v| v.to_json())
+                        self.graph
+                            .get(&p(&format!("lay:{}:main.content", info.name)))
+                            .ok()
+                            .map(|v| v.to_json())
                     }
                 },
             }
@@ -4199,7 +4214,9 @@ impl Runtime {
         self.graph
             .ids_of(NodeKind::Output)
             .into_iter()
-            .filter(|o| *o != me && self.bool_prop(o, "enabled") && self.str_prop(o, "group") == group)
+            .filter(|o| {
+                *o != me && self.bool_prop(o, "enabled") && self.str_prop(o, "group") == group
+            })
             .collect()
     }
 
@@ -4308,7 +4325,9 @@ impl Runtime {
         if prop == "enabled" && value == &Value::Bool(false) && !before.is_empty() {
             let stays = self.graph.ids_of(NodeKind::Output).iter().any(|o| {
                 self.bool_prop(o, "enabled")
-                    && !before.iter().any(|(c, _, _)| o.strip_prefix("out:") == Some(c))
+                    && !before
+                        .iter()
+                        .any(|(c, _, _)| o.strip_prefix("out:") == Some(c))
             });
             if !stays {
                 return Err(ApiError {
@@ -4386,7 +4405,11 @@ impl Runtime {
             None,
             json!({ "output": id, "group": group, "was": old }),
         );
-        let cur_before = self.graph.resolve(&format!("cur:{conn}")).into_iter().next();
+        let cur_before = self
+            .graph
+            .resolve(&format!("cur:{conn}"))
+            .into_iter()
+            .next();
         let mut candidates: BTreeSet<String> = self.shown_by(&layer);
         let on: Vec<_> = self
             .tr
@@ -4441,9 +4464,10 @@ impl Runtime {
         let committed = self
             .tr
             .drop_output(&id, &mut self.graph, &mut self.anim, now);
-        let _ = self
-            .graph
-            .set(&p(&format!("{layer}.content")), PropValue::Str(String::new()));
+        let _ = self.graph.set(
+            &p(&format!("{layer}.content")),
+            PropValue::Str(String::new()),
+        );
         self.stash_tr_events();
         self.refresh_srcs();
         candidates.extend(committed.into_iter().map(|(_, b)| b));
@@ -4632,7 +4656,9 @@ impl Runtime {
         outs.sort();
         let id = outs[0].clone();
         let conn = id.strip_prefix("out:").unwrap_or(&id).to_string();
-        let _ = self.graph.set(&p(&format!("{id}.enabled")), PropValue::Bool(true));
+        let _ = self
+            .graph
+            .set(&p(&format!("{id}.enabled")), PropValue::Bool(true));
         self.backend.set_shown(&self.gfx, &conn, true);
         self.redraw.mark(&conn);
         // a source still loading (a restored one the gone output waited for) is waited for here
@@ -5768,7 +5794,11 @@ impl Runtime {
                 .graph
                 .set(&p(&format!("out:{first}.enabled")), PropValue::Bool(true));
         }
-        let unused: Vec<String> = present.iter().filter(|c| !self.in_use(c)).cloned().collect();
+        let unused: Vec<String> = present
+            .iter()
+            .filter(|c| !self.in_use(c))
+            .cloned()
+            .collect();
         for c in unused {
             self.backend.set_shown(&self.gfx, &c, false);
         }

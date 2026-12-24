@@ -307,8 +307,14 @@ pub fn schema_for_kind(kind: NodeKind) -> Vec<(&'static str, PropDef)> {
             ("refresh_hz", def(PropType::I64, true, PropValue::I64(0))),
             // The monitor's identity as the compositor reports it ("" when it doesn't) and
             // its place on the desktop (logical px): observed.
-            ("make", def(PropType::Str, true, PropValue::Str(String::new()))),
-            ("model", def(PropType::Str, true, PropValue::Str(String::new()))),
+            (
+                "make",
+                def(PropType::Str, true, PropValue::Str(String::new())),
+            ),
+            (
+                "model",
+                def(PropType::Str, true, PropValue::Str(String::new())),
+            ),
             (
                 "description",
                 def(PropType::Str, true, PropValue::Str(String::new())),

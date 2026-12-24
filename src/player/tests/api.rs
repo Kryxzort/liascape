@@ -2514,14 +2514,24 @@ fn outs_alias_resolves_enabled_outputs_by_group() {
     assert_eq!(r["targets"], json!(["out:VIRTUAL-1"]), "{r}");
     let r = c.ok("set", json!({"path": "outs:s1.scene_fps", "value": 20}));
     assert_eq!(r["targets"], json!(["out:VIRTUAL-2"]), "{r}");
-    c.ok("set", json!({"path": "out:VIRTUAL-2.enabled", "value": false}));
+    c.ok(
+        "set",
+        json!({"path": "out:VIRTUAL-2.enabled", "value": false}),
+    );
     let r = c.ok("set", json!({"path": "outs:s1.scene_fps", "value": 20}));
-    assert_eq!(r["targets"], json!([]), "an output out of use is in no group: {r}");
+    assert_eq!(
+        r["targets"],
+        json!([]),
+        "an output out of use is in no group: {r}"
+    );
     let r = c.ok("set", json!({"path": "outs:nope.scene_fps", "value": 1}));
     assert_eq!(r["targets"], json!([]), "{r}");
     let e = c.err("set", json!({"path": "outs:all.scene_fps", "value": "x"}));
     assert_eq!(e["code"], "bad_type", "{e}");
-    let e = c.err("set", json!({"path": "out:VIRTUAL-1.group", "value": "a.b"}));
+    let e = c.err(
+        "set",
+        json!({"path": "out:VIRTUAL-1.group", "value": "a.b"}),
+    );
     assert_eq!(e["code"], "out_of_range", "a group can't hold a `.`: {e}");
 }
 
@@ -2547,7 +2557,11 @@ fn state_outputs_carry_identity_and_position() {
     assert_eq!(o["make"], "Acme", "{o}");
     assert_eq!(o["model"], "X1", "{o}");
     assert_eq!(o["description"], "Acme X1 SN42 (VIRTUAL-3)", "{o}");
-    assert_eq!((o["x"].clone(), o["y"].clone()), (json!(2000), json!(0)), "{o}");
+    assert_eq!(
+        (o["x"].clone(), o["y"].clone()),
+        (json!(2000), json!(0)),
+        "{o}"
+    );
     assert_eq!(o["group"], "all", "{o}");
     assert_eq!(o["enabled"], true, "{o}");
     assert_eq!(get(&mut c, "out:VIRTUAL-3.make")["result"]["value"], "Acme");
@@ -2573,10 +2587,18 @@ fn remembered_output_props_need_the_same_monitor() {
     c.ok("set", json!({"path": "out:VIRTUAL-3.group", "value": "s1"}));
     c.ok("headless.remove_output", json!({"name": "VIRTUAL-3"}));
     add(&mut c, "X1");
-    assert_eq!(get(&mut c, "out:VIRTUAL-3.group")["result"]["value"], "s1", "same monitor");
+    assert_eq!(
+        get(&mut c, "out:VIRTUAL-3.group")["result"]["value"],
+        "s1",
+        "same monitor"
+    );
     c.ok("headless.remove_output", json!({"name": "VIRTUAL-3"}));
     add(&mut c, "Y2");
-    assert_eq!(get(&mut c, "out:VIRTUAL-3.group")["result"]["value"], "all", "another monitor");
+    assert_eq!(
+        get(&mut c, "out:VIRTUAL-3.group")["result"]["value"],
+        "all",
+        "another monitor"
+    );
 }
 
 /// An output out of use (`enabled false`) shows nothing (the compositor's own background
@@ -2588,7 +2610,10 @@ fn disabled_output_shows_nothing_and_is_never_a_target() {
     let (_, _) = color_transition(&mut c, 100);
     c.ok("subscribe", json!({"topics": ["transition.", "output."]}));
     c.drain_events();
-    c.ok("set", json!({"path": "out:VIRTUAL-2.enabled", "value": false}));
+    c.ok(
+        "set",
+        json!({"path": "out:VIRTUAL-2.enabled", "value": false}),
+    );
     assert_eq!(content(&mut c, "VIRTUAL-2"), "", "nothing on it");
     let evs = c.drain_events();
     assert!(
@@ -2628,7 +2653,10 @@ fn reenabled_output_shows_what_its_group_shows() {
     let Some(srv) = Serve::start() else { return };
     let mut c = srv.client();
     let (_, _) = color_transition(&mut c, 100);
-    c.ok("set", json!({"path": "out:VIRTUAL-2.enabled", "value": false}));
+    c.ok(
+        "set",
+        json!({"path": "out:VIRTUAL-2.enabled", "value": false}),
+    );
     let b = c.ok(
         "transition",
         json!({"outputs": "out:*", "to": {"kind": "color", "color": [0, 255, 0]}}),
@@ -2640,14 +2668,21 @@ fn reenabled_output_shows_what_its_group_shows() {
         c.step(16); // the old picture's ramp out and destroy
     }
     let sources = c.ok("state", json!({}))["sources"].clone();
-    c.ok("set", json!({"path": "out:VIRTUAL-2.enabled", "value": true}));
+    c.ok(
+        "set",
+        json!({"path": "out:VIRTUAL-2.enabled", "value": true}),
+    );
     c.step(16);
     assert_eq!(
         content(&mut c, "VIRTUAL-2"),
         content(&mut c, "VIRTUAL-1"),
         "shows its group's picture"
     );
-    assert_eq!(c.ok("state", json!({}))["sources"], sources, "no new source");
+    assert_eq!(
+        c.ok("state", json!({}))["sources"],
+        sources,
+        "no new source"
+    );
 }
 
 /// At least one output stays in use: disabling the last one is refused and changes nothing.
@@ -2655,23 +2690,45 @@ fn reenabled_output_shows_what_its_group_shows() {
 fn the_last_output_in_use_cannot_be_disabled() {
     let Some(srv) = Serve::start() else { return };
     let mut c = srv.client();
-    c.ok("set", json!({"path": "out:VIRTUAL-2.enabled", "value": false}));
-    let e = c.err("set", json!({"path": "out:VIRTUAL-1.enabled", "value": false}));
+    c.ok(
+        "set",
+        json!({"path": "out:VIRTUAL-2.enabled", "value": false}),
+    );
+    let e = c.err(
+        "set",
+        json!({"path": "out:VIRTUAL-1.enabled", "value": false}),
+    );
     assert_eq!(e["code"], "unsupported", "{e}");
     assert!(
-        e["message"].as_str().unwrap().contains("at least one output stays in use"),
+        e["message"]
+            .as_str()
+            .unwrap()
+            .contains("at least one output stays in use"),
         "{e}"
     );
-    assert_eq!(get(&mut c, "out:VIRTUAL-1.enabled")["result"]["value"], true);
+    assert_eq!(
+        get(&mut c, "out:VIRTUAL-1.enabled")["result"]["value"],
+        true
+    );
     let e = c.err("set", json!({"path": "out:*.enabled", "value": false}));
     assert_eq!(e["code"], "unsupported", "{e}");
-    assert_eq!(get(&mut c, "out:VIRTUAL-1.enabled")["result"]["value"], true);
+    assert_eq!(
+        get(&mut c, "out:VIRTUAL-1.enabled")["result"]["value"],
+        true
+    );
     // a broadcast over two outputs in use is checked as a whole: refused, neither changes
-    c.ok("set", json!({"path": "out:VIRTUAL-2.enabled", "value": true}));
+    c.ok(
+        "set",
+        json!({"path": "out:VIRTUAL-2.enabled", "value": true}),
+    );
     let e = c.err("set", json!({"path": "out:*.enabled", "value": false}));
     assert_eq!(e["code"], "unsupported", "{e}");
     for o in ["VIRTUAL-1", "VIRTUAL-2"] {
-        assert_eq!(get(&mut c, &format!("out:{o}.enabled"))["result"]["value"], true, "{o}");
+        assert_eq!(
+            get(&mut c, &format!("out:{o}.enabled"))["result"]["value"],
+            true,
+            "{o}"
+        );
     }
 }
 
@@ -2712,11 +2769,18 @@ fn regrouping_onto_a_waiting_peer_waits_behind_its_picture() {
         (content(&mut c, "VIRTUAL-2") == own).then_some(())
     });
     not_ready_yet(&c.ok("state", json!({})), &id);
-    c.ok("set", json!({"path": "out:VIRTUAL-2.group", "value": "all"}));
+    c.ok(
+        "set",
+        json!({"path": "out:VIRTUAL-2.group", "value": "all"}),
+    );
     std::thread::sleep(Duration::from_millis(200));
     let st = c.ok("state", json!({}));
     not_ready_yet(&st, &id);
-    assert_eq!(state_output(&st, "VIRTUAL-2")["pending"], json!(id), "it waits: {st}");
+    assert_eq!(
+        state_output(&st, "VIRTUAL-2")["pending"],
+        json!(id),
+        "it waits: {st}"
+    );
     assert_eq!(content(&mut c, "VIRTUAL-2"), own, "behind its picture");
     wait_for(Duration::from_secs(20), "it shows All's", || {
         (content(&mut c, "VIRTUAL-2") == id).then_some(())
@@ -2737,8 +2801,14 @@ fn removing_the_last_output_in_use_brings_another_into_use() {
         &mut c,
         json!({"path": s(&ensure_clip("tr_red_10s", RED_10S)), "loop": true}),
     );
-    c.ok("set", json!({"path": "lay:VIRTUAL-1:main.content", "value": sv}));
-    c.ok("set", json!({"path": "out:VIRTUAL-2.enabled", "value": false}));
+    c.ok(
+        "set",
+        json!({"path": "lay:VIRTUAL-1:main.content", "value": sv}),
+    );
+    c.ok(
+        "set",
+        json!({"path": "out:VIRTUAL-2.enabled", "value": false}),
+    );
     for _ in 0..3 {
         c.step(16);
     }
@@ -2746,8 +2816,15 @@ fn removing_the_last_output_in_use_brings_another_into_use() {
     for _ in 0..3 {
         c.step(16);
     }
-    assert_eq!(get(&mut c, "out:VIRTUAL-2.enabled")["result"]["value"], true);
-    assert_eq!(content(&mut c, "VIRTUAL-2"), sv, "the same source, moved over");
+    assert_eq!(
+        get(&mut c, "out:VIRTUAL-2.enabled")["result"]["value"],
+        true
+    );
+    assert_eq!(
+        content(&mut c, "VIRTUAL-2"),
+        sv,
+        "the same source, moved over"
+    );
     assert!(exists(&mut c, &sv));
 }
 
@@ -2762,15 +2839,29 @@ fn the_output_brought_into_use_waits_for_a_loading_source() {
         return;
     };
     let mut c = srv.client();
-    c.ok("set", json!({"path": "out:VIRTUAL-2.enabled", "value": false}));
+    c.ok(
+        "set",
+        json!({"path": "out:VIRTUAL-2.enabled", "value": false}),
+    );
     not_ready_yet(&c.ok("state", json!({})), &id);
     c.ok("headless.remove_output", json!({"name": "VIRTUAL-1"}));
     std::thread::sleep(Duration::from_millis(200));
     let st = c.ok("state", json!({}));
     not_ready_yet(&st, &id);
-    assert_eq!(get(&mut c, "out:VIRTUAL-2.enabled")["result"]["value"], true);
-    assert_ne!(content(&mut c, "VIRTUAL-2"), id, "the source before its picture: {st}");
-    assert_eq!(state_output(&st, "VIRTUAL-2")["pending"], json!(id), "it waits: {st}");
+    assert_eq!(
+        get(&mut c, "out:VIRTUAL-2.enabled")["result"]["value"],
+        true
+    );
+    assert_ne!(
+        content(&mut c, "VIRTUAL-2"),
+        id,
+        "the source before its picture: {st}"
+    );
+    assert_eq!(
+        state_output(&st, "VIRTUAL-2")["pending"],
+        json!(id),
+        "it waits: {st}"
+    );
     wait_for(Duration::from_secs(20), "it shows it", || {
         (content(&mut c, "VIRTUAL-2") == id).then_some(())
     });
@@ -2782,16 +2873,25 @@ fn disabling_an_output_retires_what_only_it_showed() {
     let Some(srv) = Serve::start() else { return };
     let mut c = srv.client();
     let x = color(&mut c, [0, 255, 0]);
-    c.ok("set", json!({"path": "lay:VIRTUAL-1:main.content", "value": x}));
+    c.ok(
+        "set",
+        json!({"path": "lay:VIRTUAL-1:main.content", "value": x}),
+    );
     let sv = create_src(
         &mut c,
         json!({"path": s(&ensure_clip("tr_red_10s", RED_10S)), "loop": true}),
     );
-    c.ok("set", json!({"path": "lay:VIRTUAL-2:main.content", "value": sv}));
+    c.ok(
+        "set",
+        json!({"path": "lay:VIRTUAL-2:main.content", "value": sv}),
+    );
     for _ in 0..3 {
         c.step(16);
     }
-    c.ok("set", json!({"path": "out:VIRTUAL-2.enabled", "value": false}));
+    c.ok(
+        "set",
+        json!({"path": "out:VIRTUAL-2.enabled", "value": false}),
+    );
     c.step(16);
     assert!(exists(&mut c, &sv), "ramping, not cut");
     let ac = get(&mut c, &format!("{sv}.gain.anticlick"))["result"]["value"]
@@ -2801,7 +2901,11 @@ fn disabling_an_output_retires_what_only_it_showed() {
     c.step(16);
     c.step(16);
     assert!(!exists(&mut c, &sv), "destroyed after its ramp");
-    assert_eq!(content(&mut c, "VIRTUAL-1"), x, "the other output is untouched");
+    assert_eq!(
+        content(&mut c, "VIRTUAL-1"),
+        x,
+        "the other output is untouched"
+    );
 }
 
 /// A removed output's own wallpaper (shown nowhere else) is ramped out and
