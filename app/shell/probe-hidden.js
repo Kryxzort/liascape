@@ -542,35 +542,37 @@ app.whenReady().then(async () => {
 
     await cell("text:hideTile", async () => {
       const v = [];
-      for (const motion of [true, false]) {
-        const m = motion ? "on" : "off", steps = [["k2", null], ["k3", "[data-side-hide]"], ["k4", "[data-side-hide]", true]];
-        steps.tag = "hidetile";
-        const r = await growSel(motion, steps);
-        if (r.err) return [...v, `motion ${m}: ${r.err}`];
-        const [, two, three] = r.out;
-        console.log(`        ${m}: ${[two, three].map((f) => (f ?? []).map((x) => x[1]).filter((x, i, a) => x !== a[i - 1]).join(" > ")).join(" | ")}`);
-        v.push(...MO.judgeSwap(`motion ${m}: "Hide" → "Hide 2"`, two, "Hide", "Hide 2", { motion }));
-        v.push(...MO.judgeSwap(`motion ${m}: "Hide 2" → "Hide 3", the number`, num(three), "2", "3", { motion, morph: false }));
-        if ((await hideTile()) !== "Hide 3") v.push(`motion ${m}: at the end the tile reads ${J(await hideTile())}, want "Hide 3"`);
-      }
-      await setSettings({ morphs: true });
-      return v;
+      try {
+        for (const motion of [true, false]) {
+          const m = motion ? "on" : "off", steps = [["k2", null], ["k3", "[data-side-hide]"], ["k4", "[data-side-hide]", true]];
+          steps.tag = "hidetile";
+          const r = await growSel(motion, steps);
+          if (r.err) return [...v, `motion ${m}: ${r.err}`];
+          const [, two, three] = r.out;
+          console.log(`        ${m}: ${[two, three].map((f) => (f ?? []).map((x) => x[1]).filter((x, i, a) => x !== a[i - 1]).join(" > ")).join(" | ")}`);
+          v.push(...MO.judgeSwap(`motion ${m}: "Hide" → "Hide 2"`, two, "Hide", "Hide 2", { motion }));
+          v.push(...MO.judgeSwap(`motion ${m}: "Hide 2" → "Hide 3", the number`, num(three), "2", "3", { motion, morph: false }));
+          if ((await hideTile()) !== "Hide 3") v.push(`motion ${m}: at the end the tile reads ${J(await hideTile())}, want "Hide 3"`);
+        }
+        return v;
+      } finally { await setSettings({ morphs: true }); }
     });
 
     await cell("text:selNote", async () => {
       const v = [];
-      for (const motion of [true, false]) {
-        const m = motion ? "on" : "off", steps = [["k2", null], ["k3", null], ["k4", ".side-sub"]];
-        steps.tag = "selnote";
-        const r = await growSel(motion, steps);
-        if (r.err) return [...v, `motion ${m}: ${r.err}`];
-        const fr = r.out[2];
-        console.log(`        ${m}: ${(fr ?? []).map((x) => x[1]).filter((x, i, a) => x !== a[i - 1]).join(" > ")}`);
-        if (!(fr ?? []).some((x) => /^applies to 3 selected$/.test(x[1] ?? ""))) v.push(`motion ${m}: the note never read "applies to 3 selected" (${J((fr ?? []).at(-1)?.[1])}) — proved nothing`);
-        v.push(...MO.judgeSwap(`motion ${m}: applies to 2 → 3 selected, the number`, num(fr), "2", "3", { motion, morph: false }));
-      }
-      await setSettings({ morphs: true });
-      return v;
+      try {
+        for (const motion of [true, false]) {
+          const m = motion ? "on" : "off", steps = [["k2", null], ["k3", null], ["k4", ".side-sub"]];
+          steps.tag = "selnote";
+          const r = await growSel(motion, steps);
+          if (r.err) return [...v, `motion ${m}: ${r.err}`];
+          const fr = r.out[2];
+          console.log(`        ${m}: ${(fr ?? []).map((x) => x[1]).filter((x, i, a) => x !== a[i - 1]).join(" > ")}`);
+          if (!(fr ?? []).some((x) => /^applies to 3 selected$/.test(x[1] ?? ""))) v.push(`motion ${m}: the note never read "applies to 3 selected" (${J((fr ?? []).at(-1)?.[1])}) — proved nothing`);
+          v.push(...MO.judgeSwap(`motion ${m}: applies to 2 → 3 selected, the number`, num(fr), "2", "3", { motion, morph: false }));
+        }
+        return v;
+      } finally { await setSettings({ morphs: true }); }
     });
 
     await cell("hide:filter", async () => {

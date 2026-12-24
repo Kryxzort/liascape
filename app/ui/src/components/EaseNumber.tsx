@@ -11,8 +11,8 @@ import { SwapText } from "./SwapText";
 // words ("1,204"). `roll={false}`: a number that steps many times a second (a progress, a running count) never rolls: every
 // change counts on from what shows towards the latest value (a step of one flips over at the curve's middle, a run of ticks
 // reads as one glide); motion off it shows the new number at once. It renders one text node and writes the digits into it
-// itself, so a tick re-renders this alone, never a swap. Guards: probe-plbar text:count:<on|off|reduced>, probe-libops
-// text:opCount, probe-steam text:dlLine
+// itself, so a tick re-renders this alone, never a swap. Motion turned off with a count under way: it stands at its end at
+// once. Guards: probe-plbar text:count:<on|off|reduced>, probe-libops text:opCount, probe-steam text:dlLine
 const COUNT_FROM = 3; // a change of at least this many steps counts through its numbers
 
 export function EaseNumber({ value, format = String, className, roll = true }: {
@@ -23,14 +23,22 @@ export function EaseNumber({ value, format = String, className, roll = true }: {
   const txt = useRef<HTMLSpanElement>(null);
   const cur = useRef(value), asked = useRef(value), raf = useRef(0);
 
+  if (!motion && counting !== null) setCounting(null); // motion went off under a count: this render already shows its end
+
   useLayoutEffect(() => {
+    // the one text node React rendered (written in place: a textContent write would swap it for a node React doesn't know)
+    const draw = (words: string) => { const t = txt.current?.firstChild; if (t && t.nodeValue !== words) t.nodeValue = words; };
+    const write = (n: number) => draw(format(Math.round(n)));
+    if (!motion) { // before the unchanged-value guard: motion turned off under a running count ends it here, at its end
+      cancelAnimationFrame(raf.current);
+      asked.current = cur.current = value;
+      if (!roll) draw(format(value)); // the digits a count left in the node: React sees no change to write when its words are the same
+      return;
+    }
     if (value === asked.current) return;
     const from = cur.current; asked.current = value;
     cancelAnimationFrame(raf.current);
-    // the one text node React rendered (written in place: a textContent write would swap it for a node React doesn't know)
-    const write = (n: number) => { const t = txt.current?.firstChild; if (t) t.nodeValue = format(Math.round(n)); };
-    if (!roll && !motion) { cur.current = value; return; }
-    if (roll && (!motion || (counting === null && Math.abs(value - from) < COUNT_FROM))) { cur.current = value; setCounting(null); return; } // (a count under way carries on to the new end)
+    if (roll && counting === null && Math.abs(value - from) < COUNT_FROM) { cur.current = value; return; } // (a count under way carries on to the new end)
     if (roll) setCounting(Math.round(from));
     else write(from); // React drew the new end: what shows until the first frame is still where the count is
     const { ease, ms } = softSpring(), t0 = performance.now();

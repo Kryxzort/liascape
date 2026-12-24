@@ -41,7 +41,8 @@
 //                    plays its preview within a few seconds (logged: how long)
 //   text:opCount     the slot's "n / total" eases between the backend's steps (components/EaseNumber.tsx roll={false}): a jump
 //                    of eight counts through the numbers between, steps of one several a second never roll or fade, never
-//                    past either end (motion on); motion off it shows each end at once; picture libops-text-opcount.png
+//                    past either end (motion on: the number trails the line's own count); motion off it is the line's count in every
+//                    frame; motion turned off with a count under way: it stands at its end at once; picture libops-text-opcount.png
 // Pictures (looked at, not only counted): libops-appear.png, libops-steady.png, libops-noglow-bglive.png, libops-nomotion.png,
 // libops-browse-mid.png, libops-status-*.png, libops-combined*.png, libops-previews.png, libops-single.png in $LIASCAPE_OUT. Exit 1 on any FAIL.
 // LIASCAPE_ONLY = a regex over the cell names.
@@ -473,6 +474,7 @@ app.whenReady().then(async () => {
 
     await cell("text:opCount — the slot's count eases between the backend's steps and never rolls; motion off it shows its end", async () => {
       const v = [];
+      const reduced = (on) => win.webContents.debugger.sendCommand("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: on ? "reduce" : "" }] });
       try {
         for (const motion of [true, false]) {
           await http("POST", "/settings", { morphs: motion });
@@ -484,6 +486,11 @@ app.whenReady().then(async () => {
           const N = ".topbar > .status .st-layer:not(.out) .st-op-n", m = motion ? "on" : "off";
           const set = (done) => dbg(`ops(${J([{ id: "clips", phase: "low", done, total: 12 }])})`);
           const done = (t) => t.split("/")[0];
+          // per frame: the number shown, the backend's own count (the line's value, drawn in the same commit), the OS's reduced motion
+          const beside = (ms) => js(`return new Promise((res) => { const out = [], t0 = performance.now(); const f = () => {
+            const n = document.querySelector(${J(N)}), l = document.querySelector(".libops");
+            if (n && l) out.push([parseInt(n.textContent, 10), +l.getAttribute("aria-valuenow"), matchMedia("(prefers-reduced-motion: reduce)").matches]);
+            if (performance.now() - t0 < ${ms}) requestAnimationFrame(f); else res(out); }; requestAnimationFrame(f); })`);
           await set(1);
           if (!(await waitFor(async () => (await js(`return document.querySelector(${J(N)})?.textContent ?? null`)) === "1 / 12", 3000))) return [...v, `motion ${m}: the slot never read "1 / 12" (${J(await slot())}) — proved nothing`];
           await sleep(700);
@@ -495,16 +502,42 @@ app.whenReady().then(async () => {
           console.log(`        ${m} jump: ${fr.map((x) => x[1]).filter((x, i, a) => x !== a[i - 1]).join(" > ")}`);
           // steps of one, several a second: carried on as one ease, never a roll per step
           await sleep(500);
-          const run = js(`return await ${MO.SWAP_SAMPLE(N, 1300)}`);
+          const run = js(`return await ${MO.SWAP_SAMPLE(N, 1300)}`), pair = beside(1300);
           await sleep(100);
           for (const d of [10, 11, 12]) { await set(d); await sleep(90); }
-          const fr2 = await run;
+          const fr2 = await run, pr = await pair, late = pr.filter(([n, asked]) => n !== asked);
+          console.log(`        ${m} steps: ${late.length} of ${pr.length} frames show another number than the line's`);
+          if (![9, 10, 11, 12].every((d) => pr.some((x) => x[1] === d))) v.push(`motion ${m}: the line didn't go 9 → 12 by ones (${J([...new Set(pr.map((x) => x[1]))])}) — proved nothing`);
+          else if (motion && late.length < 2) v.push(`motion on: the steps showed at once (${late.length} frames behind the line's count), want them eased`);
+          else if (!motion && late.length) v.push(`motion off: the number trailed the line's count in ${late.length} frames (${J(late[0].slice(0, 2))}), want each step at once`);
           v.push(...MO.judgeEase(`motion ${m}: 9 → 12 a step every 90 ms`, fr2, 9, 12, { motion: false, num: done }).filter((x) => !/with motion off/.test(x)));
           if (!fr2.some((x) => x[1] != null && done(x[1]).trim() === "12")) v.push(`motion ${m}: the steps never reached 12`);
+          // motion turned off with a count under way, its end unchanged (the OS's switch: it reaches the page within a frame)
+          // a long count, so any frame of it tells a stop from the count's own finish; tried again when the switch came too late
+          const far = (n) => dbg(`ops(${J([{ id: "clips", phase: "low", done: n, total: 1000 }])})`);
+          for (let i = 0, hit = false; motion && !hit; i++) {
+            if (i === 5) { v.push("motion turned off mid-count: never caught a count under way — proved nothing"); break; }
+            await far(1); await sleep(900);
+            const flip = beside(900);
+            await sleep(100); await far(900);
+            // the switch goes out on the first frame that shows the count under way; the number is read here, as `beside`'s frame
+            // callback runs before the count's own and sees that frame's old one
+            const at = await js(`return new Promise((res) => { const t0 = performance.now(); const f = () => {
+              const n = parseInt(document.querySelector(${J(N)})?.textContent ?? "", 10);
+              if (n > 1 || performance.now() - t0 > 700) res(n); else requestAnimationFrame(f); }; f(); })`);
+            await reduced(true);
+            const fl = await flip; await reduced(false);
+            const k = fl.findIndex((x) => x[2]), last = k > 0 ? Math.max(at, fl[k - 1][0]) : null;
+            hit = k > 0 && last > 1 && last < 800;
+            if (!hit) { console.log(`        the switch came at ${last}: again`); continue; }
+            const after = fl.slice(k + 1).map((x) => x[0]); // the frame of the switch itself may still be the old one
+            console.log(`        motion turned off at ${last}: ${[...new Set(after)].join(" > ")}`);
+            if (!after.length || after.some((n) => n !== 900)) v.push(`motion turned off at ${last} of 1 → 900: then it read ${J([...new Set(after)])}, want 900 at once`);
+          }
           await set(12); await dbg(`ops([])`); await sleep(600);
         }
         return v;
-      } finally { await dbg(`ops([])`).catch(() => {}); await http("POST", "/settings", { morphs: true }); }
+      } finally { await reduced(false).catch(() => {}); await dbg(`ops([])`).catch(() => {}); await http("POST", "/settings", { morphs: true }); }
     });
 
     await cell("libops:previews — the cards' own first clips: \"Making previews n / total\" in the slot, the line named and filled", async () => {
