@@ -193,9 +193,27 @@ function cascade(bs: Block[]) {
   }
 }
 
+// PERF: the panel's top is the topbar's bottom edge through `anchor()` (index.css `.side-panel`), and while the panel's own
+// animation runs, Chromium lays the page out again on every frame to place it (a "Layout" with 5-13 dirty objects and a
+// hit test after each: ~2× the open's long main frames). So for the length of the slide the top is a plain length, taken
+// from the topbar in a ResizeObserver callback (after layout: no forced layout; the first frame still places it by anchor())
+// and kept while the topbar changes size; the stylesheet's anchor() takes over again when the slide ends. Guard:
+// probe-sidebar side:open:anchor
+const tops = new WeakMap<HTMLElement, () => void>();
+function holdTop(panel: HTMLElement, a: Animation) {
+  tops.get(panel)?.();
+  const bar = document.querySelector<HTMLElement>(".topbar");
+  if (!bar) return;
+  const ro = new ResizeObserver(() => { panel.style.top = `${bar.offsetTop + bar.offsetHeight}px`; });
+  const release = () => { ro.disconnect(); if (tops.get(panel) === release) { tops.delete(panel); panel.style.removeProperty("top"); } };
+  tops.set(panel, release);
+  ro.observe(bar);
+  a.finished.then(release, release);
+}
+
 export function openSide(panel: HTMLElement) {
   const { slide, slideMs } = tokens();
-  move(panel, undefined, { translate: "100% 0px" }, { translate: "0px 0px" }, { duration: slideMs, easing: slide });
+  holdTop(panel, move(panel, undefined, { translate: "100% 0px" }, { translate: "0px 0px" }, { duration: slideMs, easing: slide }));
   move(panel, "::before", { opacity: 0 }, { opacity: 1 }, { duration: slideMs, easing: FILL_IN });
   const t0 = performance.now(), at = CASCADE_AT * SLIDE_VISUAL_MS;
   const c = live(panel), st = stage(c), b = body(c);
@@ -225,7 +243,7 @@ export function closeSide(panel: HTMLElement) {
   // one group again: each settles in its own time, all of them starting and ending together
   const longest = Math.max(0, ...settle.map(([, , ms]) => ms));
   for (const [el, now, ms] of settle) el.animate([now, { translate: "0px 0px", scale: "1" }], { duration: longest, easing: within(EASE_OUT, 0, ms / longest) });
-  move(panel, undefined, { translate: "0px 0px" }, { translate: "100% 0px" }, { duration: SLIDE_OUT_MS, easing: EASE_IN, fill: "forwards" });
+  holdTop(panel, move(panel, undefined, { translate: "0px 0px" }, { translate: "100% 0px" }, { duration: SLIDE_OUT_MS, easing: EASE_IN, fill: "forwards" }));
   // the fill thins first, so the cards gliding back under the leaving panel show through it
   // (over the slide's length, done by FILL_OUT_MS: one end for both, PERF above)
   move(panel, "::before", { opacity: 1 }, { opacity: 0 }, { duration: SLIDE_OUT_MS, easing: within(FILL_OUT, 0, FILL_OUT_MS / SLIDE_OUT_MS), fill: "forwards" });

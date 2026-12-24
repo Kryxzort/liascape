@@ -174,6 +174,8 @@
 //                        Shot side-close-mid.png
 //   side:open:together   (counts) the open's and the close's script animations start and end together per group (the panel,
 //                        the cards, the content; the body once more if it waited), none on a delay of its own or without a box
+//   side:open:anchor     the panel's top is a plain length (the topbar's bottom edge) while it slides in or out — an anchor()
+//                        top made Chromium lay the page out on every frame of the slide — and the stylesheet's anchor() after
 //   side:open:resize     the window resized while the panel opens: the columns a fresh open at that size gives, docked
 //   side:motionOff       motion off: the panel fades in / out in place, its content doesn't move in it, the cards take
 //                        their new columns at once, the fill doesn't fade on its own
@@ -3267,6 +3269,25 @@ app.whenReady().then(async () => {
           if (starts.size > most || ends.size > most) v.push(`${what}: the ${k}' ${a.length} animations start at ${starts.size} moments and end at ${ends.size} (want ≤ ${most} each)`);
         }
       }
+      return v;
+    }));
+    // the panel's top while it slides: a length held from the topbar (sideMotion.ts holdTop), back to anchor() at rest
+    await cell("side:open:anchor", async () => withLargeCards(async () => {
+      const v = [];
+      await page(`await m.closeAll(); await m.openSide("k2"); await m.sleep(1200); await m.closeAll(); await m.sleep(600);`);
+      const read = (wait) => page(`await m.sleep(${wait}); const p = document.querySelector('.side-panel'), b = document.querySelector(".topbar").getBoundingClientRect().bottom;
+        return p ? { inline: p.style.top, bar: b, top: p.getBoundingClientRect().top } : null;`);
+      await page(`await m.closeAll(); await m.sleep(400); m.ctx(m.thumb("k2"));`);
+      const mid = await read(150);
+      if (!mid) v.push("no panel mid-open — proved nothing");
+      else if (mid.inline !== `${mid.bar}px`) v.push(`mid-open the panel's inline top is "${mid.inline}", want "${mid.bar}px" (the topbar's bottom)`);
+      const rest = await read(1300);
+      if (rest?.inline) v.push(`at rest the panel keeps an inline top "${rest.inline}" (the stylesheet's anchor() should place it)`);
+      if (rest && Math.abs(rest.top - rest.bar) > 0.5) v.push(`at rest the panel's top is ${rest.top}, the topbar's bottom ${rest.bar}`);
+      await page(`m.key("Escape");`);
+      const out = await read(80);
+      if (out && out.inline !== `${out.bar}px`) v.push(`mid-close the panel's inline top is "${out.inline}", want "${out.bar}px"`);
+      console.log(`        mid-open ${JSON.stringify(mid)}; rest ${JSON.stringify(rest)}; mid-close ${JSON.stringify(out)}`);
       return v;
     }));
     // a window resize while the panel opens: the grid ends with the columns a fresh open at that size gives, docked
