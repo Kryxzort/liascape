@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, type RefCallback, type RefObject } from "react";
 import { useMotion } from "../components/motion";
-import { glideSpeed, scrollingFast } from "../components/fastScroll";
+import { scrollSpeed, scrollingFast } from "../components/fastScroll";
 
 // Smooth wheel scrolling: wheel adds velocity; a rAF loop eases the offset with friction decay →
 // momentum scrolling (the native Electron scroll is instant). Skips inputs/sliders so spinners keep
@@ -66,8 +66,8 @@ function bind(el: HTMLElement, axis: "y" | "x", motionOn: () => boolean): () => 
     const dt = last ? Math.min(t - last, 64) : 16;
     last = t;
     velocity *= Math.pow(FRICTION, dt / 16);
-    if (Math.abs(velocity) < STOP) { animating = false; velocity = 0; glideSpeed(el, 0); return; }
-    glideSpeed(el, Math.abs(velocity) / 16); // a fast glide holds its cards still (components/fastScroll.ts)
+    if (Math.abs(velocity) < STOP) { animating = false; velocity = 0; scrollSpeed(el, 0); return; }
+    scrollSpeed(el, Math.abs(velocity) / 16); // a fast glide holds its cards still (components/fastScroll.ts)
     if (stale) measure();
     const cur = axis === "x" ? el.scrollLeft : el.scrollTop;
     const n = Math.min(max, Math.max(0, cur + velocity * (dt / 16)));
@@ -75,7 +75,7 @@ function bind(el: HTMLElement, axis: "y" | "x", motionOn: () => boolean): () => 
     if (axis === "x") el.scrollLeft = n; else el.scrollTop = n;
     requestAnimationFrame(frame);
   };
-  const halt = () => { animating = false; velocity = 0; glideSpeed(el, 0); };
+  const halt = () => { animating = false; velocity = 0; scrollSpeed(el, 0); };
 
   const onWheel = (e: WheelEvent) => {
     if (e.ctrlKey) return; // zoom / pinch: not a scroll
@@ -87,7 +87,8 @@ function bind(el: HTMLElement, axis: "y" | "x", motionOn: () => boolean): () => 
     if (!delta) return;
     // motion off (the toggle or prefers-reduced-motion) or a touchpad: the browser scrolls; a running glide yields to it
     // Guard: probe-layout scroll:off / scroll:touchpad
-    if (!motionOn() || !isNotch(e, delta)) { halt(); return; }
+    // (a native scroll's own hold isn't let go by each of its events: its scroll events measure it, below)
+    if (!motionOn() || !isNotch(e, delta)) { if (animating) halt(); return; }
     e.preventDefault();
     measure(); // user input boundary: re-measure here (cheap, not per-frame) so loadmore growth lands
     velocity = Math.max(-MAX_VELOCITY, Math.min(MAX_VELOCITY, velocity + delta * (IMPULSE / 100)));
@@ -107,12 +108,36 @@ function bind(el: HTMLElement, axis: "y" | "x", motionOn: () => boolean): () => 
   };
   const onClick = (e: MouseEvent) => { if (swallowClick) { swallowClick = false; e.preventDefault(); e.stopPropagation(); } };
 
+  // A native scroll (a touchpad, the scrollbar, the keyboard) is measured here, from its scroll events: the offset's change
+  // over the events' own timestamps (a few frames), fed to the same hold as the glide's speed. PERF: nothing but the
+  // offset is read (the scroll step runs before the frame's style and layout, so the offset is already current: no layout
+  // read, no rect, no scroll extent). A gap longer than NATIVE_GAP between two events starts afresh (a jump to a kept
+  // offset is one event, not a fast scroll) and the hold lets go that long after the last event. Guard: probe-layout
+  // perf:glideHold:native
+  const NATIVE_WIN = 40, NATIVE_GAP = 100;
+  let nT = 0, nPos = 0, nTimer = 0;
+  const onScroll = (e: Event) => {
+    const pos = axis === "x" ? el.scrollLeft : el.scrollTop;
+    if (animating) { nT = 0; clearTimeout(nTimer); return; } // the glide's own writes: its frames report its speed
+    const t = e.timeStamp;
+    if (!nT || t - nT > NATIVE_GAP) { nT = t; nPos = pos; } // first event of a scroll: no speed yet
+    else if (t - nT >= NATIVE_WIN) { scrollSpeed(el, Math.abs(pos - nPos) / (t - nT)); nT = t; nPos = pos; }
+    clearTimeout(nTimer);
+    // the stop is confirmed one frame later: a long frame (a hold starting is one) can run this timer before the scroll
+    // event that is already due, and letting go then would start the burst of work the hold is there to avoid
+    nTimer = window.setTimeout(() => {
+      const seen = nT;
+      requestAnimationFrame(() => { if (nT === seen && !animating) { nT = 0; scrollSpeed(el, 0); } });
+    }, NATIVE_GAP);
+  };
+
   el.addEventListener("wheel", onWheel, { passive: false });
+  el.addEventListener("scroll", onScroll, { passive: true });
   el.addEventListener("pointerdown", onDown, true);
   el.addEventListener("click", onClick, true);
   return () => {
-    halt(); ro.disconnect();
-    el.removeEventListener("wheel", onWheel); el.removeEventListener("pointerdown", onDown, true); el.removeEventListener("click", onClick, true);
+    halt(); ro.disconnect(); clearTimeout(nTimer);
+    el.removeEventListener("wheel", onWheel); el.removeEventListener("scroll", onScroll); el.removeEventListener("pointerdown", onDown, true); el.removeEventListener("click", onClick, true);
   };
 }
 

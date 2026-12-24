@@ -95,6 +95,9 @@
 //   perf:glideHold        while a fast wheel glide moves the Library (autoplaying previews, the pointer resting on a card) no
 //                         preview <video> mounts or drops and no card takes the pointer; a press stops the glide and reaches
 //                         nothing; once it slows every card on screen plays (components/fastScroll.ts)
+//   perf:glideHold:native the same hold for a native scroll (a touchpad's fractional precise wheel events, no glide): a slow
+//                         one still mounts the previews of the cards that pass, a fast one mounts / drops none and hovers no
+//                         card (the scroller carries .glide-fast), and the hold lets go once it stops
 //   grid:boot[:wide]      booted straight into a Square (1:1) / widescreen (16:9) Library (its items and the settings arrive
 //                         after mount): the column fit binds (the grid has a fitted --cols, a resize refits it) and the first
 //                         column count painted with cards is the final one (no stylesheet default, no other aspect's fit first)
@@ -2243,6 +2246,90 @@ app.whenReady().then(async () => {
       if (moved.length) v.push(`a press during the fast glide didn't stop it: ${moved.length} frames moved after it`);
       if (g.clicks) v.push(`a press during the fast glide reached the page (${g.clicks} clicks): it only stops the glide`);
       if (after.video < after.on) v.push(`after the glide only ${after.video} of the ${after.on} cards on screen play their preview`);
+      return v;
+    });
+
+    // A native scroll (a touchpad's precise, fractional wheel events: the page never glides it) is held still too once it's
+    // fast: slow first (cards that pass play their preview), then fast, then stopped (the hold lets go).
+    await cell("perf:glideHold:native", async () => {
+      const v = [];
+      await perfSetup();
+      await setSettings({ previewNotHovered: ["gif", "video", "image"], liveWallpaperBehindAllTabs: false });
+      await win.loadURL(withToken(U + "/"));
+      for (let i = 0; i < 100; i++) { if (await js(`document.querySelectorAll('.lib-scroll .card.lib').length`) >= PERF_N) break; await sleep(100); }
+      await js(PAGE);
+      await resize(1400, 900);
+      await tab("Library");
+      const VIDS = `(() => { const sc = document.querySelector(".lib-scroll"), r = sc.getBoundingClientRect();
+        const on = [...sc.querySelectorAll(".card.lib")].filter((c) => { const b = c.getBoundingClientRect(); return b.top >= r.top && b.bottom <= r.bottom; });
+        return { on: on.length, video: on.filter((c) => c.querySelector("video")).length }; })()`;
+      const at = await js(`(() => { const sc = document.querySelector(".lib-scroll"); sc.scrollTop = 0; const b = sc.getBoundingClientRect();
+        const mx = b.x + b.width / 2, my = b.y + b.height / 2; let best = null, d = Infinity;
+        for (const c of sc.querySelectorAll(".card.lib")) { const r = c.getBoundingClientRect(); const dd = Math.hypot(r.x + r.width / 2 - mx, r.y + r.height / 2 - my); if (dd < d) { d = dd; best = r; } }
+        return { x: Math.round(best.x + best.width / 2), y: Math.round(best.y + best.height / 2), room: sc.scrollHeight - sc.clientHeight }; })()`);
+      let before = null;
+      for (let w = 0; w < 80; w++) { before = await js(VIDS); if (before.on && before.video === before.on) break; await sleep(100); }
+      if (!before.video) return [`no card on screen plays its preview before the scroll (${JSON.stringify(before)}) — proved nothing`];
+      win.webContents.sendInputEvent({ type: "mouseMove", x: at.x, y: at.y }); await sleep(400);
+      await js(`(() => { const sc = document.querySelector(".lib-scroll"); const g = window.__gn = { s: [], m: [], o: [], w: [] }; let last = null;
+        addEventListener("wheel", (e) => { if (window.__gn === g) g.w.push(performance.now()); }, { passive: true });
+        const tick = () => { if (window.__gn !== g) return; g.s.push([performance.now(), sc.scrollTop, sc.classList.contains("glide-fast")]); requestAnimationFrame(tick); }; requestAnimationFrame(tick);
+        g.mo = new MutationObserver((rs) => { const t = performance.now(); for (const r of rs) { for (const n of r.addedNodes) if (n.nodeName === "VIDEO") g.m.push([t, 1]); for (const n of r.removedNodes) if (n.nodeName === "VIDEO") g.m.push([t, -1]); } });
+        g.mo.observe(sc, { childList: true, subtree: true });
+        sc.addEventListener("mouseover", (e) => { const w = e.target.closest?.(".thumb-wrap"); if (w && w !== last) { last = w; g.o.push(performance.now()); } }, true); })()`);
+      // a two-finger swipe: fractional precise deltas at the display's pace (a touchpad sends them per frame, never a notch)
+      const swipe = async (ms, px) => {
+        const t0 = Date.now(); let n = 0;
+        while (Date.now() - t0 < ms) {
+          const dy = px * (1 + 0.37 * Math.sin(n++ / 3)) + 0.31; // never a whole number
+          win.webContents.sendInputEvent({ type: "mouseWheel", x: at.x, y: at.y, canScroll: true, deltaX: 0, deltaY: -dy, wheelTicksX: 0, wheelTicksY: -dy / 120, hasPreciseScrollingDeltas: true });
+          await sleep(8);
+        }
+      };
+      const t0 = await js(`performance.now()`);
+      await swipe(2500, 1.6); // slow
+      const tSlow = await js(`performance.now()`);
+      await sleep(500);
+      const tFast0 = await js(`performance.now()`);
+      await swipe(1000, 55); // fast: the page sees about a third of what is sent
+      // the page takes the queued wheel events up late under load: wait until the offset has held still for a second
+      for (let w = 0, still = 0, y0 = -1; w < 60 && still < 4; w++) { await sleep(300); const y = await js(`document.querySelector(".lib-scroll").scrollTop`); still = y === y0 ? still + 1 : 0; y0 = y; }
+      const g = await js(`(() => { const g = window.__gn; g.mo.disconnect(); window.__gn = null; return { s: g.s, m: g.m, o: g.o, w: g.w }; })()`);
+      let after = null;
+      for (let w = 0; w < 80; w++) { after = await js(VIDS); if (after.on && after.video === after.on) break; await sleep(100); }
+      win.webContents.sendInputEvent({ type: "mouseMove", x: 2, y: 2 });
+      await js(`document.querySelector(".lib-scroll").scrollTop = 0`);
+      // the stretches the grid moved faster than FAST (px per ms over the last WIN ms), each less its first LAG ms (as
+      // perf:glideHold); the page's own scroll animation carries a swipe on after its last event, so they end where they end
+      const FAST = 1.5, LAG = 180, WIN = 40; // LAG: the hold starts after a native scroll's first ~40 ms window, then the observers' next report
+      const runs = []; let cur = null;
+      for (let i = 1, j = 0; i < g.s.length; i++) {
+        const [t, y] = g.s[i];
+        while (j < i - 1 && t - g.s[j + 1][0] >= WIN) j++;
+        const [t0w, y0] = g.s[j], [tp, yp] = g.s[i - 1];
+        if (t >= tFast0 && t > t0w && Math.abs(y - y0) / (t - t0w) >= FAST) { if (!cur) runs.push(cur = { from: tp, to: t, px: 0 }); cur.to = t; cur.px += Math.abs(y - yp); } else cur = null;
+      }
+      const inFast = (t) => runs.some((r) => t >= r.from + LAG && t <= r.to);
+      const fastMs = runs.reduce((a, r) => a + Math.max(0, r.to - r.from - LAG), 0), fastPx = runs.reduce((a, r) => a + r.px, 0);
+      const inSlow = (t) => t >= t0 && t <= tSlow;
+      const slowPx = (() => { const a = g.s.filter(([t]) => inSlow(t)); return a.length ? a.at(-1)[1] - a[0][1] : 0; })();
+      const fastS = g.s.filter(([t]) => inFast(t)), held = fastS.filter(([, , f]) => f).length;
+      const slowHeld = g.s.filter(([t, , f]) => inSlow(t) && f).length;
+      const mounted = g.m.filter(([t, d]) => inFast(t) && d > 0).length, dropped = g.m.filter(([t, d]) => inFast(t) && d < 0).length;
+      const overs = g.o.filter(inFast).length, slowMounts = g.m.filter(([t, d]) => inSlow(t) && d > 0).length;
+      const stopAt = g.s.filter(([t, y], i) => t >= tFast0 && i && g.s[i - 1][1] !== y).at(-1)?.[0] ?? tFast0;
+      const letGo = g.s.find(([t, , f]) => t >= (runs.at(-1)?.to ?? tFast0) && !f)?.[0];
+      { const tr = []; let pf = null; for (const [t, y, f] of g.s) if (t >= tFast0 && f !== pf) { tr.push(`${f ? "on" : "off"}@${(t - tFast0).toFixed(0)}/${y.toFixed(0)}`); pf = f; } console.log(`        hold: ${tr.join(" ")}; stretches ${runs.map((r) => `${(r.from - tFast0).toFixed(0)}-${(r.to - tFast0).toFixed(0)}`).join(" ")}; last move ${(stopAt - tFast0).toFixed(0)}`); }
+      console.log(`        slow ${slowPx.toFixed(0)} px in ${(tSlow - t0).toFixed(0)} ms: ${slowMounts} videos mounted, hold on ${slowHeld} frames; ${runs.length} fast stretches, ${fastMs.toFixed(0)} ms, ${fastPx.toFixed(0)} px (room ${at.room}): ${mounted} mounted, ${dropped} dropped, ${overs} hovered, hold on ${held} of ${fastS.length} frames; hold let go ${letGo ? (letGo - stopAt).toFixed(0) : "never"} ms after the last move; ${g.w.length} wheel events; on screen after ${JSON.stringify(after)}`);
+      if (fastMs < 150 || fastPx < 500) return [`the native swipe moved fast for ${fastMs.toFixed(0)} ms, ${fastPx.toFixed(0)} px (≥ 150 ms and 500 px needed) — proved nothing`];
+      if (slowPx < 200) return [`the slow swipe moved ${slowPx.toFixed(0)} px (≥ 200 needed) — proved nothing`];
+      if (mounted + dropped) v.push(`${mounted} preview videos mounted and ${dropped} dropped while a native scroll moved fast (none: they wait until it slows)`);
+      if (overs) v.push(`${overs} cards took the resting pointer while a native scroll moved fast (none until it slows)`);
+      if (held < fastS.length * 0.7) v.push(`the scroller carried .glide-fast on only ${held} of ${fastS.length} frames of the fast native scroll`);
+      if (slowHeld) v.push(`a slow native scroll was held still for ${slowHeld} frames (it must mount the cards that pass)`);
+      if (!slowMounts) v.push("a slow native scroll mounted no preview video for the cards that passed");
+      if (!letGo || letGo - stopAt > 400) v.push(`the hold let go ${letGo ? (letGo - stopAt).toFixed(0) + " ms" : "never"} after the scroll stopped (≤ 400 ms)`);
+      if (after.video < after.on) v.push(`after the scroll only ${after.video} of the ${after.on} cards on screen play their preview`);
       return v;
     });
 

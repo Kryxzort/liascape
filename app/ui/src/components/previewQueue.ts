@@ -38,7 +38,7 @@ function send() {
 }
 
 // PERF: one observer for every card; its entries carry their boxes, so nothing here reads layout. It stops watching while a
-// wheel glide moves a list fast (a scroll sends only once it stops anyway) and watches every card again once it slows
+// wheel glide or a native scroll moves a list fast (a scroll sends only once it stops anyway) and watches every card again once it slows
 // (components/fastScroll.ts)
 function observer(): IntersectionObserver {
   if (io) return io;

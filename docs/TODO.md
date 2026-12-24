@@ -354,9 +354,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       transitions `box-shadow` (a blur radius growing, against `.claude/rules/ui/design.md` § Performance), which changes
       the card's painted bounds every frame (~29 full Layerizes per hover at 144 Hz, 3–8 ms each with previews playing).
       Fade a static glow on opacity instead, with the same look.
-- [ ] A touchpad's scroll (native, not the wheel glide) still mounts and drops preview videos as cards pass, and
-      hovers them: hold the cards still while it scrolls fast too (`fastScroll.ts` reads only the glide's own speed; a
-      native scroll needs a speed measured without a layout read in its scroll event).
 - [ ] A matrix cell that hangs: twice a shard's probe sat in one cell (`scene × sceneProp:restart` for 30 min; 90 min
       after `single × pause:appBg`, next in order `single × load:duringRestart`, ignoring SIGTERM), neither reproduced
       alone. The runner now names a hung cell as an ERROR with its last phase and log lines: read that the next time it

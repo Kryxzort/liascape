@@ -69,10 +69,10 @@ the floor; a new element is designed to delight within the toggles and the frame
 - A grid's scroller (`.lib-scroll`, `.br-scroll`) is composited (`will-change: scroll-position`): a transparent scroller at
   device scale 1 isn't otherwise (Chromium keeps LCD text for it), so each glide frame repainted the grid and laid out every
   preview's layer again (Layerize). Guard: probe-layout `perf:gridScroll`, `perf:gridScroll:browse`.
-- A fast wheel glide holds a grid's cards still (`app/ui/src/components/fastScroll.ts`, from ~a screen a second until it
+- A fast wheel glide or native scroll (a touchpad, the scrollbar, the keyboard: measured from its scroll events' offset and timestamps, no layout read) holds a grid's cards still (`app/ui/src/components/fastScroll.ts`, from ~a screen a second until it
   slows to half that): no preview starts or stops (the on-screen observers of `autoplay.ts` and `previewQueue.ts` pause) and
   no card takes the pointer (`.glide-fast`). Each video mounted or dropped and each hover's glow laid every compositor layer
-  out again. Guard: probe-layout `perf:glideHold`.
+  out again. Guard: probe-layout `perf:glideHold`, `perf:glideHold:native`.
 - No compositing layer per card at rest (`will-change` on a card's part only while its card is hovered, as `.dl-btn`): each
   is a paint chunk Layerize sorts on every frame a picture lands or a gif steps. Guard: matrix `browse:cardLayers`.
 - Animate transform / opacity / filter only. Glow is a static shadow toggled by state (pulse via opacity on a composited layer); never animate a blur radius. No `backdrop-filter: blur`.
