@@ -3506,3 +3506,37 @@ as far as WE's at 15 fps (at the apex, t 1.17 s: 23 canvas px below WE's dots, 4
 ported: WE's 15 fps fountain shows 37 distinct dots, ours 25-31 — inferred: ours emits two particles in one frame now and
 then (the rate × dt accumulator at 15 / s × 1/15 s), drawn on one spot, where WE spaces them evenly. And the variant had to leave
 the emitter's `directions` / `speedmin` / `speedmax` / `distancemin` out: with them (zero) WE emitted nothing, ours did.
+
+### createLayer with a colour and no image is a solid layer (S37): fork against WE 2.8.797 (2026-12-24)
+
+**What WE does** (2.8.797's `scenescript64.dll` and `wallpaper64.exe`, objdump and their `.pdata`). `IScene.createLayer`
+is the dll's 0x181358b60. For a configuration object it builds the eight type keys `model particle sprite image text
+light sound camera` (0x181358e41 on), asks the host one yes/no question (its interface's vtable +0x90, 0x181359101) and
+takes `models/util/solidlayer_depthtest.json` when it says yes, else `models/util/solidlayer.json` (0x18135910b). Then
+(0x1813593e1–0x1813594de): when the parsed configuration has a `color`, no `path` object (JSON type 7, the type its
+root must have) and none of the eight keys, it writes that model into `image` before handing the JSON to the host.
+The host's object factory (`wallpaper64.exe` 0x14017c160) tries `model`, `image`, `text`, `light`, `sound`, `camera`,
+`shape`, `path` in turn and otherwise makes a plain 0x2d0-byte object (vtable 0x14056e1e0, 0x14017d246), which is what
+a configuration without a colour still becomes.
+**Inferred**: the host question is "the scene is perspective" (no `orthogonalprojection`): the one library 3D scene with
+util layers, 3509243656, writes the `_depthtest` models.
+
+**What LWE did**: `create_layer` passed the configuration through as written, so 2890767643's progress bar
+(`thisScene.createLayer({ alpha, color, size })`, a Workshop asset script on layer 225) got a plain object with no
+`size`: its init stopped at `background.size.x` (line 136, "cannot read property 'x' of undefined"), its update then at
+`defScale.x` (line 99, never set), so the bar stayed at full width with no background. Not the scene's bug: WE builds
+a solid layer.
+
+**Fix** (fork, `Scripting/SceneObject.cpp` `solidByDefault`): the same rule, before the Workshop path rewrite, with the
+`_depthtest` model in a perspective scene. Guard: host_api_test `create_layer_without_an_image_is_solid` (a colour-only
+configuration draws its 8 px square at 36..43 and has `size` 8 8; a colourless one draws nothing).
+
+**Result** (`scene_health.sh --only 2890767643` on a private copy, the worker built against the dev core; no WE
+reference: WE crashes on this scene in the capture rig). Before (6eea922): script_error 5, unknown_object 2 (484: keys
+`alpha color id name size`; 485: `id name`), the bar white at its full 512 px. After (the fix): script_error 3 (all
+layer 118's: layers the scene doesn't have), unknown_object 1 (485), and the bar at the year's share with the
+half-alpha background over the rest, as the script means. Left: the bar's percentage text. The script makes it with
+`thisScene.createLayer(thisScene.getLayer('Style1'))`; WE hands any non-model object to `_Internal.stringifyConfig`
+(`JSON.stringify` with `toConfigString`), so what it builds depends on which of a V8 layer object's properties are
+own and enumerable, not decoded yet; LWE's layer handles have none (prototype getters), so 485 is a plain object and
+no text is drawn.

@@ -1,0 +1,74 @@
+From a9d41426651e52f4744cbd52178dd1880ec260f6 Mon Sep 17 00:00:00 2001
+From: Kryxzort <101042137+Kryxzort@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 16:19:37 +0530
+Subject: [PATCH] script: createLayer with a colour and no image is a solid
+ layer
+
+WE's scenescript (2.8.797 scenescript64.dll, createLayer 0x181358b60) writes
+models/util/solidlayer.json into `image` when a configuration has a `color`, no
+`path` object and none of model / particle / sprite / image / text / light /
+sound / camera (solidlayer_depthtest.json when its host says yes at vtable
++0x90, read as a perspective scene). The core passed the configuration through,
+so createLayer ({ alpha, color, size }) became a plain object with no `size`:
+2890767643's progress bar script stopped at `background.size.x` and drew no
+background or percentage text.
+
+Test: liascape host_api_test create_layer_without_an_image_is_solid (the
+colour-only layer draws its square and has size 8 8; a colourless one draws
+nothing). Red on c73d939: `size` undefined, nothing drawn.
+
+Origin: ours
+Why: liascape docs/TODO.md (scene compatibility: 2890767643's createLayer)
+Status: candidate-for-upstream
+Co-Authored-By: Claude Opus 5.5, effort high <noreply@anthropic.com>
+---
+ .../WallpaperEngine/Scripting/SceneObject.cpp | 29 ++++++++++++++++++-
+ 1 file changed, 28 insertions(+), 1 deletion(-)
+
+diff --git a/src/core/WallpaperEngine/Scripting/SceneObject.cpp b/src/core/WallpaperEngine/Scripting/SceneObject.cpp
+index dbde9ee..92cf46b 100644
+--- a/src/core/WallpaperEngine/Scripting/SceneObject.cpp
++++ b/src/core/WallpaperEngine/Scripting/SceneObject.cpp
+@@ -260,6 +260,32 @@ std::string configForAsset (const std::string& file) {
+     return config.dump ();
+ }
+ 
++/**
++ * WE's scenescript (2.8.797 scenescript64.dll, createLayer 0x181358b60) fills in `image` for a configuration that has a
++ * `color`, no `path` object (the factory's path object) and none of `model particle sprite image text light sound
++ * camera`: a solid layer, so `createLayer ({ color, size, alpha })` is a coloured rectangle with a size (2890767643's
++ * progress bar), not a plain object. A 3D scene gets the depth-tested one (its host check at vtable +0x90 is read as "the scene is
++ * perspective": Inferred, from the editor writing *_depthtest models in 3D scenes)
++ */
++std::string solidByDefault (const std::string& config, bool perspective) {
++    nlohmann::json json;
++    try {
++	json = nlohmann::json::parse (config);
++    } catch (const std::exception&) {
++	return config;
++    }
++    if (!json.is_object () || !json.contains ("color") || (json.contains ("path") && json["path"].is_object ())) {
++	return config;
++    }
++    for (const char* key : { "model", "particle", "sprite", "image", "text", "light", "sound", "camera" }) {
++	if (json.contains (key)) {
++	    return config;
++	}
++    }
++    json["image"] = perspective ? "models/util/solidlayer_depthtest.json" : "models/util/solidlayer.json";
++    return json.dump ();
++}
++
+ std::string jsString (JSContext* ctx, JSValueConst value) {
+     const char* str = JS_ToCString (ctx, value);
+     std::string result = str == nullptr ? "" : str;
+@@ -301,7 +327,8 @@ JSValue create_layer (JSContext* ctx, JSValueConst this_val, int argc, JSValueCo
+ 		JS_FreeValue (ctx, internal);
+ 		return JS_EXCEPTION;
+ 	    }
+-	    config = jsString (ctx, text);
++	    config = solidByDefault (jsString (ctx, text),
++				     container->getScene ().getScene ().camera.projection.isPerspective);
+ 	    JS_FreeValue (ctx, text);
+ 	    JS_FreeValue (ctx, stringify);
+ 	    JS_FreeValue (ctx, internal);

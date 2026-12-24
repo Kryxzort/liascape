@@ -5405,6 +5405,40 @@ static bool create_layer_builds_layers () {
     return true;
 }
 
+// thisScene.createLayer with a colour and no type key (no image, model, particle, text, …) is a solid layer, as WE's
+// scenescript fills `image` with models/util/solidlayer.json: it has a size and draws in its colour (2890767643's
+// progress bar reads `background.size.x`). Without a colour it stays a plain object, drawing nothing. Unpatched: a
+// plain object, `size` undefined and nothing drawn
+static bool create_layer_without_an_image_is_solid () {
+    if (!script_tests_can_run ()) {
+        return true;
+    }
+    const std::string script =
+        "let made, bare, ok;\n"
+        "export function init(value) {\n" + js_checks (
+        "made = thisScene.createLayer({ alpha: 1, color: new Vec3(0, 0, 0), size: thisLayer.size.toString(),"
+        " origin: new Vec3(40, 16, 0) });\n"
+        "bare = thisScene.createLayer({ size: '8 8', origin: new Vec3(20, 16, 0) });\n"
+        "check('made', made !== undefined && bare !== undefined);\n"
+        "check('size', made.size !== undefined && made.size.x == 8 && made.size.y == 8);\n")
+        + "  ok = fails.length == 0;\n  return ok;\n}\n"
+        "export function update(value) { return ok; }";
+    const std::string dir = script_scene (square (1, scripted ("visible", "true", script) + ",\"origin\":\"8 16 0\""));
+    ScriptRig rig;
+    CHECK (rig.open (dir), "load/build of %s failed", dir.c_str ());
+    rig.step ();
+    rig.step ();
+    std::string want = covered (4, 11);
+    for (int x = 36; x <= 43; x++) {
+        want[x] = '#';
+    }
+    const std::string got = rig.row ();
+    printf ("    %s\n", got.c_str ());
+    CHECK (got == want, "want %s (sq1 missing: a failed check, see FAILS above; 36..43: the colour-only layer; "
+                        "16..23: the colourless one, which draws nothing)", want.c_str ());
+    return true;
+}
+
 // a text script property the scene stores as "0.5, 1, 1" is that string (2 library scenes split it; unpatched it
 // was parsed into a Vec3); V8's RegExp.$1 / lastMatch after a match (2932157836's clock; unpatched undefined)
 static bool script_strings_and_regexp () {
@@ -10337,6 +10371,7 @@ int main (int argc, char** argv) {
     run ("script_controls_a_sound", script_controls_a_sound);
     run ("layer_transform_api", layer_transform_api);
     run ("create_layer_builds_layers", create_layer_builds_layers);
+    run ("create_layer_without_an_image_is_solid", create_layer_without_an_image_is_solid);
     run ("create_model_data_draws", create_model_data_draws);
     run ("script_strings_and_regexp", script_strings_and_regexp);
     run ("video_texture_api", video_texture_api);

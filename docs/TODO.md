@@ -548,12 +548,14 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       and health runners after each (UPSTREAM.md).
       - Upstream PRs to import as labelled patches: #631 (binary parser hardening), #694 (PulseAudio capture-stream leak).
       - Single scenes: 3243449890's compose layer 16613, named in `dependencies`, needs WE's flag 0x1010 (no WE
-        reference yet); a flag-0x100 image layer gets no last draw; random particles / shafts / text (3490034653, 3478602089, 2561227934, 3363252053, 2511663284, 2951169110); 2890767643's `createLayer ({alpha, color, size})` (no image): the layer it returns reads an
-        undefined vector (likely `size`), so the progress bar's script stops (what does WE build for it?). The scene
-        health report's other degraded scenes (`docs/player/reports/scene-health.md`) are the scripts' own errors,
-        which WE's V8 throws too: a script bound to `visible` writing `.x` (3219908811, 3243449890), `event` /
-        `scene` out of scope (3042492564, 3326873240), a mangled `AUDIO_RESOLUTION_16` (3163060610), `update`
-        exported twice (3432999904), layers that aren't in the scene (2890767643, 2904908532).
+        reference yet); a flag-0x100 image layer gets no last draw; random particles / shafts / text (3490034653,
+        3478602089, 2561227934, 3363252053, 2511663284, 2951169110); 2890767643's percentage text: its progress-bar
+        script copies a text layer with `createLayer (thisScene.getLayer ('Style1'))`, which gives a plain object and no
+        text (decode which of a WE layer's properties `JSON.stringify` sees, gap audit § createLayer with a colour). The
+        scene health report's other degraded scenes (`docs/player/reports/scene-health.md`) are the scripts' own errors,
+        which WE's V8 throws too: a script bound to `visible` writing `.x` (3219908811, 3243449890), `event` / `scene`
+        out of scope (3042492564, 3326873240), a mangled `AUDIO_RESOLUTION_16` (3163060610), `update` exported twice
+        (3432999904), layers that aren't in the scene (2890767643, 2904908532).
       - The 0.5 s reference frames of parallax scenes (3233141951, 3219908811, 3363252053, 3354740764, 2951169110,
         3289734539): WE's pointer arrives late in the capture; nudge earlier, or take that frame from wallpiper.
       - Owner's call: WE's cursor ripple (3184155462) scales with the frame time, weak at WE's 240 fps on Windows and
