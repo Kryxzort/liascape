@@ -274,14 +274,16 @@ async function browseRun() {
     }
   });
   const cards = `document.querySelectorAll(".br-scroll .card").length`;
-  // every card on screen has its pictures in: its still (the first .thumb) complete, and its gif's where one is mounted.
+  // every card on screen has its pictures in: its still (the first .thumb) asked and complete (an <img> with no src yet, a
+  // card the near-band watch hasn't reached, reads complete: the src change wakes the check), and its gif's where one is
+  // mounted.
   // Watched in the page, not polled: an IntersectionObserver keeps the cards on screen (no forced layout, unlike reading
   // every card's box) and a check runs on each picture's load / error and each change to the grid, so the wait costs the
   // page next to nothing and one evaluation per step (a 50 ms poll of every card's box was ~0.7 s of the run's main thread).
   const shownWait = (ms) => `new Promise((res) => {
     let sc = null, io = null, mo = null, vis = new Set(), seen = new WeakSet(), done = false;
     const check = () => { if (done) return; const on = [...vis].filter((c) => c.isConnected && !c.classList.contains("skel-card"));
-      if (on.length && on.every((c) => [...c.querySelectorAll("img.thumb")].every((i) => i.complete))) finish(on.length); };
+      if (on.length && on.every((c) => [...c.querySelectorAll("img.thumb")].every((i) => i.getAttribute("src") && i.complete))) finish(on.length); };
     const watch = () => { for (const c of sc.querySelectorAll(".card")) if (!seen.has(c)) { seen.add(c); io.observe(c); } };
     const unbind = () => { io?.disconnect(); mo?.disconnect(); sc?.removeEventListener("load", check, true); sc?.removeEventListener("error", check, true); };
     const bind = () => { unbind(); vis = new Set(); seen = new WeakSet(); sc = document.querySelector(".br-scroll"); if (!sc) return;
