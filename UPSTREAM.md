@@ -168,7 +168,11 @@ it inside this repo's devShell). The source cache is `~/.cache/liascape/src/lwe-
    for cargo).
 3. Update `third_party/lwe/PIN`: `rev` (new branch head), `base`, `date`, `version` (upstream's
    tag), `submodules` (`git submodule status` of the new rev), and `nix_hash` (set a fake hash,
-   `nix build .#lwe-core`, copy the `got:` hash).
+   `nix build .#lwe-core`, copy the `got:` hash). Take it only from a fetch whose log has no
+   `Failed to clone` and a `checked out` line for every submodule: when a clone fails and is
+   retried, git leaves a submodule whose HEAD already sat at its commit empty (nixpkgs' fetchgit
+   too), and that tree's hash is no one else's. A fetch that has never seen a store path with the
+   hash proves it: `nix-build` of a `fetchFromGitHub` with the PIN's values.
 4. `bash scripts/lwe.sh fetch patches verify` (regenerates `patches/lwe/`), then
    `python3 scripts/gen-credits.py`; `nm` the new core into
    `src/player/tests/fixtures/lwe_exports.txt` if the API changed.
