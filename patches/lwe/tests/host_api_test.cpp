@@ -4074,6 +4074,48 @@ static bool unset_slots_are_not_missing () {
     return true;
 }
 
+// a sampler the program compiles out names no missing asset, even when its default is a render target the scene
+// never makes: WE's stock genericparticle / billboard4 / generic4 declare g_Texture2 / g_Texture8 =
+// _rt_FullDepthBuffer under SOFTBLENDING (off unless a material sets it), and the shader metadata is read whatever
+// the #if. Unpatched: every particle system of 3042492564 and five more scenes reported it missing. A sampler the
+// program does use still reports a target that isn't there
+static bool compiled_out_samplers_are_not_missing () {
+    if (!script_tests_can_run ()) {
+        return true;
+    }
+    const auto health_of = [] (const std::string& combos, const char* target) {
+        const std::string dir = camera_scene ("\"zoom\":1", b9_object (1, 16));
+        b9_layer (dir,
+                  std::string ("// [COMBO] {\"material\":\"s\",\"combo\":\"SOFTX\",\"default\":0}\n#if SOFTX\n"
+                               "uniform sampler2D g_Texture2; // {\"default\":\"")
+                      + target + "\",\"hidden\":true}\n#endif\n",
+                  "#if SOFTX\n\tgl_FragColor = vec4(texSample2D(g_Texture2, vec2(0.5, 0.5)).rgb, 1.0);\n#else\n"
+                  "\tgl_FragColor = vec4(1.0, 1.0, 1.0, 1.0);\n#endif");
+        write_file (dir + "/materials/b9.json", "{\"passes\":[{\"shader\":\"b9\",\"cullmode\":\"nocull\",\"depthtest\":\"disabled\","
+                                                "\"depthwrite\":\"disabled\",\"blending\":\"normal\""
+                                                    + combos + "}]}\n");
+        const std::string path = dir + "/health.jsonl";
+        setenv ("WPENGINE_HEALTH", path.c_str (), 1);
+        ScriptRig rig;
+        const bool opened = rig.open (dir);
+        unsetenv ("WPENGINE_HEALTH");
+        if (opened) {
+            rig.step ();
+        }
+        return std::make_pair (opened, health_lines (path));
+    };
+    const auto [offOpened, off] = health_of ("", "_rt_FullDepthBuffer");
+    const auto [onOpened, on] = health_of (",\"combos\":{\"SOFTX\":1}", "_rt_NoSuchTarget");
+    CHECK (offOpened && onOpened, "load/build of a scene failed");
+    const std::string* offMissing = health_find (off, { "\"ev\":\"missing_asset\"" });
+    const std::string* onMissing = health_find (on, { "\"ev\":\"missing_asset\"", "_rt_NoSuchTarget" });
+    printf ("    compiled out: %s\n    used: %s\n", offMissing ? offMissing->c_str () : "nothing missing",
+            onMissing ? onMissing->c_str () : "nothing missing");
+    CHECK (offMissing == nullptr, "a compiled-out sampler's default is reported missing: %s", offMissing->c_str ());
+    CHECK (onMissing != nullptr, "a used sampler's missing render target went unreported");
+    return true;
+}
+
 // an image layer's `instance.textures` replace its material's own, slot by slot, and its `instance.usertextures`
 // still sit over them: 3516106265's dock launchers (a solidlayer_instance material holding util/white, the instance
 // naming default_dock_icon, a `usershortcut` usertexture none picked) draw the instance's picture. Here the material
@@ -10032,6 +10074,7 @@ int main (int argc, char** argv) {
     run ("usertexture_follows_a_live_pick", usertexture_follows_a_live_pick);
     run ("usertexture_follows_a_picks_format", usertexture_follows_a_picks_format);
     run ("unset_slots_are_not_missing", unset_slots_are_not_missing);
+    run ("compiled_out_samplers_are_not_missing", compiled_out_samplers_are_not_missing);
     run ("instance_textures_replace_the_materials", instance_textures_replace_the_materials);
     run ("effect_visible_is_live", effect_visible_is_live);
     run ("clampuvs_clamps_the_composite", clampuvs_clamps_the_composite);
