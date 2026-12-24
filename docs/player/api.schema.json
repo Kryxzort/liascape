@@ -1415,6 +1415,118 @@
       ],
       "type": "object"
     },
+    "OutputAddedEvent": {
+      "description": "`output.added`: a monitor came (or came back).",
+      "properties": {
+        "content": {
+          "description": "The source it shows or waits for.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "enabled": {
+          "description": "`false` when it is out of use; left out otherwise.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "height": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "hz": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "output": {
+          "description": "Its node, `out:<connector>`.",
+          "type": "string"
+        },
+        "width": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "output",
+        "width",
+        "height",
+        "hz",
+        "content"
+      ],
+      "type": "object"
+    },
+    "OutputChangedEvent": {
+      "description": "`output.changed`: the same monitor's size, refresh or place moved.",
+      "properties": {
+        "height": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "hz": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "output": {
+          "type": "string"
+        },
+        "refresh_mhz": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "width": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "x": {
+          "format": "int32",
+          "type": "integer"
+        },
+        "y": {
+          "format": "int32",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "output",
+        "width",
+        "height",
+        "hz",
+        "refresh_mhz",
+        "x",
+        "y"
+      ],
+      "type": "object"
+    },
+    "OutputRemovedEvent": {
+      "description": "`output.removed`.",
+      "properties": {
+        "committed": {
+          "description": "The `corr`s of the switches that ended on their B because it went.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "output": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "output",
+        "committed"
+      ],
+      "type": "object"
+    },
     "OutputState": {
       "additionalProperties": false,
       "description": "One `state.outputs[]`.",
@@ -3371,6 +3483,15 @@
     }
   },
   "events": {
+    "output.added": {
+      "$ref": "#/$defs/OutputAddedEvent"
+    },
+    "output.changed": {
+      "$ref": "#/$defs/OutputChangedEvent"
+    },
+    "output.removed": {
+      "$ref": "#/$defs/OutputRemovedEvent"
+    },
     "player.user_paused": {
       "$ref": "#/$defs/UserPausedEvent"
     },

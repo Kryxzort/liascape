@@ -16,7 +16,7 @@
 //!   values against; `state.graph`'s nodes ([`GraphNode`]) from the same table.
 //! - `events.<kind>`: the struct its producer logs the event's fields from (`log::fields_of`):
 //!   [`TransitionEvent`] in the recipe, the scene source's, the source host's, the runtime's
-//!   VRAM hold's, the scene renderer's and the programs' own event types.
+//!   VRAM hold's and outputs', the scene renderer's and the programs' own event types.
 //! - `outbox_entry`, `logs`' records, `probes.snapshot`, `cli.scene-check`, `hello.health.vram`,
 //!   `hello`/`state`'s `vram_hold`, `vram_switch` and `scene_renderer_missing`: the structs
 //!   [`OutboxEntry`], [`LogRecord`], [`SnapshotProbe`], [`SceneCheckOutput`], [`VramHealth`],
@@ -47,8 +47,8 @@ use crate::recipes::program::{
 };
 use crate::recipes::transition::{TransitionEvent, TransitionStatus};
 use crate::runtime::{
-    UserPausedEvent, VramHeldEvent, VramHoldInfo, VramReleasedEvent, VramSwitchEndedEvent,
-    VramSwitchInfo, VramSwitchedEvent,
+    OutputAddedEvent, OutputChangedEvent, OutputRemovedEvent, UserPausedEvent, VramHeldEvent,
+    VramHoldInfo, VramReleasedEvent, VramSwitchEndedEvent, VramSwitchInfo, VramSwitchedEvent,
 };
 use crate::sources::host::SourceRejectedEvent;
 use crate::sources::scene::{
@@ -801,6 +801,9 @@ fn events(out: &mut SchemaGenerator) -> Vec<(&'static str, Schema)> {
         ("program.empty", out.subschema_for::<ProgramIdEvent>()),
         ("program.current", out.subschema_for::<ProgramCurrentEvent>()),
         ("program.failed", out.subschema_for::<ProgramFailedEvent>()),
+        ("output.added", out.subschema_for::<OutputAddedEvent>()),
+        ("output.changed", out.subschema_for::<OutputChangedEvent>()),
+        ("output.removed", out.subschema_for::<OutputRemovedEvent>()),
     ]
 }
 

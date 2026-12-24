@@ -22,6 +22,7 @@ export interface AppSettings {
   watchedFolders?: WatchedFolder[];
   allowScenes?: boolean;
   sceneMonitors?: SceneMonitor[];
+  sceneFps?: number;
   autoMute?: boolean;
   autoMuteDelayMs?: number;
   autoUnmuteDelayMs?: number;
@@ -257,6 +258,9 @@ export interface MonitorInfo {
   primary?: boolean;
   x?: number;
   y?: number;
+  make?: string;
+  model?: string;
+  serial?: string;
 }
 export interface PlaylistSettings {
   order?: number;
@@ -330,6 +334,73 @@ export interface ScenePropertiesPropRow {
   file?: ScenePropertiesFileRow | null;
   accepts?: string[] | null;
 }
+export interface ScreenSetup {
+  id?: string;
+  name?: string;
+  make?: string;
+  model?: string;
+  serial?: string;
+  connector?: string;
+  width?: number;
+  height?: number;
+  use?: boolean;
+  follow?: boolean;
+  x?: number;
+  y?: number;
+  arranged?: boolean;
+  fit?: string | null;
+  fpsCap?: number | null;
+  volume?: number | null;
+  speed?: number | null;
+  muted?: boolean;
+  allowScenes?: boolean;
+  session?: LastSession | null;
+}
+export interface ScreenView {
+  id?: string;
+  name?: string;
+  connector?: string;
+  connected?: boolean;
+  use?: boolean;
+  follows?: boolean;
+  make?: string;
+  model?: string;
+  serial?: string;
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
+  fit?: string | null;
+  fpsCap?: number | null;
+  volume?: number | null;
+  muted?: boolean;
+  speed?: number | null;
+  allowScenes?: boolean;
+  playing?: string | null;
+}
+export interface ScreensFile {
+  screens?: ScreenSetup[];
+  keybinds?: string;
+  sound?: string;
+  picked?: string;
+  nextId?: number;
+}
+export interface ScreensView {
+  screens?: ScreenView[];
+  keybinds?: string;
+  sound?: string;
+  picked?: string;
+  allPlaying?: string | null;
+  scenesBlockedOnAll?: string | null;
+}
+export interface ServerHostActionReq {
+  name?: string;
+  screen?: string | null;
+}
+export interface ServerHostApplyReq {
+  path?: string;
+  screen?: string | null;
+}
 export interface ServerHostBrowseReq {
   source?: number;
   page?: number;
@@ -358,6 +429,8 @@ export interface ServerHostCommentReq {
 }
 export interface ServerHostCurrentAnswer {
   path?: string | null;
+  all?: string | null;
+  screens?: Record<string, string>;
   sceneId?: string | null;
   playing?: boolean;
   timed?: boolean;
@@ -433,6 +506,9 @@ export interface ServerHostOverrideReq {
 export interface ServerHostPathReq {
   path?: string;
 }
+export interface ServerHostPickReq {
+  id?: string | null;
+}
 export interface ServerHostPlayAnswer {
   message?: string | null;
 }
@@ -440,10 +516,12 @@ export interface ServerHostPlayFromReq {
   paths?: string[];
   startIndex?: number;
   settings?: PlaylistSettings | null;
+  screen?: string | null;
 }
 export interface ServerHostPlayReq {
   paths?: string[];
   settings?: PlaylistSettings | null;
+  screen?: string | null;
 }
 export interface ServerHostPresetsOfReq {
   id?: string | null;
@@ -455,6 +533,7 @@ export interface ServerHostPreviewReq {
   speed?: number | null;
   paths?: string[] | null;
   global?: boolean | null;
+  screen?: string | null;
 }
 export interface ServerHostSavePlaylistReq {
   name?: string;

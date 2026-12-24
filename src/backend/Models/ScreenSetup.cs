@@ -5,7 +5,8 @@ namespace Liascape.Models;
 // One screen Liascape has seen, kept in `screens.json` (`Helpers/ScreensService.cs`) across replugs and restarts. A screen
 // either follows All (`Follow`: it shows what All shows) or is own (its own wallpaper or playlist). `Id` is also its output
 // group on liascape-player (`out:<c>.group`) and its program `prog:<Id>` while own.
-public class ScreenSetup
+// API: `POST /screens/{id}` takes any of its settable fields (Web/ScreenOps.cs Patch refuses the rest).
+[Liascape.Web.ApiShape] public class ScreenSetup
 {
     public string Id { get; set; } = "";
     // the user's name for it; default ScreenIdentity.DefaultName
@@ -37,7 +38,8 @@ public class ScreenSetup
     public LastSession? Session { get; set; }
 }
 
-public class ScreensFile
+// API: `POST /screens/all` takes its `keybinds` and `sound` (Web/ScreenOps.cs PatchAll).
+[Liascape.Web.ApiShape] public class ScreensFile
 {
     public List<ScreenSetup> Screens { get; set; } = [];
     // what a keybind or a CLI command without --screen acts on: "all" | "picked" (the carousel's selection)

@@ -961,6 +961,41 @@ pub struct VramSwitchInfo {
     pub reason: &'static str,
 }
 
+/// `output.added`: a monitor came (or came back).
+#[derive(Serialize, schemars::JsonSchema)]
+pub struct OutputAddedEvent {
+    /// Its node, `out:<connector>`.
+    pub output: String,
+    pub width: u32,
+    pub height: u32,
+    pub hz: u32,
+    /// The source it shows or waits for.
+    pub content: Option<String>,
+    /// `false` when it is out of use; left out otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+}
+
+/// `output.changed`: the same monitor's size, refresh or place moved.
+#[derive(Serialize, schemars::JsonSchema)]
+pub struct OutputChangedEvent {
+    pub output: String,
+    pub width: u32,
+    pub height: u32,
+    pub hz: u32,
+    pub refresh_mhz: u32,
+    pub x: i32,
+    pub y: i32,
+}
+
+/// `output.removed`.
+#[derive(Serialize, schemars::JsonSchema)]
+pub struct OutputRemovedEvent {
+    pub output: String,
+    /// The `corr`s of the switches that ended on their B because it went.
+    pub committed: Vec<String>,
+}
+
 /// `player.user_paused`: the user's pause (`player.paused`) changed. Unlike `player.paused` (the effective pause, which a
 /// cover hold or the low-VRAM hold also moves) it never fires for a hold.
 #[derive(Serialize, schemars::JsonSchema)]
@@ -4151,8 +4186,14 @@ impl Runtime {
                     Level::Info,
                     "output.added",
                     None,
-                    json!({ "output": id, "width": info.width, "height": info.height,
-                            "hz": info.hz, "content": null, "enabled": false }),
+                    log::fields_of(&OutputAddedEvent {
+                        output: id,
+                        width: info.width,
+                        height: info.height,
+                        hz: info.hz,
+                        content: None,
+                        enabled: Some(false),
+                    }),
                 );
                 return;
             }
@@ -4168,25 +4209,25 @@ impl Runtime {
         let mut adopted = None;
         let content = if own_parked && let Some(pk) = self.unpark() {
             self.show_when_ready(&info.name, &pk);
-            Some(json!(pk))
+            Some(pk)
         } else {
             match self.join_peers(&info.name) {
                 (Some(corr), content) => {
                     adopted = Some(corr);
-                    content.map(|c| json!(c))
+                    content
                 }
-                (None, Some(cur)) => Some(json!(cur)),
+                (None, Some(cur)) => Some(cur),
                 (None, None) => match self.unpark() {
                     Some(pk) => {
                         self.show_when_ready(&info.name, &pk);
-                        Some(json!(pk))
+                        Some(pk)
                     }
                     None => {
                         self.rejoin_group(&info.name);
                         self.graph
                             .get(&p(&format!("lay:{}:main.content", info.name)))
                             .ok()
-                            .map(|v| v.to_json())
+                            .and_then(|v| v.to_json().as_str().map(str::to_string))
                     }
                 },
             }
@@ -4197,8 +4238,14 @@ impl Runtime {
             Level::Info,
             "output.added",
             adopted,
-            json!({ "output": id, "width": info.width, "height": info.height,
-                    "hz": info.hz, "content": content }),
+            log::fields_of(&OutputAddedEvent {
+                output: id,
+                width: info.width,
+                height: info.height,
+                hz: info.hz,
+                content,
+                enabled: None,
+            }),
         );
     }
 
@@ -4528,8 +4575,15 @@ impl Runtime {
             Level::Info,
             "output.changed",
             None,
-            json!({ "output": id, "width": info.width, "height": info.height, "hz": info.hz,
-                    "refresh_mhz": info.refresh_mhz, "x": info.x, "y": info.y }),
+            log::fields_of(&OutputChangedEvent {
+                output: id,
+                width: info.width,
+                height: info.height,
+                hz: info.hz,
+                refresh_mhz: info.refresh_mhz,
+                x: info.x,
+                y: info.y,
+            }),
         );
     }
 
@@ -4650,7 +4704,10 @@ impl Runtime {
             Level::Info,
             "output.removed",
             None,
-            json!({ "output": id, "committed": committed.iter().map(|(c, _)| c.0.clone()).collect::<Vec<_>>() }),
+            log::fields_of(&OutputRemovedEvent {
+                output: id.clone(),
+                committed: committed.iter().map(|(c, _)| c.0.clone()).collect(),
+            }),
         );
         if self.graph.ids_of(NodeKind::Output).is_empty() {
             let last = committed

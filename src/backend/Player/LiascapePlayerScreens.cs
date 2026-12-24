@@ -9,12 +9,12 @@ using Liascape.Models;
 namespace Liascape.Player;
 
 // One screen as the API shows it (`GET /screens`, WS `screens-changed`).
-public sealed record ScreenView(string Id, string Name, string Connector, bool Connected, bool Use, bool Follows,
+[Liascape.Web.ApiShape] public sealed record ScreenView(string Id, string Name, string Connector, bool Connected, bool Use, bool Follows,
     string Make, string Model, string Serial, int X, int Y, int Width, int Height, string? Fit, int? FpsCap, int? Volume,
     bool Muted, double? Speed, bool AllowScenes, string? Playing);
 
 // Every screen in the carousel's order (connected or not) and the rules on All.
-public sealed record ScreensView(List<ScreenView> Screens, string Keybinds, string Sound, string Picked, string? AllPlaying,
+[Liascape.Web.ApiShape] public sealed record ScreensView(List<ScreenView> Screens, string Keybinds, string Sound, string Picked, string? AllPlaying,
     string? ScenesBlockedOnAll);
 
 // The screens on liascape-player: every output the player has is matched to its setup in `screens.json`
