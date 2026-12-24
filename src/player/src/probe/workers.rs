@@ -5,7 +5,9 @@
 //! fps_target, fps_actual (frames latched in the last second), paused, stepped, ready,
 //! scene_time, latched_t, latched, stale_reuses, queued, ticks_sent, frames_received,
 //! resizes, buffer_sets, spawns, rings, imports_pending, imports_dropped, import_loop_ms (the
-//! longest the loop spent on one slot's dmabuf import), last_error}` + `reaping` (stopped workers
+//! longest the loop spent on one slot's dmabuf import), audio {…, realtime (the sound thread's real-time
+//! state as the worker's watcher reports it: {state on|off|unknown, threads, off, attempts, off_for_ms,
+//! next_attempt_ms, reason}; null until the sound streams to PipeWire)}, last_error}` + `reaping` (stopped workers
 //! not reaped yet) + `images_freeing` (EGLImages of dropped imports not destroyed yet) +
 //! `images_importing` (dmabuf imports on `lia-egl-import` not made yet).
 //! `fps_target` is the effective rate (min(demand, the GPU budget's cap)),

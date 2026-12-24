@@ -76,7 +76,7 @@ probe recipes: `docs/player/debugging.md`.
   PipeWire) re-asks rtkit for every `data-loop.*` thread of its process still SCHED_OTHER after `SETTLE`, on the
   `BACKOFF` ladder (first past the 20 s window, then every 5 min), one request per thread per step — never faster, or
   the retries make a burst themselves. Set `RLIMIT_RTTIME` ≤ rtkit's `RTTimeUSecMax` first.
-- Report it in `hello.health.realtime` (`ok: false`, `state: "off"` while any thread is refused) and the `bus` probe's
+- Report it in `hello.health.realtime` (`ok: false`, `state: "off"` while any thread is refused, a heard scene's sound thread included) and the `bus` probe's
   `realtime`; the meter's `callback_policy` is read live. Guard `src/player/tests/api.rs`
   `a_graph_thread_refused_real_time_asks_rtkit_again`, `a_scene_workers_sound_thread_refused_real_time_asks_rtkit_again`
   (both refused by a stand-in rtkit on a private system bus, `common::pw::FakeRtkit`). Never test a refusal by flooding

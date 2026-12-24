@@ -21,7 +21,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::log::{self, Level};
@@ -47,7 +47,7 @@ const RT_PRIO: i32 = 88;
 const DBUS_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Whether the process's graph threads run real-time.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RtState {
     /// No PipeWire graph thread yet (no connection).
@@ -59,7 +59,7 @@ pub enum RtState {
 }
 
 /// The watcher's report.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RtInfo {
     pub state: RtState,
     /// PipeWire graph threads (`data-loop.*`) in the process.
@@ -68,6 +68,9 @@ pub struct RtInfo {
     pub off: usize,
     /// Requests made so far for the most-asked thread that is still off.
     pub attempts: u32,
+    /// How long the longest-refused thread has run without real-time, ms (while `off`): since
+    /// when, as an age at the report's time.
+    pub off_for_ms: Option<u64>,
     /// When the next request goes out, ms from now (while `off`).
     pub next_attempt_ms: Option<u64>,
     /// Why the last request failed (rtkit's error, no system bus, …).
@@ -82,11 +85,20 @@ pub struct RtWatch {
 
 impl RtWatch {
     pub fn start() -> Option<RtWatch> {
+        Self::start_notifying(Box::new(|_| {}))
+    }
+
+    /// As [`start`](Self::start), calling `notify` from the watcher's thread whenever what a
+    /// reader would act on changes (state, thread counts, attempts, the last failure; not the
+    /// countdowns, which a reader computes from its own clock): a scene worker tells the player
+    /// its sound's state this way, since the player can't read the worker's threads' policies.
+    pub fn start_notifying(notify: Box<dyn Fn(&RtInfo) + Send>) -> Option<RtWatch> {
         let info = Arc::new(Mutex::new(RtInfo {
             state: RtState::Unknown,
             threads: 0,
             off: 0,
             attempts: 0,
+            off_for_ms: None,
             next_attempt_ms: None,
             reason: None,
         }));
@@ -94,7 +106,7 @@ impl RtWatch {
         let i = info.clone();
         std::thread::Builder::new()
             .name("lia-rt".into())
-            .spawn(move || run(&i, &rx))
+            .spawn(move || run(&i, &rx, &*notify))
             .ok()?;
         Some(RtWatch { info, _stop: tx })
     }
@@ -111,11 +123,12 @@ struct Refused {
     next: Instant,
 }
 
-fn run(info: &Mutex<RtInfo>, stop: &mpsc::Receiver<()>) {
+fn run(info: &Mutex<RtInfo>, stop: &mpsc::Receiver<()>, notify: &dyn Fn(&RtInfo)) {
     let pid = std::process::id();
     let mut refused: HashMap<u32, Refused> = HashMap::new();
     let mut state = RtState::Unknown;
     let mut reason: Option<String> = None;
+    let mut told: Option<(RtState, usize, usize, u32, Option<String>)> = None;
     while let Err(mpsc::RecvTimeoutError::Timeout) = stop.recv_timeout(POLL) {
         let now = Instant::now();
         let threads = data_threads(pid);
@@ -193,18 +206,33 @@ fn run(info: &Mutex<RtInfo>, stop: &mpsc::Receiver<()>) {
             }
             state = next;
         }
-        let mut g = info.lock().unwrap_or_else(|e| e.into_inner());
-        *g = RtInfo {
+        let report = RtInfo {
             state,
             threads: threads.len(),
             off: off.len(),
             attempts: off.iter().map(|r| r.attempts).max().unwrap_or(0),
+            off_for_ms: off
+                .iter()
+                .map(|r| now.duration_since(r.since).as_millis() as u64)
+                .max(),
             next_attempt_ms: off
                 .iter()
                 .map(|r| r.next.saturating_duration_since(now).as_millis() as u64)
                 .min(),
             reason: reason.clone(),
         };
+        let key = (
+            report.state,
+            report.threads,
+            report.off,
+            report.attempts,
+            report.reason.clone(),
+        );
+        if told.as_ref() != Some(&key) && !(told.is_none() && state == RtState::Unknown) {
+            notify(&report);
+            told = Some(key);
+        }
+        *info.lock().unwrap_or_else(|e| e.into_inner()) = report;
     }
 }
 

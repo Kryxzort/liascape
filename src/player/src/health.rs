@@ -20,9 +20,12 @@
 //!   reason (`--ao` other than pipewire, `LIASCAPE_PLAYER_BUS=off`, no PipeWire / session manager). `ok: null`
 //!   while the first session is still being set up, and in `liascape-player health` (no player: the bus is
 //!   known once one runs; `LIASCAPE_PLAYER_BUS=off` is known).
-//! - `realtime` — the player's PipeWire graph threads run real-time (`audio::rt`): off = rtkit refused
-//!   them (a request burst at login), so audio can drop out under CPU load; the player keeps asking. `ok:
-//!   null` before any graph thread exists, without PipeWire playback, and in `liascape-player health`.
+//! - `realtime` — the player's PipeWire graph threads run real-time (`audio::rt`), and so does every scene's
+//!   sound (the worker's own watcher reports it, `FromWorker::Realtime`; `scenes` lists the ones off; a paused
+//!   or muted scene isn't counted): off =
+//!   rtkit refused them (a request burst at login, a playlist's switches), so audio can drop out under CPU
+//!   load; the player keeps asking, and the line goes once it is granted. `ok: null` before any graph thread
+//!   exists, without PipeWire playback, and in `liascape-player health`.
 //!
 //! `hello.health` carries them for a running player; `liascape-player health` prints the same (minus the
 //! interop, which needs the render worker's GL context) when none runs.
@@ -172,29 +175,63 @@ pub fn bus_json(off_reason: Option<&str>, info: Option<&BusInfo>) -> Value {
     }
 }
 
-/// `realtime` from the running player's graph-thread watcher (`None` = no PipeWire playback).
-pub fn realtime_json(info: Option<&RtInfo>) -> Value {
-    let Some(i) = info else {
-        return json!({ "ok": null, "reason": null, "state": null });
-    };
-    match i.state {
-        RtState::On => json!({ "ok": true, "reason": null, "state": "on" }),
-        RtState::Unknown => json!({ "ok": null, "reason": null, "state": "unknown" }),
-        RtState::Off => {
-            let next = i
-                .next_attempt_ms
-                .map(|ms| format!("asking again in {} s", ms.div_ceil(1000)))
-                .unwrap_or_else(|| "asking again".into());
-            json!({ "ok": false, "state": "off", "off": i.off, "threads": i.threads,
-                "attempts": i.attempts, "next_attempt_ms": i.next_attempt_ms,
-                "reason": format!(
-                    "{} of the player's {} audio graph threads run without real-time scheduling \
-                     (rtkit refused them, e.g. during a burst of requests at login) — audio can drop \
-                     out while the CPU is busy; {next}{}",
-                    i.off, i.threads,
-                    i.reason.as_deref().map(|r| format!(" (last: {r})")).unwrap_or_default()) })
-        }
+/// `realtime` from the running player's graph-thread watcher (`None` = no PipeWire playback)
+/// and every scene worker's report of its sound thread (`scenes`, by scene id: a scene's sound
+/// is a PipeWire context of the worker's process, which the player's watcher can't see). Off
+/// when any of them runs without real-time: rtkit refused it (a request burst at login, a
+/// playlist's switches) and the watcher is asking again.
+pub fn realtime_json(own: Option<&RtInfo>, scenes: &[(String, RtInfo)]) -> Value {
+    let all: Vec<&RtInfo> = own.into_iter().chain(scenes.iter().map(|(_, i)| i)).collect();
+    let off: Vec<&RtInfo> = all.iter().copied().filter(|i| i.state == RtState::Off).collect();
+    if off.is_empty() {
+        let state = if all.iter().any(|i| i.state == RtState::On) {
+            "on"
+        } else if all.is_empty() {
+            return json!({ "ok": null, "reason": null, "state": null, "scenes": [] });
+        } else {
+            "unknown"
+        };
+        let ok = (state == "on").then_some(true);
+        return json!({ "ok": ok, "reason": null, "state": state, "scenes": [] });
     }
+    let next = off
+        .iter()
+        .filter_map(|i| i.next_attempt_ms)
+        .min()
+        .map(|ms| format!("asking again in {} s", ms.div_ceil(1000)))
+        .unwrap_or_else(|| "asking again".into());
+    let count = |v: &[&RtInfo], f: fn(&RtInfo) -> usize| v.iter().map(|i| f(i)).sum::<usize>();
+    let own_off = own.filter(|i| i.state == RtState::Off);
+    let scene_off: Vec<&(String, RtInfo)> =
+        scenes.iter().filter(|(_, i)| i.state == RtState::Off).collect();
+    let mut who = Vec::new();
+    if let Some(i) = own_off {
+        who.push(format!("{} of the player's {} own audio graph threads", i.off, i.threads));
+    }
+    if !scene_off.is_empty() {
+        let names: Vec<&str> = scene_off.iter().map(|(id, _)| id.as_str()).collect();
+        who.push(format!(
+            "the sound of {} scene{} ({})",
+            scene_off.len(),
+            if scene_off.len() == 1 { "" } else { "s" },
+            names.join(", ")
+        ));
+    }
+    let last = off.iter().find_map(|i| i.reason.as_deref());
+    json!({ "ok": false, "state": "off",
+        "off": count(&off, |i| i.off), "threads": count(&all, |i| i.threads),
+        "attempts": off.iter().map(|i| i.attempts).max(),
+        "next_attempt_ms": off.iter().filter_map(|i| i.next_attempt_ms).min(),
+        "off_for_ms": off.iter().filter_map(|i| i.off_for_ms).max(),
+        "scenes": scene_off.iter().map(|(id, i)| json!({
+            "id": id, "off": i.off, "threads": i.threads, "attempts": i.attempts,
+            "off_for_ms": i.off_for_ms, "next_attempt_ms": i.next_attempt_ms })).collect::<Vec<_>>(),
+        "reason": format!(
+            "running without real-time scheduling: {} (rtkit refused it, e.g. during a burst of \
+             requests at login or a playlist's switches) — audio can drop out while the CPU is busy; \
+             {next}{}",
+            who.join(" and "),
+            last.map(|r| format!(" (last: {r})")).unwrap_or_default()) })
 }
 
 /// `bus` for `liascape-player health` (no player running): only `LIASCAPE_PLAYER_BUS=off` is known.
@@ -277,6 +314,42 @@ mod tests {
         assert_eq!(bad["ok"], false);
         assert!(bad["total_mib"].is_null() && bad["free_mib"].is_null(), "{bad}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn realtime_counts_the_player_and_every_scene() {
+        let rt = |state, off, next| RtInfo {
+            state,
+            threads: 1,
+            off,
+            attempts: off as u32,
+            off_for_ms: (off > 0).then_some(3000),
+            next_attempt_ms: next,
+            reason: None,
+        };
+        let on = || rt(RtState::On, 0, None);
+        let scene = |id: &str, i| (id.to_string(), i);
+        assert!(realtime_json(None, &[])["ok"].is_null());
+        assert!(realtime_json(Some(&rt(RtState::Unknown, 0, None)), &[])["ok"].is_null());
+        assert_eq!(realtime_json(Some(&on()), &[scene("src1", on())])["ok"], true);
+
+        let two = [
+            scene("src1", rt(RtState::Off, 1, Some(9000))),
+            scene("src2", on()),
+            scene("src3", rt(RtState::Off, 1, Some(4000))),
+        ];
+        let v = realtime_json(Some(&on()), &two);
+        assert_eq!((&v["ok"], &v["off"], &v["threads"]), (&json!(false), &json!(2), &json!(4)));
+        assert_eq!(v["next_attempt_ms"], 4000, "the soonest: {v}");
+        let ids: Vec<&Value> = v["scenes"].as_array().unwrap().iter().map(|s| &s["id"]).collect();
+        assert_eq!(ids, ["src1", "src3"]);
+        let why = v["reason"].as_str().unwrap();
+        assert!(why.contains("the sound of 2 scenes (src1, src3)"), "{why}");
+        assert!(!why.contains("the player's"), "its own threads are real-time: {why}");
+
+        let v = realtime_json(Some(&rt(RtState::Off, 1, None)), &two[..1]);
+        let why = v["reason"].as_str().unwrap();
+        assert!(why.contains("1 of the player's 1") && why.contains("1 scene (src1)"), "{why}");
     }
 
     #[test]

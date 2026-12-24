@@ -38,13 +38,14 @@ use serde_json::{Map, Value, json};
 
 use super::{MpvSource, Source, SourceEvent, StepStatus, unsupported};
 use crate::audio::loudness::{self, Book, Learned, Learner, SharedBook};
+use crate::audio::rt::RtInfo;
 use crate::gfx::dmabuf::DmabufDesc;
 use crate::gfx::{Gfx, GlKeepAlive, Tex};
 use crate::graph::props::{self, PropValue};
 use crate::graph::{ApiError, NodeKind};
 use crate::log::{self, Level};
 use crate::scene::budget::Budget;
-use crate::units::{GainSlot, Gains};
+use crate::units::{GainSlot, Gains, SILENT_DB};
 use crate::worker::dmabuf::{ImportedRing, Latch};
 use crate::worker::proto::{AUDIO_INPUT_MAX_FRAMES, AudioInput, AudioRoute, FromWorker, ToWorker};
 use crate::worker::spare::{self, Launch, SharedSpare};
@@ -578,6 +579,10 @@ pub struct SceneSource {
     /// The newest envelope block (probe) and how many arrived.
     envelope_last: Option<f32>,
     envelope_blocks: u64,
+    /// The worker's sound thread's real-time state as it last said it, and when it arrived
+    /// (`FromWorker::Realtime`); none until its sound streams to PipeWire, and from the moment
+    /// that worker is gone (a crash, a hang, a VRAM stop, a new path) until the next one says it.
+    realtime: Option<(RtInfo, Instant)>,
     /// The rate the outputs ask for (`demand_of`); `opts.tick_hz` is what the scene
     /// ticks at = `min(demand, the GPU budget's cap)`.
     demand_hz: f64,
@@ -953,6 +958,7 @@ impl SceneSource {
             envelope: VecDeque::new(),
             envelope_last: None,
             envelope_blocks: 0,
+            realtime: None,
             demand_hz: opts.tick_hz,
             demand_outs: Vec::new(),
             vsync: Vec::new(),
@@ -1129,6 +1135,7 @@ impl SceneSource {
         if let Some(h) = self.host.as_mut() {
             h.stop();
         }
+        self.realtime = None;
         self.release_ring_but_shown();
         self.vram_stopped = Some((used_mib, limit_mib));
         self.shown_dirty |= self.vram_blank;
@@ -1383,6 +1390,7 @@ impl SceneSource {
                 self.on_new_worker(now, 0, false);
             }
             WorkerEvent::Broken { record } => {
+                self.realtime = None;
                 self.want_preview_if_blank();
                 let reason = format!("scene worker broken (crash record {})", record.display());
                 if self.broken.is_none() {
@@ -1398,6 +1406,7 @@ impl SceneSource {
             // The picture froze with the worker: so does the scene clock (a restart resumes
             // there); nothing on screen → the preview.
             WorkerEvent::Exited { .. } | WorkerEvent::Hung { .. } => {
+                self.realtime = None;
                 self.hold_for_restart(now);
                 self.want_preview_if_blank();
             }
@@ -1409,6 +1418,7 @@ impl SceneSource {
     /// its `t`.
     fn on_new_worker(&mut self, now: Instant, attempt: u32, crashed: bool) {
         self.latch.forget_worker();
+        self.realtime = None;
         self.worker_ready = false;
         self.inflight = 0;
         self.step_seq = None;
@@ -1746,6 +1756,7 @@ impl SceneSource {
                     self.send_gain();
                 }
             }
+            FromWorker::Realtime { info } => self.realtime = Some((info, now)),
             FromWorker::AudioFlowing => {
                 self.flows += 1;
                 if self.flow_armed {
@@ -2124,6 +2135,7 @@ impl SceneSource {
         self.step_seq = None;
         self.native = None;
         self.has_audio = None;
+        self.realtime = None;
         self.error = None;
         self.broken = None;
         self.vram_stopped = None;
@@ -2675,6 +2687,30 @@ impl SceneSource {
         }
     }
 
+    /// The worker's sound thread's real-time state, its countdowns moved on to `now` (`None`
+    /// before the sound streams to PipeWire, and while no worker runs), heard or not.
+    pub fn sound_realtime_info(&self, now: Instant) -> Option<RtInfo> {
+        let (info, at) = self.realtime.as_ref()?;
+        let age = now.saturating_duration_since(*at).as_millis() as u64;
+        let mut i = info.clone();
+        i.off_for_ms = i.off_for_ms.map(|ms| ms + age);
+        i.next_attempt_ms = i.next_attempt_ms.map(|ms| ms.saturating_sub(age));
+        Some(i)
+    }
+
+    /// As [`sound_realtime_info`](Self::sound_realtime_info), only while the sound can be heard: a
+    /// paused, muted (or volume 0) or `no_audio` scene has nothing to drop out, so
+    /// `hello.health.realtime` doesn't warn about it; it counts again once it is heard.
+    /// Guard: `tests/api.rs::a_refused_scene_sound_counts_only_while_its_worker_plays_it`.
+    pub fn heard_realtime_info(&self, now: Instant) -> Option<RtInfo> {
+        let heard = !self.paused && !self.no_audio && self.gains.effective_db() > SILENT_DB;
+        heard.then(|| self.sound_realtime_info(now)).flatten()
+    }
+
+    fn sound_realtime(&self, now: Instant) -> Value {
+        serde_json::to_value(self.sound_realtime_info(now)).unwrap_or(Value::Null)
+    }
+
     /// The `workers` probe's entry (and `state.workers`).
     pub fn worker_info(&self) -> Value {
         let now = Instant::now();
@@ -2689,6 +2725,9 @@ impl SceneSource {
             "flows": self.flows,
             "envelope_dbfs": self.envelope_last,
             "envelope_blocks": self.envelope_blocks,
+            // The sound thread's real-time state (null until the sound streams to PipeWire):
+            // `{state: on|off|unknown, threads, off, attempts, off_for_ms, next_attempt_ms, reason}`.
+            "realtime": self.sound_realtime(now),
         });
         let (state, restarts_60s, total_restarts) = match &self.host {
             Some(h) => {

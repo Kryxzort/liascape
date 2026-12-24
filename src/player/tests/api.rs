@@ -9442,7 +9442,19 @@ fn a_scene_workers_sound_thread_refused_real_time_asks_rtkit_again() {
         common::pw::data_loop_policies(pid),
         rtkit.requests()
     );
+    // While the sound thread runs SCHED_OTHER the player says so: `hello.health.realtime` (the
+    // player's own graph thread is granted, so only the scene's sound is off) and the `workers`
+    // probe's entry for the scene.
+    let (mut seen_health, mut seen_probe) = (None, None);
     let rt = loop {
+        let h = c.ok("hello", json!({}))["health"]["realtime"].clone();
+        if h["state"] == json!("off") && seen_health.is_none() {
+            seen_health = Some(h);
+        }
+        let w = worker_of(&mut c, &id)["audio"]["realtime"].clone();
+        if w["state"] == json!("off") && seen_probe.is_none() {
+            seen_probe = Some(w);
+        }
         if graph_policy_of(pid) == Some("rr") {
             break Some(common::pw::data_loop_policies(pid));
         }
@@ -9452,7 +9464,8 @@ fn a_scene_workers_sound_thread_refused_real_time_asks_rtkit_again() {
         std::thread::sleep(Duration::from_millis(250));
     };
     println!(
-        "the worker's graph threads after {:.1} s: {rt:?}",
+        "the worker's graph threads after {:.1} s: {rt:?}; health while off: {seen_health:?}; \
+         workers probe while off: {seen_probe:?}",
         started.elapsed().as_secs_f64()
     );
     assert!(
@@ -9463,10 +9476,112 @@ fn a_scene_workers_sound_thread_refused_real_time_asks_rtkit_again() {
         common::pw::data_loop_policies(pid)
     );
     assert_asked_again(&rtkit, pid);
+    let off = seen_health
+        .expect("hello.health.realtime never said `off` while the scene's sound thread ran SCHED_OTHER");
+    assert_eq!(off["ok"], json!(false), "health.realtime while off: {off}");
+    assert_eq!(
+        off["scenes"][0]["id"],
+        json!(id),
+        "health.realtime doesn't name the scene whose sound is off: {off}"
+    );
+    assert!(
+        off["reason"].as_str().is_some_and(|r| r.contains("scene")),
+        "health.realtime's reason doesn't say it is a scene's sound: {off}"
+    );
+    let probe = seen_probe.expect("the workers probe never showed the scene's sound off");
+    assert!(
+        probe["off"].as_u64() >= Some(1) && probe["off_for_ms"].is_u64(),
+        "workers probe's audio.realtime while off: {probe}"
+    );
+    // Granted: the line goes away, the compositor's and the scene's.
+    wait_for(Duration::from_secs(5), "health.realtime `on` once the scene's sound is real-time", || {
+        let h = c.ok("hello", json!({}))["health"]["realtime"].clone();
+        (h["state"] == json!("on") && h["ok"] == json!(true) && h["scenes"] == json!([])).then_some(())
+    });
+    let on = worker_of(&mut c, &id)["audio"]["realtime"].clone();
+    assert_eq!(on["state"], json!("on"), "workers probe once granted: {on}");
     assert!(
         bus_db(&mut c, 200.0) > -26.0,
         "the tone still on the bus once real-time"
     );
+}
+
+/// `hello.health.realtime` counts each scene whose sound rtkit refused, and only while there is
+/// sound to drop out: two refused scenes both count, a muted or paused one doesn't until it is
+/// heard again, and a worker's state goes with it when it dies (its successor is granted here) or
+/// its scene is destroyed. All inside the watcher's first wait, so nothing but these changes it.
+#[test]
+fn a_refused_scene_sound_counts_only_while_its_worker_plays_it() {
+    let Some((serial, root, pw)) = private_pw() else {
+        return;
+    };
+    let Some(rtkit) = common::pw::FakeRtkit::start() else {
+        println!("SKIP: no rtkit on the system bus, or no dbus-daemon for its stand-in");
+        return;
+    };
+    let srv = scene_audio_serve_env(&pw, root, serial, &[], &rtkit.env());
+    let mut c = srv.client();
+    let health = |c: &mut Client| c.ok("hello", json!({}))["health"]["realtime"].clone();
+    let off_ids = |h: &Value| -> Vec<String> {
+        let mut ids: Vec<String> = h["scenes"]
+            .as_array()
+            .map(|s| s.iter().filter_map(|x| x["id"].as_str().map(String::from)).collect())
+            .unwrap_or_default();
+        ids.sort();
+        ids
+    };
+    let expect = |c: &mut Client, what: &str, want: &[&str]| {
+        let mut want: Vec<String> = want.iter().map(|s| s.to_string()).collect();
+        want.sort();
+        let t = Instant::now();
+        loop {
+            let h = health(c);
+            if off_ids(&h) == want && h["ok"] == json!(want.is_empty()) {
+                println!("{what}: {h}");
+                return;
+            }
+            assert!(t.elapsed() < Duration::from_secs(5), "{what}: want {want:?} off, got {h}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+
+    rtkit.refuse(true);
+    let a = playing_tone_scene(&mut c, "api-rt-count-a", 1000.0);
+    let b = create_scene(&mut c, "api-rt-count-b", &tone_scene(500.0), json!({}));
+    c.ok("set", json!({"path": "lay:VIRTUAL-2:main.content", "value": b}));
+    let state = |c: &mut Client, id: &str| worker_of(c, id)["audio"]["realtime"].clone();
+    wait_for(Duration::from_secs(10), "both workers' sound threads refused", || {
+        [&a, &b].iter().all(|id| state(&mut c, id)["state"] == json!("off")).then_some(())
+    });
+    rtkit.refuse(false);
+    expect(&mut c, "two scenes refused", &[&a, &b]);
+
+    c.ok("set", json!({"path": format!("{b}.gain.mute"), "value": -96.0}));
+    expect(&mut c, "one muted", &[&a]);
+    c.ok("set", json!({"path": format!("{a}.paused"), "value": true}));
+    expect(&mut c, "the other paused", &[]);
+    assert_eq!(state(&mut c, &b)["state"], json!("off"), "the workers probe still shows a muted one");
+    c.ok("set", json!({"path": format!("{b}.gain.mute"), "value": 0.0}));
+    c.ok("set", json!({"path": format!("{a}.paused"), "value": false}));
+    expect(&mut c, "both heard again", &[&a, &b]);
+
+    // The dead worker's refusal goes with it: nothing is told until its successor reports (on a slow machine it already has).
+    let pid = worker_of(&mut c, &a)["pid"].as_u64().expect("the worker's pid");
+    unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+    let gone = wait_for(Duration::from_secs(5), "the killed worker noticed", || {
+        let w = worker_of(&mut c, &a);
+        (w["pid"] != json!(pid)).then_some(w)
+    });
+    let told = &gone["audio"]["realtime"]["state"];
+    assert!(told.is_null() || *told == json!("on"), "a dead worker's state is still told: {gone}");
+    expect(&mut c, "one worker killed", &[&b]);
+    wait_for(Duration::from_secs(10), "the restarted worker's sound granted", || {
+        (state(&mut c, &a)["state"] == json!("on")).then_some(())
+    });
+    expect(&mut c, "its successor granted", &[&b]);
+
+    c.ok("destroy", json!({"id": b}));
+    expect(&mut c, "the refused scene destroyed", &[]);
 }
 
 /// The bus meter's 1 ms samples `[t_ms, dB]` over `[from, to)` (t_mono_ms).

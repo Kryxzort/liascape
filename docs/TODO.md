@@ -432,9 +432,10 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       the per-frame work is within budget, but the compositor-update check beside it has no such branch, so a busy
       machine fails it. Give it the same judgement (the compositor's per-frame work within budget → skipped for load by
       name), keeping the failure for real work over budget.
-- [ ] Say when a scene's sound runs without real-time priority: a scene worker whose sound thread rtkit refused (a
-      login, a playlist's switches) asks again past the burst, but until then its sound can drop out under load and
-      nothing tells: `hello.health.realtime` and the `bus` / `workers` probes count only the compositor's own threads.
+- [ ] The adapter self-test (`player-selftest`) fails alone and every time on "a no-op resolver pass cost 2 requests
+      (want 1: the `state` read, no `set`)": a full effective-settings pass over a source that already runs every value
+      sends one request more. Find which (`LiascapePlayerMedia.ApplyEffective`): a value put back needlessly, or a
+      request of another part of the backend that the count picks up.
 - [ ] The other scene-sound tests that judge timing or level (the 400 ms of
       `a_radio_turned_on_right_after_the_scene_is_applied_is_heard_at_once`, the scene recording tests) don't check that the worker's sound thread got real-time: when the suite has
       spent rtkit's budget they judge a SCHED_OTHER stream under load, as the radio test did. Start a refused scene again

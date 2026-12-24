@@ -14,7 +14,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 /// Bumped on any incompatible change; `Hello.protocol` must equal it.
-pub const PROTOCOL: u32 = 6;
+pub const PROTOCOL: u32 = 7;
 /// Largest datagram either side sends or accepts.
 pub const MAX_MSG: usize = 64 * 1024;
 /// Most fds one datagram may carry (a 4-plane buffer + a fence, with room to spare).
@@ -212,6 +212,13 @@ pub enum FromWorker {
     /// none), oldest first — sent as they complete.
     Loudness {
         segments: Vec<crate::audio::loudness::Segment>,
+    },
+    /// The worker's sound thread's real-time state (`audio::rt::RtWatch` over the worker's own
+    /// PipeWire graph threads), sent whenever it changes: rtkit refused the thread (a login, a
+    /// playlist's switches) until the watcher's retry is granted. The player folds it into
+    /// `hello.health.realtime` and the `workers` probe.
+    Realtime {
+        info: crate::audio::rt::RtInfo,
     },
     Pong {
         seq: u64,

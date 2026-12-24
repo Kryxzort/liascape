@@ -3,7 +3,7 @@
 //! - `bus` — `{state, device, latency_ms, latency_samples, quantum_ms, target,
 //!   default_sink, playback_node, sink_node, retargets, connecting, generation, reason,
 //!   now_ms, meter {available, streaming, samples, last_ms, quantum_frames, dropped, error},
-//!   realtime {state, threads, off, attempts, next_attempt_ms, reason} (`audio::rt`)}`;
+//!   realtime {state, threads, off, attempts, off_for_ms, next_attempt_ms, reason} (`audio::rt`)}`;
 //!   `state: "down"` with `reason` while the bus isn't up — `connecting: true` while its
 //!   thread is still setting up or retrying (PipeWire not there yet / lost), `false` when
 //!   there's no bus at all (`--ao null`, `LIASCAPE_PLAYER_BUS=off`).

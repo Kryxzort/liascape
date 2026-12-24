@@ -579,7 +579,14 @@ fn run(ctl: Arc<Control>, sock: OwnedFd) {
             AudioRoute::Null => run_null(&ctl, &dsp, &sock, rgen, true, None),
             AudioRoute::Default | AudioRoute::Device(_) => {
                 if rt.is_none() {
-                    rt = RtWatch::start();
+                    // The player can't read this process's threads: the watcher tells it.
+                    let tell = sock.try_clone().ok();
+                    rt = RtWatch::start_notifying(Box::new(move |info| {
+                        if let Some(fd) = &tell {
+                            let m = FromWorker::Realtime { info: info.clone() };
+                            let _ = proto::send(fd.as_fd(), &m, &[]);
+                        }
+                    }));
                 }
                 let target = match &route {
                     AudioRoute::Device(d) => {

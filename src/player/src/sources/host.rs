@@ -1655,6 +1655,20 @@ impl SourceHost {
             .collect()
     }
 
+    /// `(scene id, state)` of every hosted scene that can be heard and whose worker has reported
+    /// its sound thread's real-time state (`hello.health.realtime` counts them with the
+    /// compositor's own).
+    pub fn scene_realtime(&self) -> Vec<(String, crate::audio::rt::RtInfo)> {
+        let now = std::time::Instant::now();
+        self.sources
+            .iter()
+            .filter_map(|(id, h)| {
+                let i = h.src.as_scene()?.heard_realtime_info(now)?;
+                Some((id.clone(), i))
+            })
+            .collect()
+    }
+
     /// Whether node `id`'s source failed to open (not retried until the node goes).
     pub fn open_failed(&self, id: &str) -> bool {
         self.failed.contains(id)

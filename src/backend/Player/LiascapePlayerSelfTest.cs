@@ -458,8 +458,8 @@ public static class LiascapePlayerSelfTest
 
     private static void FeatureHealthAssertions(List<string> fails)
     {
-        using var good = JsonDocument.Parse("""{"effects":{"ok":true,"reason":null},"vram":{"ok":true,"reason":null},"hwdec_interop":{"ok":true,"reason":null},"cover":{"ok":true,"reason":null,"source":"hyprland"},"scenes":{"ok":true,"reason":null},"automute":{"ok":true,"reason":null},"bus":{"ok":true,"reason":null,"state":"up"}}""");
-        using var bad = JsonDocument.Parse("""{"effects":{"ok":false,"reason":"no catalogue"},"vram":{"ok":false,"reason":"no VRAM measurement here"},"hwdec_interop":{"ok":null,"reason":null},"cover":{"ok":false,"reason":"no window-state source here (no compositor IPC) — \"Pause behind windows\" can't act","source":"unavailable"},"automute":{"ok":false,"reason":"the player's audio bus is down"},"bus":{"ok":false,"reason":"the player's audio bus is down (no session manager) — sources play on mpv's default device instead","state":"down"}}""");
+        using var good = JsonDocument.Parse("""{"effects":{"ok":true,"reason":null},"vram":{"ok":true,"reason":null},"hwdec_interop":{"ok":true,"reason":null},"cover":{"ok":true,"reason":null,"source":"hyprland"},"scenes":{"ok":true,"reason":null},"automute":{"ok":true,"reason":null},"bus":{"ok":true,"reason":null,"state":"up"},"realtime":{"ok":true,"reason":null,"state":"on","scenes":[]}}""");
+        using var bad = JsonDocument.Parse("""{"effects":{"ok":false,"reason":"no catalogue"},"vram":{"ok":false,"reason":"no VRAM measurement here"},"hwdec_interop":{"ok":null,"reason":null},"cover":{"ok":false,"reason":"no window-state source here (no compositor IPC) — \"Pause behind windows\" can't act","source":"unavailable"},"automute":{"ok":false,"reason":"the player's audio bus is down"},"bus":{"ok":false,"reason":"the player's audio bus is down (no session manager) — sources play on mpv's default device instead","state":"down"},"realtime":{"ok":false,"reason":"running without real-time scheduling: the sound of 1 scene (src1) (rtkit refused it) — audio can drop out while the CPU is busy; asking again in 12 s","state":"off","scenes":[{"id":"src1","off":1}]}}""");
         FeatureHealth.Feature F(List<FeatureHealth.Feature> l, string id) => l.FirstOrDefault(x => x.id == id) ?? new(id, id, null, "MISSING FEATURE", []);
         var all = FeatureHealth.Build(new(null, good.RootElement, (true, null), _ => true));
         foreach (var x in all) if (x.ok != true) fails.Add($"health (everything present): {x.id} ok={x.ok} ({x.reason})");
@@ -479,6 +479,9 @@ public static class LiascapePlayerSelfTest
         // the audio bus: down → a warning with the reason (affects no setting row: the summary only); unknown with no answer
         if (F(none, "audio-bus").ok != false || !(F(none, "audio-bus").reason ?? "").Contains("default device") || F(none, "audio-bus").affects.Length != 0)
             fails.Add($"health: audio-bus with the bus down: ok={F(none, "audio-bus").ok} ({F(none, "audio-bus").reason}), affects [{string.Join(",", F(none, "audio-bus").affects)}]");
+        // a scene's sound refused real-time: a warning naming the scene (no setting row); granted / no answer: no warning
+        if (F(none, "realtime").ok != false || !(F(none, "realtime").reason ?? "").Contains("scene (src1)") || F(none, "realtime").affects.Length != 0)
+            fails.Add($"health: realtime with a scene's sound refused: ok={F(none, "realtime").ok} ({F(none, "realtime").reason}), affects [{string.Join(",", F(none, "realtime").affects)}]");
         Want("auto-mute", false, "pactl", "autoMute");
         Want("mpris", false, "playerctl", "autoMuteOnlyIfMprisActive");
         Want("ffmpeg", false, "ffprobe", "normalizeAudio");
@@ -492,6 +495,7 @@ public static class LiascapePlayerSelfTest
         if (F(sigBus, "mpris").ok != true) fails.Add($"health: the Signal with a session bus, no playerctl: mpris ok={F(sigBus, "mpris").ok} ({F(sigBus, "mpris").reason})");
         using var gateOn = JsonDocument.Parse("""{"automute":{"ok":null,"reason":null}}""");
         var unk = FeatureHealth.Build(new(null, gateOn.RootElement, (true, null), _ => false));
+        if (F(unk, "realtime").ok != null || F(unk, "realtime").reason != null) fails.Add($"health: no answer: realtime ok={F(unk, "realtime").ok} ({F(unk, "realtime").reason}), want unknown without a reason");
         if (F(unk, "audio-bus").ok != null || F(unk, "audio-bus").reason != null) fails.Add($"health: no bus answer: audio-bus ok={F(unk, "audio-bus").ok} ({F(unk, "audio-bus").reason}), want unknown without a reason");
         if (F(unk, "auto-mute").ok != null || F(unk, "mpris").ok != null) fails.Add($"health: no player ran (the gate on): auto-mute ok={F(unk, "auto-mute").ok}, mpris ok={F(unk, "mpris").ok}, want unknown");
         // no player binary: AudioMonitor's tools decide auto-mute (pactl + parec, playerctl for MPRIS)
@@ -499,11 +503,11 @@ public static class LiascapePlayerSelfTest
         if (F(noTools, "auto-mute").ok != false || !(F(noTools, "auto-mute").reason ?? "").Contains("parec") || F(noTools, "mpris").ok != false)
             fails.Add($"health: no player, no parec/playerctl: auto-mute ok={F(noTools, "auto-mute").ok} ({F(noTools, "auto-mute").reason}), mpris ok={F(noTools, "mpris").ok}");
         var noBin = FeatureHealth.Build(new("liascape-player not found", null, (false, "liascape-player not found"), _ => true));
-        if (F(noBin, "liascape-player").ok != false || noBin.Any(x => x.id == "vram" || x.id == "audio-bus")) fails.Add("health: a missing liascape-player → its feature false, no player-side features");
+        if (F(noBin, "liascape-player").ok != false || noBin.Any(x => x.id == "vram" || x.id == "audio-bus" || x.id == "realtime")) fails.Add("health: a missing liascape-player → its feature false, no player-side features");
         // the only engine: no setting picks it, so its row marks none (the summary only), and it is always in use
         if (F(noBin, "liascape-player").affects.Length != 0) fails.Add($"health: liascape-player affects [{string.Join(",", F(noBin, "liascape-player").affects)}], want none");
         var d = new AppSettings();
-        foreach (var (id, want) in new[] { ("auto-mute", false), ("mpris", false), ("scenes", false), ("ffmpeg", true), ("vram", true), ("hwdec-interop", true), ("cover", true), ("audio-bus", true), ("liascape-player", true) })
+        foreach (var (id, want) in new[] { ("auto-mute", false), ("mpris", false), ("scenes", false), ("ffmpeg", true), ("vram", true), ("hwdec-interop", true), ("cover", true), ("audio-bus", true), ("realtime", true), ("liascape-player", true) })
             if (FeatureHealth.InUse(id, d) != want) fails.Add($"health: InUse({id}) with the defaults = {!want}, want {want}");
         // "Show a tray icon": the helper found → ok; missing → a warning on its row naming liascape-tray, in use while the
         // setting is on (the default), out of the summary with it off

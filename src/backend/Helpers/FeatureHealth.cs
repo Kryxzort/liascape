@@ -132,6 +132,11 @@ public static class FeatureHealth
             // shows in the Settings summary only. Unknown while the first session is being set up / before a player ran.
             var (bok, bwhy) = Part(i.PlayerHealth, "bus");
             f.Add(new("audio-bus", "Player audio bus (PipeWire)", bok, bok == false ? bwhy : null, []));
+            // the player's PipeWire graph threads and every scene's sound run real-time (hello.health.realtime): off = rtkit refused
+            // one (a request burst at login, a playlist's switches), so its audio can drop out while the CPU is busy; the player
+            // keeps asking and the entry goes once it is granted. Like the bus, no setting row: the Settings summary only.
+            var (rok, rwhy) = Part(i.PlayerHealth, "realtime");
+            f.Add(new("realtime", "Real-time audio scheduling", rok, rok == false ? rwhy : null, []));
         }
         // auto-mute: the player's `automute` Signal hears other apps' audio itself — no pactl / parec / playerctl; "Only
         // if MPRIS player active" needs a session bus. Its health part `automute` false (LIASCAPE_PLAYER_AUTOMUTE=0, its
