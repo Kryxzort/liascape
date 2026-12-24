@@ -1,0 +1,90 @@
+From 5c2eb7473c6e889ed5bc00ac7dbd3ad64dca619d Mon Sep 17 00:00:00 2001
+From: Kryxzort <101042137+Kryxzort@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 19:22:23 +0530
+Subject: [PATCH 172/174] render: a compose layer named in `dependencies` draws
+ through its composite too
+
+WE's scene load sets image flags 0x1010 on every object some layer names in its `dependencies`
+(GH 0x1401b7xxx), compose layers included: with 0x10 the base and every effect draw off screen and a
+last draw (effectpassthrough) puts the layer into the scene, so `_rt_imageLayerComposite_<id>_a`
+holds its picture. For a compose layer that picture is the background under it.
+
+3243449890's four clock triangles run a clipping mask whose clip texture is
+`_rt_imageLayerComposite_16613_a`, a bare compose layer (no effect, no child) they depend on. LWE
+never built a compose layer without effects, so nothing wrote that composite and the triangles came
+out black; WE shows the background through them. Proved in WE 2.8.797 under Proton with a private
+copy (its video layer hidden, the copy WE can open): the triangles show the background; with the
+`dependencies` removed WE shows its missing-texture checker instead.
+
+Now such a compose layer is built with the dependency's last draw (0x10), effects or none, and draws
+even with no effect visible. A compose layer that draws a subtree of its own keeps its group target
+(no library scene names one as a dependency). Against WE: 3243449890 0.183 -> 0.143 (2 s 0.180 ->
+0.156, 5 s 0.186 -> 0.130). Unchanged: 3354740764 0.217, 3042865984 0.044, 3509243656 0.062 /
+0.058 (its random 3D simulation).
+
+Origin: ours
+Why: docs/player/reports/scene-we-ref.md 3243449890 (the clock triangles draw black)
+Status: candidate-for-upstream
+Co-Authored-By: Claude Opus 5.5, effort high <noreply@anthropic.com>
+---
+ .../WallpaperEngine/Render/Objects/CImage.cpp | 19 ++++++++++++++-----
+ .../WallpaperEngine/Render/Objects/CImage.h   |  2 ++
+ 2 files changed, 16 insertions(+), 5 deletions(-)
+
+diff --git a/src/core/WallpaperEngine/Render/Objects/CImage.cpp b/src/core/WallpaperEngine/Render/Objects/CImage.cpp
+index 07a5033..0b9d8e0 100644
+--- a/src/core/WallpaperEngine/Render/Objects/CImage.cpp
++++ b/src/core/WallpaperEngine/Render/Objects/CImage.cpp
+@@ -1028,8 +1028,14 @@ void CImage::setup () {
+     // (GH 0x1402321d0: the background copy or a clear, then its subtree, GH 0x140218260), effects or none
+     const bool composes = this->m_image.model->passthrough
+ 	&& (this->getScene ().composesChildren (this->m_image) || !this->m_image.copyBackground->value->getBool ());
+-
+-    if (this->m_image.model->passthrough && !composes) {
++    // a compose layer another object names in its `dependencies` draws through its composite like every dependency
++    // (flag 0x10, below), effects or none: its `_rt_imageLayerComposite_<id>_a` is the background under it, which
++    // 3243449890's clipping-mask triangles read (an unbuilt one leaves them an empty composite: black triangles where
++    // WE shows the background). Guard: host_api_test compose_dependency_holds_the_background
++    this->m_dependencyCompose
++	= this->m_image.model->passthrough && !composes && this->getScene ().isDependency (this->getId ());
++
++    if (this->m_image.model->passthrough && !composes && !this->m_dependencyCompose) {
+ 	// passthrough images without effects are bad, do not draw them
+ 	if (this->m_image.effects.empty ()) {
+ 	    return;
+@@ -1321,8 +1327,10 @@ void CImage::setup () {
+     // a layer another object names in its `dependencies` takes flag 0x10 too (CScene::isDependency), so its
+     // `_rt_imageLayerComposite_<id>_a` holds its picture: 3354740764's clouds (procedural_noise LAYERED) read the
+     // white 4 x 4 solid layer 51 that way. Ours drew it straight to the screen and the clouds read an empty composite
+-    // (0 0 0 0), which set their noise's alpha a quarter lower: the dark clouds covered the bottom of the grass
+-    const bool dependencyPass = !this->m_image.model->passthrough && this->getScene ().isDependency (this->getId ());
++    // (0 0 0 0), which set their noise's alpha a quarter lower: the dark clouds covered the bottom of the grass. A
++    // compose layer that draws a subtree of its own keeps its group target (none in the library is a dependency)
++    const bool dependencyPass
++	= (!this->m_image.model->passthrough || this->m_dependencyCompose) && this->getScene ().isDependency (this->getId ());
+     if (!debug.baseOnly && !isShape && (blendPass || fogPass || dependencyPass)) {
+ 	this->m_materials.colorBlending.material = MaterialParser::load (
+ 	    this->getScene ().getScene ().project,
+@@ -1790,7 +1798,8 @@ void CImage::render () {
+ 
+     // a passthrough layer is only its effects: with none visible it draws nothing (as it isn't built when none can be),
+     // unless it composes: its subtree and background are its picture
+-    if (this->m_image.model->passthrough && this->m_visibleEffects == 0 && this->m_composeTarget == nullptr) {
++    if (this->m_image.model->passthrough && this->m_visibleEffects == 0 && this->m_composeTarget == nullptr
++	&& !this->m_dependencyCompose) {
+ 	return;
+     }
+ 
+diff --git a/src/core/WallpaperEngine/Render/Objects/CImage.h b/src/core/WallpaperEngine/Render/Objects/CImage.h
+index 31788da..56fca6b 100644
+--- a/src/core/WallpaperEngine/Render/Objects/CImage.h
++++ b/src/core/WallpaperEngine/Render/Objects/CImage.h
+@@ -210,6 +210,8 @@ private:
+ 
+     /** a text layer with effects: its picture starts as the background under it (updateActivePasses) */
+     bool m_textOverBackground = false;
++    /** a compose layer drawn for the layer that names it in `dependencies`, effects or none (setup) */
++    bool m_dependencyCompose = false;
+     GLuint m_sceneSpacePosition;
+     GLuint m_copySpacePosition;
+     GLuint m_passSpacePosition;

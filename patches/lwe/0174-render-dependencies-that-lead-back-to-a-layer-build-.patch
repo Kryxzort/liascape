@@ -1,0 +1,82 @@
+From adf80f56aaafec8c62c21682cb8844c00f09439a Mon Sep 17 00:00:00 2001
+From: Kryxzort <101042137+Kryxzort@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 01:30:05 +0530
+Subject: [PATCH 174/174] render: `dependencies` that lead back to a layer
+ build it once
+
+createObject built a layer's `dependencies` and its parent before the layer itself, and addObjectToRenderOrder
+ordered them the same way, without noticing a layer already in progress: two layers that name each other (each
+one the other's mask), or a layer that names its own child, recursed until the stack overflowed and took the
+scene worker with it. WE follows no dependency while it loads, it only marks the ids named (2.8.797, GH
+0x1401736b0), so such a scene plays there.
+
+Now a layer already in progress is left to the call that started it.
+
+Origin: ours
+Why: a scene whose `dependencies` form a cycle crashed the worker while it loaded
+Status: candidate-for-upstream
+Co-Authored-By: Claude Opus 5.6, effort high <noreply@anthropic.com>
+---
+ .../WallpaperEngine/Render/Wallpapers/CScene.cpp   | 14 ++++++++++++--
+ .../WallpaperEngine/Render/Wallpapers/CScene.h     |  2 ++
+ 2 files changed, 14 insertions(+), 2 deletions(-)
+
+diff --git a/src/core/WallpaperEngine/Render/Wallpapers/CScene.cpp b/src/core/WallpaperEngine/Render/Wallpapers/CScene.cpp
+index 0b2b3e7..472cb9b 100644
+--- a/src/core/WallpaperEngine/Render/Wallpapers/CScene.cpp
++++ b/src/core/WallpaperEngine/Render/Wallpapers/CScene.cpp
+@@ -544,6 +544,13 @@ Render::CObject* CScene::createObject (const Object& object) {
+ 	return current->second;
+     }
+ 
++    // two layers that mask each other, or a layer that depends on its own child: the one being built already is built
++    // once, by the call further out (WE only marks the ids `dependencies` names, GH 0x1401736b0; it follows none).
++    // Guard: host_api_test dependency_cycle_builds_each_layer_once
++    if (!this->m_objectsInProgress.insert (object.id).second) {
++	return nullptr;
++    }
++
+     // check dependencies too!
+     for (const auto& cur : object.dependencies) {
+ 	// self-dependency is a possibility...
+@@ -580,6 +587,7 @@ Render::CObject* CScene::createObject (const Object& object) {
+ 	this->m_objects.emplace (renderObject->getId (), renderObject);
+     }
+ 
++    this->m_objectsInProgress.erase (object.id);
+     return renderObject;
+ }
+ 
+@@ -640,8 +648,8 @@ Render::CObject* CScene::dispatchObjectType (const Object& object) {
+ void CScene::addObjectToRenderOrder (const Object& object) {
+     const auto obj = this->m_objects.find (object.id);
+ 
+-    // ignores not created objects like particle systems
+-    if (obj == this->m_objects.end ()) {
++    // ignores not created objects like particle systems, and one whose dependencies lead back to it (createObject)
++    if (obj == this->m_objects.end () || !this->m_objectsInProgress.insert (object.id).second) {
+ 	return;
+     }
+ 
+@@ -670,6 +678,8 @@ void CScene::addObjectToRenderOrder (const Object& object) {
+     if (renderIt == this->m_objectsByRenderOrder.end ()) {
+ 	this->m_objectsByRenderOrder.emplace_back (obj->second);
+     }
++
++    this->m_objectsInProgress.erase (object.id);
+ }
+ 
+ Scripting::ScriptEngine& CScene::getScriptEngine () const { return *this->m_scriptEngine; }
+diff --git a/src/core/WallpaperEngine/Render/Wallpapers/CScene.h b/src/core/WallpaperEngine/Render/Wallpapers/CScene.h
+index b7e71a5..7841d59 100644
+--- a/src/core/WallpaperEngine/Render/Wallpapers/CScene.h
++++ b/src/core/WallpaperEngine/Render/Wallpapers/CScene.h
+@@ -372,6 +372,8 @@ private:
+     mutable std::map<int, std::optional<int>> m_composeOwners = {};
+     /** isDependency's ids, gathered on first use */
+     mutable std::optional<std::set<int>> m_dependencyIds = std::nullopt;
++    /** the ids createObject / addObjectToRenderOrder are in the middle of: a cycle of `dependencies` ends there */
++    std::set<int> m_objectsInProgress = {};
+     mutable bool m_composeOwnersBuilt = false;
+     std::map<int, std::shared_ptr<CFBO>> m_composeTargets = {};
+     glm::vec2 m_mousePosition = {};

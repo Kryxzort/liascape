@@ -579,8 +579,10 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
 - [ ] **Scene compatibility leftovers**, beside the Queued item "Scenes checked against real Wallpaper Engine" (which
       works down every row of `docs/player/spikes/we-lwe-gap-audit.md`). Each is a fork patch; rerun the corpus, compare
       and health runners after each (UPSTREAM.md).
-      - Single scenes: 3243449890's compose layer 16613, named in `dependencies`, needs WE's flag 0x1010 (no WE
-        reference yet); random particles / shafts / text (3490034653,
+      - Single scenes: a compose layer with children of its own that another
+        layer names in `dependencies` leaves its composite empty (no scene in the library; WE gives it the dependency's
+        last draw too), and a dependency later in the scene's list than its reader is drawn before it (3509243656; WE's
+        loader only marks it: check whether WE keeps the list's order); random particles / shafts / text (3490034653,
         3478602089, 2561227934, 3363252053, 2511663284, 2951169110); 2890767643's percentage text: its progress-bar
         script copies a text layer with `createLayer (thisScene.getLayer ('Style1'))`, which gives a plain object and no
         text (decode which of a WE layer's properties `JSON.stringify` sees, gap audit § createLayer with a colour). The

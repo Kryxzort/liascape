@@ -4748,6 +4748,138 @@ static bool compose_layer_draws_its_children () {
     return true;
 }
 
+// a compose layer that another object names in its `dependencies` draws through its composite, as every dependency
+// does (WE's image flags 0x1010): `_rt_imageLayerComposite_<id>_a` holds the background under it, which 3243449890's
+// clipping-mask triangles read, and its last draw leaves the screen as it was. A red square at x 16 under a bare
+// compose layer; two layers after it sample the composite at u 0.25 (the square: red) and u 0.75 (the clear colour).
+// Unpatched: a compose layer with no effect and no child was never built, so nothing wrote its composite
+static bool compose_dependency_holds_the_background () {
+    if (!script_tests_can_run ()) {
+        return true;
+    }
+    const std::string compose = "{\"id\":1,\"name\":\"c\",\"image\":\"models/util/composelayer.json\",\"size\":\"64 32\",\"origin\":\"32 16 0\"}";
+    const std::string dir = camera_scene ("\"zoom\":1",
+        b7_object (2, "b7red", 16, "8 8") + "," + compose + "," + b7_object (3, "b7at25", 40, "8 8", ",\"dependencies\":[1]") + ","
+            + b7_object (4, "b7at75", 56, "8 8", ",\"dependencies\":[1]"));
+    ScriptRig rig;
+    rig.extra = b7_layer (dir, "b7red", "gl_FragColor = vec4(1.0, 0.0, 0.0, 1.0);");
+    for (const auto& files :
+         { b7_layer (dir, "b7at25", "gl_FragColor = vec4(texSample2D(g_Texture0, vec2(0.25, 0.5)).rgb, 1.0);",
+                     "[\"_rt_imageLayerComposite_1_a\"]", false, "uniform sampler2D g_Texture0;\n"),
+           b7_layer (dir, "b7at75", "gl_FragColor = vec4(texSample2D(g_Texture0, vec2(0.75, 0.5)).rgb, 1.0);",
+                     "[\"_rt_imageLayerComposite_1_a\"]", false, "uniform sampler2D g_Texture0;\n") }) {
+        rig.extra.insert (rig.extra.end (), files.begin (), files.end ());
+    }
+    CHECK (rig.open (dir), "load/build of %s failed", dir.c_str ());
+    rig.step ();
+    rig.step ();
+    const auto square = pixel_at (rig, 16), background = pixel_at (rig, 28), at25 = pixel_at (rig, 40), at75 = pixel_at (rig, 56);
+    printf ("    screen: square %d %d %d, background %d %d %d (want red, 0 0 128); composite at u .25 %d %d %d (want red), "
+            "at u .75 %d %d %d (want 0 0 128)\n",
+            square[0], square[1], square[2], background[0], background[1], background[2], at25[0], at25[1], at25[2], at75[0],
+            at75[1], at75[2]);
+    CHECK (rgb_near (square, 255, 0, 0) && rgb_near (background, 0, 0, 128), "the compose layer's draw changed the screen");
+    CHECK (rgb_near (at25, 255, 0, 0), "the composite doesn't hold the square under the layer (%d %d %d)", at25[0], at25[1], at25[2]);
+    CHECK (rgb_near (at75, 0, 0, 128), "the composite doesn't hold the background under the layer (%d %d %d)", at75[0], at75[1],
+           at75[2]);
+    return true;
+}
+
+// a layer material that samples `texture` at u 0.5, v 0.5 and draws it as its whole colour
+static std::vector<std::string> composite_reader (const std::string& dir, const std::string& name, const std::string& texture) {
+    return b7_layer (dir, name, "gl_FragColor = vec4(texSample2D(g_Texture0, vec2(0.5, 0.5)).rgb, 1.0);", "[\"" + texture + "\"]", false,
+                     "uniform sampler2D g_Texture0;\n");
+}
+
+// a compose layer with an effect that another layer names in its `dependencies` is still drawn onto the screen once: its
+// effect (green + 0.25) shows once on the background (0 64 128, not 0 128 128), and its composite holds the effect's
+// output. Without the dependency's last draw the effect went straight to the screen and the composite kept 0 0 128
+static bool compose_dependency_with_an_effect_draws_once () {
+    if (!script_tests_can_run ()) {
+        return true;
+    }
+    const std::string dir = camera_scene ("\"zoom\":1",
+        "{\"id\":1,\"name\":\"c\",\"image\":\"models/util/composelayer.json\",\"size\":\"64 32\",\"origin\":\"32 16 0\","
+        "\"effects\":[{\"id\":2,\"name\":\"g\",\"file\":\"effects/b7green/effect.json\",\"visible\":true}]},"
+            + b7_object (3, "b7reader", 40, "8 8", ",\"dependencies\":[1]"));
+    ScriptRig rig;
+    rig.extra = b7_effect (dir, "b7green", "vec4 c = texSample2D(g_Texture0, v_TexCoord);\n\tgl_FragColor = vec4(c.r, c.g + 0.25, c.b, c.a);");
+    const auto reader = composite_reader (dir, "b7reader", "_rt_imageLayerComposite_1_a");
+    rig.extra.insert (rig.extra.end (), reader.begin (), reader.end ());
+    CHECK (rig.open (dir), "load/build of %s failed", dir.c_str ());
+    rig.step ();
+    rig.step ();
+    const auto screen = pixel_at (rig, 16), composite = pixel_at (rig, 40);
+    printf ("    screen %d %d %d, composite %d %d %d (want 0 64 128 for both)\n", screen[0], screen[1], screen[2], composite[0],
+            composite[1], composite[2]);
+    CHECK (rgb_near (screen, 0, 64, 128), "the compose layer isn't on the screen once (%d %d %d)", screen[0], screen[1], screen[2]);
+    CHECK (rgb_near (composite, 0, 64, 128), "the composite doesn't hold the effect's output (%d %d %d)", composite[0], composite[1],
+           composite[2]);
+    return true;
+}
+
+// a hidden layer that another names in its `dependencies` draws its composite, not itself (WE 2.8.797: flag 0x1000 passes
+// the visibility test, the last draw asks for the layer's own): 3042865984's rain takes its flow mask from a hidden
+// solid layer, 2922240701's poster blends a hidden compose layer. A hidden red layer at x 8, one hidden by its parent at x
+// 16, and a hidden compose layer over a green square at x 24; readers at x 36, 46, 56 show red, red, green, while the
+// screen keeps 0 0 128 at x 8 and 16. Unpatched: the readers get an empty composite (0 0 0)
+static bool hidden_dependency_fills_its_composite () {
+    if (!script_tests_can_run ()) {
+        return true;
+    }
+    const std::string dir = camera_scene ("\"zoom\":1",
+        b7_object (1, "b7red", 8, "6 6", ",\"visible\":false") + ",{\"id\":2,\"name\":\"group\",\"origin\":\"0 0 0\",\"visible\":false},"
+            + b7_object (3, "b7red", 16, "6 6", ",\"parent\":2") + "," + b7_object (4, "b7grn", 24, "6 6")
+            + ",{\"id\":5,\"name\":\"c\",\"image\":\"models/util/composelayer.json\",\"size\":\"6 6\",\"origin\":\"24 16 0\",\"visible\":false},"
+            + b7_object (6, "b7r1", 36, "6 6", ",\"dependencies\":[1]") + "," + b7_object (7, "b7r3", 46, "6 6", ",\"dependencies\":[3]") + ","
+            + b7_object (8, "b7r5", 56, "6 6", ",\"dependencies\":[5]"));
+    ScriptRig rig;
+    rig.extra = b7_layer (dir, "b7red", "gl_FragColor = vec4(1.0, 0.0, 0.0, 1.0);");
+    for (const auto& files : { b7_layer (dir, "b7grn", "gl_FragColor = vec4(0.0, 1.0, 0.0, 1.0);"),
+                               composite_reader (dir, "b7r1", "_rt_imageLayerComposite_1_a"),
+                               composite_reader (dir, "b7r3", "_rt_imageLayerComposite_3_a"),
+                               composite_reader (dir, "b7r5", "_rt_imageLayerComposite_5_a") }) {
+        rig.extra.insert (rig.extra.end (), files.begin (), files.end ());
+    }
+    CHECK (rig.open (dir), "load/build of %s failed", dir.c_str ());
+    rig.step ();
+    rig.step ();
+    const auto own = pixel_at (rig, 8), child = pixel_at (rig, 16), r1 = pixel_at (rig, 36), r3 = pixel_at (rig, 46), r5 = pixel_at (rig, 56);
+    printf ("    screen: hidden %d %d %d, by its parent %d %d %d (want 0 0 128); composites %d %d %d, %d %d %d (want red), compose %d %d %d "
+            "(want green)\n",
+            own[0], own[1], own[2], child[0], child[1], child[2], r1[0], r1[1], r1[2], r3[0], r3[1], r3[2], r5[0], r5[1], r5[2]);
+    CHECK (rgb_near (own, 0, 0, 128) && rgb_near (child, 0, 0, 128), "a hidden layer shows on the screen");
+    CHECK (rgb_near (r1, 255, 0, 0), "a hidden layer's composite is empty (%d %d %d)", r1[0], r1[1], r1[2]);
+    CHECK (rgb_near (r3, 255, 0, 0), "the composite of a layer its parent hides is empty (%d %d %d)", r3[0], r3[1], r3[2]);
+    CHECK (rgb_near (r5, 0, 255, 0), "a hidden compose layer's composite isn't its background (%d %d %d)", r5[0], r5[1], r5[2]);
+    return true;
+}
+
+// `dependencies` that lead back to the layer (two layers that mask each other, a layer that names its own child) build and
+// draw each layer once. Unpatched: building one built the other first, without end, and the worker died of a stack overflow
+static bool dependency_cycle_builds_each_layer_once () {
+    if (!script_tests_can_run ()) {
+        return true;
+    }
+    const std::string dir = camera_scene ("\"zoom\":1",
+        b7_object (1, "b7red", 8, "8 8", ",\"dependencies\":[2]") + "," + b7_object (2, "b7grn", 24, "8 8", ",\"dependencies\":[1]") + ","
+            + b7_object (3, "b7red", 40, "8 8", ",\"dependencies\":[4]")
+            + ",{\"id\":4,\"name\":\"child\",\"image\":\"models/b7grn.json\",\"size\":\"8 8\",\"origin\":\"16 0 0\",\"parent\":3}");
+    ScriptRig rig;
+    rig.extra = b7_layer (dir, "b7red", "gl_FragColor = vec4(1.0, 0.0, 0.0, 1.0);");
+    const auto green = b7_layer (dir, "b7grn", "gl_FragColor = vec4(0.0, 1.0, 0.0, 1.0);");
+    rig.extra.insert (rig.extra.end (), green.begin (), green.end ());
+    CHECK (rig.open (dir), "load/build of %s failed", dir.c_str ());
+    rig.step ();
+    rig.step ();
+    const auto a = pixel_at (rig, 8), b = pixel_at (rig, 24), parent = pixel_at (rig, 40), child = pixel_at (rig, 56);
+    printf ("    each other: %d %d %d, %d %d %d; parent %d %d %d, child %d %d %d (want red, green twice)\n", a[0], a[1], a[2], b[0], b[1],
+            b[2], parent[0], parent[1], parent[2], child[0], child[1], child[2]);
+    CHECK (rgb_near (a, 255, 0, 0) && rgb_near (b, 0, 255, 0), "two layers that name each other aren't both drawn");
+    CHECK (rgb_near (parent, 255, 0, 0) && rgb_near (child, 0, 255, 0), "a layer and the child it depends on aren't both drawn");
+    return true;
+}
+
 // colour blend modes over the scene: 31 adds (WE: additive blending, no blend pass), 2 multiplies through
 // genericimage3's BLENDMODE pass, which reads a copy of the scene, not the target it draws into
 static bool color_blend_modes_read_the_scene () {
@@ -10317,6 +10449,10 @@ int main (int argc, char** argv) {
     run ("clampuvs_clamps_the_composite", clampuvs_clamps_the_composite);
     run ("composite_a_is_what_the_last_pass_reads", composite_a_is_what_the_last_pass_reads);
     run ("compose_layer_draws_its_children", compose_layer_draws_its_children);
+    run ("compose_dependency_holds_the_background", compose_dependency_holds_the_background);
+    run ("compose_dependency_with_an_effect_draws_once", compose_dependency_with_an_effect_draws_once);
+    run ("hidden_dependency_fills_its_composite", hidden_dependency_fills_its_composite);
+    run ("dependency_cycle_builds_each_layer_once", dependency_cycle_builds_each_layer_once);
     run ("hdr_bloom_is_wes_chain", hdr_bloom_is_wes_chain);
     run ("fbo_formats_as_written", fbo_formats_as_written);
     run ("hdr_needs_literal_bloom", hdr_needs_literal_bloom);

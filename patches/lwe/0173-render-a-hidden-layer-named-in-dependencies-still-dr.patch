@@ -1,0 +1,78 @@
+From f831c82a741d77ef83167f4cfbe153db4ae7124f Mon Sep 17 00:00:00 2001
+From: Kryxzort <101042137+Kryxzort@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 01:30:05 +0530
+Subject: [PATCH 173/174] render: a hidden layer named in `dependencies` still
+ draws its composite
+
+A layer that exists only as another's mask or source is usually hidden, and WE draws its composite all the
+same. Decoded from WE 2.8.797: the scene load sets flags 0x1010 on every image and text some object names in
+its `dependencies` (GH 0x1401736b0); "is this layer drawn" answers yes for a hidden one with flag 0x1000 or
+0x100 (GH 0x140234db0), so its base and effects run into its composite; only the last draw into the scene asks
+for the layer's own visibility, ancestors included (GH 0x140233a10).
+
+LWE returned before any pass of a hidden layer, so `_rt_imageLayerComposite_<id>_a` stayed empty for its
+readers: 3042865984's rain takes its flow mask from the hidden solid layer `water_flow_mask`, 2922240701's
+poster blends a hidden compose layer, 3509243656 textures two models with hidden layers.
+
+Now a hidden dependency runs every pass but its last one.
+
+Origin: ours
+Why: a layer read by another through its composite came out empty when it was hidden
+Status: candidate-for-upstream
+Co-Authored-By: Claude Opus 5.6, effort high <noreply@anthropic.com>
+---
+ src/core/WallpaperEngine/Render/Objects/CImage.cpp | 13 +++++++++++--
+ src/core/WallpaperEngine/Render/Objects/CImage.h   |  2 ++
+ 2 files changed, 13 insertions(+), 2 deletions(-)
+
+diff --git a/src/core/WallpaperEngine/Render/Objects/CImage.cpp b/src/core/WallpaperEngine/Render/Objects/CImage.cpp
+index 0b9d8e0..d95678c 100644
+--- a/src/core/WallpaperEngine/Render/Objects/CImage.cpp
++++ b/src/core/WallpaperEngine/Render/Objects/CImage.cpp
+@@ -1332,6 +1332,7 @@ void CImage::setup () {
+     const bool dependencyPass
+ 	= (!this->m_image.model->passthrough || this->m_dependencyCompose) && this->getScene ().isDependency (this->getId ());
+     if (!debug.baseOnly && !isShape && (blendPass || fogPass || dependencyPass)) {
++	this->m_drawsHidden = dependencyPass;
+ 	this->m_materials.colorBlending.material = MaterialParser::load (
+ 	    this->getScene ().getScene ().project,
+ 	    fogPass ? "materials/util/effectpassthrough_4.json" : "materials/util/effectpassthrough.json"
+@@ -1786,8 +1787,13 @@ void CImage::render () {
+ 	return;
+     }
+ 
+-    // a hidden ancestor hides it too (WE's "effectively visible", GH 0x1401b50e0)
+-    if (!this->getScene ().isEffectivelyVisible (this->getImage ())) {
++    // a hidden ancestor hides it too (WE's "effectively visible", GH 0x1401b50e0). A hidden layer named in
++    // `dependencies` still draws its composite for the layer that reads it, all but its last draw into the scene (WE
++    // 2.8.797: flag 0x1000 passes the draw's visibility test, GH 0x140234db0, and the last draw asks for the layer's own
++    // visibility, GH 0x140233a10): 3042865984's rain takes its flow mask from a hidden solid layer.
++    // Guard: host_api_test hidden_dependency_fills_its_composite
++    const bool visible = this->getScene ().isEffectivelyVisible (this->getImage ());
++    if (!visible && !this->m_drawsHidden) {
+ 	return;
+     }
+ 
+@@ -1886,6 +1892,9 @@ void CImage::render () {
+ 
+     for (const auto end = this->m_activePasses.end (); cur != end; ++cur) {
+ 	if (std::next (cur) == end) {
++	    if (!visible) {
++		break;
++	    }
+ 	    glColorMask (true, true, true, !keepAlpha);
+ 	}
+ 
+diff --git a/src/core/WallpaperEngine/Render/Objects/CImage.h b/src/core/WallpaperEngine/Render/Objects/CImage.h
+index 56fca6b..8f50a7c 100644
+--- a/src/core/WallpaperEngine/Render/Objects/CImage.h
++++ b/src/core/WallpaperEngine/Render/Objects/CImage.h
+@@ -212,6 +212,8 @@ private:
+     bool m_textOverBackground = false;
+     /** a compose layer drawn for the layer that names it in `dependencies`, effects or none (setup) */
+     bool m_dependencyCompose = false;
++    /** another layer names it in `dependencies`: hidden, it still draws its composite (render) */
++    bool m_drawsHidden = false;
+     GLuint m_sceneSpacePosition;
+     GLuint m_copySpacePosition;
+     GLuint m_passSpacePosition;
