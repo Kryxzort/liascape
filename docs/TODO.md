@@ -534,13 +534,16 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
 - [ ] An integrated Intel GPU has no per-scene memory limit: its graphics memory is system RAM, which the VRAM limit
       doesn't count; decide whether "Video memory cap" should cap a scene's shared memory there.
 - [ ] The item sidebar's open still has long main frames: `node scripts/bench-live-ui.mjs sidebar` gives overBudget
-      ~72–118 / over2Frames ~17–26 now (the glide's groups start and end together), and `--profile typical` didn't move
-      (~63–69 / ~46–54 before and after). Left: every main frame during the
-      open re-layerizes the whole page, ~2–6 ms of it from the grid's playing preview `<video>`s; frames still come on
-      every refresh while the panel's own content loads (the "Loading comments…" spinner rotates an `<svg>`, React's
-      work, `gridKeys.ts` keepCardInView's 12 rAF steps); the panel's animated style re-lays it out each frame for its
-      `anchor()` top ("Layout: Anchor positioning"); and the cards' hover box-shadow transitions as they pass under a
-      resting pointer run on the main thread. Cut what keeps the frames coming, then make each one cheaper.
+      ~100–119 / over2Frames ~9–19 (high) and ~54–72 / ~41–50 (typical), unmoved by the panel's top and the kept card's
+      row (below). A trace of one open + close (`Layerize` ~6 ms on each of ~85 main frames, a hit test and a restyle of
+      14–18 elements on most) shows what is left. Injecting CSS in the agent window, one open + close, long frames
+      (> 7 ms) base ~28–36: the grid's playing preview `<video>`s hidden → ~20–23 (frames 82 → 95, layerize 144 → 110
+      ms: re-layerizing with video layers); the cards' hover transitions off → ~33–38 (frames 82 → 66: the cards sliding
+      under the resting pointer restyle 14–18 elements a frame; owned by "Card hover glow fades on opacity"); the "Loading
+      comments…" spinner off → no change (a delayed spinner was built and measured the same, so left out). Next: stop the
+      hover from changing under the glide (a card gliding under a resting pointer shouldn't start a hover transition
+      until it settles), and find what keeps a main frame on every refresh with no script animation of its own (60–90
+      frames of one open + close even with the cards' glide and the panel's animations stubbed out).
 - [ ] "Pause behind windows" has only the pause action; Wallpaper Engine's "Mute" and "Stop" variants aren't built.
 - [ ] The command queue's stall breaker tripped 6× in ~25 min of `src/player/tests/onmachine/speedstorm.py` while every
       verb answered in < 3 ms; not reproduced in a 25 min re-run. The next trip: read its `no reply to … (waited …; gen2

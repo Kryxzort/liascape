@@ -65,13 +65,15 @@ const cardOf = (morphId: string) => document.querySelector(`[data-morph-id="${CS
 
 // one keep per list: a newer one (a close's return over the open's keep, the filter panel's row over either) takes the
 // scroll over from the one still running, so two never pull it apart
+// how long a keep holds the card's row: about the 12 frames it polled for
+const KEEP_MS = 200;
 const keeping = new WeakMap<HTMLElement, () => void>();
 
 // A card the pointer just focused (a right-click, Browse's plain click) while the sidebar was closed: the docked sidebar opens
 // and the grid re-fits its columns (`useGridFit`), which moved the card — often out of view, from under the pointer.
 // Keep its row's top where it was in the scroll view: first in the frame of the re-fit (a ResizeObserver delivers after
 // useGridFit's, which is older, and before the sidebar's glide reads where the cards landed: components/sideMotion.ts
-// afterLayout), then for the next ~12 frames; then make sure it's whole in view. Read from layout (offsetTop), not the drawn
+// afterLayout), then whenever the list's or its content's box changes within the next KEEP_MS; then make sure it's whole in view. Read from layout (offsetTop), not the drawn
 // box: the card glides to its new place on `translate` meanwhile, and its drawn box would make this scroll chase the glide.
 // A wheel / pointer-down in the list hands the scroll back to the user. `top`: where to hold it (its top in the scroll view)
 // instead of where it is now; `whole: false` leaves it where it was held (a close puts a card back where it was, partly
@@ -82,9 +84,11 @@ export function keepCardInView(sc: HTMLElement | null, morphId: string, o: { top
   if (!sc || !c0) return;
   keeping.get(sc)?.();
   const top0 = o.top ?? topIn(sc, c0);
-  let n = 0, raf = 0, stopped = false;
-  const ro = new ResizeObserver(() => { ro.disconnect(); step(); });
-  const stop = () => { stopped = true; ro.disconnect(); cancelAnimationFrame(raf); sc.removeEventListener("wheel", stop); sc.removeEventListener("pointerdown", stop);
+  let timer = 0, stopped = false;
+  // held whenever the list's box or its content's box changes (a re-fit and what it moves), never polled: a frame's read of
+  // a card's drawn box while its glide runs recomputes the page's style, and 12 of them were the open's slowest frames
+  const ro = new ResizeObserver(step);
+  const stop = () => { stopped = true; ro.disconnect(); clearTimeout(timer); sc.removeEventListener("wheel", stop); sc.removeEventListener("pointerdown", stop);
     if (keeping.get(sc) === stop) keeping.delete(sc); };
   keeping.set(sc, stop);
   function step() {
@@ -93,13 +97,17 @@ export function keepCardInView(sc: HTMLElement | null, morphId: string, o: { top
     if (!c) { stop(); return; }
     const d = topIn(sc!, c) - top0;
     if (Math.abs(d) > 0.5) sc!.scrollTop += d;
-    if (++n < 12) { cancelAnimationFrame(raf); raf = requestAnimationFrame(step); return; }
-    stop();
-    if (o.whole !== false) showWhole(sc!, c);
   }
+  timer = window.setTimeout(() => {
+    if (stopped) return;
+    const c = find();
+    stop();
+    if (c && o.whole !== false) showWhole(sc!, c);
+  }, KEEP_MS);
   sc.addEventListener("wheel", stop, { passive: true });
   sc.addEventListener("pointerdown", stop);
   ro.observe(sc);
+  for (const el of sc.children) ro.observe(el);
 }
 
 // ---- the item sidebar's place: closing puts the card back where it was before the opening ----
