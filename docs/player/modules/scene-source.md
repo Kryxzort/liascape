@@ -131,31 +131,28 @@ gaps only ever supersedes; choose gaps by condition.
   the `workers` probe — names `path`. So two presets of one scene are two sources with two workers, and a switch
   between them is an ordinary S→S transition. A `scene_dir` change is a new worker on the new folder from time 0
   (like a `path` change) that keeps the source's loudness measurement, since the item is the same.
-- **Pointer.** Surface samples go through each scene-showing output's `fit_rect` inverse (`scene::pointer`;
-  nothing in a letterbox bar) into native scene px, y down. A sample that entered the output is a jump
+- **Pointer.** Surface samples go through each scene-showing output's `fit_rect` inverse (`scene::pointer`; nothing
+  in a letterbox bar) into native scene px, y down. A sample that entered the output is a jump
   (`wp_project_pointer_jump`): WE polls the cursor over the whole desktop and never sees one, so a stroke from where
-  it left would draw. LWE's pointer stays at the scene centre until the first sample (at 0,0 a parallax scene sat
-  pulled into a corner). A fresh load's first position is no jump: WE's `g_PointerPositionLast` starts at 0 0, so its
-  first frame moves the pointer from the top-left corner (cursorripple strokes water along that line). The pointer
-  maps only once `Ready` gives the native size, so a load that knew none holds its first tick until the runtime's
-  next pointer pass (`Runtime::place_first_pointers`: the desktop reading, else the output's last surface sample);
-  a worker restarted over a shown picture is placed with a jump.
+  it left would draw. LWE's pointer stays at the scene centre until the first sample (at 0,0 a parallax scene sat in
+  a corner). A new load's first position is a move (WE's `g_PointerPositionLast` starts at 0 0; its first frame
+  strokes from the top-left corner). The pointer maps from `Ready`'s native size, so a load that knew none holds its
+  first tick for `Runtime::place_first_pointers` (the desktop reading, else the last surface sample); a worker
+  restarted over a shown picture gets a jump.
 - **Desktop pointer** (`signal/cursor.rs`, `signal/cursor_session.rs`): WE reads `GetCursorPos` over the whole
-  desktop every frame, other monitors included. `lia-cursor` reads it at the highest demand of the unpaused scenes,
-  parked when there are none; the position goes through each output's desktop rect and the layer's fit unclamped (off
-  the scene on another monitor). The surface pointer then only contributes buttons. Two sources:
+  desktop each frame. `lia-cursor` reads it at the unpaused scenes' highest demand, parked when there are
+  none; the position goes through each output's desktop rect and the layer's fit unclamped (off the scene on other
+  monitors). The surface pointer then gives only buttons. Two sources:
   - **Hyprland** (`hyprland`): polls the read-only `cursorpos` request. Cost at 240 polls/s: `lia-cursor` ~1.4 % of
     a core, Hyprland ~0.6 %.
   - **Any other Wayland compositor** (`cursor-session`): one ext-image-copy-capture cursor session per output (Sway
-    1.11+ / wlroots 0.19+), on its own connection. Its `position` event is the hotspot in that output's pixels as the
-    user sees them (on Sway 1.12, a 90°-turned output at scale 2: layout point × 2 in the turned frame), sent on each
-    move over any window; nothing is captured. Parked, the thread still drains the socket every 500 ms, so a scene
-    that starts later begins at the last known position. Limits: wlroots reports only a hardware-plane cursor (no
-    positions with `WLR_NO_HARDWARE_CURSORS=1`), and a session says nothing until the first move after it is made.
-    Nothing else gives a Sway client the global pointer without root (virtual-pointer and pointer-warp only write it;
-    an input-less overlay, foreign-toplevel and Sway's IPC carry no position; libinput needs the `input` group). The
-    probe's `reason` says why a compositor without `ext_image_copy_capture_manager_v1`, or one hiding it from a
-    sandboxed client, has none.
+    1.11+ / wlroots 0.19+) on its own connection; its `position` event is the hotspot in that output's pixels as the
+    user sees them, sent on each move over any window; nothing is captured. Parked, the thread still drains the socket
+    every 500 ms, so a later scene starts at the last known position. Limits: wlroots reports only a hardware-plane
+    cursor (none with `WLR_NO_HARDWARE_CURSORS=1`), and a session is silent until the first move after it is made.
+    Nothing else gives a Sway client the global pointer without root (`cursor_session.rs`'s header). The probe's
+    `reason` says why a compositor without `ext_image_copy_capture_manager_v1`, or hiding it from a sandboxed client,
+    has none.
 
   No reading yet, a failure or a compositor without either → the surface pointer, its next sample a jump.
   `LIASCAPE_PLAYER_POINTER_SOURCE=hyprland|cursor-session|surface` forces one (read at start).
