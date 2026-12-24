@@ -130,14 +130,20 @@ cmd_fetch() {
     git -C "$SRC" cat-file -e "$REV^{commit}" 2>/dev/null || die "$REPO has no commit $REV"
     git -C "$SRC" -c advice.detachedHead=false checkout -q --detach "$REV"
     git -C "$SRC" merge-base --is-ancestor "$BASE" "$REV" || die "base $BASE is not an ancestor of $REV"
-    git -C "$SRC" submodule update -q --init --recursive
-    # every submodule exactly at the PIN's commit (the gitlink of $REV, and checked out)
+    # --force checks out a submodule whose HEAD is already at its commit: a fetch the network broke leaves the clones it
+    # made with no checkout (git stops before any), and a clone's HEAD is often the pinned commit, so a plain rerun
+    # would leave their folders empty. Guard: scripts/test-lwe-fetch.sh
+    git -C "$SRC" submodule update -q --init --recursive --force
+    # every submodule exactly at the PIN's commit (the gitlink of $REV, and checked out: no tracked file missing)
     local bad=0 path want link have
     while read -r path want; do
         link="$(git -C "$SRC" rev-parse "$REV:$path" 2>/dev/null || true)"
         have="$(git -C "$SRC/$path" rev-parse HEAD 2>/dev/null || true)"
         if [ "$link" != "$want" ] || [ "$have" != "$want" ]; then
             echo "lwe.sh: submodule $path: PIN $want, gitlink ${link:-?}, checked out ${have:-?}" >&2
+            bad=1
+        elif [ -n "$(git -C "$SRC/$path" status --porcelain --untracked-files=no 2>&1)" ]; then
+            echo "lwe.sh: submodule $path: at $want but its files are not all checked out" >&2
             bad=1
         fi
     done < <(pin_submodules)
