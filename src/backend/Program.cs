@@ -249,16 +249,22 @@ sealed class Program
     {
         var settings = SettingsService.Load();
         if (newPaths.Count == 0 || !settings.AutoAddLibraryToPlaylist) return;
-        var state = PlaylistService.LoadCurrentState() ?? new Liascape.Models.CustomPlaylist();
-        var existing = new System.Collections.Generic.HashSet<string>(state.VideoPaths);
-        foreach (var p in newPaths)
-            if (existing.Add(p)) state.VideoPaths.Add(p);
+        Liascape.Models.CustomPlaylist Added(Liascape.Models.CustomPlaylist? was)
+        {
+            var state = was ?? new Liascape.Models.CustomPlaylist();
+            // a list of its own: the one before is what a running rotation's change is told from
+            var paths = new System.Collections.Generic.List<string>(state.VideoPaths);
+            var existing = new System.Collections.Generic.HashSet<string>(paths);
+            foreach (var p in newPaths)
+                if (existing.Add(p)) paths.Add(p);
+            return new Liascape.Models.CustomPlaylist { VideoPaths = paths, Settings = state.Settings, Name = state.Name };
+        }
         if (live)
         {
-            Liascape.Web.AppOps.SavePlaylistState(state);
+            Liascape.Web.AppOps.EditPlaylistState("all", Added);
             Liascape.Web.EventBus.Broadcast("playlist-changed", new { client = (string?)null });
         }
-        else PlaylistService.SaveCurrentState(state);
+        else PlaylistService.UpdateState("all", Added);
 
         var session = settings.LastSession;
         if (session is { Playlist: true })

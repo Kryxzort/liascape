@@ -22,7 +22,7 @@ paths:
 
 Files: `~/.config/liascape/settings.json` (`AppSettings`), `playlist_state.json` (the playlist bar, `CustomPlaylist`),
 named playlists in `~/.local/share/liascape/playlists/` (`PlaylistService`: a rename never replaces another, a delete
-goes to the library's trash with an Undo step, and every bar saved as it follows, each screen's own too: `AppOps.BarsSavedAs`;
+goes to the library's trash with an Undo step, and every bar saved as it follows, each screen's own too: `AppOps.NameBars`;
 each is logged for the player in `playlist-moves.json`, `PlaylistMoves`;
 Guard: `scripts/test-saved-playlists.sh`), per-source library `index.json` (`.claude/rules/backend/library.md`),
 the hidden cards `~/.local/share/liascape/hidden.json` (`src/backend/Helpers/HiddenItems.cs`: `Change` touches only the keys it names; a file
@@ -35,6 +35,11 @@ The CLI, `serve` and the player-side processes all read and write them concurren
 - Compute a step (a volume key's +5) INSIDE the mutate from what's saved, never from an earlier load. Guard: `scripts/test-cross-process.sh`.
 - Write shared files atomically (`AtomicFile.WriteAllText`: temp + rename) and read them with a retried parse (`AtomicFile.ReadJson`). Never write a shared state file in place — a torn read loads C# defaults and the next save writes them back. Guards: matrix `race:settingsSaveLoad`, `race:playlistSaveLoad`, `race:indexSaveLoad`.
 - Cross-process locking: `FileLock` (`flock` on `<file>.lock`) inside the in-process lock (`PatchLock` for settings).
+- A playlist bar is changed only through `AppOps.EditPlaylistState` / `SavePlaylistState` (`PlaylistService.UpdateState`: read and written under its lock; its name alone: `NameState`). A saved playlist's delete, rename and Undo run whole under `AppOps._playlistOp`; the lock order is at its definition. Guard: `scripts/test-saved-playlists.sh` § late, § races.
+- Accepted limits of the playlist bar:
+  - A late save under an old name that a new playlist has by now counts as the new one.
+  - After a backend restart an old name posted by a page still open isn't corrected (the old → new names live in one process).
+  - An edit saved in the instant a playing wallpaper is deleted with no rotation running can be lost: the Play that follows saves the list it was given.
 - Formats may change freely before the first release (`CLAUDE.md` § Hard rules): no migration or compatibility code. A removed setting's key loads as an unknown one and disappears on the next save.
 
 ## Secrets

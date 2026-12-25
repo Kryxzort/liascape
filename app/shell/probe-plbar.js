@@ -16,6 +16,9 @@
 //   bar:playCold     Play while the player isn't running (the backend starts it again): the bar shows the playlist's item
 //                    when it plays, and "Starting" holds until then, never ending on the restarted player's word about
 //                    what it brought back
+//   bar:heldRead     an answer to the bar's read held back until an edit made after it was asked is saved: the edit stays on the
+//                    page, and the next save doesn't post the old value back
+//   bar:lateSave     a save of the bar still on its way when a playlist is renamed: the rename waits until it is in
 //   dialog:elsewhere a rename refused after the dialog was closed and Settings opened says why there
 //   text:count:<m>   the bar's count (components/EaseNumber.tsx) changes in place, never pops: a step of one rolls (the old number
 //                    leaves upwards, the new rises in, in-between opacities; motion off: only a cross-fade, nothing moves), a
@@ -762,6 +765,54 @@ app.whenReady().then(async () => {
         } finally { await setSettings({ morphs: true }); }
       });
     }
+    // the page's reads (m GET: the answer is kept) or saves (m POST: not sent yet) of the bar wait here until __let(); every
+    // request to a playlist's rename is noted
+    const holdBar = (m) => page(`const f = window.fetch.bind(window), held = window.__held = []; window.__renames = 0; let on = true;
+      window.__let = () => { on = false; for (const go of held) go(); };
+      window.fetch = async (u, o = {}) => { const p = String(u).split("?")[0], m = (o.method || "GET").toUpperCase();
+        if (p.endsWith("/playlist/rename")) window.__renames++;
+        if (!on || !p.endsWith("/playlist/state") || m !== "${m}") return f(u, o);
+        if (m === "POST") { await new Promise((go) => held.push(go)); return f(u, o); }
+        const r = await f(u, o), t = await r.text(); await new Promise((go) => held.push(go));
+        return new Response(t, { status: r.status, headers: r.headers }); };`);
+    const heldOne = () => until(() => js("window.__held.length > 0"), 5000);
+    const barNow = async () => (await http("GET", "/playlist/state")).json;
+    await cell("bar:heldRead", async () => {
+      const v = [];
+      try {
+        await open();
+        await page(`document.querySelector('.playlist-bar-head [title="Playlist settings"]').click();`); await sleep(600);
+        const box = `[...document.querySelectorAll(".modal label.ck")].find((l) => l.textContent.includes("Override global rotation"))?.querySelector("input")`;
+        if ((await js(`${box}?.checked`)) !== true) return ["the playlist's own rotation isn't ticked — proved nothing"];
+        await holdBar("GET");
+        await post("/playlist/state", { name: null }); // from outside the page: it reads the bar again
+        if (await heldOne() === null) return ["the page never read the bar again — proved nothing"];
+        await js(`${box}.click()`);
+        if (await until(async () => (await barNow()).settings.overrideGlobalSettings === false, 5000) === null) return ["the edit was never saved — proved nothing"];
+        await js("window.__let()"); await sleep(600);
+        if ((await js(`${box}.checked`)) !== false) v.push("the older answer put the setting back on the page");
+        await js(`document.querySelector(".pl-item .pl-remove").click()`);
+        if (await until(async () => (await barNow()).videoPaths.length === K.length - 1, 5000) === null) return [...v, "the second edit was never saved — proved nothing"];
+        if ((await barNow()).settings.overrideGlobalSettings !== false) v.push("the next save posted the old setting back");
+        return v;
+      } finally { await open(); }
+    });
+    await cell("bar:lateSave", async () => {
+      const v = [];
+      try {
+        await open(); await openLoad(true, ["Autumn", "Night"]);
+        await holdBar("POST");
+        await js(`document.querySelector(".pl-item .pl-remove").click()`);
+        if (await heldOne() === null) return ["the edit's save was never sent — proved nothing"];
+        await clickOn('.pl-modal [aria-label="Rename Autumn"]'); await sleep(400);
+        await win.webContents.insertText("Zen"); await sleep(100); key("Enter");
+        if (await until(() => js("window.__renames > 0"), 800) !== null) v.push("the rename was sent while a save of the bar was still on its way");
+        await js("window.__let()");
+        if (await until(async () => (await http("GET", "/playlist/names")).json.join() === "Night,Zen", 5000) === null) v.push("the rename never came after the save");
+        if ((await barNow()).videoPaths.length !== K.length - 1) v.push("the held save never landed");
+        return v;
+      } finally { await open(); }
+    });
     for (const mode of ["on", "off", "reduced"]) {
       await cell(`dialog:close:${mode}`, async () => {
         const v = [], J = JSON.stringify;

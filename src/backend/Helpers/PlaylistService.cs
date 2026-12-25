@@ -25,16 +25,52 @@ public static class PlaylistService
     // null: no bar saved yet, or one that can't be read
     public static CustomPlaylist? LoadState(string target) => Read(StatePath(target));
 
-    // never throws: the bar follows what plays, and a play doesn't fail on it
-    public static void SaveState(string target, CustomPlaylist playlist)
-    {
-        try { Write(StatePath(target), playlist); }
-        catch { }
-    }
-
     public static CustomPlaylist? LoadCurrentState() => LoadState("all");
 
-    public static void SaveCurrentState(CustomPlaylist playlist) => SaveState("all", playlist);
+    // One bar change at a time, in this process (`_bars`) and across them (its file's lock, held inside): what a bar is
+    // changed from is what it holds as it is written. `_edit` may be taken inside `_bars`, never the other way round.
+    // Guard: scripts/test-saved-playlists.sh § races
+    private static readonly object _bars = new();
+
+    // `change` makes the bar's new content from what is saved (null: leave it as it is) → before and after. A name renamed or
+    // deleted since the caller read it is saved as what it is now (NameNow), so no page's late save brings the old one back.
+    // The write never throws: the bar follows what plays, and a play doesn't fail on it.
+    public static (CustomPlaylist? Was, CustomPlaylist? Now) UpdateState(string target, Func<CustomPlaylist?, CustomPlaylist?> change)
+    {
+        lock (_bars)
+        {
+            using var _ = FileLock.Hold(StatePath(target));
+            var was = LoadState(target);
+            var now = change(was);
+            if (now == null) return (was, null);
+            now.Name = NameNow(now.Name);
+            try { Write(StatePath(target), now); }
+            catch { }
+            return (was, now);
+        }
+    }
+
+    // Sets a saved bar's Name and nothing else of its file, when the name it has as it is written passes `when`: an edit saved
+    // meanwhile stays, and so does the name of another playlist loaded meanwhile. → whether it was set
+    public static bool NameState(string target, Func<string?, bool> when, string? name)
+    {
+        var file = StatePath(target);
+        if (!File.Exists(file)) return false;
+        lock (_bars)
+        {
+            using var _ = FileLock.Hold(file);
+            try
+            {
+                if (AtomicFile.ReadJson<JsonObject>(file) is not { } bar) return false;
+                var was = (string?)bar["Name"];
+                if (was == name || !when(was)) return false;
+                bar["Name"] = name;
+                AtomicFile.WriteAllText(file, bar.ToJsonString(Indented));
+                return true;
+            }
+            catch (Exception e) when (e is JsonException or IOException or UnauthorizedAccessException or InvalidOperationException or FormatException) { return false; }
+        }
+    }
 
     // the saved playlists' names, A to Z whatever the case
     public static List<string> ListNames() => !Directory.Exists(SavedFolder) ? []
@@ -45,6 +81,7 @@ public static class PlaylistService
     {
         lock (_edit)
         {
+            using var _ = HoldSaved();
             Write(SavedFile(name), playlist);
             _renamed.Remove(Path.GetFileNameWithoutExtension(SavedFile(name))); // this name is a playlist of its own again
         }
@@ -53,10 +90,15 @@ public static class PlaylistService
     public static CustomPlaylist? Load(string name) => Read(SavedFile(name));
 
     // ---- delete, rename and the Undo of a delete (AppOps.DeletePlaylist / RenamePlaylist / Undo) ----
-    // One at a time in this process: a rename's clash check and its move, a save, a delete and an Undo never interleave.
+    // One at a time, in this process (`_edit`) and across them (HoldSaved, inside it): a rename's read and its delete of the
+    // old file, a save, a delete and an Undo never interleave. Guard: scripts/test-saved-playlists.sh § races
     private static readonly object _edit = new();
-    // a renamed playlist's earlier names → the one it has now, for a pick named from a list read before the rename (the quick
-    // switcher's open list, the tray's menu). Guard: scripts/test-saved-playlists.sh § switcher
+    private static IDisposable HoldSaved() => FileLock.Hold(SavedFolder); // playlists.lock, beside the folder: never listed
+    // a renamed playlist's every earlier name → the one it has now, for a pick named from a list read before the rename (the
+    // quick switcher's open list, the tray's menu) and a bar saved with it. A deleted one's names, its own too, → the file the
+    // trash keeps it in (absolute: no name holds a "/"), which its Undo turns into the name it is back under. Every entry is
+    // redirected at each step, never followed as a chain: a new playlist saved under a name between would end one.
+    // Guard: scripts/test-saved-playlists.sh § switcher
     private static readonly Dictionary<string, string> _renamed = new();
 
     // the name `name` is saved and listed under (its file's), or null when no playlist is saved under it (an empty name is no
@@ -72,16 +114,26 @@ public static class PlaylistService
     public static string? Resolve(string name)
     {
         lock (_edit)
-        {
-            var at = name;
-            for (int i = 0; i < 32; i++)
-            {
-                if (StoredName(at) is { } stored) return stored;
-                if (!_renamed.TryGetValue(LibraryService.SanitizeName(at), out var next)) return null;
-                at = next;
-            }
-            return null;
-        }
+            return StoredName(name) ?? (_renamed.TryGetValue(LibraryService.SanitizeName(name), out var now) && !IsKept(now) ? StoredName(now) : null);
+    }
+
+    private static bool IsKept(string now) => Path.IsPathRooted(now);
+
+    // The name a bar is saved with: a renamed playlist's new one, none for a deleted one. Any other stays, saved or not.
+    // Guard: scripts/test-saved-playlists.sh § late
+    private static string? NameNow(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return name;
+        lock (_edit)
+            return StoredName(name) != null || !_renamed.TryGetValue(LibraryService.SanitizeName(name), out var now) ? name : IsKept(now) ? null : now;
+    }
+
+    // every name that led to `from`, and `from` itself, leads to `to`, which is a playlist's own name now
+    private static void Redirect(string from, string to)
+    {
+        foreach (var k in _renamed.Where((r) => r.Value == from).Select((r) => r.Key).ToList()) _renamed[k] = to;
+        if (!IsKept(from)) _renamed[from] = to;
+        _renamed.Remove(to);
     }
 
     // Moves the saved playlist into `trashDir` (the library's trash: purged at start and close, like a trashed item) — never
@@ -90,10 +142,12 @@ public static class PlaylistService
     {
         lock (_edit)
         {
+            using var _ = HoldSaved();
             if (StoredName(name) is not { } stored) return null;
             Directory.CreateDirectory(trashDir);
-            var kept = Path.Combine(trashDir, "playlist.json");
+            var kept = Path.GetFullPath(Path.Combine(trashDir, "playlist.json"));
             File.Move(SavedFile(name), kept);
+            Redirect(stored, kept);
             return (stored, kept);
         }
     }
@@ -105,15 +159,22 @@ public static class PlaylistService
     {
         lock (_edit)
         {
+            using var _ = HoldSaved();
             Directory.CreateDirectory(SavedFolder);
-            if (StoredName(name) == null && TryMove(keptFile, SavedFile(name))) return Path.GetFileNameWithoutExtension(SavedFile(name));
+            string Back(string file)
+            {
+                var now = Path.GetFileNameWithoutExtension(file);
+                Redirect(keptFile, now);
+                return now;
+            }
+            if (StoredName(name) == null && TryMove(keptFile, SavedFile(name))) return Back(SavedFile(name));
             for (int n = 2; ; n++)
             {
                 var free = $"{name} ({n})";
                 if (StoredName(free) == null && WriteNew(SavedFile(free), Renamed(File.ReadAllText(keptFile), free)))
                 {
                     File.Delete(keptFile);
-                    return Path.GetFileNameWithoutExtension(SavedFile(free));
+                    return Back(SavedFile(free));
                 }
             }
         }
@@ -131,14 +192,14 @@ public static class PlaylistService
         if (LibraryService.SanitizeName(newName).Length == 0) return RenameOutcome.Empty;
         lock (_edit)
         {
+            using var _ = HoldSaved();
             if (StoredName(name) is not { } from) return RenameOutcome.Missing;
             string src = SavedFile(name), dst = SavedFile(newName);
             stored = Path.GetFileNameWithoutExtension(dst);
             if (src == dst) return RenameOutcome.Renamed;
             if (!WriteNew(dst, Renamed(File.ReadAllText(src), stored))) return RenameOutcome.Taken;
             File.Delete(src);
-            _renamed.Remove(stored); // a name saved again isn't the old playlist's any more
-            _renamed[from] = stored;
+            Redirect(from, stored);
             return RenameOutcome.Renamed;
         }
     }

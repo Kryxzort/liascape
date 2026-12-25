@@ -22,6 +22,12 @@
 #            new, a rising seq), here with none running; a refused or empty rename logs nothing, and the log outlives the
 #            backend; one move per rename, whatever the number of screens on the playlist (the player keeps a point for each
 #            under the one key). What the player does with it: scripts/test-liascape-player-adapter.sh (LIASCAPE_IT_ONLY=rename)
+#  late:     a bar saved with a name from before a rename or a delete (a page's save on its way, a second page) gets the name the
+#            playlist has now, none for a deleted one; an older name never leads to a new playlist saved under one between
+#  races:    this script is the other liascape process: it holds a state file's lock (FileLock's flock on <file>.lock) and
+#            changes the file while a request waits for it. A rename, a delete, an Undo and a partial save of the bar keep that
+#            change, and so do a wallpaper's delete and its Undo; a rename, a save, a delete and an Undo of a saved playlist wait for it; a second rename, or the Undo,
+#            waits for the operation before it. No step is timed: a request that doesn't wait is given 0.5 s to show it
 # Runs in its own network namespace (`unshare -rnm` + `scripts/test-netns.sh`), a temp HOME + XDG dirs and a private backend
 # whose player is an `exit 1` stub (nothing plays: the rotation's side is the UI matrix's plDelete / plRename cells, and per
 # screen test-liascape-player-adapter.sh § "screens: a saved playlist renamed and deleted").
@@ -29,7 +35,7 @@
 #
 # Usage: scripts/test-saved-playlists.sh [--no-build]   LIASCAPE_BACKEND_DLL=<dll>: another backend build (a RED run).
 #   LIASCAPE_KEEP_TMP=1 keeps the temp folder; a failed run keeps only its logs and prints where (last line).
-# Needs: dotnet (or DOTNET=…), unshare + ip (iproute2), curl, jq, sha256sum.
+# Needs: dotnet (or DOTNET=…), unshare + ip (iproute2), curl, jq, sha256sum, flock.
 # Last line `RESULT pass=N fail=M`, exit 0 = pass.
 set -u
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
@@ -39,7 +45,7 @@ if [ -z "${LIASCAPE_SAVEDPL_T:-}" ]; then
   BUILD=1; [ "${1:-}" = "--no-build" ] && BUILD=0
   DOTNET=${DOTNET:-$(command -v dotnet || true)}
   [ -n "$DOTNET" ] || { echo "dotnet not found — set DOTNET=/path/to/dotnet"; exit 2; }
-  for t in unshare ip curl jq timeout sha256sum; do command -v $t >/dev/null || { echo "missing: $t"; exit 2; }; done
+  for t in unshare ip curl jq timeout sha256sum flock; do command -v $t >/dev/null || { echo "missing: $t"; exit 2; }; done
   DLL=${LIASCAPE_BACKEND_DLL:-$ROOT/src/backend/bin/Debug/net10.0/liascape-backend.dll}
   if [ $BUILD = 1 ] && [ -z "${LIASCAPE_BACKEND_DLL:-}" ]; then
     "$DOTNET" build "$ROOT/src/backend" -nologo -v q 2>&1 | grep -E " error |Build succeeded" | sort -u
@@ -279,6 +285,117 @@ check "the seq rises" "$(jq '[.[].seq] | . == (sort | unique)' "$M" 2>/dev/null)
 S_M=$(sha256sum < "$M" 2>/dev/null)
 stopbe; startbe
 check "the log outlives the backend" "$(sha256sum < "$M" 2>/dev/null)" "$S_M"
+
+echo "== late"
+late() { post /playlist/state "{\"videoPaths\":[\"$B\"],\"name\":\"$1\"}" >/dev/null; echo "[$(barname)]"; }   # a bar saved as $1 → its name then
+save Kappa "[\"$A\"]"
+post /playlist/state "{\"videoPaths\":[\"$A\"],\"name\":\"Kappa\"}" >/dev/null
+post /playlist/rename '{"name":"Kappa","newName":"Lambda"}' >/dev/null
+check "a bar saved with the old name after a rename has the new one" "$(late Kappa)" "[Lambda]"
+check "…its items the save's" "$(jq -c .VideoPaths "$C/playlist_state.json")" "[\"$B\"]"
+setbar s1 "[\"$B\"]" 61 Kappa
+check "…a screen's own bar too" "$(bar .s1)" "Lambda"
+post /playlist/delete '{"name":"Lambda"}' >/dev/null
+check "after its delete a bar saved with its name, or the older one, is unsaved" "$(late Lambda) $(late Kappa)" "[] []"
+save Lambda "[\"$A\"]"
+check "a new playlist of that name: a bar saved as it has it, the older name still leads nowhere" "$(late Lambda) $(late Kappa)" "[Lambda] []"
+post /library/undo '' >/dev/null
+check "the deleted one back under a free name: the older name leads to it" "$(late Kappa) $(late Lambda)" "[Lambda (2)] [Lambda]"
+check "a name no playlist ever had stays" "$(late Nowhere)" "[Nowhere]"
+save One "[\"$A\",\"$B\"]"
+post /playlist/rename '{"name":"One","newName":"Two"}' >/dev/null; post /playlist/rename '{"name":"Two","newName":"Three"}' >/dev/null
+save Two "[\"$A\"]"
+check "renamed twice, a new playlist saved under the name between: a pick of the first name plays the renamed one" "$(picked One Three)" "200 Three"
+post /playlist/delete '{"name":"Three"}' >/dev/null
+check "…and once that is deleted, none" "$(post /switcher/pick "{\"path\":\"$A\",\"playlist\":\"One\"}")" "409"
+
+echo "== races"
+SB=$C/playlist_state.json
+declare -A BG
+hold() { exec 9>>"$1.lock"; flock -w 5 9 || bad "$(basename "$1").lock never came free — proved nothing"; }   # as FileLock.Hold in another process
+letgo() { flock -u 9; exec 9>&-; }
+soon() { local i; for i in $(seq 1 50); do "$@" && return 0; sleep 0.01; done; return 1; }
+# bgpost <key> <route> <body>: sent, not waited for; its body and code in $T/bg.<key>, $T/code.<key>
+bgpost() {
+  rm -f "$T/code.$1" "$T/bg.$1"
+  curl -s -m 30 -o "$T/bg.$1" -w '%{http_code}' -H "X-Liascape-Token: $TOKEN" -H 'Content-Type: application/json' -X POST --data "$3" "$U$2" > "$T/code.$1" 9>&- & BG[$1]=$!
+}
+answered() { [ -s "$T/code.$1" ]; }
+gone() { [ ! -e "$1" ]; }
+moved() { ! cmp -s "$SB" "$T/bar0"; }
+always() { true; }
+# edit <file> <jq> <copy>: the other process's write, whole like AtomicFile's, made from what it read when it took the lock
+edit() { jq "$2" "$3" > "$T/edit" && mv "$T/edit" "$1"; }
+# meanwhile <route> <body> <jq> <command...>: the request waits at All's bar (the command holds once it got that far) while
+# the other process changes it → the bar's name, items and the field only the other process knows
+meanwhile() {
+  hold "$SB"; cp "$SB" "$T/bar0"
+  bgpost m "$1" "$2"
+  soon "${@:4}" || bad "$1 never got to the bar — proved nothing"
+  soon moved
+  edit "$SB" "$3" "$T/bar0"
+  letgo; wait "${BG[m]}"
+  jq -c '[.Name, .VideoPaths, .Other]' "$SB"
+}
+save Rho "[\"$A\"]"
+setrho() { post /playlist/state "{\"videoPaths\":[\"$A\"],\"name\":\"$1\"}" >/dev/null; }
+setrho Rho
+check "a rename while another process edits the bar: the new name, the edit kept, nothing else written" \
+  "$(meanwhile /playlist/rename '{"name":"Rho","newName":"Sigma"}' ".VideoPaths = [\"$B\"] | .Other = 1" test -e "$P/Sigma.json")" "[\"Sigma\",[\"$B\"],1]"
+check "a delete meanwhile: unsaved, the edit kept" \
+  "$(meanwhile /playlist/delete '{"name":"Sigma"}' ".VideoPaths = [\"$A\"] | .Other = 2" gone "$P/Sigma.json")" "[null,[\"$A\"],2]"
+check "its Undo meanwhile: named again, the edit kept" \
+  "$(meanwhile /library/undo '' ".VideoPaths = [\"$B\"] | .Other = 3" test -e "$P/Sigma.json")" "[\"Sigma\",[\"$B\"],3]"
+check "a rename while another playlist is loaded into the bar: that one's name stays" \
+  "$(meanwhile /playlist/rename '{"name":"Sigma","newName":"Tau"}' '.Name = "Theta" | .Other = 4' test -e "$P/Tau.json" | jq -c '[.[0], .[2]]')" '["Theta",4]'
+check "a save of the bar's name alone meanwhile: the edit kept" \
+  "$(meanwhile /playlist/state '{"name":"Tau"}' ".VideoPaths = [\"$A\"]" always | jq -c '.[:2]')" "[\"Tau\",[\"$A\"]]"
+
+# the first one waits at the bar, its file moved already: the second must not begin
+m2=$(nmoves)
+hold "$SB"
+bgpost r1 /playlist/rename '{"name":"Tau","newName":"Upsilon"}'
+soon test -e "$P/Upsilon.json" || bad "the first rename never began — proved nothing"
+bgpost r2 /playlist/rename '{"name":"Upsilon","newName":"Phi"}'
+soon test -e "$P/Phi.json" && early=yes || early=no
+letgo; wait "${BG[r1]}" "${BG[r2]}"
+check "a second rename waits for the first one's bars" "$early $(cat "$T/code.r1" "$T/code.r2")" "no 200200"
+check "…the bar on the last name, the moves in their order" "$(barname) $(moves "$m2")" 'Phi [["name:Tau","name:Upsilon"],["name:Upsilon","name:Phi"]]'
+d1=$(depth)
+hold "$SB"
+bgpost r1 /playlist/delete '{"name":"Phi"}'
+soon gone "$P/Phi.json" || bad "the delete never began — proved nothing"
+bgpost r2 /library/undo ''
+soon answered r2 && early=yes || early=no
+letgo; wait "${BG[r1]}" "${BG[r2]}"
+check "an Undo waits for the delete to be through" "$early $(jq -c '[.ok, .title]' "$T/bg.r2")" 'no [true,"Phi"]'
+check "…the playlist back, the bar named again, its step used" "$([ -e "$P/Phi.json" ] && echo back) $(barname) $(depth)" "back Phi $d1"
+
+post /playlist/state "{\"videoPaths\":[\"$A\",\"$B\"],\"name\":\"Phi\"}" >/dev/null
+check "a wallpaper's delete while the bar is edited: off the bar, the edit kept" \
+  "$(meanwhile /library/trash "{\"items\":[{\"videoPath\":\"$A\",\"title\":\"a\"}]}" '.VideoPaths += ["/x/c.mp4"]' gone "$A" | jq -c '.[:2]')" "[\"Phi\",[\"$B\",\"/x/c.mp4\"]]"
+check "its Undo meanwhile: back where it was, the edit kept" \
+  "$(meanwhile /library/undo '' '.VideoPaths += ["/x/d.mp4"]' test -e "$A" | jq -c '.[:2]')" "[\"Phi\",[\"$A\",\"$B\",\"/x/c.mp4\",\"/x/d.mp4\"]]"
+
+# the saved playlists' own lock
+hold "$P"; cp "$P/Phi.json" "$T/phi0"
+bgpost r1 /playlist/rename '{"name":"Phi","newName":"Chi"}'
+soon test -e "$P/Chi.json"
+edit "$P/Phi.json" ".VideoPaths = [\"$B\"]" "$T/phi0"
+letgo; wait "${BG[r1]}"
+check "a rename while another process saves the playlist: the save is what moves, no old one left" \
+  "$(jq -c .VideoPaths "$P/Chi.json") $([ -e "$P/Phi.json" ] && echo left || echo gone)" "[\"$B\"] gone"
+# waits <route> <body>: whether the request leaves Chi.json alone (its sum, none when it isn't there) while the lock is held, then its code
+waits() {
+  local s0 early=waited
+  s0=$(sum Chi); changed() { [ "$(sum Chi)" != "$s0" ] || answered w; }
+  hold "$P"; bgpost w "$1" "$2"; soon changed && early="didn't wait"
+  letgo; wait "${BG[w]}"; echo "$early $(cat "$T/code.w")"
+}
+check "a save waits for it" "$(waits /playlist/save "{\"name\":\"Chi\",\"playlist\":{\"videoPaths\":[\"$A\"],\"name\":\"Chi\"}}") $(jq -c .VideoPaths "$P/Chi.json")" "waited 200 [\"$A\"]"
+check "a delete waits for it" "$(waits /playlist/delete '{"name":"Chi"}') $([ -e "$P/Chi.json" ] && echo there || echo gone)" "waited 200 gone"
+check "its Undo waits for it" "$(waits /library/undo '') $([ -e "$P/Chi.json" ] && echo back || echo gone)" "waited 200 back"
+check "no request gave up on a lock and wrote without it" "$(grep -c 'FileLock:.*writing unlocked' "$LOG")" "0"
 
 stopbe
 echo "RESULT pass=$PASS fail=$FAIL"

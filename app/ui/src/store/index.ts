@@ -1192,13 +1192,21 @@ export const useStore = create<State>((set, get) => ({
 
   // ---- playlist ----
   // the bar as the backend has it: its items, and unless an edit's save is on its way its settings and the name it is saved
-  // under (another playlist played from the tray, its own renamed or deleted: a later save would post the old ones back)
+  // under (another playlist played from the tray, its own renamed or deleted: a later save would post the old ones back).
+  // An edit made here since it was asked is newer than the answer: it stays, and the bar is read again once it is saved.
+  // Guard: probe-plbar bar:heldRead
   async syncPlaylist() {
-    const p = await api.playlistState().catch(() => null);
-    if (!p) return;
-    if (playlistBarSavePending) { set({ playlist: p.videoPaths }); return; }
-    if ((p.name ?? null) !== get().playlistName) barGen++; // as readBackend: maybe another playlist
-    set({ playlist: p.videoPaths, playlistSettings: p.settings ?? DEFAULT_PS, playlistName: p.name ?? null });
+    for (;;) {
+      const r = await readBar().catch(() => null), p = r?.bar;
+      if (!r || !p) return;
+      if (!r.itemsEdited()) set({ playlist: p.videoPaths });
+      if (!r.edited()) {
+        if ((p.name ?? null) !== get().playlistName) barGen++; // as readBackend: maybe another playlist
+        set({ playlistSettings: p.settings ?? DEFAULT_PS, playlistName: p.name ?? null });
+        return;
+      }
+      await flushPlaylistSave(get);
+    }
   },
   inPlaylist(path) { return get().playlist.includes(path); },
   toggleInPlaylist(path) {
@@ -1223,17 +1231,17 @@ export const useStore = create<State>((set, get) => ({
   setPlaylistSettings(p) {
     const ps = { ...get().playlistSettings, ...p };
     ps.maxPlaySeconds = maxOverMin(ps.switchWhenVideoEnds, ps.intervalSeconds ?? 0, ps.maxPlaySeconds ?? 0);
-    set({ playlistSettings: ps }); savePlaylistDebounced(get);
+    set({ playlistSettings: ps }); savePlaylistDebounced(get, false);
     if (get().playingPath) get().refreshPlayingStatus();
   },
   async savePlaylistAs(name) {
     await api.savePlaylist(name, { videoPaths: get().playlist, settings: get().playlistSettings, name });
     // the bar is that playlist now: said to the backend too (the tray, a restore, a rename or delete of it follow the name)
-    set({ playlistName: name }); savePlaylistDebounced(get);
+    set({ playlistName: name }); savePlaylistDebounced(get, false);
     set({ playlistNames: await api.playlistNames() });
     get().setStatus(`Saved playlist "${name}"`);
   },
-  // Load Playlist's delete and rename. The bar's own edit still waiting to be saved goes first: sent after, it would name the
+  // Load Playlist's delete and rename. The bar's own saves go first, waiting or on their way: landing after, one would name the
   // bar as before. A refused one throws the backend's words, for the dialog. Guard: matrix plDelete, plRename; probe-plbar dialog:*
   async deletePlaylist(name) {
     await flushPlaylistSave(get);
@@ -1730,16 +1738,33 @@ async function sayRefused<T>(get: () => State, what: string, asked: Promise<T>):
   }
 }
 
-function savePlaylistDebounced(get: () => State) {
+// Edits of the bar made on this page, and of its items: what a read of it asked before one can't know (readBar)
+let barEdits = 0, itemEdits = 0, itemsUnsaved = false;
+// the bar's saves, one after another: the last one sent is the last one the backend gets
+let barSaves: Promise<void> = Promise.resolve();
+// `items` false: only its settings or name changed
+function savePlaylistDebounced(get: () => State, items = true) {
+  barEdits++;
+  if (items) { itemEdits++; itemsUnsaved = true; }
   clearTimeout(stateTimer); playlistBarSavePending = true;
   stateTimer = setTimeout(() => { void flushPlaylistSave(get); }, 200);
 }
-// the bar's waiting save, sent now (nothing waiting: nothing sent)
-async function flushPlaylistSave(get: () => State) {
-  if (!playlistBarSavePending) return;
-  clearTimeout(stateTimer); playlistBarSavePending = false;
-  const { playlist, playlistSettings, playlistName } = get();
-  await api.savePlaylistState({ videoPaths: playlist, settings: playlistSettings, name: playlistName }).catch(() => {});
+// The bar's waiting save, sent now (nothing waiting: nothing sent), and any on its way already: over once the backend has them
+function flushPlaylistSave(get: () => State): Promise<void> {
+  if (playlistBarSavePending) {
+    clearTimeout(stateTimer); playlistBarSavePending = false; itemsUnsaved = false;
+    const { playlist, playlistSettings, playlistName } = get();
+    barSaves = barSaves.then(() => api.savePlaylistState({ videoPaths: playlist, settings: playlistSettings, name: playlistName })).then(() => {}, () => {});
+  }
+  return barSaves;
+}
+// The bar as the backend has it, asked once the saves on their way are in; askCurrent's rule, for the bar. `edited`,
+// `itemsEdited`: whether this page has changed it (its items) since, so that part of the answer is older than what is shown
+async function readBar() {
+  await barSaves;
+  const edits = barEdits, items = itemEdits;
+  const bar = await api.playlistState();
+  return { bar, edited: () => playlistBarSavePending || barEdits !== edits, itemsEdited: () => itemsUnsaved || itemEdits !== items };
 }
 
 // How long the first reads may take before the backend counts as down. A slow start answers well inside it (.NET's first
@@ -1849,7 +1874,7 @@ async function readBackend(set: Setter, get: () => State): Promise<boolean> {
   const curQ = askCurrent(), hGen = hiddenGen, sGen = screensEvents;
   const hiddenRead = api.hidden().then((v) => { hiddenAnswer = { h: { library: v.library ?? {}, browse: v.browse ?? {} }, gen: hGen }; return v; });
   const [sources, themes, settings, cur, lib, pstate, names, depth, steam, todo, ops, hidden, screens] = await Promise.all([
-    r(api.sources()), r(api.themes()), r(api.settings()), r(curQ.reply), r(libRead), r(api.playlistState()),
+    r(api.sources()), r(api.themes()), r(api.settings()), r(curQ.reply), r(libRead), r(readBar()),
     r(api.playlistNames(), false), r(api.undoDepth(), false), r(api.steamStatus(), false), r(api.steamTodo(), false),
     r(api.libraryOps(), false), r(hiddenRead, false), r(api.screens(), false),
   ]);
@@ -1875,9 +1900,10 @@ async function readBackend(set: Setter, get: () => State): Promise<boolean> {
   }
   if (cur) { if (curQ.fresh()) p.playingBy = byTarget(cur.v); p.keepCurrent = !!cur.v?.keep; p.scenesBlocked = cur.v?.scenesBlocked ?? null; if (curQ.holdFresh()) p.vramHold = cur.v?.vramHold ?? null; }
   if (lib) { if (libraryNewest(libGen)) p.libraryItems = keepSame(st.libraryItems, lib.v); p.libraryRead = true; p.libraryError = null; }
-  if (pstate && !playlistBarSavePending) {
-    if ((pstate.v?.name ?? null) !== st.playlistName) barGen++; // another playlist loaded elsewhere
-    p.playlist = pstate.v?.videoPaths ?? []; p.playlistSettings = pstate.v?.settings ?? DEFAULT_PS; p.playlistName = pstate.v?.name ?? null;
+  if (pstate && !pstate.v.edited()) {
+    const bar = pstate.v.bar;
+    if ((bar?.name ?? null) !== st.playlistName) barGen++; // another playlist loaded elsewhere
+    p.playlist = bar?.videoPaths ?? []; p.playlistSettings = bar?.settings ?? DEFAULT_PS; p.playlistName = bar?.name ?? null;
   }
   if (names) p.playlistNames = names.v;
   if (depth) Object.assign(p, undoOf(depth.v));

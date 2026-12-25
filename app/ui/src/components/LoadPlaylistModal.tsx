@@ -46,7 +46,12 @@ export function LoadPlaylistModal({
   };
   const startEdit = (r: Row) => { setError(null); setEdit({ key: r.key, text: r.name, error: null }); };
   // the keyboard goes back to the row an edit came from, and to a deleted one's neighbour: never to the page behind the dialog
-  const focusRow = (key: string) => box.current?.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"] .pl-name`)?.focus({ preventScroll: true });
+  // (one typing another row's name meanwhile keeps it)
+  const focusRow = (key: string) => {
+    const typing = document.activeElement?.closest(".pl-rename")?.closest<HTMLElement>("[data-key]");
+    if (typing && typing.dataset.key !== key) return;
+    box.current?.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"] .pl-name`)?.focus({ preventScroll: true });
+  };
   const endEdit = (key: string) => { setEdit((e) => (e?.key === key ? null : e)); focusRow(key); };
   const rename = (r: Row) => {
     const text = edit?.text.trim() ?? "";

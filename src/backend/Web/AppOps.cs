@@ -62,8 +62,7 @@ public static class AppOps
         // saved LastSession, so the state stayed stale and scene switches never transitioned/crossfaded.
         try
         {
-            var existing = PlaylistService.LoadCurrentState();
-            PlaylistService.SaveCurrentState(new CustomPlaylist { VideoPaths = persistPaths ?? paths, Settings = ps, Name = existing?.Name ?? "" });
+            PlaylistService.UpdateState("all", was => new CustomPlaylist { VideoPaths = persistPaths ?? paths, Settings = ps, Name = was?.Name ?? "" });
         }
         catch { }
         var s = SettingsService.Load();
@@ -100,8 +99,7 @@ public static class AppOps
         int interval = EffInterval(s, ps);
         bool adv = EffAdvance(s, ps);
         if (!adv && interval == 0 && paths.Count > 1) return "Set an interval greater than 0 to use timed playlists";
-        var existing = PlaylistService.LoadState(id);
-        PlaylistService.SaveState(id, new CustomPlaylist { VideoPaths = persistPaths ?? paths, Settings = ps, Name = existing?.Name ?? "" });
+        var bar = PlaylistService.UpdateState(id, was => new CustomPlaylist { VideoPaths = persistPaths ?? paths, Settings = ps, Name = was?.Name ?? "" }).Now;
         void MakeOwn()
         {
             ScreensService.Update(f =>
@@ -114,7 +112,7 @@ public static class AppOps
             _ = LiascapePlayerScreens.Sync();
         }
         if (PlayerHelper.LoadProgram(paths, s, ps, ps.Order == PlaylistOrder.Shuffle, interval, adv, from: playFrom != null ? "index" : null,
-                index: playFrom ?? 0, key: LiascapePlayerProgram.KeyOf(existing?.Name, id), target: id, beforeLoad: MakeOwn) == null)
+                index: playFrom ?? 0, key: LiascapePlayerProgram.KeyOf(bar?.Name, id), target: id, beforeLoad: MakeOwn) == null)
             return PlayerHelper.NoPlayableInPlaylist;
         LiascapePlayerScreens.Announce();
         return "";
@@ -486,14 +484,20 @@ public static class AppOps
     public static string? DeletePlaylist(string name)
     {
         var dir = Path.Combine(LibraryService.TrashPath, "pl-" + Guid.NewGuid().ToString("N")[..8]);
-        if (PlaylistService.Trash(name, dir) is not { } t) return null;
-        var bars = BarsSavedAs(t.Name);
-        string pointKey = "trash:" + Path.GetFileName(dir);
-        LiascapePlayerProgram.MovePoint(LiascapePlayerProgram.KeyOf(t.Name), pointKey); // before the bars' keys change
-        lock (_undoLock) { _undo.Add(new UndoBatch(dir, [], [], Playlist: new PlaylistUndo(t.Name, t.File, bars, pointKey))); _undoVersion++; }
-        foreach (var target in bars) RenameBar(target, null);
+        string stored;
+        List<string> bars;
+        lock (_playlistOp)
+        {
+            if (PlaylistService.Trash(name, dir) is not { } t) return null;
+            stored = t.Name;
+            string pointKey = "trash:" + Path.GetFileName(dir);
+            LiascapePlayerProgram.MovePoint(LiascapePlayerProgram.KeyOf(stored), pointKey); // before the bars' keys change
+            bars = NameBars(AllBars(), was => PlaylistService.SameSaved(was, stored), null);
+            lock (_undoLock) { _undo.Add(new UndoBatch(dir, [], [], Playlist: new PlaylistUndo(stored, t.File, bars, pointKey))); _undoVersion++; }
+        }
+        BarsNamed(bars, stored);
         EventBus.Broadcast("tray-changed", new { });
-        return t.Name;
+        return stored;
     }
 
     // Rename: refused when another playlist has the new name (both untouched); every playlist bar saved as it follows (its
@@ -502,27 +506,43 @@ public static class AppOps
     // § screens, § moves; adapter IT as above; matrix plRename
     public static PlaylistService.RenameOutcome RenamePlaylist(string name, string newName, out string stored)
     {
-        var r = PlaylistService.Rename(name, newName, out stored);
-        if (r != PlaylistService.RenameOutcome.Renamed) return r;
-        LiascapePlayerProgram.MovePoint(LiascapePlayerProgram.KeyOf(name), LiascapePlayerProgram.KeyOf(stored)); // before the bars' keys change
-        foreach (var target in BarsSavedAs(name)) RenameBar(target, stored);
+        List<string> bars;
+        lock (_playlistOp)
+        {
+            var r = PlaylistService.Rename(name, newName, out var now);
+            stored = now;
+            if (r != PlaylistService.RenameOutcome.Renamed) return r;
+            LiascapePlayerProgram.MovePoint(LiascapePlayerProgram.KeyOf(name), LiascapePlayerProgram.KeyOf(now)); // before the bars' keys change
+            bars = NameBars(AllBars(), was => PlaylistService.SameSaved(was, name), now);
+        }
+        BarsNamed(bars, name);
         EventBus.Broadcast("tray-changed", new { });
-        return r;
+        return PlaylistService.RenameOutcome.Renamed;
     }
 
-    // the bars saved as the playlist `name`: "all" and / or the ids of the screens whose own bar is (one unplugged or back on
-    // All too: its bar is there for its next play)
-    private static List<string> BarsSavedAs(string name) =>
-        ScreensService.Load().Screens.Select(s => s.Id).Prepend("all")
-            .Where(target => PlaylistService.SameSaved(PlaylistService.LoadState(target)?.Name, name)).ToList();
+    // One saved playlist's delete, rename or Undo at a time, whole: its file, its resume points' move and the bars' names. Two
+    // at once would log their moves in the wrong order, leave a bar on a name that is gone, or bring a playlist back before
+    // its bars had left it. Taken first: `_playlistOp`, then `_undoLock`, then PlaylistService's own (`_bars`, `_edit`, each
+    // with its file's lock inside) and PlaylistMoves'. Nothing under it waits for the player: MovePoint queues its send, and a
+    // running rotation takes its key after it (BarsNamed). Guard: scripts/test-saved-playlists.sh § races
+    private static readonly object _playlistOp = new();
 
-    // `target`'s bar under another name (null: unsaved), live (its running rotation takes the key), and every page re-reads it.
-    // The bar is read here, so an edit of it saved meanwhile stays.
-    private static void RenameBar(string target, string? name)
+    // every playlist bar there may be: All's and each screen's own (one unplugged or back on All too: its bar is there for its
+    // next play)
+    private static IEnumerable<string> AllBars() => ScreensService.Load().Screens.Select(s => s.Id).Prepend("all");
+
+    // these bars whose name passes `when` get the name `name` (null: unsaved), nothing else of them touched → the ones that did
+    private static List<string> NameBars(IEnumerable<string> targets, Func<string?, bool> when, string? name) =>
+        targets.Where(target => PlaylistService.NameState(target, when, name)).ToList();
+
+    // bars that had the name `was` got another (NameBars): their running rotations take the key, every page re-reads them
+    private static void BarsNamed(List<string> bars, string? was)
     {
-        if (PlaylistService.LoadState(target) is not { } bar || bar.Name == name) return;
-        SavePlaylistState(new CustomPlaylist { VideoPaths = bar.VideoPaths, Settings = bar.Settings, Name = name }, target);
-        EventBus.Broadcast("playlist-changed", new { client = (string?)null, screen = target });
+        foreach (var target in bars)
+        {
+            if (PlaylistService.LoadState(target) is { } bar) ApplyBar(target, new CustomPlaylist { VideoPaths = bar.VideoPaths, Settings = bar.Settings, Name = was });
+            EventBus.Broadcast("playlist-changed", new { client = (string?)null, screen = target });
+        }
     }
 
     // A single wallpaper, as /apply plays it (the CLI's `liascape apply <path>`): null = it plays, else why not
@@ -641,12 +661,26 @@ public static class AppOps
     // The current playlist (the playlist bar) changed — `/playlist/state`, and a trash / undo that took items
     // out of it or put them back. Saved, then applied live to a running rotation.
     // `target`: All's bar or a screen's own (its program is `prog:<id>`)
-    public static void SavePlaylistState(CustomPlaylist p, string target = "all")
+    public static void SavePlaylistState(CustomPlaylist p, string target = "all") => EditPlaylistState(target, _ => p);
+
+    // The same for a change made from what is saved (PlaylistService.UpdateState): no other save falls between its read and
+    // its write
+    public static void EditPlaylistState(string target, Func<CustomPlaylist?, CustomPlaylist?> change)
     {
-        var prevP = PlaylistService.LoadState(target);
-        PlaylistService.SaveState(target, p);
+        var (was, now) = PlaylistService.UpdateState(target, change);
+        if (now != null) ApplyBar(target, was);
+    }
+
+    private static readonly object _applying = new();
+
+    // A saved bar to its running rotation, from what it held before. What it holds now is read here, one bar at a time: of two
+    // saves at once, the last one to be applied carries the newest, whichever that is.
+    private static void ApplyBar(string target, CustomPlaylist? was)
+    {
         var prog = PlayerProgram.For(target);
-        if (prog.IsActive) ApplyToProgram(prog, prevP, p);
+        if (!prog.IsActive) return; // may ask the player, so outside the lock: what is under it only queues
+        lock (_applying)
+            if (PlaylistService.LoadState(target) is { } now) ApplyToProgram(prog, was, now);
     }
 
     // The playlist bar's save → the player's program, live, diffed prev → now (an unrelated save sends nothing): the
@@ -728,16 +762,21 @@ public static class AppOps
         // their preview clips live as long as they are in the library (an undo makes them again)
         foreach (var i in done) ClipStore.ForgetUnder(i.IsScene ? i.VideoPath : Path.GetDirectoryName(i.VideoPath) ?? i.VideoPath);
         var del = new HashSet<string>(done.Select(i => i.VideoPath));
-        var removed = pl?.VideoPaths.Select((p, i) => (p, i)).Where(x => del.Contains(x.p)).ToList() ?? [];
+        // off the bar as it is now, an edit saved since the trash began kept; a running rotation follows below. For the Undo: where
+        // they were when it began (the page that deletes may have saved its bar without them since), and any added since
+        var (barWas, barGone) = TakeOut("all", del);
+        var removed = pl?.VideoPaths.Select((p, i) => (Path: p, Index: i)).Where(x => del.Contains(x.Path)).ToList() ?? [];
+        removed.AddRange(barGone.Where(g => !removed.Any(r => r.Path == g.Path)).ToList());
         // each screen's own bar loses them too, shown there or not (a rotation would play a trashed file); the Undo puts
         // them back where they were. Guard: adapter IT § "screens: a playlist per screen"
         var fromScreens = new Dictionary<string, List<(string Path, int Index)>>(StringComparer.Ordinal);
         foreach (var sc in ScreensService.Load().Screens)
-            if (PlaylistService.LoadState(sc.Id) is { } bar && bar.VideoPaths.Select((p, i) => (p, i)).Where(x => del.Contains(x.p)).ToList() is { Count: > 0 } gone)
-            {
-                fromScreens[sc.Id] = gone;
-                SavePlaylistState(new CustomPlaylist { VideoPaths = bar.VideoPaths.Where(p => !del.Contains(p)).ToList(), Settings = bar.Settings, Name = bar.Name }, sc.Id);
-            }
+        {
+            var (was, gone) = TakeOut(sc.Id, del);
+            if (gone.Count == 0) continue;
+            fromScreens[sc.Id] = gone;
+            ApplyBar(sc.Id, was);
+        }
         if (undoable) lock (_undoLock)
         {
             _undo.Add(new UndoBatch(batchDir, done, removed, FromScreens: fromScreens)); _undoVersion++;
@@ -757,13 +796,27 @@ public static class AppOps
         foreach (var (id, onIt) in ownShown)
             if (onIt.Any(p => del.Contains(p) || off.Contains(p))) AdvanceScreenAfterDelete(id, del, off);
         if (playing != null) StopOrAdvanceAfterDelete(playing, del, pl, off);
-        else if (pl != null && removed.Count > 0)
-            SavePlaylistState(new CustomPlaylist { VideoPaths = pl.VideoPaths.Where(p => !del.Contains(p)).ToList(), Settings = pl.Settings, Name = pl.Name });
+        else if (barGone.Count > 0) ApplyBar("all", barWas);
         // every open page re-reads the library (the Library drops the cards, the live background a removed video, a base's
         // presets grey out), the one that trashed too: its own read comes back equal (`keepSame`), so nothing flickers.
         // Guard: probe-settings bg:removedOutside
         EventBus.Broadcast("library-synced", new { count = 0 });
         return batchDir;
+    }
+
+    // A trash's items out of `target`'s saved bar, the rest of it as it is saved now → the bar before, and what left it, where
+    // it was. A running rotation isn't told: ApplyBar. Guard: scripts/test-saved-playlists.sh § races "a wallpaper's delete"
+    private static (CustomPlaylist? Was, List<(string Path, int Index)> Gone) TakeOut(string target, HashSet<string> del)
+    {
+        List<(string Path, int Index)> gone = [];
+        var (was, _) = PlaylistService.UpdateState(target, bar =>
+        {
+            if (bar == null) return null;
+            gone = bar.VideoPaths.Select((p, i) => (Path: p, Index: i)).Where(x => del.Contains(x.Path)).ToList();
+            return gone.Count == 0 ? null
+                : new CustomPlaylist { VideoPaths = bar.VideoPaths.Where(p => !del.Contains(p)).ToList(), Settings = bar.Settings, Name = bar.Name };
+        });
+        return (was, gone);
     }
 
     // The library's presets of these items when they are base scenes (by Workshop id: Presets.PresetPathsOf).
@@ -780,7 +833,7 @@ public static class AppOps
         return paths.Distinct().ToList();
     }
 
-    // A trashed item on a screen of its own: its own playlist loses it and moves on (its bar saved with the survivors), a
+    // A trashed item on a screen of its own: its own playlist, which has lost it already (Trash), moves on, a
     // single wallpaper steps to the library's next; nothing left to play there → it follows All again.
     private static void AdvanceScreenAfterDelete(string id, HashSet<string> del, IReadOnlySet<string> off)
     {
@@ -795,8 +848,7 @@ public static class AppOps
                 bool scenesOk = PlayerHelper.ScenesPlayableOn(id, SettingsService.Load());
                 if (keep.Any(x => !off.Contains(x) && !PlayerHelper.IsSkippedPath(x, scenesOk)))
                 {
-                    if (bar != null) SavePlaylistState(new CustomPlaylist { VideoPaths = keep, Settings = bar.Settings, Name = bar.Name }, id);
-                    else prog.SetItems(keep);
+                    if (bar == null) prog.SetItems(keep);
                     prog.Next();
                     return;
                 }
@@ -816,23 +868,24 @@ public static class AppOps
 
     // `playing` (trashed, or a preset of a trashed base: `off`) was on screen. A playlist session plays on from the next
     // surviving item after it (wrapping), like the old app; a single item / no playable survivor stops. `off` stays in
-    // the playlist (its `skip` flag passes it by).
+    // the playlist (its `skip` flag passes it by). `pl`: the bar as it was before the trash; it is saved without the items
+    // already, with any edit made since.
     private static void StopOrAdvanceAfterDelete(string playing, HashSet<string> del, CustomPlaylist? pl, IReadOnlySet<string> off)
     {
         if (LiascapePlayerProgram.IsActive)
         {
             // .claude/rules/backend/api.md § Session and playlist operations: the program's items lose it (the bar's survivors), then the rotation goes
             // on to the next survivor at once — the item after the trashed one's place (the reorder rule)
-            var keep = (pl?.VideoPaths ?? LiascapePlayerProgram.Paths?.ToList() ?? []).Where(x => !del.Contains(x)).ToList();
+            var keep = (PlaylistService.LoadCurrentState()?.VideoPaths ?? LiascapePlayerProgram.Paths?.ToList() ?? []).Where(x => !del.Contains(x)).ToList();
             if (keep.Any(x => !off.Contains(x)))
             {
-                if (pl != null) SavePlaylistState(new CustomPlaylist { VideoPaths = keep, Settings = pl.Settings, Name = pl.Name });
+                if (pl != null) ApplyBar("all", pl);
                 else LiascapePlayerProgram.SetItems(keep);
                 LiascapePlayerMedia.QueueNewSession(); // I1, as a play-from of the survivors: it plays on
                 LiascapePlayerProgram.Next();
                 return;
             }
-            if (pl != null) SavePlaylistState(new CustomPlaylist { VideoPaths = keep, Settings = pl.Settings, Name = pl.Name });
+            if (pl != null) ApplyBar("all", pl);
             PlayerHelper.Stop();
             EventBus.Broadcast("wallpaper-changed", new { path = (string?)null });
             return;
@@ -840,18 +893,19 @@ public static class AppOps
         var s = SettingsService.Load();
         var sess = s.LastSession;
         var playlistBar = pl?.VideoPaths ?? [];
-        var survivors = playlistBar.Where(p => !del.Contains(p)).ToList();
+        var bar = PlaylistService.LoadCurrentState();
+        var survivors = (bar?.VideoPaths ?? []).Where(p => !del.Contains(p)).ToList();
         if (sess is { Playlist: true })
         {
             // the bar's settings as they are (order, rotation, transitions): a fresh PlaylistSettings would drop them
-            var ps = pl?.Settings?.Clone() ?? new PlaylistSettings();
+            var ps = bar?.Settings?.Clone() ?? new PlaylistSettings();
             int at = playlistBar.IndexOf(playing);
             if (at >= 0 && survivors.Count > 0)
             {
                 // the next survivor that can play: a preset that can't is refused by PlayFrom, which would leave the trashed
                 // item on screen; none left → stop
                 var next = Enumerable.Range(1, playlistBar.Count).Select(k => playlistBar[(at + k) % playlistBar.Count])
-                    .FirstOrDefault(p => !del.Contains(p) && PlayerHelper.PresetUnplayableReason(p) == null);
+                    .FirstOrDefault(p => survivors.Contains(p) && PlayerHelper.PresetUnplayableReason(p) == null);
                 // saves the playlist bar's survivors as the playlist; refused (none of them can play) → stopped below
                 if (next != null && PlayFrom(survivors, survivors.IndexOf(next), ps) == "") return;
             }
@@ -862,8 +916,6 @@ public static class AppOps
                 if (rest.Count > 0 && PlayPlaylist(rest, ps, persistPaths: pl != null ? survivors : null) == "") return;
             }
         }
-        if (pl != null && survivors.Count != playlistBar.Count)
-            SavePlaylistState(new CustomPlaylist { VideoPaths = survivors, Settings = pl.Settings, Name = pl.Name });
         PlayerHelper.Stop();
         EventBus.Broadcast("wallpaper-changed", new { path = (string?)null });
     }
@@ -905,48 +957,55 @@ public static class AppOps
         UndoBatch? batch;
         WorkshopUnsubQueue.Withdrawal w = default!;
         string? backAs = null;
-        lock (_undoLock)
+        List<string> named = [];
+        lock (_playlistOp) // a delete still taking its playlist off the bars is over first
         {
-            if (_undo.Count == 0) return new(false, 0, null);
-            batch = _undo[^1];
-            if (batch.Hidden is { } h)
+            lock (_undoLock)
             {
-                // the step goes only once its write landed: a write that failed (the file unreadable) leaves it for the next Undo
-                var s = HiddenItems.Change(h.Scope, new Dictionary<string, HiddenItems.Entry>(), h.Keys.Select(k => k.Key));
-                _undo.RemoveAt(_undo.Count - 1); _undoVersion++;
-                EventBus.Broadcast("hidden-changed", s);
-                return new(true, h.Keys.Count, h.Keys[0].Title, Kind: "hide");
-            }
-            if (batch.Playlist is { } pu)
-            {
-                // the step goes only once the playlist is back: one that failed (the disk) stays for the next Undo, unless its
-                // file is gone from the trash (it would block every step under it)
-                try { backAs = PlaylistService.Restore(pu.KeptFile, pu.Name); }
-                catch (Exception e)
+                if (_undo.Count == 0) return new(false, 0, null);
+                batch = _undo[^1];
+                if (batch.Hidden is { } h)
                 {
-                    if (!File.Exists(pu.KeptFile)) { _undo.RemoveAt(_undo.Count - 1); _undoVersion++; }
-                    return new(false, 0, null, $"Couldn't bring back the playlist \"{pu.Name}\": {e.Message}", "playlist");
+                    // the step goes only once its write landed: a write that failed (the file unreadable) leaves it for the next Undo
+                    var s = HiddenItems.Change(h.Scope, new Dictionary<string, HiddenItems.Entry>(), h.Keys.Select(k => k.Key));
+                    _undo.RemoveAt(_undo.Count - 1); _undoVersion++;
+                    EventBus.Broadcast("hidden-changed", s);
+                    return new(true, h.Keys.Count, h.Keys[0].Title, Kind: "hide");
                 }
-                _undo.RemoveAt(_undo.Count - 1); _undoVersion++;
+                if (batch.Playlist is { } pu)
+                {
+                    // the step goes only once the playlist is back: one that failed (the disk) stays for the next Undo, unless its
+                    // file is gone from the trash (it would block every step under it)
+                    try { backAs = PlaylistService.Restore(pu.KeptFile, pu.Name); }
+                    catch (Exception e)
+                    {
+                        if (!File.Exists(pu.KeptFile)) { _undo.RemoveAt(_undo.Count - 1); _undoVersion++; }
+                        return new(false, 0, null, $"Couldn't bring back the playlist \"{pu.Name}\": {e.Message}", "playlist");
+                    }
+                    _undo.RemoveAt(_undo.Count - 1); _undoVersion++;
+                }
+                else w = WorkshopUnsubQueue.Withdraw(batch.Items.Select(i => i.WorkshopId).OfType<string>());
+                if (backAs == null && w.Sending.Count > 0)
+                {
+                    var title = batch.Items.FirstOrDefault(i => i.WorkshopId == w.Sending[0])?.Title;
+                    Console.WriteLine($"workshop: undo of {string.Join(", ", w.Sending)}: too late, its unsubscribe is out — nothing changed");
+                    return new(false, 0, null, w.Sending.Count == 1 && title != null
+                        ? $"Too late to undo: Steam is unsubscribing {title} right now. Undo again in a moment to get it back and subscribe it again."
+                        : "Too late to undo: Steam is unsubscribing them right now. Undo again in a moment to get them back and subscribe them again.");
+                }
+                if (backAs == null) { _undo.RemoveAt(_undo.Count - 1); _undoVersion++; }
             }
-            else w = WorkshopUnsubQueue.Withdraw(batch.Items.Select(i => i.WorkshopId).OfType<string>());
-            if (backAs == null && w.Sending.Count > 0)
+            if (backAs != null)
             {
-                var title = batch.Items.FirstOrDefault(i => i.WorkshopId == w.Sending[0])?.Title;
-                Console.WriteLine($"workshop: undo of {string.Join(", ", w.Sending)}: too late, its unsubscribe is out — nothing changed");
-                return new(false, 0, null, w.Sending.Count == 1 && title != null
-                    ? $"Too late to undo: Steam is unsubscribing {title} right now. Undo again in a moment to get it back and subscribe it again."
-                    : "Too late to undo: Steam is unsubscribing them right now. Undo again in a moment to get them back and subscribe them again.");
+                LibraryService.PurgeBatch(batch.BatchDir); // empty now
+                LiascapePlayerProgram.MovePoint(batch.Playlist!.PointKey, LiascapePlayerProgram.KeyOf(backAs)); // before the bars' keys change
+                // each bar that was saved as it is that playlist again, while it is still unsaved (another load since keeps its own)
+                named = NameBars(batch.Playlist.Bars, string.IsNullOrWhiteSpace, backAs);
             }
-            if (backAs == null) { _undo.RemoveAt(_undo.Count - 1); _undoVersion++; }
         }
         if (backAs != null)
         {
-            LibraryService.PurgeBatch(batch.BatchDir); // empty now
-            LiascapePlayerProgram.MovePoint(batch.Playlist!.PointKey, LiascapePlayerProgram.KeyOf(backAs)); // before the bars' keys change
-            // each bar that was saved as it is that playlist again, while it is still unsaved (another load since keeps its own)
-            foreach (var target in batch.Playlist.Bars)
-                if (string.IsNullOrWhiteSpace(PlaylistService.LoadState(target)?.Name)) RenameBar(target, backAs);
+            BarsNamed(named, null);
             EventBus.Broadcast("tray-changed", new { });
             return new(true, 1, backAs, Kind: "playlist");
         }
@@ -972,14 +1031,17 @@ public static class AppOps
     // leaves its place out, so it goes back in front of them once an Undo brings it. Guard: scripts/test-item-actions.sh § undo fails
     private static void PutBack(string target, List<(string Path, int Index)> gone, HashSet<string> backPaths)
     {
-        if (!gone.Any(x => backPaths.Contains(x.Path)) || PlaylistService.LoadState(target) is not { } bar) return;
-        var paths = new List<string>(bar.VideoPaths);
-        int missing = 0;
-        foreach (var (p, i) in gone.OrderBy(x => x.Index))
-            if (!backPaths.Contains(p)) { if (!paths.Contains(p)) missing++; }
-            else if (!paths.Contains(p)) paths.Insert(Math.Min(i - missing, paths.Count), p);
-        if (!paths.SequenceEqual(bar.VideoPaths))
-            SavePlaylistState(new CustomPlaylist { VideoPaths = paths, Settings = bar.Settings, Name = bar.Name }, target);
+        if (!gone.Any(x => backPaths.Contains(x.Path))) return;
+        EditPlaylistState(target, bar =>
+        {
+            if (bar == null) return null;
+            var paths = new List<string>(bar.VideoPaths);
+            int missing = 0;
+            foreach (var (p, i) in gone.OrderBy(x => x.Index))
+                if (!backPaths.Contains(p)) { if (!paths.Contains(p)) missing++; }
+                else if (!paths.Contains(p)) paths.Insert(Math.Min(i - missing, paths.Count), p);
+            return paths.SequenceEqual(bar.VideoPaths) ? null : new CustomPlaylist { VideoPaths = paths, Settings = bar.Settings, Name = bar.Name };
+        });
     }
 
     // Puts a trash batch's items back: the ones that came back, and the ones still in the trash (LibraryService.RestoreBatch),

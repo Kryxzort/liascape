@@ -3374,7 +3374,7 @@ waitfor 20000 prog_has "$P2" && [ "$(oget "$P2.outputs")" = "outs:$S2" ] && ok "
 backend_up backend-screens2.log
 post /apply "{\"path\":\"$A\"}" >/dev/null; waitfor $WAIT both_show "$A" || bad "after: /apply a on All → V2 $(basename "$(on_out VIRTUAL-2)")"
 echo "== screens: a saved playlist renamed and deleted"
-# Every bar saved as the playlist follows its rename, delete and Undo (Web/AppOps.cs BarsSavedAs), its running program's key
+# Every bar saved as the playlist follows its rename, delete and Undo (Web/AppOps.cs NameBars), its running program's key
 # with it, and nothing on screen switches: V2 and a third screen (TV, by its serial) play Pair, All plays Solo; then All's bar
 # is saved as Pair too. The bars' files without a player: scripts/test-saved-playlists.sh § screens.
 ctl headless.add_output '{"name":"VIRTUAL-4","width":320,"height":180,"make":"Acme","model":"X1","description":"Acme X1 SN42 (VIRTUAL-4)"}' >/dev/null

@@ -882,11 +882,9 @@ public static class ServerHost
         // PATCH semantics like /settings (JsonMerge): the UI posts the whole playlist bar; a partial body keeps the rest
         app.MapPost("/playlist/state", (JsonElement body, HttpRequest req, string? screen) =>
         {
-            CustomPlaylist p;
             var target = TargetOf(screen);
-            try { p = JsonMerge.Over(PlaylistService.LoadState(target), body); }
+            try { AppOps.EditPlaylistState(target, was => JsonMerge.Over(was, body)); }
             catch (JsonException e) { return Results.BadRequest(new { error = e.Message }); }
-            AppOps.SavePlaylistState(p, target);
             // the saving page's id (X-Liascape-Client): it skips its own echo, every other page re-reads the playlist bar
             EventBus.Broadcast("playlist-changed", new { client = req.Headers["X-Liascape-Client"].FirstOrDefault(), screen = target });
             return Results.Ok();
