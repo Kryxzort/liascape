@@ -22,9 +22,21 @@ public static class LiascapePlayerSelfTest
     public static int Run()
     {
         var fails = new List<string>();
-        // its own config folder: a switch's screen sync writes screens.json there, never the user's
-        var config = Directory.CreateTempSubdirectory("lsp-config-").FullName;
-        Environment.SetEnvironmentVariable("XDG_CONFIG_HOME", config);
+        // its own home, before anything reads a path (AppDirs and the caches under HOME ask at each use): the settings,
+        // screens, library, caches and logs it reads or writes are never the user's. The socket too: between two fake
+        // players the shared client is on the default one, a running player's
+        var workshop = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local/share/Steam/steamapps/workshop/content/431960");
+        var home = Directory.CreateTempSubdirectory("lsp-home-").FullName;
+        foreach (var (name, dir) in new[] { ("HOME", ""), ("XDG_CONFIG_HOME", ".config"), ("XDG_DATA_HOME", ".local/share"),
+                     ("XDG_STATE_HOME", ".local/state"), ("XDG_CACHE_HOME", ".cache") })
+            Environment.SetEnvironmentVariable(name, Directory.CreateDirectory(Path.Combine(home, dir)).FullName);
+        Environment.SetEnvironmentVariable("LIASCAPE_PLAYER_SOCKET", Path.Combine(home, "none.sock"));
+        if (!AppDirs.Config.StartsWith(home, StringComparison.Ordinal) || !LibraryStore.Root.StartsWith(home, StringComparison.Ordinal)
+            || !LiascapePlayerClient.DefaultSocketPath().StartsWith(home, StringComparison.Ordinal))
+        {
+            Console.WriteLine($"FAIL not run: {AppDirs.Config}, {LibraryStore.Root} or {LiascapePlayerClient.DefaultSocketPath()} is not under its own home {home}");
+            return 1;
+        }
         try
         {
             MapAssertions(fails);
@@ -34,7 +46,7 @@ public static class LiascapePlayerSelfTest
             TransitionDurationAssertions(fails);
             FeatureHealthAssertions(fails);
             KeptEntryCrashAssertions(fails);
-            ScenePropertyAssertions(fails);
+            ScenePropertyAssertions(fails, workshop);
             SceneFileAssertions(fails);
             PresetAssertions(fails);
             PlayLimitAssertions(fails);
@@ -61,7 +73,7 @@ public static class LiascapePlayerSelfTest
             if (fails.Count == 0) RoundTrip(fails);
         }
         catch (Exception e) { fails.Add($"{e.GetType().Name}: {e.Message}"); }
-        finally { try { Directory.Delete(config, true); } catch { } }
+        finally { try { Directory.Delete(home, true); } catch { } }
         if (fails.Count == 0) { Console.WriteLine("PASS"); return 0; }
         Console.WriteLine("FAIL " + string.Join("; ", fails));
         return 1;
@@ -920,7 +932,7 @@ public static class LiascapePlayerSelfTest
     // `ui_*` keys, combo values as numbers, slider fraction false, 0–255 colours, conditions with || ( ) ! and a
     // stray `=`, usershortcut / scenetexture, order vs index, a trailing comma); then — when the SFW Workshop
     // folder exists (read-only) — every real scene's properties: parse, defaults round-trip, conditions parse.
-    private static void ScenePropertyAssertions(List<string> fails)
+    private static void ScenePropertyAssertions(List<string> fails, string corpus)
     {
         const string pj = "﻿{\"type\":\"Scene\",\"general\":{\"properties\":{"
             + "\"schemecolor\":{\"order\":0,\"text\":\"ui_browse_properties_scheme_color\",\"type\":\"color\",\"value\":\"0.5 0.25 1\"},"
@@ -1050,7 +1062,6 @@ public static class LiascapePlayerSelfTest
         finally { try { Directory.Delete(dir, true); } catch { } }
 
         // the real corpus (read-only; skipped without it) — never a copy elsewhere
-        var corpus = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local/share/Steam/steamapps/workshop/content/431960");
         if (!Directory.Exists(corpus)) return;
         int scenes = 0, n = 0, conds = 0;
         foreach (var d in Directory.EnumerateDirectories(corpus))
