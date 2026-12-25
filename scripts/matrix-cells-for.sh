@@ -230,6 +230,8 @@ for f in $FILES; do
     app/shell/type-icon.js) echo "  $f → nothing in the matrix (--probe probe-sidebar.js --only lib:type:icon, probe-filters.js --only filter:type:icon)" >&2; runs probe-sidebar.js lib:type:icon; runs probe-filters.js filter:type:icon ;;
     # a scene that presets play: the question before it goes (the Library's and the Browse sidebar's deletes / unsubscribes)
     app/ui/src/components/baseConfirm.ts|app/ui/src/components/BaseSceneConfirm.tsx) add "$CARD|$KEYS" "$f (+ --probe probe-sidebar.js — lib:baseDelete*, lib:preset:*)"; runs probe-sidebar.js 'lib:baseDelete|lib:preset:' ;;
+    # the cards' hover (data-hover on a card and its button), held while the grid glides beside the sidebar
+    app/ui/src/components/cardHover.ts) add "$CARD|appear|clip:hoverHandoff" "$f (+ --probe probe-sidebar.js side:open:hover, look:dlHover; probe-cardpreview.js cardpv:hover; probe-layout.js perf:restControls, perf:glideHold; probe-icons.js icon:hold)"; runs probe-sidebar.js 'side:open:hover|look:dlHover'; runs probe-cardpreview.js cardpv:hover; runs probe-layout.js 'perf:restControls|perf:glideHold'; runs probe-icons.js icon:hold ;;
     # what a card shows hovered and not ("On hover" / "Not hovered"), the list control that orders them, the on-screen gating
     app/ui/src/components/mediaAssets.ts|app/ui/src/components/autoplay.ts|app/ui/src/components/fastScroll.ts|app/ui/src/components/OrderList.tsx)
       add "appear|clip:|$CARD" "$f (+ --probe probe-cardpreview.js — cardpv:preset, cardpv:order, cardpv:orderCtl; probe-layout.js perf:glideHold, perf:browseCards)"; runs probe-cardpreview.js 'cardpv:preset|cardpv:order'; runs probe-layout.js 'perf:glideHold|perf:browseCards' ;;

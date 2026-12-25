@@ -1,3 +1,4 @@
+import { holdCardHover } from "./cardHover";
 
 // COOL: the item sidebar's open / close (.claude/rules/ui/design.md § Item sidebar). Opening, the whole panel slides in from
 // the window's edge on `--side-slide` while the grid's cards glide to the columns the dock leaves them, nearest the panel
@@ -84,7 +85,7 @@ function within(easing: string, from: number, to: number): string {
 // `snapGrid` reads where the cards are BEFORE the focus change renders the dock (one batch of rect reads, on the click whose
 // layout is clean), `afterLayout` waits for the frame that laid out the new columns, `playGrid` reads where they are now and
 // plays each card's difference back. On `translate` / `scale`, not `transform`: a card's hover lift and the focused card's
-// raise live on `transform` (index.css `.card:hover`, `.card.focused`) and compose with these. Only cards on screen before
+// raise live on `transform` (index.css `.card[data-hover]`, `.card.focused`) and compose with these. Only cards on screen before
 // or after take part.
 export type GridSnap = Map<HTMLElement, DOMRect>;
 const glides = new WeakMap<HTMLElement, Animation>();
@@ -119,15 +120,18 @@ export function playGrid(before: GridSnap | null, grid: Element | null, view: El
   }
   const far = Math.max(1, ...moves.map(([, , r]) => vr.right - r.right));
   // every card's glide starts and ends with the others' (PERF above), its own EDGE_STAGGER_MS share drawn by its easing
-  const total = slideMs + EDGE_STAGGER_MS;
+  const total = slideMs + EDGE_STAGGER_MS, played: Animation[] = [];
   for (const [c, was, r] of moves) {
     const dx = was.x + was.width / 2 - (r.x + r.width / 2), dy = was.y + was.height / 2 - (r.y + r.height / 2);
     const sx = was.width / r.width, sy = was.height / r.height;
     if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5 && Math.abs(sx - 1) < 0.002 && Math.abs(sy - 1) < 0.002) continue;
     const wait = EDGE_STAGGER_MS * Math.max(0, vr.right - r.right) / far;
-    glides.set(c, c.animate([{ translate: `${dx}px ${dy}px`, scale: `${sx} ${sy}` }, { translate: "0px 0px", scale: "1 1" }],
-      { duration: total, easing: within(slide, wait / total, (wait + slideMs) / total) }));
+    const a = c.animate([{ translate: `${dx}px ${dy}px`, scale: `${sx} ${sy}` }, { translate: "0px 0px", scale: "1 1" }],
+      { duration: total, easing: within(slide, wait / total, (wait + slideMs) / total) });
+    glides.set(c, a); played.push(a);
   }
+  // a card sliding under a resting pointer isn't hovered until all have landed
+  holdCardHover(played);
 }
 
 // ---- the panel ----

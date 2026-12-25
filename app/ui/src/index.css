@@ -353,19 +353,20 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
   aspect-ratio: var(--thumb-aspect, 1 / 1); min-height: 0;
   contain-intrinsic-size: auto 220px;
 }
-.card:hover { transform: translateY(-3px); } /* DESIGN CHOICE: lift+glow */
+/* a card's hover is [data-hover], on the card and its button, never :hover: components/cardHover.ts holds it while the grid glides */
+.card[data-hover] { transform: translateY(-3px); } /* DESIGN CHOICE: lift+glow */
 /* PERF: COOL: the hover's depth shadow and glow are a static shadow on the card's own .card-glow, faded on opacity: a
    box-shadow transition grows a blur radius, so the card's painted bounds change on every frame of the fade and Chromium
    lays out every compositor layer again (Layerize) each frame. The card's paint containment would clip the shadow, so a
    hovered card drops it as the playing card does (its thumbnail clips its own rounded corners) and takes it back once
    the fade-out is over (--unclip-delay: the discrete flips wait for it). A selected or focused card shows its own shadow
    instead, as before. Guard: matrix appear:glows (the hovered card), probe-layout look:playingGlow. */
-.card:is(:hover, .playing) { content-visibility: visible; overflow: visible; --unclip-delay: 0s; }
+.card:is([data-hover], .playing) { content-visibility: visible; overflow: visible; --unclip-delay: 0s; }
 .card > .thumb-wrap { border-radius: inherit; transition: overflow 0s var(--unclip-delay) allow-discrete; }
-.card:is(:hover, .playing) > .thumb-wrap { overflow: hidden; }
+.card:is([data-hover], .playing) > .thumb-wrap { overflow: hidden; }
 .card-glow { position: absolute; inset: 0; border-radius: inherit; z-index: -2; pointer-events: none; opacity: 0;
   box-shadow: 0 8px 24px rgba(0,0,0,.5), var(--glow); transition: opacity .2s ease; }
-.card:hover:not(.selected, .focused) > .card-glow { opacity: 1; }
+.card[data-hover]:not(.selected, .focused) > .card-glow { opacity: 1; }
 /* --thumb-aspect kept: respects the ThumbnailAspect setting (genuine, not design). */
 .thumb-wrap { position: relative; aspect-ratio: var(--thumb-aspect, 1 / 1); background: var(--bg-crust); cursor: pointer; }
 .thumb { width: 100%; height: 100%; object-fit: cover; display: block; }
@@ -381,7 +382,7 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
   background: color-mix(in srgb, var(--accent) 92%, transparent); color: var(--accent-fg);
   opacity: 0; transform: translateY(100%); transition: opacity .15s, transform .15s; box-shadow: var(--glow);
 }
-.thumb-wrap:hover .dl { opacity: 1; transform: translateY(0); }
+.card[data-hover] .dl { opacity: 1; transform: translateY(0); }
 /* Browse hover download button, bottom-right where the Library card's trash sits (a click on the card opens the sidebar).
    A round dark CHIP with an accent ring behind a SOLID accent arrow, small but easy to see: a hollow outline drawn straight
    on the picture is lost on any bright / busy thumbnail. The chip gives its own contrast; 30 px (22 on small cards). Calm at rest (no
@@ -397,7 +398,7 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
    rasterised at the exact fractional offset, as it is mid-motion, so it doesn't shift by a pixel when the hover's drop starts.
    PERF: never at rest: a layer per card is a paint chunk Chromium's Layerize sorts on every frame a picture lands or a gif
    steps, the largest part of Browse's frames over budget. Guard: matrix browse:cardLayers */
-.thumb-wrap:hover .dl-btn, .dl-btn:focus-visible { opacity: 1; will-change: transform; }
+.card[data-hover] .dl-btn, .dl-btn:focus-visible { opacity: 1; will-change: transform; }
 /* PERF: what the button paints (its arrow, its bloom) is hidden by `visibility` at rest, not only by the button's opacity 0:
    Chromium still paints content under opacity 0, as invisible paint chunks, and Layerize sorts them all on every frame a
    picture lands or a gif steps (every card's hidden button: about a quarter of Browse's Layerize). `visibility` turns
@@ -406,23 +407,23 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
    painted, at opacity 0, as the Library card's hover-only controls are, and the focused button shows it; the button
    itself stays visible, so Tab reaches it either way. Guard: matrix browse:restPaint, browse:restPaintTab */
 .dl-glyph { visibility: hidden; }
-.thumb-wrap:hover .dl-glyph, .dl-btn:focus-visible .dl-glyph, :root.kbd-nav .dl-glyph { visibility: visible; transition-delay: 0s; }
+.card[data-hover] .dl-glyph, .dl-btn:focus-visible .dl-glyph, :root.kbd-nav .dl-glyph { visibility: visible; transition-delay: 0s; }
 /* COOL: hovered — it lifts + grows, the arrow glows in the accent, an accent bloom opens behind it (a pre-blurred radial layer
    whose opacity fades in — no animated blur), and the arrow drops once into its tray, landing on the spring (icon motion:
    progress is the only thing that loops); pressed, it squeezes */
 .dl-btn::before { content: ""; position: absolute; inset: -9px; border-radius: 50%; pointer-events: none; z-index: -1;
   background: radial-gradient(closest-side, color-mix(in srgb, var(--accent) 60%, transparent), color-mix(in srgb, var(--accent) 18%, transparent) 60%, transparent);
   opacity: 0; visibility: hidden; transition: opacity .2s, visibility 0s .2s; }
-.dl-btn:hover { transform: translateY(-2px) scale(1.12); filter: drop-shadow(0 0 5px var(--accent)); }
-.dl-btn:hover::before { opacity: 1; visibility: visible; transition-delay: 0s; }
+.dl-btn[data-hover] { transform: translateY(-2px) scale(1.12); filter: drop-shadow(0 0 5px var(--accent)); }
+.dl-btn[data-hover]::before { opacity: 1; visibility: visible; transition-delay: 0s; }
 .dl-btn:active { scale: .9; }
-.dl-btn:hover .dl-glyph { color: var(--accent-hover); }
+.dl-btn[data-hover] .dl-glyph { color: var(--accent-hover); }
 /* a download the mode can't do now: dimmed, still, its tooltip says why (components/Card.tsx). Guard: probe-steam side:blocked:download */
 .dl-btn[aria-disabled="true"] { cursor: default; }
-.thumb-wrap:hover .dl-btn[aria-disabled="true"] { opacity: .5; }
-.dl-btn[aria-disabled="true"]:is(:hover, :active) { transform: none; scale: 1; filter: drop-shadow(0 0 3px rgba(0,0,0,.85)); }
+.card[data-hover] .dl-btn[aria-disabled="true"] { opacity: .5; }
+.dl-btn[aria-disabled="true"]:is([data-hover], :active) { transform: none; scale: 1; filter: drop-shadow(0 0 3px rgba(0,0,0,.85)); }
 .dl-btn[aria-disabled="true"]::before { display: none; }
-.dl-btn[aria-disabled="true"]:hover .dl-glyph { color: inherit; }
+.dl-btn[aria-disabled="true"][data-hover] .dl-glyph { color: inherit; }
 /* the arrow falls through into its tray, a fresh one drops in from above and lands; the tray dips as it does — lucide's
    download recipe (components/iconMotion.ts `dl-glyph`: WAAPI, since a keyframe's timing function can't read the --spring var) */
 .dl-glyph > * { transform-box: view-box; transform-origin: 12px 12px; }
@@ -731,17 +732,17 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
 .del { position: absolute; right: 6px; bottom: 50px; width: 32px; height: 32px; border-radius: 6px;
   display: grid; place-items: center; background: none; color: var(--on-pic); opacity: 0; visibility: hidden;
   filter: drop-shadow(0 0 3px rgba(0,0,0,.85)); transition: opacity .12s, color .15s, filter .2s, visibility 0s .12s; }
-.card.lib:hover .del, :root.kbd-nav .card.lib:focus-within:not(.card-pv *) .del { opacity: 1; visibility: visible; transition-delay: 0s; }
-.del:hover { color: var(--danger); filter: drop-shadow(0 0 5px var(--danger)); }
+.card.lib[data-hover] .del, :root.kbd-nav .card.lib:focus-within:not(.card-pv *) .del { opacity: 1; visibility: visible; transition-delay: 0s; }
+.del[data-hover] { color: var(--danger); filter: drop-shadow(0 0 5px var(--danger)); }
 /* an Unsubscribe that can't happen now (signed out): dim, never the danger glow; a click only says why. Guard: probe-steam side:unsub:signedOut */
-:is(.card.lib:hover, :root.kbd-nav .card.lib:focus-within) .del[aria-disabled="true"] { opacity: .45; }
-.del[aria-disabled="true"]:hover { color: var(--on-pic); filter: drop-shadow(0 0 3px rgba(0,0,0,.85)); cursor: default; }
+:is(.card.lib[data-hover], :root.kbd-nav .card.lib:focus-within) .del[aria-disabled="true"] { opacity: .45; }
+.del[aria-disabled="true"][data-hover] { color: var(--on-pic); filter: drop-shadow(0 0 3px rgba(0,0,0,.85)); cursor: default; }
 /* ring/check playlist-toggle — transparent, currentColor accent → accent-hover */
 .pl-toggle { position: absolute; top: 6px; right: 6px; width: 20px; height: 20px; padding: 0;
   display: grid; place-items: center; background: transparent; color: var(--accent); opacity: 0; visibility: hidden;
   transition: opacity .12s, color .15s, visibility 0s .12s; filter: drop-shadow(0 0 3px rgba(0,0,0,.7)); }
-.card.lib:hover .pl-toggle, :root.kbd-nav .card.lib:focus-within:not(.card-pv *) .pl-toggle, .pl-toggle.on { opacity: 1; visibility: visible; transition-delay: 0s; }
-.pl-toggle:hover { color: var(--accent-hover); filter: drop-shadow(0 0 5px var(--accent)); }
+.card.lib[data-hover] .pl-toggle, :root.kbd-nav .card.lib:focus-within:not(.card-pv *) .pl-toggle, .pl-toggle.on { opacity: 1; visibility: visible; transition-delay: 0s; }
+.pl-toggle[data-hover] { color: var(--accent-hover); filter: drop-shadow(0 0 5px var(--accent)); }
 .pl-toggle-svg { display: block; } /* no grow on hover: a checkbox that enlarges feels wrong */
 /* COOL: animated preview layer (gif/webp <img> or hover <video>) over the static thumb.
    transition (not keyframe) so the browse opacity-toggle fades without remount → no gif restart. */
@@ -788,7 +789,7 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
 :root.no-motion .dl-bar.indet .dl-fill { animation: none; width: 100%; opacity: .45; }
 .dl-x { position: absolute; top: 4px; right: 4px; width: 26px; height: 26px; border-radius: 6px; color: var(--on-pic);
   font-size: 13px; display: grid; place-items: center; }
-.dl-x:hover { background: color-mix(in srgb, var(--on-pic) 15%, transparent); }
+.dl-x[data-hover] { background: color-mix(in srgb, var(--on-pic) 15%, transparent); }
 
 /* what couldn't be done with a Browse card's item (components/FailedNote.tsx), where its download's progress shows: two lines
    of the reason, Retry, a dismiss. It fades in as the progress goes and fades out; its parts rise a little (motion off: the
@@ -804,7 +805,7 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .dl-retry { padding: 5px 11px; border-radius: 8px; font-size: 12px; font-weight: 700; color: var(--accent-fg); background: var(--accent);
   box-shadow: var(--glow-sm); transition: box-shadow .2s, background .15s; }
-.dl-retry:hover { background: var(--accent-hover); box-shadow: var(--glow); }
+.dl-retry[data-hover] { background: var(--accent-hover); box-shadow: var(--glow); }
 :root.no-motion .dl-failed { animation: nm-in var(--fade-dur) linear; }
 :root.no-motion .dl-failed.out { animation: nm-out var(--fade-dur) linear forwards; }
 :root.no-motion .dl-failed-in > :is(.dl-failed-text, .dl-retry) { animation: none; }
@@ -1487,10 +1488,10 @@ input[type=range]:focus-visible { outline: none; }
 /* hold: the trash lid lifts, hinged at its left end; the folder's flap falls open from its bottom edge; X turns a quarter;
    the crosshair turns a quarter. Leaving closes them on the same spring. */
 :where(svg.lucide-trash-2) > :nth-child(n+4) { transform-origin: 4px 6px; }
-:where(button, a):hover:not(:disabled, [aria-disabled="true"]) svg.lucide-trash-2 > :nth-child(n+4) { transform: translateY(-1.5px) rotate(-18deg); }
+:where(button, a):is(:hover, [data-hover]):not(:where(.card) :not([data-hover]), :disabled, [aria-disabled="true"]) svg.lucide-trash-2 > :nth-child(n+4) { transform: translateY(-1.5px) rotate(-18deg); }
 :where(svg.lucide-folder-flap) > :nth-child(2) { transform-origin: 2px 20px; }
 :where(button, a):hover:not(:disabled, [aria-disabled="true"]) svg.lucide-folder-flap > :nth-child(2) { transform: skewX(-18deg) scaleX(.86); }
-:where(button, a):hover:not(:disabled, [aria-disabled="true"], .wf-seg) svg.lucide-x { rotate: 90deg; }
+:where(button, a):is(:hover, [data-hover]):not(:where(.card) :not([data-hover]), :disabled, [aria-disabled="true"], .wf-seg) svg.lucide-x { rotate: 90deg; }
 :where(button, a):hover:not(:disabled, [aria-disabled="true"]) svg.lucide-locate-fixed { rotate: 90deg; transition-timing-function: var(--spring-soft); }
 /* the small cross and dot of sparkles pop from their own centres (iconMotion.ts) */
 :where(svg.lucide-sparkles) > :nth-child(n+2) { transform-box: fill-box; transform-origin: center; }
@@ -1765,8 +1766,8 @@ input[type=range]:focus-visible { outline: none; }
 :root.no-glow .glow-pulse::after { display: none; animation: none; }
 :root.no-glow .btn.danger.glow-stop, :root.no-glow .btn.danger.glow-stop:hover,
 :root.no-glow .btn.danger:hover, :root.no-glow .btn.danger.solid:hover { box-shadow: none; }
-:root.no-glow .del:hover, :root.no-glow .pl-remove:hover { filter: drop-shadow(0 0 3px rgba(0,0,0,.85)); }
-:root.no-glow .pl-toggle:hover { filter: drop-shadow(0 0 3px rgba(0,0,0,.7)); }
+:root.no-glow .del[data-hover], :root.no-glow .pl-remove:hover { filter: drop-shadow(0 0 3px rgba(0,0,0,.85)); }
+:root.no-glow .pl-toggle[data-hover] { filter: drop-shadow(0 0 3px rgba(0,0,0,.7)); }
 :root.no-glow .card-incomplete { box-shadow: inset 0 0 0 1px var(--warn); }
 :root.no-glow .warn, :root.no-glow .s-warn, :root.no-glow .s-reset:hover, :root.no-glow .st-hold-ico { filter: none; }
 :root.no-glow .st-hold { box-shadow: none; }
@@ -1780,7 +1781,7 @@ input[type=range]:focus-visible { outline: none; }
 /* the focused card: its accent ring only; the download button: lift + drop, no bloom; the locator: dim + edge + rings, no glow */
 :root.no-glow .card.focused { box-shadow: 0 1px 3px rgba(0,0,0,.4); }
 :root.no-glow .dl-btn::before { display: none; }
-:root.no-glow .dl-btn:hover { filter: drop-shadow(0 0 3px rgba(0,0,0,.85)); }
+:root.no-glow .dl-btn[data-hover] { filter: drop-shadow(0 0 3px rgba(0,0,0,.85)); }
 :root.no-glow .go-playing:hover:not(:disabled) svg { filter: none; }
 :root.no-glow .locate-fx .lfx-ring { box-shadow: none; }
 :root.no-glow .side-sec::before { box-shadow: none; }
@@ -1824,8 +1825,8 @@ input[type=range]:focus-visible { outline: none; }
   .wf-n, .wf-seg[aria-checked="true"], .wf-fm-seg[aria-checked="true"]) { text-shadow: none; }
 /* text that glows (a drop-shadow glow on it or its icon) or sits on a solid fill of its own keeps its own look: a shadow
    under it would glow along with it. Coloured text without either takes the tinted halo below */
-:root.text-shadow :is(.badge, .btn.accent, .btn.danger.solid, .card-pv-cap[data-making] > span, .check, .dbg-hud b.bad, .del:hover, .dl,
-  .dl-btn:hover, .dl-glyph, .dl-retry, .err-modal h2, .go-playing:hover:not(:disabled), .mini.on,
+:root.text-shadow :is(.badge, .btn.accent, .btn.danger.solid, .card-pv-cap[data-making] > span, .check, .dbg-hud b.bad, .del[data-hover], .dl,
+  .dl-btn[data-hover], .dl-glyph, .dl-retry, .err-modal h2, .go-playing:hover:not(:disabled), .mini.on,
   .ns-btn:not(:disabled):hover, .pill.active, .pl-name.sel, .pl-remove:hover, .pl-toggle, .play-btn, .s-expert,
   .s-reset:hover, .s-warn, .seg-hl-in > .seg-ghost, .sel-opt.on, .side-chip.accent, .side-chip.danger, .side-close:hover,
   .side-crash-ico, .side-mute.on, .side-sec-ico,
@@ -1936,7 +1937,7 @@ input[type=range]:focus-visible { outline: none; }
 :root.no-motion .srow::before { transition: opacity var(--fade-dur) linear; }
 /* pointer feedback: hover lifts and press squeezes don't move (the glow and colour still answer); the card's Download bar
    fades in place. The focused card keeps its lift: a state, shown at once like a caret */
-:root.no-motion :is(.card:hover:not(.focused), .dl, .dl-btn, .btn:active, .st-use) { transform: none; }
+:root.no-motion :is(.card[data-hover]:not(.focused), .dl, .dl-btn, .btn:active, .st-use) { transform: none; }
 :root.no-motion .dl-btn:active { scale: none; }
 :root.no-motion .card { transition: box-shadow .2s ease, overflow 0s var(--unclip-delay) allow-discrete, content-visibility 0s var(--unclip-delay) allow-discrete; }
 /* their transform transitions go too, as the Settings row's: a card, button or Download bar hovered or pressed when the

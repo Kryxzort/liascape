@@ -7,6 +7,8 @@
 // repaints that icon, nothing else. Nothing starts under `:root.no-motion`. Guard: probe-icons icon:act:*,
 // probe-look motionOff:hover (nightly).
 
+import { glidedUnder } from "./cardHover";
+
 // the springs live once, as CSS custom properties on :root (index.css); read on first use
 type Tokens = { S: string; SS: string; O: string; IN: string };
 let tok: Tokens | null = null;
@@ -147,6 +149,7 @@ export function installIconMotion() {
     if (!host || host.matches(SKIP) || (host as HTMLButtonElement).disabled || host.getAttribute("aria-disabled") === "true") return;
     const from = e.relatedTarget as Node | null;
     if (from && host.contains(from)) return; // moving inside the button
+    if (glidedUnder(e) && host.closest(".card")) return; // a gliding card slid it under a resting pointer
     act(host, !document.documentElement.classList.contains("no-motion"));
   }, { passive: true });
 }

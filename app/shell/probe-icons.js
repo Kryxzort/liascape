@@ -524,7 +524,7 @@ app.whenReady().then(async () => {
       await visit(".topbar button");
       await visit(".playlist-bar-head button");
       const c = await centre(`document.querySelector(".card.lib .thumb-wrap")`); await mv(c.x, c.y - 20, 300);
-      await visit(".card.lib:hover button");
+      await visit(".card.lib[data-hover] button");
       await browse(); await mv(3, 3, 200);
       const t = await centre(`document.querySelector(".scroll:not(.lib-scroll) .card:not(.skel-card) .thumb-wrap")`); await mv(t.x - 10, t.y - 10, 300);
       await visit(".scroll:not(.lib-scroll) .card:not(.skel-card) .dl-btn");

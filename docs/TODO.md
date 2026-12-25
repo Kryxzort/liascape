@@ -554,17 +554,22 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       and on i915 the used estimate summed from every DRM client), and an integrated GPU reporting no total.
 - [ ] An integrated Intel GPU has no per-scene memory limit: its graphics memory is system RAM, which the VRAM limit
       doesn't count; decide whether "Video memory cap" should cap a scene's shared memory there.
-- [ ] The item sidebar's open still has long main frames: `node scripts/bench-live-ui.mjs sidebar` gives overBudget
-      ~100–119 / over2Frames ~9–19 (high) and ~54–72 / ~41–50 (typical), unmoved by the panel's top and the kept card's
-      row (below). A trace of one open + close (`Layerize` ~6 ms on each of ~85 main frames, a hit test and a restyle of
-      14–18 elements on most) shows what is left. Injecting CSS in the agent window, one open + close, long frames
-      (> 7 ms) base ~28–36: the grid's playing preview `<video>`s hidden → ~20–23 (frames 82 → 95, layerize 144 → 110
-      ms: re-layerizing with video layers); the cards' hover transitions off → ~33–38 (frames 82 → 66: the cards sliding
-      under the resting pointer restyle 14–18 elements a frame; owned by "Card hover glow fades on opacity"); the "Loading
-      comments…" spinner off → no change (a delayed spinner was built and measured the same, so left out). Next: stop the
-      hover from changing under the glide (a card gliding under a resting pointer shouldn't start a hover transition
-      until it settles), and find what keeps a main frame on every refresh with no script animation of its own (60–90
-      frames of one open + close even with the cards' glide and the panel's animations stubbed out).
+- [ ] The item sidebar's open still has long main frames: `node scripts/bench-live-ui.mjs sidebar` gave overBudget
+      ~100–119 / over2Frames ~9–19 (high) and ~54–72 / ~41–50 (typical), before the cards' hover was held through the glide
+      (`app/ui/src/components/cardHover.ts`: a card gliding under a resting pointer restyled 14–18 elements a frame; not
+      benched yet). A trace of one open + close: `Layerize` ~6 ms on each of ~85 main frames. Not the cause: the panel's
+      top, the kept card's row, the "Loading comments…" spinner. The grid's playing preview `<video>`s hidden: long frames
+      ~28–36 → ~20–23 (re-layerizing with video layers).
+      Next: what asks for a main frame on nearly every refresh (60–90 in one open + close, even with the cards' glide and
+      the panel's animations stubbed out). Reading finds no app `requestAnimationFrame` loop then and no endless CSS
+      animation but on transform / opacity; one suspect, unmeasured: `requestVideoFrameCallback` in
+      `app/ui/src/components/PreviewPlayer.tsx`, which asks for a main frame per video frame while a hovered card hands its
+      clip over to the real file. Measure in the agent window, `bench-live-ui.mjs sidebar`'s trace with the categories
+      `blink.animations` and `disabled-by-default-devtools.timeline.invalidationTracking` added: for each
+      `BeginMainThreadFrame` between the right-click and the close's end, what came since the one before
+      (`RequestMainThreadFrame` and its stack, `FireAnimationFrame`, `ScheduleStyleRecalculation`, an `Animation` event
+      whose `compositeFailed` isn't 0 and its target); then the same count with
+      `HTMLVideoElement.prototype.requestVideoFrameCallback = undefined` set before the open.
 - [ ] "Pause behind windows" has only the pause action; Wallpaper Engine's "Mute" and "Stop" variants aren't built.
 - [ ] The command queue's stall breaker tripped 6× in ~25 min of `src/player/tests/onmachine/speedstorm.py` while every
       verb answered in < 3 ms; not reproduced in a 25 min re-run. The next trip: read its `no reply to … (waited …; gen2

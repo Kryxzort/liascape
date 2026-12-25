@@ -8,6 +8,7 @@ import { actionBlocked, isWorkshopItem, subscribeIsDownload } from "./subscribeM
 import { TypeIcon } from "./TypeIcon";
 import { useNearScreen } from "./nearScreen";
 import { useSeenOnce } from "./autoplay";
+import { useCardHover } from "./cardHover";
 
 // USER-RULED: Browse card mirrors the Library card — the card IS the thumbnail with a 2-line centered
 // title overlay. Interactions (docs/decisions.md § "Left click does the tab's main action, right click opens the item
@@ -24,7 +25,8 @@ export const Card = memo(function Card({
   onClick: (e: React.MouseEvent, w: Wallpaper) => void;
   onContext: (w: Wallpaper) => void; onMiddle: (w: Wallpaper) => void; onCancel: (w: Wallpaper) => void; onDownload: (w: Wallpaper) => void;
 }) {
-  const [hover, setHover] = useState(false);
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const hover = useCardHover(wrapRef);
   const sub = useStore((s) => subscribeIsDownload(s.settings)) && isWorkshopItem(w);
   // a download the mode can't do now (components/subscribeMode.ts actionBlocked): the button dimmed, its tooltip says why. PERF:
   // a string per card, the same for every card of a list
@@ -65,7 +67,6 @@ export const Card = memo(function Card({
   const failed = useStore((s) => s.downloadFailed[failKey]);
   // PERF: a removed <img> keeps loading (Chromium holds it alive until it's done); dropping its src aborts the request, so a
   // dropped list's thumbnails stop holding the backend's connections (store setSource). Guard: matrix browse:switchSource.
-  const wrapRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const wrap = wrapRef.current;
     return () => { for (const i of wrap?.querySelectorAll("img") ?? []) if (!i.complete) i.removeAttribute("src"); };
@@ -73,7 +74,6 @@ export const Card = memo(function Card({
   return (
     <div className={`card lib${playing ? " playing" : ""}${selected ? " selected" : ""}${focused ? " focused" : ""}`} data-key={w.pageUrl}>
       <div className="thumb-wrap" ref={wrapRef} data-morph-id={`br-${w.pageUrl}`}
-        onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}
         onClick={(e) => onClick(e, w)}
         onDoubleClick={(e) => { if (!e.ctrlKey && !e.metaKey && !e.shiftKey) onDownload(w); }}
         onContextMenu={(e) => { e.preventDefault(); onContext(w); }}

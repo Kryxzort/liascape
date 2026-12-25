@@ -1,10 +1,11 @@
-import { memo, useRef, useState } from "react";
+import { memo, useRef } from "react";
 import { Trash2, AlertTriangle, Unplug, FileWarning, Lock } from "lucide-react";
 import { type LibraryItem } from "../api/client";
 import { PlaylistToggle } from "./PlaylistToggle";
 import { MotionThumb } from "./MotionThumb";
 import { usePreviewKinds } from "./mediaAssets";
 import { useOnScreen } from "./autoplay";
+import { useCardHover } from "./cardHover";
 import { useSeenCard } from "./previewQueue";
 import { TypeIcon } from "./TypeIcon";
 
@@ -32,10 +33,10 @@ export const LibraryCard = memo(function LibraryCard({
   onClick: (item: LibraryItem, e: React.MouseEvent) => void; onTrash: (item: LibraryItem) => void; onToggle: (item: LibraryItem) => void;
   onContextFocus: (item: LibraryItem) => void;
 }) {
-  const [hover, setHover] = useState(false);
   const { hoverKind, idleKind } = usePreviewKinds(item);
   // unhovered showing its video: on screen it plays a clip of it (components/autoplay.ts)
   const wrapRef = useRef<HTMLDivElement>(null);
+  const hover = useCardHover(wrapRef);
   const autoVideo = useOnScreen(wrapRef, idleKind === "video");
   // on screen: its previews are made first if the backend still lacks them (components/previewQueue.ts)
   useSeenCard(wrapRef, item.videoPath);
@@ -50,7 +51,6 @@ export const LibraryCard = memo(function LibraryCard({
           source. Library.tsx keeps the card where it was while the docked sidebar re-fits the grid (gridKeys.ts keepCardInView). */}
       <div ref={wrapRef} className="thumb-wrap" data-morph-id={`lib-${item.videoPath}`} onClick={(e) => onClick(item, e)}
         onContextMenu={(e) => { e.preventDefault(); onContextFocus(item); }}
-        onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}
        >
         <MotionThumb item={item} hover={hover} hoverKind={hoverKind} idleKind={idleKind} autoVideo={autoVideo} />
         {/* its type's icon, top-left. Guard: probe-sidebar lib:type:icon */}

@@ -76,6 +76,10 @@ the floor; a new element is designed to delight within the toggles and the frame
   slows to half that): no preview starts or stops (the on-screen observers of `autoplay.ts` and `previewQueue.ts` pause) and
   no card takes the pointer (`.glide-fast`). Each video mounted or dropped and each hover's glow laid every compositor layer
   out again. Guard: probe-layout `perf:glideHold`, `perf:glideHold:native`.
+- A card's hover is `data-hover` on the card and on its button under the pointer (`app/ui/src/components/cardHover.ts`),
+  never `:hover` in CSS or a card's own `onMouseEnter`: while the grid glides beside the opening or closing sidebar only a
+  pointer that really moves changes it, and the card under a resting one takes it once all have landed. The gliding cards
+  still take clicks. Guard: probe-sidebar `side:open:hover`.
 - No compositing layer per card at rest (`will-change` on a card's part only while its card is hovered, as `.dl-btn`): each
   is a paint chunk Layerize sorts on every frame a picture lands or a gif steps. Guard: matrix `browse:cardLayers`.
 - What a card shows only while hovered (or only in a state) is unpainted while it doesn't show: `visibility: hidden`, visible

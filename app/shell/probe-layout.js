@@ -2327,11 +2327,11 @@ app.whenReady().then(async () => {
       for (let w = 0; w < 80; w++) { before = await js(VIDS); if (before.on && before.video === before.on) break; await sleep(100); }
       if (!before.video) return [`no card on screen plays its preview before the glide (${JSON.stringify(before)}) — proved nothing`];
       win.webContents.sendInputEvent({ type: "mouseMove", x: at.x, y: at.y }); await sleep(400);
-      const hovered = await js(`!!document.querySelector(".lib-scroll .thumb-wrap:hover")`);
+      const hovered = await js(`!!document.querySelector(".lib-scroll .card[data-hover] .thumb-wrap")`);
       await js(`(() => { const sc = document.querySelector(".lib-scroll"); const g = window.__gh = { s: [], m: [], o: [], clicks: 0 }; let last = null;
         // the card the pointer rests on when the glide starts: its own hover preview hands back to its clip once the glide
         // takes the pointer away (meant), so its <video>s aren't counted
-        const h0 = sc.querySelector(".thumb-wrap:hover");
+        const h0 = sc.querySelector(".card[data-hover] .thumb-wrap");
         const tick = () => { if (window.__gh !== g) return; g.s.push([performance.now(), sc.scrollTop]); requestAnimationFrame(tick); }; requestAnimationFrame(tick);
         g.mo = new MutationObserver((rs) => { const t = performance.now(); for (const r of rs) { if (h0?.contains(r.target)) continue; for (const n of r.addedNodes) if (n.nodeName === "VIDEO") g.m.push([t, 1]); for (const n of r.removedNodes) if (n.nodeName === "VIDEO") g.m.push([t, -1]); } });
         g.mo.observe(sc, { childList: true, subtree: true });

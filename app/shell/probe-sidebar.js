@@ -179,6 +179,10 @@
 //   side:open:anchor     the panel's top is a plain length (the topbar's bottom edge) while it slides in or out — an anchor()
 //                        top made Chromium lay the page out on every frame of the slide — and the stylesheet's anchor() after
 //   side:open:resize     the window resized while the panel opens: the columns a fresh open at that size gives, docked
+//   side:open:hover      the cards sliding under a resting pointer (an open, a close, a close mid-open): the hovered card stays
+//                        the one hovered (the lift, the glow, its controls) until all have landed, then it is the one under
+//                        the pointer; a pointer that moves mid-glide hovers what is under it, and a right-click and a
+//                        Ctrl-click act on the gliding card under it. Shot side-hover-mid.png
 //   side:motionOff       motion off: the panel fades in / out in place, its content doesn't move in it, the cards take
 //                        their new columns at once, the fill doesn't fade on its own
 //   motion:on|off|reduced the open slides/fades (transform + opacity only); animations off / reduced motion → only opacity
@@ -3309,6 +3313,88 @@ app.whenReady().then(async () => {
       const out = await read(80);
       if (out && out.inline !== `${out.bar}px`) v.push(`mid-close the panel's inline top is "${out.inline}", want "${out.bar}px"`);
       console.log(`        mid-open ${JSON.stringify(mid)}; rest ${JSON.stringify(rest)}; mid-close ${JSON.stringify(out)}`);
+      return v;
+    }));
+    // a card gliding under a resting pointer starts and drops no hover until every card landed (components/cardHover.ts).
+    // Hovered is read off the card's own look (index.css: a hovered card's --unclip-delay is 0s from its first frame to its
+    // last), so it means the same whatever carries it. Per frame: the hovered cards, the card under the pointer, whether a
+    // glide runs. `slow` stretches the glides, so an input sent from here surely lands inside one.
+    await cell("side:open:hover", async () => withLargeCards(async () => {
+      const v = [], J = JSON.stringify;
+      const SAMPLE = (p, act, ms, slow = 1) => `const cards = [...document.querySelectorAll(".lib-scroll .card.lib")], name = (c) => c?.querySelector(".lib-title")?.dataset.title ?? null;
+        const own = Element.prototype.animate, made = [], out = { f: [], ev: [] };
+        Element.prototype.animate = function (k, t) { const a = own.call(this, k, t); if (this.matches(".lib-scroll .card")) { a.playbackRate = ${1 / slow}; made.push(a); } return a; };
+        const seen = (e) => out.ev.push({ type: e.type, on: name(e.target.closest?.(".card")), f: out.f.length });
+        for (const t of ["pointermove", "mousedown"]) addEventListener(t, seen, true);
+        try { const t0 = performance.now(); let end = t0 + ${ms}; (async () => { ${act} })();
+          await new Promise((res) => { const f = () => { const now = performance.now(), gliding = made.some((a) => a.playState === "running");
+            const u = window.__hovUnder = name(document.elementFromPoint(${p.x}, ${p.y})?.closest(".card"));
+            if (!gliding) window.__hovUnder = null;
+            out.f.push({ t: Math.round(now - t0), gliding, under: u, hov: cards.filter((c) => !c.classList.contains("playing") && getComputedStyle(c).getPropertyValue("--unclip-delay").trim() === "0s").map(name) });
+            if (gliding) end = Math.max(end, now + 500);
+            if (now < end && now - t0 < 8000) requestAnimationFrame(g); else res(); }; const g = () => setTimeout(f, 0); requestAnimationFrame(g); });
+        } finally { Element.prototype.animate = own; for (const t of ["pointermove", "mousedown"]) removeEventListener(t, seen, true); }
+        out.playing = cards.filter((c) => c.classList.contains("playing")).map(name);
+        out.side = m.side()?.dataset.sideId ?? null; out.sel = cards.filter((c) => c.classList.contains("selected")).map(name);
+        out.key = Object.fromEntries(cards.map((c) => [name(c), c.dataset.key])); return out;`;
+      // the hovered cards while `t` is hovered (the playing card's look says nothing about its hover)
+      const want = (o, t) => (t && !o.playing.includes(t) ? t : "");
+      // hovered through the glide = `start` alone; at rest = what is under the pointer
+      const judge = (what, o, start) => {
+        const g = o.f.filter((x) => x.gliding), end = o.f[o.f.length - 1], passed = [...new Set(g.map((x) => x.under))];
+        console.log(`        ${what}: ${g.length} gliding frames, under the pointer ${passed.join(" → ")}; hovered ${[...new Set(g.map((x) => x.hov.join("+") || "none"))].join(" → ")}, at rest ${end.hov.join("+") || "none"} (under it ${end.under})`);
+        if (!g.length || !passed.some((t) => t !== start)) v.push(`${what}: no other card passed under the pointer — proved nothing`);
+        const bad = g.filter((x) => x.hov.join() !== start);
+        if (bad.length) v.push(`${what}: the hover changed under a resting pointer on ${bad.length} of ${g.length} gliding frames (${start} → ${[...new Set(bad.map((x) => x.hov.join("+") || "none"))].join(", ")})`);
+        if (end.gliding) v.push(`${what}: the cards never landed`);
+        else if (end.hov.join() !== want(o, end.under)) v.push(`${what}: at rest ${end.under ?? "no card"} is under the pointer, hovered: ${end.hov.join("+") || "none"}`);
+      };
+      // where to rest: over a card at rest, another one's place once the sidebar is open (and not under the panel)
+      const PTS = `[...document.querySelectorAll(".lib-scroll .card.lib")].flatMap((c) => { const b = c.getBoundingClientRect(); return [.5, .2, .8].map((k) => ({ x: Math.round(b.x + b.width * k), y: Math.round(b.y + b.height * .4) })); })`;
+      const at = (pts) => `${pts}.map((p) => document.elementFromPoint(p.x, p.y)?.closest(".card.lib")?.querySelector(".lib-title")?.dataset.title ?? null)`;
+      await mv(3, 895, 100);
+      const pts = await page(`await m.closeAll(); await m.sleep(700); return ${PTS};`);
+      const was = await page(`return ${at(J(pts))};`), plays = await page(`return document.querySelector(".lib-scroll .card.playing .lib-title")?.dataset.title ?? null;`);
+      const now = await page(`await m.openSide("k2"); await m.sleep(900); return ${at(J(pts))};`);
+      const i = pts.findIndex((_, n) => was[n] && now[n] && was[n] !== now[n] && ![was[n], now[n]].some((t) => t === "k2" || t === plays));
+      if (i < 0) return [`no place where the open swaps the card under the pointer — proved nothing (${J(was)} → ${J(now)})`];
+      const p = pts[i], start = was[i];
+      console.log(`        the pointer rests at ${p.x},${p.y}: ${start} closed, ${now[i]} open`);
+      const rest = async () => { await mv(3, 895, 50); await page(`await m.closeAll(); await m.sleep(900);`); await mv(p.x - 3, p.y, 30); await mv(p.x, p.y, 500); };
+      // mid-glide with another card than the resting one's under the pointer (at most 2 s of the slowed glide's 3)
+      const midGlide = async () => { await sleep(600); for (let n = 0; n < 70; n++) { const u = await js("window.__hovUnder"); if (u && u !== start) return; await sleep(20); } };
+      try {
+        await rest();
+        judge("open", await page(SAMPLE(p, `m.ctx(m.thumb("k2"));`, 1200)), start);
+        judge("close", await page(SAMPLE(p, `m.key("Escape");`, 1200)), now[i]);
+        await rest();
+        judge("close mid-open", await page(SAMPLE(p, `m.ctx(m.thumb("k2")); await m.sleep(200); m.key("Escape");`, 1400)), start);
+        // a real move mid-glide hovers what is under it from then on
+        await rest();
+        let run = page(SAMPLE(p, `m.ctx(m.thumb("k2"));`, 1200, 5));
+        await midGlide(); await shot("hover-mid"); await mv(p.x + 4, p.y + 3);
+        let o = await run;
+        const e = o.ev.filter((x) => x.type === "pointermove").pop(), after = e && o.f.slice(e.f + 1).filter((x) => x.gliding);
+        console.log(`        moved mid-glide onto ${e?.on}: hovered ${after?.[0]?.hov.join("+") || "none"}`);
+        if (!after?.length) v.push("the move didn't land inside the glide — proved nothing");
+        else if (e.on === start) v.push(`the pointer moved on ${start}, hovered already — proved nothing`);
+        else if (after[0].hov.join() !== want(o, e.on)) v.push(`a pointer moved onto ${e.on ?? "no card"} mid-glide hovers ${after[0].hov.join("+") || "none"}`);
+        // the pointer still resting, a press acts on the gliding card under it: a Ctrl-click selects it, a right-click opens it
+        for (const how of ["ctrl", "right"]) {
+          await rest();
+          run = page(SAMPLE(p, `m.ctx(m.thumb("k2"));`, 1200, 5));
+          await midGlide();
+          if (how === "right") await rightAt(p.x, p.y);
+          else for (const type of ["mouseDown", "mouseUp"]) { send({ type, x: p.x, y: p.y, button: "left", clickCount: 1, modifiers: ["control"] }); await sleep(20); }
+          o = await run;
+          const d = o.ev.filter((x) => x.type === "mousedown").pop();
+          console.log(`        ${how}-click mid-glide on ${d?.on}: selected ${o.sel.join("+") || "none"}, the sidebar shows ${T(o.side)}`);
+          if (!d || !o.f[d.f]?.gliding) v.push(`the ${how}-click didn't land inside the glide — proved nothing`);
+          else if (!d.on) v.push(`the ${how}-click mid-glide reached no card`);
+          else if (how === "ctrl" ? !o.sel.includes(d.on) : o.side !== o.key[d.on]) v.push(`a ${how}-click on the gliding ${d.on} didn't act on it (selected ${o.sel.join("+") || "none"}, the sidebar shows ${T(o.side)})`);
+          if (how === "ctrl") await page(`for (const t of ${J(o.sel)}) m.thumb(t).dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ctrlKey: true })); await m.sleep(200);`);
+        }
+      } finally { await mv(3, 895, 50); }
       return v;
     }));
     // a window resize while the panel opens: the grid ends with the columns a fresh open at that size gives, docked
