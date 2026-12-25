@@ -3659,11 +3659,21 @@ fn a_rejoin_brings_back_an_item_removed_while_it_plays() {
     let last = currents_of(&c, "prog:s1").last().unwrap().clone();
     assert_eq!(last["path"], json!(b[1]), "{last}");
     assert_eq!(layer(&mut c, "VIRTUAL-2"), last["source"]);
+    // a rejoin after a next: "previous" still goes to the item before it (the edit itself had reset the history)
+    let n = currents(&c).len();
+    c.ok("program.next", json!({"id": "prog:s1"}));
+    step_until(&mut c, 20, 4000, "the next item", n_currents(n + 1));
+    c.step(20);
     assert_eq!(
-        status_of(&mut c, "prog:s1")["can_prev"],
-        json!(true),
-        "previous still goes to the item before it"
+        currents_of(&c, "prog:s1").last().unwrap()["path"],
+        json!(b[0])
     );
+    group(&mut c, "VIRTUAL-2", "all");
+    step_for(&mut c, 20, 200);
+    group(&mut c, "VIRTUAL-2", "s1");
+    step_until(&mut c, 20, 2000, "the second rejoin", n_currents(n + 2));
+    c.step(20);
+    assert_eq!(status_of(&mut c, "prog:s1")["can_prev"], json!(true));
 }
 
 /// An output leaving a group mid-effect leaves the effect: no frame on either output composes
