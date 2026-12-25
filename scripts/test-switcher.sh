@@ -310,7 +310,7 @@ fi
 "$CLI" stop-playlist >/dev/null 2>&1
 rm -f "$C/playlist_state.json"
 
-(cd /tmp && exec "$DOTNET" "$DLL" serve > "$T/serve.log" 2>&1) & BP=$!
+(cd / && exec "$DOTNET" "$DLL" serve > "$T/serve.log" 2>&1) & BP=$!
 for _ in $(seq 1 300); do [ -s "$C/serve.port" ] && curl -s -m 1 "http://127.0.0.1:$(cat "$C/serve.port")/health" | grep -q '"ok":true' && break; sleep 0.1; done
 PORT=$(cat "$C/serve.port" 2>/dev/null)
 check "pick: /switcher/pick refuses a request without the token" \
@@ -320,8 +320,8 @@ check "pick: /switcher/pick refuses a request without the token" \
 pickw() { curl -s -w ' %{http_code}' -m 5 -X POST -H 'Content-Type: application/json' \
   -H "X-Liascape-Token: $(cat "$C/serve.token" 2>/dev/null)" -d "$1" "http://127.0.0.1:$PORT/switcher/pick"; }
 r=$(pickw '{}'); check "pick: /switcher/pick without a path → 409 with why" "${r##* } $(grep -c '"error":"..' <<<"$r")" "409 1"
-rel=$(P aurora); rel=${rel#/tmp/}   # serve runs in /tmp: this names a real wallpaper from there
-if [ "$rel" = "$(P aurora)" ] || [ ! -f "/tmp/$rel" ]; then bad "pick: the library isn't under /tmp: the relative path proves nothing"
+rel=$(P aurora); rel=${rel#/}   # serve runs in /: this names a real wallpaper from there, wherever the test's home is
+if [ "$(readlink "/proc/$BP/cwd")" != / ] || [ ! -f "/$rel" ]; then bad "pick: $rel names no wallpaper from serve's folder: the relative path proves nothing"
 else r=$(pickw "{\"path\":\"$rel\"}"); check "pick: …a relative path → 409 with why" "${r##* } $(grep -c '"error":"..' <<<"$r")" "409 1"; fi
 "$CLI" switcher-pick "$(P city)" 2>"$T/pick-fwd.err"; rc=$?
 check "pick: a backend serving → through it" "$rc $(waitshown "$(P city)" && echo shown || echo "not shown ($(shown))")" "0 shown"
