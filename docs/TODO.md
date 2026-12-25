@@ -106,7 +106,7 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
          the view too, and the dev build's `jsxDEV` is about a fifth of it. The cards' own renders after it (a still asked
          for and in, a gif mounted) are 0.09–0.15 s in 50–76 tasks (0.58–0.97 s typical). The card hover glow's fade is
          its own item. A list change's way back is React creating every card's shell plus usePresence laying out the grid;
-         mounting card bodies after the change's frame cut that task by a quarter but showed pictures 0.1–0.2 s later
+         mounting card bodies after the change's frame cuts that task by a quarter but shows pictures 0.1–0.2 s later
          and no fewer frames over budget, so it isn't built. Mounting only cards near the view is the owner's call (a
          plain box until a card nears the view on a fast scroll). Cut the next largest, three runs a side and both
          profiles.

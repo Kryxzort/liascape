@@ -2041,7 +2041,7 @@ app.whenReady().then(async () => {
         let typed = false;
         const r = await perfStep(async () => { for (const q of qs) { typed = await search(q); await sleep(80); } await sleep(1200); });
         const n = await js(`window.__anN`), max = PERF_LIST_FORCED_MAX * qs.length, smax = PERF_LIST_STYLE_MAX * qs.length;
-        console.log(`        ${what.padEnd(6)} longest task ${r.longest.toFixed(0)} ms, ${n} cards animated, ${r.forced} forced layouts (${r.forcedMs.toFixed(1)} ms), ${r.forcedStyle} forced style recalcs: ${r.forcedBy.split(", ").slice(0, 4).join(", ")}`);
+        console.log(`        ${what.padEnd(6)} longest task ${r.longest.toFixed(0)} ms, ${n} cards animated, ${r.forced} forced layouts (${r.forcedMs.toFixed(1)} ms), ${r.forcedStyle} forced style recalcs: ${r.forcedBy.split(", ").slice(0, 8).join(", ")}`);
         if (!typed) return ["no search field"];
         if (n < 10) { v.push(`${what}: only ${n} cards animated (want ≥ 10) — proved nothing`); continue; }
         if (r.forced > max) v.push(`${what}: ${r.forced} layouts forced from script for ${n} animated cards (≤ ${max}): a box read between the animations' starts`);

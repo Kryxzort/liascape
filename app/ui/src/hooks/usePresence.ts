@@ -104,6 +104,7 @@ class Presence<T> {
   items: readonly T[] | null = null; keys: string[] = []; byKey = new Map<string, T>();
   leaving = new Map<string, Leaver<T>>();
   starting: string[] = []; back: string[] = []; snap: Snap | null = null;
+  turn = new Map<string, [string, string]>(); // the opacity and scale of each card coming back while it leaves, as `sync` read them
   merged: T[] = []; mergedFor: [readonly T[] | null, number] = [null, -1]; shown: string[] = [];
   isLeaving = (k: string) => this.leaving.has(k) && !this.byKey.has(k);
 
@@ -116,6 +117,14 @@ class Presence<T> {
         const removed = new Set(this.keys.filter((k) => !next.has(k)));
         const box = this.box?.isConnected ? this.box : null, view = viewOf(box && (scroller === "self" ? box : box.parentElement));
         const snap = box && view ? snapshot(box, view, removed) : null;
+        // PERF: read here with the boxes, off the old list's clean layout: read in the commit, after React's DOM changes, the
+        // cards' computed styles forced one more layout of the grid. Guard: probe-layout perf:listChange
+        for (const k of this.back) {
+          const el = this.leaving.get(k)?.el;
+          if (!el?.isConnected) continue;
+          const cs = getComputedStyle(el);
+          this.turn.set(k, [cs.opacity, cs.scale === "none" ? "1" : cs.scale]);
+        }
         if (snap) {
           // a second change before the first was committed (two in one frame) keeps the first's leavers and places
           this.snap = this.snap ? { els: new Map([...snap.els, ...this.snap.els]), pins: new Map([...this.snap.pins, ...snap.pins]), at: this.snap.at } : snap;
@@ -162,14 +171,13 @@ class Presence<T> {
     for (const el of (box?.children ?? []) as HTMLCollectionOf<HTMLElement>) { const k = el.dataset.key; if (k != null) byKey.set(k, el); }
     // coming back while it leaves (Undo, a filter turned back): from where it is now, its opacity and scale mid-exit, back
     // into the flow; it glides from its pinned place to its slot like any neighbour
-    // PERF: every one read before any is cancelled and unpinned (each a write: a read after it restyled the page once per card)
+    // (read in the render: sync)
     const turning: [HTMLElement, string, string][] = [], turned: Leaver<T>[] = [];
     for (const k of this.back) {
       const L = this.leaving.get(k), el = byKey.get(k);
       this.leaving.delete(k); // its batch's timer finds it gone and leaves it be
       if (!L || !el) continue;
-      const cs = getComputedStyle(el);
-      turning.push([el, cs.opacity, cs.scale === "none" ? "1" : cs.scale]);
+      turning.push([el, ...(this.turn.get(k) ?? ["1", "1"] as [string, string])]);
       turned.push(L);
     }
     turning.forEach(([el], i) => {
@@ -177,7 +185,7 @@ class Presence<T> {
       L.anim?.cancel(); unpin(el);
       for (const [img, src] of L.imgs) if (!img.getAttribute("src")) img.src = src;
     });
-    this.back = [];
+    this.back = []; this.turn.clear();
     // leaving: out of the flow where it was (the neighbours lay out into its gap in this frame), gone after its exit — on a
     // timer, never an animation event (an unpainted window plays no animation to its end)
     const started: Leaver<T>[] = [];
