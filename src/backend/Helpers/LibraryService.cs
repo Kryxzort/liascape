@@ -1028,8 +1028,9 @@ public static class LibraryService
             var entry = Path.Combine(dest, loc.Value.Key + ".meta.json");
             try { File.WriteAllText(entry, JsonSerializer.Serialize(new TrashedEntry(loc.Value.Source, loc.Value.Key, item.IsScene, meta, kept?.Raw, kept?.Field))); }
             catch (Exception e) { failed = ("save its entry in", e); }
-            // a folder already gone has nothing to move: its entry goes
-            if (failed == null && Directory.Exists(assetDir))
+            // a link moves whether its target is there or not (an unplugged drive), or Undo would have none to bring back; a folder
+            // already gone has nothing to move: its entry goes
+            if (failed == null && (Directory.Exists(assetDir) || IsSymlink(assetDir)))
                 try { Directory.Move(assetDir, Path.Combine(dest, loc.Value.Key)); }
                 catch (Exception e) { failed = ("move its folder to", e); }
             if (failed != null)
@@ -1143,7 +1144,9 @@ public static class LibraryService
                         if (e == null || Path.GetFileName(entryFile) != e.Key + ".meta.json") throw new JsonException("its saved entry names no item");
                         string from = Path.Combine(sourceDir, e.Key), to = Path.Combine(target, e.Key); // scene + video both restore the folder
                         bool held = Directory.Exists(to) || File.Exists(to) || IsSymlink(to); // a link whose target is gone holds the name too
-                        bool move = !held && Directory.Exists(from);
+                        // a link goes back as a link, its target there or not. With neither a folder nor a link in the trash (it was gone
+                        // when the item was deleted) the entry alone goes back, and counts as the item back
+                        bool move = !held && (Directory.Exists(from) || IsSymlink(from));
                         if (move) Directory.Move(from, to);
                         ready.Add((e, entryFile, move, held));
                     }

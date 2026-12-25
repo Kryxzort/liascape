@@ -913,11 +913,16 @@ public static class AppOps
         List<LibraryItem> Of(HashSet<(string, string)> k) => batch.Items.Where(i => LibraryStore.Locate(i.VideoPath) is { } l && k.Contains(l)).ToList();
         var back = Of(keys);
         List<LibraryItem> left = emptied ? [] : batch.Items.Except(back).ToList();
-        if (left.Count > 0) StepLeft(batch, left, back.Count > 0); // before the pages are told below: they read the Undo count then
         // back into the playlist and each screen's own bar where they were (live — a running rotation picks them up again)
         var backPaths = back.Select(i => i.VideoPath).ToHashSet(StringComparer.Ordinal);
-        PutBack("all", batch.FromPlaylist, backPaths);
-        foreach (var (id, gone) in batch.FromScreens ?? []) PutBack(id, gone, backPaths);
+        try
+        {
+            PutBack("all", batch.FromPlaylist, backPaths);
+            foreach (var (id, gone) in batch.FromScreens ?? []) PutBack(id, gone, backPaths);
+        }
+        // after the bars, or another page's Undo could put the rest into them first, out of order; before the pages are told below:
+        // they read the Undo count then
+        finally { if (left.Count > 0) StepLeft(batch, left, back.Count > 0); }
         // a base scene back: its presets play again (the rotation's `skip` flags)
         if (PresetsOf(back).Count > 0) LiascapePlayerProgram.PushItems();
         // the cards come back in every open page (the one that undid too: its own read comes back equal).

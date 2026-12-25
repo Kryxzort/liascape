@@ -260,7 +260,8 @@ const readable = (head) => js(`(() => {
     const cut = [];
     for (const m of text.matchAll(/\\S+/g)) {
       const r = document.createRange(); r.setStart(n, at + m.index); r.setEnd(n, at + m.index + m[0].length);
-      const seen = [...r.getClientRects()].every((b) => [b.left + 1, b.right - 1].every((x) => { const h = document.elementFromPoint(x, b.top + b.height / 2); return !!h && (h === el || el.contains(h)); }));
+      const rects = [...r.getClientRects()];
+      const seen = rects.some((b) => b.width > 0 && b.height > 0) && rects.every((b) => [b.left + 1, b.right - 1].every((x) => { const h = document.elementFromPoint(x, b.top + b.height / 2); return !!h && (h === el || el.contains(h)); }));
       if (!seen) cut.push(m[0]);
     }
     const got = { text, whole: !cut.length && op > 0.99, cut: cut.join(" "), op, w: el.clientWidth, win: innerWidth };

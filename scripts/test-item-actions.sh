@@ -50,7 +50,8 @@
 #         `paths`, the playlist nor a screen's own bar, what could come back is back where it was, and the step stays for
 #         another Undo, which works once the cause is gone. A step that keeps failing lets the older ones be undone. The same
 #         when another item (a copy, a linked folder, a dead link) took its name meanwhile: that one's files, link, entry and
-#         source stay as they are, `nameTaken` says so, and once it is deleted the next Undo brings the old one back. LibraryService.RestoreBatch, AppOps.Undo.
+#         source stay as they are, `nameTaken` says so, and once it is deleted the next Undo brings the old one back.
+#         A linked item whose folder is away (deleted before or after that) keeps its link, in the trash and through Undo. LibraryService.RestoreBatch, AppOps.Undo.
 # Runs in its own network namespace (`unshare -rnm` + `scripts/test-netns.sh`), a temp HOME + XDG dirs and a private backend whose player is an
 # `exit 1` stub (nothing plays).
 # Never touches ~/.config/liascape or the real library; everything it started is stopped on exit.
@@ -750,6 +751,25 @@ for how in copy link; do
   postc /library/delete "${MV[wnew]}" > /dev/null
   check "$how: its source is untouched by all of it" "$(sum "$UN/$how")" "$SRCSUM"
 done
+# a linked item whose folder is away (an unplugged drive): the link itself is trashed and brought back, never dropped
+D1=$(depth)
+postc /library/import-found "$(jq -nc --arg p "$UN/link" '{paths: [$p], copy: false}')" > /dev/null
+for _ in $(seq 1 100); do jq -e '.wall.sourceUrl' "$IMP/index.json" > /dev/null && [ "$(item wall)" != null ] && break; sleep 0.1; done
+MV[wl]=$(item wall); setvol wl 45; LSUM=$(sum "$IMP/wall"); LENTRY=$(entry)
+check "a linked item to delete" "$(readlink "$IMP/wall") $LENTRY" "$UN/link [\"wall\",45,\"import:$UN/link\"]"
+postc /playlist/state "$(jq -nc --arg a "$(vp una)" --arg b "$(vp wl)" --arg c "$(vp unb)" '{videoPaths: [$a, $b, $c]}')" > /dev/null
+trash wl; mv "$UN/link" "$UN/away"
+check "deleted, then its folder away: Undo brings the link back, with its entry and its place" \
+  "$(undo) $(readlink "$IMP/wall") $(entry) $(inbar)$([ -e "$BATCH" ] && echo left) $(depth)" "[true,1,[],[\"wall.mp4\"]] $UN/link $LENTRY una wall unb  $D1"
+mv "$UN/away" "$UN/link"
+check "…its folder there again: the item whole" "$(sum "$IMP/wall") $(item wall | jq -c '[.title, .volumeOverride]')" "$LSUM [\"wall\",45]"
+mv "$UN/link" "$UN/away"; trash wl
+check "deleted while its folder is away: the link is in the trash, not left in the library" \
+  "$(answer) $(readlink "$BATCH/imported/wall") $([ -L "$IMP/wall" ] && echo left) $(entry)" "[] $UN/link  [null,null,null]"
+check "…Undo, its folder still away: the link and its entry are back" "$(undo) $(readlink "$IMP/wall") $(entry) $(depth)" "[true,1,[],[\"wall.mp4\"]] $UN/link $LENTRY $D1"
+mv "$UN/away" "$UN/link"
+check "…and the item is whole once its folder is there" "$(sum "$IMP/wall") $(item wall | jq -c '[.title, .volumeOverride]')" "$LSUM [\"wall\",45]"
+postc /library/delete "${MV[wl]}" > /dev/null
 # a step that can't work now, over an older one: it's tried again first, then lets the older one be undone
 trash una; OLDER=$(depth); trash unb
 cp "$BATCH/imported/unb.meta.json" "$T/unb.meta"; printf '{"Source":"imp' > "$BATCH/imported/unb.meta.json"
