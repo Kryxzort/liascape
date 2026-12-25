@@ -876,7 +876,7 @@ public static class LibraryService
     // A `local/<id>` that is the library's own copy (KeepOwnCopy) of an item the user subscribed to again: once Steam's folder
     // for it is whole and no unsubscribe of it is queued, the copy gives way to a link at the same path, so the library keeps
     // ONE item (the playlist, the playing item and its settings keep pointing at it) and Steam keeps it up to date. The copy
-    // moves into the trash's staging (purged at start and close) and comes back if the link can't be made.
+    // moves into the trash's staging and comes back if the link can't be made.
     // Guard: test-steam-signin.sh § 3 i (subscribing the own copy again)
     public static List<string> RelinkOwnCopies(string workshopPath, string? onlyId = null)
     {
@@ -1019,7 +1019,7 @@ public static class LibraryService
         {
             // an entry this build can't read is saved as the file keeps it (Raw), which Undo puts back byte for byte; an
             // item with no entry yet (it came after the background facts pass) gets a record with no details, or Undo,
-            // which brings back only the folders a record names, would leave it in the trash for the purge.
+            // which brings back only the folders a record names, would leave it in the trash.
             // Guard: scripts/test-library-facts.sh § 8
             idx.TryGetValue(loc.Value.Key, out var meta);
             var kept = meta == null ? LibraryStore.KeptEntry(idx, loc.Value.Key) : null;
@@ -1056,7 +1056,7 @@ public static class LibraryService
     // Turns a `local/<id>` link into Steam's Workshop folder into the library's own copy of that folder, at the same path, so
     // the item outlives the folder (Steam removes it after an unsubscribe: "Unsubscribe without deleting", Web/WorkshopSubOps.cs).
     // The path stays: the playlist, the playing item, the sidebar and its settings keep pointing at it. The copy is made in a
-    // staging folder under the trash (purged at start and close, so a copy cut short leaves nothing), then swapped in for the
+    // staging folder under the trash (one cut short stays there: nothing empties the trash yet), then swapped in for the
     // link. Only the link is ever removed: nothing inside Steam's folder is touched. False = nothing to do (not a link: already
     // the library's own); throws when the copy can't be made, the link left as it was.
     // Guard: scripts/test-steam-signin.sh § 3 i. (unsubscribe-keep)
@@ -1185,6 +1185,8 @@ public static class LibraryService
 
     public static void PurgeBatch(string batchDir) { try { Directory.Delete(batchDir, recursive: true); } catch { } }
 
+    // Deletes every batch for good. Nothing calls it: when the trash is emptied is an open decision (docs/TODO.md § Backend
+    // structure). Until then a batch no Undo took back stays on disk, and so does staging a crash cut short.
     public static void CleanTrash()
     {
         if (!Directory.Exists(TrashPath)) return;

@@ -114,7 +114,7 @@ public static class RedownloadOps
         return new(true, false, "Downloaded again");
     }
 
-    // The copy is made in a staging folder under the trash (purged at start and close, so one cut short leaves nothing), then
+    // The copy is made in a staging folder under the trash (one cut short stays there: nothing empties the trash yet), then
     // swapped in at the item's path; the empty folder goes. Throws with the old folder in place when the copy can't be made.
     static void ReplaceFiles(string dir, string from)
     {

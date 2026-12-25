@@ -65,7 +65,7 @@ public static class ImportService
     }
 
     // A Wallpaper Engine item folder (a scene, a preset, or a video beside its project.json) → imported/<key> itself: a link
-    // to the folder, or a copy built in a staging folder under the library's trash (purged at start and close) and moved in
+    // to the folder, or a copy built in a staging folder under the library's trash and moved in
     // whole, so a copy cut short never shows as the item. A re-import keeps the item's form and copies a copy again (the
     // folder changed). null when the folder is gone or isn't an item folder.
     public static async Task<LibraryItem?> ImportFolderAsync(FolderScanner.Found f, bool link, Action<LibMeta>? meta = null)

@@ -490,6 +490,12 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       suite watches for it; investigate the next sighting from that run's log (what else ran, which frame was held).
 
 ## Backend structure
+- [ ] (owner) The library's trash is never emptied; when should it be? Every deleted wallpaper stays on disk under
+      `library/.trash`, with the staging of any copy a crash cut short: nothing calls `AppOps.PurgeTrash`. The Undo stack
+      is only in memory, so after a restart the app has no way to bring those items back or to free their space.
+      Recommended: at the backend's start, delete only batches older than a set number of days (say 30), so neither a crash
+      nor a failed Undo costs files at once. Also needed: a place in the app that shows what is in the trash and restores
+      it after a restart. Purge nothing before the owner has answered: the first purge deletes everything ever deleted.
 - [ ] Unsubscribe and "Delete and unsubscribe" leave the page's playlist bar as it was (`deleteFromSource`,
       `unsubscribeWorkshop` never read it again, and the backend announces no `playlist-changed` for a trash): the bar keeps an
       empty tile for an item the backend took off the playlist, and the bar's next save puts its path back.

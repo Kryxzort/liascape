@@ -67,7 +67,7 @@ public static class DownloadHelper
         return Item(d, r.SourceId, media, still, moving);
     }
 
-    // The library's own copy of a Workshop folder, made in the library's trash (purged at start and close) and moved in whole:
+    // The library's own copy of a Workshop folder, made in the library's trash and moved in whole:
     // a copy cut short never stands as the item, which every later download of it would keep
     private static void CopyIn(string folder, string item)
     {

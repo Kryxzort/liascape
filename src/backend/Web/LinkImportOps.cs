@@ -115,7 +115,7 @@ public static class LinkImportOps
         }
     }
 
-    // A file straight from a server → imported/<name>: fetched into the library's trash (purged at start and close), its first
+    // A file straight from a server → imported/<name>: fetched into the library's trash, its first
     // bytes checked against the kind its answer named, then moved in by ImportService with the address as its source.
     private static async Task<IResult> DirectAsync(string url, LinkImport.Kind kind, CancellationToken ct)
     {
