@@ -2499,7 +2499,28 @@ public static class LiascapePlayerSelfTest
                 LiascapePlayerMedia.Drain().Wait(5000);
                 if (f2.Sets("prog:main.items").Count > 0)
                     fails.Add($"playlist key refused: the items were sent anyway ({string.Join(" | ", f2.Sets("prog:main.items"))}) — under the old playlist's key");
+                // …and the reapply sends both, the key first: C's items never go under A's key
+                f2.Refuse.Clear(); f2.Clear();
+                LiascapePlayerProgram.Reapply();
+                LiascapePlayerMedia.Drain().Wait(5000);
+                var sent = f2.Log().Where(x => x.Cmd == "set" && x.Path is "prog:main.key" or "prog:main.items").ToList();
+                if (sent.Count < 2 || sent[0].Path != "prog:main.key" || sent[0].Value != "name:C" || !sent[1].Value.Contains("c.mp4"))
+                    fails.Add($"playlist key refused, then a reapply: sent {string.Join(" | ", sent.Select(x => $"{x.Path} = {x.Value}"))} (want C's key, then C's items)");
                 Done(f2);
+            }
+            // the same, and the player lost the rotation meanwhile: made again as C, not as A with C's items
+            if (Loaded("refused-lost") is { } f7)
+            {
+                f7.Refuse.Add("set:prog:main.key");
+                LiascapePlayerProgram.SetItems([c], "name:C");
+                LiascapePlayerMedia.Drain().Wait(5000);
+                f7.Refuse.Clear(); f7.Lose(); f7.Clear();
+                LiascapePlayerProgram.Reapply();
+                LiascapePlayerMedia.Drain().Wait(5000);
+                var create = f7.Log().FirstOrDefault(x => x.Cmd == "create").Value ?? "";
+                if (!create.Contains("name:C") || !create.Contains("c.mp4"))
+                    fails.Add($"playlist key refused, then the rotation lost: made again with {create} (want C's key and items)");
+                Done(f7);
             }
             // a queued items push and a Play's existence check wait QuickMs for a late player, never 2 s
             if (Loaded("late-set") is { } f3)

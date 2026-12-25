@@ -655,8 +655,8 @@ public sealed class PlayerProgram
     private void ReapplyNow()
     {
         var client = C;
-        Spec? model; string? path; List<string>? paths; int epoch;
-        lock (_lock) { model = _model; path = _path; paths = _paths; epoch = _epoch; }
+        Spec? model; string? path, wantKey; List<string>? paths; int epoch;
+        lock (_lock) { model = _model; path = _path; paths = _paths; wantKey = _wantKey; epoch = _epoch; }
         if (model == null || !client.SocketExists) return;
         AfterReapplyRead?.Invoke(this);
         // an End (or a new Play) meanwhile: this pass is over, an ended rotation never comes back. A live edit meanwhile (the
@@ -666,12 +666,14 @@ public sealed class PlayerProgram
             var read = model;
             var s = SettingsService.Load();
             var defaults = LiascapePlayerMedia.DesiredGlobal(s, Target);
-            model = read with { Defaults = defaults, Items = BuildItems(paths ?? read.Items.Select(i => i.Path).ToList(), s, defaults, Target) };
+            // the key a refused push left waiting goes with its items, never the old playlist's with the new one's items
+            // Guard: player-selftest ProgramCommandAssertions
+            model = read with { Key = wantKey ?? read.Key, Defaults = defaults, Items = BuildItems(paths ?? read.Items.Select(i => i.Path).ToList(), s, defaults, Target) };
             lock (_lock)
             {
                 if (_epoch != epoch || _model == null) return;
-                if (ReferenceEquals(_model, read)) { _model = model; break; }
-                model = _model; path = _path; paths = _paths;
+                if (ReferenceEquals(_model, read) && _wantKey == wantKey && ReferenceEquals(_paths, paths)) { _model = model; break; }
+                model = _model; path = _path; paths = _paths; wantKey = _wantKey;
             }
         }
         var has = Exists(client, LiascapePlayerClient.QuickMs);
@@ -681,19 +683,25 @@ public sealed class PlayerProgram
             int at = path != null ? model.Items.FindIndex(i => SamePath(i.Path, path)) : -1;
             LiascapePlayerClient.Log($"program: liascape-player has no rotation any more (restarted without its snapshot) — loading it again"
                 + (at >= 0 ? $" at {Path.GetFileName(path)}" : " from the start"));
-            LoadNow(model, at >= 0 ? "index" : "start", Math.Max(0, at), unpause: false, out _);
+            if (LoadNow(model, at >= 0 ? "index" : "start", Math.Max(0, at), unpause: false, out _) == null) KeyTaken(model.Key);
             return;
         }
         int sent = 0;
         foreach (var (prop, value) in Props(model))
         {
             var want = J(value);
-            if (Get(client, prop) is { } have && LiascapePlayerMedia.JsonSame(have, want)) continue;
-            if (SetProp(client, prop, value)) sent++;
+            if (Get(client, prop) is { } have && LiascapePlayerMedia.JsonSame(have, want)) { if (prop == "key") KeyTaken(model.Key); continue; }
+            if (SetProp(client, prop, value)) { sent++; if (prop == "key") KeyTaken(model.Key); }
             else if (prop == "key") { LiascapePlayerClient.Log("program: the reapply's key wasn't taken — its other props wait for the next one"); return; }
         }
         lock (_lock) { _sentItems = J(ItemsJson(model.Items)); _sentDefaults = J(model.Defaults); }
         if (sent > 0) LiascapePlayerClient.Log($"program: re-applied {sent} rotation setting(s) (R81)");
+    }
+
+    // the player has this key: no push waits for it any more
+    private void KeyTaken(string key)
+    {
+        lock (_lock) { _key = key; if (_wantKey == key) _wantKey = null; }
     }
 
     private bool SamePath(string a, string b)
