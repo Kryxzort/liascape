@@ -22,12 +22,16 @@ namespace Liascape.Web;
 // password shows up NOWHERE (events, console) — with a scripted sign-in in place of SteamKit2 (never a real Steam account),
 // plus unsubscribes by the fallback order without a usable sign-in (one in its Undo window stays queued through a sign-out;
 // at the drain the items' pages → the Steam to-do, one page at a time, Next / Open again / Skip / Stop; Undo's re-subscribe
-// the same) with a stub `xdg-open` that only records the URL. Needs a private HOME under /tmp (it writes settings.json, workshop_unsub.json and fake Steam folders there).
+// the same) with a stub `xdg-open` that only records the URL. Needs a private HOME under /tmp or /dev/shm (it writes settings.json, workshop_unsub.json and fake Steam folders there).
 public static class SteamSelfTest
 {
     private const string Password = "pw-SELFTEST-c0rrect-h0rse";
     private static readonly ConcurrentQueue<(string Type, string Json)> Events = new();
     private static readonly List<string> Fails = [];
+
+    // where the suites put their private homes: RAM, or /tmp when it is short (scripts/test-tmp.sh)
+    private static bool InScratch(string path) =>
+        path.StartsWith("/tmp/", StringComparison.Ordinal) || path.StartsWith("/dev/shm/", StringComparison.Ordinal);
 
     public static int Run()
     {
@@ -35,18 +39,17 @@ public static class SteamSelfTest
         string? xdg = Environment.GetEnvironmentVariable("XDG_CONFIG_HOME");
         // the cache too: a check trips SteamGate's cooldown, which lives there (steam-cooldown.json)
         string? xdgCache = Environment.GetEnvironmentVariable("XDG_CACHE_HOME");
-        if (!home.StartsWith("/tmp/", StringComparison.Ordinal) || (xdg != null && !xdg.StartsWith("/tmp/", StringComparison.Ordinal))
-            || (xdgCache != null && !xdgCache.StartsWith("/tmp/", StringComparison.Ordinal)))
+        if (!InScratch(home) || (xdg != null && !InScratch(xdg)) || (xdgCache != null && !InScratch(xdgCache)))
         {
-            Console.Error.WriteLine("steam-selftest: refusing — HOME (and XDG_CONFIG_HOME, XDG_CACHE_HOME) must be a private dir under /tmp");
+            Console.Error.WriteLine("steam-selftest: refusing — HOME (and XDG_CONFIG_HOME, XDG_CACHE_HOME) must be a private dir under /tmp or /dev/shm");
             return 2;
         }
         // the secret store may talk to a Secret Service: only ever a private one (dbus-run-session's bus under /tmp), never the user's
         string? bus = Environment.GetEnvironmentVariable("DBUS_SESSION_BUS_ADDRESS");
         string run = Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR") ?? "";
-        if ((bus != null && !bus.Contains("/tmp/")) || (bus == null && !run.StartsWith("/tmp/", StringComparison.Ordinal)))
+        if ((bus != null && !bus.Contains("/tmp/") && !bus.Contains("/dev/shm/")) || (bus == null && !InScratch(run)))
         {
-            Console.Error.WriteLine("steam-selftest: refusing — DBUS_SESSION_BUS_ADDRESS (or XDG_RUNTIME_DIR) must be a private one under /tmp");
+            Console.Error.WriteLine("steam-selftest: refusing — DBUS_SESSION_BUS_ADDRESS (or XDG_RUNTIME_DIR) must be a private one under /tmp or /dev/shm");
             return 2;
         }
         var realOut = Console.Out;
