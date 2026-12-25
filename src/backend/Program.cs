@@ -74,7 +74,7 @@ sealed class Program
                 Environment.Exit(Liascape.Player.LiascapePlayerSelfTest.Run());
                 return;
             // hidden: the Steam password sign-in's plumbing (scripted sign-in, no real account) + unsubscribes and the sign-in
-            // (a stub xdg-open records any page); needs a private HOME under /tmp or /dev/shm
+            // (a stub xdg-open records any page); needs a private HOME and XDG folders under /tmp or /dev/shm
             case "steam-selftest":
                 Environment.Exit(Liascape.Web.SteamSelfTest.Run());
                 return;

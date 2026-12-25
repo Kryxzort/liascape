@@ -9,7 +9,8 @@
 #     in its Undo window stays queued through a sign-out or Steam turning the sign-in down, and without a usable sign-in the
 #     drain sends each item's page through the Steam to-do (Web/SteamTodo.cs: one page at a time — never the subscriptions
 #     list —, pending until Next → blocked, Open again, Skip / Stop → kept subscribed, an item Steam doesn't have → no page,
-#     a second drain leaves the to-do's ids alone, WS steam-todo); Undo's re-subscribe the same.
+#     a second drain leaves the to-do's ids alone, WS steam-todo); Undo's re-subscribe the same. First: it refuses to run
+#     (exit 2, nothing written) while XDG_DATA_HOME or XDG_STATE_HOME points outside /tmp and /dev/shm.
 #  2. A private backend whose PATH puts a stub `xdg-open` first (it only records the URL — the real Steam client is never
 #     started), no Steam client, and whose Workshop folder is a temp dir: POST /download of a Workshop item (no network: the
 #     result carries `trailerKnown`) under "Subscribe with Steam login" with no sign-in, then with a sign-in Steam turned
@@ -139,6 +140,16 @@ privhome() {   # $1 = dir: a fresh private HOME + XDG dirs
 }
 
 echo "== 1. steam-selftest (scripted sign-in, stub xdg-open)"
+# it refuses to run with a folder of the user's in reach. The folder stood in for one is under /proc, where nothing can be
+# made even if it did run; a run that started would leave its files in the empty private home
+for v in XDG_DATA_HOME XDG_STATE_HOME; do
+  privhome "$T/h0-$v"; out=/proc/liascape-not-scratch
+  (cd /tmp && export "$v=$out" && timeout 120 "$DOTNET" "$DLL" steam-selftest) > "$T/refuse-$v.log" 2>&1; rc=$?
+  left=$(find "$T/h0-$v" -type f | wc -l)
+  [ $rc = 2 ] && grep "refusing" "$T/refuse-$v.log" | grep -q "$v" && [ "$left" = 0 ] && [ ! -e $out ] \
+    && ok "steam-selftest refuses $v outside /tmp and /dev/shm: exit 2, named, nothing written" \
+    || { bad "steam-selftest with $v=$out: rc $rc (want 2), $left file(s) written in its home (want 0)"; tail -2 "$T/refuse-$v.log"; }
+done
 privhome "$T/h1"
 (cd /tmp && timeout 120 "$DOTNET" "$DLL" steam-selftest) > "$T/selftest.log" 2>&1; rc=$?
 grep -E "^(ok|FAIL)" "$T/selftest.log" | sed 's/^/      /'
