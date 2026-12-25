@@ -1,7 +1,7 @@
 From 519e28e1c4baa0b17d03ec7f93b30ed7e9957057 Mon Sep 17 00:00:00 2001
 From: Kryxzort <101042137+Kryxzort@users.noreply.github.com>
 Date: Sun, 20 Dec 2026 06:39:22 +0530
-Subject: [PATCH 155/174] render: camerafade holds its fade while a camera
+Subject: [PATCH 155/176] render: camerafade holds its fade while a camera
  object is active
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8

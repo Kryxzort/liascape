@@ -1,7 +1,7 @@
 From a57502c0ebd547b64a812aea147cf0df2ea96ac5 Mon Sep 17 00:00:00 2001
 From: Kryxzort <101042137+Kryxzort@users.noreply.github.com>
 Date: Thu, 24 Dec 2026 14:09:08 +0530
-Subject: [PATCH 165/174] render: a compiled-out sampler's absent render target
+Subject: [PATCH 165/176] render: a compiled-out sampler's absent render target
  is no missing asset
 
 The shader metadata is read whatever the #if, so a pass looked up every sampler's default, compiled

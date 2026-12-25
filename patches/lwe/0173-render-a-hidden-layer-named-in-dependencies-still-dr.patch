@@ -1,7 +1,7 @@
 From f831c82a741d77ef83167f4cfbe153db4ae7124f Mon Sep 17 00:00:00 2001
 From: Kryxzort <101042137+Kryxzort@users.noreply.github.com>
 Date: Fri, 25 Dec 2026 01:30:05 +0530
-Subject: [PATCH 173/174] render: a hidden layer named in `dependencies` still
+Subject: [PATCH 173/176] render: a hidden layer named in `dependencies` still
  draws its composite
 
 A layer that exists only as another's mask or source is usually hidden, and WE draws its composite all the

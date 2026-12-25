@@ -1,7 +1,7 @@
 From adf80f56aaafec8c62c21682cb8844c00f09439a Mon Sep 17 00:00:00 2001
 From: Kryxzort <101042137+Kryxzort@users.noreply.github.com>
 Date: Fri, 25 Dec 2026 01:30:05 +0530
-Subject: [PATCH 174/174] render: `dependencies` that lead back to a layer
+Subject: [PATCH 174/176] render: `dependencies` that lead back to a layer
  build it once
 
 createObject built a layer's `dependencies` and its parent before the layer itself, and addObjectToRenderOrder

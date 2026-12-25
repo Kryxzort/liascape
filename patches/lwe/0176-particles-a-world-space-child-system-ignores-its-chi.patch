@@ -1,0 +1,47 @@
+From 09d27e933774e0586178b67d09d7b9cc61dfcdd2 Mon Sep 17 00:00:00 2001
+From: Kryxzort <101042137+Kryxzort@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 01:29:30 +0530
+Subject: [PATCH 176/176] particles: a world-space child system ignores its
+ child entry's scale
+
+A child system's particles took the scale of its child entry, positions and sizes alike, whatever its flags. WE 2.8.797
+gives it to a local child only: with still sprites 30 px beside their system, a local child at scale 4 sits at 119-121
+and is 4 times as wide, a world-space one (system flags bit 0) stays at 28-30 at its own size. 2511663284's firefly
+trail is world-space at scale "20 20 1" with sizes 20-50: 400-1000 px glows that brightened the whole frame. Its
+distance to WE goes from 0.095 / 0.096 / 0.117 to 0.059 / 0.054 / 0.059 (WE's own runs: 0.055-0.083).
+
+Left: WE ignores the child's angles and the object's scale on a world-space system too.
+
+Test: liascape host_api_test particle_child_scale_as_we (two children at scale 3: local 12 px around x 28, world-space
+4 px around x 20). Red without it: 12 px around x 28 for both.
+
+Origin: ours
+Why: liascape docs/TODO.md (scene compatibility: 2511663284's fireflies)
+Status: candidate-for-upstream
+Co-Authored-By: Claude Opus 5.6, effort high <noreply@anthropic.com>
+---
+ src/core/WallpaperEngine/Render/Objects/CParticle.cpp | 9 +++++++--
+ 1 file changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/src/core/WallpaperEngine/Render/Objects/CParticle.cpp b/src/core/WallpaperEngine/Render/Objects/CParticle.cpp
+index eb61805..32464c3 100644
+--- a/src/core/WallpaperEngine/Render/Objects/CParticle.cpp
++++ b/src/core/WallpaperEngine/Render/Objects/CParticle.cpp
+@@ -122,10 +122,15 @@ CParticle::CParticle (
+     linear = glm::rotate (linear, -angles.z, glm::vec3 (0, 0, 1));
+     linear = glm::rotate (linear, angles.y, glm::vec3 (0, 1, 0));
+     linear = glm::rotate (linear, -angles.x, glm::vec3 (1, 0, 0));
+-    linear = glm::scale (linear, child.scale);
++    // a world-space child (system flags bit 0) keeps out of the scale, positions and sizes alike: its particles live in
++    // the scene (WE 2.8.797 captures of children at scale 4: a local one's offset and size are 4 times those at scale
++    // 1, a world-space one's the same; 2511663284's firefly trail, scale 20, drew 400-1000 px glows)
++    if ((particle.flags & 1) == 0) {
++	linear = glm::scale (linear, child.scale);
++	m_childSizeScale = (std::abs (child.scale.x) + std::abs (child.scale.y)) * 0.5f;
++    }
+     m_childLinear = glm::mat3 (linear);
+     m_childLinearInverse = glm::inverse (m_childLinear);
+-    m_childSizeScale = (std::abs (child.scale.x) + std::abs (child.scale.y)) * 0.5f;
+ }
+ 
+ CParticle::~CParticle () {

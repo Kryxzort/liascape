@@ -1,7 +1,7 @@
 From 5c2eb7473c6e889ed5bc00ac7dbd3ad64dca619d Mon Sep 17 00:00:00 2001
 From: Kryxzort <101042137+Kryxzort@users.noreply.github.com>
 Date: Thu, 24 Dec 2026 19:22:23 +0530
-Subject: [PATCH 172/174] render: a compose layer named in `dependencies` draws
+Subject: [PATCH 172/176] render: a compose layer named in `dependencies` draws
  through its composite too
 
 WE's scene load sets image flags 0x1010 on every object some layer names in its `dependencies`

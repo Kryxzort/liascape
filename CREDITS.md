@@ -206,3 +206,5 @@ https://github.com/gl-transitions/gl-transitions — MIT (`transitions/LICENSE.g
 | lwe | `0172-render-a-compose-layer-named-in-dependencies-draws-t.patch` | render: a compose layer named in `dependencies` draws through its composite too | ours | Kryxzort <101042137+Kryxzort@users.noreply.github.com> |
 | lwe | `0173-render-a-hidden-layer-named-in-dependencies-still-dr.patch` | render: a hidden layer named in `dependencies` still draws its composite | ours | Kryxzort <101042137+Kryxzort@users.noreply.github.com> |
 | lwe | `0174-render-dependencies-that-lead-back-to-a-layer-build-.patch` | render: `dependencies` that lead back to a layer build it once | ours | Kryxzort <101042137+Kryxzort@users.noreply.github.com> |
+| lwe | `0175-shaders-a-zero-width-smoothstep-is-a-step-as-FXC-com.patch` | shaders: a zero-width smoothstep is a step, as FXC compiles it | ours | Kryxzort <101042137+Kryxzort@users.noreply.github.com> |
+| lwe | `0176-particles-a-world-space-child-system-ignores-its-chi.patch` | particles: a world-space child system ignores its child entry's scale | ours | Kryxzort <101042137+Kryxzort@users.noreply.github.com> |
