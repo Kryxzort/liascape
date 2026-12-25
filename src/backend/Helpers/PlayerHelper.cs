@@ -84,7 +84,7 @@ public static class PlayerHelper
     public static Task<string?>? ApplyOnScreen(string screenId, string videoPath, bool keepPause = false)
     {
         CheckApplicable(videoPath);
-        if (ScreenRules.SceneRefusal(screenId, IsScenePath(videoPath), ScreensService.Load(), LiascapePlayerScreens.Connected.Values.ToList()) is string no)
+        if (ScreenRules.SceneRefusal(screenId, IsScenePath(videoPath), ScreensService.Load(), LiascapePlayerScreens.ConnectedIds) is string no)
             throw new InvalidOperationException(no);
         Task<string?>? switched;
         lock (_lock)
@@ -436,7 +436,7 @@ public static class PlayerHelper
     // § "screens: per-screen settings live"
     internal static bool ScenesPlayableOn(string target, AppSettings settings) =>
         PlayerStatus.ScenesPlayable(settings)
-        && ScreenRules.SceneRefusal(target, true, ScreensService.Load(), LiascapePlayerScreens.Connected.Values.ToList()) == null;
+        && ScreenRules.SceneRefusal(target, true, ScreensService.Load(), LiascapePlayerScreens.ConnectedIds) == null;
 
     // the player owns the pause: one essential toggle that reads `player.paused` and sets the opposite
     public static void TogglePause()

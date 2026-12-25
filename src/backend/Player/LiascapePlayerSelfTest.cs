@@ -126,15 +126,23 @@ public static class LiascapePlayerSelfTest
         if (ScreenRules.ScreenGainDb(both, null, "first", "VIRTUAL-1") != 0) fails.Add("sound: First screen — a source on the first screen is heard");
         if (ScreenRules.ScreenGainDb(["VIRTUAL-1"], new ScreenSetup { Muted = true }, "all", "VIRTUAL-1") != -96) fails.Add("sound: a muted screen is silent");
         if (ScreenRules.FirstConnector(screens, both) != "VIRTUAL-1") fails.Add("sound: the first screen in use");
-        // scenes on All
+        // scenes on All: the screens by id, on whatever connector they are
+        string[] ids = ["s1", "s2"];
         left.AllowScenes = false;
-        if (ScreenRules.ScenesBlockedOnAll(screens, both) != "Left doesn't allow scenes") fails.Add("scenes: a follower with scenes off blocks All's");
-        if (ScreenRules.ScenesBlockedOnAll(screens, ["VIRTUAL-2"]) != null) fails.Add("scenes: a follower not connected blocks nothing");
-        left.Follow = false;
-        if (ScreenRules.ScenesBlockedOnAll(screens, both) != null) fails.Add("scenes: the same screen of its own leaves All's scenes");
+        if (ScreenRules.ScenesBlockedOnAll(screens, ids) != "Left doesn't allow scenes") fails.Add("scenes: a follower with scenes off blocks All's");
+        if (ScreenRules.ScenesBlockedOnAll(screens, ["s2"]) != null) fails.Add("scenes: a follower not connected blocks nothing");
+        var other = new ScreenSetup { Id = "s3", Name = "Other", Connector = "VIRTUAL-1", X = 50 };
+        if (ScreenRules.ScenesBlockedOnAll([left, other, right], ["s3", "s2"]) != null)
+            fails.Add("scenes: a screen not connected blocks All's scenes, another monitor being on the connector it was on");
+        left.Use = false; other.Use = false;
+        if (ScreenRules.ScenesBlockedOnAll([left, other], ["s1", "s3"]) != "Left doesn't allow scenes")
+            fails.Add("scenes: with no screen in use connected, the first one shows the wallpaper and its rule holds");
+        if (ScreenRules.ScenesBlockedOnAll([left, right], ids) != null) fails.Add("scenes: a screen out of use blocks nothing while another is in use");
+        left.Use = true; left.Follow = false;
+        if (ScreenRules.ScenesBlockedOnAll(screens, ids) != null) fails.Add("scenes: the same screen of its own leaves All's scenes");
         var f = new ScreensFile { Screens = screens };
-        if (ScreenRules.SceneRefusal("s1", true, f, both) != "Left doesn't allow scenes") fails.Add("scenes: a scene on a screen with scenes off is refused");
-        if (ScreenRules.SceneRefusal("s1", false, f, both) != null) fails.Add("scenes: a video on a screen with scenes off plays");
+        if (ScreenRules.SceneRefusal("s1", true, f, ids) != "Left doesn't allow scenes") fails.Add("scenes: a scene on a screen with scenes off is refused");
+        if (ScreenRules.SceneRefusal("s1", false, f, ids) != null) fails.Add("scenes: a video on a screen with scenes off plays");
     }
 
     private static void ScreenTargetAssertions(List<string> fails)

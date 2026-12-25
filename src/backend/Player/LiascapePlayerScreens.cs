@@ -114,7 +114,7 @@ public static class LiascapePlayerScreens
         }
         catch (Exception e) { LiascapePlayerClient.Log($"screens: {ScreensService.FilePath} unreadable ({e.Message}) — groups left as they are"); return; }
 
-        var used = UsedNow(f, connectorOf);
+        var used = ScreenRules.InUse(ScreenIdentity.InOrder(f.Screens), connectorOf.Keys.ToList());
         var groupOf = new Dictionary<string, string>(StringComparer.Ordinal);
         var want = new Dictionary<string, (string Group, bool Enabled)>(StringComparer.Ordinal);
         foreach (var s in f.Screens)
@@ -151,17 +151,6 @@ public static class LiascapePlayerScreens
         Announce();
     }
 
-    // The screens in use: the connected ones the user hasn't marked "Don't use this screen"; when that leaves none
-    // (the screens in use are unplugged), the first connected one in the carousel's order shows the wallpaper until one is
-    // back — the saved choice stays.
-    private static HashSet<string> UsedNow(ScreensFile f, IReadOnlyDictionary<string, string> connectorOf)
-    {
-        var connected = ScreenIdentity.InOrder(f.Screens.Where(s => connectorOf.ContainsKey(s.Id)));
-        var used = connected.Where(s => s.Use).Select(s => s.Id).ToHashSet(StringComparer.Ordinal);
-        if (used.Count == 0 && connected.Count > 0) used.Add(connected[0].Id);
-        return used;
-    }
-
     // logged either way: a sync after a reconnect that sets nothing is how a test sees the groups survived
     private static void Set(LiascapePlayerClient client, string path, object value)
     {
@@ -181,6 +170,7 @@ public static class LiascapePlayerScreens
 
     // the connected screens' ids → their connectors, from the last sync
     public static IReadOnlyDictionary<string, string> Connected => _seen.ConnectorOf;
+    public static IReadOnlyCollection<string> ConnectedIds => _seen.ConnectorOf.Keys.ToList();
 
     // the player alias of a target's outputs: every output in use of its group
     public static string Alias(string target) => "outs:" + (string.IsNullOrEmpty(target) ? "all" : target);
@@ -221,7 +211,7 @@ public static class LiascapePlayerScreens
                 s.X, s.Y, s.Width, s.Height, s.Fit, s.FpsCap, s.Volume, s.Muted, s.Speed, s.AllowScenes, playing);
         }).ToList();
         return new ScreensView(list, f.Keybinds, f.Sound, f.Picked, allPlaying,
-            ScreenRules.ScenesBlockedOnAll(ScreenIdentity.InOrder(f.Screens), seen.ConnectorOf.Values.ToList()));
+            ScreenRules.ScenesBlockedOnAll(ScreenIdentity.InOrder(f.Screens), seen.ConnectorOf.Keys.ToList()));
     }
 
     // WS `screens-changed` with the whole view, when it differs from the one last sent

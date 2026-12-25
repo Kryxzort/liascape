@@ -142,12 +142,12 @@ public static class ScreenOps
     // Why a Play / apply of `path` on `target` can't for the scenes rule: on All, as the screens are once all follow
     public static string? PlayRefusal(string target, string path) =>
         target == "all"
-            ? ScreenRules.SceneRefusal("all", PlayerHelper.IsScenePath(path), AfterRejoin(ScreensService.Load()), LiascapePlayerScreens.Connected.Values.ToList())
+            ? ScreenRules.SceneRefusal("all", PlayerHelper.IsScenePath(path), AfterRejoin(ScreensService.Load()), LiascapePlayerScreens.ConnectedIds)
             : SceneRefusal(target, path);
 
     // Why `path` can't play on `target` ("all" or a screen's id) for its scenes rule, else null.
     public static string? SceneRefusal(string target, string path) =>
-        ScreenRules.SceneRefusal(target, PlayerHelper.IsScenePath(path), ScreensService.Load(), LiascapePlayerScreens.Connected.Values.ToList());
+        ScreenRules.SceneRefusal(target, PlayerHelper.IsScenePath(path), ScreensService.Load(), LiascapePlayerScreens.ConnectedIds);
 
     // `POST /apply {path, screen}`: the most recent action wins. "all" → every screen follows All again (their own
     // wallpapers end) and All plays `path`; a screen's id → that screen gets `path` as its own, the others stay as they
