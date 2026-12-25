@@ -104,6 +104,7 @@ public static class ScreenOps
         if (follow == true) Follow(id);
         // the reply means it is on the player (a player that doesn't answer gets it at the next sync)
         LiascapePlayerScreens.Sync().Wait(TimeSpan.FromSeconds(3));
+        if (follow == true) LiascapePlayerMedia.ShowAllAgain().Wait(TimeSpan.FromSeconds(3));
         // the screen level is one more input of the resolver: one pass over every source, and every program's next B
         // (its defaults, its items' scene skips)
         if (fit.Set || fpsCap.Set || volume.Set || speed.Set || muted != null || allowScenes != null) LiascapePlayerMedia.ApplyEffective();

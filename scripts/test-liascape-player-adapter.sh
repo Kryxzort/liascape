@@ -3215,6 +3215,15 @@ ctl headless.remove_output '{"name":"VIRTUAL-2"}' >/dev/null; sleep 0.5
 ctl headless.add_output '{"name":"VIRTUAL-2","width":320,"height":180}' >/dev/null
 waitfor $WAIT own_b && [ "$(on_out VIRTUAL-1)" = "$C" ] && ok "VIRTUAL-2 replugged: its own b again, VIRTUAL-1 keeps c" \
   || bad "VIRTUAL-2 replugged: V2 $(basename "$(on_out VIRTUAL-2)"), V1 $(basename "$(on_out VIRTUAL-1)"), group $(oget out:VIRTUAL-2.group)"
+# the one screen left, on its own, goes back on All: nothing else shows All's wallpaper to join, so it is put there
+ctl headless.remove_output '{"name":"VIRTUAL-1"}' >/dev/null
+waitfor 3000 eval '[ "$(scr | jq "[.screens[] | select(.connected)] | length")" = 1 ]' || bad "precondition: VIRTUAL-1 unplugged"
+post /screens/"$S2" '{"follow":true}' >/dev/null
+waitfor $WAIT eval '[ "$(on_out VIRTUAL-2)" = "$C" ] && settled' && ok "VIRTUAL-2 alone and back on All → All's c" \
+  || bad "VIRTUAL-2 alone, back on All: shows $(basename "$(on_out VIRTUAL-2)") (want $(basename "$C")), group $(oget out:VIRTUAL-2.group)"
+ctl headless.add_output '{"name":"VIRTUAL-1","width":640,"height":360}' >/dev/null
+waitfor $WAIT eval '[ "$(on_out VIRTUAL-1)" = "$C" ]' || bad "after: VIRTUAL-1 plugged back → $(basename "$(on_out VIRTUAL-1)")"
+post /apply "{\"path\":\"$Bc\",\"screen\":\"$S2\"}" >/dev/null; waitfor $WAIT own_b || bad "after: b on $S2 again"
 # restore: All's last session and the own screen's both come back
 post /stop '{}' >/dev/null; waitfor $WAIT nothing_shown || bad "/stop left $(cur path)"
 backend_down; player_quit; restore_cli

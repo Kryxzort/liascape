@@ -837,6 +837,12 @@ public static class LiascapePlayerMedia
         foreach (var id in own) ReconcileOwn(client, id, IntentOf(id), sessions.TryGetValue(id, out var sp) ? sp : null, "regrouped");
     }
 
+    // After a screen went back on All (`/screens/{id} {follow: true}`) with no screen of its own left, which ReconcileScreens
+    // leaves alone: when nothing else followed All (the others own or unplugged), no output shows All's wallpaper to join.
+    // Not part of the sync: an apply on All regroups too, and plays its own next. Guard: adapter IT § "screens: apply on a
+    // screen" ("alone and back on All"), probe-screens screens:car:singleOwn
+    internal static Task ShowAllAgain() => QueueSet("screens:all", () => { if (LiascapePlayerScreens.OwnTargets().Count == 0) ReconcileAll(C, "regrouped"); });
+
     private static void ReconcileAll(LiascapePlayerClient client, string why)
     {
         var intent = _intent;

@@ -112,7 +112,8 @@ pending sync at a time (`screens:sync`).
 
 A switch names a target: `"all"` goes to `out:*` while no screen is own, else to `outs:all`; a screen's id to
 `outs:<id>`. Each target has its own intent (`_intent`, `_ownIntent`), put back by `ReconcileShown` and, after a sync
-that moved an output, by `ReconcileScreens` (an output alone in its group keeps its old picture). A switch's target
+that moved an output, by `ReconcileScreens` (an output alone in its group keeps its old picture); a screen
+put back on All with nothing else following it, by `ShowAllAgain`. A switch's target
 is read back from its `transition.scheduled` outputs (`TargetOf`); its start announces `wallpaper-changed {path, screen}`.
 
 ## Scenes
