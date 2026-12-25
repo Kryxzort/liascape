@@ -3159,9 +3159,11 @@ c2=$(code_of "/screens/$S2" '{"use":false}'); c1=$(code_of "/screens/$S1" '{"use
   || bad "use:false on V2 → $c2, on V1 → $c1 $(cat "$T/code.json"), out:VIRTUAL-1.enabled $(oget out:VIRTUAL-1.enabled)"
 # hotplug × "Don't use this screen": the one screen in use unplugged — another comes into use until it is back
 ctl headless.remove_output '{"name":"VIRTUAL-1"}' >/dev/null
-one_used() { [ "$(oget out:VIRTUAL-2.enabled)$(oget out:VIRTUAL-4.enabled)" != falsefalse ]; }
-waitfor 3000 one_used && ok "the last screen in use unplugged → another one shows the wallpaper meanwhile (V2 $(oget out:VIRTUAL-2.enabled), V4 $(oget out:VIRTUAL-4.enabled))" \
-  || bad "V1 unplugged with V2 and TV not used: V2 enabled $(oget out:VIRTUAL-2.enabled), V4 $(oget out:VIRTUAL-4.enabled)"
+stand_in() { local c; for c in VIRTUAL-2 VIRTUAL-4; do [ "$(oget "out:$c.enabled")" = true ] && printf '%s ' "$c"; done; }
+uses_saved() { jq -c --arg a "$S2" --arg b "$TV" '[.Screens[] | select(.Id==$a or .Id==$b) | .Use]' "$SJ"; }
+one_used() { local c; c=$(stand_in); [ "$(wc -w <<<"$c")" = 1 ] && [ "$(oget "cur:${c% }.path")" = "$A" ] && [ "$(uses_saved)" = '[false,false]' ]; }
+waitfor 3000 one_used && ok "the last screen in use unplugged → another one ($(stand_in)) shows the wallpaper meanwhile, still saved as not used" \
+  || bad "V1 unplugged with V2 and TV not used: in use $(stand_in), V2 shows $(oget cur:VIRTUAL-2.path), V4 $(oget cur:VIRTUAL-4.path), saved $(uses_saved)"
 ctl headless.add_output '{"name":"VIRTUAL-1","width":640,"height":360}' >/dev/null
 v1_back() { [ "$(oget out:VIRTUAL-1.enabled)" = true ] && [ "$(oget out:VIRTUAL-2.enabled)" = false ] && [ "$(oget out:VIRTUAL-4.enabled)" = false ] && [ -n "$(oget lay:VIRTUAL-1:main.content)" ]; }
 waitfor 3000 v1_back && [ "$(sid_on VIRTUAL-1)" = "$S1" ] && ok "…plugged back: VIRTUAL-1 is its screen again and the only one in use, showing the wallpaper" \
@@ -3334,6 +3336,7 @@ waitfor 5000 follows2 && ok "trash of the shown bee, only a scene left on $S2 (s
   || bad "trash with no survivor playable on $S2: follows $(scr_on VIRTUAL-2 | jq -c .follows), group $(oget out:VIRTUAL-2.group), V2 $(basename "$(on_out VIRTUAL-2)")"
 post /library/undo '{}' >/dev/null; post /screens/"$S2" '{"allowScenes":true}' >/dev/null; rm -rf "$SCN2"
 # a Play on All: every screen follows All again, the screen's program ends
+pl_play "[\"$Bc\",\"$C\"]" "$S2"; waitfor $WAIT prog_has "$P2" || bad "precondition: $P2 before the Play on All"
 pl_play "[\"$A\",\"$D\"]" ""
 all_prog() { prog_gone "$P2" && prog_has prog:main && [ "$(oget out:VIRTUAL-2.group)" = all ] && [ "$(src_on VIRTUAL-2)" = "$(src_on VIRTUAL-1)" ]; }
 waitfor $WAIT all_prog && ok "/playlist/play on All → $P2 gone, out:VIRTUAL-2.group all, both outputs show prog:main's item" \
@@ -3341,6 +3344,8 @@ waitfor $WAIT all_prog && ok "/playlist/play on All → $P2 gone, out:VIRTUAL-2.
 # two programs through a compositor crash: both back on their own outputs, no group set again (nothing differed)
 pl_play "[\"$Bc\",\"$C\"]" "$S2"; waitfor $WAIT prog_has "$P2" || bad "precondition: $P2 again"
 [ "$(oget prog:main.outputs)" = outs:all ] || bad "prog:main.outputs $(oget prog:main.outputs)"
+snap_both() { jq -e --arg id "$P2" '[.programs[] | select(.current_path != null) | .id] | contains(["prog:main", $id])' "$SNAP" >/dev/null 2>&1; }
+waitfor 20000 snap_both || bad "precondition: both programs' items in the snapshot ($(jq -c '[.programs[] | {id, current_path}]' "$SNAP"))"
 sleep 1; mark=$(wc -l < "$ALOG"); cp0=$(comp_pid); kill -9 "$cp0"
 back() { [ -n "$(comp_pid)" ] && [ "$(comp_pid)" != "$cp0" ] && prog_has prog:main && prog_has "$P2" && [ "$(oget out:VIRTUAL-2.group)" = "$S2" ]; }
 if waitfor 10000 back; then
