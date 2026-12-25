@@ -2161,7 +2161,8 @@ impl Programs {
     /// countdown going on where they stood (`reason: rejoin`). Nothing when no started program
     /// runs there or a switch of its is on its way. Guards:
     /// `tests/program.rs::a_program_whose_set_empties_holds_and_rejoins`,
-    /// `hotplug_into_a_group_without_a_peer_rejoins_its_program`.
+    /// `hotplug_into_a_group_without_a_peer_rejoins_its_program`,
+    /// `a_rejoin_brings_back_an_item_removed_while_it_plays`.
     pub fn rejoin(
         &mut self,
         outputs: &str,
@@ -2172,13 +2173,8 @@ impl Programs {
             {
                 continue;
             }
-            let Some(path) = p.order.current().map(str::to_string) else {
-                continue;
-            };
-            let Ok(i) = usize::try_from(p.index_of(&path)) else {
-                continue;
-            };
-            let Some(step) = p.order.plan_play(i) else {
+            // what the cursor names, though it may have left the items since (a removed item plays on)
+            let Some(step) = p.order.plan_stay() else {
                 continue;
             };
             let resume = (p.played_ms, Some(p.remaining_ms));

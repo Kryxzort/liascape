@@ -3620,6 +3620,52 @@ fn a_program_whose_set_empties_holds_and_rejoins() {
     assert_eq!(sch.last().unwrap()["outputs"], json!(["out:VIRTUAL-2"]));
 }
 
+/// An item removed from the playlist while it plays comes back on a rejoin like any other: it
+/// plays on until the rotation's next switch, and the session's history stands.
+#[test]
+fn a_rejoin_brings_back_an_item_removed_while_it_plays() {
+    let Some(srv) = Serve::start() else { return };
+    let mut c = srv.client();
+    let (_, b) = two_programs(
+        &mut c,
+        "rr",
+        json!({"mode": "timer", "interval_ms": 60_000}),
+        json!({"mode": "timer", "interval_ms": 60_000}),
+    );
+    step_until(&mut c, 20, 4000, "both play", n_currents(2));
+    c.ok("program.next", json!({"id": "prog:s1"}));
+    step_until(&mut c, 20, 4000, "s1's second item", n_currents(3));
+    c.ok(
+        "set",
+        json!({"path": "prog:s1.items", "value": [{"path": b[0]}]}),
+    );
+    step_for(&mut c, 20, 200);
+    let cur = currents_of(&c, "prog:s1");
+    assert_eq!(
+        cur.last().unwrap()["path"],
+        json!(b[1]),
+        "precondition: the removed item plays on"
+    );
+    group(&mut c, "VIRTUAL-2", "all");
+    step_for(&mut c, 20, 200);
+    assert_eq!(
+        status_of(&mut c, "prog:s1")["phase"],
+        "parked",
+        "precondition: its group is empty"
+    );
+    group(&mut c, "VIRTUAL-2", "s1");
+    step_until(&mut c, 20, 2000, "the rejoin", rejoined("prog:s1"));
+    c.step(20);
+    let last = currents_of(&c, "prog:s1").last().unwrap().clone();
+    assert_eq!(last["path"], json!(b[1]), "{last}");
+    assert_eq!(layer(&mut c, "VIRTUAL-2"), last["source"]);
+    assert_eq!(
+        status_of(&mut c, "prog:s1")["can_prev"],
+        json!(true),
+        "previous still goes to the item before it"
+    );
+}
+
 /// An output leaving a group mid-effect leaves the effect: no frame on either output composes
 /// a hole until the handoff.
 #[test]
