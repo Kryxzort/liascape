@@ -159,7 +159,7 @@ for f in $FILES; do
       runs probe-steam.js 'text:favCount|text:dlLine'; runs probe-hidden.js 'text:hideTile|text:selNote'; runs probe-import.js text:watched ;;
     # the controls' right-click menus (Unsubscribe → keep the files, Download → without subscribing) and the menu itself
     app/ui/src/components/ContextMenu.tsx|app/ui/src/components/menuItems.tsx|app/ui/src/components/subscribeMode.ts|app/ui/src/components/wsSubState.ts)
-      echo "  $f → nothing in the matrix (--probe probe-steam.js — steam:sub:, steam:subMerge:, side:; --probe probe-hidden.js same:)" >&2; runs probe-steam.js 'steam:sub:keepMenu|side:unsub:|side:resub|side:oneOff:menu|steam:subMerge:labels'; runs probe-hidden.js 'same:|unsub:undo' ;;
+      echo "  $f → nothing in the matrix (--probe probe-steam.js — steam:sub:, steam:subMerge:, side:; --probe probe-hidden.js same:)" >&2; runs probe-steam.js 'steam:sub:keepMenu|side:unsub:|side:resub|side:oneOff:menu|steam:subMerge:labels'; runs probe-hidden.js 'same:|unsub:(undo|failed)' ;;
     # the item sidebars' creator / favourite / comments / counts and number pills, the Workshop's list pills and the shared
     # Workshop ID pill
     app/ui/src/components/WorkshopSocial.tsx|app/ui/src/components/WorkshopIdPill.tsx|app/ui/src/components/SourcePills.tsx|app/ui/src/components/sidePills.tsx|app/ui/src/components/sideFormat.ts)

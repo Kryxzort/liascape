@@ -48,6 +48,7 @@ export type Checked = [
   Ok<Reads<Answer<Api["deleteFromSource"]>, B.ServerHostDeleteFromSourceAnswer>>,
   Ok<Reads<Item<Answer<Api["deleteFromSource"]>["failed"]>, B.ServerHostNotRemovedAnswer>>,
   Ok<Reads<Answer<Api["workshopUnsubscribe"]>, B.WorkshopSubOpsUnsubscribeAnswer>>,
+  Ok<Reads<Item<Answer<Api["workshopUnsubscribe"]>["failed"]>, B.ServerHostNotRemovedAnswer>>,
   Ok<Reads<Answer<Api["hide"]>, B.ServerHostHiddenAnswer>>,
   Ok<Reads<UI.HiddenState, B.HiddenItemsState>>,
   Ok<Reads<UI.HiddenEntry, B.HiddenItemsEntry>>,

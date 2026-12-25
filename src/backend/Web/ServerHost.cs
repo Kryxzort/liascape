@@ -810,7 +810,7 @@ public static class ServerHost
             var batch = AppOps.Trash(r.Items, failed: failed);
             return Results.Json(new TrashAnswer(batch, NotRemoved(failed), AppOps.UndoDepth()));
         });
-        app.MapPost("/library/undo", () => { var u = AppOps.Undo(); return Results.Json(new UndoAnswer(u.Ok, u.Count, u.Title, u.Message, u.Kind, AppOps.UndoDepth())); });
+        app.MapPost("/library/undo", () => { var u = AppOps.Undo(); return Results.Json(new UndoAnswer(u.Ok, u.Count, u.Title, u.Message, u.Kind, u.Paths ?? [], AppOps.UndoDepth())); });
         // ---- hidden cards (a card's right-click → Hide; the Hidden filter row's Unhide): Helpers/HiddenItems.cs ----------
         // GET → {library, browse}; POST {scope, hide: [{key, title, source?, card?}], unhide: [key]} → the new state
         // (broadcast as `hidden-changed`) and `undo`, the Undo stack after it. A Hide goes on that stack like a removal;
@@ -1313,18 +1313,20 @@ public static class ServerHost
     // GET /current: what plays, for the UI's mark and the in-app background
     [ApiShape] public sealed record CurrentAnswer(string? Path, string? All, Dictionary<string, string?> Screens, string? SceneId,
         bool Playing, bool Timed, double? Position, bool Keep, bool Paused, string? ScenesBlocked, string? VramHold);
-    // POST /library/undo (AppOps.Undo)
-    [ApiShape] public sealed record UndoAnswer(bool Ok, int Count, string? Title, string? Message, string Kind, UndoDepthAnswer Undo);
+    // POST /library/undo (AppOps.Undo); `Paths`: the library items it brought back (none for a Hide's), so the page shows their
+    // cards from this answer
+    [ApiShape] public sealed record UndoAnswer(bool Ok, int Count, string? Title, string? Message, string Kind, IReadOnlyList<string> Paths, UndoDepthAnswer Undo);
     // POST /playlist/play, /playlist/play-from: the refusal's words, null = it plays
     [ApiShape] public sealed record PlayAnswer(string? Message);
     // GET /library/undo-depth, and `undo` in the answer of everything that changes the stack: how many steps Undo can take back,
     // and the version that says which of two counts is the newer (AppOps._undoVersion)
     [ApiShape] public sealed record UndoDepthAnswer(int Depth, long Version);
-    // POST /library/trash and /workshop/delete-from-source; `Failed`: the items that stayed in the library
+    // POST /library/trash and /workshop/delete-from-source (/workshop/unsubscribe: WorkshopSubOps.UnsubscribeAnswer); `Failed`:
+    // the items that stayed in the library
     [ApiShape] public sealed record TrashAnswer(string Batch, List<NotRemovedAnswer> Failed, UndoDepthAnswer Undo);
     [ApiShape] public sealed record DeleteFromSourceAnswer(string Batch, int UnsubscribeInMs, List<NotRemovedAnswer> Failed, UndoDepthAnswer Undo);
     public sealed record NotRemovedAnswer(string VideoPath, string Title);
-    static List<NotRemovedAnswer> NotRemoved(List<LibraryItem> failed) => failed.Select(i => new NotRemovedAnswer(i.VideoPath, i.Title)).ToList();
+    internal static List<NotRemovedAnswer> NotRemoved(List<LibraryItem> failed) => failed.Select(i => new NotRemovedAnswer(i.VideoPath, i.Title)).ToList();
     // POST /hidden: HiddenItems.State's two lists, and the Undo stack (a Hide is a step on it)
     [ApiShape] public sealed record HiddenAnswer(Dictionary<string, HiddenItems.Entry> Library, Dictionary<string, HiddenItems.Entry> Browse, UndoDepthAnswer Undo);
 

@@ -174,20 +174,29 @@ public static class WorkshopSubOps
     }
 
     /// Unsubscribe from the Browse sidebar. In the library → Delete from source (trash + queue, undoable: `batch`); else the
-    /// queue alone. Then the drain. `Undo`: the Undo stack after it (ServerHost.UndoDepthAnswer).
+    /// queue alone. Then the drain. `Failed`: the library items whose trash failed, as /workshop/delete-from-source answers
+    /// them: they stay in the library and the item stays subscribed (AppOps.DeleteFromSource takes its unsubscribe back out of
+    /// the queue). `Undo`: the Undo stack after it (ServerHost.UndoDepthAnswer). Guard: scripts/test-steam-signin.sh § 2 "the
+    /// Browse sidebar's Unsubscribe of an item whose trash fails"
     public static UnsubscribeAnswer Unsubscribe(string id, string? title)
     {
         var items = LibraryService.LoadAll().Where(i => i.WorkshopId == id).ToList();
         SteamTodo.RememberTitle(id, !string.IsNullOrWhiteSpace(title) ? title : items.FirstOrDefault()?.Title);
-        _subscribedHere.TryRemove(id, out _);
+        bool here = _subscribedHere.TryRemove(id, out _);
         string? batch = null;
-        if (items.Count > 0) batch = AppOps.DeleteFromSource(items);
+        var failed = new List<LibraryItem>();
+        if (items.Count > 0) batch = AppOps.DeleteFromSource(items, failed);
         else { WorkshopUnsubQueue.AddPending([id], hold: SteamOps.UnsubUndoWindow); SteamOps.DrainAfterUndoWindow([id]); }
-        Console.WriteLine($"workshop: {id}: unsubscribe from the Browse sidebar{(items.Count > 0 ? $" — {items.Count} library item(s) moved to the trash (undoable)" : "")}, in {SteamOps.UnsubUndoWindow.TotalSeconds:0} s");
-        return new(items.Count > 0, batch, (int)SteamOps.UnsubUndoWindow.TotalMilliseconds, AppOps.UndoDepth());
+        if (failed.Count > 0)
+        {
+            if (here) _subscribedHere[id] = 1; // still subscribed: State() says so though Steam has made no folder yet
+            Console.WriteLine($"workshop: {id}: unsubscribe from the Browse sidebar — {failed.Count} of {items.Count} library item(s) couldn't be saved to the trash: kept, and still subscribed");
+        }
+        else Console.WriteLine($"workshop: {id}: unsubscribe from the Browse sidebar{(items.Count > 0 ? $" — {items.Count} library item(s) moved to the trash (undoable)" : "")}, in {SteamOps.UnsubUndoWindow.TotalSeconds:0} s");
+        return new(items.Count > 0, batch, (int)SteamOps.UnsubUndoWindow.TotalMilliseconds, ServerHost.NotRemoved(failed), AppOps.UndoDepth());
     }
 
-    [ApiShape] public sealed record UnsubscribeAnswer(bool InLibrary, string? Batch, int UnsubscribeInMs, ServerHost.UndoDepthAnswer Undo);
+    [ApiShape] public sealed record UnsubscribeAnswer(bool InLibrary, string? Batch, int UnsubscribeInMs, List<ServerHost.NotRemovedAnswer> Failed, ServerHost.UndoDepthAnswer Undo);
 
     // one keep at a time: two at once for one id would both copy its folder
     static readonly SemaphoreSlim _keepGate = new(1, 1);

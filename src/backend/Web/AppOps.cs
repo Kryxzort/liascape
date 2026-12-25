@@ -803,7 +803,7 @@ public static class AppOps
     }
 
     // Kind: "trash" (items back in the library) or "hide" (cards shown again)
-    public record UndoResult(bool Ok, int Count, string? Title, string? Message = null, string Kind = "trash");
+    public record UndoResult(bool Ok, int Count, string? Title, string? Message = null, string Kind = "trash", IReadOnlyList<string>? Paths = null);
 
     // A Hide the user made: the keys it newly hides (as the write found the file: another process may have hidden one
     // meanwhile) go on the Undo stack as one step (none new: nothing to undo). → the new state
@@ -860,7 +860,7 @@ public static class AppOps
             _undo.RemoveAt(_undo.Count - 1); _undoVersion++;
         }
         RestoreUndo(batch, w.Unsubscribed);
-        return new(true, batch.Items.Count, batch.Items.Count > 0 ? batch.Items[0].Title : null);
+        return new(true, batch.Items.Count, batch.Items.Count > 0 ? batch.Items[0].Title : null, Paths: batch.Items.Select(i => i.VideoPath).ToList());
     }
 
     // puts a trash batch's items back. `withdrawn`:

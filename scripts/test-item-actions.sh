@@ -587,6 +587,7 @@ check "…nothing of it in the batch: no saved entry (not even a cut-short one),
   "$(find "$BATCH" -name "$TRK*" | wc -l)" 0
 check "Undo restores the one trashed, and nothing else changes" \
   "$(postc /library/undo '{}') $(jq -c '[.ok, .count]' "$T/body") $(item trok | jq -c .volumeOverride) $(item trlong | jq -c .volumeOverride)" "200 [true,1] 31 32"
+check "…its answer names the item it brought back" "$(jq -c '[.paths[] | endswith("/trok.mp4")]' "$T/body")" "[true]"
 check "…its answer carries the stack too: no step left, a newer version" "$(jq -c --argjson v "$UV" '[.undo.depth, .undo.version > $v]' "$T/body")" "[0,true]"
 
 kill "$FP" 2>/dev/null

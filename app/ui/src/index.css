@@ -712,7 +712,7 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
 .skel-line { height: 11px; border-radius: 5px; } .skel-line.w1 { width: 70%; }
 .err-modal { width: min(460px, 90vw); padding: 22px 24px; }
 .err-modal h2 { margin: 0 0 8px; font-size: 17px; color: var(--danger); }
-.err-text { color: var(--subtext); font-size: 13.5px; white-space: pre-wrap; word-break: break-word; }
+.err-text { color: var(--subtext); font-size: 13.5px; white-space: pre-wrap; word-break: break-word; max-height: 60vh; overflow-y: auto; }
 
 /* ---- playlist bar ---- */
 /* overlaid at the bottom; the library scroll ends above it (.lib-scroll margin) and the column fit counts that margin as

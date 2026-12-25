@@ -414,7 +414,7 @@ export const api = {
   // API: ok false + `message` = too late (a Delete from source's unsubscribe is reaching Steam right now): nothing changed and
   // the batch stays, so Undo again once it's done brings it back and subscribes it again (AppOps.Undo)
   // `kind` "hide": the Undo showed a Hide's cards again (nothing came back into the library)
-  undo: () => jpost<{ ok: boolean; count: number; title: string | null; message?: string | null; kind?: "trash" | "hide"; undo: UndoDepth }>("/library/undo"),
+  undo: () => jpost<{ ok: boolean; count: number; title: string | null; message?: string | null; kind?: "trash" | "hide"; paths?: string[]; undo: UndoDepth }>("/library/undo"),
   undoDepth: () => jget<UndoDepth>("/library/undo-depth"),
   // API: the cards hidden from a grid (Helpers/HiddenItems.cs): `hide` goes on the Undo stack, `unhide` doesn't; both answer
   // the whole state (WS `hidden-changed` carries it too)
@@ -486,7 +486,7 @@ export const api = {
   workshopSubscribe: (workshopId: string, title: string) =>
     jpost<{ subscribed: boolean; inSteamTodo: boolean; message: string }>("/workshop/subscribe", { workshopId, title } satisfies B.ServerHostWorkshopIdReq),
   workshopUnsubscribe: (workshopId: string, title: string) =>
-    jpost<{ inLibrary: boolean; batch: string | null; unsubscribeInMs?: number; undo: UndoDepth }>("/workshop/unsubscribe", { workshopId, title } satisfies B.ServerHostWorkshopIdReq),
+    jpost<{ inLibrary: boolean; batch: string | null; unsubscribeInMs?: number; failed?: { videoPath: string; title: string }[]; undo: UndoDepth }>("/workshop/unsubscribe", { workshopId, title } satisfies B.ServerHostWorkshopIdReq),
   // the Browse sidebar's creator, favourite and comments; favourite / post without a sign-in → ApiError.signIn
   workshopCreator: (id: string, owner?: string | null) =>
     jget<WsCreator>(`/workshop/creator?id=${encodeURIComponent(id)}${owner ? `&owner=${encodeURIComponent(owner)}` : ""}`),

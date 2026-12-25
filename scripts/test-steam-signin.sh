@@ -67,7 +67,8 @@
 #     base through the client too (no page for it). A Delete from source of two items where one's trash entry can't be saved
 #     (a 250-byte folder name): that item is named in `failed`, stays in the library and stays subscribed (nothing sent for
 #     it), the other is trashed and unsubscribed (§ 2, with the presets), also when the trash is slow (8 s) and another
-#     unsubscribe's drain runs meanwhile (LIASCAPE_TEST_TRASH_SLOW).
+#     unsubscribe's drain runs meanwhile (LIASCAPE_TEST_TRASH_SLOW); the Browse sidebar's Unsubscribe of that item answers
+#     the same (`failed`, no Undo step) and keeps it subscribed.
 #  Where the sign-in's secrets live (Helpers/SecretStore.cs; never plaintext in settings.json): § 1 also
 #     checks settings.json never holds a token, the 0600 steam-auth.json fallback (no session bus here), sign-out, and the
 #     keyring path against a STUB secret-tool (the value on stdin, never argv; a refused lookup → signed out, not asked
@@ -751,6 +752,25 @@ await viaSteam("700000005", "Workshop folder reached through a symlink");
     out(midDrain && sentF && (await subCalls(KEEP)).length === 0 && !queued.includes(KEEP),
       "…its subscription is kept, even when another drain ran while the batch was still being trashed: no unsubscribe sent for it, its id in neither queue list, while the other's unsubscribe is sent",
       `drain meanwhile ${midDrain} | other:${(await subCalls(GONE)).join(" ")} | kept: ${(await subCalls(KEEP)).join(" ")} | queue ${JSON.stringify(queued)}`);
+    // the Browse sidebar's Unsubscribe of that same item (subscribed here first): the answer says it stayed, and its
+    // subscription does (AppOps.DeleteFromSource's rule), which /workshop/state goes on saying
+    const post = async (p, b) => { const r = await fetch(U + p, { method: "POST", headers: json, body: JSON.stringify(b) }); return { status: r.status, body: await r.json().catch(() => null) }; };
+    const subscribed = async () => (await post("/workshop/state", { ids: [KEEP] })).body?.[KEEP]?.subscribed;
+    const depth = async () => (await (await fetch(U + "/library/undo-depth")).json()).depth;
+    await post("/workshop/subscribe", { workshopId: KEEP, title: "dfs-long" });
+    const before = [await subscribed(), await depth()];
+    const rB = await post("/workshop/unsubscribe", { workshopId: KEEP, title: "dfs-long" });
+    const after = [await subscribed(), await depth()];
+    await fetch(U + "/workshop/drain", { method: "POST" });
+    await sleep(3000);
+    const uqB = JSON.parse(fs.readFileSync(`${process.env.XDG_CONFIG_HOME}/liascape/workshop_unsub.json`, "utf8"));
+    out(before[0] === true && rB.status === 200 && rB.body?.inLibrary === true && JSON.stringify((rB.body?.failed ?? []).map((f) => [f.title, f.videoPath.endsWith(`${longKey}.mp4`)])) === '[["dfs-long",true]]'
+      && rB.body.undo?.depth === before[1] && after[1] === before[1] && !!(await item(KEEP)),
+      "the Browse sidebar's Unsubscribe of an item whose trash fails: the answer names it in `failed`, no Undo step, it stays in the library",
+      `${rB.status} ${JSON.stringify(rB.body)} | subscribed before ${before[0]} | undo ${before[1]} → ${after[1]} | kept ${!!(await item(KEEP))}`);
+    out(after[0] === true && !(await subCalls(KEEP)).includes("unsubscribe") && ![...(uqB.Pending ?? []), ...(uqB.Blocked ?? [])].includes(KEEP),
+      "…it is still subscribed: no unsubscribe sent even by an explicit drain, its id in neither queue list, its state still says so",
+      `state ${after[0]} | sent: ${(await subCalls(KEEP)).join(" ")} | queue ${JSON.stringify(uqB)}`);
   }
   fs.writeFileSync(af, authBefore, { mode: 0o600 });
 }

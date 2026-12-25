@@ -123,9 +123,13 @@ function unsubStatus(what: string, n: number, removed: boolean): string {
   return `Unsubscribing from ${what}${removed ? `. Undo brings ${n === 1 ? "it" : "them"} back.` : ""}`;
 }
 const wallpapers = (n: number) => (n === 1 ? "1 wallpaper" : `${n} wallpapers`);
-// API: a removal's `failed` = the items that stayed in the library (their saved entry in the trash couldn't be written)
-function notRemoved(failed: { title: string }[]): string {
-  return `Couldn't delete ${failed.length === 1 ? failed[0].title : wallpapers(failed.length)}: Liascape couldn't save ${failed.length === 1 ? "it" : "them"} to the trash (is the disk full?), so ${failed.length === 1 ? "it stays" : "they stay"} in your library.`;
+// API: a removal's `failed` = the items that stayed in the library (the trash couldn't take them: AppOps.Trash). The
+// sentence goes in the error modal, which shows it whole until it's read: the status line cuts it off and drops it after 5 s.
+// `subscribed`: the removal was to unsubscribe them too, and the backend keeps the subscription of an item that stays
+// (AppOps.DeleteFromSource). Guard: probe-hidden unsub:failed
+function notRemoved(failed: { title: string }[], subscribed = false): string {
+  const one = failed.length === 1, them = one ? "it" : "them";
+  return `Couldn't delete ${one ? failed[0].title : wallpapers(failed.length)}: Liascape couldn't move ${them} to the trash, so ${one ? "it stays" : "they stay"} in your library${subscribed ? ` and you're still subscribed to ${them}` : ""}. The disk may be full, or ${one ? "its folder" : "their folders"} read-only.`;
 }
 
 function keepSame(prev: LibraryItem[], next: LibraryItem[]): LibraryItem[] {
@@ -930,7 +934,8 @@ export const useStore = create<State>((set, get) => ({
     const rm = new Set(paths);
     set({ playlist: get().playlist.filter((p) => !rm.has(p)) }); savePlaylistDebounced(get);
   },
-  setError(e) { set({ error: e }); },
+  // one that comes while another is on screen joins it, so neither is lost unread. Guard: probe-hidden undo:readFails
+  setError(e) { const up = get().error; set({ error: !up ? e : up.split("\n\n").includes(e) ? up : `${up}\n\n${e}` }); },
   dismissError() { set({ error: null }); },
 
   // ---- library ----
@@ -976,17 +981,20 @@ export const useStore = create<State>((set, get) => ({
     const gone = new Set(items.map((i) => i.videoPath));
     const before = get().playlist, gen = barGen;
     set({ playlist: before.filter((p) => !gone.has(p)) });
-    const r0 = await api.trash(items), failed = r0.failed ?? [];
-    set(undoOf(r0.undo)); // Undo shows from here, whatever the reads below take. Guard: probe-hidden undo:heldReads
-    await Promise.all([get().loadLibrary(), get().syncPlaylist()]);
-    const n = items.length - failed.length;
-    if (failed.length) {
-      // an item that stayed in the library stays on the bar, even when a save sent meanwhile had it off. Guard: lint/trash-keep.mjs
-      const r = afterFailedTrash(before, get().playlist, new Set(failed.map((f) => f.videoPath)), gen === barGen);
-      if (r.save) { set({ playlist: r.bar }); savePlaylistDebounced(get); }
-      get().setStatus(notRemoved(failed), true, true); return;
-    }
-    get().setStatus(n > 1 ? `Deleted ${n} wallpapers` : `Deleted: ${items[0].title}`);
+    const r = await api.trash(items), failed = r.failed ?? [], stay = new Set(failed.map((f) => f.videoPath));
+    // the answer says what happened: Undo, the words and the cards follow it at once, whatever the reads below take, and
+    // even when they fail. Guard: probe-hidden undo:heldReads, undo:readFails
+    set(undoOf(r.undo));
+    set(cardsOff(get, (i) => gone.has(i.videoPath) && !stay.has(i.videoPath), r.undo));
+    // held: a playing item's delete switches the wallpaper, and the now-playing line would replace the words at once
+    const done = items.filter((i) => !stay.has(i.videoPath));
+    if (done.length) get().setStatus(done.length > 1 ? `Deleted ${done.length} wallpapers` : `Deleted: ${done[0].title}`, true, true);
+    if (failed.length) get().setError(notRemoved(failed));
+    rereadLibrary(get);
+    await get().syncPlaylist();
+    // an item that stayed in the library stays on the bar, even when a save sent meanwhile had it off. Guard: lint/trash-keep.mjs
+    const bar = afterFailedTrash(before, get().playlist, stay, gen === barGen);
+    if (bar.save) { set({ playlist: bar.bar }); savePlaylistDebounced(get); }
   },
   async undo() {
     const r = await api.undo();
@@ -999,8 +1007,10 @@ export const useStore = create<State>((set, get) => ({
       get().setStatus(r.count > 1 ? `Unhidden: ${wallpapers(r.count)}` : `Unhidden: ${r.title ?? ""}`);
       return;
     }
-    await Promise.all([get().loadLibrary(), get().syncPlaylist()]);
-    get().setStatus(r.count > 1 ? `Restored ${r.count} wallpapers` : `Restored: ${r.title ?? ""}`);
+    get().setStatus(r.count > 1 ? `Restored ${r.count} wallpapers` : `Restored: ${r.title ?? ""}`, true, true); // as trashItems
+    set(cardsBack(get, r.paths ?? [], r.undo));
+    rereadLibrary(get);
+    await get().syncPlaylist();
   },
   setLibQuery(q) { set({ libQuery: q }); },
   setLibSort(i) { set({ libSort: i }); LS.set("libSort", i); },
@@ -1114,10 +1124,13 @@ export const useStore = create<State>((set, get) => ({
   async deleteFromSource(items) {
     if (items.length === 0) return;
     const r = await api.deleteFromSource(items), failed = r.failed ?? [];
-    set(undoOf(r.undo)); // as trashItems. Guard: probe-hidden unsub:undo
-    await get().loadLibrary();
-    if (failed.length) { get().setStatus(notRemoved(failed), true, true); return; }
-    get().setStatus(unsubStatus(items.length === 1 ? items[0].title : wallpapers(items.length), items.length, true));
+    const gone = new Set(items.map((i) => i.videoPath)), stay = new Set(failed.map((f) => f.videoPath));
+    set(undoOf(r.undo)); // as trashItems. Guard: probe-hidden unsub:undo, unsub:failed, unsub:readFails
+    set(cardsOff(get, (i) => gone.has(i.videoPath) && !stay.has(i.videoPath), r.undo));
+    const done = items.filter((i) => !stay.has(i.videoPath));
+    if (done.length) get().setStatus(unsubStatus(done.length === 1 ? done[0].title : wallpapers(done.length), done.length, true), true, true);
+    if (failed.length) get().setError(notRemoved(failed, items.every((i) => !stay.has(i.videoPath) || !!i.subscribed)));
+    rereadLibrary(get);
   },
   setQrPng(png) { set({ qrPng: png }); },
   onSignedIn(s) { set({ steam: s, qrOpen: false, qrPng: null, pwLogin: null }); get().setStatus("Signed in to Steam"); },
@@ -1175,10 +1188,13 @@ export const useStore = create<State>((set, get) => ({
   async unsubscribeWorkshop(id, title) {
     try {
       const r = await api.workshopUnsubscribe(id, title);
-      set(undoOf(r.undo)); // as trashItems. Guard: probe-hidden unsub:undo
-      // an item in the library went to the trash like Delete from source — the library + the status bar's Undo follow
-      if (r.inLibrary) await get().loadLibrary();
-      get().setStatus(unsubStatus(title, 1, r.inLibrary));
+      const failed = r.failed ?? [], stay = new Set(failed.map((f) => f.videoPath));
+      // as deleteFromSource: an item in the library went to the trash too, every library item of it
+      set(undoOf(r.undo));
+      set(cardsOff(get, (i) => i.workshopId === id && !stay.has(i.videoPath), r.undo));
+      if (failed.length) get().setError(notRemoved(failed, true));
+      else get().setStatus(unsubStatus(title, 1, r.inLibrary), true, true);
+      if (r.inLibrary) rereadLibrary(get);
     } catch (e) { get().setStatus(`Couldn't unsubscribe from ${title}: ${(e as Error).message}`); }
     get().bumpWsState();
   },
@@ -1460,12 +1476,44 @@ function undoOf(u: UndoDepth | null | undefined): Partial<State> {
   undoVersion = u.version;
   return { undoDepth: u.depth };
 }
+// The library without the cards a removal took, from its answer: no wait for the read that follows it. The answer counts as the
+// newest library shown, or a read asked before the delete would bring the cards back until that one lands. An answer whose
+// `undo` isn't the newest heard may be older than the Undo that brought them back: only the read knows, so nothing leaves.
+// Call it after undoOf. Guard: probe-hidden undo:cards
+function cardsOff(get: () => State, off: (i: LibraryItem) => boolean, u: UndoDepth | null | undefined): Partial<State> {
+  const now = get().libraryItems, left = now.filter((i) => !off(i));
+  if (!u || u.version !== undoVersion || left.length === now.length) return {};
+  now.forEach((item, at) => { if (off(item)) takenOff.set(item.videoPath, { item, at }); });
+  libraryShown = ++libraryGen;
+  return { libraryItems: left };
+}
+// The items cardsOff took and where they were, for their Undo's answer (its `paths`): without them the playlist bar, which has
+// its paths back at once, would show empty tiles until the library read lands, for good if that fails. One this page didn't
+// take off itself (a reload since, another window's delete) comes with the read. Guard: probe-hidden undo:readFails
+const takenOff = new Map<string, { item: LibraryItem; at: number }>();
+function cardsBack(get: () => State, paths: string[], u: UndoDepth | null | undefined): Partial<State> {
+  if (!u || u.version !== undoVersion) return {};
+  const items = [...get().libraryItems], have = new Set(items.map((i) => i.videoPath));
+  const back = paths.filter((p) => !have.has(p)).flatMap((p) => takenOff.get(p) ?? []).sort((a, b) => a.at - b.at);
+  for (const p of paths) takenOff.delete(p);
+  if (!back.length) return {};
+  for (const { item, at } of back) items.splice(at, 0, item);
+  libraryShown = ++libraryGen;
+  return { libraryItems: items };
+}
+// The library read after a removal or its Undo, whose own words are in the status line already: nothing waits for it, and one
+// that fails says so in the error modal, never in the status line, where it would take the place of what did happen. Not
+// when something newer shows. Guard: probe-hidden undo:readFails, unsub:readFails
+function rereadLibrary(get: () => State) {
+  const read = get().loadLibrary(), gen = libraryGen;
+  read.catch((e: unknown) => { if (gen > libraryShown) get().setError(libraryFailedWords(e)); });
+}
 // grows with every readBackend pass: one a fresh pass (Retry) replaced applies nothing when it answers at last
 let passGen = 0;
 const BACKEND_DOWN_WORDS = "Liascape's backend isn't answering, so your library can't be shown.";
 // the backend's own words when it gave some (api/client.ts apiError), else its status
 function libraryFailedWords(e: unknown) {
-  const why = !(e instanceof ApiError) ? "its answer wasn't a library" : e.message.startsWith("/") ? `the backend answered ${e.status}` : e.message;
+  const why = e instanceof TypeError ? "Liascape's backend isn't answering" : !(e instanceof ApiError) ? "its answer wasn't a library" : e.message.startsWith("/") ? `the backend answered ${e.status}` : e.message;
   return `Couldn't read your library: ${why.replace(/\.$/, "")}.`;
 }
 

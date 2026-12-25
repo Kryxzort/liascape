@@ -595,6 +595,7 @@ export interface ServerHostUndoAnswer {
   title?: string | null;
   message?: string | null;
   kind?: string;
+  paths?: string[];
   undo?: ServerHostUndoDepthAnswer;
 }
 export interface ServerHostUndoDepthAnswer {
@@ -697,5 +698,6 @@ export interface WorkshopSubOpsUnsubscribeAnswer {
   inLibrary?: boolean;
   batch?: string | null;
   unsubscribeInMs?: number;
+  failed?: ServerHostNotRemovedAnswer[];
   undo?: ServerHostUndoDepthAnswer;
 }

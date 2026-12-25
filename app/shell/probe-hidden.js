@@ -5,8 +5,8 @@
 // Hide, Unhide and Undo go to the stack's own backend (GET / POST /hidden, POST /library/undo: its hidden.json); the
 // Workshop's list (with the library's scene s1 among its results), the subscription state, every apply, unsubscribe and
 // delete, and the Workshop's community pieces are answered by a script injected before the page's own (recorded, never
-// reaching the stack's backend: its library and its player stay as they are, but for undo:heldReads, whose deletes are real
-// and undone). Real input: right-clicks, clicks, Ctrl-clicks
+// reaching the stack's backend: its library and its player stay as they are, but for undo:*, whose deletes are real and
+// undone). Real input: right-clicks, clicks, Ctrl-clicks
 // and keys through webContents.sendInputEvent.
 //   menu:none        a real right-click on a Library card and on a Workshop card opens the sidebar on it and NO menu at the
 //                    pointer (sampled for 500 ms), requests nothing
@@ -26,9 +26,24 @@
 //                    post the same unsubscribe
 //   unsub:undo       the Library's and Browse's Unsubscribe of an item the library holds: the top bar's Undo shows from the
 //                    unsubscribe's own answer (its `undo`), and an older count read afterwards doesn't take it away
+//   unsub:failed     Browse's Unsubscribe of an item whose files the trash didn't take (ws-1, which the page doesn't know is in
+//                    the library, and the library's s1): the error modal says it couldn't be deleted, that it stays in the
+//                    library and stays subscribed, the whole sentence on screen until it's dismissed; no Undo; its card is
+//                    still in the Library. Shots hidden-unsub-failed-*.png
+//   unsub:readFails  the same two unsubscribed for good while every later GET /library fails: the status bar says
+//                    "Unsubscribing from …. Undo brings it back.", never "Couldn't unsubscribe", with Undo, and the error
+//                    modal says the library couldn't be read
 //   undo:heldReads   every answer to the page's GET /library and /library/undo-depth held back: a delete of two cards at once
 //                    and of one each bring up the top bar's Undo, and Undo takes it away again; then the held answers
-//                    arrive, the oldest last (Undo to offer, the cards gone): no Undo comes back and no card leaves
+//                    arrive, the oldest last (Undo to offer, the cards gone): no Undo comes back and no card leaves. While they are
+//                    held: the deleted cards are gone, and the status bar says "Deleted …" (through the now-playing line's
+//                    refresh, as when the deleted item played); after the Undo they are back, with "Restored …"
+//   undo:cards       a library read asked before a delete, answered after it, doesn't bring the card back; a delete's answer
+//                    that comes after the Undo of that delete takes no card away
+//   undo:readFails   GET /library fails after a delete of one, its Undo, and a delete of two of which one stays: "Deleted: …"
+//                    / "Restored: …" in the status bar with the read's own error in the modal, under "Couldn't delete …" for
+//                    the one that stayed, each sentence whole on screen, Undo there; the one that stayed is back in its place on the playlist bar and in the saved playlist, the other
+//                    off it. Shot hidden-undo-readfails.png
 //   hide:undoHeld    /library/undo-depth never answers: Hide still brings up Undo, and Undo brings the card back and goes
 //   hide:lib         the sidebar's Hide on a Library card: the card leaves (fading, per frame), the sidebar closes, the status
 //                    says "Hidden: k1. Undo brings it back.", the stack's /hidden holds its path, a reload keeps it hidden; the
@@ -108,6 +123,8 @@ const STUB = `(() => {
   const late = (r) => r.text().then((t) => new Promise((go) => {
     const answer = () => go(new Response(t, { status: r.status, headers: r.headers }));
     if (window.__hold) held.push(answer); else answer(); }));
+  window.__held = () => held.length;
+  window.__releaseOldest = () => held.shift()?.();
   window.__release = async () => { window.__hold = false; const n = held.length;
     while (held.length) { held.pop()(); await new Promise((s) => setTimeout(s, 50)); } return n; };
   window.fetch = (u, o = {}) => {
@@ -125,11 +142,22 @@ const STUB = `(() => {
       for (const id of ids) r[id] = s[id] ?? { subscribed: false, pending: null, inLibrary: false, onDisk: false };
       return res(r);
     }
-    if (p === "/library/trash" && window.__realTrash) return f(u, o);
+    // a real trash, but for the titles in __trashFail: those stay, and the answer names them; __trashLate holds its answer
+    // until __trashGo()
+    if (p === "/library/trash" && window.__realTrash) return (async () => {
+      const its = JSON.parse(o.body).items, no = window.__trashFail || [];
+      const a = await (await f(u, { ...o, body: JSON.stringify({ items: its.filter((i) => !no.includes(i.title)) }) })).json();
+      if (window.__trashLate) await new Promise((go) => { window.__trashGo = go; });
+      return res({ ...a, failed: its.filter((i) => no.includes(i.title)).map((i) => ({ videoPath: i.videoPath, title: i.title })) });
+    })();
     if (p === "/library/undo-depth") return window.__noDepth ? new Promise(() => {}) : f(u, o).then(late);
     if ((p === "/workshop/unsubscribe" || p === "/workshop/delete-from-source" || p === "/workshop/drain" || p === "/library/trash" || p === "/apply" || p === "/download") && m === "POST") {
       st.calls.push({ p, body: o.body ? JSON.parse(o.body) : null });
       const undo = window.__undo; // the Undo stack a cell has the answer carry: the item was in the library
+      if (window.__unsubFail && p !== "/workshop/drain") { // the trash failed for it: nothing trashed, the answer names it
+        const failed = p.endsWith("source") ? JSON.parse(o.body).items.map((i) => ({ videoPath: i.videoPath, title: i.title })) : window.__unsubFail;
+        return res({ inLibrary: true, batch: "x", unsubscribeInMs: 5000, failed, undo });
+      }
       return res(p.endsWith("source") ? { batch: "", unsubscribeInMs: 5000, undo } : p.endsWith("unsubscribe") ? { inLibrary: !!undo, batch: null, unsubscribeInMs: 5000, undo } : p === "/apply" ? null : { batch: "" });
     }
     if (p === "/hidden" && m === "POST") st.calls.push({ p, body: JSON.parse(o.body) });
@@ -141,6 +169,8 @@ const STUB = `(() => {
     if (p === "/workshop/one-off") return res({ route: "steamapp", missing: null });
     // the library: s1 on the Workshop with S1's facts; which Workshop items Steam keeps subscribed: __probe_hid_sub = { workshopId: true }
     if (p === "/library" && m === "GET") {
+      st.libs = (st.libs || 0) + 1;
+      if (window.__libFail) return res({ error: window.__libFail }, 500);
       const sub = JSON.parse(localStorage.getItem("__probe_hid_sub") || "{}");
       return f(u, o).then((r) => r.json()).then((list) => res(list.map((x) => {
         let y = x.workshopId === "900000001" ? { ...x, ...S1, offWorkshop: false } : x;
@@ -211,6 +241,39 @@ async function sideClick(sel, button = "left") {
 const hideTile = () => js(`document.querySelector("${SIDE} [data-side-hide]")?.textContent.trim() ?? null`);
 const menuItems = () => js(`[...document.querySelectorAll("${MENU}:not(.closing) [role=menuitem]")].map((b) => b.dataset.ctxItem)`);
 const undoBtn = () => js(`(() => { const b = document.querySelector('.topbar button[aria-label="Undo"]'); if (!b) return null; const r = b.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+const modalText = () => js(`document.querySelector(".err-modal .err-text")?.textContent ?? null`);
+// The sentence that starts with `head`, wherever the page says it, and whether the user can read all of it: every word inside
+// the window, opaque, and hit where it's drawn (an ellipsis's cut-off end, a scrolled-away line or a panel over it isn't)
+const readable = (head) => js(`(() => {
+  const head = ${JSON.stringify(head)}, walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  let best = null;
+  for (let n; (n = walk.nextNode());) {
+    const at = n.data.indexOf(head); if (at < 0) continue;
+    const end = n.data.indexOf("\\n\\n", at), text = n.data.slice(at, end < 0 ? undefined : end), el = n.parentElement;
+    let op = 1; for (let e = el; e; e = e.parentElement) op *= +getComputedStyle(e).opacity;
+    const cut = [];
+    for (const m of text.matchAll(/\\S+/g)) {
+      const r = document.createRange(); r.setStart(n, at + m.index); r.setEnd(n, at + m.index + m[0].length);
+      const seen = [...r.getClientRects()].every((b) => [b.left + 1, b.right - 1].every((x) => { const h = document.elementFromPoint(x, b.top + b.height / 2); return !!h && (h === el || el.contains(h)); }));
+      if (!seen) cut.push(m[0]);
+    }
+    const got = { text, whole: !cut.length && op > 0.99, cut: cut.join(" "), op, w: el.clientWidth, win: innerWidth };
+    if (!best || got.whole) best = got;
+  }
+  return best;
+})()`);
+// `want` whole on screen (the modal's own zoom over), else what's wrong with it
+const unreadable = async (want, head = want.slice(0, 24)) => {
+  let r = null;
+  if (await waitFor(async () => { r = await readable(head); return r?.whole && r.text === want; }, 3000)) return null;
+  return !r ? `nothing on screen says "${head}…"` : `${r.whole ? "" : `can't be read whole (${r.w} px wide in a ${r.win} px window, opacity ${r.op}, unseen: "${r.cut}")`}${r.text === want ? "" : ` it says ${JSON.stringify(r.text)} (want ${JSON.stringify(want)})`}`;
+};
+const dismissModal = async () => { await page(`document.querySelector(".err-modal .btn")?.click();`); return waitFor(async () => (await modalText()) === null, 4000); };
+// a click on card `t`'s own Delete
+const delCard = (t) => page(`[...document.querySelectorAll(".lib-scroll .card:not([data-leaving])")].find((c) => c.querySelector('[data-title="${t}"]')).querySelector(".del").click();`);
+const barShown = () => js(`[...document.querySelectorAll(".pl-item:not([data-leaving])")].map((e) => e.dataset.title)`);
+// the library's cards back as they were: every Undo step the cell's deletes left taken
+async function undoAll() { while (((await http("GET", "/library/undo-depth")).json?.depth ?? 0) > 0) if (!(await http("POST", "/library/undo")).json?.ok) break; }
 async function openFilters(lib) { await page(`const t = document.querySelector('[data-sortsplit] [data-wf-toggle][data-wf-page="${lib ? "library" : "browse"}"]'); if (t && t.getAttribute("aria-expanded") !== "true") t.click();`); await sleep(500); }
 async function closeFilters(lib) { await page(`const t = document.querySelector('[data-sortsplit] [data-wf-toggle][data-wf-page="${lib ? "library" : "browse"}"]'); if (t && t.getAttribute("aria-expanded") === "true") t.click();`); await sleep(500); }
 const hiddenRow = () => js(`(() => { const r = [...document.querySelectorAll(".wf-col:not(.closing) .wf-row")].find((x) => x.dataset.wfTag === "@hidden"); return r ? { text: r.textContent.trim() } : null; })()`);
@@ -479,12 +542,20 @@ app.whenReady().then(async () => {
       try {
         for (const del of [["k2", "k3"], ["k1"]]) {
           if (del.length > 1) for (const t of del) { const b = await cardBox(t); await clickAt(b.x, b.y, "left", ["control"]); await sleep(150); }
-          await page(`[...document.querySelectorAll(".lib-scroll .card:not([data-leaving])")].find((c) => c.querySelector('[data-title="${del[0]}"]')).querySelector(".del").click();`);
+          await delCard(del[0]);
           const gone = J(want.filter((t) => !del.includes(t)));
           if (!(await waitFor(async () => J(await onDisk()) === gone, 8000))) return [...v, `deleting ${J(del)} left ${J(await onDisk())} — proved nothing`];
           const u = await waitFor(undoBtn, 8000);
           if (!u) return [...v, `no Undo after deleting ${J(del)} while the library read is held`];
+          const n = del.length, words = [n > 1 ? `Deleted ${n} wallpapers` : `Deleted: ${del[0]}`, n > 1 ? `Restored ${n} wallpapers` : `Restored: ${del[0]}`];
+          if (!(await waitFor(async () => (await status()) === words[0], 2000))) v.push(`deleting ${J(del)} with the library read held: the status bar says "${await status()}" (want "${words[0]}")`);
+          await js(`window.__fakeWs("wallpaper-changed", { path: null })`); await sleep(150); // a playing item's delete
+          if ((await status()) !== words[0]) v.push(`the now-playing line took the place of "${words[0]}": "${await status()}"`);
+          const left = await titles();
+          if (del.some((t) => left.includes(t))) v.push(`deleting ${J(del)} with the library read held: the grid still shows ${J(left)}`);
           await clickAt(u.x, u.y);
+          if (!(await waitFor(async () => (await status()) === words[1], 4000))) v.push(`the Undo of ${J(del)} with the library read held: the status bar says "${await status()}" (want "${words[1]}")`);
+          if (!(await waitFor(async () => J(await titles()) === J(all), 2000))) v.push(`the Undo of ${J(del)} with the library read held: the grid shows ${J(await titles())}, want ${J(all)}`);
           if (!(await waitFor(async () => J(await onDisk()) === J(want), 8000))) return [...v, `Undo of ${J(del)} left ${J(await onDisk())}`];
           if (!(await waitFor(async () => !(await undoBtn()), 8000))) return [...v, `Undo of ${J(del)} still offers Undo while the library read is held`];
         }
@@ -499,9 +570,142 @@ app.whenReady().then(async () => {
         return v;
       } finally {
         await js(`window.__release()`).catch(() => {});
-        while (((await http("GET", "/library/undo-depth")).json?.depth ?? 0) > 0) if (!(await http("POST", "/library/undo")).json?.ok) break;
+        await undoAll();
       }
     });
+
+    await cell("undo:cards", async () => {
+      const v = [];
+      await load(); await tab("Library");
+      const onDisk = async () => (await http("GET", "/library")).json.map((x) => x.title);
+      if (!(await titles()).includes("k1")) return ["no k1 card — proved nothing"];
+      try {
+        // a read asked (its answer whole) before the delete
+        await js(`window.__realTrash = true; window.__hold = true; window.__fakeWs("library-synced", { count: 0 }); true`);
+        const n0 = await waitFor(() => js(`window.__held() >= 2 && window.__held()`), 8000); // the library and the Undo count
+        if (!n0) return ["the read before the delete was never held — proved nothing"];
+        await delCard("k1");
+        if (!(await waitFor(async () => !(await onDisk()).includes("k1"), 8000))) return ["the delete never reached the backend — proved nothing"];
+        if (!(await waitFor(async () => !(await titles()).includes("k1"), 4000))) v.push("k1's card is still there while the library read is held");
+        await js(`for (let i = 0; i < ${n0}; i++) window.__releaseOldest(); true`); await sleep(1000);
+        if ((await titles()).includes("k1")) v.push("a library read from before the delete brought k1's card back");
+        await js(`window.__release()`); await undoAll();
+        if (!(await waitFor(async () => (await titles()).includes("k1"), 8000))) return [...v, "k1's card never came back — the rest unproved"];
+        // the delete's answer held until its Undo (another window's) is known here; the reads after it held too
+        await sleep(500);
+        await js(`window.__trashLate = true; true`);
+        await delCard("k1");
+        if (!(await waitFor(async () => !(await onDisk()).includes("k1") && await js(`!!window.__trashGo`), 8000))) return [...v, "the held delete never reached the backend — proved nothing"];
+        if (!(await waitFor(undoBtn, 8000))) return [...v, "the page never heard of the delete's Undo step — proved nothing"];
+        await undoAll();
+        if (!(await waitFor(async () => (await titles()).includes("k1") && !(await undoBtn()), 8000))) return [...v, "the page never followed the Undo — proved nothing"];
+        await sleep(500);
+        const asked = await js(`window.__hold = true; const n = window.__st.libs; window.__trashGo(); n`);
+        if (!(await waitFor(() => js(`window.__st.libs > ${asked}`), 8000))) return [...v, "the late answer asked for no library read — proved nothing"];
+        await sleep(500);
+        if (!(await titles()).includes("k1")) v.push("a delete's answer older than its Undo took the restored card away");
+        return v;
+      } finally {
+        await js(`window.__trashLate = false; window.__trashGo?.(); window.__release()`).catch(() => {});
+        await undoAll();
+      }
+    });
+
+    await cell("undo:readFails", async () => {
+      const v = [];
+      const was = (await http("GET", "/playlist/state")).json;
+      const lib = (await http("GET", "/library")).json, pathOf = (t) => lib.find((x) => x.title === t)?.videoPath;
+      const saved = async () => ((await http("GET", "/playlist/state")).json?.videoPaths ?? []).map((p) => lib.find((x) => x.videoPath === p)?.title ?? p);
+      const WHY = "the probe's library can't be read", READ = `Couldn't read your library: ${WHY}.`;
+      try {
+        await http("POST", "/playlist/state", { ...(was ?? {}), videoPaths: ["k1", "k2", "k3"].map(pathOf) });
+        await load(); await tab("Library");
+        if (J(await barShown()) !== J(["k1", "k2", "k3"])) return [`the playlist bar shows ${J(await barShown())} — proved nothing`];
+        await js(`window.__realTrash = true; window.__libFail = ${J(WHY)}; true`);
+        const said = async (want, what, failed) => {
+          const modal = failed ? `${failed}\n\n${READ}` : READ;
+          const ok = await waitFor(async () => (await status()) === want && (await modalText()) === modal, 4000);
+          console.log(`        ${what}: "${await status()}" | modal "${await modalText()}"`);
+          if (!ok) v.push(`${what}: the status bar says "${await status()}" (want "${want}"), the modal ${J(await modalText())} (want ${J(modal)})`);
+          for (const s of failed ? [failed, READ] : [READ]) { const no = await unreadable(s); if (no) v.push(`${what}: ${no}`); }
+          await shot(`undo-readfails-${what.replace(/\W+/g, "-")}`);
+          if (await modalText() !== null && !(await dismissModal())) v.push(`${what}: the modal didn't close`);
+        };
+        await delCard("k1");
+        await said("Deleted: k1", "delete k1");
+        if ((await titles()).includes("k1")) v.push("k1's card is still in the grid");
+        let u = await waitFor(undoBtn, 4000);
+        if (!u) return [...v, "no Undo after deleting k1"];
+        await clickAt(u.x, u.y);
+        await said("Restored: k1", "its Undo");
+        if (!(await waitFor(async () => J(await barShown()) === J(["k1", "k2", "k3"]), 4000))) v.push(`after the Undo the bar shows ${J(await barShown())}`);
+        if (!(await titles()).includes("k1")) v.push("k1's card isn't back after its Undo");
+        // two at once, one of which stays
+        await js(`window.__trashFail = ["k2"]; true`);
+        for (const t of ["k2", "k3"]) { const b = await cardBox(t); await clickAt(b.x, b.y, "left", ["control"]); await sleep(150); }
+        await delCard("k2");
+        await said("Deleted: k3", "delete k2 and k3", "Couldn't delete k2: Liascape couldn't move it to the trash, so it stays in your library. The disk may be full, or its folder read-only.");
+        if (!(await waitFor(async () => J(await barShown()) === J(["k1", "k2"]), 4000))) v.push(`the bar shows ${J(await barShown())} (want k2 kept, k3 gone)`);
+        await sleep(800); // the bar's debounced save
+        if (J(await saved()) !== J(["k1", "k2"])) v.push(`the saved playlist holds ${J(await saved())} (want k1, k2)`);
+        const now = await titles();
+        if (!now.includes("k2") || now.includes("k3")) v.push(`the grid shows ${J(now)} (want k2 kept, k3 gone)`);
+        if (!(await undoBtn())) v.push("no Undo for the one that was deleted");
+        return v;
+      } finally {
+        await js(`window.__libFail = null; true`).catch(() => {});
+        await undoAll();
+        await http("POST", "/playlist/state", was ?? { videoPaths: [] });
+      }
+    });
+
+    // Browse's Unsubscribe of ws-1 (not in the library as the page knows it: POST /workshop/unsubscribe) and of the library's
+    // s1 (Delete from source), after `prep`: `check` judges each once its request is out
+    const browseUnsubs = async (prep, check) => {
+      const v = [];
+      for (const [t, btn, route] of [["ws-1", "[data-unsubscribe-steam]", "/workshop/unsubscribe"], ["s1", "[data-unsubscribe]", "/workshop/delete-from-source"]]) {
+        await load({ sub: { "900000001": true } });
+        if (!(await browseSource(WS))) { v.push("no Workshop source"); break; }
+        await js(`window.__wsState = { "940000": { subscribed: true, pending: null, inLibrary: true, onDisk: true } }; true`);
+        if (!(await openSide(t, false))) { v.push(`${t}: no sidebar`); continue; }
+        await sleep(500);
+        await js(`${prep} true`);
+        const n0 = (await calls()).length;
+        if (!(await sideClick(btn))) { v.push(`${t}: no ${btn}`); continue; }
+        if (!(await waitFor(async () => (await calls()).slice(n0).some((c) => c.p === route), 8000))) { v.push(`${t}: no ${route} sent — proved nothing`); continue; }
+        await check(t, v);
+      }
+      return v;
+    };
+
+    await cell("unsub:failed", () => browseUnsubs(
+      `window.__unsubFail = [{ videoPath: "/lib/ws-1", title: "ws-1" }]; window.__undo = { depth: 0, version: 9e15 }; window.__libs0 = window.__st.libs;`,
+      async (t, v) => {
+        const want = `Couldn't delete ${t}: Liascape couldn't move it to the trash, so it stays in your library and you're still subscribed to it. The disk may be full, or its folder read-only.`;
+        const no = await unreadable(want);
+        console.log(`        ${t}: status "${await status()}" | modal "${await modalText()}"`);
+        if (no) v.push(`${t}: ${no}`);
+        await shot(`unsub-failed-${t}`);
+        if (/^Unsubscribing/.test(await status())) v.push(`${t}: the status bar says "${await status()}" though it's still subscribed`);
+        await sleep(5500); // longer than the status line's messages last
+        if (!(await readable(want.slice(0, 24)))?.whole) v.push(`${t}: the sentence left before it was dismissed`);
+        if (await modalText() !== null && !(await dismissModal())) v.push(`${t}: the modal didn't close`);
+        if (await undoBtn()) v.push(`${t}: Undo shows with nothing removed`);
+        if (!(await waitFor(() => js(`window.__st.libs > window.__libs0`), 4000))) v.push(`${t}: the library wasn't read again, so the page doesn't learn it holds the item`);
+        if (t !== "s1") return;
+        await tab("Library");
+        if (!(await titles()).includes("s1")) v.push("s1's card left the Library though its files are still there");
+      }));
+
+    await cell("unsub:readFails", () => browseUnsubs(
+      `window.__undo = { depth: 1, version: 9e15 }; window.__libFail = "the probe's library can't be read";`,
+      async (t, v) => {
+        const want = `Unsubscribing from ${t}. Undo brings it back.`, read = "Couldn't read your library: the probe's library can't be read.";
+        const ok = await waitFor(async () => (await status()) === want && (await modalText()) === read, 3000);
+        console.log(`        ${t}: "${await status()}" | modal "${await modalText()}"`);
+        if (!ok) v.push(`${t}: the status bar says "${await status()}" (want "${want}"), the modal ${J(await modalText())} (want "${read}")`);
+        if (!(await undoBtn())) v.push(`${t}: no Undo`);
+      }));
 
     await cell("hide:undoHeld", async () => {
       const v = [];

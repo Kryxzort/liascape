@@ -490,17 +490,20 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       suite watches for it; investigate the next sighting from that run's log (what else ran, which frame was held).
 
 ## Backend structure
-- [ ] After a delete, an unsubscribe or the Undo of one, the page's own words and cards still wait for its library
-      read (`store/index.ts` `trashItems`, `undo`, `deleteFromSource`, `unsubscribeWorkshop`): while `/library` is slow the
-      deleted card stays in the grid with no "Deleted: …", and a read that fails throws past the message (a delete then says
-      nothing; an item that couldn't be deleted isn't put back on the playlist bar; the Browse Unsubscribe says "Couldn't
-      unsubscribe" though it did). Undo itself no longer waits.
+- [ ] Unsubscribe and "Delete and unsubscribe" leave the page's playlist bar as it was (`deleteFromSource`,
+      `unsubscribeWorkshop` never read it again, and the backend announces no `playlist-changed` for a trash): the bar keeps an
+      empty tile for an item the backend took off the playlist, and the bar's next save puts its path back.
+- [ ] A delete whose request itself fails (the backend away, a 500) says nothing and leaves its items off the page's playlist
+      bar though they are still in the library (`trashItems` throws before it puts them back); an unsubscribe from the
+      library that fails so says nothing either (`deleteFromSource`).
+- [ ] A wallpaper whose folder can't be moved to the trash (a read-only folder; `LibraryService.TrashOne` ignores a failed
+      `Directory.Move`) is answered as deleted, and unsubscribed on a Delete from source, while its files stay in the
+      library and its card comes back without its details: name it in `failed` with its index entry kept, as an item whose
+      saved entry can't be written is.
 - [ ] `GET /library` didn't answer the page for over 1.2 s once, right after a delete in a UI matrix run whose library
       was in RAM (the playlist read sent beside it took 6 ms), and nothing logged why. Have the backend log a slow
       `/library` with the step it spent its time in (the indexes, the item folders, the subscription state), so the next one
       names its cause.
-- [ ] The Browse sidebar's Unsubscribe of an item whose files can't be moved to the trash says it was unsubscribed and
-      deleted: `WorkshopSubOps.Unsubscribe` drops the `failed` list `/workshop/delete-from-source` answers with.
 - [ ] The rest of the web API under the UI's compile-time check (`scripts/test-backend-api-shapes.sh`: `[ApiShape]` C#
       types → `app/ui/src/api/backend.gen.ts` → `backend.check.ts` / `satisfies` in `client.ts`). Covered: the library,
       playlists, `/current`, settings' own answers (themes, health, autostart, monitors), Browse's results and every
