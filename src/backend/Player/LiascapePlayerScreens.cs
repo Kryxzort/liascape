@@ -65,6 +65,7 @@ public static class LiascapePlayerScreens
         JsonElement st;
         try { st = client.Call("state", null, LiascapePlayerClient.QuickMs); }
         catch (LiascapePlayerException e) { LiascapePlayerClient.Log($"screens: no state from the player ({e.Message})"); return; }
+        PlayerProgram.Meet(st);
         if (!st.TryGetProperty("outputs", out var outs) || outs.ValueKind != JsonValueKind.Array) return;
         var outputs = new List<(SeenOutput Seen, string Group, bool Enabled)>();
         Dictionary<string, string>? detected = null;

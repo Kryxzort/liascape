@@ -87,7 +87,7 @@ public static class LiascapePlayerProgram
         // `liascape-player scene-check`, ~55 ms in front of a videos-only playlist's load
         var scenesOk = new Lazy<bool>(() => PlayerStatus.ScenesPlayable(s));
         var screenBlocks = new Lazy<bool>(() => ScreenRules.SceneRefusal(target, true, ScreensService.Load(),
-            LiascapePlayerScreens.Connected.Values.ToList()) != null);
+            LiascapePlayerScreens.ConnectedIds) != null);
         // each item's fields read its index entry ~4 times: one read of each index for the whole list (LibraryStore.ReadScope)
         using var reads = LibraryStore.ReadScope();
         // DesiredItem kicks a loudness measure for an unmeasured video (normalization on): the program measures nothing
@@ -175,13 +175,6 @@ public static class LiascapePlayerProgram
     public static void PushItems() { foreach (var p in PlayerProgram.Known) p.PushItems(); }
     public static void PushDefaults() { foreach (var p in PlayerProgram.Known) p.PushDefaults(); }
 
-    // every program's mirror seeded from the player: a screen's program it holds (a backend started since it was
-    // loaded) is met here first
-    public static void Sync()
-    {
-        PlayerProgram.MeetPlayers();
-        foreach (var p in PlayerProgram.Known) p.Sync();
-    }
     // a program event goes to the program it names
     internal static void OnEvent(string kind, JsonElement e) => PlayerProgram.OfEvent(e)?.OnEvent(kind, e);
     internal static void OnRestarted() { foreach (var p in PlayerProgram.Known) p.OnRestarted(); }

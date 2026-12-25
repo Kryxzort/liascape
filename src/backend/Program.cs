@@ -198,6 +198,10 @@ sealed class Program
             Environment.ExitCode = code;
             return;
         }
+        // no backend: this process knows neither the screens nor their programs until it asks the player, and the volume keys
+        // would put the global over a screen's own and miss its playlist's next item. Guard: adapter IT § "screens: what
+        // plays across replugs, restarts and screens out of use" (volume-up)
+        Liascape.Player.LiascapePlayerScreens.EnsureSeen();
         if (Liascape.Web.AppOps.RunAction(action, screen, out var said) is string err)
         {
             Console.Error.WriteLine($"liascape {name}: {err}");

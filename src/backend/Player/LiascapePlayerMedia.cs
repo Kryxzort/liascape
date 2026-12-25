@@ -46,7 +46,7 @@ public static class LiascapePlayerMedia
         }
     }
 
-    // The event handlers on the shared client — before anything subscribes it (LiascapePlayerProgram.Sync at serve start):
+    // The event handlers on the shared client — before anything subscribes it (PlayerProgram.Sync at serve start):
     // an event or an outbox drain with no handler would be lost.
     internal static void Hook() => _ = C;
 

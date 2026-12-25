@@ -35,18 +35,13 @@ public sealed class PlayerProgram
     // All's and every screen's this process has met
     public static IReadOnlyList<PlayerProgram> Known => [All, .. _screens.Values.OrderBy(p => p.Id, StringComparer.Ordinal)];
 
-    // every screen program the player holds (`state.programs`) becomes Known
-    internal static void MeetPlayers()
+    // Every screen program the player holds (a `state` read's `programs`) becomes Known: a process started since it was
+    // loaded (an app restart, a one-shot CLI) would leave it out of every push. From the screen sync, whose read it is.
+    // Guard: adapter IT § "screens: what plays across replugs, restarts and screens out of use" (volume-up, no backend)
+    internal static void Meet(JsonElement st)
     {
-        var client = LiascapePlayerClient.Shared;
-        if (!client.SocketExists) return;
-        try
-        {
-            var st = client.Call("state", null, LiascapePlayerClient.QuickMs);
-            if (st.TryGetProperty("programs", out var progs) && progs.ValueKind == JsonValueKind.Array)
-                foreach (var pr in progs.EnumerateArray()) OfEvent(pr);
-        }
-        catch (LiascapePlayerException) { }
+        if (st.TryGetProperty("programs", out var progs) && progs.ValueKind == JsonValueKind.Array)
+            foreach (var pr in progs.EnumerateArray()) OfEvent(pr);
     }
 
     // the program a player event is about (its `id`), null when it is none of ours

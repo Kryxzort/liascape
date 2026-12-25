@@ -3530,6 +3530,26 @@ post /action '{"name":"toggle-play"}' >/dev/null
 waitfor 5000 eval 'blank_on VIRTUAL-2 && blank_on VIRTUAL-3' && ok "…toggle-play stops (something plays, though not on the first screen)" \
   || bad "toggle-play with the first screen out of use: V2 $(on_out VIRTUAL-2), V3 $(on_out VIRTUAL-3) (want blank)"
 post /screens/"$S1" '{"use":true}' >/dev/null; unplug VIRTUAL-3
+# the volume keys with the app closed: a new process knows neither the screens nor their programs until it asks
+setting '.Volume = 50'; a_and_b
+pl_play "[\"$Bc\",\"$C\"]" "$S2"; waitfor $WAIT prog_has "$P2" || bad "precondition: $P2"
+post "/playlist/state?screen=$S2" '{"settings":{"intervalSeconds":600}}' >/dev/null; sleep 0.5
+next_gain() { ctl get "{\"path\":\"$P2.defaults\"}" | jq -r '.value["gain.user"]'; }
+next_is() { near "$(next_gain)" "$1" 0.05; }
+waitfor $WAIT next_is "$(dB 50)" || bad "precondition: $P2's next at 50 % → $(next_gain)"
+backend_down; scli volume-up
+waitfor $WAIT gain_is VIRTUAL-1 user "$(dB 55)" && waitfor 3000 gain_is VIRTUAL-2 user "$(dB 55)" && waitfor 3000 next_is "$(dB 55)" \
+  && ok "no backend: liascape volume-up → both screens at 55 %, $P2's next item too" \
+  || bad "volume-up, no backend: V1 $(gget VIRTUAL-1 user), V2 $(gget VIRTUAL-2 user), $P2's next $(next_gain) (want $(dB 55))"
+backend_up backend-screens7.log
+post /screens/"$S2" '{"volume":40}' >/dev/null
+waitfor $WAIT gain_is VIRTUAL-2 user "$(dB 40)" && waitfor 3000 next_is "$(dB 40)" || bad "precondition: $S2 at 40 % → $(gget VIRTUAL-2 user), next $(next_gain)"
+backend_down; scli volume-up
+waitfor $WAIT gain_is VIRTUAL-1 user "$(dB 60)" && sleep 1 && gain_is VIRTUAL-2 user "$(dB 40)" && next_is "$(dB 40)" \
+  && ok "…$S2 at its own 40 % keeps it, VIRTUAL-1 at 60 %" \
+  || bad "volume-up, no backend, $S2 at its own 40 %: V1 $(gget VIRTUAL-1 user) (want $(dB 60)), V2 $(gget VIRTUAL-2 user), next $(next_gain) (want $(dB 40))"
+backend_up backend-screens8.log
+post /screens/"$S2" '{"volume":null}' >/dev/null; setting '.Volume = 100'
 stop_now
 setting '.GlobalTransitionEnabled = true'
 fi
