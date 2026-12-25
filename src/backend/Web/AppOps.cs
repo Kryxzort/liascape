@@ -70,9 +70,12 @@ public static class AppOps
         var bar = PlaylistService.LoadCurrentState();
         // nothing in it can play (scenes off and every item a scene, …): refused with why, what plays is left alone and the
         // session isn't saved. Guard: scripts/test-liascape-player-adapter.sh § "a playlist with nothing playable"
-        // every screen follows All again (their own programs end) once it is known to load, before it loads
+        // every screen follows All again (their own programs end) once it is known to load, before it loads; what each allows
+        // counts from the load on, a scene skipped from the first item. Guard: adapter IT § "screens: what plays across
+        // replugs, restarts and screens out of use" ("a Play of [scene, a] on All")
         if (PlayerHelper.LoadProgram(paths, s, ps, shuffle, interval, adv, from: playFrom != null ? "index" : null, index: playFrom ?? 0,
-                key: LiascapePlayerProgram.KeyOf(bar?.Name), beforeLoad: ScreenOps.RejoinAll) == null)
+                key: LiascapePlayerProgram.KeyOf(bar?.Name), beforeLoad: ScreenOps.RejoinAll,
+                screens: ScreenOps.AfterRejoin(ScreensService.Load())) == null)
             return PlayerHelper.NoPlayableInPlaylist;
         Save(s, new LastSession { Paths = paths, Playlist = true });
         return "";

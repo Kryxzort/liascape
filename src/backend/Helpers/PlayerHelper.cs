@@ -661,10 +661,10 @@ public static class PlayerHelper
     // queued load (its result: null = loaded, else why not), or null when nothing in it can play — then nothing is
     // queued and what plays is left alone; the caller says why (NoPlayableInPlaylist).
     public static Task<string?>? LoadProgram(IReadOnlyList<string> paths, AppSettings s, PlaylistSettings? ps, bool shuffle, int intervalSeconds, bool advance,
-        string? from, int index = 0, string? key = null, string target = "all", Action? beforeLoad = null)
+        string? from, int index = 0, string? key = null, string target = "all", Action? beforeLoad = null, ScreensFile? screens = null)
     {
         if (paths.Count == 0) return null;
-        var spec = LiascapePlayerProgram.BuildSpec(paths, s, ps, shuffle, intervalSeconds, advance, key, target);
+        var spec = LiascapePlayerProgram.BuildSpec(paths, s, ps, shuffle, intervalSeconds, advance, key, target, screens);
         if (spec.Items.All(i => i.Skip))
         {
             LiascapePlayerClient.Log("program: no item of the playlist can play — not loaded");

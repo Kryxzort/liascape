@@ -3550,6 +3550,14 @@ waitfor $WAIT gain_is VIRTUAL-1 user "$(dB 60)" && sleep 1 && gain_is VIRTUAL-2 
   || bad "volume-up, no backend, $S2 at its own 40 %: V1 $(gget VIRTUAL-1 user) (want $(dB 60)), V2 $(gget VIRTUAL-2 user), next $(next_gain) (want $(dB 40))"
 backend_up backend-screens8.log
 post /screens/"$S2" '{"volume":null}' >/dev/null; setting '.Volume = 100'
+# "Allow scenes" off on a screen of its own holds once a Play on All takes the screen back: no scene, not even first
+post /screens/"$S2" '{"allowScenes":false}' >/dev/null
+a_and_b; n0=$(nsch); pl_play "[\"$SCN\",\"$A\"]" ""
+waitfor $WAIT prog_has prog:main && waitfor $WAIT v_are "$A" "$A"; sleep 1
+scn_sched() { ctl logs '{"kind_prefix":"transition.scheduled","limit":10000}' | jq --argjson n "$n0" --arg p "$SCN" '[.events[$n:][] | select(.path==$p)] | length'; }
+[ "$(scn_sched)" = 0 ] && v_are "$A" "$A" && ok "a Play of [scene, a] on All takes back a screen with scenes off → the scene never starts" \
+  || bad "Play on All × $S2 with scenes off: the scene started $(scn_sched) time(s), $(vs)"
+post /screens/"$S2" '{"allowScenes":true}' >/dev/null
 stop_now
 setting '.GlobalTransitionEnabled = true'
 fi

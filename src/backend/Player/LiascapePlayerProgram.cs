@@ -44,11 +44,11 @@ public static class LiascapePlayerProgram
     // what differs from them (an override, its own `af`, a scene's kind/preview/normalization/props/seed, an image's
     // kind) and `Skip` = the pickers' rule (IsSkippedPath: a scene that can't play, a crashed one not whitelisted).
     public static Spec BuildSpec(IReadOnlyList<string> paths, AppSettings s, PlaylistSettings? p, bool shuffle, int intervalSeconds, bool advance,
-        string? key = null, string target = "all")
+        string? key = null, string target = "all", ScreensFile? screens = null)
     {
         var rot = PlayerHelper.EffectiveRotation(s, p);
         var defaults = LiascapePlayerMedia.DesiredGlobal(s, target);
-        return new Spec(BuildItems(paths, s, defaults, target), defaults, shuffle ? "shuffle" : "sequential", advance ? "on_end" : "timer",
+        return new Spec(BuildItems(paths, s, defaults, target, screens), defaults, shuffle ? "shuffle" : "sequential", advance ? "on_end" : "timer",
             Ms(intervalSeconds), Ms(rot.Max), rot.SeparateScenes, Ms(rot.ScenesAfter), TransitionMap(s, p),
             key ?? KeyOf(PlaylistService.LoadState(target)?.Name, target), PlayerHelper.EffectiveStart(s, p), WhileParkedOf(s));
     }
@@ -79,14 +79,16 @@ public static class LiascapePlayerProgram
     }
 
     // `target`: the program's screen ("all" or its id) — its screen level, and its scenes rule (a screen with scenes off,
-    // or All while a follower has them off, skips every scene; pushed again on the change, ScreenOps.Patch)
-    public static List<Item> BuildItems(IReadOnlyList<string> paths, AppSettings s, Dictionary<string, object?>? defaults = null, string target = "all")
+    // or All while a follower has them off, skips every scene; pushed again on the change, ScreenOps.Patch). `screens`: the screens as the load leaves them, when it
+    // changes who follows All (a Play on All); null = as they are saved
+    public static List<Item> BuildItems(IReadOnlyList<string> paths, AppSettings s, Dictionary<string, object?>? defaults = null, string target = "all",
+        ScreensFile? screens = null)
     {
         defaults ??= LiascapePlayerMedia.DesiredGlobal(s, target);
         // asked only for a scene item (a video's skip never depends on it): with no player answering it runs
         // `liascape-player scene-check`, ~55 ms in front of a videos-only playlist's load
         var scenesOk = new Lazy<bool>(() => PlayerStatus.ScenesPlayable(s));
-        var screenBlocks = new Lazy<bool>(() => ScreenRules.SceneRefusal(target, true, ScreensService.Load(),
+        var screenBlocks = new Lazy<bool>(() => ScreenRules.SceneRefusal(target, true, screens ?? ScreensService.Load(),
             LiascapePlayerScreens.ConnectedIds) != null);
         // each item's fields read its index entry ~4 times: one read of each index for the whole list (LibraryStore.ReadScope)
         using var reads = LibraryStore.ReadScope();
