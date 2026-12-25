@@ -46,22 +46,73 @@ public static class ImportService
         string ext = picture || LibraryService.ImportedMediaExts.Contains(Ext(src)) ? Ext(src) : ".mp4";
         string MediaName(string name) => picture ? LibraryService.StillName(name, ext) : name + ext;
 
-        string key = await AdmitAsync(src, title, async (item, name) =>
+        sourceId ??= FolderScanner.ImportPrefix + src;
+        string key = await AdmitAsync(sourceId, title, folder: false, async (item, name, fresh) =>
         {
-            string media = Path.Combine(Directory.CreateDirectory(item).FullName, MediaName(name));
+            bool linked = Linked(item, name) ?? link;
+            if (fresh)
+            {
+                // a placement that fails (a picture ffmpeg can't read) takes the folder it made with it: an empty imported/<key>
+                // would hold the name from the next import of that title.
+                // Guard: scripts/test-item-actions.sh § link "a picture whose bytes can't be read"
+                if (!LibraryService.MakeNewDir(item)) throw new IOException($"the name {name} was taken meanwhile");
+                try { await FillAsync(item, name, linked); }
+                catch { LibraryService.DropNewDir(item); throw; }
+                return;
+            }
+            if (!IsFolderItem(item)) { await FillAsync(item, name, linked); return; }
+            // what was a Wallpaper Engine folder: a link to the user's own folder is never written through, and a copy's
+            // project.json would still name the old file. The item's own folder is filled apart and takes its place whole.
+            // Guard: scripts/test-folder-import.sh § linked
+            string stage = NewStage();
+            try
+            {
+                await FillAsync(Directory.CreateDirectory(stage).FullName, name, linked);
+                Replace(item, fresh, () => Directory.Move(stage, item));
+            }
+            finally { LibraryService.TryDeleteDir(stage); }
+        }, (m, name) => { m.Title = name; meta?.Invoke(m); });
+
+        async Task FillAsync(string dir, string name, bool linked)
+        {
+            string media = Path.Combine(dir, MediaName(name));
             if (media == src) return;
             // a picture no decoder reads would be a wallpaper that never shows
             if (picture) await ReadableAsync(src);
             if (take) await PlaceAsync(media, (part) => { File.Move(src, part); return Task.CompletedTask; });
-            // a re-import keeps the item's form: a link stays a link, a copy is copied again
-            else if (File.Exists(media) ? LibraryService.IsSymlink(media) : link) await PlaceAsync(media, (part) => { File.CreateSymbolicLink(part, src); return Task.CompletedTask; });
+            else if (linked) await PlaceAsync(media, (part) => { File.CreateSymbolicLink(part, src); return Task.CompletedTask; });
             else await PlaceAsync(media, (part) => Task.Run(() => File.Copy(src, part)));
-        }, (m, name) => { m.Title = name; meta?.Invoke(m); }, sourceId);
+        }
 
-        // outside the gate: a slow ffmpeg holds up no other import, and the item is listed (without its card picture) meanwhile
-        string dir = Path.Combine(LibraryStore.SourceDir(LibraryStore.Imported), key);
-        await ThumbnailAsync(Path.Combine(dir, MediaName(key)), Path.Combine(dir, key + ".jpg"), picture);
+        string placed = Path.Combine(LibraryStore.SourceDir(LibraryStore.Imported), key, MediaName(key));
+        await CardAsync(key, sourceId, (made) => ThumbnailAsync(placed, made, picture));
         return LibraryService.LoadOne(LibraryStore.Imported, key);
+    }
+
+    // The item's card picture. Made outside Gate, so a slow ffmpeg holds up no other import (the item is listed without it
+    // meanwhile), and moved in under it, only while the item is still this import's own folder: deleted meanwhile, its name may
+    // be a link to the user's own folder by now, which nothing may write into. One that can't be made costs only itself.
+    private static async Task CardAsync(string key, string sourceId, Func<string, Task> make)
+    {
+        string stage = NewStage(), made = Path.Combine(stage, "card.jpg");
+        try
+        {
+            Directory.CreateDirectory(stage);
+            await make(made);
+            await Gate.WaitAsync();
+            try
+            {
+                string item = Path.Combine(LibraryStore.SourceDir(LibraryStore.Imported), key);
+                if (LibraryService.IsSymlink(item) || !Directory.Exists(item)
+                    || LibraryStore.LoadIndex(LibraryStore.Imported).GetValueOrDefault(key)?.SourceUrl != sourceId) return;
+                string card = Path.Combine(item, key + ".jpg");
+                File.Delete(card);
+                if (File.Exists(made)) File.Move(made, card);
+            }
+            finally { Gate.Release(); }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Console.WriteLine($"import: {key}: no card picture: {e.Message}"); }
+        finally { LibraryService.TryDeleteDir(stage); }
     }
 
     // A Wallpaper Engine item folder (a scene, a preset, or a video beside its project.json) → imported/<key> itself: a link
@@ -72,14 +123,10 @@ public static class ImportService
     {
         if (!f.Folder || !Directory.Exists(f.Path)) return null;
         string src = Path.GetFullPath(f.Path);
-        string key = await AdmitAsync(src, f.Title, async (item, _) =>
+        string key = await AdmitAsync(FolderScanner.ImportPrefix + src, f.Title, folder: true, async (item, name, fresh) =>
         {
-            bool there = Directory.Exists(item) || File.Exists(item);
-            if (there ? LibraryService.IsSymlink(item) : link)
-            {
-                if (!there) File.CreateSymbolicLink(item, src);
-            }
-            else await CopyFolderInAsync(src, item);
+            if (!(Linked(item, name) ?? link)) await CopyFolderInAsync(src, item, fresh);
+            else if (fresh || new FileInfo(item).LinkTarget != src) Replace(item, fresh, () => File.CreateSymbolicLink(item, src));
         }, (m, _) =>
         {
             m.Title = f.Title;
@@ -90,14 +137,14 @@ public static class ImportService
         return LibraryService.LoadOne(LibraryStore.Imported, key);
     }
 
-    // An import's way in, all under Gate: its key, `place` putting the source at imported/<key> (the item's path and key
-    // given), then its index entry (SourceUrl, and what `describe` adds). The order is forced, not chosen: a key is only
+    // An import's way in, all under Gate: its key, `place` putting the source at imported/<key> (given the item's path,
+    // its key, and whether the name was free: a download or an Undo can still take it, so `place` never writes into or removes
+    // what it didn't make), then its index entry (SourceUrl, and what `describe` adds). The order is forced, not chosen: a key is only
     // known free while Gate is held, and the entry is written once its file is whole, so /library never lists an item with
-    // nothing behind it and a placement that throws leaves the index as it was. The key back.
-    private static async Task<string> AdmitAsync(string src, string title, Func<string, string, Task> place, Action<LibMeta, string> describe,
-        string? source = null)
+    // nothing behind it and a placement that throws leaves the index as it was. `folder`: the source is a Wallpaper Engine
+    // folder; an item that was the other kind keeps only what the user set, never the old file's facts. The key back.
+    private static async Task<string> AdmitAsync(string sourceId, string title, bool folder, Func<string, string, bool, Task> place, Action<LibMeta, string> describe)
     {
-        string sourceId = source ?? FolderScanner.ImportPrefix + src;
         await Gate.WaitAsync();
         try
         {
@@ -105,19 +152,13 @@ public static class ImportService
             Directory.CreateDirectory(LibraryStore.SourceDir(LibraryStore.Imported));
             string key = KeyFor(sourceId, title);
             string item = Path.Combine(LibraryStore.SourceDir(LibraryStore.Imported), key);
-            // a placement that fails (a picture ffmpeg can't read) takes the folder it made with it: an empty imported/<key>
-            // would hold the name from the next import of that title. A re-import's folder was there before: it stays.
-            // Guard: scripts/test-item-actions.sh § link "a picture whose bytes can't be read"
-            bool fresh = !Directory.Exists(item) && !File.Exists(item);
-            try { await place(item, key); }
-            catch
-            {
-                if (fresh) LibraryService.TryDeleteDir(item);
-                throw;
-            }
+            bool fresh = !Taken(item), otherKind = !fresh && IsFolderItem(item) != folder;
+            await place(item, key, fresh);
             LibraryStore.UpdateIndex(LibraryStore.Imported, (index) =>
             {
                 var m = index.GetValueOrDefault(key) ?? new LibMeta();
+                if (otherKind)
+                    m = new LibMeta { Volume = m.Volume, Speed = m.Speed, Whitelist = m.Whitelist, AddedAt = m.AddedAt, WatchedFrom = m.WatchedFrom, SourceSig = m.SourceSig };
                 m.SourceUrl = sourceId;
                 describe(m, key);
                 index[key] = m;
@@ -129,7 +170,7 @@ public static class ImportService
     }
 
     // The key this source already has, else the title's name made free with " (n)" (the way a file manager names a copy).
-    // Under Gate.
+    // Never index.json, the source folder's own file. Under Gate.
     private static string KeyFor(string sourceId, string title)
     {
         foreach (var (key, m) in LibraryStore.LoadIndex(LibraryStore.Imported))
@@ -139,8 +180,50 @@ public static class ImportService
         for (int i = 1; ; i++)
         {
             string candidate = i == 1 ? name : $"{name} ({i - 1})";
-            if (!Directory.Exists(Path.Combine(dir, candidate)) && !File.Exists(Path.Combine(dir, candidate))) return candidate;
+            if (candidate != "index.json" && !Taken(Path.Combine(dir, candidate))) return candidate;
         }
+    }
+
+    // a link whose target is gone holds its name too
+    private static bool Taken(string item) => Directory.Exists(item) || File.Exists(item) || LibraryService.IsSymlink(item);
+
+    // the item is a Wallpaper Engine folder: a link to the user's own, or the library's copy of one
+    private static bool IsFolderItem(string item) => LibraryService.IsSymlink(item) || File.Exists(Path.Combine(item, "project.json"));
+
+    // The form an item has, which a re-import keeps, whatever its source is by now: a link (the item itself, or its file) or a
+    // copy. null: nothing of it is there.
+    private static bool? Linked(string item, string key)
+    {
+        if (IsFolderItem(item)) return LibraryService.IsSymlink(item);
+        string? media = LibraryService.ImportedMediaExts.Select(e => key + e).Concat(ImageExtensions.Select(e => LibraryService.StillName(key, e)))
+            .Select(n => Path.Combine(item, n)).FirstOrDefault(Taken);
+        return media == null ? null : LibraryService.IsSymlink(media);
+    }
+
+    private static string NewStage() => Path.Combine(LibraryService.TrashPath, $"import-{Guid.NewGuid():N}"[..15]);
+
+    // `put` makes what comes at `item` in place of what is there, which is back as it was when `put` throws. A link is only
+    // ever unlinked: nothing behind it is touched. `fresh`: the name was free, and what has it by now isn't this import's to
+    // replace: `put` then throws (a link or a folder is never made over another).
+    private static void Replace(string item, bool fresh, Action put)
+    {
+        if (fresh) { put(); return; }
+        string? link = new FileInfo(item).LinkTarget;
+        string? previous = link == null && Directory.Exists(item) ? NewStage() + "-old" : null;
+        if (link != null) File.Delete(item);
+        else if (previous != null)
+        {
+            Directory.CreateDirectory(LibraryService.TrashPath);
+            Directory.Move(item, previous);
+        }
+        try { put(); }
+        catch
+        {
+            if (link != null) File.CreateSymbolicLink(item, link);
+            else if (previous != null) Directory.Move(previous, item);
+            throw;
+        }
+        if (previous != null) LibraryService.TryDeleteDir(previous);
     }
 
     // `dest` appears whole or not at all: written as a side file (its own extension last, for ffmpeg), then renamed over it
@@ -166,23 +249,15 @@ public static class ImportService
             throw new InvalidDataException($"ffmpeg couldn't read {Path.GetFileName(src)} as a picture");
     }
 
-    private static async Task CopyFolderInAsync(string src, string item)
+    private static async Task CopyFolderInAsync(string src, string item, bool fresh)
     {
-        Directory.CreateDirectory(LibraryService.TrashPath);
-        string stage = Path.Combine(LibraryService.TrashPath, $"import-{Guid.NewGuid():N}"[..15]);
-        try { await Task.Run(() => LibraryService.CopyTree(src, stage)); }
-        catch { LibraryService.TryDeleteDir(stage); throw; }
-        if (!Directory.Exists(item)) { Directory.Move(stage, item); return; }
-        string previous = stage + "-old";
-        Directory.Move(item, previous);
-        try { Directory.Move(stage, item); }
-        catch
+        string stage = NewStage();
+        try
         {
-            Directory.Move(previous, item);
-            LibraryService.TryDeleteDir(stage);
-            throw;
+            await Task.Run(() => LibraryService.CopyTree(src, stage));
+            Replace(item, fresh, () => Directory.Move(stage, item));
         }
-        LibraryService.TryDeleteDir(previous);
+        catch { LibraryService.TryDeleteDir(stage); throw; }
     }
 
     // A picture's thumbnail is the picture scaled down. A video's is its first frame that is neither near-black nor near-white

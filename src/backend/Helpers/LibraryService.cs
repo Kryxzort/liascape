@@ -961,13 +961,15 @@ public static class LibraryService
             if (!Directory.Exists(weDir)) continue;            // the WE-dir copy hasn't appeared
             var link = Path.Combine(localDir, id);
             if (Directory.Exists(link) || File.Exists(link)) continue; // already represented under local/
+            bool made = false;
             try
             {
                 File.CreateSymbolicLink(link, weDir);          // local/<id> → WE dir (scene-ness rides in meta.IsScene)
+                made = true;
                 Directory.Delete(dir, recursive: true);        // drop the direct-DL copy (reclaim disk)
                 moved.Add(id);
             }
-            catch { try { if (File.Exists(link) || Directory.Exists(link)) File.Delete(link); } catch { } }
+            catch { try { if (made) File.Delete(link); } catch { } } // one a sync or a download made meanwhile stays
         }
         if (moved.Count == 0) return;
         // each moved entry (with its overrides as they are NOW) goes workshop → local under the index lock; local
@@ -1285,6 +1287,25 @@ public static class LibraryService
     {
         try { if (IsSymlink(dir)) File.Delete(dir); else Directory.Delete(dir, recursive: true); } catch { }
     }
+
+    // Makes `dir` only when nothing has its name yet (mkdir: one step, never through a link, one whose target is gone included);
+    // false when something has. Directory.CreateDirectory is content with a link to the user's own folder that took the name
+    // just before, and what follows is then written into that folder.
+    // Guard: scraper-selftest "a name taken meanwhile: …"
+    internal static bool MakeNewDir(string dir)
+    {
+        BeforeNewDir?.Invoke(dir);
+        if (mkdir(dir, 0x1FF) == 0) return true; // 0777, less the umask
+        int why = System.Runtime.InteropServices.Marshal.GetLastPInvokeError();
+        if (why == 17) return false; // EEXIST
+        throw new IOException($"couldn't make {dir}: {System.Runtime.InteropServices.Marshal.GetPInvokeErrorMessage(why)}");
+    }
+    [System.Runtime.InteropServices.DllImport("libc", SetLastError = true)]
+    private static extern int mkdir([System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPUTF8Str)] string path, uint mode);
+    internal static Action<string>? BeforeNewDir;   // tests only: what takes a name right before its folder is made
+
+    // The folder a failed download or import made (MakeNewDir) goes; a link by its name now is someone else's and stays.
+    internal static void DropNewDir(string dir) { if (!IsSymlink(dir)) TryDeleteDir(dir); }
 
     internal static bool IsSymlink(string path)
     { try { return new FileInfo(path).LinkTarget != null || new DirectoryInfo(path).LinkTarget != null; } catch { return false; } }

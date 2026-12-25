@@ -1,4 +1,44 @@
 {
+  "a name taken meanwhile: a download\u0027s": {
+    "item": "$LIB/imported/Taken (1)/Taken (1).mp4",
+    "link": "$TMP/theirs",
+    "next": true,
+    "theirs": [
+      "mine.txt: mine"
+    ]
+  },
+  "a name taken meanwhile: a download\u0027s that then fails": {
+    "item": "error: HttpRequestException",
+    "link": "$TMP/theirs",
+    "next": false,
+    "theirs": [
+      "mine.txt: mine"
+    ]
+  },
+  "a name taken meanwhile: a download\u0027s, its item deleted": {
+    "item": "error: IOException",
+    "link": "$TMP/theirs",
+    "next": false,
+    "theirs": [
+      "mine.txt: mine"
+    ]
+  },
+  "a name taken meanwhile: a link whose target is gone": {
+    "item": "$LIB/imported/Taken Gone (1)/Taken Gone (1).mp4",
+    "link": "$TMP/gone",
+    "next": true,
+    "theirs": [
+      "mine.txt: mine"
+    ]
+  },
+  "a name taken meanwhile: an import\u0027s": {
+    "item": "error: IOException",
+    "link": "$TMP/theirs",
+    "next": false,
+    "theirs": [
+      "mine.txt: mine"
+    ]
+  },
   "child process: exits, its child holding the pipe": {
     "result": {
       "err": "",

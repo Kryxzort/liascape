@@ -15,6 +15,10 @@
 #          leaves the library and the playlist, a removed copy stays; a folder that is gone or reads as empty removes
 #          nothing; an item the user deletes never comes back; a scene waits for "Play scenes"; "Add new wallpapers to the
 #          playlist" adds what a watch brings; unwatching keeps the items and stops the pickup.
+#  linked: an item that is a link to the user's own folder, its index entry naming a file (an Undo gave it back): that file
+#          imported again, and changed in a watched folder, gives the item a folder of its own and leaves every file of the
+#          user's folder as it was (name, size, write time, content); an import that fails leaves the link. A copied folder
+#          whose path is a file by now becomes that file.
 #  subscribed: a backed-up Workshop folder imported, then its subscription's folder synced (the WE auto-import): one item,
 #          no local/ link beside it; deleting either leaves the other's files, and the subscription comes in once the
 #          imported item is gone.
@@ -163,7 +167,12 @@ for mode in copied linked; do
   hasnt "$t" || bad "the first $mode import didn't delete"
   rm -rf "$IMP"
 done
-rm -rf "$FIRST"
+# imported/index.json is the index: an item may not take its name before it is there
+vid "$FIRST/index.json.mp4"; post /library/import "$(jq -nc --arg p "$FIRST/index.json.mp4" '{path: $p, title: "index.json"}')" > /dev/null
+check "a first import titled index.json leaves the index its name" "$([ -f "$IMP/index.json" ] && echo file) $(item "index.json (1)" | jq -r .videoPath)" \
+  "file $IMP/index.json (1)/index.json (1).mp4"
+post /library/delete "$(item "index.json (1)")" > /dev/null
+rm -rf "$FIRST" "$IMP"
 
 echo "== scan"
 post /library/import "$(jq -nc --arg p "$S/already.mp4" '{path: $p, title: "already"}')" >/dev/null
@@ -221,6 +230,58 @@ check "deleted: the links and the copy are gone" "$(ls "$IMP" | grep -cE '^(loos
 rm -rf "$S/withlink"
 check "every source file is where it was, unchanged" "$(cd "$S" && find . -path ./locked -prune -o -type f -print0 2>/dev/null | sort -z | xargs -0 sha1sum | sha1sum)" "$SRC_SUM"
 check "the folder a copy linked to is untouched" "$(cat "$T/outside/keep/k.txt")" keep
+
+echo "== linked: an item that links to the user's own folder is never written through"
+# An index entry can name a file while the item of that name is a link to a Wallpaper Engine folder (an Undo onto a taken name
+# left it so; the section writes it itself, since no request does any more): importing the entry's file again (an import; a
+# watched folder's changed file) finds that link as its item. The user's folder
+# holds files under the names an import writes; every one is compared by name, size, write time and content.
+LK=$T/linked; mkdir -p "$LK/watched"
+snap() { python3 -I -c 'import hashlib, pathlib, sys; r = pathlib.Path(sys.argv[1]); [print(p.relative_to(r), f"link {p.readlink()}" if p.is_symlink() else f"{p.stat().st_size} B {p.stat().st_mtime_ns} {hashlib.sha1(p.read_bytes()).hexdigest()}" if p.is_file() else "folder", sep=": ") for p in sorted(r.rglob("*"))]' "$1"; }
+same() { local d; if d=$(diff "$1" <(snap "$2")); then echo unchanged; else echo "changed: $(grep '^[<>]' <<< "$d" | cut -c1-110 | tr '\n' ' ')"; fi; }   # $1 snapshot, $2 folder
+ownfolder() { local n; wevid "$1" "$2"; for n in "$2.mp4" "$2.jpg" "$2.still.png" preview.gif; do echo "the user's own $n" > "$1/$n"; done; }
+unlinked() { [ -d "$IMP/$1" ] && [ ! -L "$IMP/$1" ] && [ -s "$IMP/$1/$1.jpg" ]; }   # a folder of the library's own, its card picture made
+# onlink <title> <WE folder>: the item deleted, the folder of the same title linked in its place, the item's old entry on it
+onlink() {
+  local e; e=$(meta "$1")
+  post /library/delete "$(item "$1")" > /dev/null
+  post /library/import-found "$(jq -nc --arg p "$2" '{paths: [$p], copy: false}')" > /dev/null; wait_for 30 idle; wait_for 10 has "$1"
+  jq --arg k "$1" --argjson e "$e" '.[$k] = $e' "$IMP/index.json" > "$T/index.new" && cp "$T/index.new" "$IMP/.index.new" && mv "$IMP/.index.new" "$IMP/index.json"
+}
+pic "$LK/Linked Pic.png"; post /library/import "$(jq -nc --arg p "$LK/Linked Pic.png" '{path: $p, title: "Linked Pic"}')" > /dev/null
+ownfolder "$LK/we-pic" "Linked Pic"; snap "$LK/we-pic" > "$T/we-pic.snap"
+onlink "Linked Pic" "$LK/we-pic"
+state() { echo "$(readlink "$IMP/$1") $(meta "$1" | jq -r .sourceUrl)"; }
+check "a file's entry on a link to the user's folder (else this section proves nothing)" "$(state "Linked Pic")" "$LK/we-pic import:$LK/Linked Pic.png"
+cp "$LK/Linked Pic.png" "$T/good.png"; echo "no picture" > "$LK/Linked Pic.png"
+post /library/import "$(jq -nc --arg p "$LK/Linked Pic.png" '{path: $p, title: "Linked Pic"}')" > /dev/null
+check "an import that fails: the link and its entry as they were, nothing left behind" \
+  "$(state "Linked Pic") $(find "$LIB/.trash" -name 'import-*' 2>/dev/null | wc -l) $(same "$T/we-pic.snap" "$LK/we-pic")" "$LK/we-pic import:$LK/Linked Pic.png 0 unchanged"
+cp "$T/good.png" "$LK/Linked Pic.png"
+post /library/import "$(jq -nc --arg p "$LK/Linked Pic.png" '{path: $p, title: "Linked Pic"}')" > /dev/null
+check "imported again: the item gets a folder of its own, still linking its file" \
+  "$(unlinked "Linked Pic" && echo own) $(item "Linked Pic" | jq -r .videoPath) $(readlink "$IMP/Linked Pic/Linked Pic.still.png")" \
+  "own $IMP/Linked Pic/Linked Pic.still.png $LK/Linked Pic.png"
+check "…the import changed no file of the user's folder" "$(same "$T/we-pic.snap" "$LK/we-pic")" unchanged
+vid "$LK/watched/Linked Vid.mp4"
+post /library/import-found "$(jq -nc --arg w "$LK/watched" --arg p "$LK/watched/Linked Vid.mp4" '{paths: [$p], copy: false, watch: $w}')" > /dev/null
+wait_for 30 idle; wait_for 10 has "Linked Vid"
+ownfolder "$LK/we-vid" "Linked Vid"; snap "$LK/we-vid" > "$T/we-vid.snap"
+onlink "Linked Vid" "$LK/we-vid"
+check "the same with a watched folder's item" "$(state "Linked Vid")" "$LK/we-vid import:$LK/watched/Linked Vid.mp4"
+vid "$LK/watched/Linked Vid.mp4" red
+wait_for 10 unlinked "Linked Vid"
+check "its changed file: the item gets a folder of its own" "$(unlinked "Linked Vid" && echo own) $(readlink "$IMP/Linked Vid/Linked Vid.mp4")" "own $LK/watched/Linked Vid.mp4"
+check "…the watched folder changed no file of the user's folder" "$(same "$T/we-vid.snap" "$LK/we-vid")" unchanged
+post /library/watched "$(jq -nc --arg w "$LK/watched" '{path: $w, remove: true}')" > /dev/null
+# a copied Wallpaper Engine folder whose path is a file by now: nothing of the folder may speak for it
+wevid "$LK/Morph.mp4" "Linked Morph" 6666666666
+post /library/import-found "$(jq -nc --arg p "$LK/Morph.mp4" '{paths: [$p], copy: true}')" > /dev/null; wait_for 30 idle; wait_for 10 has "Linked Morph"
+rm -rf "$LK/Morph.mp4"; vid "$LK/Morph.mp4" red; post /library/import "$(jq -nc --arg p "$LK/Morph.mp4" '{path: $p, title: "Morph"}')" > /dev/null
+check "a copied folder that became a file: the item is the file" \
+  "$(ls "$IMP/Linked Morph" | sort | tr '\n' ' ')$(cmp -s "$LK/Morph.mp4" "$IMP/Linked Morph/Linked Morph.mp4" && echo same) $(meta "Linked Morph" | jq -c .workshopId)" "Linked Morph.jpg Linked Morph.mp4 same null"
+for k in "Linked Pic" "Linked Vid" "Linked Morph"; do post /library/delete "$(lib | jq -c --arg d "$IMP/$k/" '[.[] | select(.videoPath | startswith($d))][0]')" > /dev/null; done
+rm -rf "$LK"
 
 echo "== subscribed: an imported Workshop item and Steam's copy of it"
 # A backed-up Workshop folder imported, then subscribed to (Steam's folder appears, the WE auto-import runs): one item, the

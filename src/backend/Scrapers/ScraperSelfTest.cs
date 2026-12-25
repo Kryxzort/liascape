@@ -890,6 +890,51 @@ public static class ScraperSelfTest
                 ["files"] = Directory.Exists(item) ? Directory.GetFiles(item).Length : 0,
             };
         }
+        // a link to the user's own folder that takes the name between its choice and its folder (a folder import, an Undo), or
+        // after the item was deleted mid-download: the download goes to the next name or fails, and what the link leads to, and
+        // the link, stay as they were
+        string theirs = Path.Combine(tmp, "theirs"), imported = LibraryStore.SourceDir(LibraryStore.Imported);
+        async Task Meanwhile(string name, string title, Func<Task<string?>> land)
+        {
+            Directory.CreateDirectory(theirs);
+            File.WriteAllText(Path.Combine(theirs, "mine.txt"), "mine");
+            string item;
+            try { item = Rel(await land()); }
+            catch (Exception e) { item = "error: " + e.GetType().Name; }
+            finally { LibraryService.BeforeNewDir = null; }
+            got["a name taken meanwhile: " + name] = new JsonObject
+            {
+                ["item"] = item, ["link"] = Rel(new FileInfo(Path.Combine(imported, title)).LinkTarget), ["next"] = Directory.Exists(Path.Combine(imported, title + " (1)")),
+                ["theirs"] = new JsonArray(Directory.GetFileSystemEntries(theirs).Order(StringComparer.Ordinal)
+                    .Select((f) => (JsonNode?)JsonValue.Create(Path.GetFileName(f) + ": " + File.ReadAllText(f))).ToArray()),
+            };
+            Directory.Delete(theirs, recursive: true);
+        }
+        void LinkFirst() => LibraryService.BeforeNewDir = (at) => { LibraryService.BeforeNewDir = null; File.CreateSymbolicLink(at, theirs); };
+        async Task<string?> Land(string title, string from, bool copy = false, IProgress<double>? progress = null) =>
+            (await DownloadHelper.DownloadAsync(new DownloadHelper.Request(new WallpaperDetail { Title = title, PreviewUrl = "", DownloadUrl = from }, null)
+            {
+                ThumbnailUrl = Path.Combine(own, "mine.jpg"), CopyLocalFiles = copy,
+            }, progress, default)).VideoPath;
+        await Meanwhile("a download's", "Taken", () => { LinkFirst(); return Land("Taken", site + "/files/neon.mp4", copy: true); });
+        await Meanwhile("a download's that then fails", "Taken Fails", () => { LinkFirst(); return Land("Taken Fails", site + "/files/gone.mp4"); });
+        await Meanwhile("a download's, its item deleted", "Taken Later", () => Land("Taken Later", Path.Combine(own, "mine.mp4"), copy: true, new SyncProgress((_) =>
+        {
+            string at = Path.Combine(imported, "Taken Later");
+            if (new FileInfo(at).LinkTarget != null) return;
+            Directory.Delete(at, recursive: true);
+            File.CreateSymbolicLink(at, theirs);
+        })));
+        await Meanwhile("a link whose target is gone", "Taken Gone", () =>
+        {
+            File.CreateSymbolicLink(Path.Combine(imported, "Taken Gone"), Path.Combine(tmp, "gone"));
+            return Land("Taken Gone", Path.Combine(own, "mine.mp4"), copy: true);
+        });
+        await Meanwhile("an import's", "Taken Import", async () =>
+        {
+            LinkFirst();
+            return (await ImportService.ImportAsync(Path.Combine(own, "mine.mp4"), "Taken Import"))?.VideoPath;
+        });
         server.Stop();
     }
 

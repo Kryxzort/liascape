@@ -98,9 +98,12 @@ public static class DownloadHelper
             string dir = LibraryStore.SourceDir(source);
             // a title that leaves no name would make the key "" and the item's folder the library folder itself
             string name = LibraryService.SanitizeName(d.Title) is { Length: > 0 } n ? n : "wallpaper";
+            Directory.CreateDirectory(dir);
+            // made, not looked for first: a folder import may link the user's own folder under that name at any moment (index.json
+            // is the library's own file, there or not yet)
             key = Enumerable.Range(0, int.MaxValue).Select((n) => n == 0 ? name : $"{name} ({n})")
-                .First((k) => !Directory.Exists(Path.Combine(dir, k)) && !File.Exists(Path.Combine(dir, k)));
-            folder = Directory.CreateDirectory(Path.Combine(dir, key)).FullName;
+                .First((k) => k != "index.json" && LibraryService.MakeNewDir(Path.Combine(dir, k)));
+            folder = Path.Combine(dir, key);
         }
         try
         {
@@ -110,6 +113,9 @@ public static class DownloadHelper
             bool picture = ImportService.ImageExtensions.Contains(ext);
             string media = Path.Combine(folder, picture ? LibraryService.StillName(key, ext) : key + (VideoExts.Contains(ext) ? ext : ".mp4"));
             await BringAsync(d.DownloadUrl, media, r.CopyLocalFiles, d.Referrer, progress, ct);
+            // the library lists the item by now: deleted meanwhile, its name may be a link to the user's own folder, which the
+            // pictures must not go into. Guard: scraper-selftest "a name taken meanwhile: a download's, its item deleted"
+            if (!Directory.Exists(folder) || LibraryService.IsSymlink(folder)) throw new IOException("It was removed from the library while it was downloading.");
             string? still = await AssetAsync(r.ThumbnailUrl, folder, key, ".jpg", r.CopyLocalFiles, ct);
             // a picture with no thumbnail (an import from a link brings no address, or the thumbnail's fetch failed) gets its
             // card picture from itself, as a file import makes one; one ffmpeg can't read stays without, never a failed download.
@@ -127,7 +133,7 @@ public static class DownloadHelper
         }
         catch
         {
-            LibraryService.TryDeleteDir(folder);
+            LibraryService.DropNewDir(folder);
             throw;
         }
     }
