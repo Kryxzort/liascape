@@ -42,6 +42,8 @@
 //   notice:browseFail  the backend refuses a download: the item's card shows why (two lines of it) with Retry, its sidebar the
 //                    whole reason with Retry, no error modal; Retry sends the same download again and clears both; Dismiss clears
 //                    both; a refused Subscribe (an own copy's) shows the same and its Retry subscribes. libops-browsefail-*.png
+//   notice:browseFailLow  the same on a 16:9 thumbnail's low card: the reason, Retry and the dismiss all clear of the card's title
+//                    and of each other, each button the one under the pointer; Retry works. libops-browsefail-low.png
 //   notice:failOff   motion off: that card's failure fades in and out in place
 //   notice:browseGrid  a Browse search that fails says why in the grid, "Try again" asks it again and its cards come
 //   notice:browseMore  a next page that fails says so on a strip over the shown cards, which stay; "Try again" asks that page
@@ -1079,6 +1081,34 @@ app.whenReady().then(async () => {
         if ((await failLook("940011")).side) v.push("the subscribe's Retry worked and its failure stayed");
       }
       await loadLibrary();
+      return v;
+    });
+
+    await cell("notice:browseFailLow — on a 16:9 thumbnail's low card the reason and its buttons fit above the title", async () => {
+      const v = [], ID = "940010";
+      await http("POST", "/settings", { thumbnailAspect: "16:9" });
+      try {
+        await browsePage({ dl: LONG });
+        if (!(await waitFor(() => js(`return !!${cardOf(ID)}`), 5000))) return ["the fake Workshop's cards never came — proved nothing"];
+        await sleep(400); await js(`${cardOf(ID)}.querySelector(".dl-btn").click(); return true`);
+        if (!(await waitFor(async () => (await failLook(ID)).card, 3000, 30))) return ["the card never showed the failed download"];
+        await sleep(500); await shotBrowse("browsefail-low");
+        const l = await js(`const c = ${cardOf(ID)}, n = c.querySelector("[data-card-failed]"), box = (e) => { const r = e.getBoundingClientRect(); return { l: r.left, t: r.top, r: r.right, b: r.bottom }; };
+          const on = (e) => { const r = e.getBoundingClientRect(), h = document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2); return !!h && e.contains(h); };
+          const t = n.querySelector(".dl-failed-text"), re = n.querySelector("[data-retry]"), x = n.querySelector("[aria-label=Dismiss]");
+          return { card: box(n), title: box(c.querySelector(".lib-title")), text: box(t), retry: box(re), x: box(x), lines: Math.round(t.getBoundingClientRect().height / parseFloat(getComputedStyle(t).lineHeight)), onRetry: on(re), onX: on(x), word: (w => w && getComputedStyle(w).display)(n.querySelector(".dl-retry-word")), name: re.getAttribute("aria-label"), tip: n.title }`);
+        console.log(`        ${J(l)}`);
+        if (l.word !== "none") v.push(`the low layout isn't in force on this ${l.card.b - l.card.t} px card (index.css @container dlfail)`);
+        const parts = { "the reason": l.text, Retry: l.retry, "the dismiss": l.x };
+        for (const [n, b] of Object.entries(parts)) if (b.t < l.card.t - 0.5 || b.l < l.card.l - 0.5 || b.r > l.card.r + 0.5 || b.b > l.title.t + 0.5) v.push(`${n} (${J(b)}) leaves the room above the title`);
+        for (const [a, b] of [["the reason", "Retry"], ["the reason", "the dismiss"], ["Retry", "the dismiss"]]) { const p = parts[a], q = parts[b];
+          if (Math.min(p.r, q.r) - Math.max(p.l, q.l) > 0.5 && Math.min(p.b, q.b) - Math.max(p.t, q.t) > 0.5) v.push(`${a} lies on ${b}`); }
+        if (l.lines !== 2) v.push(`${l.lines} lines of the reason (want 2)`);
+        if (!l.onRetry || !l.onX) v.push(`under the pointer: Retry ${l.onRetry}, the dismiss ${l.onX}`);
+        if (l.name !== "Retry" || l.tip !== `Download failed: ${LONG}`) v.push(`Retry is named ${J(l.name)}, the tooltip ${J(l.tip)}`);
+        await js(`window.__b.dl = "hold"; ${cardOf(ID)}.querySelector("[data-card-failed] [data-retry]").click(); return true`); await sleep(500);
+        if ((await bCalls("/download")).length !== 2) v.push("Retry didn't send the download again");
+      } finally { await http("POST", "/settings", { thumbnailAspect: "1:1" }); await loadLibrary(); }
       return v;
     });
 

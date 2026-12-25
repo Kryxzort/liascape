@@ -950,10 +950,12 @@ app.whenReady().then(async () => {
         put(row, '<span class="notice">Saying row</span>'); put(row, '<span class="notice err">Saying rowerr</span>');
         put(bar, '<span class="notice" data-notice="screens">Saying bar</span>'); put(bar, '<span class="notice err" data-notice="undo">Saying barerr</span>');
         put(pg, '<div class="grid-msg alone"><span>Saying grid</span></div>');
-        put(pg, '<div style="position:relative;height:160px"><div class="dl-failed"><span class="dl-failed-text">Saying card</span><button class="dl-retry">Saying retry</button></div></div>');
+        put(pg, '<div style="position:relative;height:160px"><div class="dl-failed"><div class="dl-failed-in"><span class="dl-failed-text">Saying card</span><button class="dl-retry">Saying retry</button></div></div></div>');
         await m.sleep(350);
+        // a drop-shadow in a colour that shows: another filter, or a transparent one, shadows nothing
+        const drop = (f) => [...f.matchAll(/drop-shadow\\(((?:[^()]|\\([^()]*\\))*)\\)/g)].some((s) => !/transparent|rgba\\([^)]*,\\s*0\\)|\\/\\s*0%?\\)/.test(s[1]));
         return [...document.querySelectorAll(".ts-say, .ts-say *")].filter((e) => /^Saying \\w+$/.test(e.textContent) && !e.children.length).map((e) => { const c = getComputedStyle(e);
-          return { what: e.textContent.slice(7), shadow: c.textShadow !== "none" || c.filter !== "none", cls: e.className }; });`;
+          return { what: e.textContent.slice(7), shadow: c.textShadow !== "none" || drop(c.filter), cls: e.className }; });`;
       const says = async (when, want) => { // `want`: whose words carry a shadow
         const got = await page(SAY); if (got.length !== 7) v.push(`${when}: ${got.length} of 7 messages up — proved nothing`);
         for (const g of got) if (g.shadow !== want.includes(g.what)) v.push(`${when}: the message "${g.what}" ${g.shadow ? "is shadowed" : "has no shadow"}`);

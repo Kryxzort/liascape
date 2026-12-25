@@ -9,17 +9,19 @@ const stop = (e: React.MouseEvent) => e.stopPropagation();
 
 // What couldn't be done with an item (store downloadFailed: a download, a subscribe, an unsubscribe, a removal, a Hide), on
 // its Browse card over the picture, where the download's progress shows: two lines of the reason, Retry (the action that
-// failed again) and a dismiss. The whole reason is in its sidebar (SideFailed). A click beside the buttons is the card's own.
-// Guard: probe-libops notice:browseFail, notice:failOff
+// failed again; its icon alone on a low card) and a dismiss. The whole reason is in its tooltip and its sidebar (SideFailed). A
+// click beside the buttons is the card's own. Guard: probe-libops notice:browseFail, notice:browseFailLow, notice:failOff
 export function CardFailed({ failKey, text }: { failKey: string; text: string | null }) {
   const motion = useMotion();
   const { value, closing } = useLinger(text, OUT_MS, motion);
   if (value == null) return null;
   const st = useStore.getState;
   return (
-    <div className={`dl-failed${closing ? " out" : ""}`} data-card-failed role="status" inert={closing}>
-      <span className="dl-failed-text">{value}</span>
-      <button className="dl-retry ico" data-retry onClick={(e) => { stop(e); st().retryFailed(failKey); }} onDoubleClick={stop}><RotateCw size={13} />Retry</button>
+    <div className={`dl-failed${closing ? " out" : ""}`} data-card-failed role="status" title={value} inert={closing}>
+      <div className="dl-failed-in">
+        <span className="dl-failed-text">{value}</span>
+        <button className="dl-retry ico" data-retry aria-label="Retry" onClick={(e) => { stop(e); st().retryFailed(failKey); }} onDoubleClick={stop}><RotateCw size={13} /><span className="dl-retry-word">Retry</span></button>
+      </div>
       <button className="dl-x" aria-label="Dismiss" onClick={(e) => { stop(e); st().dismissFailed(failKey); }} onDoubleClick={stop}><X size={14} /></button>
     </div>
   );

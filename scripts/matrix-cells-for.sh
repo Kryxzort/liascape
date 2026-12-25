@@ -92,7 +92,7 @@ for f in $FILES; do
       echo "  $f → nothing in the matrix (--probe probe-libops.js libops:status / libops:combined / libops:single, notice:, bar:status:room; --probe probe-layout.js look:vramHold)" >&2; runs probe-libops.js 'libops:status|libops:combined|libops:single|notice:|bar:status:room'; runs probe-layout.js 'look:vramHold'; runs probe-screens.js 'screens:status:|screens:bar:single' ;;
     # what couldn't be done with an item or a Browse list, on its card, in its sidebar and in the grid
     app/ui/src/components/FailedNote.tsx|app/ui/src/components/GridMsg.tsx)
-      echo "  $f → nothing in the matrix (--probe probe-libops.js notice:browseFail / failOff / browseGrid / browseMore)" >&2; runs probe-libops.js 'notice:(browseFail|failOff|browseGrid|browseMore)' ;;
+      echo "  $f → nothing in the matrix (--probe probe-libops.js notice:browseFail* / failOff / browseGrid / browseMore)" >&2; runs probe-libops.js 'notice:(browseFail|failOff|browseGrid|browseMore)' ;;
     # a sidebar notice's glide in and out: a preset's, a failure's
     app/ui/src/hooks/useNoteGlide.ts)
       echo "  $f → nothing in the matrix (--probe probe-sidebar.js lib:preset:needsBase; --probe probe-libops.js notice:browseFail)" >&2; runs probe-sidebar.js 'lib:preset:needsBase'; runs probe-libops.js 'notice:browseFail' ;;

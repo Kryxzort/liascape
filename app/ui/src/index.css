@@ -732,11 +732,13 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
 
 /* what couldn't be done with a Browse card's item (components/FailedNote.tsx), where its download's progress shows: two lines
    of the reason, Retry, a dismiss. It fades in as the progress goes and fades out; its parts rise a little (motion off: the
-   fade alone). Guard: probe-libops notice:browseFail, notice:failOff */
-.dl-failed { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 9px; padding: 26px 12px 48px;
-  background: color-mix(in srgb, var(--on-pic-shade) 80%, transparent); color: var(--on-pic); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--danger) 55%, transparent);
+   fade alone). On a card too low for them above its title (a 16:9 thumbnail, a small one) Retry is its icon and stands beside
+   the reason, in the dismiss's row; one too narrow for words there keeps the two buttons (the tooltip has the reason).
+   Guard: probe-libops notice:browseFail, notice:browseFailLow, notice:failOff */
+.dl-failed { position: absolute; inset: 0; container: dlfail / size; background: color-mix(in srgb, var(--on-pic-shade) 80%, transparent); color: var(--on-pic); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--danger) 55%, transparent);
   border-radius: inherit; animation: nm-in .22s ease-out; }
-.dl-failed > :is(.dl-failed-text, .dl-retry) { animation: side-rise-sm .25s ease-out; }
+.dl-failed-in { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 9px; padding: 26px 12px 48px; }
+.dl-failed-in > :is(.dl-failed-text, .dl-retry) { animation: side-rise-sm .25s ease-out; }
 .dl-failed.out { animation: nm-out .2s ease-in forwards; }
 .dl-failed-text { font-size: 12px; font-weight: 600; line-height: 1.3; text-align: center; overflow-wrap: anywhere;
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
@@ -745,7 +747,15 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
 .dl-retry:hover { background: var(--accent-hover); box-shadow: var(--glow); }
 :root.no-motion .dl-failed { animation: nm-in var(--fade-dur) linear; }
 :root.no-motion .dl-failed.out { animation: nm-out var(--fade-dur) linear forwards; }
-:root.no-motion .dl-failed > :is(.dl-failed-text, .dl-retry) { animation: none; }
+:root.no-motion .dl-failed-in > :is(.dl-failed-text, .dl-retry) { animation: none; }
+@container dlfail (max-height: 139px) {
+  .dl-failed-in { display: flex; align-items: flex-start; gap: 6px; padding: 4px 34px 0 4px; }
+  .dl-failed-text { flex: 1; min-width: 0; font-size: 11px; }
+  .dl-retry { order: -1; flex: none; width: 26px; height: 26px; padding: 0; }
+  .dl-retry svg { width: 14px; height: 14px; }
+  .dl-retry-word { display: none; }
+}
+@container dlfail (max-height: 139px) and (max-width: 135px) { .dl-failed-text { display: none; } }
 
 /* why Browse's list couldn't be read (components/GridMsg.tsx): alone where the cards would be, or on a strip that keeps to the
    bottom of the view over the cards shown. Guard: probe-libops notice:browseGrid, notice:browseMore */
