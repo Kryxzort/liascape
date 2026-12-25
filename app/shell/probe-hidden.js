@@ -763,6 +763,7 @@ app.whenReady().then(async () => {
       if (!(await openSide("k1"))) return ["no sidebar on k1 — proved nothing"];
       await sideClick("[data-side-hide]");
       if (!(await waitFor(async () => Object.keys((await hidden()).library).length === 1, 8000))) return ["the Hide never reached the backend — proved nothing"];
+      if (!(await waitFor(async () => !(await titles()).includes("k1"), 8000))) return ["the Hide left k1 in the grid — its return would prove nothing"];
       const u = await waitFor(undoBtn, 8000);
       if (!u) return ["no Undo after the Hide while /library/undo-depth doesn't answer"];
       await clickAt(u.x, u.y);
