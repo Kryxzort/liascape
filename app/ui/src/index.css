@@ -544,7 +544,7 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
 .status { color: var(--subtext); font-size: 13px; flex: 1000 1 0; min-width: min(140px, 100%);
   display: flex; justify-content: flex-end; align-items: center; pointer-events: none; }
 .status .st-wrap { pointer-events: auto; }
-:root.bg-live .playlist-bar-head .status .st-lines { filter: drop-shadow(0 0 3.5px #000); }
+:root.bg-live:not(.text-shadow) .playlist-bar-head .status .st-lines { filter: drop-shadow(0 0 3.5px #000); }
 /* the words' own box: hugging them (its padding hangs into the gap on the right, so the words end where the slot does) */
 .st-wrap { position: relative; min-width: 0; max-width: calc(100% + 8px); margin-right: -8px; padding: 3px 8px; border-radius: 7px;
   display: grid; grid-template-columns: minmax(0, max-content); outline-offset: 0;
@@ -1154,7 +1154,8 @@ input[type=range]:focus-visible { outline: none; }
 @keyframes notice-out { to { opacity: 0; transform: translateY(4px); } }
 :root.no-motion .notice { animation-name: nm-in; animation-duration: var(--fade-dur); animation-timing-function: linear; }
 :root.no-motion .notice.out { animation-name: nm-out; }
-:root.bg-live .notice { filter: drop-shadow(0 0 3.5px #000); }
+/* (one hanging under the top bar has a fill of its own) */
+:root.bg-live :not(.topbar) > .notice { filter: drop-shadow(0 0 3.5px #000); }
 /* in a Settings row, on the label's line, at its end beside the control: it takes only the room that line has over, so neither
    the hint under it nor the control gives way (a hint that wraps grows the row). Guard: probe-libops notice:settings */
 .slabel:has(> .slabel-row > .notice) { flex: 1 1 auto; }
@@ -1708,7 +1709,7 @@ input[type=range]:focus-visible { outline: none; }
 /* text that glows (a drop-shadow glow on it or its icon) or sits on a solid fill of its own keeps its own look: a shadow
    under it would glow along with it. Coloured text without either takes the tinted halo below */
 :root.text-shadow :is(.badge, .btn.accent, .btn.danger.solid, .card-pv-cap[data-making] > span, .check, .dbg-hud b.bad, .del:hover, .dl,
-  .dl-btn:hover, .dl-glyph, .err-modal h2, .go-playing:hover:not(:disabled), .mini.on,
+  .dl-btn:hover, .dl-glyph, .dl-retry, .err-modal h2, .go-playing:hover:not(:disabled), .mini.on,
   .ns-btn:not(:disabled):hover, .pill.active, .pl-name.sel, .pl-remove:hover, .pl-toggle, .play-btn, .s-expert,
   .s-reset:hover, .s-warn, .seg-hl-in > .seg-ghost, .sel-opt.on, .side-chip.accent, .side-chip.danger, .side-close:hover,
   .side-crash-ico, .side-mute.on, .side-sec-ico,
@@ -1726,7 +1727,7 @@ input[type=range]:focus-visible { outline: none; }
    drop-shadow filter). Guard: probe-layout look:textShadowTint */
 :root.text-shadow { --ts-tint: color-mix(in oklab, currentColor 15%, var(--ts-c)); }
 :root.text-shadow :where(.btn.danger, .card-pv-h, .health-sum-head, .hms span.s-warn-text, .ord-n, .playlist-bar-label, .pw-err,
-  .pw-wait, .s-warn-text, .side-sec-title, .side-val, .side-vol-val.follow, .sp-group, .ssection h3, .st-hold-text, .st-msg,
+  .notice.err, .pw-wait, .s-warn-text, .side-sec-title, .side-val, .side-vol-val.follow, .sp-group, .ssection h3, .st-hold-text, .st-msg,
   .st-name, .st-use, .tr-sec-label, .wf-row.exc .wf-name, .wf-title) { text-shadow: var(--ts-tint) 0 0 1px, var(--ts-tint) 0 0 2px; }
 /* the sidebar title's two-line clamp (overflow: hidden) would cut a text-shadow off at its box: the unclipped wrapper draws
    the same shadow as a filter instead, as bg-live does */
@@ -1737,11 +1738,15 @@ input[type=range]:focus-visible { outline: none; }
    accent highlight: no shadow, or it would leak out round the highlight. A filter shadows its whole subtree, so a status line
    showing a coloured message or name, or an excluded filter row, takes none. */
 :root.text-shadow :is(.st-layer:not(:has(.st-msg, .st-name)), .lib-title span, .st-title, .sel-val, .sh-text,
-  .wf-row:not(.exc) .wf-name, .seg-opt:not(.on)) {
+  .wf-row:not(.exc) .wf-name, .seg-opt:not(.on), .screen-car-name, .dl-failed-text) {
   filter: drop-shadow(2px 1.9px 1px var(--ts-c)); text-shadow: none; }
 :root.text-shadow .seg-opt.on { text-shadow: none; }
+/* a notice beside its control clips itself too; an error's takes its own tinted halo. One hanging under the top bar has a fill
+   and room around its words: the plain text-shadow */
+:root.text-shadow :not(.topbar) > .notice { filter: drop-shadow(2px 1.9px 1px var(--ts-c)); text-shadow: none; }
+:root.text-shadow :not(.topbar) > .notice.err { filter: drop-shadow(0 0 1px var(--ts-tint)); }
 /* under bg-live the loose text over the wallpaper already carries this shadow as a filter: never twice */
-:root.text-shadow.bg-live :is(.wf-none > span, .wf-title, .wf-clear, .wsl-text) { text-shadow: none; }
+:root.text-shadow.bg-live :is(.grid-msg > span, .wf-none > span, .wf-title, .wf-clear, .wsl-text) { text-shadow: none; }
 
 /* Settings levels: the note about changed settings a lower level hides (views/Settings.tsx, .claude/rules/ui/state-and-api.md § Settings page) */
 .help.hidden-changed { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }

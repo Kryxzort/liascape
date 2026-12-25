@@ -935,6 +935,35 @@ app.whenReady().then(async () => {
           if (cs.textShadow === "none" || (cs.overflowX === "visible" && cs.overflowY === "visible") || cs.backgroundColor !== "rgba(0, 0, 0, 0)") return false;
           return Math.min(...["Top", "Right", "Bottom", "Left"].map((k) => parseFloat(cs["padding" + k]))) < 7; })
           .map((e) => e.className + ":" + e.textContent.trim().slice(0, 16));`;
+      // text a black drop-shadow filter covers that carries a text-shadow as well (`twice`), or a filter inside another (`nested`)
+      const DBL = `const own = (e) => [...e.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim());
+          const f = [...document.querySelectorAll("body *")].filter((e) => /drop-shadow\\((rgba?\\(0, 0, 0|oklch\\(0 0 0)/.test(getComputedStyle(e).filter) && e.getClientRects().length);
+          const withText = f.filter((e) => [e, ...e.querySelectorAll("*")].some(own));
+          const name = (x) => x.className + ":" + x.textContent.trim().slice(0, 16);
+          return { n: withText.length, twice: withText.flatMap((e) => [e, ...e.querySelectorAll("*")].filter((x) => own(x) && getComputedStyle(x).textShadow !== "none").map(name)),
+            nested: withText.filter((e) => f.some((o) => o !== e && o.contains(e))).map(name) };`;
+      // the messages no wait brings up here, by the app's own classes: a notice beside a Settings row and an error's, both under
+      // the top bar, Browse's failed read, a failure on a card. Judged with the page's own text by READ, CLIPS and DBL
+      const SAY = `document.querySelectorAll(".ts-say").forEach((e) => e.remove());
+        const row = document.querySelector(".srow .slabel-row"), bar = document.querySelector(".topbar"), pg = document.querySelector(".settings");
+        const put = (at, html) => { const d = document.createElement("div"); d.innerHTML = html; const e = d.firstElementChild; e.classList.add("ts-say"); if (at === pg) at.prepend(e); else at.append(e); }; // the page's own at its top, on the picture
+        put(row, '<span class="notice">Saying row</span>'); put(row, '<span class="notice err">Saying rowerr</span>');
+        put(bar, '<span class="notice" data-notice="screens">Saying bar</span>'); put(bar, '<span class="notice err" data-notice="undo">Saying barerr</span>');
+        put(pg, '<div class="grid-msg alone"><span>Saying grid</span></div>');
+        put(pg, '<div style="position:relative;height:160px"><div class="dl-failed"><span class="dl-failed-text">Saying card</span><button class="dl-retry">Saying retry</button></div></div>');
+        await m.sleep(350);
+        return [...document.querySelectorAll(".ts-say, .ts-say *")].filter((e) => /^Saying \\w+$/.test(e.textContent) && !e.children.length).map((e) => { const c = getComputedStyle(e);
+          return { what: e.textContent.slice(7), shadow: c.textShadow !== "none" || c.filter !== "none", cls: e.className }; });`;
+      const says = async (when, want) => { // `want`: whose words carry a shadow
+        const got = await page(SAY); if (got.length !== 7) v.push(`${when}: ${got.length} of 7 messages up — proved nothing`);
+        for (const g of got) if (g.shadow !== want.includes(g.what)) v.push(`${when}: the message "${g.what}" ${g.shadow ? "is shadowed" : "has no shadow"}`);
+        const d = await page(DBL), r = await page(READ), c = await page(CLIPS);
+        if (d.twice.length || d.nested.length) v.push(`${when}, messages up: doubled shadow: ${[...d.twice, ...d.nested].join(", ")}`);
+        if (c.length) v.push(`${when}, messages up: a shadow cut off at its text's box: ${c.join(", ")}`);
+        if (r.litShadowed.length || r.filledShadowed.length) v.push(`${when}, messages up: coloured or filled text carries the plain copy: ${[...r.litShadowed, ...r.filledShadowed].join(", ")}`);
+        await shot(`look-textShadow-says-${when.replace(/\W+/g, "")}`);
+        await page(`document.querySelectorAll(".ts-say").forEach((e) => e.remove());`);
+      };
       const click = (on) => page(`for (let w = 0; w < 8000 && !(${ROW}); w += 100) await m.sleep(100);
         const r = ${ROW}; const cb = r?.querySelector("input[type=checkbox]"); if (!cb) return false;
         if (cb.checked !== ${on}) cb.click(); return true;`);
@@ -968,6 +997,7 @@ app.whenReady().then(async () => {
         // off (the default)
         const off = await page(READ);
         if (off.cls || off.body !== "none" || off.label !== "none") v.push(`off: text still shadowed (${J({ cls: off.cls, body: off.body, label: off.label })})`);
+        await says("off", []);
         // on: live, through the row's checkbox
         if (!(await click(true))) return ["no Text shadow row on Settings — proved nothing"];
         await sleep(300);
@@ -987,6 +1017,8 @@ app.whenReady().then(async () => {
         if (!/^(rgb\(255, 255, 255\)|oklch\(1 0 0\)) 2px 1\.9px 2px$/.test(lt.light ?? "")) v.push(`light theme: the shadow isn't white (${lt.light})`);
         if (!SHADOW.test(lt.dark ?? "")) v.push(`dark crust: the shadow isn't black (${lt.dark})`);
         const cut = new Set(await page(CLIPS));
+        const ALL = ["row", "rowerr", "bar", "barerr", "grid", "card"]; // (Retry sits on an accent fill)
+        await says("on", ALL);
         // no-glow: not a glow, so it stays
         const ng = await page(`document.documentElement.classList.add("no-glow"); await m.sleep(50); const r = (() => { ${READ} })();
           document.documentElement.classList.remove("no-glow"); return r;`);
@@ -999,20 +1031,17 @@ app.whenReady().then(async () => {
         const live = await page(READ);
         if (!live.cls) v.push("bg-live, reloaded: <html> lacks text-shadow (not restored from the saved setting)");
         if (!SHADOW.test(live.label ?? "")) v.push(`bg-live: the Settings label lost its shadow (${live.label})`);
+        await says("bg-live", ALL);
         await shot("look-textShadow-settings-bglive");
         await page(`document.documentElement.classList.remove("text-shadow");`); await sleep(150);
         await shot("look-textShadow-settings-bglive-off");
+        await says("bg-live, the setting off", ["row", "rowerr", "grid"]); // over the wallpaper itself; the others have a fill
         await page(`document.documentElement.classList.add("text-shadow");`);
         const sl = await openSide();
         if (!sl) return [...v, "bg-live: the item sidebar didn't open — proved nothing"];
         await js(BACKDROP); await sleep(300);
         // inside every element drawing a black drop-shadow filter, no text carries a text-shadow as well
-        const dbl = await page(`const own = (e) => [...e.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim());
-          const f = [...document.querySelectorAll("body *")].filter((e) => /drop-shadow\\((rgba?\\(0, 0, 0|oklch\\(0 0 0)/.test(getComputedStyle(e).filter) && e.getClientRects().length);
-          const withText = f.filter((e) => [e, ...e.querySelectorAll("*")].some(own));
-          const name = (x) => x.className + ":" + x.textContent.trim().slice(0, 16);
-          return { n: withText.length, twice: withText.flatMap((e) => [e, ...e.querySelectorAll("*")].filter((x) => own(x) && getComputedStyle(x).textShadow !== "none").map(name)),
-            nested: withText.filter((e) => f.some((o) => o !== e && o.contains(e))).map(name) };`);
+        const dbl = await page(DBL);
         if (!dbl.n) v.push("bg-live: no text under a black drop-shadow filter on screen — proved nothing");
         if (dbl.twice.length) v.push(`bg-live: doubled shadow (text-shadow inside a drop-shadow filter): ${dbl.twice.join(", ")}`);
         if (dbl.nested.length) v.push(`bg-live: doubled shadow (a drop-shadow filter inside another): ${dbl.nested.join(", ")}`);
