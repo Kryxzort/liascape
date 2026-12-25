@@ -361,6 +361,7 @@ function gridSame(what, g0, g1) {
   return v;
 }
 let perfReady = false;
+let perfPaths = []; // perfSetup's items in the order imported: its playlist is the first PERF_PLAYLIST of them, off the Library's screen
 async function perfSetup() {
   if (perfReady) return; perfReady = true;
   const dir = path.join(OUT, "perf-lib"); fs.mkdirSync(dir, { recursive: true });
@@ -372,6 +373,7 @@ async function perfSetup() {
       return (await post("/library/import", { path: f, title: `perf ${String(i + j).padStart(3, "0")}` })).json?.videoPath;
     }))));
   }
+  perfPaths = paths;
   if (paths.filter(Boolean).length < PERF_N) throw new Error(`perf setup: imported ${paths.filter(Boolean).length} of ${PERF_N}`);
   await post("/playlist/state", { videoPaths: paths.slice(0, PERF_PLAYLIST), settings: null, name: null });
   // a wallpaper applied from the grid plays: the Library shows it, the playlist bar doesn't hold it (perf:tabs)
@@ -2087,7 +2089,8 @@ app.whenReady().then(async () => {
       const left1 = await js(`document.querySelector(".playlist-bar-row")?.scrollLeft ?? null`);
       console.log(`        the row's scroll offset: ${left0} px before the fold, ${left1} after it`);
       if (!v.length && Math.abs(left1 - left0) > 1) v.push(`the row came back at scroll offset ${left1} px, not the ${left0} px it was left at`);
-      await post("/playlist/state", { videoPaths: all.slice(0, PERF_PLAYLIST), settings: null, name: null });
+      // perfSetup's playlist again: the Library's own first items would tick every card on screen for the cells after this one
+      await post("/playlist/state", { videoPaths: perfPaths.slice(0, PERF_PLAYLIST), settings: null, name: null });
       win.webContents.sendInputEvent({ type: "mouseMove", x: 2, y: 2 });
       return v;
     });
