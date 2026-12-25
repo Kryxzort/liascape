@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { CloudOff, Trash2 } from "lucide-react";
 import { useFadeOff } from "./motion";
+import { ModalBackdrop } from "./ModalBackdrop";
 import { useBaseConfirm, type BaseAsk } from "./baseConfirm";
 
 // The question before a scene that presets play goes (components/baseConfirm.ts confirmBaseRemoval): the app's modal shell
@@ -20,8 +21,7 @@ export function BaseSceneConfirm() {
   return (
     <AnimatePresence>
       {ask && (
-        <motion.div className="modal-backdrop" data-base-confirm {...fadeOff({ initial: { opacity: 0 }, animate: { opacity: 1 }, exit: { opacity: 0 } })}
-          onClick={() => ask.answer(false)}>
+        <ModalBackdrop data-base-confirm onClick={() => ask.answer(false)}>
           <motion.div className="modal pl-modal base-confirm" role="alertdialog" aria-modal="true" aria-labelledby="base-confirm-h" aria-describedby="base-confirm-p"
             {...fadeOff({ initial: { scale: 0.96, opacity: 0 }, animate: { scale: 1, opacity: 1 }, exit: { scale: 0.96, opacity: 0 },
               transition: { type: "spring", stiffness: 320, damping: 28 } })}
@@ -36,7 +36,7 @@ export function BaseSceneConfirm() {
               </div>
             </div>
           </motion.div>
-        </motion.div>
+        </ModalBackdrop>
       )}
     </AnimatePresence>
   );

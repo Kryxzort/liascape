@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { useFadeOff } from "./motion";
+import { ModalBackdrop } from "./ModalBackdrop";
 import { Save } from "lucide-react";
 import { magnetRef } from "./magnet";
 
@@ -17,7 +18,7 @@ export function SavePlaylistModal({
   return (
     <AnimatePresence>
       {open && (
-        <motion.div className="modal-backdrop" {...fadeOff({ initial: { opacity: 0 }, animate: { opacity: 1 }, exit: { opacity: 0 } })} onClick={onClose}>
+        <ModalBackdrop onClick={onClose}>
           <motion.div className="modal pl-modal" {...fadeOff({ initial: { scale: 0.96, opacity: 0 }, animate: { scale: 1, opacity: 1 },
             exit: { scale: 0.96, opacity: 0 }, transition: { type: "spring", stiffness: 320, damping: 28 } })}
             onClick={(e) => e.stopPropagation()}>
@@ -40,7 +41,7 @@ export function SavePlaylistModal({
               </div>
             </div>
           </motion.div>
-        </motion.div>
+        </ModalBackdrop>
       )}
     </AnimatePresence>
   );

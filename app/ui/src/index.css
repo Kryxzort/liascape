@@ -960,6 +960,8 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
    body.modal-open). The panel keeps its opaque mantle + shadow so it stays readable/distinct. */
 .modal-backdrop { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center;
   background: transparent; }
+/* closing (components/ModalBackdrop.tsx): the page under it takes the pointer, whatever a part of the dialog asks for itself */
+.modal-backdrop[data-closing], .modal-backdrop[data-closing] * { pointer-events: none !important; }
 /* overflow: visible — the morphing layoutId image must NOT be clipped to the panel while it flies in
    from the card (else it only shows inside the panel box). Scroll lives on .modal-body instead. */
 /* translucent panel (same logic as the chrome) → the wallpaper shows through. */

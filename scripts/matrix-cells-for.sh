@@ -197,6 +197,8 @@ for f in $FILES; do
     # the segmented control: the playlist modal's order / start switches, the sidebar's preview strip (the level picker is in App.tsx)
     app/ui/src/components/Segmented.tsx)
       add "$PL|plStart|$MODAL|sceneProp|appear" "$f (+ --probe probe-layout.js seg:, probe-sidebar.js look:strip, probe-expert.js)"; runs probe-layout.js seg:; runs probe-sidebar.js look:strip; runs probe-expert.js 'Standard|each level|a changed setting' ;;
+    # every dialog's backdrop: closing, it lets the pointer through (nine dialogs; the shared rule's own cell)
+    app/ui/src/components/ModalBackdrop.tsx) echo "  $f → nothing in the matrix (--probe probe-plbar.js --only dialog:close; its use while Undo is clicked: dialog:delete)" >&2; runs probe-plbar.js 'dialog:close|dialog:delete' ;;
     # the playlist bar's Save / Load dialogs: a saved playlist saved, loaded, renamed, deleted
     app/ui/src/components/LoadPlaylistModal.tsx|app/ui/src/components/SavePlaylistModal.tsx)
       add "plSave|plLoad|plRename|plDelete" "$f (+ --probe probe-plbar.js dialog:; bash scripts/test-saved-playlists.sh)"; runs probe-plbar.js 'dialog:' ;;

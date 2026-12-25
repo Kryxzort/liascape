@@ -24,8 +24,12 @@
 //   dialog:rename:<on|off>  Load Playlist's rename, by keys and pointer: the name turns into a field in place (a fade), a taken name
 //                    is refused with why and the edit stays, Escape leaves it, Enter saves; the renamed row glides to its place
 //                    (motion off: takes it at once); pictures with glow off and the live wallpaper behind the page too
-//   dialog:delete:<on|off>  its delete: every row's rename and delete are shown, in their row, and take the pointer; the row fades out, the ones below close the gap (motion off: at once), the dialog keeps its
-//                    size; the last one gone, the empty words fade in; the top bar's Undo brings each back
+//   dialog:delete:<on|off>  its delete: every row's rename and delete are shown, in their row, and take the pointer; the row
+//                    fades out, the ones below close the gap (motion off: at once), the dialog keeps its size; the last one gone,
+//                    the empty words fade in; the top bar's Undo, clicked while the dialog still closes, brings each back
+//   dialog:close:<on|off|reduced>  every dialog's backdrop (components/ModalBackdrop.tsx), on Save Playlist and Playlist
+//                    settings: closing, still mounted, it takes no pointer on any frame; opened again meanwhile it takes it at
+//                    once; a double-click that closes one never plays the Library card behind it, a new click there does
 // The dock cells (bar:gap … bar:sweepCost, bar:shape) run at Thumbnail shape Square, then again as `<cell>:wide` at
 // Widescreen; their magnification thresholds are fractions of the item's measured full magnification.
 // Real input events (webContents.sendInputEvent), not synthetic DOM events: :hover and the wheel listener see them as a user's.
@@ -648,6 +652,10 @@ app.whenReady().then(async () => {
           if (!b.contains(hit)) v.push("a pointer on " + what + " hits " + (hit?.className?.baseVal ?? hit?.className ?? hit));
           from = r.right; } }
       return v;`);
+    // in-page source: under(el) = what a pointer at the middle of `el` hits ("itself", else that element's name)
+    const HIT = `const hitAt = (x, y) => document.elementFromPoint(x, y), nameOf = (e) => (e ? e.tagName.toLowerCase() + "." + (e.className?.baseVal ?? e.className) : "nothing");
+      const under = (el) => { if (!el) return "not there"; const r = el.getBoundingClientRect(), e = hitAt(r.x + r.width / 2, r.y + r.height / 2); return el.contains(e) ? "itself" : nameOf(e); };`;
+    const UNDO = '.topbar [aria-label="Undo"]';
     const size = () => page(`const r = document.querySelector(".pl-modal").getBoundingClientRect(); return [r.x, r.y, r.width, r.height].map((x) => +x.toFixed(1)).join();`);
     // refused once the dialog is closed and another tab is open: said there, under the screen carousel (store sayRefused)
     await cell("dialog:elsewhere", async () => {
@@ -731,13 +739,99 @@ app.whenReady().then(async () => {
           await shot(`dialog-empty-${mode}`);
           const left = (await http("GET", "/playlist/names")).json; if (left.length) v.push(`still saved: ${left}`);
           const d1 = (await http("GET", "/library/undo-depth")).json.depth; if (d1 !== d0 + 4) v.push(`${d1 - d0} Undo steps for 4 deletes`);
-          await page(`[...document.querySelectorAll(".pl-modal button")].find((b) => b.textContent === "Cancel").click();`); await sleep(500);
-          for (let i = 0; i < 4; i++) { await clickOn('.topbar [aria-label="Undo"]'); await sleep(500); }
+          // Undo takes the pointer from the first frame of the dialog's exit, and a click then counts. What each press lands on is
+          // noted by a listener; no click is made twice: one that undoes nothing is a failure
+          const shut = await page(`${HIT} window.__presses = [];
+            addEventListener("mousedown", (e) => window.__presses.push({ on: e.target.closest(${JSON.stringify(UNDO)}) ? "the Undo button" : nameOf(e.target), closing: !!document.querySelector(".modal-backdrop") }), true);
+            [...document.querySelectorAll(".pl-modal button")].find((b) => b.textContent === "Cancel").click(); await new Promise((r) => requestAnimationFrame(r));
+            return { closing: !!document.querySelector(".modal-backdrop"), under: under(document.querySelector(${JSON.stringify(UNDO)})) };`);
+          if (!shut.closing) v.push("the dialog was gone a frame after Cancel — proved nothing");
+          if (shut.under !== "itself") v.push(`the closing dialog covers Undo: a pointer there hits ${shut.under}`);
+          const depth = async () => (await http("GET", "/library/undo-depth")).json.depth;
+          for (let i = 1, d = d1; i <= 4; i++, d--) {
+            await clickOn(UNDO);
+            if (await until(async () => (await depth()) === d - 1, 3000) === null) { v.push(`Undo ${i} of 4 changed nothing (${d} steps before, ${await depth()} after): the press landed on ${(await js("window.__presses.at(-1)"))?.on ?? "nothing"}`); break; }
+          }
+          const first = await js("window.__presses[0]");
+          if (motion && !first?.closing) v.push("the dialog was gone before the first Undo click — proved nothing");
           const back = (await http("GET", "/playlist/names")).json; if (back.join() !== NAMES.join()) v.push(`after 4 Undos: ${back}`);
-          await page(`document.querySelector('.playlist-bar-head [title="Load playlist"]').click();`); await sleep(700);
+          await page(`document.querySelector('.playlist-bar-head [title="Load playlist"]').click();`);
+          await until(async () => (await named()).join() === NAMES.join(), 3000);
           if ((await named()).join() !== NAMES.join()) v.push(`after 4 Undos the dialog lists ${await named()}`);
           return v;
         } finally { await setSettings({ morphs: true }); }
+      });
+    }
+    for (const mode of ["on", "off", "reduced"]) {
+      await cell(`dialog:close:${mode}`, async () => {
+        const v = [], J = JSON.stringify;
+        const emu = async (on) => { const d = win.webContents.debugger; if (!d.isAttached()) d.attach("1.3");
+          await d.sendCommand("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: on ? "reduce" : "" }] }); };
+        const press = (x, y, clickCount) => { move(x, y); for (const type of ["mouseDown", "mouseUp"]) win.webContents.sendInputEvent({ type, x: Math.round(x), y: Math.round(y), button: "left", clickCount }); };
+        const gone = () => until(async () => !(await js(`!!document.querySelector(".modal-backdrop")`)), 3000);
+        try {
+          await setSettings({ morphs: mode !== "off" }); await emu(mode === "reduced");
+          await open(); await post("/stop");
+          if ((await js(`document.documentElement.classList.contains("no-motion")`)) !== (mode !== "on")) return [":root.no-motion doesn't follow the setting — proved nothing"];
+          for (const title of ["Save playlist", "Playlist settings"]) {
+            const btn = `document.querySelector('.playlist-bar-head [title=${J(title)}]')`;
+            await page(`${btn}.click();`); await sleep(900);
+            // closed by a click on its backdrop, watched on every frame until it is gone
+            const fr = await page(`${HIT} const frames = [], t0 = performance.now(), before = under(document.querySelector(".modal"));
+              document.querySelector(".modal-backdrop").click();
+              await new Promise((res) => { const f = () => { const b = document.querySelector(".modal-backdrop"), ms = Math.round(performance.now() - t0); if (!b || ms > 3000) { res(); return; }
+                const r = b.querySelector(".modal").getBoundingClientRect(), e = hitAt(r.x + r.width / 2, r.y + r.height / 2), u = under(${btn});
+                frames.push([ms, b.contains(e) ? "the closing dialog" : "the page", u]); requestAnimationFrame(f); }; requestAnimationFrame(f); });
+              return { before, frames };`);
+            console.log(`        ${title}: ${fr.frames.length} frames closing, the last at ${fr.frames.at(-1)?.[0]} ms`);
+            if (fr.before !== "itself") v.push(`${title}: open, a pointer on it hits ${fr.before} — proved nothing`);
+            if (fr.frames.length < 3) v.push(`${title}: only ${fr.frames.length} frames of its closing seen — proved nothing`);
+            const bad = fr.frames.find((f) => f[1] !== "the page" || f[2] !== "itself");
+            if (bad) v.push(`${title}: ${bad[0]} ms into its closing a pointer hits ${bad[1]}, and on the bar's button ${bad[2]}`);
+            // opened again while it closes: it is the same one, and takes the pointer again
+            await page(`${btn}.click();`); await sleep(900);
+            const re = await page(`${HIT} const b = document.querySelector(".modal-backdrop"), raf = () => new Promise((r) => requestAnimationFrame(r));
+              b.click(); await raf(); await raf(); const closing = b.isConnected && under(b.querySelector(".modal")) !== "itself";
+              ${btn}.click(); await raf(); return { closing, same: document.querySelector(".modal-backdrop") === b, under: under(document.querySelector(".modal")) };`);
+            if (!re.closing || !re.same) v.push(`${title}: not opened again while it was closing (${J(re)}) — proved nothing`);
+            if (re.under !== "itself") v.push(`${title}: opened again while closing, a pointer on it hits ${re.under}`);
+            await sleep(900);
+            if ((await page(`${HIT} return under(document.querySelector(".modal"));`)) !== "itself") v.push(`${title}: opened again, it doesn't stay open and take the pointer`);
+            // a real click on the button that closes it (Close sits at the end of a body that scrolls)
+            const x = await page(`${HIT} const b = [...document.querySelectorAll(".modal .modal-actions .btn")].find((e) => /^(Cancel|Close)$/.test(e.textContent.trim()));
+              if (!b) return null; b.scrollIntoView({ block: "nearest" }); await new Promise((r) => requestAnimationFrame(r));
+              const r = b.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2, under(b)];`);
+            if (x?.[2] !== "itself") { v.push(`${title}: a pointer on its Cancel / Close hits ${x ? x[2] : "nothing: it has none"}`); break; }
+            press(x[0], x[1], 1);
+            if (await gone() === null) { v.push(`${title}: opened again, a click on its Cancel / Close doesn't close it`); break; }
+          }
+          // a double-click beside the panel, over a Library card; on a fresh page, so a dialog the steps above left open can't
+          // cover it. The card: the clip's farthest from the window's middle, scrolled into view before the dialog opens
+          await open(); await post("/stop");
+          if (await until(async () => (await plays()) === null, 3000) === null) return [...v, "something still plays after Stop — proved nothing"];
+          if (await js(`!!document.querySelector(".modal-backdrop")`)) return [...v, "a dialog is open on a fresh page — proved nothing"];
+          const card = await page(`const mid = innerWidth / 2, x = (e) => { const r = e.getBoundingClientRect(); return Math.abs(r.x + r.width / 2 - mid); };
+            const c = [...document.querySelectorAll(".card.lib")].filter((e) => ${J(K)}.includes(e.dataset.key)).sort((a, b) => x(b) - x(a))[0];
+            c?.scrollIntoView({ block: "center" }); return c?.dataset.key ?? null;`);
+          await sleep(400);
+          await page(`document.querySelector('.playlist-bar-head [title="Save playlist"]').click();`); await sleep(900);
+          const spot = await page(`${HIT} const e = [...document.querySelectorAll(".card.lib")].find((c) => c.dataset.key === ${J(card)}); if (!e) return { at: null };
+            const r = e.querySelector(".thumb-wrap").getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2, [top, next] = document.elementsFromPoint(x, y);
+            return { at: [Math.round(x), Math.round(y)], ok: !!top?.classList.contains("modal-backdrop") && e.contains(next), top: nameOf(top), next: nameOf(next), window: innerWidth + "x" + innerHeight };`);
+          console.log(`        the double-click: ${J(spot)}`);
+          await shot(`dialog-close-${mode}`);
+          if (!spot.ok) return [...v, `the Library card ${J(card)} doesn't show beside the dialog (${J(spot)}) — proved nothing`];
+          const at = spot.at;
+          await page(`window.__downs = []; addEventListener("mousedown", (e) => window.__downs.push(!!e.target.closest(".card.lib")), true);`);
+          press(at[0], at[1], 1); await sleep(120); press(at[0], at[1], 2); await sleep(1200);
+          const downs = await js("window.__downs");
+          if (downs.join() !== "false,true") v.push(`the double-click's presses landed on a card: ${downs}, want the backdrop, then the card — proved nothing`);
+          if (await js(`!!document.querySelector(".modal-backdrop")`)) v.push("the double-click beside the dialog left it open");
+          if ((await plays()) !== null) v.push(`the double-click that closed the dialog played the card behind it (${await plays()})`);
+          press(at[0], at[1], 1);
+          if (await until(async () => (await plays()) !== null, 6000) === null) v.push("a new click on that card plays nothing — the check above proved nothing");
+          return v;
+        } finally { await emu(false); await setSettings({ morphs: true }); await post("/stop"); }
       });
     }
     // EaseNumber on the bar's count: a step of one rolls, a jump counts through the numbers between; the playlist is changed

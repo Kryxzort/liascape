@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { useFadeOff } from "./motion";
+import { ModalBackdrop } from "./ModalBackdrop";
 import { KeyRound, LogIn } from "lucide-react";
 import { useStore } from "../store";
 import { magnetRef } from "./magnet";
@@ -69,7 +70,7 @@ export function SteamPasswordModal() {
   return (
     <AnimatePresence>
       {open && (
-        <motion.div className="modal-backdrop" {...fadeOff({ initial: { opacity: 0 }, animate: { opacity: 1 }, exit: { opacity: 0 } })}>
+        <ModalBackdrop>
           <motion.div className="modal pl-modal pw-modal" role="dialog" aria-modal="true" aria-labelledby={`${id}-h`}
             data-steam-pw-modal data-step={step}
             {...fadeOff({ initial: { scale: 0.96, opacity: 0 }, animate: { scale: 1, opacity: 1 },
@@ -114,7 +115,7 @@ export function SteamPasswordModal() {
               )}
             </div>
           </motion.div>
-        </motion.div>
+        </ModalBackdrop>
       )}
     </AnimatePresence>
   );

@@ -6,6 +6,7 @@ import { api, type FoundItem, type ImportScan, type LinkTarget } from "../api/cl
 import { DownloadStep } from "./DownloadStep";
 import { downloadHint } from "./subscribeMode";
 import { useFadeOff, useMotion, FADE } from "./motion";
+import { ModalBackdrop } from "./ModalBackdrop";
 import { magnetRef } from "./magnet";
 import { FolderFlap } from "./icons";
 import { hasPicker, pickFolder } from "./importPick";
@@ -161,7 +162,7 @@ export function ImportDialog() {
   return (
     <AnimatePresence>
       {open && (
-        <motion.div className="modal-backdrop" {...fadeOff({ initial: { opacity: 0 }, animate: { opacity: 1 }, exit: { opacity: 0 } })} onClick={close}>
+        <ModalBackdrop onClick={close}>
           <motion.div className="modal imp-modal" data-import-dialog={state} role="dialog" aria-label="Import"
             layout={motionOn}
             {...fadeOff({ initial: { scale: 0.96, opacity: 0 }, animate: { scale: 1, opacity: 1 },
@@ -229,7 +230,7 @@ export function ImportDialog() {
               </div>
             </motion.div>
           </motion.div>
-        </motion.div>
+        </ModalBackdrop>
       )}
     </AnimatePresence>
   );

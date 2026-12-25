@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { useFadeOff } from "./motion";
+import { ModalBackdrop } from "./ModalBackdrop";
 import { Search, CheckCheck, Star, RefreshCw } from "lucide-react";
 import { api, media, type TransitionEffect, type LibraryItem } from "../api/client";
 import { useStore } from "../store";
@@ -113,7 +114,7 @@ export function TransitionPicker({
   return (
     <AnimatePresence>
       {open && (
-        <motion.div className="modal-backdrop" {...fadeOff({ initial: { opacity: 0 }, animate: { opacity: 1 }, exit: { opacity: 0 } })} onClick={onClose}>
+        <ModalBackdrop onClick={onClose}>
           <motion.div className="modal tr-modal" {...fadeOff({ initial: { scale: 0.96, opacity: 0 }, animate: { scale: 1, opacity: 1 },
             exit: { scale: 0.96, opacity: 0 }, transition: { type: "spring", stiffness: 320, damping: 28 } })}
             onClick={(e) => e.stopPropagation()}>
@@ -183,7 +184,7 @@ export function TransitionPicker({
               </div>
             </div>
           </motion.div>
-        </motion.div>
+        </ModalBackdrop>
       )}
     </AnimatePresence>
   );
