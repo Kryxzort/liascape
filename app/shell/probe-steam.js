@@ -3600,7 +3600,7 @@ app.whenReady().then(async () => {
 
     // cool:dl[Off] — a download Steam's cooldown holds (the backend's download-progress {status: WorkshopDownloader.CooldownHeld,
     // cooldownMs}, no steam-cooldown event: the event's cooldownMs alone sets the end): the card and the sidebar's download row
-    // say the cooldown's words, fading in over the step before (Off: a fade in place), inside the progress look (the card's
+    // say the cooldown's words, fading in over the step before (the sidebar's rise into place as they do; Off: a fade in place), inside the progress look (the card's
     // short words over its bar; the sweep, Off: the still bar); the sidebar's own cooldown notice steps aside (one place says
     // it); the status bar says it waits, no error modal; the count goes on (4 s → lower); the end → "Waiting for Steam…" until
     // the backend's next step; Cancel aborts the request. Shots steam-cool-dl*.png
@@ -3646,7 +3646,12 @@ app.whenReady().then(async () => {
         if (!motion && !/^nm-in linear$/.test(r.sideN ?? "")) v.push(`motion off: the sidebar's count's animation is ${J(r.sideN)} (want the linear fade)`);
         for (const k of ["card", "side"]) {
           console.log(`        ${k} in: ${MO.brief(s[k])}`);
-          v.push(...MO.judge(`${motion ? "" : "motion off: "}the ${k}'s held words appearing`, s[k], { appear: true, size: false }));
+          v.push(...MO.judge(`${motion ? "" : "motion off: "}the ${k}'s held words appearing`, s[k], { appear: true, size: false, still: !(motion && k === "side") }));
+        }
+        if (motion) { // the sidebar's line swaps (components/SwapText.tsx): its words rise into place as they fade in
+          const fr = s.side.filter((f) => f[1] != null && f[2] != null), span = (i) => Math.max(...fr.map((f) => f[i])) - Math.min(...fr.map((f) => f[i]));
+          const off = Math.abs(fr.at(-1)[3] - fr.at(-2)[3]);
+          if (span(2) > 0.75 || span(3) < 0.5 || span(3) > 8 || off > 0.1) v.push(`the side's held words don't rise into place: ${span(2).toFixed(1)} px sideways, ${span(3).toFixed(1)} px up, the last frame ${off.toFixed(1)} px off the one before`);
         }
         if (motion) await shot("cool-dl");
         // the count goes on: a cooldown grown short (the backend's event), counting by the second
