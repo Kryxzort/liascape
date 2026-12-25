@@ -2012,6 +2012,69 @@ fn crash_restore_ignores_start_mode() {
     );
 }
 
+/// A playing playlist renamed (`program.rekey`) just before a crash: the reply went out, the state
+/// files weren't written yet, so the player comes back under the old name, and the backend's
+/// repeat of its log renames it again. Once written, a crash keeps the new name and a repeat
+/// changes nothing.
+#[test]
+fn rekey_survives_a_crash_before_and_after_its_write() {
+    let Some(mut sup) = Sup::start(&[]) else {
+        return;
+    };
+    let items = [prog_clip("rkc_a", 10.0), prog_clip("rkc_b", 10.0)];
+    let items: Vec<&str> = items.iter().map(String::as_str).collect();
+    let file = |sup: &Sup, name: &str| -> Value {
+        std::fs::read(state_dir(&sup.root).join(name))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or(Value::Null)
+    };
+    let moves = json!({"moves": [{"seq": 7, "from": "name:A", "to": "name:B"}]});
+    let mut c = sup.client();
+    create_program(
+        &mut c,
+        &items,
+        json!({"mode": "timer", "interval_ms": 60_000, "key": "name:A", "start_mode": "resume"}),
+    );
+    c.ok("program.play", json!({"id": "prog:main", "index": 1}));
+    sup.wait_snapshot(SNAPSHOT_WAIT, |sn| snap_program(sn, items[1], 500.0));
+    assert_eq!(c.ok("program.rekey", moves.clone())["applied"], json!(1));
+    // at once: the write is due `snapshot::DEBOUNCE` (250 ms) after the reply
+    sup.crash(libc::SIGSEGV);
+    let mut c = sup.client();
+    assert_eq!(c.get("prog:main.key"), json!("name:A"), "written before the crash: proved nothing");
+    assert_eq!(c.ok("program.rekey", moves.clone())["applied"], json!(1), "news to this player");
+    assert_eq!(c.get("prog:main.key"), json!("name:B"));
+    let t = Instant::now();
+    while file(&sup, "resume.json")["moved_seq"] != json!(7)
+        || file(&sup, "program.json")["programs"][0]["props"]["key"] != json!("name:B")
+    {
+        assert!(t.elapsed() < SNAPSHOT_WAIT, "never written: {}", file(&sup, "resume.json"));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    sup.crash(libc::SIGSEGV);
+    let mut c = sup.client();
+    let st = wait_state(&mut c, Duration::from_secs(10), |st| {
+        st["programs"][0]["phase"] == "playing"
+    });
+    assert_eq!(st["programs"][0]["path"], json!(items[1]), "it plays on");
+    assert_eq!(c.get("prog:main.key"), json!("name:B"));
+    assert_eq!(c.ok("program.rekey", moves)["applied"], json!(0), "a repeat");
+    c.ok("stop", json!({}));
+    let t = Instant::now();
+    loop {
+        let keys: Vec<Value> = file(&sup, "resume.json")["points"]
+            .as_array()
+            .map(|p| p.iter().map(|e| e[0].clone()).collect())
+            .unwrap_or_default();
+        if keys == [json!("name:B")] {
+            break;
+        }
+        assert!(t.elapsed() < SNAPSHOT_WAIT, "the point's name: {keys:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// The spare scene worker (`worker::spare`) across a crash of the compositor child: it dies with
 /// its player (no orphan worker waits on), `player.scene_spare` comes back from the snapshot, the
 /// restored scene starts in a worker of its own (no spare yet in a fresh process) and a new spare

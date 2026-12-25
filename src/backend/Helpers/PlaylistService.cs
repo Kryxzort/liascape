@@ -174,8 +174,8 @@ public static class PlaylistService
     }
 
     // a name is a file name: what a file name can't hold is left out, and a name left empty is "playlist"
-    private static string SavedFile(string name) =>
-        Path.Combine(SavedFolder, (LibraryService.SanitizeName(name) is { Length: > 0 } file ? file : "playlist") + ".json");
+    public static string SavedAs(string name) => LibraryService.SanitizeName(name) is { Length: > 0 } file ? file : "playlist";
+    private static string SavedFile(string name) => Path.Combine(SavedFolder, SavedAs(name) + ".json");
 
     private static CustomPlaylist? Read(string file)
     {

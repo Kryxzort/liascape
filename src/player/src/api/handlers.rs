@@ -20,6 +20,7 @@ use crate::graph::{ApiError, NodeKind, PropType, PropValue, props};
 use crate::headless::OutputInfo;
 use crate::log::{self, Level, LogFilter};
 use crate::recipes::TransitionReq;
+use crate::recipes::program::KeyMove;
 use crate::recipes::transition::Align;
 use crate::runtime::Runtime;
 use crate::units::{GainSlot, db_to_lin};
@@ -76,6 +77,11 @@ pub const VERBS: &[(&str, Handler, &str)] = &[
         "program.random",
         program_random,
         "a program's random item {id} → {corr, path}",
+    ),
+    (
+        "program.rekey",
+        program_rekey,
+        "renamed playlists: their resume point and playing program follow {moves: [{seq, from, to}]} → {applied_seq, applied}",
     ),
     (
         "scene.prewarm",
@@ -863,6 +869,21 @@ fn program_prev(rt: &mut Runtime, _: u64, args: &Value) -> Result<Value, ApiErro
 
 fn program_random(rt: &mut Runtime, _: u64, args: &Value) -> Result<Value, ApiError> {
     program_verb(rt, "random", args)
+}
+
+/// `program.rekey {moves: [{seq, from, to}]}` → `{applied_seq, applied}`: playlists renamed by
+/// the backend, its whole log of them each time (`Programs::rekey`). Every move is checked before
+/// any is applied; one applied before is passed over.
+fn program_rekey(rt: &mut Runtime, _: u64, args: &Value) -> Result<Value, ApiError> {
+    let moves = args.get("moves").cloned().unwrap_or(Value::Null);
+    let moves: Vec<KeyMove> = serde_json::from_value(moves)
+        .map_err(|e| bad_request(format!("args.moves must be a list of {{seq, from, to}}: {e}")))?;
+    if moves.iter().any(|m| m.seq == 0 || m.from.is_empty() || m.to.is_empty()) {
+        return Err(bad_request(
+            "args.moves: `seq` counts from 1, `from` and `to` are non-empty keys".into(),
+        ));
+    }
+    reply(rt.programs.rekey(&moves, &mut rt.graph))
 }
 
 /// `scene.prewarm {path, scene_dir?, scene_props?}` → `{queued}`: the scene `path` (loaded from

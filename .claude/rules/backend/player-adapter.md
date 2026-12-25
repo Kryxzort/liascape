@@ -107,6 +107,10 @@ Every rule runs in the player's program `prog:main` (`.claude/rules/player/runti
 - Load via `BuildSpec` + `Load` (essential); reuse an existing program (`set key` first, so the old playlist keeps its resume point), made again when its fixed `outputs` aren't its alias. A single `Apply` destroys the target's program first.
 - One program per output set (`src/backend/Player/PlayerProgram.cs`): All's `prog:main` on `outs:all`, a screen's own `prog:<id>` on `outs:<id>` with its own bar (`PlaylistService.StatePath`, key `bar:<id>`); `program.*` events go to the program their `id` names. `LiascapePlayerProgram` is All's facade; a push of items or defaults goes to every known program. A Play on All ends every screen's program (most recent wins), `next`/`prev`/`random` on All also step every screen of its own (`ScreenOps.Step`). Guard: adapter IT § "screens: a playlist per screen".
 - Verbs: next/prev/random → `program.next|prev|random`.
+- A saved playlist's key changes only through `LiascapePlayerProgram.MovePoint`, before the bars' names do (a bare `set
+  key` reads as another playlist: the point stays behind); once, whatever the number of screens on it. It logs, then sends the whole log (`program.rekey`): never send
+  one move alone, and send the log to a new player before any program (`Ready`, `ReapplyNow`). Guards: adapter IT § "a
+  renamed playlist's resume point", self-test `PlaylistMoveAssertions`.
 - A `timed_state.json` or `pending_action.txt` an older build left in the config dir is never read. Guard: adapter IT § "a legacy rotation's files".
 - Restore (`liascape restore`, `play`, `toggle-play` from stopped): start `serve --restore --session-start`; replay `LastSession` only when the player shows nothing. A layer waiting for its restored source's `Ready` (`state.outputs[].pending`) shows something (`ShownOrIncoming`). Guard: adapter IT § "restore during the wait". A `stop` saves an empty snapshot and no program, so a session start after it replays `LastSession` (adapter IT § "stop → player quit → restore"). A replay that doesn't happen (nothing in it can play, the load or switch refused or unanswered) throws with why: the CLI exits 1.
 - Trash of the shown/incoming item: `SetItems` with the bar's survivors, then `program.next`.
@@ -135,6 +139,6 @@ Every rule runs in the player's program `prog:main` (`.claude/rules/player/runti
 - `SetMute` (auto) never unmutes while the user muted (`_userMuted` or `user_mute.state`); `toggle-mute` uses `SetUserMute`.
 
 ## Verify
-- `bash scripts/test-liascape-player-adapter.sh [--no-build]` — hermetic; never touches the owner's player. `LIASCAPE_IT_ONLY=automute` (or `presets`) runs one section.
+- `bash scripts/test-liascape-player-adapter.sh [--no-build]` — hermetic; never touches the owner's player. `LIASCAPE_IT_ONLY=automute` (or `presets`, `prewarm`, `screens`, `single`, `rename`) runs one section.
 - `LIASCAPE_PLAYER_BIN=src/player/target/debug/liascape-player dotnet run --project src/backend -- player-selftest`.
 - In tests SIGSTOP/SIGKILL the COMPOSITOR pid (`ctl hello | jq .pid`), never the supervisor; clean up through the supervisor or `ctl quit`.

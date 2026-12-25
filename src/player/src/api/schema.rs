@@ -43,7 +43,8 @@ use crate::outbox::OutboxEntry;
 use crate::probe::snapshot::SnapshotProbe;
 use crate::recipes::TransitionReq;
 use crate::recipes::program::{
-    ProgramCurrentEvent, ProgramFailedEvent, ProgramIdEvent, ProgramStatus, ProgramVerbResult,
+    KeyMove, ProgramCurrentEvent, ProgramFailedEvent, ProgramIdEvent, ProgramRekeyResult,
+    ProgramStatus, ProgramVerbResult,
 };
 use crate::recipes::transition::{TransitionEvent, TransitionStatus};
 use crate::runtime::{
@@ -465,6 +466,13 @@ pub struct ProgramStepArgs {
     pub index: Option<u64>,
 }
 
+/// `program.rekey`.
+#[derive(JsonSchema)]
+pub struct ProgramRekeyArgs {
+    /// Oldest first.
+    pub moves: Vec<KeyMove>,
+}
+
 /// `scene.prewarm`.
 #[derive(JsonSchema)]
 pub struct PrewarmArgs {
@@ -736,6 +744,11 @@ fn verbs(
             out.subschema_for::<ProgramVerbResult>(),
         ),
         (
+            "program.rekey",
+            args.subschema_for::<ProgramRekeyArgs>(),
+            out.subschema_for::<ProgramRekeyResult>(),
+        ),
+        (
             "scene.prewarm",
             args.subschema_for::<PrewarmArgs>(),
             out.subschema_for::<PrewarmResult>(),
@@ -932,6 +945,7 @@ mod tests {
             ("program.next", &["program_verb"], &["from"]),
             ("program.prev", &["program_verb"], &["from"]),
             ("program.random", &["program_verb"], &["from"]),
+            ("program.rekey", &["program_rekey"], &[]),
             ("scene.prewarm", &["scene_prewarm"], &[]),
             ("automute.release", &["automute_release"], &[]),
             ("state", &["state"], &[]),

@@ -30,6 +30,7 @@ use crate::sources::SourceEvent;
 
 pub use order::{Order, Step, StepWhy};
 pub use pick::{Pick, TransitionCfg};
+pub use resume::KeyMove;
 pub use rule::{ItemRule, NEVER_MS, PlayKind};
 
 /// A small seedable RNG (SplitMix64): a program's shuffles, random picks and effect picks
@@ -220,6 +221,16 @@ impl ProgramVerbResult {
     pub fn to_json(&self) -> Value {
         serde_json::to_value(self).unwrap_or(Value::Null)
     }
+}
+
+/// What `program.rekey` replies.
+#[derive(Debug, Clone, PartialEq, Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProgramRekeyResult {
+    /// The last move applied, now or before.
+    pub applied_seq: u64,
+    /// How many of the moves were news (the rest were applied before).
+    pub applied: u32,
 }
 
 /// A program's configuration, read from its node's settable props.
@@ -821,6 +832,7 @@ impl Prog {
             .and_then(|s| src_f64(g, s, "time_pos"))
             .unwrap_or(0.0);
         Some(resume::ResumePoint {
+            program: String::new(), // the store's (`ResumeStore::put`)
             order: self.order.items().to_vec(),
             idx: self.order.index(),
             history: history.to_vec(),
@@ -1503,7 +1515,7 @@ impl Programs {
         self.resume.to_bytes()
     }
 
-    /// Keep where `id`'s playlist is (its key's resume point) — on stop, destroy, a key
+    /// Keep where `id`'s playlist is (its own resume point of its key) — on stop, destroy, a key
     /// change (another playlist replaces it) and quit, whatever its `start_mode`.
     pub fn put_point(&mut self, id: &str, g: &Graph) {
         let Some(p) = self.progs.get(id) else { return };
@@ -1520,8 +1532,44 @@ impl Programs {
             json!({ "id": id, "key": key, "path": pt.path, "time_pos": pt.time_pos,
                     "played_ms": pt.played_ms }),
         );
-        self.resume.put(&key, pt);
+        self.resume.put(&key, id, pt);
         self.resume_dirty = true;
+    }
+
+    /// `program.rekey {moves}`: renamed playlists, in order. A move not applied before takes every
+    /// program's stored point along ([`resume::ResumeStore::rekey`]) and the identity of each that
+    /// plays the playlist: its `key` prop and the key its next point is put under. Only the name
+    /// changes, so this is no key change as [`configure`](Self::configure) means it (another
+    /// playlist: the old one's point put, a later `resume` a new start); order, position and
+    /// clocks aren't touched. Guard: `tests/program.rs::rekey_while_playing_disturbs_nothing`.
+    pub fn rekey(&mut self, moves: &[resume::KeyMove], g: &mut Graph) -> ProgramRekeyResult {
+        let mut applied = 0;
+        for m in moves {
+            let Some(point) = self.resume.rekey(m) else { continue };
+            applied += 1;
+            self.resume_dirty = true;
+            let mut playing = Vec::new();
+            for (id, p) in &mut self.progs {
+                if p.cfg.key == m.from {
+                    let _ = g.set(&PropPath(format!("{id}.key")), PropValue::Str(m.to.clone()));
+                    p.cfg.key.clone_from(&m.to);
+                    self.def_dirty = true;
+                    playing.push(id.clone());
+                }
+                if p.playing_key.as_deref() == Some(m.from.as_str()) {
+                    p.playing_key = Some(m.to.clone());
+                }
+            }
+            log::event(
+                "program",
+                Level::Info,
+                "program.rekeyed",
+                None,
+                json!({ "seq": m.seq, "from": m.from, "to": m.to, "point": point,
+                        "programs": playing }),
+            );
+        }
+        ProgramRekeyResult { applied_seq: self.resume.moved_seq(), applied }
     }
 
     /// `quit`: every keyed program's point (before the final write).
@@ -1592,7 +1640,7 @@ impl Programs {
             } else if key.is_empty() {
                 None
             } else {
-                self.resume.get(&key).cloned()
+                self.resume.get(&key, id).cloned()
             }
         };
         let p = self.progs.get_mut(id).ok_or_else(|| no_program(id))?;

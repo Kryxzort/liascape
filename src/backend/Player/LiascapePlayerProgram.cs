@@ -57,9 +57,11 @@ public static class LiascapePlayerProgram
     public static string WhileParkedOf(AppSettings s) => s.RotateWhileParked ? "rotate" : "hold";
 
     // The playlist's identity (§ Playlist start): `name:<saved name>` for a loaded/saved playlist, else `bar` (All's bar) or
-    // `bar:<screen id>` (a screen's own bar).
+    // `bar:<screen id>` (a screen's own bar). The name is its file's: the bar keeps "a/b" as it was typed, the list and a
+    // rename know that playlist as "ab". It is the same on every screen, so one move renames it for all of them: the player
+    // keeps each program's own point under it.
     public static string KeyOf(string? playlistName, string target = "all") =>
-        !string.IsNullOrWhiteSpace(playlistName) ? "name:" + playlistName.Trim() : target == "all" ? "bar" : "bar:" + target;
+        !string.IsNullOrWhiteSpace(playlistName) ? "name:" + PlaylistService.SavedAs(playlistName) : target == "all" ? "bar" : "bar:" + target;
 
     // The program's `transition` map: the effective config (the playlist's when it overrides, else the globals) + method.
     public static Dictionary<string, object?> TransitionMap(AppSettings s, PlaylistSettings? p)
@@ -181,4 +183,53 @@ public static class LiascapePlayerProgram
     internal static void OnEvent(string kind, JsonElement e) => PlayerProgram.OfEvent(e)?.OnEvent(kind, e);
     internal static void OnRestarted() { foreach (var p in PlayerProgram.Known) p.OnRestarted(); }
     public static void Reapply() { foreach (var p in PlayerProgram.Known) p.Reapply(); }
+
+    // ---- a playlist's resume points follow its name ----------------------------------------------------------------
+    // A saved playlist keyed `from` is keyed `to` from now on (AppOps: a rename, a delete that sets its points aside, that
+    // delete's Undo), on every screen that plays or has played it: the player keeps a point per program under the one key.
+    // Logged first (Helpers/PlaylistMoves.cs), then sent: a player that isn't running, is stalled, is too old for the verb or
+    // crashes before it wrote the change gets the log again (SendMoves). Never fails the rename: at worst the playlist starts
+    // from the top. The caller changes the bars' names after this, so the player meets the new key as the same playlist's.
+    // Guards: adapter IT § "a renamed playlist's resume point", self-test PlaylistMoveAssertions
+    public static void MovePoint(string from, string to)
+    {
+        if (from == to) return;
+        try { PlaylistMoves.Add(from, to); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            LiascapePlayerClient.Log($"program: {from} → {to} not logged, its resume points stay behind — {e.Message}");
+            return;
+        }
+        foreach (var p in PlayerProgram.Known) p.Rekeyed(from, to);
+        LiascapePlayerMedia.QueueEssential(() =>
+        {
+            var client = LiascapePlayerClient.Shared;
+            if (client.SocketExists) SendMoves(client);
+        });
+    }
+
+    private static readonly object _movesLock = new();
+    private static int? _movesPid;  // the player process that has the log up to `_movesSeq`
+    private static long _movesSeq;
+
+    // The whole log of moves to the player, in one request (it passes over those it applied before), unless this process has
+    // them all. On the queue's worker, before anything that names a playlist: a program loaded as a new playlist of an old
+    // name must not be there yet when that name's rename arrives.
+    internal static void SendMoves(LiascapePlayerClient client)
+    {
+        var log = PlaylistMoves.Read();
+        if (log.Count == 0) return;
+        long last = log[^1].Seq;
+        lock (_movesLock) if (_movesPid != null && _movesPid == client.PlayerPid && _movesSeq >= last) return;
+        var moves = log.Select(m => new Dictionary<string, object?> { ["seq"] = m.Seq, ["from"] = m.From, ["to"] = m.To }).ToList();
+        try
+        {
+            var res = client.Call("program.rekey", new Dictionary<string, object?> { ["moves"] = moves }, LiascapePlayerClient.QuickMs);
+            if (res.TryGetProperty("applied", out var a) && a.ValueKind == JsonValueKind.Number && a.GetInt32() > 0)
+                LiascapePlayerClient.Log($"program: {a.GetInt32()} playlist name change(s) sent, the last {log[^1].From} → {log[^1].To}");
+        }
+        catch (LiascapePlayerException e) when (e.Code == "no_such_verb") { last = long.MaxValue; } // an older player: the next one gets them
+        catch (LiascapePlayerException e) { LiascapePlayerClient.Log($"program: playlist name changes not sent — {e}"); return; }
+        lock (_movesLock) { _movesPid = client.PlayerPid; _movesSeq = last; }
+    }
 }

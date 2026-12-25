@@ -67,6 +67,7 @@ public static class LiascapePlayerSelfTest
             ScreenSyncAssertions(fails);
             StopScopeAssertions(fails);
             VramHelloRaceAssertions(fails);
+            PlaylistMoveAssertions(fails);
             if (fails.Count == 0) QueueDepthAssertions(fails);
             if (fails.Count == 0) VramCapRaceAssertions(fails);
             if (fails.Count == 0) VramLearnAssertions(fails);
@@ -319,6 +320,7 @@ public static class LiascapePlayerSelfTest
             g.TransitionMethod = "nonsense";
             Want("method (unknown → reveal)", LiascapePlayerProgram.TransitionMap(g, null)["method"], "reveal");
             Want("key of a saved playlist / the bar", (LiascapePlayerProgram.KeyOf("Chill"), LiascapePlayerProgram.KeyOf(null), LiascapePlayerProgram.KeyOf(" ")), ("name:Chill", "bar", "bar"));
+            Want("key of a playlist typed as a/b, as the bar and the list know it", (LiascapePlayerProgram.KeyOf(" a/b"), LiascapePlayerProgram.KeyOf("ab")), ("name:ab", "name:ab"));
             Want("start mode normalized", (AppSettings.PlaylistStartMode("RESUME"), AppSettings.PlaylistStartMode("whatever"), new PlaylistSettings().PlaylistStart, new AppSettings().GlobalPlaylistStart),
                 ("resume", "start_over", "start_over", "start_over"));
             Want("cover mode normalized", (AppSettings.CoverMode("OFF"), AppSettings.CoverMode(" Fullscreen "), AppSettings.CoverMode("bogus"), AppSettings.CoverMode(null), new AppSettings().PauseWhenCovered),
@@ -2297,6 +2299,10 @@ public static class LiascapePlayerSelfTest
         public volatile Func<string, string> Result = _ => "{}";
         // runs after a request was read, before its answer is sent
         public volatile Action<string>? BeforeAnswer;
+        // the error code a command is refused with (null: answered)
+        public volatile Func<string, string?> Refuses = _ => null;
+        // every request read: its command and its args as JSON
+        public readonly System.Collections.Concurrent.ConcurrentQueue<(string Cmd, string Args)> Asked = new();
         public ScriptedPlayer(string path)
         {
             Path = path;
@@ -2325,8 +2331,11 @@ public static class LiascapePlayerSelfTest
                     using var doc = JsonDocument.Parse(line);
                     var id = doc.RootElement.GetProperty("id").GetInt64();
                     var cmd = doc.RootElement.GetProperty("cmd").GetString() ?? "";
+                    Asked.Enqueue((cmd, doc.RootElement.TryGetProperty("args", out var args) ? args.GetRawText() : ""));
                     BeforeAnswer?.Invoke(cmd);
-                    ns.Write(System.Text.Encoding.UTF8.GetBytes($"{{\"id\":{id},\"ok\":true,\"result\":{Result(cmd)}}}\n"));
+                    ns.Write(System.Text.Encoding.UTF8.GetBytes(Refuses(cmd) is string code
+                        ? $"{{\"id\":{id},\"ok\":false,\"error\":{{\"code\":\"{code}\",\"message\":\"{cmd}\",\"hint\":\"\"}}}}\n"
+                        : $"{{\"id\":{id},\"ok\":true,\"result\":{Result(cmd)}}}\n"));
                 }
             }
             catch { }
@@ -2403,9 +2412,10 @@ public static class LiascapePlayerSelfTest
         public Dictionary<string, int> DelayMs { get; } = new();
         // `state.outputs`, as JSON
         public string Outputs { get; set; } = "[]";
-        public ProgramPlayer(string path)
+        private readonly string _id; // its program's
+        public ProgramPlayer(string path, string id = "prog:main")
         {
-            Path = path;
+            Path = path; _id = id;
             _l = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
             _l.Bind(new UnixDomainSocketEndPoint(path));
             _l.Listen(16);
@@ -2455,14 +2465,14 @@ public static class LiascapePlayerSelfTest
                             result = cmd switch
                             {
                                 "hello" => "{\"pid\":1,\"capabilities\":[]}",
-                                "state" => $"{{\"programs\":[{(_exists ? "{\"id\":\"prog:main\"}" : "")}],\"outputs\":{Outputs}}}",
+                                "state" => $"{{\"programs\":[{(_exists ? $"{{\"id\":\"{_id}\"}}" : "")}],\"outputs\":{Outputs}}}",
                                 "create" => Created(),
                                 "destroy" => Destroyed(),
                                 "program.play" => "{\"corr\":\"tr-1\",\"path\":\"/a.mp4\"}",
-                                "get" when path.StartsWith("prog:main.", StringComparison.Ordinal) && !_exists => null,
-                                "get" when path == "prog:main.key" => $"{{\"value\":{JsonSerializer.Serialize(_key)}}}",
+                                "get" when path.StartsWith(_id + ".", StringComparison.Ordinal) && !_exists => null,
+                                "get" when path == _id + ".key" => $"{{\"value\":{JsonSerializer.Serialize(_key)}}}",
                                 "get" => "{\"value\":null}",
-                                "set" when path == "prog:main.key" => SetKey(Arg("value")),
+                                "set" when path == _id + ".key" => SetKey(Arg("value")),
                                 _ => "{}",
                             };
                         }
@@ -2706,6 +2716,114 @@ public static class LiascapePlayerSelfTest
         finally
         {
             LiascapePlayerClient.ResetShared();
+            try { Directory.Delete(tmp, true); } catch { }
+        }
+    }
+
+    // ---- a renamed playlist's resume point: the log of moves and who is sent it (LiascapePlayerProgram.MovePoint) ---------
+    // Each player process gets the whole log, oldest first, once and again after each rename; one that wasn't running when a
+    // playlist was renamed gets it when it is met; an older player that refuses the verb is asked once and fails nothing. Every
+    // rotation that plays the playlist has the new key at once (PlayerProgram.Rekeyed).
+    private static void PlaylistMoveAssertions(List<string> fails)
+    {
+        string tmp = Path.Combine("/tmp", $"lsp-moves-{Environment.ProcessId}");
+        string? was = Environment.GetEnvironmentVariable("XDG_DATA_HOME");
+        Directory.CreateDirectory(tmp);
+        try
+        {
+            Environment.SetEnvironmentVariable("XDG_DATA_HOME", tmp);
+            if (!PlaylistMoves.FilePath.StartsWith(tmp, StringComparison.Ordinal))
+            {
+                fails.Add($"playlist moves: the log ({PlaylistMoves.FilePath}) is not under the private data dir: not run");
+                return;
+            }
+            ScriptedPlayer Player(string name, int pid)
+            {
+                var p = new ScriptedPlayer(Path.Combine(tmp, name)) { Result = cmd => cmd switch
+                {
+                    "hello" => $"{{\"pid\":{pid},\"capabilities\":[]}}",
+                    "program.rekey" => "{\"applied_seq\":1,\"applied\":1}",
+                    _ => "{}",
+                } };
+                LiascapePlayerClient.Shared = new LiascapePlayerClient(p.Path) { AutoSpawn = false };
+                return p;
+            }
+            // the `from>to` lists of the requests a player got, one string each
+            string Got(ScriptedPlayer p) => string.Join(" | ", p.Asked.Where(a => a.Cmd == "program.rekey").Select(a =>
+            {
+                using var d = JsonDocument.Parse(a.Args);
+                long seq = 0; bool rising = true;
+                var moves = d.RootElement.GetProperty("moves").EnumerateArray().Select(m =>
+                {
+                    long s = m.GetProperty("seq").GetInt64(); rising &= s > seq; seq = s;
+                    return $"{m.GetProperty("from").GetString()}>{m.GetProperty("to").GetString()}";
+                }).ToList();
+                return string.Join(" ", moves) + (rising ? "" : " (seq not rising)");
+            }));
+            void Check(string what, ScriptedPlayer p, string want)
+            {
+                if (!LiascapePlayerMedia.Drain().Wait(8000)) fails.Add($"playlist moves: {what}: the queue never drained");
+                if (Got(p) is var got && got != want) fails.Add($"playlist moves: {what}: sent `{got}`, want `{want}`");
+            }
+
+            LiascapePlayerClient.Shared = new LiascapePlayerClient(Path.Combine(tmp, "none.sock")) { AutoSpawn = false };
+            LiascapePlayerProgram.MovePoint("name:A", "name:B"); // no player runs
+            LiascapePlayerProgram.MovePoint("name:B", "name:B"); // the same name: no move
+            using (var first = Player("1.sock", Environment.ProcessId))
+            {
+                LiascapePlayerMedia.Hook();
+                LiascapePlayerClient.Shared.Call("hello", null, 2000); // any request meets it
+                Check("a player met after a rename", first, "name:A>name:B");
+                LiascapePlayerProgram.MovePoint("name:B", "name:C");
+                Check("renamed again while it runs", first, "name:A>name:B | name:A>name:B name:B>name:C");
+            }
+            using (var older = Player("2.sock", 1))
+            {
+                older.Refuses = cmd => cmd == "program.rekey" ? "no_such_verb" : null;
+                LiascapePlayerProgram.MovePoint("name:C", "name:D");
+                Check("an older player", older, "name:A>name:B name:B>name:C name:C>name:D");
+                LiascapePlayerProgram.MovePoint("name:D", "name:E");
+                Check("…asked once", older, "name:A>name:B name:B>name:C name:C>name:D");
+            }
+            using (var next = Player("3.sock", Environment.ProcessId))
+            {
+                LiascapePlayerProgram.MovePoint("name:E", "name:F");
+                Check("the next player", next, "name:A>name:B name:B>name:C name:C>name:D name:D>name:E name:E>name:F");
+            }
+            // the rotations that play it, All's and a screen's own: their key is the new name for whatever is loaded into a player
+            // that lost them, and a new playlist of the old name is still another playlist (its key is sent)
+            foreach (var prog in new[] { PlayerProgram.All, PlayerProgram.For("s2") })
+            {
+                using var fake = new ProgramPlayer(Path.Combine(tmp, prog.Target + ".sock"), prog.Id);
+                LiascapePlayerClient.Shared = new LiascapePlayerClient(fake.Path) { AutoSpawn = false };
+                string clip = Path.Combine(tmp, "a.mp4");
+                var spec = LiascapePlayerProgram.BuildSpec([clip], new AppSettings(), null, shuffle: false, intervalSeconds: 30, advance: false, key: "name:Old");
+                var load = prog.Load(spec, "start", 0, keepPause: true);
+                if (!load.Wait(15_000) || load.Result != null) { fails.Add($"playlist moves: {prog.Id} didn't load"); prog.Forget(); continue; }
+                LiascapePlayerProgram.MovePoint("name:Old", "name:New");
+                LiascapePlayerMedia.Drain().Wait(8000);
+                fake.Lose(); fake.Clear();
+                prog.Reapply();
+                LiascapePlayerMedia.Drain().Wait(8000);
+                var made = fake.Log().FirstOrDefault(x => x.Cmd == "create").Value ?? "";
+                if (!made.Contains("name:New") || made.Contains("name:Old")) fails.Add($"playlist moves: {prog.Id} lost after a rename: made again with {made} (want name:New)");
+                LiascapePlayerProgram.MovePoint("name:New", "trash:pl-1");
+                prog.SetItems([clip], "name:New");
+                LiascapePlayerMedia.Drain().Wait(8000);
+                if (fake.Sets(prog.Id + ".key").LastOrDefault() != "name:New")
+                    fails.Add($"playlist moves: {prog.Id}: a new playlist of the deleted one's name: key(s) sent `{string.Join(" ", fake.Sets(prog.Id + ".key"))}`, want name:New");
+                prog.Forget();
+                LiascapePlayerClient.Shared.StopEvents();
+            }
+            for (int i = 0; i < PlaylistMoves.Max + 5; i++) PlaylistMoves.Add($"k{i}", $"k{i + 1}");
+            var log = PlaylistMoves.Read();
+            if (log.Count != PlaylistMoves.Max || log[^1].To != $"k{PlaylistMoves.Max + 5}")
+                fails.Add($"playlist moves: the log keeps {log.Count} up to {log.LastOrDefault()?.To}, want the newest {PlaylistMoves.Max}");
+        }
+        finally
+        {
+            LiascapePlayerClient.ResetShared();
+            Environment.SetEnvironmentVariable("XDG_DATA_HOME", was);
             try { Directory.Delete(tmp, true); } catch { }
         }
     }

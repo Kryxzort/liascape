@@ -35,6 +35,7 @@
 #   LIASCAPE_IT_ONLY=screens …                          # only the screens sections (multi-monitor)
 #   LIASCAPE_IT_ONLY=single …                           # only the one-monitor section (commands and fields from before
 #                                                 # the screens only: the same script runs against an older tree)
+#   LIASCAPE_IT_ONLY=rename …                           # only the renamed playlist's resume point section
 #   LIASCAPE_IT_AUTOMUTE_ENGINE=audiomonitor …          # the auto-mute section with the backend's AudioMonitor as the
 #                                                 # engine (the player's Signal off: LIASCAPE_PLAYER_AUTOMUTE=0) —
 #                                                 # without it, the shipped engine: the player's Signal
@@ -421,7 +422,7 @@ PY
 }
 
 IT_ONLY=${LIASCAPE_IT_ONLY:-}
-case "$IT_ONLY" in ''|automute|presets|prewarm|screens|single) ;; *) echo "LIASCAPE_IT_ONLY: automute | presets | prewarm | screens | single (or unset: every section)"; exit 2 ;; esac
+case "$IT_ONLY" in ''|automute|presets|prewarm|screens|single|rename) ;; *) echo "LIASCAPE_IT_ONLY: automute | presets | prewarm | screens | single | rename (or unset: every section)"; exit 2 ;; esac
 if [ -z "$IT_ONLY" ]; then
 
 echo "== apply / transition"
@@ -2613,7 +2614,7 @@ echo "== auto-mute never hears our own switches (a private PipeWire + pipewire-p
 # The daemons get their own config/state dirs (no D-Bus, WirePlumber's `policy` profile — no ALSA/Bluetooth device
 # monitor, one null sink): sockets in this test's $XDG_RUNTIME_DIR, where the backend's pactl/parec (PULSE_SERVER,
 # exported above) and the player's PipeWire client look. The owner's audio server is never involved.
-if [ "$IT_ONLY" = presets ] || [ "$IT_ONLY" = prewarm ] || [ "$IT_ONLY" = screens ] || [ "$IT_ONLY" = single ]; then
+if [ "$IT_ONLY" = presets ] || [ "$IT_ONLY" = prewarm ] || [ "$IT_ONLY" = screens ] || [ "$IT_ONLY" = single ] || [ "$IT_ONLY" = rename ]; then
   echo "  SKIP (LIASCAPE_IT_ONLY=$IT_ONLY)"
 elif command -v pipewire >/dev/null && command -v pipewire-pulse >/dev/null && command -v wireplumber >/dev/null \
    && command -v pactl >/dev/null && command -v paplay >/dev/null && command -v parec >/dev/null; then
@@ -3614,6 +3615,190 @@ scn_sched() { ctl logs '{"kind_prefix":"transition.scheduled","limit":10000}' | 
 post /screens/"$S2" '{"allowScenes":true}' >/dev/null
 stop_now
 setting '.GlobalTransitionEnabled = true'
+fi
+
+# before the one-monitor section, which leaves a player with one screen
+if [ -z "$IT_ONLY" ] || [ "$IT_ONLY" = rename ]; then
+echo "== a renamed playlist's resume point follows its name (whether it plays, the player runs, crashes or is restored; several screens)"
+# The player keeps where a playlist left off by its key (resume.json); the backend sends it every rename, delete and Undo
+# (LiascapePlayerProgram.MovePoint → `program.rekey`). A 600 s timer: nothing switches by itself below.
+setting '.GlobalSwitchWhenVideoEnds = false | .GlobalIntervalSeconds = 600 | .GlobalMaxPlaySeconds = 0 | .GlobalPlaylistStart = "resume" | .GlobalTransitionDurationMs = 300'
+RKP="[\"$E1\",\"$E2\",\"$D\"]"; RKF=$XDG_STATE_HOME/liascape/liascape-player/resume.json; RKD=$XDG_DATA_HOME/liascape/playlists
+rk_point() { jq -r --arg k "$1" '([.points[] | select(.[0] == $k) | .[1].path | split("/") | .[-1]] + ["none"])[0]' "$RKF" 2>/dev/null; }   # the item key $1's point is at
+rk_at() { [ "$(rk_point "$1")" = "$2" ]; }
+rk_keys() { jq -c '[.points[][0]]' "$RKF" 2>/dev/null; }
+rk_key() { ctl get '{"path":"prog:main.key"}' 2>/dev/null | jq -r .value; }
+rk_key_is() { [ "$(rk_key)" = "$1" ]; }
+rk_cur() { ctl logs '{"kind_prefix":"program.current","limit":10000}' | jq -c '.events[-1] | [(.path | split("/") | .[-1]), .resumed]'; }
+rk_ncur() { ctl logs '{"kind_prefix":"program.current","limit":10000}' | jq '.events|length'; }
+rk_cur_more() { [ "$(rk_ncur)" -gt "$1" ]; }
+rk_save() { post /playlist/save "{\"name\":\"$1\",\"playlist\":{\"videoPaths\":$RKP,\"name\":\"$1\"}}" >/dev/null; }
+rk_rename() { post /playlist/rename "{\"name\":\"$1\",\"newName\":\"$2\"}" >/dev/null || bad "/playlist/rename $1 → $2 failed"; }
+rk_bar() { post /playlist/state "{\"videoPaths\":$RKP,\"settings\":{\"order\":0},\"name\":\"$1\"}" >/dev/null; }
+rk_from() {   # play $1 from item $2 (basename $3) and stop there: its point
+  rk_bar "$1"; post /playlist/play-from "{\"paths\":$RKP,\"startIndex\":$2,\"settings\":{\"order\":0}}" >/dev/null
+  waitfor $WAIT eval '[ "$(basename "$(cur path)")" = "'"$3"'" ] && settled' || bad "precondition: $1 from $3 → $(cur path)"
+  stop_now; waitfor $WAIT rk_at "name:$1" "$3" || bad "precondition: no point of $1 at $3: $(rk_keys)"
+}
+rk_play() {   # Play $1 → what it started with, as rk_cur
+  local n; n=$(rk_ncur); rk_bar "$1"; post /playlist/play "{\"paths\":$RKP,\"settings\":{\"order\":0}}" >/dev/null
+  waitfor $WAIT rk_cur_more "$n"; waitfor $WAIT settled; rk_cur
+}
+stop_now
+
+for n in RkOne RkGone RkGone2 RkNever; do rk_save "$n"; done
+rk_from RkOne 1 e2.mp4
+rk_from RkGone 2 d.mp4; rk_from RkGone2 2 d.mp4; rm -f "$RKD/RkGone.json" "$RKD/RkGone2.json"   # points left by playlists that are gone
+rk_rename RkOne RkTwo
+waitfor $WAIT rk_at name:RkTwo e2.mp4 && [ "$(rk_point name:RkOne)" = none ] && ok "renamed while stopped: its point is under the new name only" || bad "RkOne → RkTwo: $(rk_keys)"
+got=$(rk_play RkTwo); [ "$got" = '["e2.mp4",true]' ] && ok "…and Play resumes there" || bad "Play RkTwo: $got (want e2.mp4, resumed)"
+
+n0=$(nsch); src=$(ctl state | jq -r '.graph["lay:VIRTUAL-1:main"].content'); t0=$(cur time_pos)
+rk_rename RkTwo RkThree
+waitfor $WAIT rk_key_is name:RkThree && ok "renamed while it plays: the rotation's key follows" || bad "key $(rk_key), want name:RkThree"
+sleep 1; t1=$(cur time_pos)
+[ "$(nsch)" = "$n0" ] && [ "$(ctl state | jq -r '.graph["lay:VIRTUAL-1:main"].content')" = "$src" ] && python3 -c "import sys; sys.exit(0 if float('$t1') > float('$t0') else 1)" \
+  && ok "…it plays on, no switch ($t0 → $t1 s)" || bad "a rename disturbed the rotation: $(( $(nsch) - n0 )) switches, $t0 → $t1 s"
+stop_now
+waitfor $WAIT rk_at name:RkThree e2.mp4 && [ "$(rk_point name:RkTwo)" = none ] && ok "…and its point is put under the new name only" || bad "after the stop: $(rk_keys)"
+
+rk_rename RkThree RkGone
+waitfor $WAIT rk_at name:RkGone e2.mp4 && ok "a name a gone playlist left a point under: the renamed one's own wins" || bad "RkThree → RkGone: at $(rk_point name:RkGone), want e2.mp4 (d.mp4 = the leftover)"
+rk_rename RkNever RkGone2
+waitfor $WAIT rk_at name:RkGone2 none && ok "…and one never played inherits none" || bad "RkNever → RkGone2: at $(rk_point name:RkGone2)"
+rk_rename RkGone RkTwo; rk_rename RkTwo RkThree; rk_rename RkThree RkTwo
+waitfor $WAIT rk_at name:RkTwo e2.mp4 && [ "$(rk_point name:RkThree)" = none ] && ok "renamed three times, the last one back" || bad "RkGone → RkTwo → RkThree → RkTwo: $(rk_keys)"
+
+post /playlist/delete '{"name":"RkTwo"}' >/dev/null; rk_save RkTwo
+got=$(rk_play RkTwo); [ "$got" = '["e1.mp4",false]' ] && ok "a new playlist saved under a deleted one's name starts from the top" || bad "the new RkTwo: $got"
+stop_now; waitfor $WAIT rk_at name:RkTwo e1.mp4
+post /library/undo '{}' >/dev/null
+waitfor $WAIT rk_at "name:RkTwo (2)" e2.mp4 && rk_at name:RkTwo e1.mp4 && ok "Undo of the delete, back as RkTwo (2): with its own point, the new one's untouched" || bad "after the Undo: $(rk_keys)"
+got=$(rk_play "RkTwo (2)"); [ "$got" = '["e2.mp4",true]' ] || bad "Play RkTwo (2): $got"
+n0=$(nsch); post /playlist/delete '{"name":"RkTwo (2)"}' >/dev/null
+waitfor $WAIT rk_key_is bar || bad "deleted while it plays: key $(rk_key), want bar"
+post /library/undo '{}' >/dev/null
+waitfor $WAIT rk_key_is "name:RkTwo (2)" && [ "$(nsch)" = "$n0" ] && ok "deleted and undone while it plays: its key again, no switch" || bad "key $(rk_key), $(( $(nsch) - n0 )) switches"
+stop_now; waitfor $WAIT rk_at "name:RkTwo (2)" e2.mp4 && ok "…and its point under its name" || bad "after the stop: $(rk_keys)"
+
+quit_player
+rk_rename "RkTwo (2)" RkFour; rk_rename RkFour RkFive
+rk_at "name:RkTwo (2)" e2.mp4 || bad "precondition: the point moved with no player running: $(rk_keys)"
+backend_down; backend_up backend-rename.log   # the app closed and opened before the player runs again
+start_player rk1
+curl -sf -m 10 "$U/current" >/dev/null   # the backend meets the player at its next request
+waitfor $WAIT rk_at name:RkFive e2.mp4 && [ "$(rk_point "name:RkTwo (2)")" = none ] && ok "renamed twice with no player: the next one catches up" || bad "after the player's start: $(rk_keys)"
+
+got=$(rk_play RkFive); [ "$got" = '["e2.mp4",true]' ] || bad "Play RkFive: $got"
+sleep 3   # a snapshot with the rotation in it
+rk_rename RkFive RkSix; waitfor $WAIT rk_key_is name:RkSix || bad "precondition: key $(rk_key)"
+oldCP=$CP; kill -9 "$CP"
+waitfor 30000 eval 'CP=$(comp_pid); [ -n "$CP" ] && [ "$CP" != "$oldCP" ]' || bad "no player after the crash"
+waitfor $WAIT rk_key_is name:RkSix && waitfor $WAIT cur_is path "$E2" && ok "renamed, then the player crashed: it plays on under the new name" || bad "after the crash: key $(rk_key), $(cur path)"
+quit_player
+rk_at name:RkSix e2.mp4 && [ "$(rk_point name:RkFive)" = none ] || bad "the point after a crash and a quit: $(rk_keys)"
+serve_player serve-rk2.log -- --headless --outputs 640x360@60,320x180@60 --clock real --ao null --restore --session-start
+waitfor $WAIT rk_key_is name:RkSix && waitfor $WAIT cur_is path "$E2" && ok "a restore resumes it under the new name" || bad "after the restore: key $(rk_key), $(cur path)"
+stop_now
+
+# Several screens: each keeps its own point of a playlist (resume.json: a point per key and program), and one rename, delete
+# or Undo takes every one of them along: the screens that play it, one stopped, one unplugged, one back on All, and All.
+rs_sid() { curl -sf -m 5 "$U/screens" | jq -r --arg c "$1" '[.screens[] | select(.connector==$c and .connected)][0].id // empty'; }
+rs_get() { ctl get "{\"path\":\"$1\"}" 2>/dev/null | jq -r .value; }
+rs_point() { jq -r --arg k "$1" --arg p "$2" '([.points[] | select(.[0] == $k and .[1].program == $p) | .[1].path | split("/") | .[-1]] + ["none"])[0]' "$RKF" 2>/dev/null; }
+rs_points() { echo "$(rs_point "$1" "$R2") $(rs_point "$1" "$R4") $(rs_point "$1" prog:main)"; }   # key $1's: VIRTUAL-2's, VIRTUAL-4's, All's
+rs_at() { [ "$(rs_points "$1")" = "$2" ]; }
+rs_all() { jq -c '[.points[] | [.[0], .[1].program, (.[1].path | split("/") | .[-1])]]' "$RKF" 2>/dev/null; }
+rs_keys() { echo "$(rs_get "$R2.key") $(rs_get "$R4.key") $(rs_get prog:main.key)"; }
+rs_keys_are() { [ "$(rs_keys)" = "$1" ]; }
+rs_shows() { [ "$(basename "$(rs_get "cur:$1.path")")" = "$2" ] && settled; }
+rs_shown() { echo "$(basename "$(rs_get cur:VIRTUAL-2.path)") $(basename "$(rs_get cur:VIRTUAL-4.path)") $(basename "$(rs_get cur:VIRTUAL-1.path)")"; }
+rs_curs() { ctl logs '{"kind_prefix":"program.current","limit":10000}' | jq -c --arg id "$1" '[.events[] | select(.id == $id) | [(.path | split("/") | .[-1]), .resumed]]'; }
+rs_more() { [ "$(rs_curs "$1" | jq length)" -gt "$2" ]; }
+rs_bar() { post "/playlist/state?screen=$2" "{\"videoPaths\":$RKP,\"settings\":{\"order\":0},\"name\":\"$1\"}" >/dev/null; }
+rs_from() {   # play $1 on $2 (a screen's id or "all"), the output $3, from item $4 (basename $5)
+  rs_bar "$1" "$2"; post /playlist/play-from "{\"paths\":$RKP,\"startIndex\":$4,\"settings\":{\"order\":0},\"screen\":\"$2\"}" >/dev/null
+  waitfor $WAIT rs_shows "$3" "$5" || bad "precondition: $1 on $3 from $5 → $(rs_get "cur:$3.path")"
+}
+rs_play() {   # Play $1 on $2 → the item it started with, and whether it resumed
+  local n id=prog:$2; [ "$2" = all ] && id=prog:main
+  n=$(rs_curs "$id" | jq length); rs_bar "$1" "$2"
+  post /playlist/play "{\"paths\":$RKP,\"settings\":{\"order\":0},\"screen\":\"$2\"}" >/dev/null
+  waitfor $WAIT rs_more "$id" "$n"; waitfor $WAIT settled; rs_curs "$id" | jq -c '.[-1]'
+}
+ctl headless.add_output '{"name":"VIRTUAL-4","width":320,"height":180}' >/dev/null
+waitfor $WAIT eval '[ -n "$(rs_sid VIRTUAL-2)" ] && [ -n "$(rs_sid VIRTUAL-4)" ]' || bad "precondition: three screens"
+N2=$(rs_sid VIRTUAL-2); N4=$(rs_sid VIRTUAL-4); R2=prog:$N2; R4=prog:$N4
+for n in RsMix RsSolo; do rk_save "$n"; done
+rs_from RsSolo all VIRTUAL-1 2 d.mp4; rs_from RsMix "$N2" VIRTUAL-2 1 e2.mp4; rs_from RsMix "$N4" VIRTUAL-4 2 d.mp4
+stop_now
+waitfor $WAIT rs_at name:RsMix "e2.mp4 d.mp4 none" && rs_at name:RsSolo "none none d.mp4" \
+  && ok "two screens on one playlist, All on another: a point each" || bad "points after the stop: $(rs_all)"
+rk_rename RsMix RsDuo
+waitfor $WAIT rs_at name:RsDuo "e2.mp4 d.mp4 none" && rs_at name:RsMix "none none none" && rs_at name:RsSolo "none none d.mp4" \
+  && ok "renamed while stopped: both screens' points follow, All's other playlist keeps its own" || bad "RsMix → RsDuo: $(rs_all)"
+g0=$(rs_play RsSolo all); g2=$(rs_play RsDuo "$N2"); g4=$(rs_play RsDuo "$N4")
+[ "$g2 $g4 $g0" = '["e2.mp4",true] ["d.mp4",true] ["d.mp4",true]' ] && ok "…and each resumes where it was" || bad "Play RsDuo on both, RsSolo on All: $g2 $g4 $g0"
+
+# while they play: the point moves before the key changes, so no rotation takes it for another playlist and starts again
+rs_steady() {   # $1 = what was done, $2 = the keys wanted
+  waitfor $WAIT rs_keys_are "$2"; sleep 0.5
+  [ "$(rs_keys)" = "$2" ] && [ "$(rk_ncur) $(nsch)" = "$rs0" ] && [ "$(rs_shown)" = "e2.mp4 d.mp4 d.mp4" ] && ok "$1: keys $2, every screen plays on" \
+    || bad "$1: keys $(rs_keys) (want $2), starts and switches $(rk_ncur) $(nsch) (were $rs0), on screen $(rs_shown)"
+}
+rs0="$(rk_ncur) $(nsch)"
+rk_rename RsDuo RsTrio; rs_steady "renamed while both play it" "name:RsTrio name:RsTrio name:RsSolo"
+post /playlist/delete '{"name":"RsTrio"}' >/dev/null
+rs_steady "deleted while both play it" "bar:$N2 bar:$N4 name:RsSolo"
+tk=$(jq -r '.[-1].to' "$XDG_DATA_HOME/liascape/playlist-moves.json" 2>/dev/null)
+waitfor $WAIT rs_at "$tk" "e2.mp4 d.mp4 none" && ok "…their points set aside, one for each screen" || bad "after the delete (key $tk): $(rs_all)"
+post /library/undo '{}' >/dev/null
+rs_steady "…and its Undo" "name:RsTrio name:RsTrio name:RsSolo"
+stop_now
+waitfor $WAIT rs_at name:RsTrio "e2.mp4 d.mp4 none" && rs_at name:RsSolo "none none d.mp4" && rs_at "$tk" "none none none" \
+  && ok "…each screen has its own point back" || bad "after the Undo and a stop: $(rs_all)"
+
+# deleted, the name taken by a new playlist that one of them plays, then the Undo: back as "RsTrio (2)"
+post /playlist/delete '{"name":"RsTrio"}' >/dev/null; rk_save RsTrio
+got=$(rs_play RsTrio "$N2"); [ "$got" = '["e1.mp4",false]' ] && ok "a new playlist under the deleted one's name starts from the top on a screen that played the old one" || bad "the new RsTrio: $got"
+stop_now; waitfor $WAIT rs_at name:RsTrio "e1.mp4 none none" || bad "precondition: the new RsTrio's point: $(rs_all)"
+post /library/undo '{}' >/dev/null
+waitfor $WAIT rs_at "name:RsTrio (2)" "e2.mp4 d.mp4 none" && rs_at name:RsTrio "e1.mp4 none none" \
+  && ok "the Undo, back as RsTrio (2): each screen's own point, the new one's untouched" || bad "after the Undo as (2): $(rs_all)"
+
+# one unplugged, the other back on All (a Play on All), All on another playlist
+ctl headless.remove_output '{"name":"VIRTUAL-4"}' >/dev/null
+rk_play RsSolo >/dev/null; waitfor $WAIT rs_shows VIRTUAL-2 d.mp4 || bad "precondition: VIRTUAL-2 back on All → $(rs_get cur:VIRTUAL-2.path)"
+rk_rename "RsTrio (2)" RsFour
+waitfor $WAIT rs_at name:RsFour "e2.mp4 d.mp4 none" && ok "renamed with one screen unplugged and the other back on All: both points follow" || bad "RsTrio (2) → RsFour: $(rs_all)"
+ctl headless.add_output '{"name":"VIRTUAL-4","width":320,"height":180}' >/dev/null
+waitfor $WAIT eval '[ "$(rs_sid VIRTUAL-4)" = "$N4" ]' || bad "precondition: VIRTUAL-4 plugged back is $(rs_sid VIRTUAL-4), was $N4"
+g2=$(rs_play RsFour "$N2"); g4=$(rs_play RsFour "$N4")
+[ "$g2 $g4" = '["e2.mp4",true] ["d.mp4",true]' ] && ok "…plugged back and on their own again, each resumes where it was" || bad "Play RsFour on both: $g2 $g4"
+stop_now; waitfor $WAIT rs_at name:RsFour "e2.mp4 d.mp4 none" || bad "precondition: RsFour's points: $(rs_all)"
+
+# All and a screen on the same playlist
+rs_from RsFour all VIRTUAL-1 0 e1.mp4; rs_from RsFour "$N2" VIRTUAL-2 1 e2.mp4
+post /playlist/delete '{"name":"RsFour"}' >/dev/null
+waitfor $WAIT eval '[ "$(rs_get "$R2.key") $(rs_get prog:main.key)" = "bar:$N2 bar" ]' || bad "All and VIRTUAL-2 after the delete: keys $(rs_keys)"
+post /library/undo '{}' >/dev/null; waitfor $WAIT eval '[ "$(rs_get "$R2.key") $(rs_get prog:main.key)" = "name:RsFour name:RsFour" ]' || bad "…after its Undo: keys $(rs_keys)"
+stop_now
+waitfor $WAIT rs_at name:RsFour "e2.mp4 d.mp4 e1.mp4" && ok "deleted and undone on All and a screen: All's point and the screen's apart" || bad "All and VIRTUAL-2 on RsFour: $(rs_all)"
+
+# no player: renamed twice, deleted and undone; the next one gets every move
+quit_player
+rk_rename RsFour RsFive; rk_rename RsFive RsSix
+post /playlist/delete '{"name":"RsSix"}' >/dev/null; post /library/undo '{}' >/dev/null
+rs_at name:RsFour "e2.mp4 d.mp4 e1.mp4" || bad "precondition: the points moved with no player running: $(rs_all)"
+start_player rk3; curl -sf -m 10 "$U/current" >/dev/null
+waitfor $WAIT rs_at name:RsSix "e2.mp4 d.mp4 e1.mp4" && rs_at name:RsFour "none none none" \
+  && ok "renamed, deleted and undone with no player: the next one gives every screen its point" || bad "after the player's start: $(rs_all)"
+waitfor $WAIT eval '[ "$(rs_sid VIRTUAL-2)" = "$N2" ]' || bad "precondition: VIRTUAL-2 on the new player"
+got=$(rs_play RsSix "$N2"); [ "$got" = '["e2.mp4",true]' ] && ok "…and it resumes there" || bad "Play RsSix on VIRTUAL-2: $got"
+stop_now
+for t in "$N2" "$N4"; do post "/playlist/state?screen=$t" '{"videoPaths":[],"settings":{"order":0},"name":null}' >/dev/null; done
+post /playlist/state '{"videoPaths":[],"settings":{"order":0},"name":null}' >/dev/null
+setting '.GlobalSwitchWhenVideoEnds = true | .GlobalIntervalSeconds = 0 | .GlobalPlaylistStart = "start_over"'
 fi
 
 if [ -z "$IT_ONLY" ] || [ "$IT_ONLY" = single ]; then

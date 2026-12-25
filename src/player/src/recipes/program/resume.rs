@@ -1,12 +1,15 @@
 //! Playlist start (`docs/player/modules/programs.md` § Playlist start and resume points): "When the playlist starts again" = start over
-//! (default) | resume where it left off. A keyed program (`key` = `name:<saved name>` or
-//! `bar`) keeps a resume point per key in `<state>/resume.json` — put when the program is
-//! stopped, replaced (its key changes), destroyed or the player quits, whatever its
-//! `start_mode`, so switching to Resume later still finds one. At most [`RESUME_MAX_KEYS`],
-//! the least recently put dropped. [`plan_start`] is the whole start table, pure.
+//! (default) | resume where it left off. A keyed program (`key` = `name:<saved name>`, `bar` or
+//! `bar:<screen id>`) keeps a resume point of its own per key (two screens on one playlist are two
+//! programs) in `<state>/resume.json` — put when the program is stopped, replaced (its key
+//! changes), destroyed or the player quits, whatever its `start_mode`, so switching to Resume
+//! later still finds one. At most [`RESUME_MAX_KEYS`] keys, the least recently put dropped. A
+//! renamed playlist's points follow its new key ([`ResumeStore::rekey`]). [`plan_start`] is the
+//! whole start table, pure.
 
 use std::path::Path;
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::Rng;
@@ -20,6 +23,9 @@ pub const RESUME_MAX_KEYS: usize = 50;
 /// Where a playlist left off.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct ResumePoint {
+    /// The program that played it (`prog:<name>`), set by [`ResumeStore::put`].
+    #[serde(default)]
+    pub program: String,
     /// The play order (a shuffle cycle's) and the cursor in it.
     pub order: Vec<String>,
     pub idx: usize,
@@ -52,27 +58,87 @@ pub fn resumed_remaining(countdown_ms: Option<u64>, remaining_ms: u64, interval_
     }
 }
 
-/// `resume.json`: key → point, oldest first.
+/// One entry of `program.rekey`: the playlist keyed `from` is keyed `to` from now on.
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KeyMove {
+    /// Its place in the backend's log of moves, above every earlier one's: a move at or below
+    /// the last one applied is a repeat and changes nothing.
+    pub seq: u64,
+    pub from: String,
+    pub to: String,
+}
+
+/// `resume.json`: (key, point) pairs, oldest first; one per key and [`ResumePoint::program`].
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct ResumeStore {
     #[serde(default)]
     points: Vec<(String, ResumePoint)>,
+    /// The `seq` of the last [`KeyMove`] applied (0 = none). In the same file as the points, so
+    /// a crash before the write forgets both and the backend's repeat applies the move again.
+    #[serde(default)]
+    moved_seq: u64,
 }
 
 impl ResumeStore {
-    pub fn get(&self, key: &str) -> Option<&ResumePoint> {
-        self.points.iter().find(|(k, _)| k == key).map(|(_, p)| p)
+    /// Where `program` resumes `key`: its own point, else the most recent one of any other (the
+    /// playlist picked for a screen that never played it goes on from where it last played).
+    pub fn get(&self, key: &str, program: &str) -> Option<&ResumePoint> {
+        let mut newest = None;
+        for (k, p) in self.points.iter().rev() {
+            if k != key {
+                continue;
+            }
+            if p.program == program {
+                return Some(p);
+            }
+            newest = newest.or(Some(p));
+        }
+        newest
     }
 
-    /// Keep `p` for `key` (the most recent one; the least recently put beyond
-    /// [`RESUME_MAX_KEYS`] dropped).
-    pub fn put(&mut self, key: &str, p: ResumePoint) {
-        self.points.retain(|(k, _)| k != key);
-        self.points.push((key.to_string(), p));
-        if self.points.len() > RESUME_MAX_KEYS {
-            let extra = self.points.len() - RESUME_MAX_KEYS;
-            self.points.drain(..extra);
+    /// Keep `p` for `key` as `program`'s (the most recent one; another program's point of the
+    /// same key stays). Beyond [`RESUME_MAX_KEYS`] keys, the one least recently put goes with
+    /// every point of it.
+    pub fn put(&mut self, key: &str, program: &str, p: ResumePoint) {
+        self.points.retain(|(k, q)| k != key || q.program != program);
+        self.points.push((key.to_string(), ResumePoint { program: program.to_string(), ..p }));
+        let mut newest: Vec<&str> = Vec::new(); // the keys, most recently put first
+        for (k, _) in self.points.iter().rev() {
+            if !newest.contains(&k.as_str()) {
+                newest.push(k);
+            }
         }
+        if let Some(gone) = newest.get(RESUME_MAX_KEYS).map(|k| k.to_string()) {
+            self.points.retain(|(k, _)| *k != gone);
+        }
+    }
+
+    /// The last move applied.
+    pub fn moved_seq(&self) -> u64 {
+        self.moved_seq
+    }
+
+    /// Apply `m`: every program's point of `from` is its point of `to`, its age kept. Whatever
+    /// was under `to` goes, `from` having points or not: a rename only ever takes a free name, so
+    /// it is a leftover of a playlist that is gone and the renamed one must not start from it on
+    /// any screen. `None` = a repeat, nothing changed (applied again it would drop the points it
+    /// moved); else whether a point moved. Guards: `rekey_*` below, `tests/program.rs` `rekey_*`.
+    pub fn rekey(&mut self, m: &KeyMove) -> Option<bool> {
+        if m.seq <= self.moved_seq {
+            return None;
+        }
+        self.moved_seq = m.seq;
+        if m.from == m.to {
+            return Some(false);
+        }
+        self.points.retain(|(k, _)| *k != m.to);
+        let mut moved = false;
+        for (key, _) in self.points.iter_mut().filter(|(k, _)| *k == m.from) {
+            key.clone_from(&m.to);
+            moved = true;
+        }
+        Some(moved)
     }
 
     pub fn len(&self) -> usize {
@@ -255,6 +321,8 @@ pub fn plan_start(
 mod tests {
     use super::*;
 
+    const MAIN: &str = "prog:main";
+
     fn v(xs: &[&str]) -> Vec<String> {
         xs.iter().map(|s| s.to_string()).collect()
     }
@@ -266,6 +334,7 @@ mod tests {
     fn point(order: &[&str], path: &str) -> ResumePoint {
         let idx = order.iter().position(|p| *p == path).unwrap_or(0);
         ResumePoint {
+            program: String::new(),
             order: v(order),
             idx,
             history: v(&[path]),
@@ -408,16 +477,104 @@ mod tests {
     fn resume_store_is_bounded() {
         let mut st = ResumeStore::default();
         for k in 0..60 {
-            st.put(&format!("k{k}"), point(&["a"], "a"));
+            st.put(&format!("k{k}"), MAIN, point(&["a"], "a"));
         }
         assert_eq!(st.len(), RESUME_MAX_KEYS);
-        assert!(st.get("k9").is_none(), "the least recently put gone");
-        assert!(st.get("k10").is_some());
-        st.put("k10", point(&["a"], "a"));
-        st.put("k60", point(&["a"], "a"));
-        assert!(st.get("k10").is_some(), "put again = used again");
-        assert!(st.get("k11").is_none());
+        assert!(st.get("k9", MAIN).is_none(), "the least recently put gone");
+        assert!(st.get("k10", MAIN).is_some());
+        st.put("k10", MAIN, point(&["a"], "a"));
+        st.put("k60", MAIN, point(&["a"], "a"));
+        assert!(st.get("k10", MAIN).is_some(), "put again = used again");
+        assert!(st.get("k11", MAIN).is_none());
         let back: ResumeStore = serde_json::from_slice(&st.to_bytes()).unwrap();
         assert_eq!(back, st);
+    }
+
+    /// Two screens on one playlist, a third on another: each its own point, also through a rename,
+    /// a delete (`trash:`) and its undo; a program without one takes the playlist's newest.
+    #[test]
+    fn each_program_keeps_its_own_point_of_a_key() {
+        let at = |st: &ResumeStore, key: &str, program: &str| st.get(key, program).map(|p| p.path.clone());
+        let is = |p: &str| Some(p.to_string());
+        let mut st = ResumeStore::default();
+        st.put("mix", "prog:s1", point(&["x", "y", "z"], "x"));
+        st.put("mix", "prog:s2", point(&["x", "y", "z"], "y"));
+        st.put("solo", "prog:s3", point(&["x", "y", "z"], "z"));
+        assert_eq!(st.keys(), ["mix", "mix", "solo"]);
+        assert_eq!((at(&st, "mix", "prog:s1"), at(&st, "mix", "prog:s2")), (is("x"), is("y")));
+        assert_eq!(at(&st, "mix", MAIN), is("y"), "none of its own: the newest");
+        st.put("mix", "prog:s1", point(&["x", "y", "z"], "z"));
+        assert_eq!((at(&st, "mix", "prog:s1"), at(&st, "mix", "prog:s2")), (is("z"), is("y")));
+        assert_eq!(at(&st, "mix", MAIN), is("z"), "the newest one now");
+        st.put("duo", "prog:s4", point(&["x"], "x")); // a leftover of a screen on none of them
+        for (seq, from, to) in [(1, "mix", "duo"), (2, "duo", "trash:1"), (3, "trash:1", "duo (2)")] {
+            assert_eq!(st.rekey(&mv(seq, from, to)), Some(true));
+            assert_eq!((at(&st, to, "prog:s1"), at(&st, to, "prog:s2")), (is("z"), is("y")), "{to}");
+            assert_eq!(at(&st, from, "prog:s1"), None, "none left under {from}");
+        }
+        assert_eq!(at(&st, "solo", "prog:s3"), is("z"), "another playlist's stays");
+        assert_eq!(st.len(), 3, "the leftover went: {:?}", st.keys());
+    }
+
+    /// The bound counts playlists: a second screen's points push none out, and the oldest playlist
+    /// goes with every point of it.
+    #[test]
+    fn resume_store_bounds_the_keys_not_the_points() {
+        let mut st = ResumeStore::default();
+        for k in 0..RESUME_MAX_KEYS {
+            for program in [MAIN, "prog:s2"] {
+                st.put(&format!("k{k}"), program, point(&["a"], "a"));
+            }
+        }
+        assert_eq!(st.len(), 2 * RESUME_MAX_KEYS);
+        st.put("k0", MAIN, point(&["a"], "a"));
+        st.put("new", MAIN, point(&["a"], "a"));
+        assert!(st.get("k1", MAIN).is_none(), "the least recently put gone");
+        assert!(st.get("k0", "prog:s2").is_some(), "k0 was put again on one screen");
+        assert_eq!(st.len(), 2 * RESUME_MAX_KEYS - 2 + 1);
+    }
+
+    fn mv(seq: u64, from: &str, to: &str) -> KeyMove {
+        KeyMove { seq, from: from.into(), to: to.into() }
+    }
+
+    #[test]
+    fn rekey_moves_the_point_over_a_leftover_and_keeps_its_age() {
+        let mut st = ResumeStore::default();
+        st.put("a", MAIN, point(&["x", "y"], "y"));
+        st.put("other", MAIN, point(&["x"], "x"));
+        st.put("b", MAIN, point(&["z"], "z"));
+        assert_eq!(st.rekey(&mv(1, "a", "b")), Some(true));
+        assert_eq!(st.keys(), ["b", "other"], "still the least recently put");
+        assert_eq!(st.get("b", MAIN).unwrap().path, "y", "the renamed one's point, not the leftover");
+    }
+
+    #[test]
+    fn rekey_without_a_point_only_drops_the_leftover() {
+        let mut st = ResumeStore::default();
+        st.put("b", MAIN, point(&["z"], "z"));
+        st.put("other", MAIN, point(&["x"], "x"));
+        assert_eq!(st.rekey(&mv(1, "a", "b")), Some(false));
+        assert_eq!(st.keys(), ["other"]);
+        assert_eq!(st.rekey(&mv(2, "other", "other")), Some(false));
+        assert_eq!(st.keys(), ["other"], "the same key: its point stays");
+    }
+
+    #[test]
+    fn rekey_repeated_changes_nothing_also_after_a_reload() {
+        let mut st = ResumeStore::default();
+        st.put("a", MAIN, point(&["x", "y"], "y"));
+        assert_eq!(st.rekey(&mv(5, "a", "b")), Some(true));
+        let mut st: ResumeStore = serde_json::from_slice(&st.to_bytes()).unwrap();
+        assert_eq!(st.moved_seq(), 5);
+        assert_eq!(st.rekey(&mv(5, "a", "b")), None, "applied again it would drop b's point");
+        assert_eq!(st.rekey(&mv(4, "b", "c")), None);
+        assert_eq!(st.keys(), ["b"]);
+        // renamed back
+        assert_eq!(st.rekey(&mv(6, "b", "a")), Some(true));
+        assert_eq!(st.keys(), ["a"]);
+        // a file from before moves were kept
+        let old: ResumeStore = serde_json::from_str(r#"{"points": []}"#).unwrap();
+        assert_eq!(old.moved_seq(), 0);
     }
 }

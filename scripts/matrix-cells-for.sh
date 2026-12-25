@@ -129,7 +129,7 @@ for f in $FILES; do
     src/backend/Helpers/LinkImport.cs|src/backend/Web/LinkImportOps.cs)
       echo "  $f → nothing in the matrix (bash scripts/test-item-actions.sh § link; scraper-selftest; --probe probe-import.js --only import:link)" >&2; runs probe-import.js import:link ;;
     src/backend/Helpers/LibraryStore.cs|src/backend/Helpers/LibraryService.cs|src/backend/Helpers/Presets.cs) add "$LIB" "$f" ;;
-    src/backend/Helpers/PlaylistService.cs|src/backend/Models/CustomPlaylist*.cs) add "$PL" "$f" ;;
+    src/backend/Helpers/PlaylistService.cs|src/backend/Helpers/PlaylistMoves.cs|src/backend/Models/CustomPlaylist*.cs) add "$PL" "$f" ;;
     src/backend/Helpers/SettingsService.cs|src/backend/Models/AppSettings.cs) add "$SET|cover|plStart|parked|expert" "$f" ;;
     src/backend/Helpers/AudioMonitor.cs) add "$AUTOMUTE" "$f" ;;
     # the "Only mute for media players" cells and the fake MPRIS player they use

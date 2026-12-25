@@ -39,6 +39,8 @@ public static class LiascapePlayerMedia
                     c.OutboxEvent += OnOutboxEvent;
                     c.RendererMissingChanged += OnRendererMissing;
                     c.VramHoldChanged += OnVramHold;
+                    // every player process met: the playlists renamed while none ran, or that a crash lost
+                    c.NewProcess += () => QueueEssential(() => LiascapePlayerProgram.SendMoves(c));
                     _hooked = c;
                 }
             }
@@ -938,6 +940,7 @@ public static class LiascapePlayerMedia
         LiascapePlayerClient.Log("liascape-player answered again after a stall — re-applying settings (R81)");
         if (_lostToStall) QueueEssential(ReconcileAfterStall); // first: a lost click is what the user waits for
         ReapplyAll();
+        QueueEssential(() => LiascapePlayerProgram.SendMoves(C)); // a rename the stall swallowed
         LiascapePlayerProgram.Reapply();
     }
 
@@ -1354,6 +1357,7 @@ public static class LiascapePlayerMedia
         LiascapePlayerScreens.SyncIfNew(client); // each output's group and use, before anything targets a group
         // each main layer's fit (its screen's, else VideoScale), so a hotplugged output or a restarted player matches
         AssertFits(client, s);
+        LiascapePlayerProgram.SendMoves(client); // before the program a Play loads next
         return client;
     }
 

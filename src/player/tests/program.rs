@@ -3262,6 +3262,180 @@ fn resume_without_point_starts_over() {
     assert_eq!(currents(&c)[0]["resumed"], json!(false));
 }
 
+/// `program.rekey` with `moves` (`(seq, from, to)`) → its reply.
+fn rekey(c: &mut Client, moves: &[(u64, &str, &str)]) -> Value {
+    let moves: Vec<Value> = moves
+        .iter()
+        .map(|(seq, from, to)| json!({"seq": seq, "from": from, "to": to}))
+        .collect();
+    c.ok("program.rekey", json!({"moves": moves}))
+}
+
+/// Play `items` as `key` from `index` for `ms`, then stop: its point is kept. → its position.
+fn played_and_stopped(c: &mut Client, key: &str, items: &[&str], index: usize, ms: u64) -> f64 {
+    c.events.clear();
+    keyed(c, key, "resume", items, json!({"mode": "timer", "interval_ms": 60_000}));
+    verb(c, "play", json!({"index": index}));
+    step_until(c, 16, 2000, "the play", n_currents(1));
+    step_for(c, 50, ms);
+    let tp = shown_time(c);
+    c.ok("stop", json!({}));
+    c.step(16);
+    tp
+}
+
+/// Play `items` as `key` with `from: resume` → its `program.current` and its position, then stop
+/// (which keeps a point under `key` again).
+fn resumed_as(c: &mut Client, key: &str, items: &[&str]) -> (Value, f64) {
+    c.events.clear();
+    keyed(c, key, "resume", items, json!({"mode": "timer", "interval_ms": 60_000}));
+    verb(c, "play", json!({"from": "resume"}));
+    step_until(c, 16, 3000, "the resume", n_currents(1));
+    step_for(c, 16, 200);
+    let at = shown_time(c);
+    let cur = currents(c)[0].clone();
+    c.ok("stop", json!({}));
+    c.step(16);
+    (cur, at)
+}
+
+/// A renamed playlist that isn't playing: its point is found under the new name (over a leftover
+/// a deleted playlist of that name left behind), nothing is left under the old one.
+#[test]
+fn rekey_moves_a_stored_point_over_a_leftover() {
+    let Some(srv) = Serve::start() else { return };
+    let mut c = srv.client();
+    let items = [clip("rk_a", 10.0), clip("rk_b", 10.0), clip("rk_c", 10.0)];
+    let items: Vec<&str> = items.iter().map(String::as_str).collect();
+    played_and_stopped(&mut c, "name:B", &items, 1, 500);
+    let tp = played_and_stopped(&mut c, "name:A", &items, 2, 3000);
+    assert!(tp > 2.0, "A played {tp} s: proved nothing");
+    let r = rekey(&mut c, &[(1, "name:A", "name:B")]);
+    assert_eq!(r, json!({"applied_seq": 1, "applied": 1}));
+    let (cur, at) = resumed_as(&mut c, "name:B", &items);
+    assert_eq!((&cur["path"], &cur["resumed"]), (&json!(items[2]), &json!(true)), "{cur}");
+    assert!((at - tp).abs() <= 1.0, "at its time: {tp} → {at}");
+    let (cur, _) = resumed_as(&mut c, "name:A", &items);
+    assert_eq!((&cur["path"], &cur["resumed"]), (&json!(items[0]), &json!(false)), "{cur}");
+}
+
+/// A renamed playlist that was never played: not an error, and it doesn't start where a deleted
+/// playlist of its new name left off.
+#[test]
+fn rekey_without_a_point_never_inherits_a_leftover() {
+    let Some(srv) = Serve::start() else { return };
+    let mut c = srv.client();
+    let items = pngs("rkn", 3);
+    let items: Vec<&str> = items.iter().map(String::as_str).collect();
+    played_and_stopped(&mut c, "name:B", &items, 2, 500);
+    let r = rekey(&mut c, &[(1, "name:never", "name:B")]);
+    assert_eq!(r["applied"], json!(1), "{r}");
+    let (cur, _) = resumed_as(&mut c, "name:B", &items);
+    assert_eq!((&cur["path"], &cur["resumed"]), (&json!(items[0]), &json!(false)), "{cur}");
+}
+
+/// The renamed playlist is the one playing: nothing about its play changes, a resumed Play goes
+/// on keeping it playing, and its point is put under the new name only.
+#[test]
+fn rekey_while_playing_disturbs_nothing() {
+    let Some(srv) = Serve::start() else { return };
+    let mut c = srv.client();
+    let items = [clip("rkp_a", 10.0), clip("rkp_b", 10.0), clip("rkp_c", 10.0), clip("rkp_d", 10.0)];
+    let items: Vec<&str> = items.iter().map(String::as_str).collect();
+    keyed(&mut c, "name:A", "resume", &items,
+          json!({"mode": "timer", "interval_ms": 60_000, "order": "shuffle"}));
+    verb(&mut c, "play", json!({"index": 1}));
+    step_until(&mut c, 16, 2000, "the play", n_currents(1));
+    step_for(&mut c, 50, 2000);
+    let n = scheduled(&c).len();
+    let (before, src, tp) = (prog(&mut c), c.get("cur:VIRTUAL-1.path"), shown_time(&mut c));
+    rekey(&mut c, &[(1, "name:A", "name:B")]);
+    assert_eq!(c.get("prog:main.key"), json!("name:B"));
+    // the backend's own live edit of the bar's name follows: the same key, no other playlist
+    c.ok("set", json!({"path": "prog:main.key", "value": "name:B"}));
+    let after = prog(&mut c);
+    for k in ["path", "index", "order", "history", "history_index", "played_ms", "remaining_ms", "phase"] {
+        assert_eq!(after[k], before[k], "{k}: {before} → {after}");
+    }
+    assert_eq!(c.get("cur:VIRTUAL-1.path"), src);
+    step_for(&mut c, 50, 1000);
+    assert!(shown_time(&mut c) >= tp + 0.5, "it plays on: {tp} → {}", shown_time(&mut c));
+    let r = verb(&mut c, "play", json!({"from": "resume"}));
+    assert_eq!((&r["corr"], &r["resumed"]), (&Value::Null, &json!(true)), "still the same playlist: {r}");
+    assert_eq!(scheduled(&c).len(), n, "nothing switched");
+    let tp = shown_time(&mut c);
+    c.ok("stop", json!({}));
+    c.step(16);
+    let (cur, at) = resumed_as(&mut c, "name:B", &items);
+    assert_eq!((&cur["path"], &cur["resumed"]), (&json!(items[1]), &json!(true)), "{cur}");
+    assert!((at - tp).abs() <= 1.0, "at its time: {tp} → {at}");
+    let (cur, _) = resumed_as(&mut c, "name:A", &items);
+    assert_eq!(cur["resumed"], json!(false), "nothing under the old name: {cur}");
+}
+
+/// Renamed twice, its log sent whole each time (the backend repeats it to every new player), then
+/// renamed back.
+#[test]
+fn rekey_twice_repeated_and_back() {
+    let Some(srv) = Serve::start() else { return };
+    let mut c = srv.client();
+    let items = pngs("rkt", 3);
+    let items: Vec<&str> = items.iter().map(String::as_str).collect();
+    played_and_stopped(&mut c, "name:A", &items, 2, 500);
+    let log = [(5, "name:A", "name:B"), (8, "name:B", "name:C"), (9, "name:C", "name:B")];
+    assert_eq!(rekey(&mut c, &log[..2]), json!({"applied_seq": 8, "applied": 2}));
+    assert_eq!(rekey(&mut c, &log[..2]), json!({"applied_seq": 8, "applied": 0}), "a repeat");
+    let (cur, _) = resumed_as(&mut c, "name:C", &items);
+    assert_eq!((&cur["path"], &cur["resumed"]), (&json!(items[2]), &json!(true)), "{cur}");
+    assert_eq!(rekey(&mut c, &log), json!({"applied_seq": 9, "applied": 1}));
+    let (cur, _) = resumed_as(&mut c, "name:B", &items);
+    assert_eq!((&cur["path"], &cur["resumed"]), (&json!(items[2]), &json!(true)), "{cur}");
+}
+
+/// The playing playlist is deleted (its key moves aside, the bar plays on as an unsaved one) and
+/// brought back as "A (2)": its point is where it was, never under the name another took since.
+#[test]
+fn rekey_aside_while_playing_and_back_under_another_name() {
+    let Some(srv) = Serve::start() else { return };
+    let mut c = srv.client();
+    let items = pngs("rkd", 3);
+    let items: Vec<&str> = items.iter().map(String::as_str).collect();
+    keyed(&mut c, "name:A", "resume", &items, json!({"mode": "timer", "interval_ms": 60_000}));
+    verb(&mut c, "play", json!({"index": 2}));
+    step_until(&mut c, 16, 2000, "the play", n_currents(1));
+    let n = scheduled(&c).len();
+    rekey(&mut c, &[(1, "name:A", "trash:pl-1")]);
+    c.ok("set", json!({"path": "prog:main.key", "value": "bar"}));
+    step_for(&mut c, 50, 500);
+    assert_eq!(scheduled(&c).len(), n, "it plays on");
+    c.ok("stop", json!({}));
+    c.step(16);
+    let (cur, _) = resumed_as(&mut c, "name:A", &items);
+    assert_eq!(cur["resumed"], json!(false), "a new A starts from the top: {cur}");
+    rekey(&mut c, &[(2, "trash:pl-1", "name:A (2)")]);
+    let (cur, _) = resumed_as(&mut c, "name:A (2)", &items);
+    assert_eq!((&cur["path"], &cur["resumed"]), (&json!(items[2]), &json!(true)), "{cur}");
+}
+
+/// Bad moves are refused as a whole.
+#[test]
+fn rekey_checks_every_move_first() {
+    let Some(srv) = Serve::start() else { return };
+    let mut c = srv.client();
+    let good = json!({"seq": 1, "from": "name:A", "to": "name:B"});
+    for bad in [
+        json!({}),
+        json!({"moves": "name:A"}),
+        json!({"moves": [good, {"seq": 2, "from": "", "to": "name:B"}]}),
+        json!({"moves": [good, {"seq": 0, "from": "name:A", "to": "name:B"}]}),
+        json!({"moves": [good, {"seq": 2, "from": "name:A"}]}),
+    ] {
+        let e = c.err("program.rekey", bad.clone());
+        assert_eq!(e["code"], json!("bad_request"), "{bad}: {e}");
+    }
+    assert_eq!(rekey(&mut c, &[]), json!({"applied_seq": 0, "applied": 0}), "none applied");
+}
+
 #[test]
 fn play_index_beats_start_mode() {
     let Some(srv) = Serve::start() else { return };
@@ -3575,6 +3749,76 @@ fn two_programs_rotate_their_own_output_sets() {
         "{:?}",
         currents_of(&c, "prog:s1")
     );
+}
+
+/// Play `items` as `key` on both programs (`from[0]` = `prog:main`'s item, `from[1]` =
+/// `prog:s1`'s; `None` = resume), check what each starts and whether it resumed, and leave them
+/// playing.
+fn both_play(c: &mut Client, key: &str, items: &[&str], from: [Option<usize>; 2], want: [usize; 2]) {
+    c.events.clear();
+    for (id, outputs, from) in [("prog:main", "outs:all", from[0]), ("prog:s1", "outs:s1", from[1])] {
+        let props = json!({"key": key, "start_mode": "resume", "mode": "timer",
+                           "interval_ms": 60_000});
+        program_on(c, id, outputs, items, props);
+        c.ok("program.play", match from {
+            Some(i) => json!({"id": id, "index": i}),
+            None => json!({"id": id, "from": "resume"}),
+        });
+    }
+    step_until(c, 16, 3000, "both plays", n_currents(2));
+    step_for(c, 16, 200);
+    for (id, from, want) in [("prog:main", from[0], want[0]), ("prog:s1", from[1], want[1])] {
+        let cur = currents_of(c, id);
+        assert_eq!(cur.len(), 1, "{key} on {id}: {cur:?}");
+        assert_eq!(
+            (&cur[0]["path"], &cur[0]["resumed"]),
+            (&json!(items[want]), &json!(from.is_none())),
+            "{key} on {id}: {}",
+            cur[0]
+        );
+    }
+}
+
+/// Two screens on one playlist keep a point each, and a rename, a delete while both play it and
+/// its Undo take both along: neither gets the other's, no rotation switches.
+#[test]
+fn rekey_keeps_every_programs_own_point() {
+    let Some(srv) = Serve::start() else { return };
+    let mut c = srv.client();
+    c.ok("subscribe", json!({"topics": ["program.", "transition.", "source."]}));
+    group(&mut c, "VIRTUAL-2", "s1");
+    let items = pngs("rko", 4);
+    let items: Vec<&str> = items.iter().map(String::as_str).collect();
+    let stop = |c: &mut Client| {
+        c.ok("stop", json!({}));
+        c.step(16);
+    };
+    both_play(&mut c, "name:A", &items, [Some(1), Some(2)], [1, 2]);
+    stop(&mut c);
+    rekey(&mut c, &[(1, "name:A", "name:B")]);
+    both_play(&mut c, "name:B", &items, [None, None], [1, 2]);
+    // deleted: the key moves aside, then each bar becomes an unsaved playlist of its own
+    let n = c.named("transition.scheduled").len();
+    rekey(&mut c, &[(2, "name:B", "trash:pl-1")]);
+    for (id, bar) in [("prog:main", "bar"), ("prog:s1", "bar:s1")] {
+        assert_eq!(c.get(&format!("{id}.key")), json!("trash:pl-1"));
+        c.ok("set", json!({"path": format!("{id}.key"), "value": bar}));
+    }
+    step_for(&mut c, 50, 500);
+    assert_eq!(c.named("transition.scheduled").len(), n, "both play on");
+    stop(&mut c);
+    // a new playlist of that name starts from the top on both
+    c.events.clear();
+    for (id, outputs) in [("prog:main", "outs:all"), ("prog:s1", "outs:s1")] {
+        program_on(&mut c, id, outputs, &items, json!({"key": "name:B", "start_mode": "resume",
+                   "mode": "timer", "interval_ms": 60_000}));
+        let r = c.ok("program.play", json!({"id": id, "from": "resume"}));
+        assert_eq!(r["path"], json!(items[0]), "the new B on {id}: {r}");
+    }
+    step_until(&mut c, 16, 3000, "the new B", n_currents(2));
+    stop(&mut c);
+    rekey(&mut c, &[(3, "trash:pl-1", "name:B (2)")]);
+    both_play(&mut c, "name:B (2)", &items, [None, None], [1, 2]);
 }
 
 /// A program whose group empties holds (its clocks and rules stand); when an output joins the

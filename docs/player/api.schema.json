@@ -1152,6 +1152,30 @@
       ],
       "type": "object"
     },
+    "KeyMove": {
+      "additionalProperties": false,
+      "description": "One entry of `program.rekey`: the playlist keyed `from` is keyed `to` from now on.",
+      "properties": {
+        "from": {
+          "type": "string"
+        },
+        "seq": {
+          "description": "Its place in the backend's log of moves, above every earlier one's: a move at or below\nthe last one applied is a repeat and changes nothing.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "to": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "seq",
+        "from",
+        "to"
+      ],
+      "type": "object"
+    },
     "LevelName": {
       "description": "`logs`' levels.",
       "enum": [
@@ -1938,6 +1962,45 @@
       },
       "required": [
         "id"
+      ],
+      "type": "object"
+    },
+    "ProgramRekeyArgs": {
+      "description": "`program.rekey`.",
+      "properties": {
+        "moves": {
+          "description": "Oldest first.",
+          "items": {
+            "$ref": "#/$defs/KeyMove"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "moves"
+      ],
+      "type": "object"
+    },
+    "ProgramRekeyResult": {
+      "additionalProperties": false,
+      "description": "What `program.rekey` replies.",
+      "properties": {
+        "applied": {
+          "description": "How many of the moves were news (the rest were applied before).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "applied_seq": {
+          "description": "The last move applied, now or before.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "applied_seq",
+        "applied"
       ],
       "type": "object"
     },
@@ -4208,6 +4271,14 @@
       },
       "result": {
         "$ref": "#/$defs/ProgramVerbResult"
+      }
+    },
+    "program.rekey": {
+      "args": {
+        "$ref": "#/$defs/ProgramRekeyArgs"
+      },
+      "result": {
+        "$ref": "#/$defs/ProgramRekeyResult"
       }
     },
     "quit": {

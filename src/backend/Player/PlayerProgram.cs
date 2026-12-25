@@ -658,6 +658,7 @@ public sealed class PlayerProgram
         Spec? model; string? path, wantKey; List<string>? paths; int epoch;
         lock (_lock) { model = _model; path = _path; paths = _paths; wantKey = _wantKey; epoch = _epoch; }
         if (model == null || !client.SocketExists) return;
+        SendMoves(client); // the restored program under its playlist's name before its key is compared
         AfterReapplyRead?.Invoke(this);
         // an End (or a new Play) meanwhile: this pass is over, an ended rotation never comes back. A live edit meanwhile (the
         // order, the rotation…) replaced the model too: rebuilt from that one, so the rotation comes back with the edit
@@ -696,6 +697,21 @@ public sealed class PlayerProgram
         }
         lock (_lock) { _sentItems = J(ItemsJson(model.Items)); _sentDefaults = J(model.Defaults); }
         if (sent > 0) LiascapePlayerClient.Log($"program: re-applied {sent} rotation setting(s) (R81)");
+    }
+
+    // The playlist keyed `from` is keyed `to` from now on (LiascapePlayerProgram.MovePoint, before the player is told): what a
+    // player that lost the program is loaded with, and a key not sent yet. The key last sent is unknown until the player has
+    // the move (and stays `from` on one too old for it), so the next push of a key always sends it: a new playlist saved
+    // under `from` and loaded into the bar meanwhile would else pass for the one that plays.
+    // Guard: player-selftest PlaylistMoveAssertions
+    internal void Rekeyed(string from, string to)
+    {
+        lock (_lock)
+        {
+            if (_model?.Key == from) _model = _model with { Key = to };
+            if (_wantKey == from) _wantKey = to;
+            if (_key == from) _key = null;
+        }
     }
 
     // the player has this key: no push waits for it any more

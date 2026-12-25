@@ -18,6 +18,10 @@
 #            deleted since answers why (409) and leaves the bar as it was
 #  restore:  a restore names the playlist the bar was saved as (the bar's name, above); after a backend restart the
 #            renamed playlist and the bar's name are still there
+#  moves:    each rename, delete and Undo of one is logged for the player (playlist-moves.json: the resume point's key, old →
+#            new, a rising seq), here with none running; a refused or empty rename logs nothing, and the log outlives the
+#            backend; one move per rename, whatever the number of screens on the playlist (the player keeps a point for each
+#            under the one key). What the player does with it: scripts/test-liascape-player-adapter.sh (LIASCAPE_IT_ONLY=rename)
 # Runs in its own network namespace (`unshare -rnm` + `scripts/test-netns.sh`), a temp HOME + XDG dirs and a private backend
 # whose player is an `exit 1` stub (nothing plays: the rotation's side is the UI matrix's plDelete / plRename cells, and per
 # screen test-liascape-player-adapter.sh § "screens: a saved playlist renamed and deleted").
@@ -252,6 +256,29 @@ post /playlist/rename '{"name":"Epsilon","newName":"Theta"}' >/dev/null
 stopbe; startbe
 check "after a restart the renamed playlist is listed and the bar is saved as it" "$(names) $(barname)" '["Delta","Delta (2)","Theta"] Theta'
 check "…and the tray says so" "$(trayname)" "Theta"
+
+echo "== moves"
+# the moves logged since the $1th, a trashed playlist's own key shortened
+M=$D/playlist-moves.json
+nmoves() { jq length "$M" 2>/dev/null || echo 0; }
+moves() { jq -c --argjson n "$1" '.[$n:] | map([.from, .to] | map(sub("^trash:pl-.*"; "trash")))' "$M" 2>/dev/null; }
+save Mu "[\"$A\"]"
+setbar s1 "[\"$A\"]" 61 Mu; setbar s2 "[\"$A\"]" 62 Mu; setbar s3 "[\"$B\"]" 63 Theta   # two screens on it, a third on All's
+m0=$(nmoves)
+post /playlist/rename '{"name":"Mu","newName":"Nu"}' >/dev/null
+post /playlist/rename '{"name":"Nu","newName":"Nu"}' >/dev/null
+post /playlist/rename '{"name":"Nu","newName":"Delta"}' >/dev/null
+post /playlist/rename '{"name":"Nu","newName":"X/i"}' >/dev/null
+check "renames are logged by the names they are saved under, a refused or an empty one isn't" "$(moves "$m0")" '[["name:Mu","name:Nu"],["name:Nu","name:Xi"]]'
+check "…one move each, and both screens' bars follow, the third's and All's don't" "$(bar .s1) $(bar .s2) $(bar .s3) $(barname)" "Xi Xi Theta Theta"
+m1=$(nmoves)
+post /playlist/delete '{"name":"Xi"}' >/dev/null; save Xi "[\"$B\"]"; post /library/undo '' >/dev/null
+check "a delete sets the point aside, its Undo as another name gives it back" "$(moves "$m1")" '[["name:Xi","trash"],["trash","name:Xi (2)"]]'
+check "…the same key both times" "$(jq -r --argjson n "$m1" '.[$n].to == .[$n + 1].from' "$M" 2>/dev/null)" "true"
+check "the seq rises" "$(jq '[.[].seq] | . == (sort | unique)' "$M" 2>/dev/null)" "true"
+S_M=$(sha256sum < "$M" 2>/dev/null)
+stopbe; startbe
+check "the log outlives the backend" "$(sha256sum < "$M" 2>/dev/null)" "$S_M"
 
 stopbe
 echo "RESULT pass=$PASS fail=$FAIL"

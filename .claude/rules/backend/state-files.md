@@ -6,6 +6,7 @@ paths:
   - "src/backend/Models/SceneMonitor.cs"
   - "src/backend/Helpers/SettingsService.cs"
   - "src/backend/Helpers/PlaylistService.cs"
+  - "src/backend/Helpers/PlaylistMoves.cs"
   - "src/backend/Helpers/AtomicFile.cs"
   - "src/backend/Helpers/FileLock.cs"
   - "src/backend/Helpers/JsonMerge.cs"
@@ -22,6 +23,7 @@ paths:
 Files: `~/.config/liascape/settings.json` (`AppSettings`), `playlist_state.json` (the playlist bar, `CustomPlaylist`),
 named playlists in `~/.local/share/liascape/playlists/` (`PlaylistService`: a rename never replaces another, a delete
 goes to the library's trash with an Undo step, and every bar saved as it follows, each screen's own too: `AppOps.BarsSavedAs`;
+each is logged for the player in `playlist-moves.json`, `PlaylistMoves`;
 Guard: `scripts/test-saved-playlists.sh`), per-source library `index.json` (`.claude/rules/backend/library.md`),
 the hidden cards `~/.local/share/liascape/hidden.json` (`src/backend/Helpers/HiddenItems.cs`: `Change` touches only the keys it names; a file
 that doesn't parse is never written over; Guard: `scripts/test-hidden.sh`), the screens `~/.config/liascape/screens.json`

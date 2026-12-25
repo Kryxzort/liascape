@@ -99,7 +99,25 @@ whose items changed re-anchors by the reorder rule; none → as `start`. `resume
 switches nothing (`{corr: null, resumed: true}`) and leaves a pause for the backend to lift.
 
 Resume points live in `<state>/resume.json` (≤ 50 keys, least recently put dropped), put whatever the mode when a
-keyed program is destroyed, stopped, re-keyed (the adapter sets `key` before `items`) and on `quit`.
+keyed program is destroyed, stopped, re-keyed (the adapter sets `key` before `items`) and on `quit`. There is one per
+key and program (`ResumePoint::program`): two screens on one playlist, or All and a screen, resume each where it was
+itself. A program with none of its own takes the key's most recent one, so a playlist picked for another screen goes
+on from where it last played.
+
+A renamed playlist keeps its points: `program.rekey {moves: [{seq, from, to}]}` → `{applied_seq, applied}`
+(`Programs::rekey`). Each move takes every program's point of `from` to `to` (a screen unplugged or back on All too),
+over whatever a playlist that is gone left there, and gives each program playing `from` the new key (`cfg.key` and `playing_key`) without the point a real key change puts;
+no order, position or clock moves. The backend sends its whole log of moves every time, so a move at or below
+`resume.json`'s `moved_seq` is passed over: applied again it would drop the points it moved. `moved_seq` is written
+with the points, so a crash before the write loses both and the repeat sets it right. Logged as `program.rekeyed`;
+by hand: `liascape ctl program.rekey '{"moves": [{"seq": 1, "from": "name:A", "to": "name:B"}]}'` (a `seq` above
+`moved_seq`; the backend's are ms since 1970, so a larger one would mute its next renames).
+
+The backend's side (`LiascapePlayerProgram.MovePoint`, `src/backend/Helpers/PlaylistMoves.cs`): a rename logs one move,
+`name:<old>` → `name:<new>` (the saved file's name, the same on every screen), in the data dir's `playlist-moves.json`
+(the newest 50) and sends the log; so does every player process it meets, before a program is loaded into it, and a
+stall's end. A delete moves the points to `trash:<its trash folder>`, where only its Undo finds them.
+
 `serve --restore --session-start` (boot, `liascape restore`; first supervised child only) removes a `start_over`
 program's saved item from the snapshot before the restore and starts it per `plan_start(start)` with a cut; a
 `resume` program restores exactly. A crash restart or upgrade restores exactly whatever the mode.

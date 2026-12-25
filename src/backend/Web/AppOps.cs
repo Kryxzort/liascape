@@ -21,8 +21,8 @@ public static class AppOps
     // Undo brings the cards back, as it does a removal. Guard: scripts/test-hidden.sh § undo
     private sealed record HideUndo(string Scope, List<(string Key, string? Title)> Keys);
     // `Playlist`: a saved playlist's delete (its name, the trash file that keeps it, the bars that were saved as it: "all"
-    // and / or screens' ids). Guard: scripts/test-saved-playlists.sh § delete, § screens
-    private sealed record PlaylistUndo(string Name, string KeptFile, IReadOnlyList<string> Bars);
+    // and / or screens' ids, the key its resume points wait under). Guard: scripts/test-saved-playlists.sh § delete, § screens
+    private sealed record PlaylistUndo(string Name, string KeptFile, IReadOnlyList<string> Bars, string PointKey);
     // `FromScreens`: each screen's own bar's removals (its id → the paths and where they were). `Tried`: an Undo of it left
     // these items in the trash (StepLeft)
     private sealed record UndoBatch(string BatchDir, List<LibraryItem> Items, List<(string Path, int Index)> FromPlaylist, HideUndo? Hidden = null,
@@ -479,26 +479,32 @@ public static class AppOps
     // Delete: into the library's trash, one step on the Undo stack (the top bar's Undo, as a Library delete). Every playlist
     // bar saved as it (All's, each screen's own) becomes an unsaved playlist (no name: a restore and the rotation's resume key
     // follow it), its items and what plays untouched; every page re-reads the bar, the tray its menu. → the stored name, null
-    // when none is saved under it. Guard: scripts/test-saved-playlists.sh § delete, § bar, § screens; adapter IT § "screens: a
-    // saved playlist renamed and deleted"; matrix plDelete
+    // when none is saved under it. Its resume points leave the name with it, for a key only this delete's Undo knows: a new
+    // playlist saved under the name starts from the top, and the Undo gives each screen its own back, as "<name> (2)" too.
+    // Guard: scripts/test-saved-playlists.sh § delete, § bar, § screens, § moves; adapter IT § "screens: a saved playlist
+    // renamed and deleted", § "a renamed playlist's resume point"; matrix plDelete
     public static string? DeletePlaylist(string name)
     {
         var dir = Path.Combine(LibraryService.TrashPath, "pl-" + Guid.NewGuid().ToString("N")[..8]);
         if (PlaylistService.Trash(name, dir) is not { } t) return null;
         var bars = BarsSavedAs(t.Name);
-        lock (_undoLock) { _undo.Add(new UndoBatch(dir, [], [], Playlist: new PlaylistUndo(t.Name, t.File, bars))); _undoVersion++; }
+        string pointKey = "trash:" + Path.GetFileName(dir);
+        LiascapePlayerProgram.MovePoint(LiascapePlayerProgram.KeyOf(t.Name), pointKey); // before the bars' keys change
+        lock (_undoLock) { _undo.Add(new UndoBatch(dir, [], [], Playlist: new PlaylistUndo(t.Name, t.File, bars, pointKey))); _undoVersion++; }
         foreach (var target in bars) RenameBar(target, null);
         EventBus.Broadcast("tray-changed", new { });
         return t.Name;
     }
 
     // Rename: refused when another playlist has the new name (both untouched); every playlist bar saved as it follows (its
-    // name, so the tray, a restore and a running rotation's key name it, the rotation playing on). Guard:
-    // scripts/test-saved-playlists.sh § rename, § bar, § screens; adapter IT as above; matrix plRename
+    // name, so the tray, a restore and a running rotation's key name it, the rotation playing on), and so does where it left
+    // off on each screen (MovePoint: whether it plays or not, first). Guard: scripts/test-saved-playlists.sh § rename, § bar,
+    // § screens, § moves; adapter IT as above; matrix plRename
     public static PlaylistService.RenameOutcome RenamePlaylist(string name, string newName, out string stored)
     {
         var r = PlaylistService.Rename(name, newName, out stored);
         if (r != PlaylistService.RenameOutcome.Renamed) return r;
+        LiascapePlayerProgram.MovePoint(LiascapePlayerProgram.KeyOf(name), LiascapePlayerProgram.KeyOf(stored)); // before the bars' keys change
         foreach (var target in BarsSavedAs(name)) RenameBar(target, stored);
         EventBus.Broadcast("tray-changed", new { });
         return r;
@@ -937,8 +943,9 @@ public static class AppOps
         if (backAs != null)
         {
             LibraryService.PurgeBatch(batch.BatchDir); // empty now
+            LiascapePlayerProgram.MovePoint(batch.Playlist!.PointKey, LiascapePlayerProgram.KeyOf(backAs)); // before the bars' keys change
             // each bar that was saved as it is that playlist again, while it is still unsaved (another load since keeps its own)
-            foreach (var target in batch.Playlist!.Bars)
+            foreach (var target in batch.Playlist.Bars)
                 if (string.IsNullOrWhiteSpace(PlaylistService.LoadState(target)?.Name)) RenameBar(target, backAs);
             EventBus.Broadcast("tray-changed", new { });
             return new(true, 1, backAs, Kind: "playlist");
