@@ -22,6 +22,9 @@ public static class LiascapePlayerSelfTest
     public static int Run()
     {
         var fails = new List<string>();
+        // its own config folder: a switch's screen sync writes screens.json there, never the user's
+        var config = Directory.CreateTempSubdirectory("lsp-config-").FullName;
+        Environment.SetEnvironmentVariable("XDG_CONFIG_HOME", config);
         try
         {
             MapAssertions(fails);
@@ -57,6 +60,7 @@ public static class LiascapePlayerSelfTest
             if (fails.Count == 0) RoundTrip(fails);
         }
         catch (Exception e) { fails.Add($"{e.GetType().Name}: {e.Message}"); }
+        finally { try { Directory.Delete(config, true); } catch { } }
         if (fails.Count == 0) { Console.WriteLine("PASS"); return 0; }
         Console.WriteLine("FAIL " + string.Join("; ", fails));
         return 1;
