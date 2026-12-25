@@ -805,20 +805,7 @@ public static class LiascapePlayerMedia
         if (PlayerProgram.For(id).Owns) return; // its own rotation owns what shows there (the player restores it)
         var shown = ShownOrIncoming(client, parked: false, conns);
         if (shown == null || shown.Contains(path) || (it == null && shown.Count > 0)) return;
-        // a saved session (no switch of this backend's): the gates of an apply first — one that can't play now (a scene
-        // with scenes off, a file gone) is left to the restore, which says so (PlayerHelper.RestoreScreens)
-        if (it == null)
-            try
-            {
-                PlayerHelper.CheckApplicable(path);
-                if (ScreenRules.SceneRefusal(id, PlayerHelper.IsScenePath(path), ScreensService.Load(), LiascapePlayerScreens.Connected.Values.ToList()) is string no)
-                    throw new InvalidOperationException(no);
-            }
-            catch (InvalidOperationException e)
-            {
-                LiascapePlayerClient.Log($"liascape-player {why}: screen {id}'s own wallpaper {Path.GetFileName(path)} can't play ({e.Message}) — not switching to it");
-                return;
-            }
+        if (it == null && (Stopped(client) || !Playable(path, id, why))) return;
         LiascapePlayerClient.Log($"liascape-player {why}: screen {id} shows {(shown.Count > 0 ? string.Join(", ", shown.Select(Path.GetFileName)) : "nothing")}"
             + $" — its own wallpaper is {Path.GetFileName(path)}: switching to it (cut)");
         Interlocked.Increment(ref _reconciles);
@@ -827,12 +814,14 @@ public static class LiascapePlayerMedia
 
     // After a screen sync: an output whose group has no peer and no program keeps the picture it had (a replug, a group
     // change), so each target with a wallpaper of ours is put back on its own outputs. Only while some screen has its
-    // own wallpaper: with every screen on All the player's own hotplug rules show the right one.
-    // Guard: adapter IT § "screens: apply on a screen" ("VIRTUAL-2 replugged")
-    internal static void ReconcileScreens(LiascapePlayerClient client, IReadOnlyDictionary<string, string?> sessions)
+    // own wallpaper (`anyOwn`, connected or not: one unplugged last leaves its picture parked, and the player shows that on
+    // whatever comes back first): with every screen on All the player's own hotplug rules show the right one.
+    // Guards: adapter IT § "screens: apply on a screen" ("VIRTUAL-2 replugged"), § "screens: what plays across replugs,
+    // restarts and screens out of use"
+    internal static void ReconcileScreens(LiascapePlayerClient client, bool anyOwn, IReadOnlyDictionary<string, string?> sessions)
     {
+        if (!anyOwn || LiascapePlayerScreens.Connected.Count == 0) return; // no monitor: what is parked stays, a replug decides
         var own = LiascapePlayerScreens.OwnTargets();
-        if (own.Count == 0) return;
         ReconcileAll(client, "regrouped");
         foreach (var id in own) ReconcileOwn(client, id, IntentOf(id), sessions.TryGetValue(id, out var sp) ? sp : null, "regrouped");
     }
@@ -846,11 +835,14 @@ public static class LiascapePlayerMedia
     private static void ReconcileAll(LiascapePlayerClient client, string why)
     {
         var intent = _intent;
-        if (intent == null) return;
+        // no switch of this backend's yet (the app restarted since): after a regroup, what All plays is the saved session's
+        // wallpaper; a restarted player shows its own snapshot
+        var saved = intent == null && why == "regrouped" && SettingsService.Load().LastSession is { Playlist: false, Paths: [var last, ..] } ? last : null;
+        if (intent == null && saved == null) return;
         // a rotation: the player owns what shows (its program restored with the snapshot, the reapply re-loads one it lost —
         // LiascapePlayerProgram.Reapply); a backend switch from before the program must not be put back
         if (LiascapePlayerProgram.Owns) return;
-        if (intent.Path == null) { ReconcileStop(client, why); return; }
+        if ((saved ?? intent?.Path) is not { } path) { ReconcileStop(client, why); return; }
         IReadOnlyList<string>? conns = null;
         if (LiascapePlayerScreens.OwnTargets().Count > 0)
         {
@@ -859,12 +851,35 @@ public static class LiascapePlayerMedia
         }
         var shown = ShownOrIncoming(client, parked: true, conns);
         if (shown == null) return; // no answer: the reapply logs it; the next switch catches up anyway
-        if (shown.Contains(intent.Path)) return;
+        if (shown.Contains(path) || (saved != null && (Stopped(client) || !Playable(path, "all", why)))) return;
         LiascapePlayerClient.Log($"liascape-player {why} showing {(shown.Count > 0 ? string.Join(", ", shown.Select(Path.GetFileName)) : "nothing")}"
             + (why == "restarted" ? " (its snapshot was behind)" : "")
-            + $" — the backend last switched to {Path.GetFileName(intent.Path)}: switching {(why == "restarted" ? "back" : "to it")} (cut)");
+            + $" — {(saved != null ? "the last session is" : "the backend last switched to")} {Path.GetFileName(path)}: switching {(why == "restarted" ? "back" : "to it")} (cut)");
         Interlocked.Increment(ref _reconciles);
-        Switch(intent.Path, SettingsService.Load(), null);
+        Switch(path, SettingsService.Load(), null);
+    }
+
+    // Nothing on any output, nor parked: stopped (or never started), so no saved wallpaper comes back by itself. No answer
+    // counts too: nothing is put over what can't be asked. Guard: adapter IT § "screens: what plays across replugs, restarts
+    // and screens out of use" ("stopped, then the app restarted")
+    private static bool Stopped(LiascapePlayerClient client) => ShownOrIncoming(client, parked: true) is not { Count: > 0 };
+
+    // The gates of an apply for a saved wallpaper (no switch of this backend's): one that can't play now (a scene with scenes
+    // off, a file gone) is left to the restore, which says so (PlayerHelper.RestoreAll, RestoreScreens)
+    private static bool Playable(string path, string target, string why)
+    {
+        try
+        {
+            PlayerHelper.CheckApplicable(path);
+            if (ScreenRules.SceneRefusal(target, PlayerHelper.IsScenePath(path), ScreensService.Load(), LiascapePlayerScreens.ConnectedIds) is string no)
+                throw new InvalidOperationException(no);
+            return true;
+        }
+        catch (InvalidOperationException e)
+        {
+            LiascapePlayerClient.Log($"liascape-player {why}: {(target == "all" ? "All's" : $"screen {target}'s own")} wallpaper {Path.GetFileName(path)} can't play ({e.Message}) — not switching to it");
+            return false;
+        }
     }
 
     // This backend's last word on All was a stop, and the player still shows something: the stop is global (the player's

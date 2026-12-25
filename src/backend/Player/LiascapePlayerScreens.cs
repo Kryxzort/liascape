@@ -138,7 +138,7 @@ public static class LiascapePlayerScreens
         bool moved = sets > 0 || before.GroupOf.Count != groupOf.Count
             || groupOf.Any(kv => !before.GroupOf.TryGetValue(kv.Key, out var g) || g != kv.Value);
         if (reconcile && moved)
-            LiascapePlayerMedia.ReconcileScreens(client, f.Screens.Where(s => !s.Follow && s.Session is { Playlist: false, Paths.Count: > 0 })
+            LiascapePlayerMedia.ReconcileScreens(client, f.Screens.Any(s => !s.Follow), f.Screens.Where(s => !s.Follow && s.Session is { Playlist: false, Paths.Count: > 0 })
                 .ToDictionary(s => s.Id, s => (string?)s.Session!.Paths[0], StringComparer.Ordinal));
         if (reconcile && moved) // never at a process's first sync (SyncIfNew): what plays has them, a switch follows
         {

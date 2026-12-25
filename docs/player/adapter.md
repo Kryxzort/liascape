@@ -99,22 +99,22 @@ triggers), and a map read while an invalidation happened is never stored (epoch)
 
 ## Screens (`LiascapePlayerScreens`)
 
-Every output in `state.outputs` is matched to a setup in `screens.json` (`ScreenIdentity.Match`: serial + make + model,
-else make + model + connector; outputs that report a serial are matched first, so one without can't take another's
-setup by connector) or gets a new one following All. The serial comes from the output's description, else from
-`MonitorDetector` (read off the queue, ≤ every 30 s, only for an output with a make or model). Each output's
-`group` is `all` while its screen follows All, else the screen's id; `enabled` is the setup's `Use`, except that the
-first connected screen in the carousel's order stays in use while every one in use is unplugged (the saved choice
-stays). The sync sets only what differs, into use before groups before out of use (the player refuses to take the
-last output in use out of use). `GroupOf` / `ConnectorsOf` / `Connected` read the last sync. Triggers: `Ready` once
-per player process, `ReapplyAll`, every events subscribe, `output.added|removed|changed`, a `/screens` change; one
-pending sync at a time (`screens:sync`).
+Every output in `state.outputs` is matched to a setup in `screens.json` (`ScreenIdentity.Match`: serial + make +
+model, else make + model + connector; outputs with a serial first) or gets a new one following All. The serial comes
+from the output's description, else from `MonitorDetector` (off the queue, ≤ every 30 s). Each output's `group` is
+`all` while its screen follows All, else the screen's id; `enabled` is the setup's `Use`, but the first connected
+screen in the carousel's order is in use while every one in use is unplugged. The sync sets only what differs, into
+use before groups before out of use (the player keeps its last output in use); an output whose set isn't taken stays
+known in the group it has, and the next switch syncs again. `GroupOf` / `ConnectorsOf` / `Connected` read the last
+sync. Triggers: `Ready` once per player process, `ReapplyAll`, an events subscribe, `output.added|removed|changed`, a
+`/screens` change; one pending at a time (`screens:sync`).
 
 A switch names a target: `"all"` goes to `out:*` while no screen is own, else to `outs:all`; a screen's id to
-`outs:<id>`. Each target has its own intent (`_intent`, `_ownIntent`), put back by `ReconcileShown` and, after a sync
-that moved an output, by `ReconcileScreens` (an output alone in its group keeps its old picture); a screen
-put back on All with nothing else following it, by `ShowAllAgain`. A switch's target
-is read back from its `transition.scheduled` outputs (`TargetOf`); its start announces `wallpaper-changed {path, screen}`.
+`outs:<id>`. Each target has its own intent (`_intent`, `_ownIntent`), put back by `ReconcileShown`; by
+`ReconcileScreens` after a sync that moved an output while some screen (connected or not) has its own wallpaper; by
+`ShowAllAgain` for a screen put back on All with nothing else following it. With no intent (the app restarted) the
+last two use the saved sessions, unless nothing shows (stopped). A switch's target is read back from its
+`transition.scheduled` outputs (`TargetOf`); its start announces `wallpaper-changed {path, screen}`.
 
 ## Scenes
 

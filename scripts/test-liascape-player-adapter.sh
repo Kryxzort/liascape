@@ -3490,6 +3490,36 @@ step_moves "keybinds act on every screen: bare liascape next → prog:main and $
 backend_down
 step_moves "no backend: liascape next --screen $S2 → only $P2 moved" 0 1 scli next --screen "$S2"
 backend_up backend-screens3.log
+echo "== screens: what plays across replugs, restarts and screens out of use"
+S1=$(sid_on VIRTUAL-1); S2=$(sid_on VIRTUAL-2); P2=prog:$S2
+unplug() { ctl headless.remove_output "{\"name\":\"$1\"}" >/dev/null; sleep 0.7; }   # past the sync it queues
+plug() { ctl headless.add_output "{\"name\":\"$1\",\"width\":${2:-320},\"height\":${3:-180}}" >/dev/null; }
+v_are() { [ "$(on_out VIRTUAL-1)" = "$1" ] && [ "$(on_out VIRTUAL-2)" = "$2" ] && settled; }
+vs() { echo "V1 $(basename "$(on_out VIRTUAL-1)"), V2 $(basename "$(on_out VIRTUAL-2)")"; }
+a_and_b() {   # All plays a (VIRTUAL-1 follows it), VIRTUAL-2 its own b
+  post /apply "{\"path\":\"$A\"}" >/dev/null; waitfor $WAIT v_are "$A" "$A" || bad "precondition: /apply a on All → $(vs)"
+  post /apply "{\"path\":\"$Bc\",\"screen\":\"$S2\"}" >/dev/null; waitfor $WAIT v_are "$A" "$Bc" || bad "precondition: b on $S2 → $(vs)"
+}
+# both unplugged, the own one last (its picture is the parked one): each comes back to its own
+a_and_b; unplug VIRTUAL-1; unplug VIRTUAL-2; plug VIRTUAL-1 640 360
+waitfor $WAIT eval '[ "$(on_out VIRTUAL-1)" = "$A" ] && settled' && ok "both unplugged, VIRTUAL-1 (All's) back first → All's a, not $S2's b" \
+  || bad "both unplugged, VIRTUAL-1 back first: $(vs) (want a)"
+plug VIRTUAL-2; waitfor $WAIT v_are "$A" "$Bc" && ok "…then VIRTUAL-2 → its own b" || bad "…then VIRTUAL-2 back: $(vs) (want a, b)"
+# the same with an app started since: what All plays is the saved session's
+backend_down; backend_up backend-screens4.log; waitfor $WAIT v_are "$A" "$Bc" || bad "precondition: the app restarted → $(vs)"
+unplug VIRTUAL-1; plug VIRTUAL-1 640 360
+waitfor $WAIT v_are "$A" "$Bc" && ok "the app restarted, then VIRTUAL-1 (the only one on All) replugged → All's a" \
+  || bad "app restart × VIRTUAL-1 replugged: $(vs) (want a, b)"
+backend_down; backend_up backend-screens5.log; waitfor $WAIT v_are "$A" "$Bc" || bad "precondition: the app restarted again → $(vs)"
+unplug VIRTUAL-1; post /screens/"$S2" '{"follow":true}' >/dev/null
+waitfor $WAIT eval '[ "$(on_out VIRTUAL-2)" = "$A" ] && settled' && ok "the app restarted, then the lone $S2 back on All → All's a" \
+  || bad "app restart × the lone $S2 back on All: V2 $(basename "$(on_out VIRTUAL-2)") (want a)"
+plug VIRTUAL-1 640 360; waitfor $WAIT v_are "$A" "$A" || bad "after: VIRTUAL-1 back → $(vs)"
+# a stop holds across an app restart and a replug: neither a saved session nor All's comes back by itself
+a_and_b; stop_now; backend_down; backend_up backend-screens6.log; sleep 3
+blank_on VIRTUAL-1 && blank_on VIRTUAL-2 && ok "stopped, then the app restarted → both stay blank" || bad "stopped × an app restart: $(vs)"
+unplug VIRTUAL-1; plug VIRTUAL-1 640 360; sleep 3
+blank_on VIRTUAL-1 && blank_on VIRTUAL-2 && ok "…and a replug → still blank" || bad "stopped × an app restart × a replug: $(vs)"
 stop_now
 setting '.GlobalTransitionEnabled = true'
 fi
