@@ -1409,16 +1409,17 @@ app.whenReady().then(async () => {
         for (let i = 0; i < 30 && document.querySelector("${SIDE} .side-title, ${SIDE} h2")?.textContent.trim() !== "${t}"; i++) await new Promise((r) => setTimeout(r, 100));
         return !!document.querySelector("${SIDE} .side-hero");`);
     };
-    // a hero chip's layout place [x, y] from the hero's padding edge (offset*: the click's press squeeze, a transform, isn't a
-    // re-wrap). Summed up each one's offsetParent chain, not read off the chip's own offsetLeft: while the open's cascade still
-    // animates the hero (its group ends with the body's last block, sideMotion.ts PERF) the hero is the chips' offsetParent,
-    // and once it ends an ancestor is, so a chip's own offsets jump by the hero's place with nothing moving on screen
-    const HERO_AT = `((e) => { const h = e.closest(".side-hero"); const at = (n) => { let x = 0, y = 0;
-      for (; n; n = n.offsetParent) { x += n.offsetLeft + (n.offsetParent?.clientLeft ?? 0); y += n.offsetTop + (n.offsetParent?.clientTop ?? 0); }
-      return [x, y]; }; const a = at(e), b = at(h); return [a[0] - b[0] - h.clientLeft, a[1] - b[1] - h.clientTop]; })`;
+    // a hero chip's layout box [x, y, w, h] from the hero's edge, at sub-pixel precision and without the chip's own transform
+    // (the click's press squeeze, the size pill's rise: no re-wrap). Never offsetTop / offsetLeft: they are whole pixels from
+    // the offsetParent, which is the hero while the open's cascade still animates it (its group ends with the body's last
+    // block, sideMotion.ts PERF) and an ancestor once it ends, so a row at 31.3 px read 31, then 32, with nothing moving
+    const HERO_BOX = `((e) => { const r = e.getBoundingClientRect(), b = e.closest(".side-hero").getBoundingClientRect(), c = getComputedStyle(e);
+      const m = new DOMMatrix(c.transform), two = (p, d) => { const n = p === "none" ? [] : p.split(" ").map(parseFloat); return [n[0] ?? d, n[1] ?? (d ? n[0] ?? d : d)]; };
+      const [tx, ty] = two(c.translate, 0), [sx, sy] = two(c.scale, 1), w = r.width / (m.a * sx), h = r.height / (m.d * sy), f = (n) => +n.toFixed(2);
+      return [f(r.x + r.width / 2 - m.m41 - tx - w / 2 - b.x), f(r.y + r.height / 2 - m.m42 - ty - h / 2 - b.y), f(w), f(h)]; })`;
     // every hero chip's layout box [name, x, y, w, h] and the viewport box of the pill's own, for aiming
     const HERO = `(() => { const h = document.querySelector("${SIDE} .side-hero"); if (!h) return null;
-      return [...h.children].map((e) => [e.dataset.sideRow ?? e.textContent.trim().slice(0, 14), ...${HERO_AT}(e), e.offsetWidth, e.offsetHeight]); })()`;
+      return [...h.children].map((e) => [e.dataset.sideRow ?? e.textContent.trim().slice(0, 14), ...${HERO_BOX}(e)]); })()`;
     const pillAim = () => js(`(() => { const r = document.querySelector("${PILL}")?.getBoundingClientRect(); return r ? { x: r.x + r.width / 2, y: r.y + r.height / 2 } : null; })()`);
     // the pill's accessible name, as the accessibility tree has it (the hidden face must not be in it)
     const axName = async (sel) => {
@@ -2937,12 +2938,12 @@ app.whenReady().then(async () => {
           pop: !!t.querySelector(".ico-pop"), inPills: !!t.closest(".side-hero"), stat: t.dataset.sideStat, tiles: !!document.querySelector("${SIDE} .side-tiles [data-ws-fav]") };`);
         if (t0.count !== "56" || t0.pressed !== "false" || t0.pop || !t0.inPills || t0.stat !== "favorites" || t0.tiles)
           v.push(`at rest: ${J(t0)} (want the favourites pill "56", not pressed, no pop on mount, among the info pills, no tile)`);
-        // its place from the hero's edge (HERO_AT: the open's cascade can still own the hero's offsets)
-        const box0 = await js(`(() => { const e = document.querySelector(${J(FAV)}); return [...${HERO_AT}(e), e.offsetWidth, e.offsetHeight]; })()`);
+        // its place from the hero's edge (HERO_BOX)
+        const box0 = await js(`(() => { const e = document.querySelector(${J(FAV)}); return ${HERO_BOX}(e); })()`);
         const smp = motion ? null : js(MO.SAMPLE({ tile: FAV }, 500));
         if (!motion) await sleep(40);
         const fr = frames(`document.querySelector(${J(FAV)}).click();`, `(() => { const e = document.querySelector(${J(FAV)}); const s = e.querySelector("svg");
-          return [...${HERO_AT}(e), e.offsetWidth, e.offsetHeight, +new DOMMatrix(getComputedStyle(s).transform).a.toFixed(3)]; })()`, 600);
+          return [...${HERO_BOX}(e), +new DOMMatrix(getComputedStyle(s).transform).a.toFixed(3)]; })()`, 600);
         if (motion) { await sleep(80); await shot("ws-fav-pop"); }
         const f = await fr;
         await sleep(300);
