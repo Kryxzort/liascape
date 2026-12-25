@@ -302,11 +302,11 @@ export default function App() {
         <div className="screen-slot"><ScreenCarousel /></div>
         {/* what plays and what stopped it, and any failure this tab shows nowhere else, hanging under the carousel's place
             (there before the screens are read too); the Library's line says it there. Guard: probe-libops notice:everyTab */}
-        {tab !== "library" && <Notice slot="screens" tab={tab} />}
+        <Notice slot="screens" tab={tab} off={tab === "library"} />
 
         {s.undoDepth > 0 && <button className="btn ghost ico glow-pulse" aria-label="Undo" title={narrow ? "Undo" : undefined} onClick={() => s.undo()}><Undo2 size={14} /><span className="tb-label">Undo</span></button>}
         {/* why an Undo was refused, hanging under the button (the Library's line says it there) */}
-        {tab !== "library" && <Notice slot="undo" />}
+        <Notice slot="undo" off={tab === "library"} />
 
         {/* Stop — red/danger with a soft glow */}
         {/* Stop, pause and mute stay player-wide: with several screens it says so */}

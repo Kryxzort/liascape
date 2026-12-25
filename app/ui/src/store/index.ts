@@ -303,7 +303,8 @@ interface State {
   // always the entry of the selection's target (effectiveTarget), so every ring and "Go to playing" follow the selection
   playingBy: Record<string, string | null>;
   select(target: string): void;
-  setScreens(v: ScreensView): void;
+  // `read`: a page read's answer, not an event; `playing` false: what plays in it is older than what is known
+  setScreens(v: ScreensView, read?: { playing: boolean }): void;
   // a short result shown beside the control it is about, one per slot (components/Notice.tsx); `key` changes with each notify
   notices: Partial<Record<NoticeSlot, { text: string; key: number; error?: boolean; not?: Tab }>>;
   // `ms` 0 holds it until the slot's next notify; `error` reads in --danger; "" clears the slot; `not`: a tab that already
@@ -484,6 +485,10 @@ let currentAsks = 0;
 // `vram-hold` events seen so far (setVramHold): an answer's vramHold is applied only if none landed since it was asked, so an
 // answer read before the hold took (or let go) never undoes the event that said so
 let holdEvents = 0;
+// `screens-changed` events seen so far: a page's /screens read is applied only if none landed since it was asked
+let screensEvents = 0;
+// applies asked so far: only the newest one's reply sets the screens here, an older one's would undo it (its events still land)
+let applies = 0;
 function askCurrent() {
   const ev = playingEvents, ask = ++currentAsks, hold = holdEvents;
   return { reply: api.current(), fresh: () => ev === playingEvents && ask === currentAsks, holdFresh: () => hold === holdEvents };
@@ -700,6 +705,7 @@ export const useStore = create<State>((set, get) => ({
   // landed meanwhile stays). Guard: probe-hidden hide:lib, hide:browse
   async hideCards(scope, entries) {
     if (!entries.length) return;
+    if (scope === "browse") for (const x of entries) get().dismissFailed(failKeyOf(x.card ?? { pageUrl: x.key }));
     const before = get().hidden;
     const map = { ...before[scope] };
     const source = scope === "browse" ? get().sources[get().activeSource]?.name : undefined;
@@ -721,6 +727,7 @@ export const useStore = create<State>((set, get) => ({
     if (!keys.length) return;
     const before = get().hidden;
     const map0 = before[scope], map = { ...map0 };
+    if (scope === "browse") for (const k of keys) get().dismissFailed(failKeyOf(map0[k]?.card ?? { pageUrl: k }));
     const gave = keys.flatMap((k) => (map[k] ? [[k, map[k]] as const] : []));
     for (const k of keys) delete map[k];
     hiddenGen++; set({ hidden: { ...before, [scope]: map } });
@@ -1101,6 +1108,7 @@ export const useStore = create<State>((set, get) => ({
     // lib:scenesBlocked
     const it = get().libraryItems.find((i) => i.videoPath === path);
     const why = it ? unplayableReasonOf(it, get().scenesBlocked) : null;
+    if (it) get().dismissFailed(failKeyOf(it)); // asked again: the last try's failure goes, as with its Retry
     if (it && why) {
       get().tell(cantPlay(it.title, why), { not: browse ? "browse" : undefined });
       // asked on Browse, which has no line: its card says it (the sidebar's own notice does already)
@@ -1110,7 +1118,7 @@ export const useStore = create<State>((set, get) => ({
     // most recent wins: on a screen it gets the wallpaper as its own, on All every screen follows All again. The screens
     // follow at once here (the backend's screens-changed says the same a moment later). Guard: probe-screens
     // screens:apply:screen, screens:apply:all
-    const target = get().selected;
+    const target = get().selected, mine = ++applies;
     // API: 409 with why not ("Left doesn't allow scenes")
     try { await api.apply(path, target); }
     catch (e) {
@@ -1119,10 +1127,12 @@ export const useStore = create<State>((set, get) => ({
       if (browse && it) get().failItem(failKeyOf(it), said, () => { void get().applyItem(path, true); });
       return;
     }
-    const sv = get().screens; // as they are now: one may have come or gone while it applied
-    const screens = sv && { ...sv, screens: sv.screens.map((x) => target === "all" ? { ...x, follows: true } : x.id === target ? { ...x, follows: false } : x) };
-    set(playingPatch({ ...get(), screens }, target === "all" ? { all: path } : { ...get().playingBy, [target]: path }));
-    if (screens) set({ screens });
+    if (mine === applies) {
+      const sv = get().screens; // as they are now: one may have come or gone while it applied
+      const screens = sv && { ...sv, screens: sv.screens.map((x) => target === "all" ? { ...x, follows: true } : x.id === target ? { ...x, follows: false } : x) };
+      set(playingPatch({ ...get(), screens }, target === "all" ? { all: path } : { ...get().playingBy, [target]: path }));
+      if (screens) set({ screens });
+    }
     const t = get().libraryItems.find((i) => i.videoPath === path)?.title ?? (path.split("/").pop() ?? "").replace(/\.[^.]+$/, "");
     get().setStatus(`Applied: ${t}`);
   },
@@ -1130,6 +1140,7 @@ export const useStore = create<State>((set, get) => ({
   // here first so a pending playlistBar save can't put them back, then take the backend's playlist.
   async trashItems(items) {
     if (items.length === 0) return;
+    for (const i of items) get().dismissFailed(failKeyOf(i));
     const gone = new Set(items.map((i) => i.videoPath));
     const before = get().playlist, gen = barGen;
     set({ playlist: before.filter((p) => !gone.has(p)) });
@@ -1140,7 +1151,7 @@ export const useStore = create<State>((set, get) => ({
     set(cardsOff(get, (i) => gone.has(i.videoPath) && !stay.has(i.videoPath), r.undo));
     // held: a playing item's delete switches the wallpaper, and the now-playing line would replace the words at once
     const done = items.filter((i) => !stay.has(i.videoPath));
-    if (done.length) get().setStatus(done.length > 1 ? `Deleted ${done.length} wallpapers` : `Deleted: ${done[0].title}`, true, true);
+    if (done.length) get().tell(done.length > 1 ? `Deleted ${done.length} wallpapers` : `Deleted: ${done[0].title}`, { error: false, hold: true });
     if (failed.length) { get().setError(notRemoved(failed)); failRemoval(get, items, failed, (i) => { void get().trashItems([i]); }); }
     rereadLibrary(get);
     await get().syncPlaylist();
@@ -1278,6 +1289,7 @@ export const useStore = create<State>((set, get) => ({
   // the unsubscribe waits out the backend's Undo window (no drain from here: the backend starts it, the window closed or not)
   async deleteFromSource(items) {
     if (items.length === 0) return;
+    for (const i of items) get().dismissFailed(failKeyOf(i));
     const r = await api.deleteFromSource(items), failed = r.failed ?? [];
     const gone = new Set(items.map((i) => i.videoPath)), stay = new Set(failed.map((f) => f.videoPath));
     set(undoOf(r.undo)); // as trashItems. Guard: probe-hidden unsub:undo, unsub:failed, unsub:readFails
@@ -1287,7 +1299,7 @@ export const useStore = create<State>((set, get) => ({
       const id = i.workshopId; // (it has left the library: a Retry only unsubscribes)
       unsubAsked.set(id, { title: i.title, due: unsubDue(r.unsubscribeInMs), retry: () => { void get().unsubscribeWorkshop(id, i.title); } });
     }
-    if (done.length) get().setStatus(unsubStatus(done.length === 1 ? done[0].title : wallpapers(done.length), done.length, true), true, true);
+    if (done.length) get().tell(unsubStatus(done.length === 1 ? done[0].title : wallpapers(done.length), done.length, true), { error: false, hold: true });
     if (failed.length) {
       get().setError(notRemoved(failed, items.every((i) => !stay.has(i.videoPath) || !!i.subscribed)));
       failRemoval(get, items, failed, (i) => { void get().deleteFromSource([i]); }, true);
@@ -1360,7 +1372,7 @@ export const useStore = create<State>((set, get) => ({
       if (!failed.length) unsubAsked.set(id, { title, due: unsubDue(r.unsubscribeInMs), retry: again });
       set(cardsOff(get, (i) => i.workshopId === id && !stay.has(i.videoPath), r.undo));
       if (failed.length) { get().setError(notRemoved(failed, true)); get().failItem(steamPageUrl(id), notRemoved(failed, true), again); }
-      else get().setStatus(unsubStatus(title, 1, r.inLibrary), true, true);
+      else get().tell(unsubStatus(title, 1, r.inLibrary), { error: false, hold: true });
       if (r.inLibrary) rereadLibrary(get);
     } catch (e) {
       get().tell(`Couldn't unsubscribe from ${title}: ${(e as Error).message}`, { not: onBrowse(get(), steamPageUrl(id)) });
@@ -1421,6 +1433,7 @@ export const useStore = create<State>((set, get) => ({
     // the line says it for as long as it holds; the other tabs when it starts, until it ends or 8 s
     const was = get().vramHold; set({ vramHold: m });
     if (m && !was) get().notify("screens", m, 8000, true);
+    else if (m && get().notices.screens?.text === was) get().notify("screens", m, 8000, true); // its words changed
     else if (!m && was && get().notices.screens?.text === was) get().notify("screens", "");
     if (playingLine) get().refreshPlayingStatus();
   },
@@ -1439,12 +1452,14 @@ export const useStore = create<State>((set, get) => ({
     clearTimeout(pickTimer);
     pickTimer = setTimeout(() => { api.pickScreen(target).catch(() => {}); }, 250);
   },
-  setScreens(v) {
+  setScreens(v, read) {
+    if (!read) screensEvents++;
     // what each screen with its own wallpaper shows: the view is computed from the player's own state when sent
     const by = { ...get().playingBy };
-    for (const x of v.screens) if (x.connected && !x.follows) by[x.id] = x.playing;
+    const newer = !read || read.playing;
+    for (const x of v.screens) if (x.connected && !x.follows && (newer || !(x.id in by))) by[x.id] = x.playing;
     // All's is null in a page read while no screen followed it: a screen back on All has it again, with no wallpaper-changed
-    by.all ??= v.allPlaying;
+    if (newer) by.all ??= v.allPlaying;
     let picked = get().picked;
     if (!pickedRead) { pickedRead = true; picked = v.picked || "all"; }
     set({ screens: v, picked, ...playingPatch({ screens: v, picked }, by) });
@@ -1770,7 +1785,7 @@ async function readBackend(set: Setter, get: () => State): Promise<boolean> {
     if (gen === passGen && !get().libraryRead && !(e instanceof TypeError)) set({ libraryError: libraryFailedWords(e) });
     throw e;
   });
-  const curQ = askCurrent(), hGen = hiddenGen;
+  const curQ = askCurrent(), hGen = hiddenGen, sGen = screensEvents;
   const hiddenRead = api.hidden().then((v) => { hiddenAnswer = { h: { library: v.library ?? {}, browse: v.browse ?? {} }, gen: hGen }; return v; });
   const [sources, themes, settings, cur, lib, pstate, names, depth, steam, todo, ops, hidden, screens] = await Promise.all([
     r(api.sources()), r(api.themes()), r(api.settings()), r(curQ.reply), r(libRead), r(api.playlistState()),
@@ -1812,7 +1827,7 @@ async function readBackend(set: Setter, get: () => State): Promise<boolean> {
   set(p);
   // the screens only when their read succeeded; the ring of every selection from /current.screens, not only from events.
   // Guard: probe-screens screens:ring:reload
-  if (screens) get().setScreens(screens.v);
+  if (screens && sGen === screensEvents) get().setScreens(screens.v, { playing: curQ.fresh() });
   else if (p.playingBy) set(playingPatch(get(), p.playingBy));
   if (steam) coolFromRead(steam.v);
   if (playingLine) get().refreshPlayingStatus(); // the now-playing line follows (a transient notice reverts to it itself)

@@ -226,7 +226,8 @@ const titles = (lib = true) => page(`return [...document.querySelectorAll("${GRI
 const MENU = "[data-ctx-menu]";
 const SIDE = ".side-panel:not(.closing)";
 const sideTitle = () => js(`document.querySelector("${SIDE} [data-side-title]")?.textContent.trim() ?? null`);
-const status = () => js(`document.querySelector(".status")?.textContent ?? ""`);
+// what the user is told: the Library's line, on the other tabs the notice under the screen carousel
+const status = () => js(`(() => { const l = document.querySelector(".status"); return (l?.getClientRects().length ? l : document.querySelector(".topbar > [data-notice=screens]"))?.textContent ?? ""; })()`);
 const hidden = async () => (await http("GET", "/hidden")).json;
 // a real right-click on card `t`: its sidebar (waited for)
 async function openSide(t, lib = true) {

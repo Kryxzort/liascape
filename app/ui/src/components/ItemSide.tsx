@@ -241,7 +241,7 @@ export function ItemSide({ tab, w, lib, libTargets, hide, clearSel, onRemoved, o
   // failure its Browse card shows. One the notice above already says (`failNoted`) isn't said twice. Guard: probe-libops
   // notice:browseFail
   const failKey = failKeyOf(w?.workshopId ? w : lib ?? w ?? {});
-  const failText = useStore((s) => (s.failNoted[failKey] && reason ? null : s.downloadFailed[failKey] ?? null));
+  const failText = useStore((s) => (multi || (s.failNoted[failKey] && reason) ? null : s.downloadFailed[failKey] ?? null));
   const failNote = useLinger(failText, CRASH_OUT_MS, motionOn);
   const [failAtOpen] = useState(() => failText != null);
   useNoteGlide(bodyRef, "[data-side-failed]", failNote, motionOn);
@@ -526,7 +526,7 @@ export function ItemSide({ tab, w, lib, libTargets, hide, clearSel, onRemoved, o
         {lib && presetNote.value && !multi && (
           <PresetNotice item={lib} reason={presetNote.value} closing={presetNote.closing} arrive={!noteAtOpen} />
         )}
-        {failNote.value && !multi && <SideFailed failKey={failKey} text={failNote.value} closing={failNote.closing} arrive={!failAtOpen} />}
+        {failNote.value && <SideFailed failKey={failKey} text={failNote.value} closing={failNote.closing} arrive={!failAtOpen} />}
         {/* Steam's cooldown: why the creator, the favourite and the comments wait (they ask again at its end). Not while this
             item's own download is held for it: the action area's download row says it then, once (components/DownloadStep.tsx) */}
         <SideCooldownNotice on={!!social && !dlHeld} body={bodyRef} />

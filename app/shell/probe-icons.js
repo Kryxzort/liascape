@@ -750,7 +750,7 @@ app.whenReady().then(async () => {
     const thumbPark = (sel) => async () => { const t = await centre(`document.querySelector(${J(sel)})`); return { x: t.x - t.w / 2 + 14, y: t.y - t.h / 2 + 14 }; };
     await sweep("library", async () => { await http("POST", "/apply", { path: K[0] }); await lib(); await sleep(400); },
       { parks: [null, thumbPark(".card.lib .thumb-wrap")], done: () => http("POST", "/stop"),
-        must: [/pl-fold/, /\[Playlist settings\]/, /\[Save playlist\]/, /\[Load playlist\]/, /\[Import\]/, /\[Stop\]/, /ss-filter/] });
+        must: [/pl-fold/, /\[Playlist settings\]/, /\[Save playlist\]/, /\[Load playlist\]/, /\[Import\]/, /\[Stop( all)?\]/, /ss-filter/] });
     // the Library sidebar: a picture preview (its open chip), then the video one (its mute chip)
     await sweep("libSide", async () => {
       await lib();

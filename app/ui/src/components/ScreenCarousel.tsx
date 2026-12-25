@@ -105,7 +105,7 @@ function Tile({ s, h }: { s: ScreenView; h: number }) {
   // the picture shown and, under it, the one before it: a new one fades in over the old. PERF: nothing new is asked for or
   // decoded while the window is inactive
   const active = useStore((st) => st.appActive);
-  const [pics, setPics] = useState<{ now: string | null; was: string | null }>({ now: src, was: null });
+  const [pics, setPics] = useState<{ now: string | null; was: string | null }>({ now: active ? src : null, was: null });
   if (active && src !== pics.now) setPics({ now: src, was: pics.now });
   const ar = s.width > 0 && s.height > 0 ? s.width / s.height : 16 / 9;
   return (

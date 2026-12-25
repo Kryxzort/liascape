@@ -1010,10 +1010,11 @@ app.whenReady().then(async () => {
       await dbg(`ops([])`); await dbg(`status("")`); await sleep(500);
       const a = await js(HEAD);
       if (!a.st) return ["no status line in the playlist bar's head"];
-      const says = [`status("Applied: x")`, `status(${J("Applied: " + "a long wallpaper name ".repeat(12))})`, `ops([{ id: "clips", phase: "low", done: 1, total: 6 }])`];
-      for (const s of says) {
-        await dbg(s); await sleep(450);
+      const says = [[`status("Applied: x")`, /^Applied: x$/], [`status(${J("Applied: " + "a long wallpaper name ".repeat(12))})`, /^Applied: a long/], [`ops([{ id: "clips", phase: "low", done: 1, total: 6 }])`, /1 \/ 6/]];
+      for (const [s, want] of says) {
+        await dbg(`status("")`); await dbg(s); await sleep(1000); // a message goes before an operation, which shows once it has run 0.5 s
         const b = await js(HEAD);
+        if (!want.test(b.text ?? "")) v.push(`${s.slice(0, 40)}: the line says ${J(b.text)} — proved nothing`);
         if (J(b.kids) !== J(a.kids) || b.h !== a.h) v.push(`it says ${J(b.text?.slice(0, 40))}: the head's controls ${J(a.kids)} → ${J(b.kids)}, height ${a.h} → ${b.h}`);
         if (b.over) v.push(`it says ${J(b.text?.slice(0, 40))}: the words run out of the line's room`);
       }
@@ -1155,7 +1156,7 @@ app.whenReady().then(async () => {
       ];
       const places = () => js(`return [...document.querySelectorAll(".topbar > *:not(.notice), .settings .srow, .scroll:not(.lib-scroll) .card")].filter((e) => e.getClientRects().length).map((e) => { const r = e.getBoundingClientRect(); return [Math.round(r.x * 2) / 2, Math.round(r.y * 2) / 2]; })`);
       const at = () => js(`const n = [...document.querySelectorAll("[data-notice=screens]")].filter((e) => e.getClientRects().length); if (!n.length) return null; const r = n[0].getBoundingClientRect(), s = document.querySelector(".screen-slot").getBoundingClientRect();
-        return { n: n.length, text: n[0].textContent, out: n[0].classList.contains("out"), err: n[0].classList.contains("err"), under: r.top >= s.bottom - 1, near: r.left < s.right + 4 && r.right > s.left - 4, onTop: ${ONTOP}(n[0]), inWin: r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight, cut: n[0].scrollWidth > n[0].clientWidth + 1 }`);
+        return { n: n.length, text: n[0].textContent, out: n[0].classList.contains("out"), err: n[0].classList.contains("err"), under: r.top >= s.bottom - 1, near: r.left < s.right + 4 && r.right > s.left - 4, onTop: ${ONTOP}(n[0]), inWin: r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight, cut: n[0].scrollWidth > n[0].clientWidth + 1 || n[0].scrollHeight > n[0].clientHeight + 1 }`);
       const gone = () => waitFor(async () => !(await at()), 9500, 60);
       const check = async (tab, w, says) => { for (const [what, act, want, err, undo] of says) {
         await gone(); const p0 = await settled(places);
@@ -1163,7 +1164,7 @@ app.whenReady().then(async () => {
         const n = await waitFor(async () => { const x = await at(); return x && !x.out && x.text === want ? x : null; }, 1500, 30);
         if (!n) { v.push(`${tab} ${w}: ${what} never showed (${J(await at())}, want ${J(want)})`); await undo?.(); continue; }
         await sleep(350); const x = await at() ?? n;
-        if (x.n !== 1 || !x.under || !x.near || !x.inWin || !x.onTop || x.cut || x.err !== err) v.push(`${tab} ${w}: ${what}: ${J(x)}`);
+        if (x.n !== 1 || !x.under || (w > 760 && !x.near) || !x.inWin || !x.onTop || x.cut || x.err !== err) v.push(`${tab} ${w}: ${what}: ${J(x)}`);
         const p1 = await places(), mv = p1.flatMap((x, i) => J(x) !== J(p0[i]) ? [`${J(p0[i])} → ${J(x)}`] : []);
         if (mv.length || p1.length !== p0.length) v.push(`${tab} ${w}: ${what} moved ${mv.length} of the page's ${p0.length} parts (now ${p1.length}): ${mv.slice(0, 4).join("; ")}`);
         if (what !== "the loop toggle") await shot(`everytab-${tab.toLowerCase()}-${w}-${what.split(" ").at(-1)}`);
@@ -1181,9 +1182,12 @@ app.whenReady().then(async () => {
         await tabTo("Settings");
         const f = await waitFor(at, 1500, 30);
         if (!f || !/^Couldn't download .*Steam refused the download$/.test(f.text)) v.push(`Settings: the download that failed: ${J(f)}`);
-        await sleep(500); await check("Settings", 1400, SAYS.slice(0, 3));
+        await sleep(500); await check("Settings", 1400, SAYS);
         win.setContentSize(761, 700); await sleep(600);
         await check("Settings", 761, SAYS.slice(0, 1));
+        win.setContentSize(700, 700); await sleep(600); // the bar's rows have one height there, a notice of three lines its own, at the window's right edge
+        await check("Settings", 700, [["a long reason", () => say("scene-vram-stopped", { path: one.videoPath, message: "it needed more video memory than was free, and it said so at such length that the words take three whole lines" }), `Stopped k1: ${"it needed more video memory than was free, and it said so at such length that the words take three whole lines"}`, true]]);
+        win.setContentSize(761, 700); await sleep(600);
         await tabTo("Browse"); await sleep(900); await check("Browse", 761, SAYS.slice(0, 1));
         win.setContentSize(size[0], size[1]); await sleep(500);
         // the Library: its line, no second copy

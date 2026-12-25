@@ -2609,7 +2609,7 @@ button.wf-field-x:hover { color: var(--text); background: color-mix(in srgb, var
      neither the tabs nor anything of the first row, and nothing is squashed. The spacer would only add a row of its own.
      Guard: probe-logo logo:topbar:600 / 720 / 750, logo:topbar:720:full */
   .topbar { --row: 36px; }
-  .topbar > :not(.spacer), .topbar .pill-strip > .pill, .topbar > .pills > .mini { box-sizing: border-box; height: var(--row); }
+  .topbar > :not(.spacer, .notice), .topbar .pill-strip > .pill, .topbar > .pills > .mini { box-sizing: border-box; height: var(--row); }
   .topbar > .spacer { display: none; }
   .topbar > .pills > .pill-strip + .mini { width: var(--row); }
 }

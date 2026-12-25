@@ -7,7 +7,7 @@ function ctlClient() {
   let sock = null, buf = "", id = 0;
   const pend = new Map();
   const connect = () => new Promise((res, rej) => {
-    const s = net.createConnection(process.env.LIASCAPE_PLAYER_SOCKET, () => { sock = s; res(); });
+    const s = net.createConnection(process.env.LIASCAPE_PLAYER_SOCKET, () => { sock = s; buf = ""; res(); });
     s.setEncoding("utf8");
     s.on("error", (e) => { if (!sock) rej(e); });
     s.on("close", () => { if (sock === s) sock = null; for (const p of pend.values()) p.rej(new Error("ctl closed")); pend.clear(); });
