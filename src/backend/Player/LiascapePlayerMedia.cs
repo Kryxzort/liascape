@@ -2109,16 +2109,26 @@ public static class LiascapePlayerMedia
         return path;
     }
 
-    // `cur:<output>.<prop>` of a target's first output; All's while no screen has its own = `cur:*` (GetCur)
+    // `cur:<output>.<prop>` of a target's first output that shows something; All's while no screen has its own = `cur:*` (GetCur)
     private static JsonElement? CurOf(string target, string prop, out bool answered)
     {
         if (target == "all" && LiascapePlayerScreens.OwnTargets().Count == 0) return GetCur(prop, out answered);
         answered = true;
         var conns = LiascapePlayerScreens.ConnectorsOf(target);
         var client = C;
-        if (conns.Count == 0 || !client.SocketExists) return null;
-        try { return client.Call("get", new Dictionary<string, object?> { ["path"] = $"cur:{conns[0]}.{prop}" }, LiascapePlayerClient.QuickMs).GetProperty("value"); }
-        catch (LiascapePlayerException e) { answered = e.Code != "timeout"; return null; } // no_such_node = nothing shown
+        return client.SocketExists ? FirstCur(client, conns, prop, out answered) : null;
+    }
+
+    // `cur:<c>.<prop>` of the first of `conns` that shows something: one out of use has no `cur:` while the next ones play.
+    // Guard: adapter IT § "screens: what plays across replugs, restarts and screens out of use" (VIRTUAL-1 out of use)
+    private static JsonElement? FirstCur(LiascapePlayerClient client, IReadOnlyList<string> conns, string prop, out bool answered)
+    {
+        answered = true;
+        foreach (var c in conns)
+            try { return client.Call("get", new Dictionary<string, object?> { ["path"] = $"cur:{c}.{prop}" }, LiascapePlayerClient.QuickMs).GetProperty("value"); }
+            catch (LiascapePlayerException e) when (e.Code == "no_such_node") { } // nothing shown there
+            catch (LiascapePlayerException e) { answered = e.Code != "timeout"; return null; }
+        return null;
     }
 
     // What `/current` names: the player's answer, or while it doesn't answer, the last path it reported (a query's answer,
@@ -2142,7 +2152,7 @@ public static class LiascapePlayerMedia
         GetCur(prop) is JsonElement { ValueKind: JsonValueKind.Number } v ? v.GetDouble() : null;
 
     // `get cur:*.<prop>` (deduplicated across outputs); with different sources per output → the first
-    // output's. Never spawns; null when nothing is on screen / no player.
+    // output's that shows something. Never spawns; null when nothing is on screen / no player.
     private static JsonElement? GetCur(string prop) => GetCur(prop, out _);
 
     // `answered` false only for a request the player never answered (code "timeout": no reply, the stall breaker, a busy
@@ -2159,9 +2169,7 @@ public static class LiascapePlayerMedia
             try
             {
                 var st = client.Call("state", null, q);
-                var first = st.GetProperty("outputs").EnumerateArray().Select(o => Str(o, "name")).FirstOrDefault(n => n.Length > 0);
-                if (first == null) return null;
-                return client.Call("get", new Dictionary<string, object?> { ["path"] = $"cur:{first}.{prop}" }, q).GetProperty("value");
+                return FirstCur(client, st.GetProperty("outputs").EnumerateArray().Select(o => Str(o, "name")).Where(n => n.Length > 0).ToList(), prop, out answered);
             }
             catch (LiascapePlayerException e2) { answered = e2.Code != "timeout"; return null; }
         }

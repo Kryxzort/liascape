@@ -3520,6 +3520,16 @@ a_and_b; stop_now; backend_down; backend_up backend-screens6.log; sleep 3
 blank_on VIRTUAL-1 && blank_on VIRTUAL-2 && ok "stopped, then the app restarted → both stay blank" || bad "stopped × an app restart: $(vs)"
 unplug VIRTUAL-1; plug VIRTUAL-1 640 360; sleep 3
 blank_on VIRTUAL-1 && blank_on VIRTUAL-2 && ok "…and a replug → still blank" || bad "stopped × an app restart × a replug: $(vs)"
+# the first screen out of use: what All shows is read off a screen that shows it
+a_and_b; plug VIRTUAL-3; waitfor $WAIT eval '[ "$(on_out VIRTUAL-3)" = "$A" ]' || bad "precondition: VIRTUAL-3 follows All → $(on_out VIRTUAL-3)"
+S3=$(sid_on VIRTUAL-3); post /screens/"$S1" '{"use":false}' >/dev/null
+waitfor $WAIT eval '[ "$(oget out:VIRTUAL-1.enabled)" = false ]' && [ "$(curj | jq -r .all)" = "$A" ] && [ "$(scr | jq -r .allPlaying)" = "$A" ] \
+  && ok "VIRTUAL-1 out of use, VIRTUAL-3 on All → /current and /screens say All plays a" \
+  || bad "VIRTUAL-1 out of use: /current $(curj | jq -c '{path, all}'), /screens allPlaying $(scr | jq -c .allPlaying) (want a)"
+post /action '{"name":"toggle-play"}' >/dev/null
+waitfor 5000 eval 'blank_on VIRTUAL-2 && blank_on VIRTUAL-3' && ok "…toggle-play stops (something plays, though not on the first screen)" \
+  || bad "toggle-play with the first screen out of use: V2 $(on_out VIRTUAL-2), V3 $(on_out VIRTUAL-3) (want blank)"
+post /screens/"$S1" '{"use":true}' >/dev/null; unplug VIRTUAL-3
 stop_now
 setting '.GlobalTransitionEnabled = true'
 fi
