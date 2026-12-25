@@ -4217,19 +4217,24 @@ impl Runtime {
                     content
                 }
                 (None, Some(cur)) => Some(cur),
-                (None, None) => match self.unpark() {
-                    Some(pk) => {
-                        self.show_when_ready(&info.name, &pk);
-                        Some(pk)
-                    }
-                    None => {
+                (None, None) => {
+                    let alone = !others.iter().any(|o| self.bool_prop(o, "enabled"));
+                    let park = if alone || self.park_fits(&info.name) {
+                        self.unpark()
+                    } else {
+                        None
+                    };
+                    if let Some(pk) = &park {
+                        self.show_when_ready(&info.name, pk);
+                        park
+                    } else {
                         self.rejoin_group(&info.name);
                         self.graph
                             .get(&p(&format!("lay:{}:main.content", info.name)))
                             .ok()
                             .and_then(|v| v.to_json().as_str().map(str::to_string))
                     }
-                },
+                }
             }
         };
         self.cover_mirror();
@@ -4247,6 +4252,26 @@ impl Runtime {
                 enabled: None,
             }),
         );
+    }
+
+    /// The parked wallpaper is output `conn`'s to show: parked with no output left, or for a
+    /// missing connector of `conn`'s own group (one of another group waits for its connector while
+    /// something else is in use). Guards: `tests/supervise.rs::a_park_for_a_connector_is_not_taken_by_another_group`,
+    /// `an_output_put_in_use_at_the_restore_shows_its_groups_wallpaper`.
+    fn park_fits(&self, conn: &str) -> bool {
+        let Some(pk) = &self.parked else {
+            return false;
+        };
+        let Some(missing) = &pk.connector else {
+            return true;
+        };
+        let group = self
+            .out_props
+            .get(missing)
+            .and_then(|m| m.get("group"))
+            .and_then(Value::as_str)
+            .unwrap_or("all");
+        group == self.str_prop(&format!("out:{conn}"), "group")
     }
 
     /// Output `conn` is in use (`out:<c>.enabled`).
@@ -5847,7 +5872,8 @@ impl Runtime {
     /// when it appears, and its content — unless a present output shows it — is parked
     /// for that connector (never lost); the saved parked wallpaper is shown on the
     /// outputs that show nothing, else parked again; a present connector the snapshot
-    /// didn't know shows the current wallpaper (as hotplug would). Audible sources start
+    /// didn't know shows the current wallpaper (as hotplug would); one in use whose group nothing
+    /// shows gets the wallpaper parked for a missing connector of that group. Audible sources start
     /// silent and ramp in over 30 ms once ready.
     fn restore_snapshot(&mut self, mut snap: Snapshot, session_start: bool) {
         // `docs/player/modules/programs.md` § Playlist start and resume points: a session start of a `start_over` program never shows the item
@@ -5958,12 +5984,18 @@ impl Runtime {
             }
         }
         for conn in &present {
-            if !snap.outputs.contains_key(conn)
-                && empty(self, conn)
-                && self.in_use(conn)
-                && let Some(cur) = self.current_in_group(conn)
+            if !empty(self, conn) || !self.in_use(conn) {
+                continue;
+            }
+            if let Some(cur) = self.current_in_group(conn) {
+                if !snap.outputs.contains_key(conn) {
+                    self.show_when_ready(conn, &cur);
+                }
+            } else if self.park_fits(conn)
+                && let Some(pk) = self.unpark()
             {
-                self.show_when_ready(conn, &cur);
+                // the outputs that showed its group's wallpaper are gone: this one shows it now
+                self.show_when_ready(conn, &pk);
             }
         }
         if !dropped.is_empty() {

@@ -1132,6 +1132,88 @@ fn parked_restores_parked() {
     assert_eq!(st["graph"][&g1]["paused"], json!(false));
 }
 
+/// A crash with VIRTUAL-3 (group `s3`) showing green alone, VIRTUAL-1 and VIRTUAL-2 set by
+/// `before`: the restarted player has only those two, green parked for VIRTUAL-3.
+fn crashed_with_a_third(before: &[(&str, Value)], group3: &str) -> Option<Sup> {
+    let mut sup = Sup::start(&[])?;
+    let mut c = sup.client();
+    c.ok(
+        "headless.add_output",
+        json!({"name": "VIRTUAL-3", "width": 640, "height": 360}),
+    );
+    c.ok(
+        "set",
+        json!({"path": "out:VIRTUAL-3.group", "value": group3}),
+    );
+    for (path, value) in before {
+        c.ok("set", json!({"path": path, "value": value}));
+    }
+    let x = c.create(json!({"kind": "color", "color": [0, 255, 0]}));
+    c.show("lay:VIRTUAL-3:main", &x);
+    sup.wait_snapshot(SNAPSHOT_WAIT, |sn| {
+        let id = sn["outputs"]["VIRTUAL-3"]["content"].as_str().unwrap_or("");
+        sn["sources"][id]["kind"] == "color"
+    });
+    drop(c);
+    sup.crash(libc::SIGSEGV);
+    Some(sup)
+}
+
+/// A wallpaper parked for a connector that is gone waits for it while another output is in use:
+/// an output of another group plugged in meanwhile doesn't take it.
+#[test]
+fn a_park_for_a_connector_is_not_taken_by_another_group() {
+    let group = |c: &str| (format!("out:{c}.group"), json!("s1"));
+    let (g1, g2) = (group("VIRTUAL-1"), group("VIRTUAL-2"));
+    let Some(sup) = crashed_with_a_third(&[(&g1.0, g1.1), (&g2.0, g2.1)], "s3") else {
+        return;
+    };
+    let mut c = sup.client();
+    let parked = c.state()["parked"].clone();
+    assert!(parked.is_string(), "precondition: green is parked");
+    c.ok(
+        "headless.add_output",
+        json!({"name": "VIRTUAL-4", "width": 640, "height": 360}),
+    );
+    let st = c.state();
+    assert_eq!(st["parked"], parked, "VIRTUAL-4 took VIRTUAL-3's: {st}");
+    assert_eq!(content(&st, "VIRTUAL-4"), "");
+    c.ok(
+        "headless.add_output",
+        json!({"name": "VIRTUAL-3", "width": 640, "height": 360}),
+    );
+    let st = wait_state(&mut c, Duration::from_secs(2), |st| {
+        !content(st, "VIRTUAL-3").is_empty()
+    });
+    assert_eq!(json!(content(&st, "VIRTUAL-3")), parked, "{st}");
+}
+
+/// Restored with only outputs out of use connected: the one put in use shows the wallpaper of its
+/// group that the missing output had, never a blank screen.
+#[test]
+fn an_output_put_in_use_at_the_restore_shows_its_groups_wallpaper() {
+    let off = json!(false);
+    let Some(sup) = crashed_with_a_third(
+        &[
+            ("out:VIRTUAL-1.enabled", off.clone()),
+            ("out:VIRTUAL-2.enabled", off),
+        ],
+        "all",
+    ) else {
+        return;
+    };
+    let mut c = sup.client();
+    assert_eq!(c.get("out:VIRTUAL-1.enabled"), json!(true), "one in use");
+    let st = wait_state(&mut c, Duration::from_secs(5), |st| {
+        !content(st, "VIRTUAL-1").is_empty()
+    });
+    let node = &st["graph"][&content(&st, "VIRTUAL-1")];
+    assert_eq!(node["color"], json!([0.0, 255.0, 0.0]), "{st}");
+    assert_eq!(node["paused"], json!(false));
+    assert_eq!(st["parked"], Value::Null);
+    assert_eq!(content(&st, "VIRTUAL-2"), "", "VIRTUAL-2 stays out of use");
+}
+
 /// Output props persist: a re-plugged connector gets its `layer` back, and a restart
 /// restores every output's props (present ones and remembered ones).
 #[test]

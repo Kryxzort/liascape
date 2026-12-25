@@ -30,8 +30,9 @@ What the player shows, so a restarted player comes back with the same wallpaper 
 - **Restore.** After the initial outputs exist: player props; each present saved connector gets its props,
   layer settings and content at exactly the saved position (the 2 s refresh bounds the drift); an absent saved
   connector keeps its props and its content is parked for that connector (`Parked::connector`, shown first when
-  it appears; only one wallpaper can be parked — others log `snapshot.dropped`); a present connector the file
-  didn't know shows the current wallpaper. A value the schema rejects is skipped (`snapshot.prop_rejected`,
+  it appears; only one wallpaper can be parked — others log `snapshot.dropped`), or shown on an output in use of
+  the same group that nothing else gives a picture (only monitors out of use are connected, or the one monitor is on
+  another connector); a present connector the file didn't know shows the current wallpaper. A value the schema rejects is skipped (`snapshot.prop_rejected`,
   `snapshot.source_failed`).
 - **A restored layer waits for a picture.** Restored content goes on its layer once the source has a texture — its
   first frame, as a switch's B does, or the preview a scene shows while its worker restarts — never before (a layer
