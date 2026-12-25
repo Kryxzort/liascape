@@ -33,6 +33,8 @@
 #   LIASCAPE_IT_ONLY=automute …                         # only the auto-mute section
 #   LIASCAPE_IT_ONLY=prewarm …                          # only the scenes-built-ahead section
 #   LIASCAPE_IT_ONLY=screens …                          # only the screens sections (multi-monitor)
+#   LIASCAPE_IT_ONLY=single …                           # only the one-monitor section (commands and fields from before
+#                                                 # the screens only: the same script runs against an older tree)
 #   LIASCAPE_IT_AUTOMUTE_ENGINE=audiomonitor …          # the auto-mute section with the backend's AudioMonitor as the
 #                                                 # engine (the player's Signal off: LIASCAPE_PLAYER_AUTOMUTE=0) —
 #                                                 # without it, the shipped engine: the player's Signal
@@ -201,6 +203,7 @@ cat > "$XDG_CONFIG_HOME/liascape/settings.json" <<EOF
  "GlobalTransitionEffectIds":["fade"],"GlobalTransitionDurationMs":300,"TransitionMethod":"full-live",
  "GlobalSwitchWhenVideoEnds":true,"GlobalIntervalSeconds":0,"GlobalMaxPlaySeconds":0,"GlobalSeparateSceneTiming":false}
 EOF
+cp "$XDG_CONFIG_HOME/liascape/settings.json" "$T/settings0.json"   # the one-monitor section starts from it again
 
 ms_now() { date +%s%3N; }
 waitfor() { local end=$(( $(ms_now) + $1 )); shift; until "$@"; do [ "$(ms_now)" -ge "$end" ] && return 1; sleep 0.1; done; }   # § Condition waits below
@@ -234,10 +237,11 @@ serve_player() {
   ours_up || { bad "the player started into $log never answered (supervisor $SP $(kill -0 "$SP" 2>/dev/null && echo alive || echo exited); hello from $(sup_pid)): $(tail -2 "$T/$log" | tr '\n' ' ')"; CP=$(comp_pid); return 1; }
   CP=$(comp_pid)
 }
-start_player() { serve_player "serve$1.log" -- --headless --outputs 640x360@60,320x180@60 --clock real --ao null; }
+OUTS=640x360@60,320x180@60; [ "${LIASCAPE_IT_ONLY:-}" = single ] && OUTS=640x360@60   # the monitors of every player started here
+start_player() { serve_player "serve$1.log" -- --headless --outputs "$OUTS" --clock real --ao null; }
 # A fresh player in place of the running one, with extra env for it: `restart_player <n> VAR=value …`.
 # The backend finds the new pid at its next request.
-restart_player() { local n=$1; shift; quit_player; serve_player "serve$n.log" "$@" -- --headless --outputs 640x360@60,320x180@60 --clock real --ao null; }
+restart_player() { local n=$1; shift; quit_player; serve_player "serve$n.log" "$@" -- --headless --outputs "$OUTS" --clock real --ao null; }
 start_player 1
 [ -n "$CP" ] && [ "$CP" != "$SP" ] && ok "hello.pid ($CP) is the compositor, != the spawned supervisor $SP" || bad "hello.pid = $CP, spawned supervisor = $SP"
 [ "$(sup_pid)" = "$SP" ] && ok "hello.supervisor_pid == spawned supervisor $SP" || bad "hello.supervisor_pid $(sup_pid) != spawned $SP"
@@ -371,11 +375,11 @@ rebuild() { rebuild_prep && rebuild_commit; }
 # `liascape restore` starts a player the way autostart does — but this test has no Wayland: the binary the CLI is given
 # runs it headless and logs what the backend asked for. Its `.<name>-wrapped` sibling tells the backend which binary it
 # really runs (makeWrapper's naming), so the player it starts never reads as out of date.
-HB=$T/hb; mkdir -p "$HB"
+HB=$T/hb; mkdir -p "$HB"; echo "$OUTS" > "$T/outs"
 cat > "$HB/liascape-player" <<EOF
 #!/bin/sh
 echo "\$*" >> "$HB/spawned.log"
-if [ "\$1" = serve ]; then shift; exec "$T/bin/liascape-player" serve --headless --outputs 640x360@60,320x180@60 --clock real --ao null "\$@"; fi
+if [ "\$1" = serve ]; then shift; exec "$T/bin/liascape-player" serve --headless --outputs "\$(cat "$T/outs")" --clock real --ao null "\$@"; fi
 exec "$T/bin/liascape-player" "\$@"
 EOF
 chmod +x "$HB/liascape-player"; ln -s "$T/bin/liascape-player" "$HB/.liascape-player-wrapped"; : > "$HB/spawned.log"
@@ -417,7 +421,7 @@ PY
 }
 
 IT_ONLY=${LIASCAPE_IT_ONLY:-}
-case "$IT_ONLY" in ''|automute|presets|prewarm|screens) ;; *) echo "LIASCAPE_IT_ONLY: automute | presets | prewarm | screens (or unset: every section)"; exit 2 ;; esac
+case "$IT_ONLY" in ''|automute|presets|prewarm|screens|single) ;; *) echo "LIASCAPE_IT_ONLY: automute | presets | prewarm | screens | single (or unset: every section)"; exit 2 ;; esac
 if [ -z "$IT_ONLY" ]; then
 
 echo "== apply / transition"
@@ -3565,6 +3569,150 @@ scn_sched() { ctl logs '{"kind_prefix":"transition.scheduled","limit":10000}' | 
 post /screens/"$S2" '{"allowScenes":true}' >/dev/null
 stop_now
 setting '.GlobalTransitionEnabled = true'
+fi
+
+if [ -z "$IT_ONLY" ] || [ "$IT_ONLY" = single ]; then
+echo "== one monitor"
+# What most people have: one monitor, no screens.json yet. Only commands and fields from before the screens, so this same
+# section passes against a tree without them (copy this script into it): one monitor plays as it always did.
+if [ -z "$IT_ONLY" ]; then   # after the other sections: a fresh config and library, and a player with one monitor
+  stop_now; backend_down; player_quit
+  rm -rf "${XDG_CONFIG_HOME:?}/liascape" "${XDG_DATA_HOME:?}/liascape" "${XDG_STATE_HOME:?}/liascape"; mkdir -p "$XDG_CONFIG_HOME/liascape"
+  cp "$T/settings0.json" "$XDG_CONFIG_HOME/liascape/settings.json"; echo 0 > "$XDG_CONFIG_HOME/liascape/serve.port"
+  OUTS=640x360@60; echo "$OUTS" > "$T/outs"
+  start_player single; backend_up backend-single.log
+fi
+one_cli() { LIASCAPE_PLAYER_BIN=$HB/liascape-player cli "$@"; }
+b_() { basename "$1"; }
+srcs_now() { ctl state | jq '[.graph | keys[] | select(startswith("src"))] | length'; }
+progs_now() { ctl state | jq -c '[.programs[].id]'; }
+errors_now() { ctl logs '{"limit":10000}' | jq -c '[.events[] | select(.level == "error" or (.kind | test("failed|dropped|mismatch|rejected"))) | {kind, reason, error, why}]'; }
+# after every step: one source per monitor that shows something, prog:main and no other program, nothing gone wrong
+steady_ok() { settled && [ "$(srcs_now)" = "$WANT_SRC" ] && [ "$(progs_now)" = "$WANT_PROG" ]; }
+steady() {   # $1 = the step, $2 = its programs, $3 = its sources (default 1)
+  WANT_PROG=$2; WANT_SRC=${3:-1}
+  waitfor $WAIT steady_ok && [ "$(errors_now)" = '[]' ] && ok "  $1: $WANT_SRC source(s), programs $WANT_PROG, no error" \
+    || bad "  $1: $(srcs_now) source(s) (want $WANT_SRC), programs $(progs_now) (want $WANT_PROG), errors $(errors_now | head -c 600)"
+}
+MAIN='["prog:main"]'; NONE='[]'
+prog_main() { ctl state | jq -c '.programs[0] | {path: (.path // "" | split("/") | .[-1]), index}'; }
+at_item() { cur_is path "$1" && settled && [ "$(ctl state | jq -r '.programs[0].path')" = "$1" ]; }
+one_play() {   # $1 = paths JSON, $2 = the interval (s), $3 = the item to play from (none: its own start)
+  local st="\"settings\":{\"overrideGlobalSettings\":true,\"switchWhenVideoEnds\":false,\"intervalSeconds\":$2,\"playlistStart\":\"resume\"}"
+  if [ -n "${3:-}" ]; then post /playlist/play-from "{\"paths\":$1,\"startIndex\":$3,$st}" >/dev/null
+  else post /playlist/play "{\"paths\":$1,$st}" >/dev/null; fi
+}
+OA=$(lib_import "$A" "one a"); OB=$(lib_import "$Bc" "one b"); OC=$(lib_import "$C" "one c"); OD=$(lib_import "$D" "one d")
+[ -n "$OA" ] && [ -n "$OB" ] && [ -n "$OC" ] && [ -n "$OD" ] || bad "precondition: the library's imports"
+OS=$LIB/workshop/900000401; mk_scene "$OS" '{"pattern":"solid","rgb":[255,0,0],"native":[640,360]}'
+setting '.AllowScenes = true'
+
+post /apply "{\"path\":\"$OA\"}" >/dev/null; waitfor $WAIT shows "$OA" && ok "apply a" || bad "apply a → $(b_ "$(cur path)")"
+n0=$(nsch); post /apply "{\"path\":\"$OB\"}" >/dev/null
+waitfor $WAIT switched_to "$OB" "$n0" && waitfor $WAIT shows "$OB" && [ "$(method_of "$sc")" = "fade full-live" ] && ok "apply b (video to video): $(method_of "$sc")" \
+  || bad "apply b → $(b_ "$(cur path)"), $(method_of "$sc")"
+steady "video to video" "$NONE"
+n0=$(nsch); post /apply "{\"path\":\"$OS\"}" >/dev/null
+waitfor 20000 scene_ready "$OS" && waitfor $WAIT switched_to "$OS" "$n0" && ok "apply a scene: $(method_of "$sc")" || bad "apply a scene → $(b_ "$(cur path)")"
+steady "video to scene" "$NONE"
+post /apply "{\"path\":\"$OA\"}" >/dev/null; waitfor $WAIT shows "$OA" && ok "apply a (scene to video)" || bad "apply a over the scene → $(b_ "$(cur path)")"
+steady "scene to video" "$NONE"
+post /next '{}' >/dev/null; waitfor $WAIT eval '! cur_is path "$OA" && settled' && n1=$(b_ "$(cur path)") && post /prev '{}' >/dev/null && waitfor $WAIT shows "$OA" \
+  && ok "the library's next and previous: a, another, a" || bad "the library's next / previous: ${n1:-} → $(b_ "$(cur path)")"
+stop_now; steady "stopped" "$NONE" 0
+post /action '{"name":"play"}' >/dev/null; waitfor $WAIT shows "$OA" && ok "stop, then play → a again" || bad "play after a stop → $(b_ "$(cur path)")"
+steady "played again" "$NONE"
+
+one_play "[\"$OA\",\"$OB\",\"$OC\"]" 2
+waitfor $WAIT at_item "$OA" && ok "Play [a, b, c] → a" || bad "Play → $(prog_main)"
+c0=$(ctl logs '{"kind_prefix":"program.current","limit":10000}' | jq '.events | length'); sleep 5
+c1=$(ctl logs '{"kind_prefix":"program.current","limit":10000}' | jq '.events | length')
+[ $((c1 - c0)) -ge 2 ] && [ $((c1 - c0)) -le 3 ] && ok "it advances by itself (2 or 3 switches in 5 s, every 2 s)" || bad "$((c1 - c0)) switches in 5 s at 2 s"
+one_play "[\"$OA\",\"$OB\",\"$OC\"]" 600 1
+waitfor $WAIT at_item "$OB" && ok "Play from b" || bad "Play from b → $(prog_main)"
+steady "a playlist" "$MAIN"
+post /next '{}' >/dev/null; waitfor $WAIT at_item "$OC" && ok "next → c" || bad "next → $(prog_main)"
+post /next '{}' >/dev/null; waitfor $WAIT at_item "$OA" && ok "next, round → a" || bad "next, round → $(prog_main)"
+post /prev '{}' >/dev/null; waitfor $WAIT at_item "$OC" && ok "previous → c" || bad "previous → $(prog_main)"
+post /random '{}' >/dev/null; waitfor $WAIT eval '{ at_item "$OA" || at_item "$OB"; }' && ok "random → another item" || bad "random → $(prog_main)"
+steady "next, previous, random" "$MAIN"
+one_play "[\"$OA\",\"$OB\",\"$OC\"]" 600 1; waitfor $WAIT at_item "$OB" || bad "precondition: from b → $(prog_main)"
+post /playlist/state "{\"videoPaths\":[\"$OA\",\"$OC\"]}" >/dev/null; sleep 1
+at_item "$OB" && ok "b removed while it plays → it plays on" || bad "b removed while it plays → $(prog_main)"
+post /next '{}' >/dev/null; waitfor $WAIT at_item "$OC" && ok "…then next → c (from its place)" || bad "…then next → $(prog_main)"
+post /playlist/state "{\"name\":\"Two\",\"videoPaths\":[\"$OD\",\"$OA\"]}" >/dev/null
+waitfor $WAIT eval '[ "$(ctl get "{\"path\":\"prog:main.key\"}" | jq -r .value)" = "name:Two" ]' && at_item "$OC" && ok "another playlist loaded → c plays on" || bad "another playlist loaded → $(prog_main), key $(ctl get '{"path":"prog:main.key"}' | jq -r .value)"
+post /next '{}' >/dev/null; waitfor $WAIT eval '{ at_item "$OD" || at_item "$OA"; }' && ok "…then next → $(b_ "$(cur path)" | cut -d- -f1), an item of the new one" || bad "…then next → $(prog_main)"
+steady "another playlist" "$MAIN"
+
+one_play "[\"$OA\",\"$OB\",\"$OC\"]" 600 0; waitfor $WAIT at_item "$OA" || bad "precondition: from a → $(prog_main)"
+setting '.Volume = 50 | .Speed = 1.5 | .VideoScale = "fit"'
+live_all() { cur_near gain.user "$(dB 50)" 0.05 && cur_near speed 1.5 && [ "$(ctl get '{"path":"lay:VIRTUAL-1:main.fit"}' | jq -r .value)" = fit ]; }
+waitfor $WAIT live_all && ok "volume 50, speed 1.5, fit: live" || bad "live settings: gain.user $(cur gain.user), speed $(cur speed), fit $(ctl get '{"path":"lay:VIRTUAL-1:main.fit"}' | jq -r .value)"
+post /library/volume "{\"path\":\"$OA\",\"intValue\":30}" >/dev/null; post /library/speed "{\"path\":\"$OA\",\"doubleValue\":0.8}" >/dev/null
+waitfor $WAIT eval 'cur_near gain.user "$(dB 30)" 0.05 && cur_near speed 0.8' && ok "a's own volume 30 and speed 0.8: live" || bad "a's own: gain.user $(cur gain.user), speed $(cur speed)"
+post /next '{}' >/dev/null; waitfor $WAIT at_item "$OB" && live_all && ok "next → b at the global volume, speed and fit" || bad "next → $(prog_main), gain.user $(cur gain.user), speed $(cur speed)"
+post /mute '{"value":true,"user":true}' >/dev/null; waitfor $WAIT cur_near gain.mute -96 && ok "mute" || bad "mute → $(cur gain.mute)"
+post /next '{}' >/dev/null; waitfor $WAIT at_item "$OC" && cur_near gain.mute -96 && ok "…kept by the next item" || bad "mute × next → $(prog_main), gain.mute $(cur gain.mute)"
+post /mute '{"value":false,"user":true}' >/dev/null; waitfor $WAIT cur_near gain.mute 0 && ok "unmute" || bad "unmute → $(cur gain.mute)"
+steady "live settings" "$MAIN"
+backend_down
+one_cli volume-up; waitfor $WAIT cur_near gain.user "$(dB 55)" 0.05 && ok "the app closed: liascape volume-up → 55 %" || bad "volume-up, no backend → $(cur gain.user)"
+one_cli next; waitfor $WAIT at_item "$OA" && waitfor 2000 eval 'cur_near gain.user "$(dB 30)" 0.05 && cur_near speed 0.8' && ok "…next → a at its own volume and speed" || bad "next, no backend → $(prog_main), gain.user $(cur gain.user), speed $(cur speed)"
+one_cli volume-up; waitfor $WAIT cur_near gain.user "$(dB 35)" 0.05 && ok "…volume-up there → a's own, 35 %" || bad "volume-up on a's own, no backend → $(cur gain.user)"
+one_cli next; waitfor $WAIT at_item "$OB" && waitfor 2000 cur_near gain.user "$(dB 55)" 0.05 && ok "…next → b at 55 %" || bad "next, no backend → $(prog_main), gain.user $(cur gain.user)"
+one_cli toggle-mute; waitfor $WAIT cur_near gain.mute -96 && one_cli toggle-mute && waitfor $WAIT cur_near gain.mute 0 && ok "…toggle-mute twice" || bad "toggle-mute, no backend → $(cur gain.mute)"
+steady "the app closed" "$MAIN"
+
+# the player quits and `liascape restore` brings back what it showed: the same item, its place, the pause
+one_cli toggle-pause; waitfor $WAIT paused_is true || bad "precondition: paused"
+was=$(prog_main); up=$(ctl state | jq -c '.programs[0].upcoming'); player_quit; restore_cli
+waitfor 20000 at_item "$OB" && [ "$(prog_main)" = "$was" ] && [ "$(ctl state | jq -c '.programs[0].upcoming')" = "$up" ] && paused_is true \
+  && ok "the player quits, restore → b, at the same place, still paused" || bad "restore → $(prog_main) (was $was), upcoming $(ctl state | jq -c '.programs[0].upcoming') (was $up), paused $(playerPaused)"
+steady "restored" "$MAIN"
+one_cli toggle-pause; waitfor $WAIT paused_is false || bad "after: unpaused"
+backend_up backend-single2.log
+cp0=$(comp_pid); waitfor 20000 eval 'jq -e --arg p "$OB" "[.programs[]?.current_path] == [\$p]" "$SNAP" >/dev/null 2>&1' || bad "precondition: b in the snapshot"
+kill -9 "$cp0"; waitfor 20000 eval '[ -n "$(comp_pid)" ] && [ "$(comp_pid)" != "$cp0" ] && at_item "$OB"' && [ "$(prog_main)" = "$was" ] && ok "the player crashes → b again, at the same place" \
+  || bad "crash → $(prog_main) (was $was)"
+steady "after a crash" "$MAIN"
+
+# the monitor goes and comes back, then comes back as another connector: a playlist, then a single wallpaper
+one_back() {   # $1 = what plays, $2 = its programs, $3 = its path
+  ctl headless.remove_output '{"name":"VIRTUAL-1"}' >/dev/null; sleep 1
+  steady "$1, the monitor unplugged" "$2"
+  ctl headless.add_output '{"name":"VIRTUAL-1","width":640,"height":360}' >/dev/null
+  waitfor $WAIT shows "$3" && ok "$1: the monitor plugged back → $(b_ "$3" | cut -d- -f1)" || bad "$1: plugged back → $(b_ "$(cur path)")"
+  steady "$1, plugged back" "$2"
+  ctl headless.remove_output '{"name":"VIRTUAL-1"}' >/dev/null; sleep 1
+  ctl headless.add_output '{"name":"VIRTUAL-5","width":640,"height":360}' >/dev/null
+  waitfor $WAIT shows "$3" && ok "$1: back on another connector → $(b_ "$3" | cut -d- -f1)" || bad "$1: back on another connector → $(b_ "$(cur path)")"
+  steady "$1, on another connector" "$2"
+}
+one_home() { ctl headless.remove_output '{"name":"VIRTUAL-5"}' >/dev/null; sleep 1; ctl headless.add_output '{"name":"VIRTUAL-1","width":640,"height":360}' >/dev/null; }
+one_back "a playlist" "$MAIN" "$OB"
+post /next '{}' >/dev/null; waitfor $WAIT at_item "$OC" && ok "…its next plays there → c" || bad "next on the other connector → $(prog_main)"
+one_home; waitfor $WAIT shows "$OC" || bad "after: VIRTUAL-1 again → $(b_ "$(cur path)")"
+post /apply "{\"path\":\"$OD\"}" >/dev/null; waitfor $WAIT shows "$OD" || bad "precondition: apply d → $(b_ "$(cur path)")"
+steady "a single wallpaper over a playlist" "$NONE"
+one_back "a single wallpaper" "$NONE" "$OD"
+one_home; waitfor $WAIT shows "$OD" || bad "after: VIRTUAL-1 again → $(b_ "$(cur path)")"
+backend_down; player_quit; restore_cli
+waitfor 20000 shows "$OD" && ok "a single wallpaper: the player quits, restore → d" || bad "restore → $(b_ "$(cur path)")"
+steady "a single wallpaper restored" "$NONE"
+backend_up backend-single3.log
+
+# scenes switched off and on under a playlist that has one
+one_play "[\"$OA\",\"$OS\",\"$OB\"]" 600 0; waitfor $WAIT at_item "$OA" || bad "precondition: [a, scene, b] from a → $(prog_main)"
+one_skip() { [ "$(ctl get '{"path":"prog:main.items"}' | jq -c '[.value[].skip // false]')" = "$1" ]; }
+setting '.AllowScenes = false'; waitfor $WAIT one_skip '[false,true,false]' || bad "scenes off: skips $(ctl get '{"path":"prog:main.items"}' | jq -c '[.value[].skip]')"
+post /next '{}' >/dev/null; waitfor $WAIT at_item "$OB" && ok "scenes off: next goes past the scene → b" || bad "scenes off: next → $(prog_main)"
+steady "scenes off" "$MAIN"
+setting '.AllowScenes = true'; waitfor $WAIT one_skip '[false,false,false]' || bad "scenes on: skips $(ctl get '{"path":"prog:main.items"}' | jq -c '[.value[].skip]')"
+post /next '{}' >/dev/null; waitfor $WAIT at_item "$OA" || bad "precondition: round to a → $(prog_main)"
+post /next '{}' >/dev/null; waitfor 20000 scene_ready "$OS" && ok "scenes on again: next → the scene" || bad "scenes on: next → $(prog_main)"
+steady "scenes on" "$MAIN"
+stop_now; steady "stopped at the end" "$NONE" 0
 fi
 
 echo "== no settings dump in the logs"
