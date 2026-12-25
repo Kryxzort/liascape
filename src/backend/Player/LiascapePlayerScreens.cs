@@ -127,15 +127,24 @@ public static class LiascapePlayerScreens
             }
         // into use first, out of use last: the player refuses to take its last output in use out of use
         int sets = 0;
+        bool taken = true; // everything asked for is on the player
         foreach (var (seen, _, enabled) in outputs)
-            if (want.TryGetValue(seen.Connector, out var w) && w.Enabled && !enabled) { Set(client, $"out:{seen.Connector}.enabled", true); sets++; }
+            if (want.TryGetValue(seen.Connector, out var w) && w.Enabled && !enabled) { taken &= Set(client, $"out:{seen.Connector}.enabled", true); sets++; }
         foreach (var (seen, group, _) in outputs)
-            if (want.TryGetValue(seen.Connector, out var w) && w.Group != group) { Set(client, $"out:{seen.Connector}.group", w.Group); sets++; }
+            if (want.TryGetValue(seen.Connector, out var w) && w.Group != group)
+            {
+                sets++;
+                if (Set(client, $"out:{seen.Connector}.group", w.Group)) continue;
+                taken = false;
+                groupOf[seen.Connector] = group; // it is still there: a switch on the group it should have had reaches nothing
+            }
         foreach (var (seen, _, enabled) in outputs)
-            if (want.TryGetValue(seen.Connector, out var w) && !w.Enabled && enabled) { Set(client, $"out:{seen.Connector}.enabled", false); sets++; }
+            if (want.TryGetValue(seen.Connector, out var w) && !w.Enabled && enabled) { taken &= Set(client, $"out:{seen.Connector}.enabled", false); sets++; }
         var before = _seen;
         _seen = new Seen(connectorOf, groupOf);
-        _gen = gen;
+        // not all taken (a stall, a refusal): the next switch syncs again (SyncIfNew), as the reapply after a stall does.
+        // Guard: player-selftest ScreenSyncAssertions
+        _gen = taken ? gen : -1;
         bool moved = sets > 0 || before.GroupOf.Count != groupOf.Count
             || groupOf.Any(kv => !before.GroupOf.TryGetValue(kv.Key, out var g) || g != kv.Value);
         if (reconcile && moved)
@@ -152,11 +161,13 @@ public static class LiascapePlayerScreens
         Announce();
     }
 
-    // logged either way: a sync after a reconnect that sets nothing is how a test sees the groups survived
-    private static void Set(LiascapePlayerClient client, string path, object value)
+    // → whether the player took it; logged either way: a sync after a reconnect that sets nothing is how a test sees the
+    // groups survived
+    private static bool Set(LiascapePlayerClient client, string path, object value)
     {
         bool taken = client.TryCall("set", new Dictionary<string, object?> { ["path"] = path, ["value"] = value }, LiascapePlayerClient.QuickMs) != null;
         LiascapePlayerClient.Log($"screens: set {path} = {value}{(taken ? "" : " not taken")}");
+        return taken;
     }
 
     // "all" or a screen's id: the output group a connector is in, from the last sync ("all" for one not seen)

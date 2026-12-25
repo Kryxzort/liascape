@@ -52,6 +52,7 @@ public static class LiascapePlayerSelfTest
             UnheardPlaySwitchAssertions(fails);
             ProgramCommandAssertions(fails);
             StepEachAssertions(fails);
+            ScreenSyncAssertions(fails);
             StopScopeAssertions(fails);
             VramHelloRaceAssertions(fails);
             if (fails.Count == 0) QueueDepthAssertions(fails);
@@ -2373,6 +2374,8 @@ public static class LiascapePlayerSelfTest
         public string Path { get; }
         public HashSet<string> Refuse { get; } = new();
         public Dictionary<string, int> DelayMs { get; } = new();
+        // `state.outputs`, as JSON
+        public string Outputs { get; set; } = "[]";
         public ProgramPlayer(string path)
         {
             Path = path;
@@ -2425,7 +2428,7 @@ public static class LiascapePlayerSelfTest
                             result = cmd switch
                             {
                                 "hello" => "{\"pid\":1,\"capabilities\":[]}",
-                                "state" => _exists ? "{\"programs\":[{\"id\":\"prog:main\"}],\"outputs\":[]}" : "{\"programs\":[],\"outputs\":[]}",
+                                "state" => $"{{\"programs\":[{(_exists ? "{\"id\":\"prog:main\"}" : "")}],\"outputs\":{Outputs}}}",
                                 "create" => Created(),
                                 "destroy" => Destroyed(),
                                 "program.play" => "{\"corr\":\"tr-1\",\"path\":\"/a.mp4\"}",
@@ -2573,6 +2576,49 @@ public static class LiascapePlayerSelfTest
             fails.Add("lost stop, no screen of its own: not checked on every output");
         if (LiascapePlayerMedia.StopScope(true, 2, [], [["VIRTUAL-1"]]).Check)
             fails.Add("lost stop after a wallpaper of ours went on a screen: the stop would end it too");
+    }
+
+    // ---- a screen sync the player refused: the group it still has is the one known, and the next sync tries again --------
+    private static void ScreenSyncAssertions(List<string> fails)
+    {
+        var tmp = Directory.CreateTempSubdirectory("lsp-screens-").FullName;
+        try
+        {
+            using var fake = new ProgramPlayer(Path.Combine(tmp, "p.sock"))
+            {
+                Outputs = """[{"name":"VIRTUAL-1","group":"all","enabled":true},{"name":"VIRTUAL-2","group":"all","enabled":true}]""",
+            };
+            var client = new LiascapePlayerClient(fake.Path) { AutoSpawn = false };
+            LiascapePlayerClient.Shared = client;
+            client.TryCall("hello", null);
+            string id = "";
+            LiascapePlayerScreens.SyncNow(client, reconcile: false);
+            ScreensService.Update(f =>
+            {
+                var s = f.Screens.First(x => x.Connector == "VIRTUAL-2");
+                s.Follow = false;
+                id = s.Id;
+            });
+            fake.Refuse.Add("set:out:VIRTUAL-2.group");
+            fake.Clear();
+            LiascapePlayerScreens.SyncNow(client, reconcile: false);
+            if (fake.Sets("out:VIRTUAL-2.group").Count != 1) fails.Add("screen sync: the own screen's group was never asked for — proved nothing");
+            if (LiascapePlayerScreens.GroupOf("VIRTUAL-2") != "all")
+                fails.Add($"screen sync: a refused group reads as {LiascapePlayerScreens.GroupOf("VIRTUAL-2")} — the player still has it in \"all\"");
+            fake.Refuse.Clear(); fake.Clear();
+            LiascapePlayerScreens.SyncIfNew(client); // the next switch
+            if (!fake.Sets("out:VIRTUAL-2.group").SequenceEqual([id])) fails.Add("screen sync: a refused group isn't asked for again at the next switch");
+            if (LiascapePlayerScreens.GroupOf("VIRTUAL-2") != id) fails.Add("screen sync: the group taken the second time isn't known");
+            fake.Clear();
+            LiascapePlayerScreens.SyncIfNew(client);
+            if (fake.Log().Count > 0) fails.Add("screen sync: asked again once everything was taken");
+        }
+        finally
+        {
+            LiascapePlayerMedia.Drain().Wait(5000);
+            LiascapePlayerClient.ResetShared();
+            try { Directory.Delete(tmp, true); } catch { }
+        }
     }
 
     // ---- next / previous / random on every screen: one that can't step doesn't keep the others from stepping ------------
