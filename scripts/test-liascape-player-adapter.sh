@@ -237,11 +237,11 @@ serve_player() {
   ours_up || { bad "the player started into $log never answered (supervisor $SP $(kill -0 "$SP" 2>/dev/null && echo alive || echo exited); hello from $(sup_pid)): $(tail -2 "$T/$log" | tr '\n' ' ')"; CP=$(comp_pid); return 1; }
   CP=$(comp_pid)
 }
-OUTS=640x360@60,320x180@60; [ "${LIASCAPE_IT_ONLY:-}" = single ] && OUTS=640x360@60   # the monitors of every player started here
-start_player() { serve_player "serve$1.log" -- --headless --outputs "$OUTS" --clock real --ao null; }
+MONITORS=640x360@60,320x180@60; [ "${LIASCAPE_IT_ONLY:-}" = single ] && MONITORS=640x360@60   # the monitors of every player started here
+start_player() { serve_player "serve$1.log" -- --headless --outputs "$MONITORS" --clock real --ao null; }
 # A fresh player in place of the running one, with extra env for it: `restart_player <n> VAR=value …`.
 # The backend finds the new pid at its next request.
-restart_player() { local n=$1; shift; quit_player; serve_player "serve$n.log" "$@" -- --headless --outputs "$OUTS" --clock real --ao null; }
+restart_player() { local n=$1; shift; quit_player; serve_player "serve$n.log" "$@" -- --headless --outputs "$MONITORS" --clock real --ao null; }
 start_player 1
 [ -n "$CP" ] && [ "$CP" != "$SP" ] && ok "hello.pid ($CP) is the compositor, != the spawned supervisor $SP" || bad "hello.pid = $CP, spawned supervisor = $SP"
 [ "$(sup_pid)" = "$SP" ] && ok "hello.supervisor_pid == spawned supervisor $SP" || bad "hello.supervisor_pid $(sup_pid) != spawned $SP"
@@ -375,7 +375,7 @@ rebuild() { rebuild_prep && rebuild_commit; }
 # `liascape restore` starts a player the way autostart does — but this test has no Wayland: the binary the CLI is given
 # runs it headless and logs what the backend asked for. Its `.<name>-wrapped` sibling tells the backend which binary it
 # really runs (makeWrapper's naming), so the player it starts never reads as out of date.
-HB=$T/hb; mkdir -p "$HB"; echo "$OUTS" > "$T/outs"
+HB=$T/hb; mkdir -p "$HB"; echo "$MONITORS" > "$T/outs"
 cat > "$HB/liascape-player" <<EOF
 #!/bin/sh
 echo "\$*" >> "$HB/spawned.log"
@@ -2613,7 +2613,7 @@ echo "== auto-mute never hears our own switches (a private PipeWire + pipewire-p
 # The daemons get their own config/state dirs (no D-Bus, WirePlumber's `policy` profile — no ALSA/Bluetooth device
 # monitor, one null sink): sockets in this test's $XDG_RUNTIME_DIR, where the backend's pactl/parec (PULSE_SERVER,
 # exported above) and the player's PipeWire client look. The owner's audio server is never involved.
-if [ "$IT_ONLY" = presets ] || [ "$IT_ONLY" = prewarm ] || [ "$IT_ONLY" = screens ]; then
+if [ "$IT_ONLY" = presets ] || [ "$IT_ONLY" = prewarm ] || [ "$IT_ONLY" = screens ] || [ "$IT_ONLY" = single ]; then
   echo "  SKIP (LIASCAPE_IT_ONLY=$IT_ONLY)"
 elif command -v pipewire >/dev/null && command -v pipewire-pulse >/dev/null && command -v wireplumber >/dev/null \
    && command -v pactl >/dev/null && command -v paplay >/dev/null && command -v parec >/dev/null; then
@@ -3579,7 +3579,7 @@ if [ -z "$IT_ONLY" ]; then   # after the other sections: a fresh config and libr
   stop_now; backend_down; player_quit
   rm -rf "${XDG_CONFIG_HOME:?}/liascape" "${XDG_DATA_HOME:?}/liascape" "${XDG_STATE_HOME:?}/liascape"; mkdir -p "$XDG_CONFIG_HOME/liascape"
   cp "$T/settings0.json" "$XDG_CONFIG_HOME/liascape/settings.json"; echo 0 > "$XDG_CONFIG_HOME/liascape/serve.port"
-  OUTS=640x360@60; echo "$OUTS" > "$T/outs"
+  MONITORS=640x360@60; echo "$MONITORS" > "$T/outs"
   start_player single; backend_up backend-single.log
 fi
 one_cli() { LIASCAPE_PLAYER_BIN=$HB/liascape-player cli "$@"; }
@@ -3704,7 +3704,7 @@ backend_up backend-single3.log
 
 # scenes switched off and on under a playlist that has one
 one_play "[\"$OA\",\"$OS\",\"$OB\"]" 600 0; waitfor $WAIT at_item "$OA" || bad "precondition: [a, scene, b] from a → $(prog_main)"
-one_skip() { [ "$(ctl get '{"path":"prog:main.items"}' | jq -c '[.value[].skip // false]')" = "$1" ]; }
+one_skip() { [ "$(ctl get '{"path":"prog:main.items"}' | jq -c '[.value[] | .skip // false]')" = "$1" ]; }
 setting '.AllowScenes = false'; waitfor $WAIT one_skip '[false,true,false]' || bad "scenes off: skips $(ctl get '{"path":"prog:main.items"}' | jq -c '[.value[].skip]')"
 post /next '{}' >/dev/null; waitfor $WAIT at_item "$OB" && ok "scenes off: next goes past the scene → b" || bad "scenes off: next → $(prog_main)"
 steady "scenes off" "$MAIN"
