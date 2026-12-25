@@ -45,6 +45,10 @@
 #         restores the first alone. So does one whose folder can't be moved (a mount point: root's renames pass a read-only
 #         folder's mode): its index entry unwritten (a readable one, one kept as it is, none at all), its volume set meanwhile
 #         untouched by the Undo, on the playlist still; a local/ link that can't move; a folder already gone is no failure. The trash's and the Undo's answers carry the Undo stack (`undo`: depth, version). LibraryService.Trash, AppOps.Trash.
+#  undo fails: an Undo that can't put an item back (its library folder read-only, its saved entry torn, the index file not
+#         written) deletes nothing of it: files and saved entry stay in the batch, `failed` names it, it is in neither
+#         `paths`, the playlist nor a screen's own bar, what could come back is back where it was, and the step stays for
+#         another Undo, which works once the cause is gone. A step that keeps failing lets the older ones be undone. LibraryService.RestoreBatch, AppOps.Undo.
 # Runs in its own network namespace (`unshare -rnm` + `scripts/test-netns.sh`), a temp HOME + XDG dirs and a private backend whose player is an
 # `exit 1` stub (nothing plays).
 # Never touches ~/.config/liascape or the real library; everything it started is stopped on exit.
@@ -620,8 +624,12 @@ check "…each still in /library, mvno crashed as before" \
   "$(for k in mvno mvraw mvnew; do item $k | jq -r .title; done | tr '\n' ' ')$(item mvno | jq -c '[.volumeOverride, .hasCrashed]')" "mvno mvraw mvnew [52,true]"
 vp() { jq -r .videoPath <<< "${MV[$1]}"; }
 postc /playlist/state "$(jq -nc --arg a "$(vp mvok)" --arg b "$(vp mvno)" --arg c "$(vp mvraw)" '{videoPaths: [$a, $b, $c]}')" > /dev/null
-inbar() { api "$U/playlist/state" | jq -r '.videoPaths[] | split("/")[-2]' | tr '\n' ' '; }
+inbar() { api "$U/playlist/state${1:+?screen=$1}" | jq -r '.videoPaths[] | split("/")[-2]' | tr '\n' ' '; }
 check "the playlist holds three of them" "$(inbar)" "mvok mvno mvraw "
+# a screen the library remembers, not connected (nothing plays here), with a playlist bar of its own
+echo '{"Screens":[{"Id":"s1","Name":"Screen 1"}],"NextId":2}' > "$XDG_CONFIG_HOME/liascape/screens.json"
+postc "/playlist/state?screen=s1" "$(jq -nc --arg a "$(vp mvno)" --arg b "$(vp mvok)" '{videoPaths: [$a, $b]}')" > /dev/null
+check "a screen's own bar holds two" "$(inbar s1)" "mvno mvok "
 rm -r "$IMP/mvgone"
 check "a batch of one that moves, two stuck and one whose folder is gone → the stuck ones in failed, one Undo step" \
   "$(postc /library/trash "$(batch mvno mvok mvgone mvraw)") $(answer) $(jq .undo.depth "$T/body")" "200 [\"mvno\",\"mvraw\"] $((DEPTH + 1))"
@@ -630,6 +638,7 @@ check "…the one that moved and the one already gone leave the index, the stuck
 BATCH=$(jq -r .batch "$T/body")
 check "…the trash holds the two alone" "$(find "$BATCH" -mindepth 2 -maxdepth 2 -printf '%f\n' | sort | tr '\n' ' ')" "mvgone.meta.json mvok mvok.meta.json "
 check "…the stuck ones stay on the playlist" "$(inbar)" "mvno mvraw "
+check "…and on the screen's own bar" "$(inbar s1)" "mvno "
 postc /library/volume "$(jq -nc --arg p "$(vp mvno)" '{path: $p, intValue: 57}')" > /dev/null
 check "Undo brings back the one that moved, and leaves a stuck one's volume set meanwhile" \
   "$(postc /library/undo '{}') $(item mvok | jq -c .volumeOverride) $(item mvno | jq -c .volumeOverride) $([ -f "$IMP/mvok/mvok.mp4" ] && echo files)" "200 51 57 files"
@@ -648,6 +657,64 @@ check "…one that can: the link alone is in the trash, Steam's folder untouched
   "$(postc /library/trash "$(jq -c '{items: [.]}' <<< "$LK")") $(jq '.failed | length' "$T/body") $(readlink "$(jq -r .batch "$T/body")/local/920000001") $([ -L "$LIB/local/920000001" ] || echo gone) $([ -f "$WE/920000001/v.mp4" ] && echo files)" \
   "200 0 $WE/920000001 gone files"
 for k in mvraw mvnew; do umount "$IMP/$k"; done
+
+echo "== undo fails: an item that can't be put back stays in the trash, and another Undo brings it back"
+for k in una unb unc und; do mkdir -p "$IMP/$k"; cp "$IMP/v1/v1.mp4" "$IMP/$k/$k.mp4"; done
+jq '. + {una: {title: "una", volume: 61}, unb: {title: "unb", volume: 62}, unc: {title: "unc", volume: 63}, und: {title: "und", volume: 64}}' "$IMP/index.json" > "$T/unidx" && mv "$T/unidx" "$IMP/index.json"
+for k in una unb unc und sc2; do MV[$k]=$(item $k); done
+check "the five are in the library" "$(for k in una unb unc und sc2; do jq -r .title <<< "${MV[$k]}"; done | tr '\n' ' ')" "una unb unc und sc2 "
+trash() { postc /library/trash "$(batch "$@")" > /dev/null; BATCH=$(jq -r .batch "$T/body"); }
+undo() { postc /library/undo '{}' > /dev/null; jq -c '[.ok, .count, ([.failed[]?.title] | sort), ([.paths[] | split("/")[-1]] | sort)]' "$T/body"; }
+depth() { api "$U/library/undo-depth" | jq .depth; }
+kept() { [ -f "$BATCH/imported/$1/$1.mp4" ] && [ -f "$BATCH/imported/$1.meta.json" ] && echo kept || echo LOST; }
+details() { jq -c --arg k "$1" '.[$k].volume' "$IMP/index.json"; }
+D0=$(depth)
+# one of two sources read-only (a mount: root writes through file modes)
+postc /playlist/state "$(jq -nc --arg a "$(vp una)" --arg b "$(vp sc2)" '{videoPaths: [$a, $b]}')" > /dev/null
+postc "/playlist/state?screen=s1" "$(jq -nc --arg a "$(vp unb)" --arg b "$(vp una)" --arg c "$(vp sc2)" --arg d "$(vp unc)" '{videoPaths: [$a, $b, $c, $d]}')" > /dev/null
+trash una sc2
+stick "$IMP"; mount -o remount,ro,bind "$IMP" || bad "can't make the library folder read-only: proved nothing"
+V0=$(api "$U/library/undo-depth" | jq .version)
+check "the screen's own bar loses both" "$(inbar s1)" "unb unc "
+check "Undo of two, one's library folder read-only: that one in failed, the other back alone in paths" "$(undo)" '[true,1,["una"],["900000010"]]'
+check "…its video is still on the disk, in the library or its trash" "$(find "$LIB" -name una.mp4 | wc -l)" 1
+check "…its files and saved entry are still in the trash, no entry in the index" "$(kept una) $(details una)" "kept null"
+check "…the step is still there, its count newer" "$(jq -c --argjson v "$V0" '[.undo.depth, .undo.version > $v]' "$T/body") $(depth)" "[$((D0 + 1)),true] $((D0 + 1))"
+check "…the other is back whole: its details, its place on the playlist, nothing of it left in the trash" \
+  "$(item sc2 | jq -c .speedOverride) $(inbar)$(find "$BATCH" -name '900000010*' | wc -l)" "1.5 workshop 0"
+check "…and its place on the screen's own bar, without the one still in the trash" "$(inbar s1)" "unb workshop unc "
+umount "$IMP"
+check "once it's writable, a second Undo brings it back alone" "$(undo)" '[true,1,[],["una.mp4"]]'
+check "…with its files, details and place on the playlist, its batch gone, the step done" \
+  "$([ -f "$IMP/una/una.mp4" ] && echo files) $(details una) $(inbar)$([ -e "$BATCH" ] && echo left) $(depth)" "files 61 una workshop  $D0"
+check "…and to its place on the screen's own bar" "$(inbar s1)" "unb una workshop unc "
+# an index file that can't be written (a mount point can't be replaced) though the folder can move
+trash unc; cp "$IMP/index.json" "$T/unidx"
+stick "$IMP/index.json"
+check "Undo while the index can't be written: failed, nothing back" "$(undo)" '[false,0,["unc"],[]]'
+check "…its files and saved entry are in the trash, not in the library without their details" \
+  "$(kept unc) $([ -e "$IMP/unc" ] && echo there) $(cmp "$T/unidx" "$IMP/index.json" && echo same)" "kept  same"
+umount "$IMP/index.json"
+check "…and back with its details once it can" "$(undo) $(details unc) $([ -f "$IMP/unc/unc.mp4" ] && echo files)" '[true,1,[],["unc.mp4"]] 63 files'
+# the library got the folder again while its old copy was in the trash: the new files stay, with the old details
+trash und; mkdir "$IMP/und"; cp "$IMP/und/../v1/v1.mp4" "$IMP/und/und.mp4"; echo new > "$IMP/und/new.txt"
+jq '.und = {title: "und again", volume: 74}' "$IMP/index.json" > "$T/unidx" && mv "$T/unidx" "$IMP/index.json"
+check "Undo of one the library got again: the new folder stays, the old entry's details are back, the old copy is gone" \
+  "$(undo) $(cat "$IMP/und/new.txt") $(details und) $([ -e "$BATCH" ] && echo left)" '[true,1,[],["und.mp4"]] new 64 '
+# a step that can't work now, over an older one: it's tried again first, then lets the older one be undone
+trash una; OLDER=$(depth); trash unb
+cp "$BATCH/imported/unb.meta.json" "$T/unb.meta"; printf '{"Source":"imp' > "$BATCH/imported/unb.meta.json"
+check "Undo of one whose saved entry is torn: failed" "$(undo) $(kept unb)" '[false,0,["unb"],[]] kept'
+check "…the next Undo tries it again" "$(undo) $(kept unb)" '[false,0,["unb"],[]] kept'
+check "…and the one after undoes the older delete" "$(undo) $(depth)" "[true,1,[],[\"una.mp4\"]] $OLDER"
+printf '{}' > "$BATCH/imported/unb.meta.json"
+for _ in $(seq 1 9); do [ "$(depth)" -gt 1 ] || break; undo > /dev/null; done   # the steps above it, this one tried again under them
+check "an entry that names no item never takes the folder with it" "$(undo) $(kept unb)" '[false,0,["unb"],[]] kept'
+cp "$T/unb.meta" "$BATCH/imported/unb.meta.json"
+check "with its entry readable again it comes back" "$(undo) $(details unb) $(depth)" '[true,1,[],["unb.mp4"]] 62 0'
+trash unb; rm -r "$BATCH"
+check "a batch deleted by hand: nothing back, said so, no step left behind" "$(undo) $(jq -r .message "$T/body") $(depth)" \
+  "[false,0,[],[]] Can't restore unb: its files aren't in the trash any more 0"
 
 kill "$FP" 2>/dev/null
 stopbe

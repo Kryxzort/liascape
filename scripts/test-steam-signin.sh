@@ -808,6 +808,29 @@ await viaSteam("700000005", "Workshop folder reached through a symlink");
       "…it is still subscribed: no unsubscribe sent even by an explicit drain, its id in neither queue list, while the other's is sent",
       `other: ${(await subCalls(OK)).join(" ")} | sent: ${(await subCalls(RO)).join(" ")} | queue ${JSON.stringify(queue())}`);
     fs.chmodSync(roDir, 0o755);
+    // an Undo that can't put the item back (the library folder read-only): an unsubscribe not sent yet stays taken back, one
+    // Steam had done stays done until the Undo that brings the item back, which subscribes it again
+    const undo = async () => { const r = await post("/library/undo", {}); return JSON.stringify([r.body?.ok, (r.body?.failed ?? []).map((f) => f.title)]); };
+    const locked = async (fn) => { fs.chmodSync(impDir, 0o555); try { return await fn(); } finally { fs.chmodSync(impDir, 0o755); } };
+    const calls0 = (await subCalls(RO)).length, since = async () => (await subCalls(RO)).slice(calls0).join(" ");
+    await post("/workshop/delete-from-source", { items: [await item(RO)] });
+    const u1 = await locked(undo);
+    await fetch(U + "/workshop/drain", { method: "POST" });
+    await sleep(3000);
+    const early = { undo: u1, sent: await since(), queued: queue().includes(RO), again: await undo(), back: await kept(), sentAfter: await since() };
+    out(early.undo === '[false,["dfs-ro"]]' && early.sent === "" && !early.queued && early.again === "[true,[]]" && early.back && early.sentAfter === "",
+      "an Undo that can't put the item back, before its unsubscribe is sent: it never is, and the Undo that works brings it back still subscribed", JSON.stringify(early));
+    await post("/workshop/delete-from-source", { items: [await item(RO)] });
+    await fetch(U + "/workshop/drain", { method: "POST" });
+    const sent = await until(async () => (await since()) === "unsubscribe", 15000);
+    await until(async () => { const q = JSON.parse(fs.readFileSync(`${process.env.XDG_CONFIG_HOME}/liascape/workshop_unsub.json`, "utf8")); return !(q.Pending ?? []).includes(RO); }, 10000);
+    const u2 = await locked(undo);
+    await sleep(3000);
+    const late = { sent, undo: u2, asked: await since(), blocked: queue().includes(RO), again: await undo() };
+    late.resub = await until(async () => (await since()) === "unsubscribe subscribe", 15000);
+    late.back = await kept(); late.queued = queue().includes(RO);
+    out(late.sent && late.undo === '[false,["dfs-ro"]]' && late.asked === "unsubscribe" && late.blocked && late.again === "[true,[]]" && late.resub && late.back && !late.queued,
+      "…after Steam unsubscribed it: not subscribed again while it's in the trash, but by the Undo that brings it back", JSON.stringify(late));
   }
   fs.writeFileSync(af, authBefore, { mode: 0o600 });
 }

@@ -132,6 +132,13 @@ function notRemoved(failed: { title: string }[], subscribed = false): string {
   return `Couldn't delete ${one ? failed[0].title : wallpapers(failed.length)}: Liascape couldn't move ${them} to the trash, so ${one ? "it stays" : "they stay"} in your library${subscribed ? ` and you're still subscribed to ${them}` : ""}. The disk may be full, or ${one ? "its folder" : "their folders"} read-only.`;
 }
 
+// API: an Undo's `failed` = the items still in the trash (AppOps.StepLeft): the step stays, in the backend's memory, so it can
+// be tried again only until the app closes. Guard: probe-hidden undo:fails
+function notRestored(failed: { title: string }[]): string {
+  const one = failed.length === 1, them = one ? "it" : "them";
+  return `Couldn't restore ${one ? failed[0].title : wallpapers(failed.length)}: Liascape couldn't move ${them} back into your library, so ${one ? "it's" : "they're"} still in the trash. The disk may be full, or your library folder read-only. Undo tries again, until Liascape closes.`;
+}
+
 function keepSame(prev: LibraryItem[], next: LibraryItem[]): LibraryItem[] {
   const old = new Map(prev.map((i) => [i.videoPath, i]));
   let same = prev.length === next.length;
@@ -934,8 +941,9 @@ export const useStore = create<State>((set, get) => ({
     const rm = new Set(paths);
     set({ playlist: get().playlist.filter((p) => !rm.has(p)) }); savePlaylistDebounced(get);
   },
-  // one that comes while another is on screen joins it, so neither is lost unread. Guard: probe-hidden undo:readFails
-  setError(e) { const up = get().error; set({ error: !up ? e : up.split("\n\n").includes(e) ? up : `${up}\n\n${e}` }); },
+  // one that comes while another is on screen joins it, so neither is lost unread; an empty one clears it, as dismissing
+  // does, and after that a new one stands alone. Guard: probe-hidden undo:readFails, undo:fails
+  setError(e) { const up = get().error; set({ error: !up || !e ? e || null : up.split("\n\n").includes(e) ? up : `${up}\n\n${e}` }); },
   dismissError() { set({ error: null }); },
 
   // ---- library ----
@@ -999,6 +1007,7 @@ export const useStore = create<State>((set, get) => ({
   async undo() {
     const r = await api.undo();
     set(undoOf(r.undo));
+    if (r.failed?.length) get().setError(notRestored(r.failed)); // what did come back is said and shown below
     if (!r.ok) { if (r.message) get().setStatus(r.message); return; }
     // a Hide's Undo: its cards come back into their grid (nothing came back into the library). Guard: probe-hidden hide:lib
     if (r.kind === "hide") {

@@ -596,6 +596,7 @@ export interface ServerHostUndoAnswer {
   message?: string | null;
   kind?: string;
   paths?: string[];
+  failed?: ServerHostNotRemovedAnswer[];
   undo?: ServerHostUndoDepthAnswer;
 }
 export interface ServerHostUndoDepthAnswer {

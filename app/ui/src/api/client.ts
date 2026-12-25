@@ -413,8 +413,9 @@ export const api = {
   trash: (items: LibraryItem[]) => jpost<{ batch: string; failed?: { videoPath: string; title: string }[]; undo: UndoDepth }>("/library/trash", { items } satisfies B.ServerHostTrashReq),
   // API: ok false + `message` = too late (a Delete from source's unsubscribe is reaching Steam right now): nothing changed and
   // the batch stays, so Undo again once it's done brings it back and subscribes it again (AppOps.Undo)
+  // `failed`: the items it couldn't put back; they are still in the trash and on the Undo stack. None came back → ok false
   // `kind` "hide": the Undo showed a Hide's cards again (nothing came back into the library)
-  undo: () => jpost<{ ok: boolean; count: number; title: string | null; message?: string | null; kind?: "trash" | "hide"; paths?: string[]; undo: UndoDepth }>("/library/undo"),
+  undo: () => jpost<{ ok: boolean; count: number; title: string | null; message?: string | null; kind?: "trash" | "hide"; paths?: string[]; failed?: { videoPath: string; title: string }[]; undo: UndoDepth }>("/library/undo"),
   undoDepth: () => jget<UndoDepth>("/library/undo-depth"),
   // API: the cards hidden from a grid (Helpers/HiddenItems.cs): `hide` goes on the Undo stack, `unhide` doesn't; both answer
   // the whole state (WS `hidden-changed` carries it too)

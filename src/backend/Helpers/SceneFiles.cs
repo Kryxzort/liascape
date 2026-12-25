@@ -133,7 +133,7 @@ public static class SceneFiles
     // The picks the library names, or null when a trash or an Undo (`LibraryService.Moves`) ran during the reads: the
     // sweep then deletes nothing. A trash or its Undo moves an item's override between the indexes and the trash in two
     // steps (`LibraryService.Trash`: the trash's saved entry written, then, its folder moved, the index entry dropped;
-    // `RestoreBatch`: the index entry back, then the batch deleted), so it is in one of them at every moment, but one
+    // `RestoreBatch`: the index entry back, then its saved entry deleted), so it is in one of them at every moment, but one
     // read of each can miss it when a move lands between the two. Read the indexes, the trash, then the indexes again
     // and a single move is seen (a trash by the first two reads, an Undo by the last two), even one the counts don't
     // see; several moves can hide it from every read, and the counts catch those. A read that fails (an index, a saved

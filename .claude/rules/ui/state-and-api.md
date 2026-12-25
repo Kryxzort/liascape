@@ -36,7 +36,8 @@ and § Settings & state.
 - A removal's or its Undo's words and cards (`cardsOff`, `cardsBack`) come from its answer too, never after the library read
   that follows (`rereadLibrary`), whose failure has its own place, the error modal; `failed` items stay, a failed unsubscribe's still
   subscribed. What went wrong goes in the modal (`setError`, which joins one already up), whole until it's read; the status
-  line, which cuts a long sentence off and drops it after 5 s, says only what was done. Guard: probe-hidden `undo:cards`, `undo:readFails`, `unsub:failed`, `unsub:readFails`.
+  line, which cuts a long sentence off and drops it after 5 s, says only what was done. Guard: probe-hidden `undo:cards`,
+  `undo:readFails`, `undo:fails`, `unsub:failed`, `unsub:readFails`.
 - ONE `resync()` (`readBackend`) reads everything the store mirrors, at start (retried while the backend is down) and on every WS reopen. Apply each piece only when ITS read succeeded — never `[]` for a failed read — and keep a local edit whose debounced save is pending (`playlistBarSavePending`, `settingsSavePending`). Guards: matrix `restart:backend`, `restart:midLibrary`, `restart:initDown`.
 - The UI never guesses which item plays: the mark comes from `wallpaper-changed` (and `/current` for a Play that switches nothing; drop it if an event landed meanwhile). Guard: matrix `playlistMark:shufflePlay`.
 - Play / play-from go through the store's `startPlay`: `playStarting` shows on the bar's Play before the request is sent and ends on the next `wallpaper-changed`, a refusal in the reply, or a resync. Guards: probe-plbar `bar:playPress`, `bar:playResume`.

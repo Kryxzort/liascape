@@ -811,7 +811,7 @@ public static class ServerHost
             var batch = AppOps.Trash(r.Items, failed: failed);
             return Results.Json(new TrashAnswer(batch, NotRemoved(failed), AppOps.UndoDepth()));
         });
-        app.MapPost("/library/undo", () => { var u = AppOps.Undo(); return Results.Json(new UndoAnswer(u.Ok, u.Count, u.Title, u.Message, u.Kind, u.Paths ?? [], AppOps.UndoDepth())); });
+        app.MapPost("/library/undo", () => { var u = AppOps.Undo(); return Results.Json(new UndoAnswer(u.Ok, u.Count, u.Title, u.Message, u.Kind, u.Paths ?? [], NotRemoved(u.Failed ?? []), AppOps.UndoDepth())); });
         // ---- hidden cards (a card's right-click → Hide; the Hidden filter row's Unhide): Helpers/HiddenItems.cs ----------
         // GET → {library, browse}; POST {scope, hide: [{key, title, source?, card?}], unhide: [key]} → the new state
         // (broadcast as `hidden-changed`) and `undo`, the Undo stack after it. A Hide goes on that stack like a removal;
@@ -1315,8 +1315,8 @@ public static class ServerHost
     [ApiShape] public sealed record CurrentAnswer(string? Path, string? All, Dictionary<string, string?> Screens, string? SceneId,
         bool Playing, bool Timed, double? Position, bool Keep, bool Paused, string? ScenesBlocked, string? VramHold);
     // POST /library/undo (AppOps.Undo); `Paths`: the library items it brought back (none for a Hide's), so the page shows their
-    // cards from this answer
-    [ApiShape] public sealed record UndoAnswer(bool Ok, int Count, string? Title, string? Message, string Kind, IReadOnlyList<string> Paths, UndoDepthAnswer Undo);
+    // cards from this answer; `Failed`: the ones it couldn't put back, still in the trash for another Undo
+    [ApiShape] public sealed record UndoAnswer(bool Ok, int Count, string? Title, string? Message, string Kind, IReadOnlyList<string> Paths, List<NotRemovedAnswer> Failed, UndoDepthAnswer Undo);
     // POST /playlist/play, /playlist/play-from: the refusal's words, null = it plays
     [ApiShape] public sealed record PlayAnswer(string? Message);
     // GET /library/undo-depth, and `undo` in the answer of everything that changes the stack: how many steps Undo can take back,

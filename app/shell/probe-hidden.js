@@ -44,6 +44,10 @@
 //                    / "Restored: …" in the status bar with the read's own error in the modal, under "Couldn't delete …" for
 //                    the one that stayed, each sentence whole on screen, Undo there; the one that stayed is back in its place on the playlist bar and in the saved playlist, the other
 //                    off it. Shot hidden-undo-readfails.png
+//   undo:fails       the library's folder read-only when k1's delete is undone (a real failure of the stack's backend): the
+//                    error modal says k1 is still in the trash, whole on screen; no "Restored", no card, k1 not on the
+//                    playlist bar, Undo still there. Dismissed, a second try says it alone; writable again, Undo brings k1
+//                    back in its place, with no modal. Shot hidden-undo-fails.png
 //   hide:undoHeld    /library/undo-depth never answers: Hide still brings up Undo, and Undo brings the card back and goes
 //   hide:lib         the sidebar's Hide on a Library card: the card leaves (fading, per frame), the sidebar closes, the status
 //                    says "Hidden: k1. Undo brings it back.", the stack's /hidden holds its path, a reload keeps it hidden; the
@@ -654,6 +658,50 @@ app.whenReady().then(async () => {
         return v;
       } finally {
         await js(`window.__libFail = null; true`).catch(() => {});
+        await undoAll();
+        await http("POST", "/playlist/state", was ?? { videoPaths: [] });
+      }
+    });
+
+    await cell("undo:fails", async () => {
+      const v = [];
+      const was = (await http("GET", "/playlist/state")).json;
+      const lib = (await http("GET", "/library")).json, pathOf = (t) => lib.find((x) => x.title === t)?.videoPath;
+      const dir = path.dirname(path.dirname(pathOf("k1"))), mode = fs.statSync(dir).mode;
+      const want = "Couldn't restore k1: Liascape couldn't move it back into your library, so it's still in the trash. The disk may be full, or your library folder read-only. Undo tries again, until Liascape closes.";
+      try {
+        await http("POST", "/playlist/state", { ...(was ?? {}), videoPaths: ["k1", "k2"].map(pathOf) });
+        await load(); await tab("Library");
+        await js(`window.__realTrash = true; true`);
+        await delCard("k1");
+        if (!(await waitFor(async () => (await undoBtn()) && !(await titles()).includes("k1") && J(await barShown()) === J(["k2"]), 8000))) return ["k1's delete never showed — proved nothing"];
+        fs.chmodSync(dir, 0o555);
+        for (const n of ["the first Undo", "the second"]) {
+          const u = await waitFor(undoBtn, 4000);
+          if (!u) return [...v, `${n}: no Undo in the top bar`];
+          await clickAt(u.x, u.y);
+          const no = await unreadable(want);
+          console.log(`        ${n}: status "${await status()}" | modal "${await modalText()}"`);
+          if (no) v.push(`${n}: ${no}`);
+          if (await modalText() !== want) v.push(`${n}: the modal says ${J(await modalText())}, want that sentence alone`);
+          if (n === "the first Undo") await shot("undo-fails");
+          if (/Restored/.test(await status())) v.push(`${n}: the status bar says "${await status()}"`);
+          await sleep(800); // the reads after it
+          if ((await titles()).includes("k1")) v.push(`${n}: k1's card is back though its files are in the trash`);
+          if (J(await barShown()) !== J(["k2"])) v.push(`${n}: the bar shows ${J(await barShown())}, want k2 alone`);
+          if (await modalText() !== null && !(await dismissModal())) v.push(`${n}: the modal didn't close`);
+        }
+        fs.chmodSync(dir, mode);
+        const u = await waitFor(undoBtn, 4000);
+        if (!u) return [...v, "no Undo once the folder is writable again"];
+        await clickAt(u.x, u.y);
+        if (!(await waitFor(async () => (await status()) === "Restored: k1", 4000))) v.push(`writable again: the status bar says "${await status()}"`);
+        if (!(await waitFor(async () => (await titles()).includes("k1") && J(await barShown()) === J(["k1", "k2"]), 8000))) v.push(`writable again: cards ${J(await titles())}, bar ${J(await barShown())}`);
+        if (await modalText() !== null) v.push(`writable again: the modal says ${J(await modalText())}`);
+        if (!(await waitFor(async () => !(await undoBtn()), 8000))) v.push("Undo still shows with nothing to undo");
+        return v;
+      } finally {
+        fs.chmodSync(dir, mode);
         await undoAll();
         await http("POST", "/playlist/state", was ?? { videoPaths: [] });
       }

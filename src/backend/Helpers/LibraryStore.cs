@@ -401,13 +401,16 @@ public static class LibraryStore
     // Private: every write is a read-modify-write under `_lock` (SetMeta / Remove / UpdateIndex). A caller that
     // LoadIndex-es, works, then SaveIndex-es its copy outside it writes over an override saved meanwhile
     // (Guard: matrix race:indexLostUpdate — 2–3 of 40 slider saves reverted by trash/undo cycles of another item).
-    private static void SaveIndex(string source, Dictionary<string, LibMeta> idx)
+    // False: the file couldn't be written (a full disk, a read-only folder) and is as it was.
+    private static bool SaveIndex(string source, Dictionary<string, LibMeta> idx)
     {
+        bool saved = true;
         try { AtomicFile.WriteAllText(IndexPath(source), Serialize(source, idx)); }
-        catch { }
+        catch { saved = false; }
         if (idx is LibIndex li) NoteUnread(source, li); // an entry this write dropped (DropEntry) leaves feature health
         _scoped?.Remove(source);
         Saved?.Invoke(source);
+        return saved;
     }
 
     // After every index write of this process (the source's name), under the index lock: a listener only notes it (a
@@ -418,14 +421,20 @@ public static class LibraryStore
     // Reentrant (Monitor), so a writer touching two indexes can nest them and save in the order it needs.
     // False = refused: the index couldn't be read (LoadForWrite), `mutate` never ran and nothing was written (the log and
     // feature health say why); a caller whose next step relies on the write (LibraryService.Trash) stops there.
-    public static bool UpdateIndex(string source, Func<Dictionary<string, LibMeta>, bool> mutate)
+    public static bool UpdateIndex(string source, Func<Dictionary<string, LibMeta>, bool> mutate) => UpdateIndex(source, mutate, out _);
+
+    // `written`: the change is in the file. False when the update was refused, `mutate` had nothing to save, or the write
+    // failed, for a caller that deletes the only other copy of what it wrote (LibraryService.RestoreAll).
+    // Guard: scripts/test-item-actions.sh § undo fails
+    public static bool UpdateIndex(string source, Func<Dictionary<string, LibMeta>, bool> mutate, out bool written)
     {
+        written = false;
         lock (_lock)
         {
             using var _ = FileLock.Hold(IndexPath(source)); // and every other liascape process (`liascape restore`'s WE sync)
             var idx = LoadForWrite(source);
             if (idx == null) return false;
-            if (mutate(idx)) SaveIndex(source, idx);
+            if (mutate(idx)) written = SaveIndex(source, idx);
             return true;
         }
     }

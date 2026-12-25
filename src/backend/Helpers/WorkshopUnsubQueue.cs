@@ -220,22 +220,6 @@ public static class WorkshopUnsubQueue
         }
     }
 
-    // An unsubscribe taken back whole (AppOps.RestoreUndo without a Withdraw first): out of both lists. True = Steam had
-    // ALREADY unsubscribed it (blocked, no longer pending). Undo itself goes through Withdraw.
-    public static bool Restore(string id)
-    {
-        lock (_gate)
-        {
-            var s = Load();
-            bool done = s.Blocked.Contains(id) && !s.Pending.Contains(id);
-            _holdUntil.Remove(id);
-            _quiet.Remove(id);
-            _active.Remove(id);
-            if (s.Pending.Remove(id) | s.Blocked.Remove(id)) Save(s);
-            return done;
-        }
-    }
-
     // Keeps a Steam folder that isn't a subscription out of auto-import (a one-off download's: WorkshopDownloader.AcquireOneOffAsync)
     // without queueing an unsubscribe; pruned like the rest once Steam removes the folder. True = it wasn't blocked before.
     public static bool Block(string id)

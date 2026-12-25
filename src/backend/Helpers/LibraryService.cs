@@ -1102,47 +1102,85 @@ public static class LibraryService
         }
     }
 
-    public static void RestoreBatch(string batchDir)
+    // Puts a trash batch's items back. `Back`: the ones in the library again, as (source, key). `Emptied`: the batch holds
+    // nothing any more; else what didn't come back is still in it whole, folder and saved entry, for another Undo.
+    public static (HashSet<(string Source, string Key)> Back, bool Emptied) RestoreBatch(string batchDir)
     {
         System.Threading.Interlocked.Increment(ref _movesStarted);
-        try { RestoreAll(batchDir); }
+        try { return RestoreAll(batchDir); }
         finally { System.Threading.Interlocked.Increment(ref _movesDone); }
     }
 
-    private static void RestoreAll(string batchDir)
+    // An item is back once its folder is in the library AND its entry is in the index file. Only then does its saved entry
+    // leave the trash (SceneFiles.Referenced relies on that order), with the old copy of a folder the library got again
+    // meanwhile. One that can't be read, moved or written to the index stays in the batch, its folder moved back there: the
+    // trash is the only copy of its files. Guard: scripts/test-item-actions.sh § undo fails
+    private static (HashSet<(string Source, string Key)> Back, bool Emptied) RestoreAll(string batchDir)
     {
-        if (!Directory.Exists(batchDir)) return;
-        foreach (var sourceDir in Directory.GetDirectories(batchDir))
+        var back = new HashSet<(string Source, string Key)>();
+        string[] sourceDirs;
+        try { sourceDirs = Directory.Exists(batchDir) ? Directory.GetDirectories(batchDir) : []; }
+        catch (Exception e) { Console.WriteLine($"library: undo: {batchDir} can't be read: {e.Message}"); return (back, false); }
+        foreach (var sourceDir in sourceDirs)
         {
             var source = Path.GetFileName(sourceDir);
-            var restored = new Dictionary<string, LibMeta>(); // replayed under the index lock below
-            var restoredRaw = new Dictionary<string, LibIndex.Entry>();
             var target = LibraryStore.SourceDir(source);
-            Directory.CreateDirectory(target);
-            foreach (var entryFile in SafeFiles(sourceDir, "*.meta.json"))
+            var ready = new List<(TrashedEntry Entry, string File, bool Moved)>();
+            try
             {
+                Directory.CreateDirectory(target);
+                foreach (var entryFile in Directory.GetFiles(sourceDir, "*.meta.json"))
+                    try
+                    {
+                        var e = JsonSerializer.Deserialize<TrashedEntry>(File.ReadAllText(entryFile));
+                        // a torn or edited entry must not name another folder than its own
+                        if (e == null || Path.GetFileName(entryFile) != e.Key + ".meta.json") throw new JsonException("its saved entry names no item");
+                        string from = Path.Combine(sourceDir, e.Key), to = Path.Combine(target, e.Key); // scene + video both restore the folder
+                        bool move = Directory.Exists(from) && !Directory.Exists(to);
+                        if (move) Directory.Move(from, to);
+                        ready.Add((e, entryFile, move));
+                    }
+                    catch (Exception e) { Console.WriteLine($"library: undo: {source}/{Path.GetFileName(entryFile)} stays in the trash: {e.Message}"); }
+            }
+            catch (Exception e) { Console.WriteLine($"library: undo: {source} can't be restored: {e.Message}"); }
+            var entries = ready.Where(r => r.Entry.Raw != null || r.Entry.Meta != null).ToList(); // replayed under the index lock
+            if (entries.Count > 0)
+            {
+                bool written = false;
                 try
                 {
-                    var e = JsonSerializer.Deserialize<TrashedEntry>(File.ReadAllText(entryFile));
-                    if (e == null) continue;
-                    var folderSrc = Path.Combine(sourceDir, e.Key);            // scene + video both restore the folder
-                    if (Directory.Exists(folderSrc) && !Directory.Exists(Path.Combine(target, e.Key)))
-                        Directory.Move(folderSrc, Path.Combine(target, e.Key));
-                    if (e.Raw != null) restoredRaw[e.Key] = new(e.Raw, e.RawField ?? "");
-                    else if (e.Meta != null) restored[e.Key] = e.Meta;
+                    LibraryStore.UpdateIndex(source, idx =>
+                    {
+                        foreach (var (e, _, _) in entries)
+                            if (e.Raw != null) LibraryStore.PutKeptEntry(idx, e.Key, new(e.Raw, e.RawField ?? ""));
+                            else idx[e.Key] = e.Meta!;
+                        return true;
+                    }, out written);
                 }
-                catch { }
-            }
-            if (restored.Count + restoredRaw.Count > 0)
-                LibraryStore.UpdateIndex(source, idx =>
+                catch (Exception e) { Console.WriteLine($"library: undo: {source}/index.json: {e.Message}"); }
+                if (!written)
                 {
-                    foreach (var (k, m) in restored) idx[k] = m;
-                    foreach (var (k, raw) in restoredRaw) LibraryStore.PutKeptEntry(idx, k, raw);
-                    return true;
-                });
+                    Console.WriteLine($"library: undo: {source}/index.json couldn't be written: {entries.Count} item(s) stay in the trash");
+                    foreach (var r in entries)
+                    {
+                        // one that can't go back either is in the library with its entry in the trash: the next Undo writes that
+                        if (r.Moved) try { Directory.Move(Path.Combine(target, r.Entry.Key), Path.Combine(sourceDir, r.Entry.Key)); } catch { }
+                        ready.Remove(r);
+                    }
+                }
+            }
+            foreach (var (e, file, _) in ready)
+            {
+                back.Add((source, e.Key));
+                var old = Path.Combine(sourceDir, e.Key);
+                if (Directory.Exists(old) || IsSymlink(old)) TryDeleteDir(old);
+                try { File.Delete(file); } catch { }
+            }
+            try { Directory.Delete(sourceDir); } catch { } // empty folders only
         }
-        // only once every entry is back in its index (SceneFiles.Referenced relies on that order)
-        try { Directory.Delete(batchDir, recursive: true); } catch { }
+        try { Directory.Delete(batchDir); } catch { }
+        // (a library that isn't there, its drive unmounted, says nothing about what the trash holds)
+        return (back, !Directory.Exists(batchDir) && Directory.Exists(LibraryStore.Root));
     }
 
     public static void PurgeBatch(string batchDir) { try { Directory.Delete(batchDir, recursive: true); } catch { } }
