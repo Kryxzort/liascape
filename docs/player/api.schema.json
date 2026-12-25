@@ -3,6 +3,13 @@
     "AddOutputArgs": {
       "description": "`headless.add_output`.",
       "properties": {
+        "description": {
+          "description": "The description it reports; default empty.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "height": {
           "format": "double",
           "type": "number"
@@ -12,6 +19,20 @@
           "format": "double",
           "type": [
             "number",
+            "null"
+          ]
+        },
+        "make": {
+          "description": "The make a monitor reports (`wl_output`); default empty.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "model": {
+          "description": "The model it reports; default empty.",
+          "type": [
+            "string",
             "null"
           ]
         },

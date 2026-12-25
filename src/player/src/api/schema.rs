@@ -560,6 +560,12 @@ pub struct AddOutputArgs {
     /// Its desktop position; default right of the others.
     pub x: Option<f64>,
     pub y: Option<f64>,
+    /// The make a monitor reports (`wl_output`); default empty.
+    pub make: Option<String>,
+    /// The model it reports; default empty.
+    pub model: Option<String>,
+    /// The description it reports; default empty.
+    pub description: Option<String>,
 }
 
 /// `headless.remove_output`.
