@@ -265,8 +265,8 @@ public static class PlayerHelper
         if (from == null) return;
         var path = verb == "random" ? RandomLibraryPath(from, settings, screenId) : NextLibraryPath(from, verb == "next", settings, screenId);
         if (path == null) return;
+        ApplyOnScreen(screenId, path, pause.Keep); // throws when it can't play: the saved session stays what the screen shows
         ScreensService.Update(f => { if (f.Screens.FirstOrDefault(s => s.Id == screenId) is { } s) s.Session = new LastSession { Paths = [path] }; });
-        ApplyOnScreen(screenId, path, pause.Keep);
     }
 
     // Live-apply a rotation change (interval — the minimum under advance-on-end — / advance-on-end) to the running
