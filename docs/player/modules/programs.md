@@ -106,11 +106,15 @@ on from where it last played.
 
 A renamed playlist keeps its points: `program.rekey {moves: [{seq, from, to}]}` → `{applied_seq, applied}`
 (`Programs::rekey`). Each move takes every program's point of `from` to `to` (a screen unplugged or back on All too),
-over whatever a playlist that is gone left there, and gives each program playing `from` the new key (`cfg.key` and `playing_key`) without the point a real key change puts;
-no order, position or clock moves. The backend sends its whole log of moves every time, so a move at or below
-`resume.json`'s `moved_seq` is passed over: applied again it would drop the points it moved. `moved_seq` is written
-with the points, so a crash before the write loses both and the repeat sets it right. Logged as `program.rekeyed`;
-by hand: `liascape ctl program.rekey '{"moves": [{"seq": 1, "from": "name:A", "to": "name:B"}]}'` (a `seq` above
+over whatever a playlist that is gone left there, and gives each program playing `from` the new key (`cfg.key` and
+`playing_key`) without the point a real key change puts; no order, position or clock moves. The backend sends its
+whole log of moves every time, and each half passes over those it had: the points up to `resume.json`'s `moved_seq`
+(applied again, a move would drop the points it moved), a program's key up to its own `key_seq` in `program.json`
+(a key set live counts as newer than every move known, so a new playlist saved under an old name keeps it). Each count
+is written with what it counts, so whichever of the two files a crash or a failed write left behind, the repeat brings
+that one up to date. A player restored from mismatched files and stopped before the backend's replay loses that resume
+point. Logged as `program.rekeyed`; by hand:
+`liascape ctl program.rekey '{"moves": [{"seq": 1, "from": "name:A", "to": "name:B"}]}'` (a `seq` above
 `moved_seq`; the backend's are ms since 1970, so a larger one would mute its next renames).
 
 The backend's side (`LiascapePlayerProgram.MovePoint`, `src/backend/Helpers/PlaylistMoves.cs`): a rename logs one move,

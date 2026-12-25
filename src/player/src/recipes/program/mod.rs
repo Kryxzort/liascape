@@ -472,6 +472,9 @@ struct Prog {
     /// The key whose playlist plays now (set by a play; its resume point is put when the
     /// key changes).
     playing_key: Option<String>,
+    /// The `seq` of the last rename (`program.rekey`) its key was checked against: an older move
+    /// is about a playlist that had this name before, never this one.
+    key_seq: u64,
     /// Where the next requested B starts (a resumed start), seconds.
     start_position: Option<f64>,
 }
@@ -567,6 +570,7 @@ impl Prog {
             parked: false,
             def_changed: false,
             playing_key: None,
+            key_seq: 0,
             start_position: None,
         };
         p.refresh_scenes();
@@ -1360,6 +1364,7 @@ impl Programs {
                 store::ProgramDef {
                     id: id.clone(),
                     props,
+                    key_seq: p.key_seq,
                     order: store::OrderSnap {
                         items: p.order.items().to_vec(),
                         idx: p.order.index(),
@@ -1428,6 +1433,7 @@ impl Programs {
         let Some(p) = self.progs.get_mut(id) else {
             return;
         };
+        p.key_seq = def.key_seq;
         let paths = p.cfg.paths();
         let saved_ok = store::same_items(&def.order.items, &paths);
         let items = if saved_ok {
@@ -1541,15 +1547,22 @@ impl Programs {
     /// plays the playlist: its `key` prop and the key its next point is put under. Only the name
     /// changes, so this is no key change as [`configure`](Self::configure) means it (another
     /// playlist: the old one's point put, a later `resume` a new start); order, position and
-    /// clocks aren't touched. Guard: `tests/program.rs::rekey_while_playing_disturbs_nothing`.
+    /// clocks aren't touched. The points and each program's key pass over the moves they had
+    /// before, each by its own count: `resume.json` and `program.json` are two writes, so a
+    /// restored player can have a rename in one and not in the other. Guards:
+    /// `tests/program.rs::rekey_while_playing_disturbs_nothing`,
+    /// `tests/supervise.rs::rekey_recovers_from_any_mix_of_the_state_files`.
     pub fn rekey(&mut self, moves: &[resume::KeyMove], g: &mut Graph) -> ProgramRekeyResult {
         let mut applied = 0;
         for m in moves {
-            let Some(point) = self.resume.rekey(m) else { continue };
-            applied += 1;
-            self.resume_dirty = true;
+            let point = self.resume.rekey(m);
+            self.resume_dirty |= point.is_some();
             let mut playing = Vec::new();
             for (id, p) in &mut self.progs {
+                if m.seq <= p.key_seq {
+                    continue;
+                }
+                p.key_seq = m.seq;
                 if p.cfg.key == m.from {
                     let _ = g.set(&PropPath(format!("{id}.key")), PropValue::Str(m.to.clone()));
                     p.cfg.key.clone_from(&m.to);
@@ -1560,16 +1573,25 @@ impl Programs {
                     p.playing_key = Some(m.to.clone());
                 }
             }
+            if point.is_none() && playing.is_empty() {
+                continue; // a repeat
+            }
+            applied += 1;
             log::event(
                 "program",
                 Level::Info,
                 "program.rekeyed",
                 None,
-                json!({ "seq": m.seq, "from": m.from, "to": m.to, "point": point,
+                json!({ "seq": m.seq, "from": m.from, "to": m.to, "point": point == Some(true),
                         "programs": playing }),
             );
         }
         ProgramRekeyResult { applied_seq: self.resume.moved_seq(), applied }
+    }
+
+    /// The last rename this player knows of: a key set now is the name after it.
+    fn last_move(&self) -> u64 {
+        self.progs.values().map(|p| p.key_seq).fold(self.resume.moved_seq(), u64::max)
     }
 
     /// `quit`: every keyed program's point (before the final write).
@@ -1812,9 +1834,13 @@ impl Programs {
         {
             self.put_point(id, g);
         }
+        let last_move = self.last_move();
         match self.progs.get_mut(id) {
             Some(p) => {
                 let old = std::mem::replace(&mut p.cfg, cfg);
+                if old.key != p.cfg.key {
+                    p.key_seq = last_move;
+                }
                 if old.interval_ms != p.cfg.interval_ms && !p.cfg.on_end {
                     p.remaining_ms = rule::retime_remaining(
                         old.interval_ms,
@@ -1909,7 +1935,8 @@ impl Programs {
                 p.set_observed(id, g);
             }
             None => {
-                let p = Prog::new(cfg);
+                let mut p = Prog::new(cfg);
+                p.key_seq = last_move;
                 p.set_observed(id, g);
                 self.progs.insert(id.to_string(), p);
                 log::event(
@@ -2356,6 +2383,7 @@ mod store_tests {
         store::ProgramDef {
             id: "prog:main".into(),
             props: Map::new(),
+            key_seq: 0,
             order: store::OrderSnap { items: v(order), idx, shuffle: false },
         }
     }
@@ -2395,6 +2423,47 @@ mod store_tests {
         assert_eq!(st.path.as_deref(), Some("b"));
         assert_eq!((st.history.clone(), st.history_index), (v(&["b"]), 0));
         assert_eq!(st.played_ms, 1200.0, "the clocks are kept");
+    }
+
+    /// A move (seq 7, A → B) repeated to a restored player: the program's key and the points each
+    /// follow it by their own file's count, and a new playlist A, whose key is from after the
+    /// move, stays A.
+    #[test]
+    fn rekey_counts_the_programs_key_and_the_points_apart() {
+        let set_key = |g: &mut Graph, ps: &mut Programs, key: &str| {
+            g.set(&PropPath("prog:main.key".into()), PropValue::Str(key.into())).unwrap();
+            ps.configure("prog:main", g);
+        };
+        let mv = [KeyMove { seq: 7, from: "name:A".into(), to: "name:B".into() }];
+        // program.json's key and its count, resume.json's count → the key after, whether it was news
+        for (key, key_seq, moved_seq, want, news) in [
+            ("name:A", 0, 0, "name:B", 1),
+            ("name:A", 0, 7, "name:B", 1),
+            ("name:B", 7, 0, "name:B", 1),
+            ("name:A", 7, 0, "name:A", 1),
+            ("name:A", 7, 7, "name:A", 0),
+        ] {
+            let what = format!("{key} at {key_seq}, the points at {moved_seq}");
+            let (mut g, mut ps, src) = setup();
+            ps.resume = serde_json::from_value(json!({"moved_seq": moved_seq})).unwrap();
+            set_key(&mut g, &mut ps, key);
+            let d = store::ProgramDef { key_seq, ..def(&["a", "b", "c", "d"], 1) };
+            ps.restore("prog:main", &d, Some(&snap(5)), 5, Some(src), &mut g);
+            let r = ps.rekey(&mv, &mut g);
+            assert_eq!((r.applied_seq, r.applied), (7, news), "{what}");
+            assert_eq!(ps.progs["prog:main"].cfg.key, want, "{what}");
+            let f = ps.program_file(&g);
+            assert_eq!(f.programs[0].props["key"], json!(want), "{what}");
+            assert_eq!(f.programs[0].key_seq, 7, "{what}");
+            assert_eq!(ps.rekey(&mv, &mut g).applied, 0, "a repeat: {what}");
+        }
+        // a new A loaded into a restored program before the repeat arrives
+        let (mut g, mut ps, src) = setup();
+        ps.resume = serde_json::from_value(json!({"moved_seq": 7})).unwrap();
+        ps.restore("prog:main", &def(&["a", "b", "c", "d"], 1), Some(&snap(5)), 5, Some(src), &mut g);
+        set_key(&mut g, &mut ps, "name:A");
+        ps.rekey(&mv, &mut g);
+        assert_eq!(ps.progs["prog:main"].cfg.key, "name:A");
     }
 
     #[test]

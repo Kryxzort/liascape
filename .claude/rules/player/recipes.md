@@ -95,8 +95,9 @@ scene specifics in [scenes.md](scenes.md); the backend's rotation contract in
   would overwrite each other's. Guards: `resume.rs::each_program_keeps_its_own_point_of_a_key`,
   `tests/program.rs::rekey_keeps_every_programs_own_point`.
 - `program.rekey` renames: it changes a playing program's key without `configure`'s key change (no point put, no new
-  start), and a repeated `seq` changes nothing. Guards: `tests/program.rs` `rekey_*`,
-  `tests/supervise.rs::rekey_survives_a_crash_before_and_after_its_write`.
+  start), and a repeated `seq` changes nothing. The points and each program's key count the moves apart (`moved_seq`,
+  `key_seq`): a crash can leave a rename in only one of their files. Guards: `tests/program.rs` `rekey_*`,
+  `tests/supervise.rs::rekey_survives_a_crash_after_its_write`, `::rekey_recovers_from_any_mix_of_the_state_files`.
 - Write `program.json` only when a definition changed (`def_dirty`), never on the 2 s snapshot refresh.
   A crash restart restores exactly; only `--session-start` applies `start_mode`.
   Guard: `tests/program.rs::resume_retimes_a_countdown_saved_under_other_settings`.

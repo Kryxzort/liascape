@@ -3640,9 +3640,10 @@ rk_from() {   # play $1 from item $2 (basename $3) and stop there: its point
   waitfor $WAIT eval '[ "$(basename "$(cur path)")" = "'"$3"'" ] && settled' || bad "precondition: $1 from $3 → $(cur path)"
   stop_now; waitfor $WAIT rk_at "name:$1" "$3" || bad "precondition: no point of $1 at $3: $(rk_keys)"
 }
-rk_play() {   # Play $1 → what it started with, as rk_cur
+rk_play() {   # Play $1 → what it started with, as rk_cur; "no new start …" when none came (never an earlier one's: the callers compare)
   local n; n=$(rk_ncur); rk_bar "$1"; post /playlist/play "{\"paths\":$RKP,\"settings\":{\"order\":0}}" >/dev/null
-  waitfor $WAIT rk_cur_more "$n"; waitfor $WAIT settled; rk_cur
+  waitfor $WAIT rk_cur_more "$n" && waitfor $WAIT settled || { echo "no new start, or never settled"; return 1; }
+  rk_cur
 }
 stop_now
 
@@ -3653,11 +3654,13 @@ rk_rename RkOne RkTwo
 waitfor $WAIT rk_at name:RkTwo e2.mp4 && [ "$(rk_point name:RkOne)" = none ] && ok "renamed while stopped: its point is under the new name only" || bad "RkOne → RkTwo: $(rk_keys)"
 got=$(rk_play RkTwo); [ "$got" = '["e2.mp4",true]' ] && ok "…and Play resumes there" || bad "Play RkTwo: $got (want e2.mp4, resumed)"
 
-n0=$(nsch); src=$(ctl state | jq -r '.graph["lay:VIRTUAL-1:main"].content'); t0=$(cur time_pos)
+# e2.mp4 (12 s) may loop meanwhile: it moved on by no more than the time that passed, counted across its end
+rk_moved_on() { python3 -c "import sys; d = (float('$2') - float('$1')) % 12; sys.exit(0 if 0 < d <= $3 / 1000 + 1 else 1)"; }   # $1 → $2 (s) in $3 ms
+n0=$(nsch); src=$(ctl state | jq -r '.graph["lay:VIRTUAL-1:main"].content'); w0=$(ms_now); t0=$(cur time_pos)
 rk_rename RkTwo RkThree
 waitfor $WAIT rk_key_is name:RkThree && ok "renamed while it plays: the rotation's key follows" || bad "key $(rk_key), want name:RkThree"
-sleep 1; t1=$(cur time_pos)
-[ "$(nsch)" = "$n0" ] && [ "$(ctl state | jq -r '.graph["lay:VIRTUAL-1:main"].content')" = "$src" ] && python3 -c "import sys; sys.exit(0 if float('$t1') > float('$t0') else 1)" \
+sleep 1; t1=$(cur time_pos); w1=$(ms_now)
+[ "$(nsch)" = "$n0" ] && [ "$(ctl state | jq -r '.graph["lay:VIRTUAL-1:main"].content')" = "$src" ] && rk_moved_on "$t0" "$t1" $((w1 - w0)) \
   && ok "…it plays on, no switch ($t0 → $t1 s)" || bad "a rename disturbed the rotation: $(( $(nsch) - n0 )) switches, $t0 → $t1 s"
 stop_now
 waitfor $WAIT rk_at name:RkThree e2.mp4 && [ "$(rk_point name:RkTwo)" = none ] && ok "…and its point is put under the new name only" || bad "after the stop: $(rk_keys)"
@@ -3720,11 +3723,12 @@ rs_from() {   # play $1 on $2 (a screen's id or "all"), the output $3, from item
   rs_bar "$1" "$2"; post /playlist/play-from "{\"paths\":$RKP,\"startIndex\":$4,\"settings\":{\"order\":0},\"screen\":\"$2\"}" >/dev/null
   waitfor $WAIT rs_shows "$3" "$5" || bad "precondition: $1 on $3 from $5 → $(rs_get "cur:$3.path")"
 }
-rs_play() {   # Play $1 on $2 → the item it started with, and whether it resumed
+rs_play() {   # Play $1 on $2 → the item it started with, and whether it resumed; no new start: as rk_play
   local n id=prog:$2; [ "$2" = all ] && id=prog:main
   n=$(rs_curs "$id" | jq length); rs_bar "$1" "$2"
   post /playlist/play "{\"paths\":$RKP,\"settings\":{\"order\":0},\"screen\":\"$2\"}" >/dev/null
-  waitfor $WAIT rs_more "$id" "$n"; waitfor $WAIT settled; rs_curs "$id" | jq -c '.[-1]'
+  waitfor $WAIT rs_more "$id" "$n" && waitfor $WAIT settled || { echo "no new start, or never settled"; return 1; }
+  rs_curs "$id" | jq -c '.[-1]'
 }
 ctl headless.add_output '{"name":"VIRTUAL-4","width":320,"height":180}' >/dev/null
 waitfor $WAIT eval '[ -n "$(rs_sid VIRTUAL-2)" ] && [ -n "$(rs_sid VIRTUAL-4)" ]' || bad "precondition: three screens"
@@ -3768,7 +3772,8 @@ waitfor $WAIT rs_at "name:RsTrio (2)" "e2.mp4 d.mp4 none" && rs_at name:RsTrio "
 
 # one unplugged, the other back on All (a Play on All), All on another playlist
 ctl headless.remove_output '{"name":"VIRTUAL-4"}' >/dev/null
-rk_play RsSolo >/dev/null; waitfor $WAIT rs_shows VIRTUAL-2 d.mp4 || bad "precondition: VIRTUAL-2 back on All → $(rs_get cur:VIRTUAL-2.path)"
+rk_play RsSolo >/dev/null || bad "precondition: RsSolo never started on All"
+waitfor $WAIT rs_shows VIRTUAL-2 d.mp4 || bad "precondition: VIRTUAL-2 back on All → $(rs_get cur:VIRTUAL-2.path)"
 rk_rename "RsTrio (2)" RsFour
 waitfor $WAIT rs_at name:RsFour "e2.mp4 d.mp4 none" && ok "renamed with one screen unplugged and the other back on All: both points follow" || bad "RsTrio (2) → RsFour: $(rs_all)"
 ctl headless.add_output '{"name":"VIRTUAL-4","width":320,"height":180}' >/dev/null

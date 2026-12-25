@@ -2012,23 +2012,40 @@ fn crash_restore_ignores_start_mode() {
     );
 }
 
-/// A playing playlist renamed (`program.rekey`) just before a crash: the reply went out, the state
-/// files weren't written yet, so the player comes back under the old name, and the backend's
-/// repeat of its log renames it again. Once written, a crash keeps the new name and a repeat
-/// changes nothing.
+/// A state file of `sup` as JSON (null: none, or not whole).
+fn state_file(sup: &Sup, name: &str) -> Value {
+    std::fs::read(state_dir(&sup.root).join(name))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or(Value::Null)
+}
+
+/// `resume.json`'s points: each one's key and the item it is at. Whole once the player quit.
+fn stored_points(sup: &Sup) -> Vec<(String, String)> {
+    let str = |v: &Value| v.as_str().unwrap_or_default().to_string();
+    let file = state_file(sup, "resume.json");
+    let points = file["points"].as_array().cloned().unwrap_or_default();
+    points.iter().map(|e| (str(&e[0]), str(&e[1]["path"]))).collect()
+}
+
+/// `quit`, and the player gone: its state files are final.
+fn quit(sup: &mut Sup, mut c: Client) {
+    c.ok("quit", json!({}));
+    drop(c);
+    let st = sup.wait_exit(Duration::from_secs(30)).expect("no exit after quit");
+    assert_eq!(st.code(), Some(0), "{st}: {}", sup.stderr());
+}
+
+/// A playing playlist renamed (`program.rekey`), then a crash once that is written: it plays on
+/// under the new name, and the backend's repeat of its log changes nothing. A crash before or
+/// between the writes: `rekey_recovers_from_any_mix_of_the_state_files`.
 #[test]
-fn rekey_survives_a_crash_before_and_after_its_write() {
+fn rekey_survives_a_crash_after_its_write() {
     let Some(mut sup) = Sup::start(&[]) else {
         return;
     };
     let items = [prog_clip("rkc_a", 10.0), prog_clip("rkc_b", 10.0)];
     let items: Vec<&str> = items.iter().map(String::as_str).collect();
-    let file = |sup: &Sup, name: &str| -> Value {
-        std::fs::read(state_dir(&sup.root).join(name))
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or(Value::Null)
-    };
     let moves = json!({"moves": [{"seq": 7, "from": "name:A", "to": "name:B"}]});
     let mut c = sup.client();
     create_program(
@@ -2039,17 +2056,11 @@ fn rekey_survives_a_crash_before_and_after_its_write() {
     c.ok("program.play", json!({"id": "prog:main", "index": 1}));
     sup.wait_snapshot(SNAPSHOT_WAIT, |sn| snap_program(sn, items[1], 500.0));
     assert_eq!(c.ok("program.rekey", moves.clone())["applied"], json!(1));
-    // at once: the write is due `snapshot::DEBOUNCE` (250 ms) after the reply
-    sup.crash(libc::SIGSEGV);
-    let mut c = sup.client();
-    assert_eq!(c.get("prog:main.key"), json!("name:A"), "written before the crash: proved nothing");
-    assert_eq!(c.ok("program.rekey", moves.clone())["applied"], json!(1), "news to this player");
-    assert_eq!(c.get("prog:main.key"), json!("name:B"));
     let t = Instant::now();
-    while file(&sup, "resume.json")["moved_seq"] != json!(7)
-        || file(&sup, "program.json")["programs"][0]["props"]["key"] != json!("name:B")
+    while state_file(&sup, "resume.json")["moved_seq"] != json!(7)
+        || state_file(&sup, "program.json")["programs"][0]["props"]["key"] != json!("name:B")
     {
-        assert!(t.elapsed() < SNAPSHOT_WAIT, "never written: {}", file(&sup, "resume.json"));
+        assert!(t.elapsed() < SNAPSHOT_WAIT, "never written: {}", state_file(&sup, "resume.json"));
         std::thread::sleep(Duration::from_millis(20));
     }
     sup.crash(libc::SIGSEGV);
@@ -2061,17 +2072,82 @@ fn rekey_survives_a_crash_before_and_after_its_write() {
     assert_eq!(c.get("prog:main.key"), json!("name:B"));
     assert_eq!(c.ok("program.rekey", moves)["applied"], json!(0), "a repeat");
     c.ok("stop", json!({}));
-    let t = Instant::now();
-    loop {
-        let keys: Vec<Value> = file(&sup, "resume.json")["points"]
-            .as_array()
-            .map(|p| p.iter().map(|e| e[0].clone()).collect())
-            .unwrap_or_default();
-        if keys == [json!("name:B")] {
-            break;
+    quit(&mut sup, c);
+    assert_eq!(stored_points(&sup), [("name:B".to_string(), items[1].to_string())]);
+}
+
+/// `program.json` and `resume.json` are two writes, so a crash (or one that failed) can leave a
+/// rename A → B in either, both or none. A player started on each such pair, the files made by
+/// hand: the backend's repeat of the move leaves the restored program and its next point under B,
+/// and a new playlist A that was loaded since stays A.
+#[test]
+fn rekey_recovers_from_any_mix_of_the_state_files() {
+    let Some(mut sup) = Sup::start(&[]) else {
+        return;
+    };
+    let items = [prog_clip("rkm_a", 10.0), prog_clip("rkm_b", 10.0)];
+    let items: Vec<&str> = items.iter().map(String::as_str).collect();
+    let mut c = sup.client();
+    create_program(
+        &mut c,
+        &items,
+        json!({"mode": "timer", "interval_ms": 60_000, "key": "name:A", "start_mode": "resume"}),
+    );
+    c.ok("program.play", json!({"id": "prog:main", "index": 1}));
+    wait_state(&mut c, Duration::from_secs(10), |st| st["programs"][0]["phase"] == "playing");
+    // a clean quit: every file whole, a point under A
+    quit(&mut sup, c);
+    let program = state_file(&sup, "program.json");
+    let resume = state_file(&sup, "resume.json");
+    let snapshot = state_file(&sup, "snapshot.json");
+    assert_eq!(program["programs"][0]["props"]["key"], json!("name:A"), "{program}");
+    assert_eq!(resume["points"][0][0], json!("name:A"), "{resume}");
+    // program.json's key and count, resume.json's → the key after the repeat
+    for (what, (key, key_seq), (point, moved_seq), want) in [
+        ("neither written", ("name:A", 0), ("name:A", 0), "name:B"),
+        ("only resume.json", ("name:A", 0), ("name:B", 7), "name:B"),
+        ("only program.json", ("name:B", 7), ("name:A", 0), "name:B"),
+        ("only program.json, a new A", ("name:A", 7), ("name:A", 0), "name:A"),
+        ("both, a new A", ("name:A", 7), ("name:B", 7), "name:A"),
+    ] {
+        let mut program = program.clone();
+        program["programs"][0]["props"]["key"] = json!(key);
+        program["programs"][0]["key_seq"] = json!(key_seq);
+        let mut resume = resume.clone();
+        resume["points"][0][0] = json!(point);
+        resume["moved_seq"] = json!(moved_seq);
+        let dir = state_dir(&sup.root);
+        for (name, v) in [
+            ("program.json", &program),
+            ("resume.json", &resume),
+            ("snapshot.json", &snapshot),
+        ] {
+            std::fs::write(dir.join(name), v.to_string()).unwrap();
         }
-        assert!(t.elapsed() < SNAPSHOT_WAIT, "the point's name: {keys:?}");
-        std::thread::sleep(Duration::from_millis(20));
+        let root = std::mem::take(&mut sup.root);
+        let serial = sup._serial.take();
+        sup.pid = 0;
+        sup = Sup::spawn_in(root, &["--restore"], &[], serial, true);
+        let mut c = sup.client();
+        let st = wait_state(&mut c, Duration::from_secs(10), |st| {
+            st["programs"][0]["phase"] == "playing"
+        });
+        assert_eq!(st["programs"][0]["path"], json!(items[1]), "{what}: restored");
+        assert_eq!(c.get("prog:main.key"), json!(key), "{what}: as its file says");
+        c.ok("program.rekey", json!({"moves": [{"seq": 7, "from": "name:A", "to": "name:B"}]}));
+        assert_eq!(c.get("prog:main.key"), json!(want), "{what}");
+        // on to the other item, so its next point is told from the one in the file
+        c.ok("program.next", json!({"id": "prog:main"}));
+        wait_state(&mut c, Duration::from_secs(10), |st| st["programs"][0]["path"] == items[0]);
+        c.ok("stop", json!({}));
+        quit(&mut sup, c);
+        let at = |key: &str, item: &str| (key.to_string(), item.to_string());
+        let points = if want == "name:B" {
+            vec![at("name:B", items[0])]
+        } else {
+            vec![at("name:B", items[1]), at("name:A", items[0])] // the renamed one's, the new A's
+        };
+        assert_eq!(stored_points(&sup), points, "{what}");
     }
 }
 

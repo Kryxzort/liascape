@@ -55,6 +55,11 @@ pub struct ProgramDef {
     /// Its settable props ([`SETTABLE`]), as `get` returns them.
     #[serde(default)]
     pub props: Map<String, Value>,
+    /// The last playlist rename its `key` knows of (`Prog::key_seq`): `resume.json` counts its own,
+    /// so whichever of the two files a crash or a failed write left behind, the backend's repeated
+    /// moves bring that one up to date and leave the other alone.
+    #[serde(default)]
+    pub key_seq: u64,
     pub order: OrderSnap,
 }
 
@@ -160,6 +165,7 @@ mod tests {
                     .as_object()
                     .unwrap()
                     .clone(),
+                key_seq: 7,
                 order: OrderSnap {
                     items: vec!["b".into(), "a".into()],
                     idx: 1,
