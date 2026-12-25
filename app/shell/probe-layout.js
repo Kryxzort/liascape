@@ -191,10 +191,16 @@ async function hover(el) { // a real pointer move (hit-tested), centre of the se
   if (!r) throw new Error(`no ${el.sel}[${el.i}]`);
   win.webContents.sendInputEvent({ type: "mouseMove", x: r.x, y: r.y });
 }
+// Turned, it waits for the page to follow: the app hears of it a frame later, and a list changed before that glides as with
+// motion on while :root.no-motion is still set, which the nightly judge takes for motion with motion off
+let reducedOn = false;
 async function reducedMotion(on) {
   const d = win.webContents.debugger;
   if (!d.isAttached()) d.attach("1.3");
   await d.sendCommand("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: on ? "reduce" : "" }] });
+  if (on === reducedOn) return;
+  reducedOn = on;
+  for (let i = 0; i < 20 && (await js(`document.documentElement.classList.contains("no-motion")`)) !== on; i++) await sleep(50);
 }
 
 // ---- perf cells: a library the size of a real one, a React commit counter, a trace per step ----
