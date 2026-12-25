@@ -501,6 +501,11 @@ export interface ServerHostNotRemovedAnswer {
   videoPath?: string;
   title?: string;
 }
+export interface ServerHostNotRestoredAnswer {
+  videoPath?: string;
+  title?: string;
+  nameTaken?: boolean;
+}
 export interface ServerHostOpenPageReq {
   workshopId?: string | null;
   watch?: string | null;
@@ -596,7 +601,7 @@ export interface ServerHostUndoAnswer {
   message?: string | null;
   kind?: string;
   paths?: string[];
-  failed?: ServerHostNotRemovedAnswer[];
+  failed?: ServerHostNotRestoredAnswer[];
   undo?: ServerHostUndoDepthAnswer;
 }
 export interface ServerHostUndoDepthAnswer {

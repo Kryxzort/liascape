@@ -683,7 +683,16 @@ public static class AppOps
                 fromScreens[sc.Id] = gone;
                 SavePlaylistState(new CustomPlaylist { VideoPaths = bar.VideoPaths.Where(p => !del.Contains(p)).ToList(), Settings = bar.Settings, Name = bar.Name }, sc.Id);
             }
-        if (undoable) lock (_undoLock) { _undo.Add(new UndoBatch(batchDir, done, removed, FromScreens: fromScreens)); _undoVersion++; }
+        if (undoable) lock (_undoLock)
+        {
+            _undo.Add(new UndoBatch(batchDir, done, removed, FromScreens: fromScreens)); _undoVersion++;
+            // a step that waited for a name one of these held comes before them: undone first, they would take it back, and the
+            // item the user asked for could never return. Guard: scripts/test-item-actions.sh § undo fails
+            var names = done.Select(i => LibraryStore.Locate(i.VideoPath)).ToHashSet();
+            var waited = _undo.Where(b => b.Tried && b.Items.Any(i => LibraryStore.Locate(i.VideoPath) is { } l && names.Contains(l))).ToList();
+            _undo.RemoveAll(waited.Contains);
+            _undo.AddRange(waited);
+        }
 
         // a trashed base scene's presets can't play now: off screen like a trashed item, skipped by the rotation, but
         // they stay in the library and the playlist (Undo, or the base downloaded again, makes them playable)
@@ -805,8 +814,9 @@ public static class AppOps
     }
 
     // Kind: "trash" (items back in the library) or "hide" (cards shown again). Count, Title and Paths: what came back; Failed:
-    // the items still in the trash, which another Undo tries again. Ok false: nothing came back.
-    public record UndoResult(bool Ok, int Count, string? Title, string? Message = null, string Kind = "trash", IReadOnlyList<string>? Paths = null, List<LibraryItem>? Failed = null);
+    // the items still in the trash, which another Undo tries again (`NameTaken`: another item has their name in the library, so
+    // it can only work once that one is gone). Ok false: nothing came back.
+    public record UndoResult(bool Ok, int Count, string? Title, string? Message = null, string Kind = "trash", IReadOnlyList<string>? Paths = null, List<(LibraryItem Item, bool NameTaken)>? Failed = null);
 
     // A Hide the user made: the keys it newly hides (as the write found the file: another process may have hidden one
     // meanwhile) go on the Undo stack as one step (none new: nothing to undo). → the new state
@@ -862,10 +872,10 @@ public static class AppOps
             }
             _undo.RemoveAt(_undo.Count - 1); _undoVersion++;
         }
-        var (back, left) = RestoreUndo(batch, w.Unsubscribed);
+        var (back, left, taken) = RestoreUndo(batch, w.Unsubscribed);
         if (back.Count == 0 && left.Count == 0)
             return new(false, 0, null, batch.Items.Count == 1 ? $"Can't restore {batch.Items[0].Title}: its files aren't in the trash any more" : "Can't restore them: their files aren't in the trash any more");
-        return new(back.Count > 0, back.Count, back.FirstOrDefault()?.Title, Paths: back.Select(i => i.VideoPath).ToList(), Failed: left);
+        return new(back.Count > 0, back.Count, back.FirstOrDefault()?.Title, Paths: back.Select(i => i.VideoPath).ToList(), Failed: left.Select(i => (i, taken.Contains(i))).ToList());
     }
 
     // What an Undo couldn't bring back stays a step of its own, so Undo tries it again. On top at first: the next press is the
@@ -895,12 +905,13 @@ public static class AppOps
     }
 
     // Puts a trash batch's items back: the ones that came back, and the ones still in the trash (LibraryService.RestoreBatch),
-    // which nothing below treats as back. `unsubscribed`: the ids Undo took back that Steam had unsubscribed already
-    // (WorkshopUnsubQueue.Withdraw)
-    private static (List<LibraryItem> Back, List<LibraryItem> Left) RestoreUndo(UndoBatch batch, IReadOnlyCollection<string> unsubscribed)
+    // which nothing below treats as back, `Taken` the ones of these whose name another item has. `unsubscribed`: the ids Undo
+    // took back that Steam had unsubscribed already (WorkshopUnsubQueue.Withdraw)
+    private static (List<LibraryItem> Back, List<LibraryItem> Left, List<LibraryItem> Taken) RestoreUndo(UndoBatch batch, IReadOnlyCollection<string> unsubscribed)
     {
-        var (keys, emptied) = LibraryService.RestoreBatch(batch.BatchDir);
-        var back = batch.Items.Where(i => LibraryStore.Locate(i.VideoPath) is { } l && keys.Contains((l.Source, l.Key))).ToList();
+        var (keys, takenKeys, emptied) = LibraryService.RestoreBatch(batch.BatchDir);
+        List<LibraryItem> Of(HashSet<(string, string)> k) => batch.Items.Where(i => LibraryStore.Locate(i.VideoPath) is { } l && k.Contains(l)).ToList();
+        var back = Of(keys);
         List<LibraryItem> left = emptied ? [] : batch.Items.Except(back).ToList();
         if (left.Count > 0) StepLeft(batch, left, back.Count > 0); // before the pages are told below: they read the Undo count then
         // back into the playlist and each screen's own bar where they were (live — a running rotation picks them up again)
@@ -940,7 +951,7 @@ public static class AppOps
                 }
                 catch (Exception e) { Console.WriteLine($"workshop: re-subscribing after undo failed: {e.Message}"); }
             });
-        return (back, left);
+        return (back, left, Of(takenKeys));
     }
 
     public static ServerHost.UndoDepthAnswer UndoDepth() { lock (_undoLock) return new(_undo.Count, _undoVersion); }

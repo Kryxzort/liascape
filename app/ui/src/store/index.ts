@@ -133,10 +133,17 @@ function notRemoved(failed: { title: string }[], subscribed = false): string {
 }
 
 // API: an Undo's `failed` = the items still in the trash (AppOps.StepLeft): the step stays, in the backend's memory, so it can
-// be tried again only until the app closes. Guard: probe-hidden undo:fails
-function notRestored(failed: { title: string }[]): string {
-  const one = failed.length === 1, them = one ? "it" : "them";
-  return `Couldn't restore ${one ? failed[0].title : wallpapers(failed.length)}: Liascape couldn't move ${them} back into your library, so ${one ? "it's" : "they're"} still in the trash. The disk may be full, or your library folder read-only. Undo tries again, until Liascape closes.`;
+// be tried again only until the app closes. `nameTaken`: another item has its name, and Undo brings it back once that one is
+// deleted (its step comes before that delete's own: AppOps.Trash). Guard: probe-hidden undo:fails, undo:taken
+function notRestored(failed: { title: string; nameTaken?: boolean }[]): string {
+  const words = (f: { title: string }[], taken: boolean) => {
+    const one = f.length === 1, what = one ? f[0].title : wallpapers(f.length), them = one ? "it" : "them", they = one ? "it's" : "they're";
+    return taken
+      ? `Couldn't restore ${what}: ${one ? "another wallpaper in your library has its name" : "other wallpapers in your library have their names"} now, so ${they} still in the trash. Delete ${one ? "that one" : "those"} and Undo brings ${them} back, until Liascape closes.`
+      : `Couldn't restore ${what}: Liascape couldn't move ${them} back into your library, so ${they} still in the trash. The disk may be full, or your library folder read-only. Undo tries again, until Liascape closes.`;
+  };
+  return [true, false].map((taken) => [failed.filter((f) => !!f.nameTaken === taken), taken] as const).filter(([f]) => f.length > 0)
+    .map(([f, taken]) => words(f, taken)).join("\n\n");
 }
 
 function keepSame(prev: LibraryItem[], next: LibraryItem[]): LibraryItem[] {

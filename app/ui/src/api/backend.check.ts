@@ -42,7 +42,7 @@ export type Checked = [
   Ok<Reads<UI.SceneFile, B.ScenePropertiesFileRow>>,
   Ok<Reads<Item<UI.SceneProp["options"]>, B.SceneComboOption>>,
   Ok<Reads<Answer<Api["undo"]>, B.ServerHostUndoAnswer>>,
-  Ok<Reads<Item<Answer<Api["undo"]>["failed"]>, B.ServerHostNotRemovedAnswer>>,
+  Ok<Reads<Item<Answer<Api["undo"]>["failed"]>, B.ServerHostNotRestoredAnswer>>,
   Ok<Reads<Answer<Api["undoDepth"]>, B.ServerHostUndoDepthAnswer>>,
   Ok<Reads<Answer<Api["trash"]>, B.ServerHostTrashAnswer>>,
   Ok<Reads<Item<Answer<Api["trash"]>["failed"]>, B.ServerHostNotRemovedAnswer>>,

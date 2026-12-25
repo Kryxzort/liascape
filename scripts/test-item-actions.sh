@@ -48,7 +48,9 @@
 #  undo fails: an Undo that can't put an item back (its library folder read-only, its saved entry torn, the index file not
 #         written) deletes nothing of it: files and saved entry stay in the batch, `failed` names it, it is in neither
 #         `paths`, the playlist nor a screen's own bar, what could come back is back where it was, and the step stays for
-#         another Undo, which works once the cause is gone. A step that keeps failing lets the older ones be undone. LibraryService.RestoreBatch, AppOps.Undo.
+#         another Undo, which works once the cause is gone. A step that keeps failing lets the older ones be undone. The same
+#         when another item (a copy, a linked folder, a dead link) took its name meanwhile: that one's files, link, entry and
+#         source stay as they are, `nameTaken` says so, and once it is deleted the next Undo brings the old one back. LibraryService.RestoreBatch, AppOps.Undo.
 # Runs in its own network namespace (`unshare -rnm` + `scripts/test-netns.sh`), a temp HOME + XDG dirs and a private backend whose player is an
 # `exit 1` stub (nothing plays).
 # Never touches ~/.config/liascape or the real library; everything it started is stopped on exit.
@@ -660,7 +662,7 @@ for k in mvraw mvnew; do umount "$IMP/$k"; done
 
 echo "== undo fails: an item that can't be put back stays in the trash, and another Undo brings it back"
 for k in una unb unc und; do mkdir -p "$IMP/$k"; cp "$IMP/v1/v1.mp4" "$IMP/$k/$k.mp4"; done
-jq '. + {una: {title: "una", volume: 61}, unb: {title: "unb", volume: 62}, unc: {title: "unc", volume: 63}, und: {title: "und", volume: 64}}' "$IMP/index.json" > "$T/unidx" && mv "$T/unidx" "$IMP/index.json"
+jq '. + {una: {title: "una", volume: 61}, unb: {title: "unb", volume: 62}, unc: {title: "unc", volume: 63}, und: {title: "und", volume: 64, sourceUrl: "import:/src/und.mp4"}}' "$IMP/index.json" > "$T/unidx" && mv "$T/unidx" "$IMP/index.json"
 for k in una unb unc und sc2; do MV[$k]=$(item $k); done
 check "the five are in the library" "$(for k in una unb unc und sc2; do jq -r .title <<< "${MV[$k]}"; done | tr '\n' ' ')" "una unb unc und sc2 "
 trash() { postc /library/trash "$(batch "$@")" > /dev/null; BATCH=$(jq -r .batch "$T/body"); }
@@ -696,11 +698,58 @@ check "…its files and saved entry are in the trash, not in the library without
   "$(kept unc) $([ -e "$IMP/unc" ] && echo there) $(cmp "$T/unidx" "$IMP/index.json" && echo same)" "kept  same"
 umount "$IMP/index.json"
 check "…and back with its details once it can" "$(undo) $(details unc) $([ -f "$IMP/unc/unc.mp4" ] && echo files)" '[true,1,[],["unc.mp4"]] 63 files'
-# the library got the folder again while its old copy was in the trash: the new files stay, with the old details
+# the library got the same item again (the same source) while its old copy was in the trash: the new files stay, with the old details
 trash und; mkdir "$IMP/und"; cp "$IMP/und/../v1/v1.mp4" "$IMP/und/und.mp4"; echo new > "$IMP/und/new.txt"
-jq '.und = {title: "und again", volume: 74}' "$IMP/index.json" > "$T/unidx" && mv "$T/unidx" "$IMP/index.json"
+jq '.und = {title: "und again", volume: 74, sourceUrl: "import:/src/und.mp4"}' "$IMP/index.json" > "$T/unidx" && mv "$T/unidx" "$IMP/index.json"
 check "Undo of one the library got again: the new folder stays, the old entry's details are back, the old copy is gone" \
   "$(undo) $(cat "$IMP/und/new.txt") $(details und) $([ -e "$BATCH" ] && echo left)" '[true,1,[],["und.mp4"]] new 64 '
+# …but not when what came back is a link to a file that is gone: the trash has the only files
+trash und; mkdir "$IMP/und"; ln -s "$T/nowhere/und.mp4" "$IMP/und/und.mp4"
+jq '.und = {title: "und", volume: 74, sourceUrl: "import:/src/und.mp4"}' "$IMP/index.json" > "$T/unidx" && mv "$T/unidx" "$IMP/index.json"
+check "the same item again as a dead link: the old copy stays in the trash" "$(undo) $(jq -c '.failed[0].nameTaken' "$T/body") $(kept und) $(details und)" '[false,0,["und"],[]] false kept 74'
+rm -r "$IMP/und"
+check "…and is back once the link is gone" "$(undo) $(details und) $([ -f "$IMP/und/und.mp4" ] && echo files)$([ -e "$BATCH" ] && echo left)" '[true,1,[],["und.mp4"]] 64 files'
+trash und; mv "$BATCH/imported/und" "$IMP/und"   # as an Undo leaves it that could write no index, nor move the folder back
+check "its own folder already in the library, its entry still in the trash: Undo writes the entry" "$(undo) $(details und) $([ -e "$BATCH" ] && echo left)" '[true,1,[],["und.mp4"]] 64 '
+# another item took the name meanwhile: neither loses a file or its details, whichever comes back
+UN=$T/un; mkdir -p "$UN/old" "$UN/copy" "$UN/link"
+cp "$IMP/v1/v1.mp4" "$UN/old/wall.mp4"; for d in copy link; do { cat "$IMP/v1/v1.mp4"; echo "$d"; } > "$UN/$d/wall.mp4"; done
+printf '{"type":"video","file":"wall.mp4","title":"wall"}' > "$UN/link/project.json"
+sum() { [ -d "$1/" ] && (cd "$1/" && find -L . -type f -print0 | sort -z | xargs -0 sha1sum | sha1sum | cut -c1-12) || echo NONE; }
+entry() { jq -c '.wall | [.title, .volume, .sourceUrl]' "$IMP/index.json"; }
+setvol() { postc /library/volume "$(jq -nc --arg p "$(vp "$1")" --argjson v "$2" '{path: $p, intValue: $v}')" > /dev/null; }
+for how in copy link; do
+  D1=$(depth)
+  postc /library/import "$(jq -nc --arg p "$UN/old/wall.mp4" '{path: $p, title: "wall"}')" > /dev/null; MV[wold]=$(cat "$T/body"); setvol wold 71
+  postc /playlist/state "$(jq -nc --arg a "$(vp una)" --arg b "$(vp wold)" --arg c "$(vp unb)" '{videoPaths: [$a, $b, $c]}')" > /dev/null
+  OLDSUM=$(sum "$IMP/wall"); OLDENTRY=$(entry)
+  trash wold; OLDBATCH=$BATCH
+  if [ $how = copy ]; then postc /library/import "$(jq -nc --arg p "$UN/copy/wall.mp4" '{path: $p, title: "wall"}')" > /dev/null
+  else postc /library/import-found "$(jq -nc --arg p "$UN/link" '{paths: [$p], copy: false}')" > /dev/null; fi
+  for _ in $(seq 1 100); do jq -e '.wall.sourceUrl' "$IMP/index.json" > /dev/null && [ "$(item wall)" != null ] && break; sleep 0.1; done
+  MV[wnew]=$(item wall); setvol wnew 44; NEWSUM=$(sum "$IMP/wall"); NEWENTRY=$(entry); TO=$(readlink "$IMP/wall"); SRCSUM=$(sum "$UN/$how")
+  check "$how: another wallpaper has the name of the deleted one" "$(jq -r '.videoPath | split("/")[-2]' <<< "${MV[wnew]}") $NEWENTRY $TO" \
+    "wall [\"wall\",44,\"import:$UN/$([ $how = copy ] && echo copy/wall.mp4 || echo link)\"] $([ $how = link ] && echo "$UN/link")"
+  same() { [ "$(sum "$IMP/wall")" = "$NEWSUM" ] && [ "$(entry)" = "$NEWENTRY" ] && [ "$(readlink "$IMP/wall")" = "$TO" ] && [ "$(sum "$UN/$how")" = "$SRCSUM" ] && echo same; }
+  check "$how: Undo → the deleted one in failed, its name taken" "$(undo) $(jq -c '.failed[0].nameTaken' "$T/body")" '[false,0,["wall"],[]] true'
+  check "$how: …it is in the trash whole, a step for another Undo, on no playlist" \
+    "$(sum "$OLDBATCH/imported/wall") $([ -f "$OLDBATCH/imported/wall.meta.json" ] && echo entry) $(depth) $(inbar)" "$OLDSUM entry $((D1 + 1)) una unb "
+  check "$how: …and the new one's files, entry and source are as they were" "$(same)" same
+  if [ $how = link ]; then
+    mv "$UN/link" "$UN/away"
+    check "link: its folder gone, the dead link still holds the name" "$(undo) $(jq -c '.failed[0].nameTaken' "$T/body") $(readlink "$IMP/wall") $(entry) $(sum "$OLDBATCH/imported/wall")" \
+      "[false,0,[\"wall\"],[]] true $TO $NEWENTRY $OLDSUM"
+    mv "$UN/away" "$UN/link"
+  fi
+  trash wnew; NEWBATCH=$BATCH
+  check "$how: the new one deleted, the next Undo brings the old one back before it" "$(undo) $(sum "$IMP/wall") $(entry) $(inbar)" "[true,1,[],[\"wall.mp4\"]] $OLDSUM $OLDENTRY una wall unb "
+  check "$how: …the new one waits in the trash whole, now that the old one has the name" \
+    "$(undo) $(sum "$NEWBATCH/imported/wall") $([ -f "$NEWBATCH/imported/wall.meta.json" ] && echo entry) $(sum "$IMP/wall") $(entry)" "[false,0,[\"wall\"],[]] $NEWSUM entry $OLDSUM $OLDENTRY"
+  postc /library/delete "${MV[wold]}" > /dev/null
+  check "$how: …and comes back once that is gone" "$(undo) $(same) $(depth)" "[true,1,[],[\"wall.mp4\"]] same $D1"
+  postc /library/delete "${MV[wnew]}" > /dev/null
+  check "$how: its source is untouched by all of it" "$(sum "$UN/$how")" "$SRCSUM"
+done
 # a step that can't work now, over an older one: it's tried again first, then lets the older one be undone
 trash una; OLDER=$(depth); trash unb
 cp "$BATCH/imported/unb.meta.json" "$T/unb.meta"; printf '{"Source":"imp' > "$BATCH/imported/unb.meta.json"

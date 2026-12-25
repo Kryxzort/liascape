@@ -48,6 +48,8 @@
 //                    error modal says k1 is still in the trash, whole on screen; no "Restored", no card, k1 not on the
 //                    playlist bar, Undo still there. Dismissed, a second try says it alone; writable again, Undo brings k1
 //                    back in its place, with no modal. Shot hidden-undo-fails.png
+//   undo:taken       another item in the library under k1's name when k1's delete is undone: the error modal says so, whole on
+//                    screen; that one gone, Undo brings k1 back. Shot hidden-undo-taken.png
 //   hide:undoHeld    /library/undo-depth never answers: Hide still brings up Undo, and Undo brings the card back and goes
 //   hide:lib         the sidebar's Hide on a Library card: the card leaves (fading, per frame), the sidebar closes, the status
 //                    says "Hidden: k1. Undo brings it back.", the stack's /hidden holds its path, a reload keeps it hidden; the
@@ -704,6 +706,38 @@ app.whenReady().then(async () => {
         fs.chmodSync(dir, mode);
         await undoAll();
         await http("POST", "/playlist/state", was ?? { videoPaths: [] });
+      }
+    });
+
+    await cell("undo:taken", async () => {
+      const v = [], lib = (await http("GET", "/library")).json, pathOf = (t) => lib.find((x) => x.title === t)?.videoPath;
+      const dir = path.dirname(pathOf("k1"));
+      let held = false;
+      const want = "Couldn't restore k1: another wallpaper in your library has its name now, so it's still in the trash. Delete that one and Undo brings it back, until Liascape closes.";
+      try {
+        await load(); await tab("Library");
+        await js(`window.__realTrash = true; true`);
+        await delCard("k1");
+        if (!(await waitFor(async () => (await undoBtn()) && !(await titles()).includes("k1") && !fs.existsSync(dir), 8000))) return ["k1's delete never showed — proved nothing"];
+        fs.mkdirSync(dir); held = true; fs.copyFileSync(pathOf("k2"), path.join(dir, path.basename(pathOf("k1"))));
+        let u = await waitFor(undoBtn, 4000);
+        if (!u) return ["no Undo in the top bar"];
+        await clickAt(u.x, u.y);
+        const no = await unreadable(want);
+        if (no) v.push(no);
+        if (await modalText() !== want) v.push(`the modal says ${J(await modalText())}, want that sentence alone`);
+        await shot("undo-taken");
+        if (/Restored/.test(await status())) v.push(`the status bar says "${await status()}"`);
+        if (await modalText() !== null && !(await dismissModal())) v.push("the modal didn't close");
+        fs.rmSync(dir, { recursive: true }); held = false;
+        u = await waitFor(undoBtn, 4000);
+        if (!u) return [...v, "no Undo once the name is free"];
+        await clickAt(u.x, u.y);
+        if (!(await waitFor(async () => (await status()) === "Restored: k1" && (await titles()).includes("k1"), 8000))) v.push(`the name free again: status "${await status()}", cards ${J(await titles())}`);
+        return v;
+      } finally {
+        if (held) fs.rmSync(dir, { recursive: true, force: true });
+        await undoAll();
       }
     });
 

@@ -127,6 +127,12 @@ whole sort client-side.
 
 ## Library
 
+### Leave a deleted wallpaper in the trash when another took its name — 2026-12-25
+Undo doesn't bring it back as "wall (1)". Its saved playlists, hidden mark, recent list, sessions (each screen's too), playlist
+bars, clips and the player's resume points name it by its path, and the new wallpaper has that same path: which of the two an entry
+means can't be told, and the files are written by several processes, not in one step. A key of its own per item, apart from the
+title, would lift this. `LibraryService.SameItem`, `scripts/test-item-actions.sh` § undo fails.
+
 ### Keep a still's own bytes, under a name apart from its thumbnail — 2026-12-19
 A picture that becomes a wallpaper (an import, a link, a Browse download) lands as it came, `<key>.still.<ext>`
 (`LibraryService.StillName`), never re-encoded to a `<key>.png`: a 4K JPEG turned into a PNG costs several times its size

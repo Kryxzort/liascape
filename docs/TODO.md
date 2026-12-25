@@ -496,6 +496,10 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       Recommended: at the backend's start, delete only batches older than a set number of days (say 30), so neither a crash
       nor a failed Undo costs files at once. Also needed: a place in the app that shows what is in the trash and restores
       it after a restart. Purge nothing before the owner has answered: the first purge deletes everything ever deleted.
+      An item whose name another wallpaper took meanwhile can only come back once that one is gone, and not after a
+      restart. Bringing it back under a free name ("wall (1)") needs every place that names a wallpaper by its path to
+      tell the two apart first (saved playlists, hidden, recent, the sessions and bars of each screen, the player's
+      resume points: `docs/decisions.md` § Library).
 - [ ] Unsubscribe and "Delete and unsubscribe" leave the page's playlist bar as it was (`deleteFromSource`,
       `unsubscribeWorkshop` never read it again, and the backend announces no `playlist-changed` for a trash): the bar keeps an
       empty tile for an item the backend took off the playlist, and the bar's next save puts its path back.

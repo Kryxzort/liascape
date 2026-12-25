@@ -1102,9 +1102,10 @@ public static class LibraryService
         }
     }
 
-    // Puts a trash batch's items back. `Back`: the ones in the library again, as (source, key). `Emptied`: the batch holds
-    // nothing any more; else what didn't come back is still in it whole, folder and saved entry, for another Undo.
-    public static (HashSet<(string Source, string Key)> Back, bool Emptied) RestoreBatch(string batchDir)
+    // Puts a trash batch's items back. `Back`: the ones in the library again, as (source, key). `Taken`: the ones that can't
+    // come back while another item holds their name. `Emptied`: the batch holds nothing any more; else what didn't come back is
+    // still in it whole, folder and saved entry, for another Undo.
+    public static (HashSet<(string Source, string Key)> Back, HashSet<(string Source, string Key)> Taken, bool Emptied) RestoreBatch(string batchDir)
     {
         System.Threading.Interlocked.Increment(ref _movesStarted);
         try { return RestoreAll(batchDir); }
@@ -1112,20 +1113,23 @@ public static class LibraryService
     }
 
     // An item is back once its folder is in the library AND its entry is in the index file. Only then does its saved entry
-    // leave the trash (SceneFiles.Referenced relies on that order), with the old copy of a folder the library got again
+    // leave the trash (SceneFiles.Referenced relies on that order), with the old copy of an item the library got again
     // meanwhile. One that can't be read, moved or written to the index stays in the batch, its folder moved back there: the
-    // trash is the only copy of its files. Guard: scripts/test-item-actions.sh § undo fails
-    private static (HashSet<(string Source, string Key)> Back, bool Emptied) RestoreAll(string batchDir)
+    // trash is the only copy of its files. So does one whose name another item took meanwhile (SameItem), and that item's folder
+    // or link and its entry stay as they are; under another name the old one would lose everything that names it by its path
+    // (docs/decisions.md). Guard: scripts/test-item-actions.sh § undo fails
+    private static (HashSet<(string Source, string Key)> Back, HashSet<(string Source, string Key)> Taken, bool Emptied) RestoreAll(string batchDir)
     {
         var back = new HashSet<(string Source, string Key)>();
+        var taken = new HashSet<(string Source, string Key)>();
         string[] sourceDirs;
         try { sourceDirs = Directory.Exists(batchDir) ? Directory.GetDirectories(batchDir) : []; }
-        catch (Exception e) { Console.WriteLine($"library: undo: {batchDir} can't be read: {e.Message}"); return (back, false); }
+        catch (Exception e) { Console.WriteLine($"library: undo: {batchDir} can't be read: {e.Message}"); return (back, taken, false); }
         foreach (var sourceDir in sourceDirs)
         {
             var source = Path.GetFileName(sourceDir);
             var target = LibraryStore.SourceDir(source);
-            var ready = new List<(TrashedEntry Entry, string File, bool Moved)>();
+            var ready = new List<(TrashedEntry Entry, string File, bool Moved, bool Held)>();
             try
             {
                 Directory.CreateDirectory(target);
@@ -1136,40 +1140,56 @@ public static class LibraryService
                         // a torn or edited entry must not name another folder than its own
                         if (e == null || Path.GetFileName(entryFile) != e.Key + ".meta.json") throw new JsonException("its saved entry names no item");
                         string from = Path.Combine(sourceDir, e.Key), to = Path.Combine(target, e.Key); // scene + video both restore the folder
-                        bool move = Directory.Exists(from) && !Directory.Exists(to);
+                        bool held = Directory.Exists(to) || File.Exists(to) || IsSymlink(to); // a link whose target is gone holds the name too
+                        bool move = !held && Directory.Exists(from);
                         if (move) Directory.Move(from, to);
-                        ready.Add((e, entryFile, move));
+                        ready.Add((e, entryFile, move, held));
                     }
                     catch (Exception e) { Console.WriteLine($"library: undo: {source}/{Path.GetFileName(entryFile)} stays in the trash: {e.Message}"); }
             }
             catch (Exception e) { Console.WriteLine($"library: undo: {source} can't be restored: {e.Message}"); }
-            var entries = ready.Where(r => r.Entry.Raw != null || r.Entry.Meta != null).ToList(); // replayed under the index lock
+            // replayed under the index lock, where the entry of what holds a name can't change between its check and the write
+            var entries = ready.Where(r => r.Held || r.Entry.Raw != null || r.Entry.Meta != null).ToList();
             if (entries.Count > 0)
             {
-                bool written = false;
+                bool written = false, compared = false;
+                var stay = new HashSet<string>(StringComparer.Ordinal); // the keys that wait in the trash
                 try
                 {
                     LibraryStore.UpdateIndex(source, idx =>
                     {
-                        foreach (var (e, _, _) in entries)
+                        bool changed = false;
+                        foreach (var (e, _, _, held) in entries)
+                        {
+                            string old = Path.Combine(sourceDir, e.Key);
+                            // its own folder, which an Undo moved here before its entry could be written (below): only the entry is missing
+                            bool own = !Directory.Exists(old) && !IsSymlink(old) && !idx.ContainsKey(e.Key) && LibraryStore.KeptEntry(idx, e.Key) == null;
+                            if (held && !own && !SameItem(source, e, idx)) { taken.Add((source, e.Key)); stay.Add(e.Key); continue; }
+                            // the same item, but nothing behind it: the trash still has the only files
+                            if (held && Directory.Exists(old) && !HasFiles(Path.Combine(target, e.Key))) { stay.Add(e.Key); continue; }
                             if (e.Raw != null) LibraryStore.PutKeptEntry(idx, e.Key, new(e.Raw, e.RawField ?? ""));
-                            else idx[e.Key] = e.Meta!;
-                        return true;
+                            else if (e.Meta != null) idx[e.Key] = e.Meta;
+                            else continue;
+                            changed = true;
+                        }
+                        compared = true;
+                        return changed;
                     }, out written);
                 }
                 catch (Exception e) { Console.WriteLine($"library: undo: {source}/index.json: {e.Message}"); }
-                if (!written)
+                foreach (var r in entries)
                 {
-                    Console.WriteLine($"library: undo: {source}/index.json couldn't be written: {entries.Count} item(s) stay in the trash");
-                    foreach (var r in entries)
-                    {
-                        // one that can't go back either is in the library with its entry in the trash: the next Undo writes that
-                        if (r.Moved) try { Directory.Move(Path.Combine(target, r.Entry.Key), Path.Combine(sourceDir, r.Entry.Key)); } catch { }
-                        ready.Remove(r);
-                    }
+                    var key = r.Entry.Key;
+                    bool waits = stay.Contains(key);
+                    if (!waits && (r.Entry.Raw != null || r.Entry.Meta != null ? written : compared)) continue;
+                    Console.WriteLine($"library: undo: {source}/{key} stays in the trash: " + (!waits ? "its entry couldn't be written to the index"
+                        : taken.Contains((source, key)) ? "another item has its name now" : "the library's own has no files behind it"));
+                    // one that can't go back either is in the library with its entry in the trash: the next Undo writes that
+                    if (r.Moved) try { Directory.Move(Path.Combine(target, key), Path.Combine(sourceDir, key)); } catch { }
+                    ready.Remove(r);
                 }
             }
-            foreach (var (e, file, _) in ready)
+            foreach (var (e, file, _, _) in ready)
             {
                 back.Add((source, e.Key));
                 var old = Path.Combine(sourceDir, e.Key);
@@ -1180,7 +1200,45 @@ public static class LibraryService
         }
         try { Directory.Delete(batchDir); } catch { }
         // (a library that isn't there, its drive unmounted, says nothing about what the trash holds)
-        return (back, !Directory.Exists(batchDir) && Directory.Exists(LibraryStore.Root));
+        return (back, taken, !Directory.Exists(batchDir) && Directory.Exists(LibraryStore.Root));
+    }
+
+    // Whether what holds a trashed item's name in the library is that same item, come back meanwhile. local/ and workshop/ name
+    // their items by Workshop id, so there the same name is the same item. Every other source names them by title, and an import
+    // or a download takes a name the trash freed: only the same source (its path or address) is the same item. One with no entry,
+    // or entries that name no source, can't be told: taken for another, since the trashed files are deleted when it is the same.
+    private static bool SameItem(string source, TrashedEntry e, Dictionary<string, LibMeta> idx)
+    {
+        if (source is LibraryStore.Local or LibraryStore.Workshop) return true;
+        var kept = LibraryStore.KeptEntry(idx, e.Key);
+        var live = kept != null ? SourceIn(kept.Raw) : SourceOf(idx.GetValueOrDefault(e.Key));
+        return live != null && live == (e.Raw != null ? SourceIn(e.Raw) : SourceOf(e.Meta));
+    }
+
+    private static string? SourceOf(LibMeta? m) => m?.SourceUrl ?? m?.WorkshopId;
+
+    // the same of an entry this build can't read (LibIndex.Unread)
+    private static string? SourceIn(string raw)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(raw);
+            string? Text(string field) => doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty(field, out var v)
+                && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+            return Text("sourceUrl") ?? Text("workshopId");
+        }
+        catch (JsonException) { return null; }
+    }
+
+    // false for a link whose target is gone, and for a folder whose file is one (a linked import's)
+    private static bool HasFiles(string dir)
+    {
+        try
+        {
+            var files = Directory.GetFiles(dir);
+            return files.Length > 0 && files.All(f => new FileInfo(f).ResolveLinkTarget(returnFinalTarget: true) is not { Exists: false });
+        }
+        catch { return false; }
     }
 
     public static void PurgeBatch(string batchDir) { try { Directory.Delete(batchDir, recursive: true); } catch { } }
