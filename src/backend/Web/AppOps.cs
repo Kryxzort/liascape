@@ -647,7 +647,8 @@ public static class AppOps
     // `undoable` false: a removal the user didn't make (a watched folder's link whose file is gone, Web/FolderWatch.cs): the
     // items are deleted (LibraryService.Delete: a link is unlinked, its target never touched) with no Undo to offer.
     // `failed` (when given) collects the items that couldn't be removed: an item's saved entry in the trash couldn't be written
-    // (LibraryService.Trash), so it stays in the library with its files and the route's answer names it.
+    // or its folder couldn't be moved there (LibraryService.Trash), so it stays in the library with its files and the route's
+    // answer names it.
     public static string Trash(List<LibraryItem> items, bool undoable = true, List<LibraryItem>? failed = null)
     {
         if (items.Count == 0) return "";

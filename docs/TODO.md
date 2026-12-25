@@ -496,10 +496,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
 - [ ] A delete whose request itself fails (the backend away, a 500) says nothing and leaves its items off the page's playlist
       bar though they are still in the library (`trashItems` throws before it puts them back); an unsubscribe from the
       library that fails so says nothing either (`deleteFromSource`).
-- [ ] A wallpaper whose folder can't be moved to the trash (a read-only folder; `LibraryService.TrashOne` ignores a failed
-      `Directory.Move`) is answered as deleted, and unsubscribed on a Delete from source, while its files stay in the
-      library and its card comes back without its details: name it in `failed` with its index entry kept, as an item whose
-      saved entry can't be written is.
 - [ ] `GET /library` didn't answer the page for over 1.2 s once, right after a delete in a UI matrix run whose library
       was in RAM (the playlist read sent beside it took 6 ms), and nothing logged why. Have the backend log a slow
       `/library` with the step it spent its time in (the indexes, the item folders, the subscription state), so the next one

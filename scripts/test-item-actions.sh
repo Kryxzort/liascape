@@ -42,7 +42,9 @@
 #  trash fails: POST /library/trash of two items where one's saved entry in the trash can't be written (its name is 250
 #         bytes, so `<key>.meta.json` is over the file-name limit): the other is trashed, the failed one stays in /library and
 #         its index entry with its fields and files, nothing of it in the batch, the answer names it in `failed`; Undo
-#         restores the first alone. The trash's and the Undo's answers carry the Undo stack (`undo`: depth, version). LibraryService.Trash, AppOps.Trash.
+#         restores the first alone. So does one whose folder can't be moved (a mount point: root's renames pass a read-only
+#         folder's mode): its index entry unwritten (a readable one, one kept as it is, none at all), its volume set meanwhile
+#         untouched by the Undo, on the playlist still; a local/ link that can't move; a folder already gone is no failure. The trash's and the Undo's answers carry the Undo stack (`undo`: depth, version). LibraryService.Trash, AppOps.Trash.
 # Runs in its own network namespace (`unshare -rnm` + `scripts/test-netns.sh`), a temp HOME + XDG dirs and a private backend whose player is an
 # `exit 1` stub (nothing plays).
 # Never touches ~/.config/liascape or the real library; everything it started is stopped on exit.
@@ -589,6 +591,63 @@ check "Undo restores the one trashed, and nothing else changes" \
   "$(postc /library/undo '{}') $(jq -c '[.ok, .count]' "$T/body") $(item trok | jq -c .volumeOverride) $(item trlong | jq -c .volumeOverride)" "200 [true,1] 31 32"
 check "…its answer names the item it brought back" "$(jq -c '[.paths[] | endswith("/trok.mp4")]' "$T/body")" "[true]"
 check "…its answer carries the stack too: no step left, a newer version" "$(jq -c --argjson v "$UV" '[.undo.depth, .undo.version > $v]' "$T/body")" "[0,true]"
+
+echo "== trash fails: an item whose folder can't be moved to the trash stays in the library"
+stick() { mount --bind "$1" "$1" || bad "can't make $1 a mount point: the folder moves, so nothing below is proved"; }
+IMP=$LIB/imported
+for k in mvok mvno mvraw mvnew mvgone; do mkdir -p "$IMP/$k"; cp "$IMP/v1/v1.mp4" "$IMP/$k/$k.mp4"; done
+MVRAW='{"title":"mvraw",  "addedAt":"2026-01-01T00:00:00Z","futureField":[1, 2]}'   # an entry this build keeps as it is
+python3 -I -c '
+import sys
+p, raw = sys.argv[1], sys.argv[2]
+s = open(p).read(); i = s.index("{")
+new = "".join("\n  \"%s\": {\"title\": \"%s\", \"volume\": %d, \"workshopId\": null, \"crashed\": true}," % (k, k, v) for k, v in (("mvok", 51), ("mvno", 52), ("mvgone", 53)))
+open(p + ".t", "w").write(s[:i + 1] + "\n  \"mvraw\": " + raw + "," + new + s[i + 1:])' "$IMP/index.json" "$MVRAW" && mv "$IMP/index.json.t" "$IMP/index.json"
+for k in mvno mvraw mvnew; do stick "$IMP/$k"; done
+declare -A MV; for k in mvok mvno mvraw mvnew mvgone; do MV[$k]=$(item $k); done
+check "all five are in the library, mvnew with no index entry" \
+  "$(for k in mvok mvno mvraw mvnew mvgone; do jq -r .title <<< "${MV[$k]}"; done | tr '\n' ' ')$(jq -c 'has("mvnew")' "$IMP/index.json")" "mvok mvno mvraw mvnew mvgone false"
+batch() { local a=(); for k; do a+=("${MV[$k]}"); done; printf '%s\n' "${a[@]}" | jq -sc '{items: .}'; }
+answer() { jq -c '[.failed[].title]' "$T/body"; }
+DEPTH=$(api "$U/library/undo-depth" | jq .depth)
+cp "$IMP/index.json" "$T/mvidx"
+check "a trash of only stuck ones → 200, all in failed, no Undo step" \
+  "$(postc /library/trash "$(batch mvno mvraw mvnew)") $(answer) $(jq .undo.depth "$T/body")" "200 [\"mvno\",\"mvraw\",\"mvnew\"] $DEPTH"
+check "…their index byte for byte as it was (a kept entry's bytes, none for the one that had none)" \
+  "$(cmp "$T/mvidx" "$IMP/index.json" && echo same) $(grep -cF "\"mvraw\": $MVRAW" "$IMP/index.json")" "same 1"
+check "…nothing of them in the trash, no saved entry" "$(find "$LIB/.trash" -name 'mv*' | wc -l)" 0
+check "…each still in /library, mvno crashed as before" \
+  "$(for k in mvno mvraw mvnew; do item $k | jq -r .title; done | tr '\n' ' ')$(item mvno | jq -c '[.volumeOverride, .hasCrashed]')" "mvno mvraw mvnew [52,true]"
+vp() { jq -r .videoPath <<< "${MV[$1]}"; }
+postc /playlist/state "$(jq -nc --arg a "$(vp mvok)" --arg b "$(vp mvno)" --arg c "$(vp mvraw)" '{videoPaths: [$a, $b, $c]}')" > /dev/null
+inbar() { api "$U/playlist/state" | jq -r '.videoPaths[] | split("/")[-2]' | tr '\n' ' '; }
+check "the playlist holds three of them" "$(inbar)" "mvok mvno mvraw "
+rm -r "$IMP/mvgone"
+check "a batch of one that moves, two stuck and one whose folder is gone → the stuck ones in failed, one Undo step" \
+  "$(postc /library/trash "$(batch mvno mvok mvgone mvraw)") $(answer) $(jq .undo.depth "$T/body")" "200 [\"mvno\",\"mvraw\"] $((DEPTH + 1))"
+check "…the one that moved and the one already gone leave the index, the stuck ones keep their entries" \
+  "$(jq -c '[has("mvok"), has("mvgone"), .mvno.volume]' "$IMP/index.json") $(grep -cF "\"mvraw\": $MVRAW" "$IMP/index.json")" "[false,false,52] 1"
+BATCH=$(jq -r .batch "$T/body")
+check "…the trash holds the two alone" "$(find "$BATCH" -mindepth 2 -maxdepth 2 -printf '%f\n' | sort | tr '\n' ' ')" "mvgone.meta.json mvok mvok.meta.json "
+check "…the stuck ones stay on the playlist" "$(inbar)" "mvno mvraw "
+postc /library/volume "$(jq -nc --arg p "$(vp mvno)" '{path: $p, intValue: 57}')" > /dev/null
+check "Undo brings back the one that moved, and leaves a stuck one's volume set meanwhile" \
+  "$(postc /library/undo '{}') $(item mvok | jq -c .volumeOverride) $(item mvno | jq -c .volumeOverride) $([ -f "$IMP/mvok/mvok.mp4" ] && echo files)" "200 51 57 files"
+check "…its answer never names the stuck ones" "$(jq -c '[.paths[] | split("/")[-2] | select(. == "mvno" or . == "mvraw")]' "$T/body")" "[]"
+umount "$IMP/mvno"
+check "once its folder can move, its delete works" "$(postc /library/trash "$(batch mvno)") $(answer) $(item mvno)" "200 [] null"
+# a local/ item is a link into Steam's folder: only the link moves, or stays (its source's folder a mount of its own: EXDEV)
+LK=$(api "$U/library" | jq -c '[.[] | select(.videoPath | contains("/local/920000001/"))][0]')
+check "the linked item is in the library" "$(jq -r '.videoPath | split("/")[-2]' <<< "$LK")" 920000001
+stick "$LIB/local"; cp "$LIB/local/index.json" "$T/mvlocal"
+check "a link that can't be moved: in failed, the link and its index as they were" \
+  "$(postc /library/trash "$(jq -c '{items: [.]}' <<< "$LK")") $(jq '.failed | length' "$T/body") $(readlink "$LIB/local/920000001") $(cmp "$T/mvlocal" "$LIB/local/index.json" && echo same)" \
+  "200 1 $WE/920000001 same"
+umount "$LIB/local"
+check "…one that can: the link alone is in the trash, Steam's folder untouched" \
+  "$(postc /library/trash "$(jq -c '{items: [.]}' <<< "$LK")") $(jq '.failed | length' "$T/body") $(readlink "$(jq -r .batch "$T/body")/local/920000001") $([ -L "$LIB/local/920000001" ] || echo gone) $([ -f "$WE/920000001/v.mp4" ] && echo files)" \
+  "200 0 $WE/920000001 gone files"
+for k in mvraw mvnew; do umount "$IMP/$k"; done
 
 kill "$FP" 2>/dev/null
 stopbe

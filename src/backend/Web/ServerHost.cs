@@ -799,8 +799,9 @@ public static class ServerHost
         app.MapGet("/library/scene-loudness/status", () => Results.Json(SceneLoudnessOps.Status()));
 
         // ---- trash / undo (soft delete) ---------------------------------------------------
-        // → {batch, failed: [{videoPath, title}], undo}. `failed`: an item whose saved entry in the trash couldn't be written (a
-        // full disk, a read-only folder) stays in the library with its files. Guard: scripts/test-item-actions.sh § trash fails.
+        // → {batch, failed: [{videoPath, title}], undo}. `failed`: an item whose saved entry in the trash couldn't be written or
+        // whose folder couldn't be moved there (a full disk, a read-only folder) stays in the library with its files.
+        // Guard: scripts/test-item-actions.sh § trash fails.
         // `undo`: the Undo stack as this trash left it, so the page offers Undo from this answer, however long its library read
         // takes. Guard: probe-hidden undo:heldReads
         app.MapPost("/library/trash", (TrashReq r) =>

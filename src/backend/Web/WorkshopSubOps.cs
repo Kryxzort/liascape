@@ -190,7 +190,7 @@ public static class WorkshopSubOps
         if (failed.Count > 0)
         {
             if (here) _subscribedHere[id] = 1; // still subscribed: State() says so though Steam has made no folder yet
-            Console.WriteLine($"workshop: {id}: unsubscribe from the Browse sidebar — {failed.Count} of {items.Count} library item(s) couldn't be saved to the trash: kept, and still subscribed");
+            Console.WriteLine($"workshop: {id}: unsubscribe from the Browse sidebar — {failed.Count} of {items.Count} library item(s) couldn't be moved to the trash: kept, and still subscribed");
         }
         else Console.WriteLine($"workshop: {id}: unsubscribe from the Browse sidebar{(items.Count > 0 ? $" — {items.Count} library item(s) moved to the trash (undoable)" : "")}, in {SteamOps.UnsubUndoWindow.TotalSeconds:0} s");
         return new(items.Count > 0, batch, (int)SteamOps.UnsubUndoWindow.TotalMilliseconds, ServerHost.NotRemoved(failed), AppOps.UndoDepth());

@@ -408,7 +408,7 @@ export const api = {
   sceneLoudnessEstimate: (force: boolean, paths?: string[]) => jpost<{ queued: number }>("/library/scene-loudness/estimate", { force, paths } satisfies B.ServerHostSceneLoudnessReq),
   sceneLoudnessCancel: () => jpost<{ cancelled: boolean }>("/library/scene-loudness/cancel"),
   sceneLoudnessStatus: () => jget<SceneLoudnessStatus>("/library/scene-loudness/status"),
-  // API: `failed` = the items that stayed in the library (their saved entry in the trash could not be written: a full disk)
+  // API: `failed` = the items that stayed in the library (the trash could not take them: a full disk, a read-only folder)
   // `undo`: here and in every answer that changes the Undo stack, the stack after it (store `undoOf`)
   trash: (items: LibraryItem[]) => jpost<{ batch: string; failed?: { videoPath: string; title: string }[]; undo: UndoDepth }>("/library/trash", { items } satisfies B.ServerHostTrashReq),
   // API: ok false + `message` = too late (a Delete from source's unsubscribe is reaching Steam right now): nothing changed and

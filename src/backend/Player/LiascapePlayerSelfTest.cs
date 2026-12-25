@@ -445,6 +445,18 @@ public static class LiascapePlayerSelfTest
             if (!LibraryService.HasCrashed(scene)) fails.Add("kept-entry crash: HasCrashed false after MarkCrashed");
             if (!PlayerHelper.IsSkippedPath(scene, scenesPlayable: true)) fails.Add("kept-entry crash: a rotation still picks the crashed scene");
             if (File.ReadAllText(index) != raw) fails.Add("kept-entry crash: the index file was written");
+            // a trash that fails (its folder read-only, so it can't move) leaves the item in the library, and its mark
+            if (Environment.IsPrivilegedProcess) fails.Add("kept-entry crash: run as root, whom a read-only folder doesn't stop: the failed trash proved nothing");
+            else
+            {
+                File.SetUnixFileMode(scene, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+                bool threw = false;
+                try { LibraryService.Trash(new LibraryItem { Title = "kc", VideoPath = scene, IsScene = true }, Path.Combine(tmp, "batch")); }
+                catch (IOException) { threw = true; }
+                File.SetUnixFileMode(scene, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+                if (!threw || !Directory.Exists(scene)) fails.Add("kept-entry crash: a folder that can't be moved was trashed");
+                if (!LibraryService.HasCrashed(scene)) fails.Add("kept-entry crash: a trash that failed cleared the mark");
+            }
             if (!LibraryService.ClearCrashed(scene)) fails.Add("kept-entry crash: Clear didn't clear the held mark");
             if (LibraryService.HasCrashed(scene) || PlayerHelper.IsSkippedPath(scene, scenesPlayable: true))
                 fails.Add("kept-entry crash: still crashed / skipped after Clear");

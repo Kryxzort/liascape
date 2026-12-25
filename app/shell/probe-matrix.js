@@ -1332,6 +1332,27 @@ C["trash:other"] = { switch: true, async run(c) { c.target = c.other; if (!c.tar
 C["trash:shown"] = { switch: true, async run(c) { c.target = c.shown; if (!c.target) return c.skip = "nothing shown"; trashEndsPause(c);
   await ui(`m.click(m.card(${JSON.stringify(TITLE(c.target))})?.querySelector(".del"), "trash");`); await sleep(900); },
   check: (c) => afterTrash(c, c.target) };
+// the playing item's folder can't be moved to the trash (read-only): it plays on, in the library and in its place on the
+// playlist, no Undo step offered, and the error modal says why
+C["trash:shown:stuck"] = { states: ["single", "playlist"], noSwitch: true, async run(c) { c.target = c.shown; if (!c.target) return c.skip = "nothing shown";
+    const dir = path.extname(c.target) ? path.dirname(c.target) : c.target, was = fs.statSync(dir).mode;
+    c.depth = [(await http("GET", "/library/undo-depth")).json.depth];
+    fs.chmodSync(dir, 0o555);
+    try {
+      await ui(`m.click(m.card(${JSON.stringify(TITLE(c.target))})?.querySelector(".del"), "trash"); await m.sleep(900);
+        window.__stuck = document.querySelector(".err-modal .err-text")?.textContent ?? null; document.querySelector(".err-modal .btn")?.click();`);
+      c.said = await js(`window.__stuck`); await sleep(400);
+    } finally { fs.chmodSync(dir, was); }
+    c.depth.push((await http("GET", "/library/undo-depth")).json.depth); },
+  check(c) {
+    const v = [], bar = (x) => JSON.stringify(x.ps?.videoPaths ?? []);
+    if (!c.said?.startsWith(`Couldn't delete ${TITLE(c.target)}: `)) v.push(`the error modal says ${JSON.stringify(c.said)}`);
+    if (!(c.after.lib || []).some((i) => i.videoPath === c.target)) v.push(`${TITLE(c.target)} left the library`);
+    if ((c.after.cur?.path ?? null) !== c.target) v.push(`/current ${TITLE(c.after.cur?.path)}, expected ${TITLE(c.target)} to play on`);
+    if (bar(c.before) !== bar(c.after)) v.push(`the playlist changed: ${bar(c.before)} → ${bar(c.after)}`);
+    if (c.depth[0] !== c.depth[1]) v.push(`Undo steps ${c.depth.join(" → ")}`);
+    return v;
+  } };
 // trash then Undo: back in the library AND in the playlist where it was (the playlist bar shows it)
 for (const t of ["shown", "other"]) C[`trashUndo:${t}`] = { switch: true, async run(c) {
     c.target = t === "shown" ? c.shown : c.other; if (!c.target) return c.skip = "no target"; trashEndsPause(c);

@@ -132,12 +132,12 @@ public static class SceneFiles
 
     // The picks the library names, or null when a trash or an Undo (`LibraryService.Moves`) ran during the reads: the
     // sweep then deletes nothing. A trash or its Undo moves an item's override between the indexes and the trash in two
-    // steps (`LibraryService.Trash`: the trash's saved entry written, then the index entry dropped; `RestoreBatch`: the
-    // index entry back, then the batch deleted), so it is in one of them at every moment, but one read of each can miss
-    // it when a move lands between the two. Read the indexes, the trash, then the indexes again and a single move is
-    // seen (a trash by the first two reads, an Undo by the last two), even one the counts don't see; several moves can
-    // hide it from every read, and the counts catch those. A read that fails (an index, a saved entry or the trash's
-    // folders) may have missed any pick: null too.
+    // steps (`LibraryService.Trash`: the trash's saved entry written, then, its folder moved, the index entry dropped;
+    // `RestoreBatch`: the index entry back, then the batch deleted), so it is in one of them at every moment, but one
+    // read of each can miss it when a move lands between the two. Read the indexes, the trash, then the indexes again
+    // and a single move is seen (a trash by the first two reads, an Undo by the last two), even one the counts don't
+    // see; several moves can hide it from every read, and the counts catch those. A read that fails (an index, a saved
+    // entry or the trash's folders) may have missed any pick: null too.
     // Guard: player-selftest SceneFileAssertions (a trash or an Undo after each read; an Undo and a trash again; a read that
     // fails), scripts/test-presets.sh § 2 picked files (an unreadable saved entry, index and index folder)
     internal static HashSet<string>? Referenced(Func<(long Started, long Done)> moves, Func<IEnumerable<string>> indexes,

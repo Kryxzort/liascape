@@ -782,6 +782,32 @@ await viaSteam("700000005", "Workshop folder reached through a symlink");
     out(after[0] === true && !(await subCalls(KEEP)).includes("unsubscribe") && ![...(uqB.Pending ?? []), ...(uqB.Blocked ?? [])].includes(KEEP),
       "…it is still subscribed: no unsubscribe sent even by an explicit drain, its id in neither queue list, its state still says so",
       `state ${after[0]} | sent: ${(await subCalls(KEEP)).join(" ")} | queue ${JSON.stringify(uqB)}`);
+    // the same for an item whose folder can't be moved to the trash (read-only, which the suite's own uid can't pass): kept and
+    // still subscribed, by both routes, until it can be moved
+    const RO = "960000004", OK = "960000005", roDir = `${impDir}/dfs-ro`;
+    for (const key of ["dfs-ro", "dfs-ok2"]) { fs.mkdirSync(`${impDir}/${key}`, { recursive: true }); fs.copyFileSync(`${T}/clip.mp4`, `${impDir}/${key}/${key}.mp4`); }
+    const idx2 = JSON.parse(fs.readFileSync(idxFile, "utf8"));
+    idx2["dfs-ro"] = { title: "dfs-ro", workshopId: RO, volume: 33 }; idx2["dfs-ok2"] = { title: "dfs-ok2", workshopId: OK };
+    fs.writeFileSync(`${idxFile}.tmp`, JSON.stringify(idx2)); fs.renameSync(`${idxFile}.tmp`, idxFile);
+    fs.chmodSync(roDir, 0o555);
+    const queue = () => { const q = JSON.parse(fs.readFileSync(`${process.env.XDG_CONFIG_HOME}/liascape/workshop_unsub.json`, "utf8")); return [...(q.Pending ?? []), ...(q.Blocked ?? [])]; };
+    const titles = (r) => JSON.stringify((r.body?.failed ?? []).map((f) => f.title));
+    const kept = async () => (await item(RO))?.volumeOverride === 33 && JSON.parse(fs.readFileSync(idxFile, "utf8"))["dfs-ro"]?.volume === 33;
+    const rR = await post("/workshop/delete-from-source", { items: [await item(RO), await item(OK)] });
+    const keptR = await kept();
+    await fetch(U + "/workshop/drain", { method: "POST" });
+    const sentR = await until(async () => (await subCalls(OK)).includes("unsubscribe"), 15000);
+    const rR2 = await post("/workshop/unsubscribe", { workshopId: RO, title: "dfs-ro" });
+    const keptR2 = await kept();
+    await fetch(U + "/workshop/drain", { method: "POST" });
+    await sleep(3000);
+    out(rR.status === 200 && titles(rR) === '["dfs-ro"]' && keptR && !(await item(OK)) && rR2.status === 200 && titles(rR2) === '["dfs-ro"]' && keptR2,
+      "Delete from source, then the Browse sidebar's Unsubscribe, of an item whose folder can't be moved: `failed` names it, it stays in the library with its details, the other is trashed",
+      `${rR.status} ${titles(rR)} kept ${keptR} | ${rR2.status} ${titles(rR2)} kept ${keptR2} | other trashed ${!(await item(OK))}`);
+    out(sentR && !(await subCalls(RO)).includes("unsubscribe") && !queue().includes(RO),
+      "…it is still subscribed: no unsubscribe sent even by an explicit drain, its id in neither queue list, while the other's is sent",
+      `other: ${(await subCalls(OK)).join(" ")} | sent: ${(await subCalls(RO)).join(" ")} | queue ${JSON.stringify(queue())}`);
+    fs.chmodSync(roDir, 0o755);
   }
   fs.writeFileSync(af, authBefore, { mode: 0o600 });
 }

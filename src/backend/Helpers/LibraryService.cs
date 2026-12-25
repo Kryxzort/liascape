@@ -1000,20 +1000,21 @@ public static class LibraryService
     {
         var loc = LibraryStore.Locate(item.VideoPath);
         if (loc == null) return;
-        ForgetCrashedKept(item.VideoPath); // a later item with that key starts unmarked (an Undo plays it again)
         var dest = Path.Combine(batchDir, loc.Value.Source);
         Directory.CreateDirectory(dest);
-        // move the item's folder (scene → the folder IS VideoPath; video → its parent); record the index
-        // entry so Restore can replay it. Directory.Move on a local/ symlink moves the link, not its target.
-        // The saved entry is written before the index drops it (SceneFiles.Referenced reads the two in an order that
-        // relies on it). A write that fails throws with the index entry kept (and the folder, which moves after): the item
-        // stays in the library and the caller says so. Guard: scripts/test-item-actions.sh § trash fails.
+        // Under the index lock, in this order: the index entry saved in the batch (so Undo can replay it), the item's folder
+        // moved there (scene → the folder IS VideoPath; video → its parent; a local/ symlink moves itself, not its target),
+        // the entry dropped from the index. The saved entry is written before the index drops it (SceneFiles.Referenced
+        // reads the two in an order that relies on it). The folder moves before the drop, so a step that fails leaves an
+        // index nobody wrote: the entry needs no putting back, which another process's write, or the full disk that failed
+        // the step, could spoil. It throws with the saved entry removed: the item stays in the library as it was, Undo never
+        // offers it, and the caller says so. Guard: scripts/test-item-actions.sh § trash fails.
         var assetDir = item.IsScene ? item.VideoPath : Path.GetDirectoryName(item.VideoPath)!;
         // tests only: `LIASCAPE_TEST_TRASH_SLOW=<key>=<ms>` makes that item's trash take that long (a big batch's), so a test can
         // run another request while a Delete from source is still between its queueing and its end
         if (Environment.GetEnvironmentVariable("LIASCAPE_TEST_TRASH_SLOW") is { } slow && slow.Split('=') is [var slowKey, var slowMs]
             && slowKey == loc.Value.Key && int.TryParse(slowMs, out var ms)) System.Threading.Thread.Sleep(ms);
-        Exception? writeFailed = null;
+        (string What, Exception Why)? failed = null;
         bool indexRead = LibraryStore.UpdateIndex(loc.Value.Source, idx =>
         {
             // an entry this build can't read is saved as the file keeps it (Raw), which Undo puts back byte for byte; an
@@ -1024,18 +1025,28 @@ public static class LibraryService
             var kept = meta == null ? LibraryStore.KeptEntry(idx, loc.Value.Key) : null;
             var entry = Path.Combine(dest, loc.Value.Key + ".meta.json");
             try { File.WriteAllText(entry, JsonSerializer.Serialize(new TrashedEntry(loc.Value.Source, loc.Value.Key, item.IsScene, meta, kept?.Raw, kept?.Field))); }
-            catch (Exception e)
+            catch (Exception e) { failed = ("save its entry in", e); }
+            // a folder already gone has nothing to move: its entry goes
+            if (failed == null && Directory.Exists(assetDir))
+                try { Directory.Move(assetDir, Path.Combine(dest, loc.Value.Key)); }
+                catch (Exception e) { failed = ("move its folder to", e); }
+            if (failed != null)
             {
-                writeFailed = e;
-                try { File.Delete(entry); } catch { }   // a cut-short file must not stand for the item
+                try { File.Delete(entry); } catch { }   // nothing in the trash stands for the item, a cut-short entry included
                 return false;
             }
             return LibraryStore.DropEntry(idx, loc.Value.Key);
         });
         // an index that can't be read: no record could be saved, so the item stays where it is. Guard: scripts/test-library-facts.sh § 10
         if (!indexRead) throw new IOException($"its library index ({loc.Value.Source}/index.json) can't be read: nothing trashed");
-        if (writeFailed != null) throw new IOException($"couldn't save {loc.Value.Key}'s entry in the trash: {writeFailed.Message}", writeFailed);
-        if (Directory.Exists(assetDir)) { try { Directory.Move(assetDir, Path.Combine(dest, loc.Value.Key)); } catch { } }
+        if (failed is { } f)
+        {
+            Console.WriteLine($"library: {loc.Value.Source}/{loc.Value.Key} stays: couldn't {f.What} the trash: {f.Why.Message}");
+            throw new IOException($"{loc.Value.Key}: couldn't {f.What} the trash: {f.Why.Message}", f.Why);
+        }
+        // a later item with that key starts unmarked (an Undo plays it again); one that stays keeps its mark.
+        // Guard: player-selftest KeptEntryCrashAssertions
+        ForgetCrashedKept(item.VideoPath);
     }
 
     // Meta: the entry as read; Raw (+ the field that stopped it): one this build can't read, as the index file kept it;
