@@ -200,9 +200,11 @@ async function cardAt(id, g) {
   if (!p?.hit) throw new Error(`card ${fmt([id], g)} can't be clicked (${J(p)}): the click would prove nothing`);
   return p;
 }
-// the item the open sidebar shows (its path / page URL), null when closed; its "applies to N selected" note
-const sideId = () => js(`document.querySelector(".side-panel:not(.closing)")?.dataset.sideId ?? null`);
-const sideNote = () => js(`document.querySelector(".side-panel:not(.closing) .side-sub")?.textContent ?? ""`);
+// the item the open sidebar shows (its path / page URL), null when closed; its "applies to N selected" note. Only a sidebar on
+// screen: the Library stays mounted behind Browse (App.tsx, <Activity>), with the sidebar a lib: cell left open in it.
+const SIDE = `[...document.querySelectorAll(".side-panel:not(.closing)")].find((p) => p.checkVisibility())`;
+const sideId = () => js(`${SIDE}?.dataset.sideId ?? null`);
+const sideNote = () => js(`${SIDE}?.querySelector(".side-sub")?.textContent ?? ""`);
 const current = async () => (await http("GET", "/current")).json?.path ?? null;
 async function waitCurrent(want, ms = 6000) {
   let cur = null;
@@ -373,7 +375,7 @@ function gridCells(cell, G) {
     const r = await drag(a, b, { up: false, held: async () => {
       const live = await sel();
       await key("Escape");
-      return { live, after: await sel(), box: await page(`return !!document.querySelector(".marquee:not(.out)");`), side: await js(`document.querySelector(".side-panel:not(.closing)")?.dataset.sideId ?? null`) };
+      return { live, after: await sel(), box: await page(`return !!document.querySelector(".marquee:not(.out)");`), side: await sideId() };
     } });
     await up(b);
     const end = await sel();
