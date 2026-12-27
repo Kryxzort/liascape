@@ -49,7 +49,9 @@ layer-shell client". Guard for everything below: `scripts/test-switcher.sh`.
 - Type through the compositor's input method too (`ime.rs`, `zwp_text_input_v3`, bound only when offered; without it
   the switcher is what it was): enable it on the seat's `enter` (content type, the caret's rectangle, the search text as
   the surrounding text), tell it each change of the text with its cause, and apply an IME batch only at `done`: delete,
-  then insert the commit, then show the new preedit (drawn underlined at the caret, never in `query` until committed).
+  then insert the commit, then show the new preedit (drawn underlined at the caret, never in `query` until committed;
+  the range the IME highlights inverted in the theme's colours, `text::spans`; a cursor off the text's character
+  boundaries hidden).
   The IME grabs the keyboard in the compositor, so a key it takes never reaches the xkbcommon path; filter none here.
   Guard: `scripts/test-switcher.sh` § drive "an input method", `ime.rs` tests.
 - Where Enter plays is the backend's call, by the "Keybinds act on" rule (`ScreenTarget.ForEnter`): the switcher only

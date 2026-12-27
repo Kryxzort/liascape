@@ -1393,7 +1393,7 @@ impl App {
                     .ime
                     .as_ref()
                     .and_then(|i| i.state.preedit.as_ref())
-                    .map(|p| (p.text.clone(), p.cursor));
+                    .map(|p| (p.text.clone(), p.cursor, p.marked()));
                 let (q, qc) = if m.query.is_empty() {
                     (search_hint(m), muted)
                 } else {
@@ -1421,7 +1421,7 @@ impl App {
                     }
                 }
                 let mut show_caret = true;
-                if let Some((text, cursor)) = &pre {
+                if let Some((text, cursor, marked)) = &pre {
                     let left = room - (caret_x - tx);
                     let drawn = if left > 8.0 * s
                         && let Some(l) = Self::label(
@@ -1452,6 +1452,18 @@ impl App {
                             pm(text_c, vis * 0.9),
                         );
                         self.r.card(gl, &line, None);
+                        // the part the IME highlights, inverted: the box's colour on the words'
+                        if let (Some(range), Some(fonts)) = (marked, self.fonts.as_mut()) {
+                            let top = (b.y + (b.h - l.h) * 0.5).round();
+                            for (from, to) in text::spans(fonts, text, 15.0 * s, Weight::Regular, left, range.clone()) {
+                                let x = (caret_x + from).round();
+                                let w = ((caret_x + to).round() - x).max(1.0);
+                                self.r
+                                    .card(gl, &Card::plain(x, top, w, l.h, 0.0, pm(text_c, vis)), None);
+                                self.r
+                                    .label_in(gl, &l.tex, caret_x - l.pad, top, pm(surface0, vis), [x, top, w, l.h]);
+                            }
+                        }
                         Some(l.text_w)
                     } else {
                         None
@@ -1474,7 +1486,8 @@ impl App {
                             Some((0, _)) => 0.0,
                             _ => w,
                         };
-                        show_caret = cursor.is_some();
+                        // a highlight is its own caret; the candidate window still goes to where it starts
+                        show_caret = cursor.is_some() && marked.is_none();
                         caret_x += at;
                     }
                 }

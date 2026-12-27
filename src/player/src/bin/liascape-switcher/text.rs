@@ -242,7 +242,8 @@ impl Chain {
     }
 }
 
-/// A glyph placed on the line, in pixels: its face, id, advance and offsets from the pen (y up).
+/// A glyph placed on the line, in pixels: its face, id, advance and offsets from the pen (y up), and the byte offset its
+/// cluster starts at in the text that was shaped.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Placed {
     face: usize,
@@ -250,6 +251,7 @@ struct Placed {
     adv: f32,
     dx: f32,
     dy: f32,
+    cluster: usize,
 }
 
 /// A shaped line, glyphs in visual order left to right.
@@ -350,6 +352,7 @@ fn shape_stretch(chain: &mut Chain, face: usize, seg: &str, rtl: bool, px: f32) 
                     adv: pos.x_advance as f32 * k,
                     dx: pos.x_offset as f32 * k,
                     dy: pos.y_offset as f32 * k,
+                    cluster: info.cluster as usize,
                 });
             }
         }
@@ -369,6 +372,7 @@ fn shape_stretch(chain: &mut Chain, face: usize, seg: &str, rtl: bool, px: f32) 
             adv: s.h_advance(id),
             dx: 0.0,
             dy: 0.0,
+            cluster: i,
         });
     }
     if rtl {
@@ -390,7 +394,10 @@ fn shape_line(chain: &mut Chain, text: &str, px: f32) -> Line {
         }
         for (face, range) in stretches {
             let (g, c) = shape_stretch(chain, face, &text[range.clone()], rtl, px);
-            line.glyphs.extend(g);
+            line.glyphs.extend(g.into_iter().map(|g| Placed {
+                cluster: range.start + g.cluster,
+                ..g
+            }));
             line.clusters.extend(c.into_iter().map(|c| range.start + c));
         }
     }
@@ -553,6 +560,37 @@ pub fn label(fonts: &mut Fonts, text: &str, px: f32, weight: Weight, max_w: f32,
         text_w,
         data,
     }
+}
+
+/// Where the bytes `range` of `text` sit on the line `label` draws of it with the same size and limit: `(from, to)` px
+/// from the text's left edge, left to right. One stretch, or more where the text turns direction inside the range. A
+/// character shaped into one glyph with its neighbours counts whole, and what the "…" stands for counts as the "…".
+pub fn spans(
+    fonts: &mut Fonts,
+    text: &str,
+    px: f32,
+    weight: Weight,
+    max_w: f32,
+    range: Range<usize>,
+) -> Vec<(f32, f32)> {
+    let mut out: Vec<(f32, f32)> = Vec::new();
+    if range.is_empty() {
+        return out;
+    }
+    let (line, _) = fit_line(fonts.chain(weight), text, px, max_w);
+    // the cluster the range starts in
+    let from = line.clusters.iter().copied().filter(|&c| c <= range.start).max().unwrap_or(0);
+    let mut x = 0.0;
+    for g in &line.glyphs {
+        if g.cluster >= from && g.cluster < range.end {
+            match out.last_mut() {
+                Some(last) if last.1 == x => last.1 = x + g.adv,
+                _ => out.push((x, x + g.adv)),
+            }
+        }
+        x += g.adv;
+    }
+    out
 }
 
 /// A gaussian blur of standard deviation `sigma` px, as three box blurs (each pass both ways).
@@ -805,6 +843,64 @@ mod tests {
         let mut c = line.clusters.clone();
         c.sort_unstable();
         assert_eq!(c, vec![0, 2, 4], "each letter is two bytes");
+    }
+
+    /// `spans` of `range` in `text` at 20 px, no limit.
+    fn at(fonts: &mut Fonts, text: &str, range: Range<usize>) -> Vec<(f32, f32)> {
+        spans(fonts, text, 20.0, Weight::Regular, f32::MAX, range)
+    }
+
+    fn close(got: &[(f32, f32)], want: &[(f32, f32)]) {
+        let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+        assert!(
+            got.len() == want.len() && got.iter().zip(want).all(|(g, w)| near(g.0, w.0) && near(g.1, w.1)),
+            "{got:?}, want {want:?}"
+        );
+    }
+
+    #[test]
+    fn a_marked_range_sits_under_its_own_characters() {
+        let Some(mut fonts) = fonts_for("にほんご") else { return };
+        let text = "にほんご";
+        let w = |fonts: &mut Fonts, s: &str| shape_line(fonts.chain(Weight::Regular), s, 20.0).width();
+        let (one, three, all) = (w(&mut fonts, "に"), w(&mut fonts, "にほん"), w(&mut fonts, text));
+        assert!(one > 0.0 && one < three && three < all);
+        close(&at(&mut fonts, text, 3..9), &[(one, three)]);
+        close(&at(&mut fonts, text, 0..text.len()), &[(0.0, all)]);
+        close(&at(&mut fonts, text, 9..12), &[(three, all)]);
+        assert!(at(&mut fonts, text, 3..3).is_empty(), "an empty range marks nothing");
+        assert!(at(&mut fonts, "", 0..0).is_empty());
+        // a range that starts inside a character takes it whole, never a panic
+        close(&at(&mut fonts, text, 4..9), &[(one, three)]);
+    }
+
+    #[test]
+    fn a_marked_range_follows_the_bidi_order() {
+        let Some(mut fonts) = fonts_for("abc אבג") else { return };
+        let ls = |fonts: &mut Fonts, s: &str| shape_line(fonts.chain(Weight::Regular), s, 20.0).glyphs;
+        let hebrew = ls(&mut fonts, "אבג");
+        let all: f32 = hebrew.iter().map(|g| g.adv).sum();
+        // the first letter is the rightmost one
+        close(&at(&mut fonts, "אבג", 0..2), &[(all - hebrew[2].adv, all)]);
+        // "c " and the first Hebrew letter: apart on the line, two stretches
+        let two = at(&mut fonts, "abc אבג", 2..6);
+        assert_eq!(two.len(), 2, "{two:?}");
+        assert!(two[0].1 < two[1].0);
+    }
+
+    #[test]
+    fn a_marked_range_stays_on_a_cut_line() {
+        let Some(mut fonts) = fonts_for("にほんご…") else { return };
+        let text = "にほんご".repeat(6);
+        let max_w = 120.0;
+        let (line, kept) = fit_line(fonts.chain(Weight::Regular), &text, 20.0, max_w);
+        let w = line.width();
+        assert!(kept < text.len() && w <= max_w);
+        let whole = spans(&mut fonts, &text, 20.0, Weight::Regular, max_w, 0..text.len());
+        close(&whole, &[(0.0, w)]);
+        // only the part past the cut: the ellipsis stands for it
+        let past = spans(&mut fonts, &text, 20.0, Weight::Regular, max_w, text.len() - 3..text.len());
+        close(&past, &[(w - line.glyphs.last().unwrap().adv, w)]);
     }
 
     #[test]

@@ -434,6 +434,18 @@ impl Renderer {
         }
     }
 
+    /// The part of a label inside `clip` (`x, y, w, h`), in another colour: the words over a highlight.
+    pub fn label_in(&self, gl: &glow::Context, t: &Texture, x: f32, y: f32, color: Rgba, clip: [f32; 4]) {
+        let [cx, cy, cw, ch] = clip.map(|v| v.round() as i32);
+        unsafe {
+            gl.enable(glow::SCISSOR_TEST);
+            // GL counts from the bottom
+            gl.scissor(cx, self.view.1 as i32 - cy - ch, cw.max(0), ch.max(0));
+        }
+        self.label(gl, t, x, y, color, [0.0; 4]);
+        unsafe { gl.disable(glow::SCISSOR_TEST) }
+    }
+
     /// The desktop picture `src` (`bgra`: shm bytes uploaded as RGBA) blurred by about `sigma` of its px: down to
     /// a quarter (two halvings), a gaussian each way there. The result is a quarter-size RGBA texture, its top row
     /// where `src`'s is.

@@ -371,10 +371,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       dearer; content-visibility's own observer takes ~4.5 ms of each ordinary ~12 ms frame (computed twice a frame over
       every card and every playlist bar item, the bar's off-screen items about half of it); and a glide between half a
       screen and a screen a second stays under the hold and mounts and drops previews (and hovers) as rows pass.
-- [ ] The quick switcher's search shows what an input method composes underlined at the caret, but not the IME's own
-      highlighted part (the preedit's cursor range, which Chinese and Japanese IMEs use to mark the clause being
-      converted): draw that range inverted (`src/player/src/bin/liascape-switcher/ime.rs`). Its candidate list is the
-      IME's or the compositor's own popup: `zwp_text_input_v3` never sends the candidates to the app.
 - [ ] A matrix cell that hangs: twice a shard's probe sat in one cell (`scene × sceneProp:restart` for 30 min; 90 min
       after `single × pause:appBg`, next in order `single × load:duringRestart`, ignoring SIGTERM), neither reproduced
       alone. The runner now names a hung cell as an ERROR with its last phase and log lines: read that the next time it

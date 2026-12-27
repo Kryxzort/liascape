@@ -7,6 +7,8 @@
 //! protocol the switcher is exactly what it was.
 //! Guard: scripts/test-switcher.sh § drive "an input method"; the unit tests below.
 
+use std::ops::Range;
+
 use sctk::dispatch2::Dispatch2;
 use sctk::reexports::client::protocol::{wl_seat::WlSeat, wl_surface::WlSurface};
 use sctk::reexports::client::{Connection, Proxy, QueueHandle};
@@ -27,6 +29,13 @@ pub struct Preedit {
     pub text: String,
     /// The IME's own caret or selection in `text`, as byte offsets; `None` when it hides it.
     pub cursor: Option<(usize, usize)>,
+}
+
+impl Preedit {
+    /// The part the IME highlights (the clause being converted), drawn inverted; none for a plain caret or a hidden one.
+    pub fn marked(&self) -> Option<Range<usize>> {
+        self.cursor.filter(|(b, e)| b < e).map(|(b, e)| b..e)
+    }
 }
 
 #[derive(Default)]
@@ -431,6 +440,24 @@ mod tests {
             Some((3, 6)),
             "a selection in either order"
         );
+    }
+
+    #[test]
+    fn only_a_range_with_something_in_it_is_highlighted() {
+        let mut s = TextState::default();
+        let mut marked = |b: i32, e: i32| {
+            s.preedit_string(Some("にほんご".into()), b, e);
+            s.done();
+            s.preedit.as_ref().unwrap().marked()
+        };
+        assert_eq!(marked(3, 9), Some(3..9));
+        assert_eq!(marked(9, 3), Some(3..9), "in either order");
+        assert_eq!(marked(0, 12), Some(0..12), "all of it");
+        assert_eq!(marked(6, 6), None, "a caret");
+        assert_eq!(marked(-1, -1), None, "hidden");
+        for (b, e) in [(1, 9), (3, 8), (3, 99), (-1, 6), (i32::MIN, i32::MAX)] {
+            assert_eq!(marked(b, e), None, "({b}, {e}) is not on the text's character boundaries");
+        }
     }
 
     #[test]

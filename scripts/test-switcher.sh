@@ -39,8 +39,8 @@
 #            times printed; the background changed live while open: Dim (the desktop sharp, half dimmed), Blur's
 #            strength, Wallpaper (the player's own picture, nothing of the desktop), motion off too, Blur after opening on
 #            Dim; an input method (scripts/test-fixtures/wl-input-method.py, a zwp_input_method_v2 client the Sway relays
-#            the text input to): turned on for the search box, its preedit drawn underlined at the caret and not yet searched, its
-#            commit "日本" finding a Japanese title, its delete_surrounding_text, the search text sent back, plain keys
+#            the text input to): turned on for the search box, its preedit drawn underlined at the caret and not yet searched
+#            (the clause it highlights inverted), its commit "日本" finding a Japanese title, its delete_surrounding_text, the search text sent back, plain keys
 #            still typing beside it, the same in the grid (drawn in its search box), turned off on close; opened on the
 #            second of two identical outputs, Enter names it and (Keybinds act on: the focused screen) plays there alone.
 #  kwin:     the real switcher in a private headless KWin (no screencopy; its own bus): the desktop copied through
@@ -482,7 +482,8 @@ EOF
   shot() { grim -t ppm "$T/$1.ppm" 2>/dev/null; grim "$T/$1.png" 2>/dev/null; [ -n "${LIASCAPE_SWITCHER_SHOTS:-}" ] && mkdir -p "$LIASCAPE_SWITCHER_SHOTS" && cp "$T/$1.png" "$LIASCAPE_SWITCHER_SHOTS/"; }
   # Measures of a screenshot (a PPM): `ppm px <shot> X Y` → R G B; `ppm row <shot> Y X0 X1` → the row's mean (all
   # channels) and how sharp it is (its steepest step between neighbours over its range: about 1 at a hard edge, near 0
-  # blurred); `ppm diff <a> <b> Y X0 X1` → the largest difference between two shots' rows.
+  # blurred); `ppm diff <a> <b> Y X0 X1` → the largest difference between two shots' rows;
+  # `ppm near <shot> #rrggbb X0 X1 Y0 Y1` → how much of that box is about that colour, in percent.
   ppm() { python3 -I - "$@" <<'PY'
 import sys
 def load(name):
@@ -508,6 +509,11 @@ elif op == 'row':
 elif op == 'diff':
     ra, rb = row(a[0], *map(int, a[2:5])), row(a[1], *map(int, a[2:5]))
     print(max(abs(p[c] - q[c]) for p, q in zip(ra, rb) for c in range(3)))
+elif op == 'near':
+    want = [int(a[1][i:i+2], 16) for i in (1, 3, 5)]
+    x0, x1, y0, y1 = map(int, a[2:6])
+    cells = [p for y in range(y0, y1) for p in row(a[0], y, x0, x1)]
+    print(100 * sum(sum((p[c] - want[c]) ** 2 for c in range(3)) < 5000 for p in cells) // len(cells))
 PY
   }
   px() { ppm px "$T/$1.ppm" "$2" "$3"; }
@@ -650,6 +656,20 @@ PY
   done
   if [ "$ud" -gt 60 ]; then ok "drive: …and drawn at the caret, underlined (the underline's rows differ by $ud)"
   else bad "drive: the preedit isn't drawn under the search box's text (largest difference $ud, want over 60)"; fi
+  # the clause the IME converts (the second of three characters): inverted, the box in its cell filled with the words'
+  # colour and the character cut out of it; the ones beside it as they were. A full-width character is 15 px wide, the
+  # first starts at 464. ("Catppuccin Latte" by now)
+  ink=$(list | jq -r .look.theme.textColor)
+  cell() { ppm near "$T/$1.ppm" "$ink" $((464 + 15 * $2 + 2)) $((464 + 15 * $2 + 13)) $((SY + 15)) $((SY + 29)); }
+  check "drive: a clause the IME highlights is traced" \
+    "$(after '.ev == "preedit"' imc preedit 3 6 にほん | jq -c '[.text, .cursor]')" '["にほん",[3,6]]'
+  sleep 0.4; shot im-marked
+  c0=$(cell im-preedit 1); c1=$(cell im-marked 1)
+  if [ "$c1" -gt 50 ] && [ "$c1" -gt $((c0 + 15)) ]; then ok "drive: …and drawn inverted (the words' colour covers $c0 % → $c1 % of its cell)"
+  else bad "drive: the highlighted clause isn't inverted (the words' colour covers $c0 % → $c1 % of its cell)"; fi
+  check "drive: …the characters beside it are not" "$(cell im-marked 0) $(cell im-marked 2)" "$(cell im-preedit 0) $(cell im-preedit 2)"
+  check "drive: a cursor inside a character (the IME's mistake) → no highlight, still open" \
+    "$(after '.ev == "preedit"' imc preedit 1 5 にほん | jq -c '[.text, .cursor]') $([ -e "$SWL.rc" ] && echo closed || echo open)" '["にほん",null] open'
   check "drive: the IME's commit goes into the search and finds the title" \
     "$(after '.ev == "query" and .q == "日本"' imc commit 日本 | jq -r '.titles | join(", ")')" "日本の森"
   sleep 0.2
