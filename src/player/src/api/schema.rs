@@ -469,11 +469,15 @@ pub struct ProgramStepArgs {
     pub index: Option<u64>,
 }
 
-/// `program.rekey`.
+/// `program.rekey`: renamed playlists (`moves`), or one program's playlist going on under another
+/// key (`id` and `key`).
 #[derive(JsonSchema)]
 pub struct ProgramRekeyArgs {
     /// Oldest first.
-    pub moves: Vec<KeyMove>,
+    pub moves: Option<Vec<KeyMove>>,
+    /// The program whose playing playlist is `key`'s from now on.
+    pub id: Option<String>,
+    pub key: Option<String>,
 }
 
 /// `scene.prewarm`.

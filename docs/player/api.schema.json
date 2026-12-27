@@ -2016,19 +2016,32 @@
       "type": "object"
     },
     "ProgramRekeyArgs": {
-      "description": "`program.rekey`.",
+      "description": "`program.rekey`: renamed playlists (`moves`), or one program's playlist going on under another\nkey (`id` and `key`).",
       "properties": {
+        "id": {
+          "description": "The program whose playing playlist is `key`'s from now on.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "key": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "moves": {
           "description": "Oldest first.",
           "items": {
             "$ref": "#/$defs/KeyMove"
           },
-          "type": "array"
+          "type": [
+            "array",
+            "null"
+          ]
         }
       },
-      "required": [
-        "moves"
-      ],
       "type": "object"
     },
     "ProgramRekeyResult": {
@@ -2036,7 +2049,7 @@
       "description": "What `program.rekey` replies.",
       "properties": {
         "applied": {
-          "description": "How many of the moves were news (the rest were applied before).",
+          "description": "How many of the moves were news (the rest were applied before); with `id` and `key`, 1\nwhen the program had another key.",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"

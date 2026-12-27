@@ -3821,6 +3821,175 @@ fn rekey_keeps_every_programs_own_point() {
     both_play(&mut c, "name:B (2)", &items, [None, None], [1, 2]);
 }
 
+/// The player restarted: what it restored is the same playlist still playing, on All and on a
+/// screen of its own. A resumed Play goes on as it is, and another playlist loaded over it keeps
+/// where it is by then, not where it was before the restart.
+#[test]
+fn a_restored_rotation_keeps_its_place() {
+    let Some(mut srv) = Serve::start() else { return };
+    let mut c = srv.client();
+    let items = [clip("rp_a", 10.0), clip("rp_b", 10.0), clip("rp_c", 10.0)];
+    let items: Vec<&str> = items.iter().map(String::as_str).collect();
+    let other = pngs("rpo", 2);
+    let other: Vec<Value> = other.iter().map(|p| json!({"path": p})).collect();
+    c.ok("subscribe", json!({"topics": ["program.", "transition."]}));
+    group(&mut c, "VIRTUAL-2", "s1");
+    both_play(&mut c, "name:A", &items, [Some(2), Some(1)], [2, 1]);
+    step_for(&mut c, 50, 1000);
+    c.ok("quit", json!({})); // which keeps a point of its own: the older place
+    drop(c);
+    srv.respawn(&["--restore"]);
+    let mut c = srv.client();
+    c.ok("subscribe", json!({"topics": ["program.", "transition."]}));
+    let programs = [("prog:main", "VIRTUAL-1", 2), ("prog:s1", "VIRTUAL-2", 1)];
+    step_for(&mut c, 50, 4000);
+    let mut at = Vec::new();
+    for (id, out, i) in programs {
+        let p = status_of(&mut c, id);
+        assert_eq!((&p["path"], &p["phase"]), (&json!(items[i]), &json!("playing")), "{id}: {p}");
+        let r = c.ok("program.play", json!({"id": id, "from": "resume"}));
+        assert_eq!((&r["corr"], &r["resumed"]), (&Value::Null, &json!(true)), "{id} plays on: {r}");
+        let tp = c.get(&format!("cur:{out}.time_pos")).as_f64().unwrap();
+        assert!(tp >= 3.0, "{id} at {tp} s: proved nothing");
+        at.push(tp);
+        c.ok("set", json!({"path": format!("{id}.key"), "value": "name:B"}));
+        c.ok("set", json!({"path": format!("{id}.items"), "value": other}));
+    }
+    assert!(c.named("transition.scheduled").is_empty(), "no switch");
+    c.ok("stop", json!({}));
+    c.step(16);
+    both_play(&mut c, "name:A", &items, [None, None], [2, 1]);
+    for ((id, out, _), tp) in programs.into_iter().zip(at) {
+        let t = c.get(&format!("cur:{out}.time_pos")).as_f64().unwrap();
+        assert!((t - tp).abs() <= 1.0, "{id} at its time: {tp} → {t}");
+    }
+}
+
+/// The bar saved under a name while it plays (`program.rekey {id, key}`): nothing about the play
+/// changes, a resumed Play goes on with it, and the next stop's point, its shuffled cycle too, is
+/// the name's, on All and on a screen of its own.
+#[test]
+fn a_playlist_saved_while_it_plays_takes_the_place_along() {
+    let Some(srv) = Serve::start() else { return };
+    let mut c = srv.client();
+    let items = [clip("sv_a", 10.0), clip("sv_b", 10.0), clip("sv_c", 10.0), clip("sv_d", 10.0)];
+    let items: Vec<&str> = items.iter().map(String::as_str).collect();
+    c.ok("subscribe", json!({"topics": ["program.", "transition."]}));
+    group(&mut c, "VIRTUAL-2", "s1");
+    let programs = [("prog:main", "VIRTUAL-1", "outs:all", "bar", 1), ("prog:s1", "VIRTUAL-2", "outs:s1", "bar:s1", 2)];
+    let props = |key: &str| json!({"key": key, "start_mode": "resume", "mode": "timer",
+                                   "interval_ms": 60_000, "order": "shuffle"});
+    for (id, _, outputs, bar, i) in programs {
+        program_on(&mut c, id, outputs, &items, props(bar));
+        c.ok("program.play", json!({"id": id, "index": i}));
+    }
+    step_until(&mut c, 16, 3000, "both plays", n_currents(2));
+    step_for(&mut c, 50, 1000);
+    let n = c.named("transition.scheduled").len();
+    for (id, ..) in programs {
+        let before = status_of(&mut c, id);
+        let r = c.ok("program.rekey", json!({"id": id, "key": "name:Mix"}));
+        assert_eq!(r["applied"], json!(1), "{r}");
+        let r = c.ok("program.rekey", json!({"id": id, "key": "name:Mix"}));
+        assert_eq!(r["applied"], json!(0), "it has that key: {r}");
+        assert_eq!(c.get(&format!("{id}.key")), json!("name:Mix"));
+        assert_eq!(status_of(&mut c, id), before, "{id}: nothing else changes");
+        let r = c.ok("program.play", json!({"id": id, "from": "resume"}));
+        assert_eq!((&r["corr"], &r["resumed"]), (&Value::Null, &json!(true)), "{id} plays on: {r}");
+    }
+    step_for(&mut c, 50, 2500);
+    assert_eq!(c.named("transition.scheduled").len(), n, "no switch");
+    let was: Vec<(Value, f64)> = programs
+        .iter()
+        .map(|(id, out, ..)| {
+            (status_of(&mut c, id), c.get(&format!("cur:{out}.time_pos")).as_f64().unwrap())
+        })
+        .collect();
+    c.ok("stop", json!({}));
+    c.step(16);
+    c.events.clear();
+    for (id, _, outputs, ..) in programs {
+        program_on(&mut c, id, outputs, &items, props("name:Mix"));
+        c.ok("program.play", json!({"id": id, "from": "resume"}));
+    }
+    step_until(&mut c, 16, 3000, "both resumes", n_currents(2));
+    step_for(&mut c, 16, 200);
+    for ((id, out, ..), (was, tp)) in programs.into_iter().zip(was) {
+        let p = status_of(&mut c, id);
+        assert_eq!((&p["path"], &p["order"]), (&was["path"], &was["order"]), "{id}");
+        let t = c.get(&format!("cur:{out}.time_pos")).as_f64().unwrap();
+        assert!((t - tp).abs() <= 1.0, "{id} at its time: {tp} → {t}");
+    }
+    let e = c.err("program.rekey", json!({"id": "prog:none", "key": "name:X"}));
+    assert_eq!(e["code"], json!("no_such_node"), "{e}");
+    for bad in [
+        json!({"id": "prog:main"}),
+        json!({"id": "prog:main", "key": ""}),
+        json!({"id": "prog:main", "key": "name:X", "moves": []}),
+    ] {
+        assert_eq!(c.err("program.rekey", bad.clone())["code"], json!("bad_request"), "{bad}");
+    }
+}
+
+/// Another playlist loaded into the bar while the old one's item still plays, with no Play: the
+/// old one keeps its place at the load, the loaded one its own point, until an item of it starts;
+/// from then on the point is the loaded one's.
+#[test]
+fn a_playlist_loaded_over_the_playing_one_keeps_both_points() {
+    let Some(srv) = Serve::start() else { return };
+    let mut c = srv.client();
+    let a = [clip("lo_a1", 10.0), clip("lo_a2", 10.0), clip("lo_a3", 10.0)];
+    let a: Vec<&str> = a.iter().map(String::as_str).collect();
+    // B holds A's playing item too: its place there is A's all the same
+    let b = [clip("lo_b1", 10.0), clip("lo_b2", 10.0), clip("lo_b3", 10.0)];
+    let b: Vec<&str> = b.iter().map(String::as_str).chain([a[1]]).collect();
+    for what in ["still A's item", "A's switch on its way", "loaded and back", "an item of B's started"] {
+        let tb = played_and_stopped(&mut c, "name:B", &b, 1, 3000);
+        assert!(tb > 2.0, "{what}: B played {tb} s: proved nothing");
+        c.events.clear();
+        keyed(&mut c, "name:A", "resume", &a, json!({"mode": "timer", "interval_ms": 60_000}));
+        verb(&mut c, "play", json!({"index": 1}));
+        step_until(&mut c, 16, 2000, "A", n_currents(1));
+        step_for(&mut c, 50, 2000);
+        let ta = shown_time(&mut c);
+        if what == "A's switch on its way" {
+            verb(&mut c, "next", json!({}));
+        }
+        switch_to(&mut c, "name:B", &b);
+        let mut b_at = (b[1], tb);
+        match what {
+            "A's switch on its way" => {
+                step_until(&mut c, 16, 2000, "A's next", n_currents(2));
+                assert_eq!(prog(&mut c)["path"], json!(a[2]), "A's own item came");
+            }
+            "loaded and back" => {
+                switch_to(&mut c, "name:A", &a);
+                let r = verb(&mut c, "play", json!({"from": "resume"}));
+                assert_eq!((&r["corr"], &r["resumed"]), (&Value::Null, &json!(true)), "A plays on: {r}");
+            }
+            "an item of B's started" => {
+                verb(&mut c, "next", json!({}));
+                step_until(&mut c, 16, 2000, "B's item", n_currents(2));
+                let p = prog(&mut c)["path"].clone();
+                let i = b.iter().position(|x| p == json!(x)).expect("an item of B's");
+                assert!(i != 1 && i != 3, "B's stored place or A's item: proved nothing");
+                b_at = (b[i], 2.5);
+            }
+            _ => {}
+        }
+        step_for(&mut c, 50, 2500); // well past the 1 s the places below are judged by
+        c.ok("stop", json!({}));
+        c.step(16);
+        let (cur, at) = resumed_as(&mut c, "name:B", &b);
+        assert_eq!((&cur["path"], &cur["resumed"]), (&json!(b_at.0), &json!(true)), "{what}: B: {cur}");
+        assert!((at - b_at.1).abs() <= 1.0, "{what}: B at its time: {} → {at}", b_at.1);
+        let (cur, at) = resumed_as(&mut c, "name:A", &a);
+        assert_eq!((&cur["path"], &cur["resumed"]), (&json!(a[1]), &json!(true)), "{what}: A: {cur}");
+        let ta = if what == "loaded and back" { ta + 2.5 } else { ta };
+        assert!((at - ta).abs() <= 1.0, "{what}: A at its time: {ta} → {at}");
+    }
+}
+
 /// A program whose group empties holds (its clocks and rules stand); when an output joins the
 /// group again it puts its current item back there (`reason: rejoin`).
 #[test]

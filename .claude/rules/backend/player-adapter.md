@@ -107,6 +107,9 @@ Every rule runs in the player's program `prog:main` (`.claude/rules/player/runti
 - Load via `BuildSpec` + `Load` (essential); reuse an existing program (`set key` first, so the old playlist keeps its resume point), made again when its fixed `outputs` aren't its alias. A single `Apply` destroys the target's program first.
 - One program per output set (`src/backend/Player/PlayerProgram.cs`): All's `prog:main` on `outs:all`, a screen's own `prog:<id>` on `outs:<id>` with its own bar (`PlaylistService.StatePath`, key `bar:<id>`); `program.*` events go to the program their `id` names. `LiascapePlayerProgram` is All's facade; a push of items or defaults goes to every known program. A Play on All ends every screen's program (most recent wins), `next`/`prev`/`random` on All also step every screen of its own (`ScreenOps.Step`). Guard: adapter IT § "screens: a playlist per screen".
 - Verbs: next/prev/random → `program.next|prev|random`.
+- Send a changed key only through `PlayerProgram.SetKey`, right before its items: the player's own list under it goes on
+  as that playlist (`program.rekey {id, key}`: the bar saved, its playlist deleted or undone), another list is another
+  playlist (`set key`). Only a Play's load sets it outright. Guard: self-test `ProgramCommandAssertions`.
 - A saved playlist's key changes only through `LiascapePlayerProgram.MovePoint`, before the bars' names do (a bare `set
   key` reads as another playlist: the point stays behind); once, whatever the number of screens on it. It logs, then sends the whole log (`program.rekey`): never send
   one move alone, and send the log to a new player before any program (`Ready`, `ReapplyNow`). Guards: adapter IT § "a

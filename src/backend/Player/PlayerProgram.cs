@@ -531,8 +531,8 @@ public sealed class PlayerProgram
     }
 
     // The playlist bar changed (a reorder, an add/remove, a trash/undo, another playlist loaded into it): the items,
-    // rebuilt from the paths + the skip flags. `key` (the bar's playlist identity) changing → set first, so the player
-    // keeps the old playlist's resume point (§ Playlist start: "Save as" / loading another playlist).
+    // rebuilt from the paths + the skip flags. `key` (the bar's playlist identity) changing → sent first (SetKey), so the
+    // player keeps the old playlist's resume point (§ Playlist start).
     public void SetItems(IReadOnlyList<string> paths, string? key = null)
     {
         lock (_lock)
@@ -579,19 +579,20 @@ public sealed class PlayerProgram
             paths = cur.EnumerateArray().Select(i => Str(i, "path")).Where(x => x.Length > 0).ToList();
             lock (_lock) _paths ??= paths;
         }
+        // built before the key goes out: the items follow it at once, so no switch comes between the two (its item would be
+        // the old playlist's under the new one's key)
+        var items = BuildItems(paths, SettingsService.Load(), null, Target);
         if (wantKey != null)
         {
             string? key;
             lock (_lock) key = _key;
             if (wantKey == key) lock (_lock) { if (_wantKey == wantKey) _wantKey = null; }
-            else if (SetProp(client, "key", wantKey))
+            else if (SetKey(client, wantKey, items))
                 lock (_lock) { _key = wantKey; if (_wantKey == wantKey) _wantKey = null; if (_model != null) _model = _model with { Key = wantKey }; }
             // refused or unanswered: the items wait with it (under the old key they would take that playlist's resume
             // point); the next push or the reapply sends both
             else return;
         }
-        var s = SettingsService.Load();
-        var items = BuildItems(paths, s, null, Target);
         var json = J(ItemsJson(items));
         JsonElement? sent;
         lock (_lock) sent = _sentItems;
@@ -599,6 +600,33 @@ public sealed class PlayerProgram
         if (items.Count == 0) return; // an empty bar: the rotation keeps its items (a playlist emptied plays on, as today)
         if (SetProp(client, "items", ItemsJson(items)))
             lock (_lock) { _sentItems = json; if (_model != null) _model = _model with { Items = items }; }
+    }
+
+    // A new key for the bar whose list is now `items`. The list the player has already: the same playlist under another name
+    // (the bar saved as one, its playlist deleted, that delete's Undo), so what plays goes on as it and its next resume point
+    // is that name's (`program.rekey {id, key}`). Any other list: another playlist loaded into the bar, the player keeps the
+    // old one's place under the old key and puts none under the new one until an item of it starts (`set key`). Compared with
+    // the player's own list: a player restored from before the change, or loaded by an earlier backend, is told right too.
+    // Guards: adapter IT § "a renamed playlist's resume point", player-selftest ProgramCommandAssertions
+    private bool SetKey(LiascapePlayerClient client, string key, List<Item> items)
+    {
+        if (Get(client, "items") is { ValueKind: JsonValueKind.Array } have
+            && have.EnumerateArray().Select(i => Str(i, "path")).SequenceEqual(items.Select(i => i.Path)))
+            try
+            {
+                client.Call("program.rekey", new Dictionary<string, object?> { ["id"] = Id, ["key"] = key }, LiascapePlayerClient.QuickMs);
+                return true;
+            }
+            catch (LiascapePlayerException e) when (e.Code != "timeout") // an older player: the key alone, so the items still go
+            {
+                LiascapePlayerClient.Log($"program: {key} not taken as a new name — {e}");
+            }
+            catch (LiascapePlayerException e)
+            {
+                LiascapePlayerClient.Log($"program: set key failed — {e}");
+                return false;
+            }
+        return SetProp(client, "key", key);
     }
 
     // The globals changed (/settings, the volume key, the mute): the next B's defaults.
@@ -692,7 +720,7 @@ public sealed class PlayerProgram
         {
             var want = J(value);
             if (Get(client, prop) is { } have && LiascapePlayerMedia.JsonSame(have, want)) { if (prop == "key") KeyTaken(model.Key); continue; }
-            if (SetProp(client, prop, value)) { sent++; if (prop == "key") KeyTaken(model.Key); }
+            if (prop == "key" ? SetKey(client, model.Key, model.Items) : SetProp(client, prop, value)) { sent++; if (prop == "key") KeyTaken(model.Key); }
             else if (prop == "key") { LiascapePlayerClient.Log("program: the reapply's key wasn't taken — its other props wait for the next one"); return; }
         }
         lock (_lock) { _sentItems = J(ItemsJson(model.Items)); _sentDefaults = J(model.Defaults); }

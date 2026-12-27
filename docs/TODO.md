@@ -297,13 +297,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        on its default page, preset1). The one fault found, 2904908532's track-name text script failing on its
        `import`, is fixed (fork patch 0158). Once the owner names the scene and the fault, reproduce it in a private
        player and fix it.
-67. [ ] "Resume where it left off" loses or mixes up the place in two cases, both in `src/player/src/recipes/program/mod.rs`
-       (`playing_key`). (1) After the player restarted (a crash, an upgrade) the rotation it restored counts as not
-       started: loading another playlist keeps no point of it, and Play on it again jumps to an older point or the top
-       instead of playing on. (2) The playlist bar becoming another playlist while it plays, with no new Play (saved
-       under a name, another one loaded into it, the playing one deleted): the next stop puts the point under the
-       identity it was started as, so a bar saved as "Mix" while it plays has no point as "Mix", and a playlist replaced
-       in the bar gets the other one's order over its own point.
 
 ## Ready-to-do backlog (owner, 2026-11-16: next after Queued; each gets a short brainstorm before it starts)
 53. [ ] **Multi-monitor management**, what is left of it (each screen's own wallpaper, playlist and settings, the top

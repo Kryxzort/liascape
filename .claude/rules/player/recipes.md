@@ -94,6 +94,10 @@ scene specifics in [scenes.md](scenes.md); the backend's rotation contract in
 - A resume point is one program's of one key (`ResumeStore`): never keep one per key alone, two screens on one playlist
   would overwrite each other's. Guards: `resume.rs::each_program_keeps_its_own_point_of_a_key`,
   `tests/program.rs::rekey_keeps_every_programs_own_point`.
+- A point is put only while what plays is the program's key's (`playing_key`, kept in `program.json`): a `set` of `key` is
+  another playlist, with no point of its own until an item of it starts; the same list under a new name is
+  `program.rekey {id, key}`. Guards: `tests/program.rs::a_playlist_loaded_over_the_playing_one_keeps_both_points`,
+  `a_playlist_saved_while_it_plays_takes_the_place_along`, `a_restored_rotation_keeps_its_place`.
 - `program.rekey` renames: it changes a playing program's key without `configure`'s key change (no point put, no new
   start), and a repeated `seq` changes nothing. The points and each program's key count the moves apart (`moved_seq`,
   `key_seq`): a crash can leave a rename in only one of their files. Guards: `tests/program.rs` `rekey_*`,

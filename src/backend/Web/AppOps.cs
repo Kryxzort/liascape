@@ -714,8 +714,8 @@ public static class AppOps
     }
 
     // The playlist bar's save → the player's program, live, diffed prev → now (an unrelated save sends nothing): the
-    // items (+ the bar's identity: another playlist loaded into the bar or "Save as" → its key, set first so the player
-    // keeps the old one's resume point), the order, the effective limits / rotation / transition / start mode.
+    // items (+ the bar's identity: another playlist loaded into the bar or "Save as" → its key, sent first so the player
+    // keeps the old one's resume point, PlayerProgram.SetKey), the order, the effective limits / rotation / transition / start mode.
     private static void ApplyToProgram(PlayerProgram prog, CustomPlaylist? prevP, CustomPlaylist p)
     {
         bool orderChanged = (prevP?.Settings.Order ?? PlaylistOrder.Sequential) != p.Settings.Order;

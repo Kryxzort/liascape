@@ -2562,7 +2562,7 @@ public static class LiascapePlayerSelfTest
         private readonly object _gate = new();
         private readonly List<(string Cmd, string Path, string Value)> _log = new();
         private bool _exists;
-        private string _key = "";
+        private string _key = "", _items = "null";
         public string Path { get; }
         public HashSet<string> Refuse { get; } = new();
         public Dictionary<string, int> DelayMs { get; } = new();
@@ -2588,6 +2588,8 @@ public static class LiascapePlayerSelfTest
         public void Clear() { lock (_gate) _log.Clear(); }
         // a restart without its snapshot: the program is gone from the player
         public void Lose() { lock (_gate) _exists = false; }
+        // a restart with an older snapshot: the program under the key it had then
+        public void Restored(string key) { lock (_gate) _key = key; }
         public List<(string Cmd, string Path, string Value)> Log() { lock (_gate) return _log.ToList(); }
         public List<string> Sets(string path) => Log().Where(x => x.Cmd == "set" && x.Path == path).Select(x => x.Value).ToList();
         private void Serve(Socket c)
@@ -2607,7 +2609,7 @@ public static class LiascapePlayerSelfTest
                     string Arg(string n) => args.ValueKind == JsonValueKind.Object && args.TryGetProperty(n, out var v)
                         ? (v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : v.GetRawText()) : "";
                     var path = Arg("path");
-                    lock (_gate) _log.Add((cmd, path, cmd == "create" && args.ValueKind == JsonValueKind.Object ? args.GetRawText() : Arg("value")));
+                    lock (_gate) _log.Add((cmd, path, cmd is "create" or "program.rekey" && args.ValueKind == JsonValueKind.Object ? args.GetRawText() : Arg("value")));
                     var id = idEl.ValueKind == JsonValueKind.String ? JsonSerializer.Serialize(idEl.GetString()) : idEl.GetRawText();
                     if (DelayMs.TryGetValue(cmd is "set" or "get" ? cmd + ":" + path : cmd, out var ms)) Thread.Sleep(ms);
                     string reply;
@@ -2622,13 +2624,16 @@ public static class LiascapePlayerSelfTest
                             {
                                 "hello" => "{\"pid\":1,\"capabilities\":[]}",
                                 "state" => $"{{\"programs\":[{(_exists ? $"{{\"id\":\"{_id}\"}}" : "")}],\"outputs\":{Outputs}}}",
-                                "create" => Created(),
+                                "create" => Created(args.GetProperty("props")),
                                 "destroy" => Destroyed(),
+                                "program.rekey" when Arg("key") is { Length: > 0 } k => SetKey(k),
                                 "program.play" => "{\"corr\":\"tr-1\",\"path\":\"/a.mp4\"}",
                                 "get" when path.StartsWith(_id + ".", StringComparison.Ordinal) && !_exists => null,
                                 "get" when path == _id + ".key" => $"{{\"value\":{JsonSerializer.Serialize(_key)}}}",
+                                "get" when path == _id + ".items" => $"{{\"value\":{_items}}}",
                                 "get" => "{\"value\":null}",
                                 "set" when path == _id + ".key" => SetKey(Arg("value")),
+                                "set" when path == _id + ".items" => SetItems(Arg("value")),
                                 _ => "{}",
                             };
                         }
@@ -2641,9 +2646,10 @@ public static class LiascapePlayerSelfTest
             }
             catch { }
         }
-        private string Created() { _exists = true; return "{}"; }
+        private string Created(JsonElement props) { _exists = true; _key = props.GetProperty("key").GetString() ?? ""; return SetItems(props.GetProperty("items").GetRawText()); }
         private string Destroyed() { _exists = false; return "{}"; }
         private string SetKey(string k) { _key = k; return "{}"; }
+        private string SetItems(string json) { _items = json; return "{}"; }
         public void Dispose() { try { _l.Dispose(); } catch { } try { File.Delete(Path); } catch { } }
     }
 
@@ -2683,6 +2689,28 @@ public static class LiascapePlayerSelfTest
                 if (items.Count == 0 || !items[^1].Contains("c.mp4") || items[^1].Contains("b.mp4"))
                     fails.Add($"playlist key: the push after B then A sent items {string.Join(" | ", items)} (want [a, c])");
                 Done(f1);
+            }
+            // the bar's list under another key goes on as that playlist (`program.rekey {id, key}`), another list is another
+            // playlist (`set key`, then its items); a player restored from before the change is told by the reapply the same way
+            if (Loaded("identity") is { } f8)
+            {
+                string Told() => string.Join(" ", f8.Log().Where(x => x.Cmd == "program.rekey" || (x.Cmd == "set" && x.Path is "prog:main.key" or "prog:main.items"))
+                    .Select(x => x.Cmd == "program.rekey" ? "rekey" + x.Value.Replace("\"", "") : x.Path[10..] + (x.Path.EndsWith("key") ? "=" + x.Value : "")));
+                void Tell(string what, Action change, string want)
+                {
+                    f8.Clear();
+                    change();
+                    LiascapePlayerMedia.Drain().Wait(5000);
+                    if (Told() is var told && told != want) fails.Add($"playlist key: {what}: told the player `{told}`, want `{want}`");
+                }
+                Tell("the bar saved as Mix", () => LiascapePlayerProgram.SetItems([a, b], "name:Mix"), "rekey{id:prog:main,key:name:Mix}");
+                Tell("another playlist loaded", () => LiascapePlayerProgram.SetItems([b, c], "name:B"), "key=name:B items");
+                Tell("…then an edit of it", () => LiascapePlayerProgram.SetItems([b, c, a], "name:B"), "items");
+                f8.Restored("bar");
+                Tell("restored from before the bar's name", LiascapePlayerProgram.Reapply, "rekey{id:prog:main,key:name:B}");
+                f8.Refuse.Add("program.rekey");
+                Tell("a player without it", () => LiascapePlayerProgram.SetItems([b, c, a], "name:C"), "rekey{id:prog:main,key:name:C} key=name:C");
+                Done(f8);
             }
             // the player refuses the new key: the new items never go under the old key (its resume point is the old playlist's)
             if (Loaded("refused") is { } f2)
@@ -2966,8 +2994,10 @@ public static class LiascapePlayerSelfTest
                 LiascapePlayerProgram.MovePoint("name:New", "trash:pl-1");
                 prog.SetItems([clip], "name:New");
                 LiascapePlayerMedia.Drain().Wait(8000);
-                if (fake.Sets(prog.Id + ".key").LastOrDefault() != "name:New")
-                    fails.Add($"playlist moves: {prog.Id}: a new playlist of the deleted one's name: key(s) sent `{string.Join(" ", fake.Sets(prog.Id + ".key"))}`, want name:New");
+                // (the same list: sent as a new name of what plays, PlayerProgram.SetKey)
+                var named = fake.Log().Where(x => x.Cmd == "program.rekey" && x.Value.Contains("\"key\"")).Select(x => x.Value).ToList();
+                if (named.Count != 1 || !named[0].Contains("\"name:New\"") || !named[0].Contains(prog.Id))
+                    fails.Add($"playlist moves: {prog.Id}: a new playlist of the deleted one's name: key(s) sent `{string.Join(" ", named)}`, want name:New");
                 prog.Forget();
                 LiascapePlayerClient.Shared.StopEvents();
             }

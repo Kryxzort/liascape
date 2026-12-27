@@ -99,7 +99,11 @@ whose items changed re-anchors by the reorder rule; none → as `start`. `resume
 switches nothing (`{corr: null, resumed: true}`) and leaves a pause for the backend to lift.
 
 Resume points live in `<state>/resume.json` (≤ 50 keys, least recently put dropped), put whatever the mode when a
-keyed program is destroyed, stopped, re-keyed (the adapter sets `key` before `items`) and on `quit`. There is one per
+keyed program is destroyed, stopped, re-keyed (the adapter sets `key` before `items`) and on `quit`. A `set` of `key`
+is another playlist loaded: the old one's point is put then, and until an item of the new one starts (or a Play) nothing
+is put for either, so the old one's place never lands in the new one's order or over its point. `Prog::playing_key` is
+the playlist what plays belongs to; `program.json` keeps it beside `key`, so a restored rotation is still that playlist
+playing. There is one per
 key and program (`ResumePoint::program`): two screens on one playlist, or All and a screen, resume each where it was
 itself. A program with none of its own takes the key's most recent one, so a playlist picked for another screen goes
 on from where it last played.
@@ -116,6 +120,12 @@ that one up to date. A player restored from mismatched files and stopped before 
 point. Logged as `program.rekeyed`; by hand:
 `liascape ctl program.rekey '{"moves": [{"seq": 1, "from": "name:A", "to": "name:B"}]}'` (a `seq` above
 `moved_seq`; the backend's are ms since 1970, so a larger one would mute its next renames).
+
+What plays can go on as another playlist without a rename: the bar saved under a name, its playlist deleted (the bar is
+an unsaved one then), that delete's Undo. `program.rekey {id, key}` (`Programs::rekey_playing`) says so for one program:
+the old key keeps the place it had, everything after is `key`'s: the next point, a resumed Play that plays on. The
+backend sends it when the bar's key changes and its list is the one the player has, a `set` of `key` when the list is
+another (`PlayerProgram.SetKey`); a saved playlist with exactly the list that plays therefore counts as the one playing.
 
 The backend's side (`LiascapePlayerProgram.MovePoint`, `src/backend/Helpers/PlaylistMoves.cs`): a rename logs one move,
 `name:<old>` → `name:<new>` (the saved file's name, the same on every screen), in the data dir's `playlist-moves.json`

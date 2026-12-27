@@ -2112,6 +2112,7 @@ fn rekey_recovers_from_any_mix_of_the_state_files() {
     ] {
         let mut program = program.clone();
         program["programs"][0]["props"]["key"] = json!(key);
+        program["programs"][0]["playing_key"] = json!(key);
         program["programs"][0]["key_seq"] = json!(key_seq);
         let mut resume = resume.clone();
         resume["points"][0][0] = json!(point);

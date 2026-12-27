@@ -875,8 +875,18 @@ fn program_random(rt: &mut Runtime, _: u64, args: &Value) -> Result<Value, ApiEr
 
 /// `program.rekey {moves: [{seq, from, to}]}` → `{applied_seq, applied}`: playlists renamed by
 /// the backend, its whole log of them each time (`Programs::rekey`). Every move is checked before
-/// any is applied; one applied before is passed over.
+/// any is applied; one applied before is passed over. `{id, key}` instead: what that program plays
+/// goes on as `key`'s (`Programs::rekey_playing`).
 fn program_rekey(rt: &mut Runtime, _: u64, args: &Value) -> Result<Value, ApiError> {
+    if args.get("id").is_some() || args.get("key").is_some() {
+        let (id, key) = (arg_str(args, "id")?, arg_str(args, "key")?);
+        if key.is_empty() || args.get("moves").is_some() {
+            return Err(bad_request(
+                "args: either `moves`, or `id` and a non-empty `key`".into(),
+            ));
+        }
+        return reply(rt.programs.rekey_playing(id, key, &mut rt.graph)?);
+    }
     let moves = args.get("moves").cloned().unwrap_or(Value::Null);
     let moves: Vec<KeyMove> = serde_json::from_value(moves)
         .map_err(|e| bad_request(format!("args.moves must be a list of {{seq, from, to}}: {e}")))?;

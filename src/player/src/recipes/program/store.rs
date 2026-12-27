@@ -60,6 +60,11 @@ pub struct ProgramDef {
     /// moves bring that one up to date and leave the other alone.
     #[serde(default)]
     pub key_seq: u64,
+    /// The key of the playlist that plays (`Prog::playing_key`): not its `key` while another
+    /// playlist is loaded and none of its items has started. Beside the key, so a rename changes
+    /// both in one write. `None` = nothing played.
+    #[serde(default)]
+    pub playing_key: Option<String>,
     pub order: OrderSnap,
 }
 
@@ -166,6 +171,7 @@ mod tests {
                     .unwrap()
                     .clone(),
                 key_seq: 7,
+                playing_key: Some("name:A".into()),
                 order: OrderSnap {
                     items: vec!["b".into(), "a".into()],
                     idx: 1,

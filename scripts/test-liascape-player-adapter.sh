@@ -3701,10 +3701,10 @@ rk_cur_more() { [ "$(rk_ncur)" -gt "$1" ]; }
 rk_save() { post /playlist/save "{\"name\":\"$1\",\"playlist\":{\"videoPaths\":$RKP,\"name\":\"$1\"}}" >/dev/null; }
 rk_rename() { post /playlist/rename "{\"name\":\"$1\",\"newName\":\"$2\"}" >/dev/null || bad "/playlist/rename $1 → $2 failed"; }
 rk_bar() { post /playlist/state "{\"videoPaths\":$RKP,\"settings\":{\"order\":0},\"name\":\"$1\"}" >/dev/null; }
-rk_from() {   # play $1 from item $2 (basename $3) and stop there: its point
+rk_from() {   # play $1 from item $2 (basename $3) and stop there: its point (its key $4: default name:$1)
   rk_bar "$1"; post /playlist/play-from "{\"paths\":$RKP,\"startIndex\":$2,\"settings\":{\"order\":0}}" >/dev/null
   waitfor $WAIT eval '[ "$(basename "$(cur path)")" = "'"$3"'" ] && settled' || bad "precondition: $1 from $3 → $(cur path)"
-  stop_now; waitfor $WAIT rk_at "name:$1" "$3" || bad "precondition: no point of $1 at $3: $(rk_keys)"
+  stop_now; waitfor $WAIT rk_at "${4:-name:$1}" "$3" || bad "precondition: no point of $1 at $3: $(rk_keys)"
 }
 rk_play() {   # Play $1 → what it started with, as rk_cur; "no new start …" when none came (never an earlier one's: the callers compare)
   local n; n=$(rk_ncur); rk_bar "$1"; post /playlist/play "{\"paths\":$RKP,\"settings\":{\"order\":0}}" >/dev/null
@@ -3749,6 +3749,30 @@ waitfor $WAIT rk_key_is bar || bad "deleted while it plays: key $(rk_key), want 
 post /library/undo '{}' >/dev/null
 waitfor $WAIT rk_key_is "name:RkTwo (2)" && [ "$(nsch)" = "$n0" ] && ok "deleted and undone while it plays: its key again, no switch" || bad "key $(rk_key), $(( $(nsch) - n0 )) switches"
 stop_now; waitfor $WAIT rk_at "name:RkTwo (2)" e2.mp4 && ok "…and its point under its name" || bad "after the stop: $(rk_keys)"
+
+# the bar becomes another playlist while it plays, with no new Play: the point is the playlist's it is when it stops
+rk_from RkOther 2 d.mp4; rk_bar ""
+post /playlist/play-from "{\"paths\":$RKP,\"startIndex\":1,\"settings\":{\"order\":0}}" >/dev/null
+waitfor $WAIT cur_is path "$E2" && waitfor $WAIT settled && rk_key_is bar || bad "precondition: the unsaved bar from e2.mp4 → key $(rk_key), $(cur path)"
+n0=$(nsch); rk_save RkMix; rk_bar RkMix
+waitfor $WAIT rk_key_is name:RkMix && [ "$(nsch)" = "$n0" ] && ok "the bar saved under a name while it plays: its key follows, no switch" || bad "key $(rk_key), $(( $(nsch) - n0 )) switches"
+stop_now; waitfor $WAIT rk_at name:RkMix e2.mp4 && ok "…and the point is the name's" || bad "after the stop: $(rk_keys)"
+got=$(rk_play RkMix); [ "$got" = '["e2.mp4",true]' ] || bad "Play RkMix: $got"
+post /playlist/state "{\"videoPaths\":[\"$E1\",\"$D\"],\"settings\":{\"order\":0},\"name\":\"RkOther\"}" >/dev/null
+rk_items() { ctl get '{"path":"prog:main.items"}' | jq '.value|length'; }
+waitfor $WAIT rk_key_is name:RkOther && waitfor $WAIT eval '[ "$(rk_items)" = 2 ]' || bad "precondition: RkOther loaded over RkMix: key $(rk_key), $(rk_items) items"
+stop_now; sleep 0.5
+rk_order() { jq --arg k "$1" '[.points[] | select(.[0] == $k) | .[1].order | length][0]' "$RKF"; }
+waitfor $WAIT rk_at name:RkMix e2.mp4 && rk_at name:RkOther d.mp4 && [ "$(rk_order name:RkMix) $(rk_order name:RkOther)" = "3 3" ] \
+  && ok "another playlist loaded over the playing one, then a stop: each keeps its own place and order" \
+  || bad "RkMix at $(rk_point name:RkMix) of $(rk_order name:RkMix), RkOther at $(rk_point name:RkOther) of $(rk_order name:RkOther) (want e2.mp4 of 3, d.mp4 of 3)"
+rk_from "" 0 e1.mp4 bar   # an older place of the unsaved bar
+got=$(rk_play RkMix); [ "$got" = '["e2.mp4",true]' ] || bad "Play RkMix: $got"
+post /playlist/delete '{"name":"RkMix"}' >/dev/null; waitfor $WAIT rk_key_is bar || bad "RkMix deleted while it plays: key $(rk_key)"
+stop_now; waitfor $WAIT rk_at bar e2.mp4 && rk_at name:RkMix none && ok "deleted while it plays, then stopped: the point is the unsaved bar's, none under the name" || bad "after the delete and a stop: $(rk_keys)"
+post /library/undo '{}' >/dev/null
+waitfor $WAIT rk_at name:RkMix e2.mp4 && ok "…and its Undo finds the place it was deleted at" || bad "after the Undo: $(rk_keys)"
+rk_bar "RkTwo (2)"
 
 quit_player
 rk_rename "RkTwo (2)" RkFour; rk_rename RkFour RkFive
@@ -3855,6 +3879,12 @@ waitfor $WAIT eval '[ "$(rs_get "$R2.key") $(rs_get prog:main.key)" = "bar:$N2 b
 post /library/undo '{}' >/dev/null; waitfor $WAIT eval '[ "$(rs_get "$R2.key") $(rs_get prog:main.key)" = "name:RsFour name:RsFour" ]' || bad "…after its Undo: keys $(rs_keys)"
 stop_now
 waitfor $WAIT rs_at name:RsFour "e2.mp4 d.mp4 e1.mp4" && ok "deleted and undone on All and a screen: All's point and the screen's apart" || bad "All and VIRTUAL-2 on RsFour: $(rs_all)"
+
+# a screen's own bar saved under a name while it plays
+rs_from "" "$N2" VIRTUAL-2 1 e2.mp4; [ "$(rs_get "$R2.key")" = "bar:$N2" ] || bad "precondition: VIRTUAL-2's key $(rs_get "$R2.key")"
+rk_save RsNew; rs_bar RsNew "$N2"
+waitfor $WAIT eval '[ "$(rs_get "$R2.key")" = name:RsNew ]' || bad "VIRTUAL-2's bar saved as RsNew: key $(rs_get "$R2.key")"
+stop_now; waitfor $WAIT rs_at name:RsNew "e2.mp4 none none" && ok "a screen's own bar saved under a name while it plays: the point is the name's" || bad "after the stop: $(rs_all)"
 
 # no player: renamed twice, deleted and undone; the next one gets every move
 quit_player

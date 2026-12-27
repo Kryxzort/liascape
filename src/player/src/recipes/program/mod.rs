@@ -229,7 +229,8 @@ impl ProgramVerbResult {
 pub struct ProgramRekeyResult {
     /// The last move applied, now or before.
     pub applied_seq: u64,
-    /// How many of the moves were news (the rest were applied before).
+    /// How many of the moves were news (the rest were applied before); with `id` and `key`, 1
+    /// when the program had another key.
     pub applied: u32,
 }
 
@@ -425,6 +426,9 @@ struct Pending {
     /// A resumed start: the play time and countdown B starts with (`None` = 0 and a full
     /// interval).
     resume: Option<(f64, Option<f64>)>,
+    /// The key of the playlist it plays an item of ([`Prog::playing_key`] once it starts): the
+    /// program's own when it was planned, which another playlist loaded meanwhile may have left.
+    key: String,
 }
 
 /// One program's live state.
@@ -469,8 +473,10 @@ struct Prog {
     broke_held: Option<(Reason, Option<String>)>,
     /// The play order changed by itself (a cycle's reshuffle): `program.json` is due.
     def_changed: bool,
-    /// The key whose playlist plays now (set by a play; its resume point is put when the
-    /// key changes).
+    /// The key whose playlist plays now (set by a play and by each item's start). It isn't
+    /// `cfg.key` between another playlist's load and the start of an item of it: the old one's
+    /// point was put at the load, and what plays is no place of the new one
+    /// ([`Programs::put_point`]).
     playing_key: Option<String>,
     /// The `seq` of the last rename (`program.rekey`) its key was checked against: an older move
     /// is about a playlist that had this name before, never this one.
@@ -778,6 +784,7 @@ impl Prog {
             reason,
             align,
             resume: None,
+            key: self.cfg.key.clone(),
         });
         self.held = false;
         ProgramAction::Start {
@@ -793,7 +800,8 @@ impl Prog {
         let Some(p) = self.pending.take() else { return };
         let from = self.order.current().map(str::to_string);
         let path = p.step.path.clone();
-        self.def_changed |= p.step.reshuffles();
+        self.def_changed |= p.step.reshuffles() || self.playing_key.as_deref() != Some(p.key.as_str());
+        self.playing_key = Some(p.key);
         self.order.commit(p.step);
         self.rearm = None;
         self.cur_src = b;
@@ -821,6 +829,19 @@ impl Prog {
                 path,
             }),
         );
+    }
+
+    /// What plays of the playlist keyed `from` (and an item of it on its way) is `to`'s from now
+    /// on → whether it played it.
+    fn plays_as(&mut self, from: &str, to: &str) -> bool {
+        if let Some(x) = self.pending.as_mut().filter(|x| x.key == from) {
+            x.key = to.to_string();
+        }
+        let plays = self.playing_key.as_deref() == Some(from);
+        if plays {
+            self.playing_key = Some(to.to_string());
+        }
+        plays
     }
 
     /// Where its playlist is now ([`resume::ResumePoint`]): `None` unless it plays an item.
@@ -1093,6 +1114,7 @@ impl Prog {
                         reason: Reason::Items,
                         align: Align::Now,
                         resume: None,
+                        key: self.cfg.key.clone(),
                     });
                     let corr = CorrId(String::new());
                     self.commit(id, Some(shown), &corr, g, now);
@@ -1365,6 +1387,7 @@ impl Programs {
                     id: id.clone(),
                     props,
                     key_seq: p.key_seq,
+                    playing_key: p.playing_key.clone(),
                     order: store::OrderSnap {
                         items: p.order.items().to_vec(),
                         idx: p.order.index(),
@@ -1416,10 +1439,12 @@ impl Programs {
 
     /// `--restore`: a program [`configure`](Self::configure)d from `program.json` gets its
     /// saved order back and — when the outputs show its saved current item (`shown`, the
-    /// restored source; the parked one with no output) — its cursor, history, play time
-    /// and countdown; its first tick then arms per the rule (an end-of-video switch re-arms
+    /// restored source; the parked one with no output) — its cursor, history, play time and
+    /// countdown, and whose playlist plays: its point is kept and a resumed Play goes on, as
+    /// before the restart. Its first tick then arms per the rule (an end-of-video switch re-arms
     /// `align: end`). A snapshot of another revision re-anchors the cursor on the current
-    /// item (history `[current]`). Anything else: `idle` (`program.restore_mismatch`).
+    /// item (history `[current]`). Anything else: `idle` (`program.restore_mismatch`). Guard:
+    /// `tests/program.rs::a_restored_rotation_keeps_its_place`.
     pub fn restore(
         &mut self,
         id: &str,
@@ -1475,6 +1500,7 @@ impl Programs {
             p.order = Order::from_parts(items, at, shuffle, paths, vec![cur.clone()], 0);
         }
         p.started = true;
+        p.playing_key = Some(def.playing_key.clone().unwrap_or_else(|| p.cfg.key.clone()));
         p.cur_src = shown;
         p.played_ms = sn.played_ms.max(0.0);
         p.remaining_ms = sn.remaining_ms;
@@ -1522,11 +1548,15 @@ impl Programs {
     }
 
     /// Keep where `id`'s playlist is (its own resume point of its key) — on stop, destroy, a key
-    /// change (another playlist replaces it) and quit, whatever its `start_mode`.
+    /// change (another playlist replaces it, or what plays goes on under another name) and quit,
+    /// whatever its `start_mode`. Nothing while another playlist is loaded and none of its items
+    /// has started: the old one's point was put as its key left, and its place in the new one's
+    /// order would overwrite that one or the new one's own. Guard:
+    /// `tests/program.rs::a_playlist_loaded_over_the_playing_one_keeps_both_points`.
     pub fn put_point(&mut self, id: &str, g: &Graph) {
         let Some(p) = self.progs.get(id) else { return };
-        let key = p.playing_key.clone().unwrap_or_else(|| p.cfg.key.clone());
-        if key.is_empty() {
+        let key = p.cfg.key.clone();
+        if key.is_empty() || p.playing_key.as_deref() != Some(key.as_str()) {
             return;
         }
         let Some(pt) = p.resume_point(g) else { return };
@@ -1569,9 +1599,7 @@ impl Programs {
                     self.def_dirty = true;
                     playing.push(id.clone());
                 }
-                if p.playing_key.as_deref() == Some(m.from.as_str()) {
-                    p.playing_key = Some(m.to.clone());
-                }
+                self.def_dirty |= p.plays_as(&m.from, &m.to);
             }
             if point.is_none() && playing.is_empty() {
                 continue; // a repeat
@@ -1587,6 +1615,40 @@ impl Programs {
             );
         }
         ProgramRekeyResult { applied_seq: self.resume.moved_seq(), applied }
+    }
+
+    /// `program.rekey {id, key}`: what `id` plays goes on as the playlist keyed `key` (the bar
+    /// saved under a name, its playlist deleted, that delete's Undo): the same list, so unlike a
+    /// `set` of the key it is no other playlist. The old key keeps the place it had; from here on
+    /// the point is `key`'s and a resumed Play of it plays on. Guard:
+    /// `tests/program.rs::a_playlist_saved_while_it_plays_takes_the_place_along`.
+    pub fn rekey_playing(
+        &mut self,
+        id: &str,
+        key: &str,
+        g: &mut Graph,
+    ) -> Result<ProgramRekeyResult, ApiError> {
+        let from = self.progs.get(id).ok_or_else(|| no_program(id))?.cfg.key.clone();
+        let applied = u32::from(from != key);
+        if applied > 0 {
+            self.put_point(id, g);
+            let last_move = self.last_move();
+            if let Some(p) = self.progs.get_mut(id) {
+                p.plays_as(&from, key);
+                p.cfg.key = key.to_string();
+                p.key_seq = last_move;
+            }
+            let _ = g.set(&PropPath(format!("{id}.key")), PropValue::Str(key.to_string()));
+            self.def_dirty = true;
+            log::event(
+                "program",
+                Level::Info,
+                "program.rekeyed",
+                None,
+                json!({ "from": from, "to": key, "programs": [id] }),
+            );
+        }
+        Ok(ProgramRekeyResult { applied_seq: self.resume.moved_seq(), applied })
     }
 
     /// The last rename this player knows of: a key set now is the name after it.
@@ -1717,7 +1779,6 @@ impl Programs {
         };
         if p.cfg.start_resume {
             if p.started {
-                p.playing_key = Some(p.cfg.key.clone());
                 let path = p.order.current().unwrap_or("").to_string();
                 log::event(
                     "program",
@@ -1828,10 +1889,7 @@ impl Programs {
         let mut acts = Vec::new();
         self.def_dirty = true;
         // another playlist replaces this one (its key changes): keep where the old one was
-        if let Some(p) = self.progs.get(id)
-            && p.cfg.key != cfg.key
-            && p.playing_key.as_deref() == Some(p.cfg.key.as_str())
-        {
+        if self.progs.get(id).is_some_and(|p| p.cfg.key != cfg.key) {
             self.put_point(id, g);
         }
         let last_move = self.last_move();
@@ -1926,6 +1984,12 @@ impl Programs {
                         && (gone(p, &armed.step.path.clone()) || stale(p, &armed.step.path.clone()))
                     {
                         p.cancel_armed(id, "items", &mut acts);
+                    }
+                    // an armed B the new list plays next too is an item of that list
+                    if list_changed
+                        && let Some(armed) = p.pending.as_mut().filter(|x| x.align == Align::End)
+                    {
+                        armed.key.clone_from(&p.cfg.key);
                     }
                     if p.rearm.as_ref().is_some_and(|s| gone(p, &s.path) || stale(p, &s.path)) {
                         p.rearm = None;
@@ -2163,12 +2227,14 @@ impl Programs {
         };
         let align = p.pending.as_ref().map(|x| x.align).unwrap_or(Align::Now);
         let resume = p.pending.as_ref().and_then(|x| x.resume);
+        let key = p.pending.as_ref().map_or_else(|| p.cfg.key.clone(), |x| x.key.clone());
         p.pending = Some(Pending {
             corr: Some(corr.clone()),
             step,
             reason,
             align,
             resume,
+            key,
         });
         if let Some(b) = parked_b
             && align == Align::Now
@@ -2256,6 +2322,10 @@ impl Programs {
             let act = p.start(id, step, Reason::Rejoin, Align::Now, true, defaults_of);
             if let Some(pd) = p.pending.as_mut() {
                 pd.resume = Some(resume);
+                // the item that plays, whichever playlist the bar holds by now
+                if let Some(k) = &p.playing_key {
+                    pd.key.clone_from(k);
+                }
             }
             return vec![act];
         }
@@ -2384,6 +2454,7 @@ mod store_tests {
             id: "prog:main".into(),
             props: Map::new(),
             key_seq: 0,
+            playing_key: None,
             order: store::OrderSnap { items: v(order), idx, shuffle: false },
         }
     }
@@ -2455,6 +2526,7 @@ mod store_tests {
             let f = ps.program_file(&g);
             assert_eq!(f.programs[0].props["key"], json!(want), "{what}");
             assert_eq!(f.programs[0].key_seq, 7, "{what}");
+            assert_eq!(f.programs[0].playing_key.as_deref(), Some(want), "{what}");
             assert_eq!(ps.rekey(&mv, &mut g).applied, 0, "a repeat: {what}");
         }
         // a new A loaded into a restored program before the repeat arrives
@@ -2464,6 +2536,24 @@ mod store_tests {
         set_key(&mut g, &mut ps, "name:A");
         ps.rekey(&mv, &mut g);
         assert_eq!(ps.progs["prog:main"].cfg.key, "name:A");
+    }
+
+    /// A restored program whose bar had become B while A's item still played puts no point: A's
+    /// was put when B was loaded, and B's own stays. One whose own playlist plays puts it.
+    #[test]
+    fn a_restored_program_knows_whose_playlist_plays() {
+        for (playing, points) in [(Some("name:A"), 0), (Some("name:B"), 1), (None, 1)] {
+            let (mut g, mut ps, src) = setup();
+            g.set(&PropPath("prog:main.key".into()), PropValue::Str("name:B".into())).unwrap();
+            ps.configure("prog:main", &mut g);
+            let playing_key = playing.map(str::to_string);
+            let d = store::ProgramDef { playing_key, ..def(&["a", "b", "c", "d"], 1) };
+            ps.restore("prog:main", &d, Some(&snap(5)), 5, Some(src), &mut g);
+            ps.put_all_points(&g);
+            assert_eq!(ps.resume.len(), points, "{playing:?}");
+            let f = ps.program_file(&g);
+            assert_eq!(f.programs[0].playing_key.as_deref(), playing.or(Some("name:B")));
+        }
     }
 
     #[test]
