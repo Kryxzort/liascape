@@ -1,9 +1,9 @@
 #!/usr/bin/env -S python3 -I
 """How many cells of other probes each arm of scripts/matrix-cells-for.sh makes a landing run.
 
-Usage: scripts/arm-cell-counts.py [--check <cap>] [<repo root>]   prints `<cells> <probes> <arm's first file pattern>`, largest
+Usage: scripts/arm-cell-counts.py [--check <cap> [--allow <arm's first file pattern>=<cap>]…] [<repo root>]   prints `<cells> <probes> <arm's first file pattern>`, largest
 first; --check prints each arm over the cap, each `runs` regex that matches no cell and each probe that can't list its cells,
-and exits 1 on any.
+and exits 1 on any. --allow gives one arm its own cap (one that names no arm is a failure).
        scripts/arm-cell-counts.py --names <probe-file> <regex> [<repo root>]   prints the probe's cells the regex selects, one a line
 (what the landing requires a PASS line of after a probe's `--only` run); exits 1 where the probe can't list or the regex names none.
 The arms' `runs` calls are read as the shell reads them (quotes, `;`, `&&`, newlines): a quoted file name or regex counts, and
@@ -22,7 +22,10 @@ from concurrent.futures import ThreadPoolExecutor
 
 args = sys.argv[1:]
 cap = names_of = None
+allow = {}
 if args[:1] == ["--check"]: cap = int(args[1]); args = args[2:]
+while cap is not None and args[:1] == ["--allow"]:
+    head, n = args[1].rsplit("=", 1); allow[head] = int(n); args = args[2:]
 if args[:1] == ["--names"]: names_of = args[1:3]; args = args[3:]
 here = os.path.dirname(os.path.abspath(__file__))
 root = args[0] if args else os.path.join(here, "..")
@@ -159,5 +162,6 @@ elif __name__ == "__main__":
         for total, detail, head in rows: print(total, detail, head, sep="\t")
         if bad: print("\n".join(bad), file=sys.stderr); sys.exit(1)
     else:
-        bad += [f"{head}: {total} cells of other probes ({detail}), more than {cap}" for total, detail, head in rows if total > cap]
+        bad += [f"{head}: {total} cells of other probes ({detail}), more than {allow.get(head, cap)}" for total, detail, head in rows if total > allow.get(head, cap)]
+        bad += [f"--allow {head}: no arm selecting other probes' cells starts with it" for head in allow if head not in {r[2] for r in rows}]
         print("\n".join(bad)); sys.exit(1 if bad else 0)
