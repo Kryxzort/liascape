@@ -6,7 +6,9 @@
 //                     nothing moves; the text is only ever the true one; a level change alone is instant; picture settings-text-swap-mid.png
 //   text:wrapHint     the Transition style hint, a wrapped paragraph (SwapText block), follows a pick in its Select in place:
 //                     motion on the old paragraph leaves upwards while the new rises in, off a cross-fade, nothing moves; the
-//                     text is only ever the true one; picture settings-text-wraphint-mid.png
+//                     text is only ever the true one; picture settings-text-wraphint-mid.png. In a window narrow enough that one
+//                     wording takes a line more than another, the hint keeps the tallest one's height: neither the row under
+//                     it nor the Select moves in any frame of a pick; picture settings-text-wraphint-narrow.png
 //   copy:feedback     Keyboard shortcuts' Copy turns into a green "Copied" and settles back to "Copy" (hooks/useCopied.ts, the
 //                     sidebar pill's timing): the two faces roll (motion on) or only cross-fade (motion off, prefers-reduced-motion),
 //                     the button keeps its width and the command beside it never moves
@@ -1860,6 +1862,7 @@ app.whenReady().then(async () => {
     // SwapText block on the Transition style hint: a pick in its Select swaps the paragraph in place
     await cell("text:wrapHint — the Transition style hint swaps its wrapped paragraph in place (motion on, then off)", async () => {
       const v = [], STYLE = { reveal: "Reveal: the old one", frozen: "Frozen: both hold still" };
+      let texts = null;
       const hint = () => js(`return document.querySelector("[data-probe-hint]")?.textContent ?? null`);
       try {
         for (const motion of [true, false]) {
@@ -1883,9 +1886,42 @@ app.whenReady().then(async () => {
           v.push(...MO.judgeSwap(`motion ${m}: reveal → frozen`, f, a, b, { motion, morph: false }));
           const h1 = await js(`return document.querySelector("[data-probe-hint]").getBoundingClientRect().height`);
           console.log(`        ${m}: ${f.map((x) => x[1] === a ? "a" : x[1] === b ? "b" : "?").filter((x, i, l) => x !== l[i - 1]).join(" > ")}; new line opacity ${MO.brief(f.map((x) => [x[0], x[2]]))}; hint height ${h0} → ${h1}`);
+          texts = [a, b];
+        }
+        if (!texts) return v;
+        // a window where the two wordings take different numbers of lines (each laid out in the room the row leaves its hint)
+        const lines = () => js(`const row = window.__x.row("Transition style"), h = row.querySelector(".shint"), cs = getComputedStyle(row);
+          const w = row.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight) - parseFloat(cs.columnGap) - row.querySelector(".sctl").getBoundingClientRect().width;
+          return ${J(texts)}.map((t) => { const d = document.createElement("div"); d.style.cssText = "position:absolute;visibility:hidden;width:" + w + "px"; d.textContent = t; h.append(d);
+            const r = Math.round(d.getBoundingClientRect().height / parseFloat(getComputedStyle(d).fontSize)); d.remove(); return r; })`);
+        for (const motion of [true, false]) {
+          const m = `narrow, motion ${motion ? "on" : "off"}`;
+          await setSettings({ Morphs: motion, TransitionMethod: "reveal" }); await load();
+          let at = null, n = null;
+          for (let w = 1200; w >= 480 && !at; w -= 16) { win.setSize(w, 900); await sleep(120); n = await lines(); if (n[0] !== n[1]) at = w; } // the wordings are a word or two apart in length
+          await sleep(300); if (at) n = await lines();
+          if (!at || n[0] === n[1]) { v.push(`${m}: no window width wraps the two wordings differently (${J(n)}) — proved nothing`); continue; }
+          await js(`window.__x.row("Transition style").scrollIntoView({ block: "center" }); return true`); await sleep(500);
+          for (const pick of ["Frozen", "Full-live"]) {
+            await js(`window.__x.row("Transition style").querySelector(".sel").click(); return true`); await sleep(400);
+            const fr = js(`return await new Promise((res) => { const out = [], t0 = performance.now(), row = window.__x.row("Transition style"), next = window.__x.row("Volume keys change");
+              const seen = (e) => { const r = e.getBoundingClientRect(); return r.height > 0 && r.top >= 0 && r.bottom <= innerHeight && e.checkVisibility({ opacityProperty: true, visibilityProperty: true }); };
+              const f = () => { const t = performance.now() - t0;
+                out.push({ t: Math.round(t), text: row.querySelector(".shint").textContent, next: +next.getBoundingClientRect().top.toFixed(1), sel: +row.querySelector(".sel").getBoundingClientRect().top.toFixed(1), seen: seen(row) && seen(next) });
+                if (t < 1000) requestAnimationFrame(f); else res(out); }; requestAnimationFrame(f); })`);
+            await sleep(200);
+            if (!(await js(`const o = [...document.querySelectorAll(".sel-pop .sel-opt")].find((b) => b.textContent.trim() === ${J(pick)}); o?.click(); return !!o`))) return [...v, `${m}: no ${pick} option in the Select — proved nothing`];
+            if (motion && pick === "Frozen") { await sleep(110); await shot("text-wraphint-narrow", await js(`const r = window.__x.row("Transition style").getBoundingClientRect(); return { x: Math.round(r.x), y: Math.round(r.y) - 10, width: Math.round(r.width), height: Math.round(r.height) + 80 }`)); }
+            const f = await fr, ys = (k) => [...new Set(f.map((x) => x[k]))];
+            console.log(`        ${m}, ${at} px (${n.join(" / ")} em tall): → ${pick}: the next row at ${J(ys("next").slice(0, 6))}, the Select at ${J(ys("sel").slice(0, 6))}`);
+            if (!f.every((x) => x.seen)) v.push(`${m}: the row or the one under it is off screen — proved nothing`);
+            if (!f.at(-1).text.includes(`${pick}: both`) || f[0].text === f.at(-1).text) v.push(`${m}: the hint never followed the pick (${J(f.at(-1).text)}) — proved nothing`);
+            for (const [k, what] of [["next", "the row under the hint"], ["sel", "the Select"]])
+              if (Math.max(...ys(k)) - Math.min(...ys(k)) > 0.6) v.push(`${m}: → ${pick} moved ${what} (${J(ys(k).slice(0, 6))})`);
+          }
         }
         return v;
-      } finally { await reducedMotion(false); await setSettings({ TransitionMethod: "reveal", Morphs: true, SettingsLevel: "standard" }); }
+      } finally { win.setSize(1400, 900); await reducedMotion(false); await setSettings({ TransitionMethod: "reveal", Morphs: true, SettingsLevel: "standard" }); }
     });
 
     await cell("mute:look — theme colours, hover glow (none under no-glow), bg-live; pictures", async () => {

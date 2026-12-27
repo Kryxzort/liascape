@@ -3,6 +3,8 @@ import { createPortal } from "react-dom";
 import { EaseNumber } from "./EaseNumber";
 import { X, Image as ImageIcon, Film, TvMinimalPlay, Sparkles, AppWindow } from "lucide-react";
 import { captureSource, sourceEl, useMotion, FADE_EXIT_MS } from "./motion";
+import { glideY } from "./flipGlide";
+import { useLinger } from "../hooks/useLinger";
 import { YouTubeEmbed } from "./YouTubeEmbed";
 import { Segmented } from "./Segmented";
 import { SideTitle } from "./SideTitle";
@@ -25,9 +27,41 @@ import { type usePreview, usePreviewSound, previewLevel, setPreviewVolume, setPr
 
 
 // the head line for a focused card inside a multi-selection; the count eases in place as the selection grows or shrinks
-// (Guard: probe-hidden text:selNote)
+// COOL: as the selection reaches two cards the note rises in, and as it falls back to one the note fades out with the count it
+// had; the head's line and the panel's body glide into the room it takes and, once it has faded, back into the room it leaves
+// (as the body's notices do: hooks/useNoteGlide.ts). There as the sidebar opens, it comes in with the head. Motion off: it only
+// fades, the rest takes its place at once.
+// PERF: the head's height before comes from a ResizeObserver; the one after is read in the commit the note arrives or goes
+// in, never on a render without that change (an item switch measures nothing). Guard: probe-hidden text:selNote
+const NOTE_OUT_MS = 200;
 export function SelectionNote({ n }: { n: number }) {
-  return n > 1 ? <span className="shint side-sub" data-sel-note>applies to <EaseNumber value={n} /> selected</span> : null;
+  const motion = useMotion();
+  const note = useLinger(n > 1 ? n : null, NOTE_OUT_MS, motion);
+  const here = note.value != null;
+  const [atOpen, setAtOpen] = useState(here);
+  if (atOpen && !here) setAtOpen(false);
+  const slot = useRef<HTMLDivElement>(null), headH = useRef<number | null>(null), was = useRef(here);
+  useEffect(() => {
+    const head = slot.current?.closest(".side-head"); if (!head) return;
+    const ro = new ResizeObserver(([e]) => { headH.current = e.borderBoxSize[0].blockSize; });
+    ro.observe(head);
+    return () => ro.disconnect();
+  }, []);
+  useLayoutEffect(() => {
+    if (was.current === here) return;
+    was.current = here;
+    const head = slot.current?.closest(".side-head"), body = head?.nextElementSibling;
+    if (!motion || !head || !body || headH.current == null) return;
+    // a glide still running: it goes on from where the body is drawn now
+    const dy = headH.current - head.getBoundingClientRect().height + new DOMMatrix(getComputedStyle(body).transform).f;
+    glideY(body, dy); glideY(head, dy, "::after");
+  }, [here, motion]);
+  return (
+    <div ref={slot}>
+      {here && <span className={`shint side-sub${atOpen ? "" : " arrive"}${note.closing ? " leaving" : ""}`} data-sel-note aria-hidden={note.closing || undefined}>
+        applies to <EaseNumber value={note.value!} /> selected</span>}
+    </div>
+  );
 }
 
 // the head's tool slot (under the close button): the content (keyed per item) portals its tools there — Browse's "Show in

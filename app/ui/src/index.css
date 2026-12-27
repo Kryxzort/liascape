@@ -924,6 +924,11 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
 .swaptxt-block, .swaptxt-block .swaptxt-line { display: block; white-space: normal; }
 .swaptxt-block::before { width: var(--swap-w, 100%); }
 .swaptxt-block[data-prev] { overflow-x: visible; }
+/* `hold`: every wording the paragraph can take, unseen in its one cell, so its height is the tallest one's at any width */
+.swaptxt-held { display: grid; grid-template-columns: minmax(0, 1fr); }
+.swaptxt-held > span { grid-area: 1 / 1; }
+.swaptxt-hold { visibility: hidden; pointer-events: none; }
+.swaptxt-hold::before { content: attr(data-words) / ""; }
 .easenum { font-variant-numeric: tabular-nums; }
 .mini { padding: 4px 8px; border-radius: 6px; background: color-mix(in srgb, var(--surface0) var(--tr), transparent); color: var(--subtext);
   display: inline-flex; align-items: center; justify-content: center; gap: 5px;
@@ -1902,6 +1907,7 @@ input[type=range]:focus-visible { outline: none; }
 :root.no-motion .side-panel .side-vol-slide, :root.no-motion .side-panel .side-open { transition: opacity var(--fade-dur) linear !important; }
 /* the sidebar's two-faced controls (the ID pill, the favourite): their faces still cross-fade. Guard: probe-steam side:idPill:still, ws:favoriteOff */
 :root.no-motion .side-panel .xfade > * { transition: opacity var(--fade-dur) linear !important; }
+:root.no-motion .side-panel .side-sub { transform: none !important; transition: opacity var(--fade-dur) linear !important; }
 :root.no-motion .side-panel .side-title-ghost { animation: nm-out var(--fade-dur) linear forwards !important; }
 :root.no-motion .side-panel .side-title-ghost.late { animation-delay: var(--fade-dur) !important; }
 :root.no-motion .side-panel .side-content > .side-body:not(.wait) > .side-crash.leaving,
@@ -2032,7 +2038,11 @@ input[type=range]:focus-visible { outline: none; }
 .side-title-ghost { position: absolute; left: 0; right: 0; top: 0; pointer-events: none; user-select: none;
   animation: nm-out var(--fade-dur) linear forwards; }
 .side-title-ghost.late { animation-delay: var(--fade-dur); }
-.side-sub { display: block; margin-top: 3px; }
+/* the selection note (SidePanel.tsx SelectionNote): one that turns up with the sidebar open rises in, one that goes fades out
+   where it is, each from what shows at that moment. Guard: probe-hidden text:selNote */
+.side-sub { display: block; margin-top: 3px; transition: opacity .2s ease-out, transform .2s ease-out; }
+@starting-style { .side-sub.arrive { opacity: 0; transform: translateY(-6px); } }
+.side-sub.leaving { opacity: 0; transform: translateY(-4px); }
 .side-head-tools { grid-column: 2; grid-row: 2; display: flex; flex-direction: column; gap: 6px; }
 .side-head-tools:empty { display: none; }
 .side-tool { flex: none; width: 32px; height: 32px; padding: 0; border-radius: 9px; display: grid; place-items: center; color: var(--subtext);

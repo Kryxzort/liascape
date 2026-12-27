@@ -79,6 +79,8 @@ const TRANSITION_STYLE: Record<string, string> = {
   frozen: "Frozen: both hold still until it's done, the old one on its last frame and the new one on its first.",
   "full-live": "Full-live: both keep playing through it. The heaviest, noticeable at 4K.",
 };
+const transitionHint = (style: string) => "how one wallpaper changes to the next. " + style;
+const TRANSITION_HINTS = Object.values(TRANSITION_STYLE).map(transitionHint);
 
 const fmtBytes = (b: number) => b >= 1 << 30 ? `${(b / (1 << 30)).toFixed(1)} GB`
   : b >= 1 << 20 ? `${Math.round(b / (1 << 20))} MB` : `${Math.max(1, Math.round(b / 1024))} KB`;
@@ -993,8 +995,9 @@ export const Settings = memo(function Settings() {
       </Section>
 
       <Section title="Under the hood" icon={<Wrench size={15} />} lv="advanced">
-        {/* the hint follows the pick in place: the old paragraph leaves, the new rises in (SwapText block) */}
-        <Row label="Transition style" hint={<SwapText block value={"how one wallpaper changes to the next. " + (TRANSITION_STYLE[g<string>("transitionMethod", "reveal")] ?? TRANSITION_STYLE.reveal)} />} rk="transitionMethod">
+        {/* the hint follows the pick in place: the old paragraph leaves, the new rises in (SwapText block); it keeps its
+            tallest wording's height (`hold`), so no row below moves and the Select stays under the pointer */}
+        <Row label="Transition style" hint={<SwapText block hold={TRANSITION_HINTS} value={transitionHint(TRANSITION_STYLE[g<string>("transitionMethod", "reveal")] ?? TRANSITION_STYLE.reveal)} />} rk="transitionMethod">
           <Select value={g("transitionMethod", "reveal")} onChange={(v) => set("transitionMethod", v)}
             options={[{ value: "reveal", label: "Reveal" }, { value: "frozen", label: "Frozen" }, { value: "full-live", label: "Full-live" }]} />
         </Row>

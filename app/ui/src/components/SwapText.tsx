@@ -16,15 +16,18 @@ import { softSpring, softSpringCss } from "./flipGlide";
 // page's layouts through the swap).
 // `children`: what the line draws when it holds more than its words (a number easing inside them: "Downloading 42%"); `value`
 // is still the words as they read, the leaving line's. `block`: a paragraph that wraps (a hint under a pick): the box is its
-// container's width, so only the words leave and rise, nothing morphs; its height is the new words' at once.
+// container's width, so only the words leave and rise, nothing morphs; its height is the new words' at once, or with `hold`
+// (every wording it can take) always its tallest wording's, so what sits below never moves by a line when a narrow window
+// wraps one of them longer, nor the control the user is picking with. CSS alone does it (index.css .swaptxt-hold: each wording
+// laid out unseen in the paragraph's own cell), so it holds at any width with nothing measured.
 // Never for text being typed or selected. Guards: probe-settings text:swap:<on|off|reduced>, text:wrapHint
 const RISE = "0.45em";
 const LEAVE_MS = 200, IN_MS = 220, MORPH_STEPS = 32;
 
 type Run = { ghost: Animation | null; line: Animation[]; morph: Animation[]; end: ReturnType<typeof setTimeout> | null };
 
-export function SwapText({ value, by = value, className, block = false, children }: {
-  value: string; by?: string; className?: string; block?: boolean; children?: ReactNode;
+export function SwapText({ value, by = value, className, block = false, hold, children }: {
+  value: string; by?: string; className?: string; block?: boolean; hold?: string[]; children?: ReactNode;
 }) {
   const motion = useMotion();
   const box = useRef<HTMLSpanElement>(null), line = useRef<HTMLSpanElement>(null);
@@ -84,8 +87,9 @@ export function SwapText({ value, by = value, className, block = false, children
   }, [value, by, motion, block]);
 
   return (
-    <span ref={box} className={`swaptxt${block ? " swaptxt-block" : ""}${className ? ` ${className}` : ""}`}>
+    <span ref={box} className={`swaptxt${block ? " swaptxt-block" : ""}${hold ? " swaptxt-held" : ""}${className ? ` ${className}` : ""}`}>
       <span ref={line} className="swaptxt-line">{children ?? value}</span>
+      {hold?.map((w) => <span key={w} className="swaptxt-hold" data-words={w} aria-hidden="true" />)}
     </span>
   );
 }

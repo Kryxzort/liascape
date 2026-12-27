@@ -79,7 +79,10 @@
 //                    EaseNumber.tsx): "Hide" → "Hide 2" swaps (motion on the old words leave upwards, the new rise in; off a
 //                    cross-fade, nothing moves), "Hide 2" → "Hide 3" rolls the number alone; picture hidden-text-hidetile.png
 //   text:selNote     the sidebar head's "applies to N selected": a Ctrl-click that adds a card rolls N in place (off: a
-//                    cross-fade), the words around it stay
+//                    cross-fade), the words around it stay. 1 ↔ 2 selected: the note rises in and fades out through in-between
+//                    opacities and the panel's body glides with the head (off: the note only fades, the body takes its place
+//                    at once); a card taken off and put back while the note fades keeps it and moves nothing. Pictures
+//                    hidden-text-selnote-in.png, -out.png
 // Screenshots: <LIASCAPE_OUT>/hidden-*.png. Exit 1 on any FAIL. LIASCAPE_ONLY = a regex over the cell names.
 const { app, BrowserWindow } = require("electron");
 const MO = require("./motion-off"); // SwapText / EaseNumber frames (SWAP_SAMPLE, judgeSwap)
@@ -1119,6 +1122,36 @@ app.whenReady().then(async () => {
           console.log(`        ${m}: ${(fr ?? []).map((x) => x[1]).filter((x, i, a) => x !== a[i - 1]).join(" > ")}`);
           if (!(fr ?? []).some((x) => /^applies to 3 selected$/.test(x[1] ?? ""))) v.push(`motion ${m}: the note never read "applies to 3 selected" (${J((fr ?? []).at(-1)?.[1])}) — proved nothing`);
           v.push(...MO.judgeSwap(`motion ${m}: applies to 2 → 3 selected, the number`, num(fr), "2", "3", { motion, morph: false }));
+          // the note itself: k4 and k3 taken off (3 → 2 → 1), k3 put back and taken off again. The body sampled as drawn
+          const PARTS = { note: `${SIDE} .side-sub`, body: `${SIDE} .side-scroll` };
+          const step = async (t, pic) => {
+            const b = await cardBox(t); if (!b) return null;
+            await sleep(300);
+            if (!(await page(`return !!document.elementFromPoint(${b.x}, ${b.y})?.closest(".card")?.querySelector('[data-title="${t}"]')`))) return null; // something lies over the card
+            const s = js(MO.SAMPLE(PARTS, 1300)); await sleep(150);
+            await clickAt(b.x, b.y, "left", ["control"]);
+            if (pic && motion) { await sleep(60); await shot(`text-selnote-${pic}`); }
+            return await s;
+          };
+          if (!(await step("k4")) || !(await js(`document.querySelector("${SIDE} .side-sub")?.textContent === "applies to 2 selected"`))) return [...v, `motion ${m}: k4 off never left "applies to 2 selected" — proved nothing`];
+          for (const [what, pic] of [["leave", "out"], ["appear", "in"]]) {
+            const s = await step("k3", pic); if (!s) return [...v, `motion ${m}: k3's card is covered or gone — proved nothing`];
+            const name = `motion ${m}: the note at ${what === "leave" ? "2 → 1" : "1 → 2"} selected`, ys = s.body.map((x) => x[3]), dist = Math.abs(ys.at(-1) - ys[0]);
+            console.log(`        ${m} ${what}: opacity ${MO.brief(s.note)}; body at ${[...new Set(ys)].slice(0, 12).join(" ")}`);
+            v.push(...MO.judge(name, s.note, { [what]: true, still: !motion, maxMs: motion ? 450 : 330 }));
+            if (dist < 5) v.push(`${name}: the body moved ${dist} px — proved nothing`);
+            const mids = new Set(ys.filter((y) => y > Math.min(ys[0], ys.at(-1)) + 1 && y < Math.max(ys[0], ys.at(-1)) - 1)).size;
+            if (motion ? mids < 3 : mids > 0) v.push(`${name}: the body went through ${mids} places in between (${J([...new Set(ys)].slice(0, 6))}), want ${motion ? "a glide (≥ 3)" : "its new place at once"}`);
+          }
+          // off and on again within the fade (in the page: 80 ms apart whatever the machine does)
+          const s = js(MO.SAMPLE(PARTS, 900)); await sleep(150);
+          await page(`const c = [...document.querySelectorAll(".lib-scroll .card:not([data-leaving])")].find((x) => x.querySelector('[data-title="k3"]')).querySelector(".thumb-wrap");
+            const hit = () => c.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ctrlKey: true })); hit(); await new Promise((r) => setTimeout(r, 80)); hit();`);
+          const q = await s, qy = [...new Set(q.body.map((x) => x[3]))];
+          console.log(`        ${m} off and on: opacity ${MO.brief(q.note)}; body at ${qy.slice(0, 8).join(" ")}`);
+          if (!q.note.some((x) => x[1] != null && x[1] < 0.95)) v.push(`motion ${m}: k3 off and on never started the note's fade — proved nothing`);
+          if (q.note.some((x) => x[1] == null) || (q.note.at(-1)[1] ?? 0) < 0.99) v.push(`motion ${m}: k3 off and on within the fade: the note went (${MO.brief(q.note)}), want it to come back from where it was`);
+          if (Math.max(...qy) - Math.min(...qy) > 0.75) v.push(`motion ${m}: k3 off and on within the fade moved the body (${J(qy.slice(0, 6))})`);
         }
         return v;
       } finally { await setSettings({ morphs: true }); }
