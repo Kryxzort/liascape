@@ -4,16 +4,20 @@
 //   node lint/playlist-bar.mjs
 import { playlistBars } from "../src/store/playlistBar.ts";
 
-const J = JSON.stringify, SAVE_MS = 20;
+const J = JSON.stringify, SAVE_MS = 20, RETRY = { first: 30, most: 120, tellAfter: 100 };
 const tick = () => new Promise((r) => setImmediate(r));
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function world(disk) {
-  const w = { disk: structuredClone(disk), at: "all", on: { of: "all", ...bar(disk.all) }, calls: [], sent: [] };
+  const w = { disk: structuredClone(disk), at: "all", on: { of: "all", ...bar(disk.all) }, calls: [], sent: [], tried: [], told: [] };
   // `old`: the request is worked on at once and only its answer is late (a slow read carries what was there when it was asked)
+  // `noSave` / `noRead`: such a request fails at once with this error
   const call = (kind, of, work) => new Promise((ok, no) => {
+    const down = kind === "save" ? w.noSave : w.noRead;
+    if (kind === "save") w.tried.push(of);
+    if (down) return no(down);
     const c = { kind, of, old: undefined, work, go: async () => { w.calls.splice(w.calls.indexOf(c), 1); ok(c.old !== undefined ? c.old : work()); await tick(); },
-      fail: async () => { w.calls.splice(w.calls.indexOf(c), 1); no(new Error("down")); await tick(); } };
+      fail: async (e = new Error("down")) => { w.calls.splice(w.calls.indexOf(c), 1); no(e); await tick(); } };
     w.calls.push(c);
   });
   w.b = playlistBars({
@@ -24,7 +28,8 @@ function world(disk) {
       if ("name" in b) (w.names ??= {})[of] = b.name;
       if ("settings" in b) (w.sets ??= {})[of] = b.settings;
       w.sent.push([of, b.videoPaths?.join("") ?? null]); }),
-  }, SAVE_MS);
+    failed: (e, kept) => w.told.push([e.message, kept]),
+  }, SAVE_MS, RETRY);
   w.edit = (paths) => { w.on = { ...w.on, videoPaths: [...paths] }; w.b.edited(); };
   w.set = (settings) => { w.on = { ...w.on, settings }; w.b.edited(false); };
   w.pick = (of) => { w.at = of; const done = w.b.follow(); return done; };
@@ -33,6 +38,14 @@ function world(disk) {
   w.rest = async () => { for (let quiet = 0; quiet < 2;) { await tick(); if (w.calls.length) { quiet = 0; await w.calls[0].go(); } else { quiet++; await pause(SAVE_MS + 10); } } };
   return w;
 }
+const AWAY = new TypeError("away"), FULL = Object.assign(new Error("full"), { status: 500 }), BAD = Object.assign(new Error("bad"), { status: 400 });
+// waited for, never timed: a busy machine only takes longer
+const until = async (f) => { for (const t0 = Date.now(); !f() && Date.now() - t0 < 3000;) await pause(5); };
+// three more tries of a save have failed
+const outage = async (w) => { const n = w.tried.length; await until(() => w.tried.length >= n + 3); await tick(); };
+// saves work again: the next try is on its way
+const up = async (w) => { w.noSave = null; await until(() => w.calls.some((c) => c.kind === "save")); };
+const ended = (p, ms = 2000) => Promise.race([p.then(() => "done", (e) => e.message), pause(ms).then(() => "hangs")]);
 const bar = (paths, name = null) => ({ videoPaths: [...paths], settings: null, name });
 // a delete of b whose request failed, b off both bars at the backend; the library's answer waits for `w.lib`
 async function lost() {
@@ -347,12 +360,117 @@ const CASES = {
     const early = done; await w.rest(); await p;
     return [[early, false], [w.disk.all, ["a", "b"]]];
   },
+  // ---- a save that fails: the edit stays, and is saved once the backend takes it
+  async "a save that failed, then a read of the bar: the edit stays, and is saved by itself once saves work again"() {
+    const w = world({ all: "abc" });
+    w.noSave = FULL; w.edit("ab"); await pause(SAVE_MS + 10); void w.b.sync(); await w.rest(); const mid = shown(w);
+    await up(w); await w.rest();
+    return [[mid, "all:ab"], [shown(w), "all:ab"], [w.disk.all, ["a", "b"]]];
+  },
+  async "the socket back up asks for the bar: the edit goes out with that, not at the next try"() {
+    const w = world({ all: "abc" });
+    w.noSave = w.noRead = AWAY; w.edit("ab"); await outage(w);
+    w.noSave = w.noRead = null; const pass = w.b.ask("all"); await tick(); const first = w.calls[0]?.kind; await w.rest(); w.b.bring(await pass);
+    return [[first, "save"], [shown(w), "all:ab"], [w.disk.all, ["a", "b"]]];
+  },
+  async "tries grow apart, and none runs once everything is saved"() {
+    const w = world({ all: "abc" });
+    // 30 + 60 + 120 + 120 + 120 ms apart at least, whatever the machine does
+    w.noSave = AWAY; w.edit("ab"); await until(() => w.tried.length); const t0 = Date.now(); await until(() => w.tried.length > 5); const took = Date.now() - t0, n = w.tried.length;
+    await up(w); await w.rest(); const after = w.tried.length; await pause(2 * RETRY.most);
+    return [[n > 5 && took > 400 ? "calm" : `${n} tries in ${took} ms`, "calm"], [w.tried.length, after], [w.sent.length, 1]];
+  },
+  async "a switch while the save fails: the bar left keeps its edit, shown again and saved later"() {
+    const w = world({ all: "abc", X: "xy" });
+    w.noSave = FULL; w.edit("ab"); void w.pick("X"); await w.rest(); const x = shown(w);
+    void w.pick("all"); await w.rest(); const back = shown(w); void w.pick("X"); await w.rest();
+    await up(w); await w.rest();
+    return [[x, "X:xy"], [back, "all:ab"], [shown(w), "X:xy"], [w.disk, { all: ["a", "b"], X: "xy" }]];
+  },
+  async "…with no read answered either, the bar left can still be shown: all of it is known here"() {
+    const w = world({ all: "abc", X: "xy" });
+    w.noSave = FULL; w.edit("ab"); void w.pick("X"); await w.rest();
+    w.noSave = w.noRead = AWAY; void w.pick("all"); await outage(w); const back = shown(w), play = (await w.b.barFor("all")).videoPaths.join("");
+    return [[back, "all:ab"], [play, "ab"]];
+  },
+  async "several edits on two bars while it is away: one save a bar once it is back, the newest"() {
+    const w = world({ all: "abc", X: "xyz" });
+    w.noSave = FULL; w.edit("ab"); await pause(SAVE_MS + 10); w.edit("a"); void w.pick("X"); await w.rest();
+    w.edit("xy"); await pause(SAVE_MS + 10); w.edit("x"); await outage(w);
+    await up(w); await w.rest();
+    return [[[...w.sent].sort(), [["X", "x"], ["all", "a"]]], [w.disk, { all: ["a"], X: ["x"] }], [shown(w), "X:x"]];
+  },
+  async "a hidden bar's name saved after its failed edit loses nothing of the edit"() {
+    const w = world({ all: "abc", X: "xy" });
+    const at = w.b.here(); w.noSave = FULL; w.edit("ab"); void w.pick("X"); await w.rest(); w.b.name(at, "N"); await outage(w);
+    await up(w); await w.rest();
+    return [[w.disk.all, ["a", "b"]], [w.names, { all: "N" }], [w.sent, [["all", "ab"]]]];
+  },
+  async "…and that name alone, unsaved, takes nothing of the bar's answer but the name"() {
+    const w = world({ all: "abc", X: "xy" });
+    const at = w.b.here(); void w.pick("X"); await w.rest(); w.noSave = FULL; w.b.name(at, "N"); w.disk.all = "abcd";
+    void w.pick("all"); await w.rest();
+    return [[shown(w), "all:abcd"], [w.on.name, "N"]];
+  },
+  async "an edit made while a save is failing goes out after it, whole"() {
+    const w = world({ all: "abc" });
+    w.edit("ab"); await pause(SAVE_MS + 10); w.edit("a"); await pause(SAVE_MS + 10); await w.next("save", "all").fail(); await w.rest();
+    return [[w.sent, [["all", "a"]]], [shown(w), "all:a"]];
+  },
+  async "said once however many tries fail, again only after everything was saved, and never when it recovers soon"() {
+    const w = world({ all: "abc" });
+    w.noSave = AWAY; w.edit("ab"); await until(() => w.tried.length); await up(w); await w.rest(); const soon = w.told.length;
+    w.noSave = AWAY; w.edit("a"); await until(() => w.told.length); w.edit("b"); await outage(w); const once = [...w.told];
+    await up(w); await w.rest(); w.noSave = FULL; w.edit("c"); await until(() => w.told.length > 1); await outage(w);
+    return [[soon, 0], [once, [["away", true]]], [w.told, [["away", true], ["full", true]]]];
+  },
+  async "a refusal (4xx) is said, never sent again, and the bar is as last saved; the next edit is saved"() {
+    const w = world({ all: "abc" });
+    w.noSave = BAD; w.edit("ab"); await until(() => w.tried.length); await pause(2 * RETRY.most); await w.rest(); const mid = [shown(w), w.tried.length, w.told];
+    w.noSave = null; w.edit("ac"); await w.rest();
+    return [[mid, ["all:abc", 1, [["bad", false]]]], [w.disk.all, ["a", "c"]], [shown(w), "all:ac"]];
+  },
+  async "…with an edit made while it was on its way: that one stays and is sent"() {
+    const w = world({ all: "abc" });
+    w.edit("ab"); await pause(SAVE_MS + 10); w.edit("a"); await w.next("save", "all").fail(BAD); await w.rest();
+    return [[shown(w), "all:a"], [w.disk.all, ["a"]], [w.told, [["bad", false]]]];
+  },
+  async "who waits for the saves never hangs: a rename or an Undo is told why, a Play, a read and a delete go on with the edit"() {
+    const w = world({ all: "abc", X: "xy" });
+    w.noSave = FULL; w.edit("ab"); const out = [await ended(w.b.saved())];
+    void w.pick("X"); await w.rest(); const p = w.b.barFor("all"); await w.rest();
+    out.push((await p).videoPaths.join(""), await ended(w.b.saved()), await ended(w.b.trashStart(new Set(["y"]))));
+    w.noSave = BAD; out.push(await ended(w.b.saved())); w.noSave = null; out.push(await ended(w.b.saved()));
+    return [[out, ["full", "ab", "full", "done", "bad", "done"]]];
+  },
+  async "a delete that goes through while an edit is unsaved: what went comes back on no bar, the edit stays"() {
+    const w = world({ all: "abcd", X: "xy" });
+    w.noSave = FULL; w.edit("abc"); const t = await w.b.trashStart(new Set(["b"])); w.disk.all = ["a", "c", "d"];
+    const end = w.b.trashEnd(t, new Set()); await w.rest(); await end; const mid = shown(w);
+    void w.pick("X"); await w.rest(); void w.pick("all"); await w.rest(); const back = shown(w);
+    await up(w); await w.rest();
+    return [[mid, "all:ac"], [back, "all:ac"], [w.disk.all, ["a", "c"]]];
+  },
+  async "a delete that fails while an edit is unsaved: its item is back on the bar it was on, shown or not, with the edit"() {
+    const w = world({ all: "abcd", X: "xy" });
+    w.noSave = FULL; w.edit("abc"); const t = await w.b.trashStart(new Set(["b"])); w.edit("a"); void w.pick("X"); await w.rest();
+    w.noSave = w.noRead = AWAY; const end = await ended(w.b.trashFailed(t, async () => { throw AWAY; }));
+    w.noRead = null; await up(w); await w.rest();
+    return [[end, "done"], [w.disk.all, ["a", "b"]], [shown(w), "X:xy"]];
+  },
+  async "what the backend made of a late save (an item trashed elsewhere) is read once it is in"() {
+    const w = world({ all: "abc" });
+    w.noSave = AWAY; w.edit("ab"); await until(() => w.tried.length); await up(w);
+    await w.next("save", "all").go(); w.disk.all = ["a"]; await w.rest();
+    return [[shown(w), "all:a"]];
+  },
 };
 
+// all at once: each has a world of its own and mostly waits
 let bad = 0;
-for (const [name, run] of Object.entries(CASES)) {
+await Promise.all(Object.entries(CASES).map(async ([name, run]) => {
   let got;
-  try { got = await Promise.race([run(), pause(3000).then(() => [["never ended", ""]])]); } catch (e) { got = [[`threw ${e.message}`, ""]]; }
+  try { got = await Promise.race([run(), pause(20_000).then(() => [["never ended", ""]])]); } catch (e) { got = [[`threw ${e.message}`, ""]]; }
   for (const [is, want] of got) if (J(is) !== J(want)) { console.error(`playlist-bar: ${name}: got ${J(is)}, want ${J(want)}`); bad++; }
-}
-if (bad) process.exit(1);
+}));
+process.exit(bad ? 1 : 0); // (a case may leave its saves failing, tried again for ever)

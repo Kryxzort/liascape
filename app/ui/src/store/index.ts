@@ -1198,9 +1198,9 @@ export const useStore = create<State>((set, get) => ({
     });
   },
   async undo() {
-    await bars.saved(); // an edit made just before is saved first: after the Undo its list would be without what came back
     let r;
-    try { r = await api.undo(); }
+    // an edit made just before is saved first, or nothing is undone: saved after the Undo, its list would be without what came back
+    try { await bars.saved(); r = await api.undo(); }
     catch (e) { // said where a refused one is, below. Guard: probe-hidden bar:failed
       const why = `Couldn't undo: ${whyFailed(e)}`;
       get().setStatus(why, true, true); get().notify("undo", why, 6000, true);
@@ -1277,16 +1277,17 @@ export const useStore = create<State>((set, get) => ({
     get().setStatus(`Saved playlist "${name}"`);
   },
   // Load Playlist's delete and rename. The bar's own saves go first, waiting or on their way: landing after, one would name the
-  // bar as before. A refused one throws the backend's words, for the dialog. Guard: matrix plDelete, plRename; probe-plbar dialog:*
+  // bar as before; with one that can't be saved nothing is done. A refused one throws the backend's words, for the
+  // dialog. Guard: matrix plDelete, plRename; probe-plbar dialog:*
   async deletePlaylist(name) {
-    await bars.saved();
+    await sayRefused(get, `delete the playlist "${name}"`, bars.saved());
     set(undoOf((await sayRefused(get, `delete the playlist "${name}"`, api.deletePlaylist(name))).undo)); // as trashItems
     const [names] = await Promise.all([api.playlistNames().catch(() => null), get().syncPlaylist()]);
     set({ playlistNames: names ?? get().playlistNames.filter((n) => n !== name) });
     get().setStatus(`Deleted playlist "${name}"`);
   },
   async renamePlaylist(name, newName) {
-    await bars.saved();
+    await sayRefused(get, `rename the playlist "${name}"`, bars.saved());
     const now = (await sayRefused(get, `rename the playlist "${name}"`, api.renamePlaylist(name, newName))).name;
     const [names] = await Promise.all([api.playlistNames().catch(() => null), get().syncPlaylist()]);
     const rows = { ...get().playlistRows, [now]: playlistRowKey(get().playlistRows, name) };
@@ -1788,6 +1789,9 @@ async function sayRefused<T>(get: () => State, what: string, asked: Promise<T>):
   }
 }
 
+// a backend that takes a save of the bar and never answers counts as away after this long, or every action that waits for the
+// save would hang
+const BAR_SAVE_MS = 10_000;
 // the playlist bar's reads and saves, each for the bar it was made for (store/playlistBar.ts)
 const bars = playlistBars({
   target: () => useStore.getState().barTarget(),
@@ -1798,7 +1802,8 @@ const bars = playlistBars({
     if (b.of !== s.barOf && s.statusPlaying) s.refreshPlayingStatus(); // with one screen the line tells of the list
   },
   read: (of) => api.playlistState(of),
-  save: (of, { settings, ...b }) => api.savePlaylistState(settings === undefined ? b : { ...b, settings: settings ?? DEFAULT_PS }, of),
+  save: (of, { settings, ...b }) => api.savePlaylistState(settings === undefined ? b : { ...b, settings: settings ?? DEFAULT_PS }, of, AbortSignal.timeout(BAR_SAVE_MS)),
+  failed: (e, kept) => useStore.getState().tell(kept ? `Playlist change not saved yet: ${whyFailed(e)}. Trying again.` : `Couldn't save the playlist change: ${whyFailed(e)}`),
 });
 // The bar goes where the selection does, whatever moved it: a pick, an unplug or a replug, a screen given its own or back on
 // All, here or elsewhere. After the change's own task, so a pass that brings the bar too (readBackend) needs no second read.
@@ -1865,7 +1870,7 @@ let passGen = 0;
 const BACKEND_DOWN_WORDS = "Liascape's backend isn't answering, so your library can't be shown.";
 // why a request failed: the backend's own words when it gave some (api/client.ts apiError), else its status
 function whyFailed(e: unknown, notJson = "its answer made no sense") {
-  const why = e instanceof TypeError ? "Liascape's backend isn't answering" : !(e instanceof ApiError) ? notJson : e.message.startsWith("/") ? `the backend answered ${e.status}` : e.message;
+  const why = e instanceof TypeError || (e instanceof DOMException && e.name === "TimeoutError") ? "Liascape's backend isn't answering" : !(e instanceof ApiError) ? notJson : e.message.startsWith("/") ? `the backend answered ${e.status}` : e.message;
   return why.replace(/\.$/, "");
 }
 function libraryFailedWords(e: unknown) { return `Couldn't read your library: ${whyFailed(e, "its answer wasn't a library")}.`; }

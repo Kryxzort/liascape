@@ -103,7 +103,7 @@ for f in $FILES; do
     app/ui/src/components/BarTarget.tsx)
       echo "  $f → nothing in the matrix (--probe probe-screens.js screens:bar:)" >&2; runs probe-screens.js 'screens:bar:' ;;
     app/ui/src/store/playlistBar.ts)
-      add "$PL|restart:|trash:" "$f (+ app/ui/lint/playlist-bar.mjs; --probe probe-screens.js screens:bar:; probe-plbar.js bar:play, bar:heldRead, bar:waitingEdit, bar:oldRead, bar:lateSave; probe-hidden.js undo:readFails, unsub:bar, bar:)"; runs probe-screens.js 'screens:bar:'; runs probe-plbar.js 'bar:(play|heldRead|waitingEdit|oldRead|lateSave)'; runs probe-hidden.js 'undo:readFails|unsub:bar|bar:' ;;
+      add "$PL|restart:|trash:" "$f (+ app/ui/lint/playlist-bar.mjs; --probe probe-screens.js screens:bar:; probe-plbar.js bar:play, bar:heldRead, bar:waitingEdit, bar:oldRead, bar:lateSave, bar:saveFails; probe-hidden.js undo:readFails, unsub:bar, bar:)"; runs probe-screens.js 'screens:bar:'; runs probe-plbar.js 'bar:(play|heldRead|waitingEdit|oldRead|lateSave|saveFails)'; runs probe-hidden.js 'undo:readFails|unsub:bar|bar:' ;;
     # the top bar's search field and the widths its controls fold at: the matrix's Browse cells type into the search
     app/ui/src/components/TopbarSearch.tsx|app/ui/src/hooks/useTopbarCompact.ts)
       add "browse:" "$f (+ LIASCAPE_MATRIX_SCREEN=2560x1440 … --probe probe-filters.js search: split:; --probe probe-layout.js resize:)"; runs probe-filters.js 'search:open|search:keep|search:escape|search:off|search:look|search:fold:800|search:fold:1100'; runs probe-layout.js 'resize:library:800x600|resize:library:1400x900' ;;

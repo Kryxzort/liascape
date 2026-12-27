@@ -13,7 +13,11 @@ import type { PlaylistSettings } from "../api/client.ts";
 //   saves, so an answer never predates an edit already sent;
 // - what was edited since it was asked is newer than the answer and stays, the rest of the answer applies, and the bar is read
 //   again once that edit is saved;
-// - one bar's saves go out one after the other.
+// - one bar's saves go out one after the other;
+// - a save that fails is kept (`due`, with what came after it) and laid over every answer until it is in: it goes out again
+//   with the next edit, read or waiting action (the socket back up reads the bar) and by a timer that backs off, and is said
+//   once if that takes long. One the backend refuses (4xx) is said and dropped, and the bar read again as last saved.
+//   Guard: probe-plbar bar:saveFails.
 interface Bar { videoPaths: string[]; settings: PlaylistSettings | null; name: string | null }
 type Shown = Bar & { of: string };
 interface BarHost {
@@ -22,18 +26,32 @@ interface BarHost {
   show(b: Shown): void;
   read(of: string): Promise<Bar | null>; // null: never saved
   save(of: string, bar: Partial<Bar>): Promise<unknown>; // what it leaves out stays as saved
+  // said to the user: a save keeps failing (`kept`: it is tried again), or was refused and its edit dropped
+  failed(e: unknown, kept: boolean): void;
 }
 type Answer = { of: string; n: number; edits: number; itemEdits: number; bar: Bar | null };
 // a delete under way (`n`: the how-manieth): what goes, and each bar shown meanwhile that held some of it, as it was
 type Trash = { n: number; gone: ReadonlySet<string>; bars: Map<string, { before: string[]; name: string; loads: number }> };
-// one bar's: the changes made to it on this page, those of its items, the times another playlist replaced it, its saves on their way
-interface Track { edits: number; itemEdits: number; loads: number; saving: Promise<void> | null }
+// one bar's: the changes made to it on this page, those of its items, the times another playlist replaced it; its save on its
+// way and what that holds (`out`), what is still to be sent (`due`), and why the last one failed, until one is in
+interface Track {
+  edits: number; itemEdits: number; loads: number;
+  saving: Promise<void> | null; out: Partial<Bar> | null; due: Partial<Bar> | null; failed: { e: unknown } | null;
+}
+// a retry can't cure it (408 and 429 say to try again)
+function refused(e: unknown) {
+  const status = (e as { status?: unknown } | null)?.status;
+  return typeof status === "number" && status >= 400 && status < 500 && status !== 408 && status !== 429;
+}
+// newer than what the backend holds
+const unsaved = (t: Track): Partial<Bar> | null => (t.out || t.due ? { ...t.out, ...t.due } : null);
 
-export function playlistBars(host: BarHost, saveMs = 200) {
+// `retry`: the first wait and the longest between tries, and how long saves fail before it is said (ms)
+export function playlistBars(host: BarHost, saveMs = 200, retry = { first: 1000, most: 60_000, tellAfter: 5000 }) {
   const tracks = new Map<string, Track>();
   const track = (of: string) => {
     let t = tracks.get(of);
-    if (!t) tracks.set(of, (t = { edits: 0, itemEdits: 0, loads: 0, saving: null }));
+    if (!t) tracks.set(of, (t = { edits: 0, itemEdits: 0, loads: 0, saving: null, out: null, due: null, failed: null }));
     return t;
   };
   let timer: ReturnType<typeof setTimeout> | undefined; // the shown bar has an edit whose save hasn't gone out
@@ -44,11 +62,49 @@ export function playlistBars(host: BarHost, saveMs = 200) {
   const went = new Map<string, number>(); // the newest delete each item went with
 
   function changed(of: string, items: boolean) { const t = track(of); t.edits++; if (items) t.itemEdits++; }
-  function send(of: string, bar: Partial<Bar>) {
-    const t = track(of), save = () => host.save(of, bar);
-    const p: Promise<void> = (t.saving?.then(save) ?? save()).then(() => {}, () => {}).then(() => { if (t.saving === p) t.saving = null; });
-    t.saving = p;
+  let retryTimer: ReturnType<typeof setTimeout> | undefined, wait = retry.first; // runs only while a failed save is kept
+  let failingSince: number | null = null, told = false;
+  let refusals = 0, refusal: unknown;
+  function send(of: string, bar: Partial<Bar>) { const t = track(of); t.due = { ...t.due, ...bar }; push(of); }
+  function push(of: string) {
+    const t = track(of), at = Date.now();
+    if (t.saving || !t.due) return;
+    t.out = t.due; t.due = null;
+    t.saving = host.save(of, t.out).then(() => landed(of), (e: unknown) => missed(of, e, at));
   }
+  // both leave `saving` as it now is: who waits for the saves (`settled`) looks at it again
+  function landed(of: string) {
+    const t = track(of), late = !!t.failed;
+    t.saving = t.out = t.failed = null;
+    push(of);
+    calm();
+    // the backend may have changed what it took meanwhile (an item trashed, a playlist renamed)
+    if (late && !t.saving && host.shown().of === of && host.target() === of) void load(of);
+  }
+  function missed(of: string, e: unknown, at: number) {
+    const t = track(of), newer = !!t.due;
+    t.saving = null;
+    if (refused(e)) {
+      t.out = t.failed = null; refusals++; refusal = e;
+      push(of);
+      calm();
+      host.failed(e, false);
+      if (host.shown().of === of && host.target() === of) void sync();
+      return;
+    }
+    t.due = unsaved(t); t.out = null; t.failed = { e };
+    failingSince ??= at;
+    if (!told && Date.now() - failingSince >= retry.tellAfter) { told = true; host.failed(e, true); }
+    if (newer) push(of); // edited since: worth a try at once
+    if (retryTimer === undefined) { retryTimer = setTimeout(() => { retryTimer = undefined; again(); }, wait); wait = Math.min(wait * 2, retry.most); }
+  }
+  // no failed save is left: nothing to try again, and the next failure is a new one
+  function calm() {
+    if ([...tracks.values()].some((t) => t.failed)) return;
+    clearTimeout(retryTimer); retryTimer = undefined; wait = retry.first; failingSince = null; told = false;
+  }
+  // every save kept from a failure goes out again
+  function again() { for (const of of tracks.keys()) push(of); }
   function flush() {
     if (timer === undefined) return;
     clearTimeout(timer); timer = undefined;
@@ -59,16 +115,26 @@ export function playlistBars(host: BarHost, saveMs = 200) {
   function edited(items = true) { changed(host.shown().of, items); clearTimeout(timer); timer = setTimeout(flush, saveMs); }
   async function settled(of: string) { for (let s = track(of).saving; s; s = track(of).saving) await s; }
   const allSettled = () => Promise.all([...tracks.keys()].map(settled));
-  // every edit so far, of every bar, is with the backend
-  async function saved() { flush(); await allSettled(); }
+  // every edit so far, of every bar, is with the backend; throws why one isn't, after one try (what would be done next is done
+  // to the bars as the backend has them)
+  async function saved() {
+    const was = refusals;
+    flush(); again(); await allSettled();
+    if (refusals !== was) throw refusal;
+    for (const t of tracks.values()) if (t.due && t.failed) throw t.failed.e;
+  }
 
   // an edit still waiting is sent first. The edits known here are counted before the wait for the saves: one made during it may
-  // go out after the read, so it counts as newer than the answer
+  // go out after the read, so it counts as newer than the answer. What couldn't be saved is laid over the answer, and does
+  // without one when it is the whole bar
   async function ask(of: string): Promise<Answer> {
-    flush();
+    flush(); again();
     const { edits, itemEdits } = track(of), n = ++asked;
     await settled(of);
-    return { of, n, edits, itemEdits, bar: await host.read(of) };
+    const kept = unsaved(track(of)), { videoPaths, settings, name } = kept ?? {};
+    const whole = videoPaths && settings !== undefined && name !== undefined ? { videoPaths, settings, name } : null;
+    const bar = await host.read(of).catch((e: unknown) => { if (whole) return whole; throw e; });
+    return { of, n, edits, itemEdits, bar: kept ? { ...(bar ?? { videoPaths: [], settings: null, name: null }), ...kept } : bar };
   }
   function without(t: Trash, of: string, paths: string[], name: string | null) {
     if (!paths.some((p) => t.gone.has(p))) return paths;
@@ -139,7 +205,7 @@ export function playlistBars(host: BarHost, saveMs = 200) {
   // A delete takes its items off the bar before the backend answers, and off any bar shown until then. An edit made just before
   // it is saved first, whole: the backend's Undo puts the items back where its bar had them.
   async function trashStart(gone: ReadonlySet<string>): Promise<Trash> {
-    flush();
+    flush(); again();
     const t: Trash = { n: ++deletes, gone, bars: new Map() }, s = host.shown();
     trashes.add(t);
     host.show({ ...s, videoPaths: without(t, s.of, s.videoPaths, s.name) });
@@ -159,10 +225,16 @@ export function playlistBars(host: BarHost, saveMs = 200) {
     trashBack(t);
     if (!t.gone.size) return;
     const left = await library().catch(() => null);
-    await trashEnd(t, new Set([...t.gone].filter((p) => !left || left.has(p))));
+    await ended(t, new Set([...t.gone].filter((p) => !left || left.has(p))));
   }
   // …and it is done: the backend's bar, with the items that stayed in the library back in every bar they were taken off
   async function trashEnd(t: Trash, failed: ReadonlySet<string>) {
+    // an edit still unsaved may hold what went. (Not after a failed request: its library read may be older than an Undo)
+    const stays = (b: Partial<Bar> | null) => (b?.videoPaths ? { ...b, videoPaths: b.videoPaths.filter((p) => !t.gone.has(p) || failed.has(p)) } : b);
+    for (const x of tracks.values()) { x.out = stays(x.out); x.due = stays(x.due); }
+    await ended(t, failed);
+  }
+  async function ended(t: Trash, failed: ReadonlySet<string>) {
     trashes.delete(t);
     for (const p of t.gone) if (!failed.has(p)) went.set(p, Math.max(t.n, went.get(p) ?? 0));
     await sync();

@@ -23,6 +23,8 @@
 //   bar:oldRead:<k>  a read asked before a rename (k: sync = another client's change, pass = the socket back up) and answered
 //                    after it: the page's next save still posts the new name
 //   bar:lateSave     a save of the bar still on its way when a playlist is renamed: the rename waits until it is in
+//   bar:saveFails    an edit whose save fails (a 500): it stays through a read of the bar, is said once it goes on, and is saved
+//                    by itself when saves work again; one the backend refuses (a 400) is said and the bar is as last saved
 //   dialog:elsewhere a rename refused after the dialog was closed and Settings opened says why there
 //   text:count:<m>   the bar's count (components/EaseNumber.tsx) changes in place, never pops: a step of one rolls (the old number
 //                    leaves upwards, the new rises in, in-between opacities; motion off: only a cross-fade, nothing moves), a
@@ -858,6 +860,42 @@ app.whenReady().then(async () => {
         await js("window.__let()");
         if (await until(async () => (await http("GET", "/playlist/names")).json.join() === "Night,Zen", 5000) === null) v.push("the rename never came after the save");
         if ((await barNow()).videoPaths.length !== K.length - 1) v.push("the held save never landed");
+        return v;
+      } finally { await open(); }
+    });
+    await cell("bar:saveFails", async () => {
+      const v = [];
+      try {
+        await open();
+        await page(`const f = window.fetch.bind(window); window.__fail = 500; window.__failed = 0; window.__reads = 0; window.__said = [];
+          new MutationObserver(() => { for (const l of document.querySelectorAll(".st-lines > *")) if (/playlist change/i.test(l.textContent) && window.__said.at(-1) !== l.textContent) window.__said.push(l.textContent); })
+            .observe(document.body, { childList: true, subtree: true, characterData: true });
+          window.fetch = async (u, o = {}) => { const bar = String(u).split("?")[0].endsWith("/playlist/state"), post = (o.method || "GET").toUpperCase() === "POST";
+            if (bar && post && window.__fail) { window.__failed++; return new Response(JSON.stringify({ error: "the probe's disk is full" }), { status: window.__fail, headers: { "Content-Type": "application/json" } }); }
+            const r = await f(u, o); if (bar && !post) window.__reads++; return r; };`);
+        const items = () => js(`document.querySelectorAll(".pl-item").length`), saved = async () => (await barNow()).videoPaths.length, n = K.length;
+        const drop = () => js(`document.querySelector(".pl-item .pl-remove").click()`);
+        await drop();
+        if (await until(() => js("window.__failed > 0"), 3000) === null) return ["no save of the edit was tried — proved nothing"];
+        await post("/playlist/state", { name: null }); // from outside the page: it reads the bar again
+        if (await until(() => js("window.__reads > 0"), 3000) === null) return ["the page never read the bar again — proved nothing"];
+        await sleep(700);
+        if (await items() !== n - 1) v.push(`a read put the old list back: ${await items()} items, want ${n - 1}`);
+        if (await saved() !== n) return [...v, "the failed save got through — proved nothing"];
+        if (await until(() => js("window.__said.length > 0"), 12000) === null) v.push("never said that the edit isn't saved");
+        await sleep(300); await shot("bar-save-fails");
+        await js("window.__fail = 0");
+        if (await until(async () => await saved() === n - 1, 12000) === null) v.push("the edit was never saved though saves work again");
+        await sleep(500);
+        if (await items() !== n - 1) v.push(`saved, the bar shows ${await items()} items, want ${n - 1}`);
+        await js("window.__fail = 400; window.__failed = 0"); await drop();
+        if (await until(() => js("window.__failed > 0"), 3000) === null) return [...v, "no save of the second edit was tried — proved nothing"];
+        if (await until(async () => await items() === n - 1, 3000) === null) v.push(`refused, the bar shows ${await items()} items, want the ${n - 1} saved`);
+        await sleep(1800); await shot("bar-save-refused");
+        const said = await js("window.__said"), tries = await js("window.__failed");
+        console.log(`        said ${JSON.stringify(said)}`);
+        if (JSON.stringify(said) !== JSON.stringify(["Playlist change not saved yet: the probe's disk is full. Trying again.", "Couldn't save the playlist change: the probe's disk is full"])) v.push(`said ${JSON.stringify(said)}`);
+        if (tries !== 1) v.push(`a refused save was sent ${tries} times`);
         return v;
       } finally { await open(); }
     });

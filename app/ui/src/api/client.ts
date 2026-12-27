@@ -455,7 +455,7 @@ export const api = {
   transitionPreviewUrl: (which: "a" | "b") => withToken(`${API}/transitions/preview/${which}`),
   // API: a bar's list, settings and name: All's ("all"), or `?screen=<id>` a screen's own; a save keeps what it leaves out
   playlistState: (screen = "all") => jget<CustomPlaylist | null>(`/playlist/state${ofScreen(screen)}`),
-  savePlaylistState: (p: Partial<CustomPlaylist>, screen = "all") => jpost(`/playlist/state${ofScreen(screen)}`, p),
+  savePlaylistState: (p: Partial<CustomPlaylist>, screen = "all", signal?: AbortSignal) => jpost(`/playlist/state${ofScreen(screen)}`, p, signal),
   playlistNames: () => jget<string[]>("/playlist/names"),
   savePlaylist: (name: string, playlist: CustomPlaylist) => jpost("/playlist/save", { name, playlist } satisfies B.ServerHostSavePlaylistReq),
   loadPlaylist: (name: string) => jpost<CustomPlaylist | null>("/playlist/load", { name } satisfies B.ServerHostNameReq),
