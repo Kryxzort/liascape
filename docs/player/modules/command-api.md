@@ -37,8 +37,12 @@ object (exit 1, also for no player, bad JSON args or no reply within the timeout
   out first, else 0); outputs, main layers and `player` can't be created or destroyed.
 - `set`/`get`/`animate` take a `PropPath` with aliases ([graph-properties.md](graph-properties.md)); `animate`
   works on numbers and gain slots, `unit: gain_linear` only on `gain.*`, and logs `anim.done {corr}`.
+- `outputs.span {spans: {<connector>: [x, y, w, h, canvas_w, canvas_h] | null}}` → `{targets, waiting}` sets several
+  outputs' parts of one picture ([composition.md](composition.md) § Spanned outputs) in one step: no frame shows half
+  a layout, an error changes nothing. A connector not plugged in (`waiting`) keeps its rectangle and has it from its
+  first frame. One output's alone is `set out:<c>.span`. Saved and remembered as every settable `out:` prop is.
 - `transition` takes a `TransitionReq` ([transitions.md](transitions.md)) and replies `{corr, to}` (`parked:
-  true` with no output). `cancel {corr}` after handoff is `unsupported`.
+  true` with no output). Its `spans` and `fit` are the layout the new picture comes with; the old one keeps its own. `cancel {corr}` after handoff is `unsupported`.
 - `step {ms}` and `capture {target, path}` reply late: nothing more is read from that client until they do
   (per-client FIFO), so a pipelined `step` + `capture` captures the post-step frame. Steps from different clients
   queue up to `STEP_QUEUE_MAX`, then `busy`. `capture`'s reply carries `read_ms`: when the picture was read
@@ -52,9 +56,9 @@ object (exit 1, also for no player, bad JSON args or no reply within the timeout
 - `headless.*` verbs fake outputs, the pointer and the cover source for tests. `headless.add_output {name, width,
   height, hz?, x?, y?, scale?, make?, model?, description?}` plugs in a monitor with the identity a real one reports.
 - `state.outputs[]` = `{name, width, height, hz, refresh_mhz, pending, make, model, description, x, y,
-  logical_width, logical_height, group, enabled}`: the compositor's identity and layout for each output (`x`, `y` and
-  `logical_*` in logical px: a scaled monitor's `width` × `height`, its pixels, over the scale), and its group and use
-  (settable `out:` props).
+  logical_width, logical_height, group, enabled, span}`: the compositor's identity and layout for each output (`x`, `y` and
+  `logical_*` in logical px: a scaled monitor's `width` × `height`, its pixels, over the scale), and its group, use
+  and span (settable `out:` props).
 
 ## Isolation (`api/server.rs`)
 

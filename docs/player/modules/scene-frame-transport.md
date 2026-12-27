@@ -71,7 +71,8 @@ worker lifetime (0, 1, 2, then 3… for a re-export) so a later ring can't be co
   first imports has only that frame to load with.
 
 `scene::cover_size(native, demand)` = the smallest aspect-kept size covering the demand on both axes, never above
-native, long edge ≤ 4096.
+native, long edge ≤ 4096. A spanned output demands its whole canvas ([composition.md](composition.md) § Spanned
+outputs).
 
 ## Measured
 

@@ -81,6 +81,9 @@ programs in [recipes.md](recipes.md); snapshot and supervisor in [persistence.md
 - Re-apply remembered `out:` props (hotplug, snapshot) only on the monitor they were saved with: same `make` +
   `model` (`Runtime::apply_remembered`; props saved without them apply as they are). Guard:
   `tests/api.rs::remembered_output_props_need_the_same_monitor`.
+- Set several outputs' `span` through `outputs.span` (`Runtime::set_spans`): all checked before any is set, one not
+  plugged in kept in its remembered props. Guards: `tests/api.rs::spans_are_set_all_or_none`,
+  `a_span_waits_for_its_output`, `spans_apply_live_to_one_source`, `tests/supervise.rs::spans_come_back_with_the_first_frame`.
 - On output add: re-apply its remembered `out:` props first, then a parked wallpaper parked for that
   connector, else join the live transition covering another output (`Transitions::adopt_output`), else
   show `cur:` of the first output, else the parked wallpaper — a source not yet `Ready` at its `Ready`

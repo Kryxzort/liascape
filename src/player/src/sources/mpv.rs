@@ -35,6 +35,10 @@ use crate::units::{GainSlot, Gains, mpv_volume_gain};
 /// Largest texture edge a source renders at; bigger videos are scaled down (aspect kept).
 pub const MAX_TEXTURE_EDGE: u32 = 4096;
 
+/// …and while it is drawn across several outputs ([`MpvSource::set_canvas`]): two 4K screens show
+/// 7680 pixels of one picture, which 4096 would blur.
+pub const MAX_SPANNED_EDGE: u32 = 8192;
+
 /// What a load's first frame is rendered at before its size is known: mpv reports `dwidth`/`dheight`
 /// only after that frame was shown, and its VO waits at most 200 ms for the frame to be rendered (then
 /// drops it and goes on) — waiting for the size held every new source ~200 ms short of Ready. The
@@ -679,6 +683,9 @@ pub struct MpvSource {
     time_pos_before_restart: Option<f64>,
     duration: Option<f64>,
     dsize: (i64, i64),
+    /// [`MpvSource::set_canvas`], and that it moved since the last render.
+    canvas: Option<(u32, u32)>,
+    canvas_moved: bool,
     ready: bool,
     ended_sent: bool,
     dead: bool,
@@ -1189,6 +1196,8 @@ impl MpvSource {
             time_pos_before_restart: None,
             duration: None,
             dsize: (0, 0),
+            canvas: None,
+            canvas_moved: false,
             ready: false,
             ended_sent: false,
             dead: false,
@@ -2741,15 +2750,33 @@ impl MpvSource {
         self.refetches
     }
 
-    /// Native display size, capped at [`MAX_TEXTURE_EDGE`] (aspect kept). `None` until
-    /// mpv has reported `dwidth`/`dheight`.
+    /// The pixels the whole picture covers across the outputs it is spanned over (`gfx::span`;
+    /// `None` = no output shows a part of it): one larger than [`MAX_TEXTURE_EDGE`] is rendered
+    /// at what they can show. Live: the current frame is rendered again. Guard:
+    /// `tests/api.rs::a_wide_picture_is_rendered_for_the_canvas`.
+    pub fn set_canvas(&mut self, canvas: Option<(u32, u32)>) {
+        if canvas != self.canvas {
+            let before = self.target_size();
+            self.canvas = canvas;
+            self.canvas_moved |= self.target_size() != before;
+        }
+    }
+
+    /// Native display size, capped at [`MAX_TEXTURE_EDGE`], or at what the canvas it is spanned
+    /// over needs up to [`MAX_SPANNED_EDGE`] (aspect kept). `None` until mpv has reported
+    /// `dwidth`/`dheight`.
     fn target_size(&self) -> Option<(u32, u32)> {
         let (w, h) = self.dsize;
         if w <= 0 || h <= 0 {
             return None;
         }
         let (w, h) = (w as f64, h as f64);
-        let scale = (MAX_TEXTURE_EDGE as f64 / w.max(h)).min(1.0);
+        let mut edge = MAX_TEXTURE_EDGE as f64;
+        if let Some((cw, ch)) = self.canvas {
+            let cover = (cw as f64 / w).max(ch as f64 / h) * w.max(h);
+            edge = edge.max(cover.min(MAX_SPANNED_EDGE as f64));
+        }
+        let scale = (edge / w.max(h)).min(1.0);
         Some((
             ((w * scale).round() as u32).max(1),
             ((h * scale).round() as u32).max(1),
@@ -2899,6 +2926,16 @@ impl Source for MpvSource {
         {
             match render_into(gfx, render, &mut self.back, size) {
                 Ok(()) => self.back_valid = self.is_current() && self.file_loaded,
+                Err(e) => self.last_error_log = Some(e.to_string()),
+            }
+        }
+        let canvas_moved = self.ready && std::mem::take(&mut self.canvas_moved);
+        if !pending
+            && canvas_moved
+            && let Some(size) = size
+        {
+            match render_into(gfx, render, &mut self.front, size) {
+                Ok(()) => changed = true,
                 Err(e) => self.last_error_log = Some(e.to_string()),
             }
         }

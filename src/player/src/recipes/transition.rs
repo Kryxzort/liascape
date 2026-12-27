@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::anim::{AnimUnit, Animation, Animator, Curve, PropPath};
-use crate::graph::{ApiError, Graph, NodeKind, PropValue};
+use crate::graph::{ApiError, Fit, Framing, Graph, NodeKind, PropValue};
 use crate::log::{self, CorrId, Level};
 use crate::onset::{Onsets, PendingOnset};
 use crate::sources::SourceEvent;
@@ -132,6 +132,15 @@ pub struct TransitionReq {
     pub method: Method,
     #[serde(default)]
     pub align: Align,
+    /// The layout B comes with: connector → its rectangle, as `outputs.span`'s, set in the frame B
+    /// starts to show (the effect's first, a cut's swap); A keeps the one it had until the effect
+    /// ends. Outputs outside `outputs` may be named: theirs is set in the same frame.
+    #[serde(default)]
+    #[schemars(with = "Option<BTreeMap<String, Option<[f64; 6]>>>")]
+    pub spans: Option<Map<String, Value>>,
+    /// The `fit` B comes with, for the main layers of `outputs`, in the same way.
+    #[serde(default)]
+    pub fit: Option<Fit>,
     /// Who asked: `"api"` — a client's `transition` (the verb always sets it) — or
     /// `"program:<id>"`, a program's switch. Reported in `transition.scheduled`.
     #[serde(default = "origin_api")]
@@ -272,6 +281,18 @@ pub struct TransitionStatus {
     pub held: Vec<String>,
     /// Requested in a user pause: plays on the still frames.
     pub still: bool,
+    /// What of the layout B comes with isn't set yet (the snapshot saves it with a B).
+    #[serde(skip)]
+    pub to_come: LayoutToCome,
+}
+
+/// [`TransitionStatus::to_come`].
+#[derive(Debug, Clone, Default)]
+pub struct LayoutToCome {
+    /// `out:<c>` → its `span`.
+    pub spans: BTreeMap<String, PropValue>,
+    /// The `fit` of the transition's own outputs.
+    pub fit: Option<Fit>,
 }
 
 /// What the recipe changed on a source, for exact restoration (cancel/failure, or the
@@ -301,6 +322,38 @@ struct Side {
     orig: Orig,
 }
 
+/// The layout a transition brings (`TransitionReq::spans`, `fit`). Guards: `tests/api.rs`
+/// `a_transition_brings_its_layout`, `a_transition_brings_its_fit`,
+/// `a_failed_transition_keeps_the_layout`,
+/// `an_interrupted_transitions_layout_is_the_next_ones_old_one`,
+/// `an_aligned_transitions_layout_waits_for_its_start`,
+/// `a_transitions_layout_reaches_outputs_that_come_and_go`.
+#[derive(Debug, Default)]
+struct Layout {
+    /// `out:<c>` → its `span`, those not set yet.
+    spans: BTreeMap<String, PropValue>,
+    fit: Option<Fit>,
+    /// B has started to show: the layout is set, but for the outputs that weren't there.
+    begun: bool,
+    /// The transition's outputs it changed → how A lies on them ([`Transitions::framings`]).
+    old: BTreeMap<String, Framing>,
+    /// What it set: the path, the value before, the one set.
+    undo: Vec<(PropPath, PropValue, PropValue)>,
+}
+
+impl Layout {
+    fn put(&mut self, g: &mut Graph, corr: &CorrId, id: &str, prop: &str, v: PropValue) {
+        let at = path(id, prop);
+        let Ok(before) = g.get(&at) else {
+            return;
+        };
+        if before != v {
+            gset(g, corr, id, prop, v.clone());
+            self.undo.push((at, before, v));
+        }
+    }
+}
+
 struct Tr {
     corr: CorrId,
     /// Requested in a user pause with `align: now`: its effect plays on the still frames
@@ -314,6 +367,7 @@ struct Tr {
     outputs: Vec<String>,
     b: String,
     b_path: String,
+    layout: Layout,
     sides: Vec<Side>,
     /// The side whose A drives `align: end` (first requested output's).
     lead: Option<usize>,
@@ -414,6 +468,8 @@ pub struct Transitions {
     /// The `ended` entries the low-VRAM hold gave ([`Transitions::note_ended`]), not a real end.
     held_ended: BTreeSet<String>,
     outbox: Vec<TransitionEvent>,
+    /// `span`s for outputs that aren't there ([`Transitions::take_absent_spans`]).
+    absent_spans: Vec<(String, PropValue)>,
     prev_now: Duration,
     /// `restore_a`'s un-pause-then-ramp-in onsets (a snap-back, a
     /// cancelled/failed/superseded switch, a grave shown again) — held until the restored
@@ -796,6 +852,11 @@ impl Transitions {
                 "effect_id must be a catalogue id, or null for a cut".to_string(),
             ));
         }
+        let layout = Layout {
+            spans: crate::graph::typed_spans(req.spans.as_ref().unwrap_or(&Map::new()))?,
+            fit: req.fit,
+            ..Layout::default()
+        };
         let kind = req.to.get("kind").and_then(Value::as_str).unwrap_or("");
         let b_path = req
             .to
@@ -859,6 +920,7 @@ impl Transitions {
             outputs: outputs.clone(),
             b: b.clone(),
             b_path: b_path.clone(),
+            layout,
             sides,
             lead,
             phase: Phase::Scheduled,
@@ -1090,6 +1152,15 @@ impl Transitions {
         tr.outputs.push(output.to_string());
         tr.outputs.sort();
         gset(g, &corr, &layer, "content", PropValue::Str(content.clone()));
+        if tr.layout.begun {
+            if let Some(v) = tr.layout.spans.remove(output) {
+                tr.layout.put(g, &corr, output, "span", v);
+            }
+            if let Some(f) = tr.layout.fit {
+                let v = PropValue::Str(f.as_str().into());
+                tr.layout.put(g, &corr, &layer, "fit", v);
+            }
+        }
         log::event(
             "transition",
             Level::Info,
@@ -1224,6 +1295,106 @@ impl Transitions {
         );
     }
 
+    /// Set the layout `tr` brings, in the frame B starts to show, and keep how A lies on each of its
+    /// outputs. `all`: B is current now, so the outputs that aren't there get theirs too, for when
+    /// they come; before that a failure could still take it back.
+    fn lay_out(&mut self, tr: &mut Tr, g: &mut Graph, all: bool) {
+        let first = !std::mem::replace(&mut tr.layout.begun, true);
+        let here = |g: &Graph, o: &str| g.kind_of(o) == Some(NodeKind::Output);
+        let before: Vec<(String, Framing)> = tr
+            .outputs
+            .iter()
+            .filter(|o| first && here(g, o))
+            .map(|o| (o.clone(), Framing::now(g, o)))
+            .collect();
+        for (out, v) in std::mem::take(&mut tr.layout.spans) {
+            if here(g, &out) {
+                tr.layout.put(g, &tr.corr, &out, "span", v);
+            } else if all {
+                self.absent_spans.push((out, v));
+            } else {
+                tr.layout.spans.insert(out, v);
+            }
+        }
+        if let (true, Some(f)) = (first, tr.layout.fit) {
+            for o in &tr.outputs {
+                let v = PropValue::Str(f.as_str().into());
+                tr.layout.put(g, &tr.corr, &main_layer(o), "fit", v);
+            }
+        }
+        let now: Vec<Framing> = before.iter().map(|(o, _)| Framing::now(g, o)).collect();
+        for ((out, old), new) in before.into_iter().zip(&now) {
+            if old != *new {
+                // The effect crosses the canvas when it has more than one output of it to cross.
+                let on_it = |s: crate::gfx::Span| {
+                    now.iter()
+                        .filter(|f| f.span.is_some_and(|o| o.same_canvas(&s)))
+                        .count()
+                };
+                let lone = new.span.is_none_or(|s| on_it(s) < 2);
+                tr.layout.old.insert(out, Framing { lone, ..old });
+            }
+        }
+    }
+
+    /// Take back the layout `tr` set (a snap-back to A) — but what was set again since.
+    fn undo_layout(&mut self, tr: &mut Tr, g: &mut Graph) {
+        for (at, before, set) in std::mem::take(&mut tr.layout.undo).into_iter().rev() {
+            match g.get(&at) {
+                Ok(v) if v == set => {
+                    let _ = g.set(&at, before);
+                }
+                Ok(_) => {}
+                Err(_) => {
+                    if let Some(out) = at.0.strip_suffix(".span") {
+                        self.absent_spans.push((out.to_string(), before));
+                    }
+                }
+            }
+        }
+    }
+
+    /// The `span`s that came due for outputs that aren't there (`out:<c>`): the runtime keeps them
+    /// for when they are, as `outputs.span` does.
+    pub fn take_absent_spans(&mut self) -> Vec<(String, PropValue)> {
+        std::mem::take(&mut self.absent_spans)
+    }
+
+    /// How the pictures of the live transitions lie where that isn't what the output says now
+    /// (`Graph::set_framings`): a B before its start by the layout it brings — so it is rendered
+    /// for its place before it shows — and an A, and its still copy, by the one it had.
+    pub fn framings(&self, g: &Graph) -> BTreeMap<String, BTreeMap<String, Framing>> {
+        let mut all: BTreeMap<String, BTreeMap<String, Framing>> = BTreeMap::new();
+        for t in &self.active {
+            let l = &t.layout;
+            if !l.begun && (!l.spans.is_empty() || l.fit.is_some()) {
+                for o in &t.outputs {
+                    let now = Framing::now(g, o);
+                    let b = Framing {
+                        span: l.spans.get(o).map_or(now.span, crate::gfx::Span::from_value),
+                        fit: l.fit.unwrap_or(now.fit),
+                        lone: false,
+                    };
+                    if b != now {
+                        all.entry(o.clone()).or_default().insert(t.b.clone(), b);
+                    }
+                }
+            } else if t.phase == Phase::Running {
+                for (o, old) in &l.old {
+                    let layer = main_layer(o);
+                    let Some(s) = t.sides.iter().find(|s| s.layers.contains(&layer)) else {
+                        continue;
+                    };
+                    let a = s.a.clone().unwrap_or_default();
+                    let on = all.entry(o.clone()).or_default();
+                    on.extend(s.held.clone().map(|h| (h, *old)));
+                    on.insert(a, *old);
+                }
+            }
+        }
+        all
+    }
+
     /// What the `srcs:` alias needs: per requested output (`out:<c>`), the sources
     /// each live transition holds — its B and its outgoing A's — plus every grave (released
     /// sources about to be destroyed). The runtime hands this to
@@ -1327,7 +1498,12 @@ impl Transitions {
                         .filter(|gr| gr.corr == t.corr)
                         .map(|gr| gr.id.clone()),
                 );
+                let l = &t.layout;
                 TransitionStatus {
+                    to_come: LayoutToCome {
+                        spans: l.spans.clone(),
+                        fit: l.fit.filter(|_| !l.begun),
+                    },
                     still: t.still,
                     corr: t.corr.clone(),
                     phase: t.phase,
@@ -1927,6 +2103,7 @@ impl Transitions {
             return;
         };
 
+        self.lay_out(tr, g, false);
         for side in &mut tr.sides {
             let from = side.held.clone().or(side.a.clone()).unwrap_or_default();
             let mut p = Map::new();
@@ -2036,8 +2213,9 @@ impl Transitions {
         }
     }
 
-    /// Point every requested layer at B and drop the effects/snapshots.
-    fn layers_to_b(&self, tr: &mut Tr, g: &mut Graph, anim: &mut Animator) {
+    /// Point every requested layer at B, in the layout it brings, and drop the effects/snapshots.
+    fn layers_to_b(&mut self, tr: &mut Tr, g: &mut Graph, anim: &mut Animator) {
+        self.lay_out(tr, g, true);
         let corr = tr.corr.clone();
         for side in &mut tr.sides {
             for l in &side.layers {
@@ -2375,6 +2553,7 @@ impl Transitions {
                 destroy_node(g, anim, &h);
             }
         }
+        self.undo_layout(tr, g);
         tr.pause_at = None;
         for side in &mut tr.sides {
             self.restore(side, true, &corr, g, anim, now);

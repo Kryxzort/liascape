@@ -36,6 +36,8 @@ pub enum PropValue {
     Map(serde_json::Map<String, Value>),
     /// A program's `items`.
     Items(Vec<ProgramItem>),
+    /// A nullable property left unset (`out:<c>.span`).
+    Null,
 }
 
 /// One item of a program (`prog:<name>.items`): a file, the `Source` create props
@@ -68,6 +70,7 @@ impl PropValue {
             PropValue::List(v) => serde_json::json!(v),
             PropValue::Map(m) => Value::Object(m.clone()),
             PropValue::Items(v) => serde_json::to_value(v).unwrap_or(Value::Null),
+            PropValue::Null => Value::Null,
         }
     }
 }
@@ -88,6 +91,8 @@ pub enum PropType {
     /// A 4-element numeric list, with `viewport`'s own range rules (`[x,y,w,h]`, each in
     /// `[0,1]`, `w,h > 0`) applied by [`check_list`] — the only `List4`-typed property.
     List4,
+    /// `span`: null, or `[x, y, w, h, canvas_w, canvas_h]` ([`crate::gfx::Span::from_list`]).
+    Span,
     Map,
     /// A program's item list ([`ProgramItem`]s, ≤ [`PROGRAM_ITEMS_MAX`]; each `props` key a
     /// `Source` create prop, typed as a create would type it).
@@ -336,6 +341,10 @@ pub fn schema_for_kind(kind: NodeKind) -> Vec<(&'static str, PropDef)> {
             // In use: `false` shows nothing here (the compositor's own background) and
             // leaves it out of every `outs:` alias and transition.
             ("enabled", def(PropType::Bool, false, PropValue::Bool(true))),
+            // Its rectangle in a canvas it shares with other outputs (`gfx::span`), all in one unit
+            // of the caller's: it draws that part of the picture. Null = the whole picture. Several
+            // outputs' at once: the `outputs.span` verb.
+            ("span", def(PropType::Span, false, PropValue::Null)),
             (
                 "layer",
                 def(
@@ -806,6 +815,14 @@ fn check_type_and_range(prop: &str, pd: &PropDef, value: &PropValue) -> Result<(
         },
         PropType::List3 => check_list(prop, value, 3, false),
         PropType::List4 => check_list(prop, value, 4, true),
+        PropType::Span => match value {
+            PropValue::Null => Ok(()),
+            PropValue::List(v) if v.len() == 6 => match crate::gfx::Span::from_list(v) {
+                Some(_) => Ok(()),
+                None => Err(out_of_range(prop, SPAN_HINT)),
+            },
+            _ => Err(bad_type(prop, SPAN_SHAPE)),
+        },
     }
 }
 
@@ -883,6 +900,10 @@ fn check_list(prop: &str, value: &PropValue, len: usize, viewport: bool) -> Resu
     Ok(())
 }
 
+const SPAN_SHAPE: &str = "null or [x, y, w, h, canvas_w, canvas_h] (six numbers)";
+const SPAN_HINT: &str = "w, h, canvas_w and canvas_h above 0, the rectangle within the canvas: \
+                         0 ≤ x, x + w ≤ canvas_w, 0 ≤ y, y + h ≤ canvas_h";
+
 /// Converts a raw wire value into a [`PropValue`] of the given [`PropType`] — the ambiguity
 /// [`from_json`] exists to resolve is that a bare JSON number (`9`, `9.0`) doesn't say on
 /// its own whether it means [`PropValue::I64`] or [`PropValue::F64`]; only the schema does.
@@ -951,6 +972,8 @@ pub fn from_json(prop: &str, ty: PropType, v: &Value) -> Result<PropValue, ApiEr
         }
         PropType::List3 => json_to_list(prop, v, 3),
         PropType::List4 => json_to_list(prop, v, 4),
+        PropType::Span if v.is_null() => Ok(PropValue::Null),
+        PropType::Span => json_to_list(prop, v, 6).map_err(|_| bad_type(prop, SPAN_SHAPE)),
     }
 }
 
@@ -1017,7 +1040,7 @@ fn out_of_range(prop: &str, hint_range: &str) -> ApiError {
 /// `PropValue::Str` (validated against the same four lowercase strings by
 /// [`check_type_and_range`]) — this is a convenience conversion at the read side, not a
 /// second storage representation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Fit {
     Fill,

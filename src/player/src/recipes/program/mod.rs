@@ -775,6 +775,8 @@ impl Prog {
             method: p.method,
             align,
             origin: format!("program:{id}"),
+            spans: None,
+            fit: None,
         }
     }
 

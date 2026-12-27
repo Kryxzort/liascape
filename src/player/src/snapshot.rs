@@ -253,6 +253,11 @@ fn persistent(
     out
 }
 
+/// `t` is saved as A: an `align: end` switch still waiting for A's end.
+fn saved_as_a(t: &TransitionStatus) -> bool {
+    t.align == Align::End && t.phase.pre_running()
+}
+
 /// What output `out_id` (`out:<c>`) shows, as a source to save: an in-flight transition's
 /// B (then `true`), else its main layer's source, or the `to` side of an effect there.
 fn content_of(g: &Graph, out_id: &str, trs: &[TransitionStatus]) -> Option<(String, bool)> {
@@ -260,7 +265,7 @@ fn content_of(g: &Graph, out_id: &str, trs: &[TransitionStatus]) -> Option<(Stri
     // restoring its B would cut A's remaining play short — the requester re-arms it.
     if let Some(t) = trs.iter().find(|t| t.outputs.iter().any(|o| o == out_id))
         && g.kind_of(&t.to) == Some(NodeKind::Source)
-        && !(t.align == Align::End && t.phase.pre_running())
+        && !saved_as_a(t)
     {
         return Some((t.to.clone(), true));
     }
@@ -355,6 +360,16 @@ pub fn capture(c: &Capture) -> Snapshot {
     };
     // id → saved as a transition target
     let mut wanted: BTreeMap<String, bool> = BTreeMap::new();
+    // The layout a B saved here comes with, where it isn't set yet: never B under A's. Guard:
+    // `a_saved_b_has_the_layout_it_brings`.
+    let brought: Vec<&TransitionStatus> =
+        c.transitions.iter().filter(|t| !saved_as_a(t)).collect();
+    for (out, v) in brought.iter().flat_map(|t| &t.to_come.spans) {
+        if g.kind_of(out) != Some(NodeKind::Output) {
+            let conn = out.strip_prefix("out:").unwrap_or(out);
+            crate::runtime::remember_span(&mut snap.output_props, conn, v);
+        }
+    }
     for out in g.ids_of(NodeKind::Output) {
         let conn = out.strip_prefix("out:").unwrap_or(&out).to_string();
         let content = content_of(g, &out, c.transitions).or_else(|| {
@@ -369,10 +384,29 @@ pub fn capture(c: &Capture) -> Snapshot {
         }
         snap.output_props.remove(&conn);
         let mut props = persistent(g, c.anim, &out, NodeKind::Output, &[], true);
+        for v in brought.iter().filter_map(|t| t.to_come.spans.get(&out)) {
+            props.remove("span");
+            if *v != PropValue::Null {
+                props.insert("span".into(), v.to_json());
+            }
+        }
         if !props.is_empty() {
             // the monitor they belong to (`Runtime::apply_remembered`)
             for k in ["make", "model"] {
                 props.insert(k.into(), Value::String(get_str(g, &out, k)));
+            }
+        }
+        let mut layer = persistent(
+            g,
+            c.anim,
+            &format!("lay:{conn}:main"),
+            NodeKind::Layer,
+            &["output", "content"],
+            false,
+        );
+        for t in brought.iter().filter(|t| t.outputs.contains(&out)) {
+            if let Some(f) = t.to_come.fit {
+                layer.insert("fit".into(), Value::String(f.as_str().into()));
             }
         }
         snap.outputs.insert(
@@ -380,14 +414,7 @@ pub fn capture(c: &Capture) -> Snapshot {
             OutputSnap {
                 content: content.map(|(id, _)| id),
                 props,
-                layer: persistent(
-                    g,
-                    c.anim,
-                    &format!("lay:{conn}:main"),
-                    NodeKind::Layer,
-                    &["output", "content"],
-                    false,
-                ),
+                layer,
             },
         );
     }
@@ -881,6 +908,7 @@ mod tests {
             from: vec!["a".into()],
             held: vec!["bnew".into()],
             still: false,
+            to_come: Default::default(),
         };
         let s = cap(&g, &Animator::new(), &[tr]);
         assert_eq!(s.outputs["DP-1"].content.as_deref(), Some("bnew"));
@@ -894,6 +922,50 @@ mod tests {
             !s.sources.contains_key("a"),
             "A (only on DP-1) is gone with it"
         );
+    }
+
+    /// The layout a switch brings is saved with its B before it is set, and not with an A still
+    /// waited for.
+    #[test]
+    fn a_saved_b_has_the_layout_it_brings() {
+        let mut g = graph();
+        let half = PropValue::List(vec![0.0, 0.0, 1.0, 1.0, 2.0, 1.0]);
+        g.set(&PropPath("out:DP-2.span".into()), half.clone()).unwrap();
+        src(&mut g, "bnew", json!({"path": "/w/b.mp4", "paused": true}));
+        let tr = |align| TransitionStatus {
+            corr: log::CorrId("tr-1".into()),
+            phase: Phase::WaitingReady,
+            method: Method::FullLive,
+            align,
+            outputs: vec!["out:DP-1".into()],
+            to: "bnew".into(),
+            from: vec!["a".into()],
+            held: vec!["bnew".into()],
+            still: false,
+            to_come: crate::recipes::transition::LayoutToCome {
+                spans: [
+                    ("out:DP-1", half.clone()),
+                    ("out:DP-2", PropValue::Null),
+                    ("out:DP-9", half.clone()),
+                ]
+                .map(|(o, v)| (o.to_string(), v))
+                .into(),
+                fit: Some(crate::graph::Fit::Fit),
+            },
+        };
+        let s = cap(&g, &Animator::new(), &[tr(Align::Now)]);
+        assert_eq!(s.outputs["DP-1"].content.as_deref(), Some("bnew"));
+        assert_eq!(s.outputs["DP-1"].props["span"], half.to_json());
+        assert_eq!(s.outputs["DP-1"].layer["fit"], "fit");
+        assert!(!s.outputs["DP-2"].props.contains_key("span"));
+        assert_eq!(s.outputs["DP-2"].layer["fit"], "fill", "not in the switch");
+        assert_eq!(s.output_props["DP-9"]["span"], half.to_json());
+        let s = cap(&g, &Animator::new(), &[tr(Align::End)]);
+        assert_eq!(s.outputs["DP-1"].content.as_deref(), Some("a"));
+        assert!(!s.outputs["DP-1"].props.contains_key("span"));
+        assert_eq!(s.outputs["DP-1"].layer["fit"], "fill");
+        assert_eq!(s.outputs["DP-2"].props["span"], half.to_json());
+        assert!(!s.output_props.contains_key("DP-9"));
     }
 
     /// An `align: end` switch still waiting for A's end is saved as what shows NOW (A, at its
@@ -917,6 +989,7 @@ mod tests {
             from: vec!["a".into()],
             held: vec!["bnew".into()],
             still: false,
+            to_come: Default::default(),
         };
         for phase in [Phase::Scheduled, Phase::WaitingReady, Phase::WaitingStart] {
             let s = cap(&g, &Animator::new(), &[tr(phase)]);

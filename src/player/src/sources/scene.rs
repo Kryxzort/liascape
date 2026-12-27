@@ -117,6 +117,8 @@ pub fn proc_cpu(pid: u32) -> Option<Value> {
 pub struct OutputDemand {
     /// `out:<connector>`.
     pub name: String,
+    /// The pixels the picture has to cover: the output's, or the whole canvas's at this output's
+    /// density when it shows a part of one (`gfx::span`).
     pub width: u32,
     pub height: u32,
     /// The output's refresh (0 = unknown).

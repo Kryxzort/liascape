@@ -34,6 +34,13 @@ scene specifics in [scenes.md](scenes.md); the backend's rotation contract in
   is the new A before its audio flows). Guard: `frozen_commit_holds_b_silent_until_audio_flows`.
 - Pause a held A at `t0 + ANTICLICK + AUDIO_SETTLE_TAIL`, not `t0 + ANTICLICK`: mpv's gain lags the graph.
 - Record gains for restore with `Animator::live_target_of` (`core.md` § Clocks and animation).
+- Set the layout a request brings (`spans`, `fit`) only through `Transitions::lay_out`, in the frame B starts to show,
+  and keep A's place in `Transitions::framings` until the effect ends: a direct `set` beside a switch changes both
+  sides. Read a source's place on an output with `Graph::framing`, never the output's `span` or the layer's `fit`.
+  Guards: `tests/api.rs` `a_transition_brings_its_layout`, `a_failed_transition_keeps_the_layout`,
+  `an_interrupted_transitions_layout_is_the_next_ones_old_one`, `an_aligned_transitions_layout_waits_for_its_start`,
+  `a_transitions_layout_reaches_outputs_that_come_and_go`, `each_side_of_a_relayout_has_its_own_size_and_pointer`,
+  `tests/supervise.rs::a_crash_mid_switch_restores_a_picture_with_its_own_layout`.
 - Ignore B's `Rejected` events; only `Error` fails B. Ignore A's errors (its texture holds its last frame).
 - `align: end`: aim at the raw end minimum over A's last `END_WINDOW` frames, never all of them (a fresh start's
   first samples read early; guard `align_end_follows_a_picture_clock_that_settles_after_start`), with no half-frame

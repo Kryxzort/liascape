@@ -124,6 +124,8 @@ Walkthroughs: `docs/player/modules/scene-worker.md`, `docs/player/modules/scene-
 ## The `scene` source kind
 - Compute scene demand only when `Graph::demand_rev` moves; never move `demand_rev` on animated values or
   observations. Guard: `demand_rev_moves_on_routing_changes_only`.
+- A spanned output demands the whole canvas in its own pixels, and its pointer is a point of the canvas
+  (`gfx::span`): one worker, one ring, one pointer. Guard: `tests/api.rs::a_spanned_scene_is_one_picture_with_one_pointer`.
 - Spawn the worker at the first demand naming an output (export at the right size); `Resize` on a
   `max_size` change re-exports into the same generation without a `None` texture. Guard:
   `tests/scene.rs::demand_change_reexports_without_black`.

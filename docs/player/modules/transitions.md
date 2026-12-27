@@ -114,6 +114,25 @@ value. B `Error`, destruction or no Ready in time → the same abort or snap-bac
 handoff B's errors aren't the recipe's business. `restore_a` un-pausing an A the recipe had held puts its anticlick
 at −96 and holds the ramp for its audio like an onset.
 
+## The layout a switch brings
+
+`transition`'s optional `spans` (as `outputs.span`'s; [composition.md](composition.md) § Spanned outputs) and `fit`
+come with B, checked with the rest of the request before B is made. They are set (`Transitions::lay_out`) in the frame
+B starts to show: the effect's first, a cut's swap. Until then nothing changes, an `align: end` wait included; from
+then on A keeps the place it had (`Transitions::framings` → `Graph::framing`) until the effect ends.
+
+- An output named in `spans` but not in `outputs` (one staying in the picture whose canvas shrinks) gets its own in
+  that same frame: later, two screens would show the old canvas with a hole; earlier, the layout would change for a
+  switch that may still fail. `fit` is for the main layers of `outputs` only.
+- Abort: nothing was set. Snap-back: put back, but what was set again meanwhile (`outputs.span`, a `set`) stays.
+- Interrupted while running: B commits in the layout it brought, which is the next switch's old side. Superseded before
+  its effect: its layout goes with it, so the newer request has to bring its own.
+- What `spans` names is set at the start whatever `outputs.span` set while the switch waited.
+- An output that isn't there has its rectangle kept for when it is, once B is current (or set, if it comes during the
+  effect). With no output at all (`transition_parked`) that is at once.
+- The snapshot saves B with the layout it brings, set yet or not, and an A still waited for with the one it has
+  (`TransitionStatus::to_come`).
+
 ## Release and graveyard
 
 At handoff/commit each A is released: still shown by some layer → restored (playing, audible, its own loop);

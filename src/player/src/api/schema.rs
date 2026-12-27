@@ -236,6 +236,8 @@ pub struct OutputState {
     pub group: Option<String>,
     /// `out:<c>.enabled` ("Don't use this screen" = false).
     pub enabled: Option<bool>,
+    /// `out:<c>.span`: its `[x, y, w, h, canvas_w, canvas_h]`, null = the whole picture.
+    pub span: Option<Vec<f64>>,
 }
 
 /// `create`, `headless.add_output`.
@@ -259,6 +261,16 @@ pub struct DestroyResult {
 pub struct SetResult {
     /// Every node the path resolved to (`[]`: a broadcast alias matching nothing now).
     pub targets: Vec<String>,
+}
+
+/// `outputs.span`.
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OutputsSpanResult {
+    /// The outputs set now (`out:<c>`).
+    pub targets: Vec<String>,
+    /// The connectors named that aren't connected: theirs is kept, and applied as they appear.
+    pub waiting: Vec<String>,
 }
 
 /// `get`.
@@ -397,6 +409,14 @@ pub struct SetArgs {
     pub path: String,
     /// Typed as `props.<kind>.properties.<prop>`.
     pub value: Value,
+}
+
+/// `outputs.span`: all of it or, on an error, none of it.
+#[derive(JsonSchema)]
+pub struct OutputsSpanArgs {
+    /// Connector (`DP-1`) → `[x, y, w, h, canvas_w, canvas_h]`, its rectangle in the canvas, or
+    /// null for the whole picture. An output not named keeps what it has.
+    pub spans: std::collections::BTreeMap<String, Option<[f64; 6]>>,
 }
 
 /// `get`.
@@ -648,6 +668,9 @@ fn prop_schema(generator: &mut SchemaGenerator, def: &PropDef) -> Value {
         PropType::List4 => {
             json!({"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4})
         }
+        PropType::Span => json!({
+            "type": ["array", "null"], "items": {"type": "number"}, "minItems": 6, "maxItems": 6
+        }),
         PropType::Map | PropType::SourceProps | PropType::Transition => json!({"type": "object"}),
         PropType::Items => {
             let item = generator.subschema_for::<ProgramItem>();
@@ -730,6 +753,11 @@ fn verbs(
         ("create", args.subschema_for::<CreateArgs>(), out.subschema_for::<IdResult>()),
         ("destroy", args.subschema_for::<IdArgs>(), out.subschema_for::<DestroyResult>()),
         ("set", args.subschema_for::<SetArgs>(), out.subschema_for::<SetResult>()),
+        (
+            "outputs.span",
+            args.subschema_for::<OutputsSpanArgs>(),
+            out.subschema_for::<OutputsSpanResult>(),
+        ),
         ("get", args.subschema_for::<PathArgs>(), out.subschema_for::<GetResult>()),
         ("animate", args.subschema_for::<AnimateArgs>(), out.subschema_for::<AnimateResult>()),
         (
@@ -953,6 +981,7 @@ mod tests {
             ("create", &["create"], &[]),
             ("destroy", &["destroy"], &[]),
             ("set", &["set"], &[]),
+            ("outputs.span", &["outputs_span"], &[]),
             ("get", &["get"], &[]),
             ("animate", &["animate"], &[]),
             ("cancel", &["cancel"], &[]),

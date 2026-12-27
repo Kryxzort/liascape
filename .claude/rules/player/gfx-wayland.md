@@ -65,6 +65,11 @@ measurements: `docs/player/modules/gfx-egl.md`, `docs/player/modules/composition
   catch it). Placement coordinates are GL bottom-left; never flip placement.
 - Draw premultiplied (`rgb * opacity`, `a * opacity`) with `GL_ONE, GL_ONE_MINUS_SRC_ALPHA` onto transparent black.
   Apply layer opacity in the separate result → target pass; the effect shader has no opacity input.
+- Draw a spanned output (`out:<c>.span`, `src/player/src/gfx/span.rs`) in the canvas's coordinates: fit on the canvas,
+  then its part; an effect through `Catalogue::program_spanned`, never per output or from output-sized copies (a slide
+  needs what another output shows). `span` null stays the plain path, nothing added. Guards
+  `src/player/tests/compose.rs` `spanned_outputs_draw_one_picture`, `every_effect_runs_across_spanned_outputs`,
+  `spanned_effects_keep_the_bars_and_a_missing_side`.
 - Keep `fit_rect` exact `f64`; round to whole pixels only at the `gl.viewport` call.
 - `Composer::last_missing` reports holes in a visible layer (the seam probe); a recipe must never show a source
   before it is `Ready`. Guards `src/player/tests/compose.rs` `last_missing_names_every_hole_in_a_visible_layer`,

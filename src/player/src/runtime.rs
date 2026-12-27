@@ -61,6 +61,23 @@ use crate::sources::{SourceEvent, SourceHost, StepStatus, reaper};
 use crate::supervise::{self, RestartInfo};
 use crate::units::{SILENT_DB, db_to_lin, lin_to_db};
 
+/// `span` for a connector that isn't plugged in, in its remembered props (`Runtime::out_props`).
+pub(crate) fn remember_span(
+    props: &mut BTreeMap<String, Map<String, Value>>,
+    conn: &str,
+    v: &PropValue,
+) {
+    let kept = props.entry(conn.to_string()).or_default();
+    if *v == PropValue::Null {
+        kept.remove("span");
+    } else {
+        kept.insert("span".into(), v.to_json());
+    }
+    if kept.keys().all(|k| IDENTITY.contains(&k.as_str())) {
+        props.remove(conn);
+    }
+}
+
 /// The longest a `step` waits for every video source's frame.
 pub const STEP_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long `quit` waits for the mpv reaper to destroy the last cores.
@@ -3471,6 +3488,12 @@ impl Runtime {
     pub(crate) fn refresh_srcs(&mut self) {
         let (by_output, graves) = self.tr.held_sources();
         self.graph.set_transition_sources(by_output, graves);
+        for (out, v) in self.tr.take_absent_spans() {
+            self.put_span(&out, v);
+            self.snapshot_dirty();
+        }
+        let framings = self.tr.framings(&self.graph);
+        self.graph.set_framings(framings);
     }
 
     /// Compose + present every output (a paced backend: only those due, see
@@ -3948,22 +3971,25 @@ impl Runtime {
         if ow < 1.0 || oh < 1.0 {
             return None;
         }
-        let lay = format!("lay:{output}:main");
-        let fit = match self.graph.get(&p(&format!("{lay}.fit"))) {
-            Ok(PropValue::Str(s)) => s.parse().unwrap_or(crate::graph::Fit::Fill),
-            _ => crate::graph::Fit::Fill,
-        };
-        let viewport = match self.graph.get(&p(&format!("{lay}.viewport"))) {
+        let crate::graph::Framing { span, fit, .. } =
+            self.graph.framing(&format!("out:{output}"), id);
+        let viewport = match self.graph.get(&p(&format!("lay:{output}:main.viewport"))) {
             Ok(PropValue::List(v)) if v.len() == 4 => [v[0], v[1], v[2], v[3]],
             _ => [0.0, 0.0, 1.0, 1.0],
         };
         let native = self.host.scene(id)?.native()?;
-        let rect = crate::gfx::compose::fit_rect(
-            (native[0], native[1]),
-            (ow as u32, oh as u32),
-            fit,
-            viewport,
-        );
+        let native_size = (native[0], native[1]);
+        // A spanned output: the point on the canvas, in the picture as it lies on the canvas.
+        let (rect, (x, y)) = match span {
+            Some(s) => (
+                s.fit(native_size, fit, viewport),
+                s.to_canvas((ow, oh), (x, y)),
+            ),
+            None => (
+                crate::gfx::fit_rect(native_size, (ow as u32, oh as u32), fit, viewport),
+                (x, y),
+            ),
+        };
         let uv = if clamp {
             crate::scene::pointer::to_source_uv(&rect, x, y)
         } else {
@@ -4685,6 +4711,36 @@ impl Runtime {
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         self.apply_props(id, &settable);
+    }
+
+    /// `outputs.span`: every connector's rectangle in `spans`, checked before any is set. One not
+    /// connected has its remembered props changed instead (`out_props`: the monitor they belong to
+    /// still has to match).
+    pub(crate) fn set_spans(
+        &mut self,
+        spans: &Map<String, Value>,
+    ) -> Result<crate::api::schema::OutputsSpanResult, ApiError> {
+        let (mut targets, mut waiting) = (Vec::new(), Vec::new());
+        for (id, v) in crate::graph::typed_spans(spans)? {
+            if self.put_span(&id, v) {
+                targets.push(id);
+            } else {
+                waiting.push(id.strip_prefix("out:").unwrap_or(&id).to_string());
+            }
+        }
+        self.snapshot_dirty();
+        Ok(crate::api::schema::OutputsSpanResult { targets, waiting })
+    }
+
+    /// Output `id`'s (`out:<c>`) checked `span`; `false` = it isn't there, and has it once it is.
+    fn put_span(&mut self, id: &str, v: PropValue) -> bool {
+        if self.graph.kind_of(id) == Some(NodeKind::Output) {
+            let _ = self.graph.set(&p(&format!("{id}.span")), v);
+            return true;
+        }
+        let conn = id.strip_prefix("out:").unwrap_or(id);
+        remember_span(&mut self.out_props, conn, &v);
+        false
     }
 
     fn output_removed(&mut self, name: &str) {
@@ -5437,10 +5493,16 @@ impl Runtime {
                 hint: hint.into(),
             });
         }
+        let spans = crate::graph::typed_spans(req.spans.as_ref().unwrap_or(&Map::new()))?;
         let mut props = req.to.clone();
         props.insert("paused".into(), json!(true));
         props.insert("gain.anticlick".into(), json!(SILENT_DB));
         let b = self.graph.create(NodeKind::Source, None, props)?;
+        // B is what an output shows when one is back: its layout waits for them with it. (Its `fit`
+        // has no layer to go to; an output that comes starts at the default one, as ever.)
+        for (out, v) in spans {
+            self.put_span(&out, v);
+        }
         let corr = log::new_corr("tr");
         let at_ms = self.now().as_secs_f64() * 1000.0;
         log::event(

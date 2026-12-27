@@ -406,6 +406,17 @@ fn png_pixel(path: &Path, x: u32, y: u32) -> [u8; 4] {
     [buf[i], buf[i + 1], buf[i + 2], buf[i + 3]]
 }
 
+/// Row `y` of the PNG at `path`: one decode for all its pixels.
+fn png_row(path: &Path, y: u32) -> Vec<[u8; 4]> {
+    let dec = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(path).unwrap()));
+    let mut rd = dec.read_info().unwrap();
+    let mut buf = vec![0; rd.output_buffer_size().unwrap()];
+    let info = rd.next_frame(&mut buf).unwrap();
+    let row = (info.width * 4) as usize;
+    let from = y as usize * row;
+    buf[from..from + row].chunks(4).map(|p| [p[0], p[1], p[2], p[3]]).collect()
+}
+
 fn near(got: [u8; 4], want: [u8; 3], tol: u8, what: &str) {
     for c in 0..3 {
         assert!(
@@ -18091,4 +18102,799 @@ fn a_long_pause_stops_the_silent_stream() {
     );
     c.ok("set", json!({"path": "player.paused", "value": false}));
     wait_for(Duration::from_secs(3), "the sound back after a long pause", || loud(&mut c));
+}
+
+/// Left half red over yellow, right half green over blue.
+fn span_quarters() -> PathBuf {
+    common::drawn_png("api-span-quarters", (640, 180), |x, y| match (x < 320, y < 90) {
+        (true, true) => [255, 0, 0],
+        (false, true) => [0, 255, 0],
+        (true, false) => [255, 255, 0],
+        (false, false) => [0, 0, 255],
+    })
+}
+
+/// Two outputs side by side as one 2×1 canvas; VIRTUAL-1 has twice VIRTUAL-2's pixels.
+fn two_wide() -> Value {
+    json!({"VIRTUAL-1": [0, 0, 640, 360, 1280, 360], "VIRTUAL-2": [640, 0, 640, 360, 1280, 360]})
+}
+
+/// `out`'s composed frame as a PNG.
+fn shot(srv: &Serve, c: &mut Client, out: &str) -> PathBuf {
+    let path = srv.path(&format!("{out}.png"));
+    c.ok("capture", json!({"target": format!("out:{out}"), "path": s(&path)}));
+    path
+}
+
+/// The colours near `out`'s four corners: top left, top right, bottom left, bottom right.
+fn corners(srv: &Serve, c: &mut Client, out: &str) -> [[u8; 3]; 4] {
+    let path = shot(srv, c, out);
+    let (w, h) = if out == "VIRTUAL-1" { (640, 360) } else { (320, 180) };
+    [(1, 1), (9, 1), (1, 9), (9, 9)].map(|(x, y)| {
+        let p = png_pixel(&path, w * x / 10, h * y / 10);
+        // ordered dither: ±1
+        [p[0], p[1], p[2]].map(|v| if v > 250 { 255 } else if v < 5 { 0 } else { v })
+    })
+}
+
+const RED: [u8; 3] = [255, 0, 0];
+const GREEN: [u8; 3] = [0, 255, 0];
+const BLUE: [u8; 3] = [0, 0, 255];
+const YELLOW: [u8; 3] = [255, 255, 0];
+
+/// `outputs.span` on what is playing: each output shows its part at the next frame, a changed and
+/// a cleared one too, all from the one source, which never reloads.
+#[test]
+fn spans_apply_live_to_one_source() {
+    let Some(srv) = Serve::start() else { return };
+    let mut c = srv.client();
+    c.ok("subscribe", json!({"topics": ["source."]}));
+    let img = create_src(&mut c, json!({"kind": "image", "path": s(&span_quarters())}));
+    show_all(&mut c, &img);
+    c.ok("set", json!({"path": "lay:*:main.fit", "value": "stretch"}));
+    c.step(16);
+    c.step(16);
+    let whole = [RED, GREEN, YELLOW, BLUE];
+    assert_eq!(corners(&srv, &mut c, "VIRTUAL-1"), whole, "no span: the whole picture");
+    c.drain_events();
+
+    let r = c.ok("outputs.span", json!({"spans": two_wide()}));
+    assert_eq!(r, json!({"targets": ["out:VIRTUAL-1", "out:VIRTUAL-2"], "waiting": []}));
+    c.step(16);
+    assert_eq!(corners(&srv, &mut c, "VIRTUAL-1"), [RED, RED, YELLOW, YELLOW], "left");
+    assert_eq!(corners(&srv, &mut c, "VIRTUAL-2"), [GREEN, GREEN, BLUE, BLUE], "right");
+
+    // Moved: stacked, VIRTUAL-2 on top.
+    c.ok(
+        "outputs.span",
+        json!({"spans": {"VIRTUAL-1": [0, 9, 16, 9, 16, 18], "VIRTUAL-2": [0, 0, 16, 9, 16, 18]}}),
+    );
+    c.step(16);
+    assert_eq!(corners(&srv, &mut c, "VIRTUAL-1"), [YELLOW, BLUE, YELLOW, BLUE], "below");
+    assert_eq!(corners(&srv, &mut c, "VIRTUAL-2"), [RED, GREEN, RED, GREEN], "above");
+
+    // One cleared, by a plain `set`.
+    c.ok("set", json!({"path": "out:VIRTUAL-1.span", "value": null}));
+    c.step(16);
+    assert_eq!(corners(&srv, &mut c, "VIRTUAL-1"), whole, "cleared");
+    assert_eq!(corners(&srv, &mut c, "VIRTUAL-2"), [RED, GREEN, RED, GREEN], "kept");
+    let st = c.ok("state", json!({}));
+    let span_of = |name: &str| {
+        let o = st["outputs"].as_array().unwrap().iter().find(|o| o["name"] == name).unwrap();
+        o["span"].clone()
+    };
+    assert_eq!(span_of("VIRTUAL-1"), Value::Null);
+    assert_eq!(span_of("VIRTUAL-2"), json!([0.0, 0.0, 16.0, 9.0, 16.0, 18.0]));
+
+    let probe = c.ok("probe", json!({"name": "sources"}));
+    assert_eq!(probe["sources"].as_array().unwrap().len(), 1, "one source: {probe}");
+    let evs = c.drain_events();
+    assert!(evs.is_empty(), "it never reloaded: {evs:?}");
+}
+
+/// A video across two outputs, played, paused, sped up and sought: both draw the same frame of the
+/// one decoder.
+#[test]
+fn a_spanned_video_plays_as_one() {
+    let Some(srv) = Serve::start() else { return };
+    let mut c = srv.client();
+    // Its marker (the frame's number as a grey level) fills the top left 64×64 px.
+    let clip = ensure_clip("frame_index_120", ClipSpec::FrameIndex { frames: 120 });
+    let v = create_src(&mut c, json!({"path": s(&clip)}));
+    show_all(&mut c, &v);
+    // The marker's left half on VIRTUAL-1, its right half on VIRTUAL-2, in the clip's own pixels.
+    c.ok(
+        "outputs.span",
+        json!({"spans": {"VIRTUAL-1": [0, 0, 32, 32, 1920, 1080],
+                         "VIRTUAL-2": [32, 0, 32, 32, 1920, 1080]}}),
+    );
+    let frame = |c: &mut Client| {
+        let a = png_pixel(&shot(&srv, c, "VIRTUAL-1"), 320, 180);
+        let b = png_pixel(&shot(&srv, c, "VIRTUAL-2"), 100, 90);
+        near(b, [a[0], a[1], a[2]], 1, "both on the same frame");
+        a[0]
+    };
+    for _ in 0..20 {
+        c.step(16);
+    }
+    let at_304ms = frame(&mut c);
+    assert!(at_304ms.abs_diff(9) <= 1, "frame {at_304ms} at 0.304 s");
+    c.ok("set", json!({"path": format!("{v}.speed"), "value": 2.0}));
+    for _ in 0..20 {
+        c.step(16);
+    }
+    let faster = frame(&mut c);
+    assert!(faster.abs_diff(28) <= 2, "frame {faster} after 0.32 s more at twice the speed");
+    c.ok("set", json!({"path": "player.paused", "value": true}));
+    c.step(16);
+    let paused = frame(&mut c);
+    for _ in 0..5 {
+        c.step(16);
+    }
+    assert_eq!(frame(&mut c), paused, "paused");
+    c.ok("set", json!({"path": "player.paused", "value": false}));
+    c.ok("set", json!({"path": format!("{v}.position"), "value": 2.0}));
+    for _ in 0..3 {
+        c.step(16);
+    }
+    let sought = frame(&mut c);
+    assert!(sought.abs_diff(61) <= 2, "frame {sought} after a seek to 2 s");
+    let probe = c.ok("probe", json!({"name": "sources"}));
+    assert_eq!(probe["sources"].as_array().unwrap().len(), 1, "one decoder: {probe}");
+}
+
+/// `outputs.span` sets every rectangle or, with one wrong, none; nonsense is an error with a hint
+/// on both ways in, never a panic.
+#[test]
+fn spans_are_set_all_or_none() {
+    let Some(srv) = Serve::start() else { return };
+    let mut c = srv.client();
+    let good = json!([0, 0, 1, 1, 2, 1]);
+    for (bad, code) in [
+        (json!([0, 0, 1, 1]), "bad_type"),
+        (json!("left"), "bad_type"),
+        (json!(true), "bad_type"),
+        (json!([0, 0, 1, 1, 2, null]), "bad_type"),
+        (json!([0, 0, 0, 1, 2, 1]), "out_of_range"),
+        (json!([0, 0, 1, 1, 2, 0]), "out_of_range"),
+        (json!([-1, 0, 1, 1, 2, 1]), "out_of_range"),
+        (json!([1.5, 0, 1, 1, 2, 1]), "out_of_range"),
+        (json!([1e308, 0, 1e308, 1, 1e308, 1]), "out_of_range"),
+    ] {
+        let e = c.err("outputs.span", json!({"spans": {"VIRTUAL-1": good, "VIRTUAL-2": bad}}));
+        assert_eq!(e["code"], code, "{bad}: {e}");
+        assert!(e["message"].as_str().unwrap().contains("VIRTUAL-2"), "names the output: {e}");
+        assert!(!e["hint"].as_str().unwrap().is_empty(), "{e}");
+        let e = c.err("set", json!({"path": "out:VIRTUAL-2.span", "value": bad}));
+        assert_eq!(e["code"], code, "{bad}: {e}");
+        for out in ["VIRTUAL-1", "VIRTUAL-2"] {
+            let v = get(&mut c, &format!("out:{out}.span"))["result"]["value"].clone();
+            assert_eq!(v, Value::Null, "{out} after {bad}");
+        }
+    }
+    for args in [json!({}), json!({"spans": [1]}), json!({"spans": {"out:DP-1": good}})] {
+        assert_eq!(c.err("outputs.span", args.clone())["code"], "bad_request", "{args}");
+    }
+    c.step(16);
+}
+
+/// A rectangle sent before its output is there, one of an output unplugged and put back, and one
+/// taken back meanwhile.
+#[test]
+fn a_span_waits_for_its_output() {
+    let Some(srv) = Serve::start() else { return };
+    let mut c = srv.client();
+    let img = create_src(&mut c, json!({"kind": "image", "path": s(&span_quarters())}));
+    show_all(&mut c, &img);
+    c.step(16);
+    let right = json!([1, 0, 1, 1, 2, 1]);
+    let r = c.ok("outputs.span", json!({"spans": {"VIRTUAL-3": right}}));
+    assert_eq!(r, json!({"targets": [], "waiting": ["VIRTUAL-3"]}));
+    let add = |c: &mut Client| {
+        c.ok(
+            "headless.add_output",
+            json!({"name": "VIRTUAL-3", "width": 320, "height": 180, "hz": 60}),
+        );
+    };
+    let remove = |c: &mut Client| {
+        c.ok("headless.remove_output", json!({"name": "VIRTUAL-3"}));
+    };
+    let its_part = [GREEN, GREEN, BLUE, BLUE];
+    add(&mut c);
+    c.step(16);
+    assert_eq!(corners(&srv, &mut c, "VIRTUAL-3"), its_part, "from its first frame");
+    remove(&mut c);
+    c.step(16);
+    add(&mut c);
+    c.step(16);
+    assert_eq!(corners(&srv, &mut c, "VIRTUAL-3"), its_part, "plugged in again");
+    // Out of use and back.
+    for on in [false, true] {
+        c.ok("set", json!({"path": "out:VIRTUAL-3.enabled", "value": on}));
+        c.step(16);
+    }
+    assert_eq!(corners(&srv, &mut c, "VIRTUAL-3"), its_part, "in use again");
+    remove(&mut c);
+    c.ok("outputs.span", json!({"spans": {"VIRTUAL-3": null}}));
+    add(&mut c);
+    c.step(16);
+    assert_eq!(
+        corners(&srv, &mut c, "VIRTUAL-3"),
+        [RED, GREEN, YELLOW, BLUE],
+        "taken back while it was away"
+    );
+}
+
+/// A transition over spanned outputs runs once over the canvas: a wipe leaves the left output and
+/// goes on over the right one, and what the right one shows is at the same place as it would be on
+/// one screen. An output with its own wallpaper beside them stays as it is.
+#[test]
+fn a_wipe_crosses_from_one_output_to_the_next() {
+    let Some(srv) = Serve::start() else { return };
+    let mut c = srv.client();
+    c.ok(
+        "headless.add_output",
+        json!({"name": "VIRTUAL-3", "width": 320, "height": 180, "hz": 60}),
+    );
+    let red = color(&mut c, RED);
+    show_all(&mut c, &red);
+    let own = create_src(&mut c, json!({"kind": "image", "path": s(&span_quarters())}));
+    c.ok("set", json!({"path": "out:VIRTUAL-3.group", "value": "own"}));
+    c.ok("set", json!({"path": "lay:VIRTUAL-3:main.content", "value": own}));
+    c.ok("outputs.span", json!({"spans": two_wide()}));
+    c.step(16);
+    c.step(16);
+    c.ok(
+        "transition",
+        json!({"outputs": "outs:all", "to": {"kind": "color", "color": BLUE},
+               "effect_id": "wipeRight", "duration_ms": 1000}),
+    );
+    let mut crossed = [false; 2];
+    for _ in 0..80 {
+        c.step(16);
+        let st = c.ok("state", json!({}));
+        let Some(progress) = st["graph"]
+            .as_object()
+            .unwrap()
+            .values()
+            .find(|n| n["effect_id"] == "wipeRight")
+            .and_then(|n| n["progress"].as_f64())
+        else {
+            continue;
+        };
+        for (i, out, w) in [(0, "VIRTUAL-1", 640.0), (1, "VIRTUAL-2", 320.0)] {
+            let path = shot(&srv, &mut c, out);
+            // blue from the left up to the wipe's edge
+            let edge = png_row(&path, 90).iter().take_while(|p| p[2] > 128).count() as f64;
+            let want = ((progress * 2.0 - i as f64) * w).clamp(0.0, w);
+            assert!((edge - want).abs() <= 1.5, "{out} at {progress}: edge {edge}, want {want}");
+            crossed[i] |= edge > 0.0 && edge < w;
+        }
+        assert_eq!(
+            corners(&srv, &mut c, "VIRTUAL-3"),
+            [RED, GREEN, YELLOW, BLUE],
+            "its own wallpaper, whole"
+        );
+    }
+    assert_eq!(crossed, [true; 2], "the edge was seen on both outputs");
+    for out in ["VIRTUAL-1", "VIRTUAL-2"] {
+        assert_eq!(corners(&srv, &mut c, out), [BLUE; 4], "{out} ends on it");
+    }
+}
+
+/// A scene over two outputs: one worker, its picture made for the whole canvas (live, no new
+/// worker), and the pointer over either output is the point of the canvas under it.
+#[test]
+fn a_spanned_scene_is_one_picture_with_one_pointer() {
+    let Some(srv) = scene_serve(&[]) else { return };
+    let mut c = srv.client();
+    let dot = SyntheticSpec {
+        pattern: Pattern::PointerDot,
+        rgb: RED,
+        rgb2: BLUE,
+        ..SyntheticSpec::default()
+    };
+    let id = create_scene(&mut c, "api-span-ptr", &dot, json!({}));
+    show_all(&mut c, &id);
+    c.step(16);
+    c.step(16);
+    let before = worker_of(&mut c, &id);
+    assert_eq!(before["size"], json!([640, 360]), "for the larger output: {before}");
+    c.ok("outputs.span", json!({"spans": two_wide()}));
+    for _ in 0..4 {
+        c.step(16);
+    }
+    let w = worker_of(&mut c, &id);
+    assert_eq!(w["pid"], before["pid"], "the same worker");
+    // 1920×1080 filling the 1280×360 canvas at VIRTUAL-1's density.
+    assert_eq!(w["size"], json!([1280, 720]), "for the canvas: {w}");
+    // The scene's middle 540 rows fill the canvas, 1.5 of its pixels to a unit.
+    for (out, (x, y), native, elsewhere) in [
+        ("VIRTUAL-1", (160, 90), [240.0, 405.0], "VIRTUAL-2"),
+        ("VIRTUAL-2", (160, 90), [1440.0, 540.0], "VIRTUAL-1"),
+    ] {
+        c.ok("headless.pointer", json!({"output": out, "x": x, "y": y}));
+        for _ in 0..3 {
+            c.step(16);
+        }
+        let p = worker_of(&mut c, &id)["pointer"].clone();
+        assert_eq!(p, json!([native[0], native[1], 0]), "over {out}");
+        near(png_pixel(&shot(&srv, &mut c, out), x, y), RED, 2, "the dot under the pointer");
+        let other = shot(&srv, &mut c, elsewhere);
+        near(png_pixel(&other, 160, 90), BLUE, 2, "one dot, not one per output");
+    }
+    c.ok("outputs.span", json!({"spans": {"VIRTUAL-1": null, "VIRTUAL-2": null}}));
+    for _ in 0..4 {
+        c.step(16);
+    }
+    let w = worker_of(&mut c, &id);
+    assert_eq!((&w["pid"], &w["size"]), (&before["pid"], &json!([640, 360])), "cleared");
+}
+
+/// A picture wider than one screen's texture limit, across screens that show all of it, is drawn at
+/// its own resolution; without a span it stays at the limit. On both renderers: the loop's (a
+/// stepped clock) and the render worker's.
+#[test]
+fn a_wide_picture_is_rendered_for_the_canvas() {
+    let Some(mut srv) = Serve::start() else { return };
+    let comb = common::drawn_png("api-span-comb", (8192, 64), |x, _| [(x % 2) as u8 * 255; 3]);
+    for real in [false, true] {
+        if real {
+            let serial = srv._serial.take();
+            srv = Serve::spawn_in(new_root(), &["--clock", "real"], serial);
+        }
+        let mut c = srv.client();
+        let img = create_src(&mut c, json!({"kind": "image", "path": s(&comb)}));
+        show_all(&mut c, &img);
+        let until_wide = |c: &mut Client, want: u32| {
+            wait_for(Duration::from_secs(10), &format!("{want} px (real clock: {real})"), || {
+                if !real {
+                    c.step(16);
+                }
+                let p = srv.path("wide.png");
+                let r = c.call("capture", json!({"target": img, "path": s(&p)}));
+                (r["ok"] == json!(true)).then_some(())?;
+                let file = std::io::BufReader::new(std::fs::File::open(&p).unwrap());
+                let info = png::Decoder::new(file).read_info().unwrap();
+                (info.info().width == want).then_some(())
+            });
+        };
+        until_wide(&mut c, 4096);
+        let spans = json!({"VIRTUAL-1": [0, 0, 640, 64, 8192, 64],
+                           "VIRTUAL-2": [7872, 0, 320, 64, 8192, 64]});
+        c.ok("outputs.span", json!({"spans": spans}));
+        until_wide(&mut c, 8192);
+        // One column in two lit: seen apart at the picture's own size, an even grey at half of it.
+        wait_for(Duration::from_secs(5), "its columns apart on the screen", || {
+            if !real {
+                c.step(16);
+            }
+            let path = shot(&srv, &mut c, "VIRTUAL-1");
+            let row = png_row(&path, 30);
+            row[100..200].windows(2).all(|w| w[0][0].abs_diff(w[1][0]) > 200).then_some(())
+        });
+        c.ok("outputs.span", json!({"spans": {"VIRTUAL-1": null, "VIRTUAL-2": null}}));
+        until_wide(&mut c, 4096);
+    }
+}
+
+/// An output's rectangle in its canvas; `None` = the whole picture.
+type Rect = Option<[f64; 6]>;
+
+const LEFT: Rect = Some([0.0, 0.0, 640.0, 360.0, 1280.0, 360.0]);
+const RIGHT: Rect = Some([640.0, 0.0, 640.0, 360.0, 1280.0, 360.0]);
+const ABOVE: Rect = Some([0.0, 0.0, 16.0, 9.0, 16.0, 18.0]);
+const BELOW: Rect = Some([0.0, 9.0, 16.0, 9.0, 16.0, 18.0]);
+const ALONE: Rect = Some([0.0, 0.0, 1.0, 1.0, 1.0, 1.0]);
+
+/// The quarters (top left, top right, bottom left, bottom right) of the picture a switch leaves
+/// and of the one it brings: eight colours, so any pixel says which picture and which part.
+const OLD_Q: [[u8; 3]; 4] = [RED, GREEN, YELLOW, BLUE];
+const NEW_Q: [[u8; 3]; 4] = [[0, 255, 255], [255, 0, 255], [255, 255, 255], [128, 128, 128]];
+
+fn quarters_png(name: &str, q: [[u8; 3]; 4]) -> PathBuf {
+    common::drawn_png(name, (640, 180), |x, y| q[(x / 320 + 2 * (y / 90)) as usize])
+}
+
+/// Where the point `(x, y)` (0–1) of an output lies in a picture stretched over its canvas.
+fn in_picture(r: Rect, (x, y): (f64, f64)) -> (f64, f64) {
+    r.map_or((x, y), |[rx, ry, w, h, cw, ch]| ((rx + x * w) / cw, (ry + y * h) / ch))
+}
+
+/// `out`'s frame against `wipeRight` at `progress` from `OLD_Q` under `old` to `NEW_Q` under
+/// `new`, both stretched; `lone` = the wipe runs over the output, else over the new canvas.
+#[allow(clippy::too_many_arguments)]
+fn check_wipe(
+    srv: &Serve,
+    c: &mut Client,
+    out: &str,
+    old: Rect,
+    new: Rect,
+    lone: bool,
+    progress: f64,
+    what: &str,
+) {
+    let path = shot(srv, c, out);
+    let (w, h) = if out == "VIRTUAL-1" { (640.0, 360.0) } else { (320.0, 180.0) };
+    for fy in [0.12, 0.38, 0.62, 0.88] {
+        let row = png_row(&path, (h * fy) as u32);
+        for i in 0..20 {
+            let fx = 0.025 + i as f64 * 0.05;
+            let edge = if lone { fx } else { in_picture(new, (fx, fy)).0 };
+            let (q, r) = if edge <= progress { (NEW_Q, new) } else { (OLD_Q, old) };
+            let (u, v) = in_picture(r, (fx, fy));
+            let near_edge = progress > 0.0 && progress < 1.0 && (edge - progress).abs() < 0.02;
+            if near_edge || (u - 0.5).abs() < 0.02 || (v - 0.5).abs() < 0.02 {
+                continue;
+            }
+            let want = q[usize::from(u > 0.5) + 2 * usize::from(v > 0.5)];
+            near(row[(w * fx) as usize], want, 4, &format!("{what}: {out} ({fx:.3}, {fy}) at {progress}"));
+        }
+    }
+}
+
+/// How far the switch to `b` is on `out`: 0 before its effect (a cut: its swap), 1 after.
+fn wipe_progress(c: &mut Client, out: &str, b: &str) -> f64 {
+    let shown = content(c, out);
+    if shown == b {
+        return 1.0;
+    }
+    c.ok("get", json!({"path": format!("{shown}.effect_id")}));
+    c.ok("get", json!({"path": format!("{shown}.progress")}))["value"].as_f64().unwrap()
+}
+
+fn spans_json(a: Rect, b: Rect) -> Value {
+    json!({"VIRTUAL-1": a, "VIRTUAL-2": b})
+}
+
+/// The old picture on both outputs under `spans`, stretched, and composed.
+fn show_old(c: &mut Client, spans: [Rect; 2]) -> String {
+    let img = quarters_png("api-relayout-old", OLD_Q);
+    let a = create_src(c, json!({"kind": "image", "path": s(&img)}));
+    c.ok("set", json!({"path": "lay:*:main.fit", "value": "stretch"}));
+    c.ok("outputs.span", json!({"spans": spans_json(spans[0], spans[1])}));
+    show_all(c, &a);
+    c.step(16);
+    c.step(16);
+    a
+}
+
+fn to_new() -> Value {
+    json!({"kind": "image", "path": s(&quarters_png("api-relayout-new", NEW_Q))})
+}
+
+/// A transition with `spans` keeps the picture it leaves under the old layout and shows the one it
+/// brings under the new, on every frame, by every method and by a cut: a screen leaving the shared
+/// picture, one joining it, all of them going into it, and from one arrangement to another. A
+/// remaining output whose canvas changes gets it in the frame the switch starts to show.
+#[test]
+fn a_transition_brings_its_layout() {
+    let Some(srv) = Serve::start() else { return };
+    let mut c = srv.client();
+    let cases: [(&str, &str, [Rect; 2], [Rect; 2], bool); 4] = [
+        ("leaving", "out:VIRTUAL-2", [LEFT, RIGHT], [ALONE, None], true),
+        ("joining", "out:VIRTUAL-2", [ALONE, None], [LEFT, RIGHT], true),
+        ("all joining", "out:*", [None, None], [LEFT, RIGHT], false),
+        ("rearranged", "out:*", [BELOW, ABOVE], [LEFT, RIGHT], false),
+    ];
+    for (case, outputs, old, new, lone) in cases {
+        for method in ["full-live", "reveal", "frozen", "cut"] {
+            let what = format!("{case}, {method}");
+            let a = show_old(&mut c, old);
+            let mut req = json!({"outputs": outputs, "to": to_new(),
+                                 "spans": spans_json(new[0], new[1])});
+            if method != "cut" {
+                req["effect_id"] = json!("wipeRight");
+                req["duration_ms"] = json!(160);
+                req["method"] = json!(method);
+            }
+            let b = c.ok("transition", req)["to"].as_str().unwrap().to_string();
+            let (mut before, mut during, mut after) = (0, 0, 0);
+            while after < 3 {
+                let p = wipe_progress_or(&mut c, "VIRTUAL-2", &a, &b);
+                match p {
+                    0.0 => before += 1,
+                    1.0 => after += 1,
+                    _ => during += 1,
+                }
+                assert!(before + during < 100, "{what}: never done");
+                check_wipe(&srv, &mut c, "VIRTUAL-2", old[1], new[1], lone, p, &what);
+                if outputs == "out:*" {
+                    check_wipe(&srv, &mut c, "VIRTUAL-1", old[0], new[0], lone, p, &what);
+                } else {
+                    // Not part of the switch: the old picture, in the new place once it starts.
+                    let now = if p > 0.0 { new[0] } else { old[0] };
+                    check_wipe(&srv, &mut c, "VIRTUAL-1", now, now, true, 0.0, &what);
+                }
+                c.step(16);
+            }
+            assert!(during >= 5 || method == "cut", "{what}: {during} frames of the effect seen");
+            for _ in 0..5 {
+                c.step(16); // done, the old source gone
+            }
+        }
+    }
+}
+
+/// [`wipe_progress`], 0 while `a` is still on the layer. The frame an effect starts in has it at
+/// some progress already, however small: never 0.
+fn wipe_progress_or(c: &mut Client, out: &str, a: &str, b: &str) -> f64 {
+    if content(c, out) == a { 0.0 } else { wipe_progress(c, out, b).max(1e-6) }
+}
+
+/// The switch brings the fit for its picture too: the old one keeps its own until the effect ends.
+#[test]
+fn a_transition_brings_its_fit() {
+    let Some(srv) = Serve::start() else { return };
+    let mut c = srv.client();
+    let a = show_old(&mut c, [None, None]); // 32:9 stretched over 16:9
+    let b = c.ok(
+        "transition",
+        json!({"outputs": "out:VIRTUAL-1", "to": to_new(), "effect_id": "wipeRight",
+               "duration_ms": 160, "fit": "fit"}),
+    )["to"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let mut during = 0;
+    loop {
+        c.step(16);
+        let p = wipe_progress_or(&mut c, "VIRTUAL-1", &a, &b);
+        let path = shot(&srv, &mut c, "VIRTUAL-1");
+        // Row 30 of 360: in the bar `fit` leaves over the new picture, its top quarters stretched.
+        let row = png_row(&path, 30);
+        for x in (4..640).step_by(20) {
+            let at = x as f64 / 640.0;
+            if (at - p).abs() < 0.02 || (at - 0.5).abs() < 0.02 {
+                continue;
+            }
+            let want = if at < p { [0; 3] } else { OLD_Q[usize::from(at > 0.5)] };
+            near(row[x], want, 4, &format!("x {x} at {p}"));
+        }
+        during += i32::from(p > 0.0 && p < 1.0);
+        if p == 1.0 {
+            break;
+        }
+    }
+    assert!(during >= 5, "{during} frames of the effect seen");
+    assert_eq!(get(&mut c, "lay:VIRTUAL-1:main.fit")["result"]["value"], "fit");
+    assert_eq!(get(&mut c, "lay:VIRTUAL-2:main.fit")["result"]["value"], "stretch", "not in it");
+    let e = c.err(
+        "transition",
+        json!({"outputs": "out:VIRTUAL-1", "to": to_new(), "fit": "zoom"}),
+    );
+    assert_eq!(e["code"], "bad_request", "{e}");
+}
+
+/// A switch that doesn't happen leaves the layout alone: a rectangle that's wrong refuses the whole
+/// request; a file that won't open, a cancel before the effect and one during it (the old picture is
+/// back, in its old place).
+#[test]
+fn a_failed_transition_keeps_the_layout() {
+    let Some(srv) = Serve::start() else { return };
+    let mut c = srv.client();
+    c.ok("subscribe", json!({"topics": ["transition."]}));
+    let a = show_old(&mut c, [LEFT, RIGHT]);
+    let unchanged = |c: &mut Client, what: &str| {
+        for (out, r) in [("VIRTUAL-1", LEFT), ("VIRTUAL-2", RIGHT)] {
+            check_wipe(&srv, c, out, r, r, true, 0.0, what);
+            assert_eq!(get(c, &format!("out:{out}.span"))["result"]["value"], json!(r), "{what}");
+            assert_eq!(get(c, &format!("lay:{out}:main.fit"))["result"]["value"], "stretch");
+        }
+    };
+    let sources = |c: &mut Client| c.ok("state", json!({}))["sources"].as_array().unwrap().len();
+    let req = |to: Value, spans: Value| {
+        json!({"outputs": "out:VIRTUAL-2", "to": to, "effect_id": "wipeRight", "duration_ms": 320,
+               "spans": spans, "fit": "fill"})
+    };
+    for (bad, code) in [
+        (json!({"VIRTUAL-1": null, "VIRTUAL-2": [0, 0, 1]}), "bad_type"),
+        (json!({"VIRTUAL-1": null, "VIRTUAL-2": [0, 0, 1, 1, 0, 1]}), "out_of_range"),
+        (json!({"out:VIRTUAL-2": null}), "bad_request"),
+        (json!([1]), "bad_request"),
+    ] {
+        let e = c.err("transition", req(to_new(), bad.clone()));
+        assert_eq!(e["code"], code, "{bad}: {e}");
+        assert_eq!(sources(&mut c), 1, "{bad}: nothing was made for it");
+        c.step(16);
+        unchanged(&mut c, &format!("refused for {bad}"));
+    }
+    let away = json!({"VIRTUAL-1": ALONE, "VIRTUAL-2": null});
+    let missing = json!({"kind": "image", "path": "/nonexistent/picture.png"});
+    let corr = c.ok("transition", req(missing, away.clone()))["corr"].as_str().unwrap().to_string();
+    let evs = c.step_until_event(16, 200, "transition.failed", &corr);
+    assert!(names(&evs, &corr).iter().all(|n| n != "transition.started"), "{evs:?}");
+    c.step(16);
+    unchanged(&mut c, "its file won't open");
+    let corr = c.ok("transition", req(to_new(), away.clone()))["corr"].as_str().unwrap().to_string();
+    c.ok("cancel", json!({"corr": corr}));
+    c.step(16);
+    unchanged(&mut c, "cancelled before its effect");
+    let r = c.ok("transition", req(to_new(), away));
+    let corr = r["corr"].as_str().unwrap().to_string();
+    let b = r["to"].as_str().unwrap().to_string();
+    for _ in 0..200 {
+        c.step(16);
+        if wipe_progress_or(&mut c, "VIRTUAL-2", &a, &b) > 0.3 {
+            break;
+        }
+    }
+    c.ok("cancel", json!({"corr": corr}));
+    c.step(16);
+    unchanged(&mut c, "cancelled mid-effect");
+}
+
+/// A switch interrupted mid-effect: its picture, whole and in the place it brought, is what the
+/// next one leaves.
+#[test]
+fn an_interrupted_transitions_layout_is_the_next_ones_old_one() {
+    let Some(srv) = Serve::start() else { return };
+    let mut c = srv.client();
+    let a = show_old(&mut c, [LEFT, RIGHT]);
+    let req = |to: Value, two: Rect| {
+        json!({"outputs": "out:VIRTUAL-2", "to": to, "effect_id": "wipeRight", "duration_ms": 320,
+               "spans": {"VIRTUAL-2": two}})
+    };
+    let b = c.ok("transition", req(to_new(), None))["to"].as_str().unwrap().to_string();
+    for _ in 0..200 {
+        c.step(16);
+        if wipe_progress_or(&mut c, "VIRTUAL-2", &a, &b) > 0.3 {
+            break;
+        }
+    }
+    // Back into the shared picture, to a plain colour: what is left of the picture tells its place.
+    let r = c.ok("transition", req(json!({"kind": "color", "color": [0, 0, 0]}), ABOVE));
+    let d = r["to"].as_str().unwrap().to_string();
+    let mut during = 0;
+    loop {
+        c.step(16);
+        let p = wipe_progress_or(&mut c, "VIRTUAL-2", &b, &d);
+        let path = shot(&srv, &mut c, "VIRTUAL-2");
+        for (y, half) in [(20, 0), (160, 2)] {
+            let row = png_row(&path, y);
+            for (x, px) in row.iter().enumerate().skip(4).step_by(20) {
+                let at = x as f64 / 320.0;
+                if (at - p).abs() < 0.02 || (at - 0.5).abs() < 0.02 {
+                    continue;
+                }
+                let want = if at < p { [0; 3] } else { NEW_Q[half + usize::from(at > 0.5)] };
+                near(*px, want, 4, &format!("({x}, {y}) at {p}"));
+            }
+        }
+        during += i32::from(p > 0.0 && p < 1.0);
+        if p == 1.0 {
+            break;
+        }
+    }
+    assert!(during >= 5, "{during} frames of the effect seen");
+    assert_eq!(get(&mut c, "out:VIRTUAL-2.span")["result"]["value"], json!(ABOVE));
+}
+
+/// An `align: end` switch changes no layout while it waits for the old picture's end.
+#[test]
+fn an_aligned_transitions_layout_waits_for_its_start() {
+    let Some(srv) = Serve::start() else { return };
+    let mut c = srv.client();
+    show_old(&mut c, [LEFT, RIGHT]);
+    let v = create_src(&mut c, json!({"path": s(&ensure_clip("tr_red_3s", RED_3S)), "loop": false}));
+    c.ok("set", json!({"path": "lay:VIRTUAL-2:main.content", "value": v}));
+    for _ in 0..5 {
+        c.step(16);
+    }
+    c.ok(
+        "transition",
+        json!({"outputs": "out:VIRTUAL-2", "to": to_new(), "effect_id": "wipeRight",
+               "duration_ms": 200, "align": "end", "spans": spans_json(ALONE, None)}),
+    );
+    let mut waited = 0;
+    loop {
+        c.step(100);
+        let started = content(&mut c, "VIRTUAL-2") != v;
+        let (one, two) = if started { (ALONE, None) } else { (LEFT, RIGHT) };
+        check_wipe(&srv, &mut c, "VIRTUAL-1", one, one, true, 0.0, "beside it");
+        assert_eq!(get(&mut c, "out:VIRTUAL-2.span")["result"]["value"], json!(two), "{started}");
+        if started {
+            break;
+        }
+        waited += 1;
+        assert!(waited < 100, "never started");
+    }
+    assert!(waited > 15, "it waited: {waited}");
+}
+
+/// The output of a switch unplugged before its effect and during it: back again it has the place
+/// the switch brought, as has one the switch only named that wasn't there.
+#[test]
+fn a_transitions_layout_reaches_outputs_that_come_and_go() {
+    let Some(srv) = Serve::start() else { return };
+    let mut c = srv.client();
+    let plug = |c: &mut Client, name: &str| {
+        c.ok("headless.add_output", json!({"name": name, "width": 320, "height": 180, "hz": 60}));
+    };
+    let unplug = |c: &mut Client, name: &str| {
+        c.ok("headless.remove_output", json!({"name": name}));
+    };
+    for mid_effect in [false, true] {
+        let what = format!("mid effect: {mid_effect}");
+        let a = show_old(&mut c, [None, None]);
+        let b = c.ok(
+            "transition",
+            json!({"outputs": "out:*", "to": to_new(), "effect_id": "wipeRight", "duration_ms": 160,
+                   "spans": {"VIRTUAL-1": LEFT, "VIRTUAL-2": RIGHT, "VIRTUAL-3": BELOW}}),
+        )["to"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        if mid_effect {
+            for _ in 0..200 {
+                c.step(16);
+                if wipe_progress_or(&mut c, "VIRTUAL-1", &a, &b) > 0.2 {
+                    break;
+                }
+            }
+        }
+        unplug(&mut c, "VIRTUAL-2");
+        for _ in 0..60 {
+            c.step(16);
+        }
+        plug(&mut c, "VIRTUAL-2");
+        plug(&mut c, "VIRTUAL-3");
+        c.step(16);
+        for (out, r) in [("VIRTUAL-1", LEFT), ("VIRTUAL-2", RIGHT), ("VIRTUAL-3", BELOW)] {
+            let v = get(&mut c, &format!("out:{out}.span"))["result"]["value"].clone();
+            assert_eq!(v, json!(r), "{what}: {out}");
+            c.ok("set", json!({"path": format!("lay:{out}:main.fit"), "value": "stretch"}));
+        }
+        c.step(16);
+        for (out, r) in [("VIRTUAL-1", LEFT), ("VIRTUAL-2", RIGHT), ("VIRTUAL-3", BELOW)] {
+            check_wipe(&srv, &mut c, out, r, r, true, 1.0, &what);
+        }
+        unplug(&mut c, "VIRTUAL-3");
+        c.ok("outputs.span", json!({"spans": {"VIRTUAL-3": null}}));
+    }
+}
+
+/// A scene leaving the shared picture for one of its own on a screen: each is rendered for the place
+/// it has, the new one before it shows, and the pointer reaches each through its own.
+#[test]
+fn each_side_of_a_relayout_has_its_own_size_and_pointer() {
+    let Some(srv) = scene_serve(&[]) else { return };
+    let mut c = srv.client();
+    let a = create_scene(&mut c, "api-relay-a", &synth(Pattern::PointerDot), json!({}));
+    c.ok("set", json!({"path": "lay:VIRTUAL-2:main.content", "value": a}));
+    c.ok("outputs.span", json!({"spans": {"VIRTUAL-2": RIGHT}}));
+    for _ in 0..4 {
+        c.step(16);
+    }
+    // 1920×1080 filling 1280×360 at half its density
+    let shared = json!([640, 360]);
+    let own = json!([320, 180]);
+    assert_eq!(worker_of(&mut c, &a)["size"], shared);
+    let dir = common::synthetic_scene("api-relay-b", &synth(Pattern::PointerDot));
+    let b = c.ok(
+        "transition",
+        json!({"outputs": "out:VIRTUAL-2", "to": {"kind": "scene", "path": s(&dir)},
+               "effect_id": "wipeRight", "duration_ms": 2000, "spans": {"VIRTUAL-2": null}}),
+    )["to"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    for _ in 0..200 {
+        c.step(16);
+        let w = worker_of(&mut c, &b);
+        assert!(w["size"].is_null() || w["size"] == own, "made for its own place at once: {w}");
+        if wipe_progress_or(&mut c, "VIRTUAL-2", &a, &b) > 0.0 {
+            break;
+        }
+    }
+    c.ok("headless.pointer", json!({"output": "VIRTUAL-2", "x": 160, "y": 90}));
+    for _ in 0..3 {
+        c.step(16);
+    }
+    let p = wipe_progress_or(&mut c, "VIRTUAL-2", &a, &b);
+    assert!(p > 0.0 && p < 1.0, "still running: {p}");
+    let (wa, wb) = (worker_of(&mut c, &a), worker_of(&mut c, &b));
+    assert_eq!((&wa["size"], &wb["size"]), (&shared, &own));
+    assert_eq!(wa["pointer"], json!([1440.0, 540.0, 0]), "the old one's place on the canvas");
+    assert_eq!(wb["pointer"], json!([960.0, 540.0, 0]), "the new one's on the screen");
 }

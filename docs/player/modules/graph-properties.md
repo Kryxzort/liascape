@@ -39,7 +39,7 @@ concrete id is `no_such_node`.
   `paused`, `kind`, `loading`, …), bypass `read_only` and never enter `drain_changes`.
 - `set_animated` (the Animator's per-tick writes) and `gain.<slot>` sets don't move `picture_rev`; every other
   mutation that can change a picture does. The redraw policy compares it per output.
-- `demand_rev` moves only on routing changes (what shows what, sizes, `scene_fps`); scene demand and the
+- `demand_rev` moves only on routing changes (what shows what, sizes, `span`, `scene_fps`); scene demand and the
   `redraw::Routes` cache are rebuilt only when it moves.
 
 ## Snapshot shape (`state.graph`)

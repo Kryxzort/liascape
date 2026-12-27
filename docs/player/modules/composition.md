@@ -1,7 +1,7 @@
 # Composition and effects
 
-Covers `src/player/src/gfx/compose.rs` (the per-output frame builder) and `src/player/src/gfx/effects.rs` (the
-transition-effect catalogue). Rules: `.claude/rules/player/gfx-wayland.md` § Effects, § Composition.
+Covers `src/player/src/gfx/compose.rs` (the per-output frame builder), `src/player/src/gfx/effects.rs` (the
+transition-effect catalogue) and `src/player/src/gfx/span.rs` (one picture across several outputs). Rules: `.claude/rules/player/gfx-wayland.md` § Effects, § Composition.
 
 ## Effect catalogue
 
@@ -41,8 +41,8 @@ or underflows it (pad, centred, transparent bars).
 | `stretch` | each axis its exact ratio | — |
 | `crop` | 1.0, each axis decides crop or pad | — |
 
-`viewport` selects a normalised sub-rectangle of the source before `fit` runs; spanning one source over two
-outputs is two layers with the same content and complementary viewports (`[0,0,0.5,1]`, `[0.5,0,0.5,1]`).
+`viewport` selects a normalised sub-rectangle of the source before `fit` runs. One picture across several outputs
+is `out:<c>.span` (below), not complementary viewports: those fit and run an effect per output.
 
 **Orientation.** Source textures hold the image's top row at texture row 0 (`t = 0`, GL's bottom). The blit
 shader's `flip_v` corrects that exactly once per path: `true` for a plain source → target; `false` for an
@@ -68,3 +68,34 @@ opacity 0 is never a seam. By the recipes nothing shown ever lacks a texture (B 
 crashed scene holds its frame), so any count is a hole a viewer saw; only a raw `set lay:*.content` of a source
 that isn't ready makes one on purpose. The runtime counts them per output in the `frames` probe
 ([wayland.md](wayland.md)).
+
+## Spanned outputs
+
+`out:<c>.span` = `[x, y, w, h, canvas_w, canvas_h]`: the output's rectangle in a canvas it shares with others, origin
+top-left, everything in one unit of the caller's (an output's pixels and scale play no part). Null, the default, is
+the whole picture, drawn exactly as above. The player knows nothing of the arrangement behind it: what no rectangle
+covers (a gap, a smaller screen's missing strip) nobody draws.
+
+- **Plain source.** `Span::place`: `fit` and `viewport` place the picture on the canvas, then the output draws the
+  part its rectangle covers, one blit as before. Nothing of the picture there (the bars) = nothing drawn, no seam.
+  `crop`'s 1:1 is one source pixel to one canvas unit.
+- **Effect.** It runs in the canvas's coordinates, so it crosses from output to output and `ratio` is the canvas's.
+  `Catalogue::program_spanned` builds a second program per effect, the first time it plays spanned: the effect's body
+  unchanged, `vUv` moved to the output's part of the canvas, and `getFromColor`/`getToColor` (the only way any body
+  reads a picture) looking a canvas point up in the source itself through its fitted place. Reading the sources, not
+  an output-sized copy of each side, is what lets a slide or a zoom bring in what another output shows, at no memory
+  for the canvas; a spanned effect skips the two input passes. Every effect of the catalogue crosses
+  (`tests/compose.rs` `every_effect_runs_across_spanned_outputs`).
+- **Size of a shared source.** `host::demand_for` counts a spanned output as the whole canvas at that output's
+  density (`Span::canvas_px`), so a scene's one ring covers the canvas (still ≤ native and ≤ 4096), and
+  `MpvSource::set_canvas` lifts mpv's 4096 limit to what the canvas shows, ≤ 8192, for a picture or video that large.
+  Both follow a changed span live, in the same worker and core.
+- **Pointer.** `Runtime::scene_px` takes an output's pixel to the canvas first, so a scene follows the pointer over
+  any of its outputs as over one screen.
+- **A switch that brings a layout** ([transitions.md](transitions.md) § The layout a switch brings). The output's
+  `span` and `fit` are the new picture's; the old one's place is its entry in `Graph::framing`, which demand, the 4096
+  limit and the pointer read too, so each side is rendered for, and pointed at through, its own place. The effect runs
+  over the new canvas, `Span::placed_on` laying the old picture where the output showed it; over the output alone when
+  the switch has no second output on that canvas (or the new layout is the whole picture): over the canvas a single
+  joining screen would show only its slice, a wipe nothing for half its time, with nothing moving beside it.
+- **Limits.** Each output presents on its own frame clock, so a new layout can reach two of them a refresh apart.

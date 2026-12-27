@@ -46,6 +46,11 @@ pub const VERBS: &[(&str, Handler, &str)] = &[
         set,
         "set a property {path, value} (aliases apply to every match)",
     ),
+    (
+        "outputs.span",
+        outputs_span,
+        "several outputs' parts of one picture, in one step {spans: {<connector>: [x, y, w, h, canvas_w, canvas_h] | null}} → {targets, waiting}",
+    ),
     ("get", get, "read a property {path}"),
     (
         "animate",
@@ -331,6 +336,10 @@ fn state(rt: &mut Runtime, _: u64, _: &Value) -> Result<Value, ApiError> {
                 .get(&PropPath(format!("out:{}.enabled", o.name)))
                 .ok()
                 .and_then(|v| v.to_json().as_bool()),
+            span: match rt.graph.get(&PropPath(format!("out:{}.span", o.name))) {
+                Ok(PropValue::List(v)) => Some(v),
+                _ => None,
+            },
             name: o.name,
             width: o.width,
             height: o.height,
@@ -603,6 +612,17 @@ fn set(rt: &mut Runtime, _: u64, args: &Value) -> Result<Value, ApiError> {
     reply(SetResult { targets })
 }
 
+/// `outputs.span {spans: {<connector>: [x, y, w, h, canvas_w, canvas_h] | null}}`: every output
+/// named gets its `out:<c>.span` in this one request, so no frame is drawn with half a layout; an
+/// error changes nothing. One that isn't connected keeps it for when it is. Guards: `tests/api.rs`
+/// `spans_are_set_all_or_none`, `a_span_waits_for_its_output`.
+fn outputs_span(rt: &mut Runtime, _: u64, args: &Value) -> Result<Value, ApiError> {
+    let spans = args.get("spans").and_then(Value::as_object).ok_or_else(|| {
+        bad_request("args.spans must be an object {<connector>: [x, y, w, h, canvas_w, canvas_h] | null}".into())
+    })?;
+    reply(rt.set_spans(spans)?)
+}
+
 fn get(rt: &mut Runtime, _: u64, args: &Value) -> Result<Value, ApiError> {
     let path = arg_str(args, "path")?;
     let v = rt.graph.get(&PropPath(path.to_string()))?;
@@ -766,7 +786,8 @@ fn transition(rt: &mut Runtime, _: u64, args: &Value) -> Result<Value, ApiError>
     let mut req: TransitionReq = serde_json::from_value(args.clone()).map_err(|e| {
         bad_request(format!(
             "transition args: {e} (fields: outputs, to, effect_id?, params?, duration_ms?, \
-             method? full-live|reveal|frozen, align? now|end)"
+             method? full-live|reveal|frozen, align? now|end, spans?, \
+             fit? fill|fit|stretch|crop)"
         ))
     })?;
     if let Some(eid) = &req.effect_id {

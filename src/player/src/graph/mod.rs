@@ -202,7 +202,9 @@ fn moves_demand(kind: NodeKind, prop: &str) -> bool {
         NodeKind::Layer => matches!(prop, "output" | "content"),
         NodeKind::Effect => matches!(prop, "from" | "to"),
         NodeKind::Source => prop == "kind",
-        NodeKind::Output => matches!(prop, "width" | "height" | "refresh_hz" | "scene_fps"),
+        NodeKind::Output => {
+            matches!(prop, "width" | "height" | "refresh_hz" | "scene_fps" | "span")
+        }
         NodeKind::Player | NodeKind::Program => false,
     }
 }
@@ -210,6 +212,55 @@ fn moves_demand(kind: NodeKind, prop: &str) -> bool {
 /// The player's single source of truth: every output, layer, source and effect, as a flat
 /// map of id -> [`Node`]. Single-threaded (spec §4.1 — driven from the render loop / command
 /// handler), so this carries no interior mutability or locking of its own.
+/// A picture's place on an output (`Graph::framing`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Framing {
+    pub span: Option<crate::gfx::Span>,
+    pub fit: Fit,
+    /// The side a switch leaves: its effect runs over this output alone, not over the canvas of
+    /// the output's span (`gfx::compose`).
+    pub lone: bool,
+}
+
+impl Framing {
+    /// What output `out`'s `span` and its main layer's `fit` say.
+    pub fn now(g: &Graph, out: &str) -> Framing {
+        let layer = format!("lay:{}:main", out.strip_prefix("out:").unwrap_or(out));
+        let fit = match g.get(&PropPath(format!("{layer}.fit"))) {
+            Ok(PropValue::Str(s)) => s.parse().unwrap_or(Fit::Fill),
+            _ => Fit::Fill,
+        };
+        Framing {
+            span: crate::gfx::Span::of(g, out),
+            fit,
+            lone: false,
+        }
+    }
+}
+
+/// `{<connector>: [x, y, w, h, canvas_w, canvas_h] | null}` (`outputs.span`, a `transition`'s
+/// `spans`) as `out:<c>` → its `span`: all of them valid, or the first one's error.
+pub fn typed_spans(spans: &Map<String, Value>) -> Result<BTreeMap<String, PropValue>, ApiError> {
+    let mut typed = BTreeMap::new();
+    for (conn, v) in spans {
+        if conn.is_empty() || conn.contains(['.', ':', '*', ' ', '\t', '\n']) {
+            return Err(ApiError {
+                code: "bad_request",
+                message: format!("{conn:?} is not a connector"),
+                hint: "name outputs by their connector (`DP-1`): `liascape-player ctl state` \
+                       lists them"
+                    .into(),
+            });
+        }
+        let v = Graph::typed_for_set(NodeKind::Output, "span", v).map_err(|mut e| {
+            e.message = format!("{conn}: {}", e.message);
+            e
+        })?;
+        typed.insert(format!("out:{conn}"), v);
+    }
+    Ok(typed)
+}
+
 pub struct Graph {
     nodes: BTreeMap<String, Node>,
     next_src: u64,
@@ -227,6 +278,8 @@ pub struct Graph {
     /// Connector → the restored source its main layer waits for (shown at its `Ready`): part of
     /// `srcs:<connector>` and, while the layer is empty, of `cur:<connector>`.
     pending_show: BTreeMap<String, String>,
+    /// [`Graph::set_framings`]: `out:<connector>` → source → how it lies there.
+    framings: BTreeMap<String, BTreeMap<String, Framing>>,
     /// Picture-affecting mutations so far (see the module doc).
     picture_rev: u64,
     /// Mutations that can change [`Graph::outputs_of`] or what those outputs ask of a source
@@ -266,6 +319,7 @@ impl Graph {
             next_prog: 0,
             changes: Vec::new(),
             tr_sources: BTreeMap::new(),
+            framings: BTreeMap::new(),
             tr_graves: BTreeSet::new(),
             parked: None,
             pending_show: BTreeMap::new(),
@@ -528,6 +582,28 @@ impl Graph {
         }
         self.tr_sources = by_output;
         self.tr_graves = graves;
+    }
+
+    /// How a source lies on an output where that isn't what the output's `span` and its layer's
+    /// `fit` say now: the sides of a switch that brings a layout (`Transitions::framings`).
+    /// Replaces the previous value; refreshed with [`Graph::set_transition_sources`].
+    pub fn set_framings(&mut self, framings: BTreeMap<String, BTreeMap<String, Framing>>) {
+        if self.framings != framings {
+            self.demand_rev += 1;
+            self.picture_rev += 1;
+            self.framings = framings;
+        }
+    }
+
+    /// How source `id` lies on output `out` (`out:<c>`).
+    pub fn framing(&self, out: &str, id: &str) -> Framing {
+        self.own_framing(out, id)
+            .unwrap_or_else(|| Framing::now(self, out))
+    }
+
+    /// The entry [`Graph::set_framings`] made for source `id` on output `out`, if any.
+    pub fn own_framing(&self, out: &str, id: &str) -> Option<Framing> {
+        self.framings.get(out)?.get(id).copied()
     }
 
     /// The wallpaper the runtime parked because no output is left — silent and
@@ -1518,6 +1594,11 @@ mod tests {
         assert!(moved(&g, &mut r), "effect side");
         g.set(&p("out:A.scene_fps"), PropValue::F64(60.0)).unwrap();
         assert!(moved(&g, &mut r), "scene_fps");
+        let half = PropValue::List(vec![0.0, 0.0, 1.0, 1.0, 2.0, 1.0]);
+        g.set(&p("out:A.span"), half.clone()).unwrap();
+        assert!(moved(&g, &mut r), "span");
+        g.set(&p("out:A.span"), half).unwrap();
+        assert!(!moved(&g, &mut r), "the same span again");
         g.set_observed(&p("out:A.refresh_hz"), PropValue::I64(240))
             .unwrap();
         assert!(moved(&g, &mut r), "observed refresh");

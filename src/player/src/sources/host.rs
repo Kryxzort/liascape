@@ -335,6 +335,8 @@ pub struct SourceHost {
     /// frame is one), and recomputing `outputs_of` there for every scene cost the
     /// compositor ~1 % of a core per worker mid-transition.
     demand_cache: ((u64, u64), BTreeMap<String, Vec<OutputDemand>>),
+    /// [`canvases`], recomputed with it.
+    canvases: BTreeMap<String, (u32, u32)>,
     /// How many times `sync` recomputed a scene's demand (the `sources` probe; tests).
     pub(crate) demand_computes: u64,
     /// The spare scene worker (`worker::spare`), shared with every scene source.
@@ -393,6 +395,7 @@ impl SourceHost {
             resuming: BTreeMap::new(),
             resume_at: BTreeMap::new(),
             demand_cache: ((0, 0), BTreeMap::new()),
+            canvases: BTreeMap::new(),
             demand_computes: 0,
             spare: Spare::shared(),
             spare_enabled: false,
@@ -1152,10 +1155,14 @@ impl SourceHost {
         let rev = graph.demand_rev();
         if self.demand_cache.0 != rev {
             self.demand_cache = (rev, BTreeMap::new());
+            self.canvases = canvases(graph);
         }
         let cache = &mut self.demand_cache.1;
         cache.retain(|id, _| self.sources.contains_key(id));
         for (id, h) in &mut self.sources {
+            if let Some(m) = h.src.as_mpv_mut() {
+                m.set_canvas(self.canvases.get(id).copied());
+            }
             if let Some(s) = h.src.as_scene_mut() {
                 let d = cache.entry(id.clone()).or_insert_with(|| {
                     self.demand_computes += 1;
@@ -1711,7 +1718,8 @@ fn is_media(node: &[(String, PropValue)]) -> bool {
 }
 
 /// What the outputs showing source `id` ask of it: each `out:<c>` in
-/// `graph.outputs_of(id)` with its size, refresh and `scene_fps`.
+/// `graph.outputs_of(id)` with its size (a spanned one: the canvas in its pixels), refresh and
+/// `scene_fps`.
 pub fn demand_for(graph: &Graph, id: &str) -> Vec<OutputDemand> {
     let num = |o: &str, p: &str| match graph.get(&PropPath(format!("{o}.{p}"))) {
         Ok(PropValue::I64(i)) => i as f64,
@@ -1721,14 +1729,45 @@ pub fn demand_for(graph: &Graph, id: &str) -> Vec<OutputDemand> {
     graph
         .outputs_of(id)
         .into_iter()
-        .map(|o| OutputDemand {
-            width: num(&o, "width").max(0.0) as u32,
-            height: num(&o, "height").max(0.0) as u32,
-            refresh_hz: num(&o, "refresh_hz"),
-            scene_fps: num(&o, "scene_fps"),
-            name: o,
+        .map(|o| {
+            let px = (
+                num(&o, "width").max(0.0) as u32,
+                num(&o, "height").max(0.0) as u32,
+            );
+            // a spanned output shows a part: the whole picture has to cover the whole canvas
+            let px = graph.framing(&o, id).span.map_or(px, |s| s.canvas_px(px));
+            OutputDemand {
+                width: px.0,
+                height: px.1,
+                refresh_hz: num(&o, "refresh_hz"),
+                scene_fps: num(&o, "scene_fps"),
+                name: o,
+            }
         })
         .collect()
+}
+
+/// Each source shown by an output that shows only a part of it (`gfx::span`) → the size its whole
+/// picture has to cover, the largest over those outputs. Empty while no output is spanned.
+fn canvases(graph: &Graph) -> BTreeMap<String, (u32, u32)> {
+    let mut all: BTreeMap<String, (u32, u32)> = BTreeMap::new();
+    for out in graph.ids_of(NodeKind::Output) {
+        let px = |k: &str| match graph.get(&PropPath(format!("{out}.{k}"))) {
+            Ok(PropValue::I64(n)) => n.max(0) as u32,
+            _ => 0,
+        };
+        let size = (px("width"), px("height"));
+        let conn = out.strip_prefix("out:").unwrap_or(&out);
+        for id in graph.resolve(&format!("srcs:{conn}")) {
+            let Some(span) = graph.framing(&out, &id).span else {
+                continue;
+            };
+            let (w, h) = span.canvas_px(size);
+            let c = all.entry(id).or_default();
+            *c = (c.0.max(w), c.1.max(h));
+        }
+    }
+    all
 }
 
 /// An async open's result once its file's measurement is in (no longer than ffprobe may take) — for

@@ -2467,3 +2467,126 @@ fn spare_worker_follows_a_restored_rotation_with_a_scene() {
     let sp = c.ok("probe", json!({"name": "workers"}))["spare"].clone();
     assert_eq!(sp["rotation_scenes"], json!(true), "{sp}");
 }
+
+/// A crash with one picture across two outputs: the restarted player's first frame already shows
+/// each output its own part, never the whole picture first.
+#[test]
+fn spans_come_back_with_the_first_frame() {
+    let Some(mut sup) = Sup::start(&[]) else {
+        return;
+    };
+    let mut c = sup.client();
+    // Left half red over yellow, right half green over blue.
+    let img = common::drawn_png("span-quarters", (640, 180), |x, y| match (x < 320, y < 90) {
+        (true, true) => [255, 0, 0],
+        (false, true) => [0, 255, 0],
+        (true, false) => [255, 255, 0],
+        (false, false) => [0, 0, 255],
+    });
+    let id = c.create(json!({"kind": "image", "path": s(&img)}));
+    c.ok("set", json!({"path": "lay:*:main.content", "value": id}));
+    let (left, right) = (json!([0, 0, 1, 1, 2, 1]), json!([1, 0, 1, 1, 2, 1]));
+    c.ok("outputs.span", json!({"spans": {"VIRTUAL-1": left, "VIRTUAL-2": right}}));
+    sup.wait_snapshot(SNAPSHOT_WAIT, |sn| {
+        sn["outputs"]["VIRTUAL-1"]["props"]["span"].is_array()
+            && sn["outputs"]["VIRTUAL-2"]["props"]["span"].is_array()
+            && sn["outputs"]["VIRTUAL-1"]["content"] == json!(id)
+    });
+    drop(c);
+    sup.crash(libc::SIGSEGV);
+    let mut c = sup.client();
+    for (out, (w, h), top, bottom) in [
+        ("VIRTUAL-1", (640, 360), [255, 0, 0], [255, 255, 0]),
+        ("VIRTUAL-2", (320, 180), [0, 255, 0], [0, 0, 255]),
+    ] {
+        let t = Instant::now();
+        let mut shown = 0;
+        // The frames from the first one with a picture on, looked at at both ends of each row: the
+        // whole picture would have the other half's colour at one of them.
+        while shown < 5 {
+            assert!(t.elapsed() < Duration::from_secs(15), "{out} never showed the picture");
+            let shot = sup.root.join(format!("{out}.png"));
+            let r = c.call("capture", json!({"target": format!("out:{out}"), "path": s(&shot)}));
+            if r.is_some_and(|r| r["ok"] == json!(true)) {
+                for (y, want) in [(h / 4, top), (h * 3 / 4, bottom)] {
+                    for x in [w / 20, w - w / 20] {
+                        let px = png_rgb(&shot, x, y);
+                        if px == [0, 0, 0] {
+                            continue; // nothing drawn yet
+                        }
+                        shown += 1;
+                        assert!(
+                            (0..3).all(|i| px[i].abs_diff(want[i]) <= 3),
+                            "{out} ({x}, {y}): {px:?}, its own part has {want:?}"
+                        );
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    assert_eq!(c.get("out:VIRTUAL-1.span"), json!([0.0, 0.0, 1.0, 1.0, 2.0, 1.0]));
+}
+
+/// A crash during a switch that brings a layout: the restarted player has the new picture in the new
+/// place once its effect ran, the old one in the old place while it still waited for the old one's
+/// end — never one with the other's.
+#[test]
+fn a_crash_mid_switch_restores_a_picture_with_its_own_layout() {
+    let Some(mut sup) = Sup::start(&[]) else {
+        return;
+    };
+    let old = common::solid_png("sup-relayout-old", [255, 0, 0]);
+    let new = common::solid_png("sup-relayout-new", [0, 0, 255]);
+    let clip = ensure_clip("tr_red_10s", ClipSpec::Solid {
+        rgb: [255, 0, 0],
+        secs: 10.0,
+        tone_hz: 440.0,
+        tone_dbfs: -20.0,
+    });
+    for aligned in [false, true] {
+        let mut c = sup.client();
+        let before = json!([1.0, 0.0, 1.0, 1.0, 2.0, 1.0]);
+        // an `align: end` one waits only for a video's end
+        let a = if aligned {
+            c.create(json!({"path": s(&clip), "loop": true}))
+        } else {
+            c.create(json!({"kind": "image", "path": s(&old)}))
+        };
+        c.ok("set", json!({"path": "lay:*:main.content", "value": a}));
+        c.ok("set", json!({"path": "lay:*:main.fit", "value": "stretch"}));
+        c.ok("outputs.span", json!({"spans": {"VIRTUAL-1": before, "VIRTUAL-2": null}}));
+        wait_state(&mut c, Duration::from_secs(10), |st| st["graph"][&a]["ready"] == json!(true));
+        let r = c.ok(
+            "transition",
+            json!({"outputs": "out:*", "to": {"kind": "image", "path": s(&new)}, "effect_id": "fade",
+                   "duration_ms": if aligned { 1000 } else { 6000 },
+                   "align": if aligned { "end" } else { "now" }, "fit": "fill",
+                   "spans": {"VIRTUAL-1": null, "VIRTUAL-2": before}}),
+        );
+        let b = r["to"].clone();
+        let phase = if aligned { "waiting_start" } else { "running" };
+        wait_state(&mut c, Duration::from_secs(10), |st| {
+            st["transitions"][0]["phase"] == json!(phase)
+        });
+        let shown = if aligned { json!(a) } else { b };
+        std::thread::sleep(Duration::from_millis(300)); // a write queued before the phase is out
+        let sn = sup.wait_snapshot(SNAPSHOT_WAIT, |sn| {
+            sn["outputs"]["VIRTUAL-1"]["content"] == shown
+        });
+        let (one, two, fit) = if aligned {
+            (before.clone(), Value::Null, "stretch")
+        } else {
+            (Value::Null, before.clone(), "fill")
+        };
+        assert_eq!(sn["outputs"]["VIRTUAL-1"]["props"]["span"], one, "{aligned}: {sn}");
+        assert_eq!(sn["outputs"]["VIRTUAL-2"]["props"]["span"], two, "{aligned}: {sn}");
+        assert_eq!(sn["outputs"]["VIRTUAL-1"]["layer"]["fit"], fit, "{aligned}: {sn}");
+        drop(c);
+        sup.crash(libc::SIGSEGV);
+        let mut c = sup.client();
+        assert_eq!(c.get("out:VIRTUAL-1.span"), one, "{aligned}");
+        assert_eq!(c.get("out:VIRTUAL-2.span"), two, "{aligned}");
+        assert_eq!(c.get("lay:VIRTUAL-1:main.fit"), json!(fit), "{aligned}");
+    }
+}

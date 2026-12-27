@@ -110,9 +110,10 @@ use std::collections::HashMap;
 use glow::HasContext;
 use serde_json::{Map, Value};
 
-use super::effects::Catalogue;
+use super::effects::{Catalogue, SpannedSide, SpannedSides};
 use super::egl::Gfx;
 use super::gl::{Fbo, Tex};
+use super::span::Span;
 use crate::anim::PropPath;
 use crate::graph::{Fit, Graph, PropValue};
 
@@ -138,8 +139,7 @@ pub struct UvRect {
 /// `effective_px <= 0.0` (a degenerate/empty viewport slice) can't divide sanely; callers
 /// never produce one (`viewport.w`/`h` are range-checked to `(0, 1]` by `graph::props`,
 /// and a real texture is never `0`-sized), so this isn't guarded further here.
-fn axis(effective_px: f64, scale: f64, output_px: u32) -> (f64, f64, f64, f64) {
-    let output_px = output_px as f64;
+fn axis(effective_px: f64, scale: f64, output_px: f64) -> (f64, f64, f64, f64) {
     let scaled_px = effective_px * scale;
     if scaled_px >= output_px {
         // Overflow (or an exact match, which takes this branch too — `visible_frac`
@@ -164,6 +164,17 @@ fn axis(effective_px: f64, scale: f64, output_px: u32) -> (f64, f64, f64, f64) {
 /// function. See the module doc comment for the full semantics; this is the one place
 /// that picks each mode's per-axis scale factor(s) and feeds them through [`axis`].
 pub fn fit_rect(src: (u32, u32), dst: (u32, u32), fit: Fit, viewport: [f64; 4]) -> UvRect {
+    fit_rect_in(src, (dst.0 as f64, dst.1 as f64), fit, viewport)
+}
+
+/// [`fit_rect`] into an area of any unit (a canvas, `gfx::span`): `fill`, `fit` and `stretch`
+/// don't depend on it, `crop`'s 1:1 is one source pixel to one unit.
+pub(crate) fn fit_rect_in(
+    src: (u32, u32),
+    dst: (f64, f64),
+    fit: Fit,
+    viewport: [f64; 4],
+) -> UvRect {
     let (sw, sh) = (src.0 as f64, src.1 as f64);
     let (dw, dh) = dst;
     let [vx, vy, vw, vh] = viewport;
@@ -175,14 +186,14 @@ pub fn fit_rect(src: (u32, u32), dst: (u32, u32), fit: Fit, viewport: [f64; 4]) 
 
     let (scale_x, scale_y) = match fit {
         Fit::Fill => {
-            let s = (dw as f64 / vsw).max(dh as f64 / vsh);
+            let s = (dw / vsw).max(dh / vsh);
             (s, s)
         }
         Fit::Fit => {
-            let s = (dw as f64 / vsw).min(dh as f64 / vsh);
+            let s = (dw / vsw).min(dh / vsh);
             (s, s)
         }
-        Fit::Stretch => (dw as f64 / vsw, dh as f64 / vsh),
+        Fit::Stretch => (dw / vsw, dh / vsh),
         Fit::Crop => (1.0, 1.0),
     };
 
@@ -550,16 +561,19 @@ impl Composer {
             .map_err(|e: crate::graph::props::ParseFitError| e.to_string())?;
         let viewport = get_list4(graph, &layer_id, "viewport")?;
         let opacity = get_f64(graph, &layer_id, "opacity")?;
+        let span = Span::of(graph, output_id);
 
         match graph.get(&PropPath(format!("{content}.effect_id"))) {
             Ok(PropValue::Str(effect_id)) => self.draw_effect(
                 gfx,
                 graph,
                 cat,
+                output_id,
                 &content,
                 &effect_id,
                 fit,
                 viewport,
+                span,
                 opacity,
                 (ow, oh),
                 target,
@@ -579,8 +593,7 @@ impl Composer {
                 // needs the orientation correction (`flip_v = true` — see
                 // `BLIT_FRAG_SRC`'s doc comment).
                 if let Some(tex) = textures(&content) {
-                    let uv = fit_rect((tex.w, tex.h), (ow, oh), fit, viewport);
-                    draw_rect(gfx, &self.blit, tex, uv, opacity, target.id, true);
+                    self.draw_source(gfx, tex, fit, viewport, span, opacity, (ow, oh), target);
                 } else if opacity > 0.0 {
                     self.missing.push(content);
                 }
@@ -591,16 +604,42 @@ impl Composer {
         }
     }
 
+    /// One source straight into the target: the whole picture, or on a spanned output its part
+    /// (nothing where the picture doesn't reach it).
+    #[allow(clippy::too_many_arguments)]
+    fn draw_source(
+        &self,
+        gfx: &Gfx,
+        tex: &Tex,
+        fit: Fit,
+        viewport: [f64; 4],
+        span: Option<Span>,
+        opacity: f64,
+        out: (u32, u32),
+        target: &Fbo,
+    ) {
+        let src = (tex.w, tex.h);
+        let uv = match span {
+            None => Some(fit_rect(src, out, fit, viewport)),
+            Some(s) => s.place(src, out, fit, viewport),
+        };
+        if let Some(uv) = uv {
+            draw_rect(gfx, &self.blit, tex, uv, opacity, target.id, true);
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn draw_effect<'t>(
         &mut self,
         gfx: &Gfx,
         graph: &Graph,
         cat: &mut Catalogue,
+        output_id: &str,
         fx_id: &str,
         effect_id: &str,
         fit: Fit,
         viewport: [f64; 4],
+        span: Option<Span>,
         opacity: f64,
         (ow, oh): (u32, u32),
         target: &Fbo,
@@ -628,27 +667,72 @@ impl Composer {
                 }
             }
         }
-        render_side(
-            gfx,
-            &self.blit,
-            from_tex,
-            fit,
-            viewport,
-            (ow, oh),
-            from_fbo,
-        );
-        render_side(
-            gfx,
-            &self.blit,
-            to_tex,
-            fit,
-            viewport,
-            (ow, oh),
-            to_fbo,
-        );
+        // The picture the effect leaves, where it lies otherwise than the output's layout says now:
+        // the switch brought another one.
+        let left = graph.own_framing(output_id, &from_id);
+        if span.is_some() || left.is_some() {
+            // The effect reads both pictures anywhere on the canvas (a slide brings in what another
+            // output shows), so it samples the sources themselves, through their place there; a
+            // canvas-sized copy of each side would cost every output that much memory and fill.
+            let whole = Span::whole((ow, oh));
+            let new = span.unwrap_or(whole);
+            let (old, old_fit) =
+                left.map_or((new, fit), |f| (f.span.unwrap_or(whole), f.fit));
+            // One output changing its place by itself: over the canvas it would show only its
+            // slice of the effect, while nothing moves on the outputs beside it.
+            let area = if left.is_some_and(|f| f.lone) { whole } else { new };
+            let side = |tex: Option<&'t Tex>, on: Span, fit: Fit| {
+                tex.map(|tex| SpannedSide {
+                    tex,
+                    place: on.placed_on(&area, (tex.w, tex.h), fit, viewport),
+                    canvas: on.canvas_on(&area),
+                })
+            };
+            let sides = SpannedSides {
+                domain: area.effect_domain(),
+                from: side(from_tex, old, old_fit),
+                to: side(to_tex, new, fit),
+            };
+            let Ok(program) = cat.program_spanned(gfx, effect_id) else {
+                // the cut below, of this output's part
+                let (tex, on, fit) = if progress < 0.5 {
+                    (from_tex, old, old_fit)
+                } else {
+                    (to_tex, new, fit)
+                };
+                if let Some(tex) = tex {
+                    self.draw_source(gfx, tex, fit, viewport, Some(on), opacity, (ow, oh), target);
+                }
+                return Ok(());
+            };
+            // SAFETY: standard `gl.*` precondition.
+            unsafe {
+                gfx.gl.bind_framebuffer(glow::FRAMEBUFFER, Some(result_fbo));
+                gfx.gl.viewport(0, 0, ow as i32, oh as i32);
+                gfx.gl.disable(glow::BLEND);
+            }
+            program.draw_spanned(gfx, &sides, progress, area.ratio(), &params);
+        } else {
+            render_side(
+                gfx,
+                &self.blit,
+                from_tex,
+                fit,
+                viewport,
+                (ow, oh),
+                from_fbo,
+            );
+            render_side(
+                gfx,
+                &self.blit,
+                to_tex,
+                fit,
+                viewport,
+                (ow, oh),
+                to_fbo,
+            );
 
-        let ratio = ow as f64 / oh as f64;
-        {
+            let ratio = ow as f64 / oh as f64;
             let inter = self
                 .intermediates
                 .get(&(ow, oh))

@@ -499,6 +499,16 @@
       ],
       "type": "object"
     },
+    "Fit": {
+      "description": "`fit`'s value, for typed consumers (the renderer) that don't want to re-parse the\nschema's enum strings themselves. The graph itself still stores `fit` as\n`PropValue::Str` (validated against the same four lowercase strings by\n[`check_type_and_range`]) — this is a convenience conversion at the read side, not a\nsecond storage representation.",
+      "enum": [
+        "fill",
+        "fit",
+        "stretch",
+        "crop"
+      ],
+      "type": "string"
+    },
     "GetResult": {
       "additionalProperties": false,
       "description": "`get`.",
@@ -697,6 +707,17 @@
               "maximum": 480.0,
               "minimum": 0.0,
               "type": "number"
+            },
+            "span": {
+              "items": {
+                "type": "number"
+              },
+              "maxItems": 6,
+              "minItems": 6,
+              "type": [
+                "array",
+                "null"
+              ]
             },
             "width": {
               "readOnly": true,
@@ -1652,6 +1673,17 @@
           "minimum": 0,
           "type": "integer"
         },
+        "span": {
+          "description": "`out:<c>.span`: its `[x, y, w, h, canvas_w, canvas_h]`, null = the whole picture.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "width": {
           "format": "uint32",
           "minimum": 0,
@@ -1682,7 +1714,58 @@
         "logical_width",
         "logical_height",
         "group",
-        "enabled"
+        "enabled",
+        "span"
+      ],
+      "type": "object"
+    },
+    "OutputsSpanArgs": {
+      "description": "`outputs.span`: all of it or, on an error, none of it.",
+      "properties": {
+        "spans": {
+          "additionalProperties": {
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "maxItems": 6,
+            "minItems": 6,
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "description": "Connector (`DP-1`) → `[x, y, w, h, canvas_w, canvas_h]`, its rectangle in the canvas, or\nnull for the whole picture. An output not named keeps what it has.",
+          "type": "object"
+        }
+      },
+      "required": [
+        "spans"
+      ],
+      "type": "object"
+    },
+    "OutputsSpanResult": {
+      "additionalProperties": false,
+      "description": "`outputs.span`.",
+      "properties": {
+        "targets": {
+          "description": "The outputs set now (`out:<c>`).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "waiting": {
+          "description": "The connectors named that aren't connected: theirs is kept, and applied as they appear.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "targets",
+        "waiting"
       ],
       "type": "object"
     },
@@ -3148,6 +3231,18 @@
             "null"
           ]
         },
+        "fit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Fit"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The `fit` B comes with, for the main layers of `outputs`, in the same way."
+        },
         "method": {
           "$ref": "#/$defs/Method",
           "default": "full-live"
@@ -3160,6 +3255,26 @@
           "additionalProperties": true,
           "default": {},
           "type": "object"
+        },
+        "spans": {
+          "additionalProperties": {
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "maxItems": 6,
+            "minItems": 6,
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "default": null,
+          "description": "The layout B comes with: connector → its rectangle, as `outputs.span`'s, set in the frame B\nstarts to show (the effect's first, a cut's swap); A keeps the one it had until the effect\nends. Outputs outside `outputs` may be named: theirs is set in the same frame.",
+          "type": [
+            "object",
+            "null"
+          ]
         },
         "to": {
           "additionalProperties": true,
@@ -3820,6 +3935,17 @@
           "minimum": 0.0,
           "type": "number"
         },
+        "span": {
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 6,
+          "minItems": 6,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "width": {
           "readOnly": true,
           "type": "integer"
@@ -4304,6 +4430,14 @@
       },
       "result": {
         "$ref": "#/$defs/OutboxReadResult"
+      }
+    },
+    "outputs.span": {
+      "args": {
+        "$ref": "#/$defs/OutputsSpanArgs"
+      },
+      "result": {
+        "$ref": "#/$defs/OutputsSpanResult"
       }
     },
     "probe": {

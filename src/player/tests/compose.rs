@@ -838,3 +838,217 @@ fn uncompilable_effect_draws_a_cut_not_black() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `tex` as RGBA rows, the output's top row first.
+fn read_all(gfx: &Gfx, tex: &Tex) -> Vec<[u8; 4]> {
+    let mut buf = vec![0u8; (tex.w * tex.h * 4) as usize];
+    unsafe {
+        let fbo = gfx.fbo(tex);
+        gfx.gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo.id));
+        gfx.gl.read_pixels(
+            0,
+            0,
+            tex.w as i32,
+            tex.h as i32,
+            glow::RGBA,
+            glow::UNSIGNED_BYTE,
+            glow::PixelPackData::Slice(Some(&mut buf)),
+        );
+        gfx.gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+        gfx.gl.delete_framebuffer(fbo.id);
+    }
+    let rows: Vec<&[u8]> = buf.chunks((tex.w * 4) as usize).rev().collect();
+    rows.concat().chunks(4).map(|p| [p[0], p[1], p[2], p[3]]).collect()
+}
+
+/// A `w`×`h` source texture no two regions of which look alike: every channel runs its own way.
+fn gradient_tex(gfx: &Gfx, w: u32, h: u32, phase: f64) -> Tex {
+    let tex = gfx.tex(w, h);
+    let mut buf = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let (u, v) = (x as f64 / w as f64, y as f64 / h as f64);
+            let c = |t: f64| (127.5 + 127.5 * (6.28 * (t + phase)).cos()) as u8;
+            buf.extend([c(u), c(v * 0.5), c(u * 0.5 + v * 0.3), 255]);
+        }
+    }
+    unsafe {
+        gfx.gl.bind_texture(glow::TEXTURE_2D, Some(tex.id));
+        gfx.gl.tex_sub_image_2d(
+            glow::TEXTURE_2D,
+            0,
+            0,
+            0,
+            w as i32,
+            h as i32,
+            glow::RGBA,
+            glow::UNSIGNED_BYTE,
+            glow::PixelUnpackData::Slice(Some(&buf)),
+        );
+        gfx.gl.bind_texture(glow::TEXTURE_2D, None);
+    }
+    tex
+}
+
+/// One output's place on a test canvas (`[x, y, w, h]`, a unit = a pixel of the reference) and
+/// how many of its own pixels it has per unit.
+type Place = ([u32; 4], u32);
+
+/// `content` drawn by one output of the canvas's size, and by one output per place, each with its
+/// span; the largest share of a place's pixels further than `tol` from the reference, per place.
+#[allow(clippy::too_many_arguments)]
+fn off_the_reference(
+    gfx: &Gfx,
+    cat: &mut Catalogue,
+    composer: &mut Composer,
+    g: &mut Graph,
+    registry: &HashMap<String, Tex>,
+    content: &str,
+    fit: &str,
+    (cw, ch): (u32, u32),
+    places: &[Place],
+    tol: u8,
+) -> Vec<f64> {
+    let textures = |id: &str| registry.get(id);
+    let mut draw = |g: &mut Graph, (w, h): (u32, u32), span: PropValue| {
+        make_output(g, "out:T", w as i64, h as i64);
+        g.set(&p("out:T.span"), span).unwrap();
+        g.set(&p("lay:T:main.fit"), PropValue::Str(fit.into())).unwrap();
+        g.set(&p("lay:T:main.content"), PropValue::Str(content.into())).unwrap();
+        let tex = gfx.tex(w, h);
+        let fbo = gfx.fbo(&tex);
+        composer.compose_output(gfx, g, cat, "out:T", &textures, &fbo).expect("compose_output");
+        g.destroy("out:T").unwrap();
+        read_all(gfx, &tex)
+    };
+    let whole = draw(g, (cw, ch), PropValue::Null);
+    places
+        .iter()
+        .map(|&([x, y, w, h], density)| {
+            let span = [x, y, w, h, cw, ch].map(f64::from).to_vec();
+            let (ow, oh) = (w * density, h * density);
+            let got = draw(g, (ow, oh), PropValue::List(span));
+            let mut off = 0;
+            for (i, px) in got.iter().enumerate() {
+                let (px_x, px_y) = (i as u32 % ow, i as u32 / ow);
+                let want = whole[((y + px_y / density) * cw + x + px_x / density) as usize];
+                if (0..4).any(|c| px[c].abs_diff(want[c]) > tol) {
+                    off += 1;
+                }
+            }
+            off as f64 / got.len() as f64
+        })
+        .collect()
+}
+
+/// Outputs with a `span` draw one picture: whatever their number, sizes, scales and arrangement
+/// (a gap between them included), each shows what one screen of the canvas's size would show in
+/// its place, under every fit.
+#[test]
+fn spanned_outputs_draw_one_picture() {
+    let Some((gfx, mut cat)) = setup() else {
+        return;
+    };
+    let mut composer = Composer::new(&gfx).expect("Composer::new");
+    let mut g = Graph::new();
+    let mut registry = HashMap::new();
+    for (id, w, h) in [("wide", 300, 100), ("tall", 90, 200)] {
+        make_source(&mut g, id);
+        registry.insert(id.to_string(), gradient_tex(&gfx, w, h, 0.1));
+    }
+    let layouts: [(&str, (u32, u32), &[Place]); 5] = [
+        ("two side by side", (256, 72), &[([0, 0, 128, 72], 1), ([128, 0, 128, 72], 1)]),
+        (
+            "three, mixed sizes and scales",
+            (320, 100),
+            &[([0, 28, 128, 72], 2), ([128, 0, 128, 100], 1), ([256, 40, 64, 48], 3)],
+        ),
+        ("two stacked", (128, 144), &[([0, 0, 128, 72], 1), ([0, 72, 128, 72], 2)]),
+        ("a gap", (280, 72), &[([0, 0, 128, 72], 1), ([152, 0, 128, 72], 1)]),
+        ("the whole canvas", (128, 72), &[([0, 0, 128, 72], 1)]),
+    ];
+    for (what, canvas, places) in layouts {
+        for src in ["wide", "tall"] {
+            for fit in ["fill", "fit", "stretch", "crop"] {
+                // A denser output's pixels lie beside the reference's centres, and a blit's edges
+                // are whole pixels of its own output: 16 is under 1.5 px of the steepest gradient.
+                let off = off_the_reference(
+                    &gfx, &mut cat, &mut composer, &mut g, &registry, src, fit, canvas, places, 16,
+                );
+                assert!(
+                    off.iter().all(|o| *o < 0.03),
+                    "{what}, {src}, {fit}: share of pixels off the one picture per output {off:?}"
+                );
+            }
+        }
+    }
+}
+
+/// A transition runs over the canvas, not over each output: every effect of the catalogue, stopped
+/// part-way, looks on two spanned outputs as it does on one screen of the canvas's size.
+#[test]
+fn every_effect_runs_across_spanned_outputs() {
+    let Some((gfx, mut cat)) = setup() else {
+        return;
+    };
+    let mut composer = Composer::new(&gfx).expect("Composer::new");
+    let canvas = (192, 54);
+    let places: [Place; 2] = [([0, 0, 96, 54], 1), ([96, 0, 96, 54], 1)];
+    let mut registry = HashMap::new();
+    registry.insert("a".to_string(), gradient_tex(&gfx, 192, 54, 0.0));
+    registry.insert("b".to_string(), gradient_tex(&gfx, 192, 54, 0.4));
+    let mut wrong = Vec::new();
+    let ids = cat.ids();
+    assert!(ids.len() > 100, "the whole catalogue: {}", ids.len());
+    for id in ids {
+        for progress in [0.0, 0.3, 0.7, 1.0] {
+            let mut g = Graph::new();
+            make_source(&mut g, "a");
+            make_source(&mut g, "b");
+            let props = json!({"effect_id": id, "from": "a", "to": "b", "progress": progress});
+            let fx = g
+                .create(NodeKind::Effect, None, props.as_object().unwrap().clone())
+                .unwrap();
+            let off = off_the_reference(
+                &gfx, &mut cat, &mut composer, &mut g, &registry, &fx, "fill", canvas, &places, 6,
+            );
+            assert!(!cat.failed(&id), "{id} compiles");
+            // These draw noise hashed from the coordinate, which the last bit of a float turns
+            // into another grain: the same noise to the eye, not the same pixels everywhere.
+            let grain = ["TVStatic", "crosshatch", "luminance_melt"].contains(&id.as_str());
+            if off.iter().any(|o| *o > if grain { 0.15 } else { 0.02 }) {
+                wrong.push(format!("{id} at {progress}: {off:.3?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} differ:\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// An effect over a picture that leaves bars, and one whose incoming side has no picture yet: the
+/// spanned outputs show the bars and the hole where one screen would.
+#[test]
+fn spanned_effects_keep_the_bars_and_a_missing_side() {
+    let Some((gfx, mut cat)) = setup() else {
+        return;
+    };
+    let mut composer = Composer::new(&gfx).expect("Composer::new");
+    let mut registry = HashMap::new();
+    registry.insert("a".to_string(), gradient_tex(&gfx, 100, 100, 0.0));
+    registry.insert("b".to_string(), gradient_tex(&gfx, 300, 40, 0.4));
+    for to in ["b", "not-ready"] {
+        let mut g = Graph::new();
+        for id in ["a", "b", "not-ready"] {
+            make_source(&mut g, id);
+        }
+        let props = json!({"effect_id": "wipeRight", "from": "a", "to": to, "progress": 0.6});
+        let fx = g
+            .create(NodeKind::Effect, None, props.as_object().unwrap().clone())
+            .unwrap();
+        let places: [Place; 3] =
+            [([0, 0, 90, 60], 1), ([90, 0, 90, 60], 2), ([0, 60, 180, 60], 1)];
+        let off = off_the_reference(
+            &gfx, &mut cat, &mut composer, &mut g, &registry, &fx, "fit", (180, 120), &places, 10,
+        );
+        assert!(off.iter().all(|o| *o < 0.03), "to {to}: {off:?}");
+    }
+}

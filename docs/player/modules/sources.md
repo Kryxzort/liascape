@@ -105,7 +105,7 @@ delay and doesn't move while paused, unlike `time-pos`. The picture-advance conf
 
 - **Targets.** Until `Ready` every frame renders into a staging `back` target, promoted to `front` in the update
   that pushes `Ready`: until then the front keeps the old file's last frame. Size = mpv's display size, long edge
-  ≤ 4096; a resized target swaps only after a successful render. `MPV_RENDER_PARAM_FLIP_Y = 0` into our FBO puts
+  ≤ 4096 (≤ 8192 while spanned outputs show that much of it: `set_canvas`); a resized target swaps only after a successful render. `MPV_RENDER_PARAM_FLIP_Y = 0` into our FBO puts
   the image top at texture row 0 (mpv's FLIP_Y=1 is for a default framebuffer).
 - **Wakeups.** Both mpv callbacks `write(2)` to one nonblocking eventfd (the fd number is the callback context:
   no allocation, no mpv call). `poll_events()` and `update()` each drain the fd first, so a signal arriving

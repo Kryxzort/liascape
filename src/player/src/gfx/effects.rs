@@ -21,6 +21,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use super::egl::Gfx;
+use super::compose::UvRect;
 use super::gl::Tex;
 
 /// `transitions/wrap.vert` and `wrap.frag.template` both start life as GLSL ES 3.00
@@ -130,7 +131,16 @@ pub struct Catalogue {
     /// The rewritten `wrap.frag.template` source, still containing [`BODY_PLACEHOLDER`]
     /// — substituted per effect in [`Catalogue::program`].
     frag_template: String,
-    programs: HashMap<String, EffectProgram>,
+    programs: Programs,
+    /// The same effects built for a spanned output ([`spanned_wrap`]); one is built the first time
+    /// it plays across several outputs.
+    spanned: Programs,
+}
+
+/// One build of the effects, by id.
+#[derive(Default)]
+struct Programs {
+    built: HashMap<String, EffectProgram>,
     /// Effects that failed to load/compile on this driver — the error,
     /// cached so a failing effect is read and compiled once (logged once,
     /// `effects.compile_failed`), not on every frame of every output.
@@ -223,8 +233,8 @@ impl Catalogue {
             effects,
             vert_src,
             frag_template,
-            programs: HashMap::new(),
-            failed: HashMap::new(),
+            programs: Programs::default(),
+            spanned: Programs::default(),
         })
     }
 
@@ -236,8 +246,8 @@ impl Catalogue {
             effects: Vec::new(),
             vert_src: String::new(),
             frag_template: String::new(),
-            programs: HashMap::new(),
-            failed: HashMap::new(),
+            programs: Programs::default(),
+            spanned: Programs::default(),
         }
     }
 
@@ -272,59 +282,156 @@ impl Catalogue {
     /// A failure is cached: later calls return the same error at once, and it is
     /// logged once (`effects.compile_failed`) — the compositor then draws a cut.
     pub fn program(&mut self, gfx: &Gfx, id: &str) -> Result<&EffectProgram, String> {
-        if let Some(e) = self.failed.get(id) {
+        self.program_for(gfx, id, false)
+    }
+
+    /// [`Catalogue::program`] for [`EffectProgram::draw_spanned`]: the effect runs in a canvas's
+    /// coordinates and reads the sources through their place on it.
+    pub fn program_spanned(&mut self, gfx: &Gfx, id: &str) -> Result<&EffectProgram, String> {
+        self.program_for(gfx, id, true)
+    }
+
+    fn programs(&mut self, spanned: bool) -> &mut Programs {
+        if spanned { &mut self.spanned } else { &mut self.programs }
+    }
+
+    fn program_for(&mut self, gfx: &Gfx, id: &str, spanned: bool) -> Result<&EffectProgram, String> {
+        if let Some(e) = self.programs(spanned).failed.get(id) {
             return Err(e.clone());
         }
-        if !self.programs.contains_key(id)
-            && let Err(e) = self.build(gfx, id)
-        {
-            {
-                if self.effects.iter().any(|x| x.id == id) {
-                    crate::log::event(
-                        "effects",
-                        crate::log::Level::Warn,
-                        "effects.compile_failed",
-                        None,
-                        serde_json::json!({ "id": id, "error": e,
-                            "hint": "this effect draws as a cut on this driver" }),
-                    );
-                    self.failed.insert(id.to_string(), e.clone());
+        if !self.programs(spanned).built.contains_key(id) {
+            match self.build(gfx, id, spanned) {
+                Ok(p) => {
+                    self.programs(spanned).built.insert(id.to_string(), p);
                 }
-                return Err(e);
+                Err(e) => {
+                    if self.effects.iter().any(|x| x.id == id) {
+                        crate::log::event(
+                            "effects",
+                            crate::log::Level::Warn,
+                            "effects.compile_failed",
+                            None,
+                            serde_json::json!({ "id": id, "error": e, "spanned": spanned,
+                                "hint": "this effect draws as a cut on this driver" }),
+                        );
+                        self.programs(spanned).failed.insert(id.to_string(), e.clone());
+                    }
+                    return Err(e);
+                }
             }
         }
-        Ok(self.programs.get(id).expect("just inserted above"))
+        Ok(self.programs(spanned).built.get(id).expect("just inserted above"))
     }
 
     /// Whether `id` is cached as failing to compile (tests/probes).
     pub fn failed(&self, id: &str) -> bool {
-        self.failed.contains_key(id)
+        self.programs.failed.contains_key(id)
     }
 
-    fn build(&mut self, gfx: &Gfx, id: &str) -> Result<(), String> {
-        {
-            let spec = self
-                .effects
-                .iter()
-                .find(|e| e.id == id)
-                .ok_or_else(|| format!("{id}: no such effect in this catalogue"))?
-                .clone();
+    fn build(&self, gfx: &Gfx, id: &str, spanned: bool) -> Result<EffectProgram, String> {
+        let spec = self
+            .effects
+            .iter()
+            .find(|e| e.id == id)
+            .ok_or_else(|| format!("{id}: no such effect in this catalogue"))?
+            .clone();
 
-            let body_path = self.dir.join("glsl").join(format!("{id}.glsl"));
-            let body = fs::read_to_string(&body_path)
-                .map_err(|e| format!("{id}: reading {}: {e}", body_path.display()))?;
+        let body_path = self.dir.join("glsl").join(format!("{id}.glsl"));
+        let body = fs::read_to_string(&body_path)
+            .map_err(|e| format!("{id}: reading {}: {e}", body_path.display()))?;
 
-            let frag_src = self.frag_template.replacen(BODY_PLACEHOLDER, &body, 1);
+        let (vert, frag) = if spanned {
+            let (v, f) = spanned_wrap(&self.vert_src, &self.frag_template)?;
+            (v.into(), f.into())
+        } else {
+            use std::borrow::Cow;
+            (Cow::from(&self.vert_src), Cow::from(&self.frag_template))
+        };
+        let frag_src = frag.replacen(BODY_PLACEHOLDER, &body, 1);
 
-            let gl_program = gfx
-                .program(&self.vert_src, &frag_src)
-                .map_err(|e| format!("{id}: {e}"))?;
+        let gl_program = gfx
+            .program(&vert, &frag_src)
+            .map_err(|e| format!("{id}: {e}"))?;
 
-            let effect = EffectProgram::new(gfx, gl_program, spec);
-            self.programs.insert(id.to_string(), effect);
+        Ok(EffectProgram::new(gfx, gl_program, spec))
+    }
+}
+
+/// `wrap.vert`'s last statement, before which a spanned build moves `vUv` into the canvas.
+const VERT_POSITION: &str = "gl_Position =";
+/// `wrap.frag.template`'s two lookups, which a spanned build replaces.
+const FROM_LOOKUP: &str =
+    "vec4 getFromColor(vec2 uv){ return texture(fromTex, vec2(uv.x, 1.0 - uv.y)); }";
+const TO_LOOKUP: &str = "vec4 getToColor(vec2 uv){ return texture(toTex, vec2(uv.x, 1.0 - uv.y)); }";
+
+/// The two (rewritten) wrappers for a spanned output. The effect bodies are untouched: `vUv`, the
+/// point an effect is asked for, covers this output's part of the canvas (`liaDomain`) instead of
+/// 0–1, and `getFromColor`/`getToColor`, their only way to a picture, look the canvas point up in
+/// the source itself — `lia…Place` is where the fitted picture lies on the canvas (fractions,
+/// top-left origin), `lia…Uv` the part of the source shown there, `lia…Canvas` the canvas that side
+/// was fitted to (another one than the effect's when a switch brings a layout). Past that canvas
+/// its edge repeats and in `fit`'s bars there is nothing, as with the output-sized copies the plain
+/// build reads (`gfx::compose::render_side`). Fails when an asset no longer has the line it replaces.
+fn spanned_wrap(vert: &str, frag: &str) -> Result<(String, String), String> {
+    let one = |src: &str, file: &str, from: &str, to: &str| {
+        if src.matches(from).count() == 1 {
+            return Ok(src.replacen(from, to, 1));
         }
-        Ok(())
-    }
+        Err(format!(
+            "{file}: expected one `{from}` — transitions/ asset shape changed, the spanned build \
+             needs updating"
+        ))
+    };
+    let vert = one(
+        vert,
+        "wrap.vert",
+        VERT_POSITION,
+        "vUv = liaDomain.xy + vUv * liaDomain.zw; gl_Position =",
+    )?;
+    let vert = one(&vert, "wrap.vert", "out vec2 vUv;", "uniform vec4 liaDomain;\nout vec2 vUv;")?;
+    let frag = one(
+        frag,
+        "wrap.frag.template",
+        FROM_LOOKUP,
+        "uniform vec4 liaFromPlace;
+uniform vec4 liaFromUv;
+uniform vec4 liaFromCanvas;
+uniform vec4 liaToPlace;
+uniform vec4 liaToUv;
+uniform vec4 liaToCanvas;
+vec4 liaLookup(sampler2D tex, vec4 place, vec4 part, vec4 canvas, vec2 uv){
+    vec2 at = clamp(vec2(uv.x, 1.0 - uv.y), canvas.xy, canvas.xy + canvas.zw);
+    at = (at - place.xy) / place.zw;
+    if (any(lessThan(at, vec2(-1e-5))) || any(greaterThan(at, vec2(1.0 + 1e-5)))) return vec4(0.0);
+    return texture(tex, part.xy + at * part.zw);
+}
+vec4 getFromColor(vec2 uv){ return liaLookup(fromTex, liaFromPlace, liaFromUv, liaFromCanvas, uv); }",
+    )?;
+    let frag = one(
+        &frag,
+        "wrap.frag.template",
+        TO_LOOKUP,
+        "vec4 getToColor(vec2 uv){ return liaLookup(toTex, liaToPlace, liaToUv, liaToCanvas, uv); }",
+    )?;
+    Ok((vert, frag))
+}
+
+/// What [`EffectProgram::draw_spanned`] draws one output's part from. A side with no texture is
+/// transparent.
+pub struct SpannedSides<'t> {
+    /// `gfx::Span::effect_domain`.
+    pub domain: [f64; 4],
+    pub from: Option<SpannedSide<'t>>,
+    pub to: Option<SpannedSide<'t>>,
+}
+
+/// One side of a spanned effect, in the coordinates of the canvas the effect runs over.
+pub struct SpannedSide<'t> {
+    pub tex: &'t Tex,
+    /// `gfx::Span::placed_on`.
+    pub place: UvRect,
+    /// `gfx::Span::canvas_on`.
+    pub canvas: [f64; 4],
 }
 
 /// A compiled-and-linked effect: `fromTex`/`toTex`/`progress`/`ratio` plus whatever
@@ -338,7 +445,20 @@ pub struct EffectProgram {
     progress_loc: Option<glow::UniformLocation>,
     ratio_loc: Option<glow::UniformLocation>,
     param_locs: HashMap<String, Option<glow::UniformLocation>>,
+    /// A spanned build's own uniforms ([`spanned_wrap`]), in [`SPAN_UNIFORMS`]' order; all `None`
+    /// in a plain one.
+    span_locs: [Option<glow::UniformLocation>; 7],
 }
+
+const SPAN_UNIFORMS: [&str; 7] = [
+    "liaDomain",
+    "liaFromPlace",
+    "liaFromUv",
+    "liaFromCanvas",
+    "liaToPlace",
+    "liaToUv",
+    "liaToCanvas",
+];
 
 impl EffectProgram {
     fn new(gfx: &Gfx, program: glow::Program, spec: EffectSpec) -> Self {
@@ -367,6 +487,7 @@ impl EffectProgram {
                 progress_loc,
                 ratio_loc,
                 param_locs,
+                span_locs: SPAN_UNIFORMS.map(|u| gfx.gl.get_uniform_location(program, u)),
             }
         }
     }
@@ -396,15 +517,68 @@ impl EffectProgram {
         ratio: f64,
         params: &Map<String, Value>,
     ) {
+        // SAFETY: the caller's precondition (`draw_with`).
+        unsafe { gfx.gl.use_program(Some(self.program)) };
+        self.draw_with(gfx, Some(from.id), Some(to.id), progress, ratio, params);
+    }
+
+    /// [`EffectProgram::draw`] for a program of [`Catalogue::program_spanned`]: the output's part
+    /// of the effect as it runs over the canvas; `ratio` is the canvas's.
+    pub fn draw_spanned(
+        &self,
+        gfx: &Gfx,
+        sides: &SpannedSides,
+        progress: f64,
+        ratio: f64,
+        params: &Map<String, Value>,
+    ) {
+        // Off the canvas: every lookup misses it.
+        const NOWHERE: UvRect = UvRect {
+            uv: [0.0; 4],
+            dst: [2.0, 2.0, 1.0, 1.0],
+        };
+        let place = |s: &Option<SpannedSide>| {
+            s.as_ref()
+                .map_or((NOWHERE, [0.0, 0.0, 1.0, 1.0]), |s| (s.place, s.canvas))
+        };
+        let ((from, from_canvas), (to, to_canvas)) = (place(&sides.from), place(&sides.to));
+        // SAFETY: the caller's precondition (`draw_with`).
+        unsafe {
+            gfx.gl.use_program(Some(self.program));
+            for (loc, v) in self.span_locs.iter().zip([
+                sides.domain,
+                from.dst,
+                from.uv,
+                from_canvas,
+                to.dst,
+                to.uv,
+                to_canvas,
+            ]) {
+                let v = v.map(|x| x as f32);
+                gfx.gl.uniform_4_f32(loc.as_ref(), v[0], v[1], v[2], v[3]);
+            }
+        }
+        let id = |s: &Option<SpannedSide>| s.as_ref().map(|s| s.tex.id);
+        self.draw_with(gfx, id(&sides.from), id(&sides.to), progress, ratio, params);
+    }
+
+    /// The rest of a draw, this program in use.
+    fn draw_with(
+        &self,
+        gfx: &Gfx,
+        from: Option<glow::Texture>,
+        to: Option<glow::Texture>,
+        progress: f64,
+        ratio: f64,
+        params: &Map<String, Value>,
+    ) {
         // SAFETY: same precondition as every other `gl.*` call in this crate — gfx's
         // context is current on the calling thread.
         unsafe {
-            gfx.gl.use_program(Some(self.program));
-
             gfx.gl.active_texture(glow::TEXTURE0);
-            gfx.gl.bind_texture(glow::TEXTURE_2D, Some(from.id));
+            gfx.gl.bind_texture(glow::TEXTURE_2D, from);
             gfx.gl.active_texture(glow::TEXTURE1);
-            gfx.gl.bind_texture(glow::TEXTURE_2D, Some(to.id));
+            gfx.gl.bind_texture(glow::TEXTURE_2D, to);
 
             if let Some(loc) = &self.from_loc {
                 gfx.gl.uniform_1_i32(Some(loc), 0);

@@ -399,6 +399,27 @@ pub fn solid_png(name: &str, rgb: [u8; 3]) -> std::path::PathBuf {
     path
 }
 
+/// A `w`×`h` PNG at `<crate>/target/test-media/<name>.png` with pixel `(x, y)` (top-left origin)
+/// = `at(x, y)`; written via a temp name + rename.
+#[allow(dead_code)] // not every test target uses every helper
+pub fn drawn_png(name: &str, (w, h): (u32, u32), at: impl Fn(u32, u32) -> [u8; 3]) -> PathBuf {
+    let _guard = CLIP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/test-media");
+    std::fs::create_dir_all(&root).expect("create target/test-media");
+    let path = root.join(format!("{name}.png"));
+    let tmp = root.join(format!(".{name}.png.tmp-{}", std::process::id()));
+    let px: Vec<u8> = (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).flat_map(|(x, y)| at(x, y)).collect();
+    {
+        let f = std::fs::File::create(&tmp).unwrap();
+        let mut enc = png::Encoder::new(std::io::BufWriter::new(f), w, h);
+        enc.set_color(png::ColorType::Rgb);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.write_header().unwrap().write_image_data(&px).unwrap();
+    }
+    std::fs::rename(&tmp, &path).unwrap();
+    path
+}
+
 /// Generate (once) a synthetic test clip into `<crate>/target/test-media/` with `ffmpeg`
 /// from `PATH` and return its path. A clip is regenerated only when it's missing or its
 /// `<name>.spec` stamp (the `Debug` form of `spec`) differs — so changing a spec under
