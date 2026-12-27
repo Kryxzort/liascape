@@ -31,6 +31,9 @@ public static class LiascapePlayerSelfTest
                      ("XDG_STATE_HOME", ".local/state"), ("XDG_CACHE_HOME", ".cache") })
             Environment.SetEnvironmentVariable(name, Directory.CreateDirectory(Path.Combine(home, dir)).FullName);
         Environment.SetEnvironmentVariable("LIASCAPE_PLAYER_SOCKET", Path.Combine(home, "none.sock"));
+        // a screen sync asks the session's compositor for the focus and its monitors: never the desktop's own from here
+        Environment.SetEnvironmentVariable("XDG_RUNTIME_DIR", Directory.CreateDirectory(Path.Combine(home, "rt")).FullName);
+        foreach (var session in new[] { "HYPRLAND_INSTANCE_SIGNATURE", "SWAYSOCK" }) Environment.SetEnvironmentVariable(session, null);
         if (!AppDirs.Config.StartsWith(home, StringComparison.Ordinal) || !LibraryStore.Root.StartsWith(home, StringComparison.Ordinal)
             || !LiascapePlayerClient.DefaultSocketPath().StartsWith(home, StringComparison.Ordinal))
         {
@@ -55,6 +58,7 @@ public static class LiascapePlayerSelfTest
             ScreenTargetAssertions(fails);
             ScreenLevelAssertions(fails);
             ScreenTargetResolveAssertions(fails);
+            FocusedOutputAssertions(fails);
             ScreenTargetEnterAssertions(fails);
             OutboxAckAssertions(fails);
             StaleThroughWrapperAssertions(fails);
@@ -98,15 +102,134 @@ public static class LiascapePlayerSelfTest
         {
             if (got.T != target || got.E != error) fails.Add($"--screen: {what} → ({got.T}, {got.E}), want ({target}, {error})");
         }
-        Want("no --screen, keybinds all", Liascape.Web.ScreenTarget.Resolve(null, f, both), "all");
+        // only an answer that decides is worth a key's wait
+        FocusedOutput.Answer NotAsked() { fails.Add("--screen: the compositor asked where its answer decides nothing"); return new(null, "?"); }
+        FocusedOutput.Answer Right() => new(new SeenOutput("VIRTUAL-2", "", "", "", 0, 0, 0, 0));
+        FocusedOutput.Answer Other() => new(new SeenOutput("DP-9", "", "", "", 0, 0, 0, 0));
+        FocusedOutput.Answer Silent() => new(null, "Sway didn't answer");
+        Want("no --screen, keybinds all", Liascape.Web.ScreenTarget.Resolve(null, f, both, NotAsked), "all");
         f.Keybinds = "picked"; f.Picked = "s2";
-        Want("no --screen, keybinds picked", Liascape.Web.ScreenTarget.Resolve(null, f, both), "s2");
-        Want("no --screen, the picked screen gone", Liascape.Web.ScreenTarget.Resolve(null, f, ["s1"]), "all");
-        Want("all", Liascape.Web.ScreenTarget.Resolve("ALL", f, both), "all");
-        Want("a name, any case", Liascape.Web.ScreenTarget.Resolve("right", f, both), "s2");
-        Want("a connector", Liascape.Web.ScreenTarget.Resolve("VIRTUAL-2", f, both), "s2");
-        Want("an id", Liascape.Web.ScreenTarget.Resolve("s1", f, both), "s1");
-        Want("nope", Liascape.Web.ScreenTarget.Resolve("nope", f, both), null, "no screen \"nope\" (screens: Left (VIRTUAL-1), Right (VIRTUAL-2))");
+        Want("no --screen, keybinds picked", Liascape.Web.ScreenTarget.Resolve(null, f, both, NotAsked), "s2");
+        Want("no --screen, the picked screen gone", Liascape.Web.ScreenTarget.Resolve(null, f, ["s1"], NotAsked), "all");
+        Want("all", Liascape.Web.ScreenTarget.Resolve("ALL", f, both, NotAsked), "all");
+        Want("a name, any case", Liascape.Web.ScreenTarget.Resolve("right", f, both, NotAsked), "s2");
+        Want("a connector", Liascape.Web.ScreenTarget.Resolve("VIRTUAL-2", f, both, NotAsked), "s2");
+        Want("an id", Liascape.Web.ScreenTarget.Resolve("s1", f, both, NotAsked), "s1");
+        Want("nope", Liascape.Web.ScreenTarget.Resolve("nope", f, both, NotAsked), null, "no screen \"nope\" (screens: Left (VIRTUAL-1), Right (VIRTUAL-2))");
+        const string silent = "can't tell which screen has the focus: Sway didn't answer";
+        Want("focused", Liascape.Web.ScreenTarget.Resolve("Focused", f, both, Right), "s2");
+        Want("focused, no answer", Liascape.Web.ScreenTarget.Resolve("focused", f, both, Silent), null, silent);
+        Want("focused, another output", Liascape.Web.ScreenTarget.Resolve("focused", f, both, Other), null,
+            "the screen with the focus, DP-9, isn't one Liascape uses (screens: Left (VIRTUAL-1), Right (VIRTUAL-2))");
+        f.Keybinds = "focused";
+        Want("no --screen, keybinds focused", Liascape.Web.ScreenTarget.Resolve(null, f, both, Right), "s2");
+        Want("no --screen, keybinds focused, no answer", Liascape.Web.ScreenTarget.Resolve(null, f, both, Silent), "all");
+        Want("no --screen, keybinds focused, another output", Liascape.Web.ScreenTarget.Resolve(null, f, both, Other), "all");
+        Want("a named screen over keybinds focused", Liascape.Web.ScreenTarget.Resolve("Left", f, both, NotAsked), "s1");
+        f.Screens[1].Use = false;
+        Want("no --screen, the focused screen not in use", Liascape.Web.ScreenTarget.Resolve(null, f, both, Right), "all");
+        Want("focused, that screen not in use", Liascape.Web.ScreenTarget.Resolve("focused", f, both, Right), null,
+            "the screen with the focus, VIRTUAL-2, isn't one Liascape uses (screens: Left (VIRTUAL-1))");
+    }
+
+    // a stand-in compositor on a socket of its own: reads one request, answers in two parts and closes
+    private sealed class FakeCompositor : IDisposable
+    {
+        private readonly Socket _l = new(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+        private volatile bool _done;
+        public volatile byte[]? Asked;
+
+        // `stallMs`: the wait between the answer's halves
+        public FakeCompositor(string path, byte[] answer, int stallMs = 0)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            _l.Bind(new UnixDomainSocketEndPoint(path));
+            _l.Listen(4);
+            new Thread(() =>
+            {
+                while (!_done)
+                {
+                    try
+                    {
+                        using var c = _l.Accept();
+                        var b = new byte[64];
+                        Asked = b[..c.Receive(b)];
+                        c.Send(answer[..(answer.Length / 2)]);
+                        Thread.Sleep(stallMs);
+                        c.Send(answer[(answer.Length / 2)..]);
+                    }
+                    catch (ObjectDisposedException) { return; }
+                    catch (SocketException) { } // the asker gave up, or Dispose
+                }
+            }) { IsBackground = true }.Start();
+        }
+
+        public void Dispose() { _done = true; _l.Dispose(); }
+    }
+
+    // The compositor's answer to "which output has the focus" (Helpers/FocusedOutput.cs) over stand-in sockets: Hyprland's
+    // and Sway's own framing, one that hangs, one that talks nonsense, one that has ended; which sockets are asked.
+    private static void FocusedOutputAssertions(List<string> fails)
+    {
+        var dir = Directory.CreateTempSubdirectory("lsp-foc-").FullName;
+        try
+        {
+            const string outputs = """
+                [{"name":"DP-1","make":"Acme","model":"X1","serial":"SN1","focused":false},
+                 {"name":"DP-2","make":"Acme","model":"X1","serial":"SN2","focused":true}]
+                """;
+            byte[] Text(string s) => System.Text.Encoding.UTF8.GetBytes(s);
+            byte[] SwayMsg(string s) => [.. Text("i3-ipc"), .. BitConverter.GetBytes((uint)Text(s).Length), .. BitConverter.GetBytes(3u), .. Text(s)];
+            string Sock(string name) => Path.Combine(dir, name + ".sock");
+            var limit = TimeSpan.FromSeconds(10); // where the answer is what counts, not its time
+            void Want(string what, FocusedOutput.Answer got, string? connector, string? why = null)
+            {
+                if (got.Output?.Connector != connector || got.Why != why) fails.Add($"focused output: {what} → {got}, want {connector ?? why}");
+            }
+
+            string hy = Sock("hy"), sw = Sock("sw"), junk = Sock("junk"), swJunk = Sock("swjunk"), gone = Sock("gone"), slow = Sock("slow"), none = Sock("none");
+            using var hyprland = new FakeCompositor(hy, Text(outputs));
+            using var sway = new FakeCompositor(sw, SwayMsg(outputs));
+            using var broken = new FakeCompositor(junk, Text("unknown request"));
+            using var brokenSway = new FakeCompositor(swJunk, Text("HTTP/1.1 400 Bad Request\r\n\r\n"));
+            using var hung = new FakeCompositor(slow, Text(outputs), stallMs: 3000);
+            using var unfocused = new FakeCompositor(none, Text(outputs.Replace("true", "false")));
+            File.WriteAllText(gone, ""); // nothing listens
+
+            var fromHyprland = FocusedOutput.Ask([new(false, hy)], limit);
+            Want("Hyprland", fromHyprland, "DP-2");
+            if (fromHyprland.Output is not { Make: "Acme", Model: "X1", Serial: "SN2" }) fails.Add($"focused output: Hyprland's monitor → {fromHyprland.Output}");
+            if (hyprland.Asked is not { } hyAsked || !hyAsked.SequenceEqual(Text("j/monitors"))) fails.Add("focused output: Hyprland is asked j/monitors");
+            var fromSway = FocusedOutput.Ask([new(true, sw)], limit);
+            Want("Sway", fromSway, "DP-2");
+            if (fromSway.Output is not { Make: "Acme", Model: "X1", Serial: "SN2" }) fails.Add($"focused output: Sway's monitor → {fromSway.Output}");
+            if (sway.Asked is not { } swAsked || !swAsked.SequenceEqual(SwayMsg(""))) fails.Add("focused output: Sway is asked GET_OUTPUTS");
+            Want("no Hyprland answer", FocusedOutput.Ask([new(false, junk)], limit), null, "Hyprland didn't answer");
+            Want("no Sway answer", FocusedOutput.Ask([new(true, swJunk)], limit), null, "Sway didn't answer");
+            Want("no output has it", FocusedOutput.Ask([new(false, none)], limit), null, "Hyprland says no screen has it");
+            Want("neither runs", FocusedOutput.Ask([], limit), null, "only Hyprland and Sway say so, and neither runs here");
+            Want("one that ended, one that talks nonsense, then Sway", FocusedOutput.Ask([new(false, gone), new(false, junk), new(true, sw)], limit), "DP-2");
+            var sinceAsked = Stopwatch.StartNew();
+            Want("one that hangs", FocusedOutput.Ask([new(false, slow), new(true, sw)], TimeSpan.FromMilliseconds(200)), null, "Hyprland didn't answer within 200 ms");
+            if (sinceAsked.ElapsedMilliseconds > 2000) fails.Add($"focused output: one that hangs held the key {sinceAsked.ElapsedMilliseconds} ms");
+
+            // the press's session first, then this process's, then what runs here; a signature is one folder's name
+            string rt = Path.Combine(dir, "rt"), swayLive = Path.Combine(rt, "sway-ipc.1000.7.sock");
+            string Hy(string sig) => Path.Combine(rt, "hypr", sig, ".socket.sock");
+            var live = Hy("live");
+            using var running = new FakeCompositor(live, Text(outputs));
+            using var runningSway = new FakeCompositor(swayLive, SwayMsg(outputs));
+            void Order(string what, FocusedOutput.Session? pressed, FocusedOutput.Session? own, params string[] want)
+            {
+                var got = FocusedOutput.Sockets(pressed, own, rt).Select(i => i.Path).ToList();
+                if (!got.SequenceEqual(want)) fails.Add($"focused output: {what} asks {string.Join(", ", got)}, want {string.Join(", ", want)}");
+            }
+            Order("no session named", null, null, live, swayLive);
+            Order("a press from another session than serve's", new("new"), new("old", "/old.sock"), Hy("new"), Hy("old"), "/old.sock", live, swayLive);
+            Order("a press from Sway", new("", swayLive), null, swayLive, live);
+            Order("a signature that is a path", new("../../x"), new(".."), live, swayLive);
+        }
+        finally { try { Directory.Delete(dir, true); } catch { } }
     }
 
     // the quick switcher's Enter by the "Keybinds act on" rule (Web/ScreenOps.cs ScreenTarget.ForEnter): two monitors of one
@@ -141,7 +264,6 @@ public static class LiascapePlayerSelfTest
         f.Picked = "all";
         Want("All picked in the app", On("DP-2", "SN2"), both, "all");
         f.Keybinds = "focused";
-        if (Liascape.Web.ScreenTarget.Resolve(null, f, both) is not ("all", null)) fails.Add("--screen: no --screen, keybinds focused → all");
         ScreensService.Normalize(f);
         if (f.Keybinds != "focused") fails.Add($"screens: Normalize keeps \"focused\", not {f.Keybinds}");
         if (Liascape.Web.SwitcherOps.OpenedOn.Parse("{\"connector\":\"DP-2\",\"make\":\"Acme\",\"model\":\"X1\",\"description\":\"Acme X1 SN2 (DP-2)\"}")?.Seen()

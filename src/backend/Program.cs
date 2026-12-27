@@ -29,7 +29,7 @@ sealed class Program
           ctl <verb> ['<json>']     the running player's control socket (state, logs, probe, …)
           serve                     the app's backend (the app starts it itself)
 
-          --screen <name|connector|all>   next / previous / random / toggle-loop-current on one screen (default: Settings → the All popover's "Keybinds act on")
+          --screen <name|connector|focused|all>   next / previous / random / toggle-loop-current on one screen (default: Settings → the All popover's "Keybinds act on"; focused: on Hyprland and Sway)
 
         The keybind commands go to the running app when one is open, else they run here.
         """;
@@ -37,12 +37,12 @@ sealed class Program
     public static void Main(string[] args)
     {
         var tMain = DateTime.Now;
-        // `--screen <name|connector|all>`: a playback command on one screen; taken out (and checked) before any command runs —
+        // `--screen <name|connector|focused|all>`: a playback command on one screen; taken out (and checked) before any command runs —
         // `kill --screen DP-1` must refuse, never stop every screen
         string? screen = null;
         if (Array.IndexOf(args, "--screen") is var si && si >= 0)
         {
-            if (si + 1 >= args.Length) { Console.Error.WriteLine("liascape: --screen needs a screen's name, its connector or all"); Environment.ExitCode = 2; return; }
+            if (si + 1 >= args.Length) { Console.Error.WriteLine("liascape: --screen needs a screen's name, its connector, focused or all"); Environment.ExitCode = 2; return; }
             screen = args[si + 1];
             args = args.Where((_, i) => i != si && i != si + 1).ToArray();
             var command = string.Join("-", args);
@@ -208,7 +208,7 @@ sealed class Program
         // would put the global over a screen's own and miss its playlist's next item. Guard: adapter IT § "screens: what
         // plays across replugs, restarts and screens out of use" (volume-up)
         Liascape.Player.LiascapePlayerScreens.EnsureSeen();
-        if (Liascape.Web.AppOps.RunAction(action, screen, out var said) is string err)
+        if (Liascape.Web.AppOps.RunAction(action, screen, null, out var said) is string err)
         {
             Console.Error.WriteLine($"liascape {name}: {err}");
             Environment.ExitCode = 1;

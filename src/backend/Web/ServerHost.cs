@@ -1070,7 +1070,7 @@ public static class ServerHost
         app.MapPost("/action", (ActionReq r, HttpRequest req) =>
         {
             var sw = System.Diagnostics.Stopwatch.StartNew();
-            var err = AppOps.RunAction(r.Name, r.Screen, out var info);
+            var err = AppOps.RunAction(r.Name, r.Screen, r.Session, out var info);
             if (sw.ElapsedMilliseconds > 500) Console.WriteLine($"/action {r.Name}: {sw.ElapsedMilliseconds} ms");
             int status = err is null ? 200 : AppOps.Actions.Contains(r.Name) ? 409 : 400;
             // scripts/liascape's bash forward asks for the line it prints, with nothing to parse
@@ -1409,8 +1409,9 @@ public static class ServerHost
     [ApiShape] public record SavePlaylistReq(string Name, CustomPlaylist Playlist);
     [ApiShape] public record NameReq(string Name);
     [ApiShape] public record RenamePlaylistReq(string Name, string NewName);
-    // `screen`: a playback command on one screen (`--screen`); absent = the keybind reach
-    [ApiShape] public record ActionReq(string Name, string? Screen = null);
+    // `screen`: a playback command on one screen (`--screen`); absent = the keybind reach. `session`: the compositor of the
+    // press, for the focused screen
+    [ApiShape] public record ActionReq(string Name, string? Screen = null, FocusedOutput.Session? Session = null);
     [ApiShape] public record PlayReq(List<string> Paths, PlaylistSettings? Settings, string? Screen = null, string? ListOf = null);
     [ApiShape] public record PlayFromReq(List<string> Paths, int StartIndex, PlaylistSettings? Settings, string? Screen = null, string? ListOf = null);
     [ApiShape] public record ImportReq(string Path, string Title);

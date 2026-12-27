@@ -352,7 +352,8 @@ export interface Theme {
 // One screen as the backend shows it (`GET /screens`, WS `screens-changed`: src/backend/Player/LiascapePlayerScreens.cs).
 // `follows`: it shows All's wallpaper; `use` false: "Don't use this screen"; `playing`: what it shows (null: nothing)
 export type ScreenView = Required<B.ScreenView>;
-// every screen (connected or not) in the carousel's order, the rules on All, and the selection the app last kept
+// every screen (connected or not) in the carousel's order, the rules on All, and the selection the app last kept;
+// `knowsFocus`: the compositor says which screen has the focus, so "Keybinds act on: The focused screen" can be offered
 export type ScreensView = Required<Omit<B.ScreensView, "screens">> & { screens: ScreenView[] };
 
 export const api = {

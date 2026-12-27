@@ -85,7 +85,7 @@ Simple:
    If your compositor doesn't run autostart entries (plain Hyprland or Sway, for example), Settings tells you and gives you the line to add to its config.
 7. Done!
 
-Want keybinds? Every action is a command (`liascape next`, `liascape toggle-mute` and so on), and Settings → Keyboard shortcuts lists them all with a Copy button. With more than one screen, `next`, `previous`, `random` and `toggle-loop-current` take `--screen <name, connector or all>` to act on one of them.
+Want keybinds? Every action is a command (`liascape next`, `liascape toggle-mute` and so on), and Settings → Keyboard shortcuts lists them all with a Copy button. With more than one screen, `next`, `previous`, `random` and `toggle-loop-current` take `--screen <name, connector, focused or all>` to act on one of them (`focused`, the screen you are on, works on Hyprland and Sway).
 
 ### Quick switcher
 

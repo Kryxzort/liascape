@@ -96,7 +96,8 @@ lp_netns_entered
 lp_no_lookup "RESULT pass=0 fail=1" || exit 1
 T=$(lp_tmp_make liascape-it)   # short: a unix socket path must be < 108 bytes
 DLL=$(snapshot_backend "$T/backend") || { echo "ABORT: no complete backend build to snapshot"; exit 2; }
-mkdir -p "$T/home/.config/liascape" "$T/home/.cache" "$T/home/.local/share" "$T/rt" "$T/st" "$T/bin"
+mkdir -p "$T/home/.config/liascape" "$T/home/.cache" "$T/home/.local/share" "$T/rt" "$T/st" "$T/bin" \
+  || { echo "ABORT: can't make the private home and runtime folders"; exit 2; }
 # the backend's player binary: a link to this build, replaced by a copy to stand in for a rebuild (upgrade test)
 ln -s "$B" "$T/bin/liascape-player"
 export HOME=$T/home XDG_CONFIG_HOME=$T/home/.config XDG_CACHE_HOME=$T/home/.cache XDG_DATA_HOME=$T/home/.local/share
@@ -151,6 +152,7 @@ cleanup() {
   for p in $PWP; do kill -9 "$p" 2>/dev/null; done   # the auto-mute section's private audio daemons
   [ -n "${FMP:-}" ] && kill "$FMP" 2>/dev/null
   [ -n "${DBP:-}" ] && kill "$DBP" 2>/dev/null
+  for p in ${FH1:-} ${FH2:-}; do kill "$p" 2>/dev/null; done   # the stand-in compositors
   lp_tmp_done "$T" liascape-it- "$rc"
 }
 trap cleanup EXIT
@@ -3553,6 +3555,62 @@ step_moves "keybinds act on every screen: bare liascape next → prog:main and $
 backend_down
 step_moves "no backend: liascape next --screen $S2 → only $P2 moved" 0 1 scli next --screen "$S2"
 backend_up backend-screens3.log
+echo "== screens: the focused screen"
+# "Keybinds act on: The focused screen" and `--screen focused`: the compositor says which one it is (Helpers/FocusedOutput.cs).
+# Stand-ins for Hyprland's socket in this test's own runtime dir ($T/rt), $T/focus.<signature> naming the output each one
+# gives (`hang`: it never answers); no compositor runs here
+knows() { curl -sf -m 5 "$U/screens" | jq -r .knowsFocus; }
+[ "$(knows)" = false ] && ok "no compositor to ask → /screens knowsFocus false" || bad "no compositor: knowsFocus $(knows)"
+scli next --screen focused; rc=$?
+[ "$rc" = 1 ] && tail -1 "$T/cli.log" | grep -q "can't tell which screen has the focus: only Hyprland and Sway say so" \
+  && ok "--screen focused with none → exit 1, $(tail -1 "$T/cli.log")" || bad "--screen focused with none → exit $rc, $(tail -1 "$T/cli.log")"
+post /screens/all '{"keybinds":"focused"}' >/dev/null
+step_moves "keybinds act on the focused screen, no compositor to ask: bare next → every screen" 1 1 scli next
+cat > "$T/fake-hypr.py" <<'EOF'
+import json, os, socket, sys, time
+path, focus = sys.argv[1:]
+os.makedirs(os.path.dirname(path), exist_ok=True)
+s = socket.socket(socket.AF_UNIX); s.bind(path); s.listen(8)
+while True:
+    c, _ = s.accept()
+    try:
+        c.recv(64); on = open(focus).read().strip()
+        if on == "hang": time.sleep(3)
+        else: c.sendall(json.dumps([{"name": n, "make": "", "model": "", "serial": "", "focused": n == on} for n in ("VIRTUAL-1", "VIRTUAL-2", "DP-9")]).encode())
+    except OSError: pass
+    c.close()
+EOF
+fake_hypr() {   # $1 = its signature, $2 = the output with the focus; its pid in $FHP
+  echo "$2" > "$T/focus.$1"
+  python3 "$T/fake-hypr.py" "$T/rt/hypr/$1/.socket.sock" "$T/focus.$1" & FHP=$!
+  waitfor 5000 eval '[ -S "$T/rt/hypr/'"$1"'/.socket.sock" ]' && sleep 0.2 || bad "precondition: no stand-in compositor $1"
+}
+fake_hypr runs VIRTUAL-2; FH1=$FHP
+[ "$(knows)" = true ] && ok "a compositor that answers → knowsFocus true, in a backend started without its environment" || bad "a compositor runs: knowsFocus $(knows)"
+step_moves "the focus on VIRTUAL-2: bare liascape next → only $P2 moved" 0 1 scli next
+step_moves "…the launcher's own request the same" 0 1 "$ROOT/scripts/liascape" next
+echo VIRTUAL-1 > "$T/focus.runs"
+step_moves "the focus moved to VIRTUAL-1: bare next → only All's prog:main moved" 1 0 scli next
+step_moves "--screen VIRTUAL-2 over the rule → only $P2 moved" 0 1 scli next --screen VIRTUAL-2
+fake_hypr press VIRTUAL-2; FH2=$FHP
+touch "$T/rt/hypr/runs"   # the newest: what a backend that wasn't told would ask
+step_moves "a key pressed in another session than the newest → that one's focused screen, $P2" 0 1 env HYPRLAND_INSTANCE_SIGNATURE=press "$ROOT/scripts/liascape" next
+kill "$FH2" 2>/dev/null; wait "$FH2" 2>/dev/null
+echo DP-9 > "$T/focus.runs"
+step_moves "the focus on an output Liascape doesn't use: bare next → every screen" 1 1 scli next
+scli next --screen focused; rc=$?
+[ "$rc" = 1 ] && tail -1 "$T/cli.log" | grep -q "the screen with the focus, DP-9, isn't one Liascape uses" \
+  && ok "…--screen focused → exit 1, $(tail -1 "$T/cli.log")" || bad "…--screen focused → exit $rc, $(tail -1 "$T/cli.log")"
+echo hang > "$T/focus.runs"
+step_moves "a compositor that hangs: bare next → every screen" 1 1 scli next
+echo VIRTUAL-2 > "$T/focus.runs"; sleep 3   # the stand-in is through its hang
+post /screens/all '{"keybinds":"all"}' >/dev/null
+step_moves "--screen focused over the rule \"every screen\" → only $P2 moved" 0 1 scli next --screen focused
+backend_down
+step_moves "no backend: --screen focused → only $P2 moved" 0 1 scli next --screen focused
+backend_up backend-screens3b.log
+kill "$FH1" 2>/dev/null; wait "$FH1" 2>/dev/null; rm -rf "${T:?}/rt/hypr"
+[ "$(knows)" = false ] && ok "the compositor gone → knowsFocus false" || bad "the compositor gone: knowsFocus $(knows)"
 echo "== screens: what plays across replugs, restarts and screens out of use"
 S1=$(sid_on VIRTUAL-1); S2=$(sid_on VIRTUAL-2); P2=prog:$S2
 unplug() { ctl headless.remove_output "{\"name\":\"$1\"}" >/dev/null; sleep 0.7; }   # past the sync it queues

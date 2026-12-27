@@ -30,7 +30,7 @@ set -euo pipefail
 # Guard: scripts/test-keybind-forward.sh
 KEYBINDS="toggle-mute toggle-pause stop play toggle-play next previous random volume-up volume-down toggle-loop-current play-playlist stop-playlist"
 forward() {
-  local cfg port="" tok="" name body proto="" status="" mine="" whole="" line text="" t0 t1 ms LC_ALL=C
+  local cfg port="" tok="" name body proto="" status="" mine="" whole="" line text="" hypr sway t0 t1 ms LC_ALL=C
   name="$*"; name=${name// /-}   # its words joined by `-`, as the backend names its actions
   case " $KEYBINDS " in *" $name "*) ;; *) return 1 ;; esac
   case "${XDG_CONFIG_HOME:-}" in /*) cfg=$XDG_CONFIG_HOME/liascape ;; *) cfg=$HOME/.config/liascape ;; esac
@@ -38,6 +38,15 @@ forward() {
   [[ $port =~ ^[0-9]{1,5}$ ]] && ((port > 0 && port < 65536)) || return 1
   { read -r tok <"$cfg/serve.token"; } 2>/dev/null || true
   body="{\"name\":\"$name\"}"
+  # the commands that act on one screen carry this session's compositor, for "Keybinds act on: The focused screen": only
+  # the press surely has its environment (src/backend/Helpers/FocusedOutput.cs asks it). A value JSON would need escaped
+  # is left out: the backend then looks for the compositor itself
+  case "$name" in next|previous|random|toggle-loop-current)
+    hypr=${HYPRLAND_INSTANCE_SIGNATURE:-} sway=${SWAYSOCK:-}
+    [[ $hypr =~ ^[A-Za-z0-9_./:@+-]*$ ]] || hypr=""
+    [[ $sway =~ ^[A-Za-z0-9_./:@+-]*$ ]] || sway=""
+    [ -z "$hypr$sway" ] || body="{\"name\":\"$name\",\"session\":{\"hyprland\":\"$hypr\",\"sway\":\"$sway\"}}" ;;
+  esac
   t0=${EPOCHREALTIME:-0}
   { exec 3<>"/dev/tcp/127.0.0.1/$port"; } 2>/dev/null || return 1   # nothing listens (a crashed backend's port file)
   trap '' PIPE   # a backend gone mid-request must not end this script before it can say so

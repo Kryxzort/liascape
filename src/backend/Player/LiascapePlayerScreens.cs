@@ -15,7 +15,7 @@ namespace Liascape.Player;
 
 // Every screen in the carousel's order (connected or not) and the rules on All.
 [Liascape.Web.ApiShape] public sealed record ScreensView(List<ScreenView> Screens, string Keybinds, string Sound, string Picked, string? AllPlaying,
-    string? ScenesBlockedOnAll);
+    string? ScenesBlockedOnAll, bool KnowsFocus);
 
 // The screens on liascape-player: every output the player has is matched to its setup in `screens.json`
 // (`ScreenIdentity.Match`; a new one is added following All), and each output's `group` (`all`, or the screen's id while
@@ -233,7 +233,8 @@ public static class LiascapePlayerScreens
                 s.X, s.Y, s.Width, s.Height, s.Fit, s.FpsCap, s.Volume, s.Muted, s.Speed, s.AllowScenes, playing);
         }).ToList();
         return new ScreensView(list, f.Keybinds, f.Sound, f.Picked, allPlaying,
-            ScreenRules.ScenesBlockedOnAll(ScreenIdentity.InOrder(f.Screens), seen.ConnectorOf.Keys.ToList()));
+            ScreenRules.ScenesBlockedOnAll(ScreenIdentity.InOrder(f.Screens), seen.ConnectorOf.Keys.ToList()),
+            FocusedOutput.Known);
     }
 
     // WS `screens-changed` with the whole view, when it differs from the one last sent

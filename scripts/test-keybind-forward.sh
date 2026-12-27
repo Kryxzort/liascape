@@ -3,7 +3,7 @@
 # src/backend/Web/ActionForward.cs, and scripts/liascape's own `forward` that sends it before any .NET starts).
 # A keybind should feel instant, so a press is ONE request and nothing else on the way; and it still never runs twice:
 #  - the launcher's press starts no backend process; a fake backend counts what each press sends: exactly one POST, with the token, for the launcher and for the backend's
-#    own forward (apply <path> too);
+#    own forward (apply <path> too); next also names the press's compositor (the focused screen);
 #  - the backend's answers: a refusal (409, 500, 401) is reported and not run here again, a cut connection the same;
 #  - no backend: nothing listening, or a port reused by something that isn't a backend (no X-Liascape-Backend on its
 #    answer) → the command runs here, once;
@@ -43,7 +43,8 @@ lp_no_lookup "RESULT pass=0 fail=1" || exit 1
 T=$(lp_tmp_make liascape-kf)
 mkdir -p "$T/backend"; cp -a "$(dirname "$DLL")/." "$T/backend/" || { echo "ABORT: can't copy the backend build"; exit 2; }
 DLL=$T/backend/liascape-backend.dll
-mkdir -p "$T/home/.config/liascape" "$T/home/.cache" "$T/home/.local/share" "$T/rt" "$T/st" "$T/bin"
+mkdir -p "$T/home/.config/liascape" "$T/home/.cache" "$T/home/.local/share" "$T/rt" "$T/st" "$T/bin" \
+  || { echo "ABORT: can't make the private home and runtime folders"; exit 2; }
 export HOME=$T/home XDG_CONFIG_HOME=$T/home/.config XDG_CACHE_HOME=$T/home/.cache XDG_DATA_HOME=$T/home/.local/share
 export LIASCAPE_SECRETS=file # Helpers/SecretStore.cs: the Steam secrets never reach the session's keyring from a test
 # never the desktop's session bus: a test backend puts no tray icon in the user's bar (Helpers/TrayHelper.cs)
@@ -160,6 +161,19 @@ for who in launcher backend; do
   [ "$(n_reqs)" = 1 ] && grep -q '"name":"toggle-loop-current"' <<<"$REQS" && [ "$OUT" = "liascape toggle-loop-current: kept — this one loops" ] \
     && ok "$who: toggle-loop-current → one request, its answer printed" \
     || bad "$who: toggle-loop-current sent: $(tr '\n' '|' <<<"$REQS"), printed: $OUT"
+  # the press's session goes along with a command that acts on one screen (the backend asks its compositor for the focused
+  # one), and with no other. Made-up values: nothing here opens a socket
+  export HYPRLAND_INSTANCE_SIGNATURE=0a1b_17_9 SWAYSOCK=/run/user/7/sway-ipc.7.8.sock
+  press $who ok next
+  [ "$(n_reqs)" = 1 ] && [ "$(sed 's/^[^{]*//' <<<"$REQS" | jq -r '.session | "\(.hyprland // .Hyprland) \(.sway // .Sway)"')" = "0a1b_17_9 /run/user/7/sway-ipc.7.8.sock" ] \
+    && ok "$who: next carries the press's compositor" || bad "$who: next in a session sent: $(tr '\n' '|' <<<"$REQS")"
+  press $who ok volume up
+  [ "${REQS/,\"screen\":null/}" = 'POST /action token=yes {"name":"volume-up"}' ] && ok "$who: volume up carries none" || bad "$who: volume up in a session sent: $REQS"
+  export HYPRLAND_INSTANCE_SIGNATURE='a"b' SWAYSOCK=
+  press $who ok next
+  [ "$(n_reqs)" = 1 ] && [ "$(sed 's/^[^{]*//' <<<"$REQS" | jq -r .name)" = next ] && [ $RC = 0 ] \
+    && ok "$who: a value with a quote in it still sends valid JSON" || bad "$who: a quoted signature sent: $REQS (exit $RC)"
+  unset HYPRLAND_INSTANCE_SIGNATURE SWAYSOCK
   if [ $who = launcher ]; then
     # what a press costs: a .NET start per press takes ~100 ms and lets a held key's presses overtake each other
     for w in toggle-mute toggle-pause stop play toggle-play next previous random "volume up" "volume down" play-playlist stop-playlist; do

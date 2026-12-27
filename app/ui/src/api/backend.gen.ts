@@ -135,6 +135,10 @@ export interface FeatureHealthFeature {
   affects?: string[];
   inUse?: boolean;
 }
+export interface FocusedOutputSession {
+  hyprland?: string | null;
+  sway?: string | null;
+}
 export interface FolderImportOpsFoundAnswer {
   path?: string;
   kind?: string;
@@ -398,10 +402,12 @@ export interface ScreensView {
   picked?: string;
   allPlaying?: string | null;
   scenesBlockedOnAll?: string | null;
+  knowsFocus?: boolean;
 }
 export interface ServerHostActionReq {
   name?: string;
   screen?: string | null;
+  session?: FocusedOutputSession | null;
 }
 export interface ServerHostApplyReq {
   path?: string;

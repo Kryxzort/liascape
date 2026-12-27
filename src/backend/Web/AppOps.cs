@@ -608,11 +608,12 @@ public static class AppOps
     public static string? RunAction(string action) => RunAction(action, out _);
 
     // null = done, else why it couldn't be done; `info` = what a done action has to say (the CLI prints it, the UI shows it)
-    public static string? RunAction(string action, out string? info) => RunAction(action, null, out info);
+    public static string? RunAction(string action, out string? info) => RunAction(action, null, null, out info);
 
-    // `screen`: `--screen` (a name, connector, id or "all"); null = the keybind reach (ScreenTarget.Resolve). Only the
-    // playback commands take one. Guard: adapter IT § "screens: --screen and the keybind reach"
-    public static string? RunAction(string action, string? screen, out string? info)
+    // `screen`: `--screen` (a name, connector, id, "focused" or "all"); null = the keybind reach (ScreenTarget.Resolve). Only
+    // the playback commands take one. `session`: the press's, when another process took it (FocusedOutput). Guard:
+    // adapter IT § "screens: --screen and the keybind reach", "screens: the focused screen"
+    public static string? RunAction(string action, string? screen, FocusedOutput.Session? session, out string? info)
     {
         info = null;
         if (!ActionTable.TryGetValue(action, out var run)) return $"unknown action (one of: {string.Join(", ", Actions)})";
@@ -624,7 +625,7 @@ public static class AppOps
                 info = run();
                 return null;
             }
-            var (target, why) = ScreenTarget.Resolve(screen);
+            var (target, why) = ScreenTarget.Resolve(screen, session);
             if (why != null) return why;
             if (action == "toggle-loop-current")
             {

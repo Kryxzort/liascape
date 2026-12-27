@@ -116,7 +116,8 @@ ulimit -c 1
 unset LD_LIBRARY_PATH WAYLAND_DISPLAY DISPLAY HYPRLAND_INSTANCE_SIGNATURE SWAYSOCK I3SOCK LIASCAPE_UI_DIR LIASCAPE_PORT
 unset LIASCAPE_PLAYER_SOCKET PULSE_SINK PULSE_SOURCE PIPEWIRE_RUNTIME_DIR PIPEWIRE_REMOTE LIASCAPE_PLAYER_AUTOMUTE XDG_CURRENT_DESKTOP
 H=$T/home
-mkdir -p "$H/.config/liascape" "$H/.cache" "$H/.local/share" "$H/rt" "$H/st"; chmod 700 "$H/rt"
+mkdir -p "$H/.config/liascape" "$H/.cache" "$H/.local/share" "$H/rt" "$H/st" && chmod 700 "$H/rt" \
+  || { echo "ABORT: can't make the private home and runtime folders"; exit 2; }
 export HOME=$H XDG_CONFIG_HOME=$H/.config XDG_CACHE_HOME=$H/.cache XDG_DATA_HOME=$H/.local/share XDG_RUNTIME_DIR=$H/rt XDG_STATE_HOME=$H/st
 export DBUS_SESSION_BUS_ADDRESS=unix:path=$T/no-bus LIASCAPE_SECRETS=file DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
 export PULSE_SERVER=unix:$H/rt/no-pulse LIASCAPE_PLAYER_BIN=$B LIASCAPE_TRANSITIONS_DIR=$ROOT/transitions

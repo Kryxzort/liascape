@@ -320,11 +320,10 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        `SceneMonitors` entry still sets its output's over it); later a sound priority list. Design:
        `docs/superpowers/specs/2026-11-17-multi-monitor-design.md`; plan:
        `docs/superpowers/plans/2026-11-17-multi-monitor-v1.md`. Once outputs differ, a looping A shared on `align:end`
-       must re-anchor its cached boundary (`target_end`) after a speed change at the next wrap. "Keybinds act on: The
-       focused screen" is what the quick switcher's Enter does with it alone (`/screens/all {keybinds: "focused"}`,
-       `ScreenTarget.ForEnter`); before the popover offers it, next / previous / random / toggle-loop-current have to
-       ask the compositor which screen has the focus (today they act on every screen), and `--screen focused` with
-       them. The quick switcher's list still shows and opens on what All plays, whichever screen it opens on.
+       must re-anchor its cached boundary (`target_end`) after a speed change at the next wrap. The popover's "Keybinds
+       act on" offers "The focused screen" (`/screens/all {keybinds: "focused"}`, built) only while `/screens` says
+       `knowsFocus: true` (Task 13). The quick switcher's list still shows and opens on what All plays, whichever screen
+       it opens on.
 - [ ] **Web wallpapers**: WE `web` items via CEF / LWE's `webhelper`, an optional build module, gated on the NVIDIA
       LINEAR-dmabuf external-only risk (`docs/player/architecture.md` § Not built). Once it plays, take Web out of
       `WorkshopTags.Unplayable` and the Browse type filter. The same web player serves Lively's web wallpapers (next).

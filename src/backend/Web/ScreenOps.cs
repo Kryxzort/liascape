@@ -14,7 +14,11 @@ public static class ScreenOps
 {
     public const string NoSuchScreen = "no such screen";
 
-    public static ScreensView View() => LiascapePlayerScreens.View();
+    public static ScreensView View()
+    {
+        FocusedOutput.Refresh(); // the compositor may have started, or gone, since it was last asked
+        return LiascapePlayerScreens.View();
+    }
 
     // `POST /screens/{id}`: `name` (1–40 characters, trimmed), `use` ("Don't use this screen" = false), `x` / `y` (the
     // screen dragged in Liascape's arrangement), `follow: true` (back on All). → null = saved and on the player,
@@ -291,21 +295,37 @@ public static class ScreenTarget
     public static string OnlyThese(string command) =>
         $"--screen works with next, previous, random and toggle-loop-current; {command} acts on every screen";
 
-    // `arg` null = the reach rule (Settings → the All popover's "Keybinds act on": every screen, or the one picked in the
-    // carousel while it is connected and in use; "focused" isn't known here, nothing asks the compositor: every screen);
-    // "all"; else a connected screen in use by its id, name (any case) or connector. → (target, null) or (null, why).
-    public static (string? Target, string? Error) Resolve(string? arg, ScreensFile f, IReadOnlyCollection<string> connectedIds)
+    // `arg` null = the reach rule (Settings → the All popover's "Keybinds act on"): every screen, or the one that has the
+    // focus or is picked in the carousel, while it is known, connected and in use. "all"; "focused"; else a connected screen
+    // in use by its id, name (any case) or connector. `focus` asks the compositor: only called when the answer decides, as a
+    // key waits for it. → (target, null) or (null, why).
+    public static (string? Target, string? Error) Resolve(string? arg, ScreensFile f, IReadOnlyCollection<string> connectedIds,
+        Func<FocusedOutput.Answer> focus)
     {
         bool Live(ScreenSetup s) => s.Use && connectedIds.Contains(s.Id);
+        var on = ScreenIdentity.InOrder(f.Screens.Where(Live));
+        string Screens() => $"(screens: {string.Join(", ", on.Select(s => $"{s.Name} ({s.Connector})"))})";
+        (string? Target, string? Error) Focused()
+        {
+            var (output, why) = focus();
+            if (output == null) return (null, $"can't tell which screen has the focus: {why}");
+            return ScreenIdentity.Match(on, output, new HashSet<string>()) is { } s ? (s.Id, null)
+                : (null, $"the screen with the focus, {output.Connector}, isn't one Liascape uses {Screens()}");
+        }
         if (arg == null)
-            return (f.Keybinds == "picked" && f.Screens.FirstOrDefault(s => s.Id == f.Picked) is { } p && Live(p) ? p.Id : "all", null);
+            return (f.Keybinds switch
+            {
+                "focused" => Focused().Target,
+                "picked" => on.FirstOrDefault(s => s.Id == f.Picked)?.Id,
+                _ => null,
+            } ?? "all", null);
         var a = arg.Trim();
         if (string.Equals(a, "all", StringComparison.OrdinalIgnoreCase)) return ("all", null);
-        var on = ScreenIdentity.InOrder(f.Screens.Where(Live));
+        if (string.Equals(a, "focused", StringComparison.OrdinalIgnoreCase)) return Focused();
         if ((on.FirstOrDefault(s => s.Id == a) ?? on.FirstOrDefault(s => string.Equals(s.Name, a, StringComparison.OrdinalIgnoreCase))
             ?? on.FirstOrDefault(s => s.Connector == a)) is { } hit)
             return (hit.Id, null);
-        return (null, $"no screen \"{a}\" (screens: {string.Join(", ", on.Select(s => $"{s.Name} ({s.Connector})"))})");
+        return (null, $"no screen \"{a}\" {Screens()}");
     }
 
     // The quick switcher's Enter by the same rule: "focused" is the screen it `opened` on (the compositor puts it on the
@@ -332,10 +352,10 @@ public static class ScreenTarget
         return ForEnter(openedOn?.Seen(), ScreensService.Load(), LiascapePlayerScreens.ConnectedIds);
     }
 
-    // the same against the screens as they are now
-    public static (string? Target, string? Error) Resolve(string? arg)
+    // the same against the screens as they are now; `session`: the press's (FocusedOutput)
+    public static (string? Target, string? Error) Resolve(string? arg, FocusedOutput.Session? session)
     {
         LiascapePlayerScreens.EnsureSeen();
-        return Resolve(arg, ScreensService.Load(), LiascapePlayerScreens.Connected.Keys.ToList());
+        return Resolve(arg, ScreensService.Load(), LiascapePlayerScreens.Connected.Keys.ToList(), () => FocusedOutput.Ask(session));
     }
 }
