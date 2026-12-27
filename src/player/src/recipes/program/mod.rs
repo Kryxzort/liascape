@@ -420,6 +420,8 @@ pub enum ProgramAction {
 struct Pending {
     /// `None` until the runtime reports it ([`Programs::on_requested`]).
     corr: Option<CorrId>,
+    /// B's source, reported with `corr`.
+    b: Option<String>,
     step: Step,
     reason: Reason,
     align: Align,
@@ -429,6 +431,14 @@ struct Pending {
     /// The key of the playlist it plays an item of ([`Prog::playing_key`] once it starts): the
     /// program's own when it was planned, which another playlist loaded meanwhile may have left.
     key: String,
+}
+
+impl Pending {
+    /// The play time and countdown its item starts with, under a timer of `interval_ms`.
+    fn clocks(&self, interval_ms: u64) -> (f64, f64) {
+        let (played, remaining) = self.resume.unwrap_or((0.0, None));
+        (played, remaining.unwrap_or(interval_ms as f64))
+    }
 }
 
 /// One program's live state.
@@ -780,6 +790,7 @@ impl Prog {
         let req = self.request(id, &step, align, cut, defaults_of);
         self.pending = Some(Pending {
             corr: None,
+            b: None,
             step: step.clone(),
             reason,
             align,
@@ -801,13 +812,11 @@ impl Prog {
         let from = self.order.current().map(str::to_string);
         let path = p.step.path.clone();
         self.def_changed |= p.step.reshuffles() || self.playing_key.as_deref() != Some(p.key.as_str());
+        (self.played_ms, self.remaining_ms) = p.clocks(self.cfg.interval_ms);
         self.playing_key = Some(p.key);
         self.order.commit(p.step);
         self.rearm = None;
         self.cur_src = b;
-        let (played, remaining) = p.resume.unwrap_or((0.0, None));
-        self.played_ms = played;
-        self.remaining_ms = remaining.unwrap_or(self.cfg.interval_ms as f64);
         self.held = false;
         self.empty_logged = false;
         self.started = true;
@@ -872,6 +881,39 @@ impl Prog {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_millis() as u64),
         })
+    }
+
+    /// Its state for `snapshot.json`, which holds `shown` as what its outputs show. A switch on
+    /// its way is saved there as its B: the program is then saved as that item's start
+    /// ([`Prog::commit`]) will leave it, or a restore would find another item than its current
+    /// one and leave the rotation idle. Guards: `tests/supervise.rs`
+    /// `a_crash_while_a_timer_switch_loads_keeps_the_rotation`,
+    /// `a_crash_while_a_next_loads_keeps_a_screens_shuffle`.
+    fn snap(&self, id: &str, rev: u64, shown: Option<String>) -> store::ProgramSnap {
+        let coming = self.pending.as_ref().filter(|x| x.b.is_some() && x.b == shown);
+        let mut order = std::borrow::Cow::Borrowed(&self.order);
+        let (mut played, mut remaining) = (self.played_ms, self.remaining_ms);
+        if let Some(x) = coming {
+            order.to_mut().commit(x.step.clone());
+            (played, remaining) = x.clocks(self.cfg.interval_ms);
+        }
+        let (history, hi) = order.history();
+        store::ProgramSnap {
+            id: id.to_string(),
+            rev,
+            index: order.index(),
+            history: history.to_vec(),
+            history_index: hi,
+            current_path: order.current().filter(|_| self.started).map(str::to_string),
+            played_ms: played.round(),
+            remaining_ms: remaining.round(),
+            last_effect: self.last_effect.clone(),
+            failures: self.failures,
+            broken: self.broken.iter().cloned().collect(),
+            rng: Some(self.rng.state()),
+            order: (order.items() != self.order.items()).then(|| order.items().to_vec()),
+            playing_key: coming.map(|x| x.key.clone()),
+        }
     }
 
     fn fail(&mut self, id: &str, path: &str, reason: &str, now: Duration) {
@@ -1110,6 +1152,7 @@ impl Prog {
                 if let Some(step) = self.order.plan_play(self.index_of(&path) as usize) {
                     self.pending = Some(Pending {
                         corr: None,
+                        b: None,
                         step,
                         reason: Reason::Items,
                         align: Align::Now,
@@ -1403,27 +1446,12 @@ impl Programs {
         }
     }
 
-    /// Each program's dynamic state for `snapshot.json`.
-    pub fn snaps(&self) -> Vec<store::ProgramSnap> {
+    /// Each program's dynamic state for `snapshot.json`. `saved` = the source the same snapshot
+    /// holds as what a program's `outputs` show ([`Prog::snap`]).
+    pub fn snaps(&self, saved: &dyn Fn(&str) -> Option<String>) -> Vec<store::ProgramSnap> {
         self.progs
             .iter()
-            .map(|(id, p)| {
-                let (history, hi) = p.order.history();
-                store::ProgramSnap {
-                    id: id.clone(),
-                    rev: self.def_rev,
-                    index: p.order.index(),
-                    history: history.to_vec(),
-                    history_index: hi,
-                    current_path: p.order.current().filter(|_| p.started).map(str::to_string),
-                    played_ms: p.played_ms.round(),
-                    remaining_ms: p.remaining_ms.round(),
-                    last_effect: p.last_effect.clone(),
-                    failures: p.failures,
-                    broken: p.broken.iter().cloned().collect(),
-                    rng: Some(p.rng.state()),
-                }
-            })
+            .map(|(id, p)| p.snap(id, self.def_rev, saved(&p.cfg.outputs)))
             .collect()
     }
 
@@ -1460,9 +1488,12 @@ impl Programs {
         };
         p.key_seq = def.key_seq;
         let paths = p.cfg.paths();
-        let saved_ok = store::same_items(&def.order.items, &paths);
+        // of another revision, `program.json` is the newer one: its order and its key (a rename since)
+        let same_rev = snap.filter(|s| s.rev == file_rev);
+        let order = same_rev.and_then(|s| s.order.as_ref()).unwrap_or(&def.order.items);
+        let saved_ok = store::same_items(order, &paths);
         let items = if saved_ok {
-            def.order.items.clone()
+            order.clone()
         } else {
             paths.clone()
         };
@@ -1500,7 +1531,8 @@ impl Programs {
             p.order = Order::from_parts(items, at, shuffle, paths, vec![cur.clone()], 0);
         }
         p.started = true;
-        p.playing_key = Some(def.playing_key.clone().unwrap_or_else(|| p.cfg.key.clone()));
+        let playing_key = same_rev.and_then(|s| s.playing_key.as_ref()).or(def.playing_key.as_ref());
+        p.playing_key = Some(playing_key.unwrap_or(&p.cfg.key).clone());
         p.cur_src = shown;
         p.played_ms = sn.played_ms.max(0.0);
         p.remaining_ms = sn.remaining_ms;
@@ -2209,15 +2241,16 @@ impl Programs {
         .to_json()
     }
 
-    /// The runtime started the switch a [`ProgramAction::Start`] asked for. `parked_b`: it
+    /// The runtime started the switch to `b` a [`ProgramAction::Start`] asked for. `parked`: it
     /// went to `transition_parked` (no output) and replaced the parked wallpaper at once.
     pub fn on_requested(
         &mut self,
         id: &str,
         corr: CorrId,
+        b: Option<String>,
         step: Step,
         reason: Reason,
-        parked_b: Option<String>,
+        parked: bool,
         g: &Graph,
         now: Duration,
     ) {
@@ -2230,16 +2263,15 @@ impl Programs {
         let key = p.pending.as_ref().map_or_else(|| p.cfg.key.clone(), |x| x.key.clone());
         p.pending = Some(Pending {
             corr: Some(corr.clone()),
+            b: b.clone(),
             step,
             reason,
             align,
             resume,
             key,
         });
-        if let Some(b) = parked_b
-            && align == Align::Now
-        {
-            p.commit(id, Some(b), &corr, g, now);
+        if parked && align == Align::Now {
+            p.commit(id, b, &corr, g, now);
         }
         log::event(
             "program",
@@ -2554,6 +2586,51 @@ mod store_tests {
             let f = ps.program_file(&g);
             assert_eq!(f.programs[0].playing_key.as_deref(), playing.or(Some("name:B")));
         }
+    }
+
+    /// A switch on its way is saved as started exactly when the same snapshot holds its B as what
+    /// the outputs show: its clocks, not the old item's, and the playlist it is played for.
+    #[test]
+    fn a_switch_on_its_way_is_saved_as_what_the_outputs_are() {
+        let (mut g, mut ps, a) = setup();
+        g.set(&PropPath("prog:main.key".into()), PropValue::Str("name:B".into())).unwrap();
+        ps.configure("prog:main", &mut g);
+        let d = store::ProgramDef { playing_key: Some("name:A".into()), ..def(&["a", "b", "c", "d"], 1) };
+        let sn = store::ProgramSnap { index: 1, ..snap(5) };
+        ps.restore("prog:main", &d, Some(&sn), 5, Some(a.clone()), &mut g);
+        let mut acts = ps.verb("next", "prog:main", Duration::ZERO, &|_| None).unwrap();
+        let Some(ProgramAction::Start { id, step, reason, .. }) = acts.pop() else {
+            panic!("next starts a switch");
+        };
+        let b = g
+            .create(NodeKind::Source, None, json!({"path": "c"}).as_object().unwrap().clone())
+            .unwrap();
+        ps.on_requested(&id, CorrId("tr-1".into()), Some(b.clone()), step, reason, false, &g, Duration::ZERO);
+        let old = ps.snaps(&|_| Some(a.clone())).remove(0);
+        assert_eq!((old.current_path.as_deref(), old.played_ms), (Some("b"), 1200.0));
+        assert_eq!(old.playing_key, None);
+        let new = ps.snaps(&|_| Some(b.clone())).remove(0);
+        assert_eq!((new.current_path.as_deref(), new.index), (Some("c"), 2));
+        assert_eq!((new.played_ms, new.remaining_ms), (0.0, 9000.0));
+        assert_eq!(new.history, v(&["c", "d", "a", "b", "c"]));
+        assert_eq!(ps.status()[0].path.as_deref(), Some("b"), "saving changes nothing live");
+        // restored, what plays is the new playlist's
+        let f = ps.program_file(&g);
+        let new = store::ProgramSnap { rev: f.rev, ..new };
+        ps.restore("prog:main", &f.programs[0], Some(&new), f.rev, Some(b), &mut g);
+        assert_eq!(ps.status()[0].path.as_deref(), Some("c"));
+        assert_eq!(ps.progs["prog:main"].playing_key.as_deref(), Some("name:B"));
+        // saved before the playlist's rename and another order, both in program.json already
+        let renamed = store::ProgramDef {
+            playing_key: Some("name:C".into()),
+            ..def(&["d", "c", "b", "a"], 1)
+        };
+        let stale = store::ProgramSnap { order: Some(v(&["c", "a", "d", "b"])), ..new };
+        let shown = ps.progs["prog:main"].cur_src.clone();
+        ps.restore("prog:main", &renamed, Some(&stale), f.rev + 1, shown, &mut g);
+        assert_eq!(ps.status()[0].path.as_deref(), Some("c"));
+        let key = ps.progs["prog:main"].playing_key.clone();
+        assert_eq!((ps.status()[0].order.clone(), key), (v(&["d", "c", "b", "a"]), Some("name:C".into())));
     }
 
     #[test]

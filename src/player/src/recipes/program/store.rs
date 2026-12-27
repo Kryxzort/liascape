@@ -111,6 +111,13 @@ pub struct ProgramSnap {
     /// was kept.
     #[serde(default)]
     pub rng: Option<u64>,
+    /// The play order, where the item on its way starts a new one (a cycle's reshuffle):
+    /// `program.json` gets it only once that item starts. `None` = `program.json`'s.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<Vec<String>>,
+    /// The key the item on its way is played under, likewise ([`ProgramDef::playing_key`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playing_key: Option<String>,
 }
 
 impl ProgramFile {

@@ -102,6 +102,9 @@ scene specifics in [scenes.md](scenes.md); the backend's rotation contract in
   start), and a repeated `seq` changes nothing. The points and each program's key count the moves apart (`moved_seq`,
   `key_seq`): a crash can leave a rename in only one of their files. Guards: `tests/program.rs` `rekey_*`,
   `tests/supervise.rs::rekey_survives_a_crash_after_its_write`, `::rekey_recovers_from_any_mix_of_the_state_files`.
+- Save a program in the snapshot as current on the item the same snapshot shows on its outputs (`Prog::snap`): a switch
+  on its way is saved there as its B, and a program saved on another item comes back idle. Guards: `tests/supervise.rs`
+  `a_crash_while_a_timer_switch_loads_keeps_the_rotation`, `a_crash_while_a_next_loads_keeps_a_screens_shuffle`.
 - Write `program.json` only when a definition changed (`def_dirty`), never on the 2 s snapshot refresh.
   A crash restart restores exactly; only `--session-start` applies `start_mode`.
   Guard: `tests/program.rs::resume_retimes_a_countdown_saved_under_other_settings`.

@@ -82,11 +82,14 @@ and output removal stash the outbox instead of dropping it.
   definition changed (`Programs::def_dirty`), at startup and on a clean exit — never by the 2 s refresh. Its `rev`
   pairs it with the snapshot's dynamic half (`ProgramSnap`: cursor, history, current path, clocks, last effect,
   failures, broken).
-- `--restore` re-creates each program, then gives it its cursor and clocks when its first output (or the parked
-  slot) shows its saved `current_path` (`program.restored`). A `rev` mismatch (a crash between the two writes)
-  re-anchors the cursor on `current_path`; anything else leaves it `idle` (`program.restore_mismatch`). Its first
-  tick re-arms per the rule (the snapshot saved an armed end switch as A where it plays). The supervisor's
-  no-restore restart comes back without programs.
+- `--restore` re-creates each program, then gives it its cursor and clocks when its first output (or the parked slot)
+  shows its saved `current_path` (`program.restored`). A switch on its way whose B the same snapshot holds as what the
+  program's outputs show ([persistence.md](persistence.md) § Snapshot) is saved as started (`Prog::snap`): B current,
+  its history step taken, its own clocks, plus what `program.json` learns only at its start (a reshuffled `order`, the
+  `playing_key`). So a crash or a quit during a load comes back on the incoming item and goes on from it. A `rev`
+  mismatch (a crash between the two writes) re-anchors the cursor on `current_path`; anything else leaves it `idle`
+  (`program.restore_mismatch`). Its first tick re-arms per the rule (the snapshot saved an armed end switch as A where
+  it plays). The supervisor's no-restore restart comes back without programs.
 
 ## Playlist start and resume points
 

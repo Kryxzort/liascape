@@ -2689,17 +2689,21 @@ impl Runtime {
                             let now = rt.now();
                             rt.tr.start(req, &mut rt.graph, &mut rt.anim, now)
                         })
-                        .map(|c| (c, None))
+                        .map(|c| {
+                            let b = self.tr.status().into_iter().find(|t| t.corr == c).map(|t| t.to);
+                            (c, b)
+                        })
                     };
                     let now = self.rotation_now();
                     match res {
-                        Ok((corr, parked_b)) => {
+                        Ok((corr, b)) => {
                             self.programs.on_requested(
                                 &id,
                                 corr.clone(),
+                                b,
                                 step,
                                 reason,
-                                parked_b,
+                                parked,
                                 &self.graph,
                                 now,
                             );
@@ -5802,7 +5806,14 @@ impl Runtime {
             remembered: &self.out_props,
             pending: &self.pending_show,
         });
-        snap.programs = self.programs.snaps();
+        // what `restore_programs` will find on a program's outputs
+        let saved = |outputs: &str| {
+            let first = self.graph.resolve(outputs).into_iter().next();
+            first
+                .and_then(|o| snap.outputs.get(o.strip_prefix("out:")?)?.content.clone())
+                .or_else(|| snap.parked.as_ref().map(|pk| pk.id.clone()))
+        };
+        snap.programs = self.programs.snaps(&saved);
         snap
     }
 

@@ -1764,9 +1764,17 @@ fn prog_clip(name: &str, secs: f64) -> String {
     .to_string()
 }
 
+/// A program's item: a folder is a scene.
+fn prog_item(path: &str) -> Value {
+    if Path::new(path).is_dir() {
+        return json!({"path": path, "props": {"kind": "scene"}});
+    }
+    json!({ "path": path })
+}
+
 fn create_program(c: &mut Client, items: &[&str], props: Value) {
     let mut p = json!({
-        "items": items.iter().map(|i| json!({"path": i})).collect::<Vec<_>>(),
+        "items": items.iter().map(|i| prog_item(i)).collect::<Vec<_>>(),
         "seed": 1,
     });
     for (k, v) in props.as_object().unwrap() {
@@ -1833,6 +1841,171 @@ fn program_survives_a_crash() {
             .any(|e| e["origin"] == "program:prog:main" && e["path"] == items[0]),
         "{sch:?}"
     );
+}
+
+/// Writes how long the synthetic scene at `dir` loads: read by the next worker that loads it.
+fn set_load_ms(dir: &str, load_ms: u64) {
+    let spec = liascape_player::scene::synthetic::SyntheticSpec {
+        load_ms,
+        load_busy: true,
+        ..Default::default()
+    };
+    let f = Path::new(dir).join("liascape-synthetic.json");
+    std::fs::write(f, serde_json::to_vec(&spec).unwrap()).unwrap();
+}
+
+fn sup_scenes(extra: &[&str]) -> Option<Sup> {
+    let serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let env = [("LIASCAPE_PLAYER_ALLOW_SYNTHETIC_SCENES", "1")];
+    can_run().then(|| Sup::spawn_in(new_root(), extra, &env, Some(serial), true))
+}
+
+fn program(st: &Value, id: &str) -> Value {
+    let all = st["programs"].as_array().unwrap();
+    all.iter().find(|p| p["id"] == id).cloned().unwrap_or(Value::Null)
+}
+
+/// Kills the player while program `id`'s switch to a scene that loads "for ever" is on its way and
+/// the snapshot on disk already holds that scene as what `conn` shows; `scenes` load at once for
+/// the restarted player. → the program before the crash (`path` still the old item, `next` the scene).
+fn crash_while_the_next_loads(sup: &mut Sup, id: &str, conn: &str, scenes: &[&str]) -> Value {
+    let mut c = sup.client();
+    let st = wait_state(&mut c, Duration::from_secs(10), |st| {
+        let p = program(st, id);
+        // not a first Play's own switch, whose item the program already names
+        p["phase"] == "switching" && p["next"] != p["path"]
+    });
+    let before = program(&st, id);
+    let (old, next) = (before["path"].clone(), before["next"].clone());
+    let snap = sup.wait_snapshot(SNAPSHOT_WAIT, |sn| {
+        let src = sn["outputs"][conn]["content"].as_str().unwrap_or("");
+        // this switch's own source: a snapshot of when the same item came up earlier holds another
+        sn["sources"][src]["path"] == next && st["graph"][src]["path"] == next
+    });
+    let src = snap["outputs"][conn]["content"].as_str().unwrap();
+    assert_eq!(snap["sources"][src]["transition_target"], json!(true), "{snap}");
+    // still in the window: the switch is on its way and hasn't started, the old wallpaper shows
+    let st = c.state();
+    assert_eq!(program(&st, id)["corr"], before["corr"], "the crash would miss the load: proved nothing");
+    assert_eq!(st["graph"][content(&st, conn)]["path"], old, "the old wallpaper stays until the next is ready");
+    let started = c.logs("transition.started");
+    assert!(started.iter().all(|e| e["corr"] != before["corr"]), "it started: proved nothing");
+    for d in scenes {
+        set_load_ms(d, 0);
+    }
+    drop(c);
+    sup.crash(libc::SIGSEGV);
+    before
+}
+
+/// `conn` shows the item that was loading at the crash and program `id` plays it as its current one.
+fn wait_incoming_plays(c: &mut Client, id: &str, conn: &str, before: &Value) -> Value {
+    let t = Instant::now();
+    loop {
+        let st = c.state();
+        let (p, shown) = (program(&st, id), content(&st, conn));
+        assert_ne!(p["phase"], "idle", "the rotation stands after the restart: {p}");
+        if !shown.is_empty() {
+            assert_eq!(st["graph"][&shown]["path"], before["next"], "nothing else shows first");
+            if st["graph"][&shown]["ready"] == json!(true) {
+                assert_eq!(p["path"], before["next"], "{p}");
+                assert!(p["played_ms"].as_f64().unwrap() < 10_000.0, "its own play time: {p}");
+                return p;
+            }
+        }
+        assert!(t.elapsed() < Duration::from_secs(10), "{conn} shows nothing: {st}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A crash while the timer's next item still loads: the restarted player shows that item as the
+/// rotation's current one and moves on from it.
+#[test]
+fn a_crash_while_a_timer_switch_loads_keeps_the_rotation() {
+    let Some(mut sup) = sup_scenes(&[]) else {
+        return;
+    };
+    let slow = common::synthetic_scene("sup-timer-load", &Default::default());
+    set_load_ms(s(&slow), 60_000);
+    let items = [prog_clip("tl_a", 10.0), s(&slow).to_string(), prog_clip("tl_c", 10.0)];
+    let mut c = sup.client();
+    let list: Vec<&str> = items.iter().map(String::as_str).collect();
+    create_program(&mut c, &list, json!({"mode": "timer", "interval_ms": 2500}));
+    c.ok("program.play", json!({"id": "prog:main"}));
+    drop(c);
+    let before = crash_while_the_next_loads(&mut sup, "prog:main", "VIRTUAL-1", &[&items[1]]);
+    assert_eq!((&before["path"], &before["next"]), (&json!(items[0]), &json!(items[1])));
+    let mut c = sup.client();
+    let p = wait_incoming_plays(&mut c, "prog:main", "VIRTUAL-1", &before);
+    assert_eq!(p["history"], json!(items[..2]));
+    wait_state(&mut c, Duration::from_secs(10), |st| {
+        program(st, "prog:main")["path"] == items[2]
+    });
+    let cur: Vec<Value> = c.logs("program.current").iter().map(|e| e["path"].clone()).collect();
+    assert_eq!(cur, [json!(items[2])], "nothing skipped, nothing twice");
+}
+
+/// The same crash with a Next on a screen's own shuffled playlist, at a cycle's end (the incoming
+/// item is the first of a fresh shuffle that no file holds yet): the new cycle goes on from it,
+/// every item once, and All's playlist on the other screen is untouched.
+#[test]
+fn a_crash_while_a_next_loads_keeps_a_screens_shuffle() {
+    let Some(mut sup) = sup_scenes(&[]) else {
+        return;
+    };
+    let items: Vec<String> = (0..4)
+        .map(|i| s(&common::synthetic_scene(&format!("sup-next-load-{i}"), &Default::default())).to_string())
+        .collect();
+    let scenes: Vec<&str> = items.iter().map(String::as_str).collect();
+    let clip = prog_clip("nl_all", 10.0);
+    let mut c = sup.client();
+    c.ok("set", json!({"path": "out:VIRTUAL-2.group", "value": "s2"}));
+    let still = json!({"mode": "timer", "interval_ms": 3_600_000, "outputs": "outs:all"});
+    create_program(&mut c, &[&clip, scenes[0]], still);
+    c.ok("program.play", json!({"id": "prog:main"}));
+    let list: Vec<Value> = items.iter().map(|p| prog_item(p)).collect();
+    c.ok(
+        "create",
+        json!({"kind": "program", "id": "prog:s2", "props": {
+            "items": list, "seed": 3, "order": "shuffle", "mode": "timer",
+            "interval_ms": 3_600_000, "outputs": "outs:s2"}}),
+    );
+    c.ok("program.play", json!({"id": "prog:s2"}));
+    let next = |c: &mut Client, path: &Value| {
+        wait_state(c, Duration::from_secs(10), |st| {
+            let p = program(st, "prog:s2");
+            p["path"] == *path && p["phase"] == "playing"
+        });
+    };
+    let order = program(&c.state(), "prog:s2")["order"].clone();
+    next(&mut c, &order[0]);
+    for i in 1..items.len() {
+        c.ok("program.next", json!({"id": "prog:s2"}));
+        next(&mut c, &order[i]);
+    }
+    for d in &scenes {
+        set_load_ms(d, 60_000);
+    }
+    c.ok("program.next", json!({"id": "prog:s2"}));
+    drop(c);
+    let before = crash_while_the_next_loads(&mut sup, "prog:s2", "VIRTUAL-2", &scenes);
+    assert_eq!(before["path"], order[3], "{before}");
+    let mut c = sup.client();
+    let p = wait_incoming_plays(&mut c, "prog:s2", "VIRTUAL-2", &before);
+    let mut history = before["history"].as_array().unwrap().clone();
+    history.push(before["next"].clone());
+    assert_eq!(p["history"], json!(history), "{p}");
+    let fresh = p["order"].clone();
+    assert_eq!(fresh[0], before["next"], "the fresh shuffle: {p}");
+    for i in 1..items.len() {
+        c.ok("program.next", json!({"id": "prog:s2"}));
+        next(&mut c, &fresh[i]);
+    }
+    let mut cycle: Vec<&str> = fresh.as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    cycle.sort();
+    assert_eq!(cycle, scenes, "every item once");
+    let main = program(&c.state(), "prog:main");
+    assert_eq!((&main["path"], &main["phase"]), (&json!(clip), &json!("playing")), "{main}");
 }
 
 #[test]
