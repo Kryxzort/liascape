@@ -45,6 +45,9 @@
 #         restores the first alone. So does one whose folder can't be moved (a mount point: root's renames pass a read-only
 #         folder's mode): its index entry unwritten (a readable one, one kept as it is, none at all), its volume set meanwhile
 #         untouched by the Undo, on the playlist still; a local/ link that can't move; a folder already gone is no failure. The trash's and the Undo's answers carry the Undo stack (`undo`: depth, version). LibraryService.Trash, AppOps.Trash.
+#  bars told: a trash, a Delete from source and an Undo send `playlist-changed` {screen, client} for each playlist bar they
+#         changed (All's, a screen's own), `client` the page that asked (null for none), and nothing when no bar changed; a
+#         save from a page that still lists the deleted item keeps its edit, not the item. AppOps.SayBar, WithoutTrashed.
 #  undo fails: an Undo that can't put an item back (its library folder read-only, its saved entry torn, the index file not
 #         written) deletes nothing of it: files and saved entry stay in the batch, `failed` names it, it is in neither
 #         `paths`, the playlist nor a screen's own bar, what could come back is back where it was, and the step stays for
@@ -660,6 +663,33 @@ check "…one that can: the link alone is in the trash, Steam's folder untouched
   "$(postc /library/trash "$(jq -c '{items: [.]}' <<< "$LK")") $(jq '.failed | length' "$T/body") $(readlink "$(jq -r .batch "$T/body")/local/920000001") $([ -L "$LIB/local/920000001" ] || echo gone) $([ -f "$WE/920000001/v.mp4" ] && echo files)" \
   "200 0 $WE/920000001 gone files"
 for k in mvraw mvnew; do umount "$IMP/$k"; done
+
+echo "== bars told: a trash or an Undo tells every page which bars it changed"
+postas() { api -o "$T/body" -w '%{http_code}' -H "X-Liascape-Client: $1" -X POST "$U$2" -d "$3"; }
+bar() { local s=$1 a=() k; shift; for k; do a+=("$(vp "$k")"); done; postc "/playlist/state${s:+?screen=$s}" "$(printf '%s\n' "${a[@]}" | jq -Rsc '{videoPaths: (split("\n") | map(select(. != "")))}')" > /dev/null; }
+# the playlist-changed events since `fresh`, as [bar, page]; $1: how many to wait for, then as long again as any may take
+told() { for _ in $(seq 1 30); do [ "$(grep -c '"playlist-changed"' "$T/events.jsonl")" -ge "$1" ] && break; sleep 0.1; done; sleep 0.4
+  jq -c 'select(.type == "playlist-changed") | [.payload.screen, .payload.client]' "$T/events.jsonl" | sort | tr '\n' ' '; }
+fresh() { sleep 0.4; : > "$T/events.jsonl"; }
+bar "" mvok mvraw mvnew; bar s1 mvnew mvok; fresh
+check "a delete of one on two bars: an event for each, with the page that asked" \
+  "$(postas page-1 /library/trash "$(batch mvok)") $(answer) $(told 2)" '200 [] ["all","page-1"] ["s1","page-1"] '
+bar "" mvok mvnew
+check "a page's save made with its older list: the edit is kept, the deleted item stays off" "$(inbar)" "mvnew "
+fresh
+check "the Undo, asked by no page: an event for each" "$(postc /library/undo '{}') $(told 2)" '200 ["all",null] ["s1",null] '
+check "…the item where it was, around the edit" "$(inbar)/ $(inbar s1)" "mvok mvnew / mvnew mvok "
+bar "" mvnew mvok
+check "…and a save with it is saved whole again" "$(inbar)" "mvnew mvok "
+fresh
+check "Delete from source: the same" "$(postas page-2 /workshop/delete-from-source "$(batch mvok)") $(answer) $(told 2)" '200 [] ["all","page-2"] ["s1","page-2"] '
+fresh
+check "…and its Undo, from that page" "$(postas page-2 /library/undo '{}') $(told 2)" '200 ["all","page-2"] ["s1","page-2"] '
+bar "" mvnew; fresh
+check "one on the screen's bar alone: only that bar's" "$(postas page-1 /library/trash "$(batch mvok)") $(told 1)" '200 ["s1","page-1"] '
+postc /library/undo '{}' > /dev/null; bar s1 mvnew; fresh
+check "one on no bar: no event" "$(postas page-1 /library/trash "$(batch mvok)") $(told 1)" "200 "
+check "…nor for its Undo" "$(postas page-1 /library/undo '{}') $(told 1) $(inbar)/ $(inbar s1)" "200  mvnew / mvnew "
 
 echo "== undo fails: an item that can't be put back stays in the trash, and another Undo brings it back"
 for k in una unb unc und; do mkdir -p "$IMP/$k"; cp "$IMP/v1/v1.mp4" "$IMP/$k/$k.mp4"; done

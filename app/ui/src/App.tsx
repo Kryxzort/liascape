@@ -5,7 +5,7 @@ import { Square, Undo2 } from "lucide-react";
 import { glideTo } from "./hooks/travelToPlaying";
 import { useStableFn } from "./hooks/useStableFn";
 import { useSteamAppPresence } from "./hooks/useSteamAppPresence";
-import { useStore, usedScreens } from "./store";
+import { anyPlaying, useStore, usedScreens } from "./store";
 import { Notice } from "./components/Notice";
 import { ScreenCarousel } from "./components/ScreenCarousel";
 import { useShallow } from "zustand/react/shallow";
@@ -68,7 +68,7 @@ function subscribeFailed(id: string, error: string) {
 export default function App() {
   // PERF: only what App reads (useShallow: the store's actions are stable, so the state fields decide), never the whole
   // store: a Library filter change or a selection re-rendered App and its top bar's ~30 icons. Guard: probe-filters lib:interplay
-  const s = useStore(useShallow((st) => ({ activeSource: st.activeSource, browseFilter: st.browseFilter, browseFocus: st.browseFocus, browseScope: st.browseScope, browseSort: st.browseSort, bumpWsState: st.bumpWsState, focusLib: st.focusLib, pickLib: st.pickLib, init: st.init, itemChangedByBackend: st.itemChangedByBackend, libQuery: st.libQuery, libSort: st.libSort, libraryItems: st.libraryItems, loadLibrary: st.loadLibrary, loading: st.loading, mergeSettings: st.mergeSettings, onPwCode: st.onPwCode, onPwError: st.onPwError, onSignedIn: st.onSignedIn, playingPath: st.playingPath, query: st.query, reload: st.reload, resync: st.resync, setBrowseFilter: st.setBrowseFilter, setBrowseSort: st.setBrowseSort, setDownload: st.setDownload, setKeepCurrent: st.setKeepCurrent, setLibQuery: st.setLibQuery, setLibSort: st.setLibSort, setLibraryOps: st.setLibraryOps, setPlaying: st.setPlaying, setQrPng: st.setQrPng, setQuery: st.setQuery, setSetting: st.setSetting, setStatus: st.setStatus, tell: st.tell, setSteamTodo: st.setSteamTodo, setSubProgress: st.setSubProgress, setWsListSort: st.setWsListSort, settings: st.settings, sources: st.sources, stop: st.stop, syncPlaylist: st.syncPlaylist, undo: st.undo, undoDepth: st.undoDepth, wsList: st.wsList, wsListSort: st.wsListSort, localSetOn: st.localSetOn(), scopeNow: st.browseScope(), libInc: st.setModes().lib === "inc", localSort: st.localSort, setLocalSort: st.setLocalSort })));
+  const s = useStore(useShallow((st) => ({ activeSource: st.activeSource, browseFilter: st.browseFilter, browseFocus: st.browseFocus, browseScope: st.browseScope, browseSort: st.browseSort, bumpWsState: st.bumpWsState, focusLib: st.focusLib, pickLib: st.pickLib, init: st.init, itemChangedByBackend: st.itemChangedByBackend, libQuery: st.libQuery, libSort: st.libSort, libraryItems: st.libraryItems, loadLibrary: st.loadLibrary, loading: st.loading, mergeSettings: st.mergeSettings, onPwCode: st.onPwCode, onPwError: st.onPwError, onSignedIn: st.onSignedIn, playingPath: st.playingPath, query: st.query, reload: st.reload, resync: st.resync, selected: st.selected, setBrowseFilter: st.setBrowseFilter, setBrowseSort: st.setBrowseSort, setDownload: st.setDownload, setKeepCurrent: st.setKeepCurrent, setLibQuery: st.setLibQuery, setLibSort: st.setLibSort, setLibraryOps: st.setLibraryOps, setPlaying: st.setPlaying, setQrPng: st.setQrPng, setQuery: st.setQuery, setSetting: st.setSetting, setStatus: st.setStatus, tell: st.tell, setSteamTodo: st.setSteamTodo, setSubProgress: st.setSubProgress, setWsListSort: st.setWsListSort, settings: st.settings, sources: st.sources, stop: st.stop, syncPlaylist: st.syncPlaylist, undo: st.undo, undoDepth: st.undoDepth, wsList: st.wsList, wsListSort: st.wsListSort, localSetOn: st.localSetOn(), scopeNow: st.browseScope(), libInc: st.setModes().lib === "inc", localSort: st.localSort, setLocalSort: st.setLocalSort })));
   const motion = useMotion(); // "Smooth window animations" && !prefers-reduced-motion
   const narrow = useNarrow(BUTTONS_NARROW); // the top bar's labelled buttons show their icons only (index.css .tb-label)
   // COOL: the tab switch slides — the active pill glides under the tabs, the new page slides in from the side it's on
@@ -187,8 +187,9 @@ export default function App() {
     // a scene broke for good (liascape-player: past its restart budget) — the backend marked it crashed in its index:
     // its card shows it at once, not at the next library reload
     else if (e.type === "scene-crashed") s.itemChangedByBackend(e.payload.path, { hasCrashed: true });
-    // another client (a script, a second window) saved the playlist: a stale playlistBar would save itself back over it
-    else if (e.type === "playlist-changed" && e.payload.client !== CLIENT_ID) s.syncPlaylist();
+    // another client (a script, a second window) saved the bar shown here: a stale one would save itself back over it (one
+    // not shown is read when it is)
+    else if (e.type === "playlist-changed" && e.payload.client !== CLIENT_ID && (e.payload.screen ?? "all") === useStore.getState().barTarget()) s.syncPlaylist();
   }, []); // eslint-disable-line
   // the backend came back (a restart under the open page): re-read everything it mirrors; a Browse list the outage
   // left empty loads again
@@ -270,6 +271,7 @@ export default function App() {
   }, [tab]);
 
   const src = s.sources[s.activeSource];
+  const anyPlays = useStore(anyPlaying);
   const stopWords = useStore((st) => usedScreens(st.screens).length > 1) ? "Stop all" : "Stop";
   const bgAllTabs = !!(s.settings?.liveWallpaperBehindAllTabs);
   return (
@@ -310,7 +312,7 @@ export default function App() {
 
         {/* Stop — red/danger with a soft glow */}
         {/* Stop, pause and mute stay player-wide: with several screens it says so */}
-        {s.playingPath && <button className="btn danger ico glow-stop" aria-label={stopWords} title={narrow ? stopWords : undefined} onClick={() => s.stop()}><Square size={14} fill="currentColor" /><span className="tb-label">{stopWords}</span></button>}
+        {anyPlays && <button className="btn danger ico glow-stop" aria-label={stopWords} title={narrow ? stopWords : undefined} onClick={() => s.stop()}><Square size={14} fill="currentColor" /><span className="tb-label">{stopWords}</span></button>}
 
         {/* "Go to selected": glides the grid to the card whose sidebar is open and rings it, like the Library's go to playing */}
         {tab === "browse" && <BrowseLocate focus={s.browseFocus} motion={motion} />}
@@ -330,7 +332,7 @@ export default function App() {
             {/* "Go to playing": glides the grid to the playing wallpaper's card, rings it, and selects it with its sidebar open
                 (store pickLib: a click's selection, without the apply); a card the view hides is left alone */}
             <LocateButton target="library" label="Go to the playing wallpaper" disabled={!s.playingPath}
-              title={s.playingPath ? "Show the playing wallpaper in the library" : "Nothing is playing"}
+              title={s.playingPath ? "Show the playing wallpaper in the library" : anyPlays && s.selected === "all" ? "Each screen has its own wallpaper: pick a screen to find it" : "Nothing is playing"}
               onClick={() => {
                 if (!s.playingPath || !glideTo(document.querySelector<HTMLElement>(".lib-scroll"), ".card.playing", "y", motion)) s.setStatus("The playing wallpaper isn't in this view", true);
                 else s.pickLib(s.playingPath);

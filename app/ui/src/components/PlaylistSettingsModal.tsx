@@ -4,7 +4,7 @@ import { useFadeOff } from "./motion";
 import { ModalBackdrop } from "./ModalBackdrop";
 import { Sparkles } from "lucide-react";
 import type { PlaylistSettings } from "../api/client";
-import { useStore } from "../store";
+import { barPlaying, useStore } from "../store";
 import { TransitionPicker } from "./TransitionPicker";
 import { PlayTimeInput } from "./PlayTimeInput";
 import { ROT_HINT } from "./rotHint";
@@ -31,7 +31,7 @@ export function PlaylistSettingsModal({
   const [picker, setPicker] = useState(false);
   // "When the playlist starts again": the playlist's own choice under its override; the global one it overrides is shown beside it
   const globalStart = useStore((s) => (s.settings?.globalPlaylistStart as string | undefined) === "resume" ? "resume" : "start_over");
-  const playing = useStore((s) => s.playlist.length > 1 && !!s.playingPath && s.playlist.includes(s.playingPath));
+  const playing = useStore((s) => { const p = barPlaying(s); return s.playlist.length > 1 && !!p && s.playlist.includes(p); });
   const start = ps.playlistStart === "resume" ? "resume" : "start_over";
   const startLabel = (v: string) => v === "resume" ? "Resume where it left off" : "Start over";
   const trN = ps.transitionEffectIds?.length ?? 0;

@@ -642,7 +642,7 @@ public static class ServerHost
             // Browse's sources follow Settings' switches in every open page (the saving page's id: it skips its own echo, which
             // could land after a newer flip of its own). Guard: probe-settings sources:live
             if (!prev.SourcesOn.OrderBy((kv) => kv.Key, StringComparer.Ordinal).SequenceEqual(s.SourcesOn.OrderBy((kv) => kv.Key, StringComparer.Ordinal)))
-                EventBus.Broadcast("settings-changed", new { sourcesOn = s.SourcesOn, client = req.Headers["X-Liascape-Client"].FirstOrDefault() });
+                EventBus.Broadcast("settings-changed", new { sourcesOn = s.SourcesOn, client = ClientOf(req) });
             // the library's preview clips follow the quality, up and down, once the choice settles (off this thread)
             if (prev.VideoPreviewQuality != s.VideoPreviewQuality) ClipStore.QualityChanged(s.VideoPreviewQuality);
             // what every card shows changed: the previews made ahead of the cards follow it (planned off this thread)
@@ -808,14 +808,14 @@ public static class ServerHost
         // Guard: scripts/test-item-actions.sh § trash fails.
         // `undo`: the Undo stack as this trash left it, so the page offers Undo from this answer, however long its library read
         // takes. Guard: probe-hidden undo:heldReads
-        app.MapPost("/library/trash", (TrashReq r) =>
+        app.MapPost("/library/trash", (TrashReq r, HttpRequest req) =>
         {
             FolderImportOps.Forget(r.Items); // reads each item's index entry, so before the trash drops it
             var failed = new List<LibraryItem>();
-            var batch = AppOps.Trash(r.Items, failed: failed);
+            var batch = AppOps.Trash(r.Items, failed: failed, client: ClientOf(req));
             return Results.Json(new TrashAnswer(batch, NotRemoved(failed), AppOps.UndoDepth()));
         });
-        app.MapPost("/library/undo", () => { var u = AppOps.Undo(); return Results.Json(new UndoAnswer(u.Ok, u.Count, u.Title, u.Message, u.Kind, u.Paths ?? [], (u.Failed ?? []).Select(f => new NotRestoredAnswer(f.Item.VideoPath, f.Item.Title, f.NameTaken)).ToList(), AppOps.UndoDepth())); });
+        app.MapPost("/library/undo", (HttpRequest req) => { var u = AppOps.Undo(ClientOf(req)); return Results.Json(new UndoAnswer(u.Ok, u.Count, u.Title, u.Message, u.Kind, u.Paths ?? [], (u.Failed ?? []).Select(f => new NotRestoredAnswer(f.Item.VideoPath, f.Item.Title, f.NameTaken)).ToList(), AppOps.UndoDepth())); });
         // ---- hidden cards (a card's right-click → Hide; the Hidden filter row's Unhide): Helpers/HiddenItems.cs ----------
         // GET → {library, browse}; POST {scope, hide: [{key, title, source?, card?}], unhide: [key]} → the new state
         // (broadcast as `hidden-changed`) and `undo`, the Undo stack after it. A Hide goes on that stack like a removal;
@@ -883,10 +883,10 @@ public static class ServerHost
         app.MapPost("/playlist/state", (JsonElement body, HttpRequest req, string? screen) =>
         {
             var target = TargetOf(screen);
-            try { AppOps.EditPlaylistState(target, was => JsonMerge.Over(was, body)); }
+            try { AppOps.EditPlaylistState(target, was => AppOps.WithoutTrashed(JsonMerge.Over(was, body))); }
             catch (JsonException e) { return Results.BadRequest(new { error = e.Message }); }
-            // the saving page's id (X-Liascape-Client): it skips its own echo, every other page re-reads the playlist bar
-            EventBus.Broadcast("playlist-changed", new { client = req.Headers["X-Liascape-Client"].FirstOrDefault(), screen = target });
+            // the saving page skips its own echo, every other page re-reads the playlist bar
+            EventBus.Broadcast("playlist-changed", new { client = ClientOf(req), screen = target });
             return Results.Ok();
         });
         app.MapGet("/playlist/names", () => Results.Json(PlaylistService.ListNames()));
@@ -920,9 +920,10 @@ public static class ServerHost
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             { return Results.Json(new { error = $"Couldn't rename the playlist \"{r.Name}\": {e.Message}" }, statusCode: 500); }
         });
-        // API: `screen` = a screen's id (its own playlist) or "all"/absent
-        app.MapPost("/playlist/play", (PlayReq r) => Results.Json(new PlayAnswer(AppOps.PlayPlaylist(r.Paths, r.Settings ?? new(), target: TargetOf(r.Screen)))));
-        app.MapPost("/playlist/play-from", (PlayFromReq r) => Results.Json(new PlayAnswer(AppOps.PlayFrom(r.Paths, r.StartIndex, r.Settings ?? new(), TargetOf(r.Screen)))));
+        // API: `screen` = a screen's id (its own playlist) or "all"/absent; `listOf` = whose bar the list is, "all" when a screen
+        // following All plays All's (its copy takes that bar's name)
+        app.MapPost("/playlist/play", (PlayReq r) => Results.Json(new PlayAnswer(AppOps.PlayPlaylist(r.Paths, r.Settings ?? new(), target: TargetOf(r.Screen), listOf: r.ListOf))));
+        app.MapPost("/playlist/play-from", (PlayFromReq r) => Results.Json(new PlayAnswer(AppOps.PlayFrom(r.Paths, r.StartIndex, r.Settings ?? new(), TargetOf(r.Screen), r.ListOf))));
         // a saved playlist into the bar and played (the tray's Playlists, `liascape play-playlist <name>`): 409 {error} = it didn't
         app.MapPost("/playlist/play-named", (NameReq r) => AppOps.PlayNamedPlaylist(r.Name) is string err
             ? Results.Json(new { error = err }, statusCode: 409) : Results.Json(new { ok = true }));
@@ -985,15 +986,15 @@ public static class ServerHost
             ? Results.Json(new { error = why }, statusCode: 400) : null;
         static IResult? NoUnsubscribe() => Refused(WorkshopDownloader.WorkshopAction.Unsubscribe);
         // → {batch, unsubscribeInMs, failed, undo}: `failed` and `undo` as /library/trash's (those items stay, and stay subscribed)
-        static IResult DeletedFromSource(List<LibraryItem> items)
+        static IResult DeletedFromSource(List<LibraryItem> items, string? client)
         {
             var failed = new List<LibraryItem>();
-            var batch = AppOps.DeleteFromSource(items, failed);
+            var batch = AppOps.DeleteFromSource(items, failed, client);
             return Results.Json(new DeleteFromSourceAnswer(batch, (int)SteamOps.UnsubUndoWindow.TotalMilliseconds, NotRemoved(failed), AppOps.UndoDepth()));
         }
-        app.MapPost("/workshop/delete-from-source", (TrashReq r) =>
+        app.MapPost("/workshop/delete-from-source", (TrashReq r, HttpRequest req) =>
             (r.Items.Any(i => i.WorkshopId != null) ? NoUnsubscribe() : null)
-            ?? DeletedFromSource(r.Items));
+            ?? DeletedFromSource(r.Items, ClientOf(req)));
         app.MapPost("/workshop/drain", () => { SteamOps.DrainNow(); return Results.Ok(); });
         // "Open on Steam" → the item's page in the Steam CLIENT, not the browser — its
         // own route, never /open (http(s) only): a digits-only id becomes steam://url/CommunityFilePage/<id>, nothing else.
@@ -1018,9 +1019,9 @@ public static class ServerHost
         app.MapPost("/workshop/subscribe", async (WorkshopIdReq r) =>
             !WorkshopSubOps.ValidId(r.WorkshopId) ? Results.BadRequest(new { error = "workshopId must be digits" })
                 : Refused(WorkshopDownloader.WorkshopAction.Subscribe) ?? Results.Json(await WorkshopSubOps.SubscribeAsync(r.WorkshopId!, r.Title)));
-        app.MapPost("/workshop/unsubscribe", (WorkshopIdReq r) =>
+        app.MapPost("/workshop/unsubscribe", (WorkshopIdReq r, HttpRequest req) =>
             !WorkshopSubOps.ValidId(r.WorkshopId) ? Results.BadRequest(new { error = "workshopId must be digits" })
-                : NoUnsubscribe() ?? Results.Json(WorkshopSubOps.Unsubscribe(r.WorkshopId!, r.Title)));
+                : NoUnsubscribe() ?? Results.Json(WorkshopSubOps.Unsubscribe(r.WorkshopId!, r.Title, ClientOf(req))));
         // "Unsubscribe without deleting": its own route, so nothing that deletes is on its path (WorkshopSubOps.UnsubscribeKeepAsync)
         // the Browse sidebar's creator, favourite and comments (Web/WorkshopSocialOps.cs over Helpers/SteamCommunity.cs)
         app.MapGet("/workshop/creator", (string? id, string? owner, HttpContext ctx) => WorkshopSocialOps.CreatorAsync(id, owner, ctx.RequestAborted));
@@ -1358,6 +1359,8 @@ public static class ServerHost
     [ApiShape] public sealed record TrashAnswer(string Batch, List<NotRemovedAnswer> Failed, UndoDepthAnswer Undo);
     [ApiShape] public sealed record DeleteFromSourceAnswer(string Batch, int UnsubscribeInMs, List<NotRemovedAnswer> Failed, UndoDepthAnswer Undo);
     public sealed record NotRemovedAnswer(string VideoPath, string Title);
+    // the page that asked (its X-Liascape-Client id), null for a script, the CLI or the tray
+    private static string? ClientOf(HttpRequest req) => req.Headers["X-Liascape-Client"].FirstOrDefault();
     internal static List<NotRemovedAnswer> NotRemoved(List<LibraryItem> failed) => failed.Select(i => new NotRemovedAnswer(i.VideoPath, i.Title)).ToList();
     // POST /hidden: HiddenItems.State's two lists, and the Undo stack (a Hide is a step on it)
     [ApiShape] public sealed record HiddenAnswer(Dictionary<string, HiddenItems.Entry> Library, Dictionary<string, HiddenItems.Entry> Browse, UndoDepthAnswer Undo);
@@ -1408,8 +1411,8 @@ public static class ServerHost
     [ApiShape] public record RenamePlaylistReq(string Name, string NewName);
     // `screen`: a playback command on one screen (`--screen`); absent = the keybind reach
     [ApiShape] public record ActionReq(string Name, string? Screen = null);
-    [ApiShape] public record PlayReq(List<string> Paths, PlaylistSettings? Settings, string? Screen = null);
-    [ApiShape] public record PlayFromReq(List<string> Paths, int StartIndex, PlaylistSettings? Settings, string? Screen = null);
+    [ApiShape] public record PlayReq(List<string> Paths, PlaylistSettings? Settings, string? Screen = null, string? ListOf = null);
+    [ApiShape] public record PlayFromReq(List<string> Paths, int StartIndex, PlaylistSettings? Settings, string? Screen = null, string? ListOf = null);
     [ApiShape] public record ImportReq(string Path, string Title);
     [ApiShape] public record LinkReq(string? Url);
     [ApiShape] public record SceneLoudnessReq(List<string>? Paths = null, bool? Force = null);

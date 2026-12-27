@@ -46,13 +46,13 @@ public static class AppOps
     // `target`: "all" (every screen follows All again: the most recent action wins) or a screen's id (its own playlist,
     // `prog:<id>`, its own bar `playlist_state.<id>.json`; the others play on). Guard: adapter IT § "screens: a playlist per screen"
     public static string PlayPlaylist(List<string> paths, PlaylistSettings ps, List<string>? persistPaths = null,
-        int? playFrom = null, string target = "all")
+        int? playFrom = null, string target = "all", string? listOf = null)
     {
         if (paths.Count == 0) return "Playlist is empty";
         // only scenes, and the target plays none (its screen's scenes off; All while a follower has them off): why
         // Guard: adapter IT § "screens: per-screen settings live"
         if (paths.All(PlayerHelper.IsScenePath) && ScreenOps.PlayRefusal(target, paths[0]) is string noScenes) return noScenes;
-        if (target != "all") return PlayOnScreen(target, paths, ps, persistPaths, playFrom);
+        if (target != "all") return PlayOnScreen(target, paths, ps, persistPaths, playFrom, listOf);
         // a playlist of presets that can't play (their base gone) plays nothing: say why rather than leave the screen as
         // it was with no word. Guard: scripts/test-liascape-player-adapter.sh § presets
         // (a Workshop download Steam left empty too: test-item-actions.sh § incomplete)
@@ -90,7 +90,10 @@ public static class AppOps
 
     // A screen's own playlist: the same checks and program as All's, on `prog:<id>`; the screen is saved own (its session =
     // the playlist) and its sync queued before the load, so the program's outputs alias holds it.
-    private static string PlayOnScreen(string id, List<string> paths, PlaylistSettings ps, List<string>? persistPaths, int? playFrom)
+    // `listOf`: whose bar the list was taken from: "all" for a screen following All, which was shown All's. Its own copy goes on
+    // under that bar's name; any other list keeps the name its own bar has, given one just before or not.
+    // Guard: adapter IT § "screens: a saved playlist renamed and deleted"
+    private static string PlayOnScreen(string id, List<string> paths, PlaylistSettings ps, List<string>? persistPaths, int? playFrom, string? listOf)
     {
         if (ScreenOps.OwnRefusal(id) is string refused) return refused;
         if (paths.All(p => PlayerHelper.UnplayableReason(p) != null)) return PlayerHelper.UnplayableReason(paths[0])!;
@@ -99,7 +102,8 @@ public static class AppOps
         int interval = EffInterval(s, ps);
         bool adv = EffAdvance(s, ps);
         if (!adv && interval == 0 && paths.Count > 1) return "Set an interval greater than 0 to use timed playlists";
-        var bar = PlaylistService.UpdateState(id, was => new CustomPlaylist { VideoPaths = persistPaths ?? paths, Settings = ps, Name = was?.Name ?? "" }).Now;
+        var bar = PlaylistService.UpdateState(id, was => new CustomPlaylist { VideoPaths = persistPaths ?? paths, Settings = ps,
+            Name = (listOf == "all" ? PlaylistService.LoadCurrentState() : was)?.Name ?? "" }).Now;
         void MakeOwn()
         {
             ScreensService.Update(f =>
@@ -119,7 +123,7 @@ public static class AppOps
     }
 
     // Clicked path plays first, the rest follow (shuffled if shuffle).
-    public static string PlayFrom(List<string> paths, int startIndex, PlaylistSettings ps, string target = "all")
+    public static string PlayFrom(List<string> paths, int startIndex, PlaylistSettings ps, string target = "all", string? listOf = null)
     {
         if (paths.Count == 0 || startIndex < 0 || startIndex >= paths.Count || string.IsNullOrEmpty(paths[startIndex])) return "bad index";
         // the clicked item is a preset that can't play: refused with its reason, as /apply is, never quietly the item
@@ -128,7 +132,7 @@ public static class AppOps
         if (ScreenOps.PlayRefusal(target, paths[startIndex]) is string noScene) return noScene;
         // the program plays from that item (`from: index` — an explicit play-from beats the start setting) in the
         // playlist's own order; the player shuffles the rest of a shuffled cycle
-        return PlayPlaylist(paths, ps, playFrom: startIndex, target: target);
+        return PlayPlaylist(paths, ps, playFrom: startIndex, target: target, listOf: listOf);
     }
 
     // only LastSession: `s` was loaded before the switch, and saving it whole reverted any /settings change since
@@ -541,7 +545,7 @@ public static class AppOps
         foreach (var target in bars)
         {
             if (PlaylistService.LoadState(target) is { } bar) ApplyBar(target, new CustomPlaylist { VideoPaths = bar.VideoPaths, Settings = bar.Settings, Name = was });
-            EventBus.Broadcast("playlist-changed", new { client = (string?)null, screen = target });
+            SayBar(target, null);
         }
     }
 
@@ -664,11 +668,28 @@ public static class AppOps
     public static void SavePlaylistState(CustomPlaylist p, string target = "all") => EditPlaylistState(target, _ => p);
 
     // The same for a change made from what is saved (PlaylistService.UpdateState): no other save falls between its read and
-    // its write
-    public static void EditPlaylistState(string target, Func<CustomPlaylist?, CustomPlaylist?> change)
+    // its write. → whether anything was saved
+    public static bool EditPlaylistState(string target, Func<CustomPlaylist?, CustomPlaylist?> change)
     {
         var (was, now) = PlaylistService.UpdateState(target, change);
         if (now != null) ApplyBar(target, was);
+        return now != null;
+    }
+
+    // `target`'s bar changed: every open page showing it re-reads it, but for the one whose change it was (`client`: its
+    // X-Liascape-Client), which reads it by itself
+    private static void SayBar(string target, string? client) => EventBus.Broadcast("playlist-changed", new { client, screen = target });
+
+    // What a trash took out of the library, until an Undo brings it back
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _trashed = new(StringComparer.Ordinal);
+
+    // A page's save without the items trashed since the page read its bar: it sends the whole list, and would put them back as
+    // empty tiles. One whose files are there again (imported anew) stays. Guard: scripts/test-item-actions.sh § bars told
+    public static CustomPlaylist WithoutTrashed(CustomPlaylist p)
+    {
+        if (p.VideoPaths?.Any(Gone) == true) p.VideoPaths = p.VideoPaths.Where(x => !Gone(x)).ToList();
+        return p;
+        static bool Gone(string x) => _trashed.ContainsKey(x) && !File.Exists(x) && !Directory.Exists(x);
     }
 
     private static readonly object _applying = new();
@@ -709,8 +730,8 @@ public static class AppOps
     // Delete from source — enqueue the (durable) unsubscribe + soft-delete the entries; the unsubscribe reaches Steam after its
     // Undo window (SteamOps.DrainAfterUndoWindow).
     // `failed` (when given) collects the items that stayed in the library (see Trash); their unsubscribe leaves the queue
-    // again, so Steam never loses a subscription whose item is still here.
-    public static string DeleteFromSource(List<LibraryItem> items, List<LibraryItem>? failed = null)
+    // again, so Steam never loses a subscription whose item is still here. `client`: as Trash's.
+    public static string DeleteFromSource(List<LibraryItem> items, List<LibraryItem>? failed = null, string? client = null)
     {
         var ids = items.Where(i => i.WorkshopId != null).Select(i => i.WorkshopId!).Distinct().ToList();
         foreach (var i in items) if (i.WorkshopId != null) SteamTodo.RememberTitle(i.WorkshopId, i.Title); // its Steam to-do entry's name
@@ -721,7 +742,7 @@ public static class AppOps
         var all = ids.ToList();
         WorkshopUnsubQueue.AddPending(ids, active: true);
         failed ??= [];
-        try { return Trash(items, failed: failed); }
+        try { return Trash(items, failed: failed, client: client); }
         finally
         {
             var stay = failed.Where(i => i.WorkshopId != null).Select(i => i.WorkshopId!).ToList();
@@ -739,7 +760,9 @@ public static class AppOps
     // `failed` (when given) collects the items that couldn't be removed: an item's saved entry in the trash couldn't be written
     // or its folder couldn't be moved there (LibraryService.Trash), so it stays in the library with its files and the route's
     // answer names it.
-    public static string Trash(List<LibraryItem> items, bool undoable = true, List<LibraryItem>? failed = null)
+    // `client`: the page that asked (its X-Liascape-Client), null for none: every other page hears `playlist-changed` for each
+    // bar that lost an item. Guards: scripts/test-item-actions.sh § bars told, probe-hidden bar:elsewhere
+    public static string Trash(List<LibraryItem> items, bool undoable = true, List<LibraryItem>? failed = null, string? client = null)
     {
         if (items.Count == 0) return "";
         string batchDir = Path.Combine(LibraryService.TrashPath, Guid.NewGuid().ToString("N")[..8]);
@@ -762,6 +785,7 @@ public static class AppOps
         // their preview clips live as long as they are in the library (an undo makes them again)
         foreach (var i in done) ClipStore.ForgetUnder(i.IsScene ? i.VideoPath : Path.GetDirectoryName(i.VideoPath) ?? i.VideoPath);
         var del = new HashSet<string>(done.Select(i => i.VideoPath));
+        foreach (var p in del) _trashed[p] = 0; // before the bars: a save from here on has them no more (WithoutTrashed)
         // off the bar as it is now, an edit saved since the trash began kept; a running rotation follows below. For the Undo: where
         // they were when it began (the page that deletes may have saved its bar without them since), and any added since
         var (barWas, barGone) = TakeOut("all", del);
@@ -797,6 +821,9 @@ public static class AppOps
             if (onIt.Any(p => del.Contains(p) || off.Contains(p))) AdvanceScreenAfterDelete(id, del, off);
         if (playing != null) StopOrAdvanceAfterDelete(playing, del, pl, off);
         else if (barGone.Count > 0) ApplyBar("all", barWas);
+        // the bars before the library: a tile leaves while the page still has its picture
+        if (barGone.Count > 0) SayBar("all", client);
+        foreach (var id in fromScreens.Keys) SayBar(id, client);
         // every open page re-reads the library (the Library drops the cards, the live background a removed video, a base's
         // presets grey out), the one that trashed too: its own read comes back equal (`keepSame`), so nothing flickers.
         // Guard: probe-settings bg:removedOutside
@@ -952,7 +979,8 @@ public static class AppOps
     // on the stack and the words say so, never the item shown back while Steam unsubscribes it; Undo again once Steam has
     // answered brings it back and subscribes it again. Guard: test-steam-signin.sh § 3 i. "an Undo while the Steam client is
     // unsubscribing it"
-    public static UndoResult Undo()
+    // `client`: as Trash's
+    public static UndoResult Undo(string? client = null)
     {
         UndoBatch? batch;
         WorkshopUnsubQueue.Withdrawal w = default!;
@@ -1009,7 +1037,7 @@ public static class AppOps
             EventBus.Broadcast("tray-changed", new { });
             return new(true, 1, backAs, Kind: "playlist");
         }
-        var (back, left, taken) = RestoreUndo(batch, w.Unsubscribed);
+        var (back, left, taken) = RestoreUndo(batch, w.Unsubscribed, client);
         if (back.Count == 0 && left.Count == 0)
             return new(false, 0, null, batch.Items.Count == 1 ? $"Can't restore {batch.Items[0].Title}: its files aren't in the trash any more" : "Can't restore them: their files aren't in the trash any more");
         return new(back.Count > 0, back.Count, back.FirstOrDefault()?.Title, Paths: back.Select(i => i.VideoPath).ToList(), Failed: left.Select(i => (i, taken.Contains(i))).ToList());
@@ -1028,11 +1056,11 @@ public static class AppOps
     }
 
     // The items that came back, into one bar where the trash found them (`gone`). One still in the trash that stood before them
-    // leaves its place out, so it goes back in front of them once an Undo brings it. Guard: scripts/test-item-actions.sh § undo fails
-    private static void PutBack(string target, List<(string Path, int Index)> gone, HashSet<string> backPaths)
+    // leaves its place out, so it goes back in front of them once an Undo brings it. → whether the bar changed. Guard: scripts/test-item-actions.sh § undo fails
+    private static bool PutBack(string target, List<(string Path, int Index)> gone, HashSet<string> backPaths)
     {
-        if (!gone.Any(x => backPaths.Contains(x.Path))) return;
-        EditPlaylistState(target, bar =>
+        if (!gone.Any(x => backPaths.Contains(x.Path))) return false;
+        return EditPlaylistState(target, bar =>
         {
             if (bar == null) return null;
             var paths = new List<string>(bar.VideoPaths);
@@ -1047,7 +1075,7 @@ public static class AppOps
     // Puts a trash batch's items back: the ones that came back, and the ones still in the trash (LibraryService.RestoreBatch),
     // which nothing below treats as back, `Taken` the ones of these whose name another item has. `unsubscribed`: the ids Undo
     // took back that Steam had unsubscribed already (WorkshopUnsubQueue.Withdraw)
-    private static (List<LibraryItem> Back, List<LibraryItem> Left, List<LibraryItem> Taken) RestoreUndo(UndoBatch batch, IReadOnlyCollection<string> unsubscribed)
+    private static (List<LibraryItem> Back, List<LibraryItem> Left, List<LibraryItem> Taken) RestoreUndo(UndoBatch batch, IReadOnlyCollection<string> unsubscribed, string? client)
     {
         var (keys, takenKeys, emptied) = LibraryService.RestoreBatch(batch.BatchDir);
         List<LibraryItem> Of(HashSet<(string, string)> k) => batch.Items.Where(i => LibraryStore.Locate(i.VideoPath) is { } l && k.Contains(l)).ToList();
@@ -1055,10 +1083,12 @@ public static class AppOps
         List<LibraryItem> left = emptied ? [] : batch.Items.Except(back).ToList();
         // back into the playlist and each screen's own bar where they were (live — a running rotation picks them up again)
         var backPaths = back.Select(i => i.VideoPath).ToHashSet(StringComparer.Ordinal);
+        foreach (var p in backPaths) _trashed.TryRemove(p, out _);
+        var bars = new List<string>(); // the ones that changed
         try
         {
-            PutBack("all", batch.FromPlaylist, backPaths);
-            foreach (var (id, gone) in batch.FromScreens ?? []) PutBack(id, gone, backPaths);
+            if (PutBack("all", batch.FromPlaylist, backPaths)) bars.Add("all");
+            foreach (var (id, gone) in batch.FromScreens ?? []) if (PutBack(id, gone, backPaths)) bars.Add(id);
         }
         // after the bars, or another page's Undo could put the rest into them first, out of order; before the pages are told below:
         // they read the Undo count then
@@ -1068,6 +1098,7 @@ public static class AppOps
         // the cards come back in every open page (the one that undid too: its own read comes back equal).
         // Guard: probe-settings bg:removedOutside
         EventBus.Broadcast("library-synced", new { count = 0 });
+        foreach (var target in bars) SayBar(target, client); // after the library: a tile's picture is asked for first
         // undoing a "Delete from Source" un-queues the unsubscribe (a no-op for a plain delete), like the old app — and one
         // Steam already carried out is undone too: subscribed again (else the item comes back while Steam deletes its folder)
         // An item still in the trash: an unsubscribe Steam hadn't done yet stays taken back, since the user asked for the item

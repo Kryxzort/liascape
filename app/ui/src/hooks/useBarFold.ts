@@ -12,7 +12,7 @@ import { FADE_MS } from "../components/motion";
 // --playlist-bar-h) writes the folded height at a collapse's click (the grid grows behind the sinking bar) and the
 // unfolded one when an expand has landed (the grid's bottom is trimmed under the risen bar): the grid never has a gap
 // above the bar, and its column fit ignores the bar (hooks/useGridFit.ts), so neither write moves a card.
-// A collapse starts in the click's layout effect from the body height measured while it showed: nothing is measured in the
+// A collapse starts in the click's layout effect from the body height measured while it showed, the spring's tokens read with it: nothing is measured in the
 // click. An expand from rest shows the body out of flow and starts in its ResizeObserver's first callback (after that
 // frame's layout, before its paint), from the height that layout gave it. Motion off: nothing travels — collapsing, the
 // body fades out in place (`data-fade` keeps it in flow, so the bar holds its height) and then the bar folds at once;
@@ -73,6 +73,7 @@ function folder() {
     sized(px: number) {
       if (px <= 0) return;
       h = px;
+      spring(); // read here, after the layout: in the click it would force one (the bar's head is a size container)
       if (waiting) { waiting = false; play(false); }
     },
     update(collapsed: boolean, motion: boolean, live: boolean) {

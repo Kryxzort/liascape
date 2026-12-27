@@ -41,7 +41,8 @@ export type LiascapeEvent =
   | { type: "scene-loudness-progress"; payload: { done: number; total: number; currentId: string; finished?: boolean; cancelled?: boolean } }
   // the library's background operations running now, the whole list on each change (the top bar's progress line)
   | { type: "library-ops"; payload: { ops: LibraryOp[] } }
-  | { type: "playlist-changed"; payload: { client: string | null } }
+  // `screen`: whose bar it was, "all" (or absent) or a screen's id
+  | { type: "playlist-changed"; payload: { client: string | null; screen?: string } }
   | { type: "steam-qr"; payload: { png: string } }
   // the signed-in account's Workshop favourites changed in the backend's cache (a page of the first load, a star here or on
   // Steam, the id diff, the count check): the app-wide version it's at now and the first load's progress, never the ids

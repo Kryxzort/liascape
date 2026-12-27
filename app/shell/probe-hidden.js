@@ -33,6 +33,11 @@
 //   unsub:readFails  the same two unsubscribed for good while every later GET /library fails: the status bar says
 //                    "Unsubscribing from …. Undo brings it back.", never "Couldn't unsubscribe", with Undo, and the error
 //                    modal says the library couldn't be read
+//   unsub:bar        the same two unsubscribed while the backend takes s1 off the playlist: the page's bar follows, and its next
+//                    save doesn't bring s1 back
+//   bar:elsewhere    a delete and its Undo asked outside the page (another window, a script): the open page's bar loses the tile
+//                    and gets it back in its place; with k3 taken off the bar just before the delete, the page's save keeps that
+//                    edit and never brings the deleted item back as an empty tile
 //   undo:heldReads   every answer to the page's GET /library and /library/undo-depth held back: a delete of two cards at once
 //                    and of one each bring up the top bar's Undo, and Undo takes it away again; then the held answers
 //                    arrive, the oldest last (Undo to offer, the cards gone): no Undo comes back and no card leaves. While they are
@@ -899,6 +904,58 @@ app.whenReady().then(async () => {
         return v;
       } finally {
         await js(`window.__reqFail = null; window.__reqLate = false; window.__reqGo?.(); true`).catch(() => {});
+        await undoAll();
+        await http("POST", "/playlist/state", was ?? { videoPaths: [] });
+      }
+    });
+
+    // the request made to take s1 off the stack's own bar, as the real route does, saved as this page's own (no event tells it)
+    await cell("unsub:bar", async () => {
+      const was = (await http("GET", "/playlist/state")).json, lib = (await http("GET", "/library")).json;
+      const pathOf = (t) => lib.find((x) => x.title === t)?.videoPath, set = (l) => http("POST", "/playlist/state", { ...(was ?? {}), videoPaths: l.map(pathOf) });
+      const saved = async () => ((await http("GET", "/playlist/state")).json?.videoPaths ?? []).map((p) => lib.find((x) => x.videoPath === p)?.title ?? p);
+      try {
+        await set(["k1", "s1", "k2"]);
+        return await browseUnsubs(String.raw`{ const f = window.fetch.bind(window); window.fetch = async (u, o = {}) => { const s = String(u?.url ?? u);
+            if (o.method === "POST" && /\/workshop\/(unsubscribe|delete-from-source)(\?|$)/.test(s)) await f(s.replace(/\/workshop\/[a-z-]+/, "/playlist/state"), { method: "POST", headers: o.headers, body: ${J(J({ videoPaths: ["k1", "k2"].map(pathOf) }))} });
+            return f(u, o); }; }`,
+          async (t, v) => {
+            await waitFor(async () => J(await saved()) === J(["k1", "k2"]), 3000);
+            await tab("Library");
+            if (!(await waitFor(async () => J(await barShown()) === J(["k1", "k2"]), 3000))) v.push(`${t}: the bar shows ${J(await barShown())} (want k1, k2: s1 is off the playlist)`);
+            if (!(await barShown()).includes("k2")) { v.push(`${t}: no k2 on the bar to take off: its next save is unproved`); await set(["k1", "s1", "k2"]); return; }
+            await offBar("k2");
+            await sleep(700);
+            if (J(await saved()) !== J(["k1"])) v.push(`${t}: the bar's next save has ${J(await saved())} (want k1)`);
+            await set(["k1", "s1", "k2"]);
+          });
+      } finally { await http("POST", "/playlist/state", was ?? { videoPaths: [] }); }
+    });
+
+    await cell("bar:elsewhere", async () => {
+      const BAR = ["k1", "s1", "k2", "k3"], v = [], was = (await http("GET", "/playlist/state")).json, lib = (await http("GET", "/library")).json;
+      const of = (t) => lib.find((x) => x.title === t);
+      const saved = async () => ((await http("GET", "/playlist/state")).json?.videoPaths ?? []).map((p) => lib.find((x) => x.videoPath === p)?.title ?? p);
+      const both = async (want, what) => {
+        const ok = async () => J(await barShown()) === J(want) && J(await saved()) === J(want);
+        await waitFor(ok, 4000); await sleep(600); // (a late save would undo it)
+        const a = await barShown(), b = await saved();
+        console.log(`        ${what}: shown ${J(a)}, saved ${J(b)}`);
+        if (J(a) !== J(want) || J(b) !== J(want)) v.push(`${what}: the bar shows ${J(a)}, saved ${J(b)}, want ${J(want)}`);
+      };
+      const trash = async (t) => { const r = await http("POST", "/library/trash", { items: [of(t)] }); if (r.status !== 200 || r.json?.failed?.length) v.push(`the delete of ${t} failed: ${J(r)}`); };
+      const undo = async () => { const r = await http("POST", "/library/undo"); if (!r.json?.ok) v.push(`the Undo failed: ${J(r)}`); };
+      try {
+        await http("POST", "/playlist/state", { ...(was ?? {}), videoPaths: BAR.map((t) => of(t).videoPath) });
+        await load(); await tab("Library");
+        if (!(await waitFor(async () => J(await barShown()) === J(BAR), 4000))) return [`the bar shows ${J(await barShown())}, want ${J(BAR)} — proved nothing`];
+        await trash("k2"); await both(["k1", "s1", "k3"], "k2 deleted elsewhere");
+        await undo(); await both(BAR, "its Undo elsewhere");
+        await offBar("k3"); await trash("k1"); // the page's save is still waiting, k1 in its list
+        await both(["s1", "k2"], "k3 off the bar, then k1 deleted elsewhere");
+        await undo(); await both(["k1", "s1", "k2"], "that one's Undo");
+        return v;
+      } finally {
         await undoAll();
         await http("POST", "/playlist/state", was ?? { videoPaths: [] });
       }

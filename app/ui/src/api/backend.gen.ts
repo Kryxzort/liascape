@@ -544,11 +544,13 @@ export interface ServerHostPlayFromReq {
   startIndex?: number;
   settings?: PlaylistSettings | null;
   screen?: string | null;
+  listOf?: string | null;
 }
 export interface ServerHostPlayReq {
   paths?: string[];
   settings?: PlaylistSettings | null;
   screen?: string | null;
+  listOf?: string | null;
 }
 export interface ServerHostPlaylistDeletedAnswer {
   name?: string;

@@ -89,7 +89,7 @@ for f in $FILES; do
     # the Library's status line in the playlist bar's head (a status message, the background work, the hint), and the notices
     # beside their controls on the other tabs
     app/ui/src/components/BarStatus.tsx|app/ui/src/components/Notice.tsx)
-      echo "  $f → nothing in the matrix (--probe probe-libops.js libops:status / libops:combined / libops:single, notice:, bar:status:room; --probe probe-layout.js look:vramHold)" >&2; runs probe-libops.js 'libops:status|libops:combined|libops:single|notice:|bar:status:room'; runs probe-layout.js 'look:vramHold' ;;
+      echo "  $f → nothing in the matrix (--probe probe-libops.js libops:status / libops:combined / libops:single, notice:, bar:status:room; --probe probe-layout.js look:vramHold)" >&2; runs probe-libops.js 'libops:status|libops:combined|libops:single|notice:|bar:status:room'; runs probe-layout.js 'look:vramHold'; runs probe-screens.js 'screens:status:|screens:bar:single' ;;
     # what couldn't be done with an item or a Browse list, on its card, in its sidebar and in the grid
     app/ui/src/components/FailedNote.tsx|app/ui/src/components/GridMsg.tsx)
       echo "  $f → nothing in the matrix (--probe probe-libops.js notice:browseFail / failOff / browseGrid / browseMore)" >&2; runs probe-libops.js 'notice:(browseFail|failOff|browseGrid|browseMore)' ;;
@@ -98,7 +98,12 @@ for f in $FILES; do
       echo "  $f → nothing in the matrix (--probe probe-sidebar.js lib:preset:needsBase; --probe probe-libops.js notice:browseFail)" >&2; runs probe-sidebar.js 'lib:preset:needsBase'; runs probe-libops.js 'notice:browseFail' ;;
     # the top bar's screen carousel and the store's screen selection
     app/ui/src/components/ScreenCarousel.tsx)
-      echo "  $f → nothing in the matrix (--probe probe-screens.js)" >&2; runs probe-screens.js ;;
+      echo "  $f → nothing in the matrix (--probe probe-screens.js screens:car:, screens:apply:, screens:ring:)" >&2; runs probe-screens.js 'screens:(car|apply|ring):' ;;
+    # whose playlist the bar shows: its chip, and the rules of every read and save of it (npm run lint checks them too)
+    app/ui/src/components/BarTarget.tsx)
+      echo "  $f → nothing in the matrix (--probe probe-screens.js screens:bar:)" >&2; runs probe-screens.js 'screens:bar:' ;;
+    app/ui/src/store/playlistBar.ts)
+      add "$PL|restart:|trash:" "$f (+ app/ui/lint/playlist-bar.mjs; --probe probe-screens.js screens:bar:; probe-plbar.js bar:play, bar:heldRead, bar:waitingEdit, bar:oldRead, bar:lateSave; probe-hidden.js undo:readFails, unsub:bar, bar:)"; runs probe-screens.js 'screens:bar:'; runs probe-plbar.js 'bar:(play|heldRead|waitingEdit|oldRead|lateSave)'; runs probe-hidden.js 'undo:readFails|unsub:bar|bar:' ;;
     # the top bar's search field and the widths its controls fold at: the matrix's Browse cells type into the search
     app/ui/src/components/TopbarSearch.tsx|app/ui/src/hooks/useTopbarCompact.ts)
       add "browse:" "$f (+ LIASCAPE_MATRIX_SCREEN=2560x1440 … --probe probe-filters.js search: split:; --probe probe-layout.js resize:)"; runs probe-filters.js 'search:open|search:keep|search:escape|search:off|search:look|search:fold:800|search:fold:1100'; runs probe-layout.js 'resize:library:800x600|resize:library:1400x900' ;;
@@ -135,7 +140,7 @@ for f in $FILES; do
     # the "Only mute for media players" cells and the fake MPRIS player they use
     app/shell/matrix-mpris-cells.js|app/shell/fake-mpris.js) add "autoMute:mpris:" "$f" ;;
     # the probes' client of the player's socket: probe-screens.js's, and the matrix driver's own (every cell reads through it)
-    app/shell/player-ctl.js) add "stopButton\$" "$f (+ --probe probe-screens.js)"; runs probe-screens.js ;;
+    app/shell/player-ctl.js) add "stopButton\$" "$f (+ --probe probe-screens.js screens:car:, screens:ring:, screens:status:)"; runs probe-screens.js 'screens:(car|ring|status):' ;;
     # the shuffle + advance-on-end cell and the short clips it plays
     app/shell/matrix-order-cells.js) add "shuffle:advanceOnEnd" "$f" ;;
     # Settings → Reset all settings on a playing video
@@ -193,7 +198,7 @@ for f in $FILES; do
     app/ui/src/components/ItemSide.tsx|app/ui/src/components/itemRemoval.ts|app/ui/src/components/SidePanel.tsx|app/ui/src/components/sideMotion.ts|app/ui/src/hooks/useSideMotion.ts|app/ui/src/components/SideTitle.tsx|app/ui/src/components/sidePreview.ts|app/ui/src/components/YouTubeEmbed.tsx|app/ui/src/hooks/useLinger.ts|app/ui/src/hooks/gridKeys.ts|app/ui/src/components/motion.ts|app/ui/src/components/flipGlide.ts)
       add "$MODAL|sceneProp|appear|$KEYS" "$f (+ scripts/test-ui-matrix.sh --probe probe-sidebar.js — the sidebar probe, its lib:clearCrash / lib:preset:needsBase / preview:open / look:previewOpen / look:iconCentre / side:title*; probe-steam.js side:, steam:sub:, lib:ws:; probe-hidden.js — the same item on both tabs, Hide; probe-layout.js perf:sidebar; probe-filters.js motion:match)"; runs probe-sidebar.js 'preview:open|look:previewOpen|side:open:|side:close|side:titleSelect|lib:preset:needsBase'; runs probe-steam.js 'side:aboutTall|side:browseTitle|side:getHint|text:dlLine'; runs probe-hidden.js 'text:hideTile|text:selNote'; runs probe-layout.js perf:sidebar; runs probe-filters.js motion:match ;;
     app/ui/src/components/PlaylistBar.tsx|app/ui/src/hooks/useSmoothScroll.ts|app/ui/src/hooks/useDockLift.ts|app/ui/src/hooks/useBarFold.ts)
-      add "$PL|plStart|plTr|travel:|hoverPreview|global:sceneTiming|playlist:sceneTiming" "$f (+ --probe probe-plbar.js — wheel + gap hover; probe-presence.js bar:remove; probe-layout.js dock:, scroll:, look:plFold, perf:tabs, perf:plFold, perf:dockRepaint, perf:glideHold)"; runs probe-plbar.js 'bar:wheel|bar:gap'; runs probe-presence.js bar:remove; runs probe-layout.js 'scroll:bound|dock:hover|look:plFold|perf:plFold|perf:dockRepaint' ;;
+      add "$PL|plStart|plTr|travel:|hoverPreview|global:sceneTiming|playlist:sceneTiming" "$f (+ --probe probe-plbar.js — wheel + gap hover; probe-presence.js bar:remove; probe-layout.js dock:, scroll:, look:plFold, perf:tabs, perf:plFold, perf:dockRepaint, perf:glideHold)"; runs probe-plbar.js 'bar:wheel|bar:gap'; runs probe-presence.js bar:remove; runs probe-layout.js 'scroll:bound|dock:hover|look:plFold|perf:plFold|perf:dockRepaint'; runs probe-screens.js 'screens:bar:(follows|own|edit|single|unplugged|look)' ;;
     # the segmented control: the playlist modal's order / start switches, the sidebar's preview strip (the level picker is in App.tsx)
     app/ui/src/components/Segmented.tsx)
       add "$PL|plStart|$MODAL|sceneProp|appear" "$f (+ --probe probe-layout.js seg:, probe-sidebar.js look:strip, probe-expert.js)"; runs probe-layout.js seg:; runs probe-sidebar.js look:strip; runs probe-expert.js 'Standard|each level|a changed setting' ;;

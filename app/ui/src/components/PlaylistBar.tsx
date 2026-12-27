@@ -12,8 +12,9 @@ import {
 import { FolderFlap } from "./icons";
 import { LocateButton } from "./LocateButton";
 import { BarStatus } from "./BarStatus";
+import { BarTarget } from "./BarTarget";
 import { magnetRef } from "./magnet";
-import { useStore } from "../store";
+import { barPlaying, effectiveTarget, useStore } from "../store";
 import { type LibraryItem } from "../api/client";
 import { SavePlaylistModal } from "./SavePlaylistModal";
 import { LoadPlaylistModal } from "./LoadPlaylistModal";
@@ -137,7 +138,8 @@ function PlItemOverlay({ item }: { item?: LibraryItem }) {
 // two changes per Play re-render this button, not the bar and its items. Guard: probe-plbar bar:playPress, bar:playResume
 const PlayButton = memo(function PlayButton({ disabled }: { disabled: boolean }) {
   const play = useStore((s) => s.playPlaylist);
-  const starting = useStore((s) => s.playStarting);
+  // only where it was pressed: another screen's bar has a Play of its own
+  const starting = useStore((s) => s.playStarting && (s.playStartingOn === s.selected || s.playStartingOn === effectiveTarget(s.screens, s.selected)));
   return (
     <button className={`play-btn ico${starting ? " starting" : ""}`} ref={magnetRef} onClick={() => play()} disabled={disabled}
       aria-busy={starting || undefined}>
@@ -166,7 +168,8 @@ const keyOfPath = (p: string) => p;
 export function PlaylistBar() {
   const playlist = useStore((s) => s.playlist);
   const items = useStore((s) => s.libraryItems);
-  const playingPath = useStore((s) => s.playingPath);
+  const barOf = useStore((s) => s.barOf);
+  const playingPath = useStore(barPlaying);
   const reorder = useStore((s) => s.reorderPlaylist);
   const pickLib = useStore((s) => s.pickLib);
   const ps = useStore((s) => s.playlistSettings);
@@ -184,6 +187,10 @@ export function PlaylistBar() {
   const [showSave, setShowSave] = useState(false);
   const [showLoad, setShowLoad] = useState(false);
   const [dragId, setDragId] = useState<string | null>(null); // the item currently picked up (→ DragOverlay)
+  // another screen's bar took this one's place (its screen unplugged, a Play from another window): what was open on the old
+  // one closes, or a value still being typed or an item still held would land in the new one
+  const [openOn, setOpenOn] = useState(barOf);
+  if (openOn !== barOf) { setOpenOn(barOf); setShowSettings(false); setShowSave(false); setShowLoad(false); setDragId(null); }
   const byPath = useMemo(() => Object.fromEntries(items.map((i) => [i.videoPath, i])), [items]);
   const sensors = useSensors(useSensor(PointerSensor, SENSOR_OPTS));
   const rowRef = useRef<HTMLDivElement>(null);
@@ -209,8 +216,8 @@ export function PlaylistBar() {
     const top = row.getBoundingClientRect().top + (parseFloat(getComputedStyle(row).paddingTop) || 0);
     if (!first || !last || e.clientX < first.left || e.clientX > last.right || e.clientY < top) hv.set(null);
   };
-  // …and the playlist bar's playing item (horizontal; once per session)
-  useTravelToPlaying(rowRef, "playlistBar", "x", ".pl-item.playing", playingPath, !!playingPath && playlist.includes(playingPath));
+  // …and the playlist bar's playing item (horizontal; once per session for each screen's bar)
+  useTravelToPlaying(rowRef, `playlistBar:${barOf}`, "x", ".pl-item.playing", playingPath, !!playingPath && playlist.includes(playingPath));
   // expose the playlist bar's live height as --playlist-bar-h so the library scroll can pad its bottom enough to
   // reveal the last row above the bar — whether it's collapsed or expanded.
   // PERF: from the observer's own size (its first callback lands after the frame's layout, before its paint), written only
@@ -234,12 +241,12 @@ export function PlaylistBar() {
 
   const onDragStart = (e: DragStartEvent) => setDragId(String(e.active.id));
   const onDragEnd = (e: DragEndEvent) => {
-    setDragId(null);
+    const held = dragId; setDragId(null);
     // FIX: after a pointer drop dnd-kit leaves focus on the (now-reordered) item → a stray :focus-visible
     // outline lands on the wrong card until the mouse moves. Blur it so the outline clears immediately.
     (document.activeElement as HTMLElement | null)?.blur?.();
     const { active, over } = e;
-    if (over && active.id !== over.id) {
+    if (held && over && active.id !== over.id) {
       const from = playlist.indexOf(String(active.id)), to = playlist.indexOf(String(over.id));
       if (from >= 0 && to >= 0) reorder(from, to);
     }
@@ -253,6 +260,7 @@ export function PlaylistBar() {
         <button className={`mini pl-fold${collapsed ? " folded" : ""}`} aria-label={collapsed ? "Expand" : "Collapse"} aria-expanded={!collapsed}
           onClick={() => { hv.set(null); setSetting("isPlaylistBarCollapsed", !collapsed); }}><ChevronDown size={16} className="pl-chev" /></button>
         <span className="playlist-bar-label">PLAYLIST</span>
+        <BarTarget />
         <EaseNumber className="playlist-bar-count" value={playlist.length} />
         <button className="mini ico" title="Playlist settings" onClick={() => setShowSettings(true)}><SlidersHorizontal size={15} /></button>
         <button className="mini ico" title="Save playlist" onClick={() => setShowSave(true)}><Save size={15} /></button>

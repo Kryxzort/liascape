@@ -26,12 +26,15 @@ and § Settings & state.
 ## The store mirrors backend-owned state
 - Every settings save posts the WHOLE `settings`; merge backend-made changes (WS `settings-changed` → `mergeSettings`) and post `get().settings` at fire time, not a snapshot.
 - `library-item-changed` carries only changed fields: spread them into the item (`itemChangedByBackend`), never default the missing ones.
-- Every POST carries the page's `X-Liascape-Client` id (`CLIENT_ID`) so the page skips the echo of its own save (`playlist-changed`).
-- Trash/undo: drop the items from the playlist bar first, then re-read it (`syncPlaylist()`); a trash whose request fails puts
-  them back at once, but for the ones the library no longer has (done, only its answer lost). Guard: probe-hidden `bar:failed`.
+- Every POST carries the page's `X-Liascape-Client` id (`CLIENT_ID`) so the page skips the echo of its own save (`playlist-changed`). A trash and an Undo send one for each bar they changed (`AppOps.SayBar`), so the bars of the other pages follow. Guards: `scripts/test-item-actions.sh` § bars told, probe-hidden `bar:elsewhere`.
+- The playlist bar is the carousel selection's (`barTarget()`: a screen's own, All's for All and for a screen following it). Every read, save, load, name and delete of it goes through `app/ui/src/store/playlistBar.ts` (`bars`), never a direct `/playlist/state`; a change of the store's list, settings or name ends with `bars.edited()`. Guard: `app/ui/lint/playlist-bar.mjs` (in `npm run lint`), probe-screens `screens:bar:*`, probe-plbar `bar:heldRead`, `bar:waitingEdit`, `bar:oldRead`, `bar:lateSave`.
+  - An edit belongs to the bar shown when it was made (`barOf`); the old bar stays under its own name until the picked one's list is here.
+  - Each bar's saves go out in order, and it is read once they are in. An answer older than an edit never replaces it: the bar is read again once that edit is saved.
+  - An answer asked before a rename, a delete, an Undo or another client's change is dropped once that one's own read is asked (`bars.sync()`): no edit here tells it is old.
+  - What the backend does to several bars (a saved playlist's rename or delete, an Undo) waits for every bar's saves: `bars.saved()`.
+- Trash/undo: a delete takes its items off the playlist bar before it asks (`bars.trashStart`) and ends with `bars.trashEnd`: the bar is read again, and an item that stayed is back on every bar it was taken off. A request that fails puts them back at once, then ends with the ones the library still has (done, only its answer lost): `bars.trashFailed`. That library read may be older than an Undo or another delete of the item: it never takes an item off a bar. Guard: probe-hidden `bar:failed`.
 - A removal or Undo whose request fails says so, never silently: the modal and each item's own Retry (`removalFailed`), an
   unsubscribe by its page the status line and that Retry, an Undo the status line. The reason is `whyFailed`'s. Guard: probe-hidden `bar:failed`.
-- Read the playlist bar only through `readBar()`: it sends the waiting save and asks once the bar's saves are in, and says whether an edit made since is newer than the answer (`edited`) and whether a read asked later was shown already (`newest`). Guards: probe-plbar `bar:heldRead`, `bar:waitingEdit`, `bar:oldRead`, `bar:lateSave`.
 - The Undo button's count comes from the answer that changed it: every backend answer that adds or takes an Undo step (a
   delete, a Delete from source, the Browse sidebar's Unsubscribe, a Hide, an Undo) carries `undo` `{depth, version}`
   (`AppOps.UndoDepth`), applied at once through `undoOf`, which drops an older `version`; never wait on a library read for
@@ -42,9 +45,9 @@ and § Settings & state.
   subscribed. What went wrong goes in the modal (`setError`, which joins one already up), whole until it's read; the status
   line, which cuts a long sentence off and drops it after 5 s, says only what was done. Guard: probe-hidden `undo:cards`,
   `undo:readFails`, `undo:fails`, `undo:taken`, `unsub:failed`, `unsub:readFails`.
-- ONE `resync()` (`readBackend`) reads everything the store mirrors, at start (retried while the backend is down) and on every WS reopen. Apply each piece only when ITS read succeeded — never `[]` for a failed read — and keep a local edit whose debounced save is pending (`playlistBarSavePending`, `settingsSavePending`). Guards: matrix `restart:backend`, `restart:midLibrary`, `restart:initDown`.
+- ONE `resync()` (`readBackend`) reads everything the store mirrors, at start (retried while the backend is down) and on every WS reopen. Apply each piece only when ITS read succeeded — never `[]` for a failed read — and keep a local edit whose debounced save is pending (`settingsSavePending`; the bar: `app/ui/src/store/playlistBar.ts`). Guards: matrix `restart:backend`, `restart:midLibrary`, `restart:initDown`.
 - The UI never guesses which item plays: the mark comes from `wallpaper-changed` (and `/current` for a Play that switches nothing; drop it if an event landed meanwhile). Guard: matrix `playlistMark:shufflePlay`.
-- Play / play-from go through the store's `startPlay`: `playStarting` shows on the bar's Play before the request is sent and ends on the next `wallpaper-changed`, a refusal in the reply, or a resync. Guards: probe-plbar `bar:playPress`, `bar:playResume`.
+- Play / play-from go through the store's `startPlay`: `playStarting` shows on the bar's Play before the request is sent and ends on the next `wallpaper-changed` of the screen it was pressed for, a refusal in the reply, or a resync. Guards: probe-plbar `bar:playPress`, `bar:playResume`.
 - Ask `/current` only through `askCurrent()`: an answer applies while it is the newest asked and no `wallpaper-changed` landed since. The page asks once more when its first socket opens (`rereadPlaying`): the store's first reads race it. Guards: matrix `load:afterApply:*`.
 - A Browse list reply belongs to its generation (`browseGen`): drop replies from an older `reload()`.
 - Steam's cooldown: the store's end (`steamCoolUntil`) comes only from the backend's `cooldownMs` (`/steam/status` reads,

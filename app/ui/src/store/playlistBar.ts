@@ -1,0 +1,186 @@
+import { afterFailedTrash } from "./trashKeep.ts";
+import type { PlaylistSettings } from "../api/client.ts";
+
+// Whose playlist the bar shows, and every read and save of it. "all" or a screen's id: each screen with its own wallpaper has a
+// bar of its own, a screen following All shows All's (the store's barTarget). The store holds one bar at a time (`barOf` + its
+// list, settings and name), so the rules that keep an edit in the bar it was made in live here, apart from the store and
+// checked without a page (`npm run lint`: lint/playlist-bar.mjs; in the app: probe-screens screens:bar:*, probe-plbar
+// bar:heldRead, bar:waitingEdit, bar:oldRead, bar:lateSave):
+// - the shown bar changes only in `take`, `store`, `name` and a trash; a switch sends a waiting save first, so a save always
+//   carries the list of the bar it names;
+// - until the picked screen's list is here the old bar stays, under its own name: an edit made meanwhile is that bar's;
+// - an answer applies only while its bar is still the one wanted and nothing newer was taken; asking waits for that bar's
+//   saves, so an answer never predates an edit already sent;
+// - what was edited since it was asked is newer than the answer and stays, the rest of the answer applies, and the bar is read
+//   again once that edit is saved;
+// - one bar's saves go out one after the other.
+interface Bar { videoPaths: string[]; settings: PlaylistSettings | null; name: string | null }
+type Shown = Bar & { of: string };
+interface BarHost {
+  target(): string; // the bar the carousel's selection shows
+  shown(): Shown;
+  show(b: Shown): void;
+  read(of: string): Promise<Bar | null>; // null: never saved
+  save(of: string, bar: Partial<Bar>): Promise<unknown>; // what it leaves out stays as saved
+}
+type Answer = { of: string; n: number; edits: number; itemEdits: number; bar: Bar | null };
+// a delete under way (`n`: the how-manieth): what goes, and each bar shown meanwhile that held some of it, as it was
+type Trash = { n: number; gone: ReadonlySet<string>; bars: Map<string, { before: string[]; name: string; loads: number }> };
+// one bar's: the changes made to it on this page, those of its items, the times another playlist replaced it, its saves on their way
+interface Track { edits: number; itemEdits: number; loads: number; saving: Promise<void> | null }
+
+export function playlistBars(host: BarHost, saveMs = 200) {
+  const tracks = new Map<string, Track>();
+  const track = (of: string) => {
+    let t = tracks.get(of);
+    if (!t) tracks.set(of, (t = { edits: 0, itemEdits: 0, loads: 0, saving: null }));
+    return t;
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined; // the shown bar has an edit whose save hasn't gone out
+  let asked = 0, taken = 0;
+  let loading: { of: string; done: Promise<void> } | null = null;
+  const trashes = new Set<Trash>();
+  let deletes = 0;
+  const went = new Map<string, number>(); // the newest delete each item went with
+
+  function changed(of: string, items: boolean) { const t = track(of); t.edits++; if (items) t.itemEdits++; }
+  function send(of: string, bar: Partial<Bar>) {
+    const t = track(of), save = () => host.save(of, bar);
+    const p: Promise<void> = (t.saving?.then(save) ?? save()).then(() => {}, () => {}).then(() => { if (t.saving === p) t.saving = null; });
+    t.saving = p;
+  }
+  function flush() {
+    if (timer === undefined) return;
+    clearTimeout(timer); timer = undefined;
+    const { of, videoPaths, settings, name } = host.shown();
+    send(of, { videoPaths, settings, name });
+  }
+  // the shown bar was changed in the store: saved once the edits pause. `items` false: only its settings or name
+  function edited(items = true) { changed(host.shown().of, items); clearTimeout(timer); timer = setTimeout(flush, saveMs); }
+  async function settled(of: string) { for (let s = track(of).saving; s; s = track(of).saving) await s; }
+  const allSettled = () => Promise.all([...tracks.keys()].map(settled));
+  // every edit so far, of every bar, is with the backend
+  async function saved() { flush(); await allSettled(); }
+
+  // an edit still waiting is sent first. The edits known here are counted before the wait for the saves: one made during it may
+  // go out after the read, so it counts as newer than the answer
+  async function ask(of: string): Promise<Answer> {
+    flush();
+    const { edits, itemEdits } = track(of), n = ++asked;
+    await settled(of);
+    return { of, n, edits, itemEdits, bar: await host.read(of) };
+  }
+  function without(t: Trash, of: string, paths: string[], name: string | null) {
+    if (!paths.some((p) => t.gone.has(p))) return paths;
+    if (!t.bars.has(of)) t.bars.set(of, { before: paths, name: name || "", loads: track(of).loads });
+    return paths.filter((p) => !t.gone.has(p));
+  }
+  // false: some of it is older than an edit made since, so the bar has to be read again
+  function take(a: Answer): boolean {
+    if (a.n <= taken || a.of !== host.target()) return true;
+    const was = host.shown(), here = a.of === was.of, t = track(a.of), fresh = a.edits === t.edits;
+    if (!fresh && (!here || a.itemEdits !== t.itemEdits)) return false;
+    if (!here) flush(); // (here and edited since: the save still waiting carries what is shown now)
+    const name = a.bar?.name ?? null;
+    if (fresh && here && (name || "") !== (was.name || "")) t.loads++; // another playlist loaded elsewhere
+    let videoPaths = a.bar?.videoPaths ?? [];
+    for (const x of trashes) videoPaths = without(x, a.of, videoPaths, name);
+    taken = a.n;
+    if (!fresh) { host.show({ ...was, videoPaths }); return false; }
+    host.show({ of: a.of, videoPaths, settings: a.bar?.settings ?? null, name });
+    return true;
+  }
+  // read until no edit made meanwhile is newer than the answer; one that fails leaves the shown bar (the next read brings it)
+  async function read(of: string) {
+    try { while (!take(await ask(of))); } catch { /* as above */ }
+  }
+  // over once the bar is here, brought by this read or by one that replaced it
+  function load(of: string) {
+    const mine: { of: string; done: Promise<void> } = { of, done: read(of).then(() => (loading && loading !== mine ? loading.done : undefined)).finally(() => { if (loading === mine) loading = null; }) };
+    loading = mine;
+    return mine.done;
+  }
+  // an answer asked for by a pass that applies it with its other reads
+  function bring(a: Answer) { if (!take(a)) void load(a.of); }
+  // the selection or what a screen follows may have changed: the bar goes to the one they want now
+  async function follow() {
+    const of = host.target();
+    // a read on its way for a bar no longer wanted isn't waited for should it be wanted again: that bar may change meanwhile
+    if (of === host.shown().of) loading = null;
+    else await (loading?.of === of ? loading.done : load(of));
+  }
+  // the backend changed the bar (another client, a rename, a delete, an Undo): what was asked before is out of date, though no
+  // edit here says so
+  function sync() { taken = asked; return load(host.target()); }
+
+  // `of`'s bar gets this content, shown or not
+  function put(of: string, bar: Bar) {
+    track(of).loads++;
+    if (host.shown().of === of) { host.show({ ...bar, of }); edited(); return; }
+    changed(of, true); send(of, bar);
+    if (host.target() === of) void sync();
+  }
+  // the shown bar as it is now, for a `name` that comes later
+  function here() { const { of } = host.shown(); return { of, loads: track(of).loads }; }
+  // that bar was saved as `name`, unless another playlist was loaded into it since; nothing else of it changes
+  function name(at: { of: string; loads: number }, to: string) {
+    if (track(at.of).loads !== at.loads) return;
+    const s = host.shown();
+    if (s.of === at.of) { host.show({ ...s, name: to }); edited(false); return; }
+    changed(at.of, false); send(at.of, { name: to });
+    if (host.target() === at.of) void sync();
+  }
+  // `of`'s bar as it is now, shown or not; throws when it can't be read
+  async function barFor(of: string): Promise<Bar> {
+    const s = host.shown();
+    return s.of === of ? s : (await ask(of)).bar ?? { videoPaths: [], settings: null, name: null };
+  }
+
+  // A delete takes its items off the bar before the backend answers, and off any bar shown until then. An edit made just before
+  // it is saved first, whole: the backend's Undo puts the items back where its bar had them.
+  async function trashStart(gone: ReadonlySet<string>): Promise<Trash> {
+    flush();
+    const t: Trash = { n: ++deletes, gone, bars: new Map() }, s = host.shown();
+    trashes.add(t);
+    host.show({ ...s, videoPaths: without(t, s.of, s.videoPaths, s.name) });
+    await allSettled();
+    return t;
+  }
+  // …its request failed: its items are back on the shown bar at once, around what was edited since, until `trashEnd` knows which
+  // did go
+  function trashBack(t: Trash) {
+    trashes.delete(t);
+    const s = host.shown(), b = t.bars.get(s.of), r = b && afterFailedTrash(b.before, s.videoPaths, t.gone, track(s.of).loads === b.loads);
+    if (r?.save) { host.show({ ...s, videoPaths: r.bar }); edited(); }
+  }
+  // …and once `library` says what it holds, `trashEnd` with those. That read may be as old as the request's failure: an Undo or
+  // another delete of the same item since is newer, so it says what may go back (`went`), never what to take off
+  async function trashFailed(t: Trash, library: () => Promise<ReadonlySet<string>>) {
+    trashBack(t);
+    if (!t.gone.size) return;
+    const left = await library().catch(() => null);
+    await trashEnd(t, new Set([...t.gone].filter((p) => !left || left.has(p))));
+  }
+  // …and it is done: the backend's bar, with the items that stayed in the library back in every bar they were taken off
+  async function trashEnd(t: Trash, failed: ReadonlySet<string>) {
+    trashes.delete(t);
+    for (const p of t.gone) if (!failed.has(p)) went.set(p, Math.max(t.n, went.get(p) ?? 0));
+    await sync();
+    if (!failed.size) return;
+    for (const [of, b] of t.bars) {
+      let now: Bar | null = host.shown().of === of ? host.shown() : (await ask(of).catch(() => null))?.bar ?? null;
+      const shown = host.shown().of === of;
+      if (shown) now = host.shown(); // picked while it was read
+      if (!now) continue;
+      // one deleted again since is that delete's: `failed` may be older than it
+      const stayed = new Set([...failed].filter((p) => (went.get(p) ?? 0) < t.n));
+      const r = afterFailedTrash(b.before, now.videoPaths, stayed, track(of).loads === b.loads && (shown || (now.name || "") === b.name));
+      if (!r.save) continue;
+      if (shown) { host.show({ ...host.shown(), videoPaths: r.bar }); edited(); continue; }
+      changed(of, true); send(of, { videoPaths: r.bar });
+      if (host.target() === of) void sync();
+    }
+  }
+
+  return { edited, saved, ask, bring, follow, sync, put, here, name, barFor, trashStart, trashFailed, trashEnd };
+}

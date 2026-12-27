@@ -813,6 +813,25 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
 .playlist-bar[data-fold="out"] > .pl-body { pointer-events: none; }
 .playlist-bar[data-fold="in"] > .pl-body { opacity: 0; } /* until its fade starts (hooks/useBarFold.ts: the frame it is sized in) */
 .playlist-bar-label { font-size: 11px; font-weight: 800; letter-spacing: 1px; color: var(--muted); }
+/* COOL: whose list it is, with several screens in use (components/BarTarget.tsx): a pill in the count's look, ringed in the
+   accent when the list is one screen's own. Its names share one grid cell and roll over in place, clipped by the pill; the
+   head too narrow for the names (a docked sidebar) gives them less, then none (the carousel still names the screen).
+   Guard: probe-screens screens:bar:look */
+.pl-target-slot { flex: none; display: inline-flex; }
+.pl-target-slot:empty { margin-left: -10px; } /* no chip: no gap of its own either */
+.pl-target { display: inline-flex; overflow: hidden; max-width: 150px; padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 600;
+  color: var(--text); background: color-mix(in srgb, var(--surface0) var(--tr), transparent); transition: box-shadow .2s; animation: nm-in .24s ease-out both; }
+.pl-target[data-own] { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent); }
+.pl-target.out { animation: nm-out .2s ease-in forwards; }
+.pl-target .xfade { grid-template-columns: minmax(0, max-content); min-width: 0; }
+.pl-target .xfade > * { min-width: 0; }
+.pl-target-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.playlist-bar-head { container: plhead / inline-size; }
+@container plhead (max-width: 720px) { .pl-target { max-width: 92px; } }
+@container plhead (max-width: 600px) { .pl-target-slot { display: none; } }
+:root.bg-live .pl-target-name { filter: drop-shadow(0 0 3.5px #000); }
+:root.no-motion .pl-target { transition: none; animation: nm-in var(--fade-dur) linear both; }
+:root.no-motion .pl-target.out { animation: nm-out var(--fade-dur) linear both; }
 .playlist-bar-count { font-size: 11px; color: var(--subtext); background: color-mix(in srgb, var(--surface0) var(--tr), transparent); padding: 1px 7px; border-radius: 999px; }
 /* COOL: SwapText / EaseNumber (components/SwapText.tsx): the leaving words are the box's ::before, the line's own text stays the
    true value; the box clips its sides (overflow-x) and scales on X to glide its edge to the new width, its words scaling back
@@ -1758,7 +1777,7 @@ input[type=range]:focus-visible { outline: none; }
    accent highlight: no shadow, or it would leak out round the highlight. A filter shadows its whole subtree, so a status line
    showing a coloured message or name, or an excluded filter row, takes none. */
 :root.text-shadow :is(.st-layer:not(:has(.st-msg, .st-name)), .lib-title span, .st-title, .sel-val, .sh-text,
-  .wf-row:not(.exc) .wf-name, .seg-opt:not(.on), .screen-car-name, .dl-failed-text) {
+  .wf-row:not(.exc) .wf-name, .seg-opt:not(.on), .screen-car-name, .pl-target-name, .dl-failed-text) {
   filter: drop-shadow(2px 1.9px 1px var(--ts-c)); text-shadow: none; }
 :root.text-shadow .seg-opt.on { text-shadow: none; }
 /* a notice beside its control clips itself too; an error's takes its own tinted halo. One hanging under the top bar has a fill

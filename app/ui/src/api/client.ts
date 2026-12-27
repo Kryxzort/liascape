@@ -108,6 +108,7 @@ export const cardStill = (w: Pick<Wallpaper, "thumbnailUrl" | "animatedThumbnail
 // page ignores the echo of its own save (a resync over a pending playlistBar edit) and follows everyone else's
 export const CLIENT_ID = globalThis.crypto?.randomUUID?.() ?? Math.random().toString(36).slice(2);
 
+const ofScreen = (screen: string) => (screen === "all" ? "" : `?screen=${encodeURIComponent(screen)}`);
 async function jget<T>(path: string): Promise<T> {
   const r = await fetch(`${API}${path}`, { headers: authHeaders() });
   if (!r.ok) throw await apiError(path, r);
@@ -445,8 +446,9 @@ export const api = {
   transitionFragUrl: (id: string) => withToken(`${API}/transitions/frag/${encodeURIComponent(id)}?t=${Date.now()}`),
   transitionVertUrl: () => withToken(`${API}/transitions/vert?t=${Date.now()}`),
   transitionPreviewUrl: (which: "a" | "b") => withToken(`${API}/transitions/preview/${which}`),
-  playlistState: () => jget<CustomPlaylist | null>("/playlist/state"),
-  savePlaylistState: (p: CustomPlaylist) => jpost("/playlist/state", p),
+  // API: a bar's list, settings and name: All's ("all"), or `?screen=<id>` a screen's own; a save keeps what it leaves out
+  playlistState: (screen = "all") => jget<CustomPlaylist | null>(`/playlist/state${ofScreen(screen)}`),
+  savePlaylistState: (p: Partial<CustomPlaylist>, screen = "all") => jpost(`/playlist/state${ofScreen(screen)}`, p),
   playlistNames: () => jget<string[]>("/playlist/names"),
   savePlaylist: (name: string, playlist: CustomPlaylist) => jpost("/playlist/save", { name, playlist } satisfies B.ServerHostSavePlaylistReq),
   loadPlaylist: (name: string) => jpost<CustomPlaylist | null>("/playlist/load", { name } satisfies B.ServerHostNameReq),
@@ -455,10 +457,12 @@ export const api = {
   deletePlaylist: (name: string) => jpost<{ name: string; undo: UndoDepth }>("/playlist/delete", { name } satisfies B.ServerHostNameReq),
   renamePlaylist: (name: string, newName: string) =>
     jpost<{ name: string }>("/playlist/rename", { name, newName } satisfies B.ServerHostRenamePlaylistReq),
-  playPlaylist: (paths: string[], settings: PlaylistSettings) =>
-    jpost<{ message: string }>("/playlist/play", { paths, settings } satisfies B.ServerHostPlayReq),
-  playFrom: (paths: string[], startIndex: number, settings: PlaylistSettings) =>
-    jpost<{ message: string }>("/playlist/play-from", { paths, startIndex, settings } satisfies B.ServerHostPlayFromReq),
+  // API: `screen` = a screen's id (it gets the playlist as its own) or "all" (every screen follows All again), as for apply; `listOf` = whose
+  // bar the list is (a follower's copy of All's takes its name)
+  playPlaylist: (paths: string[], settings: PlaylistSettings, screen: string, listOf: string) =>
+    jpost<{ message: string }>("/playlist/play", { paths, settings, screen, listOf } satisfies B.ServerHostPlayReq),
+  playFrom: (paths: string[], startIndex: number, settings: PlaylistSettings, screen: string, listOf: string) =>
+    jpost<{ message: string }>("/playlist/play-from", { paths, startIndex, settings, screen, listOf } satisfies B.ServerHostPlayFromReq),
   // API: `found` = Steam's own files on this PC (its steamclient.so, the Workshop folder the settings name): the Library's welcome
   // API: `cooldownMs` = how long Steam's cooldown has left (0 = none; Helpers/SteamGate.cs), stamped with when it was asked and
   // answered: the store counts from the answer and drops a read older than its last change (store coolFromRead)

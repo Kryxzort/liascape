@@ -44,7 +44,7 @@ export function useTravelToPlaying(ref: RefObject<HTMLElement | null>, key: stri
     sc?.addEventListener("wheel", stop, { passive: true });
     sc?.addEventListener("pointerdown", stop);
     return () => { stop(); sc?.removeEventListener("wheel", stop); sc?.removeEventListener("pointerdown", stop); };
-  }, [playingPath, shown]); // eslint-disable-line
+  }, [key, playingPath, shown]); // eslint-disable-line
 }
 
 // "Go to the playing wallpaper" buttons — the Library top bar's and the playlist bar head's. `glideTo` eases the scroll container so `selector`'s

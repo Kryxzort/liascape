@@ -1010,7 +1010,7 @@ app.whenReady().then(async () => {
       await dbg(`ops([])`); await dbg(`status("")`); await sleep(500);
       const a = await js(HEAD);
       if (!a.st) return ["no status line in the playlist bar's head"];
-      const says = [[`status("Applied: x")`, /^Applied: x$/], [`status(${J("Applied: " + "a long wallpaper name ".repeat(12))})`, /^Applied: a long/], [`ops([{ id: "clips", phase: "low", done: 1, total: 6 }])`, /1 \/ 6/]];
+      const says = [[`status("Applied: x")`, /^Applied: x$/], [`status(${J("Left · Tidal Glass Over The Old Harbour · Right · Night Train To The Northern Coast")})`, /^Left · Tidal Glass .* · Right · Night Train/], [`status(${J("Applied: " + "a long wallpaper name ".repeat(12))})`, /^Applied: a long/], [`ops([{ id: "clips", phase: "low", done: 1, total: 6 }])`, /1 \/ 6/]];
       for (const [s, want] of says) {
         await dbg(`status("")`); await dbg(s); await sleep(1000); // a message goes before an operation, which shows once it has run 0.5 s
         const b = await js(HEAD);

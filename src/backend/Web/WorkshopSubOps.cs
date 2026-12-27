@@ -177,15 +177,15 @@ public static class WorkshopSubOps
     /// queue alone. Then the drain. `Failed`: the library items whose trash failed, as /workshop/delete-from-source answers
     /// them: they stay in the library and the item stays subscribed (AppOps.DeleteFromSource takes its unsubscribe back out of
     /// the queue). `Undo`: the Undo stack after it (ServerHost.UndoDepthAnswer). Guard: scripts/test-steam-signin.sh § 2 "the
-    /// Browse sidebar's Unsubscribe of an item whose trash fails"
-    public static UnsubscribeAnswer Unsubscribe(string id, string? title)
+    /// Browse sidebar's Unsubscribe of an item whose trash fails". `client`: as AppOps.Trash's
+    public static UnsubscribeAnswer Unsubscribe(string id, string? title, string? client = null)
     {
         var items = LibraryService.LoadAll().Where(i => i.WorkshopId == id).ToList();
         SteamTodo.RememberTitle(id, !string.IsNullOrWhiteSpace(title) ? title : items.FirstOrDefault()?.Title);
         bool here = _subscribedHere.TryRemove(id, out _);
         string? batch = null;
         var failed = new List<LibraryItem>();
-        if (items.Count > 0) batch = AppOps.DeleteFromSource(items, failed);
+        if (items.Count > 0) batch = AppOps.DeleteFromSource(items, failed, client);
         else { WorkshopUnsubQueue.AddPending([id], hold: SteamOps.UnsubUndoWindow); SteamOps.DrainAfterUndoWindow([id]); }
         if (failed.Count > 0)
         {

@@ -313,11 +313,10 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        mute, speed, frame-rate cap, fit and "Allow scenes" live, the sound rule ("First screen" / "All screens") and
        "Scene frame rate" (`sceneFps`), `--screen` and the keybind reach (guards: the adapter IT's screens
        sections, `LIASCAPE_IT_ONLY=screens`; player-selftest; `test-settings-merge.sh` § sceneFps); the top bar's screen
-       carousel picks the screen a Library click or Browse's download applies to and whose wallpaper is marked
-       playing (guard: probe-screens).
-       Left: the plan's UI Tasks 12–13 (the playlist bar and now playing per screen: Play, the bar's list and the
-       now-playing line are still All's; the per-screen popover behind the carousel's chip, whose click does nothing
-       yet, and the arrangement; Settings' per-monitor scene fps rows give way to "Scene frame rate": until then a
+       carousel picks the screen a Library click or Browse's download applies to, whose wallpaper is marked playing and
+       whose playlist the bar shows, edits and plays; the now-playing line names each screen (guard: probe-screens).
+       Left: the plan's UI Task 13 (the per-screen popover behind the carousel's chip, whose click does nothing yet, and
+       the arrangement; Settings' per-monitor scene fps rows give way to "Scene frame rate": until then a
        `SceneMonitors` entry still sets its output's over it); later a sound priority list. Design:
        `docs/superpowers/specs/2026-11-17-multi-monitor-design.md`; plan:
        `docs/superpowers/plans/2026-11-17-multi-monitor-v1.md`. Once outputs differ, a looping A shared on `align:end`
@@ -501,9 +500,10 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       restart. Bringing it back under a free name ("wall (1)") needs every place that names a wallpaper by its path to
       tell the two apart first (saved playlists, hidden, recent, the sessions and bars of each screen, the player's
       resume points: `docs/decisions.md` § Library).
-- [ ] Unsubscribe and "Delete and unsubscribe" leave the page's playlist bar as it was (`deleteFromSource`,
-      `unsubscribeWorkshop` never read it again, and the backend announces no `playlist-changed` for a trash): the bar keeps an
-      empty tile for an item the backend took off the playlist, and the bar's next save puts its path back.
+- [ ] A deleted wallpaper's path can still come back to a playlist bar other than by a page's save: a Play whose list names
+      it, and a saved playlist loaded after the delete. `POST /library/delete` leaves the bars alone and tells no page.
+      Check too that a tile leaving the bar keeps its title and picture until its animation ends, also for a delete made in
+      another window.
 - [ ] `GET /library` didn't answer the page for over 1.2 s once, right after a delete in a UI matrix run whose library
       was in RAM (the playlist read sent beside it took 6 ms), and nothing logged why. Have the backend log a slow
       `/library` with the step it spent its time in (the indexes, the item folders, the subscription state), so the next one

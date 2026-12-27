@@ -3415,6 +3415,14 @@ post /playlist/delete '{"name":"Pair"}' >/dev/null
 follow "…deleted" "bar:$S2 name:Solo bar" "- Solo -"
 post /library/undo '{}' >/dev/null
 follow "…its Undo" "name:Pair name:Solo name:Pair" "Pair Solo Pair"
+# a screen following All plays the list it was shown (All's): its copy has All's name, not the one its own bar last had; a list
+# and a name saved to its own bar first are its own (pl_named above)
+post /playlist/state '{"name":"Solo"}' >/dev/null; post /screens/"$S2" '{"follow":true}' >/dev/null
+waitfor $WAIT prog_gone "$P2" || bad "precondition: $S2 follows All"
+post /playlist/play "{\"paths\":[\"$A\",\"$D\"],\"settings\":$STILL,\"screen\":\"$S2\",\"listOf\":\"all\"}" >/dev/null
+waitfor $WAIT eval '[ "$(oget "$P2.key")" = name:Solo ]'
+[ "$(oget "$P2.key") $(bars)" = "name:Solo Solo Solo Solo" ] && ok "All's list played on a screen following it → its own bar (last named Pair) has All's name" \
+  || bad "All's list played on $S2: key $(oget "$P2.key"), bars $(bars) (want name:Solo, Solo Solo Solo)"
 for t in "$S2" "$S3" all; do post "/playlist/state?screen=$t" '{"name":null}' >/dev/null; done
 ctl headless.remove_output '{"name":"VIRTUAL-4"}' >/dev/null
 post /apply "{\"path\":\"$A\"}" >/dev/null; waitfor $WAIT both_show "$A" || bad "after: /apply a on All → V2 $(basename "$(on_out VIRTUAL-2)")"

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { AlertTriangle } from "lucide-react";
 import { EaseNumber } from "./EaseNumber";
-import { useStore } from "../store";
+import { usedScreens, useStore } from "../store";
 import { STATUS_NARROW, useNarrow } from "../hooks/useTopbarCompact";
 import { FADE_EXIT_MS, useMotion } from "./motion";
 import { isSingle, opLabel, opsWords, useShownOps } from "./libraryOps";
@@ -63,6 +63,7 @@ function LineView({ l, narrow, out }: { l: Line; narrow: boolean; out?: boolean 
 export function BarStatus() {
   const status = useStore((s) => s.status);
   const isPlayingLine = useStore((s) => s.statusPlaying);
+  const several = useStore((s) => usedScreens(s.screens).length > 1);
   const ops = useShownOps();
   const narrow = useNarrow(STATUS_NARROW);
   const motion = useMotion();
@@ -72,7 +73,8 @@ export function BarStatus() {
   // Below the narrowest one-row top bar even two lines can't hold it: the tooltip carries it whole
   const vramHold = useStore((s) => s.vramHold);
   const playing: Line | null = status && isPlayingLine
-    ? { kind: "playing", key: vramHold ? "playing:hold" : "playing", text: status, title: vramHold ?? undefined, hold: vramHold ?? undefined } : null;
+    // with several screens it names what each shows, which rarely fits: the tooltip has it whole
+    ? { kind: "playing", key: vramHold ? "playing:hold" : "playing", text: status, title: vramHold ?? (several ? status : undefined), hold: vramHold ?? undefined } : null;
   const work: Line | null = op ? { kind: "op", key: `op:${op.id}`, id: op.id, label: isSingle(op) ? `${opLabel(op)}…` : opLabel(op), n: isSingle(op) ? null : { done: op.done, total: op.total }, more: ops.length - 1, words: opsWords(ops), spoken: ops.every(isSingle) } : null;
   // the user's pick between the work and the now-playing line, kept while the work runs
   const [showPlaying, setShowPlaying] = useState(false);

@@ -2,7 +2,7 @@ import { create } from "zustand";
 import {
   steamPageUrl, api, ApiError, type Source, type Wallpaper, type Theme, type LibraryItem, type PlaylistSettings, type WorkshopFilter, type SteamTodo,
   type LibraryOp, type CacheCleared, type WsList, type WsListSort, type FavoritesState, type LinkTarget,
-  type UndoDepth, type HiddenState, type HiddenEntry, type HiddenScope, type HideEntry, type ScreensView,
+  type UndoDepth, type HiddenState, type HiddenEntry, type HiddenScope, type HideEntry, type ScreenView, type ScreensView,
 } from "../api/client";
 import {
   DEFAULT_LOCAL_SORT, FAVORITES_TAG, HIDDEN_TAG, LIBRARY_TAG, isLocalSet, isLocalSort, setModesOf, type LocalSort, type SetModes,
@@ -10,7 +10,7 @@ import {
 import { eventsOpened } from "../api/events";
 import { actionBlocked, isWorkshopItem } from "../components/subscribeMode";
 import { isLightBg } from "../themeLight";
-import { afterFailedTrash } from "./trashKeep";
+import { playlistBars } from "./playlistBar";
 import { DOWNLOAD_HELD } from "../components/downloadStatus";
 
 // what the item sidebar's picture shows (SideMedia's preview switch): the gif / webp, a video, the YouTube trailer, or the still
@@ -158,6 +158,32 @@ function notRestored(failed: { title: string; nameTaken?: boolean }[]): string {
 
 // the Undo window an unsubscribe waits out before Steam hears of it (API: `unsubscribeInMs`), a little early for clock skew
 const unsubDue = (inMs: number | undefined) => Date.now() + Math.max(0, (inMs ?? 0) - 250);
+// API: the backend takes removed items out of every bar (live, undo puts them back): they leave the bar here first so a save
+// can't put them back, and once it has answered the bar is read again; an item that stayed in the library stays on the bars it
+// was on, the one shown now or not (store/playlistBar.ts). `say` gets the answer at once, whatever that read takes: what went
+// (`done`, its paths `gone`, also what this returns) and what stayed. A request that fails is said (`fail`) and its items are
+// back on the shown bar at once; the library then tells which did go, only the answer lost. Guards: lint/playlist-bar.mjs,
+// probe-hidden bar:failed
+type Stayed = { videoPath: string; title: string }[];
+async function removeItems<R extends { failed?: Stayed }>(items: LibraryItem[], post: () => Promise<R>, fail: (e: unknown) => void,
+  say: (r: R, of: { done: LibraryItem[]; gone: ReadonlySet<string>; failed: Stayed }) => void): Promise<LibraryItem[]> {
+  const t = await bars.trashStart(new Set(items.map((i) => i.videoPath)));
+  let r: R;
+  try { r = await post(); }
+  catch (e) {
+    fail(e);
+    await bars.trashFailed(t, async () => {
+      useStore.getState().loadLibrary().catch(() => {});
+      // its own read: the store's may be dropped for a newer one still on its way
+      return new Set((await api.library()).map((i) => i.videoPath));
+    });
+    return [];
+  }
+  const failed = r.failed ?? [], stay = new Set(failed.map((f) => f.videoPath)), done = items.filter((i) => !stay.has(i.videoPath));
+  try { say(r, { done, gone: new Set(done.map((i) => i.videoPath)), failed }); }
+  finally { await bars.trashEnd(t, stay); }
+  return done;
+}
 // each item that stayed, on its own card and sidebar, its removal to try again
 // "browse" while Browse's list holds the item (its key: failKeyOf), whose card then says what failed (failItem)
 const onBrowse = (s: State, key: string): Tab | undefined => (s.wallpapers.some((w) => failKeyOf(w) === key) || (!!s.browseExtra && failKeyOf(s.browseExtra) === key) ? "browse" : undefined);
@@ -246,6 +272,9 @@ interface State {
   // playlist
   playlist: string[]; playlistSettings: PlaylistSettings; playlistName: string | null; playlistNames: string[];
   playlistRows: Record<string, string>; // a renamed saved playlist's name → its row's key in Load Playlist, kept so the row moves
+  // whose bar these are: "all" or a screen's id. The selection's (barTarget), or for the moment its list takes to come, the
+  // one shown before it (store/playlistBar.ts)
+  barOf: string;
   // steam / workshop
   // usable: what the Workshop controls follow (components/subscribeMode.ts actionBlocked)
   steam: { signedIn: boolean; rejected?: boolean; accountName: string; daysLeft: number | null; mode: string; usable?: boolean; cooldownMs?: number } | null;
@@ -289,6 +318,7 @@ interface State {
   keepCurrent: boolean; setKeepCurrent: (k: boolean) => void;
   // a Play / play-from pressed and its wallpaper not on screen yet: the bar's Play button shows it at once (PlaylistBar)
   playStarting: boolean;
+  playStartingOn: string; // …and where: "all" or the screen's id it was pressed for
   // API: why no scene can play here (/current scenesBlocked, WS scenes-blocked), else null: every scene card greys with it
   scenesBlocked: string | null; setScenesBlocked: (r: string | null) => void;
   // API: liascape-player's low-VRAM hold keeps the wallpapers from playing (/current vramHold, WS vram-hold): what the
@@ -309,7 +339,7 @@ interface State {
   selected: string;
   picked: string;
   // what plays per target: "all" (every screen following All) and each screen with its own wallpaper. `playingPath` is
-  // always the entry of the selection's target (effectiveTarget), so every ring and "Go to playing" follow the selection
+  // always the entry of the selection's target (effectiveTarget; none on All while no screen follows it), so every ring and "Go to playing" follow the selection
   playingBy: Record<string, string | null>;
   select(target: string): void;
   // `read`: a page read's answer, not an event; `playing` false: what plays in it is older than what is known
@@ -407,6 +437,8 @@ interface State {
   setLibQuery(q: string): void; setLibSort(i: number): void;
   // playlist
   inPlaylist(path: string): boolean; toggleInPlaylist(path: string): void; removeFromPlaylist(path: string): void;
+  // whose bar the carousel's selection shows: a screen's own, "all" for All and for a screen following it
+  barTarget(): string;
   syncPlaylist(): Promise<void>; reorderPlaylist(from: number, to: number): void; playPlaylist(): Promise<void>; playFrom(index: number): Promise<void>;
   setPlaylistSettings(p: Partial<PlaylistSettings>): void;
   savePlaylistAs(name: string): Promise<void>; loadNamedPlaylist(name: string): Promise<void>;
@@ -439,7 +471,6 @@ interface State {
 
 let searchTimer: ReturnType<typeof setTimeout>;
 let filterTimer: ReturnType<typeof setTimeout>;
-let stateTimer: ReturnType<typeof setTimeout>;
 let settingsTimer: ReturnType<typeof setTimeout>;
 // The maximum play time is 0 (off) or at least the minimum (player-adapter.md § Rotation): an edit of the minimum, the
 // maximum or "Switch when video ends" (which makes the interval the minimum) raises a set maximum to the minimum, at
@@ -457,8 +488,8 @@ let gridRetry: "reload" | "more" = "reload"; // which Browse read failed
 const noticeTimers: Partial<Record<NoticeSlot, ReturnType<typeof setTimeout>>> = {};
 let noticeKey = 0;
 let statusHeldUntil = 0;
-// a playlist bar / settings edit whose debounced save hasn't fired yet: a resync keeps the local copy (that save is on its way)
-let playlistBarSavePending = false;
+// a settings edit whose debounced save hasn't fired yet: a resync keeps the local copy (that save is on its way; the playlist
+// bar's edits: store/playlistBar.ts)
 let settingsSavePending = false;
 let resyncing: Promise<boolean> | null = null;
 let resyncAgain = false;
@@ -487,8 +518,11 @@ export const SETTINGS_DEFAULTS: Record<string, unknown> = {
   startWithDesktop: false, showTrayIcon: true,
 };
 
-// `wallpaper-changed` events seen so far (setPlaying). A Play's reply can come before or after the event of what it started.
+// `wallpaper-changed` events seen so far (setPlaying), in all and per target. A Play's reply can come before or after the
+// event of what it started, and another screen's rotation says nothing about it.
 let playingEvents = 0;
+const eventsOn: Record<string, number> = {};
+const eventsFor = (target: string) => (eventsOn[target] ?? 0) + (eventsOn[""] ?? 0); // "": what stopped every screen
 // A /current answer is applied only while it's the newest one asked and no `wallpaper-changed` landed since it was asked: one
 // made before the player started B (/current names B only from then) must not replace the event that said B, nor a newer
 // answer. Guard: matrix load:afterApply:staleReply
@@ -502,12 +536,12 @@ let screensEvents = 0;
 let applies = 0;
 function askCurrent() {
   const ev = playingEvents, ask = ++currentAsks, hold = holdEvents;
-  return { reply: api.current(), fresh: () => ev === playingEvents && ask === currentAsks, holdFresh: () => hold === holdEvents };
+  return { reply: api.current(), fresh: () => ev === playingEvents && ask === currentAsks, newest: () => ask === currentAsks, holdFresh: () => hold === holdEvents };
 }
 // The press shows at once, before anything is asked (the bar's Play turns to "Starting"), and holds until the next
-// `wallpaper-changed`: the player's `program.current` once B is on screen, or the backend's word that the Play switches
-// nothing (Player/LiascapePlayerProgram.cs LoadNow: a resume of what plays, a load that failed). A refusal in the reply ends
-// it; PLAY_HOLD_MS is the backstop for an event that never comes (a scene may load for up to 50 s before the player gives
+// `wallpaper-changed` of the screen it was pressed for: the player's `program.current` once B is on screen, or the backend's
+// word that the Play switches nothing (Player/LiascapePlayerProgram.cs LoadNow: a resume of what plays, a load that failed).
+// A refusal in the reply ends it; PLAY_HOLD_MS is the backstop for an event that never comes (a scene may load for up to 50 s before the player gives
 // up on it). A Play up in ~0.1 s still shows its state for PLAY_MIN_MS: the faces' roll ends before it turns back.
 // Guard: probe-plbar bar:playPress, bar:playResume
 const PLAY_HOLD_MS = 60_000, PLAY_MIN_MS = 400;
@@ -519,25 +553,34 @@ function playStarting(set: (p: Partial<State>) => void, on: boolean) {
   else if (performance.now() - playAt >= PLAY_MIN_MS) end();
   else playHold = setTimeout(end, PLAY_MIN_MS - (performance.now() - playAt));
 }
-async function startPlay(get: () => State, set: (p: Partial<State>) => void, post: () => Promise<{ message: string }>) {
-  playStarting(set, true);
-  const seen = playingEvents, gen = ++playGen;
+// `target`: "all" or a screen's id; most recent wins, as for an apply. Guard: probe-screens screens:bar:own
+async function startPlay(get: () => State, set: (p: Partial<State>) => void, target: string, post: () => Promise<{ message: string }>) {
+  set({ playStartingOn: target }); playStarting(set, true);
+  const seen = eventsFor(target), gen = ++playGen, mine = ++applies;
   const r = await post().catch((e: unknown) => ({ message: e instanceof Error ? e.message : String(e) }));
   if (r.message) { // refused (or not reached), with why; a newer press keeps its own state
     if (gen === playGen) playStarting(set, false);
     get().setStatus(r.message); return;
   }
-  set({ keepCurrent: false }); // a Play starts the rotation: toggle-loop-current's keep ends (LiascapePlayerProgram.LoadNow)
-  await markPlayingAfterPlay(get, set, seen);
+  if (target === "all") set({ keepCurrent: false }); // a Play starts the rotation: toggle-loop-current's keep ends (LiascapePlayerProgram.LoadNow)
+  if (mine === applies) tookOver(get, set, target);
+  await markPlayingAfterPlay(get, set, target, seen);
+}
+// Most recent wins, at once here (the backend's screens-changed says the same a moment later): a screen that got something is
+// on its own, something on All brings every screen back to it
+function tookOver(get: () => State, set: (p: Partial<State>) => void, target: string, by = get().playingBy) {
+  const sv = get().screens;
+  const screens = sv && { ...sv, screens: sv.screens.map((x) => target === "all" ? { ...x, follows: true } : x.id === target ? { ...x, follows: false } : x) };
+  set({ screens, ...playingPatch({ screens, picked: get().picked }, by) });
 }
 // After a Play / play-from: the UI never guesses what plays (under Shuffle it's the player's pick, not item 1; under Resume it
 // may be what already plays). The player's `program.current` → `wallpaper-changed` says, when B starts; if none came yet, ask
 // /current for the Play that switches nothing — unless the event lands meanwhile: it is newer than this answer can be.
-async function markPlayingAfterPlay(get: () => State, set: (p: Partial<State>) => void, seen: number) {
-  if (playingEvents === seen) {
+async function markPlayingAfterPlay(get: () => State, set: (p: Partial<State>) => void, target: string, seen: number) {
+  if (eventsFor(target) === seen) {
     const q = askCurrent();
-    const cur = await q.reply.catch(() => null);
-    if (playingEvents === seen && q.fresh() && cur?.path) set(playingPatch(get(), { ...get().playingBy, all: cur.path }));
+    const cur = await q.reply.catch(() => null), path = cur && byTarget(cur)[target];
+    if (eventsFor(target) === seen && q.newest() && path) set(playingPatch(get(), { ...get().playingBy, [target]: path }));
   }
   get().refreshPlayingStatus(); // persistent now-playing line
 }
@@ -614,7 +657,7 @@ export const useStore = create<State>((set, get) => ({
   // the docked filter panel closed; remembered
   filterColHidden: LS.get<boolean>("browseFilterHidden", false), libFilterColHidden: LS.get<boolean>("libFilterHidden", false), filterDrawer: null,
   libraryItems: [], libraryRead: false, libraryError: null, libQuery: "", libSort: LS.get("libSort", 5), undoDepth: 0,
-  playlist: [], playlistSettings: DEFAULT_PS, playlistName: null, playlistNames: [], playlistRows: {},
+  playlist: [], playlistSettings: DEFAULT_PS, playlistName: null, playlistNames: [], playlistRows: {}, barOf: "all",
   steam: null, qrOpen: false, qrPng: null, pwLogin: null, steamTodo: null, libraryOps: [],
   steamCoolUntil: 0, steamCoolEnds: 0, steamCoolLeft: "", browseCooled: null,
   noteSteamRefusal(e) {
@@ -623,7 +666,7 @@ export const useStore = create<State>((set, get) => ({
     return get().steamCoolUntil > 0;
   },
   subProgress: {}, wsStateTick: 0,
-  themes: [], theme: null, settings: null, playingPath: null, keepCurrent: false, playStarting: false, scenesBlocked: null, vramHold: null, wallpaperPaused: false, status: "", statusPlaying: true, notices: {}, downloadFailed: {}, failNoted: {}, screens: null, selected: "all", picked: "all", playingBy: {}, error: null, importAt: null,
+  themes: [], theme: null, settings: null, playingPath: null, keepCurrent: false, playStarting: false, playStartingOn: "all", scenesBlocked: null, vramHold: null, wallpaperPaused: false, status: "", statusPlaying: true, notices: {}, downloadFailed: {}, failNoted: {}, screens: null, selected: "all", picked: "all", playingBy: {}, error: null, importAt: null,
   libFocus: null, libPick: 0, welcomeOpen: false, nav: null, browseFocus: null, previewPref: { library: null, browse: null }, appActive: true,
 
   // The backend may be unreachable right now: restarting (`dotnet watch` on a source change — whose HMR update re-runs
@@ -1057,11 +1100,11 @@ export const useStore = create<State>((set, get) => ({
   },
   addManyToPlaylist(paths) {
     const set0 = new Set(get().playlist);
-    set({ playlist: [...get().playlist, ...paths.filter((p) => !set0.has(p))] }); savePlaylistDebounced(get);
+    set({ playlist: [...get().playlist, ...paths.filter((p) => !set0.has(p))] }); bars.edited();
   },
   removeManyFromPlaylist(paths) {
     const rm = new Set(paths);
-    set({ playlist: get().playlist.filter((p) => !rm.has(p)) }); savePlaylistDebounced(get);
+    set({ playlist: get().playlist.filter((p) => !rm.has(p)) }); bars.edited();
   },
   failItem(key, error, retry, noted = false) {
     failRetry[key] = retry;
@@ -1126,9 +1169,8 @@ export const useStore = create<State>((set, get) => ({
       if (browse) get().failItem(failKeyOf(it), cantPlay("it", why), () => { void get().applyItem(path, true); }, true);
       return;
     }
-    // most recent wins: on a screen it gets the wallpaper as its own, on All every screen follows All again. The screens
-    // follow at once here (the backend's screens-changed says the same a moment later). Guard: probe-screens
-    // screens:apply:screen, screens:apply:all
+    // most recent wins: on a screen it gets the wallpaper as its own, on All every screen follows All again.
+    // Guard: probe-screens screens:apply:screen, screens:apply:all
     const target = get().selected, mine = ++applies;
     // API: 409 with why not ("Left doesn't allow scenes")
     try { await api.apply(path, target); }
@@ -1138,53 +1180,25 @@ export const useStore = create<State>((set, get) => ({
       if (browse && it) get().failItem(failKeyOf(it), said, () => { void get().applyItem(path, true); });
       return;
     }
-    if (mine === applies) {
-      const sv = get().screens; // as they are now: one may have come or gone while it applied
-      const screens = sv && { ...sv, screens: sv.screens.map((x) => target === "all" ? { ...x, follows: true } : x.id === target ? { ...x, follows: false } : x) };
-      set(playingPatch({ ...get(), screens }, target === "all" ? { all: path } : { ...get().playingBy, [target]: path }));
-      if (screens) set({ screens });
-    }
+    if (mine === applies) tookOver(get, set, target, target === "all" ? { all: path } : { ...get().playingBy, [target]: path });
     const t = get().libraryItems.find((i) => i.videoPath === path)?.title ?? (path.split("/").pop() ?? "").replace(/\.[^.]+$/, "");
     get().setStatus(`Applied: ${t}`);
   },
-  // API: the backend takes trashed items out of the playlist (live, undo puts them back) — drop them
-  // here first so a pending playlistBar save can't put them back, then take the backend's playlist.
   async trashItems(items) {
     if (items.length === 0) return [];
     for (const i of items) get().dismissFailed(failKeyOf(i));
-    const gone = new Set(items.map((i) => i.videoPath));
-    const before = get().playlist, gen = barGen;
-    set({ playlist: before.filter((p) => !gone.has(p)) });
-    let r;
-    try { r = await api.trash(items); }
-    catch (e) {
-      removalFailed(get, "delete", items, e, (i) => { void get().trashItems([i]); });
-      // all of them back on the bar at once, around what was edited since. Guard: probe-hidden bar:failed
-      const back = afterFailedTrash(before, get().playlist, gone, gen === barGen);
-      if (back.save) { set({ playlist: back.bar }); savePlaylistDebounced(get); }
-      // …but one that did go (only the answer was lost) must not stay there as an empty tile: the library tells
-      await get().loadLibrary().catch(() => {});
-      const left = new Set(get().libraryItems.map((i) => i.videoPath)), bar = get().playlist.filter((p) => !gone.has(p) || left.has(p));
-      if (bar.length < get().playlist.length) { set({ playlist: bar }); savePlaylistDebounced(get); }
-      return [];
-    }
-    const failed = r.failed ?? [], stay = new Set(failed.map((f) => f.videoPath));
-    // the answer says what happened: Undo, the words and the cards follow it at once, whatever the reads below take, and
-    // even when they fail. Guard: probe-hidden undo:heldReads, undo:readFails
-    set(undoOf(r.undo));
-    set(cardsOff(get, (i) => gone.has(i.videoPath) && !stay.has(i.videoPath), r.undo));
-    // held: a playing item's delete switches the wallpaper, and the now-playing line would replace the words at once
-    const done = items.filter((i) => !stay.has(i.videoPath));
-    if (done.length) get().tell(done.length > 1 ? `Deleted ${done.length} wallpapers` : `Deleted: ${done[0].title}`, { error: false, hold: true });
-    if (failed.length) { get().setError(notRemoved(failed)); failRemoval(get, items, failed, (i) => { void get().trashItems([i]); }); }
-    rereadLibrary(get);
-    await get().syncPlaylist();
-    // an item that stayed in the library stays on the bar, even when a save sent meanwhile had it off. Guard: lint/trash-keep.mjs
-    const bar = afterFailedTrash(before, get().playlist, stay, gen === barGen);
-    if (bar.save) { set({ playlist: bar.bar }); savePlaylistDebounced(get); }
-    return done;
+    // Guard: probe-hidden undo:heldReads, undo:readFails, bar:failed
+    return removeItems(items, () => api.trash(items), (e) => removalFailed(get, "delete", items, e, (i) => { void get().trashItems([i]); }), (r, { done, gone, failed }) => {
+      set(undoOf(r.undo));
+      set(cardsOff(get, (i) => gone.has(i.videoPath), r.undo));
+      // held: a playing item's delete switches the wallpaper, and the now-playing line would replace the words at once
+      if (done.length) get().tell(done.length > 1 ? `Deleted ${done.length} wallpapers` : `Deleted: ${done[0].title}`, { error: false, hold: true });
+      if (failed.length) { get().setError(notRemoved(failed)); failRemoval(get, items, failed, (i) => { void get().trashItems([i]); }); }
+      rereadLibrary(get);
+    });
   },
   async undo() {
+    await bars.saved(); // an edit made just before is saved first: after the Undo its list would be without what came back
     let r;
     try { r = await api.undo(); }
     catch (e) { // said where a refused one is, below. Guard: probe-hidden bar:failed
@@ -1220,66 +1234,59 @@ export const useStore = create<State>((set, get) => ({
   setLibSort(i) { set({ libSort: i }); LS.set("libSort", i); },
 
   // ---- playlist ----
-  // the bar as the backend has it: its items, and unless an edit's save is on its way its settings and the name it is saved
-  // under (another playlist played from the tray, its own renamed or deleted: a later save would post the old ones back).
-  // An edit made here since it was asked is newer than the answer: it stays, and the bar is read again once it is saved.
-  // Guard: probe-plbar bar:heldRead, bar:waitingEdit, bar:oldRead
-  async syncPlaylist() {
-    for (;;) {
-      const r = await readBar(get).catch(() => null), p = r?.bar;
-      if (!r || !p || !r.newest()) return;
-      if (!r.itemsEdited()) set({ playlist: p.videoPaths });
-      if (!r.edited()) {
-        if ((p.name ?? null) !== get().playlistName) barGen++; // as readBackend: maybe another playlist
-        set({ playlistSettings: p.settings ?? DEFAULT_PS, playlistName: p.name ?? null });
-        return;
-      }
-    }
-  },
+  barTarget() { return effectiveTarget(get().screens, get().selected); },
+  async syncPlaylist() { await bars.sync(); }, // Guard: probe-plbar bar:heldRead, bar:waitingEdit, bar:oldRead
   inPlaylist(path) { return get().playlist.includes(path); },
   toggleInPlaylist(path) {
     const p = get().playlist;
     set({ playlist: p.includes(path) ? p.filter((x) => x !== path) : [...p, path] });
-    savePlaylistDebounced(get);
+    bars.edited();
   },
-  removeFromPlaylist(path) { set({ playlist: get().playlist.filter((x) => x !== path) }); savePlaylistDebounced(get); },
+  removeFromPlaylist(path) { set({ playlist: get().playlist.filter((x) => x !== path) }); bars.edited(); },
   reorderPlaylist(from, to) {
     const p = [...get().playlist]; const [m] = p.splice(from, 1); p.splice(to, 0, m);
-    set({ playlist: p }); savePlaylistDebounced(get);
+    set({ playlist: p }); bars.edited();
   },
+  // the selection's bar, on the selection: a screen following All gets a copy of All's list as its own. Pressed before the
+  // picked screen's list is here, Play plays that list all the same; an item is another bar's then, so its click does nothing
   async playPlaylist() {
-    const { playlist, playlistSettings } = get();
-    if (playlist.length === 0) { get().setStatus("Playlist is empty"); return; }
-    await startPlay(get, set, () => api.playPlaylist(playlist, playlistSettings));
+    const target = get().selected, of = get().barTarget(), empty = "Playlist is empty";
+    if (get().barOf === of && get().playlist.length === 0) { get().setStatus(empty); return; }
+    await startPlay(get, set, target, async () => {
+      const bar = await bars.barFor(of).catch(() => { throw new Error("Couldn't read the playlist"); });
+      return bar.videoPaths.length ? api.playPlaylist(bar.videoPaths, bar.settings ?? DEFAULT_PS, target, of) : { message: empty };
+    });
   },
   async playFrom(index) {
-    const { playlist, playlistSettings } = get();
-    await startPlay(get, set, () => api.playFrom(playlist, index, playlistSettings));
+    const { playlist, playlistSettings, selected: target, barOf } = get();
+    if (barOf !== get().barTarget()) return;
+    await startPlay(get, set, target, () => api.playFrom(playlist, index, playlistSettings, target, barOf));
   },
   setPlaylistSettings(p) {
     const ps = { ...get().playlistSettings, ...p };
     ps.maxPlaySeconds = maxOverMin(ps.switchWhenVideoEnds, ps.intervalSeconds ?? 0, ps.maxPlaySeconds ?? 0);
-    set({ playlistSettings: ps }); savePlaylistDebounced(get, false);
+    set({ playlistSettings: ps }); bars.edited(false);
     if (get().playingPath) get().refreshPlayingStatus();
   },
   async savePlaylistAs(name) {
+    const at = bars.here();
     await api.savePlaylist(name, { videoPaths: get().playlist, settings: get().playlistSettings, name });
     // the bar is that playlist now: said to the backend too (the tray, a restore, a rename or delete of it follow the name)
-    set({ playlistName: name }); savePlaylistDebounced(get, false);
+    bars.name(at, name);
     set({ playlistNames: await api.playlistNames() });
     get().setStatus(`Saved playlist "${name}"`);
   },
   // Load Playlist's delete and rename. The bar's own saves go first, waiting or on their way: landing after, one would name the
   // bar as before. A refused one throws the backend's words, for the dialog. Guard: matrix plDelete, plRename; probe-plbar dialog:*
   async deletePlaylist(name) {
-    await flushPlaylistSave(get);
+    await bars.saved();
     set(undoOf((await sayRefused(get, `delete the playlist "${name}"`, api.deletePlaylist(name))).undo)); // as trashItems
     const [names] = await Promise.all([api.playlistNames().catch(() => null), get().syncPlaylist()]);
     set({ playlistNames: names ?? get().playlistNames.filter((n) => n !== name) });
     get().setStatus(`Deleted playlist "${name}"`);
   },
   async renamePlaylist(name, newName) {
-    await flushPlaylistSave(get);
+    await bars.saved();
     const now = (await sayRefused(get, `rename the playlist "${name}"`, api.renamePlaylist(name, newName))).name;
     const [names] = await Promise.all([api.playlistNames().catch(() => null), get().syncPlaylist()]);
     const rows = { ...get().playlistRows, [now]: playlistRowKey(get().playlistRows, name) };
@@ -1288,10 +1295,9 @@ export const useStore = create<State>((set, get) => ({
     if (now !== name) get().setStatus(`Renamed playlist "${name}" to "${now}"`);
   },
   async loadNamedPlaylist(name) {
-    const p = await api.loadPlaylist(name);
+    const of = get().barOf, p = await api.loadPlaylist(name);
     if (p) {
-      barGen++;
-      set({ playlist: p.videoPaths, playlistSettings: p.settings, playlistName: name }); savePlaylistDebounced(get);
+      bars.put(of, { videoPaths: p.videoPaths, settings: p.settings, name });
       get().setStatus(`Loaded playlist "${name}" (${p.videoPaths.length} wallpapers)`);
     }
   },
@@ -1363,28 +1369,21 @@ export const useStore = create<State>((set, get) => ({
   async deleteFromSource(items) {
     if (items.length === 0) return;
     for (const i of items) get().dismissFailed(failKeyOf(i));
-    let r;
-    try { r = await api.deleteFromSource(items); }
-    catch (e) {
-      removalFailed(get, "unsubscribe from", items, e, (i) => { void get().deleteFromSource([i]); });
-      get().loadLibrary().catch(() => {}); // it may have gone all the same, only the answer lost
-      return;
-    }
-    const failed = r.failed ?? [];
-    const gone = new Set(items.map((i) => i.videoPath)), stay = new Set(failed.map((f) => f.videoPath));
-    set(undoOf(r.undo)); // as trashItems. Guard: probe-hidden unsub:undo, unsub:failed, unsub:readFails
-    set(cardsOff(get, (i) => gone.has(i.videoPath) && !stay.has(i.videoPath), r.undo));
-    const done = items.filter((i) => !stay.has(i.videoPath));
-    for (const i of done) if (i.workshopId) {
-      const id = i.workshopId; // (it has left the library: a Retry only unsubscribes)
-      unsubAsked.set(id, { title: i.title, due: unsubDue(r.unsubscribeInMs), retry: () => { void get().unsubscribeWorkshop(id, i.title); } });
-    }
-    if (done.length) get().tell(unsubStatus(done.length === 1 ? done[0].title : wallpapers(done.length), done.length, true), { error: false, hold: true });
-    if (failed.length) {
-      get().setError(notRemoved(failed, items.every((i) => !stay.has(i.videoPath) || !!i.subscribed)));
-      failRemoval(get, items, failed, (i) => { void get().deleteFromSource([i]); }, true);
-    }
-    rereadLibrary(get);
+    // as trashItems. Guard: probe-hidden unsub:undo, unsub:failed, unsub:readFails, unsub:bar, bar:failed
+    await removeItems(items, () => api.deleteFromSource(items), (e) => removalFailed(get, "unsubscribe from", items, e, (i) => { void get().deleteFromSource([i]); }), (r, { done, gone, failed }) => {
+      set(undoOf(r.undo));
+      set(cardsOff(get, (i) => gone.has(i.videoPath), r.undo));
+      for (const i of done) if (i.workshopId) {
+        const id = i.workshopId; // (it has left the library: a Retry only unsubscribes)
+        unsubAsked.set(id, { title: i.title, due: unsubDue(r.unsubscribeInMs), retry: () => { void get().unsubscribeWorkshop(id, i.title); } });
+      }
+      if (done.length) get().tell(unsubStatus(done.length === 1 ? done[0].title : wallpapers(done.length), done.length, true), { error: false, hold: true });
+      if (failed.length) {
+        get().setError(notRemoved(failed, items.every((i) => done.includes(i) || !!i.subscribed)));
+        failRemoval(get, items, failed, (i) => { void get().deleteFromSource([i]); }, true);
+      }
+      rereadLibrary(get);
+    });
   },
   setQrPng(png) { set({ qrPng: png }); },
   onSignedIn(s) { set({ steam: s, qrOpen: false, qrPng: null, pwLogin: null }); get().notify("steam:signin", "Signed in to Steam"); },
@@ -1444,20 +1443,19 @@ export const useStore = create<State>((set, get) => ({
   async unsubscribeWorkshop(id, title) {
     const again = () => { void get().unsubscribeWorkshop(id, title); };
     get().dismissFailed(steamPageUrl(id));
-    try {
-      const r = await api.workshopUnsubscribe(id, title);
-      const failed = r.failed ?? [], stay = new Set(failed.map((f) => f.videoPath));
-      // as deleteFromSource: an item in the library went to the trash too, every library item of it
+    // as deleteFromSource: an item in the library goes to the trash too, every library item of it. Guard: probe-hidden unsub:bar, bar:failed
+    await removeItems(get().libraryItems.filter((i) => i.workshopId === id), () => api.workshopUnsubscribe(id, title), (e) => {
+      get().tell(`Couldn't unsubscribe from ${title}: ${whyFailed(e)}`, { not: onBrowse(get(), steamPageUrl(id)) });
+      get().failItem(steamPageUrl(id), `Couldn't unsubscribe: ${whyFailed(e)}`, again);
+    }, (r, { failed }) => {
+      const stay = new Set(failed.map((f) => f.videoPath));
       set(undoOf(r.undo));
       if (!failed.length) unsubAsked.set(id, { title, due: unsubDue(r.unsubscribeInMs), retry: again });
       set(cardsOff(get, (i) => i.workshopId === id && !stay.has(i.videoPath), r.undo));
       if (failed.length) { get().setError(notRemoved(failed, true)); get().failItem(steamPageUrl(id), notRemoved(failed, true), again); }
       else get().tell(unsubStatus(title, 1, r.inLibrary), { error: false, hold: true });
       if (r.inLibrary) rereadLibrary(get);
-    } catch (e) {
-      get().tell(`Couldn't unsubscribe from ${title}: ${whyFailed(e)}`, { not: onBrowse(get(), steamPageUrl(id)) });
-      get().failItem(steamPageUrl(id), `Couldn't unsubscribe: ${whyFailed(e)}`, again);
-    }
+    });
     get().bumpWsState();
   },
   // "Unsubscribe without deleting": the library keeps its copy (the backend copies it out of Steam's folder first)
@@ -1521,7 +1519,10 @@ export const useStore = create<State>((set, get) => ({
   setWallpaperPaused(p) { if (get().wallpaperPaused !== p) set({ wallpaperPaused: p }); },
   // `screen`: the target that changed ("all" when unnamed); a null path naming none stops every screen
   setPlaying(p, screen) {
-    playingEvents++; if (get().playStarting) playStarting(set, false);
+    const on = p === null && !screen ? "" : screen ?? "all";
+    playingEvents++; eventsOn[on] = (eventsOn[on] ?? 0) + 1;
+    const at = get().playStartingOn; // (back on All meanwhile: what plays there is All's)
+    if (get().playStarting && (!on || on === at || on === effectiveTarget(get().screens, at))) playStarting(set, false);
     set(playingPatch(get(), p === null && !screen ? {} : { ...get().playingBy, [screen ?? "all"]: p }));
     get().refreshPlayingStatus();
   },
@@ -1541,9 +1542,13 @@ export const useStore = create<State>((set, get) => ({
     for (const x of v.screens) if (x.connected && !x.follows && (newer || !(x.id in by))) by[x.id] = x.playing;
     // All's is null in a page read while no screen followed it: a screen back on All has it again, with no wallpaper-changed
     if (newer) by.all ??= v.allPlaying;
-    let picked = get().picked;
-    if (!pickedRead) { pickedRead = true; picked = v.picked || "all"; }
+    const picked = pickedIn(v, get().picked);
+    pickedRead = true;
+    const at = get().playStartingOn, was = get().screens;
     set({ screens: v, picked, ...playingPatch({ screens: v, picked }, by) });
+    // the screen a Play was pressed for went back on All: no event of its own comes any more
+    if (get().playStarting && at !== "all" && effectiveTarget(was, at) === at && effectiveTarget(v, at) !== at) playStarting(set, false);
+    if (get().statusPlaying) get().refreshPlayingStatus(); // the line names each screen
   },
   // Transient status message for 5s, then revert to the now-playing line.
   // `hold`: a notice the now-playing line mustn't replace before its 5 s are up (the switch it caused lands right after it)
@@ -1713,11 +1718,24 @@ function buildPlayingStatus(get: () => State): string {
   const line = playingLineOf(st);
   return st.vramHold ? (line ? `${st.vramHold} • ${line}` : st.vramHold) : line;
 }
+// With several screens the line says what each shows, in the carousel's order (one following All shows All's): "Left · Tidal
+// Glass · Right · Night Train", or "All · Tidal Glass" while every one follows. Guard: probe-screens screens:status:perScreen
+function screensLineOf(st: State, used: ScreenView[]): string {
+  const part = (who: string, target: string) => {
+    const p = st.playingBy[target];
+    return `${who} · ${p ? titleOf(st, p) : "nothing"}${p && target === "all" && st.keepCurrent ? LOOPING : ""}`;
+  };
+  if (used.every((x) => x.follows)) return st.playingBy.all ? part("All", "all") : "";
+  const on = used.map((x) => effectiveTarget(st.screens, x.id));
+  return on.some((t) => st.playingBy[t]) ? used.map((x, i) => part(x.name, on[i])).join(" · ") : "";
+}
+const LOOPING = ", looping this one (toggle-loop-current)";
+const titleOf = (st: State, p: string) => st.libraryItems.find((i) => i.videoPath === p)?.title ?? (p.split("/").pop() ?? "").replace(/\.[^.]+$/, "");
 function playingLineOf(st: State): string {
+  const used = usedScreens(st.screens);
+  if (used.length > 1) return screensLineOf(st, used);
   if (!st.playingPath) return "";
   const set = st.settings ?? {};
-  const titleOf = (p: string) => st.libraryItems.find((i) => i.videoPath === p)?.title
-    ?? (p.split("/").pop() ?? "").replace(/\.[^.]+$/, "");
   const parts: string[] = [];
   const pl = st.playlist, ps = st.playlistSettings;
   const inPl = pl.length > 1 && pl.includes(st.playingPath);
@@ -1727,7 +1745,7 @@ function playingLineOf(st: State): string {
   const sepScenes = ps.overrideGlobalSettings ? (ps.separateSceneTiming ?? true) : ((set.globalSeparateSceneTiming as boolean) ?? true);
   const scenesAfter = ps.overrideGlobalSettings ? (ps.switchScenesAfterSeconds ?? 1800) : ((set.globalSwitchScenesAfterSeconds as number) ?? 1800);
   const shuffle = ps.order === 1;
-  const cur = titleOf(st.playingPath);
+  const cur = titleOf(st, st.playingPath);
   if (inPl) {
     // advance-on-end: the interval is the minimum play time (player-adapter.md § Rotation)
     let desc = advance
@@ -1735,7 +1753,7 @@ function playingLineOf(st: State): string {
         + (sepScenes ? `, scenes after ${fmtInterval(scenesAfter)}` : "")
       : `${pl.length} wallpapers, every ${fmtInterval(interval)}`;
     if (shuffle) desc += " (shuffled)";
-    if (st.keepCurrent) desc += ", looping this one (toggle-loop-current)";
+    if (st.keepCurrent) desc += LOOPING;
     if (cur) desc += ` → ${cur}`;
     parts.push(desc);
   } else if (cur) {
@@ -1748,10 +1766,6 @@ function playingLineOf(st: State): string {
   if (Math.abs(spd - 1) > 0.01) parts.push(`${spd}×`);
   return parts.join(" • ");
 }
-
-// Counts the times another playlist replaced the bar (a load): a delete that started on one bar puts its failed items back
-// only into that bar (trashItems)
-let barGen = 0;
 
 // A saved playlist's row key in Load Playlist: its name, or the one a rename kept for it. A name saved again after its first
 // playlist was renamed gets one of its own (a name holds no "/").
@@ -1774,41 +1788,22 @@ async function sayRefused<T>(get: () => State, what: string, asked: Promise<T>):
   }
 }
 
-// Edits of the bar made on this page, and of its items: what a read of it asked before one can't know (readBar)
-let barEdits = 0, itemEdits = 0, itemsUnsaved = false;
-// the bar's saves, one after another: the last one sent is the last one the backend gets
-let barSaves: Promise<void> = Promise.resolve();
-// `items` false: only its settings or name changed
-function savePlaylistDebounced(get: () => State, items = true) {
-  barEdits++;
-  if (items) { itemEdits++; itemsUnsaved = true; }
-  clearTimeout(stateTimer); playlistBarSavePending = true;
-  stateTimer = setTimeout(() => { void flushPlaylistSave(get); }, 200);
-}
-// The bar's waiting save, sent now (nothing waiting: nothing sent), and any on its way already: over once the backend has them
-function flushPlaylistSave(get: () => State): Promise<void> {
-  if (playlistBarSavePending) {
-    clearTimeout(stateTimer); playlistBarSavePending = false; itemsUnsaved = false;
-    const { playlist, playlistSettings, playlistName } = get();
-    barSaves = barSaves.then(() => api.savePlaylistState({ videoPaths: playlist, settings: playlistSettings, name: playlistName })).then(() => {}, () => {});
-  }
-  return barSaves;
-}
-// The bar as the backend has it, asked once this page's edits of it are in, the waiting one sent first: its save going out
-// while the answer is on its way would leave nothing to tell that answer is older. askCurrent's rule, for the bar. `edited`,
-// `itemsEdited`: whether this page has changed it (its items) since, so that part of the answer is older than what is shown.
-// `newest`: asked right before an answer is shown, false when one asked later already was (libraryNewest's rule): a rename,
-// a delete or an Undo changes the bar without an edit here, and only the order tells its own read from one held up since before
-let barAsked = 0, barShown = 0;
-async function readBar(get: () => State) {
-  do await flushPlaylistSave(get); while (playlistBarSavePending); // an edit made during the wait goes first too
-  const at = ++barAsked, edits = barEdits, items = itemEdits;
-  const bar = await api.playlistState();
-  return {
-    bar, edited: () => playlistBarSavePending || barEdits !== edits, itemsEdited: () => itemsUnsaved || itemEdits !== items,
-    newest: () => { if (at < barShown) return false; barShown = at; return true; },
-  };
-}
+// the playlist bar's reads and saves, each for the bar it was made for (store/playlistBar.ts)
+const bars = playlistBars({
+  target: () => useStore.getState().barTarget(),
+  shown: () => { const s = useStore.getState(); return { of: s.barOf, videoPaths: s.playlist, settings: s.playlistSettings, name: s.playlistName }; },
+  show: (b) => {
+    const s = useStore.getState();
+    useStore.setState({ barOf: b.of, playlist: b.videoPaths, playlistSettings: b.settings ?? DEFAULT_PS, playlistName: b.name });
+    if (b.of !== s.barOf && s.statusPlaying) s.refreshPlayingStatus(); // with one screen the line tells of the list
+  },
+  read: (of) => api.playlistState(of),
+  save: (of, { settings, ...b }) => api.savePlaylistState(settings === undefined ? b : { ...b, settings: settings ?? DEFAULT_PS }, of),
+});
+// The bar goes where the selection does, whatever moved it: a pick, an unplug or a replug, a screen given its own or back on
+// All, here or elsewhere. After the change's own task, so a pass that brings the bar too (readBackend) needs no second read.
+// Guard: probe-screens screens:bar:unplugged, screens:bar:single
+useStore.subscribe((s, was) => { if (s.screens !== was.screens || s.selected !== was.selected) queueMicrotask(() => { void bars.follow(); }); });
 
 // How long the first reads may take before the backend counts as down. A slow start answers well inside it (.NET's first
 // run: the JIT, a big library's index read from a cold or spinning disk, a few seconds; the probe holds a read 10 s and
@@ -1887,7 +1882,15 @@ export function effectiveTarget(v: ScreensView | null, id: string): string {
   const x = v?.screens.find((s) => s.id === id);
   return x && !x.follows ? id : "all";
 }
-const playingBy = (by: Record<string, string | null>, target: string) => by[target] ?? null;
+// (All's wallpaper is none while every screen in use has its own: `all` then still holds what the last follower left showing)
+const playingBy = (v: ScreensView | null, by: Record<string, string | null>, target: string) => {
+  const used = usedScreens(v);
+  return target === "all" && used.length && !used.some((x) => x.follows) ? null : by[target] ?? null;
+};
+// something plays on a screen, selected or not: what Stop stops. Guard: probe-screens screens:status:perScreen
+export const anyPlaying = (s: State) => !!s.playingPath || usedScreens(s.screens).some((x) => !!playingBy(s.screens, s.playingBy, effectiveTarget(s.screens, x.id)));
+// what plays where the shown bar plays: the ring on its item, its "Go to playing" and its travel to it
+export const barPlaying = (s: State) => playingBy(s.screens, s.playingBy, s.barOf);
 // The selection for what the user picked: that screen while it is connected and in use, else All. One screen left has no
 // carousel to turn, so there it is what that screen shows: its own wallpaper, or All while it follows All (what a user with
 // one screen always has). Guard: probe-screens screens:car:singleOwn, screens:car:unplugged
@@ -1899,11 +1902,15 @@ function selectionOf(v: ScreensView | null, picked: string): string {
 // the selection, what plays per target and what plays on the selection, together: none is ever set without the others
 function playingPatch(st: Pick<State, "screens" | "picked">, by: Record<string, string | null>): Pick<State, "selected" | "playingBy" | "playingPath"> {
   const selected = selectionOf(st.screens, st.picked);
-  return { selected, playingBy: by, playingPath: playingBy(by, effectiveTarget(st.screens, selected)) };
+  return { selected, playingBy: by, playingPath: playingBy(st.screens, by, effectiveTarget(st.screens, selected)) };
 }
 // API: /current's `all` (= `path`) and `screens` (each screen with its own wallpaper)
-const byTarget = (cur: { path: string | null; all?: string | null; screens?: Record<string, string | null> } | null | undefined) =>
+const byTarget = (cur: { path: string | null; all?: string | null; screens?: Record<string, string | null> } | null | undefined): Record<string, string | null> =>
   ({ ...(cur?.screens ?? {}), all: cur?.all !== undefined ? cur.all : cur?.path ?? null });
+
+// what the user picked: the page's own, before its first read of the screens the one kept in screens.json.
+// Guard: probe-screens screens:car:picked
+const pickedIn = (v: ScreensView, picked: string) => (pickedRead ? picked : v.picked || "all");
 
 async function readBackend(set: Setter, get: () => State): Promise<boolean> {
   let unreachable = false;
@@ -1917,10 +1924,14 @@ async function readBackend(set: Setter, get: () => State): Promise<boolean> {
   });
   const curQ = askCurrent(), hGen = hiddenGen, sGen = screensEvents;
   const hiddenRead = api.hidden().then((v) => { hiddenAnswer = { h: { library: v.library ?? {}, browse: v.browse ?? {} }, gen: hGen }; return v; });
-  const [sources, themes, settings, cur, lib, pstate, names, depth, steam, todo, ops, hidden, screens] = await Promise.all([
-    r(api.sources()), r(api.themes()), r(api.settings()), r(curQ.reply), r(libRead), r(readBar(get)),
+  // the bar of the screen that will be selected (the first read brings the selection kept in screens.json): one read, and no
+  // moment of All's list before it
+  const screensRead = api.screens();
+  const barRead = screensRead.then((v) => effectiveTarget(v, selectionOf(v, pickedIn(v, get().picked))), () => get().barTarget()).then((of) => bars.ask(of));
+  const [sources, themes, settings, cur, lib, bar, names, depth, steam, todo, ops, hidden, screens] = await Promise.all([
+    r(api.sources()), r(api.themes()), r(api.settings()), r(curQ.reply), r(libRead), r(barRead),
     r(api.playlistNames(), false), r(api.undoDepth(), false), r(api.steamStatus(), false), r(api.steamTodo(), false),
-    r(api.libraryOps(), false), r(hiddenRead, false), r(api.screens(), false),
+    r(api.libraryOps(), false), r(hiddenRead, false), r(screensRead, false),
   ]);
   if (gen !== passGen) return !unreachable; // a fresh pass (Retry) replaced this one: its answers are the ones to show
   const st = get();
@@ -1944,11 +1955,6 @@ async function readBackend(set: Setter, get: () => State): Promise<boolean> {
   }
   if (cur) { if (curQ.fresh()) p.playingBy = byTarget(cur.v); p.keepCurrent = !!cur.v?.keep; p.scenesBlocked = cur.v?.scenesBlocked ?? null; if (curQ.holdFresh()) p.vramHold = cur.v?.vramHold ?? null; }
   if (lib) { if (libraryNewest(libGen)) p.libraryItems = keepSame(st.libraryItems, lib.v); p.libraryRead = true; p.libraryError = null; }
-  if (pstate && !pstate.v.edited() && pstate.v.newest()) {
-    const bar = pstate.v.bar;
-    if ((bar?.name ?? null) !== st.playlistName) barGen++; // another playlist loaded elsewhere
-    p.playlist = bar?.videoPaths ?? []; p.playlistSettings = bar?.settings ?? DEFAULT_PS; p.playlistName = bar?.name ?? null;
-  }
   if (names) p.playlistNames = names.v;
   if (depth) Object.assign(p, undoOf(depth.v));
   if (steam) p.steam = steam.v;
@@ -1960,6 +1966,9 @@ async function readBackend(set: Setter, get: () => State): Promise<boolean> {
   // Guard: probe-screens screens:ring:reload
   if (screens && sGen === screensEvents) get().setScreens(screens.v, { playing: curQ.fresh() });
   else if (p.playingBy) set(playingPatch(get(), p.playingBy));
+  // the bar only while it is still the selection's and unedited since; another one picked meanwhile is read by itself
+  if (bar) bars.bring(bar.v);
+  void bars.follow(); // (the same bar wanted, but an earlier read of it failed)
   if (steam) coolFromRead(steam.v);
   if (playingLine) get().refreshPlayingStatus(); // the now-playing line follows (a transient notice reverts to it itself)
   return !unreachable;
