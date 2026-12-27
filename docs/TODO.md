@@ -602,10 +602,14 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
         scripts' own errors, which WE's V8 throws too: a script bound to `visible` writing `.x` (3219908811,
         3243449890), `event` / `scene` out of scope (3042492564, 3326873240), a mangled `AUDIO_RESOLUTION_16` (3163060610), `update` exported twice
         (3432999904), layers that aren't in the scene (2890767643, 2904908532).
-      - World-space particle systems (system flags bit 0) take their object's scale and, as children, their own angles in
-        ours; WE applies neither (measured with still sprites). Six library scenes scale one: 2815800031, 3174556087,
-        3233141951, 3243449890, 3319542538, 3516106265. Measure first whether WE scales the distances an emitter spawns
-        at (gap audit, "Random particles, shafts and text against WE").
+      - 2511663284's fireflies are too blue (blue over green 0.60 in WE, 0.76-0.83 here): the `colorn` tint over a
+        colorrandom isn't WE's there, though row P5 of the gap audit was decoded. 43 scenes set `colorn`.
+      - `ropetrail` particles draw one line through all particles; WE draws a short trail behind each. It shows as long
+        thin lines across the sky in 3319542538 and 3516106265 (also used by 2815800031, 3042492564, 3243449890). Check
+        with it whether a rope's line sits beside WE's (21 px in a probe). Gap audit, "Random particles, shafts and text".
+      - A local child particle system's forces ignore its child scale (WE scales them), and a static local grandchild
+        ignores its parent's child entry. No library scene shows either.
+      - 3489263099: the bright vertical drops behind the window are missing (WE draws them at every reference time).
       - The 0.5 s reference frames of parallax scenes (3233141951, 3219908811, 3363252053, 3354740764, 2951169110,
         3289734539): WE's pointer arrives late in the capture; nudge earlier, or take that frame from wallpiper.
       - Owner's call: WE's cursor ripple (3184155462) scales with the frame time, weak at WE's 240 fps on Windows and

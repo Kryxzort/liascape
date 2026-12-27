@@ -3605,7 +3605,7 @@ aside. The whole-frame score alone decides nothing here: 3363252053's real diffe
   **Observed** (2.8.797, a private scene of still sprites, child emitters 30 canvas px beside their system; offset and
   half-maximum width):
 
-  | system | WE | ours, before | ours, after |
+  | system | WE | ours, before 0176 | ours, with 0176 |
   |---|---|---|---|
   | local child, scale 1 (static / eventfollow) | 29 / 30, 12 wide | 29, 12 | the same |
   | local child, scale 4 (static / eventfollow / eventspawn) | 119 / 121 / 121, 48-50 | 118 / 119 / 118, 48-50 | the same |
@@ -3618,15 +3618,68 @@ aside. The whole-frame score alone decides nothing here: 3363252053's real diffe
   | local system on an object at scale 3 | 88, 38 | 89, 36 | the same |
   | world-space system on an object at scale 3 | 29, 12 | 89, 36 | the same |
 
-  So a world-space child keeps its origin and takes neither the scale of its child entry nor its angles, and a
-  world-space system doesn't take its object's scale. **Fixed**: a world-space child ignores its child entry's scale;
-  a local one keeps it (a first version that dropped it for every child would have broken the local ones). Guard:
-  host_api_test `particle_child_scale_as_we`. 3042492564 and 3174556087, whose children are scaled too, score the same
-  before and after. **Left**: the object's scale and the child's angles on a world-space system. Whether WE scales the
-  distances an emitter spawns at was not measured, and it has to be known first: 3174556087 squashes its world-space
-  rain to scale y 0.1-0.26 and scores 0.046 with the scale applied. World-space systems on scaled objects: 2815800031,
-  3174556087, 3233141951, 3243449890, 3319542538, 3516106265. Not ported: a local child's scale per axis (we take the
-  mean of x and y; no library scene has an uneven one).
+  So the size of a world-space child's sprites and its emitter's origin ignore its child entry. **Fixed** in 0176 by
+  taking the child scale off everything, which was half wrong: still sprites at one spot can't show a spread or a
+  speed. Measured again (2.8.797, still sprites on a 3840 canvas, 5 s after the start unless said; offset, or half extent
+  of the lit area; "before" is with 0176):
+
+  | world-space system | WE | ours, before | ours, after |
+  |---|---|---|---|
+  | child at scale 4, box 40 × 20 | 159 × 80 | 45 × 25 | 159 × 79 |
+  | the same, velocity 10 (follow / spawn) | 199 / 195 | 49 / 49 | 195 / 194 |
+  | the same, ring 40 (follow / spawn) | 162 / 161 | 48 / 47 | 163 / 163 |
+  | the same, control point at 40 | 161 | 39 | 157 |
+  | the same, gravity 5 | 62 down | 62 | 61 |
+  | child at scale 2 in an object at scale 3, ring 20 | 120 | 89 | 122 |
+  | object at scale 3, box 40 × 20 | 119 × 59 | 134 × 76, sprites 3 times too big | 118 × 60 |
+  | the same, gravity 5 | 64 down | 187 | 64 |
+  | the same, ring 20 and emitter speed 10 | 108 | 216 | 109 |
+  | object at scale "3 1" turned 30°, box 40 × 20 | 106 × 71 | 121 × 78 | 110 × 72 |
+  | child at origin 40, emitter origin 30, object turned 30° | 65, 21 | 61, 35 | 65, 20 |
+  | follow child at origin 40 of a world-space system at scale 3 | 42 | 119 | 38 |
+  | world-space follow child at origin 40 of a local system at scale 3 | 121 | 119, sprites 3 times too big | 120 |
+
+  **The rule.** Take M, the scale and angles of the object and of every child entry on the way. M applies per axis to
+  the spawn distances, a control point's offset and the initializers' velocities. It doesn't apply to the sprites (size,
+  and upright for every orientation), the operators' forces (gravity, `controlpointattract`, `oscillateposition` work in
+  scene units and axes) or the emitter's own origin. The emitter's speed keeps its length and goes out along the scaled
+  offset. A child's own origin goes through its parent's M. A follow, spawn or death child belongs to a particle, so
+  under a world-space system the object's M doesn't reach it; a static local child there takes all of it. Local systems
+  take M whole. **Fixed**: 0177, 0178 and 0179. Guards: host_api_test `particle_child_scale_as_we`,
+  `particle_world_space_leaves_the_objects_scale`, `particle_world_space_keeps_the_emitters_origin`.
+
+  Scenes with a scaled or turned world-space system, distance to WE at 0.5 / 2 / 5 s, seed 7, before → after:
+
+  | scene | before | after | what changed |
+  |---|---|---|---|
+  | 2511663284 | 0.059 / 0.054 / 0.059 | 0.059 / 0.054 / 0.058 | the fireflies' trail spreads again; the glow's mean is the same |
+  | 2815800031 | 0.009 / 0.010 / 0.011 | the same | nothing visible |
+  | 3174556087 | 0.051 / 0.041 / 0.053 | 0.052 / 0.041 / 0.053 | the splashes on the stones are round rings, as in WE; they were squashed away |
+  | 3233141951 | 0.535 / 0.155 / 0.094 | 0.535 / 0.148 / 0.085 | the fog over the sword is gone, as in WE |
+  | 3243449890 | no usable reference (WE's crash dialog) | | the lines are a quarter as thick |
+  | 3319542538 | 0.071 / 0.058 / 0.070 | 0.046 / 0.039 / 0.044 | the shooting stars are a third as thick |
+  | 3489263099 | 0.038 / 0.065 / 0.066 | 0.037 / 0.066 / 0.066 | rain in other places |
+  | 3516106265 | 0.057 / 0.049 / 0.087 | 0.026 / 0.030 / 0.028 | the shooting stars are a third as thick |
+
+  At seed 11: 3319542538 0.079 / 0.076 / 0.077 → 0.043 / 0.053 / 0.047, 3516106265 0.043 / 0.040 / 0.103 → 0.022 /
+  0.027 / 0.033; 2511663284 and 3174556087 the same to 0.001.
+
+  2511663284's fireflies alone, WE against ours: 30 and 53 trail dots within 240 px of a firefly in WE's two frames, at a
+  median of 74-80 px; 47-57 at 76-98 px after, 0-6 with 0176, where the trail hid under its firefly.
+
+  3042492564, named here before as a scene with a scaled world-space child, has none: its one world-space system is an
+  object of its own at scale 1. Of 106 scenes three have a scaled one: 2511663284, 3174556087 and 3022080536 (whose
+  pictures don't change).
+
+  **Left**: 2511663284's fireflies are too blue (blue over green 0.60 in WE, 0.76-0.83 here in the scene, 0.50 against
+  0.80-0.84 for the fireflies alone; `colorn` "0 0.957 0.675" over a colorrandom of "136 255 80" to "174 255 106"), so
+  the tint of P5 isn't WE's in this case; `ropetrail` draws one line through all particles where WE draws a trail behind each (3319542538 and
+  3516106265 show long lines across the sky, and WE short dashes); a rope's line sits beside WE's in the probe (21 px at
+  scale 1), the material not ruled out; a local child's forces take its child scale in WE (92 px in 3 s at scale 4,
+  20 here) and a static local grandchild its parent's child entry, neither seen in a library scene; the bright drops of
+  3489263099, missing before and after. Not ported: a local child's scale per axis (we take the mean of x and y; no
+  library scene has an uneven one), and `turbulentvelocityrandom` at scale 0, which goes exactly along `forward` in WE
+  and in a random direction here (no library scene has it).
 - **3490034653**: the dialog bar (object 498, black at alpha 0.6, fading in over 1-2.5 s) was missing: rows 0.80-0.97 of
   the frame averaged 110.6 / 110.2 at 2 / 5 s against WE's 59.7 / 59.5. Its workshop fade 3124095265 has right and bottom
   widths of 0, and `smoothstep (1, 1 - u_RightWidth, v_TexCoord.x)` zeroed the layer. The author-shipped FXC blob folds

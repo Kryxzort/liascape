@@ -1785,64 +1785,237 @@ static bool particle_children_run () {
     return true;
 }
 
-// A child system's `scale` sizes and places a local child's particles, and does neither to a world-space one's (system
-// flags bit 0). WE 2.8.797, children at scale 1 and 4 whose emitter sits 30 beside them: local, the offset 30 -> 120 and
-// the sprite 4 times as wide; world-space, both as at scale 1. 2511663284's firefly trail (world-space, scale 20, sizes
-// 20-50) drew 400-1000 px glows that brightened the whole frame. Two static children at scale "3 3 1" of systems with no
-// particles of their own, sizes 8 (4 px wide), emitters 4 to the right: the local one 12 px wide around x 28, the
-// world-space one 4 px around x 20 (unpatched: as the local one)
+// The box of lit pixels a particle system draws in the 64x32 scene after `steps` frames of 1/30 s, y up; the system is the
+// object's own, or a static child of one without particles, at `scale` and `angles` (the object's, or the child entry's)
+struct ParticleBox {
+    int left = 64, right = -1, bottom = 32, top = -1;
+    double x () const { return (left + right + 1) / 2.0; }
+    double y () const { return (bottom + top + 1) / 2.0; }
+    int width () const { return right - left + 1; }
+    int height () const { return top - bottom + 1; }
+};
+struct ParticleCase {
+    bool child = false;
+    int flags = 0;
+    std::string scale = "1 1 1", angles = "0 0 0";
+    std::string emitter = "\"origin\":\"0 0 0\"";
+    std::string velocity = "0 0 0", gravity = "0 0 0";
+    /** the particles' size: half as many pixels wide */
+    int size = 4;
+    /** where the object stands, y up */
+    int x = 32, y = 16;
+    int steps = 3;
+    /** the child entry's origin, and the object's scale above it */
+    std::string childOrigin = "0 0 0", parentScale = "1 1 1";
+    std::string childType = "static";
+    int parentFlags = 0;
+};
+static bool particle_box (const ParticleCase& c, ParticleBox& box) {
+    const std::string white = "{\"name\":\"colorrandom\",\"min\":\"255 255 255\",\"max\":\"255 255 255\"},"
+                              "{\"name\":\"lifetimerandom\",\"min\":100,\"max\":100}";
+    const std::string size = std::to_string (c.size);
+    const std::string system = "{\"material\":\"materials/opaque.json\",\"maxcount\":40,\"flags\":" + std::to_string (c.flags)
+        + ",\"controlpoint\":[{\"id\":0,\"flags\":0,\"offset\":\"0 0 0\"},{\"id\":1,\"flags\":0,\"offset\":\"4 0 0\"}]"
+        + ",\"emitter\":[{\"name\":\"boxrandom\",\"directions\":\"1 1 0\",\"distancemin\":\"0 0 0\",\"distancemax\":\"0 0 0\","
+          "\"rate\":0,\"instantaneous\":40," + c.emitter + "}],\"initializer\":[{\"name\":\"sizerandom\",\"min\":" + size
+        + ",\"max\":" + size + "}," + white + ",{\"name\":\"velocityrandom\",\"min\":\"" + c.velocity + "\",\"max\":\""
+        + c.velocity + "\"}],\"operator\":[{\"name\":\"movement\",\"drag\":0,\"gravity\":\"" + c.gravity + "\"}]}\n";
+    // an event child belongs to one particle: a parent of one, too small to be seen
+    const std::string parent = "{\"material\":\"materials/opaque.json\",\"maxcount\":1,\"flags\":" + std::to_string (c.parentFlags)
+        + ",\"emitter\":[{\"name\":\"boxrandom\",\"origin\":\"0 0 0\",\"distancemin\":\"0 0 0\",\"distancemax\":\"0 0 0\",\"rate\":0,"
+          "\"instantaneous\":1}],\"initializer\":[{\"name\":\"sizerandom\",\"min\":0.01,\"max\":0.01}," + white
+        + "],\"children\":[{\"name\":\"particles/child.json\",\"type\":\"" + c.childType + "\",\"scale\":\"" + c.scale
+        + "\",\"angles\":\"" + c.angles + "\",\"origin\":\"" + c.childOrigin + "\"}]}\n";
+    std::string object = particle_object (1, "system.json", c.x, c.y);
+    const std::string from = "\"scale\":\"1 1 1\",\"angles\":\"0 0 0\"";
+    object.replace (object.find (from), from.size (),
+                    c.child ? "\"scale\":\"" + c.parentScale + "\",\"angles\":\"0 0 0\""
+                            : "\"scale\":\"" + c.scale + "\",\"angles\":\"" + c.angles + "\"");
+    std::vector<std::string> files;
+    const std::string dir = particle_scene (
+        object, "0 0 0", { { "system.json", c.child ? parent : system }, { "child.json", system } }, files);
+    ScriptRig rig;
+    CHECK (particle_rig_open (rig, dir, files), "load/build of %s failed", dir.c_str ());
+    for (int i = 0; i < c.steps; i++) {
+        rig.step ();
+    }
+    box = {};
+    unsigned char px[4] = { 0, 0, 0, 0 };
+    for (int row = 0; row < 32; row++) {
+        for (int x = 0; x < 64; x++) {
+            read_pixel (rig.fbo, x, row, px);
+            if (px[0] > 128) {
+                box.left = std::min (box.left, x);
+                box.right = std::max (box.right, x);
+                box.bottom = std::min (box.bottom, 31 - row);
+                box.top = std::max (box.top, 31 - row);
+            }
+        }
+    }
+    CHECK (box.right >= 0, "nothing drawn in %s", dir.c_str ());
+    return true;
+}
+static bool particle_box_is (const char* what, const ParticleCase& c, double x, double y, double width, double height) {
+    ParticleBox box;
+    if (!particle_box (c, box)) {
+        return false;
+    }
+    printf ("    %-52s %d x %d px at %.1f %.1f (want %g x %g at %g %g)\n", what, box.width (), box.height (), box.x (),
+            box.y (), width, height, x, y);
+    CHECK (std::abs (box.x () - x) <= 1.0 && std::abs (box.y () - y) <= 1.0, "%s: at %.1f %.1f, not %g %g", what, box.x (),
+           box.y (), x, y);
+    CHECK (std::abs (box.width () - width) <= 2.0 && std::abs (box.height () - height) <= 2.0,
+           "%s: %d x %d px, not %g x %g", what, box.width (), box.height (), width, height);
+    return true;
+}
+
+// a child system and its child entry's scale, as WE 2.8.797 draws still sprites: a local child (system flags bit 0 clear)
+// takes it whole, sprites and all; a world-space one spreads and starts out by it, but its sprites, its emitter's origin
+// and its emitter's speed stay as written (2511663284's firefly trail, scale "20 20 1", sizes 20-50, distance 6)
 static bool particle_child_scale_as_we () {
     if (!script_tests_can_run ()) {
         return true;
     }
-    const std::string white = "{\"name\":\"colorrandom\",\"min\":\"255 255 255\",\"max\":\"255 255 255\"}";
-    const std::string life = "{\"name\":\"lifetimerandom\",\"min\":100,\"max\":100}";
-    auto sys = [&] (const std::string& top, const char* instantaneous) {
-        return std::string ("{\"material\":\"materials/opaque.json\",\"maxcount\":10") + top
-             + ",\"emitter\":[{\"name\":\"sphererandom\",\"origin\":\"4 0 0\",\"directions\":\"1 1 0\",\"distancemin\":0,"
-               "\"distancemax\":0,\"rate\":0,\"instantaneous\":" + instantaneous + "}],"
-             + "\"initializer\":[{\"name\":\"sizerandom\",\"min\":8,\"max\":8}," + white + "," + life + "]}\n";
+    const std::string spread = "\"origin\":\"0 0 0\",\"distancemin\":\"6 2 0\",\"distancemax\":\"6 2 0\"";
+    ParticleCase local, world;
+    local.child = world.child = true;
+    world.flags = 1;
+    bool ok = true;
+    const auto both = [&] (const char* what, const std::function<void (ParticleCase&)>& set, std::array<double, 4> l,
+                           std::array<double, 4> w) {
+        ParticleCase a = local, b = world;
+        set (a);
+        set (b);
+        ok &= particle_box_is ((std::string ("local child, ") + what).c_str (), a, l[0], l[1], l[2], l[3]);
+        ok &= particle_box_is ((std::string ("world-space child, ") + what).c_str (), b, w[0], w[1], w[2], w[3]);
     };
-    auto parent = [&] (const char* child) {
-        return sys (std::string (",\"children\":[{\"name\":\"particles/") + child + "\",\"scale\":\"3 3 1\"}]", "0");
-    };
-    std::vector<std::string> files;
-    const std::string dir = particle_scene (
-        particle_object (1, "local.json", 16, 8) + "," + particle_object (2, "world.json", 16, 24), "0 0 0",
-        { { "dot.json", sys ("", "1") },
-          { "worlddot.json", sys (",\"flags\":1", "1") },
-          { "local.json", parent ("dot.json") },
-          { "world.json", parent ("worlddot.json") } },
-        files);
-    ScriptRig rig;
-    CHECK (particle_rig_open (rig, dir, files), "load/build of %s failed", dir.c_str ());
-    for (int i = 0; i < 5; i++) {
-        rig.step ();
+    both ("scale 3, size 8", [] (ParticleCase& c) { c.scale = "3 3 1"; c.size = 8; }, { 32, 16, 12, 12 }, { 32, 16, 4, 4 });
+    both ("scale 3, box 6 2", [&] (ParticleCase& c) { c.scale = "3 3 1"; c.emitter = spread; }, { 32, 16, 42, 18 },
+          { 32, 16, 38, 14 });
+    both ("scale 3, emitter origin 4", [] (ParticleCase& c) { c.scale = "3 3 1"; c.emitter = "\"origin\":\"4 0 0\""; },
+          { 44, 16, 6, 6 }, { 36, 16, 2, 2 });
+    both ("scale 3, control point 4", [] (ParticleCase& c) { c.scale = "3 3 1"; c.emitter = "\"origin\":\"0 0 0\",\"controlpoint\":1"; },
+          { 44, 16, 6, 6 }, { 44, 16, 2, 2 });
+    // 15 steps: 0.5 s
+    both ("scale 3, velocity 20", [] (ParticleCase& c) { c.scale = "3 3 1"; c.velocity = "20 0 0"; c.x = 16; c.steps = 15; },
+          { 46, 16, 6, 6 }, { 46, 16, 2, 2 });
+    both ("scale 3, emitter speed 10 from box 2",
+          [] (ParticleCase& c) {
+              c.scale = "3 3 1";
+              c.emitter = "\"origin\":\"0 0 0\",\"distancemin\":\"2 0 0\",\"distancemax\":\"2 0 0\",\"speedmin\":10,\"speedmax\":10";
+              c.steps = 15;
+          },
+          { 32, 16, 48, 6 }, { 32, 16, 24, 2 });
+    const auto turned = [&] (ParticleCase& c) { c.angles = "0 0 1.5707963"; c.emitter = spread; };
+    both ("turned 90, box 6 2", turned, { 32, 16, 6, 14 }, { 32, 16, 6, 14 });
+    // per axis (a local one's sprites take the mean: 4 px)
+    both ("scale 3 1, box 6 2", [&] (ParticleCase& c) { c.scale = "3 1 1"; c.emitter = spread; }, { 32, 16, 40, 8 },
+          { 32, 16, 38, 6 });
+    // an event child takes it alike
+    world.childType = "eventfollow";
+    ParticleCase follow = world;
+    follow.scale = "3 3 1";
+    follow.emitter = spread;
+    ok &= particle_box_is ("world-space follow child, scale 3, box 6 2", follow, 32, 16, 38, 14);
+    return ok;
+}
+
+// a world-space system (system flags bit 0) on a scaled or turned object, as WE 2.8.797 draws still sprites: the object's
+// scale (per axis) and angles take the spawn distances and the velocity; the sprites keep their size and stand upright, and
+// the forces are the scene's. A child takes the whole chain, but an event child of a world-space system belongs to a
+// particle in the scene and takes only its own entry. A local system takes everything, as before
+static bool particle_world_space_leaves_the_objects_scale () {
+    if (!script_tests_can_run ()) {
+        return true;
     }
-    // the lit pixels of a row: how many, and twice their centre
-    auto lit = [&] (int row, int& width, int& centre2) {
-        int first = -1, last = -1;
-        unsigned char px[4] = { 0, 0, 0, 0 };
-        width = 0;
-        for (int x = 0; x < 64; x++) {
-            read_pixel (rig.fbo, x, row, px);
-            if (px[0] > 128) {
-                first = first < 0 ? x : first;
-                last = x;
-                width++;
-            }
-        }
-        centre2 = first + last + 1;
+    const std::string spread = "\"origin\":\"0 0 0\",\"distancemin\":\"6 2 0\",\"distancemax\":\"6 2 0\"";
+    const std::string at4 = "\"origin\":\"0 0 0\",\"controlpoint\":1";
+    bool ok = true;
+    const auto is = [&] (const char* what, int flags, const std::function<void (ParticleCase&)>& set, double x, double y,
+                         double w, double h) {
+        ParticleCase c;
+        c.flags = flags;
+        set (c);
+        ok &= particle_box_is (what, c, x, y, w, h);
     };
-    int localWidth, localCentre, worldWidth, worldCentre;
-    // (rows count from the top: y 8 is row 24)
-    lit (24, localWidth, localCentre);
-    lit (8, worldWidth, worldCentre);
-    printf ("    local child: %d px around x %.1f (want 12, 28); world-space: %d px around x %.1f (want 4, 20)\n",
-            localWidth, localCentre / 2.0, worldWidth, worldCentre / 2.0);
-    CHECK (std::abs (localWidth - 12) <= 1 && std::abs (localCentre - 56) <= 2, "the local child's sprite isn't scaled");
-    CHECK (std::abs (worldWidth - 4) <= 1 && std::abs (worldCentre - 40) <= 2, "the world-space child took the scale");
-    return true;
+    const auto big = [] (ParticleCase& c) { c.scale = "3 3 1"; c.size = 8; };
+    is ("local, scale 3, size 8", 0, big, 32, 16, 12, 12);
+    is ("world-space, scale 3, size 8", 1, big, 32, 16, 4, 4);
+    const auto box = [&] (ParticleCase& c) { c.scale = "3 3 1"; c.emitter = spread; };
+    is ("local, scale 3, box 6 2", 0, box, 32, 16, 42, 18);
+    is ("world-space, scale 3, box 6 2", 1, box, 32, 16, 38, 14);
+    const auto uneven = [&] (ParticleCase& c) { c.scale = "3 1 1"; c.emitter = spread; };
+    is ("local, scale 3 1, box 6 2", 0, uneven, 32, 16, 42, 6);
+    is ("world-space, scale 3 1, box 6 2", 1, uneven, 32, 16, 38, 6);
+    is ("world-space, turned 90, box 6 2", 1,
+        [&] (ParticleCase& c) { c.angles = "0 0 1.5707963"; c.emitter = spread; }, 32, 16, 6, 14);
+    is ("world-space, scale 3, control point 4", 1, [&] (ParticleCase& c) { c.scale = "3 3 1"; c.emitter = at4; }, 44, 16, 2, 2);
+    // 15 steps: 0.5 s, 20 px/s x 3
+    is ("world-space, scale 3, velocity 20", 1,
+        [] (ParticleCase& c) { c.scale = "3 3 1"; c.velocity = "20 0 0"; c.x = 16; c.steps = 15; }, 46, 16, 2, 2);
+    // ... and 80 px/s² for 0.5 s: about 10 px, whatever the scale, down whatever the turn
+    ParticleCase plain;
+    plain.gravity = "0 -80 0";
+    plain.steps = 15;
+    plain.y = 26;
+    ParticleBox still;
+    ok &= particle_box (plain, still);
+    const double fell = still.y ();
+    printf ("    gravity 80 on a local system at scale 1: at y %.1f after 0.5 s from 26\n", fell);
+    CHECK (fell < 20, "gravity moved it to %.1f only", fell);
+    const auto falls = [&] (ParticleCase& c) { c.gravity = plain.gravity; c.steps = 15; c.y = 26; };
+    is ("world-space, scale 2, gravity 80", 1, [&] (ParticleCase& c) { falls (c); c.scale = "2 2 1"; }, 32, fell, 2, 2);
+    is ("world-space, turned 90, gravity 80", 1, [&] (ParticleCase& c) { falls (c); c.angles = "0 0 1.5707963"; }, 32, fell, 2, 2);
+
+    // children of an object at scale 3: child origin 4, box 2 1, sprites 2 px
+    const std::string small = "\"origin\":\"0 0 0\",\"distancemin\":\"2 1 0\",\"distancemax\":\"2 1 0\"";
+    const auto child = [&] (int parentFlags, const char* type) {
+        return [&small, parentFlags, type] (ParticleCase& c) {
+            c.child = true;
+            c.parentScale = "3 3 1";
+            c.childOrigin = "4 0 0";
+            c.emitter = small;
+            c.parentFlags = parentFlags;
+            c.childType = type;
+        };
+    };
+    is ("local child of a local system", 0, child (0, "static"), 44, 16, 18, 12);
+    is ("world-space child of a local system", 1, child (0, "static"), 44, 16, 14, 8);
+    is ("world-space follow child of a local system", 1, child (0, "eventfollow"), 44, 16, 14, 8);
+    is ("local child of a world-space system", 0, child (1, "static"), 44, 16, 18, 12);
+    is ("world-space follow child of a world-space system", 1, child (1, "eventfollow"), 36, 16, 6, 4);
+    is ("local follow child of a world-space system", 0, child (1, "eventfollow"), 36, 16, 6, 4);
+    return ok;
+}
+
+// ... and its emitter's own origin is in the scene's units and axes: 30 to the right stays 30 to the right on an object
+// turned by 90 degrees (WE 2.8.797), and in a child at origin 40 under scale 3 it is at 40 x 3 + 30
+static bool particle_world_space_keeps_the_emitters_origin () {
+    if (!script_tests_can_run ()) {
+        return true;
+    }
+    bool ok = true;
+    const auto is = [&] (const char* what, int flags, const std::function<void (ParticleCase&)>& set, double x, double y,
+                         double w) {
+        ParticleCase c;
+        c.flags = flags;
+        c.emitter = "\"origin\":\"4 0 0\"";
+        set (c);
+        ok &= particle_box_is (what, c, x, y, w, w);
+    };
+    const auto turned = [] (ParticleCase& c) { c.angles = "0 0 1.5707963"; };
+    is ("local, turned 90, emitter origin 4", 0, turned, 32, 20, 2);
+    is ("world-space, turned 90, emitter origin 4", 1, turned, 36, 16, 2);
+    const auto scaled = [] (ParticleCase& c) { c.scale = "3 3 1"; };
+    is ("local, scale 3, emitter origin 4", 0, scaled, 44, 16, 6);
+    is ("world-space, scale 3, emitter origin 4", 1, scaled, 36, 16, 2);
+    const auto childTurned = [&] (ParticleCase& c) { c.child = true; turned (c); };
+    is ("local child turned 90, emitter origin 4", 0, childTurned, 32, 20, 2);
+    is ("world-space child turned 90, emitter origin 4", 1, childTurned, 36, 16, 2);
+    const auto under = [] (ParticleCase& c) { c.child = true; c.parentScale = "3 3 1"; c.childOrigin = "4 0 0"; };
+    is ("local child at 4 under scale 3, emitter origin 4", 0, under, 56, 16, 6);
+    is ("world-space child at 4 under scale 3, emitter origin 4", 1, under, 48, 16, 2);
+    return ok;
 }
 
 // B11 (P10, P34, P35): control points. Systems whose sphererandom emitter spawns at control point 1, read on the centre
@@ -10493,6 +10666,8 @@ int main (int argc, char** argv) {
     run ("particle_half_steps_below_21_fps", particle_half_steps_below_21_fps);
     run ("particle_children_run", particle_children_run);
     run ("particle_child_scale_as_we", particle_child_scale_as_we);
+    run ("particle_world_space_leaves_the_objects_scale", particle_world_space_leaves_the_objects_scale);
+    run ("particle_world_space_keeps_the_emitters_origin", particle_world_space_keeps_the_emitters_origin);
     run ("particle_control_points", particle_control_points);
     run ("puppet_warp_as_we", puppet_warp_as_we);
     run ("parallax_follows_the_pointer", parallax_follows_the_pointer);
