@@ -23,7 +23,7 @@ public sealed class ImportRefused(string message, string reason, bool final, Exc
 // Every kind comes in through AdmitAsync and answers with the item as /library lists it (LibraryService.LoadOne); a kind
 // adds only how its source is placed and what its index entry says.
 // Guard: scripts/test-item-actions.sh § import, scripts/test-folder-import.sh
-public static class ImportService
+public static partial class ImportService
 {
     public static readonly string[] ImageExtensions = [".png", ".jpg", ".jpeg", ".webp"];
 
@@ -45,9 +45,9 @@ public static class ImportService
     // `sourceId`: what the index names as its source in place of "import:<path>" (an import from a link: its address, which
     // its re-import finds). `take`: the file is the import's own (a link's download in the library's trash): moved in, never
     // copied or linked. `own`: the card picture and the moving preview its package brings (a gif or webp), instead of a frame
-    // of the media.
+    // of the media. `placing`: told the item's key and source right before anything is written there (Mend).
     public static async Task<LibraryItem?> ImportAsync(string sourcePath, string title, bool link = false, Action<LibMeta>? meta = null,
-        string? sourceId = null, bool take = false, Pictures? own = null)
+        string? sourceId = null, bool take = false, Pictures? own = null, Action<string, string>? placing = null)
     {
         if (!File.Exists(sourcePath)) { Console.WriteLine($"import: {sourcePath}: the file isn't there"); return null; }
         string src = Path.GetFullPath(sourcePath);
@@ -81,7 +81,7 @@ public static class ImportService
                 Replace(item, fresh, () => Directory.Move(stage, item));
             }
             finally { LibraryService.TryDeleteDir(stage); }
-        }, (m, name) => { m.Title = name; meta?.Invoke(m); });
+        }, (m, name) => { m.Title = name; meta?.Invoke(m); }, placing);
 
         async Task FillAsync(string dir, string name, bool linked)
         {
@@ -140,7 +140,7 @@ public static class ImportService
     // and moved in. LivelyInfo.json's author, description and page go in the index. A zip whose content isn't what it states
     // throws, lands nothing, and is remembered as refused. null when the package is gone.
     // Guard: scripts/test-folder-import.sh § lively
-    public static async Task<LibraryItem?> ImportLivelyAsync(FolderScanner.Found f, bool link, Action<LibMeta>? meta = null)
+    public static async Task<LibraryItem?> ImportLivelyAsync(FolderScanner.Found f, bool link, Action<LibMeta>? meta = null, Action<string, string>? placing = null)
     {
         if (f.Lively is not { } p) return null;
         bool zip = File.Exists(f.Path);
@@ -152,7 +152,7 @@ public static class ImportService
                 var u = await Task.Run(() => LivelyPackage.Unpack(f.Path, stage));
                 p = u.Package with { File = u.Media, Thumbnail = u.Thumbnail, Preview = u.Preview };
             }
-            return await ImportAsync(p.File, p.Title, link: link && !zip, sourceId: FolderScanner.ImportPrefix + f.Path, take: zip, own: new Pictures(p.Thumbnail, p.Preview),
+            return await ImportAsync(p.File, p.Title, link: link && !zip, sourceId: FolderScanner.ImportPrefix + f.Path, take: zip, own: new Pictures(p.Thumbnail, p.Preview), placing: placing,
                 meta: (m) => { m.AuthorName = p.Author; m.Description = p.Description; m.PageUrl = p.Page; meta?.Invoke(m); });
         }
         catch (InvalidDataException e) when (zip)
@@ -170,7 +170,7 @@ public static class ImportService
     // to the folder, or a copy built in a staging folder under the library's trash and moved in
     // whole, so a copy cut short never shows as the item. A re-import keeps the item's form and copies a copy again (the
     // folder changed). null when the folder is gone or isn't an item folder.
-    public static async Task<LibraryItem?> ImportFolderAsync(FolderScanner.Found f, bool link, Action<LibMeta>? meta = null)
+    public static async Task<LibraryItem?> ImportFolderAsync(FolderScanner.Found f, bool link, Action<LibMeta>? meta = null, Action<string, string>? placing = null)
     {
         if (!f.Folder || !Directory.Exists(f.Path)) { Console.WriteLine($"import: {f.Path}: the folder isn't there"); return null; }
         string src = Path.GetFullPath(f.Path);
@@ -184,7 +184,7 @@ public static class ImportService
             m.IsScene = f.Kind == "scene";
             m.WorkshopId = f.WorkshopId;
             meta?.Invoke(m);
-        });
+        }, placing);
         return Landed(src, key);
     }
 
@@ -204,7 +204,8 @@ public static class ImportService
     // folder; an item that was the other kind keeps only what the user set, never the old file's facts. The key back.
     // An entry that can't be written fails the import, and a new item goes again: without its source in the index, importing
     // it once more would add a second one. Guard: scripts/test-folder-import.sh § meanwhile
-    private static async Task<string> AdmitAsync(string sourceId, string title, bool folder, Func<string, string, bool, Task> place, Action<LibMeta, string> describe)
+    private static async Task<string> AdmitAsync(string sourceId, string title, bool folder, Func<string, string, bool, Task> place, Action<LibMeta, string> describe,
+        Action<string, string>? placing)
     {
         await Gate.WaitAsync();
         try
@@ -214,6 +215,7 @@ public static class ImportService
             string key = KeyFor(sourceId, title);
             string item = Path.Combine(LibraryStore.SourceDir(LibraryStore.Imported), key);
             bool fresh = !Taken(item), otherKind = !fresh && IsFolderItem(item) != folder;
+            placing?.Invoke(key, sourceId);
             await place(item, key, fresh);
             LibraryStore.UpdateIndex(LibraryStore.Imported, (index) =>
             {
@@ -266,7 +268,40 @@ public static class ImportService
         return media == null ? null : LibraryService.IsSymlink(media);
     }
 
-    private static string NewStage() => Path.Combine(LibraryService.TrashPath, $"import-{Guid.NewGuid():N}"[..15]);
+    private static string NewStage() => Path.Combine(LibraryService.TrashPath, $"{StagePrefix}{Guid.NewGuid():N}"[..15]);
+    private const string StagePrefix = "import-";
+
+    // The staging folders on disk; at startup, before any import, all left by a run that was cut off. Never an "-old" one
+    // (Replace): it may hold the only copy of an item that was being replaced.
+    internal static List<string> LeftStages()
+    {
+        try { return Directory.GetDirectories(LibraryService.TrashPath, StagePrefix + "*").Where(d => !d.EndsWith("-old", StringComparison.Ordinal)).ToList(); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return []; }
+    }
+
+    // The item an import was cut off in (the app killed, a power cut), at startup before any other import: `key` was that
+    // import's (AdmitAsync's `placing`). A file half copied goes. A folder with no index entry is that import's own: whole, it
+    // gets its entry, so importing its source again is the same item, not a second one beside it; else it goes.
+    // Guard: scripts/test-folder-import.sh § cut off
+    internal static void Mend(string key, string sourceId)
+    {
+        string item = Path.Combine(LibraryStore.SourceDir(LibraryStore.Imported), key);
+        if (!Taken(item)) return;
+        if (!LibraryService.IsSymlink(item))
+            foreach (var part in Directory.GetFiles(item).Where(f => PartName().IsMatch(f))) File.Delete(part);
+        LibraryStore.UpdateIndex(LibraryStore.Imported, (index) =>
+        {
+            if (index.ContainsKey(key) || LibraryStore.KeptEntry(index, key) != null) return false;
+            if (LibraryService.LoadOne(LibraryStore.Imported, key) == null) { LibraryService.TryDeleteDir(item); return false; }
+            index[key] = new LibMeta { Title = key, SourceUrl = sourceId };
+            return true;
+        });
+    }
+
+    // PlaceAsync's side file; with a media extension after it too, as an earlier build named it: one left in an item's folder
+    // would be taken for its media
+    [System.Text.RegularExpressions.GeneratedRegex(@"\.[0-9a-f]{32}\.part(\.[^./]+)?$")]
+    private static partial System.Text.RegularExpressions.Regex PartName();
 
     // `put` makes what comes at `item` in place of what is there, which is back as it was when `put` throws. A link is only
     // ever unlinked: nothing behind it is touched. `fresh`: the name was free, and what has it by now isn't this import's to

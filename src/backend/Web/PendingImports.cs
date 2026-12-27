@@ -1,0 +1,203 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.Json;
+using Liascape.Helpers;
+
+namespace Liascape.Web;
+
+// The folder imports still to do, on disk, so one the app's quit, a crash or a power cut stops goes on at the next start with
+// the files it hadn't reached (FolderImportOps). One file per import in <data>/imports/, which only `serve` writes: its first
+// line is what the user asked for (Want), written and synced to the disk before the request is answered; after it one short
+// line per step, appended, so an import of thousands never rewrites its list. The file goes when its import ends.
+//   try <n>      item n (its place in Paths; Paths.Count = the presets' bases) is being looked at and imported
+//   key <n> [key, source]   …it goes to imported/<key>
+//   done <n>     it landed        had <n>   the library had it already
+//   failed <n>   it didn't come in: tried again after a restart, since failures are told only when the import ends
+//   quit         the app was closed while an item was being imported
+// The last lines can be missing after a power cut, never the first. A file whose `done` is missing is found again by its source
+// in the library's index. A `try` nothing follows is a run that died there: after GiveUpAfter of them the item is left out and
+// told as failed, so one that brings the backend down doesn't do so at every start.
+// Guard: scripts/test-folder-import.sh § cut off
+public static class PendingImports
+{
+    public sealed record Want(List<string> Paths, bool Copy, string? Watch, List<string> Skip, List<string> Roots);
+
+    private const int GiveUpAfter = 3;
+    private static string Folder => Path.Combine(AppDirs.Data, "imports");
+    private static readonly object Gate = new();   // every batch's state and file, and the stop
+    private static bool _stopping;
+    private static Batch? _running;
+    private static List<Batch> _left = [];
+    private static List<string> _stages = [];
+
+    public static bool Stopping { get { lock (Gate) return _stopping; } }
+
+    // The app closes: no import starts another item, and the one being imported isn't taken for a crash.
+    public static void Stop()
+    {
+        lock (Gate) { if (_stopping) return; _stopping = true; _running?.Write("quit"); }
+    }
+
+    // Before the API answers: what the last run left. Only the items it was cut off in are looked at (their half-made folders
+    // must not list as wallpapers); everything else waits for TakeLeft.
+    public static void Load()
+    {
+        _stages = ImportService.LeftStages();
+        if (!Directory.Exists(Folder)) return;
+        foreach (var file in Directory.GetFiles(Folder).Order(StringComparer.Ordinal))
+            try
+            {
+                if (Batch.Read(file) is { } b) _left.Add(b);
+                else File.Delete(file);   // cut off while it was written: its request was never answered
+            }
+            catch (Exception e) { Console.WriteLine($"import: {file} can't be read, its import doesn't go on: {e.Message}"); }
+        foreach (var (key, source) in _left.SelectMany(b => b.CutAt).ToList())
+            try { ImportService.Mend(key, source); }
+            catch (Exception e) { Console.WriteLine($"import: {key}, cut off by the last stop: {e.Message}"); }
+    }
+
+    // the imports to go on with, once; the staging folders the last run left go too
+    public static List<Batch> TakeLeft()
+    {
+        foreach (var s in _stages) LibraryService.TryDeleteDir(s);
+        _stages = [];
+        var left = _left;
+        _left = [];
+        return left;
+    }
+
+    public static Batch Add(Want want)
+    {
+        var b = new Batch(want);
+        try
+        {
+            Directory.CreateDirectory(Folder);
+            b.Create(Path.Combine(Folder, $"{DateTime.UtcNow.Ticks:D19}-{Guid.NewGuid().ToString("N")[..8]}"));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        { Console.WriteLine($"import: not saved, a restart would drop what is left of it: {e.Message}"); }
+        return b;
+    }
+
+    public sealed class Batch(Want want)
+    {
+        public Want Want => want;
+        private readonly Dictionary<string, int> _at = want.Paths.Select((p, i) => (p, i)).ToDictionary(x => x.p, x => x.i, StringComparer.Ordinal);
+        private string? _file;
+        private FileStream? _log;
+
+        // what the lines say (Apply), an earlier run's and this one's
+        private readonly HashSet<int> _done = [], _had = [];
+        private readonly Dictionary<int, int> _died = [];                     // `try`s nothing followed
+        private readonly Dictionary<int, (string Key, string Source)?> _open = [];   // tried, not ended
+        private int _now = -1;                                                // the item being imported
+
+        private HashSet<int> _cut = [], _landed = [];                         // as this run found them
+        private readonly HashSet<int> _ended = [];                            // in this run or before
+
+        internal void Create(string file)
+        {
+            // straight to its name and synced: the sync covers a new file's name, not a rename that follows it
+            var fs = new FileStream(file, FileMode.CreateNew, FileAccess.Write, FileShare.Read);
+            try { fs.Write(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(want) + "\n")); fs.Flush(flushToDisk: true); }
+            catch { try { fs.Dispose(); } catch (IOException) { } File.Delete(file); throw; }
+            (_file, _log) = (file, fs);
+        }
+
+        internal static Batch? Read(string file)
+        {
+            var bytes = File.ReadAllBytes(file);
+            int end = Array.LastIndexOf(bytes, (byte)'\n') + 1;   // a last line cut short says nothing
+            if (end == 0) return null;
+            var lines = Encoding.UTF8.GetString(bytes, 0, end).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+            var b = new Batch(JsonSerializer.Deserialize<Want>(lines[0]) ?? throw new JsonException("no import in it"));
+            foreach (var line in lines.Skip(1)) b.Apply(line);
+            b._now = -1;
+            b._cut = [.. b._open.Keys];
+            b._landed = [.. b._done];
+            b._ended.UnionWith(b._done.Concat(b._had).Where(n => n < b.Want.Paths.Count));
+            b._file = file;
+            b._log = new FileStream(file, FileMode.Open, FileAccess.Write, FileShare.Read);
+            b._log.SetLength(end);
+            b._log.Seek(0, SeekOrigin.End);
+            return b;
+        }
+
+        private void Apply(string line)
+        {
+            var w = line.Split(' ', 3);
+            if (w[0] == "quit") { Closed(); return; }
+            if (w.Length < 2 || !int.TryParse(w[1], out int n) || n < 0 || n > want.Paths.Count) return;
+            switch (w[0])
+            {
+                case "try": _now = n; _died[n] = _died.GetValueOrDefault(n) + 1; _open.TryAdd(n, null); break;
+                case "key" when w.Length == 3:
+                    try { if (JsonSerializer.Deserialize<string[]>(w[2]) is [var key, var source]) _open[n] = (key, source); } catch (JsonException) { }
+                    break;
+                case "done" or "had" or "failed":
+                    if (_now == n) Closed();
+                    _open.Remove(n);
+                    if (w[0] == "done") _done.Add(n); else if (w[0] == "had") _had.Add(n);
+                    break;
+            }
+        }
+        private void Closed() { if (_now >= 0) _died[_now]--; _now = -1; }
+
+        internal void Write(string line)
+        {
+            Apply(line);
+            if (_log == null) return;
+            try { _log.Write(Encoding.UTF8.GetBytes(line + "\n")); _log.Flush(); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                Console.WriteLine($"import: its progress isn't saved any more: {e.Message}");
+                try { _log.Dispose(); } catch (IOException) { }
+                _log = null;
+            }
+        }
+
+        // where the items the last run was cut off in were going
+        internal IEnumerable<(string Key, string Source)> CutAt => _open.Values.OfType<(string, string)>();
+
+        public int Ended { get { lock (Gate) return _ended.Count; } }
+        public List<string> Left { get { lock (Gate) return want.Paths.Where((_, i) => !_ended.Contains(i)).ToList(); } }
+        // what an earlier run landed (its playlist, its presets' bases are still to do: they come after the last item)
+        public List<string> LandedBefore => want.Paths.Where((_, i) => _landed.Contains(i)).ToList();
+        public List<string> Landed { get { lock (Gate) return want.Paths.Where((_, i) => _done.Contains(i)).ToList(); } }
+        // the last run stopped in the middle of it
+        public bool WasCut(string path) => _cut.Contains(_at[path]);
+
+        public bool GivenUp(string path) => GivenUp(_at[path]);
+        private bool GivenUp(int n) { lock (Gate) return _died.GetValueOrDefault(n) >= GiveUpAfter; }
+
+        // false: the app is closing, nothing more starts
+        public bool Try(string path) => Try(_at[path]);
+        private bool Try(int n) { lock (Gate) { if (_stopping) return false; _running = this; Write($"try {n}"); return true; } }
+        public bool TryBases() => !GivenUp(want.Paths.Count) && Try(want.Paths.Count);
+        public void BasesDone() { lock (Gate) Write($"done {want.Paths.Count}"); }
+
+        public void Placing(string key, string source)
+        { lock (Gate) if (_now >= 0) Write($"key {_now} {JsonSerializer.Serialize(new[] { key, source })}"); }
+
+        public void Done(string path) => End(path, "done");
+        public void Had(string path) => End(path, "had");
+        public void Failed(string path) => End(path, "failed");
+        private void End(string path, string how) { lock (Gate) { _ended.Add(_at[path]); Write($"{how} {_at[path]}"); } }
+        public void LeaveOut(string path) { lock (Gate) _ended.Add(_at[path]); }
+
+        // the import ended and its failures are told
+        public void Drop()
+        {
+            lock (Gate)
+            {
+                if (_running == this) _running = null;
+                try { _log?.Dispose(); if (_file != null) File.Delete(_file); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Console.WriteLine($"import: {_file} not removed: {e.Message}"); }
+                _log = null; _file = null;
+            }
+        }
+    }
+}

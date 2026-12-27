@@ -12,6 +12,7 @@ paths:
   - "src/backend/Helpers/HiddenItems.cs"
   - "src/backend/Helpers/ScreensService.cs"
   - "src/backend/Models/ScreenSetup.cs"
+  - "src/backend/Web/PendingImports.cs"
   - "scripts/test-hidden.sh"
   - "scripts/test-settings-merge.sh"
   - "scripts/test-cross-process.sh"
@@ -28,7 +29,8 @@ the hidden cards `~/.local/share/liascape/hidden.json` (`src/backend/Helpers/Hid
 that doesn't parse is never written over; Guard: `scripts/test-hidden.sh`), the screens `~/.config/liascape/screens.json`
 (`ScreensFile`, written only by `ScreensService.Update`; a file that doesn't parse is never written over).
 The CLI, `serve` and the player-side processes all read and write them concurrently, but for the failed imports
-`~/.local/share/liascape/import-failures.json`: `serve`'s alone (`src/backend/Web/ImportFailures.cs`).
+`~/.local/share/liascape/import-failures.json`: `serve`'s alone (`src/backend/Web/ImportFailures.cs`), and the imports still to do, `~/.local/share/liascape/imports/`:
+`serve`'s alone too, append-only (§ Pending imports).
 
 ## Writing
 - Every settings write is field-level: `SettingsService.Update(s => s.Field = …)` or `Patch`. `Save` is private; never load, change and save a whole copy (it reverts what another writer saved meanwhile).
@@ -41,6 +43,14 @@ The CLI, `serve` and the player-side processes all read and write them concurren
   - After a backend restart an old name posted by a page still open isn't corrected (the old → new names live in one process).
   - An edit saved in the instant a playing wallpaper is deleted with no rotation running can be lost: the Play that follows saves the list it was given.
 - Formats may change freely before the first release (`CLAUDE.md` § Hard rules): no migration or compatibility code. A removed setting's key loads as an unknown one and disappears on the next save.
+
+## Pending imports (`src/backend/Web/PendingImports.cs`)
+- One file per folder import: its request, synced to disk before `/library/import-found` answers, then one appended line per step; never rewrite the list per file. A last line cut short is dropped on load.
+- Nothing lands twice: a `done` line, else the source in the library's index. An import names its key before it writes there (`ImportService`'s `placing`), so `ImportService.Mend` finishes or removes that one folder before the API answers; never remove an `imported/` folder just because it has no index entry.
+- What follows an import (its failures told, the playlist, the presets' bases, the folder watched) comes once, after its last item.
+- A file the backend died on three times is told as failed; a quit doesn't count.
+- `POST /library/import` and an import from a link answer their caller and aren't kept.
+- Guard: `scripts/test-folder-import.sh` § cut off.
 
 ## Secrets
 - `settings.json` holds no secrets. The Steam sign-in's tokens live in `Helpers/SecretStore.cs` (keyring, else `steam-auth.json`; `.claude/rules/backend/sources-steam.md`).

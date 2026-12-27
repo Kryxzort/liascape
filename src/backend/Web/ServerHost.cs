@@ -104,6 +104,7 @@ public static class ServerHost
 
         MapEndpoints(app);
 
+        PendingImports.Load(); // before a page can list the library: what an import cut off left half-made isn't in it
         app.Start();
         var port = apiPort;
         Directory.CreateDirectory(ConfigDir);
@@ -139,6 +140,7 @@ public static class ServerHost
             // the previews still to make go on in a detached worker (only started here, never waited for)
             PreviewWorker.HandOff();
             AudioMonitor.Shutdown();
+            PendingImports.Stop(); // a running import goes on at the next start
             FolderWatch.Stop(); // no pass starts while the app stops
             SteamClientHold.Shutdown(); // "Playing Wallpaper Engine" ends with the app, not after the linger
             SteamAnonymous.Shutdown(); // every Steam client session: an open one keeps the process alive (its thread)
@@ -159,6 +161,7 @@ public static class ServerHost
             PreviewBackfill.Kick("startup"); // every card's previews it doesn't have yet
             // whether a detached previews worker can get its own systemd scope, known before a stop needs it (PreviewWorker)
             UserScope.Warm(Console.WriteLine);
+            FolderImportOps.CarryOn(); // the imports the last run didn't end
             FolderWatch.Start(); // the watched folders: what changed while the app was closed, then live
             // the autostart entry follows the setting and this install's command (an AppImage moved, a new install)
             try { Autostart.Sync(SettingsService.Load()); } catch (Exception e) { Console.WriteLine($"autostart: {e.Message}"); }

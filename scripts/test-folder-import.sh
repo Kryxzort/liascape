@@ -34,6 +34,12 @@
 #          shown them (/library/import-failures/seen), a restart between or not; one that comes in later, or goes from its
 #          watched folder, is told no more; a watched folder's unreadable file is tried and told once per change of it,
 #          whatever passes and restarts follow.
+#  cut off: an import the backend's end stops goes on at the next start with what it had left (<data>/imports, gone once it is
+#          done): SIGTERM (exit within 3 s) while a picture is being placed, SIGKILL while a landed video's card is made, a
+#          power cut's torn last line; every file is in once, linked or copied as asked, one that landed without its index
+#          entry too; one the user deleted meanwhile stays out, a source gone meanwhile is told, nothing half-made stays in
+#          the library or its trash; the playlist, the presets' bases and the watch of the folder follow for the whole import;
+#          a second import asked for meanwhile runs too; a file the backend dies on is told after three times, not tried again.
 #  presets: Wallpaper Engine's own preset files (scripts/test-fixtures/presets) in a tree scan as one scene item each,
 #          `preset` with their base's id; a preset imported (copied or linked) is its own preset item over its base from the
 #          same tree, the same way; a base the user unticked never comes (watched or not: "Needs its base scene"), nor one
@@ -101,6 +107,14 @@ export DBUS_SESSION_BUS_ADDRESS=unix:path=$T/no-bus LIASCAPE_SECRETS=file DOTNET
 mkdir -p "$T/bin"; OPENED=$T/xdg-open.log; : > "$OPENED"
 printf '#!/bin/sh\n{ printf "argc=%%s\\n" "$#"; for a; do printf "arg=%%s\\n" "$a"; done; } >> %s\n' "'$OPENED'" > "$T/bin/xdg-open"
 chmod +x "$T/bin/xdg-open"; export PATH=$T/bin:$PATH
+# ffmpeg: one that reads a file named hold-* waits while $HOLD is there (an import stopped in the middle of that file, § cut off)
+HOLD=$T/hold; REAL_FFMPEG=$(command -v ffmpeg)
+cat > "$T/bin/ffmpeg" <<EOS
+#!/bin/sh
+case "\$*" in *hold-*) while [ -e "$HOLD" ]; do sleep 0.05; done ;; esac
+exec "$REAL_FFMPEG" "\$@"
+EOS
+chmod +x "$T/bin/ffmpeg"
 # the player: a stub that never plays (nothing here applies a wallpaper)
 printf '#!/bin/sh\nexit 1\n' > "$T/bin/liascape-player"; chmod +x "$T/bin/liascape-player"; export LIASCAPE_PLAYER_BIN=$T/bin/liascape-player
 PASS=0; FAIL=0
@@ -251,14 +265,14 @@ check "the folder a copy linked to is untouched" "$(cat "$T/outside/keep/k.txt")
 
 echo "== meanwhile: the library read while a file is put in place"
 # an import held halfway through its copy (its source a FIFO fed half a video), the library read meanwhile
-IM=$T/meanwhile; mkdir -p "$IM"; vid "$IM/whole.mp4"; mkfifo "$IM/held.mp4"; touch "$IM/hold"
-{ head -c 500 "$IM/whole.mp4"; while [ -e "$IM/hold" ]; do sleep 0.05; done; tail -c +501 "$IM/whole.mp4"; } > "$IM/held.mp4" &
+IM=$T/meanwhile; mkdir -p "$IM"; vid "$IM/whole.mp4"; mkfifo "$IM/held.mp4"; touch "$HOLD"
+{ head -c 500 "$IM/whole.mp4"; while [ -e "$HOLD" ]; do sleep 0.05; done; tail -c +501 "$IM/whole.mp4"; } > "$IM/held.mp4" &
 FEED=$!
 post /library/import "$(jq -nc --arg p "$IM/held.mp4" '{path: $p, title: "held"}')" > "$T/held.json" & HELD=$!
 half() { [ -n "$(find "$IMP/held" -type f -size 500c 2>/dev/null)" ]; }
 wait_for 20 half || bad "the import isn't held halfway (proved nothing)"
 check "a file half copied isn't listed" "$(lib | jq -c --arg d "$IMP/held/" '[.[].videoPath | select(startswith($d))]')" '[]'
-rm -f "$IM/hold"; wait $FEED $HELD
+rm -f "$HOLD"; wait $FEED $HELD
 check "…and comes in whole" "$(jq -r .videoPath "$T/held.json") $(cmp "$IM/whole.mp4" "$IMP/held/held.mp4" && echo same)" "$IMP/held/held.mp4 same"
 post /library/delete "$(item held)" > /dev/null
 # What a listing sees of an item with no entry yet when its file is renamed between two looks: a name with nothing behind it.
@@ -666,6 +680,90 @@ check "a legacy settings file (PlayerEngine legacy, ignored): an imported preset
 check "…a missing base still says so first" "$(item "Preset fixture 2, named base" | jq -c .presetReason)" '"Needs its base scene"'
 for t in "Preset fixture 1" "Preset fixture 2" "Preset fixture 1, my copy" "Preset fixture 2, named base" "Base One"; do post /library/delete "$(item "$t")" > /dev/null; done
 check "deleted (copies and links): every source file and fixture unchanged" "$(treesum "$PT") $(treesum "$FX")" "$PT_SUM $FX_SUM"
+stopbe
+
+echo "== cut off: an import the backend's end stops goes on at the next start"
+startbe LIASCAPE_WATCH_DEBOUNCE_MS=300 LIASCAPE_WATCH_STABLE_MS=300 LIASCAPE_WATCH_RESCAN_MS=60000
+QU=$XDG_DATA_HOME/liascape/imports
+queued() { ls -A "$QU" 2>/dev/null | wc -l; }
+stages() { find "$LIB/.trash" -maxdepth 1 -name 'import-*' 2>/dev/null | wc -l; }
+# the library's items from the folder $1: "<source, relative> <how often> <link|copy>", in order
+from() {
+  jq -r --arg d "import:$1/" 'to_entries[] | select((.value.sourceUrl // "") | startswith($d)) | [(.value.sourceUrl | ltrimstr($d)), .key] | @tsv' "$IMP/index.json" |
+    while IFS=$'\t' read -r src key; do
+      l=copy; { [ -L "$IMP/$key" ] || [ -n "$(find "$IMP/$key" -maxdepth 1 -type l 2>/dev/null)" ]; } && l=link
+      echo "$src $l"
+    done | sort | uniq -c | awk '{print $2, $1, $3}' | paste -sd, -
+}
+strays() { for d in "$IMP"/*/; do k=$(basename "$d"); jq -e --arg k "$k" 'has($k)' "$IMP/index.json" > /dev/null || echo "$k"; done | paste -sd, -; }
+killbe() { kill -9 "$BP" 2>/dev/null; wait "$BP" 2>/dev/null; BP=""; }
+CO=$T/cut; mkdir -p "$CO/a" "$CO/b" "$CO/c" "$CO/d"
+post /settings '{"autoAddLibraryToPlaylist":true}' > /dev/null
+STR0=$(strays)
+# copied and the folder watched, with a preset before the cut and its base only in the tree: SIGTERM while hold-pic is placed
+for n in 1 2 3 4 5 6; do vid "$CO/a/cua$n.mp4"; done; pic "$CO/a/hold-pic.png"; vid "$CO/a/cuagone.mp4"; vid "$CO/a/cuaskip.mp4"
+mkdir -p "$CO/a/p"; printf '{"title":"Cut Preset","dependency":"900000555","preset":{"x":1}}' > "$CO/a/p/project.json"; scene "$CO/a/900000555" "Cut Base"
+CO_A=$(P "$CO/a/cua1.mp4" "$CO/a/cua2.mp4" "$CO/a/p" "$CO/a/cua3.mp4" "$CO/a/hold-pic.png" "$CO/a/cua4.mp4" "$CO/a/cuagone.mp4" "$CO/a/cua5.mp4" "$CO/a/cua6.mp4")
+touch "$HOLD"
+post /library/import-found "$(jq -nc --argjson p "$CO_A" --arg w "$CO/a" --argjson s "$(P "$CO/a/cuaskip.mp4")" '{paths: $p, copy: true, watch: $w, skip: $s, roots: [$w]}')" > /dev/null
+wait_for 30 test -d "$IMP/hold-pic"
+check "stopped in the middle of the fifth file (else this proved nothing)" "$(from "$CO/a") $([ -d "$IMP/hold-pic" ] && echo placing)" "cua1.mp4 1 copy,cua2.mp4 1 copy,cua3.mp4 1 copy,p 1 copy placing"
+post /library/delete "$(item cua2)" > /dev/null
+T0=$(date +%s%3N); kill -TERM "$BP"
+while kill -0 "$BP" 2>/dev/null && [ $(( $(date +%s%3N) - T0 )) -lt 20000 ]; do sleep 0.02; done; TOOK=$(( $(date +%s%3N) - T0 ))
+if [ $TOOK -le 3000 ]; then ok "SIGTERM with an import running: exit within 3 s ($TOOK ms)"; else bad "SIGTERM with an import running: exit took $TOOK ms"; fi
+kill -9 "$BP" 2>/dev/null; BP=""
+mv "$CO/a/cuagone.mp4" "$CO/moved.mp4"; rm -f "$HOLD"
+CO_SUM=$(treesum "$CO/a")
+startbe LIASCAPE_WATCH_DEBOUNCE_MS=300 LIASCAPE_WATCH_STABLE_MS=300 LIASCAPE_WATCH_RESCAN_MS=60000
+wait_for 30 has cua6; wait_for 10 idle; wait_for 10 has "Cut Base"
+check "SIGTERM, then a new start: the rest is in, each once, copied; one deleted meanwhile stays out" "$(from "$CO/a")" \
+  "900000555 1 copy,cua1.mp4 1 copy,cua3.mp4 1 copy,cua4.mp4 1 copy,cua5.mp4 1 copy,cua6.mp4 1 copy,hold-pic.png 1 copy,p 1 copy"
+check "…the source gone meanwhile is told" "$(failures "$CO/a")" '[["cuagone.mp4","It isn'"'"'t there any more"]]'
+check "…the list is empty, nothing half-made is left" "$(queued) $(stages) $(strays)" "0 0 $STR0"
+check "…the preset that landed before plays over its base from the same folder" "$(item "Cut Preset" | jq -c '[.isPreset, .presetReason]')" '[true,null]'
+check "…the whole import joins the playlist, what landed before too" \
+  "$(jq -c --arg d "$IMP/" '[(.videoPaths // .VideoPaths)[] | select(startswith($d)) | ltrimstr($d) | split("/")[0] | select(startswith("cua") or . == "hold-pic")] | sort' "$XDG_CONFIG_HOME/liascape/playlist_state.json")" '["cua1","cua3","cua4","cua5","cua6","hold-pic"]'
+check "…and the folder is watched as asked" "$(api "$U/settings" | jq -c --arg w "$CO/a" '[.watchedFolders[] | select(.path == $w) | [.copy, (.skip | index($w + "/cuaskip.mp4") != null)]]')" '[[true,true]]'
+check "…its log names one import line" "$(grep -c 'import: going on with 5 of 9' "$LOG")" 1
+post /library/watched "$(jq -nc --arg w "$CO/a" '{path: $w, remove: true}')" > /dev/null
+check "…no source changed" "$(treesum "$CO/a")" "$CO_SUM"
+# linked, SIGKILL while a landed video's card is being made, the list's last line torn, a second import queued behind it
+for n in 1 2 3 4; do vid "$CO/b/cub$n.mp4"; done; vid "$CO/b/hold-vid.mp4"; vid "$CO/c/cuc1.mp4"
+touch "$HOLD"
+post /library/import-found "$(jq -nc --argjson p "$(P "$CO/b/cub1.mp4" "$CO/b/cub2.mp4" "$CO/b/hold-vid.mp4" "$CO/b/cub3.mp4" "$CO/b/cub4.mp4")" '{paths: $p, copy: false}')" > /dev/null
+post /library/import-found "$(jq -nc --argjson p "$(P "$CO/c/cuc1.mp4")" '{paths: $p, copy: true}')" > /dev/null
+carding() { [ -n "$(meta hold-vid | grep -v null)" ] && [ "$(stages)" -gt 0 ]; }
+wait_for 30 carding
+check "killed while a landed video's card is made (else this proved nothing)" "$(from "$CO/b") $(stages) $(ls "$IMP/hold-vid")" "cub1.mp4 1 link,cub2.mp4 1 link,hold-vid.mp4 1 link 1 hold-vid.mp4"
+killbe; rm -f "$HOLD"
+[ "$(queued)" = 2 ] && printf 'don' >> "$QU/$(ls "$QU" | head -1)"
+startbe; wait_for 30 has cuc1; wait_for 10 idle
+check "SIGKILL, then a new start: each once, linked; the import queued behind it too, copied" "$(from "$CO/b") $(from "$CO/c")" \
+  "cub1.mp4 1 link,cub2.mp4 1 link,cub3.mp4 1 link,cub4.mp4 1 link,hold-vid.mp4 1 link cuc1.mp4 1 copy"
+check "…the video cut off has its card, the list is empty, nothing half-made is left" "$([ -s "$IMP/hold-vid/hold-vid.jpg" ] && echo card) $(queued) $(stages) $(strays) $(failures "$CO/b")" "card 0 0 $STR0 []"
+# the instant between a file's landing and its index entry, and a half-copied file: made by hand, the backend killed before them
+vid "$CO/d/cud1.mp4"; pic "$CO/d/hold-land.png"; pic "$CO/d/hold-part.png"
+for f in hold-land hold-part; do
+  touch "$HOLD"; post /library/import-found "$(jq -nc --argjson p "$(P "$CO/d/$f.png" "$CO/d/cud1.mp4")" '{paths: $p, copy: true}')" > /dev/null
+  wait_for 30 test -d "$IMP/$f"; killbe; rm -f "$HOLD"; mkdir -p "$IMP/$f"
+  if [ $f = hold-land ]; then cp "$CO/d/$f.png" "$IMP/$f/$f.still.png"; else for e in part part.png; do head -c 20 "$CO/d/$f.png" > "$IMP/$f/$f.still.png.$(printf 'a%.0s' $(seq 32)).$e"; done; fi
+  startbe; wait_for 20 has cud1; wait_for 10 idle
+done
+check "landed without its index entry, or half copied: in once, nothing beside it" "$(from "$CO/d") $(ls "$IMP/hold-land" "$IMP/hold-part" | grep -c "\.part") $(find "$IMP" -maxdepth 1 -name 'hold-*(*' | wc -l) $(strays)" \
+  "cud1.mp4 1 copy,hold-land.png 1 copy,hold-part.png 1 copy 0 0 $STR0"
+# a file the backend dies on: three times, then told; the rest comes in
+mkdir -p "$CO/e"; pic "$CO/e/hold-die.png"; vid "$CO/e/cue1.mp4"; touch "$HOLD"
+post /library/import-found "$(jq -nc --argjson p "$(P "$CO/e/hold-die.png" "$CO/e/cue1.mp4")" '{paths: $p, copy: true}')" > /dev/null
+wait_for 30 test -d "$IMP/hold-die"; stopbe
+DIED=""
+for n in 1 2 3; do startbe; wait_for 20 test -d "$IMP/hold-die" && DIED+=$n; killbe; done
+check "a quit is no crash: tried again after it, three times" "$DIED" 123
+startbe; wait_for 20 has cue1; wait_for 10 idle; rm -f "$HOLD"
+check "a file the backend died on three times is left out, the rest comes in" "$(from "$CO/e") $(queued) $(strays)" "cue1.mp4 1 copy 0 $STR0"
+check "…and told" "$(failures "$CO/e")" '[["hold-die.png","Liascape stopped each time it tried to add it"]]'
+post /settings '{"autoAddLibraryToPlaylist":false}' > /dev/null
+for k in $(lib | jq -r '.[].title | select(test("^(cu[a-e]|hold-)"))') "Cut Preset" "Cut Base"; do post /library/delete "$(item "$k")" > /dev/null; done
 stopbe
 
 echo "== lively: Lively Wallpaper's shared packages, a folder or a .zip with LivelyInfo.json at its root"

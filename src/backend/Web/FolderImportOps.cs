@@ -13,7 +13,8 @@ namespace Liascape.Web;
 // window) scans first and the UI shows what it found (POST /library/scan); only what the user ticks lands (POST
 // /library/import-found). A watched folder (Web/FolderWatch.cs) runs the same scan and the same import. Every import, a
 // dialog's or a watch's, runs through one gate at a time: a folder added as watched while its first import runs never imports
-// an item twice. Progress: the top bar's line (LibraryOps "import"); what didn't come in, and why: ImportFailures.
+// an item twice. What an import still has to do is on disk (PendingImports): the next start goes on with it.
+// Progress: the top bar's line (LibraryOps "import"); what didn't come in, and why: ImportFailures.
 // Guard: scripts/test-folder-import.sh
 public static class FolderImportOps
 {
@@ -83,53 +84,94 @@ public static class FolderImportOps
         var paths = (r.Paths ?? []).Select(Norm).OfType<string>().Distinct().ToList();
         string? watch = Norm(r.Watch);
         if (watch != null && !Directory.Exists(watch)) watch = null;
-        var skip = watch == null ? [] : (r.Skip ?? []).Select(Norm).OfType<string>().Where(x => x.StartsWith(watch + "/", StringComparison.Ordinal)).Distinct().ToList();
+        var skip = (r.Skip ?? []).Select(Norm).OfType<string>().Distinct().ToList();
         var roots = (r.Roots ?? []).Select(Norm).OfType<string>()
             .Where(x => paths.Any(p => p == x || p.StartsWith(x.TrimEnd('/') + "/", StringComparison.Ordinal))).Distinct().ToList();
-        if (paths.Count == 0) { if (watch != null) SetWatched(watch, r.Copy, skip); return new { queued = 0 }; }
-        Interlocked.Add(ref _queued, paths.Count);
-        LibraryOps.Set("import", "import", _done, _queued);
-        _ = Task.Run(async () =>
+        if (paths.Count == 0) { if (watch != null) SetWatched(watch, r.Copy, Under(watch, skip)); return new { queued = 0 }; }
+        Queue(PendingImports.Add(new(paths, r.Copy, watch, skip, roots)));
+        return new { queued = paths.Count };
+    }
+    private static List<string> Under(string root, List<string> paths) => paths.Where(x => x.StartsWith(root + "/", StringComparison.Ordinal)).ToList();
+
+    // The imports the last run of the backend didn't end (PendingImports) go on as they were asked for: at startup, before the
+    // watched folders' first passes (one of them may be the folder's own, with its link / copy choice).
+    // Guard: scripts/test-folder-import.sh § cut off
+    public static void CarryOn()
+    {
+        foreach (var b in PendingImports.TakeLeft())
         {
-            var failed = new List<ImportFailures.Failure>();
-            bool looked = false;
-            await _gate.WaitAsync();
+            Console.WriteLine($"import: going on with {b.Left.Count} of {b.Want.Paths.Count} the last run hadn't imported");
+            Queue(b);
+        }
+    }
+
+    private static void Queue(PendingImports.Batch b)
+    {
+        int queued = Interlocked.Add(ref _queued, b.Want.Paths.Count);
+        LibraryOps.Set("import", "import", Interlocked.Add(ref _done, b.Ended), queued);
+        _ = RunAsync(b);
+    }
+
+    private static async Task RunAsync(PendingImports.Batch b)
+    {
+        await _gate.WaitAsync();   // asked for on the caller's thread: imports keep the order they were queued in
+        await Task.Yield();
+        var w = b.Want;
+        var failed = new List<ImportFailures.Failure>();
+        try
+        {
             try
             {
                 var known = FolderScanner.Known.Load();
-                // what the library has meanwhile stays out (the dialog shows it disabled; a second dialog may have imported it),
-                // and so does a Steam subscription (FolderScanner: the WE auto-import's alone)
-                var found = paths.Select(p => FolderScanner.Identify(p, known)).ToList();
-                var take = found.Where(f => f is { InLibrary: false, Subscription: false }).Cast<FolderScanner.Found>().ToList();
-                for (int i = 0; i < paths.Count; i++)
-                    if (found[i] is not { } f) failed.Add(ImportFailures.NotFound(paths[i]));
-                    else if (f is { Subscription: true, InLibrary: false }) failed.Add(ImportFailures.Subscription(f));
-                looked = true;
-                if (found.Count > take.Count) Step(found.Count - take.Count);
                 // the scanned folders' Wallpaper Engine items by Workshop id, scanned only once a preset asks for its base
                 Dictionary<string, string>? tree = null;
-                var skipped = (r.Skip ?? []).Select(Norm).OfType<string>().ToHashSet(StringComparer.Ordinal);
                 string? BaseIn(string id)
                 {
-                    tree ??= TreeOf(roots, known);
-                    return tree.TryGetValue(id, out var d) && !skipped.Contains(d) ? d : null;
+                    tree ??= TreeOf(w.Roots, known);
+                    return tree.TryGetValue(id, out var d) && !w.Skip.Contains(d) ? d : null;
                 }
-                await ImportAsync(take, link: !r.Copy,
-                    f => watch != null && f.Path.StartsWith(watch + "/", StringComparison.Ordinal) ? watch : null, "import", BaseIn, failed);
+                await ImportAsync(ToImport(b, known, failed), link: !w.Copy,
+                    f => w.Watch != null && f.Path.StartsWith(w.Watch + "/", StringComparison.Ordinal) ? w.Watch : null, "import", BaseIn, failed, batch: b);
             }
             catch (Exception e)
             {
                 Console.WriteLine($"import: failed: {e.Message}");
-                if (!looked) { failed = [.. paths.Select(ImportFailures.Unknown)]; Step(paths.Count); }   // none was tried
+                if (!PendingImports.Stopping)
+                    foreach (var p in b.Left) { failed.Add(ImportFailures.Unknown(p)); b.LeaveOut(p); Step(1); }
             }
-            finally
-            {
-                if (watch != null) try { SetWatched(watch, r.Copy, skip); } catch (Exception e) { Console.WriteLine($"watch: {watch}: {e.Message}"); }
-                ImportFailures.Report(failed, asked: true);
-                _gate.Release(); EndIfIdle();
-            }
-        });
-        return new { queued = paths.Count };
+            if (PendingImports.Stopping) return;   // the next start goes on, tells the failures and watches the folder
+            if (w.Watch != null)
+                try
+                {
+                    // what landed and the user deleted before the folder was watched (Forget found no watch to tell) stays out too
+                    var here = FolderScanner.Known.Load().Sources;
+                    SetWatched(w.Watch, w.Copy, Under(w.Watch, [.. w.Skip, .. b.Landed.Where(p => !here.Contains(p))]));
+                }
+                catch (Exception e) { Console.WriteLine($"watch: {w.Watch}: {e.Message}"); }
+            ImportFailures.Report(failed, asked: true);
+            b.Drop();
+        }
+        finally { _gate.Release(); EndIfIdle(); }
+    }
+
+    // A batch's paths still to import, each identified as its turn comes. What the library has meanwhile stays out (the dialog
+    // shows it disabled; a second dialog may have imported it), and so does a Steam subscription (FolderScanner: the WE
+    // auto-import's alone). One the last run was cut off in and that did land is imported once more: the same item at its key,
+    // which gets what it still lacked (its card picture, its details).
+    private static IEnumerable<FolderScanner.Found> ToImport(PendingImports.Batch b, FolderScanner.Known known, List<ImportFailures.Failure> failed)
+    {
+        foreach (var p in b.Left)
+        {
+            if (b.GivenUp(p)) { failed.Add(ImportFailures.Stopped(p)); b.LeaveOut(p); Step(1); continue; }
+            if (!b.Try(p)) yield break;
+            bool landed = b.WasCut(p) && known.Sources.Contains(p);
+            var f = FolderScanner.Identify(p, known);
+            if (f != null && (landed || f is { InLibrary: false, Subscription: false })) { yield return f; continue; }
+            if (f == null && landed) b.Done(p);
+            else if (f is { InLibrary: true }) b.Had(p);
+            else { failed.Add(f == null ? ImportFailures.NotFound(p) : ImportFailures.Subscription(f)); b.Failed(p); }
+            Step(1);
+        }
     }
 
     private static void Step(int n) { var d = Interlocked.Add(ref _done, n); LibraryOps.Set("import", "import", d, _queued); }
@@ -144,23 +186,36 @@ public static class FolderImportOps
     // base in the folder tree it came from (BringBasesAsync), `failed` takes what didn't come in, for the caller to report (a
     // preset's base that didn't is the preset's own to say: "Needs its base scene"). The library page hears `library-synced`
     // as items land (at most once a second) and once at the end; then every background pass an import kicks.
-    private static async Task<List<LibraryItem>> ImportAsync(List<FolderScanner.Found> found, bool link, Func<FolderScanner.Found, string?> watchedFrom,
-        string why, Func<string, string?> baseIn, List<ImportFailures.Failure> failed, DateTime? settledBefore = null)
+    // `batch`: the dialog's import these are from, told of each one's end; what an earlier run of it landed joins what follows
+    // the last item (the playlist, the presets' bases), and nothing follows while the app is closing.
+    private static async Task<List<LibraryItem>> ImportAsync(IEnumerable<FolderScanner.Found> found, bool link, Func<FolderScanner.Found, string?> watchedFrom,
+        string why, Func<string, string?> baseIn, List<ImportFailures.Failure> failed, DateTime? settledBefore = null, PendingImports.Batch? batch = null)
     {
+        Action<string, string>? placing = batch == null ? null : batch.Placing;
         var added = new List<LibraryItem>();
         var shown = DateTime.UtcNow;
         foreach (var f in found)
         {
             try
             {
-                if (await ImportOneAsync(f, link, watchedFrom(f)) is { } item) added.Add(item);
-                else failed.Add(ImportFailures.Nothing(f));
+                if (await ImportOneAsync(f, link, watchedFrom(f), placing) is { } item) { added.Add(item); batch?.Done(f.Path); }
+                else { failed.Add(ImportFailures.Nothing(f)); batch?.Failed(f.Path); }
             }
-            catch (Exception e) { Console.WriteLine($"import: {f.Path}: {e.Message}"); failed.Add(ImportFailures.Of(f, e)); }
+            catch (Exception e) { Console.WriteLine($"import: {f.Path}: {e.Message}"); failed.Add(ImportFailures.Of(f, e)); batch?.Failed(f.Path); }
             Step(1);
             if (DateTime.UtcNow - shown > TimeSpan.FromSeconds(1)) { shown = DateTime.UtcNow; EventBus.Broadcast("library-synced", new { count = added.Count }); }
         }
-        await BringBasesAsync(added, link, watchedFrom, baseIn, settledBefore);
+        if (batch != null)
+        {
+            if (PendingImports.Stopping) return added;
+            added.InsertRange(0, FromLibrary(batch.LandedBefore));
+        }
+        if (batch == null || batch.TryBases())
+        {
+            await BringBasesAsync(added, link, watchedFrom, baseIn, settledBefore, placing);
+            batch?.BasesDone();
+        }
+        if (batch != null && PendingImports.Stopping) return added;
         AfterImport(added, why);
         return added;
     }
@@ -174,7 +229,7 @@ public static class FolderImportOps
     // says what it is). Runs after the whole batch, so a base ticked or found beside its preset is imported once.
     // Guard: scripts/test-folder-import.sh § presets
     private static async Task BringBasesAsync(List<LibraryItem> added, bool link, Func<FolderScanner.Found, string?> watchedFrom,
-        Func<string, string?> baseIn, DateTime? settledBefore)
+        Func<string, string?> baseIn, DateTime? settledBefore, Action<string, string>? placing)
     {
         foreach (var preset in added.Where(i => i.IsScene && Presets.Read(i.VideoPath) != null).ToList())
             await PresetDownloads.AddBaseFromAsync(preset, "its imported folder", baseIn, async dir =>
@@ -182,7 +237,7 @@ public static class FolderImportOps
                 if (!SettingsService.Load().AllowScenes) { Console.WriteLine($"import: {dir}: a preset's base scene, not imported while Play scenes is off"); return; }
                 if (FolderScanner.Identify(dir, FolderScanner.Known.Load()) is not { Subscription: false } f) return;
                 if (settledBefore is { } c && f.Mtime > c) return;
-                if (await ImportOneAsync(f, link, watchedFrom(f)) is { } b) added.Add(b);
+                if (await ImportOneAsync(f, link, watchedFrom(f), placing) is { } b) added.Add(b);
             });
     }
 
@@ -196,11 +251,21 @@ public static class FolderImportOps
         return map;
     }
 
-    private static async Task<LibraryItem?> ImportOneAsync(FolderScanner.Found f, bool link, string? watchedFrom)
+    // the library's items from these sources (none for one the user deleted since)
+    private static List<LibraryItem> FromLibrary(List<string> sources)
+    {
+        if (sources.Count == 0) return [];
+        var from = sources.ToHashSet(StringComparer.Ordinal);
+        var keys = LibraryStore.LoadIndex(LibraryStore.Imported).Where(e => FolderScanner.SourceOf(e.Value) is { } src && from.Contains(src))
+            .Select(e => e.Key).ToHashSet(StringComparer.Ordinal);
+        return LibraryService.LoadAll().Where(i => LibraryStore.Locate(i.VideoPath) is { Source: LibraryStore.Imported } at && keys.Contains(at.Key)).ToList();
+    }
+
+    private static async Task<LibraryItem?> ImportOneAsync(FolderScanner.Found f, bool link, string? watchedFrom, Action<string, string>? placing = null)
     {
         void Mark(LibMeta m) { if (watchedFrom != null) { m.WatchedFrom = watchedFrom; m.SourceSig = f.Sig; } }
-        var item = await (f.Lively != null ? ImportService.ImportLivelyAsync(f, link, Mark)
-            : f.Folder ? ImportService.ImportFolderAsync(f, link, Mark) : ImportService.ImportAsync(f.Path, f.Title, link, Mark));
+        var item = await (f.Lively != null ? ImportService.ImportLivelyAsync(f, link, Mark, placing)
+            : f.Folder ? ImportService.ImportFolderAsync(f, link, Mark, placing) : ImportService.ImportAsync(f.Path, f.Title, link, Mark, placing: placing));
         if (item != null) ImportFailures.CameIn(f.Path);
         return item;
     }

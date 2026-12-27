@@ -165,6 +165,9 @@ public static class ImportFailures
 
     public static Failure Unknown(string path) => new(path, Path.GetFileName(path), Other, null, false);
 
+    // the backend died each time it imported this one (PendingImports)
+    public static Failure Stopped(string path) => new(path, Path.GetFileName(path), "Liascape stopped each time it tried to add it", null, false);
+
     private const string Gone = "It isn't there any more", Other = "It couldn't be added to the library";
 
     // a Wallpaper Engine folder is mostly named by its Workshop id, which says nothing: its title
