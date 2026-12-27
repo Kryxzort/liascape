@@ -64,6 +64,8 @@ public static class FolderScanner
     {
         public HashSet<string> WorkshopIds { get; } = new(StringComparer.Ordinal);
         public HashSet<string> Sources { get; } = new(StringComparer.Ordinal);
+        // a watched folder's items: their source → its state when it came in (LibMeta.SourceSig)
+        public Dictionary<string, string> Sigs { get; } = new(StringComparer.Ordinal);
         // Steam's Workshop folders as real paths (WorkshopDownloader.SteamWorkshopRoots: the WE folder setting, standard /
         // Flatpak / snap Steam, every libraryfolders.vdf library), those that exist
         public List<string> SteamRoots { get; } = [];
@@ -79,7 +81,7 @@ public static class FolderScanner
                 foreach (var m in LibraryStore.LoadIndex(src).Values)
                 {
                     if (m.WorkshopId is { Length: > 0 } w) k.WorkshopIds.Add(w);
-                    if (SourceOf(m) is { } p) k.Sources.Add(p);
+                    if (SourceOf(m) is { } p) { k.Sources.Add(p); if (m.SourceSig != null) k.Sigs[p] = m.SourceSig; }
                 }
             }
             return k;
@@ -98,8 +100,30 @@ public static class FolderScanner
     public static string? SourceOf(LibMeta m) =>
         m.SourceUrl is { } u && u.StartsWith(ImportPrefix, StringComparison.Ordinal) ? u[ImportPrefix.Length..] : null;
 
-    public static Result Scan(string root, Known? known = null)
+    // Told of each folder or zip the scan is about to open files of, with its state from a listing alone (`state`: Found.Sig's
+    // form), and once it has. false = leave it out. A loose file is only ever listed, so nobody is
+    // told, nor of one the library has as it is now: it was looked into to come in.
+    public interface ILooks { bool Start(string path, string state); void End(); }
+
+    private static string StateOf(IEnumerable<FileInfo> files)
     {
+        long size = 0, newest = 0;
+        foreach (var f in files)
+            try { size += f.Length; newest = Math.Max(newest, f.LastWriteTimeUtc.Ticks); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        return $"{size}:{newest}";
+    }
+
+    public static Result Scan(string root, Known? known = null, ILooks? looks = null)
+    {
+        // `look` at `path`, whose files are `files`
+        void Looking(string path, IEnumerable<FileInfo> files, Action look)
+        {
+            string? state = looks == null ? null : StateOf(files);
+            if (looks == null || state == null || known?.Sigs.GetValueOrDefault(path) == state) { look(); return; }
+            if (!looks.Start(path, state)) return;
+            try { look(); }
+            finally { looks.End(); }
+        }
         root = System.IO.Path.TrimEndingDirectorySeparator(System.IO.Path.GetFullPath(root));
         var r = new Result { Root = root };
         known ??= Known.Load();
@@ -129,14 +153,21 @@ public static class FolderScanner
             { r.Unreadable.Add(dir); continue; }
             if (list.Any(x => x.Name == "project.json" && x is FileInfo))
             {
-                var we = IdentifyFolder(dir, known);
-                if ((we != null ? we.WorkshopId : IdOf(dir, ReadProject(dir).Wid)) is { } wid) r.WeFolders.TryAdd(wid, dir);
-                if (we == null) r.Unsupported++;
-                else if (we.WorkshopId != null && !seenIds.Add(we.WorkshopId)) r.Duplicates++;
-                else r.Items.Add(we);
+                Looking(dir, list.OfType<FileInfo>(), () =>
+                {
+                    var we = IdentifyFolder(dir, known);
+                    if ((we != null ? we.WorkshopId : IdOf(dir, ReadProject(dir).Wid)) is { } wid) r.WeFolders.TryAdd(wid, dir);
+                    if (we == null) r.Unsupported++;
+                    else if (we.WorkshopId != null && !seenIds.Add(we.WorkshopId)) r.Duplicates++;
+                    else r.Items.Add(we);
+                });
                 continue;
             }
-            if (list.Any(LivelyPackage.IsInfo)) { AddLively(r, dir, LivelyPackage.ReadFolder(dir), known); continue; }
+            if (list.Any(LivelyPackage.IsInfo))
+            {
+                Looking(dir, list.OfType<FileInfo>(), () => AddLively(r, dir, LivelyPackage.ReadFolder(dir), known));
+                continue;
+            }
             // folders in name order (the stack pops them in reverse), a linked folder after every real one beside it: a folder
             // reached both ways is listed under its own path
             foreach (var x in list.OrderBy(x => x.LinkTarget == null ? 1 : 0).ThenByDescending(x => x.Name, StringComparer.OrdinalIgnoreCase))
@@ -154,9 +185,10 @@ public static class FolderScanner
                 var fr = Liascape.Web.ApiSecurity.RealPath(x.FullName) ?? x.FullName;
                 if (!seenFiles.Add(fr)) continue;
                 if (zip)
-                {
-                    if (LivelyPackage.ReadZip(x.FullName) is { Lively: true } p) AddLively(r, x.FullName, p, known);
-                }
+                    Looking(x.FullName, [new FileInfo(fr)], () =>
+                    {
+                        if (LivelyPackage.ReadZip(x.FullName) is { Lively: true } p) AddLively(r, x.FullName, p, known);
+                    });
                 else if (Identify(x.FullName, known) is { } f) r.Items.Add(f);
             }
         }

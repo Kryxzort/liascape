@@ -49,6 +49,9 @@ The CLI, `serve` and the player-side processes all read and write them concurren
 - Nothing lands twice: a `done` line, else the source in the library's index. An import names its key before it writes there (`ImportService`'s `placing`), so `ImportService.Mend` finishes or removes that one folder before the API answers; never remove an `imported/` folder just because it has no index entry.
 - What follows an import (its failures told, the playlist, the presets' bases, the folder watched) comes once, after its last item.
 - A file the backend died on three times is told as failed; a quit doesn't count, and its folder's watch leaves it alone until it changes (the `state` line's signature).
+- A watched folder's pass keeps its own record there (`Want.Pass`: unsynced, no list, deleted at its end) for the same
+  three deaths, importing a file or looking into it (a folder or zip the scan opens that the library doesn't hold as it
+  is; its state is then size and write time from a listing). A pass that finds nothing new writes nothing.
 - `POST /library/import` and an import from a link answer their caller and aren't kept.
 - Guard: `scripts/test-folder-import.sh` § cut off.
 

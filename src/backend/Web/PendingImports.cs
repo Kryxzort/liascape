@@ -18,13 +18,18 @@ namespace Liascape.Web;
 //   done <n>     it landed        had <n>   the library had it already
 //   failed <n>   it didn't come in: tried again after a restart, since failures are told only when the import ends
 //   quit         the app was closed while an item was being imported
+// A watched folder's own pass (Want.Pass) keeps one such file too, for the deaths alone: its next pass finds by itself what is
+// left. It names no item up front and is written from the first one the pass imports, or looks into while scanning; it is not
+// synced (a killed backend's writes are kept) and goes when the pass ends, so a pass that finds nothing new writes nothing.
+//   at <n> [path, state]   a pass's `try`, item n named by it: a file changed since is another item, with no deaths
+//   looked       the scan is done with what it looked into
 // The last lines can be missing after a power cut, never the first. A file whose `done` is missing is found again by its source
 // in the library's index. A `try` nothing follows is a run that died there: after GiveUpAfter of them the item is left out and
 // told as failed, so one that brings the backend down doesn't do so at every start.
 // Guard: scripts/test-folder-import.sh § cut off
 public static class PendingImports
 {
-    public sealed record Want(List<string> Paths, bool Copy, string? Watch, List<string> Skip, List<string> Roots);
+    public sealed record Want(List<string> Paths, bool Copy, string? Watch, List<string> Skip, List<string> Roots, bool Pass = false);
 
     private const int GiveUpAfter = 3;
     private static string Folder => Path.Combine(AppDirs.Data, "imports");
@@ -32,6 +37,8 @@ public static class PendingImports
     private static bool _stopping;
     private static Batch? _running;
     private static List<Batch> _left = [];
+    private static readonly Dictionary<string, Batch> _passes = new(StringComparer.Ordinal);   // by watched folder: a pass's that hasn't ended
+    private static readonly Dictionary<string, string> _looked = new(StringComparer.Ordinal);  // what passes looked into and lived, as it was
     private static List<string> _stages = [];
 
     public static bool Stopping { get { lock (Gate) return _stopping; } }
@@ -55,11 +62,11 @@ public static class PendingImports
         foreach (var file in files.Order(StringComparer.Ordinal))
             try
             {
-                if (Batch.Read(file) is { } b) _left.Add(b);
+                if (Batch.Read(file) is { } b) { if (b.Want is { Pass: true, Watch: { } root }) _passes[root] = b; else _left.Add(b); }
                 else File.Delete(file);   // cut off while it was written: its request was never answered
             }
             catch (Exception e) { Console.WriteLine($"import: {file} can't be read, its import doesn't go on: {e.Message}"); }
-        foreach (var (key, source) in _left.SelectMany(b => b.CutAt).ToList())
+        foreach (var (key, source) in _left.Concat(_passes.Values).SelectMany(b => b.CutAt).ToList())
             try { ImportService.Mend(key, source); }
             catch (Exception e) { Console.WriteLine($"import: {key}, cut off by the last stop: {e.Message}"); }
     }
@@ -77,22 +84,25 @@ public static class PendingImports
     public static Batch Add(Want want)
     {
         var b = new Batch(want);
-        try
-        {
-            Directory.CreateDirectory(Folder);
-            b.Create(Path.Combine(Folder, $"{DateTime.UtcNow.Ticks:D19}-{Guid.NewGuid().ToString("N")[..8]}"));
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        { Console.WriteLine($"import: not saved, a restart would drop what is left of it: {e.Message}"); }
+        b.Create("a restart would drop what is left of it");
         return b;
     }
 
-    public sealed class Batch(Want want)
+    // a watched folder's pass: the last one's when that was cut off
+    public static Batch Pass(string root)
+    {
+        lock (Gate) return _passes.TryGetValue(root, out var b) ? b : _passes[root] = new Batch(new([], false, root, [], [], Pass: true));
+    }
+    // the folder is no longer watched
+    public static void DropPass(string root) { lock (Gate) if (_passes.TryGetValue(root, out var b)) b.Drop(); }
+
+    public sealed class Batch(Want want) : FolderScanner.ILooks
     {
         public Want Want => want;
         private readonly Dictionary<string, int> _at = want.Paths.Select((p, i) => (p, i)).ToDictionary(x => x.p, x => x.i, StringComparer.Ordinal);
         private string? _file;
         private FileStream? _log;
+        private bool _unsaved;
 
         // what the lines say (Apply), an earlier run's and this one's
         private readonly HashSet<int> _done = [], _had = [];
@@ -104,13 +114,20 @@ public static class PendingImports
         private HashSet<int> _cut = [], _landed = [];                         // as this run found them
         private readonly HashSet<int> _ended = [];                            // in this run or before
 
-        internal void Create(string file)
+        internal void Create(string costs)
         {
-            // straight to its name and synced: the sync covers a new file's name, not a rename that follows it
-            var fs = new FileStream(file, FileMode.CreateNew, FileAccess.Write, FileShare.Read);
-            try { fs.Write(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(want) + "\n")); fs.Flush(flushToDisk: true); }
-            catch { try { fs.Dispose(); } catch (IOException) { } File.Delete(file); throw; }
-            (_file, _log) = (file, fs);
+            try
+            {
+                Directory.CreateDirectory(Folder);
+                string file = Path.Combine(Folder, $"{DateTime.UtcNow.Ticks:D19}-{Guid.NewGuid().ToString("N")[..8]}");
+                // straight to its name and synced: the sync covers a new file's name, not a rename that follows it
+                var fs = new FileStream(file, FileMode.CreateNew, FileAccess.Write, FileShare.Read);
+                try { fs.Write(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(want) + "\n")); fs.Flush(flushToDisk: !want.Pass); }
+                catch { try { fs.Dispose(); } catch (IOException) { } File.Delete(file); throw; }
+                (_file, _log) = (file, fs);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            { _unsaved = true; Console.WriteLine($"import: not saved, {costs}: {e.Message}"); }
         }
 
         internal static Batch? Read(string file)
@@ -135,10 +152,20 @@ public static class PendingImports
         private void Apply(string line)
         {
             var w = line.Split(' ', 3);
-            if (w[0] == "quit") { Closed(); return; }
+            if (w[0] is "quit" or "looked") { Closed(); return; }
             if (w.Length < 2 || !int.TryParse(w[1], out int n) || n < 0 || n > want.Paths.Count) return;
             switch (w[0])
             {
+                case "at" when w.Length == 3:
+                    try
+                    {
+                        if (JsonSerializer.Deserialize<string[]>(w[2]) is not [var path, var state]) break;
+                        if (n == want.Paths.Count) want.Paths.Add(path);
+                        _at[path] = _at[As(path, state)] = n;
+                        goto case "try";
+                    }
+                    catch (JsonException) { }
+                    break;
                 case "try": _now = n; _died[n] = _died.GetValueOrDefault(n) + 1; _open.TryAdd(n, null); break;
                 case "state" when w.Length == 3: _state[n] = w[2]; break;
                 case "key" when w.Length == 3:
@@ -183,8 +210,47 @@ public static class PendingImports
         // false: the app is closing, nothing more starts
         public bool Try(string path) => Try(_at[path]);
         private bool Try(int n) { lock (Gate) { if (_stopping) return false; _running = this; Write($"try {n}"); return true; } }
-        public bool TryBases() => !GivenUp(want.Paths.Count) && Try(want.Paths.Count);
-        public void BasesDone() { lock (Gate) Write($"done {want.Paths.Count}"); }
+        // a pass's presets find their bases among what it imported: nothing of its own to count
+        public bool TryBases() => want.Pass ? !Stopping : !GivenUp(want.Paths.Count) && Try(want.Paths.Count);
+        public void BasesDone() { if (!want.Pass) lock (Gate) Write($"done {want.Paths.Count}"); }
+
+        // ---- a pass's items: each a path as it is now (`state`) ----
+
+        private static string As(string path, string state) => $"{path}\0{state}";
+        public bool GivenUp(string path, string state) { lock (Gate) return _at.TryGetValue(As(path, state), out int n) && GivenUp(n); }
+        // the last run stopped in the middle of importing it: what the index already names may lack its card picture
+        public bool WasCut(string path, string state) { lock (Gate) return _at.TryGetValue(As(path, state), out int n) && _cut.Contains(n); }
+        // false: the app is closing, nothing more starts
+        public bool Try(string path, string state)
+        {
+            lock (Gate)
+            {
+                if (_stopping) return false;
+                if (_file == null && !_unsaved) Create("a file that stops Liascape would be tried again at every start");
+                _running = this;
+                Write($"at {_at.GetValueOrDefault(As(path, state), want.Paths.Count)} {JsonSerializer.Serialize(new[] { path, state })}");
+                return true;
+            }
+        }
+
+        // The scan is about to look into `path` (FolderScanner.ILooks). One the backend died looking into three times is left out,
+        // told, and left alone until its state changes; one this run looked into as it is isn't written down again.
+        private const string Look = "look:";   // no Found.Sig: what an import died of says nothing about looking
+        public List<ImportFailures.Failure> LookedInVain { get; } = [];
+        public bool Start(string path, string state)
+        {
+            state = Look + state;
+            if (ImportFailures.Hopeless(path, state)) return false;
+            if (GivenUp(path, state)) { LookedInVain.Add(ImportFailures.Stopped(path, state)); return false; }
+            lock (Gate)
+            {
+                if (_stopping) return false;
+                if (_looked.TryGetValue(path, out var was) && was == state) return true;
+                _looked[path] = state;
+                return Try(path, state);
+            }
+        }
+        public void End() { lock (Gate) if (_now >= 0) Write("looked"); }
 
         // The file as it was last found, null when looking at it never ended: a watched folder leaves one that was given up alone
         // until it changes (ImportFailures.Hopeless), and looking again for its state could be what the backend dies of.
@@ -206,6 +272,7 @@ public static class PendingImports
             lock (Gate)
             {
                 if (_running == this) _running = null;
+                if (want is { Pass: true, Watch: { } root } && _passes.GetValueOrDefault(root) == this) _passes.Remove(root);
                 try { _log?.Dispose(); if (_file != null) File.Delete(_file); }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Console.WriteLine($"import: {_file} not removed: {e.Message}"); }
                 _log = null; _file = null;

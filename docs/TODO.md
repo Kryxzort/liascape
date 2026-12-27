@@ -534,9 +534,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
         reading a file; and for a YouTube page a resolver (the player turns mpv's yt-dlp hook off).
       Our own reader, from the project's wiki only: Lively is GPL-3.0, none of its code is copied or read. Applications
       (Unity / Godot / .exe) are never supported, and there is no Browse source (Lively has no central catalogue).
-- [ ] A file that brings the backend down when a watched folder's own pass imports it (not an import the user asked for) is
-      tried again at every start: only the dialog's imports count the deaths (`src/backend/Web/PendingImports.cs`). Give a
-      pass (`FolderImportOps.WatchPassAsync`), its scan included, the same limit, then tell the file as failed.
 - [ ] The compositor's CPU per scene worker mid-transition: `scenes.sh workers` on the real outputs of a quiet machine
       against the 0.6 % per-worker bound (it passed 2/2 only on a loaded machine, where CPU % is noise). If it fails, the
       next lever is one release fence reused for every slot not sampled since it was made.

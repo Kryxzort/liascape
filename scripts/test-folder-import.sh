@@ -39,7 +39,10 @@
 #          power cut's torn last line; every file is in once, linked or copied as asked, one that landed without its index
 #          entry too; one the user deleted meanwhile stays out, a source gone meanwhile is told, nothing half-made stays in
 #          the library or its trash; the playlist, the presets' bases and the watch of the folder follow for the whole import;
-#          a second import asked for meanwhile runs too; a file the backend dies on is told after three times, not tried again.
+#          a second import asked for meanwhile runs too; a file the backend dies on is told after three times, not tried again;
+#          the same when a watched folder's own pass dies, importing a file or only looking into a folder (the rest of the
+#          folder comes in and joins the playlist, a changed file is tried again, a base scene doesn't come back through its
+#          preset), one that died before a card picture was made finishes it, and a pass with nothing new writes nothing.
 #  presets: Wallpaper Engine's own preset files (scripts/test-fixtures/presets) in a tree scan as one scene item each,
 #          `preset` with their base's id; a preset imported (copied or linked) is its own preset item over its base from the
 #          same tree, the same way; a base the user unticked never comes (watched or not: "Needs its base scene"), nor one
@@ -777,6 +780,79 @@ check "…so does the next start's, and it isn't told again" "$(from "$CO/f") $(
 rm -f "$HOLD"; sleep 1; pic "$CO/f/hold-dog.png"
 if wait_for 12 has hold-dog; then ok "…a changed file is tried again"; else bad "…a changed file is tried again"; fi
 post /library/watched "$(jq -nc --arg w "$CO/f" '{path: $w, remove: true}')" > /dev/null
+# a watched folder's own pass dies on a file (nobody asked for this import), an import from the dialog waiting behind it
+GU='Liascape stopped each time it tried to add it'
+mkdir -p "$CO/g" "$CO/h"; vid "$CO/g/cug1.mp4"; pic "$CO/g/hold-pass.png"; vid "$CO/g/hugood.mp4"; vid "$CO/h/cuh1.mp4"; sleep 0.5
+CO_G=$(treesum "$CO/g"); touch "$HOLD"
+post /library/watched "$(jq -nc --arg w "$CO/g" '{path: $w, copy: true}')" > /dev/null
+wait_for 20 test -d "$IMP/hold-pass"
+post /library/import-found "$(jq -nc --argjson p "$(P "$CO/h/cuh1.mp4")" '{paths: $p, copy: true}')" > /dev/null
+stopbe; DIED=""
+for n in 1 2 3; do startbe $WATCHFAST; wait_for 20 test -d "$IMP/hold-pass" && DIED+=$n; killbe; done
+startbe $WATCHFAST; wait_for 20 has hugood; wait_for 10 idle; wait_for 5 failed_is "$CO/g" "[[\"hold-pass.png\",\"$GU\"]]"
+check "a watched folder's own pass died on a file three times (a quit before them is none): left out and told, the rest comes in" \
+  "$DIED $(from "$CO/g") $(failures "$CO/g")" "123 cug1.mp4 1 copy,hugood.mp4 1 copy [[\"hold-pass.png\",\"$GU\"]]"
+check "…nothing half-made is left, no source changed" "$(queued) $(strays) $([ "$(treesum "$CO/g")" = "$CO_G" ] && echo unchanged)" "0 $STR0 unchanged"
+check "…the import asked for beside it is in once, no death counted against it" "$(from "$CO/h") $(failures "$CO/h")" "cuh1.mp4 1 copy []"
+barred() { jq -c --arg d "$IMP/" '[(.videoPaths // .VideoPaths)[] | select(startswith($d)) | ltrimstr($d) | split("/")[0] | select(. == "cug1" or . == "hugood")] | sort' "$XDG_CONFIG_HOME/liascape/playlist_state.json"; }
+check "…what landed before a death joins the playlist too" "$(barred)" '["cug1","hugood"]'
+post /library/import-failures/seen "$(jq -nc --argjson p "$(P "$CO/g/hold-pass.png")" '{paths: $p}')" > /dev/null
+stopbe; startbe $WATCHFAST; vid "$CO/g/cug2.mp4"; wait_for 12 has cug2; wait_for 10 idle
+check "…the next start neither tries nor tells it" "$([ -e "$IMP/hold-pass" ] && echo tried) $(from "$CO/g") $(failures "$CO/g")" " cug1.mp4 1 copy,cug2.mp4 1 copy,hugood.mp4 1 copy []"
+rm -f "$HOLD"; sleep 1; pic "$CO/g/hold-pass.png"
+if wait_for 12 has hold-pass; then ok "…a changed file is tried again"; else bad "…a changed file is tried again"; fi
+# looking into a folder is what it dies of: a project.json whose read never returns (a FIFO)
+mkdir -p "$CO/i/aaweb" "$CO/i/fifo"; mkfifo "$CO/i/fifo/project.json"; printf '{"type":"web","file":"x.html"}' > "$CO/i/aaweb/project.json"; vid "$CO/i/cui1.mp4"; sleep 0.5
+looking() { grep -qs '"look:[^"]*"\]$' <(tail -qn1 "$QU"/*) && grep -qs "i/fifo" "$QU"/*; }
+post /library/watched "$(jq -nc --arg w "$CO/i" '{path: $w, copy: true}')" > /dev/null
+DIED=""
+for n in 1 2 3; do wait_for 8 looking && DIED+=$n; killbe; startbe $WATCHFAST; done
+wait_for 12 has cui1; wait_for 10 idle; wait_for 5 failed_is "$CO/i" "[[\"fifo\",\"$GU\"]]"
+check "a pass that died three times looking into a folder: left out and told, the rest comes in" "$DIED $(from "$CO/i") $(failures "$CO/i") $(queued)" "123 cui1.mp4 1 copy [[\"fifo\",\"$GU\"]] 0"
+post /library/import-failures/seen "$(jq -nc --argjson p "$(P "$CO/i/fifo")" '{paths: $p}')" > /dev/null
+stopbe; startbe LIASCAPE_WATCH_NO_EVENTS=1 LIASCAPE_WATCH_STABLE_MS=300 LIASCAPE_WATCH_RESCAN_MS=400; vid "$CO/i/cui2.mp4"; wait_for 12 has cui2; wait_for 10 idle; sleep 1
+check "…the next start neither looks into it nor tells it" "$(from "$CO/i") $(failures "$CO/i")" "cui1.mp4 1 copy,cui2.mp4 1 copy []"
+AT=$(stat -c %y "$QU"); sleep 2
+check "passes that find nothing new write no record (one every 0.4 s)" "$([ "$(stat -c %y "$QU")" = "$AT" ] && echo none)" none
+rm "$CO/i/fifo/project.json"; wevid "$CO/i/fifo" "Cut Fifo"
+if wait_for 12 has "Cut Fifo"; then ok "…changed, it is looked into again and comes in"; else bad "…changed, it is looked into again and comes in"; fi
+check "…and a pass that did find something wrote one (else the check before proved nothing)" "$([ "$(stat -c %y "$QU")" != "$AT" ] && echo wrote)" wrote
+rm -r "$CO/i/aaweb"; sleep 1; wait_for 10 idle; stopbe; AT=$(stat -c %y "$QU"); startbe LIASCAPE_WATCH_NO_EVENTS=1 LIASCAPE_WATCH_STABLE_MS=300 LIASCAPE_WATCH_RESCAN_MS=400; sleep 3
+check "a start's first pass over folders the library has as they are writes none either" "$(has "Cut Fifo" && echo known) $([ "$(stat -c %y "$QU")" = "$AT" ] && echo none)" "known none"
+for d in g i; do post /library/watched "$(jq -nc --arg w "$CO/$d" '{path: $w, remove: true}')" > /dev/null; done
+# a base scene the pass dies on (a FIFO holds its copy): given up on, its preset doesn't bring it in after all
+mkdir -p "$CO/j/zp"; scene "$CO/j/900000666" cujb; mkdir "$CO/j/900000666/sub"; mkfifo "$CO/j/900000666/sub/hold.bin"
+printf '{"title":"cujp","dependency":"900000666","preset":{"x":1}}' > "$CO/j/zp/project.json"; sleep 0.5
+stopbe; startbe $WATCHFAST; post /library/watched "$(jq -nc --arg w "$CO/j" '{path: $w, copy: true}')" > /dev/null
+staged() { [ -n "$(find "$LIB/.trash" -path '*/import-*/sub' 2>/dev/null)" ]; }
+DIED=""
+for n in 1 2 3; do wait_for 12 staged && DIED+=$n; killbe; startbe $WATCHFAST; done
+wait_for 12 has cujp; wait_for 8 idle; wait_for 5 failed_is "$CO/j" "[[\"900000666\",\"$GU\"]]"
+check "a base scene the pass died on three times is left out and told; its preset comes in and doesn't bring it" \
+  "$DIED $(from "$CO/j") $(failures "$CO/j") $(item cujp | jq -r .presetReason) $(queued) $(stages)" "123 zp 1 copy [[\"900000666\",\"$GU\"]] Needs its base scene 0 0"
+mkdir "$CO/j/zq"; printf '{"title":"cujq","dependency":"900000666","preset":{"x":2}}' > "$CO/j/zq/project.json"; wait_for 12 has cujq; wait_for 5 idle; sleep 1
+check "…nor does a preset that names it later" "$(from "$CO/j") $(item cujq | jq -r .presetReason) $(queued) $(stages)" "zp 1 copy,zq 1 copy Needs its base scene 0 0"
+rm "$CO/j/900000666/sub/hold.bin"; sleep 1; touch "$CO/j/900000666/project.json"
+if wait_for 12 has cujb; then ok "…changed, it comes in"; else bad "…changed, it comes in"; fi
+wait_for 5 idle; check "…and both presets play over it" "$(item cujp | jq -c .presetReason) $(item cujq | jq -c .presetReason)" "null null"
+# killed once a watched video is in the index, its card picture still being made: a new video, then the same one changed
+stopbe; startbe $WATCHFAST   # a pass still stuck above (a RED run) holds up every import after it
+mkdir -p "$CO/k"; vid "$CO/k/hold-card.mp4"; vid "$CO/changed.mp4" red; sleep 0.5; touch "$HOLD"
+sigof() { jq -r '.["hold-card"].sourceSig // ""' "$IMP/index.json"; }
+carded() { [ -s "$IMP/hold-card/hold-card.jpg" ] && [ "$(sha1sum < "$IMP/hold-card/hold-card.jpg")" != "$1" ]; }
+post /library/watched "$(jq -nc --arg w "$CO/k" '{path: $w, copy: true}')" > /dev/null
+wait_for 12 has hold-card || bad "the video never landed (proved nothing)"; carded "" && bad "its card was made already (proved nothing)"
+killbe; rm -f "$HOLD"; startbe $WATCHFAST; wait_for 10 carded ""
+check "killed before a watched new video had its card picture: the next start makes it, in once, on the playlist" \
+  "$(carded "" && echo card) $(from "$CO/k") $(jq -c --arg d "$IMP/hold-card/" '[(.videoPaths // .VideoPaths)[] | select(startswith($d))] | length' "$XDG_CONFIG_HOME/liascape/playlist_state.json")" "card hold-card.mp4 1 copy 1"
+wait_for 5 idle; stopbe; jq -c '.["hold-card"].loudnessI = -30' "$IMP/index.json" > "$T/lidx" && mv "$T/lidx" "$IMP/index.json"
+WASCARD=$(sha1sum < "$IMP/hold-card/hold-card.jpg"); WASSIG=$(sigof); touch "$HOLD"; startbe $WATCHFAST; cp "$CO/changed.mp4" "$CO/k/hold-card.mp4"
+resigned() { [ "$(sigof)" != "$WASSIG" ]; }
+wait_for 12 resigned || bad "the changed video was never imported (proved nothing)"; carded "$WASCARD" && bad "its new card was made already (proved nothing)"
+killbe; rm -f "$HOLD"; startbe $WATCHFAST; wait_for 10 carded "$WASCARD"
+check "…the same for a changed one: its card is the new file's, the old file's loudness is dropped" \
+  "$(carded "$WASCARD" && echo new) $(jq -c '.["hold-card"].loudnessI == -30' "$IMP/index.json") $(from "$CO/k") $(failures "$CO/k")" "new false hold-card.mp4 1 copy []"
+for d in j k; do post /library/watched "$(jq -nc --arg w "$CO/$d" '{path: $w, remove: true}')" > /dev/null; done
 # the folder of pending imports can't be read (the namespace's root reads a 000 folder of its own: then the real root's)
 stopbe; mv "$QU" "$T/imports.kept"; mkdir "$QU"; chmod 000 "$QU"
 if ls "$QU" > /dev/null 2>&1; then
@@ -788,7 +864,7 @@ check "an imports folder that can't be read: the backend starts and says so" "$(
 if [ -L "$QU" ]; then rm "$QU"; else chmod 755 "$QU"; rmdir "$QU"; fi; mv "$T/imports.kept" "$QU"
 startbe
 post /settings '{"autoAddLibraryToPlaylist":false}' > /dev/null
-for k in $(lib | jq -r '.[].title | select(test("^(cu[a-e]|hold-)"))') "Cut Preset" "Cut Base"; do post /library/delete "$(item "$k")" > /dev/null; done
+while IFS= read -r k; do post /library/delete "$(item "$k")" > /dev/null; done < <(lib | jq -r '.[].title | select(test("^(cu[a-j]|hold-|hugood|Cut )"))')
 stopbe
 
 echo "== lively: Lively Wallpaper's shared packages, a folder or a .zip with LivelyInfo.json at its root"
