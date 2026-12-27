@@ -480,6 +480,8 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
 - [ ] A saved playlist that names a wallpaper deleted before Liascape's last start loads with an empty tile for it: which
       paths were deleted is known only until the backend stops (`AppOps._trashed`). A wallpaper whose drive is only away
       must stay on the list.
+- [ ] Settings' "Clear library" (`POST /library/clear`) leaves its wallpapers on the playlist bars as empty tiles and tells no
+      page: they leave All's bar and each screen's own, as for a delete (`AppOps.Trash`).
 - [ ] `GET /library` didn't answer the page for over 1.2 s once, right after a delete in a UI matrix run whose library
       was in RAM (the playlist read sent beside it took 6 ms), and nothing logged why. Have the backend log a slow
       `/library` with the step it spent its time in (the indexes, the item folders, the subscription state), so the next one

@@ -39,11 +39,13 @@
 //   notice:settings  Settings: a running operation's words, a result (the debug bridge) and a real "Clear selected" each say it in
 //                    their own row within 1 s; no row of the page moves; the top bar has no status line. libops-notice-settings.png
 //   notice:look      a notice rises 4 px as it fades in, sinks as it goes; motion off it only fades; bg-live shadows it
-//   notice:browseFail  the backend refuses a download: the item's card shows why (two lines of it) with Retry, its sidebar the
+//   notice:browseFail  the backend refuses a download: the item's card shows why (as many lines of it as fit) with Retry, its sidebar the
 //                    whole reason with Retry, no error modal; Retry sends the same download again and clears both; Dismiss clears
 //                    both; a refused Subscribe (an own copy's) shows the same and its Retry subscribes. libops-browsefail-*.png
 //   notice:browseFailLow  the same on a 16:9 thumbnail's low card: the reason, Retry and the dismiss all clear of the card's title
-//                    and of each other, each button the one under the pointer; Retry works. libops-browsefail-low.png
+//                    and of each other, each button the one under the pointer; Retry works. Then on every card size, square and
+//                    16:9: the words of a short reason all seen, uncut, clear of the title and the buttons, neither button smaller
+//                    than its form's; and so at every card width between, with the longest of what can have failed. libops-browsefail-low.png, libops-browsefail-<shape>-<size>.png (and -light)
 //   notice:failOff   motion off: that card's failure fades in and out in place
 //   notice:browseGrid  a Browse search that fails says why in the grid, "Try again" asks it again and its cards come
 //   notice:browseMore  a next page that fails says so on a strip over the shown cards, which stay; "Try again" asks that page
@@ -1033,7 +1035,7 @@ app.whenReady().then(async () => {
     const rightClick = (id) => js(`${cardOf(id)}.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })); return true`);
     const shotBrowse = async (name) => fs.writeFileSync(path.join(OUT, `libops-${name}.png`), (await win.webContents.capturePage()).toPNG());
 
-    await cell("notice:browseFail — a refused download shows on its card (two lines, Retry) and whole in its sidebar; Retry sends it again; a refused subscribe retries the subscribe", async () => {
+    await cell("notice:browseFail — a refused download shows on its card (its reason, Retry) and whole in its sidebar; Retry sends it again; a refused subscribe retries the subscribe", async () => {
       const v = [], ID = "940010";
       await browsePage({ dl: LONG }, "&own=940011");
       if (!(await waitFor(() => js(`return !!${cardOf(ID)}`), 5000))) return ["the fake Workshop's cards never came — proved nothing"];
@@ -1044,7 +1046,7 @@ app.whenReady().then(async () => {
       let l = await failLook(ID);
       console.log(`        ${J(l)}`);
       const want = `Download failed: ${LONG}`;
-      if (l.card !== want || l.lines !== 2) v.push(`the card says ${J(l.card)} on ${l.lines} lines (want the reason, 2 lines shown)`);
+      if (l.card !== want || l.lines !== 4) v.push(`the card says ${J(l.card)} on ${l.lines} lines (want the reason, 4 lines shown)`);
       if (!l.retry) v.push("no Retry on the card");
       if (l.side !== want || l.sideCut) v.push(`the sidebar says ${J(l.side)}${l.sideCut ? ", cut" : ""} (want the whole reason)`);
       if (!l.sideRetry) v.push("no Retry in the sidebar");
@@ -1085,7 +1087,7 @@ app.whenReady().then(async () => {
     });
 
     await cell("notice:browseFailLow — on a 16:9 thumbnail's low card the reason and its buttons fit above the title", async () => {
-      const v = [], ID = "940010";
+      const v = [], ID = "940010", theme = (await http("GET", "/settings")).json.theme;
       await http("POST", "/settings", { thumbnailAspect: "16:9" });
       try {
         await browsePage({ dl: LONG });
@@ -1103,12 +1105,50 @@ app.whenReady().then(async () => {
         for (const [n, b] of Object.entries(parts)) if (b.t < l.card.t - 0.5 || b.l < l.card.l - 0.5 || b.r > l.card.r + 0.5 || b.b > l.title.t + 0.5) v.push(`${n} (${J(b)}) leaves the room above the title`);
         for (const [a, b] of [["the reason", "Retry"], ["the reason", "the dismiss"], ["Retry", "the dismiss"]]) { const p = parts[a], q = parts[b];
           if (Math.min(p.r, q.r) - Math.max(p.l, q.l) > 0.5 && Math.min(p.b, q.b) - Math.max(p.t, q.t) > 0.5) v.push(`${a} lies on ${b}`); }
-        if (l.lines !== 2) v.push(`${l.lines} lines of the reason (want 2)`);
+        if (l.lines < 2) v.push(`${l.lines} lines of the reason (want 2 or more)`);
         if (!l.onRetry || !l.onX) v.push(`under the pointer: Retry ${l.onRetry}, the dismiss ${l.onX}`);
         if (l.name !== "Retry" || l.tip !== `Download failed: ${LONG}`) v.push(`Retry is named ${J(l.name)}, the tooltip ${J(l.tip)}`);
         await js(`window.__b.dl = "hold"; ${cardOf(ID)}.querySelector("[data-card-failed] [data-retry]").click(); return true`); await sleep(500);
         if ((await bCalls("/download")).length !== 2) v.push("Retry didn't send the download again");
-      } finally { await http("POST", "/settings", { thumbnailAspect: "1:1" }); await loadLibrary(); }
+        // what is seen of a short reason: each of its characters inside the box that clips it, no line dropped, clear of the rest
+        const WHY = "Liascape's backend isn't answering";
+        for (const [shape, size, light] of [["1:1", "Small"], ["1:1", "Medium"], ["1:1", "Medium", true], ["1:1", "Large"], ["16:9", "Small"], ["16:9", "Medium"], ["16:9", "Medium", true], ["16:9", "Large"]]) {
+          await http("POST", "/settings", { thumbnailAspect: shape, cardSize: size, theme: light ? "Solarized Light" : theme });
+          await browsePage({ dl: WHY });
+          const at = `${shape} ${size}${light ? " light" : ""}`;
+          if (!(await waitFor(() => js(`return !!${cardOf(ID)}`), 5000))) { v.push(`${at}: no cards — proved nothing`); continue; }
+          await sleep(400); await js(`${cardOf(ID)}.querySelector(".dl-btn").click(); return true`);
+          if (!(await waitFor(async () => (await failLook(ID)).card, 3000, 30))) { v.push(`${at}: the card never showed the failure`); continue; }
+          await sleep(500); await shotBrowse(`browsefail-${shape.replace(":", "x")}-${size}${light ? "-light" : ""}`);
+          const s = await js(`const c = ${cardOf(ID)}, n = c.querySelector("[data-card-failed]"), t = n.querySelector(".dl-failed-text"), WHY = ${J(WHY)};
+            const box = (e) => { const r = e.getBoundingClientRect(); return { l: r.left, t: r.top, r: r.right, b: r.bottom }; }, T = box(t);
+            const w = document.createTreeWalker(t, NodeFilter.SHOW_TEXT), chars = []; for (let x; (x = w.nextNode());) for (let i = 0; i < x.data.length; i++) { const r = document.createRange(); r.setStart(x, i); r.setEnd(x, i + 1); chars.push({ c: x.data[i], q: r.getClientRects()[0] }); }
+            const seen = chars.slice(-WHY.length).filter((x) => x.c === " " || (x.q && x.q.width > 0 && x.q.top >= T.t - 1 && x.q.bottom <= T.b + 1.5 && x.q.left >= T.l - 0.5 && x.q.right <= T.r + 0.5)).map((x) => x.c).join("");
+            return { w: n.clientWidth, h: n.clientHeight, all: t.textContent, seen, cut: t.scrollHeight - t.clientHeight, text: T, title: box(c.querySelector(".lib-title")), retry: box(n.querySelector("[data-retry]")), x: box(n.querySelector("[aria-label=Dismiss]")), card: box(n), word: getComputedStyle(n.querySelector(".dl-retry-word")).display !== "none" }`);
+          console.log(`        ${at}: ${s.w}x${s.h}, seen ${J(s.seen)}, cut ${s.cut}, Retry ${s.word ? "word" : "icon"}`);
+          if (s.all !== `Download failed: ${WHY}`) v.push(`${at}: the card says ${J(s.all)}`);
+          if (s.seen !== WHY || s.cut > 1) v.push(`${at} (${s.w}x${s.h}): of the reason only ${J(s.seen)} is seen, ${s.cut} px of it cut`);
+          const hit = (p, q) => Math.min(p.r, q.r) - Math.max(p.l, q.l) > 0.5 && Math.min(p.b, q.b) - Math.max(p.t, q.t) > 0.5, P = { "the reason": s.text, Retry: s.retry, "the dismiss": s.x, "the title": s.title }, K = Object.keys(P);
+          for (let i = 0; i < 4; i++) for (let k = i + 1; k < 4; k++) if (hit(P[K[i]], P[K[k]])) v.push(`${at}: ${K[i]} lies on ${K[k]}`);
+          for (const k of K) if (P[k].l < s.card.l - 0.5 || P[k].r > s.card.r + 0.5 || P[k].t < s.card.t - 0.5) v.push(`${at}: ${k} leaves the card`);
+          const rw = s.retry.r - s.retry.l, rh = s.retry.b - s.retry.t, xw = s.x.r - s.x.l;
+          if (rh < 25.5 || rw < (s.word ? 70 : 25.5) || xw < 25.5 || (s.h >= 140 && !s.word)) v.push(`${at}: Retry ${rw.toFixed(0)}x${rh.toFixed(0)}, the dismiss ${xw.toFixed(0)} wide`);
+        }
+        // every width a card may have: the last card made that wide, its words the longest ones
+        const bad = await js(`const c = ${cardOf(ID)}, n = c.querySelector("[data-card-failed]"), t = n.querySelector(".dl-failed-text"), pic = n.parentElement, out = [], q = (s) => c.querySelector(s).getBoundingClientRect();
+          const what = t.querySelector(".dl-failed-what"); if (!what) return ["no word for what failed — proved nothing"]; what.firstChild.data = "Couldn't unsubscribe: ";
+          const hit = (p, r) => Math.min(p.right, r.right) - Math.max(p.left, r.left) > 0.5 && Math.min(p.bottom, r.bottom) - Math.max(p.top, r.top) > 0.5;
+          for (const [shape, ratio, from, to] of [["1:1", 1, 114, 240], ["16:9", 9 / 16, 146, 320]]) for (let w = from; w <= to; w++) {
+            pic.style.cssText = "width:" + w + "px;height:" + w * ratio + "px;aspect-ratio:auto";
+            const b = { reason: t.getBoundingClientRect(), Retry: q("[data-card-failed] [data-retry]"), dismiss: q("[data-card-failed] [aria-label=Dismiss]"), title: q(".lib-title") }, k = Object.keys(b);
+            if (Math.abs(n.clientWidth - w) > 1) { out.push(shape + " " + w + ": the card is " + n.clientWidth + " wide — proved nothing"); break; }
+            if (t.scrollHeight - t.clientHeight > 1) out.push(shape + " " + w + ": " + (t.scrollHeight - t.clientHeight) + " px of the reason cut");
+            for (let i = 0; i < 4; i++) for (let j = i + 1; j < 4; j++) if (hit(b[k[i]], b[k[j]])) out.push(shape + " " + w + ": the " + k[i] + " lies on the " + k[j]);
+          }
+          pic.style.cssText = ""; return out`);
+        console.log(`        every width: ${bad.length} wrong${bad.length ? `: ${bad.slice(0, 8).join("; ")}` : ""}`);
+        if (bad.length) v.push(`${bad.length} card widths wrong: ${bad.slice(0, 12).join("; ")}`);
+      } finally { await http("POST", "/settings", { cardSize: "Medium", theme, thumbnailAspect: "1:1" }); await loadLibrary(); }
       return v;
     });
 

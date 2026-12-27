@@ -902,6 +902,8 @@ app.whenReady().then(async () => {
         const card = await waitFor(() => js(`${NOTE}?.textContent ?? null`), 3000);
         if (!card?.startsWith(`Couldn't unsubscribe: ${AWAY}`)) v.push(`ws-1's card says ${J(card)}`);
         await sleep(400); await shot("bar-failed-browse");
+        const cut = await js(`(() => { const t = ${NOTE}.querySelector(".dl-failed-text"); return t.scrollHeight - t.clientHeight; })()`);
+        if (cut > 1) v.push(`ws-1's card cuts its reason off (${cut} px of it)`);
         await failNow(null);
         const n0 = (await calls()).length;
         await page(`${NOTE}?.querySelector("[data-retry]").click();`);
