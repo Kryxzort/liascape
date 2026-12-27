@@ -15,6 +15,9 @@
 #          leaves the library and the playlist, a removed copy stays; a folder that is gone or reads as empty removes
 #          nothing; an item the user deletes never comes back; a scene waits for "Play scenes"; "Add new wallpapers to the
 #          playlist" adds what a watch brings; unwatching keeps the items and stops the pickup.
+#  meanwhile: the library read while an import is putting its file in place: the half copy is never listed, the read never
+#          deletes the item's folder, the import comes in whole; an import that doesn't come in (its file gone, an index that
+#          can't be written) answers and logs why and leaves nothing behind.
 #  linked: an item that is a link to the user's own folder, its index entry naming a file (an Undo gave it back): that file
 #          imported again, and changed in a watched folder, gives the item a folder of its own and leaves every file of the
 #          user's folder as it was (name, size, write time, content); an import that fails leaves the link. A copied folder
@@ -245,6 +248,40 @@ check "deleted: the links and the copy are gone" "$(ls "$IMP" | grep -cE '^(loos
 rm -rf "$S/withlink"
 check "every source file is where it was, unchanged" "$(cd "$S" && find . -path ./locked -prune -o -type f -print0 2>/dev/null | sort -z | xargs -0 sha1sum | sha1sum)" "$SRC_SUM"
 check "the folder a copy linked to is untouched" "$(cat "$T/outside/keep/k.txt")" keep
+
+echo "== meanwhile: the library read while a file is put in place"
+# an import held halfway through its copy (its source a FIFO fed half a video), the library read meanwhile
+IM=$T/meanwhile; mkdir -p "$IM"; vid "$IM/whole.mp4"; mkfifo "$IM/held.mp4"; touch "$IM/hold"
+{ head -c 500 "$IM/whole.mp4"; while [ -e "$IM/hold" ]; do sleep 0.05; done; tail -c +501 "$IM/whole.mp4"; } > "$IM/held.mp4" &
+FEED=$!
+post /library/import "$(jq -nc --arg p "$IM/held.mp4" '{path: $p, title: "held"}')" > "$T/held.json" & HELD=$!
+half() { [ -n "$(find "$IMP/held" -type f -size 500c 2>/dev/null)" ]; }
+wait_for 20 half || bad "the import isn't held halfway (proved nothing)"
+check "a file half copied isn't listed" "$(lib | jq -c --arg d "$IMP/held/" '[.[].videoPath | select(startswith($d))]')" '[]'
+rm -f "$IM/hold"; wait $FEED $HELD
+check "…and comes in whole" "$(jq -r .videoPath "$T/held.json") $(cmp "$IM/whole.mp4" "$IMP/held/held.mp4" && echo same)" "$IMP/held/held.mp4 same"
+post /library/delete "$(item held)" > /dev/null
+# What a listing sees of an item with no entry yet when its file is renamed between two looks: a name with nothing behind it.
+# Here it stands still: a project.json naming a file that isn't there, a whole video beside it (another build's name for it, a
+# name in another case), in an import's, a Workshop download's and a Browse download's folder, and in a folder of the user's
+# that the library links to.
+HALF=$T/half; mkdir -p "$HALF" "$LIB/workshop/777" "$LIB/motionbgs/half" "$IMP/half" "$LIB/local"
+for d in "$IMP/half" "$LIB/workshop/777" "$LIB/motionbgs/half" "$HALF"; do echo '{"type":"video","file":"Whole.mp4"}' > "$d/project.json"; cp "$IM/whole.mp4" "$d/"; done
+ln -s "$HALF" "$LIB/local/778"
+check "an item whose file isn't there isn't listed" "$(lib | jq -c '[.[].videoPath | select(contains("/half/") or contains("/777") or contains("/778"))]')" '[]'
+left() { local d; for d in "$IMP/half" "$LIB/workshop/777" "$LIB/motionbgs/half" "$HALF" "$LIB/local/778"; do echo "$(ls "$d/" 2>/dev/null | wc -l)"; done | paste -sd' ' -; }
+check "…and reading the library deletes nothing: an import, a Workshop and a Browse download, a linked folder, its link" "$(left)" "2 2 2 2 2"
+rm -f "$LIB/local/778" "$IMP/half"/* "$LIB/workshop/777"/* "$LIB/motionbgs/half"/*; rmdir "$IMP/half" "$LIB/workshop/777" "$LIB/workshop" "$LIB/motionbgs/half" "$LIB/motionbgs" 2>/dev/null
+# every import that doesn't come in says why, in its answer and in the log
+code() { curl -s -o "$T/answer" -w '%{http_code}' -m 30 -H "X-Liascape-Token: $TOKEN" -H 'Content-Type: application/json' -X POST "$U$1" -d "$2"; }
+check "an import of a file that isn't there says so" "$(code /library/import "$(jq -nc --arg p "$IM/gone.mp4" '{path: $p, title: "gone"}')") $(jq -r .error "$T/answer") $(grep -c "import: $IM/gone.mp4: " "$LOG")" \
+  "400 The file isn't there any more 1"
+# an index that can't be read or written (/proc/self/mem: a read of it fails for the namespace's root too)
+mv "$IMP/index.json" "$T/index.aside"; ln -s /proc/self/mem "$IMP/index.json"
+check "an import whose index entry can't be written fails, with why" \
+  "$(code /library/import "$(jq -nc --arg p "$IM/whole.mp4" '{path: $p, title: "noentry"}')") $(jq -r '.error | contains("index")' "$T/answer") $(grep -c "error: POST /library/import: .*noentry" "$LOG")" "500 true 1"
+check "…and leaves nothing behind" "$(ls "$IMP" | grep -c noentry) $(readlink "$IMP/index.json") $(find "$LIB/.trash" -name 'import-*' 2>/dev/null | wc -l)" "0 /proc/self/mem 0"
+rm -f "$IMP/index.json"; mv "$T/index.aside" "$IMP/index.json"
 
 echo "== linked: an item that links to the user's own folder is never written through"
 # An index entry can name a file while the item of that name is a link to a Wallpaper Engine folder (an Undo onto a taken name
@@ -499,7 +536,8 @@ echo "still no picture" > "$FW/wbad.png"
 if wait_for 12 failed_is "$FW" "$BAD1"; then ok "changed and still unreadable: told again"; else bad "changed and still unreadable: told again — got $(failures "$FW")"; fi
 pic "$FW/wbad.png"
 if wait_for 12 has wbad; then ok "changed to a picture: it comes in"; else bad "changed to a picture: it comes in"; fi
-check "…and is told no more, though no page showed it" "$(failures "$FW")" '[]'
+# the item is listed before its card picture is made; its import ends, the failure told no more, only after that
+if wait_for 12 failed_is "$FW" '[]'; then ok "…and is told no more, though no page showed it"; else bad "…and is told no more, though no page showed it — got $(failures "$FW")"; fi
 # the picture the library has breaks: what's there stays, the failure is told once
 echo "broken now" > "$FW/wbad.png"
 if wait_for 12 failed_is "$FW" "$BAD1"; then ok "a watched item's changed file that can't be read is told"; else bad "a watched item's changed file that can't be read is told — got $(failures "$FW")"; fi

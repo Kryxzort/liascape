@@ -707,7 +707,8 @@ public static class ServerHost
             var item = await ImportService.ImportAsync(r.Path, r.Title);
             SceneLoudnessOps.Imported(item, "import");
             if (item != null) { LibraryFactsOps.Kick("import"); PreviewBackfill.Kick("import"); } // its frame size; its card's previews
-            return item == null ? Results.BadRequest("import failed") : Results.Json(item);
+            return item != null ? Results.Json(item) : Results.BadRequest(new { error = File.Exists(r.Path)
+                ? "It was removed from the library while it was being added" : "The file isn't there any more" });
         });
 
         // a folder's (or a dropped file's) wallpapers, listed before anything lands; then the ticked ones imported in the

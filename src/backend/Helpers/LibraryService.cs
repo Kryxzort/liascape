@@ -560,7 +560,10 @@ public static class LibraryService
         }
         var media = ResolveItemMedia(itemDir, key, imported: source == LibraryStore.Imported);
         if (media == null) return null;
-        if (!File.Exists(media)) { if (m == null) TryDeleteDir(itemDir); return null; } // dangling symlink
+        // Not listed, and never deleted: a listing runs beside imports and downloads, and a file it saw a moment ago can be gone
+        // because an import just renamed it, before the item has its index entry. A deletion here took such an item's folder with it.
+        // Guard: scripts/test-folder-import.sh § meanwhile
+        if (!File.Exists(media)) return null;
         return Build(media, key, m, isScene: false, itemDir,
             incomplete: IsWorkshopSource(source) && (DownloadIncomplete(itemDir) || FileLen(media) == 0));
     }

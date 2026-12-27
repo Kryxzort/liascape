@@ -228,8 +228,8 @@ app.whenReady().then(async () => {
     const added = [];
     for (let i = 0; i < LIB_N; i++) {
       const f = path.join(dir, `p${i}.mp4`); fs.copyFileSync(K[K.length - 1], f);
-      const p = (await post("/library/import", { path: f, title: `pr ${String(i).padStart(3, "0")}` })).json?.videoPath;
-      if (p) added.push(p);
+      const r = await post("/library/import", { path: f, title: `pr ${String(i).padStart(3, "0")}` });
+      if (r.json?.videoPath) added.push(r.json.videoPath); else console.log(`import of ${f}: HTTP ${r.status} ${J(r.json)}`);
     }
     if (added.length < LIB_N) throw new Error(`imported ${added.length} of ${LIB_N}`);
     const PL = [...K, ...added.slice(0, 4)];

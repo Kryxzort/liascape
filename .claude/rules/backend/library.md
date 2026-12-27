@@ -44,6 +44,7 @@ Root `~/.local/share/liascape/library/<source>/<key>/` — every item is its own
 - An `index.json` that can't be read at all (an IO error, no permission) is never taken for an empty one by a writer: `LoadForWrite` refuses the write (`UpdateIndex` / `SetMeta` answer false, nothing written; `/library/volume` and `/library/speed` 409 `{error}`; a trash throws, the item stays and `failed` names it), named once in the log and in feature health (`library-index`) until a read works again. Guard: `scripts/test-library-facts.sh` § 10 (index.json a link to `/proc/self/mem`: EIO even as the namespace's root).
 - Serialize `WhenWritingNull`: an absent `volume`/`speed` means "use the global". `SaveVolumeOverride`/`SaveSpeedOverride` drop the key when it equals the global.
 - `Locate` refuses a `..` segment.
+- A listing never deletes: imports run beside it. Guard: `test-folder-import.sh` § meanwhile.
 
 ## Per-item overrides
 - Every playback path reads overrides through `LibraryService`; effective = `override ?? global` everywhere.

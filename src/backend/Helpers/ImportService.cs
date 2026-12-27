@@ -49,7 +49,7 @@ public static class ImportService
     public static async Task<LibraryItem?> ImportAsync(string sourcePath, string title, bool link = false, Action<LibMeta>? meta = null,
         string? sourceId = null, bool take = false, Pictures? own = null)
     {
-        if (!File.Exists(sourcePath)) return null;
+        if (!File.Exists(sourcePath)) { Console.WriteLine($"import: {sourcePath}: the file isn't there"); return null; }
         string src = Path.GetFullPath(sourcePath);
         bool picture = ImageExtensions.Contains(Ext(src));
         string ext = picture || LibraryService.ImportedMediaExts.Contains(Ext(src)) ? Ext(src) : ".mp4";
@@ -104,7 +104,7 @@ public static class ImportService
             if (own?.Thumbnail is { } card) await ThumbnailAsync(card, made, picture: true);
             if (!File.Exists(made)) await ThumbnailAsync(placed, made, picture);
         });
-        return LibraryService.LoadOne(LibraryStore.Imported, key);
+        return Landed(src, key);
     }
 
     public sealed record Pictures(string? Thumbnail, string? Preview);
@@ -172,7 +172,7 @@ public static class ImportService
     // folder changed). null when the folder is gone or isn't an item folder.
     public static async Task<LibraryItem?> ImportFolderAsync(FolderScanner.Found f, bool link, Action<LibMeta>? meta = null)
     {
-        if (!f.Folder || !Directory.Exists(f.Path)) return null;
+        if (!f.Folder || !Directory.Exists(f.Path)) { Console.WriteLine($"import: {f.Path}: the folder isn't there"); return null; }
         string src = Path.GetFullPath(f.Path);
         string key = await AdmitAsync(FolderScanner.ImportPrefix + src, f.Title, folder: true, async (item, name, fresh) =>
         {
@@ -185,7 +185,15 @@ public static class ImportService
             m.WorkshopId = f.WorkshopId;
             meta?.Invoke(m);
         });
-        return LibraryService.LoadOne(LibraryStore.Imported, key);
+        return Landed(src, key);
+    }
+
+    // the item as /library lists it; null, and a log line, when it is gone again already (deleted while its card was made)
+    private static LibraryItem? Landed(string src, string key)
+    {
+        var item = LibraryService.LoadOne(LibraryStore.Imported, key);
+        if (item == null) Console.WriteLine($"import: {src}: it was placed at imported/{key}, but the library has nothing to list there");
+        return item;
     }
 
     // An import's way in, all under Gate: its key, `place` putting the source at imported/<key> (given the item's path,
@@ -194,6 +202,8 @@ public static class ImportService
     // known free while Gate is held, and the entry is written once its file is whole, so /library never lists an item with
     // nothing behind it and a placement that throws leaves the index as it was. `folder`: the source is a Wallpaper Engine
     // folder; an item that was the other kind keeps only what the user set, never the old file's facts. The key back.
+    // An entry that can't be written fails the import, and a new item goes again: without its source in the index, importing
+    // it once more would add a second one. Guard: scripts/test-folder-import.sh § meanwhile
     private static async Task<string> AdmitAsync(string sourceId, string title, bool folder, Func<string, string, bool, Task> place, Action<LibMeta, string> describe)
     {
         await Gate.WaitAsync();
@@ -214,7 +224,12 @@ public static class ImportService
                 describe(m, key);
                 index[key] = m;
                 return true;
-            });
+            }, out bool written);
+            if (!written)
+            {
+                if (fresh) LibraryService.TryDeleteDir(item);
+                throw new IOException($"imported/{key} couldn't be written to the library's index");
+            }
             return key;
         }
         finally { Gate.Release(); }
@@ -277,10 +292,11 @@ public static class ImportService
         if (previous != null) LibraryService.TryDeleteDir(previous);
     }
 
-    // `dest` appears whole or not at all: written as a side file (its own extension last, for ffmpeg), then renamed over it
+    // `dest` appears whole or not at all: written as a side file, then renamed over it. The side file has no media extension:
+    // a listing takes any video in an item's folder for the item's own. Guard: scripts/test-folder-import.sh § meanwhile
     private static async Task PlaceAsync(string dest, Func<string, Task> write)
     {
-        string part = $"{dest}.{Guid.NewGuid():N}.part{Path.GetExtension(dest)}";
+        string part = $"{dest}.{Guid.NewGuid():N}.part";
         try
         {
             await write(part);
