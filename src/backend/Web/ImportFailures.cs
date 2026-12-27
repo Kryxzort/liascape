@@ -165,8 +165,8 @@ public static class ImportFailures
 
     public static Failure Unknown(string path) => new(path, Path.GetFileName(path), Other, null, false);
 
-    // the backend died each time it imported this one (PendingImports)
-    public static Failure Stopped(string path) => new(path, Path.GetFileName(path), "Liascape stopped each time it tried to add it", null, false);
+    // the backend died each time it imported this one (PendingImports); final, or its watched folder's next pass would import it
+    public static Failure Stopped(string path, string? sig) => new(path, Path.GetFileName(path), "Liascape stopped each time it tried to add it", sig, sig != null);
 
     private const string Gone = "It isn't there any more", Other = "It couldn't be added to the library";
 

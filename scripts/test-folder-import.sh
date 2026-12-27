@@ -762,6 +762,31 @@ check "a quit is no crash: tried again after it, three times" "$DIED" 123
 startbe; wait_for 20 has cue1; wait_for 10 idle; rm -f "$HOLD"
 check "a file the backend died on three times is left out, the rest comes in" "$(from "$CO/e") $(queued) $(strays)" "cue1.mp4 1 copy 0 $STR0"
 check "…and told" "$(failures "$CO/e")" '[["hold-die.png","Liascape stopped each time it tried to add it"]]'
+# …in a folder the import also watches: the watch's passes leave it alone too, until the file changes
+WATCHFAST="LIASCAPE_WATCH_DEBOUNCE_MS=300 LIASCAPE_WATCH_STABLE_MS=300 LIASCAPE_WATCH_RESCAN_MS=60000"
+mkdir -p "$CO/f"; pic "$CO/f/hold-dog.png"; vid "$CO/f/cue2.mp4"; touch "$HOLD"
+post /library/import-found "$(jq -nc --arg w "$CO/f" --argjson p "$(P "$CO/f/hold-dog.png" "$CO/f/cue2.mp4")" '{paths: $p, copy: true, watch: $w}')" > /dev/null
+DIED=""
+for n in 1 2 3; do wait_for 20 test -d "$IMP/hold-dog" && DIED+=$n; killbe; startbe $WATCHFAST; done
+wait_for 20 has cue2; vid "$CO/f/cue3.mp4"; wait_for 12 has cue3
+check "in a watched folder: died three times, given up, and the watch's pass leaves it alone" \
+  "$DIED $(from "$CO/f") $(strays) $(failures "$CO/f")" "123 cue2.mp4 1 copy,cue3.mp4 1 copy $STR0 [[\"hold-dog.png\",\"Liascape stopped each time it tried to add it\"]]"
+post /library/import-failures/seen "$(jq -nc --argjson p "$(P "$CO/f/hold-dog.png")" '{paths: $p}')" > /dev/null
+stopbe; startbe $WATCHFAST; vid "$CO/f/cue4.mp4"; wait_for 12 has cue4
+check "…so does the next start's, and it isn't told again" "$(from "$CO/f") $(strays) $(failures "$CO/f")" "cue2.mp4 1 copy,cue3.mp4 1 copy,cue4.mp4 1 copy $STR0 []"
+rm -f "$HOLD"; sleep 1; pic "$CO/f/hold-dog.png"
+if wait_for 12 has hold-dog; then ok "…a changed file is tried again"; else bad "…a changed file is tried again"; fi
+post /library/watched "$(jq -nc --arg w "$CO/f" '{path: $w, remove: true}')" > /dev/null
+# the folder of pending imports can't be read (the namespace's root reads a 000 folder of its own: then the real root's)
+stopbe; mv "$QU" "$T/imports.kept"; mkdir "$QU"; chmod 000 "$QU"
+if ls "$QU" > /dev/null 2>&1; then
+  rmdir "$QU"; for d in /root /proc/1/fd; do ls "$d" > /dev/null 2>&1 || { ln -s "$d" "$QU"; break; }; done
+fi
+if ls "$QU" > /dev/null 2>&1 || { [ ! -d "$QU" ] && [ ! -L "$QU" ]; }; then bad "an imports folder that can't be read (couldn't make one: proved nothing)"; fi
+( startbe; [ "$(api -o /dev/null -w '%{http_code}' "$U/library")" = 200 ] && echo up > "$T/unread.up"; stopbe ) > "$T/unread.log" 2>&1
+check "an imports folder that can't be read: the backend starts and says so" "$(cat "$T/unread.up" 2>/dev/null) $(grep -c "import: $QU can't be read" "$LOG")" "up 1"
+if [ -L "$QU" ]; then rm "$QU"; else chmod 755 "$QU"; rmdir "$QU"; fi; mv "$T/imports.kept" "$QU"
+startbe
 post /settings '{"autoAddLibraryToPlaylist":false}' > /dev/null
 for k in $(lib | jq -r '.[].title | select(test("^(cu[a-e]|hold-)"))') "Cut Preset" "Cut Base"; do post /library/delete "$(item "$k")" > /dev/null; done
 stopbe

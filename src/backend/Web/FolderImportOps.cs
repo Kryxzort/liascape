@@ -91,7 +91,7 @@ public static class FolderImportOps
         Queue(PendingImports.Add(new(paths, r.Copy, watch, skip, roots)));
         return new { queued = paths.Count };
     }
-    private static List<string> Under(string root, List<string> paths) => paths.Where(x => x.StartsWith(root + "/", StringComparison.Ordinal)).ToList();
+    private static List<string> Under(string root, List<string> paths) => paths.Where(x => x.StartsWith(root.TrimEnd('/') + "/", StringComparison.Ordinal)).ToList();
 
     // The imports the last run of the backend didn't end (PendingImports) go on as they were asked for: at startup, before the
     // watched folders' first passes (one of them may be the folder's own, with its link / copy choice).
@@ -162,10 +162,11 @@ public static class FolderImportOps
     {
         foreach (var p in b.Left)
         {
-            if (b.GivenUp(p)) { failed.Add(ImportFailures.Stopped(p)); b.LeaveOut(p); Step(1); continue; }
+            if (b.GivenUp(p)) { failed.Add(ImportFailures.Stopped(p, b.StateOf(p))); b.LeaveOut(p); Step(1); continue; }
             if (!b.Try(p)) yield break;
             bool landed = b.WasCut(p) && known.Sources.Contains(p);
             var f = FolderScanner.Identify(p, known);
+            if (f != null) b.Found(p, f.Sig);
             if (f != null && (landed || f is { InLibrary: false, Subscription: false })) { yield return f; continue; }
             if (f == null && landed) b.Done(p);
             else if (f is { InLibrary: true }) b.Had(p);

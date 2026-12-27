@@ -13,6 +13,7 @@ namespace Liascape.Web;
 // line is what the user asked for (Want), written and synced to the disk before the request is answered; after it one short
 // line per step, appended, so an import of thousands never rewrites its list. The file goes when its import ends.
 //   try <n>      item n (its place in Paths; Paths.Count = the presets' bases) is being looked at and imported
+//   state <n> <sig>   …the file as it was found (FolderScanner.Found.Sig)
 //   key <n> [key, source]   …it goes to imported/<key>
 //   done <n>     it landed        had <n>   the library had it already
 //   failed <n>   it didn't come in: tried again after a restart, since failures are told only when the import ends
@@ -47,7 +48,11 @@ public static class PendingImports
     {
         _stages = ImportService.LeftStages();
         if (!Directory.Exists(Folder)) return;
-        foreach (var file in Directory.GetFiles(Folder).Order(StringComparer.Ordinal))
+        string[] files;
+        try { files = Directory.GetFiles(Folder); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        { Console.WriteLine($"import: {Folder} can't be read, the imports in it don't go on: {e.Message}"); return; }
+        foreach (var file in files.Order(StringComparer.Ordinal))
             try
             {
                 if (Batch.Read(file) is { } b) _left.Add(b);
@@ -92,6 +97,7 @@ public static class PendingImports
         // what the lines say (Apply), an earlier run's and this one's
         private readonly HashSet<int> _done = [], _had = [];
         private readonly Dictionary<int, int> _died = [];                     // `try`s nothing followed
+        private readonly Dictionary<int, string> _state = [];
         private readonly Dictionary<int, (string Key, string Source)?> _open = [];   // tried, not ended
         private int _now = -1;                                                // the item being imported
 
@@ -134,6 +140,7 @@ public static class PendingImports
             switch (w[0])
             {
                 case "try": _now = n; _died[n] = _died.GetValueOrDefault(n) + 1; _open.TryAdd(n, null); break;
+                case "state" when w.Length == 3: _state[n] = w[2]; break;
                 case "key" when w.Length == 3:
                     try { if (JsonSerializer.Deserialize<string[]>(w[2]) is [var key, var source]) _open[n] = (key, source); } catch (JsonException) { }
                     break;
@@ -178,6 +185,11 @@ public static class PendingImports
         private bool Try(int n) { lock (Gate) { if (_stopping) return false; _running = this; Write($"try {n}"); return true; } }
         public bool TryBases() => !GivenUp(want.Paths.Count) && Try(want.Paths.Count);
         public void BasesDone() { lock (Gate) Write($"done {want.Paths.Count}"); }
+
+        // The file as it was last found, null when looking at it never ended: a watched folder leaves one that was given up alone
+        // until it changes (ImportFailures.Hopeless), and looking again for its state could be what the backend dies of.
+        public void Found(string path, string state) { lock (Gate) Write($"state {_at[path]} {state}"); }
+        public string? StateOf(string path) { lock (Gate) return _state.GetValueOrDefault(_at[path]); }
 
         public void Placing(string key, string source)
         { lock (Gate) if (_now >= 0) Write($"key {_now} {JsonSerializer.Serialize(new[] { key, source })}"); }
