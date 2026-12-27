@@ -36,6 +36,7 @@
 #   LIASCAPE_IT_ONLY=single …                           # only the one-monitor section (commands and fields from before
 #                                                 # the screens only: the same script runs against an older tree)
 #   LIASCAPE_IT_ONLY=rename …                           # only the renamed playlist's resume point section
+#   LIASCAPE_IT_ONLY=clear …                            # only the "Clear library" section
 #   LIASCAPE_IT_AUTOMUTE_ENGINE=audiomonitor …          # the auto-mute section with the backend's AudioMonitor as the
 #                                                 # engine (the player's Signal off: LIASCAPE_PLAYER_AUTOMUTE=0) —
 #                                                 # without it, the shipped engine: the player's Signal
@@ -424,7 +425,7 @@ PY
 }
 
 IT_ONLY=${LIASCAPE_IT_ONLY:-}
-case "$IT_ONLY" in ''|automute|presets|prewarm|screens|single|rename) ;; *) echo "LIASCAPE_IT_ONLY: automute | presets | prewarm | screens | single | rename (or unset: every section)"; exit 2 ;; esac
+case "$IT_ONLY" in ''|automute|presets|prewarm|screens|single|rename|clear) ;; *) echo "LIASCAPE_IT_ONLY: automute | presets | prewarm | screens | single | rename | clear (or unset: every section)"; exit 2 ;; esac
 if [ -z "$IT_ONLY" ]; then
 
 echo "== apply / transition"
@@ -2616,7 +2617,7 @@ echo "== auto-mute never hears our own switches (a private PipeWire + pipewire-p
 # The daemons get their own config/state dirs (no D-Bus, WirePlumber's `policy` profile — no ALSA/Bluetooth device
 # monitor, one null sink): sockets in this test's $XDG_RUNTIME_DIR, where the backend's pactl/parec (PULSE_SERVER,
 # exported above) and the player's PipeWire client look. The owner's audio server is never involved.
-if [ "$IT_ONLY" = presets ] || [ "$IT_ONLY" = prewarm ] || [ "$IT_ONLY" = screens ] || [ "$IT_ONLY" = single ] || [ "$IT_ONLY" = rename ]; then
+if [ "$IT_ONLY" = presets ] || [ "$IT_ONLY" = prewarm ] || [ "$IT_ONLY" = screens ] || [ "$IT_ONLY" = single ] || [ "$IT_ONLY" = rename ] || [ "$IT_ONLY" = clear ]; then
   echo "  SKIP (LIASCAPE_IT_ONLY=$IT_ONLY)"
 elif command -v pipewire >/dev/null && command -v pipewire-pulse >/dev/null && command -v wireplumber >/dev/null \
    && command -v pactl >/dev/null && command -v paplay >/dev/null && command -v parec >/dev/null; then
@@ -3900,6 +3901,53 @@ stop_now
 for t in "$N2" "$N4"; do post "/playlist/state?screen=$t" '{"videoPaths":[],"settings":{"order":0},"name":null}' >/dev/null; done
 post /playlist/state '{"videoPaths":[],"settings":{"order":0},"name":null}' >/dev/null
 setting '.GlobalSwitchWhenVideoEnds = true | .GlobalIntervalSeconds = 0 | .GlobalPlaylistStart = "start_over"'
+fi
+
+# before the one-monitor section, which starts a full run on a fresh library: this one wipes it
+if [ -z "$IT_ONLY" ] || [ "$IT_ONLY" = clear ]; then
+echo "== Clear library: a running rotation never plays a cleared wallpaper, on All and on a screen of its own"
+# What shows stays on, now a single wallpaper (Web/AppOps.cs ClearLibrary); a rotation with items from outside the library
+# goes on with those. A 2 s timer: a rotation left running would try the next cleared item within the wait.
+setting '.GlobalTransitionEnabled = false'
+CL1=$(lib_import "$A" "clear one"); CL2=$(lib_import "$Bc" "clear two"); CL3=$(lib_import "$D" "clear three")
+cl_on() { ctl state | jq -r --arg l "lay:$1:main" '.graph as $g | $g[$g[$l].content].path // empty' 2>/dev/null; }
+cl_progs() { ctl state | jq -c '[.programs[].id] | sort'; }
+cl_items() { ctl get "{\"path\":\"$1.items\"}" 2>/dev/null | jq -c '[.value[]?.path | split("/") | .[-1]]'; }
+cl_n() { ctl logs '{"kind_prefix":"program.current","limit":10000}' | jq '.events|length'; }
+cl_asked() { ctl logs '{"kind_prefix":"transition.scheduled","limit":10000}' | jq -c --argjson n "$1" --arg l "$LIB/" '[.events[$n:][] | .path // empty | select(startswith($l)) | split("/") | .[-1]]'; }
+cl_play() {   # $1 = paths, $2 = a screen's id ("" = All)
+  local s=""; [ -n "$2" ] && s=",\"screen\":\"$2\""
+  post /playlist/play "{\"paths\":$1,\"settings\":{\"overrideGlobalSettings\":true,\"switchWhenVideoEnds\":false,\"intervalSeconds\":2}$s}" >/dev/null
+}
+CLS=$(curl -sf -m 5 "$U/screens" | jq -r '[.screens[] | select(.connector == "VIRTUAL-2" and .connected)][0].id // empty')
+[ -n "$CL1" ] && [ -n "$CL2" ] && [ -n "$CL3" ] && [ -n "$CLS" ] || bad "precondition: three items in the library, VIRTUAL-2 a screen → \"$CL1\" \"$CL2\" \"$CL3\" \"$CLS\""
+cl_play "[\"$CL1\",\"$CL2\",\"$CL3\"]" ""; waitfor $WAIT eval '[ -n "$(cl_on VIRTUAL-1)" ]'
+cl_play "[\"$CL3\",\"$CL1\",\"$CL2\"]" "$CLS"
+WANT_CL=$(jq -nc --arg s "prog:$CLS" '["prog:main", $s] | sort')
+n0=$(cl_n); waitfor $WAIT eval '[ "$(cl_progs)" = "$WANT_CL" ]' && waitfor 15000 eval '[ "$(cl_n)" -ge $((n0 + 4)) ]' \
+  || bad "precondition: both rotations run → programs $(cl_progs), $(( $(cl_n) - n0 )) switches"
+post /library/clear '{}' >/dev/null
+waitfor $WAIT eval '[ "$(cl_progs)" = "[]" ]' && ok "both rotations ended" || bad "after the clear: programs $(cl_progs), items $(cl_items prog:main) / $(cl_items "prog:$CLS")"
+waitfor $WAIT settled; n1=$(nsch); v1=$(cl_on VIRTUAL-1); v2=$(cl_on VIRTUAL-2); sleep 6
+[ "$(cl_asked "$n1")" = "[]" ] && ok "…no cleared wallpaper is asked for in 6 s" || bad "…asked for since: $(cl_asked "$n1")"
+[ -n "$v1" ] && [ -n "$v2" ] && [ "$(cl_on VIRTUAL-1)" = "$v1" ] && [ "$(cl_on VIRTUAL-2)" = "$v2" ] \
+  && ok "…each screen keeps what it showed ($(basename "$v1"), $(basename "$v2"))" || bad "…the screens: $v1 → $(cl_on VIRTUAL-1), $v2 → $(cl_on VIRTUAL-2)"
+[ "$(curl -sf -m 5 "$U/screens" | jq -c --arg s "$CLS" '.screens[] | select(.id == $s) | .follows')" = false ] && ok "…$CLS still on a wallpaper of its own" || bad "…$CLS follows All"
+stop_now
+CL1=$(lib_import "$A" "clear one")
+[ -n "$CL1" ] || bad "precondition: an item in the library again"
+cl_play "[\"$CL1\",\"$Bc\",\"$C\"]" ""
+waitfor $WAIT eval '[ "$(cl_items prog:main | jq length)" = 3 ] && [ "$(cl_on VIRTUAL-1)" = "$CL1" ] && settled' \
+  || bad "precondition: three items, the library's on screen → $(cl_items prog:main), $(cl_on VIRTUAL-1)"
+post /library/clear '{}' >/dev/null
+waitfor $WAIT eval '[ "$(cl_items prog:main)" = "[\"$(basename "$Bc")\",\"$(basename "$C")\"]" ]' && ok "a rotation with two from outside the library goes on with them" \
+  || bad "after the clear: items $(cl_items prog:main), programs $(cl_progs)"
+n1=$(nsch); n0=$(cl_n)
+waitfor 12000 eval '[ "$(cl_n)" -ge $((n0 + 2)) ]' && [ "$(cl_asked "$n1")" = "[]" ] && ok "…and switches between those alone" \
+  || bad "…$(( $(cl_n) - n0 )) switches, cleared ones asked for: $(cl_asked "$n1")"
+stop_now
+post /playlist/state '{"videoPaths":[],"settings":{"order":0},"name":null}' >/dev/null
+setting '.GlobalTransitionEnabled = true'
 fi
 
 if [ -z "$IT_ONLY" ] || [ "$IT_ONLY" = single ]; then

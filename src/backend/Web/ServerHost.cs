@@ -735,7 +735,7 @@ public static class ServerHost
             AppOps.Trash([item], undoable: false, failed: failed, client: ClientOf(req));
             return failed.Count == 0 ? Results.Ok() : Results.Json(new { error = $"Couldn't delete {item.Title}" }, statusCode: 500);
         });
-        app.MapPost("/library/clear", () => { LibraryService.DeleteAll(); ClipStore.ForgetUnder(LibraryStore.Root); return Results.Ok(); });
+        app.MapPost("/library/clear", () => { AppOps.ClearLibrary(); return Results.Ok(); });
         // save the override (drops to global when == global) THEN apply it live to the playing wallpaper
         // 409: the item's library index can't be read, nothing saved (LibraryStore.SetMeta). Guard: scripts/test-library-facts.sh § 10
         static IResult ApplyOverride(string path) { PlayerHelper.ApplyOverrideLive(path); return Results.Ok(); }
@@ -895,7 +895,7 @@ public static class ServerHost
         app.MapGet("/playlist/names", () => Results.Json(PlaylistService.ListNames()));
         // tray-changed: the tray's Playlists lists it (no page hears it: they read /playlist/names themselves)
         app.MapPost("/playlist/save", (SavePlaylistReq r) => { PlaylistService.Save(r.Name, r.Playlist); EventBus.Broadcast("tray-changed", new { }); return Results.Ok(); });
-        app.MapPost("/playlist/load", (NameReq r) => Results.Json(PlaylistService.Load(r.Name)));
+        app.MapPost("/playlist/load", (NameReq r) => Results.Json(AppOps.LoadPlaylist(r.Name)));
         // delete (into the trash, Undo brings it back) and rename (409 when another playlist has the name): AppOps
         app.MapPost("/playlist/delete", (NameReq r) =>
         {

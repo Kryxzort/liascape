@@ -456,6 +456,30 @@ public static class LibraryStore
         catch { return null; }
     }
 
+    public static string ItemDir((string Source, string Key) item) => Path.Combine(SourceDir(item.Source), item.Key);
+
+    // Which of these were deleted from the library: no folder, no link and no index entry left, in a source whose index can be
+    // read. What is only away isn't one: an item on another drive keeps its link here, a library on one leaves no index to
+    // read. Guard: scripts/test-item-actions.sh § the bar, after a restart
+    public static HashSet<string> Removed(IEnumerable<string> paths)
+    {
+        var gone = new HashSet<string>(StringComparer.Ordinal);
+        var read = new Dictionary<string, Dictionary<string, LibMeta>?>();
+        foreach (var p in paths)
+        {
+            if (Locate(p) is not { } loc || !Sources.Contains(loc.Source)) continue;
+            var dir = ItemDir(loc);
+            if (Directory.Exists(dir) || File.Exists(dir) || LibraryService.IsSymlink(dir)) continue;
+            if (!read.TryGetValue(loc.Source, out var idx))
+            {
+                try { idx = File.Exists(IndexPath(loc.Source)) ? ReadIndex(loc.Source) : null; } catch { idx = null; }
+                read[loc.Source] = idx;
+            }
+            if (idx != null && !idx.ContainsKey(loc.Key) && KeptEntry(idx, loc.Key) == null) gone.Add(p);
+        }
+        return gone;
+    }
+
     public static LibMeta? GetMeta(string mediaPath)
     {
         var loc = Locate(mediaPath);

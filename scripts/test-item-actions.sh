@@ -63,6 +63,9 @@
 #         screen's own), also when both run at once, keeps the rest as sent, and tells the page that sent it too
 #         (playlist-changed naming no client); Undo puts it where the bar had it, or where a list saved since did; a new
 #         wallpaper under its name goes on; POST /library/delete takes one off and tells every page. AppOps.SaveSent, KeepPlaces
+#         After a restart a saved playlist loads without one deleted before it, with one whose drive is away. LibraryStore.Removed
+#  clear library: POST /library/clear takes its wallpapers off All's bar and a screen's own, tells every page, and no later
+#         save puts them back; one from outside the library, Steam's files and an older delete's Undo stay. AppOps.ClearLibrary
 # Runs in its own network namespace (`unshare -rnm` + `scripts/test-netns.sh`), a temp HOME + XDG dirs and a private backend whose player is an
 # `exit 1` stub (nothing plays).
 # Never touches ~/.config/liascape or the real library; everything it started is stopped on exit.
@@ -197,21 +200,26 @@ cat > "$LIASCAPE_STEAM_CM_FIXTURE" <<'EOF'
 EOF
 
 LOG=$T/backend.log
+startbe() {   # …and again after a stopbe
 rm -f "$XDG_CONFIG_HOME/liascape/serve.port"
 # the item folders' watcher (Web/FolderWatch.cs): a short debounce and stable time, so § files changed hears a change soon
 export LIASCAPE_WATCH_DEBOUNCE_MS=300 LIASCAPE_WATCH_STABLE_MS=600
-(cd /tmp && exec "$DOTNET" "$DLL" serve > "$LOG" 2>&1) & BP=$!
+(cd /tmp && exec "$DOTNET" "$DLL" serve >> "$LOG" 2>&1) & BP=$!
 for _ in $(seq 1 300); do [ -s "$XDG_CONFIG_HOME/liascape/serve.port" ] && break; kill -0 $BP 2>/dev/null || break; sleep 0.1; done
 [ -s "$XDG_CONFIG_HOME/liascape/serve.port" ] || { bad "backend didn't start"; tail -15 "$LOG"; exit 1; }
 PORT=$(cat "$XDG_CONFIG_HOME/liascape/serve.port"); U=http://127.0.0.1:$PORT
 TOKEN=$(cat "$XDG_CONFIG_HOME/liascape/serve.token")
 for _ in $(seq 1 50); do curl -sf -m 2 -H "X-Liascape-Token: $TOKEN" "$U/health" >/dev/null && break; sleep 0.1; done
+}
+startbe
 api() { curl -s -m 10 -H "X-Liascape-Token: $TOKEN" -H 'Content-Type: application/json' "$@"; }
 # POST $1 with JSON $2 → "<status> <body>"
 postc() { api -o "$T/body" -w '%{http_code}' -X POST "$U$1" -d "$2"; }
 item() { api "$U/library" | jq -c --arg t "$1" '[.[] | select(.title == $t)][0]'; }
 
 # the WebSocket's events, one JSON per line (a minimal client: the stdlib has none)
+listen() {
+rm -f "$T/events.jsonl.ready"
 python3 -I - "$PORT" "$TOKEN" "$T/events.jsonl" <<'PY' & WP=$!
 import socket, sys, base64, os, json
 port, token, out = int(sys.argv[1]), sys.argv[2], sys.argv[3]
@@ -240,6 +248,8 @@ while True:
 PY
 for _ in $(seq 1 50); do [ -e "$T/events.jsonl.ready" ] && break; sleep 0.1; done
 [ -e "$T/events.jsonl.ready" ] || bad "the WebSocket didn't open"
+}
+listen
 
 echo "== crash: clear a scene's crash mark"
 SCP=$(item sc | jq -r .videoPath)
@@ -872,6 +882,44 @@ check "a new wallpaper under the deleted one's name goes on the bar" "$(inbar)" 
 sleep 0.3; N=$(told); MV[und]=$(item und)
 check "POST /library/delete takes one off the bar too" "$(postc /library/delete "${MV[und]}") $(item und) $(inbar)" "200 null una "
 check "…and tells every page" "$(since $N)" '[null,"all"] '
+
+echo "== the bar, after a restart: a saved playlist names a wallpaper deleted before the backend's last start"
+loaded() { postc /playlist/load '{"name":"old"}' > /dev/null; jq -r '.videoPaths[] | split("/")[-2]' "$T/body" | tr '\n' ' '; }
+MV[und]=$(jq -nc --arg p "$IMP/und/und.mp4" '{videoPath: $p}')
+mkdir -p "$T/drive/930000099"; cp "$IMP/v1/v1.mp4" "$T/drive/930000099/v.mp4"; ln -s "$T/drive/930000099" "$LIB/local/930000099"
+MV[away]=$(jq -nc --arg p "$LIB/local/930000099/v.mp4" '{videoPath: $p}')
+# a whole source on a drive that is away: no folder, no index
+MV[offsrc]=$(jq -nc --arg p "$LIB/moewalls/gone/gone.mp4" '{videoPath: $p}')
+postc /playlist/save "$(jq -nc --argjson b "$(body una und away offsrc unc)" '{name: "old", playlist: $b}')" > /dev/null
+SAVED=$(sha256sum < "$XDG_DATA_HOME/liascape/playlists/old.json")
+stopbe; mv "$T/drive" "$T/drive-away"; startbe
+[ -L "$LIB/local/930000099" ] && [ ! -e "$LIB/local/930000099" ] && [ ! -e "$LIB/moewalls" ] || bad "nothing is away: proved nothing"
+check "it loads without that one; one whose drive is away stays, so does one whose source's folder is" "$(loaded)" "una 930000099 gone unc "
+check "…its file is as it was" "$(sha256sum < "$XDG_DATA_HOME/liascape/playlists/old.json")" "$SAVED"
+check "…played by name: in the bar without it" "$(postc /playlist/play-named '{"name":"old"}') $(inbar)" "200 una 930000099 gone unc "
+cp "$IMP/index.json" "$T/impok"; printf '{"una": {' > "$IMP/index.json"
+check "an index that can't be read: nothing is taken for deleted" "$(loaded)" "una und 930000099 gone unc "
+cp "$T/impok" "$IMP/index.json"
+
+echo "== clear library: its wallpapers leave the playlist bars, every page is told, no later save puts them back"
+listen
+OUTV=$(jq -nc --arg p "$OUT/o.mp4" '{videoPath: $p}'); MV[outside]=$OUTV
+save "$(body una away unc)" > /dev/null; save "$(body unc outside una)" s1 > /dev/null; sleep 0.3
+check "both bars hold them" "$(inbar)| $(inbar s1)" "una 930000099 unc | unc outside una "
+trash1 unc; DEP=$(depth); STEAM=$(find "$WE" -type f | wc -l); sleep 1; N=$(told)   # that delete's own events are in
+check "POST /library/clear → 200, the library empty" "$(postc /library/clear '{}') $(api "$U/library" | jq length)" "200 0"
+check "…they are off both bars, one from outside the library stays" "$(inbar)| $(inbar s1)" "| outside "
+check "…every page is told, the one that asked too" "$(since $N)" '[null,"all"] [null,"s1"] '
+check "…and to read the library" "$(tail -n +$((N + 1)) "$T/events.jsonl" | grep -c '"library-synced"')" 1
+check "…Steam's files are untouched, and a wallpaper deleted before it still has its Undo" "$(find "$WE" -type f | wc -l) $(depth)" "$STEAM $DEP"
+sleep 0.3; N=$(told)
+check "a page that still has them saves its bar: they stay off" "$(save "$(body una outside away)") $(inbar)" "200 outside "
+check "…and that page is told to read the bar" "$(since $N)" '[null,"all"] '
+check "…a screen's own bar the same" "$(save "$(body una outside)" s1) $(inbar s1)" "200 outside "
+check "the Undo of the delete before it: that one is back, in the library and on the bars" \
+  "$(undo) $(api "$U/library" | jq length) $(inbar)| $(inbar s1)" '[true,1,[],["unc.mp4"]] 1 outside unc | unc outside '
+sleep 0.3; N=$(told); save "$(body outside)" > /dev/null; sleep 0.3; N=$(told)
+check "a clear that takes nothing off All's bar names only the screen's" "$(postc /library/clear '{}') $(since $N)" '200 [null,"s1"] '
 
 kill "$FP" 2>/dev/null
 stopbe

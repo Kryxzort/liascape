@@ -433,14 +433,30 @@ public static class AppOps
         ["stop-playlist"] = () =>
         {
             if (!LiascapePlayerProgram.IsActive) throw new InvalidOperationException("no playlist is playing");
+            EndPlaylist("all");
+            return null;
+        },
+    };
+
+    // `target`'s rotation ended, what it shows kept as a single wallpaper
+    private static void EndPlaylist(string target)
+    {
+        if (target == "all")
+        {
             var cur = LiascapePlayerProgram.CurrentPath ?? PlayerHelper.QueryCurrentPath();
             PlayerHelper.EndRotation();
             if (cur != null) SettingsService.Update(s => s.LastSession = new LastSession { Paths = [cur] });
             // every page re-reads what plays (/current.timed goes false)
             EventBus.Broadcast("wallpaper-changed", new { path = cur });
-            return null;
-        },
-    };
+            return;
+        }
+        var prog = PlayerProgram.For(target);
+        var shown = prog.CurrentPath ?? LiascapePlayerMedia.ShownOn(target)?.FirstOrDefault();
+        prog.End();
+        if (shown != null)
+            ScreensService.Update(f => { if (f.Screens.FirstOrDefault(s => s.Id == target) is { Follow: false } s) s.Session = new LastSession { Paths = [shown] }; });
+        LiascapePlayerScreens.Announce();
+    }
 
     // the user's mute changed (toggle-mute, POST /mute): the tray's Mute follows. Guard: scripts/test-tray.sh § mute
     public static void MuteChanged() => EventBus.Broadcast("mute-changed", new { muted = PlayerHelper.IsMuted });
@@ -452,7 +468,7 @@ public static class AppOps
     {
         // a name from a list read before a rename (the switcher's, the tray's menu) plays the playlist under its new one
         name = PlaylistService.Resolve(name) ?? name;
-        if (!PlaylistService.ListNames().Contains(name) || PlaylistService.Load(name) is not { } p) return $"no playlist named \"{name}\"";
+        if (!PlaylistService.ListNames().Contains(name) || LoadPlaylist(name) is not { } p) return $"no playlist named \"{name}\"";
         var saved = p.VideoPaths;
         p = WithoutTrashed(p); // a rotation would try the deleted ones too. Guard: scripts/test-item-actions.sh § the bar
         int at = from == null ? -1 : p.VideoPaths.IndexOf(from);
@@ -693,7 +709,7 @@ public static class AppOps
     // X-Liascape-Client), which reads it by itself
     private static void SayBar(string target, string? client) => EventBus.Broadcast("playlist-changed", new { client, screen = target });
 
-    // What a trash took out of the library, until an Undo brings it back
+    // What a trash took out of the library, until an Undo brings it back, and what "Clear library" deleted
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _trashed = new(StringComparer.Ordinal);
 
     // A list somebody else made (a page's bar, a Play's, a saved playlist's) without the items trashed since: it would put them
@@ -702,6 +718,17 @@ public static class AppOps
     private static CustomPlaylist WithoutTrashed(CustomPlaylist p) => p.VideoPaths?.Any(Gone) != true ? p
         : new CustomPlaylist { VideoPaths = p.VideoPaths.Where(x => !Gone(x)).ToList(), Settings = p.Settings, Name = p.Name };
     private static bool Gone(string x) => _trashed.ContainsKey(x) && !File.Exists(x) && !Directory.Exists(x);
+
+    // A saved playlist as it loads: without the wallpapers deleted before this backend started, which `_trashed` no longer
+    // knows (LibraryStore.Removed). One it does know stays in: the bar's save leaves it out and notes its place for its Undo
+    // (KeepPlaces). The playlist's file is as it was. Guard: scripts/test-item-actions.sh § the bar, after a restart
+    public static CustomPlaylist? LoadPlaylist(string name)
+    {
+        if (PlaylistService.Load(name) is not { } p) return null;
+        var gone = LibraryStore.Removed((p.VideoPaths ?? []).Where(x => !_trashed.ContainsKey(x)));
+        return gone.Count == 0 ? p
+            : new CustomPlaylist { VideoPaths = p.VideoPaths!.Where(x => !gone.Contains(x)).ToList(), Settings = p.Settings, Name = p.Name };
+    }
 
     // `target`'s bar saved from such a list. `Whole` false: trashed items were left out, so the sender's list isn't the bar's
     private static (CustomPlaylist? Was, CustomPlaylist? Now, bool Whole) SaveSent(string target, Func<CustomPlaylist?, CustomPlaylist> make)
@@ -884,6 +911,45 @@ public static class AppOps
         // Guard: probe-settings bg:removedOutside
         EventBus.Broadcast("library-synced", new { count = 0 });
         return batchDir;
+    }
+
+    // Settings' "Clear library": every wallpaper in it deleted for good, no Undo (what was trashed before keeps its own). As
+    // after a delete they leave All's bar and each screen's own, no later save puts them back (`_trashed`) and every page is
+    // told, the one that asked too: its own read is only the library. What is on screen plays on, as a single wallpaper once
+    // its rotation has nothing left; a rotation with items of its own goes on with those.
+    // Guards: scripts/test-item-actions.sh § clear library, adapter IT § "Clear library"
+    public static void ClearLibrary()
+    {
+        // a source whose folder isn't there (a drive that is away) loses nothing
+        var cleared = LibraryStore.Sources.Where(s => Directory.Exists(LibraryStore.SourceDir(s))).ToHashSet();
+        var targets = AllBars().ToList();
+        var known = LibraryService.LoadAll().Select(i => i.VideoPath).ToList();
+        LibraryService.DeleteAll();
+        ClipStore.ForgetUnder(LibraryStore.Root);
+        // …and what the bars and rotations name that the library didn't list (a link whose target is away). What couldn't be
+        // deleted is in the library still, and stays.
+        known.AddRange(targets.SelectMany(t => (PlaylistService.LoadState(t)?.VideoPaths ?? []).Concat(PlayerProgram.For(t).Paths ?? [])));
+        var del = known.Where(p => LibraryStore.Locate(p) is { } l && cleared.Contains(l.Source)
+            && !File.Exists(p) && !Directory.Exists(p) && !LibraryService.IsSymlink(LibraryStore.ItemDir(l))).ToHashSet();
+        foreach (var p in del) _trashed[p] = 0; // before the bars, as in Trash
+        var told = new List<string>();
+        foreach (var target in targets)
+        {
+            var (was, gone) = TakeOut(target, del);
+            if (gone.Count > 0) told.Add(target);
+            var prog = PlayerProgram.For(target);
+            if (!prog.IsActive) continue;
+            bool barLeft = PlaylistService.LoadState(target)?.VideoPaths is { Count: > 0 };
+            if (gone.Count > 0 && barLeft) { ApplyBar(target, was); continue; }
+            // the bar has nothing for it: its own items (an emptied bar's rotation plays on). An empty list is never sent to
+            // the player, so a rotation with none left is ended.
+            var items = prog.Paths;
+            var left = items?.Where(p => !del.Contains(p)).ToList();
+            if (left == null ? !barLeft : left.Count == 0) EndPlaylist(target);
+            else if (left != null && left.Count < items!.Count) prog.SetItems(left);
+        }
+        foreach (var target in told) SayBar(target, null);
+        EventBus.Broadcast("library-synced", new { count = 0 });
     }
 
     // A trash's items out of `target`'s saved bar, the rest of it as it is saved now → the bar before, and what left it, where
