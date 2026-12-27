@@ -1,0 +1,206 @@
+From 936909407c7e48df4cfddcceb92e1c269a81bbda Mon Sep 17 00:00:00 2001
+From: Kryxzort <101042137+Kryxzort@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 13:06:21 +0530
+Subject: [PATCH 177/179] particles: a world-space child spreads and starts out
+ by its child entry's scale
+
+The patch before this one took a world-space child (system flags bit 0) out of its child entry's scale altogether. That is
+right for the size of its sprites and for its emitter's origin, and wrong for the rest: WE 2.8.797 scales the spawn
+distances, the control point's offset and the initializers' velocities, per axis. Still sprites on a child at scale 4: a
+ring of 40 is one of 160 (it was 40 here), velocity 10 moves 40 px/s (it was 10), a control point at 40 is at 160 (it was
+40). The emitter's own speed isn't scaled: it goes out along the scaled offset at the speed written. Follow and spawn
+children are the same as static ones.
+
+2511663284's firefly trail (scale "20 20 1", distance 6, velocity 5) spreads by up to 120 px round its firefly again
+instead of hiding under it, at its own sprite size.
+
+Test: liascape host_api_test particle_child_scale_as_we (a local and a world-space child at scale 3: size, box, emitter
+origin, control point, velocity, emitter speed, turned, per axis, follow). Red without it: box, control point, velocity,
+emitter speed, per axis and follow of the world-space child.
+
+Origin: ours
+Why: liascape docs/TODO.md (scene compatibility: world-space particle systems)
+Status: candidate-for-upstream
+Co-Authored-By: Claude Opus 5.6, effort high <noreply@anthropic.com>
+---
+ .../Render/Objects/CParticle.cpp              | 37 ++++++++++++++-----
+ .../Render/Objects/CParticle.h                | 12 +++++-
+ .../Render/Objects/CParticleStock.cpp         |  4 +-
+ 3 files changed, 42 insertions(+), 11 deletions(-)
+
+diff --git a/src/core/WallpaperEngine/Render/Objects/CParticle.cpp b/src/core/WallpaperEngine/Render/Objects/CParticle.cpp
+index 32464c3..3e7ecd8 100644
+--- a/src/core/WallpaperEngine/Render/Objects/CParticle.cpp
++++ b/src/core/WallpaperEngine/Render/Objects/CParticle.cpp
+@@ -24,7 +24,8 @@ using namespace WallpaperEngine::Data::Model;
+ 
+ CParticle::CParticle (Wallpapers::CScene& scene, const Particle& particle) :
+     CObject (scene, particle), CRenderable (scene, particle, *particle.material->material),
+-    Scripting::ScriptableObject (scene, particle), m_particle (particle), m_rng (scene.getParticleRng ()) {
++    Scripting::ScriptableObject (scene, particle), m_particle (particle),
++    m_worldSpace ((particle.flags & 1) != 0), m_rng (scene.getParticleRng ()) {
+     this->registerProperty ("scale", *particle.scale->value);
+     this->registerProperty ("angles", *particle.angles->value);
+     this->registerProperty ("visible", *particle.visible->value);
+@@ -122,11 +123,10 @@ CParticle::CParticle (
+     linear = glm::rotate (linear, -angles.z, glm::vec3 (0, 0, 1));
+     linear = glm::rotate (linear, angles.y, glm::vec3 (0, 1, 0));
+     linear = glm::rotate (linear, -angles.x, glm::vec3 (1, 0, 0));
+-    // a world-space child (system flags bit 0) keeps out of the scale, positions and sizes alike: its particles live in
+-    // the scene (WE 2.8.797 captures of children at scale 4: a local one's offset and size are 4 times those at scale
+-    // 1, a world-space one's the same; 2511663284's firefly trail, scale 20, drew 400-1000 px glows)
+-    if ((particle.flags & 1) == 0) {
+-	linear = glm::scale (linear, child.scale);
++    m_childTurn = glm::mat3 (linear);
++    linear = glm::scale (linear, child.scale);
++    // the child's scale spreads the particles of both kinds; only a local one's sprites grow with it (placeWorldSpace)
++    if (!m_worldSpace) {
+ 	m_childSizeScale = (std::abs (child.scale.x) + std::abs (child.scale.y)) * 0.5f;
+     }
+     m_childLinear = glm::mat3 (linear);
+@@ -1142,7 +1142,8 @@ EmitterFunc CParticle::createBoxEmitter (const ParticleEmitter& emitter) {
+ 	    for (uint32_t i = 0; i < toEmit && count < particles.size (); i++) {
+ 		auto& p = particles[count];
+ 
+-		glm::vec3 spawnOrigin = transformedEmitterOrigin;
++		m_spawnOrigin = transformedEmitterOrigin;
++		glm::vec3 spawnOrigin = m_spawnOrigin;
+ 		if (controlPointIndex >= 0 && controlPointIndex < static_cast<int> (m_controlPoints.size ())) {
+ 		    spawnOrigin += m_controlPoints[controlPointIndex].position;
+ 		}
+@@ -1216,7 +1217,8 @@ EmitterFunc CParticle::createSphereEmitter (const ParticleEmitter& emitter) {
+ 	    auto& p = particles[count];
+ 
+ 	    // Determine spawn origin (control point or emitter origin)
+-	    glm::vec3 spawnOrigin = transformedEmitterOrigin;
++	    m_spawnOrigin = transformedEmitterOrigin;
++	    glm::vec3 spawnOrigin = m_spawnOrigin;
+ 	    if (controlPointIndex >= 0 && controlPointIndex < static_cast<int> (m_controlPoints.size ())) {
+ 		spawnOrigin += m_controlPoints[controlPointIndex].position;
+ 	    }
+@@ -1296,6 +1298,7 @@ void CParticle::spawnParticle (ParticleInstance& p, const glm::vec3& velocity) {
+     // WE's spawn (GH 0x140260d80 head): age 0, lifetime 1, the size, the colour, the global alpha, one random
+     // value of the particle's own that oscillate* and turbulence read (WE's per-particle array, system +0x338), then
+     // the initializer stream
++    m_spawnVelocity = velocity;
+     p.velocity = velocity;
+     p.acceleration = glm::vec3 (0.0f);
+     p.rotation = glm::vec3 (0.0f);
+@@ -1316,7 +1319,9 @@ void CParticle::spawnParticle (ParticleInstance& p, const glm::vec3& velocity) {
+     }
+ 
+     // a child system's particles start in its parent's space: at its offset, turned and scaled by it
+-    if (m_parentSystem != nullptr) {
++    if (m_parentSystem != nullptr && m_worldSpace) {
++	placeWorldSpace (p);
++    } else if (m_parentSystem != nullptr) {
+ 	p.position = m_childOffset + m_childLinear * p.position;
+ 	p.velocity = m_childLinear * p.velocity;
+ 	p.size *= m_childSizeScale;
+@@ -1334,6 +1339,17 @@ void CParticle::spawnParticle (ParticleInstance& p, const glm::vec3& velocity) {
+ 
+ // ========== INITIALIZERS ==========
+ 
++void CParticle::placeWorldSpace (ParticleInstance& p) const {
++    // WE 2.8.797, captures of still sprites on a child at scale 4: its scale takes the spawn distances (a ring of 40 is
++    // one of 160), the control point's offset and the initializers' velocities (10 moves 40 px/s), not the emitter's
++    // origin (30 stays 30) nor its speed, which goes out along the scaled offset
++    p.position = m_childOffset + m_childLinear * (p.position - m_spawnOrigin) + m_childTurn * m_spawnOrigin;
++    glm::vec3 outward = m_childLinear * m_spawnVelocity;
++    const float length = glm::length (outward);
++    outward = length > 0.0f ? outward * (glm::length (m_spawnVelocity) / length) : glm::vec3 (0.0f);
++    p.velocity = m_childLinear * (p.velocity - m_spawnVelocity) + outward;
++}
++
+ void CParticle::setupInitializers () {
+     for (const auto& initializer : m_particle.initializers) {
+ 	if (!initializer) {
+@@ -1646,6 +1662,9 @@ CParticle::createMapSequenceAroundControlPointInitializer (const MapSequenceArou
+ 	// Set particle position in circular pattern around control point
+ 	// This creates the natural clustering seen in the original
+ 	p.position = centerPos;
++	// (the emitter's own origin and speed are gone)
++	m_spawnOrigin = glm::vec3 (0.0f);
++	m_spawnVelocity = glm::vec3 (0.0f);
+ 
+ 	// Set velocity based on angle and speed range
+ 	glm::vec3 speedMin = speedMinValue->getVec3 ();
+diff --git a/src/core/WallpaperEngine/Render/Objects/CParticle.h b/src/core/WallpaperEngine/Render/Objects/CParticle.h
+index ac15538..c4ab08b 100644
+--- a/src/core/WallpaperEngine/Render/Objects/CParticle.h
++++ b/src/core/WallpaperEngine/Render/Objects/CParticle.h
+@@ -218,6 +218,8 @@ protected:
+     InitializerFunc createTurbulentVelocityRandomInitializer (const TurbulentVelocityRandomInitializer& init);
+     /** a spawned particle's common start (WE's spawn head) and its initializers */
+     void spawnParticle (ParticleInstance& p, const glm::vec3& velocity);
++    /** a world-space system's spawned particle, from its emitter's space to the one it simulates in */
++    void placeWorldSpace (ParticleInstance& p) const;
+     /** the overrides as the parser binds them, 1 where the particle flags opt out (0x10 speed, 0x40 lifetime, 0x80 size) */
+     [[nodiscard]] float speedOverride () const;
+     [[nodiscard]] float sizeOverride () const;
+@@ -248,7 +250,7 @@ protected:
+     /** remapvalue / remapinitialvalue on one particle (`remap`: CParticleStock.cpp's parsed record) */
+     void applyRemap (const void* remap, ParticleInstance& p, const std::vector<ControlPointData>& points, float time) const;
+     /** inherit*fromevent: `what` of GH 0x140287030's table from the event's particle */
+-    void inheritFrom (const ParticleInstance& source, ParticleInstance& p, const std::string& what) const;
++    void inheritFrom (const ParticleInstance& source, ParticleInstance& p, const std::string& what);
+ 
+     // Rendering
+     void renderSprites ();
+@@ -267,6 +269,8 @@ protected:
+ 
+ private:
+     const Particle& m_particle;
++    /** the system flags' bit 0, the editor's "Worldspace" */
++    const bool m_worldSpace;
+ 
+     std::vector<ParticleInstance> m_particles;
+     uint32_t m_particleCount { 0 };
+@@ -299,12 +303,18 @@ private:
+     std::array<glm::vec3, 8> m_controlPointVelocity {};
+     bool m_controlPointsSeen { false };
+     uint32_t m_nextParticleId { 0 };
++    /** what the emitter alone gave the particle being spawned: its own origin (in the position) and its speed; an
++     *  initializer that sets the position or the velocity zeroes them */
++    glm::vec3 m_spawnOrigin { 0.0f };
++    glm::vec3 m_spawnVelocity { 0.0f };
+     /** a child instance's parent and definition, its offset (origin + its particle) and turn/scale */
+     CParticle* m_parentSystem { nullptr };
+     const ParticleChild* m_childDef { nullptr };
+     glm::vec3 m_childOrigin { 0.0f };
+     glm::vec3 m_childOffset { 0.0f };
+     glm::mat3 m_childLinear { 1.0f };
++    /** m_childLinear without its scale */
++    glm::mat3 m_childTurn { 1.0f };
+     glm::mat3 m_childLinearInverse { 1.0f };
+     float m_childSizeScale { 1.0f };
+     /** an event child's instance: simulated, drawn through its child entry's renderer (no GL objects of its own) */
+diff --git a/src/core/WallpaperEngine/Render/Objects/CParticleStock.cpp b/src/core/WallpaperEngine/Render/Objects/CParticleStock.cpp
+index e1f2d9f..af7f309 100644
+--- a/src/core/WallpaperEngine/Render/Objects/CParticleStock.cpp
++++ b/src/core/WallpaperEngine/Render/Objects/CParticleStock.cpp
+@@ -659,7 +659,7 @@ void CParticle::applyRemap (const void* remapPtr, ParticleInstance& p, const std
+     }
+ }
+ 
+-void CParticle::inheritFrom (const ParticleInstance& source, ParticleInstance& p, const std::string& what) const {
++void CParticle::inheritFrom (const ParticleInstance& source, ParticleInstance& p, const std::string& what) {
+     const bool all = what == "all";
+     if (all || what == "setcolor" || what == "setcoloropacity") {
+ 	p.color = source.color;
+@@ -675,6 +675,7 @@ void CParticle::inheritFrom (const ParticleInstance& source, ParticleInstance& p
+     }
+     if (all || what == "setvelocity") {
+ 	p.velocity = source.velocity;
++	m_spawnVelocity = glm::vec3 (0.0f);
+     }
+     if (what == "addvelocity") {
+ 	p.velocity += source.velocity;
+@@ -804,6 +805,7 @@ InitializerFunc CParticle::createGenericInitializer (const GenericParticleInitia
+ 	    const float t = count > 1 ? static_cast<float> (index) / static_cast<float> (count - 1) : 0.0f;
+ 	    index = (index + 1) % count;
+ 	    p.position = a + (b - a) * t;
++	    m_spawnOrigin = glm::vec3 (0.0f);
+ 	};
+     }
+ 

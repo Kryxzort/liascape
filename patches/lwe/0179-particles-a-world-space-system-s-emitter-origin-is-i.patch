@@ -1,0 +1,61 @@
+From 58f9a05c070acc33bb05868773e97f882cef19c8 Mon Sep 17 00:00:00 2001
+From: Kryxzort <101042137+Kryxzort@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 13:06:21 +0530
+Subject: [PATCH 179/179] particles: a world-space system's emitter origin is
+ in the scene's units and axes
+
+An emitter's own origin is neither scaled nor turned in a world-space system (system flags bit 0), not by the object and
+not by the child entry. WE 2.8.797: emitter origin 30 on an object turned by 90 degrees stays 30 to the right (it went up
+here); in a child at origin 40 under an object at scale 3 it is at 40 x 3 + 30 = 149 (210 here); in a child at origin 40
+under an object turned by 30 degrees it is at 65, 21 (61, 35 here).
+
+Test: liascape host_api_test particle_world_space_keeps_the_emitters_origin. Red without it: the four world-space cases.
+
+Origin: ours
+Why: liascape docs/TODO.md (scene compatibility: world-space particle systems)
+Status: candidate-for-upstream
+Co-Authored-By: Claude Opus 5.6, effort high <noreply@anthropic.com>
+---
+ src/core/WallpaperEngine/Render/Objects/CParticle.cpp | 7 +++----
+ src/core/WallpaperEngine/Render/Objects/CParticle.h   | 2 --
+ 2 files changed, 3 insertions(+), 6 deletions(-)
+
+diff --git a/src/core/WallpaperEngine/Render/Objects/CParticle.cpp b/src/core/WallpaperEngine/Render/Objects/CParticle.cpp
+index f0b6b66..af5b5f0 100644
+--- a/src/core/WallpaperEngine/Render/Objects/CParticle.cpp
++++ b/src/core/WallpaperEngine/Render/Objects/CParticle.cpp
+@@ -125,7 +125,6 @@ CParticle::CParticle (
+     linear = glm::rotate (linear, -angles.z, glm::vec3 (0, 0, 1));
+     linear = glm::rotate (linear, angles.y, glm::vec3 (0, 1, 0));
+     linear = glm::rotate (linear, -angles.x, glm::vec3 (1, 0, 0));
+-    m_childTurn = glm::mat3 (linear);
+     linear = glm::scale (linear, child.scale);
+     // the child's scale spreads the particles of both kinds; only a local one's sprites grow with it (placeWorldSpace)
+     if (!m_worldSpace) {
+@@ -1348,10 +1347,10 @@ void CParticle::placeWorldSpace (ParticleInstance& p) const {
+     // WE 2.8.797, captures of still sprites on objects and children at scale 3 and 4, turned by 30 and 90 degrees: the
+     // whole chain's scale and angles take the spawn distances (a ring of 40 at scale 4 is one of 160), the control
+     // point's offset and the initializers' velocities (10 moves 40 px/s). They don't take the size of the sprites, the
+-    // operators' forces, or the emitter's speed, which goes out along the scaled offset
++    // operators' forces, the emitter's own origin (30 to the right stays 30 to the right), or the emitter's speed, which
++    // goes out along the scaled offset
+     const glm::mat3 linear (m_emitterToScene);
+-    const glm::vec3 origin = linear * (m_childLinearInverse * (m_childTurn * m_spawnOrigin));
+-    p.position = glm::vec3 (m_emitterToScene * glm::vec4 (p.position - m_spawnOrigin, 1.0f)) + origin;
++    p.position = glm::vec3 (m_emitterToScene * glm::vec4 (p.position - m_spawnOrigin, 1.0f)) + m_spawnOrigin;
+     glm::vec3 outward = linear * m_spawnVelocity;
+     const float length = glm::length (outward);
+     outward = length > 0.0f ? outward * (glm::length (m_spawnVelocity) / length) : glm::vec3 (0.0f);
+diff --git a/src/core/WallpaperEngine/Render/Objects/CParticle.h b/src/core/WallpaperEngine/Render/Objects/CParticle.h
+index 9a9f905..345c05b 100644
+--- a/src/core/WallpaperEngine/Render/Objects/CParticle.h
++++ b/src/core/WallpaperEngine/Render/Objects/CParticle.h
+@@ -321,8 +321,6 @@ private:
+     glm::vec3 m_childOrigin { 0.0f };
+     glm::vec3 m_childOffset { 0.0f };
+     glm::mat3 m_childLinear { 1.0f };
+-    /** m_childLinear without its scale */
+-    glm::mat3 m_childTurn { 1.0f };
+     glm::mat3 m_childLinearInverse { 1.0f };
+     float m_childSizeScale { 1.0f };
+     /** an event child's instance: simulated, drawn through its child entry's renderer (no GL objects of its own) */
