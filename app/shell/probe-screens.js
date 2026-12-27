@@ -68,6 +68,8 @@
 //                          it, scrolling. screens-pop-*.png
 //   screens:all:followers  All's settings list who follows and who has its own, and Follow All from there
 //   screens:all:reach      "Keybinds act on" the screen picked here: a Random with no screen named acts on it alone
+//   screens:all:focused    "The focused screen" is offered only where the compositor says which one that is (a stand-in for Hyprland's
+//                          socket), a choice made before stays shown; a Random then acts on that screen alone. screens-all-focused.png
 //   screens:all:sound      "Sound from" the first screen silences the other, whose Volume says so; All screens brings it back
 //   screens:map:drag       a tile dropped on the other's far side lies flush there, one save, no tile resized, the carousel in that
 //                          order; Escape in a drag gives it up
@@ -84,6 +86,7 @@ const { app, BrowserWindow } = require("electron");
 const { cellGate } = require("./thermal-gate"); // each cell waits while the system SSD is hot (test-ui-matrix.sh). Guard: scripts/test-lock-thermal.sh
 const fs = require("fs");
 const path = require("path");
+const net = require("net");
 const { ctlClient } = require("./player-ctl");
 
 const E = process.env;
@@ -1033,6 +1036,42 @@ app.whenReady().then(async () => {
         if (!(await waitFor(async () => { const s = await shown(); return !s.switching && base(s["VIRTUAL-2"].path) !== base(pathOf("k2")); }, 8000, 100))) v.push("a Random with no screen named didn't act on the picked screen");
         if (base((await settled())?.["VIRTUAL-1"].path) !== base(pathOf("k1"))) v.push("it acted on the other screen too");
       } finally { await http("POST", "/screens/all", { keybinds: "all" }); await http("POST", `/screens/${s2}`, { follow: true }); }
+      return v;
+    });
+
+    await cell("screens:all:focused", async () => {
+      const v = []; const { s2 } = await two(true); let srv = null, on = "VIRTUAL-2";
+      const dir = path.join(E.XDG_RUNTIME_DIR, "hypr", "probe"), at = path.join(dir, ".socket.sock");
+      const row = () => js(`const r = ${ROW("keybinds")}, g = r.querySelector("[role=radiogroup]"); return { opts: [...r.querySelectorAll("[role=radio]")].map((b) => b.textContent),
+        on: r.querySelector('[role=radio][aria-checked="true"]')?.textContent, hint: r.querySelector(".shint")?.textContent ?? "",
+        cut: [...r.querySelectorAll("[role=radio]")].filter((b) => b.scrollWidth > b.clientWidth + 1 || b.getBoundingClientRect().height > 40).map((b) => b.textContent), over: g.scrollWidth - g.clientWidth }`);
+      const THREE = ["All screens", "Picked here", "Focused screen"];
+      try {
+        // no compositor to ask: not offered, but a choice made before still shows, and says what it does
+        await openPop("all"); const none = await row(); if (J(none.opts) !== J(["All screens", "The screen picked here"]) || none.hint) v.push(`nothing to ask: ${J(none)}`);
+        await closePop(); await http("POST", "/screens/all", { keybinds: "focused" }); await sleep(300); await openPop("all");
+        const kept = await row(); if (J(kept.opts) !== J(THREE) || kept.on !== THREE[2] || !/act on all/.test(kept.hint)) v.push(`chosen, nothing to ask: ${J(kept)}`);
+        await closePop();
+        // a stand-in for Hyprland's socket in this run's own runtime dir
+        fs.mkdirSync(dir, { recursive: true });
+        srv = net.createServer((c) => { c.on("error", () => {}); c.once("data", () => c.end(J(["VIRTUAL-1", "VIRTUAL-2"].map((name) => ({ name, make: "", model: "", serial: "", focused: name === on }))))); });
+        await new Promise((ok, no) => { srv.once("error", no); srv.listen(at, ok); });
+        if (!(await screens()).knowsFocus) return ["the backend never asked the stand-in — proved nothing"];
+        await http("POST", "/screens/all", { keybinds: "all" }); await sleep(400);
+        await openPop("all"); const has = await row();
+        if (J(has.opts) !== J(THREE) || has.on !== "All screens" || has.hint || has.cut.length || has.over > 0) v.push(`one to ask: ${J(has)} (want the three, none cut)`);
+        await shot("all-focused", 640);
+        for (const z of [1.25, 1.5]) { win.webContents.setZoomFactor(z); await sleep(250); const big = await row(); if (big.cut.length || big.over > 0) v.push(`at ${z}× the text size: ${J(big.cut)} cut`); }
+        win.webContents.setZoomFactor(1); await sleep(250);
+        await clickAt(`[...${ROW("keybinds")}.querySelectorAll("[role=radio]")].find((b) => b.textContent === ${J(THREE[2])})`);
+        if (!(await waitFor(async () => (await screens()).keybinds === "focused", 3000))) v.push(`saved ${J((await screens()).keybinds)} (want focused)`);
+        await closePop(); await http("POST", "/action", { name: "random" });
+        if (!(await waitFor(async () => { const s = await shown(); return !s.switching && base(s["VIRTUAL-2"].path) !== base(pathOf("k2")); }, 8000, 100))) v.push("a Random didn't act on the focused screen");
+        if (base((await settled())?.["VIRTUAL-1"].path) !== base(pathOf("k1"))) v.push("it acted on the other screen too");
+      } finally {
+        win.webContents.setZoomFactor(1); await new Promise((ok) => (srv ? srv.close(ok) : ok())); fs.rmSync(dir, { recursive: true, force: true }); await screens();
+        await http("POST", "/screens/all", { keybinds: "all" }); await http("POST", `/screens/${s2}`, { follow: true });
+      }
       return v;
     });
 

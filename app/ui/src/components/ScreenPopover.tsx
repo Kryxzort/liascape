@@ -190,15 +190,18 @@ function AllScreens({ v }: { v: ScreensView }) {
   const patch = useStore((st) => st.patchScreen);
   // every connected screen, and one that left while this is open
   const [seen, setSeen] = useState<string[]>([]);
+  // offered where the compositor says which screen has the focus (Hyprland, Sway); chosen before, it stays while this is open
+  const [chosen] = useState(v.keybinds === "focused");
+  const focus = v.knowsFocus || chosen || v.keybinds === "focused";
   const news = v.screens.filter((x) => x.connected && !seen.includes(x.id)).map((x) => x.id);
   if (news.length) setSeen([...seen, ...news]);
   return (
     <>
       <div className="screen-pop-head">All screens</div>
       {v.screens.filter((x) => x.connected || seen.includes(x.id)).map((x) => <Follower key={x.id} s={x} />)}
-      <PopRow name="Keybinds act on" row="keybinds" wide>
+      <PopRow name="Keybinds act on" row="keybinds" wide hint={chosen && !v.knowsFocus ? "your desktop doesn't say which screen has the focus, so they act on all" : undefined}>
         <Segmented<string> fill label="Keybinds act on" value={v.keybinds} onChange={(k) => patch("all", { keybinds: k })}
-          options={[{ value: "all", label: "All screens" }, { value: "picked", label: "The screen picked here" }]} />
+          options={[{ value: "all", label: "All screens" }, { value: "picked", label: focus ? "Picked here" : "The screen picked here" }, ...(focus ? [{ value: "focused", label: "Focused screen" }] : [])]} />
       </PopRow>
       <PopRow name="Sound from" row="sound" wide hint="once screens show different wallpapers">
         <Segmented<string> fill label="Sound from" value={v.sound} onChange={(k) => patch("all", { sound: k })}

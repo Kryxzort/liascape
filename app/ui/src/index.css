@@ -175,6 +175,7 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
 .screen-pop .sctl > .sel { max-width: 100%; }
 .screen-pop .wide > .sctl { justify-content: center; }
 .screen-pop .wide .seg { flex: 1; }
+.screen-pop .wide .seg :is(.seg-opt, .seg-ghost) { padding-inline: 6px; } /* three choices side by side, none cut */
 .screen-pop .sctl > input[type=range] { min-width: 60px; max-width: none; }
 /* a screen's way back to All: its room is kept while there is nothing to go back from */
 .screen-pop-act { min-width: 84px; justify-content: center; transition: opacity .2s, color .15s, box-shadow .2s; }
