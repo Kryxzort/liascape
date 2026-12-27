@@ -501,6 +501,9 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       it, and a saved playlist loaded after the delete. `POST /library/delete` leaves the bars alone and tells no page.
       Check too that a tile leaving the bar keeps its title and picture until its animation ends, also for a delete made in
       another window.
+- [ ] A playlist bar edit whose save fails is lost without a word (the backend away, a 500): the next read of the bar puts the
+      old list back (`app/ui/src/store/playlistBar.ts` `send`). Keep the edit, save it again once the backend answers, and
+      `tell()` once when it still can't be saved, never on each retry. A failing test first (`app/ui/lint/playlist-bar.mjs`).
 - [ ] `GET /library` didn't answer the page for over 1.2 s once, right after a delete in a UI matrix run whose library
       was in RAM (the playlist read sent beside it took 6 ms), and nothing logged why. Have the backend log a slow
       `/library` with the step it spent its time in (the indexes, the item folders, the subscription state), so the next one
