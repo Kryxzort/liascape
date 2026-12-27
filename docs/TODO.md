@@ -309,7 +309,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
          first screen or all.
        - A wallpaper's own volume, speed and scene properties set per screen, chosen in its sidebar.
        - A scene frame rate per screen, over the global "Scene frame rate".
-       - The quick switcher's list shows and opens on what plays on the screen it opened on (today: what All plays).
        - Once outputs differ, a looping A shared on `align:end` must re-anchor its cached boundary (`target_end`) after a
          speed change at the next wrap.
 - [ ] **Web wallpapers**: WE `web` items via CEF / LWE's `webhelper`, an optional build module, gated on the NVIDIA

@@ -5,7 +5,10 @@
 #            added), hidden cards left out; a playlist bar with no rotation in its order (sequential) or the ones played
 #            lately first (shuffled); a sequential and a shuffled rotation: it opens on what plays, what played to its left
 #            in the order it played, to its right what the nexts then play, in order; a bar item hidden in the Library
-#            listed but not searched; the saved playlists after the bar, A to Z (what Ctrl+Tab steps through).
+#            listed but not searched; the saved playlists after the bar, A to Z (what Ctrl+Tab steps through). With two
+#            screens, the list of the one Enter acts on ("Keybinds act on"; `--opened-on <json>`, or `-`: named on stdin): its
+#            own wallpaper or rotation and bar, All's for one that follows All, out of use, unknown, unplugged or not named;
+#            a rotation stepping meanwhile; the only screen; no player (none started); stopped.
 #  previews: an item's widest preview clip of its current file (another file's clip never), its gif, its still; the clip
 #            store read once per listing, however many videos it lists.
 #  pick:     `switcher-pick <path>` plays it (no backend: here; a backend serving: through its /switcher/pick, which needs
@@ -406,6 +409,93 @@ plug VIRTUAL-4 SN43; OUTS="VIRTUAL-2 VIRTUAL-4"
 rule ".Keybinds = \"picked\" | .Picked = \"$(sid SN42)\""
 check "screens: the screen picked in the app → that one, wherever it opened" \
   "$(enter "$(P city)" --opened-on "$(seenon VIRTUAL-4 SN43)")$(outs_are "city forest")" "city forest"
+
+# The list is that of the screen Enter acts on, by the same rule: its own bar, rotation and what plays there, or All's.
+# Two screens still (SN42 City Rain of its own, SN43 following All: Rainforest Mist), no backend.
+# Guard: this section
+echo "== list: the screen Enter acts on"
+for_on() { "$CLI" switcher-list --opened-on "$(seenon "$1" "$2")" 2>"$T/list.err"; }
+# a listing in one line: the bar's name, its order, its titles in order, the one it opens on, the one marked playing
+said() { jq -r '. as $l | "\(.playlists[0].name // "" | if . == "" then "-" else . end) \(.mode): \([.list[] as $i | .items[$i].title] | join(", ")) | \(.items[.list[.start]].title) | \(if .current == null then "none" else .items[.current].title end)"'; }
+opens() { said | cut -d'|' -f2-; }
+rule '.Keybinds = "focused"'
+check "list: a screen's own single wallpaper → it opens on that" "$(for_on VIRTUAL-2 SN42 | opens)" " City Rain | City Rain"
+check "list: …the other one follows All → on All's" "$(for_on VIRTUAL-4 SN43 | opens)" " Rainforest Mist | Rainforest Mist"
+rule '.Keybinds = "all"'
+check "list: keybinds act on all screens → All's, wherever it opened" "$(for_on VIRTUAL-2 SN42 | opens)" " Rainforest Mist | Rainforest Mist"
+rule '.Keybinds = "focused"'
+enter "$(P beach)" --opened-on "$(seenon VIRTUAL-2 SN42)"
+[ "$(outs_are "beach forest")" = "beach forest" ] || bad "list: a hidden card on one screen: they show $(outs)"
+J=$(for_on VIRTUAL-2 SN42)
+check "list: …a card hidden in the Library playing there → it opens on that, the ones played before it to its left" \
+  "$(opens <<<"$J") | $(jq -r '.items[.list[.start - 1]].title' <<<"$J")" " Beach Sunset | Beach Sunset | City Rain"
+check "list: …typing still doesn't find it" "$(jq -r '[.items[:.library][] | select(.title == "Beach Sunset")] | length' <<<"$J")" 0
+# All's rotation on both, then a saved playlist on SN43 alone
+bar 0 "$(P desert)" "$(P forest)"
+"$CLI" play-playlist >/dev/null 2>"$T/play.err" || bad "list: a rotation on both: play-playlist failed: $(tail -1 "$T/play.err")"
+for _ in $(seq 1 100); do F=$(progof main); [ -n "$F" ] && [ "$(outs)" = "$F $F" ] && break; sleep 0.1; done
+rule '.Keybinds = "focused"'
+enter "$(P beach)" Alpha --opened-on "$(seenon VIRTUAL-4 SN43)"
+[ "$(outs_are "$F beach")" = "$F beach" ] && [ "$(progof "$S3")" = beach ] || bad "list: a playlist of its own on one screen: they show $(outs), its rotation $(progof "$S3")"
+case $F in desert) FT="Desert Wind";; *) FT="Rainforest Mist";; esac
+OWN="Alpha sequential: City Rain, Beach Sunset, Aurora Night | Beach Sunset | Beach Sunset"
+ALLS="- sequential: $(list | titles) | $FT | $FT"
+case $ALLS in *"Desert Wind"*"Rainforest Mist"*|*"Rainforest Mist"*"Desert Wind"*) ;; *) bad "list: All's bar isn't listed: \"$ALLS\": the checks after it prove less";; esac
+J=$(for_on VIRTUAL-4 SN43)
+check "list: a screen's own playlist → its bar around what plays there" "$(said <<<"$J")" "$OWN"
+check "list: …its own saved one once, the others after it" "$(jq -r '[.playlists[].name] | join(",")' <<<"$J")" "Alpha,Beta,Gamma,Mine"
+check "list: …the search still covers the library" "$(jq -r .library <<<"$J")" "$(list | jq -r .library)"
+check "list: …named on stdin, as the switcher does" "$(seenon VIRTUAL-4 SN43 | "$CLI" switcher-list --opened-on - 2>"$T/list.err" | said)" "$OWN"
+check "list: …a screen that follows All → All's bar and rotation" "$(for_on VIRTUAL-2 SN42 | said)" "$ALLS"
+check "list: …an output Liascape doesn't know → All's" \
+  "$("$CLI" switcher-list --opened-on '{"connector":"VIRTUAL-4","make":"Other","model":"Z9","description":""}' 2>"$T/list.err" | said)" "$ALLS"
+check "list: …no screen named → All's" "$(list | said)" "$ALLS"
+rule ".Keybinds = \"picked\" | .Picked = \"$S3\""
+check "list: the screen picked in the app → its own, wherever it opened" "$(for_on VIRTUAL-2 SN42 | said)" "$OWN"
+rule '.Keybinds = "all"'
+# a stdin that never names a screen: only waited for when the screen decides
+mkfifo "$T/mute.in"; exec 9<>"$T/mute.in"
+t=$(date +%s%3N); S=$("$CLI" switcher-list --opened-on - < "$T/mute.in" 2>"$T/list.err" | said); t=$(( $(date +%s%3N) - t ))
+check "list: keybinds act on all screens → All's, never waiting for the screen" "$S $([ $t -lt 2000 ] && echo at once || echo "after $t ms")" "$ALLS at once"
+rule '.Keybinds = "focused"'
+check "list: …the focused screen, a compositor that never names it → All's" "$("$CLI" switcher-list --opened-on - < "$T/mute.in" 2>"$T/list.err" | said)" "$ALLS"
+exec 9>&-
+rule '(.Screens[] | select(.Serial == "SN43") | .Use) = false'
+check "list: …a screen not in use → All's" "$(for_on VIRTUAL-4 SN43 | said)" "$ALLS"
+rule '(.Screens[] | select(.Serial == "SN43") | .Use) = true'
+# no player to ask: the bars as they are, nothing playing, and none started for a list
+check "list: no player → the screen's own bar all the same" \
+  "$(LIASCAPE_PLAYER_SOCKET=$T/none.sock for_on VIRTUAL-4 SN43 | said) $([ -e "$T/none.sock" ] && echo started)" \
+  "Alpha sequential: City Rain, Beach Sunset, Aurora Night | City Rain | none "
+check "list: …All's for the one that follows All" "$(LIASCAPE_PLAYER_SOCKET=$T/none.sock for_on VIRTUAL-2 SN42 | said)" \
+  "- sequential: Desert Wind, Rainforest Mist | Desert Wind | none"
+# its rotation stepping, and its bar changing, right after the list's read of the player
+cat > "$T/step-own.sh" <<STEP
+"$B" ctl --timeout-ms 2000 program.next '{"id":"prog:$S3"}' >/dev/null 2>&1
+for _ in \$(seq 1 100); do
+  [ "\$("$B" ctl --timeout-ms 1000 get '{"path":"prog:$S3.path"}' | jq -r '.value // empty')" = "$(P aurora)" ] && { echo stepped > "$T/stepped"; exit 0; }
+  sleep 0.1
+done
+STEP
+rm -f "$T/stepped"
+J=$(LIASCAPE_TEST_SWITCHER_AFTER_READ="$T/step-own.sh" for_on VIRTUAL-4 SN43)
+if [ ! -s "$T/stepped" ]; then bad "list: the screen's rotation didn't step while the list was made: it proves nothing"
+else check "list: …its rotation stepping while the list is made → what played when it was read" "$(said <<<"$J")" "$OWN"; fi
+printf 'jq -c ".VideoPaths = [\\"%s\\"] | .Name = null" "%s" > "%s/b.tmp" && mv "%s/b.tmp" "%s"' "$(P city)" "$BAR3" "$T" "$T" "$BAR3" > "$T/bar-own.sh"
+cp "$BAR3" "$T/bar3.before"
+J=$(LIASCAPE_TEST_SWITCHER_AFTER_READ="$T/bar-own.sh" for_on VIRTUAL-4 SN43)
+check "list: …its bar changing meanwhile → the new bar, whole" "$(said <<<"$J")" "- sequential: City Rain | City Rain | Aurora Night"
+cp "$T/bar3.before" "$BAR3"
+unplug VIRTUAL-2; OUTS=VIRTUAL-4
+check "list: …the only screen, with its own playlist → that" "$(for_on VIRTUAL-4 SN43 | said | cut -d'|' -f2-)" " Aurora Night | Aurora Night"
+plug VIRTUAL-2 SN42; unplug VIRTUAL-4
+check "list: …unplugged since → All's" "$(for_on VIRTUAL-4 SN43 | said | cut -d: -f1)" "- sequential"
+plug VIRTUAL-4 SN43; OUTS="VIRTUAL-2 VIRTUAL-4"
+"$CLI" stop >/dev/null 2>&1
+for _ in $(seq 1 50); do [ -z "$(on_out VIRTUAL-4)" ] && break; sleep 0.1; done
+check "list: …stopped → its bar from the top, nothing playing" "$(for_on VIRTUAL-4 SN43 | said)" \
+  "Alpha sequential: City Rain, Beach Sunset, Aurora Night | City Rain | none"
+
 # one monitor again, Beach Sunset's neighbours as the checks below expect them
 rule '.Keybinds = "all"'
 ctl headless.add_output '{"name":"VIRTUAL-1","width":640,"height":360}' >/dev/null
@@ -1038,6 +1128,20 @@ print(int(left + 2 * (cw + 22) + cw / 2), int(144 + round(cw * 9 / 16) / 2))")"
   check "drive: opened on the second of two identical screens, Enter plays there alone" \
     "$(jq -r .path <<<"$PICKED") $(outs_are "city $(basename "$P1" .mp4)")" "$P1 city $(basename "$P1" .mp4)"
   if [ "$P1" = "$(P city)" ]; then bad "drive: the card beside what plays is what plays: it proves nothing"; fi
+  # its list is that screen's from now on, and waiting to know the screen costs no opening time
+  # ($OPENED: the card it opened on; not in a subshell, where `open` would reuse this shell's next trace)
+  opened_on() { sw focus output "$1" >/dev/null 2>&1; sleep 0.2; open; ev '.ev == "shown"' 10 >/dev/null; OPENED=$(ev '.ev == "selected"' 2 | jq -r .title); key Escape; gone >/dev/null; }
+  opened_on HEADLESS-2; o2=$OPENED; opened_on HEADLESS-1
+  check "drive: …its list then opens on what plays there, the other screen's on what plays there" "$o2 / $OPENED" "$T1 / City Rain"
+  times=()
+  for _ in 1 2 3; do
+    sw focus output HEADLESS-2 >/dev/null 2>&1; sleep 0.2; open; l=$(ev '.ev == "shown"' 10)
+    times+=($(( $(jq -r '.wall_ms // 0' <<<"$l" 2>/dev/null || echo 0) - SWT ))); key Escape; gone >/dev/null
+  done
+  own=$(printf '%s\n' "${times[@]}" | sort -n | sed -n 2p)
+  echo "      open times on a screen of its own (ms): ${times[*]}"
+  if [ "$own" -gt 0 ] && [ "$own" -lt 300 ]; then ok "drive: …opening in ${own} ms (median of 3; under 300)"
+  else bad "drive: open time on a screen of its own ${own} ms (median of ${times[*]}), want under 300"; fi
   # every screen on All again, on the player's own output alone, for the KWin below
   rule '.Keybinds = "all"'; "$CLI" switcher-pick "$(P city)" 2>/dev/null
   [ "$(outs_are "city city")" = "city city" ] || bad "drive: the two screens didn't go back to All's: they show $(outs)"

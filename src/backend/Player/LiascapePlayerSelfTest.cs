@@ -60,6 +60,7 @@ public static class LiascapePlayerSelfTest
             ScreenTargetResolveAssertions(fails);
             FocusedOutputAssertions(fails);
             ScreenTargetEnterAssertions(fails);
+            PlayerStateAssertions(fails);
             OutboxAckAssertions(fails);
             StaleThroughWrapperAssertions(fails);
             BinaryResolutionAssertions(fails);
@@ -270,6 +271,52 @@ public static class LiascapePlayerSelfTest
             is not { Connector: "DP-2", Make: "Acme", Model: "X1", Serial: "SN2" }) fails.Add("switcher Enter: --opened-on's JSON → the monitor and its serial");
         if (Liascape.Web.SwitcherOps.OpenedOn.Parse("nope") != null || Liascape.Web.SwitcherOps.OpenedOn.Parse("{}")?.Seen() != null)
             fails.Add("switcher Enter: --opened-on naming no output → none");
+    }
+
+    // the quick switcher's one read of the player (PlayerState): the connected screens, what each target shows and its rotation
+    private static void PlayerStateAssertions(List<string> fails)
+    {
+        void Same(string what, object? got, object? want)
+        {
+            if (JsonSerializer.Serialize(got) is var g && JsonSerializer.Serialize(want) is var w && g != w) fails.Add($"player state: {what} → {g}, want {w}");
+        }
+        using var doc = JsonDocument.Parse("""
+            {"outputs": [
+               {"name": "DP-1", "make": "Acme", "model": "X1", "description": "Acme X1 SN1 (DP-1)", "pending": null},
+               {"name": "DP-2", "make": "Acme", "model": "X1", "description": "Acme X1 SN2 (DP-2)", "pending": null},
+               {"name": "DP-3", "make": "Acme", "model": "X1", "description": "Acme X1 SN3 (DP-3)", "pending": "src9"},
+               {"name": "DP-4", "make": "Other", "model": "Y", "description": "", "pending": null}],
+             "graph": {
+               "lay:DP-1:main": {"kind": "layer", "content": ""},
+               "lay:DP-2:main": {"kind": "layer", "content": "fx1"},
+               "lay:DP-3:main": {"kind": "layer", "content": ""},
+               "lay:DP-4:main": {"kind": "layer", "content": "src2"},
+               "fx1": {"kind": "effect", "from": "src2", "to": "src1"},
+               "src1": {"kind": "source", "path": "/one"}, "src2": {"kind": "source", "path": "/two"}, "src9": {"kind": "source", "path": "/nine"}},
+             "programs": [
+               {"id": "prog:main", "path": "/two", "history": ["/zero", "/two", "/one"], "history_index": 1, "upcoming": ["/one"], "order": ["/zero", "/two", "/one"]},
+               {"id": "prog:s2", "path": "/one", "history": ["/one"], "history_index": 0, "upcoming": [], "order": ["/one"]},
+               {"id": "prog:s3", "path": null, "history": [], "history_index": 0, "upcoming": [], "order": []}]}
+            """);
+        var st = new PlayerState(doc.RootElement);
+        // SN2 last seen on DP-1's port, SN1 on DP-2's: by serial; DP-4 is new
+        var f = new ScreensFile { NextId = 4, Screens = [
+            new() { Id = "s1", Name = "A", Make = "Acme", Model = "X1", Serial = "SN1", Connector = "DP-2" },
+            new() { Id = "s2", Name = "B", Make = "Acme", Model = "X1", Serial = "SN2", Connector = "DP-1" },
+            new() { Id = "s3", Name = "C", Make = "Acme", Model = "Z", Serial = "SN9", Connector = "DP-9" }] };
+        Same("the connected screens", st.Connected(f), new Dictionary<string, string> { ["s1"] = "DP-1", ["s2"] = "DP-2", ["s4"] = "DP-3", ["s5"] = "DP-4" });
+        Same("…a new one follows All", f.Screens.Where(s => s.Id is "s4" or "s5").Select(s => s.Follow), new[] { true, true });
+        Same("a screen mid-transition shows its incoming side", st.Shown(["DP-2"]), "/one");
+        Same("a restored wallpaper still loading", st.Shown(["DP-3"]), "/nine");
+        Same("nothing on a screen", st.Shown(["DP-1"]), null);
+        Same("the first of several that shows something", st.Shown(["DP-4", "DP-1", "DP-3"]), "/nine");
+        Same("any screen", st.Shown(null), "/one");
+        Same("All's rotation", st.Order("all"), new PlayerState.PlayOrder("/two", ["/zero"], ["/one"], ["/zero", "/two", "/one"]));
+        Same("a screen's own rotation", st.Order("s2"), new PlayerState.PlayOrder("/one", [], [], ["/one"]));
+        Same("a rotation with nothing on yet", st.Order("s3"), null);
+        Same("a screen without one", st.Order("s1"), null);
+        var none = new PlayerState(null);
+        Same("no player", new object?[] { none.Connected(f), none.Shown(null), none.Order("all") }, new object?[] { null, null, null });
     }
 
     // the screen level: which screen's values a source takes, the chain (never a product), the sound rule, scenes on All

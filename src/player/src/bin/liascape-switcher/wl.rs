@@ -67,6 +67,8 @@ impl CompositorHandler for App {
                     description: i.description.unwrap_or_default(),
                 })
             });
+            // the list is made for the screen Enter will name. Guard: scripts/test-switcher.sh § drive "…its list"
+            let _ = self.opened_tx.send(self.opened_on.clone());
         }
         match (&self.capture, &self.screencopy, &self.shm) {
             (Capture::Waiting, Some(m), Some(_)) => {

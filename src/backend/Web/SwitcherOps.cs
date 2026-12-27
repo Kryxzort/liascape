@@ -27,53 +27,67 @@ public static class SwitcherOps
     //     they play it (`upcoming`, to the cycle's end); with no rotation running, the bar's order (sequential) or the
     //     ones played lately to the left and the rest in the bar's order (shuffled);
     //   - else the library: the ones played lately to the left of what plays, the latest nearest, the rest by newest added
-    //     to the right.
+    //     to the right. What plays is in it even when it is hidden in the Library, or not in it.
     // `start` is what plays: the switcher opens on it. `items` is the whole library besides, by recent (typing searches
     // its first `library`), the list's indexes into it, then any playlist item the library doesn't list.
-    // Guard: scripts/test-switcher.sh § list ("…what the nexts play, in order")
-    public static object List()
+    // The bar, the rotation and what plays are those Enter goes on with (ScreenTarget.ForEnter, then ShownBy): the screen's
+    // own, or All's. `openedOn` names the screen the switcher opened on; it may wait for it, so it is asked only when the
+    // answer decides, and last: the library is read meanwhile.
+    // Guard: scripts/test-switcher.sh § list ("…what the nexts play, in order"), § "list: the screen Enter acts on"
+    public static object List(Func<OpenedOn?>? openedOn = null)
     {
         var s = SettingsService.Load();
         var hidden = HiddenItems.Load().Library;
+        var lib = LibraryService.LoadAll()
+            .Where(i => !string.IsNullOrEmpty(i.VideoPath) && Playable(i.VideoPath, i.IsScene, s))
+            .GroupBy(i => i.VideoPath).Select(g => g.First())
+            .ToList();
+        var byPath = lib.ToDictionary(i => i.VideoPath);
+        var widest = ClipStore.WidestFiles();
+
+        var screens = ScreensService.Load();
+        // with every screen following All it is All's list wherever it opened
+        var opened = screens.Keybinds == "focused" && screens.Screens.Any(x => x.Use && !x.Follow) ? openedOn?.Invoke()?.Seen() : null;
         // One read of the player for the whole list: what plays and the rotation's order come from the same snapshot, so a
         // step between two reads can't mark another item playing than the one the list opens on. The program's own path
         // is what its order is about; with no rotation, the shown one. Guard: scripts/test-switcher.sh § list "a rotation that steps"
-        var po = LiascapePlayerProgram.CurrentPlayOrder();
+        var player = PlayerState.Read();
         AfterPlayerRead();
-        var cur = po?.Path ?? LiascapePlayerMedia.CurrentPathOrLast();
+        // no player to say which screens are connected (Enter starts one): every one it knows
+        var connected = player.Connected(screens) ?? screens.Screens.ToDictionary(x => x.Id, x => x.Connector);
+        var shows = ScreenTarget.ShownBy(ScreenTarget.ForEnter(opened, screens, connected.Keys), screens);
+        var po = player.Order(shows);
+        var on = screens.Screens.Where(x => shows == "all" ? x.Follow : x.Id == shows)
+            .Select(x => connected.GetValueOrDefault(x.Id)).OfType<string>().ToList();
+        // no screen follows All: what any of them shows
+        var cur = po?.Path ?? player.Shown(on.Count > 0 ? on : null);
         var recent = RecentWallpapers.Load();
         // what plays now heads "recent" even when no backend noted it (the player's own rotation with the app closed)
         if (cur != null) { recent.Remove(cur); recent.Insert(0, cur); }
         var rank = new Dictionary<string, int>();
         for (int i = 0; i < recent.Count; i++) rank.TryAdd(recent[i], i);
 
-        var lib = LibraryService.LoadAll()
-            .Where(i => !string.IsNullOrEmpty(i.VideoPath) && Playable(i.VideoPath, i.IsScene, s))
-            .GroupBy(i => i.VideoPath).Select(g => g.First())
-            .ToList();
-        var byPath = lib.ToDictionary(i => i.VideoPath);
         // the library by recent: the search's corpus and the list without a playlist (hidden cards stay out of both, as the
-        // Library hides them)
+        // Library hides them, but for the one that plays: the list opens on it)
         var shown = lib.Where(i => !hidden.ContainsKey(i.VideoPath))
             .OrderBy(i => rank.TryGetValue(i.VideoPath, out var r) ? r : int.MaxValue)
             .ThenByDescending(i => i.AddedAt)
             .ThenBy(i => i.Title, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
-        var widest = ClipStore.WidestFiles();
         var items = shown.Select(i => ItemOf(i, widest)).ToList();
         var index = new Dictionary<string, int>();
         for (int i = 0; i < items.Count; i++) index[items[i].Path] = i;
         int IndexOf(string path)
         {
             if (index.TryGetValue(path, out var i)) return i;
-            // a bar item the search doesn't list (hidden in the Library, or outside it): in the list all the same
+            // a listed item the search doesn't find (hidden in the Library, or outside it)
             var item = byPath.TryGetValue(path, out var li) ? ItemOf(li, widest) : ItemOf(path, widest);
             items.Add(item);
             return index[path] = items.Count - 1;
         }
 
-        var bar = PlaylistService.LoadCurrentState();
+        var bar = PlaylistService.LoadState(shows);
         var barPaths = (bar?.VideoPaths ?? []).Where(p => !string.IsNullOrEmpty(p) && Playable(p, PlayerHelper.IsScenePath(p), s))
             .Distinct().ToList();
         string mode;
@@ -125,12 +139,14 @@ public static class SwitcherOps
         {
             mode = "library";
             order = shown.Select(i => i.VideoPath).ToList();
-            if (cur != null && order.Count > 0 && order[0] == cur)
+            // Guard: scripts/test-switcher.sh § "list: the screen Enter acts on" ("…a card hidden in the Library playing there")
+            if (cur != null && (byPath.ContainsKey(cur) || Playable(cur, PlayerHelper.IsScenePath(cur), s)))
             {
                 // the ones played lately to the left (the latest nearest), the rest of the library to the right
-                int played = shown.TakeWhile(i => rank.ContainsKey(i.VideoPath)).Count();
-                order = [.. order.Take(played).Skip(1).Reverse(), cur, .. order.Skip(played)];
-                start = played - 1;
+                order.Remove(cur);
+                int played = order.TakeWhile(rank.ContainsKey).Count();
+                order = [.. order.Take(played).Reverse(), cur, .. order.Skip(played)];
+                start = played;
             }
         }
         var list = order.Select(IndexOf).ToList();
@@ -211,7 +227,7 @@ public static class SwitcherOps
     // itself, from the card; the other screens' rotation plays on).
     private static string? PickOn(string target, string path, string? playlist)
     {
-        var shows = ScreensService.Load().Screens.FirstOrDefault(s => s.Id == target) is { Follow: false } ? target : "all";
+        var shows = ScreenTarget.ShownBy(target, ScreensService.Load());
         var bar = PlaylistService.LoadState(shows);
         if (!string.IsNullOrEmpty(playlist) && (playlist != bar?.Name || !bar.VideoPaths.Contains(path)))
             return AppOps.PlayNamedPlaylist(playlist, from: path, target: target);
@@ -230,12 +246,21 @@ public static class SwitcherOps
     // outputs carry, so ScreenIdentity tells two identical monitors apart as the screen sync does).
     public sealed record OpenedOn(string? Connector, string? Make = null, string? Model = null, string? Description = null)
     {
-        // `switcher-pick … --opened-on <json>`; one that doesn't parse names no screen
+        // `switcher-list` / `switcher-pick … --opened-on <json>`; one that doesn't parse names no screen
         public static OpenedOn? Parse(string? json)
         {
             if (string.IsNullOrEmpty(json)) return null;
             try { return JsonSerializer.Deserialize<OpenedOn>(json, new JsonSerializerOptions(JsonSerializerDefaults.Web)); }
             catch (JsonException) { return null; }
+        }
+
+        // `switcher-list --opened-on -`: the same as one line on stdin, once the switcher's window is on a screen. Bounded: a
+        // compositor that never says which gets All's list, as its Enter plays on every screen.
+        public static OpenedOn? FromStdin()
+        {
+            var line = System.Threading.Tasks.Task.Run(() => new StreamReader(Console.OpenStandardInput()).ReadLine());
+            try { return line.Wait(TimeSpan.FromSeconds(3)) ? Parse(line.Result) : null; }
+            catch (AggregateException) { return null; }
         }
 
         // null: no output named

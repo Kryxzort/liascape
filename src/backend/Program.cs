@@ -134,9 +134,12 @@ sealed class Program
             case "tray-state":
                 Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(Liascape.Web.AppOps.TrayState()));
                 return;
-            // hidden: what the quick switcher lists (Web/SwitcherOps.cs), read here at every open, the app open or closed
+            // hidden: what the quick switcher lists (Web/SwitcherOps.cs), read here at every open, the app open or closed;
+            // [--opened-on <json>] the screen it opened on, `-`: named on stdin once the switcher knows it
             case "switcher-list":
-                Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(Liascape.Web.SwitcherOps.List(),
+                Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(Liascape.Web.SwitcherOps.List(() =>
+                        args is not [_, "--opened-on", var on] ? null
+                        : on == "-" ? Liascape.Web.SwitcherOps.OpenedOn.FromStdin() : Liascape.Web.SwitcherOps.OpenedOn.Parse(on)),
                     new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web)));
                 return;
             // hidden: a first frame for a quick switcher grid card (its `frameOf`), [<width>] px wide at most (the Library's

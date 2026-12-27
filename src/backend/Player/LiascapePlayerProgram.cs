@@ -159,9 +159,6 @@ public static class LiascapePlayerProgram
     public static bool PrevIsNoOp() => A.PrevIsNoOp();
     public static bool? ToggleKeep() => A.ToggleKeep();
     internal static bool SwitchedOn(int generation) => A.SwitchedOn(generation);
-    // All's rotation's play order (PlayerProgram.CurrentPlayOrder)
-    public sealed record PlayOrder(string Path, List<string> Played, List<string> Upcoming, List<string> Cycle);
-    public static PlayOrder? CurrentPlayOrder() => A.CurrentPlayOrder();
     public static bool Kept() => A.Kept();
     public static void Next() => A.Next();
     public static void Prev() => A.Prev();

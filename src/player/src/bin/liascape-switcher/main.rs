@@ -57,7 +57,8 @@ const HELP: &str = "liascape switcher: pick a wallpaper on screen (bind it to a 
   Run it again while it is open to close it.
 
 It opens on what plays: the current playlist in its play order (what played to the left,
-what plays next to the right), else your library (recently played to the left).
+what plays next to the right), else your library (recently played to the left). With
+\"Keybinds act on: Focused screen\", on what that screen plays.
 Keybinds: see README.md \"Quick switcher\".";
 
 fn main() {
@@ -254,7 +255,7 @@ fn watch_settings(tx: calloop::channel::Sender<Msg>) {
             if !buf[..n as usize].windows(13).any(|w| w == b"settings.json") {
                 continue;
             }
-            if let Ok(l) = data::fetch()
+            if let Ok(l) = data::fetch(None)
                 && tx.send(Msg::Look(l.look)).is_err()
             {
                 return;
@@ -268,10 +269,11 @@ fn run(t0: Instant) -> Result<i32, String> {
     let (tx, rx) = calloop::channel::channel::<Msg>();
 
     // What to show, and the fonts, beside the window's start (the CLI takes ~60 ms, fontconfig tens)
+    let (opened_tx, opened) = std::sync::mpsc::channel();
     {
         let list_tx = tx.clone();
         std::thread::spawn(move || {
-            let _ = list_tx.send(Msg::Listing(data::fetch()));
+            let _ = list_tx.send(Msg::Listing(data::fetch(Some(opened))));
         });
         let motion_tx = tx.clone();
         desktop_motion::start(move |r| {
@@ -330,6 +332,7 @@ fn run(t0: Instant) -> Result<i32, String> {
         r,
         tiles,
         tx.clone(),
+        opened_tx,
         t0,
     );
 

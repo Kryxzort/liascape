@@ -344,6 +344,11 @@ public static class ScreenTarget
         return on == null || (on.Follow && live.Count == 1) ? "all" : on.Id;
     }
 
+    // Whose wallpaper, bar and rotation `target` shows: its own, or All's while it follows All. Enter continues it
+    // (SwitcherOps.PickOn) and the switcher lists it (SwitcherOps.List).
+    public static string ShownBy(string target, ScreensFile f) =>
+        f.Screens.FirstOrDefault(s => s.Id == target) is { Follow: false } ? target : "all";
+
     // …against the screens as they are now
     public static string ForEnter(SwitcherOps.OpenedOn? openedOn)
     {

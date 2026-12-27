@@ -81,50 +81,17 @@ public static class LiascapePlayerScreens
         Dictionary<string, string>? detected = null;
         foreach (var o in outs.EnumerateArray())
         {
-            var name = Str(o, "name");
-            if (name.Length == 0) continue;
-            var (make, model) = (Str(o, "make"), Str(o, "model"));
-            var serial = ScreenIdentity.SerialFrom(Str(o, "description"), make, model, name);
-            if (serial.Length == 0 && make.Length + model.Length > 0) (detected ??= DetectedSerials()).TryGetValue(name, out serial!);
-            outputs.Add((new SeenOutput(name, make, model, serial ?? "", Int(o, "x"), Int(o, "y"), Int(o, "width"), Int(o, "height"),
-                    Int(o, "logical_width"), Int(o, "logical_height")),
+            if (SeenOf(o) is not { } seen) continue;
+            if (seen.Serial.Length == 0 && seen.Make.Length + seen.Model.Length > 0
+                && (detected ??= DetectedSerials()).TryGetValue(seen.Connector, out var serial)) seen = seen with { Serial = serial };
+            outputs.Add((seen,
                 Str(o, "group") is { Length: > 0 } g ? g : "all",
                 !o.TryGetProperty("enabled", out var en) || en.ValueKind != JsonValueKind.False));
         }
 
         var connectorOf = new Dictionary<string, string>(StringComparer.Ordinal);
         ScreensFile f;
-        try
-        {
-            f = ScreensService.Update(file =>
-            {
-                connectorOf.Clear();
-                var taken = new HashSet<string>(StringComparer.Ordinal);
-                // a reported serial first: an output without one must not take, by connector, the setup another output's
-                // serial names
-                foreach (var (seen, _, _) in outputs.OrderBy(x => x.Seen.Serial.Length == 0))
-                {
-                    var s = ScreenIdentity.Match(file.Screens, seen, taken);
-                    if (s == null)
-                    {
-                        s = new ScreenSetup
-                        {
-                            Id = "s" + file.NextId++,
-                            Name = ScreenIdentity.DefaultName(seen, file.Screens.Select(x => x.Name)),
-                            X = seen.X, Y = seen.Y,
-                        };
-                        file.Screens.Add(s);
-                    }
-                    else if (!s.Arranged) { s.X = seen.X; s.Y = seen.Y; }
-                    s.Make = seen.Make; s.Model = seen.Model; s.Connector = seen.Connector;
-                    if (seen.Serial.Length > 0) s.Serial = seen.Serial;
-                    s.Width = seen.Width; s.Height = seen.Height;
-                    s.LogicalWidth = seen.LogicalWidth; s.LogicalHeight = seen.LogicalHeight;
-                    taken.Add(s.Id);
-                    connectorOf[s.Id] = seen.Connector;
-                }
-            });
-        }
+        try { f = ScreensService.Update(file => connectorOf = Recognise(file, outputs.Select(o => o.Seen))); }
         catch (Exception e) { LiascapePlayerClient.Log($"screens: {ScreensService.FilePath} unreadable ({e.Message}) — groups left as they are"); return; }
 
         var used = ScreenRules.InUse(ScreenIdentity.InOrder(f.Screens), connectorOf.Keys.ToList());
@@ -171,6 +138,47 @@ public static class LiascapePlayerScreens
             LiascapePlayerMedia.ApplyEffective();
         }
         Announce();
+    }
+
+    // One output of the player's `state`, its serial from its description; null for one without a name.
+    internal static SeenOutput? SeenOf(JsonElement o)
+    {
+        var name = Str(o, "name");
+        if (name.Length == 0) return null;
+        var (make, model) = (Str(o, "make"), Str(o, "model"));
+        return new SeenOutput(name, make, model, ScreenIdentity.SerialFrom(Str(o, "description"), make, model, name),
+            Int(o, "x"), Int(o, "y"), Int(o, "width"), Int(o, "height"), Int(o, "logical_width"), Int(o, "logical_height"));
+    }
+
+    // Each output matched to its setup in `file` (a new one added, following All), which gets what the output says of itself.
+    // → the connected screens: id → connector
+    internal static Dictionary<string, string> Recognise(ScreensFile file, IEnumerable<SeenOutput> outputs)
+    {
+        var connectorOf = new Dictionary<string, string>(StringComparer.Ordinal);
+        var taken = new HashSet<string>(StringComparer.Ordinal);
+        // a reported serial first: an output without one must not take, by connector, the setup another output's serial names
+        foreach (var seen in outputs.OrderBy(o => o.Serial.Length == 0))
+        {
+            var s = ScreenIdentity.Match(file.Screens, seen, taken);
+            if (s == null)
+            {
+                s = new ScreenSetup
+                {
+                    Id = "s" + file.NextId++,
+                    Name = ScreenIdentity.DefaultName(seen, file.Screens.Select(x => x.Name)),
+                    X = seen.X, Y = seen.Y,
+                };
+                file.Screens.Add(s);
+            }
+            else if (!s.Arranged) { s.X = seen.X; s.Y = seen.Y; }
+            s.Make = seen.Make; s.Model = seen.Model; s.Connector = seen.Connector;
+            if (seen.Serial.Length > 0) s.Serial = seen.Serial;
+            s.Width = seen.Width; s.Height = seen.Height;
+            s.LogicalWidth = seen.LogicalWidth; s.LogicalHeight = seen.LogicalHeight;
+            taken.Add(s.Id);
+            connectorOf[s.Id] = seen.Connector;
+        }
+        return connectorOf;
     }
 
     // → whether the player took it; logged either way: a sync after a reconnect that sets nothing is how a test sees the

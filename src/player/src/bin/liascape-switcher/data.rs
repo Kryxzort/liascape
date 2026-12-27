@@ -1,10 +1,11 @@
 //! What the switcher shows and does, through Liascape's own CLI (`liascape-backend`, the launcher's
-//! `$LIASCAPE_BACKEND`): `switcher-list` at every open (the list, the library to search, the look:
-//! `src/backend/Web/SwitcherOps.cs`), `switcher-pick <path>` on Enter (handed to a running backend, else run
+//! `$LIASCAPE_BACKEND`): `switcher-list` at every open (the list for the screen it opened on, the library to
+//! search, the look: `src/backend/Web/SwitcherOps.cs`), `switcher-pick <path>` on Enter (handed to a running backend, else run
 //! there). Both work with the app closed; nothing here reads a state file itself.
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::process::{Command, Stdio};
+use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -148,13 +149,25 @@ fn cli() -> Result<String, String> {
 
 /// Run the CLI with `args`, at most `limit`: (exit success, stdout, stderr).
 fn run(args: &[&str], limit: Duration) -> Result<(bool, String, String), String> {
+    run_told(args, limit, None)
+}
+
+/// `run`, its stdin the line `told` brings (JSON), whenever it does.
+fn run_told(args: &[&str], limit: Duration, told: Option<Opened>) -> Result<(bool, String, String), String> {
     let mut child = Command::new(cli()?)
         .args(args)
-        .stdin(Stdio::null())
+        .stdin(if told.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("can't run liascape-backend: {e}"))?;
+    if let (Some(told), Some(mut stdin)) = (told, child.stdin.take()) {
+        std::thread::spawn(move || {
+            let line = told.recv().ok().and_then(|s| serde_json::to_string(&s).ok());
+            // a CLI that didn't need it is gone by now: nothing to tell
+            let _ = writeln!(stdin, "{}", line.unwrap_or_default());
+        });
+    }
     let mut out = child.stdout.take().expect("piped");
     let mut err = child.stderr.take().expect("piped");
     let reader = std::thread::spawn(move || {
@@ -190,8 +203,15 @@ fn run(args: &[&str], limit: Duration) -> Result<(bool, String, String), String>
     ))
 }
 
-pub fn fetch() -> Result<Listing, String> {
-    let (ok, out, err) = run(&["switcher-list"], Duration::from_secs(10))?;
+/// What `surface_enter` (`wl.rs`) sends once: the screen the switcher opened on, `None` when the compositor didn't name it.
+pub type Opened = Receiver<Option<Screen>>;
+
+/// The list. `opened`: the screen it opened on, which decides whose list it is when the keybinds act on the focused
+/// screen, as for Enter. The CLI is started before the window is on a screen and reads it from stdin only when it
+/// decides: starting it afterwards would open the switcher later by the CLI's whole start. `None`: any list does (the look).
+pub fn fetch(opened: Option<Opened>) -> Result<Listing, String> {
+    let args: &[&str] = if opened.is_some() { &["switcher-list", "--opened-on", "-"] } else { &["switcher-list"] };
+    let (ok, out, err) = run_told(args, Duration::from_secs(10), opened)?;
     if !ok {
         return Err(format!("liascape-backend switcher-list failed: {}", err.trim()));
     }

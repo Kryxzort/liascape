@@ -13,7 +13,7 @@ layer-shell client". Guard for everything below: `scripts/test-switcher.sh`.
 
 ## What it shows and does
 - Ask the CLI for everything, never a state file or the API directly (the player's own socket only for its
-  `capture`, `wallpaper.rs`): `$LIASCAPE_BACKEND switcher-list` at every open
+  `capture`, `wallpaper.rs`): `$LIASCAPE_BACKEND switcher-list --opened-on -` at every open
   (the list, the search corpus `library`, the playlists, the look) and `switcher-pick <path> [<playlist>]` on Enter
   (`data.rs`). Both work with the app closed; the pick goes through a running backend when there is one
   (`ActionForward.TryPost`).
@@ -23,10 +23,22 @@ layer-shell client". Guard for everything below: `scripts/test-switcher.sh`.
   A playlist bar with a rotation running follows the player's own order, sequential or shuffled: the right side is the
   program's `upcoming` (`Order::upcoming`: what successive nexts play, to the cycle's end), never an order guessed
   beside it. With no rotation, the bar's order (sequential) or the ones played lately left of the rest (shuffled); with
-  no bar, the library, its rest by newest added to the right. Read the
+  no bar, the library, its rest by newest added to the right; what plays is in that list even when it is hidden in the
+  Library (the search still leaves it out). Read the
   clip store once per listing (`ClipStore.WidestFiles`), never once per video: the list names the whole library.
-  Read the player once for it (`CurrentPlayOrder`: what plays is that snapshot's path), never a second read for what
-  plays: a rotation step between two reads marks another item playing than the one the list opens on.
+  Read the player once for it (`src/backend/Player/PlayerState.cs`: the screens, what plays and the rotation's order of one `state`),
+  never a second read for what plays: a rotation step between two reads marks another item playing than the one the list
+  opens on.
+- List what Enter goes on with: the target by `ScreenTarget.ForEnter`, then whose bar, rotation and picture that target
+  shows by `ScreenTarget.ShownBy` (its own, or All's while it follows All), the same two `Pick` uses; never All's
+  unconditionally, never a rule of the list's own. The list reads only: no screen sync, no player started (with none
+  running every known screen counts as connected).
+- Start `switcher-list --opened-on -` at the switcher's own start and name the output on its stdin at `surface_enter`
+  (`data.rs` `fetch`): the CLI reads the library meanwhile and waits for that line only when it decides (keybinds on the
+  focused screen, a screen with its own wallpaper; 3 s, then All's). Never start the CLI after the window is up (its whole
+  start on top of the opening time), never ask the compositor's focus instead: Enter names the output of
+  `surface_enter`, and only Hyprland and Sway say theirs. Guard: `scripts/test-switcher.sh` § "list: the screen Enter
+  acts on", § drive "…its list then opens on what plays there".
 - List what Ctrl+Tab steps through in `SwitcherOps.List`'s `playlists`: that list first, then each saved playlist A to
   Z in its own order (the bar's own saved one not again). Enter on a saved playlist's card names it
   (`switcher-pick <path> <name>`): it goes into the bar and plays from the card (`AppOps.PlayNamedPlaylist`'s `from`). A card that can't

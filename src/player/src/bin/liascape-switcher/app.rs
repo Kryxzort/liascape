@@ -209,6 +209,8 @@ pub struct App {
     pub enter_at: Option<f64>,
     /// The output the switcher opened on (none: the compositor didn't name it).
     pub opened_on: Option<data::Screen>,
+    /// Told `opened_on` once, for the list (`data::fetch`).
+    pub opened_tx: std::sync::mpsc::Sender<Option<data::Screen>>,
     pub wall: Wall,
     /// The background's mode before a live change, and when it changed: the old one fades out under the new.
     bg_from: Option<(String, f64)>,
@@ -247,6 +249,7 @@ impl App {
         r: Renderer,
         tiles: Tiles,
         tx: Sender<Msg>,
+        opened_tx: std::sync::mpsc::Sender<Option<data::Screen>>,
         t0: Instant,
     ) -> App {
         let capture = if (screencopy.is_some() && shm.is_some()) || crate::kwin_capture::possible() {
@@ -315,6 +318,7 @@ impl App {
             capture,
             enter_at: None,
             opened_on: None,
+            opened_tx,
             wall: Wall::Unasked,
             bg_from: None,
             bg_traced: String::new(),
