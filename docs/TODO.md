@@ -539,6 +539,10 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
 - [ ] A file that brings the backend down when a watched folder's own pass imports it (not an import the user asked for) is
       tried again at every start: only the dialog's imports count the deaths (`src/backend/Web/PendingImports.cs`). Give a
       pass (`FolderImportOps.WatchPassAsync`), its scan included, the same limit, then tell the file as failed.
+- [ ] A Browse download is written under its final name, so the library may show a card for a half file while it downloads, and
+      a crash may leave that half file as a wallpaper (found by reading, not seen). Reproduce it first; if it's real, download
+      under a name the library ignores and rename at the end (as `ImportService.PlaceAsync` does), and clear what an
+      interrupted download left. If it can't happen, delete this item.
 - [ ] The compositor's CPU per scene worker mid-transition: `scenes.sh workers` on the real outputs of a quiet machine
       against the 0.6 % per-worker bound (it passed 2/2 only on a loaded machine, where CPU % is noise). If it fails, the
       next lever is one release fence reused for every slot not sampled since it was made.
