@@ -70,6 +70,8 @@
 #         After a restart a saved playlist loads without one deleted before it, with one whose drive is away. LibraryStore.Removed
 #  clear library: POST /library/clear takes its wallpapers off All's bar and a screen's own, tells every page, and no later
 #         save puts them back; one from outside the library, Steam's files and an older delete's Undo stay. AppOps.ClearLibrary
+#         After a restart a saved playlist loads without what was cleared, with what is on a drive that is away; an item that
+#         couldn't be deleted keeps its index entry. LibraryStore.ClearIndex
 # Runs in its own network namespace (`unshare -rnm` + `scripts/test-netns.sh`), a temp HOME + XDG dirs and a private backend whose player is an
 # `exit 1` stub (nothing plays).
 # Never touches ~/.config/liascape or the real library; everything it started is stopped on exit.
@@ -925,6 +927,28 @@ check "the Undo of the delete before it: that one is back, in the library and on
 sleep 0.3; N=$(told); save "$(body outside)" > /dev/null; sleep 0.3; N=$(told)
 check "a clear that takes nothing off All's bar names only the screen's" "$(postc /library/clear '{}') $(since $N)" '200 [null,"s1"] '
 
+echo "== clear library, after a restart: a saved playlist names what was cleared"
+stopbe; startbe
+check "the library is still empty, the source that was away still has no folder" "$(api "$U/library" | jq length) $([ -e "$LIB/moewalls" ] && echo made)" "0 "
+check "it loads without the cleared ones; one whose source is away stays" "$(loaded)" "gone "
+check "…played by name: in the bar without them" "$(postc /playlist/play-named '{"name":"old"}') $(inbar)" "200 gone "
+# one item can't be deleted (a read-only mount), and a source's folder is there but empty: the mount point of a drive that is away
+stopbe
+for k in una unc; do mkdir -p "$IMP/$k"; cp "$OUT/o.mp4" "$IMP/$k/$k.mp4"; done
+printf '{"una":{"title":"una","volume":41},"unc":{"title":"unc","volume":42}}' > "$IMP/index.json"; printf '{"x": {' > "$IMP/index.json.bad-20260101T000000Z"
+mkdir -p "$LIB/moewalls" "$LIB/workshop/bare"; printf '{"x": {' > "$LIB/workshop/index.json"; printf '{"x": {' > "$LIB/workshop/index.json.bad-20260101T000000Z"
+stick "$IMP/una"; mount -o remount,ro,bind "$IMP/una" || bad "can't make una read-only: proved nothing"
+startbe
+check "both are in the library" "$(for k in una unc; do item $k | jq -c '[.title, .volumeOverride]'; done | tr '\n' ' ')" '["una",41] ["unc",42] '
+check "a clear that can't delete one: it stays, with its index entry, the other's is gone" \
+  "$(postc /library/clear '{}') $(api "$U/library" | jq -c '[.[] | [.title, .volumeOverride]]') $(jq -c 'map_values(.volume)' "$IMP/index.json")" '200 [["una",41]] {"una":41}'
+check "…an index set aside stays with it; a source emptied starts a fresh one, its set-aside file gone" \
+  "$(ls "$IMP" | grep -c 'index.json.bad-') $(jq -c . "$LIB/workshop/index.json") $(ls "$LIB/workshop" | grep -c 'index.json.bad-')" "1 {} 0"
+check "…a source's folder that held nothing gets no index" "$(ls -A "$LIB/moewalls")" ""
+stopbe; startbe
+check "…after a restart the playlist loads with the one that stayed, and the one that is away" "$(loaded)" "una gone "
+umount "$IMP/una"; rmdir "$LIB/moewalls"
+
 kill "$FP" 2>/dev/null
 stopbe
 
@@ -1033,7 +1057,6 @@ kill "$FP" 2>/dev/null
 echo "== workshop copy: one the backend died in is cleared at the next start"
 # a FIFO in a sub-folder (copied after the folder's own files) holds the copy half-way
 WC=$WE/950000001; mkdir -p "$WC/sub"; vid "$WC/v.mp4"; printf '{"type":"video","file":"v.mp4","title":"Half Copy"}' > "$WC/project.json"; mkfifo "$WC/sub/hold.bin"
-mkdir -p "$LIB/local"; [ -s "$LIB/local/index.json" ] || echo '{}' > "$LIB/local/index.json"   # a cleared library has none
 KC=$WE/950000002; cp -r "$WC" "$KC"; sed -i 's/Half Copy/Half Keep/' "$KC/project.json"; ln -s "$KC" "$LIB/local/950000002"
 jq -c '. + {"950000002": {"title": "Half Keep", "workshopId": "950000002"}}' "$LIB/local/index.json" > "$T/lidx" && mv "$T/lidx" "$LIB/local/index.json"
 wsums() { (cd "$WE" && find 950000001 950000002 -printf '%y %p %s %T@\n' | sort; sha1sum 95000000[12]/v.mp4 95000000[12]/project.json) | sha1sum; }

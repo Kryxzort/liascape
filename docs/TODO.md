@@ -484,9 +484,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       restart. Bringing it back under a free name ("wall (1)") needs every place that names a wallpaper by its path to
       tell the two apart first (saved playlists, hidden, recent, the sessions and bars of each screen, the player's
       resume points: `docs/decisions.md` § Library).
-- [ ] After "Clear library" and a restart, a saved playlist loads with empty tiles for the cleared wallpapers: the clear
-      deletes the library's indexes too, so it looks like a library whose drive is away (`LibraryStore.Removed`), whose
-      wallpapers must stay on the list.
 - [ ] The rest of the web API under the UI's compile-time check (`scripts/test-backend-api-shapes.sh`: `[ApiShape]` C#
       types → `app/ui/src/api/backend.gen.ts` → `backend.check.ts` / `satisfies` in `client.ts`). Covered: the library,
       playlists, `/current`, settings' own answers (themes, health, autostart, monitors), Browse's results and every

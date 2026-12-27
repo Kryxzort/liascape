@@ -1296,14 +1296,32 @@ public static class LibraryService
         ForgetCrashedKept(item.VideoPath);
     }
 
-    public static void DeleteAll()
+    // Every item of every source, for good → the sources it cleared. The items go before their entries, so a clear cut short
+    // loses no entry of an item still there. A source whose folder isn't there, or holds nothing (the mount point of a drive
+    // that is away), isn't cleared and gets no index: its items are away, not deleted (LibraryStore.Removed).
+    // Guard: scripts/test-item-actions.sh § clear library, after a restart
+    public static HashSet<string> DeleteAll()
     {
-        if (!Directory.Exists(LibraryStore.Root)) return;
+        var cleared = new HashSet<string>();
         foreach (var source in LibraryStore.Sources)
         {
             var d = LibraryStore.SourceDir(source);
-            try { if (Directory.Exists(d)) Directory.Delete(d, recursive: true); } catch { }
+            try
+            {
+                if (!Directory.Exists(d)) continue;
+                var entries = Directory.GetFileSystemEntries(d);
+                if (!entries.Any(e => Path.GetFileName(e) != "index.json.lock")) continue;
+                if (IsSymlink(d)) File.Delete(d); // the user's own folder, linked: unlinked, its files left alone
+                else
+                    foreach (var e in entries.Where(e => !LibraryStore.IsIndexFile(e)))
+                        if (Directory.Exists(e)) TryDeleteDir(e);
+                        else try { File.Delete(e); } catch { } // a link whose target is gone too
+                LibraryStore.ClearIndex(source);
+                cleared.Add(source);
+            }
+            catch (Exception e) { Console.WriteLine($"library: clear: {source}: {e.Message}"); }
         }
+        return cleared;
     }
 
     // ---------- helpers (preserved) ----------

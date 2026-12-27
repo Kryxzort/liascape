@@ -458,6 +458,38 @@ public static class LibraryStore
 
     public static string ItemDir((string Source, string Key) item) => Path.Combine(SourceDir(item.Source), item.Key);
 
+    // "Clear library" emptied the source's folder (LibraryService.DeleteAll): its index stays, empty, so what was there reads as
+    // deleted after a restart too, not as away (Removed). An item that couldn't be deleted keeps its entry. With none left, the
+    // index is started afresh whatever it held, and the files set aside from it go too.
+    // Guard: scripts/test-item-actions.sh § clear library, after a restart
+    public static void ClearIndex(string source)
+    {
+        lock (_lock)
+        {
+            using var _ = FileLock.Hold(IndexPath(source));
+            bool left = true;
+            try
+            {
+                var rest = Directory.GetFileSystemEntries(SourceDir(source));
+                left = rest.Any(e => !IsIndexFile(e) && (Directory.Exists(e) || LibraryService.IsSymlink(e)));
+                if (!left)
+                    foreach (var f in rest.Where(e => IsIndexFile(e) && Path.GetFileName(e) is not ("index.json" or "index.json.lock"))) File.Delete(f);
+            }
+            catch (Exception e) { Console.WriteLine($"library: clear: {source}: {e.Message}"); }
+            if (!left) { SaveIndex(source, new LibIndex()); return; }
+            if (LoadForWrite(source) is not { } idx) return;
+            var keys = idx.Keys.ToList();
+            if (idx is LibIndex li) keys.AddRange(li.Unread.Keys);
+            var gone = keys.Where(k => ItemDir((source, k)) is var d && !Directory.Exists(d) && !File.Exists(d) && !LibraryService.IsSymlink(d)).ToList();
+            foreach (var key in gone) DropEntry(idx, key);
+            if (gone.Count > 0) SaveIndex(source, idx);
+        }
+    }
+
+    // the index's own files in a source's folder: it, its lock, one set aside (.bad-…), a write's temp file (AtomicFile)
+    public static bool IsIndexFile(string path) =>
+        Path.GetFileName(path).TrimStart('.').StartsWith("index.json", StringComparison.Ordinal) && !Directory.Exists(path);
+
     // Which of these were deleted from the library: no folder, no link and no index entry left, in a source whose index can be
     // read. What is only away isn't one: an item on another drive keeps its link here, a library on one leaves no index to
     // read. Guard: scripts/test-item-actions.sh § the bar, after a restart

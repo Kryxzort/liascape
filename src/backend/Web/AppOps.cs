@@ -920,11 +920,9 @@ public static class AppOps
     // Guards: scripts/test-item-actions.sh § clear library, adapter IT § "Clear library"
     public static void ClearLibrary()
     {
-        // a source whose folder isn't there (a drive that is away) loses nothing
-        var cleared = LibraryStore.Sources.Where(s => Directory.Exists(LibraryStore.SourceDir(s))).ToHashSet();
         var targets = AllBars().ToList();
         var known = LibraryService.LoadAll().Select(i => i.VideoPath).ToList();
-        LibraryService.DeleteAll();
+        var cleared = LibraryService.DeleteAll(); // a source that is away (a drive) loses nothing
         ClipStore.ForgetUnder(LibraryStore.Root);
         // …and what the bars and rotations name that the library didn't list (a link whose target is away). What couldn't be
         // deleted is in the library still, and stays.
