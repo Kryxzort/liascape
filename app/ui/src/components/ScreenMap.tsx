@@ -21,7 +21,7 @@ export function ScreenMap({ screens }: { screens: ScreenView[] }) {
   const held = useRef<Drag | null>(null);
   const move = (d: Drag | null) => { held.current = d; setDrag(d); };
 
-  const rect = (s: ScreenView): Rect => ({ id: s.id, x: s.x, y: s.y, w: s.width || 1920, h: s.height || 1080 });
+  const rect = (s: ScreenView): Rect => ({ id: s.id, x: s.x, y: s.y, w: s.logicalWidth || 1920, h: s.logicalHeight || 1080 });
   const on = spread(screens.filter((s) => s.connected).map(rect)), off = screens.filter((s) => !s.connected).map(rect);
   const tiles = [...off, ...on];
   const left = Math.min(...tiles.map((t) => t.x)), top = Math.min(...tiles.map((t) => t.y));

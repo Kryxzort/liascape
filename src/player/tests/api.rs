@@ -2536,7 +2536,7 @@ fn outs_alias_resolves_enabled_outputs_by_group() {
 }
 
 /// Each output carries who made it (make, model, the compositor's description) and where
-/// the compositor put it, read-only; its group and whether it is in use are settable.
+/// the compositor put it at which size, read-only; its group and whether it is in use are settable.
 #[test]
 fn state_outputs_carry_identity_and_position() {
     let Some(srv) = Serve::start() else { return };
@@ -2544,7 +2544,7 @@ fn state_outputs_carry_identity_and_position() {
     c.ok(
         "headless.add_output",
         json!({"name": "VIRTUAL-3", "width": 320, "height": 180, "make": "Acme", "model": "X1",
-               "description": "Acme X1 SN42 (VIRTUAL-3)", "x": 2000, "y": 0}),
+               "description": "Acme X1 SN42 (VIRTUAL-3)", "x": 2000, "y": 0, "scale": 1.5}),
     );
     let st = c.ok("state", json!({}));
     let o = st["outputs"]
@@ -2560,6 +2560,14 @@ fn state_outputs_carry_identity_and_position() {
     assert_eq!(
         (o["x"].clone(), o["y"].clone()),
         (json!(2000), json!(0)),
+        "{o}"
+    );
+    // a scaled monitor: its pixels, and its size on the desktop (what its place counts in)
+    let size = |a: &str, b: &str| (o[a].clone(), o[b].clone());
+    assert_eq!(size("width", "height"), (json!(320), json!(180)), "{o}");
+    assert_eq!(
+        size("logical_width", "logical_height"),
+        (json!(213), json!(120)),
         "{o}"
     );
     assert_eq!(o["group"], "all", "{o}");

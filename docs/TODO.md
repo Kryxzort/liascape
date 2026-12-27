@@ -319,9 +319,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        - The quick switcher's list shows and opens on what plays on the screen it opened on (today: what All plays).
        - Once outputs differ, a looping A shared on `align:end` must re-anchor its cached boundary (`target_end`) after a
          speed change at the next wrap.
-       - On a scaled monitor `/screens` gives the position in logical px and the size in physical px (`wl.rs`
-         `info_of`), so the arrangement draws its tile too large for its place and shifts its neighbours: send both in
-         logical px.
 - [ ] **Web wallpapers**: WE `web` items via CEF / LWE's `webhelper`, an optional build module, gated on the NVIDIA
       LINEAR-dmabuf external-only risk (`docs/player/architecture.md` § Not built). Once it plays, take Web out of
       `WorkshopTags.Unplayable` and the Browse type filter. The same web player serves Lively's web wallpapers (next).

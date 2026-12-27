@@ -229,6 +229,9 @@ pub struct OutputState {
     /// Its place in the compositor's layout.
     pub x: i32,
     pub y: i32,
+    /// Its size there, in the same logical px (`width`×`height`, its pixels, over the scale).
+    pub logical_width: u32,
+    pub logical_height: u32,
     /// `out:<c>.group`: "all" or the group it plays its own wallpaper in.
     pub group: Option<String>,
     /// `out:<c>.enabled` ("Don't use this screen" = false).
@@ -560,6 +563,8 @@ pub struct AddOutputArgs {
     /// Its desktop position; default right of the others.
     pub x: Option<f64>,
     pub y: Option<f64>,
+    /// The compositor's scale: its desktop size is `width`×`height` over it; default 1.
+    pub scale: Option<f64>,
     /// The make a monitor reports (`wl_output`); default empty.
     pub make: Option<String>,
     /// The model it reports; default empty.

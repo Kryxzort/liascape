@@ -341,6 +341,8 @@ fn state(rt: &mut Runtime, _: u64, _: &Value) -> Result<Value, ApiError> {
             description: o.description,
             x: o.x,
             y: o.y,
+            logical_width: o.logical_width,
+            logical_height: o.logical_height,
         })
         .collect();
     reply(StateResult {
@@ -1057,6 +1059,12 @@ fn add_output(rt: &mut Runtime, _: u64, args: &Value) -> Result<Value, ApiError>
     info.make = opt_str(args, "make")?.unwrap_or("").to_string();
     info.model = opt_str(args, "model")?.unwrap_or("").to_string();
     info.description = opt_str(args, "description")?.unwrap_or("").to_string();
+    let scale = opt_f64(args, "scale")?.unwrap_or(1.0);
+    if !(0.25..=16.0).contains(&scale) {
+        return Err(bad_request(format!("scale {scale} is not in 0.25–16")));
+    }
+    info.logical_width = (info.width as f64 / scale).round() as u32;
+    info.logical_height = (info.height as f64 / scale).round() as u32;
     let name = info.name.clone();
     let pos = (opt_f64(args, "x")?, opt_f64(args, "y")?);
     let gfx = &rt.gfx;

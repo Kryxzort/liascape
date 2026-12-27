@@ -102,12 +102,12 @@ export function ScreenCarousel() {
 function FaceView({ id, dir, out, name, shown }: { id: string; dir: number; out?: boolean; name: string; shown: ScreenView[] }) {
   const tiles = id === "all" ? shown : shown.filter((x) => x.id === id);
   // side by side in the arrangement's proportions: a smaller screen is a smaller tile, never so small its picture is lost
-  const tall = Math.max(1, ...tiles.map((x) => x.height));
+  const tall = Math.max(1, ...tiles.map((x) => x.logicalHeight));
   return (
     <span className={`screen-car-face${out ? " out" : ""}`} data-face={id} style={{ "--dir": dir } as React.CSSProperties} aria-hidden={out || undefined}>
       <span className="screen-car-pv">{tiles.map((x) => (
-        <span key={x.id} className="screen-car-tile" data-tile={x.id} style={{ aspectRatio: String(x.width > 0 && x.height > 0 ? x.width / x.height : 16 / 9),
-          height: `${Math.round((x.height > 0 ? Math.max(0.55, x.height / tall) : 1) * 100)}%` }}><ScreenPicture s={x} /></span>
+        <span key={x.id} className="screen-car-tile" data-tile={x.id} style={{ aspectRatio: String(x.logicalWidth > 0 && x.logicalHeight > 0 ? x.logicalWidth / x.logicalHeight : 16 / 9),
+          height: `${Math.round((x.logicalHeight > 0 ? Math.max(0.55, x.logicalHeight / tall) : 1) * 100)}%` }}><ScreenPicture s={x} /></span>
       ))}</span>
       <span className="screen-car-name">{name}</span>
     </span>

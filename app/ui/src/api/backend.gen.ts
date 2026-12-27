@@ -349,6 +349,8 @@ export interface ScreenSetup {
   connector?: string;
   width?: number;
   height?: number;
+  logicalWidth?: number;
+  logicalHeight?: number;
   use?: boolean;
   follow?: boolean;
   x?: number;
@@ -376,6 +378,8 @@ export interface ScreenView {
   y?: number;
   width?: number;
   height?: number;
+  logicalWidth?: number;
+  logicalHeight?: number;
   fit?: string | null;
   fpsCap?: number | null;
   volume?: number | null;

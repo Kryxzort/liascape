@@ -72,6 +72,8 @@
 //   screens:map:drag       a tile dropped on the other's far side lies flush there, one save, no tile resized, the carousel in that
 //                          order; Escape in a drag gives it up
 //   screens:map:keys       the arrow keys walk the focused tile round the other, always touching it
+//   screens:map:scaled     a screen at scale 1.5 is drawn as large as it is on the desktop, beside an unscaled one and one turned
+//                          upright, each flush against the next; the carousel's All too. screens-map-scaled.png
 //   screens:car:look       a step slides the old face out and the new one in the step's way, both cross-fading, for next and
 //                          previous; motion off they only fade; no-glow: no glow on the selected dot; bg-live: the name shadowed;
 //                          the step moves nothing else in the bar. screens-car-*.png (the bar, mid-slide and after)
@@ -1090,6 +1092,39 @@ app.whenReady().then(async () => {
         if (!(await js(`return document.activeElement.dataset.mapTile === ${J(s2)}`))) v.push("the tile lost the focus");
         const g = await js(`return document.activeElement.getAttribute("aria-label")`); if (!/VIRTUAL-2.*arrow keys/.test(g)) v.push(`the tile is named ${J(g)}`);
       } finally { await http("POST", `/screens/${s1}`, { x: 0, y: 0 }); await http("POST", `/screens/${s2}`, { x: 640, y: 0 }); }
+      return v;
+    });
+
+    await cell("screens:map:scaled", async () => {
+      const v = []; const { s1, s2 } = await two(); const ids = [];
+      try {
+        // on the desktop: 640×360 (960×540 at 1.5) and 360×640 (540×960 at 1.5, turned), right of the two unscaled ones
+        for (const [name, width, height, x, w, h] of [["VIRTUAL-3", 960, 540, 960, 640, 360], ["VIRTUAL-4", 540, 960, 1600, 360, 640]]) {
+          await ctl.call("headless.add_output", { name, width, height, hz: 60, scale: 1.5 });
+          const id = await waitFor(async () => { const s = (await screens()).screens.find((y) => y.connector === name); return s?.connected ? s.id : null; }, 5000);
+          if (!id) return [`${name} never became a screen`];
+          ids.push(id); await http("POST", `/screens/${id}`, { x, y: 0 });
+          const s = await setup(id); if (J([s.width, s.height, s.logicalWidth, s.logicalHeight]) !== J([width, height, w, h])) v.push(`${name} on /screens: ${J([s.width, s.height, s.logicalWidth, s.logicalHeight])} (want ${J([width, height, w, h])})`);
+        }
+        await waitFor(async () => (await car())?.n === 5, 3000);
+        await placed(s1, s2); await shot("map-scaled", 640);
+        const t = await tiles(), row = [s1, s2, ...ids], near = (a, b) => Math.abs(a - b) <= 1;
+        for (let i = 1; i < row.length; i++) if (!near(t[row[i - 1]].r, t[row[i]].l)) v.push(`tile ${i} starts at ${t[row[i]].l}, the one before it ends at ${t[row[i - 1]].r}`);
+        if (!near(t[ids[0]].w, t[s1].w) || !near(t[ids[0]].h, t[s1].h)) v.push(`the scaled screen's tile is ${t[ids[0]].w}×${t[ids[0]].h}, the unscaled one's of its size ${t[s1].w}×${t[s1].h}`);
+        if (!near(t[ids[1]].w, t[s1].h) || !near(t[ids[1]].h, t[s1].w)) v.push(`the turned screen's tile is ${t[ids[1]].w}×${t[ids[1]].h} (want ${t[s1].h}×${t[s1].w})`);
+        if ((await saves()).length) v.push(`opening it saved ${J(await saves())}`);
+        const c = await js(`return Object.fromEntries([...document.querySelectorAll(".screen-car-face:not(.out) .screen-car-tile")].map((e) => { const b = e.getBoundingClientRect(); return [e.dataset.tile, [b.width, b.height]]; }))`);
+        if (Object.keys(c).length !== 4 || !near(c[ids[0]][0], c[s1][0]) || !near(c[ids[0]][1], c[s1][1]) || c[ids[1]][1] <= c[ids[1]][0]) v.push(`the carousel's All: ${J(c)} (want the scaled one as large as ${s1}, the turned one upright)`);
+        // a screen no longer in use loses its picture
+        const pic = () => js(`return document.querySelectorAll('[data-map-tile="${ids[0]}"] .screen-pic').length`), had = await pic();
+        await http("POST", `/screens/${ids[0]}`, { use: false }); await sleep(1500);
+        const o = await js(`const t = document.querySelector('[data-map-tile="${ids[0]}"]'); return t && [...t.querySelectorAll(".screen-pic")].map((e) => +getComputedStyle(e).opacity)`);
+        if (!had || !o || o.some((x) => x > 0)) v.push(`out of use, its tile's pictures: ${had} before, then opacity ${J(o)} (want one, then none seen)`);
+        await http("POST", `/screens/${ids[0]}`, { use: true });
+      } finally {
+        await closePop(); for (const id of ids) await http("POST", `/screens/${id}`, { x: 0, y: 0 });
+        for (const n of ["VIRTUAL-3", "VIRTUAL-4"]) await unplug(n).catch(() => {});
+      }
       return v;
     });
 

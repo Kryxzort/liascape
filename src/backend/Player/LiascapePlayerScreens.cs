@@ -10,8 +10,8 @@ namespace Liascape.Player;
 
 // One screen as the API shows it (`GET /screens`, WS `screens-changed`).
 [Liascape.Web.ApiShape] public sealed record ScreenView(string Id, string Name, string Connector, bool Connected, bool Use, bool Follows,
-    string Make, string Model, string Serial, int X, int Y, int Width, int Height, string? Fit, int? FpsCap, int? Volume,
-    bool Muted, double? Speed, bool AllowScenes, string? Playing);
+    string Make, string Model, string Serial, int X, int Y, int Width, int Height, int LogicalWidth, int LogicalHeight,
+    string? Fit, int? FpsCap, int? Volume, bool Muted, double? Speed, bool AllowScenes, string? Playing);
 
 // Every screen in the carousel's order (connected or not) and the rules on All.
 [Liascape.Web.ApiShape] public sealed record ScreensView(List<ScreenView> Screens, string Keybinds, string Sound, string Picked, string? AllPlaying,
@@ -86,7 +86,8 @@ public static class LiascapePlayerScreens
             var (make, model) = (Str(o, "make"), Str(o, "model"));
             var serial = ScreenIdentity.SerialFrom(Str(o, "description"), make, model, name);
             if (serial.Length == 0 && make.Length + model.Length > 0) (detected ??= DetectedSerials()).TryGetValue(name, out serial!);
-            outputs.Add((new SeenOutput(name, make, model, serial ?? "", Int(o, "x"), Int(o, "y"), Int(o, "width"), Int(o, "height")),
+            outputs.Add((new SeenOutput(name, make, model, serial ?? "", Int(o, "x"), Int(o, "y"), Int(o, "width"), Int(o, "height"),
+                    Int(o, "logical_width"), Int(o, "logical_height")),
                 Str(o, "group") is { Length: > 0 } g ? g : "all",
                 !o.TryGetProperty("enabled", out var en) || en.ValueKind != JsonValueKind.False));
         }
@@ -118,6 +119,7 @@ public static class LiascapePlayerScreens
                     s.Make = seen.Make; s.Model = seen.Model; s.Connector = seen.Connector;
                     if (seen.Serial.Length > 0) s.Serial = seen.Serial;
                     s.Width = seen.Width; s.Height = seen.Height;
+                    s.LogicalWidth = seen.LogicalWidth; s.LogicalHeight = seen.LogicalHeight;
                     taken.Add(s.Id);
                     connectorOf[s.Id] = seen.Connector;
                 }
@@ -230,7 +232,7 @@ public static class LiascapePlayerScreens
             bool connected = seen.ConnectorOf.TryGetValue(s.Id, out var c);
             string? playing = !connected ? null : seen.GroupOf.TryGetValue(c!, out var g) && shown.TryGetValue(g, out var p) ? p : null;
             return new ScreenView(s.Id, s.Name, connected ? c! : s.Connector, connected, s.Use, s.Follow, s.Make, s.Model, s.Serial,
-                s.X, s.Y, s.Width, s.Height, s.Fit, s.FpsCap, s.Volume, s.Muted, s.Speed, s.AllowScenes, playing);
+                s.X, s.Y, s.Width, s.Height, s.LogicalWidth, s.LogicalHeight, s.Fit, s.FpsCap, s.Volume, s.Muted, s.Speed, s.AllowScenes, playing);
         }).ToList();
         return new ScreensView(list, f.Keybinds, f.Sound, f.Picked, allPlaying,
             ScreenRules.ScenesBlockedOnAll(ScreenIdentity.InOrder(f.Screens), seen.ConnectorOf.Keys.ToList()),

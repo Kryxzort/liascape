@@ -6,7 +6,8 @@ using Liascape.Models;
 namespace Liascape.Player;
 
 // One output as liascape-player reports it (`state.outputs`), with its serial where one is known.
-public sealed record SeenOutput(string Connector, string Make, string Model, string Serial, int X, int Y, int Width, int Height);
+public sealed record SeenOutput(string Connector, string Make, string Model, string Serial, int X, int Y, int Width, int Height,
+    int LogicalWidth, int LogicalHeight);
 
 // Which remembered screen a seen monitor is. Pure (Guard: player-selftest ScreenIdentityAssertions).
 public static class ScreenIdentity

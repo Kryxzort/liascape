@@ -306,7 +306,7 @@ pub fn schema_for_kind(kind: NodeKind) -> Vec<(&'static str, PropDef)> {
             ("height", def(PropType::I64, true, PropValue::I64(0))),
             ("refresh_hz", def(PropType::I64, true, PropValue::I64(0))),
             // The monitor's identity as the compositor reports it ("" when it doesn't) and
-            // its place on the desktop (logical px): observed.
+            // its place and size on the desktop (logical px; `width`/`height` are pixels): observed.
             (
                 "make",
                 def(PropType::Str, true, PropValue::Str(String::new())),
@@ -321,6 +321,11 @@ pub fn schema_for_kind(kind: NodeKind) -> Vec<(&'static str, PropDef)> {
             ),
             ("x", def(PropType::I64, true, PropValue::I64(0))),
             ("y", def(PropType::I64, true, PropValue::I64(0))),
+            ("logical_width", def(PropType::I64, true, PropValue::I64(0))),
+            (
+                "logical_height",
+                def(PropType::I64, true, PropValue::I64(0)),
+            ),
             // The output group it belongs to: `outs:<group>` addresses every output in use
             // of one group (the backend's screens: `all`, or a screen's own id). No `.`,
             // `:`, `*` or spaces (it is part of an alias).

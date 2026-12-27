@@ -1,4 +1,5 @@
-// Where a screen's tile may lie in the arrangement (components/ScreenMap.tsx), in the screens' own pixels: flush against
+// Where a screen's tile may lie in the arrangement (components/ScreenMap.tsx), in the desktop's logical pixels (a scaled screen counts as
+// large as it is there): flush against
 // another tile's side, their tops, middles or bottoms (their left edges, centres or right edges above and below) in line, and
 // over none. Pure: checked without a page by `npm run lint` (lint/screen-snap.mjs); in the app probe-screens screens:map:*.
 export type Rect = { id: string; x: number; y: number; w: number; h: number };
@@ -35,8 +36,8 @@ export function step(t: Rect, others: Rect[], key: string): At | null {
   return nearest(places(t, others).filter((p) => along(p) > 0), (p) => along(p) + 4 * aside(p));
 }
 
-// The tiles as they can be drawn: one over an earlier one (a compositor that tells no positions puts every screen at 0,0; one
-// that scales a screen counts its place in larger pixels than its size) moves off it, right or down, whichever way it lay.
+// The tiles as they can be drawn: one over an earlier one (a compositor that tells no positions puts every screen at 0,0; a
+// screen came back with another size or scale) moves off it, right or down, whichever way it lay.
 export function spread(tiles: Rect[]): Rect[] {
   const out: Rect[] = [];
   for (const t of [...tiles].sort((a, b) => a.x - b.x || a.y - b.y)) {

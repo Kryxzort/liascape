@@ -133,6 +133,15 @@ pub fn oriented_dims(dims: (i32, i32), transform: wl_output::Transform) -> (u32,
     }
 }
 
+/// An output's size on the desktop: what xdg-output reports (the user's orientation, a fractional
+/// scale's too), else its oriented pixels over the integer scale.
+fn logical_dims(reported: Option<(i32, i32)>, px: (u32, u32), scale: i32) -> (u32, u32) {
+    match reported {
+        Some((w, h)) if w > 0 && h > 0 => (w as u32, h as u32),
+        _ => (px.0 / scale.max(1) as u32, px.1 / scale.max(1) as u32),
+    }
+}
+
 /// `out:<c>.layer` → the layer-shell layer.
 pub fn layer_from_str(s: &str) -> Option<Layer> {
     match s {
@@ -502,6 +511,7 @@ impl WlState {
                 ((w * s).max(0) as u32, (h * s).max(0) as u32, 0)
             }
         };
+        let logical = logical_dims(i.logical_size, (width, height), i.scale_factor);
         Some((
             OutputInfo {
                 name: output_name(i.name.as_deref(), i.id),
@@ -514,6 +524,8 @@ impl WlState {
                 description: i.description.clone().unwrap_or_default(),
                 x: i.logical_position.unwrap_or(i.location).0,
                 y: i.logical_position.unwrap_or(i.location).1,
+                logical_width: logical.0,
+                logical_height: logical.1,
             },
             i.scale_factor.max(1),
         ))
@@ -1064,9 +1076,12 @@ impl OutputHandler for WlState {
         let same = info.hz == o.info.hz
             && info.refresh_mhz == o.info.refresh_mhz
             && (info.width, info.height) == (old_w, old_h);
-        // a move on the desktop is no new picture: it only updates `out:<c>.x`/`y`
-        let moved = (info.x, info.y) != (o.info.x, o.info.y);
+        // another place or size on the desktop is no new picture: it only updates `out:<c>.x`/`y` and
+        // `logical_width`/`logical_height`
+        let place = |i: &OutputInfo| (i.x, i.y, i.logical_width, i.logical_height);
+        let moved = place(&info) != place(&o.info);
         (o.info.x, o.info.y) = (info.x, info.y);
+        (o.info.logical_width, o.info.logical_height) = (info.logical_width, info.logical_height);
         if !same {
             o.info.hz = info.hz;
             o.info.refresh_mhz = info.refresh_mhz;
@@ -1429,6 +1444,16 @@ mod tests {
         assert_eq!(oriented_dims((1920, 1080), T::_90), (1080, 1920));
         assert_eq!(oriented_dims((1920, 1080), T::Flipped270), (1080, 1920));
         assert_eq!(oriented_dims((1920, 1080), T::_180), (1920, 1080));
+    }
+
+    /// The desktop size beside the desktop place: as reported (a fractional scale, a turned
+    /// monitor), else the pixels over the integer scale.
+    #[test]
+    fn logical_dims_follow_the_compositor() {
+        assert_eq!(logical_dims(Some((1707, 960)), (2560, 1440), 2), (1707, 960));
+        assert_eq!(logical_dims(Some((960, 1707)), (1440, 2560), 2), (960, 1707));
+        assert_eq!(logical_dims(None, (3840, 2160), 2), (1920, 1080));
+        assert_eq!(logical_dims(Some((0, 0)), (1920, 1080), 1), (1920, 1080));
     }
 
     #[test]

@@ -29,7 +29,7 @@ const cases = [
   ["ArrowLeft with three: into the next free place", apart([A, C, walk(at(B, 1600, 0), [A, C], ["ArrowLeft"])]), true],
   ["a layout without overlaps is drawn as it is", spread([A, B]), [A, B]],
   ["every screen at 0,0: side by side", spread([A, at(B, 0, 0), at(C, 0, 0)]), [A, at(B, 640, 0), at(C, 960, 0)]],
-  ["a scaled screen's neighbour stays on its right", spread([{ ...A, w: 3840, h: 2160 }, { ...B, x: 1920, w: 1920, h: 1080 }])[1].x, 3840],
+  ["the neighbour of a screen grown since stays on its right", spread([{ ...A, w: 3840, h: 2160 }, { ...B, x: 1920, w: 1920, h: 1080 }])[1].x, 3840],
   ["…and one under it, under", (({ x, y }) => ({ x, y }))(spread([{ ...A, w: 3840, h: 2160 }, { ...B, x: 0, y: 1080, w: 1920, h: 1080 }])[1]), { x: 0, y: 2160 }],
 ];
 let bad = 0;

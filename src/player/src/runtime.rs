@@ -4164,6 +4164,8 @@ impl Runtime {
         props.insert("description".into(), json!(info.description));
         props.insert("x".into(), json!(info.x));
         props.insert("y".into(), json!(info.y));
+        props.insert("logical_width".into(), json!(info.logical_width));
+        props.insert("logical_height".into(), json!(info.logical_height));
         if let Err(e) = self.graph.create(NodeKind::Output, Some(id.clone()), props) {
             log::event(
                 "output",
@@ -4586,6 +4588,8 @@ impl Runtime {
             ("refresh_hz", info.hz as i64),
             ("x", info.x as i64),
             ("y", info.y as i64),
+            ("logical_width", info.logical_width as i64),
+            ("logical_height", info.logical_height as i64),
         ] {
             let _ = self
                 .graph

@@ -153,7 +153,7 @@ public static class FocusedOutput
             string Str(string key) => o.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString()! : "";
             if (!o.TryGetProperty("focused", out var f) || f.ValueKind != JsonValueKind.True || Str("name").Length == 0) continue;
             var serial = Str("serial").Trim();
-            return new SeenOutput(Str("name"), Str("make"), Str("model"), serial == "Unknown" ? "" : serial, 0, 0, 0, 0);
+            return new SeenOutput(Str("name"), Str("make"), Str("model"), serial == "Unknown" ? "" : serial, 0, 0, 0, 0, 0, 0);
         }
         return null;
     }

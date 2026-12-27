@@ -18,6 +18,9 @@ namespace Liascape.Models;
     public string Connector { get; set; } = "";
     public int Width { get; set; }
     public int Height { get; set; }
+    // its size on the compositor's desktop, in X / Y's logical px (Width × Height over its scale)
+    public int LogicalWidth { get; set; }
+    public int LogicalHeight { get; set; }
     // false = "Don't use this screen": the compositor's own background stays there
     public bool Use { get; set; } = true;
     public bool Follow { get; set; } = true;

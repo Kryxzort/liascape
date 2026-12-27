@@ -15,6 +15,7 @@ One layer surface per `wl_output`: namespace `liascape-player`, all edges anchor
 decides), exclusive zone −1, no keyboard, default input region (pointer accepted), opaque region = the whole
 surface. Names come from `wl_output` v4 `name` (`.`/`:`/`*`/spaces → `-`; none → `WL-<global id>`); size is the
 current mode rotated by the transform; `refresh_hz` rounds the mode's mHz (143 981 → 144), `refresh_mhz` is exact.
+Its place and size on the desktop (`x`, `y`, `logical_width`, `logical_height`) are xdg-output's, in logical px.
 Fractional scaling isn't implemented: such an output renders at the ceiling integer scale. Hyprland advertises a
 headless `FALLBACK` output when every monitor is disabled; it is ignored so the player parks.
 

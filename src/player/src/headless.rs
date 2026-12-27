@@ -37,6 +37,9 @@ pub struct OutputInfo {
     /// Its place on the desktop, logical pixels (the compositor's layout).
     pub x: i32,
     pub y: i32,
+    /// Its size there, in the same logical pixels: `width`×`height` over the compositor's scale.
+    pub logical_width: u32,
+    pub logical_height: u32,
 }
 
 impl OutputInfo {
@@ -53,6 +56,8 @@ impl OutputInfo {
             description: String::new(),
             x: 0,
             y: 0,
+            logical_width: width,
+            logical_height: height,
         }
     }
 }
@@ -176,7 +181,7 @@ struct VOut {
     info: OutputInfo,
     tex: Tex,
     fbo: Fbo,
-    /// Its desktop position (logical = pixels): right of the outputs before it unless
+    /// Its desktop position (logical px): right of the outputs before it unless
     /// `headless.add_output` placed it.
     pos: (f64, f64),
     /// Out of use (`OutputBackend::set_shown`): never composed, its picture transparent.
@@ -284,7 +289,7 @@ impl Headless {
         let x = self
             .outs
             .iter()
-            .map(|o| o.pos.0 + o.info.width as f64)
+            .map(|o| o.pos.0 + o.info.logical_width as f64)
             .fold(0.0, f64::max);
         (info.x, info.y) = (x.round() as i32, 0);
         self.changes.push(OutputChange::Added(info.clone()));
@@ -298,7 +303,7 @@ impl Headless {
         Ok(())
     }
 
-    /// Place output `name` on the desktop at `(x, y)` (logical = pixels; `headless.add_output`).
+    /// Place output `name` on the desktop at `(x, y)` (logical px; `headless.add_output`).
     pub fn set_position(&mut self, name: &str, x: f64, y: f64) -> Result<(), ApiError> {
         if !x.is_finite() || !y.is_finite() {
             return Err(bad(format!("position ({x}, {y}) is not a position")));
@@ -473,7 +478,8 @@ impl OutputBackend for Headless {
 
     fn desktop_rect(&self, name: &str) -> Option<[f64; 4]> {
         let o = self.outs.iter().find(|o| o.info.name == name)?;
-        Some([o.pos.0, o.pos.1, o.info.width as f64, o.info.height as f64])
+        let (w, h) = (o.info.logical_width, o.info.logical_height);
+        Some([o.pos.0, o.pos.1, w as f64, h as f64])
     }
 
     fn cover_source(&self) -> Result<&'static str, String> {

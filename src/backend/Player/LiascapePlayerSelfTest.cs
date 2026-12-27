@@ -104,8 +104,8 @@ public static class LiascapePlayerSelfTest
         }
         // only an answer that decides is worth a key's wait
         FocusedOutput.Answer NotAsked() { fails.Add("--screen: the compositor asked where its answer decides nothing"); return new(null, "?"); }
-        FocusedOutput.Answer Right() => new(new SeenOutput("VIRTUAL-2", "", "", "", 0, 0, 0, 0));
-        FocusedOutput.Answer Other() => new(new SeenOutput("DP-9", "", "", "", 0, 0, 0, 0));
+        FocusedOutput.Answer Right() => new(new SeenOutput("VIRTUAL-2", "", "", "", 0, 0, 0, 0, 0, 0));
+        FocusedOutput.Answer Other() => new(new SeenOutput("DP-9", "", "", "", 0, 0, 0, 0, 0, 0));
         FocusedOutput.Answer Silent() => new(null, "Sway didn't answer");
         Want("no --screen, keybinds all", Liascape.Web.ScreenTarget.Resolve(null, f, both, NotAsked), "all");
         f.Keybinds = "picked"; f.Picked = "s2";
@@ -237,7 +237,7 @@ public static class LiascapePlayerSelfTest
     private static void ScreenTargetEnterAssertions(List<string> fails)
     {
         ScreenSetup X1(string id, string serial, string conn) => new() { Id = id, Name = id, Make = "Acme", Model = "X1", Serial = serial, Connector = conn };
-        SeenOutput On(string conn, string serial) => new(conn, "Acme", "X1", serial, 0, 0, 1920, 1080);
+        SeenOutput On(string conn, string serial) => new(conn, "Acme", "X1", serial, 0, 0, 1920, 1080, 1920, 1080);
         var f = new ScreensFile { Screens = [X1("s1", "SN1", "DP-1"), X1("s2", "SN2", "DP-2")] };
         string[] both = ["s1", "s2"];
         void Want(string what, SeenOutput? opened, IReadOnlyCollection<string> connected, string want)
@@ -250,7 +250,7 @@ public static class LiascapePlayerSelfTest
         Want("the screen it opened on", On("DP-2", "SN2"), both, "s2");
         Want("the cables swapped since: the same monitor", On("DP-1", "SN2"), both, "s2");
         Want("no serial: by connector", On("DP-2", ""), both, "s2");
-        Want("another monitor", new SeenOutput("DP-2", "Other", "Y", "", 0, 0, 1, 1), both, "all");
+        Want("another monitor", new SeenOutput("DP-2", "Other", "Y", "", 0, 0, 1, 1, 1, 1), both, "all");
         Want("no screen named", null, both, "all");
         Want("unplugged since", On("DP-2", "SN2"), ["s1"], "all");
         Want("the only screen, following All", On("DP-1", "SN1"), ["s1"], "all");
@@ -353,7 +353,7 @@ public static class LiascapePlayerSelfTest
     {
         ScreenSetup S(string id, string make, string model, string serial, string conn) =>
             new() { Id = id, Make = make, Model = model, Serial = serial, Connector = conn };
-        SeenOutput Seen(string conn, string make, string model, string serial) => new(conn, make, model, serial, 0, 0, 1920, 1080);
+        SeenOutput Seen(string conn, string make, string model, string serial) => new(conn, make, model, serial, 0, 0, 1920, 1080, 1920, 1080);
         string? M(List<ScreenSetup> known, SeenOutput seen, ISet<string>? taken = null) =>
             ScreenIdentity.Match(known, seen, taken ?? new HashSet<string>())?.Id;
 

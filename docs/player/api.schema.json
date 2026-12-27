@@ -39,6 +39,14 @@
         "name": {
           "type": "string"
         },
+        "scale": {
+          "description": "The compositor's scale: its desktop size is `width`×`height` over it; default 1.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
         "width": {
           "format": "double",
           "type": "number"
@@ -648,6 +656,14 @@
                 "overlay"
               ],
               "type": "string"
+            },
+            "logical_height": {
+              "readOnly": true,
+              "type": "integer"
+            },
+            "logical_width": {
+              "readOnly": true,
+              "type": "integer"
             },
             "make": {
               "readOnly": true,
@@ -1603,6 +1619,17 @@
           "minimum": 0,
           "type": "integer"
         },
+        "logical_height": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "logical_width": {
+          "description": "Its size there, in the same logical px (`width`×`height`, its pixels, over the scale).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
         "make": {
           "description": "The compositor's identity of the screen (wl_output geometry / name / description).",
           "type": "string"
@@ -1652,6 +1679,8 @@
         "description",
         "x",
         "y",
+        "logical_width",
+        "logical_height",
         "group",
         "enabled"
       ],
@@ -3736,6 +3765,14 @@
             "overlay"
           ],
           "type": "string"
+        },
+        "logical_height": {
+          "readOnly": true,
+          "type": "integer"
+        },
+        "logical_width": {
+          "readOnly": true,
+          "type": "integer"
         },
         "make": {
           "readOnly": true,

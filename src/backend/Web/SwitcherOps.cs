@@ -241,7 +241,7 @@ public static class SwitcherOps
         // null: no output named
         public SeenOutput? Seen() => string.IsNullOrEmpty(Connector) ? null
             : new SeenOutput(Connector, Make ?? "", Model ?? "",
-                ScreenIdentity.SerialFrom(Description ?? "", Make ?? "", Model ?? "", Connector), 0, 0, 0, 0);
+                ScreenIdentity.SerialFrom(Description ?? "", Make ?? "", Model ?? "", Connector), 0, 0, 0, 0, 0, 0);
     }
 
     // Test seam: a script (LIASCAPE_TEST_SWITCHER_AFTER_READ, its path, run by `sh` as one argument) run once, right after the
