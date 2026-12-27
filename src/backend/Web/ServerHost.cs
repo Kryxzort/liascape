@@ -724,12 +724,13 @@ public static class ServerHost
 
         // ---- library ----------------------------------------------------------------------
         app.MapGet("/library", () => Results.Json(WorkshopSubOps.MarkSubscribed(LibraryService.LoadAll())));
-        app.MapPost("/library/delete", (LibraryItem item) =>
+        app.MapPost("/library/delete", (LibraryItem item, HttpRequest req) =>
         {
             FolderImportOps.Forget([item]); // a watched folder never brings it back
-            LibraryService.Delete(item);
-            ClipStore.ForgetUnder(item.IsScene ? item.VideoPath : Path.GetDirectoryName(item.VideoPath) ?? item.VideoPath);
-            return Results.Ok();
+            // off the playlist bars and the screen too, every page told, as a trash. Guard: scripts/test-item-actions.sh § the bar
+            var failed = new List<LibraryItem>();
+            AppOps.Trash([item], undoable: false, failed: failed, client: ClientOf(req));
+            return failed.Count == 0 ? Results.Ok() : Results.Json(new { error = $"Couldn't delete {item.Title}" }, statusCode: 500);
         });
         app.MapPost("/library/clear", () => { LibraryService.DeleteAll(); ClipStore.ForgetUnder(LibraryStore.Root); return Results.Ok(); });
         // save the override (drops to global when == global) THEN apply it live to the playing wallpaper
@@ -880,10 +881,12 @@ public static class ServerHost
         app.MapPost("/playlist/state", (JsonElement body, HttpRequest req, string? screen) =>
         {
             var target = TargetOf(screen);
-            try { AppOps.EditPlaylistState(target, was => AppOps.WithoutTrashed(JsonMerge.Over(was, body))); }
+            bool whole;
+            try { whole = AppOps.SaveSentState(target, was => JsonMerge.Over(was, body)); }
             catch (JsonException e) { return Results.BadRequest(new { error = e.Message }); }
-            // the saving page skips its own echo, every other page re-reads the playlist bar
-            EventBus.Broadcast("playlist-changed", new { client = ClientOf(req), screen = target });
+            // the saving page skips its own echo, every other page re-reads the playlist bar; the saving one too when a trashed
+            // item was left out of what it sent (a playlist loaded since the delete shows it as an empty tile)
+            EventBus.Broadcast("playlist-changed", new { client = whole ? ClientOf(req) : null, screen = target });
             return Results.Ok();
         });
         app.MapGet("/playlist/names", () => Results.Json(PlaylistService.ListNames()));

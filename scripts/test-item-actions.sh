@@ -55,6 +55,10 @@
 #         when another item (a copy, a linked folder, a dead link) took its name meanwhile: that one's files, link, entry and
 #         source stay as they are, `nameTaken` says so, and once it is deleted the next Undo brings the old one back.
 #         A linked item whose folder is away (deleted before or after that) keeps its link, in the trash and through Undo. LibraryService.RestoreBatch, AppOps.Undo.
+#  the bar: a save, a Play or a playlist loaded that names a wallpaper deleted before it leaves it off the bar (All's, a
+#         screen's own), also when both run at once, keeps the rest as sent, and tells the page that sent it too
+#         (playlist-changed naming no client); Undo puts it where the bar had it, or where a list saved since did; a new
+#         wallpaper under its name goes on; POST /library/delete takes one off and tells every page. AppOps.SaveSent, KeepPlaces
 # Runs in its own network namespace (`unshare -rnm` + `scripts/test-netns.sh`), a temp HOME + XDG dirs and a private backend whose player is an
 # `exit 1` stub (nothing plays).
 # Never touches ~/.config/liascape or the real library; everything it started is stopped on exit.
@@ -814,6 +818,56 @@ check "with its entry readable again it comes back" "$(undo) $(details unb) $(de
 trash unb; rm -r "$BATCH"
 check "a batch deleted by hand: nothing back, said so, no step left behind" "$(undo) $(jq -r .message "$T/body") $(depth)" \
   "[false,0,[],[]] Can't restore unb: its files aren't in the trash any more 0"
+
+echo "== the bar: a deleted wallpaper leaves the playlist bars, and no later save puts it back"
+body() { local a=(); for k; do a+=("$(vp $k)"); done; printf '%s\n' "${a[@]}" | jq -Rnc '{videoPaths: [inputs]}'; }
+save() { curl -s -m 10 -o /dev/null -w '%{http_code}' -H "X-Liascape-Token: $TOKEN" -H 'Content-Type: application/json' -H 'X-Liascape-Client: page-1' "$U/playlist/state${2:+?screen=$2}" -d "$1"; }
+told() { wc -l < "$T/events.jsonl"; }
+# what the pages were told since line $1: each playlist-changed's client and screen
+since() { local g=""; for _ in $(seq 1 20); do g=$(tail -n +$(($1 + 1)) "$T/events.jsonl" | jq -c 'select(.type == "playlist-changed") | [.payload.client, .payload.screen]' 2>/dev/null | sort -u | tr '\n' ' '); [ -n "$g" ] && break; sleep 0.1; done; echo "$g"; }
+trash1() { trash "$1"; [ "$(item "$1")" = null ] || bad "$1 wasn't deleted: proved nothing"; }
+check "the three are in the library, nothing to undo" "$(for k in una unc und; do item $k | jq -r .title; done | tr '\n' ' ')$(depth)" "una unc und 0"
+save "$(body una und unc)" > /dev/null; save "$(body und unc)" s1 > /dev/null; sleep 0.3
+N=$(told); trash1 und
+check "a delete takes it off both bars" "$(inbar)| $(inbar s1)" "una unc | unc "
+check "…and tells every page, the one that asked too" "$(since $N)" '[null,"all"] [null,"s1"] '
+sleep 0.3; N=$(told)
+check "a page that still has it saves its bar: it stays off, the rest as sent" "$(save "$(body unc und una)") $(inbar)" "200 unc una "
+check "…and that page is told to read the bar" "$(since $N)" '[null,"all"] '
+check "…a screen's own bar the same" "$(save "$(body und unc)" s1) $(inbar s1)" "200 unc "
+sleep 0.3; N=$(told); save "$(body una unc)" > /dev/null
+check "a save without it names its page, which skips it" "$(since $N)" '["page-1","all"] '
+postc /playlist/play "$(jq -nc --argjson b "$(body una und unc)" '{paths: $b.videoPaths}')" > /dev/null
+check "a Play that names it saves the bar without it" "$(inbar)" "una unc "
+sleep 0.3; N=$(told)
+check "Undo puts it back where it was, on both bars" "$(undo) $(inbar)| $(inbar s1)" '[true,1,[],["und.mp4"]] una und unc | und unc '
+check "…and tells every page" "$(since $N)" '[null,"all"] [null,"s1"] '
+save "$(body una)" > /dev/null; trash1 und; save "$(body unc und una)" > /dev/null
+check "a playlist loaded after the delete: in the bar without it" "$(inbar)" "unc una "
+check "…and Undo puts it where that playlist has it" "$(undo) $(inbar)" '[true,1,[],["und.mp4"]] unc und una '
+save "$(body una)" > /dev/null; trash1 unc; trash1 und; save "$(body unc und una)" > /dev/null
+check "two deleted before it: neither in the bar" "$(inbar)" "una "
+check "…each Undo puts its own back in place" "$(undo) $(inbar)| $(undo) $(inbar)" '[true,1,[],["und.mp4"]] und una | [true,1,[],["unc.mp4"]] unc und una '
+postc /playlist/save "$(jq -nc --argjson b "$(body unc und una)" '{name: "named", playlist: $b}')" > /dev/null
+save "$(body una)" > /dev/null; trash1 und
+check "a saved playlist played by name (the tray's, the switcher's): in the bar without it" "$(postc /playlist/play-named '{"name":"named"}') $(inbar)" "200 unc una "
+check "…and Undo puts it where that playlist has it" "$(undo) $(inbar)" '[true,1,[],["und.mp4"]] unc und una '
+BADRACE=""
+for i in $(seq 1 15); do
+  save "$(body una und unc)" > /dev/null; B1=$(batch und); S1=$(body unc und una)
+  postc /library/trash "$B1" > /dev/null & P1=$!
+  save "$S1" > /dev/null & wait $! $P1
+  [ "$(inbar)" = "unc una " ] || BADRACE="$BADRACE$i: $(inbar); "
+  api -X POST "$U/library/undo" -d '{}' > /dev/null
+done
+check "a delete and a save of the bar at once, 15 times: the save's order, without the deleted one" "$BADRACE" ""
+save "$(body una und unc)" > /dev/null; trash1 und
+postc /library/import "$(jq -nc --arg p "$UN/copy/wall.mp4" '{path: $p, title: "und"}')" > /dev/null
+save "$(body una und)" > /dev/null
+check "a new wallpaper under the deleted one's name goes on the bar" "$(inbar)" "una und "
+sleep 0.3; N=$(told); MV[und]=$(item und)
+check "POST /library/delete takes one off the bar too" "$(postc /library/delete "${MV[und]}") $(item und) $(inbar)" "200 null una "
+check "…and tells every page" "$(since $N)" '[null,"all"] '
 
 kill "$FP" 2>/dev/null
 stopbe

@@ -62,7 +62,7 @@ public static class AppOps
         // saved LastSession, so the state stayed stale and scene switches never transitioned/crossfaded.
         try
         {
-            PlaylistService.UpdateState("all", was => new CustomPlaylist { VideoPaths = persistPaths ?? paths, Settings = ps, Name = was?.Name ?? "" });
+            SaveSent("all", was => new CustomPlaylist { VideoPaths = persistPaths ?? paths, Settings = ps, Name = was?.Name ?? "" });
         }
         catch { }
         var s = SettingsService.Load();
@@ -102,7 +102,7 @@ public static class AppOps
         int interval = EffInterval(s, ps);
         bool adv = EffAdvance(s, ps);
         if (!adv && interval == 0 && paths.Count > 1) return "Set an interval greater than 0 to use timed playlists";
-        var bar = PlaylistService.UpdateState(id, was => new CustomPlaylist { VideoPaths = persistPaths ?? paths, Settings = ps,
+        var bar = SaveSent(id, was => new CustomPlaylist { VideoPaths = persistPaths ?? paths, Settings = ps,
             Name = (listOf == "all" ? PlaylistService.LoadCurrentState() : was)?.Name ?? "" }).Now;
         void MakeOwn()
         {
@@ -453,6 +453,8 @@ public static class AppOps
         // a name from a list read before a rename (the switcher's, the tray's menu) plays the playlist under its new one
         name = PlaylistService.Resolve(name) ?? name;
         if (!PlaylistService.ListNames().Contains(name) || PlaylistService.Load(name) is not { } p) return $"no playlist named \"{name}\"";
+        var saved = p.VideoPaths;
+        p = WithoutTrashed(p); // a rotation would try the deleted ones too. Guard: scripts/test-item-actions.sh § the bar
         int at = from == null ? -1 : p.VideoPaths.IndexOf(from);
         if (from != null && at < 0) return $"\"{System.IO.Path.GetFileName(from.TrimEnd('/'))}\" isn't in the playlist \"{name}\" any more.";
         // what PlayPlaylist refuses, asked first: putting it in the bar also changes a rotation that runs.
@@ -469,7 +471,9 @@ public static class AppOps
         if (!EffAdvance(s, p.Settings) && EffInterval(s, p.Settings) == 0 && p.VideoPaths.Count > 1)
             return "Set an interval greater than 0 to use timed playlists";
         p.Name = name;
-        return PlayInBar(p, at, target);
+        if (PlayInBar(p, at, target) is { } why) return why;
+        KeepPlaces(target, saved);
+        return null;
     }
 
     // `p` into `target`'s playlist bar and played there, from item `at` (-1: its own start). null = it plays.
@@ -692,13 +696,55 @@ public static class AppOps
     // What a trash took out of the library, until an Undo brings it back
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _trashed = new(StringComparer.Ordinal);
 
-    // A page's save without the items trashed since the page read its bar: it sends the whole list, and would put them back as
-    // empty tiles. One whose files are there again (imported anew) stays. Guard: scripts/test-item-actions.sh § bars told
-    public static CustomPlaylist WithoutTrashed(CustomPlaylist p)
+    // A list somebody else made (a page's bar, a Play's, a saved playlist's) without the items trashed since: it would put them
+    // back as empty tiles. One whose files are there again (imported anew) stays. Guard: scripts/test-item-actions.sh § bars
+    // told, § the bar
+    private static CustomPlaylist WithoutTrashed(CustomPlaylist p) => p.VideoPaths?.Any(Gone) != true ? p
+        : new CustomPlaylist { VideoPaths = p.VideoPaths.Where(x => !Gone(x)).ToList(), Settings = p.Settings, Name = p.Name };
+    private static bool Gone(string x) => _trashed.ContainsKey(x) && !File.Exists(x) && !Directory.Exists(x);
+
+    // `target`'s bar saved from such a list. `Whole` false: trashed items were left out, so the sender's list isn't the bar's
+    private static (CustomPlaylist? Was, CustomPlaylist? Now, bool Whole) SaveSent(string target, Func<CustomPlaylist?, CustomPlaylist> make)
     {
-        if (p.VideoPaths?.Any(Gone) == true) p.VideoPaths = p.VideoPaths.Where(x => !Gone(x)).ToList();
-        return p;
-        static bool Gone(string x) => _trashed.ContainsKey(x) && !File.Exists(x) && !Directory.Exists(x);
+        List<string> sent = [];
+        var (was, now) = PlaylistService.UpdateState(target, bar =>
+        {
+            var p = make(bar);
+            sent = p.VideoPaths ?? [];
+            return WithoutTrashed(p);
+        });
+        bool whole = (now?.VideoPaths?.Count ?? 0) == sent.Count;
+        if (!whole) KeepPlaces(target, sent);
+        return (was, now, whole);
+    }
+
+    // The page's save of its bar (POST /playlist/state) → whether all it sent is on it
+    public static bool SaveSentState(string target, Func<CustomPlaylist?, CustomPlaylist> make)
+    {
+        var (was, _, whole) = SaveSent(target, make);
+        ApplyBar(target, was);
+        return whole;
+    }
+
+    // Where a list just saved to `target`'s bar had its trashed items: their Undo puts them there, the playlist loaded since the
+    // delete included. An index counts without the items an older step holds, which are still in the trash when this one's come
+    // back. Never called with a bar's lock held (the lock order: `_playlistOp`). Guard: scripts/test-item-actions.sh § the bar
+    private static void KeepPlaces(string target, List<string> sent)
+    {
+        if (!sent.Any(Gone)) return;
+        lock (_undoLock)
+        {
+            var gone = sent.Select((p, i) => (Path: p, Index: i, Step: Gone(p) ? _undo.FindLastIndex(b => b.Items.Any(x => x.VideoPath == p)) : -1))
+                .Where(x => x.Step >= 0).ToList();
+            foreach (var (path, index, step) in gone)
+            {
+                var b = _undo[step];
+                List<(string Path, int Index)>? places = b.FromPlaylist;
+                if (target != "all" && b.FromScreens is { } own && !own.TryGetValue(target, out places)) own[target] = places = [];
+                places!.RemoveAll(x => x.Path == path);
+                places.Add((path, index - gone.Count(x => x.Index < index && x.Step < step)));
+            }
+        }
     }
 
     private static readonly object _applying = new();

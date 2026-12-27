@@ -35,7 +35,7 @@ The CLI, `serve` and the player-side processes all read and write them concurren
 - Compute a step (a volume key's +5) INSIDE the mutate from what's saved, never from an earlier load. Guard: `scripts/test-cross-process.sh`.
 - Write shared files atomically (`AtomicFile.WriteAllText`: temp + rename) and read them with a retried parse (`AtomicFile.ReadJson`). Never write a shared state file in place — a torn read loads C# defaults and the next save writes them back. Guards: matrix `race:settingsSaveLoad`, `race:playlistSaveLoad`, `race:indexSaveLoad`.
 - Cross-process locking: `FileLock` (`flock` on `<file>.lock`) inside the in-process lock (`PatchLock` for settings).
-- A playlist bar is changed only through `AppOps.EditPlaylistState` / `SavePlaylistState` (`PlaylistService.UpdateState`: read and written under its lock; its name alone: `NameState`). A saved playlist's delete, rename and Undo run whole under `AppOps._playlistOp`; the lock order is at its definition. Guard: `scripts/test-saved-playlists.sh` § late, § races.
+- A playlist bar is changed only through `AppOps.EditPlaylistState` / `SavePlaylistState`, a list a page or a Play sent through `SaveSentState` / `SaveSent`, which leave out what was trashed since (`PlaylistService.UpdateState`: read and written under its lock; its name alone: `NameState`). A saved playlist's delete, rename and Undo run whole under `AppOps._playlistOp`; the lock order is at its definition. Guard: `scripts/test-saved-playlists.sh` § late, § races.
 - Accepted limits of the playlist bar:
   - A late save under an old name that a new playlist has by now counts as the new one.
   - After a backend restart an old name posted by a page still open isn't corrected (the old → new names live in one process).

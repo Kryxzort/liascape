@@ -38,6 +38,9 @@
 //   bar:elsewhere    a delete and its Undo asked outside the page (another window, a script): the open page's bar loses the tile
 //                    and gets it back in its place; with k3 taken off the bar just before the delete, the page's save keeps that
 //                    edit and never brings the deleted item back as an empty tile
+//   bar:leaving      a tile leaving the bar for a delete, made here or outside the page, keeps its title and picture in every
+//                    frame of its exit; a saved playlist that names a deleted wallpaper, loaded, leaves no empty tile and
+//                    Undo puts it where that playlist has it. Shot hidden-bar-leaving.png
 //   undo:heldReads   every answer to the page's GET /library and /library/undo-depth held back: a delete of two cards at once
 //                    and of one each bring up the top bar's Undo, and Undo takes it away again; then the held answers
 //                    arrive, the oldest last (Undo to offer, the cards gone): no Undo comes back and no card leaves. While they are
@@ -960,6 +963,45 @@ app.whenReady().then(async () => {
         return v;
       } finally {
         await undoAll();
+        await http("POST", "/playlist/state", was ?? { videoPaths: [] });
+      }
+    });
+
+    await cell("bar:leaving", async () => {
+      const v = [], was = (await http("GET", "/playlist/state")).json, lib = (await http("GET", "/library")).json, NAME = "bar-leaving";
+      const of = (t) => lib.find((x) => x.title === t), paths = (l) => l.map((t) => of(t).videoPath);
+      const shows = (want, what) => waitFor(async () => J(await barShown()) === J(want), 4000).then(async (ok) => { if (!ok) v.push(`${what}: the bar shows ${J(await barShown())}, want ${J(want)}`); });
+      // every frame's tiles until frames(): its title, whether it is leaving, whether its picture is there
+      const watch = () => js(`(() => { const w = window.__bar = { on: true, frames: [] }; const step = () => { if (!w.on) return;
+        w.frames.push([...document.querySelectorAll(".pl-item")].map((e) => ({ t: e.dataset.title ?? "", gone: e.hasAttribute("data-leaving"), pic: !!e.querySelector("img, video, canvas") }))); requestAnimationFrame(step); }; step(); return true; })()`);
+      const leaves = async (what) => {
+        await sleep(500);
+        const all = await js(`(window.__bar.on = false, window.__bar.frames)`), left = all.flatMap((f) => f.filter((x) => x.gone));
+        const bare = left.filter((x) => !x.t || !x.pic).length;
+        console.log(`        ${what}: ${left.length} frames of a leaving tile, ${bare} without its title or picture`);
+        if (!left.length) v.push(`${what}: no tile was seen leaving — proved nothing`);
+        if (bare) v.push(`${what}: the leaving tile has no title or picture in ${bare} of ${left.length} frames`);
+      };
+      try {
+        await http("POST", "/playlist/state", { ...(was ?? {}), videoPaths: paths(["k1", "k2", "k3"]) });
+        await http("POST", "/playlist/save", { name: NAME, playlist: { ...(was ?? {}), videoPaths: paths(["k3", "k2", "k1"]), name: NAME } });
+        await load(); await tab("Library"); await shows(["k1", "k2", "k3"], "at first");
+        await js(`window.__realTrash = true; true`);
+        await sleep(500); await watch(); await delCard("k1");
+        await waitFor(() => js(`!!document.querySelector(".pl-item[data-leaving]")`), 3000); await sleep(60); await shot("bar-leaving");
+        await leaves("deleted here"); await shows(["k2", "k3"], "k1 deleted here");
+        await watch(); await http("POST", "/library/trash", { items: [of("k2")] });
+        await shows(["k3"], "k2 deleted elsewhere"); await leaves("deleted elsewhere");
+        await page(`document.querySelector('.playlist-bar-head [title="Load playlist"]').click();`);
+        if (!(await waitFor(() => js(`!!document.querySelector('.pl-row[data-name="${NAME}"] .pl-name')`), 3000))) return [...v, "no saved playlist in the dialog — proved nothing"];
+        await sleep(500); await page(`document.querySelector('.pl-row[data-name="${NAME}"] .pl-name').dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));`);
+        await sleep(1500); await shows(["k3"], "a playlist with k1 and k2 loaded after their delete");
+        await http("POST", "/library/undo"); await shows(["k3", "k2"], "k2's Undo");
+        await http("POST", "/library/undo"); await shows(["k3", "k2", "k1"], "k1's Undo");
+        return v;
+      } finally {
+        await undoAll();
+        await http("POST", "/playlist/delete", { name: NAME });
         await http("POST", "/playlist/state", was ?? { videoPaths: [] });
       }
     });

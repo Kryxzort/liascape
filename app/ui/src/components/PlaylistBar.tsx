@@ -56,8 +56,13 @@ function hoverStore(): Hover {
     },
   };
 }
-const PlItem = memo(function PlItem({ path, item, index, playing, hv }:
+const PlItem = memo(function PlItem({ path, item: inLibrary, index, playing, hv }:
   { path: string; item?: LibraryItem; index: number; playing: boolean; hv: Hover }) {
+  // a deleted wallpaper's tile keeps its picture and title while it leaves, its library item gone already.
+  // Guard: probe-hidden bar:leaving
+  const [last, setLast] = useState(inLibrary);
+  if (inLibrary && inLibrary !== last) setLast(inLibrary);
+  const item = inLibrary ?? last;
   const [hover, setHoverOn] = useState(() => hv.get() === path);
   useEffect(() => hv.item(path, setHoverOn), [hv, path]);
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: path });

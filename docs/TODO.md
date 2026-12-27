@@ -477,10 +477,9 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       restart. Bringing it back under a free name ("wall (1)") needs every place that names a wallpaper by its path to
       tell the two apart first (saved playlists, hidden, recent, the sessions and bars of each screen, the player's
       resume points: `docs/decisions.md` § Library).
-- [ ] A deleted wallpaper's path can still come back to a playlist bar other than by a page's save: a Play whose list names
-      it, and a saved playlist loaded after the delete. `POST /library/delete` leaves the bars alone and tells no page.
-      Check too that a tile leaving the bar keeps its title and picture until its animation ends, also for a delete made in
-      another window.
+- [ ] A saved playlist that names a wallpaper deleted before Liascape's last start loads with an empty tile for it: which
+      paths were deleted is known only until the backend stops (`AppOps._trashed`). A wallpaper whose drive is only away
+      must stay on the list.
 - [ ] `GET /library` didn't answer the page for over 1.2 s once, right after a delete in a UI matrix run whose library
       was in RAM (the playlist read sent beside it took 6 ms), and nothing logged why. Have the backend log a slow
       `/library` with the step it spent its time in (the indexes, the item folders, the subscription state), so the next one
