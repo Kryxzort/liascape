@@ -50,6 +50,11 @@
 //                    back in its place, with no modal. Shot hidden-undo-fails.png
 //   undo:taken       another item in the library under k1's name when k1's delete is undone: the error modal says so, whole on
 //                    screen; that one gone, Undo brings k1 back. Shot hidden-undo-taken.png
+//   bar:failed       the request itself fails (a 500; no answer): a delete, a delete whose answer comes late with the bar edited
+//                    meanwhile, an unsubscribe, "Unsubscribe without deleting" and an Undo each say so, the first three in the
+//                    item's sidebar too, whose Retry works once the backend does; every card stays, the bar shown and the one saved
+//                    keep every wallpaper in its place and the edit. A delete done all the same (its answer lost) leaves no
+//                    empty tile. Browse's Unsubscribe says so on its card. Shots hidden-bar-failed-*.png
 //   hide:undoHeld    /library/undo-depth never answers: Hide still brings up Undo, and Undo brings the card back and goes
 //   hide:lib         the sidebar's Hide on a Library card: the card leaves (fading, per frame), the sidebar closes, the status
 //                    says "Hidden: k1. Undo brings it back.", the stack's /hidden holds its path, a reload keeps it hidden; the
@@ -148,6 +153,15 @@ const STUB = `(() => {
       for (const id of ids) r[id] = s[id] ?? { subscribed: false, pending: null, inLibrary: false, onDisk: false };
       return res(r);
     }
+    // a removal's or an Undo's request that fails, __reqFail: "away" = no answer, "lost" = done but no answer, else a 500 with
+    // these words; __reqLate holds it back until __reqGo()
+    const no = window.__reqFail;
+    if (no && m === "POST" && ["/library/trash", "/library/undo", "/workshop/delete-from-source", "/workshop/unsubscribe", "/workshop/unsubscribe-keep"].includes(p)) return (async () => {
+      if (no === "lost") await f(u, o);
+      if (window.__reqLate) await new Promise((go) => { window.__reqGo = go; });
+      if (no === "away" || no === "lost") throw new TypeError("Failed to fetch");
+      return res({ error: no }, 500);
+    })();
     // a real trash, but for the titles in __trashFail: those stay, and the answer names them; __trashLate holds its answer
     // until __trashGo()
     if (p === "/library/trash" && window.__realTrash) return (async () => {
@@ -280,6 +294,8 @@ const dismissModal = async () => { await page(`document.querySelector(".err-moda
 // a click on card `t`'s own Delete
 const delCard = (t) => page(`[...document.querySelectorAll(".lib-scroll .card:not([data-leaving])")].find((c) => c.querySelector('[data-title="${t}"]')).querySelector(".del").click();`);
 const barShown = () => js(`[...document.querySelectorAll(".pl-item:not([data-leaving])")].map((e) => e.dataset.title)`);
+// the bar's × on tile `t`
+const offBar = (t) => page(`[...document.querySelectorAll(".pl-item:not([data-leaving])")].find((e) => e.dataset.title === "${t}").querySelector(".pl-remove").click();`);
 // the library's cards back as they were: every Undo step the cell's deletes left taken
 async function undoAll() { while (((await http("GET", "/library/undo-depth")).json?.depth ?? 0) > 0) if (!(await http("POST", "/library/undo")).json?.ok) break; }
 async function openFilters(lib) { await page(`const t = document.querySelector('[data-sortsplit] [data-wf-toggle][data-wf-page="${lib ? "library" : "browse"}"]'); if (t && t.getAttribute("aria-expanded") !== "true") t.click();`); await sleep(500); }
@@ -790,6 +806,103 @@ app.whenReady().then(async () => {
         if (!ok) v.push(`${t}: the status bar says "${await status()}" (want "${want}"), the modal ${J(await modalText())} (want "${read}")`);
         if (!(await undoBtn())) v.push(`${t}: no Undo`);
       }));
+
+    await cell("bar:failed", async () => {
+      const FULL = "the probe's disk is full", AWAY = "Liascape's backend isn't answering", BAR = ["k1", "s1", "k2", "k3"];
+      const v = [], was = (await http("GET", "/playlist/state")).json, lib = (await http("GET", "/library")).json;
+      const pathOf = (t) => lib.find((x) => x.title === t)?.videoPath, nameOf = (p) => lib.find((x) => x.videoPath === p)?.title ?? p;
+      const saved = async () => ((await http("GET", "/playlist/state")).json?.videoPaths ?? []).map(nameOf);
+      // the bar shown and the one saved, once every save on its way is in; `cards`: what the Library must still show
+      const both = async (want, what, cards = want) => {
+        await waitFor(async () => J(await barShown()) === J(want) && J(await saved()) === J(want), 4000);
+        await sleep(500);
+        const a = await barShown(), b = await saved(), now = await titles(), gone = cards.filter((t) => !now.includes(t));
+        console.log(`        ${what}: shown ${J(a)}, saved ${J(b)}`);
+        if (J(a) !== J(want) || J(b) !== J(want)) v.push(`${what}: the bar shows ${J(a)}, saved ${J(b)}, want ${J(want)}`);
+        if (gone.length) v.push(`${what}: ${gone.join(", ")} left the Library`);
+      };
+      const says = async (want, what, name, undo = false) => {
+        const no = await unreadable(want);
+        console.log(`        ${what}: modal "${await modalText()}" | status "${await status()}"`);
+        if (no) v.push(`${what}: ${no}`);
+        if (/^(Deleted|Unsubscribing)/.test(await status())) v.push(`${what}: the status line says "${await status()}"`);
+        if (!!(await undoBtn()) !== undo) v.push(`${what}: ${undo ? "no Undo though it was done" : "Undo shows with nothing removed"}`);
+        if (name) await shot(`bar-failed-${name}`);
+        if (await modalText() !== null) await dismissModal();
+      };
+      const failNow = (why, late = false) => js(`window.__reqFail = ${J(why)}; window.__reqLate = ${late}; window.__reqGo = null; true`);
+      const sideSays = async (t, want) => {
+        if (!(await openSide(t))) { v.push(`no sidebar on ${t}`); return; }
+        const text = await waitFor(() => js(`document.querySelector("${SIDE} [data-side-failed] .side-crash-text")?.textContent ?? null`), 2000);
+        if (text !== want) v.push(`${t}'s sidebar says ${J(text)}, want ${J(want)}`);
+      };
+      const undoNow = async (what) => { const u = await waitFor(undoBtn, 4000); if (u) await clickAt(u.x, u.y); else v.push(`${what}: no Undo`); return !!u; };
+      try {
+        await http("POST", "/playlist/state", { ...(was ?? {}), videoPaths: BAR.map(pathOf) });
+        await load({ sub: { "900000001": true } }); await tab("Library");
+        if (!(await waitFor(async () => J(await barShown()) === J(BAR), 4000))) return [`the bar shows ${J(await barShown())}, want ${J(BAR)} — proved nothing`];
+        await js(`window.__realTrash = true; true`);
+        await failNow(FULL); await delCard("k1");
+        await says(`Couldn't delete k1: ${FULL}.`, "k1's delete, a 500", "500");
+        await both(BAR, "k1's delete, a 500");
+        // no answer, and that late: the bar's save of an edit made meanwhile goes out before it
+        await failNow("away", true); await delCard("k1");
+        if (!(await waitFor(() => js(`!!window.__reqGo`), 4000))) return [...v, "the held delete was never asked — proved nothing"];
+        await offBar("k3"); await sleep(600);
+        await js(`window.__reqGo(); true`);
+        await says(`Couldn't delete k1: ${AWAY}.`, "k1's delete, no answer", "away");
+        await both(["k1", "s1", "k2"], "k1's delete, no answer, k3 taken off the bar meanwhile", BAR);
+        await sideSays("k1", `Couldn't delete it: ${AWAY}`); await sleep(500); await shot("bar-failed-side");
+        // s1: Unsubscribe (Delete from source), then "Unsubscribe without deleting"
+        await failNow("away");
+        if (!(await openSide("s1")) || !(await sideClick("[data-unsubscribe]"))) v.push("no Unsubscribe on s1");
+        await says(`Couldn't unsubscribe from s1: ${AWAY}.`, "s1's unsubscribe");
+        await sideSays("s1", `Couldn't unsubscribe from it: ${AWAY}`);
+        await sideClick("[data-unsubscribe]", "right");
+        const keep = await js(`(() => { const r = document.querySelector("[data-ctx-item=keep]")?.getBoundingClientRect(); return r ? { x: r.x + r.width / 2, y: r.y + r.height / 2 } : null; })()`);
+        if (keep) { await clickAt(keep.x, keep.y); if (!(await waitFor(async () => (await status()) === `Couldn't unsubscribe from s1: ${AWAY}`, 3000))) v.push(`"Unsubscribe without deleting": the status line says "${await status()}"`); } else v.push("no \"Unsubscribe without deleting\"");
+        await both(["k1", "s1", "k2"], "s1's unsubscribes", BAR);
+        // the backend answers again: the item's own Retry
+        await failNow(null);
+        await openSide("k1");
+        if (!(await sideClick("[data-side-failed] [data-retry]"))) v.push("no Retry in k1's sidebar");
+        await both(["s1", "k2"], "k1's Retry");
+        if ((await titles()).includes("k1")) v.push("k1 is still in the Library after its Retry");
+        // an Undo that fails changes nothing, and the next one works
+        await failNow("away");
+        if (await undoNow("a failed Undo")) {
+          if (!(await waitFor(async () => (await status()) === `Couldn't undo: ${AWAY}`, 3000))) v.push(`a failed Undo: the status line says "${await status()}"`);
+          await shot("bar-failed-undo");
+          await both(["s1", "k2"], "a failed Undo");
+          await failNow(null);
+          if (await undoNow("the next Undo")) await both(["k1", "s1", "k2"], "the next Undo");
+        }
+        // done all the same, only its answer lost
+        await failNow("lost"); await delCard("k2");
+        await says(`Couldn't delete k2: ${AWAY}.`, "k2's delete, its answer lost", null, true);
+        await both(["k1", "s1"], "k2's delete, its answer lost");
+        // Browse's own Unsubscribe: on its card
+        await failNow(null);
+        await js(`window.__wsState = { "940000": { subscribed: true, pending: null, inLibrary: false, onDisk: false } }; true`);
+        if (!(await browseSource(WS)) || !(await openSide("ws-1", false))) { v.push("no sidebar on Browse's ws-1"); return v; }
+        await sleep(500); await failNow("away");
+        if (!(await sideClick("[data-unsubscribe-steam]"))) { v.push("no Unsubscribe on Browse's ws-1"); return v; }
+        const NOTE = `[...document.querySelectorAll("${GRID(false)} .card")].find((c) => c.querySelector('[data-title="ws-1"]'))?.querySelector("[data-card-failed]")`;
+        const card = await waitFor(() => js(`${NOTE}?.textContent ?? null`), 3000);
+        if (!card?.startsWith(`Couldn't unsubscribe: ${AWAY}`)) v.push(`ws-1's card says ${J(card)}`);
+        await sleep(400); await shot("bar-failed-browse");
+        await failNow(null);
+        const n0 = (await calls()).length;
+        await page(`${NOTE}?.querySelector("[data-retry]").click();`);
+        if (!(await waitFor(async () => (await calls()).slice(n0).some((c) => c.p === "/workshop/unsubscribe"), 3000))) v.push("the card's Retry asked nothing");
+        if (!(await waitFor(() => js(`!${NOTE}`), 3000))) v.push("the card still says it failed after its Retry worked");
+        return v;
+      } finally {
+        await js(`window.__reqFail = null; window.__reqLate = false; window.__reqGo?.(); true`).catch(() => {});
+        await undoAll();
+        await http("POST", "/playlist/state", was ?? { videoPaths: [] });
+      }
+    });
 
     await cell("hide:undoHeld", async () => {
       const v = [];

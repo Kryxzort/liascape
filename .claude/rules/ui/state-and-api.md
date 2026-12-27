@@ -27,7 +27,10 @@ and § Settings & state.
 - Every settings save posts the WHOLE `settings`; merge backend-made changes (WS `settings-changed` → `mergeSettings`) and post `get().settings` at fire time, not a snapshot.
 - `library-item-changed` carries only changed fields: spread them into the item (`itemChangedByBackend`), never default the missing ones.
 - Every POST carries the page's `X-Liascape-Client` id (`CLIENT_ID`) so the page skips the echo of its own save (`playlist-changed`).
-- Trash/undo: drop the items from the playlist bar first, then re-read it (`syncPlaylist()`).
+- Trash/undo: drop the items from the playlist bar first, then re-read it (`syncPlaylist()`); a trash whose request fails puts
+  them back at once, but for the ones the library no longer has (done, only its answer lost). Guard: probe-hidden `bar:failed`.
+- A removal or Undo whose request fails says so, never silently: the modal and each item's own Retry (`removalFailed`), an
+  unsubscribe by its page the status line and that Retry, an Undo the status line. The reason is `whyFailed`'s. Guard: probe-hidden `bar:failed`.
 - Read the playlist bar only through `readBar()`: it sends the waiting save and asks once the bar's saves are in, and says whether an edit made since is newer than the answer (`edited`) and whether a read asked later was shown already (`newest`). Guards: probe-plbar `bar:heldRead`, `bar:waitingEdit`, `bar:oldRead`, `bar:lateSave`.
 - The Undo button's count comes from the answer that changed it: every backend answer that adds or takes an Undo step (a
   delete, a Delete from source, the Browse sidebar's Unsubscribe, a Hide, an Undo) carries `undo` `{depth, version}`

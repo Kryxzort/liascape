@@ -32,10 +32,10 @@ export function useRemoval(clearSel: () => void) {
     const ws = list.filter(unsubs);
     if (ws.length && !unsubOff) deleteFromSource(ws);
     const plain = list.filter((i) => !unsubs(i));
-    const deleted = plain.length ? trashItems(plain) : Promise.resolve();
+    const deleted = plain.length ? trashItems(plain) : Promise.resolve([]);
     if (ws.length && unsubOff) {
       const name = (l: LibraryItem[], other: string) => (l.length === 1 ? l[0].title : `${other}${l.length} wallpapers`);
-      deleted.then(() => tell(plain.length ? `Deleted ${name(plain, "")}. ${unsubOff} ${name(ws, "the other ")}` : unsubOff));
+      deleted.then((done) => tell(done.length ? `Deleted ${name(done, "")}. ${unsubOff} ${name(ws, "the other ")}` : unsubOff));
     }
     clearSel();
   };
@@ -55,8 +55,9 @@ export function useRemoval(clearSel: () => void) {
     clearSel();
     const copying = `Copying ${ws.length === 1 ? ws[0].title : `${ws.length} wallpapers`} into your library…`;
     useStore.getState().setStatus(copying, false); useStore.getState().notify("screens", copying, 0); // until its result replaces both
-    for (const i of ws) await unsubscribeKeep(i.workshopId!, i.title);
-    if (ws.length > 1) tell(`Unsubscribing from ${ws.length} wallpapers. They stay in your library.`, { error: false });
+    let failed = false; // said by the one that did, which stays
+    for (const i of ws) if (!await unsubscribeKeep(i.workshopId!, i.title)) failed = true;
+    if (ws.length > 1 && !failed) tell(`Unsubscribing from ${ws.length} wallpapers. They stay in your library.`, { error: false });
   };
   return { autoImport, unsubOff, unsubs, doTrash, doDeleteSource, doKeep };
 }

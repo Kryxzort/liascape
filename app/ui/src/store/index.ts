@@ -165,6 +165,14 @@ function failRemoval(get: () => State, items: LibraryItem[], failed: { videoPath
   for (const i of items) if (failed.some((f) => f.videoPath === i.videoPath)) get().failItem(failKeyOf(i), notRemoved([i], subscribed && !!i.subscribed), () => again(i));
 }
 
+// A removal whose request failed (the backend away, a 500): said as one whose answer names what stayed is, whole in the error
+// modal and on each item with a Retry. Guard: probe-hidden bar:failed
+function removalFailed(get: () => State, what: "delete" | "unsubscribe from", items: LibraryItem[], e: unknown, again: (i: LibraryItem) => void) {
+  const why = whyFailed(e);
+  get().setError(`Couldn't ${what} ${items.length === 1 ? items[0].title : wallpapers(items.length)}: ${why}.`);
+  for (const i of items) get().failItem(failKeyOf(i), `Couldn't ${what} it: ${why}`, () => again(i));
+}
+
 function keepSame(prev: LibraryItem[], next: LibraryItem[]): LibraryItem[] {
   const old = new Map(prev.map((i) => [i.videoPath, i]));
   let same = prev.length === next.length;
@@ -270,7 +278,7 @@ interface State {
   setSubProgress(id: string, p: { value: number; status: string | null } | null): void;
   subscribeWorkshop(id: string, title: string): Promise<void>;
   unsubscribeWorkshop(id: string, title: string): Promise<void>;
-  unsubscribeKeepWorkshop(id: string, title: string): Promise<void>;
+  unsubscribeKeepWorkshop(id: string, title: string): Promise<boolean>; // false: it failed, and said so
   // "Open on Steam": the item's page in the Steam app; its https page in the browser when that couldn't be opened. `watch`
   // "favorite" ("Favourite on Steam"): the backend then watches its favourite state through the Steam app a few minutes
   // (Helpers/SteamFavoriteWatch.cs)
@@ -394,7 +402,8 @@ interface State {
   applyItem(path: string, browse?: boolean): Promise<void>;
   patchLibraryItem(path: string, partial: Partial<LibraryItem>): void;
   itemChangedByBackend(path: string, partial: Partial<LibraryItem>): void;
-  trashItems(items: LibraryItem[]): Promise<void>; undo(): Promise<void>;
+  trashItems(items: LibraryItem[]): Promise<LibraryItem[]>; // the ones that went
+  undo(): Promise<void>;
   setLibQuery(q: string): void; setLibSort(i: number): void;
   // playlist
   inPlaylist(path: string): boolean; toggleInPlaylist(path: string): void; removeFromPlaylist(path: string): void;
@@ -1141,12 +1150,25 @@ export const useStore = create<State>((set, get) => ({
   // API: the backend takes trashed items out of the playlist (live, undo puts them back) — drop them
   // here first so a pending playlistBar save can't put them back, then take the backend's playlist.
   async trashItems(items) {
-    if (items.length === 0) return;
+    if (items.length === 0) return [];
     for (const i of items) get().dismissFailed(failKeyOf(i));
     const gone = new Set(items.map((i) => i.videoPath));
     const before = get().playlist, gen = barGen;
     set({ playlist: before.filter((p) => !gone.has(p)) });
-    const r = await api.trash(items), failed = r.failed ?? [], stay = new Set(failed.map((f) => f.videoPath));
+    let r;
+    try { r = await api.trash(items); }
+    catch (e) {
+      removalFailed(get, "delete", items, e, (i) => { void get().trashItems([i]); });
+      // all of them back on the bar at once, around what was edited since. Guard: probe-hidden bar:failed
+      const back = afterFailedTrash(before, get().playlist, gone, gen === barGen);
+      if (back.save) { set({ playlist: back.bar }); savePlaylistDebounced(get); }
+      // …but one that did go (only the answer was lost) must not stay there as an empty tile: the library tells
+      await get().loadLibrary().catch(() => {});
+      const left = new Set(get().libraryItems.map((i) => i.videoPath)), bar = get().playlist.filter((p) => !gone.has(p) || left.has(p));
+      if (bar.length < get().playlist.length) { set({ playlist: bar }); savePlaylistDebounced(get); }
+      return [];
+    }
+    const failed = r.failed ?? [], stay = new Set(failed.map((f) => f.videoPath));
     // the answer says what happened: Undo, the words and the cards follow it at once, whatever the reads below take, and
     // even when they fail. Guard: probe-hidden undo:heldReads, undo:readFails
     set(undoOf(r.undo));
@@ -1160,9 +1182,16 @@ export const useStore = create<State>((set, get) => ({
     // an item that stayed in the library stays on the bar, even when a save sent meanwhile had it off. Guard: lint/trash-keep.mjs
     const bar = afterFailedTrash(before, get().playlist, stay, gen === barGen);
     if (bar.save) { set({ playlist: bar.bar }); savePlaylistDebounced(get); }
+    return done;
   },
   async undo() {
-    const r = await api.undo();
+    let r;
+    try { r = await api.undo(); }
+    catch (e) { // said where a refused one is, below. Guard: probe-hidden bar:failed
+      const why = `Couldn't undo: ${whyFailed(e)}`;
+      get().setStatus(why, true, true); get().notify("undo", why, 6000, true);
+      return;
+    }
     set(undoOf(r.undo));
     if (r.failed?.length) get().setError(notRestored(r.failed)); // what did come back is said and shown below
     // why not: the Library's line, and under the button itself on the other tabs. Guard: probe-libops notice:undo
@@ -1334,7 +1363,14 @@ export const useStore = create<State>((set, get) => ({
   async deleteFromSource(items) {
     if (items.length === 0) return;
     for (const i of items) get().dismissFailed(failKeyOf(i));
-    const r = await api.deleteFromSource(items), failed = r.failed ?? [];
+    let r;
+    try { r = await api.deleteFromSource(items); }
+    catch (e) {
+      removalFailed(get, "unsubscribe from", items, e, (i) => { void get().deleteFromSource([i]); });
+      get().loadLibrary().catch(() => {}); // it may have gone all the same, only the answer lost
+      return;
+    }
+    const failed = r.failed ?? [];
     const gone = new Set(items.map((i) => i.videoPath)), stay = new Set(failed.map((f) => f.videoPath));
     set(undoOf(r.undo)); // as trashItems. Guard: probe-hidden unsub:undo, unsub:failed, unsub:readFails
     set(cardsOff(get, (i) => gone.has(i.videoPath) && !stay.has(i.videoPath), r.undo));
@@ -1419,8 +1455,8 @@ export const useStore = create<State>((set, get) => ({
       else get().tell(unsubStatus(title, 1, r.inLibrary), { error: false, hold: true });
       if (r.inLibrary) rereadLibrary(get);
     } catch (e) {
-      get().tell(`Couldn't unsubscribe from ${title}: ${(e as Error).message}`, { not: onBrowse(get(), steamPageUrl(id)) });
-      get().failItem(steamPageUrl(id), `Couldn't unsubscribe: ${(e as Error).message}`, again);
+      get().tell(`Couldn't unsubscribe from ${title}: ${whyFailed(e)}`, { not: onBrowse(get(), steamPageUrl(id)) });
+      get().failItem(steamPageUrl(id), `Couldn't unsubscribe: ${whyFailed(e)}`, again);
     }
     get().bumpWsState();
   },
@@ -1433,11 +1469,12 @@ export const useStore = create<State>((set, get) => ({
       unsubAsked.set(id, { title, due: 0, retry: again });
       if (r.inLibrary) await get().loadLibrary();
       get().tell(r.inLibrary ? `Unsubscribing from ${title}. It stays in your library.` : `Unsubscribing from ${title}`, { error: false });
+      return true;
     } catch (e) {
-      get().tell(`Couldn't unsubscribe from ${title}: ${(e as Error).message}`, { not: onBrowse(get(), steamPageUrl(id)) });
-      get().failItem(steamPageUrl(id), `Couldn't unsubscribe: ${(e as Error).message}`, again);
-    }
-    get().bumpWsState();
+      get().tell(`Couldn't unsubscribe from ${title}: ${whyFailed(e)}`, { not: onBrowse(get(), steamPageUrl(id)) });
+      get().failItem(steamPageUrl(id), `Couldn't unsubscribe: ${whyFailed(e)}`, again);
+      return false;
+    } finally { get().bumpWsState(); }
   },
 
   // closing re-reads the library (the modal did too: what its edits saved, whatever the optimistic patches missed)
@@ -1831,11 +1868,12 @@ function rereadLibrary(get: () => State) {
 // grows with every readBackend pass: one a fresh pass (Retry) replaced applies nothing when it answers at last
 let passGen = 0;
 const BACKEND_DOWN_WORDS = "Liascape's backend isn't answering, so your library can't be shown.";
-// the backend's own words when it gave some (api/client.ts apiError), else its status
-function libraryFailedWords(e: unknown) {
-  const why = e instanceof TypeError ? "Liascape's backend isn't answering" : !(e instanceof ApiError) ? "its answer wasn't a library" : e.message.startsWith("/") ? `the backend answered ${e.status}` : e.message;
-  return `Couldn't read your library: ${why.replace(/\.$/, "")}.`;
+// why a request failed: the backend's own words when it gave some (api/client.ts apiError), else its status
+function whyFailed(e: unknown, notJson = "its answer made no sense") {
+  const why = e instanceof TypeError ? "Liascape's backend isn't answering" : !(e instanceof ApiError) ? notJson : e.message.startsWith("/") ? `the backend answered ${e.status}` : e.message;
+  return why.replace(/\.$/, "");
 }
+function libraryFailedWords(e: unknown) { return `Couldn't read your library: ${whyFailed(e, "its answer wasn't a library")}.`; }
 
 // One read of everything the store mirrors (resync). A read fails → null → that piece stays as shown. Only the core
 // reads decide "unreachable" (a fetch TypeError — no answer, or cross-origin dev: an answer without CORS headers): a
