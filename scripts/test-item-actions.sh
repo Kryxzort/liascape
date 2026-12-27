@@ -25,6 +25,10 @@
 #         (LIASCAPE_STEAM_CM_FIXTURE), the download mode's fallback order (no Steam client or sign-in here: the item's page in
 #         the Steam app, the note on its progress, Stop → skipped); a web wallpaper and an unknown id refused. A MoeWalls page
 #         goes to MoeWalls (unreachable here).
+#  browse download: a Browse source's video (a stand-in site that sends half of it and waits) is no wallpaper until it is
+#         whole: not in /library meanwhile, nor after a cancel, a dropped connection, a SIGTERM or a SIGKILL in the middle of
+#         it or of its thumbnail and a new start, which clears what the download left (a pasted link's too) and nothing else
+#         in the trash; downloaded again it is one whole item. Helpers/DownloadHelper.cs.
 #  incomplete: Workshop items an interrupted Steam download left empty (a scene whose project.json, scene.pkg and preview.gif
 #         are 0 bytes, a video whose file is, the library's own copy of one) list as `downloadIncomplete` (whole ones don't);
 #         /apply, play-from and a playlist of only such items refuse with why and nothing plays or is saved as the session.
@@ -869,6 +873,109 @@ sleep 0.3; N=$(told); MV[und]=$(item und)
 check "POST /library/delete takes one off the bar too" "$(postc /library/delete "${MV[und]}") $(item und) $(inbar)" "200 null una "
 check "…and tells every page" "$(since $N)" '[null,"all"] '
 
+kill "$FP" 2>/dev/null
+stopbe
+
+echo "== browse download: no wallpaper until it is whole"
+# the site: a page naming a video, and the video sent as $T/site.mode says: "hold" (half of it, then nothing until $T/site.go),
+# "drop" (half, then the connection closed), "whole"; "thumb": the video whole, its thumbnail held
+SITEV=$T/site.mp4; { cat "$LIB/imported/v1/v1.mp4"; head -c 150000 /dev/zero; } > "$SITEV"
+python3 -I - "$T/site.port" "$T/site" "$SITEV" "$SRC/lj.jpg" <<'PY' & FP=$!
+import http.server, os, sys, time
+port_file, ctl, video, jpg = sys.argv[1:5]
+V = open(video, "rb").read(); J = open(jpg, "rb").read()
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def head(self, n, ctype):
+        self.send_response(200); self.send_header("Content-Type", ctype); self.send_header("Content-Length", str(n)); self.end_headers()
+    def body(self, b, ctype, how):
+        self.head(len(b), ctype)
+        if how == "whole": self.wfile.write(b); return
+        self.wfile.write(b[:len(b) // 2]); self.wfile.flush()
+        if how == "drop": return
+        for _ in range(1200):
+            if os.path.exists(ctl + ".go"): break
+            time.sleep(0.05)
+        try: self.wfile.write(b[len(b) // 2:])
+        except OSError: pass
+    def do_GET(self):
+        mode = open(ctl + ".mode").read().strip()
+        if self.path == "/page":
+            b = f"<html><video><source type='video/mp4' src='http://{self.headers['Host']}/rain.mp4'></video></html>".encode()
+            self.body(b, "text/html", "whole")
+        elif self.path == "/thumb.jpg": self.body(J, "image/jpeg", "hold" if mode == "thumb" else "whole")
+        else: self.body(V, "video/mp4", mode if mode in ("hold", "drop") else "whole")
+s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H); s.daemon_threads = True
+open(port_file, "w").write(str(s.server_address[1]))
+s.serve_forever()
+PY
+for _ in $(seq 1 50); do [ -s "$T/site.port" ] && break; sleep 0.1; done
+SITE=http://127.0.0.1:$(cat "$T/site.port")
+startbe() {
+  rm -f "$XDG_CONFIG_HOME/liascape/serve.port"
+  (cd /tmp && exec env LIASCAPE_TEST_MEDIA_LOOPBACK=1 "$DOTNET" "$DLL" serve >> "$LOG" 2>&1) & BP=$!
+  for _ in $(seq 1 300); do [ -s "$XDG_CONFIG_HOME/liascape/serve.port" ] && break; kill -0 $BP 2>/dev/null || break; sleep 0.1; done
+  PORT=$(cat "$XDG_CONFIG_HOME/liascape/serve.port"); U=http://127.0.0.1:$PORT; TOKEN=$(cat "$XDG_CONFIG_HOME/liascape/serve.token")
+  for _ in $(seq 1 50); do api -f "$U/health" >/dev/null && break; sleep 0.1; done
+}
+within() { for _ in $(seq 1 $(($1 * 10))); do "${@:2}" && return 0; sleep 0.1; done; return 1; }
+# the download as Browse asks for it, in the background: $CP the request, its status in $T/dl.code once it is answered
+download() {
+  echo "$1" > "$T/site.mode"; rm -f "$T/site.go" "$T/dl.code"
+  curl -s -m 60 -H "X-Liascape-Token: $TOKEN" -H 'Content-Type: application/json' -o "$T/dl.body" -w '%{http_code}' -X POST "$U/download" \
+    -d "$(jq -nc --argjson s "$SRCNO" --arg u "$SITE" '{source: $s, apply: false, result: {title: "Half Rain", thumbnailUrl: ($u + "/thumb.jpg"), pageUrl: ($u + "/page")}}')" > "$T/dl.code" & CP=$!
+}
+# some of what is being fetched is on disk, in a file that isn't there otherwise
+partly() { [ -n "$(find "$LIB" -type f -newer "$T/mark" -size +"${1:-60}"k)" ]; }
+thumb_on() { [ -n "$(find "$LIB" -type f -newer "$T/mark" -name '*.jpg')" ]; }
+rains() { api "$U/library" | jq -c '[.[] | select(.videoPath | test("Half Rain|desktophut")) | .title]'; }
+# what the library folder holds of it: item folders, and staging folders
+left() { echo "$(find "$LIB/desktophut" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l) $(find "$LIB/.trash" -mindepth 1 -maxdepth 1 -type d \( -name 'download-*' -o -name 'link-*' \) 2>/dev/null | wc -l)"; }
+clean() { [ "$(left)" = "0 0" ]; }
+wipe() { rm -rf "$LIB/desktophut"; }   # a RED run: what one case left doesn't decide the next
+startbe
+SRCNO=$(api "$U/sources" | jq 'map(.name | ascii_downcase) | index("desktophut")')
+[ -n "$SRCNO" ] && [ "$SRCNO" != null ] || bad "no DesktopHut in /sources (proved nothing)"
+
+touch "$T/mark"; download hold
+if within 10 partly; then :; else bad "half the video never reached the disk (proved nothing): $(cat "$T/dl.body" 2>/dev/null)"; fi
+check "half of it here: /library lists nothing of it" "$(rains)" "[]"
+kill "$CP" 2>/dev/null; wait "$CP" 2>/dev/null
+within 5 clean
+check "cancelled there: nothing listed, nothing left on disk" "$(rains) $(left)" "[] 0 0"; wipe
+
+download drop; wait "$CP"
+check "the connection dropped half-way: the download fails, nothing listed, nothing left" "$(cat "$T/dl.code") $(rains) $(left)" "500 [] 0 0"; wipe
+
+# a trash batch waiting for its Undo, and a link named like a download's folder to one of the user's: a start deletes neither's files
+mkdir -p "$LIB/.trash/0badcafe/imported/kept" "$T/theirs"; echo keep > "$LIB/.trash/0badcafe/imported/kept/kept.mp4"; echo mine > "$T/theirs/mine.mp4"
+ln -s "$T/theirs" "$LIB/.trash/download-$(printf 'a%.0s' $(seq 32))"
+for how in KILL TERM; do
+  touch "$T/mark"; download hold; within 10 partly || bad "SIG$how: half the video never reached the disk (proved nothing)"
+  kill -$how "$BP"; wait "$BP" 2>/dev/null; wait "$CP" 2>/dev/null; startbe
+  check "SIG$how half-way, a new start: no half file listed" "$(rains)" "[]"
+  within 10 clean
+  check "…and nothing of it left on disk" "$(left)" "0 0"
+  if [ $how = KILL ]; then
+    download whole; wait "$CP"
+    check "…downloaded again: one item under its own name, whole, with its thumbnail and page" \
+      "$(cat "$T/dl.code") $(rains) $(cmp -s "$SITEV" "$LIB/desktophut/Half Rain/Half Rain.mp4" && echo whole || echo half) $(ls "$LIB/desktophut" | grep -v '^index' | paste -sd,) $(item "Half Rain" | jq -c --arg u "$SITE/page" '[.sourceId == $u, .thumbnailPath != null]')" \
+      '200 ["Half Rain"] whole Half Rain [true,true]'
+    api -o /dev/null -X POST "$U/library/delete" -d "$(item "Half Rain")"
+  fi
+  wipe
+done
+touch "$T/mark"; download thumb; within 10 partly 100 || bad "the whole video never reached the disk (proved nothing)"; within 5 thumb_on || bad "the thumbnail never started (proved nothing)"
+check "the video whole, its thumbnail still coming: not listed yet" "$(rains)" "[]"
+kill -KILL "$BP"; wait "$BP" 2>/dev/null; wait "$CP" 2>/dev/null; startbe; within 10 clean
+check "SIGKILL there, a new start: nothing listed, nothing left" "$(rains) $(left)" "[] 0 0"; wipe
+# an import from a pasted link, cut off: its folder in the trash goes too
+echo hold > "$T/site.mode"; rm -f "$T/site.go"; touch "$T/mark"
+api -o /dev/null -X POST "$U/library/import-link" -d "$(jq -nc --arg u "$SITE/rain.mp4" '{url: $u}')" & CP=$!
+within 10 partly || bad "the link's half never reached the disk (proved nothing)"
+kill -KILL "$BP"; wait "$BP" 2>/dev/null; wait "$CP" 2>/dev/null; startbe; within 10 clean
+check "SIGKILL during a link's import, a new start: nothing listed, nothing left" "$(item rain) $(left)" "null 0 0"
+check "the starts left the trash's batch and what the link leads to alone" "$(cat "$LIB/.trash/0badcafe/imported/kept/kept.mp4") $(cat "$T/theirs/mine.mp4")" "keep mine"
 kill "$FP" 2>/dev/null
 stopbe
 

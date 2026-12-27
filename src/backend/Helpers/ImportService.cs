@@ -268,16 +268,19 @@ public static partial class ImportService
         return media == null ? null : LibraryService.IsSymlink(media);
     }
 
-    private static string NewStage() => Path.Combine(LibraryService.TrashPath, $"{StagePrefix}{Guid.NewGuid():N}"[..15]);
-    private const string StagePrefix = "import-";
+    private static string NewStage() => Path.Combine(LibraryService.TrashPath, $"import-{Guid.NewGuid():N}"[..15]);
 
-    // The staging folders on disk; at startup, before any import, all left by a run that was cut off. Never an "-old" one
-    // (Replace): it may hold the only copy of an item that was being replaced.
+    // The staging folders on disk; at startup, before any import or download, all left by a run that was cut off: an import's,
+    // a download's (DownloadHelper.FetchAsync) and a pasted link's (LinkImportOps.DirectAsync). By their whole names, so
+    // never an import's "-old" one (Replace), which may hold the only copy of an item that was being replaced, nor a batch
+    // that waits for its Undo. Guard: scripts/test-item-actions.sh § browse download
     internal static List<string> LeftStages()
     {
-        try { return Directory.GetDirectories(LibraryService.TrashPath, StagePrefix + "*").Where(d => !d.EndsWith("-old", StringComparison.Ordinal)).ToList(); }
+        try { return Directory.GetDirectories(LibraryService.TrashPath).Where(d => StageName().IsMatch(Path.GetFileName(d))).ToList(); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return []; }
     }
+    [System.Text.RegularExpressions.GeneratedRegex(@"^(import-[0-9a-f]{8}|(download|link)-[0-9a-f]{32})\z")]
+    private static partial System.Text.RegularExpressions.Regex StageName();
 
     // The item an import was cut off in (the app killed, a power cut), at startup before any other import: `key` was that
     // import's (AdmitAsync's `placing`). A file half copied goes. A folder with no index entry is that import's own: whole, it

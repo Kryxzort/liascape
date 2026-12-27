@@ -15,10 +15,10 @@
       "mine.txt: mine"
     ]
   },
-  "a name taken meanwhile: a download\u0027s, its item deleted": {
-    "item": "error: IOException",
+  "a name taken meanwhile: a download\u0027s, while its file comes": {
+    "item": "$LIB/imported/Taken Later (1)/Taken Later (1).mp4",
     "link": "$TMP/theirs",
-    "next": false,
+    "next": true,
     "theirs": [
       "mine.txt: mine"
     ]
@@ -795,9 +795,7 @@
       }
     ],
     "item": "error: HttpRequestException",
-    "library": {
-      "$LIB/desktophut": "dir"
-    },
+    "library": {},
     "progress": -1
   },
   "download: two downloads of one Workshop item at once, linked": {

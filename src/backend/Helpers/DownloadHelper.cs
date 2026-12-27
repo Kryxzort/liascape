@@ -86,56 +86,67 @@ public static class DownloadHelper
 
     // A web source's file (fetched with its Referer) or a file on this PC (linked, or copied) → <library>/<title>/<title>.<ext>
     // (a picture: <title>.still.<ext>, LibraryService.StillName)
-    // with its thumbnail and its animated preview beside it; a title already taken there gets " (n)". A download that fails
-    // leaves nothing: its new folder goes with it.
+    // with its thumbnail and its animated preview beside it; a title already taken there gets " (n)". All of it is fetched into
+    // a folder of its own in the library's trash and only then given the item's folder: a listing takes any video there for a
+    // wallpaper, half of one too. A download that fails leaves nothing; one the app died in leaves only that staging folder,
+    // which the next start clears (ImportService.LeftStages).
+    // Guard: scripts/test-item-actions.sh § browse download
     private static async Task<LibraryItem> FetchAsync(Request r, IProgress<double>? progress, CancellationToken ct)
     {
         var d = r.Detail;
         string source = r.Library ?? LibraryStore.Imported;
-        string key, folder;
-        lock (KeyGate)
-        {
-            string dir = LibraryStore.SourceDir(source);
-            // a title that leaves no name would make the key "" and the item's folder the library folder itself
-            string name = LibraryService.SanitizeName(d.Title) is { Length: > 0 } n ? n : "wallpaper";
-            Directory.CreateDirectory(dir);
-            // made, not looked for first: a folder import may link the user's own folder under that name at any moment (index.json
-            // is the library's own file, there or not yet)
-            key = Enumerable.Range(0, int.MaxValue).Select((n) => n == 0 ? name : $"{name} ({n})")
-                .First((k) => k != "index.json" && LibraryService.MakeNewDir(Path.Combine(dir, k)));
-            folder = Path.Combine(dir, key);
-        }
+        // each staged file's name is this and what follows the key in its own
+        const string staged = "file";
+        string stage = Directory.CreateDirectory(Path.Combine(LibraryService.TrashPath, $"download-{Guid.NewGuid():N}")).FullName;
         try
         {
             // a still (a picture, Wallhaven's) lands as it came under a still's name, apart from its <key>.jpg thumbnail
             // Guard: scraper-selftest "download: a still …"
             string ext = UrlExt(d.DownloadUrl);
             bool picture = ImportService.ImageExtensions.Contains(ext);
-            string media = Path.Combine(folder, picture ? LibraryService.StillName(key, ext) : key + (VideoExts.Contains(ext) ? ext : ".mp4"));
+            string media = Path.Combine(stage, picture ? LibraryService.StillName(staged, ext) : staged + (VideoExts.Contains(ext) ? ext : ".mp4"));
             await BringAsync(d.DownloadUrl, media, r.CopyLocalFiles, d.Referrer, progress, ct);
-            // the library lists the item by now: deleted meanwhile, its name may be a link to the user's own folder, which the
-            // pictures must not go into. Guard: scraper-selftest "a name taken meanwhile: a download's, its item deleted"
-            if (!Directory.Exists(folder) || LibraryService.IsSymlink(folder)) throw new IOException("It was removed from the library while it was downloading.");
-            string? still = await AssetAsync(r.ThumbnailUrl, folder, key, ".jpg", r.CopyLocalFiles, ct);
+            string? still = await AssetAsync(r.ThumbnailUrl, stage, staged, ".jpg", r.CopyLocalFiles, ct);
             // a picture with no thumbnail (an import from a link brings no address, or the thumbnail's fetch failed) gets its
             // card picture from itself, as a file import makes one; one ffmpeg can't read stays without, never a failed download.
             // Guard: scraper-selftest "download: a still with no thumbnail address, its card picture from the picture"
             if (still == null && picture)
             {
-                string made = Path.Combine(folder, key + ".jpg");
+                string made = Path.Combine(stage, staged + ".jpg");
                 await ImportService.ThumbnailAsync(media, made, picture: true);
                 if (File.Exists(made)) still = made;
             }
             // only an animated format is the animated preview; a still there is none (the card plays the video instead)
-            string? moving = AnimatedExts.Contains(UrlExt(r.AnimatedUrl)) ? await AssetAsync(r.AnimatedUrl, folder, key, null, r.CopyLocalFiles, ct) : null;
+            string? moving = AnimatedExts.Contains(UrlExt(r.AnimatedUrl)) ? await AssetAsync(r.AnimatedUrl, stage, staged, null, r.CopyLocalFiles, ct) : null;
+            ct.ThrowIfCancellationRequested();
+
+            string key, folder;
+            lock (KeyGate)
+            {
+                string dir = LibraryStore.SourceDir(source);
+                // a title that leaves no name would make the key "" and the item's folder the library folder itself
+                string name = LibraryService.SanitizeName(d.Title) is { Length: > 0 } n ? n : "wallpaper";
+                Directory.CreateDirectory(dir);
+                // made, not looked for first: a folder import may link the user's own folder under that name at any moment (index.json
+                // is the library's own file, there or not yet)
+                key = Enumerable.Range(0, int.MaxValue).Select((n) => n == 0 ? name : $"{name} ({n})")
+                    .First((k) => k != "index.json" && LibraryService.MakeNewDir(Path.Combine(dir, k)));
+                folder = Path.Combine(dir, key);
+                string? Land(string? from)
+                {
+                    if (from == null) return null;
+                    string to = Path.Combine(folder, key + Path.GetFileName(from)[staged.Length..]);
+                    File.Move(from, to);
+                    return to;
+                }
+                // the media first: imported/ takes a lone <key>.gif for the wallpaper itself
+                try { media = Land(media)!; still = Land(still); moving = Land(moving); }
+                catch { LibraryService.DropNewDir(folder); throw; }
+            }
             Record(source, key, d, sourceUrl: r.SourceId);
             return Item(d, r.SourceId, media, still, moving);
         }
-        catch
-        {
-            LibraryService.DropNewDir(folder);
-            throw;
-        }
+        finally { LibraryService.TryDeleteDir(stage); }
     }
 
     // `from` (a URL, or a file on this PC) → `to`. A local file is linked unless `copy`; a URL is fetched with the shared

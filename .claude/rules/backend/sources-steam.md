@@ -6,6 +6,7 @@ paths:
   - "src/backend/Models/WorkshopFilter.cs"
   - "src/backend/Helpers/Steam*.cs"
   - "src/backend/Helpers/SecretStore.cs"
+  - "src/backend/Helpers/DownloadHelper.cs"
   - "src/backend/Helpers/Workshop*.cs"
   - "src/backend/Web/Steam*.cs"
   - "src/backend/Web/WorkshopSubOps.cs"
@@ -55,6 +56,9 @@ themselves. How the Steam side works (sessions, the one-off and preset-base rout
   the download (`IBrowseSource.GetDownloadDetailAsync`), whose file is the one the API names. Why: `docs/decisions.md` §
   "Read Wallhaven's tags with the download, not while browsing". Guard: scraper-selftest "wallhaven sidebar look at a
   Browse card, no call", "wallhaven download: the uploader and tags, one call".
+- Fetch a download's files into a staging folder under the library's `.trash`, never into its item folder (a listing takes
+  any video there for a wallpaper, half of one too), and name it so `ImportService.LeftStages` clears it at the next start.
+  Guard: `scripts/test-item-actions.sh` § browse download.
 - A still a source downloads lands as it came (`LibraryService.StillName`: `<key>.still.<ext>`), never re-encoded.
   Guard: scraper-selftest "download: a still, as the library lists it". One that comes with no thumbnail (an import
   from a link, a failed thumbnail fetch) gets its `<key>.jpg` card picture from the picture, the file import's way
