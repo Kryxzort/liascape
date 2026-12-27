@@ -1194,18 +1194,17 @@ export const useStore = create<State>((set, get) => ({
   // the bar as the backend has it: its items, and unless an edit's save is on its way its settings and the name it is saved
   // under (another playlist played from the tray, its own renamed or deleted: a later save would post the old ones back).
   // An edit made here since it was asked is newer than the answer: it stays, and the bar is read again once it is saved.
-  // Guard: probe-plbar bar:heldRead
+  // Guard: probe-plbar bar:heldRead, bar:waitingEdit, bar:oldRead
   async syncPlaylist() {
     for (;;) {
-      const r = await readBar().catch(() => null), p = r?.bar;
-      if (!r || !p) return;
+      const r = await readBar(get).catch(() => null), p = r?.bar;
+      if (!r || !p || !r.newest()) return;
       if (!r.itemsEdited()) set({ playlist: p.videoPaths });
       if (!r.edited()) {
         if ((p.name ?? null) !== get().playlistName) barGen++; // as readBackend: maybe another playlist
         set({ playlistSettings: p.settings ?? DEFAULT_PS, playlistName: p.name ?? null });
         return;
       }
-      await flushPlaylistSave(get);
     }
   },
   inPlaylist(path) { return get().playlist.includes(path); },
@@ -1758,13 +1757,20 @@ function flushPlaylistSave(get: () => State): Promise<void> {
   }
   return barSaves;
 }
-// The bar as the backend has it, asked once the saves on their way are in; askCurrent's rule, for the bar. `edited`,
-// `itemsEdited`: whether this page has changed it (its items) since, so that part of the answer is older than what is shown
-async function readBar() {
-  await barSaves;
-  const edits = barEdits, items = itemEdits;
+// The bar as the backend has it, asked once this page's edits of it are in, the waiting one sent first: its save going out
+// while the answer is on its way would leave nothing to tell that answer is older. askCurrent's rule, for the bar. `edited`,
+// `itemsEdited`: whether this page has changed it (its items) since, so that part of the answer is older than what is shown.
+// `newest`: asked right before an answer is shown, false when one asked later already was (libraryNewest's rule): a rename,
+// a delete or an Undo changes the bar without an edit here, and only the order tells its own read from one held up since before
+let barAsked = 0, barShown = 0;
+async function readBar(get: () => State) {
+  do await flushPlaylistSave(get); while (playlistBarSavePending); // an edit made during the wait goes first too
+  const at = ++barAsked, edits = barEdits, items = itemEdits;
   const bar = await api.playlistState();
-  return { bar, edited: () => playlistBarSavePending || barEdits !== edits, itemsEdited: () => itemsUnsaved || itemEdits !== items };
+  return {
+    bar, edited: () => playlistBarSavePending || barEdits !== edits, itemsEdited: () => itemsUnsaved || itemEdits !== items,
+    newest: () => { if (at < barShown) return false; barShown = at; return true; },
+  };
 }
 
 // How long the first reads may take before the backend counts as down. A slow start answers well inside it (.NET's first
@@ -1874,7 +1880,7 @@ async function readBackend(set: Setter, get: () => State): Promise<boolean> {
   const curQ = askCurrent(), hGen = hiddenGen, sGen = screensEvents;
   const hiddenRead = api.hidden().then((v) => { hiddenAnswer = { h: { library: v.library ?? {}, browse: v.browse ?? {} }, gen: hGen }; return v; });
   const [sources, themes, settings, cur, lib, pstate, names, depth, steam, todo, ops, hidden, screens] = await Promise.all([
-    r(api.sources()), r(api.themes()), r(api.settings()), r(curQ.reply), r(libRead), r(readBar()),
+    r(api.sources()), r(api.themes()), r(api.settings()), r(curQ.reply), r(libRead), r(readBar(get)),
     r(api.playlistNames(), false), r(api.undoDepth(), false), r(api.steamStatus(), false), r(api.steamTodo(), false),
     r(api.libraryOps(), false), r(hiddenRead, false), r(api.screens(), false),
   ]);
@@ -1900,7 +1906,7 @@ async function readBackend(set: Setter, get: () => State): Promise<boolean> {
   }
   if (cur) { if (curQ.fresh()) p.playingBy = byTarget(cur.v); p.keepCurrent = !!cur.v?.keep; p.scenesBlocked = cur.v?.scenesBlocked ?? null; if (curQ.holdFresh()) p.vramHold = cur.v?.vramHold ?? null; }
   if (lib) { if (libraryNewest(libGen)) p.libraryItems = keepSame(st.libraryItems, lib.v); p.libraryRead = true; p.libraryError = null; }
-  if (pstate && !pstate.v.edited()) {
+  if (pstate && !pstate.v.edited() && pstate.v.newest()) {
     const bar = pstate.v.bar;
     if ((bar?.name ?? null) !== st.playlistName) barGen++; // another playlist loaded elsewhere
     p.playlist = bar?.videoPaths ?? []; p.playlistSettings = bar?.settings ?? DEFAULT_PS; p.playlistName = bar?.name ?? null;

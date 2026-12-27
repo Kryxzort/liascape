@@ -18,6 +18,10 @@
 //                    what it brought back
 //   bar:heldRead     an answer to the bar's read held back until an edit made after it was asked is saved: the edit stays on the
 //                    page, and the next save doesn't post the old value back
+//   bar:waitingEdit  a read of the bar while an edit's save still waits: the save goes first, so an answer held back doesn't put
+//                    the old value back
+//   bar:oldRead:<k>  a read asked before a rename (k: sync = another client's change, pass = the socket back up) and answered
+//                    after it: the page's next save still posts the new name
 //   bar:lateSave     a save of the bar still on its way when a playlist is renamed: the rename waits until it is in
 //   dialog:elsewhere a rename refused after the dialog was closed and Settings opened says why there
 //   text:count:<m>   the bar's count (components/EaseNumber.tsx) changes in place, never pops: a step of one rolls (the old number
@@ -766,12 +770,14 @@ app.whenReady().then(async () => {
       });
     }
     // the page's reads (m GET: the answer is kept) or saves (m POST: not sent yet) of the bar wait here until __let(); every
-    // request to a playlist's rename is noted
-    const holdBar = (m) => page(`const f = window.fetch.bind(window), held = window.__held = []; window.__renames = 0; let on = true;
+    // request to a playlist's rename is noted, and the last bar posted. `first`: only the first of them waits
+    const holdBar = (m, first = false) => page(`const f = window.fetch.bind(window), held = window.__held = []; window.__renames = 0; let on = true;
       window.__let = () => { on = false; for (const go of held) go(); };
       window.fetch = async (u, o = {}) => { const p = String(u).split("?")[0], m = (o.method || "GET").toUpperCase();
         if (p.endsWith("/playlist/rename")) window.__renames++;
+        if (p.endsWith("/playlist/state") && m === "POST") window.__posted = JSON.parse(o.body);
         if (!on || !p.endsWith("/playlist/state") || m !== "${m}") return f(u, o);
+        window.__asked?.(); if (${first}) on = false;
         if (m === "POST") { await new Promise((go) => held.push(go)); return f(u, o); }
         const r = await f(u, o), t = await r.text(); await new Promise((go) => held.push(go));
         return new Response(t, { status: r.status, headers: r.headers }); };`);
@@ -796,6 +802,48 @@ app.whenReady().then(async () => {
         if ((await barNow()).settings.overrideGlobalSettings !== false) v.push("the next save posted the old setting back");
         return v;
       } finally { await open(); }
+    });
+    await cell("bar:waitingEdit", async () => {
+      const v = [];
+      try {
+        await open();
+        await page(`document.querySelector('.playlist-bar-head [title="Playlist settings"]').click();`); await sleep(600);
+        const box = `[...document.querySelectorAll(".modal label.ck")].find((l) => l.textContent.includes("Override global rotation"))?.querySelector("input")`;
+        if ((await js(`${box}?.checked`)) !== true) return ["the playlist's own rotation isn't ticked — proved nothing"];
+        await holdBar("GET");
+        // unticked, then ticked and unticked again every 40 ms: its save is still waiting whenever the page reads the bar
+        await page(`${box}.click(); const t = setInterval(() => { ${box}.click(); ${box}.click(); }, 40);
+          window.__asked = () => { clearInterval(t); window.__asked = null; };`);
+        if ((await js(`${box}.checked`)) !== false) return ["the click didn't untick it — proved nothing"];
+        await post("/playlist/state", { name: null }); // from outside the page: it reads the bar again
+        if (await heldOne() === null) return ["the page never read the bar again — proved nothing"];
+        if (await until(async () => (await barNow()).settings.overrideGlobalSettings === false, 5000) === null) return ["the edit was never saved — proved nothing"];
+        await js("window.__let()"); await sleep(600);
+        if ((await js(`${box}.checked`)) !== false) v.push("the older answer put the setting back on the page");
+        return v;
+      } finally { await open(); }
+    });
+    for (const kind of ["sync", "pass"]) await cell(`bar:oldRead:${kind}`, async () => {
+      const d = win.webContents.debugger; if (!d.isAttached()) d.attach("1.3");
+      await d.sendCommand("Page.enable");
+      const { identifier } = await d.sendCommand("Page.addScriptToEvaluateOnNewDocument", { source: `(() => { const W = window.WebSocket, socks = window.__socks = [];
+        window.WebSocket = class extends W { constructor(...a) { super(...a); socks.push(this); } }; })()` });
+      try {
+        await open(); await openLoad(true, ["Autumn", "Night"]);
+        await post("/playlist/state", { name: "Autumn" }); await sleep(600); // the page has read it
+        await holdBar("GET", true);
+        if (kind === "sync") await post("/playlist/state", { name: "Autumn" });
+        else await js("window.__socks.forEach((s) => s.close())"); // it opens again after 1 s, and the page reads everything
+        if (await heldOne() === null) return ["the page never read the bar again — proved nothing"];
+        await clickOn('.pl-modal [aria-label="Rename Autumn"]'); await sleep(400);
+        await win.webContents.insertText("Zen"); await sleep(100); key("Enter");
+        if (await until(async () => (await named()).includes("Zen"), 5000) === null) return ["the dialog never showed the new name — proved nothing"];
+        await js("window.__let()"); await sleep(600);
+        await js(`document.querySelector(".pl-item .pl-remove").click()`);
+        if (await until(() => js("!!window.__posted"), 5000) === null) return ["the edit was never saved — proved nothing"];
+        const name = await js("window.__posted.name");
+        return name === "Zen" ? [] : [`the answer asked before the rename put ${name} back: the next save posted it`];
+      } finally { await d.sendCommand("Page.removeScriptToEvaluateOnNewDocument", { identifier }); await open(); }
     });
     await cell("bar:lateSave", async () => {
       const v = [];

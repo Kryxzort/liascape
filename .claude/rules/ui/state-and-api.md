@@ -28,7 +28,7 @@ and § Settings & state.
 - `library-item-changed` carries only changed fields: spread them into the item (`itemChangedByBackend`), never default the missing ones.
 - Every POST carries the page's `X-Liascape-Client` id (`CLIENT_ID`) so the page skips the echo of its own save (`playlist-changed`).
 - Trash/undo: drop the items from the playlist bar first, then re-read it (`syncPlaylist()`).
-- Read the playlist bar only through `readBar()`: it asks once the bar's saves are in, and says whether an edit made since is newer than the answer. Guards: probe-plbar `bar:heldRead`, `bar:lateSave`.
+- Read the playlist bar only through `readBar()`: it sends the waiting save and asks once the bar's saves are in, and says whether an edit made since is newer than the answer (`edited`) and whether a read asked later was shown already (`newest`). Guards: probe-plbar `bar:heldRead`, `bar:waitingEdit`, `bar:oldRead`, `bar:lateSave`.
 - The Undo button's count comes from the answer that changed it: every backend answer that adds or takes an Undo step (a
   delete, a Delete from source, the Browse sidebar's Unsubscribe, a Hide, an Undo) carries `undo` `{depth, version}`
   (`AppOps.UndoDepth`), applied at once through `undoOf`, which drops an older `version`; never wait on a library read for
