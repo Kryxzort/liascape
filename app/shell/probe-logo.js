@@ -5,8 +5,8 @@
 //                       480 / 600 / 720 / 750 px: below 761 px the bar wraps in whole rows of one height (--row, 36 px): every control in
 //                       it is that tall, the tabs' top and height and the bar's top are the same on Library, Browse and Settings
 //                       (≤ 0.25 px), the bar's height is rows × row + its gaps and padding on every tab, nothing runs past its edge;
-//                       480 / 600 px take a second row on some tab, 720 / 750 px fit one row on Library and Browse; Settings takes
-//                       two there (its tabs, level switch and screen carousel in one row need 774 px)
+//                       480 / 600 px take a second row on some tab, 720 / 750 px fit one row on every tab (Settings' tabs, level
+//                       switch and screen carousel too)
 //   logo:topbar:720:full / :750:full  with Undo (a trashed item) and Stop (a wallpaper playing) shown, the bar that wraps at these
 //                       widths on some tab: the same on the three tabs
 //                       800 / 840 / 1100 / 1400 px: the logo is the top bar's first thing, at its left padding, 24 px, centred on the
@@ -292,9 +292,8 @@ app.whenReady().then(async () => {
       });
     }
     // below 761 px the bar wraps in rows of one height (the logo is gone below 800 px): a tab switch moves neither the tabs nor
-    // the bar's top, and the bar is as tall as its rows. At 720 and 750 px Library and Browse fit
-    // one row. Settings doesn't: its tabs (259 px), level switch (371 px) and the screen carousel (92 px, there with any screen
-    // connected) make 774 px with the gaps and padding, so it takes exactly two at both
+    // the bar's top, and the bar is as tall as its rows. At 720 and 750 px every tab fits one row, Settings with its level switch
+    // and the screen carousel (there with any screen connected) beside the tabs
     for (const [w, wraps] of [[480, true], [600, true], [720, false], [750, false]]) {
       await cell(`logo:topbar:${w}`, async () => {
         const v = [];
@@ -304,8 +303,7 @@ app.whenReady().then(async () => {
         if (Math.abs(r0.W - w) > 3) return [`the window is ${r0.W} px wide (asked ${w}) — proved nothing`];
         const all = await narrowBar(`${w} px`, v);
         if (wraps && !all.some((r) => r.rows > 1)) v.push(`the bar never wrapped at ${w} px — proved nothing`);
-        if (!wraps) for (const r of all) { const want = r.tab === "Settings" ? 2 : 1;
-          if (r.rows !== want) v.push(`${r.tab}: the bar takes ${r.rows} rows at ${w} px with neither Undo nor Stop (want ${want})`); }
+        if (!wraps) for (const r of all) if (r.rows !== 1) v.push(`${r.tab}: the bar takes ${r.rows} rows at ${w} px with neither Undo nor Stop (want 1)`);
         return v;
       });
     }

@@ -296,10 +296,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        on its default page, preset1). The one fault found, 2904908532's track-name text script failing on its
        `import`, is fixed (fork patch 0158). Once the owner names the scene and the fault, reproduce it in a private
        player and fix it.
-67. [ ] The top bar on Settings takes two rows (101 px instead of 57) in a window 720 to 760 px wide: the tabs (259 px),
-       the level switch (371) and the screen carousel (92) need 774 with their gaps. Back to one row there, by tighter
-       gaps or a narrower level switch at that width, no label shortened. The cell `logo:topbar:720` expects two rows on
-       Settings until then: change it to one with the fix.
 
 ## Ready-to-do backlog (owner, 2026-11-16: next after Queued; each gets a short brainstorm before it starts)
 53. [ ] **Multi-monitor management**, what is left of it (each screen's own wallpaper, playlist and settings, the top

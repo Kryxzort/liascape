@@ -2793,6 +2793,12 @@ button.wf-field-x:hover { color: var(--text); background: color-mix(in srgb, var
   .topbar > .spacer { display: none; }
   .topbar > .tb-refresh { width: var(--row); }
 }
+/* Settings' tabs, level switch and the screen carousel in one row from 720 px on: at their full padding they need 774 px, at
+   this one about 702. Guard: probe-logo logo:topbar:720 / 750 */
+@media (min-width: 641px) and (max-width: 760px) {
+  .topbar .tab { padding-inline: 10px; }
+  .topbar .seg.row :is(.seg-opt, .seg-ghost) { padding-inline: 7px; }
+}
 @media (max-width: 640px) {
   .topbar { padding: 8px 10px; gap: 6px 8px; }
   .tab { padding: 6px 10px; }
