@@ -24,7 +24,12 @@ public sealed class PlayerState
     {
         var client = LiascapePlayerClient.Shared;
         if (!client.SocketExists) return new(null);
-        try { return new(client.Call("state", null, LiascapePlayerClient.QuickMs)); }
+        try
+        {
+            // named as the readers below name it: that is how scripts/check-player-api-schema.py knows whose fields they read
+            var st = client.Call("state", null, LiascapePlayerClient.QuickMs);
+            return new(st);
+        }
         catch (LiascapePlayerException) { return new(null); }
     }
 
