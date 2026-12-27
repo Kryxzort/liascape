@@ -28,7 +28,8 @@ Guard: `scripts/test-saved-playlists.sh`), per-source library `index.json` (`.cl
 the hidden cards `~/.local/share/liascape/hidden.json` (`src/backend/Helpers/HiddenItems.cs`: `Change` touches only the keys it names; a file
 that doesn't parse is never written over; Guard: `scripts/test-hidden.sh`), the screens `~/.config/liascape/screens.json`
 (`ScreensFile`, written only by `ScreensService.Update`; a file that doesn't parse is never written over).
-The CLI, `serve` and the player-side processes all read and write them concurrently.
+The CLI, `serve` and the player-side processes all read and write them concurrently, but for the failed imports
+`~/.local/share/liascape/import-failures.json`: `serve`'s alone (`src/backend/Web/ImportFailures.cs`).
 
 ## Writing
 - Every settings write is field-level: `SettingsService.Update(s => s.Field = …)` or `Patch`. `Save` is private; never load, change and save a whole copy (it reverts what another writer saved meanwhile).

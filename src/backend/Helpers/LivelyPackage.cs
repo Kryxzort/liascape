@@ -52,6 +52,9 @@ public static class LivelyPackage
         public const string NotLively = "Not a Lively Wallpaper package: no LivelyInfo.json at its root";
         public static string TooMany => FormattableString.Invariant($"Too many files to import (over {MaxEntries:N0})");
         public static string TooBig => $"Too big to import (over {Size(MaxBytes)} unpacked)";
+        // one of these, not an exception's own words
+        public static bool Is(string s) => s is BadInfo or Web or Address or App or FileKind or Missing or Outside or ZipPath or ZipTwice
+            or ZipLink or BadZip or NotLively || s == TooMany || s == TooBig;
         private static string Size(long b) => b >= 1_000_000_000 ? FormattableString.Invariant($"{b / 1e9:0.#} GB") : FormattableString.Invariant($"{b / 1e6:0.#} MB");
     }
 

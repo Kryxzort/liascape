@@ -26,6 +26,11 @@
 #          into it lists its items as subscriptions (the user's own file beside them as usual); /library/import-found of every
 #          path lands only the user's file, and watching the parent never imports a subscription, old or new: nothing in
 #          the library links into Steam's folder and Steam's files are unchanged.
+#  failed: imports that don't end in the library (GET /library/import-failures): good and bad files together land the good
+#          ones and tell each other by name and plain reason, nothing half-imported, no source changed; told until a page has
+#          shown them (/library/import-failures/seen), a restart between or not; one that comes in later, or goes from its
+#          watched folder, is told no more; a watched folder's unreadable file is tried and told once per change of it,
+#          whatever passes and restarts follow.
 #  presets: Wallpaper Engine's own preset files (scripts/test-fixtures/presets) in a tree scan as one scene item each,
 #          `preset` with their base's id; a preset imported (copied or linked) is its own preset item over its base from the
 #          same tree, the same way; a base the user unticked never comes (watched or not: "Needs its base scene"), nor one
@@ -74,7 +79,7 @@ if [ -z "${LIASCAPE_FOLDERS_T:-}" ]; then
   trap cleanup EXIT
   trap 'exit 130' INT TERM HUP
   export DOTNET LIASCAPE_FOLDERS_T=$T
-  timeout -k 10 400 unshare -rnm bash "$ROOT/scripts/test-netns.sh" "$T" bash "${BASH_SOURCE[0]}"
+  timeout -k 10 480 unshare -rnm bash "$ROOT/scripts/test-netns.sh" "$T" bash "${BASH_SOURCE[0]}"
   exit $?
 fi
 
@@ -206,6 +211,7 @@ check "a relative path is no path" "$(post /library/scan '{"paths":["src"]}' | j
 
 echo "== import: link and copy"
 P() { jq -nc --args '$ARGS.positional' "$@"; }
+treesum() { (cd "$1" && find . -type f -print0 | sort -z | xargs -0 sha1sum | sha1sum); }
 post /library/import-found "$(jq -nc --argjson p "$(P "$S/loose.mp4" "$S/we-video" "$S/1111111111" "$S/still.png")" '{paths: $p, copy: false}')" > /dev/null
 wait_for 30 idle; wait_for 10 has "Scene One"
 check "only the paths sent land" "$(lib | jq -c '[.[].title] | sort')" '["Scene One","Subscribed","WE Video","already","loose","still"]'
@@ -450,6 +456,67 @@ vid "$W2/k.mp4"
 if wait_for 10 has k; then ok "a new file comes in by the periodic pass"; else bad "a new file comes in by the periodic pass"; fi
 stopbe
 
+echo "== failed: an import that doesn't end in the library is told, by name and reason, until a page has shown it"
+startbe LIASCAPE_WATCH_DEBOUNCE_MS=300 LIASCAPE_WATCH_STABLE_MS=500 LIASCAPE_WATCH_RESCAN_MS=1500
+FL=$T/failed; FW=$T/failed-watch; mkdir -p "$FL" "$FW"
+UNREAD="It can't be read as a picture: it's damaged, or not a picture"
+# the untold failures under $1, [name, reason] in order
+failures() { api "$U/library/import-failures" | jq -c --arg d "$1/" '[.failures[] | select(.path | startswith($d)) | [.name, .reason]] | sort'; }
+failed_is() { [ "$(failures "$1")" = "$2" ]; }
+tried() { grep -c "import: $1: ffmpeg couldn't read" "$LOG"; }   # how often an import tried this picture
+vid "$FL/fgood.mp4"; pic "$FL/fpic.png"; echo "no picture" > "$FL/fbad.png"; head -c 40 "$FL/fpic.png" > "$FL/fcut.png"
+FL_SUM=$(treesum "$FL")
+check "nothing failed yet here" "$(failures "$FL")" '[]'
+post /library/import-found "$(jq -nc --argjson p "$(P "$FL/fbad.png" "$FL/fgood.mp4" "$FL/fcut.png" "$FL/fgone.mp4" "$FL/fpic.png")" '{paths: $p, copy: false}')" > /dev/null
+wait_for 30 idle; wait_for 10 has fpic
+check "good and bad together: the good ones land" "$(lib | jq -c --arg d "$IMP/f" '[.[] | select(.videoPath | startswith($d)) | .title | select(startswith("fgood") or startswith("fpic") or startswith("fbad") or startswith("fcut") or startswith("fgone"))] | sort')" '["fgood","fpic"]'
+FAILED="[[\"fbad.png\",\"$UNREAD\"],[\"fcut.png\",\"$UNREAD\"],[\"fgone.mp4\",\"It isn't there any more\"]]"
+check "…each of the others is told by its file's name and why, in plain words" "$(failures "$FL")" "$FAILED"
+check "…nothing of them is left in the library, their files unchanged" \
+  "$(find "$IMP" -maxdepth 1 \( -name 'fbad*' -o -name 'fcut*' -o -name 'fgone*' \) | wc -l) $(jq -c '[keys[] | select(startswith("fbad") or startswith("fcut") or startswith("fgone"))]' "$IMP/index.json") $(find "$LIB/.trash" -name 'import-*' 2>/dev/null | wc -l) $([ "$(treesum "$FL")" = "$FL_SUM" ] && echo unchanged)" \
+  "0 [] 0 unchanged"
+stopbe; startbe LIASCAPE_WATCH_DEBOUNCE_MS=300 LIASCAPE_WATCH_STABLE_MS=500 LIASCAPE_WATCH_RESCAN_MS=1500
+check "no page has shown them: still told after a restart" "$(failures "$FL")" "$FAILED"
+post /library/import-failures/seen "$(jq -nc --argjson p "$(P "$FL/fbad.png" "$FL/fgone.mp4")" '{paths: $p}')" > /dev/null
+check "a page showed two of them: only the other is still told" "$(failures "$FL")" "[[\"fcut.png\",\"$UNREAD\"]]"
+pic "$FL/fcut.png"; post /library/import-found "$(jq -nc --argjson p "$(P "$FL/fcut.png")" '{paths: $p, copy: false}')" > /dev/null; wait_for 30 idle; wait_for 10 has fcut
+check "…one that came in since is told no more" "$(failures "$FL")" '[]'
+post /library/import-found "$(jq -nc --argjson p "$(P "$FL/fbad.png")" '{paths: $p, copy: false}')" > /dev/null; wait_for 30 idle
+check "a file asked for again that fails again is told again" "$(failures "$FL")" "[[\"fbad.png\",\"$UNREAD\"]]"
+post /library/import-failures/seen "$(jq -nc --argjson p "$(P "$FL/fbad.png")" '{paths: $p}')" > /dev/null
+# a watched folder: a file that can't be read is tried and told once, not at every pass (every 1.5 s here) or start
+post /library/import-found "$(jq -nc --arg w "$FW" '{paths: [], copy: false, watch: $w}')" > /dev/null
+echo "no picture" > "$FW/wbad.png"
+BAD1="[[\"wbad.png\",\"$UNREAD\"]]"
+if wait_for 12 failed_is "$FW" "$BAD1"; then ok "a watched folder's file that can't be read is told"; else bad "a watched folder's file that can't be read is told — got $(failures "$FW")"; fi
+post /library/import-failures/seen "$(jq -nc --argjson p "$(P "$FW/wbad.png")" '{paths: $p}')" > /dev/null
+vid "$FW/wone.mp4"; wait_for 12 has wone; sleep 4
+check "…once: later passes leave it alone" "$(has wone && echo passed) $(tried "$FW/wbad.png") $(failures "$FW")" "passed 1 []"
+stopbe; startbe LIASCAPE_WATCH_DEBOUNCE_MS=300 LIASCAPE_WATCH_STABLE_MS=500 LIASCAPE_WATCH_RESCAN_MS=1500
+vid "$FW/wtwo.mp4"; wait_for 12 has wtwo; sleep 2
+check "…and so does a restart" "$(has wtwo && echo passed) $(tried "$FW/wbad.png") $(failures "$FW")" "passed 1 []"
+echo "still no picture" > "$FW/wbad.png"
+if wait_for 12 failed_is "$FW" "$BAD1"; then ok "changed and still unreadable: told again"; else bad "changed and still unreadable: told again — got $(failures "$FW")"; fi
+pic "$FW/wbad.png"
+if wait_for 12 has wbad; then ok "changed to a picture: it comes in"; else bad "changed to a picture: it comes in"; fi
+check "…and is told no more, though no page showed it" "$(failures "$FW")" '[]'
+# the picture the library has breaks: what's there stays, the failure is told once
+echo "broken now" > "$FW/wbad.png"
+if wait_for 12 failed_is "$FW" "$BAD1"; then ok "a watched item's changed file that can't be read is told"; else bad "a watched item's changed file that can't be read is told — got $(failures "$FW")"; fi
+AT=$(grep -c "watch: $FW/wbad.png: ffmpeg couldn't read" "$LOG"); sleep 4
+check "…tried once, its item still there" "$AT $(grep -c "watch: $FW/wbad.png: ffmpeg couldn't read" "$LOG") $(readlink "$IMP/wbad/wbad.still.png")" "1 1 $FW/wbad.png"
+rm "$FW/wbad.png"
+if wait_for 12 failed_is "$FW" '[]'; then ok "a file gone from the folder is told no more"; else bad "a file gone from the folder is told no more — got $(failures "$FW")"; fi
+# imported by the dialog and its folder watched from then on: told once, not again by the watch's first pass
+FD=$T/failed-both; mkdir -p "$FD"; echo "no picture" > "$FD/dbad.png"; vid "$FD/dgood.mp4"
+post /library/import-found "$(jq -nc --arg w "$FD" --argjson p "$(P "$FD/dbad.png" "$FD/dgood.mp4")" '{paths: $p, copy: false, watch: $w}')" > /dev/null; wait_for 30 idle
+check "a dialog's import that also watches the folder tells it" "$(failures "$FD")" "[[\"dbad.png\",\"$UNREAD\"]]"
+post /library/import-failures/seen "$(jq -nc --argjson p "$(P "$FD/dbad.png")" '{paths: $p}')" > /dev/null; sleep 4
+check "…the watch neither tries nor tells it again" "$(tried "$FD/dbad.png") $(failures "$FD")" "1 []"
+for d in "$FW" "$FD"; do post /library/watched "$(jq -nc --arg w "$d" '{path: $w, remove: true}')" > /dev/null; done
+for t in fgood fpic fcut wone wtwo dgood; do post /library/delete "$(item "$t")" > /dev/null; done
+stopbe
+
 echo "== presets: a preset folder is its own preset item and brings its base scene from the same tree"
 # Wallpaper Engine's own preset files (scripts/test-fixtures/presets: real Workshop ids), each with a synthetic preview.
 # Their bases are synthetic: 2932157836 a scene in another folder of the tree, 3419466417 a web wallpaper there (its
@@ -474,7 +541,6 @@ fxcopy 3520333138 "$PT/more/scenes-off"; pjset "$PT/more/scenes-off" '.title = "
 scene "$PT/scenes/2932157836" "Base One"; scene "$PT/scenes/3354740764" "Base Three (tree)"
 webdir() { mkdir -p "$1"; printf '{"type":"web","file":"index.html","title":"%s"%s}' "$2" "${3:+,\"workshopid\":\"$3\"}" > "$1/project.json"; echo '<html>' > "$1/index.html"; }
 webdir "$PT/web/3419466417" "Web Base" 3419466417; webdir "$PT/web2/900000077" "Web By Name"
-treesum() { (cd "$1" && find . -type f -print0 | sort -z | xargs -0 sha1sum | sha1sum); }
 PT_SUM=$(treesum "$PT"); FX_SUM=$(treesum "$FX")
 startbe LIASCAPE_WATCH_DEBOUNCE_MS=300 LIASCAPE_WATCH_STABLE_MS=800 LIASCAPE_WATCH_RESCAN_MS=60000
 check "the player binary resolves (the stub)" "$(api "$U/player-engine" | jq -r .available)" true
@@ -747,6 +813,8 @@ check "nothing written outside the library, no unpacked leftovers" \
 post /library/import-found "$(jq -nc --argjson p "$(P "$LL/small.zip" "$LL/large.zip")" '{paths: $p, copy: false}')" > /dev/null; wait_for 30 idle
 check "a zip that lies about its size: nothing lands, nothing is left behind" \
   "$(lib | jq -c '[.[].title | select(startswith("Lively Lie"))]') $(find "$IMP" -maxdepth 1 -name 'Lively Lie*' | wc -l) $(find "$LIB/.trash" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l) $(grep -c "import: $LL/.*The zip can't be read" "$LOG")" "[] 0 0 2"
+check "…both are told, by the zip's name" "$(api "$U/library/import-failures" | jq -c --arg d "$LL/" '[.failures[] | select(.path | startswith($d)) | [.name, .reason]] | sort')" \
+  '[["large.zip","The zip can'"'"'t be read"],["small.zip","The zip can'"'"'t be read"]]'
 check "…and the next scan says so" "$(post /library/scan "$(jq -nc --arg p "$LL" '{paths: [$p]}')" | jq -c '[(.items | length), (.skipped[] | [.title, .reason])]')" \
   '[0,["Lively Lie large","The zip can'"'"'t be read"],["Lively Lie small","The zip can'"'"'t be read"]]'
 check "a re-scan: what landed is in the library" \

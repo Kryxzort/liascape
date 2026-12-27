@@ -136,7 +136,7 @@ public static class LinkImportOps
                 return Refused(picture ? "The link's file isn't a picture." : "The link's file isn't a video.");
             LibraryItem? item;
             try { item = await ImportService.ImportAsync(file, title, take: true, sourceId: url, meta: (m) => m.PageUrl = url); }
-            catch (InvalidDataException) { return Refused("The link's picture couldn't be read."); }
+            catch (ImportRefused) { return Refused("The link's picture couldn't be read."); }
             if (item == null) return Refused("The downloaded file couldn't be imported.");
             LibraryFactsOps.Kick("link"); // its frame size
             PreviewBackfill.Kick("link"); // its card's previews

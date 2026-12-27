@@ -199,6 +199,17 @@ export interface HiddenItemsState {
   library?: Record<string, HiddenItemsEntry>;
   browse?: Record<string, HiddenItemsEntry>;
 }
+export interface ImportFailuresAnswer {
+  failures?: ImportFailuresFailedAnswer[];
+}
+export interface ImportFailuresFailedAnswer {
+  path?: string;
+  name?: string;
+  reason?: string;
+}
+export interface ImportFailuresSeenReq {
+  paths?: string[] | null;
+}
 export interface LastSession {
   paths?: string[];
   playlist?: boolean;

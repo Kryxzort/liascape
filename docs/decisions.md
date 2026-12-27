@@ -150,6 +150,12 @@ wallpapers' only) and `usershortcut` (a Windows app) stay listed with a reason. 
 Copying the scene into each preset costs hundreds of MB each, goes stale when the base updates and fights the overrides.
 `.claude/rules/backend/library.md` § Presets.
 
+### Name failed imports in the error modal until it's closed — 2026-12-27
+An import runs on after its dialog, its page and even the window are gone, and a line that leaves after 8 s (`tell`) is
+missed. The backend keeps each failure until a user closed the modal on any page, so a page opened later still tells it and
+one closed elsewhere never comes back; not an event alone (lost with no page open), not a list of its own in Settings.
+`src/backend/Web/ImportFailures.cs`, probe-import `import:failed:later`.
+
 ### Remove only the link when a watched folder's file goes — 2026-11-18
 A copy stays as the user's own; nothing leaves while the folder is missing or empty (an unmounted drive).
 

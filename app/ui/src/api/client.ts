@@ -300,6 +300,9 @@ export interface FoundItem { path: string; kind: "video" | "gif" | "image" | "sc
 export interface ImportScan { roots: string[]; folders: string[]; items: FoundItem[];
   skipped: { path: string; title: string; reason: string }[]; unreadable: string[]; unsupported: number; duplicates: number;
   truncated: boolean; scenesOff: boolean; autoImport: boolean; watched: string[]; copy: boolean }
+// API: an import from this PC that didn't end in the library (Web/ImportFailures.cs): its path, its file's name, and why in
+// plain words
+export interface ImportFailure { path: string; name: string; reason: string }
 // API: POST /library/link (Web/LinkImportOps.cs Resolved): kind workshop | site | direct; id = the item's source id (also
 // the download-progress id); source = the Browse source's name (a direct file: its server's host); media = video | gif |
 // image | scene | preset (null: an unknown site's file not looked at)
@@ -383,6 +386,9 @@ export const api = {
   importLink: (url: string) => jpost<LibraryItem & { already?: boolean; skipped?: boolean; message?: string }>("/library/import-link", { url } satisfies B.ServerHostLinkReq),
   importFound: (body: { paths: string[]; copy: boolean; watch?: string | null; skip?: string[]; roots?: string[] }) =>
     jpost<{ queued: number }>("/library/import-found", body),
+  // API: the failed imports no page has shown yet (WS `import-failures` carries them too); `seen` = shown here, and closed
+  importFailures: () => jget<{ failures: ImportFailure[] }>("/library/import-failures"),
+  importFailuresSeen: (paths: string[]) => jpost<{ failures: ImportFailure[] }>("/library/import-failures/seen", { paths } satisfies B.ImportFailuresSeenReq),
   // API: a watched folder added, its link / copy choice changed, or no longer watched (settings-changed {watchedFolders})
   editWatched: (body: { path: string; copy?: boolean; remove?: boolean }) => jpost("/library/watched", body),
   libraryClear: () => jpost("/library/clear"),

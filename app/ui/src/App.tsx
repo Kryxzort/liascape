@@ -9,7 +9,8 @@ import { anyPlaying, useStore, usedScreens } from "./store";
 import { Notice } from "./components/Notice";
 import { ScreenCarousel } from "./components/ScreenCarousel";
 import { useShallow } from "zustand/react/shallow";
-import { useEvents, type LiascapeEvent } from "./api/events";
+import { eventsOpened, useEvents, type LiascapeEvent } from "./api/events";
+import { readImportFailures, setImportFailures } from "./store/importFailures";
 import { Browse } from "./views/Browse";
 import { Library } from "./views/Library";
 import { PlaylistBar as PlaylistBarView } from "./components/PlaylistBar";
@@ -163,6 +164,8 @@ export default function App() {
     else if (e.type === "library-item-changed") { const { path, ...changed } = e.payload; s.itemChangedByBackend(path, changed); }
     // the library's background operations (the clip sweep, Steam's tags, frame sizes): the top bar's progress line
     else if (e.type === "library-ops") s.setLibraryOps(e.payload.ops);
+    // the imports that didn't end in the library: the error modal names them on any tab (components/ErrorModal.tsx)
+    else if (e.type === "import-failures") setImportFailures(e.payload.failures);
     // the scene-loudness queue: its count runs on the top bar's progress line (library-ops "scene-loudness"); its end beside
     // Settings' "Audio normalization" row (views/Settings.tsx), and on the Library's line
     else if (e.type === "scene-loudness-progress") {
@@ -195,10 +198,13 @@ export default function App() {
   // left empty loads again
   const onReconnect = useCallback(() => {
     s.resync().catch(() => {});
+    void readImportFailures();
     const st = useStore.getState();
     if (!st.wallpapers.length && !st.loading && st.sources.length) s.reload().catch(() => {});
   }, []); // eslint-disable-line
   useEvents(onEvent, onReconnect);
+  // what failed while no page was open; once the socket is up, so none falls between this read and the first event
+  useEffect(() => { void eventsOpened.then(readImportFailures); }, []);
 
   // FREEZE FIX: pause all gif animation when the window is hidden OR loses focus (you fullscreen
   // another app over it). On X11 an occluded window keeps reporting visible, so without this the

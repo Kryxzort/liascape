@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { API, withToken, type LibraryItem, type LibraryOp, type SteamTodo, type HiddenState, type ScreensView } from "./client";
+import { API, withToken, type LibraryItem, type LibraryOp, type ImportFailure, type SteamTodo, type HiddenState, type ScreensView } from "./client";
 
 export type LiascapeEvent =
   // `screen`: "all" (All's followers) or the screen with its own wallpaper; none = every screen (a stop)
@@ -41,6 +41,8 @@ export type LiascapeEvent =
   | { type: "scene-loudness-progress"; payload: { done: number; total: number; currentId: string; finished?: boolean; cancelled?: boolean } }
   // the library's background operations running now, the whole list on each change (the top bar's progress line)
   | { type: "library-ops"; payload: { ops: LibraryOp[] } }
+  // the imports that didn't end in the library and no page has shown yet: the whole list on each change
+  | { type: "import-failures"; payload: { failures: ImportFailure[] } }
   // `screen`: whose bar it was, "all" (or absent) or a screen's id
   | { type: "playlist-changed"; payload: { client: string | null; screen?: string } }
   | { type: "steam-qr"; payload: { png: string } }

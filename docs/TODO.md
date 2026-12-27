@@ -559,8 +559,9 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
         reading a file; and for a YouTube page a resolver (the player turns mpv's yt-dlp hook off).
       Our own reader, from the project's wiki only: Lively is GPL-3.0, none of its code is copied or read. Applications
       (Unity / Godot / .exe) are never supported, and there is no Browse source (Lively has no central catalogue).
-- [ ] An import that fails after the dialog closed says nothing: a picture ffmpeg can't read, or a Lively zip whose content
-      isn't what it states, is only named in the backend's log. Say in the app which files didn't come in, and why.
+- [ ] Quitting Liascape while a folder import runs drops the files it hadn't reached yet, and nothing says so: what it had
+      left is only in memory (`src/backend/Web/FolderImportOps.cs`). Carry on with them at the next start, or tell them like a
+      failed import (`src/backend/Web/ImportFailures.cs`).
 - [ ] The compositor's CPU per scene worker mid-transition: `scenes.sh workers` on the real outputs of a quiet machine
       against the 0.6 % per-worker bound (it passed 2/2 only on a loaded machine, where CPU % is noise). If it fails, the
       next lever is one release fence reused for every slot not sampled since it was made.

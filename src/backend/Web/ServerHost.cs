@@ -722,6 +722,9 @@ public static class ServerHost
         app.MapPost("/library/scan", async (FolderImportOps.ScanReq r) => r.Paths is { Count: > 0 } p
             ? Results.Json(await Task.Run(() => FolderImportOps.Scan(p))) : Results.BadRequest(new { error = "paths: name a folder or a file" }));
         app.MapPost("/library/import-found", (FolderImportOps.ImportFoundReq r) => Results.Json(FolderImportOps.ImportFound(r)));
+        // the imports that didn't end in the library, until a page has shown them (Web/ImportFailures.cs)
+        app.MapGet("/library/import-failures", () => Results.Json(ImportFailures.Untold()));
+        app.MapPost("/library/import-failures/seen", (ImportFailures.SeenReq r) => { ImportFailures.Seen(r.Paths ?? []); return Results.Json(ImportFailures.Untold()); });
         app.MapPost("/library/watched", (FolderImportOps.WatchedReq r) => FolderImportOps.EditWatched(r) is { } ok
             ? Results.Json(ok) : Results.BadRequest(new { error = "path: an absolute path to a folder" }));
 

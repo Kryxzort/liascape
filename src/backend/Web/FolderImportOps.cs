@@ -13,7 +13,8 @@ namespace Liascape.Web;
 // window) scans first and the UI shows what it found (POST /library/scan); only what the user ticks lands (POST
 // /library/import-found). A watched folder (Web/FolderWatch.cs) runs the same scan and the same import. Every import, a
 // dialog's or a watch's, runs through one gate at a time: a folder added as watched while its first import runs never imports
-// an item twice. Progress: the top bar's line (LibraryOps "import"). Guard: scripts/test-folder-import.sh
+// an item twice. Progress: the top bar's line (LibraryOps "import"); what didn't come in, and why: ImportFailures.
+// Guard: scripts/test-folder-import.sh
 public static class FolderImportOps
 {
     private static readonly SemaphoreSlim _gate = new(1, 1);
@@ -90,6 +91,8 @@ public static class FolderImportOps
         LibraryOps.Set("import", "import", _done, _queued);
         _ = Task.Run(async () =>
         {
+            var failed = new List<ImportFailures.Failure>();
+            bool looked = false;
             await _gate.WaitAsync();
             try
             {
@@ -98,6 +101,10 @@ public static class FolderImportOps
                 // and so does a Steam subscription (FolderScanner: the WE auto-import's alone)
                 var found = paths.Select(p => FolderScanner.Identify(p, known)).ToList();
                 var take = found.Where(f => f is { InLibrary: false, Subscription: false }).Cast<FolderScanner.Found>().ToList();
+                for (int i = 0; i < paths.Count; i++)
+                    if (found[i] is not { } f) failed.Add(ImportFailures.NotFound(paths[i]));
+                    else if (f is { Subscription: true, InLibrary: false }) failed.Add(ImportFailures.Subscription(f));
+                looked = true;
                 if (found.Count > take.Count) Step(found.Count - take.Count);
                 // the scanned folders' Wallpaper Engine items by Workshop id, scanned only once a preset asks for its base
                 Dictionary<string, string>? tree = null;
@@ -108,12 +115,17 @@ public static class FolderImportOps
                     return tree.TryGetValue(id, out var d) && !skipped.Contains(d) ? d : null;
                 }
                 await ImportAsync(take, link: !r.Copy,
-                    f => watch != null && f.Path.StartsWith(watch + "/", StringComparison.Ordinal) ? watch : null, "import", BaseIn);
+                    f => watch != null && f.Path.StartsWith(watch + "/", StringComparison.Ordinal) ? watch : null, "import", BaseIn, failed);
             }
-            catch (Exception e) { Console.WriteLine($"import: failed: {e.Message}"); }
+            catch (Exception e)
+            {
+                Console.WriteLine($"import: failed: {e.Message}");
+                if (!looked) { failed = [.. paths.Select(ImportFailures.Unknown)]; Step(paths.Count); }   // none was tried
+            }
             finally
             {
                 if (watch != null) try { SetWatched(watch, r.Copy, skip); } catch (Exception e) { Console.WriteLine($"watch: {watch}: {e.Message}"); }
+                ImportFailures.Report(failed, asked: true);
                 _gate.Release(); EndIfIdle();
             }
         });
@@ -129,10 +141,11 @@ public static class FolderImportOps
     }
 
     // Imports each found item (call under the gate); `watchedFrom` marks an item a watch brought in, `baseIn` finds a preset's
-    // base in the folder tree it came from (BringBasesAsync). The library page hears `library-synced` as items land (at most
-    // once a second) and once at the end; then every background pass an import kicks.
+    // base in the folder tree it came from (BringBasesAsync), `failed` takes what didn't come in, for the caller to report (a
+    // preset's base that didn't is the preset's own to say: "Needs its base scene"). The library page hears `library-synced`
+    // as items land (at most once a second) and once at the end; then every background pass an import kicks.
     private static async Task<List<LibraryItem>> ImportAsync(List<FolderScanner.Found> found, bool link, Func<FolderScanner.Found, string?> watchedFrom,
-        string why, Func<string, string?> baseIn, DateTime? settledBefore = null)
+        string why, Func<string, string?> baseIn, List<ImportFailures.Failure> failed, DateTime? settledBefore = null)
     {
         var added = new List<LibraryItem>();
         var shown = DateTime.UtcNow;
@@ -141,8 +154,9 @@ public static class FolderImportOps
             try
             {
                 if (await ImportOneAsync(f, link, watchedFrom(f)) is { } item) added.Add(item);
+                else failed.Add(ImportFailures.Nothing(f));
             }
-            catch (Exception e) { Console.WriteLine($"import: {f.Path}: {e.Message}"); }
+            catch (Exception e) { Console.WriteLine($"import: {f.Path}: {e.Message}"); failed.Add(ImportFailures.Of(f, e)); }
             Step(1);
             if (DateTime.UtcNow - shown > TimeSpan.FromSeconds(1)) { shown = DateTime.UtcNow; EventBus.Broadcast("library-synced", new { count = added.Count }); }
         }
@@ -182,11 +196,13 @@ public static class FolderImportOps
         return map;
     }
 
-    private static Task<LibraryItem?> ImportOneAsync(FolderScanner.Found f, bool link, string? watchedFrom)
+    private static async Task<LibraryItem?> ImportOneAsync(FolderScanner.Found f, bool link, string? watchedFrom)
     {
         void Mark(LibMeta m) { if (watchedFrom != null) { m.WatchedFrom = watchedFrom; m.SourceSig = f.Sig; } }
-        return f.Lively != null ? ImportService.ImportLivelyAsync(f, link, Mark)
-            : f.Folder ? ImportService.ImportFolderAsync(f, link, Mark) : ImportService.ImportAsync(f.Path, f.Title, link, Mark);
+        var item = await (f.Lively != null ? ImportService.ImportLivelyAsync(f, link, Mark)
+            : f.Folder ? ImportService.ImportFolderAsync(f, link, Mark) : ImportService.ImportAsync(f.Path, f.Title, link, Mark));
+        if (item != null) ImportFailures.CameIn(f.Path);
+        return item;
     }
 
     // What every import kicks: the page re-reads the library, scenes get a loudness estimate, Steam's facts and frame sizes,
@@ -212,6 +228,7 @@ public static class FolderImportOps
         if (r.Remove)
         {
             SettingsService.Update(s => s.WatchedFolders = s.WatchedFolders.Where(w => Norm(w.Path) != p).ToList());
+            ImportFailures.DropTold(p);
             Broadcast();
             FolderWatch.Reconcile();
             return new { ok = true };
@@ -263,7 +280,9 @@ public static class FolderImportOps
     //     without an undo, so the playlist and a playing wallpaper follow, like a delete); a copy stays as the user's own and
     //     is no longer the folder's. Nothing is let go while the folder is missing or reads as empty (an unmounted drive's
     //     mount point), or when the source sits under a folder the scan couldn't read. The user's files are never touched.
-    // Guard: scripts/test-folder-import.sh § watch
+    //   - couldn't come in, new or changed: told once per state of the file, and one that can't as it is isn't tried again until
+    //     it changes (ImportFailures). A file taken away while the pass ran is no failure.
+    // Guard: scripts/test-folder-import.sh § watch, § failed
     public static async Task<bool> WatchPassAsync(string root, TimeSpan stable)
     {
         await _gate.WaitAsync();
@@ -293,16 +312,18 @@ public static class FolderImportOps
             if (bySrc.TryGetValue(f.Path, out var have))
             {
                 if (have.Meta.WatchedFrom != root) { if (have.Meta.WatchedFrom == null) adopt.Add((have.Key, f.Sig)); continue; }
-                if (have.Meta.SourceSig == f.Sig) continue;
+                if (have.Meta.SourceSig == f.Sig || ImportFailures.Hopeless(f.Path, f.Sig)) continue;
                 if (f.Mtime > cutoff) { unsettled = true; continue; }
                 again.Add((f, have.Key));
                 continue;
             }
-            if (skip.Contains(f.Path) || f.InLibrary || f.Subscription || (f.Kind == "scene" && !s.AllowScenes)) continue;
+            if (skip.Contains(f.Path) || f.InLibrary || f.Subscription || (f.Kind == "scene" && !s.AllowScenes)
+                || ImportFailures.Hopeless(f.Path, f.Sig)) continue;
             if (f.Mtime > cutoff) { unsettled = true; continue; }
             fresh.Add(f);
         }
         bool changed = false;
+        var failed = new List<ImportFailures.Failure>();
         // an item imported once from inside this folder becomes the folder's (its Sig as it is now: nothing is redone)
         if (adopt.Count > 0)
         {
@@ -318,7 +339,7 @@ public static class FolderImportOps
             Interlocked.Add(ref _queued, fresh.Count);
             // a preset's base from this folder, unless the user deleted it here (its Skip)
             string? BaseIn(string id) => scan.WeFolders.TryGetValue(id, out var d) && !skip.Contains(d) && !known.InSteam(d) ? d : null;
-            try { await ImportAsync(fresh, link: !w.Copy, _ => root, "watch", BaseIn, cutoff); }
+            try { await ImportAsync(fresh, link: !w.Copy, _ => root, "watch", BaseIn, failed, cutoff); }
             finally { EndIfIdle(); }
         }
         foreach (var (f, key) in again)
@@ -336,8 +357,10 @@ public static class FolderImportOps
                 });
                 changed = true;
             }
-            catch (Exception e) { Console.WriteLine($"watch: {f.Path}: {e.Message}"); }
+            catch (Exception e) { Console.WriteLine($"watch: {f.Path}: {e.Message}"); failed.Add(ImportFailures.Of(f, e)); }
         }
+        ImportFailures.Report(failed.Where(x => Path.Exists(x.Path)).ToList(), asked: false);
+        if (scan.Items.Count + scan.Skipped.Count > 0) ImportFailures.DropGone(root);   // else maybe an unmounted drive's mount point
         if (again.Count > 0) { LibraryFactsOps.Kick("watch"); PreviewBackfill.Kick("watch"); if (s.NormalizeAudio) LibraryService.KickLoudnessBackfill(force: false); }
         // gone
         var present = scan.Items.Select(f => f.Path).ToHashSet(StringComparer.Ordinal);

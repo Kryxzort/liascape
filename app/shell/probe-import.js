@@ -36,6 +36,17 @@
 //                       says how many), unticked and disabled, each with its reason whole under its title in --subtext, in line
 //                       with it, the chip in --accent; Import lands only the playable one; picture import-lively.png (also under
 //                       no-glow and bg-live)
+//   import:failed:tab   one picture ffmpeg can't read among good videos, Settings opened under the dialog before Import is
+//                       pressed, so the failure always comes on that tab: the error modal there names the file with why in
+//                       plain words, the good ones land; OK closes it for good (a page opened after shows nothing); picture
+//                       import-failed-one.png
+//   import:failed:many  thirty at once on Browse: one message, "30 wallpapers couldn't be imported:", every name with why, the
+//                       list scrolling in itself with OK in reach; names in --text, reasons in --subtext; bg-live keeps the
+//                       fill; pictures import-failed-many*.png
+//   import:failed:later  two that fail while no page is open show on the next page; one that comes in since leaves the list;
+//                       closed on another page (the backend told so), the message leaves here
+//   import:failed:motion:<m>  the message appears (motion on: zooms in; off / reduced: only fades), a second import's failures
+//                       join it (motion on: it grows through in-between heights; the new line fades in), OK takes it away
 //   import:look         theme colours (the in-library pill in --success, the group chips in --accent), the drop frame's
 //                       glow (none under no-glow), bg-live: the dialog keeps its own fill; pictures import-*.png
 //   import:link:<m>     the Import menu's "Import from a link…" opens the dialog on an empty link field, focused, Import off
@@ -654,6 +665,132 @@ app.whenReady().then(async () => {
       if (J(added) !== J(["Lively Rain"])) v.push(`landed ${J(added)}, want only "Lively Rain"`);
       return v;
     });
+
+    // ---- imports that don't end in the library ----
+    // a folder of `good` videos and `bad` pictures ffmpeg can't read (the bad ones first: the good ones keep the import running)
+    const UNREAD = "It can't be read as a picture: it's damaged, or not a picture";
+    const mixed = (name, good, bad) => {
+      const d = path.join(T, name), paths = []; fs.mkdirSync(d, { recursive: true });
+      for (let i = 1; i <= bad; i++) { const p = path.join(d, `${name}-bad-${String(i).padStart(2, "0")}.png`); fs.writeFileSync(p, "no picture"); paths.push(p); }
+      for (let i = 1; i <= good; i++) { const p = path.join(d, `${name}-good-${i}.mp4`); vid(p); paths.push(p); }
+      return { d, paths };
+    };
+    const importPaths = (paths) => http("POST", "/library/import-found", { paths, copy: false });
+    const untold = async () => (await http("GET", "/library/import-failures")).json?.failures ?? [];
+    const failedModal = () => js(`const m = document.querySelector(".err-modal"); if (!m || !m.querySelector("[data-import-failures]")) return null;
+      const list = m.querySelector(".err-imp-list"), ok = m.querySelector(".modal-actions .btn").getBoundingClientRect(), b = m.getBoundingClientRect();
+      return { head: m.querySelector("[data-import-failures]").textContent, text: m.querySelector(".err-text")?.textContent ?? null, modals: document.querySelectorAll(".err-modal").length,
+        rows: [...m.querySelectorAll("[data-import-failure]")].map((r) => ({ name: r.querySelector(".err-imp-name").textContent, why: r.querySelector(".err-imp-why").textContent, path: r.title })),
+        scrolls: list.scrollHeight > list.clientHeight + 1, okSeen: ok.bottom <= innerHeight && ok.height > 0 && document.elementFromPoint(ok.x + ok.width / 2, ok.y + ok.height / 2)?.closest(".btn") != null,
+        inside: b.top >= 0 && b.bottom <= innerHeight, tab: document.querySelector(".tab.active")?.textContent.trim() }`);
+    const failedUp = (ms = 20000) => waitFor(async () => (await failedModal()) != null, ms);
+    const failedGone = () => waitFor(() => js(`return !document.querySelector(".err-modal")`), 4000);
+    const closeFailed = () => js(`document.querySelector(".err-modal .modal-actions .btn")?.click(); return true`);
+    const openTab = (t) => js(`[...document.querySelectorAll(".tab")].find((x) => x.textContent.trim() === ${J(t)}).click(); return true`);
+    // whatever an earlier cell left untold
+    const clearFailed = async () => { await http("POST", "/library/import-failures/seen", { paths: (await untold()).map((f) => f.path) }); };
+
+    await cell("import:failed:tab — one bad file among good ones, imported while Settings shows: the good land, the bad one is named with why", async () => {
+      const v = [];
+      await setSettings({ Morphs: true }); await clearFailed(); await load();
+      const { d, paths } = mixed("ftab", 24, 1);
+      await stubPicker(d);
+      await js(`document.querySelector("[data-import-btn]").click(); return true`);
+      if (!(await found())) return ["the dialog didn't list the folder"];
+      // Settings opens under the dialog, before Import starts anything: however fast the import is, its failure comes there
+      await openTab("Settings");
+      if (!(await waitFor(() => js(`return document.querySelector(".app").dataset.page === "settings"`), 5000))) return ["Settings never showed under the dialog — proved nothing"];
+      if (!(await dialog()) || await js(`return !!document.querySelector(".err-modal")`)) return ["the dialog left, or a failure was up, before Import was pressed — proved nothing"];
+      await js(`document.querySelector("[data-import-go]").click(); return true`);
+      if (!(await gone())) v.push("the dialog stayed after Import");
+      if (!(await failedUp())) return [...v, `nothing said the import failed (the backend's list: ${J(await untold())})`];
+      await sleep(500);
+      const m = await failedModal();
+      if (m.tab !== "Settings") v.push(`shown on ${m.tab}, want Settings`);
+      if (m.head !== "1 wallpaper couldn't be imported:" || J(m.rows) !== J([{ name: "ftab-bad-01.png", why: UNREAD, path: paths[0] }])) v.push(`it says ${J(m)}`);
+      await shot("failed-one");
+      const t = (await titles()).filter((x) => x.startsWith("ftab"));
+      if (t.length !== 24 || t.some((x) => x.includes("bad"))) v.push(`landed ${J(t)}, want the 24 good ones`);
+      await closeFailed();
+      if (!(await failedGone())) v.push("OK didn't close it");
+      if (!(await waitFor(async () => (await untold()).length === 0, 4000))) v.push(`closed, but still untold: ${J(await untold())}`);
+      await load(); await sleep(1500);
+      if (await failedModal()) v.push("a page opened after it was closed shows it again");
+      return v;
+    });
+
+    await cell("import:failed:many — thirty bad files at once: one message, how many and every name with why; the list scrolls, OK stays in reach", async () => {
+      const v = [];
+      await setSettings({ Morphs: true }); await clearFailed(); await load(); await openTab("Browse");
+      const { paths } = mixed("fmany", 2, 30);
+      await importPaths(paths);
+      if (!(await failedUp())) return ["nothing said the imports failed"];
+      await sleep(600);
+      const m = await failedModal();
+      if (m.head !== "30 wallpapers couldn't be imported:") v.push(`head ${J(m.head)}`);
+      if (m.modals !== 1 || m.text) v.push(`${m.modals} messages, other text ${J(m.text)}: want one`);
+      if (J(m.rows.map((r) => r.name)) !== J(paths.slice(0, 30).map((p) => path.basename(p)))) v.push(`names ${J(m.rows.map((r) => r.name))}`);
+      if (m.rows.some((r) => r.why !== UNREAD)) v.push(`reasons ${J([...new Set(m.rows.map((r) => r.why))])}`);
+      if (!m.scrolls || !m.okSeen || !m.inside) v.push(`the list scrolls ${m.scrolls}, OK in reach ${m.okSeen}, the message in the window ${m.inside}`);
+      const col = await js(`const p = document.createElement("i"); document.body.append(p); const tv = (n) => { p.style.color = "var(" + n + ")"; return getComputedStyle(p).color; };
+        const c = (s) => getComputedStyle(document.querySelector(s)).color;
+        const o = { name: c(".err-imp-name"), text: tv("--text"), why: c(".err-imp-why"), subtext: tv("--subtext") }; p.remove(); return o;`);
+      if (col.name !== col.text || col.why !== col.subtext) v.push(`colours ${J(col)}`);
+      await shot("failed-many");
+      await js(`document.documentElement.classList.add("bg-live"); return true`); await sleep(200);
+      const fill = await js(`return getComputedStyle(document.querySelector(".err-modal")).backgroundColor`);
+      if (/rgba\(0, 0, 0, 0\)|transparent/.test(fill)) v.push(`bg-live: the message lost its fill (${fill})`);
+      await shot("failed-many-bglive");
+      await js(`document.documentElement.classList.remove("bg-live"); return true`);
+      await closeFailed(); await failedGone();
+      return v;
+    });
+
+    await cell("import:failed:later — an import that fails with no page open waits for the next page; what one page closed leaves the others", async () => {
+      const v = [];
+      await setSettings({ Morphs: true }); await clearFailed();
+      await win.loadURL("about:blank");
+      const { paths } = mixed("flater", 1, 2);
+      await importPaths(paths);
+      if (!(await waitFor(async () => (await untold()).length === 2, 20000))) return [`the backend's list: ${J(await untold())}, want both`];
+      await load();
+      if (!(await failedUp(6000))) return ["a page opened later says nothing"];
+      const m = await failedModal();
+      if (m.head !== "2 wallpapers couldn't be imported:") v.push(`head ${J(m.head)}`);
+      // one of them comes in after all (another page's import): its line goes, the other stays
+      pic(paths[0]); await importPaths([paths[0]]);
+      if (!(await waitFor(async () => (await failedModal())?.rows.length === 1, 15000))) v.push(`a file that came in since is still listed: ${J((await failedModal())?.rows)}`);
+      // closed on another page
+      await http("POST", "/library/import-failures/seen", { paths });
+      if (!(await failedGone())) v.push("closed on another page, it stays here");
+      return v;
+    });
+
+    for (const mode of ["on", "off", "reduced"]) {
+      await cell(`import:failed:motion:${mode} — the message appears, a later failure joins it, OK takes it away (motion on: zoom and growth; off: fades)`, async () => {
+        const v = [];
+        await setSettings({ Morphs: mode !== "off" }); await reducedMotion(mode === "reduced"); await clearFailed(); await load();
+        const a = mixed(`fm${mode}a`, 0, 1), b = mixed(`fm${mode}b`, 0, 3);
+        const first = js(`return (await ${SAMPLE({ modal: ".err-modal" }, 5000)}).modal`);
+        await sleep(200); await importPaths(a.paths);
+        const fr = await first;
+        if (!(await failedUp(5000))) { await reducedMotion(false); return ["nothing said the import failed"]; }
+        const mids = (f, i) => { const s = f.filter((x) => x[1] != null).map((x) => x[i]); const lo = Math.min(...s), hi = Math.max(...s); return s.filter((x) => x > lo + 1 && x < hi - 1).length; };
+        if (mode === "on") { if (mids(fr, 4) < 2) v.push(`it didn't zoom in (${brief(fr)})`); } else v.push(...judge("the message", fr, { appear: true }));
+        const second = js(`return await ${SAMPLE({ modal: ".err-modal", row: `[data-import-failure$="b-bad-03.png"]` }, 5000)}`);
+        await sleep(200); await importPaths(b.paths);
+        const fr2 = await second;
+        if ((await failedModal())?.rows.length !== 4) v.push(`after a second import: ${J(await failedModal())}, want 4 lines in one message`);
+        if (mode === "on") { if (mids(fr2.modal, 5) < 2) v.push("the message didn't grow through in-between heights"); }
+        v.push(...judge("the new line", fr2.row, { appear: true, still: mode !== "on" }));
+        await shot(`failed-joined-${mode}`);
+        const last = js(`return (await ${SAMPLE({ modal: ".err-modal" }, 1500)}).modal`);
+        await sleep(100); await closeFailed();
+        v.push(...judge("the message closing", await last, { leave: true, still: mode !== "on", maxMs: mode === "on" ? 900 : 300 }));
+        await reducedMotion(false);
+        return v;
+      });
+    }
 
     // ---- an import from a link ----
     // this probe's own file server on loopback (the stack's backend lets a link reach it: LIASCAPE_TEST_LINK_LOOPBACK): any

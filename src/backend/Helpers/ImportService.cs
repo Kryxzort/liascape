@@ -8,6 +8,14 @@ using Liascape.Models;
 
 namespace Liascape.Helpers;
 
+// A source that can't be a wallpaper. Message is the log's; Reason tells the user why, in plain words. Final: this file never
+// can as it is, so trying it again is pointless until it changes.
+public sealed class ImportRefused(string message, string reason, bool final, Exception? inner = null) : Exception(message, inner)
+{
+    public string Reason => reason;
+    public bool Final => final;
+}
+
 // A file, a Wallpaper Engine item folder or a Lively Wallpaper package from this PC into imported/<key> (POST
 // /library/import, a folder import, a watched folder). The source stays where it is and is never written: the item holds a
 // copy of it or a link to it, and a link is unlinked on delete (LibraryService.TryDeleteDir), never deleted through. The index names the source
@@ -147,7 +155,14 @@ public static class ImportService
             return await ImportAsync(p.File, p.Title, link: link && !zip, sourceId: FolderScanner.ImportPrefix + f.Path, take: zip, own: new Pictures(p.Thumbnail, p.Preview),
                 meta: (m) => { m.AuthorName = p.Author; m.Description = p.Description; m.PageUrl = p.Page; meta?.Invoke(m); });
         }
-        catch (InvalidDataException e) when (zip) { LivelyPackage.Refuse(f.Path, e.Message); throw; }
+        catch (InvalidDataException e) when (zip)
+        {
+            // .NET's own words about a zip aren't the user's
+            string why = LivelyPackage.Reasons.Is(e.Message) ? e.Message : LivelyPackage.Reasons.BadZip;
+            LivelyPackage.Refuse(f.Path, why);
+            throw new ImportRefused(e.Message, why, final: true, e);
+        }
+        catch (ImportRefused e) when (zip && e.Final) { LivelyPackage.Refuse(f.Path, e.Reason); throw; }
         finally { if (zip) LibraryService.TryDeleteDir(stage); }
     }
 
@@ -278,11 +293,17 @@ public static class ImportService
         }
     }
 
-    // a picture ffmpeg decodes (one frame, nothing written), else InvalidDataException (an import from a link reports it)
+    // a picture ffmpeg decodes (one frame, nothing written), else ImportRefused; one that is gone or can't be opened throws
+    // what opening it would (ffmpeg's exit doesn't tell them apart)
     internal static async Task ReadableAsync(string src)
     {
-        if (!(await Ffmpeg("-v", "error", "-i", src, "-frames:v", "1", "-f", "null", "-")).Ok)
-            throw new InvalidDataException($"ffmpeg couldn't read {Path.GetFileName(src)} as a picture");
+        var read = await Ffmpeg("-v", "error", "-i", src, "-frames:v", "1", "-f", "null", "-");
+        if (read.Ok) return;
+        string log = $"ffmpeg couldn't read {Path.GetFileName(src)} as a picture";
+        if (read.Exit == null) throw new ImportRefused(log + " (not installed, or out of time)", "The picture couldn't be checked: ffmpeg isn't installed, or didn't answer in time", final: false);
+        if (!File.Exists(src)) throw new FileNotFoundException(log, src);
+        if (new FileInfo(src).Length > 0 && Liascape.Web.ApiSecurity.ReadHead(src, 1) == null) throw new UnauthorizedAccessException(log);
+        throw new ImportRefused(log, "It can't be read as a picture: it's damaged, or not a picture", final: true);
     }
 
     private static async Task CopyFolderInAsync(string src, string item, bool fresh)
