@@ -537,11 +537,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
 - [ ] A file that brings the backend down when a watched folder's own pass imports it (not an import the user asked for) is
       tried again at every start: only the dialog's imports count the deaths (`src/backend/Web/PendingImports.cs`). Give a
       pass (`FolderImportOps.WatchPassAsync`), its scan included, the same limit, then tell the file as failed.
-- [ ] A crash or a power cut while Liascape copies a Workshop item ("Download without subscribing", "Unsubscribe without
-      deleting", a subscribed-again item's link, a Redownload) leaves the half copy in the library's trash for good: it never
-      lists as a wallpaper but keeps its disk space. The next start clears only imports' and downloads' folders
-      (`ImportService.LeftStages`); clear `copy-*` and `redl-*` too, and look first at what `keep-*`, `relink-*` and
-      `redl-old-*` hold: one of them may be the only copy.
 - [ ] The compositor's CPU per scene worker mid-transition: `scenes.sh workers` on the real outputs of a quiet machine
       against the 0.6 % per-worker bound (it passed 2/2 only on a loaded machine, where CPU % is noise). If it fails, the
       next lever is one release fence reused for every slot not sampled since it was made.

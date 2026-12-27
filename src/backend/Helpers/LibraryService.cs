@@ -1062,8 +1062,8 @@ public static class LibraryService
     // Turns a `local/<id>` link into Steam's Workshop folder into the library's own copy of that folder, at the same path, so
     // the item outlives the folder (Steam removes it after an unsubscribe: "Unsubscribe without deleting", Web/WorkshopSubOps.cs).
     // The path stays: the playlist, the playing item, the sidebar and its settings keep pointing at it. The copy is made in a
-    // staging folder under the trash (one cut short stays there: nothing empties the trash yet), then swapped in for the
-    // link. Only the link is ever removed: nothing inside Steam's folder is touched. False = nothing to do (not a link: already
+    // staging folder under the trash (CopyToTrash), then swapped in for the link. From just before the link goes the copy is
+    // named keep-…, which no start clears: the item's path holds nothing until the copy is there. Only the link is ever removed: nothing inside Steam's folder is touched. False = nothing to do (not a link: already
     // the library's own); throws when the copy can't be made, the link left as it was.
     // Guard: scripts/test-steam-signin.sh § 3 i. (unsubscribe-keep)
     public static bool KeepOwnCopy(LibraryItem item)
@@ -1074,8 +1074,9 @@ public static class LibraryService
         var target = Directory.ResolveLinkTarget(link, returnFinalTarget: true)?.FullName;
         if (target == null || !Directory.Exists(target)) throw new IOException("its files are already gone from Steam's Workshop folder");
         var stage = Path.Combine(TrashPath, "keep-" + Guid.NewGuid().ToString("N")[..8]);
-        try { CopyTree(target, stage); }
-        catch { TryDeleteDir(stage); throw; }
+        var copy = CopyToTrash(target);
+        try { Directory.Move(copy, stage); }
+        catch { TryDeleteDir(copy); throw; }
         // the copy's files are new: its place in "date added" is the one it had through the link
         if (item.AddedAt.Year > 1970) LibraryStore.SetMeta(item.VideoPath, m => m.AddedAt ??= new DateTimeOffset(item.AddedAt).ToUnixTimeSeconds());
         // File.Delete on a link unlinks the link itself (never follows it)
@@ -1088,6 +1089,18 @@ public static class LibraryService
             throw;
         }
         return true;
+    }
+
+    // A Workshop folder's copy, made in the library's trash; one that can't be made leaves nothing. Its name says that nothing
+    // needs it: one the app died in is cleared by the next start (ImportService.LeftStages). So before the item a copy stands
+    // for is moved or unlinked, the copy takes another name.
+    // Guard: scripts/test-item-actions.sh § workshop copy
+    internal static string CopyToTrash(string from)
+    {
+        string copy = Path.Combine(Directory.CreateDirectory(TrashPath).FullName, $"copy-{Guid.NewGuid():N}");
+        try { CopyTree(from, copy); }
+        catch { TryDeleteDir(copy); throw; }
+        return copy;
     }
 
     // a folder's files by content, its sub-folders recursively; a linked sub-folder stays a link (following one could loop)

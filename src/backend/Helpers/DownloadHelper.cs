@@ -71,12 +71,8 @@ public static class DownloadHelper
     // a copy cut short never stands as the item, which every later download of it would keep
     private static void CopyIn(string folder, string item)
     {
-        string stage = Path.Combine(Directory.CreateDirectory(LibraryService.TrashPath).FullName, $"copy-{Guid.NewGuid():N}");
-        try
-        {
-            LibraryService.CopyTree(folder, stage);
-            Directory.Move(stage, item);
-        }
+        string stage = LibraryService.CopyToTrash(folder);
+        try { Directory.Move(stage, item); }
         catch
         {
             LibraryService.TryDeleteDir(stage);

@@ -114,15 +114,17 @@ public static class RedownloadOps
         return new(true, false, "Downloaded again");
     }
 
-    // The copy is made in a staging folder under the trash (one cut short stays there: nothing empties the trash yet), then
-    // swapped in at the item's path; the empty folder goes. Throws with the old folder in place when the copy can't be made.
+    // The copy is made in a staging folder under the trash (CopyToTrash), then swapped in at the item's path; the empty folder
+    // goes. While the path holds nothing the two are redl-… and redl-old-…, which no start clears. Throws with the old folder
+    // in place when the copy can't be made.
     static void ReplaceFiles(string dir, string from)
     {
         var tag = Guid.NewGuid().ToString("N")[..8];
         var stage = Path.Combine(LibraryService.TrashPath, "redl-" + tag);
         var old = Path.Combine(LibraryService.TrashPath, "redl-old-" + tag);
-        try { LibraryService.CopyTree(from, stage); }
-        catch { LibraryService.TryDeleteDir(stage); throw; }
+        var copy = LibraryService.CopyToTrash(from);
+        try { Directory.Move(copy, stage); }
+        catch { LibraryService.TryDeleteDir(copy); throw; }
         Directory.Move(dir, old);
         try { Directory.Move(stage, dir); }
         catch { try { Directory.Move(old, dir); } catch { } LibraryService.TryDeleteDir(stage); throw; }

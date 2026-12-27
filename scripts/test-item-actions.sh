@@ -29,6 +29,10 @@
 #         whole: not in /library meanwhile, nor after a cancel, a dropped connection, a SIGTERM or a SIGKILL in the middle of
 #         it or of its thumbnail and a new start, which clears what the download left (a pasted link's too) and nothing else
 #         in the trash; downloaded again it is one whole item. Helpers/DownloadHelper.cs.
+#  workshop copy: the backend killed in the middle of a Workshop item's copy ("Download without subscribing", "Unsubscribe
+#         without deleting") and a new start: the half copy is gone from the trash, the library's item and Steam's files are as
+#         they were, done again it is whole; the trash's folders that may hold an item's only copy (keep-, relink-, redl-,
+#         redl-old-), a batch waiting for its Undo and near-miss names all stay. LibraryService.CopyToTrash.
 #  incomplete: Workshop items an interrupted Steam download left empty (a scene whose project.json, scene.pkg and preview.gif
 #         are 0 bytes, a video whose file is, the library's own copy of one) list as `downloadIncomplete` (whole ones don't);
 #         /apply, play-from and a playlist of only such items refuse with why and nothing plays or is saved as the session.
@@ -1025,6 +1029,40 @@ kill -KILL "$BP"; wait "$BP" 2>/dev/null; wait "$CP" 2>/dev/null; startbe; withi
 check "SIGKILL during a link's import, a new start: nothing listed, nothing left" "$(item rain) $(left)" "null 0 0"
 check "the starts left the trash's batch and what the link leads to alone" "$(cat "$LIB/.trash/0badcafe/imported/kept/kept.mp4") $(cat "$T/theirs/mine.mp4")" "keep mine"
 kill "$FP" 2>/dev/null
+
+echo "== workshop copy: one the backend died in is cleared at the next start"
+# a FIFO in a sub-folder (copied after the folder's own files) holds the copy half-way
+WC=$WE/950000001; mkdir -p "$WC/sub"; vid "$WC/v.mp4"; printf '{"type":"video","file":"v.mp4","title":"Half Copy"}' > "$WC/project.json"; mkfifo "$WC/sub/hold.bin"
+KC=$WE/950000002; cp -r "$WC" "$KC"; sed -i 's/Half Copy/Half Keep/' "$KC/project.json"; ln -s "$KC" "$LIB/local/950000002"
+jq -c '. + {"950000002": {"title": "Half Keep", "workshopId": "950000002"}}' "$LIB/local/index.json" > "$T/lidx" && mv "$T/lidx" "$LIB/local/index.json"
+wsums() { (cd "$WE" && find 950000001 950000002 -printf '%y %p %s %T@\n' | sort; sha1sum 95000000[12]/v.mp4 95000000[12]/project.json) | sha1sum; }
+WSUM=$(wsums)
+# what no start may clear: folders that may hold an item's only copy, an Undo's batch, names that only start the same
+A32=$(printf 'b%.0s' $(seq 32)); STAY="keep-0badcaf1 relink-0badcaf1 redl-0badcaf1 redl-old-0badcaf1 0badcaf1 copy-0badcaf1 copy-$A32-old copy-${A32}b"
+for d in $STAY; do mkdir -p "$LIB/.trash/$d"; echo "$d" > "$LIB/.trash/$d/only.txt"; done
+ln -s "$T/theirs" "$LIB/.trash/copy-$A32"
+stay() { for d in $STAY; do [ "$(cat "$LIB/.trash/$d/only.txt" 2>/dev/null)" = "$d" ] || echo "$d is gone"; done; }
+# the folders in the trash that are neither these nor there before the section
+kinds() { ls "$LIB/.trash" | sort; }
+WAS=$(kinds | grep -vx "copy-$A32")
+# the folder's own file is in the copy, the sub-folder the copy waits in too (a copied file keeps its write time, a folder doesn't)
+halfway() { local d; d=$(find "$LIB/.trash" -mindepth 2 -maxdepth 2 -type d -name sub -newer "$T/mark"); [ -n "$d" ] && [ -s "$(dirname "$d")/v.mp4" ]; }
+new() { comm -13 <(echo "$WAS") <(kinds) | paste -sd,; }
+settled() { [ -z "$(new)" ]; }
+WESRC=$(api "$U/sources" | jq 'map(.name) | index("Wallpaper Engine (Local)")')
+oneoff() { api -m 30 -o "$T/dl.body" -w '%{http_code}' -X POST "$U/download" -d "$(jq -nc --argjson s "$WESRC" --arg p "$WC/v.mp4" '{source: $s, apply: false, oneOff: true, result: {title: "Half Copy", thumbnailUrl: "", pageUrl: $p, workshopId: "950000001"}}')"; }
+keep() { api -m 30 -o "$T/dl.body" -w '%{http_code}' -X POST "$U/workshop/unsubscribe-keep" -d '{"workshopId":"950000002"}'; }
+for how in oneoff keep; do
+  touch "$T/mark"; sleep 0.05; $how > /dev/null & CP=$!
+  within 10 halfway || bad "$how: the copy never got half-way (proved nothing): $(cat "$T/dl.body" 2>/dev/null)"
+  kill -KILL "$BP"; wait "$BP" 2>/dev/null; wait "$CP" 2>/dev/null; startbe; within 10 settled
+  check "$how killed half-way, a new start: the half copy is gone, every other folder of the trash is there" "$(new) $(stay)" " "
+  check "…the library's item and Steam's files are as they were" "$([ -e "$LIB/workshop/950000001" ] && echo landed) $(readlink "$LIB/local/950000002") $([ "$(wsums)" = "$WSUM" ] && echo unchanged)" " $KC unchanged"
+done
+check "a link named like a copy is unlinked, what it leads to untouched" "$([ -L "$LIB/.trash/copy-$A32" ] && echo there) $(cat "$T/theirs/mine.mp4")" " mine"
+rm "$WC/sub/hold.bin" "$KC/sub/hold.bin"
+check "done again: both are the library's own, whole, nothing left in the trash" \
+  "$(oneoff) $(keep) $(cmp "$WC/v.mp4" "$LIB/workshop/950000001/v.mp4" && echo whole) $([ ! -L "$LIB/local/950000002" ] && cmp "$KC/v.mp4" "$LIB/local/950000002/v.mp4" && echo whole) $(new)" "200 200 whole whole "
 stopbe
 
 echo "RESULT pass=$PASS fail=$FAIL"
