@@ -59,7 +59,7 @@ mutant LiascapePlayerClient.cs 'Call("outbox.ack"' 'Call("outbox.acknowledge"' '
 mutant LiascapePlayerMedia.cs '["kind_prefix"]' '["kind_starts"]' '`logs` takes no arg `kind_starts`'
 mutant LiascapePlayerMedia.cs '["path"] = "player.paused", ["value"] = false' '["path"] = "player.pausd", ["value"] = false' 'a player has no property `pausd`'
 mutant LiascapePlayerMedia.cs '["path"] = "player.paused", ["value"] = false' '["path"] = "player.paused", ["value"] = 0' '`player.paused` is boolean, set sends number'
-mutant PlayerProgram.cs '!st.TryGetProperty("programs"' '!st.TryGetProperty("capabilities"' "off \`state\`'s reply"
+mutant LiascapePlayerMedia.cs 'st.TryGetProperty("parked", out var pk)' 'st.TryGetProperty("capabilities", out var pk)' "off \`state\`'s reply"
 mutant LiascapePlayerMedia.cs '["path"] = "player.paused", ["value"] = false' '["path"] = "player.paused", ["value"] = 0d' '`player.paused` is boolean, set sends number'
 mutant LiascapePlayerProgram.cs '["skip"] = i.Skip' '["skip"] = "false"' 'program item `skip` is boolean, sent string'
 mutant LiascapePlayerClient.cs 'Call("outbox.ack", new Dictionary<string, object?> { ["seq"] = after }' 'Call("outbox.ack", new Dictionary<string, object?> { }' 'without its required arg `seq`'
