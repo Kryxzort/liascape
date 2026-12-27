@@ -1,4 +1,5 @@
 import { useCallback, useSyncExternalStore, type RefObject } from "react";
+import { holdWhileFast, scrollingFast } from "./fastScroll";
 
 // A card's hover (its lift, glow, controls and preview) as `data-hover` on the hovered .card and on its button under the
 // pointer; index.css and the cards read it in place of `:hover`. It follows `:hover`, except while the grid's cards glide to
@@ -9,7 +10,10 @@ import { useCallback, useSyncExternalStore, type RefObject } from "react";
 // pointer that really moved changes the hover (the browser's own events for a still one carry the same coordinates), and the
 // card under it once everything landed takes it then. The cards stay under the pointer all along (unlike .glide-fast,
 // components/fastScroll.ts): a click or a right-click on a gliding card acts on it.
-// Guard: probe-sidebar side:open:hover
+// While a list scrolls fast its cards don't take the pointer (components/fastScroll.ts): the look leaves the hovered card at
+// once, its preview (`previewed`, what useCardHover tells) goes back only once the list slows. Handing it back mounts a
+// <video> and drops one up to 0.3 s later, by then off screen, in the middle of the glide.
+// Guard: probe-sidebar side:open:hover, probe-layout perf:glideHold, perf:glideHold:native
 const ATTR = "data-hover";
 type Hover = { card: Element | null; button: Element | null };
 let shown: Hover = { card: null, button: null };
@@ -17,6 +21,7 @@ const AWAY = -1e6;
 let x = AWAY, y = AWAY; // where the pointer last really was; AWAY: out of the window
 let hold: object | null = null; // the glide that holds the hover
 const watchers = new Map<Element, () => void>();
+let previewed: Element | null = null; // the card whose preview is the hovered one
 
 const at = (t: EventTarget | null): Hover => {
   const card = t instanceof Element ? t.closest(".card") : null;
@@ -29,9 +34,14 @@ function show(h: Hover) {
   const was = shown;
   shown = h;
   if (was.button !== h.button) { was.button?.removeAttribute(ATTR); h.button?.setAttribute(ATTR, ""); }
-  if (was.card === h.card) return;
-  was.card?.removeAttribute(ATTR); h.card?.setAttribute(ATTR, "");
-  for (const c of [was.card, h.card]) if (c) watchers.get(c)?.();
+  if (was.card !== h.card) { was.card?.removeAttribute(ATTR); h.card?.setAttribute(ATTR, ""); }
+  if (!scrollingFast()) preview();
+}
+function preview() {
+  const was = previewed;
+  if (was === shown.card) return;
+  previewed = shown.card;
+  for (const c of [was, previewed]) if (c) watchers.get(c)?.();
 }
 
 // a hover event that only a glide caused, under a pointer at rest (components/iconMotion.ts: a gliding card's icon doesn't act)
@@ -58,6 +68,7 @@ let installed = false;
 export function installCardHover() {
   if (installed) return;
   installed = true;
+  holdWhileFast({ start: () => {}, end: preview });
   const o = { capture: true, passive: true };
   document.addEventListener("pointermove", (e) => {
     if (!moved(e) && hold) return;
@@ -74,14 +85,14 @@ export function installCardHover() {
 }
 
 const cardOf = (wrap: RefObject<Element | null>) => wrap.current?.parentElement ?? null;
-const isShown = (wrap: RefObject<Element | null>) => shown.card !== null && cardOf(wrap) === shown.card;
+const isShown = (wrap: RefObject<Element | null>) => previewed !== null && cardOf(wrap) === previewed;
 function watch(wrap: RefObject<Element | null>, cb: () => void) {
   const card = cardOf(wrap);
   if (!card) return () => {};
   watchers.set(card, cb);
   return () => { watchers.delete(card); };
 }
-// `wrap`'s card is hovered (its .thumb-wrap, a direct child). PERF: only the two cards a hover leaves and enters render
+// `wrap`'s card shows its hovered preview (its .thumb-wrap, a direct child). PERF: only the two cards a hover leaves and enters render
 export function useCardHover(wrap: RefObject<Element | null>): boolean {
   const subscribe = useCallback((cb: () => void) => watch(wrap, cb), [wrap]);
   return useSyncExternalStore(subscribe, () => isShown(wrap));

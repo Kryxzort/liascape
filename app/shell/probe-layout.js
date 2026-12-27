@@ -2307,22 +2307,43 @@ app.whenReady().then(async () => {
     // stops the glide without reaching the grid; once it slows, the cards on screen play. Each video mounted or dropped and
     // each hover's glow made Chromium lay out every compositor layer again (Layerize): the bursts of missed frames.
     // Both cells watch through these. PV_LOG (in the page, `g` and `sc` in scope): each <video> mounted (1) or dropped (-1)
-    // under the scroller, with its card and whether that has the hover, and each card the pointer came to (null: off them).
+    // under the scroller, with its card, whether that has the hover and whether the hold was on, and each card the pointer came
+    // to (null: off them), the one it's on now first.
     // PV_READ: the same with each card's place in the list (read afterwards: nothing is laid out during the glide)
     const PV_LOG = `const card = (e) => e?.closest?.(".card") ?? null;
-      g.m = []; g.p = []; let on = null;
+      let on = sc.querySelector(".card:is([data-hover], :hover)"); g.m = []; g.p = [[performance.now(), on]];
       const pv = (r) => { const t = performance.now(), c = card(r.target);
-        for (const [l, d] of [[r.addedNodes, 1], [r.removedNodes, -1]]) for (const n of l) if (n.nodeName === "VIDEO") g.m.push([t, d, c, !!c?.matches("[data-hover], :hover")]); };
+        for (const [l, d] of [[r.addedNodes, 1], [r.removedNodes, -1]]) for (const n of l) if (n.nodeName === "VIDEO") g.m.push([t, d, c, !!c?.matches("[data-hover], :hover"), sc.classList.contains("glide-fast")]); };
       document.addEventListener("mouseover", (e) => { const c = card(e.target); if (window[g.id] === g && c !== on) g.p.push([performance.now(), on = c]); }, true);`;
     const PV_READ = `(() => { const sc = document.querySelector(".lib-scroll"), y0 = sc.scrollTop - sc.getBoundingClientRect().top, ids = new Map();
       const id = (c) => { if (!c) return null; if (!ids.has(c)) { const b = c.getBoundingClientRect(); ids.set(c, { name: c.querySelector(".lib-title")?.dataset.title ?? "?", y: b.top + y0, h: b.height }); } return ids.get(c); };
-      return { vh: sc.clientHeight, m: g.m.map(([t, d, c, h]) => [t, d, id(c), h]), p: g.p.map(([t, c]) => [t, id(c)?.name ?? null]) }; })()`;
+      return { vh: sc.clientHeight, m: g.m.map(([t, d, c, h, held]) => [t, d, id(c), h, held]), p: g.p.map(([t, c]) => [t, id(c)?.name ?? null]) }; })()`;
+    // the hand-overs of a card the pointer was on when the hold began, or had just left (its hover preview, back to its clip):
+    // they wait until the list slows too. All through the hold, not only in a fast stretch past its first moments: when one
+    // ends depends on how fast the machine seeks. (40 ms: what React had already queued as the hold began)
+    const pvHanded = (g) => g.m.filter(([t, , c, , held]) => {
+      if (!held || !c) return false;
+      const from = g.s[g.s.findLastIndex(([ts, , f]) => ts <= t && !f) + 1]?.[0] ?? t;
+      const i = g.p.findLastIndex(([tp, n]) => tp <= t && n === c.name);
+      return i >= 0 && t - from > 40 && (g.p[i + 1]?.[0] ?? Infinity) > from - 500;
+    });
     // what `changes` were: the card, when (into its fast stretch), on screen or not, hovered or when the pointer was on it last
     const pvTell = (g, changes, runs) => changes.slice(0, 12).map(([t, d, c, h]) => {
       const run = runs.find((r) => t >= r.from && t <= r.to), top = g.s.filter(([ts]) => ts <= t).at(-1)?.[1] ?? 0;
       const i = c ? g.p.findLastIndex(([tp, n]) => tp <= t && n === c.name) : -1, left = i >= 0 ? g.p[i + 1]?.[0] : null;
-      return `${d > 0 ? "mounted" : "dropped"} ${c?.name ?? "?"} ${(t - run.from).toFixed(0)} ms into a ${(run.to - run.from).toFixed(0)} ms stretch, ${c && c.y + c.h > top && c.y < top + g.vh ? "on" : "off"} screen, ${h ? "hovered" : "not hovered"}, ${i < 0 ? "the pointer never on it" : `the pointer came ${(t - g.p[i][0]).toFixed(0)} ms${left && left <= t ? ` and left ${(t - left).toFixed(0)} ms` : ""} before`}`;
+      return `${d > 0 ? "mounted" : "dropped"} ${c?.name ?? "?"} ${run ? `${(t - run.from).toFixed(0)} ms into a ${(run.to - run.from).toFixed(0)} ms stretch` : "between the fast stretches, the hold on"}, ${c && c.y + c.h > top && c.y < top + g.vh ? "on" : "off"} screen, ${h ? "hovered" : "not hovered"}, ${i < 0 ? "the pointer never on it" : `the pointer came ${(t - g.p[i][0]).toFixed(0)} ms${left && left <= t ? ` and left ${(t - left).toFixed(0)} ms` : ""} before`}`;
     });
+
+    // the Library's cards wholly on screen and those of them with a preview <video>; `off`: cards wholly off screen that still
+    // have one; `own`: cards without the pointer that still play the wallpaper's own file (a hover's preview, never handed back)
+    const VIDS = `(() => { const sc = document.querySelector(".lib-scroll"), r = sc.getBoundingClientRect(), cards = [...sc.querySelectorAll(".card.lib")];
+      const box = cards.map((c) => c.getBoundingClientRect()), on = cards.filter((c, i) => box[i].top >= r.top && box[i].bottom <= r.bottom);
+      return { on: on.length, video: on.filter((c) => c.querySelector("video")).length,
+        off: cards.filter((c, i) => (box[i].bottom < r.top || box[i].top > r.bottom) && c.querySelector("video")).length,
+        own: cards.filter((c) => !c.matches("[data-hover], :hover") && [...c.querySelectorAll("video")].some((v) => v.src.includes("/media?"))).length }; })()`;
+    const settledVids = async () => { let a = null; for (let w = 0; w < 80; w++) { a = await js(VIDS); if (a.on && a.video === a.on && !a.off && !a.own) break; await sleep(100); } return a; };
+    const leftOver = (a) => [...(a.off ? [`${a.off} cards off screen keep a preview <video> once the list has slowed`] : []),
+      ...(a.own ? [`${a.own} cards without the pointer still play the wallpaper's own file once the list has slowed`] : [])];
 
     await cell("perf:glideHold", async () => {
       const v = [];
@@ -2333,9 +2354,6 @@ app.whenReady().then(async () => {
       await js(PAGE);
       await resize(1400, 900);
       await tab("Library");
-      const VIDS = `(() => { const sc = document.querySelector(".lib-scroll"), r = sc.getBoundingClientRect();
-        const on = [...sc.querySelectorAll(".card.lib")].filter((c) => { const b = c.getBoundingClientRect(); return b.top >= r.top && b.bottom <= r.bottom; });
-        return { on: on.length, video: on.filter((c) => c.querySelector("video")).length }; })()`;
       // the pointer on the card nearest the grid's middle (its column's centre: the rows pass under it as the grid glides)
       const at = await js(`(() => { const sc = document.querySelector(".lib-scroll"); sc.scrollTop = 0; const b = sc.getBoundingClientRect();
         const mx = b.x + b.width / 2, my = b.y + b.height / 2; let best = null, d = Infinity;
@@ -2347,11 +2365,8 @@ app.whenReady().then(async () => {
       win.webContents.sendInputEvent({ type: "mouseMove", x: at.x, y: at.y }); await sleep(400);
       const hovered = await js(`!!document.querySelector(".lib-scroll .card[data-hover] .thumb-wrap")`);
       await js(`(() => { const sc = document.querySelector(".lib-scroll"); const g = window.__gh = { id: "__gh", s: [], o: [], clicks: 0 }; let last = null; ${PV_LOG}
-        // the card the pointer rests on when the glide starts: its own hover preview hands back to its clip once the glide
-        // takes the pointer away (meant), so its <video>s aren't counted
-        const h0 = sc.querySelector(".card[data-hover] .thumb-wrap");
-        const tick = () => { if (window.__gh !== g) return; g.s.push([performance.now(), sc.scrollTop]); requestAnimationFrame(tick); }; requestAnimationFrame(tick);
-        g.mo = new MutationObserver((rs) => { for (const r of rs) if (!h0?.contains(r.target)) pv(r); });
+        const tick = () => { if (window.__gh !== g) return; g.s.push([performance.now(), sc.scrollTop, sc.classList.contains("glide-fast")]); requestAnimationFrame(tick); }; requestAnimationFrame(tick);
+        g.mo = new MutationObserver((rs) => { for (const r of rs) pv(r); });
         g.mo.observe(sc, { childList: true, subtree: true });
         sc.addEventListener("mouseover", (e) => { const w = e.target.closest?.(".thumb-wrap"); if (w && w !== last) { last = w; g.o.push(performance.now()); } }, true);
         addEventListener("click", () => { if (window.__gh === g) g.clicks++; }); })()`);
@@ -2367,8 +2382,7 @@ app.whenReady().then(async () => {
       win.webContents.sendInputEvent({ type: "mouseUp", x: at.x, y: at.y, button: "left", clickCount: 1 });
       await sleep(600);
       const g = await js(`(() => { const g = window.__gh; g.mo.disconnect(); window.__gh = null; return { s: g.s, o: g.o, clicks: g.clicks, ...${PV_READ} }; })()`);
-      let after = null;
-      for (let w = 0; w < 80; w++) { after = await js(VIDS); if (after.on && after.video === after.on) break; await sleep(100); }
+      const after = await settledVids();
       win.webContents.sendInputEvent({ type: "mouseMove", x: 2, y: 2 });
       await js(`document.querySelector(".lib-scroll").scrollTop = 0`);
       // the stretches the grid moved faster than FAST (px per ms over the last WIN ms: a frame the page missed doesn't cut
@@ -2384,7 +2398,7 @@ app.whenReady().then(async () => {
       }
       const inFast = (t) => runs.some((r) => t >= r.from + LAG && t <= r.to);
       const fastMs = runs.reduce((a, r) => a + Math.max(0, r.to - r.from - LAG), 0), fastPx = runs.reduce((a, r) => a + r.px, 0);
-      const mounts = g.m.filter(([t]) => inFast(t)), overs = g.o.filter(inFast);
+      const handed = pvHanded(g), mounts = g.m.filter((e) => inFast(e[0]) || handed.includes(e)), overs = g.o.filter(inFast);
       const yPress = g.s.filter(([t]) => t <= pressAt + 100).at(-1)?.[1], moved = g.s.filter(([t]) => t > pressAt + 100).map(([, y]) => y).filter((y) => y !== yPress);
       console.log(`        ${runs.length} fast stretches, ${fastMs.toFixed(0)} ms, ${fastPx.toFixed(0)} px (room ${at.room}); in them ${mounts.filter(([, d]) => d > 0).length} videos mounted, ${mounts.filter(([, d]) => d < 0).length} dropped, ${overs.length} cards hovered; all through ${g.m.length} video changes, ${g.o.length} hovers; the press: ${moved.length} frames moved after it, ${g.clicks} clicks reached the page; on screen before ${JSON.stringify(before)}, after ${JSON.stringify(after)}`);
       for (const l of pvTell(g, mounts, runs)) console.log(`        ${l}`);
@@ -2395,6 +2409,7 @@ app.whenReady().then(async () => {
       if (moved.length) v.push(`a press during the fast glide didn't stop it: ${moved.length} frames moved after it`);
       if (g.clicks) v.push(`a press during the fast glide reached the page (${g.clicks} clicks): it only stops the glide`);
       if (after.video < after.on) v.push(`after the glide only ${after.video} of the ${after.on} cards on screen play their preview`);
+      v.push(...leftOver(after));
       return v;
     });
 
@@ -2409,9 +2424,6 @@ app.whenReady().then(async () => {
       await js(PAGE);
       await resize(1400, 900);
       await tab("Library");
-      const VIDS = `(() => { const sc = document.querySelector(".lib-scroll"), r = sc.getBoundingClientRect();
-        const on = [...sc.querySelectorAll(".card.lib")].filter((c) => { const b = c.getBoundingClientRect(); return b.top >= r.top && b.bottom <= r.bottom; });
-        return { on: on.length, video: on.filter((c) => c.querySelector("video")).length }; })()`;
       const at = await js(`(() => { const sc = document.querySelector(".lib-scroll"); sc.scrollTop = 0; const b = sc.getBoundingClientRect();
         const mx = b.x + b.width / 2, my = b.y + b.height / 2; let best = null, d = Infinity;
         for (const c of sc.querySelectorAll(".card.lib")) { const r = c.getBoundingClientRect(); const dd = Math.hypot(r.x + r.width / 2 - mx, r.y + r.height / 2 - my); if (dd < d) { d = dd; best = r; } }
@@ -2457,8 +2469,7 @@ app.whenReady().then(async () => {
       // under load the last events arrive late: wait until the offset has held still for a second
       for (let w = 0, still = 0, y0 = -1; w < 60 && still < 4; w++) { await sleep(300); const y = await js(`document.querySelector(".lib-scroll").scrollTop`); still = y === y0 ? still + 1 : 0; y0 = y; }
       const g = await js(`(() => { const g = window.__gn; g.mo.disconnect(); window.__gn = null; return { s: g.s, o: g.o, w: g.w, ...${PV_READ} }; })()`);
-      let after = null;
-      for (let w = 0; w < 80; w++) { after = await js(VIDS); if (after.on && after.video === after.on) break; await sleep(100); }
+      const after = await settledVids();
       win.webContents.sendInputEvent({ type: "mouseMove", x: 2, y: 2 });
       await js(`document.querySelector(".lib-scroll").scrollTop = 0`);
       // the stretches the grid moved faster than FAST (px per ms over the last WIN ms), each less its first LAG ms (as
@@ -2477,7 +2488,7 @@ app.whenReady().then(async () => {
       const slowPx = (() => { const a = g.s.filter(([t]) => inSlow(t)); return a.length ? a.at(-1)[1] - a[0][1] : 0; })();
       const fastS = g.s.filter(([t]) => inFast(t)), held = fastS.filter(([, , f]) => f).length;
       const slowHeld = g.s.filter(([t, , f]) => inSlow(t) && f).length;
-      const mounted = g.m.filter(([t, d]) => inFast(t) && d > 0).length, dropped = g.m.filter(([t, d]) => inFast(t) && d < 0).length;
+      const handed = pvHanded(g), changed = g.m.filter((e) => inFast(e[0]) || handed.includes(e)), mounted = changed.filter(([, d]) => d > 0).length, dropped = changed.length - mounted;
       const overs = g.o.filter(inFast).length, slowMounts = g.m.filter(([t, d]) => inSlow(t) && d > 0).length;
       const stopAt = g.s.filter(([t, y], i) => t >= tFast0 && i && g.s[i - 1][1] !== y).at(-1)?.[0] ?? tFast0;
       const letGo = g.s.find(([t, , f]) => t >= (runs.at(-1)?.to ?? tFast0) && !f)?.[0];
@@ -2497,7 +2508,7 @@ app.whenReady().then(async () => {
       const say = (p) => `${p.took.toFixed(0)} ms at +${(p.from - tFast0).toFixed(0)} (${p.input ? "late input" : "the app's"}: this probe held up for ${p.held.toFixed(0)} ms of it, the page's longest frame ${p.frame.toFixed(0)} ms; the event after it sent ${p.apart.toFixed(0)} ms after the one before, ${p.late.toFixed(0)} ms late${p.waited ? `, having waited for one of ${OUT} to be taken up` : ""})`;
       { const tr = []; let pf = null; for (const [t, y, f] of g.s) if (t >= tFast0 && f !== pf) { tr.push(`${f ? "on" : "off"}@${(t - tFast0).toFixed(0)}/${y.toFixed(0)}`); pf = f; } console.log(`        hold: ${tr.join(" ")}; stretches ${runs.map((r) => `${(r.from - tFast0).toFixed(0)}-${(r.to - tFast0).toFixed(0)}`).join(" ")}; last move ${(stopAt - tFast0).toFixed(0)}`); }
       console.log(`        slow ${slowPx.toFixed(0)} px in ${(tSlow - t0).toFixed(0)} ms: ${slowMounts} videos mounted, hold on ${slowHeld} frames; ${runs.length} fast stretches, ${fastMs.toFixed(0)} ms, ${fastPx.toFixed(0)} px (room ${at.room}): ${mounted} mounted, ${dropped} dropped, ${overs} hovered, hold on ${held} of ${fastS.length} frames; hold let go ${letGo ? (letGo - stopAt).toFixed(0) : "never"} ms after the last move; ${g.w.length} wheel events, the fast ones taken up at most ${Math.max(0, ...wf.map((e) => e.t - e.ts)).toFixed(0)} ms after they were sent, pauses over ${GAP} ms: ${pauses.map(say).join(", ") || "none"}; on screen after ${JSON.stringify(after)}`);
-      for (const l of pvTell(g, g.m.filter(([t]) => inFast(t)), runs)) console.log(`        ${l}`);
+      for (const l of pvTell(g, changed, runs)) console.log(`        ${l}`);
       if (g.w.length !== sends.length) return [`${g.w.length} of ${sends.length} wheel events reached the page: which ones paused can't be told — proved nothing`];
       if (lateInput.length) return [`the probe's own input came late: ${lateInput.map(say).join(", ")}, longer than the hold waits (${GAP} ms) — proved nothing`];
       if (fastMs < 150 || fastPx < 500) return [`the native swipe moved fast for ${fastMs.toFixed(0)} ms, ${fastPx.toFixed(0)} px (≥ 150 ms and 500 px needed) — proved nothing`];
@@ -2509,6 +2520,7 @@ app.whenReady().then(async () => {
       if (!slowMounts) v.push("a slow native scroll mounted no preview video for the cards that passed");
       if (!letGo || letGo - stopAt > 400) v.push(`the hold let go ${letGo ? (letGo - stopAt).toFixed(0) + " ms" : "never"} after the scroll stopped (≤ 400 ms)`);
       if (after.video < after.on) v.push(`after the scroll only ${after.video} of the ${after.on} cards on screen play their preview`);
+      v.push(...leftOver(after));
       return v;
     });
 

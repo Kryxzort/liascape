@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useMotion } from "./motion";
+import { scrollingFast } from "./fastScroll";
 
 // A card's preview video, and the hand-over between two of them without a visible seam (components/MotionThumb.tsx): a
 // clip → the wallpaper's own file on hover and back, the 10 s stand-in → the full clip, a narrower clip → a wider one. All
@@ -99,6 +100,9 @@ export function PreviewPlayer({ src, real, paused = false, gif, onError, onShown
     const tick = () => {
       if (done) return;
       timer = window.setTimeout(tick, TICK_MS);
+      // a list scrolls fast: no preview starts or stops until it slows (components/fastScroll.ts), then the two meet afresh.
+      // Guard: probe-layout perf:glideHold:native
+      if (scrollingFast()) { target = -1; return; }
       if (b.readyState < 1) return;
       const now = a.currentTime;
       // the old one stands still (stalled, paused): nothing moves to stay in step with
