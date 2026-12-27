@@ -605,6 +605,7 @@ export interface ServerHostSourceAnswer {
 export interface ServerHostSwitcherPickReq {
   path?: string | null;
   playlist?: string | null;
+  openedOn?: SwitcherOpsOpenedOn | null;
 }
 export interface ServerHostTrashAnswer {
   batch?: string;
@@ -639,6 +640,12 @@ export interface ServerHostWhitelistReq {
 export interface ServerHostWorkshopIdReq {
   workshopId?: string | null;
   title?: string | null;
+}
+export interface SwitcherOpsOpenedOn {
+  connector?: string | null;
+  make?: string | null;
+  model?: string | null;
+  description?: string | null;
 }
 export interface TransitionServiceEffect {
   id?: string;

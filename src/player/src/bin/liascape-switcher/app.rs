@@ -207,8 +207,8 @@ pub struct App {
 
     pub capture: Capture,
     pub enter_at: Option<f64>,
-    /// The compositor's name for the output the switcher opened on.
-    pub output_name: Option<String>,
+    /// The output the switcher opened on (none: the compositor didn't name it).
+    pub opened_on: Option<data::Screen>,
     pub wall: Wall,
     /// The background's mode before a live change, and when it changed: the old one fades out under the new.
     bg_from: Option<(String, f64)>,
@@ -314,7 +314,7 @@ impl App {
             wheel: 0.0,
             capture,
             enter_at: None,
-            output_name: None,
+            opened_on: None,
             wall: Wall::Unasked,
             bg_from: None,
             bg_traced: String::new(),
@@ -838,7 +838,8 @@ impl App {
             return;
         };
         let playlist = m.pick_playlist().map(str::to_string);
-        self.trace("pick", json!({ "path": path, "playlist": playlist }));
+        let screen = self.opened_on.clone();
+        self.trace("pick", json!({ "path": path, "playlist": playlist, "screen": screen }));
         self.picking = true;
         self.error = None;
         self.closing_at = Some(self.now());
@@ -848,7 +849,7 @@ impl App {
         }
         let tx = self.tx.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(Msg::Picked(data::pick(&path, playlist.as_deref())));
+            let _ = tx.send(Msg::Picked(data::pick(&path, playlist.as_deref(), screen.as_ref())));
         });
         self.dirty = true;
     }
@@ -1642,7 +1643,7 @@ impl App {
         let wants = self.look.as_ref().is_some_and(|l| l.background.mode == "wallpaper");
         if wants && matches!(self.wall, Wall::Unasked) && self.enter_at.is_some() {
             self.wall = Wall::Asked;
-            crate::wallpaper::fetch(self.output_name.clone(), self.tx.clone());
+            crate::wallpaper::fetch(self.opened_on.as_ref().map(|s| s.connector.clone()), self.tx.clone());
         }
     }
 

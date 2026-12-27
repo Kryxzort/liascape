@@ -112,8 +112,8 @@ public static class ScreenOps
         return null;
     }
 
-    // `POST /screens/all {keybinds?: "all"|"picked", sound?: "first"|"all"}`: what the keybinds act on, and which screens
-    // are heard ("First screen": only what the first screen in use shows). → null, or why not (400).
+    // `POST /screens/all {keybinds?: "all"|"focused"|"picked", sound?: "first"|"all"}`: what the keybinds act on, and which
+    // screens are heard ("First screen": only what the first screen in use shows). → null, or why not (400).
     // Guard: adapter IT § "screens: per-screen settings live"
     public static string? PatchAll(JsonElement body)
     {
@@ -124,7 +124,7 @@ public static class ScreenOps
             var v = p.Value.ValueKind == JsonValueKind.String ? p.Value.GetString() : null;
             switch (p.Name)
             {
-                case "keybinds": if (v is not ("all" or "picked")) return "keybinds is \"all\" or \"picked\""; keybinds = v; break;
+                case "keybinds": if (v is not ("all" or "focused" or "picked")) return "keybinds is \"all\", \"focused\" or \"picked\""; keybinds = v; break;
                 case "sound": if (v is not ("first" or "all")) return "sound is \"first\" or \"all\""; sound = v; break;
                 default: return $"unknown field {p.Name}";
             }
@@ -292,8 +292,8 @@ public static class ScreenTarget
         $"--screen works with next, previous, random and toggle-loop-current; {command} acts on every screen";
 
     // `arg` null = the reach rule (Settings → the All popover's "Keybinds act on": every screen, or the one picked in the
-    // carousel while it is connected and in use); "all"; else a connected screen in use by its id, name (any case) or
-    // connector. → (target, null) or (null, why).
+    // carousel while it is connected and in use; "focused" isn't known here, nothing asks the compositor: every screen);
+    // "all"; else a connected screen in use by its id, name (any case) or connector. → (target, null) or (null, why).
     public static (string? Target, string? Error) Resolve(string? arg, ScreensFile f, IReadOnlyCollection<string> connectedIds)
     {
         bool Live(ScreenSetup s) => s.Use && connectedIds.Contains(s.Id);
@@ -306,6 +306,30 @@ public static class ScreenTarget
             ?? on.FirstOrDefault(s => s.Connector == a)) is { } hit)
             return (hit.Id, null);
         return (null, $"no screen \"{a}\" (screens: {string.Join(", ", on.Select(s => $"{s.Name} ({s.Connector})"))})");
+    }
+
+    // The quick switcher's Enter by the same rule: "focused" is the screen it `opened` on (the compositor puts it on the
+    // focused one), "picked" the carousel's. A screen that isn't connected or isn't in use any more is every screen, as for
+    // the keybinds; so is the only one there is while it follows All (nothing to keep apart: it goes on following).
+    // Guard: player-selftest ScreenTargetEnterAssertions; scripts/test-switcher.sh § "pick: the screen it opened on"
+    public static string ForEnter(SeenOutput? opened, ScreensFile f, IReadOnlyCollection<string> connectedIds)
+    {
+        var live = f.Screens.Where(s => s.Use && connectedIds.Contains(s.Id)).ToList();
+        var on = f.Keybinds switch
+        {
+            "picked" => live.FirstOrDefault(s => s.Id == f.Picked),
+            "focused" when opened != null => ScreenIdentity.Match(live, opened, new HashSet<string>()),
+            _ => null,
+        };
+        return on == null || (on.Follow && live.Count == 1) ? "all" : on.Id;
+    }
+
+    // …against the screens as they are now
+    public static string ForEnter(SwitcherOps.OpenedOn? openedOn)
+    {
+        // on one screen, that screen has to be known: a player that isn't running is started for it, as the play itself would
+        LiascapePlayerScreens.EnsureSeen(start: ScreensService.Load().Keybinds != "all");
+        return ForEnter(openedOn?.Seen(), ScreensService.Load(), LiascapePlayerScreens.ConnectedIds);
     }
 
     // the same against the screens as they are now

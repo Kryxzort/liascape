@@ -447,7 +447,8 @@ public static class AppOps
 
     // A saved playlist (the tray's Playlists): into the playlist bar, as Load playlist puts it, then played. null = it plays.
     // `from`: the item it plays from (the quick switcher's Enter on a saved playlist's card), else its own start.
-    public static string? PlayNamedPlaylist(string name, string? from = null)
+    // `target`: "all" (All's bar, every screen) or a screen's id (its own bar and rotation, the others play on).
+    public static string? PlayNamedPlaylist(string name, string? from = null, string target = "all")
     {
         // a name from a list read before a rename (the switcher's, the tray's menu) plays the playlist under its new one
         name = PlaylistService.Resolve(name) ?? name;
@@ -462,18 +463,25 @@ public static class AppOps
         // only after the bar was saved, which restarts a running rotation's history. Guard: scripts/test-switcher.sh § pick
         // "a refused card leaves a running rotation alone"
         if (at >= 0 && PlayerHelper.UnplayableReason(from!) is string cardWhy) return cardWhy;
+        if (at >= 0 && ScreenOps.PlayRefusal(target, from!) is string noScene) return noScene;
         if (PlayerStatus.MissingReason() is string missing) return missing;
         var s = SettingsService.Load();
         if (!EffAdvance(s, p.Settings) && EffInterval(s, p.Settings) == 0 && p.VideoPaths.Count > 1)
             return "Set an interval greater than 0 to use timed playlists";
-        var prev = PlaylistService.LoadCurrentState();
         p.Name = name;
-        SavePlaylistState(p);
-        EventBus.Broadcast("playlist-changed", new { client = (string?)null });
-        if ((at >= 0 ? PlayFrom(p.VideoPaths, at, p.Settings) : PlayPlaylist(p.VideoPaths, p.Settings)) is not { Length: > 0 } why) return null;
+        return PlayInBar(p, at, target);
+    }
+
+    // `p` into `target`'s playlist bar and played there, from item `at` (-1: its own start). null = it plays.
+    public static string? PlayInBar(CustomPlaylist p, int at, string target)
+    {
+        var prev = PlaylistService.LoadState(target);
+        SavePlaylistState(p, target);
+        EventBus.Broadcast("playlist-changed", new { client = (string?)null, screen = target });
+        if ((at >= 0 ? PlayFrom(p.VideoPaths, at, p.Settings, target) : PlayPlaylist(p.VideoPaths, p.Settings, target: target)) is not { Length: > 0 } why) return null;
         // the player refused it (nothing in it can play now): the bar, and a rotation that runs, get theirs back
-        SavePlaylistState(prev ?? new CustomPlaylist());
-        EventBus.Broadcast("playlist-changed", new { client = (string?)null });
+        SavePlaylistState(prev ?? new CustomPlaylist(), target);
+        EventBus.Broadcast("playlist-changed", new { client = (string?)null, screen = target });
         return why;
     }
 

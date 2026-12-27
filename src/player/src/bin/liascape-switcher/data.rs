@@ -7,7 +7,7 @@ use std::io::Read;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -219,11 +219,31 @@ pub fn first_frame(file: &str, width: u32) -> Result<String, String> {
     Ok(jpg.to_string())
 }
 
+/// The screen the switcher opened on, in the compositor's words (`wl_output`): the backend finds its own setup of it by
+/// them (two monitors of one model by the serial in the description), never by the connector alone.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Screen {
+    pub connector: String,
+    pub make: String,
+    pub model: String,
+    pub description: String,
+}
+
+/// `switcher-pick`'s arguments: the path, the saved playlist it was picked in, then the screen the switcher opened on.
+fn pick_args(path: &str, playlist: Option<&str>, screen: Option<&Screen>) -> Vec<String> {
+    let mut args = vec!["switcher-pick".to_string(), path.to_string()];
+    args.extend(playlist.map(str::to_string));
+    if let Some(json) = screen.and_then(|s| serde_json::to_string(s).ok()) {
+        args.extend(["--opened-on".to_string(), json]);
+    }
+    args
+}
+
 /// Enter: plays `path`, from the saved `playlist` it was picked in when one is named (or why not, in the CLI's own
-/// words).
-pub fn pick(path: &str, playlist: Option<&str>) -> Result<(), String> {
-    let mut args = vec!["switcher-pick", path];
-    args.extend(playlist);
+/// words). Whether on `screen` alone or on every one is the backend's to say (`SwitcherOps.Pick`).
+pub fn pick(path: &str, playlist: Option<&str>, screen: Option<&Screen>) -> Result<(), String> {
+    let args = pick_args(path, playlist, screen);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let (ok, _, err) = run(&args, Duration::from_secs(30))?;
     if ok {
         return Ok(());
@@ -253,6 +273,23 @@ mod tests {
         assert_eq!(l.items[0].preview.card.as_deref(), Some("/a.jpg"));
         assert_eq!(l.items[1].preview.frame_of.as_deref(), Some("/s.gif"), "no JPEG or PNG: its first frame asked for");
         assert!(!l.look.motion && l.look.glows && l.look.translucent);
+    }
+
+    #[test]
+    fn enter_names_the_screen_after_the_playlist() {
+        let s = Screen {
+            connector: "DP-2".into(),
+            make: "Acme".into(),
+            model: "X1".into(),
+            description: "Acme X1 SN42 (DP-2)".into(),
+        };
+        let json = r#"{"connector":"DP-2","make":"Acme","model":"X1","description":"Acme X1 SN42 (DP-2)"}"#;
+        assert_eq!(pick_args("/a", None, None), ["switcher-pick", "/a"]);
+        assert_eq!(pick_args("/a", None, Some(&s)), ["switcher-pick", "/a", "--opened-on", json]);
+        assert_eq!(
+            pick_args("/a", Some("Night"), Some(&s)),
+            ["switcher-pick", "/a", "Night", "--opened-on", json]
+        );
     }
 
     #[test]

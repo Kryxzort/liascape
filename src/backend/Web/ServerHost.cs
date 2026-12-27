@@ -930,7 +930,7 @@ public static class ServerHost
         // what the tray's menu shows (AppOps.TrayState)
         app.MapGet("/tray", () => Results.Json(AppOps.TrayState()));
         // the quick switcher's Enter (`liascape-backend switcher-pick <path>` hands it here while a backend runs: SwitcherOps.Pick)
-        app.MapPost("/switcher/pick", (SwitcherPickReq r) => SwitcherOps.Pick(r.Path, r.Playlist) is string err
+        app.MapPost("/switcher/pick", (SwitcherPickReq r) => SwitcherOps.Pick(r.Path, r.Playlist, r.OpenedOn) is string err
             ? Results.Json(new { error = err }, statusCode: 409) : Results.Json(new { ok = true }));
 
         // ---- open externally (file manager / web page) ------------------------------------
@@ -1373,8 +1373,8 @@ public static class ServerHost
     [ApiShape] public record BrowseReq(int Source, int Page, string? Query, WorkshopFilter? Filter, WorkshopList? List = null);
     [ApiShape] public record DetailReq(int Source, WallpaperResult Result);
     [ApiShape] public record PathReq(string Path);
-    // the quick switcher's Enter, with the saved playlist it was picked in, if any (SwitcherOps.Pick)
-    [ApiShape] public record SwitcherPickReq(string? Path, string? Playlist);
+    // the quick switcher's Enter, with the saved playlist it was picked in, if any, and the screen it opened on (SwitcherOps.Pick)
+    [ApiShape] public record SwitcherPickReq(string? Path, string? Playlist, SwitcherOps.OpenedOn? OpenedOn = null);
     // `screen`: "all" (absent) or a screen's id
     [ApiShape] public record ApplyReq(string Path, string? Screen = null);
     [ApiShape] public record PickReq(string? Id);

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text.Json;
 using Liascape.Helpers;
 using Liascape.Models;
 using Liascape.Player;
@@ -185,11 +186,15 @@ public static class SwitcherOps
     // as the tray's Playlists plays one (Guard: the same § pick "…in a saved playlist"). The bar's own name, or none, is the
     // pick above, while the bar holds the card; a card the named bar doesn't hold goes to the saved playlist too, which
     // refuses it rather than playing it alone (Guard: the same § "…a card that isn't in that playlist").
-    public static string? Pick(string? path, string? playlist = null)
+    // `openedOn`: the screen the switcher opened on. Where it plays is the "Keybinds act on" rule (ScreenTarget.ForEnter):
+    // every screen (all of them follow All again, as for any apply on All), or that one screen, the others left as they are.
+    // Guard: the same § "pick: the screen it opened on"
+    public static string? Pick(string? path, string? playlist = null, OpenedOn? openedOn = null)
     {
         if (string.IsNullOrEmpty(path) || !Path.IsPathRooted(path)) return "Give the wallpaper's absolute path.";
         if (!File.Exists(path) && !Directory.Exists(path))
             return $"\"{Path.GetFileName(path.TrimEnd('/'))}\" isn't there any more: it was moved or deleted.";
+        if (ScreenTarget.ForEnter(openedOn) is var target && target != "all") return PickOn(target, path, playlist);
         var bar = PlaylistService.LoadCurrentState();
         // a playlist renamed since the list was read: its new name (PlaylistService.Resolve). Guard: scripts/test-saved-playlists.sh § switcher
         if (!string.IsNullOrEmpty(playlist)) playlist = PlaylistService.Resolve(playlist) ?? playlist;
@@ -198,7 +203,45 @@ public static class SwitcherOps
         int at = bar?.VideoPaths.IndexOf(path) ?? -1;
         if (at >= 0 && LiascapePlayerProgram.IsActive)
             return AppOps.PlayFrom(bar!.VideoPaths, at, bar.Settings) is { Length: > 0 } why ? why : null;
-        return AppOps.ApplyOne(path);
+        return ApplyTo("all", path);
+    }
+
+    // Pick on one screen, with that screen's own wallpaper or rotation from here on. What it plays now decides what the
+    // card continues: its own rotation, or All's while it follows All (the screen then goes on with that playlist by
+    // itself, from the card; the other screens' rotation plays on).
+    private static string? PickOn(string target, string path, string? playlist)
+    {
+        var shows = ScreensService.Load().Screens.FirstOrDefault(s => s.Id == target) is { Follow: false } ? target : "all";
+        var bar = PlaylistService.LoadState(shows);
+        if (!string.IsNullOrEmpty(playlist) && (playlist != bar?.Name || !bar.VideoPaths.Contains(path)))
+            return AppOps.PlayNamedPlaylist(playlist, from: path, target: target);
+        int at = bar?.VideoPaths.IndexOf(path) ?? -1;
+        if (at >= 0 && PlayerProgram.For(shows).IsActive) return AppOps.PlayInBar(bar!, at, target);
+        return ApplyTo(target, path);
+    }
+
+    private static string? ApplyTo(string target, string path)
+    {
+        try { return ScreenOps.ApplyOn(target, path); }
+        catch (InvalidOperationException e) { return e.Message; }
+    }
+
+    // The screen the switcher's window came up on, as the compositor names it (`wl_output`: the same words the player's own
+    // outputs carry, so ScreenIdentity tells two identical monitors apart as the screen sync does).
+    public sealed record OpenedOn(string? Connector, string? Make = null, string? Model = null, string? Description = null)
+    {
+        // `switcher-pick … --opened-on <json>`; one that doesn't parse names no screen
+        public static OpenedOn? Parse(string? json)
+        {
+            if (string.IsNullOrEmpty(json)) return null;
+            try { return JsonSerializer.Deserialize<OpenedOn>(json, new JsonSerializerOptions(JsonSerializerDefaults.Web)); }
+            catch (JsonException) { return null; }
+        }
+
+        // null: no output named
+        public SeenOutput? Seen() => string.IsNullOrEmpty(Connector) ? null
+            : new SeenOutput(Connector, Make ?? "", Model ?? "",
+                ScreenIdentity.SerialFrom(Description ?? "", Make ?? "", Model ?? "", Connector), 0, 0, 0, 0);
     }
 
     // Test seam: a script (LIASCAPE_TEST_SWITCHER_AFTER_READ, its path, run by `sh` as one argument) run once, right after the

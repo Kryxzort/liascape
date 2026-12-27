@@ -148,8 +148,14 @@ sealed class Program
         }
 
         // A command with one argument (the tray's Recent and Playlists while no backend runs, the quick switcher's Enter,
-        // which may name the saved playlist it was picked in as a second): handed to a running backend's route like an
-        // action, run here only when none answers
+        // which may name the saved playlist it was picked in as a second, and with `--opened-on <json>` the screen the
+        // switcher opened on): handed to a running backend's route like an action, run here only when none answers
+        Liascape.Web.SwitcherOps.OpenedOn? openedOn = null;
+        if (args is ["switcher-pick", _, .., "--opened-on", var opened])
+        {
+            openedOn = Liascape.Web.SwitcherOps.OpenedOn.Parse(opened);
+            args = args[..^2];
+        }
         if (args is ["apply" or "play-playlist" or "switcher-pick", _] or ["switcher-pick", _, _])
         {
             var arg = args[1];
@@ -157,8 +163,8 @@ sealed class Program
             var (route, body, run) = args[0] switch
             {
                 "apply" => ("/apply", (object)new { path = arg }, (Func<string, string?>)Liascape.Web.AppOps.ApplyOne),
-                "switcher-pick" => ("/switcher/pick", new { path = arg, playlist = inPlaylist },
-                    p => Liascape.Web.SwitcherOps.Pick(p, inPlaylist)),
+                "switcher-pick" => ("/switcher/pick", new { path = arg, playlist = inPlaylist, openedOn },
+                    p => Liascape.Web.SwitcherOps.Pick(p, inPlaylist, openedOn)),
                 _ => ("/playlist/play-named", new { name = arg }, n => Liascape.Web.AppOps.PlayNamedPlaylist(n)),
             };
             if (args[0] != "play-playlist" && !arg.StartsWith('/')) { Console.Error.WriteLine($"liascape {args[0]}: give the wallpaper's absolute path"); Environment.ExitCode = 2; return; }

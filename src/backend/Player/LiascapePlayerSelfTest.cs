@@ -55,6 +55,7 @@ public static class LiascapePlayerSelfTest
             ScreenTargetAssertions(fails);
             ScreenLevelAssertions(fails);
             ScreenTargetResolveAssertions(fails);
+            ScreenTargetEnterAssertions(fails);
             OutboxAckAssertions(fails);
             StaleThroughWrapperAssertions(fails);
             BinaryResolutionAssertions(fails);
@@ -106,6 +107,47 @@ public static class LiascapePlayerSelfTest
         Want("a connector", Liascape.Web.ScreenTarget.Resolve("VIRTUAL-2", f, both), "s2");
         Want("an id", Liascape.Web.ScreenTarget.Resolve("s1", f, both), "s1");
         Want("nope", Liascape.Web.ScreenTarget.Resolve("nope", f, both), null, "no screen \"nope\" (screens: Left (VIRTUAL-1), Right (VIRTUAL-2))");
+    }
+
+    // the quick switcher's Enter by the "Keybinds act on" rule (Web/ScreenOps.cs ScreenTarget.ForEnter): two monitors of one
+    // model, told apart by serial
+    private static void ScreenTargetEnterAssertions(List<string> fails)
+    {
+        ScreenSetup X1(string id, string serial, string conn) => new() { Id = id, Name = id, Make = "Acme", Model = "X1", Serial = serial, Connector = conn };
+        SeenOutput On(string conn, string serial) => new(conn, "Acme", "X1", serial, 0, 0, 1920, 1080);
+        var f = new ScreensFile { Screens = [X1("s1", "SN1", "DP-1"), X1("s2", "SN2", "DP-2")] };
+        string[] both = ["s1", "s2"];
+        void Want(string what, SeenOutput? opened, IReadOnlyCollection<string> connected, string want)
+        {
+            var got = Liascape.Web.ScreenTarget.ForEnter(opened, f, connected);
+            if (got != want) fails.Add($"switcher Enter: {what} → {got}, want {want}");
+        }
+        Want("keybinds all", On("DP-2", "SN2"), both, "all");
+        f.Keybinds = "focused";
+        Want("the screen it opened on", On("DP-2", "SN2"), both, "s2");
+        Want("the cables swapped since: the same monitor", On("DP-1", "SN2"), both, "s2");
+        Want("no serial: by connector", On("DP-2", ""), both, "s2");
+        Want("another monitor", new SeenOutput("DP-2", "Other", "Y", "", 0, 0, 1, 1), both, "all");
+        Want("no screen named", null, both, "all");
+        Want("unplugged since", On("DP-2", "SN2"), ["s1"], "all");
+        Want("the only screen, following All", On("DP-1", "SN1"), ["s1"], "all");
+        f.Screens[0].Follow = false;
+        Want("the only screen, its own wallpaper", On("DP-1", "SN1"), ["s1"], "s1");
+        f.Screens[1].Use = false;
+        Want("not in use", On("DP-2", "SN2"), both, "all");
+        f.Screens[1].Use = true;
+        f.Keybinds = "picked"; f.Picked = "s1";
+        Want("the one picked in the app", On("DP-2", "SN2"), both, "s1");
+        f.Picked = "all";
+        Want("All picked in the app", On("DP-2", "SN2"), both, "all");
+        f.Keybinds = "focused";
+        if (Liascape.Web.ScreenTarget.Resolve(null, f, both) is not ("all", null)) fails.Add("--screen: no --screen, keybinds focused → all");
+        ScreensService.Normalize(f);
+        if (f.Keybinds != "focused") fails.Add($"screens: Normalize keeps \"focused\", not {f.Keybinds}");
+        if (Liascape.Web.SwitcherOps.OpenedOn.Parse("{\"connector\":\"DP-2\",\"make\":\"Acme\",\"model\":\"X1\",\"description\":\"Acme X1 SN2 (DP-2)\"}")?.Seen()
+            is not { Connector: "DP-2", Make: "Acme", Model: "X1", Serial: "SN2" }) fails.Add("switcher Enter: --opened-on's JSON → the monitor and its serial");
+        if (Liascape.Web.SwitcherOps.OpenedOn.Parse("nope") != null || Liascape.Web.SwitcherOps.OpenedOn.Parse("{}")?.Seen() != null)
+            fails.Add("switcher Enter: --opened-on naming no output → none");
     }
 
     // the screen level: which screen's values a source takes, the chain (never a product), the sound rule, scenes on All
@@ -232,7 +274,7 @@ public static class LiascapePlayerSelfTest
 
         var f = new ScreensFile
         {
-            Keybinds = "focused", Sound = "loudest",
+            Keybinds = "nearest", Sound = "loudest",
             Screens = [new ScreenSetup { Id = "s1", Volume = 140, Fit = "stretch", Speed = 9, FpsCap = -1 }],
         };
         ScreensService.Normalize(f);

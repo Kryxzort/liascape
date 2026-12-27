@@ -11,7 +11,10 @@
 #  pick:     `switcher-pick <path>` plays it (no backend: here; a backend serving: through its /switcher/pick, which needs
 #            the token and an absolute path); a path it can't play answers why, exit 1; `switcher-pick <path> <playlist>`
 #            puts that saved playlist into the bar and plays it from the path (one it doesn't hold, or can't play: why, exit
-#            1, the bar and a running rotation's history as they were).
+#            1, the bar and a running rotation's history as they were). Where it plays, by "Keybinds act on" (two monitors of
+#            one model, by their serials, with a backend and without): every screen; the screen the switcher opened on alone
+#            (following All, with its own wallpaper, a saved playlist, its own rotation, All's rotation; plugged into another
+#            port since; out of use, unplugged or the only one: every screen); the one picked in the app.
 #  drive:    the real switcher in a private headless Sway (layer-shell, screencopy, a virtual keyboard and pointer): its
 #            open time (the median of 3, from `liascape switcher` to its first frame with the carousel) under 300 ms;
 #            Right / Left move; typing searches the whole library (a playlist-only item never), Backspace brings the list
@@ -38,7 +41,8 @@
 #            Dim; an input method (scripts/test-fixtures/wl-input-method.py, a zwp_input_method_v2 client the Sway relays
 #            the text input to): turned on for the search box, its preedit drawn underlined at the caret and not yet searched, its
 #            commit "日本" finding a Japanese title, its delete_surrounding_text, the search text sent back, plain keys
-#            still typing beside it, the same in the grid (drawn in its search box), turned off on close.
+#            still typing beside it, the same in the grid (drawn in its search box), turned off on close; opened on the
+#            second of two identical outputs, Enter names it and (Keybinds act on: the focused screen) plays there alone.
 #  kwin:     the real switcher in a private headless KWin (no screencopy; its own bus): the desktop copied through
 #            KWin's screenshot (org.kde.KWin.ScreenShot2) and blurred, opening under 1 s; typing, the grid and Esc by a
 #            keyboard of KWin's own (org_kde_kwin_fake_input); opened on Dim and on Wallpaper, each shown as on Sway,
@@ -325,7 +329,89 @@ if [ "$(readlink "/proc/$BP/cwd")" != / ] || [ ! -f "/$rel" ]; then bad "pick: $
 else r=$(pickw "{\"path\":\"$rel\"}"); check "pick: …a relative path → 409 with why" "${r##* } $(grep -c '"error":"..' <<<"$r")" "409 1"; fi
 "$CLI" switcher-pick "$(P city)" 2>"$T/pick-fwd.err"; rc=$?
 check "pick: a backend serving → through it" "$rc $(waitshown "$(P city)" && echo shown || echo "not shown ($(shown))")" "0 shown"
+
+# Where Enter plays: the "Keybinds act on" rule (Web/ScreenOps.cs ScreenTarget.ForEnter). Two monitors of one model, told
+# apart by the serial in their description; each check names what both show after it. First through the backend still
+# serving, then with none.
+echo "== pick: the screen it opened on"
+SJ=$C/screens.json
+cp "$D/recent.json" "$T/recent.before"
+ctl() { "$B" ctl --timeout-ms 2000 "$@" 2>/dev/null; }
+on_out() { ctl get "{\"path\":\"cur:$1.path\"}" | jq -r '.value // empty'; }
+seenon() { jq -nc --arg c "$1" --arg s "$2" '{connector: $c, make: "Acme", model: "X1", description: "Acme X1 \($s) (\($c))"}'; }
+plug() { ctl headless.add_output "$(seenon "$1" "$2" | jq -c '{name: .connector, width: 320, height: 180, make, model, description}')" >/dev/null; }
+unplug() { ctl headless.remove_output "{\"name\":\"$1\"}" >/dev/null; }
+sid() { jq -r --arg s "$1" '.Screens[] | select(.Serial == $s) | .Id' "$SJ" 2>/dev/null; }
+follows() { jq -r --arg s "$1" '.Screens[] | select(.Serial == $s) | .Follow' "$SJ" 2>/dev/null; }
+rule() { jq -c "$1" "$SJ" > "$SJ.tmp" && mv "$SJ.tmp" "$SJ"; }
+outs() { local o r=""; for o in $OUTS; do r="$r $(basename "$(on_out "$o")" .mp4)"; done; echo "${r# }"; }
+# wait (10 s) until the screens $OUTS show $1, then a moment more (one that follows late would show); what they show
+outs_are() { local _; for _ in $(seq 1 100); do [ "$(outs)" = "$1" ] && { sleep 0.4; break; }; sleep 0.1; done; outs; }
+enter() { "$CLI" switcher-pick "$@" 2>"$T/enter.err" || echo "exit $? ($(tail -1 "$T/enter.err")): "; }   # nothing when it worked
+postw() { curl -s -o /dev/null -m 5 -X POST -H 'Content-Type: application/json' -H "X-Liascape-Token: $(cat "$C/serve.token" 2>/dev/null)" -d "$2" "http://127.0.0.1:$PORT$1"; }
+plug VIRTUAL-2 SN42; plug VIRTUAL-3 SN43; unplug VIRTUAL-1
+OUTS="VIRTUAL-2 VIRTUAL-3"
+for _ in $(seq 1 100); do [ -n "$(sid SN42)" ] && [ -n "$(sid SN43)" ] && break; sleep 0.1; done
+[ "$(outs_are "city city")" = "city city" ] && [ -n "$(sid SN43)" ] || bad "screens: two monitors to play on: they show $(outs), ids $(sid SN42) $(sid SN43)"
+postw /screens/all '{"keybinds":"focused"}'
+check "screens: the focused screen, a backend serving → only the screen it opened on" \
+  "$(enter "$(P aurora)" --opened-on "$(seenon VIRTUAL-3 SN43)")$(outs_are "city aurora")" "city aurora"
+postw /screens/all '{"keybinds":"all"}'
+check "screens: All screens (the default), a backend serving → both, both following All again" \
+  "$(enter "$(P forest)" --opened-on "$(seenon VIRTUAL-3 SN43)")$(outs_are "forest forest") $(follows SN43)" "forest forest true"
 gentle "$BP"; BP=""
+check "screens: All screens, no backend → both" \
+  "$(enter "$(P desert)" --opened-on "$(seenon VIRTUAL-3 SN43)")$(outs_are "desert desert")" "desert desert"
+rule '.Keybinds = "focused"'
+check "screens: the focused screen, no backend: one that follows All gets its own, the other stays" \
+  "$(enter "$(P forest)" --opened-on "$(seenon VIRTUAL-3 SN43)")$(outs_are "desert forest") $(follows SN42) $(follows SN43)" "desert forest true false"
+check "screens: …one with its own wallpaper gets another" \
+  "$(enter "$(P beach)" --opened-on "$(seenon VIRTUAL-3 SN43)")$(outs_are "desert beach")" "desert beach"
+S3=$(sid SN43); BAR3=$C/playlist_state.$S3.json
+progof() { ctl get "{\"path\":\"prog:$1.path\"}" | jq -r '.value // empty' | xargs -r basename -s .mp4; }
+check "screens: …a saved playlist's card → that playlist on it alone, in its own bar, All's bar untouched" \
+  "$(enter "$(P city)" Alpha --opened-on "$(seenon VIRTUAL-3 SN43)")$(outs_are "desert city") $(progof "$S3") $(jq -r .Name "$BAR3" 2>/dev/null) $([ -e "$C/playlist_state.json" ] && echo "All's bar written" || echo untouched)" \
+  "desert city city Alpha untouched"
+check "screens: …a card its own rotation holds → the rotation plays on from it" \
+  "$(enter "$(P beach)" --opened-on "$(seenon VIRTUAL-3 SN43)")$(outs_are "desert beach") $(progof "$S3")" "desert beach beach"
+# All's rotation on both, then a card of it on one: that one goes on with the playlist from there, the other's rotation stays
+bar 0 "$(P desert)" "$(P aurora)" "$(P city)" "$(P forest)" "$(P beach)"
+"$CLI" play-playlist >/dev/null 2>"$T/play.err" || bad "screens: a rotation on both: play-playlist failed: $(tail -1 "$T/play.err")"
+for _ in $(seq 1 100); do F=$(progof main); [ -n "$F" ] && [ "$(outs)" = "$F $F" ] && break; sleep 0.1; done
+[ -n "$F" ] && [ "$(outs)" = "$F $F" ] || bad "screens: a rotation on both: they show $(outs), it plays \"$F\""
+G=forest; [ "$F" = forest ] && G=city
+check "screens: …a card of All's rotation → its playlist from the card there, All's plays on" \
+  "$(enter "$(P $G)" --opened-on "$(seenon VIRTUAL-3 SN43)")$(outs_are "$F $G") $(progof main) $(progof "$S3") $(jq '.VideoPaths | length' "$BAR3" 2>/dev/null)" "$F $G $F $G 5"
+"$CLI" stop-playlist >/dev/null 2>&1
+# the same monitor on another port by the time of Enter: by its serial, not the connector's name
+H=city; [ "$F" = city ] && H=beach
+unplug VIRTUAL-3; plug VIRTUAL-4 SN43; OUTS="VIRTUAL-2 VIRTUAL-4"
+check "screens: …plugged into another port since → the same monitor" \
+  "$(enter "$(P $H)" --opened-on "$(seenon VIRTUAL-3 SN43)")$(outs_are "$F $H") $(sid SN43)" "$F $H $S3"
+rule '(.Screens[] | select(.Serial == "SN43") | .Use) = false'
+enter "$(P aurora)" --opened-on "$(seenon VIRTUAL-4 SN43)" > "$T/enter.out"; OUTS=VIRTUAL-2
+check "screens: …not in use any more → every screen in use" "$(cat "$T/enter.out")$(outs_are aurora) $(follows SN42)" "aurora true"
+rule '(.Screens[] | select(.Serial == "SN43") | .Use) = true'
+# (a pick that names no screen: every screen, and the player has the monitor in use again before it goes)
+OUTS="VIRTUAL-2 VIRTUAL-4"
+check "screens: …no screen named → every screen" "$(enter "$(P beach)")$(outs_are "beach beach")" "beach beach"
+unplug VIRTUAL-4; OUTS=VIRTUAL-2
+check "screens: …unplugged since → every screen" \
+  "$(enter "$(P city)" --opened-on "$(seenon VIRTUAL-4 SN43)")$(outs_are city) $(follows SN42)" "city true"
+check "screens: …the only screen → as ever, it goes on following All" \
+  "$(enter "$(P forest)" --opened-on "$(seenon VIRTUAL-2 SN42)")$(outs_are forest) $(follows SN42)" "forest true"
+plug VIRTUAL-4 SN43; OUTS="VIRTUAL-2 VIRTUAL-4"
+[ "$(outs_are "forest forest")" = "forest forest" ] || bad "screens: plugged back: they show $(outs)"
+rule ".Keybinds = \"picked\" | .Picked = \"$(sid SN42)\""
+check "screens: the screen picked in the app → that one, wherever it opened" \
+  "$(enter "$(P city)" --opened-on "$(seenon VIRTUAL-4 SN43)")$(outs_are "city forest")" "city forest"
+# one monitor again, Beach Sunset's neighbours as the checks below expect them
+rule '.Keybinds = "all"'
+ctl headless.add_output '{"name":"VIRTUAL-1","width":640,"height":360}' >/dev/null
+unplug VIRTUAL-2; unplug VIRTUAL-4
+rm -f "$C"/playlist_state*.json
+"$CLI" switcher-pick "$(P city)" 2>/dev/null; waitshown "$(P city)" || bad "screens: City Rain isn't back on the one monitor: $(shown)"
+rm -f "$SJ"; cp "$T/recent.before" "$D/recent.json"
 # the clips again: serve's own sweep may have redone them for its preview quality
 for w in 320 640; do cp "$A" "$CLIPS/${IA}_${SA}_${w}_2_full.mp4"; done
 
@@ -900,6 +986,41 @@ print(int(left + 2 * (cw + 22) + cw / 2), int(144 + round(cw * 9 / 16) / 2))")"
     "$(ev '.ev == "backdrop" and .mode == "blur"' 8 | jq -r .shows)" blur
   key Escape; gone >/dev/null
   settings '.Morphs = true | .SwitcherBackground = "blur"'
+
+  # Two outputs of one make and model: the switcher tells the pick which one it opened on, and Enter plays there alone
+  # when the keybinds act on the focused screen. The player's outputs are the Sway's, by the words the switcher named.
+  # Guard: this section
+  SWS=$(ls "$XDG_RUNTIME_DIR"/sway-ipc.*.sock 2>/dev/null | head -1)
+  sw() { swaymsg -s "$SWS" "$@"; }
+  sw create_output >/dev/null 2>&1
+  for _ in $(seq 1 60); do [ "$(sw -t get_outputs -r 2>/dev/null | jq length)" = 2 ] && break; sleep 0.05; done
+  sw output HEADLESS-2 position $W 0 >/dev/null 2>&1
+  # open on output $1, press the keys after it, then Enter: $PICKED = the pick's trace
+  enter_on() {
+    sw focus output "$1" >/dev/null 2>&1; shift; sleep 0.2
+    open; ev '.ev == "shown"' 10 >/dev/null; sleep 0.3
+    local k; for k in "$@"; do after '.ev == "selected"' key "$k" >/dev/null; done
+    key Return; PICKED=$(ev '.ev == "pick"' 3); gone 15 >/dev/null
+  }
+  enter_on HEADLESS-1; SC1=$(jq -c .screen <<<"$PICKED")
+  enter_on HEADLESS-2; SC2=$(jq -c .screen <<<"$PICKED")
+  check "drive: Enter names the screen it opened on" "$(jq -r .connector <<<"$SC1") $(jq -r .connector <<<"$SC2")" "HEADLESS-1 HEADLESS-2"
+  if [ "$(jq -c '[.make, .model]' <<<"$SC1")" != "$(jq -c '[.make, .model]' <<<"$SC2")" ]; then bad "drive: the two outputs aren't of one model: $SC1 $SC2"; fi
+  for sc in "$SC1" "$SC2"; do
+    ctl headless.add_output "$(jq -c '{name: .connector, width: 320, height: 180, make, model, description}' <<<"$sc")" >/dev/null
+  done
+  OUTS="HEADLESS-1 HEADLESS-2"
+  "$CLI" switcher-pick "$(P city)" 2>/dev/null
+  [ "$(outs_are "city city")" = "city city" ] || bad "drive: two screens to play on: they show $(outs)"
+  rule '.Keybinds = "focused"'
+  nb; enter_on HEADLESS-2 "$KF"
+  check "drive: opened on the second of two identical screens, Enter plays there alone" \
+    "$(jq -r .path <<<"$PICKED") $(outs_are "city $(basename "$P1" .mp4)")" "$P1 city $(basename "$P1" .mp4)"
+  if [ "$P1" = "$(P city)" ]; then bad "drive: the card beside what plays is what plays: it proves nothing"; fi
+  # every screen on All again, on the player's own output alone, for the KWin below
+  rule '.Keybinds = "all"'; "$CLI" switcher-pick "$(P city)" 2>/dev/null
+  [ "$(outs_are "city city")" = "city city" ] || bad "drive: the two screens didn't go back to All's: they show $(outs)"
+  unplug HEADLESS-1; unplug HEADLESS-2
   exec 7>&- 8<&-
   gentle "$PP"; gentle "$KP"
 fi

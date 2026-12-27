@@ -52,7 +52,12 @@ layer-shell client". Guard for everything below: `scripts/test-switcher.sh`.
   then insert the commit, then show the new preedit (drawn underlined at the caret, never in `query` until committed).
   The IME grabs the keyboard in the compositor, so a key it takes never reaches the xkbcommon path; filter none here.
   Guard: `scripts/test-switcher.sh` § drive "an input method", `ime.rs` tests.
-- Enter applies to every screen until per-screen wallpapers exist (TODO § Multi-monitor management).
+- Where Enter plays is the backend's call, by the "Keybinds act on" rule (`ScreenTarget.ForEnter`): the switcher only
+  names the output it opened on (`switcher-pick … --opened-on <json>`: connector, make, model and description, so two
+  monitors of one model are told apart by `ScreenIdentity`, never by the connector alone). `all`: every screen follows
+  All again. `focused`: the screen it opened on. `picked`: the carousel's. A screen gone or out of use, or the only one
+  while it follows All: every screen. On one screen a card goes on with the rotation that screen shows, in its own bar
+  (`SwitcherOps.PickOn`), the others play on. Guard: `scripts/test-switcher.sh` § "pick: the screen it opened on".
 
 ## Drawing
 - Draw premultiplied with real alpha onto transparent black: unlike the player's surfaces the compositor blends this one

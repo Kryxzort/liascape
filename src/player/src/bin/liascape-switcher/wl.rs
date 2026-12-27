@@ -59,7 +59,14 @@ impl CompositorHandler for App {
     ) {
         if self.enter_at.is_none() {
             self.enter_at = Some(self.now());
-            self.output_name = self.outputs.info(output).and_then(|i| i.name);
+            self.opened_on = self.outputs.info(output).and_then(|i| {
+                Some(crate::data::Screen {
+                    connector: i.name?,
+                    make: i.make,
+                    model: i.model,
+                    description: i.description.unwrap_or_default(),
+                })
+            });
         }
         match (&self.capture, &self.screencopy, &self.shm) {
             (Capture::Waiting, Some(m), Some(_)) => {
@@ -72,7 +79,7 @@ impl CompositorHandler for App {
                 };
             }
             (Capture::Waiting, _, _) => {
-                let screen = self.output_name.clone();
+                let screen = self.opened_on.as_ref().map(|s| s.connector.clone());
                 crate::kwin_capture::ask(self, screen);
             }
             _ => {}

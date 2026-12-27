@@ -48,11 +48,21 @@ public static class LiascapePlayerScreens
     }
 
     // The connected screens known in this process (a one-shot CLI run knows none before its first sync): synced once,
-    // bounded, when a player runs and none is known yet.
-    public static void EnsureSeen()
+    // bounded, when a player runs and none is known yet. `start`: one that doesn't run is started first (a play on one screen
+    // follows).
+    public static void EnsureSeen(bool start = false)
     {
-        if (_seen.ConnectorOf.Count > 0 || !LiascapePlayerMedia.C.SocketExists) return;
-        try { LiascapePlayerMedia.QueueSet("screens:seen", () => SyncIfNew(LiascapePlayerMedia.C)).Wait(TimeSpan.FromSeconds(3)); }
+        if (_seen.ConnectorOf.Count > 0) return;
+        bool starts = start && !LiascapePlayerMedia.C.SocketExists;
+        if (!starts && !LiascapePlayerMedia.C.SocketExists) return;
+        try
+        {
+            LiascapePlayerMedia.QueueSet("screens:seen", () =>
+            {
+                if (starts) LiascapePlayerMedia.Ready(SettingsService.Load()); // syncs the screens itself
+                else SyncIfNew(LiascapePlayerMedia.C);
+            }).Wait(TimeSpan.FromSeconds(starts ? 10 : 3));
+        }
         catch (Exception e) { LiascapePlayerClient.Log($"screens: no first sync ({e.Message})"); }
     }
 

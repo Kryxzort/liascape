@@ -42,7 +42,8 @@ namespace Liascape.Models;
 [Liascape.Web.ApiShape] public class ScreensFile
 {
     public List<ScreenSetup> Screens { get; set; } = [];
-    // what a keybind or a CLI command without --screen acts on: "all" | "picked" (the carousel's selection)
+    // what a keybind or a CLI command without --screen acts on: "all" | "focused" (the screen with the focus: the quick
+    // switcher's Enter knows it, every other command acts on all) | "picked" (the carousel's selection)
     public string Keybinds { get; set; } = "all";
     // which screens are heard once they play different things: "first" | "all"
     public string Sound { get; set; } = "first";
