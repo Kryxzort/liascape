@@ -1500,8 +1500,10 @@ export const useStore = create<State>((set, get) => ({
     try {
       const r = await api.workshopUnsubscribeKeep(id, title);
       unsubAsked.set(id, { title, due: 0, retry: again });
-      if (r.inLibrary) await get().loadLibrary();
-      get().tell(r.inLibrary ? `Unsubscribing from ${title}. It stays in your library.` : `Unsubscribing from ${title}`, { error: false });
+      // held, and before the library read, as trashItems: the Library's own line is rewritten when that page shows again, and a
+      // read that fails isn't a failed unsubscribe. Guard: probe-steam steam:sub:keepMenu
+      get().tell(r.inLibrary ? `Unsubscribing from ${title}. It stays in your library.` : `Unsubscribing from ${title}`, { error: false, hold: true });
+      if (r.inLibrary) rereadLibrary(get);
       return true;
     } catch (e) {
       get().tell(`Couldn't unsubscribe from ${title}: ${whyFailed(e)}`, { not: onBrowse(get(), steamPageUrl(id)) });

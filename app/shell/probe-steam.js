@@ -67,9 +67,10 @@
 //   steam:sub:keepMenu    Browse's sidebar on a Workshop result the library holds: the Library's Unsubscribe tile; a real
 //                         right-click opens a menu at the pointer ("Unsubscribe without deleting", focused; it grows in per frame;
 //                         no request); Escape (focus back) and a click outside close it; picking it → ONE POST
-//                         /workshop/unsubscribe-keep, the menu fades out, the status says "… It stays in your library."; the
-//                         left-click posts the Library's /workshop/delete-from-source; no menu on the Unsubscribe of an item not in
-//                         the library; no-glow + bg-live (its own fill, no glow). Shots steam-keepmenu*.png
+//                         /workshop/unsubscribe-keep, the menu fades out, Browse's notice says "… It stays in your library.",
+//                         and so does the Library's line when that tab is opened right after; the left-click posts the
+//                         Library's /workshop/delete-from-source; no menu on the Unsubscribe of an item not in the library;
+//                         no-glow + bg-live (its own fill, no glow). Shots steam-keepmenu*.png
 //   steam:sub:keepMenuOff motion off: the menu fades in and out in place (motion-off.js)
 //   steam:sub:signedOut   signed out under "Subscribe with Steam login": Browse's Unsubscribe tiles stay on (the library copy's:
 //                         a click posts delete-from-source, its right-click entry on with no note; a subscribed item the library
@@ -1655,8 +1656,17 @@ app.whenReady().then(async () => {
         const got = (await calls()).slice(n0).filter((c) => c.p !== "/workshop/state" && c.p !== "/workshop/drain");
         if (got.length !== 1 || got[0].p !== "/workshop/unsubscribe-keep" || got[0].body?.workshopId !== "930000") v.push(`picking it posted ${J(got)}`);
         if (between(ops, 0.05) < 1 || ops.at(-1) != null) v.push(`the menu didn't fade / shrink out (opacity per frame ${J(ops.slice(0, 12))})`);
-        const status = await js(`document.querySelector(".status")?.textContent ?? ""`);
-        if (!/^Unsubscribing from \S+\. It stays in your library\.$/.test(status)) v.push(`the status bar says "${status}"`);
+        // Browse has no status line (the Library's is mounted but hidden, its words frozen): the notice under the carousel says
+        // it, and the Library's line does when that tab is opened within the words' 5 s
+        const KEPT = /^Unsubscribing from \S+\. It stays in your library\.$/;
+        const said = () => page(`const seen = (e) => (e?.getClientRects().length ? e.textContent : null);
+          return { notice: seen(document.querySelector(".topbar > [data-notice=screens]")), line: seen(document.querySelector(".status")), hidden: document.querySelector(".status")?.textContent ?? null };`);
+        const onBrowse = await said();
+        await tab("Library"); await sleep(700); // past the page's own refresh of the line as it shows, and the cross-fade
+        const onLib = await said();
+        console.log(`        said: on Browse ${J(onBrowse)} | then on the Library ${J(onLib)}`);
+        if (!KEPT.test(onBrowse.notice ?? "")) v.push(`Browse's notice says ${J(onBrowse.notice)}`);
+        if (!KEPT.test(onLib.line ?? "")) v.push(`the status bar says ${J(onLib.line)} on the Library`);
         // the plain left-click: the Library's Delete from source
         await libCopy(); await sleep(400);
         b = await btnBox(); n0 = (await calls()).length;

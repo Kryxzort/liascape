@@ -57,7 +57,7 @@ export function useRemoval(clearSel: () => void) {
     useStore.getState().setStatus(copying, false); useStore.getState().notify("screens", copying, 0); // until its result replaces both
     let failed = false; // said by the one that did, which stays
     for (const i of ws) if (!await unsubscribeKeep(i.workshopId!, i.title)) failed = true;
-    if (ws.length > 1 && !failed) tell(`Unsubscribing from ${ws.length} wallpapers. They stay in your library.`, { error: false });
+    if (ws.length > 1 && !failed) tell(`Unsubscribing from ${ws.length} wallpapers. They stay in your library.`, { error: false, hold: true });
   };
   return { autoImport, unsubOff, unsubs, doTrash, doDeleteSource, doKeep };
 }
