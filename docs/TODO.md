@@ -297,6 +297,12 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        on its default page, preset1). The one fault found, 2904908532's track-name text script failing on its
        `import`, is fixed (fork patch 0158). Once the owner names the scene and the fault, reproduce it in a private
        player and fix it.
+68. [ ] The playlist may stop moving on by itself after the player crashes while the next wallpaper is still loading
+       (suspected from reading the code, never reproduced). While a timer's, Next's, Random's or a Play's switch loads
+       its item, `snapshot.json` already saves that item as what the screens show (`src/player/src/snapshot.rs`
+       `content_of`) while the program's saved state still names the old one as current; `Programs::restore` then sees
+       `program.restore_mismatch` and leaves the rotation idle. First a test that crashes the player inside that window
+       and restores; fix it only if that fails.
 
 ## Ready-to-do backlog (owner, 2026-11-16: next after Queued; each gets a short brainstorm before it starts)
 53. [ ] **Multi-monitor management**, what is left of it (each screen's own wallpaper, playlist and settings, the top
