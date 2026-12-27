@@ -8,6 +8,7 @@ paths:
   - "src/backend/Web/SceneLoudnessOps.cs"
   - "src/backend/Web/PreviewBackfill.cs"
   - "src/backend/Helpers/FeatureHealth.cs"
+  - "src/backend/Helpers/LibraryTiming.cs"
   - "src/backend/Helpers/Autostart.cs"
   - "src/backend/Helpers/TrayHelper.cs"
   - "src/tray/**"
@@ -50,6 +51,7 @@ paths:
 - "Show a tray icon" (`Helpers/TrayHelper.cs` `Sync`: `/settings` on a change, `serve`'s start) starts `liascape-tray` (`src/tray/`) detached or SIGTERMs it; it outlives the backend like the player, one per user (an flock on `tray.lock`, read through libc: a .NET FileStream's own flock can't open a locked file). Never start it without an explicit `DBUS_SESSION_BUS_ADDRESS` (the fallback is the desktop's bus), and give every test backend a bus of its own or a dead one. Guard: `scripts/test-tray.sh`.
 - `liascape-tray` is an API client like the UI (token, `Host`, `/events`): it re-reads `GET /tray` on the events that change its menu, never on a timer, and with no backend runs the CLI (`liascape <action>`, `apply <path>`, `play-playlist <name>`; its state from `tray-state`, read when the backend goes, the menu opens and after a click) and sleeps in an inotify read until `serve.port` is written. With no backend it also follows the player's own socket (`src/tray/src/player.rs`: `subscribe` to the wallpaper-change events and `player.user_paused` (the user's pause alone: never `player.paused`, which a cover hold also fires), one `tray-state` read per settled burst, nothing while a backend is connected; a socket read, or an inotify read of the socket's directory while no player runs: no timer, no polling). It ends with its session bus. A change only its menu shows broadcasts `tray-changed`. Guard: `scripts/test-tray.sh` (core: no wakeups in 4 s idle, connected to a player or not).
 - A no-op `/settings` must stay cheap: run library-wide work off the request thread (`KickLoudnessBackfill`). Guard: `scripts/test-settings-latency.sh`.
+- A slow `GET /library` logs one line with each step's time (`Helpers/LibraryTiming.cs`). A new step in the listing or in `WorkshopSubOps.MarkSubscribed` gets its own `Mark`; never an allocation per item. Guard: `scripts/test-library-facts.sh` § 11.
 - `/next` `/prev` `/random` with nothing playable → 409 `{error}`, never 500.
 - The volume keys move what `VolumeKeyTarget` says (`auto` / `item` / `global`); an item change broadcasts `library-item-changed`, a global one `settings-changed`.
 

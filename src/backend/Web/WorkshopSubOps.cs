@@ -65,22 +65,29 @@ public static class WorkshopSubOps
 
     /// The library's items with `Subscribed` set (GET /library): what State() calls subscribed, per Workshop item. The
     /// Library offers Unsubscribe instead of Delete for these while auto-import is on (it would import them again).
-    public static List<LibraryItem> MarkSubscribed(List<LibraryItem> items)
+    public static List<LibraryItem> MarkSubscribed(List<LibraryItem> items, LibraryTiming? timing = null)
     {
         if (!items.Any(i => i.WorkshopId != null)) return items;
-        var now = Snap.Read();
+        var now = Snap.Read(timing);
         foreach (var i in items) if (i.WorkshopId != null) i.Subscribed = now.Of(i.WorkshopId).Subscribed;
+        timing?.Mark(LibraryTiming.Step.SteamFolders);
         return items;
     }
 
     // one read of everything a subscription's state comes from, for many ids
     sealed record Snap(List<string> Roots, HashSet<string> Pending, HashSet<string> Blocked, HashSet<string> TodoSub, HashSet<string> TodoUnsub)
     {
-        public static Snap Read()
+        public static Snap Read(LibraryTiming? timing = null)
         {
-            var (pending, blocked) = WorkshopUnsubQueue.Snapshot();
-            return new(WorkshopDownloader.SteamWorkshopRoots(SettingsService.Load().WorkshopFolder), pending, blocked,
-                SteamTodo.QueuedSubscribes(), SteamTodo.QueuedUnsubscribes());
+            var (pending, blocked) = WorkshopUnsubQueue.Snapshot(timing);
+            timing?.Mark(LibraryTiming.Step.Queue);
+            var folder = SettingsService.Load().WorkshopFolder;
+            timing?.Mark(LibraryTiming.Step.Settings);
+            var roots = WorkshopDownloader.SteamWorkshopRoots(folder);
+            timing?.Mark(LibraryTiming.Step.SteamRoots);
+            var snap = new Snap(roots, pending, blocked, SteamTodo.QueuedSubscribes(), SteamTodo.QueuedUnsubscribes());
+            timing?.Mark(LibraryTiming.Step.SteamTodo);
+            return snap;
         }
 
         public (string? Pending, bool Subscribed, bool OnDisk) Of(string id)

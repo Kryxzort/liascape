@@ -487,10 +487,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
 - [ ] After "Clear library" and a restart, a saved playlist loads with empty tiles for the cleared wallpapers: the clear
       deletes the library's indexes too, so it looks like a library whose drive is away (`LibraryStore.Removed`), whose
       wallpapers must stay on the list.
-- [ ] `GET /library` didn't answer the page for over 1.2 s once, right after a delete in a UI matrix run whose library
-      was in RAM (the playlist read sent beside it took 6 ms), and nothing logged why. Have the backend log a slow
-      `/library` with the step it spent its time in (the indexes, the item folders, the subscription state), so the next one
-      names its cause.
 - [ ] The rest of the web API under the UI's compile-time check (`scripts/test-backend-api-shapes.sh`: `[ApiShape]` C#
       types → `app/ui/src/api/backend.gen.ts` → `backend.check.ts` / `satisfies` in `client.ts`). Covered: the library,
       playlists, `/current`, settings' own answers (themes, health, autostart, monitors), Browse's results and every

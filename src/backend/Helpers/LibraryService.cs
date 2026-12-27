@@ -503,12 +503,13 @@ public static class LibraryService
     }
 
     // ---------- LoadAll ----------
-    public static List<LibraryItem> LoadAll()
+    // `timing`: GET /library's, which logs a slow answer's steps
+    public static List<LibraryItem> LoadAll(LibraryTiming? timing = null)
     {
         var items = new List<LibraryItem>();
         if (!Directory.Exists(LibraryStore.Root)) return items;
 
-        var ctx = new BuildContext();
+        var ctx = new BuildContext(timing);
         foreach (var source in LibraryStore.Sources)
         {
             var dir = LibraryStore.SourceDir(source);
@@ -518,8 +519,13 @@ public static class LibraryService
             // Every item is a folder. SCENE = folder whose VideoPath IS the folder (no media file —
             // see PlayerHelper.IsScenePath); VIDEO/IMAGE = folder holding a media file. local/<id> is a
             // symlink, still a directory entry. Scene-ness: the index flag, else project.json type / scene.pkg / a preset.
-            foreach (var itemDir in SafeDirs(dir))
+            var itemDirs = SafeDirs(dir);
+            timing?.Mark(LibraryTiming.Step.Items);
+            foreach (var itemDir in itemDirs)
+            {
                 if (BuildItem(source, itemDir, idx.GetValueOrDefault(Path.GetFileName(itemDir)), ctx) is { } item) items.Add(item);
+                timing?.Item(source, itemDir);
+            }
         }
         return items;
     }
@@ -535,11 +541,17 @@ public static class LibraryService
 
     // What building items reads beyond each one's own entry, once per listing: each source's index (a preset's base is
     // another item, its title in that item's entry).
-    private sealed class BuildContext
+    private sealed class BuildContext(LibraryTiming? timing = null)
     {
         private readonly Dictionary<string, Dictionary<string, LibMeta>> _idx = new();
-        public Dictionary<string, LibMeta> Index(string source) =>
-            _idx.TryGetValue(source, out var i) ? i : _idx[source] = LibraryStore.LoadIndex(source);
+        public Dictionary<string, LibMeta> Index(string source)
+        {
+            if (_idx.TryGetValue(source, out var i)) return i;
+            timing?.Mark(LibraryTiming.Step.Items);
+            i = _idx[source] = LibraryStore.LoadIndex(source);
+            timing?.Mark(LibraryTiming.Step.Indexes);
+            return i;
+        }
     }
 
     private static LibraryItem? BuildItem(string source, string itemDir, LibMeta? m, BuildContext ctx)

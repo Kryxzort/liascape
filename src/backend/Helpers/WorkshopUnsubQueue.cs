@@ -281,10 +281,12 @@ public static class WorkshopUnsubQueue
     }
 
     // One read of both lists (the Browse sidebar's subscription state — Web/WorkshopSubOps.State).
-    public static (HashSet<string> Pending, HashSet<string> Blocked) Snapshot()
+    // `timing`: GET /library's (its wait for the lock apart from the read).
+    public static (HashSet<string> Pending, HashSet<string> Blocked) Snapshot(LibraryTiming? timing = null)
     {
         lock (_gate)
         {
+            timing?.Mark(LibraryTiming.Step.QueueLock);
             var s = Load();
             return (new HashSet<string>(s.Pending, StringComparer.Ordinal), new HashSet<string>(s.Blocked, StringComparer.Ordinal));
         }

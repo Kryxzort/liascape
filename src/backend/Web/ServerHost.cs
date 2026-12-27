@@ -728,7 +728,14 @@ public static class ServerHost
             ? Results.Json(ok) : Results.BadRequest(new { error = "path: an absolute path to a folder" }));
 
         // ---- library ----------------------------------------------------------------------
-        app.MapGet("/library", () => Results.Json(WorkshopSubOps.MarkSubscribed(LibraryService.LoadAll())));
+        // a slow answer logs its steps (LibraryTiming), one whose page gave up waiting too
+        app.MapGet("/library", async (HttpContext ctx) =>
+        {
+            var timing = new LibraryTiming();
+            var items = WorkshopSubOps.MarkSubscribed(LibraryService.LoadAll(timing), timing);
+            try { await Results.Json(items).ExecuteAsync(ctx); }
+            finally { timing.Done(); }
+        });
         app.MapPost("/library/delete", (LibraryItem item, HttpRequest req) =>
         {
             FolderImportOps.Forget([item]); // a watched folder never brings it back

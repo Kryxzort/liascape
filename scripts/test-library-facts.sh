@@ -29,6 +29,9 @@
 #     kept entry (8) or a set-aside file (9) names stays through the scene-files sweep.
 # 10. an index.json that can't be read for another reason than its content (an IO error): no write replaces it (a field-level
 #     write, the background pass, a trash of one of its items: refused, the item stays), the log and /health/features name it.
+# 11. a slow GET /library logs one line naming the step it spent its time in (LibraryTiming): an index file, one item's
+#     folder, the unsubscribe queue and the wait for its lock, each made slow by a FIFO in place of the file; a normal answer
+#     logs none.
 # Never touches ~/.config/liascape or the real library; everything it started is stopped on exit.
 #
 # Usage: scripts/test-library-facts.sh [--no-build]   LIASCAPE_BACKEND_DLL=<dll>: another backend build (a RED run).
@@ -374,6 +377,60 @@ r=$(api -X POST "$U/library/trash" -d "$(jq -nc --argjson i "$(item mio2)" '{ite
 check "a trash of one of its items is refused: failed names it" "$(jq -c '[.failed[].videoPath | endswith("/mio2/mio2.mp4")]' <<< "$r")" '[true]'
 check "…the item stays in the library" "$([ -f "$LIB/motionbgs/mio2/mio2.mp4" ] && echo there || echo gone)" there
 check "…and index.json is left as it was" "$(unread)" /proc/self/mem
+stopbe
+
+echo "== 11. a slow GET /library names its step in the log"
+rm -rf "$LIB/motionbgs"   # § 10's unreadable index is retried on every read
+start run11
+sleep 6   # the background pass at start reads the same files
+slows() { grep -c '^/library: ' "$LOG"; }
+# "<step>" of the $1-th slow line that took the longest (its [slowest …] note left out)
+top() { grep '^/library: ' "$LOG" | sed -n "$1p" | sed 's/^[^(]*(//; s/ \[[^]]*\]//; s/)$//' | tr ',' '\n' | sed -E 's/^ *(.*) ([0-9]+)$/\2 \1/' | sort -n | tail -1 | cut -d' ' -f2-; }
+# $1 becomes a FIFO that gives its readers $2's bytes, the first after 1.5 s; unslow puts $2 back
+FP=""
+slow() {
+  rm -f "$1"; mkfifo "$1"
+  python3 -I -c '
+import sys, time
+data = open(sys.argv[1], "rb").read()
+time.sleep(1.5)
+while True:
+    with open(sys.argv[2], "wb") as f: f.write(data)
+    time.sleep(0.2)' "$2" "$1" & FP=$!
+}
+unslow() { kill "$FP" 2>/dev/null; wait "$FP" 2>/dev/null; FP=""; rm -f "$1"; cp "$2" "$1"; }
+trap '[ -n "$FP" ] && kill "$FP" 2>/dev/null; stopbe' EXIT
+warm() { for _ in 1 2 3; do [ "$(lib | jq length)" -gt 10 ] || bad "$1: the library isn't listed: proved nothing"; done; }
+
+warm before; check "three normal answers log nothing" "$(slows)" 0
+
+cp "$LIB/imported/index.json" "$T/imported-index.json"
+slow "$LIB/imported/index.json" "$T/imported-index.json"
+check "an index file slow to read: the answer is whole" "$(lib | jq -c '[.[] | select(.videoPath | endswith("/i4k/i4k.mp4")) | .title]')" '["i4k"]'
+unslow "$LIB/imported/index.json" "$T/imported-index.json"
+check "…one line" "$(slows)" 1
+check "…naming the index files" "$(top 1)" "index files"
+
+cp "$WE/910000001/project.json" "$T/project.json"
+slow "$WE/910000001/project.json" "$T/project.json"
+lib >/dev/null || bad "/library with a slow item folder"
+unslow "$WE/910000001/project.json" "$T/project.json"
+check "one item's folder slow to read: one more line" "$(slows)" 2
+check "…naming the item folders" "$(top 2)" "item folders"
+check "…and which item" "$(grep '^/library: ' "$LOG" | sed -n 2p | grep -o 'slowest [^ ]*')" "slowest local/910000001"
+
+UNSUB=$XDG_CONFIG_HOME/liascape/workshop_unsub.json
+echo '{"Pending":[],"Blocked":[]}' > "$T/unsub.json"
+slow "$UNSUB" "$T/unsub.json"
+lib >/dev/null & r1=$!
+sleep 0.4; lib >/dev/null & r2=$!   # the first holds the queue's lock while it reads
+wait "$r1" || bad "/library with a slow unsubscribe queue"; wait "$r2" || bad "/library behind the queue's lock"
+unslow "$UNSUB" "$T/unsub.json"
+check "the unsubscribe queue slow to read, a second request behind its lock: two more lines" "$(slows)" 4
+check "…naming the queue, and the wait for it" "$( { top 3; top 4; } | sort | paste -sd'|')" "unsubscribe queue|waiting for the unsubscribe queue"
+
+warm after; check "normal answers again: nothing more" "$(slows)" 4
+grep '^/library: ' "$LOG" | sed 's/^/     /'
 stopbe
 
 echo "RESULT pass=$PASS fail=$FAIL"
