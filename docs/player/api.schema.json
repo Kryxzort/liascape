@@ -601,6 +601,13 @@
               ],
               "type": "string"
             },
+            "sound_by": {
+              "readOnly": true,
+              "type": "string"
+            },
+            "sound_from": {
+              "type": "object"
+            },
             "version": {
               "readOnly": true,
               "type": "string"
@@ -650,6 +657,10 @@
             },
             "group": {
               "type": "string"
+            },
+            "heard": {
+              "readOnly": true,
+              "type": "boolean"
             },
             "height": {
               "readOnly": true,
@@ -857,6 +868,11 @@
             },
             "loudness_key": {
               "type": "string"
+            },
+            "loudness_lufs": {
+              "maximum": 60.0,
+              "minimum": -120.0,
+              "type": "number"
             },
             "loudness_seed": {
               "type": "object"
@@ -2743,6 +2759,27 @@
       ],
       "type": "object"
     },
+    "SoundHeardEvent": {
+      "description": "`sound.heard`: who is heard changed.",
+      "properties": {
+        "by": {
+          "description": "The entry of `player.sound_from` that applies (\"\" = no rule: every screen is heard).",
+          "type": "string"
+        },
+        "heard": {
+          "description": "The outputs in use whose wallpaper is heard.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "by",
+        "heard"
+      ],
+      "type": "object"
+    },
     "SourceBrokenEvent": {
       "description": "`source.broken`: a scene's worker crashed past its restart budget (an outbox fact). The\ncrash record's facts (`record`) beside what the output keeps showing.",
       "properties": {
@@ -3795,6 +3832,9 @@
     "scene.vram_exceeded": {
       "$ref": "#/$defs/SceneVramExceededEvent"
     },
+    "sound.heard": {
+      "$ref": "#/$defs/SoundHeardEvent"
+    },
     "source.broken": {
       "$ref": "#/$defs/SourceBrokenEvent"
     },
@@ -3909,6 +3949,10 @@
         },
         "group": {
           "type": "string"
+        },
+        "heard": {
+          "readOnly": true,
+          "type": "boolean"
         },
         "height": {
           "readOnly": true,
@@ -4063,6 +4107,13 @@
             "nothing"
           ],
           "type": "string"
+        },
+        "sound_by": {
+          "readOnly": true,
+          "type": "string"
+        },
+        "sound_from": {
+          "type": "object"
         },
         "version": {
           "readOnly": true,
@@ -4231,6 +4282,9 @@
         "gain.automute": {
           "type": "number"
         },
+        "gain.heard": {
+          "type": "number"
+        },
         "gain.mute": {
           "type": "number"
         },
@@ -4282,6 +4336,11 @@
         },
         "loudness_key": {
           "type": "string"
+        },
+        "loudness_lufs": {
+          "maximum": 60.0,
+          "minimum": -120.0,
+          "type": "number"
         },
         "loudness_seed": {
           "type": "object"

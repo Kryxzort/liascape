@@ -4,14 +4,17 @@ import { DndContext, closestCenter, PointerSensor, useSensor, useSensors, type D
 import { SortableContext, arrayMove, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { useMotion } from "./motion";
+import { SwapText } from "./SwapText";
 import { glideFlip, snapFlip, softSpringCss, type FlipSnap } from "./flipGlide";
 
-// A short list the user puts in order (Settings → "On hover" / "Not hovered", the card preview orders): drag an item by any
+// A short list the user puts in order (Settings → "On hover" / "Not hovered", the card preview orders; All screens' "Sound
+// from"): drag an item by any
 // part of it (the playlist bar's dnd-kit sortable, held to the list's axis), or move it one place with its up / down buttons
-// (keyboard: Tab to them, Enter / Space). `endAt`: the item after which nothing is reached; those below it are dimmed.
+// (keyboard: Tab to them, Enter / Space). `endAt`: the item after which nothing is reached; those below it are dimmed,
+// as is one that can't act now (`off`). A word on an item's right (`note`; `now`: it is the one acting) fades as it changes.
 // Motion on, the items glide to their new places on the soft spring (dragged: dnd-kit's transition; a button: a FLIP);
-// motion off they take their places at once and only the dimming fades. Guard: probe-cardpreview cardpv:orderCtl.
-export type OrderItem = { id: string; label: string; icon?: ReactNode };
+// motion off they take their places at once and only the dimming fades. Guard: probe-cardpreview cardpv:orderCtl, probe-screens screens:all:sound*.
+export type OrderItem = { id: string; label: string; icon?: ReactNode; note?: string; now?: boolean; off?: boolean };
 
 // PERF: one options object for the list's life (useSensor memoizes on it)
 const SENSOR_OPTS = { activationConstraint: { distance: 4 } };
@@ -90,11 +93,13 @@ function OrderRow({ item, index, last, unreached, motion, onMove }: {
   const stop = (e: React.PointerEvent) => e.stopPropagation();
   return (
     <li ref={setNodeRef} className={`ord-item${isDragging ? " dragging" : ""}`} data-ord-id={item.id} data-unreached={unreached ? "" : undefined}
-      aria-label={`${index + 1}. ${item.label}${unreached ? ", never shown" : ""}`}
+      data-off={item.off ? "" : undefined} data-now={item.now ? "" : undefined}
+      aria-label={`${index + 1}. ${item.label}${item.note ? `, ${item.note}` : ""}${unreached ? ", never reached" : ""}`}
       style={{ transform: CSS.Translate.toString(transform), transition: transition ?? undefined }} {...listeners}>
       <GripVertical className="ord-grip" size={14} aria-hidden />
       <span className="ord-n" aria-hidden>{index + 1}</span>
-      <span className="ord-label" aria-hidden>{item.icon}{item.label}</span>
+      <span className="ord-label" aria-hidden>{item.icon}<span className="ord-name">{item.label}</span></span>
+      {item.note !== undefined && <span className="ord-note" aria-hidden><SwapText value={item.note} /></span>}
       <button type="button" className="ord-mv" data-ord-move="up" aria-label={`Move ${item.label} up`} disabled={index === 0}
         onPointerDown={stop} onClick={() => onMove(item.id, -1)}><ArrowUp size={14} /></button>
       <button type="button" className="ord-mv" data-ord-move="down" aria-label={`Move ${item.label} down`} disabled={last}

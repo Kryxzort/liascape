@@ -3162,7 +3162,8 @@ impl Source for MpvSource {
             }
             // A scene's still image and user properties; stored (a global `set`
             // never fails here).
-            "preview" | "scene_props" | "scene_dir" | "loudness_seed" | "loudness_key" => Ok(()),
+            "preview" | "scene_props" | "scene_dir" | "loudness_seed" | "loudness_key"
+            | "loudness_lufs" => Ok(()),
             // `auto` re-inits the AO even after a no-audio start.
             "no_audio" => self.set(prop, "aid", if b { "no" } else { "auto" }),
             // Only the user's offset: the bus's latency reaches mpv through PipeWire

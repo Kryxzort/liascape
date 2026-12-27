@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using Liascape.Helpers;
 using Liascape.Models;
@@ -9,13 +10,14 @@ using Liascape.Models;
 namespace Liascape.Player;
 
 // One screen as the API shows it (`GET /screens`, WS `screens-changed`). `Part`: which part of one picture across the
-// screens it draws (ScreenSpan.Parts), null while it shows a whole one.
+// screens it draws (ScreenSpan.Parts), null while it shows a whole one. `Heard`: "Sound from" lets it be heard.
 [Liascape.Web.ApiShape] public sealed record ScreenView(string Id, string Name, string Connector, bool Connected, bool Use, bool Follows,
     string Make, string Model, string Serial, int X, int Y, int Width, int Height, int LogicalWidth, int LogicalHeight,
-    string? Fit, int? FpsCap, int? Volume, bool Muted, double? Speed, bool AllowScenes, string? Playing, int[]? Part);
+    string? Fit, int? FpsCap, int? Volume, bool Muted, double? Speed, bool AllowScenes, string? Playing, int[]? Part, bool Heard);
 
-// Every screen in the carousel's order (connected or not) and the rules on All.
-[Liascape.Web.ApiShape] public sealed record ScreensView(List<ScreenView> Screens, string Keybinds, string Sound, string Picked, string? AllPlaying,
+// Every screen in the carousel's order (connected or not) and the rules on All. `SoundBy`: the entry of `SoundFrom` that
+// says who is heard now, null while the screens show one thing (or nothing has sound).
+[Liascape.Web.ApiShape] public sealed record ScreensView(List<ScreenView> Screens, string Keybinds, List<string> SoundFrom, string? SoundBy, string Picked, string? AllPlaying,
     string? ScenesBlockedOnAll, bool KnowsFocus, bool Span, string? SpanFit);
 
 // The screens on liascape-player: every output the player has is matched to its setup in `screens.json`
@@ -34,6 +36,33 @@ public static class LiascapePlayerScreens
 
     // each output's `span` as the player last had it: its last `state`, then what was set
     private static volatile IReadOnlyDictionary<string, double[]?> _laid = new Dictionary<string, double[]?>();
+
+    // who is heard, as the player last said it: the entry that applies (a connector, "all", "loudest"; "" = none) and the
+    // connectors heard (null: not said yet, every one)
+    private static Tuple<string, HashSet<string>?> _heard = new("", null);
+
+    // `sound.heard {by, heard}` (the event thread: the view goes out off it)
+    internal static void Heard(JsonElement e)
+    {
+        var on = e.TryGetProperty("heard", out var h) && h.ValueKind == JsonValueKind.Array ? h.EnumerateArray().Select(x => x.GetString() ?? "").ToHashSet() : [];
+        // a new object each time: a `state` read asked for before it never overwrites it (SyncNow)
+        Volatile.Write(ref _heard, new(Str(e, "by"), on));
+        _ = Task.Run(Announce);
+    }
+
+    // The player's own node in `state.graph`: a node id, not a field of the reply (scripts/check-player-api-schema.py)
+    private const string PlayerNode = "player";
+
+    // The user's "Sound from" on the player, when it has another
+    private static void PutSoundFrom(LiascapePlayerClient client, JsonElement graph, ScreensFile f, IReadOnlyDictionary<string, string> connectorOf)
+    {
+        var (order, screens) = ScreenRules.SoundFrom(f, connectorOf);
+        var want = new Dictionary<string, object> { ["order"] = order, ["screens"] = screens };
+        if (graph.TryGetProperty(PlayerNode, out var p) && p.TryGetProperty("sound_from", out var have)
+            && LiascapePlayerMedia.JsonSame(have, JsonSerializer.SerializeToElement(want))) return;
+        bool taken = client.TryCall("set", new Dictionary<string, object?> { ["path"] = "player.sound_from", ["value"] = want }, LiascapePlayerClient.QuickMs) != null;
+        LiascapePlayerClient.Log($"screens: sound from {string.Join(", ", order)}{(taken ? "" : " not taken")}");
+    }
 
     // the view last announced (WS `screens-changed` goes out only when it changes)
     private static string? _announced;
@@ -81,6 +110,7 @@ public static class LiascapePlayerScreens
         if (!client.SocketExists) { Announce(); return; }
         int gen = client.Generation;
         JsonElement st;
+        var heardThen = Volatile.Read(ref _heard);
         try { st = client.Call("state", null, LiascapePlayerClient.QuickMs); }
         catch (LiascapePlayerException e) { LiascapePlayerClient.Log($"screens: no state from the player ({e.Message})"); return; }
         PlayerProgram.Meet(st);
@@ -136,6 +166,13 @@ public static class LiascapePlayerScreens
         // not all taken (a stall, a refusal): the next switch syncs again (SyncIfNew), as the reapply after a stall does.
         // Guard: player-selftest ScreenSyncAssertions
         _gen = taken ? gen : -1;
+        if (st.TryGetProperty("graph", out var graph) && graph.ValueKind == JsonValueKind.Object)
+        {
+            var read = new Tuple<string, HashSet<string>?>(graph.TryGetProperty(PlayerNode, out var pl) ? Str(pl, "sound_by") : "",
+                connectorOf.Values.Where(c => !(graph.TryGetProperty($"out:{c}", out var o) && o.TryGetProperty("heard", out var h) && h.ValueKind == JsonValueKind.False)).ToHashSet());
+            Interlocked.CompareExchange(ref _heard, read, heardThen); // unless `sound.heard` came meanwhile, which is newer
+            PutSoundFrom(client, graph, f, connectorOf);
+        }
         bool moved = sets > 0 || before.GroupOf.Count != groupOf.Count
             || groupOf.Any(kv => !before.GroupOf.TryGetValue(kv.Key, out var g) || g != kv.Value);
         int put = LiascapePlayerMedia.Reconciles;
@@ -299,6 +336,7 @@ public static class LiascapePlayerScreens
     {
         var f = ScreensService.Load();
         var seen = _seen;
+        var (by, heard) = Volatile.Read(ref _heard);
         // what each target shows: a follower shows All's, an own screen its own, a screen not connected nothing
         var shown = LiascapePlayerMedia.ShownByTarget();
         var parts = ScreenSpan.Parts(f, seen.ConnectorOf);
@@ -309,9 +347,10 @@ public static class LiascapePlayerScreens
             string? playing = !connected ? null : seen.GroupOf.TryGetValue(c!, out var g) && shown.TryGetValue(g, out var p) ? p : null;
             return new ScreenView(s.Id, s.Name, connected ? c! : s.Connector, connected, s.Use, s.Follow, s.Make, s.Model, s.Serial,
                 s.X, s.Y, s.Width, s.Height, s.LogicalWidth, s.LogicalHeight, s.Fit, s.FpsCap, s.Volume, s.Muted, s.Speed, s.AllowScenes, playing,
-                connected ? parts.GetValueOrDefault(c!) : null);
+                connected ? parts.GetValueOrDefault(c!) : null, !connected || heard == null || heard.Contains(c!));
         }).ToList();
-        return new ScreensView(list, f.Keybinds, f.Sound, f.Picked, allPlaying,
+        string? soundBy = by.Length == 0 ? null : by is ScreenRules.AllSound or ScreenRules.Loudest ? by : seen.ConnectorOf.FirstOrDefault(kv => kv.Value == by).Key;
+        return new ScreensView(list, f.Keybinds, f.SoundFrom, soundBy, f.Picked, allPlaying,
             ScreenRules.ScenesBlockedOnAll(ScreenIdentity.InOrder(f.Screens), seen.ConnectorOf.Keys.ToList()),
             FocusedOutput.Known, f.Span, f.SpanFit);
     }
@@ -319,15 +358,15 @@ public static class LiascapePlayerScreens
     // WS `screens-changed` with the whole view, when it differs from the one last sent
     public static void Announce()
     {
-        var v = View();
-        var json = JsonSerializer.Serialize(v);
-        lock (_announceLock)
+        lock (_announceLock) // read and sent as one, so an older view never goes out after a newer one
         {
+            var v = View();
+            var json = JsonSerializer.Serialize(v);
             if (json == _announced) return;
             _announced = json;
+            try { OnChanged?.Invoke(v); }
+            catch (Exception e) { LiascapePlayerClient.Log($"screens-changed threw: {e.Message}"); }
         }
-        try { OnChanged?.Invoke(v); }
-        catch (Exception e) { LiascapePlayerClient.Log($"screens-changed threw: {e.Message}"); }
     }
 
     // ---- serials the compositor reports outside wl_output (hyprctl / swaymsg / wlr-randr) ----------------------------

@@ -19,6 +19,7 @@ pub mod gfx;
 pub mod graph;
 pub mod headless;
 pub mod health;
+pub mod heard;
 pub mod log;
 pub mod mem;
 pub mod mpv;

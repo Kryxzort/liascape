@@ -412,11 +412,12 @@ export interface ScreenView {
   allowScenes?: boolean;
   playing?: string | null;
   part?: number[] | null;
+  heard?: boolean;
 }
 export interface ScreensFile {
   screens?: ScreenSetup[];
   keybinds?: string;
-  sound?: string;
+  soundFrom?: string[];
   span?: boolean;
   spanFit?: string | null;
   picked?: string;
@@ -425,7 +426,8 @@ export interface ScreensFile {
 export interface ScreensView {
   screens?: ScreenView[];
   keybinds?: string;
-  sound?: string;
+  soundFrom?: string[];
+  soundBy?: string | null;
   picked?: string;
   allPlaying?: string | null;
   scenesBlockedOnAll?: string | null;

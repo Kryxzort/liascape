@@ -438,6 +438,13 @@ public static class LiascapePlayerMedia
             _ = LiascapePlayerScreens.Sync();
             return;
         }
+        if (kind == "sound.heard")
+        {
+            // "Sound from" picked another screen: the pages say which are heard
+            LiascapePlayerScreens.Heard(e);
+            _ = Task.Run(MeasureShown);
+            return;
+        }
         if (kind == "source.rejected")
         {
             // a value a source refused (it keeps playing; e.g. an `af` mpv couldn't build → it plays without it,
@@ -497,6 +504,7 @@ public static class LiascapePlayerMedia
                 if (target == "all") _lastCur = bPath;
                 RecentWallpapers.NoteSoon(bPath);
                 PlayerHelper.AnnounceWallpaper(bPath, target);
+                _ = Task.Run(MeasureShown);
             }
             return;
         }
@@ -1187,6 +1195,8 @@ public static class LiascapePlayerMedia
         return new NormalizePin(path, db, s.NormalizeAudio, s.NormalizeTargetLufs);
     }
     private static readonly Dictionary<string, NormalizePin> _normPins = new();
+    // the same for `loudness_lufs` (`Db` holds the LUFS)
+    private static readonly Dictionary<string, NormalizePin> _loudPins = new();
     private static readonly object _pinLock = new();
     private static readonly IReadOnlySet<string> NormalizeOnly = new HashSet<string> { "gain.normalize" };
 
@@ -1207,6 +1217,40 @@ public static class LiascapePlayerMedia
         double g = s.NormalizeTargetLufs - i;
         if (meta.LoudnessTP is double peak && double.IsFinite(peak)) g = Math.Min(g, NormalizePeakCeilingDb - peak);
         return Math.Round(Math.Clamp(g, -60.0, 24.0), 3);
+    }
+
+    // How loud `path` plays at full volume by what is measured, its normalization in (`loudness_lufs`): what "Loudest" of
+    // "Sound from" compares, the volumes on top of it. Not measured yet (or no item): as if at the normalization target,
+    // so its volume alone places it. A silent track: SilentLufs, no sound for "Sound from".
+    // Guard: player-selftest ScreenSoundAssertions
+    public const double SilentLufs = -120;
+    internal static double LoudnessLufs(string? path, LibMeta? meta, AppSettings s)
+    {
+        double target = Math.Clamp(double.IsFinite(s.NormalizeTargetLufs) ? s.NormalizeTargetLufs : -14, -70, 0);
+        if (meta?.LoudnessSkip == true) return SilentLufs;
+        if (path == null || meta?.LoudnessI is not double i || !double.IsFinite(i)) return target;
+        if (PlayerHelper.IsScenePath(path)) return Math.Round(i + SceneNormalizeDb(meta, s), 2);
+        double gain = s.NormalizeAudio && LibraryService.LoudnessOf(meta) is { } m ? LibraryService.LoudnormGainDb(m, target) : 0;
+        return Math.Round(i + gain, 2);
+    }
+
+    private static readonly IReadOnlySet<string> LoudnessOnly = new HashSet<string> { "loudness_lufs" };
+
+    // `path`'s loudness landed with normalization off: its next play's, and a silent track's live source at once.
+    public static void ApplyLoudness(string path)
+    {
+        QueueBatch("loudness", FullPath(path), paths => ResolveNow(new Req { Items = paths, OnlyItems = true, Props = LoudnessOnly }));
+        LiascapePlayerProgram.PushItem(path);
+    }
+
+    // With screens of their own, what plays is measured even with normalization off (which measures the whole library):
+    // "Loudest" compares it and a silent track is passed over. One ffmpeg
+    // over the audio alone per library file, once (one outside the library has nowhere to keep the result). Never under NoAudio.
+    private static void MeasureShown()
+    {
+        if (LiascapePlayerScreens.OwnTargets().Count == 0 || SettingsService.Load() is not { NoAudio: false, NormalizeAudio: false }) return;
+        foreach (var path in ShownByTarget().Values)
+            if (path != null && !PlayerHelper.IsScenePath(path) && !IsImagePath(path) && LibraryStore.Locate(path) != null) _ = LibraryService.EnsureLoudnessAsync(path);
     }
 
     // `gain.normalize` changes as a ramp, never a step (a loudness landing mid-play, a target change) — long
@@ -1719,9 +1763,8 @@ public static class LiascapePlayerMedia
     }
 
     // ---- the screen level ---------------------------------------------------------------------------------------
-    // A source's screen: the own screen whose values it takes (null: All's, the globals) and its `gain.screen` (the
-    // sound rule: −96 for a muted screen, or under "First screen" off the first screen). Guard: player-selftest
-    // ScreenLevelAssertions, adapter IT § "screens: per-screen settings live"
+    // A source's screen: the own screen whose values it takes (null: All's, the globals) and its `gain.screen` (−96 for a
+    // muted screen). Guard: player-selftest ScreenLevelAssertions, adapter IT § "screens: per-screen settings live"
     internal sealed record Lvl(ScreenSetup? Level, double GainScreen);
 
     // the screens connected now, in the carousel's order, each with the connector it is on
@@ -1740,8 +1783,7 @@ public static class LiascapePlayerMedia
         var f = ScreensService.Load();
         var on = ConnectedScreens(f, connected);
         var level = target == "all" ? null : on.FirstOrDefault(x => x.Id == target && !x.Follow);
-        var first = ScreenRules.FirstConnector(on, connected.Values.ToList());
-        return new Lvl(level, ScreenRules.ScreenGainDb(LiascapePlayerScreens.ConnectorsOf(target), level, f.Sound, first));
+        return new Lvl(level, ScreenRules.ScreenGainDb(level));
     }
 
     // Every main layer's fit (LiascapePlayerScreens.Fits: All's on a part of one picture, else its screen's, else
@@ -1829,6 +1871,7 @@ public static class LiascapePlayerMedia
         // a scene's loudness normalization: its current configuration's loudness (live, else estimated) → a plain
         // gain (0 until known / when off)
         if (Want("gain.normalize") && scene) d["gain.normalize"] = SceneNormalizeDb(Meta(), settings());
+        if (Want("loudness_lufs")) d["loudness_lufs"] = LoudnessLufs(path, Meta(), settings());
         return d;
     }
 
@@ -1861,7 +1904,8 @@ public static class LiascapePlayerMedia
         for (int attempt = 0; attempt < 2; attempt++)
         {
             if ((r.Fresh ? ReadLive(client) : CachedLive(client)) is not { } live) return 0;
-            if (r.Fresh) lock (_pinLock) foreach (var gone in _normPins.Keys.Where(k => !live.Values.ContainsKey(k)).ToList()) _normPins.Remove(gone);
+            if (r.Fresh) lock (_pinLock) foreach (var pins in new[] { _normPins, _loudPins })
+                foreach (var gone in pins.Keys.Where(k => !live.Values.ContainsKey(k)).ToList()) pins.Remove(gone);
             AppSettings? loaded = null;
             AppSettings S() => loaded ??= SettingsService.Load(); // only when a value needs it (not a drag preview)
             bool muted = PlayerHelper.IsMuted;
@@ -1873,7 +1917,6 @@ public static class LiascapePlayerMedia
             var connected = LiascapePlayerScreens.Connected;
             ScreensFile? sf = screenProps && connected.Count > 0 ? ScreensService.Load() : null;
             var on = sf == null ? [] : ConnectedScreens(sf, connected);
-            var first = sf == null ? null : ScreenRules.FirstConnector(on, connected.Values.ToList());
             bool anyOwn = on.Any(x => !x.Follow);
             // null = leave the screen-level values alone: a source no output shows yet (a pending B, the parked one) while
             // screens have their own — its create props or its program's defaults already carry its screen's
@@ -1881,9 +1924,9 @@ public static class LiascapePlayerMedia
             {
                 if (sf == null) return null;
                 if (!live.Connectors.TryGetValue(id, out var cs) || cs.Count == 0)
-                    return anyOwn ? null : new Lvl(null, ScreenRules.ScreenGainDb(LiascapePlayerScreens.ConnectorsOf("all"), null, sf.Sound, first));
+                    return anyOwn ? null : new Lvl(null, 0);
                 var level = ScreenRules.LevelOf(cs, on);
-                return new Lvl(level, ScreenRules.ScreenGainDb(cs, level, sf.Sound, first));
+                return new Lvl(level, ScreenRules.ScreenGainDb(level));
             }
             foreach (var (path, ids) in live.Map)
             {
@@ -1918,6 +1961,16 @@ public static class LiascapePlayerMedia
                                 bool repin = (r.RepinNormalize && item) || (r.RepinOnKeyChange && keyChanged);
                                 var np = PinNormalize(pin, path, running, indexDb, S(), repin);
                                 _normPins[id] = np;
+                                v = np.Db;
+                            }
+                        // the play keeps the loudness it started with, as its normalization, so "Loudest" never moves to
+                        // another screen for a measurement landing mid-song; a track found silent goes at once
+                        if (prop == "loudness_lufs" && v0 is double lufs && lufs > SilentLufs)
+                            lock (_pinLock)
+                            {
+                                _loudPins.TryGetValue(id, out var pin);
+                                var np = PinNormalize(pin, path, have.GetValueOrDefault(prop) as double?, lufs, S(), repin: false);
+                                _loudPins[id] = np;
                                 v = np.Db;
                             }
                         // a gain slot the state doesn't list runs at its unity 0

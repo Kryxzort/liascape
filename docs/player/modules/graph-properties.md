@@ -48,6 +48,29 @@ One object keyed by node id; each node has `kind` plus every schema prop, defaul
 (`video`, `image`, `color`, `snapshot`, `scene`) overwrites the node kind there, so recognise sources by their extra
 fields: `gain` (only the set slots, dB) and `gain_effective_db` (their sum, clamped to [−96, 12]).
 
+## Which screens are heard (`src/player/src/heard.rs`)
+
+Once output groups show different wallpapers, `player.sound_from` `{order, screens}` says who is heard: `order` is the
+user's list (connectors, `all`, `loudest`), `screens` every connector in the arrangement's order (it settles ties). The
+first entry that applies wins:
+
+- A connector stands for what its group shows (one following All: All's wallpaper). It is passed over while the output is
+  gone or out of use, or its wallpaper has no sound: no audio stream, a broken scene, a silent track (`loudness_lufs` at
+  −96 or below). A muted screen or a volume of 0 is the user's silence, not a missing sound: it isn't passed over.
+- `all` = every one. `loudest` = the highest of `loudness_lufs` + `gain.user` + `gain.override` + `gain.screen`, each where
+  its ramp ends, so nothing in the music can move it.
+- An empty list, fewer than two groups showing something or none with sound: every one is heard.
+
+The player decides because a rotation goes on with the app closed, and its next item may have no sound. The backend sends
+the list and each source's `loudness_lufs` (`.claude/rules/backend/player-adapter.md` § Targeting).
+
+The choice is worked out with every `sync_sources` and written to `gain.heard` (0 or −96) as a 30 ms ramp; every source
+keeps playing. A switch's B, or a restored source waiting for its picture, gets before it shows the value it will have
+then, so the transition fades it in as audible or not at all. An effect counts as showing its incoming side, so who is
+heard changes as a switch's effect starts; a source two groups show is heard if either group is.
+Reported by `player.sound_by` (the entry), `out:<c>.heard` and the event `sound.heard`. Guards: `heard.rs` unit tests,
+`src/player/tests/api.rs` `the_sound_list_picks_who_is_heard`, adapter IT § "screens: who is heard".
+
 ## Player-level pause
 
 `player.paused` is a writable bool the player owns (restored from the snapshot, never re-asserted by the backend).

@@ -175,6 +175,7 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
 .screen-pop .sctl > .sel { max-width: 100%; }
 .screen-pop .wide > .sctl { justify-content: center; }
 .screen-pop .wide .seg { flex: 1; }
+.screen-pop .wide .ord { flex: 1; min-width: 0; }
 .screen-pop .wide .seg :is(.seg-opt, .seg-ghost) { padding-inline: 6px; } /* three choices side by side, none cut */
 .screen-pop .sctl > input[type=range] { min-width: 60px; max-width: none; }
 /* a screen's way back to All: its room is kept while there is nothing to go back from */
@@ -281,7 +282,7 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
 .seg.row { border-radius: 999px; background: color-mix(in srgb, var(--surface0) var(--tr), transparent); }
 .seg.row :is(.seg-opt, .seg-ghost) { padding: 5px 13px; font-size: 13px; }
 
-/* ---- an ordered list the user arranges (components/OrderList.tsx: Settings → "On hover" / "Not hovered") ----
+/* ---- an ordered list the user arranges (components/OrderList.tsx: Settings → "On hover" / "Not hovered", All screens' "Sound from") ----
    Each item a chip like the dropdowns' (`.sel`): grip, place, name, move buttons. Dragged it lifts (glow), the others glide
    aside on the soft spring (dnd-kit's transition, set in the component); the items past the list's end (`data-unreached`)
    fade back. Guard: probe-cardpreview cardpv:orderCtl. */
@@ -291,12 +292,15 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
   cursor: grab; touch-action: none; user-select: none; transition: border-color .15s, box-shadow .2s, opacity .2s; }
 .ord-item:hover { border-color: var(--accent); box-shadow: var(--glow-sm); }
 .ord-item.dragging { z-index: 1; cursor: grabbing; border-color: var(--accent); box-shadow: var(--glow); }
-.ord-item[data-unreached] { opacity: .45; }
-.ord-item[data-unreached]:hover, .ord-item[data-unreached].dragging { opacity: .8; }
+.ord-item:is([data-unreached], [data-off]) { opacity: .45; }
+.ord-item:is([data-unreached], [data-off]):is(:hover, .dragging) { opacity: .8; }
 .ord-grip { flex: none; color: var(--subtext); }
 .ord-n { flex: none; width: 1.1em; text-align: center; font-size: 11px; font-weight: 800; color: var(--accent); font-variant-numeric: tabular-nums; }
-.ord-label { flex: 1; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; font-size: 13px; }
+.ord-label { flex: 1; min-width: 0; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; font-size: 13px; }
 .ord-label > svg { flex: none; color: var(--subtext); }
+.ord-name { overflow: hidden; text-overflow: ellipsis; }
+.ord-note { flex: none; font-size: 11px; color: var(--subtext); }
+.ord-item[data-now] .ord-note { color: var(--accent); }
 .ord-mv { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 6px;
   color: var(--subtext); cursor: pointer; transition: color .15s, background .15s, box-shadow .2s; }
 .ord-mv:hover:not(:disabled) { color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); box-shadow: var(--glow-sm); }

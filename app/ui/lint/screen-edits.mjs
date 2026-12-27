@@ -10,7 +10,7 @@ const tick = () => new Promise((r) => setImmediate(r));
 const S = (id, more = {}) => ({ id, name: id, connected: true, use: true, follows: false, volume: null, muted: false, speed: null, fpsCap: null, fit: null, ...more });
 
 function world(...screens) {
-  const w = { view: { keybinds: "all", sound: "first", screens }, calls: [], saves: [], previews: [], refused: [] };
+  const w = { view: { keybinds: "all", soundFrom: ["R", "all"], screens }, calls: [], saves: [], previews: [], refused: [] };
   const save = (id, patch) => new Promise((ok, no) => { w.saves.push(`${id} ${J(patch)}`); w.calls.push({ ok, no }); });
   w.e = screenEdits({
     save, saveAll: (patch) => save("all", patch),
@@ -20,7 +20,7 @@ function world(...screens) {
   }, SAVE_MS, PREVIEW_MS);
   w.is = (id) => w.view.screens.find((x) => x.id === id);
   // what the backend sends: its own screens, never the page's edits
-  w.event = (...now) => { w.view = w.e.over({ keybinds: "all", sound: "first", screens: now }); };
+  w.event = (...now) => { w.view = w.e.over({ keybinds: "all", soundFrom: ["R", "all"], screens: now }); };
   w.answer = async (why) => { const c = w.calls.shift(); if (why) c?.no(new Error(why)); else c?.ok(); for (let i = 0; i < 4; i++) await tick(); };
   return w;
 }
@@ -133,8 +133,8 @@ const CASES = {
   },
   async "the rules on All"() {
     const w = world(S("R"));
-    w.e.edit("all", { sound: "all" }); await tick(); w.event(S("R")); const over = w.view.sound; await w.answer();
-    return [[over, "all"], [w.saves, ['all {"sound":"all"}']]];
+    w.e.edit("all", { soundFrom: ["all", "R"] }); await tick(); w.event(S("R")); const over = w.view.soundFrom.join(); await w.answer();
+    return [[over, "all,R"], [w.saves, ['all {"soundFrom":["all","R"]}']]];
   },
 };
 

@@ -2704,6 +2704,125 @@ fn reenabled_output_shows_what_its_group_shows() {
     );
 }
 
+/// "Sound from" (`player.sound_from`): the first entry that applies is heard, the others sit at `gain.heard`
+/// −96, each change a ramp; a switch to a wallpaper without sound hands the sound to the next entry at its
+/// start and a switch back takes it again, with no backend there to say so.
+#[test]
+fn the_sound_list_picks_who_is_heard() {
+    let Some(srv) = Serve::start() else { return };
+    let mut c = srv.client();
+    c.ok("subscribe", json!({"topics": ["transition.", "sound."]}));
+    let show = |c: &mut Client, group: &str, to: Value| -> String {
+        let r = c.ok(
+            "transition",
+            json!({"outputs": format!("outs:{group}"), "to": to}),
+        );
+        let corr = r["corr"].as_str().unwrap().to_string();
+        c.step_until_event(16, 400, "transition.done", &corr);
+        r["to"].as_str().unwrap().to_string()
+    };
+    let heard = |c: &mut Client, id: &str| {
+        c.ok("state", json!({}))["graph"][id]["gain"]["heard"]
+            .as_f64()
+            .unwrap_or(0.0)
+    };
+    let red = json!({"path": s(&ensure_clip("tr_red_10s", RED_10S)), "loop": true});
+    let blue = json!({"path": s(&ensure_clip("tr_blue_10s", BLUE_10S)), "loop": true});
+    c.ok("set", json!({"path": "out:VIRTUAL-2.group", "value": "s2"}));
+    let list = |o: [&str; 4]| json!({"path": "player.sound_from", "value": {"order": o, "screens": ["VIRTUAL-1", "VIRTUAL-2"]}});
+    c.ok("set", list(["VIRTUAL-1", "VIRTUAL-2", "all", "loudest"]));
+    let a = show(&mut c, "all", red.clone());
+    let b = show(&mut c, "s2", blue);
+    for _ in 0..4 {
+        c.step(16);
+    }
+    assert_eq!(
+        (heard(&mut c, &a), heard(&mut c, &b)),
+        (0.0, -96.0),
+        "Only VIRTUAL-1"
+    );
+    assert_eq!(
+        get(&mut c, "player.sound_by")["result"]["value"],
+        "VIRTUAL-1"
+    );
+    assert_eq!(get(&mut c, "out:VIRTUAL-2.heard")["result"]["value"], false);
+
+    // reordered: a ramp, never a step
+    c.ok("set", list(["VIRTUAL-2", "VIRTUAL-1", "all", "loudest"]));
+    c.step(10);
+    let (ga, gb) = (heard(&mut c, &a), heard(&mut c, &b));
+    assert!(
+        ga < 0.0 && ga > -90.0 && gb < 0.0 && gb > -90.0,
+        "mid-ramp: {ga} / {gb}"
+    );
+    c.step(40);
+    assert_eq!(
+        (heard(&mut c, &a), heard(&mut c, &b)),
+        (-96.0, 0.0),
+        "Only VIRTUAL-2"
+    );
+
+    // VIRTUAL-2 to a picture without sound and back
+    show(&mut c, "s2", json!({"kind": "color", "color": [0, 255, 0]}));
+    c.step(40);
+    assert_eq!(
+        heard(&mut c, &a),
+        0.0,
+        "VIRTUAL-2 has no sound: the next entry"
+    );
+    let b = show(
+        &mut c,
+        "s2",
+        json!({"path": s(&ensure_clip("tr_blue_10s", BLUE_10S)), "loop": true}),
+    );
+    c.step(40);
+    assert_eq!(
+        (heard(&mut c, &a), heard(&mut c, &b)),
+        (-96.0, 0.0),
+        "and back"
+    );
+
+    // the loudest by its set volume; at the floor its track is silent
+    c.ok("set", list(["loudest", "VIRTUAL-1", "VIRTUAL-2", "all"]));
+    c.step(40);
+    assert_eq!(
+        (heard(&mut c, &a), heard(&mut c, &b)),
+        (0.0, -96.0),
+        "a tie: the first screen"
+    );
+    c.ok(
+        "set",
+        json!({"path": format!("{a}.gain.user"), "value": -10}),
+    );
+    c.step(40);
+    assert_eq!(
+        (heard(&mut c, &a), heard(&mut c, &b)),
+        (-96.0, 0.0),
+        "turned down: the other"
+    );
+    c.ok(
+        "set",
+        json!({"path": format!("{b}.loudness_lufs"), "value": -120}),
+    );
+    c.step(40);
+    assert_eq!(
+        (heard(&mut c, &a), heard(&mut c, &b)),
+        (0.0, -96.0),
+        "a silent track"
+    );
+
+    // a screen out of use, and all on one group again
+    c.ok("set", list(["VIRTUAL-1", "VIRTUAL-2", "all", "loudest"]));
+    c.ok(
+        "set",
+        json!({"path": format!("{b}.loudness_lufs"), "value": -14}),
+    );
+    c.ok("headless.remove_output", json!({"name": "VIRTUAL-1"}));
+    c.step(40);
+    assert_eq!(heard(&mut c, &b), 0.0, "VIRTUAL-1 unplugged");
+    assert_eq!(get(&mut c, "player.sound_by")["result"]["value"], "");
+}
+
 /// At least one output stays in use: disabling the last one is refused and changes nothing.
 #[test]
 fn the_last_output_in_use_cannot_be_disabled() {

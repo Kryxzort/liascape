@@ -70,7 +70,10 @@
 //   screens:all:reach      "Keybinds act on" the screen picked here: a Random with no screen named acts on it alone
 //   screens:all:focused    "The focused screen" is offered only where the compositor says which one that is (a stand-in for Hyprland's
 //                          socket), a choice made before stays shown; a Random then acts on that screen alone. screens-all-focused.png
-//   screens:all:sound      "Sound from" the first screen silences the other, whose Volume says so; All screens brings it back
+//   screens:all:sound      "Sound from": the list's entries, those under All screens dimmed, the one that acts "heard now"; one up by
+//                          keys: heard, saved, the silent screen's Volume says so
+//   screens:all:soundDrag:<on|off> a screen dragged to the top: heard and saved, the others gliding aside (motion off: at once)
+//   screens:all:soundGone  an unplugged screen's entry stays, dimmed, until it is back; a rename shows at once
 //   screens:map:drag       a tile dropped on the other's far side lies flush there, one save, no tile resized, the carousel in that
 //                          order; Escape in a drag gives it up
 //   screens:map:keys       the arrow keys walk the focused tile round the other, always touching it
@@ -753,9 +756,10 @@ app.whenReady().then(async () => {
     // both screens on k1, VIRTUAL-2 on its own k2 if asked; every screen's settings as a new screen's
     const two = async (own = false) => {
       for (const s of (await screens()).screens) await http("POST", `/screens/${s.id}`, { name: s.connector, use: true, follow: true, fit: null, allowScenes: true, x: 0, y: 0 });
-      await http("POST", "/screens/all", { keybinds: "all", sound: "all" });
+      await http("POST", "/screens/all", { keybinds: "all" });
       await http("POST", "/screens/all", { span: false, spanFit: null });
       const s1 = await idOf("VIRTUAL-1"), s2 = await idOf("VIRTUAL-2");
+      await http("POST", "/screens/all", { soundFrom: ["all", s1, s2, "loudest"] });
       // side by side, over any screen an earlier cell added and unplugged: beside them it would shrink the arrangement
       await http("POST", `/screens/${s2}`, { x: 640, y: 0 });
       await fresh("k1");
@@ -1085,18 +1089,90 @@ app.whenReady().then(async () => {
       return v;
     });
 
+    // "Sound from": the list as shown, one row per entry, and the gains of what each screen plays
+    const LIST = `${ROW("sound")}.querySelector(".ord")`;
+    const rows = () => js(`return [...${LIST}.children].map((r) => ({ id: r.dataset.ordId, name: r.querySelector(".ord-name").textContent, note: r.querySelector(".ord-note").textContent,
+      dim: +getComputedStyle(r).opacity < 0.6, now: r.hasAttribute("data-now") }))`);
+    const order = async () => (await rows()).map((r) => r.id);
+    const heardOn = async (n) => { const src = (await shown())[n].src; return (await ctl.call("get", { path: `${src}.gain.heard` })).value > -90; };
+    const hears = (one, two) => waitFor(async () => (await heardOn("VIRTUAL-1")) === one && (await heardOn("VIRTUAL-2")) === two, 3000);
+    // a third screen's entry from an earlier cell stays in the list, unplugged: only the four that matter
+    const four = (s1, s2) => (l) => l.filter((id) => [s1, s2, "all", "loudest"].includes(id));
+
     await cell("screens:all:sound", async () => {
-      const v = []; const { s2 } = await two(true);
-      const heard = async (n) => { const src = (await shown())[n].src; return (await ctl.call("get", { path: `${src}.gain.screen` })).value > -90; };
-      const opt = (t) => `[...${ROW("sound")}.querySelectorAll("[role=radio]")].find((b) => b.textContent === ${J(t)})`;
-      if (!(await waitFor(async () => (await heard("VIRTUAL-1")) && (await heard("VIRTUAL-2")), 3000))) return ["both screens aren't heard under All screens — proved nothing"];
-      await openPop("all"); await clickAt(opt("First screen"));
-      if (!(await waitFor(async () => (await heard("VIRTUAL-1")) && !(await heard("VIRTUAL-2")), 3000))) v.push(`First screen: heard ${await heard("VIRTUAL-1")} / ${await heard("VIRTUAL-2")} (want the first alone)`);
+      const v = []; const { s1, s2 } = await two(true), of = four(s1, s2);
+      if (!(await hears(true, true))) return ["both screens aren't heard under All screens — proved nothing"];
+      await openPop("all"); await js(`${LIST}.scrollIntoView({ block: "center" }); return true`); await sleep(400);
+      const r = await rows(), by = (id) => r.find((x) => x.id === id);
+      if (J(of(r.map((x) => x.id))) !== J(["all", s1, s2, "loudest"])) v.push(`the list ${J(r)} (want All screens, both screens, Loudest)`);
+      if (by(s1)?.name !== "Only VIRTUAL-1" || by("all")?.name !== "All screens" || by("loudest")?.name !== "Loudest") v.push(`its names ${J(r.map((x) => x.name))}`);
+      if (by("all")?.dim || !by(s1)?.dim || !by(s2)?.dim || !by("loudest")?.dim) v.push(`under All screens nothing is reached, so all of it is dimmed: ${J(r)}`);
+      if (by("all")?.note !== "heard now" || r.filter((x) => x.now).length !== 1) v.push(`the entry that acts: ${J(r)} (want All screens alone, "heard now")`);
+      const fit = await js(`const l = ${LIST}, p = document.querySelector(".screen-pop"), b = p.getBoundingClientRect(); return { over: l.scrollWidth - l.clientWidth, side: p.querySelector(".screen-pop-scroll").scrollWidth - p.querySelector(".screen-pop-scroll").clientWidth, bottom: innerHeight - b.bottom }`);
+      if (fit.over > 0 || fit.side > 0 || fit.bottom < 0) v.push(`it doesn't fit: ${J(fit)}`);
+      await shot("all-sound", 640);
+      // by keys: Tab reaches the button, Enter moves the screen one up, above All screens
+      await js(`document.documentElement.classList.add("kbd-nav"); ${LIST}.querySelector('[data-ord-id="${s1}"] [data-ord-move="up"]').focus({ preventScroll: true }); return true`);
+      for (const type of ["keyDown", "char", "keyUp"]) send({ type, keyCode: type === "char" ? "\r" : "Enter" });
+      if (!(await waitFor(async () => J(of(await order())) === J([s1, "all", s2, "loudest"]), 2000))) v.push(`Enter on VIRTUAL-1's up: ${J(await order())}`);
+      if (!(await hears(true, false))) v.push(`Only VIRTUAL-1 on top: heard ${await heardOn("VIRTUAL-1")} / ${await heardOn("VIRTUAL-2")} (want the first alone)`);
+      if (!(await waitFor(async () => J(of((await screens()).soundFrom)) === J([s1, "all", s2, "loudest"]), 3000))) v.push(`saved ${J((await screens()).soundFrom)}`);
+      if (!(await waitFor(async () => { const n = await rows(); return n.find((x) => x.id === s1).note === "heard now" && !n.find((x) => x.id === "all").dim && n.filter((x) => x.now).length === 1; }, 2000))) v.push(`after the move: ${J(await rows())}`);
       await closePop(); await openPop(s2);
       const t = await js(`return [${ROW("volume")}.textContent, ${ROW("volume")}.title]`);
       if (!/silent/.test(t[0]) || !/Only what VIRTUAL-1 shows is heard/.test(t[1])) v.push(`the silent screen's Volume says ${J(t)}`);
-      await closePop(); await openPop("all"); await clickAt(opt("All screens"));
-      if (!(await waitFor(() => heard("VIRTUAL-2"), 3000))) v.push("All screens: VIRTUAL-2 stays silent");
+      await closePop(); await js(`document.documentElement.classList.remove("kbd-nav"); return true`);
+      return v;
+    });
+
+    // one row's drag to the top of the list, watched: → each frame's row tops
+    const dragUp = async (id, tag) => {
+      const at = await js(`const b = ${LIST}.querySelector('[data-ord-id="${id}"] .ord-label').getBoundingClientRect(), l = ${LIST}.getBoundingClientRect(); return { x: Math.round(b.x + 20), y: Math.round(b.y + b.height / 2), top: Math.round(l.top + 3) }`);
+      await js(`window.__f = []; window.__run = true; const l = ${LIST}, t = () => { if (!window.__run) return; const y = l.getBoundingClientRect().top; window.__f.push([...l.children].filter((r) => r.dataset.ordId !== ${J(id)}).map((r) => [r.dataset.ordId, +(r.getBoundingClientRect().top - y).toFixed(1)])); requestAnimationFrame(t); }; t(); return true`);
+      send({ type: "mouseMove", x: at.x, y: at.y }); send({ type: "mouseDown", x: at.x, y: at.y, button: "left", clickCount: 1 });
+      for (let i = 1; i <= 12; i++) { send({ type: "mouseMove", x: at.x, y: Math.round(at.y + (at.top - at.y) * i / 12), button: "left", modifiers: ["leftButtonDown"] }); await sleep(30); }
+      await sleep(250); await shot(`all-sound-drag-${tag}`, 640); send({ type: "mouseUp", x: at.x, y: at.top, button: "left", clickCount: 1 }); await sleep(600);
+      return js("window.__run = false; return window.__f.map((f) => Object.fromEntries(f))");
+    };
+    // frames in which a row is on its way between where it started and where it rests
+    const gliding = (frames) => { const a = frames[0], b = frames.at(-1); return frames.filter((f) => Object.keys(a).some((k) => Math.min(a[k], b[k]) + 1 < f[k] && f[k] < Math.max(a[k], b[k]) - 1)).length; };
+    for (const on of [true, false]) await cell(`screens:all:soundDrag:${on ? "on" : "off"}`, async () => {
+      const v = [];
+      if (!on) await http("POST", "/settings", { morphs: false, glows: false, liveWallpaperBehindAllTabs: true });
+      try {
+        const { s1, s2 } = await two(true), of = four(s1, s2);
+        await openPop("all"); await js(`${LIST}.scrollIntoView({ block: "center" }); return true`); await sleep(500);
+        const frames = await dragUp(s2, on ? "on" : "off"), n = gliding(frames);
+        if (on ? n < 3 : n > 0) v.push(`${n} frames with a row between its places (${frames.length} in all), want ${on ? "the others to glide aside" : "none: motion is off"}`);
+        if (J(of(await order())) !== J([s2, "all", s1, "loudest"])) v.push(`VIRTUAL-2 dragged to the top: ${J(await order())}`);
+        if (!(await hears(false, true))) v.push(`Only VIRTUAL-2 on top: heard ${await heardOn("VIRTUAL-1")} / ${await heardOn("VIRTUAL-2")}`);
+        if (!(await waitFor(async () => J(of((await screens()).soundFrom)) === J([s2, "all", s1, "loudest"]), 3000))) v.push(`saved ${J((await screens()).soundFrom)}`);
+      } finally { if (!on) await http("POST", "/settings", { morphs: true, glows: true, liveWallpaperBehindAllTabs: false }); }
+      return v;
+    });
+
+    await cell("screens:all:soundGone", async () => {
+      const v = []; const { s1, s2 } = await two(true), row = async (id) => (await rows()).find((x) => x.id === id);
+      // a third one, so two are left: with one screen All's settings go
+      await plug("VIRTUAL-3");
+      if (!(await waitFor(async () => (await screens()).screens.some((s) => s.connector === "VIRTUAL-3" && s.connected), 6000))) { await unplug("VIRTUAL-3"); return ["no third screen — proved nothing"]; }
+      await http("POST", "/screens/all", { soundFrom: [s2, s1, "all", "loudest"] });
+      try {
+        if (!(await hears(false, true))) return ["Only VIRTUAL-2 isn't what is heard — proved nothing"];
+        await openPop("all"); await js(`${LIST}.scrollIntoView({ block: "center" }); return true`); await sleep(400);
+        if ((await row(s2)).dim) v.push(`plugged in: ${J(await row(s2))}`);
+        await unplug("VIRTUAL-2");
+        if (!(await waitFor(async () => { const r = await row(s2); return r?.dim && r.note === "not connected"; }, 4000))) v.push(`unplugged: ${J(await row(s2))} (want it kept, dimmed, "not connected")`);
+        await shot("all-sound-gone", 640);
+        await http("POST", `/screens/${s1}`, { name: "Desk" });
+        if (!(await waitFor(async () => (await row(s1)).name === "Only Desk", 2000))) v.push(`renamed: ${J(await row(s1))}`);
+      } finally {
+        await plug("VIRTUAL-2");
+        await http("POST", `/screens/${s1}`, { name: "VIRTUAL-1" });
+      }
+      if (!(await waitFor(async () => { const r = await row(s2); return !r.dim && r.note === "heard now"; }, 6000))) v.push(`plugged in again: ${J(await row(s2))} (want it back, heard)`);
+      if (J((await order()).slice(0, 2)) !== J([s2, s1])) v.push(`the order after: ${J(await order())}`);
+      await closePop(); await unplug("VIRTUAL-3"); await sleep(500);
       return v;
     });
 

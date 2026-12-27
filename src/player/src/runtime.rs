@@ -922,6 +922,8 @@ pub struct Runtime {
     /// The in-player auto-mute Signal (`crate::signal::automute`; on unless
     /// `LIASCAPE_PLAYER_AUTOMUTE=0`).
     pub(crate) automute: crate::signal::automute::AutoMuteRt,
+    /// Which screens are heard (`crate::heard`).
+    pub(crate) heard: crate::heard::HeardRt,
 }
 
 /// The runtime's side of `crate::vram` (`Runtime::vram_tick`).
@@ -2782,6 +2784,8 @@ impl Runtime {
         self.update_player_paused();
         self.update_scene_assets();
         self.prune_pending();
+        // A new source's `gain.heard` before its first sync opens it, as `gain.automute` above.
+        self.update_heard();
         let changes = self.graph.drain_changes();
         if !changes.is_empty() || self.graph.picture_rev() != self.snap.seen_rev {
             self.snap.seen_rev = self.graph.picture_rev();
@@ -4869,14 +4873,14 @@ impl Runtime {
         self.cover_mirror();
     }
 
-    fn str_prop(&self, id: &str, prop: &str) -> String {
+    pub(crate) fn str_prop(&self, id: &str, prop: &str) -> String {
         match self.graph.get(&p(&format!("{id}.{prop}"))) {
             Ok(PropValue::Str(s)) => s,
             _ => String::new(),
         }
     }
 
-    fn bool_prop(&self, id: &str, prop: &str) -> bool {
+    pub(crate) fn bool_prop(&self, id: &str, prop: &str) -> bool {
         matches!(
             self.graph.get(&p(&format!("{id}.{prop}"))),
             Ok(PropValue::Bool(true))
@@ -4884,7 +4888,7 @@ impl Runtime {
     }
 
     /// The sources layer `layer` shows (directly, or as either side of its effect).
-    fn shown_by(&self, layer: &str) -> BTreeSet<String> {
+    pub(crate) fn shown_by(&self, layer: &str) -> BTreeSet<String> {
         redraw::shown_by(&self.graph, layer)
     }
 
@@ -7179,6 +7183,7 @@ pub fn serve(opts: ServeOpts) -> Result<(), ServeError> {
         },
         cover: crate::signal::CoverRt::idle(),
         desktop_pointer: crate::signal::cursor::PointerRt::idle(),
+        heard: Default::default(),
         automute: crate::signal::automute::AutoMuteRt::new(
             crate::signal::automute::env_enabled(),
         ),

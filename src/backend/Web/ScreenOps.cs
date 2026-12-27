@@ -119,21 +119,25 @@ public static class ScreenOps
         return null;
     }
 
-    // `POST /screens/all {keybinds?: "all"|"focused"|"picked", sound?: "first"|"all", span?, spanFit?: "fill"|"fit"|"stretch"|null}`:
-    // what the keybinds act on, which screens are heard ("First screen": only what the first screen in use shows), and
+    // `POST /screens/all {keybinds?: "all"|"focused"|"picked", soundFrom?: [<screen id>|"all"|"loudest"…], span?, spanFit?: "fill"|"fit"|"stretch"|null}`:
+    // what the keybinds act on, the order of who is heard (ScreenRules.SoundOrder completes it), and
     // whether All's wallpaper is one picture across the screens following it, and its fit there. → null, or why not (400).
     // Guards: adapter IT § "screens: per-screen settings live", § "screens: one picture across the screens"
     public static string? PatchAll(JsonElement body)
     {
         if (body.ValueKind != JsonValueKind.Object) return "the body is a JSON object";
-        string? keybinds = null, sound = null; bool? span = null; (bool Set, string? V) spanFit = default;
+        string? keybinds = null; List<string>? soundFrom = null; bool? span = null; (bool Set, string? V) spanFit = default;
         foreach (var p in body.EnumerateObject())
         {
             var v = p.Value.ValueKind == JsonValueKind.String ? p.Value.GetString() : null;
             switch (p.Name)
             {
                 case "keybinds": if (v is not ("all" or "focused" or "picked")) return "keybinds is \"all\", \"focused\" or \"picked\""; keybinds = v; break;
-                case "sound": if (v is not ("first" or "all")) return "sound is \"first\" or \"all\""; sound = v; break;
+                case "soundFrom":
+                    if (p.Value.ValueKind != JsonValueKind.Array || p.Value.EnumerateArray().Any(e => e.ValueKind != JsonValueKind.String))
+                        return "soundFrom is a list of screen ids, \"all\" and \"loudest\"";
+                    soundFrom = p.Value.EnumerateArray().Select(e => e.GetString()!).ToList();
+                    break;
                 case "span":
                     if (p.Value.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return "span is true or false";
                     span = p.Value.GetBoolean();
@@ -148,13 +152,13 @@ public static class ScreenOps
         ScreensService.Update(f =>
         {
             if (keybinds != null) f.Keybinds = keybinds;
-            if (sound != null) f.Sound = sound;
+            if (soundFrom != null) f.SoundFrom = soundFrom;
             if (span is bool on) f.Span = on;
             if (spanFit.Set) f.SpanFit = spanFit.V;
         });
         // on the player when the reply comes, as a screen's own setup is
-        if (span != null) LiascapePlayerScreens.Sync().Wait(TimeSpan.FromSeconds(3));
-        if (sound != null || spanFit.Set) LiascapePlayerMedia.ApplyEffective();
+        if (span != null || soundFrom != null) LiascapePlayerScreens.Sync().Wait(TimeSpan.FromSeconds(3));
+        if (spanFit.Set) LiascapePlayerMedia.ApplyEffective();
         LiascapePlayerScreens.Announce();
         return null;
     }
@@ -204,7 +208,7 @@ public static class ScreenOps
     // the screens as they are once every one follows All (a Play or an apply on All)
     public static ScreensFile AfterRejoin(ScreensFile f)
     {
-        var copy = new ScreensFile { Keybinds = f.Keybinds, Sound = f.Sound, Picked = f.Picked, NextId = f.NextId };
+        var copy = new ScreensFile { Keybinds = f.Keybinds, SoundFrom = [.. f.SoundFrom], Picked = f.Picked, NextId = f.NextId };
         foreach (var s in f.Screens) copy.Screens.Add(new ScreenSetup { Id = s.Id, Name = s.Name, Connector = s.Connector, Use = s.Use, AllowScenes = s.AllowScenes, Follow = true, X = s.X, Y = s.Y });
         return copy;
     }

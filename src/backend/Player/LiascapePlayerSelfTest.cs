@@ -347,12 +347,9 @@ public static class LiascapePlayerSelfTest
         if (own.ContainsKey("gain.screen")) fails.Add("screen level: a new source at gain.screen 0 carries it (its unity default)");
         if (!Near((double)fol["gain.user"], V(80)) || (double)fol["fps_cap"] != 60 || (double)fol["gain.screen"] != -96)
             fails.Add($"screen level: Desired on a follower = {fol["gain.user"]} / fps {fol["fps_cap"]} / screen {fol.GetValueOrDefault("gain.screen")}, want VolumeDb(80) / 60 / -96");
-        // the sound rule, VIRTUAL-1 first
-        if (ScreenRules.ScreenGainDb(["VIRTUAL-2"], null, "first", "VIRTUAL-1") != -96) fails.Add("sound: First screen — a source off the first screen is silent");
-        if (ScreenRules.ScreenGainDb(["VIRTUAL-2"], null, "all", "VIRTUAL-1") != 0) fails.Add("sound: All screens — every source heard");
-        if (ScreenRules.ScreenGainDb(both, null, "first", "VIRTUAL-1") != 0) fails.Add("sound: First screen — a source on the first screen is heard");
-        if (ScreenRules.ScreenGainDb(["VIRTUAL-1"], new ScreenSetup { Muted = true }, "all", "VIRTUAL-1") != -96) fails.Add("sound: a muted screen is silent");
-        if (ScreenRules.FirstConnector(screens, both) != "VIRTUAL-1") fails.Add("sound: the first screen in use");
+        if (ScreenRules.ScreenGainDb(new ScreenSetup { Muted = true }) != -96 || ScreenRules.ScreenGainDb(right) != 0 || ScreenRules.ScreenGainDb(null) != 0)
+            fails.Add("screen level: only a muted screen of its own is at gain.screen -96");
+        ScreenSoundAssertions(fails);
         // scenes on All: the screens by id, on whatever connector they are
         string[] ids = ["s1", "s2"];
         left.AllowScenes = false;
@@ -370,6 +367,57 @@ public static class LiascapePlayerSelfTest
         var f = new ScreensFile { Screens = screens };
         if (ScreenRules.SceneRefusal("s1", true, f, ids) != "Left doesn't allow scenes") fails.Add("scenes: a scene on a screen with scenes off is refused");
         if (ScreenRules.SceneRefusal("s1", false, f, ids) != null) fails.Add("scenes: a video on a screen with scenes off plays");
+    }
+
+    // "Sound from": the saved list made whole, as the player takes it, and each wallpaper's level for "loudest". Who is
+    // heard by it: the player's own tests (src/player/src/heard.rs).
+    private static void ScreenSoundAssertions(List<string> fails)
+    {
+        ScreenSetup S(string id, int x, string connector) => new() { Id = id, Name = id, X = x, Connector = connector };
+        List<ScreenSetup> screens = [S("s1", 0, "DP-1"), S("s2", 100, "DP-2")];
+        void Order(string what, List<string>? saved, string want)
+        {
+            var got = string.Join(",", ScreenRules.SoundOrder(saved, ScreenIdentity.InOrder(screens)));
+            if (got != want) fails.Add($"sound order, {what}: {got}, want {want}");
+        }
+        Order("no list yet: the first screen on top", null, "s1,s2,all,loudest");
+        Order("as the user put it", ["loudest", "s2", "all", "s1"], "loudest,s2,all,s1");
+        Order("unknown, repeated and missing entries", ["s2", "first", "s2", "gone"], "s2,s1,all,loudest");
+        screens.Add(S("s3", -50, "DP-3"));
+        Order("a new screen, left of the others: behind the last screen", ["s2", "all", "s1", "loudest"], "s2,all,s1,s3,loudest");
+        Order("no screen in it yet", ["loudest", "all"], "s3,s1,s2,loudest,all");
+        screens.RemoveAt(0);
+        Order("a screen forgotten", ["s1", "s2", "s3", "all", "loudest"], "s2,s3,all,loudest");
+
+        screens = [S("s1", 0, "DP-1"), S("s2", 100, "DP-2"), S("s3", -50, "DP-1")];
+        var f = new ScreensFile { Screens = screens, SoundFrom = ["loudest", "s2", "s1", "all", "s3"] };
+        void Sent(string what, Dictionary<string, string> connected, string want)
+        {
+            var (order, arranged) = ScreenRules.SoundFrom(f, connected);
+            var got = string.Join(",", order) + " / " + string.Join(",", arranged);
+            if (got != want) fails.Add($"sound list for the player, {what}: {got}, want {want}");
+        }
+        Sent("s3 on the connector s1 was on", new() { ["s3"] = "DP-1", ["s2"] = "DP-2" }, "loudest,DP-2,all,DP-1 / DP-1,DP-2");
+        Sent("s2 unplugged: by the connector it was on", new() { ["s1"] = "DP-1" }, "loudest,DP-2,DP-1,all / DP-1,DP-2");
+
+        // an old file's value is no list: the default, never a file that doesn't load
+        var old = JsonSerializer.Deserialize<ScreensFile>("""{"Screens":[{"Id":"s1"}],"Sound":"all"}""")!;
+        ScreensService.Normalize(old);
+        if (string.Join(",", old.SoundFrom) != "s1,all,loudest") fails.Add($"sound: an old file's list is {string.Join(",", old.SoundFrom)}");
+
+        var off = new AppSettings { NormalizeAudio = false, NormalizeTargetLufs = -14 };
+        var norm = new AppSettings { NormalizeAudio = true, NormalizeTargetLufs = -14 };
+        var measured = new LibMeta { LoudnessI = -30, LoudnessTP = -8, LoudnessLRA = 1, LoudnessThresh = -40 };
+        void Level(string what, string? path, LibMeta? m, AppSettings s, double want)
+        {
+            double got = LiascapePlayerMedia.LoudnessLufs(path, m, s);
+            if (Math.Abs(got - want) > 1e-6) fails.Add($"loudness_lufs, {what}: {got}, want {want}");
+        }
+        Level("not measured: its volume alone places it", "/w/a.mp4", new LibMeta(), off, -14);
+        Level("no item", null, null, off, -14);
+        Level("measured", "/w/a.mp4", measured, off, -30);
+        Level("normalized up to its peak's headroom", "/w/a.mp4", measured, norm, -23);
+        Level("a silent track", "/w/a.mp4", new LibMeta { LoudnessSkip = true }, norm, LiascapePlayerMedia.SilentLufs);
     }
 
     // one picture across the screens: which screens are in it, where each one's part lies, what its fit is
@@ -502,13 +550,13 @@ public static class LiascapePlayerSelfTest
 
         var f = new ScreensFile
         {
-            Keybinds = "nearest", Sound = "loudest",
+            Keybinds = "nearest", SoundFrom = ["first"],
             Screens = [new ScreenSetup { Id = "s1", Volume = 140, Fit = "stretch", Speed = 9, FpsCap = -1 }],
         };
         ScreensService.Normalize(f);
         var n = f.Screens[0];
-        if (f.Keybinds != "all" || f.Sound != "first" || n.Volume != 100 || n.Fit != null || n.Speed != 4 || n.FpsCap != 0)
-            fails.Add($"screens: Normalize → {f.Keybinds}/{f.Sound}/{n.Volume}/{n.Fit}/{n.Speed}/{n.FpsCap}");
+        if (f.Keybinds != "all" || string.Join(",", f.SoundFrom) != "s1,all,loudest" || n.Volume != 100 || n.Fit != null || n.Speed != 4 || n.FpsCap != 0)
+            fails.Add($"screens: Normalize → {f.Keybinds}/{string.Join(",", f.SoundFrom)}/{n.Volume}/{n.Fit}/{n.Speed}/{n.FpsCap}");
         ScreensFileAssertions(fails);
     }
 

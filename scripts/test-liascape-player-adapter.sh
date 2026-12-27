@@ -3431,8 +3431,7 @@ ctl headless.remove_output '{"name":"VIRTUAL-4"}' >/dev/null
 post /apply "{\"path\":\"$A\"}" >/dev/null; waitfor $WAIT both_show "$A" || bad "after: /apply a on All → V2 $(basename "$(on_out VIRTUAL-2)")"
 echo "== screens: per-screen settings live"
 # A screen of its own plays with its own volume, speed, frame-rate cap and fit (`override ?? screen ?? global`, the
-# resolver's one computation: Player/LiascapePlayerMedia.cs Desired), the sound rule silences what it shouldn't hear
-# (`gain.screen`), a screen's "Allow scenes" off refuses scenes where it shows them (Player/ScreenRules.cs).
+# resolver's one computation: Player/LiascapePlayerMedia.cs Desired), a muted screen's is silent (`gain.screen`), a screen's "Allow scenes" off refuses scenes where it shows them (Player/ScreenRules.cs).
 S1=$(sid_on VIRTUAL-1); S2=$(sid_on VIRTUAL-2)
 gvol=$(curl -sf -m 5 "$U/settings" | jq -r .volume)
 gget() { oget "$(src_on "$1").gain.$2"; }
@@ -3462,18 +3461,69 @@ waitfor 3000 gain_is VIRTUAL-2 user "$(dB 30)" && gain_is VIRTUAL-1 user "$(dB 2
   || bad "two screens' drags: V1 $(gget VIRTUAL-1 user) (want $(dB 20)), V2 $(gget VIRTUAL-2 user) (want $(dB 30))"
 post /screens/"$S1" '{"follow":true}' >/dev/null; waitfor $WAIT eval '[ "$(on_out VIRTUAL-1)" = "$A" ] && settled' || bad "after: $S1 follows All again → V1 $(on_out VIRTUAL-1)"
 post /screens/"$S2" '{"volume":null}' >/dev/null; waitfor 3000 gain_is VIRTUAL-2 user "$(dB "$gvol")" || true
-# the sound rule (VIRTUAL-1 is the first screen) and a muted screen
-post /screens/all '{"sound":"all"}' >/dev/null
+# a muted screen
 post /screens/"$S2" '{"muted":true}' >/dev/null
 waitfor 3000 gain_is VIRTUAL-2 screen -96 && gain_is VIRTUAL-1 screen 0 \
   && ok "{muted: true} on $S2 → its gain.screen −96, VIRTUAL-1's 0" || bad "muted: V2 gain.screen $(gget VIRTUAL-2 screen), V1 $(gget VIRTUAL-1 screen)"
 post /screens/"$S2" '{"muted":false}' >/dev/null
-waitfor 3000 gain_is VIRTUAL-2 screen 0 && ok "{muted: false} under All screens → 0" || bad "unmuted, sound all: V2 gain.screen $(gget VIRTUAL-2 screen)"
-post /screens/all '{"sound":"first"}' >/dev/null
-waitfor 3000 gain_is VIRTUAL-2 screen -96 && gain_is VIRTUAL-1 screen 0 \
-  && ok "{sound: first} → VIRTUAL-2 (not first) −96, VIRTUAL-1 0" || bad "sound first: V2 $(gget VIRTUAL-2 screen), V1 $(gget VIRTUAL-1 screen)"
-post /screens/all '{"sound":"all"}' >/dev/null
-waitfor 3000 gain_is VIRTUAL-2 screen 0 && ok "{sound: all} → VIRTUAL-2 heard again" || bad "sound all: V2 $(gget VIRTUAL-2 screen)"
+waitfor 3000 gain_is VIRTUAL-2 screen 0 && ok "{muted: false} → 0" || bad "unmuted: V2 gain.screen $(gget VIRTUAL-2 screen)"
+echo "== screens: who is heard"
+# "Sound from" (`/screens/all {soundFrom}`): the first entry that applies is heard, the others at the player's `gain.heard`
+# −96 (src/player/src/heard.rs), worked out again by the player on every change, with no backend too.
+sound() { post /screens/all "{\"soundFrom\":$1}" >/dev/null; }
+sees() { curl -sf -m 5 "$U/screens" | jq -r --arg a "$S1" --arg b "$S2" '(.screens | map({(.id): .heard}) | add) as $h | "\(.soundBy) \($h[$a]),\($h[$b])"'; }   # the entry, S1 heard, S2 heard
+heard() { gain_is VIRTUAL-1 heard "$1" && gain_is VIRTUAL-2 heard "$2"; }   # V1's gain, V2's
+h_ok() {   # $1 / $2 = V1's / V2's gain, $3 = what
+  waitfor 5000 heard "$1" "$2" && ok "$3" || bad "$3: V1 $(gget VIRTUAL-1 heard) V2 $(gget VIRTUAL-2 heard) (want $1 / $2), by $(oget player.sound_by) — $(ctl get '{"path":"player.sound_from"}' | jq -c .value)"; }
+STILL=$T/still.png; ffmpeg -nostdin -loglevel error -y -f lavfi -i "color=c=red:s=320x180" -frames:v 1 "$STILL"
+list0=$(curl -sf -m 5 "$U/screens" | jq -c .soundFrom)
+[ "$(jq -r '"\(.[0]) \(.[-2]) \(.[-1])"' <<<"$list0")" = "$S1 all loudest" ] && ok "the list by default: the first screen on top, All screens and Loudest last ($list0)" || bad "default list $list0"
+h_ok 0 -96 "by default only the first screen is heard"
+waitfor 3000 eval '[ "$(sees)" = "$S1 true,false" ]' && ok "/screens says who is heard: $(sees)" || bad "/screens: $(sees) (want $S1 true,false)"
+sound "[\"$S2\",\"$S1\",\"all\",\"loudest\"]"; h_ok -96 0 "Only $S2 on top → VIRTUAL-2 alone"
+post /apply "{\"path\":\"$STILL\",\"screen\":\"$S2\"}" >/dev/null; waitfor $WAIT eval '[ "$(on_out VIRTUAL-2)" = "$STILL" ] && settled' || bad "precondition: a still on $S2"
+waitfor 3000 gain_is VIRTUAL-1 heard 0 && ok "a still on $S2 has no sound → the next entry, VIRTUAL-1" || bad "a still on $S2: V1 $(gget VIRTUAL-1 heard)"
+post /apply "{\"path\":\"$Bc\",\"screen\":\"$S2\"}" >/dev/null; waitfor $WAIT v2own || bad "precondition: b back on $S2"
+h_ok -96 0 "…and a video there again → VIRTUAL-2 again"
+sound "[\"all\",\"$S2\",\"$S1\",\"loudest\"]"; h_ok 0 0 "All screens on top → both"
+sound "[\"loudest\",\"$S2\",\"$S1\",\"all\"]"
+post /screens/"$S2" '{"volume":5}' >/dev/null; h_ok 0 -96 "Loudest, $S2 at volume 5 → VIRTUAL-1"
+post /settings '{"volume":40}' >/dev/null; post /screens/"$S2" '{"volume":90}' >/dev/null; h_ok -96 0 "…at volume 90 over the global 40 → VIRTUAL-2"
+post /screens/"$S2" '{"muted":true}' >/dev/null; h_ok 0 -96 "…muted → VIRTUAL-1"
+post /screens/"$S2" '{"muted":false}' >/dev/null
+post /apply "{\"path\":\"$LBc\",\"screen\":\"$S2\"}" >/dev/null; waitfor $WAIT eval '[ "$(on_out VIRTUAL-2)" = "$LBc" ] && settled' || bad "precondition: the library's b on $S2"
+h_ok -96 0 "…the library's b there → VIRTUAL-2"
+post /library/volume "{\"path\":\"$LBc\",\"intValue\":3}" >/dev/null; h_ok 0 -96 "…that wallpaper's own volume 3 → VIRTUAL-1"
+post /library/volume "{\"path\":\"$LBc\",\"intValue\":null}" >/dev/null; h_ok -96 0 "…its own volume gone → VIRTUAL-2"
+post /apply "{\"path\":\"$Bc\",\"screen\":\"$S2\"}" >/dev/null; waitfor $WAIT v2own || bad "after: b on $S2 again"
+post /settings "{\"volume\":$gvol}" >/dev/null
+post /screens/"$S2" '{"volume":null}' >/dev/null
+sound "[\"$S1\",\"$S2\",\"all\",\"loudest\"]"; h_ok 0 -96 "Only $S1 on top again"
+ctl headless.remove_output '{"name":"VIRTUAL-1"}' >/dev/null
+waitfor 5000 gain_is VIRTUAL-2 heard 0 && ok "VIRTUAL-1 unplugged → VIRTUAL-2" || bad "V1 unplugged: V2 $(gget VIRTUAL-2 heard)"
+[ "$(curl -sf -m 5 "$U/screens" | jq -r '.soundFrom[0]')" = "$S1" ] && ok "…its entry stays on top for its return" || bad "unplugged: list $(curl -sf -m 5 "$U/screens" | jq -c .soundFrom)"
+ctl headless.add_output '{"name":"VIRTUAL-1","width":640,"height":360,"hz":60}' >/dev/null
+waitfor $WAIT v2own || bad "VIRTUAL-1 plugged in again shows $(basename "$(on_out VIRTUAL-1)")"
+h_ok 0 -96 "…plugged in again → VIRTUAL-1"
+c=$(code_of /screens/all '{"soundFrom":"first"}'); [ "$c" = 400 ] && ok "{soundFrom: \"first\"} → 400" || bad "{soundFrom: \"first\"} → $c"
+# a rotation with the app closed: the player alone passes over an item without sound and comes back
+pl_play "[\"$A\",\"$STILL\"]" ""; post /playlist/state '{"settings":{"intervalSeconds":600}}' >/dev/null
+waitfor $WAIT eval '[ "$(on_out VIRTUAL-1)" = "$A" ] && settled' || bad "precondition: [a, still] on All"
+post /apply "{\"path\":\"$Bc\",\"screen\":\"$S2\"}" >/dev/null; waitfor $WAIT v2own || bad "precondition: b on $S2 beside the rotation"
+h_ok 0 -96 "a rotation on All, b on $S2 → All's"
+sndev() { ctl logs '{"kind_prefix":"sound.heard","limit":10000}' | jq '.events|length'; }
+backend_down
+ctl program.next '{"id":"prog:main"}' >/dev/null; waitfor $WAIT eval '[ "$(on_out VIRTUAL-1)" = "$STILL" ] && settled' || bad "no backend: the rotation's still never came"
+waitfor 3000 gain_is VIRTUAL-2 heard 0 && ok "no backend: the rotation's still has no sound → VIRTUAL-2" || bad "no backend, a still: V2 $(gget VIRTUAL-2 heard)"
+ctl program.next '{"id":"prog:main"}' >/dev/null; waitfor $WAIT v2own || bad "no backend: the rotation's a never came"
+h_ok 0 -96 "no backend: its video again → VIRTUAL-1"
+n0=$(sndev); backend_up backend-sound.log
+waitfor 5000 eval '[ "$(sees)" = "$S1 true,false" ]' && heard 0 -96 && [ "$(sndev)" = "$n0" ] && ok "the backend back: the same screen heard, nothing switched" \
+  || bad "the backend back: $(sees), $(( $(sndev) - n0 )) switches of who is heard"
+post /apply "{\"path\":\"$A\"}" >/dev/null; waitfor $WAIT both_show "$A" || bad "after: a on All"
+waitfor 3000 gain_is VIRTUAL-1 heard 0 && [ "$(sees)" = "null true,true" ] && ok "both follow All → both heard, no entry" || bad "both follow All: $(sees), V1 $(gget VIRTUAL-1 heard)"
+sound "[\"all\",\"$S1\",\"$S2\",\"loudest\"]"
+post /apply "{\"path\":\"$Bc\",\"screen\":\"$S2\"}" >/dev/null; waitfor $WAIT v2own || bad "after: b on $S2 again"
 # fit per screen
 fit0=$(oget lay:VIRTUAL-1:main.fit)
 post /screens/"$S2" '{"fit":"fit"}' >/dev/null

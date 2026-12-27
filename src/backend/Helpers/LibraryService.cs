@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using Liascape.Models;
+using Liascape.Player;
 
 namespace Liascape.Helpers;
 
@@ -177,11 +178,10 @@ public static class LibraryService
     // Cached measurement for an item, or null if not yet analyzed.
     public static Loudness? ReadLoudness(string mediaPath)
     {
-        var m = LibraryStore.GetMeta(mediaPath);
-        if (m?.LoudnessI is { } i && m.LoudnessTP is { } tp && m.LoudnessLRA is { } lra && m.LoudnessThresh is { } th)
-            return new Loudness(i, tp, lra, th);
-        return null;
+        return LoudnessOf(LibraryStore.GetMeta(mediaPath));
     }
+    public static Loudness? LoudnessOf(LibMeta? m) =>
+        m?.LoudnessI is { } i && m.LoudnessTP is { } tp && m.LoudnessLRA is { } lra && m.LoudnessThresh is { } th ? new Loudness(i, tp, lra, th) : null;
 
     // The audio-filter string that gain-matches a measured item to targetLufs: ONE fixed gain for the whole play, the way
     // Spotify normalizes (docs/decisions.md § "Normalize video loudness with one fixed gain capped by the true peak"):
@@ -198,13 +198,15 @@ public static class LibraryService
     // audibly flattened the hits on the worst items (up to 14 dB of limiting).
     public static string? LoudnormAf(string mediaPath, double targetLufs)
     {
-        var m = ReadLoudness(mediaPath);
-        if (m == null || !double.IsFinite(m.Value.I)) return null;
-        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        if (ReadLoudness(mediaPath) is not { } m || !double.IsFinite(m.I)) return null;
+        return "lavfi=[volume=" + LoudnormGainDb(m, targetLufs).ToString(System.Globalization.CultureInfo.InvariantCulture) + "dB]";
+    }
+    public static double LoudnormGainDb(Loudness m, double targetLufs)
+    {
         targetLufs = Math.Clamp(double.IsFinite(targetLufs) ? targetLufs : -14, -70, 0);
-        var gainDb = targetLufs - m.Value.I;
-        if (double.IsFinite(m.Value.TP)) gainDb = Math.Min(gainDb, PeakCeilingDb - m.Value.TP); // boost only into headroom
-        return "lavfi=[volume=" + Math.Round(gainDb, 2).ToString(inv) + "dB]";
+        var gainDb = targetLufs - m.I;
+        if (double.IsFinite(m.TP)) gainDb = Math.Min(gainDb, PeakCeilingDb - m.TP); // boost only into headroom
+        return Math.Round(gainDb, 2);
     }
     // the highest a boosted item's true peak may go (dBTP) — Spotify's 1 dB headroom
     private const double PeakCeilingDb = -1.0;
@@ -382,7 +384,10 @@ public static class LibraryService
             if (r is { } v)
             {
                 if (!double.IsFinite(v.I)) // silent track (-inf) → nothing to normalize, don't retry
+                {
                     LibraryStore.SetMeta(mediaPath, m => m.LoudnessSkip = true);
+                    LiascapePlayerMedia.ApplyLoudness(mediaPath); // it has no sound: "Sound from" passes it over
+                }
                 else
                 {
                     LibraryStore.SetMeta(mediaPath, m =>

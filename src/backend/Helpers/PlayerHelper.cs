@@ -702,7 +702,7 @@ public static class PlayerHelper
     // `gain.normalize` and nothing applied it once measured (until its next switch): every live source its own item's value.
     public static void OnLoudnessMeasured(string path)
     {
-        try { if (SettingsService.Load().NormalizeAudio) LiascapePlayerMedia.ApplyEffective(); }
+        try { if (SettingsService.Load().NormalizeAudio) LiascapePlayerMedia.ApplyEffective(); else LiascapePlayerMedia.ApplyLoudness(path); }
         catch { }
     }
 }

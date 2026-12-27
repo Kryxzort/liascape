@@ -301,6 +301,18 @@ pub fn schema_for_kind(kind: NodeKind) -> Vec<(&'static str, PropDef)> {
                 "automute_active",
                 def(PropType::Bool, true, PropValue::Bool(false)),
             ),
+            // Which screens are heard once they show different things
+            // (`crate::heard::SoundFrom`): `{order, screens}`; `{}` = every one. Live; kept
+            // across a crash restart by the snapshot.
+            (
+                "sound_from",
+                def(PropType::Map, false, PropValue::Map(serde_json::Map::new())),
+            ),
+            // Observed: the entry of `sound_from` that applies ("" = none, every one is heard).
+            (
+                "sound_by",
+                def(PropType::Str, true, PropValue::Str(String::new())),
+            ),
         ],
         NodeKind::Output => vec![
             (
@@ -341,6 +353,8 @@ pub fn schema_for_kind(kind: NodeKind) -> Vec<(&'static str, PropDef)> {
             // In use: `false` shows nothing here (the compositor's own background) and
             // leaves it out of every `outs:` alias and transition.
             ("enabled", def(PropType::Bool, false, PropValue::Bool(true))),
+            // Observed: its wallpaper is one `player.sound_from` lets be heard.
+            ("heard", def(PropType::Bool, true, PropValue::Bool(true))),
             // Its rectangle in a canvas it shares with other outputs (`gfx::span`), all in one unit
             // of the caller's: it draws that part of the picture. Null = the whole picture. Several
             // outputs' at once: the `outputs.span` verb.
@@ -543,6 +557,18 @@ pub fn schema_for_kind(kind: NodeKind) -> Vec<(&'static str, PropDef)> {
             (
                 "loudness_key",
                 def(PropType::Str, false, PropValue::Str(String::new())),
+            ),
+            // How loud it plays at full volume by what was measured (LUFS, its normalization in),
+            // what `player.sound_from`'s `loudest` compares; at the −96 floor = a silent track.
+            // The caller gives an unmeasured one its stand-in. Nothing here plays it louder.
+            (
+                "loudness_lufs",
+                ranged(
+                    PropType::F64,
+                    (-120.0, 60.0),
+                    "-120–60",
+                    PropValue::F64(-14.0),
+                ),
             ),
         ],
         // A rotation (`recipes::program`). Settable props are the program's live

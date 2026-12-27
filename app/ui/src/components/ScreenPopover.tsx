@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject, type SyntheticEvent } from "react";
 import { createPortal } from "react-dom";
 import type { ScreenView, ScreensView } from "../api/client";
-import { effectiveTarget, usedScreens, useStore } from "../store";
+import { usedScreens, useStore } from "../store";
 import { useLinger } from "../hooks/useLinger";
 import { useSmoothScroll } from "../hooks/useSmoothScroll";
 import { GlobalRow, SpeedRow, VolumeRow } from "./GlobalRow";
@@ -10,6 +10,7 @@ import { dropRepeats } from "./dropRepeats";
 import { useMotion } from "./motion";
 import { Notice } from "./Notice";
 import { NumInput } from "./NumInput";
+import { OrderList } from "./OrderList";
 import { ScreenMap } from "./ScreenMap";
 import { Segmented } from "./Segmented";
 import { Select } from "./Select";
@@ -128,7 +129,7 @@ function OneScreen({ s, v, several }: { s: ScreenView; v: ScreensView; several: 
   const reason = own ? undefined : `${s.name} follows All, so its sound, speed and frame rate are All's. Give it its own wallpaper to set them here.`;
   const muted = noAudio || (own && s.muted);
   const id = s.id;
-  const first = used[0], heard = v.sound === "all" || !first || effectiveTarget(v, first.id) === effectiveTarget(v, id);
+  const heard = s.heard ? undefined : used.find((x) => x.heard);
   const lastUsed = s.use && used.length < 2 ? `${s.name} is the last screen in use` : undefined;
   const others = v.screens.filter((x) => x.connected && x.id !== id);
   // as it opened: whether not using it is a choice (or one to take back), and the others to use again
@@ -150,7 +151,7 @@ function OneScreen({ s, v, several }: { s: ScreenView; v: ScreensView; several: 
       </PopRow>
       {(several || own) && <>
         <VolumeRow value={own ? s.volume ?? volume : volume} own={own && s.volume != null} reason={reason ?? (noAudio ? "Wallpapers are muted in Settings" : undefined)} off={muted}
-          silent={own && !muted && !heard ? `Only what ${first.name} shows is heard. All screens' Sound from changes that.` : undefined}
+          silent={own && !muted && heard ? `Only what ${heard.name} shows is heard. All screens' Sound from changes that.` : undefined}
           onChange={(n) => patch(id, { volume: n }, "drag")} onReset={() => patch(id, { volume: null })}
           extra={<MuteButton muted={muted} what={s.name} disabled={!own || noAudio} onToggle={() => patch(id, { muted: !s.muted })} />} />
         <SpeedRow value={own ? s.speed ?? speed : speed} own={own && s.speed != null} reason={reason}
@@ -210,9 +211,14 @@ function AllScreens({ v }: { v: ScreensView }) {
         <Segmented<string> fill label="Keybinds act on" value={v.keybinds} onChange={(k) => patch("all", { keybinds: k })}
           options={[{ value: "all", label: "All screens" }, { value: "picked", label: focus ? "Picked here" : "The screen picked here" }, ...(focus ? [{ value: "focused", label: "Focused screen" }] : [])]} />
       </PopRow>
-      <PopRow name="Sound from" row="sound" wide hint="once screens show different wallpapers">
-        <Segmented<string> fill label="Sound from" value={v.sound} onChange={(k) => patch("all", { sound: k })}
-          options={[{ value: "first", label: "First screen" }, { value: "all", label: "All screens" }]} />
+      <PopRow name="Sound from" row="sound" wide hint="the first with sound, once screens show different wallpapers">
+        <OrderList label="Sound from" order={v.soundFrom} onChange={(o) => patch("all", { soundFrom: o })}
+          endAt={v.soundFrom.find((e) => e === "all" || e === "loudest")}
+          items={v.soundFrom.map((e) => {
+            const x = v.screens.find((o) => o.id === e), off = !!x && !(x.connected && x.use), now = v.soundBy === e;
+            return { id: e, label: x ? `Only ${x.name}` : e === "all" ? "All screens" : "Loudest", off, now,
+              note: now ? "heard now" : !off ? "" : x.connected ? "not in use" : "not connected" };
+          })} />
       </PopRow>
       <PopRow name="Show as one picture across the screens" row="span" toggle hint={<SwapText value={sharing > 1 ? "each shows its part, arranged as below" : "once two screens follow All"} />}>
         <input type="checkbox" checked={v.span} onChange={(e) => patch("all", { span: e.target.checked })} />

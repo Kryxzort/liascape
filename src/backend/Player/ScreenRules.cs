@@ -6,7 +6,7 @@ using Liascape.Models;
 
 namespace Liascape.Player;
 
-// The screen level of the settings, pure: which screen's own values a source takes, which screens are heard, where scenes
+// The screen level of the settings, pure: which screen's own values a source takes, the order of who is heard, where scenes
 // may play. The resolver (LiascapePlayerMedia.Desired) reads them as one more input; nothing here multiplies a value.
 // Guard: player-selftest ScreenLevelAssertions
 public static class ScreenRules
@@ -21,17 +21,37 @@ public static class ScreenRules
         return null;
     }
 
-    // "First screen" for the sound rule: the first connected screen in use in the carousel's order.
-    public static string? FirstConnector(IReadOnlyList<ScreenSetup> inOrder, IReadOnlyCollection<string> connected) =>
-        inOrder.FirstOrDefault(s => s.Use && connected.Contains(s.Connector))?.Connector;
+    // `gain.screen` of a source: silent on a muted screen of its own. Which screens are heard is the player's to say
+    // (`player.sound_from`), so a rotation is heard right with the app closed too.
+    public static double ScreenGainDb(ScreenSetup? level) => level?.Muted == true ? MpvPropertyMap.SilentDb : 0;
 
-    // `gain.screen` of a source on `connectors`: silent when its screen is muted, or under "First screen" when the first
-    // screen doesn't show it; else 0.
-    public static double ScreenGainDb(IReadOnlyCollection<string> connectors, ScreenSetup? level, string sound, string? firstConnector)
+    // "Sound from": the entries that aren't a screen's Id
+    public const string AllSound = "all", Loudest = "loudest";
+
+    // The saved list made whole: one entry per screen known, connected or not, plus "all" and "loudest". A screen it
+    // doesn't have joins behind the last screen in it; with none in it (the first save, a file without the list) the
+    // screens lead it as arranged. An unknown or repeated entry goes.
+    public static List<string> SoundOrder(IReadOnlyList<string>? saved, IReadOnlyList<ScreenSetup> inOrder)
     {
-        if (level?.Muted == true) return MpvPropertyMap.SilentDb;
-        if (sound == "first" && firstConnector != null && connectors.Count > 0 && !connectors.Contains(firstConnector)) return MpvPropertyMap.SilentDb;
-        return 0;
+        var ids = inOrder.Select(s => s.Id).ToHashSet(StringComparer.Ordinal);
+        var order = (saved ?? []).Where(e => e is AllSound or Loudest || (e != null && ids.Contains(e))).Distinct(StringComparer.Ordinal).ToList();
+        order.InsertRange(order.FindLastIndex(ids.Contains) + 1, inOrder.Select(s => s.Id).Where(id => !order.Contains(id)).ToList());
+        foreach (var e in new[] { AllSound, Loudest }) if (!order.Contains(e)) order.Add(e);
+        return order;
+    }
+
+    // The list as the player takes it (`player.sound_from`): connectors for Ids, and the screens as arranged (a tie for
+    // "loudest" goes to the first). A screen that isn't connected goes by the connector it was on, for a return while no
+    // backend runs, unless another monitor is on it now.
+    public static (List<string> Order, List<string> Screens) SoundFrom(ScreensFile f, IReadOnlyDictionary<string, string> connected)
+    {
+        var taken = connected.Values.ToHashSet(StringComparer.Ordinal);
+        var connectorOf = new Dictionary<string, string>(connected, StringComparer.Ordinal);
+        foreach (var s in f.Screens)
+            if (!connectorOf.ContainsKey(s.Id) && s.Connector.Length > 0 && taken.Add(s.Connector)) connectorOf[s.Id] = s.Connector;
+        var inOrder = ScreenIdentity.InOrder(f.Screens);
+        return (SoundOrder(f.SoundFrom, inOrder).Select(e => e is AllSound or Loudest ? e : connectorOf.GetValueOrDefault(e)).OfType<string>().ToList(),
+            inOrder.Select(s => connectorOf.GetValueOrDefault(s.Id)).OfType<string>().ToList());
     }
 
     // The screens in use (their ids): the connected ones the user hasn't marked "Don't use this screen"; when that leaves

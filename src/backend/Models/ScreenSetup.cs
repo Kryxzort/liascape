@@ -42,15 +42,16 @@ namespace Liascape.Models;
     public LastSession? Session { get; set; }
 }
 
-// API: `POST /screens/all` takes its `keybinds`, `sound`, `span` and `spanFit` (Web/ScreenOps.cs PatchAll).
+// API: `POST /screens/all` takes its `keybinds`, `soundFrom`, `span` and `spanFit` (Web/ScreenOps.cs PatchAll).
 [Liascape.Web.ApiShape] public class ScreensFile
 {
     public List<ScreenSetup> Screens { get; set; } = [];
     // what a keybind or a CLI command without --screen acts on: "all" | "focused" (the screen with the focus, where the
     // compositor says: Helpers/FocusedOutput.cs) | "picked" (the carousel's selection)
     public string Keybinds { get; set; } = "all";
-    // which screens are heard once they play different things: "first" | "all"
-    public string Sound { get; set; } = "first";
+    // which screens are heard once they play different things, the first entry that applies: a screen's Id (only what it
+    // shows), "all", "loudest" (Player/ScreenRules.cs SoundOrder keeps every screen in it)
+    public List<string> SoundFrom { get; set; } = [];
     // "Show as one picture across the screens": All's picture across the screens following it (Player/ScreenSpan.cs)
     public bool Span { get; set; }
     // how that one picture fits them: "fill" | "fit" | "stretch" | null = the global VideoScale

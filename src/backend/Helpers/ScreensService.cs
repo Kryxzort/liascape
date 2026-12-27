@@ -3,6 +3,7 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using Liascape.Models;
+using Liascape.Player;
 
 namespace Liascape.Helpers;
 
@@ -70,7 +71,6 @@ public static class ScreensService
         f.Screens ??= [];
         f.Screens.RemoveAll(s => s == null || string.IsNullOrEmpty(s.Id));
         if (f.Keybinds is not ("all" or "focused" or "picked")) f.Keybinds = "all";
-        if (f.Sound is not ("first" or "all")) f.Sound = "first";
         if (f.SpanFit is not (null or "fill" or "fit" or "stretch")) f.SpanFit = null;
         if (string.IsNullOrEmpty(f.Picked) || (f.Picked != "all" && f.Screens.All(s => s.Id != f.Picked))) f.Picked = "all";
         if (f.NextId < 1) f.NextId = 1;
@@ -82,5 +82,6 @@ public static class ScreensService
             if (s.Speed is { } sp) s.Speed = double.IsFinite(sp) ? Math.Clamp(sp, 0.1, 4) : null;
             if (s.FpsCap is { } fc) s.FpsCap = Math.Clamp(fc, 0, 480);
         }
+        f.SoundFrom = ScreenRules.SoundOrder(f.SoundFrom, ScreenIdentity.InOrder(f.Screens));
     }
 }

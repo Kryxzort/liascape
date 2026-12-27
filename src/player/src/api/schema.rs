@@ -862,6 +862,10 @@ fn events(out: &mut SchemaGenerator) -> Vec<(&'static str, Schema)> {
         ("program.failed", out.subschema_for::<ProgramFailedEvent>()),
         ("output.added", out.subschema_for::<OutputAddedEvent>()),
         ("output.changed", out.subschema_for::<OutputChangedEvent>()),
+        (
+            "sound.heard",
+            out.subschema_for::<crate::heard::SoundHeardEvent>(),
+        ),
         ("output.removed", out.subschema_for::<OutputRemovedEvent>()),
     ]
 }
