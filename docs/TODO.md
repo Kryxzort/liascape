@@ -299,11 +299,9 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
 
 ## Ready-to-do backlog (owner, 2026-11-16: next after Queued; each gets a short brainstorm before it starts)
 53. [ ] **Multi-monitor management**, what is left of it (each screen's own wallpaper, playlist and settings, the top
-       bar's screen carousel with its settings and the arrangement are built; guards: probe-screens, the adapter IT's
-       screens sections (`LIASCAPE_IT_ONLY=screens`), player-selftest). Design, with the modes to verify together:
-       `docs/superpowers/specs/2026-11-17-multi-monitor-design.md`. In this order:
-       - One picture across the screens that follow All ("Show as one picture across the screens" in All's settings),
-         laid out by Liascape's arrangement.
+       bar's screen carousel with its settings, the arrangement and one picture across the screens are built; guards:
+       probe-screens, the adapter IT's screens sections (`LIASCAPE_IT_ONLY=screens`), player-selftest). Design, with the
+       modes to verify together: `docs/superpowers/specs/2026-11-17-multi-monitor-design.md`. In this order:
        - "Sound from" as a priority list the user orders: "Only <screen>" each, "All screens", "Loudest"; today the
          first screen or all.
        - A wallpaper's own volume, speed and scene properties set per screen, chosen in its sidebar.

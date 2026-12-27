@@ -600,7 +600,7 @@ export const api = {
   // one screen's own fields (`follow: true`: back to All's wallpaper), and the rules on All
   patchScreen: (id: string, patch: Partial<Pick<ScreenView, "name" | "use" | "fit" | "fpsCap" | "volume" | "muted" | "speed" | "allowScenes" | "x" | "y"> & { follow: true }>) =>
     jpost(`/screens/${encodeURIComponent(id)}`, patch),
-  patchScreensAll: (p: Partial<Pick<ScreensView, "keybinds" | "sound">>) => jpost("/screens/all", p),
+  patchScreensAll: (p: Partial<Pick<ScreensView, "keybinds" | "sound" | "span" | "spanFit">>) => jpost("/screens/all", p),
   // the carousel's selection, kept across restarts (screens.json `picked`)
   pickScreen: (id: string) => jpost("/screens/picked", { id } satisfies B.ServerHostPickReq),
 };

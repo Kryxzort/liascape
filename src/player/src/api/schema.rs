@@ -480,6 +480,9 @@ pub struct ProgramPlayArgs {
     pub from: Option<StartFromName>,
     /// With `from: index`.
     pub index: Option<u64>,
+    /// The layout its first item comes with, as `transition`'s `spans` and `fit`.
+    pub spans: Option<std::collections::BTreeMap<String, Option<[f64; 6]>>>,
+    pub fit: Option<crate::graph::Fit>,
 }
 
 /// `program.next` / `program.prev` / `program.random`.
@@ -985,7 +988,7 @@ mod tests {
             ("get", &["get"], &[]),
             ("animate", &["animate"], &[]),
             ("cancel", &["cancel"], &[]),
-            ("program.play", &["program_verb"], &[]),
+            ("program.play", &["program_verb", "play_layout"], &[]),
             ("program.next", &["program_verb"], &["from"]),
             ("program.prev", &["program_verb"], &["from"]),
             ("program.random", &["program_verb"], &["from"]),

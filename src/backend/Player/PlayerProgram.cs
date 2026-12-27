@@ -295,9 +295,13 @@ public sealed class PlayerProgram
                 client.TryCall("set", new Dictionary<string, object?> { ["path"] = "player.paused", ["value"] = false }, LiascapePlayerClient.QuickMs);
             var args = new Dictionary<string, object?> { ["id"] = Id, ["from"] = from };
             if (from == "index") args["index"] = Math.Max(0, index);
+            // the layout its first item comes with, as a switch's own (LiascapePlayerMedia.SwitchCore)
+            var layout = LiascapePlayerScreens.LayoutFor(Target, LiascapePlayerMedia.Fit(s));
+            if (layout is { } l) { args["spans"] = l.Spans; if (l.Fit != null) args["fit"] = l.Fit; }
             // `program.play` and the verbs start a switch: like Switch's own `transition`, the 2 s default (player-adapter.md)
             var res = client.Call("program.play", args);
             switching = Str(res, "corr").Length > 0;
+            LiascapePlayerMedia.LayoutSent(Str(res, "corr"), layout?.Spans);
             // only a switch whose start will be heard: one sent before the event subscription landed (Ready's 1 s wait ran
             // out) leaves the restart's announcement to end the pressed Play's "Starting". Guard: player-selftest
             // UnheardPlaySwitchAssertions
@@ -313,7 +317,12 @@ public sealed class PlayerProgram
             if (!exists) lock (_lock) _exists = Exists(client, LiascapePlayerClient.QuickMs) == true;
             return e.Message;
         }
-        finally { LiascapePlayerMedia.InvalidateSources(); }
+        finally
+        {
+            LiascapePlayerMedia.InvalidateSources();
+            // no switch to bring it: the sync ahead of the load left the layout to it
+            if (!switching && LiascapePlayerScreens.LayoutFor(Target, LiascapePlayerMedia.Fit(s)) != null) _ = LiascapePlayerScreens.Sync();
+        }
     }
 
     private bool SetProp(LiascapePlayerClient client, string prop, object? value, bool throwOnError = false)

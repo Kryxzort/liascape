@@ -57,6 +57,7 @@ public static class LiascapePlayerSelfTest
             ScreenIdentityAssertions(fails);
             ScreenTargetAssertions(fails);
             ScreenLevelAssertions(fails);
+            ScreenSpanAssertions(fails);
             ScreenTargetResolveAssertions(fails);
             FocusedOutputAssertions(fails);
             ScreenTargetEnterAssertions(fails);
@@ -71,6 +72,7 @@ public static class LiascapePlayerSelfTest
             ProgramCommandAssertions(fails);
             StepEachAssertions(fails);
             ScreenSyncAssertions(fails);
+            ScreenLayoutAssertions(fails);
             StopScopeAssertions(fails);
             VramHelloRaceAssertions(fails);
             PlaylistMoveAssertions(fails);
@@ -368,6 +370,63 @@ public static class LiascapePlayerSelfTest
         var f = new ScreensFile { Screens = screens };
         if (ScreenRules.SceneRefusal("s1", true, f, ids) != "Left doesn't allow scenes") fails.Add("scenes: a scene on a screen with scenes off is refused");
         if (ScreenRules.SceneRefusal("s1", false, f, ids) != null) fails.Add("scenes: a video on a screen with scenes off plays");
+    }
+
+    // one picture across the screens: which screens are in it, where each one's part lies, what its fit is
+    private static void ScreenSpanAssertions(List<string> fails)
+    {
+        ScreenSetup S(string id, int x, int y, int w, int h, double scale = 1) => new()
+        {
+            Id = id, Name = id, Connector = "C-" + id, X = x, Y = y, Width = w, Height = h,
+            LogicalWidth = (int)Math.Round(w / scale), LogicalHeight = (int)Math.Round(h / scale),
+        };
+        // "id=x,y,w,h/canvas" of each connected screen, "id" alone for the whole picture
+        string Parts(ScreensFile f, params string[] off)
+        {
+            var on = f.Screens.Where(s => !off.Contains(s.Id)).ToDictionary(s => s.Id, s => s.Connector);
+            var parts = ScreenSpan.Parts(f, on);
+            return string.Join(" ", parts.OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => p.Key[2..] + (p.Value is { } v ? $"={v[0]},{v[1]},{v[2]},{v[3]}/{v[4]}x{v[5]}" : "")));
+        }
+        void Is(string what, string got, string want) { if (got != want) fails.Add($"one picture, {what}: {got}, want {want}"); }
+        ScreensFile File(params ScreenSetup[] s) => new() { Span = true, Screens = [.. s] };
+        var two = File(S("a", 0, 0, 640, 360), S("b", 640, 0, 640, 360));
+        Is("two side by side", Parts(two), "a=0,0,640,360/1280x360 b=640,0,640,360/1280x360");
+        two.Span = false;
+        Is("off", Parts(two), "a b");
+        two.Span = true;
+        Is("one of two unplugged", Parts(two, "b"), "a");
+        two.Screens[1].Follow = false;
+        Is("one of two with its own", Parts(two), "a b");
+        two.Screens[1].Follow = true; two.Screens[1].Use = false;
+        Is("one of two not in use", Parts(two), "a b");
+        Is("the canvas starts at the top left screen", Parts(File(S("a", -640, 100, 640, 360), S("b", 0, 0, 320, 180))), "a=0,100,640,360/960x460 b=640,0,320,180/960x460");
+        Is("one over the other", Parts(File(S("a", 0, 360, 640, 360), S("b", 0, 0, 640, 360))), "a=0,360,640,360/640x720 b=0,0,640,360/640x720");
+        Is("a scaled screen counts as large as it is on the desktop", Parts(File(S("a", 0, 0, 3840, 2160, 2), S("b", 1920, 0, 1920, 1080))), "a=0,0,1920,1080/3840x1080 b=1920,0,1920,1080/3840x1080");
+        var three = File(S("a", 0, 0, 640, 360), S("b", 640, 0, 640, 360), S("c", 1280, 0, 640, 360));
+        three.Screens[1].Follow = false;
+        Is("its own between two: its place stays empty", Parts(three), "a=0,0,640,360/1920x360 b c=1280,0,640,360/1920x360");
+        three.Screens[1].Follow = true;
+        Is("three", Parts(three), "a=0,0,640,360/1920x360 b=640,0,640,360/1920x360 c=1280,0,640,360/1920x360");
+        Is("three, the last one unplugged", Parts(three, "c"), "a=0,0,640,360/1280x360 b=640,0,640,360/1280x360");
+        var unknown = File(S("a", 0, 0, 3840, 2160, 2), S("b", 3840, 0, 1920, 1080));
+        unknown.Screens[1].LogicalWidth = 0;
+        Is("a logical size unknown: pixels for both", Parts(unknown), "a=0,0,3840,2160/5760x2160 b=3840,0,1920,1080/5760x2160");
+        unknown.Screens[1].Width = 0;
+        Is("no size at all: no part", Parts(unknown), "a b");
+        // no positions told: as the arrangement's map draws them (lint/screen-snap.mjs has the same case)
+        Is("both at 0,0", Parts(File(S("a", 0, 0, 640, 360), S("b", 0, 0, 320, 180))), "a=0,0,640,360/960x360 b=640,0,320,180/960x360");
+        // the fit
+        two.Screens[1].Use = true; two.Screens[0].Fit = "fit";
+        var ids = two.Screens.ToDictionary(s => s.Id, s => s.Connector);
+        string Fit(string c) => ScreenSpan.FitOf(c, two, ScreenSpan.Parts(two, ids), ids, "fill");
+        Is("its fit unset: All's, not the screen's", Fit("C-a"), "fill");
+        two.SpanFit = "stretch";
+        Is("its own fit", Fit("C-a") + Fit("C-b"), "stretchstretch");
+        two.Span = false;
+        Is("off: the screen's fit, else the global", Fit("C-a") + Fit("C-b"), "fitfill");
+        two.SpanFit = "crop";
+        ScreensService.Normalize(two);
+        if (two.SpanFit != null) fails.Add("one picture: an unknown fit in screens.json is kept");
     }
 
     private static void ScreenTargetAssertions(List<string> fails)
@@ -2615,6 +2674,7 @@ public static class LiascapePlayerSelfTest
         public Dictionary<string, int> DelayMs { get; } = new();
         // `state.outputs`, as JSON
         public string Outputs { get; set; } = "[]";
+        public string Transitions { get; set; } = "[]"; // `state.transitions`
         private readonly string _id; // its program's
         public ProgramPlayer(string path, string id = "prog:main")
         {
@@ -2633,6 +2693,8 @@ public static class LiascapePlayerSelfTest
             }) { IsBackground = true }.Start();
         }
         public void Clear() { lock (_gate) _log.Clear(); }
+        // a switch it takes waits for its source, listed as the player lists it, until the check says otherwise
+        private string Switching() { Transitions = """[{"corr":"tr-layout","phase":"waiting_ready"}]"""; return """{"corr":"tr-layout"}"""; }
         // a restart without its snapshot: the program is gone from the player
         public void Lose() { lock (_gate) _exists = false; }
         // a restart with an older snapshot: the program under the key it had then
@@ -2656,7 +2718,7 @@ public static class LiascapePlayerSelfTest
                     string Arg(string n) => args.ValueKind == JsonValueKind.Object && args.TryGetProperty(n, out var v)
                         ? (v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : v.GetRawText()) : "";
                     var path = Arg("path");
-                    lock (_gate) _log.Add((cmd, path, cmd is "create" or "program.rekey" && args.ValueKind == JsonValueKind.Object ? args.GetRawText() : Arg("value")));
+                    lock (_gate) _log.Add((cmd, path, cmd is "create" or "program.rekey" or "program.play" or "outputs.span" or "transition" && args.ValueKind == JsonValueKind.Object ? args.GetRawText() : Arg("value")));
                     var id = idEl.ValueKind == JsonValueKind.String ? JsonSerializer.Serialize(idEl.GetString()) : idEl.GetRawText();
                     if (DelayMs.TryGetValue(cmd is "set" or "get" ? cmd + ":" + path : cmd, out var ms)) Thread.Sleep(ms);
                     string reply;
@@ -2670,7 +2732,8 @@ public static class LiascapePlayerSelfTest
                             result = cmd switch
                             {
                                 "hello" => "{\"pid\":1,\"capabilities\":[]}",
-                                "state" => $"{{\"programs\":[{(_exists ? $"{{\"id\":\"{_id}\"}}" : "")}],\"outputs\":{Outputs}}}",
+                                "state" => $"{{\"programs\":[{(_exists ? $"{{\"id\":\"{_id}\"}}" : "")}],\"outputs\":{Outputs},\"transitions\":{Transitions}}}",
+                                "transition" => Switching(),
                                 "create" => Created(args.GetProperty("props")),
                                 "destroy" => Destroyed(),
                                 "program.rekey" when Arg("key") is { Length: > 0 } k => SetKey(k),
@@ -2905,6 +2968,78 @@ public static class LiascapePlayerSelfTest
         finally
         {
             LiascapePlayerMedia.Drain().Wait(5000);
+            LiascapePlayerClient.ResetShared();
+            try { Directory.Delete(tmp, true); } catch { }
+        }
+    }
+
+    // ---- one picture across the screens: set in one request, or by the switch that changes who is in it, never both ----
+    private static void ScreenLayoutAssertions(List<string> fails)
+    {
+        var tmp = Directory.CreateTempSubdirectory("lsp-layout-").FullName;
+        string Outputs(string a, string b, string group = "all") =>
+            $$"""[{"name":"VIRTUAL-1","group":"all","enabled":true,"x":0,"width":640,"height":360,"logical_width":640,"logical_height":360,"span":{{a}}},{"name":"VIRTUAL-2","group":"{{group}}","enabled":true,"x":640,"width":640,"height":360,"logical_width":640,"logical_height":360,"span":{{b}}}]""";
+        const string A = "[0,0,640,360,1280,360]", B = "[640,0,640,360,1280,360]";
+        try
+        {
+            using var fake = new ProgramPlayer(Path.Combine(tmp, "p.sock")) { Outputs = Outputs("null", "null") };
+            var client = new LiascapePlayerClient(fake.Path) { AutoSpawn = false };
+            LiascapePlayerClient.Shared = client;
+            client.TryCall("hello", null);
+            List<string> Spans() => fake.Log().Where(x => x.Cmd == "outputs.span").Select(x => x.Value).ToList();
+            void Is(string what, List<string> got, params string[] want) { if (!got.SequenceEqual(want)) fails.Add($"layout, {what}: [{string.Join(" ", got)}], want [{string.Join(" ", want)}]"); }
+            string Both(string a, string b) => "{\"spans\":{\"VIRTUAL-1\":" + a + ",\"VIRTUAL-2\":" + b + "}}";
+            string id = "";
+            ScreensService.Update(f => f.Screens.Clear());
+            client.StartEvents(); client.WaitSubscribed(3000); // its subscription syncs the screens too: over before the first check
+            LiascapePlayerMedia.Drain().Wait(5000);
+            LiascapePlayerScreens.SyncNow(client, reconcile: false);
+            Is("off", Spans());
+            ScreensService.Update(f => { f.Span = true; f.SpanFit = "stretch"; id = f.Screens.First(s => s.Connector == "VIRTUAL-2").Id; });
+            fake.Clear();
+            LiascapePlayerScreens.SyncNow(client);
+            Is("turned on: both parts in one request", Spans(), Both(A, B));
+            Is("turned on: its fit on every layer", fake.Sets("lay:*:main.fit"), "stretch");
+            fake.Outputs = Outputs(A, B); fake.Clear();
+            LiascapePlayerScreens.SyncNow(client);
+            Is("as the player has it: nothing", Spans());
+            // an apply on VIRTUAL-2: the sync ahead of the switch leaves the layout to it
+            ScreensService.Update(f => f.Screens.First(s => s.Id == id).Follow = false);
+            fake.Clear();
+            LiascapePlayerScreens.SyncNow(client, switchFollows: true);
+            Is("one leaves, ahead of its switch: its group", fake.Sets("out:VIRTUAL-2.group"), id);
+            Is("one leaves, ahead of its switch: no layout", Spans());
+            Is("one leaves, ahead of its switch: no fit", fake.Log().Where(x => x.Path.EndsWith("main.fit")).Select(x => x.Path + "=" + x.Value).ToList());
+            fake.Outputs = Outputs(A, B, id); fake.Clear();
+            LiascapePlayerMedia.Switch("/b.mp4", new AppSettings(), null, id);
+            var sent = fake.Log().Where(x => x.Cmd == "transition").Select(x => JsonDocument.Parse(x.Value).RootElement).ToList();
+            if (sent.Count != 1 || sent[0].GetProperty("spans").GetRawText() != """{"VIRTUAL-1":null,"VIRTUAL-2":null}""" || sent[0].GetProperty("fit").GetString() != "fill")
+                fails.Add($"layout, one leaves: its switch brings {string.Join(" ", sent.Select(x => x.GetRawText()))}, want both whole again and its own fit");
+            Is("one leaves: nothing beside the switch", Spans());
+            fake.Clear();
+            LiascapePlayerScreens.SyncNow(client);
+            Is("synced while that switch waits: left to it", Spans());
+            fake.Transitions = "[]"; fake.Clear(); // it failed
+            LiascapePlayerScreens.SyncNow(client);
+            Is("the switch failed: set now", Spans(), Both("null", "null"));
+            Is("the switch failed: each screen's own fit", fake.Sets("lay:*:main.fit"), "fill");
+            // All again: a Play brings it as a switch does
+            fake.Outputs = Outputs("null", "null", id);
+            ScreensService.Update(f => f.Screens.First(s => s.Id == id).Follow = true);
+            LiascapePlayerScreens.SyncNow(client, switchFollows: true);
+            fake.Outputs = Outputs("null", "null"); fake.Clear();
+            var spec = LiascapePlayerProgram.BuildSpec(["/a.mp4", "/b.mp4"], new AppSettings(), null, shuffle: false, intervalSeconds: 30, advance: false, key: "name:T");
+            LiascapePlayerProgram.Load(spec, "start", 0, keepPause: false).Wait(15_000);
+            var play = fake.Log().Where(x => x.Cmd == "program.play").Select(x => JsonDocument.Parse(x.Value).RootElement).ToList();
+            if (play.Count != 1 || !play[0].TryGetProperty("spans", out var ps) || "{\"spans\":" + ps.GetRawText() + "}" != Both(A, B) || play[0].GetProperty("fit").GetString() != "stretch")
+                fails.Add($"layout, a Play on All: it brings {string.Join(" ", play.Select(x => x.GetRawText()))}, want both parts and their fit");
+            Is("a Play on All: nothing beside it", Spans());
+        }
+        finally
+        {
+            LiascapePlayerMedia.Drain().Wait(5000);
+            LiascapePlayerProgram.Forget();
+            ScreensService.Update(f => { f.Span = false; f.SpanFit = null; f.Screens.Clear(); });
             LiascapePlayerClient.ResetShared();
             try { Directory.Delete(tmp, true); } catch { }
         }

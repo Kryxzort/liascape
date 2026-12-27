@@ -16,11 +16,11 @@ use super::schema::{
     SetResult, StateClock, StateResult, StopResult, SubscribeResult, TransitionResult,
 };
 use crate::anim::{AnimUnit, Animation, Curve, PropPath};
-use crate::graph::{ApiError, NodeKind, PropType, PropValue, props};
+use crate::graph::{ApiError, Fit, NodeKind, PropType, PropValue, props};
 use crate::headless::OutputInfo;
 use crate::log::{self, Level, LogFilter};
 use crate::recipes::TransitionReq;
-use crate::recipes::program::KeyMove;
+use crate::recipes::program::{KeyMove, ProgramAction};
 use crate::recipes::transition::Align;
 use crate::runtime::Runtime;
 use crate::units::{GainSlot, db_to_lin};
@@ -66,7 +66,7 @@ pub const VERBS: &[(&str, Handler, &str)] = &[
     (
         "program.play",
         program_play,
-        "a program (re)starts {id, from?: start|resume|index, index?} → {corr, path, index, resumed}",
+        "a program (re)starts {id, from?: start|resume|index, index?, spans?, fit?} → {corr, path, index, resumed}",
     ),
     (
         "program.next",
@@ -864,11 +864,17 @@ fn program_verb(rt: &mut Runtime, verb: &str, args: &Value) -> Result<Value, Api
                 )));
             }
         };
-        let (acts, early) = rt
+        let (spans, fit) = play_layout(args)?; // first: a refused request changes nothing
+        let (mut acts, early) = rt
             .programs
             .play(&id, from, index, &rt.graph, &|e| cat.defaults(e))?;
         if let Some(reply) = early {
             return Ok(reply);
+        }
+        for a in &mut acts {
+            if let ProgramAction::Start { req, .. } = a {
+                (req.spans, req.fit) = (spans.clone(), fit);
+            }
         }
         acts
     } else {
@@ -876,6 +882,20 @@ fn program_verb(rt: &mut Runtime, verb: &str, args: &Value) -> Result<Value, Api
     };
     let out = rt.run_program_actions(acts);
     Ok(rt.programs.verb_reply(&id, out))
+}
+
+type PlayLayout = (Option<Map<String, Value>>, Option<Fit>);
+
+/// `program.play`'s `spans` and `fit`: the layout its first item comes with, as `transition`'s.
+/// Guard: `tests/program.rs::a_play_brings_its_layout`.
+fn play_layout(args: &Value) -> Result<PlayLayout, ApiError> {
+    let of = |v: Option<&Value>| v.cloned().unwrap_or(Value::Null);
+    let spans: Option<Map<String, Value>> = serde_json::from_value(of(args.get("spans")))
+        .map_err(|e| bad_request(format!("args.spans: {e}")))?;
+    crate::graph::typed_spans(spans.as_ref().unwrap_or(&Map::new()))?;
+    let fit = serde_json::from_value(of(args.get("fit")))
+        .map_err(|e| bad_request(format!("args.fit: {e}")))?;
+    Ok((spans, fit))
 }
 
 fn program_play(rt: &mut Runtime, _: u64, args: &Value) -> Result<Value, ApiError> {

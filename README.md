@@ -44,7 +44,7 @@ Everything's thought of.
 
 ### Got more than one screen?
 
-Show the same wallpaper on all of them, or give each its own wallpaper or playlist.
+Show the same wallpaper on all of them, spread one picture across them, or give each its own wallpaper or playlist.
 Pick a screen at the top of the window, and whatever you click in your library goes there.
 Click its picture to name it, set its volume, speed and fit, keep scenes off it, or drag your screens into the order they stand in.
 

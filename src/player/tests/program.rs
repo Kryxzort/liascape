@@ -1124,6 +1124,49 @@ fn image_min_with_toggle_off() {
     assert!(ms_of(&scheduled(&c)[1]) - t0 <= 17.0, "{:?}", scheduled(&c));
 }
 
+/// `program.play`'s `spans` and `fit` are its first item's: set as that item starts to show, on every
+/// output named, not as it is asked for; the program's next switch leaves them. A refused layout
+/// plays nothing.
+#[test]
+fn a_play_brings_its_layout() {
+    let Some(srv) = Serve::start() else { return };
+    let mut c = srv.client();
+    let items = [png("pl_a", [255, 0, 0]), png("pl_b", [0, 255, 0])];
+    let items: Vec<&str> = items.iter().map(String::as_str).collect();
+    program(
+        &mut c,
+        &items,
+        json!({"mode": "timer", "interval_ms": 1000, "transition": fade(100)}),
+    );
+    let halves = json!({"VIRTUAL-1": [0, 0, 1, 1, 2, 1], "VIRTUAL-2": [1, 0, 1, 1, 2, 1]});
+    let e = c.err(
+        "program.play",
+        json!({"id": "prog:main", "spans": {"VIRTUAL-1": [0, 0]}}),
+    );
+    assert_eq!(e["code"], "bad_type", "{e}");
+    assert!(scheduled(&c).is_empty(), "nothing plays: {:?}", scheduled(&c));
+    c.ok("program.play", json!({"id": "prog:main", "spans": halves, "fit": "stretch"}));
+    assert_eq!(c.get("out:VIRTUAL-1.span"), Value::Null, "not before it shows");
+    step_until(&mut c, 16, 4000, "the first item", n_currents(1));
+    let laid = |c: &mut Client| {
+        (
+            c.get("out:VIRTUAL-1.span"),
+            c.get("out:VIRTUAL-2.span"),
+            c.get("lay:VIRTUAL-1:main.fit"),
+            c.get("lay:VIRTUAL-2:main.fit"),
+        )
+    };
+    let want = (
+        json!([0.0, 0.0, 1.0, 1.0, 2.0, 1.0]),
+        json!([1.0, 0.0, 1.0, 1.0, 2.0, 1.0]),
+        json!("stretch"),
+        json!("stretch"),
+    );
+    assert_eq!(laid(&mut c), want);
+    step_until(&mut c, 16, 4000, "the next item", n_currents(2));
+    assert_eq!(laid(&mut c), want, "its own switch leaves the layout");
+}
+
 #[test]
 fn b_commits_at_effect_start() {
     let Some(srv) = Serve::start() else { return };

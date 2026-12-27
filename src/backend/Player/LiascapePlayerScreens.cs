@@ -8,27 +8,32 @@ using Liascape.Models;
 
 namespace Liascape.Player;
 
-// One screen as the API shows it (`GET /screens`, WS `screens-changed`).
+// One screen as the API shows it (`GET /screens`, WS `screens-changed`). `Part`: which part of one picture across the
+// screens it draws (ScreenSpan.Parts), null while it shows a whole one.
 [Liascape.Web.ApiShape] public sealed record ScreenView(string Id, string Name, string Connector, bool Connected, bool Use, bool Follows,
     string Make, string Model, string Serial, int X, int Y, int Width, int Height, int LogicalWidth, int LogicalHeight,
-    string? Fit, int? FpsCap, int? Volume, bool Muted, double? Speed, bool AllowScenes, string? Playing);
+    string? Fit, int? FpsCap, int? Volume, bool Muted, double? Speed, bool AllowScenes, string? Playing, int[]? Part);
 
 // Every screen in the carousel's order (connected or not) and the rules on All.
 [Liascape.Web.ApiShape] public sealed record ScreensView(List<ScreenView> Screens, string Keybinds, string Sound, string Picked, string? AllPlaying,
-    string? ScenesBlockedOnAll, bool KnowsFocus);
+    string? ScenesBlockedOnAll, bool KnowsFocus, bool Span, string? SpanFit);
 
 // The screens on liascape-player: every output the player has is matched to its setup in `screens.json`
 // (`ScreenIdentity.Match`; a new one is added following All), and each output's `group` (`all`, or the screen's id while
 // it has its own wallpaper) and `enabled` ("Don't use this screen") are kept to what the setups say. Runs on
 // LiascapePlayerMedia's queue: at the first switch of each player process (`Ready`), after every reconnect of the
 // events, on `output.added|removed|changed` and after every change of a setup. Only what differs is set, so a player that
-// kept its groups across a restart (its snapshot) gets nothing.
+// kept its groups across a restart (its snapshot) gets nothing. The parts of one picture across the screens
+// (ScreenSpan.cs) go the same way, but for a switch that changes them, which brings them itself (LayoutFor).
 // Guard: scripts/test-liascape-player-adapter.sh § "screens: discovery, identity across replug, new screens follow at once, don't use"
 public static class LiascapePlayerScreens
 {
     // the last sync: each connected screen's connector, each connector's group
     private sealed record Seen(IReadOnlyDictionary<string, string> ConnectorOf, IReadOnlyDictionary<string, string> GroupOf);
     private static volatile Seen _seen = new(new Dictionary<string, string>(), new Dictionary<string, string>());
+
+    // each output's `span` as the player last had it: its last `state`, then what was set
+    private static volatile IReadOnlyDictionary<string, double[]?> _laid = new Dictionary<string, double[]?>();
 
     // the view last announced (WS `screens-changed` goes out only when it changes)
     private static string? _announced;
@@ -39,12 +44,15 @@ public static class LiascapePlayerScreens
 
     private static int _gen = -1;
 
-    public static Task Sync() => LiascapePlayerMedia.QueueSet("screens:sync", () => SyncNow(LiascapePlayerMedia.C));
+    // `switchFollows`: a switch queued right after it changes who follows All, and brings the parts of one picture itself
+    // (LayoutFor): set here, they would move the old picture first
+    public static Task Sync(bool switchFollows = false) =>
+        LiascapePlayerMedia.QueueSet("screens:sync", () => SyncNow(LiascapePlayerMedia.C, switchFollows: switchFollows));
 
-    // once per player process, from LiascapePlayerMedia.Ready (on the queue's worker)
-    internal static void SyncIfNew(LiascapePlayerClient client)
+    // once per player process, from LiascapePlayerMedia.Ready (on the queue's worker; `switchFollows`: it decides what shows)
+    internal static void SyncIfNew(LiascapePlayerClient client, bool switchFollows = false)
     {
-        if (_gen != client.Generation) SyncNow(client, reconcile: false); // a switch follows: it decides what shows
+        if (_gen != client.Generation) SyncNow(client, reconcile: false, switchFollows);
     }
 
     // The connected screens known in this process (a one-shot CLI run knows none before its first sync): synced once,
@@ -68,7 +76,7 @@ public static class LiascapePlayerScreens
 
     // On the queue's worker. `reconcile`: a screen whose outputs changed (replugged, regrouped) is put back on what its
     // target plays (LiascapePlayerMedia.ReconcileScreens).
-    internal static void SyncNow(LiascapePlayerClient client, bool reconcile = true)
+    internal static void SyncNow(LiascapePlayerClient client, bool reconcile = true, bool switchFollows = false)
     {
         if (!client.SocketExists) { Announce(); return; }
         int gen = client.Generation;
@@ -78,10 +86,13 @@ public static class LiascapePlayerScreens
         PlayerProgram.Meet(st);
         if (!st.TryGetProperty("outputs", out var outs) || outs.ValueKind != JsonValueKind.Array) return;
         var outputs = new List<(SeenOutput Seen, string Group, bool Enabled)>();
+        var laid = new Dictionary<string, double[]?>(StringComparer.Ordinal);
         Dictionary<string, string>? detected = null;
         foreach (var o in outs.EnumerateArray())
         {
             if (SeenOf(o) is not { } seen) continue;
+            laid[seen.Connector] = o.TryGetProperty("span", out var sp) && sp.ValueKind == JsonValueKind.Array
+                ? sp.EnumerateArray().Select(v => v.GetDouble()).ToArray() : null;
             if (seen.Serial.Length == 0 && seen.Make.Length + seen.Model.Length > 0
                 && (detected ??= DetectedSerials()).TryGetValue(seen.Connector, out var serial)) seen = seen with { Serial = serial };
             outputs.Add((seen,
@@ -121,14 +132,20 @@ public static class LiascapePlayerScreens
             if (want.TryGetValue(seen.Connector, out var w) && !w.Enabled && enabled) { taken &= Set(client, $"out:{seen.Connector}.enabled", false); sets++; }
         var before = _seen;
         _seen = new Seen(connectorOf, groupOf);
+        _laid = laid;
         // not all taken (a stall, a refusal): the next switch syncs again (SyncIfNew), as the reapply after a stall does.
         // Guard: player-selftest ScreenSyncAssertions
         _gen = taken ? gen : -1;
         bool moved = sets > 0 || before.GroupOf.Count != groupOf.Count
             || groupOf.Any(kv => !before.GroupOf.TryGetValue(kv.Key, out var g) || g != kv.Value);
+        int put = LiascapePlayerMedia.Reconciles;
         if (reconcile && moved)
             LiascapePlayerMedia.ReconcileScreens(client, f.Screens.Any(s => !s.Follow), f.Screens.Where(s => !s.Follow && s.Session is { Playlist: false, Paths.Count: > 0 })
                 .ToDictionary(s => s.Id, s => (string?)s.Session!.Paths[0], StringComparer.Ordinal));
+        // a switch that brings another layout is on its way: that layout comes with it, and its start syncs again
+        bool relaid = !switchFollows && put == LiascapePlayerMedia.Reconciles && !LiascapePlayerMedia.LayoutWaits(st)
+            && PutLayout(client, f, connectorOf);
+        if (relaid && !(reconcile && moved)) LiascapePlayerMedia.AssertFits(client, SettingsService.Load());
         if (reconcile && moved) // never at a process's first sync (SyncIfNew): what plays has them, a switch follows
         {
             // a screen that came, went or changed group: its layers' fit and scene frame rate, and the screen level of
@@ -138,6 +155,56 @@ public static class LiascapePlayerScreens
             LiascapePlayerMedia.ApplyEffective();
         }
         Announce();
+    }
+
+    // ---- one picture across the screens (ScreenSpan.cs) --------------------------------------------------------------
+    // The parts that differ from the player's, all in one request so no frame shows half a layout. → whether any was set
+    private static bool PutLayout(LiascapePlayerClient client, ScreensFile f, IReadOnlyDictionary<string, string> connectorOf)
+    {
+        var laid = _laid;
+        var diff = ScreenSpan.Parts(f, connectorOf).Where(p => !ScreenSpan.Same(laid.GetValueOrDefault(p.Key), p.Value))
+            .ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
+        if (diff.Count == 0) return false;
+        bool taken = client.TryCall("outputs.span", new Dictionary<string, object?> { ["spans"] = diff }, LiascapePlayerClient.QuickMs) != null;
+        LiascapePlayerClient.Log($"screens: outputs.span {JsonSerializer.Serialize(diff)}{(taken ? "" : " not taken")}");
+        if (!taken) return false;
+        var now = laid.ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
+        foreach (var (c, part) in diff) now[c] = part?.Select(v => (double)v).ToArray();
+        _laid = now;
+        return true;
+    }
+
+    // whether these are the parts the player has
+    internal static bool IsLaid(IReadOnlyDictionary<string, int[]?> parts)
+    {
+        var laid = _laid;
+        return parts.All(p => ScreenSpan.Same(laid.GetValueOrDefault(p.Key), p.Value));
+    }
+
+    // What a switch on `target` says of the layout: every screen's part, the ones staying in the picture as it shrinks or
+    // grows too, and the fit of its own screens. Set beside the switch, the old picture would move first. null: no screen
+    // has a part, nor will. Guard: adapter IT § "screens: one picture across the screens"
+    internal static (Dictionary<string, int[]?> Spans, string? Fit)? LayoutFor(string target, string globalFit)
+    {
+        var connected = _seen.ConnectorOf;
+        if (connected.Count == 0) return null;
+        var f = ScreensService.Load();
+        var parts = ScreenSpan.Parts(f, connected);
+        if (parts.Values.All(p => p == null) && _laid.Values.All(p => p == null)) return null;
+        // `fit` is one word for all the switch's outputs: followers that show whole pictures by fits of their own keep them
+        var fits = ConnectorsOf(target).Select(c => ScreenSpan.FitOf(c, f, parts, connected, globalFit)).Distinct().ToList();
+        return (parts, fits.Count == 1 ? fits[0] : null);
+    }
+
+    // Each connected output's fit, null while its part is still to change: a coming switch changes both at once.
+    internal static Dictionary<string, string?> Fits(string globalFit)
+    {
+        var (connected, laid) = (_seen.ConnectorOf, _laid);
+        if (connected.Count == 0) return [];
+        var f = ScreensService.Load();
+        var parts = ScreenSpan.Parts(f, connected);
+        return connected.Values.Distinct().ToDictionary(c => c, c => ScreenSpan.Same(laid.GetValueOrDefault(c), parts[c])
+            ? ScreenSpan.FitOf(c, f, parts, connected, globalFit) : null, StringComparer.Ordinal);
     }
 
     // One output of the player's `state`, its serial from its description; null for one without a name.
@@ -234,17 +301,19 @@ public static class LiascapePlayerScreens
         var seen = _seen;
         // what each target shows: a follower shows All's, an own screen its own, a screen not connected nothing
         var shown = LiascapePlayerMedia.ShownByTarget();
+        var parts = ScreenSpan.Parts(f, seen.ConnectorOf);
         string? allPlaying = shown.TryGetValue("all", out var ap) ? ap : null;
         var list = ScreenIdentity.InOrder(f.Screens).Select(s =>
         {
             bool connected = seen.ConnectorOf.TryGetValue(s.Id, out var c);
             string? playing = !connected ? null : seen.GroupOf.TryGetValue(c!, out var g) && shown.TryGetValue(g, out var p) ? p : null;
             return new ScreenView(s.Id, s.Name, connected ? c! : s.Connector, connected, s.Use, s.Follow, s.Make, s.Model, s.Serial,
-                s.X, s.Y, s.Width, s.Height, s.LogicalWidth, s.LogicalHeight, s.Fit, s.FpsCap, s.Volume, s.Muted, s.Speed, s.AllowScenes, playing);
+                s.X, s.Y, s.Width, s.Height, s.LogicalWidth, s.LogicalHeight, s.Fit, s.FpsCap, s.Volume, s.Muted, s.Speed, s.AllowScenes, playing,
+                connected ? parts.GetValueOrDefault(c!) : null);
         }).ToList();
         return new ScreensView(list, f.Keybinds, f.Sound, f.Picked, allPlaying,
             ScreenRules.ScenesBlockedOnAll(ScreenIdentity.InOrder(f.Screens), seen.ConnectorOf.Keys.ToList()),
-            FocusedOutput.Known);
+            FocusedOutput.Known, f.Span, f.SpanFit);
     }
 
     // WS `screens-changed` with the whole view, when it differs from the one last sent

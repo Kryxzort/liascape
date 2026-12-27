@@ -682,6 +682,7 @@ public static class LiascapePlayerMedia
         if (_intent is { } it) _intent = it with { Corr = null }; // corr ids start over in the new process
         foreach (var (id, oi) in _ownIntent) _ownIntent[id] = oi with { Corr = null };
         _corrTarget.Clear();
+        _layoutOf.Clear(); // the sync the reapply makes finds what its snapshot has
         QueueEssential(ReconcileShown);
         QueueEssential(AnnounceShownAfterRestart);
         foreach (var (k, w) in _waiters) { _waiters.TryRemove(k, out _); w.TrySetResult("failed:player restarted"); }
@@ -1006,6 +1007,7 @@ public static class LiascapePlayerMedia
     {
         long now = Environment.TickCount64;
         _recent[corr] = (outcome, now);
+        LayoutOver(corr);
         if (outcome != "handoff") ClearIntentOf(corr); // a failed / cancelled switch of ours (Requested checks the other order)
         if (_recent.Count > 256)
             foreach (var (k, v) in _recent) if (now - v.at > 120_000) _recent.TryRemove(k, out _);
@@ -1025,6 +1027,7 @@ public static class LiascapePlayerMedia
     {
         long now = Environment.TickCount64;
         _startedAt[corr] = now;
+        LayoutOver(corr);
         if (_startedAt.Count > 256)
             foreach (var (k, at) in _startedAt) if (now - at > 120_000) _startedAt.TryRemove(k, out _);
         if (_onStarted.TryRemove(corr, out var cb)) _ = Task.Run(cb); // off the event thread: it takes PlayerHelper's _lock
@@ -1299,7 +1302,13 @@ public static class LiascapePlayerMedia
     // Returns the corr (or null when the player can't be reached / refused — logged with its hint).
     public static string? Switch(string path, AppSettings s, TransitionService.Config? tcfg, string target = "all")
     {
-        try { return SwitchCore(path, s, tcfg, target); }
+        try
+        {
+            var corr = SwitchCore(path, s, tcfg, target);
+            // the sync ahead of it left the layout to it: put on by the next one
+            if (corr == null && LiascapePlayerScreens.LayoutFor(target, Fit(s)) != null) _ = LiascapePlayerScreens.Sync();
+            return corr;
+        }
         finally { InvalidateSources(); } // a new B (and maybe an upgraded player): re-read the map next time
     }
 
@@ -1320,7 +1329,7 @@ public static class LiascapePlayerMedia
         // Guard: probe-plbar bar:playCold
         client.WaitSubscribed(1000);
         if (_sceneFpsGen != client.Generation) AssertSceneFps(client, s); // once per player process
-        LiascapePlayerScreens.SyncIfNew(client); // each output's group and use, before anything targets a group
+        LiascapePlayerScreens.SyncIfNew(client, switchFollows: true); // each output's group and use, before anything targets a group
         // each main layer's fit (its screen's, else VideoScale), so a hotplugged output or a restarted player matches
         AssertFits(client, s);
         LiascapePlayerProgram.SendMoves(client); // before the program a Play loads next
@@ -1352,14 +1361,16 @@ public static class LiascapePlayerMedia
             req["method"] = p.method;
         }
         else req["effect_id"] = null; // cut: 30 ms ramp A down, swap, 30 ms ramp B up
+        var layout = LiascapePlayerScreens.LayoutFor(target, Fit(s));
+        if (layout is { } l) { req["spans"] = l.Spans; if (l.Fit != null) req["fit"] = l.Fit; }
         _requesting = path; // its `transition.scheduled` is ours, even when it beats the reply
-        try { return Requested(client.Call("transition", req), path, target); }
+        try { return Requested(client.Call("transition", req), path, target, layout?.Spans); }
         catch (LiascapePlayerException e) when (e.Code == "no_such_effect" && pick != null)
         {
             LiascapePlayerClient.Log($"effect {pick.Value.effectId} not in liascape-player's catalogue ({e.Hint}) → cut");
             req["effect_id"] = null;
             req.Remove("params"); req.Remove("duration_ms"); req.Remove("method");
-            try { return Requested(client.Call("transition", req), path, target); }
+            try { return Requested(client.Call("transition", req), path, target, layout?.Spans); }
             catch (LiascapePlayerException e2) { LiascapePlayerClient.Log($"transition to {Path.GetFileName(path)} failed — {e2}"); return null; }
         }
         catch (LiascapePlayerException e) when (e.Code == "timeout")
@@ -1384,7 +1395,7 @@ public static class LiascapePlayerMedia
         target != "all" ? LiascapePlayerScreens.Alias(target)
         : LiascapePlayerScreens.OwnTargets().Count == 0 ? "out:*" : LiascapePlayerScreens.Alias("all");
 
-    private static string? Requested(JsonElement res, string path, string target)
+    private static string? Requested(JsonElement res, string path, string target, Dictionary<string, int[]?>? spans)
     {
         var corr = Str(res, "corr");
         if (corr.Length == 0) return null;
@@ -1395,10 +1406,47 @@ public static class LiascapePlayerMedia
         // its failure or cancellation can beat this reply (the event thread): then it never becomes what a restart puts
         // back. Record clears it the other way round; set-then-check on both sides, so one of them sees the other.
         if (_recent.TryGetValue(corr, out var done) && done.outcome != "handoff") ClearIntentOf(corr);
+        LayoutSent(corr, spans);
         return corr;
     }
 
-    private static string Fit(AppSettings s) =>
+    // The switches of ours that bring a layout (LiascapePlayerScreens.LayoutFor), by corr, until each starts or ends. Then
+    // the screens are synced again: one that failed left the layout to be set, one that waited put its own over what was
+    // set meanwhile (the screens rearranged; for a frame or two the older one shows), and a screen that only stays in the
+    // shrunk picture gets its own fit, which the switch can't name. Guard: adapter IT § "screens: one picture across the screens"
+    private static readonly ConcurrentDictionary<string, Dictionary<string, int[]?>> _layoutOf = new();
+
+    internal static void LayoutSent(string corr, Dictionary<string, int[]?>? spans)
+    {
+        if (spans == null || corr.Length == 0) return;
+        _layoutOf[corr] = spans;
+        if (_startedAt.ContainsKey(corr) || _recent.ContainsKey(corr)) LayoutOver(corr); // the event beat the reply
+    }
+
+    private static void LayoutOver(string corr)
+    {
+        if (!_layoutOf.TryRemove(corr, out _)) return;
+        _ = QueueSet("screens:laid", () =>
+        {
+            LiascapePlayerScreens.SyncNow(C);
+            if (C.SocketExists) AssertFits(C, SettingsService.Load());
+        });
+    }
+
+    // Whether one of them is still to start (in `st`, a `state` read) with other parts than the player has. One with the
+    // same parts is no reason to wait: what is set now shows now.
+    internal static bool LayoutWaits(JsonElement st) =>
+        !_layoutOf.IsEmpty && st.TryGetProperty("transitions", out var trs) && trs.ValueKind == JsonValueKind.Array
+        && trs.EnumerateArray().Any(t => Str(t, "phase") is "scheduled" or "waiting_ready" or "waiting_start"
+            && _layoutOf.TryGetValue(Str(t, "corr"), out var brings) && !LiascapePlayerScreens.IsLaid(brings));
+
+    // A one-shot process about to exit: the start of a switch that changes the layout still has it to finish (LayoutOver).
+    public static void WaitLayout(int ms)
+    {
+        for (var sw = Stopwatch.StartNew(); _layoutOf.Values.Any(l => !LiascapePlayerScreens.IsLaid(l)) && sw.ElapsedMilliseconds < ms;) Thread.Sleep(20);
+    }
+
+    internal static string Fit(AppSettings s) =>
         string.Equals(s.VideoScale, "fit", StringComparison.OrdinalIgnoreCase) ? "fit" : "fill";
 
     // Switch, then wait for ITS outcome: "handoff" | "cancelled:<why>" | "failed:<why>" | "unreachable"
@@ -1491,7 +1539,7 @@ public static class LiascapePlayerMedia
     //               sent as `animate` over NormalizeRampMs (never a step)
     //   no_audio, hwdec, cache, demuxer_max_mib, demuxer_back_mib = the global settings; fps_cap = its screen's ?? VideoFpsCap
     //   gain.mute = −96 when muted, else 0
-    //   + the layer: lay:<c>:main.fit = its screen's ?? VideoScale (Fresh passes only; one `lay:*` set while no screen has its own)
+    //   + the layer: lay:<c>:main.fit = one picture's fit on its part of it, else its screen's ?? VideoScale (Fresh passes only; one `lay:*` set while no screen has its own)
     //   Not resolved: `loop` (a single wallpaper's source is created with loop: true; under a rotation the program
     //   owns it) and `player.paused` (the player is its authority, I3).
     // DIFF: each desired value against what the source runs — the graph values of a `state` read (Fresh)
@@ -1696,22 +1744,23 @@ public static class LiascapePlayerMedia
         return new Lvl(level, ScreenRules.ScreenGainDb(LiascapePlayerScreens.ConnectorsOf(target), level, f.Sound, first));
     }
 
-    // a main layer's fit on `connector`: its screen's own, else VideoScale
-    private static string FitOf(string connector, AppSettings s, IReadOnlyList<ScreenSetup> on) =>
-        on.FirstOrDefault(x => x.Connector == connector)?.Fit is { } own ? own : Fit(s);
+    // Every main layer's fit (LiascapePlayerScreens.Fits: All's on a part of one picture, else its screen's, else
+    // VideoScale): one `lay:*` set while they are all the same, else one per connected screen
+    internal static void AssertFits(LiascapePlayerClient client, AppSettings s) => SetFits(client, s, LiascapePlayerScreens.Fits(Fit(s)), null);
 
-    // every main layer's fit: one `lay:*` set while no screen has its own, else one per connected screen
-    internal static void AssertFits(LiascapePlayerClient client, AppSettings s)
+    // `only`: the outputs that need one (null = every)
+    private static void SetFits(LiascapePlayerClient client, AppSettings s, Dictionary<string, string?> fits, IReadOnlyCollection<string>? only)
     {
-        var connected = LiascapePlayerScreens.Connected;
-        var on = connected.Count == 0 ? [] : ConnectedScreens(ScreensService.Load(), connected);
-        if (on.All(x => x.Fit == null))
+        if (fits.Values.Distinct().Count() <= 1)
         {
-            client.TryCall("set", new Dictionary<string, object?> { ["path"] = "lay:*:main.fit", ["value"] = Fit(s) }, LiascapePlayerClient.QuickMs);
+            // null: every one waits for a switch that changes its part
+            if ((fits.Count == 0 ? Fit(s) : fits.Values.First()) is { } all)
+                client.TryCall("set", new Dictionary<string, object?> { ["path"] = "lay:*:main.fit", ["value"] = all }, LiascapePlayerClient.QuickMs);
             return;
         }
-        foreach (var x in on)
-            client.TryCall("set", new Dictionary<string, object?> { ["path"] = $"lay:{x.Connector}:main.fit", ["value"] = FitOf(x.Connector, s, on) }, LiascapePlayerClient.QuickMs);
+        foreach (var x in (only ?? fits.Keys).Select(c => (Key: c, Fit: fits.TryGetValue(c, out var own) ? own : Fit(s))))
+            if (x.Fit is { } fit)
+                client.TryCall("set", new Dictionary<string, object?> { ["path"] = $"lay:{x.Key}:main.fit", ["value"] = fit }, LiascapePlayerClient.QuickMs);
     }
 
     private static readonly IReadOnlySet<string> ScreenLevelProps = new HashSet<string> { "gain.user", "speed", "fps_cap", "gain.screen" };
@@ -1889,16 +1938,12 @@ public static class LiascapePlayerMedia
                     }
                 }
             }
-            // each main layer's fit: its screen's own, else VideoScale (one `lay:*` set while every layer takes the global)
+            // each main layer's fit (AssertFits)
             if (r.Fresh && (r.Props == null || r.Props.Contains("fit")))
             {
-                var fitOn = connected.Count == 0 ? [] : ConnectedScreens(sf ?? ScreensService.Load(), connected);
-                var wrong = live.LayerFit.Where(kv => kv.Value != FitOf(kv.Key, S(), fitOn)).ToList();
-                if (wrong.Count > 0 && fitOn.All(x => x.Fit == null))
-                    client.TryCall("set", new Dictionary<string, object?> { ["path"] = "lay:*:main.fit", ["value"] = Fit(S()) }, LiascapePlayerClient.QuickMs);
-                else
-                    foreach (var (c, _) in wrong)
-                        client.TryCall("set", new Dictionary<string, object?> { ["path"] = $"lay:{c}:main.fit", ["value"] = FitOf(c, S(), fitOn) }, LiascapePlayerClient.QuickMs);
+                var fits = LiascapePlayerScreens.Fits(Fit(S()));
+                var wrong = live.LayerFit.Where(kv => (fits.TryGetValue(kv.Key, out var want) ? want : Fit(S())) is { } fit && fit != kv.Value).Select(kv => kv.Key).ToList();
+                if (wrong.Count > 0) SetFits(client, S(), fits, wrong);
             }
             if (!stale) return covered;
             InvalidateSources(); // a source went (a switch meanwhile): new ones may have come — once more, re-read

@@ -411,11 +411,14 @@ export interface ScreenView {
   speed?: number | null;
   allowScenes?: boolean;
   playing?: string | null;
+  part?: number[] | null;
 }
 export interface ScreensFile {
   screens?: ScreenSetup[];
   keybinds?: string;
   sound?: string;
+  span?: boolean;
+  spanFit?: string | null;
   picked?: string;
   nextId?: number;
 }
@@ -427,6 +430,8 @@ export interface ScreensView {
   allPlaying?: string | null;
   scenesBlockedOnAll?: string | null;
   knowsFocus?: boolean;
+  span?: boolean;
+  spanFit?: string | null;
 }
 export interface ServerHostActionReq {
   name?: string;

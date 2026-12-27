@@ -229,7 +229,13 @@ sealed class Program
     // liascape-player wallpaper). Bounded and a no-op when nothing was queued.
     internal static void DrainLiascapePlayerBeforeExit()
     {
-        try { Liascape.Player.LiascapePlayerMedia.Drain().Wait(3000); } catch { }
+        try
+        {
+            Liascape.Player.LiascapePlayerMedia.Drain().Wait(3000);
+            Liascape.Player.LiascapePlayerMedia.WaitLayout(3000);
+            Liascape.Player.LiascapePlayerMedia.Drain().Wait(3000);
+        }
+        catch { }
     }
 
     // Runs WE auto-import + playlist auto-add on `restore` and `serve` startup, so the library

@@ -76,6 +76,14 @@
 //   screens:map:keys       the arrow keys walk the focused tile round the other, always touching it
 //   screens:map:scaled     a screen at scale 1.5 is drawn as large as it is on the desktop, beside an unscaled one and one turned
 //                          upright, each flush against the next; the carousel's All too. screens-map-scaled.png
+//   screens:span:shown     All's settings offer "Show as one picture across the screens", off, its fit resting until it is on; one
+//                          screen's settings and a lone screen's don't
+//   screens:span:draws     ticked: each output draws its part of the picture that was whole on both, the same source playing on;
+//                          the arrow keys take a screen to the other side: the parts swap; Stretch and closing at once: saved
+//   screens:span:leaves    a screen given its own wallpaper: both whole; its Fit rests while it shows a part, saying why, and wakes;
+//                          Follow All: the parts again; unticked: both whole
+//   screens:span:look      ticked and unticked, the tiles' pictures cross-fade to their parts and back, motion on and off; the parts
+//                          make one picture on the map and the carousel. screens-span-*.png
 //   screens:car:look       a step slides the old face out and the new one in the step's way, both cross-fading, for next and
 //                          previous; motion off they only fade; no-glow: no glow on the selected dot; bg-live: the name shadowed;
 //                          the step moves nothing else in the bar. screens-car-*.png (the bar, mid-slide and after)
@@ -746,6 +754,7 @@ app.whenReady().then(async () => {
     const two = async (own = false) => {
       for (const s of (await screens()).screens) await http("POST", `/screens/${s.id}`, { name: s.connector, use: true, follow: true, fit: null, allowScenes: true, x: 0, y: 0 });
       await http("POST", "/screens/all", { keybinds: "all", sound: "all" });
+      await http("POST", "/screens/all", { span: false, spanFit: null });
       const s1 = await idOf("VIRTUAL-1"), s2 = await idOf("VIRTUAL-2");
       // side by side, over any screen an earlier cell added and unplugged: beside them it would shrink the arrangement
       await http("POST", `/screens/${s2}`, { x: 640, y: 0 });
@@ -1191,6 +1200,115 @@ app.whenReady().then(async () => {
         const b = await js(`const p = document.querySelector(${J(POP)}).getBoundingClientRect(), s = document.querySelector(".screen-pop-scroll"); return { in: p.left >= 0 && p.right <= innerWidth && p.bottom <= innerHeight, scrolls: s.scrollHeight > s.clientHeight }`);
         if (!b.in || !b.scrolls) v.push(`800 × 420: ${J(b)} (want it inside, scrolling)`);
       } finally { win.setContentSize(1400, 900); await http("POST", "/settings", { liveWallpaperBehindAllTabs: false }); await two(); }
+      return v;
+    });
+
+    // ---- one picture across the screens (ScreenSpan.cs): what each output draws ----
+    const { nativeImage } = require("electron");
+    let shots = 0;
+    // an output's own picture: [r, g, b] at a pixel
+    const drawn = async (name) => { const f = path.join(OUT, `span-${process.pid}-${++shots}.png`); await ctl.call("capture", { target: `out:${name}`, path: f });
+      const img = nativeImage.createFromPath(f), { width: w } = img.getSize(), b = img.toBitmap(); fs.unlinkSync(f);
+      return (x, y) => { const i = (Math.round(y) * w + Math.round(x)) * 4; return [b[i + 2], b[i + 1], b[i]]; }; };
+    const like = (a, b) => a.every((n, i) => Math.abs(n - b[i]) <= 24);
+    // k2 (SMPTE bars, seven of them upright) whole on VIRTUAL-1 first: the picture itself, by its own width and height
+    const barsOn = async () => { await http("POST", "/apply", { path: pathOf("k2") });
+      if (!(await waitFor(async () => { const s = await shown(); return !s.switching && OUTPUTS.every(([n]) => base(s[n].path) === base(pathOf("k2"))); }, 9000, 100))) throw new Error(`k2 never came on both: ${J(await shown())}`);
+      const at = await drawn("VIRTUAL-1"), pic = (u, w) => at(u * 640, w * 360);
+      if (new Set([1, 3, 5, 7, 9, 11, 13].map((k) => pic(k / 14, .3).join())).size !== 7) throw new Error("the picture's seven bars aren't seven colours — proved nothing");
+      return pic; };
+    const ONE = [0, 0, 1, 1]; // the part [x, y, w, h] of the canvas it is, in 0–1
+    // what differs between what VIRTUAL-1 / -2 draw and their parts of the picture filling a canvas `cw` × `ch`, at each bar's middle
+    const wrong = async (pic, parts, cw, ch) => { const v = []; for (const [i, [name, w, h]] of OUTPUTS.entries()) { const at = await drawn(name), [px, py, pw, ph] = parts[i];
+      const [aw, ah] = parts[i] === ONE ? [w, h] : [cw, ch], k = Math.max(aw / 16, ah / 9), sw = aw / (16 * k), sh = ah / (9 * k); // the cropped share seen
+      let n = 0; for (let b = 0; b < 7; b++) { const u = (b + .5) / 7, x = ((u - (1 - sw) / 2) / sw - px) / pw; if (x < .03 || x > .97) continue; n++;
+        const y = .3, wy = (1 - sh) / 2 + sh * (py + ph * y); if (wy > .62) throw new Error("below the bars");
+        if (!like(at(x * w, y * h), pic(u, .3))) v.push(`${name} at ${x.toFixed(2)}: ${at(x * w, y * h)} (want bar ${b + 1}, ${pic(u, .3)})`); }
+      if (!n) throw new Error(`${name}: none of the bars is in its part — proved nothing`); } return v; };
+    const draws = (pic, parts, cw = 1, ch = 1) => waitFor(async () => !(await wrong(pic, parts, cw, ch)).length, 4000, 150);
+    const LEFT = [0, 0, 2 / 3, 1], RIGHT = [2 / 3, 0, 1 / 3, .5]; // 640×360 and 320×180 beside it, their tops in line
+    const ticked = (on) => js(`const i = ${ROW("span")}?.querySelector("input"); if (!i) return "no such row"; if (i.checked !== ${on}) i.click(); return i.checked`);
+
+    await cell("screens:span:shown", async () => {
+      const v = []; const { s1 } = await two();
+      await openPop("all");
+      const has = await rowsOf(), on = await rowIs("span"), fit = await rowIs("spanFit");
+      if (!has.includes("span") || on.value !== false || on.off) v.push(`All's settings: ${J(has)}, the switch ${J(on)} (want it, off)`);
+      else if (!fit?.off || !fit.why) v.push(`its fit while it is off: ${J(fit)} (want it resting, with why)`);
+      await closePop(); await openPop(s1);
+      if ((await rowsOf()).some((r) => r.startsWith("span"))) v.push("one screen's settings have it too");
+      await closePop();
+      try { await unplug("VIRTUAL-2"); await waitFor(async () => (await car())?.n === 1, 4000); await clickAt(`document.querySelector(".screen-car-chip")`); await sleep(400);
+        if (!(await popAt()) || (await rowsOf()).some((r) => r.startsWith("span"))) v.push(`a lone screen's settings: ${J(await popAt())} ${J(await rowsOf())}`); await closePop();
+      } finally { await plug("VIRTUAL-2"); await waitFor(async () => (await car())?.n === 3, 5000); }
+      return v;
+    });
+
+    await cell("screens:span:draws", async () => {
+      const v = []; const { s2 } = await two();
+      try {
+        const pic = await barsOn(), src = (await shown())["VIRTUAL-1"].src;
+        if ((await wrong(pic, [ONE, ONE])).length) throw new Error("both outputs didn't show the whole picture first");
+        await openPop("all"); const t = await ticked(true); if (t !== true) return [`the switch: ${t}`];
+        if (!(await draws(pic, [LEFT, RIGHT], 960, 360))) v.push(`on: ${J(await wrong(pic, [LEFT, RIGHT], 960, 360))}`);
+        const s = await shown(); if (s["VIRTUAL-1"].src !== src || s["VIRTUAL-2"].src !== src) v.push(`not the source that played: ${J(s)} (was ${src})`);
+        await js(`document.querySelector('[data-map-tile="${s2}"]').focus(); return true`);
+        for (let i = 0; i < 12 && (await setup(s2)).x >= 0; i++) { await key("Left"); await sleep(450); }
+        const y = (await setup(s2)).y / 360, over = [[1 / 3, 0, 2 / 3, 1], [0, y, 1 / 3, .5]];
+        if ((await setup(s2)).x !== -320) v.push(`the arrow keys left it at ${J((await setup(s2)).x)}`);
+        else if (!(await draws(pic, over, 960, 360))) v.push(`on the other side: ${J(await wrong(pic, over, 960, 360))}`);
+        await clickAt(`[...${ROW("spanFit")}.querySelectorAll("[role=radio]")].find((b) => b.textContent === "Stretch")`); await closePop();
+        const kept = await waitFor(async () => { const x = await screens(); return x.span && x.spanFit === "stretch" ? x : null; }, 2000);
+        if (!kept) v.push(`closed right after Stretch: ${J(((x) => [x.span, x.spanFit])(await screens()))}`);
+        if (!(await waitFor(async () => (await ctl.call("get", { path: "lay:VIRTUAL-2:main.fit" })).value === "stretch", 3000))) v.push("Stretch never reached the player");
+        await openPop(s2); const own = await js(`return ${ROW("fit")}?.querySelector('[role=radio][aria-checked="true"]')?.textContent ?? null`); if (own !== "Stretch") v.push(`its own resting Fit row names ${J(own)} (want Stretch)`);
+      } finally { await closePop(); await two(); }
+      return v;
+    });
+
+    await cell("screens:span:leaves", async () => {
+      const v = []; const { s2 } = await two();
+      try {
+        const pic = await barsOn(); await openPop("all"); const t = await ticked(true); await closePop(); if (t !== true) return [`the switch: ${t}`];
+        if (!(await draws(pic, [LEFT, RIGHT], 960, 360))) v.push(`on: ${J(await wrong(pic, [LEFT, RIGHT], 960, 360))}`);
+        await openPop(s2); const f = await rowIs("fit"); if (!f.off || !/part of one picture/.test(f.why)) v.push(`its Fit while it shows a part: ${J(f)}`);
+        await closePop(); await clickAt(cardSel("k1"));
+        if (!(await waitFor(async () => base((await shown())["VIRTUAL-2"].path) === base(pathOf("k1")) && (await wrong(pic, [ONE, ONE])).every((x) => x.startsWith("VIRTUAL-2")), 8000, 200))) v.push(`VIRTUAL-2 given k1: ${J(await wrong(pic, [ONE, ONE]))} (want VIRTUAL-1 whole)`);
+        if ((await setup(s2)).part) v.push(`VIRTUAL-2 on its own still has a part: ${J((await setup(s2)).part)}`);
+        await openPop(s2); if ((await rowIs("fit")).off) v.push("its Fit rests though the screen has its own"); await closePop();
+        await openPop("all"); await clickAt(`document.querySelector('${POP} [data-follower="${s2}"] .screen-pop-act')`);
+        if (!(await draws(pic, [LEFT, RIGHT], 960, 360))) v.push(`Follow All: ${J(await wrong(pic, [LEFT, RIGHT], 960, 360))}`);
+        await ticked(false);
+        if (!(await draws(pic, [ONE, ONE]))) v.push(`off: ${J(await wrong(pic, [ONE, ONE]))}`);
+      } finally { await closePop(); await two(); }
+      return v;
+    });
+
+    await cell("screens:span:look", async () => {
+      const v = [];
+      try {
+        for (const motion of [true, false]) {
+          const M = motion ? "motion on" : "motion off";
+          await http("POST", "/settings", { morphs: motion, glows: motion, liveWallpaperBehindAllTabs: !motion });
+          const { s1, s2 } = await two(); await barsOn(); await openPop("all"); await sleep(500);
+          for (const on of [true, false]) {
+            // per frame: the opacity of the newest picture on the map's tiles
+            const run = js(`const out = [], t0 = performance.now(), i = ${ROW("span")}?.querySelector("input"); if (!i) return null; i.click();
+              await new Promise((res) => { const f = () => { out.push([...document.querySelectorAll("[data-map-tile] .screen-pic.new")].map((e) => +(+getComputedStyle(e).opacity).toFixed(3)));
+                if (performance.now() - t0 < 1200) requestAnimationFrame(f); else res(); }; requestAnimationFrame(f); }); return out`);
+            if (on) { await sleep(180); await shot(`span-${motion ? "on" : "off"}-mid`, 760); }
+            const fr = await run; if (!fr) return ["no such row"];
+            if (!fr.some((o) => o.some((x) => x > .03 && x < .97)) || !fr.at(-1).length || fr.at(-1).some((x) => x < .99)) v.push(`${M}, ${on ? "ticked" : "unticked"}: the pictures don't cross-fade and rest: ${J(fr.filter((o, k) => k % 8 === 0).slice(0, 8))}`);
+            // where each tile lays the picture: over the canvas when on, over itself when off
+            const lie = (q) => js(`return Object.fromEntries([...document.querySelectorAll(${J(q)})].map((t) => { const b = t.getBoundingClientRect(), p = t.querySelector(".screen-pic.new")?.getBoundingClientRect(); return [t.dataset.mapTile ?? t.dataset.tile, p ? [(p.left - b.left) / b.width, (p.top - b.top) / b.height, p.width / b.width, p.height / b.height] : null]; }))`);
+            const want = on ? { [s1]: [0, 0, 1.5, 1], [s2]: [-2, 0, 3, 2] } : { [s1]: ONE, [s2]: ONE };
+            for (const [place, q] of [["the map", "[data-map-tile]"], ["the carousel", ".screen-car-face:not(.out) .screen-car-tile"]]) { const got = await lie(q);
+              for (const s of [s1, s2]) if (!got[s] || got[s].some((x, k) => Math.abs(x - want[s][k]) > .06)) v.push(`${M}, ${on ? "ticked" : "unticked"}, ${place}: ${s} lays it ${J(got[s])} (want ${J(want[s])})`); }
+            await shot(`span-${motion ? "on" : "off-bglive"}-${on ? "ticked" : "unticked"}`, 760);
+          }
+          await closePop();
+        }
+      } finally { await http("POST", "/settings", { morphs: true, glows: true, liveWallpaperBehindAllTabs: false }); await closePop(); await two(); }
       return v;
     });
 

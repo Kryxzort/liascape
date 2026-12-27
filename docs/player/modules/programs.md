@@ -99,7 +99,9 @@ first playable item; shuffle: a fresh permutation whose first ≠ the last playe
 `resume` → the key's resume point exactly (order, cursor, history, `position`, play time), with the countdown
 re-timed by `resume::resumed_remaining` to the interval it plays under now (used up → a full interval); a point
 whose items changed re-anchors by the reorder rule; none → as `start`. `resume` of the playlist already playing
-switches nothing (`{corr: null, resumed: true}`) and leaves a pause for the backend to lift.
+switches nothing (`{corr: null, resumed: true}`) and leaves a pause for the backend to lift. Its `spans` and `fit`
+are the layout that first item comes with, as `transition`'s ([transitions.md](transitions.md) § The layout a switch
+brings); nothing switched, nothing is set. The program's own switches bring none: the layout stays.
 
 Resume points live in `<state>/resume.json` (≤ 50 keys, least recently put dropped), put whatever the mode when a
 keyed program is destroyed, stopped, re-keyed (the adapter sets `key` before `items`) and on `quit`. A `set` of `key`

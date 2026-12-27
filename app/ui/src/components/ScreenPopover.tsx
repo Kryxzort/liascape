@@ -19,18 +19,22 @@ import { SwapText } from "./SwapText";
 const OUT_MS = 180;
 const EDGE = 8, W = 384; // off the window's edges; its width (index.css .screen-pop)
 
+// how one picture across the screens can fit them
+const SPAN_FITS = [{ value: "fill", label: "Fill" }, { value: "fit", label: "Fit" }, { value: "stretch", label: "Stretch" }];
+
 // what it was opened for: a screen's id or "all", and whether there were several screens to tell apart then. Kept while it is
 // open, so a screen coming or going swaps no rows under the pointer
 export type PopoverAt = { target: string; several: boolean };
 
 // The settings behind the top bar's screen chip (ScreenCarousel.tsx): one screen's own (its name, playlist, fit, sound, speed,
-// frame rate, scenes, whether it is used), or the rules on All (who follows it, the keybinds, the sound, the arrangement).
-// Every row acts at once through the store's patchScreen, which keeps what is still to be saved with the screen it was made
-// on (store/screenEdits.ts), so closing this, or opening another, loses nothing. A screen following All shares its picture's
-// source, so its volume, speed and frame rate are All's: those rows rest, saying why, until it has its own. With one screen
+// frame rate, scenes, whether it is used), or the rules on All (who follows it, the keybinds, the sound, one picture across
+// the screens, the arrangement). Every row acts at once through the store's patchScreen, which keeps what is still to be
+// saved with the screen it was made on (store/screenEdits.ts), so closing this, or opening another, loses nothing. A screen
+// following All shares its picture's source, so its volume, speed and frame rate are All's: those rows rest, saying why,
+// until it has its own; its fit rests while it shows part of one picture. With one screen
 // there is no All to speak of: those rows and the playlist show only once it has its own, and a connected screen that isn't used
 // can be used again from here. It hangs under the chip, over a clear backdrop whose click closes it, as Escape does (focus back
-// on the chip). Guard: probe-screens screens:pop:*, screens:all:*, screens:map:*
+// on the chip). Guard: probe-screens screens:pop:*, screens:all:*, screens:span:*, screens:map:*
 export function ScreenPopover({ at, chip, onClose }: { at: PopoverAt | null; chip: RefObject<HTMLButtonElement | null>; onClose: () => void }) {
   const motion = useMotion();
   const { value, closing } = useLinger(at, OUT_MS, motion);
@@ -116,6 +120,7 @@ function OneScreen({ s, v, several }: { s: ScreenView; v: ScreensView; several: 
   const volume = useStore((st) => (st.settings?.volume as number) ?? 100), speed = useStore((st) => (st.settings?.speed as number) ?? 1);
   const cap = useStore((st) => (st.settings?.videoFpsCap as number) ?? 0), noAudio = useStore((st) => !!st.settings?.noAudio);
   const scenesOn = useStore((st) => !!st.settings?.allowScenes);
+  const allFit = useStore((st) => (st.settings?.videoScale as string) ?? "fill"); // one picture's, while it has none of its own
   const names = useStore((st) => st.playlistNames);
   // the saved playlist its bar has, known while that bar is the one shown
   const list = useStore((st) => (st.barOf === s.id && st.playlistName && st.playlistNames.includes(st.playlistName) ? st.playlistName : null));
@@ -139,9 +144,9 @@ function OneScreen({ s, v, several }: { s: ScreenView; v: ScreensView; several: 
             onChange={(to) => { if (to !== FOLLOW) void play(id, to === OWN ? null : to.slice(NAMED.length)); else if (own) patch(id, { follow: true }); }} />
         </PopRow>
       )}
-      <PopRow name="Fit" row="fit">
-        <Segmented<string> label="Fit" value={s.fit ?? "global"} onChange={(f) => patch(id, { fit: f === "global" ? null : f })}
-          options={[{ value: "global", label: "Global" }, { value: "fill", label: "Fill" }, { value: "fit", label: "Fit" }]} />
+      <PopRow name="Fit" row="fit" reason={s.part ? `${s.name} shows part of one picture, so its fit is All's.` : undefined}>
+        <Segmented<string> label="Fit" disabled={!!s.part} value={s.part ? v.spanFit ?? allFit : s.fit ?? "global"} onChange={(f) => patch(id, { fit: f === "global" ? null : f })}
+          options={s.part ? SPAN_FITS : [{ value: "global", label: "Global" }, { value: "fill", label: "Fill" }, { value: "fit", label: "Fit" }]} />
       </PopRow>
       {(several || own) && <>
         <VolumeRow value={own ? s.volume ?? volume : volume} own={own && s.volume != null} reason={reason ?? (noAudio ? "Wallpapers are muted in Settings" : undefined)} off={muted}
@@ -188,6 +193,8 @@ function Follower({ s }: { s: ScreenView }) {
 
 function AllScreens({ v }: { v: ScreensView }) {
   const patch = useStore((st) => st.patchScreen);
+  const fit = useStore((st) => (st.settings?.videoScale as string) ?? "fill");
+  const sharing = usedScreens(v).filter((x) => x.follows).length;
   // every connected screen, and one that left while this is open
   const [seen, setSeen] = useState<string[]>([]);
   // offered where the compositor says which screen has the focus (Hyprland, Sway); chosen before, it stays while this is open
@@ -206,6 +213,12 @@ function AllScreens({ v }: { v: ScreensView }) {
       <PopRow name="Sound from" row="sound" wide hint="once screens show different wallpapers">
         <Segmented<string> fill label="Sound from" value={v.sound} onChange={(k) => patch("all", { sound: k })}
           options={[{ value: "first", label: "First screen" }, { value: "all", label: "All screens" }]} />
+      </PopRow>
+      <PopRow name="Show as one picture across the screens" row="span" toggle hint={<SwapText value={sharing > 1 ? "each shows its part, arranged as below" : "once two screens follow All"} />}>
+        <input type="checkbox" checked={v.span} onChange={(e) => patch("all", { span: e.target.checked })} />
+      </PopRow>
+      <PopRow name="Fit" row="spanFit" reason={v.span ? undefined : "Show one picture across the screens to choose its fit"}>
+        <Segmented<string> label="Fit of the one picture" disabled={!v.span} value={v.spanFit ?? fit} onChange={(f) => patch("all", { spanFit: f })} options={SPAN_FITS} />
       </PopRow>
       <PopRow name="Arrange" row="arrange" wide hint="drag a screen to where it stands. Your desktop's own layout stays as it is.">
         <ScreenMap screens={v.screens} />

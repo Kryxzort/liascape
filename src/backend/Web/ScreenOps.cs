@@ -93,6 +93,9 @@ public static class ScreenOps
             // a follower plays All's source: its sound, speed and frame rate can only be All's
             if (s.Follow && (volume.Set || speed.Set || fpsCap.Set || muted != null))
             { refused = $"{s.Name} follows All: its sound, speed and frame rate are All's"; return; }
+            // its part of one picture is fitted with the others'
+            if (fit.Set && connected.TryGetValue(id, out var at) && ScreenSpan.Parts(f, connected).GetValueOrDefault(at) != null)
+            { refused = $"{s.Name} shows part of one picture: its fit is All's"; return; }
             if (name != null) s.Name = name;
             if (fit.Set) s.Fit = fit.V;
             if (fpsCap.Set) s.FpsCap = fpsCap.V;
@@ -116,13 +119,14 @@ public static class ScreenOps
         return null;
     }
 
-    // `POST /screens/all {keybinds?: "all"|"focused"|"picked", sound?: "first"|"all"}`: what the keybinds act on, and which
-    // screens are heard ("First screen": only what the first screen in use shows). → null, or why not (400).
-    // Guard: adapter IT § "screens: per-screen settings live"
+    // `POST /screens/all {keybinds?: "all"|"focused"|"picked", sound?: "first"|"all", span?, spanFit?: "fill"|"fit"|"stretch"|null}`:
+    // what the keybinds act on, which screens are heard ("First screen": only what the first screen in use shows), and
+    // whether All's wallpaper is one picture across the screens following it, and its fit there. → null, or why not (400).
+    // Guards: adapter IT § "screens: per-screen settings live", § "screens: one picture across the screens"
     public static string? PatchAll(JsonElement body)
     {
         if (body.ValueKind != JsonValueKind.Object) return "the body is a JSON object";
-        string? keybinds = null, sound = null;
+        string? keybinds = null, sound = null; bool? span = null; (bool Set, string? V) spanFit = default;
         foreach (var p in body.EnumerateObject())
         {
             var v = p.Value.ValueKind == JsonValueKind.String ? p.Value.GetString() : null;
@@ -130,6 +134,14 @@ public static class ScreenOps
             {
                 case "keybinds": if (v is not ("all" or "focused" or "picked")) return "keybinds is \"all\", \"focused\" or \"picked\""; keybinds = v; break;
                 case "sound": if (v is not ("first" or "all")) return "sound is \"first\" or \"all\""; sound = v; break;
+                case "span":
+                    if (p.Value.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return "span is true or false";
+                    span = p.Value.GetBoolean();
+                    break;
+                case "spanFit":
+                    if (p.Value.ValueKind != JsonValueKind.Null && v is not ("fill" or "fit" or "stretch")) return "spanFit is \"fill\", \"fit\", \"stretch\" or null";
+                    spanFit = (true, v);
+                    break;
                 default: return $"unknown field {p.Name}";
             }
         }
@@ -137,8 +149,12 @@ public static class ScreenOps
         {
             if (keybinds != null) f.Keybinds = keybinds;
             if (sound != null) f.Sound = sound;
+            if (span is bool on) f.Span = on;
+            if (spanFit.Set) f.SpanFit = spanFit.V;
         });
-        if (sound != null) LiascapePlayerMedia.ApplyEffective();
+        // on the player when the reply comes, as a screen's own setup is
+        if (span != null) LiascapePlayerScreens.Sync().Wait(TimeSpan.FromSeconds(3));
+        if (sound != null || spanFit.Set) LiascapePlayerMedia.ApplyEffective();
         LiascapePlayerScreens.Announce();
         return null;
     }
@@ -204,7 +220,7 @@ public static class ScreenOps
     }
 
     // Every screen follows All again (an apply or a play on All): each one's own wallpaper is forgotten and the groups go
-    // back to `all` on the next sync, queued ahead of whatever All plays next.
+    // back to `all` on the next sync, queued ahead of whatever All plays next, which brings the layout.
     public static void RejoinAll()
     {
         var own = new List<string>();
@@ -215,7 +231,7 @@ public static class ScreenOps
         });
         LiascapePlayerMedia.ForgetScreenIntent(null);
         foreach (var id in own) PlayerProgram.For(id).End(); // their rotations end before the groups change
-        if (own.Count > 0) _ = LiascapePlayerScreens.Sync();
+        if (own.Count > 0) _ = LiascapePlayerScreens.Sync(switchFollows: true);
     }
 
     // `/next` `/prev` `/random {screen}`: "all" → All's (a rotation's verb, else the library's next) while a screen follows

@@ -68,7 +68,7 @@ mutant LiascapePlayerClient.cs 'args = new { topics = Topics }' 'args = new { }'
 mutant LiascapePlayerMedia.cs 'st.TryGetProperty("parked", out var pk) && pk.ValueKind == JsonValueKind.String' 'st.TryGetProperty("parked", out var pk) && pk.ValueKind == JsonValueKind.True' "off \`state\`'s reply as boolean"
 mutant LiascapePlayerMedia.cs '"armed" or "switching"' '"armed" or "switchin"' 'compares `phase` with "switchin"'
 mutant LiascapePlayerProgram.cs '("max_ms", (double)spec.MaxMs)' '("max_mss", (double)spec.MaxMs)' 'a program has no property `max_mss`'
-mutant LiascapePlayerMedia.cs '$"lay:{x.Connector}:main.fit"' '$"lay:{x.Connector}:main.fitt"' 'a layer has no property `fitt`'
+mutant LiascapePlayerMedia.cs '$"lay:{x.Key}:main.fit"' '$"lay:{x.Key}:main.fitt"' 'a layer has no property `fitt`'
 
 # a comment naming an unknown verb is not a call
 d=$(mktemp -d "$T/src-XXXXXX") || exit 1

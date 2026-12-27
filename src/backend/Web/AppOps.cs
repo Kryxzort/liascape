@@ -113,7 +113,7 @@ public static class AppOps
                 sc.Session = new LastSession { Paths = paths, Playlist = true };
             });
             LiascapePlayerMedia.ForgetScreenIntent(id);
-            _ = LiascapePlayerScreens.Sync();
+            _ = LiascapePlayerScreens.Sync(switchFollows: true);
         }
         if (PlayerHelper.LoadProgram(paths, s, ps, ps.Order == PlaylistOrder.Shuffle, interval, adv, from: playFrom != null ? "index" : null,
                 index: playFrom ?? 0, key: LiascapePlayerProgram.KeyOf(bar?.Name, id), target: id, beforeLoad: MakeOwn) == null)

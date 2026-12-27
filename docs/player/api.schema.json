@@ -2070,6 +2070,16 @@
     "ProgramPlayArgs": {
       "description": "`program.play`.",
       "properties": {
+        "fit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Fit"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "from": {
           "anyOf": [
             {
@@ -2089,6 +2099,25 @@
           "minimum": 0,
           "type": [
             "integer",
+            "null"
+          ]
+        },
+        "spans": {
+          "additionalProperties": {
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "maxItems": 6,
+            "minItems": 6,
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "description": "The layout its first item comes with, as `transition`'s `spans` and `fit`.",
+          "type": [
+            "object",
             "null"
           ]
         }

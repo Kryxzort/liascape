@@ -101,12 +101,12 @@ for f in $FILES; do
       echo "  $f → nothing in the matrix (--probe probe-screens.js screens:car:, screens:apply:, screens:ring:, screens:pop:)" >&2; runs probe-screens.js 'screens:(car|apply|ring):|screens:pop:(open|single|onlyUnused)' ;;
     # the settings behind the carousel's chip, their rows and the arrangement (npm run lint checks the saves' and the snap's rules)
     app/ui/src/components/ScreenPopover.tsx|app/ui/src/store/screenEdits.ts)
-      echo "  $f → nothing in the matrix (app/ui/lint/screen-edits.mjs; --probe probe-screens.js screens:pop: screens:all:)" >&2; runs probe-screens.js 'screens:pop:|screens:all:' ;;
+      echo "  $f → nothing in the matrix (app/ui/lint/screen-edits.mjs; --probe probe-screens.js screens:pop: screens:all: screens:span:)" >&2; runs probe-screens.js 'screens:(pop|all|span):' ;;
     app/ui/src/components/ScreenMap.tsx|app/ui/src/components/screenSnap.ts)
       echo "  $f → nothing in the matrix (app/ui/lint/screen-snap.mjs; --probe probe-screens.js screens:map:)" >&2; runs probe-screens.js 'screens:map:' ;;
     # what a screen shows, on the carousel's chip and in the arrangement
     app/ui/src/components/ScreenPicture.tsx)
-      echo "  $f → nothing in the matrix (--probe probe-screens.js screens:car:order screens:car:look screens:pop:look)" >&2; runs probe-screens.js 'screens:car:(order|look)|screens:pop:look' ;;
+      echo "  $f → nothing in the matrix (--probe probe-screens.js screens:car:order screens:car:look screens:pop:look screens:span:look)" >&2; runs probe-screens.js 'screens:car:(order|look)|screens:pop:look|screens:span:look' ;;
     # a value with its way back to the global one: the item sidebar's volume and speed, a screen's
     app/ui/src/components/GlobalRow.tsx)
       add "$MODAL" "$f (+ --probe probe-screens.js screens:pop:; probe-sidebar.js look:sideRhythm)"; runs probe-screens.js 'screens:pop:(volume|follower|look)'; runs probe-sidebar.js 'look:sideRhythm' ;;

@@ -71,6 +71,7 @@ public static class ScreensService
         f.Screens.RemoveAll(s => s == null || string.IsNullOrEmpty(s.Id));
         if (f.Keybinds is not ("all" or "focused" or "picked")) f.Keybinds = "all";
         if (f.Sound is not ("first" or "all")) f.Sound = "first";
+        if (f.SpanFit is not (null or "fill" or "fit" or "stretch")) f.SpanFit = null;
         if (string.IsNullOrEmpty(f.Picked) || (f.Picked != "all" && f.Screens.All(s => s.Id != f.Picked))) f.Picked = "all";
         if (f.NextId < 1) f.NextId = 1;
         foreach (var s in f.Screens)

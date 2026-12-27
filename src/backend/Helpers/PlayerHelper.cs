@@ -89,7 +89,7 @@ public static class PlayerHelper
         Task<string?>? switched;
         lock (_lock)
         {
-            _ = LiascapePlayerScreens.Sync();
+            _ = LiascapePlayerScreens.Sync(switchFollows: true);
             PlayerProgram.For(screenId).End(); // a single wallpaper replaces the screen's own rotation
             if (!keepPause) LiascapePlayerMedia.QueueNewSession();
             var settings = SettingsService.Load();

@@ -13,7 +13,7 @@ import type { ScreensView } from "../api/client.ts";
 //   mute, speed and frame rate: they are All's there, and would be refused.
 type ScreenPatch = Partial<{ name: string; use: boolean; follow: true; fit: string | null; fpsCap: number | null; volume: number | null;
   muted: boolean; speed: number | null; allowScenes: boolean; x: number; y: number }>;
-type AllPatch = Partial<Pick<ScreensView, "keybinds" | "sound">>;
+type AllPatch = Partial<Pick<ScreensView, "keybinds" | "sound" | "span" | "spanFit">>;
 type How = "now" | "step" | "drag";
 interface EditsHost {
   save(id: string, patch: ScreenPatch): Promise<unknown>;
