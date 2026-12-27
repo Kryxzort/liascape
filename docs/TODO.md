@@ -553,20 +553,27 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       doesn't count; decide whether "Video memory cap" should cap a scene's shared memory there.
 - [ ] The item sidebar's open still has long main frames: `node scripts/bench-live-ui.mjs sidebar` gave overBudget
       ~100–119 / over2Frames ~9–19 (high) and ~54–72 / ~41–50 (typical), before the cards' hover was held through the glide
-      (`app/ui/src/components/cardHover.ts`: a card gliding under a resting pointer restyled 14–18 elements a frame; not
-      benched yet). A trace of one open + close: `Layerize` ~6 ms on each of ~85 main frames. Not the cause: the panel's
-      top, the kept card's row, the "Loading comments…" spinner. The grid's playing preview `<video>`s hidden: long frames
-      ~28–36 → ~20–23 (re-layerizing with video layers).
-      Next: what asks for a main frame on nearly every refresh (60–90 in one open + close, even with the cards' glide and
-      the panel's animations stubbed out). Reading finds no app `requestAnimationFrame` loop then and no endless CSS
-      animation but on transform / opacity; one suspect, unmeasured: `requestVideoFrameCallback` in
-      `app/ui/src/components/PreviewPlayer.tsx`, which asks for a main frame per video frame while a hovered card hands its
-      clip over to the real file. Measure in the agent window, `bench-live-ui.mjs sidebar`'s trace with the categories
-      `blink.animations` and `disabled-by-default-devtools.timeline.invalidationTracking` added: for each
-      `BeginMainThreadFrame` between the right-click and the close's end, what came since the one before
-      (`RequestMainThreadFrame` and its stack, `FireAnimationFrame`, `ScheduleStyleRecalculation`, an `Animation` event
-      whose `compositeFailed` isn't 0 and its target); then the same count with
-      `HTMLVideoElement.prototype.requestVideoFrameCallback = undefined` set before the open.
+      (`app/ui/src/components/cardHover.ts`; not benched since). A trace of three opens + closes in the agent window (built
+      UI, 144 Hz) has 84 / 81 / 79 main frames per open and 26 / 42 / 21 per close, `Layerize` 80–110 ms per open. Most
+      (68 / 68 / 54 per open) are asked for while the frame before them paints, as an animation the compositor can't run does.
+      Those that ran:
+      - The creator row leaving mid-cascade: 66 / 55 / 48 of an open's frames, on ~70 % of the refreshes from there to the
+        cascade's end. `/workshop/creator` failed (502, as signed out or offline), so `CreatorRow`
+        (`app/ui/src/components/WorkshopSocial.tsx`) renders nothing ~400–560 ms in, and the removed row's cascade
+        (`app/ui/src/components/sideMotion.ts`) and glide (`app/ui/src/components/flipGlide.ts`) run on without a box. A row
+        whose lookup succeeds stays, so there these frames shouldn't come: not measured.
+      - The clicked card's `box-shadow` transition as `.card.focused` comes and goes (`app/ui/src/index.css`): 10–20 frames per
+        open, 9–13 per close.
+      The frames before the row leaves (13 / 25 / 18) hold about half of the open's tasks longer than a refresh, so fewer
+      frames alone won't end the long ones.
+      Not the cause: `requestVideoFrameCallback` in `app/ui/src/components/PreviewPlayer.tsx` (91 / 76 / 56 frames per open
+      without it), the panel's top, the kept card's row, the "Loading comments…" spinner. The grid's playing preview
+      `<video>`s hidden: 122–132 main frames per open and as many long tasks, `Layerize` 66–73 ms.
+      Next: (1) cancel the script animations of a block that leaves the sidebar's body while they run. Check: a probe-sidebar
+      cell whose `/workshop/creator` answers 502 mid-cascade fails while any animation the open started still runs on an
+      element out of the document. (2) Fade the focused card's glow on opacity, as the hover's `.card-glow` does. Check: no
+      `box-shadow` transition runs on a card across an open + close. (3) Trace again with `/workshop/creator` answered, for
+      what a signed-in user's open still costs, then the bench before and after on both profiles.
 - [ ] "Pause behind windows" has only the pause action; Wallpaper Engine's "Mute" and "Stop" variants aren't built.
 - [ ] The command queue's stall breaker tripped 6× in ~25 min of `src/player/tests/onmachine/speedstorm.py` while every
       verb answered in < 3 ms; not reproduced in a 25 min re-run. The next trip: read its `no reply to … (waited …; gen2
