@@ -62,7 +62,8 @@
 //                    plays its preview within a few seconds (logged: how long)
 //   text:opCount     the slot's "n / total" eases between the backend's steps (components/EaseNumber.tsx roll={false}): a jump
 //                    of eight counts through the numbers between, steps of one several a second never roll or fade, never
-//                    past either end (motion on: the number trails the line's own count); motion off it is the line's count in every
+//                    past either end (motion on: the number trails the line's own count), a long count, up, down and turned to another end
+//                    half way, stays at its end once it shows it; motion off it is the line's count in every
 //                    frame; motion turned off with a count under way: it stands at its end at once; picture libops-text-opcount.png
 // Pictures (looked at, not only counted): libops-appear.png, libops-steady.png, libops-noglow-bglive.png, libops-nomotion.png,
 // libops-browse-mid.png, libops-status-*.png, libops-combined*.png, libops-previews.png, libops-single.png in $LIASCAPE_OUT. Exit 1 on any FAIL.
@@ -595,9 +596,36 @@ app.whenReady().then(async () => {
           else if (!motion && late.length) v.push(`motion off: the number trailed the line's count in ${late.length} frames (${J(late[0].slice(0, 2))}), want each step at once`);
           v.push(...MO.judgeEase(`motion ${m}: 9 → 12 a step every 90 ms`, fr2, 9, 12, { motion: false, num: done }).filter((x) => !/with motion off/.test(x)));
           if (!fr2.some((x) => x[1] != null && done(x[1]).trim() === "12")) v.push(`motion ${m}: the steps never reached 12`);
+          const far = (n) => dbg(`ops(${J([{ id: "clips", phase: "low", done: n, total: 1000 }])})`);
+          // a long count (the spring's swing back under its end is under 1 % of it) never leaves its end again
+          if (motion) {
+            for (const [what, start, end, turn] of [["1 → 900", 1, 900], ["900 → 1", 900, 1], ["1 → 900, turned to 300 on its way", 1, 900, 300]]) {
+              const last = turn ?? end;
+              // a busy machine can draw too few frames of a count, or finish it before the turn is asked: tried again
+              for (let i = 1; ; i++) {
+                await far(start); await sleep(900);
+                const at = beside(1100);
+                await sleep(100); await far(end);
+                // the turn is asked in the page, on the first frame that shows the count past it, with the number shown then
+                const shown = turn == null ? null : await js(`return new Promise((res) => { const t0 = performance.now(); const f = () => {
+                  const n = parseInt(document.querySelector(${J(N)})?.textContent ?? "", 10);
+                  if (n > ${turn} || performance.now() - t0 > 700) { window.liascapeDbg.ops(${J([{ id: "clips", phase: "low", done: turn, total: 1000 }])}); res(n); }
+                  else requestAnimationFrame(f); }; f(); })`);
+                // from the frame the last end was asked for: a count turned round may pass that number on its way out
+                const fr = await at, seen = fr.slice(fr.findIndex((x) => x[1] === last)).map((x) => x[0]), k = seen.indexOf(last);
+                const run = seen.filter((n, j) => n !== seen[j - 1]);
+                console.log(`        ${what}: ${run.join(" > ")}${turn == null ? "" : ` (${shown} shown when ${turn} was asked)`}`);
+                const why = turn != null && !(shown > turn && shown < end) ? `${shown} shown when ${turn} was asked, not a count under way`
+                  : run.length < 4 || k < 0 ? `${run.join(" > ")}, never a count to ${last}` : null;
+                if (why && i < 5) continue;
+                if (why) v.push(`${what}: ${why}, ${i} times — proved nothing`);
+                else if (seen.slice(k).some((n) => n !== last)) v.push(`${what}: reached ${last}, then read ${J([...new Set(seen.slice(k))])}`);
+                break;
+              }
+            }
+          }
           // motion turned off with a count under way, its end unchanged (the OS's switch: it reaches the page within a frame)
           // a long count, so any frame of it tells a stop from the count's own finish; tried again when the switch came too late
-          const far = (n) => dbg(`ops(${J([{ id: "clips", phase: "low", done: n, total: 1000 }])})`);
           for (let i = 0, hit = false; motion && !hit; i++) {
             if (i === 5) { v.push("motion turned off mid-count: never caught a count under way — proved nothing"); break; }
             await far(1); await sleep(900);

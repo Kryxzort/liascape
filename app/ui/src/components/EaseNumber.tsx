@@ -5,8 +5,9 @@ import { SwapText } from "./SwapText";
 
 // COOL: a count that changes in place without popping (design.md § Motion: numbers ease). A change of a few steps is the
 // number rolling: the old one leaves and the new rises in (SwapText); a bigger jump counts through the numbers between on
-// the soft spring's curve (held at the target, never past it: a count that overshoots reads wrong), the digits written
-// into the one text node a frame, never through React. Motion off: SwapText's cross-fade, a jump simply shows its end.
+// the soft spring's curve and is done the first time it reaches its end (the spring's swing past it and back under it reads
+// as a wrong number), the digits written into the one text node a frame, never through React. Motion off: SwapText's
+// cross-fade, a jump simply shows its end.
 // Never for a number the user drags or types: that one follows their hand (a plain number). `format` writes a count in
 // words ("1,204"). `roll={false}`: a number that steps many times a second (a progress, a running count) never rolls: every
 // change counts on from what shows towards the latest value (a step of one flips over at the curve's middle, a run of ticks
@@ -48,11 +49,11 @@ export function EaseNumber({ value, format = String, className, roll = true }: {
     else write(from); // React drew the new end: what shows until the first frame is still where the count is
     const { ease, ms } = softSpring(), t0 = performance.now();
     const step = (now: number) => {
-      const k = Math.min(1, (now - t0) / ms);
-      cur.current = from + (value - from) * Math.min(1, ease(k));
+      const k = (now - t0) / ms, e = k < 1 ? ease(k) : 1;
+      cur.current = e < 1 ? from + (value - from) * e : value;
       write(cur.current);
-      if (k < 1) raf.current = requestAnimationFrame(step);
-      else { cur.current = value; if (roll) setCounting(null); }
+      if (e < 1) raf.current = requestAnimationFrame(step);
+      else if (roll) setCounting(null);
     };
     raf.current = requestAnimationFrame(step);
   }, [value, motion]); // eslint-disable-line react-hooks/exhaustive-deps
