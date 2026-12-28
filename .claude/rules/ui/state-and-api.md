@@ -51,6 +51,10 @@ and § Settings & state.
   line, which cuts a long sentence off and drops it after 5 s, says only what was done. Guard: probe-hidden `undo:cards`,
   `undo:readFails`, `undo:fails`, `undo:taken`, `unsub:failed`, `unsub:readFails`.
 - ONE `resync()` (`readBackend`) reads everything the store mirrors, at start (retried while the backend is down) and on every WS reopen. Apply each piece only when ITS read succeeded — never `[]` for a failed read — and keep a local edit whose debounced save is pending (`settingsSavePending`; the bar: `app/ui/src/store/playlistBar.ts`). Guards: matrix `restart:backend`, `restart:midLibrary`, `restart:initDown`.
+- A message on the Library's line lasts 5 s; one said with no time limit (`setStatus(words, false)`) stays until the code
+  that said it ends it: opening the Library or emptying the selection ends only the selection's own words. What to click in
+  Steam goes through `setTodoStatus` and ends with the Steam to-do. Guard: probe-libops `bar:status:kept`, probe-select
+  `lib:selWords`, probe-steam `steam:todoWords`, `side:unsub:copying`.
 - The UI never guesses which item plays: the mark comes from `wallpaper-changed` (and `/current` for a Play that switches nothing; drop it if an event landed meanwhile). Guard: matrix `playlistMark:shufflePlay`.
 - Play / play-from go through the store's `startPlay`: `playStarting` shows on the bar's Play before the request is sent and ends on the next `wallpaper-changed` of the screen it was pressed for, a refusal in the reply, or a resync. Guards: probe-plbar `bar:playPress`, `bar:playResume`.
 - Ask `/current` only through `askCurrent()`: an answer applies while it is the newest asked and no `wallpaper-changed` landed since. The page asks once more when its first socket opens (`rereadPlaying`): the store's first reads race it. Guards: matrix `load:afterApply:*`.

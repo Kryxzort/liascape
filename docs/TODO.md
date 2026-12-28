@@ -371,16 +371,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       a nightly run, keep that run's failing line (which check) and the load beside it, then fix that check; a
       frame-count check (`between(ws, 1)`, the fade-out `ops`) is the first suspect on a loaded machine. (`ws:comment*`
       already size the window to 480 px themselves and pass at 1400x900 and 1920x1080.)
-- [ ] The Library's status line loses words it should keep, read in the code and not yet run: the effect on the
-      selection in `app/ui/src/views/Library.tsx` puts the now-playing line back each time the selection is emptied, even
-      an empty one, and each time the tab is opened. So "Copying <title> into your library…" ("Unsubscribe without
-      deleting" from the Library's own sidebar) goes at once, and a result said on another tab ("Imported: …",
-      "Unhidden: …") is gone when the Library is opened within its 5 s. The effect should put the line back only when
-      the selection's own words are on it.
-      That alone leaves three untimed messages stuck, which only this effect clears today: "<title>: click Subscribe in
-      Steam, then Next" (`store/index.ts`) and "Click Unsubscribe on the page Steam opened, then Next." (`App.tsx`), to end
-      with their Steam to-do (`setSteamTodo`), and "Steam is limiting requests …" (`App.tsx`), to be timed. Guard: a cell
-      each for the kept words, the selection's words going, and the to-do's line ending.
 - [ ] probe-icons `icon:centre:libSide` fails in whole probe runs, on the Library sidebar's "Open in your default app"
       chip at 840×700 at rest, its glyph drawn in the close-up: "a chip shows only when hovered and it isn't its
       ::before" (no chip pixels between its captures with and without the chip) or "no glyph pixels — proved nothing"

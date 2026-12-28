@@ -147,11 +147,11 @@ export default function App() {
     else if (e.type === "steam-login-code") s.onPwCode(e.payload);
     else if (e.type === "steam-login-error") s.onPwError(e.payload.message);
     // the unsubscribes reaching Steam: their count is the library's "unsubscribe" operation (library-ops, the top bar's words
-    // and line); here only the end. What the drain wants the user to know (held, not a flash): what to click in the Steam app
-    // (the fallback order's last step), or that Steam is limiting requests
+    // and line); here only the end. What the drain wants the user to know: what to click in the Steam app (the fallback order's
+    // last step), up while its to-do is (said before this event), or that Steam is limiting requests
     else if (e.type === "unsub-progress") {
       const p = e.payload, error = p.error ? "Couldn't unsubscribe on Steam: " + p.error : null;
-      if (p.finished && p.message) s.setStatus(p.message, false);
+      if (p.finished && p.message) { if (p.openedInSteam) useStore.getState().setTodoStatus(p.message); else s.setStatus(p.message); }
       else if (p.finished && error) s.setStatus(error);
       // and on the items asked for (their Browse card and sidebar). A page opened in Steam is the to-do panel's to explain
       if (p.finished) { useStore.getState().unsubEnded(error ?? (p.openedInSteam ? null : p.message ?? null)); s.bumpWsState(); }

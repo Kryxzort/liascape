@@ -483,7 +483,7 @@ interface State {
   focusLib(path: string | null): void; pickLib(path: string): void; focusBrowse(pageUrl: string | null): void; showBrowseItem(w: Wallpaper): void;
   setPreviewPref(side: "library" | "browse", k: PreviewKind): void;
   // shared
-  applyTheme(name: string): void; setPlaying(p: string | null, screen?: string): void; setStatus(s: string, timed?: boolean, hold?: boolean): void;
+  applyTheme(name: string): void; setPlaying(p: string | null, screen?: string): void; setStatus(s: string, timed?: boolean, hold?: boolean): void; setTodoStatus(s: string): void;
   refreshPlayingStatus(): void;
 }
 
@@ -505,6 +505,7 @@ const linkImports = new Map<string, State["importAt"]>(); // the link imports ru
 const noticeTimers: Partial<Record<NoticeSlot, ReturnType<typeof setTimeout>>> = {};
 let noticeKey = 0;
 let statusHeldUntil = 0;
+let todoWords: string | null = null; // the message setTodoStatus said last
 // a settings edit whose debounced save hasn't fired yet: a resync keeps the local copy (that save is on its way; the playlist
 // bar's edits: store/playlistBar.ts)
 let settingsSavePending = false;
@@ -1678,7 +1679,7 @@ export const useStore = create<State>((set, get) => ({
     try {
       const r = await api.workshopSubscribe(id, title);
       // the page route: the to-do panel has the step; the Library's line says what to click
-      get().setStatus(r.inSteamTodo ? `${title}: click Subscribe in Steam, then Next` : `Subscribed: ${title}`, !r.inSteamTodo);
+      if (r.inSteamTodo) get().setTodoStatus(`${title}: click Subscribe in Steam, then Next`); else get().setStatus(`Subscribed: ${title}`);
       if (r.subscribed) get().setSubProgress(id, null);
     } catch (e) {
       get().setSubProgress(id, null);
@@ -1815,6 +1816,9 @@ export const useStore = create<State>((set, get) => ({
     statusHeldUntil = hold && timed && s ? Date.now() + 5000 : 0;
     if (timed && s) statusTimer = setTimeout(() => { statusHeldUntil = 0; if (get().status === s) set({ status: buildPlayingStatus(get), statusPlaying: true }); }, 5000);
   },
+  // what to click in the Steam app: up as long as the Steam to-do is open (the subscriber below ends it), a message's 5 s
+  // with none
+  setTodoStatus(s) { get().setStatus(s, !get().steamTodo); todoWords = s; },
   tell(text, { error = true, not, hold = error } = {}) {
     get().setStatus(text, true, hold);
     get().notify("screens", text, error ? 8000 : 5000, error, not);
@@ -1829,6 +1833,13 @@ export const useStore = create<State>((set, get) => ({
   // Persistent "now playing" line (no auto-clear) — after a held notice's time is up (its own timer then shows it)
   refreshPlayingStatus() { if (Date.now() < statusHeldUntil) return; clearTimeout(statusTimer); set({ status: buildPlayingStatus(get), statusPlaying: true }); },
 }));
+
+// A step to take in Steam leaves the Library's line with its to-do, however that ended (its event, a resync), unless a newer
+// message replaced it; one said just before its to-do's event arrived is held from then on. Guard: probe-steam steam:todoWords
+useStore.subscribe((s, was) => {
+  if (!s.steamTodo === !was.steamTodo || s.statusPlaying || s.status !== todoWords) return;
+  if (s.steamTodo) clearTimeout(statusTimer); else s.refreshPlayingStatus();
+});
 
 // Preset is offered only while presets can play (presetsOn). When they stop (scene support off) a Preset
 // left ticked or hidden leaves every filter — behind a row that's gone it would keep the Workshop listing nothing (the backend

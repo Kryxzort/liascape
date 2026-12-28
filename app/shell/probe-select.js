@@ -26,6 +26,8 @@
 //   text:selBar       Browse's selection toolbar in place: a third card Ctrl-clicked rolls "2 selected" and "Download 2" to 3
 //                     (components/EaseNumber.tsx; motion off a cross-fade, nothing moves), the words around them stay. Shots select-text-selbar-{on,off}.png
 //   look:shot         1920×1080 screenshots of a box mid-drag: <LIASCAPE_OUT>/select-{lib,br}-middrag.png
+//   lib:selWords      the Library's line counts the selection ("2 selected: 2 videos") until it is emptied or the Library is left;
+//                     Hide's own words, which empty it, stay their 5 s and the count doesn't come back after them
 //   lib:pressHover    a press beside a card dragged onto it hovers no card until it is released, with or without a box
 //   perf:drag         a sweep over ~170 cards: no layout forced from script, the selection set at most once a frame, only the
 //                     cards whose selection flipped re-render (React's commit hook counts components that ran), and the status
@@ -624,6 +626,42 @@ app.whenReady().then(async () => {
         await up(mid(g.cards[2 * g.cols + 3]));
       }
       await resize(1400, 900);
+      return v;
+    });
+    // The selection's words on the Library's line (views/Library.tsx) go with the selection, and only they do: a message said as
+    // the selection empties (Hide, from the sidebar) stays
+    cell("lib:selWords", async () => {
+      const v = [];
+      await LIB.enter(); await reset();
+      const line = () => js(`(() => { const s = document.querySelector(".playlist-bar-head .status"); return s?.getClientRects().length ? s.querySelector(".st-layer:not(.out)")?.textContent ?? null : null; })()`);
+      // the line at rest: the imports' background work done, an earlier cell's message gone
+      for (let idle = 0, t0 = Date.now(); idle < 5 && Date.now() - t0 < 90000; await sleep(200))
+        idle = await js(`!document.querySelector(".libops, .status :is([data-st=op], [data-st=status])")`) ? idle + 1 : 0;
+      const base = await line(), WANT = "2 selected: 2 videos";
+      const pick = async () => { const g = await geo(); for (const i of [1, 2]) await press(await cardAt(g.cards[i].id, g), { ctrl: true }); return line(); };
+      let got = await pick();
+      if (got !== WANT) return [`two cards selected: the line says ${J(got)}, want ${J(WANT)} — proved nothing`];
+      await key("Escape"); await sleep(400);
+      if ((got = await line()) !== base) v.push(`the selection emptied: the line says ${J(got)}, want ${J(base)}`);
+      if ((got = await pick()) !== WANT) v.push(`selected again: ${J(got)}`);
+      await tab("Browse"); await tab("Library");
+      if ((await sel()).length) v.push("the selection outlived a tab switch");
+      if ((got = await line()) !== base) v.push(`the Library left with a selection: back on it the line says ${J(got)}, want ${J(base)}`);
+      // Hide the two from the sidebar: the selection empties, its words don't take Hide's with them
+      if ((got = await pick()) !== WANT) v.push(`selected a third time: ${J(got)}`);
+      const g = await geo(); await press(await cardAt(g.cards[1].id, g), { right: true });
+      const t0 = Date.now();
+      if (!(await js(`(() => { const b = ${SIDE}?.querySelector("[data-side-hide=hide]"); b?.click(); return !!b; })()`))) return [...v, "no Hide in the sidebar — proved nothing"];
+      try {
+        await sleep(1200); // the cards leaving, the sidebar closing, the cross-fade
+        got = await line();
+        if ((await sel()).length) v.push("Hide left the cards selected — proved nothing");
+        if (got !== "Hidden: 2 wallpapers. Undo brings them back.") v.push(`after Hide the line says ${J(got)}`);
+        await sleep(Math.max(0, 6500 - (Date.now() - t0)));
+        const end = await line();
+        if (end !== base) v.push(`after Hide's 5 s the line says ${J(end)}, want ${J(base)}`);
+        console.log(`        base ${J(base)} | after Hide ${J(got)} | then ${J(end)}`);
+      } finally { await post("/library/undo"); await sleep(600); }
       return v;
     });
     // A press beside a card, dragged onto it: the card takes no hover while the button is held (components/cardHover.ts), short of

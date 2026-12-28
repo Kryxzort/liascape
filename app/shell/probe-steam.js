@@ -42,6 +42,11 @@
 //                         button → one POST /steam-todo/<action>; folds to a pill; the last entry: "Done", no Steam-app line, the
 //                         message; gone after `finished`; the "Let the Steam app" note (needs WE, shows you playing). Shot
 //                         steam-todo.png
+//   steam:todoWords       the Library's line saying what to click in Steam ("s2: click Subscribe in Steam, then Next", "Click
+//                         Unsubscribe on …") stays while the to-do does, over a tab switch, and ends with it; a newer message isn't
+//                         ended with it; "Steam is limiting requests …", with no to-do, ends after its 5 s
+//   side:unsub:copying    "Unsubscribe without deleting" in the Library's sidebar: the Library's line says "Copying s1 into your
+//                         library…" until the answer's words replace it
 //   steam:todoMotion:on|off  per frame: a playlist bar appearing → the dock's translateY passes through in-between values; fold /
 //                         unfold → the panel's height too; the chevron is one icon turned 180°; a new current entry → its x off
 //                         its place for ≥ 3 frames. off (Smooth window animations off): nothing moves — the lift, the fold's
@@ -469,6 +474,7 @@ const STUB = `(() => {
     // recorded, answered here, never reaching the stack's backend (its library stays as it is)
     if ((p === "/workshop/unsubscribe-keep" || p === "/workshop/delete-from-source" || p === "/workshop/drain" || p === "/library/trash") && m === "POST") {
       st.calls.push({ p, body: o.body ? JSON.parse(o.body) : null });
+      if (p.endsWith("keep") && window.__keepMs) return new Promise((r) => setTimeout(() => r(res({ inLibrary: true, kept: 1 })), window.__keepMs)); // (side:unsub:copying)
       return res(p.endsWith("keep") ? { inLibrary: true, kept: 1 } : p.endsWith("source") ? { batch: "", unsubscribeInMs: 5000 } : p.endsWith("trash") ? { batch: "" } : null);
     }
     // a scene's sidebar with a full hero row (side:*): the stack's Workshop scenes get a resolution and an age rating
@@ -2583,6 +2589,74 @@ app.whenReady().then(async () => {
       if (tiles.at(-1) !== "Unsubscribe") v.push(`the Delete tile didn't become Unsubscribe: ${J([...new Set(tiles)])}`);
       await sleep(300); await shot("resub-done");
       await resubDone();
+      return v;
+    });
+    const libLine = () => page(`const s = document.querySelector(".playlist-bar-head .status"); return s?.getClientRects().length ? s.querySelector(".st-layer:not(.out)")?.textContent ?? null : null;`);
+    await cell("side:unsub:copying", async () => {
+      const v = [];
+      await setSettings({ autoAddWeWallpapersToLibrary: true, morphs: true, glows: true, liveWallpaperBehindAllTabs: false });
+      await libSub({ "900000001": true });
+      await load(SIGNED_IN);
+      try {
+        if (!(await openLib("s1"))) return ["no sidebar for s1 — proved nothing"];
+        await sleep(600);
+        let b = await unsubBox(); await sleep(250); b = await unsubBox();
+        if (!b) return ["no Unsubscribe tile — proved nothing"];
+        await clickAt(b.x, b.y, "right"); await sleep(400);
+        await js(`window.__keepMs = 2500; true`);
+        const n0 = (await calls()).length, t0 = Date.now();
+        await clickSel("[data-ctx-item=keep]"); await sleep(900);
+        const during = await libLine(), at = Date.now() - t0;
+        if (!(await calls()).slice(n0).some((c) => c.p === "/workshop/unsubscribe-keep") || at > 2300) return [`the copy isn't under way ${at} ms on — proved nothing`];
+        if (during !== "Copying s1 into your library…") v.push(`while it copies the line says ${J(during)}`);
+        await sleep(3200 - (Date.now() - t0));
+        const done = await libLine();
+        if (done !== "Unsubscribing from s1. It stays in your library.") v.push(`once copied the line says ${J(done)}`);
+        console.log(`        copying ${J(during)} | copied ${J(done)}`);
+      } finally { await unsubDone(); }
+      return v;
+    });
+    // The step to take in Steam, on the Library's line, lives as long as the Steam to-do (the store's setTodoStatus)
+    await cell("steam:todoWords", async () => {
+      const v = [];
+      const STEP = { action: "subscribe", index: 1, total: 1, remaining: 1, current: { id: "900000002", title: "s2" }, delivered: false, message: null, busy: false };
+      const says = async (what, want) => { const got = await libLine(); if (got !== want) v.push(`${what}: the line says ${J(got)}, want ${J(want)}`); };
+      await setSettings({ autoAddWeWallpapersToLibrary: true, morphs: true, glows: true, liveWallpaperBehindAllTabs: false });
+      await libSub({ "900000001": true, "900000002": false });
+      await js(`localStorage.setItem("__probe_lib_off", "[]"); true`); // the Workshop still has s2: it can be subscribed to
+      await load(SIGNED_IN);
+      try {
+        await tab("Library");
+        const base = await libLine();
+        if (!(await openLib("s2"))) return ["no sidebar for s2 — proved nothing"];
+        await sleep(600);
+        // the backend says the to-do before it answers the Subscribe (WorkshopDownloader.SubscribeOnlyAsync)
+        const SUB = "s2: click Subscribe in Steam, then Next";
+        await ev("steam-todo", STEP); await clickSel(`${SIDE} [data-side-subscribe]`); await sleep(500);
+        await says("Subscribe through its page", SUB);
+        await tab("Settings"); await tab("Library"); await sleep(300);
+        await says("back on the Library", SUB);
+        await sleep(5200); await says("6 s on, the to-do still open", SUB);
+        await ev("steam-todo", { finished: true }); await sleep(500);
+        await says("the to-do ended", base);
+        // the drain's words
+        const UNSUB = "Click Unsubscribe on the page Steam opened, then Next.";
+        const drained = (openedInSteam, message) => ev("unsub-progress", { done: 0, total: 0, currentId: "", finished: true, openedInSteam, message });
+        await ev("steam-todo", { ...STEP, action: "unsubscribe" }); await drained(1, UNSUB); await sleep(5600);
+        await says("an unsubscribe's page, 5.6 s on", UNSUB);
+        await ev("steam-todo", { finished: true }); await sleep(500);
+        await says("its to-do ended", base);
+        // a newer message stays when the to-do ends
+        await ev("steam-todo", STEP); await drained(1, UNSUB); await sleep(200);
+        await ev("scene-loudness-progress", { finished: true, cancelled: false, done: 2, total: 2 }); await sleep(300);
+        await ev("steam-todo", { finished: true }); await sleep(500);
+        await says("a newer message as the to-do ends", "Estimated the loudness of 2 scenes");
+        await sleep(5000); await says("after its 5 s", base);
+        // no to-do: only told
+        const LIMIT = "Steam is limiting requests from this connection. Liascape tries the rest again with your next unsubscribe.";
+        await drained(0, LIMIT); await sleep(500); await says("Steam's limit", LIMIT);
+        await sleep(5300); await says("Steam's limit, 5.8 s on", base);
+      } finally { await resubDone(); }
       return v;
     });
     await cell("side:resubOff", async () => {

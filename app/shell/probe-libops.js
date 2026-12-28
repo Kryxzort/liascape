@@ -55,6 +55,7 @@
 //                    Settings, on Browse by its card alone. libops-everytab-*.png
 //   notice:undo      an Undo the backend refuses says why under the button on Browse, inside the window, moving nothing
 //   bar:status:room  the playlist bar's other controls and height stay put whatever the Library's line says
+//   bar:status:kept  a result said on Settings is still on the Library's line when that tab is opened within its 5 s, and ends then
 //   libops:backfill  the previews made ahead of their cards (Web/PreviewBackfill.cs): six videos imported at once below the fold
 //                    of a small window with "Not hovered" on the video: the real line shows "Making previews n / total" and
 //                    goes; every card never scrolled into view has its still and its clip; a card scrolled into view mid-run
@@ -1024,6 +1025,27 @@ app.whenReady().then(async () => {
         if (b.over) v.push(`it says ${J(b.text?.slice(0, 40))}: the words run out of the line's room`);
       }
       await dbg(`ops([])`); await dbg(`status("")`);
+      return v;
+    });
+
+    await cell("bar:status:kept — a result said on another tab is still on the Library's line when it is opened within its 5 s, and ends then", async () => {
+      const v = [];
+      await loadLibrary(true);
+      const line = () => js(`const s = document.querySelector(".playlist-bar-head .status"); return s?.getClientRects().length ? s.querySelector(".st-layer:not(.out)")?.textContent ?? null : null`);
+      const before = await line();
+      await js(`[...document.querySelectorAll(".tab")].find((t) => t.textContent.trim() === "Settings").click(); return true`); await sleep(600);
+      if ((await line()) != null) return ["the Library's line shows on Settings — proved nothing"];
+      const t0 = Date.now();
+      if (!(await js(`return window.__say("scene-loudness-progress", { finished: true, cancelled: false, done: 2, total: 2 })`))) return ["no socket took the event — proved nothing"];
+      await js(`[...document.querySelectorAll(".tab")].find((t) => t.textContent.trim() === "Library").click(); return true`);
+      await sleep(900); // past what the page does as it shows, and the cross-fade
+      const opened = await line(), at = Date.now() - t0;
+      if (at > 4500) return [`read ${at} ms after it was said — proved nothing`];
+      if (opened !== "Estimated the loudness of 2 scenes") v.push(`the Library opened: its line says ${J(opened)}, not the result`);
+      await sleep(Math.max(0, 5600 - (Date.now() - t0)));
+      const after = await line();
+      if (after !== before) v.push(`after its 5 s the line says ${J(after)}, want ${J(before)} again`);
+      console.log(`        before ${J(before)} | opened after ${at} ms ${J(opened)} | then ${J(after)}`);
       return v;
     });
 

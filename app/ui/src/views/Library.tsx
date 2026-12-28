@@ -217,18 +217,18 @@ export const Library = memo(function Library({ onShowInBrowse }: { onShowInBrows
   useEffect(() => setPreviewOrder(filtered.map((i) => i.videoPath)), [filtered]);
   useEffect(() => setPreviewSide(libFocus), [libFocus]);
 
-  // selection status — "3 selected: 2 videos, 1 scene", reverts to now-playing on clear.
+  // selection status — "3 selected: 2 videos, 1 scene", reverts to now-playing on clear and on leaving the tab. Only while
+  // those words are still on the line: a message said meanwhile (what emptied the selection, a result on another tab) stays.
+  // Guard: probe-select lib:selWords, probe-libops bar:status:kept, probe-steam side:unsub:copying
   useEffect(() => {
-    if (sel.size) {
-      const selItems = [...sel].map((p) => byPath[p]).filter(Boolean);
-      const scenes = selItems.filter((i) => i.isScene).length, vids = sel.size - scenes;
-      const count = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
-      const detail = scenes === 0 ? count(vids, "video") : vids === 0 ? count(scenes, "scene") : `${count(vids, "video")}, ${count(scenes, "scene")}`;
-      setStatus(`${sel.size} selected: ${detail}`, false);
-    } else {
-      refreshPlayingStatus();
-    }
-    return () => { if (sel.size) refreshPlayingStatus(); }; // clear selection status on unmount/tab switch
+    if (!sel.size) return;
+    const selItems = [...sel].map((p) => byPath[p]).filter(Boolean);
+    const scenes = selItems.filter((i) => i.isScene).length, vids = sel.size - scenes;
+    const count = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
+    const detail = scenes === 0 ? count(vids, "video") : vids === 0 ? count(scenes, "scene") : `${count(vids, "video")}, ${count(scenes, "scene")}`;
+    const words = `${sel.size} selected: ${detail}`;
+    setStatus(words, false);
+    return () => { if (useStore.getState().status === words) refreshPlayingStatus(); };
   }, [sel]); // eslint-disable-line
 
   // the library's removals (components/itemRemoval.ts): the card's button, the Delete key and the sidebar alike
