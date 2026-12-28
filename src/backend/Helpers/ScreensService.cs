@@ -81,6 +81,7 @@ public static class ScreensService
             if (s.Volume is { } v) s.Volume = Math.Clamp(v, 0, 100);
             if (s.Speed is { } sp) s.Speed = double.IsFinite(sp) ? Math.Clamp(sp, 0.1, 4) : null;
             if (s.FpsCap is { } fc) s.FpsCap = Math.Clamp(fc, 0, 480);
+            if (s.SceneFps is { } sf) s.SceneFps = Math.Clamp(sf, 0, 480);
         }
         f.SoundFrom = ScreenRules.SoundOrder(f.SoundFrom, ScreenIdentity.InOrder(f.Screens));
     }

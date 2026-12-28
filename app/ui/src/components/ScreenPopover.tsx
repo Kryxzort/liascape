@@ -32,7 +32,7 @@ export type PopoverAt = { target: string; several: boolean };
 // the screens, the arrangement). Every row acts at once through the store's patchScreen, which keeps what is still to be
 // saved with the screen it was made on (store/screenEdits.ts), so closing this, or opening another, loses nothing. A screen
 // following All shares its picture's source, so its volume, speed and frame rate are All's: those rows rest, saying why,
-// until it has its own; its fit rests while it shows part of one picture. With one screen
+// until it has its own; its fit and scene frame rate rest while it shows part of one picture. With one screen
 // there is no All to speak of: those rows and the playlist show only once it has its own, and a connected screen that isn't used
 // can be used again from here. It hangs under the chip, over a clear backdrop whose click closes it, as Escape does (focus back
 // on the chip). Guard: probe-screens screens:pop:*, screens:all:*, screens:span:*, screens:map:*
@@ -120,6 +120,7 @@ function OneScreen({ s, v, several }: { s: ScreenView; v: ScreensView; several: 
   const patch = useStore((st) => st.patchScreen), play = useStore((st) => st.playOnScreen);
   const volume = useStore((st) => (st.settings?.volume as number) ?? 100), speed = useStore((st) => (st.settings?.speed as number) ?? 1);
   const cap = useStore((st) => (st.settings?.videoFpsCap as number) ?? 0), noAudio = useStore((st) => !!st.settings?.noAudio);
+  const sceneFps = useStore((st) => (st.settings?.sceneFps as number) ?? 15);
   const scenesOn = useStore((st) => !!st.settings?.allowScenes);
   const allFit = useStore((st) => (st.settings?.videoScale as string) ?? "fill"); // one picture's, while it has none of its own
   const names = useStore((st) => st.playlistNames);
@@ -127,6 +128,8 @@ function OneScreen({ s, v, several }: { s: ScreenView; v: ScreensView; several: 
   const list = useStore((st) => (st.barOf === s.id && st.playlistName && st.playlistNames.includes(st.playlistName) ? st.playlistName : null));
   const own = !s.follows, used = usedScreens(v);
   const reason = own ? undefined : `${s.name} follows All, so its sound, speed and frame rate are All's. Give it its own wallpaper to set them here.`;
+  // the player holds each screen to its own rate, so a follower can have one; the parts of one picture can't differ
+  const rateRests = s.part ? `${s.name} shows part of one picture, so its scene frame rate is All's.` : s.allowScenes ? undefined : `${s.name} plays no scenes`;
   const muted = noAudio || (own && s.muted);
   const id = s.id;
   const heard = s.heard ? undefined : used.find((x) => x.heard);
@@ -161,6 +164,12 @@ function OneScreen({ s, v, several }: { s: ScreenView; v: ScreensView; several: 
             onChange={(n) => patch(id, { fpsCap: n }, "step")} />
         </GlobalRow>
       </>}
+      {scenesOn && (
+        <GlobalRow name="Scene frame rate" row="sceneFps" own={!rateRests && s.sceneFps != null} reason={rateRests} onReset={() => patch(id, { sceneFps: null })}>
+          <NumInput aria-label="Scene frame rate" title={rateRests ? undefined : `0 follows ${s.name}'s refresh rate`} min={0} max={480} disabled={!!rateRests}
+            value={rateRests ? sceneFps : s.sceneFps ?? sceneFps} onChange={(n) => patch(id, { sceneFps: n }, "step")} />
+        </GlobalRow>
+      )}
       <PopRow name="Scenes on this screen" row="scenes" toggle reason={scenesOn ? undefined : "Play scenes is off in Settings"}
         hint={several && <SwapText value={own ? "off, its playlist skips them" : s.allowScenes ? `off, All plays none while ${s.name} follows it` : `All plays no scenes while ${s.name} follows it`} />}>
         <input type="checkbox" checked={s.allowScenes} disabled={!scenesOn} onChange={(e) => patch(id, { allowScenes: e.target.checked })} />

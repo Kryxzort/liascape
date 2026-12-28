@@ -1796,9 +1796,10 @@ export const useStore = create<State>((set, get) => ({
     pickTimer = setTimeout(() => { api.pickScreen(target).catch(() => {}); }, 250);
   },
   patchScreen(id, patch, how) {
-    // a field the closing popover of an unplugged screen, or one just back on All, gives up its focus with: nothing to save there
+    // a field the closing popover of an unplugged screen, or one just back on All or in the one picture, gives up its focus with:
+    // nothing to save there
     const x = get().screens?.screens.find((s) => s.id === id);
-    if (x && ((!x.connected && !("x" in patch)) || (x.follows && ["volume", "muted", "speed", "fpsCap"].some((f) => f in patch)))) return;
+    if (x && ((!x.connected && !("x" in patch)) || (x.follows && ["volume", "muted", "speed", "fpsCap"].some((f) => f in patch)) || (x.part && "sceneFps" in patch))) return;
     if ("follow" in patch) applies++; // newer than an apply still on its way
     edits.edit(id, patch, how);
   },

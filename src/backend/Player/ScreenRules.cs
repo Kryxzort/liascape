@@ -73,6 +73,18 @@ public static class ScreenRules
         return inOrder.FirstOrDefault(s => s.Follow && !s.AllowScenes && used.Contains(s.Id)) is { } b ? $"{b.Name} doesn't allow scenes" : null;
     }
 
+    // "Scene frame rate" of each of the player's `outputs` (`out:<c>.scene_fps`): its screen's own ?? the global. A follower
+    // has its own too: the player holds each output to its rate, so nothing drifts and no source is added. Every part of one
+    // picture takes the global: two halves at different rates would tear. `laid`: the outputs drawing a part now, which hold on
+    // to it until the switch that takes them out of the picture starts. Guard: player-selftest ScreenSceneFpsAssertions
+    public static Dictionary<string, int> SceneFps(ScreensFile f, IEnumerable<string> outputs, IReadOnlyDictionary<string, string> connectorOf,
+        IReadOnlyCollection<string> laid, int global)
+    {
+        var parts = ScreenSpan.Parts(f, connectorOf);
+        return outputs.Distinct().ToDictionary(c => c, c => parts.GetValueOrDefault(c) != null || laid.Contains(c) ? global
+            : f.Screens.FirstOrDefault(s => connectorOf.TryGetValue(s.Id, out var on) && on == c)?.SceneFps ?? global, StringComparer.Ordinal);
+    }
+
     // Why a scene can't play on `target` ("all" or a screen's id), else null.
     public static string? SceneRefusal(string target, bool isScene, ScreensFile f, IReadOnlyCollection<string> connectedIds)
     {

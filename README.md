@@ -46,7 +46,7 @@ Everything's thought of.
 
 Show the same wallpaper on all of them, spread one picture across them, or give each its own wallpaper or playlist.
 Pick a screen at the top of the window, and whatever you click in your library goes there.
-Click its picture to name it, set its volume, speed and fit, keep scenes off it, or drag your screens into the order they stand in.
+Click its picture to name it, set its volume, speed, fit and scene frame rate, keep scenes off it, or drag your screens into the order they stand in.
 A wallpaper can have its own volume, speed and scene options on each screen too: right-click it and pick "Set per screen".
 
 ### Filter through wallpapers

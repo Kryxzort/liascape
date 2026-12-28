@@ -257,17 +257,11 @@ public static class LiascapePlayerMedia
     internal static string OutputName(string n) =>
         new(n.Trim().Select(c => c is '.' or ':' or '*' || char.IsWhiteSpace(c) ? '-' : c).ToArray());
 
-    // "Scene frame rate" (`SceneFps`) on every output, live: a change of the setting, a screen plugged in
-    // (LiascapePlayerScreens.SyncNow). Guard: adapter IT § "screens: per-screen settings live"
-    public static void QueueSceneFpsAll() => QueueSet("scene_fps:all", () => SetSceneFps(C, SettingsService.Load().SceneFps));
+    // The global "Scene frame rate" changed: onto every screen without its own (LiascapePlayerScreens.PutSceneFps; every
+    // screen sync does it too: a screen's own changed, a screen plugged in, a new player)
+    public static void QueueSceneFps() => QueueSet("scene_fps:all", () => LiascapePlayerScreens.SceneFpsNow(C));
 
-    private static void SetSceneFps(LiascapePlayerClient client, double fps)
-    {
-        if (!client.SocketExists) return; // a new player gets it at its first switch
-        client.TryCall("set", new Dictionary<string, object?> { ["path"] = "out:*.scene_fps", ["value"] = fps }, LiascapePlayerClient.QuickMs);
-    }
-
-    private static int _sceneFpsGen = -1;
+    private static int _propsGen = -1;
 
     // A new player's VRAM sample runs off its loop (`health.vram` `ok: null` until it's in): asked again this often, this
     // many times, until it carries the card's total
@@ -286,17 +280,16 @@ public static class LiascapePlayerMedia
         if (PlayerStatus.VramPending(h)) later(() => LearnVramTotal(health, triesLeft - 1, later, settings));
     }
 
-    // the scene frame rate and the player-level GPU / VRAM settings onto this player process (a fresh player starts at its
-    // own defaults)
-    private static void AssertSceneFps(LiascapePlayerClient client, AppSettings s)
+    // the player-level settings (GPU / VRAM, cover, auto-mute) onto this player process (a fresh player starts at its own
+    // defaults); the scene frame rates come with the screen sync that follows
+    private static void AssertPlayerProps(LiascapePlayerClient client, AppSettings s)
     {
         if (PlayerStatus.VramTotalMib == null) // the cap's bound (GpuProps)
             LearnVramTotal(() => client.Health().Health, VramLearnTries, next => _ = Task.Delay(VramLearnEveryMs).ContinueWith(_ => QueueSet("vram-total", next)));
-        SetSceneFps(client, s.SceneFps);
         foreach (var (prop, v) in GpuProps(s)) SetPlayerProp(client, prop, v);
         SetPlayerProp(client, "pause_when_covered", AppSettings.CoverMode(s.PauseWhenCovered));
         if (AudioMonitor.AutoMuteInPlayer) foreach (var (prop, v) in AutoMuteProps(s)) SetPlayerProp(client, prop, v);
-        _sceneFpsGen = client.Generation;
+        _propsGen = client.Generation;
     }
 
     // ---- scene GPU budget + VRAM ---------------------------------------------------------------------
@@ -305,7 +298,7 @@ public static class LiascapePlayerMedia
     // LimitVramPerScene (else 0 = off), `player.scene_vram_stop_shows` ← SceneVramStopShows,
     // `player.vram_low_mode` ← VramLowMode, `player.scene_spare` ← SceneSpareWorker while AllowScenes (turning scenes
     // off reaps the spare). `/settings` diffs prev → cur (coalescible per prop, `player:<prop>`); a new player process
-    // gets every one (`AssertSceneFps`).
+    // gets every one (`AssertPlayerProps`).
     // The cap never goes above the card's VRAM (`PlayerStatus.VramCapMax`: its total, else 65536 while unknown); the setting
     // keeps a larger saved value.
     public static IReadOnlyList<(string prop, object value)> GpuProps(AppSettings s) => GpuProps(s, PlayerStatus.VramTotalMib);
@@ -336,7 +329,7 @@ public static class LiascapePlayerMedia
         QueuePlayerProp("scene_vram_limit_mib", () => GpuProp(settings(), "scene_vram_limit_mib"));
 
     // Pause when covered: `player.pause_when_covered` ← PauseWhenCovered, live (coalescible per prop); a new
-    // player process gets it from AssertSceneFps (the prop's own default is off).
+    // player process gets it from AssertPlayerProps (the prop's own default is off).
     public static void ApplyCoverSetting(AppSettings prev, AppSettings cur)
     {
         if (AppSettings.CoverMode(prev.PauseWhenCovered) != AppSettings.CoverMode(cur.PauseWhenCovered))
@@ -344,7 +337,7 @@ public static class LiascapePlayerMedia
     }
 
     // The in-player auto-mute (behind AudioMonitor.AutoMuteInPlayer): the AutoMute settings → the player's
-    // five props, live (coalescible per prop); a new player process gets them from AssertSceneFps. The player keeps them in
+    // five props, live (coalescible per prop); a new player process gets them from AssertPlayerProps. The player keeps them in
     // its snapshot, so they hold with the app closed and across a crash restart.
     public static IReadOnlyList<(string prop, object value)> AutoMuteProps(AppSettings s) =>
     [
@@ -997,7 +990,7 @@ public static class LiascapePlayerMedia
         if (!client.SocketExists) return;
         Interlocked.Increment(ref _reapplyCount);
         ResolveNow(new Req { Fresh = true });
-        AssertSceneFps(client, SettingsService.Load());
+        AssertPlayerProps(client, SettingsService.Load());
         LiascapePlayerScreens.SyncNow(client);
         var cur = CurrentPath();
         // I3 (final review): pause is NOT re-asserted. Its one authority is the player itself
@@ -1359,7 +1352,7 @@ public static class LiascapePlayerMedia
 
     // Before anything that puts a wallpaper on screen (our switch, a program load — on the queue's worker): a running,
     // current player (an older build is upgraded in place first: A comes back as it was), its events subscribed, the
-    // layer fit and the per-monitor scene fps asserted. null = no player could be started.
+    // layer fit and each screen's scene frame rate asserted. null = no player could be started.
     internal static LiascapePlayerClient? Ready(AppSettings s)
     {
         var client = C;
@@ -1373,7 +1366,7 @@ public static class LiascapePlayerMedia
         // `transition.started` goes by unheard and no page learns what plays. Subscribed already = no wait.
         // Guard: probe-plbar bar:playCold
         client.WaitSubscribed(1000);
-        if (_sceneFpsGen != client.Generation) AssertSceneFps(client, s); // once per player process
+        if (_propsGen != client.Generation) AssertPlayerProps(client, s); // once per player process
         LiascapePlayerScreens.SyncIfNew(client, switchFollows: true); // each output's group and use, before anything targets a group
         // each main layer's fit (its screen's, else VideoScale), so a hotplugged output or a restarted player matches
         AssertFits(client, s);

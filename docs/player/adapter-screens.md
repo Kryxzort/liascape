@@ -48,6 +48,18 @@ isn't sent into the waiting switch (that would load it again): its older parts c
 pass sets the own fit of a screen that stays behind alone, which the switch's `fit` can't name. A command with the app
 closed waits for that pass before it exits (`WaitLayout`). The rotation's own switches change no layout and bring none.
 
+## Scene frame rate
+
+`out:<c>.scene_fps` is the screen's own (`ScreenSetup.SceneFps`, 0 = its refresh rate) or the global `SceneFps`
+(`ScreenRules.SceneFps`); there is no per-wallpaper level. A screen following All has its own too: the player holds each
+output to its rate and ticks the shared scene at the highest of them (`docs/player/modules/scene-source.md` § Rates), so
+nothing drifts and no source is added. Every part of one picture takes the global, since two halves at different rates
+would tear, and an output keeps it until the switch that takes it out of the picture has started.
+
+Every sync sends the rates that differ from the player's `state` (`PutSceneFps`): a change of a screen, a replug, a new
+player's first sync, the reapply. A change of the global alone sends them without the rest of a sync (`QueueSceneFps`). A
+rate the player didn't take is asked for again at the next switch, as a group is.
+
 ## A wallpaper set per screen
 
 A library item's own volume, speed and scene properties are the same on every screen, or set per screen (the sidebar's

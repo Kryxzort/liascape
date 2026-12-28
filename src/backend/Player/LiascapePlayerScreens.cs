@@ -13,7 +13,7 @@ namespace Liascape.Player;
 // screens it draws (ScreenSpan.Parts), null while it shows a whole one. `Heard`: "Sound from" lets it be heard.
 [Liascape.Web.ApiShape] public sealed record ScreenView(string Id, string Name, string Connector, bool Connected, bool Use, bool Follows,
     string Make, string Model, string Serial, int X, int Y, int Width, int Height, int LogicalWidth, int LogicalHeight,
-    string? Fit, int? FpsCap, int? Volume, bool Muted, double? Speed, bool AllowScenes, string? Playing, int[]? Part, bool Heard);
+    string? Fit, int? FpsCap, int? SceneFps, int? Volume, bool Muted, double? Speed, bool AllowScenes, string? Playing, int[]? Part, bool Heard);
 
 // Every screen in the carousel's order (connected or not) and the rules on All. `SoundBy`: the entry of `SoundFrom` that
 // says who is heard now, null while the screens show one thing (or nothing has sound).
@@ -121,8 +121,7 @@ public static class LiascapePlayerScreens
         foreach (var o in outs.EnumerateArray())
         {
             if (SeenOf(o) is not { } seen) continue;
-            laid[seen.Connector] = o.TryGetProperty("span", out var sp) && sp.ValueKind == JsonValueKind.Array
-                ? sp.EnumerateArray().Select(v => v.GetDouble()).ToArray() : null;
+            laid[seen.Connector] = SpanOf(o);
             if (seen.Serial.Length == 0 && seen.Make.Length + seen.Model.Length > 0
                 && (detected ??= DetectedSerials()).TryGetValue(seen.Connector, out var serial)) seen = seen with { Serial = serial };
             outputs.Add((seen,
@@ -133,7 +132,12 @@ public static class LiascapePlayerScreens
         var connectorOf = new Dictionary<string, string>(StringComparer.Ordinal);
         ScreensFile f;
         try { f = ScreensService.Update(file => connectorOf = Recognise(file, outputs.Select(o => o.Seen))); }
-        catch (Exception e) { LiascapePlayerClient.Log($"screens: {ScreensService.FilePath} unreadable ({e.Message}) — groups left as they are"); return; }
+        catch (Exception e)
+        {
+            LiascapePlayerClient.Log($"screens: {ScreensService.FilePath} unreadable ({e.Message}) — groups left as they are");
+            if (!PutSceneFps(client, st, new ScreensFile(), connectorOf, laid)) _gen = -1;
+            return;
+        }
 
         var used = ScreenRules.InUse(ScreenIdentity.InOrder(f.Screens), connectorOf.Keys.ToList());
         var groupOf = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -182,17 +186,48 @@ public static class LiascapePlayerScreens
         // a switch that brings another layout is on its way: that layout comes with it, and its start syncs again
         bool relaid = !switchFollows && put == LiascapePlayerMedia.Reconciles && !LiascapePlayerMedia.LayoutWaits(st)
             && PutLayout(client, f, connectorOf);
+        if (!PutSceneFps(client, st, f, connectorOf, _laid)) _gen = -1;
         if (relaid && !(reconcile && moved)) LiascapePlayerMedia.AssertFits(client, SettingsService.Load());
         if (reconcile && moved) // never at a process's first sync (SyncIfNew): what plays has them, a switch follows
         {
-            // a screen that came, went or changed group: its layers' fit and scene frame rate, and the screen level of
-            // every source (which screen is first, which are their own) and every program's next B
+            // a screen that came, went or changed group: its layers' fit, and the screen level of every source (which
+            // screen is first, which are their own) and every program's next B
             LiascapePlayerMedia.AssertFits(client, SettingsService.Load());
-            LiascapePlayerMedia.QueueSceneFpsAll();
             LiascapePlayerMedia.ApplyEffective();
         }
         Announce();
     }
+
+    // Each output's scene frame rate (ScreenRules.SceneFps), where the player (`st`, its `state`) has another. → all taken
+    // Guards: player-selftest SceneFpsSyncAssertions, adapter IT § "screens: a scene frame rate per screen"
+    private static bool PutSceneFps(LiascapePlayerClient client, JsonElement st, ScreensFile f, IReadOnlyDictionary<string, string> connectorOf,
+        IReadOnlyDictionary<string, double[]?> laid)
+    {
+        double? Has(string c) => st.TryGetProperty("graph", out var g) && g.ValueKind == JsonValueKind.Object && g.TryGetProperty($"out:{c}", out var o)
+            && o.TryGetProperty("scene_fps", out var v) && v.ValueKind == JsonValueKind.Number ? v.GetDouble() : null;
+        bool taken = true;
+        foreach (var (c, fps) in ScreenRules.SceneFps(f, laid.Keys, connectorOf, laid.Where(l => l.Value != null).Select(l => l.Key).ToHashSet(StringComparer.Ordinal), SettingsService.Load().SceneFps))
+            if (Has(c) != fps) taken &= Set(client, $"out:{c}.scene_fps", fps);
+        return taken;
+    }
+
+    // the global one changed: with no screen come, gone or regrouped the rates are all there is to set
+    internal static void SceneFpsNow(LiascapePlayerClient client)
+    {
+        if (!client.SocketExists) return; // a new player gets them at its first sync
+        if (_seen.ConnectorOf.Count == 0) { SyncNow(client); return; } // which screen is on which output isn't known yet
+        JsonElement st;
+        try { st = client.Call("state", null, LiascapePlayerClient.QuickMs); }
+        catch (LiascapePlayerException e) { LiascapePlayerClient.Log($"screens: no state from the player ({e.Message})"); _gen = -1; return; }
+        if (!st.TryGetProperty("outputs", out var outs) || outs.ValueKind != JsonValueKind.Array) return;
+        var laid = new Dictionary<string, double[]?>(StringComparer.Ordinal);
+        foreach (var o in outs.EnumerateArray()) if (Str(o, "name") is { Length: > 0 } c) laid[c] = SpanOf(o);
+        if (!PutSceneFps(client, st, ScreensService.Load(), _seen.ConnectorOf, laid)) _gen = -1;
+    }
+
+    // an output's part in the player's `state`, null for a whole picture
+    private static double[]? SpanOf(JsonElement o) =>
+        o.TryGetProperty("span", out var sp) && sp.ValueKind == JsonValueKind.Array ? sp.EnumerateArray().Select(v => v.GetDouble()).ToArray() : null;
 
     // ---- one picture across the screens (ScreenSpan.cs) --------------------------------------------------------------
     // The parts that differ from the player's, all in one request so no frame shows half a layout. → whether any was set
@@ -349,7 +384,7 @@ public static class LiascapePlayerScreens
             bool connected = seen.ConnectorOf.TryGetValue(s.Id, out var c);
             string? playing = !connected ? null : seen.GroupOf.TryGetValue(c!, out var g) && shown.TryGetValue(g, out var p) ? p : null;
             return new ScreenView(s.Id, s.Name, connected ? c! : s.Connector, connected, s.Use, s.Follow, s.Make, s.Model, s.Serial,
-                s.X, s.Y, s.Width, s.Height, s.LogicalWidth, s.LogicalHeight, s.Fit, s.FpsCap, s.Volume, s.Muted, s.Speed, s.AllowScenes, playing,
+                s.X, s.Y, s.Width, s.Height, s.LogicalWidth, s.LogicalHeight, s.Fit, s.FpsCap, s.SceneFps, s.Volume, s.Muted, s.Speed, s.AllowScenes, playing,
                 connected ? parts.GetValueOrDefault(c!) : null, !connected || heard == null || heard.Contains(c!));
         }).ToList();
         string? soundBy = by.Length == 0 ? null : by is ScreenRules.AllSound or ScreenRules.Loudest ? by : seen.ConnectorOf.FirstOrDefault(kv => kv.Value == by).Key;

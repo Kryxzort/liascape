@@ -59,6 +59,7 @@ public static class LiascapePlayerSelfTest
             ScreenLevelAssertions(fails);
             ItemPlaceAssertions(fails);
             ScreenSpanAssertions(fails);
+            ScreenSceneFpsAssertions(fails);
             ScreenTargetResolveAssertions(fails);
             FocusedOutputAssertions(fails);
             ScreenTargetEnterAssertions(fails);
@@ -73,6 +74,7 @@ public static class LiascapePlayerSelfTest
             ProgramCommandAssertions(fails);
             StepEachAssertions(fails);
             ScreenSyncAssertions(fails);
+            SceneFpsSyncAssertions(fails);
             ScreenLayoutAssertions(fails);
             StopScopeAssertions(fails);
             VramHelloRaceAssertions(fails);
@@ -486,6 +488,30 @@ public static class LiascapePlayerSelfTest
         Level("a silent track", "/w/a.mp4", new LibMeta { LoudnessSkip = true }, norm, LiascapePlayerMedia.SilentLufs);
     }
 
+    // each output's scene frame rate: its screen's own, a follower's too, else the global; the global on every part of one picture
+    private static void ScreenSceneFpsAssertions(List<string> fails)
+    {
+        ScreenSetup S(string id, int x, int? fps, bool follow = true) => new()
+        { Id = id, Connector = "C-" + id, X = x, Width = 640, Height = 360, LogicalWidth = 640, LogicalHeight = 360, SceneFps = fps, Follow = follow };
+        var f = new ScreensFile { Screens = [S("a", 0, null), S("b", 640, 60), S("c", 1280, 0, follow: false)] };
+        var on = f.Screens.ToDictionary(s => s.Id, s => s.Connector);
+        void Is(string what, string want, string[]? laid = null, string[]? outputs = null)
+        {
+            var got = string.Join(" ", ScreenRules.SceneFps(f, outputs ?? on.Values.ToArray(), on, laid ?? [], 15).OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => $"{p.Key[2..]}={p.Value}"));
+            if (got != want) fails.Add($"scene frame rate, {what}: {got}, want {want}");
+        }
+        Is("the global, a follower's own, 0 on a screen of its own", "a=15 b=60 c=0");
+        Is("an output no setup is on", "a=15 b=60 c=0 x=15", outputs: ["C-a", "C-b", "C-c", "C-x"]);
+        f.Span = true;
+        Is("one picture across a and b: both the global, c its own", "a=15 b=15 c=0");
+        f.Screens[1].Follow = false;
+        Is("b its own again, its switch still to start: the picture's part stays at the global", "a=15 b=15 c=0", laid: ["C-a", "C-b"]);
+        Is("…its switch started", "a=15 b=60 c=0");
+        f.Screens[1].Follow = true;
+        on["b"] = "C-z"; on.Remove("a");
+        Is("b on another connector, a unplugged: no picture to share", "c=0 z=60");
+    }
+
     // one picture across the screens: which screens are in it, where each one's part lies, what its fit is
     private static void ScreenSpanAssertions(List<string> fails)
     {
@@ -617,12 +643,12 @@ public static class LiascapePlayerSelfTest
         var f = new ScreensFile
         {
             Keybinds = "nearest", SoundFrom = ["first"],
-            Screens = [new ScreenSetup { Id = "s1", Volume = 140, Fit = "stretch", Speed = 9, FpsCap = -1 }],
+            Screens = [new ScreenSetup { Id = "s1", Volume = 140, Fit = "stretch", Speed = 9, FpsCap = -1, SceneFps = 900 }],
         };
         ScreensService.Normalize(f);
         var n = f.Screens[0];
-        if (f.Keybinds != "all" || string.Join(",", f.SoundFrom) != "s1,all,loudest" || n.Volume != 100 || n.Fit != null || n.Speed != 4 || n.FpsCap != 0)
-            fails.Add($"screens: Normalize → {f.Keybinds}/{string.Join(",", f.SoundFrom)}/{n.Volume}/{n.Fit}/{n.Speed}/{n.FpsCap}");
+        if (f.Keybinds != "all" || string.Join(",", f.SoundFrom) != "s1,all,loudest" || n.Volume != 100 || n.Fit != null || n.Speed != 4 || n.FpsCap != 0 || n.SceneFps != 480)
+            fails.Add($"screens: Normalize → {f.Keybinds}/{string.Join(",", f.SoundFrom)}/{n.Volume}/{n.Fit}/{n.Speed}/{n.FpsCap}/{n.SceneFps}");
         ScreensFileAssertions(fails);
     }
 
@@ -2790,6 +2816,7 @@ public static class LiascapePlayerSelfTest
         // `state.outputs`, as JSON
         public string Outputs { get; set; } = "[]";
         public string Transitions { get; set; } = "[]"; // `state.transitions`
+        public string Graph { get; set; } = "{}"; // `state.graph`
         private readonly string _id; // its program's
         public ProgramPlayer(string path, string id = "prog:main")
         {
@@ -2853,7 +2880,7 @@ public static class LiascapePlayerSelfTest
                             result = cmd switch
                             {
                                 "hello" => "{\"pid\":1,\"capabilities\":[]}",
-                                "state" => $"{{\"programs\":[{(_exists ? $"{{\"id\":\"{_id}\"}}" : "")}],\"outputs\":{Outputs},\"transitions\":{Transitions}}}",
+                                "state" => $"{{\"programs\":[{(_exists ? $"{{\"id\":\"{_id}\"}}" : "")}],\"outputs\":{Outputs},\"transitions\":{Transitions},\"graph\":{Graph}}}",
                                 "transition" => Switching(),
                                 "create" => Created(args.GetProperty("props")),
                                 "destroy" => Destroyed(),
@@ -3091,6 +3118,64 @@ public static class LiascapePlayerSelfTest
         {
             LiascapePlayerMedia.Drain().Wait(5000);
             LiascapePlayerClient.ResetShared();
+            try { Directory.Delete(tmp, true); } catch { }
+        }
+    }
+
+    // ---- the scene frame rates go out with every sync, only what the player has otherwise ---------------------------------
+    private static void SceneFpsSyncAssertions(List<string> fails)
+    {
+        var tmp = Directory.CreateTempSubdirectory("lsp-scenefps-").FullName;
+        int global = SettingsService.Load().SceneFps;
+        try
+        {
+            using var fake = new ProgramPlayer(Path.Combine(tmp, "p.sock"))
+            { Outputs = """[{"name":"VIRTUAL-1","group":"all","enabled":true},{"name":"VIRTUAL-2","group":"all","enabled":true}]""" };
+            var client = new LiascapePlayerClient(fake.Path) { AutoSpawn = false };
+            LiascapePlayerClient.Shared = client;
+            client.TryCall("hello", null);
+            void Has(string a, string b) => fake.Graph = $$$"""{"out:VIRTUAL-1":{"scene_fps":{{{a}}}},"out:VIRTUAL-2":{"scene_fps":{{{b}}}}}""";
+            void Is(string what, string want)
+            {
+                var got = string.Join(" ", fake.Log().Where(x => x.Cmd == "set" && x.Path.EndsWith(".scene_fps")).Select(x => x.Path["out:".Length..^".scene_fps".Length].Replace("VIRTUAL-", "") + "=" + x.Value));
+                if (got != want) fails.Add($"scene frame rate, {what}: sent [{got}], want [{want}]");
+                fake.Clear();
+            }
+            void Own(int? v) => ScreensService.Update(f => f.Screens.First(s => s.Connector == "VIRTUAL-2").SceneFps = v);
+            SettingsService.Update(s => s.SceneFps = 30);
+            Has("15.0", "15.0"); fake.Clear();
+            LiascapePlayerScreens.SyncNow(client, reconcile: false);
+            Is("a new player at its own default", "1=30 2=30");
+            Has("30.0", "30.0"); Own(60);
+            LiascapePlayerScreens.SyncNow(client);
+            Is("VIRTUAL-2 set to 60", "2=60");
+            Has("30.0", "60.0");
+            LiascapePlayerScreens.SyncNow(client);
+            Is("as the player has it", "");
+            SettingsService.Update(s => s.SceneFps = 24);
+            LiascapePlayerMedia.QueueSceneFps(); LiascapePlayerMedia.Drain().Wait(5000);
+            Is("the global changed: the screen with its own keeps it", "1=24");
+            fake.Refuse.Add("set:out:VIRTUAL-1.scene_fps");
+            LiascapePlayerMedia.QueueSceneFps(); LiascapePlayerMedia.Drain().Wait(5000);
+            fake.Refuse.Clear(); fake.Clear();
+            LiascapePlayerScreens.SyncIfNew(client); // the next switch
+            Is("not taken: asked for again at the next switch", "1=24");
+            File.WriteAllText(ScreensService.FilePath, "{");
+            LiascapePlayerMedia.QueueSceneFps(); LiascapePlayerMedia.Drain().Wait(5000);
+            Is("an unreadable screens.json: the global everywhere", "1=24 2=24");
+            LiascapePlayerScreens.SyncNow(client); // all taken: nothing left to ask for
+            fake.Refuse.Add("set:out:VIRTUAL-1.scene_fps");
+            LiascapePlayerScreens.SyncNow(client);
+            fake.Refuse.Clear(); fake.Clear();
+            LiascapePlayerScreens.SyncIfNew(client);
+            Is("an unreadable screens.json, not taken: asked for again at the next switch", "1=24 2=24");
+        }
+        finally
+        {
+            LiascapePlayerMedia.Drain().Wait(5000);
+            LiascapePlayerClient.ResetShared();
+            File.Delete(ScreensService.FilePath);
+            SettingsService.Update(s => s.SceneFps = global);
             try { Directory.Delete(tmp, true); } catch { }
         }
     }

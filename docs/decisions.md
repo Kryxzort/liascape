@@ -182,8 +182,8 @@ mean "the screens that happen to follow" and hide what plays where. `Web/ScreenO
 
 ### Give a screen its own sound and speed only with its own wallpaper — 2026-12-25
 Screens following All show one decoded source, which keeps them in sync at about one screen's cost, so a follower's
-volume, mute, speed and frame rate cap are All's; its own would need a second decoder drifting from the first. Fit is
-per screen. `ScreenOps.Patch` answers 400, the popover's rows rest and say why. Probe-screens `screens:pop:follower`.
+volume, mute, speed and frame rate cap are All's; its own would need a second, drifting decoder. Fit and scene
+frame rate are per screen. `ScreenOps.Patch` answers 400, the popover's rows rest and say why. Probe-screens `screens:pop:follower`.
 
 ### Order card previews in two lists, not toggles — 2026-11-15
 "On hover" / "Not hovered" each order video / GIF / still; three toggles couldn't say every order. Matrix `appear:previewOrder`.

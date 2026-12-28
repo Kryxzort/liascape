@@ -606,7 +606,7 @@ export const api = {
   // API: the screens Liascape has seen, in the carousel's order (Web/ScreenOps.cs); WS screens-changed sends it again
   screens: () => jget<ScreensView>("/screens"),
   // one screen's own fields (`follow: true`: back to All's wallpaper), and the rules on All
-  patchScreen: (id: string, patch: Partial<Pick<ScreenView, "name" | "use" | "fit" | "fpsCap" | "volume" | "muted" | "speed" | "allowScenes" | "x" | "y"> & { follow: true }>) =>
+  patchScreen: (id: string, patch: Partial<Pick<ScreenView, "name" | "use" | "fit" | "fpsCap" | "sceneFps" | "volume" | "muted" | "speed" | "allowScenes" | "x" | "y"> & { follow: true }>) =>
     jpost(`/screens/${encodeURIComponent(id)}`, patch),
   patchScreensAll: (p: Partial<Pick<ScreensView, "keybinds" | "soundFrom" | "span" | "spanFit">>) => jpost("/screens/all", p),
   // the carousel's selection, kept across restarts (screens.json `picked`)

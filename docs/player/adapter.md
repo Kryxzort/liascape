@@ -112,10 +112,10 @@ Which output shows what, and one picture across several: `docs/player/adapter-sc
   `SourceProps`), `scene_props` the merged map.
 - `scene_props` diff as JSON (numbers within 1e-6). A key the overrides dropped is sent as its project.json default
   (`WithResets`): LWE has no reset.
-- `SceneFps` → `set out:*.scene_fps`. GPU settings (`GpuProps`) go to their `player.`
+- `SceneFps`, or a screen's own → `out:<c>.scene_fps` per output (`docs/player/adapter-screens.md` § Scene frame rate). GPU settings (`GpuProps`) go to their `player.`
   props, `scene_vram_limit_mib` 0 while `LimitVramPerScene` is off and never above the card's VRAM
   (`health.vram.total_mib`, else 65536), `scene_spare` false while `AllowScenes` is off; cover and auto-mute settings
-  go with them. `AssertSceneFps` re-asserts all of these once per player process (a fresh player has its own defaults).
+  go with them. `AssertPlayerProps` re-asserts the `player.` ones once per player process (a fresh player has its own defaults).
 - **Loudness storage** (`MergeSceneLoudness`, per audio configuration): a report replaces the stored measurement
   only if it covers more audible seconds; the applied `loudnessI`/`loudnessTP` move only by ≥ `ApplyHysteresisLu`
   (0.5) from the applied value. `SceneNormalizeDb` = `NormalizeTargetLufs − loudnessI`, never boosting the sample

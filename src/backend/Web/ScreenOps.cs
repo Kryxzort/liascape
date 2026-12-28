@@ -28,7 +28,7 @@ public static class ScreenOps
         if (body.ValueKind != JsonValueKind.Object) return "the body is a JSON object";
         string? name = null; bool? use = null, follow = null, muted = null, allowScenes = null; int? x = null, y = null;
         // (given, value): a null value given = back to the global
-        (bool Set, string? V) fit = default; (bool Set, int? V) fpsCap = default, volume = default; (bool Set, double? V) speed = default;
+        (bool Set, string? V) fit = default; (bool Set, int? V) fpsCap = default, sceneFps = default, volume = default; (bool Set, double? V) speed = default;
         foreach (var p in body.EnumerateObject())
         {
             switch (p.Name)
@@ -56,11 +56,16 @@ public static class ScreenOps
                     if (p.Value.ValueKind != JsonValueKind.String || p.Value.GetString() is not ("fill" or "fit")) return "fit is \"fill\", \"fit\" or null";
                     fit = (true, p.Value.GetString());
                     break;
-                case "fpsCap" or "volume":
-                    if (p.Value.ValueKind == JsonValueKind.Null) { if (p.Name == "volume") volume = (true, null); else fpsCap = (true, null); break; }
-                    if (p.Value.ValueKind != JsonValueKind.Number || !p.Value.TryGetInt32(out var n)) return $"{p.Name} is a whole number or null";
-                    if (p.Name == "volume") { if (n is < 0 or > 100) return "volume is 0 to 100"; volume = (true, n); }
-                    else { if (n is < 0 or > 480) return "fpsCap is 0 to 480"; fpsCap = (true, n); }
+                case "fpsCap" or "sceneFps" or "volume":
+                    int? n = null;
+                    if (p.Value.ValueKind != JsonValueKind.Null)
+                    {
+                        if (p.Value.ValueKind != JsonValueKind.Number || !p.Value.TryGetInt32(out var given)) return $"{p.Name} is a whole number or null";
+                        int most = p.Name == "volume" ? 100 : 480;
+                        if (given < 0 || given > most) return $"{p.Name} is 0 to {most}";
+                        n = given;
+                    }
+                    if (p.Name == "volume") volume = (true, n); else if (p.Name == "fpsCap") fpsCap = (true, n); else sceneFps = (true, n);
                     break;
                 case "speed":
                     if (p.Value.ValueKind == JsonValueKind.Null) { speed = (true, null); break; }
@@ -93,12 +98,13 @@ public static class ScreenOps
             // a follower plays All's source: its sound, speed and frame rate can only be All's
             if (s.Follow && (volume.Set || speed.Set || fpsCap.Set || muted != null))
             { refused = $"{s.Name} follows All: its sound, speed and frame rate are All's"; return; }
-            // its part of one picture is fitted with the others'
-            if (fit.Set && connected.TryGetValue(id, out var at) && ScreenSpan.Parts(f, connected).GetValueOrDefault(at) != null)
-            { refused = $"{s.Name} shows part of one picture: its fit is All's"; return; }
+            // its part of one picture is fitted, and drawn, with the others'
+            if ((fit.Set || sceneFps.Set) && connected.TryGetValue(id, out var at) && ScreenSpan.Parts(f, connected).GetValueOrDefault(at) != null)
+            { refused = $"{s.Name} shows part of one picture: its {(fit.Set ? "fit" : "scene frame rate")} is All's"; return; }
             if (name != null) s.Name = name;
             if (fit.Set) s.Fit = fit.V;
             if (fpsCap.Set) s.FpsCap = fpsCap.V;
+            if (sceneFps.Set) s.SceneFps = sceneFps.V; // on the player with the sync below
             if (volume.Set) s.Volume = volume.V;
             if (speed.Set) s.Speed = speed.V;
             if (muted is bool m) s.Muted = m;

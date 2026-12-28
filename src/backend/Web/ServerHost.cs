@@ -625,8 +625,8 @@ public static class ServerHost
             // against what it runs (player-adapter.md § Targeting)
             PlayerHelper.ApplyEffectiveLive();
             Mark("resolve");
-            // "Scene frame rate": every output, live (`out:*.scene_fps`)
-            if (prev.SceneFps != s.SceneFps) Liascape.Player.LiascapePlayerMedia.QueueSceneFpsAll();
+            // "Scene frame rate": every screen without its own, live (`out:<c>.scene_fps`)
+            if (prev.SceneFps != s.SceneFps) Liascape.Player.LiascapePlayerMedia.QueueSceneFps();
             // the scene GPU budget / VRAM guard / low-VRAM mode: player-level props, live (diffed)
             Liascape.Player.LiascapePlayerMedia.ApplyGpuSettings(prev, s);
             // pause when covered: a player-level prop, live (diffed)

@@ -34,6 +34,9 @@ namespace Liascape.Models;
     public string? Fit { get; set; }
     // null = the global value
     public int? FpsCap { get; set; }
+    // how often its scenes are drawn, 0 = its refresh rate. A follower's too: the player holds each output to its own rate
+    // (`out:<c>.scene_fps`), so the scene stays one source. Not while it shows part of one picture (ScreenRules.SceneFps)
+    public int? SceneFps { get; set; }
     public int? Volume { get; set; }
     public double? Speed { get; set; }
     public bool Muted { get; set; }

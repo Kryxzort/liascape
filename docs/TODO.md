@@ -301,7 +301,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        bar's screen carousel with its settings, the arrangement and one picture across the screens are built; guards:
        probe-screens, the adapter IT's screens sections (`LIASCAPE_IT_ONLY=screens`), player-selftest). Design, with the
        modes to verify together: `docs/superpowers/specs/2026-11-17-multi-monitor-design.md`. In this order:
-       - A scene frame rate per screen, over the global "Scene frame rate".
        - Once outputs differ, a looping A shared on `align:end` must re-anchor its cached boundary (`target_end`) after a
          speed change at the next wrap.
 - [ ] **Web wallpapers**: WE `web` items via CEF / LWE's `webhelper`, an optional build module, gated on the NVIDIA

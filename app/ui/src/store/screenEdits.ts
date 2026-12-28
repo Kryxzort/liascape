@@ -10,8 +10,8 @@ import type { ScreensView } from "../api/client.ts";
 //   control back under the pointer;
 // - one screen's saves go out one after the other, after its last preview: an answer in between never undoes a later one;
 // - a return to All goes after the edits made before it; a screen the backend says is back on All drops its waiting volume,
-//   mute, speed and frame rate: they are All's there, and would be refused.
-type ScreenPatch = Partial<{ name: string; use: boolean; follow: true; fit: string | null; fpsCap: number | null; volume: number | null;
+//   mute, speed and frame rate: they are All's there, and would be refused; so is the scene frame rate on a part of one picture.
+type ScreenPatch = Partial<{ name: string; use: boolean; follow: true; fit: string | null; fpsCap: number | null; sceneFps: number | null; volume: number | null;
   muted: boolean; speed: number | null; allowScenes: boolean; x: number; y: number }>;
 type AllPatch = Partial<Pick<ScreensView, "keybinds" | "soundFrom" | "span" | "spanFit">>;
 type How = "now" | "step" | "drag";
@@ -100,6 +100,7 @@ export function screenEdits(host: EditsHost, saveMs = 250, previewMs = 90) {
       const p = previews.get(x.id);
       if (p && (x.follows || !x.connected)) p.next = {}; // nothing of its own there to move
       if (x.follows) for (const f of OWN_ONLY) drop(x.id, f);
+      if (x.part) drop(x.id, "sceneFps"); // the one picture's, there
       const mine = [...m].filter(([f]) => f !== "follow").map(([f, e]) => [f, e.value]);
       return { ...x, ...Object.fromEntries(mine), follows: x.follows || m.has("follow") };
     }) };

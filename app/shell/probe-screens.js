@@ -57,6 +57,9 @@
 //   screens:pop:playlist   a saved name plays there alone, also when the selection moves on; "Its own playlist" plays its own again
 //   screens:pop:scenes     scenes off: every scene card dimmed with that screen's name, for it and for All, none for the other; a click
 //                          on one says why on the status line and sends nothing. screens-pop-scenes.png
+//   screens:pop:sceneFps   Scene frame rate on a follower: there while scenes play (Play scenes), the global's until set; a value is
+//                          saved and on that output alone, no row moving; the global changed: only the other screen's; Global and 0;
+//                          resting, saying why, with scenes off on that screen; its own wallpaper keeps it
 //   screens:pop:dontUse    the output goes empty, the settings stay; the last screen in use can't go, and brings the other back
 //   screens:pop:unplugged  the screen unplugged while they are open: they close, nothing is saved elsewhere, no error; plugged back
 //                          they stay closed
@@ -85,6 +88,8 @@
 //                          the arrow keys take a screen to the other side: the parts swap; Stretch and closing at once: saved
 //   screens:span:leaves    a screen given its own wallpaper: both whole; its Fit rests while it shows a part, saying why, and wakes;
 //                          Follow All: the parts again; unticked: both whole
+//   screens:span:sceneFps  a screen with a scene frame rate of its own in the one picture: both outputs at the global's, its row
+//                          resting on that, saying why; unticked: its own again, live
 //   screens:span:look      ticked and unticked, the tiles' pictures cross-fade to their parts and back, motion on and off; the parts
 //                          make one picture on the map and the carousel. screens-span-*.png
 //   screens:item:values    a wallpaper playing on All and on VIRTUAL-2 as its own, its sidebar: "Set per screen" changes nothing
@@ -763,7 +768,7 @@ app.whenReady().then(async () => {
     const saves = (re = /^\/screens\/(?!picked)/) => js(`return window.__saves`).then((s) => s.filter((x) => re.test(x[0])));
     // both screens on k1, VIRTUAL-2 on its own k2 if asked; every screen's settings as a new screen's
     const two = async (own = false) => {
-      for (const s of (await screens()).screens) await http("POST", `/screens/${s.id}`, { name: s.connector, use: true, follow: true, fit: null, allowScenes: true, x: 0, y: 0 });
+      for (const s of (await screens()).screens) await http("POST", `/screens/${s.id}`, { name: s.connector, use: true, follow: true, fit: null, sceneFps: null, allowScenes: true, x: 0, y: 0 });
       await http("POST", "/screens/all", { keybinds: "all" });
       await http("POST", "/screens/all", { span: false, spanFit: null });
       const s1 = await idOf("VIRTUAL-1"), s2 = await idOf("VIRTUAL-2");
@@ -944,6 +949,41 @@ app.whenReady().then(async () => {
         await shot("pop-scenes", 420);
         await pick(s1); await all(false, "the other screen selected");
       } finally { await http("POST", `/screens/${s2}`, { allowScenes: true }); await http("POST", "/settings", { allowScenes: s0.allowScenes }); }
+      return v;
+    });
+
+    // both outputs' scene_fps as the player has them
+    const rates = async () => { const r = []; for (const [n] of OUTPUTS) r.push((await ctl.call("get", { path: `out:${n}.scene_fps` })).value); return J(r); };
+    const ratesAre = (...want) => waitFor(async () => (await rates()) === J(want), 3000);
+
+    await cell("screens:pop:sceneFps", async () => {
+      const v = []; const { s2 } = await two();
+      const own = async () => (await setup(s2)).sceneFps, ys = () => js(`return JSON.stringify([...document.querySelectorAll(${J(POP + " .srow")})].map((e) => [e.dataset.sideRow, Math.round(e.getBoundingClientRect().y)]))`);
+      try {
+        await openPop(s2); if ((await rowsOf()).includes("sceneFps")) v.push("Scene frame rate is there with Play scenes off"); await closePop();
+        await http("POST", "/settings", { allowScenes: true, sceneFps: 15 }); await load(); await openPop(s2);
+        if (!(await waitFor(async () => (await rowsOf()).includes("sceneFps"), 2000))) return [`no Scene frame rate row: ${J(await rowsOf())}`];
+        const rows = await rowsOf(), r0 = await rowIs("sceneFps"), y0 = await ys();
+        if (rows[rows.indexOf("sceneFps") - 1] !== "fpsCap") v.push(`it isn't under Frame rate cap: ${J(rows)}`);
+        if (r0.off || r0.dis || r0.own || r0.value !== "15") v.push(`on a follower with none of its own: ${J(r0)} (want it live, the global 15)`);
+        await setIn("sceneFps", 40);
+        if (!(await waitFor(async () => (await own()) === 40, 2000)) || !(await ratesAre(15, 40))) v.push(`40: saved ${await own()}, the outputs at ${await rates()} (want [15,40])`);
+        if (!(await rowIs("sceneFps")).own || (await ys()) !== y0) v.push(`with its own: ${J(await rowIs("sceneFps"))}, rows ${await ys()} (were ${y0})`);
+        await http("POST", "/settings", { sceneFps: 24 });
+        if (!(await ratesAre(24, 40))) v.push(`the global at 24: ${await rates()} (want [24,40])`);
+        await closePop(); await load(); await openPop(s2); // the page reads the global it didn't set itself
+        await http("POST", "/apply", { path: pathOf("k2"), screen: s2 });
+        if (!(await waitFor(async () => !(await setup(s2)).follows && !(await shown()).switching, 8000, 100))) v.push(`k2 never became its own wallpaper: ${J(await setup(s2))}`);
+        if ((await rowIs("sceneFps")).value !== "40" || !(await ratesAre(24, 40))) v.push(`its own wallpaper: ${J(await rowIs("sceneFps"))}, ${await rates()}`);
+        await clickAt(`${ROW("sceneFps")}.querySelector(".mini.ico")`);
+        if (!(await waitFor(async () => (await own()) === null, 2000)) || !(await ratesAre(24, 24)) || (await rowIs("sceneFps")).value !== "24") v.push(`Global: saved ${await own()}, ${await rates()}, ${J(await rowIs("sceneFps"))} (want none, the global 24)`);
+        await setIn("sceneFps", 0);
+        if (!(await waitFor(async () => (await own()) === 0, 2000)) || !(await ratesAre(24, 0))) v.push(`0: saved ${await own()}, ${await rates()} (want [24,0])`);
+        await clickAt(`${ROW("scenes")}.querySelector("input")`);
+        if (!(await waitFor(async () => { const r = await rowIs("sceneFps"); return r.off && r.dis && /plays no scenes/.test(r.why); }, 2000))) v.push(`scenes off here: ${J(await rowIs("sceneFps"))} (want it resting, saying why)`);
+        await clickAt(`${ROW("scenes")}.querySelector("input")`);
+        if (!(await waitFor(async () => !(await rowIs("sceneFps")).off, 2000)) || (await own()) !== 0) v.push(`scenes on again: ${J(await rowIs("sceneFps"))}, saved ${await own()}`);
+      } finally { await closePop(); await http("POST", "/settings", { allowScenes: false, sceneFps: 15 }); await two(); }
       return v;
     });
 
@@ -1399,8 +1439,8 @@ app.whenReady().then(async () => {
       const v = [];
       try {
         for (const live of [false, true]) {
-          await http("POST", "/settings", { liveWallpaperBehindAllTabs: live });
-          const { s2 } = await two(true); await http("POST", `/screens/${s2}`, { volume: 40, fpsCap: 30 }); await pick(s2);
+          await http("POST", "/settings", { liveWallpaperBehindAllTabs: live, allowScenes: true });
+          const { s2 } = await two(true); await http("POST", `/screens/${s2}`, { volume: 40, fpsCap: 30, sceneFps: 60 }); await pick(s2);
           // per frame through the open: it drops out of the chip as it fades in
           const fr = await js(`const out = [], t0 = performance.now(); document.querySelector(".screen-car-chip").click();
             await new Promise((res) => { const f = () => { const e = document.querySelector(".screen-pop"); if (e) { const c = getComputedStyle(e); out.push([+(+c.opacity).toFixed(3), c.transform === "none" ? 0 : +new DOMMatrix(c.transform).m42.toFixed(2)]); } if (performance.now() - t0 < 450) requestAnimationFrame(f); else res(); }; requestAnimationFrame(f); }); return out`);
@@ -1413,11 +1453,14 @@ app.whenReady().then(async () => {
           if (live && !/\/ 0\.\d+\)|rgba\(.*, 0\.\d+\)/.test(l.bg)) v.push(`bg-live: its fill is not translucent: ${l.bg}`);
           await shot(`pop-one${live ? "-bglive" : ""}`, 640); await closePop(); await openPop("all"); await shot(`pop-all${live ? "-bglive" : ""}`, 640);
         }
+        await closePop(); await openPop(await idOf("VIRTUAL-2")); win.setContentSize(800, 800); await sleep(500);
+        const w = await js(`const p = document.querySelector(${J(POP)}).getBoundingClientRect(), s = document.querySelector(".screen-pop-scroll"); return { in: p.left >= 0 && p.right <= innerWidth && p.bottom <= innerHeight, cut: s.scrollHeight - s.clientHeight, wide: s.scrollWidth - s.clientWidth }`);
+        if (!w.in || w.cut > 0 || w.wide > 0) v.push(`800 × 800: ${J(w)} (want every row inside, nothing to scroll)`);
         // a small window: it stays inside and scrolls
         win.setContentSize(800, 420); await sleep(500);
         const b = await js(`const p = document.querySelector(${J(POP)}).getBoundingClientRect(), s = document.querySelector(".screen-pop-scroll"); return { in: p.left >= 0 && p.right <= innerWidth && p.bottom <= innerHeight, scrolls: s.scrollHeight > s.clientHeight }`);
         if (!b.in || !b.scrolls) v.push(`800 × 420: ${J(b)} (want it inside, scrolling)`);
-      } finally { win.setContentSize(1400, 900); await http("POST", "/settings", { liveWallpaperBehindAllTabs: false }); await two(); }
+      } finally { win.setContentSize(1400, 900); await http("POST", "/settings", { liveWallpaperBehindAllTabs: false, allowScenes: false }); await two(); }
       return v;
     });
 
@@ -1499,6 +1542,20 @@ app.whenReady().then(async () => {
         await ticked(false);
         if (!(await draws(pic, [ONE, ONE]))) v.push(`off: ${J(await wrong(pic, [ONE, ONE]))}`);
       } finally { await closePop(); await two(); }
+      return v;
+    });
+
+    await cell("screens:span:sceneFps", async () => {
+      const v = []; await http("POST", "/settings", { allowScenes: true, sceneFps: 15 }); const { s2 } = await two();
+      try {
+        await http("POST", `/screens/${s2}`, { sceneFps: 40 }); if (!(await ratesAre(15, 40))) return [`40 of its own first: ${await rates()}`];
+        await openPop("all"); const t = await ticked(true); await closePop(); if (t !== true) return [`the switch: ${t}`];
+        if (!(await ratesAre(15, 15))) v.push(`one picture: ${await rates()} (want the global on both)`);
+        await openPop(s2); const r = await rowIs("sceneFps");
+        if (!r?.off || !r.dis || !/part of one picture/.test(r.why) || r.value !== "15") v.push(`its row in the picture: ${J(r)} (want it resting on 15, saying why)`);
+        await http("POST", "/screens/all", { span: false });
+        if (!(await ratesAre(15, 40)) || !(await waitFor(async () => { const x = await rowIs("sceneFps"); return !x.off && x.value === "40"; }, 2000))) v.push(`off again: ${await rates()}, ${J(await rowIs("sceneFps"))} (want its own 40)`);
+      } finally { await closePop(); await http("POST", "/screens/all", { span: false }); await http("POST", "/settings", { allowScenes: false, sceneFps: 15 }); await two(); }
       return v;
     });
 

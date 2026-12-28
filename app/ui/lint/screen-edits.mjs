@@ -90,6 +90,12 @@ const CASES = {
     await pause(SAVE_MS + 20);
     return [[w.saves, ['R {"fit":"fit"}']], [w.is("R").volume, null], [w.is("R").fit, "fit"]];
   },
+  async "a follower's waiting scene frame rate is saved, but not once it shows part of one picture"() {
+    const w = world(S("R", { follows: true }));
+    w.e.edit("R", { sceneFps: 30 }, "step"); w.event(S("R", { follows: true })); await pause(SAVE_MS + 20); await w.answer();
+    w.e.edit("R", { sceneFps: 60 }, "step"); w.event(S("R", { follows: true, part: [0, 0, 1, 1, 2, 1] })); await pause(SAVE_MS + 20);
+    return [[w.saves, ['R {"sceneFps":30}']], [w.refused, []]];
+  },
   async "an unplugged screen's last edit is saved, nothing more is previewed there"() {
     const w = world(S("R"));
     w.e.edit("R", { volume: 30 }, "drag"); await tick(); w.e.edit("R", { volume: 31 }, "drag");

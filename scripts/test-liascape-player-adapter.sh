@@ -3844,6 +3844,75 @@ scn_sched() { ctl logs '{"kind_prefix":"transition.scheduled","limit":10000}' | 
 [ "$(scn_sched)" = 0 ] && v_are "$A" "$A" && ok "a Play of [scene, a] on All takes back a screen with scenes off → the scene never starts" \
   || bad "Play on All × $S2 with scenes off: the scene started $(scn_sched) time(s), $(vs)"
 post /screens/"$S2" '{"allowScenes":true}' >/dev/null
+echo "== screens: a scene frame rate per screen"
+# A screen's own over the global "Scene frame rate" (Player/ScreenRules.cs SceneFps), on a screen following All too: the player
+# holds each output to its own rate (src/player/tests/api.rs per_output_scene_fps_gates_presents), the one worker ticks at the
+# highest. Global 15 and VIRTUAL-2's 60 unless said otherwise.
+fps_are() { near "$(oget out:VIRTUAL-1.scene_fps)" "$1" && near "$(oget out:VIRTUAL-2.scene_fps)" "$2"; }
+fps_say() { echo "V1 $(oget out:VIRTUAL-1.scene_fps), V2 $(oget out:VIRTUAL-2.scene_fps)"; }
+fps_ok() { waitfor "${4:-3000}" fps_are "$1" "$2" && ok "$3" || bad "$3: $(fps_say) (want $1, $2)"; }
+sfps() { post /screens/"$S2" "{\"sceneFps\":$1}" >/dev/null; }
+tick() { ctl probe '{"name":"workers"}' | jq -r --arg id "$(src_on "$1")" '.workers[] | select(.id==$id) | .fps_target'; }
+post /settings '{"sceneFps":15}' >/dev/null
+post /apply "{\"path\":\"$SCN\"}" >/dev/null; waitfor $WAIT v_are "$SCN" "$SCN" || bad "precondition: the scene on All → $(vs)"
+fps_ok 15 15 "no rate of its own → the global on both"
+w0=$(wpid "$(src_on VIRTUAL-1)"); sfps 60
+fps_ok 15 60 "{sceneFps: 60} on $S2, following All → out:VIRTUAL-2 alone"
+waitfor 3000 eval 'near "$(tick VIRTUAL-1)" 60' && [ "$(src_on VIRTUAL-1)" = "$(src_on VIRTUAL-2)" ] && [ "$(wpid "$(src_on VIRTUAL-2)")" = "$w0" ] \
+  && ok "…still one source and one worker, ticking at 60" || bad "the shared scene: ticks at $(tick VIRTUAL-1), sources $(src_on VIRTUAL-1) $(src_on VIRTUAL-2), worker $(wpid "$(src_on VIRTUAL-2)") (was $w0)"
+[ "$(scr_on VIRTUAL-2 | jq -c .sceneFps) $(scr_on VIRTUAL-1 | jq -c .sceneFps)" = "60 null" ] && [ "$(jq -c --arg id "$S2" '.Screens[] | select(.Id==$id) | .SceneFps' "$SJ")" = 60 ] \
+  && ok "…saved, and said by /screens" || bad "/screens: $(scr | jq -c '[.screens[] | {id, sceneFps}]')"
+post /settings '{"sceneFps":24}' >/dev/null; fps_ok 24 60 "the global changed to 24 → VIRTUAL-1 alone"
+sfps 0; fps_ok 24 0 "0 (its refresh rate) is a rate of its own"
+sfps null; fps_ok 24 24 "null → the global again"
+c=$(for v in 481 -1 1.5 '"60"'; do code_of /screens/"$S2" "{\"sceneFps\":$v}"; done); [ "$c" = 400400400400 ] && fps_are 24 24 && ok "481, -1, 1.5 and a text → 400, nothing changed" || bad "bad rates → $c, $(fps_say)"
+post /settings '{"sceneFps":15}' >/dev/null; sfps 60; fps_ok 15 60 "15 and 60 again"
+# its own wallpaper, the same scene on both, a playlist from a video to a scene and back
+post /apply "{\"path\":\"$SCN\",\"screen\":\"$S2\"}" >/dev/null; waitfor $WAIT eval '[ "$(oget out:VIRTUAL-2.group)" = "$S2" ] && v_are "$SCN" "$SCN"' || bad "precondition: the scene on $S2 as its own → $(vs)"
+fps_ok 15 60 "the same scene as $S2's own wallpaper → the same rates"
+pl_play "[\"$A\",\"$SCN\"]" "$S2"; post "/playlist/state?screen=$S2" '{"settings":{"intervalSeconds":600}}' >/dev/null
+waitfor $WAIT v_are "$SCN" "$A" || bad "precondition: [a, the scene] on $S2 → $(vs)"
+f=""; for want in "$SCN" "$A"; do post /next "{\"screen\":\"$S2\"}" >/dev/null; waitfor $WAIT v_are "$SCN" "$want" && fps_are 15 60 || f="$f $(vs) $(fps_say);"; done
+[ -z "$f" ] && ok "its playlist from a video to a scene and back → the same rates" || bad "its playlist:$f"
+post /apply "{\"path\":\"$SCN\"}" >/dev/null; waitfor $WAIT v_are "$SCN" "$SCN" || bad "precondition: the scene on All again → $(vs)"
+fps_ok 15 60 "an apply on All: a follower again, with its own rate"
+# the player's own limits stay over it: paused, then set
+post /pause '{}' >/dev/null; sfps 30; fps_ok 15 30 "set while paused"; post /pause '{}' >/dev/null; sfps 60
+limits_are() { [ "$(for p in scene_throttle vram_low_mode; do ctl get "{\"path\":\"player.$p\"}" | jq -r .value; done | xargs)" = "$1" ]; }
+limits() { c=$(code_of /settings "{\"autoThrottleScenes\":$1,\"vramLowMode\":\"$2\"}"); waitfor $WAIT limits_are "$1 $2" || bad "precondition: throttle $1, low VRAM $2 → $c"; }
+limits false pause; sfps 45; fps_ok 15 45 "low VRAM set to pause, the throttle off: the rate is set as ever"
+limits true stop; sfps 60
+# out of use and back, unplugged and back, the global changed meanwhile
+post /screens/"$S2" '{"use":false}' >/dev/null; post /settings '{"sceneFps":20}' >/dev/null; post /screens/"$S2" '{"use":true}' >/dev/null
+waitfor $WAIT v_are "$SCN" "$SCN" || bad "in use again: $(vs)"; fps_ok 20 60 "out of use and back, the global now 20 → its own"
+unplug VIRTUAL-2; post /settings '{"sceneFps":15}' >/dev/null; plug VIRTUAL-2; waitfor $WAIT v_are "$SCN" "$SCN" || bad "VIRTUAL-2 back: $(vs)"
+fps_ok 15 60 "unplugged and back, the global now 15 → its own"
+tv() { ctl headless.add_output "{\"name\":\"$1\",\"width\":320,\"height\":180,\"make\":\"Acme\",\"model\":\"X1\",\"description\":\"Acme X1 $2 ($1)\"}" >/dev/null; waitfor 5000 eval '[ -n "$(sid_on '"$1"')" ]' || bad "precondition: $1"; }
+tv VIRTUAL-3 SN42; post /screens/"$(sid_on VIRTUAL-3)" '{"sceneFps":48}' >/dev/null; unplug VIRTUAL-3
+tv VIRTUAL-4 SN42; tv VIRTUAL-3 SN77
+waitfor 3000 eval 'near "$(oget out:VIRTUAL-4.scene_fps)" 48 && near "$(oget out:VIRTUAL-3.scene_fps)" 15' && fps_are 15 60 && ok "a monitor on another connector brings its rate; another monitor on the one it had gets the global" \
+  || bad "moved to VIRTUAL-4: V4 $(oget out:VIRTUAL-4.scene_fps) (want 48), V3 $(oget out:VIRTUAL-3.scene_fps) (want 15), $(fps_say)"
+post /screens/"$(sid_on VIRTUAL-4)" '{"sceneFps":null}' >/dev/null; unplug VIRTUAL-3; unplug VIRTUAL-4
+# a crash; a player without a snapshot; the app restarted after both values changed with it closed
+kill -9 "$(comp_pid)"; waitfor $WAIT eval '[ -n "$(comp_pid)" ] && v_are "$SCN" "$SCN"' || bad "precondition: back after a crash → $(vs)"; CP=$(comp_pid)
+fps_ok 15 60 "a player crash → the same rates"
+backend_down; jq '.SceneFps = 25' "$SFJ" > "$T/j" && mv "$T/j" "$SFJ"; jq --arg id "$S2" '(.Screens[] | select(.Id==$id) | .SceneFps) = 50' "$SJ" > "$T/j" && mv "$T/j" "$SJ"
+backend_up backend-scenefps.log; fps_ok 25 50 "the app restarted, both changed meanwhile → both on the player" 8000
+backend_down; player_quit; rm -f "$SNAP"; restore_cli; waitfor $WAIT v_are "$SCN" "$SCN" || bad "precondition: liascape restore → $(vs)"
+fps_ok 25 50 "a new player with nothing saved, the app closed (liascape restore) → both"
+backend_up backend-scenefps2.log; post /settings '{"sceneFps":15}' >/dev/null; sfps 60; fps_ok 15 60 "15 and 60 again"
+# one picture across the screens: every part at the global (parts unlike the next section's: it counts their log lines, and
+# the log drops one it wrote less than 10 s ago)
+post /screens/"$S1" '{"x":0,"y":0}' >/dev/null; post /screens/"$S2" '{"x":640,"y":180}' >/dev/null
+post /screens/all '{"span":true}' >/dev/null; fps_ok 15 15 "one picture across both → the global on both"
+c=$(code_of /screens/"$S2" '{"sceneFps":30}'); [ "$c" = 400 ] && grep -q "part of one picture: its scene frame rate" "$T/code.json" && [ "$(scr_on VIRTUAL-2 | jq -c .sceneFps)" = 60 ] \
+  && ok "…one for a part of it → 400 ($(jq -r .error "$T/code.json")), its 60 kept" || bad "{sceneFps} on a part → $c $(cat "$T/code.json"), /screens $(scr_on VIRTUAL-2 | jq -c .sceneFps)"
+post /apply "{\"path\":\"$A\",\"screen\":\"$S2\"}" >/dev/null; waitfor $WAIT v_are "$SCN" "$A" || bad "precondition: a on $S2 → $(vs)"
+fps_ok 15 60 "$S2 leaves the picture → its own"
+post /screens/"$S2" '{"follow":true}' >/dev/null; waitfor $WAIT v_are "$SCN" "$SCN" || bad "precondition: $S2 follows All → $(vs)"
+fps_ok 15 15 "…and joins it again → the global"
+post /screens/all '{"span":false}' >/dev/null; fps_ok 15 60 "one picture off → its own"
+sfps null; stop_now
 echo "== screens: one picture across the screens"
 # "Show as one picture across the screens" (`/screens/all {span}`): every screen following All draws its part of All's
 # picture (`out:<c>.span`, Player/ScreenSpan.cs). Set in one request (`outputs.span`, logged) when nothing switches; a switch

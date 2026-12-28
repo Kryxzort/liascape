@@ -121,7 +121,9 @@ rarely come back to it ("they just put a playlist on them and rarely open it"). 
   - Real failures keep the existing error modal.
 
 ## Decisions from the builder check (owner's answers marked; the rest are the writer's calls)
-- **Scene frame rate (writer):** one global "Scene frame rate" in Settings for every screen; a screen's own comes later.
+- **Scene frame rate (writer):** a global "Scene frame rate" in Settings, and a screen's own over it in its settings, a
+  follower's too (the player holds each output to its own rate, the scene stays one source). One picture across the
+  screens takes the global on every part. No per-wallpaper level.
 - **How per-screen values combine (owner):** specificity wins, nothing multiplies — the wallpaper's own value > the
   screen's > the global, for volume, speed, fit and FPS. A wallpaper's own settings (its volume, speed, scene
   properties) are either the same on every screen or set per screen — a choice in the item sidebar; per screen adds

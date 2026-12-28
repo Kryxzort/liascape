@@ -871,7 +871,7 @@ export const Settings = memo(function Settings() {
             options={[{ value: "fill", label: "Fill" }, { value: "fit", label: "Fit" }]} />
         </Row>
         <Row label="Video frame rate cap" hint="0 means no cap. Scenes have a frame rate of their own." rk="videoFpsCap"><NumInput min={0} max={480} value={g("videoFpsCap", 0)} onChange={(v) => set("videoFpsCap", v)} /></Row>
-        {g("allowScenes", false) && <Row label="Scene frame rate" hint="how often scenes are drawn, on every screen. 0 follows each screen's refresh rate." rk="sceneFps">
+        {g("allowScenes", false) && <Row label="Scene frame rate" hint="how often scenes are drawn, on screens without a rate of their own. 0 follows each screen's refresh rate." rk="sceneFps">
           <NumInput min={0} max={480} value={g("sceneFps", 15)} onChange={(v) => set("sceneFps", v)} /></Row>}
         <Row label="Hardware decoding" hint="lets the GPU decode video. Auto picks what works." rk="hwDec">
           <Select value={g("hwDec", "auto")} onChange={(v) => set("hwDec", v)}

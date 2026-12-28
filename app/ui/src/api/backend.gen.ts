@@ -388,6 +388,7 @@ export interface ScreenSetup {
   arranged?: boolean;
   fit?: string | null;
   fpsCap?: number | null;
+  sceneFps?: number | null;
   volume?: number | null;
   speed?: number | null;
   muted?: boolean;
@@ -412,6 +413,7 @@ export interface ScreenView {
   logicalHeight?: number;
   fit?: string | null;
   fpsCap?: number | null;
+  sceneFps?: number | null;
   volume?: number | null;
   muted?: boolean;
   speed?: number | null;

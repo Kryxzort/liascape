@@ -47,7 +47,7 @@ namespace Liascape.Models;
     // the body says, and /library/watched edits it.
     public List<WatchedFolder> WatchedFolders { get; set; } = [];
     public bool AllowScenes { get; set; } = false;
-    // "Scene frame rate": `out:*.scene_fps`, on every screen (0 = the screen's refresh, the player's meaning; 15 =
+    // "Scene frame rate": `out:<c>.scene_fps`, on every screen without its own (ScreenSetup.SceneFps; 0 = the screen's refresh, the player's meaning; 15 =
     // Wallpaper Engine's own default). Guard: scripts/test-settings-merge.sh § sceneFps
     private int _sceneFps = 15;
     public int SceneFps { get => _sceneFps; set => _sceneFps = Math.Clamp(value, 0, 480); }
