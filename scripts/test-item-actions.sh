@@ -1033,6 +1033,7 @@ kill "$FP" 2>/dev/null
 echo "== workshop copy: one the backend died in is cleared at the next start"
 # a FIFO in a sub-folder (copied after the folder's own files) holds the copy half-way
 WC=$WE/950000001; mkdir -p "$WC/sub"; vid "$WC/v.mp4"; printf '{"type":"video","file":"v.mp4","title":"Half Copy"}' > "$WC/project.json"; mkfifo "$WC/sub/hold.bin"
+mkdir -p "$LIB/local"; [ -s "$LIB/local/index.json" ] || echo '{}' > "$LIB/local/index.json"   # a cleared library has none
 KC=$WE/950000002; cp -r "$WC" "$KC"; sed -i 's/Half Copy/Half Keep/' "$KC/project.json"; ln -s "$KC" "$LIB/local/950000002"
 jq -c '. + {"950000002": {"title": "Half Keep", "workshopId": "950000002"}}' "$LIB/local/index.json" > "$T/lidx" && mv "$T/lidx" "$LIB/local/index.json"
 wsums() { (cd "$WE" && find 950000001 950000002 -printf '%y %p %s %T@\n' | sort; sha1sum 95000000[12]/v.mp4 95000000[12]/project.json) | sha1sum; }

@@ -669,11 +669,13 @@ case "$f" in
 X
 o=$(python3 -I "$ROOT/scripts/arm-cell-counts.py" "$M4" 2>&1 | awk -F'\t' '{ printf "%s %s", $1, $2 }')
 [ "$o" = "14 layout=8 plbar=4 presence=2" ] && ok "the PlaylistBar.tsx arm counts the real probes' lists: 8 + 4 + 2" || bad "PlaylistBar.tsx arm on the real probes: '$o' (want 14 layout=8 plbar=4 presence=2)"
-# three arms have a cap of their own, a little over what they run now: the hidden cards' and the background operations' probes run
-# whole for the file they guard, and the item sidebar's cells sit in five probes
+# five arms have a cap of their own, a little over what they run now: the hidden cards' and the background operations' probes run
+# whole for the file they guard, the item sidebar's cells sit in five probes and the playlist bar's edits in three, and the screen
+# carousel is most of what probe-screens tests
 o=$(python3 -I "$ROOT/scripts/arm-cell-counts.py" --check 20 --allow src/backend/Helpers/HiddenItems.cs=28 \
-    --allow src/backend/Web/LibraryOps.cs=26 --allow app/ui/src/components/ItemSide.tsx=23 "$ROOT" 2>&1) \
-  && ok "no arm of matrix-cells-for.sh runs more than 20 cells of other probes (three: their own cap), each named cell exists" || bad "arms over the cap: $o"
+    --allow src/backend/Web/LibraryOps.cs=26 --allow app/ui/src/components/ItemSide.tsx=23 --allow app/ui/src/store/playlistBar.ts=24 \
+    --allow app/ui/src/components/ScreenCarousel.tsx=23 "$ROOT" 2>&1) \
+  && ok "no arm of matrix-cells-for.sh runs more than 20 cells of other probes (five: their own cap), each named cell exists" || bad "arms over the cap: $o"
 
 # the landing runs both: the --changed cells and each other probe's cells
 G2=$R/.claude/worktrees/agent-g2; mkagent agent-g2
