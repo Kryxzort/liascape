@@ -1809,6 +1809,10 @@ struct ParticleCase {
     std::string childOrigin = "0 0 0", parentScale = "1 1 1";
     std::string childType = "static";
     int parentFlags = 0;
+    /** the objects above the system's, outermost first (origin, angles, scale), the first one at x y; the system's object then
+        stands at `origin` in the last one's space */
+    std::vector<std::array<std::string, 3>> parents;
+    std::string origin = "0 0 0";
 };
 static bool particle_box (const ParticleCase& c, ParticleBox& box) {
     const std::string white = "{\"name\":\"colorrandom\",\"min\":\"255 255 255\",\"max\":\"255 255 255\"},"
@@ -1831,6 +1835,18 @@ static bool particle_box (const ParticleCase& c, ParticleBox& box) {
     object.replace (object.find (from), from.size (),
                     c.child ? "\"scale\":\"" + c.parentScale + "\",\"angles\":\"0 0 0\""
                             : "\"scale\":\"" + c.scale + "\",\"angles\":\"" + c.angles + "\"");
+    if (!c.parents.empty ()) {
+        const std::string at = "\"origin\":\"" + std::to_string (c.x) + " " + std::to_string (c.y) + " 0\"";
+        object.replace (object.find (at), at.size (), "\"origin\":\"" + c.origin + "\",\"parent\":"
+                                                          + std::to_string (10 + c.parents.size () - 1));
+        for (size_t i = c.parents.size (); i-- > 0;) {
+            const auto& [origin, angles, scale] = c.parents[i];
+            const std::string above = "{\"id\":" + std::to_string (10 + i) + ",\"name\":\"g\",\"origin\":\""
+                + (i == 0 ? std::to_string (c.x) + " " + std::to_string (c.y) + " 0" : origin) + "\",\"scale\":\"" + scale
+                + "\",\"angles\":\"" + angles + "\"" + (i == 0 ? "" : ",\"parent\":" + std::to_string (10 + i - 1)) + "},";
+            object.insert (0, above);
+        }
+    }
     std::vector<std::string> files;
     const std::string dir = particle_scene (
         object, "0 0 0", { { "system.json", c.child ? parent : system }, { "child.json", system } }, files);
@@ -2015,6 +2031,78 @@ static bool particle_world_space_keeps_the_emitters_origin () {
     const auto under = [] (ParticleCase& c) { c.child = true; c.parentScale = "3 3 1"; c.childOrigin = "4 0 0"; };
     is ("local child at 4 under scale 3, emitter origin 4", 0, under, 56, 16, 6);
     is ("world-space child at 4 under scale 3, emitter origin 4", 1, under, 48, 16, 2);
+    return ok;
+}
+
+static std::string world_scene (const std::string& general, const std::string& objects, const std::string& eye = "0 0 10");
+static std::pair<int, int> span_x (const ScriptRig& rig, int y, bool (*hit) (const std::array<unsigned char, 4>&), int step = 2);
+static bool is_red (const std::array<unsigned char, 4>& px);
+static constexpr int kW3 = 1920, kH3 = 1080;
+// a system under objects turned about x or y takes the whole of their turn, not its z alone (WE 2.9.78, in 2D scenes as in
+// 3D ones; unpatched it stayed in the picture's plane: 3276522107's wind bands of the right window were in the left one)
+static bool particle_takes_its_parents_whole_turn () {
+    if (!script_tests_can_run ()) {
+        return true;
+    }
+    const std::string none = "0 0 0", one = "1 1 1", y60 = "0 1.0471976 0", x60 = "1.0471976 0 0", y90 = "0 1.5707963 0",
+                      x90 = "1.5707963 0 0";
+    bool ok = true;
+    const auto is = [&] (const char* what, const std::vector<std::array<std::string, 3>>& parents, const std::string& origin,
+                         const std::function<void (ParticleCase&)>& set, double x, double y, double w, double h) {
+        ParticleCase c;
+        c.parents = parents;
+        c.origin = origin;
+        set (c);
+        ok &= particle_box_is (what, c, x, y, w, h);
+    };
+    const auto plain = [] (ParticleCase&) { };
+    is ("a parent without a turn, system at 8 4", { { none, none, one } }, "8 4 0", plain, 40, 20, 2, 2);
+    is ("turned 60 about y, system at 16 4", { { none, y60, one } }, "16 4 0", plain, 40, 20, 2, 2);
+    is ("turned 60 about x, system at 8 8", { { none, x60, one } }, "8 8 0", plain, 40, 20, 2, 2);
+    is ("turned 90 about y, system 12 behind", { { none, y90, one } }, "0 4 12", plain, 44, 20, 2, 2);
+    is ("90 about y in 90 about x, system at 0 4 8", { { none, x90, one }, { none, y90, one } }, "0 4 8", plain, 40, 16, 2, 2);
+    const std::string spread = "\"origin\":\"0 0 0\",\"distancemin\":\"12 8 0\",\"distancemax\":\"12 8 0\"";
+    is ("local, turned 60 about y, box 12 8", { { none, y60, one } }, none, [&] (ParticleCase& c) { c.emitter = spread; }, 32, 16,
+        14, 18);
+    is ("world-space, turned 60 about y, box 12 8", { { none, y60, one } }, none,
+        [&] (ParticleCase& c) { c.emitter = spread; c.flags = 1; }, 32, 16, 14, 18);
+    // a parent's scale goes along its own axes, not the turned system's
+    is ("world-space, turned 90 about z in scale 3 1, box 8 4", { { none, none, "3 1 1" } }, none,
+        [&] (ParticleCase& c) {
+            c.emitter = "\"origin\":\"0 0 0\",\"distancemin\":\"8 4 0\",\"distancemax\":\"8 4 0\"";
+            c.angles = "0 0 1.5707963";
+            c.flags = 1;
+        }, 32, 16, 26, 18);
+    // 15 steps: 0.5 s
+    is ("turned 60 about y, velocity 40", { { none, y60, one } }, none,
+        [] (ParticleCase& c) { c.velocity = "40 0 0"; c.steps = 15; }, 42, 16, 2, 2);
+
+    // a 3D scene: 2 units into the depth of a parent turned by 90 degrees are 2 units to the right, 2 / 9.326 of the height
+    const std::string system = "{\"material\":\"materials/opaque.json\",\"maxcount\":1,\"emitter\":[{\"name\":\"boxrandom\","
+        "\"origin\":\"0 0 0\",\"distancemin\":\"0 0 0\",\"distancemax\":\"0 0 0\",\"rate\":0,\"instantaneous\":1}],"
+        "\"initializer\":[{\"name\":\"sizerandom\",\"min\":1,\"max\":1},{\"name\":\"colorrandom\",\"min\":\"255 0 0\",\"max\":"
+        "\"255 0 0\"},{\"name\":\"lifetimerandom\",\"min\":100,\"max\":100}]}\n";
+    std::string inDepth = particle_object (1, "system.json", 0, 0);
+    const std::string from = "\"origin\":\"0 0 0\"";
+    inDepth.replace (inDepth.find (from), from.size (), "\"origin\":\"0 0 2\",\"parent\":10");
+    const std::string dir = world_scene (
+        "", "{\"id\":10,\"name\":\"g\",\"origin\":\"0 0 0\",\"scale\":\"1 1 1\",\"angles\":\"" + y90 + "\"}," + inDepth);
+    mkdir ((dir + "/particles").c_str (), 0755);
+    mkdir ((dir + "/materials").c_str (), 0755);
+    write_file (dir + "/materials/opaque.json", particle_material ("translucent"));
+    write_file (dir + "/particles/system.json", system);
+    ScriptRig rig;
+    rig.width = kW3;
+    rig.height = kH3;
+    CHECK (particle_rig_open (rig, dir, { "materials/opaque.json", "particles/system.json" }), "load/build of %s failed", dir.c_str ());
+    for (int i = 0; i < 3; i++) {
+        rig.step ();
+    }
+    const auto across = span_x (rig, kH3 / 2, is_red);
+    const double want = kW3 / 2 + 2.0 / (2.0 * 10.0 * std::tan (25.0 * M_PI / 180.0)) * kH3;
+    printf ("    3D, turned 90 about y, system at 0 0 2: columns %d..%d (want them around %.0f)\n", across.first, across.second, want);
+    CHECK (across.first >= 0 && std::abs ((across.first + across.second) / 2.0 - want) <= 4, "3D: at %d..%d, not around %.0f",
+           across.first, across.second, want);
     return ok;
 }
 
@@ -2218,6 +2306,71 @@ static bool rope_faces_the_eye () {
     CHECK (high - low + 1 >= 7 && right - left + 1 <= 6, "the rope is %d px wide and %d high, not turned to the eye",
            right - left + 1, high - low + 1);
     return true;
+}
+
+// a material with `cullmode` "normal" culls the backs, as WE 2.9.78 does: every renderer's sprites and ribbons face the eye and
+// are drawn, a `fixed` sprite seen from behind and a mirrored system aren't (unpatched the other way round for all but
+// `spritetrail`: 3276522107's rain and the birds of 3479521040 were never drawn)
+static bool particle_culls_its_backs () {
+    if (!script_tests_can_run ()) {
+        return true;
+    }
+    const std::string half = "0 3.1415927 0", none = "0 0 0", one = "1 1 1", mirrored = "-1 1 1";
+    const std::string fixed = "\"name\":\"sprite\",\"orientation\":\"fixed\",\"axis\":\"0 0 1\"";
+    const std::vector<std::string> two = { "-8 0 0", "8 0 0" }, middle = { "0 0 0" };
+    const struct {
+        const char* what;
+        std::string renderer;
+        std::vector<std::string> at;
+        std::string velocity, angles, scale;
+        bool drawn;
+    } cases[] = {
+        { "sprite", "\"name\":\"sprite\"", middle, none, none, one, true },
+        { "sprite, turned half round", "\"name\":\"sprite\"", middle, none, half, one, true },
+        { "sprite, mirrored", "\"name\":\"sprite\"", middle, none, none, mirrored, false },
+        { "fixed sprite", fixed, middle, none, none, one, true },
+        { "fixed sprite, from behind", fixed, middle, none, half, one, false },
+        { "spritetrail", "\"name\":\"spritetrail\",\"length\":1,\"maxlength\":10", middle, "10 0 0", none, one, true },
+        { "spritetrail, mirrored", "\"name\":\"spritetrail\",\"length\":1,\"maxlength\":10", middle, "10 0 0", none, mirrored, false },
+        { "rope", "\"name\":\"rope\"", two, none, none, one, true },
+        { "rope, turned half round", "\"name\":\"rope\"", two, none, half, one, true },
+        { "rope, mirrored", "\"name\":\"rope\"", two, none, none, mirrored, false },
+        { "ropetrail", "\"name\":\"ropetrail\",\"length\":1,\"segments\":4", middle, "20 0 0", none, one, true },
+        { "ropetrail, mirrored", "\"name\":\"ropetrail\",\"length\":1,\"segments\":4", middle, "20 0 0", none, mirrored, false },
+    };
+    bool ok = true;
+    for (const auto& c : cases) {
+        std::string object = particle_object (1, "system.json", 32, 16);
+        const std::string from = "\"scale\":\"1 1 1\",\"angles\":\"0 0 0\"";
+        object.replace (object.find (from), from.size (), "\"scale\":\"" + c.scale + "\",\"angles\":\"" + c.angles + "\"");
+        for (const bool culled : { false, true }) {
+            std::vector<std::string> files;
+            const std::string dir = particle_scene (object, "0 0 0", { { "system.json", rope_system (c.renderer, c.at, c.velocity) } }, files);
+            if (culled) {
+                std::string material = particle_material ("translucent");
+                material.replace (material.find ("nocull"), 6, "normal");
+                write_file (dir + "/materials/opaque.json", material);
+            }
+            ScriptRig rig;
+            CHECK (particle_rig_open (rig, dir, files), "load/build of %s failed", dir.c_str ());
+            for (int i = 0; i < 12; i++) {
+                rig.step ();
+            }
+            int lit = 0;
+            for (int row = 0; row < 32; row++) {
+                lit += lit_run (rig, false, row).count;
+            }
+            if (culled) {
+                printf ("    %-28s cullmode normal: %d px (want %s)\n", c.what, lit, c.drawn ? "some" : "none");
+            }
+            const bool want = !culled || c.drawn;
+            if ((lit > 0) != want) {
+                printf ("    FAIL %s, cullmode %s: %d px\n", c.what, culled ? "normal" : "nocull", lit);
+                ok = false;
+            }
+        }
+    }
+    return ok;
 }
 
 // `ropetrail` draws a trail behind each particle, never a line between two (unpatched: one line through all, nothing for
@@ -8878,12 +9031,10 @@ static bool particle_brightness_scales_an_hdr_scenes_colour () {
 // ---------------------------------------------------------------------------------------------
 // B14: 3D scenes (docs/player/spikes/we-lwe-gap-audit.md G19–G29, E13, E14). wallpaper64.exe 2.8.485: the scene loader
 // GH 0x1401b6c60 (no orthogonalprojection = perspective), the perspective GH 0x1401b3f70, the object matrix
-// GH 0x1401b5170 / 0x14020af40, the lights GH 0x1401bf270, the fog GH 0x1401ba300. A 3D scene renders 1920x1080
-
-static constexpr int kW3 = 1920, kH3 = 1080;
+// GH 0x1401b5170 / 0x14020af40, the lights GH 0x1401bf270, the fog GH 0x1401ba300. A 3D scene renders 1920x1080 (kW3 x kH3)
 
 // a 3D scene: no orthogonalprojection, the eye on +z looking at the origin, fov 50 (vertical), and `general` more
-static std::string world_scene (const std::string& general, const std::string& objects, const std::string& eye = "0 0 10") {
+static std::string world_scene (const std::string& general, const std::string& objects, const std::string& eye) {
     char tmpl[] = "/tmp/lwe-world-scene.XXXXXX";
     const char* dir = mkdtemp (tmpl);
     if (!dir) {
@@ -8904,7 +9055,7 @@ static std::array<unsigned char, 4> pixel_xy (const ScriptRig& rig, int x, int y
 }
 
 // the columns (x0..x1) of row y where `hit` holds, -1 -1 when none
-static std::pair<int, int> span_x (const ScriptRig& rig, int y, bool (*hit) (const std::array<unsigned char, 4>&), int step = 2) {
+static std::pair<int, int> span_x (const ScriptRig& rig, int y, bool (*hit) (const std::array<unsigned char, 4>&), int step) {
     int first = -1, last = -1;
     for (int x = 0; x < kW3; x += step) {
         if (hit (pixel_xy (rig, x, y))) {
@@ -10936,6 +11087,7 @@ int main (int argc, char** argv) {
     run ("particle_child_scale_as_we", particle_child_scale_as_we);
     run ("particle_world_space_leaves_the_objects_scale", particle_world_space_leaves_the_objects_scale);
     run ("particle_world_space_keeps_the_emitters_origin", particle_world_space_keeps_the_emitters_origin);
+    run ("particle_takes_its_parents_whole_turn", particle_takes_its_parents_whole_turn);
     run ("particle_control_points", particle_control_points);
     run ("puppet_warp_as_we", puppet_warp_as_we);
     run ("parallax_follows_the_pointer", parallax_follows_the_pointer);
@@ -11076,6 +11228,7 @@ int main (int argc, char** argv) {
     run ("rope_spline_tangent_factor", rope_spline_tangent_factor);
     run ("rope_runs_through_its_particles", rope_runs_through_its_particles);
     run ("rope_faces_the_eye", rope_faces_the_eye);
+    run ("particle_culls_its_backs", particle_culls_its_backs);
     run ("ropetrail_trails_each_particle", ropetrail_trails_each_particle);
     run ("ropetrail_texture_and_fades_as_we", ropetrail_texture_and_fades_as_we);
     run ("ropetrail_starts_after_the_prewarm", ropetrail_starts_after_the_prewarm);

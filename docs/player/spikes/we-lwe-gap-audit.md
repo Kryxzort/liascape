@@ -3806,8 +3806,79 @@ library (1300 × 16), none for any other renderer.
 born here (still sprites in follow children, the parent at 100 px/s: 352 px between 1.5 and 5 s in WE, 0 here;
 in a world-space child they stay in both; when the parent dies they stop where they are). It is the glow at the head of
 the shooting stars in 12 library scenes. A follow child of a prewarmed parent isn't drawn at all in WE.
-3276522107's second wind system (177, its parent is the first, 156, turned 90° about y) belongs in the right window; here it is
-drawn in the left one, small and too far away, before and after: a 3D scene's particle system doesn't take its
-parent's turn about x and y. Its wind bands also start over about half the height they have in WE (spread over the left
-edge, sd 178 px against 314): a `boxrandom` emitter with `directions` "1 0.5 1" and `distancemin` "0 -600 0"; which of the two
-WE reads otherwise isn't known. The rain of that scene (167) draws nothing on black, in WE too.
+3276522107's second wind system (177) was drawn in the wrong window: fixed in the next section. Its wind bands also start
+over about half the height they have in WE (spread over the left edge, sd 178 px against 314): a `boxrandom` emitter with `directions` "1 0.5 1" and `distancemin` "0 -600 0"; which of the two
+WE reads otherwise isn't known. The rain of that scene (167) draws nothing on black, in WE too: it is
+tinted by what is behind it.
+
+### Particle systems under turned parents, and which side is culled (2026-12-28)
+
+WE 2.9.78, private scenes at 30 fps with a texture that is its own UV map, ours rendered at each frame's scene time. A
+particle system's place came from the 2D form of its parents' chain (origins turned by the sum of the z angles, scales
+multiplied, x and y the system's own), so a parent's turn about x or y was lost.
+
+**The rule.** The matrices multiply, world = parent world × local (GH 0x1401b5170), as for every object, and in a 2D scene as
+in a 3D one: a 2D scene draws the turned system flattened, and depth under a turn becomes a sideways offset.
+
+**Observed**: 30 systems in a 2D scene and the same 30 in a 3D one (a straight camera), every lit blob of WE's against the
+nearest of ours at two times:
+
+| | 2D | 3D |
+|---|---|---|
+| blobs in WE | 75 | 57 |
+| within 3 px, before | 25 | 15 |
+| within 3 px, after | 75 (69 of 76 at 4 s: the others, all under gravity, 3 px off, as before) | 57 |
+
+The cases: a system 150 beside, 80 above or 150 behind a parent turned 60 or 90 degrees about y or x; two deep (y in x); a
+particle system as the parent; parents turned about all three axes, scaled "1.5 1 1" or mirrored "-1 1 1"; a system's own turn
+that takes its parent's back. Under them local and world-space systems (flags 1), velocity, gravity, a control point of
+the system and one in the scene, `rope`, `ropetrail`, `spritetrail`, static and follow children, and sprites of
+orientation screen, upright and fixed. Nothing but the parents' matrix had to change: what a world-space system takes from it,
+how a sprite faces the camera and how a ribbon faces the eye follow the earlier sections' rules with it.
+
+**The library** (118 scenes, 7 of them 3D). 13 have a system under another object, three of them under one that turns about x
+or y:
+
+| scene | systems | what changed |
+|---|---|---|
+| 3276522107 (3D) | 177 wind under 156, 169 rain under 167, 188 drops under 165 | wind, rain and drops are each in both windows |
+| 3509243656 (3D) | 409, 551, 2084, 2097 (dust, stars) under group 245, whose script turns it | they turn with the scene; the same until the turn starts, 3.5-3.9 % of the pixels at 5 s, distance 0.092 / 0.089 → 0.084 / 0.087 |
+| 3516174947 (2D) | six groups of rocks under 171 and 653 | nothing by default (both parents hidden); with the style "Desperation" 0.07 % of the pixels |
+
+The other ten are pixel-equal at seed 7, but for one particle (122 px) in one frame of 3414858021.
+
+**3276522107's wind alone**, 75 frames of WE over 11 s against ours, seeds 7 / 11:
+
+| window | | light (mean) | bands in a column | band width, px (10th / 50th / 90th) |
+|---|---|---|---|---|
+| left | WE | 2.94 | 1.37 | 15 / 35 / 63 |
+| | before | 3.74 / 3.69 | 1.99 / 2.06 | 8 / 20 / 55, 7 / 21 / 57 |
+| | after | 2.84 / 2.81 | 1.37 / 1.29 | 14 / 33 / 64, 16 / 36 / 63 |
+| right | WE | 2.27 | 1.39 | 13 / 27 / 54 |
+| | before | 0 | 0 | |
+| | after | 2.77 / 2.68 | 1.28 / 1.27 | 13 / 36 / 61, 16 / 32 / 62 |
+
+**`cullmode` "normal".** With the turn right, the rain of that scene still didn't show: its material culls backs, and the core
+culled the fronts (our space is WE's mirrored in y, so the winding is reversed). WE with every renderer: what faces the eye
+is drawn, turned half round too; a mirrored system (scale "-1 1 1") and a `fixed` sprite from behind aren't. Ours drew
+exactly the others, `spritetrail` apart, whose shader turns it over once more. The front face is set for the particle draws
+now. Six library scenes have such a particle material: 3276522107 (rain), 3479521040 and 3490034653 (birds), 3185025875
+and 3463520581 (gusts of wind), 2908585704. Before and after at seed 7, three times each beside WE's frames: the birds of
+3479521040, the star of light over the horizon of 2908585704, leaves in 3463520581 and specks in 3185025875 are drawn now, and
+WE has them; 3490034653 is pixel-equal, its birds being hidden by default (`newproperty18`). The distances move by at most
+0.001: the particles are small. 3185025875 is far from WE at 6 s with and without the fix (0.68): a warm light is missing.
+
+**The whole of 3276522107**, distance to WE at 0.5 / 2 / 5 s: seed 7 0.143 / 0.125 / 0.145 → 0.154 / 0.138 / 0.124, seed 11
+0.151 / 0.135 / 0.141 → 0.161 / 0.136 / 0.143. Its bands and rain are random, so the frame distance says little; the table
+above is the measure. The rain is drawn as slanted streaks that refract what is behind them, over 0.1-0.7 % of the pixels;
+at 5 s WE's are plainer, and whether that is chance isn't known.
+
+**Cost.** 600 steps of 3276522107, each finished on the GPU, the median frame of five rounds in ms: 3.57 / 3.59 / 3.55 / 3.54 /
+3.54 before, 3.56 / 3.73 / 3.56 / 3.57 / 3.56 after.
+
+**Fixed**: two fork commits, "particles: a system takes the whole turn of its parents" and "particles: cullmode normal culls the
+back, not the front". Guards: host_api_test `particle_takes_its_parents_whole_turn`, `particle_culls_its_backs`.
+
+**Left**, all there before: a `spritetrail`'s texture is mirrored across the trail; a static child's sprites don't turn with
+their child entry (its places do); a perspective-flag system (flags 4) in a 3D scene is drawn where WE shows nothing.
+No library scene has the last two.

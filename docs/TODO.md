@@ -560,15 +560,17 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
         it dies. So the glow of a shooting star stays at its start instead of its head (12 scenes, 3319542538 and
         3516106265 among them). A follow child of a prewarmed parent isn't drawn in WE: check that with it. Gap audit,
         "Ropes and particle trails against WE".
-      - 3276522107 (3D): the wind bands of the right window (particle system 177) are drawn in the left one, small and too far
-        away, on top of the left one's own: a system in a 3D scene doesn't take the turn about x and y of its parent
-        (156). Its rain systems (169 under 167) are nested the same way.
       - 3276522107's wind bands start over about half the height they have in WE: a `boxrandom` emitter with `directions`
         "1 0.5 1" and a negative `distancemin`; find out which of the two WE reads otherwise.
       - 3319542538's chimney smoke is one smooth, winding plume in WE and separate puffs side by side here (sprites with a
         `turbulentvelocityrandom` initializer, seen at 5 s with two seeds): find out how WE's puffs follow each other.
-      - A local child particle system's forces ignore its child scale (WE scales them), and a static local grandchild
-        ignores its parent's child entry. No library scene shows either.
+      - A local child particle system's forces ignore its child scale (WE scales them), a static local grandchild ignores
+        its parent's child entry, a static child's sprites don't turn with their child entry, and a 3D scene's
+        perspective-flag system (flags 4) is drawn where WE shows nothing. No library scene shows any of them.
+      - A `spritetrail`'s texture is mirrored across the trail (WE's upper side is our lower one): the shader's cross product
+        in our y-down space, so its quads have to be made on the CPU as the ropes' are. 30 scenes have one, most with a
+        symmetric texture; the refracting raindrops are the likeliest to show it. Gap audit, "Particle systems under
+        turned parents".
       - 3489263099: the bright vertical drops behind the window are missing (WE draws them at every reference time).
       - The 0.5 s reference frames of parallax scenes (3233141951, 3219908811, 3363252053, 3354740764, 2951169110,
         3289734539): WE's pointer arrives late in the capture; nudge earlier, or take that frame from wallpiper.
