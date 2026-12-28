@@ -13,18 +13,22 @@ import { holdWhileFast, scrollingFast } from "./fastScroll";
 // While a list scrolls fast its cards don't take the pointer (components/fastScroll.ts): the look leaves the hovered card at
 // once, its preview (`previewed`, what useCardHover tells) goes back only once the list slows. Handing it back mounts a
 // <video> and drops one up to 0.3 s later, by then off screen, in the middle of the glide.
-// Guard: probe-sidebar side:open:hover, probe-layout perf:glideHold, perf:glideHold:native
+// A press that began off the cards (a selection box, hooks/useMarquee.ts) hovers none it is dragged over until it is released:
+// the box's first move often reaches a card, and its preview was mounted under the box only to be dropped at once, leaving the
+// page's layout dirty right where the box reads the cards' places.
+// Guard: probe-sidebar side:open:hover, probe-layout perf:glideHold, perf:glideHold:native, probe-select perf:drag, lib:pressHover
 const ATTR = "data-hover";
 type Hover = { card: Element | null; button: Element | null };
 let shown: Hover = { card: null, button: null };
 const AWAY = -1e6;
 let x = AWAY, y = AWAY; // where the pointer last really was; AWAY: out of the window
 let hold: object | null = null; // the glide that holds the hover
+let pressedOff = false; // the main button is held from a press off the cards
 const watchers = new Map<Element, () => void>();
 let previewed: Element | null = null; // the card whose preview is the hovered one
 
 const at = (t: EventTarget | null): Hover => {
-  const card = t instanceof Element ? t.closest(".card") : null;
+  const card = t instanceof Element && !pressedOff ? t.closest(".card") : null;
   return { card, button: card ? (t as Element).closest("button") : null };
 };
 // 1 px: a mouse event's coordinates are whole pixels, a pointer event's aren't
@@ -70,6 +74,9 @@ export function installCardHover() {
   installed = true;
   holdWhileFast({ start: () => {}, end: preview });
   const o = { capture: true, passive: true };
+  document.addEventListener("pointerdown", (e) => { pressedOff = e.button === 0 && e.pointerType === "mouse" && !(e.target as Element).closest?.(".card"); }, o);
+  // the card it was released on takes the hover: the pointer crosses no boundary now
+  document.addEventListener("pointerup", (e) => { if (pressedOff && !(e.buttons & 1)) { pressedOff = false; if (!hold) show(at(e.target)); } }, o);
   document.addEventListener("pointermove", (e) => {
     if (!moved(e) && hold) return;
     x = e.clientX; y = e.clientY;
@@ -77,6 +84,7 @@ export function installCardHover() {
     if (hold) show(at(e.target));
   }, o);
   document.addEventListener("mouseover", (e) => {
+    if (!(e.buttons & 1)) pressedOff = false; // its release never came here (a native drag, another window)
     if (hold && !moved(e)) return;
     x = e.clientX; y = e.clientY;
     show(at(e.target));

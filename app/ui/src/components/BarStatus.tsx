@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import { AlertTriangle } from "lucide-react";
 import { EaseNumber } from "./EaseNumber";
 import { usedScreens, useStore } from "../store";
@@ -14,14 +14,18 @@ import { isSingle, opLabel, opsWords, useShownOps } from "./libraryOps";
 // now-playing line to tell too, the words are a toggle between the two (two dots under them say which; the choice lasts while
 // the work runs, then the now-playing line comes back). Else the now-playing line, else the Library's muted hint.
 // The line always has the same flex room in the head, so nothing beside it moves when its words come or go; a change of
-// what it says cross-fades in place (opacity only), a count eases in place (EaseNumber). Guard: probe-libops libops:status,
-// libops:toggle, libops:combined, libops:single, bar:status:room.
+// what it says cross-fades in place (opacity only), a count eases in place (EaseNumber). The selection's count is one line
+// whatever it counts: its words change at once, as a number under the user's own hand does (a selection box steps it many
+// times a second, and each count fading out over the next piled up). Guard: probe-libops libops:status, libops:toggle,
+// libops:combined, libops:single, bar:status:room, probe-select perf:drag.
 type Line =
   | { kind: "status" | "playing" | "hint"; key: string; text: string; title?: string; hold?: string }
   | { kind: "op"; key: string; id: string; label: string; n: { done: number; total: number } | null; more: number; words: string; spoken: boolean };
 
 // how long a replaced line stays to fade out (index.css .st-layer.out: .2 s)
 const OUT_MS = 220;
+// the Library's selection message (views/Library.tsx): "3 selected: 2 videos, 1 scene"
+const SELECTION = /^\d+ selected: /;
 
 // The low-VRAM hold's notice, leading the now-playing line as a pill in the notice look (index.css .st-hold: Settings'
 // feature-health summary's edge and fill): the glyph and "Low VRAM", the glyph alone where the slot has no room for the
@@ -36,7 +40,8 @@ function HoldNotice({ hold }: { hold: string }) {
   );
 }
 
-function LineView({ l, narrow, out }: { l: Line; narrow: boolean; out?: boolean }) {
+// PERF: memo'd, and given the same line object while it says the same: work ticking behind a message renders no words
+const LineView = memo(function LineView({ l, narrow, out }: { l: Line; narrow: boolean; out?: boolean }) {
   const cls = `st-layer${out ? " out" : ""}`;
   if (l.kind === "playing" && l.hold) {
     const rest = l.text.startsWith(l.hold) ? l.text.slice(l.hold.length).replace(/^ • /, "") : l.text;
@@ -58,7 +63,7 @@ function LineView({ l, narrow, out }: { l: Line; narrow: boolean; out?: boolean 
       {l.more > 0 && <span className="st-op-more">{narrow ? `+${l.more}` : `· +${l.more} more`}</span>}
     </span>
   );
-}
+});
 
 export function BarStatus() {
   const status = useStore((s) => s.status);
@@ -68,7 +73,7 @@ export function BarStatus() {
   const narrow = useNarrow(STATUS_NARROW);
   const motion = useMotion();
   const op = ops[0];
-  const message: Line | null = status && !isPlayingLine ? { kind: "status", key: `s:${status}`, text: status } : null;
+  const message: Line | null = status && !isPlayingLine ? { kind: "status", key: SELECTION.test(status) ? "s:selection" : `s:${status}`, text: status } : null;
   // the low-VRAM hold's notice leads the now-playing line (HoldNotice), under its own key so it comes and goes as a line does.
   // Below the narrowest one-row top bar even two lines can't hold it: the tooltip carries it whole
   const vramHold = useStore((s) => s.vramHold);
@@ -80,15 +85,16 @@ export function BarStatus() {
   const [showPlaying, setShowPlaying] = useState(false);
   if (showPlaying && !work) setShowPlaying(false);
   const toggle = !message && !!work && !!playing;
-  const line: Line | null = message ?? (work && !(toggle && showPlaying) ? work : playing)
+  const now: Line = message ?? (work && !(toggle && showPlaying) ? work : playing)
     ?? { kind: "hint", key: "hint", text: "Your downloaded wallpapers" };
   const flip = () => setShowPlaying((v) => !v);
 
   // the lines fading out: the last copy of each, replaced when what the slot says changed (not when a count stepped)
-  const [last, setLast] = useState<Line | null>(line);
+  const [last, setLast] = useState(now);
   const [gone, setGone] = useState<Line[]>([]);
-  if (JSON.stringify(line) !== JSON.stringify(last)) {
-    if (line?.key !== last?.key) setGone((g) => [...g.filter((x) => x.key !== line?.key && x.key !== last?.key), ...(last ? [last] : [])]);
+  const line = JSON.stringify(now) === JSON.stringify(last) ? last : now;
+  if (line !== last) {
+    if (line.key !== last.key) setGone((g) => [...g.filter((x) => x.key !== line.key && x.key !== last.key), last]);
     setLast(line);
   }
   useEffect(() => {

@@ -89,7 +89,7 @@ for f in $FILES; do
     # the Library's status line in the playlist bar's head (a status message, the background work, the hint), and the notices
     # beside their controls on the other tabs
     app/ui/src/components/BarStatus.tsx|app/ui/src/components/Notice.tsx)
-      echo "  $f → nothing in the matrix (--probe probe-libops.js libops:status / libops:combined / libops:single, notice:, bar:status:room; --probe probe-layout.js look:vramHold)" >&2; runs probe-libops.js 'libops:status|libops:combined|libops:single|notice:|bar:status:room'; runs probe-layout.js 'look:vramHold'; runs probe-screens.js 'screens:status:|screens:bar:single' ;;
+      echo "  $f → nothing in the matrix (--probe probe-libops.js libops:status / libops:combined / libops:single, notice:, bar:status:room; --probe probe-layout.js look:vramHold)" >&2; runs probe-libops.js 'libops:status|libops:combined|libops:single|notice:|bar:status:room'; runs probe-layout.js 'look:vramHold'; runs probe-screens.js 'screens:status:|screens:bar:single'; runs probe-select.js perf:drag ;;
     # what couldn't be done with an item or a Browse list, on its card, in its sidebar and in the grid
     app/ui/src/components/FailedNote.tsx|app/ui/src/components/GridMsg.tsx)
       echo "  $f → nothing in the matrix (--probe probe-libops.js notice:browseFail* / failOff / browseGrid / browseMore)" >&2; runs probe-libops.js 'notice:(browseFail|failOff|browseGrid|browseMore)' ;;
@@ -238,7 +238,7 @@ for f in $FILES; do
     # a scene that presets play: the question before it goes (the Library's and the Browse sidebar's deletes / unsubscribes)
     app/ui/src/components/baseConfirm.ts|app/ui/src/components/BaseSceneConfirm.tsx) add "$CARD|$KEYS" "$f (+ --probe probe-sidebar.js — lib:baseDelete*, lib:preset:*)"; runs probe-sidebar.js 'lib:baseDelete|lib:preset:' ;;
     # the cards' hover (data-hover on a card and its button), held while the grid glides beside the sidebar
-    app/ui/src/components/cardHover.ts) add "$CARD|appear|clip:hoverHandoff" "$f (+ --probe probe-sidebar.js side:open:hover, look:dlHover; probe-cardpreview.js cardpv:hover; probe-layout.js perf:restControls, perf:glideHold; probe-icons.js icon:hold)"; runs probe-sidebar.js 'side:open:hover|look:dlHover'; runs probe-cardpreview.js cardpv:hover; runs probe-layout.js 'perf:restControls|perf:glideHold'; runs probe-icons.js icon:hold ;;
+    app/ui/src/components/cardHover.ts) add "$CARD|appear|clip:hoverHandoff" "$f (+ --probe probe-sidebar.js side:open:hover, look:dlHover; probe-cardpreview.js cardpv:hover; probe-layout.js perf:restControls, perf:glideHold; probe-icons.js icon:hold)"; runs probe-sidebar.js 'side:open:hover|look:dlHover'; runs probe-cardpreview.js cardpv:hover; runs probe-layout.js 'perf:restControls|perf:glideHold'; runs probe-icons.js icon:hold; runs probe-select.js 'lib:pressHover|perf:drag' ;;
     # what a card shows hovered and not ("On hover" / "Not hovered"), the list control that orders them, the on-screen gating
     app/ui/src/components/mediaAssets.ts|app/ui/src/components/autoplay.ts|app/ui/src/components/fastScroll.ts|app/ui/src/components/OrderList.tsx)
       add "appear|clip:|$CARD" "$f (+ --probe probe-cardpreview.js — cardpv:preset, cardpv:order, cardpv:orderCtl; probe-layout.js perf:glideHold, perf:browseCards)"; runs probe-cardpreview.js 'cardpv:preset|cardpv:order'; runs probe-layout.js 'perf:glideHold|perf:browseCards' ;;

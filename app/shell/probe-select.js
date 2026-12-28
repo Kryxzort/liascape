@@ -26,8 +26,10 @@
 //   text:selBar       Browse's selection toolbar in place: a third card Ctrl-clicked rolls "2 selected" and "Download 2" to 3
 //                     (components/EaseNumber.tsx; motion off a cross-fade, nothing moves), the words around them stay. Shots select-text-selbar-{on,off}.png
 //   look:shot         1920×1080 screenshots of a box mid-drag: <LIASCAPE_OUT>/select-{lib,br}-middrag.png
-//   perf:drag         a sweep over ~170 cards: no layout forced from script, the selection set at most once a frame, and only the
-//                     cards whose selection flipped re-render (React's commit hook counts components that ran)
+//   lib:pressHover    a press beside a card dragged onto it hovers no card until it is released, with or without a box
+//   perf:drag         a sweep over ~170 cards: no layout forced from script, the selection set at most once a frame, only the
+//                     cards whose selection flipped re-render (React's commit hook counts components that ran), and the status
+//                     line's words at most once a selection change
 // Exit 1 on any FAIL. LIASCAPE_ONLY = a regex over the cell names.
 const { app, BrowserWindow } = require("electron");
 const { cellGate } = require("./thermal-gate"); // each cell waits while the system SSD is hot (test-ui-matrix.sh). Guard: scripts/test-lock-thermal.sh
@@ -53,6 +55,7 @@ const FORCED_MAX = 0;           // layouts forced from script over the whole dra
 const RENDERS_PER_COMMIT = 4;   // per selection change: the view itself and the status line (measured 1–2)
 const RENDERS_PER_FLIP = 12;    // a card whose `selected` flipped: the card, its thumb, toggle and icons (measured ~11) — one
                                 // untouched card re-rendering per commit already breaks the budget
+const LINE_RENDERS_OVER = 3;    // the status line's words beyond one render per selection change (the line it replaces, the end)
 
 async function http(method, p, body) {
   const r = await fetch(U + p, { method, headers: authHeaders({ "Content-Type": "application/json" }), body: body === undefined ? undefined : J(body) });
@@ -623,18 +626,45 @@ app.whenReady().then(async () => {
       await resize(1400, 900);
       return v;
     });
+    // A press beside a card, dragged onto it: the card takes no hover while the button is held (components/cardHover.ts), short of
+    // a box and with one drawn, and takes it at the release
+    cell("lib:pressHover", async () => {
+      const v = [];
+      await LIB.enter(); await reset();
+      const g = await geo(), c = g.cards[0], y = mid(c).y, l = Math.ceil(c.x);
+      const hov = () => js(`[...document.querySelectorAll(".lib-scroll .card[data-hover]")].map((e) => [...document.querySelectorAll(".lib-scroll .card")].indexOf(e)).join()`);
+      const move = async (x, held) => { send({ type: "mouseMove", x, y, ...(held ? { button: "left", modifiers: ["leftButtonDown"] } : {}) }); await sleep(120); };
+      await move(l + 2); if ((await hov()) !== "0") return [`the pointer 2 px into card 0 hovers [${await hov()}] — proved nothing`];
+      for (const [what, dx] of [["a press short of a box", 1], ["a box", 60]]) {
+        await move(l - 2); if (await hov()) return [`2 px beside card 0 still hovers [${await hov()}] — proved nothing`];
+        await js(`window.__hv = 0; window.__hmo = new MutationObserver((l) => { window.__hv += l.length; }); window.__hmo.observe(document.querySelector(".lib-scroll > .grid"), { attributes: true, attributeFilter: ["data-hover"], subtree: true }); true`);
+        send({ type: "mouseDown", x: l - 2, y, button: "left", clickCount: 1 }); await sleep(40);
+        await move(l + 1, true); if (dx > 1) await move(l + dx, true);
+        const n = await js(`window.__hmo.disconnect(), window.__hv`), box = await js(`!!document.querySelector(".marquee:not(.out)")`);
+        if (box !== dx > 1) v.push(`${what}: box ${box}`);
+        if (n) v.push(`${what}: a card's hover changed ${n} times while the button was held`);
+        send({ type: "mouseUp", x: l + dx, y, button: "left", clickCount: 1 }); await sleep(350);
+        if ((await hov()) !== "0") v.push(`${what}: released on card 0, the hovered card is [${await hov()}]`);
+      }
+      return v;
+    });
     // A sweep across the Library grid under a trace: the drag grows and shrinks the box over ~4 rows. Forced layouts (a Layout
     // inside a JS call outside a rAF / ResizeObserver callback), React commits and rendered components, the cards whose
     // `selected` flipped (a class MutationObserver), the frames the drag spanned.
     cell("perf:drag", async () => {
       const v = [];
       await LIB.enter(); await reset();
+      // the import's own work (frame sizes, clips) re-renders cards and the line as it lands: over first, only the drag is counted
+      const t0 = Date.now(); let idle = 0;
+      while (idle < 5 && Date.now() - t0 < 90000) { idle = await js(`!document.querySelector(".libops, .status [data-st=op]")`) ? idle + 1 : 0; await sleep(200); }
+      if (idle < 5) return ["the library's background work was still running after 90 s — proved nothing"];
       const g = await geo();
       if (g.cards.length < 150) return [`only ${g.cards.length} cards — proved nothing`];
       const a = gap(g, 0), b = mid(g.cards[3 * g.cols + Math.min(5, g.cols - 1)]), c = mid(g.cards[g.cols + 1]);
       send({ type: "mouseMove", x: a.x, y: a.y }); await sleep(300);
-      await js(`window.__fl = 0; window.__fr = 0; window.__mo?.disconnect(); window.__mo = new MutationObserver((l) => { for (const r of l)
-        if ((r.oldValue ?? "").includes(" selected") !== r.target.classList.contains("selected")) window.__fl++; });
+      await js(`window.__fl = 0; window.__sc = 0; window.__fr = 0; window.__mo?.disconnect(); window.__mo = new MutationObserver((l) => { const was = window.__fl; for (const r of l)
+        if ((r.oldValue ?? "").includes(" selected") !== r.target.classList.contains("selected")) window.__fl++;
+        if (window.__fl !== was) window.__sc++; });
         window.__mo.observe(document.querySelector(".lib-scroll > .grid"), { attributes: true, attributeFilter: ["class"], attributeOldValue: true, subtree: true }); true`);
       const dbg = win.webContents.debugger;
       const evs = [];
@@ -647,10 +677,10 @@ app.whenReady().then(async () => {
       for (let s = 1; s <= 20; s++) { send({ type: "mouseMove", x: Math.round(b.x + (c.x - b.x) * s / 20), y: Math.round(b.y + (c.y - b.y) * s / 20), button: "left", modifiers: ["leftButtonDown"] }); await sleep(17); }
       await up(c);
       const frames = (await js(`window.__frStop(); window.__fr0`)) - frames0;
-      const rc1 = await js(`({ ...window.__rc, who: Object.entries(window.__rcWho).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([k, n]) => k + "×" + n).join(", ") })`);
+      const rc1 = await js(`({ ...window.__rc, line: window.__rcWho["span.st-layer"] ?? 0, who: Object.entries(window.__rcWho).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([k, n]) => k + "×" + n).join(", ") })`);
       const done = new Promise((res) => { const h = (_e, m2) => { if (m2 === "Tracing.tracingComplete") { dbg.removeListener("message", h); res(); } }; dbg.on("message", h); });
       await dbg.sendCommand("Tracing.end"); await done; dbg.removeListener("message", onMsg);
-      const flips = await js(`window.__mo.disconnect(), window.__fl`);
+      const [flips, changes] = await js(`window.__mo.disconnect(), [window.__fl, window.__sc]`);
       const names = {}; for (const e of evs) if (e.name === "thread_name") names[`${e.pid}:${e.tid}`] = e.args.name;
       const runs = {}; for (const e of evs) { const k = `${e.pid}:${e.tid}`; if (names[k] === "CrRendererMain" && e.name === "RunTask" && e.dur) runs[k] = (runs[k] ?? 0) + e.dur; }
       const main = Object.entries(runs).sort((x, y) => y[1] - x[1])[0]?.[0];
@@ -662,10 +692,11 @@ app.whenReady().then(async () => {
       const forced = on.filter((e) => e.name === "Layout" && inside(e, jsSpans) && !inside(e, frameCbs));
       const forcedBy = forced.map((e) => { const f = e.args?.beginData?.stackTrace?.[0]; return f ? `${f.functionName || "?"}@${String(f.url).split("/").pop()}:${f.lineNumber}:${f.columnNumber}` : "?"; }).join(", ");
       const commits = rc1.commits - rc0.commits, rendered = rc1.rendered - rc0.rendered;
-      console.log(`        drag: ${frames} frames, ${commits} commits, ${flips} card flips, ${rendered} components rendered (${(rendered / Math.max(1, frames)).toFixed(1)} per frame) — most: ${rc1.who}; ${forced.length} forced layouts${forced.length ? ` (${forcedBy})` : ""}`);
+      console.log(`        drag: ${frames} frames, ${commits} commits, ${flips} card flips in ${changes} selection changes, ${rc1.line} status line renders, ${rendered} components rendered (${(rendered / Math.max(1, frames)).toFixed(1)} per frame) — most: ${rc1.who}; ${forced.length} forced layouts${forced.length ? ` (${forcedBy})` : ""}`);
       if (flips < 10) v.push(`only ${flips} cards flipped selection — proved nothing`);
       if (forced.length > FORCED_MAX) v.push(`${forced.length} layouts forced from script (≤ ${FORCED_MAX}): ${forcedBy}`);
       if (commits > frames) v.push(`${commits} React commits over ${frames} frames (the selection is set at most once a frame)`);
+      if (rc1.line > changes + LINE_RENDERS_OVER) v.push(`the status line's words rendered ${rc1.line} times over ${changes} selection changes (≤ one each + ${LINE_RENDERS_OVER}: old counts must not pile up fading)`);
       const budget = RENDERS_PER_COMMIT * commits + RENDERS_PER_FLIP * flips;
       if (rendered > budget) v.push(`${rendered} components rendered (≤ ${budget} = ${RENDERS_PER_COMMIT}/commit + ${RENDERS_PER_FLIP}/flipped card: untouched cards must not) — most: ${rc1.who}`);
       return v;
