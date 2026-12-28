@@ -1005,15 +1005,15 @@ app.whenReady().then(async () => {
         await http("POST", "/library/undo"); await shows(["k3", "k2", "k1"], "k1's Undo");
         return v;
       } finally {
+        // the saved playlist stays: its delete is a step on the Undo stack too, and later cells need Undo gone
         await undoAll();
-        await http("POST", "/playlist/delete", { name: NAME });
         await http("POST", "/playlist/state", was ?? { videoPaths: [] });
       }
     });
 
     await cell("hide:undoHeld", async () => {
       const v = [];
-      await load(); await tab("Library");
+      await undoAll(); await load(); await tab("Library");
       await js(`window.__noDepth = true; true`);
       if (await undoBtn()) return ["Undo shows before the Hide — proved nothing"];
       if (!(await openSide("k1"))) return ["no sidebar on k1 — proved nothing"];
