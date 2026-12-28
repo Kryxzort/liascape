@@ -558,9 +558,17 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
         (3432999904), layers that aren't in the scene (2890767643, 2904908532).
       - 2511663284's fireflies are too blue (blue over green 0.60 in WE, 0.76-0.83 here): the `colorn` tint over a
         colorrandom isn't WE's there, though row P5 of the gap audit was decoded. 43 scenes set `colorn`.
-      - `ropetrail` particles draw one line through all particles; WE draws a short trail behind each. It shows as long
-        thin lines across the sky in 3319542538 and 3516106265 (also used by 2815800031, 3042492564, 3243449890). Check
-        with it whether a rope's line sits beside WE's (21 px in a probe). Gap audit, "Random particles, shafts and text".
+      - A local `eventfollow` child's particles stay where they were born; in WE they move with the parent particle until
+        it dies. So the glow of a shooting star stays at its start instead of its head (12 scenes, 3319542538 and
+        3516106265 among them). A follow child of a prewarmed parent isn't drawn in WE: check that with it. Gap audit,
+        "Ropes and particle trails against WE".
+      - 3276522107 (3D): the wind bands of the right window (particle system 177) are drawn in the left one, small and too far
+        away, on top of the left one's own: a system in a 3D scene doesn't take the turn about x and y of its parent
+        (156). Its rain systems (169 under 167) are nested the same way.
+      - 3276522107's wind bands start over about half the height they have in WE: a `boxrandom` emitter with `directions`
+        "1 0.5 1" and a negative `distancemin`; find out which of the two WE reads otherwise.
+      - 3319542538's chimney smoke is one smooth, winding plume in WE and separate puffs side by side here (sprites with a
+        `turbulentvelocityrandom` initializer, seen at 5 s with two seeds): find out how WE's puffs follow each other.
       - A local child particle system's forces ignore its child scale (WE scales them), and a static local grandchild
         ignores its parent's child entry. No library scene shows either.
       - 3489263099: the bright vertical drops behind the window are missing (WE draws them at every reference time).

@@ -2081,11 +2081,12 @@ static bool particle_control_points () {
 }
 
 // P30 rope spline (the audit's "Attachment result" → rope spline buffer): WE's rope segment b → c is a bezier whose inner
-// points are b + 0.15 · (c − a) and c + 0.15 · (b − d) (a, d its neighbours; genericropeparticle.vert), uniform
-// Catmull-Rom (LWE's) the same bezier with 1/6. Four emitters, each one particle at a fixed origin (no velocity), in
-// emitter order a (30, 244), b (−30, 20), c (30, 20), d (−30, 244): the b → c chord is 20 px off the centre, outside
-// the 64 × 32 view, and the segment bows 0.72 · f · 224 back across it (default subdivision 4: its flat middle piece
-// t 0.4..0.6 crosses x 32). WE's 0.15: the rope's centre is 4.2 px off the centre row; Catmull-Rom: 6.9 px
+// points are b + 0.15 · (c − a) and c + 0.15 · (b − d) (a, d its neighbours; genericropeparticle.geom), uniform
+// Catmull-Rom (LWE's) the same bezier with 1/6, cut at the smoothstep of even steps. Four emitters, each one particle at a
+// fixed origin (no velocity), in emitter order a (−230, 244), b (−30, 20), c (30, 20), d (230, 244): the b → c chord is
+// 20 px off the centre, outside the 64 × 32 view, and the segment bows 3 t (1 − t) · f · 224 back across it (default
+// subdivision 4: its flat middle piece t 0.352..0.648 crosses x 32). WE's rope: its centre is 3.0 px off the centre row;
+// with 1/6 5.5 px, with even steps 4.2 px
 static bool rope_spline_tangent_factor () {
     if (!script_tests_can_run ()) {
         return true;
@@ -2095,8 +2096,8 @@ static bool rope_spline_tangent_factor () {
              + "\",\"distancemin\":0,\"distancemax\":0,\"rate\":0,\"instantaneous\":1}";
     };
     const std::string sys = std::string ("{\"material\":\"materials/opaque.json\",\"maxcount\":8,")
-                          + "\"renderer\":[{\"name\":\"rope\"}],\"emitter\":[" + emitter ("30 244 0") + ","
-                          + emitter ("-30 20 0") + "," + emitter ("30 20 0") + "," + emitter ("-30 244 0") + "],"
+                          + "\"renderer\":[{\"name\":\"rope\"}],\"emitter\":[" + emitter ("-230 244 0") + ","
+                          + emitter ("-30 20 0") + "," + emitter ("30 20 0") + "," + emitter ("230 244 0") + "],"
                           + "\"initializer\":[{\"name\":\"sizerandom\",\"min\":2,\"max\":2},"
                           + "{\"name\":\"colorrandom\",\"min\":\"255 255 255\",\"max\":\"255 255 255\"},"
                           + "{\"name\":\"lifetimerandom\",\"min\":100,\"max\":100}]}\n";
@@ -2121,10 +2122,277 @@ static bool rope_spline_tangent_factor () {
         }
     }
     const double off = lit ? std::abs (sum / lit - 16.0) : -1.0;
-    printf ("    x 32 rows 0..31: %s; the rope's centre %.2f px off the centre row (0.15: 4.2, 1/6: 6.9)\n", column.c_str (),
+    printf ("    x 32 rows 0..31: %s; the rope's centre %.2f px off the centre row (0.15: 3.0, 1/6: 5.5)\n", column.c_str (),
             off);
     CHECK (lit > 0 && lit <= 6, "no thin rope across x 32 (%d px lit)", lit);
-    CHECK (off >= 3.0 && off <= 5.5, "the rope bows %.2f px off the centre (WE's 0.15 factor: 4.2; Catmull-Rom: 6.9)", off);
+    CHECK (off >= 2.4 && off <= 3.6, "the rope bows %.2f px off the centre (WE's 0.15 factor: 3.0; Catmull-Rom: 5.5)", off);
+    return true;
+}
+
+// `rope` and `ropetrail` systems for the tests below: `emitters` one-particle bursts at the given origins, all with the
+// same velocity, sprites 8 px unless said
+static std::string rope_system (const std::string& renderer, const std::vector<std::string>& origins,
+                                const std::string& velocity, const std::string& more = "", int size = 8) {
+    std::string emitters;
+    for (const auto& origin : origins) {
+        emitters += std::string (emitters.empty () ? "" : ",") + "{\"name\":\"sphererandom\",\"origin\":\"" + origin
+                  + "\",\"distancemin\":0,\"distancemax\":0,\"rate\":0,\"instantaneous\":1}";
+    }
+    return "{\"material\":\"materials/opaque.json\",\"maxcount\":8" + more + ",\"renderer\":[{" + renderer + "}],\"emitter\":["
+         + emitters + "],\"operator\":[{\"name\":\"movement\"}],\"initializer\":[{\"name\":\"sizerandom\",\"min\":"
+         + std::to_string (size) + ",\"max\":" + std::to_string (size)
+         + "},{\"name\":\"colorrandom\",\"min\":\"255 255 255\",\"max\":\"255 255 255\"},"
+         + "{\"name\":\"velocityrandom\",\"min\":\"" + velocity + "\",\"max\":\"" + velocity
+         + "\"},{\"name\":\"lifetimerandom\",\"min\":100,\"max\":100}]}\n";
+}
+
+// the lit pixels of a row (or a column) of the 64 x 32 view: first, one past the last, how many; -1 -1 0 when dark
+struct LitRun {
+    int from = -1;
+    int to = -1;
+    int count = 0;
+};
+static LitRun lit_run (const ScriptRig& rig, bool column, int at) {
+    LitRun run;
+    for (int i = 0; i < (column ? 32 : 64); i++) {
+        unsigned char px[4] = { 0, 0, 0, 0 };
+        read_pixel (rig.fbo, column ? at : i, column ? i : at, px);
+        if (px[0] > 128) {
+            run.from = run.from < 0 ? i : run.from;
+            run.to = i + 1;
+            run.count++;
+        }
+    }
+    return run;
+}
+
+// a rope's line runs through its particles (WE 2.9.78: 20 px wide, 10 to each side; unpatched it lay beside them by half
+// its width and 1: rows 17-24 for an 8 px rope at row 16)
+static bool rope_runs_through_its_particles () {
+    if (!script_tests_can_run ()) {
+        return true;
+    }
+    std::vector<std::string> files;
+    const std::string dir = particle_scene (particle_object (1, "rope.json", 32, 16), "0 0 0",
+        { { "rope.json", rope_system ("\"name\":\"rope\"", { "-20 0 0", "20 0 0" }, "0 0 0") } }, files);
+    ScriptRig rig;
+    CHECK (particle_rig_open (rig, dir, files), "load/build of %s failed", dir.c_str ());
+    for (int i = 0; i < 4; i++) {
+        rig.step ();
+    }
+    const LitRun across = lit_run (rig, true, 32), along = lit_run (rig, false, 16);
+    printf ("    an 8 px rope from x 12 to 52 at y 16: rows %d..%d, columns %d..%d\n", across.from, across.to, along.from, along.to);
+    CHECK (across.from == 12 && across.to == 20, "the rope lies in rows %d..%d, not 12..20", across.from, across.to);
+    CHECK (along.from == 12 && along.to == 52, "the rope lies in columns %d..%d, not 12..52", along.from, along.to);
+    return true;
+}
+
+// a ribbon faces the eye from where it is, in a 2D scene too (WE 2.9.78: a trail going up at the edge of a 3840 px scene
+// is narrower than one in the middle, one going sideways isn't). Here a rope 24 px right of the middle, 2 px up and 400
+// into the depth: facing straight out of the scene its cross-section lies level (8 px wide, 2 rows); facing an eye
+// 2000 px away it is turned by atan (24 * 400 / (2000 * 2)) = 67 degrees: 9 rows
+static bool rope_faces_the_eye () {
+    if (!script_tests_can_run ()) {
+        return true;
+    }
+    std::vector<std::string> files;
+    const std::string dir = particle_scene (particle_object (1, "rope.json", 56, 16), "0 0 0",
+        { { "rope.json", rope_system ("\"name\":\"rope\"", { "0 -1 0", "0 1 -400" }, "0 0 0") } }, files);
+    ScriptRig rig;
+    CHECK (particle_rig_open (rig, dir, files), "load/build of %s failed", dir.c_str ());
+    for (int i = 0; i < 4; i++) {
+        rig.step ();
+    }
+    int left = 64, right = -1, low = 32, high = -1;
+    for (int x = 0; x < 64; x++) {
+        for (int y = 0; y < 32; y++) {
+            unsigned char px[4] = { 0, 0, 0, 0 };
+            read_pixel (rig.fbo, x, y, px);
+            if (px[2] > 128) {
+                left = std::min (left, x), right = std::max (right, x), low = std::min (low, y), high = std::max (high, y);
+            }
+        }
+    }
+    printf ("    an 8 px rope into the depth: columns %d..%d, rows %d..%d\n", left, right, low, high);
+    CHECK (right >= 0, "the rope isn't drawn");
+    CHECK (high - low + 1 >= 7 && right - left + 1 <= 6, "the rope is %d px wide and %d high, not turned to the eye",
+           right - left + 1, high - low + 1);
+    return true;
+}
+
+// `ropetrail` draws a trail behind each particle, never a line between two (unpatched: one line through all, nothing for
+// one alone). WE 2.9.78: a particle keeps its place when it is emitted, at its first step, then every length / segments
+// s, the last `segments` ones; here 0.76 / 4 s: 6 steps of 1/30 s at 1 px a step. After 40 steps the particle is at 40,
+// its places are 31 (step 31 = 1 + 5 · 6), 25, 19, 13 (or one step later each)
+static bool ropetrail_trails_each_particle () {
+    if (!script_tests_can_run ()) {
+        return true;
+    }
+    std::vector<std::string> files;
+    const std::string trail = "\"name\":\"ropetrail\",\"length\":0.76,\"segments\":4";
+    const std::string dir = particle_scene (particle_object (1, "trail.json", 4, 16), "0 0 0",
+        { { "trail.json", rope_system (trail, { "0 10 0", "0 -10 0" }, "30 0 0", "", 4) } }, files);
+    ScriptRig rig;
+    CHECK (particle_rig_open (rig, dir, files), "load/build of %s failed", dir.c_str ());
+    while (rig.frames < 6) {
+        rig.step ();
+    }
+    const LitRun young = lit_run (rig, false, 26);
+    while (rig.frames < 41) {
+        rig.step ();
+    }
+    const LitRun top = lit_run (rig, false, 26), bottom = lit_run (rig, false, 6), between = lit_run (rig, false, 16);
+    const LitRun across = lit_run (rig, true, 35);
+    int longest = 0, shortest = 64;
+    for (int i = 0; i < 12; i++) {
+        rig.step ();
+        const LitRun now = lit_run (rig, false, 26);
+        longest = std::max (longest, now.count);
+        shortest = std::min (shortest, now.count);
+    }
+    printf ("    step 6: columns %d..%d; step 41: top %d..%d, bottom %d..%d, between %d px, %d rows lit at x 35; over two "
+            "intervals %d to %d px long\n",
+            young.from, young.to, top.from, top.to, bottom.from, bottom.to, between.count, across.count, shortest, longest);
+    CHECK (young.from == 4 && young.to >= 8 && young.to <= 11, "the young trail is at %d..%d, not from 4 to the particle",
+           young.from, young.to);
+    CHECK (top.from >= 14 && top.from <= 24 && top.to >= 42 && top.to <= 45, "the top trail is at %d..%d", top.from, top.to);
+    CHECK (bottom.from == top.from && bottom.to == top.to, "the bottom trail is at %d..%d, the top one at %d..%d", bottom.from,
+           bottom.to, top.from, top.to);
+    CHECK (between.count == 0, "%d px lit between the particles", between.count);
+    CHECK (across.count == 8, "%d rows lit across two 4 px trails", across.count);
+    CHECK (shortest >= 18 && shortest <= 20 && longest >= 23 && longest <= 25,
+           "the trail is %d to %d px long, not 18 to 24 (3 to 4 intervals)", shortest, longest);
+    return true;
+}
+
+// a ramp of 64 rows, red = the row: a trail's red is its texture v
+static std::string v_ramp_texture () {
+    const auto ints = [] (std::initializer_list<int> values) {
+        return std::string (reinterpret_cast<const char*> (std::data (values)), values.size () * sizeof (int));
+    };
+    std::string pixels;
+    for (int y = 0; y < 64; y++) {
+        for (int x = 0; x < 4; x++) {
+            pixels += { static_cast<char> (y * 255 / 63), static_cast<char> (x * 255 / 3), static_cast<char> (255), static_cast<char> (255) };
+        }
+    }
+    // clamped (flag 2), RGBA8888, one mip, not compressed
+    return std::string ("TEXV0005\0TEXI0001\0", 18) + ints ({ 0, 2, 4, 64, 4, 64, -1 }) + std::string ("TEXB0003\0", 9)
+         + ints ({ 1, -1, 1, 4, 64, 0, 0, static_cast<int> (pixels.size ()) }) + pixels;
+}
+
+// the texture along a trail (WE 2.9.78, measured with a texture that is its own UV map): v is 0 at the particle and 1 at
+// `segments` - 1 intervals behind it, clamped past that. `uvscrolling` pins v to the places instead, so the picture stays
+// where it is while the particle moves on. `fadealpha` and `fadesize` fade a trail to nothing at both ends, but only a
+// scrolling one. u is 1 at the upper side of a trail going right
+static bool ropetrail_texture_and_fades_as_we () {
+    if (!script_tests_can_run ()) {
+        return true;
+    }
+    const std::string trail = "\"name\":\"ropetrail\",\"length\":0.76,\"segments\":4,\"subdivision\":0";
+    const auto ramp = [&] (const std::string& more) {
+        std::string sys = rope_system (trail + more, { "0 0 0" }, "30 0 0");
+        const std::string from = "materials/opaque.json";
+        return sys.replace (sys.find (from), from.size (), "materials/ramp.json");
+    };
+    // red and blue (= alpha) along the middle row of a trail whose particle is at 44, and its height in each column
+    struct Trail {
+        std::array<int, 64> v {};
+        std::array<int, 64> alpha {};
+        std::array<int, 64> rows {};
+        // green (= u) in the rows 13 and 18, 3 px above and below the middle (row 0 is the top)
+        std::array<int, 64> uAbove {};
+        std::array<int, 64> uBelow {};
+    };
+    const auto trail_at = [&] (const std::string& more, int step, Trail& out) {
+        std::vector<std::string> files;
+        const std::string dir = particle_scene (particle_object (1, "trail.json", 4, 16), "0 0 0", { { "trail.json", ramp (more) } }, files);
+        write_file (dir + "/materials/ramp.json", "{\"passes\":[{\"blending\":\"translucent\",\"cullmode\":\"nocull\",\"depthtest\":"
+                    "\"disabled\",\"depthwrite\":\"disabled\",\"shader\":\"genericparticle\",\"textures\":[\"ramp\"]}]}\n");
+        write_file (dir + "/materials/ramp.tex", v_ramp_texture ());
+        files.push_back ("materials/ramp.json");
+        files.push_back ("materials/ramp.tex");
+        ScriptRig rig;
+        CHECK (particle_rig_open (rig, dir, files), "load/build of %s failed", dir.c_str ());
+        while (rig.frames < step) {
+            rig.step ();
+        }
+        for (int x = 0; x < 64; x++) {
+            for (int y = 0; y < 32; y++) {
+                unsigned char px[4] = { 0, 0, 0, 0 };
+                read_pixel (rig.fbo, x, y, px);
+                if (y == 16) {
+                    out.v[x] = px[0];
+                    out.alpha[x] = px[2];
+                }
+                if (y == 13) {
+                    out.uAbove[x] = px[1];
+                }
+                if (y == 18) {
+                    out.uBelow[x] = px[1];
+                }
+                out.rows[x] += px[2] > 128;
+            }
+        }
+        return true;
+    };
+    Trail plain, later, scroll, scrollLater, unfaded, alpha, size;
+    if (!trail_at ("", 41, plain) || !trail_at ("", 43, later) || !trail_at (",\"uvscrolling\":true", 20, scroll)
+        || !trail_at (",\"uvscrolling\":true", 24, scrollLater) || !trail_at (",\"fadealpha\":true,\"fadesize\":true", 41, unfaded)
+        || !trail_at (",\"uvscrolling\":true,\"fadealpha\":true", 41, alpha)
+        || !trail_at (",\"uvscrolling\":true,\"fadesize\":true", 41, size)) {
+        return false;
+    }
+    int head = 63;
+    while (head > 0 && plain.alpha[head] < 128) {
+        head--;
+    }
+    printf ("    the particle at %d; v 1 / 9 / 17 px behind it: %d %d %d, two steps later at the same pixels %d %d %d; scrolling, "
+            "steps 20 and 24, at x 12 and 15: %d %d, %d %d\n",
+            head, plain.v[head - 1], plain.v[head - 9], plain.v[head - 17], later.v[head - 1], later.v[head - 9], later.v[head - 17],
+            scroll.v[12], scroll.v[15], scrollLater.v[12], scrollLater.v[15]);
+    printf ("    1 / 9 / 17 px behind: faded without scrolling: alpha %d %d %d, %d %d %d rows; fadealpha: %d %d %d; fadesize: %d %d "
+            "%d rows\n",
+            unfaded.alpha[head - 1], unfaded.alpha[head - 9], unfaded.alpha[head - 17], unfaded.rows[head - 1], unfaded.rows[head - 9],
+            unfaded.rows[head - 17], alpha.alpha[head - 1], alpha.alpha[head - 9], alpha.alpha[head - 17], size.rows[head - 1],
+            size.rows[head - 9], size.rows[head - 17]);
+    CHECK (plain.v[head - 1] < 40 && std::abs (plain.v[head - 9] - 134) < 16 && plain.v[head - 17] > 230,
+           "v along the trail: %d %d %d", plain.v[head - 1], plain.v[head - 9], plain.v[head - 17]);
+    printf ("    u across the trail 9 px behind: %d in row 13, %d in row 18\n", plain.uAbove[head - 9], plain.uBelow[head - 9]);
+    CHECK (plain.uAbove[head - 9] - plain.uBelow[head - 9] > 80, "the texture is mirrored across the trail: u %d in row 13, %d in row 18",
+           plain.uAbove[head - 9], plain.uBelow[head - 9]);
+    CHECK (later.v[head - 9] - plain.v[head - 9] > 15, "v stayed with the place without uvscrolling");
+    CHECK (std::abs (scrollLater.v[12] - scroll.v[12]) < 10 && std::abs (scrollLater.v[15] - scroll.v[15]) < 10
+               && scroll.v[12] > 60 && scroll.v[12] < 150 && scroll.v[15] - scroll.v[12] > 20,
+           "a scrolling trail's v moved with its particle, or isn't 1 over 3 intervals from its start");
+    CHECK (unfaded.alpha[head - 1] == 255 && unfaded.alpha[head - 17] == 255 && unfaded.rows[head - 1] == 8,
+           "a trail that doesn't scroll was faded");
+    CHECK (alpha.alpha[head - 1] < 90 && alpha.alpha[head - 9] > 180 && alpha.alpha[head - 17] < 90, "fadealpha: %d %d %d",
+           alpha.alpha[head - 1], alpha.alpha[head - 9], alpha.alpha[head - 17]);
+    CHECK (size.rows[head - 1] <= 2 && size.rows[head - 9] >= 6 && size.rows[head - 17] <= 2, "fadesize: %d %d %d rows",
+           size.rows[head - 1], size.rows[head - 9], size.rows[head - 17]);
+    return true;
+}
+
+// a prewarmed system (`starttime`) has its particles where the prewarm left them, without a trail yet (WE 2.9.78: at
+// 3 s of 100 px/s the first frames' trail starts at 298)
+static bool ropetrail_starts_after_the_prewarm () {
+    if (!script_tests_can_run ()) {
+        return true;
+    }
+    std::vector<std::string> files;
+    const std::string trail = "\"name\":\"ropetrail\",\"length\":2,\"segments\":4";
+    const std::string dir = particle_scene (particle_object (1, "trail.json", 4, 16), "0 0 0",
+        { { "trail.json", rope_system (trail, { "0 0 0" }, "30 0 0", ",\"starttime\":1") } }, files);
+    ScriptRig rig;
+    CHECK (particle_rig_open (rig, dir, files), "load/build of %s failed", dir.c_str ());
+    while (rig.frames < 9) {
+        rig.step ();
+    }
+    const LitRun run = lit_run (rig, false, 16);
+    printf ("    a 1 s prewarm at 30 px/s from x 4, then 9 steps: the trail is at %d..%d\n", run.from, run.to);
+    CHECK (run.from >= 32 && run.from <= 36, "the trail starts at %d, not at the prewarm's end (34)", run.from);
+    CHECK (run.to - run.from >= 7 && run.to - run.from <= 10, "the trail is %d px long after 9 steps", run.to - run.from);
     return true;
 }
 
@@ -10806,6 +11074,11 @@ int main (int argc, char** argv) {
     run ("particle_stock_motion_operators", particle_stock_motion_operators);
     run ("particle_world_space_stays", particle_world_space_stays);
     run ("rope_spline_tangent_factor", rope_spline_tangent_factor);
+    run ("rope_runs_through_its_particles", rope_runs_through_its_particles);
+    run ("rope_faces_the_eye", rope_faces_the_eye);
+    run ("ropetrail_trails_each_particle", ropetrail_trails_each_particle);
+    run ("ropetrail_texture_and_fades_as_we", ropetrail_texture_and_fades_as_we);
+    run ("ropetrail_starts_after_the_prewarm", ropetrail_starts_after_the_prewarm);
     run ("particle_override_scripts_run", particle_override_scripts_run);
     run ("particle_stock_collisions", particle_stock_collisions);
     run ("particle_stock_initializers", particle_stock_initializers);

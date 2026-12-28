@@ -420,7 +420,7 @@ property table GH 0x140273180 places overrides at object+0x760.
 | P27 | mapsequencearoundcontrolpoint extras | **Observed**: reads `count, bounds, limitbehavior, mirror, controlpoint, speedmin, speedmax, axis`, with count bound to the count override. | Reads controlpoint, count and speeds only. `bounds`, `limitbehavior`, `mirror` and `axis` are ignored (`OP.cpp:685-690`). | 3 use bounds+limitbehavior (2288455459, 3233141951, 3413117423) | Ring or sequence spacing differs. | S |
 | P28 | controlpointattract keys | **Observed**: WE reads `offset, scale, threshold, deletethreshold, flags, controlpoint` (defaults GH 0x1401eb290). `origin` is not read. | Reads `origin` as the offset and halves `threshold` (`OP.cpp:749-752`, `CP.cpp:1463`). `deletethreshold` and `flags` are ignored. **Unknown**: WE force law. | 18. Nonzero `origin` in 1 (2679248947). | Attract radius likely half of WE's. Particles near the cursor are not deleted. | S (verify the threshold) **Done in B11, Observed**: `offset` (not `origin`), the full threshold, step = scale·fdt·(1 − d/threshold), flags 2 = never past the point, flags 1 = delete within deletethreshold (GH 0x140265800 case 0xa). |
 | P29 | Sprite renderer `orientation`/`axis` | **Observed**: `orientation` = screen(0) / upright(1) / fixed(2), plus `axis` and `flags` (GH 0x1401efc50). | Not parsed. Always screen-facing (`CP.cpp:1847-1851`). | 1 uses upright/fixed (3174556087, rain splash children) | Splashes face the camera instead of lying flat (moot until P2). | S |
-| P30 | Rope/trail shader combos | **Observed**: for rope types WE sets `TRAILSUBDIVISION`=subdivision and `ORIENTATION`, plus `TRAILSCROLLALPHA` (uvscrolling), `TRAILFADEALPHA` (fadealpha) and `TRAILFADESIZE` (fadesize) (GH 0x1401fffb0). | Only THICKFORMAT and TRAILRENDERER, with CPU Catmull-Rom geometry (`CP.cpp:1651-1660, 2098+`). | rope 11, ropetrail 9 (fade/scroll keys: 0) | **Unknown**: possibly a different ribbon shape or UV. | M **Done in the leftovers as far as the library goes** (0097): subdivision + 1 pieces per segment (TRAILSUBDIVISION in genericropeparticle.geom); every library rope is ORIENTATION 0, no fade/scroll keys. Left: WE's bezier from its CPU spline buffer. |
+| P30 | Rope/trail shader combos | **Observed**: for rope types WE sets `TRAILSUBDIVISION`=subdivision and `ORIENTATION`, plus `TRAILSCROLLALPHA` (uvscrolling), `TRAILFADEALPHA` (fadealpha) and `TRAILFADESIZE` (fadesize) (GH 0x1401fffb0). | Only THICKFORMAT and TRAILRENDERER, with CPU Catmull-Rom geometry (`CP.cpp:1651-1660, 2098+`). | rope 11, ropetrail 9 (fade/scroll keys: 0) | **Unknown**: possibly a different ribbon shape or UV. | M **Done in the leftovers as far as the library goes** (0097): subdivision + 1 pieces per segment (TRAILSUBDIVISION in genericropeparticle.geom); every library rope is ORIENTATION 0, no fade/scroll keys. WE's bezier came with 0102; the trails, scrolling, fades and the facing with 0180-0184 (§ Ropes and particle trails against WE). |
 | P31 | colorchange semantics | **Observed**: WE uses colorchange `startvalue` as the system's reference colour (GH 0x1401f2210), which hints at absolute colours. **Unknown**: runtime math (operator interpreter not decompiled). | Multiplies the initial colour by lerp(start, end) (`CP.cpp:1199-1228`). | 4 (2679885269, 3022080536, 3233141951…) | Possibly wrong colours. | S once known **Observed in B11**: relative, as LWE had it (a ramp multiplying the spawn colour); its values are colorn-shifted (patch op 0xc). **Fixed (fork patch 0164, 39575bf)**: a colorchange is not a colour initializer, so a colorn-tinted system coloured only by one starts its particles from colorn (template flag 0x200000) as well as shifting the ramp; LWE started them from white. Measured against WE 2.8.485 with 2679885269's five stock torches each alone (`we_ref_variant.py … hide:… 'general:clearcolor="0 0 0"' nobloom`, frames at 2-5 s): WE's light per channel was ours × colorn within ~10 % (torch 38, colorn 0.21 0.18 0.08: WE 3 2 0, ours 15 9 5); on the fix all five match (38: 3 2 0; 23: WE 72 58 18, ours 69 56 18), and the five together have WE's saturation (0.70 / 0.70, was 0.46). The scene's compare 0.0895 → 0.0567 (its fire region's mean blue 77–80 → 63–65 / 255, WE's 63–64; pure white 1.2–2.1 % → none, as WE). The torches show since 0149 played fire1's whole sheet (before, its first, nearly empty frames: 0.076). The library's only other such system is 3022080536's `red_fire` child, which takes its parent's colorn: 0.0121 → 0.0120. Guard: host_api_test `particle_colorn_tints_a_colorchange_only_system`. |
 | P32 | sizechange × size override | **Observed**: sizechange start/end values are themselves bound to the size override (asm 0x1401f97d8; gated by template flag 0x80). **Unknown**: whether runtime size is absolute or relative. | Relative multiplier of the initial size, which already includes the size override (`CP.cpp:1138-1165`). | 32 sizechange; 51 size≠1 | **Unknown**: size could be off by a factor of the size override. | S once known **Observed in B11**: relative, and sizechange's values carry the size override too, so it applies twice (patch op 7, 0x1401f97d8). Done (0051). |
 | P33 | Operator math unverified | **Unknown**: movement drag form, turbulence noise and scale, vortex, oscillate*, alphafade curve (defaults 0.5/0.5 match, GH 0x1401ea170). The interpreter GH 0x140265800 is not decompiled. | Hand-tuned heuristics: turbulence ×2 scale, one phase/speed per operator (`CP.cpp:1240-1300`); turbulentvelocityrandom position×0.1 and cone clamp (`CP.cpp:820-900`); oscillate phase range +2π (`CP.cpp:1523`). | turbulence 21, turbulentvelocityrandom 30, oscillate* 27/24/5, vortex 7 | Motion differs in unknown ways. | L: asm-level RE of GH 0x140265800 **Done in B11** (0051): GH 0x140265800 decoded (a fresh REA/Ghidra pass with no decompile timeout): movement and angularmovement drag, alphafade, the change ramps, oscillate*, controlpointattract, turbulence, vortex. Turbulence's noise is a standard simplex (WE's gradient hash not ported); vortex_v2 not decoded (0 scenes). |
@@ -3673,9 +3673,7 @@ aside. The whole-frame score alone decides nothing here: 3363252053's real diffe
 
   **Left**: 2511663284's fireflies are too blue (blue over green 0.60 in WE, 0.76-0.83 here in the scene, 0.50 against
   0.80-0.84 for the fireflies alone; `colorn` "0 0.957 0.675" over a colorrandom of "136 255 80" to "174 255 106"), so
-  the tint of P5 isn't WE's in this case; `ropetrail` draws one line through all particles where WE draws a trail behind each (3319542538 and
-  3516106265 show long lines across the sky, and WE short dashes); a rope's line sits beside WE's in the probe (21 px at
-  scale 1), the material not ruled out; a local child's forces take its child scale in WE (92 px in 3 s at scale 4,
+  the tint of P5 isn't WE's in this case; a local child's forces take its child scale in WE (92 px in 3 s at scale 4,
   20 here) and a static local grandchild its parent's child entry, neither seen in a library scene; the bright drops of
   3489263099, missing before and after. Not ported: a local child's scale per axis (we take the mean of x and y; no
   library scene has an uneven one), and `turbulentvelocityrandom` at scale 0, which goes exactly along `forward` in WE
@@ -3706,3 +3704,110 @@ aside. The whole-frame score alone decides nothing here: 3363252053's real diffe
   60 and 144 fps, 10 % slow at 30, at 45 % speed at 15. Ours goes by the clock at every rate and skips frames. **Left**, the
   owner's call: following WE would play this sheet at 45 % speed at Liascape's 15 fps default. Five library scenes have
   a sheet with frames under 1/30 s: 2388299037, 2890767643, 2904908532, 3363252053, 3516174947.
+
+### Ropes and particle trails against WE: `rope` and `ropetrail` (2026-12-27)
+
+WE 2.9.78 (the Windows install has moved on; of the section before, the fireflies and the last world-space cases were on
+2.9.78 too, the rest on 2.8.797; the rope shaders are the same in both). Private scenes at 30 fps, about 7 frames a
+second plus a clock strip, a texture that is its own UV map (red = v, green = u), ours rendered at each frame's scene
+time. `ropetrail` drew one line through all particles of its system; WE draws a trail behind each.
+
+**Observed, one `ropetrail` particle:**
+
+| case | WE | ours, before | ours, after |
+|---|---|---|---|
+| 1 particle at 100 px/s, length 2, 4 segments | a trail 20 px wide (size 20), its tail jumping on every ~0.5 s | nothing | the same as WE |
+| 3 particles side by side | 3 trails | one line across them | 3 trails |
+| `maxlength`, `minlength` | no effect | | no effect |
+| `segments` 1 | as 2 | | as 2 |
+| `rate` 2 | the places twice as often | | the same |
+| gravity, subdivision 0 / 1 / 4 | the bezier of genericropeparticle.geom through the places | | the same |
+| sizechange, colorchange, alphachange, alphafade | the whole trail at the particle's value of now | | the same |
+| `fadealpha`, `fadesize` alone | no effect | | no effect |
+| the same with `uvscrolling` | nothing at both ends, full in the middle | | the same |
+| a still particle; one that dies | nothing; the trail is gone at once | | the same |
+| `starttime` 3 | no trail from the prewarm | | the same |
+| local system on a moving object | the trail moves with it | | the same |
+| world-space system on a moving object | the trail stays in the scene | | the same |
+| object at scale 3, local / world-space | 3 times as wide / its own width | | the same |
+| `rope` of size 40 | through its particles | 21 px beside them | through them |
+
+**The rule.** A particle's place is kept when it is born, at its system's first step and then every `length` /
+`segments` s, for all particles at the same step; the last max (2, `segments`) places and where the particle is now are
+its trail. The clock is the system's own (its `rate` applied). It starts again from 0 at each place, so what a step goes
+past the interval is lost (length 1 with 4 segments at 30 fps: 8 frames, 0.267 s), and it stands still while the system
+has no particles (three particles of 0.3 s, one a second: the second place comes after 0.5 s of life, not of time). The
+texture's v is 0 at the particle and 1 at `segments` - 1 intervals behind it, fitted to a trail still growing. With
+`uvscrolling` v stays with the places, counted from the particle's own birth.
+
+**A ribbon faces the eye.** With `ORIENTATION` 0 the geometry shader turns each segment to `g_EyePosition`, and a 2D
+scene has one: a trail of width 240 going up is 240 px wide in the middle of a 3840 px scene and 180 px
+at 1720 px beside it; a level one keeps 236-238. Perspective particles (system flags bit 2) face the same eye, not their
+nearer camera's: 120 px wide, 228 px at 1720 beside the middle, 148 at 810 below it. Both fit an eye 2000 px
+before the scene's middle, whatever the scene's size: a trail of width 600 at 1500 px beside the middle of a 3840 px scene
+is 480 px wide (480 from an eye at 2000, 473 from one at half the width), one of 240 at 800 px beside the middle of a
+1920 px scene 222 (223 against 184), one of 100 with perspective particles there 153 (153 against 181). In 3D it is the
+camera's. The texture's u is 1 at the upper side of a trail going right. The shader crosses the direction from the eye with
+the line; the core's space is WE's mirrored in y, so here it is the direction to the eye.
+
+**Fixed**: fork patches 0180 (a rope's line through its particles: the vertex path without a geometry shader has the - 1
+of `right * uvs.x * 2 - 1` outside the product), 0181 (the trails), 0182 (their texture and fades), 0183 (the facing) and
+0184 (the same ribbons made with less work).
+Guards: host_api_test `rope_runs_through_its_particles`, `ropetrail_trails_each_particle`,
+`ropetrail_starts_after_the_prewarm`, `ropetrail_texture_and_fades_as_we`, `rope_faces_the_eye`.
+
+Every library scene with a `rope` or a `ropetrail`, distance to WE at 0.5 / 2 / 5 s, seed 7, before → after (seed 11 in
+brackets where it says more). Two seeds of the same core differ by up to 0.017 in the scenes with random particles.
+
+| scene | before | after |
+|---|---|---|
+| 3516106265 (shooting stars) | 0.026 / 0.030 / 0.028 (0.022 / 0.027 / 0.033) | 0.022 / 0.028 / 0.020 (0.020 / 0.025 / 0.020) |
+| 3319542538 (shooting stars) | 0.046 / 0.039 / 0.044 (0.043 / 0.053 / 0.047) | 0.043 / 0.037 / 0.037 (0.039 / 0.050 / 0.040) |
+| 2288455459 | 0.052 / 0.052 / 0.057 | 0.052 / 0.052 / 0.054 |
+| 3233141951 | 0.535 / 0.148 / 0.086 | 0.535 / 0.147 / 0.084 |
+| 3276522107 (wind and rain, 3D) | 0.148 / 0.094 / 0.127 (0.154 / 0.093 / 0.128) | 0.143 / 0.125 / 0.145 (0.151 / 0.135 / 0.141) |
+| 3363252053 | 0.340 / 0.119 / 0.137 (0.332 / 0.122 / 0.154) | 0.340 / 0.119 / 0.139 (0.332 / 0.122 / 0.148) |
+
+The long lines across the sky of the first two are gone; short dashes are there as in WE. 3363252053's change is one firework
+at 5 s, whose moment differs between two runs of the same code. No change to 0.001 in 2371103399, 2679248947, 2815800031,
+2951169110, 3022080536, 3042492564, 3219908811, 3326873240, 3414858021, 3432876246, 3432999904 and 3516174947 (the first
+version of 0183). 3243449890 loses its long lines too, but has no usable WE picture, like 2906499523 and 2908585704.
+
+**3276522107 (3D, the wind behind the train's windows)** scores worse at 2 s though it is right: the bands are random, and
+a missing one costs less than one in another place. So the scene was cut down to its wind: 75 frames of WE over 11 s
+against ours at the same times, the left window, only its own system in ours:
+
+| | light (mean; 10th to 90th percentile of the frames) | bands in a column | band width, px (10th / 50th / 90th) | brightest pixel |
+|---|---|---|---|---|
+| WE | 2.94; 1.9 to 4.2 | 1.37 | 15 / 35 / 63 | 81 |
+| ours, seeds 7 / 11 | 2.78 / 2.96; 1.9 to 3.8 / 2.0 to 3.9 | 1.29 / 1.33 | 17 / 36 / 63, 17 / 36 / 67 | 81 / 78 |
+| ours without 0183 | 0.48 / 0.47 | 1.16 / 1.12 | 3 / 6 / 14, 3 / 6 / 15 | 73 |
+
+So the ribbons are as bright as WE's. The whole scene's left window is too bright all the same, by the second wind system,
+which belongs in the right one (below): with both the wind alone gives 3.7 there against WE's 2.9, and 0 in the right window
+against 2.3. The wall in that window is 17.6 and 20.5 over the darkest wall (seeds 7 / 11) with the second system, 12.6 and
+11.3 without; WE's four runs 8.4 to 16.5. The rain draws nothing on black in either.
+
+**Cost.** 600 steps of a scene at its own size, each finished on the GPU, the cores in turn, three rounds, the median frame in
+ms:
+
+| scene | before | with 0183 | with 0184 |
+|---|---|---|---|
+| 3276522107 | 5.57 / 4.15 / 4.16 | 5.37 / 5.46 / 5.44 | 3.64 / 3.68 / 3.72 |
+| 3319542538 | 1.59 / 1.57 / 1.59 | 1.53 / 1.53 / 1.54 | 1.52 / 1.52 / 1.54 |
+| 3516106265 | 1.34 / 1.33 / 1.34 | 1.34 / 1.34 / 1.32 | 1.32 / 1.36 / 1.33 |
+
+All of it is the main thread's CPU. 3276522107 has about 26 000 ribbon vertices in a draw and four such draws a frame: making
+them took 0.65 ms a draw and takes 0.25 with 0184, the upload 0.28 (56 bytes a vertex, the size the stock shader's attributes
+ask for), the draw call 0.01. The places kept are 12 bytes × `segments` × `maxcount`, at most 250 KB for one system of the
+library (1300 × 16), none for any other renderer.
+
+**Left**: a local `eventfollow` child's living particles move with their parent particle in WE and stay where they were
+born here (still sprites in follow children, the parent at 100 px/s: 352 px between 1.5 and 5 s in WE, 0 here;
+in a world-space child they stay in both; when the parent dies they stop where they are). It is the glow at the head of
+the shooting stars in 12 library scenes. A follow child of a prewarmed parent isn't drawn at all in WE.
+3276522107's second wind system (177, its parent is the first, 156, turned 90° about y) belongs in the right window; here it is
+drawn in the left one, small and too far away, before and after: a 3D scene's particle system doesn't take its
+parent's turn about x and y. Its wind bands also start over about half the height they have in WE (spread over the left
+edge, sd 178 px against 314): a `boxrandom` emitter with `directions` "1 0.5 1" and `distancemin` "0 -600 0"; which of the two
+WE reads otherwise isn't known. The rain of that scene (167) draws nothing on black, in WE too.
