@@ -177,6 +177,7 @@
 //   side:open:together   (counts) the open's and the close's script animations start and end together per group (the panel,
 //                        the cards, the content; the body once more if it waited), none on a delay of its own or without a box
 //   side:open:rowLeaves  a row that leaves mid-cascade takes its animations with it (none runs out of the document)
+//   side:open:restyle    (counts) while the cards glide a frame restyles each gliding card alone, never what is in it too
 //   side:open:focusGlow  the focused card's glow fades on opacity, no box-shadow transition across an open + close
 //   side:open:anchor     the panel's top is a plain length (the topbar's bottom edge) while it slides in or out — an anchor()
 //                        top made Chromium lay the page out on every frame of the slide — and the stylesheet's anchor() after
@@ -3345,6 +3346,36 @@ app.whenReady().then(async () => {
         if (o.end !== (what === "open" ? 1 : 0)) v.push(`${what}: the glow ends at opacity ${o.end}`);
         if (what === "open" && (o.clip !== "visible" || !o.shadow?.includes("26px"))) v.push(`the glow is clipped or not the focused card's (overflow ${o.clip}, ${o.shadow})`);
       }
+      return v;
+    }));
+    // a card's children repeat its radius instead of inheriting it (index.css .card > .thumb-wrap, .card-glow): a child with an
+    // explicit `inherit` is restyled on every frame its card is animated in. Only the cards' own glides run here (the panel's
+    // and its content's are over at once), slowed, with a frame asked for on every refresh: elements restyled a frame, counted
+    // by Chromium, against the cards that glide.
+    await cell("side:open:restyle", async () => withLargeCards(async () => {
+      const v = [], d = win.webContents.debugger, own = !d.isAttached();
+      if (own) d.attach("1.3");
+      const evs = []; let done; const complete = new Promise((r) => { done = r; });
+      const onMsg = (_e, m, p) => { if (m === "Tracing.dataCollected") evs.push(...p.value); else if (m === "Tracing.tracingComplete") done(); };
+      try {
+        await page(`await m.closeAll(); await m.sleep(500);`);
+        d.on("message", onMsg);
+        await d.sendCommand("Tracing.start", { traceConfig: { includedCategories: ["devtools.timeline"] }, transferMode: "ReportEvents" });
+        const cards = await page(`const made = [], anim = Element.prototype.animate;
+          Element.prototype.animate = function (k, t) { const card = this.matches(".lib-scroll .card"), a = anim.call(this, k, t);
+            if (card) { a.playbackRate = 0.3; made.push(a); } else a.playbackRate = 100; return a; };
+          try { m.ctx(m.thumb("k2")); await m.sleep(700); console.timeStamp("restyle:from");
+            const t0 = performance.now(); while (performance.now() - t0 < 700) await new Promise((r) => requestAnimationFrame(r));
+            console.timeStamp("restyle:to"); return made.filter((a) => a.playState === "running").length;
+          } finally { Element.prototype.animate = anim; for (const a of made) a.playbackRate = 1; }`);
+        await d.sendCommand("Tracing.end"); await complete;
+        const at = (n) => evs.find((e) => e.name === "TimeStamp" && e.args?.data?.message === n)?.ts, from = at("restyle:from"), to = at("restyle:to");
+        const n = evs.filter((e) => e.name === "UpdateLayoutTree" && e.ts > from && e.ts < to && e.args?.elementCount).map((e) => e.args.elementCount).sort((a, b) => a - b);
+        const mid = n[n.length >> 1] ?? 0;
+        console.log(`        ${cards} cards gliding, ${n.length} restyles, ${mid} elements in the median one (${n[0]}-${n.at(-1)})`);
+        if (cards < 4 || n.length < 10 || mid < cards) v.push(`${cards} cards gliding over ${n.length} restyles of ${mid} elements — proved nothing`);
+        else if (mid > 2 * cards) v.push(`a frame of the glide restyles ${mid} elements for ${cards} gliding cards, want the cards alone`);
+      } finally { d.removeListener("message", onMsg); if (own) d.detach(); }
       return v;
     }));
     // the panel's top while it slides: a length held from the topbar (sideMotion.ts holdTop), back to anchor() at rest

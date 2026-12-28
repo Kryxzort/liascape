@@ -357,10 +357,14 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
    kind of layer of their own (.card-focus-glow), so the two cross-fade as a hovered card takes the focus. A selected card
    shows its own shadow instead (a selection can hold hundreds of cards: none is unclipped). Guard: matrix appear:glows (the
    hovered card), probe-sidebar side:open:focusGlow, probe-layout look:playingGlow. */
+/* PERF: what sits right in a card repeats the card's 12px radius, never `inherit`: a child that inherits a property which
+   doesn't inherit by itself is restyled whenever anything of the card's own style changes, so while the cards glide
+   (components/sideMotion.ts) every one of them restyled its children on each frame, at a growing cost. Guard: probe-sidebar
+   side:open:restyle */
 .card:is([data-hover], .focused, .playing) { content-visibility: visible; overflow: visible; --unclip-delay: 0s; }
-.card > .thumb-wrap { border-radius: inherit; transition: overflow 0s var(--unclip-delay) allow-discrete; }
+.card > .thumb-wrap { border-radius: 12px; transition: overflow 0s var(--unclip-delay) allow-discrete; }
 .card:is([data-hover], .focused, .playing) > .thumb-wrap { overflow: hidden; }
-.card-glow, .card-focus-glow { position: absolute; inset: 0; border-radius: inherit; z-index: -2; pointer-events: none; opacity: 0;
+.card-glow, .card-focus-glow { position: absolute; inset: 0; border-radius: 12px; z-index: -2; pointer-events: none; opacity: 0;
   box-shadow: 0 8px 24px rgba(0,0,0,.5), var(--glow); transition: opacity .2s ease; }
 .card-focus-glow { box-shadow: 0 8px 24px rgba(0,0,0,.5), 0 0 26px -2px var(--accent); }
 .card[data-hover]:not(.selected, .focused) > .card-glow, .card.focused > .card-focus-glow { opacity: 1; }

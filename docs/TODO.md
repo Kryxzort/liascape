@@ -522,13 +522,15 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       and on i915 the used estimate summed from every DRM client), and an integrated GPU reporting no total.
 - [ ] An integrated Intel GPU has no per-scene memory limit: its graphics memory is system RAM, which the VRAM limit
       doesn't count; decide whether "Video memory cap" should cap a scene's shared memory there.
-- [ ] The item sidebar's open still has long main frames. Every animation of the open and close now runs on the compositor, yet
-      `node scripts/bench-live-ui.mjs sidebar` (made-up library of 60 videos, 45 previews playing, 144 Hz) gives overBudget
-      60–64 / over2Frames 8–15 (high) and 49–54 / 11–17 (typical, no better than before), and a trace 75–91 main frames per
-      open, 20–36 per close. In one traced open 57 frames were `EaseNumber`'s count-up
-      (`app/ui/src/components/EaseNumber.tsx`), 370–860 ms in, though its text changed 13 times: it asks for a frame on every
-      refresh. Not checked: which count it is, whether it runs on a real library's opens, and what fills the frames longer
-      than a refresh (under 4× CPU throttling the worst are 125–233 ms).
+- [ ] The item sidebar's open still has a few long main frames: 1–12 main-thread tasks longer than a refresh per open, most often
+      3–6, the longest the right-click's own (45–95 ms: React, style and layout of the new dock). `node scripts/bench-live-ui.mjs
+      sidebar` (made-up library of 60 videos, 45 previews playing, ~147 Hz) gives overBudget 11–17 / over2Frames 3 (high) and
+      33–70 / 7–13 (typical). Next: split the click's task, and see what 4× CPU throttling still makes long.
+      Also open, small: the second card opened after a page load lays out 13 objects on ~50 frames between ~560 and ~1200 ms
+      (~20 ms in all; other opens ~10 frames). It isn't the panel's `anchor()` top: with a plain length there it is the same.
+      Tried, not kept: the favourites count (`app/ui/src/components/EaseNumber.tsx`, a Workshop item's first open) asking for a
+      frame only when its text changes. Its frames went from 51–54 to 14 per open and all main frames from 95 / 91 / 93 to
+      83 / 81 / 90, the bench and the long tasks didn't move.
 - [ ] "Pause behind windows" has only the pause action; Wallpaper Engine's "Mute" and "Stop" variants aren't built.
 - [ ] The command queue's stall breaker tripped 6× in ~25 min of `src/player/tests/onmachine/speedstorm.py` while every
       verb answered in < 3 ms; not reproduced in a 25 min re-run. The next trip: read its `no reply to … (waited …; gen2
