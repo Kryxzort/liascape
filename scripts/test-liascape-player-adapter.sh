@@ -3727,7 +3727,7 @@ j=$(post /library/undo '{}'); vols_ok 65 90 "Undo → $S2's 90 % back"
 # a switch with an effect there: the next one comes in at its value for the screen; the old one keeps its own to the end,
 # also while All's is being changed
 setting '.GlobalTransitionEnabled = true | .GlobalTransitionEffectIds = ["wipeLeft"] | .GlobalTransitionDurationMs = 6000'
-post /playlist/state '{"settings":{"overrideGlobalSettings":false}}' >/dev/null   # All's bar has its own settings from the playlists above: transitions off
+post "/playlist/state?screen=$S2" '{"settings":{"overrideGlobalSettings":false}}' >/dev/null   # its bar has its own settings from the playlists above: transitions off
 old=$(src_on VIRTUAL-2); post /apply "{\"path\":\"$LC\",\"screen\":\"$S2\"}" >/dev/null
 mid() { ctl state | jq -c --arg o "$old" --arg c "$LC" '. as $s | [.transitions[] | select(.phase == "running" and $s.graph[.to].path == $c)][0] | select(.) | [$s.graph[$o].gain.user, $s.graph[$o].speed, $s.graph[.to].gain.user]'; }
 mid_is() { python3 -c "import json,sys; m=json.loads(sys.argv[1]); sys.exit(any(abs(a-b)>0.05 for a,b in zip(m, map(float, sys.argv[2:]))))" "$(mid)" "$@" 2>/dev/null; }
@@ -3913,6 +3913,29 @@ post /screens/"$S2" '{"follow":true}' >/dev/null; waitfor $WAIT v_are "$SCN" "$S
 fps_ok 15 15 "…and joins it again → the global"
 post /screens/all '{"span":false}' >/dev/null; fps_ok 15 60 "one picture off → its own"
 sfps null; stop_now
+echo "== screens: whose transition settings a wallpaper comes in with"
+# A single wallpaper on a screen takes the transition settings of that screen's own bar when it has its own, else the global
+# ones, never those of All's bar (Helpers/TransitionService.cs CurrentConfig).
+own_fx() { echo "{\"settings\":{\"overrideGlobalSettings\":true,\"transitionEnabled\":$1,\"transitionEffectIds\":[\"$2\"],\"transitionDurationMs\":300}}"; }
+fx_ok() {   # $1 = wallpaper, $2 = screen ("" = All), $3 = the effect wanted ("" = a cut), $4 = what
+  local n scr="" fx; n=$(nsch); [ -n "$2" ] && scr=",\"screen\":\"$2\""
+  post /apply "{\"path\":\"$1\"$scr}" >/dev/null; waitfor $WAIT switched_to "$1" "$n" || { bad "$4: never switched"; return; }
+  fx=$(method_of "$(corr_to "$1" "$n" now)"); fx=${fx% *}; [ "$fx" = null ] && fx=""
+  [ "$fx" = "$3" ] && ok "$4 → ${fx:-a cut}" || bad "$4 → ${fx:-a cut} (want ${3:-a cut})"
+}
+setting '.GlobalTransitionEnabled = true | .GlobalTransitionEffectIds = ["wipeLeft"] | .GlobalTransitionDurationMs = 300'
+post /playlist/state "$(own_fx true circle)" >/dev/null; post "/playlist/state?screen=$S2" '{"settings":{"overrideGlobalSettings":false}}' >/dev/null
+post /apply "{\"path\":\"$C\"}" >/dev/null; waitfor $WAIT v_are "$C" "$C" || bad "precondition: c on All → $(vs)"   # from nothing it would cut
+fx_ok "$A" "" circle "All, whose bar has its own"
+fx_ok "$Bc" "$S2" wipeLeft "$S2 taking a wallpaper of its own, its bar on the global ones"
+fx_ok "$C" "$S2" wipeLeft "…and the next one there"
+post "/playlist/state?screen=$S2" "$(own_fx true Box)" >/dev/null; fx_ok "$Bc" "$S2" Box "$S2, whose bar has its own"
+post "/playlist/state?screen=$S2" "$(own_fx false Box)" >/dev/null; fx_ok "$C" "$S2" "" "$S2, whose bar has them off"
+post /playlist/state "$(own_fx false circle)" >/dev/null; post "/playlist/state?screen=$S2" '{"settings":{"overrideGlobalSettings":false}}' >/dev/null
+fx_ok "$Bc" "$S2" wipeLeft "$S2 on the global ones, All's bar with them off"
+fx_ok "$A" "" "" "All, whose bar has them off"
+post /playlist/state '{"settings":{"overrideGlobalSettings":false}}' >/dev/null; fx_ok "$C" "" wipeLeft "All on the global ones"
+setting '.GlobalTransitionEnabled = false | .GlobalTransitionEffectIds = ["fade"]'
 echo "== screens: one picture across the screens"
 # "Show as one picture across the screens" (`/screens/all {span}`): every screen following All draws its part of All's
 # picture (`out:<c>.span`, Player/ScreenSpan.cs). Set in one request (`outputs.span`, logged) when nothing switches; a switch

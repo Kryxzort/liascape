@@ -34,13 +34,10 @@ public static class TransitionService
         a.Enabled == b.Enabled && a.DurationMs == b.DurationMs && a.DurationMaxMs == b.DurationMaxMs
         && a.Shuffle == b.Shuffle && (a.EffectIds ?? []).SequenceEqual(b.EffectIds ?? []);
 
-    // The effective config for the CURRENT session (single apply => global; playlist => its settings).
-    public static Config CurrentConfig()
-    {
-        var s = SettingsService.Load();
-        var ps = PlaylistService.LoadCurrentState()?.Settings;
-        return Effective(s, ps);
-    }
+    // The effective config on `target` ("all" or a screen's id): its own bar's under that bar's override, else the globals.
+    // A screen never takes All's bar's. Guard: adapter IT § "screens: whose transition settings a wallpaper comes in with"
+    public static Config CurrentConfig(string target = "all") =>
+        Effective(SettingsService.Load(), PlaylistService.LoadState(target)?.Settings);
 
     // ---- effect / duration selection -----------------------------------------------------------
     public static string? PickEffect(Config c)

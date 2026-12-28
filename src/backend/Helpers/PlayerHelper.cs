@@ -93,7 +93,7 @@ public static class PlayerHelper
             PlayerProgram.For(screenId).End(); // a single wallpaper replaces the screen's own rotation
             if (!keepPause) LiascapePlayerMedia.QueueNewSession();
             var settings = SettingsService.Load();
-            var cfg = TransitionService.CurrentConfig();
+            var cfg = TransitionService.CurrentConfig(screenId);
             switched = LiascapePlayerMedia.QueueSwitch(videoPath, settings, cfg.Enabled ? cfg : null, screenId);
             AnnounceWallpaper(videoPath, screenId);
         }

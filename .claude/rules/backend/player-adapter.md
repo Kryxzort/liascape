@@ -91,6 +91,7 @@ and `Player/PlayerStatus.cs` says where its binary is and why nothing or no scen
 Every rule runs in the player's program `prog:main` (`.claude/rules/player/runtime-api.md`); the backend half is
 `Player/LiascapePlayerProgram.cs`.
 - Rotation per playlist = the globals, or its own when `OverrideGlobalSettings` (`PlayerHelper.EffectiveRotation`).
+- A single wallpaper on a target takes its transition from that target's own bar, else the globals (`TransitionService.CurrentConfig(target)`); a screen never takes All's bar's. Guard: adapter IT § "screens: whose transition settings a wallpaper comes in with".
 - "Switch when video ends" OFF: `IntervalSeconds` is "Switch every", a plain timer (switches mid-video); the maximum doesn't apply.
 - ON: the same field is the "Minimum play time" and `MaxPlaySeconds` the maximum. Both wall-clock seconds, 0 = off strictly (minimum 0: switch at every end; maximum 0: never cut).
 - The maximum is 0 or at least the minimum (`AppSettings.RotationMax`, ON only): every settings / playlist save stores a smaller one as the minimum and `EffectiveRotation` reads it so, so a raised minimum carries the maximum up (never back down) and the program gets it live; the UI does the same as you type (`store` `maxOverMin`; a shorter maximum typed is a draft, leaving saves the minimum). Guards: `test-settings-merge.sh` § "0 (off) or at least the minimum", probe-settings `playtime:maxFloor:*`.
