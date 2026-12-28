@@ -2,6 +2,8 @@
 // unmounts, `glideFlip` after — each tracked element that moved plays the difference back on transform. Positions are
 // measured against each element's own parent, so a parent that moved and its child that moved with it never add up.
 // Motion off: don't call it (siblings take their new place at once; the leaving element itself fades).
+import { animateIn } from "./animateIn";
+
 export type FlipSnap = Map<Element, { x: number; y: number }>;
 
 function measure(root: Element, sel: string): FlipSnap {
@@ -53,7 +55,7 @@ export function softSpring() {
 export function glideY(el: Element, dy: number, pseudoElement?: string) {
   if (Math.abs(dy) < 0.5) return;
   const { e, ms } = spring();
-  el.animate([{ transform: `translateY(${dy}px)` }, { transform: "none" }], { duration: ms, easing: e, pseudoElement });
+  animateIn(el, [{ transform: `translateY(${dy}px)` }, { transform: "none" }], { duration: ms, easing: e, pseudoElement });
 }
 
 export function glideFlip(before: FlipSnap | null, root: Element | null, sel: string) {
@@ -63,6 +65,6 @@ export function glideFlip(before: FlipSnap | null, root: Element | null, sel: st
     const was = before.get(el); if (!was) continue;
     const dx = was.x - now.x, dy = was.y - now.y;
     if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) continue;
-    el.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: "none" }], { duration: ms, easing: e });
+    animateIn(el, [{ transform: `translate(${dx}px, ${dy}px)` }, { transform: "none" }], { duration: ms, easing: e });
   }
 }

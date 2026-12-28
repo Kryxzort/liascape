@@ -540,29 +540,13 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       and on i915 the used estimate summed from every DRM client), and an integrated GPU reporting no total.
 - [ ] An integrated Intel GPU has no per-scene memory limit: its graphics memory is system RAM, which the VRAM limit
       doesn't count; decide whether "Video memory cap" should cap a scene's shared memory there.
-- [ ] The item sidebar's open still has long main frames: `node scripts/bench-live-ui.mjs sidebar` gave overBudget
-      ~100–119 / over2Frames ~9–19 (high) and ~54–72 / ~41–50 (typical), before the cards' hover was held through the glide
-      (`app/ui/src/components/cardHover.ts`; not benched since). A trace of three opens + closes in the agent window (built
-      UI, 144 Hz) has 84 / 81 / 79 main frames per open and 26 / 42 / 21 per close, `Layerize` 80–110 ms per open. Most
-      (68 / 68 / 54 per open) are asked for while the frame before them paints, as an animation the compositor can't run does.
-      Those that ran:
-      - The creator row leaving mid-cascade: 66 / 55 / 48 of an open's frames, on ~70 % of the refreshes from there to the
-        cascade's end. `/workshop/creator` failed (502, as signed out or offline), so `CreatorRow`
-        (`app/ui/src/components/WorkshopSocial.tsx`) renders nothing ~400–560 ms in, and the removed row's cascade
-        (`app/ui/src/components/sideMotion.ts`) and glide (`app/ui/src/components/flipGlide.ts`) run on without a box. A row
-        whose lookup succeeds stays, so there these frames shouldn't come: not measured.
-      - The clicked card's `box-shadow` transition as `.card.focused` comes and goes (`app/ui/src/index.css`): 10–20 frames per
-        open, 9–13 per close.
-      The frames before the row leaves (13 / 25 / 18) hold about half of the open's tasks longer than a refresh, so fewer
-      frames alone won't end the long ones.
-      Not the cause: `requestVideoFrameCallback` in `app/ui/src/components/PreviewPlayer.tsx` (91 / 76 / 56 frames per open
-      without it), the panel's top, the kept card's row, the "Loading comments…" spinner. The grid's playing preview
-      `<video>`s hidden: 122–132 main frames per open and as many long tasks, `Layerize` 66–73 ms.
-      Next: (1) cancel the script animations of a block that leaves the sidebar's body while they run. Check: a probe-sidebar
-      cell whose `/workshop/creator` answers 502 mid-cascade fails while any animation the open started still runs on an
-      element out of the document. (2) Fade the focused card's glow on opacity, as the hover's `.card-glow` does. Check: no
-      `box-shadow` transition runs on a card across an open + close. (3) Trace again with `/workshop/creator` answered, for
-      what a signed-in user's open still costs, then the bench before and after on both profiles.
+- [ ] The item sidebar's open still has long main frames. Every animation of the open and close now runs on the compositor, yet
+      `node scripts/bench-live-ui.mjs sidebar` (made-up library of 60 videos, 45 previews playing, 144 Hz) gives overBudget
+      60–64 / over2Frames 8–15 (high) and 49–54 / 11–17 (typical, no better than before), and a trace 75–91 main frames per
+      open, 20–36 per close. In one traced open 57 frames were `EaseNumber`'s count-up
+      (`app/ui/src/components/EaseNumber.tsx`), 370–860 ms in, though its text changed 13 times: it asks for a frame on every
+      refresh. Not checked: which count it is, whether it runs on a real library's opens, and what fills the frames longer
+      than a refresh (under 4× CPU throttling the worst are 125–233 ms).
 - [ ] "Pause behind windows" has only the pause action; Wallpaper Engine's "Mute" and "Stop" variants aren't built.
 - [ ] The command queue's stall breaker tripped 6× in ~25 min of `src/player/tests/onmachine/speedstorm.py` while every
       verb answered in < 3 ms; not reproduced in a 25 min re-run. The next trip: read its `no reply to … (waited …; gen2

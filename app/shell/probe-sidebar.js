@@ -176,6 +176,8 @@
 //                        Shot side-close-mid.png
 //   side:open:together   (counts) the open's and the close's script animations start and end together per group (the panel,
 //                        the cards, the content; the body once more if it waited), none on a delay of its own or without a box
+//   side:open:rowLeaves  a row that leaves mid-cascade takes its animations with it (none runs out of the document)
+//   side:open:focusGlow  the focused card's glow fades on opacity, no box-shadow transition across an open + close
 //   side:open:anchor     the panel's top is a plain length (the topbar's bottom edge) while it slides in or out — an anchor()
 //                        top made Chromium lay the page out on every frame of the slide — and the stylesheet's anchor() after
 //   side:open:resize     the window resized while the panel opens: the columns a fresh open at that size gives, docked
@@ -3297,6 +3299,54 @@ app.whenReady().then(async () => {
       }
       return v;
     }));
+    // a row that leaves the sidebar's body mid-cascade (the creator's, its lookup answered 502 with no creator known) takes its
+    // animations with it: one on an element out of the document can't run on the compositor and asks for a main frame on
+    // every refresh until its end (components/animateIn.ts). Counted, never timed; the body's other blocks run on.
+    await cell("side:open:rowLeaves", async () => withLargeCards(async () => {
+      const v = [];
+      // the stack's Steam knows no such item: on the Workshop for this cell, so its sidebar asks who made it
+      await js(`window.__fakeWs("library-item-changed", { path: ${JSON.stringify(SC[1])}, offWorkshop: false })`);
+      const o = await page(`await m.closeAll(); await m.sleep(400);
+        const f0 = window.fetch, made = [], own = Element.prototype.animate; let asked = 0;
+        window.fetch = (u, o) => String(u).includes("/workshop/creator") ? (asked++, new Promise((r) => setTimeout(r, 60)).then(() => new Response("{}", { status: 502 }))) : f0(u, o);
+        Element.prototype.animate = function (k, t) { const a = own.call(this, k, t); a.playbackRate = 0.15; made.push({ a, el: this }); return a; };
+        try {
+          m.ctx(m.thumb("s2"));
+          const row = () => document.querySelector(".side-panel .side-content:not(.side-exit) .ws-creator-row");
+          let r = null; for (let i = 0; i < 150 && !(r = row()); i++) await m.sleep(10);
+          const mid = () => made.filter((x) => (x.el === r || r?.contains(x.el)) && x.a.playState === "running").length;
+          let ran = 0; for (let i = 0; i < 400 && r?.isConnected; i++) { ran = Math.max(ran, mid()); await m.sleep(10); }
+          const live = made.filter((x) => x.a.playState === "running");
+          return { asked, row: !!r, ran, gone: !!r && !r.isConnected, left: live.filter((x) => !x.el.isConnected).map((x) => String(x.el.className).slice(0, 40)),
+            others: live.filter((x) => x.el.isConnected).length };
+        } finally { window.fetch = f0; Element.prototype.animate = own; for (const x of made) if (x.a.playState === "running") x.a.playbackRate = 1; }`);
+      console.log(`        ${JSON.stringify(o)}`);
+      if (!o.row || !o.asked || !o.gone || !o.ran) v.push("the creator row didn't leave mid-cascade — proved nothing");
+      if (o.left.length) v.push(`${o.left.length} animations still run on elements out of the document (${[...new Set(o.left)].join(", ")})`);
+      if (!o.others) v.push("the blocks that stay stopped moving too");
+      return v;
+    }));
+    // the focused card's shadow and glow come and go on opacity (index.css .card-focus-glow): a box-shadow transition grows a
+    // blur radius, so every compositor layer is laid out again on each of its frames. What transitions, never how long.
+    await cell("side:open:focusGlow", async () => withLargeCards(async () => {
+      const v = [];
+      for (const [what, act] of [["open", `await m.closeAll(); await m.sleep(500); START(); m.ctx(m.thumb("k2"));`], ["close", `START(); m.key("Escape");`]]) {
+        const o = await page(`const seen = new Set(), on = (e) => { const c = e.target.closest?.(".lib-scroll .card"); if (c) seen.add((e.target === c ? "card" : e.target.className) + " " + e.propertyName); };
+          const START = () => addEventListener("transitionrun", on, true), op = [];
+          ${act}
+          const c = m.card("k2"), g = c.querySelector(":scope > .card-focus-glow"), t0 = performance.now();
+          while (performance.now() - t0 < 500) { if (g) op.push(+getComputedStyle(g).opacity); await new Promise((r) => requestAnimationFrame(r)); }
+          removeEventListener("transitionrun", on, true);
+          return { seen: [...seen], mid: op.filter((x) => x > 0.02 && x < 0.98).length, end: op.at(-1) ?? null, shadow: g && getComputedStyle(g).boxShadow, clip: getComputedStyle(c).overflowX };`);
+        console.log(`        ${what}: ${JSON.stringify(o)}`);
+        const bs = o.seen.filter((x) => x.endsWith("box-shadow"));
+        if (bs.length) v.push(`${what}: a box-shadow transition ran on ${bs.join(", ")}`);
+        if (o.mid < 2) v.push(`${what}: the focused card's glow doesn't fade (${o.mid} in-between frames)`);
+        if (o.end !== (what === "open" ? 1 : 0)) v.push(`${what}: the glow ends at opacity ${o.end}`);
+        if (what === "open" && (o.clip !== "visible" || !o.shadow?.includes("26px"))) v.push(`the glow is clipped or not the focused card's (overflow ${o.clip}, ${o.shadow})`);
+      }
+      return v;
+    }));
     // the panel's top while it slides: a length held from the topbar (sideMotion.ts holdTop), back to anchor() at rest
     await cell("side:open:anchor", async () => withLargeCards(async () => {
       const v = [];
@@ -3318,7 +3368,8 @@ app.whenReady().then(async () => {
     }));
     // a card gliding under a resting pointer starts and drops no hover until every card landed (components/cardHover.ts).
     // Hovered is read off the card's own look (index.css: a hovered card's --unclip-delay is 0s from its first frame to its
-    // last), so it means the same whatever carries it. Per frame: the hovered cards, the card under the pointer, whether a
+    // last), so it means the same whatever carries it; the focused card has that look unhovered too, so there it is read off
+    // data-hover. Per frame: the hovered cards, the card under the pointer, whether a
     // glide runs. `slow` stretches the glides, so an input sent from here surely lands inside one.
     await cell("side:open:hover", async () => withLargeCards(async () => {
       const v = [], J = JSON.stringify;
@@ -3331,7 +3382,7 @@ app.whenReady().then(async () => {
           await new Promise((res) => { const f = () => { const now = performance.now(), gliding = made.some((a) => a.playState === "running");
             const u = window.__hovUnder = name(document.elementFromPoint(${p.x}, ${p.y})?.closest(".card"));
             if (!gliding) window.__hovUnder = null;
-            out.f.push({ t: Math.round(now - t0), gliding, under: u, hov: cards.filter((c) => !c.classList.contains("playing") && getComputedStyle(c).getPropertyValue("--unclip-delay").trim() === "0s").map(name) });
+            out.f.push({ t: Math.round(now - t0), gliding, under: u, hov: cards.filter((c) => !c.classList.contains("playing") && (c.classList.contains("focused") ? c.hasAttribute("data-hover") : getComputedStyle(c).getPropertyValue("--unclip-delay").trim() === "0s")).map(name) });
             if (gliding) end = Math.max(end, now + 500);
             if (now < end && now - t0 < 8000) requestAnimationFrame(g); else res(); }; const g = () => setTimeout(f, 0); requestAnimationFrame(g); });
         } finally { Element.prototype.animate = own; for (const t of ["pointermove", "mousedown"]) removeEventListener(t, seen, true); }

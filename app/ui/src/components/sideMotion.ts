@@ -13,8 +13,11 @@ import { holdCardHover } from "./cardHover";
 // <video>s make that ~3-7 ms), so ~40 cards and a dozen blocks starting and ending tens of ms apart filled the whole glide
 // with long main frames. Each group (the cards, the content) starts and ends together instead, its members holding still
 // at their start and end. Nothing animates on an element without a box either: that animation can't run on the
-// compositor and asks for a main frame on every refresh. Guard: probe-sidebar side:open:together
+// compositor and asks for a main frame on every refresh (a block that leaves mid-cascade: animateIn.ts). Guard:
+// probe-sidebar side:open:together, side:open:rowLeaves
 // Guard: probe-sidebar side:open:slide, side:open:glide, side:open:cascade, side:close, side:motionOff
+
+import { animateIn } from "./animateIn";
 
 const EASE_IN = "cubic-bezier(.5, 0, .75, 0)"; // a leaving thing accelerates and never bounces
 const EASE_OUT = "cubic-bezier(.2, .9, .3, 1)";
@@ -147,7 +150,7 @@ const ours = new WeakMap<Element, Animation[]>();
 const holds = (a: Animation) => a.playState === "running" || a.playState === "paused"
   || (a.playState === "finished" && ["forwards", "both"].includes(String(a.effect?.getTiming().fill)));
 function play(el: Element, keyframes: Keyframe[], timing: KeyframeAnimationOptions) {
-  const a = el.animate(keyframes, timing);
+  const a = animateIn(el, keyframes, timing);
   ours.set(el, [...(ours.get(el) ?? []).filter(holds), a]);
   return a;
 }
@@ -246,7 +249,7 @@ export function closeSide(panel: HTMLElement) {
   }
   // one group again: each settles in its own time, all of them starting and ending together
   const longest = Math.max(0, ...settle.map(([, , ms]) => ms));
-  for (const [el, now, ms] of settle) el.animate([now, { translate: "0px 0px", scale: "1" }], { duration: longest, easing: within(EASE_OUT, 0, ms / longest) });
+  for (const [el, now, ms] of settle) animateIn(el, [now, { translate: "0px 0px", scale: "1" }], { duration: longest, easing: within(EASE_OUT, 0, ms / longest) });
   holdTop(panel, move(panel, undefined, { translate: "0px 0px" }, { translate: "100% 0px" }, { duration: SLIDE_OUT_MS, easing: EASE_IN, fill: "forwards" }));
   // the fill thins first, so the cards gliding back under the leaving panel show through it
   // (over the slide's length, done by FILL_OUT_MS: one end for both, PERF above)

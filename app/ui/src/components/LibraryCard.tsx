@@ -75,6 +75,8 @@ export const LibraryCard = memo(function LibraryCard({
       </div>
       {/* the hover's shadow and glow, faded on opacity (index.css .card-glow); last, so the thumbnail stays the first child */}
       <span className="card-glow" aria-hidden="true" />
+      {/* the focused card's own, faded the same way (.card-focus-glow) */}
+      <span className="card-focus-glow" aria-hidden="true" />
     </div>
   );
 });

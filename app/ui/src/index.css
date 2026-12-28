@@ -353,14 +353,17 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
    box-shadow transition grows a blur radius, so the card's painted bounds change on every frame of the fade and Chromium
    lays out every compositor layer again (Layerize) each frame. The card's paint containment would clip the shadow, so a
    hovered card drops it as the playing card does (its thumbnail clips its own rounded corners) and takes it back once
-   the fade-out is over (--unclip-delay: the discrete flips wait for it). A selected or focused card shows its own shadow
-   instead, as before. Guard: matrix appear:glows (the hovered card), probe-layout look:playingGlow. */
-.card:is([data-hover], .playing) { content-visibility: visible; overflow: visible; --unclip-delay: 0s; }
+   the fade-out is over (--unclip-delay: the discrete flips wait for it). The focused card's shadow and glow are the same
+   kind of layer of their own (.card-focus-glow), so the two cross-fade as a hovered card takes the focus. A selected card
+   shows its own shadow instead (a selection can hold hundreds of cards: none is unclipped). Guard: matrix appear:glows (the
+   hovered card), probe-sidebar side:open:focusGlow, probe-layout look:playingGlow. */
+.card:is([data-hover], .focused, .playing) { content-visibility: visible; overflow: visible; --unclip-delay: 0s; }
 .card > .thumb-wrap { border-radius: inherit; transition: overflow 0s var(--unclip-delay) allow-discrete; }
-.card:is([data-hover], .playing) > .thumb-wrap { overflow: hidden; }
-.card-glow { position: absolute; inset: 0; border-radius: inherit; z-index: -2; pointer-events: none; opacity: 0;
+.card:is([data-hover], .focused, .playing) > .thumb-wrap { overflow: hidden; }
+.card-glow, .card-focus-glow { position: absolute; inset: 0; border-radius: inherit; z-index: -2; pointer-events: none; opacity: 0;
   box-shadow: 0 8px 24px rgba(0,0,0,.5), var(--glow); transition: opacity .2s ease; }
-.card[data-hover]:not(.selected, .focused) > .card-glow { opacity: 1; }
+.card-focus-glow { box-shadow: 0 8px 24px rgba(0,0,0,.5), 0 0 26px -2px var(--accent); }
+.card[data-hover]:not(.selected, .focused) > .card-glow, .card.focused > .card-focus-glow { opacity: 1; }
 /* --thumb-aspect kept: respects the ThumbnailAspect setting (genuine, not design). */
 .thumb-wrap { position: relative; aspect-ratio: var(--thumb-aspect, 1 / 1); background: var(--bg-crust); cursor: pointer; }
 .thumb { width: 100%; height: 100%; object-fit: cover; display: block; }
@@ -468,7 +471,7 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
    containment and content-visibility skipping (they clip whatever is outside its box); its thumbnail clips its own
    rounded corners. The ring (::before) and the pulse (::after, opacity only: the compositor runs it, the card never
    repaints) sit behind the thumbnail, so the thumbnail's anti-aliased corner blends into the ring's green, not the dark
-   page; the card's own shadows and its hover glow (.card-glow, z-index -2) paint under them (isolation). Guard: probe-layout look:playingGlow, matrix appear:glows. */
+   page; the card's own shadows and its hover and focus glows (.card-glow, .card-focus-glow, z-index -2) paint under them (isolation). Guard: probe-layout look:playingGlow, matrix appear:glows. */
 @keyframes pulse-glow-op { 0%,100% { opacity: .5; } 50% { opacity: 1; } }
 .card.playing { isolation: isolate; } /* unclipped with the hovered card's rule above */
 .card.playing::before, .card.playing::after { content: ""; position: absolute; inset: -2px; border-radius: 14px; z-index: -1;
@@ -755,14 +758,15 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
 /* COOL: animated preview layer (gif/webp <img> or hover <video>) over the static thumb.
    transition (not keyframe) so the browse opacity-toggle fades without remount → no gif restart. */
 .thumb.anim { position: absolute; inset: 0; transition: opacity .2s ease; }
-.card.selected { outline: 2px solid var(--accent); box-shadow: var(--glow); } /* COOL: selected glow */
+.card.selected { outline: 2px solid var(--accent); }
+.card.selected:not(.focused) { box-shadow: var(--glow); } /* COOL: selected glow */
 /* the card the item sidebar shows (keyboard / click focus): an accent ring OFF the card (3 px gap) + the hover's accent glow — the
    theme colour, like hover, never plain white; distinct from the selection's flush outline. Focused
    inside a selection: both (the flush ring as a shadow). Glow effects off → the ring alone. */
 /* the card the sidebar is open on: held in its hover state — lifted 3 px, the accent outline FLUSH on its edge, the glow
-   (not a ring floating off the card — every other card state sits on the card's own edge). The lift is what tells it from a
+   (its .card-focus-glow; not a ring floating off the card — every other card state sits on the card's own edge). The lift is what tells it from a
    selected card (flat, same outline) */
-.card.focused { outline: 2px solid var(--accent); outline-offset: 0; transform: translateY(-3px); box-shadow: 0 8px 24px rgba(0,0,0,.5), 0 0 26px -2px var(--accent); }
+.card.focused { outline: 2px solid var(--accent); outline-offset: 0; transform: translateY(-3px); }
 .sel-toolbar { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); z-index: 55;
   display: flex; gap: 12px; align-items: center; background: var(--surface0); border: 1px solid var(--surface1);
   border-radius: 12px; padding: 10px 16px; box-shadow: 0 10px 30px rgba(0,0,0,.5), var(--glow-sm); }
@@ -1820,7 +1824,7 @@ input[type=range]:focus-visible { outline: none; }
 /* a keyboard-focused slider still shows where focus is: an outline instead of the glow (never while it's held) */
 :root.kbd-nav.no-glow:not(.range-dragging) input[type=range]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 /* the focused card: its accent ring only; the download button: lift + drop, no bloom; the locator: dim + edge + rings, no glow */
-:root.no-glow .card.focused { box-shadow: 0 1px 3px rgba(0,0,0,.4); }
+:root.no-glow .card-focus-glow { box-shadow: none; }
 :root.no-glow .dl-btn::before { display: none; }
 :root.no-glow .dl-btn[data-hover] { filter: drop-shadow(0 0 3px rgba(0,0,0,.85)); }
 :root.no-glow .go-playing:hover:not(:disabled) svg { filter: none; }
