@@ -78,12 +78,13 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        (typical profile 1.2 s), the 35 cards on screen all pictured 4.0 s after it (typical profile 4.8 s).
        - Measure the owner's window again with the CDP recorder: how long a `/still` or `/anim` now waits in the browser's
          queue for a media connection (it was ~97 % of each one's time) and whether any answer still lands at 5 s.
-       - The search's pictures: what is left is mostly the downloads (each card's whole preview, 0.6–0.9 MB, ~5–8 MB/s
-         for all six connections here; 12 parallel downloads measured 1.1–1.6× the throughput of 6). Make the still
-         from a smaller download: the CDN's resized picture (`?imw=640&imh=360&ima=fit&impolicy=Letterbox`: 38 KB
-         instead of 650 KB, but 1.5 s for its first resize, so measure it) or the preview's first frames streamed into
-         the frame extraction, the gif's download left for `/anim` (a second download where the gif shows: weigh it
-         against `.claude/rules/backend/api.md` § Remote card previews).
+       - The search's pictures: what is left is the CDN's wait before the first byte, one picture per media connection (6
+         at once), not the bytes. A smaller download doesn't help, so none is built: over 179 previews never asked for
+         before (6 at once, 28 December), a whole preview took 0.50 s (median; 0.46 s of it to the first byte, then 0.03 s
+         for a gif of 0.9 MB, 0.05 s for a JPEG); its first 96 KB 0.50 s (0.46 s), and the 62 % that are JPEGs over 96 KB
+         would then need a second request; the CDN's resized picture 1.66 s (p90 6.8 s), its gifs coming back whole (up to
+         2.3 MB) and slowest. The first frame of each gif streamed into the extraction could save at most 0.1 s of a
+         35-card screen's 3.9 s.
        - "Use the Steam app" mode's Workshop pages over the Steam app connection it already holds (ISteamUGC's query
          calls in `SteamClientUgc`'s child session, the fake steamclient taught them). Unmeasured: the agent window has no
          Steam client. The anonymous session answers a warm page in 0.3–1.5 s (`node scripts/bench-live-ui.mjs browse`,
@@ -99,8 +100,9 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
          changed boxes at ~7 ms each, cause not found (size containment on the cards changed nothing). The cards' hover
          download buttons no longer paint at rest (hidden by `visibility`, matrix `browse:restPaint`): Layerize over a
          scroll of 367 cards fell from 133–154 ms to 101–106 ms. Of the intersection work, content-visibility's own
-         observer over every card is about 60 % (it stays, index.css `.card`); Browse's load-more observer watches every
-         placeholder card (72 on a 367-card list) where one per screen would do; nearScreen's few dozen don't show. Of the
+         observer over every card is about 60 % (it stays, index.css `.card`); nearScreen's few dozen don't show, and
+         neither do the load-more observer's 72 placeholders: watching 3 instead saved about 0.04 ms a frame, within the
+         noise, so all stay watched. Of the
          script (measured before cards rendered only on a change), React rendering a list change (a search's answer, its
          way back, a page appended) is 0.13–0.14 s in 4 tasks (0.35–0.58 s typical, its longest task 260–400 ms): every
          card of the new list mounts at once, those far below the view too, and the dev build's `jsxDEV` is about a fifth
