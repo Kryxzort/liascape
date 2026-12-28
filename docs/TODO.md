@@ -297,12 +297,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
        player and fix it.
 
 ## Ready-to-do backlog (owner, 2026-11-16: next after Queued; each gets a short brainstorm before it starts)
-53. [ ] **Multi-monitor management**, what is left of it (each screen's own wallpaper, playlist and settings, the top
-       bar's screen carousel with its settings, the arrangement and one picture across the screens are built; guards:
-       probe-screens, the adapter IT's screens sections (`LIASCAPE_IT_ONLY=screens`), player-selftest). Design, with the
-       modes to verify together: `docs/superpowers/specs/2026-11-17-multi-monitor-design.md`. In this order:
-       - Once outputs differ, a looping A shared on `align:end` must re-anchor its cached boundary (`target_end`) after a
-         speed change at the next wrap.
 - [ ] **Web wallpapers**: WE `web` items via CEF / LWE's `webhelper`, an optional build module, gated on the NVIDIA
       LINEAR-dmabuf external-only risk (`docs/player/architecture.md` § Not built). Once it plays, take Web out of
       `WorkshopTags.Unplayable` and the Browse type filter. The same web player serves Lively's web wallpapers (next).
@@ -384,8 +378,8 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       probe-sidebar / -settings / -expert / -libops / -cardpreview; hook it into the other probes' cell runners
       (probe-steam, -filters, -layout, -plbar, -health, -hidden, -icons, -import, -intro, -look, -presence, -select,
       -firstrun, -logo, -recover) and into a fuzz run's failing step.
-- [ ] The UI × player-state matrix doesn't cover yet: content assigned per monitor, which waits for the Multi-monitor
-      management item (the app assigns none today; the unplug / replug and per-monitor scene frame rate cells are in).
+- [ ] The UI × player-state matrix doesn't cover yet: content assigned per monitor (a screen's own
+      wallpaper or playlist beside All's); the unplug / replug and per-monitor scene frame rate cells are in.
 - [ ] (owner) Auto-mute "Only mute for media players": a player Paused while its sound still plays — unmute after the
       delay (today, pinned by `autoMute:mpris:statusFlip`) or stay muted until the sound stops? Change the cell with the answer.
 - [ ] The macro feature = the rules system: triggers → actions with exceptions, run inside the player (research in

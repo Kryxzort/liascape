@@ -74,10 +74,15 @@ rewound if it ended because of it).
 - **A shared looping A** keeps its loop and sends no `Ended`. Its boundaries anchor on mpv's `time_pos` drop, which
   happens while the last frame is still shown: boundary = drop + one frame (+ k·length). reveal/frozen copy A's
   last frame at the drop tick and start at the boundary (+0.0 ms vs the visible wrap); full-live ends on the
-  first reachable boundary once a drop was seen (before that, the `time_pos` estimate runs ~17 ms ahead).
+  first reachable boundary once a drop was seen (before that, the `time_pos` estimate runs ~17 ms ahead). A speed
+  change in the wait moves every boundary: the one chosen (`target_end`) and the drop behind it are dropped, the
+  rescaled estimate decides whether this pass's end is still a whole effect away (else the next one's), and the next
+  drop anchors again. Once the effect runs it keeps its length
+  (`follow_a_end` is for an A of its own).
 - **Bounded:** an A that never reaches its end (errored without `Ended`, stalled, no duration) starts the effect
   after its remaining play time + `ALIGN_SLACK` (10 s), `transition.align_fallback`. An A `Error` counts as ended
-  at once.
+  at once. For a shared looping A it is the chosen boundary + `ALIGN_SLACK` once one is chosen: that can be a pass
+  later than the one the wait began in.
 - **A late loop-off:** a loop turned off in a pass's last half second ends one pass later on a file with sound
   (more on a clip shorter than that: [looping.md](looping.md)), and A counts the passes after the one shown
   (`extra_passes`): the end estimate and the fallback count them, its samples restart when the count goes up and

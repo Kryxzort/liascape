@@ -54,6 +54,11 @@ scene specifics in [scenes.md](scenes.md); the backend's rotation contract in
   `tests/api.rs::align_end_hands_off_as_a_last_frame_ends`, `align_end_speed_up_mid_effect_hands_off_at_a_end`,
   `align_end_tracks_a_speed_dragged_continuously`, `align_end_compression_keeps_the_hold_and_never_stretches`,
   `anim::compress_to_keeps_value_and_shape`.
+- `align: end` on a shared looping A: a speed change drops the chosen boundary (`target_end`) and the `time_pos` drop it
+  was counted from; choose again from the rescaled estimate, then from the next drop. The fallback
+  waits for the boundary chosen (+ `ALIGN_SLACK`), which can be a pass later than the wait began in. Guards:
+  `align_end_on_a_shared_loop_follows_a_speed_change`,
+  `tests/transition.rs::shared_a_align_end_boundary_follows_a_speed_change`.
 - reveal/frozen snapshot only an A whose picture can still change: a still (by kind) or an ended A is held
   as itself. A video is never a still, even with no known duration.
 - Never pause, ramp, loop-change or destroy an A shown by a layer outside the request (shared A).

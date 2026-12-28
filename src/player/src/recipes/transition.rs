@@ -412,6 +412,8 @@ struct Tr {
     /// Looping A, reveal/frozen/cut: the boundary to start at (last frame copied).
     boundary: Option<f64>,
     skip_iteration: bool,
+    /// A's speed changed since `start_instant` last chose a boundary from the estimate.
+    respeed: bool,
     evaluated: bool,
     /// reveal/frozen: the snapshots have been created (they're waited on until ready).
     copies_made: bool,
@@ -943,6 +945,7 @@ impl Transitions {
             target_end: None,
             boundary: None,
             skip_iteration: false,
+            respeed: false,
             evaluated: false,
             copies_made: false,
             onset: None,
@@ -1844,15 +1847,26 @@ impl Transitions {
                     b += len;
                 }
                 tr.target_end = Some(b);
+                // the fallback, counted to the end of the pass it was first asked in, waits for
+                // this boundary: it can be a whole pass later
+                let left = Duration::from_secs_f64((b - now_s).clamp(0.0, 86_400.0));
+                tr.align_deadline = Some(deadline.max(now + left + ALIGN_SLACK));
                 b
             } else {
                 // No drop seen yet: the time_pos estimate, uncentred — on a looping file
                 // time_pos runs ahead of the picture (measured: the minimum lands ~half a
                 // frame before the visible boundary).
                 let e = tr.end_est?;
-                if first && e - d < now_s && len >= d {
+                let late = if first {
+                    e - d < now_s && len >= d
+                } else {
+                    // past by more than the one tick a start is backdated
+                    tr.respeed && e - d < secs(self.prev_now)
+                };
+                if late {
                     tr.skip_iteration = true; // too late for this iteration: the next one
                 }
+                tr.respeed = false;
                 if tr.skip_iteration {
                     return None;
                 }
@@ -1879,8 +1893,9 @@ impl Transitions {
     }
 
     /// A full-live `align: end` effect whose lead A it keeps ending with — the lead A, if
-    /// it is ours (not shared: a shared looping A's boundaries are cached, TODO) and a
-    /// kind that ends (not a still, not a scene).
+    /// it is ours (a shared looping A never ends: its boundary is chosen before the effect
+    /// starts, and a running effect keeps its length) and a kind that ends (not a still, not a
+    /// scene).
     fn follows_a_end(&self, tr: &Tr, g: &Graph) -> Option<String> {
         if tr.effect_id.is_none() || tr.method != Method::FullLive || tr.align != Align::End {
             return None;
@@ -2671,6 +2686,15 @@ fn track_lead(tr: &mut Tr, g: &Graph, now: Duration) {
             *e = n + (*e - n).max(0.0) * s0 / speed;
         }
         tr.align_deadline = None; // Re-derive the fallback from the new speed
+        // A shared looping A's boundaries, counted from a drop at the old speed, moved: `start_instant`
+        // chooses again from the estimate, then from the next drop. A drop in this very tick stands (its
+        // frame and the pass after it play at the new speed).
+        tr.target_end = None;
+        tr.skip_iteration = false;
+        tr.respeed = true;
+        if !tr.dropped_now {
+            tr.drop_at = None;
+        }
     }
     if paused {
         tr.end_window.clear();
@@ -2958,12 +2982,28 @@ mod tests {
         assert!(mid > SILENT_DB && mid < 0.0, "A2 mid-ramp at +10 ms: {mid}");
     }
 
+    /// The event log, for a test that reads it back ([`fallbacks`]); once per process.
+    fn log_events() {
+        let _ = log::init(&std::env::temp_dir().join("transition-events"), Level::Info);
+    }
+
+    /// How many `transition.align_fallback` `t` logged.
+    fn fallbacks(t: &CorrId) -> usize {
+        let filter = log::LogFilter {
+            corr: Some(t.0.clone()),
+            kind_prefix: Some("transition.align_fallback".into()),
+            ..Default::default()
+        };
+        log::recent(&filter, 10).len()
+    }
+
     /// An `align: end` A that never reaches its end (stalled — its
     /// `time_pos` stops moving — or errored without `Ended`) doesn't hold the switch
     /// forever: after its remaining play time + ALIGN_SLACK it starts anyway
     /// (`transition.align_fallback`), not before.
     #[test]
     fn align_end_falls_back_when_a_never_ends() {
+        log_events();
         let mut h = H::new(&["V1"]);
         let _a = h.video(&["V1"], 10.0, 2.0); // 8 s left, and it never moves
         let t = h.start(req("/b.mkv", "full-live", "end", None));
@@ -2983,6 +3023,7 @@ mod tests {
             h.tick(100, &[]);
         }
         assert!(h.has(&t, "transition.started"), "never fell back");
+        assert_eq!(fallbacks(&t), 1, "the fallback is logged");
     }
 
     /// A loop turned off less than `sources::mpv` `QUEUED_AHEAD` before a pass's end ends one
@@ -3540,6 +3581,197 @@ mod tests {
             err > -20.0 && err < 12.0,
             "the effect ends {err:+.0} ms vs A's end (RED: +1426)"
         );
+    }
+
+    /// A looping A shown on every output, as mpv reports it: `time_pos` per 30 fps frame, its 0
+    /// already read while the last frame still shows. `wraps`: when each pass's last frame went
+    /// (ms, player clock).
+    struct LoopA {
+        id: String,
+        dur: f64,
+        pos: f64,
+        speed: f64,
+        wraps: Vec<f64>,
+    }
+
+    impl LoopA {
+        fn new(h: &mut H, outputs: &[&str], dur: f64, pos: f64) -> LoopA {
+            let id = h.video(outputs, dur, pos);
+            LoopA {
+                id,
+                dur,
+                pos,
+                speed: 1.0,
+                wraps: Vec::new(),
+            }
+        }
+        fn tick(&mut self, h: &mut H) {
+            self.pos += 0.004 * self.speed;
+            if self.pos >= self.dur {
+                self.pos -= self.dur;
+                self.wraps
+                    .push((secs(h.now) + 0.004 - self.pos / self.speed) * 1000.0);
+            }
+            let frame = (self.pos * 30.0 + 1e-6).floor();
+            let last = (self.dur * 30.0).round() - 1.0;
+            let tp = if frame >= last { 0.0 } else { frame / 30.0 };
+            if is_source(&h.g, &self.id) {
+                h.observe(&self.id, "time_pos", PropValue::F64(tp));
+            }
+            h.tick(4, &[]);
+        }
+        fn set_speed(&mut self, h: &mut H, s: f64) {
+            self.speed = s;
+            h.g.set(&path(&self.id, "speed"), PropValue::F64(s))
+                .unwrap();
+        }
+    }
+
+    /// A looping A another output shows too never ends: a full-live `align: end` effect ends as
+    /// one of its passes does, and still does after A's speed changed during the wait. A boundary
+    /// chosen before the change is a time A no longer wraps at: the effect ended in the middle of
+    /// A's video, seconds off. Each case ends at the first wrap a whole effect fits before. The
+    /// request comes 1.5 s before a wrap (but where a case says otherwise), too late for the 2 s
+    /// effect, so the boundary is the end of the next pass. The fallback for an A that never ends
+    /// waits that pass out, however long: counted to the end of the pass before, it started the
+    /// effect 10 s into a longer one.
+    #[test]
+    fn align_end_on_a_shared_loop_follows_a_speed_change() {
+        log_events();
+        struct Case {
+            name: &'static str,
+            dur: f64,
+            pos: f64,
+            /// After this many wraps, at this position: the new speed.
+            change: Option<(usize, f64, f64)>,
+            /// The change comes in a pause (the player clock stands).
+            paused: bool,
+            /// B loads until this many wraps, at this position (`None`: ready at once).
+            ready: Option<(usize, f64)>,
+            /// The wrap the effect ends at.
+            wrap: usize,
+        }
+        let case = |name, change, wrap| Case {
+            name,
+            dur: 10.0,
+            pos: 8.5,
+            change,
+            paused: false,
+            ready: None,
+            wrap,
+        };
+        let cases = [
+            case("speed unchanged", None, 1),
+            case("sped up", Some((1, 3.0, 2.0)), 1),
+            case("slowed down", Some((1, 3.0, 0.5)), 1),
+            Case {
+                paused: true,
+                ..case("sped up in a pause", Some((1, 3.0, 2.0)), 1)
+            },
+            Case {
+                paused: true,
+                ..case("slowed down in a pause", Some((1, 3.0, 0.5)), 1)
+            },
+            // the last frame shows, `time_pos` already reads the next pass's 0
+            case("sped up on the last frame", Some((0, 9.98, 2.0)), 1),
+            case("slowed down on the last frame", Some((0, 9.98, 0.5)), 1),
+            // 2.5 s left become 1.25 s: too short for the effect, so the pass after
+            case("sped up too late for this pass", Some((1, 7.5, 2.0)), 2),
+            // passes longer than the fallback's slack
+            Case {
+                dur: 30.0,
+                pos: 28.5,
+                ..case("speed unchanged, a long pass", None, 1)
+            },
+            Case {
+                dur: 14.0,
+                pos: 13.5,
+                ready: Some((1, 12.5)),
+                ..case("speed unchanged, B ready late in a long pass", None, 2)
+            },
+            Case {
+                dur: 30.0,
+                pos: 20.0,
+                ..case("sped up too late, a long pass", Some((0, 27.5, 2.0)), 1)
+            },
+        ];
+        let mut wrong = Vec::new();
+        for c in &cases {
+            // one request (the other output only shows A), then one on each output at once
+            for two_groups in [false, true] {
+                let name = format!("{}, {} request(s)", c.name, 1 + usize::from(two_groups));
+                let mut h = H::new(&["V1", "V2"]);
+                let mut a = LoopA::new(&mut h, &["V1", "V2"], c.dur, c.pos);
+                let outs: &[&str] = if two_groups { &["V1", "V2"] } else { &["V1"] };
+                let ts: Vec<(CorrId, String)> = outs
+                    .iter()
+                    .map(|o| {
+                        let mut r = req("/b.mkv", "full-live", "end", Some("fade"));
+                        r["duration_ms"] = json!(2000);
+                        r["outputs"] = json!(format!("out:{o}"));
+                        let t = h.start(r);
+                        let b = h.b_of(&t);
+                        let ready = c.ready.is_none();
+                        h.observe(&b, "ready", PropValue::Bool(ready));
+                        h.observe(&b, "loading", PropValue::Bool(!ready));
+                        (t, b)
+                    })
+                    .collect();
+                assert!(h.bool(&a.id, "loop"), "{name}: a shared A keeps its loop");
+                let (mut change, mut ready) = (c.change, c.ready);
+                while a.wraps.len() <= c.wrap {
+                    a.tick(&mut h);
+                    if let Some((wraps, pos)) = ready
+                        && a.wraps.len() == wraps
+                        && a.pos >= pos
+                    {
+                        ready = None;
+                        for (_, b) in &ts {
+                            h.observe(b, "ready", PropValue::Bool(true));
+                            h.observe(b, "loading", PropValue::Bool(false));
+                        }
+                    }
+                    if let Some((wraps, pos, speed)) = change
+                        && a.wraps.len() == wraps
+                        && a.pos >= pos
+                    {
+                        assert!(
+                            ts.iter().all(|(t, _)| !h.has(t, "transition.started")),
+                            "{name}: the change comes during the wait"
+                        );
+                        change = None;
+                        if c.paused {
+                            h.tick(0, &[]);
+                        }
+                        a.set_speed(&mut h, speed);
+                        if c.paused {
+                            h.tick(0, &[]);
+                            h.tick(0, &[]);
+                        }
+                    }
+                }
+                for _ in 0..5 {
+                    a.tick(&mut h); // the handoff may come a tick or two after the wrap
+                }
+                for (t, _) in &ts {
+                    let start = event_ms(&h, t, "transition.started");
+                    let end = event_ms(&h, t, "transition.handoff");
+                    let (want, fell) = (a.wraps[c.wrap], fallbacks(t));
+                    // on the wrap, a whole effect, and no fallback: A wraps
+                    let ok = end.is_some_and(|e| (e - want).abs() <= 10.0)
+                        && start.is_some_and(|s| (want - 2000.0 - s).abs() <= 10.0)
+                        && fell == 0;
+                    if !ok {
+                        wrong.push(format!(
+                            "{name}: runs {start:?} to {end:?} ms, want its end at {want:.0} \
+                             (A's wraps {:.0?}; {fell} fallback(s))",
+                            a.wraps
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     /// What compression must NOT change: an A already shorter than D when the effect

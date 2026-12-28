@@ -1159,6 +1159,85 @@ fn shared_a_align_end_boundary() {
     }
 }
 
+/// The same wait while A's speed changes: the full-live effect still ends as one of A's passes
+/// does (± 1 frame), not at the boundary the old speed gave, a time A no longer wraps at.
+#[test]
+fn shared_a_align_end_boundary_follows_a_speed_change() {
+    let mut wrong = Vec::new();
+    // made before A plays: the first time takes a second or more, which A's clock would jump over
+    let b_clip = blue10();
+    for speed in [2.0, 0.5] {
+        let Some(mut h) = Harness::new(&["VIRTUAL-1", "VIRTUAL-2"]) else {
+            return;
+        };
+        let a = h.play(&idx(90), json!({"loop": true}), &["VIRTUAL-1", "VIRTUAL-2"]);
+        // under 0.8 s left: too late for the 1 s effect, so it waits for the next pass's end
+        assert!(
+            h.tick_until(MS(10_000), |h| h
+                .corner(&a)
+                .is_some_and(|c| (67..80).contains(&c))),
+            "A never came near its end"
+        );
+        let corr = h.start(json!({
+            "outputs": "out:VIRTUAL-1", "to": {"path": s(&b_clip), "loop": true},
+            "effect_id": "fade", "duration_ms": 1000, "method": "full-live", "align": "end"
+        }));
+        let mut wraps = Vec::new();
+        let mut last_c = h.corner(&a).unwrap();
+        let mut changed = false;
+        let mut handoff: Option<f64> = None;
+        let from = h.mark();
+        // the effect can finish a moment before the visible wrap: watch A on for a while
+        while handoff.is_none_or(|at| ms(h.now()) < at + 300.0) {
+            assert!(
+                h.within(from, MS(30_000)),
+                "{speed}x: never handed off: {:?}",
+                h.tr_events
+            );
+            h.tick();
+            let c = h.corner(&a).unwrap();
+            if c < 10 && last_c > 80 {
+                wraps.push(ms(h.now()));
+            }
+            last_c = c;
+            if !changed && !wraps.is_empty() && (15..30).contains(&c) {
+                assert!(
+                    h.event(&corr, "transition.started").is_none(),
+                    "{speed}x: the change comes during the wait"
+                );
+                h.graph
+                    .set(
+                        &liascape_player::anim::PropPath(format!("{a}.speed")),
+                        liascape_player::graph::PropValue::F64(speed),
+                    )
+                    .unwrap();
+                changed = true;
+            }
+            handoff = h.event(&corr, "transition.handoff").map(|e| e.at_ms);
+        }
+        assert!(
+            changed,
+            "{speed}x: the effect ended before A's speed changed ({:?})",
+            h.tr_events
+        );
+        let at = handoff.unwrap();
+        let err = wraps
+            .iter()
+            .map(|w| at - w)
+            .min_by(|x, y| x.abs().total_cmp(&y.abs()))
+            .unwrap();
+        println!("shared_a_align_end_boundary {speed}x: handoff − A's visible wrap = {err:+.1} ms");
+        if err.abs() > 33.4 / speed.min(1.0) {
+            wrong.push(format!(
+                "{speed}x: {err:+.1} ms from A's iteration boundary"
+            ));
+        }
+        assert!(h.bool(&format!("{a}.loop")) && !h.bool(&format!("{a}.paused")));
+        assert_eq!(h.cur("VIRTUAL-2"), vec![a.clone()], "A left VIRTUAL-2");
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// Invariant #6: a start on an output whose transition is Running
 /// commits it, for every method — T1's B unpaused at once, its gain continuous at the commit
 /// (a frozen B, held silent, never steps on at full level), its xfade/anticlick at 0 dB within
