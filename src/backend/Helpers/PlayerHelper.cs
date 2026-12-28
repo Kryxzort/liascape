@@ -136,13 +136,6 @@ public static class PlayerHelper
     public static string EffectiveStart(AppSettings s, PlaylistSettings? p) =>
         p?.OverrideGlobalSettings == true ? p.PlaylistStart : s.GlobalPlaylistStart;
 
-    // /settings (the global one) and /playlist/state (a playlist's own): the effective maximum or scene timing changed
-    // — the program's limits, live (the player reads them at its next tick; the item's play time keeps counting)
-    public static void ApplyPlayLimitsLive(int maxSeconds, bool separateScenes, int scenesAfterSeconds)
-    {
-        if (LiascapePlayerProgram.IsActive) LiascapePlayerProgram.SetLimits(maxSeconds, separateScenes, scenesAfterSeconds);
-    }
-
     // The one switch chokepoint: ONE `transition` request (a cut when transitions are off) does the whole switch, a scene
     // too (`kind: scene`, kind-agnostic in the player). A scene that can't play stops playback here (the pickers never
     // hand one over).
@@ -161,14 +154,6 @@ public static class PlayerHelper
 
     // the playing video's position (the in-app preview follows it)
     public static double? QueryTimePos() => LiascapePlayerMedia.Query("time_pos");
-
-    // The transition (effect / duration / on-off / method) changed while the program's switch is armed for A's end:
-    // the program's `transition`, with which the player re-arms that switch to the same B — the next switch must use
-    // what the user just set.
-    public static void RearmAlignedSwitch()
-    {
-        if (LiascapePlayerProgram.IsActive) LiascapePlayerProgram.SetTransition();
-    }
 
     // Any of `paths` but `current`, all equally likely; `current` itself only when it is the one there is
     private static string AnyOtherThan(IReadOnlyList<string> paths, string? current)
@@ -267,14 +252,6 @@ public static class PlayerHelper
         if (path == null) return;
         ApplyOnScreen(screenId, path, pause.Keep); // throws when it can't play: the saved session stays what the screen shows
         ScreensService.Update(f => { if (f.Screens.FirstOrDefault(s => s.Id == screenId) is { } s) s.Session = new LastSession { Paths = [path] }; });
-    }
-
-    // Live-apply a rotation change (interval — the minimum under advance-on-end — / advance-on-end) to the running
-    // program with no replay (the player retimes the countdown, the item's play time keeps counting). Wired from
-    // /settings (global rotation, when the session follows globals) + /playlist/state (per-playlist rotation, when it overrides).
-    public static void ApplyRotationLive(int intervalSeconds, bool switchWhenVideoEnds)
-    {
-        if (LiascapePlayerProgram.IsActive) LiascapePlayerProgram.SetRotation(intervalSeconds, switchWhenVideoEnds);
     }
 
     // "Play the playlist" turned off (the tray, `liascape stop-playlist`): the rotation ends and what plays stays, now a
@@ -641,11 +618,12 @@ public static class PlayerHelper
         LiascapePlayerProgram.PushItems();
     }
 
-    // the playing item of a running rotation is `path`: the player's program advanced by itself (a broken / VRAM-stopped
-    // current item) — its item's skip flag follows the crash mark; anything else (a single wallpaper, a pending B) → nothing
+    // the playing item of a running rotation, All's or a screen's own, is `path`: the player's program advanced by itself (a
+    // broken / VRAM-stopped current item) — its item's skip flag follows the crash mark; anything else (a single wallpaper, a
+    // pending B) → nothing. Guard: adapter IT § "screens: a scene that breaks in a screen's own playlist"
     private static void AdvanceIfPlaying(string path, string why)
     {
-        if (!LiascapePlayerProgram.IsActive) return;
+        if (!PlayerProgram.Known.Any(p => p.IsActive)) return;
         LiascapePlayerClient.Log($"{why}: {System.IO.Path.GetFileName(path)} — the player's program advances");
         LiascapePlayerProgram.PushItem(path);
     }

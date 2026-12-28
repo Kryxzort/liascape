@@ -647,37 +647,9 @@ public static class ServerHost
             if (prev.VideoPreviewQuality != s.VideoPreviewQuality || !prev.PreviewOnHover.SequenceEqual(s.PreviewOnHover)
                 || !prev.PreviewNotHovered.SequenceEqual(s.PreviewNotHovered) || prev.GifPreviewsAsVideo != s.GifPreviewsAsVideo)
                 PreviewBackfill.Kick("settings");
-            // the maximum play time / the scene timing ("Separate timing for scenes" + "Switch scenes after") → the
-            // running rotation, live (the effective one: a playlist with its own override keeps its own —
-            // /playlist/state applies those).
-            if ((prev.GlobalMaxPlaySeconds, prev.GlobalSeparateSceneTiming, prev.GlobalSwitchScenesAfterSeconds)
-                != (s.GlobalMaxPlaySeconds, s.GlobalSeparateSceneTiming, s.GlobalSwitchScenesAfterSeconds))
-            {
-                var r = PlayerHelper.EffectiveRotation(s, PlaylistService.LoadCurrentState()?.Settings);
-                PlayerHelper.ApplyPlayLimitsLive(r.Max, r.SeparateScenes, r.ScenesAfter);
-            }
-            // rotation (interval — the minimum play time under advance-on-end — / advance-on-end) changed →
-            // live-update a running program that follows the GLOBAL settings (a playlist with its own
-            // override is updated by /playlist/state instead). No replay needed.
-            if (Liascape.Player.LiascapePlayerProgram.IsActive
-                && (prev.GlobalIntervalSeconds != s.GlobalIntervalSeconds
-                    || prev.GlobalSwitchWhenVideoEnds != s.GlobalSwitchWhenVideoEnds)
-                && !(PlaylistService.LoadCurrentState()?.Settings.OverrideGlobalSettings ?? false))
-            {
-                PlayerHelper.ApplyRotationLive(s.GlobalIntervalSeconds, s.GlobalSwitchWhenVideoEnds);
-            }
-            // the effective transition (the globals, when the playlist follows them) or the method changed → the
-            // program's switch already armed for A's end takes it (it was requested with the old one)
-            var plS = PlaylistService.LoadCurrentState()?.Settings;
-            // "When the playlist starts again" (the global one, when the playlist follows it) → the program, for its next start
-            if (PlayerHelper.EffectiveStart(prev, plS) != PlayerHelper.EffectiveStart(s, plS) && Liascape.Player.LiascapePlayerProgram.IsActive)
-                Liascape.Player.LiascapePlayerProgram.SetStartMode(PlayerHelper.EffectiveStart(s, plS));
-            // "When no monitor shows the wallpaper" (Expert): the running program's while_parked, live
-            if (prev.RotateWhileParked != s.RotateWhileParked && Liascape.Player.LiascapePlayerProgram.IsActive)
-                Liascape.Player.LiascapePlayerProgram.SetWhileParked(s.RotateWhileParked);
-            if (prev.TransitionMethod != s.TransitionMethod
-                || !TransitionService.SameConfig(TransitionService.Effective(prev, plS), TransitionService.Effective(s, plS)))
-                PlayerHelper.RearmAlignedSwitch();
+            // the rotation, the start mode, the transition and "when no monitor shows the wallpaper" → every running
+            // playlist that follows them, a screen's own too
+            AppOps.ApplySettingsToRotations(prev, s);
             // React live only when an AutoMute field changed — Start (restarts) when enabled,
             // Stop (also unmutes) when disabled. Applies to the currently-playing wallpaper immediately.
             bool amChanged = prev.AutoMute != s.AutoMute

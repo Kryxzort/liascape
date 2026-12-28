@@ -54,6 +54,7 @@ public static class LiascapePlayerSelfTest
             PresetAssertions(fails);
             PlayLimitAssertions(fails);
             ProgramSpecAssertions(fails);
+            ProgramChangeAssertions(fails);
             ScreenIdentityAssertions(fails);
             ScreenTargetAssertions(fails);
             ScreenLevelAssertions(fails);
@@ -762,6 +763,67 @@ public static class LiascapePlayerSelfTest
             Want("a crashed scene's skip", (items[1].Skip, items[0].Skip), (true, false));
             Want("an item like the defaults", items[2].Props, new Dictionary<string, object?>());
         }
+    }
+
+    // ---- a settings or bar save → what a running program is sent (PlayerProgram.ChangeOf) ----------------------------
+    private static void ProgramChangeAssertions(List<string> fails)
+    {
+        AppSettings G(Action<AppSettings>? edit = null)
+        {
+            var s = new AppSettings
+            {
+                GlobalIntervalSeconds = 60, GlobalSwitchWhenVideoEnds = true, GlobalMaxPlaySeconds = 600, GlobalSeparateSceneTiming = true,
+                GlobalSwitchScenesAfterSeconds = 90, GlobalTransitionEnabled = true, GlobalTransitionEffectIds = ["fade", "wipeLeft"],
+                GlobalTransitionDurationMs = 400, GlobalPlaylistStart = "start_over", TransitionMethod = "reveal", RotateWhileParked = true,
+            };
+            edit?.Invoke(s);
+            return s;
+        }
+        PlaylistSettings Own(Action<PlaylistSettings>? edit = null)
+        {
+            var p = new PlaylistSettings
+            {
+                OverrideGlobalSettings = true, IntervalSeconds = 5, SwitchWhenVideoEnds = false, MaxPlaySeconds = 0, SeparateSceneTiming = false,
+                SwitchScenesAfterSeconds = 12, TransitionEnabled = false, TransitionEffectIds = ["circle"], PlaylistStart = "resume",
+            };
+            edit?.Invoke(p);
+            return p;
+        }
+        var follows = Own(p => p.OverrideGlobalSettings = false); // its own values are there, unused
+        void Want(string what, PlayerProgram.Change got, string want)
+        {
+            var has = string.Join(" ", new[] { (got.Limits, "limits"), (got.Rotation, "rotation"), (got.Transition, "transition"), (got.Start, "start"),
+                (got.Parked, "parked") }.Where(x => x.Item1).Select(x => x.Item2));
+            if (has != want || got.Any != (want != "")) fails.Add($"program change, {what}: [{has}], want [{want}]");
+        }
+        // one global at a time: a bar on the globals (or none saved) takes it, one with its own only what has no per-playlist value
+        foreach (var (what, edit, want, wantOwn) in new (string, Action<AppSettings>, string, string)[]
+        {
+            ("nothing", s => s.GlobalTransitionEffectIds = ["fade", "wipeLeft"], "", ""),
+            ("another setting", s => s.Volume = 7, "", ""),
+            ("the interval", s => s.GlobalIntervalSeconds = 61, "rotation", ""),
+            ("an interval over the maximum", s => s.GlobalIntervalSeconds = 700, "limits rotation", ""),
+            ("switch at end", s => s.GlobalSwitchWhenVideoEnds = false, "rotation", ""),
+            ("the maximum", s => s.GlobalMaxPlaySeconds = 700, "limits", ""),
+            ("separate scene timing", s => s.GlobalSeparateSceneTiming = false, "limits", ""),
+            ("switch scenes after", s => s.GlobalSwitchScenesAfterSeconds = 91, "limits", ""),
+            ("the start mode", s => s.GlobalPlaylistStart = "resume", "start", ""),
+            ("transitions off", s => s.GlobalTransitionEnabled = false, "transition", ""),
+            ("the effects", s => s.GlobalTransitionEffectIds = ["fade"], "transition", ""),
+            ("the transition's length", s => s.GlobalTransitionDurationMs = 500, "transition", ""),
+            ("the transition's method", s => s.TransitionMethod = "frozen", "transition", "transition"),
+            ("while parked", s => s.RotateWhileParked = false, "parked", "parked"),
+        })
+        {
+            Want($"{what} × a bar on the globals", PlayerProgram.ChangeOf(G(), follows, G(edit), follows), want);
+            Want($"{what} × no bar", PlayerProgram.ChangeOf(G(), null, G(edit), null), want);
+            Want($"{what} × a bar of its own", PlayerProgram.ChangeOf(G(), Own(), G(edit), Own()), wantOwn);
+        }
+        // a bar's save, the globals as they are
+        Want("a bar's own interval", PlayerProgram.ChangeOf(G(), Own(), G(), Own(p => p.IntervalSeconds = 6)), "rotation");
+        Want("an unused interval", PlayerProgram.ChangeOf(G(), follows, G(), Own(p => { p.OverrideGlobalSettings = false; p.IntervalSeconds = 6; })), "");
+        Want("the override on", PlayerProgram.ChangeOf(G(), follows, G(), Own()), "limits rotation transition start");
+        Want("the override off", PlayerProgram.ChangeOf(G(), Own(), G(), follows), "limits rotation transition start");
     }
 
     // ---- the rotation: advance-on-end's minimum (= the interval field) / maximum (player-adapter.md § Rotation) ---------

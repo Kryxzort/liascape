@@ -467,23 +467,58 @@ public sealed class PlayerProgram
     // ---- live edits (coalescible per prop group: the newest wins; ordered with every other player mutation) -------
     // Each updates the model at once and sends only while the program exists. "Settings apply live": the player applies
     // each exactly as § Rotation says (a new minimum re-arms to the same B, an interval keeps the proportional
-    // remaining, an edit never resets the play time — recipes/program configure).
-    public void SetRotation(int intervalSeconds, bool advance)
+    // remaining, an edit never resets the play time — recipes/program configure). A settings or bar save: ApplyChange.
+
+    // What a save changes for the rotation of one bar: from the globals `wasG` and the bar `was` to `g` and `now`. The bar's
+    // own values count under its override, else the globals; the transition's method and `while_parked` have no
+    // per-playlist value, so they change for every bar. Guard: player-selftest ProgramChangeAssertions
+    internal readonly record struct Change(bool Limits, bool Rotation, bool Transition, bool Start, bool Parked)
+    {
+        public bool Any => Limits || Rotation || Transition || Start || Parked;
+    }
+
+    internal static Change ChangeOf(AppSettings wasG, PlaylistSettings? was, AppSettings g, PlaylistSettings? now)
+    {
+        var a = PlayerHelper.EffectiveRotation(wasG, was);
+        var b = PlayerHelper.EffectiveRotation(g, now);
+        return new(
+            Limits: (a.Max, a.SeparateScenes, a.ScenesAfter) != (b.Max, b.SeparateScenes, b.ScenesAfter),
+            Rotation: (a.Interval, a.Advance) != (b.Interval, b.Advance),
+            Transition: wasG.TransitionMethod != g.TransitionMethod
+                || !TransitionService.SameConfig(TransitionService.Effective(wasG, was), TransitionService.Effective(g, now)),
+            Start: PlayerHelper.EffectiveStart(wasG, was) != PlayerHelper.EffectiveStart(g, now),
+            Parked: wasG.RotateWhileParked != g.RotateWhileParked);
+    }
+
+    // That change to this program, live and without a replay: only what changed is sent.
+    internal void ApplyChange(AppSettings wasG, PlaylistSettings? was, AppSettings g, PlaylistSettings? now)
+    {
+        var c = ChangeOf(wasG, was, g, now);
+        var rot = PlayerHelper.EffectiveRotation(g, now);
+        if (c.Limits) SetLimits(rot.Max, rot.SeparateScenes, rot.ScenesAfter);
+        if (c.Rotation) SetRotation(rot.Interval, rot.Advance);
+        if (c.Transition) SetTransition();
+        if (c.Start) SetStartMode(PlayerHelper.EffectiveStart(g, now));
+        if (c.Parked) SetWhileParked(g.RotateWhileParked);
+    }
+
+    private void SetRotation(int intervalSeconds, bool advance)
     {
         string mode = advance ? "on_end" : "timer"; long ms = Ms(intervalSeconds);
         Update(m => m with { Mode = mode, IntervalMs = ms });
         SetProps($"{Id}:rotation", [("mode", mode), ("interval_ms", (double)ms)]);
     }
 
-    public void SetLimits(int maxSeconds, bool separate, int scenesAfterSeconds)
+    private void SetLimits(int maxSeconds, bool separate, int scenesAfterSeconds)
     {
         long max = Ms(maxSeconds), after = Ms(scenesAfterSeconds);
         Update(m => m with { MaxMs = max, SeparateScenes = separate, ScenesAfterMs = after });
         SetProps($"{Id}:limits", [("max_ms", (double)max), ("separate_scenes", separate), ("scenes_after_ms", (double)after)]);
     }
 
-    // The effective transition of the playing playlist (its own under its override, else the globals) + the method.
-    public void SetTransition()
+    // The effective transition of the playing playlist (its own under its override, else the globals) + the method. The player
+    // re-arms a switch already armed for A's end with it, to the same B.
+    private void SetTransition()
     {
         var t = TransitionMap(SettingsService.Load(), PlaylistService.LoadState(Target)?.Settings);
         Update(m => m with { Transition = t });
@@ -498,7 +533,7 @@ public sealed class PlayerProgram
     }
 
     // "When the playlist starts again" — read at the next start only, never jumps the current play.
-    public void SetStartMode(string mode)
+    private void SetStartMode(string mode)
     {
         string sm = AppSettings.PlaylistStartMode(mode);
         Update(m => m with { StartMode = sm });
@@ -506,7 +541,7 @@ public sealed class PlayerProgram
     }
 
     // "When no monitor shows the wallpaper" — live: both clocks keep counting (rotate) or stop until an output returns (hold).
-    public void SetWhileParked(bool rotate)
+    private void SetWhileParked(bool rotate)
     {
         string wp = rotate ? "rotate" : "hold";
         Update(m => m with { WhileParked = wp });

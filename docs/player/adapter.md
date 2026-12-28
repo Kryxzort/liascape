@@ -70,8 +70,8 @@ The semantics are the rule's; the player's `recipes/program/` runs them (`docs/p
   `IsSkippedPath`, rotation from `EffectiveRotation`, `transition` from `TransitionService.Effective`, `key` =
   `name:<saved name>` | `bar` (a screen's own: `bar:<id>`), `while_parked` from `RotateWhileParked`. `PlayerProgram` holds one
   program's mirror and model (`All`, `For(id)`); its `outputs` go only into `create` (fixed there).
-- **Live edits** are coalescible sets diffed prev → now (`SetRotation`, `SetLimits`, …). Every resolver pass feeds
-  the next B (`PushDefaults`, `PushItems`; nothing sent when nothing changed).
+- **Live edits** are coalescible sets diffed prev → now (`ApplyChange`: a settings save on every running program, a bar's
+  save on its own). Every resolver pass feeds the next B (`PushDefaults`, `PushItems`; nothing sent when nothing changed).
 - **Mirror:** `program.` events → `IsActive`, `CurrentPath`; seeded by `Sync` at serve start and after a restart,
   or on the queue's worker before a one-shot CLI process's first push (`Unseeded`).
 

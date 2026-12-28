@@ -163,12 +163,7 @@ public static class LiascapePlayerProgram
     public static void Next() => A.Next();
     public static void Prev() => A.Prev();
     public static void Random() => A.Random();
-    public static void SetRotation(int intervalSeconds, bool advance) => A.SetRotation(intervalSeconds, advance);
-    public static void SetLimits(int maxSeconds, bool separate, int scenesAfterSeconds) => A.SetLimits(maxSeconds, separate, scenesAfterSeconds);
-    public static void SetTransition() => A.SetTransition();
     public static void SetOrder(bool shuffle) => A.SetOrder(shuffle);
-    public static void SetStartMode(string mode) => A.SetStartMode(mode);
-    public static void SetWhileParked(bool rotate) => A.SetWhileParked(rotate);
     public static void SetItems(IReadOnlyList<string> paths, string? key = null) => A.SetItems(paths, key);
 
     // An item's own values or the globals changed: every program that plays it gets them

@@ -3936,6 +3936,79 @@ fx_ok "$Bc" "$S2" wipeLeft "$S2 on the global ones, All's bar with them off"
 fx_ok "$A" "" "" "All, whose bar has them off"
 post /playlist/state '{"settings":{"overrideGlobalSettings":false}}' >/dev/null; fx_ok "$C" "" wipeLeft "All on the global ones"
 setting '.GlobalTransitionEnabled = false | .GlobalTransitionEffectIds = ["fade"]'
+echo "== screens: the global playlist settings reach every rotation that follows them"
+# Settings' playlist settings go to every running program whose own bar follows them, All's and a screen's alike, live and
+# without a replay (Web/AppOps.cs ApplySettingsToRotations); a bar with its own keeps them, and takes only the transition's
+# method and while_parked, which have no value per playlist.
+rot() {   # $1 = the program → what it takes from the settings, on one line
+  ctl state | jq -r --arg id "$1" '.graph[$id] | if . == null then "no program" else
+    "\(.mode) \(.interval_ms | floor) \(.max_ms | floor) \(.separate_scenes) \(.scenes_after_ms | floor) \(.start_mode) \(.while_parked) "
+    + (.transition | "\(.enabled) \(.effects | join("+")) \(.duration_ms | floor) \(.method)") end'
+}
+rots_are() { [ "$(rot prog:main)" = "$1" ] && [ "$(rot "$P2")" = "$2" ]; }
+glob() {   # $1 = the change in Settings, $2 = what All's program then runs, $3 = what $P2 does, $4 = what
+  setting "$1"; waitfor 3000 rots_are "$2" "$3" && ok "$4" || bad "$4: All's [$(rot prog:main)] (want [$2]), $S2's [$(rot "$P2")] (want [$3])"
+}
+played_of() { ctl state | jq -r --arg id "$1" '[.programs[] | select(.id==$id) | .played_ms | floor][0] // -1'; }
+still() { echo "$(nsch) $(commits_of prog:main) $(commits_of "$P2") $(src_on VIRTUAL-1) $(src_on VIRTUAL-2)"; }   # no switch, the same sources
+rot_keys='{globalSwitchWhenVideoEnds, globalIntervalSeconds, globalMaxPlaySeconds, globalSeparateSceneTiming, globalSwitchScenesAfterSeconds, globalPlaylistStart, rotateWhileParked, globalTransitionEnabled, globalTransitionEffectIds, globalTransitionDurationMs, transitionMethod}'
+kept=$(curl -sf -m 5 "$U/settings" | jq -c "$rot_keys")
+setting '.GlobalSwitchWhenVideoEnds = false | .GlobalIntervalSeconds = 600 | .GlobalMaxPlaySeconds = 0 | .GlobalSeparateSceneTiming = false | .GlobalSwitchScenesAfterSeconds = 60 | .GlobalPlaylistStart = "start_over" | .RotateWhileParked = true | .GlobalTransitionEnabled = false | .GlobalTransitionEffectIds = ["fade"] | .GlobalTransitionDurationMs = 300 | .TransitionMethod = "reveal"'
+post /playlist/play "{\"paths\":[\"$A\",\"$C\"],\"settings\":{\"overrideGlobalSettings\":false}}" >/dev/null; waitfor $WAIT v_are "$A" "$A" || bad "precondition: [a, c] on All → $(vs)"
+post /playlist/play "{\"paths\":[\"$Bc\",\"$C\"],\"settings\":{\"overrideGlobalSettings\":false},\"screen\":\"$S2\"}" >/dev/null
+waitfor $WAIT v_are "$A" "$Bc" || bad "precondition: [b, c] on $S2 → $(vs)"
+w="timer 600000 0 false 60000 start_over rotate false fade 300 reveal"
+waitfor 3000 rots_are "$w" "$w" || bad "precondition: both on the globals: All's [$(rot prog:main)], $S2's [$(rot "$P2")] (want [$w])"
+st0=$(still); pm0=$(played_of prog:main); p20=$(played_of "$P2")
+w="timer 500000 0 false 60000 start_over rotate false fade 300 reveal";       glob '.GlobalIntervalSeconds = 500' "$w" "$w" "\"Switch every\" → All's and $S2's rotation"
+w="on_end 500000 0 false 60000 start_over rotate false fade 300 reveal";      glob '.GlobalSwitchWhenVideoEnds = true' "$w" "$w" "\"Switch when the video ends\" → both"
+w="on_end 500000 900000 false 60000 start_over rotate false fade 300 reveal"; glob '.GlobalMaxPlaySeconds = 900' "$w" "$w" "the maximum play time → both"
+w="on_end 500000 900000 true 70000 start_over rotate false fade 300 reveal";  glob '.GlobalSeparateSceneTiming = true | .GlobalSwitchScenesAfterSeconds = 70' "$w" "$w" "the scene timing → both"
+w="on_end 500000 900000 true 70000 resume rotate false fade 300 reveal";      glob '.GlobalPlaylistStart = "resume"' "$w" "$w" "\"When the playlist starts again\" → both"
+w="on_end 500000 900000 true 70000 resume hold false fade 300 reveal";        glob '.RotateWhileParked = false' "$w" "$w" "\"When no monitor shows the wallpaper\" → both"
+w="on_end 500000 900000 true 70000 resume hold true wipeLeft 400 reveal"
+glob '.GlobalTransitionEnabled = true | .GlobalTransitionEffectIds = ["wipeLeft"] | .GlobalTransitionDurationMs = 400' "$w" "$w" "the transition → both"
+w="on_end 500000 900000 true 70000 resume hold true wipeLeft 400 full-live";  glob '.TransitionMethod = "full-live"' "$w" "$w" "its method → both"
+st1=$(still); pm1=$(played_of prog:main); p21=$(played_of "$P2")
+[ "$st1" = "$st0" ] && [ "$pm1" -gt "$pm0" ] && [ "$p21" -gt "$p20" ] && ok "…without a replay: no switch, the same sources, the play time counts on ($pm0 → $pm1, $p20 → $p21 ms)" \
+  || bad "the changes disturbed the play: switches, commits, sources [$st0] → [$st1], played $pm0 → $pm1, $p20 → $p21 ms"
+# $S2's bar gets its own settings
+post "/playlist/state?screen=$S2" '{"settings":{"overrideGlobalSettings":true,"switchWhenVideoEnds":false,"intervalSeconds":700,"maxPlaySeconds":0,"separateSceneTiming":false,"switchScenesAfterSeconds":80,"playlistStart":"start_over","transitionEnabled":true,"transitionEffectIds":["circle"],"transitionDurationMs":350}}' >/dev/null
+o="timer 700000 0 false 80000 start_over"
+waitfor 3000 rots_are "$w" "$o hold true circle 350 full-live" && ok "$S2's playlist with its own settings → its rotation alone" || bad "$S2's own: All's [$(rot prog:main)], $S2's [$(rot "$P2")]"
+w="timer 450000 1000000 false 90000 start_over rotate false fade 500 frozen"
+glob '.GlobalSwitchWhenVideoEnds = false | .GlobalIntervalSeconds = 450 | .GlobalMaxPlaySeconds = 1000 | .GlobalSeparateSceneTiming = false | .GlobalSwitchScenesAfterSeconds = 90 | .GlobalPlaylistStart = "start_over" | .RotateWhileParked = true | .GlobalTransitionEnabled = false | .GlobalTransitionEffectIds = ["fade"] | .GlobalTransitionDurationMs = 500 | .TransitionMethod = "frozen"' \
+  "$w" "$o rotate true circle 350 frozen" "all of them changed × $S2 on its own → All's takes them, $S2's only the method and while parked"
+# the other way round: All's bar on its own, $S2's on the globals
+post "/playlist/state?screen=$S2" '{"settings":{"overrideGlobalSettings":false}}' >/dev/null; waitfor 3000 rots_are "$w" "$w" || bad "$S2 back on the globals: [$(rot "$P2")] (want [$w])"
+post /playlist/state '{"settings":{"overrideGlobalSettings":true,"switchWhenVideoEnds":false,"intervalSeconds":700,"maxPlaySeconds":0,"separateSceneTiming":false,"switchScenesAfterSeconds":80,"playlistStart":"start_over","transitionEnabled":true,"transitionEffectIds":["circle"],"transitionDurationMs":350}}' >/dev/null
+o="$o rotate true circle 350 frozen"; waitfor 3000 rots_are "$o" "$w" || bad "All's bar on its own: [$(rot prog:main)] (want [$o])"
+w="timer 440000 1000000 false 90000 resume rotate false fade 500 frozen"
+glob '.GlobalIntervalSeconds = 440 | .GlobalPlaylistStart = "resume"' "$o" "$w" "All's bar on its own × $S2's on the globals → $S2's alone"
+# an app started since: the programs are the player's, their bars the saved ones
+backend_down; backend_up backend-screens10.log; waitfor $WAIT eval '[ -n "$(scr_on VIRTUAL-2)" ]' || bad "precondition: the app restarted, no VIRTUAL-2"
+w="timer 430000 1000000 false 90000 resume rotate false fade 500 frozen"
+glob '.GlobalIntervalSeconds = 430' "$o" "$w" "the app restarted, then \"Switch every\" → $S2's, All's on its own"
+[ "$(still)" = "$st0" ] && ok "…still no switch, the same sources" || bad "switches, commits, sources [$st0] → [$(still)]"
+post /playlist/state '{"settings":{"overrideGlobalSettings":false}}' >/dev/null
+stop_now; post /settings "$kept" >/dev/null
+echo "== screens: a scene that breaks in a screen's own playlist"
+# No playlist on All, one on a screen: a scene of it that keeps crashing is marked, and that program's item takes the mark
+# (Helpers/PlayerHelper.cs AdvanceIfPlaying), so the rotation passes it by from then on.
+BRK=$LIB/workshop/900000204; mk_scene "$BRK" '{"pattern":"solid","rgb":[0,255,0],"native":[640,360],"crash_after_ms":400}'
+brk_skip() { ctl get "{\"path\":\"$P2.items\"}" 2>/dev/null | jq -r --arg p "$BRK" '.value[]? | select(.path == $p) | .skip'; }
+brk_ev() { ctl logs '{"kind_prefix":"source.broken","limit":1000}' | jq -c --arg p "$BRK" '[.events[] | select(.path==$p)][-1] // empty'; }
+setting '.AllowScenes = true'
+post /apply "{\"path\":\"$A\"}" >/dev/null; waitfor $WAIT v_are "$A" "$A" || bad "precondition: /apply a on All → $(vs)"
+post /playlist/play "{\"paths\":[\"$BRK\",\"$Bc\"],\"settings\":{\"overrideGlobalSettings\":true,\"switchWhenVideoEnds\":false,\"intervalSeconds\":600},\"screen\":\"$S2\"}" >/dev/null
+waitfor $WAIT eval '[ "$(brk_skip)" = false ]' && prog_gone prog:main || bad "precondition: only $P2 plays, the scene in it: progs $(ctl state | jq -c '[.programs[].id]'), skip $(brk_skip)"
+waitfor 30000 eval '[ -n "$(brk_ev)" ]' || bad "no source.broken for the scene on $S2"
+waitfor $WAIT eval 'jq -e ".\"900000204\".crashed == true" "$LIB/workshop/index.json" >/dev/null' || bad "the scene on $S2 isn't marked crashed"
+waitfor $WAIT eval '[ "$(brk_skip)" = true ]' && ok "a scene broke in $S2's playlist, All on a single wallpaper → its item in $P2 is skipped from then on" \
+  || bad "the broken scene's item in $P2: skip $(brk_skip) (want true)"
+waitfor $WAIT v_are "$A" "$Bc" && ok "…which went on to its next item, All's as it was" || bad "after the break: $(vs) (want a, b)"
+post "/playlist/state?screen=$S2" '{"settings":{"overrideGlobalSettings":false}}' >/dev/null
+stop_now; rm -rf "$BRK"
 echo "== screens: one picture across the screens"
 # "Show as one picture across the screens" (`/screens/all {span}`): every screen following All draws its part of All's
 # picture (`out:<c>.span`, Player/ScreenSpan.cs). Set in one request (`outputs.span`, logged) when nothing switches; a switch

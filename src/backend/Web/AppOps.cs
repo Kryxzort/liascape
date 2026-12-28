@@ -842,6 +842,24 @@ public static class AppOps
             if (PlaylistService.LoadState(target) is { } now) ApplyToProgram(prog, was, now);
     }
 
+    // A settings save to every running rotation, All's and each screen's own: what it changes for each, by that one's own bar.
+    // The globals are read again under the lock, as a bar is above. Guard: adapter IT § "screens: the global playlist
+    // settings reach every rotation that follows them"
+    public static void ApplySettingsToRotations(AppSettings was, AppSettings now)
+    {
+        // a bar on the globals takes all of them: nothing changed there, nothing changed for any (and the player isn't asked)
+        if (!PlayerProgram.ChangeOf(was, null, now, null).Any) return;
+        foreach (var prog in PlayerProgram.Known)
+        {
+            if (!prog.IsActive) continue; // outside the lock, as above
+            lock (_applying)
+            {
+                var bar = PlaylistService.LoadState(prog.Target)?.Settings;
+                prog.ApplyChange(was, bar, SettingsService.Load(), bar);
+            }
+        }
+    }
+
     // The playlist bar's save → the player's program, live, diffed prev → now (an unrelated save sends nothing): the
     // items (+ the bar's identity: another playlist loaded into the bar or "Save as" → its key, sent first so the player
     // keeps the old one's resume point, PlayerProgram.SetKey), the order, the effective limits / rotation / transition / start mode.
@@ -854,15 +872,7 @@ public static class AppOps
         if ((listChanged || keyChanged) && p.VideoPaths.Count > 0) prog.SetItems(p.VideoPaths, key);
         if (orderChanged) prog.SetOrder(p.Settings.Order == PlaylistOrder.Shuffle);
         var g = SettingsService.Load();
-        var now = PlayerHelper.EffectiveRotation(g, p.Settings);
-        var was = PlayerHelper.EffectiveRotation(g, prevP?.Settings);
-        if ((now.Max, now.SeparateScenes, now.ScenesAfter) != (was.Max, was.SeparateScenes, was.ScenesAfter))
-            prog.SetLimits(now.Max, now.SeparateScenes, now.ScenesAfter);
-        if ((now.Interval, now.Advance) != (was.Interval, was.Advance)) prog.SetRotation(now.Interval, now.Advance);
-        if (!TransitionService.SameConfig(TransitionService.Effective(g, prevP?.Settings), TransitionService.Effective(g, p.Settings)))
-            prog.SetTransition();
-        var startNow = PlayerHelper.EffectiveStart(g, p.Settings);
-        if (startNow != PlayerHelper.EffectiveStart(g, prevP?.Settings)) prog.SetStartMode(startNow);
+        prog.ApplyChange(g, prevP?.Settings, g, p.Settings);
     }
 
     // Delete from source — enqueue the (durable) unsubscribe + soft-delete the entries; the unsubscribe reaches Steam after its
