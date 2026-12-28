@@ -211,3 +211,8 @@ https://github.com/gl-transitions/gl-transitions — MIT (`transitions/LICENSE.g
 | lwe | `0177-particles-a-world-space-child-spreads-and-starts-out.patch` | particles: a world-space child spreads and starts out by its child entry's scale | ours | Kryxzort <101042137+Kryxzort@users.noreply.github.com> |
 | lwe | `0178-particles-a-world-space-system-s-particles-live-in-t.patch` | particles: a world-space system's particles live in the scene, not in its object's space | ours | Kryxzort <101042137+Kryxzort@users.noreply.github.com> |
 | lwe | `0179-particles-a-world-space-system-s-emitter-origin-is-i.patch` | particles: a world-space system's emitter origin is in the scene's units and axes | ours | Kryxzort <101042137+Kryxzort@users.noreply.github.com> |
+| lwe | `0180-particles-a-rope-s-line-runs-through-its-particles.patch` | particles: a rope's line runs through its particles | ours | Kryxzort <101042137+Kryxzort@users.noreply.github.com> |
+| lwe | `0181-particles-a-ropetrail-draws-a-trail-behind-each-part.patch` | particles: a ropetrail draws a trail behind each particle | ours | Kryxzort <101042137+Kryxzort@users.noreply.github.com> |
+| lwe | `0182-particles-a-ropetrail-s-texture-scrolls-scales-and-f.patch` | particles: a ropetrail's texture scrolls, scales and fades as in WE | ours | Kryxzort <101042137+Kryxzort@users.noreply.github.com> |
+| lwe | `0183-particles-a-ribbon-faces-the-eye.patch` | particles: a ribbon faces the eye | ours | Kryxzort <101042137+Kryxzort@users.noreply.github.com> |
+| lwe | `0184-particles-a-ribbon-s-vertices-are-cheaper-to-make.patch` | particles: a ribbon's vertices are cheaper to make | ours | Kryxzort <101042137+Kryxzort@users.noreply.github.com> |

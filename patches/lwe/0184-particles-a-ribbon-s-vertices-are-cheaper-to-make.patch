@@ -1,0 +1,79 @@
+From aa0d436c38ae32ab35339e6208e7a2a4b2c8784b Mon Sep 17 00:00:00 2001
+From: Kryxzort <101042137+Kryxzort@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 18:48:08 +0530
+Subject: [PATCH 184/184] particles: a ribbon's vertices are cheaper to make
+
+3276522107 draws about 26000 ribbon vertices in each of its four wind and rain systems. Making them took 0.65 ms a draw,
+their upload 0.28, and the scene 5.4 ms a frame where one line through all the particles had taken 4.2. Each point of a
+trail was made four times, once for every segment that looks at it; each cross-section took five normalisations, three of
+them to find again what the first two say; each vertex was its own insert.
+
+Now a trail's points are made once, the direction the shader adds comes from the parts already there, and a cross-section
+is one insert: 0.25 ms a draw, 3.7 ms a frame. The pictures are the same.
+
+Test: liascape host_api_test, the rope and ropetrail tests stay green.
+
+Origin: ours
+Why: liascape docs/TODO.md (scene compatibility: ropetrail particles)
+Status: candidate-for-upstream
+Co-Authored-By: Claude Opus 5.6, effort unknown <noreply@anthropic.com>
+---
+ .../Render/Objects/CParticle.cpp              | 36 ++++++++++++-------
+ 1 file changed, 23 insertions(+), 13 deletions(-)
+
+diff --git a/src/core/WallpaperEngine/Render/Objects/CParticle.cpp b/src/core/WallpaperEngine/Render/Objects/CParticle.cpp
+index acaccb2..067227d 100644
+--- a/src/core/WallpaperEngine/Render/Objects/CParticle.cpp
++++ b/src/core/WallpaperEngine/Render/Objects/CParticle.cpp
+@@ -2941,16 +2941,24 @@ void CParticle::addRibbonVertices (const glm::vec3& centre, const glm::vec3& acr
+     // (texture v = 1 - trail position), and the neighbour before it such that `right` comes out along `across`
+     const float size = glm::length (across);
+     glm::vec3 along = glm::cross (across, m_ribbonForward);
+-    along = glm::length (along) > 1e-6f * size ? glm::normalize (along) : glm::vec3 (1.0f, 0.0f, 0.0f);
+-    const glm::vec3 right = ribbonShaderRight (along, size);
+-    const auto base = static_cast<uint32_t> (m_vertices.size () / ROPE_FLOATS_PER_VERTEX);
+-    for (const float u : { 0.0f, 1.0f }) {
+-	const glm::vec3 start = centre + across * (2.0f * u - 1.0f) - right * (2.0f * u) + 1.0f;
+-	m_vertices.insert (
+-	    m_vertices.end (),
+-	    { start.x, start.y, start.z, size, -along.x, -along.y, -along.z, 1.0f - v, u, 0.0f, color.r, color.g, color.b, color.a }
+-	);
++    glm::vec3 right;
++    if (const float flat = glm::length (along); flat > 1e-6f * size) {
++	// (ribbonShaderRight of it: `across` without its part along the forward, at the full size)
++	along /= flat;
++	right = (across - m_ribbonForward * glm::dot (across, m_ribbonForward)) * (size / flat);
++    } else {
++	along = glm::vec3 (1.0f, 0.0f, 0.0f);
++	right = ribbonShaderRight (along, size);
+     }
++    const auto base = static_cast<uint32_t> (m_vertices.size () / ROPE_FLOATS_PER_VERTEX);
++    const glm::vec3 a = centre - across + 1.0f;
++    const glm::vec3 b = centre + across - 2.0f * right + 1.0f;
++    // (both in one insert: a scene can have 100000 vertices a frame)
++    m_vertices.insert (
++	m_vertices.end (),
++	{ a.x, a.y, a.z, size, -along.x, -along.y, -along.z, 1.0f - v, 0.0f, 0.0f, color.r, color.g, color.b, color.a,
++	  b.x, b.y, b.z, size, -along.x, -along.y, -along.z, 1.0f - v, 1.0f, 0.0f, color.r, color.g, color.b, color.a }
++    );
+     if (m_ribbonOpen) {
+ 	m_indices.insert (m_indices.end (), { base - 2, base - 1, base + 1, base + 1, base, base - 2 });
+     }
+@@ -3061,11 +3069,13 @@ void CParticle::buildTrails (const CParticle& source) {
+ 	    return k == 0 || whole <= 0.0f ? 0.0f : behind (k) / whole;
+ 	};
+ 	m_ribbonOpen = false;
++	RibbonPoint start = point (0), end = point (1), before = start;
+ 	for (uint32_t k = 0; k < count; k++) {
+-	    const RibbonPoint start = point (k), end = point (k + 1);
+-	    addRibbonSegment (
+-		k > 0 ? point (k - 1) : start, start, end, k + 2 <= count ? point (k + 2) : end, v (k), v (k + 1)
+-	    );
++	    const RibbonPoint after = k + 2 <= count ? point (k + 2) : end;
++	    addRibbonSegment (before, start, end, after, v (k), v (k + 1));
++	    before = start;
++	    start = end;
++	    end = after;
+ 	}
+     }
+ }
