@@ -93,6 +93,11 @@
 //   perf:dockRepaint      on a heavy Library (long playlist, autoplaying video thumbnails, live wallpaper, a playing card) a
 //                         dock sweep doesn't repaint the whole playlist bar every frame, and its items stack exactly as they
 //                         magnify; prints the layer tree (element + Chromium's compositing reasons) and what repainted most
+//   perf:barFar           a PERF_N-item playlist: only the bar's items within a view of the row's view are asked where they are
+//                         in each frame of any scroll (the rest: content-visibility hidden), at its start, middle and end; the
+//                         ones on screen play, none off it does; while Tab moves the focus none is skipped for good
+//   perf:barFarGlide      …and no item on screen is empty for a frame through the glide to the playing item or a drag past the
+//                         row's edge to a place that was off screen, which lands and is saved there
 //   perf:gridScroll[:browse] the Library's (Browse's) grid scrolls on the compositor: its scroller is composited
 //                         (OverflowScrolling, Chromium's own reason) while a wheel notch glides it; prints the reasons, the
 //                         frames the glide moved and the grid's repaints
@@ -2228,6 +2233,87 @@ app.whenReady().then(async () => {
       for (const x of dz.bad) v.push(`stacking differs from the magnification: ${x}`);
       if (frames && barPaints / frames > DOCK_BAR_REPAINTS_MAX) v.push(`the playlist bar repainted in ${barPaints} of ${frames} dock frames (≤ ${DOCK_BAR_REPAINTS_MAX} per frame: every z-index write repaints it)`);
       win.webContents.sendInputEvent({ type: "mouseMove", x: 2, y: 2 });
+      return v;
+    });
+
+    // The playlist bar on a long playlist: an item more than a view away from the row's view is skipped for good (computed
+    // content-visibility: hidden, hooks/useFarItems.ts), so Chromium doesn't ask where it is in every frame of the Library's
+    // scroll (each `auto` item is asked three times a frame: half of that work with ~320 items).
+    // (the item being dragged is on screen at opacity 0: its copy under the pointer shows)
+    const FAR = `(() => { const row = document.querySelector(".playlist-bar-row"), b = row.getBoundingClientRect(), its = [...row.children], box = its.map((e) => e.getBoundingClientRect());
+      const cv = its.map((e) => getComputedStyle(e).contentVisibility), on = its.map((e, i) => box[i].right > b.left && box[i].left < b.right);
+      const pitch = box[1].left - box[0].left; return { n: its.length, asked: cv.filter((c) => c !== "hidden").length, may: Math.ceil(3 * b.width / pitch) + 3, on: on.filter(Boolean).length,
+        empty: its.filter((e, i) => on[i] && cv[i] === "hidden" && getComputedStyle(e).opacity !== "0").length, onVideo: its.filter((e, i) => on[i] && e.querySelector("video")).length,
+        offVideo: its.filter((e, i) => !on[i] && e.querySelector("video")).length, x: Math.round(row.scrollLeft), room: row.scrollWidth - row.clientWidth }; })()`;
+    const longBar = async () => {
+      await perfSetup();
+      await post("/playlist/state", { videoPaths: perfPaths, settings: null, name: null });
+      await post("/apply", { path: perfPaths[PERF_N - 10] });
+      await setSettings({ previewNotHovered: ["gif", "video", "image"], isPlaylistBarCollapsed: false, liveWallpaperBehindAllTabs: false });
+      await win.loadURL(withToken(U + "/"));
+      for (let i = 0; i < 100; i++) { if (await js(`document.querySelectorAll('.pl-item').length`) >= PERF_N) break; await sleep(100); }
+      await js(PAGE); await resize(1400, 900); await tab("Library"); await sleep(1500);
+    };
+    const shortBar = async () => { win.webContents.sendInputEvent({ type: "mouseMove", x: 2, y: 2 }); await post("/playlist/state", { videoPaths: perfPaths.slice(0, PERF_PLAYLIST), settings: null, name: null }); await post("/apply", { path: perfPaths[PERF_N - 1] }); };
+    const toLeft = (x) => js(`document.querySelector(".playlist-bar-row").scrollLeft = ${x}`);
+    await cell("perf:barFar", async () => {
+      const v = [];
+      await longBar();
+      for (const [where, x] of [["its start", 0], ["its middle", 9000], ["its end", 1e6]]) {
+        await toLeft(x);
+        let r; for (let i = 0; i < 60; i++) { r = await js(FAR); if (i > 3 && r.onVideo >= r.on - 2 && !r.offVideo) break; await sleep(100); }
+        console.log(`        at ${where}: ${JSON.stringify(r)}`);
+        if (r.n < PERF_N || r.room < 3 * 1400) return [`${r.n} items, ${r.room} px of room: no long playlist — proved nothing`];
+        if (r.asked > r.may) v.push(`at ${where} ${r.asked} of the ${r.n} items are still asked where they are in every frame (≤ ${r.may}: a view each side)`);
+        if (r.empty) v.push(`at ${where} ${r.empty} items on screen are skipped (empty)`);
+        if (r.onVideo < r.on - 2) v.push(`at ${where} only ${r.onVideo} of the ${r.on} items on screen play their preview`);
+        if (r.offVideo) v.push(`at ${where} ${r.offVideo} items off screen keep their preview playing`);
+      }
+      // Tab reaches every item's own button: none is skipped for good while the keyboard tabs; a press ends that
+      win.webContents.sendInputEvent({ type: "keyDown", keyCode: "Tab" }); win.webContents.sendInputEvent({ type: "keyUp", keyCode: "Tab" }); await sleep(200);
+      const k = await js(FAR); if (k.asked !== k.n) v.push(`while the keyboard tabs ${k.n - k.asked} items' buttons can't take the focus`);
+      win.webContents.sendInputEvent({ type: "mouseDown", x: 700, y: 3, button: "left", clickCount: 1 }); win.webContents.sendInputEvent({ type: "mouseUp", x: 700, y: 3, button: "left", clickCount: 1 }); await sleep(200);
+      const p = await js(FAR); if (p.asked > p.may) v.push(`after a press ended the tabbing ${p.asked} items are still asked (≤ ${p.may})`);
+      await shortBar();
+      return v;
+    });
+    // …and none it brings on screen is empty, not for a frame: the glide to the playing item (its first steps are longer than a
+    // view), and an item dragged past the row's edge to a place that was off screen
+    await cell("perf:barFarGlide", async () => {
+      const v = [];
+      await longBar();
+      // sampled after the glide's own write in each frame (started after it, so its callback runs after it)
+      const WATCH = `(() => { const w = window.__fw = { n: 0, step: 0, empty: 0, frames: 0 }; let last = null; const row = document.querySelector(".playlist-bar-row");
+        const tick = () => { if (window.__fw !== w) return; const r = ${FAR}; w.n++; if (last !== null && r.x !== last) { w.frames++; w.step = Math.max(w.step, Math.abs(r.x - last)); } last = r.x; if (r.empty) { w.empty++; w.most = Math.max(w.most ?? 0, r.empty); } requestAnimationFrame(tick); };
+        last = Math.round(row.scrollLeft); requestAnimationFrame(tick); })()`;
+      await toLeft(0); await sleep(500);
+      await js(`document.querySelector(".playlist-bar-head .go-playing").click(); ${WATCH}`);
+      await sleep(2500);
+      const g = await js(`(() => { const w = window.__fw; window.__fw = null; return { ...w, seen: (() => { const b = document.querySelector(".pl-item.playing")?.getBoundingClientRect(); return !!b && b.left >= 0 && b.right <= innerWidth; })() }; })()`);
+      console.log(`        the glide: ${JSON.stringify(g)}`);
+      if (!g.seen || g.step < 1400) v.push(`the glide's longest step was ${g.step} px, the playing item ${g.seen ? "" : "not "}on screen — proved nothing`);
+      if (g.empty) v.push(`${g.empty} frames of the glide showed empty items (up to ${g.most})`);
+      win.webContents.sendInputEvent({ type: "keyDown", keyCode: "Escape" }); win.webContents.sendInputEvent({ type: "keyUp", keyCode: "Escape" });
+      await toLeft(0); await sleep(1500);
+      const at = await js(`(() => { const row = document.querySelector(".playlist-bar-row"), b = row.children[1].getBoundingClientRect(), r = row.getBoundingClientRect(); return { key: row.children[1].dataset.key, x: Math.round(b.x + b.width / 2), y: Math.round(b.y + b.height / 2), right: Math.round(r.right), on: Math.floor(r.width / b.width) }; })()`);
+      const mouse = (type, x) => win.webContents.sendInputEvent({ type, x, y: at.y, button: "left", clickCount: 1, ...(type === "mouseMove" ? { modifiers: ["leftButtonDown"] } : {}) });
+      win.webContents.sendInputEvent({ type: "mouseMove", x: at.x, y: at.y }); await sleep(100);
+      mouse("mouseDown", at.x); await js(WATCH);
+      for (let i = 1; i <= 30; i++) { mouse("mouseMove", Math.round(at.x + (at.right - 30 - at.x) * i / 30)); await sleep(16); }
+      for (let i = 0; i < 100 && (await js(`document.querySelector(".playlist-bar-row").scrollLeft`)) < 3500; i++) await sleep(50);
+      mouse("mouseMove", 700); await sleep(500);
+      await shot("barFar-drag");
+      mouse("mouseUp", 700); await sleep(900);
+      const w = await js(`(() => { const w = window.__fw; window.__fw = null; const e = document.querySelector('.pl-item[data-key=' + JSON.stringify(${JSON.stringify(at.key)}) + ']'), b = e.getBoundingClientRect(); return { ...w, to: [...e.parentElement.children].indexOf(e), seen: b.right > 0 && b.left < innerWidth, now: ${FAR} }; })()`);
+      await shot("barFar-dropped");
+      const saved = ((await http("GET", "/playlist/state")).json?.videoPaths ?? []).indexOf(at.key);
+      console.log(`        the drag: ${JSON.stringify(w)}, saved at ${saved}`);
+      if (w.to <= at.on * 2) v.push(`the dragged item landed at ${w.to} (over ${at.on * 2} = off screen when it was picked up)`);
+      if (saved !== w.to) v.push(`the item shows at ${w.to} and is saved at ${saved}`);
+      if (!w.seen) v.push("the dropped item isn't on screen");
+      if (w.empty) v.push(`${w.empty} frames of the drag showed empty items (up to ${w.most})`);
+      if (w.now.asked > w.now.may + 1) v.push(`after the drop ${w.now.asked} items are still asked (≤ ${w.now.may + 1})`);
+      await shortBar();
       return v;
     });
 

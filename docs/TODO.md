@@ -345,9 +345,9 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       16.7 ms. A fast wheel glide holds the cards still (`app/ui/src/components/fastScroll.ts`) and a card's hover-only
       controls are unpainted at rest; what is left: each row of cards coming into content-visibility's range is still a
       full Layerize (~16 ms at the 4× slowed CPU, ~40 a glide: the p95), with the playing previews' layers making it
-      dearer; content-visibility's own observer takes ~4.5 ms of each ordinary ~12 ms frame (computed twice a frame over
-      every card and every playlist bar item, the bar's off-screen items about half of it); and a glide between half a
-      screen and a screen a second stays under the hold and mounts and drops previews (and hovers) as rows pass.
+      dearer; content-visibility's own observer still asks where every card is, three times a frame (~4 ms at the
+      4× slowed CPU; the bar's far items are out of it); and a glide between half a screen and a screen a second stays
+      under the hold and mounts and drops previews (and hovers) as rows pass.
 - [ ] A matrix cell that hangs: twice a shard's probe sat in one cell (`scene × sceneProp:restart` for 30 min; 90 min
       after `single × pause:appBg`, next in order `single × load:duringRestart`, ignoring SIGTERM), neither reproduced
       alone. The runner now names a hung cell as an ERROR with its last phase and log lines: read that the next time it

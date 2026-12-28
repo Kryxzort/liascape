@@ -1,5 +1,6 @@
 import { useEffect, type RefObject } from "react";
 import { FADE_EXIT_MS } from "../components/motion";
+import { markFar } from "./useFarItems";
 
 // "Travel to running wallpaper on app open" (docs/decisions.md § "Travel to the playing wallpaper once per session, spotlit
 // in the playing green"): the first time a list shows the playing item in this
@@ -27,6 +28,7 @@ export function useTravelToPlaying(ref: RefObject<HTMLElement | null>, key: stri
       if (s.width === 0 || s.height === 0) return false; // not laid out yet
       if (axis === "y") sc.scrollTop += r.top - s.top - (s.height - r.height) / 2;
       else sc.scrollLeft += r.left - s.left - (s.width - r.width) / 2;
+      markFar(sc);
       return true;
     };
     let aimed = 0;
@@ -113,6 +115,7 @@ export function glideTo(sc: HTMLElement | null, selector: string, axis: "x" | "y
     // came out 3 px short of the real end — just stop once a step no longer moves it
     const next = !smooth || Math.abs(delta) < 0.75 ? cur + delta : cur + delta * (1 - Math.exp(-dt / TAU));
     if (axis === "y") sc.scrollTop = next; else sc.scrollLeft = next;
+    markFar(sc); // the bar's items it lands on show in this frame (a scroll event would come a frame late)
     const moved = Math.abs((axis === "y" ? sc.scrollTop : sc.scrollLeft) - cur);
     frames++;
     const done = smooth ? Math.abs(delta) < 0.75 || (frames > 2 && moved < 0.25) : frames >= 4;
@@ -120,6 +123,7 @@ export function glideTo(sc: HTMLElement | null, selector: string, axis: "x" | "y
       // the tail's steps shrink under what the scroller takes (it stalled ~3 px short of the middle): the last few px in
       // one step, which the eye can't tell from the ease. Guard: probe-layout browse:locate
       if (smooth && done && Math.abs(delta) >= 0.75) { if (axis === "y") sc.scrollTop = cur + delta; else sc.scrollLeft = cur + delta; }
+      markFar(sc);
       stop(); fx.reveal(); return;
     }
     raf = requestAnimationFrame(step);

@@ -12,19 +12,35 @@ import { holdWhileFast, scrollingFast } from "./fastScroll";
 // own: the cost grows with how many are on screen and with "Video preview quality". Guard: matrix appear:videoThumbs.
 type Seen = (on: boolean) => void;
 const watchers = new Map<Element, Seen>();
+const off = new WeakSet<Element>(); // watched, but known to be far off screen (watchOff)
+const late = new Set<Element>(); // …since a fast scroll: told once it slows
 let io: IntersectionObserver | null = null;
 // PERF: one observer for every card and bar item, not one each: a scroll then computes one batch of intersections. It
 // stops watching while a wheel glide or a native scroll moves a list fast and watches everything again once it slows: its first report then
 // tells each item where it is (components/fastScroll.ts)
 function observer(): IntersectionObserver {
   if (io) return io;
-  holdWhileFast({ start: () => io!.disconnect(), end: () => { for (const el of watchers.keys()) io!.observe(el); } });
+  holdWhileFast({ start: () => io!.disconnect(), end: () => {
+    for (const el of watchers.keys()) if (!off.has(el)) io!.observe(el);
+    for (const el of late) if (off.has(el)) watchers.get(el)?.(false);
+    late.clear();
+  } });
   return io = new IntersectionObserver((es) => { for (const e of es) watchers.get(e.target)?.(e.isIntersecting); });
 }
 function observe(el: Element, cb: Seen) {
   const o = observer();
   watchers.set(el, cb);
-  if (!scrollingFast()) o.observe(el);
+  if (!scrollingFast() && !off.has(el)) o.observe(el);
+}
+// PERF: `far`: an element its list knows to be off screen (the playlist bar's, hooks/useFarItems.ts) leaves the observer,
+// which would compute where it is in every frame of any scroll; it is off screen until it's near again
+export function watchOff(el: Element, far: boolean) {
+  if (far === off.has(el)) return;
+  if (far) off.add(el); else off.delete(el);
+  const cb = watchers.get(el);
+  if (!cb) return;
+  if (scrollingFast()) { late.add(el); return; } // a fast scroll changes no preview
+  if (far) { io?.unobserve(el); cb(false); } else observer().observe(el);
 }
 function unobserve(el: Element) {
   watchers.delete(el);

@@ -25,6 +25,7 @@ import { useOnScreen } from "./autoplay";
 import { useTravelToPlaying, glideTo } from "../hooks/travelToPlaying";
 import { useSmoothScroll } from "../hooks/useSmoothScroll";
 import { useDockLift, dockOwnsFrame } from "../hooks/useDockLift";
+import { useFarItems } from "../hooks/useFarItems";
 import { useBarFold } from "../hooks/useBarFold";
 import { useMotion } from "./motion";
 import { usePresence } from "../hooks/usePresence";
@@ -110,6 +111,7 @@ const PlItem = memo(function PlItem({ path, item: inLibrary, index, playing, hv 
   const style = { transform: CSS.Transform.toString(transform), transition, opacity: isDragging ? 0 : 1 };
   return (
     <div ref={(n) => { boxRef.current = n; setNodeRef(n); }} style={style} className={`pl-item${playing ? " playing" : ""}${hover ? " hov" : ""}`} data-key={path} data-morph-id={`pl-${path}`} data-title={item?.title}
+      aria-label={item?.title} // a far item's own title is skipped (hooks/useFarItems.ts)
       {...attributes} {...listeners} onClick={() => playFrom(index)}
       onMouseEnter={onEnter}
       // right-click = the item's Library sidebar, the grid's card scrolled into view; nothing plays (docs/decisions.md § "Left
@@ -208,6 +210,7 @@ export function PlaylistBar() {
   // an item removed (its ×, the card's toggle, a delete) leaves in motion and its neighbours close the gap; one added or brought
   // back by Undo grows in (hooks/usePresence.ts). Guard: probe-presence bar:remove
   const { list: shown, leaving } = usePresence(playlist, keyOfPath, rowRef, motion, "self");
+  useFarItems(rowRef, shown);
   const indexOf = useMemo(() => new Map(playlist.map((p, i) => [p, i])), [playlist]);
   // the dock magnification follows the pointer's x (hooks/useDockLift.ts); the hovered item (above) only drives the glow,
   // the remove button and the preview (with motion off, the glow alone: nothing lifts)

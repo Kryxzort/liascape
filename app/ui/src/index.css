@@ -1010,6 +1010,10 @@ button { font: inherit; cursor: pointer; border: 0; background: none; color: inh
      it moves at sub-pixel steps (no whole-pixel judder) */
   transform: var(--dock, none); transform-origin: 50% 100%; will-change: transform;
   content-visibility: auto; contain-intrinsic-size: auto 112px; }
+/* PERF: more than a view away from the row's view (hooks/useFarItems.ts): skipped for good, as `auto` makes Chromium compute
+   where each item is in every frame anything scrolls. Not while the keyboard tabs: a hidden item's button takes no focus.
+   Guard: probe-layout perf:barFar */
+:root:not(.kbd-nav) .pl-item[data-far] { content-visibility: hidden; }
 /* PERF: --dock is the item's own transform, never its children's: not inherited, a frame's write restyles only the items
    it moves, not their thumbnails, titles and buttons (an unregistered custom property inherits). Unset → the `none` fallback. */
 @property --dock { syntax: "*"; inherits: false; }
