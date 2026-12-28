@@ -33,9 +33,9 @@ export type LiascapeEvent =
   | { type: "subscribe-progress"; payload: { id: string; value: number; status: string | null; done?: boolean; error?: string | null; skipped?: boolean } }
   | { type: "library-synced"; payload: { count: number } }
   | { type: "hidden-changed"; payload: HiddenState }
-  // the backend changed an item itself: only the fields it sends (a volume keybind → volumeOverride; a scene's
+  // the backend changed an item itself: only the fields it sends (a volume keybind, a change of "Set per screen" → its own values; a scene's
   // loudness estimate / measurement → the loudness* fields)
-  | { type: "library-item-changed"; payload: { path: string } & Partial<Pick<LibraryItem, "volumeOverride" | "hasCrashed" | "loudnessLufs" | "loudnessEstimated" | "loudnessSeconds" | "loudnessConfidence" | "loudnessNote" | "fontStandIns"
+  | { type: "library-item-changed"; payload: { path: string } & Partial<Pick<LibraryItem, "volumeOverride" | "speedOverride" | "screens" | "hasCrashed" | "loudnessLufs" | "loudnessEstimated" | "loudnessSeconds" | "loudnessConfidence" | "loudnessNote" | "fontStandIns"
     | "downloadIncomplete" | "filesVersion" | "thumbnailPath" | "animatedThumbnailPath" | "presetReason" | "resolution" | "ageRating" | "tags">> }
   // the background scene-loudness queue (imports and syncs measure every scene not measured yet): shaped like unsub-progress
   | { type: "scene-loudness-progress"; payload: { done: number; total: number; currentId: string; finished?: boolean; cancelled?: boolean } }

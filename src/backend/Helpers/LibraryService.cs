@@ -35,8 +35,9 @@ public static class LibraryService
     public static readonly string[] StillExts = [".png", ".jpg", ".jpeg", ".webp"];
 
     // ---------- read overrides / flags (now from the source index) ----------
-    public static int? ReadVolumeOverride(string mediaPath) => LibraryStore.GetMeta(mediaPath)?.Volume;
-    public static double? ReadSpeedOverride(string mediaPath) => LibraryStore.GetMeta(mediaPath)?.Speed;
+    // on what All shows: the volume keys' and the tray's
+    public static int? ReadVolumeOverride(string mediaPath) => LibraryStore.GetMeta(mediaPath)?.At("all").Volume;
+    public static double? ReadSpeedOverride(string mediaPath) => LibraryStore.GetMeta(mediaPath)?.At("all").Speed;
     public static bool IsWhitelisted(string mediaPath) => LibraryStore.GetMeta(mediaPath)?.Whitelist ?? false;
     public static bool HasCrashed(string mediaPath) => (LibraryStore.GetMeta(mediaPath)?.Crashed ?? false) || CrashedKept(mediaPath);
 
@@ -59,11 +60,98 @@ public static class LibraryService
 
     // ---------- write overrides / flags (drop volume/speed when == global → "use global") ----------
     // false: the item's index couldn't be read and nothing was saved (LibraryStore.SetMeta); the route answers 409
-    public static bool SaveVolumeOverride(string mediaPath, int? volume)
+    // `place` ("all" or a screen's id): what it has there alone, dropped when it equals what it would have there anyway. null =
+    // every screen: a wallpaper set per screen loses its values for this one everywhere.
+    public static bool SaveVolumeOverride(string mediaPath, int? volume, string? place = null)
     {
-        if (volume.HasValue && volume.Value == SettingsService.Load().Volume) volume = null;
-        return LibraryStore.SetMeta(mediaPath, m => m.Volume = volume);
+        int global = SettingsService.Load().Volume;
+        if (place != null)
+        {
+            int? screen = ScreenOf(place)?.Volume;
+            return InPlace(mediaPath, place, (m, v) => v.Volume = volume == (m.Volume ?? screen ?? global) ? null : volume);
+        }
+        if (volume == global) volume = null;
+        return LibraryStore.SetMeta(mediaPath, m => { m.Volume = volume; Everywhere(m, v => v.Volume = null); });
     }
+
+    // ---------- set per screen (LibMeta.Screens) ----------
+    private static ScreenSetup? ScreenOf(string place) => place == "all" ? null : ScreensService.Load().Screens.FirstOrDefault(s => s.Id == place && !s.Follow);
+
+    // Why `place` can't have values of its own on this wallpaper, else null
+    public static string? PlaceRefusal(string mediaPath, string? place) =>
+        place == null ? null
+        : LibraryStore.GetMeta(mediaPath) is { Screens: null } ? "This wallpaper's settings are the same on every screen"
+        : place != "all" && ScreensService.Load().Screens.All(s => s.Id != place) ? Web.ScreenOps.NoSuchScreen : null;
+
+    // What a wallpaper set per screen has on `place`; one that isn't stays as it is. Values of a screen the screens file
+    // doesn't know any more go with the save.
+    private static bool InPlace(string mediaPath, string place, Action<LibMeta, PlaceValues> mutate)
+    {
+        var known = ScreensService.Load().Screens.Select(s => s.Id).ToHashSet(StringComparer.Ordinal);
+        return LibraryStore.SetMeta(mediaPath, m =>
+        {
+            if (m.Screens == null) return;
+            if (known.Count > 0) foreach (var gone in m.Screens.Keys.Where(k => k != "all" && !known.Contains(k)).ToList()) m.Screens.Remove(gone);
+            if (!m.Screens.TryGetValue(place, out var v)) m.Screens[place] = v = new PlaceValues();
+            mutate(m, v);
+            if (!v.Any) m.Screens.Remove(place);
+        });
+    }
+
+    private static void Everywhere(LibMeta m, Action<PlaceValues> mutate)
+    {
+        foreach (var (place, v) in m.Screens?.ToList() ?? [])
+        {
+            mutate(v);
+            if (!v.Any) m.Screens!.Remove(place);
+        }
+    }
+
+    // A wallpaper's own values as they were before "Same everywhere" (its Undo)
+    public sealed record ScreenChoice(int? Volume, double? Speed, Dictionary<string, JsonElement>? SceneProps, string? SceneLoudnessFp,
+        Dictionary<string, PlaceValues> Screens);
+
+    // The sidebar's choice. On: every place starts at what the wallpaper has, so nothing changes. Off: All's values stay (each
+    // one All doesn't have: the wallpaper's own), the others go. `lost`: what it was, when a value the user set went.
+    // false: the index couldn't be read, nothing saved.
+    public static bool SetPerScreen(string mediaPath, bool on, out ScreenChoice? lost)
+    {
+        ScreenChoice? was = null;
+        var props = PlayerHelper.IsScenePath(mediaPath) ? SceneProperties.ForItem(mediaPath) : [];
+        bool ok = LibraryStore.SetMeta(mediaPath, m => was = ChooseScreens(m, on, props));
+        lost = ok ? was : null;
+        return ok;
+    }
+
+    // Pure. Guard: player-selftest ItemPlaceAssertions
+    internal static ScreenChoice? ChooseScreens(LibMeta m, bool on, IReadOnlyList<SceneProp> props)
+    {
+        if (on) { m.Screens ??= []; return null; }
+        if (m.Screens is not { } screens) return null;
+        var was = new ScreenChoice(m.Volume, m.Speed, m.SceneProps, m.SceneLoudnessFp, screens);
+        var all = m.At("all");
+        bool lost = screens.Any(s => s.Key != "all" && s.Value.Any) || (m.Volume != null && m.Volume != all.Volume) || (m.Speed != null && m.Speed != all.Speed)
+            || (m.SceneProps?.Any(p => !JsonElement.DeepEquals(p.Value, all.SceneProps![p.Key])) ?? false);
+        m.Screens = null;
+        (m.Volume, m.Speed, m.SceneProps) = (all.Volume, all.Speed, all.SceneProps == null ? null : new(all.SceneProps));
+        // a value All had only to differ from the wallpaper's own may be the scene's default: not a value of its own any more
+        foreach (var p in props)
+            if (m.SceneProps?.TryGetValue(p.Name, out var v) == true && SceneProperties.Coerce(p, v) is ({ } c, null) && SceneProperties.SameValue(p, c, p.Default))
+                m.SceneProps.Remove(p.Name);
+        if (m.SceneProps?.Count == 0) m.SceneProps = null;
+        if (all.SceneLoudnessFp != m.SceneLoudnessFp && all.SceneLoudnessFp is { } fp) TakeSceneConfiguration(m, fp);
+        return lost ? was : null;
+    }
+
+    // false: the index couldn't be read
+    public static bool RestorePerScreen(string mediaPath, ScreenChoice was) => LibraryStore.SetMeta(mediaPath, m =>
+    {
+        (m.Volume, m.Speed, m.SceneProps, m.Screens) = (was.Volume, was.Speed, was.SceneProps, was.Screens);
+        if (was.SceneLoudnessFp != null && was.SceneLoudnessFp != m.SceneLoudnessFp) TakeSceneConfiguration(m, was.SceneLoudnessFp);
+    });
+
+    // `fp` as this entry's current audio configuration, at exactly its loudness
+    internal static void TakeSceneConfiguration(LibMeta m, string fp) { m.SceneLoudnessFp = fp; ApplySceneLoudness(m, jump: true); }
 
     // A volume key on the item's own volume: the step from what's SAVED, inside the index lock (a value computed from an
     // earlier read lost every concurrent step but one). Its own volume, else the global; dropped when it lands on the
@@ -73,29 +161,42 @@ public static class LibraryService
         int global = SettingsService.Load().Volume, from = global, to = global;
         LibraryStore.SetMeta(mediaPath, m =>
         {
-            from = m.Volume ?? global;
+            // set per screen: All's, whose wallpaper the keys act on
+            var here = m.Screens?.GetValueOrDefault("all");
+            from = here?.Volume ?? m.Volume ?? global;
             to = Math.Clamp(from + delta, 0, 100);
-            if (to != from) m.Volume = to == global ? null : to;
+            if (to == from) return;
+            if (m.Screens == null) { m.Volume = to == global ? null : to; return; }
+            if (here == null) m.Screens["all"] = here = new PlaceValues();
+            here.Volume = to == (m.Volume ?? global) ? null : to;
+            if (!here.Any) m.Screens.Remove("all");
         });
         return (from, to);
     }
 
-    public static bool SaveSpeedOverride(string mediaPath, double? speed)
+    public static bool SaveSpeedOverride(string mediaPath, double? speed, string? place = null)
     {
-        if (speed.HasValue && Math.Abs(speed.Value - SettingsService.Load().Speed) < 1e-6) speed = null;
-        return LibraryStore.SetMeta(mediaPath, m => m.Speed = speed);
+        double global = SettingsService.Load().Speed;
+        bool Is(double at) => speed is double x && Math.Abs(x - at) < 1e-6;
+        if (place != null)
+        {
+            double? screen = ScreenOf(place)?.Speed;
+            return InPlace(mediaPath, place, (m, v) => v.Speed = Is(m.Speed ?? screen ?? global) ? null : speed);
+        }
+        if (Is(global)) speed = null;
+        return LibraryStore.SetMeta(mediaPath, m => { m.Speed = speed; Everywhere(m, v => v.Speed = null); });
     }
 
     // ---------- scene user properties (SceneProperties; .claude/rules/backend/library.md § Scene properties) ----------
-    public static Dictionary<string, JsonElement>? ReadSceneProps(string scenePath) => LibraryStore.GetMeta(scenePath)?.SceneProps;
-
     // One property's override (`value` null = back to the scene's default), or every one (`name` null). A value
-    // equal to the default drops the override. Field-level, inside the index lock. Returns an error or null.
-    public static string? SaveSceneProp(string scenePath, string? name, JsonElement? value)
+    // equal to the default drops the override. Field-level, inside the index lock. `place`: as SaveVolumeOverride's, the
+    // values it goes back to there being the wallpaper's own, else the scene's. Returns an error or null.
+    public static string? SaveSceneProp(string scenePath, string? name, JsonElement? value, string? place = null)
     {
         if (name == null)
         {
-            LibraryStore.SetMeta(scenePath, m => m.SceneProps = null);
+            if (place != null) InPlace(scenePath, place, (_, v) => v.SceneProps = null);
+            else LibraryStore.SetMeta(scenePath, m => { m.SceneProps = null; Everywhere(m, v => v.SceneProps = null); });
             return null;
         }
         var p = SceneProperties.Find(scenePath, name);
@@ -105,15 +206,29 @@ public static class LibraryService
         {
             var (c, err) = SceneProperties.Coerce(p, e);
             if (err != null) return err;
-            if (!SceneProperties.SameValue(p, c, p.Default)) v = c;
+            v = c;
         }
         else if (!p.Editable) return $"{name}: can't be set";
-        LibraryStore.SetMeta(scenePath, m =>
+        Dictionary<string, JsonElement>? With(Dictionary<string, JsonElement>? d, bool drop)
         {
-            var d = m.SceneProps ?? new Dictionary<string, JsonElement>();
-            if (v == null) d.Remove(name);
+            d ??= new Dictionary<string, JsonElement>();
+            if (drop) d.Remove(name);
             else d[name] = JsonSerializer.SerializeToElement(v);
-            m.SceneProps = d.Count == 0 ? null : d;
+            return d.Count == 0 ? null : d;
+        }
+        bool isDefault = v == null || SceneProperties.SameValue(p, v, p.Default);
+        if (place != null)
+            InPlace(scenePath, place, (m, here) =>
+            {
+                // the scene's default is a value of its own there while the wallpaper's is another
+                bool same = m.SceneProps?.TryGetValue(name, out var own) == true && SceneProperties.Coerce(p, own) is ({ } o, null)
+                    ? v != null && SceneProperties.SameValue(p, v, o) : isDefault;
+                here.SceneProps = With(here.SceneProps, v == null || same);
+            });
+        else LibraryStore.SetMeta(scenePath, m =>
+        {
+            m.SceneProps = With(m.SceneProps, isDefault);
+            Everywhere(m, here => { here.SceneProps?.Remove(name); if (here.SceneProps?.Count == 0) here.SceneProps = null; });
         });
         return null;
     }
@@ -262,7 +377,9 @@ public static class LibraryService
         m.LoudnessLRA = null; m.LoudnessThresh = null; m.LoudnessSkip = null;
         bool current = fp == (m.SceneLoudnessFp ?? "");
         bool applied = current && ApplySceneLoudness(m, jump: false);
-        return new SceneLoudnessMerge(true, applied, current && complete && !wasComplete);
+        // the window of a configuration it has on one screen sets the sources there, as the entry's own does
+        bool plays = current || (m.Screens?.Values.Any(v => v.SceneLoudnessFp == fp) ?? false);
+        return new SceneLoudnessMerge(true, applied, plays && complete && !wasComplete);
     }
 
     // The offline estimate of configuration `fp` (the item's current props): stored in its entry, and `fp` becomes the
@@ -355,7 +472,10 @@ public static class LibraryService
 
     // What a source of the scene continues (`loudness_seed`), with the configuration it belongs to (`loudness_key`):
     // the current configuration's live measurement, else its estimate's seed (10 s of audible play); null = nothing.
-    public static JsonElement? SceneLoudnessSeed(string scenePath) => SceneLoudnessSeedOf(LibraryStore.GetMeta(scenePath));
+    public static JsonElement? SceneLoudnessSeed(string scenePath, string place) => SceneLoudnessSeedOf(LibraryStore.GetMeta(scenePath)?.At(place));
+    public static Dictionary<string, OnScreen>? OnScreens(LibMeta? m) =>
+        m?.Screens?.ToDictionary(s => s.Key, s => new OnScreen(s.Value.Volume, s.Value.Speed, s.Value.SceneProps is { Count: > 0 }), StringComparer.Ordinal);
+
     public static JsonElement? SceneLoudnessSeedOf(LibMeta? m)
     {
         if (m == null || SceneLoudnessEntryOf(m, m.SceneLoudnessFp) is not { } e) return null;
@@ -736,6 +856,7 @@ public static class LibraryService
             IsWhitelisted = m.Whitelist,
             VolumeOverride = m.Volume,
             SpeedOverride = m.Speed,
+            Screens = OnScreens(m),
             AddedAt = added,
             LoudnessLufs = loud.Lufs, LoudnessEstimated = loud.Estimated, LoudnessSeconds = loud.Seconds,
             LoudnessConfidence = loud.Confidence, LoudnessNote = loud.Note,

@@ -57,6 +57,7 @@ public static class LiascapePlayerSelfTest
             ScreenIdentityAssertions(fails);
             ScreenTargetAssertions(fails);
             ScreenLevelAssertions(fails);
+            ItemPlaceAssertions(fails);
             ScreenSpanAssertions(fails);
             ScreenTargetResolveAssertions(fails);
             FocusedOutputAssertions(fails);
@@ -367,6 +368,71 @@ public static class LiascapePlayerSelfTest
         var f = new ScreensFile { Screens = screens };
         if (ScreenRules.SceneRefusal("s1", true, f, ids) != "Left doesn't allow scenes") fails.Add("scenes: a scene on a screen with scenes off is refused");
         if (ScreenRules.SceneRefusal("s1", false, f, ids) != null) fails.Add("scenes: a video on a screen with scenes off plays");
+    }
+
+    // a wallpaper set per screen (LibMeta.Screens): what each place plays it at, what a save keeps, the choice and its Undo
+    private static void ItemPlaceAssertions(List<string> fails)
+    {
+        ScreensService.Update(f => f.Screens =
+        [
+            new ScreenSetup { Id = "s1", Connector = "VIRTUAL-1" },
+            new ScreenSetup { Id = "s2", Connector = "VIRTUAL-2", X = 10, Follow = false, Volume = 40 },
+        ]);
+        string scene = Path.Combine(LibraryStore.SourceDir(LibraryStore.Imported), "place");
+        Directory.CreateDirectory(scene);
+        File.WriteAllText(Path.Combine(scene, "project.json"), """{"type":"scene","general":{"properties":{"n":{"type":"slider","min":0,"max":9,"value":1},"b":{"type":"bool","value":false}}}}""");
+        LibraryStore.SetMeta(scene, m => { m.SceneLoudness = new() { ["base"] = new() { Estimate = new() { Lufs = -20, PeakDbfs = -6 } }, ["there"] = new() { Estimate = new() { Lufs = -30, PeakDbfs = -9 } } }; m.SceneLoudnessFp = "base"; });
+        var g = new AppSettings { Volume = 80, NormalizeAudio = false };
+        int volume = SettingsService.Load().Volume;
+        SettingsService.Update(s => s.Volume = 80);
+        var s2 = ScreensService.Load().Screens.First(s => s.Id == "s2");
+        LiascapePlayerMedia.Lvl all = new(null, 0), right = new(s2, 0, "s2");
+        LibMeta M() => LibraryStore.GetMeta(scene)!;
+        double Db(string place) => Convert.ToDouble(LiascapePlayerMedia.SourceProps(scene, g, d => d, place == "all" ? all : right)["gain.user"]);
+        void Vol(string what, int onAll, int onRight)
+        {
+            if (Math.Abs(Db("all") - MpvPropertyMap.VolumeDb(onAll)) > 1e-6 || Math.Abs(Db("s2") - MpvPropertyMap.VolumeDb(onRight)) > 1e-6)
+                fails.Add($"per screen, {what}: {Db("all"):0.##} / {Db("s2"):0.##} dB, want {onAll} % / {onRight} %");
+        }
+        void Is(string what, object? got, object? want) { if (!Equals(got, want)) fails.Add($"per screen, {what}: {got ?? "null"}, want {want ?? "null"}"); }
+        JsonElement J(object v) => JsonSerializer.SerializeToElement(v);
+        string? Prop(string place, string name) => M().At(place).SceneProps?.GetValueOrDefault(name) is { ValueKind: not JsonValueKind.Undefined } v ? v.ToString() : null;
+
+        Is("a place on one that isn't", LibraryService.PlaceRefusal(scene, "s2") != null, true);
+        LibraryService.SaveVolumeOverride(scene, 50); LibraryService.SaveSceneProp(scene, "n", J(3));
+        Vol("the same everywhere", 50, 50);
+        LibraryService.SetPerScreen(scene, true, out _);
+        Is("turned on", M().Screens?.Count, 0); Vol("turned on", 50, 50);
+        Is("a known screen", LibraryService.PlaceRefusal(scene, "s2"), null); Is("an unknown one", LibraryService.PlaceRefusal(scene, "s9"), Liascape.Web.ScreenOps.NoSuchScreen);
+        LibraryService.SaveVolumeOverride(scene, 30, "s2"); Vol("30 there", 50, 30);
+        LibraryService.SaveVolumeOverride(scene, 80, "s2"); Vol("the global's value there is a value of its own over the wallpaper's 50", 50, 80);
+        LibraryService.SaveVolumeOverride(scene, 50, "s2"); Is("the wallpaper's own value there is none", M().Screens!.Count, 0);
+        LibraryService.SaveVolumeOverride(scene, 30, "s2"); LibraryService.SaveVolumeOverride(scene, null, "s2"); Vol("reset there", 50, 50);
+        LibraryService.SaveVolumeOverride(scene, null); Vol("no value at all: the screen's 40", 80, 40);
+        LibraryService.SaveVolumeOverride(scene, 40, "s2"); Is("the screen's own value there is none", M().Screens!.Count, 0);
+        LibraryService.SaveVolumeOverride(scene, 50); LibraryService.SaveVolumeOverride(scene, 30, "s2"); LibraryService.SaveSpeedOverride(scene, 2, "all");
+        LibraryService.StepVolumeOverride(scene, 5); Vol("a volume key: All's", 55, 30);
+        // scene properties, with the loudness of the configuration they make
+        LibraryService.SaveSceneProp(scene, "n", J(1), "s2");
+        Is("n on All", Prop("all", "n"), "3"); Is("the scene's default there, over the wallpaper's 3", Prop("s2", "n"), "1");
+        LibraryStore.SetMeta(scene, m => m.Screens!["s2"].SceneLoudnessFp = "there");
+        Is("loudness on All", M().At("all").LoudnessI, M().LoudnessI); Is("loudness there", M().At("s2").LoudnessI, -30.0); Is("its own entry", M().SceneLoudnessFp, "base");
+        LibraryService.SaveSceneProp(scene, "b", J(true), "s2"); Is("b there", Prop("s2", "b"), "True"); Is("b on All", Prop("all", "b"), null);
+        LibraryService.SaveSceneProp(scene, "n", null, "s2"); Is("n reset there", Prop("s2", "n"), "3");
+        // a screen the screens file has no more: its values go with the next save
+        LibraryStore.SetMeta(scene, m => m.Screens!["gone"] = new() { Volume = 1 }); LibraryService.SaveVolumeOverride(scene, 31, "s2");
+        Is("a forgotten screen's values", M().Screens!.ContainsKey("gone"), false);
+        // the same everywhere again, and its Undo
+        LibraryService.SetPerScreen(scene, false, out var was);
+        Is("off", M().Screens, null); Vol("off: All's", 55, 55); Is("off: All's speed", M().Speed, 2.0); Is("off: values thrown away", was != null, true);
+        LibraryService.RestorePerScreen(scene, was!); Vol("undone", 55, 31); Is("undone: b", Prop("s2", "b"), "True"); Is("undone: its own volume", M().Volume, 50);
+        // no place: everywhere, that value alone
+        LibraryService.SaveVolumeOverride(scene, 60); Vol("everywhere", 60, 60); Is("the speed on All stays", M().At("all").Speed, 2.0);
+        LibraryService.SaveSceneProp(scene, null, null); Is("every property back", Prop("s2", "b") ?? Prop("all", "n"), null);
+        LibraryService.SaveSpeedOverride(scene, null); LibraryService.SetPerScreen(scene, false, out was); Is("off with nothing to lose: no Undo", was, null);
+        ScreensService.Update(f => f.Screens = []);
+        SettingsService.Update(s => s.Volume = volume);
+        LibraryStore.Remove(scene); Directory.Delete(scene, true);
     }
 
     // "Sound from": the saved list made whole, as the player takes it, and each wallpaper's level for "loudest". Who is

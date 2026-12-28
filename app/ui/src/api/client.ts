@@ -262,6 +262,9 @@ export interface LibraryItem {
   isScene: boolean; workshopId: string | null; copiedSceneDir: string | null;
   hasCrashed: boolean; isWhitelisted: boolean; volumeOverride: number | null;
   speedOverride: number | null; addedAt: string;
+  // API: set per screen: what it has on a place ("all" = the screens following All, or a screen's id) instead of the two above
+  // (`props`: scene properties too, read with sceneProps); null = the same on every screen (components/itemPlace.ts)
+  screens?: Record<string, { volume: number | null; speed: number | null; props: boolean }> | null;
   resolution: string | null; ageRating: string | null; youtubeUrl: string | null; pageUrl: string | null;
   authorName: string | null; description: string | null; fileSizeBytes: number | null;
   subscriptions: number | null; favorites: number | null; tags: string[] | null;
@@ -429,13 +432,17 @@ export const api = {
   themes: () => jget<Theme[]>("/themes"),
   library: () => jget<LibraryItem[]>("/library"),
   libraryDelete: (item: LibraryItem) => jpost("/library/delete", item),
-  libraryVolume: (path: string, intValue: number | null) => jpost("/library/volume", { path, intValue } satisfies B.ServerHostOverrideReq),
-  librarySpeed: (path: string, doubleValue: number | null) => jpost("/library/speed", { path, doubleValue } satisfies B.ServerHostOverrideReq),
+  // `place` ("all" or a screen's id): on a wallpaper set per screen, there alone; absent = on every screen
+  libraryVolume: (path: string, intValue: number | null, place?: string) => jpost("/library/volume", { path, intValue, place } satisfies B.ServerHostOverrideReq),
+  librarySpeed: (path: string, doubleValue: number | null, place?: string) => jpost("/library/speed", { path, doubleValue, place } satisfies B.ServerHostOverrideReq),
+  // API: the sidebar's "Set per screen" (on) / "Same everywhere": the values as they are then; `lost`: some went, Undo has them
+  libraryPerScreen: (path: string, on: boolean) =>
+    jpost<Pick<LibraryItem, "volumeOverride" | "speedOverride" | "screens"> & { lost: boolean; undo: UndoDepth }>("/library/per-screen", { path, on } satisfies B.ServerHostPerScreenReq),
   // live drag preview — set the playing wallpaper's volume/speed NOW, no persist (see /preview)
   // API: paths = the item(s) being edited; omitted = whatever is playing; global = the Settings page's
   // global sliders (every live wallpaper without its own override for that field — override ?? global); screen = the settings
   // popover's (what that screen alone shows, unless the wallpaper has its own value)
-  preview: (body: { volume?: number; speed?: number; paths?: string[]; global?: boolean; screen?: string }) => jpost("/preview", body),
+  preview: (body: { volume?: number; speed?: number; paths?: string[]; global?: boolean; screen?: string; place?: string }) => jpost("/preview", body),
   libraryWhitelist: (path: string, value: boolean) => jpost("/library/whitelist", { path, value } satisfies B.ServerHostWhitelistReq),
   // API: a crashed scene playable again (the backend broadcasts library-item-changed {hasCrashed: false})
   libraryClearCrash: (path: string) => jpost<{ cleared: boolean }>("/library/clear-crash", { path } satisfies B.ServerHostPathReq),
@@ -445,10 +452,11 @@ export const api = {
   libraryRedownload: (path: string) => jpost<{ done: boolean; openedInSteam: boolean; message: string }>("/library/redownload", { path } satisfies B.ServerHostPathReq),
   // API: a scene's user properties (project.json general.properties) — list, set (saved per item + live),
   // reset (name: one, none: all), and the drag twin (live, nothing saved)
-  sceneProps: (path: string) => jget<ScenePropsResp>(`/library/scene-props?path=${encodeURIComponent(path)}`),
-  setSceneProp: (path: string, name: string, value: unknown) => jpost<ScenePropsResp>("/library/scene-props", { path, name, value } satisfies B.ServerHostScenePropReq),
-  resetSceneProp: (path: string, name?: string) => jpost<ScenePropsResp>("/library/scene-props", { path, name, reset: true } satisfies B.ServerHostScenePropReq),
-  previewSceneProp: (path: string, name: string, value: unknown) => jpost("/library/scene-props/preview", { path, name, value } satisfies B.ServerHostScenePropReq),
+  // `place`: as libraryVolume's
+  sceneProps: (path: string, place?: string) => jget<ScenePropsResp>(`/library/scene-props?path=${encodeURIComponent(path)}${place ? `&place=${encodeURIComponent(place)}` : ""}`),
+  setSceneProp: (path: string, name: string, value: unknown, place?: string) => jpost<ScenePropsResp>("/library/scene-props", { path, name, value, place } satisfies B.ServerHostScenePropReq),
+  resetSceneProp: (path: string, name?: string, place?: string) => jpost<ScenePropsResp>("/library/scene-props", { path, name, reset: true, place } satisfies B.ServerHostScenePropReq),
+  previewSceneProp: (path: string, name: string, value: unknown, place?: string) => jpost("/library/scene-props/preview", { path, name, value, place } satisfies B.ServerHostScenePropReq),
   librarySync: () => jpost<{ added: string[] }>("/library/sync"),
   // API: the offline scene loudness estimate (a background queue, one nice'd child at a time): queue every scene (or
   // `paths`) — `force` recalculates what's already estimated for its current configuration —, cancel, status
@@ -463,7 +471,7 @@ export const api = {
   // `failed`: the items it couldn't put back; they are still in the trash and on the Undo stack. None came back → ok false
   // `kind` "hide": the Undo showed a Hide's cards again (nothing came back into the library); "playlist": a saved playlist's
   // delete undone, `title` the name it is back under (a free one when its own was saved again since)
-  undo: () => jpost<{ ok: boolean; count: number; title: string | null; message?: string | null; kind?: "trash" | "hide" | "playlist"; paths?: string[]; failed?: { videoPath: string; title: string; nameTaken?: boolean }[]; undo: UndoDepth }>("/library/undo"),
+  undo: () => jpost<{ ok: boolean; count: number; title: string | null; message?: string | null; kind?: "trash" | "hide" | "playlist" | "screens"; paths?: string[]; failed?: { videoPath: string; title: string; nameTaken?: boolean }[]; undo: UndoDepth }>("/library/undo"),
   undoDepth: () => jget<UndoDepth>("/library/undo-depth"),
   // API: the cards hidden from a grid (Helpers/HiddenItems.cs): `hide` goes on the Undo stack, `unhide` doesn't; both answer
   // the whole state (WS `hidden-changed` carries it too)

@@ -2,13 +2,15 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, use
 import { Clock, ExternalLink, Monitor, Shield, AudioLines, Trash2, CloudOff, CloudDownload, Download, AlertTriangle, SlidersHorizontal,
   Repeat, Unplug, FileWarning, Library as LibraryIcon, Play, X, Info, User, Eye, EyeOff, LoaderCircle } from "lucide-react";
 import { api, media, still, thumb, anim as animUrl, steamPageUrl, workshopStub, CARD_STILL_W, type LibraryItem, type OneOffRoute, type Wallpaper } from "../api/client";
-import { DOWNLOAD_INCOMPLETE, failKeyOf, redownloadAction, sourceOf, unplayableReasonOf, useStore } from "../store";
+import { DOWNLOAD_INCOMPLETE, failKeyOf, redownloadAction, sourceOf, unplayableReasonOf, usedScreens, useStore } from "../store";
 import { levelOf, rank, type Level } from "../settingsLevel";
 import { SideHeadTools, SideMedia, SideSection } from "./SidePanel";
 import { FolderFlap } from "./icons";
 import { usePreview, useOnline } from "./sidePreview";
 import { SpeedRow, VolumeRow } from "./GlobalRow";
-import { ScenePropsEditor } from "./ScenePropsEditor";
+import { ScenePropsEditor, type ScenePropsHandle } from "./ScenePropsEditor";
+import { PerScreenChoice, PlacePicker } from "./PerScreen";
+import { placeShown, placesOf, propsAt, savedAt, valueAt } from "./itemPlace";
 import { scenePropsCache } from "./scenePropsCache";
 import { ageOf, sideTags } from "./sideTags";
 import { useMotion, FADE_MS } from "./motion";
@@ -122,25 +124,39 @@ export function ItemSide({ tab, w, lib, libTargets, hide, clearSel, onRemoved, o
 
   // ---- the library copy's playback values (volume / speed, drag-preview live, persist on release) ----
   // start from the item's real values — the first paint must not show a 0 volume / 1× speed placeholder
-  const [vol, setVol] = useState(() => lib?.volumeOverride ?? globalVolume);
-  const [spd, setSpd] = useState(() => lib?.speedOverride ?? globalSpeed);
-  const [volOv, setVolOv] = useState(() => lib?.volumeOverride != null);
-  const [spdOv, setSpdOv] = useState(() => lib?.speedOverride != null);
+  // Set per screen: `place` is the one the rows show and change, the screen the carousel has selected until another is picked
+  // here; null = the same on every screen, and always for a multi-selection (its edits are for every screen).
+  const view = useStore((s) => s.screens);
+  const selected = useStore((s) => s.selected);
+  const setPerScreen = useStore((s) => s.setPerScreen);
+  const [picked, setPicked] = useState<{ place: string; selected: string } | null>(null);
+  const each = !!lib?.screens && !multi;
+  const places = useMemo(() => (lib && each ? placesOf(lib, view) : []), [lib, each, view]);
+  const place = each ? placeShown(picked?.selected === selected ? picked.place : null, places, view, selected) : null;
+  // the picker's last words, for its fade out
+  const [last, setLast] = useState({ place: place ?? "all", places });
+  if (place != null && (last.place !== place || last.places !== places)) setLast({ place, places });
+  const { place: lastPlace, places: lastPlaces } = last;
+  const volNow = valueAt(lib, place, view, "volume", globalVolume), spdNow = valueAt(lib, place, view, "speed", globalSpeed);
+  const [vol, setVol] = useState(volNow.value);
+  const [spd, setSpd] = useState(spdNow.value);
+  const [volOv, setVolOv] = useState(volNow.own);
+  const [spdOv, setSpdOv] = useState(spdNow.own);
   const [wl, setWl] = useState(() => !!lib?.isWhitelisted);
   const [dur, setDur] = useState("");
   // drag tuning: live-preview the desktop throttled (cheap IPC), persist once after the drag settles.
-  const prevRef = useRef<{ vol: number | null; spd: number | null; last: number; tm: number | null }>({ vol: null, spd: null, last: 0, tm: null });
+  const prevRef = useRef<{ vol: number | null; spd: number | null; at: string | null; last: number; tm: number | null }>({ vol: null, spd: null, at: null, last: 0, tm: null });
   // one pending persist PER FIELD — a shared one let a speed drag replace a volume drag's save
-  const persistRef = useRef<Record<"vol" | "spd", { tm: number | null; fn: (() => void) | null }>>({ vol: { tm: null, fn: null }, spd: { tm: null, fn: null } });
+  const persistRef = useRef<Record<"vol" | "spd", { tm: number | null; fn: (() => void) | null; at: string | null }>>({ vol: { tm: null, fn: null, at: null }, spd: { tm: null, fn: null, at: null } });
   // flush pending persists on unmount (an item switch remounts this) so a quick drag-then-switch still saves the value
   useEffect(() => () => { for (const d of Object.values(persistRef.current)) if (d.tm != null) { clearTimeout(d.tm); d.fn?.(); d.tm = null; d.fn = null; } }, []);
   // the values follow the store's copy (a volume keybind on this item, a patch from another surface, the copy arriving)
   // (adjusted during render on the change, so a keybind's new volume never shows a frame late)
-  const [synced, setSynced] = useState({ lib, globalVolume, globalSpeed });
-  if (synced.lib !== lib || synced.globalVolume !== globalVolume || synced.globalSpeed !== globalSpeed) {
-    setSynced({ lib, globalVolume, globalSpeed });
-    setVolOv(lib?.volumeOverride != null); setVol(lib?.volumeOverride ?? globalVolume);
-    setSpdOv(lib?.speedOverride != null); setSpd(lib?.speedOverride ?? globalSpeed);
+  const [synced, setSynced] = useState({ lib, globalVolume, globalSpeed, place, view });
+  if (synced.lib !== lib || synced.globalVolume !== globalVolume || synced.globalSpeed !== globalSpeed || synced.place !== place || (place != null && synced.view !== view)) {
+    setSynced({ lib, globalVolume, globalSpeed, place, view });
+    setVolOv(volNow.own); setVol(volNow.value);
+    setSpdOv(spdNow.own); setSpd(spdNow.value);
     setWl(!!lib?.isWhitelisted);
   }
   // per item: the video's duration, read at once — no flight to wait for
@@ -154,7 +170,7 @@ export function ItemSide({ tab, w, lib, libTargets, hide, clearSel, onRemoved, o
   // throttled live preview (~90ms, trailing). API: names the edited item(s) — the backend moves exactly their sources,
   // wherever they are, and nothing when none is live. Never "what's playing": mid-transition that's the OTHER wallpaper.
   const flushPreview = () => {
-    const r = prevRef.current; const body: { volume?: number; speed?: number; paths: string[] } = { paths };
+    const r = prevRef.current; const body: { volume?: number; speed?: number; paths: string[]; place?: string } = { paths, place: r.at ?? undefined };
     if (r.vol != null) { body.volume = r.vol; r.vol = null; }
     if (r.spd != null) { body.speed = r.spd; r.spd = null; }
     r.last = Date.now(); r.tm = null;
@@ -162,6 +178,7 @@ export function ItemSide({ tab, w, lib, libTargets, hide, clearSel, onRemoved, o
   };
   const queuePreview = (patch: { volume?: number; speed?: number }) => {
     const r = prevRef.current;
+    if (r.at !== place) { if (r.tm != null) { clearTimeout(r.tm); flushPreview(); } r.at = place; } // the last place's goes there first
     if (patch.volume != null) r.vol = patch.volume;
     if (patch.speed != null) r.spd = patch.speed;
     const dt = Date.now() - r.last;
@@ -171,42 +188,67 @@ export function ItemSide({ tab, w, lib, libTargets, hide, clearSel, onRemoved, o
   // persist once, 250ms after the last drag tick (one index write, not ~60)
   const queuePersist = (field: "vol" | "spd", fn: () => void) => {
     const d = persistRef.current[field];
-    if (d.tm != null) clearTimeout(d.tm);
-    d.fn = fn;
+    if (d.tm != null) { clearTimeout(d.tm); if (d.at !== place) d.fn?.(); } // the last place's save isn't this one's to replace
+    d.fn = fn; d.at = place;
     d.tm = window.setTimeout(() => { d.tm = null; d.fn = null; fn(); }, 250);
   };
   // a reset to Global drops the field's save still waiting (it would land after the reset and set the old value again)
   const dropPersist = (field: "vol" | "spd") => {
     const d = persistRef.current[field];
-    if (d.tm != null) clearTimeout(d.tm);
+    if (d.tm != null) { clearTimeout(d.tm); if (d.at !== place) d.fn?.(); }
     d.tm = null; d.fn = null;
   };
   // a save the backend refused (409: the item's library index can't be read) shows its words in the error modal, as the
   // crash mark's Clear does. Guard: probe-sidebar lib:volume:notSaved
   const saveFailed = (e: unknown) => useStore.getState().setError((e as Error).message);
+  const saving = useRef(new Set<Promise<unknown>>());
+  const track = (p: Promise<unknown>) => { const s = saving.current, q = p.catch(saveFailed).finally(() => { s.delete(q); }); s.add(q); };
+  const saveVolume = (v: number | null) => paths.forEach((t) => track(api.libraryVolume(t, v, place ?? undefined)));
+  const saveSpeed = (v: number | null) => paths.forEach((t) => track(api.librarySpeed(t, v, place ?? undefined)));
+  const patchValue = (field: "volume" | "speed", v: number | null) =>
+    libTargets.forEach((i) => patchItem(i.videoPath, savedAt(i, place, field, v, (field === "volume" ? volNow : spdNow).under)));
   // patch the store too (not just the backend) so the live WallpaperBg + cards reflect it immediately.
   const setVolume = (v: number) => {
     setVol(v); setVolOv(true);
-    paths.forEach((t) => patchItem(t, { volumeOverride: v === globalVolume ? null : v }));
+    patchValue("volume", v);
     queuePreview({ volume: v });
-    queuePersist("vol", () => paths.forEach((t) => api.libraryVolume(t, v).catch(saveFailed)));
+    queuePersist("vol", () => saveVolume(v));
   };
   const resetVolume = () => {
-    setVolOv(false); setVol(globalVolume); dropPersist("vol");
-    paths.forEach((t) => { patchItem(t, { volumeOverride: null }); api.libraryVolume(t, null).catch(saveFailed); });
-    queuePreview({ volume: globalVolume });
+    setVolOv(false); setVol(volNow.under); dropPersist("vol");
+    patchValue("volume", null); saveVolume(null);
+    queuePreview({ volume: volNow.under });
   };
   const setSpeed = (v: number) => {
     setSpd(v); setSpdOv(true);
-    paths.forEach((t) => patchItem(t, { speedOverride: v === globalSpeed ? null : v }));
+    patchValue("speed", v);
     queuePreview({ speed: v });
-    queuePersist("spd", () => paths.forEach((t) => api.librarySpeed(t, v).catch(saveFailed)));
+    queuePersist("spd", () => saveSpeed(v));
   };
   const resetSpeed = () => {
-    setSpdOv(false); setSpd(globalSpeed); dropPersist("spd");
-    paths.forEach((t) => { patchItem(t, { speedOverride: null }); api.librarySpeed(t, null).catch(saveFailed); });
-    queuePreview({ speed: globalSpeed });
+    setSpdOv(false); setSpd(spdNow.under); dropPersist("spd");
+    patchValue("speed", null); saveSpeed(null);
+    queuePreview({ speed: spdNow.under });
   };
+  // The choice. What was just set is saved first: it belongs to the choice it was made under. The switch moves at once, the
+  // picker comes with the answer; a refused one says why and the switch goes back.
+  const sceneRef = useRef<ScenePropsHandle>(null);
+  const [choosing, setChoosing] = useState<boolean | null>(null);
+  const choose = async (on: boolean) => {
+    if (choosing != null) return;
+    setChoosing(on);
+    if (prevRef.current.tm != null) { clearTimeout(prevRef.current.tm); flushPreview(); }
+    for (const d of Object.values(persistRef.current)) if (d.tm != null) { clearTimeout(d.tm); d.tm = null; d.fn?.(); d.fn = null; }
+    await sceneRef.current?.saved();
+    await Promise.allSettled([...saving.current]);
+    try { await setPerScreen(p, on); } catch (e) { saveFailed(e); } finally { setChoosing(null); }
+  };
+  // the library's copy says which places have scene properties of their own (the picker lists a screen gone since by it)
+  const sceneOwn = (to: string, any: boolean) => {
+    const i = useStore.getState().libraryItems.find((x) => x.videoPath === p);
+    if (i?.screens && (i.screens[to]?.props ?? false) !== any) patchItem(p, propsAt(i, to, any));
+  };
+  const showChoice = !!lib && !multi && (each || usedScreens(view).length > 1);
   const toggleWl = (b: boolean) => { setWl(b); if (lib) api.libraryWhitelist(p, b); };
 
   // ---- the library copy's notices ----
@@ -238,6 +280,9 @@ export function ItemSide({ tab, w, lib, libTargets, hide, clearSel, onRemoved, o
   // one that turns up while the sidebar is open fades in (the body's own entrance plays for one there at the open)
   const [noteAtOpen] = useState(() => reason != null);
   useNoteGlide(bodyRef, "[data-preset-note]", presetNote, motionOn);
+  // the picker's row comes and goes as a notice does: it fades, what follows it glides. Guard: probe-screens screens:item:motion
+  const pickRow = useLinger(each ? "pick" : null, CRASH_OUT_MS, motionOn);
+  useNoteGlide(bodyRef, '[data-side-row="place"]', pickRow, motionOn);
   // what couldn't be done with this item (a download, a subscribe, an unsubscribe, a removal), whole, with Retry: the same
   // failure its Browse card shows. One the notice above already says (`failNoted`) isn't said twice. Guard: probe-libops
   // notice:browseFail
@@ -315,7 +360,7 @@ export function ItemSide({ tab, w, lib, libTargets, hide, clearSel, onRemoved, o
   const description = w?.description ?? lib?.description ?? null;
   const loud = lib?.isScene ? sceneLoudnessText(lib) : null;
   // a row the level hides still shows when this item has its own value for it — hiding never hides a change
-  const showSpeed = at("standard") || libTargets.some((t) => t.speedOverride != null);
+  const showSpeed = at("standard") || libTargets.some((t) => t.speedOverride != null || Object.values(t.screens ?? {}).some((x) => x.speed != null));
   const showLoud = !!loud && at("standard");
   // "Uses Consolas, shown with Cascadia Mono" (each stand-in of the scene's last load, one line)
   const fontLine = lib?.isScene && !multi && lib.fontStandIns?.length
@@ -633,8 +678,11 @@ export function ItemSide({ tab, w, lib, libTargets, hide, clearSel, onRemoved, o
                 <input type="checkbox" checked={wl} onChange={(e) => toggleWl(e.target.checked)} /> Keep in playlist despite crash (whitelist)
               </label>
             )}
-            <VolumeRow value={vol} own={volOv} onChange={setVolume} onReset={resetVolume} />
-            {showSpeed && <SpeedRow value={spd} own={spdOv} onChange={setSpeed} onReset={resetSpeed} />}
+            {showChoice && <PerScreenChoice on={choosing ?? each} onChange={(on) => { void choose(on); }} />}
+            {pickRow.value && <PlacePicker place={place ?? lastPlace} options={place == null ? lastPlaces : places} closing={pickRow.closing}
+              followers={usedScreens(view).filter((s) => s.follows).map((s) => s.name)} onPick={(to) => setPicked({ place: to, selected })} />}
+            <VolumeRow value={vol} own={volOv} from={volNow.from} onChange={setVolume} onReset={resetVolume} />
+            {showSpeed && <SpeedRow value={spd} own={spdOv} from={spdNow.from} onChange={setSpeed} onReset={resetSpeed} />}
             {showLoud && (
               <div className="side-line" data-scene-loudness-line data-side-row="loudness" title="the scene's loudness under its current properties — normalization matches it to the target">
                 <AudioLines size={14} /> {loud}</div>
@@ -653,7 +701,7 @@ export function ItemSide({ tab, w, lib, libTargets, hide, clearSel, onRemoved, o
         {lib && <Tip id="itemSettings">{multi ? "These change each selected wallpaper's own. Settings has the ones for all of them."
           : "These are this wallpaper's own. Settings has the ones for all of them."}</Tip>}
         {/* a WE scene's own options (per item — not for a multi-selection: each scene has its own set) */}
-        {lib && sceneProps && <ScenePropsEditor key={p} path={p} preset={!!lib.isPreset} fv={lib.filesVersion ?? null} onReady={() => setReady(true)} />}
+        {lib && sceneProps && <ScenePropsEditor key={p} ref={sceneRef} path={p} place={place} onOwn={sceneOwn} preset={!!lib.isPreset} fv={lib.filesVersion ?? null} onReady={() => setReady(true)} />}
         {/* a Workshop item's comments, last: read once they scroll into view (the sidebar's open asks Steam for nothing more).
             Guard: probe-steam lib:ws:*, ws:comments */}
         {social && <CommentsSection workshopId={social} authorId={w?.authorId ?? null} />}

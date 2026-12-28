@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type SyntheticEvent } from "react";
-import { useStore } from "../store";
+import { effectiveTarget, useStore } from "../store";
 import { media, api } from "../api/client";
 
 // LIVE wallpaper played behind the UI (position:fixed, z-index 0). The playing video if it's a video;
@@ -61,8 +61,9 @@ export function WallpaperBg() {
   const syncLive = !!playingVideo && bgPath === playingVideo;
   // mirror the playing wallpaper's SPEED (effective = per-item override ?? global) so a 2× wallpaper's
   // bg doesn't crawl at 1× and stutter on each position-resync. Decorative (stale/random) bg → 1×.
+  const place = useStore((s) => effectiveTarget(s.screens, s.selected));
   const playingItem = useMemo(() => libraryItems.find((i) => i.videoPath === playingPath), [libraryItems, playingPath]);
-  const effSpeed = syncLive ? (playingItem?.speedOverride ?? globalSpeed) : 1;
+  const effSpeed = syncLive ? (playingItem?.screens?.[place]?.speed ?? playingItem?.speedOverride ?? globalSpeed) : 1;
   // seek the preview to the live mpv position (only meaningful when the preview IS the playing video)
   // every poll also re-reads the pause: a switch's resume (or one from another client) has no event of its own.
   // One read at a time, and a sync asked meanwhile runs once it answered (its answer may predate a pause): while the

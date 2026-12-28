@@ -3662,6 +3662,120 @@ step_moves "no backend: --screen focused → only $P2 moved" 0 1 scli next --scr
 backend_up backend-screens3b.log
 kill "$FH1" 2>/dev/null; wait "$FH1" 2>/dev/null; rm -rf "${T:?}/rt/hypr"
 [ "$(knows)" = false ] && ok "the compositor gone → knowsFocus false" || bad "the compositor gone: knowsFocus $(knows)"
+echo "== screens: a wallpaper set per screen"
+# A library wallpaper's own volume, speed and scene properties on one place ("all" = the screens following All, else a
+# screen): there first, then its own everywhere, then the screen's, then the global (LibMeta.At, LiascapePlayerMedia Desired).
+# The same wallpaper on All and on a screen of its own is a source each, so neither gets the other's.
+S1=$(sid_on VIRTUAL-1); S2=$(sid_on VIRTUAL-2); P2=prog:$S2; gvol=$(curl -sf -m 5 "$U/settings" | jq -r .volume)
+lib_of() { curl -sf -m 5 "$U/library" | jq -c --arg p "$1" '.[] | select(.videoPath==$p) | {v: .volumeOverride, s: .speedOverride, screens}'; }
+pv() { post /library/volume "{\"path\":\"$1\",\"intValue\":$3,\"place\":\"$2\"}" >/dev/null; }   # its volume on a place
+vols_are() { gain_is VIRTUAL-1 user "$(dB "$1")" && gain_is VIRTUAL-2 user "$(dB "$2")"; }
+vols() { echo "V1 $(gget VIRTUAL-1 user), V2 $(gget VIRTUAL-2 user)"; }
+vols_ok() { waitfor 3000 vols_are "$1" "$2" && ok "$3" || bad "$3: $(vols) (want $1 % / $2 %: $(dB "$1") / $(dB "$2"))"; }
+bee_both() { [ "$(on_out VIRTUAL-1)" = "$LBc" ] && [ "$(on_out VIRTUAL-2)" = "$LBc" ] && settled && [ "$(src_on VIRTUAL-1)" != "$(src_on VIRTUAL-2)" ]; }
+post /apply "{\"path\":\"$LBc\"}" >/dev/null; waitfor $WAIT both_show "$LBc" || bad "precondition: bee on All"
+post /apply "{\"path\":\"$LBc\",\"screen\":\"$S2\"}" >/dev/null
+waitfor $WAIT bee_both && ok "bee on All and on $S2 as its own: a source each ($(src_on VIRTUAL-1), $(src_on VIRTUAL-2))" || bad "bee on both: $(on_out VIRTUAL-2), sources $(src_on VIRTUAL-1) $(src_on VIRTUAL-2)"
+c=$(code_of /library/volume "{\"path\":\"$LBc\",\"intValue\":10,\"place\":\"$S2\"}"); [ "$c" = 409 ] && ok "a place on a wallpaper that is the same everywhere → 409 ($(jq -r .error "$T/code.json"))" || bad "place, not per screen → $c"
+srcs0="$(src_on VIRTUAL-1) $(src_on VIRTUAL-2)"
+c=$(code_of /library/per-screen "{\"path\":\"$LBc\",\"on\":true}"); sleep 0.5
+[ "$c" = 200 ] && vols_are "$gvol" "$gvol" && [ "$(lib_of "$LBc" | jq -c .screens)" = "{}" ] && ok "Set per screen → nothing changes: $(vols)" || bad "per-screen on → $c, $(vols), $(lib_of "$LBc")"
+c=$(code_of /library/volume "{\"path\":\"$LBc\",\"intValue\":10,\"place\":\"nope\"}"); [ "$c" = 404 ] && ok "a screen nobody knows → 404" || bad "place nope → $c"
+pv "$LBc" "$S2" 30; vols_ok "$gvol" 30 "30 % on $S2 → its source alone"
+post /preview "{\"volume\":55,\"paths\":[\"$LBc\"],\"place\":\"all\"}" >/dev/null; vols_ok 55 30 "a drag for All (55 %) → VIRTUAL-1's source alone"
+[ "$(lib_of "$LBc" | jq -c '.screens.all')" = null ] && ok "…nothing saved" || bad "a drag saved: $(lib_of "$LBc")"
+pv "$LBc" all 60; vols_ok 60 30 "…let go at 60 % → both keep their own"
+post /library/speed "{\"path\":\"$LBc\",\"doubleValue\":1.5,\"place\":\"$S2\"}" >/dev/null
+spd_are() { near "$(oget "$(src_on VIRTUAL-1).speed")" "$1" && near "$(oget "$(src_on VIRTUAL-2).speed")" "$2"; }
+waitfor 3000 spd_are 1 1.5 && ok "1.5× on $S2 → its source alone" || bad "speed: V1 $(oget "$(src_on VIRTUAL-1).speed"), V2 $(oget "$(src_on VIRTUAL-2).speed")"
+[ "$(src_on VIRTUAL-1) $(src_on VIRTUAL-2)" = "$srcs0" ] && ok "…all on the same two sources" || bad "sources $srcs0 → $(src_on VIRTUAL-1) $(src_on VIRTUAL-2)"
+post /screens/"$S2" '{"volume":70}' >/dev/null; sleep 0.5; vols_ok 60 30 "$S2's own 70 % is under the wallpaper's there"
+pv "$LBc" "$S2" null; vols_ok 60 70 "its volume there reset → $S2's 70 %"
+post /screens/"$S2" '{"volume":null}' >/dev/null; pv "$LBc" "$S2" 5; vols_ok 60 5 "5 % on $S2"
+sound "[\"loudest\",\"$S2\",\"$S1\",\"all\"]"; h_ok 0 -96 "Loudest: 60 % on All, 5 % on $S2 → VIRTUAL-1"
+pv "$LBc" "$S2" 90; h_ok -96 0 "…90 % on $S2 → VIRTUAL-2"
+sound "[\"all\",\"$S1\",\"$S2\",\"loudest\"]"
+# the volume keys are for what All plays
+setting '.VolumeKeyTarget = "auto"'; scli volume up; vols_ok 65 90 "liascape volume up → All's 60 % to 65 %, $S2 keeps its own"
+# back on All it is All's; its own again, its value is there again
+post /screens/"$S2" '{"follow":true}' >/dev/null; waitfor $WAIT both_show "$LBc" || bad "precondition: $S2 follows All"
+vols_ok 65 65 "$S2 follows All → All's 65 % on it"
+post /apply "{\"path\":\"$LBc\",\"screen\":\"$S2\"}" >/dev/null; waitfor $WAIT bee_both || bad "precondition: bee on $S2 again"
+vols_ok 65 90 "…its own wallpaper again → its 90 %"
+ctl headless.remove_output '{"name":"VIRTUAL-2"}' >/dev/null; sleep 0.7
+ctl headless.add_output '{"name":"VIRTUAL-2","width":320,"height":180}' >/dev/null
+waitfor $WAIT bee_both || bad "precondition: VIRTUAL-2 back with bee"; vols_ok 65 90 "unplugged and back → 90 %"
+kill -9 "$(comp_pid)"; waitfor $WAIT eval '[ -n "$(comp_pid)" ] && bee_both' || bad "precondition: the player back after a crash"; CP=$(comp_pid)
+vols_ok 65 90 "the player crashed and restarted → the same"
+backend_down; backend_up backend-perscreen1.log; sleep 1; vols_ok 65 90 "the app restarted → the same"
+# a rotation on the screen, the app closed: each next item takes its value there
+post /library/per-screen "{\"path\":\"$LC\",\"on\":true}" >/dev/null; pv "$LC" "$S2" 25
+pl_play "[\"$LBc\",\"$LC\"]" "$S2"; post "/playlist/state?screen=$S2" '{"settings":{"intervalSeconds":600}}' >/dev/null
+waitfor $WAIT eval '[ "$(on_out VIRTUAL-2)" = "$LBc" ] && settled' && waitfor $WAIT prog_has "$P2" || bad "precondition: [bee, cee] on $S2"
+vols_ok 65 90 "a playlist on $S2: bee at its 90 %"
+pv "$LC" "$S2" 35; sleep 0.5; backend_down
+ctl program.next "{\"id\":\"$P2\"}" >/dev/null; waitfor $WAIT eval '[ "$(on_out VIRTUAL-2)" = "$LC" ] && settled' || bad "no backend: cee never came"
+vols_ok 65 35 "no backend: the next, cee, at its own 35 % there (saved while bee played)"
+ctl program.next "{\"id\":\"$P2\"}" >/dev/null; waitfor $WAIT eval '[ "$(on_out VIRTUAL-2)" = "$LBc" ] && settled' || bad "no backend: bee never came back"
+vols_ok 65 90 "…and bee again at 90 %"
+backend_up backend-perscreen2.log
+# the same on every screen again: All's stay, the rest go, Undo has them
+j=$(post /library/per-screen "{\"path\":\"$LBc\",\"on\":false}"); vols_ok 65 65 "Same everywhere → All's 65 % everywhere"
+jq -e '.lost and .screens == null and .volumeOverride == 65 and .undo.depth > 0' <<<"$j" >/dev/null && near "$(oget "$(src_on VIRTUAL-2).speed")" 1 && ok "…$S2's values are gone, Undo has them" || bad "per-screen off → $j, V2's speed $(oget "$(src_on VIRTUAL-2).speed")"
+j=$(post /library/undo '{}'); vols_ok 65 90 "Undo → $S2's 90 % back"
+[ "$(jq -r .kind <<<"$j")" = screens ] && waitfor 3000 spd_are 1 1.5 && ok "…its 1.5× too" || bad "undo → $j"
+# a switch with an effect there: the next one comes in at its value for the screen; the old one keeps its own to the end,
+# also while All's is being changed
+setting '.GlobalTransitionEnabled = true | .GlobalTransitionEffectIds = ["wipeLeft"] | .GlobalTransitionDurationMs = 6000'
+post /playlist/state '{"settings":{"overrideGlobalSettings":false}}' >/dev/null   # All's bar has its own settings from the playlists above: transitions off
+old=$(src_on VIRTUAL-2); post /apply "{\"path\":\"$LC\",\"screen\":\"$S2\"}" >/dev/null
+mid() { ctl state | jq -c --arg o "$old" --arg c "$LC" '. as $s | [.transitions[] | select(.phase == "running" and $s.graph[.to].path == $c)][0] | select(.) | [$s.graph[$o].gain.user, $s.graph[$o].speed, $s.graph[.to].gain.user]'; }
+mid_is() { python3 -c "import json,sys; m=json.loads(sys.argv[1]); sys.exit(any(abs(a-b)>0.05 for a,b in zip(m, map(float, sys.argv[2:]))))" "$(mid)" "$@" 2>/dev/null; }
+waitfor $WAIT mid_is "$(dB 90)" 1.5 "$(dB 35)" && ok "a wipe to cee on $S2 → cee in at its 35 %, bee still at 90 % and 1.5×" || bad "mid-switch [bee's gain, speed, cee's gain]: $(mid) (want $(dB 90), 1.5, $(dB 35))"
+pv "$LBc" all 50; waitfor 3000 gain_is VIRTUAL-1 user "$(dB 50)"; m=$(mid)
+[ -n "$m" ] && mid_is "$(dB 90)" 1.5 "$(dB 35)" && gain_is VIRTUAL-1 user "$(dB 50)" && ok "…All's bee to 50 % meanwhile → VIRTUAL-1's source alone" || bad "All's change mid-switch: $m → $(mid), $(vols)"
+setting '.GlobalTransitionEnabled = false | .GlobalTransitionEffectIds = ["fade"] | .GlobalTransitionDurationMs = 300'; pv "$LBc" all 65
+waitfor 12000 eval '[ "$(on_out VIRTUAL-2)" = "$LC" ] && settled' || bad "the wipe never ended"; vols_ok 65 35 "…and cee at 35 % after it"
+post /apply "{\"path\":\"$LBc\",\"screen\":\"$S2\"}" >/dev/null; waitfor $WAIT bee_both || bad "after: bee on $S2 again"
+# without a place: everywhere
+post /library/volume "{\"path\":\"$LBc\",\"intValue\":45}" >/dev/null; vols_ok 45 45 "a volume with no place → every screen"
+[ "$(lib_of "$LBc" | jq -c '[.v, (.screens | map_values(.volume)), .screens[].speed]')" = "[45,{\"$S2\":null},1.5]" ] && ok "…still set per screen, its speed there untouched" || bad "no place: $(lib_of "$LBc")"
+for l in "$LBc" "$LC"; do post /library/per-screen "{\"path\":\"$l\",\"on\":false}" >/dev/null; post /library/volume "{\"path\":\"$l\",\"intValue\":null}" >/dev/null; post /library/speed "{\"path\":\"$l\",\"doubleValue\":null}" >/dev/null; done
+# a scene's properties, and with them its loudness
+SPX=$LIB/workshop/900000212; mk_scene "$SPX" '{"pattern":"solid","rgb":[0,128,255],"native":[640,360],"has_audio":true,"tone_hz":1000,"tone_dbfs":-20}'; rm "$SPX/scene.pkg"; mkdir -p "$SPX/sounds"   # its loose scene.json is what the estimate reads
+printf '{"type":"scene","title":"900000212","file":"scene.json","preview":"preview.png","general":{"properties":{"extra":{"type":"bool","value":false,"text":"Extra"}}}}' > "$SPX/project.json"
+printf '{"objects":[{"id":1,"name":"a","sound":["sounds/a.wav"],"playbackmode":"loop","volume":1.0},{"id":2,"name":"b","sound":["sounds/b.wav"],"playbackmode":"loop","volume":{"user":"extra","value":0.0}}]}' > "$SPX/scene.json"
+ffmpeg -v error -y -f lavfi -i "sine=frequency=1000:duration=6" -af volume=0.8 -ac 2 "$SPX/sounds/a.wav"
+ffmpeg -v error -y -f lavfi -i "sine=frequency=330:duration=4" -ac 2 "$SPX/sounds/b.wav"
+setting '.NormalizeAudio = true | .NormalizeTargetLufs = -14'
+post /library/scene-loudness/estimate "{\"paths\":[\"$SPX\"]}" >/dev/null
+spx_fp() { jq -r '."900000212".sceneLoudnessFp // empty' "$LIB/workshop/index.json"; }
+waitfor 30000 eval '[ -n "$(spx_fp)" ]' || bad "precondition: the scene never estimated"
+post /apply "{\"path\":\"$SPX\"}" >/dev/null; waitfor $WAIT both_show "$SPX" || bad "precondition: the scene on All"
+post /apply "{\"path\":\"$SPX\",\"screen\":\"$S2\"}" >/dev/null
+sc_both() { [ "$(on_out VIRTUAL-2)" = "$SPX" ] && settled && [ "$(src_on VIRTUAL-1)" != "$(src_on VIRTUAL-2)" ] && [ "$(oget cur:VIRTUAL-2.ready)" = true ]; }
+waitfor $WAIT sc_both || bad "precondition: the scene on $S2 as its own"
+post /library/per-screen "{\"path\":\"$SPX\",\"on\":true}" >/dev/null
+a=$(src_on VIRTUAL-1); b=$(src_on VIRTUAL-2); k0=$(oget "$a.loudness_key"); n0=$(oget "$a.gain.normalize"); w=$(wpid "$b")
+extra() { live_sp "$1" | jq -c .extra; }
+xa=$(extra "$a")
+post /library/scene-props/preview "{\"path\":\"$SPX\",\"name\":\"extra\",\"value\":true,\"place\":\"$S2\"}" >/dev/null
+waitfor 3000 eval '[ "$(extra "$b")" = true ]' && [ "$(extra "$a")" = "$xa" ] && ok "a property tried on $S2 → its source alone" || bad "preview: V1 $(live_sp "$a"), V2 $(live_sp "$b")"
+post /library/scene-props "{\"path\":\"$SPX\",\"name\":\"extra\",\"value\":true,\"place\":\"$S2\"}" >/dev/null
+rekeyed() { local k; k=$(oget "$b.loudness_key"); [ -n "$k" ] && [ "$k" != "$k0" ] && python3 -c "import sys; sys.exit(0 if float('$(oget "$b.gain.normalize")') < float('$n0') - 0.2 else 1)"; }
+waitfor 10000 rekeyed && [ "$(extra "$a")" = "$xa" ] && [ "$(oget "$a.loudness_key")" = "$k0" ] && near "$(oget "$a.gain.normalize")" "$n0" \
+  && ok "…saved: $S2's sound is measured and levelled as that configuration ($n0 → $(oget "$b.gain.normalize") dB), All's as before" \
+  || bad "saved: V1 $(live_sp "$a") $(oget "$a.loudness_key") $(oget "$a.gain.normalize") (was $k0 $n0), V2 $(live_sp "$b") $(oget "$b.loudness_key") $(oget "$b.gain.normalize")"
+[ "$(src_on VIRTUAL-1) $(src_on VIRTUAL-2) $(wpid "$b")" = "$a $b $w" ] && [ "$(spx_fp)" = "$k0" ] && ok "…on the same two sources and worker" || bad "sources $a $b → $(src_on VIRTUAL-1) $(src_on VIRTUAL-2), worker $w → $(wpid "$b"), fp $(spx_fp)"
+props_at() { curl -sf -m 5 --get --data-urlencode "path=$SPX" ${1:+--data-urlencode "place=$1"} "$U/library/scene-props" | jq -c '.props[] | [.value, .overridden]'; }
+[ "$(props_at "$S2") $(props_at all)" = "[true,true] [false,false]" ] && ok "/library/scene-props says each place's" || bad "scene-props: $S2 $(props_at "$S2"), all $(props_at all)"
+post /apply "{\"path\":\"$SPX\",\"screen\":\"$S2\"}" >/dev/null
+waitfor $WAIT eval '[ "$(src_on VIRTUAL-2)" != "$b" ] && sc_both'; b=$(src_on VIRTUAL-2)
+[ "$(extra "$b")" = true ] && [ "$(oget "$b.loudness_key")" != "$k0" ] && ok "applied there again → a new source opens with them" || bad "applied again: $(live_sp "$b"), key $(oget "$b.loudness_key") (All's $k0)"
+post /library/scene-props "{\"path\":\"$SPX\",\"name\":\"extra\",\"reset\":true,\"place\":\"$S2\"}" >/dev/null
+waitfor 5000 eval '[ "$(extra "$b")" != true ] && [ "$(oget "$b.loudness_key")" = "$k0" ]' && ok "reset there → the wallpaper's own again" || bad "reset: $(live_sp "$b"), key $(oget "$b.loudness_key") (want $k0)"
+setting '.NormalizeAudio = false'
+post /apply "{\"path\":\"$A\"}" >/dev/null; waitfor $WAIT both_show "$A" || bad "after: a on All"
 echo "== screens: what plays across replugs, restarts and screens out of use"
 S1=$(sid_on VIRTUAL-1); S2=$(sid_on VIRTUAL-2); P2=prog:$S2
 unplug() { ctl headless.remove_output "{\"name\":\"$1\"}" >/dev/null; sleep 0.7; }   # past the sync it queues
@@ -3802,6 +3916,12 @@ waitfor $WAIT eval '[ "$(on_out VIRTUAL-1)" != "$A" ] && [ "$(on_out VIRTUAL-1)"
 jq '.SpanFit = "fit"' "$SJ" > "$SJ.new" && mv "$SJ.new" "$SJ"; post0=$(spans)
 player_quit; restore_cli; backend_up backend-screens9.log
 waitfor 20000 eval 'spans_are "$HALVES" && fits_are "fit fit"' && ok "player and app started again → the parts, and the fit saved meanwhile" || bad "both started again: $(says) (before $post0)"
+# a wallpaper set per screen: one picture is one source, at All's values
+post /library/per-screen "{\"path\":\"$LBc\",\"on\":true}" >/dev/null; pv "$LBc" all 55; pv "$LBc" "$S2" 20
+post /apply "{\"path\":\"$LBc\"}" >/dev/null; waitfor $WAIT eval 'both_show "$LBc" && spans_are "$HALVES"' || bad "precondition: bee across both → $(says)"
+vols_ok 55 55 "a wallpaper set per screen across both → All's 55 %, not $S2's 20 %"
+[ "$(src_on VIRTUAL-1)" = "$(src_on VIRTUAL-2)" ] && ok "…one source" || bad "sources $(src_on VIRTUAL-1) $(src_on VIRTUAL-2)"
+post /library/per-screen "{\"path\":\"$LBc\",\"on\":false}" >/dev/null; post /library/volume "{\"path\":\"$LBc\",\"intValue\":null}" >/dev/null
 post /screens/all '{"span":false,"spanFit":null}' >/dev/null
 waitfor 3000 eval 'spans_are "$WHOLE" && fits_are "fill fill"' && ok "{span: false} → both whole" || bad "{span: false}: $(says)"
 stop_now

@@ -139,11 +139,12 @@ public static class SceneLoudnessOps
                 try
                 {
                     // re-checked here: estimated meanwhile (a property change re-planned it) → skipped
-                    if (!next.Force && SceneLoudnessPlanner.HasEstimate(LibraryStore.GetMeta(next.Path))) { }
-                    else if (SceneLoudnessPlanner.Estimate(next.Path, background: true, ct, out error) is { } plan && !ct.IsCancellationRequested)
+                    foreach (var place in SceneLoudnessPlanner.Places(LibraryStore.GetMeta(next.Path)))
                     {
-                        var (ok, applied, fpChanged) = SceneLoudnessPlanner.Store(next.Path, plan);
-                        if (ok) { stored++; OnStored(next.Path, applied, fpChanged); }
+                        if (!next.Force && LibraryStore.GetMeta(next.Path) is var m && SceneLoudnessPlanner.Places(m).Contains(place) && SceneLoudnessPlanner.HasEstimate(m, place)) continue;
+                        if (SceneLoudnessPlanner.Estimate(next.Path, place, background: true, ct, out error) is not { } plan || ct.IsCancellationRequested) break;
+                        var (ok, applied, fpChanged) = SceneLoudnessPlanner.Store(next.Path, place, plan);
+                        if (ok) { if (place == null) stored++; OnStored(next.Path, applied, fpChanged); }
                     }
                 }
                 catch (Exception e) { error = e.Message; }

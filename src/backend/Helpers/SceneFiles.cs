@@ -164,8 +164,8 @@ public static class SceneFiles
         {
             var idx = LibraryStore.ReadIndex(source);
             foreach (var meta in idx.Values)
-                if (meta.SceneProps != null)
-                    foreach (var v in meta.SceneProps.Values) Strings(v, prefix, keep);
+                foreach (var props in meta.Screens?.Values.Select(v => v.SceneProps).Append(meta.SceneProps) ?? [meta.SceneProps])
+                    if (props != null) foreach (var v in props.Values) Strings(v, prefix, keep);
             // an entry kept as it is (LibraryStore.ReadIndex) still names its picks: read back by a later build, it needs them
             if (idx is LibIndex li)
                 foreach (var u in li.Unread.Values)
@@ -188,6 +188,7 @@ public static class SceneFiles
     {
         string prefix = Root.TrimEnd('/') + "/";
         var keep = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var v in Web.AppOps.UndoSceneProps()) Strings(v, prefix, keep); // "Same everywhere" can be undone
         if (Directory.Exists(LibraryService.TrashPath))
             foreach (var f in SavedEntries(LibraryService.TrashPath))
             {

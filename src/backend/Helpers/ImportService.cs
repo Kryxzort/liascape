@@ -221,7 +221,7 @@ public static partial class ImportService
             {
                 var m = index.GetValueOrDefault(key) ?? new LibMeta();
                 if (otherKind)
-                    m = new LibMeta { Volume = m.Volume, Speed = m.Speed, Whitelist = m.Whitelist, AddedAt = m.AddedAt, WatchedFrom = m.WatchedFrom, SourceSig = m.SourceSig };
+                    m = new LibMeta { Volume = m.Volume, Speed = m.Speed, Screens = m.Screens, Whitelist = m.Whitelist, AddedAt = m.AddedAt, WatchedFrom = m.WatchedFrom, SourceSig = m.SourceSig };
                 m.SourceUrl = sourceId;
                 describe(m, key);
                 index[key] = m;

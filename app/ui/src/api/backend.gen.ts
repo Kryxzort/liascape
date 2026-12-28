@@ -251,6 +251,7 @@ export interface LibraryItem {
   isWhitelisted?: boolean;
   volumeOverride?: number | null;
   speedOverride?: number | null;
+  screens?: Record<string, OnScreen> | null;
   addedAt?: string;
   loudnessLufs?: number | null;
   loudnessEstimated?: boolean | null;
@@ -295,6 +296,11 @@ export interface LinkImportOpsResolved {
   source?: string;
   media?: string | null;
   inLibrary?: boolean;
+}
+export interface OnScreen {
+  volume?: number | null;
+  speed?: number | null;
+  props?: boolean;
 }
 export interface PlaylistSettings {
   order?: number;
@@ -567,9 +573,21 @@ export interface ServerHostOverrideReq {
   path?: string;
   intValue?: number | null;
   doubleValue?: number | null;
+  place?: string | null;
 }
 export interface ServerHostPathReq {
   path?: string;
+}
+export interface ServerHostPerScreenAnswer {
+  volumeOverride?: number | null;
+  speedOverride?: number | null;
+  screens?: Record<string, OnScreen> | null;
+  lost?: boolean;
+  undo?: ServerHostUndoDepthAnswer;
+}
+export interface ServerHostPerScreenReq {
+  path?: string;
+  on?: boolean;
 }
 export interface ServerHostPickReq {
   id?: string | null;
@@ -608,6 +626,7 @@ export interface ServerHostPreviewReq {
   paths?: string[] | null;
   global?: boolean | null;
   screen?: string | null;
+  place?: string | null;
 }
 export interface ServerHostRenamePlaylistReq {
   name?: string;
@@ -626,6 +645,7 @@ export interface ServerHostScenePropReq {
   name?: string | null;
   value?: unknown;
   reset?: boolean;
+  place?: string | null;
 }
 export interface ServerHostSourceAnswer {
   index?: number;

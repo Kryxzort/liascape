@@ -501,11 +501,12 @@ public static class PlayerHelper
     // A scene item's user properties changed (`/library/scene-props`, saved first): its live source(s) get the new
     // `scene_props` (the worker sets each changed one on the running scene — live, same worker); `preview` = a drag's
     // unsaved values (`/library/scene-props/preview`).
-    public static void ApplyScenePropsLive(string path, IReadOnlyDictionary<string, System.Text.Json.JsonElement>? preview = null)
+    // `place`: a wallpaper set per screen, there alone ("all" or a screen's id).
+    public static void ApplyScenePropsLive(string path, IReadOnlyDictionary<string, System.Text.Json.JsonElement>? preview = null, string? place = null)
     {
         if (!IsScenePath(path)) return;
-        if (preview != null) LiascapePlayerMedia.PreviewSceneProps(path, preview);
-        else LiascapePlayerMedia.ApplySceneProps(path);
+        if (preview != null) LiascapePlayerMedia.PreviewSceneProps(path, preview, place);
+        else LiascapePlayerMedia.ApplySceneProps(path, place);
     }
 
     // `/settings` live-apply: ONE resolver pass (LiascapePlayerMedia.ApplyEffective) — every live source gets its own
@@ -517,6 +518,7 @@ public static class PlayerHelper
     // wallpaper's own volume when it has one, else the global; "item" always the playing wallpaper's own
     // (override ?? global → its override); "global" always the global — then an overridden wallpaper keeps
     // its own (pushing the new global onto it would snap it back on the next settings save). Live either
+    // A wallpaper set per screen: what All shows it at (the keys act on what All plays).
     // way: an override like /library/volume (save + ApplyOverrideLive), the global by the effective value.
     // Returns the item whose override moved (null: the global did, or nothing changed) for the UI event.
     public static string? AdjustVolume(int delta)

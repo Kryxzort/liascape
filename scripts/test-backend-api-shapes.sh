@@ -100,7 +100,7 @@ mutant backend.gen.ts $'export interface LibraryItem {\n  title?: string;\n  vid
   $'export interface LibraryItem {\n  title?: string;\n  videoFile?: string;' '"videoPath"'
 mutant client.ts "title: string; videoPath: string;" "title: string; videoFile: string;" '"videoFile"'
 mutant backend.gen.ts "  vramHold?: string | null;" "  vramHeld?: string | null;" '"vramHold"'
-mutant client.ts "jpost(\"/library/volume\", { path, intValue } satisfies" "jpost(\"/library/volume\", { path, value: intValue } satisfies" "'value'"
+mutant client.ts "jpost(\"/library/volume\", { path, intValue, place } satisfies" "jpost(\"/library/volume\", { path, value: intValue, place } satisfies" "'value'"
 mutant client.ts "speedOverride: number | null;" "speedOverride: string | null;" '"speedOverride"'
 cp "$API/events.ts" "$T/events.ts"
 sed -i 's/type: "pause-changed"/type: "pause-toggled"/' "$T/events.ts"

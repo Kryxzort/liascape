@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 import { AnimatePresence, LayoutGroupContext, motion } from "framer-motion";
 import { ChevronDown, Image as ImageIcon, Layers, RotateCcw, Wand2 } from "lucide-react";
 import { api, media, still, type SceneProp, type ScenePropsResp } from "../api/client";
@@ -42,19 +42,33 @@ const ROWS_GONE_S = 0.6;
 // the morph's timing, read at the first fold (a :root style read: never at a sidebar's mount)
 let morphT: { layout: { type: "tween"; duration: number; ease: (t: number) => number } } | undefined;
 
+export type ScenePropsHandle = { saved: () => Promise<void> };
 // `onReady` fires once the first answer is in (or the read failed): the sidebar holds its body until then
 // `preset`: a preset card, whose defaults are the preset's own values (SceneProperties.ForItem): Default returns to those
 // `fv`: the item's filesVersion; a change reads the properties again
-export function ScenePropsEditor({ path, preset = false, fv = null, onReady }: { path: string; preset?: boolean; fv?: string | null; onReady?: () => void }) {
-  const [data, setDataRaw] = useState<ScenePropsResp | null>(() => cache.get(path) ?? null);
-  const setData = (r: ScenePropsResp) => { cache.set(path, r); setDataRaw(r); };
+// `place`: a wallpaper set per screen (itemPlace.ts), the one place shown and changed; null = everywhere. It changes in a
+// mounted editor: the rows stay, the new place's values land in them. `onOwn`: a save's answer, whether that place has values
+// of its own. `ref.saved()`: every change made here saved (or refused).
+export function ScenePropsEditor({ path, place = null, preset = false, fv = null, onReady, onOwn, ref }: { path: string; place?: string | null; preset?: boolean;
+  fv?: string | null; onReady?: () => void; onOwn?: (place: string, any: boolean) => void; ref?: Ref<ScenePropsHandle> }) {
+  const at = place ?? undefined, key = place == null ? path : `${path}\u001f${place}`;
+  const [data, setDataRaw] = useState<ScenePropsResp | null>(() => cache.get(key) ?? null);
+  const setData = (r: ScenePropsResp) => { cache.set(key, r); setDataRaw(r); };
   const [local, setLocal] = useState<Record<string, unknown>>({});
   // a picture slot's last refused pick (why, the backend's words) and the slots whose picks are being copied in (each its
   // own: one slot's answer never ends another's wait). Guard: probe-sidebar lib:sceneFile:busy
   const [fileErr, setFileErr] = useState<Record<string, string>>({});
   const [picking, setPicking] = useState<ReadonlySet<string>>(() => new Set());
   // live preview of a drag, at most every 90 ms; one throttle per scene (a pending value goes to the scene it was set on)
-  const queuePreview = useMemo(() => throttleByName(90, (name, value) => { api.previewSceneProp(path, name, value).catch(() => {}); }), [path]);
+  const queuePreview = useMemo(() => throttleByName(90, (name, value) => { api.previewSceneProp(path, name, value, at).catch(() => {}); }), [path, at]);
+  const [shownKey, setShownKey] = useState(key);
+  if (shownKey !== key) { setShownKey(key); setDataRaw(cache.get(key) ?? data); setLocal({}); setFileErr({}); setPicking(new Set()); }
+  // the place shown now: an answer for another one is dropped
+  const nowKey = useRef(key);
+  const saving = useRef(new Set<Promise<unknown>>());
+  const track = <T,>(p: Promise<T>) => { const s = saving.current; s.add(p); const done = () => { s.delete(p); }; p.then(done, done); return p; };
+  const settle = useRef(async () => {});
+  useImperativeHandle(ref, () => ({ saved: () => settle.current() }), []);
   const persistRef = useRef<Record<string, { tm: number; fn: () => void }>>({});
   const alive = useRef(true);
   // every save / reset answers with the whole list: the newest request issued whose answer has landed. An answer from an
@@ -74,7 +88,7 @@ export function ScenePropsEditor({ path, preset = false, fv = null, onReady }: {
     if (fvSeen.current === fv) return;
     fvSeen.current = fv;
     const id = ++issued.current;
-    api.sceneProps(path).then((r) => { if (alive.current && id >= applied.current) { applied.current = id; setData(r); } }).catch(() => {});
+    api.sceneProps(path, at).then((r) => { if (alive.current && nowKey.current === key && id >= applied.current) { applied.current = id; setData(r); } }).catch(() => {});
   }, [fv]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // COOL: the fold. One remembered choice for every scene (store scenePropsFolded, localStorage), open until the user folds
@@ -104,27 +118,28 @@ export function ScenePropsEditor({ path, preset = false, fv = null, onReady }: {
 
   useEffect(() => {
     alive.current = true; // a new item remounts (key={path} in the sidebar): its state starts from the cache
-    if (cache.has(path)) readyRef.current?.();
-    api.sceneProps(path).then((r) => { if (alive.current) setData(r); }).catch(() => {}).finally(() => { if (alive.current) readyRef.current?.(); });
-    return () => {
-      alive.current = false;
-      for (const d of Object.values(persistRef.current)) { clearTimeout(d.tm); d.fn(); }
-      persistRef.current = {};
-    };
-  }, [path]); // eslint-disable-line react-hooks/exhaustive-deps
+    nowKey.current = key;
+    if (cache.has(key)) readyRef.current?.();
+    const id = ++issued.current;
+    api.sceneProps(path, at).then((r) => { if (alive.current && nowKey.current === key && id >= applied.current) { applied.current = id; setData(r); } }).catch(() => {}).finally(() => { if (alive.current) readyRef.current?.(); });
+    const flush = () => { for (const d of Object.values(persistRef.current)) { clearTimeout(d.tm); d.fn(); } persistRef.current = {}; };
+    settle.current = async () => { flush(); await Promise.allSettled([...saving.current]); };
+    return () => { alive.current = false; flush(); };
+  }, [path, place]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!data || data.props.length === 0) return null;
 
   const nextRequest = () => ++issued.current;
   const landed = (r: ScenePropsResp, name: string | undefined, id: number) => {
-    if (!alive.current) return;
+    if (place != null) onOwn?.(place, r.props.some((p) => p.overridden));
+    if (!alive.current || nowKey.current !== key) return;
     const stale = id < applied.current;
     if (!stale) { applied.current = id; setData(r); }
     // a value the user is still dragging keeps its local copy; a landed one shows what was saved
     if (name != null && !persistRef.current[name]) setLocal((l) => { const n = { ...l }; delete n[name]; return n; });
     if (name == null && !stale) setLocal({});
   };
-  const persist = (name: string, value: unknown) => { const id = nextRequest(); return api.setSceneProp(path, name, value).then((r) => landed(r, name, id)).catch(() => {}); };
+  const persist = (name: string, value: unknown) => { const id = nextRequest(); return track(api.setSceneProp(path, name, value, at)).then((r) => landed(r, name, id)).catch(() => {}); };
   const queuePersist = (name: string, value: unknown) => {
     const d = persistRef.current[name];
     if (d) clearTimeout(d.tm);
@@ -140,7 +155,7 @@ export function ScenePropsEditor({ path, preset = false, fv = null, onReady }: {
     else { for (const d of Object.values(persistRef.current)) clearTimeout(d.tm); persistRef.current = {}; }
     setFileErr((e) => (name ? omit(e, name) : {}));
     const id = nextRequest();
-    api.resetSceneProp(path, name).then((r) => landed(r, name, id)).catch(() => {});
+    track(api.resetSceneProp(path, name, at)).then((r) => landed(r, name, id)).catch(() => {});
   };
   // a picture slot: the shell's picker filtered to what the slot takes; the backend copies the file into Liascape's own
   // folder, saves it and sets it live, or answers why it can't go in a scene (shown in the row, the old value kept). A new
@@ -152,7 +167,7 @@ export function ScenePropsEditor({ path, preset = false, fv = null, onReady }: {
     setFileErr((e) => omit(e, p.name));
     setPicking((s) => new Set(s).add(p.name));
     const id = nextRequest();
-    api.setSceneProp(path, p.name, file)
+    track(api.setSceneProp(path, p.name, file, at))
       .then((r) => landed(r, p.name, id))
       .catch((e: Error) => { if (alive.current) setFileErr((x) => ({ ...x, [p.name]: refusal(p.name, e.message) })); })
       .finally(() => { if (alive.current) setPicking((s) => { const n = new Set(s); n.delete(p.name); return n; }); });
@@ -161,7 +176,7 @@ export function ScenePropsEditor({ path, preset = false, fv = null, onReady }: {
   const val = (p: SceneProp) => (p.name in local ? local[p.name] : p.value);
   const anyOverridden = data.props.some((p) => p.overridden);
   const resetBtn = (p: SceneProp) => p.overridden && (
-    <button className="mini ico" disabled={picking.has(p.name)} title={preset ? "Back to the preset's value" : "Back to the scene's default"} onClick={() => reset(p.name)}><RotateCcw size={13} /> Default</button>);
+    <button className="mini ico" disabled={picking.has(p.name)} title={place != null ? "Back to the value it has without one for this screen" : preset ? "Back to the preset's value" : "Back to the scene's default"} onClick={() => reset(p.name)}><RotateCcw size={13} /> {place != null ? "Wallpaper's" : "Default"}</button>);
 
   const row = (p: SceneProp) => {
     if (!p.visible) return null;

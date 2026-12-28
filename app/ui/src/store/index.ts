@@ -449,6 +449,8 @@ interface State {
   // `browse`: asked on Browse (its card says why an item can't play)
   applyItem(path: string, browse?: boolean): Promise<void>;
   patchLibraryItem(path: string, partial: Partial<LibraryItem>): void;
+  // the item sidebar's "Set per screen" / "Same everywhere"; throws when it couldn't be saved. Guard: probe-screens screens:item:*
+  setPerScreen(path: string, on: boolean): Promise<void>;
   itemChangedByBackend(path: string, partial: Partial<LibraryItem>): void;
   trashItems(items: LibraryItem[]): Promise<LibraryItem[]>; // the ones that went
   undo(): Promise<void>;
@@ -1376,6 +1378,13 @@ export const useStore = create<State>((set, get) => ({
   // API: `library-item-changed` — the backend changed an item itself (a volume keybind on a wallpaper with its
   // own volume, `VolumeKeyTarget`): the grid's copy — the sidebar reads it from there (else it would show — and its next
   // slider save restore — the old value)
+  async setPerScreen(path, on) {
+    const { volumeOverride, speedOverride, screens, lost, undo } = await api.libraryPerScreen(path, on);
+    set(undoOf(undo));
+    get().patchLibraryItem(path, { volumeOverride, speedOverride, screens });
+    const title = get().libraryItems.find((i) => i.videoPath === path)?.title ?? "";
+    if (lost) get().tell(`Same everywhere: ${title}. Undo brings back what its other screens had.`, { error: false, hold: true });
+  },
   itemChangedByBackend(path, partial) {
     const p = (i: LibraryItem) => (i.videoPath === path ? { ...i, ...partial } : i);
     set((s) => ({ libraryItems: s.libraryItems.map(p) }));
@@ -1450,6 +1459,8 @@ export const useStore = create<State>((set, get) => ({
       if (names) set({ playlistNames: names });
       return;
     }
+    // "Same everywhere" undone: its values come with the backend's library-item-changed
+    if (r.kind === "screens") { get().tell(`Set per screen again: ${r.title ?? ""}`, { error: false }); return; }
     unsubAsked.clear(); // what comes back is no longer being unsubscribed
     // a Hide's Undo: its cards come back into their grid (nothing came back into the library). Guard: probe-hidden hide:lib
     if (r.kind === "hide") {

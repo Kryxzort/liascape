@@ -7,17 +7,19 @@ import { rangeFill } from "./sidePreview";
 // value is that one, the value under it, the control, and Global to go back to it while it is its own. `reason`: it can't be
 // set here now, and why (the row's tooltip). `extra` sits at the control's end (a mute chip). Guard: probe-screens
 // screens:pop:look (both places' rows line up the same)
-type Own = { own: boolean; onReset: () => void; reason?: string };
+type Own = { own: boolean; onReset: () => void; reason?: string; from?: keyof typeof FROM };
+// whose value it is while it has none of its own: on a wallpaper set per screen (itemPlace.ts) not only the global one
+const FROM = { global: { tag: "global", back: "Global" }, wallpaper: { tag: "wallpaper's", back: "Wallpaper's" }, screen: { tag: "screen's", back: "Screen's" } };
 
-export function GlobalRow({ name, row, value, own, onReset, reason, title, off, extra, children }: Own & {
+export function GlobalRow({ name, row, value, own, onReset, reason, from = "global", title, off, extra, children }: Own & {
   name: string; row: string; value?: string; title?: string; extra?: ReactNode; children: ReactNode;
   off?: boolean; // its control rests while the `extra` beside it stays live (muted: the chip is the way back)
 }) {
   return (
     <div className={`srow${reason || off ? " disabled" : ""}${off && !reason ? " live-chip" : ""}`} data-side-row={row} title={reason ?? title}>
-      <div className="slabel"><span className="slabel-row">{name}{!own && <span className="side-global">global</span>}</span>{value !== undefined && <span className="side-val">{value}</span>}</div>
+      <div className="slabel"><span className="slabel-row">{name}{!own && <span className="side-global">{FROM[from].tag}</span>}</span>{value !== undefined && <span className="side-val">{value}</span>}</div>
       <div className="sctl">{children}
-        {own && !reason && <button className="mini ico" onClick={onReset}><RotateCcw size={13} /> Global</button>}{extra}</div>
+        {own && !reason && <button className="mini ico" onClick={onReset}><RotateCcw size={13} /> {FROM[from].back}</button>}{extra}</div>
     </div>
   );
 }

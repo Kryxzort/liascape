@@ -750,10 +750,16 @@ public static class ServerHost
         static IResult ApplyOverride(string path) { PlayerHelper.ApplyOverrideLive(path); return Results.Ok(); }
         static IResult IndexUnreadable(string path) => Results.Json(new { error =
             $"Not saved: the library's index file for this item ({LibraryStore.Locate(path)?.Source}/index.json) can't be read" }, statusCode: 409);
-        app.MapPost("/library/volume", (OverrideReq r) => LibraryService.SaveVolumeOverride(r.Path, r.IntValue)
-            ? ApplyOverride(r.Path) : IndexUnreadable(r.Path));
-        app.MapPost("/library/speed", (OverrideReq r) => LibraryService.SaveSpeedOverride(r.Path, r.DoubleValue)
-            ? ApplyOverride(r.Path) : IndexUnreadable(r.Path));
+        // `place` ("all", the screens following All, or a screen's id): what it has there alone, on a wallpaper set per screen;
+        // 409 on one that isn't, 404 no such screen. Absent = on every screen, whichever it is.
+        static IResult? NotThere(string path, string? place) => LibraryService.PlaceRefusal(path, place) is not { } why ? null
+            : Results.Json(new { error = why }, statusCode: why == ScreenOps.NoSuchScreen ? 404 : 409);
+        app.MapPost("/library/volume", (OverrideReq r) => NotThere(r.Path, r.Place) ?? (LibraryService.SaveVolumeOverride(r.Path, r.IntValue, r.Place)
+            ? ApplyOverride(r.Path) : IndexUnreadable(r.Path)));
+        app.MapPost("/library/speed", (OverrideReq r) => NotThere(r.Path, r.Place) ?? (LibraryService.SaveSpeedOverride(r.Path, r.DoubleValue, r.Place)
+            ? ApplyOverride(r.Path) : IndexUnreadable(r.Path)));
+        // the sidebar's "Same everywhere" / "Set per screen" (AppOps.SetPerScreen)
+        app.MapPost("/library/per-screen", (PerScreenReq r) => AppOps.SetPerScreen(r.Path, r.On) is { } now ? Results.Json(now) : IndexUnreadable(r.Path));
         // Live PREVIEW during a slider drag: the volume|speed NOW — no persist. Cheap vs hammering /library/volume per
         // tick (an index.json write each, ×~60/s → a backlog the desktop only catches up with on release). The UI
         // throttles these, then persists once on release via /library/{volume,speed}.
@@ -766,7 +772,7 @@ public static class ServerHost
             if (!string.IsNullOrEmpty(r.Screen)) { Liascape.Player.LiascapePlayerMedia.PreviewScreen(r.Screen, r.Volume, r.Speed); return Results.Ok(); }
             // a per-item value → the EDITED item's source(s), not srcs:* — mid-transition `cur:*` is the incoming side,
             // so "what's playing" would move the other wallpaper.
-            Liascape.Player.LiascapePlayerMedia.Preview(r.Volume, r.Speed, r.Paths);
+            Liascape.Player.LiascapePlayerMedia.Preview(r.Volume, r.Speed, r.Paths, r.Place);
             return Results.Ok();
         });
         app.MapPost("/library/whitelist", (WhitelistReq r) =>
@@ -789,9 +795,9 @@ public static class ServerHost
         });
         // a scene's user properties (project.json general.properties): the editor's list, a set / reset (saved per
         // item in its index, then live on its source(s) under liascape-player), and the drag twin (live, nothing saved)
-        app.MapGet("/library/scene-props", (string path) => Results.Json(AppOps.SceneProps(path)));
-        app.MapPost("/library/scene-props", (ScenePropReq r) => AppOps.SetSceneProp(r) is string err
-            ? Results.BadRequest(new { error = err }) : Results.Json(AppOps.SceneProps(r.Path)));
+        app.MapGet("/library/scene-props", (string path, string? place) => NotThere(path, place) ?? Results.Json(AppOps.SceneProps(path, place)));
+        app.MapPost("/library/scene-props", (ScenePropReq r) => NotThere(r.Path, r.Place) ?? (AppOps.SetSceneProp(r) is string err
+            ? Results.BadRequest(new { error = err }) : Results.Json(AppOps.SceneProps(r.Path, r.Place))));
         app.MapPost("/library/scene-props/preview", (ScenePropReq r) => AppOps.PreviewSceneProp(r) is string err
             ? Results.BadRequest(new { error = err }) : Results.Ok());
         app.MapPost("/library/sync", () =>
@@ -1361,6 +1367,8 @@ public static class ServerHost
     [ApiShape] public sealed record UndoAnswer(bool Ok, int Count, string? Title, string? Message, string Kind, IReadOnlyList<string> Paths, List<NotRestoredAnswer> Failed, UndoDepthAnswer Undo);
     // `NameTaken`: another item has its name in the library, so it can only come back once that one is gone
     public sealed record NotRestoredAnswer(string VideoPath, string Title, bool NameTaken);
+    // POST /library/per-screen: the wallpaper's values as they are now; `Lost`: the change threw some away, and Undo has them
+    [ApiShape] public sealed record PerScreenAnswer(int? VolumeOverride, double? SpeedOverride, Dictionary<string, OnScreen>? Screens, bool Lost, UndoDepthAnswer Undo);
     // POST /playlist/play, /playlist/play-from: the refusal's words, null = it plays
     [ApiShape] public sealed record PlayAnswer(string? Message);
     // GET /library/undo-depth, and `undo` in the answer of everything that changes the stack: how many steps Undo can take back,
@@ -1390,12 +1398,13 @@ public static class ServerHost
     // `screen`: "all" (absent) or a screen's id
     [ApiShape] public record ApplyReq(string Path, string? Screen = null);
     [ApiShape] public record PickReq(string? Id);
-    [ApiShape] public record OverrideReq(string Path, int? IntValue, double? DoubleValue);
-    // Paths = the item(s) being edited (the per-wallpaper modal); none = whatever is playing.
-    [ApiShape] public record PreviewReq(int? Volume, double? Speed, List<string>? Paths = null, bool? Global = null, string? Screen = null);
+    [ApiShape] public record OverrideReq(string Path, int? IntValue, double? DoubleValue, string? Place = null);
+    [ApiShape] public record PerScreenReq(string Path, bool On);
+    // Paths = the item(s) being edited (the per-wallpaper modal); none = whatever is playing. Place: on that place alone.
+    [ApiShape] public record PreviewReq(int? Volume, double? Speed, List<string>? Paths = null, bool? Global = null, string? Screen = null, string? Place = null);
     [ApiShape] public record WhitelistReq(string Path, bool Value);
     // Name + Value = set one; Name + Reset = back to its default; Reset alone = every property back to default.
-    [ApiShape] public record ScenePropReq(string Path, string? Name = null, System.Text.Json.JsonElement? Value = null, bool Reset = false);
+    [ApiShape] public record ScenePropReq(string Path, string? Name = null, System.Text.Json.JsonElement? Value = null, bool Reset = false, string? Place = null);
     [ApiShape] public record ValueReq(int? Delta, int? Value);
     [ApiShape] public record MuteReq(bool User, bool Value);
     [ApiShape] public record TrashReq(List<LibraryItem> Items);

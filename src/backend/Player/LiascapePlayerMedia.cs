@@ -660,7 +660,7 @@ public static class LiascapePlayerMedia
                 : " — stored (< 0.5 LU: not applied)"));
         if (r.Stored) Liascape.Web.SceneLoudnessOps.BroadcastItem(path);
         if (r.Stored) LiascapePlayerProgram.PushItem(path); // its next source starts at this value and continues this measurement (`loudness_seed`)
-        if (r.WindowReached && SettingsService.Load().NormalizeAudio) LandSceneNormalize(path);
+        if (r.WindowReached && SettingsService.Load().NormalizeAudio) LandSceneNormalize(path, key);
     }
 
     private static int _eventOutcomes;
@@ -1136,7 +1136,7 @@ public static class LiascapePlayerMedia
         // resolver value), else that configuration's estimate (10 s of play): this source continues it (create only —
         // never a resolver value: a live source already holds that measurement plus its own play since; a key change
         // sends the new configuration's with it — ResolveNow)
-        if (scene && LibraryService.SceneLoudnessSeed(path) is JsonElement seed) props["loudness_seed"] = seed;
+        if (scene && LibraryService.SceneLoudnessSeed(path, lv.Place) is JsonElement seed) props["loudness_seed"] = seed;
         foreach (var (k, v) in Desired(path, () => s, PlayerHelper.IsMuted, null, item: false, lv)) props[k] = v;
         return props;
     }
@@ -1200,11 +1200,12 @@ public static class LiascapePlayerMedia
     private static readonly object _pinLock = new();
     private static readonly IReadOnlySet<string> NormalizeOnly = new HashSet<string> { "gain.normalize" };
 
-    // The window landing: every live source of `path` re-pinned to its stored value (the measurement just completed),
-    // ramped. Coalescible per item; Fresh (a source created since the last read is pinned from the index too).
-    public static void LandSceneNormalize(string path) =>
-        QueueBatch("normland", FullPath(path), paths =>
-            ResolveNow(new Req { Items = paths, OnlyItems = true, Props = NormalizeOnly, Fresh = true, RepinNormalize = true }));
+    // The window landing: every live source of `path` in the configuration measured (`key`; a scene set per screen may play
+    // another one elsewhere) re-pinned to its stored value, ramped. Coalescible per item; Fresh (a source created since the
+    // last read is pinned from the index too).
+    public static void LandSceneNormalize(string path, string key) =>
+        QueueBatch("normland:" + key, FullPath(path), paths =>
+            ResolveNow(new Req { Items = paths, OnlyItems = true, Props = NormalizeOnly, Fresh = true, RepinNormalize = true, RepinKey = key }));
 
     // A scene's `gain.normalize` (dB) under `s`: its learned loudness (LibMeta.LoudnessI, the player's
     // `scene.loudness`) brought to NormalizeTargetLufs — like the video loudnorm's linear mode, never boosted past
@@ -1572,9 +1573,11 @@ public static class LiascapePlayerMedia
     //     global — a drag preview's or an mpv literal's, never persisted); `Props` (only these; null = all);
     //     `Fresh` (diff against a new `state` read, else the cached values); `Force` (send even if equal).
     // OUTPUT per source (`Desired` — the same computation `SourceProps` gives a NEW source):
-    //   gain.user = VolumeDb(transient item ?? its override ?? transient screen ?? its screen's ?? transient global ?? Volume)
-    //   speed     = clamp(transient item ?? its override ?? transient screen ?? its screen's ?? transient global ?? Speed, 0.1, 4)
+    //   gain.user = VolumeDb(transient item ?? its override there ?? its override ?? transient screen ?? its screen's ?? transient global ?? Volume)
+    //   speed     = clamp(transient item ?? its override there ?? its override ?? transient screen ?? its screen's ?? transient global ?? Speed, 0.1, 4)
     //               (its screen: the own screen every output showing the source belongs to — Lvl, ScreenRules.LevelOf)
+    //   ("there": a wallpaper set per screen, LibMeta.At its screen's id, else "all"; its scene_props, and with them its
+    //    loudness_key and gain.normalize, the same way. A follower's source is All's, never split: Lvl.Place)
     //   gain.screen = −96 for a muted screen or one the "First screen" rule leaves unheard, else 0
     //   af        = its OWN item's fixed normalization gain at the target (LoudnormAf; "" off / NoAudio / unmeasured — kicks a measure)
     //   gain.normalize (scenes only) = SceneNormalizeDb(its learned loudness, the target) — 0 off / not
@@ -1625,11 +1628,13 @@ public static class LiascapePlayerMedia
         public string? ScreenId { get; init; }                    // the screen ScreenGainDb / ScreenSpeed are for (a drag)
         public double? ScreenGainDb { get; init; }
         public double? ScreenSpeed { get; init; }
+        public string? Place { get; init; }                       // the item's sources there alone ("all" or a screen's id; null = everywhere)
         public IReadOnlyDictionary<string, JsonElement>? ItemSceneProps { get; init; } // a scene-property drag (WE values)
         public IReadOnlySet<string>? Props { get; init; }         // null = every resolved prop (+ fit)
         public bool Fresh { get; init; }                          // diff against a new `state` read
         public bool Force { get; init; }                          // send even when the source already runs it
         public bool RepinNormalize { get; init; }                 // the items' gain.normalize from the index (a window landing)
+        public string? RepinKey { get; init; }                    // …the ones in this audio configuration alone
         public bool RepinOnKeyChange { get; init; }               // …for a source whose loudness_key this pass changes (a property commit)
     }
 
@@ -1653,34 +1658,43 @@ public static class LiascapePlayerMedia
     // property (its pass reads the index too): this pass then leaves `scene_props` alone — sent after it, it would
     // revert the preview's live values (IT "preview color blue → live").
     private static readonly ConcurrentDictionary<string, long> _scenePropsSeq = new();
-    private static long NextScenePropsSeq(string path) => _scenePropsSeq.AddOrUpdate(FullPath(path), 1, (_, n) => n + 1);
-    public static void ApplySceneProps(string path)
+    private static string ScenePropsKey(string path, string? place) => FullPath(path) + (place == null ? "" : "\u001f" + place);
+    private static long NextScenePropsSeq(string path, string? place) => _scenePropsSeq.AddOrUpdate(ScenePropsKey(path, place), 1, (_, n) => n + 1);
+    // `place`: the change was made there alone ("all" or a screen's id); null = everywhere
+    public static void ApplySceneProps(string path, string? place = null)
     {
-        long seq = NextScenePropsSeq(path);
+        long seq = NextScenePropsSeq(path, place);
+        var key = ScenePropsKey(path, place);
         _ = Task.Run(() =>
         {
-            try { Replan(path); }
+            try { Replan(path, place); }
             catch (Exception e) { LiascapePlayerClient.Log($"scene {Path.GetFileName(path)} re-plan failed: {e.Message}"); }
-            bool latest = _scenePropsSeq.TryGetValue(FullPath(path), out var now) && now == seq;
-            QueueSet("sceneprops:" + FullPath(path), () =>
-                ResolveNow(new Req { Items = [path], OnlyItems = true, Props = latest ? SceneConfig : SceneLoudnessProps, RepinOnKeyChange = true }));
+            bool latest = _scenePropsSeq.TryGetValue(key, out var now) && now == seq;
+            QueueSet("sceneprops:" + key, () =>
+                ResolveNow(new Req { Items = [path], OnlyItems = true, Place = place, Props = latest ? SceneConfig : SceneLoudnessProps, RepinOnKeyChange = true }));
             LiascapePlayerProgram.PushItem(path);
         });
     }
 
     private static readonly object _replanLock = new();
-    private static void Replan(string path)
+    private static void Replan(string path, string? place)
+    {
+        // changed everywhere: each place that has properties of its own has them over the changed ones
+        foreach (var p in place != null ? [place] : SceneLoudnessPlanner.Places(LibraryStore.GetMeta(path))) ReplanAt(path, p);
+    }
+
+    private static void ReplanAt(string path, string? place)
     {
         lock (_replanLock)
         {
             var sw = Stopwatch.StartNew();
-            if (SceneLoudnessPlanner.Estimate(path, background: false, CancellationToken.None, out var err) is not { } plan)
+            if (SceneLoudnessPlanner.Estimate(path, place, background: false, CancellationToken.None, out var err) is not { } plan)
             {
                 LiascapePlayerClient.Log($"scene {Path.GetFileName(path)} not re-planned ({err}) — its loudness configuration stays");
                 return;
             }
             long planMs = sw.ElapsedMilliseconds;
-            var (stored, applied, fpChanged) = SceneLoudnessPlanner.Store(path, plan);
+            var (stored, applied, fpChanged) = SceneLoudnessPlanner.Store(path, place, plan);
             LiascapePlayerClient.Log($"scene {Path.GetFileName(path)} re-planned in {sw.ElapsedMilliseconds} ms (estimate {planMs} ms): {plan.Fingerprint}"
                 + (fpChanged ? " (new configuration)" : "") + (applied ? ", applied changed" : ""));
             if (stored) Liascape.Web.SceneLoudnessOps.BroadcastItem(path);
@@ -1698,11 +1712,11 @@ public static class LiascapePlayerMedia
 
     // `/library/scene-props/preview` (the modal's drag twin, nothing persisted): `values` over the saved overrides,
     // on that item's source(s) only. Coalescible per item + property set.
-    public static void PreviewSceneProps(string path, IReadOnlyDictionary<string, JsonElement> values)
+    public static void PreviewSceneProps(string path, IReadOnlyDictionary<string, JsonElement> values, string? place = null)
     {
-        NextScenePropsSeq(path);
-        QueueSet("preview:scene_props:" + FullPath(path) + ":" + string.Join(",", values.Keys.Order(StringComparer.Ordinal)), () =>
-            ResolveNow(new Req { Items = [path], OnlyItems = true, Props = ScenePropsOnly, ItemSceneProps = values }));
+        NextScenePropsSeq(path, place);
+        QueueSet("preview:scene_props:" + ScenePropsKey(path, place) + ":" + string.Join(",", values.Keys.Order(StringComparer.Ordinal)), () =>
+            ResolveNow(new Req { Items = [path], OnlyItems = true, Place = place, Props = ScenePropsOnly, ItemSceneProps = values }));
     }
 
     // Every setting the resolver owns, live, from the settings as they are now — /settings, the volume key
@@ -1730,17 +1744,18 @@ public static class LiascapePlayerMedia
     // paths → the playing item (`cur:*`, which mid-transition is the incoming side — so a drag on A must
     // name its paths, or it lands on B and stays there, since the persist that follows targets A by path).
     // Coalescible per edited selection + property: a drag's newest value replaces a still-pending one.
-    public static void Preview(int? volume, double? speed, IReadOnlyCollection<string>? paths = null)
+    // `place`: a wallpaper set per screen, on that place's sources alone.
+    public static void Preview(int? volume, double? speed, IReadOnlyCollection<string>? paths = null, string? place = null)
     {
         bool playing = paths is not { Count: > 0 };
         string who = playing ? "<playing>" // resolved when it runs (a switch in between is a barrier)
-            : string.Join("\n", paths!.Select(FullPath).Order(StringComparer.Ordinal));
+            : string.Join("\n", paths!.Select(FullPath).Order(StringComparer.Ordinal)) + (place == null ? "" : "\u001f" + place);
         if (volume is int v)
             QueueSet("preview:gain.user:" + who, () => ResolveNow(new Req
-            { Items = paths, PlayingItem = playing, OnlyItems = true, Props = GainUser, ItemGainDb = MpvPropertyMap.VolumeDb(v) }));
+            { Items = paths, PlayingItem = playing, OnlyItems = true, Place = place, Props = GainUser, ItemGainDb = MpvPropertyMap.VolumeDb(v) }));
         if (speed is double sp)
             QueueSet("preview:speed:" + who, () => ResolveNow(new Req
-            { Items = paths, PlayingItem = playing, OnlyItems = true, Props = SpeedOnly, ItemSpeed = sp }));
+            { Items = paths, PlayingItem = playing, OnlyItems = true, Place = place, Props = SpeedOnly, ItemSpeed = sp }));
     }
 
     // The Settings page's global Volume/Speed drag (`/preview {global:true}`): the dragged value is the
@@ -1765,7 +1780,8 @@ public static class LiascapePlayerMedia
     // ---- the screen level ---------------------------------------------------------------------------------------
     // A source's screen: the own screen whose values it takes (null: All's, the globals) and its `gain.screen` (−96 for a
     // muted screen). Guard: player-selftest ScreenLevelAssertions, adapter IT § "screens: per-screen settings live"
-    internal sealed record Lvl(ScreenSetup? Level, double GainScreen);
+    // `Place`: whose values a wallpaper set per screen takes (LibMeta.At): that screen's id, "all" for every other source.
+    internal sealed record Lvl(ScreenSetup? Level, double GainScreen, string Place = "all");
 
     // the screens connected now, in the carousel's order, each with the connector it is on
     private static List<ScreenSetup> ConnectedScreens(ScreensFile f, IReadOnlyDictionary<string, string> connected)
@@ -1779,11 +1795,11 @@ public static class LiascapePlayerMedia
     internal static Lvl LevelFor(string target)
     {
         var connected = LiascapePlayerScreens.Connected;
-        if (connected.Count == 0) return new Lvl(null, 0);
+        if (connected.Count == 0) return new Lvl(null, 0, target);
         var f = ScreensService.Load();
         var on = ConnectedScreens(f, connected);
         var level = target == "all" ? null : on.FirstOrDefault(x => x.Id == target && !x.Follow);
-        return new Lvl(level, ScreenRules.ScreenGainDb(level));
+        return new Lvl(level, ScreenRules.ScreenGainDb(level), target);
     }
 
     // Every main layer's fit (LiascapePlayerScreens.Fits: All's on a part of one picture, else its screen's, else
@@ -1806,6 +1822,8 @@ public static class LiascapePlayerMedia
     }
 
     private static readonly IReadOnlySet<string> ScreenLevelProps = new HashSet<string> { "gain.user", "speed", "fps_cap", "gain.screen" };
+    // what a wallpaper set per screen can have another value of on each (its loudness follows its scene properties)
+    private static readonly IReadOnlySet<string> PlaceProps = new HashSet<string> { "gain.user", "speed", "scene_props", "loudness_key", "gain.normalize", "loudness_lufs" };
 
     // The coalescing key of a per-item command on `path` (same file → same key, like SamePath).
     public static string FullPath(string path)
@@ -1840,7 +1858,7 @@ public static class LiascapePlayerMedia
         bool Want(string p) => props == null || props.Contains(p);
         bool scene = path != null && PlayerHelper.IsScenePath(path);
         LibMeta? meta = null; bool metaRead = path == null;
-        LibMeta? Meta() { if (!metaRead) { meta = LibraryStore.GetMeta(path!); metaRead = true; } return meta; }
+        LibMeta? Meta() { if (!metaRead) { meta = LibraryStore.GetMeta(path!)?.At(lv?.Place ?? "all"); metaRead = true; } return meta; }
         var d = new Dictionary<string, object>();
         if (Want("gain.user"))
             d["gain.user"] = GainUserOf(item ? r!.ItemGainDb : null, Meta()?.Volume, screenDrag ? r!.ScreenGainDb : null, level?.Volume,
@@ -1910,10 +1928,12 @@ public static class LiascapePlayerMedia
             AppSettings S() => loaded ??= SettingsService.Load(); // only when a value needs it (not a drag preview)
             bool muted = PlayerHelper.IsMuted;
             string? playing = r.PlayingItem && CurrentPath() is string cp ? FullPath(cp) : null; // null (no output shows one): no item
+            // what plays is what All shows: set per screen, its sources elsewhere keep their own
+            string? place = r.Place ?? (playing != null && LibraryStore.GetMeta(playing)?.Screens != null ? "all" : null);
             int covered = 0;
             bool stale = false;
             // the screen level of each source, from the outputs that show it (only when a pass wants a value it changes)
-            bool screenProps = r.Props == null || r.Props.Overlaps(ScreenLevelProps);
+            bool screenProps = r.Props == null || r.Props.Overlaps(ScreenLevelProps) || r.Props.Overlaps(PlaceProps);
             var connected = LiascapePlayerScreens.Connected;
             ScreensFile? sf = screenProps && connected.Count > 0 ? ScreensService.Load() : null;
             var on = sf == null ? [] : ConnectedScreens(sf, connected);
@@ -1926,7 +1946,7 @@ public static class LiascapePlayerMedia
                 if (!live.Connectors.TryGetValue(id, out var cs) || cs.Count == 0)
                     return anyOwn ? null : new Lvl(null, 0);
                 var level = ScreenRules.LevelOf(cs, on);
-                return new Lvl(level, ScreenRules.ScreenGainDb(level));
+                return new Lvl(level, ScreenRules.ScreenGainDb(level), level?.Id ?? "all");
             }
             foreach (var (path, ids) in live.Map)
             {
@@ -1934,17 +1954,23 @@ public static class LiascapePlayerMedia
                 if (r.OnlyItems && !item) continue;
                 covered += ids.Count;
                 var wants = new Dictionary<string, Dictionary<string, object>>(StringComparer.Ordinal);
+                bool? perScreen = null;
                 foreach (var id in ids)
                 {
                     var lv = LvlOf(id);
+                    bool here = place == null || lv?.Place == place;
+                    if (r.OnlyItems && !here) continue;
                     // a screen's own drag moves its sources only: another screen's drag in flight keeps its value
                     if (r.ScreenId != null && lv?.Level?.Id != r.ScreenId) continue;
                     bool untouched = lv == null && sf != null;
                     var wkey = $"{lv?.Level?.Id}|{lv?.GainScreen}|{untouched}";
                     if (!wants.TryGetValue(wkey, out var want))
                     {
-                        want = Desired(path, S, muted, r, item, lv);
+                        want = Desired(path, S, muted, r, item && here, lv);
                         if (untouched) foreach (var k in ScreenLevelProps) want.Remove(k);
+                        // nor its values set per screen, while which screen it is on isn't known
+                        if (lv == null && screenProps && (perScreen ??= LibraryStore.GetMeta(path)?.Screens != null) == true)
+                            foreach (var k in PlaceProps) want.Remove(k);
                         wants[wkey] = want;
                     }
                     if (!live.Values.TryGetValue(id, out var have)) live.Values[id] = have = [];
@@ -1958,7 +1984,7 @@ public static class LiascapePlayerMedia
                                 // the play keeps its normalization (NormalizePin above)
                                 _normPins.TryGetValue(id, out var pin);
                                 double? running = have.GetValueOrDefault(prop) is double hd ? hd : null;
-                                bool repin = (r.RepinNormalize && item) || (r.RepinOnKeyChange && keyChanged);
+                                bool repin = (r.RepinNormalize && item && (r.RepinKey is not { Length: > 0 } || have.GetValueOrDefault("loudness_key") is not string lk || lk == r.RepinKey)) || (r.RepinOnKeyChange && keyChanged);
                                 var np = PinNormalize(pin, path, running, indexDb, S(), repin);
                                 _normPins[id] = np;
                                 v = np.Db;
@@ -1983,7 +2009,7 @@ public static class LiascapePlayerMedia
                         if (sent == Sent.Ok && prop == "loudness_key")
                         {
                             keyChanged = true;
-                            object seed = LibraryService.SceneLoudnessSeed(path) is JsonElement sd ? sd : new Dictionary<string, object>();
+                            object seed = LibraryService.SceneLoudnessSeed(path, lv?.Place ?? "all") is JsonElement sd ? sd : new Dictionary<string, object>();
                             if (Send(client, id, "loudness_seed", seed) == Sent.Ok) have["loudness_seed"] = seed;
                         }
                         else if (sent == Sent.Stalled) return covered; // the rest would fail fast too; the reapply catches up

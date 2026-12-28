@@ -48,6 +48,26 @@ public sealed class LibMeta
     // bool, number, "r g b", combo key, text — SceneProperties). null/absent = every property at the scene's
     // own default. Sent to the player at every open + live (`scene_props`).
     public Dictionary<string, JsonElement>? SceneProps { get; set; }
+    // "Set per screen": what a place ("all" = the screens following All, else a screen's Id) has instead of the values above
+    // (`At`). Empty = chosen, nothing differs yet; null = the same on every screen. An Id the screens file doesn't know is
+    // never read, and goes with the item's next save (LibraryService.InPlace).
+    public Dictionary<string, PlaceValues>? Screens { get; set; }
+
+    // This entry as it plays on `place`: its value there, else its own (volume, speed, each scene property), and the
+    // loudness of the sound its scene has there. The index's own entry is never changed by it.
+    // Guard: player-selftest ItemPlaceAssertions
+    public LibMeta At(string place)
+    {
+        if (Screens == null || !Screens.TryGetValue(place, out var v)) return this;
+        var m = (LibMeta)MemberwiseClone();
+        m.Volume = v.Volume ?? Volume;
+        m.Speed = v.Speed ?? Speed;
+        if (v.SceneProps is not { Count: > 0 } here) return m;
+        m.SceneProps = SceneProps == null ? new() : new(SceneProps);
+        foreach (var (name, value) in here) m.SceneProps[name] = value;
+        if (v.SceneLoudnessFp != null) LibraryService.TakeSceneConfiguration(m, v.SceneLoudnessFp);
+        return m;
+    }
     public string? Resolution { get; set; }
     public string? AgeRating { get; set; }
     public string? YoutubeUrl { get; set; }
@@ -92,6 +112,17 @@ public sealed class LibMeta
     // title of its own or isn't here). Absent = not known; the base folder speaks (Helpers/Presets.cs).
     public string? BaseKind { get; set; }
     public string? BaseTitle { get; set; }
+}
+
+// A wallpaper's own values on one place, over the ones it has everywhere (LibMeta.Screens); null = none there.
+public sealed class PlaceValues
+{
+    public int? Volume { get; set; }
+    public double? Speed { get; set; }
+    public Dictionary<string, JsonElement>? SceneProps { get; set; }
+    // the audio configuration of the scene with those (LibMeta.SceneLoudness); null = not planned yet: the entry's own
+    public string? SceneLoudnessFp { get; set; }
+    public bool Any => Volume != null || Speed != null || SceneProps is { Count: > 0 };
 }
 
 // A font a scene asks for (Font, a family) and the family fontconfig showed it with (Shown).

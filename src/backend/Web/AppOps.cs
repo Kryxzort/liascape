@@ -23,10 +23,12 @@ public static class AppOps
     // `Playlist`: a saved playlist's delete (its name, the trash file that keeps it, the bars that were saved as it: "all"
     // and / or screens' ids, the key its resume points wait under). Guard: scripts/test-saved-playlists.sh § delete, § screens
     private sealed record PlaylistUndo(string Name, string KeptFile, IReadOnlyList<string> Bars, string PointKey);
+    // "Same everywhere" chosen for a wallpaper whose values differed: what it had (LibraryService.ScreenChoice)
+    private sealed record ScreensUndo(string Path, string Title, LibraryService.ScreenChoice Was);
     // `FromScreens`: each screen's own bar's removals (its id → the paths and where they were). `Tried`: an Undo of it left
     // these items in the trash (StepLeft)
     private sealed record UndoBatch(string BatchDir, List<LibraryItem> Items, List<(string Path, int Index)> FromPlaylist, HideUndo? Hidden = null,
-        Dictionary<string, List<(string Path, int Index)>>? FromScreens = null, PlaylistUndo? Playlist = null, bool Tried = false);
+        Dictionary<string, List<(string Path, int Index)>>? FromScreens = null, PlaylistUndo? Playlist = null, bool Tried = false, ScreensUndo? Screens = null);
     private static readonly List<UndoBatch> _undo = new();
     private static readonly object _undoLock = new();
     // grows with every change of the stack, so a page tells which of two counts is the newer whatever order they arrive in
@@ -222,9 +224,17 @@ public static class AppOps
 
     // GET /library/scene-props: the scene's properties in display order, each with its effective value, default,
     // whether it's overridden and visible (its `condition` over the effective values). A change reaches the playing
-    // scene at once. Guard: scripts/test-liascape-player-adapter.sh § Phase 2 ("GET /library/scene-props")
-    public static ScenePropsAnswer SceneProps(string path) =>
-        new(path, IsSceneItem(path) ? SceneProperties.Describe(path, LibraryService.ReadSceneProps(path)) : []);
+    // scene at once. `place` (a wallpaper set per screen; "all" or a screen's id): as it plays there, `overridden` where it
+    // has a value of its own there. Guard: scripts/test-liascape-player-adapter.sh § Phase 2 ("GET /library/scene-props")
+    public static ScenePropsAnswer SceneProps(string path, string? place = null)
+    {
+        if (!IsSceneItem(path)) return new(path, []);
+        var m = LibraryStore.GetMeta(path);
+        if (place == null) return new(path, SceneProperties.Describe(path, m?.SceneProps));
+        var own = m?.Screens?.GetValueOrDefault(place)?.SceneProps;
+        return new(path, SceneProperties.Describe(path, m?.At(place).SceneProps)
+            .Select(r => r with { overridden = own?.ContainsKey(r.name) ?? false }).ToList());
+    }
     [ApiShape] public sealed record ScenePropsAnswer(string path, List<SceneProperties.PropRow> props);
 
     // POST /library/scene-props: save (field-level, the index lock), then live. Returns an error or null.
@@ -232,17 +242,17 @@ public static class AppOps
     {
         if (!IsSceneItem(r.Path)) return "not a scene item folder";
         string? err;
-        if (r.Name == null) err = r.Reset ? LibraryService.SaveSceneProp(r.Path, null, null) : "name (or reset) required";
-        else if (r.Reset) err = LibraryService.SaveSceneProp(r.Path, r.Name, null);
+        if (r.Name == null) err = r.Reset ? LibraryService.SaveSceneProp(r.Path, null, null, r.Place) : "name (or reset) required";
+        else if (r.Reset) err = LibraryService.SaveSceneProp(r.Path, r.Name, null, r.Place);
         else if (r.Value is not { } v || v.ValueKind == System.Text.Json.JsonValueKind.Undefined) err = "value required (or reset: true)";
-        else if (SceneProperties.Find(r.Path, r.Name) is { Type: "scenetexture" } tex) err = SetSceneFile(r.Path, tex, v);
-        else err = LibraryService.SaveSceneProp(r.Path, r.Name, v);
+        else if (SceneProperties.Find(r.Path, r.Name) is { Type: "scenetexture" } tex) err = SetSceneFile(r.Path, tex, v, r.Place);
+        else err = LibraryService.SaveSceneProp(r.Path, r.Name, v, r.Place);
         // a picture slot's new pick or reset (or a reset of every property) may leave a pick no item names any more
         if (err == null && (r.Name == null || SceneProperties.Find(r.Path, r.Name) is { Type: "scenetexture" })) SceneFiles.Sweep();
         if (err == null)
         {
             // re-planned (its loudness configuration), then live
-            PlayerHelper.ApplyScenePropsLive(r.Path);
+            PlayerHelper.ApplyScenePropsLive(r.Path, place: r.Place);
         }
         return err;
     }
@@ -251,17 +261,17 @@ public static class AppOps
     // (`SceneFiles.Take`: why it can't go in the slot otherwise) and that copy is saved; "", the slot's default (the scene's
     // own too, under a preset's) or a copy already there are saved as they are. Under `SceneFiles.Gate`, so a sweep never takes the copy before its save.
     // Guard: scripts/test-presets.sh § 2 picked files
-    private static string? SetSceneFile(string path, SceneProp p, System.Text.Json.JsonElement v)
+    private static string? SetSceneFile(string path, SceneProp p, System.Text.Json.JsonElement v, string? place)
     {
         lock (SceneFiles.Gate)
         {
             if (v.ValueKind != System.Text.Json.JsonValueKind.String || v.GetString() is not { } picked || picked.Length == 0
                 || SceneFiles.IsStored(picked) || SceneProperties.SameValue(p, System.Text.Json.Nodes.JsonValue.Create(picked), p.Default)
                 || SceneProperties.SameValue(p, System.Text.Json.Nodes.JsonValue.Create(picked), p.SceneDefault))
-                return LibraryService.SaveSceneProp(path, p.Name, v);
+                return LibraryService.SaveSceneProp(path, p.Name, v, place);
             var (copy, why) = SceneFiles.Take(picked, p.TakesVideo);
             if (copy == null) return $"{p.Name}: {why}";
-            var err = LibraryService.SaveSceneProp(path, p.Name, System.Text.Json.JsonSerializer.SerializeToElement(copy));
+            var err = LibraryService.SaveSceneProp(path, p.Name, System.Text.Json.JsonSerializer.SerializeToElement(copy), place);
             if (err != null) { try { Directory.Delete(Path.GetDirectoryName(copy)!, recursive: true); } catch { } }
             return err;
         }
@@ -274,8 +284,54 @@ public static class AppOps
         if (r.Name == null || r.Value is not { } v) return "name and value required";
         if (SceneProperties.Find(r.Path, r.Name) is not { } p) return $"{r.Name}: no such property in this scene's project.json";
         if (SceneProperties.Coerce(p, v).Error is string e) return e;
-        PlayerHelper.ApplyScenePropsLive(r.Path, new Dictionary<string, System.Text.Json.JsonElement> { [r.Name] = v });
+        PlayerHelper.ApplyScenePropsLive(r.Path, new Dictionary<string, System.Text.Json.JsonElement> { [r.Name] = v }, r.Place);
         return null;
+    }
+
+    // ---- a wallpaper's own values set per screen (LibMeta.Screens) ----
+    // POST /library/per-screen: the sidebar's choice. "Same everywhere" that throws values away is a step on the Undo
+    // stack. null = the index can't be read, nothing saved. Guard: adapter IT § screens: a wallpaper set per screen
+    public static ServerHost.PerScreenAnswer? SetPerScreen(string path, bool on)
+    {
+        bool lost = false;
+        lock (SceneFiles.Gate) // a picked picture of a value thrown away stays for the Undo: no sweep between the two
+        lock (_undoLock)
+        {
+            if (!LibraryService.SetPerScreen(path, on, out var was)) return null;
+            if (was != null)
+            {
+                lost = true;
+                var title = LibraryService.LoadAll().FirstOrDefault(i => i.VideoPath == path)?.Title ?? Path.GetFileNameWithoutExtension(path.TrimEnd('/'));
+                _undo.Add(new UndoBatch("", [], [], Screens: new ScreensUndo(path, title, was)));
+                _undoVersion++;
+            }
+        }
+        if (!on) ScreensChanged(path); // turned on, it plays as it did
+        else BroadcastValues(path);
+        var m = LibraryStore.GetMeta(path);
+        return new(m?.Volume, m?.Speed, LibraryService.OnScreens(m), lost, UndoDepth());
+    }
+
+    private static void ScreensChanged(string path)
+    {
+        PlayerHelper.ApplyOverrideLive(path);
+        if (IsSceneItem(path)) PlayerHelper.ApplyScenePropsLive(path);
+        BroadcastValues(path);
+    }
+
+    private static void BroadcastValues(string path)
+    {
+        var m = LibraryStore.GetMeta(path);
+        EventBus.Broadcast("library-item-changed", new { path, volumeOverride = m?.Volume, speedOverride = m?.Speed, screens = LibraryService.OnScreens(m) });
+    }
+
+    // the scene properties an Undo may bring back: the pictures they name stay (SceneFiles.Sweep)
+    internal static List<System.Text.Json.JsonElement> UndoSceneProps()
+    {
+        lock (_undoLock)
+            return _undo.Where(b => b.Screens != null)
+                .SelectMany(b => b.Screens!.Was.Screens.Values.Select(v => v.SceneProps).Append(b.Screens.Was.SceneProps))
+                .SelectMany(d => d?.Values.ToList() ?? []).ToList();
     }
 
     public static double GetDurationSeconds(string path)
@@ -379,7 +435,7 @@ public static class AppOps
     public static void VolumeKey(int delta)
     {
         if (PlayerHelper.AdjustVolume(delta) is string item)
-            EventBus.Broadcast("library-item-changed", new { path = item, volumeOverride = LibraryService.ReadVolumeOverride(item) });
+            BroadcastValues(item);
         else
             EventBus.Broadcast("settings-changed", new { volume = SettingsService.Load().Volume });
     }
@@ -1066,7 +1122,7 @@ public static class AppOps
         EventBus.Broadcast("wallpaper-changed", new { path = (string?)null });
     }
 
-    // Kind: "trash" (items back in the library), "hide" (cards shown again) or "playlist" (a saved playlist back, `Title` its name). Count, Title and Paths: what came back; Failed:
+    // Kind: "trash" (items back in the library), "hide" (cards shown again), "screens" (a wallpaper set per screen again) or "playlist" (a saved playlist back, `Title` its name). Count, Title and Paths: what came back; Failed:
     // the items still in the trash, which another Undo tries again (`NameTaken`: another item has their name in the library, so
     // it can only work once that one is gone). Ok false: nothing came back.
     public record UndoResult(bool Ok, int Count, string? Title, string? Message = null, string Kind = "trash", IReadOnlyList<string>? Paths = null, List<(LibraryItem Item, bool NameTaken)>? Failed = null);
@@ -1105,6 +1161,7 @@ public static class AppOps
         WorkshopUnsubQueue.Withdrawal w = default!;
         string? backAs = null;
         List<string> named = [];
+        ScreensUndo? choice = null;
         lock (_playlistOp) // a delete still taking its playlist off the bars is over first
         {
             lock (_undoLock)
@@ -1119,7 +1176,16 @@ public static class AppOps
                     EventBus.Broadcast("hidden-changed", s);
                     return new(true, h.Keys.Count, h.Keys[0].Title, Kind: "hide");
                 }
-                if (batch.Playlist is { } pu)
+                if (batch.Screens is { } sc)
+                {
+                    // as a Hide's; a wallpaper gone from the library takes its step along
+                    bool here = LibraryStore.GetMeta(sc.Path) != null;
+                    if (here && !LibraryService.RestorePerScreen(sc.Path, sc.Was)) return new(false, 0, sc.Title, $"Couldn't undo: {sc.Title}'s settings can't be read", "screens");
+                    _undo.RemoveAt(_undo.Count - 1); _undoVersion++;
+                    if (!here) return new(false, 0, sc.Title, $"{sc.Title} isn't in the library any more", "screens");
+                    choice = sc;
+                }
+                else if (batch.Playlist is { } pu)
                 {
                     // the step goes only once the playlist is back: one that failed (the disk) stays for the next Undo, unless its
                     // file is gone from the trash (it would block every step under it)
@@ -1132,7 +1198,7 @@ public static class AppOps
                     _undo.RemoveAt(_undo.Count - 1); _undoVersion++;
                 }
                 else w = WorkshopUnsubQueue.Withdraw(batch.Items.Select(i => i.WorkshopId).OfType<string>());
-                if (backAs == null && w.Sending.Count > 0)
+                if (backAs == null && choice == null && w.Sending.Count > 0)
                 {
                     var title = batch.Items.FirstOrDefault(i => i.WorkshopId == w.Sending[0])?.Title;
                     Console.WriteLine($"workshop: undo of {string.Join(", ", w.Sending)}: too late, its unsubscribe is out — nothing changed");
@@ -1140,7 +1206,12 @@ public static class AppOps
                         ? $"Too late to undo: Steam is unsubscribing {title} right now. Undo again in a moment to get it back and subscribe it again."
                         : "Too late to undo: Steam is unsubscribing them right now. Undo again in a moment to get them back and subscribe them again.");
                 }
-                if (backAs == null) { _undo.RemoveAt(_undo.Count - 1); _undoVersion++; }
+                if (backAs == null && choice == null) { _undo.RemoveAt(_undo.Count - 1); _undoVersion++; }
+            }
+            if (choice != null)
+            {
+                ScreensChanged(choice.Path);
+                return new(true, 1, choice.Title, Kind: "screens", Paths: [choice.Path]);
             }
             if (backAs != null)
             {

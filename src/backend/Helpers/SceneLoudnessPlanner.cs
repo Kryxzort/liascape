@@ -49,7 +49,8 @@ public static class SceneLoudnessPlanner
     // a half-downloaded folder, a preset that can't play, no binary, a killed child). `ct` kills the child.
     // A preset is its own item: the estimator reads its base scene's folder with the preset's own merged map, and the plan
     // is the preset's (stored under its path, its configuration), never the base's. Guard: scripts/test-presets.sh § 2 loudness
-    public static Plan? Estimate(string scenePath, bool background, CancellationToken ct, out string? error)
+    // `place`: as it plays there (LibMeta.At); null = as it plays where nothing of its own is set.
+    public static Plan? Estimate(string scenePath, string? place, bool background, CancellationToken ct, out string? error)
     {
         error = null;
         var load = Presets.LoadDirOf(scenePath);
@@ -60,7 +61,7 @@ public static class SceneLoudnessPlanner
         }
         var bin = PlayerStatus.ResolveBinary();
         if (bin == null) { error = "liascape-player not found"; return null; }
-        var (props, key) = PropsOf(scenePath, LibraryStore.GetMeta(scenePath));
+        var (props, key) = PropsOf(scenePath, On(LibraryStore.GetMeta(scenePath), place));
         var dir = Path.GetFullPath(load ?? scenePath).TrimEnd('/');
         ProcessStartInfo psi;
         lock (typeof(SceneLoudnessPlanner))
@@ -128,18 +129,31 @@ public static class SceneLoudnessPlanner
         catch (Exception e) { error = $"unreadable output: {e.Message}"; return null; }
     }
 
+    private static LibMeta? On(LibMeta? m, string? place) => place == null ? m : m?.At(place);
+
+    // The configurations a scene plays in: its own (null) and each place's with scene properties of its own
+    public static List<string?> Places(LibMeta? m) => [null, .. m?.Screens?.Where(s => s.Value.SceneProps is { Count: > 0 }).Select(s => s.Key) ?? []];
+
     // Store a plan in the item's index (atomically, field-level — the index lock): its configuration's estimate, made
     // the item's current configuration only if the props it was planned for are still the item's. Returns whether
     // anything was stored, the applied value moved, and the current configuration changed.
-    public static (bool Stored, bool Applied, bool FpChanged) Store(string scenePath, Plan plan)
+    public static (bool Stored, bool Applied, bool FpChanged) Store(string scenePath, string? place, Plan plan)
     {
         (bool, bool, bool) r = (false, false, false);
         LibraryStore.SetMeta(scenePath, m =>
         {
             if (!m.IsScene && !PlayerHelper.IsScenePath(scenePath)) return;
-            bool current = PropsOf(scenePath, m).Key == plan.PropsKey;
+            bool current = PropsOf(scenePath, On(m, place)).Key == plan.PropsKey;
             var before = m.SceneLoudnessFp;
-            if (!current)
+            var here = place == null ? null : m.Screens?.GetValueOrDefault(place);
+            if (current && here != null)
+            {
+                r = (true, false, here.SceneLoudnessFp != plan.Fingerprint);
+                LibraryService.SceneLoudnessEntryOf(m, plan.Fingerprint, create: true)!.Estimate = plan.Estimate;
+                here.SceneLoudnessFp = plan.Fingerprint;
+                return;
+            }
+            if (!current || place != null)
             {
                 // planned for props the item no longer has: keep the estimate for that configuration only
                 LibraryService.SceneLoudnessEntryOf(m, plan.Fingerprint, create: true)!.Estimate = plan.Estimate;
@@ -153,8 +167,9 @@ public static class SceneLoudnessPlanner
     }
 
     // Already estimated for its current configuration (the "Estimate" button skips it; "Recalculate all" doesn't).
-    public static bool HasEstimate(LibMeta? m) =>
-        m?.SceneLoudnessFp is string fp && LibraryService.SceneLoudnessEntryOf(m, fp)?.Estimate != null;
+    public static bool HasEstimate(LibMeta? m) => Places(m).All(p => HasEstimate(m, p));
+    public static bool HasEstimate(LibMeta? m, string? place) =>
+        (place == null ? m?.SceneLoudnessFp : m?.Screens?[place].SceneLoudnessFp) is string fp && LibraryService.SceneLoudnessEntryOf(m!, fp)?.Estimate != null;
 
     private static string Trim(string s) { s = s.Trim(); return s.Length > 300 ? s[..300] + "…" : s; }
     private static string? Str(JsonElement e, string k) => e.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;

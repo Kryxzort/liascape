@@ -48,6 +48,8 @@ export type Checked = [
   Ok<Reads<UI.SceneProp, B.ScenePropertiesPropRow>>,
   Ok<Reads<UI.SceneFile, B.ScenePropertiesFileRow>>,
   Ok<Reads<Item<UI.SceneProp["options"]>, B.SceneComboOption>>,
+  Ok<Reads<NonNullable<UI.LibraryItem["screens"]>[string], B.OnScreen>>,
+  Ok<Reads<Answer<Api["libraryPerScreen"]>, B.ServerHostPerScreenAnswer>>,
   Ok<Reads<Answer<Api["undo"]>, B.ServerHostUndoAnswer>>,
   Ok<Reads<Item<Answer<Api["undo"]>["failed"]>, B.ServerHostNotRestoredAnswer>>,
   Ok<Reads<Answer<Api["undoDepth"]>, B.ServerHostUndoDepthAnswer>>,

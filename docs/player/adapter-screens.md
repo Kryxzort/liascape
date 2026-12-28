@@ -47,3 +47,33 @@ arrangement changed meanwhile isn't sent into the waiting switch (that would loa
 a frame or two. The same pass sets the own fit of a screen that stays behind alone, which the switch's `fit` can't name.
 A command with the app closed waits for that pass before it exits (`WaitLayout`). The rotation's own switches change no
 layout and bring none.
+
+## A wallpaper set per screen
+
+A library item's own volume, speed and scene properties are the same on every screen, or set per screen (the sidebar's
+choice, `POST /library/per-screen {path, on}`). Its index entry then has `screens`, a place → `{volume, speed, sceneProps,
+sceneLoudnessFp}`; a place is `"all"` (the screens following All) or a screen's id. `{}` is chosen with nothing set yet;
+no `screens` is the same everywhere.
+
+What a source plays with, nothing multiplied: the item's drag, its value on that place, its own value, the screen's
+drag, the screen's value, the global's drag, the global. `LibMeta.At(place)` gives the entry as it is on a place, with the
+loudness of the audio configuration its scene properties make there, and `Desired`, `SourceProps`, the loudness seeds and
+a program's items all read that one. The place comes from `Lvl.Place`: the own screen every output showing the source
+belongs to, else `"all"`.
+
+No value lands on another screen's picture, and no source is added for it: a switch loads a source of its own, so the same
+wallpaper on All and on an own screen is two sources whether or not it is set per screen; outputs share one only within a
+group (following All, a replug, one picture across the screens), and that one is All's. A screen that starts to follow, or
+to have its own wallpaper, shows the shared source until its switch: All's values hold. While no output shows a source (loading,
+built ahead) its place isn't known, and a pass leaves these properties as it was created with.
+
+- A save with `place` is there alone, dropped when it equals what the place has without it; one on an item that is the same
+  everywhere is refused (409). One without a place is for every screen: the item's own value, cleared on every place. That is
+  a multi-selection's edit, and a script's.
+- The volume keys and `liascape volume` act on what All plays, so on `"all"`. The tray shows that one.
+- "Same everywhere" keeps All's values, or the item's own where All has none. If that drops a value, it is a step on
+  the Undo stack (`AppOps.ScreensUndo`), and the pictures its picture slots name stay until that step is gone.
+- A scene is estimated once per place with properties of its own (`SceneLoudnessPlanner.Places`); a measurement that completes
+  re-pins only the sources in its configuration.
+- A place whose screen `screens.json` has no more goes with the item's next per-screen save. A trash keeps the whole entry,
+  so its Undo brings these back. A preset is an item of its own, with its own `screens` over its preset values.

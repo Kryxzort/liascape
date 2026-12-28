@@ -2,6 +2,9 @@ using System;
 
 namespace Liascape.Models;
 
+// A wallpaper's own values on one place (`Props`: scene properties too, read with GET /library/scene-props)
+[Liascape.Web.ApiShape] public sealed record OnScreen(int? Volume, double? Speed, bool Props);
+
 [Liascape.Web.ApiShape] public class LibraryItem
 {
     public required string Title { get; init; }
@@ -22,6 +25,9 @@ namespace Liascape.Models;
     public bool IsWhitelisted { get; init; }
     public int? VolumeOverride { get; init; }
     public double? SpeedOverride { get; init; }
+    // Set per screen (LibMeta.Screens): what it has on a place ("all" or a screen's id) instead of the two above; null = the
+    // same on every screen
+    public System.Collections.Generic.Dictionary<string, OnScreen>? Screens { get; init; }
     public DateTime AddedAt { get; init; }
     // A scene's loudness under liascape-player (its CURRENT audio configuration — .claude/rules/backend/library.md § Loudness): the applied
     // LUFS, whether it is the offline estimate (no live measurement of this configuration yet), the audible seconds

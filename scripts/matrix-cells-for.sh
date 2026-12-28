@@ -110,6 +110,9 @@ for f in $FILES; do
     # a value with its way back to the global one: the item sidebar's volume and speed, a screen's
     app/ui/src/components/GlobalRow.tsx)
       add "$MODAL" "$f (+ --probe probe-screens.js screens:pop:; probe-sidebar.js look:sideRhythm)"; runs probe-screens.js 'screens:pop:(volume|follower|look)'; runs probe-sidebar.js 'look:sideRhythm' ;;
+    # a wallpaper's own values set per screen, in its sidebar
+    app/ui/src/components/PerScreen.tsx|app/ui/src/components/itemPlace.ts)
+      echo "  $f → nothing in the matrix (--probe probe-screens.js --only screens:item:)" >&2; runs probe-screens.js 'screens:item:' ;;
     # whose playlist the bar shows: its chip, and the rules of every read and save of it (npm run lint checks them too)
     app/ui/src/components/BarTarget.tsx)
       echo "  $f → nothing in the matrix (--probe probe-screens.js screens:bar:)" >&2; runs probe-screens.js 'screens:bar:' ;;

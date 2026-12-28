@@ -87,6 +87,14 @@
 //                          Follow All: the parts again; unticked: both whole
 //   screens:span:look      ticked and unticked, the tiles' pictures cross-fade to their parts and back, motion on and off; the parts
 //                          make one picture on the map and the carousel. screens-span-*.png
+//   screens:item:values    a wallpaper playing on All and on VIRTUAL-2 as its own, its sidebar: "Set per screen" changes nothing
+//                          heard; a value set on one screen plays and is saved there alone; the picker's move sends nothing; a reset
+//                          goes back to what it inherits, named; saved over a reload; it opens on the carousel's screen; an
+//                          unplugged one with values stays
+//   screens:item:undo      "Same everywhere" straight after a drag: All's value everywhere, no dialog, Undo brings the rest back
+//   screens:item:props     a scene's properties the same way; the section stays put while the picker moves
+//   screens:item:motion    the picker's row fades in and out and what is below glides (motion off: takes its place at once); 1400 and 800 px,
+//                          glow, motion and the live background each on and off: nothing cut. screens-item-*.png
 //   screens:car:look       a step slides the old face out and the new one in the step's way, both cross-fading, for next and
 //                          previous; motion off they only fade; no-glow: no glow on the selected dot; bg-live: the name shadowed;
 //                          the step moves nothing else in the bar. screens-car-*.png (the bar, mid-slide and after)
@@ -1250,6 +1258,140 @@ app.whenReady().then(async () => {
         await closePop(); for (const id of ids) await http("POST", `/screens/${id}`, { x: 0, y: 0 });
         for (const n of ["VIRTUAL-3", "VIRTUAL-4"]) await unplug(n).catch(() => {});
       }
+      return v;
+    });
+
+    // ---- a wallpaper set per screen, in its sidebar (PerScreen.tsx, itemPlace.ts) ----
+    const SC = JSON.parse(E.LIASCAPE_SCENES || "[]");
+    const SIDE = ".side-panel:not(.closing)", SROW = (r) => `document.querySelector('${SIDE} [data-side-row="${r}"]')`;
+    const libOf = async (p) => (await http("GET", "/library")).json.find((i) => i.videoPath === p);
+    const openItem = async (t) => {
+      await js(`const c = ${cardSel(t)}; c.scrollIntoView({ block: "center" }); c.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 300, clientY: 300 })); return true`);
+      if (!(await waitFor(() => js(`return !!${SROW("volume")} && !document.querySelector(".side-body.wait")`), 3000))) throw new Error(`${t}'s sidebar never opened`);
+      await sleep(900);
+    };
+    const choice = () => js(`const s = ${SROW("perScreen")}?.querySelector(".seg"); if (!s) return null; const p = ${SROW("place")}; return { on: s.dataset.seg === "1", words: [...s.querySelectorAll(".seg-opt")].map((b) => b.textContent.trim()), place: p?.querySelector(".sel")?.textContent.trim() ?? null, who: p?.querySelector(".side-place-who")?.textContent ?? null }`);
+    const choose = async (i) => { await clickAt(`${SROW("perScreen")}.querySelectorAll(".seg-opt")[${i}]`); if (!(await waitFor(async () => !!(await choice()).place === (i === 1), 3000))) throw new Error(`the choice never landed: ${J(await choice())}`); await sleep(500); };
+    const pickPlace = async (name) => { await clickAt(`${SROW("place")}.querySelector(".sel")`); await sleep(250);
+      const names = await js(`return [...document.querySelectorAll(".sel-pop .sel-opt")].map((o) => o.textContent.trim())`);
+      await clickAt(`[...document.querySelectorAll(".sel-pop .sel-opt")].find((o) => o.textContent.trim() === ${J(name)})`); await sleep(350); return names; };
+    const slide = async (r, val) => { await js(`const i = ${SROW(r)}.querySelector("input[type=range]"); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(i, ${J(String(val))}); i.dispatchEvent(new Event("input", { bubbles: true })); return true`); };
+    const at = (r) => js(`const e = ${SROW(r)}; return e && { value: +e.querySelector("input").value, tag: e.querySelector(".side-global")?.textContent ?? null, back: e.querySelector(".mini.ico")?.textContent.trim() ?? null }`);
+    const isAt = async (v, what, r, want) => { const got = await at(r); if (J(got) !== J(want)) v.push(`${what}: ${r} ${J(got)} (want ${J(want)})`); };
+    // k2 on All and on VIRTUAL-2 as its own, its sidebar open, the carousel on All
+    const bothK2 = async () => { const p = pathOf("k2"); await http("POST", "/library/per-screen", { path: p, on: false });
+      for (const [r, b] of [["volume", { intValue: null }], ["speed", { doubleValue: null }]]) await http("POST", `/library/${r}`, { path: p, ...b });
+      const s = await two(true); await http("POST", "/apply", { path: p }); await http("POST", "/apply", { path: p, screen: s.s2 });
+      if (!(await waitFor(async () => { const x = await shown(); return !x.switching && OUTPUTS.every(([n]) => x[n].path === p) && x["VIRTUAL-1"].src !== x["VIRTUAL-2"].src; }, 9000, 100))) throw new Error("k2 never played on both");
+      await sleep(400); await openItem("k2"); return { ...s, p, gl: (await http("GET", "/settings")).json.volume }; };
+    const itemSpy = () => js(`if (!window.__isaves) { window.__isaves = []; const f = window.fetch; window.fetch = (u, o) => { const p = new URL(String(u), location.href).pathname; if (o?.method === "POST" && /^\\/(library\\/(volume|speed|per-screen|scene-props)|preview$)/.test(p)) window.__isaves.push([p, JSON.parse(o.body ?? "{}")]); return f(u, o); }; } window.__isaves.length = 0; return true`);
+    const sent = () => js(`return window.__isaves`);
+
+    await cell("screens:item:values", async () => {
+      const v = []; const { s2, p, gl } = await bothK2(); const volumes = async (a, b, what) => { if (!(await gainIs("VIRTUAL-1", a)) || !(await gainIs("VIRTUAL-2", b))) v.push(`${what}: ${await gain("VIRTUAL-1")} / ${await gain("VIRTUAL-2")} dB (want ${a} % / ${b} %)`); };
+      const c = await choice(); if (J(c) !== J({ on: false, words: ["Same everywhere", "Set per screen"], place: null, who: null })) v.push(`at first: ${J(c)}`);
+      await itemSpy(); await choose(1);
+      const c1 = await choice(); if (c1.place !== "All screens" || c1.who !== "VIRTUAL-1 follows it") v.push(`set per screen: ${J(c1)} (want All screens, which VIRTUAL-1 follows)`);
+      await volumes(gl, gl, "turned on"); await isAt(v, "turned on", "volume", { value: gl, tag: "global", back: null });
+      await slide("volume", 60); await volumes(60, gl, "60 % on All, live");
+      await itemSpy(); const names = await pickPlace("VIRTUAL-2");
+      if (J(names) !== J(["All screens", "VIRTUAL-2"])) v.push(`the picker offers ${J(names)}`);
+      await isAt(v, "VIRTUAL-2 picked", "volume", { value: gl, tag: "global", back: null });
+      await sleep(400); if ((await sent()).some((x) => x[1].place !== "all" || x[1].intValue !== 60)) v.push(`moving the picker sent ${J(await sent())}`);
+      await volumes(60, gl, "the picker moved");
+      await slide("volume", 30); await slide("speed", 1.5);
+      if (!(await waitFor(async () => { const s = (await libOf(p)).screens; return s?.all?.volume === 60 && s[s2]?.volume === 30 && s[s2]?.speed === 1.5; }, 3000))) v.push(`saved ${J((await libOf(p)).screens)}`);
+      await volumes(60, 30, "30 % on VIRTUAL-2"); await isAt(v, "its own there", "volume", { value: 30, tag: null, back: "Global" });
+      await http("POST", `/screens/${s2}`, { volume: 70 }); await clickAt(`${SROW("volume")}.querySelector(".mini.ico")`); await sleep(500);
+      await isAt(v, "reset, the screen's own 70 %", "volume", { value: 70, tag: "screen's", back: null }); await volumes(60, 70, "reset"); await http("POST", `/screens/${s2}`, { volume: null }); await slide("volume", 30); await sleep(500);
+      // over a reload; it opens on the screen the carousel has
+      await load(); await openItem("k2"); await isAt(v, "after a reload, All", "volume", { value: 60, tag: null, back: "Global" });
+      await next(); await next(); await sleep(400); if ((await car()).sel === s2) { const c2 = await choice(); if (c2.place !== "VIRTUAL-2" || c2.who !== "Has its own wallpaper") v.push(`the carousel on VIRTUAL-2: ${J(c2)}`); await isAt(v, "the carousel on VIRTUAL-2", "volume", { value: 30, tag: null, back: "Global" }); await isAt(v, "there", "speed", { value: 1.5, tag: null, back: "Global" }); } else v.push("the carousel never came to VIRTUAL-2 — proved nothing");
+      // a screen gone with values stays in the picker
+      await unplug("VIRTUAL-2"); await waitFor(async () => !(await setup(s2)).connected, 3000); await sleep(500);
+      try { const c3 = await choice(); if (c3?.place !== "All screens") v.push(`VIRTUAL-2 unplugged: ${J(c3)}`); await pickPlace("VIRTUAL-2"); const c4 = await choice(); if (c4.who !== "Not connected now") v.push(`it picked: ${J(c4)}`); await isAt(v, "it unplugged", "volume", { value: 30, tag: null, back: "Global" }); }
+      finally { await plug("VIRTUAL-2"); await waitFor(async () => (await setup(s2)).connected, 5000); }
+      return v;
+    });
+
+    await cell("screens:item:undo", async () => {
+      const v = []; const { s2, p } = await bothK2(); await choose(1); await slide("volume", 60); await pickPlace("VIRTUAL-2"); await slide("volume", 30);
+      // straight after a drag: what was just set is kept
+      await choose(0);
+      const it = await libOf(p); if (it.screens !== null || it.volumeOverride !== 60) v.push(`the same everywhere: ${J([it.volumeOverride, it.screens])} (want All's 60)`);
+      if (!(await gainIs("VIRTUAL-2", 60))) v.push(`VIRTUAL-2 plays at ${await gain("VIRTUAL-2")} dB (want 60 %)`);
+      await isAt(v, "the same everywhere", "volume", { value: 60, tag: null, back: "Global" });
+      if (await js(`return !!document.querySelector(".modal, .confirm")`)) v.push("it asked in a dialog");
+      await clickAt(`document.querySelector(".topbar [aria-label=Undo]")`);
+      if (!(await waitFor(async () => (await libOf(p)).screens?.[s2]?.volume === 30, 3000))) v.push(`Undo: ${J((await libOf(p)).screens)} (want VIRTUAL-2's 30 back)`);
+      if (!(await waitFor(async () => (await choice()).on, 2000)) || !(await gainIs("VIRTUAL-2", 30))) v.push(`Undo: the sidebar ${J(await choice())}, VIRTUAL-2 at ${await gain("VIRTUAL-2")} dB`);
+      return v;
+    });
+
+    await cell("screens:item:props", async () => {
+      const v = [], p = SC[1]; if (!p) return ["no scene here — proved nothing"];
+      const pj = path.join(p, "project.json"), pj0 = fs.readFileSync(pj, "utf8"), j = JSON.parse(pj0);
+      j.general = { ...(j.general || {}), properties: { spin: { order: 1, text: "Spin", type: "slider", value: 2, min: 0, max: 10, fraction: false }, rings: { order: 2, text: "Show rings", type: "bool", value: false } } };
+      fs.writeFileSync(pj + ".pb", J(j)); fs.renameSync(pj + ".pb", pj);
+      const spin = () => js(`const r = document.querySelector('${SIDE} [data-scene-prop="spin"]'); return r && { value: +r.querySelector("input").value, back: r.querySelector(".mini")?.textContent.trim() ?? null }`);
+      const spinTo = (n) => js(`const i = document.querySelector('${SIDE} [data-scene-prop="spin"] input'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(i, ${J(String(n))}); i.dispatchEvent(new Event("input", { bubbles: true })); return true`);
+      const saved = async (id) => (await http("GET", `/library/scene-props?path=${encodeURIComponent(p)}&place=${id}`)).json.props?.find((x) => x.name === "spin")?.value;
+      try {
+        await http("POST", "/library/per-screen", { path: p, on: false }); await http("POST", "/library/scene-props", { path: p, reset: true });
+        const { s2 } = await two(true); await openItem((await libOf(p)).title); if (!(await waitFor(spin, 3000))) return ["no Scene properties — proved nothing"];
+        await spinTo(4); await choose(1); if ((await spin()).value !== 4) v.push(`set per screen: spin ${J(await spin())} (want the 4 just set)`);
+        // the section stays through the picker's move: never gone, never faded, nothing below it moves
+        await js(`window.__sec = []; const t0 = performance.now(); const f = () => { const s = document.querySelector('${SIDE} [data-scene-props]'); window.__sec.push(s ? [Math.round(s.offsetHeight), +getComputedStyle(s).opacity] : null); if (performance.now() - t0 < 1500) requestAnimationFrame(f); }; f(); return true`);
+        await pickPlace("VIRTUAL-2"); await sleep(1200);
+        const sec = await js(`return window.__sec`); if (sec.some((x) => !x || x[0] !== sec[0][0] || x[1] < 1)) v.push(`the picker's move moved the section: ${J([...new Set(sec.map((x) => J(x)))])}`);
+        if (J(await spin()) !== J({ value: 4, back: null })) v.push(`VIRTUAL-2 at first: ${J(await spin())} (want the wallpaper's 4)`);
+        // moved on inside the 250 ms before it is saved: it is VIRTUAL-2's
+        await spinTo(7); await pickPlace("All screens"); if ((await spin()).value !== 4) v.push(`All: ${J(await spin())} (want 4)`);
+        if (!(await waitFor(async () => (await saved(s2)) === 7, 3000)) || (await saved("all")) !== 4) v.push(`saved ${await saved("all")} on All, ${await saved(s2)} on VIRTUAL-2 (want 4, 7)`);
+        await pickPlace("VIRTUAL-2"); if (J(await spin()) !== J({ value: 7, back: "Wallpaper's" })) v.push(`VIRTUAL-2: ${J(await spin())}`);
+        await clickAt(`document.querySelector('${SIDE} [data-scene-prop="spin"] .mini')`); if (!(await waitFor(async () => J(await spin()) === J({ value: 4, back: null }), 2000)) || (await saved(s2)) !== 4) v.push(`reset there: ${J(await spin())} (want the wallpaper's 4)`);
+      } finally {
+        await http("POST", "/library/per-screen", { path: p, on: false }); await http("POST", "/library/scene-props", { path: p, reset: true });
+        fs.writeFileSync(pj + ".pb", pj0); fs.renameSync(pj + ".pb", pj);
+      }
+      return v;
+    });
+
+    // the choice's rows, motion on and off: what sits below glides into the picker's room and out of it, or takes its place at once
+    await cell("screens:item:motion", async () => {
+      const v = [];
+      const run = (i) => js(`const out = [], sel = ${J(SIDE)}, t0 = performance.now();
+        const read = () => { const q = (r) => document.querySelector(sel + ' [data-side-row="' + r + '"]'), pl = q("place"), vo = q("volume"), sec = vo.closest(".side-sec"), nx = sec.nextElementSibling;
+          out.push({ t: Math.round(performance.now() - t0), op: pl ? +(+getComputedStyle(pl).opacity).toFixed(2) : null, vol: +(vo.getBoundingClientRect().top - sec.getBoundingClientRect().top).toFixed(1), next: nx ? +(nx.getBoundingClientRect().top - sec.getBoundingClientRect().top).toFixed(1) : null, w: +getComputedStyle(vo).opacity }); };
+        read(); ${SROW("perScreen")}.querySelectorAll(".seg-opt")[${i}].click(); // where it stood: motion off, the first frame has the new place already
+        await new Promise((res) => { const f = () => { read(); if (performance.now() - t0 < 1500) requestAnimationFrame(f); else res(); }; requestAnimationFrame(f); }); return out`);
+      try {
+        for (const on of [true, false]) {
+          await http("POST", "/settings", { morphs: on, glows: on, liveWallpaperBehindAllTabs: !on }); await bothK2(); const M = on ? "motion on" : "motion off";
+          for (const [i, what] of [[1, "on"], [0, "off"]]) {
+            const r = run(i); await sleep(230); await shot(`item-${on ? "on" : "off"}-${what}-mid`, 900); const fr = await r, a = fr[0], b = fr.at(-1);
+            if ((b.op === null) !== (i === 0) || Math.abs(a.vol - b.vol) < 20) { v.push(`${M}, ${what}: the row ${J([a, b])}`); continue; }
+            if (!fr.some((f) => f.op > 0.05 && f.op < 0.95)) v.push(`${M}, ${what}: the picker never fades`);
+            for (const k of ["vol", "next"]) if (a[k] != null) { const lo = Math.min(a[k], b[k]) + 3, hi = Math.max(a[k], b[k]) - 3, mid = fr.filter((f) => f[k] > lo && f[k] < hi).length;
+              if (on && mid < 4) v.push(`${M}, ${what}: ${k} jumps ${a[k]} → ${b[k]} (${mid} frames between)`); if (!on && mid) v.push(`${M}, ${what}: ${k} travels (${mid} frames between)`); }
+            await sleep(300); await shot(`item-${on ? "on" : "off"}-${what}`, 900);
+          }
+        }
+        // the choice and the picker's row in every look, wide and narrow: on one line, nothing cut
+        for (const [morphs, glows, live] of [[true, true, false], [false, true, true], [true, false, true], [false, false, false]]) {
+          await http("POST", "/settings", { morphs, glows, liveWallpaperBehindAllTabs: live }); await bothK2(); await choose(1);
+          const look = await js(`const c = (n) => !!document.querySelector("." + n); return [!c("no-motion"), !c("no-glow"), c("bg-live")]`);
+          if (J(look) !== J([morphs, glows, live])) v.push(`the look [motion, glow, over the wallpaper] is ${J(look)}, not ${J([morphs, glows, live])}`);
+          for (const [w, h] of [[1400, 900], [800, 700]]) {
+            win.setContentSize(w, h); await sleep(900);
+            const cut = await js(`document.querySelector('${SIDE} [data-side-row="speed"]').scrollIntoView({ block: "nearest" });
+              return [...document.querySelectorAll('${SIDE} [data-side-row="perScreen"] .seg-opt, ${SIDE} [data-side-row="place"] *')].filter((e) => e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).display !== "inline").map((e) => e.className + ": " + e.textContent.slice(0, 30))`);
+            if (cut.length) v.push(`${w} px, ${J({ morphs, glows, live })}: cut: ${J(cut)}`);
+            await sleep(200); await shot(`item-${w}-m${+morphs}g${+glows}l${+live}`, h);
+          }
+          win.setContentSize(1400, 900);
+        }
+      } finally { win.setContentSize(1400, 900); await http("POST", "/settings", { morphs: true, glows: true, liveWallpaperBehindAllTabs: false }); await http("POST", "/library/per-screen", { path: pathOf("k2"), on: false }); }
       return v;
     });
 

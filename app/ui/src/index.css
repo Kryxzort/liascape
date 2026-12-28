@@ -1972,8 +1972,8 @@ input[type=range]:focus-visible { outline: none; }
 :root.no-motion .side-hero > [data-side-row="size"] { animation: nm-in var(--fade-dur) linear !important; }
 :root.no-motion .side-panel .side-body:not(.wait) .side-cta > .side-go.arrive:not(.leaving) { animation: nm-in var(--fade-dur) linear !important; }
 :root.no-motion .side-panel .side-cta > .side-go.leaving { animation: nm-out var(--fade-dur) linear forwards !important; }
-:root.no-motion .side-panel .side-fonts { animation: nm-in var(--fade-dur) linear !important; }
-:root.no-motion .side-panel .side-fonts.leaving { animation: nm-out var(--fade-dur) linear forwards !important; }
+:root.no-motion .side-panel :is(.side-fonts, .side-place) { animation: nm-in var(--fade-dur) linear !important; }
+:root.no-motion .side-panel :is(.side-fonts, .side-place).leaving { animation: nm-out var(--fade-dur) linear forwards !important; }
 :root.no-motion .ws-stats > .side-pill { transform: none !important; transition: opacity var(--fade-dur) linear !important; }
 /* the Settings card preview fades in and out in place, its caption fades each new text in (the busy breathing stands still) */
 :root.no-motion .card-pv-frame { transform: none; transition: opacity var(--fade-dur) linear, border-color .2s, box-shadow .25s; }
@@ -2380,8 +2380,8 @@ button.side-pill.fav-pill[data-ws-fav=loading] svg { opacity: .55; }
 @keyframes side-pill-in { from { opacity: 0; transform: translateY(4px); } }
 /* the scene's font stand-ins (ItemSide.tsx fontNote): a report landing while the sidebar shows fades in rising a little, a
    cleared one fades out (motion off: the fades only, under the no-motion block). Guard: probe-sidebar lib:fontStandIn */
-.side-panel .side-fonts { animation: side-pill-in .28s ease-out; }
-.side-panel .side-fonts.leaving { pointer-events: none; animation: side-crash-out .22s ease-in forwards; }
+.side-panel :is(.side-fonts, .side-place) { animation: side-pill-in .28s ease-out; }
+.side-panel :is(.side-fonts, .side-place).leaving { pointer-events: none; animation: side-crash-out .22s ease-in forwards; }
 /* COOL: the Library sidebar's stat pills (WorkshopSocial.tsx WorkshopStats), in its hero row: held unseen while Steam is asked,
    then they fade in where they stay, rising a little (motion off: only the fade, under the no-motion block).
    Guard: probe-steam lib:ws:counts, lib:ws:pillRow */
@@ -2466,6 +2466,11 @@ button.side-pill.fav-pill[data-ws-fav=loading] svg { opacity: .55; }
 .side-sec[data-sec="playback"] .srow > .sctl { justify-content: flex-end; }
 .side-sec[data-sec="playback"] input[type=range] { max-width: none; min-width: 60px; }
 .side-sec .srow:first-of-type { border-top: 0; }
+/* a wallpaper set per screen (PerScreen.tsx): the choice across the section, then the screen picked, what it is on one line
+   under both columns (never a second one: picking another screen moves nothing) */
+.side-per-screen { padding: 2px 0 8px; }
+.side-per-screen .seg :is(.seg-opt, .seg-ghost) { padding-inline: 6px; }
+.side-place-who { grid-column: 1 / -1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .side-panel .sctl { flex: 1 1 auto; justify-content: flex-end; min-width: 0; }
 .side-sec .slabel .slabel-row { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }
 .side-global { font-size: 9.5px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; padding: 0 5px; border-radius: 4px;
