@@ -547,10 +547,10 @@ public static class ServerHost
         // ---- sources / browse / detail ----------------------------------------------------
         app.MapGet("/sources", () => Results.Json(SourcesAnswer(SettingsService.Load())));
 
-        app.MapPost("/browse", async (BrowseReq r) =>
+        app.MapPost("/browse", async (BrowseReq r, HttpContext ctx) =>
         {
             if (BrowseSources.At(r.Source) is not { } p) return Results.BadRequest("bad source");
-            try { return Results.Json(await BrowseOps.PageAsync(p, new SourceAsk(SettingsService.Load(), r.Filter, r.List, Sort: r.Sort), r.Page, r.Query)); }
+            try { return Results.Json(await BrowseOps.PageAsync(p, new SourceAsk(SettingsService.Load(), r.Filter, r.List, Sort: r.Sort), r.Page, r.Query, ctx.RequestAborted)); }
             // Steam asked us to slow down (SteamGate): say when to retry — nothing more was sent
             catch (SteamCooldownException e) { return Results.Json(e.Body, statusCode: 429); }
         });

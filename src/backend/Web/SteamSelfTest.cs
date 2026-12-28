@@ -243,6 +243,46 @@ public static class SteamSelfTest
         finally { cm.Stop(); Environment.SetEnvironmentVariable("LIASCAPE_STEAM_CM_SERVER", cmVar); }
     }
 
+    // A Browse page left while the shared session still connects: the connect goes on for the next request, which finds it
+    // instead of opening another (a connect and logon is 1.2–2.6 s), and the turn is given back at once.
+    private static async Task LeftCallerKeepsConnect()
+    {
+        const string what = "steam session: a caller that leaves during the connect leaves it to the next";
+        string? cmVar = Environment.GetEnvironmentVariable("LIASCAPE_STEAM_CM_SERVER"), nn = Environment.GetEnvironmentVariable("LIASCAPE_TEST_NO_NETWORK");
+        var cm = new TcpListener(IPAddress.Loopback, 0);
+        cm.Start();
+        Environment.SetEnvironmentVariable("LIASCAPE_STEAM_CM_SERVER", cm.LocalEndpoint.ToString());
+        Environment.SetEnvironmentVariable("LIASCAPE_TEST_NO_NETWORK", null); // it refuses the client protocol, this stand-in too
+        try
+        {
+            using CancellationTokenSource a = new(), b = new();
+            Task<string?> Ask(CancellationTokenSource leave) => SteamAnonymous.UseAsync((_) => Task.FromResult<string?>("answer"), TimeSpan.FromSeconds(30), leave.Token);
+            var first = Ask(a);
+            TcpClient peer;
+            try { peer = await cm.AcceptTcpClientAsync().WaitAsync(TimeSpan.FromSeconds(5)); }
+            catch (TimeoutException) { a.Cancel(); await first; Check(false, $"{what} (the session never reached the stand-in, so this proved nothing)"); return; }
+            using (peer)
+            {
+                a.Cancel();
+                bool gaveUp = await Task.WhenAny(first, Task.Delay(3000)) == first;
+                var second = Ask(b);
+                bool closed = await ClosedWithinAsync(peer.GetStream(), TimeSpan.FromSeconds(1));
+                bool another = cm.Pending();
+                b.Cancel();
+                await second;
+                Check(gaveUp && !closed && !another, $"{what} (gave up {gaveUp}, connection closed {closed}, another opened {another})");
+            }
+            // the stand-in's end closed: the session is dead, and the next real use opens its own
+            await Task.Delay(500);
+        }
+        finally
+        {
+            cm.Stop();
+            Environment.SetEnvironmentVariable("LIASCAPE_STEAM_CM_SERVER", cmVar);
+            Environment.SetEnvironmentVariable("LIASCAPE_TEST_NO_NETWORK", nn);
+        }
+    }
+
     // true once the other end closed (or reset) the connection within `within`
     private static async Task<bool> ClosedWithinAsync(NetworkStream s, TimeSpan within)
     {
@@ -505,6 +545,7 @@ public static class SteamSelfTest
         ReconcileSkipsBlocked();
         WarmUp();
         await LoggedOffSessionLetsGo();
+        await LeftCallerKeepsConnect();
         await HoldTickWhileTurnHeld();
         FavouritesMerge();
         await NoNetwork();

@@ -67,9 +67,6 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
           ticked without a key, opens a field below itself (its key, Save, a "Get a free key" link), never on first
           launch; a key mark on the row links to Settings' Browse sources. While the row can't be seen, the filter
           button's warning mark (`app/ui/src/components/sourceWarn.ts`) says that a ticked source waits for its key.
-       4. A Browse page left before it is in (a new tick, a search, Refresh) still finishes its scrapes on the backend:
-          `IBrowseSource.PageAsync` takes no cancellation, so `POST /browse/many` only stops writing. Pass the request's
-          `RequestAborted` through to each source's fetch (Wallhaven's limiter turn and Steam's gate included).
 4. [ ] (owner) Browse feels slow: the rest, now that the card pictures wait on neither the resolver nor each other
        (`scripts/test-card-pictures.sh`, matrix `browse:gifAfterStill`), a search's way back and a search made again
        show the list kept from lately (probe-steam `browse:recent`) and the placeholders ask nothing in a search's typing

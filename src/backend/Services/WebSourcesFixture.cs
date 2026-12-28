@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using Liascape.Models;
 
@@ -23,7 +24,7 @@ public static class WebSourcesFixture
     private static readonly object AskLog = new();
 
     // null = no fixture (the source's own scraper answers)
-    public static Task<List<WallpaperResult>>? Page(WebSource p, int page, string? query)
+    public static Task<List<WallpaperResult>>? Page(WebSource p, int page, string? query, CancellationToken ct)
     {
         if (Environment.GetEnvironmentVariable("LIASCAPE_WEB_SOURCES_FIXTURE") is not { Length: > 0 } file) return null;
         if (Environment.GetEnvironmentVariable("LIASCAPE_WEB_SOURCES_ASKS") is { Length: > 0 } asks)
@@ -49,12 +50,12 @@ public static class WebSourcesFixture
         catch (Exception e) { Console.WriteLine($"browse: LIASCAPE_WEB_SOURCES_FIXTURE unreadable ({e.GetType().Name}) — {p.Name} lists nothing"); }
         var got = page > 1 ? [] : string.IsNullOrWhiteSpace(query) ? all
             : all.Where((r) => r.Title.Contains(query.Trim(), StringComparison.OrdinalIgnoreCase)).ToList();
-        return Answer(got, delay, error);
+        return Answer(got, delay, error, ct);
     }
 
-    private static async Task<List<WallpaperResult>> Answer(List<WallpaperResult> got, int delay, string? error)
+    private static async Task<List<WallpaperResult>> Answer(List<WallpaperResult> got, int delay, string? error, CancellationToken ct)
     {
-        if (delay > 0) await Task.Delay(delay);
+        if (delay > 0) await Task.Delay(delay, ct);
         return error != null ? throw new InvalidDataException(error) : got;
     }
 }

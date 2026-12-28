@@ -181,11 +181,14 @@ public static class SteamWorkshopDetails
 
     private static Task<QueryPage?> SendQuery(CPublishedFile_QueryFiles_Request req, string what, TimeSpan timeout, CancellationToken ct)
     {
-        if (Fixture is { } fx)
+        if (Fixture is { } fx) return FromFixtureAsync();
+        async Task<QueryPage?> FromFixtureAsync()
         {
+            try { if (FixtureDelay(fx) is > 0 and var ms) await Task.Delay(ms, ct).ConfigureAwait(false); }
+            catch (OperationCanceledException) { return null; } // as SteamAnonymous.UseAsync answers a caller that left
             var r = QueryFromFixture(fx, req);
             Console.WriteLine($"steam-cm: {what} — " + (r == null ? "no answer" : $"{r.Items.Count} item(s)" + (req.child_publishedfileid != 0 ? $" of {r.Total}" : "") + " (fixture)"));
-            return Task.FromResult(r);
+            return r;
         }
         return SteamAnonymous.UseAsync(async (pub) =>
         {
@@ -333,6 +336,17 @@ public static class SteamWorkshopDetails
             return new(all.Skip((int)((req.page - 1) * req.numperpage)).Take((int)req.numperpage).Select(ToDetail).ToList(), (uint)all.Count);
         }
         catch { return null; } // no fixture file = Steam unreachable
+    }
+
+    // the fixture's `"@queryDelayMs": n`: each "@query" page answers that late (a page still on its way: scraper-selftest "left: …")
+    private static int FixtureDelay(string file)
+    {
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(System.IO.File.ReadAllText(file));
+            return doc.RootElement.TryGetProperty("@queryDelayMs", out var d) && d.TryGetInt32(out var ms) ? ms : 0;
+        }
+        catch { return 0; }
     }
 
     private static PublishedFileDetails FixtureDetails(System.Text.Json.JsonElement e)

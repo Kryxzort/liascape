@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
 using Liascape.Models;
 
@@ -42,12 +43,15 @@ public interface IBrowseSource
     // a source never keeps settings of its own)
     void Configure(SourceAsk ask) { }
 
-    // a /browse's page: a search when the user typed one and the source searches, else its latest
-    Task<List<WallpaperResult>> PageAsync(int page, string? query) =>
-        !string.IsNullOrWhiteSpace(query) && SupportsSearch ? SearchAsync(query, page) : GetLatestAsync(page);
+    // a /browse's page: a search when the user typed one and the source searches, else its latest. `ct`: the page that asked
+    // left (a new tick, a search, Refresh), so the source stops its fetch, gives back a turn it waits for (Wallhaven's
+    // limiter, SteamGate) and throws OperationCanceledException; a fetch another request waits for too goes on for that one.
+    // Guard: scraper-selftest "left: …", scripts/test-browse-stream.sh § left
+    Task<List<WallpaperResult>> PageAsync(int page, string? query, CancellationToken ct = default) =>
+        !string.IsNullOrWhiteSpace(query) && SupportsSearch ? SearchAsync(query, page, ct) : GetLatestAsync(page, ct);
 
-    Task<List<WallpaperResult>> GetLatestAsync(int page); // page counts from 1
-    Task<List<WallpaperResult>> SearchAsync(string query, int page);
+    Task<List<WallpaperResult>> GetLatestAsync(int page, CancellationToken ct = default); // page counts from 1
+    Task<List<WallpaperResult>> SearchAsync(string query, int page, CancellationToken ct = default);
     // what the sidebar previews and a download fetches; throws when the item's page lacks it
     Task<WallpaperDetail> GetDetailAsync(WallpaperResult result);
     // what /download (and an import from a link) fetches: the detail, unless the source reads more for a download than for a

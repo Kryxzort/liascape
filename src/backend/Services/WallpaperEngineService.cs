@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
 using Liascape.Models;
 using Liascape.Scrapers;
@@ -33,11 +34,11 @@ public sealed class WallpaperEngineService : IBrowseSource
         AllowPresets = ask.Settings.AllowScenes;
     }
 
-    public Task<List<WallpaperResult>> GetLatestAsync(int page) => ListAsync(null);
-    public Task<List<WallpaperResult>> SearchAsync(string query, int page) => ListAsync(query);
+    public Task<List<WallpaperResult>> GetLatestAsync(int page, CancellationToken ct = default) => ListAsync(null, ct);
+    public Task<List<WallpaperResult>> SearchAsync(string query, int page, CancellationToken ct = default) => ListAsync(query, ct);
 
-    private Task<List<WallpaperResult>> ListAsync(string? query) =>
-        WallpaperEngineScraper.ListAsync(WorkshopPath, AllowScenes, AllowPresets, query, SortIndex);
+    private Task<List<WallpaperResult>> ListAsync(string? query, CancellationToken ct) =>
+        WallpaperEngineScraper.ListAsync(WorkshopPath, AllowScenes, AllowPresets, query, SortIndex, ct);
 
     public Task<WallpaperDetail> GetDetailAsync(WallpaperResult result) => Task.FromResult(new WallpaperDetail
     {

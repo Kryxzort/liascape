@@ -82,47 +82,64 @@ public class SteamWorkshopService : IBrowseSource
 
     private void Invalidate() { _gen++; DropPrefetch(); _cursor.Clear(); }
 
-    // Background-fetched next page so a scroll-load is instant. Keyed by (gen, query, page). A stale one (the filter
-    // changed, another page was asked for) is CANCELLED: the session serves one request at a time, and the user's real
-    // request would queue behind a useless prefetch (measured: ~2 s a page instead of ~1 s).
-    private (int gen, string? query, int page, Task<List<WallpaperResult>> task, CancellationTokenSource cts)? _prefetch;
+    // One page on its way, shared by the requests that wait for it (a scroll joins the prefetch): a request that leaves stops
+    // the fetch only when no other waits for it. Guard: scraper-selftest "left: the Workshop's shared page …"
+    private sealed class PageFetch(int gen, string? query, int page, Func<CancellationToken, Task<List<WallpaperResult>>> fetch)
+    {
+        private readonly CancellationTokenSource _stop = new();
+        private int _waiting; // under the service's _lock, as every call here
+        public Task<List<WallpaperResult>> Task { get; private set; } = null!;
+        public PageFetch Start() { Task = fetch(_stop.Token); return this; }
+        public bool Is(int g, string? q, int p) => g == gen && q == query && p == page && !_stop.IsCancellationRequested;
+        public void Join() => _waiting++;
+        public void Leave() { if (--_waiting == 0) Drop(); }
+        public void Drop() { if (_waiting == 0 && !Task.IsCompleted) _stop.Cancel(); }
+    }
 
-    private void DropPrefetch() { if (_prefetch is { } p) { try { p.cts.Cancel(); } catch { } } _prefetch = null; }
+    // Background-fetched next page so a scroll-load is instant. Keyed by (gen, query, page). A stale one (the filter
+    // changed, another page was asked for) is CANCELLED unless a request still waits for it: the session serves one request at
+    // a time, and the user's real request would queue behind a useless prefetch (measured: ~2 s a page instead of ~1 s).
+    private PageFetch? _prefetch;
+
+    private void DropPrefetch() { _prefetch?.Drop(); _prefetch = null; }
 
     private enum Path { None, Steam, Fallback }
     private static Path _served = Path.None;
 
-    public Task<List<WallpaperResult>> GetLatestAsync(int page = 1) => GetWithPrefetch(null, page);
-    public Task<List<WallpaperResult>> SearchAsync(string query, int page = 1) => GetWithPrefetch(query, page);
+    public Task<List<WallpaperResult>> GetLatestAsync(int page = 1, CancellationToken ct = default) => GetWithPrefetch(null, page, ct);
+    public Task<List<WallpaperResult>> SearchAsync(string query, int page = 1, CancellationToken ct = default) => GetWithPrefetch(query, page, ct);
 
-    // Return the requested page (reusing the prefetched task if it matches); once it has come from Steam's servers, prime
+    // Return the requested page (joining the prefetch if it matches); once it has come from Steam's servers, prime
     // the NEXT page so the following scroll-load resolves immediately. Started after the page, not beside it: the session
     // serves one request at a time, and the fallback never prefetches (each page read costs rate-limit budget).
-    private Task<List<WallpaperResult>> GetWithPrefetch(string? query, int page)
+    // `ct`: the request left. It stops waiting at once and primes nothing.
+    private async Task<List<WallpaperResult>> GetWithPrefetch(string? query, int page, CancellationToken ct)
     {
-        int gen; WorkshopFilter filter; bool scenes, presets; WorkshopList list; Task<List<WallpaperResult>> task;
+        ct.ThrowIfCancellationRequested();
+        PageFetch Page(int n, int gen, WorkshopFilter filter, bool scenes, bool presets, WorkshopList list) =>
+            new PageFetch(gen, query, n, (stop) => Fetch(filter, scenes, presets, list, gen, query, n, stop)).Start();
+        int gen; WorkshopFilter filter; bool scenes, presets; WorkshopList list; PageFetch asked;
         lock (_lock)
         {
             (gen, filter, scenes, presets, list) = (_gen, _filter, _allowScenes, _allowPresets, _list);
             // a list has no search (Steam's client protocol can't search a user's files): the query is ignored
             if (list.Active) query = null;
-            if (_prefetch is { } p && p.gen == gen && p.query == query && p.page == page) task = p.task;
-            else { DropPrefetch(); task = Fetch(filter, scenes, presets, list, gen, query, page, CancellationToken.None); }
+            if (_prefetch is { } p && p.Is(gen, query, page)) asked = p;
+            else { DropPrefetch(); asked = Page(page, gen, filter, scenes, presets, list); }
+            asked.Join();
         }
-        _ = task.ContinueWith((t) =>
+        List<WallpaperResult> got;
+        try { got = await asked.Task.WaitAsync(ct).ConfigureAwait(false); }
+        finally { lock (_lock) asked.Leave(); }
+        if (got.Count == 0 || _served != Path.Steam) return got;
+        lock (_lock)
         {
-            if (t.Status != TaskStatus.RanToCompletion || t.Result.Count == 0 || _served != Path.Steam) return;
-            lock (_lock)
-            {
-                if (gen != _gen || _prefetch is { } q && q.gen == gen && q.query == query && q.page == page + 1) return;
-                DropPrefetch();
-                var cts = new CancellationTokenSource();
-                var next = Fetch(filter, scenes, presets, list, gen, query, page + 1, cts.Token);
-                next.ContinueWith((n) => _ = n.Exception, TaskContinuationOptions.OnlyOnFaulted); // observe faults
-                _prefetch = (gen, query, page + 1, next, cts);
-            }
-        }, TaskScheduler.Default);
-        return task;
+            if (gen != _gen || ct.IsCancellationRequested || _prefetch is { } q && q.Is(gen, query, page + 1)) return got;
+            DropPrefetch();
+            _prefetch = Page(page + 1, gen, filter, scenes, presets, list);
+            _ = _prefetch.Task.ContinueWith((n) => _ = n.Exception, TaskContinuationOptions.OnlyOnFaulted); // observe faults
+        }
+        return got;
     }
 
     private Task<List<WallpaperResult>> Fetch(WorkshopFilter filter, bool allowScenes, bool allowPresets, WorkshopList list, int gen, string? query, int appPage, CancellationToken ct) =>
@@ -194,7 +211,7 @@ public class SteamWorkshopService : IBrowseSource
         if (!ForceFallback)
         {
             var details = await SteamWorkshopDetails.QueryAsync(filter, plan, query, appPage, CmPageSize, CmTimeout, ct).ConfigureAwait(false);
-            ct.ThrowIfCancellationRequested(); // a dropped prefetch: null meant "cancelled", not "unreachable" — no fallback
+            ct.ThrowIfCancellationRequested(); // left, or a dropped prefetch: null meant "cancelled", not "unreachable" — no fallback
             if (details != null)
             {
                 Served(Path.Steam, $"Steam's client protocol (anonymous) — page {appPage}: {details.Count} item(s) in {sw.ElapsedMilliseconds} ms");
@@ -210,7 +227,7 @@ public class SteamWorkshopService : IBrowseSource
             : "Workshop page reading — Steam's servers unreachable (rate-limited host, SteamGate-paced)");
         int basePage = (appPage - 1) * FallbackPagesPerLoad + 1;
         var tasks = Enumerable.Range(basePage, FallbackPagesPerLoad)
-            .Select(p => Task.Run(() => SteamWorkshopScraper.BrowseAsync(filter, plan, query, p, allowScenes, allowPresets)));
+            .Select(p => Task.Run(() => SteamWorkshopScraper.BrowseAsync(filter, plan, query, p, allowScenes, allowPresets, ct), ct));
         var pages = await Task.WhenAll(tasks).ConfigureAwait(false);
 
         var merged = new List<WallpaperResult>();

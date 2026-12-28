@@ -213,6 +213,7 @@ public static class ScraperSelfTest
         }
         finally { Environment.SetEnvironmentVariable("LIASCAPE_WEB_SOURCES_FIXTURE", null); }
 
+        await LeftPages(Path.Combine(dir, "wallhaven"), tmp, got);
         await LocalFolder(Path.Combine(dir, "wallpaper-engine"), tmp, got);
         await Downloads(tmp, got);
         await SharedClientPublicOnly(got);
@@ -416,6 +417,153 @@ public static class ScraperSelfTest
             WallhavenSource.Answer = null;
             WallhavenSource.Limit = realLimit;
             WallhavenSource.ForgetDetails();
+        }
+    }
+
+    // A Browse page left before it is in (its request aborted): the source stops its fetch, gives back a turn it waits for,
+    // and a page another request waits for too still comes to that one.
+    private static async Task LeftPages(string wallhavenDir, string tmp, JsonObject got)
+    {
+        var none = CancellationToken.None;
+        // how a page ended, within a real 5 s: its titles' count, "left", or that it never ended
+        static async Task<string> End(Task<List<WallpaperResult>> page)
+        {
+            if (await Task.WhenAny(page, Task.Delay(TimeSpan.FromSeconds(5))) != page) return "still going";
+            try { return $"{(await page).Count} card(s)"; }
+            catch (OperationCanceledException) { return "left"; }
+            catch (Exception e) { return "error: " + e.GetType().Name; }
+        }
+
+        var realLimit = WallhavenSource.Limit;
+        var pagesBefore = Pages;
+        int asked = 0;
+        string latest = File.ReadAllText(Path.Combine(wallhavenDir, "latest.json"));
+        WallhavenSource.Answer = (_) => { Interlocked.Increment(ref asked); return (System.Net.HttpStatusCode.OK, latest, null); };
+        try
+        {
+            // every website: a page already left asks its site nothing, its list and a search alike
+            Pages = (url) => { Interlocked.Increment(ref asked); return ("<html></html>", url); };
+            using (var gone = new CancellationTokenSource())
+            {
+                gone.Cancel();
+                var ends = new JsonObject();
+                foreach (var p in BrowseSources.All.OfType<WebSource>())
+                {
+                    asked = 0;
+                    string list = await End(p.PageAsync(1, null, gone.Token)), search = await End(p.PageAsync(2, "rain", gone.Token));
+                    ends[p.Name] = $"{list}, {search}, asked {asked}";
+                }
+                got["left: a page already left asks its site nothing"] = ends;
+            }
+            Pages = null;
+
+            // a site's page on its way: the server has the request and never answers
+            var silent = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+            silent.Start();
+            try
+            {
+                using var leave = new CancellationTokenSource();
+                async Task<List<WallpaperResult>> Read() { await SitePage.GetAsync($"http://{silent.LocalEndpoint}/", leave.Token); return []; }
+                var page = Read();
+                using var peer = await silent.AcceptTcpClientAsync().WaitAsync(TimeSpan.FromSeconds(5));
+                var s = peer.GetStream();
+                var buf = new byte[4096];
+                int first = await s.ReadAsync(buf);
+                leave.Cancel();
+                string end = await End(page);
+                bool closed;
+                using (var within = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
+                    try { while (await s.ReadAsync(buf, within.Token) > 0) { } closed = true; }
+                    catch (OperationCanceledException) { closed = false; }
+                    catch (IOException) { closed = true; }
+                got["left: a site's page on its way is dropped"] = $"request sent: {first > 0}; {end}; connection {(closed ? "closed" : "open")}";
+            }
+            finally { silent.Stop(); }
+
+            // Wallhaven: 45 calls fill the window, A waits for it holding the turn and B waits behind A. A leaves: B has the
+            // turn, and gets its page once the window opens; A's call is never sent
+            {
+                var clock = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+                var opens = new TaskCompletionSource();
+                var waiting = new SemaphoreSlim(0);
+                WallhavenSource.Limit = new(45, TimeSpan.FromMinutes(1), () => clock, async (d, ct) =>
+                {
+                    waiting.Release();
+                    await opens.Task.WaitAsync(ct);
+                    clock += d;
+                });
+                IBrowseSource wh = new WallhavenSource();
+                for (int i = 0; i < 45; i++) await wh.PageAsync(1, null, none);
+                asked = 0;
+                using var leave = new CancellationTokenSource();
+                var a = wh.PageAsync(1, null, leave.Token);
+                await waiting.WaitAsync(TimeSpan.FromSeconds(5));
+                var b = wh.PageAsync(1, null, none);
+                leave.Cancel();
+                string aEnd = await End(a);
+                bool bHasTurn = await waiting.WaitAsync(TimeSpan.FromSeconds(5));
+                opens.SetResult();
+                string bEnd = await End(b);
+                got["left: a call waiting for Wallhaven's window gives its turn to the next"] =
+                    $"A {aEnd}; B {(bHasTurn ? "has the turn" : "still queued")}, then {bEnd}; sent {asked}";
+            }
+
+            // The Workshop: page 1 primes page 2, which A and B both ask for while it is on its way. A leaves and B still gets
+            // it, from the one fetch; then both leave, which stops it, and the page asked again comes whole
+            string fixture = Path.Combine(tmp, "left-steam-cm.json");
+            var items = Enumerable.Range(1, 250).Select((i) => new { publishedfileid = (1000 + i).ToString(), title = $"Item {i}", tags = new[] { "Video", "Everyone" } });
+            void Slow(int ms) => File.WriteAllText(fixture, JsonSerializer.Serialize(new Dictionary<string, object> { ["@queryDelayMs"] = ms, ["@query"] = items }));
+            string? fx = Environment.GetEnvironmentVariable("LIASCAPE_STEAM_CM_FIXTURE");
+            Environment.SetEnvironmentVariable("LIASCAPE_STEAM_CM_FIXTURE", fixture);
+            var console = Console.Out;
+            try
+            {
+                async Task Shared(string name, bool bLeaves)
+                {
+                    var log = new StringWriter();
+                    Console.SetOut(TextWriter.Synchronized(log));
+                    int Answered() => log.ToString().Split('\n').Count((l) => l.Contains("QueryFiles page 2 "));
+                    IBrowseSource ws = new SteamWorkshopService();
+                    ws.Configure(new SourceAsk(new AppSettings()));
+                    Slow(1500);
+                    string one = await End(ws.PageAsync(1, "Item", none));
+                    log.GetStringBuilder().Clear();
+                    using var aLeaves = new CancellationTokenSource();
+                    using var bGone = new CancellationTokenSource();
+                    var a = ws.PageAsync(2, "Item", aLeaves.Token);
+                    var b = ws.PageAsync(2, "Item", bGone.Token);
+                    aLeaves.Cancel();
+                    string aEnd = await End(a);
+                    if (bLeaves) bGone.Cancel();
+                    string bEnd = await End(b);
+                    if (bLeaves) await Task.Delay(2000); // past the fetch's own answer, had it gone on
+                    int fetches = Answered();
+                    Slow(0);
+                    string again = bLeaves ? "; asked again: " + await End(ws.PageAsync(2, "Item", none)) : "";
+                    Console.SetOut(console);
+                    got[name] = $"page 1: {one}; A {aEnd}; B {bEnd}; page 2 answered {fetches} time(s){again}";
+                }
+                await Shared("left: the Workshop's shared page still comes to the request that stays", bLeaves: false);
+                await Shared("left: the Workshop's shared page stops with its last request", bLeaves: true);
+            }
+            finally { Console.SetOut(console); Environment.SetEnvironmentVariable("LIASCAPE_STEAM_CM_FIXTURE", fx); }
+
+            // the local folder's list, left: no items read
+            string weDir = Directory.CreateDirectory(Path.Combine(tmp, "left-we", "1")).FullName;
+            File.WriteAllText(Path.Combine(weDir, "project.json"), """{"type":"scene","title":"One"}""");
+            using (var gone = new CancellationTokenSource())
+            {
+                IBrowseSource we = new WallpaperEngineService { WorkshopPath = Path.GetDirectoryName(weDir)!, AllowScenes = true };
+                string stays = await End(we.PageAsync(1, null, none));
+                gone.Cancel();
+                got["left: the local folder's list"] = $"stays: {stays}; leaves: {await End(we.PageAsync(1, null, gone.Token))}";
+            }
+        }
+        finally
+        {
+            Pages = pagesBefore;
+            WallhavenSource.Answer = null;
+            WallhavenSource.Limit = realLimit;
         }
     }
 

@@ -42,6 +42,12 @@ themselves. How the Steam side works (sessions, the one-off and preset-base rout
   Wallhaven's limiter, `SteamGate`). A source that sorts on its own side reads `SourceAsk.Sort` (`src/backend/Models/BrowseSort.cs`:
   Newest, Popular over a period) and says so with `SupportsPopular`. Guard: `scripts/test-browse-stream.sh`, scraper-selftest
   "wallhaven popular · week: its toplist".
+- A page the UI leaves (a tick, a search, Refresh abort its request) stops at its sources: pass `PageAsync`'s `ct` (the
+  request's `RequestAborted`) to every fetch and every wait for a turn, and let its `OperationCanceledException` through (never a
+  failure, a log line or a cached answer). Work other requests share goes on for them: the Workshop's prefetch stops with its
+  last waiter, the anonymous session's connect stays for the next request, and a steamcommunity.com page already sent is
+  still read for its 429 (`SteamGate`). Guard: scraper-selftest "left: …", `scripts/test-browse-stream.sh` § left,
+  steam-selftest "steam session: a caller that leaves …".
 - A Workshop download keeps its own way (`Library` null: the download mode, the one-off, the Steam to-do, a preset's
   base, `/download`'s refusals before anything reaches Steam), in `AppOps.DownloadAsync` and `WorkshopDownloader`.
 

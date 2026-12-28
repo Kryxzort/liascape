@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Threading;
 using System.Threading.Tasks;
 using Liascape.Helpers;
 using Liascape.Models;
@@ -18,11 +19,14 @@ public static class BrowseOps
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
-    // one source's page under this ask
-    public static Task<List<WallpaperResult>> PageAsync(IBrowseSource p, SourceAsk ask, int page, string? query)
+    // One source's page under this ask. `ct` = the request's RequestAborted: a page that was left ends in
+    // OperationCanceledException whatever its source threw on the way out, never a failure of the source.
+    // Guard: scripts/test-browse-stream.sh § left
+    public static async Task<List<WallpaperResult>> PageAsync(IBrowseSource p, SourceAsk ask, int page, string? query, CancellationToken ct)
     {
         p.Configure(ask);
-        return p.PageAsync(page <= 0 ? 1 : page, query);
+        try { return await p.PageAsync(page <= 0 ? 1 : page, query, ct); }
+        catch (Exception) when (ct.IsCancellationRequested) { throw new OperationCanceledException(ct); }
     }
 
     // API: POST /browse/many {asks: [{source, page}], query, filter, list, sort} answers NDJSON, one line per source the
@@ -30,8 +34,8 @@ public static class BrowseOps
     // SteamGate). A slow source never holds a fast one's line back, and one Chromium connection carries every source's
     // page: six parallel /browse calls would take all six of the page's connections to the API behind slow scrapes and
     // queue every other call (app/ui/src/store/browseMerge.ts reads it). Each source is asked once: a source named twice,
-    // an unknown one or no ask at all is a 400 before anything is asked. A page that leaves stops writing; the sources
-    // still finish the page they are on (they take no cancellation), as a /browse left behind does.
+    // an unknown one or no ask at all is a 400 before anything is asked. A page that leaves (a new tick, a search,
+    // Refresh) stops every source still on its way (IBrowseSource.PageAsync's `ct`), as a /browse left behind does.
     // Guard: scripts/test-browse-stream.sh
     public static async Task ManyAsync(HttpContext ctx, ManyReq r)
     {
@@ -44,10 +48,10 @@ public static class BrowseOps
         }
         var settings = SettingsService.Load();
         var ask = new SourceAsk(settings, r.Filter, r.List, Sort: r.Sort);
-        var pending = asks.Select((a) => OneAsync(BrowseSources.At(a.Source)!, ask, a, r.Query)).ToList();
+        var ct = ctx.RequestAborted;
+        var pending = asks.Select((a) => OneAsync(BrowseSources.At(a.Source)!, ask, a, r.Query, ct)).ToList();
         ctx.Response.ContentType = "application/x-ndjson";
         ctx.Response.Headers.CacheControl = "no-store";
-        var ct = ctx.RequestAborted;
         try
         {
             await ctx.Response.StartAsync(ct);
@@ -59,13 +63,14 @@ public static class BrowseOps
                 await ctx.Response.Body.FlushAsync(ct);
             }
         }
-        catch (OperationCanceledException) { /* the page left: what is still on its way goes nowhere */ }
+        catch (OperationCanceledException) { /* the page left: every source's fetch stops with it */ }
     }
 
-    private static async Task<ManyLine> OneAsync(IBrowseSource p, SourceAsk ask, ManyAsk a, string? query)
+    private static async Task<ManyLine> OneAsync(IBrowseSource p, SourceAsk ask, ManyAsk a, string? query, CancellationToken ct)
     {
         int page = a.Page <= 0 ? 1 : a.Page;
-        try { return new ManyLine(a.Source, page, Items: await PageAsync(p, ask, page, query)); }
+        try { return new ManyLine(a.Source, page, Items: await PageAsync(p, ask, page, query, ct)); }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; } // left: no line, nothing logged
         catch (SteamCooldownException e) { return new ManyLine(a.Source, page, Error: e.Message, Status: 429, CooldownMs: (long)Math.Ceiling(Math.Max(0, e.Remaining.TotalMilliseconds))); }
         catch (Exception e) { Console.WriteLine($"browse: {p.Name} page {page} failed ({e.GetType().Name}: {e.Message})"); return new ManyLine(a.Source, page, Error: e.Message); }
     }

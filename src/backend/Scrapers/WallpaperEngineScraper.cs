@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using Liascape.Helpers;
 using Liascape.Models;
@@ -26,12 +27,15 @@ internal static class WallpaperEngineScraper
 
     // sortIndex: the UI's sort menu — 1 title A→Z, 2 Z→A, 3 videos first, 4 scenes first (each then by title),
     // 5 newest folder first, 6 oldest first; anything else = the folder's own order
-    public static async Task<List<WallpaperResult>> ListAsync(string folder, bool scenes, bool presets, string? query, int sortIndex)
+    public static async Task<List<WallpaperResult>> ListAsync(string folder, bool scenes, bool presets, string? query, int sortIndex, CancellationToken ct = default)
     {
         if (!Directory.Exists(folder)) return [];
         var cards = new List<WallpaperResult>();
         foreach (var dir in Directory.EnumerateDirectories(folder))
+        {
+            ct.ThrowIfCancellationRequested(); // between two items: one's GIF still, once begun, is finished and kept
             if (await CardAsync(dir, scenes, presets, query) is { } card) cards.Add(card);
+        }
 
         var byTitle = StringComparer.OrdinalIgnoreCase;
         return sortIndex switch

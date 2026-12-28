@@ -146,7 +146,7 @@ public static class SteamAnonymous
             var c = await ConnectedAsync(cts.Token, ct, warm: false).ConfigureAwait(false);
             if (c == null) return null;
             try { return await work(c.Pub).WaitAsync(cts.Token).ConfigureAwait(false); }
-            // the CALLER gave up (a stale Browse prefetch): the connection is fine — its answer is just dropped
+            // the CALLER gave up (a stale Browse prefetch, a page that was left): the connection is fine — its answer is just dropped
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { return null; }
             catch (Exception e)
             {
@@ -163,22 +163,28 @@ public static class SteamAnonymous
     // The session, connected and logged on (the kept one, else a new one), or null. Called holding _one. A failed warm-up
     // holds back only further warm-ups (WarmBackoffMinutes), never the request path (its no-retry gap): a network that
     // comes up a moment later still serves the next real Browse page over the client protocol.
+    // A caller that leaves while it connects leaves the connect running: the session is everyone's, and the next request (the
+    // page asked instead) goes on from there instead of paying the connect and logon again.
+    // Guard: steam-selftest "steam session: a caller that leaves …"
     private static async Task<Conn?> ConnectedAsync(CancellationToken deadline, CancellationToken callerCt, bool warm)
     {
         var c = _conn;
-        if (c is { Dead: false }) return c;
-        try { TestNetwork.Check($"steam-cm: connect to Steam's client protocol{(warm ? " (warm-up)" : "")}"); }
-        catch (System.Net.Http.HttpRequestException) { return null; }
-        lock (_gate)
+        if (c is { Dead: false } && c.Ready.Task is { IsCompletedSuccessfully: true, Result: true }) return c;
+        if (c is not { Dead: false }) // else a connect an earlier caller left: this one waits for it
         {
-            if (_stopped) return null;
-            c = _conn = new Conn();
+            try { TestNetwork.Check($"steam-cm: connect to Steam's client protocol{(warm ? " (warm-up)" : "")}"); }
+            catch (System.Net.Http.HttpRequestException) { return null; }
+            lock (_gate)
+            {
+                if (_stopped) return null;
+                c = _conn = new Conn();
+            }
         }
         var t0 = Environment.TickCount64;
         bool ok;
         try { ok = await c.Ready.Task.WaitAsync(deadline).ConfigureAwait(false); }
         catch (OperationCanceledException) { ok = false; }
-        if (!ok && callerCt.IsCancellationRequested) { c.Close(); _conn = null; return null; } // the caller gave up, not Steam
+        if (!ok && callerCt.IsCancellationRequested) return null; // the caller gave up, not Steam
         if (!ok)
         {
             c.Close(); _conn = null;

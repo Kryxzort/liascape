@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
 using Liascape.Models;
 
@@ -21,13 +22,13 @@ public abstract class WebSource(string name, string library, string label, PageL
     public virtual string LinkMedia => "video";
     public virtual string LinkTitle(string pageUrl) => Helpers.LinkImport.SlugTitle(pageUrl);
 
-    public Task<List<WallpaperResult>> PageAsync(int page, string? query) =>
-        WebSourcesFixture.Page(this, page, query) is { } stub ? stub
-        : !string.IsNullOrWhiteSpace(query) ? SearchAsync(query, page)
-        : GetLatestAsync(page);
+    public Task<List<WallpaperResult>> PageAsync(int page, string? query, CancellationToken ct = default) =>
+        WebSourcesFixture.Page(this, page, query, ct) is { } stub ? stub
+        : !string.IsNullOrWhiteSpace(query) ? SearchAsync(query, page, ct)
+        : GetLatestAsync(page, ct);
 
-    public abstract Task<List<WallpaperResult>> GetLatestAsync(int page);
-    public abstract Task<List<WallpaperResult>> SearchAsync(string query, int page);
+    public abstract Task<List<WallpaperResult>> GetLatestAsync(int page, CancellationToken ct = default);
+    public abstract Task<List<WallpaperResult>> SearchAsync(string query, int page, CancellationToken ct = default);
     public abstract Task<WallpaperDetail> GetDetailAsync(WallpaperResult result);
 }
 

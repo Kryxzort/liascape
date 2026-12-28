@@ -8,6 +8,9 @@
 #  steam:  Steam's cooldown (SteamGate, read back from steam-cooldown.json) holds through it: the Workshop's line is
 #          {status: 429, cooldownMs} and nothing reaches the community server (a stand-in that logs every request),
 #          while the other source's page still comes
+#  left:   a request that leaves (its connection closed) stops its sources: the Workshop pages it still had queued at
+#          SteamGate are never sent, a request that stays gets its page, nothing is logged as a failure, and a 429 that
+#          answers a page already on its way still starts the cooldown
 #  sort:   /browse and /browse/many hand a source the same ask (a sort a source doesn't read changes nothing)
 # Runs in its own network namespace (`unshare -rnm` + `scripts/test-netns.sh`), a temp HOME + XDG dirs and a private backend whose player is an
 # `exit 1` stub (nothing plays). The web sources answer from LIASCAPE_WEB_SOURCES_FIXTURE, never a site.
@@ -79,25 +82,32 @@ EOF
 # Steam's community site: a stand-in that logs every request it gets (none may come during the cooldown)
 FAKE_LOG=$T/community.log; : > "$FAKE_LOG"
 python3 -I -c '
-import http.server, sys
+import http.server, os, sys, time
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        open(sys.argv[1], "a").write(self.path + "\n"); self.send_response(200); self.end_headers(); self.wfile.write(b"<html></html>")
+        open(sys.argv[1], "a").write(self.path + "\n")
+        while os.path.exists(sys.argv[3] + "/hold"): time.sleep(0.02)
+        try: self.send_response(429 if os.path.exists(sys.argv[3] + "/busy") else 200); self.end_headers(); self.wfile.write(b"<html></html>")
+        except OSError: pass
     def log_message(self, *a): pass
-s = http.server.HTTPServer(("127.0.0.1", 0), H); open(sys.argv[2], "w").write(str(s.server_port)); s.serve_forever()
-' "$FAKE_LOG" "$T/community.port" & FP=$!
+s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H); open(sys.argv[2], "w").write(str(s.server_port)); s.serve_forever()
+' "$FAKE_LOG" "$T/community.port" "$T" & FP=$!
 for _ in $(seq 1 50); do [ -s "$T/community.port" ] && break; sleep 0.1; done
 export LIASCAPE_STEAM_COMMUNITY=http://127.0.0.1:$(cat "$T/community.port") LIASCAPE_WORKSHOP_FALLBACK=1
 # a cooldown Steam started before this backend ran (SteamGate reads it back at its first request)
 printf '{"Until":"%s","Strikes":1}' "$(date -u -d '+10 min' +%Y-%m-%dT%H:%M:%S+00:00)" > "$XDG_CACHE_HOME/liascape/steam-cooldown.json"
 
-LOG=$T/backend.log
+startbe() { # a private backend writing to $1
+LOG=$1
+rm -f "$XDG_CONFIG_HOME/liascape/serve.port"
 (cd /tmp && exec "$DOTNET" "$DLL" serve > "$LOG" 2>&1) & BP=$!
 for _ in $(seq 1 300); do [ -s "$XDG_CONFIG_HOME/liascape/serve.port" ] && break; kill -0 $BP 2>/dev/null || break; sleep 0.1; done
 [ -s "$XDG_CONFIG_HOME/liascape/serve.port" ] || { bad "backend didn't start"; tail -15 "$LOG"; exit 1; }
 PORT=$(cat "$XDG_CONFIG_HOME/liascape/serve.port"); U=http://127.0.0.1:$PORT
 TOKEN=$(cat "$XDG_CONFIG_HOME/liascape/serve.token")
 for _ in $(seq 1 50); do curl -sf -m 2 -H "X-Liascape-Token: $TOKEN" "$U/health" >/dev/null && break; sleep 0.1; done
+}
+startbe "$T/backend.log"
 api() { curl -s -m 20 -H "X-Liascape-Token: $TOKEN" -H 'Content-Type: application/json' "$@"; }
 # the stream's lines, each with the milliseconds since the request went out
 stream() {
@@ -153,7 +163,39 @@ many=$(stream "{\"asks\":[{\"source\":$MB,\"page\":1}],\"sort\":{\"kind\":\"popu
 check "the same page either way" "$many" "$one"
 check "…and it is MotionBgs's" "$one" '["Rain Fox","Neon City"]'
 
+echo "== left: a request that leaves stops what it asked for"
+stopbe
+rm -f "$XDG_CACHE_HOME/liascape/steam-cooldown.json"; : > "$FAKE_LOG"
+startbe "$T/backend-left.log"
+reads() { grep -c "$1" "$FAKE_LOG"; }
+until_reads() { for _ in $(seq 1 250); do [ "$(reads "$1")" -ge "$2" ] && return 0; sleep 0.02; done; return 1; }
+# a request in the background, its own curl's pid in $CP (killed = the page left)
+ask() { curl -s -N -m 20 -H "X-Liascape-Token: $TOKEN" -H 'Content-Type: application/json' -X POST "$U$1" -d "$2" > "$3" & CP=$!; }
+leave() { kill "$1" 2>/dev/null; wait "$1" 2>/dev/null; }
+FILTER='"filter":{"sort":"trend","trendDays":7,"include":[],"exclude":[]}'
+# every request to Steam starts 500 ms after the last (SteamGate), two a page: with "stays" first, what the ones after it ask
+# waits its turn
+ask /browse/many "{\"asks\":[{\"source\":$WS,\"page\":1}],\"query\":\"stays\",$FILTER}" "$T/stays.txt"; STAYS=$CP
+until_reads searchtext=stays 1 || bad "the staying request never reached the community server"
+ask /browse/many "{\"asks\":[{\"source\":$WS,\"page\":1},{\"source\":$MW,\"page\":1}],\"query\":\"left\",$FILTER}" "$T/left1.txt"; L1=$CP
+ask /browse "{\"source\":$WS,\"page\":1,\"query\":\"left\",$FILTER}" "$T/left2.txt"; L2=$CP
+sleep 0.1; leave "$L1"; leave "$L2"
+wait "$STAYS"
+check "the request that stays gets its page" "$(jq -c '[.source, (.items | length)]' "$T/stays.txt")" "[$WS,0]"
+sleep 2.5
+check "…its two reads are all Steam was sent: the left ones' queued turns went back" "$(reads searchtext=stays) $(reads searchtext=left)" "2 0"
+
+touch "$T/hold"
+ask /browse/many "{\"asks\":[{\"source\":$WS,\"page\":1}],\"query\":\"midway\",$FILTER}" "$T/midway.txt"; L3=$CP
+until_reads searchtext=midway 1 || bad "the midway request never reached the community server"
+leave "$L3"; sleep 1
+touch "$T/busy"; rm -f "$T/hold"
+for _ in $(seq 1 100); do [ -s "$XDG_CACHE_HOME/liascape/steam-cooldown.json" ] && break; sleep 0.05; done
+check "left: Steam's 429 to a page left midway still starts the cooldown, its second read never sent" \
+  "$([ -s "$XDG_CACHE_HOME/liascape/steam-cooldown.json" ] && echo cooldown) $(reads searchtext=midway)" "cooldown 1"
+check "nothing a left page asked is logged as a failure" "$(grep -cE 'failed|error:' "$LOG")" 0
+
 stopall
-if [ $FAIL -gt 0 ]; then cp "$LOG" "$T/stream.log" "$T/" 2>/dev/null; tail -20 "$LOG"; fi
+if [ $FAIL -gt 0 ]; then tail -20 "$LOG"; fi
 echo "RESULT pass=$PASS fail=$FAIL"
 [ $FAIL = 0 ]

@@ -808,6 +808,17 @@
     "files": 3,
     "item": "dir"
   },
+  "left: a call waiting for Wallhaven\u0027s window gives its turn to the next": "A left; B has the turn, then 3 card(s); sent 1",
+  "left: a page already left asks its site nothing": {
+    "Desktophut": "left, left, asked 0",
+    "Moewalls": "left, left, asked 0",
+    "MotionBgs": "left, left, asked 0",
+    "Wallhaven": "left, left, asked 0"
+  },
+  "left: a site\u0027s page on its way is dropped": "request sent: True; left; connection closed",
+  "left: the Workshop\u0027s shared page still comes to the request that stays": "page 1: 100 card(s); A left; B 100 card(s); page 2 answered 1 time(s)",
+  "left: the Workshop\u0027s shared page stops with its last request": "page 1: 100 card(s); A left; B left; page 2 answered 0 time(s); asked again: 100 card(s)",
+  "left: the local folder\u0027s list": "stays: 1 card(s); leaves: left",
   "link: names": {
     "desktophut slug": "Spider Man Rain",
     "disposition": "Sunset Loop",

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 using HtmlAgilityPack;
 using Liascape.Helpers;
@@ -18,16 +19,16 @@ public sealed partial class DesktophutSource() : WebSource("Desktophut", Library
 {
     private const string Site = "https://www.desktophut.com";
 
-    public override Task<List<WallpaperResult>> GetLatestAsync(int page) => ListAsync(page, null);
-    public override Task<List<WallpaperResult>> SearchAsync(string query, int page) => ListAsync(page, query);
+    public override Task<List<WallpaperResult>> GetLatestAsync(int page, CancellationToken ct = default) => ListAsync(page, null, ct);
+    public override Task<List<WallpaperResult>> SearchAsync(string query, int page, CancellationToken ct = default) => ListAsync(page, query, ct);
 
     // the category's page, or a search's when `query` is set
-    private static async Task<List<WallpaperResult>> ListAsync(int page, string? query)
+    private static async Task<List<WallpaperResult>> ListAsync(int page, string? query, CancellationToken ct)
     {
         string url = query == null
             ? $"{Site}/category/Animated-Wallpapers?page={page}"
             : $"{Site}/search/{Uri.EscapeDataString(query)}?page={page}";
-        var (doc, _) = await SitePage.GetAsync(url);
+        var (doc, _) = await SitePage.GetAsync(url, ct);
         var cards = new List<WallpaperResult>();
         foreach (var a in doc.DocumentNode.SelectNodes("//a[contains(@class,'wallpaper-card')]") ?? Enumerable.Empty<HtmlNode>())
         {

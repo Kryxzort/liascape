@@ -148,6 +148,22 @@ public static class SteamGate
             if (kind == Kind.Interactive) _lastInteractive = _lastStart;
         }
         finally { _slot.Release(); }
+        // Once a page read is on its way Steam has counted it, and its answer may be the 429 every later request must know of:
+        // a caller that leaves (a Browse page left) stops waiting, but the answer is still read for that. A write keeps the
+        // caller's own cancellation. Guard: scripts/test-browse-stream.sh "left: Steam's 429 …"
+        if (req.Method != HttpMethod.Get) return await AnsweredAsync(req, ct).ConfigureAwait(false);
+        var answer = AnsweredAsync(req, CancellationToken.None);
+        try { return await answer.WaitAsync(ct).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            _ = answer.ContinueWith((t) => { if (t.IsCompletedSuccessfully) t.Result.Dispose(); else _ = t.Exception; }, TaskScheduler.Default);
+            throw;
+        }
+    }
+
+    // sent, and what its answer says of Steam's limit written down
+    private static async Task<HttpResponseMessage> AnsweredAsync(HttpRequestMessage req, CancellationToken ct)
+    {
         var resp = await HttpClientProvider.Client.SendAsync(req, ct).ConfigureAwait(false);
         if ((int)resp.StatusCode == 429)
         {

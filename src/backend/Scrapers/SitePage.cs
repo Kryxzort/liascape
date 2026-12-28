@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Net;
 using System.Net.Http;
+using System.Threading;
 using System.Threading.Tasks;
 using HtmlAgilityPack;
 
@@ -13,9 +14,11 @@ namespace Liascape.Scrapers;
 internal static class SitePage
 {
     // The parsed page and the address it was served from: a site may redirect (motionbgs answers a query that names a tag
-    // with that tag's page). A non-2xx answer throws, which /browse and /detail report as the request's error.
-    public static async Task<(HtmlDocument Doc, Uri ServedFrom)> GetAsync(string url)
+    // with that tag's page). A non-2xx answer throws, which /browse and /detail report as the request's error; `ct` (the page
+    // that asked left) stops the fetch. Guard: scraper-selftest "left: …"
+    public static async Task<(HtmlDocument Doc, Uri ServedFrom)> GetAsync(string url, CancellationToken ct = default)
     {
+        ct.ThrowIfCancellationRequested();
         string html;
         Uri servedFrom;
         if (ScraperSelfTest.Pages is { } fixture)
@@ -27,9 +30,9 @@ internal static class SitePage
         {
             using var req = new HttpRequestMessage(HttpMethod.Get, url);
             req.Headers.TryAddWithoutValidation("User-Agent", HttpClientProvider.UserAgent);
-            using var resp = await HttpClientProvider.Client.SendAsync(req);
+            using var resp = await HttpClientProvider.Client.SendAsync(req, ct);
             resp.EnsureSuccessStatusCode();
-            html = await resp.Content.ReadAsStringAsync();
+            html = await resp.Content.ReadAsStringAsync(ct);
             servedFrom = resp.RequestMessage?.RequestUri ?? new Uri(url);
         }
         return (Parse(html), servedFrom);

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using HtmlAgilityPack;
 using Liascape.Helpers;
@@ -26,42 +27,42 @@ public sealed class MotionBgsSource() : WebSource("MotionBgs", LibraryStore.Moti
     // query → the tag path it redirected to, "" = a plain search
     private readonly ConcurrentDictionary<string, string> _listOf = new();
 
-    public override async Task<List<WallpaperResult>> GetLatestAsync(int page)
+    public override async Task<List<WallpaperResult>> GetLatestAsync(int page, CancellationToken ct = default)
     {
-        var (doc, _) = await SitePage.GetAsync($"{Site}/hx2/latest/{page}/");
+        var (doc, _) = await SitePage.GetAsync($"{Site}/hx2/latest/{page}/", ct);
         return LinkCards(doc);
     }
 
-    public override async Task<List<WallpaperResult>> SearchAsync(string query, int page)
+    public override async Task<List<WallpaperResult>> SearchAsync(string query, int page, CancellationToken ct = default)
     {
         if (page <= 1 || !_listOf.TryGetValue(query, out var tagPath))
         {
-            var (cards, tag) = await SearchFirstAsync(query);
+            var (cards, tag) = await SearchFirstAsync(query, ct);
             if (_listOf.Count > 200) _listOf.Clear();
             _listOf[query] = tagPath = tag ?? "";
             if (page <= 1) return cards;
         }
-        return tagPath.Length > 0 ? await TagPageAsync(tagPath, page) : await SearchPageAsync(query, page);
+        return tagPath.Length > 0 ? await TagPageAsync(tagPath, page, ct) : await SearchPageAsync(query, page, ct);
     }
 
     // Page 1 of a search; TagPath is the tag's path ("/tag:car/") when the site redirected the query to a tag's page.
-    private static async Task<(List<WallpaperResult> Cards, string? TagPath)> SearchFirstAsync(string query)
+    private static async Task<(List<WallpaperResult> Cards, string? TagPath)> SearchFirstAsync(string query, CancellationToken ct)
     {
-        var (doc, servedFrom) = await SitePage.GetAsync(SearchUrl(query, 1));
+        var (doc, servedFrom) = await SitePage.GetAsync(SearchUrl(query, 1), ct);
         string path = servedFrom.AbsolutePath;
         return path.Contains("/tag:", StringComparison.Ordinal) ? (LinkCards(doc), path) : (ResultCards(doc), null);
     }
 
-    private static async Task<List<WallpaperResult>> SearchPageAsync(string query, int page)
+    private static async Task<List<WallpaperResult>> SearchPageAsync(string query, int page, CancellationToken ct)
     {
-        var (doc, _) = await SitePage.GetAsync(SearchUrl(query, page));
+        var (doc, _) = await SitePage.GetAsync(SearchUrl(query, page), ct);
         return ResultCards(doc);
     }
 
     // A later page (2+) of a tag's list
-    private static async Task<List<WallpaperResult>> TagPageAsync(string tagPath, int page)
+    private static async Task<List<WallpaperResult>> TagPageAsync(string tagPath, int page, CancellationToken ct)
     {
-        var (doc, _) = await SitePage.GetAsync($"{Site}{tagPath}{page}/");
+        var (doc, _) = await SitePage.GetAsync($"{Site}{tagPath}{page}/", ct);
         return LinkCards(doc);
     }
 

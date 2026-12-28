@@ -5,6 +5,7 @@ using System.Net.Http;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 using HtmlAgilityPack;
 using Liascape.Helpers;
@@ -53,7 +54,7 @@ public static class SteamWorkshopScraper
     // steamcommunity.com browse page (30 items; rate-limited per IP, so through SteamGate). The page only ANDs
     // `requiredtags[]`, so it gets the plan's single-tag groups (a group with one allowed tag, every ticked feature) and
     // the rest of the plan — OR groups, excludes, the age rule — is checked here on each result's tags (WorkshopTags.Matches).
-    public static async Task<List<WallpaperResult>> BrowseAsync(WorkshopFilter filter, WorkshopTags.Plan plan, string? query, int page, bool allowScenes, bool allowPresets = false)
+    public static async Task<List<WallpaperResult>> BrowseAsync(WorkshopFilter filter, WorkshopTags.Plan plan, string? query, int page, bool allowScenes, bool allowPresets = false, CancellationToken ct = default)
     {
         var url = BuildUrl(filter, plan, query, page);
         string html;
@@ -62,17 +63,17 @@ public static class SteamWorkshopScraper
             req.Headers.Add("User-Agent", HttpClientProvider.UserAgent);
             // through SteamGate: spaced with every other Steam Community request; a cooldown throws SteamCooldownException
             // ("try again in N min") before anything is sent
-            using var resp = await SteamGate.SendAsync(req, SteamGate.Kind.Interactive).ConfigureAwait(false);
+            using var resp = await SteamGate.SendAsync(req, SteamGate.Kind.Interactive, ct).ConfigureAwait(false);
             if ((int)resp.StatusCode == 429) throw new SteamCooldownException(SteamGate.CooldownRemaining);
             resp.EnsureSuccessStatusCode();
-            html = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
+            html = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
         }
 
         // HtmlAgilityPack parsing is CPU-bound — keep it off the UI thread
-        var ids = await Task.Run(() => ExtractIds(html)).ConfigureAwait(false);
+        var ids = await Task.Run(() => ExtractIds(html), ct).ConfigureAwait(false);
         if (ids.Count == 0) return [];
 
-        var details = await GetDetailsBatchAsync(ids).ConfigureAwait(false);
+        var details = await GetDetailsBatchAsync(ids, ct).ConfigureAwait(false);
         return await Task.Run(() => MapToResults(ids, details, allowScenes, allowPresets)
             .Where((r) => WorkshopTags.Matches(plan, r.Tags ?? [])).ToList()).ConfigureAwait(false);
     }
@@ -133,7 +134,7 @@ public static class SteamWorkshopScraper
     // LIASCAPE_STEAM_API=<base URL>: the keyless web API on another server (the hermetic tests' fake)
     private static string ApiBase => Environment.GetEnvironmentVariable("LIASCAPE_STEAM_API") is { Length: > 0 } b ? b.TrimEnd('/') : "https://api.steampowered.com";
 
-    public static async Task<Dictionary<string, PublishedFileDetail>> GetDetailsBatchAsync(IReadOnlyList<string> ids)
+    public static async Task<Dictionary<string, PublishedFileDetail>> GetDetailsBatchAsync(IReadOnlyList<string> ids, CancellationToken ct = default)
     {
         if (ids.Count == 0) return new Dictionary<string, PublishedFileDetail>();
 
@@ -152,10 +153,10 @@ public static class SteamWorkshopScraper
         };
         req.Headers.Add("User-Agent", HttpClientProvider.UserAgent);
 
-        using var resp = await HttpClientProvider.Client.SendAsync(req).ConfigureAwait(false);
+        using var resp = await HttpClientProvider.Client.SendAsync(req, ct).ConfigureAwait(false);
         resp.EnsureSuccessStatusCode();
 
-        var json = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
+        var json = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
         var doc = JsonDocument.Parse(json);
         var result = new Dictionary<string, PublishedFileDetail>();
 

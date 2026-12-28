@@ -34,7 +34,7 @@ purpose: Browse keeps working while the web is limited. Only its page fallback i
 - `LIASCAPE_STEAM_DIRECTORY=<loopback ip:port>` stands in for Steam's directory web API, which a connect with no CM
   named asks first (the stop suite's "lookup": a connect held in that lookup).
 - `LIASCAPE_STEAM_CM_FIXTURE=<file.json>` answers `GetDetailsAsync` (item ids, with `title` and `children`), `QueryAsync`
-  / `QueryChildrenAsync` (Browse's Workshop pages, `"@query"`; the child filter by each item's `children`) and the
+  / `QueryChildrenAsync` (Browse's Workshop pages, `"@query"`; `"@queryDelayMs"` answers each late; the child filter by each item's `children`) and the
   user-files calls (`"@userfiles"`, ids-only and total-only answered as Steam does; `"@userfilestotal"` sets Steam's
   total apart from the list) from a file — used by the UI matrix, `scripts/test-library-facts.sh` and
   `scripts/test-workshop-social.sh`.

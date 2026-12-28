@@ -45,21 +45,21 @@ public sealed class WallhavenSource() : WebSource("Wallhaven", LibraryStore.Wall
     private BrowseSort _sort = new();
     public void Configure(SourceAsk ask) { if (ask.Browse) _sort = ask.Sort ?? new(); }
 
-    public override Task<List<WallpaperResult>> GetLatestAsync(int page) => ListAsync(_sort.Popular
-        ? $"sorting=toplist&topRange={TopRange(_sort.Days)}&page={page}" : $"sorting=date_added&page={page}");
+    public override Task<List<WallpaperResult>> GetLatestAsync(int page, CancellationToken ct = default) => ListAsync(_sort.Popular
+        ? $"sorting=toplist&topRange={TopRange(_sort.Days)}&page={page}" : $"sorting=date_added&page={page}", ct);
 
     // the toplist's range nearest the period (the Workshop's trend periods: 1, 7, 30, 90, 180, 365 days)
     private static string TopRange(int days) => days switch
     {
         <= 1 => "1d", <= 3 => "3d", <= 7 => "1w", <= 30 => "1M", <= 90 => "3M", <= 180 => "6M", _ => "1y",
     };
-    public override Task<List<WallpaperResult>> SearchAsync(string query, int page) =>
-        ListAsync($"q={Uri.EscapeDataString(query.Trim())}&sorting=relevance&page={page}");
+    public override Task<List<WallpaperResult>> SearchAsync(string query, int page, CancellationToken ct = default) =>
+        ListAsync($"q={Uri.EscapeDataString(query.Trim())}&sorting=relevance&page={page}", ct);
 
     // a search's page: every category, SFW only, newest or best match first
-    private static async Task<List<WallpaperResult>> ListAsync(string ask)
+    private static async Task<List<WallpaperResult>> ListAsync(string ask, CancellationToken ct)
     {
-        var json = await GetJsonAsync($"{Api}/search?{ask}&categories=111&purity=100&order=desc");
+        var json = await GetJsonAsync($"{Api}/search?{ask}&categories=111&purity=100&order=desc", ct);
         var cards = new List<WallpaperResult>();
         if (!json.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Array) return cards;
         foreach (var w in data.EnumerateArray())
@@ -162,16 +162,18 @@ public sealed class WallhavenSource() : WebSource("Wallhaven", LibraryStore.Wall
     // 429's too, then the call is asked again, up to 4 times; the fourth is the request's error, saying how long to wait. A
     // wait longer than a request should hang (MaxWait) is the request's error at once, and so is every call while it lasts,
     // one already waiting its turn included (CallWindow.TakeAsync): nothing is sent before it ends. Any other non-2xx
-    // throws, which /browse and /detail report as the request's error.
+    // throws, which /browse and /detail report as the request's error. `ct`: the page that asked left, so a call still
+    // waiting gives its turn to the next one and is never sent. Guard: scraper-selftest "left: a call waiting for Wallhaven's
+    // window …"
     // Guard: scraper-selftest "wallhaven: a 429 …", "wallhaven: after the last 429, the next call waits", "wallhaven: a long
     // hold set while a call waits its turn is its wait error"
-    internal static async Task<JsonElement> GetJsonAsync(string url)
+    internal static async Task<JsonElement> GetJsonAsync(string url, CancellationToken ct = default)
     {
         var pause = TimeSpan.FromSeconds(10);
         for (int attempt = 1; ; attempt++)
         {
-            if (await Limit.TakeAsync(MaxWait, CancellationToken.None) is { } held) throw Waiting(held);
-            var (status, body, retryAfter) = await SendAsync(url);
+            if (await Limit.TakeAsync(MaxWait, ct) is { } held) throw Waiting(held);
+            var (status, body, retryAfter) = await SendAsync(url, ct);
             if (status == HttpStatusCode.TooManyRequests)
             {
                 var wait = retryAfter ?? pause;
@@ -192,7 +194,7 @@ public sealed class WallhavenSource() : WebSource("Wallhaven", LibraryStore.Wall
         new($"Wallhaven asked to wait: try again in {(wait < TimeSpan.FromMinutes(2) ? $"{Math.Ceiling(wait.TotalSeconds)} s" : $"{Math.Ceiling(wait.TotalMinutes)} min")}.",
             null, HttpStatusCode.TooManyRequests);
 
-    private static async Task<(HttpStatusCode, string, TimeSpan?)> SendAsync(string url)
+    private static async Task<(HttpStatusCode, string, TimeSpan?)> SendAsync(string url, CancellationToken ct)
     {
         if (Answer is { } fixture)
         {
@@ -202,9 +204,9 @@ public sealed class WallhavenSource() : WebSource("Wallhaven", LibraryStore.Wall
         using var req = new HttpRequestMessage(HttpMethod.Get, url);
         req.Headers.TryAddWithoutValidation("User-Agent", HttpClientProvider.UserAgent);
         req.Headers.TryAddWithoutValidation("Accept", "application/json");
-        using var resp = await HttpClientProvider.Client.SendAsync(req);
+        using var resp = await HttpClientProvider.Client.SendAsync(req, ct);
         TimeSpan? after = resp.Headers.RetryAfter is { } ra ? ra.Delta ?? (ra.Date is { } at ? at - DateTimeOffset.UtcNow : null) : null;
-        return (resp.StatusCode, await resp.Content.ReadAsStringAsync(), Usable(after));
+        return (resp.StatusCode, await resp.Content.ReadAsStringAsync(ct), Usable(after));
     }
 
     // a Retry-After is kept whatever its length (GetJsonAsync decides between waiting and refusing); none, or one already
