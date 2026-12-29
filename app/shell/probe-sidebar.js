@@ -190,7 +190,7 @@
 //   motion:on|off|reduced the open slides/fades (transform + opacity only); animations off / reduced motion → only opacity
 //                        animates and nothing moves: the panel fades in, a switch cross-fades the old content into the new, the
 //                        close fades out (per frame: in-between opacity frames, the boxes still)
-//   look:focus           the focused card's ring is the accent (outline colour), off the card, with the accent glow; Glow effects
+//   look:focus           the focused card's ring is the accent (outline colour), flush, with the accent glow in the pixels below it; Glow effects
 //                        off → the ring without the glow
 //   look:sideTags        the sidebar's tags: no "Wallpaper", no type, none repeating a pill it shows; a genre stays
 //   look:sideRhythm      the sidebar's sections 12 px apart, the tag row included; its tags wear the pills' see-through fill and edge
@@ -3533,23 +3533,41 @@ app.whenReady().then(async () => {
     await reducedMotion(false); await setMotion(true);
 
     // the focused card: the accent ring + the accent glow (the theme colour like hover, never plain white); Glow effects off
-    // → the ring alone
+    // → the ring alone. The glow is judged as drawn, whatever draws it (index.css .card-focus-glow, its own layer): the page
+    // 4-10 px under the card against the page further down, at rest, with Glow effects off and on again, and under a card that
+    // isn't focused. Every look is given time to be drawn: a capture right after a class change shows the frame before it
     await cell("look:focus", async () => {
       const v = [];
       await mv(5, 5, 100);
       const r = await page(`await m.closeAll(); await m.openSide("k2"); await m.sleep(500); const c = document.querySelector(".card.lib.focused"); if (!c) return null;
-        const cs = getComputedStyle(c); const out = { acc: m.accent(), oc: cs.outlineColor, os: cs.outlineStyle, ow: parseFloat(cs.outlineWidth), off: parseFloat(cs.outlineOffset), bs: cs.boxShadow, lift: new DOMMatrix(cs.transform).m42 };
-        document.documentElement.classList.add("no-glow"); await m.sleep(60); const c2 = getComputedStyle(c); out.ng = { oc: c2.outlineColor, bs: c2.boxShadow };
-        document.documentElement.classList.remove("no-glow"); return out;`);
+        const cs = getComputedStyle(c); const out = { acc: m.accent(), oc: cs.outlineColor, os: cs.outlineStyle, ow: parseFloat(cs.outlineWidth), off: parseFloat(cs.outlineOffset), lift: new DOMMatrix(cs.transform).m42 };
+        // a card's strip and the page under it: nothing but the grid there
+        const strip = (e) => { const b = e.getBoundingClientRect(), x = Math.round(b.x + b.width / 2) - 10, y = Math.round(b.bottom);
+          return { x, y: y + 4, page: y + 60, empty: [y + 4, y + 10, y + 60, y + 66].every((t) => { const h = document.elementFromPoint(x + 10, t); return !!h && !h.closest(".card"); }) }; };
+        out.at = strip(c); out.other = strip(m.card("k3")); out.rgb = m.accent().match(/[\\d.]+/g).slice(0, 3).map(Number); return out;`);
       if (!r) return ["no focused card"];
+      if (!r.at.empty || !r.other.empty) return [`another card is under k2 or k3 (${JSON.stringify([r.at, r.other])}) — proved nothing`];
+      // how far the strip under a card goes from the page's colour toward the accent, as a share (0 = the page)
+      const mean = async (x, y) => { const bm = (await win.webContents.capturePage({ x, y, width: 20, height: 6 })).toBitmap(), s = [0, 0, 0];
+        for (let i = 0; i < bm.length; i += 4) for (const k of [0, 1, 2]) s[k] += bm[i + 2 - k]; return s.map((t) => t / (bm.length / 4)); };
+      const lit = async (p) => { const a = await mean(p.x, p.y), b = await mean(p.x, p.page), to = r.rgb.map((c, k) => c - b[k]);
+        return +(to.reduce((s, t, k) => s + t * (a[k] - b[k]), 0) / to.reduce((s, t) => s + t * t, 0)).toFixed(3); };
+      const glow = { rest: await lit(r.at), other: await lit(r.other) };
+      await shot("look-focus");
+      r.ng = await page(`document.documentElement.classList.add("no-glow"); await m.sleep(400); return { oc: getComputedStyle(document.querySelector(".card.lib.focused")).outlineColor };`);
+      glow.off = await lit(r.at); await shot("look-focus-noglow");
+      await page(`document.documentElement.classList.remove("no-glow"); await m.sleep(400);`); glow.again = await lit(r.at);
+      console.log(`        the page under the card, toward the accent: ${JSON.stringify(glow)}`);
       if (r.oc !== r.acc || r.os === "none" || !(r.ow >= 1.5)) v.push(`the focused card's ring: ${r.os} ${r.ow}px ${r.oc}, expected the accent ${r.acc}`);
       // the ring sits flush (not 3 px off the card), and the card is held lifted like its hover
       if (Math.abs(r.off) > 0.5) v.push(`the focused card's outline floats ${r.off}px off its edge — it sits flush`);
       if (!(r.lift <= -2)) v.push(`the focused card isn't lifted (translateY ${r.lift}) — the lift is what tells it from a selected card`);
-      if (!r.bs.includes(r.acc)) v.push(`no accent glow on the focused card (box-shadow ${r.bs})`);
+      const LIT = 0.05, DARK = 0.015;
+      if (glow.rest < LIT) v.push(`no accent glow under the focused card (${glow.rest} of the way to the accent, want ≥ ${LIT})`);
+      if (glow.again < LIT) v.push(`Glow effects off and on again: the focused card's glow doesn't come back (${glow.again}, want ≥ ${LIT})`);
+      if (Math.abs(glow.other) > DARK) v.push(`a card that isn't focused glows (${glow.other}, want ≤ ${DARK})`);
       if (r.ng.oc !== r.acc) v.push(`Glow effects off: the ring is ${r.ng.oc}`);
-      if (r.ng.bs.includes(r.acc)) v.push(`Glow effects off: the focused card still glows (${r.ng.bs})`);
-      await shot("look-focus");
+      if (Math.abs(glow.off) > DARK) v.push(`Glow effects off: the focused card still glows (${glow.off}, want ≤ ${DARK})`);
       return v;
     });
 
