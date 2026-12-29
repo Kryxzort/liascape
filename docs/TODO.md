@@ -534,7 +534,9 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       Tried, not kept: the favourites count (`app/ui/src/components/EaseNumber.tsx`, a Workshop item's first open) asking for a
       frame only when its text changes. Its frames went from 51–54 to 14 per open and all main frames from 95 / 91 / 93 to
       83 / 81 / 90, the bench and the long tasks didn't move.
-- [ ] "Pause behind windows" has only the pause action; Wallpaper Engine's "Mute" and "Stop" variants aren't built.
+- [ ] "Pause behind windows" has only the pause action; Wallpaper Engine's "Mute" and "Stop" variants aren't built. Design,
+      waiting for the owner's answers to its two questions before any building:
+      `docs/superpowers/specs/2026-12-30-behind-windows-mute-stop.md`.
 - [ ] The command queue's stall breaker tripped 6× in ~25 min of `src/player/tests/onmachine/speedstorm.py` while every
       verb answered in < 3 ms; not reproduced in a 25 min re-run. The next trip: read its `no reply to … (waited …; gen2
       GCs …, thread-pool queue …)` log line first.
