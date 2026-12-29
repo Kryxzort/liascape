@@ -208,6 +208,14 @@ app.whenReady().then(async () => {
       const ticked = () => js(`return JSON.parse(localStorage.getItem("liascape.browseOn") ?? "null")`);
       const lit = await waitFor(async () => J(await ticked()).includes("Workshop") && (await ticked()).length === 1, 3000);
       if (!lit) v.push(`Browse opened on ${J(await ticked())} (want the Workshop alone)`);
+      // pressed again while the Workshop already shows alone: still the Workshop, never the ticks it put aside
+      // (the ticks change in the click itself, before the page does)
+      await toSettings(); await click("[data-show-welcome]");
+      await waitFor(() => shown("[data-welcome]"), 4000);
+      await click('[data-welcome-go="workshop"]');
+      if (!(await waitFor(async () => (await page()) === "browse", 3000))) v.push(`"Browse the Workshop" again left the page on ${await page()}`);
+      const again = await ticked();
+      if (again.length !== 1 || !again[0].includes("Workshop")) v.push(`"Browse the Workshop" pressed again opened Browse on ${J(again)} (want the Workshop alone)`);
       await tab("Library"); await click("[data-welcome-close]");
       return v;
     });
@@ -263,10 +271,12 @@ app.whenReady().then(async () => {
         await load();
         await toSettings(); await click("[data-show-welcome]"); await waitFor(() => shown("[data-welcome]"), 4000);
         await click('[data-welcome-go="workshop"]');
-        await waitFor(() => js(`return document.querySelectorAll(".br-scroll .card:not(.skel-card) .thumb-wrap").length > 0`), 8000);
-        await js(`document.querySelector(".br-scroll .card:not(.skel-card) .thumb-wrap")?.click(); return true`);
+        // a Workshop card that stays: one leaving with the list before can't be clicked by hand either (usePresence.ts)
+        const card = '.br-scroll .card:not(.skel-card):not([data-leaving]):has([data-src-badge*="Workshop"]) .thumb-wrap';
+        await waitFor(() => shown(card), 8000);
+        await click(card);
         await waitFor(() => shown(".side-panel .side-body"), 4000);
-      } },
+      }, up: ".side-panel .side-body" },
     };
     for (const id of TIPS) {
       await cell(`tip:${id}`, async () => {
@@ -286,6 +296,7 @@ app.whenReady().then(async () => {
         await c.open();
         await sleep(1500);
         if (await shown(c.sel)) v.push("shown again after a reload");
+        if (c.up && !(await shown(c.up))) v.push(`after the reload its place never came up (${c.up}) — that it stays away proved nothing`);
         // the other tips are untouched by this one's dismiss
         const s = await seen();
         if (s && s.some((x) => x !== id)) v.push(`dismissing ${id} saved ${J(s)}`);

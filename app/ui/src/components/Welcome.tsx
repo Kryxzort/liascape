@@ -82,7 +82,7 @@ export function Welcome({ empty, entering, leaving }: { empty: boolean; entering
           </p>
           <div className="welcome-acts">
             <button type="button" className="btn accent" data-welcome-go="workshop" disabled={!ws}
-              onClick={() => { if (!ws) return; onlySource(ws.name); navigate("browse"); }}>Browse the Workshop</button>
+              onClick={() => { if (!ws) return; onlySource(ws.name, false); navigate("browse"); }}>Browse the Workshop</button>
             <button type="button" className="btn ghost" data-welcome-go="steam" onClick={() => navigate("settings", "workshop")}>Steam settings</button>
           </div>
         </section>

@@ -407,7 +407,7 @@ interface State {
   setQuery(q: string): void; reload(o?: { recent?: boolean; fresh?: (x: Source) => boolean }): Promise<void>; loadMore(): Promise<void>;
   // the Sources section: a source's tick, a click on its name (only it; the same click again brings the ticks back), a
   // failed source asked again (its warning), every source the cooldown refused asked again (at its end)
-  tickSource(name: string, on: boolean): void; tickAll(): void; onlySource(name: string): void; retrySources(indexes: number[]): void; retryCooled(): void;
+  tickSource(name: string, on: boolean): void; tickAll(): void; onlySource(name: string, back?: boolean): void; retrySources(indexes: number[]): void; retryCooled(): void;
   // the shown sources ticked (in their order); the ones the grid shows: the ticked, or the Workshop alone while one of its
   // own views shows (a Yours row's set, a creator's or a scene's list: workshopMode says which, in words)
   tickedSources(): Source[]; viewSources(): Source[]; workshopMode(): string | null;
@@ -954,14 +954,15 @@ export const useStore = create<State>((set, get) => ({
   },
   // A click on a source's name: only it shows (the other ticks kept aside); the same click again, while it shows alone, brings
   // them back. The Workshop's own name also leaves a list (a creator's, a scene's presets) for the whole Workshop.
-  // Guard: probe-filters src:only
-  onlySource(name) {
+  // `back` false (the welcome's "Browse the Workshop"): it shows that source however often it is pressed, the ticks kept
+  // aside stay there. Guard: probe-filters src:only, probe-firstrun welcome:workshop
+  onlySource(name, back = true) {
     const { browseOn: cur, browseOnly: prev } = get();
     const alone = cur.length === 1 && cur[0] === name;
     const leaveList = !!get().wsList && !!get().sources.find((x) => x.name === name)?.supportsTagFilter;
-    if (alone && !prev && !leaveList) return;
-    const next = alone && prev ? prev : [name];
-    const kept = alone ? null : cur;
+    if (alone && !(back && prev) && !leaveList) return;
+    const next = alone && back && prev ? prev : [name];
+    const kept = !alone ? cur : back ? null : prev;
     nextListGen();
     set({ browseOn: next, browseOnly: kept, browseFocus: null, ...(leaveList ? { wsList: null, wsListNote: null } : {}) });
     LS.set("browseOn", next); LS.set("browseOnly", kept);
