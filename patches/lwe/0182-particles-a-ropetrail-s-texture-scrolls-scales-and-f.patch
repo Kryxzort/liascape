@@ -1,7 +1,7 @@
 From 9a1b65fb79a75c5ca017ec90d60647ce86da1400 Mon Sep 17 00:00:00 2001
 From: Kryxzort <101042137+Kryxzort@users.noreply.github.com>
 Date: Sun, 27 Dec 2026 17:14:45 +0530
-Subject: [PATCH 182/184] particles: a ropetrail's texture scrolls, scales and
+Subject: [PATCH 182/186] particles: a ropetrail's texture scrolls, scales and
  fades as in WE
 
 Along a trail that doesn't scroll v runs from 0 at the particle to 1 at segments - 1 intervals behind it, fitted to a

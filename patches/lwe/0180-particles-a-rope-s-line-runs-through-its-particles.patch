@@ -1,7 +1,7 @@
 From 8b7ce57d88bac2160c895df6fb683259128afc53 Mon Sep 17 00:00:00 2001
 From: Kryxzort <101042137+Kryxzort@users.noreply.github.com>
 Date: Sun, 27 Dec 2026 17:14:45 +0530
-Subject: [PATCH 180/184] particles: a rope's line runs through its particles
+Subject: [PATCH 180/186] particles: a rope's line runs through its particles
 
 genericropeparticle.vert puts a vertex at start + right * uvs.x * 2 - 1 on the path without a geometry shader, where WE's
 own geometry shader has start +/- right. So a rope lay beside its particles by half its width and a unit (21 px at size

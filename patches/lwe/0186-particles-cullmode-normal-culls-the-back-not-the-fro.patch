@@ -1,0 +1,89 @@
+From 8d38b3c60af89cdbbc8b8f67807b9e45d906a750 Mon Sep 17 00:00:00 2001
+From: Kryxzort <101042137+Kryxzort@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 22:33:44 +0530
+Subject: [PATCH 186/186] particles: cullmode normal culls the back, not the
+ front
+
+A particle material with cullmode "normal" was culled on the wrong side: every sprite and ribbon that faces the eye was
+gone, and only a mirrored system or a fixed sprite seen from behind was drawn. The core's space is WE's mirrored in y, so
+a quad that winds one way there winds the other way here. Only spritetrail came out right, turned over a second time by
+the cross product in its shader.
+
+WE 2.9.78, a 2D and a 3D scene with each renderer plain, turned half round, mirrored and turned about all three axes: it
+draws what faces the eye and leaves out the mirrored ones and the fixed one from behind. The front face is set for the
+particle draws alone now, and the same are drawn. In the library it is the rope rain of 3276522107 and the birds of
+3479521040 and 3490034653, among others.
+
+Test: liascape host_api_test particle_culls_its_backs. Red without it: a sprite, a rope and a ropetrail that face the eye
+draw nothing.
+
+Origin: ours
+Why: liascape docs/TODO.md (scene compatibility: 3276522107's rain)
+Status: candidate-for-upstream
+Co-Authored-By: Claude Opus 5.6, effort unknown <noreply@anthropic.com>
+---
+ .../Render/Objects/CParticle.cpp              | 23 +++++++++++--------
+ .../Render/Objects/CParticle.h                |  2 ++
+ 2 files changed, 16 insertions(+), 9 deletions(-)
+
+diff --git a/src/core/WallpaperEngine/Render/Objects/CParticle.cpp b/src/core/WallpaperEngine/Render/Objects/CParticle.cpp
+index 7709846..f03b79c 100644
+--- a/src/core/WallpaperEngine/Render/Objects/CParticle.cpp
++++ b/src/core/WallpaperEngine/Render/Objects/CParticle.cpp
+@@ -2815,12 +2815,7 @@ void CParticle::renderSprites () {
+     // For 2D/ortho particles at z≈0, the ortho near plane sits at ndc.z=-1 — any Z offset from
+     // the right vector pushes vertices past the near plane, causing half the quad to be clipped.
+     // GL_DEPTH_CLAMP prevents near/far clipping by clamping depth instead.
+-    glEnable (GL_DEPTH_CLAMP);
+-
+-    // CPass::render() handles: FBO binding, texture setup, uniforms, blending, draw call, cleanup
+-    m_pass->render ();
+-
+-    glDisable (GL_DEPTH_CLAMP);
++    drawPass ();
+ 
+ #if !NDEBUG
+     glPopDebugGroup ();
+@@ -3049,6 +3044,18 @@ void CParticle::smoothRibbonUVs (float uvScale) {
+     }
+ }
+ 
++void CParticle::drawPass () {
++    // the core's space is WE's mirrored in y, so what winds one way there winds the other way here: with `cullmode`
++    // "normal" the back is culled as in WE, not the front. A spritetrail's quad is turned over once more by the cross
++    // product in its shader (ComputeParticleTrailTangents). Guard: host_api_test particle_culls_its_backs
++    glFrontFace (m_useTrailRenderer ? GL_CCW : GL_CW);
++    glEnable (GL_DEPTH_CLAMP);
++    // CPass::render () handles: FBO binding, texture setup, uniforms, blending, draw call, cleanup
++    m_pass->render ();
++    glDisable (GL_DEPTH_CLAMP);
++    glFrontFace (GL_CCW);
++}
++
+ void CParticle::renderRope (const CParticle& source) {
+     if (m_pass == nullptr) {
+ 	return;
+@@ -3102,9 +3109,7 @@ void CParticle::renderRope (const CParticle& source) {
+ 	glBlitFramebuffer (0, 0, w, h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+     }
+ 
+-    glEnable (GL_DEPTH_CLAMP);
+-    m_pass->render ();
+-    glDisable (GL_DEPTH_CLAMP);
++    drawPass ();
+ 
+ #if !NDEBUG
+     glPopDebugGroup ();
+diff --git a/src/core/WallpaperEngine/Render/Objects/CParticle.h b/src/core/WallpaperEngine/Render/Objects/CParticle.h
+index fa68099..da2b128 100644
+--- a/src/core/WallpaperEngine/Render/Objects/CParticle.h
++++ b/src/core/WallpaperEngine/Render/Objects/CParticle.h
+@@ -263,6 +263,8 @@ protected:
+     void renderSprites ();
+     /** draws `source`'s rope with this system's pass (an event child's renderer draws its instances') */
+     void renderRope (const CParticle& source);
++    /** draws the vertices with the system's material, its front faces as in WE */
++    void drawPass ();
+     /** a point of a ribbon: where, half its width there, its colour and alpha */
+     struct RibbonPoint {
+ 	glm::vec3 position { 0.0f };

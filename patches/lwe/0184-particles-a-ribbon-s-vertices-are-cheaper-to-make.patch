@@ -1,7 +1,7 @@
 From aa0d436c38ae32ab35339e6208e7a2a4b2c8784b Mon Sep 17 00:00:00 2001
 From: Kryxzort <101042137+Kryxzort@users.noreply.github.com>
 Date: Mon, 28 Dec 2026 18:48:08 +0530
-Subject: [PATCH 184/184] particles: a ribbon's vertices are cheaper to make
+Subject: [PATCH 184/186] particles: a ribbon's vertices are cheaper to make
 
 3276522107 draws about 26000 ribbon vertices in each of its four wind and rain systems. Making them took 0.65 ms a draw,
 their upload 0.28, and the scene 5.4 ms a frame where one line through all the particles had taken 4.2. Each point of a

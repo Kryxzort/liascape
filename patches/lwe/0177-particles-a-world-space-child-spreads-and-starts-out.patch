@@ -1,7 +1,7 @@
 From 936909407c7e48df4cfddcceb92e1c269a81bbda Mon Sep 17 00:00:00 2001
 From: Kryxzort <101042137+Kryxzort@users.noreply.github.com>
 Date: Sun, 27 Dec 2026 13:06:21 +0530
-Subject: [PATCH 177/184] particles: a world-space child spreads and starts out
+Subject: [PATCH 177/186] particles: a world-space child spreads and starts out
  by its child entry's scale
 
 The patch before this one took a world-space child (system flags bit 0) out of its child entry's scale altogether. That is

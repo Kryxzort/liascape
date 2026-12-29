@@ -216,3 +216,5 @@ https://github.com/gl-transitions/gl-transitions — MIT (`transitions/LICENSE.g
 | lwe | `0182-particles-a-ropetrail-s-texture-scrolls-scales-and-f.patch` | particles: a ropetrail's texture scrolls, scales and fades as in WE | ours | Kryxzort <101042137+Kryxzort@users.noreply.github.com> |
 | lwe | `0183-particles-a-ribbon-faces-the-eye.patch` | particles: a ribbon faces the eye | ours | Kryxzort <101042137+Kryxzort@users.noreply.github.com> |
 | lwe | `0184-particles-a-ribbon-s-vertices-are-cheaper-to-make.patch` | particles: a ribbon's vertices are cheaper to make | ours | Kryxzort <101042137+Kryxzort@users.noreply.github.com> |
+| lwe | `0185-particles-a-system-takes-the-whole-turn-of-its-paren.patch` | particles: a system takes the whole turn of its parents | ours | Kryxzort <101042137+Kryxzort@users.noreply.github.com> |
+| lwe | `0186-particles-cullmode-normal-culls-the-back-not-the-fro.patch` | particles: cullmode normal culls the back, not the front | ours | Kryxzort <101042137+Kryxzort@users.noreply.github.com> |

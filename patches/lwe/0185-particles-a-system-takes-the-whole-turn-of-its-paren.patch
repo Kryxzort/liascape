@@ -1,0 +1,363 @@
+From 3a1fe5a02cecf4d8a51c549a88367f4439191665 Mon Sep 17 00:00:00 2001
+From: Kryxzort <101042137+Kryxzort@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 20:28:05 +0530
+Subject: [PATCH 185/186] particles: a system takes the whole turn of its
+ parents
+
+A particle system's place came from resolveTransform, the 2D form of the parents' chain: the origins turned by the sum of
+the z angles, the scales multiplied, x and y the system's own. Under a parent turned about x or y it stayed in the
+picture's plane: 3276522107's wind bands of the right window, 8.4 units behind an object turned by 90 degrees about y,
+were drawn in the left window, small and too far away, and so were its rain and its drops.
+
+WE multiplies the matrices (GH 0x1401b5170: world = parent world * local), in a 2D scene too. Measured on WE 2.9.78 with
+30 cases in each kind of scene (parents turned about x, y, z and all three, two deep, scaled per axis, mirrored; local and
+world-space systems, velocity, gravity, control points, sprites of every orientation, ropes, trails, child systems): every
+blob is within 3 px of WE's, 25 of 75 and 15 of 57 were. CScene::worldMatrixOf has that chain for the images, models and
+lights, so it is the system's matrix now, mirrored into the core's y-down space, once a frame.
+
+worldMatrixOf stopped at a parent that wasn't built, where resolveTransform read its scene data; both now ask
+CScene::getParentData. A scale of 0 on an axis keeps an inverse, as before.
+
+Test: liascape host_api_test particle_takes_its_parents_whole_turn. Red without it: a system 12 behind a parent turned by
+90 degrees about y lies on the parent, one at 16 under 60 degrees at 16 instead of 8.
+
+Origin: ours
+Why: liascape docs/TODO.md (scene compatibility: 3276522107's wind bands of the right window)
+Status: candidate-for-upstream
+Co-Authored-By: Claude Opus 5.6, effort unknown <noreply@anthropic.com>
+---
+ src/core/WallpaperEngine/Render/CObject.cpp   |  12 +-
+ .../Render/Objects/CParticle.cpp              | 106 +++++-------------
+ .../Render/Objects/CParticle.h                |  15 +--
+ .../Render/Objects/CParticleStock.cpp         |   6 +-
+ .../Render/Wallpapers/CScene.cpp              |  22 +++-
+ .../Render/Wallpapers/CScene.h                |   4 +-
+ 6 files changed, 58 insertions(+), 107 deletions(-)
+
+diff --git a/src/core/WallpaperEngine/Render/CObject.cpp b/src/core/WallpaperEngine/Render/CObject.cpp
+index 7fd8944..614d788 100644
+--- a/src/core/WallpaperEngine/Render/CObject.cpp
++++ b/src/core/WallpaperEngine/Render/CObject.cpp
+@@ -69,17 +69,7 @@ CObject::ResolvedTransform CObject::resolveTransform (const Object& object) cons
+ 	    sLog.error ("Parent transform chain is too deep; possible cycle at object id=", current->id);
+ 	    break;
+ 	}
+-	const auto* parentObject = this->getScene ().getObject (current->parent.value ());
+-	const Object* parentData = parentObject != nullptr ? &parentObject->getObject () : nullptr;
+-	if (parentData == nullptr) {
+-	    // a parent that wasn't built (a layer whose shaders failed) still places its children: its scene data
+-	    for (const auto& candidate : this->getScene ().getScene ().objects) {
+-		if (candidate->id == current->parent.value ()) {
+-		    parentData = candidate.get ();
+-		    break;
+-		}
+-	    }
+-	}
++	const Object* parentData = this->getScene ().getParentData (*current);
+ 	if (parentData == nullptr) {
+ 	    break;
+ 	}
+diff --git a/src/core/WallpaperEngine/Render/Objects/CParticle.cpp b/src/core/WallpaperEngine/Render/Objects/CParticle.cpp
+index 067227d..7709846 100644
+--- a/src/core/WallpaperEngine/Render/Objects/CParticle.cpp
++++ b/src/core/WallpaperEngine/Render/Objects/CParticle.cpp
+@@ -220,7 +220,7 @@ void CParticle::setup () {
+ 	    if (!m_controlPoints[cp.id].linkMouse) {
+ 		if (m_controlPoints[cp.id].worldSpace) {
+ 		    // World space: offset is in screen-centered coords, convert to particle local space
+-		    m_controlPoints[cp.id].position = cp.offset - m_transformedOrigin;
++		    m_controlPoints[cp.id].position = cp.offset - systemOrigin ();
+ 		} else {
+ 		    // Local space: offset is already relative to particle system center
+ 		    m_controlPoints[cp.id].position = cp.offset;
+@@ -281,10 +281,7 @@ void CParticle::takeParentTransform () {
+     if (m_parentSystem == nullptr) {
+ 	return;
+     }
+-    m_transformedOrigin = m_parentSystem->m_transformedOrigin;
+-    m_resolvedScale = m_parentSystem->m_resolvedScale;
+-    m_resolvedAngle = m_parentSystem->m_resolvedAngle;
+-    m_transformValid = true;
++    m_systemMatrix = m_parentSystem->m_systemMatrix;
+ }
+ 
+ std::unique_ptr<CParticle> CParticle::makeChild (ChildSet& set, const glm::vec3& at) {
+@@ -722,12 +719,12 @@ void CParticle::update (float dt) {
+ 		position.y = (mousePos->y * screenHeight) - (screenHeight / 2.0f);
+ 		position.z = 0.0f;
+ 		// its offset, like any, is WE's y-up one
+-		cp.position = toLocal * (position + glm::vec3 (offset.x, -offset.y, offset.z) - m_transformedOrigin);
++		cp.position = toLocal * (position + glm::vec3 (offset.x, -offset.y, offset.z) - systemOrigin ());
+ 	    }
+ 	} else if (cp.worldSpace) {
+ 	    // the scene's space (WE's world: y up from the bottom-left) to this centred one, as the origin's
+ 	    const glm::vec3 centred (offset.x - screenWidth / 2.0f, screenHeight / 2.0f - offset.y, offset.z);
+-	    cp.position = toLocal * (centred - m_transformedOrigin);
++	    cp.position = toLocal * (centred - systemOrigin ());
+ 	} else {
+ 	    // WE's particle space is y-up: mirrored, as the emitters' origins
+ 	    cp.position = glm::vec3 (offset.x, -offset.y, offset.z);
+@@ -758,7 +755,7 @@ void CParticle::update (float dt) {
+ 	    } else if (cp.linkMouse) {
+ 		parentSpace = cp.position;
+ 		if (m_inScene) {
+-		    fromScene (glm::vec3 (systemMatrix () * glm::vec4 (parentSpace, 1.0f)), cp.position, parentSpace);
++		    fromScene (glm::vec3 (m_systemMatrix * glm::vec4 (parentSpace, 1.0f)), cp.position, parentSpace);
+ 		} else {
+ 		    cp.position = m_childLinearInverse * (parentSpace - m_childOffset);
+ 		}
+@@ -2453,70 +2450,35 @@ void CParticle::setupParticleUniforms () {
+ void CParticle::refreshTransform () {
+     // a particle system has a parent like any object (WE's shared base transform, GH 0x14020dcc0): its origin is in
+     // its parent's space, rotated and scaled by the parent's, so it follows a moving or animated parent
+-    const ResolvedTransform transform = this->resolveTransform (m_particle);
+-    const float width = getScene ().getCamera ().getWidth ();
+-    const float height = getScene ().getCamera ().getHeight ();
+-
+-    // from WE's world (y up, (0,0) bottom-left) to this projection's centred, y-down space
+-    glm::vec3 origin = transform.origin;
+-    origin.x -= width / 2.0f;
+-    origin.y = height / 2.0f - origin.y;
+-
+-    m_resolvedScale = transform.scale;
+-    m_resolvedAngle = transform.angle;
+-
+-    if (origin == m_transformedOrigin && m_transformValid) {
+-	return;
++    // The whole chain of matrices, as WE's (GH 0x1401b5170), never its sum of z angles: a parent turned about x or y
++    // turns and carries the system out of the picture's plane (3276522107's wind in the right window).
++    // Guard: host_api_test particle_takes_its_parents_whole_turn
++    const glm::mat4 world = getScene ().worldMatrixOf (m_particle);
++    // from WE's world (y up, (0,0) bottom-left) to this projection's centred, y-down space: mirrored on both sides, as
++    // the system's own space is y down too
++    const glm::mat4 flip = glm::scale (glm::mat4 (1.0f), glm::vec3 (1.0f, -1.0f, 1.0f));
++    m_systemMatrix = flip * world * flip;
++    m_systemMatrix[3].x -= getScene ().getCamera ().getWidth () / 2.0f;
++    m_systemMatrix[3].y += getScene ().getCamera ().getHeight () / 2.0f;
++    // a scale of 0 on an axis ("1 1 0") still has to have an inverse
++    if (std::abs (glm::determinant (glm::mat3 (m_systemMatrix))) < 1e-18f) {
++	for (int i = 0; i < 3; i++) {
++	    m_systemMatrix[i][i] += 1e-6f;
++	}
+     }
+-
+-    m_transformedOrigin = origin;
+-    m_transformValid = true;
+     // (the control points follow in update (): a scene-space one stays where it is in the scene)
+ }
+ 
+-glm::mat3 CParticle::localFromScene () const {
+-    // the inverse of the system's rotation and scale (updateMatrices' order)
+-    glm::vec3 angles = m_particle.angles->value->getVec3 ();
+-    angles.z = m_resolvedAngle;
+-    glm::mat4 m (1.0f);
+-    m = glm::rotate (m, -angles.z, glm::vec3 (0, 0, 1));
+-    m = glm::rotate (m, angles.y, glm::vec3 (0, 1, 0));
+-    m = glm::rotate (m, -angles.x, glm::vec3 (1, 0, 0));
+-    glm::vec3 scale = m_resolvedScale;
+-    for (int i = 0; i < 3; i++) {
+-	if (std::abs (scale[i]) < 1e-6f) {
+-	    scale[i] = 1e-6f;
+-	}
+-    }
+-    m = glm::scale (m, scale);
+-    return glm::inverse (glm::mat3 (m));
+-}
++glm::mat3 CParticle::localFromScene () const { return glm::inverse (glm::mat3 (m_systemMatrix)); }
+ 
+ const Object& CParticle::drawingObject () const {
+     // a child draws where its top-level system draws
+     return m_parentSystem != nullptr ? m_parentSystem->drawingObject () : this->getObject ();
+ }
+ 
+-glm::mat4 CParticle::systemMatrix () const {
+-    // updateMatrices' model matrix without the parallax
+-    glm::vec3 angles = m_particle.angles->value->getVec3 ();
+-    angles.z = m_resolvedAngle;
+-    glm::mat4 m = glm::translate (glm::mat4 (1.0f), m_transformedOrigin);
+-    m = glm::rotate (m, -angles.z, glm::vec3 (0, 0, 1));
+-    m = glm::rotate (m, angles.y, glm::vec3 (0, 1, 0));
+-    m = glm::rotate (m, -angles.x, glm::vec3 (1, 0, 0));
+-    glm::vec3 scale = m_resolvedScale;
+-    for (int i = 0; i < 3; i++) {
+-	if (std::abs (scale[i]) < 1e-6f) {
+-	    scale[i] = 1e-6f;
+-	}
+-    }
+-    return glm::scale (m, scale);
+-}
+-
+ glm::mat4 CParticle::emitterToScene () const {
+     if (m_parentSystem == nullptr) {
+-	return systemMatrix ();
++	return m_systemMatrix;
+     }
+     const glm::mat4 parent = m_eventChild ? m_parentSystem->particleToScene () : m_parentSystem->emitterToScene ();
+     return glm::translate (parent, m_childOffset) * glm::mat4 (m_childLinear);
+@@ -2527,7 +2489,7 @@ glm::mat4 CParticle::particleToScene () const {
+ 	return glm::mat4 (1.0f);
+     }
+     if (m_parentSystem == nullptr) {
+-	return systemMatrix ();
++	return m_systemMatrix;
+     }
+     // an event child's particles go where its parent's do. A static one is placed by the system above it; under a local
+     // child that is still the top-level system's space alone (WE gives it the child's own transform too)
+@@ -2559,25 +2521,9 @@ void CParticle::updateMatrices () {
+ 	this->updateParticleRenderVars ();
+ 	return;
+     }
+-    glm::vec3 scale = m_resolvedScale;
+-    glm::vec3 angles = m_particle.angles->value->getVec3 ();
+-    // z turns with the parents' (resolveTransform's angle is the chain's sum); x and y are the system's own
+-    angles.z = m_resolvedAngle;
+-
+-    m_modelMatrix = glm::mat4 (1.0f);
+-    if (m_worldSpace) {
+-	// its particles are in the scene already, sprites at their own size and upright (placeWorldSpace)
+-	this->applyParallaxToModelMatrix ();
+-    } else {
+-	m_modelMatrix = glm::translate (m_modelMatrix, m_transformedOrigin);
+-	this->applyParallaxToModelMatrix ();
+-
+-	// Negate X and Z rotations to account for Y-flipped coordinate system
+-	m_modelMatrix = glm::rotate (m_modelMatrix, -angles.z, glm::vec3 (0, 0, 1));
+-	m_modelMatrix = glm::rotate (m_modelMatrix, angles.y, glm::vec3 (0, 1, 0));
+-	m_modelMatrix = glm::rotate (m_modelMatrix, -angles.x, glm::vec3 (1, 0, 0));
+-	m_modelMatrix = glm::scale (m_modelMatrix, scale);
+-    }
++    // a world-space system's particles are in the scene already, sprites at their own size and upright (placeWorldSpace)
++    m_modelMatrix = m_worldSpace ? glm::mat4 (1.0f) : m_systemMatrix;
++    this->applyParallaxToModelMatrix ();
+     m_modelMatrixInverse = glm::inverse (m_modelMatrix);
+ 
+     this->updateParticleViewProjection ();
+diff --git a/src/core/WallpaperEngine/Render/Objects/CParticle.h b/src/core/WallpaperEngine/Render/Objects/CParticle.h
+index 5eccf5c..fa68099 100644
+--- a/src/core/WallpaperEngine/Render/Objects/CParticle.h
++++ b/src/core/WallpaperEngine/Render/Objects/CParticle.h
+@@ -195,15 +195,15 @@ protected:
+     void drawFrom (const std::vector<const CParticle*>& instances);
+     [[nodiscard]] bool childAlive () const;
+     void stopEmitters ();
+-    /** from the scene's centred space to the system's: the inverse of its rotation and scale */
+-    /** The top-level system's place in the scene: its model matrix without the parallax */
+-    [[nodiscard]] glm::mat4 systemMatrix () const;
++    /** The top-level system's origin in the scene's centred space */
++    [[nodiscard]] glm::vec3 systemOrigin () const { return glm::vec3 (m_systemMatrix[3]); }
+     /** from the emitters' space (the system's own, a child entry's transform included) to the scene's centred one */
+     [[nodiscard]] glm::mat4 emitterToScene () const;
+     /** from the space the particles live in to the scene's: the identity for a world-space system */
+     [[nodiscard]] glm::mat4 particleToScene () const;
+     /** A rope segment's pieces: the renderer's subdivision + 1 (WE's TRAILSUBDIVISION) */
+     [[nodiscard]] int ropeSubSegments () const;
++    /** from the scene's centred space to the system's: the inverse of its rotation and scale */
+     [[nodiscard]] glm::mat3 localFromScene () const;
+     /** the object whose target a system draws into (a child: its top-level system's) */
+     [[nodiscard]] const Object& drawingObject () const;
+@@ -291,7 +291,7 @@ protected:
+     void updateMatrices ();
+     /** g_Orientation* from the sprite renderer's orientation, in this system's matrices (WE's GH 0x14024fd30) */
+     void updateOrientation ();
+-    /** The system's origin/scale/angle this frame, with its parents' (P36/G04); moves world-space control points */
++    /** m_systemMatrix this frame (P36/G04) */
+     void refreshTransform ();
+     void applyParallaxToModelMatrix ();
+     void updateParticleViewProjection ();
+@@ -460,13 +460,10 @@ private:
+     static constexpr int SPRITE_FLOATS_PER_VERTEX = 17;
+     static constexpr int ROPE_FLOATS_PER_VERTEX = 14;
+ 
+-    // Transformed origin (screen space to centered space conversion)
+     /** emitterToScene () at this step */
+     glm::mat4 m_emitterToScene { 1.0f };
+-    glm::vec3 m_transformedOrigin { 0.0f };
+-    glm::vec3 m_resolvedScale { 1.0f };
+-    float m_resolvedAngle { 0.0f };
+-    bool m_transformValid { false };
++    /** the top-level system's place in the scene with its parents': its model matrix without the parallax */
++    glm::mat4 m_systemMatrix { 1.0f };
+ 
+     // Last known resolution for detecting changes
+     float m_lastScreenWidth { 0.0f };
+diff --git a/src/core/WallpaperEngine/Render/Objects/CParticleStock.cpp b/src/core/WallpaperEngine/Render/Objects/CParticleStock.cpp
+index 8939d6d..788511c 100644
+--- a/src/core/WallpaperEngine/Render/Objects/CParticleStock.cpp
++++ b/src/core/WallpaperEngine/Render/Objects/CParticleStock.cpp
+@@ -530,8 +530,8 @@ OperatorFunc CParticle::createGenericOperator (const GenericParticleOperator& op
+ 	return [this, respond] (std::vector<ParticleInstance>& particles, uint32_t count, const std::vector<ControlPointData>&,
+ 				float, float) {
+ 	    const float w = static_cast<float> (getScene ().getWidth ()), h = static_cast<float> (getScene ().getHeight ());
+-	    const glm::vec3 lo = glm::vec3 (-w / 2.0f, -h / 2.0f, 0.0f) - m_transformedOrigin;
+-	    const glm::vec3 hi = glm::vec3 (w / 2.0f, h / 2.0f, 0.0f) - m_transformedOrigin;
++	    const glm::vec3 lo = glm::vec3 (-w / 2.0f, -h / 2.0f, 0.0f) - systemOrigin ();
++	    const glm::vec3 hi = glm::vec3 (w / 2.0f, h / 2.0f, 0.0f) - systemOrigin ();
+ 	    for (uint32_t i = 0; i < count; i++) {
+ 		auto& p = particles[i];
+ 		for (int axis = 0; axis < 2; axis++) {
+@@ -598,7 +598,7 @@ void CParticle::applyRemap (const void* remapPtr, ParticleInstance& p, const std
+ 		in = glm::length (d) > 0.0f ? mirrored (glm::normalize (d)) : glm::vec3 (0.0f);
+ 		break;
+ 	    }
+-	case RLayerOrigin: in = mirrored (m_transformedOrigin); break;
++	case RLayerOrigin: in = mirrored (systemOrigin ()); break;
+ 	default: break;
+     }
+     float scalar = in.x;
+diff --git a/src/core/WallpaperEngine/Render/Wallpapers/CScene.cpp b/src/core/WallpaperEngine/Render/Wallpapers/CScene.cpp
+index 472cb9b..1c79dc4 100644
+--- a/src/core/WallpaperEngine/Render/Wallpapers/CScene.cpp
++++ b/src/core/WallpaperEngine/Render/Wallpapers/CScene.cpp
+@@ -1221,6 +1221,22 @@ glm::mat4 CScene::localMatrixOf (const Object& object) {
+     return glm::scale (local, scale);
+ }
+ 
++const Object* CScene::getParentData (const Object& object) const {
++    if (!object.parent.has_value ()) {
++	return nullptr;
++    }
++    if (const CObject* parent = this->getObject (object.parent.value ()); parent != nullptr) {
++	return &parent->getObject ();
++    }
++    // a parent that wasn't built (a layer whose shaders failed) still places its children: its scene data
++    for (const auto& candidate : this->getScene ().objects) {
++	if (candidate->id == object.parent.value ()) {
++	    return candidate.get ();
++	}
++    }
++    return nullptr;
++}
++
+ glm::mat4 CScene::worldMatrixOf (const Object& object) const {
+     // world = parent world · local (GH 0x1401b5170), bounded as resolveTransform is
+     const Object* chain[33];
+@@ -1229,11 +1245,11 @@ glm::mat4 CScene::worldMatrixOf (const Object& object) const {
+     chain[count++] = cur;
+ 
+     while (cur->parent.has_value () && count < 33) {
+-	const CObject* parent = this->getObject (cur->parent.value ());
+-	if (parent == nullptr || &parent->getObject () == &object) {
++	const Object* parent = this->getParentData (*cur);
++	if (parent == nullptr || parent == &object) {
+ 	    break;
+ 	}
+-	cur = &parent->getObject ();
++	cur = parent;
+ 	chain[count++] = cur;
+     }
+ 
+diff --git a/src/core/WallpaperEngine/Render/Wallpapers/CScene.h b/src/core/WallpaperEngine/Render/Wallpapers/CScene.h
+index 7841d59..76dc126 100644
+--- a/src/core/WallpaperEngine/Render/Wallpapers/CScene.h
++++ b/src/core/WallpaperEngine/Render/Wallpapers/CScene.h
+@@ -142,7 +142,9 @@ public:
+ 
+     /** An object's own matrix in WE's world: T (origin) · Rz · Ry · Rx · S (GH 0x1401b5170 / 0x14020af40) */
+     [[nodiscard]] static glm::mat4 localMatrixOf (const Object& object);
+-    /** An object's matrix in WE's world with its parents' (a 3D scene's models, image layers and lights) */
++    /** An object's parent as the scene has it, built or not; null without one */
++    [[nodiscard]] const Object* getParentData (const Object& object) const;
++    /** An object's matrix in WE's world with its parents' (a 3D scene's models, image layers and lights; particles) */
+     [[nodiscard]] glm::mat4 worldMatrixOf (const Object& object) const;
+     /** Placed in a 3D scene's world (a model, a particle system, an image that isn't full-screen) */
+     [[nodiscard]] bool drawsInWorld (const CObject& object) const;

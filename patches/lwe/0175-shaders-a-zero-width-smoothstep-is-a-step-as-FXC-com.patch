@@ -1,7 +1,7 @@
 From d164bd67492980fc2177f77b0eb3035a073d7b82 Mon Sep 17 00:00:00 2001
 From: Kryxzort <101042137+Kryxzort@users.noreply.github.com>
 Date: Fri, 25 Dec 2026 01:29:02 +0530
-Subject: [PATCH 175/184] shaders: a zero-width smoothstep is a step, as FXC
+Subject: [PATCH 175/186] shaders: a zero-width smoothstep is a step, as FXC
  compiles it
 
 The fade effect 3124095265 writes smoothstep (1, 1 - u_RightWidth, x). FXC folds the edge difference to

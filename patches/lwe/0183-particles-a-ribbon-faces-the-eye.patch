@@ -1,7 +1,7 @@
 From f9423f25f42611d99b4ba5c4b2cc83ef6b06f7b0 Mon Sep 17 00:00:00 2001
 From: Kryxzort <101042137+Kryxzort@users.noreply.github.com>
 Date: Mon, 28 Dec 2026 02:12:57 +0530
-Subject: [PATCH 183/184] particles: a ribbon faces the eye
+Subject: [PATCH 183/186] particles: a ribbon faces the eye
 
 The cross-sections of a rope or a trail faced straight out of the scene. genericropeparticle.geom turns each segment to
 the eye from its middle when ORIENTATION is 0 (every rope of the library), and WE 2.9.78 does so in a 2D scene too: at
