@@ -568,11 +568,10 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       (`src/backend/Helpers/LivelyPackage.cs`); a web or stream one is skipped with its reason. Left:
       - Web: needs the web player above; `LivelyProperties.json` mapped onto the properties editor, the page's
         `livelyPropertyListener` called (later `livelyAudioListener`).
-      - Stream: a library item is a file in its own folder today. It needs an item that keeps an address (http / https
-        only) behind a play path in the library; the player opening that address with a timeout, reconnects and what shows
-        while offline, reaching only public addresses as the backend's own fetches do (mpv fetches by itself, and a
-        playlist can name other addresses or local files); a card picture, previews, loudness and frame size without
-        reading a file; and for a YouTube page a resolver (the player turns mpv's yt-dlp hook off).
+      - Stream: a library item that plays an address (a live camera, an HLS stream), from a package or a pasted link.
+        Design: `docs/superpowers/specs/2026-12-30-stream-wallpapers.md` (nothing built; seven slices, the first the player
+        refusing connections to non-public addresses). Waits for the owner's answers to its five questions; YouTube pages
+        are proposed left out.
       Our own reader, from the project's wiki only: Lively is GPL-3.0, none of its code is copied or read. Applications
       (Unity / Godot / .exe) are never supported, and there is no Browse source (Lively has no central catalogue).
 - [ ] The compositor's CPU per scene worker mid-transition: `scenes.sh workers` on the real outputs of a quiet machine
