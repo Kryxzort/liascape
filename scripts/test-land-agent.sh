@@ -213,7 +213,7 @@ stubprobe app/shell/probe-sidebar.js lib:thumbFollows lib:reflow lib:strip previ
 X
 stubprobe app/shell/probe-firstrun.js welcome: tip:again zz:other </dev/null
 stubprobe app/shell/probe-logo.js logo:welcome zz:other </dev/null
-stubprobe app/shell/probe-layout.js scroll:bound dock:hover look:plFold perf:plFold perf:dockRepaint zz:other </dev/null
+stubprobe app/shell/probe-layout.js scroll:bound dock:hover look:plFold perf:plFold perf:dockRepaint perf:barFar zz:other </dev/null
 stubprobe app/shell/probe-plbar.js bar:wheel bar:gap </dev/null
 stubprobe app/shell/probe-presence.js bar:remove </dev/null
 echo 'export {};' > app/ui/src/components/PlaylistBar.tsx
@@ -509,7 +509,7 @@ o=$(cd "$M3" && bash scripts/matrix-cells-for.sh --probe-cells 2>/dev/null | tr 
 git -C "$M3" checkout -q -- app
 echo '// x' >> "$M3/app/ui/src/components/PlaylistBar.tsx"
 o=$(cd "$M3" && bash scripts/matrix-cells-for.sh --probe-cells 2>/dev/null | tr '\t' '~' | tr '\n' ' ')
-[ "$o" = "probe-layout.js~scroll:bound|dock:hover|look:plFold|perf:plFold|perf:dockRepaint probe-plbar.js~bar:wheel|bar:gap probe-presence.js~bar:remove " ] \
+[ "$o" = "probe-layout.js~scroll:bound|dock:hover|look:plFold|perf:plFold|perf:dockRepaint|perf:barFar\$ probe-plbar.js~bar:wheel|bar:gap probe-presence.js~bar:remove " ] \
   && ok "PlaylistBar.tsx selects the other probes' named cells only" || bad "PlaylistBar.tsx selected: '$o'"
 # --probes keeps its older contract, a probe file a line: the land-agent.sh that lands a change is the one already on the
 # branch, which runs `for p in $(… --probes …)` as `--probe "$p"`, so a cell there was started as an app (app/shell/lib:preset)
@@ -664,11 +664,11 @@ o=$(cd "$ROOT/app/shell" && env -u DISPLAY node list-cells.js probe-plbar.js 2>&
 M4=$T/count4; mkcount "$M4"; cp "$ROOT"/app/shell/*.js "$M4/app/shell/"
 cat > "$M4/scripts/matrix-cells-for.sh" <<'X'
 case "$f" in
-  bar) runs probe-layout.js 'scroll:bound|dock:hover|look:plFold|perf:plFold|perf:dockRepaint'; runs probe-plbar.js 'bar:wheel|bar:gap'; runs probe-presence.js 'bar:remove' ;;
+  bar) runs probe-layout.js 'scroll:bound|dock:hover|look:plFold|perf:plFold|perf:dockRepaint|perf:barFar$'; runs probe-plbar.js 'bar:wheel|bar:gap'; runs probe-presence.js 'bar:remove' ;;
   esac
 X
 o=$(python3 -I "$ROOT/scripts/arm-cell-counts.py" "$M4" 2>&1 | awk -F'\t' '{ printf "%s %s", $1, $2 }')
-[ "$o" = "14 layout=8 plbar=4 presence=2" ] && ok "the PlaylistBar.tsx arm counts the real probes' lists: 8 + 4 + 2" || bad "PlaylistBar.tsx arm on the real probes: '$o' (want 14 layout=8 plbar=4 presence=2)"
+[ "$o" = "15 layout=9 plbar=4 presence=2" ] && ok "the PlaylistBar.tsx arm counts the real probes' lists: 9 + 4 + 2" || bad "PlaylistBar.tsx arm on the real probes: '$o' (want 15 layout=9 plbar=4 presence=2)"
 # five arms have a cap of their own, a little over what they run now: the hidden cards' and the background operations' probes run
 # whole for the file they guard, the item sidebar's cells sit in five probes and the playlist bar's edits in three, and the screen
 # carousel is most of what probe-screens tests
@@ -684,7 +684,7 @@ g2base=$(tip)
 land "$G2" --skip-review "case 5c: cells and probes"
 [ $code = 0 ] && grep -q -- '^entry probe-matrix.js - × ' "$T/steps" \
   && grep -qx -- 'entry probe-plbar.js - bar:wheel|bar:gap' "$T/steps" && grep -qx -- 'entry probe-presence.js - bar:remove' "$T/steps" \
-  && grep -qx -- 'entry probe-layout.js - scroll:bound|dock:hover|look:plFold|perf:plFold|perf:dockRepaint' "$T/steps" && [ "$(grep -c '^entry' "$T/steps")" = 4 ] \
+  && grep -qxF -- 'entry probe-layout.js - scroll:bound|dock:hover|look:plFold|perf:plFold|perf:dockRepaint|perf:barFar$' "$T/steps" && [ "$(grep -c '^entry' "$T/steps")" = 4 ] \
   && [ "$(grep -c '^matrix' "$T/steps")" = 1 ] && ok "a branch changing a file with matrix cells and other probes' cells runs both, in one run" \
   || bad "cells and probes: exit $code: $out / $(grep '^matrix\|^entry' "$T/steps")"
 
@@ -740,7 +740,7 @@ echo '// k4' >> "$K4/app/ui/src/components/PlaylistBar.tsx"; commit_in "$K4" "Ca
 k4base=$(tip)
 rm -f "$T"/state/matrix-*.ok
 PX_FAILFIRST=1 land "$K4" --skip-review "case 5c: a failed cell and a cell that never ran"
-[ $code != 0 ] && grep -q 'no PASS for' <<<"$out" && grep -q 'perf:dockRepaint' <<<"$out" && [ "$(tip)" = "$k4base" ] && ! grep -q '^coderabbit' "$T/steps" \
+[ $code != 0 ] && grep -q 'no PASS for' <<<"$out" && grep -q 'perf:barFar' <<<"$out" && [ "$(tip)" = "$k4base" ] && ! grep -q '^coderabbit' "$T/steps" \
   && ok "a failed cell that passes alone doesn't stand for a selected cell that printed no PASS" || bad "k4: exit $code: $out"
 
 # ---- 5e. a failed cell run again alone: which landings a rerun may stand for ----
