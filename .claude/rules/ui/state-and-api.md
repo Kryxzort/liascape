@@ -67,7 +67,7 @@ and § Settings & state.
   (`api.browseMany`), each source's lines land in its own buffer and `app/ui/src/store/browseMerge.ts` places them; a
   card that has been on screen never moves. A source still out after `HOLD_MS` (2 s), or 300 ms after an empty grid's
   first answer (`FIRST_MS`), is skipped, and its page merges into the part never on screen when it lands (`joinLate`;
-  `sawCard`, from Browse's observer); a reload keeps the list shown until every source's first page is in or skipped,
+  `sawCard`, from Browse's observer), never waiting for another source's next page under a grid seen to its end; a reload keeps the list shown until every source's first page is in or skipped,
   unless the new view shares no source with it, and a Refresh every source fails keeps it for the retry to replace
   (`docs/decisions.md` § "Merge Browse's sources into one grid that never moves a card you saw"). A source's own filters
   (the Workshop's, the WE folder's) filter only its cards; Hidden is Browse's own row over every source. Guard:

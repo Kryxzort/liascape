@@ -2732,14 +2732,25 @@ app.whenReady().then(async () => {
         const few = ML.slice(0, 12), all = await fromEmpty("c", { [MB]: { items: few, delayMs: 200 }, [MW]: { items: WL, delayMs: 1500 } }, 2600), z0 = all.run?.at(-1);
         console.log(`        all 12 seen, the other 1.5 s: ${told(all)}, moved ${J(all.moved)}`);
         if (all.run?.[0]?.ts.length !== 12 || J(z0.ts) !== J(names([...few, ...WL])) || z0.t > 2100) v.push(`all of MotionBgs' 12 cards seen, Moewalls 1.5 s late: ${told(all)} (want its 60 below them as it answers)`);
-        for (const [t, x, was, now] of [...both.moved, ...slow.moved, ...tight.moved, ...unseen.moved, ...unseenSlow.moved, ...all.moved]) v.push(`${x}, a card that had been on screen, moved after ${t} ms: ${was} to ${now}`);
+        // the same with MotionBgs' second page 1.5 s on its way: Moewalls' cards show as they come, not once that page is in, and
+        // it merges in below what has been seen of them by then
+        const NEXT = Array.from({ length: 12 }, (_, i) => ({ ...ML[i], title: `mb-next-${i + 1}`, pageUrl: `https://fixture.invalid/first/mb-next/${i}`, addedAt: new Date(day + (24 - i) * 3600e3).toISOString() }));
+        await manyStub(`(name, p) => name === ${J(MB)} ? (p === 1 ? { items: ${J(few)}, ms: 200 } : { items: p === 2 ? ${J(NEXT)} : [], ms: p === 2 ? 1500 : 0 }) : { items: p === 1 ? ${J(WL)} : [], ms: p === 1 ? 900 : 0 }`);
+        const wait = await fromEmpty("b", {}, 3600), many = await js(`window.__many.asks.map((a) => a.name + ":" + a.page)`), w0 = wait.run?.[0], w1 = wait.run?.find((x) => x.ts.length > 12), w2 = wait.run?.at(-1);
+        await manyEnd();
+        console.log(`        all 12 seen, their next page 1.5 s: ${told(wait)}, moved ${J(wait.moved)}, asked ${J(many)}`);
+        if (w0?.ts.length !== 12 || w0.shown !== 12 || !many.includes(`${MB}:2`) || w2.ts.length !== 84) v.push(`MotionBgs' 12 cards, all seen, its next page asked and in at the end: ${told(wait)}, asked ${J(many)} — proved nothing`);
+        else if (w1.t - w0.t > 900) v.push(`Moewalls' cards show ${w1.t - w0.t} ms after MotionBgs' (want about 400 ms: they came then, only MotionBgs' next page was still on its way)`);
+        else if (J(w2.ts) !== J([...names(few), ...names(WL)].slice(0, w1.shown).concat(names(NEXT), names(WL).slice(w1.shown - 12)))) v.push(`MotionBgs' next page: from card ${w1.shown - 1} on ${J(w2.ts.slice(w1.shown - 2, w1.shown + 14))} (want its 12 below the ${w1.shown} seen, then the rest)`);
+        if (wait.slid.length) v.push(`${wait.slid.length} cards on screen glided as MotionBgs' next page came (${wait.slid.slice(0, 4).join(" ")})`);
+        for (const [t, x, was, now] of [...both.moved, ...slow.moved, ...tight.moved, ...unseen.moved, ...unseenSlow.moved, ...all.moved, ...wait.moved]) v.push(`${x}, a card that had been on screen, moved after ${t} ms: ${was} to ${now}`);
         if (both.rolls + slow.rolls) v.push(`${both.rolls + slow.rolls} rolls begun on the rows' counts, which jump by 60 (want them counting up alone)`);
         await js(`dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); true`);
         const never = await fromEmpty("bc", { [MB]: { items: ML, delayMs: 200 }, [MW]: { items: WL, delayMs: 60000 } }, 2900), a = never.run?.[0], z = never.run?.at(-1), r = await rowOf(MW);
         console.log(`        one never answers: ${told(never)}, its row ${r?.st}`);
         if (!a || a.t > 1200 || J(z.ts) !== J(names(ML)) || !z.skel) v.push(`Moewalls never answers: ${told(never)} (want MotionBgs' 60 well before 2 s, placeholders under them)`);
         if (r?.st !== "slow" || !r.warn) v.push(`Moewalls never answers: its row ${J(r)} (want its warning)`);
-      } finally { writeFix({ [MB]: MB_ITEMS, [MW]: MW_ITEMS }); await page(`const i = m.q(".topbar .tsearch input.search"); if (i?.value) { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(i, ""); i.dispatchEvent(new Event("input", { bubbles: true })); }`); await sleep(400); await fold(); await srcDone(); }
+      } finally { await manyEnd(); writeFix({ [MB]: MB_ITEMS, [MW]: MW_ITEMS }); await page(`const i = m.q(".topbar .tsearch input.search"); if (i?.value) { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(i, ""); i.dispatchEvent(new Event("input", { bubbles: true })); }`); await sleep(400); await fold(); await srcDone(); }
       return v;
     });
 

@@ -704,14 +704,24 @@ function joinLate(streams: Stream[], src: number) {
   const head = grid.slice(0, grid.findLastIndex((w) => seen.has(w.pageUrl)) + 1);
   const free = unplaced(streams, grid.slice(head.length)), from = frontier(free);
   const set = (l: Stream[], late: boolean) => l.map((x) => (x.src === src ? { ...x, late, base: Math.max(0, from * x.size - x.shown) } : x));
-  const r = drain(set(free, false), mergeModeOf(st.browseFilter, streams.length === 1), new Set(head.map((w) => w.pageUrl)));
+  // the sources whose next page its cards would wait for, so skipped, late in their turn: that page merges in below what has
+  // been seen, as this one does. Either none of its cards could be placed, or every card has been on screen and the page is on
+  // its way: like an empty grid, there is nothing new to look at meanwhile. Guard: probe-filters src:first
+  const skip = new Set<number>(), had = free.find((x) => x.src === src)!.shown;
+  const place = () => drain(set(free, false).map((x) => (skip.has(x.src) ? { ...x, late: true } : x)), mergeModeOf(st.browseFilter, streams.length === 1), new Set(head.map((w) => w.pageUrl)));
+  let r = place();
+  for (;;) {
+    const me = r.streams.find((x) => x.src === src)!;
+    const wait = !me.buf.length ? [] : me.shown === had ? holding(r.streams) : head.length === grid.length && !skip.size ? holding(r.streams).filter((x) => x.loading) : [];
+    if (!wait.length) break;
+    for (const x of wait) skip.add(x.src);
+    r = place();
+  }
   // a short page the merge stops after, waiting for its next: the grid would shrink meanwhile, so that one is asked first
   const short = head.length + r.out.length < grid.length && r.streams.find((x) => x.src === src && !x.buf.length && x.hasMore);
   useStore.setState(short ? { streams: set(streams, true) } : { streams: r.streams, wallpapers: [...head, ...r.out] });
-  // none of its cards could be placed (every card has been on screen, say): the page they wait for is asked now. Placeholders
-  // near the view ask it only if they come there, and until then the source would show nothing at all
-  const none = r.streams.some((x) => x.src === src && x.buf.length && x.shown === free.find((y) => y.src === src)!.shown);
-  const ask = short ? [short] : none ? holding(r.streams).filter((x) => !x.loading) : [];
+  // a skipped source's page not on its way yet is asked now: the sooner it lands, the more of the grid is still to be merged
+  const ask = short ? [short] : r.streams.filter((x) => skip.has(x.src) && !x.loading);
   askPages(browseGen, ask.map((x) => ({ source: x.src, page: x.page + 1 })));
   if (!short) drainNow();
 }

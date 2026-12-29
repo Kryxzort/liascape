@@ -12,7 +12,8 @@ import type { Wallpaper } from "../api/client";
 // look at meanwhile: it waits FIRST_MS from the first answer, long enough that sources answering together come out merged as a
 // Refresh would merge them, and goes on without the rest, `late` until they answer. A late or slow source's page, when it lands,
 // merges in the same order into the part of the grid that has never been on screen (store/index.ts joinLate): a block of its
-// own at the end would be no merge, and a card the user saw never moves. A source whose page failed is skipped until it is
+// own at the end would be no merge, and a card the user saw never moves. Where its cards would themselves wait for another source's
+// next page under a grid seen to its end, that source is late in its turn. A source whose page failed is skipped until it is
 // asked again (its row's warning, a click retries it), then late. Guard: probe-filters src:merge, src:slow, src:fail, src:first
 
 export const HOLD_MS = 2000, FIRST_MS = 300;
