@@ -45,6 +45,14 @@
 //                     ordinary time (a slow side read never holds the library back)
 //   intro:steamLate   /steam/status answered 6 s late: the cards and the filter toggle show within the opening's ordinary time,
 //                     seconds before it; its answer is applied once it lands (the Favourites row dims, signed out)
+//   browse:steamLate  the same late /steam/status, Browse opened as the cards show: its first cards come seconds before it, and
+//                     its first page is asked once, not again when the status lands
+//   browse:favLate    Favourites ✓ saved on the Workshop, a signed-in /steam/status 3 s late: Browse asks no source's page
+//                     before or after it (the set is the page's own), and the favourites once it is in
+//   browse:gone       the backend gone in the page's first pass (/library and Browse's first ask refused), back for the next:
+//                     Browse asks again by itself and shows its cards
+//   browse:refused:settings, browse:refused:sources  the first /settings or /sources answered with a 500, then the socket lost
+//                     and back (everything read again): Browse's first page is asked once in all, and its cards show
 //   intro:steamFail:500, intro:steamFail:refused  /steam/status answered with a 500, or refused as by a closed port: the
 //                     cards and the filter toggle show in the opening's ordinary time, with no error in the Library
 //   intro:hiddenCold  a hidden Library card on an ordinary start: in no frame from the page's first script on is it in the grid
@@ -172,11 +180,12 @@ async function shot(name) { const img = await win.webContents.capturePage(); fs.
 // = its items 8 times over (each copy its own path, the same pictures: rows to join and room to scroll), `slow` = `many`
 // with GET /settings answered SLOW_DATA_MS after the page's first frame (the sampler's), `wait` = `many` with GET /library
 // answered `ms` after it, `sideHang` = `many` with GET /library/ops (a side read) held 30 s, `hiddenHang` = the same
-// with GET /hidden, `steamLate` = `many` with GET /steam/status and `hiddenLate` = GET /hidden answered `ms` after it, `steam500` / `steamRefused` = `many`
+// with GET /hidden, `steamLate` = `many` with GET /steam/status and `hiddenLate` = GET /hidden answered `ms` after it, `favLate` = `steamLate` with a signed-in status, `gone` = `many`
+// with GET /library and Browse's first ask refused as by a closed port, all back after it, `no<path>` = `many` with the first GET of that path answered with a 500, `steam500` / `steamRefused` = `many`
 // with GET /steam/status answered with a 500 / refused as by a closed port, `failed` = GET /library refused with the backend's words (a 500), `dead` = every request refused
 // as by a closed port (a TypeError, as fetch throws), `hung` = every request never answered, `sideFail` = `failed` with GET
 // /library/ops held; the last four until the cell sets window.__libUp (the backend back: a hung request stays hung)
-const STUB = (kind, ms = 0) => `(() => { const f = window.fetch.bind(window), many = ["many", "slow", "wait", "sideHang", "hiddenHang", "steamLate", "steam500", "steamRefused"].includes(${J(kind)});
+const STUB = (kind, ms = 0) => `(() => { const f = window.fetch.bind(window), many = ["many", "slow", "wait", "sideHang", "hiddenHang", "steamLate", "favLate", "gone", "no/settings", "no/sources", "steam500", "steamRefused"].includes(${J(kind)});
   window.fetch = async (u, o) => { const p = new URL(String(u?.url ?? u), location.href).pathname, get = !o?.method || o.method === "GET";
     if (${J(kind)} === "dead" && !window.__libUp) throw new TypeError("Failed to fetch");
     if (${J(kind)} === "hung" && !window.__libUp) return new Promise(() => {});
@@ -184,11 +193,25 @@ const STUB = (kind, ms = 0) => `(() => { const f = window.fetch.bind(window), ma
     if ((${J(kind)} === "failed" || ${J(kind)} === "sideFail") && get && p === "/library" && !window.__libUp)
       return new Response(JSON.stringify({ error: "the library's index can't be read" }), { status: 500, headers: { "Content-Type": "application/json" } });
     if (get && p === ({ sideHang: "/library/ops", hiddenHang: "/hidden" })[${J(kind)}]) { await new Promise((ok) => setTimeout(ok, 30000)); return f(u, o); }
+    // the backend gone for the library and for Browse's first ask, back right after that ask
+    if (${J(kind)} === "gone" && !window.__back && (p === "/library" || p === "/browse/many")) { if (p === "/library") window.__libGone = true; else window.__back = true; throw new TypeError("Failed to fetch"); }
+    if (${J(kind)} === "no" + p && get && !window.__refused) { window.__refused = true;
+      return new Response(JSON.stringify({ error: "it can't be read" }), { status: 500, headers: { "Content-Type": "application/json" } }); }
+    if (get && p === "/library") window.__libAsks = (window.__libAsks ?? 0) + 1;
+    // Browse's pages, for the browse: cells: three cards a source, each ask kept
+    if (["steamLate", "favLate", "gone", "no/settings", "no/sources"].includes(${J(kind)}) && p === "/browse/many") { const asks = JSON.parse(o.body).asks; (window.__asks ??= []).push(...asks.map((a) => a.source + ":" + a.page));
+      return new Response(asks.map((a) => JSON.stringify({ source: a.source, page: a.page, items: a.page > 1 ? [] : [1, 2, 3].map((i) => ({ title: "late-" + a.source + "-" + i, thumbnailUrl: "",
+        animatedThumbnailUrl: null, pageUrl: "https://fixture.invalid/late/" + a.source + "/" + i, addedAt: null })) }) + "\\n").join(""), { status: 200, headers: { "Content-Type": "application/x-ndjson" } }); }
+    if (${J(kind)} === "favLate" && p === "/workshop/my-favorites") { window.__favAsked = Math.round(performance.now());
+      return new Response(JSON.stringify({ signedIn: true, version: 1, loading: null, error: null, items: [] }), { status: 200, headers: { "Content-Type": "application/json" } }); }
     if (${J(kind)} === "steam500" && get && p === "/steam/status") { window.__failed = true;
       return new Response(JSON.stringify({ error: "the status can't be read" }), { status: 500, headers: { "Content-Type": "application/json" } }); }
     if (${J(kind)} === "steamRefused" && get && p === "/steam/status") { window.__failed = true; throw new TypeError("Failed to fetch"); }
-    if (get && p === ({ wait: "/library", steamLate: "/steam/status", hiddenLate: "/hidden" })[${J(kind)}]) { const at = (window.__intro?.phase[0]?.[0] ?? 0) + ${ms};
-      await new Promise((ok) => setTimeout(ok, Math.max(0, at - performance.now()))); window.__lateAt = Math.round(performance.now()); }
+    if (get && p === ({ wait: "/library", steamLate: "/steam/status", favLate: "/steam/status", hiddenLate: "/hidden" })[${J(kind)}]) { const at = (window.__intro?.phase[0]?.[0] ?? 0) + ${ms};
+      await new Promise((ok) => setTimeout(ok, Math.max(0, at - performance.now())));
+      // the late answer itself: stamped once it is there (\`wait\`'s /library goes on below)
+      if (p !== "/library") { const r = ${J(kind)} !== "favLate" ? await f(u, o) : new Response(JSON.stringify({ signedIn: true, rejected: false, accountName: "probe", daysLeft: null, mode: "steamapp", usable: true }), { status: 200, headers: { "Content-Type": "application/json" } });
+        window.__lateAt = Math.round(performance.now()); return r; } }
     // the copies have no files: the backend is never asked to make their previews ahead (it would work at files that aren't there
     // through the cells after this one)
     if (many && p === "/previews/seen") return new Response(null, { status: 204 });
@@ -205,7 +228,7 @@ const STUB = (kind, ms = 0) => `(() => { const f = window.fetch.bind(window), ma
 // shell's ask to the address. `cast`: the window's frames as Chromium draws them, from the page's first one (a CDP screencast
 // started on the blank page before it; a frame counts once the navigation has committed): an array filled as they come,
 // [{ t (ms, this process's clock), png }]
-async function open({ intro = true, reduced = false, stub = null, stubMs = 0, cast = false, sampleMs = 3000 } = {}) {
+async function open({ intro = true, reduced = false, stub = null, stubMs = 0, cast = false, sampleMs = 3000, pre = null } = {}) {
   // the new one before the old one goes: with no window left the app would quit
   const old = win;
   win = new BrowserWindow({ show: true, useContentSize: true, width: 1200, height: 800, webPreferences: { backgroundThrottling: false } });
@@ -213,6 +236,7 @@ async function open({ intro = true, reduced = false, stub = null, stubMs = 0, ca
   await win.loadURL("about:blank"); // a page first: the debugger's Page domain needs a renderer
   const d = win.webContents.debugger; d.attach("1.3"); await d.sendCommand("Page.enable");
   await d.sendCommand("Page.addScriptToEvaluateOnNewDocument", { source: SAMPLER(sampleMs) });
+  if (pre) await d.sendCommand("Page.addScriptToEvaluateOnNewDocument", { source: pre });
   if (stub) await d.sendCommand("Page.addScriptToEvaluateOnNewDocument", { source: STUB(stub, stubMs) });
   await d.sendCommand("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: reduced ? "reduce" : "" }] });
   win.focus();
@@ -747,6 +771,72 @@ app.whenReady().then(async () => {
       if (before.late == null && before.off) v.push("Favourites reads as signed out before Steam's status is known");
       if (!(await until(async () => (await fav()).off, LATE + 3000))) v.push(`Steam's status, answered late, was never applied: ${J(await fav())}`);
       return v;
+    });
+    const openBrowse = () => js(`(() => { const t = [...document.querySelectorAll(".tab")].find((x) => x.textContent.trim() === "Browse"); t?.click(); return !!t; })()`);
+    await cell("browse:steamLate", async () => {
+      const LATE = 6000;
+      await open({ stub: "steamLate", stubMs: LATE });
+      if (!(await cardsAndToggle())) return ["no card with a filter toggle within 20 s"];
+      if (!(await openBrowse())) return ["no Browse tab"];
+      const at = await js(`new Promise((ok) => { const f = () => { const t = Math.round(performance.now());
+        if ([...document.querySelectorAll(".br-scroll .card:not(.skel-card) [data-title]")].some((e) => e.dataset.title.startsWith("late-"))) ok({ t, late: window.__lateAt ?? null });
+        else if (t > 20000) ok(null); else requestAnimationFrame(f); }; f(); })`);
+      if (!at) return [`Browse showed no card within 20 s (asked ${J(await js(`window.__asks ?? []`))})`];
+      const v = [];
+      if (at.late != null) v.push(`Browse's first cards came at ${at.t} ms, only once /steam/status had answered (at ${at.late} ms)`);
+      if (!(await until(() => js(`window.__lateAt != null`), LATE + 3000))) return [...v, "/steam/status never answered — proved nothing"];
+      await sleep(1500); // the pass ends, and a second load would have gone out
+      const firsts = (await js(`window.__asks ?? []`)).filter((a) => a.endsWith(":1"));
+      console.log(`        Browse's first cards at ${at.t} ms, Steam's status answered ${LATE} ms after the logo; first pages asked: ${J(firsts)}`);
+      if (new Set(firsts).size !== firsts.length) v.push(`a source's first page was asked more than once: ${J(firsts)}`);
+      return v;
+    });
+    const browseCards = () => js(`[...document.querySelectorAll(".br-scroll .card:not(.skel-card) [data-title]")].filter((e) => e.dataset.title.startsWith("late-")).length`);
+    const firstPages = async () => (await js(`window.__asks ?? []`)).filter((a) => a.endsWith(":1"));
+    await cell("browse:gone", async () => {
+      await open({ stub: "gone" });
+      if (!(await cardsAndToggle())) return ["no card with a filter toggle within 20 s"];
+      if (!(await js(`!!window.__libGone && !!window.__back`))) return ["the first pass didn't lose both /library and Browse's ask — proved nothing"];
+      if (!(await openBrowse())) return ["no Browse tab"];
+      const n = await until(browseCards, 5000), firsts = await firstPages();
+      console.log(`        ${n ?? 0} cards; first pages asked once the backend was back: ${J(firsts)}`);
+      if (!n) return [`Browse shows no card with the backend back (asked ${J(firsts)}): its failed first load stayed`];
+      return new Set(firsts).size !== firsts.length ? [`a source's first page was asked more than once: ${J(firsts)}`] : [];
+    });
+    for (const what of ["settings", "sources"]) await cell(`browse:refused:${what}`, async () => {
+      // the page's sockets, to lose one
+      await open({ stub: `no/${what}`, pre: `{ const W = window.WebSocket; window.__socks = []; window.WebSocket = class extends W { constructor(...a) { super(...a); window.__socks.push(this); } }; }` });
+      if (!(await cardsAndToggle())) return ["no card with a filter toggle within 20 s"];
+      if (!(await openBrowse())) return ["no Browse tab"];
+      await sleep(1000);
+      const before = await firstPages(), lib0 = await js(`window.__libAsks ?? 0`);
+      if (!(await js(`!!window.__refused`))) return [`the page never asked /${what} — proved nothing`];
+      if (what === "settings" && !(await browseCards())) return [`no card in Browse after a refused /settings (asked ${J(before)}) — proved nothing`];
+      await js(`window.__socks.forEach((x) => x.close()); true`);
+      if (!(await until(() => js(`(window.__libAsks ?? 0) > ${lib0}`), 10000))) return ["the page didn't read everything again after its socket was lost — proved nothing"];
+      await sleep(1500);
+      const n = await browseCards(), firsts = await firstPages(), v = [];
+      console.log(`        first pages asked: ${J(before)} before the socket was lost, ${J(firsts)} in all; ${n} cards`);
+      if (!n) v.push("Browse shows no card once everything was read again");
+      if (new Set(firsts).size !== firsts.length) v.push(`a source's first page was asked again when the socket came back: ${J(firsts)}`);
+      return v;
+    });
+    await cell("browse:favLate", async () => {
+      const LATE = 3000, ws = (await http("GET", "/sources")).json?.find((x) => x.supportsTagFilter && x.available)?.name;
+      if (!ws) return ["no Workshop source — proved nothing"];
+      const f = { sort: "trend", trendDays: 7, include: ["@favorites"], exclude: [], featureMatch: "all", genreMatch: "any" };
+      if (!win) { await open(); await frames(); } // run alone: a page to read the saved view from
+      const kept = await js(`JSON.stringify(["browseOn", "browseOnly", "browseFilter"].map((k) => ["liascape." + k, localStorage.getItem("liascape." + k)]))`);
+      try {
+        await open({ stub: "favLate", stubMs: LATE, pre: `localStorage.setItem("liascape.browseOn", ${J(J([ws]))}); localStorage.setItem("liascape.browseOnly", "null"); localStorage.setItem("liascape.browseFilter", ${J(J(f))});` });
+        if (!(await cardsAndToggle())) return ["no card with a filter toggle within 20 s"];
+        if (!(await openBrowse())) return ["no Browse tab"];
+        if (!(await until(() => js(`window.__favAsked != null`), LATE + 5000))) return ["the favourites were never asked: the saved ✓ didn't count — proved nothing"];
+        await sleep(1500);
+        const r = await js(`({ asks: window.__asks ?? [], late: window.__lateAt, fav: window.__favAsked })`);
+        console.log(`        status at ${r.late} ms, favourites asked at ${r.fav} ms, pages asked ${J(r.asks)}`);
+        return r.asks.length ? [`Browse asked ${J(r.asks)} with Favourites ✓ saved (want no page asked: the set is the page's own)`] : [];
+      } finally { await js(`for (const [k, x] of ${kept}) { if (x === null) localStorage.removeItem(k); else localStorage.setItem(k, x); } true`); }
     });
     for (const [how, stub] of [["500", "steam500"], ["refused", "steamRefused"]]) await cell(`intro:steamFail:${how}`, async () => {
       await open({ stub });

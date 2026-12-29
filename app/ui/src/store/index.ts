@@ -904,6 +904,7 @@ export const useStore = create<State>((set, get) => ({
   // this init into that very gap — or a relaunch). Retry until it answers; a read that failed never becomes what the
   // page shows (a failed /library taken as [] would say "Library is empty" for good while a wallpaper plays).
   async init() {
+    browseLoaded = false;
     eventsOpened.then(() => rereadPlaying(set, get));
     // a library read unanswered by now: the backend is down, not slow, and the Library says so with Retry while this keeps
     // trying. One that answered while a read its cards wait for (/hidden, the settings) is still out shows now.
@@ -915,8 +916,13 @@ export const useStore = create<State>((set, get) => ({
         ...(hiddenAnswer && hiddenAnswer.gen === hiddenGen ? { hidden: hiddenAnswer.h } : {}) });
       else set({ libraryError: BACKEND_DOWN_WORDS });
     }, BACKEND_DOWN_MS);
-    for (let i = 0; !(await get().resync()); i++) await new Promise((r) => setTimeout(r, Math.min(250 * 2 ** i, 2000)));
-    await get().reload();
+    for (let i = 0; !(await get().resync()); i++) {
+      // the backend went away in that pass: a first load that left Browse empty went with it, and is due again.
+      // Guard: probe-intro browse:gone
+      if (!get().wallpapers.length) browseLoaded = false;
+      await new Promise((r) => setTimeout(r, Math.min(250 * 2 ** i, 2000)));
+    }
+    if (!browseLoaded) await loadBrowse(get); // the settings or the sources couldn't be read
   },
   // API: everything the page mirrors from the backend, read as one — at start (init) and after every WS reconnect
   // (App.tsx: a backend restart or any gap in the push events — what changed meanwhile was never pushed). Each piece
@@ -1362,7 +1368,9 @@ export const useStore = create<State>((set, get) => ({
   // Retry on the Library's error: everything read again, as at start (a refused read may have been the backend restarting),
   // in a pass of its own: no request has a time limit, so a read of the pass before may never answer. Guard: probe-intro intro:hung
   async retryLibrary() {
-    if (await get().resync(true)) await get().reload();
+    // Browse's first load, still due, is the pass's own (readBackend); a later Retry reads its list again
+    const again = browseLoaded;
+    if (await get().resync(true) && (again || !browseLoaded)) await loadBrowse(get);
   },
   // The Undo count is read beside the library, never after it: a slow library read would hold the Undo of another page's
   // delete back. Guard: probe-hidden undo:heldReads
@@ -2168,6 +2176,11 @@ function rereadLibrary(get: () => State) {
 }
 // grows with every readBackend pass: one a fresh pass (Retry) replaced applies nothing when it answers at last
 let passGen = 0;
+// Browse's first load has gone out: once a page (init), by the pass that read what it needs, else after init's last pass
+let browseLoaded = false;
+// The first load asked outside a pass. It counts only with the sources there: without them nothing was asked, and the next
+// pass that reads them loads it; a pass after one that counted leaves the grid as it is. Guard: probe-intro browse:refused:*
+function loadBrowse(get: () => State) { browseLoaded = get().sources.length > 0; return get().reload(); }
 const BACKEND_DOWN_WORDS = "Liascape's backend isn't answering, so your library can't be shown.";
 // why a request failed: the backend's own words when it gave some (api/client.ts apiError), else its status
 function whyFailed(e: unknown, notJson = "its answer made no sense") {
@@ -2263,17 +2276,17 @@ async function readBackend(set: Setter, get: () => State): Promise<boolean> {
   };
   const settings = r(api.settings()).then((v) => { land(() => { if (v && !settingsSavePending) { set({ settings: v.v }); theme(); } }); return v; });
   const themes = r(api.themes()).then((v) => land(() => { if (v) { set({ themes: v.v }); theme(); } }));
+  const hidden = r(hiddenRead, false).then((v) => land(() => {
+    if (v && hGen === hiddenGen) set({ hidden: { library: v.v.library ?? {}, browse: v.v.browse ?? {} } }); // none changed meanwhile
+  }));
   // The cards, in one update (Intro.tsx turns the logo into the cards this one builds): the library, once the reads that
   // would change the cards right after are in or have failed too. The hidden ones would show and leave again; the theme and
   // the settings (motion, glow, scenes) would repaint them. What a card only wears (the playing ring, why a scene can't play)
   // doesn't hold it back. One of these that hangs holds the cards until init's bound (BACKEND_DOWN_MS), which then shows
   // the library without it: a hidden card in the grid is better than no library at all, and it leaves should /hidden
   // answer after all. Guard: probe-intro intro:sideHang, intro:steamLate, intro:hiddenLate, intro:hiddenHang
-  const cards = Promise.all([r(libRead), r(hiddenRead, false), settings, themes]).then(([lib, hidden]) => land(() => {
-    const p: Partial<State> = {};
-    if (lib) { if (libraryNewest(libGen)) p.libraryItems = keepSame(get().libraryItems, lib.v); p.libraryRead = true; p.libraryError = null; }
-    if (hidden && hGen === hiddenGen) p.hidden = { library: hidden.v.library ?? {}, browse: hidden.v.browse ?? {} }; // none changed meanwhile
-    set(p);
+  const cards = Promise.all([r(libRead), hidden, settings, themes]).then(([lib]) => land(() => {
+    if (lib) set({ ...(libraryNewest(libGen) ? { libraryItems: keepSame(get().libraryItems, lib.v) } : {}), libraryRead: true, libraryError: null });
   }));
   // what plays: the screens, the selection, its bar and its ring, together (playingPatch), after the cards, whose titles the
   // line names
@@ -2288,7 +2301,8 @@ async function readBackend(set: Setter, get: () => State): Promise<boolean> {
     if (bar) bars.bring(bar.v);
     void bars.follow(); // (the same bar wanted, but an earlier read of it failed)
   }));
-  const sources = Promise.all([r(api.sources()), settings]).then(([v, ss]) => land(() => {
+  const sourcesRead = r(api.sources());
+  const sources = Promise.all([sourcesRead, settings]).then(([v, ss]) => land(() => {
     if (!v) return;
     const st = get(), p: Partial<State> = { sources: v.v };
     // a fresh install ticks only the source Browse showed first before the merge (the first shown): its first Browse
@@ -2301,10 +2315,24 @@ async function readBackend(set: Setter, get: () => State): Promise<boolean> {
     set(p);
   }));
   const side = <T,>(p: Promise<T>, apply: (v: T) => void) => r(p, false).then((v) => land(() => { if (v) apply(v.v); }));
-  await Promise.all([cards, playing, sources,
+  const steam = side(api.steamStatus(), (v) => { set({ steam: v }); coolFromRead(v); });
+  // Browse's first load, once what it asks for and leaves out is known: the sources, their ticks and the settings, and the
+  // hidden cards. Two saved filters show a set of the page's own instead of asking (localSetOn), so they wait for what
+  // decides it: Favourites ✓ for Steam's sign-in, In my library ✓ for the library. A cooldown not known yet changes nothing:
+  // the load asks during a known one too, and the backend's refusal, sent without asking Steam, starts it here (onLine).
+  // Guard: probe-intro browse:steamLate, browse:favLate
+  const browse = Promise.all([sourcesRead, settings, sources, hidden]).then(async ([src, ss]) => {
+    if (!src || !ss) return; // init loads it after its last pass
+    const f = get().browseFilter;
+    if (get().isWorkshop() && !isLocalSet(setModesOf(f, false)) && isLocalSet(setModesOf(f, true))) await steam;
+    if (get().localSetOn()) await cards;
+    if (gen !== passGen || browseLoaded) return;
+    browseLoaded = true;
+    void get().reload();
+  });
+  await Promise.all([cards, playing, sources, steam, browse,
     side(api.playlistNames(), (v) => set({ playlistNames: v })),
     side(api.undoDepth(), (v) => set(undoOf(v))),
-    side(api.steamStatus(), (v) => { set({ steam: v }); coolFromRead(v); }),
     side(api.steamTodo(), (v) => set({ steamTodo: "finished" in v && v.finished ? null : v })),
     side(api.libraryOps(), (v) => set({ libraryOps: v })),
   ]);
