@@ -906,11 +906,11 @@ export const useStore = create<State>((set, get) => ({
   async init() {
     eventsOpened.then(() => rereadPlaying(set, get));
     // a library read unanswered by now: the backend is down, not slow, and the Library says so with Retry while this keeps
-    // trying. One that answered while a side read of its pass is still out shows now rather than wait for it.
-    // Guard: probe-intro intro:dead, intro:sideHang
+    // trying. One that answered while a read its cards wait for (/hidden, the settings) is still out shows now.
+    // Guard: probe-intro intro:dead, intro:hiddenHang
     setTimeout(() => {
       if (get().libraryRead || get().libraryError) return;
-      // with the hidden cards when /hidden answered too and none changed since. Guard: probe-intro intro:sideHang:hidden
+      // with the hidden cards when /hidden answered too and none changed since (the settings hang)
       if (libraryAnswer) set({ libraryItems: keepSame(get().libraryItems, libraryAnswer), libraryRead: true,
         ...(hiddenAnswer && hiddenAnswer.gen === hiddenGen ? { hidden: hiddenAnswer.h } : {}) });
       else set({ libraryError: BACKEND_DOWN_WORDS });
@@ -2117,7 +2117,7 @@ useStore.subscribe((s, was) => { if (s.screens !== was.screens || s.selected !==
 // and init keeps trying meanwhile. Counted from init, so the app's own code loading (seconds under Vite's dev server)
 // doesn't use it up. Guard: probe-intro intro:wait:10s, intro:dead
 const BACKEND_DOWN_MS = 15000;
-// the last library a read answered with, as soon as it answers (readBackend applies it with the rest of its pass); the
+// the last library a read answered with, as soon as it answers (readBackend applies it once what its cards need is in); the
 // hidden cards the same, with the hiddenGen its read started in
 let libraryAnswer: LibraryItem[] | null = null;
 let hiddenAnswer: { h: HiddenState; gen: number } | null = null;
@@ -2245,51 +2245,68 @@ async function readBackend(set: Setter, get: () => State): Promise<boolean> {
   // moment of All's list before it
   const screensRead = api.screens();
   const barRead = screensRead.then((v) => effectiveTarget(v, selectionOf(v, pickedIn(v, get().picked))), () => get().barTarget()).then((of) => bars.ask(of));
-  const [sources, themes, settings, cur, lib, bar, names, depth, steam, todo, ops, hidden, screens] = await Promise.all([
-    r(api.sources()), r(api.themes()), r(api.settings()), r(curQ.reply), r(libRead), r(barRead),
-    r(api.playlistNames(), false), r(api.undoDepth(), false), r(api.steamStatus(), false), r(api.steamTodo(), false),
-    r(api.libraryOps(), false), r(hiddenRead, false), r(screensRead, false),
-  ]);
-  if (gen !== passGen) return !unreachable; // a fresh pass (Retry) replaced this one: its answers are the ones to show
-  const st = get();
-  const playingLine = st.status === "" || st.status === buildPlayingStatus(get); // no transient notice showing
-  const p: Partial<State> = {};
-  if (sources) {
-    p.sources = sources.v;
+  // Each answer is applied as it lands, never after a slower one that has nothing to do with it (Steam's status on a slow line
+  // kept the whole library back). A pass that a fresh one (Retry) replaced applies nothing, late answers included.
+  const land = (apply: () => void) => {
+    if (gen !== passGen) return;
+    const st = get(), playingLine = st.status === "" || st.status === buildPlayingStatus(get); // no transient notice showing
+    apply();
+    if (playingLine) get().refreshPlayingStatus(); // the now-playing line follows (a transient notice reverts to it itself)
+  };
+  // settings and themes come in either order: the theme once both are known
+  const theme = () => {
+    const { themes: tl, settings: ss } = get();
+    if (!tl.length || !ss) return;
+    const name = (ss.theme as string) || tl[0]?.name, t = tl.find((x) => x.name === name) ?? tl[0];
+    applyThemeVars(t); set({ theme: t });
+  };
+  const settings = r(api.settings()).then((v) => { land(() => { if (v && !settingsSavePending) { set({ settings: v.v }); theme(); } }); return v; });
+  const themes = r(api.themes()).then((v) => land(() => { if (v) { set({ themes: v.v }); theme(); } }));
+  // The cards, in one update (Intro.tsx turns the logo into the cards this one builds): the library, once the reads that
+  // would change the cards right after are in or have failed too. The hidden ones would show and leave again; the theme and
+  // the settings (motion, glow, scenes) would repaint them. What a card only wears (the playing ring, why a scene can't play)
+  // doesn't hold it back. One of these that hangs holds the cards until init's bound (BACKEND_DOWN_MS), which then shows
+  // the library without it: a hidden card in the grid is better than no library at all, and it leaves should /hidden
+  // answer after all. Guard: probe-intro intro:sideHang, intro:steamLate, intro:hiddenLate, intro:hiddenHang
+  const cards = Promise.all([r(libRead), r(hiddenRead, false), settings, themes]).then(([lib, hidden]) => land(() => {
+    const p: Partial<State> = {};
+    if (lib) { if (libraryNewest(libGen)) p.libraryItems = keepSame(get().libraryItems, lib.v); p.libraryRead = true; p.libraryError = null; }
+    if (hidden && hGen === hiddenGen) p.hidden = { library: hidden.v.library ?? {}, browse: hidden.v.browse ?? {} }; // none changed meanwhile
+    set(p);
+  }));
+  // what plays: the screens, the selection, its bar and its ring, together (playingPatch), after the cards, whose titles the
+  // line names
+  const playing = Promise.all([r(curQ.reply), r(screensRead, false), r(barRead), cards]).then(([cur, screens, bar]) => land(() => {
+    const by = cur && curQ.fresh() ? byTarget(cur.v) : null;
+    if (cur) set({ keepCurrent: !!cur.v?.keep, scenesBlocked: cur.v?.scenesBlocked ?? null, ...(by ? { playingBy: by } : {}), ...(curQ.holdFresh() ? { vramHold: cur.v?.vramHold ?? null } : {}) });
+    // the screens only when their read succeeded; the ring of every selection from /current.screens, not only from events.
+    // Guard: probe-screens screens:ring:reload
+    if (screens && sGen === screensEvents) get().setScreens(screens.v, { playing: curQ.fresh() });
+    else if (by) set(playingPatch(get(), by));
+    // the bar only while it is still the selection's and unedited since; another one picked meanwhile is read by itself
+    if (bar) bars.bring(bar.v);
+    void bars.follow(); // (the same bar wanted, but an earlier read of it failed)
+  }));
+  const sources = Promise.all([r(api.sources()), settings]).then(([v, ss]) => land(() => {
+    if (!v) return;
+    const st = get(), p: Partial<State> = { sources: v.v };
     // a fresh install ticks only the source Browse showed first before the merge (the first shown): its first Browse
-    // scrapes one site, not all of them. Guard: probe-firstrun src:fresh
+    // scrapes one site, not all of them; which are shown is in the settings. Guard: probe-firstrun src:fresh
     if (!st.sources.length && LS.get<string[] | null>("browseOn", null) == null) {
-      const shown = shownSources({ sources: sources.v, settings: (settings && !settingsSavePending ? settings.v : null) ?? st.settings });
+      const shown = shownSources({ sources: v.v, settings: (ss && !settingsSavePending ? ss.v : null) ?? st.settings });
       p.browseOn = shown.length ? [shown[0].name] : [];
       LS.set("browseOn", p.browseOn);
     }
-  }
-  if (themes) p.themes = themes.v;
-  if (settings && !settingsSavePending) p.settings = settings.v;
-  const tl = p.themes ?? st.themes, ss = p.settings ?? st.settings;
-  if (tl.length && ss) {
-    const name = (ss.theme as string) || tl[0]?.name;
-    const theme = tl.find((t) => t.name === name) ?? tl[0] ?? null;
-    if (theme) { applyThemeVars(theme); p.theme = theme; }
-  }
-  if (cur) { if (curQ.fresh()) p.playingBy = byTarget(cur.v); p.keepCurrent = !!cur.v?.keep; p.scenesBlocked = cur.v?.scenesBlocked ?? null; if (curQ.holdFresh()) p.vramHold = cur.v?.vramHold ?? null; }
-  if (lib) { if (libraryNewest(libGen)) p.libraryItems = keepSame(st.libraryItems, lib.v); p.libraryRead = true; p.libraryError = null; }
-  if (names) p.playlistNames = names.v;
-  if (depth) Object.assign(p, undoOf(depth.v));
-  if (steam) p.steam = steam.v;
-  if (todo) p.steamTodo = "finished" in todo.v && todo.v.finished ? null : todo.v;
-  if (ops) p.libraryOps = ops.v;
-  if (hidden && hGen === hiddenGen) p.hidden = { library: hidden.v.library ?? {}, browse: hidden.v.browse ?? {} }; // none changed meanwhile
-  set(p);
-  // the screens only when their read succeeded; the ring of every selection from /current.screens, not only from events.
-  // Guard: probe-screens screens:ring:reload
-  if (screens && sGen === screensEvents) get().setScreens(screens.v, { playing: curQ.fresh() });
-  else if (p.playingBy) set(playingPatch(get(), p.playingBy));
-  // the bar only while it is still the selection's and unedited since; another one picked meanwhile is read by itself
-  if (bar) bars.bring(bar.v);
-  void bars.follow(); // (the same bar wanted, but an earlier read of it failed)
-  if (steam) coolFromRead(steam.v);
-  if (playingLine) get().refreshPlayingStatus(); // the now-playing line follows (a transient notice reverts to it itself)
+    set(p);
+  }));
+  const side = <T,>(p: Promise<T>, apply: (v: T) => void) => r(p, false).then((v) => land(() => { if (v) apply(v.v); }));
+  await Promise.all([cards, playing, sources,
+    side(api.playlistNames(), (v) => set({ playlistNames: v })),
+    side(api.undoDepth(), (v) => set(undoOf(v))),
+    side(api.steamStatus(), (v) => { set({ steam: v }); coolFromRead(v); }),
+    side(api.steamTodo(), (v) => set({ steamTodo: "finished" in v && v.finished ? null : v })),
+    side(api.libraryOps(), (v) => set({ libraryOps: v })),
+  ]);
   return !unreachable;
 }
 
