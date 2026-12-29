@@ -552,6 +552,9 @@ let currentAsks = 0;
 let holdEvents = 0;
 // `screens-changed` events seen so far: a page's /screens read is applied only if none landed since it was asked
 let screensEvents = 0;
+// `steam-todo` events seen so far: a /steam-todo read is applied only if none landed since it was asked. An older one would end
+// a step that began meanwhile, or bring back one that ended. Guard: probe-steam steam:todoStale
+let todoEvents = 0;
 // applies asked so far: only the newest one's reply sets the screens here, an older one's would undo it (its events still land)
 let applies = 0;
 function askCurrent() {
@@ -1676,7 +1679,7 @@ export const useStore = create<State>((set, get) => ({
   onPwCode(c) { if (get().pwLogin) set({ pwLogin: { step: c.kind, hint: c.hint, retry: c.retry, busy: false, error: null } }); },
   // back to the first step with the error (its password field starts empty: the password is never kept)
   onPwError(message) { if (get().pwLogin) set({ pwLogin: { step: "credentials", hint: null, retry: false, busy: false, error: message } }); },
-  setSteamTodo(t) { set({ steamTodo: t && "finished" in t && t.finished ? null : t }); },
+  setSteamTodo(t) { todoEvents++; set({ steamTodo: t && "finished" in t && t.finished ? null : t }); },
   setLibraryOps(ops) { set({ libraryOps: ops }); },
 
   openExternal(body) { api.open(body).catch(() => {}); },
@@ -2253,7 +2256,7 @@ async function readBackend(set: Setter, get: () => State): Promise<boolean> {
     if (gen === passGen && !get().libraryRead && !(e instanceof TypeError)) set({ libraryError: libraryFailedWords(e) });
     throw e;
   });
-  const curQ = askCurrent(), hGen = hiddenGen, sGen = screensEvents;
+  const curQ = askCurrent(), hGen = hiddenGen, sGen = screensEvents, tGen = todoEvents;
   const hiddenRead = api.hidden().then((v) => { hiddenAnswer = { h: { library: v.library ?? {}, browse: v.browse ?? {} }, gen: hGen }; return v; });
   // the bar of the screen that will be selected (the first read brings the selection kept in screens.json): one read, and no
   // moment of All's list before it
@@ -2333,7 +2336,7 @@ async function readBackend(set: Setter, get: () => State): Promise<boolean> {
   await Promise.all([cards, playing, sources, steam, browse,
     side(api.playlistNames(), (v) => set({ playlistNames: v })),
     side(api.undoDepth(), (v) => set(undoOf(v))),
-    side(api.steamTodo(), (v) => set({ steamTodo: "finished" in v && v.finished ? null : v })),
+    side(api.steamTodo(), (v) => { if (tGen === todoEvents) set({ steamTodo: "finished" in v && v.finished ? null : v }); }),
     side(api.libraryOps(), (v) => set({ libraryOps: v })),
   ]);
   return !unreachable;

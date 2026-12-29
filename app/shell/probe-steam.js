@@ -45,6 +45,10 @@
 //   steam:todoWords       the Library's line saying what to click in Steam ("s2: click Subscribe in Steam, then Next", "Click
 //                         Unsubscribe on …") stays while the to-do does, over a tab switch, and ends with it; a newer message isn't
 //                         ended with it; "Steam is limiting requests …", with no to-do, ends after its 5 s
+//   steam:todoStale       a GET /steam-todo held until the backend has said something newer (at the page's start, on a reconnect)
+//                         changes nothing: a step that began meanwhile keeps its panel and its words on the Library's line, the
+//                         second of two quick steps isn't put back to the first, an ended to-do stays gone; with nothing newer
+//                         said, the reconnect's answer shows
 //   side:unsub:copying    "Unsubscribe without deleting" in the Library's sidebar: the Library's line says "Copying s1 into your
 //                         library…" until the answer's words replace it
 //   steam:todoMotion:on|off  per frame: a playlist bar appearing → the dock's translateY passes through in-between values; fold /
@@ -350,6 +354,9 @@ const STUB = `(() => {
   // from the page's start
   window.__favs = localStorage.getItem("__probe_favs_hold") === "1" ? { hold: true } : null;
   window.__favsLet = (b) => { const F = window.__favs ?? {}; F.hold = false; if (b) F.answer = b; for (const r of (F.pending ?? []).splice(0)) r(); return true; };
+  // GET /steam-todo (steam:todoStale): what it answers (window.__todo, idle by default), read as it is asked; window.__todoHold = []:
+  // an ask waits until the cell calls its resolver; __probe_todo_hold = held from the page's start
+  window.__todoHold = localStorage.getItem("__probe_todo_hold") === "1" ? [] : null;
   const items = Array.from({ length: 6 }, (_, i) => ({ title: "ws-" + (i + 1), thumbnailUrl: "", animatedThumbnailUrl: null,
     pageUrl: "https://steamcommunity.com/sharedfiles/filedetails/?id=" + (930000 + i), resolution: "1920 x 1080", isScene: false,
     workshopId: String(930000 + i), addedAt: null, description: "fake", authorName: "probe", authorId: "76561190000000007", fileSizeBytes: 1000,
@@ -404,7 +411,8 @@ const STUB = `(() => {
       if (localStorage.getItem("__probe_oneoff_real") === "1") return f(u, o);
       return res(window.__oneOff ?? { route: "steamapp", missing: null }); }
     // the Steam to-do: idle at load, every button's POST recorded (steam:todo)
-    if (p === "/steam-todo") return res({ finished: true });
+    if (p === "/steam-todo") { const out = res(window.__todo ?? { finished: true });
+      return window.__todoHold ? new Promise((r) => window.__todoHold.push(() => r(out))) : out; }
     if (p.startsWith("/steam-todo/") && m === "POST") { st.calls.push({ p, body: null }); return res(p.endsWith("use-steam-app") ? { error: null } : null); }
     // a Workshop item's subscription (steam:sub:*): the state a cell sets in window.__wsState, every write recorded
     if (p === "/workshop/state" && m === "POST") {
@@ -2659,6 +2667,56 @@ app.whenReady().then(async () => {
         await drained(0, LIMIT); await sleep(500); await says("Steam's limit", LIMIT);
         await sleep(5300); await says("Steam's limit, 5.8 s on", base);
       } finally { await resubDone(); }
+      return v;
+    });
+    // A /steam-todo answer older than the backend's last steam-todo event (the store's todoEvents)
+    await cell("steam:todoStale", async () => {
+      const v = [];
+      const UNSUB = "Click Unsubscribe on the page Steam opened, then Next.";
+      const step = (n) => ({ action: "unsubscribe", index: n, total: 2, remaining: 3 - n, current: { id: `90000000${n}`, title: `s${n}` }, delivered: false, message: null, busy: false });
+      const title = () => page(`return document.querySelector("[data-steam-todo] [data-st-title]")?.textContent ?? null;`);
+      const shows = async (what, want) => { const got = await title(); if (got !== want) v.push(`${what}: the panel shows ${J(got)}, want ${J(want)}`); };
+      const says = async (what) => { const got = await libLine(); if (got !== UNSUB) v.push(`${what}: the line says ${J(got)}, want ${J(UNSUB)}`); };
+      const begins = async (n) => { await ev("steam-todo", step(n)); await ev("unsub-progress", { done: 0, total: 0, currentId: "", finished: true, openedInSteam: 1, message: UNSUB }); await sleep(800); };
+      const held = () => waitFor(() => js(`(window.__todoHold?.length ?? 0) > 0`), 6000);
+      const answer = async () => { await js(`{ const h = window.__todoHold; window.__todoHold = null; h.forEach((r) => r()); } true`); await sleep(900); };
+      // the socket drops and is back: the to-do is asked again, answered with what it is now (`now`) once the cell lets it
+      const reconnect = async (now) => { await js(`window.__todo = ${J(now)}; window.__todoHold = []; window.__wsDrop()`); return held(); };
+      await setSettings({ morphs: true, glows: true, liveWallpaperBehindAllTabs: false });
+      try {
+        // the page's start: the step begins while the first read is out
+        await js(`localStorage.setItem("__probe_todo_hold", "1"); true`);
+        await load(SIGNED_IN);
+        await js(`localStorage.removeItem("__probe_todo_hold"); true`);
+        await tab("Library");
+        if (!(await held())) return ["the page's start asked no /steam-todo — proved nothing"];
+        await begins(1);
+        if ((await title()) !== "s1") return [`no panel for the step before the old answer (${J(await title())}) — proved nothing`];
+        await says("the step began");
+        await answer();
+        await shows("the page's first read, asked before the step", "s1"); await says("the page's first read, asked before the step");
+        await ev("steam-todo", { finished: true }); await sleep(800);
+        await shows("the to-do ended", null);
+        // a reconnect: the same
+        if (!(await reconnect({ finished: true }))) return [...v, "the reconnect asked no /steam-todo — proved nothing"];
+        await begins(1); await answer();
+        await shows("a reconnect's read, asked before the step", "s1"); await says("a reconnect's read, asked before the step");
+        // two quick steps: the read was asked during the first
+        if (!(await reconnect(step(1)))) return [...v, "the second reconnect asked no /steam-todo — proved nothing"];
+        await ev("steam-todo", step(2)); await sleep(800); await answer();
+        await shows("a read asked during the step before", "s2");
+        // the other way: the to-do ended while the read was out
+        if (!(await reconnect(step(2)))) return [...v, "the third reconnect asked no /steam-todo — proved nothing"];
+        await ev("steam-todo", { finished: true }); await sleep(800); await answer();
+        await shows("a read asked before the to-do ended", null);
+        // nothing newer said: the answer is the news (a step that began while the socket was down)
+        if (!(await reconnect(step(1)))) return [...v, "the fourth reconnect asked no /steam-todo — proved nothing"];
+        await answer();
+        await shows("a reconnect with no event since", "s1");
+      } finally {
+        await js(`localStorage.removeItem("__probe_todo_hold"); window.__todo = null; { const h = window.__todoHold ?? []; window.__todoHold = null; h.forEach((r) => r()); } true`);
+        await ev("steam-todo", { finished: true }); await sleep(500);
+      }
       return v;
     });
     await cell("side:resubOff", async () => {
