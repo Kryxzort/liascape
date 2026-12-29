@@ -30,7 +30,7 @@ public static class SteamCommunity
 
     public static string Base => Environment.GetEnvironmentVariable("LIASCAPE_STEAM_COMMUNITY") is { Length: > 0 } b ? b.TrimEnd('/') : RealBase;
 
-    public sealed record Profile(string SteamId, string? Name, string? Avatar);
+    [Liascape.Web.ApiShape] public sealed record Profile(string SteamId, string? Name, string? Avatar);
     public sealed record Comment(string Id, string Author, string? AuthorId, string? Avatar, long Time, string Text);
     public sealed record CommentPage(int Total, int Start, List<Comment> Comments);
 

@@ -85,7 +85,7 @@ public static class ServerHost
                 Console.WriteLine($"error: {ctx.Request.Method} {ctx.Request.Path}: {e.GetType().Name}: {e.Message}");
                 if (ctx.Response.HasStarted) return;
                 ctx.Response.StatusCode = e is SteamCooldownException ? 429 : 500;
-                await ctx.Response.WriteAsJsonAsync(e is SteamCooldownException cd ? cd.Body : new { error = e.Message });
+                await ctx.Response.WriteAsJsonAsync(e is SteamCooldownException cd ? cd.Body : new ErrorAnswer(e.Message));
             }
         });
         app.UseWebSockets();
@@ -1006,7 +1006,7 @@ public static class ServerHost
         app.MapPost("/steam/app-presence", () =>
         {
             SteamClientHold.Beat();
-            return Results.Json(new { connected = SteamClientHold.Connected, beatMs = (int)SteamClientHold.HeartbeatEvery.TotalMilliseconds });
+            return Results.Json(new AppPresenceAnswer(SteamClientHold.Connected, (int)SteamClientHold.HeartbeatEvery.TotalMilliseconds));
         });
         app.MapPost("/steam/qr/start", () => { SteamOps.StartQr(); return Results.Ok(); });
         app.MapPost("/steam/qr/cancel", () => { SteamOps.CancelQr(); return Results.Ok(); });
@@ -1046,7 +1046,7 @@ public static class ServerHost
             Console.WriteLine($"workshop: {r.WorkshopId}: Open on Steam — {(ok ? "opened its page in the Steam app" : "the Steam app couldn't be opened")}");
             var s = SettingsService.Load();
             bool watching = r.Watch == "favorite" && !SteamAuthService.HasUsableSignIn(s) && SteamFavoriteWatch.Start(r.WorkshopId!, s);
-            return Results.Json(new { ok, watching });
+            return Results.Json(new OpenPageAnswer(ok, watching));
         });
         // how "Download without subscribing" (POST /download {oneOff}) would get an item: {route: "steamapp" | "subscribe" | null, missing}
         // (WorkshopDownloader.OneOffRouteFor) — the Browse sidebar's right-click menu asks as it opens. Local only: no Steam request
@@ -1087,11 +1087,8 @@ public static class ServerHost
         app.MapPost("/steam-todo/reopen", () => { SteamTodo.Reopen(); return Results.Ok(); });
         app.MapPost("/steam-todo/skip", () => { SteamTodo.Skip(); return Results.Ok(); });
         app.MapPost("/steam-todo/stop", () => { SteamTodo.Stop(); return Results.Ok(); });
-        app.MapPost("/steam-todo/use-steam-app", async () => Results.Json(new { error = await SteamTodo.UseSteamAppAsync() }));
-        app.MapGet("/workshop/queue", () => Results.Json(new
-        {
-            pending = WorkshopUnsubQueue.SnapshotPending(), hasPending = WorkshopUnsubQueue.HasPending(),
-        }));
+        app.MapPost("/steam-todo/use-steam-app", async () => Results.Json(new UseSteamAppAnswer(await SteamTodo.UseSteamAppAsync())));
+        app.MapGet("/workshop/queue", () => Results.Json(new QueueAnswer(WorkshopUnsubQueue.SnapshotPending(), WorkshopUnsubQueue.HasPending())));
 
         // ---- playback ---------------------------------------------------------------------
         // API: `screen` = a screen's id (it gets the wallpaper as its own) or "all"/absent (every screen follows All again)
@@ -1413,6 +1410,13 @@ public static class ServerHost
     // POST /playlist/delete, /playlist/rename: the name the playlist was / is saved under; a delete is a step on the Undo stack
     [ApiShape] public sealed record PlaylistDeletedAnswer(string Name, UndoDepthAnswer Undo);
     [ApiShape] public sealed record PlaylistRenamedAnswer(string Name);
+
+    // the Steam routes' own small answers
+    [ApiShape] public sealed record AppPresenceAnswer(bool Connected, int BeatMs);
+    [ApiShape] public sealed record OpenPageAnswer(bool Ok, bool Watching);
+    // `Error` null = done: the one refusal answered with 200 (the to-do stays as it was and its panel says why)
+    [ApiShape] public sealed record UseSteamAppAnswer(string? Error);
+    [ApiShape] public sealed record QueueAnswer(List<string> Pending, bool HasPending);
 
     // ---- request DTOs --------------------------------------------------------------------
     [ApiShape] public record BrowseReq(int Source, int Page, string? Query, WorkshopFilter? Filter, WorkshopList? List = null, BrowseSort? Sort = null);

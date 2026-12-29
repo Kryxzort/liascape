@@ -124,7 +124,7 @@ export class ApiError extends Error {
   }
 }
 async function apiError(path: string, r: Response): Promise<ApiError> {
-  let body: { error?: string; signIn?: boolean; cooldownMs?: number } | null = null;
+  let body: B.ErrorAnswer | null = null;
   if (r.headers.get("content-type")?.includes("json")) { try { body = await r.json(); } catch { /* not JSON after all */ } }
   return new ApiError(body?.error ?? `${path} → ${r.status}`, r.status, body?.signIn === true,
     r.status === 429 && typeof body?.cooldownMs === "number" ? body.cooldownMs : null);

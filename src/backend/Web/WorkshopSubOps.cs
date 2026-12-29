@@ -43,22 +43,24 @@ public static class WorkshopSubOps
         }
     }
 
-    /// `{<id>: {subscribed, pending: "subscribe" | "unsubscribe" | null, inLibrary}}`. Subscribed = its folder is in one of
+    /// `{<id>: {subscribed, pending: "subscribe" | "unsubscribe" | null, inLibrary, onDisk}}`. Subscribed = its folder is in one of
     /// Steam's Workshop roots or it was subscribed here this session, and it isn't blocked / pending in
     /// the unsubscribe queue — or a subscribe is under way (the Steam to-do / a download / this toggle).
-    public static Dictionary<string, object> State(IEnumerable<string> ids)
+    public static Dictionary<string, StateAnswer> State(IEnumerable<string> ids)
     {
         var now = Snap.Read();
         var lib = new HashSet<string>(LibraryService.LoadAll().Where(i => i.WorkshopId != null).Select(i => i.WorkshopId!), StringComparer.Ordinal);
-        var result = new Dictionary<string, object>(StringComparer.Ordinal);
+        var result = new Dictionary<string, StateAnswer>(StringComparer.Ordinal);
         foreach (var id in ids.Where(ValidId).Distinct().Take(500))
         {
             var (p, subscribed, onDisk) = now.Of(id);
-            // onDisk: its folder is still in a Steam Workshop root — the WE-local list drops it once Steam deleted it
-            result[id] = new { subscribed, pending = p, inLibrary = lib.Contains(id), onDisk };
+            result[id] = new(subscribed, p, lib.Contains(id), onDisk);
         }
         return result;
     }
+
+    // `OnDisk`: its folder is still in a Steam Workshop root — the WE-local list drops it once Steam deleted it
+    [ApiShape] public sealed record StateAnswer(bool Subscribed, string? Pending, bool InLibrary, bool OnDisk);
 
     /// Is this item subscribed, by State()'s rule? (a one-off download leaves the user's own subscription alone)
     public static bool IsSubscribed(string id) => Snap.Read().Of(id).Subscribed;
@@ -105,7 +107,7 @@ public static class WorkshopSubOps
 
     /// Subscribe without importing. `{subscribed, inSteamTodo, message}`; throws what the subscribe threw (after saying so on WS).
     /// `viaSteamApp`: through the Steam client whatever the mode (WorkshopDownloader.SubscribeOnlyAsync).
-    public static async Task<object> SubscribeAsync(string id, string? title, bool viaSteamApp = false)
+    public static async Task<SubscribeAnswer> SubscribeAsync(string id, string? title, bool viaSteamApp = false)
     {
         SteamTodo.RememberTitle(id, title);
         var s = SettingsService.Load();
@@ -128,11 +130,13 @@ public static class WorkshopSubOps
             AfterSubscribe(id);
             _ = PresetDownloads.SubscribeBaseAsync(id); // a preset: its base scene too
             Progress(id, 1, r.Message, done: true);
-            return new { subscribed = true, inSteamTodo = false, message = r.Message };
+            return new(true, false, r.Message);
         }
         if (r.Todo is { } entry) _ = WatchTodoAsync(id, entry);
-        return new { subscribed = false, inSteamTodo = true, message = r.Message };
+        return new(false, true, r.Message);
     }
+
+    [ApiShape] public sealed record SubscribeAnswer(bool Subscribed, bool InSteamTodo, string Message);
 
     // the page route: the entry ends with the user's Next (or Steam's files appearing — SteamTodo.Turn), Skip / Stop, or "Let the
     // Steam app do all N". A preset's base: Next = the user subscribed on its page, whose required-items prompt is Steam's way
@@ -195,7 +199,7 @@ public static class WorkshopSubOps
     /// unsubscribe) first becomes the library's own copy at the same path (LibraryService.KeepOwnCopy); an owned copy needs
     /// nothing. Only then is the unsubscribe queued, so a copy that fails unsubscribes nothing. `{inLibrary, kept}` (kept = the
     /// links turned into copies). Guard: scripts/test-steam-signin.sh § 3 i. (unsubscribe-keep)
-    public static async Task<object> UnsubscribeKeepAsync(string id, string? title)
+    public static async Task<KeepAnswer> UnsubscribeKeepAsync(string id, string? title)
     {
         await _keepGate.WaitAsync();
         try
@@ -217,8 +221,10 @@ public static class WorkshopSubOps
             Console.WriteLine($"workshop: {id}: unsubscribe without deleting from the Browse sidebar — {items.Count} library item(s) kept ({kept} copied out of Steam's folder)");
             SteamOps.StartDrain();
             if (kept > 0) LibraryFactsOps.Kick("own copy"); // its size on disk, now the copy's
-            return new { inLibrary = items.Count > 0, kept };
+            return new(items.Count > 0, kept);
         }
         finally { _keepGate.Release(); }
     }
+
+    [ApiShape] public sealed record KeepAnswer(bool InLibrary, int Kept);
 }

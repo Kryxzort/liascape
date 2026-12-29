@@ -330,18 +330,21 @@ public static class SteamTodo
     {
         lock (_gate)
         {
-            if (_queue.Count == 0) return new { finished = true };
+            if (_queue.Count == 0) return new FinishedAnswer(true);
             var c = _queue[0];
-            return new
-            {
-                action = c.Action == Kind.Subscribe ? "subscribe" : "unsubscribe",
-                index = _finished + 1, total = _finished + _queue.Count, remaining = _queue.Count,
-                current = new { id = c.Id, title = c.Title }, delivered = c.Delivered, message = _message, busy = _busy,
+            return new Answer(c.Action == Kind.Subscribe ? "subscribe" : "unsubscribe",
+                _finished + 1, _finished + _queue.Count, _queue.Count,
+                new(c.Id, c.Title), c.Delivered, _message, _busy,
                 // it moves on by itself when Steam's files for it appear (absent when its page opened — Turn)
-                autoNext = c.Action == Kind.Subscribe && c.AbsentAtTurn,
-            };
+                AutoNext: c.Action == Kind.Subscribe && c.AbsentAtTurn);
         }
     }
+
+    // two shapes, not one with nulls: the UI tells an idle to-do by `finished`, which a running one never sends
+    [ApiShape] public sealed record FinishedAnswer(bool Finished);
+    [ApiShape] public sealed record Answer(string Action, int Index, int Total, int Remaining, CurrentAnswer Current, bool Delivered,
+        string? Message, bool Busy, bool AutoNext);
+    public sealed record CurrentAnswer(string Id, string Title);
 
     static void Broadcast() => EventBus.Broadcast("steam-todo", Payload());
 }

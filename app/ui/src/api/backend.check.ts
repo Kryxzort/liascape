@@ -27,6 +27,8 @@ type Api = typeof UI.api;
 type BrowseMany = Parameters<Api["browseMany"]>[0];
 // a Browse card without the page's own `src`, which the backend neither sends nor reads
 type Card = Omit<UI.Wallpaper, "src">;
+// the Steam to-do with an entry in it: it never sends `finished`, which only tells the two apart
+type TodoStep = Omit<Exclude<UI.SteamTodo, { finished: true }>, "finished">;
 
 export type Checked = [
   // library
@@ -99,6 +101,33 @@ export type Checked = [
   Ok<Reads<UI.TransitionUniform, B.TransitionServiceEffectUniform>>,
   // player state
   Ok<Reads<Answer<Api["current"]>, B.ServerHostCurrentAnswer>>,
+  // Steam and the Workshop: the sign-in, the to-do (idle: `finished` alone), the sidebars' community pieces, favourites
+  Ok<Reads<Omit<Answer<Api["steamStatus"]>, "cooldownAsked" | "cooldownAt">, B.SteamOpsStatusAnswer>>,
+  Ok<Reads<NonNullable<Answer<Api["steamStatus"]>["found"]>, B.SteamOpsFoundAnswer>>,
+  Ok<Reads<Answer<Api["steamAppPresence"]>, B.ServerHostAppPresenceAnswer>>,
+  Ok<Reads<Answer<Api["openSteamPage"]>, B.ServerHostOpenPageAnswer>>,
+  Ok<Reads<Extract<UI.SteamTodo, { finished: true }>, B.SteamTodoFinishedAnswer>>,
+  Ok<Reads<TodoStep, B.SteamTodoAnswer>>,
+  Ok<Reads<TodoStep["current"], B.SteamTodoCurrentAnswer>>,
+  Ok<Reads<Exclude<Awaited<ReturnType<Api["steamTodoAction"]>>, void>, B.ServerHostUseSteamAppAnswer>>,
+  Ok<Reads<Answer<Api["workshopQueue"]>, B.ServerHostQueueAnswer>>,
+  Ok<Reads<UI.WorkshopSubState, B.WorkshopSubOpsStateAnswer>>,
+  Ok<Reads<UI.OneOffRoute, B.WorkshopDownloaderOneOffRoute>>,
+  Ok<Reads<Answer<Api["workshopSubscribe"]>, B.WorkshopSubOpsSubscribeAnswer>>,
+  Ok<Reads<Answer<Api["workshopUnsubscribeKeep"]>, B.WorkshopSubOpsKeepAnswer>>,
+  Ok<Reads<UI.WsCreator, B.SteamCommunityProfile>>,
+  Ok<Reads<Answer<Api["workshopFavorite"]>, B.WorkshopSocialOpsFavoriteAnswer>>,
+  Ok<Reads<Answer<Api["workshopSetFavorite"]>, B.WorkshopSocialOpsFavoriteSetAnswer>>,
+  Ok<Reads<Answer<Api["workshopComments"]>, B.WorkshopSocialOpsCommentsAnswer>>,
+  Ok<Reads<Answer<Api["workshopPostComment"]>, B.WorkshopSocialOpsCommentsAnswer>>,
+  Ok<Reads<UI.WsComment, B.SteamCommunityComment>>,
+  Ok<Reads<Pick<UI.FavoritesState, "signedIn">, B.WorkshopSocialOpsSignedOutAnswer>>,
+  Ok<Reads<UI.FavoritesState, B.WorkshopSocialOpsFavoritesAnswer>>,
+  Ok<Reads<NonNullable<UI.FavoritesState["loading"]>, B.WorkshopFavoritesProgress>>,
+  Ok<Reads<Answer<Api["workshopDetails"]>, B.WorkshopSocialOpsDetailsAnswer>>,
+  Ok<Reads<UI.WsCounts, B.WorkshopSocialOpsCountsAnswer>>,
+  Ok<Reads<Answer<Api["workshopBase"]>, B.WorkshopSocialOpsBaseAnswer>>,
+  Ok<Reads<Answer<Api["workshopPresets"]>, B.WorkshopSocialOpsPresetsAnswer>>,
   // settings' own answers
   Ok<Reads<UI.Theme, B.AppTheme>>,
   Ok<Reads<UI.FeatureHealth, B.FeatureHealthFeature>>,

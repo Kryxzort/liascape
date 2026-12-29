@@ -49,7 +49,7 @@ public static class WorkshopDownloader
 
     /// How "Download without subscribing" would get an item: `Route` = the download mode's own way ("steamapp", "subscribe"),
     /// or null with `Missing` = why not, in the user's words (the menu shows it on the disabled entries).
-    public sealed record OneOffRoute(string? Route, string? Missing);
+    [Liascape.Web.ApiShape] public sealed record OneOffRoute(string? Route, string? Missing);
 
     public const string OneOffSignIn = "Sign in to Steam to download without subscribing";
 

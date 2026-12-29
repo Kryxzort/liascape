@@ -687,7 +687,7 @@ public static class SteamSelfTest
         Check(SecretStore.Get(SecretStore.RefreshToken) == Rt && SecretStore.Get(SecretStore.AccessToken) == At && SecretStore.Get(SecretStore.LoginSecure) == Ls,
             "stored: the three secrets read back from the store");
         Check(NoneIn(Text(SettingsFile)), "stored: settings.json holds none of them");
-        Check(SteamAuthService.HasRefreshToken() && SteamOps.Status().ToString()!.Contains("signedIn = True"), "stored: /steam/status says signed in");
+        Check(SteamAuthService.HasRefreshToken() && SteamOps.Status().SignedIn, "stored: /steam/status says signed in");
         if (ExpectBackend == "file")
             Check(Text(SecretStore.FallbackPath).Contains(Rt), "stored: …in the file fallback");
         var api = System.Text.Json.JsonSerializer.Serialize(SettingsService.Load());

@@ -102,6 +102,8 @@ mutant client.ts "title: string; videoPath: string;" "title: string; videoFile: 
 mutant backend.gen.ts "  vramHold?: string | null;" "  vramHeld?: string | null;" '"vramHold"'
 mutant client.ts "jpost(\"/library/volume\", { path, intValue, place } satisfies" "jpost(\"/library/volume\", { path, value: intValue, place } satisfies" "'value'"
 mutant client.ts "speedOverride: number | null;" "speedOverride: string | null;" '"speedOverride"'
+mutant client.ts "inSteamTodo: boolean;" "inTodo: boolean;" '"inTodo"'
+mutant backend.gen.ts "  autoNext?: boolean;" "  autoGo?: boolean;" '"autoNext"'
 cp "$API/events.ts" "$T/events.ts"
 sed -i 's/type: "pause-changed"/type: "pause-toggled"/' "$T/events.ts"
 if events_check "$T/events.ts" | grep -qF '`pause-toggled`'; then ok "events.ts with an event the backend never sends fails, naming it"

@@ -181,5 +181,5 @@ public sealed class SteamCooldownException(TimeSpan remaining)
     public TimeSpan Remaining { get; } = remaining;
     // API: every 429 an endpoint answers for the cooldown (app/ui/src/api/client.ts apiError): the words and how long is left,
     // so a page that hears of it from a refusal before the steam-status event counts down to the backend's end, not a guess
-    public object Body => new { error = Message, cooldownMs = (long)Math.Ceiling(Math.Max(0, Remaining.TotalMilliseconds)) };
+    public Liascape.Web.ErrorAnswer Body => new(Message, CooldownMs: (long)Math.Ceiling(Math.Max(0, Remaining.TotalMilliseconds)));
 }

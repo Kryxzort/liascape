@@ -17,6 +17,18 @@ namespace Liascape.Web;
 // never a crash.
 public static class WorkshopSocialOps
 {
+    // what these endpoints answer (each one's meaning at its method below)
+    [ApiShape] public sealed record CountsAnswer(long Subscriptions, long Favorites);
+    [ApiShape] public sealed record DetailsAnswer(List<Models.WallpaperResult> Items);
+    // signed out: this alone, none of FavoritesAnswer's other fields
+    [ApiShape] public sealed record SignedOutAnswer(bool SignedIn);
+    [ApiShape] public sealed record FavoritesAnswer(bool SignedIn, long Version, WorkshopFavorites.Progress? Loading, string? Error, List<Models.WallpaperResult> Items);
+    [ApiShape] public sealed record BaseAnswer(string BaseId, string? Title, string? Kind, string? LibraryPath);
+    [ApiShape] public sealed record PresetsAnswer(uint Total, List<Models.WallpaperResult> Items);
+    [ApiShape] public sealed record FavoriteAnswer(bool SignedIn, bool? Favorited);
+    [ApiShape] public sealed record FavoriteSetAnswer(bool Favorited);
+    [ApiShape] public sealed record CommentsAnswer(bool SignedIn, string Owner, int Total, int Start, List<SteamCommunity.Comment> Comments);
+
     // an item's creator for this run (the comment thread is addressed by it; an item never changes creator)
     static readonly ConcurrentDictionary<string, string> _owners = new();
     // An item's details from Steam's client protocol (its creator, its counts) — one GetDetails per item however many asks
@@ -53,7 +65,7 @@ public static class WorkshopSocialOps
 
     static IResult Fail(Exception e) => e switch
     {
-        SteamCommunity.SignInRequiredException => Results.Json(new { error = e.Message, signIn = true }, statusCode: 403),
+        SteamCommunity.SignInRequiredException => Results.Json(new ErrorAnswer(e.Message, SignIn: true), statusCode: 403),
         ArgumentException => Results.Json(new { error = e.Message }, statusCode: 400),
         SteamCooldownException cd => Results.Json(cd.Body, statusCode: 429),
         HttpRequestException or TaskCanceledException => Results.Json(new { error = "Couldn't reach Steam" }, statusCode: 502),
@@ -81,7 +93,7 @@ public static class WorkshopSocialOps
             {
                 null => Results.Json(new { error = "Couldn't reach Steam" }, statusCode: 502),
                 { Found: false } => Results.Json(new { error = "Steam has no public item with this id" }, statusCode: 404),
-                var d => Results.Json(new { subscriptions = d.Value.Subscriptions, favorites = d.Value.Favorites }),
+                var d => Results.Json(new CountsAnswer(d.Value.Subscriptions, d.Value.Favorites)),
             };
         }
         catch (Exception e) when (e is not OperationCanceledException || !ct.IsCancellationRequested) { return Fail(e); }
@@ -103,7 +115,7 @@ public static class WorkshopSocialOps
         if (ids.Count > DetailsBatchMax) return Results.BadRequest(new { error = $"at most {DetailsBatchMax} ids" });
         if (!ids.All(WorkshopSubOps.ValidId)) return Results.BadRequest(new { error = "ids must be digits" });
         var got = await WorkshopDetailsCache.GetAsync(ids, ct).ConfigureAwait(false);
-        return Results.Json(new { items = Scrapers.SteamWorkshopScraper.MapToResults(ids, got, allowScenes: true, allowPresets: true) });
+        return Results.Json(new DetailsAnswer(Scrapers.SteamWorkshopScraper.MapToResults(ids, got, allowScenes: true, allowPresets: true)));
     }
 
     /// GET /workshop/my-favorites?sync=none|open|check → {signedIn: false} without a usable sign-in (nothing sent), else
@@ -118,7 +130,7 @@ public static class WorkshopSocialOps
         sync ??= "none";
         if (sync is not ("none" or "open" or "check")) return Task.FromResult(Results.BadRequest(new { error = "sync must be none, open or check" }));
         var account = SteamCommunity.SignedInAccount();
-        if (account == 0) return Task.FromResult(Results.Json(new { signedIn = false }));
+        if (account == 0) return Task.FromResult(Results.Json(new SignedOutAnswer(false)));
         if (sync == "open") WorkshopFavorites.Sync(account);
         else if (sync == "check") WorkshopFavorites.Check(account);
         var v = WorkshopFavorites.Get(account);
@@ -126,7 +138,7 @@ public static class WorkshopSocialOps
         foreach (var id in v.Ids)
             if (WorkshopDetailsCache.TryGet(id, out var d)) details[id] = d;
         var items = Scrapers.SteamWorkshopScraper.MapToResults(v.Ids, details, allowScenes: true, allowPresets: true, authorName: SteamCommunity.KnownName);
-        return Task.FromResult(Results.Json(new { signedIn = true, version = v.Version, loading = v.Loading, error = v.Error, items }));
+        return Task.FromResult(Results.Json(new FavoritesAnswer(true, v.Version, v.Loading, v.Error, items)));
     }
 
     public sealed record PresetBaseInfo(string BaseId, string? Title, string? Kind);
@@ -159,7 +171,7 @@ public static class WorkshopSocialOps
         {
             if (await BaseOfAsync(id!, ct).ConfigureAwait(false) is not { } b)
                 return Results.Json(new { error = "Steam lists no base for this item: it isn't a preset" }, statusCode: 404);
-            return Results.Json(new { baseId = b.BaseId, title = b.Title, kind = b.Kind, libraryPath = Presets.BaseDirOf(b.BaseId) });
+            return Results.Json(new BaseAnswer(b.BaseId, b.Title, b.Kind, Presets.BaseDirOf(b.BaseId)));
         }
         catch (Exception e) when (e is not OperationCanceledException || !ct.IsCancellationRequested) { return Fail(e); }
     }
@@ -175,9 +187,9 @@ public static class WorkshopSocialOps
     public static async Task<IResult> PresetsOfAsync(string? id, Models.WorkshopFilter? filter, string? sort, CancellationToken ct)
     {
         if (!WorkshopSubOps.ValidId(id) || !ulong.TryParse(id, out var scene) || scene == 0) return Results.BadRequest(new { error = "id must be digits" });
-        if (!SettingsService.Load().AllowScenes) return Results.Json(new { total = 0, items = Array.Empty<object>() });
+        if (!SettingsService.Load().AllowScenes) return Results.Json(new PresetsAnswer(0, []));
         var plan = WorkshopTags.ForPresets(filter);
-        if (plan.Empty) return Results.Json(new { total = 0, items = Array.Empty<object>() });
+        if (plan.Empty) return Results.Json(new PresetsAnswer(0, []));
         try
         {
             var got = await SteamWorkshopDetails.QueryChildrenPageAsync(scene, plan, sort == "toprated" ? "toprated" : "lastupdated", 1, PresetsShown,
@@ -185,7 +197,7 @@ public static class WorkshopSocialOps
             var byId = new Dictionary<string, Scrapers.SteamWorkshopScraper.PublishedFileDetail>();
             foreach (var d in got.Items) byId.TryAdd(d.Id, d);
             var items = Scrapers.SteamWorkshopScraper.MapToResults(got.Items.Select((d) => d.Id).Distinct().ToList(), byId, allowScenes: true, allowPresets: true);
-            return Results.Json(new { total = got.Total, items });
+            return Results.Json(new PresetsAnswer(got.Total, items));
         }
         catch (Exception e) when (e is not OperationCanceledException || !ct.IsCancellationRequested) { return Fail(e); }
     }
@@ -199,7 +211,7 @@ public static class WorkshopSocialOps
             var who = await OwnerAsync(id!, owner, ct).ConfigureAwait(false);
             if (who == null) return Results.Json(new { error = "The creator isn't known" }, statusCode: 404);
             var p = await SteamCommunity.ProfileAsync(who, ct).ConfigureAwait(false);
-            return Results.Json(new { steamId = who, name = p?.Name, avatar = p?.Avatar });
+            return Results.Json(new SteamCommunity.Profile(who, p?.Name, p?.Avatar));
         }
         catch (Exception e) when (e is not OperationCanceledException || !ct.IsCancellationRequested) { return Fail(e); }
     }
@@ -210,14 +222,14 @@ public static class WorkshopSocialOps
     // Guard: scripts/test-workshop-social.sh § 1c
     public static async Task<IResult> AuthorAsync(string? q, CancellationToken ct)
     {
-        if (q is { Length: > 300 }) return Results.Json(new { error = "Paste a profile link or ID", reason = "bad" }, statusCode: 400);
+        if (q is { Length: > 300 }) return Results.Json(new ErrorAnswer("Paste a profile link or ID", Reason: "bad"), statusCode: 400);
         try
         {
             var p = await SteamAuthors.ResolveAsync(q, ct).ConfigureAwait(false);
-            return Results.Json(new { steamId = p.SteamId, name = p.Name, avatar = p.Avatar });
+            return Results.Json(new SteamCommunity.Profile(p.SteamId, p.Name, p.Avatar));
         }
         catch (SteamAuthors.UnresolvedException e)
-        { return Results.Json(new { error = e.Message, reason = e.Reason }, statusCode: e.Reason == "none" ? 404 : 400); }
+        { return Results.Json(new ErrorAnswer(e.Message, Reason: e.Reason), statusCode: e.Reason == "none" ? 404 : 400); }
         catch (Exception e) when (e is not OperationCanceledException || !ct.IsCancellationRequested) { return Fail(e); }
     }
 
@@ -228,7 +240,7 @@ public static class WorkshopSocialOps
         try
         {
             var (signedIn, fav) = await SteamCommunity.FavoriteStateAsync(id!, ct).ConfigureAwait(false);
-            return Results.Json(new { signedIn, favorited = fav });
+            return Results.Json(new FavoriteAnswer(signedIn, fav));
         }
         catch (Exception e) when (e is not OperationCanceledException || !ct.IsCancellationRequested) { return Fail(e); }
     }
@@ -245,7 +257,7 @@ public static class WorkshopSocialOps
             var favorited = await SteamCommunity.SetFavoriteAsync(id!, favorite, ct).ConfigureAwait(false);
             // only into the list of the account it was sent as: a sign-in switched meanwhile gets nothing
             if (account != 0 && SteamCommunity.SignedInAccount() == account) WorkshopFavorites.Apply(account, id!, favorited);
-            return Results.Json(new { favorited });
+            return Results.Json(new FavoriteSetAnswer(favorited));
         }
         catch (Exception e) when (e is not OperationCanceledException || !ct.IsCancellationRequested) { return Fail(e); }
     }
@@ -259,7 +271,7 @@ public static class WorkshopSocialOps
             var who = await OwnerAsync(id!, owner, ct).ConfigureAwait(false);
             if (who == null) return Results.Json(new { error = "Steam didn't say who made this item" }, statusCode: 404);
             var page = await SteamCommunity.CommentsAsync(who, id!, start, count <= 0 ? 10 : count, ct).ConfigureAwait(false);
-            return Results.Json(new { signedIn = SteamCommunity.HasSignIn(), owner = who, total = page.Total, start = page.Start, comments = page.Comments });
+            return Results.Json(new CommentsAnswer(SteamCommunity.HasSignIn(), who, page.Total, page.Start, page.Comments));
         }
         catch (Exception e) when (e is not OperationCanceledException || !ct.IsCancellationRequested) { return Fail(e); }
     }
@@ -273,7 +285,7 @@ public static class WorkshopSocialOps
             var who = await OwnerAsync(id!, owner, ct).ConfigureAwait(false);
             if (who == null) return Results.Json(new { error = "Steam didn't say who made this item" }, statusCode: 404);
             var page = await SteamCommunity.PostCommentAsync(who, id!, text ?? "", count <= 0 ? 10 : count, ct).ConfigureAwait(false);
-            return Results.Json(new { signedIn = true, owner = who, total = page.Total, start = page.Start, comments = page.Comments });
+            return Results.Json(new CommentsAnswer(true, who, page.Total, page.Start, page.Comments));
         }
         catch (Exception e) when (e is not OperationCanceledException || !ct.IsCancellationRequested) { return Fail(e); }
     }

@@ -16,30 +16,33 @@ public static class SteamOps
     private static int _draining; // Interlocked guard — one drain at a time
     private static int _drainAgain; // asked again while one ran → one more pass after it
 
-    public static object Status()
+    public static StatusAnswer Status()
     {
         var s = SettingsService.Load();
         bool hasRt = SteamAuthService.HasRefreshToken(); // in SecretStore (the keyring / steam-auth.json), not settings.json
-        return new
-        {
-            signedIn = hasRt,
-            rejected = hasRt && s.SteamSignInRejected, // Steam ended it: sign in again
-            accountName = s.SteamAccountName,
-            daysLeft = SteamAuthService.RefreshTokenDaysRemaining(),
-            mode = s.WorkshopDownloadMode,
+        return new(
+            SignedIn: hasRt,
+            Rejected: hasRt && s.SteamSignInRejected, // Steam ended it: sign in again
+            AccountName: s.SteamAccountName,
+            DaysLeft: SteamAuthService.RefreshTokenDaysRemaining(),
+            Mode: s.WorkshopDownloadMode,
             // API: what the UI's Workshop controls need to mirror WorkshopDownloader.Blocked under any mode
             // (components/subscribeMode.ts actionBlocked): a sign-in the actions can use
-            usable = SteamAuthService.HasUsableSignIn(s),
+            Usable: SteamAuthService.HasUsableSignIn(s),
             // "Use the Steam app" holds its Steam connection now (Helpers/SteamClientHold.cs): Steam shows Wallpaper Engine playing
-            appConnected = SteamClientHold.Connected,
+            AppConnected: SteamClientHold.Connected,
             // API: the Library's welcome (components/Welcome.tsx) says whether Steam is on this PC: its own steamclient.so (what
             // "Use the Steam app" loads) and the Wallpaper Engine Workshop folder the settings name. Files only, nothing loaded.
-            found = new { client = SteamClientUgc.Candidates(s).Count > 0, workshopFolder = Directory.Exists(s.WorkshopFolder) },
+            Found: new(SteamClientUgc.Candidates(s).Count > 0, Directory.Exists(s.WorkshopFolder)),
             // API: how long Steam's cooldown has left (Helpers/SteamGate.cs; 0 = none): the one end every page counts down to
             // (app/ui/src/store/index.ts coolFromRead); `steam-cooldown` says it again when it starts, grows or ends
-            cooldownMs = CooldownMs(),
-        };
+            CooldownMs: CooldownMs());
     }
+
+    // GET /steam/status, and WS steam-signed-in / steam-status
+    [ApiShape] public sealed record StatusAnswer(bool SignedIn, bool Rejected, string AccountName, int? DaysLeft, string Mode, bool Usable,
+        bool AppConnected, FoundAnswer Found, long CooldownMs);
+    public sealed record FoundAnswer(bool Client, bool WorkshopFolder);
 
     static long CooldownMs() => (long)Math.Ceiling(SteamGate.CooldownRemaining.TotalMilliseconds);
     static readonly object _cooldownEvents = new();

@@ -171,6 +171,12 @@ export interface CustomPlaylist {
   settings?: PlaylistSettings;
   name?: string | null;
 }
+export interface ErrorAnswer {
+  error?: string;
+  signIn?: boolean | null;
+  cooldownMs?: number | null;
+  reason?: string | null;
+}
 export interface FeatureHealthFeature {
   id?: string;
   label?: string;
@@ -493,6 +499,10 @@ export interface ServerHostActionReq {
   screen?: string | null;
   session?: FocusedOutputSession | null;
 }
+export interface ServerHostAppPresenceAnswer {
+  connected?: boolean;
+  beatMs?: number;
+}
 export interface ServerHostApplyReq {
   path?: string;
   screen?: string | null;
@@ -615,6 +625,10 @@ export interface ServerHostNotRestoredAnswer {
   title?: string;
   nameTaken?: boolean;
 }
+export interface ServerHostOpenPageAnswer {
+  ok?: boolean;
+  watching?: boolean;
+}
 export interface ServerHostOpenPageReq {
   workshopId?: string | null;
   watch?: string | null;
@@ -686,6 +700,10 @@ export interface ServerHostPreviewReq {
   screen?: string | null;
   place?: string | null;
 }
+export interface ServerHostQueueAnswer {
+  pending?: string[];
+  hasPending?: boolean;
+}
 export interface ServerHostRenamePlaylistReq {
   name?: string;
   newName?: string;
@@ -749,6 +767,9 @@ export interface ServerHostUndoDepthAnswer {
   depth?: number;
   version?: number;
 }
+export interface ServerHostUseSteamAppAnswer {
+  error?: string | null;
+}
 export interface ServerHostValueReq {
   delta?: number | null;
   value?: number | null;
@@ -760,6 +781,52 @@ export interface ServerHostWhitelistReq {
 export interface ServerHostWorkshopIdReq {
   workshopId?: string | null;
   title?: string | null;
+}
+export interface SteamCommunityComment {
+  id?: string;
+  author?: string;
+  authorId?: string | null;
+  avatar?: string | null;
+  time?: number;
+  text?: string;
+}
+export interface SteamCommunityProfile {
+  steamId?: string;
+  name?: string | null;
+  avatar?: string | null;
+}
+export interface SteamOpsFoundAnswer {
+  client?: boolean;
+  workshopFolder?: boolean;
+}
+export interface SteamOpsStatusAnswer {
+  signedIn?: boolean;
+  rejected?: boolean;
+  accountName?: string;
+  daysLeft?: number | null;
+  mode?: string;
+  usable?: boolean;
+  appConnected?: boolean;
+  found?: SteamOpsFoundAnswer;
+  cooldownMs?: number;
+}
+export interface SteamTodoAnswer {
+  action?: string;
+  index?: number;
+  total?: number;
+  remaining?: number;
+  current?: SteamTodoCurrentAnswer;
+  delivered?: boolean;
+  message?: string | null;
+  busy?: boolean;
+  autoNext?: boolean;
+}
+export interface SteamTodoCurrentAnswer {
+  id?: string;
+  title?: string;
+}
+export interface SteamTodoFinishedAnswer {
+  finished?: boolean;
 }
 export interface SwitcherOpsOpenedOn {
   connector?: string | null;
@@ -828,6 +895,14 @@ export interface WatchedFolder {
   copy?: boolean;
   skip?: string[];
 }
+export interface WorkshopDownloaderOneOffRoute {
+  route?: string | null;
+  missing?: string | null;
+}
+export interface WorkshopFavoritesProgress {
+  done?: number;
+  total?: number | null;
+}
 export interface WorkshopFilter {
   sort?: string;
   trendDays?: number;
@@ -846,6 +921,62 @@ export interface WorkshopList {
   isPresets?: boolean;
   active?: boolean;
   steamSort?: string | null;
+}
+export interface WorkshopSocialOpsBaseAnswer {
+  baseId?: string;
+  title?: string | null;
+  kind?: string | null;
+  libraryPath?: string | null;
+}
+export interface WorkshopSocialOpsCommentsAnswer {
+  signedIn?: boolean;
+  owner?: string;
+  total?: number;
+  start?: number;
+  comments?: SteamCommunityComment[];
+}
+export interface WorkshopSocialOpsCountsAnswer {
+  subscriptions?: number;
+  favorites?: number;
+}
+export interface WorkshopSocialOpsDetailsAnswer {
+  items?: WallpaperResult[];
+}
+export interface WorkshopSocialOpsFavoriteAnswer {
+  signedIn?: boolean;
+  favorited?: boolean | null;
+}
+export interface WorkshopSocialOpsFavoriteSetAnswer {
+  favorited?: boolean;
+}
+export interface WorkshopSocialOpsFavoritesAnswer {
+  signedIn?: boolean;
+  version?: number;
+  loading?: WorkshopFavoritesProgress | null;
+  error?: string | null;
+  items?: WallpaperResult[];
+}
+export interface WorkshopSocialOpsPresetsAnswer {
+  total?: number;
+  items?: WallpaperResult[];
+}
+export interface WorkshopSocialOpsSignedOutAnswer {
+  signedIn?: boolean;
+}
+export interface WorkshopSubOpsKeepAnswer {
+  inLibrary?: boolean;
+  kept?: number;
+}
+export interface WorkshopSubOpsStateAnswer {
+  subscribed?: boolean;
+  pending?: string | null;
+  inLibrary?: boolean;
+  onDisk?: boolean;
+}
+export interface WorkshopSubOpsSubscribeAnswer {
+  subscribed?: boolean;
+  inSteamTodo?: boolean;
+  message?: string;
 }
 export interface WorkshopSubOpsUnsubscribeAnswer {
   inLibrary?: boolean;

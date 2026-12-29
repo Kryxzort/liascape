@@ -529,9 +529,8 @@ one person's own reminders go in their gitignored `CLAUDE.local.md` / `docs/NIGH
       the in-memory Undo reads it, and Settings → Deleted wallpapers lists wallpapers alone.
 - [ ] The rest of the web API under the UI's compile-time check (`scripts/test-backend-api-shapes.sh`: `[ApiShape]` C#
       types → `app/ui/src/api/backend.gen.ts` → `backend.check.ts` / `satisfies` in `client.ts`). Covered: the library,
-      playlists, `/current`, settings' own answers (themes, health, autostart, monitors), Browse's results and every
-      request record. Still anonymous objects the check can't see: the Steam and Workshop answers (`/steam/status`,
-      `/workshop/*`, `/steam-todo`, subscribe, `/steam/app-presence`), `/player-engine`,
+      playlists, `/current`, settings' own answers (themes, health, autostart, monitors), Browse's results, the Steam and
+      Workshop answers and every request record. Still anonymous objects the check can't see: `/player-engine`,
       `/cache/size` and `/cache/clear`, `/library/redownload`, the import-link / download extras, the small
       `{queued}` / `{cleared}` / `{added}` / `{features}` / `{ops}` wrappers; the store's `settings` (a
       `Record<string, unknown>`: its keys against the generated `AppSettings`); and the WS events' payloads (only their
